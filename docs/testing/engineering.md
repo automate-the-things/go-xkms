@@ -31,7 +31,7 @@ make integration-test
 `integration-test` (`Makefile:2065`) runs the aggregate list of backend,
 API, CLI and SDK suites. Any `make integration-test-<dir>` without its own
 rule falls through to a pattern rule that runs `test/integration/<dir>`
-(`Makefile:6088`).
+(`Makefile:6098`).
 
 ### Backend-Specific Tests
 - PKCS#11: `make integration-test-pkcs11` (alias of
@@ -117,7 +117,7 @@ for f in $(scripts/touched-features origin/main HEAD); do
 done
 ```
 
-`integration-test-feature` (`Makefile:6080`) runs `integration-test-$(FEATURE)`,
+`integration-test-feature` (`Makefile:6090`) runs `integration-test-$(FEATURE)`,
 the explicit rule when there is one, else the pattern rule; it fails on a missing
 `FEATURE` or a name that is neither a feature nor an explicit
 `integration-test-<name>` rule. The worker has Docker but no devices (no
@@ -161,7 +161,7 @@ View coverage for specific packages:
 make coverage
 
 # Coverage for one package: coverage-<name> covers ./pkg/<name> or
-# ./cmd/<name> (pattern rule, Makefile:6096)
+# ./cmd/<name> (pattern rule, Makefile:6106)
 make coverage-xkms
 make coverage-backend
 make coverage-certstore
@@ -207,7 +207,7 @@ Integration tests use Docker Compose to provide:
 `integration` (or other suite) build tag, because that tag is never set —
 which is how a package API change can break an integration suite with
 nothing noticing until someone runs it in the devcontainer. `make
-vet-integration` (`Makefile:4736`) closes that gap without running anything:
+vet-integration` (`Makefile:4746`) closes that gap without running anything:
 it discovers every distinct `//go:build` tag combination declared under
 `test/integration/` and runs one `go vet -tags "..."` per combination,
 scoped to `./test/integration/...`.
@@ -733,7 +733,7 @@ make integration-test-vault
 The Make targets run Compose as `docker compose -p <namespace>-<backend>`
 (the `compose` macro, `Makefile:344`). Running Compose by hand works too,
 but the test image mounts the `gomodauth` build secret from
-`build/docker/devcontainer/gomodauth.env`: run `make stage-gomodauth` (`Makefile:4151`)
+`build/docker/devcontainer/gomodauth.env`: run `make stage-gomodauth` (`Makefile:4161`)
 first.
 
 #### Software
@@ -1036,8 +1036,8 @@ make dev-server-down
 
 | Target | Purpose |
 |---|---|
-| `make dev-server-up` | Start the `xkms-server` container, publish ports, wait up to 30 s for health, emit connection info (`Makefile:5725`) |
-| `make dev-server-down` | Stop the stack and remove its volumes (`Makefile:5741`) |
+| `make dev-server-up` | Start the `xkms-server` container, publish ports, wait up to 30 s for health, emit connection info (`Makefile:5735`) |
+| `make dev-server-down` | Stop the stack and remove its volumes (`Makefile:5751`) |
 | `make dev-server-info` | Re-print CA cert / SPKI pin / Noise key / xkey wiring hints |
 | `make dev-server-logs` | Tail server logs |
 

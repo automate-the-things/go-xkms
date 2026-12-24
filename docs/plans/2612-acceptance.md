@@ -8,8 +8,8 @@ authorization checks beside go-qrdb's one IAM/RBAC model.
 
 Audit of main at e108af114 (2026-12-23, go-qrdb v0.59.1-alpha): items 1-6
 shipped to main with #2680, #2739 and #2919; every line reference in the
-table is to that commit, plus this branch's
-`TestNewServer_ServiceDecidesForeignTenantOnHostTarget`.
+table is to that commit, plus
+`TestNewServer_ServiceDecidesForeignTenantOnHostTarget`, which #3730 added.
 
 | # | Item | State | Evidence |
 |---|---|---|---|
@@ -74,7 +74,8 @@ named tenant, as `CreateUser` does (item 4). Which permission it is asked
 for is not the bare `resource:action` verb; it keeps the grant selection
 the routes make today, per scope:
 
-- Tenant records. docs/SPEC.md:68 (authz-platform-scope) and :74
+- Tenant records. docs/SPEC.md:72 (authz-platform-scope) and :78
+
   (authz-tenant-cross) require the explicit cross grant for every tenant
   CRUD call reaching beyond the caller's own tenant, and the self-scoped
   `tenants:*` grant only for the caller's own tenant. The ACME admin routes
@@ -116,15 +117,15 @@ admin service alone:
   authorizer; `admitTenant` (pkg/acme/admin/tenant_binding.go:106) asks it
   and refuses a foreign tenant when none is wired.
 - Core tenant registry: `XKMSService.GetTenantDetail`, `ListTenantDetails`
-  and `DeleteTenant` (pkg/xkms/servicer_tenant.go:172, :231, :281) reach
+  and `DeleteTenant` (pkg/xkms/servicer_tenant.go:213, :257, :322) reach
   `auth.AdmitTenant` through `admitTenantRecord`
   (pkg/xkms/tenant_binding.go:135). Left alone they keep the local rule
-  item 7 and docs/SPEC.md:75 remove, so `admitTenantRecord` asks the
+  item 7 and docs/SPEC.md:79 remove, so `admitTenantRecord` asks the
   service's `tenantTarget` (the authorizer `authorizeTenant`,
-  pkg/xkms/service.go:511, already uses) with the grant selection above,
+  pkg/xkms/service.go:592, already uses) with the grant selection above,
   and refuses a foreign tenant when no target authorizer is wired.
 - Trusted in-process calls. `TestAdmitTenantRecord_SystemOwnsTheRegistry`
-  (pkg/xkms/tenant_binding_test.go:223) admits a context with no identity
+  (pkg/xkms/tenant_binding_test.go:224) admits a context with no identity
   to another tenant's record, while `authorizeTenant` refuses a named
   foreign tenant to a context with no identity (`auth.ErrUnauthenticated`).
   The registry keeps its rule, not `CreateUser`'s: a context with no

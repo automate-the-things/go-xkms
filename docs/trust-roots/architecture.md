@@ -109,7 +109,7 @@ one purpose. A reader that anchors a chain refuses `synced` itself
 | Attestation verifier, chain anchors | `pkg/attestation/verifier.go:264` | the format's chain purpose | `TestVerifyChainAnchored_QuarantinedPurposeRefused` (`pkg/attestation/verifier_anchor_snapshot_test.go:118`) |
 | Configured attestation verifiers | `pkg/config/attestation.go:158` (`Verifiers`, `:89`; `formatChainPurpose`, `:170`) | `tpm-manufacturer` for `tpm` and `tpm2`, `android-hardware` for `android-key-attestation` | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
 | Image verification | `pkg/image/verifier.go:124`; SDK `NewImageVerifier`, `sdk/go/image.go:163` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
-| go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:1625` (`WithPlatformRoots`, `:599`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:91`) |
+| go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:1629` (`WithPlatformRoots`, `:600`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:91`) |
 | VM evidence (SEV-SNP reports, TDX quotes) | `pkg/attestation/vmevidence/verifier.go:121` (row `confidential-vm-appraisal`, not this row) | `vm-vendor` | `TestVerifySNP_ReadsTheStoreOnEveryCall` (`pkg/attestation/vmevidence/snp_test.go:141`) |
 
 Not readers of this store:
@@ -174,6 +174,10 @@ The end-to-end suite is `test/integration/trust-roots`
 (`make integration-test-trust-roots`): import, list and get for every
 purpose, quarantine stopping a chain from verifying, removal holding across a
 restart (config roots included), and tenant refusal for every verb.
+Signed lists have their own suite, `test/integration/trust-root-list-sync`
+(`make integration-test-trust-root-list-sync`): a newer list replaces a
+purpose's roots across a restart, refused lists change nothing, and an
+appraisal names the list position it used.
 
 ## What this feature deliberately does not do
 

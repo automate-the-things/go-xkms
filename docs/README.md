@@ -24,7 +24,7 @@ code, and change the folder in the same commit that changes the behavior.
 | [audit-log](audit-log/) | Tamper-evident audit records and their signing chain |
 | [auth-factors](auth-factors/) | Factor composition, adapters, and the identity/key-domain split |
 | [backend-credentials](backend-credentials/) | Backend secrets (PKCS#11 User PIN, cloud KMS and Vault secrets) under `credentials.seal_strategy`: the `pkg/server/credentials` service, `credential://` resolution at startup, and the `xkmsctl credential` / `/api/v1/credentials` / MCP `credentials.*` surface |
-| [certificate-authority](certificate-authority/) | `TrustedCA` — cross-signed root pool, AIA import, DANE TLSA publishing |
+| [certificate-authority](certificate-authority/) | `TrustedCA` — cross-signed root pool, AIA import, DANE TLSA record building |
 | [clustering](clustering/) | Embedding a go-qrdb clustered node behind the `raft` build tag: Raft config mapping, inter-node mTLS provisioning, not-leader redirects, the `xkmsctl cluster`/`rebalance` control plane, the read-only REST cluster status/membership surface for the web console, cluster CA key custody, and the enroll-01 join that names a configured member with its node URI |
 | [crypto-backends](crypto-backends/) | The `Backend` contract, every software, hardware and cloud implementation, and the `WITH_*` toggles that compile each one in |
 | [datastore](datastore/) | The single global, qrdb-backed datastore every xkms subsystem stores through: the `storage.Backend` interface, `datastore.engine` (memory/file/pebble) and `datastore.mode` (standalone/remote) configuration, and why there is no per-subsystem storage choice left |

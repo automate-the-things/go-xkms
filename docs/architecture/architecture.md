@@ -152,7 +152,8 @@ the configuration names it. See
 ### Testing
 
 - Unit tests: `make test`, or `make test-<pkg>` for one package.
-- Integration tests run in the devcontainer: `make integration-test`, or
+- Integration tests run in Docker Compose, in the devcontainer or on the host,
+  as [testing](../testing/engineering.md) notes per suite: `make integration-test`, or
   per area, for example `integration-test-software`, `integration-test-pkcs11`,
   `integration-test-tpm2`, `integration-test-awskms`, `integration-test-gcpkms`,
   `integration-test-azurekv`, `integration-test-vault`.

@@ -62,11 +62,13 @@ for the exact contract). For the `tpm` format the evidence is the WebAuthn
 Level 2 §8.3 TPM2_Certify of `pubArea` by the AIK in `x5c[0]`; the binding
 requires the CSR's key to be `pubArea`'s key, and the identity is the AIK
 certificate's RFC 4043 `permanentIdentifier` otherName. For `dice` the alias
-certificate is self-signed and vouches for nothing on its own, so the challenge
-first anchors it in the device's provisioning record, which an injected device
-registry (`DeviceResolver`) returns by UEID: either the leaf carries the
-provisioned DeviceID key and is signed by it, or a provisioned DeviceID
-certificate endorses it and anchors in `dice_roots`. No registry, no record, or
+certificate is signed by the device's DeviceID key, which is the key it carries
+or the key that certified it, and vouches for nothing on its own, so the
+challenge first anchors it in the device's provisioning record, which an
+injected device registry (`DeviceResolver`) returns by UEID: either the
+provisioned DeviceID key signed the leaf, which carries that key or an ECDSA
+P-256 alias key it certified, or a provisioned DeviceID certificate endorses the
+leaf and anchors in `dice_roots`. No registry, no record, or
 a record that does not vouch for the key is `unauthorized`; the server never
 falls back to a root pool alone. The binding then requires the CSR's key to be
 the key the record vouched for (the persisted attested SPKI), finalization

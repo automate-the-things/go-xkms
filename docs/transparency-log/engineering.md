@@ -4,10 +4,10 @@
 
 This page covers the checkpoint format of the `transparency-log` SPEC row:
 `pkg/ca/checkpoint`. go-qrdb's verifiable-log type (go-qrdb #722) is in the
-go-qrdb release go-xkms pins (v0.58.7-alpha): `VlogClient`,
+go-qrdb release go-xkms pins (v0.59.1-alpha): `VlogClient`,
 `vlog.HeadSignerProvider` and `node.WithHeadSignerProvider`. The node CA's
-issuance log is wired (see [CA issuance log](#ca-issuance-log) below); the
-append verbs and the head signer over the CA key are not yet (plan:
+issuance log (see [CA issuance log](#ca-issuance-log) below) and the head signer
+over the CA key are wired; the append verbs are not yet (plan:
 `docs/plans/1601.md`). One blocker remains
 upstream: go-qrdb's head signer accepts only Ed25519 and ECDSA P-256, so until
 a go-qrdb release accepts every algorithm go-xkms offers and those an
