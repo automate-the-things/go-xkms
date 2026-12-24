@@ -261,6 +261,24 @@ func TestKeyUseAudit_VerifyRefusedAtAdmissionIsOneDenial(t *testing.T) {
 	}
 }
 
+// TestBatchItemVersions pins the versions a denial of a whole decrypt batch
+// names per item: the version that opened the item once it ran, and the
+// versions it selected when none opened it or the batch has not run.
+func TestBatchItemVersions(t *testing.T) {
+	svc := admissionService(t)
+	genKey(t, svc, "", "sealed", "aes-256-gcm", 0)
+	rotate(t, svc, "", "sealed")
+	k, err := svc.resolveKeyIn(context.Background(), "software", "sealed")
+	require.NoError(t, err)
+	uses := []keyUse{{trial: true}, {trial: true}, {requested: 1}}
+
+	assert.Equal(t, []string{"2,1", "2,1", "1"}, batchItemVersions(k, uses, make([]transport.DecryptBatchResult, len(uses))),
+		"before the run: the selected versions")
+	assert.Equal(t, []string{"1", "2,1", "1"}, batchItemVersions(k, uses, []transport.DecryptBatchResult{
+		{Plaintext: []byte("p"), KeyVersion: 1}, {Error: "no version opens it"}, {Plaintext: []byte("p"), KeyVersion: 1},
+	}), "after the run: the version that opened the item")
+}
+
 func keyUsageOf(t *testing.T, svc *XKMSService, keyID string) keypolicy.Usage {
 	t.Helper()
 	store, err := svc.requirePolicyStore()
