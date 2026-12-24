@@ -841,57 +841,63 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	if err := s.verifyRefusal(ctx, k, req); err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpVerify); err != nil {
-		return nil, err
-	}
-	versions, err := k.trialVersions(req.KeyVersion)
+	// The audit event names the version that verified the signature; a
+	// signature no version verifies records every version tried.
+	var refused error
+	err = s.admitKeyRun(ctx, k, keypolicy.OpVerify, keyUse{requested: req.KeyVersion, trial: true}, func() (string, error) {
+		versions, err := k.trialVersions(req.KeyVersion)
+		if err != nil {
+			return "", err
+		}
+		var first *transport.VerifyResponse
+		for _, v := range versions {
+			// Each version is judged by the public key it verifies with. A
+			// version the policies refuse is not tried, so a signature by a
+			// permitted version still verifies; the call fails with the
+			// refusal only when no version is permitted.
+			pubKey, err := verificationKey(ctx, k.backend, v.attrs)
+			if err != nil {
+				return "", err
+			}
+			for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
+				tried := withVerifyHash(req, hash)
+				if err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
+					if !isPolicyRefusal(err) {
+						return "", err
+					}
+					if refused == nil {
+						refused = err
+					}
+					continue
+				}
+				result, err := verifyWith(k.backend, v.attrs, pubKey, tried)
+				if err != nil {
+					return "", err
+				}
+				if result.Valid {
+					result.KeyVersion = v.number
+					resp = result
+					return keyVersionList(v.number), nil
+				}
+				// The policy default an omitted hash also tries
+				// (verifyHashes) answers only when it verifies: a signature
+				// it does not verify keeps the answer of the request's own
+				// hash, a refusal included.
+				if first == nil && hash == req.Hash {
+					first = result
+				}
+			}
+		}
+		resp = first
+		return "", nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	var first *transport.VerifyResponse
-	var refused error
-	for _, v := range versions {
-		// Each version is judged by the public key it verifies with. A
-		// version the policies refuse is not tried, so a signature by a
-		// permitted version still verifies; the call fails with the
-		// refusal only when no version is permitted.
-		pubKey, err := verificationKey(ctx, k.backend, v.attrs)
-		if err != nil {
-			return nil, err
-		}
-		for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
-			tried := withVerifyHash(req, hash)
-			if err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
-				if !isPolicyRefusal(err) {
-					return nil, err
-				}
-				if refused == nil {
-					refused = err
-				}
-				continue
-			}
-			result, err := verifyWith(k.backend, v.attrs, pubKey, tried)
-			if err != nil {
-				return nil, err
-			}
-			if result.Valid {
-				result.KeyVersion = v.number
-				return result, nil
-			}
-			// The policy default an omitted hash also tries
-			// (verifyHashes) answers only when it verifies: a signature
-			// it does not verify keeps the answer of the request's own
-			// hash, a refusal included.
-			if first == nil && hash == req.Hash {
-				first = result
-			}
-		}
-	}
-	if first == nil && refused != nil {
+	if resp == nil && refused != nil {
 		return nil, refused
 	}
-	return first, nil
+	return resp, nil
 }
 
 // verifyRefusal returns the policy refusal of a Verify call the caller's
@@ -1129,25 +1135,17 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 	// backend that ignores Mode (Vault Transit, cloud KMS) runs its AEAD
 	// anyway, so an unauthenticated request is refused up front once the
 	// safety limits are exhausted (meterCheck), and when its output carries
-	// a nonce or tag it is charged as the AEAD invocation it was (meterLate),
-	// to the version that encrypted; should that charge be refused, the
-	// ciphertext is withheld, so no AEAD ciphertext leaves unmetered. A
-	// rotation that lands between the encryption and the late charge refuses
-	// it with a *KeyVersionMissingError before any counter moves, so the new
-	// version is never charged (nor marked due) for the old one's use; the
-	// caller may retry the encryption.
-	mode := meterNone
-	if aeadKey(k) {
-		mode = meterFull
-		if nonAEADMode(req.Mode) {
-			mode = meterCheck
-		}
-	}
+	// a nonce or tag it is charged as the AEAD invocation it was (meterLate);
+	// should that charge be refused, the ciphertext is withheld, so no AEAD
+	// ciphertext leaves unmetered.
+	mode := encryptMeter(k, req.Mode)
 	// The policy judges the version that encrypts: the current one, judged
 	// again under the record's lock on the version admission settles on,
 	// which is the version read below.
 	permit := s.storedSecretCheck(ctx, req.Mode)
-	if err := permit(k); err != nil {
+	// Only a policy refusal is final here: any other failure (a current
+	// version with no material) is decided, and audited, by admission.
+	if err := permit(k); isPolicyRefusal(err) {
 		return nil, err
 	}
 	if testHookEncryptBeforeAdmit != nil {
@@ -1165,7 +1163,7 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 		return nil, err
 	}
 	if mode == meterCheck && (len(resp.Nonce) > 0 || len(resp.Tag) > 0) {
-		if err := s.meterKeyUseAt(ctx, k, keypolicy.OpEncrypt, meterLate, cur.number, uint64(len(req.Plaintext))); err != nil {
+		if err := s.meterLateAt(ctx, k, keypolicy.OpEncrypt, cur.number, uint64(len(req.Plaintext))); err != nil {
 			return nil, err
 		}
 	}
@@ -1174,6 +1172,20 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 
 // nonAEADMode reports whether mode names one of the unauthenticated cipher
 // modes. Every other mode, the empty default included, is metered as AEAD.
+// encryptMeter is the metering of an encryption under k in cipherMode: an
+// AEAD key's encryption is a full AEAD invocation, unless it requests an
+// unauthenticated mode, which is checked up front and charged late when
+// its output shows the backend ran its AEAD anyway.
+func encryptMeter(k *versionedKey, cipherMode string) meterMode {
+	if !aeadKey(k) {
+		return meterNone
+	}
+	if nonAEADMode(cipherMode) {
+		return meterCheck
+	}
+	return meterFull
+}
+
 func nonAEADMode(mode string) bool {
 	switch types.CipherMode(strings.ToLower(mode)) {
 	case types.CipherModeECB, types.CipherModeCBC, types.CipherModeCBCPad:
@@ -1355,10 +1367,22 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 	if err := s.permitSomeDecryptVersion(ctx, k, req.Mode); err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpDecrypt); err != nil {
+	// An unauthenticated decrypt naming no version takes the key's one
+	// enabled version; that version is resolved inside the decision, so a
+	// key with several enabled versions is an audited denial.
+	authenticated := decryptionAuthenticated(k.representative(), req)
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: authenticated, single: !authenticated}, func() (string, error) {
+		opened, err := decryptVersioned(ctx, k, req, s.permitDecryptVersion(ctx, req.Mode))
+		if err != nil {
+			return "", err
+		}
+		resp = opened
+		return keyVersionList(opened.KeyVersion), nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return decryptVersioned(ctx, k, req, s.permitDecryptVersion(ctx, req.Mode))
+	return resp, nil
 }
 
 // decryptVersioned decrypts req with the resolved key's selected versions
@@ -1951,13 +1975,10 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 	if err != nil {
 		return nil, roleLookupError("key", req.KeyID, err)
 	}
-	version, err := k.use(req.KeyVersion)
-	if err != nil {
-		return nil, roleLookupError("key", req.KeyID, err)
-	}
-	attrs := version.attrs
-
-	if attrs.KeyAlgorithm != x509.ECDSA {
+	// Every version of a key shares its algorithm, so the request is
+	// validated against any one of them; the version used is resolved in
+	// the audited decision below, so a version refusal is audited too.
+	if attrs := k.representative(); attrs.KeyAlgorithm != x509.ECDSA {
 		return nil, &ErrValidation{
 			Sentinel: ErrInvalidKeyAlgorithm,
 			Detail:   "key must be an ECDSA key for ECDH, got: " + attrs.KeyAlgorithm.String(),
@@ -1973,19 +1994,23 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpDeriveKey); err != nil {
+	resp = &transport.DeriveKeyECDHResponse{}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDeriveKey, keyUse{requested: req.KeyVersion}, func() (string, error) {
+		version, err := k.use(req.KeyVersion)
+		if err != nil {
+			return "", roleLookupError("key", req.KeyID, err)
+		}
+		derivedKey, err := agreement.DeriveKeyECDH(ctx, version.attrs, req.PeerPublicKey, params)
+		if err != nil {
+			return keyVersionList(version.number), &ErrOperationWrap{Sentinel: ErrKeyAgreementFailed, Err: err}
+		}
+		resp.DerivedKey, resp.KeyVersion = derivedKey, version.number
+		return keyVersionList(version.number), nil
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	derivedKey, err := agreement.DeriveKeyECDH(ctx, attrs, req.PeerPublicKey, params)
-	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrKeyAgreementFailed, Err: err}
-	}
-
-	return &transport.DeriveKeyECDHResponse{
-		DerivedKey: derivedKey,
-		KeyVersion: version.number,
-	}, nil
+	return resp, nil
 }
 
 // AttestKey returns a cryptographic attestation proving a key resides in
