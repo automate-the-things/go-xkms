@@ -161,7 +161,9 @@ func TestGoTPMForkPinned(t *testing.T) {
 
 // goTPMForkProblems lists every file, in the order of rels, that requires
 // go-tpm without replacing every version of it with goTPMFork at the version
-// the first such file pins.
+// the first such file pins, and every other replace of go-tpm in those files:
+// Go prefers a replace of one version to the replace of every version. It
+// compares the files with each other; it does not know which version is right.
 func goTPMForkProblems(rels []string, files map[string]*modfile.File) []string {
 	var problems []string
 	pinned, pinnedIn := "", ""
@@ -176,8 +178,13 @@ func goTPMForkProblems(rels []string, files map[string]*modfile.File) []string {
 		}
 		version := ""
 		for _, r := range f.Replace {
-			if r.Old.Path == goTPMModule && r.Old.Version == "" && r.New.Path == goTPMFork {
+			switch {
+			case r.Old.Path != goTPMModule:
+			case r.Old.Version == "" && r.New.Path == goTPMFork:
 				version = r.New.Version
+			default:
+				problems = append(problems, fmt.Sprintf("%s: replace %s %s => %s %s: only a replace of every version by %s is allowed",
+					rel, r.Old.Path, r.Old.Version, r.New.Path, r.New.Version, goTPMFork))
 			}
 		}
 		switch {
