@@ -3,6 +3,9 @@ package vmevidence_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509/pkix"
 	"encoding/binary"
 	"errors"
@@ -33,6 +36,32 @@ func snpReportWith(t *testing.T, f *snpFixture, nonce []byte, edit func(r []byte
 		edit(r)
 	}
 	return f.sign(t, r)
+}
+
+// recipientKey is the key testBinding binds; otherRecipientKey is another.
+var recipientKey, otherRecipientKey = mustP256(), mustP256()
+
+func mustP256() *ecdsa.PrivateKey {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		panic(err)
+	}
+	return k
+}
+
+// testBinding binds testNonce, a protocol and recipientKey.
+func testBinding() vmevidence.SNPBinding {
+	return vmevidence.SNPBinding{Challenge: testNonce, Protocol: "ek-issuance/v1", RecipientKey: &recipientKey.PublicKey}
+}
+
+// boundData is the REPORT_DATA testBinding names.
+func boundData(t *testing.T) []byte {
+	t.Helper()
+	rd, err := testBinding().ReportData()
+	if err != nil {
+		t.Fatalf("ReportData: %v", err)
+	}
+	return rd[:]
 }
 
 func hostData() []byte {
@@ -75,30 +104,30 @@ func TestAppraiseSNP_HoldsAReportToItsOwnProductsFloor(t *testing.T) {
 	// Both ARKs installed: a Genoa chain verifies, and must be held to the
 	// Genoa floor, not to the lower Milan one its SPLs clear.
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, milan.ark, genoa.ark))
-	report := snpReportWith(t, genoa, testNonce, withHostData)
+	report := snpReportWith(t, genoa, boundData(t), withHostData)
 
 	ref := snpReference()
 	high := testFloor()
 	high.SNP = tcbSnp + 1
 	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": testFloor(), "Genoa": high}
-	if _, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testNonce, ref); !errors.Is(err, vmevidence.ErrTCBBelowFloor) {
+	if _, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testBinding(), ref); !errors.Is(err, vmevidence.ErrTCBBelowFloor) {
 		t.Fatalf("Genoa report under a Genoa floor above it: error = %v, want ErrTCBBelowFloor", err)
 	}
 
 	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": testFloor()}
-	if _, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testNonce, ref); !errors.Is(err, vmevidence.ErrReference) {
+	if _, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testBinding(), ref); !errors.Is(err, vmevidence.ErrReference) {
 		t.Fatalf("Genoa report with only a Milan floor: error = %v, want ErrReference", err)
 	}
 
 	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": high, "Genoa": testFloor()}
-	got, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testNonce, ref)
+	got, err := v.AppraiseSNP(context.Background(), report, genoa.chain(), testBinding(), ref)
 	if err != nil {
 		t.Fatalf("Genoa report at the Genoa floor: %v", err)
 	}
 	if got.Product != "Genoa" {
 		t.Errorf("Product = %q, want Genoa", got.Product)
 	}
-	got, err = v.AppraiseSNP(context.Background(), snpReportWith(t, milan, testNonce, withHostData), milan.chain(), testNonce, ref)
+	got, err = v.AppraiseSNP(context.Background(), snpReportWith(t, milan, boundData(t), withHostData), milan.chain(), testBinding(), ref)
 	if !errors.Is(err, vmevidence.ErrTCBBelowFloor) || got != nil {
 		t.Fatalf("Milan report under the Milan floor above it: %+v, %v, want ErrTCBBelowFloor", got, err)
 	}
@@ -109,9 +138,9 @@ func withHostData(r []byte) { copy(r[offHostData:], hostData()) }
 func TestAppraiseSNP_AffirmsAReportMeetingItsReference(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
-	report := snpReportWith(t, f, testNonce, withHostData)
+	report := snpReportWith(t, f, boundData(t), withHostData)
 
-	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, snpReference())
+	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testBinding(), snpReference())
 	if err != nil {
 		t.Fatalf("AppraiseSNP: %v", err)
 	}
@@ -133,10 +162,10 @@ func TestAppraiseSNP_AffirmsWithoutHostDataWhenTheReferenceNamesNone(t *testing.
 	ref := snpReference()
 	ref.HostData = nil
 	ref.VMPL = 2
-	report := snpReportWith(t, f, testNonce, func(r []byte) {
+	report := snpReportWith(t, f, boundData(t), func(r []byte) {
 		binary.LittleEndian.PutUint32(r[offVMPL:], 2)
 	})
-	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, ref)
+	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testBinding(), ref)
 	if err != nil {
 		t.Fatalf("AppraiseSNP: %v", err)
 	}
@@ -152,8 +181,8 @@ func TestAppraiseSNP_AffirmsATCBAboveTheFloor(t *testing.T) {
 	// Every SPL at or above its floor, the bootloader and microcode
 	// strictly above.
 	ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": {Bootloader: tcbBoot - 1, TEE: tcbTee, SNP: tcbSnp, Microcode: tcbUcode - 9}}
-	report := snpReportWith(t, f, testNonce, withHostData)
-	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, ref)
+	report := snpReportWith(t, f, boundData(t), withHostData)
+	got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testBinding(), ref)
 	if err != nil {
 		t.Fatalf("AppraiseSNP: %v", err)
 	}
@@ -169,11 +198,12 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 	otherNonce := bytes.Repeat([]byte{0xEE}, 32)
 
 	cases := []struct {
-		name  string
-		nonce []byte // the report's REPORT_DATA; testNonce when nil
-		edit  func(r []byte)
-		ref   func(ref *vmevidence.SNPReference)
-		want  error
+		name    string
+		nonce   []byte // the report's REPORT_DATA; boundData when nil
+		binding func(b *vmevidence.SNPBinding)
+		edit    func(r []byte)
+		ref     func(ref *vmevidence.SNPReference)
+		want    error
 	}{
 		{name: "debug on", edit: func(r []byte) {
 			binary.LittleEndian.PutUint64(r[offPolicy:], policyReserved17|policyDebug)
@@ -201,6 +231,28 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			editFloor(ref, func(f *vmevidence.SNPTCB) { f.Bootloader, f.Microcode = tcbBoot+1, tcbUcode-1 })
 		}, want: vmevidence.ErrTCBBelowFloor},
 		{name: "REPORT_DATA mismatch", nonce: otherNonce, want: vmevidence.ErrNonceMismatch},
+		// The report binds testBinding's key: the same report presented
+		// with any other key, challenge or protocol is refused.
+		{name: "another recipient key", binding: func(b *vmevidence.SNPBinding) {
+			b.RecipientKey = &otherRecipientKey.PublicKey
+		}, want: vmevidence.ErrNonceMismatch},
+		{name: "another challenge", binding: func(b *vmevidence.SNPBinding) {
+			b.Challenge = otherNonce
+		}, want: vmevidence.ErrNonceMismatch},
+		{name: "another protocol", binding: func(b *vmevidence.SNPBinding) {
+			b.Protocol = "other/v1"
+		}, want: vmevidence.ErrNonceMismatch},
+		// A nonce-only REPORT_DATA, as Verify accepts, binds no key.
+		{name: "nonce-only REPORT_DATA", nonce: testNonce, want: vmevidence.ErrNonceMismatch},
+		{name: "no recipient key", binding: func(b *vmevidence.SNPBinding) {
+			b.RecipientKey = nil
+		}, want: vmevidence.ErrUnbound},
+		{name: "short challenge", binding: func(b *vmevidence.SNPBinding) {
+			b.Challenge = testNonce[:15]
+		}, want: vmevidence.ErrUnbound},
+		{name: "no protocol", binding: func(b *vmevidence.SNPBinding) {
+			b.Protocol = ""
+		}, want: vmevidence.ErrUnbound},
 		{name: "unknown measurement", ref: func(ref *vmevidence.SNPReference) {
 			ref.Measurements = [][]byte{bytes.Repeat([]byte{0x02}, 48)}
 		}, want: vmevidence.ErrMeasurement},
@@ -228,7 +280,7 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			nonce := testNonce
+			nonce := boundData(t)
 			if tc.nonce != nil {
 				nonce = tc.nonce
 			}
@@ -242,7 +294,11 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			if tc.ref != nil {
 				tc.ref(&ref)
 			}
-			got, err := v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, ref)
+			binding := testBinding()
+			if tc.binding != nil {
+				tc.binding(&binding)
+			}
+			got, err := v.AppraiseSNP(context.Background(), report, f.chain(), binding, ref)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("AppraiseSNP error = %v, want %v", err, tc.want)
 			}
@@ -256,13 +312,13 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 func TestAppraiseSNP_RefusesWhatVerifyRefuses(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := newVerifier(t, newRoots(truststore.PurposeVMVendor, otherRoot(t)))
-	report := snpReportWith(t, f, testNonce, withHostData)
-	if _, err := v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, snpReference()); !errors.Is(err, vmevidence.ErrChain) {
+	report := snpReportWith(t, f, boundData(t), withHostData)
+	if _, err := v.AppraiseSNP(context.Background(), report, f.chain(), testBinding(), snpReference()); !errors.Is(err, vmevidence.ErrChain) {
 		t.Fatalf("AppraiseSNP error = %v, want ErrChain", err)
 	}
 	report[0x90] ^= 1 // a signed byte: the measurement
 	v = newVerifier(t, newRoots(truststore.PurposeVMVendor, f.ark))
-	if _, err := v.AppraiseSNP(context.Background(), report, f.chain(), testNonce, snpReference()); !errors.Is(err, vmevidence.ErrEvidenceSignature) {
+	if _, err := v.AppraiseSNP(context.Background(), report, f.chain(), testBinding(), snpReference()); !errors.Is(err, vmevidence.ErrEvidenceSignature) {
 		t.Fatalf("AppraiseSNP error = %v, want ErrEvidenceSignature", err)
 	}
 }

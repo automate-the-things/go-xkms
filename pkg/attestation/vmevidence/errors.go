@@ -57,6 +57,10 @@ var (
 	// not name.
 	ErrMeasurement = errors.New("vmevidence: launch measurement not in the reference values")
 
+	// ErrUnbound reports an appraisal asked with no challenge, protocol or
+	// recipient key for the REPORT_DATA to bind.
+	ErrUnbound = errors.New("vmevidence: nothing to bind the report data to")
+
 	// ErrHostData reports HOST_DATA other than the reference values name.
 	ErrHostData = errors.New("vmevidence: host data does not match")
 )
