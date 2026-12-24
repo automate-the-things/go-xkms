@@ -50,6 +50,9 @@ import (
 // named branch alone. Every update needs a signed CoRIM: no branch, and so no
 // branch revoked with its policy, is re-approved without one, and an update
 // naming a branch with no pcr condition is refused with ErrNoPCRCondition.
+// Nothing authenticates the structure of a revoked branch, so a stored record
+// that is not one a create stores is refused with *StoredPolicyError before
+// anything changes.
 func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
 	if s.referenceSigner == nil {
 		return nil, ErrNoReferenceSigner
@@ -59,6 +62,9 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 		return nil, err
 	}
 	defer unlock()
+	if err := checkStoredPolicy(st.name, p); err != nil {
+		return nil, err
+	}
 	idx := p.branchIndex(branch)
 	if idx < 0 {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoSuchBranch}
@@ -117,13 +123,17 @@ func (s *Service) UpdatePolicy(ctx context.Context, tenant, name, branch string,
 // in an InvalidBranchError, its recovery branches included: a branch of
 // such a policy is re-approved only by UpdateBranch from a signed CoRIM, so
 // live PCR capture stays unreachable and no unsigned call restores a
-// branch of it.
+// branch of it. A stored record that is not one a create stores is refused
+// with *StoredPolicyError, as by UpdateBranch.
 func (s *Service) ReapprovePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
 	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	if err := checkStoredPolicy(st.name, p); err != nil {
+		return nil, err
+	}
 	for i := range p.Branches {
 		if branchPCRCondition(&p.Branches[i]) != nil {
 			return nil, &InvalidBranchError{Branch: p.Branches[i].Name, Err: ErrPCRConditionNeedsReference}

@@ -220,14 +220,14 @@ Design: [`architecture.md`](architecture.md), "Offline authorization".
 - `TPMPolicyBindingResolver` (`:89`), what a TPM consults for named
   policies; `TPM.SetPolicyBindingResolver` installs one.
 - `TPMStaticPolicyResolver` (`:94`) and `NewTPMStaticPolicyResolver(records
-  ...[]byte)` (`:214`): a resolver over `.tpmpolicy` binding records, needing
+  ...[]byte)` (`:238`): a resolver over `.tpmpolicy` binding records, needing
   no database.
-- `ErrTPMPolicyUnbound` (`:224`): the policy has no record in the resolver. A
+- `ErrTPMPolicyUnbound` (`:248`): the policy has no record in the resolver. A
   record without approvals resolves to `ErrTPMPolicyRevoked`.
 - Refusals of `NewTPMStaticPolicyResolver`: `*TPMPolicyBindingFormatError`
-  (`:253`) for a record that does not decode, `ErrTPMPolicyApprovalInvalid`
-  (`:259`) for an approval that does not decode or is unsigned, and
-  `ErrTPMPolicyApprovalMismatch` (`:264`) for an approval not signed by the
+  (`:282`) for a record that does not decode, `ErrTPMPolicyApprovalInvalid`
+  (`:288`) for an approval that does not decode or is unsigned, and
+  `ErrTPMPolicyApprovalMismatch` (`:293`) for an approval not signed by the
   record's authority or approving another policy, and for two records of one
   policy that disagree.
 
@@ -241,7 +241,7 @@ each transport's key-operation mapper:
 |---|---|---|---|---|
 | `tpmpolicy.ErrPolicyNotFound`, `ErrScopeNotFound`, `ErrNotAssigned`, tenant binding | NotFound | `NotFound` | 404 | not found |
 | `tpmpolicy.ErrPolicyExists` | AlreadyExists | `AlreadyExists` | 409 | duplicate |
-| `*tpmpolicy.PolicyInUseError` (lists the objects), `*ScopeInUseError`, `*PCRBankUnavailableError`, `ErrTPMModeNone`, `ErrVTPMUnavailable`, `ErrNotVTPMMode`, `ErrPolicyRevoked`, `ErrNoReferenceSigner` | FailedPrecondition | `FailedPrecondition` | 409 | internal error code (message kept) |
+| `*tpmpolicy.PolicyInUseError` (lists the objects), `*ScopeInUseError`, `*PCRBankUnavailableError`, `ErrTPMModeNone`, `ErrVTPMUnavailable`, `ErrNotVTPMMode`, `ErrPolicyRevoked`, `ErrNoReferenceSigner`, `*StoredPolicyError` (a stored policy record that is not one a create stores) | FailedPrecondition | `FailedPrecondition` | 409 | internal error code (message kept) |
 | `*InvalidNameError`, `*InvalidModeError`, `*InvalidTenantError`, `*InvalidPCRBankError`, `*InvalidPCRError`, `*InvalidLocalityError`, `*UnknownConditionTypeError`, `*DuplicateConditionError`, `*ConditionOperandError`, `*DescriptionTooLongError`, `ErrReservedPolicy`, `ErrEmptyPCRSelection`, `ErrEmptyLocalitySelection`, `ErrNoBranches`, `ErrEmptyBranch`, `ErrPCRValuesSupplied`, `*InvalidBranchError` (`ErrInvalidBranchName`, `ErrDuplicateBranch`, `ErrNoSuchBranch`), `ErrNoPCRCondition`, `*ReferenceValuesError`, `xkms.ErrTPMPolicyBranchUpdate`, `ErrSystemScopeMode`, `pkg/tpm2.ErrPolicyAuthValueRequired` (a key or sealed object without a password bound to a policy with an `auth_value` condition), `*xkms.InvalidTPMObjectKindError`, `*xkms.ErrKeyIDParse`, `xkms.ErrTPMPolicyNotSupported`, `tpm2.ErrReservedObject` | InvalidArgument | `InvalidArgument` | 400 | invalid params |
 | `tpm2.ErrSymmetricKeysUnsupported`, `tpm2.ErrTenantImportUnsupported` | Unimplemented | `Unimplemented` | 501 | method not found |
 | `xkms.ErrNotConfigured` (no TPM2 backend) | Unavailable | `Unavailable` | 503 | service unavailable |
