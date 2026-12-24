@@ -342,15 +342,28 @@ func hideTarget(target string, err error) error {
 		safeAddress = hiddenText
 	}
 
-	hidden := map[string]string{target: safe, address: safeAddress}
+	// Go quotes the URL in the text of a url.Error, so each form is also
+	// replaced as strconv.Quote writes it.
+	quoted := func(form string) string {
+		text := strconv.Quote(form)
+		return text[1 : len(text)-1]
+	}
+	hidden := map[string]string{
+		quoted(target):  quoted(safe),
+		quoted(address): quoted(safeAddress),
+		target:          safe,
+		address:         safeAddress,
+	}
 	hide := func(part string) {
 		plain, unescapeErr := url.PathUnescape(part)
 		if unescapeErr != nil {
 			plain = part
 		}
 		for _, form := range []string{part, plain, url.User(plain).String(), url.QueryEscape(plain)} {
-			if _, known := hidden[form]; !known && form != "" {
-				hidden[form] = hiddenText
+			for _, text := range []string{form, quoted(form)} {
+				if _, known := hidden[text]; !known && text != "" {
+					hidden[text] = hiddenText
+				}
 			}
 		}
 	}

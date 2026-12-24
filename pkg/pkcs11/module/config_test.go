@@ -945,6 +945,13 @@ func TestHideTarget(t *testing.T) {
 		{"unescaped by the transport", "quic://al%7Bce@host", "user al{ce", "user (hidden): refused"},
 		{"unclear", "quic://alice:sec/ret@host", "alice, sec, ret, alice:sec/ret@host", "(hidden), (hidden), (hidden), (hidden): refused"},
 		{"unclear, no separator", "quic://alice:secret", "lookup alice on port secret", "lookup (hidden) on port (hidden): refused"},
+		{"user name, quoted target", `quic://al"i\ce@host:9444`, `parse "quic://al\"i\\ce@host:9444"`, `parse "quic://host:9444": refused`},
+		{"user name, quoted address", `quic://al"i\ce@host:9444`, `dial "al\"i\\ce@host:9444"`, `dial "host:9444": refused`},
+		{"user name, quoted alone", `quic://al"i\ce@host:9444`, `user "al\"i\\ce"`, `user "(hidden)": refused`},
+		{"query value, quoted target", `quic://host:9444?key=op"en\ed`, `parse "quic://host:9444?key=op\"en\\ed"`, `parse "quic://host:9444": refused`},
+		{"query value, quoted address", `quic://host:9444?key=op"en\ed`, `Get "https://host:9444?key=op\"en\\ed"`, `Get "https://host:9444": refused`},
+		{"query value, quoted alone", `quic://host:9444?key=op"en\ed`, `key "op\"en\\ed"`, `key "(hidden)": refused`},
+		{"query value, unescaped and quoted", `quic://host:9444?key=op%22en%5Ced`, `key "op\"en\\ed"`, `key "(hidden)": refused`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
