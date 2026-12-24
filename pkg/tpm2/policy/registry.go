@@ -312,9 +312,12 @@ func (r *Registry) UpdatePolicy(ctx context.Context, tenant string, p *Policy) e
 	return save(ctx, r.policies, k, &policyEntity{Key: k, Node: r.node, Tenant: name, Policy: *p})
 }
 
-// Policy returns tenant's named policy, or ErrPolicyNotFound.
+// Policy returns tenant's named policy, or ErrPolicyNotFound. A record stored
+// under name that holds a policy of another name is refused with
+// *StoredPolicyError: acting on it would change, or delete the NV index of,
+// that other policy.
 func (r *Registry) Policy(ctx context.Context, tenant, name string) (*Policy, error) {
-	k, _, err := r.policyKey(tenant, name)
+	k, tenantName, err := r.policyKey(tenant, name)
 	if err != nil {
 		return nil, err
 	}
@@ -324,6 +327,9 @@ func (r *Registry) Policy(ctx context.Context, tenant, name string) (*Policy, er
 	}
 	if !found {
 		return nil, ErrPolicyNotFound
+	}
+	if entity.Policy.Name != name {
+		return nil, &StoredPolicyError{Scope: tenantName, Policy: name, Err: errStoredName}
 	}
 	entity.Policy.nameBranches()
 	return &entity.Policy, nil
