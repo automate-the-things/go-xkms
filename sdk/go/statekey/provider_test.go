@@ -21,6 +21,7 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -314,12 +315,12 @@ func TestRun_AnswerWithoutKeyVersionRefused(t *testing.T) {
 	headerOnly(t, written)
 }
 
-// rsaKeys is a key service over one RSA key: like xkmsd's PKCS#1 v1.5
-// fallback, it drops the additional data without a word.
+// rsaKeys is a key service over one RSA key: like xkmsd's Encrypt with an RSA
+// key, it drops the additional data without a word.
 type rsaKeys struct{ key *rsa.PrivateKey }
 
 func (r rsaKeys) Encrypt(_ context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error) {
-	ciphertext, err := rsa.EncryptPKCS1v15(rand.Reader, &r.key.PublicKey, req.Plaintext)
+	ciphertext, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, &r.key.PublicKey, req.Plaintext, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -327,7 +328,7 @@ func (r rsaKeys) Encrypt(_ context.Context, req *transport.EncryptRequest) (*tra
 }
 
 func (r rsaKeys) Decrypt(_ context.Context, req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
-	plaintext, err := rsa.DecryptPKCS1v15(rand.Reader, r.key, req.Ciphertext)
+	plaintext, err := rsa.DecryptOAEP(sha256.New(), rand.Reader, r.key, req.Ciphertext, nil)
 	if err != nil {
 		return nil, err
 	}
