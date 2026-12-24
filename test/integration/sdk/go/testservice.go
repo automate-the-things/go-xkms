@@ -30,7 +30,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 
 	xkmssvc "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -111,17 +113,26 @@ func (s *TestXKMSService) ListBackends(ctx context.Context, _ ...transport.ListO
 
 // Algorithms answers with the algorithm discovery for the one backend this
 // service advertises, built by the same function the daemon uses from the
-// software backend's declared capability set, so the SDK client sees the
+// capabilities a real software backend reports, so the SDK client sees the
 // daemon's shape for a software-only deployment and the discovery agrees
 // with ListBackends. The daemon's global capability lookup needs an
 // initialised backend registry, which this in-process service replaces, so
-// the capabilities are supplied directly.
+// the lookup asks a software backend over in-memory storage instead.
 func (s *TestXKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResponse, error) {
+	backend, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to create software backend", Err: err}
+	}
+	capabilities := backend.Capabilities()
+	if err := backend.Close(); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to close software backend", Err: err}
+	}
+
 	softwareCapabilities := func(name string) (xkms.Capabilities, error) {
 		if name != string(xkms.ServiceBackendSoftware) {
 			return xkms.Capabilities{}, errors.New("backend not found")
 		}
-		return xkms.NewSoftwareCapabilities(), nil
+		return capabilities, nil
 	}
 	return xkms.ServiceBuildAlgorithmsResponse(
 		[]xkms.ServiceBackendType{xkms.ServiceBackendSoftware},
