@@ -714,6 +714,28 @@ covers `scripts/ci-registry.sh`. The gates
 toolchain stage without taking the hand-over fails the build) and
 `internal/buildgates/pool_toolchain_image_test.go` check the image plumbing.
 
+#### Version list of the hand-over images
+
+`.github/workflows/handoff-package-list.yml` lists the versions of the private
+package `go-xkms-ci-handoff`, which holds the integration images of the section
+above. It runs once an hour and on `workflow_dispatch`, reads the package with
+the job token (`packages: read`) and changes nothing. A reader takes the
+artifact `go-xkms-ci-handoff-versions` (kept 3 days) of the newest successful
+run through the Actions API. It holds `go-xkms-ci-handoff-versions.json`:
+
+| Field | Meaning |
+|---|---|
+| `package` | `go-xkms-ci-handoff` |
+| `listed_at` | When the listing began, UTC, RFC 3339 |
+| `count` | The number of entries in `versions` |
+| `versions` | One entry per version, by `created_at`, then `id`: `id`, `digest` (`sha256:…`), `tags`, `created_at`, `updated_at` |
+
+**Treat a digest that is not in the list as in use.** A version created after
+`listed_at` is not in it, and a version removed while the pages are read can
+hide another. A run that cannot read the whole list fails and publishes no
+artifact. `internal/buildgates/handoff_package_list_test.go` checks the workflow
+and runs its listing step against a fake `curl`.
+
 #### Run Individual Backend Tests
 
 ```bash

@@ -1,0 +1,116 @@
+# Publishes the version list of the private organisation package
+# go-xkms-ci-handoff (the images ci.yml's integration-images job hands to its
+# shards) as a run artifact, for house-keeping outside this repository.
+# The job token can read the package; an App installation token cannot. A
+# reader takes the artifact of the newest successful run through the Actions
+# API (#3854).
+#
+# The list is for deciding what may be deleted, so it is whole or absent. A
+# refused call, an answer that is not a JSON list, a version whose name is not
+# a sha256: digest, a failed page after a good one, or no version at all ends
+# the run red with nothing uploaded.
+#
+# What a reader must know:
+#   - `listed_at` is taken before the first call. A version created after it
+#     is not in the list, or only by chance.
+#   - The package changes while the pages are read. A version seen twice is
+#     listed once, as last read; a version removed between two pages can move
+#     another one past the reader, so that one is missing.
+#   Therefore: treat a digest that is not in the list as IN USE.
+#
+# The listing is written in the step, not in a script under scripts/: the job
+# has `packages: read` and nothing else, so it depends on no checkout.
+# internal/buildgates/handoff_package_list_test.go runs the step's text
+# against a fake curl. The package is only read.
+name: Handoff package list
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 * * * *'
+
+permissions: {}
+
+# One listing at a time; a later run waits.
+concurrency:
+  group: handoff-package-list
+  cancel-in-progress: false
+
+jobs:
+  list:
+    name: List the handoff package's versions
+    if: ${{ github.server_url == 'https://github.com' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: read
+    steps:
+      - name: List every version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          API_URL: ${{ github.api_url }}
+          OWNER: ${{ github.repository_owner }}
+          PACKAGE: go-xkms-ci-handoff
+          OUTPUT: go-xkms-ci-handoff-versions.json
+        run: |
+          set -euo pipefail
+          attempts=3
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          rm -f "$OUTPUT"
+          die() { echo "::error::$PACKAGE: $*"; exit 1; }
+
+          # fetch writes page $1 to $work/body. Only a 5xx answer is retried.
+          fetch() {
+            local page=$1 try status
+            for ((try = 1; ; try++)); do
+              status=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
+                curl -sS --connect-timeout 10 --max-time 30 \
+                  -H @- -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
+                  -o "$work/body" -w '%{http_code}' \
+                  "$API_URL/orgs/$OWNER/packages/container/$PACKAGE/versions?per_page=100&page=$page") ||
+                die "the call for page $page failed"
+              case $status in
+                200) return 0 ;;
+                5??) [ "$try" -lt "$attempts" ] || die "page $page answered HTTP $status $attempts times" ;;
+                *) die "page $page was refused with HTTP $status" ;;
+              esac
+              sleep $((try * 5))
+            done
+          }
+
+          listed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          : > "$work/versions"
+          # An empty page ends the list; a short one is not taken for the end.
+          for ((page = 1; ; page++)); do
+            fetch "$page"
+            jq -es 'length == 1 and (.[0] | type == "array")' "$work/body" >/dev/null 2>&1 ||
+              die "page $page is not a JSON list"
+            if jq -e 'length == 0' "$work/body" >/dev/null; then break; fi
+            jq -e 'all(.[];
+              (.id | type == "number")
+              and (.name | type == "string" and test("\\Asha256:[0-9a-f]{64}\\z"))
+              and (.metadata.container.tags | type == "array")
+              and (.created_at | type == "string") and (.updated_at | type == "string"))' \
+              "$work/body" >/dev/null 2>&1 ||
+              die "page $page has a version without a sha256: digest, an id, tags or dates"
+            jq -c '.[]' "$work/body" >> "$work/versions"
+          done
+          [ -s "$work/versions" ] || die "the first page is empty: the package has no version, or the token cannot see them"
+
+          jq -s --arg package "$PACKAGE" --arg listed_at "$listed_at" '
+            (reduce .[] as $v ({}; .[$v.id | tostring] = $v) | [.[]]
+              | map({id, digest: .name, tags: .metadata.container.tags, created_at, updated_at})
+              | sort_by(.created_at, .id)) as $versions
+            | {package: $package, listed_at: $listed_at, count: ($versions | length), versions: $versions}' \
+            "$work/versions" > "$work/list"
+          mv "$work/list" "$OUTPUT"
+          echo "$PACKAGE: $(jq .count "$OUTPUT") versions listed at $listed_at"
+
+      - name: Publish the list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: go-xkms-ci-handoff-versions
+          path: go-xkms-ci-handoff-versions.json
+          retention-days: 3
+          if-no-files-found: error
