@@ -119,6 +119,23 @@ An ML-DSA public key in COSE and JOSE is of the key type `AKP` (COSE `kty` 7, JO
 
 One suite (**new**) runs every contract that cites this page over every algorithm class the build supports: classical, post-quantum, hybrid, and the FIPS set in a FIPS build. Per use it proves: the default is chosen with no offer; each supported name round-trips; a name outside policy is refused by both sides; a tampered offer list or choice fails; a hybrid document with one signature removed fails; a retired name is refused after its grace. A contract is conformant for a class only when the suite passes for it, and a class with no implemented name for a use is reported as absent, not skipped silently.
 
+The policy rules of the suite are exported, so another repository can run them on its own implementation of a use: `sdk/go/cryptoagility/agilitytest` (inside go-xkms, `pkg/cryptoagility/agilitytest`). The caller states the use and its supported names, how to do a new operation under a policy (`Make`), and how to verify what it made (`Verify`):
+
+```go
+func TestConformance(t *testing.T) {
+	agilitytest.Run(t, agilitytest.Config{
+		Use:      cryptoagility.UseSignedDocument,
+		Names:    []cryptoagility.Name{"ECDSA-SHA256", "ML-DSA-65"},
+		Absent:   map[cryptoagility.Class]string{cryptoagility.ClassHybrid: "no pair is implemented"},
+		Make:     sign,   // under the operator and tenant policies it is given
+		Verify:   verify, // the product of sign, under other policies
+		NoChoice: "every call names its algorithm",
+	})
+}
+```
+
+An implementation that picks a name when the call states none sets `Choice` in place of `NoChoice`. `Now` replaces the clock the last dates are written against; no check sleeps. The suite sets allow-lists, retirements, a minimum strength and a required class. It does not set the other two limits of a policy: the minimum RSA modulus is judged on the key, so the implementation tests it with keys on both sides of the minimum; the minimum hash output limits only names that name a hash, so the tests of `pkg/cryptoagility` cover which names it refuses, and the implementation tests that its calls ask. The suite does not cover a negotiated offer or a hybrid document with one signature removed: the contract that defines the offer or the document tests those. In go-xkms, `TestConformance_EveryUse` (`pkg/xkms`) runs it on the uses of the key verbs (`Sign`, `Encrypt`, `WrapKeyByID` and their counterparts) and logs every other use as not run by the suite, with the reason; some of those are judged by other code, with tests of its own.
+
 ## 8. Not parameters
 
 Interfaces that are not cryptographic choices stay fixed and are not negotiated: the workload identity directory and file names, the default-deny rule of network policy, the SPIFFE name form, the envelope a standard fixes for its own use.
