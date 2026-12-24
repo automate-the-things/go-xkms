@@ -65,6 +65,17 @@ func TestAttestationAppraisal_ReachesTheServer(t *testing.T) {
 
 // TestAttestationAppraisal_NilRequests proves a connected transport refuses
 // a nil request before it reaches the wire.
+// TestAttestationAppraisal_ListOverTheLimitIsRefused proves an IMA list over
+// the message limit is refused with the limit named.
+func TestAttestationAppraisal_ListOverTheLimitIsRefused(t *testing.T) {
+	tr, cleanup := newBufconnTransport(t)
+	defer cleanup()
+	_, err := tr.AppraiseAttestationQuote(t.Context(), &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, 4<<20)})
+	require.Error(t, err)
+	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
+	assert.ErrorContains(t, err, "the limit is 4194304 bytes")
+}
+
 func TestAttestationAppraisal_NilRequests(t *testing.T) {
 	tr, cleanup := newBufconnTransport(t)
 	defer cleanup()
