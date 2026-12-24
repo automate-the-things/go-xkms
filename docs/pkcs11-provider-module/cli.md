@@ -78,6 +78,8 @@ The module has no exit code — it returns `CK_RV` values to its host. A consume
 reporting a bare hex code should be read against
 `pkg/pkcs11/module/errors.go`; `CKR_FUNCTION_NOT_SUPPORTED` (`0x54`) means the
 token will never do that operation, as opposed to the operation having failed.
+In remote mode a refused `C_Initialize`, and in every mode a refused `C_Login`,
+writes the reason to standard error on a line that contains `pkcs11:`.
 
 A `C_Initialize` failure naming a backend usually means the module was built
 without that backend's build tag, not that the environment is wrong

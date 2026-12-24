@@ -23,7 +23,8 @@ condition of its own).
 5. To stop every key bound to a policy from working without its password,
    `xkmsctl tpm policy revoke boot`. A signed branch `update` approves again
    the branch it names, and that branch alone; the policy's other branches
-   stay revoked. `update boot` alone approves again every branch of a policy
+   stay revoked. The CoRIM must then cover every PCR of that branch.
+   `update boot` alone approves again every branch of a policy
    with no pcr condition, and is refused for a policy with one. So a revoked
    password or locality branch of a policy with a pcr condition cannot be
    approved again: bind its objects to a new policy to use that branch.
@@ -82,7 +83,11 @@ out:
    `xkmsctl tpm policy update unlock --branch next --reference-values image-v2.corim`.
    The server accepts only a CoRIM signed by its configured reference signer
    (`backends.tpm2.reference_signer`). Both the old and the new image now
-   satisfy the policy.
+   satisfy the policy. A PCR of the branch that the CoRIM does not cover keeps
+   its approved value. If the branch was revoked, or no signed approval
+   authenticates its stored values, the CoRIM must cover every PCR of the
+   branch. The CoRIM must state digests in the branch's PCR bank; a `sha1`
+   branch cannot be updated this way.
 3. `xkmsctl tpm policy verify unlock` shows `next` approved for `image-v2`.
 4. After the update, approve `current` the same way; the next update reuses
    `next`.
@@ -177,7 +182,8 @@ without one, on the machine's own TPM.
    state the policy approves; otherwise xKey asks for the password. From the
    CLI: `xkey tpm policy auto-unseal boot`.
 5. After a trusted firmware or kernel update, **Verify** shows, per branch,
-   which PCRs changed and **Update** re-approves the policy; nothing is re-sealed or
+   which PCRs changed and **Update** approves a branch from a signed
+   CoRIM (a policy with no pcr condition is approved again as it is); nothing is re-sealed or
    re-keyed. **Revoke** stops every object bound to the policy from opening
    without its password.
 6. **Delete** is refused, listing the objects, while anything — the barrier

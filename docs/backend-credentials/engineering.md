@@ -40,9 +40,9 @@ The transports never call `pkg/server/credentials` directly. They go through
 
 | Method | Behaviour | Source |
 |---|---|---|
-| `SubmitCredential(ctx, *transport.CredentialSubmitRequest)` | Platform-scope check, base64-decode `Value`, submit, return `{status: "accepted"}` | `:31-55` |
-| `GetCredentialStrategy(ctx)` | `{strategy, auto_unseal}`; no scope check | `:59-69` |
-| `ListCredentials(ctx)` | Platform-scope check, then names | `:74-83` |
+| `SubmitCredential(ctx, *transport.CredentialSubmitRequest)` | Platform-scope check, base64-decode `Value`, submit, return `{status: "accepted"}` | `:33-57` |
+| `GetCredentialStrategy(ctx)` | Platform-scope check, then `{strategy, auto_unseal, backend_pin_strategy}` | `:65-84` |
+| `ListCredentials(ctx)` | Platform-scope check, then names | `:95-104` |
 
 The service is installed with `XKMSService.SetCredentialService`
 (`pkg/xkms/service.go:351-353`), and `pkg/compose` calls it

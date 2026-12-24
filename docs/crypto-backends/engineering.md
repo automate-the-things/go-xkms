@@ -499,7 +499,7 @@ sets `WITH_AWS_S3` and `WITH_GLACIER`, `WITH_GCP` sets `WITH_GCP_STORAGE`, and
 The codec tags `codec_cbor codec_json codec_msgpack` are not toggles: they
 seed `BUILD_TAGS` (`Makefile:82`) because the qrdb DAO layer needs them. The
 toggles do not reach `TEST_TAGS` (`Makefile:408`), and a plain `go build`
-outside `make` passes no tags at all. `make show-backends` (`Makefile:4701`)
+outside `make` passes no tags at all. `make show-backends` (`Makefile:5760`)
 prints the key-backend toggles and the resulting `BUILD_TAGS`.
 
 `go-xkey/Makefile` has its own, smaller set: `WITH_PKCS11` (`go-xkey/Makefile:35`)

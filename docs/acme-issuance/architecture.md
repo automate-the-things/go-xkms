@@ -155,11 +155,15 @@ client → GET  /acme/directory              (URLs for everything else)
 `enroll-01`, the hardware path:
 
 ```
-joining node → POST /acme/new-order with a TCG-CSR-IDEVID identifier
+joining node → POST /acme/new-order with a permanent-identifier (its own address)
+  → node: builds a TCG-CSR-IDEVID over the key authorization, serves it over HTTP
+  → node: POST /acme/challenge/{id} (says "ready")
+  → server → node: GET /.well-known/acme-challenge/{token} → TCG-CSR-IDEVID
   → server: CATCGEnrollment.VerifyTCG_CSR_IDevIDBytes → (blob, secret, plain)
-  → server issues a TPM2_MakeCredential challenge carrying the blob
+  → server → node: POST /.well-known/acme-activation/{token} (blob, encrypted secret)
   → node: TPM2_ActivateCredential — only the TPM holding the EK can recover the secret
-  → node returns the secret; server finalizes and issues
+  → node returns the secret in the response; server compares it, challenge is valid
+  → node: POST /acme/order/{id}/finalize → certificate
 ```
 
 The node's certificate is therefore evidence that the private key is inside a

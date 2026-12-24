@@ -107,16 +107,22 @@ because they are the trust chain:
 
 1. **`POST /api/v1/attest`** (`AttestKey`, `xkms.attestKey`) — evidence that a
    key was generated inside this TPM.
-2. **`POST /api/v1/ca/tcg/{ek,sign-csr,enroll}`** — the CA verifying a TCG
-   CSR carrying an IDevID and issuing against it. `VerifyTCG_CSR_IDevIDBytes`
-   returns `(blob, secret, plain)`; the blob is a `TPM2_MakeCredential` payload
-   only the real TPM can activate.
+2. **`POST /api/v1/ca/tcg/enroll`, then `/enroll/complete`** — the CA verifies
+   a TCG CSR that carries an IDevID and returns a `TPM2_MakeCredential`
+   challenge only the real TPM can activate. The second call returns the
+   activated secret, and only then does the CA issue the IAK and IDevID
+   certificates. `POST /api/v1/ca/tcg/lak` issues a LAK certificate from
+   `TPM2_Certify` evidence made with the IAK. `/ca/tcg/ek` and
+   `/ca/tcg/sign-csr` carry no activation proof, so the CA refuses every call
+   to them (`ErrTCGEKActivationRequired`, `ErrTCGActivationRequired`); an EK
+   certificate is issued through ACME `endorse-01`.
 3. **ACME `enroll-01`** — the same `MakeCredential`/`ActivateCredential`
    exchange, wrapped in RFC 8555 so standard tooling can drive it.
 
-In all three the server never trusts an assertion: it encrypts a secret to the
-endorsement key and requires the TPM to produce it. For (2) and (3), that
-possession proof is not, by itself, provenance: before the CA generates the
+For enrollment in (2) and for (3) the server never trusts an assertion: it
+encrypts a secret to the endorsement key and requires the TPM to produce it.
+(1) returns a statement over the caller's nonce, which the caller verifies. The
+possession proof of (2) and (3) is not, by itself, provenance: before the CA generates the
 `TPM2_MakeCredential` payload or issues an IAK/IDevID, it separately verifies
 the EK certificate's chain against a configured TPM-manufacturer trust
 anchor and its tcg-kp-EKCertificate extended key usage

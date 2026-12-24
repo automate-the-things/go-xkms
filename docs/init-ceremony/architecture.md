@@ -29,7 +29,7 @@ interface (`CALifecycle`, `CAIssuer`, `CATrustChain`) wrapped by
    CA-issued certificate, bound by SPKI thumbprint) and persist the
    administrator credential (`admin-cert.pem`, `admin-key.pem`).
 4. Preflight, then enroll, the administrator's login factors (`mtls`, `piv`,
-   `pkcs11`, `fido2`), persisting each through the node's user auth-factor
+   `fido2`), persisting each through the node's user auth-factor
    store.
 5. Close the node so `xkmsd` can reopen the same Pebble directory.
 

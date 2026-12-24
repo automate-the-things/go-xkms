@@ -11,7 +11,7 @@ xkms carries no cluster status, membership or membership-mutation endpoint of
 its own on any transport. Those belong to go-qrdb's control plane: its
 `AdminService`, which the embedded node itself serves on its TLS Unix socket
 behind its authentication chain (go-qrdb `pkg/server/server.go`, enabled by
-`pkg/server/qrdb_node.go:85-89`), and the node's admin-plane `GET /peers`. `xkmsctl cluster` and `rebalance` (cli.md)
+`pkg/server/qrdb_node.go:82-101`), and the node's admin-plane `GET /peers`. `xkmsctl cluster` and `rebalance` (cli.md)
 speak that control plane directly. The former `GET /api/v1/cluster/status` and
 `GET /api/v1/cluster/members` REST routes re-hosted it and were removed.
 
@@ -79,9 +79,10 @@ has advertised nothing for that protocol.
 
 Each node publishes its own client-facing API endpoints (keyed by protocol:
 `rest`, `grpc`, `quic`, `mcp` — a protocol absent from the map means that
-node does not serve it) into the cluster registry, derived from
-`cluster.advertise_host` plus each enabled protocol's configured port —
-never derived from the Raft address by port arithmetic. The Unix socket is
+node does not serve it) into the cluster registry. go-qrdb builds
+them from the embedded node's own settings: the host of `raft_address` and
+the ports of the protocols that node serves. go-xkms has no setting for them.
+The Unix socket is
 never advertised (a socket path is only meaningful on the node that owns
 it). `xkmsctl cluster members` shows these endpoints per replica.
 

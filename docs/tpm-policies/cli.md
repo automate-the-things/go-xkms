@@ -14,7 +14,7 @@ owner-hierarchy authorization, needed only when the owner hierarchy has one;
 | `tpm policy describe <name> <text>` | `--tenant` | Replace the policy's description (`""` clears it) |
 | `tpm policy list` | `--tenant` | List policies |
 | `tpm policy get <name>` | `--tenant` | Show a policy, its branches with their PCR values, and approval |
-| `tpm policy update <name>` | `--branch <name>` with `--reference-values <corim>`, `--tenant` | Re-capture and re-approve after an expected platform change; with `--branch`, approve only that branch for the PCR values a signed CoRIM predicts, before the change |
+| `tpm policy update <name>` | `--branch <name>` with `--reference-values <corim>`, `--tenant` | With `--branch` and `--reference-values`, approve that branch for the PCR values a signed CoRIM predicts, before the change; with neither, re-approve a policy that has no pcr condition |
 | `tpm policy revoke <name>` | `--tenant` | Withdraw the approval |
 | `tpm policy verify <name>` | `--tenant` | Compare each branch with the live PCRs; exits non-zero on a mismatch or no approval |
 | `tpm policy delete <name>` | `--owner-auth`, `--tenant` | Delete a policy; refused while objects use it |
@@ -38,7 +38,7 @@ branch is an optional `name=NAME` and conditions, joined by `;`:
 | Element | Meaning |
 |---|---|
 | `name=NAME` | The branch's name: 1-64 letters, digits, `.`, `_` or `-`, unique within the policy; `branch-N` (N counted from 1) when omitted. `update --branch` and `verify` name branches this way |
-| `pcr=[BANK:]LIST` | The PCRs in `LIST` of `BANK` (`sha256` when omitted) hold the values captured at create or update |
+| `pcr=[BANK:]LIST` | The PCRs in `LIST` of `BANK` (`sha256` when omitted) hold the values captured at create, or those a signed branch update approved |
 | `auth_value` | The object's password is presented |
 | `locality=LIST` | The command comes from one of the TPM localities (0-4) in `LIST` |
 
@@ -54,7 +54,7 @@ xkmsctl tpm policy describe boot "firmware, Secure Boot and the boot loader"
 xkmsctl --backend tpm2 key generate signer --key-type signing --key-algorithm ecdsa --tpm-policy boot
 xkmsctl tpm policy objects boot
 xkmsctl key policy signer
-xkmsctl tpm policy update boot          # after a firmware or kernel update
+xkmsctl tpm policy update boot --branch branch-1 --reference-values image-v2.corim   # before a firmware or kernel update
 xkmsctl tenant tpm-mode acme vtpm
 ```
 
@@ -116,7 +116,7 @@ and `-o json` apply.
 | `xkey tpm policy describe <name> <text>` | | Replace the policy's description |
 | `xkey tpm policy list` | | Policies with their object counts; the built-in `platform` first |
 | `xkey tpm policy get <name>` | | A policy, its branches with their captured PCR values, and approval |
-| `xkey tpm policy update <name>` | `--branch <name>` with `--reference-values <corim>` | Re-capture and re-approve (no re-key); with `--branch`, approve only that branch from a signed CoRIM (server mode; local mode configures no reference signer) |
+| `xkey tpm policy update <name>` | `--branch <name>` with `--reference-values <corim>` | With `--branch` and `--reference-values`, approve that branch from a signed CoRIM, no re-key; with neither, re-approve a policy that has no pcr condition (server mode; local mode configures no reference signer) |
 | `xkey tpm policy revoke <name>` | | Withdraw the approval |
 | `xkey tpm policy verify <name>` | | Compare with the live PCRs; exits non-zero when not satisfied |
 | `xkey tpm policy delete <name>` | | Refused, listing them, while objects are bound |
@@ -129,7 +129,7 @@ and `-o json` apply.
 xkey tpm policy create boot --pcrs 0,7
 xkey tpm policy create boot-or-pin --branch 'pcr=0,7' --branch auth_value
 echo "$BARRIER_PASSWORD" | xkey tpm policy auto-unseal boot
-xkey tpm policy verify boot || xkey tpm policy update boot    # after a trusted firmware update
+xkey tpm policy verify boot || xkey tpm policy update boot --branch branch-1 --reference-values image-v2.corim   # after a trusted firmware update
 xkey --xkmsd-url grpcs://kms.example.com:9443 tpm policy list
 ```
 

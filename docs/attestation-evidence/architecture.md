@@ -191,10 +191,10 @@ is refused with `ErrMalformedDigest`, and any other algorithm with
 **Hook.** A backend registered with `RegisterExternalBackend`
 (`pkg/xkms/registry_external.go:54`, SPEC backend-registry) hands go-xkms the
 record through one optional capability on the backend contract,
-`types.SecurityEventProvider` (`pkg/types/types.go:1974`), in the
-`types.AttestingKeyProvider` pattern (`pkg/types/types.go:1936`). It embeds
+`types.SecurityEventProvider` (`pkg/types/types.go:1987`), in the
+`types.AttestingKeyProvider` pattern (`pkg/types/types.go:1949`). It embeds
 `KeyProvider` and adds one method, `AttestSecurityEvents(ctx, nonce)`, which
-returns a `types.SecurityEventEvidence` (`pkg/types/types.go:1958`): the
+returns a `types.SecurityEventEvidence` (`pkg/types/types.go:1971`): the
 record's encoded Claims-Set and the signed evidence that binds it to `nonce`,
 for `Verify`. It returns `ErrNotSupported` when the backend keeps no record. No backend implements it yet. The format is
 `pkg/attestation/securityevent`: the claim key `ClaimKey`

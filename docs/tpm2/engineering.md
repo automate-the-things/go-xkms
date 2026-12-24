@@ -321,8 +321,8 @@ before this layout must be regenerated.
   certificate from the certificate store or `IAKConfig.CertHandle` and drops
   the cached attributes. A step that finds nothing to remove is not an error.
   The IAK Policy NV Index stays, because `CreateIAK` rewrites it.
-  `xkey tpm iak create --force` calls it before `CreateIAK`. Without
-  `--force`, an existing IAK is refused with `ErrIAKAlreadyExists`.
+  A caller that replaces an IAK calls it before `CreateIAK`; go-xkms has no
+  separate error for an IAK that already exists.
 - **`CertifyKey`'s TPM2_Certify mechanics are shared by every signer, not
   duplicated per key.** `certifyKeyAs` (`attestation.go:94`) takes the
   signing key's attributes as a parameter; `CertifyKey` (signer: IAK),

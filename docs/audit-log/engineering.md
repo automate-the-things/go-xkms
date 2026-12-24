@@ -221,8 +221,9 @@ records after N days would be worse than one that grows.
   logger with its fields and actor, no identity folds onto the system tenant,
   and a sink failure surfaces as `*qrdbsdk.AuditGateError`.
 
-- **Transport** — `pkg/api/rest/handlers_transport_audit_test.go`; `pkg/api/grpc/service_transport_audit_test.go`,
-  `service_authz_test.go` (`TestAuthz_AuthorizeAuditWriteFailureFailsRequest`).
+- **Transport** — `pkg/api/rest/handlers_auth_audit_test.go` (PIV login and logout),
+  `pkg/api/rest/host_audit_test.go` (`TestNewHostServer_AuditLoggerRecordsRefusal`);
+  `pkg/api/grpc/service_authz_test.go` (`TestAuthz_AuthorizeAuditWriteFailureFailsRequest`).
 - **Subsystem audit** — `pkg/seal/audit_test.go`, `platform_sealer_test.go`
   (`TestPlatformSealer_{Seal,Unseal}_AuditWriteFailureFailsOperation`);
   `pkg/acme/server/handlers/audit_e2e_test.go` (one test per newly emitted
@@ -256,10 +257,9 @@ records after N days would be worse than one that grows.
   proving both that the wired logger receives the record and that a failing
   logger refuses the operation, end to end from that entry point.
 
-`handlers_transport_audit_test.go` and its gRPC counterpart are the ones that
-matter most: they assert that operations reaching the service through a
-transport are audited, which is what catches a new route added without an audit
-call.
+`handlers_auth_audit_test.go` and `service_authz_test.go` cover the transports:
+a login, a logout and an authorization decision are recorded, and the request
+fails when the audit write fails. A new route needs its own audit test.
 
 ## authz-xkey-uid0 (planned)
 

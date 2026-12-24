@@ -385,27 +385,35 @@ the second must fail as not-found
 (`TestPasswordGet_LockedSessionReturnsErrStoreLocked`,
 `pkg/xkms/servicer_password_test.go:1421`).
 
-## pairingproto-usb-export (planned)
+## pairingproto-usb-export
 
-The requirement in full behind the `pairingproto-usb-export` row of [SPEC.md](../SPEC.md). It is planned, not built.
+The detail behind the `pairingproto-usb-export` row of [SPEC.md](../SPEC.md).
 
-- `sdk/go/pairingproto` re-exports the raw USB accessory transport that
-  `pkg/pairingproto` already has: `USBTransport`, `USBTransportConfig`,
-  `DefaultUSBTransportConfig`, `NewUSBTransport` and the accessory identity
-  constants, behind the build tag `usb`.
-- Without the tag the same names exist and `NewUSBTransport` returns a typed
-  "built without USB support" error.
-- Nothing in the transport changes.
+- `sdk/go/pairingproto` re-exports the raw USB accessory transport of
+  `pkg/pairingproto` as aliases: `USBTransport`, `USBTransportConfig`,
+  `DefaultUSBTransportConfig`, `NewUSBTransport`, `ErrUSBUnavailable` and the
+  accessory identity constants `XKeyAOAManufacturer`, `XKeyAOAModel`,
+  `XKeyAOADescription` and `XKeyAOAVersion`.
+- The transport is compiled with the build tag `usb` and needs cgo and libusb.
+  Without the tag the same names exist; `NewUSBTransport` returns nil and
+  `ErrUSBUnavailable`, and every operation of a `USBTransport` returns
+  `ErrUSBUnavailable`. Match it with `errors.Is`.
+- The transport frames messages and does not encrypt or authenticate them. The
+  caller runs the Noise handshake (`PerformHandshake`) over it. The encrypted
+  USB transport is `sdk/go/transport/usb`.
 
 Tests:
 
-- The SDK compiles with and without the tag, and the stub returns the typed
-  error.
+- `TestPairingUSBVariants`
+  (`internal/buildgates/pairing_usb_variants_test.go`) builds and tests
+  `pkg/pairingproto` and `sdk/go/pairingproto` with and without the tag. The
+  tagged cases need cgo, `libusb-1.0-0-dev` and pkg-config.
+- `sdk/go/pairingproto/usb_stub_test.go` checks that a build without the tag
+  returns `ErrUSBUnavailable`.
 
 Parent: `password-vault-usb`.
 
-Consumer: go-xkey `e2eprobe-usb`, since only the Noise-wrapped
-`sdk/go/transport/usb` is public today.
+Consumer: go-xkey `e2eprobe-usb`.
 
 ## Observability
 

@@ -109,10 +109,11 @@ See [`../platform-secrets/`](../platform-secrets/).
 
 ## Scope
 
-Submitting and listing credentials is **platform-scoped**. A tenant-scoped
-caller is refused with `*xkms.TenantBindingError`, which reads as not-found
-(`qrdbsdk.IdentityIsSystemTenant`, `pkg/xkms/servicer_credentials.go:35`, `:78`).
-Reading the strategy has no scope check (`servicer_credentials.go:59-69`).
+Submitting credentials, listing them and reading the strategy are
+**platform-scoped**. A tenant-scoped caller is refused with
+`*xkms.TenantBindingError`, which reads as not-found
+(`qrdbsdk.IdentityIsSystemTenant`, `pkg/xkms/servicer_credentials.go:35`, `:67`,
+`:97`).
 
 ## Rejected alternatives
 

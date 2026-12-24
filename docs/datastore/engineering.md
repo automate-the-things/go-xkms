@@ -624,8 +624,17 @@ to open, and stays outside it by construction, not by omission:
 | First-boot administrator credential | `pkg/server/firstboot.go`, under `Datastore.Path` | Persisted by `xkmsd init`, a one-shot ceremony that runs before `xkmsd` ever opens the datastore for API traffic |
 | TPM2 node-barrier seal strategy's own key | `embeddednode.KeyDirSubdir` ("tpm2-keys"), under `Datastore.Path` (`embeddednode.ResolveTPM2KeyDir`); also `pkg/seal/autodetect.go`'s `TPM2ProbeConfig.KeyDir` for the same strategy's autodetect probe (xkey, cluster CA key protection, quicbaas) | This key seals (and can unseal) the datastore's own barrier; it cannot itself live inside the store it protects |
 
-All four resolve their root from `cfg.Datastore.Path`, not a separate
+All of them resolve their root from `cfg.Datastore.Path`, not a separate
 configuration knob — there is still exactly one path an operator names.
+
+Two more things stay in files, although they are not needed before the
+datastore opens:
+
+- The PIN state, in the `pin` directory under `Datastore.Path`
+  (`pkg/server/pin_manager.go`). See
+  [pin-management](../pin-management/engineering.md).
+- The ACME server's audit trail, in its own log file (`cmd/xkmsd/acme.go`,
+  `pkg/acme/audit/logger.go`). See [audit-log](../audit-log/engineering.md).
 
 ## Secrets that intentionally leave the server, not a datastore gap
 
