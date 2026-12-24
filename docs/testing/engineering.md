@@ -148,6 +148,7 @@ because those runners need no Go of their own.
 ## Testing Guides
 
 - [Docker Testing](#docker-integration-testing-guide) - Using Docker for isolated integration tests
+- [CI Coverage](ci-coverage.md) - Which event (pull request, merge group, push, nightly) runs which suite
 - [Integration Tests](#integration-test-suites) - Writing and running integration tests
 - [Live-Backend E2E](#live-backend-e2e-testing) - Playwright against a real xkey app and xkms-server
 - [Parity Matrix](#xkey-gui-cli-and-xkmsctl-parity-matrix) - GUI / CLI / xkmsctl operations and their live-test status
@@ -683,7 +684,7 @@ dead runner left behind, and ends with `make clean-test-containers` under
 `if: always()`. The job runs on a push to `main`, a merge-queue run, a
 schedule or `workflow_dispatch`, and on a pull request labelled `ci:full`;
 on a pull request it also needs a changed file that matches the integration
-paths.
+paths. [CI coverage](ci-coverage.md) lists every suite by event.
 
 #### CI images
 
