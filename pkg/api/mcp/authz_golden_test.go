@@ -114,6 +114,28 @@ func TestMethodPermissions_PINAndPIVMethodsNameQRDBPermissions(t *testing.T) {
 	assert.Equal(t, want, got, "the pin:* and piv:* methods must name a qrdbsdk.PermissionPIN*/PermissionPIV* constant")
 }
 
+// TestMethodPermissions_SSHMethodsNameQRDBPermissions pins the ssh.* methods
+// to go-qrdb's own PermissionSSH* constants through handlePermission.
+func TestMethodPermissions_SSHMethodsNameQRDBPermissions(t *testing.T) {
+	sites, err := authzscan.ScanMap(".", "rpcMethods", "", "handlePermission")
+	require.NoError(t, err, "scanning the methods for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Pair(), "ssh:") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for method, pair := range goldenMethodPermissions {
+		if strings.HasPrefix(pair, "ssh:") {
+			want[method] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the ssh.* methods must name a qrdbsdk.PermissionSSH* constant")
+}
+
 // TestMethodPermissions_NoRawLiterals proves no handle(...) entry in
 // rpcMethods spells its resource or action as a string literal. authzscan.ScanMap
 // returns a *authzscan.RawLiteralError the moment it sees one, so a
