@@ -32,7 +32,7 @@ binary_layer() {
 
 pack_layer() {
     local content=$1 dest=$2 layer binary config manifest amd arm index
-    local name=${4:-xkmsd} arm_payload=${5:-'\x7fELFgo/build/constraint'}
+    local name=${4:-xkmsd} arm_payload=${5:-'\x7fELF\0go/build/build.go\0'}
     rm -rf "$tmp/layout"
     mkdir -p "$tmp/layout/blobs/sha256"
     printf '{"imageLayoutVersion":"1.0.0"}' > "$tmp/layout/oci-layout"
@@ -95,7 +95,7 @@ fi
 for name in xkmsd xkmsctl; do
     # Both binaries link the Vault API, whose sudo paths contain /pki/root/.
     pack_layer apt "$tmp/clean.tar" both "$name" \
-        '\x7fELFgo/build/constraint\0/pki/root/sign-self-issued\0^/pki/root/sign-self-issued$' >/dev/null
+        '\x7fELF\0go/build/build.go\0/pki/root/sign-self-issued\0^/pki/root/sign-self-issued$' >/dev/null
     bash scripts/repro-compare-images.sh "$name" "$tmp/clean.tar" "$tmp/clean.tar"
     pack_layer apt "$tmp/leaky.tar" both "$name" '\x7fELF\0/build/cmd/leak.go' >/dev/null
     cp "$tmp/leaky.tar" "$tmp/leaky-copy.tar"
@@ -127,7 +127,7 @@ refuse_builder_path '\x7fELFclean/build/cmd/leak.go' /build/
 refuse_builder_path '\x7fELFclean/root/go/leak.go' /root/
 
 # Each harmless text passes alone and hides no builder path next to it.
-for text in go/build/constraint /pki/root/sign-self-issued; do
+for text in '\0go/build/build.go\0' '\0go/build/gc.go\0' /pki/root/sign-self-issued /pki/root/sys/seal; do
     pack_layer apt "$tmp/clean.tar" both xkmsd "\x7fELFclean$text" >/dev/null
     bash scripts/repro-compare-images.sh xkmsd "$tmp/clean.tar" "$tmp/clean.tar"
     refuse_builder_path "\x7fELF$text/build/cmd/leak.go" /build/
@@ -135,7 +135,8 @@ for text in go/build/constraint /pki/root/sign-self-issued; do
     refuse_builder_path "\x7fELF/build/cmd/leak$text" /build/
 done
 # Only the whole text is harmless, not its start.
-refuse_builder_path '\x7fELFgo/build/cmd/leak.go' /build/
+refuse_builder_path '\x7fELF\0go/build/cmd/leak.go' /build/
+refuse_builder_path '\x7fELFcargo/build/build.go\0' /build/
 refuse_builder_path '\x7fELF/pki/root/go/leak.go' /root/
 
 pack_layer apt "$tmp/missing.tar" both xkmsd missing >/dev/null
