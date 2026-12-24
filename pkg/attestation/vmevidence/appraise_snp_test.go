@@ -352,6 +352,7 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 	delta := partial(asn1.ObjectIdentifier{2, 5, 29, 27}, true, baseNumber)
 	lenientDelta := partial(asn1.ObjectIdentifier{2, 5, 29, 27}, false, baseNumber)
 	scoped := partial(asn1.ObjectIdentifier{2, 5, 29, 28}, true, onlyUserCerts)
+	lenientScope := partial(asn1.ObjectIdentifier{2, 5, 29, 28}, false, onlyUserCerts)
 
 	cases := []struct {
 		name string
@@ -377,6 +378,7 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 		{name: "ARK's CRL is a delta list", coll: milan(arkCRL(t, f, delta)), want: vmevidence.ErrCollateral},
 		{name: "ARK's CRL is a delta list not marked critical", coll: milan(arkCRL(t, f, lenientDelta)), want: vmevidence.ErrCollateral},
 		{name: "ARK's CRL has a limited scope", coll: milan(arkCRL(t, f, scoped)), want: vmevidence.ErrCollateral},
+		{name: "ARK's CRL has a limited scope not marked critical", coll: milan(arkCRL(t, f, lenientScope)), want: vmevidence.ErrCollateral},
 		{name: "ARK's complete CRL beside a delta list", coll: milan(arkCRL(t, f, currentCRL()), arkCRL(t, f, delta)), want: vmevidence.ErrCollateral},
 		{name: "ASK's CRL is a delta list", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, delta)), want: vmevidence.ErrCollateral},
 		{name: "ASK's CRL has a limited scope", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, scoped)), want: vmevidence.ErrCollateral},

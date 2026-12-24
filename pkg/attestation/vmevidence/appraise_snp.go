@@ -437,20 +437,26 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 	return nil
 }
 
-// oidDeltaCRLIndicator marks a CRL that lists only the changes since a base
-// CRL (RFC 5280 section 5.2.4).
-var oidDeltaCRLIndicator = asn1.ObjectIdentifier{2, 5, 29, 27}
+// The extensions that mark a CRL as partial: a delta CRL lists only the
+// changes since a base CRL, and an issuing distribution point states a scope
+// (RFC 5280 sections 5.2.4 and 5.2.5).
+var (
+	oidDeltaCRLIndicator        = asn1.ObjectIdentifier{2, 5, 29, 27}
+	oidIssuingDistributionPoint = asn1.ObjectIdentifier{2, 5, 29, 28}
+)
 
 // checkCompleteCRL refuses a CRL that may leave out a certificate its issuer
-// revoked: a delta CRL, or one with a critical extension. The appraisal
-// evaluates no CRL extension, and a critical one, such as an issuing
-// distribution point, can limit what the list covers.
+// revoked: a delta CRL or one with an issuing distribution point, marked
+// critical or not, and one with any other critical extension, because the
+// appraisal evaluates no CRL extension.
 func checkCompleteCRL(crl *x509.RevocationList) error {
 	for _, ext := range crl.Extensions {
-		if ext.Id.Equal(oidDeltaCRLIndicator) {
+		switch {
+		case ext.Id.Equal(oidDeltaCRLIndicator):
 			return errors.New("a delta CRL is not a complete list")
-		}
-		if ext.Critical {
+		case ext.Id.Equal(oidIssuingDistributionPoint):
+			return errors.New("a CRL with an issuing distribution point is not a complete list")
+		case ext.Critical:
 			return fmt.Errorf("critical extension %s is not evaluated", ext.Id)
 		}
 	}
