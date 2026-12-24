@@ -418,6 +418,16 @@ inside its own container.
     running until the replacement's command socket actually accepts
     connections -- the same readiness wait the first `Start` performs --
     so a client never dials a socket swtpm has not created yet.
+  - `Stop` sends SIGTERM, on which swtpm saves its state, waits up to 5
+    seconds, then sends SIGKILL and waits up to 5 seconds more. It sends
+    SIGKILL at once if SIGTERM cannot be sent. If the process is still not
+    known to have ended, `Stop` returns a `*StopError` with the cause and
+    the manager keeps the vTPM: it does not restart it, refuses a start of
+    the same ID with a `*StartError` until the process has ended, and
+    accepts another `Stop`, also after `Close`. `StopInstance` has the same
+    bound. A process that never became ready, at a start or a restart, is
+    killed and gets the same 5 seconds; nothing replaces it before it has
+    ended.
   - **Named instances** run beside the tenant vTPMs (`StartInstance`,
     `StopInstance`, `InstanceStatus`, `InstanceTransport`). Each has its own
     ID `instance:<name>` (no tenant can take it, since a tenant ID with `:`
@@ -427,8 +437,11 @@ inside its own container.
     user another instance is bound to. The generation record binds the name
     to its user, so a later start as a different user is refused before
     anything is created, and a start of a running instance as another user
-    is refused with `ErrRunAsConflict`. The user owns a private 0700 socket
-    directory, and its 0700 state directory only while its process runs:
+    is refused with `ErrRunAsConflict`. The manager owns the instance's
+    socket directory, which is 0700, or 0711 in `qemu` mode so that QEMU,
+    running as the instance's user, can reach the control socket. The user
+    owns the 0600 socket in it, and its 0700 state directory only while its
+    process runs:
     from each exit until the next start has checked the state, the manager
     owns it (it is parked), and every regular state file in it is the
     manager's, 0600; a hard-linked state file is refused. Named instances
@@ -466,8 +479,9 @@ inside its own container.
     or a manager that died while the instance ran, leaves it (kept in memory
     as well if it cannot be written again). Every later start is then
     refused with `*StateMismatchError` (`Unrecorded`) until an operator
-    resolves it. `Close` waits for every stop in flight to release its
-    instance and reports that stop's failure. The
+    resolves it. `Close` stops one vTPM after another, each within the bound
+    of `Stop`, waits for every stop in flight, and reports every failure,
+    including a process that is not known to have ended. The
     digest
     refuses a link or other non-regular entry in the state directory and a
     state file over 16 MiB. Tenant vTPMs keep no record, so state written
@@ -527,8 +541,8 @@ inside its own container.
     is unsealed on each start.
   - Layout and modes: tenant state stays `<StateDir>/<id>`. Named
     instances use `<StateDir>/:instances/<name>` (parent 0711, state
-    directory 0700, files 0600) and `<RunDir>/:instances/<name>` (0700,
-    sockets 0600); records and markers live in the 0700
+    directory 0700, files 0600) and `<RunDir>/:instances/<name>` (the
+    manager's, 0700, or 0711 in `qemu` mode; sockets 0600); records and markers live in the 0700
     `<StateDir>/:generations` (`<id>.json`, `<id>.uid`,
     `<id>.unrecorded`); the manager locks are
     `<StateDir>/:instances/:manager.lock` and
