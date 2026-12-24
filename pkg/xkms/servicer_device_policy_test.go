@@ -35,8 +35,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -672,4 +674,32 @@ func TestDeviceSharePolicy_KeyQuota(t *testing.T) {
 	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("b"))
 	require.NoError(t, err, "an existing policy is updated at the limit")
 	assert.Equal(t, uint64(2), currentPolicySerial(t, svc, ctx))
+}
+
+func TestDeviceSharePolicy_OperatorAlgorithmRefusal(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	e := &policyEnforcer{svc: svc, store: store, revisions: map[string]uint64{}}
+	deny := []string{string(types.SigECDSAWithSHA256)}
+	e.operator(t, cryptoagility.UseSignedDocument, deny)
+
+	b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	require.NoError(t, err)
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
+	assert.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	_, err = findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+	assert.ErrorIs(t, err, ErrKeyNotFound)
+	_, err = svc.FetchDeviceSharePolicy(ctx)
+	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
+
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
+	require.NoError(t, err)
+
+	e.operator(t, cryptoagility.UseSignedDocument, deny)
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("second"))
+	assert.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx))
 }

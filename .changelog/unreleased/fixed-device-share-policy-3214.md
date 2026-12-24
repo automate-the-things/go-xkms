@@ -1,0 +1,1 @@
+- **Device-share policy signing enforces the configured algorithm policy.** The service refuses Ed25519 before provisioning or using a tenant's policy key when the operator or tenant policy disallows it (#3214).
