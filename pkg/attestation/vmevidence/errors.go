@@ -57,6 +57,15 @@ var (
 	// not name.
 	ErrMeasurement = errors.New("vmevidence: launch measurement not in the reference values")
 
+	// ErrCollateral reports revocation collateral the tenant's cache does
+	// not hold, cannot be read, does not parse, is not signed by the
+	// chain's root, or is stale.
+	ErrCollateral = errors.New("vmevidence: revocation collateral missing, stale or unauthenticated")
+
+	// ErrRevoked reports a signing chain with a certificate on its
+	// issuer's revocation list.
+	ErrRevoked = errors.New("vmevidence: signing chain revoked")
+
 	// ErrUnbound reports an appraisal asked with no challenge, protocol or
 	// recipient key for the REPORT_DATA to bind.
 	ErrUnbound = errors.New("vmevidence: nothing to bind the report data to")
