@@ -8,12 +8,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gorilla/mux"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -127,7 +130,7 @@ func TestApproveTenantEndorsement_HookAllows(t *testing.T) {
 			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 			assert.Equal(t, []endorsement.ApprovalHookRequest{{
 				Request:  shown,
-				Approver: endorsement.Endorser{Tenant: "tenant-1", Principal: "admin-user-1"},
+				Approver: endorsement.Endorser{Tenant: "tenant-1", Principal: "admin-user-1", Basis: basis},
 				Basis:    basis,
 			}}, host.asked)
 			assert.Equal(t, []int{0}, host.storedWhenAsked, "the hook is asked before the approval is stored")
@@ -209,6 +212,16 @@ func TestApproveTenantEndorsement_NoHook(t *testing.T) {
 	}
 }
 
+// approveWithContext is tenant-1's admin approving over a connection whose
+// context is ctx.
+func approveWithContext(ctx context.Context, h *TenantHandlers, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/tenants/tenant-1/endorsements", strings.NewReader(body))
+	req = addUserToRequest(mux.SetURLVars(req, map[string]string{"id": "tenant-1"}), createAdminUser("tenant-1"))
+	w := httptest.NewRecorder()
+	h.ApproveTenantEndorsement(w, req)
+	return w
+}
+
 // An approval is audited before it is stored. One that then is not stored is
 // not told, and a second record says it failed, also when the caller hung up
 // meanwhile. The answer is the store's, whether or not the second record could
@@ -248,17 +261,122 @@ func TestApproveTenantEndorsement_NotStored(t *testing.T) {
 				assert.Equal(t, []auditRecord{success}, host.trail.records, "the approval is audited before it is stored")
 				hangUp()
 			}
-			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/tenants/tenant-1/endorsements", strings.NewReader(approveBody(t, encoded)))
-			req = addUserToRequest(mux.SetURLVars(req, map[string]string{"id": "tenant-1"}), createAdminUser("tenant-1"))
-			w := httptest.NewRecorder()
 
-			host.handlers(t).ApproveTenantEndorsement(w, req)
+			w := approveWithContext(ctx, host.handlers(t), approveBody(t, encoded))
 
 			requireProblem(t, w, tc.status, tc.problem, tc.detail)
 			assert.Equal(t, 1, puts)
 			assert.Len(t, host.asked, 1)
 			assert.Empty(t, host.told)
 			assert.Equal(t, want, host.trail.records)
+		})
+	}
+}
+
+// A caller that hangs up while the approval is stored does not end the store's
+// call: the approval is stored, and the host is told.
+func TestApproveTenantEndorsement_CallerHangsUp(t *testing.T) {
+	host := newApprovalHost()
+	shown, encoded := shownEndorsementRequest(t)
+	ctx, hangUp := context.WithCancel(t.Context())
+	defer hangUp()
+	host.store.onPut = hangUp
+
+	w := approveWithContext(ctx, host.handlers(t), approveBody(t, encoded))
+
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	assert.Len(t, host.store.puts, 1)
+	assert.Zero(t, host.store.reads, "a stored approval is not read back")
+	assert.Len(t, host.told, 1)
+	assert.Equal(t, []auditRecord{approvalRecord(shown, endorsement.BasisEndorsed, nil)}, host.trail.records)
+}
+
+// putOnlyApprovals is an approval store that cannot be read.
+type putOnlyApprovals struct{ EndorsementApprovalStore }
+
+// When the store fails without telling whether it wrote, the approval is read
+// back: the answer, the second record and the event follow what is stored, and
+// where that cannot be read, the record and the answer say that it is unknown.
+func TestApproveTenantEndorsement_StoreAnswerLost(t *testing.T) {
+	const (
+		failed  = "Failed to store the endorsement approval"
+		exists  = "This EK already has an approval waiting for its endorse-01 order"
+		unknown = "It is unknown whether the endorsement approval was stored"
+	)
+	lost := &endorsement.StoreError{Op: "put", Key: "ek", Err: context.Canceled}
+	refused := &endorsement.StoreError{Op: "put", Key: "ek", Err: qrdbsdk.ErrKVNotApplied}
+	unreadable := errors.New("qrdb unavailable")
+	another := func(change func(*endorsement.Approval)) func(endorsement.Approval) []endorsement.Approval {
+		return func(own endorsement.Approval) []endorsement.Approval {
+			change(&own)
+			return []endorsement.Approval{own}
+		}
+	}
+	alreadyApproved := fmt.Errorf("%w (the store failed: %w)", endorsement.ErrApprovalExists, lost)
+	cases := []struct {
+		name    string
+		putErr  error
+		commits bool
+		readErr error
+		putOnly bool
+		// held is what the store holds before, given the approval made.
+		held func(own endorsement.Approval) []endorsement.Approval
+		// reason is the second record's; nil means the approval is a success.
+		reason error
+		status int
+		detail string
+		reads  int
+	}{
+		{name: "committed", putErr: lost, commits: true, status: http.StatusCreated, reads: 1},
+		{name: "not committed", putErr: lost, reason: lost, status: http.StatusInternalServerError, detail: failed, reads: 1},
+		{name: "not applied", putErr: refused, readErr: unreadable, reason: refused, status: http.StatusInternalServerError, detail: failed},
+		{name: "read fails", putErr: lost, commits: true, readErr: unreadable,
+			reason: approvalUnknown(lost, unreadable), status: http.StatusInternalServerError, detail: unknown, reads: 1},
+		{name: "store without a read", putErr: lost, commits: true, putOnly: true,
+			reason: approvalUnknown(lost, errNoApprovalRead), status: http.StatusInternalServerError, detail: unknown},
+		{name: "another admin's approval", putErr: lost, held: another(func(a *endorsement.Approval) { a.Principal = "admin-user-2" }),
+			reason: alreadyApproved, status: http.StatusConflict, detail: exists, reads: 1},
+		{name: "an earlier approval", putErr: lost, held: another(func(a *endorsement.Approval) { a.ApprovedAt = a.ApprovedAt.Add(-time.Second) }),
+			reason: alreadyApproved, status: http.StatusConflict, detail: exists, reads: 1},
+		{name: "another request's approval", putErr: lost, held: another(func(a *endorsement.Approval) { a.Nonce = []byte("another nonce") }),
+			reason: alreadyApproved, status: http.StatusConflict, detail: exists, reads: 1},
+		{name: "an approval with another basis", putErr: lost, held: another(func(a *endorsement.Approval) { a.Basis = endorsement.BasisTOFU }),
+			reason: alreadyApproved, status: http.StatusConflict, detail: exists, reads: 1},
+		{name: "another device's approval", putErr: lost, held: another(func(a *endorsement.Approval) { a.MAC = []byte{2, 0, 0, 0, 0, 1} }),
+			reason: alreadyApproved, status: http.StatusConflict, detail: exists, reads: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			host := newApprovalHost()
+			shown, encoded := shownEndorsementRequest(t)
+			own, err := endorsement.Approve(shown, endorsement.Endorser{Tenant: "tenant-1", Principal: "admin-user-1"}, endorsementApprovedAt)
+			require.NoError(t, err)
+			if tc.held != nil {
+				host.store.puts = tc.held(own)
+			}
+			host.store.err, host.store.commits, host.store.readErr = tc.putErr, tc.commits, tc.readErr
+			h := host.handlers(t)
+			if tc.putOnly {
+				h.WithEndorsementApprovals(putOnlyApprovals{host.store})
+			}
+
+			w := approveEndorsement(h, "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
+
+			assert.Equal(t, tc.reads, host.store.reads)
+			want := []auditRecord{approvalRecord(shown, endorsement.BasisEndorsed, nil)}
+			if tc.reason == nil {
+				require.Equal(t, tc.status, w.Code, w.Body.String())
+				assert.Equal(t, want, host.trail.records)
+				assert.Equal(t, []endorsement.ApprovalEvent{{Approval: own, EKPublic: shown.EKPublic}}, host.told)
+				return
+			}
+			problem := problemInternal
+			if tc.status == http.StatusConflict {
+				problem = problemConflict
+			}
+			requireProblem(t, w, tc.status, problem, tc.detail)
+			assert.Equal(t, append(want, approvalRecord(shown, endorsement.BasisEndorsed, tc.reason)), host.trail.records)
+			assert.Empty(t, host.told)
 		})
 	}
 }

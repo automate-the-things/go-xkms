@@ -207,7 +207,10 @@ Each approval is recorded in the ACME audit trail as `ENDORSEMENT_APPROVED`,
 with the approver as the actor, before it is stored. When the record cannot be
 written, the route answers 500 and stores nothing. When the approval then
 cannot be stored, or the EK already has one, a second record has the result
-`failure` and the reason. The hooks are Go
+`failure` and the reason. When the store fails without telling whether it wrote
+and the approval cannot be read back either, the route answers 500 and the
+reason of that second record says that it is unknown whether the approval was
+stored. The hooks are Go
 functions of the host's process: the standalone xkmsd registers none, and it
 keeps no device configurations yet (row `device-configuration`).
 
