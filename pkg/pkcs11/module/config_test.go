@@ -731,6 +731,27 @@ unknown_key = value
 		}
 	})
 
+	t.Run("unknown key is reported by its line number", func(t *testing.T) {
+		configFile := filepath.Join(t.TempDir(), "pkcs11.conf")
+		content := "target = localhost:9000\nuser_pin: opened=sesame\n"
+		if err := os.WriteFile(configFile, []byte(content), 0600); err != nil {
+			t.Fatalf("failed to write config file: %v", err)
+		}
+
+		_, err := LoadFromFile(configFile)
+		if !errors.Is(err, ErrConfigFileParse) {
+			t.Fatalf("LoadFromFile() error = %v, want ErrConfigFileParse", err)
+		}
+		if !strings.Contains(err.Error(), "line 2: unknown configuration key") {
+			t.Errorf("LoadFromFile() error = %q, want the number of the line", err)
+		}
+		for _, text := range []string{"user_pin", "opened", "sesame"} {
+			if strings.Contains(err.Error(), text) {
+				t.Errorf("LoadFromFile() error = %q repeats %q from the line", err, text)
+			}
+		}
+	})
+
 	t.Run("invalid timeout duration", func(t *testing.T) {
 		tempDir := t.TempDir()
 		configFile := filepath.Join(tempDir, "pkcs11.conf")

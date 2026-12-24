@@ -787,7 +787,8 @@ func (c *Config) setField(key, value string) error {
 	case "piv_backends":
 		c.PIVBackends = parsePIVBackends(value)
 	default:
-		return &errs.Message{Msg: fmt.Sprintf("unknown configuration key: %s", key)}
+		// The key is not repeated: in "user_pin: a=b" it holds part of the value.
+		return &errs.Message{Msg: "unknown configuration key"}
 	}
 	return nil
 }
