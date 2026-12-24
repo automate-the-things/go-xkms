@@ -627,8 +627,10 @@ The crypto policy governs `signature_algorithm`, under the use
 (`pkg/config/attestation_results.go`) passes the operator's and the
 tenant's policy. An algorithm outside a policy, or one a policy has retired
 for new use, is refused with `ErrNoAllowedAlgorithm` before the probe, so
-the key signs nothing. An invalid policy is refused the same way. xkmsd
-passes none yet, so its algorithm is checked against the key only.
+the key signs nothing. An invalid policy is refused with `ErrInvalidPolicy`.
+Both errors are wrapped in `ErrAttestationResults`. The policy is asked when
+the issuer is built, not for each result it signs. xkmsd passes none yet, so
+its algorithm is checked against the key only.
 
 ## vTPM layer appraisal
 

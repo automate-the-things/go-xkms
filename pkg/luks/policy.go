@@ -201,10 +201,6 @@ func (p VolumeParams) choose(policies []*cryptoagility.Policy) (VolumeParams, er
 	return VolumeParams{}, fmt.Errorf("%w: %w", ErrAlgorithmNotAllowed, errors.Join(errs...))
 }
 
-// permitKeyslots returns the keyslots of slots, in their order, whose header
-// values the policies permit to open now, or the refusals when they permit
-// none. With
-// no policy it returns slots.
 // headerValues are the names a LUKS2 header stores that go-luks2's listing
 // does not repeat as they are: it lists an unknown KDF as PBKDF2 and leaves
 // out a segment's integrity mode.
@@ -251,6 +247,10 @@ func readHeaderValues(h *luks2.Header) (headerValues, error) {
 	return values, nil
 }
 
+// permitKeyslots returns the keyslots of slots, in their order, whose header
+// values the policies permit to open now, or the refusals when they permit
+// none. A keyslot h does not have is luks2.ErrKeyslotNotFound, as it is when
+// go-luks2 opens the volume. With no policy it returns slots.
 func permitKeyslots(h *luks2.Header, slots []int, integrity string, policies []*cryptoagility.Policy) ([]int, error) {
 	if !listed(policies, cryptoagility.UseLUKS2Cipher, cryptoagility.UseLUKS2KeySize,
 		cryptoagility.UseLUKS2KDF, cryptoagility.UseLUKS2Integrity) {
@@ -292,9 +292,10 @@ func permitKeyslots(h *luks2.Header, slots []int, integrity string, policies []*
 	return permitted, nil
 }
 
-// permitKeyslot checks one keyslot: kdf, its stored KDF name, and the cipher of each data
-// segment under the volume key the keyslot holds. A value that is no name of
-// its use, an empty one too, is outside every policy over that use.
+// permitKeyslot checks one keyslot: kdf, its stored KDF name, and the cipher
+// of each data segment under the volume key the keyslot holds. A value that
+// is no name of its use, an empty one too, is outside every policy over that
+// use.
 func permitKeyslot(h *luks2.Header, slot luks2.KeyslotInfo, kdf string, now time.Time, policies []*cryptoagility.Policy) error {
 	if err := permitValue(cryptoagility.UseLUKS2KDF, kdf, nil, now, policies); err != nil {
 		return err
