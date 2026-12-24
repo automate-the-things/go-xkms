@@ -15,6 +15,7 @@ package embedded
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -75,5 +76,71 @@ func TestCallContext_MarksEveryCallLocalAndKeepsItsCaller(t *testing.T) {
 			assert.Equal(t, tt.identity, svc.identity)
 			assert.Equal(t, tt.actor, svc.actor)
 		})
+	}
+}
+
+// TestNewAs_KeepsItsOwnCopyOfTheCaller proves a change the host makes to its
+// identity after NewAs, to a field or inside a slice or map, does not reach
+// the transport's calls.
+func TestNewAs_KeepsItsOwnCopyOfTheCaller(t *testing.T) {
+	newCaller := func() *auth.Identity {
+		id := &auth.Identity{
+			Subject:          "embedded-host",
+			TenantID:         "tenant-h",
+			Roles:            []string{"reader"},
+			Groups:           []string{"hosts"},
+			ScopePermissions: []string{"keys:read"},
+			Metadata:         map[string]string{"source": "cli"},
+			Attributes:       map[string]string{"site": "a"},
+		}
+		id.RoleBindings = append(id.RoleBindings, struct{ RoleID, TenantID string }{"reader", "tenant-h"})
+		return id
+	}
+	caller := newCaller()
+	svc := &callerService{}
+	tr, err := NewAs(svc, caller)
+	require.NoError(t, err)
+
+	caller.TenantID = "tenant-x"
+	caller.Roles[0] = "admin"
+	caller.Groups[0] = "admins"
+	caller.RoleBindings[0].RoleID = "admin"
+	caller.ScopePermissions[0] = "*:*"
+	caller.Metadata["source"] = "changed"
+	caller.Attributes["site"] = "changed"
+
+	_, _ = tr.Rewrap(context.Background(), &transport.RewrapRequest{})
+	require.True(t, svc.reached)
+	assert.Equal(t, newCaller(), svc.identity)
+}
+
+// TestCopyIdentity_CoversEveryReferenceField fills every slice and map of an
+// identity and proves the copy shares none, so a field go-qrdb adds to
+// Identity is copied too.
+func TestCopyIdentity_CoversEveryReferenceField(t *testing.T) {
+	id := &auth.Identity{}
+	src := reflect.ValueOf(id).Elem()
+	for i := range src.NumField() {
+		if f := src.Field(i); f.CanSet() {
+			switch f.Kind() {
+			case reflect.Slice:
+				f.Set(reflect.MakeSlice(f.Type(), 1, 1))
+			case reflect.Map:
+				f.Set(reflect.MakeMap(f.Type()))
+			}
+		}
+	}
+
+	dst := reflect.ValueOf(copyIdentity(id)).Elem()
+	for i := range src.NumField() {
+		name := src.Type().Field(i).Name
+		switch f := src.Field(i); f.Kind() {
+		case reflect.Slice, reflect.Map:
+			require.True(t, f.CanSet(), "%s is an unexported reference field", name)
+			assert.NotEqual(t, f.Pointer(), dst.Field(i).Pointer(), "%s is shared", name)
+		case reflect.Pointer, reflect.Interface, reflect.Func, reflect.Chan:
+			// A host cannot change what an unexported field refers to.
+			assert.False(t, f.CanSet(), "%s is shared", name)
+		}
 	}
 }
