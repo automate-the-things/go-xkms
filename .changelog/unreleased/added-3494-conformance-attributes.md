@@ -1,0 +1,1 @@
+- **The key backend conformance suite covers every `Capabilities` flag.** `pkg/backend/conformance` gains the `Attestation`, `ECIES`, `HardwareBacked` and `SecurityLevel` sections. A claimed attestation must be signed by another key over the caller's nonce and the attested public key; `Target.CheckAttestation` checks a statement of another form. (#3494)
