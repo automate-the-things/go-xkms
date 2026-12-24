@@ -293,13 +293,7 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 		return keyUseRunRecorded, nil
 	}
 	admitted := func() []bool { return charged }
-	items := func() []string {
-		versions := make([]string, len(uses))
-		for i := range uses {
-			versions[i] = keyVersionList(uses[i].selected(k)...)
-		}
-		return versions
-	}
+	items := func() []string { return batchItemVersions(k, uses, results) }
 	if err := s.gateKeyItems(ctx, k, keypolicy.OpDecrypt, defaultMeter(k, keypolicy.OpDecrypt), func() string { return keyUseVersions(k, uses) }, items, nil, run, admitted, make([]uint64, len(req.Items))...); err != nil {
 		// Only the run's own denial, returned by the gate as is, is kept.
 		if firstDenial == nil || err != firstDenial {
@@ -317,10 +311,20 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 	return &transport.DecryptBatchResponse{Results: results}, nil
 }
 
+// batchItemVersions is batchItemVersion of each item of a batch.
+func batchItemVersions(k *versionedKey, uses []keyUse, results []transport.DecryptBatchResult) []string {
+	versions := make([]string, len(uses))
+	for i := range uses {
+		versions[i] = batchItemVersion(k, uses[i], results[i])
+	}
+	return versions
+}
+
 // batchItemVersion is the version a batch item's event names: the version
-// that opened it, or the versions it selected when none did.
+// that opened it, or the versions it selected when none did or the item has
+// not run.
 func batchItemVersion(k *versionedKey, use keyUse, r transport.DecryptBatchResult) string {
-	if r.Error == "" {
+	if r.Error == "" && r.KeyVersion != 0 {
 		return keyVersionList(r.KeyVersion)
 	}
 	return keyVersionList(use.selected(k)...)
