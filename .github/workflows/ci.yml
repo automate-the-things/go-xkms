@@ -1537,6 +1537,9 @@ jobs:
       tree: ${{ steps.tree.outputs.tree }}
       mq_skip: ${{ steps.tree.outputs.mq_skip }}
       mq_proof: ${{ steps.tree.outputs.mq_proof }}
+      # CUSTOMIZE (#3841): the nested modules' unit test targets a short pull
+      # request run runs: `none` or a make target's name, never a file name.
+      unit_nested: ${{ steps.diff.outputs.unit_nested }}
       # v1.85.0: the toolchain image, resolved ONCE for the run: the digest
       # reference of main's `<hash>-main` on ghcr.io (a hit), or empty and
       # `toolchain_hit` false (a miss, which the toolchain job builds once).
@@ -2394,6 +2397,18 @@ jobs:
           echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
           echo "components: $components; go_paths: $go_paths"
           { echo "components=$components"; echo "go_paths=$go_paths"; } >> "$GITHUB_OUTPUT"
+          # CUSTOMIZE (#3841): the nested modules (sdk/go) whose unit tests a
+          # short pull request run runs beside the root module's. `none` only
+          # when the diff was read, is not empty and has no file of the module
+          # and none of the always-all set; any doubt names every target. git
+          # quotes a path with a special character, hence the optional quote.
+          unit_nested=test-sdk-go
+          if [ "$EVENT" = pull_request ] && names=$(git -c core.quotePath=false diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$names" ]; then
+            rc=0; grep -qE "^\"?sdk/go/|$ALWAYS_ALL" <<<"$names" || rc=$?
+            [ "$rc" != 1 ] || unit_nested=none
+          fi
+          echo "nested unit test targets: $unit_nested"
+          echo "unit_nested=$unit_nested" >> "$GITHUB_OUTPUT"
 
       # v1.80 (Tenant Agent order 2026-12-03 15:33Z): the merge queue runs
       # the heavy jobs only for what the pull request run did not test. A
@@ -2427,29 +2442,12 @@ jobs:
           # extra lint or unit job) may be added here, with the same
           # `!contains(needs.preflight.outputs.mq_skip, ',<key>,')` in its
           # `if:` and its check line in CI Gate.
-          # CUSTOMIZE (go-xkms): the gate's keys; image is the template's image job,
-          # and every job below coverage is this repository's own. toolchain
-          # is not a key: it builds only on a miss, and CI Gate's `once` class
-          # judges its skip.
-          # lint is not a key either (#2801): a pull_request lint covers only
-          # the touched packages, so it cannot prove the whole-module lint.
-          # nested-module-test is not a key: a pull request run scopes it to
-          # the modules its diff reaches (scripts/nested-module-scope.sh), so
-          # its green result proves nothing for the queue, which runs it in
-          # full (internal/buildgates/mq_proof_jobs_test.go).
-          MQ_PROOF_JOBS: |
-            image=Devcontainer build [
-            coverage=Devcontainer coverage [
-            coverage-total=Devcontainer coverage total [
-            lint-gates=Lint Gates [
-            integration=Integration [
-            integration-images=Integration images [
-            gitleaks=Gitleaks [
-            static-analysis=Static Analysis
-            build=Build (all backends
-            nested-module-build=Nested Module Build (
-            build-raft=Build & Test (raft tag matrix
-            hsm-device=HSM device node (
+          # CUSTOMIZE (#3841): no key. A pull request run leaves most suites to
+          # the merge queue, so its green result, ci:full or not, never stands
+          # in for a merge_group run: that run runs every job itself, and the
+          # step makes no API call. The mechanism stays as the template has it
+          # (internal/buildgates/mq_proof_jobs_test.go keeps the list empty).
+          MQ_PROOF_JOBS: ''
           # v1.86.0: <gate check key>=<job name prefix> of the job whose
           # `ci-scope` annotation says whether the pull request run tested
           # an affected-package selection. A key whose deciding job
@@ -2543,6 +2541,8 @@ jobs:
             echo "no merge queue off github.com: every job runs"
           elif [ -z "$tree" ]; then
             echo "::warning::this commit's tree could not be read: every job runs"
+          elif [ -z "${MQ_PROOF_JOBS//[[:space:]]/}" ]; then
+            echo "MQ_PROOF_JOBS names no job (#3841): every job runs"
           elif ! mq; then
             SKIP=, PROOF=
             echo "::warning::the merge queue proof could not be read: every job runs"
@@ -3011,6 +3011,12 @@ jobs:
       # on the same events (and its releasability handling with it), so they
       # ran twice per change. #2961: make vet moved to the lint parts (make
       # vet step above), after golangci-lint on its warm build cache.
+      # CUSTOMIZE (#3841): make fmt-check is a prerequisite of make lint-gates,
+      # whose job a short pull request run leaves to the merge queue, so the
+      # format check runs here on such a run and only then.
+      - name: make fmt-check (short pull request run)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part == 'checks' && github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make fmt-check"
       - name: go-xkms checks (script tests)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part == 'checks' }}
         run: |
@@ -3086,7 +3092,7 @@ jobs:
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     needs: [preflight, toolchain] # v1.85.0
     # The guard's `run`, and not on a docs-only PR (a `code` job in CI Gate).
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    # v1.80's proof skip is off (#3841): MQ_PROOF_JOBS names no job, so a merge_group run always runs it.
     # v1.85.0: it waits for the toolchain job, which skips on a hit.
     # v1.86.0: nor on a PR under the merge queue whose files are all docs or
     # declared components (go_paths).
@@ -3094,7 +3100,11 @@ jobs:
     # queue whose files are all docs or CI_COMPONENTS files (CI Gate class
     # `code`); no component is built here since xkey and the console left.
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && needs.preflight.outputs.go_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',image,') }}
-    timeout-minutes: 90       # CUSTOMIZE (go-xkms, #2261): below coverage's bound
+    # CUSTOMIZE (#3841): 300, was 90. A short pull request run also runs the
+    # unit tests of the touched packages here, and a full selection is every
+    # package in one job: what coverage splits over five parts of at most 150
+    # minutes each. It stays under the hosted runners' limit of 360.
+    timeout-minutes: 300
     env:
       CI_IMAGE_NAMESPACE: ${{ vars.CI_IMAGE_NAMESPACE }}   # v1.30; m2101
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -3330,6 +3340,38 @@ jobs:
         run: scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "make build GO_BUILD_TAGS='$GO_BUILD_TAGS'"
         # <<< CUSTOMIZE
 
+      # CUSTOMIZE (#3841): on a short pull request run alone, the unit tests of
+      # the packages the step above selected, with the coverage shards' tags,
+      # flags, SoftHSM2 token and hardware guard (make test-affected). A scope
+      # other than `scoped`, an empty list or one with a character no package
+      # path has runs every package. The nested modules' targets are
+      # preflight's: only `none` runs none of them.
+      - name: Unit tests of the touched packages (short pull request run)
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+          UNIT_SCOPE: ${{ steps.affected.outputs.scope }}
+          UNIT_PKGS: ${{ steps.affected.outputs.pkgs }}
+          UNIT_NESTED: ${{ needs.preflight.outputs.unit_nested }}
+        run: |
+          pkgs=./...
+          if [ "$UNIT_SCOPE" = scoped ]; then
+            case $UNIT_PKGS in
+              '' | *[!A-Za-z0-9_./\ -]*) echo "the selection names no usable package: every package runs" ;;
+              *) pkgs=$UNIT_PKGS ;;
+            esac
+          fi
+          nested=test-sdk-go
+          [ "$UNIT_NESTED" != none ] || nested=
+          # shellcheck disable=SC2016 # the stage expands the script, not this shell
+          softhsm='mkdir -p /tmp/softhsm2/tokens; printf "directories.tokendir = /tmp/softhsm2/tokens\nobjectstore.backend = file\nlog.level = INFO\n" > /tmp/softhsm2.conf; export SOFTHSM2_CONF=/tmp/softhsm2.conf; softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234'
+          rc=0
+          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e; $softhsm; make test-affected GO_BUILD_TAGS='$GO_BUILD_TAGS' AFFECTED_PKGS='$pkgs'" || rc=$?
+          if [ -n "$nested" ]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "export XKMS_DENY_HARDWARE_TPM=1; make $nested GO_BUILD_TAGS='$GO_BUILD_TAGS'" || rc=$?
+          fi
+          exit "$rc"
+
       # v1.30 (fix 5) ran `make gosec` here on the PR tier; v1.42 brought it
       # back after make security left the image job, and v1.74 added
       # govulncheck on a PR that changes go.mod or go.sum. v1.80 (Tenant
@@ -3430,8 +3472,9 @@ jobs:
     # v1.86.0 (ci-under-30 item 4, #2690): no image need; coverage reads no
     # output of it, so it starts beside the build instead of after it.
     needs: [preflight, toolchain] # CUSTOMIZE (go-xkms, ruling 169); v1.85.0: toolchain
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
+    # v1.80's proof skip is off (#3841): MQ_PROOF_JOBS names no job, so a merge_group run always runs it.
+    # CUSTOMIZE (#3841): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !contains(needs.preflight.outputs.mq_skip, ',coverage,') }}
     timeout-minutes: 150      # CUSTOMIZE (go-xkms): the old image job's bound
     strategy:                 # CUSTOMIZE (go-xkms coverage split)
       fail-fast: false
@@ -3810,7 +3853,8 @@ jobs:
     # the coverage-shard-* artifacts), and coverage, which it needs, still
     # skips after a failed build.
     needs: [preflight, toolchain, coverage]
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.coverage.result == 'success' && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',coverage-total,') }}
+    # CUSTOMIZE (#3841): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.coverage.result == 'success' && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !contains(needs.preflight.outputs.mq_skip, ',coverage-total,') }}
     timeout-minutes: 60
     permissions:
       contents: read
@@ -4016,8 +4060,9 @@ jobs:
     needs: [preflight, toolchain] # v1.29.3; v1.30; v1.34; CUSTOMIZE (go-xkms, ruling 169); v1.85.0: toolchain
     # v1.26: never on a draft. v1.29.3: on a schedule run, only on the
     # schedule guard's `run`.
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.lint_gates != 'false' && !contains(needs.preflight.outputs.mq_skip, ',lint-gates,') }}
+    # v1.80's proof skip is off (#3841): MQ_PROOF_JOBS names no job, so a merge_group run always runs it.
+    # CUSTOMIZE (#3841): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.lint_gates != 'false' && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !contains(needs.preflight.outputs.mq_skip, ',lint-gates,') }}
     timeout-minutes: 45       # CUSTOMIZE: the repo's lint-gates time, with honest headroom
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's toolchain image
       contents: read
@@ -4867,7 +4912,7 @@ jobs:
       packages: read
     # v1.76 (item 412): a ci:full PR also needs a changed file matching
     # INTEGRATION_PATTERN (preflight's integration_paths, never false off a PR).
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    # v1.80's proof skip is off (#3841): MQ_PROOF_JOBS names no job, so a merge_group run always runs it.
     if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.integration-images.result == 'success' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}
     # v1.48 (ruling 1024; replaces the #2240 / ruling 740 routing): Integration
     # takes the preflight's `runner_integration`, which follows the runner
@@ -5329,8 +5374,9 @@ jobs:
       matrix:
         part: [vet-1, vet-2, secure-analyzer]
     # <<< CUSTOMIZE
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',static-analysis,') }}
+    # v1.80's proof skip is off (#3841): MQ_PROOF_JOBS names no job, so a merge_group run always runs it.
+    # CUSTOMIZE (#3841): not on a short pull request run; the merge queue runs it.
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && (github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE != 'true' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !contains(needs.preflight.outputs.mq_skip, ',static-analysis,') }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     timeout-minutes: 120  # #1587: ~2x 58m, slowest green (forge API, last 60 CI runs, 2026-10-17)
     # DS-3164: a docs-only PR compiles nothing, so the sweeps skip at step
@@ -5583,7 +5629,7 @@ jobs:
   build:
     name: Build (all backends, acme-client GUI)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    # v1.80's proof skip is off (#3841): MQ_PROOF_JOBS names no job, so a merge_group run always runs it.
     # v1.86.0 (go-xkms component scope): it skips on a PR under the merge
     # queue whose files are all docs or CI_COMPONENTS files (CI Gate class
     # `code`).
@@ -5865,7 +5911,7 @@ jobs:
   nested-module-build:
     name: Nested Module Build (sdk/go)
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    # v1.80's proof skip is off (#3841): MQ_PROOF_JOBS names no job, so a merge_group run always runs it.
     # v1.86.0 (go-xkms component scope): it skips on a PR under the merge
     # queue whose files are all docs or CI_COMPONENTS files (CI Gate class
     # `code`): its one nested module, sdk/go, is Go.
@@ -6096,7 +6142,7 @@ jobs:
     name: Nested Module Tests (${{ matrix.leg }})
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     # v1.26: never on a draft PR, ci:full or not.
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    # v1.80's proof skip is off (#3841): MQ_PROOF_JOBS names no job, so a merge_group run always runs it.
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',nested-module-test,') }}
     needs: [preflight, toolchain]   # CUSTOMIZE (go-xkms, ruling 169); v1.48: preflight's runner output for runs-on
     permissions:          # CUSTOMIZE (go-xkms, ruling 169): pull main's toolchain image
@@ -6356,7 +6402,7 @@ jobs:
     name: Build & Test (raft tag matrix, ${{ matrix.tags }})
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     # v1.26: never on a draft PR, ci:full or not.
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
+    # v1.80's proof skip is off (#3841): MQ_PROOF_JOBS names no job, so a merge_group run always runs it.
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',build-raft,') }}
     # #1587: ~2x 13m, slowest green (forge API, last 60 CI runs, 2026-10-17;
     # run 55255's 169m apt hang excluded).
@@ -6991,6 +7037,10 @@ jobs:
           TOOLCHAIN_HIT: ${{ needs.preflight.outputs.toolchain_hit }}
           RUNNER_DOCKER: ${{ needs.preflight.outputs.runner_docker }}
           SERVER_URL: ${{ github.server_url }}
+          # CUSTOMIZE (#3841): a short pull request run (under the merge queue,
+          # without ci:full) leaves the jobs of queue_runs to the merge queue.
+          # Unset or empty is strict: no such skip passes.
+          SHORT_PR: ${{ github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         run: |
           # v1.70: a held pull request run is `Report a held run (v1.70)`'s,
           # and this step skips on it. A `held` verdict reaching this step
@@ -7018,6 +7068,17 @@ jobs:
             for j in lint image lint-gates coverage coverage-total static-analysis build nested-module-build nested-module-test build-raft hsm-device; do   # CUSTOMIZE (go-xkms): as the toolchain job's if:
               case "${MQ_SKIP}" in *",$j,"*) ;; *) return 1;; esac
             done
+          }
+          # CUSTOMIZE (#3841): queue_runs <job>: 0 for a job whose if: leaves a
+          # short pull request run out. The first line's jobs carry the #3841
+          # term, the second's the full tier. A merge_group run runs each and
+          # fails on its skip (internal/buildgates/short_pr_gate_test.go).
+          queue_runs() {
+            case "$1" in
+              coverage|coverage-total|lint-gates|static-analysis) return 0;;
+              integration-images|integration|nested-module-test|build-raft|hsm-device) return 0;;
+            esac
+            return 1
           }
           check() { # <job> <result> <pr|code|scoped|full|nightly|diff|once>
             case "$2" in
@@ -7049,6 +7110,8 @@ jobs:
                   echo "SKIP $1 (no changed file matches INTEGRATION_PATTERN)"
                 elif [ "$3" = nightly ] && [ "${NIGHTLY}" != true ]; then
                   echo "SKIP $1 (nightly and dispatch only)"
+                elif [ "${SHORT_PR:-}" = true ] && queue_runs "$1"; then
+                  echo "SKIP $1 (the merge queue runs it)"
                 else
                   echo "FAIL $1 (skipped)"; BAD=1
                 fi;;
