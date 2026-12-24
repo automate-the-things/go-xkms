@@ -1,0 +1,1 @@
+- **The PKCS#11 key listing is the whole token or an error (#3660).** `ListKeys` on the PKCS#11 backend lists the token's secret keys beside its private keys, an AES key with its algorithm, and returns the token's error when a key's attributes cannot be read instead of leaving that key out.
