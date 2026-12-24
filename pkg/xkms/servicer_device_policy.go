@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -82,6 +83,9 @@ func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.S
 	}
 	if s.auditLogger == nil {
 		return nil, errDeviceSharePolicyUnaudited
+	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, cryptoagility.Name(types.SigEd25519)); err != nil {
+		return nil, err
 	}
 	tenant := callerTenant(ctx)
 	// Only provisioning is serialised here: the read, signing and
