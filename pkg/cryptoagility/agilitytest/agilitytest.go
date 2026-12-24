@@ -474,13 +474,13 @@ func checkChoice(t testing.TB, c Config) error {
 		names = c.Names
 	}
 	left := cryptoagility.NewSet(names...)
-	next := c.Choice.Default
-	if next == "" {
-		first, err := c.pick(left)
-		if err != nil {
-			return err
-		}
-		next = first
+	next, err := c.pick(left)
+	if err != nil {
+		return err
+	}
+	if d := c.Choice.Default; d != "" && d != next {
+		t.Logf("use %s: the default expected is %s: Choice.Default overrides the default of the use, %s", c.Use, d, next)
+		next = d
 	}
 	var p Policies
 	for {
