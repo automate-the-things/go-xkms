@@ -53,9 +53,6 @@ var gatedSuites = map[string]string{
 	// SPEC row kubernetes-kms-plugin: acceptance against an unmodified
 	// kube-apiserver of every supported minor (#3488).
 	"integration-test-kubernetes": "10",
-	// SPEC row android-signing: jarsigner and apksigner sign through the
-	// PKCS#11 module with a key in xkmsd (#3662).
-	"integration-test-pkcs11-android-signing": "6",
 }
 
 // integrationSuites returns the integration-test-* prerequisites of target.

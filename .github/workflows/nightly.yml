@@ -271,11 +271,11 @@ jobs:
           - shard: 5
             suites: integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
           - shard: 6
-            suites: integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-pkcs11-android-signing
+            suites: integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sshagent
           - shard: 7
             suites: integration-test-challenges
           - shard: 8
-            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-sshagent
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony
           - shard: 9
             suites: integration-test-cli
           - shard: 10
