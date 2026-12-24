@@ -2171,9 +2171,13 @@ func C_MessageEncryptInit(hSession C.CK_SESSION_HANDLE, pMechanism C.CK_MECHANIS
 // with CKR_MECHANISM_PARAM_INVALID before anything reads it. A buffer long enough
 // is passed on through signMessageContext, and the module refuses it, unread, for
 // every other mechanism. Ignoring it would return a signature made under a
-// different context than the caller asked for. A NULL/empty parameter is the
-// parameterless case and passes.
+// different context than the caller asked for. A NULL parameter with a length is
+// malformed and refused with CKR_ARGUMENTS_BAD, as the init calls do. A zero
+// length is the parameterless case and passes.
 func rejectSignMessageParam(pParameter C.CK_VOID_PTR, ulParameterLen C.CK_ULONG) C.CK_RV {
+	if pParameter == nil && ulParameterLen != 0 {
+		return C.CKR_ARGUMENTS_BAD
+	}
 	if signMessageParamPresent(pParameter, ulParameterLen) &&
 		ulParameterLen < C.CK_ULONG(unsafe.Sizeof(C.CK_SIGN_ADDITIONAL_CONTEXT{})) {
 		return C.CKR_MECHANISM_PARAM_INVALID
