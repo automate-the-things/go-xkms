@@ -61,21 +61,27 @@ type Choice struct {
 	Choose func(t testing.TB, p Policies) (cryptoagility.Name, error)
 }
 
-// Config describes the implementation under test.
+// Config describes the implementation under test. Run calls Make, Verify and
+// Choose one at a time, each with the policies in force for that call. A use
+// needs a second name to write a policy with: where Names has one name, the
+// policy that leaves it out allows another name of the use, and Run fails
+// when the use has none.
 type Config struct {
 	// Use is the use it implements.
 	Use cryptoagility.Use
 	// Names are the names it supports for the use.
 	Names []cryptoagility.Name
 	// Absent gives, per class no name of Names has, the reason. A use whose
-	// names have no class (an AEAD, an AES key wrap) needs none.
+	// names have no class (an AEAD) needs none.
 	Absent map[cryptoagility.Class]string
 	// Make does a new operation with the name under the policies and
 	// returns what Verify needs to check it. Its key is at least as strong
 	// as the weakest of Names is rated (cryptoagility.Strength).
 	Make func(t testing.TB, p Policies, name cryptoagility.Name) (product any, err error)
 	// Verify verifies, decrypts or unwraps a product of Make, made under
-	// other policies, under these policies.
+	// other policies, under these policies. It must check the product
+	// itself, not only the policy: that the signature is valid, or that what
+	// it recovers is what Make protected.
 	Verify func(t testing.TB, p Policies, name cryptoagility.Name, product any) error
 	// Choice is how it picks a name; nil when every call states one, and
 	// NoChoice then says why.

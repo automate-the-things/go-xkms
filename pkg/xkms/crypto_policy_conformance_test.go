@@ -35,7 +35,7 @@ import (
 )
 
 // conformingUses are the uses the key verbs enforce, each with its
-// implementation. A use moves here from unenforcedUses with the change that
+// implementation. A use moves here from usesNotRun with the change that
 // enforces it.
 var conformingUses = map[cryptoagility.Use]func(t *testing.T, f policyFault) agilitytest.Config{
 	cryptoagility.UseSignedDocument: signedDocumentConformance,
@@ -43,9 +43,10 @@ var conformingUses = map[cryptoagility.Use]func(t *testing.T, f policyFault) agi
 	cryptoagility.UseKeyServiceWrap: keyServiceWrapConformance,
 }
 
-// unenforcedUses are the uses the key verbs do not enforce, each with the
-// reason.
-var unenforcedUses = map[cryptoagility.Use]string{
+// usesNotRun are the uses this suite does not run, each with the reason. Not
+// run does not mean not judged: some are judged by other code, with tests of
+// its own.
+var usesNotRun = map[cryptoagility.Use]string{
 	cryptoagility.UseKeyReleaseWrap:             "belongs to pkg/keyrelease, not to a key verb; pkg/xkms has no encapsulate verb",
 	cryptoagility.UseEvidenceBindingDigest:      "not a choice of a key verb",
 	cryptoagility.UseMeasurementLogDigest:       "not a choice of a key verb",
@@ -63,9 +64,12 @@ var unenforcedUses = map[cryptoagility.Use]string{
 	cryptoagility.UseLUKS2Integrity:             "belongs to pkg/luks, not to a key verb",
 }
 
-// TestConformance_EveryUse runs the conformance suite on every use the key
-// verbs enforce, over every name this build supports, and again over the
-// FIPS set in FIPS 140 mode. A use in neither table fails it.
+// TestConformance_EveryUse runs the conformance suite on the key verbs, a
+// use at a time: Sign and Verify for signed-document, Encrypt and Decrypt for
+// stored-secret, WrapKeyByID and UnwrapKeyByID for key-service-wrap. It runs
+// them on the software and quantum backends over every name of the use that
+// has a call (conformanceNames), and again in FIPS 140 mode over the names
+// that mode permits. A use in neither table fails it.
 func TestConformance_EveryUse(t *testing.T) {
 	t.Run("build", conformanceEveryUse)
 	t.Run("FIPS", func(t *testing.T) {
@@ -78,19 +82,19 @@ func TestConformance_EveryUse(t *testing.T) {
 func conformanceEveryUse(t *testing.T) {
 	uses := cryptoagility.Uses()
 	for _, use := range uses {
-		conformance, enforced := conformingUses[use]
-		reason, listed := unenforcedUses[use]
-		assert.NotEqual(t, enforced, listed, "use %s must be in one of conformingUses and unenforcedUses", use)
-		if !enforced {
-			assert.NotEmpty(t, reason, "use %s is not enforced: say why", use)
-			t.Logf("use %s is not enforced: %s", use, reason)
+		conformance, run := conformingUses[use]
+		reason, listed := usesNotRun[use]
+		assert.NotEqual(t, run, listed, "use %s must be in one of conformingUses and usesNotRun", use)
+		if !run {
+			assert.NotEmpty(t, reason, "use %s is not run by the suite: say why", use)
+			t.Logf("use %s is not run by the suite: %s", use, reason)
 			continue
 		}
 		for fault, f := range policyFaults {
 			t.Run(string(use)+"/"+fault, func(t *testing.T) { agilitytest.Run(t, conformance(t, f)) })
 		}
 	}
-	assert.Len(t, uses, len(conformingUses)+len(unenforcedUses), "a table lists a use pkg/cryptoagility does not have")
+	assert.Len(t, uses, len(conformingUses)+len(usesNotRun), "a table lists a use pkg/cryptoagility does not have")
 }
 
 // refusedByFIPSModule are the names FIPS 140 mode refuses at run time. The
