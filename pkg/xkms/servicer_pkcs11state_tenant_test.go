@@ -160,7 +160,7 @@ func TestPKCS11State_SystemCallerUsesTheSystemNamespace(t *testing.T) {
 
 	got, err := svc.PKCS11StateGet(systemCtx(), &transport.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
 	require.NoError(t, err)
-	assert.True(t, got.Found, "an identity-less caller shares the system namespace")
+	assert.True(t, got.Found, "every system identity shares the system namespace")
 
 	_, err = svc.PKCS11StateGet(sysCtx, &transport.PKCS11StateGetRequest{TenantID: "tenant-a", Token: "tok0", Key: "k"})
 	require.ErrorIs(t, err, ErrPKCS11StateTenantMismatch, "the system tenant does not reach into a tenant's namespace")
