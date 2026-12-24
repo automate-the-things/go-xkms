@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -165,6 +166,34 @@ func TestReleaseInstallFileNames(t *testing.T) {
 		if !strings.Contains(string(runbook), want[i]) {
 			t.Errorf("the runbook does not download %s", want[i])
 		}
+	}
+}
+
+// TestSingleNodeAssetTags pins the build tags of the binaries the
+// clean-container install test runs to those of the release's standard build,
+// the one that has the tpm2 backend, with tpm_simulator added.
+func TestSingleNodeAssetTags(t *testing.T) {
+	workflow, err := os.ReadFile(filepath.Join(repoRoot, releaseSDKWorkflow))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var standard []string
+	for _, m := range regexp.MustCompile(`BUILD_FLAGS="-tags=([^"]+)"`).FindAllStringSubmatch(string(workflow), -1) {
+		if slices.Contains(strings.Split(m[1], ","), "tpm2") {
+			standard = append(standard, m[1])
+		}
+	}
+	if len(standard) != 1 {
+		t.Fatalf("%s has %d tag lists with tpm2, want 1: %q", releaseSDKWorkflow, len(standard), standard)
+	}
+	cmd := exec.Command("bash", "scripts/single-node-assets.sh", "--print-tags")
+	cmd.Dir = repoRoot
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("single-node-assets.sh --print-tags: %v\n%s", err, out)
+	}
+	if got, want := strings.TrimSpace(string(out)), standard[0]+",tpm_simulator"; got != want {
+		t.Errorf("single-node-assets.sh builds with %q, want %q", got, want)
 	}
 }
 
