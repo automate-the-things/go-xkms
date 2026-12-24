@@ -897,6 +897,12 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		cancel()
 		return nil, &ErrServiceInit{Service: "backends", Err: err}
 	}
+	// So is any other backend the configuration uses that is not compiled in,
+	// whichever key names it.
+	if err := refuseBackendsNotCompiledIn(cfg); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
 
 	// Decide whether the qrdb node's own barrier encrypts the data plane (the
 	// flip), and resolve the auto-unseal material — BEFORE the node is built so
