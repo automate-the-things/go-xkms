@@ -72,10 +72,7 @@ status|members|add|remove` and `xkmsctl rebalance ...`
 gRPC or the Unix socket. go-qrdb's `AdminService`/`RebalanceService` RPCs
 answer.
 
-xkms re-hosts none of it. The former `GET /api/v1/cluster/status` and
-`GET /api/v1/cluster/members` REST routes, their servicer methods and the web
-console's Cluster page proxied go-qrdb's reads through xkms and were removed:
-go-xkms extends go-qrdb and never duplicates it.
+xkms re-hosts none of it: go-xkms extends go-qrdb and never duplicates it.
 
 The one cluster call xkms makes itself is leader-endpoint resolution for the
 not-leader redirect. `xkms.ClusterClient`
@@ -211,8 +208,6 @@ certificates is a separate design surface from Raft membership itself. See
   served by the embedded node behind go-qrdb's authentication chain, which
   carries xkms's session-JWT authenticator; an anonymous call answers
   `Unauthenticated` on every transport (`pkg/server/unified_api_e2e_test.go`).
-  The former plaintext Unix control plane, which trusted filesystem
-  permissions alone, was removed.
 - **A joiner's claimed address is not its cluster identity.** The ACME
   `permanent-identifier` is client-declared. enroll-01 proves a TPM holds
   the key, not that the TPM belongs at that address. So the node URI is

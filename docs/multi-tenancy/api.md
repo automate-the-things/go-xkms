@@ -5,9 +5,15 @@
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
 
-Tenant routes are `RouteAuthPermission` under `/api/v1/tenants`, registered on
-the `hasTenants` predicate. Each demands the permission gRPC enforces for the
-same RPC (the **Permission** column): tenant metadata is `tenants:*`. An authenticated session alone reaches none
+Tenant routes are under `/api/v1/tenants`, registered on the `hasTenants`
+predicate. The entitlements and quotas routes are `RouteAuthPermission` and
+demand the permission gRPC enforces for the same RPC (the **Permission**
+column). Create, list, read and delete are `RouteAuthTenant`: `TenantGate`
+(`pkg/api/rest/rbac_middleware.go`) demands the listed permission when the
+caller acts on its own tenant, and the cross-tenant one,
+`tenants:create:cross`, `tenants:list:cross`, `tenants:read:cross` or
+`tenants:delete:cross`, to create a tenant, to list as a system-tenant caller
+or to reach another tenant. Tenant metadata is `tenants:*`. An authenticated session alone reaches none
 of them. Admin and Owner hold every one of them by default, except
 `tenants:set_quotas`, which no qrdb built-in role grants (see the plan-change
 note below).
@@ -24,7 +30,7 @@ note below).
 | Update quotas | `PUT /api/v1/tenants/{tenantID}/quotas` | `UpdateTenantQuotas` | same as REST | `xkms.updateTenantQuotas` | `UpdateTenantQuotas` | `tenants:set_quotas` |
 
 **MCP carries the full tenant administration surface** (go-xkms#773), with
-the same permissions as gRPC and REST (`pkg/api/mcp/server.go:371-376`).
+the same permissions as gRPC (`pkg/api/mcp/server.go:432-437`).
 
 **The tenant a request names is bound to the caller in `XKMSService`, once,
 for every transport** (go-xkms#1112; `pkg/xkms/tenant_binding.go`). The RBAC

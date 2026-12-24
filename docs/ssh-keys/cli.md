@@ -113,7 +113,7 @@ xkmsctl ssh known-hosts add --host git.example.com --key "ssh-ed25519 AAAA..."
 xkmsctl ssh known-hosts verify --host git.example.com --file host.pub
 ```
 
-A pin can no longer be created or matched from a bare fingerprint — both
+A pin cannot be created or matched from a bare fingerprint — both
 `add` and `verify` require the full public key, as an `authorized_keys`
 line or a file containing one.
 

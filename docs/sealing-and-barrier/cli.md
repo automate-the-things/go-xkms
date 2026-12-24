@@ -4,8 +4,8 @@
 
 Binary: `xkmsctl`. The top-level `seal` / `unseal` / `can-seal` data verbs. Global flags: [`../key-management/cli.md`](../key-management/cli.md).
 
-`xkmsctl barrier` was removed: the barrier is go-qrdb's, and xkms does not
-re-expose its verbs. Only the data-level sealing verbs below remain.
+There is no `xkmsctl barrier` group: the barrier is go-qrdb's, and xkms does not
+re-expose its verbs. Only the data-level sealing verbs are here.
 
 ## Data-level sealing
 
@@ -105,7 +105,7 @@ library seam that a Go program wires into its own go-enclave `Sealer`. See
 
 ## TPM policies
 
-`xkmsctl policy` was removed with the PCR snapshot store. Named TPM policies
+Named TPM policies
 are managed with `xkmsctl tpm policy`; a TPM2 seal binds to one with
 `seal --tpm-policy`. See [`../tpm-policies/cli.md`](../tpm-policies/cli.md).
 

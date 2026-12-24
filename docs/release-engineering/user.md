@@ -196,8 +196,8 @@ and one defensive:
 - `build-binaries`' matrix caps at `max-parallel: 2`, so at most two of the
   four legs compete for a runner host's docker daemon at once.
 
-None of this changes what a release publishes: the same 21 assets (20 from
-the build matrix, plus `checksums.txt`), the same names, on the same
+None of this changes what a release publishes: the same 27 assets (24 from
+the build matrix, the SDK tarball and its `.sha256`, and `checksums.txt`), the same names, on the same
 Docker image tags.
 
 ### Recovery

@@ -30,7 +30,7 @@ account (go-xkms#1294).
 
 **MCP carries none of the WebAuthn ceremony, and it never will.** Issue
 #193 (option C) settled this as a named exclusion,
-not the transport gap this table used to record it as: an MCP tool-call
+not a transport gap: an MCP tool-call
 surface is agent-facing, and it must not mint sessions or enrol credentials
 — WebAuthn registration and authentication do both, and MCP holds no
 identity-ceremony state to correlate a Begin call with its matching Finish
@@ -60,7 +60,7 @@ account that already has a passkey like the browser route does.
 | An account provisioned by an administrator (zero credentials, `LifecyclePending`) enrols its first passkey through the separate invite-authorized ceremony, never through the public begin: `BeginInviteRegistration`/`FinishInviteRegistration`, reached only via a valid single-use invitation token (`../user-onboarding/api.md`, go-xkms#1294 part B). The public begin refuses such an account exactly like any other pre-existing one. | `Service.BeginInviteRegistration` / `FinishInviteRegistration` (`pkg/webauthn/service.go`), orchestrated by `pkg/xkms/servicer_invite.go` |
 | Login begin never reveals whether an account exists. An unknown email or user ID, or an account without credentials, gets well-formed decoy options: a real go-webauthn ceremony whose `allowCredentials` are derived with HKDF-SHA256 from a per-process key and the email (or handle). Repeated probes for one email see the same descriptors. A finish against a decoy session fails as `verification_failed`, like a wrong assertion. | `Service.BeginLoginForEmail` / `BeginLoginForHandle`, `pkg/webauthn/decoy.go` |
 | Only an account in good standing authenticates: lifecycle `active`, and an auth-method policy that is empty or names `webauthn`. Login begin answers any other account with the decoy an unknown one gets; finish (browser, SDK, gRPC, discoverable, and the qrdb FIDO2 factor) refuses a valid assertion as `verification_failed`; registration begin and add-passkey refuse it with `ErrRegistrationRefused`. The response never names the account's state; the server log does. | `CheckAccountStanding` (`pkg/webauthn/account_standing.go`), `Service.beginLoginOrDecoy` / `finishLoginUser` / `beginRegistrationFor` |
-| No user identifier before a successful login. The `X-User-Id` header is gone from login begin and is no longer read on login finish; the user ID comes back in the finish response. | `pkg/webauthn/http/handler.go` |
+| No user identifier before a successful login. Login begin sends no `X-User-Id` header and login finish reads none; the user ID comes back in the finish response. | `pkg/webauthn/http/handler.go` |
 | A credential ID belongs to exactly one account. Creating one that is already registered, to any account, fails with `ErrCredentialAlreadyExists`. | `CredentialStore.Save` (every store) |
 | A credential enrolled under the shared pre-tenant keyspace (`__xkms:webauthn/credentials/`) moves into its owner's tenant store when the consumer opens that store: the consumer calls `MigrateWebAuthnLegacyCredentials` before serving a ceremony from it. The old key is deleted only after the save; a record that cannot be moved stays in place and is reported, never dropped. | `MigrateLegacyCredentials` (`pkg/webauthn/legacy_migration.go`), re-exported as `sdk/go.MigrateWebAuthnLegacyCredentials` |
 
@@ -94,17 +94,8 @@ route. `POST /api/v1/webauthn/sdk/authentication/finish` decodes
 finish does not resolve `email` again.
 
 The gRPC and Unix `BeginRegistrationRequest`, `BeginAuthenticationRequest`
-and `FinishAuthenticationRequest` carry the same field as `email` (the field
-numbers are unchanged, so the binary encoding is compatible with earlier
-clients).
-
-**BREAKING (2026-09-22).** The field was previously spelled `username` on the
-wire in all three requests while carrying the email, which invited a caller
-to read the name literally and run the ceremony against the wrong account.
-The `username` key, its parallel encoding, and the conflict-detection
-decoders have been removed outright: `email` is the only login key any
-decoder reads, and a body that still carries `username` has that key ignored
-rather than honoured.
+and `FinishAuthenticationRequest` carry the same field as `email`. `email` is
+the only login key any decoder reads; a `username` key in the body is ignored.
 
 ### Legacy credential migration (go-xkms#1749)
 

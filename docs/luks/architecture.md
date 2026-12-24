@@ -153,13 +153,11 @@ is not FIPS-approved (go-xkms#21).
 `TPMSealer` (`pkg/luks/tpm.go`) seals a freshly generated 32-byte passphrase
 as a TPM keyed-hash object and returns a `*luks2.Token` (go-luks2's own
 LUKS2 token type, which already carries native `tpm2-*` fields) to persist
-in the volume's LUKS2 header. Unlike the pre-#917 sealer, `TPMSealer` drives
+in the volume's LUKS2 header. `TPMSealer` drives
 no TPM command of its own except the PolicyPCR trial session the SSRK path
 needs (see below) — every actual seal/unseal is delegated to a
 `TPMSealUnsealer` (satisfied by `*pkg/tpm2.TPM2`), the same `Seal`/`Unseal`
-every other go-xkms TPM secret goes through. This closes go-xkms#917's
-second finding: `pkg/luks` is no longer "a second TPM sealing implementation
-beside `pkg/tpm2.(*TPM2).Seal`" — it has none.
+every other go-xkms TPM secret goes through.
 
 ### Configurable storage parent: `SealParent`
 
@@ -218,10 +216,7 @@ policy's PolicyPCR branch for `SealParentPSRK`, the caller's PolicyPCR
 digest (`types.SealOptions.AuthPolicy`) for `SealParentSSRK` — is created
 with `ObjectAttributes.UserWithAuth` clear. Its USER role then answers only a
 policy session reaching that `authPolicy`; a plain empty-password
-`TPM2_Unseal` is refused with `TPM_RC_AUTH_UNAVAILABLE`. An earlier version
-of this package closed the bypass itself with a random, discarded guard
-password on the sealed object; with the attribute cleared at the source the
-guard was redundant and was removed.
+`TPM2_Unseal` is refused with `TPM_RC_AUTH_UNAVAILABLE`.
 `TestTPMSealer_SSRK_SealedObjectEnforcesPCRPolicy`
 (`pkg/luks/tpm_simulator_test.go`) proves both halves on the simulator: the
 empty-password `TPM2_Unseal` is refused, and the PolicyPCR session
@@ -232,11 +227,9 @@ systemd-cryptsetup builds from the token's PCR list unseals the passphrase.
 `*luks2.Token` (`github.com/jeremyhahn/go-luks2/pkg/luks2`) is go-luks2's
 own LUKS2 token type, already shaped with native `tpm2-*` fields
 (`TPM2Blob`, `TPM2PCRBank`, `TPM2PCRs`, `TPM2KeyHandle`, `TPM2PolicyHash`)
-matching `systemd-tpm2`'s convention — this package no longer defines its
-own parallel `TPMToken` struct. `TPM2Blob` packs the sealed object's public
+matching `systemd-tpm2`'s convention. `TPM2Blob` packs the sealed object's public
 and private areas as `base64(uint32BE(len(public)) | public | private)`
-(`EncodeTPMSealBlobs`/`DecodeTPMSealBlobs`, unchanged wire format from the
-pre-#917 sealer). Persisting the token into a volume's LUKS2 header (via
+(`EncodeTPMSealBlobs`/`DecodeTPMSealBlobs`). Persisting the token into a volume's LUKS2 header (via
 `go-luks2.ImportToken`) and adding the corresponding keyslot (via
 `go-luks2.AddKey`) is the caller's responsibility — `TPMSealer` only seals
 and unseals; it does not touch a LUKS2 header.
@@ -282,10 +275,10 @@ persisted (e.g. handed to `go-luks2.AddKey`) or otherwise consumed.
   design, not this one.
 - **`go-xkey/pkg/luks`** — xKey's desktop/CLI-facing LUKS glue
   (`xkey luks2 create|unseal|lock|migrate|wipe`,
-  `pkg/gui/services.StorageService`). As of go-xkms#917 it no longer drives
+  `pkg/gui/services.StorageService`). It does not drive
   `go-luks2` itself: `xkey.Volume` is a thin wrapper around `sdk/go/luks`'s
-  `Executor` (`sdkluks.NewLibExecutor()`), and only the genuinely
-  xkey-specific behavior remains local — privilege-drop chown after mount
+  `Executor` (`sdkluks.NewLibExecutor()`), and only the
+  xkey-specific behavior is local — privilege-drop chown after mount
   (`resolveCallingUser`/`chownTreeToCallingUser`, driven by `SUDO_UID`/
   `PKEXEC_UID`) and secure container wipe (`Wipe`, DoD/NIST pattern
   sequences). Documented in full in

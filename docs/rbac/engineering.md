@@ -92,7 +92,7 @@ gRPC/Unix handlers (`pkg/api/grpc/service_seal_store.go`,
 `handlers_pin.go`, `handlers_piv.go`, `handlers_policy.go`) hold the
 `XKMSService` and never the store, barrier, PIN backend, policy manager,
 credential service or package-level PIV functions. `rest.Config` and
-`mcp.Config` no longer carry those subsystems at all.
+`mcp.Config` do not carry those subsystems.
 
 SSH assets take the same rule one level down, in the SSH service rather than
 `XKMSService` (go-xkms#1230). Their address is `(scope, owner, name)`, and
@@ -240,9 +240,7 @@ audit query's tenant is always the caller's own.
 
 A permission is a `resource:action` pair. A transport must never declare its
 own resource or action string literal — `internal/authzscan` enforces this by
-parsing a transport's own source (there is no separate QUIC transport; the
-legacy per-transport listeners, including `pkg/api/quic`, were removed
-wholesale) and rejecting a raw string literal or an unknown constant name
+parsing a transport's own source (there is no separate QUIC transport) and rejecting a raw string literal or an unknown constant name
 (see Test strategy). `internal/authzscan.Scan` covers the per-call-site
 transports — gRPC's `s.authorize(...)` calls, REST's `routes.go` route-table
 helper calls, and `pkg/acme/admin`'s `adminRoute`/`tenantRoute`/`tenantPermissionRoute`
@@ -353,32 +351,12 @@ definitions assign for the permission names xkms shares with it (for example
   constants, never string literals**, on every transport — enforced by
   `internal/authzscan`, which scans gRPC's, REST's, and `pkg/acme/admin`'s
   call sites (`authzscan.Scan`) and the `handle(...)` registrations in MCP's
-  `rpcMethods` table directly (`authzscan.ScanMap`). REST's `routes.go` briefly carried three
-  raw literals (`"derive"`, `"wrap"`, `"unwrap"`) with no test to catch them
-  until go-xkms#1232 added `pkg/api/rest/authz_golden_test.go`.
+  `rpcMethods` table directly (`authzscan.ScanMap`). `pkg/api/rest/authz_golden_test.go` pins
+  REST's table.
 - **The same capability requires the same permission on every transport
   that exposes it.** `pkg/api/authz_consistency_test` cross-checks a
   hand-built capability table against all three transports' own golden
-  tables; go-xkms#1232's audit found and fixed one violation
-  (`POST /api/v1/keys/wrap`/`unwrap` carried `keys:encrypt`/`keys:decrypt`
-  instead of the `keys:wrap`/`keys:unwrap` gRPC and MCP already required for
-  the identical operation). go-xkms#1249 fixed two more: the
-  `pkcs11state.*`/`sealStore.*` families' REST per-verb CRUD actions vs
-  gRPC's (and, for `sealStore.*`, MCP's) coarser write/read tiering, by
-  moving every transport onto the per-verb actions; and `EnableUser`/
-  `DisableUser` (gRPC) and `user.enable`/`user.disable` (MCP) requiring the
-  borrowed `users:update` while REST's single `PUT /api/v1/users/{username}`
-  route also gated both directions on `users:update` because it could not
-  see which direction a request meant before the permission gate ran — fixed
-  by splitting REST into `POST /api/v1/users/{username}/enable` and
-  `.../disable`, one route per qrdb-native permission
-  (`users:enable`/`users:disable`), matching gRPC and MCP exactly; `PUT`
-  no longer touches `enabled` at all. A third violation, `POST
-  /api/v1/passwords/access-mode` serving under session-only auth with no
-  RBAC permission where gRPC/MCP required `passwords:write`, was left open
-  pending a product decision until it was decided that the
-  password vault is not a login feature; REST now gates it on
-  `passwords:write` too. No violations remain allowlisted.
+  tables and allowlists no violations.
 - **A tenant named in a request is never the target tenant.** The gate
   resolves a self-scope permission against the caller's own tenant, so a
   handler that forwards a request tenant to a store or query escapes it. The
@@ -441,8 +419,8 @@ definitions assign for the permission names xkms shares with it (for example
   the module. Role membership goes through go-qrdb's
   `qrdbsdk.HoldsSystemRole`.
 - **Servicers do not authorize.** The permission is enforced once, at the
-  transport, before dispatch. `XKMSService.SignCSR` used to run its own
-  role check on top of `certs:generate`; it no longer does
+  transport, before dispatch. `XKMSService.SignCSR` runs no role check of its
+  own
   (`pkg/xkms/servicer_ca.go:139`).
 - **No role is exempt from tenant scoping, and no tenant either.**
   `tenantgate.Access` consults no role: a nil or system-tenant identity
@@ -669,8 +647,8 @@ re-exported verbatim so a downstream consumer needs a single import.
   (`pkg/testutil/firstbootnode.go:50`) boots an in-memory qrdb node and runs
   qrdb's own first-boot. `ProvisionTenant` (`:95`) adds a tenant with its
   own built-in roles, and `RoleID` (`:124`) reads back the identifier a
-  seeded user record would carry. The tests built on it check each former
-  name-comparison site. A seeded Admin (or SO) identifier is allowed, a
+  seeded user record would carry. The tests built on it check each
+  operation that depends on role membership. A seeded Admin (or SO) identifier is allowed, a
   lesser role is refused, and a name-bearing identity gets nothing:
   `pkg/auth/rolemembership_test.go`,
   `pkg/xkms/servicer_password_test.go` (`TestCheckSharedPasswordOwnership_*`,

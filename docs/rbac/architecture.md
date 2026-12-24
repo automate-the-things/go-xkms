@@ -148,10 +148,9 @@ for every transport:
   tenants never meet. Another owner's asset answers as a missing one; a
   write under it creates nothing (go-xkms#1230; see
   [`../ssh-keys/architecture.md`](../ssh-keys/architecture.md) §"Owner
-  binding and tenant partitions"). REST's SSH routes also gate per verb now
+  binding and tenant partitions"). REST's SSH routes gate per verb
   — `ssh:read` to read, `ssh:write` to create/import/sign, `ssh:delete` to
-  remove (`pkg/api/rest/routes.go:496-512`) — instead of one blanket
-  permission. `ssh:use` never gated anything and was removed (go-xkms#1232).
+  remove (`pkg/api/rest/routes.go:496-512`).
 
 ## Permission tenancy scopes
 
@@ -227,21 +226,12 @@ authenticates nobody. ACME `TokenClaims` (`pkg/acme/auth/interface.go`) has no
 permission list, and the REST middleware puts no role on the request context:
 every decision comes from the authorizer.
 
-So no authorization decision compares `Roles` against a role name. Three
-places once did (go-xkms#1074), each with a different effect:
-
-| Former check | What it gated | Store-resolved identity | Name-bearing identity |
-|---|---|---|---|
-| `pkg/xkms/servicer_password.go` shared-password override (`admin`, `so`) | a non-owner updating or deleting a shared vault entry | never matched: tenant Admin and SO were refused (fail-closed) | matched: override granted (fail-open) wherever the transport admitted the caller — in practice, deployments with RBAC disabled |
-| `pkg/xkms/servicer_ca.go` `SignCSR` (`admin`, `user`, `operator`) | CSR signing over REST and MCP, after the transport's `certs:generate` | never matched: every authenticated caller was refused (fail-closed) | only restrictive, so never granted anything |
-| `pkg/api/tenantgate/tenantgate.go` Security Officer exemption (`so`) | skipping the tenant-registered and tenant-sealed gate on REST, gRPC and MCP | never matched | matched: the gate was skipped (fail-open); RBAC still applied afterwards |
-
-Each was replaced by the model the operation already declared:
+So no authorization decision compares `Roles` against a role name:
 
 - **CSR signing** is a `certs:issue` operation, enforced by every
   transport before dispatch (`pkg/api/rest/routes.go:237`,
   `pkg/api/mcp/server.go:337`, `pkg/api/grpc/service_ca.go:135`). The
-  servicer no longer makes a second decision (`pkg/xkms/servicer_ca.go:139`).
+  servicer makes no second decision (`pkg/xkms/servicer_ca.go:139`).
 - **The shared-password override** is a permission,
   `passwords:administer_shared`, which Admin and the Security Officer hold.
   `checkSharedPasswordOwnership` (`pkg/xkms/servicer_password.go:124`) asks

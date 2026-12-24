@@ -671,7 +671,7 @@ vocabulary. The categories that need distinguishing:
 | `ErrDevIDCNUnresolved` | neither `cn` nor both a device model and serial number were available to name an IDevID or IAK |
 | `store.ErrEmptyKeyCN` | a key-store operation was attempted with an empty CN, which would compose a storage key of the bare extension |
 | `ErrDevIDProvisionEKCert` | `Install` was asked for an IDevID and the EK certificate could not be read from NV RAM or the certificate store. The TCG-CSR-IDEVID carries it (§6.2.2 step 4b) and the CA verifies it (step 6b); without it the ceremony cannot complete and no key is minted. The cause (`ErrEndorsementCertNotFound`, a TPM error) is reachable through `errors.Is` |
-| `ErrDevIDProvisionIDevID`, `ErrDevIDProvisionIAK` | `CreateIDevID` / `CreateIAK` failed during `Install`. Previously the IDevID failure was logged as "continuing without it" and `Install` returned nil |
+| `ErrDevIDProvisionIDevID`, `ErrDevIDProvisionIAK` | `CreateIDevID` / `CreateIAK` failed during `Install`. |
 | `ErrDevIDProvisionLookup` | reading the IDevID or IAK persistent handle answered something other than TPM_RC_HANDLE. Only that code means "absent, create it"; anything else — a transport fault, a lockout — is a fault and is not treated as a provisioned key |
 | `ErrTCGCSRAttestation` | the TPM refused the quote that fills the CSR's `prodCaData`. Absence — no transport to quote over — is still an absent field (`prodCaDataSz` 0), which §13.1 allows; a refusal is not |
 | `ErrTCGCSRPad` | the TPM's RNG could not supply the §13.1 random pad |
@@ -842,8 +842,8 @@ lengths against the input before allocating. Regression and fuzz coverage:
     `pkg/tpm2/attestation.go:839`, `pkg/tpm2/idevid_csr.go:410`).
   - An unset bank means `PCRBankSHA256`.
 - **Session encryption** — not configurable. Every secret crosses the TPM bus
-  encrypted, always; the `encrypt-sessions` / `EncryptSession` switch was
-  removed (#1147). See [Bus protection](#bus-protection).
+  encrypted, always. There is no
+  switch for it. See [Bus protection](#bus-protection).
 - **`Debug`** (`EKConfig`, `IAKConfig`, `IDevIDConfig`, `SRKConfig` — each
   carries its own field) — defaults to `false` for every key type
   (`pkg/tpm2/config.go:399,551,532,457`). It gates non-secret diagnostic
@@ -851,11 +851,9 @@ lengths against the input before allocating. Regression and fuzz coverage:
   lines (`pkg/tpm2/password.go:121,168`) and
   `store.DebugKeyAttributes`'s attribute dump
   (`pkg/tpm2/store/helpers.go:65-78`), neither of which ever logs a secret
-  value. Before the 2026-09-28 crypto audit it also defaulted to `true` for
-  EK/IAK/IDevID/SSRK and gated a "Secrets" block in
-  `types.KeyAttributes.String()` that printed `Password` and `SealData`
-  verbatim; that block is gone regardless of `Debug` — see
-  `docs/key-management/engineering.md`.
+  value. `types.KeyAttributes.String()` prints neither `Password` nor
+  `SealData`, regardless of `Debug` — see
+  [`../key-management/engineering.md`](../key-management/engineering.md).
 - **`ek.cert-download`** (`EKConfig.CertDownload`, default `false`) — opts in
   to downloading the EK certificate from the TPM manufacturer's EK
   certificate service (`https://ekop.intel.com/ekcertservice/` by default)

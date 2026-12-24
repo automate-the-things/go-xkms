@@ -14,15 +14,11 @@ Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 | List escrowed keys | not implemented | `ListEscrowed` | **unresolved — see below** |
 | Revoke an escrowed key | not implemented | `RevokeEscrow` | **unresolved — see below** |
 
-**BREAKING (go-xkms#692):** `transport.EscrowService` (`pkg/api/transport/client.go`)
-and `transport.EscrowServicer` (`pkg/api/transport/servicer.go`) are no longer
-embedded in `Client` / `XKMSServicer`. Escrow's RBAC model is still unresolved
-— see below — and carrying four methods that every network transport could
-only ever answer with `ErrNotSupported` on the interface every transport must
-satisfy misrepresented the six network transports as "escrow-capable, just not
-wired up yet." They are not: nothing about REST, gRPC, QUIC, Unix, MCP or USB
-routes to escrow, and none of the six implements the four methods any more —
-they were deleted, not left as stubs.
+`transport.EscrowService` (`pkg/api/transport/client.go`) and
+`transport.EscrowServicer` (`pkg/api/transport/servicer.go`) are not embedded
+in `Client` / `XKMSServicer`. Escrow's RBAC model is unresolved — see below —
+and nothing about REST, gRPC, QUIC, Unix, MCP or USB routes to escrow: none
+of the six transports implements the four methods.
 
 `embedded.XKMSServicer` (`pkg/api/transport/embedded/servicer.go`) is now the
 one place in the stack that still composes `EscrowServicer` into the wider
@@ -84,12 +80,11 @@ recovery), is a security-policy decision this change does not make on its
 own. See [`architecture.md`](architecture.md#what-is-not-wired-yet-and-why)
 for the full reasoning and the two concrete paths to resolve it.
 
-Once resolved, wiring a transport back in is mechanical but no longer a stub
-edit: add the four `EscrowKey`/`RecoverKey`/`ListEscrowed`/`RevokeEscrow`
+Once resolved, wiring a transport back in is mechanical: add the four `EscrowKey`/`RecoverKey`/`ListEscrowed`/`RevokeEscrow`
 methods to that transport's `Transport` type (delegating to the wire call,
 exactly as every other implemented capability does), four `perm(...)` entries
 to `pkg/api/rest/routes.go` calling `s.escrowHandlers.*Handler` (a new
-`EscrowHandlers` type following `pkg/api/rest/handlers_custodian.go`), and the
+`EscrowHandlers` type following `pkg/api/rest/handlers_oidc_credential.go`), and the
 equivalent gRPC/QUIC/Unix/MCP dispatch entries — the servicer, request/response
 types, and error handling underneath are already in place and tested. Adding
 those four methods back to a transport is also what makes it implement

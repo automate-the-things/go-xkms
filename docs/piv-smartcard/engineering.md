@@ -423,8 +423,8 @@ whether there is any evidence to check.
   provenance to judge.
 - **Provenance must survive persistence, and the import verifies that it did.**
   `keyMetadata` schema 2 carries it (`pkg/keyprovider/pkcs8`), and the import
-  path writes that record too — it previously wrote none, so tenant,
-  exportability, digest and origin were all lost for imported keys (#162).
+  path writes that record too with
+  tenant, exportability, digest and origin.
   `ImportPIVKey` then **reads the origin back** and rolls the import back with
   `ErrPIVImportProvenanceNotRecorded` if the backend did not record it. A
   backend that does not persist the origin therefore cannot hold an imported

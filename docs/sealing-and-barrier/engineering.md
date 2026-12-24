@@ -550,8 +550,8 @@ nil options.
 ## Configuration
 
 Strategy is chosen at initialization and recorded with the sealed root key. The
-CLI's `--barrier-strategy` defaults to `passphrase`
-(`cmd/xkmsctl/barrier.go:1236`) — note that this is the *CLI's* default for an
+`--barrier-strategy` flag of `xkmsd init` defaults to `passphrase`
+(`cmd/xkmsd/init.go:272`) — this is the *command's* default for an
 interactive init, not an implicit library preference order.
 
 Per-strategy credentials:
@@ -565,7 +565,7 @@ Per-strategy credentials:
 | `shamir` | M-of-N shares |
 | `none` | none — encryption disabled |
 
-A TPM2 sealed object is bound to a named TPM policy (`pkg/tpm2/policy`, [`../tpm-policies/`](../tpm-policies/)) through `SealRequest.TPMPolicy`; the old PCR-selection seal fields were removed because they bound nothing.
+A TPM2 sealed object is bound to a named TPM policy (`pkg/tpm2/policy`, [`../tpm-policies/`](../tpm-policies/)) through `SealRequest.TPMPolicy`.
 
 **PKCS#11 node seal and the pre-barrier store (go-xkms#677).** With
 `barrier.strategy: pkcs11`, `embeddednode.ResolveNodeSeal`
@@ -747,8 +747,8 @@ so this is the one compatibility rule in the repo with no workaround.
 - **Concurrency** — `mock_putifabsent_test.go` covers the CAS init path.
 - **Tenant isolation** — `tenant_volume_isolation_test.go`,
   `tenant_metadata_store_test.go`.
-- **Transport** — `pkg/api/rest/handlers_barrier_shamir.go` and
-  `handlers_seal_test.go`; `pkg/api/grpc/service_barrier_shamir.go`.
+- **Transport** — `pkg/api/rest/handlers_seal_test.go` and
+  `pkg/api/mcp/handlers_seal_test.go`.
 - **M-of-N unseal with hardware-factor holders** —
   `pkg/init/mofn_unseal_hw_factor_test.go` (go-xkms#1355). It sets up a
   2-of-3 Shamir system barrier whose share holders are enrolled through

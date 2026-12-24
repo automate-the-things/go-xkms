@@ -60,8 +60,7 @@ xkmsctl bootstrap auto \
 `/api/v1/ca/bundle`, while the library's `Config.BundlePath` documents empty as
 meaning the canonical unauthenticated route `/v1/ca/bootstrap`. Both routes
 exist; only the second answers before the client has credentials. If `bootstrap
-auto` returns 401, pass `--bundle-path /v1/ca/bootstrap` explicitly. Reconciling
-the two defaults is an open owner decision.
+auto` returns 401, pass `--bundle-path /v1/ca/bootstrap` explicitly.
 
 ## `xkmsctl bootstrap show-keys`
 
@@ -153,8 +152,7 @@ xkmsctl bootstrap dane show-tlsa --hostname kms.example.com --port 8443
 
 ## `xkmsctl bootstrap noise`
 
-The group holds the static-key verbs for **both** bootstrap suites. The name is
-historical: `generate-key` predates the second suite.
+The group holds the static-key verbs for **both** bootstrap suites.
 
 | Verb | Purpose |
 |---|---|

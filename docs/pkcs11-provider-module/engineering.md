@@ -96,8 +96,8 @@ and `cmd/pkcs11-module/offline.go`.
   (`:252`) keeps it and `C_Initialize` writes it to standard error as
   `pkcs11: cannot initialize the module` (`exports.go:236-238`). Offline mode
   returns only the code (`exports.go:228-230`).
-- **Offline mode** reads the environment only (`LoadFromEnv`, `offline.go:162`,
-  `config.go:431`).
+- **Offline mode** reads the environment only (`LoadFromEnv`, `offline.go:168`,
+  `config.go:432`).
 
 The file is refused unless its mode grants nothing to group or other
 (`checkConfigFilePermissions`, `config.go:507-512`, `ErrConfigFilePermissions`).
@@ -170,17 +170,19 @@ sees the same token, PINs and keys.
 | `XKMS_PKCS11_PIV_BACKENDS` | PIV backends exposed through the token; see [PIV objects](#piv-objects) |
 | `XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING` | `true`/`1`/`yes`/`on` keeps `CKF_SIGN` on `CKM_SHA1_RSA_PKCS` and `CKM_ECDSA_SHA1`; otherwise they advertise verify only (`mechanism.go:2351-2376`). Both modes |
 
-**Build-tag trap, documented at `config.go:266`:**
-`XKMS_PKCS11_DEFAULT_BACKEND=vault` fails `C_Initialize` when the module was
-built without the `vault` tag. The backend set is fixed at build time; the
-environment can only select from what was compiled in. A `C_Initialize` failure
-naming a backend is this, not a configuration typo.
+**Backend names are not checked against the build:** the configuration check
+refuses only a blank name in `XKMS_PKCS11_DEFAULT_BACKEND` or
+`XKMS_PKCS11_PIV_BACKENDS` (`validateBackends`, `config.go:291`,
+`ErrEmptyBackendName`). It does not look at the build tags of this module: in
+remote mode the xkms daemon decides which backends it serves, and its refusal
+names the backend.
 
 ## Invariants
 
-- **`C_Initialize` fails closed.** An unreachable target, an unavailable
-  backend, a missing tag, or unusable storage all fail initialization rather
-  than degrading. A consumer that got a function list has a working token.
+- **`C_Initialize` fails closed.** An unreachable target, a blank backend
+  name, or unusable storage all fail initialization rather than degrading. A
+  backend name the daemon does not serve is refused by the daemon when it is
+  used, not here. A consumer that got a function list has a working token.
   Loading PIV objects is the one best-effort step (see [PIV objects](#piv-objects)).
 - **The module never builds its own sealer.** Offline at-rest protection uses
   go-qrdb's barrier (`offline.go`). A local sealer would be a second,
@@ -548,7 +550,7 @@ to `GeneratePIVKeyPair`, and its private key is always `CKA_PRIVATE` true
   `C_Sign` / `C_SignRecover` (hash `NONE`) the way the service does: with
   `types.ErrRawPKCS1v15Enforced`, so the verb fails as `CKR_FUNCTION_FAILED`
   instead of dying in `crypto/rsa`, which panics on `crypto.Hash(0)` in the
-  only mode and used to abort the whole test binary (#486). Expectations that a
+  only mode. Expectations that a
   non-approved form succeeds — the `SignRecover` happy path among them — are
   therefore ordinary failures in that mode, not crashes; the mock's own
   `crypto_mock_client_fips_test.go` re-execs under both modes to hold that.

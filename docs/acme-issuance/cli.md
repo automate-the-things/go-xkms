@@ -19,22 +19,12 @@ The CA operator's *certificate hierarchy* verbs (`ca sign-csr`, `ca issue`,
 `ca revoke`, `ca crl`) are a separate, non-ACME surface documented at
 [`../certificate-authority/cli.md`](../certificate-authority/cli.md).
 
-## `cactl` is retired, not undocumented
+## No `cactl` binary
 
-Older documentation described a `cactl` binary. **There is no
-`cmd/cactl` in go-xkms and there never was.** `cactl` belonged to a separate
-standalone CA project that was decommissioned in August 2026, its CA
-functionality having been folded into go-xkms as `TrustedCA` and the ACME
-implementation documented here. `trusted-acme-client` is the surviving client.
-
-One former live consequence: `test/integration/cactl` drove a `cactl` binary
-that could not resolve, and the compose file that ran it
-(`test/integration/acme-docker-compose.integration.yml`) built from a
-sibling `go-trusted-ca` checkout that does not exist in this repository.
-go-xkms#949 replaced that test package with `test/integration/acmeadmin`,
-which drives `xkmsctl acme --acme-transport rest` instead, and replaced the
-compose file with `test/integration/acmeadmin/docker-compose.yml`, which
-builds `xkmsd` and `xkmsctl` from this repository.
+go-xkms has no `cactl`; `trusted-acme-client` is the ACME client. The
+integration suite `test/integration/acmeadmin` drives
+`xkmsctl acme --acme-transport rest` against an `xkmsd` that its own
+`docker-compose.yml` builds from this repository.
 
 ## Global flags
 

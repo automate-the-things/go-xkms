@@ -68,9 +68,6 @@ xkmsctl tpm policy update unlock --branch next --reference-values image-v2.corim
 xkmsctl tpm policy verify unlock       # each branch by name, with the reference values it is approved for
 ```
 
-`xkmsctl policy` (the PCR snapshot store) was removed with `pkg/seal/policy`;
-`refresh` and `export` have no successor.
-
 ## Key versions
 
 `--backend` names the key's backend, as for every `key` command.
@@ -132,7 +129,3 @@ echo "$BARRIER_PASSWORD" | xkey tpm policy auto-unseal boot
 xkey tpm policy verify boot || xkey tpm policy update boot --branch branch-1 --reference-values image-v2.corim   # after a trusted firmware update
 xkey --xkmsd-url grpcs://kms.example.com:9443 tpm policy list
 ```
-
-`xkey policy` (xKey's former PCR snapshot store, with `refresh`, `export`,
-`set-auto-unseal` and `clear-auto-unseal`) was removed; `update` replaces
-`refresh`, and `export` has no successor.

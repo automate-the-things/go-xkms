@@ -3,12 +3,6 @@
 > **Status: REFERENCE** · Feature: `fips` · Repo: `go-xkms` · Last verified: 2026-10-12
 > Cross-cutting reference: how go-xkms defers FIPS 140 enforcement to the Go standard library, and the gaps that remain.
 
-This file merges the former `docs/fips/README.md`, `docs/fips/gcm-sites.md` and
-`docs/fips/xkey.md`. The last two sections, [AES-GCM sites under
-`fips140=only`](#aes-gcm-sites-under-fips140only) and [The xkey module under
-`fips140=only`](#the-xkey-module-under-fips140only), had no Last verified date
-in their source files.
-
 ## Overview
 
 go-xkms provides FIPS 140 default-algorithm selection for the choices this
@@ -148,9 +142,8 @@ seam: both refuse with `ErrFIPSMode` when `crypto/fips140.Enabled()` is true,
 before any CIRCL call runs. Every other exported method operates on an
 already-constructed `*MLKEM512`, so gating construction is sufficient.
 
-Ed448, ML-DSA-44/65/87, and ML-KEM-768/1024 previously listed here as
-CIRCL-backed now use `crypto/mldsa` and `crypto/mlkem` respectively (see the
-table above); `pkg/quantum/dilithium2`, `pkg/quantum/mldsa65`,
+ML-DSA-44/65/87 and ML-KEM-768/1024 use `crypto/mldsa` and `crypto/mlkem`
+(see the table above); `pkg/quantum/dilithium2`, `pkg/quantum/mldsa65`,
 `pkg/quantum/mldsa87`, `pkg/quantum/kyber768` and `pkg/quantum/mlkem1024`
 wrap the standard library, not CIRCL. No production code path in this
 repository currently implements Ed448 as a standalone signature algorithm
@@ -310,15 +303,11 @@ purpose-scoped the way SP 800-131A Rev. 2 is:
 - **Certificate display thumbprints** -- `certstore.ToString` (exported through
   the SDK as `CertToString`) prints a **SHA-256** fingerprint and no SHA-1 one.
   `crypto/sha1.Sum` *panics* under `GODEBUG=fips140=only` rather than returning
-  an error, so any FIPS-activated process that formatted a certificate for
-  display used to die there. The line is removed rather than guarded: the
-  question a guard must ask is "is SHA-1 fatal in this process", the
-  `fips140=only` *activation* state specifically, and no predicate answers it:
-  `crypto/fips140.Enabled()` is true under both `fips140=on` and
-  `fips140=only` and cannot distinguish them, and `fips.Built()` is
-  provenance, which says nothing about how the process was started. A
-  guard would therefore fail open precisely for FIPS artifacts. `crypto/sha1`
-  is no longer imported by the package. Consumers comparing against
+  an error, and no predicate tells `fips140=only` from `fips140=on`
+  (`crypto/fips140.Enabled()` is true under both; `fips.Built()` is
+  provenance and says nothing about how the process was started). A guard
+  would therefore fail open precisely for FIPS artifacts, so the package does
+  not import `crypto/sha1` and prints no SHA-1 line. Consumers comparing against
   `openssl x509 -fingerprint` must pass `-sha256`.
 - **Raw PKCS#1 v1.5 signatures (hash `NONE`)** -- `Sign` and `Verify` accept
   the hash name `NONE` to sign or check caller-built bytes verbatim, which is
@@ -396,9 +385,8 @@ zero value, unless a `fips140=only` process actually produced the ciphertext
 with the random-nonce construction. The on-disk TLV envelope
 (`pkg/keyprovider/symmetric.Marshal`/`Unmarshal`) records the mode in one
 marker byte that always follows the version byte; there is only one wire
-version, and the earlier version that had no marker byte is no longer
-accepted -- `Unmarshal` refuses it with a typed error naming the removed
-format, rather than reading it through a dual reader.
+version. `Unmarshal` refuses an envelope without the marker byte with a typed
+error.
 
 A `fips140=only` process cannot open a `GCMNonceModeExplicit` (legacy,
 caller-nonce) ciphertext either, for the identical reason `NewGCM` itself is
@@ -494,15 +482,13 @@ client. `fipsModeEnabled` (the table's one activation signal) already is
 
 ## Root-module sweep under `fips140=only`
 
-Measured 2026-10-22 on go1.27.3 with the Makefile test tags and
+With the Makefile test tags and
 `GOFIPS140=latest GODEBUG=fips140=only go test -count=1`, over every root
-package except `pkg/pkcs11/...` and `pkg/ssh/console` (each has its own
-change) and the separate `xkey` module (#23):
+package except `pkg/pkcs11/...` and `pkg/ssh/console`:
 
-| Package | Failing before | After | Disposition |
-|---|---|---|---|
-| `pkg/testing/pkcs11test` | 2 (`TestCryptoMockClient_EncryptDecrypt`, `TestCryptoMockClient_Decrypt_WrongNonceLength`) | 0 | Decrypt opens the construction the request's `GCMNonceMode` names, so the random-nonce round trip passes in both modes; an explicit-IV request is refused with the typed `aead.ErrArbitraryIVGCMUnavailable` after the nonce length check |
-| `pkg/acme/client` | 5 (`TestDeviceAttestDICE*`) | 5 | Need the tfwsim simulator, which runs only in CI; not a FIPS failure |
+| Package | Failing | Reason |
+|---|---|---|
+| `pkg/acme/client` | 5 (`TestDeviceAttestDICE*`) | Need the tfwsim simulator, which runs only in CI; not a FIPS failure |
 
 Every other root package passes under `fips140=only`.
 

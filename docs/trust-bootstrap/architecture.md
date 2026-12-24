@@ -184,10 +184,10 @@ suite selector, so a client built through it can only ever offer Noise_NK
 (go-xkms#436). Its lower layer, `noiseboot.Client`, already negotiates both
 suites. `ModeNoise` therefore composes the lower layer directly — the same
 primitive the listener side composes — and owns the ~15 lines of response
-decoding the facade used to. This is the one place in the stack that does so.
+decoding itself. This is the one place in the stack that does so.
 The right fix is upstream (go-truststrap#51: give the facade the fields its own
 lower layer has); when it lands, `fetchNoise` returns to pass-through and the
-composition here is deleted. For the same reason `ModeAuto` no longer delegates
+composition here is deleted. For the same reason `ModeAuto` does not delegate
 to go-truststrap's Auto dispatcher, whose Noise arm is built from that facade:
 the walk over the method order lives here and runs this package's single-mode
 fetchers, so the Noise arm under `ModeAuto` is the composed client. The order,

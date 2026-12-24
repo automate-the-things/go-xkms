@@ -3,10 +3,6 @@
 > **Status: REFERENCE** · Feature: `testing` · Repo: `go-xkms` · Last verified: 2026-12-23
 > Scope: the test tiers and top-level test Make targets, the integration suites under `test/integration/`, the Docker Compose layout and CI images, the live-backend Playwright tier, and the GUI / CLI / xkmsctl parity matrix.
 
-This file merges the former `docs/testing/README.md`, `integration-tests.md`,
-`docker-testing.md`, `live-e2e.md` and `parity-matrix.md`. Each former guide is
-one section below and keeps its own Last verified date.
-
 ## Test Types
 
 ### Unit Tests
@@ -177,7 +173,7 @@ make coverage-certstore
 
 ## Integration test suites
 
-> Section last verified: 2026-12-23 (former `integration-tests.md`).
+> Section last verified: 2026-12-23.
 > Scope: the backend, PKCS#11 conformance, WebAuthn and ACME integration suites under `test/integration/` and the Make targets that run them.
 
 This section describes how to run the go-xkms backend integration tests.
@@ -395,14 +391,6 @@ make integration-test-webauthn           # alias of the target below (Makefile:2
 make integration-test-webauthn-browser   # runs on the host; needs Node + Chromium (Makefile:2945)
 ```
 
-A second Go/chromedp suite used to live in `test/integration/webauthn`. It was
-deleted: its `TestVirtualAuthenticator_*` tests exercised Chrome's own CDP
-virtual authenticator and asserted nothing about our Relying Party, and its
-`TestE2E_*` tests navigated to `/webauthn/test` -- a path the server does not
-serve -- while logging every failure instead of failing, so they passed whether
-or not the RP worked.
-
-
 ### TPM2 Integration Tests
 
 #### Running
@@ -617,7 +605,7 @@ Or test individual backends as needed.
 
 ## Docker integration testing guide
 
-> Section last verified: 2026-12-23 (former `docker-testing.md`).
+> Section last verified: 2026-12-23.
 > Scope: the per-backend Docker Compose integration suites under `test/integration/` and the `integration-test-<backend>` Make targets that drive them.
 
 This section describes how the Docker-based backend integration suites are
@@ -971,7 +959,7 @@ For more details on specific backends, see [Integration test suites](#integratio
 
 ## Live-backend E2E testing
 
-> Section last verified: 2026-12-23 (former `live-e2e.md`).
+> Section last verified: 2026-12-23.
 > Scope: the live-backend Playwright tier (`go-xkey/frontend/tests/e2e/live/`) and the `dev-server-*` Make targets.
 
 This section describes the end-to-end testing tier that exercises the
@@ -1093,7 +1081,7 @@ their live-test status.
 
 ## xkey GUI, CLI and xkmsctl parity matrix
 
-> Section last verified: 2026-12-23 (former `parity-matrix.md`, titled "xkey GUI / CLI / xkmsctl Parity Matrix"); the REST routes and line numbers were checked against this repository, the GUI and xkey CLI columns are go-xkey's and were not re-checked here.
+> Section last verified: 2026-12-23; the REST routes and line numbers were checked against this repository, the GUI and xkey CLI columns are go-xkey's and were not re-checked here.
 > Scope: server-backed operations, their GUI / xkey CLI / xkmsctl entry points and REST routes, and their live-backend test status.
 
 Surface-level map of every operation that round-trips to the xkms-server,

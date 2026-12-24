@@ -44,8 +44,7 @@ not only the node that saw the first request (go-xkms#1201). The error wraps
 `aead.ErrNonceReuse` and is reported as `409 Conflict` (gRPC `AlreadyExists`,
 the MCP JSON-RPC duplicate code) through the shared
 `apierrors.AEADSentinelClasses` table (`pkg/api/apierrors/tables.go`) every
-transport's `mapKeyOpError` consults (go-xkms#1223); it used to fall through
-to the catch-all `500`. A bounded nonce tracker that has reached capacity
+transport's `mapKeyOpError` consults. A bounded nonce tracker that has reached capacity
 wraps `aead.ErrNonceTrackerFull` and is reported as `503 Service Unavailable`
 (gRPC `ResourceExhausted`) through the same table — that bound is on the
 in-memory tracker's own entry count, not on the persistent store. Leave
@@ -59,7 +58,7 @@ phone's symmetric backend is refused outright with
 `backend.ErrCallerNonceNotSupported` (`400 Bad Request` / `InvalidArgument` /
 MCP Invalid params): those backends' remote encryption service manages nonce
 generation itself and exposes no parameter to accept a caller's choice, so a
-supplied nonce used to be silently dropped rather than honored (go-xkms#1223).
+supplied nonce cannot be honored.
 
 Response (`EncryptResponse`, `types.go:182-189`):
 
