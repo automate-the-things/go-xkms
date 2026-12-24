@@ -592,8 +592,9 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 		return decision{}, refuse(ErrEvidenceStale, "")
 	}
 
-	// 4. The evidence format is a release-target class of this build.
-	class, ok := r.registry.Class(a.Format())
+	// 4. The evidence format is one this build verifies, under a
+	// release-target class.
+	class, ok := releaseFormatClass(r.registry, a.Format())
 	if !ok {
 		return decision{}, refuse(ErrReleaseClassUnsupported, string(a.Format()))
 	}
@@ -678,6 +679,19 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 		return decision{}, refuse(ErrPolicyExceptionPresent, "")
 	}
 	return d, nil
+}
+
+// releaseFormatClass returns the platform class of name when a key may be
+// released to evidence in that format: it is registered with a verifier. The
+// class alone does not say so, since a measurement log format is registered
+// under the class of the registers it replays to (xkms-launch-log under
+// "tpm") and has no verifier: a log never stands in for evidence.
+func releaseFormatClass(registry *format.Registry, name EvidenceFormat) (string, bool) {
+	entry, err := registry.Lookup(name)
+	if err != nil || entry.Verifier == nil {
+		return "", false
+	}
+	return entry.Class, true
 }
 
 // judgeRootClass checks the result's root class against the condition's
