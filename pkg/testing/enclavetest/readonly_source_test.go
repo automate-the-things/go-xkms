@@ -21,9 +21,11 @@ import (
 	"github.com/jeremyhahn/go-enclave"
 )
 
-// Every enclave constructor wipes the source it takes over. A frozen enclave's
-// view cannot be wiped, so each must refuse it with ErrSourceReadOnly and leave
+// NewMemory and Allocator.New wipe the source they take over. A frozen enclave's
+// view cannot be wiped, so both must refuse it with ErrSourceReadOnly and leave
 // the held secret as it was, instead of crashing the process on the wipe.
+// Sealing such a view returns ErrSealSourceReadOnly instead, and NewMemoryCopy
+// accepts it, because it copies the source and never wipes it.
 func TestEnclaveConstructors_RefuseAFrozenSource(t *testing.T) {
 	secret := []byte("a secret already held in a frozen enclave")
 	alloc, err := enclave.ProcessAllocator()
