@@ -17,16 +17,23 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"log/slog"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/barriertest"
 )
 
@@ -129,6 +136,99 @@ func TestBindingKey_StoredEncrypted(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestBindingKey_TenantBarrierNotLoaded: on a node whose registry places
+// tenant barriers in the volume catalog, a tenant that has a barrier which is
+// not loaded is refused, and a tenant without one is sealed on the system
+// barrier. The registry's lookup gives the same error for both.
+func TestBindingKey_TenantBarrierNotLoaded(t *testing.T) {
+	node := newBarrierTenantNode(t)
+	registry := node.BarrierRegistry()
+	require.NotNil(t, registry)
+	ctx, err := node.ServiceContext(t.Context())
+	require.NoError(t, err)
+	_, err = node.Services().Tenant.CreateTenant(ctx, "own-barrier", "Own Barrier",
+		qrdbsdk.TenantIsolationBarrier, qrdbsdk.WithBarrierAutoUnseal(true), testutil.NoFirstAdmin())
+	require.NoError(t, err)
+
+	sealer, err := NewBarrierKeySealer(registry)
+	require.NoError(t, err)
+	envelope := func(tenantID string) sealedBindingKey {
+		t.Helper()
+		sealed, err := sealer.SealBindingKey(ctx, tenantID, "kid", testBindingKey)
+		require.NoError(t, err)
+		var out sealedBindingKey
+		require.NoError(t, json.Unmarshal(sealed, &out))
+		return out
+	}
+	require.True(t, envelope("own-barrier").TenantBarrier)
+
+	// The barrier leaves the registry; the tenant's catalog record stays.
+	require.NoError(t, registry.RemoveTenant("own-barrier"))
+	for _, tenantID := range []string{"own-barrier", "no-barrier"} {
+		_, err = registry.Tenant(tenantID)
+		require.ErrorIs(t, err, seal.ErrTenantNotFound)
+	}
+
+	sealed, err := sealer.SealBindingKey(ctx, "own-barrier", "kid", testBindingKey)
+	require.ErrorIs(t, err, errTenantBarrierNotLoaded)
+	require.Empty(t, sealed)
+	require.False(t, envelope("no-barrier").TenantBarrier)
+}
+
+// newBarrierTenantNode boots a real standalone node that hosts tenants with
+// barriers of their own. A node serves a volume pool from the boot after the
+// one that added it to the catalog, so the node is booted twice.
+func newBarrierTenantNode(t *testing.T) *qrdbnode.Node {
+	t.Helper()
+	cfg := qrdbsdk.DefaultDaemonConfig()
+	cfg.Raft.DataDir = t.TempDir()
+	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Backend: "pebble"}}
+	cfg.Protocols.REST = false
+	cfg.Protocols.GRPC = false
+	cfg.Protocols.QUIC = false
+	cfg.Protocols.Unix = false
+	cfg.Protocols.MCP = false
+	cfg.Storage.VolumePools = []qrdbsdk.DaemonVolumePoolConfig{{Name: "default", Path: t.TempDir()}}
+	cfg.Seal.Enabled = true
+	cfg.Seal.Strategy = string(seal.StrategyPassphrase)
+	boot := func() *qrdbnode.Node {
+		t.Helper()
+		node, err := qrdbnode.NewStandaloneNode(context.Background(), cfg, nil, serviceprincipal.Option(),
+			qrdbnode.WithSealPassphrase([]byte("node-passphrase")),
+			qrdbnode.WithTenantIsolation(),
+			qrdbnode.WithDefaultTenantEntitlements(&qrdbsdk.Entitlements{
+				AllowedIsolationModes:     []string{string(qrdbsdk.TenantIsolationBarrier)},
+				AllowVolumeStorage:        true,
+				AllowSystemManagedBarrier: true,
+			}))
+		require.NoError(t, err)
+		return node
+	}
+
+	first := boot()
+	services := first.Services()
+	_, bootErr := qrdbsdk.FirstBootInitialize(context.Background(), qrdbsdk.FirstBootDependencies{
+		Tenants: services.Tenant,
+		Users:   services.User,
+		Roles:   services.Role,
+		Logger:  slog.New(slog.DiscardHandler),
+	})
+	admin := qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{
+		Subject:  "pool-admin",
+		TenantID: qrdbsdk.SystemTenantID,
+		Roles:    []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
+	}), qrdbsdk.SystemTenantID)
+	_, createErr := first.Client().VolumePools().CreatePool(admin, &transport.CreateVolumePoolRequest{Name: "default"})
+	require.NoError(t, first.Close())
+	require.NoError(t, bootErr)
+	require.NoError(t, createErr)
+
+	node := boot()
+	t.Cleanup(func() { require.NoError(t, node.Close()) })
+	require.False(t, node.IsSealed())
+	return node
 }
 
 // TestBindingKey_LaterTenantBarrier: a key sealed before its tenant had a
