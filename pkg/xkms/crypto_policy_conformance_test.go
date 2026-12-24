@@ -129,6 +129,7 @@ func conformanceNames[C any](t *testing.T, use cryptoagility.Use, calls map[cryp
 			t.Logf("use %s: %s is not run: %s", use, id.Name, reason)
 			continue
 		case fips140.Enabled() && (id.OutsideFIPSModule || refusedByFIPSModule.Contains(id.Name)):
+			t.Logf("use %s: %s is not run: FIPS 140 mode refuses it", use, id.Name)
 		default:
 			out = append(out, id.Name)
 		}
