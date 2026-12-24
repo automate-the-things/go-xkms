@@ -244,6 +244,10 @@ type Params struct {
 	// endorse-01, device-attest-01) to the verifier that reports the identity
 	// the device attested (go-xkms#828). ChallengeHandler fails closed: an
 	// attestation challenge with no entry here is refused.
+	//
+	// The device-attest-01 entry must come from NewDeviceAttestVerifier:
+	// finalization binds the certificate request by the formats and the trust
+	// policy it was built with. NewRestService refuses any other verifier.
 	AttestingVerifiers map[string]common.AttestingVerifier
 
 	// EndorseEABRequired is retained for source compatibility and has no
@@ -819,6 +823,10 @@ func NewRestService(params *Params) (RestServicer, error) {
 
 	if params.StorageFactory == nil {
 		return nil, caerrors.MalformedError("handlers: StorageFactory is required")
+	}
+
+	if err := checkDeviceAttestVerifier(params.AttestingVerifiers); err != nil {
+		return nil, err
 	}
 
 	// Default challenge map if not provided
