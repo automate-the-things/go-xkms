@@ -10,8 +10,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -28,20 +30,44 @@ type auditRecord struct {
 	details                 map[string]interface{}
 }
 
-// recordingAudit is an audit trail that keeps what it is given, or fails
-// every write with err.
+// recordingAudit is an audit trail that keeps what it is given. It fails the
+// writes of a result that has an error in errs, and those of a caller that
+// hung up.
 type recordingAudit struct {
 	audit.NoOpLogger
 	records []auditRecord
-	err     error
+	errs    map[audit.Result]error
 }
 
-func (l *recordingAudit) LogWithContext(_ context.Context, event audit.EventType, actor, resource, action string, result audit.Result, details map[string]interface{}) error {
-	if l.err != nil {
-		return l.err
+func (l *recordingAudit) LogWithContext(ctx context.Context, event audit.EventType, actor, resource, action string, result audit.Result, details map[string]interface{}) error {
+	if err := errors.Join(ctx.Err(), l.errs[result]); err != nil {
+		return err
 	}
 	l.records = append(l.records, auditRecord{event, actor, resource, action, result, details})
 	return nil
+}
+
+// approvalRecord is the audit record of tenant-1's admin approving shown. A
+// failed one carries the reason.
+func approvalRecord(shown endorsement.Request, basis endorsement.Basis, putErr error) auditRecord {
+	digest := sha256.Sum256(shown.EKPublic)
+	ek := hex.EncodeToString(digest[:])
+	record := auditRecord{
+		event:    audit.EventEndorsementApproved,
+		actor:    "admin:admin-user-1",
+		resource: "endorsement:" + ek,
+		action:   "approve",
+		result:   audit.ResultSuccess,
+		details: map[string]interface{}{
+			"tenant": "tenant-1", "approver": "admin-user-1", "ek_sha256": ek,
+			"mac": shown.MAC.String(), "basis": basis.String(),
+		},
+	}
+	if putErr != nil {
+		record.result = audit.ResultFailure
+		record.details["reason"] = putErr.Error()
+	}
+	return record
 }
 
 // approvalHost is a host's side of the approve route: its hook's answer, and
@@ -110,19 +136,7 @@ func TestApproveTenantEndorsement_HookAllows(t *testing.T) {
 			assert.Equal(t, []endorsement.ApprovalEvent{{Approval: host.store.puts[0], EKPublic: shown.EKPublic}}, host.told)
 			assert.Equal(t, "admin-user-1", host.told[0].Approval.Principal)
 
-			digest := sha256.Sum256(shown.EKPublic)
-			ek := hex.EncodeToString(digest[:])
-			assert.Equal(t, []auditRecord{{
-				event:    audit.EventEndorsementApproved,
-				actor:    "admin:admin-user-1",
-				resource: "endorsement:" + ek,
-				action:   "approve",
-				result:   audit.ResultSuccess,
-				details: map[string]interface{}{
-					"tenant": "tenant-1", "approver": "admin-user-1", "ek_sha256": ek,
-					"mac": shown.MAC.String(), "basis": basis.String(),
-				},
-			}}, host.trail.records)
+			assert.Equal(t, []auditRecord{approvalRecord(shown, basis, nil)}, host.trail.records)
 		})
 	}
 }
@@ -195,28 +209,56 @@ func TestApproveTenantEndorsement_NoHook(t *testing.T) {
 	}
 }
 
-// An approval that was not stored is neither told nor audited.
-func TestApproveTenantEndorsement_NoEventWithoutAStoredApproval(t *testing.T) {
+// An approval is audited before it is stored. One that then is not stored is
+// not told, and a second record says it failed, also when the caller hung up
+// meanwhile. The answer is the store's, whether or not the second record could
+// be written.
+func TestApproveTenantEndorsement_NotStored(t *testing.T) {
+	down := errors.New("qrdb unavailable")
 	cases := []struct {
-		name string
-		err  error
-		want int
+		name       string
+		putErr     error
+		failureErr error
+		status     int
+		problem    string
+		detail     string
 	}{
-		{"put fails", errors.New("qrdb unavailable"), http.StatusInternalServerError},
-		{"approval exists", endorsement.ErrApprovalExists, http.StatusConflict},
+		{"put fails", down, nil, http.StatusInternalServerError, problemInternal, "Failed to store the endorsement approval"},
+		{"approval exists", endorsement.ErrApprovalExists, nil, http.StatusConflict, problemConflict,
+			"This EK already has an approval waiting for its endorse-01 order"},
+		{"failure not audited", down, errors.New("audit disk full"), http.StatusInternalServerError, problemInternal,
+			"Failed to store the endorsement approval"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			host := newApprovalHost()
-			host.store.err = tc.err
-			_, encoded := shownEndorsementRequest(t)
+			shown, encoded := shownEndorsementRequest(t)
+			success := approvalRecord(shown, endorsement.BasisEndorsed, nil)
+			want := []auditRecord{success}
+			if tc.failureErr == nil {
+				want = append(want, approvalRecord(shown, endorsement.BasisEndorsed, tc.putErr))
+			}
+			host.trail.errs = map[audit.Result]error{audit.ResultFailure: tc.failureErr}
+			host.store.err = tc.putErr
+			ctx, hangUp := context.WithCancel(t.Context())
+			defer hangUp()
+			puts := 0
+			host.store.onPut = func() {
+				puts++
+				assert.Equal(t, []auditRecord{success}, host.trail.records, "the approval is audited before it is stored")
+				hangUp()
+			}
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/tenants/tenant-1/endorsements", strings.NewReader(approveBody(t, encoded)))
+			req = addUserToRequest(mux.SetURLVars(req, map[string]string{"id": "tenant-1"}), createAdminUser("tenant-1"))
+			w := httptest.NewRecorder()
 
-			w := approveEndorsement(host.handlers(t), "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
+			host.handlers(t).ApproveTenantEndorsement(w, req)
 
-			assert.Equal(t, tc.want, w.Code, w.Body.String())
+			requireProblem(t, w, tc.status, tc.problem, tc.detail)
+			assert.Equal(t, 1, puts)
 			assert.Len(t, host.asked, 1)
 			assert.Empty(t, host.told)
-			assert.Empty(t, host.trail.records)
+			assert.Equal(t, want, host.trail.records)
 		})
 	}
 }
@@ -284,31 +326,32 @@ func TestApproveTenantEndorsement_EventReportsAnUnreadableConfiguration(t *testi
 	assert.ErrorIs(t, host.told[0].DeviceConfigurationErr, unreadable)
 }
 
-// An approval that cannot be audited is taken back and not told. When it
-// cannot be taken back either, the admin still gets an error, not a success.
-func TestApproveTenantEndorsement_UnauditedApprovalIsTakenBack(t *testing.T) {
-	cases := []struct {
-		name    string
-		takeErr error
-		stored  int
-	}{
-		{"taken back", nil, 0},
-		{"take-back fails", errors.New("qrdb unavailable"), 1},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			host := newApprovalHost()
-			host.trail.err = errors.New("audit disk full")
-			host.store.takeErr = tc.takeErr
-			_, encoded := shownEndorsementRequest(t)
+// An approval that cannot be audited is never given to the store, nor told.
+func TestApproveTenantEndorsement_UnauditedApprovalIsNotStored(t *testing.T) {
+	host := newApprovalHost()
+	host.trail.errs = map[audit.Result]error{audit.ResultSuccess: errors.New("audit disk full")}
+	host.store.onPut = func() { t.Error("an unaudited approval reached the store") }
+	_, encoded := shownEndorsementRequest(t)
 
-			w := approveEndorsement(host.handlers(t), "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
+	w := approveEndorsement(host.handlers(t), "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
 
-			requireProblem(t, w, http.StatusInternalServerError, problemInternal, "Failed to audit the endorsement approval")
-			assert.Len(t, host.store.puts, tc.stored)
-			assert.Empty(t, host.told)
-		})
-	}
+	requireProblem(t, w, http.StatusInternalServerError, problemInternal, "Failed to audit the endorsement approval")
+	assert.Empty(t, host.store.puts)
+	assert.Empty(t, host.trail.records)
+	assert.Empty(t, host.told)
+}
+
+// An observer that panics does not change the answer of the stored approval.
+func TestApproveTenantEndorsement_ObserverPanics(t *testing.T) {
+	store := &recordingApprovals{}
+	hooks := endorsement.NewApprovalHooks()
+	require.NoError(t, hooks.RegisterObserver(func(context.Context, endorsement.ApprovalEvent) { panic("host bug") }))
+	_, encoded := shownEndorsementRequest(t)
+
+	w := approveEndorsement(endorsementHandlers(store).WithEndorsementApprovalHooks(hooks), "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
+
+	assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	assert.Len(t, store.puts, 1)
 }
 
 // The host's deny is a response the admin API contract declares.
