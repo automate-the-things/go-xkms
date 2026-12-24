@@ -254,8 +254,9 @@ func (b *Backend) Capabilities() types.Capabilities {
 	return caps
 }
 
-// probeQuantumMechanisms queries the token's mechanism list to detect support
-// for PKCS#11 v3.2 post-quantum mechanisms (ML-DSA and ML-KEM), and for the
+// probeQuantumMechanisms queries the mechanism list of the token that holds
+// this backend's keys (see probeSlot) to detect support for PKCS#11 v3.2
+// post-quantum mechanisms (ML-DSA and ML-KEM), and for the
 // AES cipher-mode mechanisms (CKM_AES_CBC, CKM_AES_CBC_PAD, CKM_AES_ECB) the
 // symmetric encrypter's non-AEAD modes need. Results are stored in
 // supportsMLDSA, supportsMLKEM, supportsAESCBC, supportsAESCBCPad and
@@ -270,16 +271,9 @@ func (b *Backend) probeQuantumMechanisms() {
 		return
 	}
 
-	slots, err := b.p11ctx.GetSlotList(true)
-	if err != nil || len(slots) == 0 {
+	slot, err := b.probeSlot()
+	if err != nil {
 		return
-	}
-
-	var slot uint
-	if b.config.Slot != nil {
-		slot = uint(*b.config.Slot)
-	} else {
-		slot = slots[0]
 	}
 
 	mechs, err := b.p11ctx.GetMechanismList(slot)
@@ -314,6 +308,16 @@ func (b *Backend) probeQuantumMechanisms() {
 		return
 	}
 	b.mldsaSets = mldsaSetsInRange(info.MinKeySize, info.MaxKeySize)
+}
+
+// probeSlot returns the slot whose token holds this backend's keys: the
+// session pool's once there is a pool, whatever slot the configuration names,
+// and otherwise the slot the configuration resolves to.
+func (b *Backend) probeSlot() (uint, error) {
+	if b.pool != nil {
+		return b.pool.slotID, nil
+	}
+	return b.resolveSlot()
 }
 
 // mldsaSetsInRange returns the ML-DSA parameter sets whose public-key size lies

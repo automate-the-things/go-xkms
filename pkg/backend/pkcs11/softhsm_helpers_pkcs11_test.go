@@ -16,6 +16,8 @@
 package pkcs11
 
 import (
+	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
@@ -48,6 +50,20 @@ func newProvisionedBackend(t *testing.T, label string) *Backend {
 	t.Cleanup(func() { require.NoError(t, b.Close()) })
 
 	return b
+}
+
+// buildModuleFixture compiles the PKCS#11 module testdata/source into a shared
+// object private to the test and returns its path.
+func buildModuleFixture(t *testing.T, source string) string {
+	t.Helper()
+
+	module := filepath.Join(t.TempDir(), "libfixture.so")
+	cmd := exec.Command("cc", "-shared", "-fPIC", "-o", module,
+		"-I", filepath.Join("..", "..", "..", "cmd", "pkcs11-module", "include"),
+		filepath.Join("testdata", source), "-ldl")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "building the module fixture %s: %s", source, out)
+	return module
 }
 
 // openIntrospectionSession opens a read-only session on the backend's own
