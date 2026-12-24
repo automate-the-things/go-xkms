@@ -177,8 +177,6 @@ func TestTrustRootTools_MapErrors(t *testing.T) {
 	}
 }
 
-// TestTrustRootTools_Unavailable answers service unavailable on every
-// trust.root.* method when no store is wired.
 // applyTrustRootList makes a signed list that carries one fresh root the
 // owner of the image-signer purpose, and returns that root's fingerprint.
 func applyTrustRootList(t *testing.T, s *Server) string {
@@ -227,6 +225,8 @@ func TestTrustRootTools_RemoveListManagedRefused(t *testing.T) {
 	assert.Equal(t, before, listTrustRoots(t, s, truststore.PurposeImageSigner))
 }
 
+// TestTrustRootTools_Unavailable answers service unavailable on every
+// trust.root.* method when no store is wired.
 func TestTrustRootTools_Unavailable(t *testing.T) {
 	s := createTestServer(t)
 	for method, params := range trustRootCalls(t, strings.Repeat("0", 64)) {
