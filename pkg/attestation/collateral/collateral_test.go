@@ -248,6 +248,8 @@ var (
 	deltaIndicator = pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 27}, Critical: true, Value: []byte{0x02, 0x01, 0x01}}             // BaseCRLNumber 1
 	limitedScope   = pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 28}, Critical: true, Value: []byte{0x30, 0x03, 0x81, 0x01, 0xFF}} // onlyContainsUserCerts TRUE
 	lenientScope   = pkix.Extension{Id: limitedScope.Id, Value: limitedScope.Value}
+
+	unknownCritical = pkix.Extension{Id: asn1.ObjectIdentifier{2, 999, 1}, Critical: true, Value: []byte{0x05, 0x00}}
 )
 
 // crlWith is a list of issuer that revokes nothing and carries ext.
@@ -301,6 +303,9 @@ func TestMissingOrExpiredIsNeverAPass(t *testing.T) {
 		}},
 		{"the AMD list has a limited scope not marked critical", func(b *collateral.Bundle) {
 			b.RevocationLists[0] = crlWith(t, p.ark, p.arkKey, from, to, lenientScope)
+		}},
+		{"the AMD list has an unknown critical extension", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = crlWith(t, p.ark, p.arkKey, from, to, unknownCritical)
 		}},
 		{"the Intel root list is a delta list", func(b *collateral.Bundle) {
 			b.RevocationLists[1] = crlWith(t, p.root, p.rootKey, from, to, deltaIndicator)
