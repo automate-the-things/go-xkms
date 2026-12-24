@@ -1,65 +1,83 @@
 # TPM equivalence: go-xkms enclave provider vs go-enclave `backends/tpm`
 
-> **Status: NORMATIVE** · Feature: `confidential-vm-provider` · Repo: `go-xkms` · Last verified: 2026-11-24
+> **Status: NORMATIVE** · Feature: `confidential-vm-provider` · Repo: `go-xkms` · Last verified: 2026-12-24
 
-This proof is PARTIAL: row 28 is a GAP. All 31 rows compare
-`pkg/enclaveprovider/tpm`, the provider `Open` returns. The sections between
-here and the inventory still describe the older path over `pkg/backend/tpm2`
-and are not rewritten yet. go-enclave PR #504 deletes go-enclave's
-`backends/tpm` module, and it may do so only once this document is complete.
+This proof is PARTIAL: row 28 is a GAP. It compares go-enclave's `backends/tpm`
+module with [`pkg/enclaveprovider/tpm`](../../pkg/enclaveprovider/tpm/protector.go),
+the provider its `Open` returns. go-enclave PR #504 deletes go-enclave's module,
+and it may do so only once no row here is a GAP.
+
+What was compared is this repository's code and tests against the behaviour the
+[inventory](#inventory) lists for go-enclave. go-enclave's source was not
+re-read for this document. Two limits follow:
+
+- The inventory's go-enclave line numbers do not all match this code, so it may
+  describe another version of the module than the one that moved here. A
+  behaviour of go-enclave that the inventory does not list is not compared.
+- No test opens a blob that go-enclave's module sealed (row 1).
 
 ## Import path
 
-The replacement is `github.com/jeremyhahn/go-xkms/pkg/enclaveprovider`.
+The replacement is `github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/tpm`. It
+is a package of the go-xkms root module, not a module of its own, and no other
+package imports it by default.
 
 ## Construction
 
-- [`enclaveprovider.NewKeyProtector(sealer, attrs)`](../../pkg/enclaveprovider/provider.go)
-  (provider.go:50) returns an `enclave.KeyProtector`; `NewRootUnsealer`
-  (provider.go:110) and `ProvisionRoot` (provider.go:137) serve
-  `enclave.ModeRootKey`.
-- `sealer` is a `types.Sealer`. For a TPM it is the
-  [`pkg/backend/tpm2`](../../pkg/backend/tpm2/sealer.go) `Backend`
-  (CanSeal sealer.go:30, Seal :56, Unseal :135), which delegates to
-  [`pkg/tpm2`](../../pkg/tpm2/sealer.go) `(*TPM2).Seal` (sealer.go:131) and
-  `(*TPM2).Unseal` (sealer.go:318).
+[`tpm.Open(path, opts...)`](../../pkg/enclaveprovider/tpm/protector.go)
+(protector.go:101) returns a `*tpm.KeyProtector`, which is an
+`enclave.KeyProtector` for `enclave.ModePerOperation` only.
+
+- `path` is a TPM device file. An empty path is `/dev/tpmrm0`, the kernel's
+  resource manager. `unix:<path>` and `tcp:<host:port>` name a TPM simulator's
+  command socket (row 27).
+- `tpm.WithRetry(attempts, backoff)` (protector.go:90) is the one option (row 14).
+- The device stays open until `Close` (rows 19 and 23).
+- `Open` works on Linux only (row 28).
 
 ```go
-p, err := enclaveprovider.NewKeyProtector(backend, &types.KeyAttributes{
-	CN:       "enclave-provider",
-	Parent:   backend.SRKAttributes(),
-	Password: objectAuth,
-})
-blob, err := p.Protect(ctx, key) // key is enclave.RootKeyBytes long
-err = p.Unprotect(ctx, blob, dst)
+tp, err := tpm.Open("") // /dev/tpmrm0
+if err != nil {
+	return err
+}
+defer tp.Close()
+sealer, err := enclave.NewSealer(enclave.WithKeyProtector(tp))
 ```
 
-This is the construction
-[`TestEnclaveProvider_Conformance_Simulator`](../../pkg/backend/tpm2/enclave_provider_simulator_test.go)
-runs.
+[`TestProviderConformance_OnSWTPM`](../../pkg/enclaveprovider/tpm/conformance_swtpm_test.go)
+runs go-enclave's provider suite over what `Open` returns.
 
 ## Design differences that are not gaps
 
-- **Parent binding.** go-enclave seals under a transient primary whose
-  `unique.x` is SHA-256 of a label. go-xkms seals under a persistent SRK and
-  binds the purpose in two places: an AAD sealed with the secret
-  (`bindSealAAD`, pkg/tpm2/sealed_data_authentication.go:118, purpose AAD
-  envelope.go:82) and an HMAC envelope tag keyed from the sealed key
-  (`envelopeTag`, envelope.go:241). Cross-purpose use is refused (row 6).
-- **Key size.** The seam protects `enclave.RootKeyBytes` keys only; any other
-  length is `ErrInvalidKeyLength` (row 10).
-- **Unseal authorization failures.** TPM BAD_AUTH, AUTH_FAIL and POLICY_FAIL
-  on TPM2_Unseal are not sealed-data authentication in go-xkms: its sealed
-  objects carry caller-held UserAuth or a PCR policy, so these codes mean the
-  environment changed, not that the blob was forged
-  (pkg/tpm2/sealer.go:297-317; row 13).
+None is known between the two TPM providers: the parent's label, the key sizes
+and the verdict on a refused TPM2_Unseal are as the inventory lists them (rows 6,
+10 and 13).
+
+go-xkms has a second provider,
+[`enclaveprovider.NewKeyProtector`](../../pkg/enclaveprovider/provider.go)
+(provider.go:50), over any `types.Sealer`, `pkg/tpm2` among them. It is not the
+replacement for go-enclave's module, and no row describes it. It differs by
+design:
+
+- **Parent binding.** `pkg/tpm2` seals under a persistent SRK, not under a
+  transient primary bound to a label. The purpose is bound by an AAD sealed with
+  the secret (`bindSealAAD`, pkg/tpm2/sealed_data_authentication.go:118) and by a
+  tag over the envelope (`envelopeTag`, pkg/enclaveprovider/envelope.go:241).
+- **Key size.** It protects keys of `enclave.RootKeyBytes` only; any other length
+  is `ErrInvalidKeyLength` (provider.go:67).
+- **Unseal authorization failures.** `pkg/tpm2` does not report BAD_AUTH,
+  AUTH_FAIL or POLICY_FAIL on TPM2_Unseal as sealed-data authentication: its
+  objects carry the caller's UserAuth or a PCR policy, so these codes say that
+  the environment changed, not that the blob was forged
+  (`classifyUnsealError`, pkg/tpm2/sealed_data_authentication.go:223).
 
 ## Inventory
 
-go-enclave columns are copied from the Tenant inventory (go-enclave is not
-readable from go-xkms). go-xkms columns are from code read and tests run on
-this branch. Every go-xkms test cited ran green under the gates in the last
-line.
+The go-enclave columns are a list made from go-enclave's source and handed to
+this repository; they were not checked against that source here. The go-xkms
+columns are from code read and tests run on this branch. Every go-xkms test
+cited passed under the gates in the last line, except the one row 28 names as
+not run.
 
 | # | go-enclave item (backends/tpm file:line) | go-enclave test | go-xkms code (file:line) | go-xkms test (name, file) | status | reason |
 |---|---|---|---|---|---|---|
@@ -99,4 +117,7 @@ Unprefixed go-xkms paths are in `pkg/enclaveprovider/tpm/`.
 
 EQUIVALENT: 30, GAP: 1, N/A: 0
 
-Last verified: 2026-11-24 at 91d7a2b4c, gates: make lint, go build, tagged go test -race of pkg/enclaveprovider/..., pkg/backend/tpm2/..., pkg/tpm2 (pkg/tpm2/tpmdev guard red on confidentialvm device opens, outside this proof), FuzzDecodeEnvelope 30 s.
+Last verified: 2026-12-24 with go-enclave v0.13.0-alpha's provider suite. Gates:
+`go test -race ./pkg/enclaveprovider/...`, `make test-enclaveprovider-swtpm`, 30 s
+of each fuzz target rows 4, 5, 21 and 26 cite, and, for row 28,
+`GOOS=darwin go vet ./pkg/enclaveprovider/tpm/`, which compiles and does not run.
