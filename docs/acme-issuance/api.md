@@ -492,7 +492,7 @@ Query parameters, with defaults in parentheses:
 | `/api/v1/tenants/{id}/eab` | `page`, `per_page`, `status`, `purpose` | `tenant_handlers.go:753-756` |
 | `/api/v1/tenants/{id}/roles`, `/users` | `page`, `page_size` (20) | `parsePagination`, `tenant_handlers.go:1062-1076` |
 
-The service caps `per_page` at 100 (`pkg/acme/admin/service.go:68-71`,
+The service caps `per_page` at 100 (`pkg/acme/admin/service.go:93-95`,
 `tenant_service.go:521-524`). A tenant created without an `id` is given
 `tenant-<unixnano>` (`tenant_handlers.go:198`). `POST .../eab` returns the
 `mac_key` once (`CreateEABResponse`, `types.go:507-512`). Later reads never
@@ -518,7 +518,7 @@ reach.
 | `GET /api/v1/tenants` | `200`, its own tenant only | same | `pkg/acme/admin/tenant_service.go:547` |
 | `POST /api/v1/tenants` | `403`, detail `Creating a tenant requires a platform identity` | `PermissionDenied` | `qrdbsdk.IdentityIsSystemTenant`, `pkg/acme/admin/tenant_service.go:195`; `pkg/acme/admin/tenant_handlers.go:143-144` |
 | `GET /admin/audit` | `403`, the gate's own `Access denied: insufficient permissions` body | `PermissionDenied` | `qrdbsdk.IdentityIsSystemTenant`, `pkg/acme/admin/handlers.go:416` |
-| `/admin/certificates*`, `/admin/accounts*`, `/admin/orders*`, `/admin/stats` | only its tenant's accounts and the certificates their orders were issued; anything else is `404` on get/revoke/disable, absent from lists | `NotFound` / absent | `pkg/acme/admin/service.go:551-694` |
+| `/admin/certificates*`, `/admin/accounts*`, `/admin/orders*`, `/admin/stats` | only its tenant's accounts and the certificates their orders were issued; anything else is `404` on get/revoke/disable, absent from lists | `NotFound` / absent | `pkg/acme/admin/service.go:570-733` |
 
 gRPC maps these through `convertAdminErrorToGRPC`
 (`pkg/acme/api/server/grpc_service.go:563`): the refusals unwrap to
