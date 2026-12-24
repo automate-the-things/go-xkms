@@ -183,7 +183,7 @@ through `types.SimpleVerifier`. The SDK name is `xkms.VerifySignature`
 - **The certificate is checked before every use.** `NewSigner` refuses a
   certificate that does not match the signer's key, lacks the codeSigning EKU
   or digitalSignature usage, or is outside its validity period
-  (`pkg/image/signer.go:252`). `RequestCodeSigningCertificate` checks the
+  (`pkg/image/signer.go:400`). `RequestCodeSigningCertificate` checks the
   issued certificate the same way, and `SignImage` re-checks validity on
   every call.
 - **The signed digest is the resolved digest.** `SignImage` signs the digest
@@ -197,16 +197,16 @@ through `types.SimpleVerifier`. The SDK name is `xkms.VerifySignature`
   tag entry, though both referrers remain.
 - **Verification fails closed.** Every attestation is checked in full; the
   first that passes is returned. When none passes, `ErrNoValidAttestation`
-  joins every failure (`pkg/image/verifier.go:127`). A layer whose timestamp
+  joins every failure (`pkg/image/verifier.go:159`). A layer whose timestamp
   annotation does not decode fails alone: `Attestations` returns it with
   `Attestation.Invalid` naming the layer, and the verifier refuses it and
   goes on to the next (`attestationFromLayer`, `pkg/image/oci.go`). The check order is the
   certificate, the envelope signature, the statement subject, the predicate
   type, the timestamp, and then the chain at `genTime`, or at the current
-  time when no timestamp verifies (`pkg/image/verifier.go:164`).
+  time when no timestamp verifies (`pkg/image/verifier.go:216`).
 - **The chain annotation grants no trust.** It only supplies intermediates.
   Roots come from `RootStore` alone, fetched on each `VerifyImage`
-  (`pkg/image/verifier.go:107`).
+  (`pkg/image/verifier.go:139`).
 - **Credentials stay with the registry host.** A blob upload redirected to
   another host is sent without credentials, and a non-HTTPS upload location
   is refused (`pkg/image/registry.go:480`, `:526`). Every registry and
