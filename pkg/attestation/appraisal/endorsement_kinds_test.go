@@ -84,3 +84,108 @@ func TestEndorsementKinds_WithoutARegistry(t *testing.T) {
 	require.ErrorAs(t, err, &cfg)
 	assert.Equal(t, "formats", cfg.Field)
 }
+
+// reopen returns an Appraiser over w's store that reads formats.
+func (w *verifierWorld) reopen(t *testing.T, formats *format.Registry) *Appraiser {
+	t.Helper()
+	store, err := NewStore(StoreConfig{DAOs: dao.NewStoreFactory(w.kv)})
+	require.NoError(t, err)
+	app, err := NewAppraiser(store, WithFormats(formats))
+	require.NoError(t, err)
+	return app
+}
+
+// formatsAnchoring returns a registry of one evidence format whose evidence
+// chains to endorsements of purposes, without LaunchLogFormat.
+func formatsAnchoring(t *testing.T, purposes ...string) *format.Registry {
+	t.Helper()
+	reg := format.NewRegistry()
+	require.NoError(t, reg.Register(format.Entry{
+		Name: "test-tpm", Class: PlatformClassTPM, RootPurposes: purposes,
+		Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+	}))
+	return reg
+}
+
+// The registry decides when evidence is judged, not only when an endorsement
+// is stored: a store populated under the shipped formats and reopened with an
+// empty registry verifies no TPM quote.
+func TestAppraiser_StoredRootNeedsARegisteredFormat(t *testing.T) {
+	w := newVerifierWorld(t)
+	w.endorse(t)
+	nonce := []byte("registry-nonce")
+	require.True(t, w.appraise(t, w.pcrs, nonce, nonce).Verified, "the shipped formats")
+
+	w.app = w.reopen(t, formatsAnchoring(t, string(EndorsementAKRoot)))
+	require.True(t, w.appraise(t, w.pcrs, nonce, nonce).Verified, "a format anchored in ak-root")
+
+	w.app = w.reopen(t, format.NewRegistry())
+	result := w.appraise(t, w.pcrs, nonce, nonce)
+	assert.False(t, result.Verified)
+	assert.Equal(t, AppraisalAbsent, outcomeOf(result, AppraisalCheckAKCertificate))
+	assert.Empty(t, result.RootClass)
+}
+
+// A stored ek-root endorsement classes the platform root only while a
+// registered format anchors in one.
+func TestAppraiser_StoredEKRootNeedsARegisteredFormat(t *testing.T) {
+	w := newRootClassWorld(t)
+	ek := issueEK(t, w.manufacturer, false)
+	w.akNamingEK(t, ek, false)
+	require.Equal(t, claims.RootHardwareRooted, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
+
+	w.app = w.reopen(t, formatsAnchoring(t, string(EndorsementAKRoot), string(EndorsementEKRoot)))
+	assert.Equal(t, claims.RootHardwareRooted, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
+
+	w.app = w.reopen(t, formatsAnchoring(t, string(EndorsementAKRoot)))
+	assert.Empty(t, w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))))
+}
+
+// A launch log is judged only while its format is registered. One that is not
+// passes no check and is not taken as proof of the launches it lists.
+func TestAppraiser_LaunchLogNeedsItsFormat(t *testing.T) {
+	w := newHostWorld(t)
+	log, launched := realLaunchLog(t)
+	pcrs := map[uint32][]byte{16: launched}
+	w.putReferenceValues(t, "launch-one", pcrs)
+	ev := w.hostEvidence(t, pcrs, "launch-one")
+	ev.PCRBank, ev.LaunchPCRs, ev.LaunchLog = "sha256", []uint32{16}, log
+
+	reg := format.NewRegistry()
+	require.NoError(t, reg.Register(LaunchLogEntry()))
+	w.app = w.reopen(t, reg)
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, log))
+	require.NoError(t, err)
+	require.Equal(t, AppraisalPass, launchLogCheck(t, result.Checks).Outcome)
+
+	w.app = w.reopen(t, formatsAnchoring(t, string(EndorsementAKRoot)))
+	result, err = w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, log))
+	require.NoError(t, err)
+	assert.False(t, result.Verified)
+	check := launchLogCheck(t, result.Checks)
+	assert.Equal(t, AppraisalAbsent, check.Outcome)
+	assert.Contains(t, check.Reason, string(LaunchLogFormat))
+
+	host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+	require.NoError(t, err)
+	assert.False(t, host.Verified)
+	assert.Empty(t, host.LaunchEntries)
+}
+
+// reference-signer is the kind of the key that signs reference values, never
+// a format's root purpose: no format can take it, so a pinned public key of
+// that kind is stored whatever is registered.
+func TestEndorsementKinds_ReferenceSignerIsNoRootPurpose(t *testing.T) {
+	reg := formatsAnchoring(t, string(EndorsementAKRoot))
+	require.ErrorIs(t, reg.Register(format.Entry{
+		Name: "test-tee", Class: "test-tee", RootPurposes: []string{string(EndorsementReferenceSigner)},
+		Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+	}), format.ErrInvalidEntry)
+
+	w := newVerifierWorld(t)
+	w.app = w.reopen(t, reg)
+	pub, err := w.rvCA.PublicKeyPEM()
+	require.NoError(t, err)
+	_, err = w.app.PutEndorsement(w.ctx, w.tenant, &PutEndorsementRequest{Name: "signer", Kind: EndorsementReferenceSigner, PublicKeyPEM: pub})
+	require.NoError(t, err)
+}

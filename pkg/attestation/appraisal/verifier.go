@@ -636,9 +636,10 @@ func WithResults(results *Results) Option {
 }
 
 // WithFormats sets the format registry whose entries' root purposes are the
-// endorsement kinds, beside reference-signer, the Appraiser stores. Without
-// it the shipped formats' root purposes are; a nil registry is refused by
-// NewAppraiser.
+// endorsement kinds, beside reference-signer, the Appraiser stores and
+// anchors evidence in, and which decides whether a launch log is judged
+// (LaunchLogFormat). Without it the shipped formats are; a nil registry is
+// refused by NewAppraiser.
 func WithFormats(formats *format.Registry) Option {
 	return func(a *Appraiser) {
 		a.formats = formats
@@ -705,6 +706,30 @@ func (a *Appraiser) rootKinds() []EndorsementKind {
 		kinds = append(kinds, EndorsementKind(p))
 	}
 	return kinds
+}
+
+// anchorsKind reports whether a registered format chains its evidence to
+// endorsements of kind. A stored endorsement outlives the registry it was
+// uploaded under, so the kind is asked for again when evidence is judged.
+func (a *Appraiser) anchorsKind(kind EndorsementKind) bool {
+	return slices.Contains(a.rootKinds(), kind)
+}
+
+// registeredLaunchLog returns host as the Appraiser may judge it. A launch
+// log is judged only while LaunchLogFormat is registered: with a format
+// registry that does not hold it, the returned evidence carries no log, so it
+// proves no launch and excludes no register, and the check says why.
+func (a *Appraiser) registeredLaunchLog(host *HostEvidence) (*HostEvidence, []AppraisalCheck) {
+	if host == nil || host.LaunchLog == nil || a.formats == nil {
+		return host, nil
+	}
+	_, err := a.formats.Lookup(LaunchLogFormat)
+	if err == nil {
+		return host, nil
+	}
+	judged := *host
+	judged.LaunchLog = nil
+	return &judged, []AppraisalCheck{absentCheck(AppraisalCheckLaunchLog, "not evaluated: "+err.Error())}
 }
 
 // kindsReason names the kinds an endorsement may have.
@@ -1143,6 +1168,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		return nil, nil, nil, nil, ErrNilRequest
 	}
 	var launchPCRs []uint32
+	host, refusedLog := a.registeredLaunchLog(host)
 	if host != nil {
 		launchPCRs = host.LaunchPCRs
 	}
@@ -1204,6 +1230,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		if host != nil && host.LaunchLog != nil {
 			result.Checks = append(result.Checks, unquotedLaunchLogCheck(host.LaunchLog))
 		}
+		result.Checks = append(result.Checks, refusedLog...)
 		finishVerdict(result)
 		return result, nil, nil, nil, nil
 	}
@@ -1280,6 +1307,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		}
 		result.Checks = append(result.Checks, launchCheck)
 	}
+	result.Checks = append(result.Checks, refusedLog...)
 
 	finishVerdict(result)
 	// Only a quote that verified carries a clock the results store can
@@ -1380,10 +1408,14 @@ func CheckIMALogAcknowledged(req *AppraiseQuoteRequest, result *AttestationResul
 }
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
-// endorsements. It returns the certified key when the check passes.
+// endorsements, when a registered format anchors in them. It returns the
+// certified key when the check passes.
 func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult, withdrawnOut *map[string]struct{}) (crypto.PublicKey, *x509.Certificate, AppraisalCheck, string, error) {
 	if len(chainPEM) == 0 {
 		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
+	}
+	if !a.anchorsKind(EndorsementAKRoot) {
+		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no registered evidence format anchors in an ak-root endorsement; the attestation key certificate cannot be chained"), "", nil
 	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementAKRoot)
 	if err != nil {
@@ -1503,6 +1535,9 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 		if evidence.VerifyEKCertificate(ek, chain, evidence.EKCertificateOptions{Roots: pool, Now: now}) == nil {
 			return claims.RootPlatformRooted, nil
 		}
+	}
+	if !a.anchorsKind(EndorsementEKRoot) {
+		return "", nil
 	}
 	roots, err := a.loadEndorsements(ctx, tenant, EndorsementEKRoot)
 	if err != nil {
