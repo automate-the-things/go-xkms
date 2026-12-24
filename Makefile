@@ -2446,6 +2446,13 @@ integration-test-pkcs11-barrier: integration-gocache
 		./test/integration/pkcs11/barrier/...
 	@echo "$(GREEN)✓ TPM-sealed PKCS#11 barrier PIN integration tests complete$(RESET)"
 
+.PHONY: integration-test-pkcs11-android-signing
+## integration-test-pkcs11-android-signing: Sign an App Bundle and an APK with a key in xkmsd through Java's SunPKCS11 provider (runs in devcontainer)
+# The suite starts, and at the end seals, an xkmsd of its own, so it never
+# touches the server the other module suites share.
+integration-test-pkcs11-android-signing:
+	$(call run_in_devcontainer,$(GO) test -v -count=1 -tags='$(call go_tags,integration pkcs11 codec_cbor codec_json codec_msgpack)' ./test/integration/pkcs11/androidsigning/... -timeout 20m,integration-test-pkcs11-android-signing)
+
 .PHONY: integration-test-pkcs11-module
 ## integration-test-pkcs11-module: Run PKCS#11 module multi-protocol integration tests (runs in devcontainer with xkms-server)
 # The package's top-level tests run as one go test invocation per
@@ -3407,6 +3414,7 @@ IT_IMAGES.integration-test-tpm2 := go-xkms-integration-suite
 IT_IMAGES.integration-test-pkcs11-module := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-cabi := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-provider-keygen := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-android-signing := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-compat-all := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-openssl-all := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-tool := $(IT_IMAGES_DEVCONTAINER)
