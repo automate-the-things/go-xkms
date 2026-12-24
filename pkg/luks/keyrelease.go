@@ -524,8 +524,8 @@ func ActivateWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFu
 // and token under the recovered volume key, then removes the old keyslot
 // and token. The volume key and the data are untouched. A failure before
 // the old keyslot is removed leaves the old credential working. The
-// policies limit the new keyslot as they limit Enroll, and the opening of
-// the volume as they limit UnlockWithRelease.
+// policies limit the new keyslot as they limit Enroll, before any release is
+// called, and the opening of the volume as they limit UnlockWithRelease.
 func RotateRelease(ctx context.Context, v *luks2.Volume, next *ReleaseProvider, kdf luks2.KDFParams, policies ...*cryptoagility.Policy) (luks2.Enrollment, error) {
 	if v == nil || next == nil {
 		return luks2.Enrollment{}, fmt.Errorf("%w: nil volume or provider", ErrInvalidConfig)

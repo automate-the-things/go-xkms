@@ -113,7 +113,9 @@ func permitCipher(cipher string, bits int, openedAt time.Time, policies []*crypt
 // allowed, and one it leaves open is the default, or the next KDF the
 // policies allow. An Argon2 cost with no KDF names argon2id, as in go-luks2.
 // An allowed default keeps its empty type, because go-luks2 gives a default
-// PBKDF2 another hash than a named one. With no policy over the KDF, kdf is
+// PBKDF2 another hash than a named one. A KDF go-luks2 cannot write a keyslot
+// with, one the FIPS mode does not approve for example, is refused here,
+// before any release is asked for. With no policy over the KDF, kdf is
 // returned as it is.
 func chooseKDF(kdf luks2.KDFParams, policies []*cryptoagility.Policy) (luks2.KDFParams, error) {
 	if !listed(policies, cryptoagility.UseLUKS2KDF) {
@@ -140,6 +142,9 @@ func chooseKDF(kdf luks2.KDFParams, policies []*cryptoagility.Policy) (luks2.KDF
 			name = standard
 		}
 		err := permitValue(cryptoagility.UseLUKS2KDF, string(name), nil, time.Time{}, policies)
+		if err == nil {
+			err = candidate.Validate()
+		}
 		if err == nil {
 			return candidate, nil
 		}
