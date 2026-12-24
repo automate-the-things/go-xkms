@@ -27,8 +27,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
 
-// TestAttestationAppraisalClient_Routes pins every Verifier call to the
-// method, path and JSON body the REST server routes.
 // TestAttestationAppraisalClient_RefusesEvidenceOverTheBodyLimit: a request
 // whose JSON body fills the limit is sent, and one byte more is refused
 // before any request, with the limit named.
@@ -51,6 +49,8 @@ func TestAttestationAppraisalClient_RefusesEvidenceOverTheBodyLimit(t *testing.T
 	assert.Len(t, rec.requests, 1, "a body over the limit is not sent")
 }
 
+// TestAttestationAppraisalClient_Routes pins every Verifier call to the
+// method, path and JSON body the REST server routes.
 func TestAttestationAppraisalClient_Routes(t *testing.T) {
 	rec := &recordingRequester{response: `{}`}
 	c := AttestationAppraisalClient{Do: rec.do}

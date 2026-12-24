@@ -63,8 +63,6 @@ func TestAttestationAppraisal_ReachesTheServer(t *testing.T) {
 	assert.Equal(t, []uint32{0, 7}, list.ReferenceValues[0].PCRIndices)
 }
 
-// TestAttestationAppraisal_NilRequests proves a connected transport refuses
-// a nil request before it reaches the wire.
 // TestAttestationAppraisal_ListOverTheLimitIsRefused proves an IMA list over
 // the message limit is refused with the limit named.
 func TestAttestationAppraisal_ListOverTheLimitIsRefused(t *testing.T) {
@@ -76,6 +74,8 @@ func TestAttestationAppraisal_ListOverTheLimitIsRefused(t *testing.T) {
 	assert.ErrorContains(t, err, "the limit is 4194304 bytes")
 }
 
+// TestAttestationAppraisal_NilRequests proves a connected transport refuses
+// a nil request before it reaches the wire.
 func TestAttestationAppraisal_NilRequests(t *testing.T) {
 	tr, cleanup := newBufconnTransport(t)
 	defer cleanup()

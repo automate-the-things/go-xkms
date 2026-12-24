@@ -43,7 +43,6 @@ func TestAttestationAppraisal_RefusesANilRequest(t *testing.T) {
 	assert.ErrorIs(t, err, wire.ErrNilRequest)
 }
 
-// TestAttestationAppraisal_NotConnected refuses every method before dialing.
 // TestAttestationAppraisal_ListOverTheLimitIsNotSent refuses an IMA list over
 // the body limit before any round trip.
 func TestAttestationAppraisal_ListOverTheLimitIsNotSent(t *testing.T) {
@@ -56,6 +55,7 @@ func TestAttestationAppraisal_ListOverTheLimitIsNotSent(t *testing.T) {
 	assert.ErrorContains(t, err, "the limit is 4194304 bytes")
 }
 
+// TestAttestationAppraisal_NotConnected refuses every method before dialing.
 func TestAttestationAppraisal_NotConnected(t *testing.T) {
 	tr := newDisconnected(t)
 	ctx := context.Background()
