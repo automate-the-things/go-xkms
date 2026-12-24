@@ -98,10 +98,10 @@ The REST route `POST /api/v1/ca/tcg/ek`, the gRPC method
 `KeystoreService/IssueEKCertificate`, the MCP tool `xkms.ca.tcg.issue-ek`,
 the `xkmsctl ca tcg issue-ek` command and the SDK's `IssueEKCertificate`
 were removed with no backward compatibility: the route answers 404, the RPC
-`Unimplemented` and the tool `-32601` (method not found). They issued an EK
-certificate for a bare public key to any `certs:issue` caller, which cannot
-meet the TCG EK Credential Profile v2.6 §2.2 rule that the issuer satisfy
-itself the EK is resident in a genuine TPM. EK certificates come only from
+`Unimplemented` and the tool `-32601` (method not found). They already
+refused every call (go-xkms#2875), because the request carried no completed
+credential activation, which the CA requires before it issues an EK
+certificate (TCG EK Credential Profile v2.6 §2.2). EK certificates come only from
 ACME `endorse-01` (see [`acme-issuance`](../acme-issuance/engineering.md))
 and the platform's own in-process `CA.IssueEKCertificate` path for its local
 TPM and vTPM.
