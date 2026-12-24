@@ -29,7 +29,10 @@ func (s *XKMSService) SetAttestationVerdictStore(store *continuous.Store) { s.ve
 func (s *XKMSService) AttestationVerdictStore() *continuous.Store { return s.verdicts.load() }
 
 // ListAttestationVerdicts returns one page of a device's verdicts, newest
-// first. The device is one of the caller's tenant (callerTenant): a device of
+// first: the reverse of the order they were saved in, not of their appraisal
+// times. A slow writer that saves an appraisal of 10:00 after one of 10:05
+// puts the 10:00 verdict first, while the store's LatestVerdict returns the
+// one of 10:05. The device is one of the caller's tenant (callerTenant): a device of
 // another tenant reads as a device with no verdicts, so the caller learns
 // nothing of it.
 //

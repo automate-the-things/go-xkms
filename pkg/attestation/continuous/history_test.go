@@ -142,6 +142,59 @@ func TestListVerdictsNewestFirst_ListsVerdictsPastTheHead(t *testing.T) {
 	}
 }
 
+// A listing issues only cursors that name a verdict of the history, so one
+// past its end is refused, never read as the first page. The end includes the
+// verdicts past the head.
+func TestListVerdictsNewestFirst_RefusesCursorPastTheHistory(t *testing.T) {
+	store := newTestStore(t)
+	saveHistory(t, store, 0, 3)
+	list := func(cursor string) (*ListVerdictsResponse, error) {
+		return store.ListVerdictsNewestFirst(context.Background(), "acme", &ListVerdictsRequest{DeviceID: "dev-1", Cursor: cursor})
+	}
+	refused := func(cursor string) {
+		t.Helper()
+		var input *InputError
+		if got, err := list(cursor); !errors.As(err, &input) || input.Field != "cursor" {
+			t.Fatalf("cursor %q = %+v, %v; want an *InputError on cursor", cursor, got, err)
+		}
+	}
+	refused("4")
+	refused("9999")
+	refused("18446744073709551615")
+
+	store.records = &headFaultRecords{verdictRecords: store.records, failHead: true}
+	var se *StoreError
+	if err := store.SaveVerdict(context.Background(), historyVerdict(3)); !errors.As(err, &se) || !se.Stored {
+		t.Fatalf("SaveVerdict with head writes rejected = %v, want a stored *StoreError", err)
+	}
+	// Sequence 4 lies past the head and is part of the history now.
+	if got, err := list("4"); err != nil || len(got.Verdicts) != 3 || got.NextCursor != "" {
+		t.Fatalf("cursor at the verdict past the head = %+v, %v; want the three before it", got, err)
+	}
+	refused("5")
+}
+
+// A device whose head is stored but whose first verdict is not has no
+// verdict: it answers every well-formed cursor like an unknown device.
+func TestListVerdictsNewestFirst_NoVerdictAnswersEveryCursorAlike(t *testing.T) {
+	store := newTestStore(t)
+	prefix, err := devicePrefix("acme", "dev-1")
+	if err != nil {
+		t.Fatalf("devicePrefix: %v", err)
+	}
+	if _, err := store.records.SaveIfAbsent(context.Background(), &verdictEntity{Key: headKey(prefix)}); err != nil {
+		t.Fatalf("save the empty head: %v", err)
+	}
+	for _, device := range []string{"dev-1", "no-such-device"} {
+		for _, cursor := range []string{"", "1", "2", "9999"} {
+			got, err := store.ListVerdictsNewestFirst(context.Background(), "acme", &ListVerdictsRequest{DeviceID: device, Cursor: cursor})
+			if err != nil || got.Verdicts == nil || len(got.Verdicts) != 0 || got.NextCursor != "" {
+				t.Fatalf("%s at %q = %+v, %v; want one empty page", device, cursor, got, err)
+			}
+		}
+	}
+}
+
 // A page costs its own records, not the device's history.
 func TestListVerdictsNewestFirst_ReadsBoundedRecords(t *testing.T) {
 	store := newTestStore(t)
@@ -175,7 +228,7 @@ func TestListVerdictsNewestFirst_OtherTenantReadsNothing(t *testing.T) {
 	if err != nil || len(own.Verdicts) != 2 || own.NextCursor == "" {
 		t.Fatalf("own page = %+v, %v; want two verdicts and a cursor", own, err)
 	}
-	for _, cursor := range []string{"", own.NextCursor} {
+	for _, cursor := range []string{"", own.NextCursor, "9999"} {
 		for _, device := range []string{"dev-1", "no-such-device"} {
 			got, err := store.ListVerdictsNewestFirst(ctx, "globex", &ListVerdictsRequest{DeviceID: device, Cursor: cursor})
 			if err != nil || got.Verdicts == nil || len(got.Verdicts) != 0 || got.NextCursor != "" {
