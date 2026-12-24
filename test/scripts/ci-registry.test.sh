@@ -149,8 +149,10 @@ case "$1" in
   images) printf '%s\n' "${FAKE_IMAGES:-}" | cut -d' ' -f1-3 ;;
   ps) case " ${FAKE_IN_USE:-} " in *" ${4#ancestor=} "*) echo c0ffee000000 ;; esac ;;
   # FAKE_RMI_GONE: the names this host no longer has. FAKE_RMI_SLEEP: a name
-  # whose removal never answers on its own.
+  # whose removal never answers on its own. FAKE_RMI_DELAY: the seconds every
+  # removal takes before it answers.
   rmi)
+    [ -z "${FAKE_RMI_DELAY:-}" ] || sleep "$FAKE_RMI_DELAY"
     case " ${FAKE_RMI_GONE:-} " in *" $2 "*) echo "Error response from daemon: No such image: $2" >&2; exit 1 ;; esac
     [ "${FAKE_RMI_SLEEP:-}" != "$2" ] || exec sleep 30
     case " ${FAKE_RMI_FAIL:-} " in *" $2 "*) echo "Error response from daemon: conflict: unable to remove $2" >&2; exit 1 ;; esac
@@ -1462,6 +1464,35 @@ run_script 0 handoff release -- XKMS_IMAGE_TAG=ci CI_IMAGE_TIMEOUT=1 FAKE_RMI_SL
 if [ "$SECONDS" -lt 15 ]; then pass "ended in ${SECONDS}s"; else fail "took ${SECONDS}s: the removal was not bounded"; fi
 removals_are "$HANDOFF_REF"
 warnings_are 1
+
+# Each removal answers within its own limit, and together they take longer
+# than the budget. The first call (3 s) ends inside the 5 s, and the second is
+# cut to what is left, 2 s or less, so it cannot end: 3 of the 4 names are left.
+start_case "handoff release: slow removals use up the budget; the release stops, warns once and passes"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+SECONDS=0
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci HANDOFF_RELEASE_BUDGET=5 FAKE_RMI_DELAY=3
+if [ "$SECONDS" -lt 10 ]; then pass "ended in ${SECONDS}s"; else fail "took ${SECONDS}s: the release has no overall limit"; fi
+not_called "docker rmi $HANDOFF_REF2"
+warnings_are 1
+stderr_has "the 5 s budget is spent; 3 name(s) are left to the reaper"
+record_gone
+
+start_case "handoff release: a budget spent before the first call removes nothing"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci HANDOFF_RELEASE_BUDGET=0
+removals_are
+warnings_are 1
+stderr_has "the 0 s budget is spent; 4 name(s) are left to the reaper"
+record_gone
+
+start_case "handoff release: a budget that is no number of seconds is the default"
+for bad in 5s -1 08 ""; do
+  printf '%s\n' "$HANDOFF_REF" >"$HANDOFF_RECORD"
+  run_script 0 handoff release -- XKMS_IMAGE_TAG=ci HANDOFF_RELEASE_BUDGET="$bad"
+  removals_are "$HANDOFF_REF" "$HANDOFF_KEEP"
+  warnings_are 0
+done
 
 start_case "handoff release: refuses arguments, a missing job tag and a job tag that is a path"
 run_script 1 handoff release "$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci
