@@ -306,10 +306,8 @@ func (tpm *TPM2) unsealKeyInternal(
 	// Load the key pair from disk using the parent session
 	sealKey, err := tpm.LoadKeyPair(keyAttrs, &session, backend)
 	if err != nil {
-		if closer != nil {
-			if err := closer(); err != nil {
-				tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
-			}
+		if err := closer(); err != nil {
+			tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
 		}
 		// Log at debug level for "not found" errors - expected during fresh initialization
 		if errors.Is(err, store.ErrBlobNotFound) {
@@ -421,10 +419,8 @@ func (tpm *TPM2) unsealFromBlobs(
 	// Load the key pair from provided blobs
 	sealKey, err := tpm.LoadKeyPairFromBlobs(keyAttrs, &session, tpmPublic, tpmPrivate)
 	if err != nil {
-		if closer != nil {
-			if err := closer(); err != nil {
-				tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
-			}
+		if err := closer(); err != nil {
+			tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
 		}
 		tpm.logger.Error("failed to load key pair from blobs", slog.String("error", err.Error()))
 		return nil, classifyLoadError(err)
