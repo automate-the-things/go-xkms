@@ -68,7 +68,7 @@ func (s *Service) checkStoredPolicy(st *scopeState, scope *Scope, p *Policy, res
 		return &TPMError{Scope: st.name, Op: "read counter name", Err: err}
 	}
 	for i := range p.Branches {
-		if restore(i) && !(p.approvedAt(i) && approvalSigned(scope, counterName, p, i, scope.Epoch)) {
+		if restore(i) && (!p.approvedAt(i) || !approvalSigned(scope, counterName, p, i, scope.Epoch)) {
 			return &StoredPolicyError{Scope: st.name, Policy: p.Name, Err: errStoredDefinition}
 		}
 	}

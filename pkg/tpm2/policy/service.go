@@ -271,7 +271,7 @@ func (s *Service) createPolicy(ctx context.Context, st *scopeState, scope *Scope
 	if p.IndexName, err = s.writePolicyIndex(st, index, p.Name, &scope.Authority); err != nil {
 		return nil, err
 	}
-	if err = s.signDefinition(st, p, &scope.Authority); err != nil {
+	if err := s.signDefinition(st, p, &scope.Authority); err != nil {
 		return nil, err
 	}
 	if p.Approvals, err = s.approve(st, scope, p, &scope.Authority, scope.Epoch, allBranches); err != nil {
