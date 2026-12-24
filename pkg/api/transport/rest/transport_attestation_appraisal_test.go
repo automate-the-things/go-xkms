@@ -37,8 +37,6 @@ func TestAttestationAppraisal_RefusesANilRequest(t *testing.T) {
 	}
 }
 
-// TestAttestationAppraisal_NotConnected proves every Verifier method refuses
-// before the transport is connected.
 // TestAttestationAppraisal_ListOverTheLimitIsNotSent refuses an IMA list over
 // the body limit before any round trip.
 func TestAttestationAppraisal_ListOverTheLimitIsNotSent(t *testing.T) {
@@ -50,6 +48,8 @@ func TestAttestationAppraisal_ListOverTheLimitIsNotSent(t *testing.T) {
 	assert.ErrorContains(t, err, "the limit is 4194304 bytes")
 }
 
+// TestAttestationAppraisal_NotConnected proves every Verifier method refuses
+// before the transport is connected.
 func TestAttestationAppraisal_NotConnected(t *testing.T) {
 	for name, call := range appraisaltest.Calls(context.Background(), &Transport{}) {
 		t.Run(name, func(t *testing.T) { assert.ErrorIs(t, call(), ErrNotConnected) })
