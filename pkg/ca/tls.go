@@ -17,10 +17,13 @@
 // # TLS Configuration
 //
 // The TLS helpers provide secure defaults following current best practices:
-//   - Minimum TLS version: 1.2
+//   - Minimum TLS version: 1.3 (TLSConfigOptions.MinVersion can lower it to 1.2)
 //   - Maximum TLS version: 1.3
-//   - Secure cipher suites preferring AES-GCM and ChaCha20-Poly1305
-//   - ECDHE key exchange for forward secrecy
+//   - Cipher suites: with TLS 1.3, the ones crypto/tls selects, which are not
+//     configurable; with TLS 1.2, SecureCipherSuites (ChaCha20-Poly1305 and
+//     AES-GCM) unless TLSConfigOptions.CipherSuites names others
+//   - Key exchange: the crypto/tls default groups, ephemeral for forward
+//     secrecy; the suites of SecureCipherSuites use ECDHE
 //
 // # Usage Examples
 //
