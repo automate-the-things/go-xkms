@@ -47,6 +47,13 @@ func exportRefused(err error) bool {
 	return IsUnsupported(err) || errors.Is(err, backend.ErrExportNotSupported)
 }
 
+// exportToRefused reports whether err is a typed refusal of ExportKeyTo by a
+// backend that denies Export. Only ExportKeyTo may answer with
+// backend.ErrExportToUnsupported.
+func exportToRefused(err error) bool {
+	return exportRefused(err) || errors.Is(err, backend.ErrExportToUnsupported)
+}
+
 // localKey generates, outside the backend, a key of the shape attrs names.
 func localKey(attrs *types.KeyAttributes) (crypto.Signer, error) {
 	switch attrs.KeyAlgorithm {
@@ -92,7 +99,9 @@ func localMaterial(sh shape, attrs *types.KeyAttributes) (material []byte, id cr
 // generated outside it, wrapped under its own import parameters, and then
 // serves that key and no other; wrapped material altered in transit is
 // refused and stores nothing. A denying backend either has no import methods
-// or refuses each with the typed unsupported error.
+// or refuses each with the typed unsupported error. Each deletion is
+// registered before the import, so a key stored by an import that then fails
+// is still deleted from a live key service.
 func (s *suite) importKey(t *testing.T) {
 	importer, implements := s.kp.(backend.ImportBackend)
 	if !implements {
@@ -114,12 +123,10 @@ func (s *suite) importKey(t *testing.T) {
 		if _, err := importer.GetImportParameters(s.ctx(t), attrs, s.wrapAlgorithm); !importRefused(err) {
 			t.Fatalf("conformance: Import is denied but GetImportParameters returned %v, want the typed unsupported error", err)
 		}
+		t.Cleanup(func() { s.cleanupKey(t, attrs) })
 		err := importer.ImportKey(s.ctx(t), attrs, &backend.WrappedKeyMaterial{
 			WrappedKey: []byte("conformance"), Algorithm: s.wrapAlgorithm,
 		})
-		if err == nil {
-			s.cleanupKey(t, attrs)
-		}
 		if !importRefused(err) {
 			t.Fatalf("conformance: Import is denied but ImportKey returned %v, want the typed unsupported error", err)
 		}
@@ -141,8 +148,8 @@ func (s *suite) importKey(t *testing.T) {
 		tampered := *wrapped
 		tampered.WrappedKey = bytes.Clone(wrapped.WrappedKey)
 		tampered.WrappedKey[len(tampered.WrappedKey)-1] ^= 0x01
+		t.Cleanup(func() { s.cleanupKey(t, attrs) })
 		if err := importer.ImportKey(s.ctx(t), attrs, &tampered); err == nil {
-			s.cleanupKey(t, attrs)
 			t.Fatal("conformance: ImportKey accepted tampered wrapped key material")
 		}
 		if _, err := s.read(s.ctx(t), sh, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
@@ -181,10 +188,10 @@ func (s *suite) wrapForImport(t *testing.T, importer backend.ImportBackend, attr
 // holds the key of shape sh whose identity is want, and that the key works.
 func (s *suite) importAndCheck(t *testing.T, importer backend.ImportBackend, sh shape, attrs *types.KeyAttributes, wrapped *backend.WrappedKeyMaterial, want crypto.PublicKey) {
 	t.Helper()
+	t.Cleanup(func() { s.cleanupKey(t, attrs) })
 	if err := importer.ImportKey(s.ctx(t), attrs, wrapped); err != nil {
 		t.Fatalf("conformance: ImportKey: %v", err)
 	}
-	t.Cleanup(func() { s.cleanupKey(t, attrs) })
 	got, err := s.read(s.ctx(t), sh, attrs)
 	if err != nil {
 		t.Fatalf("conformance: %s after ImportKey: %v", sh.op("GetKey"), err)
@@ -203,10 +210,11 @@ func (s *suite) importAndCheck(t *testing.T, importer backend.ImportBackend, sh 
 // export proves the Export capability: a claimed backend releases an
 // exportable key only wrapped, the wrapped key unwraps to the generated key,
 // and a key not marked exportable is refused with
-// backend.ErrKeyNotExportable. The unwrap happens outside the backend when it
-// can wrap for a foreign destination (ExportKeyTo), and by importing the
-// export back otherwise. A denying backend either has no export methods or
-// refuses an exportable key with the typed unsupported error.
+// backend.ErrKeyNotExportable. Each method has its own proof: ExportKey by
+// importing the export back, which needs the Import capability, and
+// ExportKeyTo, when the backend can wrap for a foreign destination, by an
+// unwrap outside the backend. A denying backend either has no export methods
+// or refuses an exportable key with the typed unsupported error.
 func (s *suite) export(t *testing.T) {
 	exporter, implements := s.kp.(backend.ExportBackend)
 	if !implements {
@@ -231,7 +239,7 @@ func (s *suite) export(t *testing.T) {
 		if _, err := exporter.ExportKey(s.ctx(t), attrs, s.wrapAlgorithm); !exportRefused(err) {
 			t.Fatalf("conformance: Export is denied but ExportKey returned %v, want the typed unsupported error", err)
 		}
-		if _, err := exporter.ExportKeyTo(s.ctx(t), attrs, dst); !exportRefused(err) {
+		if _, err := exporter.ExportKeyTo(s.ctx(t), attrs, dst); !exportToRefused(err) {
 			t.Fatalf("conformance: Export is denied but ExportKeyTo returned %v, want the typed unsupported error", err)
 		}
 		return
@@ -269,14 +277,15 @@ func (s *suite) export(t *testing.T) {
 		if wrapped == nil || len(wrapped.WrappedKey) == 0 {
 			t.Fatalf("conformance: ExportKey %s returned no wrapped key and no error", sh.name)
 		}
-		proved := false
 		if importer, ok := s.kp.(backend.ImportBackend); ok && s.caps.Import {
 			copyAttrs, err := sh.attrs(uniqueCN(t, "export-copy"), backend.KEY_TYPE_SIGNING)
 			if err != nil {
 				t.Fatal(err)
 			}
 			s.importAndCheck(t, importer, sh, copyAttrs, wrapped, want)
-			proved = true
+		} else {
+			// An honest ExportKeyTo proves nothing about ExportKey.
+			t.Errorf("conformance: ExportKey is not proved: Export is claimed but %T cannot import its own export, so nothing shows the export holds the key", s.kp)
 		}
 
 		sent, err := exporter.ExportKeyTo(s.ctx(t), attrs, dst)
@@ -294,10 +303,6 @@ func (s *suite) export(t *testing.T) {
 			if !samePublicKey(want, got) {
 				t.Fatalf("conformance: ExportKeyTo %s released a key other than the requested one", sh.name)
 			}
-			proved = true
-		}
-		if !proved {
-			t.Fatalf("conformance: Export is claimed but %T can neither wrap for a destination nor import its own export, so nothing shows the export holds the key", s.kp)
 		}
 	})
 }
@@ -334,7 +339,7 @@ func unwrapIdentity(sh shape, wrapped []byte, recipient *rsa.PrivateKey, alg bac
 }
 
 // keyAgreement proves the KeyAgreement capability: for every declared ECDSA
-// curve, and X25519 when declared, the secret the backend derives equals the
+// curve, and X25519 when declared, the key is on that curve and the secret the backend derives equals the
 // one the peer derives from the backend's public key. A denying backend
 // either has no DeriveSharedSecret or refuses it with the typed unsupported
 // error.
@@ -384,6 +389,9 @@ func (s *suite) keyAgreement(t *testing.T) {
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
 			attrs, id := s.generate(t, sh, "agree", backend.KEY_TYPE_ENCRYPTION)
+			if err := checkShape(sh.name, id); err != nil {
+				t.Fatal(err)
+			}
 			peer, want, err := peerSecret(id)
 			if err != nil {
 				t.Fatalf("conformance: key agreement with the %s key: %v", sh.name, err)
