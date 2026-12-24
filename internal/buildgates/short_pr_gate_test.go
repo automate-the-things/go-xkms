@@ -41,11 +41,14 @@ type ciEvent struct {
 	name string
 	ctx  map[string]any
 	jobs []string
+	// held is a run preflight holds: CI Gate judges no job of it.
+	held bool
 }
 
-// ciEvents returns the four runs #3841 tells apart. Each changes Go code that
-// every path scope selects, finds no toolchain image to pull, and has every
-// job it runs succeed.
+// ciEvents returns the kinds of run #3841 tells apart. Each finds no
+// toolchain image to pull and has every job it runs succeed. The changes are
+// Go code that every path scope selects, unless the name says otherwise. The
+// tests use the first four by index: add new ones at the end.
 func ciEvents() []ciEvent {
 	base := map[string]any{
 		"github.server_url":                         "https://github.com",
@@ -56,6 +59,7 @@ func ciEvents() []ciEvent {
 		"needs.preflight.outputs.docs_only":         "false",
 		"needs.preflight.outputs.code_paths":        "true",
 		"needs.preflight.outputs.go_paths":          "true",
+		"needs.preflight.outputs.components":        ",go,",
 		"needs.preflight.outputs.lint_gates":        "true",
 		"needs.preflight.outputs.integration_paths": "true",
 		"needs.preflight.outputs.toolchain_hit":     "false",
@@ -72,21 +76,65 @@ func ciEvents() []ciEvent {
 	}
 	queued := slices.Concat(shortPRJobs, ownQueueTermJobs)
 	full := slices.Concat(queued, fullTierJobs)
+	onMain := slices.DeleteFunc(slices.Clone(full), func(name string) bool { return name == "gitleaks" })
 	pr := map[string]any{"github.event_name": "pull_request"}
+	draft := map[string]any{
+		"github.event.pull_request.draft": true,
+		"needs.preflight.outputs.verdict": "held",
+		"needs.preflight.outputs.hold":    "draft",
+	}
+	noPR := withContext(base, map[string]any{
+		"github.ref":                              "refs/heads/main",
+		"github.event.pull_request.draft":         nil,
+		"github.event.pull_request.labels.*.name": nil,
+		"needs.preflight.outputs.components":      ",all,",
+	})
 	return []ciEvent{
-		{"short pull request", withContext(base, pr), sorted(shortPRJobs)},
+		{"short pull request", withContext(base, pr), sorted(shortPRJobs), false},
 		{"ci:full pull request", withContext(withContext(base, pr), map[string]any{
 			"github.event.pull_request.labels.*.name": []string{"bug", "ci:full"},
-		}), sorted(full)},
+		}), sorted(full), false},
 		{"pull request without the merge queue", withContext(withContext(base, pr), map[string]any{
 			"vars.CI_MERGE_QUEUE": "",
-		}), sorted(queued)},
+		}), sorted(queued), false},
 		{"merge group", withContext(base, map[string]any{
 			"github.event_name":                       "merge_group",
 			"github.event.pull_request.draft":         nil,
 			"github.event.pull_request.labels.*.name": nil,
-		}), sorted(append(full, "queue-sweep"))},
+		}), sorted(slices.Concat(full, []string{"queue-sweep"})), false},
+		{"push to main", withContext(noPR, map[string]any{"github.event_name": "push"}), sorted(onMain), false},
+		{"schedule", withContext(noPR, map[string]any{"github.event_name": "schedule"}),
+			sorted(slices.Concat(onMain, []string{"soak", "affected-audit", "failure-issue"})), false},
+		{"workflow_dispatch", withContext(noPR, map[string]any{"github.event_name": "workflow_dispatch"}),
+			sorted(slices.Concat(onMain, []string{"soak"})), false},
+		{"docs-only pull request", withContext(withContext(base, pr), map[string]any{
+			"needs.preflight.outputs.docs_only":         "true",
+			"needs.preflight.outputs.go_paths":          "false",
+			"needs.preflight.outputs.components":        ",",
+			"needs.preflight.outputs.integration_paths": "false",
+		}), []string{"ci-gate", "gitleaks", "lint", "preflight", "toolchain"}, false},
+		{"sdk/ts pull request", withContext(withContext(base, pr), map[string]any{
+			"needs.preflight.outputs.go_paths":          "false",
+			"needs.preflight.outputs.components":        ",sdkts,",
+			"needs.preflight.outputs.integration_paths": "false",
+		}), []string{"ci-gate", "gitleaks", "image", "lint", "preflight", "toolchain"}, false},
+		{"draft pull request", withContext(withContext(base, pr), draft), []string{"preflight"}, true},
+		{"draft pull request without the merge queue", withContext(withContext(withContext(base, pr), draft), map[string]any{
+			"vars.CI_MERGE_QUEUE": "",
+		}), []string{"ci-gate", "preflight"}, true},
 	}
+}
+
+// eventNamed returns the event of ciEvents with this name.
+func eventNamed(t *testing.T, name string) ciEvent {
+	t.Helper()
+	for _, ev := range ciEvents() {
+		if ev.name == name {
+			return ev
+		}
+	}
+	t.Fatalf("no event %q", name)
+	return ciEvent{}
 }
 
 func sorted(names []string) []string {
@@ -243,11 +291,34 @@ func runStep(t *testing.T, dir, script string, env map[string]string) (string, e
 func TestCIGatePassesEachEvent(t *testing.T) {
 	wf := readCI(t)
 	for _, ev := range ciEvents() {
+		if ev.held {
+			continue // TestCIGateOfADraft
+		}
 		t.Run(ev.name, func(t *testing.T) {
 			if ok, out := runGate(t, wf, ev.ctx, jobResults(t, wf, ev.ctx), nil); !ok {
 				t.Errorf("CI Gate failed:\n%s", out)
 			}
 		})
+	}
+}
+
+// TestCIGateOfADraft holds the gate of a draft without the merge queue to a
+// failure. Under the queue a draft has no gate at all (TestCIJobsOfEachEvent).
+func TestCIGateOfADraft(t *testing.T) {
+	wf := readCI(t)
+	ctx := withContext(eventNamed(t, "draft pull request without the merge queue").ctx, map[string]any{
+		"needs.preflight.result": "success",
+	})
+	cond, run, stepEnv := stepWithScript(t, wf, gateJob, "HELD ${HOLD_REASON")
+	if ok, err := evalCondition(cond, ctx); err != nil || !ok {
+		t.Fatalf("the held step runs %v (%v), want true", ok, err)
+	}
+	env := map[string]string{}
+	for k, v := range stepEnv {
+		env[k] = renderExprs(t, v, ctx)
+	}
+	if out, err := runStep(t, t.TempDir(), run, env); err == nil {
+		t.Errorf("CI Gate passed a draft without the merge queue:\n%s", out)
 	}
 }
 
@@ -269,8 +340,10 @@ func TestCIGateJudgesEachSkip(t *testing.T) {
 		}
 	}
 	for _, name := range listed {
+		// On a short run each of these is skipped: only the skip passes.
 		for _, result := range []string{"failure", "cancelled"} {
 			fails(t, short, name, result, nil)
+			fails(t, group, name, result, nil)
 		}
 		fails(t, group, name, "skipped", nil)
 		fails(t, labelled, name, "skipped", nil)
@@ -282,10 +355,25 @@ func TestCIGateJudgesEachSkip(t *testing.T) {
 	for _, name := range shortPRJobs {
 		// toolchain skips by design on a registry hit; here it was a miss.
 		if name != gateJob {
-			fails(t, short, name, "skipped", nil)
-			fails(t, short, name, "failure", nil)
+			for _, result := range []string{"skipped", "failure", "cancelled"} {
+				fails(t, short, name, result, nil)
+			}
 		}
 	}
+	// The jobs a short run skips for the files it changes, soak included.
+	for _, evName := range []string{"docs-only pull request", "sdk/ts pull request"} {
+		ev := eventNamed(t, evName)
+		for name, result := range jobResults(t, wf, ev.ctx) {
+			if result != "skipped" || !slices.Contains(wf.Jobs[gateJob].Needs, name) {
+				continue
+			}
+			for _, result := range []string{"failure", "cancelled"} {
+				fails(t, ev, name, result, nil)
+			}
+		}
+	}
+	// A change to sdk/ts alone has its tests in the image job.
+	fails(t, eventNamed(t, "sdk/ts pull request"), "image", "skipped", nil)
 }
 
 // TestCIGateShortPRUnset runs the gate with no SHORT_PR variable at all.
@@ -359,26 +447,141 @@ func stepWithScript(t *testing.T, wf workflow, jobName, marker string) (cond, ru
 	return cond, run, env
 }
 
-// TestShortPRStepsRunOnAShortRunOnly covers the two steps a short run adds:
-// the unit tests, and make fmt-check, whose lint-gates job left the run.
+// TestShortPRStepsRunOnAShortRunOnly covers the steps a short run adds: the
+// unit tests, the sdk/ts tests, and make fmt-check, whose lint-gates job left
+// the run. It names the events that have each.
 func TestShortPRStepsRunOnAShortRunOnly(t *testing.T) {
 	wf := readCI(t)
-	for _, tc := range []struct{ job, marker string }{{"image", "make test-affected"}, {"lint", "make fmt-check"}} {
+	short := ciEvents()[0]
+	mixed, unsure := short, short
+	mixed.name, mixed.ctx = "sdk/ts and Go", withContext(short.ctx, map[string]any{"needs.preflight.outputs.components": ",sdkts,go,"})
+	unsure.name, unsure.ctx = "components unknown", withContext(short.ctx, map[string]any{"needs.preflight.outputs.components": ",all,"})
+	labelled := ciEvents()[1]
+	labelled.name = "sdk/ts and Go with ci:full"
+	labelled.ctx = withContext(labelled.ctx, map[string]any{"needs.preflight.outputs.components": ",sdkts,go,"})
+	for _, tc := range []struct {
+		job, marker string
+		want        []string
+	}{
+		{"image", "make test-affected", []string{short.name, mixed.name, unsure.name}},
+		{"image", "make test-web", []string{"sdk/ts pull request", mixed.name, unsure.name}},
+		{"lint", "make fmt-check", []string{short.name, "docs-only pull request", "sdk/ts pull request", mixed.name, unsure.name}},
+	} {
 		cond, _, _ := stepWithScript(t, wf, tc.job, tc.marker)
-		for i, ev := range ciEvents() {
+		for _, ev := range append(ciEvents(), mixed, unsure, labelled) {
 			got, err := evalCondition(cond, withContext(ev.ctx, map[string]any{"matrix.part": "checks"}))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := i == 0; got != want {
+			got = got && jobResults(t, wf, ev.ctx)[tc.job] == "success"
+			if want := slices.Contains(tc.want, ev.name); got != want {
 				t.Errorf("%s: %q runs %v, want %v", ev.name, tc.marker, got, want)
 			}
 		}
 	}
-	cond, _, _ := stepWithScript(t, wf, "image", "make test-affected")
-	docs := withContext(ciEvents()[0].ctx, map[string]any{"needs.preflight.outputs.docs_only": "true"})
-	if got, err := evalCondition(cond, docs); err != nil || got {
-		t.Errorf("docs-only pull request: the unit test step runs %v (%v), want false", got, err)
+}
+
+// TestWebStepRunsTheSDKTests runs the sdk/ts step with a stub in place of the
+// container stage: in the Node image, and red when the tests are.
+func TestWebStepRunsTheSDKTests(t *testing.T) {
+	wf := readCI(t)
+	_, run, env := stepWithScript(t, wf, "image", "make test-web")
+	if env["IN_IMAGE_NETWORK"] != "bridge" {
+		t.Errorf("IN_IMAGE_NETWORK is %q, want bridge: npm ci reads the registry", env["IN_IMAGE_NETWORK"])
+	}
+	for _, code := range []string{"0", "3"} {
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "scripts"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stub := "#!/bin/bash\nprintf '%s|%s\\n' \"$1\" \"$2\" >> calls\nexit \"$STUB_CODE\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "scripts", "in-toolchain-image.sh"), []byte(stub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out, err := runStep(t, dir, run, map[string]string{"TOOLCHAIN_IMAGE": "go", "NODE_CI_IMAGE": "node", "STUB_CODE": code})
+		if (err != nil) != (code != "0") {
+			t.Errorf("stage exit %s: step error %v\n%s", code, err, out)
+		}
+		calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := string(calls), "node|npm --version && make test-web\n"; got != want {
+			t.Errorf("ran %q, want %q", got, want)
+		}
+	}
+}
+
+// coverageParts are the coverage job's matrix parts, each with the image it
+// runs in and the make target and variables it calls. Together they are the
+// module's whole unit suite, which no other job of the merge queue runs.
+var coverageParts = map[string]string{
+	"1":         "go|coverage-unit-shard COVERAGE_SHARD=1 COVERAGE_SHARDS=4",
+	"2":         "go|coverage-unit-shard COVERAGE_SHARD=2 COVERAGE_SHARDS=4",
+	"3":         "go|coverage-unit-shard COVERAGE_SHARD=3 COVERAGE_SHARDS=4",
+	"4":         "go|coverage-unit-shard COVERAGE_SHARD=4 COVERAGE_SHARDS=4",
+	"extras":    "node|coverage-extras",
+	"lanes":     "go|coverage-lanes",
+	"race-rest": "go|coverage-race-rest",
+	"stubs":     "go|test-backend-stubs",
+}
+
+// makeCall matches the make command of a stage's script.
+var makeCall = regexp.MustCompile(`(?:^|; )make ([a-z-]+) GO_BUILD_TAGS='t1 t2'(.*)$`)
+
+// TestCoveragePartsRunEveryTestLane pins the parts of the coverage matrix and
+// what each runs, by running the job's step once per part.
+func TestCoveragePartsRunEveryTestLane(t *testing.T) {
+	wf := readCI(t)
+	matrix := map[string]any{}
+	if node := wf.Jobs["coverage"].Strategy.Matrix; node.Decode(&matrix) != nil {
+		t.Fatal("the coverage matrix is no mapping")
+	}
+	if len(matrix) != 1 {
+		t.Errorf("the coverage matrix has the keys %v, want part alone (no exclude)", matrix)
+	}
+	list, _ := matrix["part"].([]any)
+	var got, want []string
+	for _, p := range list {
+		got = append(got, fmt.Sprint(p))
+	}
+	for p := range coverageParts {
+		want = append(want, p)
+	}
+	if !slices.Equal(sorted(got), sorted(want)) {
+		t.Errorf("coverage parts %v, want %v", sorted(got), sorted(want))
+	}
+
+	cond, run, _ := stepWithScript(t, wf, "coverage", "make coverage-race-rest")
+	for part, call := range coverageParts {
+		if ok, err := evalCondition(cond, withContext(ciEvents()[3].ctx, map[string]any{"matrix.part": part})); err != nil || !ok {
+			t.Errorf("part %s: the test step runs %v (%v) in a merge group, want true", part, ok, err)
+		}
+		dir := t.TempDir()
+		if err := os.Mkdir(filepath.Join(dir, "scripts"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		stub := "#!/bin/bash\nprintf '%s|%s' \"$1\" \"$2\" >> calls\nexit \"$STUB_CODE\"\n"
+		if err := os.WriteFile(filepath.Join(dir, "scripts", "in-toolchain-image.sh"), []byte(stub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		env := map[string]string{"PART": part, "TOOLCHAIN_IMAGE": "go", "NODE_CI_IMAGE": "node", "GO_BUILD_TAGS": "t1 t2", "STUB_CODE": "0"}
+		if out, err := runStep(t, dir, run, env); err != nil {
+			t.Fatalf("part %s: %v\n%s", part, err, out)
+		}
+		calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		image, script, _ := strings.Cut(string(calls), "|")
+		m := makeCall.FindStringSubmatch(script)
+		if m == nil || image+"|"+m[1]+m[2] != call {
+			t.Errorf("part %s runs %q, want %q", part, calls, call)
+		}
+		env["STUB_CODE"] = "3"
+		if out, err := runStep(t, dir, run, env); err == nil {
+			t.Errorf("part %s passes when its tests fail:\n%s", part, out)
+		}
 	}
 }
 
