@@ -34,3 +34,29 @@ var (
 	// ErrNonceMismatch reports evidence over another nonce.
 	ErrNonceMismatch = errors.New("vmevidence: evidence is not over the nonce")
 )
+
+// Every refusal of an appraisal wraps one of Verify's sentinels or exactly
+// one of these.
+var (
+	// ErrReference reports reference values that would accept every
+	// evidence: no measurement, no TCB floor, or a value of the wrong size.
+	ErrReference = errors.New("vmevidence: reference values name nothing to appraise against")
+
+	// ErrDebugPolicy reports a guest whose policy allows debugging.
+	ErrDebugPolicy = errors.New("vmevidence: guest policy allows debugging")
+
+	// ErrVMPL reports evidence requested from another privilege level than
+	// the reference values name.
+	ErrVMPL = errors.New("vmevidence: evidence is from another VMPL")
+
+	// ErrTCBBelowFloor reports a reported TCB below the reference floor: a
+	// rolled-back platform.
+	ErrTCBBelowFloor = errors.New("vmevidence: TCB below the floor")
+
+	// ErrMeasurement reports a launch measurement the reference values do
+	// not name.
+	ErrMeasurement = errors.New("vmevidence: launch measurement not in the reference values")
+
+	// ErrHostData reports HOST_DATA other than the reference values name.
+	ErrHostData = errors.New("vmevidence: host data does not match")
+)
