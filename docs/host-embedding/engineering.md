@@ -20,7 +20,7 @@
 
 | Option | SDK name | Enables |
 |---|---|---|
-| `WithQRDBClient(func() *qrdbsdk.Client)` | `WithServiceModuleQRDBClient` | Storage for every store (host KV under `xkms/`); the WebAuthn and mTLS/PIV login plane. While the resolver answers nil, from the module's first use, every transport answers "still composing" and the service refuses what a crypto policy could govern; a host without a qrdb client leaves the option out |
+| `WithQRDBClient(func() *qrdbsdk.Client)` | `WithServiceModuleQRDBClient` | Storage for every store (host KV under `xkms/`); the WebAuthn and mTLS/PIV login plane. While the resolver answers nil, from the module's first use, every transport the module composes itself refuses its calls (REST: 503 "still composing"; gRPC: `Unavailable`, MCP: a tool error, both "the host's datastore is still starting") and the service refuses what a crypto policy could govern; a host without a qrdb client leaves the option out |
 | `WithBarrierRegistry(func() *qrdbsdk.BarrierRegistry)` | `WithServiceModuleBarrierRegistry` | The `barrier` credential strategy |
 | `WithTenantStores(func() qrdbsdk.TenantStoreResolver)` | `WithServiceModuleTenantStores` | Per-tenant Password Manager stores: each tenant's entries in that tenant's go-qrdb system database, behind its barrier |
 | `WithPINBackend(qrdbsdk.PINBackend)` | `WithServiceModulePINBackend` | Unlocking a tenant Password Manager session (user PIN); the `/api/v1/pin/*` routes |
@@ -69,11 +69,12 @@ xkmsd registers the same module on its own embedded node
 so registration can run before the XKMSService exists:
 
 - **gRPC.** `RegisterGRPC` attaches the whole `KeystoreService`
-  (`pkg/apimodule/module.go:431`). Every RPC answers `codes.Unavailable` until
-  the resolver yields a service (`module.go:430`). Per-RPC authorization is
-  qrdb's interceptor enforcing each RPC's `(qrdb.v1.permission)` option.
-  `Health` and `Algorithms` carry no option, so `PublicGRPCMethods` admits
-  them (`module.go:408`).
+  (`pkg/apimodule/module.go:556`). Every RPC answers `codes.Unavailable` until
+  the resolver yields a service (`module.go:589`) and, on a module that
+  composes its own stores, until the `WithQRDBClient` resolver yields the
+  qrdb client (`module.go:595`). Per-RPC authorization is qrdb's interceptor
+  enforcing each RPC's `(qrdb.v1.permission)` option. Every RPC carries one,
+  so `PublicGRPCMethods` admits none (`module.go:569`).
 - **HTTP.** `RegisterHTTP` registers the `rest.Routes()` table
   (`pkg/apimodule/module_http.go:79`), except the host's own `/health`. Public
   routes use `HandlePublic`, session routes use the identity-gated sentinel
@@ -123,9 +124,12 @@ records one `audit.Event`: a refused PIV login carries action
 ## Invariants
 
 - Composition runs **once** per module (`composeMu` + `atomic.Pointer`), for
-  every transport. Only an absent XKMSService defers it.
-- A nil qrdb client or registry from its resolver means "not supplied", not
-  "still composing": the feature is off, with its reason.
+  every transport. An absent XKMSService defers it, and so does a
+  `WithQRDBClient` resolver that answers nil: the host's datastore is still
+  starting, and calls are refused until the resolver answers a client. A host
+  without a qrdb client leaves the option out.
+- A nil barrier registry from its resolver means "not supplied", not "still
+  starting": the feature is off, with its reason.
 - `BuildCA` loads a persisted hierarchy and initializes one only on
   `ca.ErrCertificateNotFound`; any other load failure fails closed
   (go-xkms#793).
