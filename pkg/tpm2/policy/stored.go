@@ -368,33 +368,46 @@ func indexesOf(scope *Scope, st *scopeState, indexes map[string][]tpm2.TPMHandle
 
 // checkIndexes refuses, with a *StoredPolicyError, a scope in which a policy's
 // record names an NV index that does not hold that policy's own authorization,
-// such as the index of another policy. It reports whether the TPM holds a
-// policy index that authorizes no policy the scope's records name: one of
-// another scope of the TPM, or of a policy whose record is lost. A rotation
-// calls it before it changes anything.
-func (s *Service) checkIndexes(ctx context.Context, st *scopeState, scope *Scope) (unexplained bool, err error) {
-	policies, strays, err := s.registry.policyRecords(ctx, st.name)
+// such as the index of another policy. A rotation calls it before it changes
+// anything.
+func (s *Service) checkIndexes(ctx context.Context, st *scopeState, scope *Scope) error {
+	policies, _, err := s.registry.policyRecords(ctx, st.name)
+	if err != nil {
+		return err
+	}
+	indexes, err := s.policyIndexes(st)
+	if err != nil {
+		return err
+	}
+	for _, p := range policies {
+		own, err := indexesOf(scope, st, indexes, p.Name)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(own, tpm2.TPMHandle(p.Index)) {
+			return &StoredPolicyError{Scope: st.name, Policy: p.Name, Err: errStoredIndex}
+		}
+	}
+	return nil
+}
+
+// unexplainedIndex reports whether the TPM holds a policy index that
+// authorizes no policy the scope's records name: one of another scope of the
+// TPM, or of a policy whose record is lost.
+func (s *Service) unexplainedIndex(ctx context.Context, st *scopeState, scope *Scope) (bool, error) {
+	policies, names, err := s.registry.policyRecords(ctx, st.name)
 	if err != nil {
 		return false, err
+	}
+	for _, p := range policies {
+		names = append(names, p.Name)
 	}
 	indexes, err := s.policyIndexes(st)
 	if err != nil {
 		return false, err
 	}
 	explained := make(map[tpm2.TPMHandle]bool)
-	for _, p := range policies {
-		own, err := indexesOf(scope, st, indexes, p.Name)
-		if err != nil {
-			return false, err
-		}
-		if !slices.Contains(own, tpm2.TPMHandle(p.Index)) {
-			return false, &StoredPolicyError{Scope: st.name, Policy: p.Name, Err: errStoredIndex}
-		}
-		for _, h := range own {
-			explained[h] = true
-		}
-	}
-	for _, name := range strays {
+	for _, name := range names {
 		own, err := indexesOf(scope, st, indexes, name)
 		if err != nil {
 			return false, err
@@ -405,8 +418,29 @@ func (s *Service) checkIndexes(ctx context.Context, st *scopeState, scope *Scope
 	}
 	for _, handles := range indexes {
 		for _, h := range handles {
-			unexplained = unexplained || !explained[h]
+			if !explained[h] {
+				return true, nil
+			}
 		}
 	}
-	return unexplained, nil
+	return false, nil
+}
+
+// endUnexplainedApprovals moves the scope's counter, and re-signs its policies
+// at it, when the TPM holds an index unexplainedIndex reports. A rotation
+// cannot rewrite the index of a policy whose record is lost, so the counter is
+// what ends the approvals exported for it. A rotation calls it before it
+// completes, also when the scope reopens. A failure releases the open scope.
+// The caller holds st.mu.
+func (s *Service) endUnexplainedApprovals(ctx context.Context, st *scopeState, scope *Scope) error {
+	unexplained, err := s.unexplainedIndex(ctx, st, scope)
+	if err != nil || !unexplained {
+		return err
+	}
+	epoch, err := s.incrementCounter(st, scope)
+	if err != nil {
+		return errors.Join(err, s.release(st))
+	}
+	_, err = s.resignAll(ctx, st, scope, epoch, nil, nil)
+	return err
 }

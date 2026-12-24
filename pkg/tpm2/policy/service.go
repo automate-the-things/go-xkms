@@ -830,18 +830,11 @@ func (s *Service) RotateAuthority(ctx context.Context, tenant string) (*Scope, e
 	if err != nil {
 		return nil, err
 	}
-	unexplained, err := s.checkIndexes(ctx, st, scope)
-	if err != nil {
+	if err := s.checkIndexes(ctx, st, scope); err != nil {
 		return nil, err
 	}
-	if unexplained {
-		epoch, err := s.incrementCounter(st, scope)
-		if err != nil {
-			return nil, errors.Join(err, s.release(st))
-		}
-		if _, err := s.resignAll(ctx, st, scope, epoch, nil, nil); err != nil {
-			return nil, err
-		}
+	if err := s.endUnexplainedApprovals(ctx, st, scope); err != nil {
+		return nil, err
 	}
 	next, err := s.createAuthority(st, scope.Authority.Generation+1)
 	if err != nil {

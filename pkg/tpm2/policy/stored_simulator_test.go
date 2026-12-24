@@ -569,6 +569,68 @@ func TestService_RotationRefusesTheIndexOfAnotherPolicy(t *testing.T) {
 // TestService_ReopenedRotationKeepsTheIndexOfAnotherPolicy proves a rotation
 // finished when the scope reopens writes each policy's own NV index, although
 // a record came to name another policy's.
+// interruptRotation starts a rotation of tenant acme's authority and leaves
+// it as a crash would once the scope records it, after running progress.
+func interruptRotation(t *testing.T, f *fixture, progress func(st *scopeState, scope *Scope)) {
+	t.Helper()
+	st, unlock, err := f.svc.lockScope("acme")
+	require.NoError(t, err)
+	defer unlock()
+	scope, err := f.svc.loadActive(f.ctx, st, nil)
+	require.NoError(t, err)
+	scope.Rotating, err = f.svc.createAuthority(st, 2)
+	require.NoError(t, err)
+	require.NoError(t, f.registry.PutScope(f.ctx, scope))
+	progress(st, scope)
+}
+
+// TestService_ReopenedRotationEndsEveryExportedApproval proves a rotation
+// finished when the scope reopens ends the approvals of a policy whose record
+// was lost since the rotation started, and keeps those of an intact one,
+// also when a crash stopped the re-sign at the counter's new value.
+func TestService_ReopenedRotationEndsEveryExportedApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		progress func(t *testing.T, f *fixture, st *scopeState, scope *Scope)
+	}{
+		{"before the counter moved", func(*testing.T, *fixture, *scopeState, *Scope) {}},
+		{"after the counter moved", func(t *testing.T, f *fixture, st *scopeState, scope *Scope) {
+			_, err := f.svc.incrementCounter(st, scope)
+			require.NoError(t, err)
+		}},
+		{"after a policy was re-signed", func(t *testing.T, f *fixture, st *scopeState, scope *Scope) {
+			epoch, err := f.svc.incrementCounter(st, scope)
+			require.NoError(t, err)
+			other, err := f.registry.Policy(f.ctx, "acme", "other")
+			require.NoError(t, err)
+			other.Approvals, err = f.svc.approve(st, scope, other, &scope.Authority, epoch, allBranches)
+			require.NoError(t, err)
+			require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", other))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSimFixture(t)
+			f.createPolicy("acme", "boot")
+			f.createPolicy("acme", "other")
+			key := f.createKey("acme", "signer", "boot", nil)
+			otherKey := f.createKey("acme", "other-signer", "other", nil)
+			exported := f.bindingRecord("acme", key)
+			require.NoError(t, f.svc.Unassign(f.ctx, "acme", ObjectKey, "signer"))
+			interruptRotation(t, f, func(st *scopeState, scope *Scope) { tc.progress(t, f, st, scope) })
+			require.NoError(t, f.registry.DeletePolicy(f.ctx, "acme", "boot"))
+
+			f.restart()
+			require.NoError(t, f.sign("acme", otherKey), "the intact policy authorizes")
+			scope := authorityOf(t, f)
+			assert.Nil(t, scope.Rotating, "the rotation is complete")
+			assert.Equal(t, uint64(2), scope.Authority.Generation)
+			var rc tpm2.TPMRC
+			require.ErrorAs(t, f.signOffline("acme", key, exported), &rc, "the TPM refuses the exported approval")
+			require.NoError(t, f.signOffline("acme", otherKey, f.bindingRecord("acme", otherKey)))
+		})
+	}
+}
+
 func TestService_ReopenedRotationKeepsTheIndexOfAnotherPolicy(t *testing.T) {
 	f := newSimFixture(t)
 	f.createPolicy("acme", "boot")
@@ -577,14 +639,7 @@ func TestService_ReopenedRotationKeepsTheIndexOfAnotherPolicy(t *testing.T) {
 	otherKey := f.createKey("acme", "other-signer", "other", nil)
 	exported := f.bindingRecord("acme", key)
 
-	st, unlock, err := f.svc.lockScope("acme")
-	require.NoError(t, err)
-	scope, err := f.svc.loadActive(f.ctx, st, nil)
-	require.NoError(t, err)
-	scope.Rotating, err = f.svc.createAuthority(st, 2)
-	require.NoError(t, err)
-	require.NoError(t, f.registry.PutScope(f.ctx, scope))
-	unlock()
+	interruptRotation(t, f, func(*scopeState, *Scope) {})
 	useIndexOf(t, f, other)
 
 	f.restart()
