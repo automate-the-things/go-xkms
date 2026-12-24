@@ -918,17 +918,17 @@ func TestPreIssuanceHooks_IntegrationWithRealTPM(t *testing.T) {
 
 	service.SetPreIssuanceHooks(preIssuanceRegistry)
 
-	// Create account and order
+	// Create account
 	key := generateTestKeyPair(t)
 	account := createTestAccountForService(t, service, key)
-	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID)
 
-	// Generate real TPM CSR
+	// Create the order this TPM's activation validated, and a real TPM CSR
 	swtpm := NewSwtpmConnection(t, deviceID)
 	defer swtpm.Close()
 
 	require.NoError(t, swtpm.InitializeTPM())
 	require.NoError(t, swtpm.Provision())
+	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID, swtpm)
 	require.NoError(t, swtpm.CreateIDevID([]byte("hook-integration-qualifying-data")))
 
 	packedCSR := swtpm.GetPackedCSR()
@@ -999,13 +999,14 @@ func TestPreIssuanceHook_PCRValidation_BlocksEnrollment(t *testing.T) {
 	// Setup enrollment
 	key := generateTestKeyPair(t)
 	account := createTestAccountForService(t, service, key)
-	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID)
 
 	swtpm := NewSwtpmConnection(t, deviceID)
 	defer swtpm.Close()
 
 	require.NoError(t, swtpm.InitializeTPM())
 	require.NoError(t, swtpm.Provision())
+
+	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID, swtpm)
 
 	// Create IDevID with attestation data that will include PCRs
 	qualifyingData := make([]byte, 32)
