@@ -308,3 +308,24 @@ func TestLockedAllocator_Free(t *testing.T) {
 		a.free(b)
 	})
 }
+
+// TestOpen_EmptyPathIsDefaultPath opens the empty path: the device, or the
+// refusal on a machine without it, is the one at DefaultPath. Opening and
+// closing a device sends it no command.
+func TestOpen_EmptyPathIsDefaultPath(t *testing.T) {
+	p, err := Open("")
+	if err != nil {
+		var de *DeviceError
+		if !errors.As(err, &de) || de.Op != opOpen || de.Path != DefaultPath {
+			t.Fatalf("Open(\"\") = %v, want a DeviceError for the open of %q", err, DefaultPath)
+		}
+		return
+	}
+	d := p.dev.(*tpmDevice)
+	if d.t.path != DefaultPath || !d.rm {
+		t.Errorf("Open(\"\") opened %q, resource manager %v; want %q with one", d.t.path, d.rm, DefaultPath)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
