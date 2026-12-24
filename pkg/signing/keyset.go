@@ -52,8 +52,10 @@ type PublishedKey struct {
 	// PublicKey is the version's public key.
 	PublicKey crypto.PublicKey
 
-	// Algorithm is the JOSE signature algorithm of the key: RS256, ES256,
-	// ES384, ES512 or EdDSA.
+	// Algorithm is the JOSE signature algorithm of the key: RS256, RS384,
+	// RS512, PS256, PS384, PS512, ES256, ES384, ES512 or EdDSA. An RSA
+	// version's comes from the signature scheme the listing records for it,
+	// RS256 when it records none.
 	Algorithm string
 }
 
@@ -187,8 +189,12 @@ func joseAlgorithm(pub crypto.PublicKey, scheme string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("%w: signature algorithm %q: %v", ErrKeyAlgorithmUnsupported, scheme, err)
 		}
-		if keyAlg, err := keyJOSEFamily(pub); err != nil || !signsWith(keyAlg, alg) {
-			return "", fmt.Errorf("%w: signature algorithm %q for a %T key", ErrKeyAlgorithmUnsupported, scheme, pub)
+		keyAlg, err := keyJOSEFamily(pub)
+		if err != nil {
+			return "", err
+		}
+		if !signsWith(keyAlg, alg) {
+			return "", fmt.Errorf("%w: %w: signature algorithm %q for a %T key", ErrKeyAlgorithmUnsupported, ErrSignatureSchemeMismatch, scheme, pub)
 		}
 		return alg, nil
 	}

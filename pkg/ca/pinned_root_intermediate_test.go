@@ -42,11 +42,12 @@ func newPinnedHierarchyParams(t *testing.T, s *pinnedRootStores, pin string) *Mu
 	backend, err := xkms.New(&xkms.BackendConfig{Backend: swBackend, CertStorage: storage.NewMemory()})
 	require.NoError(t, err)
 	return &MultiIdentityParams{
-		Config:          pinnedHierarchyConfig(pin),
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       s.certs,
+		Config:           pinnedHierarchyConfig(pin),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        s.certs,
 	}
 }
 

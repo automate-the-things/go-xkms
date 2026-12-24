@@ -276,10 +276,12 @@ func (s *Service) Algorithms(ctx context.Context, _ *pb.AlgorithmsRequest) (*pb.
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
 	}
 
-	return &pb.AlgorithmsResponse{
+	out := &pb.AlgorithmsResponse{
 		Signing:          algorithmInfosToProto(resp.Signing),
 		KeyEncapsulation: algorithmInfosToProto(resp.KeyEncapsulation),
-	}, nil
+	}
+	pbconv.AlgorithmListsToProto(resp, out)
+	return out, nil
 }
 
 // algorithmInfosToProto converts discovery entries to their proto form.
@@ -538,20 +540,22 @@ func (s *Service) Sign(ctx context.Context, req *pb.SignRequest) (*pb.SignRespon
 	// ECDSA. Reimplementing any of that here would let the transports drift
 	// apart from each other and from the PKCS#11 module.
 	resp, err := s.xkmsService.Sign(ctx, &transport.SignRequest{
-		Backend:      req.Backend,
-		KeyID:        req.KeyId,
-		Data:         req.Data,
-		Hash:         req.Hash,
-		Padding:      req.Padding,
-		SaltLength:   int(req.SaltLength),
-		DataIsDigest: req.DataIsDigest,
-		KeyStore:     req.KeyStore,
+		Backend:            req.Backend,
+		KeyID:              req.KeyId,
+		Data:               req.Data,
+		Hash:               req.Hash,
+		Padding:            req.Padding,
+		SaltLength:         int(req.SaltLength),
+		DataIsDigest:       req.DataIsDigest,
+		KeyStore:           req.KeyStore,
+		KeyVersion:         req.KeyVersion,
+		SignatureAlgorithm: req.SignatureAlgorithm,
 	})
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
 	}
 
-	return &pb.SignResponse{Signature: resp.Signature, KeyVersion: resp.KeyVersion}, nil
+	return &pb.SignResponse{Signature: resp.Signature, KeyVersion: resp.KeyVersion, Hash: resp.Hash}, nil
 }
 
 // Verify verifies a signature with the specified key

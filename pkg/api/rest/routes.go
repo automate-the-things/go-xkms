@@ -157,7 +157,7 @@ func Routes() []RouteSpec {
 		{Method: "GET", Pattern: "/health/live", Group: GroupRoot, Auth: RouteAuthPublic, Handler: func(s *Server) http.HandlerFunc { return s.handlers.LivenessHandler }},
 		{Method: "GET", Pattern: "/health/ready", Group: GroupRoot, Auth: RouteAuthPublic, Handler: func(s *Server) http.HandlerFunc { return s.handlers.ReadinessHandler }},
 		{Method: "GET", Pattern: "/health/startup", Group: GroupRoot, Auth: RouteAuthPublic, Handler: func(s *Server) http.HandlerFunc { return s.handlers.StartupHandler }},
-		{Method: "GET", Pattern: "/api/v1/algorithms", Group: GroupRoot, Auth: RouteAuthPublic, Handler: func(s *Server) http.HandlerFunc { return s.handlers.AlgorithmsHandler }},
+		{Method: "GET", Pattern: "/api/v1/algorithms", Group: GroupRoot, Auth: RouteAuthPublic, Handler: func(s *Server) http.HandlerFunc { return s.optionalIdentity(s.handlers.AlgorithmsHandler) }},
 		{Method: "GET", Pattern: "/api/v1/capabilities", Group: GroupRoot, Auth: RouteAuthPublic, Handler: func(s *Server) http.HandlerFunc { return s.handleCapabilities }},
 		{Method: "GET", Pattern: "/v1/ca/bootstrap", Group: GroupRoot, Auth: RouteAuthPublic, Handler: func(s *Server) http.HandlerFunc { return s.handlers.GetCABundleHandler }},
 	}
@@ -366,6 +366,8 @@ func Routes() []RouteSpec {
 	permQRDBIf("POST", "/ca/issue", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueCertificate })
 	permQRDBIf("POST", "/ca/revoke", qrdbsdk.PermissionCertsRevoke, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleRevokeCertificate })
 	permQRDBIf("POST", "/ca/crl", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGenerateCRL })
+	permQRDBIf("GET", "/ca/offline/requests", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleOfflineSigningRequests })
+	permQRDBIf("POST", "/ca/offline/import", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleImportIssuedCA })
 	session("GET", "/ca/crl", hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleGetCRL })
 	permQRDBIf("GET", "/ca/revoked/{serial}", qrdbsdk.PermissionCertsRead, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIsRevoked })
 	permQRDBIf("POST", "/ca/tcg/ek", qrdbsdk.PermissionCertsIssue, hasCA, func(s *Server) http.HandlerFunc { return s.caHandlers.HandleIssueEKCertificate })
@@ -500,6 +502,12 @@ func Routes() []RouteSpec {
 	permIf("DELETE", "/trust-roots/{fingerprint}", auth.ResourceTrustRoots, auth.ActionDelete, hasTrustRoots, func(s *Server) http.HandlerFunc { return s.trustRootHandlers.RemoveHandler })
 	permIf("POST", "/trust-roots/{fingerprint}/quarantine", auth.ResourceTrustRoots, auth.ActionUpdate, hasTrustRoots, func(s *Server) http.HandlerFunc { return s.trustRootHandlers.QuarantineHandler })
 
+	// Crypto policies (pkg/cryptoagility/policystore): the operator policy
+	// and the caller's tenant policy. The service binds the tenant.
+	hasCryptoPolicies := func(s *Server) bool { return s.cryptoPolicyHandlers != nil }
+	permIf("GET", "/crypto-policy", auth.ResourceCryptoPolicy, auth.ActionGet, hasCryptoPolicies, func(s *Server) http.HandlerFunc { return s.cryptoPolicyHandlers.GetHandler })
+	permIf("PUT", "/crypto-policy", auth.ResourceCryptoPolicy, auth.ActionUpdate, hasCryptoPolicies, func(s *Server) http.HandlerFunc { return s.cryptoPolicyHandlers.SetHandler })
+
 	// --- Repository signing keys (go-xkms#1697). attestation_signing_keys:*
 	// is an xkms-owned permission family whose tenancy scope
 	// pkg/apimodule/module_scopes.go declares; the service binds each call to
@@ -558,17 +566,21 @@ func Routes() []RouteSpec {
 	permIf("POST", "/peer-attestation/challenge", auth.ResourcePeerAttestation, auth.ActionChallenge, hasPeerAttestation, func(s *Server) http.HandlerFunc { return s.peerAttestationHandlers.ChallengeHandler })
 	permIf("POST", "/peer-attestation/evidence", auth.ResourcePeerAttestation, auth.ActionSubmit, hasPeerAttestation, func(s *Server) http.HandlerFunc { return s.peerAttestationHandlers.EvidenceHandler })
 
-	// --- Credentials. submit and strategy carry the credentials:* pairs
-	// the MCP credentials.* methods are gated with; neither is on the
-	// pre-operational ceremony allowlist, so gating them never blocks an
-	// account-less officer. GET /credentials has no counterpart on any
-	// other transport, so it has no canonical pair to adopt and stays
-	// session-authenticated until one is defined. It is the collection path
+	// --- Credentials. Every route carries a credentials:* pair the MCP
+	// credentials.* methods are gated with, checked through the authorizer
+	// and refused when it denies (#2451). None is on the pre-operational
+	// ceremony allowlist, so gating them never blocks an account-less
+	// officer. GET /credentials reuses credentials:strategy rather than a new
+	// pair, so that grant permits two reads: the strategy route's seal
+	// strategy, auto-unseal availability and backend PIN strategy, and here,
+	// for a platform caller, the names (never the values) of the stored
+	// credentials. The gate answers 403 before ListCredentials refuses a
+	// tenant-scoped caller with not-found. It is the collection path
 	// with no trailing slash, the one xkmsctl calls (go-xkms#1464). ---
 	hasCreds := func(s *Server) bool { return s.credentialHandlers != nil }
 	permIf("POST", "/credentials/submit", auth.ResourceCredentials, auth.ActionSubmit, hasCreds, func(s *Server) http.HandlerFunc { return s.credentialHandlers.HandleSubmit })
 	permIf("GET", "/credentials/strategy", auth.ResourceCredentials, auth.ActionStrategy, hasCreds, func(s *Server) http.HandlerFunc { return s.credentialHandlers.HandleGetStrategy })
-	session("GET", "/credentials", hasCreds, func(s *Server) http.HandlerFunc { return s.credentialHandlers.HandleList })
+	permIf("GET", "/credentials", auth.ResourceCredentials, auth.ActionStrategy, hasCreds, func(s *Server) http.HandlerFunc { return s.credentialHandlers.HandleList })
 
 	// --- Session endpoints. Exchange endpoints are unauthenticated (they
 	// ARE the authentication); introspection requires a live session. ---

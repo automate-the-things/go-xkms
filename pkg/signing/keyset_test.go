@@ -26,12 +26,14 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -63,6 +65,7 @@ func newKeySetService(t *testing.T) transport.Client {
 		t.Fatal(err)
 	}
 	svc.SetKeyPolicyStore(policies)
+	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 	client, err := embedded.New(svc)
 	if err != nil {
 		t.Fatal(err)
@@ -312,6 +315,9 @@ func TestKeySet_AlgorithmFollowsTheRecordedScheme(t *testing.T) {
 		{key: "ec", scheme: "ECDSA-SHA384"},
 		{key: "ec", scheme: "SHA256-RSA"},
 		{key: "ed", scheme: "ECDSA-SHA256"},
+		// A backend that cannot use the key's fixed scheme reports it as
+		// unsupported, which is refused, never treated as "no scheme".
+		{key: "rsa", scheme: string(types.SigUnsupported)},
 	} {
 		t.Run(tc.key+"/"+tc.scheme, func(t *testing.T) {
 			set, err := signing.KeySet(ctx, schemeSetter{client, tc.scheme}, "software", tc.key)
@@ -457,6 +463,55 @@ func TestKeySet_UnreadablePublicKeyFails(t *testing.T) {
 			_, err := signing.KeySet(ctx, pemReplacer{KeyVersionLister: client, pem: text}, "software", "sa-signer")
 			if !errors.Is(err, signing.ErrPublicKeyUnreadable) {
 				t.Fatalf("err %v, want ErrPublicKeyUnreadable", err)
+			}
+		})
+	}
+}
+
+// TestKeySet_AlgorithmFollowsTheSignatureScheme is the #3260 regression: an
+// RSA key bound to PSS publishes as PS256, never RS256, and a scheme that
+// does not fit the key, or has no JOSE name, fails the set.
+func TestKeySet_AlgorithmFollowsTheSignatureScheme(t *testing.T) {
+	ctx := context.Background()
+	client := newKeySetService(t)
+	if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: "rsa", Backend: "software", KeyType: "signing", Algorithm: "rsa", KeySize: 2048,
+	}); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	generateKey(t, client, "ec384", "P-384")
+
+	for _, tc := range []struct {
+		key, scheme, want string
+		err               error
+	}{
+		{key: "rsa", scheme: "SHA256-RSA-PSS", want: "PS256"},
+		{key: "rsa", scheme: "SHA512-RSA-PSS", want: "PS512"},
+		{key: "rsa", scheme: "SHA256-RSA", want: "RS256"},
+		{key: "rsa", scheme: "SHA384-RSA", want: "RS384"},
+		{key: "ec384", scheme: "ECDSA-SHA384", want: "ES384"},
+		// JOSE binds each ES* name to one curve, so a P-384 key bound to
+		// ECDSA-SHA256 has no JOSE name it signs under.
+		{key: "ec384", scheme: "ECDSA-SHA256", err: signing.ErrSignatureSchemeMismatch},
+		{key: "ec384", scheme: "SHA256-RSA-PSS", err: signing.ErrSignatureSchemeMismatch},
+		{key: "rsa", scheme: "ECDSA-SHA256", err: signing.ErrSignatureSchemeMismatch},
+		{key: "rsa", scheme: "Ed25519", err: signing.ErrSignatureSchemeMismatch},
+		{key: "rsa", scheme: "SHA1-RSA", err: signing.ErrKeyAlgorithmUnsupported},
+		{key: "rsa", scheme: "bogus", err: signing.ErrKeyAlgorithmUnsupported},
+	} {
+		t.Run(tc.key+" "+tc.scheme, func(t *testing.T) {
+			set, err := signing.KeySet(ctx, schemeSetter{KeyVersionLister: client, scheme: tc.scheme}, "software", tc.key)
+			if tc.err != nil {
+				if !errors.Is(err, tc.err) {
+					t.Fatalf("err %v, want %v", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("KeySet: %v", err)
+			}
+			if len(set.Keys) != 1 || set.Keys[0].Algorithm != tc.want {
+				t.Fatalf("key set %+v, want one %s key", set.Keys, tc.want)
 			}
 		})
 	}

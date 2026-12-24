@@ -40,6 +40,15 @@ type HostEvidence struct {
 	// endorsed root issued directly needs none.
 	AKIntermediates []*x509.Certificate
 
+	// EKCertificate is the endorsement key certificate of the host's TPM
+	// and EKIntermediates the CA certificates delivered with it, issuer
+	// first, without the leaf. Optional: as AppraiseQuoteRequest's
+	// EKCertificatePEM, the appraisal ties it to AKCertificate and reads the
+	// stored result's root class from the two certificates only, so a host
+	// with a manufacturer-issued EK can store an affirming hardware layer.
+	EKCertificate   *x509.Certificate
+	EKIntermediates []*x509.Certificate
+
 	// Nonce is the qualifying data the quote is bound to.
 	Nonce []byte
 
@@ -75,6 +84,14 @@ type HostEvidence struct {
 	// launch registers: a quoted launch register the log omits is then
 	// never examined, so the log proves no launches.
 	launchPCRsFromLog bool
+
+	// launchLogSubmitted is set when the evidence was built from a request's
+	// submitted launch log (AppraiseQuote), whether or not the Appraiser's
+	// launch registers were added to it: a register the log alone names is
+	// then left out of the boot replay unproven, and its boot events are
+	// reported hidden. A trusted caller's LaunchPCRs (AppraiseHost,
+	// AppraiseContainer) hide nothing.
+	launchLogSubmitted bool
 }
 
 // HostAppraisal is the Verifier's verdict on a HostEvidence.
@@ -188,6 +205,9 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 		return nil, err
 	}
 	req.AKCertificatePEM = chainPEM
+	if ev.EKCertificate != nil {
+		req.EKCertificatePEM = ekChainPEM(ev.EKCertificate, ev.EKIntermediates)
+	}
 	req.PCRBank, req.LaunchLog = ev.PCRBank, ev.LaunchLog
 	result, divergences, launchDivergences, latest, err := a.appraiseQuote(ctx, tenant, req, ev)
 	if err != nil {
@@ -248,6 +268,18 @@ func akChainPEM(leaf *x509.Certificate, intermediates []*x509.Certificate) ([]by
 		chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
 	}
 	return chainPEM, nil
+}
+
+// ekChainPEM encodes the EK certificate leaf and then its intermediates as
+// PEM; a nil intermediate is left out, so it simply builds no path.
+func ekChainPEM(leaf *x509.Certificate, intermediates []*x509.Certificate) []byte {
+	chainPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw})
+	for _, cert := range intermediates {
+		if cert != nil {
+			chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})...)
+		}
+	}
+	return chainPEM
 }
 
 // ReferenceBankUncoveredError indicates the named reference values hold no

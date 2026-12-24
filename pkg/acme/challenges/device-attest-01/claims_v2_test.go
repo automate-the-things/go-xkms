@@ -14,13 +14,14 @@
 package deviceattest01
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/hex"
-	"errors"
 	"math/big"
 	"testing"
 	"time"
@@ -224,6 +225,167 @@ func TestVerifyAttestationRawKeyClaimsSetV2(t *testing.T) {
 	})
 }
 
+// trustedFirmwareProfileClaims turns the vector's claims set into one that
+// names the trusted-firmware EAT profile (docs/dice-device-identity/
+// eat-profile.md): oemid, hwmodel, the profile's OID untagged, and one fw
+// layer, bare, as the profile's measurements.
+func trustedFirmwareProfileClaims(t *testing.T) func(other map[int64][]byte) {
+	t.Helper()
+	digest := make([]byte, 32)
+	for i := range digest {
+		digest[i] = 0x22
+	}
+	coswid := v2CBOR(t, map[int64]any{
+		0:  make([]byte, 16),
+		1:  "tfw",
+		2:  map[int64]any{31: "tfw", 33: 1},
+		3:  map[int64]any{17: map[int64]any{7: []any{1, digest}, 24: "fw"}},
+		12: 0,
+	})
+	return func(other map[int64][]byte) {
+		other[dice.ClaimOemid] = v2CBOR(t, 29377)
+		other[dice.ClaimHwmodel] = v2CBOR(t, []byte{0x00, 0x0C, 0x04})
+		// 1.3.6.1.4.1.29377.102.2, its DER content bytes (eat-profile.md §1):
+		// the revision whose one layer is a bare file-entry.
+		other[dice.ClaimEatProfile] = v2CBOR(t, []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x02})
+		other[dice.ClaimMeasurements] = v2CBOR(t, []any{[]any{258, coswid}})
+	}
+}
+
+// The trusted-firmware EAT profile is outside ACME until device-attest-01
+// has a possession template and a finalize-time reference recheck for it
+// (eat-profile.md, Migration): an alias naming it is refused at the
+// challenge, not read as version 1, and a possession request carrying it is
+// refused by the template.
+func TestDeviceAttestRefusesTheTrustedFirmwareProfile(t *testing.T) {
+	ctx := context.Background()
+	key := newP256Key(t)
+	verifier := provisionedFor(t, key)
+	claims := vectorClaimsWith(t, trustedFirmwareProfileClaims(t))
+
+	t.Run("dice reads the claims set as the trusted-firmware profile", func(t *testing.T) {
+		got, err := dice.ClaimsSetProfile(claims)
+		require.NoError(t, err)
+		assert.Equal(t, dice.ProfileTrustedFirmware2, got)
+	})
+
+	t.Run("the challenge refuses the alias", func(t *testing.T) {
+		leaf := mintRawKeyAliasWithClaims(t, key, claims)
+		verified, err := VerifyAttestation(ctx, verifier, attestationPayload(t, diceLeafObject(leaf)), diceKeyAuth)
+		assert.ErrorIs(t, err, ErrEATProfileNotAccepted)
+		assert.Nil(t, verified)
+	})
+
+	t.Run("the possession template refuses the claims set", func(t *testing.T) {
+		_, err := BuildPossessionCRI(vectorPublicKey(t), claims, mustHex(t, vectorNonce))
+		assert.ErrorIs(t, err, ErrPossessionCSRMalformed)
+	})
+}
+
+// acceptingRegistry is an injected RegisteredDeviceVerifier that vouches for
+// every alias: the profile refusal must not depend on the registry verifier
+// running it.
+type acceptingRegistry struct {
+	*TrustAnchorVerifier
+}
+
+func (r acceptingRegistry) VerifyRegisteredDevice(_ context.Context, leaf *x509.Certificate, _ string) (*VerifiedAttestation, error) {
+	return &VerifiedAttestation{Leaf: leaf}, nil
+}
+
+// The trusted-firmware profile is refused at the challenge entry, before
+// any appraisal, whichever registry verifier runs and whatever the device's
+// record holds.
+func TestDeviceAttestRefusesTheTrustedFirmwareProfileFirst(t *testing.T) {
+	ctx := context.Background()
+	key := newP256Key(t)
+	claims := vectorClaimsWith(t, trustedFirmwareProfileClaims(t))
+	leaf := mintRawKeyAliasWithClaims(t, key, claims)
+	payload := attestationPayload(t, diceLeafObject(leaf))
+
+	t.Run("a record with an application reference", func(t *testing.T) {
+		verifier := referencedFor(t, key, bytes.Repeat([]byte{0x33}, 32))
+		verified, err := VerifyAttestation(ctx, verifier, payload, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrEATProfileNotAccepted)
+		assert.Nil(t, verified)
+	})
+
+	t.Run("an injected registry verifier", func(t *testing.T) {
+		verifier := acceptingRegistry{provisionedFor(t, key)}
+		verified, err := VerifyAttestation(ctx, verifier, payload, diceKeyAuth)
+		assert.ErrorIs(t, err, ErrEATProfileNotAccepted)
+		assert.Nil(t, verified)
+	})
+
+	// A caller of VerifyRegisteredDevice gets the same reason as the
+	// challenge entry: the profile is refused before the record's
+	// application reference is appraised, whether the reference's digest
+	// matches the alias's one layer or not, so an unsupported profile is
+	// never reported as a firmware mismatch.
+	for name, reference := range map[string][]byte{
+		"directly, a reference matching the layer's digest": bytes.Repeat([]byte{0x22}, 32),
+		"directly, a reference of another digest":           bytes.Repeat([]byte{0x33}, 32),
+	} {
+		t.Run(name, func(t *testing.T) {
+			cert, err := x509.ParseCertificate(leaf)
+			require.NoError(t, err)
+			verifier := referencedFor(t, key, reference)
+			verified, err := verifier.VerifyRegisteredDevice(ctx, cert, diceKeyAuth)
+			assert.ErrorIs(t, err, ErrEATProfileNotAccepted)
+			assert.NotErrorIs(t, err, dice.ErrApplicationEvidenceMismatch)
+			assert.Nil(t, verified)
+		})
+	}
+}
+
+// The profile gate refuses an alias whose claims set or eat_profile it
+// cannot read rather than handing it to the registry verifier: an injected
+// RegisteredDeviceVerifier need not read the claims set, and evidence the
+// gate could not place must not reach it.
+func TestDeviceAttestRefusesUnreadableEvidenceFirst(t *testing.T) {
+	ctx := context.Background()
+	key := newP256Key(t)
+	verifier := acceptingRegistry{provisionedFor(t, key)}
+
+	// The set is a CBOR array inside a well-formed UccsEvidence wrapper, so
+	// what cannot be read is the claims set and not the DER around it.
+	unreadableSet := func(t *testing.T) []byte {
+		value, err := asn1.Marshal(struct{ Uccs []byte }{Uccs: []byte{0x82, 0x01, 0x02}})
+		require.NoError(t, err)
+		_, err = dice.ParseUccsEvidence(value)
+		require.ErrorIs(t, err, dice.ErrMalformedClaimsSet)
+		template := &x509.Certificate{
+			SerialNumber:       big.NewInt(14),
+			Subject:            pkix.Name{CommonName: "Test DICE Alias"},
+			NotBefore:          time.Now().Add(-time.Hour),
+			NotAfter:           time.Now().Add(time.Hour),
+			SignatureAlgorithm: x509.ECDSAWithSHA256,
+			ExtraExtensions: []pkix.Extension{
+				{Id: dice.OIDUccsEvidence, Value: value},
+				ueidExtension(t),
+			},
+		}
+		leaf, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+		require.NoError(t, err)
+		return leaf
+	}
+	for name, leaf := range map[string][]byte{
+		"a claims set that does not decode": unreadableSet(t),
+		"an eat_profile that is neither a URI nor an OID": mintRawKeyAliasWithClaims(t, key, vectorClaimsWith(t, func(other map[int64][]byte) {
+			other[dice.ClaimEatProfile] = v2CBOR(t, 7)
+		})),
+		"an OID eat_profile this verifier does not know": mintRawKeyAliasWithClaims(t, key, vectorClaimsWith(t, func(other map[int64][]byte) {
+			other[dice.ClaimEatProfile] = v2CBOR(t, []byte{0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x09})
+		})),
+	} {
+		t.Run(name, func(t *testing.T) {
+			verified, err := VerifyAttestation(ctx, verifier, attestationPayload(t, diceLeafObject(leaf)), diceKeyAuth)
+			assert.ErrorIs(t, err, ErrCertificateChainInvalid)
+			assert.Nil(t, verified)
+		})
+	}
+}
+
 // THE ROW'S MALFORMED CLAIMS SET (dice-verification). The alias is signed by
 // the provisioned key and carries the right UEID; only its UCCS claims set
 // does not decode. pkg/attestation/dice is the one verifier on this path, so
@@ -240,17 +402,28 @@ func TestVerifyAttestationRefusesAMalformedClaimsSet(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, verified)
 
-	good, err := dice.CreateUccsEvidenceExtension(vectorClaimsSet(t))
+	good, err := dice.MarshalClaimsSet(vectorClaimsSet(t))
 	require.NoError(t, err)
 
-	malformed := map[string][]byte{
-		"not CBOR":                {0xff, 0x00, 0x13},
-		"a truncated claims set":  good.Value[:len(good.Value)/2],
-		"a CBOR array, not a map": {0x82, 0x01, 0x02},
-		"an empty value":          {},
+	// Each malformed CBOR payload travels inside a well-formed UccsEvidence
+	// DER wrapper (a SEQUENCE holding one OCTET STRING), so the wrapper parses
+	// and the refusal is ParseClaimsSet's: the claims set itself is what is
+	// malformed (docs/SPEC.md, dice-verification). The empty OCTET STRING is
+	// the wrapper's own refusal and is asserted as such.
+	cases := []struct {
+		name    string
+		payload []byte
+		want    error
+	}{
+		{"not CBOR", []byte{0xff, 0x00, 0x13}, dice.ErrMalformedClaimsSet},
+		{"a truncated claims set", good[:len(good)/2], dice.ErrMalformedClaimsSet},
+		{"a CBOR array, not a map", []byte{0x82, 0x01, 0x02}, dice.ErrMalformedClaimsSet},
+		{"an empty octet string", []byte{}, dice.ErrMalformedUccsEvidence},
 	}
-	for name, value := range malformed {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			value, err := asn1.Marshal(struct{ Uccs []byte }{Uccs: tc.payload})
+			require.NoError(t, err)
 			template := &x509.Certificate{
 				SerialNumber:       big.NewInt(13),
 				Subject:            pkix.Name{CommonName: "Test DICE Alias"},
@@ -266,9 +439,13 @@ func TestVerifyAttestationRefusesAMalformedClaimsSet(t *testing.T) {
 			require.NoError(t, err)
 
 			verified, err := VerifyAttestation(ctx, verifier, attestationPayload(t, diceLeafObject(leaf)), diceKeyAuth)
-			require.Error(t, err, "a claims set that does not decode was accepted")
-			assert.True(t, errors.Is(err, dice.ErrMalformedUccsEvidence) || errors.Is(err, dice.ErrMalformedClaimsSet),
+			require.Error(t, err, "a malformed claims set was accepted")
+			assert.ErrorIs(t, err, tc.want,
 				"the refusal must be pkg/attestation/dice reading the claims set, not another check: %v", err)
+			if tc.want == dice.ErrMalformedClaimsSet {
+				assert.NotErrorIs(t, err, dice.ErrMalformedUccsEvidence,
+					"the DER wrapper is well formed, so the refusal must not be the wrapper's: %v", err)
+			}
 			assert.Nil(t, verified, "a refused attestation must carry no leaf forward")
 		})
 	}

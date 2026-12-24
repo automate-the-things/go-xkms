@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -341,6 +342,94 @@ func (r *Results) Get(ctx context.Context, tenant, id string) (*AttestationResul
 		return nil, false, fmt.Errorf("attestation results: decode kept result: %w", err)
 	}
 	return &result, true, nil
+}
+
+// LayerResultID is the identifier a layer result of an appraisal is kept
+// under: <appraisal identifier>.<layer>, the signed result's jti.
+func LayerResultID(appraisalID, layer string) string {
+	return appraisalID + "." + layer
+}
+
+// GetLayer returns the tenant's result kept for one layer of the appraisal
+// appraisalID, such as the signed vm layer of a vTPM appraisal: a key
+// release or an audit record names the appraisal identifier, and reads back
+// each layer it signed from it. found is false when no such layer is kept.
+//
+// A layer is read from the record kept under its own identifier
+// (LayerResultID), as a vTPM appraisal keeps its vm layer, or else from the
+// record of the whole appraisal, kept under appraisalID, as the Appraiser
+// keeps a quote appraisal with its hardware and boot layers: the result is
+// that record with Results narrowed to the one layer's signed result, the
+// one whose jti is the layer's identifier.
+func (r *Results) GetLayer(ctx context.Context, tenant, appraisalID, layer string) (*AttestationResult, bool, error) {
+	if err := ValidateName(appraisalID); err != nil {
+		return nil, false, err
+	}
+	if err := ValidateName(layer); err != nil {
+		return nil, false, err
+	}
+	id := LayerResultID(appraisalID, layer)
+	// A layer key longer than a stored name was never kept on its own:
+	// the layer, if signed, is inside the whole-appraisal record.
+	if ValidateName(id) == nil {
+		kept, found, err := r.Get(ctx, tenant, id)
+		if err != nil || found {
+			return kept, found, err
+		}
+	}
+	whole, found, err := r.Get(ctx, tenant, appraisalID)
+	if err != nil || !found {
+		return nil, false, err
+	}
+	// A record kept before the layer results carried the appraisal
+	// identifier in their jti names each layer only by its layer claim:
+	// the one token of that layer is the layer, when no token of the
+	// record carries the appraisal identifier.
+	var byLayer []string
+	current := false
+	for _, token := range whole.Results {
+		jti, tokenLayer := signedResultClaims(token)
+		if jti == id {
+			out := *whole
+			out.Results = []string{token}
+			return &out, true, nil
+		}
+		if strings.HasPrefix(jti, appraisalID+".") {
+			current = true
+		}
+		if tokenLayer == layer {
+			byLayer = append(byLayer, token)
+		}
+	}
+	if current || len(byLayer) != 1 {
+		return nil, false, nil
+	}
+	out := *whole
+	out.Results = byLayer
+	return &out, true, nil
+}
+
+// signedResultClaims are the jti and the layer of a signed layer result (a
+// compact JWS), read without verifying the signature: they only pick a
+// layer out of a record this store kept, and the reader verifies the token
+// it is handed. A token that does not decode has neither.
+func signedResultClaims(token string) (id, layer string) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", ""
+	}
+	var claims struct {
+		ID    string `json:"jti"`
+		Layer string `json:"layer"`
+	}
+	if json.Unmarshal(payload, &claims) != nil {
+		return "", ""
+	}
+	return claims.ID, claims.Layer
 }
 
 // resultEntity is the DAO entity of one stored result record.

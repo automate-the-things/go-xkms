@@ -19,13 +19,17 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -58,6 +62,15 @@ type tpmProvider interface {
 // provisionTrustedCA resolves the node identity issued by the TrustedCA, in
 // ACME-attested and local-CA mode: cached material when still valid,
 // otherwise first-node in-process issuance or (ACME only) joiner enrollment.
+// offlineRequestsDir and offlineIssuedDir, under the data directory, hold the
+// waiting state of a first node under an offline root: the signing request
+// of each child of the root, and the certificates the offline root signed
+// for them, which the next start imports.
+const (
+	offlineRequestsDir = "offline-ca-requests"
+	offlineIssuedDir   = "offline-ca-issued"
+)
+
 func (p *Provisioner) provisionTrustedCA(ctx context.Context) (*Result, error) {
 	if leafChainPEM, anchorPEM, ok := p.loadCachedIdentity(); ok {
 		res, err := p.resultFromCache(ctx, leafChainPEM, anchorPEM)
@@ -97,7 +110,7 @@ func (p *Provisioner) resultFromCache(ctx context.Context, leafChainPEM, anchorP
 		return nil, &ErrAnchorMismatch{Reason: "cached certificate public key does not match the backend-held node key"}
 	}
 
-	tlsCert, err := signerCertificate(certsToPEM(leaf), intermediates, signer)
+	tlsCert, err := signerCertificate(certsToPEM(leaf), completeIssuerChain(intermediates, anchorIntermediates(anchorPEM)), signer)
 	if err != nil {
 		return nil, err
 	}
@@ -168,9 +181,12 @@ func (p *Provisioner) firstNodeMode() string {
 // cluster, starts the anchor-only Noise advertiser, on first issuance and on a
 // cached restart alike.
 func (p *Provisioner) finishACME(tlsCert *tls.Certificate, anchorPEM []byte, nodeKey *NodeKey) (*Result, error) {
+	// Raft trusts only the bundle's self-signed roots; intermediates travel
+	// in each node's presented chain (#3426). The advertiser still serves the
+	// whole bundle: joiners build their presented chain from it.
 	res := &Result{
 		MTLS: &qrdbnode.RaftMTLSConfig{
-			CACert:      anchorPEM,
+			CACert:      anchorRootsPEM(anchorPEM),
 			Certificate: tlsCert,
 		},
 		NodeKey: nodeKey,
@@ -235,11 +251,13 @@ func (p *Provisioner) provisionFirstNode(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 
+	// The presented chain carries the issuer and every ancestor below the
+	// root, so peers that trust only the root verify it (#3426).
 	var chain []*x509.Certificate
 	if issuerCert != nil && issuerCert.CheckSignatureFrom(issuerCert) != nil {
-		chain = append(chain, issuerCert)
+		chain = completeIssuerChain([]*x509.Certificate{issuerCert}, anchorIntermediates(anchorPEM))
 	}
-	if err := p.verifyLeafAgainstAnchor(leaf, append(chain, anchorIntermediates(anchorPEM)...), anchorPEM); err != nil {
+	if err := p.verifyLeafAgainstAnchor(leaf, chain, anchorPEM); err != nil {
 		return nil, err
 	}
 
@@ -356,13 +374,18 @@ func (p *Provisioner) stageBootstrapCA(ctx context.Context) (CAIssuer, error) {
 
 	// Guard against forking a second root: identity keys already present with
 	// no cached node certificate is the grown-from-standalone shape, which
-	// must fail closed (see ErrExistingCAWithoutStagedCerts).
-	rootAttrs, err := rootIdentity.ToKeyAttributes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := keystoreBackend.Signer(ctx, rootAttrs); err == nil {
-		return nil, &ErrExistingCAWithoutStagedCerts{Identity: rootIdentity.Subject.CommonName}
+	// must fail closed (see ErrExistingCAWithoutStagedCerts). An offline
+	// root has no key on the node, so there is none to fork: its children's
+	// keys surviving a restart are its waiting state.
+	offlineRoot := rootIdentity.IsOfflineRoot()
+	if !offlineRoot {
+		rootAttrs, err := rootIdentity.ToKeyAttributes(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := keystoreBackend.Signer(ctx, rootAttrs); err == nil {
+			return nil, &ErrExistingCAWithoutStagedCerts{Identity: rootIdentity.Subject.CommonName}
+		}
 	}
 
 	stagingCertStore, err := certstore.New(&certstore.Config{
@@ -386,16 +409,97 @@ func (p *Provisioner) stageBootstrapCA(ctx context.Context) (CAIssuer, error) {
 		SerialGen:       ca.NewSerialGenerator(ca.NewMemoryStorage()),
 		RevocationStore: storage.NewMemory(),
 		BackendForStore: backendForStore,
+		// Internal opt-out, never set from configuration: this CA runs
+		// before the go-qrdb node exists, so it has no verifiable log and
+		// issues without a transparency log entry; the warning below says
+		// so (#2661). The node's own CA logs every certificate it issues
+		// to the issuance log (pkg/server caIssuanceLog, SPEC row
+		// transparency-log).
+		UnloggedIssuance: true,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := bootstrapCA.Init(ctx); err != nil {
+	p.logger.Warn("ca: certificates are issued without a transparency log entry until the verifiable log is connected",
+		"ca", "cluster bootstrap", "spec_row", "transparency-log")
+	err = bootstrapCA.Init(ctx)
+	if offlineRoot && errors.Is(err, ca.ErrAwaitingIssuedCA) {
+		err = p.resumeOfflineImport(ctx, bootstrapCA)
+	}
+	if err != nil {
 		return nil, &errs.Wrapped{Msg: "clusterca: pre-stage CA init", Err: err}
 	}
 	p.logger.Info("bootstrap CA pre-staged (keys in final keystores, certs cached for adoption)",
 		"identities", len(p.opts.CAConfig.Identity))
 	return bootstrapCA, nil
+}
+
+// resumeOfflineImport completes a pre-staged CA under an offline root from
+// the waiting state the data directory keeps: it imports every certificate
+// in offlineIssuedDir, then writes the signing request of each child still
+// waiting to offlineRequestsDir and reports ca.ErrAwaitingIssuedCA, so the
+// start after the offline signing resumes here. The children's keys are in
+// their final keystores, so each start asks for the same keys.
+func (p *Provisioner) resumeOfflineImport(ctx context.Context, issuer CAIssuer) error {
+	offline, ok := issuer.(ca.OfflineRootCA)
+	if !ok {
+		return ca.ErrAwaitingIssuedCA
+	}
+	issuedDir := filepath.Join(p.opts.DataDir, offlineIssuedDir)
+	issued, err := filepath.Glob(filepath.Join(issuedDir, "*.pem"))
+	if err != nil {
+		return err
+	}
+	for _, path := range issued {
+		certPEM, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if _, err := offline.ImportIssuedCA(ctx, certPEM); err != nil {
+			return &errs.Wrapped{Msg: fmt.Sprintf("clusterca: import offline-signed certificate %s", path), Err: err}
+		}
+	}
+	requests, err := offline.OfflineSigningRequests(ctx)
+	if err != nil {
+		return err
+	}
+	if len(requests) == 0 {
+		return nil
+	}
+	requestsDir := filepath.Join(p.opts.DataDir, offlineRequestsDir)
+	if err := os.MkdirAll(requestsDir, 0o700); err != nil {
+		return err
+	}
+	for _, r := range requests {
+		path := filepath.Join(requestsDir, offlineRequestFileName(r.CommonName))
+		if err := os.WriteFile(path, r.CSR, 0o600); err != nil {
+			return err
+		}
+	}
+	p.logger.Warn("cluster CA waits for its offline-signed certificates: sign each request and place the certificates in the issued directory, then start again",
+		"requests", requestsDir, "issued", issuedDir, "waiting", len(requests))
+	return &errs.Wrapped{
+		Msg: fmt.Sprintf("clusterca: %d signing requests in %s wait for the offline root; place the signed certificates in %s", len(requests), requestsDir, issuedDir),
+		Err: ca.ErrAwaitingIssuedCA,
+	}
+}
+
+// offlineRequestFileName names the request file of an identity: its common
+// name with every character other than a letter, a digit, '-' or '.'
+// replaced by '_', followed by the first 16 hex digits of the SHA-256 of the
+// full common name, so two distinct names that sanitise alike ("Policy CA"
+// and "Policy_CA") never share a file.
+func offlineRequestFileName(cn string) string {
+	name := []rune(cn)
+	for i, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '.':
+		default:
+			name[i] = '_'
+		}
+	}
+	sum := sha256.Sum256([]byte(cn))
+	return string(name) + "-" + hex.EncodeToString(sum[:8]) + ".csr.pem"
 }
 
 // persistStagedCACerts writes the full CA certificate set (root + every
@@ -410,6 +514,15 @@ func (p *Provisioner) persistStagedCACerts(ctx context.Context, issuer CAIssuer)
 	var certs []*x509.Certificate
 	for i := range p.opts.CAConfig.Identity {
 		cn := p.opts.CAConfig.Identity[i].Subject.CommonName
+		if p.opts.CAConfig.Identity[i].IsOfflineRoot() {
+			// No signer on the node: the certificate is the bundle's root.
+			cert, err := bundleRoot(issuer, cn)
+			if err != nil {
+				return err
+			}
+			certs = append(certs, cert)
+			continue
+		}
 		_, cert, err := identityIssuer.IssuerForIdentity(ctx, cn)
 		if err != nil {
 			return &errs.Wrapped{Msg: fmt.Sprintf("clusterca: collect staged CA cert %q", cn), Err: err}
@@ -421,6 +534,31 @@ func (p *Provisioner) persistStagedCACerts(ctx context.Context, issuer CAIssuer)
 	}
 	// CA certificates are public — the private keys stay in the keystore.
 	return os.WriteFile(StagedCACertsPath(p.opts.DataDir), certsToPEM(certs...), 0o644) // #nosec G306 - CA certificates are public
+}
+
+// bundleRoot returns the self-signed certificate named cn from the issuer's
+// CA bundle: the certificate of an offline root, whose identity has no
+// signer on the node.
+func bundleRoot(issuer CAIssuer, cn string) (*x509.Certificate, error) {
+	bundle, err := issuer.CABundle()
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("clusterca: collect staged CA cert %q", cn), Err: err}
+	}
+	for rest := bundle; ; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		if cert.Subject.CommonName == cn && cert.CheckSignatureFrom(cert) == nil {
+			return cert, nil
+		}
+	}
+	return nil, &errs.Message{Msg: fmt.Sprintf("clusterca: collect staged CA cert %q: not in the CA bundle", cn)}
 }
 
 // ---------------------------------------------------------------------------
