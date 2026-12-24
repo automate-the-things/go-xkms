@@ -20,6 +20,7 @@ import (
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -577,13 +578,33 @@ func (c AttestationAppraisalClient) DeleteAttestationReferenceValues(ctx context
 	return err
 }
 
+// maxAppraiseMessageBytes is the message size the gRPC and Unix socket
+// servers receive.
+const maxAppraiseMessageBytes = 4 << 20
+
+// checkAppraiseMessageSize refuses a request over the message limit with the
+// status code the server gives one.
+func checkAppraiseMessageSize(msg *pb.AppraiseAttestationQuoteRequest) error {
+	if size := proto.Size(msg); size > maxAppraiseMessageBytes {
+		return status.Errorf(codes.ResourceExhausted,
+			"attestation evidence is over the transport's message limit: the request is %d bytes (IMA list %d bytes), the limit is %d bytes",
+			size, len(msg.GetImaLog()), maxAppraiseMessageBytes)
+	}
+	return nil
+}
+
 // AppraiseAttestationQuote appraises a TPM quote and returns the
-// attestation result.
+// attestation result. Evidence over the message limit is refused before it
+// is sent.
 func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
+	msg := AppraiseAttestationQuoteRequestToProto(req)
+	if err := checkAppraiseMessageSize(msg); err != nil {
+		return nil, err
+	}
+	resp, err := c.Client.AppraiseAttestationQuote(ctx, msg)
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}

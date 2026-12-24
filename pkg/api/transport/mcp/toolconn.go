@@ -17,14 +17,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
+
+// maxAppraiseRequestBytes is the size of the JSON-RPC request body the MCP
+// listener reads.
+const maxAppraiseRequestBytes = 4 << 20
 
 // derivedToolNamer turns a gRPC full method name's "service/method" form
 // into the MCP tool name go-qrdb v0.59 derives for it: every "." and "/"
@@ -42,7 +48,29 @@ var (
 	// errNotProtoMessage is returned when Invoke is handed a request or
 	// reply that is not a protobuf message.
 	errNotProtoMessage = errors.New("mcp: request and reply must be protobuf messages")
+	// errAppraiseRequestTooLarge refuses attestation evidence the MCP
+	// listener would not read.
+	errAppraiseRequestTooLarge = errors.New("mcp: attestation evidence is over the MCP request limit")
 )
+
+// checkAppraiseRequestSize refuses an appraise call whose JSON-RPC request
+// cannot fit the listener's limit; params are the tool's arguments. JSON
+// carries evidence in base64, so a list of about 3 MiB fills it. The size is
+// that of the shortest request that carries the arguments.
+func checkAppraiseRequestSize(tool string, params json.RawMessage) error {
+	body, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 0, "method": "tools/call",
+		"params": map[string]any{"name": tool, "arguments": params},
+	})
+	if err != nil {
+		return err
+	}
+	if len(body) > maxAppraiseRequestBytes {
+		return fmt.Errorf("%w: the request is at least %d bytes, the limit is %d bytes",
+			errAppraiseRequestTooLarge, len(body), maxAppraiseRequestBytes)
+	}
+	return nil
+}
 
 // derivedToolName maps a gRPC full method name ("/xkms.v1.KeystoreService/GetKey")
 // onto the MCP tool go-qrdb derives for that RPC.
@@ -77,6 +105,11 @@ func (c *toolConn) Invoke(ctx context.Context, method string, args, reply interf
 	params, err := toolRequestEncoder.Marshal(req)
 	if err != nil {
 		return &MarshalError{Operation: "request", Err: err}
+	}
+	if method == pb.KeystoreService_AppraiseAttestationQuote_FullMethodName {
+		if err := checkAppraiseRequestSize(derivedToolName(method), params); err != nil {
+			return err
+		}
 	}
 
 	var result json.RawMessage

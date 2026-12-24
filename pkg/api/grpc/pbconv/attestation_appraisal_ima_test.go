@@ -20,6 +20,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -171,4 +173,36 @@ func TestAttestationAppraisalClient_RequiresIMALogAcknowledged(t *testing.T) {
 			assert.Nil(t, server.received)
 		})
 	}
+}
+
+// TestAttestationAppraisalClient_RefusesEvidenceOverTheMessageLimit: a
+// message that fills the limit reaches the server; one byte more is refused
+// before it is sent, with the limit named, and the server refuses it with the
+// same code from a client that does send it.
+func TestAttestationAppraisalClient_RefusesEvidenceOverTheMessageLimit(t *testing.T) {
+	server := &imaServer{result: &transport.AttestationResult{
+		Checks: []appraisal.AppraisalCheck{{Name: appraisal.AppraisalCheckIMALog, Outcome: appraisal.AppraisalPass}},
+	}}
+	raw := serveOIDC(t, server).Client
+	client := AttestationAppraisalClient{Client: raw}
+
+	req := &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, maxAppraiseMessageBytes-1<<10)}
+	overhead := proto.Size(AppraiseAttestationQuoteRequestToProto(req)) - len(req.IMALog)
+	req.IMALog = make([]byte, maxAppraiseMessageBytes-overhead)
+	_, err := client.AppraiseAttestationQuote(t.Context(), req)
+	require.NoError(t, err, "a message of exactly the limit is sent")
+	require.Len(t, server.received, len(req.IMALog))
+
+	server.received = nil
+	req.IMALog = append(req.IMALog, 0)
+	_, err = client.AppraiseAttestationQuote(t.Context(), req)
+	require.Error(t, err)
+	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
+	assert.ErrorContains(t, err, "the limit is 4194304 bytes")
+
+	_, err = raw.AppraiseAttestationQuote(t.Context(), AppraiseAttestationQuoteRequestToProto(req))
+	require.Error(t, err)
+	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
+	assert.ErrorContains(t, err, "4194304")
+	assert.Nil(t, server.received, "no message over the limit reaches the service")
 }

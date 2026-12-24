@@ -180,6 +180,35 @@ func TestAttestationAppraisal_IMALogReachesTheTool(t *testing.T) {
 	assert.NotContains(t, params.Load().(string), "imaLog")
 }
 
+// TestAttestationAppraisal_ListOverTheLimitIsNotSent: a list that fits the
+// gRPC message limit but not the JSON-RPC request, which carries it in
+// base64, is refused before the call, with the limit named.
+func TestAttestationAppraisal_ListOverTheLimitIsNotSent(t *testing.T) {
+	var calls atomic.Int32
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		if req.Method == "health" {
+			return jsonrpcResponse{Result: []byte(`{"status":"ok"}`)}
+		}
+		calls.Add(1)
+		return jsonrpcResponse{Result: []byte(`{"checks":[{"name":"ima-log","outcome":"pass"}]}`)}
+	})
+	defer cleanup()
+	tr := connectToMockServer(t, addr)
+	defer tr.Close()
+
+	for name, size := range map[string]int{"over the JSON-RPC request": 3 << 20, "over any message": 4 << 20} {
+		t.Run(name, func(t *testing.T) {
+			_, err := tr.AppraiseAttestationQuote(t.Context(), &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, size)})
+			assert.ErrorContains(t, err, "the limit is 4194304 bytes")
+			assert.Zero(t, calls.Load(), "the list was sent")
+		})
+	}
+
+	_, err := tr.AppraiseAttestationQuote(t.Context(), &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, 3<<20-3<<10)})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), calls.Load(), "a list within the limit is sent")
+}
+
 // Evidence the server refuses reaches the caller
 // as appraisal.ErrEvidenceRefused, as on the REST and QUIC transports.
 func TestAttestationAppraisal_EvidenceRefusal(t *testing.T) {
