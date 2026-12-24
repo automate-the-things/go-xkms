@@ -62,8 +62,15 @@ type lyingBackend struct {
 	mode string
 }
 
+// withoutExchange denies the capabilities whose methods a wrapper embedding
+// types.SymmetricKeyProvider neither promotes nor forwards.
+func withoutExchange(caps types.Capabilities) types.Capabilities {
+	caps.Import, caps.Export = false, false
+	return caps
+}
+
 func (l *lyingBackend) Capabilities() types.Capabilities {
-	caps := l.SymmetricKeyProvider.Capabilities()
+	caps := withoutExchange(l.SymmetricKeyProvider.Capabilities())
 	switch l.mode {
 	case "signing-denied-but-works":
 		caps.Signing = false
@@ -222,11 +229,23 @@ func newMLKEM512Key() (crypto.PrivateKey, error) {
 	return &mlkem512Key{MLKEM512: kem, pub: pub}, nil
 }
 
-// noAgreement declares the software backend's X25519 keys and hides its
-// types.KeyAgreement. Its sealer stays visible, so nothing else is wrong.
-type noAgreement struct {
+// noExchange is the software backend with its import, export and
+// key-agreement methods hidden. In the exchange-claimed-not-implemented mode
+// it still claims the three capabilities; in the x25519-declared-no-agreement
+// mode it denies them and only the declared X25519 key is wrong.
+type noExchange struct {
 	types.SymmetricKeyProvider
 	types.Sealer
+	mode string
+}
+
+func (n *noExchange) Capabilities() types.Capabilities {
+	caps := n.SymmetricKeyProvider.Capabilities()
+	if n.mode == "x25519-declared-no-agreement" {
+		caps = withoutExchange(caps)
+		caps.KeyAgreement = false
+	}
+	return caps
 }
 
 func (l *lyingBackend) sealer() types.Sealer { return l.SymmetricKeyProvider.(types.Sealer) }
@@ -256,6 +275,12 @@ func TestConformance_LyingHelper(t *testing.T) {
 	if mode == "" {
 		return
 	}
+	if _, ok := exchangeLies[mode]; ok {
+		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
+			return newExchange(t, mode)
+		}})
+		return
+	}
 	if mode == "signing-denied-other-error" {
 		// Deny Signing too, so the suite drives the denial path.
 		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
@@ -263,10 +288,10 @@ func TestConformance_LyingHelper(t *testing.T) {
 		}})
 		return
 	}
-	if mode == "x25519-declared-no-agreement" {
+	if mode == "x25519-declared-no-agreement" || mode == "exchange-claimed-not-implemented" {
 		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
 			sw := newSoftware(t)
-			return &noAgreement{SymmetricKeyProvider: sw, Sealer: sw.(types.Sealer)}
+			return &noExchange{SymmetricKeyProvider: sw, Sealer: sw.(types.Sealer), mode: mode}
 		}})
 		return
 	}
@@ -322,6 +347,17 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 		{"kem-claimed-no-set", []string{"KeyEncapsulation is claimed but KeyAlgorithms.MLKEM declares none of [ML-KEM-512 ML-KEM-768 ML-KEM-1024]"}},
 		{"x25519-declared-no-agreement", []string{"KeyAlgorithms.X25519 declares X25519 but its round trip fails", "does not implement types.KeyAgreement"}},
 		{"x25519-constant", []string{"DeriveSharedSecret X25519 derives a secret other than the outside peer's"}},
+		{"exchange-claimed-not-implemented", []string{
+			"does not implement backend.ImportBackend",
+			"does not implement backend.ExportBackend",
+			"does not implement types.KeyAgreement",
+		}},
+	}
+	for mode, want := range exchangeLies {
+		cases = append(cases, struct {
+			mode string
+			want []string
+		}{mode, want})
 	}
 	// Each case is a process of its own that generates RSA keys, so run a few
 	// at a time.
@@ -332,7 +368,12 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 			t.Parallel()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			cmd := exec.Command(os.Args[0], "-test.run=^TestConformance_LyingHelper$", "-test.count=1")
+			run := "^TestConformance_LyingHelper$"
+			if _, ok := exchangeLies[tc.mode]; ok {
+				// Only these sections see the lie; the others generate RSA keys.
+				run += "/^(Import|Export|KeyAgreement)$"
+			}
+			cmd := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1")
 			cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, tc.mode))
 			out, err := cmd.CombinedOutput()
 			var exitErr *exec.ExitError
@@ -454,6 +495,10 @@ func (b *strictBackend) CanSeal() bool { return true }
 
 func (b *strictBackend) DeriveSharedSecret(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey) ([]byte, error) {
 	return b.SymmetricKeyProvider.(types.KeyAgreement).DeriveSharedSecret(ctx, attrs, pub)
+}
+
+func (b *strictBackend) Capabilities() types.Capabilities {
+	return withoutExchange(b.SymmetricKeyProvider.Capabilities())
 }
 
 // TestConformance_StrictBackends proves the suite passes a conforming

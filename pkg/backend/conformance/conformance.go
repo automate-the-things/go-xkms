@@ -85,6 +85,10 @@ type Target struct {
 	// backend family seals under its own kind of key. The zero value is
 	// SealKeyAsymmetric.
 	SealKey SealKey
+
+	// WrapAlgorithm wraps the key material of the Import and Export sections.
+	// Empty selects DefaultWrapAlgorithm.
+	WrapAlgorithm backend.WrappingAlgorithm
 }
 
 // SealKey selects the key the Sealing section names in SealOptions and
@@ -125,6 +129,8 @@ type suite struct {
 	storeType types.StoreType
 	timeout   time.Duration
 	sealKey   SealKey
+
+	wrapAlgorithm backend.WrappingAlgorithm
 }
 
 // Run runs every section of the suite against target as subtests of t. Each
@@ -150,6 +156,11 @@ func Run(t *testing.T, target Target) {
 		storeType: target.StoreType,
 		timeout:   target.Timeout,
 		sealKey:   target.SealKey,
+
+		wrapAlgorithm: target.WrapAlgorithm,
+	}
+	if s.wrapAlgorithm == "" {
+		s.wrapAlgorithm = DefaultWrapAlgorithm
 	}
 	if s.storeType == "" {
 		s.storeType = types.StoreType(kp.Type())
@@ -167,6 +178,9 @@ func Run(t *testing.T, target Target) {
 	t.Run("QuantumSigning", s.quantumSigning)
 	t.Run("KeyEncapsulation", s.keyEncapsulation)
 	t.Run("KeyAlgorithms", s.keyAlgorithms)
+	t.Run("Import", s.importKey)
+	t.Run("Export", s.export)
+	t.Run("KeyAgreement", s.keyAgreement)
 }
 
 // ctx returns a context bounded by the suite's per-call timeout.
@@ -311,7 +325,6 @@ func uniqueCN(t *testing.T, section string) string {
 	return "conformance-" + section + "-" + hex.EncodeToString(b)
 }
 
-// generate creates a key of shape sh and deletes it when t ends.
 // generate creates a key of shape sh for keyType and deletes it when t
 // ends. The deletion is registered as soon as GenerateKey succeeds, before
 // the key is checked, so a key a failing check rejects is still deleted from
@@ -616,10 +629,10 @@ func (s *suite) oaepRoundTrip(t *testing.T, sh shape) error {
 	}
 	dec, err := s.kp.Decrypter(s.ctx(t), attrs)
 	if err != nil {
-		return fmt.Errorf("Decrypter %s: %w", sh.name, err)
+		return fmt.Errorf("decrypter %s: %w", sh.name, err)
 	}
 	if !samePublicKey(pub, dec.Public()) {
-		return fmt.Errorf("Decrypter %s reports a public key other than the requested key's", sh.name)
+		return fmt.Errorf("decrypter %s reports a public key other than the requested key's", sh.name)
 	}
 	msg := []byte("go-xkms backend conformance")
 	ct, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, pub, msg, nil)
@@ -628,10 +641,10 @@ func (s *suite) oaepRoundTrip(t *testing.T, sh shape) error {
 	}
 	got, err := dec.Decrypt(rand.Reader, ct, &rsa.OAEPOptions{Hash: crypto.SHA256})
 	if err != nil {
-		return fmt.Errorf("Decrypt %s: %w", sh.name, err)
+		return fmt.Errorf("decrypt %s: %w", sh.name, err)
 	}
 	if !bytes.Equal(got, msg) {
-		return fmt.Errorf("Decrypt %s returned %q, want %q", sh.name, got, msg)
+		return fmt.Errorf("decrypt %s returned %q, want %q", sh.name, got, msg)
 	}
 	return nil
 }
@@ -741,20 +754,20 @@ func (s *suite) symmetricRoundTrip(t *testing.T, alg types.SymmetricAlgorithm) e
 	aad := []byte("conformance-aad")
 	sealed, err := enc.Encrypt(msg, &types.EncryptOptions{AdditionalData: aad})
 	if err != nil {
-		return fmt.Errorf("Encrypt %s: %w", alg, err)
+		return fmt.Errorf("encrypt %s: %w", alg, err)
 	}
 	got, err := enc.Decrypt(sealed, &types.DecryptOptions{AdditionalData: aad})
 	if err != nil {
-		return fmt.Errorf("Decrypt %s: %w", alg, err)
+		return fmt.Errorf("decrypt %s: %w", alg, err)
 	}
 	if !bytes.Equal(got, msg) {
-		return fmt.Errorf("Decrypt %s returned %q, want %q", alg, got, msg)
+		return fmt.Errorf("decrypt %s returned %q, want %q", alg, got, msg)
 	}
 	tampered := *sealed
 	tampered.Ciphertext = append([]byte(nil), sealed.Ciphertext...)
 	tampered.Ciphertext[0] ^= 0x01
 	if _, err := enc.Decrypt(&tampered, &types.DecryptOptions{AdditionalData: aad}); err == nil {
-		return fmt.Errorf("Decrypt %s accepted a tampered ciphertext", alg)
+		return fmt.Errorf("decrypt %s accepted a tampered ciphertext", alg)
 	}
 	return nil
 }
@@ -988,7 +1001,7 @@ func (s *suite) mldsaRoundTrip(t *testing.T, alg types.QuantumAlgorithm) error {
 	}
 	signer, err := s.kp.Signer(s.ctx(t), attrs)
 	if err != nil {
-		return fmt.Errorf("Signer %s: %w", alg, err)
+		return fmt.Errorf("signer %s: %w", alg, err)
 	}
 	pub, err := mldsaPublicKey(alg, signer.Public())
 	if err != nil {
@@ -997,7 +1010,7 @@ func (s *suite) mldsaRoundTrip(t *testing.T, alg types.QuantumAlgorithm) error {
 	msg := []byte("go-xkms backend conformance")
 	sig, err := signer.Sign(rand.Reader, msg, crypto.Hash(0))
 	if err != nil {
-		return fmt.Errorf("Sign %s: %w", alg, err)
+		return fmt.Errorf("sign %s: %w", alg, err)
 	}
 	if err := mldsa.Verify(pub, msg, sig, nil); err != nil {
 		return fmt.Errorf("the %s signature does not verify: %w", alg, err)
@@ -1110,15 +1123,15 @@ func (s *suite) mlkemRoundTrip(t *testing.T, alg types.QuantumAlgorithm) error {
 	}
 	got, err := dec.Decapsulate(ct)
 	if err != nil {
-		return fmt.Errorf("Decapsulate %s: %w", alg, err)
+		return fmt.Errorf("decapsulate %s: %w", alg, err)
 	}
 	if !bytes.Equal(got, want) {
-		return fmt.Errorf("Decapsulate %s recovered a different shared secret", alg)
+		return fmt.Errorf("decapsulate %s recovered a different shared secret", alg)
 	}
 	tampered := append([]byte(nil), ct...)
 	tampered[0] ^= 0x01
 	if other, err := dec.Decapsulate(tampered); err == nil && bytes.Equal(other, want) {
-		return fmt.Errorf("Decapsulate %s recovered the shared secret from a tampered ciphertext", alg)
+		return fmt.Errorf("decapsulate %s recovered the shared secret from a tampered ciphertext", alg)
 	}
 	return nil
 }
@@ -1277,7 +1290,7 @@ func (s *suite) signRoundTrip(t *testing.T, sh shape) error {
 	}
 	signer, err := s.kp.Signer(s.ctx(t), attrs)
 	if err != nil {
-		return fmt.Errorf("Signer %s: %w", sh.name, err)
+		return fmt.Errorf("signer %s: %w", sh.name, err)
 	}
 	return signAndVerify(signer, pub)
 }

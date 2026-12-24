@@ -18,6 +18,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -318,6 +319,7 @@ func TestDiscoverAlgorithms_WithConfiguredBackend(t *testing.T) {
 	// (SupportedBackends -> GetBackendCapabilities -> BuildAlgorithmsResponse)
 	// over the capabilities a production backend declares.
 	err := Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": newRealSoftwareBackend(t)},
 		DefaultBackend: "software",
 	})
