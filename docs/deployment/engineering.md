@@ -168,6 +168,9 @@ QUIC has no port of its own: it is HTTP/3 served on the REST port above,
 advertised via the `Alt-Svc` response header. To reach it from outside the
 container, publish the REST port for UDP as well (`-p 8443:8443/udp`). The
 QUIC image and the compose file publish 8444/udp, where nothing listens.
+With `rest.http3: false` (`XKMS_REST_HTTP3=false`) the REST port is TCP only:
+no UDP socket is bound and no `Alt-Svc` header is sent, so there is nothing to
+publish over UDP.
 
 ### Docker Compose Ports
 

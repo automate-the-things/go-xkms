@@ -144,6 +144,60 @@ func DICEAppraiseModelLayers(claims *DICEClaimsSetTrustedFirmware, references []
 	return dice.AppraiseModelLayers(claims, references)
 }
 
+// DICECryptoTier is the crypto tier a model's provisioner endorses for it
+// (docs/dice-device-identity/eat-profile.md section 4.1).
+type DICECryptoTier = dice.CryptoTier
+
+const (
+	// DICECryptoTierNone is an unattested model.
+	DICECryptoTierNone = dice.CryptoTierNone
+	// DICECryptoTierSoftware keeps its keys in flash behind lock bits.
+	DICECryptoTierSoftware = dice.CryptoTierSoftware
+	// DICECryptoTierSecureElement holds a non-exportable key in a secure
+	// element.
+	DICECryptoTierSecureElement = dice.CryptoTierSecureElement
+	// DICECryptoTierTPM is a TPM 2.0 with a manufacturer EK chain.
+	DICECryptoTierTPM = dice.CryptoTierTPM
+	// DICECryptoTierTrustZone holds the key on the TrustZone secure side.
+	DICECryptoTierTrustZone = dice.CryptoTierTrustZone
+	// DICECryptoTierSoCEnclave holds the key in the SoC's own enclave.
+	DICECryptoTierSoCEnclave = dice.CryptoTierSoCEnclave
+)
+
+// DICEModel is a device model, the (oemid, hwmodel) pair.
+type DICEModel = dice.Model
+
+// DICETierEndorsement is one model's endorsed crypto tier, read from a CoRIM
+// that verified under a signer the caller trusts to endorse that model.
+// DICEVerifyOptions.TierEndorsements takes them.
+type DICETierEndorsement = dice.TierEndorsement
+
+// DICEHardwareClaim is the value of the EAR hardware claim.
+type DICEHardwareClaim = dice.HardwareClaim
+
+const (
+	// DICEHardwareNoClaim states nothing about the device's hardware.
+	DICEHardwareNoClaim = dice.HardwareNoClaim
+	// DICEHardwareAffirming states the device is of its bound model and its
+	// chain agrees with that model's endorsed tier.
+	DICEHardwareAffirming = dice.HardwareAffirming
+	// DICEHardwareContraindicated states the device's claims or root type
+	// disagree with its bound model or that model's endorsed tier.
+	DICEHardwareContraindicated = dice.HardwareContraindicated
+)
+
+// DICEHardwareAppraisal is the hardware claim and the endorsed tier beside
+// it, as DICEEvidence.Hardware reports them.
+type DICEHardwareAppraisal = dice.HardwareAppraisal
+
+// DICEAppraiseHardware appraises a verified trusted-firmware claims set's
+// hardware against the model the device is bound to and the endorsements
+// the caller holds, the same appraisal DICEVerify reports in
+// DICEEvidence.Hardware.
+func DICEAppraiseHardware(claims *DICEClaimsSetTrustedFirmware, rootType DICERootType, bound *DICEModel, endorsements []DICETierEndorsement) (DICEHardwareAppraisal, error) {
+	return dice.AppraiseHardware(claims, rootType, bound, endorsements)
+}
+
 // DICEVerify verifies a DICE certificate chain and returns its evidence.
 //
 // Freshness is the nonce and nothing else: a DICE device has no clock, so
@@ -425,4 +479,12 @@ var (
 	// ErrDICEMalformedLayerReference reports layer references that cannot be
 	// appraised against: more than one model, or a malformed reference.
 	ErrDICEMalformedLayerReference = dice.ErrMalformedLayerReference
+
+	// ErrDICEUnknownCryptoTier reports a tier endorsement naming a crypto
+	// tier this verifier does not know.
+	ErrDICEUnknownCryptoTier = dice.ErrUnknownCryptoTier
+
+	// ErrDICEConflictingTierEndorsement reports two endorsements of one
+	// model naming different crypto tiers.
+	ErrDICEConflictingTierEndorsement = dice.ErrConflictingTierEndorsement
 )

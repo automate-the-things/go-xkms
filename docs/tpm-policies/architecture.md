@@ -105,8 +105,10 @@ PCR-or-password, and carry a free-text description.
   - A branch whose `PolicyPCR` or `PolicyLocality` fails moves on to the next.
   - If no branch succeeds, the typed errors from the branches tried are
     returned.
-- **Structure is immutable.** An update re-captures the PCR values of every
-  `pcr` condition, re-signs, and never changes the branches. A different
+- **Structure is immutable.** An update replaces the PCR values of one named
+  branch's `pcr` condition from a signed CoRIM (see
+  [Branch update from signed reference values](#branch-update-from-signed-reference-values)),
+  re-signs, and never changes the branches. A different
   structure is a new policy plus a re-key.
 - **The object's own password branch.** The outer
   `PolicyOR(PolicyAuthorizeNV, PolicyAuthValue)` exists only when the object
@@ -359,7 +361,7 @@ in `<data dir>/tpm-policies`.
 - A store failure is a `*StoreError{Op, Key, Err}`, never a not-found answer.
 - A policy cannot be updated in a way that changes its selection or bank.
   Doing that means creating a new policy and re-keying, because the `policyRef`
-  would still match but the meaning would silently change. `update` re-captures
+  would still match but the meaning would silently change. `update` replaces
   values only.
 - An object ID is `<kind>/<CN>`, where kind is `key` or `sealed`, inside the
   scope. The registry key and the TPM blob's natural key (`<tenant>/<CN>/<ext>`,
