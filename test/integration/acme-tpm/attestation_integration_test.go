@@ -921,7 +921,6 @@ func TestPreIssuanceHooks_IntegrationWithRealTPM(t *testing.T) {
 	// Create account and order
 	key := generateTestKeyPair(t)
 	account := createTestAccountForService(t, service, key)
-	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID)
 
 	// Generate real TPM CSR
 	swtpm := NewSwtpmConnection(t, deviceID)
@@ -931,6 +930,7 @@ func TestPreIssuanceHooks_IntegrationWithRealTPM(t *testing.T) {
 	require.NoError(t, swtpm.Provision())
 	require.NoError(t, swtpm.CreateIDevID([]byte("hook-integration-qualifying-data")))
 
+	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID, swtpm.EnrollActivation())
 	packedCSR := swtpm.GetPackedCSR()
 	require.NotEmpty(t, packedCSR)
 
@@ -999,7 +999,6 @@ func TestPreIssuanceHook_PCRValidation_BlocksEnrollment(t *testing.T) {
 	// Setup enrollment
 	key := generateTestKeyPair(t)
 	account := createTestAccountForService(t, service, key)
-	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID)
 
 	swtpm := NewSwtpmConnection(t, deviceID)
 	defer swtpm.Close()
@@ -1012,6 +1011,7 @@ func TestPreIssuanceHook_PCRValidation_BlocksEnrollment(t *testing.T) {
 	rand.Read(qualifyingData)
 	require.NoError(t, swtpm.CreateIDevID(qualifyingData))
 
+	order := createTestOrderWithPermanentID(t, service, account.ID, deviceID, swtpm.EnrollActivation())
 	packedCSR := swtpm.GetPackedCSR()
 	require.NotEmpty(t, packedCSR)
 
