@@ -1,0 +1,85 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package server
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+
+	"github.com/jeremyhahn/go-xkms/pkg/config"
+)
+
+// TestConfiguredBackendNames checks each setting that can name a backend
+// contributes its name on its own, with no other setting naming the same
+// backend, and that a setting not in use contributes nothing.
+func TestConfiguredBackendNames(t *testing.T) {
+	tests := []struct {
+		name string
+		set  func(*config.Config)
+		want []string
+	}{
+		{"nothing configured", func(*config.Config) {}, nil},
+		{"software block", func(c *config.Config) { c.Backends.Software = &config.SoftwareConfig{Enabled: true} }, []string{"software"}},
+		{"pkcs8 block", func(c *config.Config) { c.Backends.PKCS8 = &config.PKCS8Config{Enabled: true} }, []string{"pkcs8"}},
+		{"tpm2 block", func(c *config.Config) { c.Backends.TPM2 = &config.TPM2Config{Enabled: true} }, []string{"tpm2"}},
+		{"pkcs11 block", func(c *config.Config) { c.Backends.PKCS11 = &config.PKCS11Config{Enabled: true} }, []string{"pkcs11"}},
+		{"awskms block", func(c *config.Config) { c.Backends.AWSKMS = &config.AWSKMSConfig{Enabled: true} }, []string{"awskms"}},
+		{"gcpkms block", func(c *config.Config) { c.Backends.GCPKMS = &config.GCPKMSConfig{Enabled: true} }, []string{"gcpkms"}},
+		{"azurekv block", func(c *config.Config) { c.Backends.AzureKV = &config.AzureKVConfig{Enabled: true} }, []string{"azurekv"}},
+		{"vault block", func(c *config.Config) { c.Backends.Vault = &config.VaultConfig{Enabled: true} }, []string{"vault"}},
+		{"frost block and its secret_backend", func(c *config.Config) {
+			c.Backends.Frost = &config.FrostConfig{Enabled: true, SecretBackend: "vault"}
+		}, []string{"vault", "frost"}},
+		{"default_backend", func(c *config.Config) { c.Default = "awskms" }, []string{"awskms"}},
+		{"credentials.seal_strategy", func(c *config.Config) { c.Credentials.SealStrategy = "gcpkms" }, []string{"gcpkms"}},
+		{"barrier.strategy", func(c *config.Config) {
+			c.Barrier.Enabled = true
+			c.Barrier.Strategy = "azurekv"
+		}, []string{"azurekv"}},
+		{"settings not in use", func(c *config.Config) {
+			c.Backends = config.BackendsConfig{
+				Software: &config.SoftwareConfig{},
+				PKCS8:    &config.PKCS8Config{},
+				TPM2:     &config.TPM2Config{},
+				PKCS11:   &config.PKCS11Config{},
+				AWSKMS:   &config.AWSKMSConfig{},
+				GCPKMS:   &config.GCPKMSConfig{},
+				AzureKV:  &config.AzureKVConfig{},
+				Vault:    &config.VaultConfig{},
+				Frost:    &config.FrostConfig{SecretBackend: "vault"},
+			}
+			c.Barrier.Strategy = "awskms"
+		}, nil},
+		{"barrier.strategy with a remote datastore", func(c *config.Config) {
+			c.Datastore.Mode = "remote"
+			c.Barrier.Enabled = true
+			c.Barrier.Strategy = "awskms"
+		}, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{}
+			tc.set(cfg)
+
+			var got []string
+			for _, name := range configuredBackendNames(cfg) {
+				if name != "" {
+					got = append(got, name)
+				}
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
