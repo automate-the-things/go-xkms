@@ -31,6 +31,9 @@
 // Target.SealKey (SealKeySymmetric, SealKeyNone); the default seals under a
 // generated asymmetric key, as the software backend does.
 //
+// A backend whose attestation is not an AttestationStatement that names the
+// key by its public key sets Target.CheckAttestation.
+//
 // The suite deletes every key it creates, so it can run against a live key
 // service.
 package conformance
@@ -80,6 +83,12 @@ type Target struct {
 	// WrapAlgorithm wraps the key material of the Import and Export sections.
 	// Empty selects DefaultWrapAlgorithm.
 	WrapAlgorithm backend.WrappingAlgorithm
+
+	// CheckAttestation checks what AttestKey returned for the key and nonce
+	// it was given. Nil selects CheckAttestationStatement; a backend whose
+	// statement is another type, or whose signed data names the key by
+	// digest, sets its own.
+	CheckAttestation func(statement any, key crypto.PublicKey, nonce []byte) error
 }
 
 // SealKey selects the key the Sealing section names in SealOptions and
@@ -122,6 +131,8 @@ type suite struct {
 	sealKey   SealKey
 
 	wrapAlgorithm backend.WrappingAlgorithm
+
+	checkAttestation func(statement any, key crypto.PublicKey, nonce []byte) error
 }
 
 // Run runs every section of the suite against target as subtests of t. Each
@@ -149,6 +160,8 @@ func Run(t *testing.T, target Target) {
 		sealKey:   target.SealKey,
 
 		wrapAlgorithm: target.WrapAlgorithm,
+
+		checkAttestation: target.CheckAttestation,
 	}
 	if s.wrapAlgorithm == "" {
 		s.wrapAlgorithm = DefaultWrapAlgorithm
@@ -171,6 +184,10 @@ func Run(t *testing.T, target Target) {
 	t.Run("Import", s.importKey)
 	t.Run("Export", s.export)
 	t.Run("KeyAgreement", s.keyAgreement)
+	t.Run("ECIES", s.ecies)
+	t.Run("Attestation", s.attestation)
+	t.Run("HardwareBacked", s.hardwareBacked)
+	t.Run("SecurityLevel", s.securityLevel)
 }
 
 // ctx returns a context bounded by the suite's per-call timeout.

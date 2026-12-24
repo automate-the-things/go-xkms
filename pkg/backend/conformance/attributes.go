@@ -1,0 +1,262 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package conformance
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// attestationNonceSize is the size of the challenge the Attestation section
+// sends: a TPM 2.0 qualifying-data field holds it whole.
+const attestationNonceSize = 32
+
+// hardwareBacked proves the HardwareBacked capability: a backend that claims
+// it never hands out the private key itself, only a handle that uses it.
+func (s *suite) hardwareBacked(t *testing.T) {
+	if !s.caps.HardwareBacked {
+		return
+	}
+	sh, ok := s.firstShape()
+	if !ok {
+		t.Fatal("conformance: no declared key shape to drive HardwareBacked")
+	}
+	attrs, key := s.generate(t, sh, "hardware", backend.KEY_TYPE_SIGNING)
+	if releasesPrivateKey(key) {
+		t.Fatalf("conformance: HardwareBacked is claimed but GenerateKey %s released the private key (%T)", sh.name, key)
+	}
+	got, err := s.kp.GetKey(s.ctx(t), attrs)
+	if err != nil {
+		t.Fatalf("conformance: GetKey %s: %v", sh.name, err)
+	}
+	if releasesPrivateKey(got) {
+		t.Fatalf("conformance: HardwareBacked is claimed but GetKey %s released the private key (%T)", sh.name, got)
+	}
+}
+
+// releasesPrivateKey reports whether key holds private key material in the
+// clear rather than a handle to it.
+func releasesPrivateKey(key crypto.PrivateKey) bool {
+	switch key.(type) {
+	case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey, *ed25519.PrivateKey:
+		return true
+	}
+	return false
+}
+
+// securityLevel proves the SecurityLevel field agrees with HardwareBacked: a
+// level is one types declares, SecurityLevelLow is software-only protection,
+// and SecurityLevelHigh and above are local hardware. SecurityLevelMedium is
+// a remote key service, which may or may not be hardware-backed.
+func (s *suite) securityLevel(t *testing.T) {
+	level := s.caps.SecurityLevel
+	switch {
+	case level > types.SecurityLevelVeryHigh:
+		t.Fatalf("conformance: SecurityLevel %d is not a declared level", level)
+	case s.caps.HardwareBacked && level == types.SecurityLevelLow:
+		t.Fatal("conformance: HardwareBacked is claimed but SecurityLevel is Low, which is software-only protection")
+	case !s.caps.HardwareBacked && level >= types.SecurityLevelHigh:
+		t.Fatalf("conformance: SecurityLevel %d is hardware protection but HardwareBacked is denied", level)
+	}
+}
+
+// attestation proves the Attestation capability: a claimed backend attests a
+// key it generated with signed evidence that carries the caller's nonce and
+// names that key, and attests no key it does not hold. A denying backend
+// either has no AttestKey or refuses it with the typed unsupported error.
+func (s *suite) attestation(t *testing.T) {
+	attester, implements := s.kp.(types.AttestingKeyProvider)
+	if !implements {
+		if s.caps.Attestation {
+			t.Fatalf("conformance: Attestation is claimed but %T does not implement types.AttestingKeyProvider", s.kp)
+		}
+		return
+	}
+	sh, ok := s.firstShape()
+	if !ok {
+		t.Fatal("conformance: no declared key shape to drive Attestation")
+	}
+	nonce := make([]byte, attestationNonceSize)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatalf("conformance: attestation nonce: %v", err)
+	}
+
+	if !s.caps.Attestation {
+		attrs, _ := s.generate(t, sh, "noattest", backend.KEY_TYPE_SIGNING)
+		if _, err := attester.AttestKey(s.ctx(t), attrs, nonce); !IsUnsupported(err) {
+			t.Fatalf("conformance: Attestation is denied but AttestKey returned %v, want the typed unsupported error", err)
+		}
+		return
+	}
+
+	t.Run("MissingKey", func(t *testing.T) {
+		attrs, err := sh.attrs(uniqueCN(t, "attest-missing"), backend.KEY_TYPE_SIGNING)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := attester.AttestKey(s.ctx(t), attrs, nonce); err == nil {
+			t.Fatal("conformance: AttestKey attested a key never created")
+		}
+	})
+
+	t.Run(sh.name, func(t *testing.T) {
+		attrs, key := s.generate(t, sh, "attest", backend.KEY_TYPE_SIGNING)
+		statement, err := attester.AttestKey(s.ctx(t), attrs, nonce)
+		if err != nil {
+			t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
+		}
+		check := s.checkAttestation
+		if check == nil {
+			check = CheckAttestationStatement
+		}
+		if err := check(statement, publicKey(t, key), nonce); err != nil {
+			t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
+		}
+	})
+}
+
+// CheckAttestationStatement is the check the Attestation section makes when
+// Target.CheckAttestation is nil. The statement must be an
+// *attestation.AttestationStatement signed by a key other than the attested
+// one, over data that holds the nonce and the SubjectPublicKeyInfo of key. It
+// does not judge the attesting key's certificate chain: trust in the device
+// is the verifier's decision, not the backend's.
+//
+// A format whose signed data names the key some other way, as a TPM 2.0
+// certification names it by digest, needs a Target.CheckAttestation of its
+// own.
+func CheckAttestationStatement(statement any, key crypto.PublicKey, nonce []byte) error {
+	stmt, ok := statement.(*attestation.AttestationStatement)
+	if !ok {
+		return fmt.Errorf("the statement is a %T, which needs a Target.CheckAttestation", statement)
+	}
+	if stmt == nil {
+		return errors.New("a nil statement and no error")
+	}
+	if len(stmt.AttestationData) == 0 {
+		return errors.New("the statement carries no signed data")
+	}
+	if !samePublicKey(key, stmt.AttestedKeyPublic) {
+		return errors.New("the statement reports a key other than the requested one")
+	}
+	if samePublicKey(key, stmt.AttestingKeyPublic) {
+		return errors.New("the attested key signed its own statement")
+	}
+	if err := attestation.NewVerifier(nil).VerifySignature(stmt, &attestation.VerifyOptions{}); err != nil {
+		return fmt.Errorf("the statement's signature: %w", err)
+	}
+	if len(nonce) == 0 || !bytes.Contains(stmt.AttestationData, nonce) {
+		return errors.New("the signed data does not hold the nonce")
+	}
+	spki, err := x509.MarshalPKIXPublicKey(key)
+	if err != nil {
+		return fmt.Errorf("encode the attested public key: %w", err)
+	}
+	if !bytes.Contains(stmt.AttestationData, spki) {
+		return errors.New("the signed data does not hold the attested public key")
+	}
+	return nil
+}
+
+// ecies proves the ECIES capability: for every declared ECDSA curve, what the
+// backend encrypts to a public key only the key named decrypts, and only
+// unaltered and under the same additional data. A denying backend either has
+// no ECIES methods or refuses each with the typed unsupported error.
+func (s *suite) ecies(t *testing.T) {
+	encrypter, encrypts := s.kp.(types.ECIESEncrypter)
+	decrypter, decrypts := s.kp.(types.ECIESDecrypter)
+	plaintext, aad := []byte("conformance ECIES plaintext"), []byte("conformance ECIES aad")
+
+	if !s.caps.ECIES {
+		if !encrypts && !decrypts {
+			return
+		}
+		sh, ok := s.firstShape()
+		if !ok {
+			t.Fatal("conformance: no declared key shape to drive the ECIES denial")
+		}
+		attrs, key := s.generate(t, sh, "noecies", backend.KEY_TYPE_ENCRYPTION)
+		if encrypts {
+			if _, err := encrypter.EncryptECIES(publicKey(t, key), plaintext, aad); !IsUnsupported(err) {
+				t.Fatalf("conformance: ECIES is denied but EncryptECIES returned %v, want the typed unsupported error", err)
+			}
+		}
+		if decrypts {
+			if _, err := decrypter.DecryptECIES(attrs, plaintext, aad); !IsUnsupported(err) {
+				t.Fatalf("conformance: ECIES is denied but DecryptECIES returned %v, want the typed unsupported error", err)
+			}
+		}
+		return
+	}
+	if !encrypts || !decrypts {
+		t.Fatalf("conformance: ECIES is claimed but %T does not implement types.ECIESEncrypter and types.ECIESDecrypter", s.kp)
+	}
+
+	driven := false
+	for _, sh := range s.asymmetricShapes() {
+		attrs, err := sh.attrs("conformance-shape", backend.KEY_TYPE_ENCRYPTION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attrs.KeyAlgorithm != x509.ECDSA {
+			continue
+		}
+		driven = true
+		t.Run(sh.name, func(t *testing.T) {
+			attrs, key := s.generate(t, sh, "ecies", backend.KEY_TYPE_ENCRYPTION)
+			other, _ := s.generate(t, sh, "ecies-other", backend.KEY_TYPE_ENCRYPTION)
+			ciphertext, err := encrypter.EncryptECIES(publicKey(t, key), plaintext, aad)
+			if err != nil {
+				t.Fatalf("conformance: EncryptECIES %s: %v", sh.name, err)
+			}
+			if len(ciphertext) == 0 || bytes.Contains(ciphertext, plaintext) {
+				t.Fatalf("conformance: EncryptECIES %s left the plaintext in the clear or returned nothing", sh.name)
+			}
+			got, err := decrypter.DecryptECIES(attrs, ciphertext, aad)
+			if err != nil {
+				t.Fatalf("conformance: DecryptECIES %s: %v", sh.name, err)
+			}
+			if !bytes.Equal(got, plaintext) {
+				t.Fatalf("conformance: DecryptECIES %s returned other plaintext", sh.name)
+			}
+
+			tampered := bytes.Clone(ciphertext)
+			tampered[len(tampered)-1] ^= 0x01
+			if _, err := decrypter.DecryptECIES(attrs, tampered, aad); err == nil {
+				t.Errorf("conformance: DecryptECIES %s accepted a tampered ciphertext", sh.name)
+			}
+			if _, err := decrypter.DecryptECIES(attrs, ciphertext, []byte("other aad")); err == nil {
+				t.Errorf("conformance: DecryptECIES %s accepted other additional data", sh.name)
+			}
+			if _, err := decrypter.DecryptECIES(other, ciphertext, aad); err == nil {
+				t.Errorf("conformance: DecryptECIES %s decrypted under a key the data was not encrypted to", sh.name)
+			}
+		})
+	}
+	if !driven {
+		t.Fatal("conformance: ECIES is claimed but KeyAlgorithms declares no ECDSA curve")
+	}
+}
