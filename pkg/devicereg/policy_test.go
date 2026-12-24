@@ -655,6 +655,25 @@ func TestReplacePolicyAfterStoreIsNoConflict(t *testing.T) {
 			},
 			func(err error) bool { return errors.Is(err, sinkErr) },
 		},
+		"the sink answers a conflict": {
+			func(*testing.T, *Registry, *faultKV) error { return ErrPolicyConflict },
+			func(err error) bool { return err != nil && strings.Contains(err.Error(), ErrPolicyConflict.Error()) },
+		},
+		"the sink answers a wrapped conflict": {
+			func(*testing.T, *Registry, *faultKV) error { return fmt.Errorf("sink: %w", ErrPolicyConflict) },
+			func(err error) bool {
+				return err != nil && strings.Contains(err.Error(), "sink: "+ErrPolicyConflict.Error())
+			},
+		},
+		"the sink answers a conflict and another cause, and the finishing write fails": {
+			func(_ *testing.T, _ *Registry, kv *faultKV) error {
+				kv.failWrites = true
+				return fmt.Errorf("%w: %w", ErrPolicyConflict, sinkErr)
+			},
+			func(err error) bool {
+				return errors.Is(err, sinkErr) && errors.As(err, &storeErr) && errors.Is(err, storeErr.Err)
+			},
+		},
 		"the finishing write fails": {
 			func(_ *testing.T, _ *Registry, kv *faultKV) error { kv.failWrites = true; return nil },
 			func(err error) bool { return errors.As(err, &storeErr) },

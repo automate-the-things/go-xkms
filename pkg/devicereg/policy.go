@@ -562,10 +562,34 @@ func (r *Registry) ReplacePolicy(
 	// The policy is live. A claim lost to another writer means that writer
 	// delivers the event too; it is no conflict of this write.
 	if _, _, err := r.deliverPolicyCommit(ctx, tenant, next, emitAudit); err != nil {
-		return nil, fmt.Errorf("device-share policy of tenant %q serial %d is committed, its audit failed: %w", tenant, next.Serial, err)
+		return nil, &policyCommittedError{tenant: tenant, serial: next.Serial, cause: err}
 	}
 	return &SignedPolicy{Statement: bytes.Clone(next.Signed.Statement), Signature: bytes.Clone(next.Signed.Signature)}, nil
 }
+
+// policyCommittedError reports that the audit of a stored policy failed. Its
+// cause comes from the caller's emitter too, which may answer
+// ErrPolicyConflict; that sentinel says that a write stored nothing, so it is
+// named in the text and never matched. The type has no Unwrap for that
+// reason: Is and As reach every other cause.
+type policyCommittedError struct {
+	tenant string
+	serial uint64
+	cause  error
+}
+
+// Error implements error.
+func (e *policyCommittedError) Error() string {
+	return fmt.Sprintf("device-share policy of tenant %q serial %d is committed, its audit failed: %v", e.tenant, e.serial, e.cause)
+}
+
+// Is reports whether target, ErrPolicyConflict excepted, is among the causes.
+func (e *policyCommittedError) Is(target error) bool {
+	return target != ErrPolicyConflict && errors.Is(e.cause, target)
+}
+
+// As finds the first cause that target can hold.
+func (e *policyCommittedError) As(target any) bool { return errors.As(e.cause, target) }
 
 // claimPolicyCommit takes over the pending commit event of stored, tenant's
 // policy, and returns the policy as claimed. An event another writer still
