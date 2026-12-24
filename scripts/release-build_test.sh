@@ -62,6 +62,10 @@ STUB
     fi
 )
 
+# The next block drops the caller's Git configuration, and with it the
+# credentials for private modules. Fill the module cache while they still apply.
+go mod download
+
 # Run every real Go build with Git's ownership check active. The build must
 # succeed even though a child Git process would refuse to stamp VCS metadata.
 (
