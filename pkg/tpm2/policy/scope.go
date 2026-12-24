@@ -617,7 +617,7 @@ func (s *Service) finishRevoke(ctx context.Context, st *scopeState, scope *Scope
 // when it is still approved. The caller holds st.mu.
 func (s *Service) storeRevoked(ctx context.Context, st *scopeState, scope *Scope) error {
 	p, err := s.registry.Policy(ctx, st.name, scope.revokePolicy)
-	if errors.Is(err, ErrPolicyNotFound) {
+	if notStored(err) {
 		return nil
 	}
 	if err != nil {

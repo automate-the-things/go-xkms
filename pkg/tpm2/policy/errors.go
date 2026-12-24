@@ -163,10 +163,22 @@ var (
 	ErrUncoveredPCRUnauthenticated = errors.New("tpmpolicy: the CoRIM does not cover the PCR and no approval the policy authority signed authenticates the branch's value for it")
 
 	// ErrPCRBankNotReferenced is returned (in a ReferenceValuesError) for a
-	// signed update whose CoRIM states no digests in the PCR bank the update
-	// reads (refvalue selects SHA-256, SHA-384 and SHA-512 only, so a CoRIM
-	// never states the SHA-1 values a sha1 branch needs).
+	// signed update whose CoRIM states no digest, for any PCR, in the bank the
+	// update reads. A sha1 branch is always refused with it: refvalue selects
+	// SHA-256, SHA-384 and SHA-512 only, so a CoRIM never states the SHA-1
+	// values the branch needs.
 	ErrPCRBankNotReferenced = errors.New("tpmpolicy: signed reference values state no digests in the branch's PCR bank")
+
+	// errStoredName, errStoredPolicyRef and errStoredCondition are the
+	// faults of a stored policy record (in a StoredPolicyError) that no
+	// create request can have.
+	errStoredName      = errors.New("tpmpolicy: the record holds a policy of another name")
+	errStoredPolicyRef = errors.New("tpmpolicy: the record's policy reference is not the policy's own")
+	errStoredCondition = errors.New("tpmpolicy: a condition is not in its stored form")
+
+	// errStoredApproval is logged for a stored approval that is not signed
+	// again (see Service.signedBranches).
+	errStoredApproval = errors.New("tpmpolicy: the policy authority did not sign the approval at the scope's epoch")
 )
 
 // InvalidTenantError reports a tenant ID that cannot name a scope.
@@ -317,6 +329,24 @@ type ConditionOperandError struct {
 func (e *ConditionOperandError) Error() string {
 	return fmt.Sprintf("tpmpolicy: a %s condition takes no %s", e.Type, e.Operand)
 }
+
+// StoredPolicyError reports a stored policy record the policy authority will
+// not sign: its structure is not one a create stores, or its name or reference
+// is not the policy's own. A record is checked before a branch of it is approved
+// again.
+type StoredPolicyError struct {
+	Scope  string
+	Policy string
+	Err    error
+}
+
+// Error implements the error interface.
+func (e *StoredPolicyError) Error() string {
+	return fmt.Sprintf("tpmpolicy: scope %q: the stored policy %q cannot be approved: %v", e.Scope, e.Policy, e.Err)
+}
+
+// Unwrap returns the underlying cause.
+func (e *StoredPolicyError) Unwrap() error { return e.Err }
 
 // InvalidBranchError reports why the branch named Branch of a policy, or of
 // a policy request, is invalid.

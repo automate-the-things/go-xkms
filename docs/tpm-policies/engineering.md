@@ -52,7 +52,7 @@ Design: [`architecture.md`](architecture.md). Surface: [`api.md`](api.md).
   service's error, such as `tpmpolicy.ErrTPMModeNone`.
 - `Unseal` of in-memory blobs reads a named policy's binding record from the
   key store in `UnsealOptions.Backend`. The backend passes the scope's store.
-- `SetPolicyBindingResolver` (`pkg/tpm2/tpm.go:203`) replaces the resolver a
+- `SetPolicyBindingResolver` (`pkg/tpm2/tpm.go:205`) replaces the resolver a
   named policy is authorized through; a `tpm2.StaticPolicyResolver` built
   from binding records authorizes with no database (architecture.md,
   "Offline authorization").
@@ -66,7 +66,7 @@ Design: [`architecture.md`](architecture.md). Surface: [`api.md`](api.md).
 Logger})`:
 
 - registry (`tpmpolicy.NewRegistry(DAOs, NodeID)`,
-  `pkg/compose/builders.go:350`) over the DAO factory serving the
+  `pkg/compose/builders.go:619`) over the DAO factory serving the
   `tpmpolicy.DatabaseName` database; tenant object blobs as `TPMBlob`
   entities (`tpmstore.NewBlobStore(DAOs)`, one `Tenant` store per scope) in
   the `tpmstore.DatabaseName` (`tpm2`) database. A factory that does not
@@ -97,7 +97,7 @@ signatures, over `svc` for a fixed tenant (`""` is the system scope). It
 ignores every request's `TenantID`: authorizing the tenant is the caller's
 job. A nil `svc` is `ErrNotConfigured`.
 
-- `XKMSService` binds the caller's tenant (`ownTenant`, `pkg/xkms/tenant_binding.go:86`) and delegates.
+- `XKMSService` binds the caller's tenant (`ownTenant`, `pkg/xkms/tenant_binding.go:107`) and delegates.
 - A client's local mode (`pkg/localtpm`, re-exported as `sdk/go/localtpm`)
   delegates every `TPMPolicy*` method for the system scope, holding the
   caller's TPM lock around each call, so local and connected answers are the
@@ -332,6 +332,8 @@ documented `ErrConnectionLost` retry-once contract (`transport.go`).
   OR of branches, PCR and password, locality, descriptions, per-branch
   verification. `pkg/api/transport/tpm_policy_branch_test.go`: the branch
   spec grammar.
+- `pkg/tpm2/policy/stored_simulator_test.go` (simulator): the
+  stored-form check of update, re-approval, re-sign, rotation and reopen.
 - `pkg/xkms/servicer_tpm_policy_test.go`, `pkg/xkms/tenant_tpm_policies_test.go`, `pkg/api/{grpc,rest,mcp}/*tpm_policy*_test.go`,
   `pkg/api/grpc/pbconv`, `pkg/api/rest/wire`: binding, system scope, error
   mapping and wire mapping over a TPM-less service

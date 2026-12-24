@@ -20,7 +20,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/sha512"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
@@ -32,6 +34,7 @@ import (
 	"github.com/veraison/go-cose"
 	"github.com/veraison/swid"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -93,10 +96,29 @@ func newSigner(t *testing.T) *ecdsa.PrivateKey {
 // test PCR.
 func unsignedReference(t *testing.T, image []byte) []byte {
 	t.Helper()
-	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1").SetIndex(0)
-	m, err := comid.NewMeasurement(uint64(testPCR), comid.UintType)
+	return unsignedReferenceValue(t, referenceValue{pcr: testPCR, alg: swid.Sha256, digest: image})
+}
+
+// referenceValue is the one PCR measurement of a test CoRIM: digest, of the
+// algorithm alg, is the final value of pcr or, for a component, that of the
+// first event measured into it.
+type referenceValue struct {
+	pcr    uint
+	alg    uint64
+	digest []byte
+	final  bool
+}
+
+// unsignedReferenceValue is a CoRIM stating v.
+func unsignedReferenceValue(t *testing.T, v referenceValue) []byte {
+	t.Helper()
+	class := comid.NewClassOID("1.3.6.1.4.1.29377.200.1")
+	if !v.final {
+		class = class.SetIndex(0)
+	}
+	m, err := comid.NewMeasurement(uint64(v.pcr), comid.UintType)
 	require.NoError(t, err)
-	m.AddDigest(swid.Sha256, image)
+	m.AddDigest(v.alg, v.digest)
 	c := comid.NewComid().SetTagIdentity("boot-image", 0).AddReferenceValue(comid.ReferenceValue{
 		Environment:  comid.Environment{Class: class},
 		Measurements: *comid.NewMeasurements().AddMeasurement(m),
@@ -112,10 +134,16 @@ func unsignedReference(t *testing.T, image []byte) []byte {
 // signedReference is unsignedReference signed by key as a COSE_Sign1 CoRIM.
 func signedReference(t *testing.T, key *ecdsa.PrivateKey, image []byte) []byte {
 	t.Helper()
+	return signReference(t, key, unsignedReference(t, image))
+}
+
+// signReference is the CoRIM payload signed by key as a COSE_Sign1 CoRIM.
+func signReference(t *testing.T, key *ecdsa.PrivateKey, payload []byte) []byte {
+	t.Helper()
 	meta, err := corim.NewMeta().SetSigner("Example Reference Value Provider", nil).ToCBOR()
 	require.NoError(t, err)
 	msg := cose.NewSign1Message()
-	msg.Payload = unsignedReference(t, image)
+	msg.Payload = payload
 	msg.Headers.Protected.SetAlgorithm(cose.AlgorithmES256)
 	msg.Headers.Protected[cose.HeaderLabelContentType] = corim.ContentType
 	msg.Headers.Protected[corim.HeaderLabelCorimMeta] = meta
@@ -660,6 +688,167 @@ func TestService_UpdateBranchRefusesAnUnauthenticatedUncoveredValue(t *testing.T
 	}
 }
 
+// storedBranchCase is one changed stored branch: change edits the first
+// branch of the record, and want is the refusal of its next signed update.
+type storedBranchCase struct {
+	name   string
+	pcrs   []uint
+	change func(b *Branch)
+	want   func(t *testing.T, err error)
+}
+
+// refusedBranch requires err to refuse the stored policy boot of tenant acme
+// and to name its branch-1 as invalid.
+func refusedBranch(t *testing.T, err error) {
+	t.Helper()
+	var stored *StoredPolicyError
+	require.ErrorAs(t, err, &stored)
+	assert.Equal(t, "acme", stored.Scope)
+	assert.Equal(t, "boot", stored.Policy)
+	var branchErr *InvalidBranchError
+	require.ErrorAs(t, err, &branchErr)
+	assert.Equal(t, "branch-1", branchErr.Branch)
+}
+
+// TestService_UpdateBranchChecksTheStoredBranch proves a signed update checks
+// the structure of the stored branch before anything is signed: a refused
+// update moves no counter, records no reference and leaves the approvals.
+func TestService_UpdateBranchChecksTheStoredBranch(t *testing.T) {
+	uncovered := func(t *testing.T, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, ErrUncoveredPCRUnauthenticated)
+	}
+	tests := []storedBranchCase{
+		{
+			name: "selection order",
+			pcrs: []uint{driftPCR, testPCR},
+			change: func(b *Branch) {
+				c := &b.Conditions[0]
+				c.PCRs = []uint{testPCR, driftPCR}
+				c.PCRValues = map[uint][]byte{testPCR: c.PCRValues[driftPCR], driftPCR: c.PCRValues[testPCR]}
+			},
+			want: func(t *testing.T, err error) {
+				t.Helper()
+				refusedBranch(t, err)
+				require.ErrorIs(t, err, errStoredCondition)
+			},
+		},
+		{
+			name: "value widths",
+			pcrs: []uint{driftPCR, testPCR},
+			change: func(b *Branch) {
+				c := &b.Conditions[0]
+				joined := slices.Concat(c.PCRValues[driftPCR], c.PCRValues[testPCR])
+				c.PCRValues = map[uint][]byte{driftPCR: joined[:39], testPCR: joined[39:]}
+			},
+			want: uncovered,
+		},
+		{
+			name: "value of a PCR not selected",
+			pcrs: []uint{driftPCR, testPCR},
+			change: func(b *Branch) {
+				b.Conditions[0].PCRValues[0] = unknownImage[:]
+			},
+			want: uncovered,
+		},
+		{
+			name: "PCR selected twice",
+			pcrs: []uint{driftPCR, testPCR},
+			change: func(b *Branch) {
+				b.Conditions[0].PCRs = []uint{driftPCR, driftPCR, testPCR}
+			},
+			want: func(t *testing.T, err error) {
+				t.Helper()
+				refusedBranch(t, err)
+				var pcrErr *InvalidPCRError
+				require.ErrorAs(t, err, &pcrErr)
+				assert.Equal(t, InvalidPCRError{PCR: driftPCR, Duplicate: true}, *pcrErr)
+			},
+		},
+		{
+			name: "second pcr condition",
+			pcrs: []uint{testPCR},
+			change: func(b *Branch) {
+				values := map[uint][]byte{driftPCR: unknownImage[:]}
+				b.Conditions = append(b.Conditions, Condition{
+					Type: ConditionPCR, Bank: "sha256", PCRs: []uint{driftPCR},
+					PCRValues: values, PCRDigest: pcrDigest([]uint{driftPCR}, values),
+				})
+			},
+			want: func(t *testing.T, err error) {
+				t.Helper()
+				refusedBranch(t, err)
+				var duplicate *DuplicateConditionError
+				require.ErrorAs(t, err, &duplicate)
+				assert.Equal(t, ConditionPCR, duplicate.Type)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			signer := newSigner(t)
+			f := referenceFixture(t, signer)
+			f.createComposite("acme", "boot", PCRBranch("sha256", tt.pcrs...))
+			stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+			require.NoError(t, err)
+			tt.change(&stored.Branches[0])
+			require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
+			before, err := f.registry.Policy(f.ctx, "acme", "boot")
+			require.NoError(t, err)
+			counter := readScopeCounter(t, f, "acme")
+
+			_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, registeredImage[:]))
+			tt.want(t, err)
+
+			assert.Equal(t, counter, readScopeCounter(t, f, "acme"), "a refused update moves no counter")
+			after, err := f.registry.Policy(f.ctx, "acme", "boot")
+			require.NoError(t, err)
+			assert.Nil(t, after.Branches[0].Reference, "a refused update records no reference")
+			assert.Equal(t, before.Approvals, after.Approvals, "a refused update signs nothing")
+		})
+	}
+}
+
+// TestService_UpdateBranchReplacesEveryCoveredValue proves a CoRIM that covers
+// every PCR of the branch does not depend on the stored values it replaces.
+func TestService_UpdateBranchReplacesEveryCoveredValue(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createPolicy("acme", "boot")
+	stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	stored.Branches[0].Conditions[0].PCRValues = map[uint][]byte{driftPCR: unknownImage[:]}
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
+
+	updated, err := f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, registeredImage[:]))
+	require.NoError(t, err)
+	predicted := sha256.Sum256(append(make([]byte, sha256.Size), registeredImage[:]...))
+	assert.Equal(t, map[uint][]byte{testPCR: predicted[:]}, updated.Branches[0].Conditions[0].PCRValues)
+}
+
+// TestService_ReapproveChecksTheStoredBranch proves a re-approval checks the
+// structure of every stored branch before the scope's counter moves.
+func TestService_ReapproveChecksTheStoredBranch(t *testing.T) {
+	f := referenceFixture(t, newSigner(t))
+	f.createComposite("acme", "boot", authValueBranch())
+	stored, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	stored.Branches[0].Conditions = append(stored.Branches[0].Conditions, Condition{Type: ConditionAuthValue})
+	require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", stored))
+	counter := readScopeCounter(t, f, "acme")
+
+	_, err = f.svc.ReapprovePolicy(f.ctx, "acme", "boot")
+	refusedBranch(t, err)
+	var duplicate *DuplicateConditionError
+	require.ErrorAs(t, err, &duplicate)
+	assert.Equal(t, ConditionAuthValue, duplicate.Type)
+
+	assert.Equal(t, counter, readScopeCounter(t, f, "acme"), "a refused re-approval moves no counter")
+	after, err := f.registry.Policy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	assert.Equal(t, stored.Approvals, after.Approvals, "a refused re-approval signs nothing")
+}
+
 // TestService_UpdateBranchOfARevokedBranchNeedsFullCoverage proves a revoked
 // branch, which holds no approval to authenticate its stored values, is
 // restored only from a CoRIM that covers every one of its PCRs.
@@ -703,6 +892,62 @@ func TestService_UpdateBranchLegacyUnnamedRecord(t *testing.T) {
 	_, err = f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signedReference(t, signer, bootedImage[:]))
 	require.NoError(t, err)
 	require.NoError(t, f.sign("acme", key), "the bound key works again after the signed update")
+}
+
+// TestService_UpdateBranchNamesAnUnreferencedBank proves a signed update tells
+// a CoRIM that states nothing in the branch's PCR bank, by final values or by
+// components, from one that states the bank for another PCR only.
+func TestService_UpdateBranchNamesAnUnreferencedBank(t *testing.T) {
+	signer := newSigner(t)
+	f := referenceFixture(t, signer)
+	f.createComposite("acme", "boot", PCRBranch("sha384", testPCR))
+	counter := readScopeCounter(t, f, "acme")
+	image384 := sha512.Sum384([]byte("bootloader-v2"))
+
+	for _, tt := range []struct {
+		name  string
+		value referenceValue
+		want  error
+	}{
+		{"component of another bank", referenceValue{pcr: testPCR, alg: swid.Sha256, digest: registeredImage[:]}, ErrPCRBankNotReferenced},
+		{"final value of another bank", referenceValue{pcr: testPCR, alg: swid.Sha256, digest: registeredImage[:], final: true}, ErrPCRBankNotReferenced},
+		{"component of another PCR", referenceValue{pcr: driftPCR, alg: swid.Sha384, digest: image384[:]}, attestation.ErrNoReferencedPCR},
+		{"final value of another PCR", referenceValue{pcr: driftPCR, alg: swid.Sha384, digest: image384[:], final: true}, attestation.ErrNoReferencedPCR},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := f.svc.UpdateBranch(f.ctx, "acme", "boot", "branch-1", signReference(t, signer, unsignedReferenceValue(t, tt.value)))
+			var refErr *ReferenceValuesError
+			require.ErrorAs(t, err, &refErr)
+			require.ErrorIs(t, err, tt.want)
+			assert.Equal(t, counter, readScopeCounter(t, f, "acme"), "a refused update moves no counter")
+		})
+	}
+}
+
+// TestService_PredictPCRsRefusesAComponentWithoutTheBank proves a CoRIM that
+// states the bank for some components only keeps its own refusal.
+func TestService_PredictPCRsRefusesAComponentWithoutTheBank(t *testing.T) {
+	f := referenceFixture(t, newSigner(t))
+	f.createComposite("acme", "boot", PCRBranch("sha384", testPCR))
+	st, _, p, unlock, err := f.svc.lockPolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	defer unlock()
+	image384 := sha512.Sum384([]byte("bootloader-v2"))
+	component := func(ordinal uint64, d refvalue.Digest) refvalue.ReferenceValue {
+		return refvalue.ReferenceValue{
+			Environment: refvalue.Environment{Index: &ordinal},
+			Measurements: []refvalue.Measurement{{
+				Key:     refvalue.MeasurementKey{Kind: refvalue.KeyKindUint, Uint: testPCR, String: "23"},
+				Digests: []refvalue.Digest{d},
+			}},
+		}
+	}
+	_, err = f.svc.predictPCRs(st, &p.Branches[0].Conditions[0], &refvalue.Manifest{ReferenceValues: []refvalue.ReferenceValue{
+		component(0, refvalue.Digest{Algorithm: swid.Sha384, Value: image384[:]}),
+		component(1, refvalue.Digest{Algorithm: swid.Sha256, Value: registeredImage[:]}),
+	}}, true)
+	require.ErrorIs(t, err, refvalue.ErrComponentDigest)
+	require.NotErrorIs(t, err, ErrPCRBankNotReferenced)
 }
 
 // TestService_UpdateBranchSHA1Bank proves a revoked SHA-1 policy, which

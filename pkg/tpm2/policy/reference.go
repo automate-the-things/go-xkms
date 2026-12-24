@@ -42,14 +42,16 @@ import (
 // record no longer matches its approval, is updated only from a CoRIM that
 // covers every PCR of the branch (ErrUncoveredPCRUnauthenticated). A CoRIM
 // that states no digests in the branch's bank is refused with
-// ErrPCRBankNotReferenced. Like ReapprovePolicy, it then
-// moves the scope's counter to its next epoch and re-signs every approved
-// branch of the scope at it, the named branch included; the policy's other
-// branches keep their values, and a branch revoked with the policy, a password
-// or locality recovery branch included, stays revoked: an update restores the
-// named branch alone. Every update needs a signed CoRIM: no branch, and so no
+// ErrPCRBankNotReferenced. Like ReapprovePolicy, it then moves the scope's
+// counter to its next epoch and re-signs every approved branch of the scope
+// at it, the named branch included; the policy's other branches keep their
+// values, and a branch revoked with the policy, a password or locality
+// recovery branch included, stays revoked: an update restores the named
+// branch alone. Every update needs a signed CoRIM: no branch, and so no
 // branch revoked with its policy, is re-approved without one, and an update
 // naming a branch with no pcr condition is refused with ErrNoPCRCondition.
+// A stored record that is not one a create stores is refused with
+// *StoredPolicyError before anything changes.
 func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
 	if s.referenceSigner == nil {
 		return nil, ErrNoReferenceSigner
@@ -59,6 +61,9 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 		return nil, err
 	}
 	defer unlock()
+	if err := checkStoredPolicy(st.name, p); err != nil {
+		return nil, err
+	}
 	idx := p.branchIndex(branch)
 	if idx < 0 {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoSuchBranch}
@@ -117,13 +122,17 @@ func (s *Service) UpdatePolicy(ctx context.Context, tenant, name, branch string,
 // in an InvalidBranchError, its recovery branches included: a branch of
 // such a policy is re-approved only by UpdateBranch from a signed CoRIM, so
 // live PCR capture stays unreachable and no unsigned call restores a
-// branch of it.
+// branch of it. A stored record that is not one a create stores is refused
+// with *StoredPolicyError, as by UpdateBranch.
 func (s *Service) ReapprovePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
 	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	if err := checkStoredPolicy(st.name, p); err != nil {
+		return nil, err
+	}
 	for i := range p.Branches {
 		if branchPCRCondition(&p.Branches[i]) != nil {
 			return nil, &InvalidBranchError{Branch: p.Branches[i].Name, Err: ErrPCRConditionNeedsReference}
@@ -156,10 +165,11 @@ func branchPCRCondition(b *Branch) *Condition {
 // that value (see authenticatedValues); without one an uncovered PCR is
 // refused with ErrUncoveredPCRUnauthenticated. The CoRIM is the branch's
 // reference, so it must never carry live drift of a PCR it does not
-// describe, nor an unauthenticated stored value, into the approval. A
-// covered set that is empty is refused (attestation.ErrNoReferencedPCR), and
-// a CoRIM that states no digests in the bank read is refused with
-// ErrPCRBankNotReferenced.
+// describe, nor an unauthenticated stored value, into the approval. A CoRIM
+// that states no digest in the bank read, for any PCR, is refused with
+// ErrPCRBankNotReferenced before the live values are read; one that states
+// the bank but covers none of c's PCRs is refused with
+// attestation.ErrNoReferencedPCR.
 //
 // A SHA-1 branch is predicted in the SHA-256 bank, and is updated only when
 // the CoRIM also authenticates the SHA-1 bank itself (see sha1BankValues):
@@ -176,18 +186,18 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 	if legacy {
 		predictBank, predictName = tpm2.TPMAlgSHA256, "sha256"
 	}
-	predicted, err := s.predictBank(st, c.PCRs, predictBank, predictName, m)
-	if err != nil {
-		return nil, err
-	}
 	hash, err := predictBank.Hash()
 	if err != nil {
 		return nil, &InvalidPCRBankError{Bank: predictName}
 	}
-	covered, err := coveredPCRs(m, hash)
-	if errors.Is(err, refvalue.ErrUnsupportedHash) {
-		err = errors.Join(ErrPCRBankNotReferenced, err)
+	if !statesBank(m, hash) {
+		return nil, &ReferenceValuesError{Op: "read the CoRIM's " + predictName + " digests", Err: ErrPCRBankNotReferenced}
 	}
+	predicted, err := s.predictBank(st, c.PCRs, predictBank, predictName, m)
+	if err != nil {
+		return nil, err
+	}
+	covered, err := coveredPCRs(m, hash)
 	if err != nil {
 		return nil, &ReferenceValuesError{Op: "read the CoRIM's PCR coverage", Err: err}
 	}
@@ -220,10 +230,9 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 
 // authenticatedValues reports whether branch i of p (whose pcr condition is
 // c) holds an approval the policy authority signed at the scope's epoch, and
-// c's stored values are the ones that approval covers (the PolicyPCR digest
-// it signs is the digest over them). Only then may a signed update carry an
-// uncovered PCR's stored value forward: a registry record is not itself
-// authenticated, and a revoked branch holds no approval at all.
+// c's stored values are the ones that approval covers: the PolicyPCR digest it
+// signs is the digest over them. Only then may a signed update carry an
+// uncovered PCR's stored value forward; a revoked branch holds no approval.
 func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i int, c *Condition) (bool, error) {
 	if !p.approvedAt(i) {
 		return false, nil
@@ -235,7 +244,7 @@ func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i
 	if !approvalSigned(scope, counterName, p, i, scope.Epoch) {
 		return false, nil
 	}
-	return bytes.Equal(pcrDigest(c.PCRs, c.PCRValues), c.PCRDigest), nil
+	return completeValues(c) && bytes.Equal(pcrDigest(c.PCRs, c.PCRValues), c.PCRDigest), nil
 }
 
 // predictBank runs attestation.PredictPCRs for pcrs in bank (named name)
@@ -338,6 +347,24 @@ func containsDigest(values [][]byte, want []byte) bool {
 	for _, v := range values {
 		if bytes.Equal(v, want) {
 			return true
+		}
+	}
+	return false
+}
+
+// statesBank reports whether m states a digest in hash for any PCR, as a final
+// value or as a component.
+func statesBank(m *refvalue.Manifest, hash crypto.Hash) bool {
+	for _, rv := range m.ReferenceValues {
+		for _, measurement := range rv.Measurements {
+			if measurement.Key.Kind != refvalue.KeyKindUint {
+				continue
+			}
+			for _, d := range measurement.Digests {
+				if h, ok := d.Hash(); ok && h == hash {
+					return true
+				}
+			}
 		}
 	}
 	return false
