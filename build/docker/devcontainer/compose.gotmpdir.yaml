@@ -1,0 +1,24 @@
+# Overlay for build/docker/devcontainer/compose.yaml that keeps the Go
+# toolchain's work directory ($WORK) off the Docker data disk (go-xkms #3789).
+#
+# Without it, $WORK is in the devcontainer's /tmp, on the data disk every job
+# of a runner shares; a named volume, /workspace in CI included, is on the same
+# disk. A self-hosted runner sets RUNNER_HOST_GOTMPDIR to the job's own
+# directory on its work disk, as the Docker daemon's host names it, and removes
+# it together with the job directory.
+#
+# The Makefile (DOCKER_COMPOSE) adds this file when RUNNER_HOST_GOTMPDIR is
+# set. A GitHub-hosted runner and a local run do not set it and never load it.
+#
+# The target stays short: a unix socket path below it is limited to 108 bytes.
+# A source that does not exist is refused, never created on the host.
+services:
+  devcontainer:
+    volumes:
+      - type: bind
+        source: ${RUNNER_HOST_GOTMPDIR:?RUNNER_HOST_GOTMPDIR is unset; it is the host directory of the job's Go work directory}
+        target: /tmp/gotmp
+        bind:
+          create_host_path: false
+    environment:
+      - GOTMPDIR=/tmp/gotmp

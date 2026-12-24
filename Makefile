@@ -2973,11 +2973,26 @@ COMPOSE_PROJECT := $(COMPOSE_NS)-devcontainer
 # the plain base file, unmodified. Compose merges `volumes:` by container
 # target path across -f files, so the overlay need only list the one mount
 # that changes.
-ifneq ($(COMPOSE_RUN_ID),local)
-DOCKER_COMPOSE := $(call compose,devcontainer) -f build/docker/devcontainer/compose.yaml -f build/docker/devcontainer/compose.ci.yaml
-else
-DOCKER_COMPOSE := $(call compose,devcontainer) -f build/docker/devcontainer/compose.yaml
-endif
+#
+# build/docker/devcontainer/compose.gotmpdir.yaml is layered on top when the
+# runner sets RUNNER_HOST_GOTMPDIR: it bind mounts that host directory as the
+# devcontainer's GOTMPDIR, so the Go work directory is not on the Docker data
+# disk all jobs of the runner share (go-xkms #3789). The file set depends on
+# the job's environment alone, so every target of a job, devcontainer-clean
+# included, resolves to the same one.
+DEVCONTAINER_COMPOSE_FILES := -f build/docker/devcontainer/compose.yaml \
+	$(if $(filter-out local,$(COMPOSE_RUN_ID)),-f build/docker/devcontainer/compose.ci.yaml) \
+	$(if $(strip $(RUNNER_HOST_GOTMPDIR)),-f build/docker/devcontainer/compose.gotmpdir.yaml)
+
+# A self-hosted runner must set the variable: without it the Go work directory
+# would silently go back to the Docker data disk. DOCKER_COMPOSE is expanded
+# with a recipe, so a target that uses the stack stops before its first
+# command, and a target that does not is unaffected. Inside the devcontainer
+# (XKMS_DEVCONTAINER) no stack is started, and the teardown targets start
+# none either: they must still remove what a job left.
+devcontainer_gotmpdir_check = $(if $(XKMS_DEVCONTAINER)$(strip $(RUNNER_HOST_GOTMPDIR)),,$(if $(filter self-hosted,$(RUNNER_ENVIRONMENT)),$(error RUNNER_HOST_GOTMPDIR is unset or empty on a self-hosted runner: it must name the host directory of the job's Go work directory (build/docker/devcontainer/compose.gotmpdir.yaml))))
+devcontainer-down devcontainer-clean: devcontainer_gotmpdir_check =
+DOCKER_COMPOSE = $(devcontainer_gotmpdir_check)$(call compose,devcontainer) $(strip $(DEVCONTAINER_COMPOSE_FILES))
 
 # Devcontainer identity is a POSITIVE marker, never an ambient side effect.
 #
