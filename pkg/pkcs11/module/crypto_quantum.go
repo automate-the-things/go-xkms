@@ -46,6 +46,10 @@ const (
 	mlkemSeedSize = 64
 )
 
+// maxMLDSAContextSize is the longest context string ML-DSA takes (FIPS 204
+// §5.2), at every security level.
+const maxMLDSAContextSize = 255
+
 // QuantumSignOperation represents the state of a quantum signing operation.
 type QuantumSignOperation struct {
 	baseOperation
@@ -55,6 +59,12 @@ type QuantumSignOperation struct {
 	data        *bytes.Buffer
 	securityLvl int
 	secretKey   []byte
+
+	// initContext is the FIPS 204 context the operation was initialized with,
+	// and context the one the current message uses. They differ only while a
+	// message-based operation handles a message that named its own.
+	initContext []byte
+	context     []byte
 }
 
 // Type returns the operation type.
@@ -62,9 +72,11 @@ func (q *QuantumSignOperation) Type() OperationType {
 	return OperationSign
 }
 
-// Reset resets the operation state.
+// Reset resets the operation state. A context that one message named does not
+// outlive the message: the next one starts under the context of the init call.
 func (q *QuantumSignOperation) Reset() {
 	q.data.Reset()
+	q.context = q.initContext
 	q.finalized = false
 }
 
@@ -89,7 +101,7 @@ func (q *QuantumSignOperation) SecurityLevel() int {
 }
 
 // newQuantumSignOperation creates a new quantum signing operation.
-func newQuantumSignOperation(mech *Mechanism, keyHandle ObjectHandle, keyID, backend string, secretKey []byte) *QuantumSignOperation {
+func newQuantumSignOperation(mech *Mechanism, keyHandle ObjectHandle, keyID, backend string, secretKey, context []byte) *QuantumSignOperation {
 	return &QuantumSignOperation{
 		baseOperation: baseOperation{mechanism: mech},
 		keyHandle:     keyHandle,
@@ -98,6 +110,8 @@ func newQuantumSignOperation(mech *Mechanism, keyHandle ObjectHandle, keyID, bac
 		data:          new(bytes.Buffer),
 		securityLvl:   ResolveMLDSASecurityLevel(mech.Type, len(secretKey)),
 		secretKey:     secretKey,
+		initContext:   context,
+		context:       context,
 	}
 }
 
@@ -110,6 +124,12 @@ type QuantumVerifyOperation struct {
 	data        *bytes.Buffer
 	securityLvl int
 	publicKey   []byte
+
+	// initContext is the FIPS 204 context the operation was initialized with,
+	// and context the one the current message uses. They differ only while a
+	// message-based operation handles a message that named its own.
+	initContext []byte
+	context     []byte
 }
 
 // Type returns the operation type.
@@ -117,9 +137,11 @@ func (q *QuantumVerifyOperation) Type() OperationType {
 	return OperationVerify
 }
 
-// Reset resets the operation state.
+// Reset resets the operation state. A context that one message named does not
+// outlive the message: the next one starts under the context of the init call.
 func (q *QuantumVerifyOperation) Reset() {
 	q.data.Reset()
+	q.context = q.initContext
 	q.finalized = false
 }
 
@@ -144,7 +166,7 @@ func (q *QuantumVerifyOperation) SecurityLevel() int {
 }
 
 // newQuantumVerifyOperation creates a new quantum verification operation.
-func newQuantumVerifyOperation(mech *Mechanism, keyHandle ObjectHandle, keyID, backend string, publicKey []byte) *QuantumVerifyOperation {
+func newQuantumVerifyOperation(mech *Mechanism, keyHandle ObjectHandle, keyID, backend string, publicKey, context []byte) *QuantumVerifyOperation {
 	return &QuantumVerifyOperation{
 		baseOperation: baseOperation{mechanism: mech},
 		keyHandle:     keyHandle,
@@ -153,6 +175,8 @@ func newQuantumVerifyOperation(mech *Mechanism, keyHandle ObjectHandle, keyID, b
 		data:          new(bytes.Buffer),
 		securityLvl:   ResolveMLDSASecurityLevel(mech.Type, len(publicKey)),
 		publicKey:     publicKey,
+		initContext:   context,
+		context:       context,
 	}
 }
 
@@ -576,8 +600,10 @@ func (qcm *QuantumCryptoManager) generateMLKEM1024KeyPair() (*QuantumKeyPair, er
 // ML-DSA Signing
 // ---------------------------------------------------------------------------
 
-// QuantumSignInit initializes a quantum signing operation.
-func (qcm *QuantumCryptoManager) QuantumSignInit(mech *Mechanism, keyHandle ObjectHandle, keyID, backend string, secretKey []byte) (*QuantumSignOperation, error) {
+// QuantumSignInit initializes a quantum signing operation under the given FIPS 204
+// context string. A nil or empty context is the empty context, and one over 255
+// bytes is refused with CKR_MECHANISM_PARAM_INVALID.
+func (qcm *QuantumCryptoManager) QuantumSignInit(mech *Mechanism, keyHandle ObjectHandle, keyID, backend string, secretKey, context []byte) (*QuantumSignOperation, error) {
 	if mech == nil {
 		return nil, NewPKCS11ErrorWithMessage(CKR_ARGUMENTS_BAD, "mechanism is nil")
 	}
@@ -606,7 +632,12 @@ func (qcm *QuantumCryptoManager) QuantumSignInit(mech *Mechanism, keyHandle Obje
 			"secret key is required for signing")
 	}
 
-	return newQuantumSignOperation(mech, keyHandle, keyID, backend, secretKey), nil
+	if len(context) > maxMLDSAContextSize {
+		return nil, NewPKCS11ErrorWithMessage(CKR_MECHANISM_PARAM_INVALID,
+			"ML-DSA context is over 255 bytes")
+	}
+
+	return newQuantumSignOperation(mech, keyHandle, keyID, backend, secretKey, context), nil
 }
 
 // QuantumSign performs a quantum signing operation.
@@ -624,11 +655,11 @@ func (qcm *QuantumCryptoManager) QuantumSign(op *QuantumSignOperation, data []by
 
 	switch op.securityLvl {
 	case 44:
-		return qcm.signMLDSA44(op.secretKey, data)
+		return qcm.signMLDSA44(op.secretKey, data, op.context)
 	case 65:
-		return qcm.signMLDSA65(op.secretKey, data)
+		return qcm.signMLDSA65(op.secretKey, data, op.context)
 	case 87:
-		return qcm.signMLDSA87(op.secretKey, data)
+		return qcm.signMLDSA87(op.secretKey, data, op.context)
 	default:
 		return nil, NewPKCS11ErrorWithMessage(CKR_MECHANISM_INVALID,
 			"invalid ML-DSA security level")
@@ -636,7 +667,7 @@ func (qcm *QuantumCryptoManager) QuantumSign(op *QuantumSignOperation, data []by
 }
 
 // signMLDSA44 signs data using ML-DSA-44.
-func (qcm *QuantumCryptoManager) signMLDSA44(secretKey, data []byte) ([]byte, error) {
+func (qcm *QuantumCryptoManager) signMLDSA44(secretKey, data, context []byte) ([]byte, error) {
 	signer, err := dilithium2.Create(secretKey)
 	if err != nil {
 		return nil, NewPKCS11ErrorFull(CKR_KEY_HANDLE_INVALID,
@@ -644,7 +675,7 @@ func (qcm *QuantumCryptoManager) signMLDSA44(secretKey, data []byte) ([]byte, er
 	}
 	defer signer.Clean()
 
-	signature, err := signer.Sign(data)
+	signature, err := signer.Sign(data, context)
 	if err != nil {
 		return nil, NewPKCS11ErrorFull(CKR_FUNCTION_FAILED,
 			"ML-DSA-44 signing failed", err)
@@ -654,7 +685,7 @@ func (qcm *QuantumCryptoManager) signMLDSA44(secretKey, data []byte) ([]byte, er
 }
 
 // signMLDSA65 signs data using ML-DSA-65.
-func (qcm *QuantumCryptoManager) signMLDSA65(secretKey, data []byte) ([]byte, error) {
+func (qcm *QuantumCryptoManager) signMLDSA65(secretKey, data, context []byte) ([]byte, error) {
 	signer, err := mldsa65.Create(secretKey)
 	if err != nil {
 		return nil, NewPKCS11ErrorFull(CKR_KEY_HANDLE_INVALID,
@@ -662,7 +693,7 @@ func (qcm *QuantumCryptoManager) signMLDSA65(secretKey, data []byte) ([]byte, er
 	}
 	defer signer.Clean()
 
-	signature, err := signer.Sign(data)
+	signature, err := signer.Sign(data, context)
 	if err != nil {
 		return nil, NewPKCS11ErrorFull(CKR_FUNCTION_FAILED,
 			"ML-DSA-65 signing failed", err)
@@ -672,7 +703,7 @@ func (qcm *QuantumCryptoManager) signMLDSA65(secretKey, data []byte) ([]byte, er
 }
 
 // signMLDSA87 signs data using ML-DSA-87.
-func (qcm *QuantumCryptoManager) signMLDSA87(secretKey, data []byte) ([]byte, error) {
+func (qcm *QuantumCryptoManager) signMLDSA87(secretKey, data, context []byte) ([]byte, error) {
 	signer, err := mldsa87.Create(secretKey)
 	if err != nil {
 		return nil, NewPKCS11ErrorFull(CKR_KEY_HANDLE_INVALID,
@@ -680,7 +711,7 @@ func (qcm *QuantumCryptoManager) signMLDSA87(secretKey, data []byte) ([]byte, er
 	}
 	defer signer.Clean()
 
-	signature, err := signer.Sign(data)
+	signature, err := signer.Sign(data, context)
 	if err != nil {
 		return nil, NewPKCS11ErrorFull(CKR_FUNCTION_FAILED,
 			"ML-DSA-87 signing failed", err)
@@ -727,8 +758,10 @@ func (qcm *QuantumCryptoManager) QuantumSignFinal(op *QuantumSignOperation) ([]b
 // ML-DSA Verification
 // ---------------------------------------------------------------------------
 
-// QuantumVerifyInit initializes a quantum verification operation.
-func (qcm *QuantumCryptoManager) QuantumVerifyInit(mech *Mechanism, keyHandle ObjectHandle, keyID, backend string, publicKey []byte) (*QuantumVerifyOperation, error) {
+// QuantumVerifyInit initializes a quantum verification operation under the given FIPS 204
+// context string. A nil or empty context is the empty context, and one over 255
+// bytes is refused with CKR_MECHANISM_PARAM_INVALID.
+func (qcm *QuantumCryptoManager) QuantumVerifyInit(mech *Mechanism, keyHandle ObjectHandle, keyID, backend string, publicKey, context []byte) (*QuantumVerifyOperation, error) {
 	if mech == nil {
 		return nil, NewPKCS11ErrorWithMessage(CKR_ARGUMENTS_BAD, "mechanism is nil")
 	}
@@ -757,7 +790,12 @@ func (qcm *QuantumCryptoManager) QuantumVerifyInit(mech *Mechanism, keyHandle Ob
 			"public key is required for verification")
 	}
 
-	return newQuantumVerifyOperation(mech, keyHandle, keyID, backend, publicKey), nil
+	if len(context) > maxMLDSAContextSize {
+		return nil, NewPKCS11ErrorWithMessage(CKR_MECHANISM_PARAM_INVALID,
+			"ML-DSA context is over 255 bytes")
+	}
+
+	return newQuantumVerifyOperation(mech, keyHandle, keyID, backend, publicKey, context), nil
 }
 
 // QuantumVerify performs a quantum verification operation.
@@ -775,11 +813,11 @@ func (qcm *QuantumCryptoManager) QuantumVerify(op *QuantumVerifyOperation, data,
 
 	switch op.securityLvl {
 	case 44:
-		return qcm.verifyMLDSA44(op.publicKey, data, signature)
+		return qcm.verifyMLDSA44(op.publicKey, data, signature, op.context)
 	case 65:
-		return qcm.verifyMLDSA65(op.publicKey, data, signature)
+		return qcm.verifyMLDSA65(op.publicKey, data, signature, op.context)
 	case 87:
-		return qcm.verifyMLDSA87(op.publicKey, data, signature)
+		return qcm.verifyMLDSA87(op.publicKey, data, signature, op.context)
 	default:
 		return NewPKCS11ErrorWithMessage(CKR_MECHANISM_INVALID,
 			"invalid ML-DSA security level")
@@ -787,7 +825,7 @@ func (qcm *QuantumCryptoManager) QuantumVerify(op *QuantumVerifyOperation, data,
 }
 
 // verifyMLDSA44 verifies a signature using ML-DSA-44.
-func (qcm *QuantumCryptoManager) verifyMLDSA44(publicKey, data, signature []byte) error {
+func (qcm *QuantumCryptoManager) verifyMLDSA44(publicKey, data, signature, context []byte) error {
 	verifier, err := dilithium2.New()
 	if err != nil {
 		return NewPKCS11ErrorFull(CKR_FUNCTION_FAILED,
@@ -795,7 +833,7 @@ func (qcm *QuantumCryptoManager) verifyMLDSA44(publicKey, data, signature []byte
 	}
 	defer verifier.Clean()
 
-	valid, err := verifier.Verify(data, signature, publicKey)
+	valid, err := verifier.Verify(data, signature, publicKey, context)
 	if err != nil {
 		return NewPKCS11ErrorFull(CKR_FUNCTION_FAILED,
 			"ML-DSA-44 verification error", err)
@@ -809,7 +847,7 @@ func (qcm *QuantumCryptoManager) verifyMLDSA44(publicKey, data, signature []byte
 }
 
 // verifyMLDSA65 verifies a signature using ML-DSA-65.
-func (qcm *QuantumCryptoManager) verifyMLDSA65(publicKey, data, signature []byte) error {
+func (qcm *QuantumCryptoManager) verifyMLDSA65(publicKey, data, signature, context []byte) error {
 	verifier, err := mldsa65.New()
 	if err != nil {
 		return NewPKCS11ErrorFull(CKR_FUNCTION_FAILED,
@@ -817,7 +855,7 @@ func (qcm *QuantumCryptoManager) verifyMLDSA65(publicKey, data, signature []byte
 	}
 	defer verifier.Clean()
 
-	valid, err := verifier.Verify(data, signature, publicKey)
+	valid, err := verifier.Verify(data, signature, publicKey, context)
 	if err != nil {
 		return NewPKCS11ErrorFull(CKR_FUNCTION_FAILED,
 			"ML-DSA-65 verification error", err)
@@ -831,7 +869,7 @@ func (qcm *QuantumCryptoManager) verifyMLDSA65(publicKey, data, signature []byte
 }
 
 // verifyMLDSA87 verifies a signature using ML-DSA-87.
-func (qcm *QuantumCryptoManager) verifyMLDSA87(publicKey, data, signature []byte) error {
+func (qcm *QuantumCryptoManager) verifyMLDSA87(publicKey, data, signature, context []byte) error {
 	verifier, err := mldsa87.New()
 	if err != nil {
 		return NewPKCS11ErrorFull(CKR_FUNCTION_FAILED,
@@ -839,7 +877,7 @@ func (qcm *QuantumCryptoManager) verifyMLDSA87(publicKey, data, signature []byte
 	}
 	defer verifier.Clean()
 
-	valid, err := verifier.Verify(data, signature, publicKey)
+	valid, err := verifier.Verify(data, signature, publicKey, context)
 	if err != nil {
 		return NewPKCS11ErrorFull(CKR_FUNCTION_FAILED,
 			"ML-DSA-87 verification error", err)

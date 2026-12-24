@@ -742,7 +742,7 @@ func referenceSignMLDSA44(seed, message []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer signer.Clean()
-	return signer.Sign(message)
+	return signer.Sign(message, nil)
 }
 
 func referenceSignMLDSA65(seed, message []byte) ([]byte, error) {
@@ -751,7 +751,7 @@ func referenceSignMLDSA65(seed, message []byte) ([]byte, error) {
 		return nil, err
 	}
 	defer signer.Clean()
-	return signer.Sign(message)
+	return signer.Sign(message, nil)
 }
 
 // mustSession resolves a session for building an access context in tests.

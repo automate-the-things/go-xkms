@@ -61,8 +61,8 @@ var mldsaLevelByParameterSet = map[ParameterSetType]int{
 
 // resolveMLDSALevel determines the concrete ML-DSA security level (44, 65 or
 // 87) for an operation naming the v3.2 standard CKM_ML_DSA mechanism, which
-// per §6.67.4 carries no mechanism parameter and takes its parameter set from
-// the key object.
+// takes its parameter set from the key object: its mechanism parameter,
+// CK_SIGN_ADDITIONAL_CONTEXT, names a context string and no level (§6.67.4).
 //
 // CKA_PARAMETER_SET is authoritative. fallbackLen is consulted only when the
 // object carries no readable parameter set, and only a FIPS 204 public key
@@ -138,6 +138,89 @@ func holdsOwnQuantumSignatureMaterial(mechanism *Mechanism, keyObj *Object) bool
 		IsMLDSAMechanism(mechanism.Type) && keyObj.KeyID == ""
 }
 
+// mldsaMechanismContext returns the context string an ML-DSA mechanism names, or
+// nil when it carries no parameter.
+//
+// The C ABI decodes CK_SIGN_ADDITIONAL_CONTEXT into TypedParameter as the
+// context bytes. A parameter that is present but not decoded is refused rather
+// than ignored: the caller would otherwise get a signature over the empty
+// context and no word that the one it named was dropped.
+func mldsaMechanismContext(mechanism *Mechanism) ([]byte, CK_RV) {
+	if mechanism.TypedParameter == nil {
+		if len(mechanism.Parameter) != 0 {
+			return nil, CKR_MECHANISM_PARAM_INVALID
+		}
+		return nil, CKR_OK
+	}
+	context, ok := mechanism.TypedParameter.([]byte)
+	if !ok || len(context) > maxMLDSAContextSize {
+		return nil, CKR_MECHANISM_PARAM_INVALID
+	}
+	return copyBytes(context), CKR_OK
+}
+
+// claimQuantumSignature decides how an ML-DSA mechanism is handled on a key,
+// for quantumSignInit and quantumVerifyInit alike. It returns the context the
+// operation runs under when claimed is true and the answer is CKR_OK.
+//
+// A key that names a backend key is left to the transport, whose request has no
+// field for a context. A context on such a key is refused here, because passing
+// it on would drop it.
+func claimQuantumSignature(mechanism *Mechanism, keyObj *Object) (context []byte, claimed bool, rv CK_RV) {
+	if mechanism == nil || keyObj == nil || !IsMLDSAMechanism(mechanism.Type) {
+		return nil, false, CKR_OK
+	}
+	context, rv = mldsaMechanismContext(mechanism)
+	if rv != CKR_OK {
+		return nil, true, rv
+	}
+	if !holdsOwnQuantumSignatureMaterial(mechanism, keyObj) {
+		if len(context) != 0 {
+			return nil, true, CKR_MECHANISM_PARAM_INVALID
+		}
+		return nil, false, CKR_OK
+	}
+	return context, true, CKR_OK
+}
+
+// setQuantumMessageContext sets the context of one message of a message-based
+// operation (v3.2 §5.14, §5.16). A nil parameter means the message named none
+// and runs under the context of the init call.
+//
+// parameter reads the caller's CK_SIGN_ADDITIONAL_CONTEXT and reports whether it
+// is well formed. It is a function, not the bytes, because the structure holds a
+// pointer: only an operation known to be CKM_ML_DSA may follow it, and any other
+// operation refuses the parameter unread.
+func setQuantumMessageContext(opState *OperationState, parameter func() ([]byte, bool)) CK_RV {
+	var current *[]byte
+	var initial []byte
+	switch op := opState.CryptoOp.(type) {
+	case *QuantumSignOperation:
+		if op != nil {
+			current, initial = &op.context, op.initContext
+		}
+	case *QuantumVerifyOperation:
+		if op != nil {
+			current, initial = &op.context, op.initContext
+		}
+	}
+	if parameter == nil {
+		if current != nil {
+			*current = initial
+		}
+		return CKR_OK
+	}
+	if current == nil || opState.Mechanism != CKM_ML_DSA {
+		return CKR_MECHANISM_PARAM_INVALID
+	}
+	context, ok := parameter()
+	if !ok || len(context) > maxMLDSAContextSize {
+		return CKR_MECHANISM_PARAM_INVALID
+	}
+	*current = copyBytes(context)
+	return CKR_OK
+}
+
 // quantumCryptoManager type-asserts the module's build-tag-gated quantumCrypto
 // field, the same shape kemEncapsulate and verifySigInit use.
 func (m *Module) quantumCryptoManager() (*QuantumCryptoManager, bool) {
@@ -159,8 +242,9 @@ func (m *Module) quantumCryptoManager() (*QuantumCryptoManager, bool) {
 // answer here must finalize it, exactly as it does for a transport-path
 // failure.
 func (m *Module) quantumSignInit(session *Session, mechanism *Mechanism, keyHandle ObjectHandle, keyObj *Object) (bool, CK_RV) {
-	if !holdsOwnQuantumSignatureMaterial(mechanism, keyObj) {
-		return false, CKR_OK
+	context, claimed, rv := claimQuantumSignature(mechanism, keyObj)
+	if !claimed || rv != CKR_OK {
+		return claimed, rv
 	}
 
 	qcm, ok := m.quantumCryptoManager()
@@ -181,7 +265,7 @@ func (m *Module) quantumSignInit(session *Session, mechanism *Mechanism, keyHand
 		return true, FromError(resolveErr)
 	}
 
-	op, initErr := qcm.QuantumSignInit(dispatch, keyHandle, keyObj.KeyID, keyObj.BackendName, seed)
+	op, initErr := qcm.QuantumSignInit(dispatch, keyHandle, keyObj.KeyID, keyObj.BackendName, seed, context)
 	if initErr != nil {
 		return true, FromError(initErr)
 	}
@@ -278,8 +362,9 @@ func (m *Module) quantumSignFinal(session *Session, opState *OperationState) ([]
 // quantumVerifyInit completes C_VerifyInit for a public key that holds its own
 // ML-DSA material, and is the exact counterpart of quantumSignInit.
 func (m *Module) quantumVerifyInit(session *Session, mechanism *Mechanism, keyHandle ObjectHandle, keyObj *Object) (bool, CK_RV) {
-	if !holdsOwnQuantumSignatureMaterial(mechanism, keyObj) {
-		return false, CKR_OK
+	context, claimed, rv := claimQuantumSignature(mechanism, keyObj)
+	if !claimed || rv != CKR_OK {
+		return claimed, rv
 	}
 
 	qcm, ok := m.quantumCryptoManager()
@@ -297,7 +382,7 @@ func (m *Module) quantumVerifyInit(session *Session, mechanism *Mechanism, keyHa
 		return true, FromError(resolveErr)
 	}
 
-	op, initErr := qcm.QuantumVerifyInit(dispatch, keyHandle, keyObj.KeyID, keyObj.BackendName, publicKey)
+	op, initErr := qcm.QuantumVerifyInit(dispatch, keyHandle, keyObj.KeyID, keyObj.BackendName, publicKey, context)
 	if initErr != nil {
 		return true, FromError(initErr)
 	}
@@ -393,7 +478,17 @@ func verifySigInit(quantumCrypto any, mech *Mechanism, keyHandle ObjectHandle, p
 	if !ok || qcm == nil {
 		return nil, NewPKCS11Error(CKR_MECHANISM_INVALID)
 	}
-	return qcm.QuantumVerifyInit(mech, keyHandle, "verifysig", "quantum", publicKey)
+	if mech == nil {
+		return nil, NewPKCS11ErrorWithMessage(CKR_ARGUMENTS_BAD, "mechanism is nil")
+	}
+	var context []byte
+	if IsMLDSAMechanism(mech.Type) {
+		var rv CK_RV
+		if context, rv = mldsaMechanismContext(mech); rv != CKR_OK {
+			return nil, NewPKCS11Error(rv)
+		}
+	}
+	return qcm.QuantumVerifyInit(mech, keyHandle, "verifysig", "quantum", publicKey, context)
 }
 
 // verifySigVerify performs quantum signature-first verification by delegating to

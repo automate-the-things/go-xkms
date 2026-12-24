@@ -5401,15 +5401,21 @@ func (m *Module) SignMessage(sessionHandle SessionHandle, data []byte) ([]byte, 
 
 // SignMessageBegin begins a multiple-part message signing operation.
 // Implements C_SignMessageBegin behavior per PKCS#11 v3.0 specification.
-func (m *Module) SignMessageBegin(sessionHandle SessionHandle) CK_RV {
+//
+// messageContext reads the caller's CK_SIGN_ADDITIONAL_CONTEXT for this message and
+// reports whether it is well formed. Nil means the call carried no parameter,
+// and the message uses the context of the init call. Only a CKM_ML_DSA operation
+// takes one; any other refuses it with CKR_MECHANISM_PARAM_INVALID unread.
+func (m *Module) SignMessageBegin(sessionHandle SessionHandle, messageContext func() ([]byte, bool)) CK_RV {
 	if !m.initialized.Load() {
 		return CKR_CRYPTOKI_NOT_INITIALIZED
 	}
 
-	// The operation should already be initialized via MessageSignInit
-	// This just validates the state is correct
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	// The operation should already be initialized via MessageSignInit. This
+	// validates the state and sets the context of the message, which is a write
+	// to the operation and so takes the lock exclusively.
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	_, session, rv := m.findSession(sessionHandle)
 	if rv != CKR_OK {
@@ -5427,7 +5433,7 @@ func (m *Module) SignMessageBegin(sessionHandle SessionHandle) CK_RV {
 		return CKR_OPERATION_NOT_INITIALIZED
 	}
 
-	return CKR_OK
+	return setQuantumMessageContext(opState, messageContext)
 }
 
 // SignMessageNext continues a multiple-part message signing operation.
@@ -5599,13 +5605,15 @@ func (m *Module) restoreMessageOperation(sessionHandle SessionHandle, opState *O
 
 // VerifyMessageBegin begins a multiple-part message verification operation.
 // Implements C_VerifyMessageBegin behavior per PKCS#11 v3.0 specification.
-func (m *Module) VerifyMessageBegin(sessionHandle SessionHandle) CK_RV {
+//
+// messageContext has the meaning it has for SignMessageBegin.
+func (m *Module) VerifyMessageBegin(sessionHandle SessionHandle, messageContext func() ([]byte, bool)) CK_RV {
 	if !m.initialized.Load() {
 		return CKR_CRYPTOKI_NOT_INITIALIZED
 	}
 
-	m.mu.RLock()
-	defer m.mu.RUnlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	_, session, rv := m.findSession(sessionHandle)
 	if rv != CKR_OK {
@@ -5623,7 +5631,7 @@ func (m *Module) VerifyMessageBegin(sessionHandle SessionHandle) CK_RV {
 		return CKR_OPERATION_NOT_INITIALIZED
 	}
 
-	return CKR_OK
+	return setQuantumMessageContext(opState, messageContext)
 }
 
 // VerifyMessageNext continues a multiple-part message verification operation.
