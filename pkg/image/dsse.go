@@ -189,7 +189,9 @@ type envelopeDigest struct {
 // verifyEnvelope returns nil when any of env's signatures verifies under
 // publicKey. Every check runs through types.SimpleVerifier, and only for a
 // signature every policy permits now (permitSignature): with none permitted
-// it returns the refusal and verifies nothing.
+// it returns the refusal and verifies nothing. Once a permitted digest was
+// tried the error is ErrSignatureInvalid, and a refusal of another digest is
+// only in its text.
 func verifyEnvelope(env *Envelope, publicKey crypto.PublicKey, policies ...*cryptoagility.Policy) error {
 	if len(env.Signatures) == 0 {
 		return &errs.Detail{Err: ErrInvalidEnvelope, Detail: "no signatures"}
@@ -207,17 +209,18 @@ func verifyEnvelope(env *Envelope, publicKey crypto.PublicKey, policies ...*cryp
 	// Each digest is a signature name of its own, so the policies judge each.
 	now := time.Now()
 	permitted := make([]envelopeDigest, 0, len(candidates))
-	var failures []error
+	var refusals []error
 	for _, candidate := range candidates {
 		if err := permitSignature(signatureName(publicKey, candidate.hash), publicKey, now, policies...); err != nil {
-			failures = append(failures, err)
+			refusals = append(refusals, err)
 			continue
 		}
 		permitted = append(permitted, candidate)
 	}
 	if len(permitted) == 0 {
-		return errors.Join(failures...)
+		return errors.Join(refusals...)
 	}
+	var failures []error
 	for _, signature := range env.Signatures {
 		for _, candidate := range permitted {
 			err := types.NewVerifier(&types.VerifyOpts{Hash: candidate.hash}).Verify(publicKey, candidate.digest, signature.Sig)
@@ -227,7 +230,11 @@ func verifyEnvelope(env *Envelope, publicKey crypto.PublicKey, policies ...*cryp
 			failures = append(failures, err)
 		}
 	}
-	return &errs.Joined{Lead: ErrSignatureInvalid, Cause: errors.Join(failures...)}
+	refused := ""
+	if err := errors.Join(refusals...); err != nil {
+		refused = err.Error()
+	}
+	return &errs.Joined{Lead: ErrSignatureInvalid, Detail: refused, Cause: errors.Join(failures...)}
 }
 
 // parseEnvelope decodes an in-toto DSSE envelope.
