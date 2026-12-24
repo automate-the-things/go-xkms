@@ -31,10 +31,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/securityevent"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 func exchangeKey(t *testing.T) *ecdsa.PrivateKey {
@@ -148,11 +153,11 @@ func TestDICEIDevIDExchangeClaimsSets(t *testing.T) {
 }
 
 // TestDICEIDevIDExchange runs the exchange of docs/dice-device-identity/
-// architecture.md for a CSR that carries its evidence, against a real CA: the
-// alias chain is verified by dice.Verify, the CSR key is bound to the alias,
-// and the "dice-idevid" profile issues. The profile itself never sees the
-// nonce or the claims set, so the refusals of the dice-verification row
-// (docs/SPEC.md) are pkg/attestation/dice's, made before the CA is asked.
+// architecture.md for a CSR that carries its evidence, through the signing
+// service with a real CA behind it. The service verifies the alias chain and
+// its claims set, holds the nonce and binds the CSR key to the alias, and the
+// "dice-idevid" profile issues. The test verifies nothing itself, so every
+// refusal here is XKMSService.SignCSR's (docs/SPEC.md, dice-verification).
 func TestDICEIDevIDExchange(t *testing.T) {
 	issuer := newIssuingCA(t, rootOnlyConfig(t, "DICE IDevID Root CA"), nil)
 	nonce := []byte("a-fresh-verifier-nonce")
@@ -179,43 +184,41 @@ func TestDICEIDevIDExchange(t *testing.T) {
 
 	claims := exchangeClaimsV1(t, nonce)
 
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
-		Subject:         pkix.Name{CommonName: "dice-device-1"},
-		ExtraExtensions: []pkix.Extension{tcbInfo},
-	}, aliasKey)
-	require.NoError(t, err)
-	csr, err := x509.ParseCertificateRequest(csrDER)
-	require.NoError(t, err)
-
-	// enroll is the exchange. uccs is the claims set's encoding, carried in a
-	// well-formed UccsEvidence wrapper whatever it holds.
-	enroll := func(t *testing.T, uccs []byte, aliasIssuer *x509.Certificate, aliasSigner *ecdsa.PrivateKey, trusted *x509.Certificate, expected []byte) (*x509.Certificate, error) {
+	// exchange is one signing request, good unless a case changes it. uccs is
+	// the claims set's encoding, carried in a well-formed UccsEvidence wrapper
+	// whatever it holds.
+	type exchange struct {
+		uccs        []byte
+		aliasIssuer *x509.Certificate
+		aliasSigner *ecdsa.PrivateKey
+		csrKey      *ecdsa.PrivateKey
+		trusted     *x509.Certificate
+		nonce       []byte
+	}
+	enroll := func(t *testing.T, change func(*exchange)) (*transport.SignCSRResponse, error) {
 		t.Helper()
-		value, err := asn1.Marshal(struct{ Uccs []byte }{Uccs: uccs})
-		require.NoError(t, err)
-		alias := exchangeCert(t, "DICE Alias", false, aliasKey, aliasIssuer, aliasSigner,
-			tcbInfo, pkix.Extension{Id: dice.OIDUccsEvidence, Value: value})
+		e := exchange{uccs: claims, aliasIssuer: deviceID, aliasSigner: deviceKey, csrKey: aliasKey, trusted: root, nonce: nonce}
+		change(&e)
 
-		roots := x509.NewCertPool()
-		roots.AddCert(trusted)
-		if _, err := dice.Verify([]*x509.Certificate{alias, deviceID}, &dice.VerifyOptions{
-			TrustedRoots:       roots,
-			ExpectedNonce:      expected,
-			RequireMeasurement: true,
-		}); err != nil {
-			return nil, err
-		}
-		if err := attestation.VerifyInvariants(&attestation.Evidence{
-			Format:            attestation.FormatDICE,
-			Leaf:              alias,
-			SubjectSPKI:       csr.RawSubjectPublicKeyInfo,
-			ExpectedChallenge: expected,
-		}); err != nil {
-			return nil, err
-		}
-		return issuer.SignCSR(context.Background(),
-			pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}),
-			&ca.SignOptions{TenantID: e2eTenant, Profile: ca.ProfileNameDICEDeviceIdentity})
+		value, err := asn1.Marshal(struct{ Uccs []byte }{Uccs: e.uccs})
+		require.NoError(t, err)
+		alias := exchangeCert(t, "DICE Alias", false, aliasKey, e.aliasIssuer, e.aliasSigner,
+			tcbInfo, pkix.Extension{Id: dice.OIDUccsEvidence, Value: value})
+		csrDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+			Subject:         pkix.Name{CommonName: "dice-device-1"},
+			ExtraExtensions: []pkix.Extension{tcbInfo},
+		}, e.csrKey)
+		require.NoError(t, err)
+
+		return exchangeService(t, issuer, e.trusted).SignCSR(
+			auth.WithIdentity(context.Background(), &auth.Identity{Subject: "caller", TenantID: e2eTenant}),
+			&transport.SignCSRRequest{
+				CSRPEM:            pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: csrDER}),
+				Profile:           ca.ProfileNameDICEDeviceIdentity,
+				AttestationFormat: attestation.FormatDICE,
+				AttestationChain:  [][]byte{alias.Raw, deviceID.Raw},
+				AttestationNonce:  e.nonce,
+			})
 	}
 
 	for name, uccs := range map[string][]byte{
@@ -223,9 +226,14 @@ func TestDICEIDevIDExchange(t *testing.T) {
 		"version-2": exchangeClaimsV2(t, nonce),
 	} {
 		t.Run("a valid chain with a "+name+" claims set is issued an IDevID carrying its evidence", func(t *testing.T) {
-			cert, err := enroll(t, uccs, deviceID, deviceKey, root, nonce)
+			resp, err := enroll(t, func(e *exchange) { e.uccs = uccs })
 			require.NoError(t, err)
-			assert.Equal(t, csr.RawSubjectPublicKeyInfo, cert.RawSubjectPublicKeyInfo)
+			require.NotNil(t, resp)
+			block, _ := pem.Decode(resp.CertificatePEM)
+			require.NotNil(t, block)
+			cert, err := x509.ParseCertificate(block.Bytes)
+			require.NoError(t, err)
+			assert.True(t, aliasKey.PublicKey.Equal(cert.PublicKey), "the certificate carries the CSR key")
 			got, err := dice.TcbInfoFromCertificate(cert)
 			require.NoError(t, err)
 			assert.Equal(t, info, got)
@@ -233,24 +241,43 @@ func TestDICEIDevIDExchange(t *testing.T) {
 	}
 
 	refused := []struct {
-		name        string
-		uccs        []byte
-		aliasIssuer *x509.Certificate
-		aliasSigner *ecdsa.PrivateKey
-		trusted     *x509.Certificate
-		expected    []byte
-		want        error
+		name   string
+		change func(*exchange)
+		want   []error
 	}{
-		{"a wrong nonce", claims, deviceID, deviceKey, root, []byte("another-verifier-nonce"), dice.ErrNonceMismatch},
-		{"a chain whose alias another key signed", claims, impostor, otherKey, root, nonce, dice.ErrChainVerificationFailed},
-		{"a chain to a root that is not trusted", claims, deviceID, deviceKey, otherRoot, nonce, dice.ErrChainVerificationFailed},
-		{"a malformed claims set", claims[:len(claims)/2], deviceID, deviceKey, root, nonce, dice.ErrMalformedClaimsSet},
+		{"a wrong nonce", func(e *exchange) { e.nonce = []byte("another-verifier-nonce") }, []error{xkms.ErrAttestationStale}},
+		{"no nonce", func(e *exchange) { e.nonce = nil }, []error{xkms.ErrAttestationStale}},
+		{"an alias another key signed", func(e *exchange) { e.aliasIssuer, e.aliasSigner = impostor, otherKey }, []error{xkms.ErrAttestationVerificationFailed}},
+		{"a chain to a root that is not trusted", func(e *exchange) { e.trusted = otherRoot }, []error{xkms.ErrAttestationVerificationFailed}},
+		{"a truncated claims set", func(e *exchange) { e.uccs = claims[:len(claims)/2] }, []error{xkms.ErrAttestationVerificationFailed}},
+		{"a CSR for another key", func(e *exchange) { e.csrKey = otherKey }, []error{xkms.ErrAttestationKeyNotBound}},
 	}
 	for _, tc := range refused {
 		t.Run(tc.name+" is refused", func(t *testing.T) {
-			cert, err := enroll(t, tc.uccs, tc.aliasIssuer, tc.aliasSigner, tc.trusted, tc.expected)
-			require.ErrorIs(t, err, tc.want)
-			assert.Nil(t, cert)
+			resp, err := enroll(t, tc.change)
+			for _, want := range tc.want {
+				assert.ErrorIs(t, err, want)
+			}
+			assert.Nil(t, resp)
 		})
 	}
+}
+
+// exchangeService is a signing service with a software backend that issues
+// from issuer and anchors DICE evidence at trusted.
+func exchangeService(t *testing.T, issuer ca.TrustedCA, trusted *x509.Certificate) *xkms.XKMSService {
+	t.Helper()
+	sw, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+	require.NoError(t, err)
+	backend, err := xkms.New(&xkms.BackendConfig{Backend: sw, CertStorage: storage.NewMemory()})
+	require.NoError(t, err)
+	svc, err := xkms.NewService(&xkms.ServiceConfig{Backends: map[string]xkms.Backend{"software": backend}})
+	require.NoError(t, err)
+	signer, ok := issuer.(*ca.CA)
+	require.True(t, ok, "the issuing CA is %T", issuer)
+	svc.SetCA(signer)
+	require.NoError(t, svc.SetAttestationVerifiers(map[string]*attestation.Verifier{
+		attestation.FormatDICE: attestation.NewVerifier([]*x509.Certificate{trusted}),
+	}))
+	return svc
 }
