@@ -937,8 +937,9 @@ enabled and no anchor (`config.ErrACMEDeviceAttestNoAnchors`,
 
 ## DICE device registry
 
-A DICE alias certificate is signed by the key it carries, so on its own it
-vouches only for itself: any host can mint one for a key it generated and name
+A DICE alias certificate is signed by the device's own DeviceID key, which is
+the key it carries or the key that certified it, so on its own it vouches only
+for itself: any host can mint one for a key it generated and name
 any device's UEID. What says which key belongs to a device is the device's
 **provisioning record**, written when the device is provisioned, outside any
 field host (`pkg/acme/challenges/device-attest-01/registry.go`).
@@ -1669,7 +1670,7 @@ admin plane's issuance tenant, separate from the key-management tenant model in
 
 | Type | Fields that matter |
 |---|---|
-| `Tenant` | `ID`, `Name`, `Status` (the CA record's internal `deleted` marker; the tenant status a caller sets and filters on is go-qrdb's: `UpdateTenantStatus` moves it through go-qrdb's `UpdateTenant` (platform callers only, else `*PlatformScopeError`, REST 403) and a `ListTenants` status filter matches it; an unknown status returns `*InvalidTenantStatusError` (`errors.Is` `ErrTenantStatusInvalid`), REST 400 `urn:trusted-ca:error:tenant-status-invalid`, and a move go-qrdb does not allow `*TenantStatusTransitionError` (`ErrTenantStatusTransition`), REST 409 `urn:trusted-ca:error:tenant-status-transition`; the REST and QUIC client adapters send both and map the two problem types back to those typed errors, the MCP adapter (`admin.updateTenantStatus`, -32602/-32004) and the gRPC adapter (`UpdateTenantStatus` RPC, InvalidArgument/Aborted) do the same from the error text; the sdk/go admin client (`TenantCA().UpdateTenantStatus`, `Tenant().List` with `Status`) sends both, and the admin GUI API, through it, answers an unknown status 400 `INVALID_TENANT_STATUS`, a tenant-scoped caller 403 `FORBIDDEN`, a disallowed move 409 `TENANT_STATUS_TRANSITION` and a missing tenant 404 `NOT_FOUND`), `RootCA` (nil = issue under the global CA), `IntermediateCAs`, `DefaultIntermediateCAID`, `Settings` |
+| `Tenant` | `ID`, `Name`, `Status` (the CA record's internal `deleted` marker; the tenant status a caller sets, filters on and reads from the admin service (`GetTenant`, `ListTenants`, `UpdateTenant`) is go-qrdb's: `UpdateTenantStatus` moves it through go-qrdb's `UpdateTenant` (platform callers only, else `*PlatformScopeError`, REST 403) and a `ListTenants` status filter matches it; an unknown status returns `*InvalidTenantStatusError` (`errors.Is` `ErrTenantStatusInvalid`), REST 400 `urn:trusted-ca:error:tenant-status-invalid`, and a move go-qrdb does not allow `*TenantStatusTransitionError` (`ErrTenantStatusTransition`), REST 409 `urn:trusted-ca:error:tenant-status-transition`; the REST and QUIC client adapters send both and map the two problem types back to those typed errors, the MCP adapter (`admin.updateTenantStatus`, -32602/-32004) and the gRPC adapter (`UpdateTenantStatus` RPC, InvalidArgument/Aborted) do the same from the error text; the sdk/go admin client (`TenantCA().UpdateTenantStatus`, `Tenant().List` with `Status`) sends both, and the admin GUI API, through it, answers an unknown status 400 `INVALID_TENANT_STATUS`, a tenant-scoped caller 403 `FORBIDDEN`, a disallowed move 409 `TENANT_STATUS_TRANSITION` and a missing tenant 404 `NOT_FOUND`, and passes the tenant list's `status` query as the filter), `RootCA` (nil = issue under the global CA), `IntermediateCAs`, `DefaultIntermediateCAID`, `Settings` |
 | `TenantRootCA` (`:67-95`) | `CommonName`, `SerialNumber`, `KeyID`, `KeyAlgorithm`, validity, `Status` (`active` / `pending-rotation` / `revoked`), `CertificatePEM` |
 | `TenantIntermediateCA` (`:100-145`) | the same, plus `ID`, `ParentType` (`global` / `tenant`), `Purpose`, `ChainPEM` |
 | `TenantSettings` (`:148-183`) | `MaxCertificates`, `MaxAccounts`, `AllowedKeyAlgorithms`, `AllowedChallengeTypes`, `CertificateValidityDays`, `RequireEAB`, `AllowEndorse01`, `AllowEnroll01`, `ComplianceConfig`, `CustomMetadata` |

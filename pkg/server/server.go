@@ -187,8 +187,8 @@ type Server struct {
 	sshOnce   sync.Once
 
 	// xkmsService is the composed XKMS service injected into every transport
-	// constructor. It is resolved once from the package singleton at the
-	// composition root (New) and threaded through dependency injection from
+	// constructor. It is the server's own service (ownService), set once at
+	// the composition root (New) and threaded through dependency injection from
 	// there; transports never call xkms.Get() themselves. It is nil when the
 	// service has not been initialized, and transports preserve the
 	// ErrNotInitialized contract in that case.
@@ -291,9 +291,14 @@ type Server struct {
 	// resolution instead of re-deriving (or consulting the singleton).
 	defaultBackendName string
 
-	// initializedService is the xkms singleton initializeBackends created
-	// over s.backends, nil when it found one already there. closeBackends
-	// releases it, so the singleton never outlives the backends it serves.
+	// ownService is the xkms service initializeBackends built over
+	// s.backends. Every subsystem is wired into it, and only into it.
+	ownService *xkms.XKMSService
+
+	// initializedService is ownService when initializeBackends installed it
+	// as the process-wide service, nil when another module's was installed
+	// first. closeBackends releases it, so the singleton never outlives the
+	// backends it serves.
 	initializedService *xkms.XKMSService
 
 	// webauthnService is the single WebAuthn relying-party service shared
@@ -575,6 +580,11 @@ type Server struct {
 	// the admin surface) supplies its own ServiceModule this way instead of
 	// xkms hosting a second embedded node.
 	extraModules []qrdbserver.ServiceModule
+
+	// nodeOptionsObserver, when set, receives the go-qrdb server and node
+	// options the bring-up passes to the node constructor. Only tests set
+	// it (host_node_test.go: the options xkmsd passes may not shrink).
+	nodeOptionsObserver func([]qrdbserver.ServerOption, []qrdbnode.NodeOption)
 
 	// attestedCallerPolicy is the embedder's attested-caller gate policy, set
 	// via WithAttestedCallerPolicy. attestation.peer_gate decides whether a
@@ -1112,8 +1122,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 
 	// Build the attestation Verifier's tenant-scoped store and Appraiser;
 	// the XKMSService composition below wires it.
-	appraiserService, _ := xkms.Get()
-	attestationAppraiser, err := s.buildAttestationAppraiser(appraiserService)
+	attestationAppraiser, err := s.buildAttestationAppraiser(s.ownService)
 	if err != nil {
 		cancel()
 		s.closeBackends()
@@ -1180,24 +1189,18 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "first-boot", Err: err}
 	}
 
-	// Wire all subsystems into the XKMSService singleton so it implements
-	// the full embedded.XKMSServicer interface for in-process SDK access.
-	// The resolved service is also captured on the server so the transport
-	// constructors receive it via dependency injection.
-	if svc, err := xkms.Get(); err == nil {
+	// Wire all subsystems into the server's own XKMSService so it implements
+	// the full embedded.XKMSServicer interface for in-process SDK access
+	// (through the singleton, when the server installed it there). The
+	// service is also captured on the server so the transport constructors
+	// receive it via dependency injection.
+	if svc := s.ownService; svc != nil {
 		// The store-backed features publish through the same compose path an
 		// embedding host's module uses. The tenant password manager is built
 		// before the service is published so the REST surface (which reads
 		// s.passwordManager) never observes it half-composed.
 		stores := s.composedStores()
 
-		// Published under the lock: with the unified API server enabled the
-		// embedded node serves module RPCs concurrently with this
-		// composition, and the module resolver reads the reference through
-		// XKMSService.
-		s.mu.Lock()
-		s.xkmsService = svc
-		s.mu.Unlock()
 		s.wireServiceAuthorization(svc)
 		// Those decisions are audited on the transports' sink.
 		svc.SetAuditLogger(s.auditLogger)
@@ -1206,6 +1209,16 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// form qrdb's certificate-to-tenant rule reads (go-xkms#1240).
 		svc.SetSPIFFETrustDomain(s.TrustDomain())
 		stores.Wire(svc)
+		// Published under the lock, and only once the stores, the key-use
+		// policy store and audit sink among them, are wired: with the
+		// unified API server enabled the embedded node serves module RPCs
+		// concurrently with this composition, and the module resolver reads
+		// the reference through XKMSService. A request that reached the
+		// service before its key policies were wired could be admitted
+		// unchecked.
+		s.mu.Lock()
+		s.xkmsService = svc
+		s.mu.Unlock()
 		if s.tokenIssuer != nil {
 			// So DisableUser/DeleteUser can revoke every refresh-token
 			// session an affected account holds the moment the lifecycle
@@ -1350,6 +1363,7 @@ func (s *Server) composedStores() *compose.Stores {
 		TrustRoots:      s.trustRoots,
 		Devices:         devices,
 		KeyPolicies:     s.keyPolicies,
+		KeyUseAudit:     s.auditLogger,
 		CryptoPolicies:  s.cryptoPolicies,
 		OIDCCredentials: s.oidcCredentials,
 	}
@@ -1579,20 +1593,23 @@ func (s *Server) initializeKeyStore() error {
 	defaultBackend := xkms.ResolveDefaultBackend(configuredDefault, s.backends)
 	s.defaultBackendName = defaultBackend
 
-	// Initialize the global xkms service with the keystores. The resolved
-	// service is captured on the server in New() and injected into every
-	// transport constructor; the singleton exists for embedded SDK access.
+	// Build the server's own xkms service over its keystores. New() wires
+	// every subsystem into it and injects it into every transport
+	// constructor. It becomes the process-wide service (for embedded SDK
+	// access) only when no other module installed one first; when one is
+	// installed the server serves its own beside it and never wires into,
+	// releases or closes the other module's.
 	serviceConfig := &xkms.ServiceConfig{
 		Backends:       s.backends,
 		DefaultBackend: defaultBackend,
 	}
-	_, noService := xkms.Get()
-	if err := xkms.Initialize(serviceConfig); err != nil {
+	svc, err := xkms.NewService(serviceConfig)
+	if err != nil {
 		return &ErrServiceInit{Service: "xkms service", Err: err}
 	}
-	if noService != nil {
-		// No service before this call: the one Initialize built is ours.
-		s.initializedService, _ = xkms.Get()
+	s.ownService = svc
+	if xkms.Install(svc) {
+		s.initializedService = svc
 	}
 
 	s.logger.Info("xKMS service initialized",
@@ -3259,7 +3276,7 @@ func (s *Server) start() error {
 	// config.Validate guarantees datastore.mode "standalone" + TLS) and
 	// serves the xkms capability plane through the registered
 	// ServiceModule, behind one authentication chain on every transport.
-	// QUIC is HTTP/3 on the REST port, advertised via Alt-Svc.
+	// HTTP/3 on the REST port (advertised via Alt-Svc) follows rest.http3.
 	// The loopback desktop engine is the one NodeServing() deployment
 	// that does NOT reach this node's own listeners (Config.LoopbackDesktop
 	// -- see buildXKMSQRDBConfig): it forces Protocols.REST on but serves
@@ -3270,7 +3287,7 @@ func (s *Server) start() error {
 			"grpc_port", s.config.Server.GRPCPort,
 			"mcp_port", s.config.Server.MCPPort,
 			"unix", s.config.Protocols.Unix,
-			"quic", "http3 on rest_port")
+			"rest_http3", s.config.REST.HTTP3Enabled())
 	}
 
 	// Loopback desktop engine: serve REST on the injected pre-bound
@@ -4517,9 +4534,10 @@ func (s *Server) closeBackends() {
 	if err := s.closeQRDBStorage(); err != nil {
 		s.logger.Error("Error closing qrdb storage", slog.Any("error", err))
 	}
-	// The singleton this server initialized serves the backends closed
+	// The singleton this server installed serves the backends closed
 	// above: release it, so a failed New or a shutdown leaves no service
-	// pointing at closed backends.
+	// pointing at closed backends. A service another module installed is
+	// not the server's: it stays installed, untouched.
 	if s.initializedService != nil {
 		xkms.Release(s.initializedService)
 		s.initializedService = nil
