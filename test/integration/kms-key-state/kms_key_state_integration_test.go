@@ -34,6 +34,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -67,6 +68,7 @@ func newFixture(t *testing.T) *fixture {
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.Backend{backendName: b},
 		DefaultBackend: backendName,
+		KeyUseAudit:    audittest.Discard{},
 	}))
 	svc, err := xkms.Get()
 	require.NoError(t, err)
@@ -240,7 +242,7 @@ func TestKMSKeyState_DeleteSchedulesTheDefaultWindow(t *testing.T) {
 	requireRefused(t, f, keypolicy.StatusPendingDeletion)
 
 	_, err = f.client.DeleteKey(ctx, backendName, "signer")
-	assert.Error(t, err, "a second delete of a key pending deletion is refused")
+	assert.ErrorIs(t, err, keypolicy.ErrDeletionPending, "a second delete of a key pending deletion is refused")
 }
 
 func TestKMSKeyState_WindowUnderTheMinimumRefused(t *testing.T) {
