@@ -256,6 +256,14 @@ func TestEnforce_ConcurrentStoreFailureIsNoEmptyPolicy(t *testing.T) {
 	close(stop)
 	<-stopped
 	assert.Zero(t, unrestricted.Load(), "reads that saw no policy store")
+
+	// The loop above always ends on SetCryptoPolicyStore, so with it stopped
+	// a read must return the policy: none of the failures it raced sticks.
+	operator, _, err := svc.enforcedCryptoPolicies(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, operator)
+	require.Len(t, operator.Uses, 1)
+	assert.Equal(t, cryptoagility.UseSignedDocument, operator.Uses[0].Use)
 }
 
 // peMLDSA returns a policy enforcer whose service also has a quantum
