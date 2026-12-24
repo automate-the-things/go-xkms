@@ -941,8 +941,9 @@ enabled and no anchor (`config.ErrACMEDeviceAttestNoAnchors`,
 
 ## DICE device registry
 
-A DICE alias certificate is signed by the key it carries, so on its own it
-vouches only for itself: any host can mint one for a key it generated and name
+A DICE alias certificate is signed by the device's own DeviceID key, which is
+the key it carries or the key that certified it, so on its own it vouches only
+for itself: any host can mint one for a key it generated and name
 any device's UEID. What says which key belongs to a device is the device's
 **provisioning record**, written when the device is provisioned, outside any
 field host (`pkg/acme/challenges/device-attest-01/registry.go`).
