@@ -783,12 +783,7 @@ func TestNew_BackendPINPolicyRefusesBeforeResolvingCredentialReference(t *testin
 			xkms.Reset()
 			defer xkms.Reset()
 			cfg := createMinimalConfig(t)
-			cfg.Backends.PKCS11 = &config.PKCS11Config{
-				Enabled: true,
-				Library: "/usr/lib/softhsm/libsofthsm2.so",
-				Token:   "test",
-				Pin:     &types.SecretValue{Raw: "credential://pkcs11-pin"},
-			}
+			configurePINPolicyPKCS11(cfg, &types.SecretValue{Raw: "credential://pkcs11-pin"})
 			cfg.BackendPIN.Strategy = tc.strategy
 
 			done := make(chan error, 1)

@@ -56,6 +56,36 @@ func TestCreateUser_ForeignTenantDecidedByTarget(t *testing.T) {
 	assert.Equal(t, 1, *created, "a denied create may not create a user")
 }
 
+// TestCreateUser_ForeignTenantRBACDisabled: with RBAC disabled a foreign
+// tenant is still go-qrdb's users:create decision on that tenant: refused
+// with no target authorizer, asked of the target when one is wired.
+func TestCreateUser_ForeignTenantRBACDisabled(t *testing.T) {
+	svc, created, _ := inviteAuthzService(t)
+	system := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "admin", TenantID: qrdbsdk.SystemTenantID})
+	req := &transport.CreateUserRequest{Username: "mallory", WithoutEmailLoginKey: true, TenantID: "tenant-b"}
+
+	resp, err := svc.CreateUser(system, req)
+	require.Error(t, err)
+	assert.Nil(t, resp)
+	var denied *qrdbsdk.PermissionDeniedError
+	assert.True(t, errors.As(err, &denied), "want a PermissionDeniedError, got %v", err)
+	assert.Equal(t, 0, *created, "no user may be created in another tenant with RBAC disabled")
+
+	rec := &targetRecorder{err: &qrdbsdk.PermissionDeniedError{}}
+	svc.SetTenantTargetAuthorizer(rec)
+	t.Cleanup(func() { svc.SetTenantTargetAuthorizer(nil) })
+	_, err = svc.CreateUser(system, req)
+	require.Error(t, err)
+	assert.Equal(t, "tenant-b", rec.tenant)
+	assert.Equal(t, qrdbsdk.PermissionUsersCreate, rec.perm)
+	assert.Equal(t, 0, *created, "the target's refusal must hold with RBAC disabled")
+
+	own := &transport.CreateUserRequest{Username: "alice", WithoutEmailLoginKey: true, TenantID: qrdbsdk.SystemTenantID}
+	_, err = svc.CreateUser(system, own)
+	require.NoError(t, err)
+	assert.Equal(t, 1, *created, "the caller's own tenant stays open with RBAC disabled")
+}
+
 // TestCreateUser_OwnTenantNotAskedOfTarget proves a create in the caller's
 // own tenant, named or left empty, stays the transport gate's decision and
 // is not put to the target-aware authorizer.

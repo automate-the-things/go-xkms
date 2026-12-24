@@ -33,6 +33,18 @@ var (
 	// recognizes it without any wrapping, matching every other backend.
 	ErrKeyNotFound = backend.ErrKeyNotFound
 
+	// ErrUnassignedLegacyKey is returned to a tenant whose key name has a
+	// metadata record stored under its bare CN before keys were bound to
+	// their tenant (go-xkms#2636) that Config.LegacyTenantKeys does not
+	// assign to any tenant. It must not satisfy
+	// errors.Is(err, backend.ErrKeyNotFound): a get-or-create caller would
+	// otherwise create a new key that hides the old one. The operator
+	// clears it by assigning the CN to the tenant that created it
+	// (legacy_tenant_keys) or, when the key is the operator's own, by
+	// listing it in operator_keys. Never assign an operator key to a
+	// tenant: that tenant would get full use of it, delete included.
+	ErrUnassignedLegacyKey = errors.New("awskms: key stored before tenant binding is not assigned to a tenant (legacy_tenant_keys)")
+
 	// ErrKeyRetrievalFailed is returned when DescribeKey fails for a reason
 	// other than the key genuinely not existing -- throttling, a network
 	// fault, or an IAM/authorization failure. It must not satisfy
@@ -44,6 +56,11 @@ var (
 	// missing a field the backend depends on (e.g. CreateKey without
 	// KeyMetadata.KeyId).
 	ErrMalformedResponse = errors.New("awskms: malformed AWS KMS response")
+
+	// ErrAdoptedKeyMismatch is returned by AdoptKey when the KMS key under
+	// the alias is not the key asked for: another spec, another usage, or a
+	// key that is not enabled. No record is written for it.
+	ErrAdoptedKeyMismatch = errors.New("awskms: the KMS key under the alias is not the key asked for")
 
 	// ErrUnsupportedKeyType is returned when an unsupported key type is requested.
 	ErrUnsupportedKeyType = errors.New("awskms: unsupported key type")

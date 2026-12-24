@@ -56,7 +56,8 @@ const tenantLoginCAIntentID = tenantLoginCAKeyCN + ":intent"
 
 // tenantLoginCAProvenanceWait bounds how long adoption waits for another
 // node's provisioning pass to record the provenance of a key it just made.
-const tenantLoginCAProvenanceWait = 2 * time.Second
+// A variable so a test can shorten it.
+var tenantLoginCAProvenanceWait = 2 * time.Second
 
 // tenantLoginCALockPrefix prefixes the go-qrdb lease key of a tenant's
 // provisioning lock.
@@ -868,10 +869,17 @@ func (f *tenantCAKeyFactory) ensureTenant(ctx context.Context, tenantID string) 
 		return fmt.Errorf("tenant login CA key factory: tenant %q: provisioning lock: %w", tenantID, err)
 	}
 	err = f.generateTenantLoginCAKey(ctx, base, scoped, tenantID, attrs)
+	if err != nil && !errors.Is(err, backend.ErrKeyAlreadyExists) {
+		return fmt.Errorf("tenant login CA key factory: generate key for tenant %q: %w", tenantID, err)
+	}
+	if confirmErr := held.Confirm(ctx); confirmErr != nil {
+		// The lease expired while the generate ran: another pass may hold
+		// the lock now, and it adopts the key this pass made, or made the
+		// key this pass collided with. Confirm asks the lease service: the
+		// renewer may not have seen the expiry yet.
+		return fmt.Errorf("tenant login CA key factory: tenant %q: provisioning lock: %w", tenantID, confirmErr)
+	}
 	if err != nil {
-		if !errors.Is(err, backend.ErrKeyAlreadyExists) {
-			return fmt.Errorf("tenant login CA key factory: generate key for tenant %q: %w", tenantID, err)
-		}
 		// A pass that lost the lock while its generate ran made the key:
 		// converge on the persisted key.
 		existing, lookupErr := liveTenantLoginCAKeyAttrs(ctx, f.boundClaims(), base, tenantID)
@@ -879,11 +887,6 @@ func (f *tenantCAKeyFactory) ensureTenant(ctx context.Context, tenantID string) 
 			return fmt.Errorf("tenant login CA key factory: generate key for tenant %q: %w", tenantID, errors.Join(err, lookupErr))
 		}
 		return adoptTenantLoginCAKey(ctx, scoped, tenantID, existing)
-	}
-	if err := held.Check(); err != nil {
-		// The lease expired while the generate ran: another pass may hold
-		// the lock now, and it adopts the key this pass made.
-		return fmt.Errorf("tenant login CA key factory: tenant %q: provisioning lock: %w", tenantID, err)
 	}
 	signer, err := scoped.Signer(ctx, attrs)
 	if err != nil {
@@ -1009,9 +1012,16 @@ func adoptTenantLoginCAKey(ctx context.Context, scoped *xkms.TenantScopedBackend
 		case <-waitCtx.Done():
 			// No pass finished it in time. If this path recorded its intent
 			// before generating, the key is an interrupted provisioning:
-			// finish it over the same key. Otherwise it was not made here.
+			// finish it over the same key.
 			if tenantLoginCAIntentRecorded(ctx, scoped) {
 				return finishTenantLoginCAKey(ctx, scoped, tenantID, signer)
+			}
+			// A pass saves the provenance before it deletes its intent, so
+			// with no intent left, the pass may have finished since the
+			// last poll: look once more before calling the key a collision
+			// (#3300). Otherwise it was not made here.
+			if tenantLoginCAKeyProvisioned(ctx, scoped, signer.Public()) {
+				return ensureTenantLoginCACert(ctx, scoped, tenantID, signer)
 			}
 			return fmt.Errorf("tenant %q: %w", tenantID, errTenantLoginCAKeyCollision)
 		case <-ticker.C:
@@ -1350,6 +1360,18 @@ func tenantLoginCAKeyAttrs(ctx context.Context, base xkms.Backend, tenantID stri
 			found := *attrs
 			if found.TenantID == "" {
 				found.TenantID = tenantID
+			}
+			// A key another pass is storing right now can be listed before
+			// it is whole: the PKCS#8 provider stores the key, then the
+			// record that carries its tenant, and a listing between the two
+			// parses the tenant from the identifier as a partition. Those
+			// attributes name no key (#3290). Such an entry is resolved by
+			// the exact lookup below, which reads the stored key itself. Any
+			// other signer failure is not absence: a retained cloud KMS key
+			// with no enabled version is still the tenant's key.
+			if _, err := xkms.NewTenantScopedBackend(base, tenantID).Signer(ctx, &found); err != nil &&
+				(errors.Is(err, backend.ErrKeyNotFound) || errors.Is(err, xkms.ErrKeyNotFound)) {
+				continue
 			}
 			return &found, nil
 		}

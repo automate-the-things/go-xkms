@@ -1,6 +1,6 @@
 # Workload Identity — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `workload-identity` · Repo: `go-xkms` · Last verified: 2026-12-08
+> **Status: NORMATIVE** · Feature: `workload-identity` · Repo: `go-xkms` · Last verified: 2026-12-16
 
 The contract is `docs/SPEC.md` row `workload-identity`. The tenant is the SPIFFE
 trust domain: a tenant identity is `spiffe://<tenant>/<kind>/<name>`, and the
@@ -15,7 +15,7 @@ login verifies under, and no tenant may be that trust domain.
 | `spiffe.BuildURI(clusterTrustDomain, tenantID, kind, name)` | `pkg/spiffe/spiffe.go:146` | Builds `spiffe://<tenant>/<kind>/<name>`. The cluster trust domain must be valid, and a tenant equal to it is `ErrTenantIsClusterTrustDomain` (`pkg/spiffe/spiffe.go:54`). A tenant that is not a trust-domain name is refused (`pkg/spiffe/spiffe.go:97`). Kind is `user` or `svc` (`pkg/spiffe/spiffe.go:69`, `:72`); name is one path segment. |
 | `spiffe.ParseID(u)` | `pkg/spiffe/spiffe.go:165` | Reads a tenant identity back. A URI that is not two path segments of a known kind is skipped (`ok=false`, no error); a malformed tenant is an error. |
 | `spiffe.TenantFromURIs(uris, clusterTrustDomain)` | `pkg/spiffe/spiffe.go:206` | Finds the one tenant identity among the SANs. The cluster trust domain as tenant, or two different tenants, is an error (fail-closed). |
-| `(*CA).SignCSRWithSPIFFE(ctx, csrPEM, profile, validityDays, trustDomain, tenantID, kind, name)` | `pkg/ca/service_adapter.go:63` | Signs a CSR stamped with the tenant identity under the cluster trust domain. Kind defaults to `user`; name defaults to the subject CN. The same signature is on `pkg/ca/provider` and the `sdk/go` CA. |
+| `(*CA).SignCSRWithSPIFFE(ctx, csrPEM, profile, validityDays, trustDomain, tenantID, kind, name)` | `pkg/ca/service_adapter.go:62` | Signs a CSR stamped with the tenant identity under the cluster trust domain. Kind defaults to `user`; name defaults to the subject CN. The same signature is on `pkg/ca/provider` and the `sdk/go` CA. |
 | `SignOptions` / `CertificateRequest` `SPIFFETrustDomain`, `TenantID`, `SPIFFEKind`, `SPIFFEName` | `pkg/ca/types.go` | `SPIFFETrustDomain` with `TenantID` requests the SAN (`pkg/ca/ca.go:2026`). `TenantID` always stamps OU[0] (`StampTenant`, `pkg/ca/tenant_subject.go:22`) and records ownership for revocation. |
 
 ## Invariants
@@ -39,7 +39,7 @@ login verifies under, and no tenant may be that trust domain.
   refuses with `ErrNameConstraintViolation` before signing. Tenant CAs created
   through the ACME admin service carry the tenant as their only permitted URI
   domain, in a critical name constraints extension (`CreateTenantRootCA`,
-  `CreateTenantIntermediateCA`, `pkg/acme/admin/tenant_service.go:850`, `:1024`), under the tenant's own root
+  `CreateTenantIntermediateCA`, `pkg/acme/admin/tenant_service.go:861`, `:1035`), under the tenant's own root
   or the platform root, so a tenant CA cannot issue another trust domain's
   SPIFFE ID even when it chains to the shared platform root; DNS, IP and email
   names stay unconstrained
@@ -83,7 +83,7 @@ login verifies under, and no tenant may be that trust domain.
   `id` (`TestCreateTenant_RefusesNonTrustDomainID`,
   `TestCreateTenant_RefusesClusterTrustDomain`). Tenant CA creation,
   `CreateTenantRootCA` and `CreateTenantIntermediateCA`
-  (`pkg/acme/admin/tenant_service.go:780`, `:923`), refuses the same IDs as a
+  (`pkg/acme/admin/tenant_service.go:791`, `:934`), refuses the same IDs as a
   malformed input on field `tenant_id` before any key is generated, which
   covers a tenant created directly in go-qrdb
   (`TestCreateTenantCA_RefusesNonTrustDomainID`,
@@ -94,7 +94,7 @@ login verifies under, and no tenant may be that trust domain.
   With no trust domain set the equality check is skipped.
   go-qrdb's own plain create path is still open: go-qrdb v0.58.7-alpha (the
   version go-xkms pins) refuses such an ID on its onboarding path
-  (`OnboardTenant`, `pkg/service/tenant_onboarding.go:349`,
+  (`OnboardTenant`, `pkg/service/tenant_onboarding.go:350`,
   `tenant.ValidateTenantIDTrustDomain`) but not on
   `TenantService.CreateTenant` (`pkg/tenant/service.go:926`), which checks
   only the ID shape. go-xkms refuses such a tenant's CA and its SVID before
@@ -109,7 +109,7 @@ profile (draft-aaron-acme-profiles).
 - **Profile.** The directory lists `x509-svid` in `meta.profiles`
   (`pkg/acme/server/handlers/directory.go:54`, from `orderProfiles`,
   `pkg/acme/server/handlers/order_svid.go:36`). A newOrder naming any other
-  profile is `invalidProfile` (`pkg/acme/server/handlers/new_order.go:82`).
+  profile is `invalidProfile` (`pkg/acme/server/handlers/new_order.go:85`).
 - **Identifier.** The order names exactly one `spiffe` identifier
   (`common.AuthzTypeSPIFFE`, `pkg/acme/common/types.go:42`) in canonical form,
   `spiffe://<tenant>/svc/<name>` (`svidIdentity`, `order_svid.go:70`).

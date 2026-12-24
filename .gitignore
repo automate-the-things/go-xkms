@@ -29,7 +29,6 @@ coverage.out
 # `npm run test:coverage`, never source (#454).
 /sdk/ts/coverage/
 /sdk/ts/svelte-auth/coverage/
-/web/app/coverage/
 
 # npm dependency trees are installed from the lockfiles, never committed.
 node_modules/
@@ -77,6 +76,7 @@ softhsm2/
 # Audit sink written by the server's default audit path when tests or a
 # local run start it from the repo (zero-byte artifact, never a source file)
 audit-events.ndjson
+audit-events.ndjson.lock
 
 # Node.js / Playwright
 node_modules/
@@ -98,10 +98,6 @@ playwright-report/
 /cmd/pkcs11-module/pkcs11-module
 /cmd/xkmsctl/xkmsctl
 /cmd/xkmsd/xkmsd
-/xkey/cmd/e2eprobe/e2eprobe
-/xkey/cmd/xkey/xkey
-# `go build ./tools/skillgen` from xkey/ writes the binary at the module root
-/xkey/skillgen
 /server
 /x25519-ecdh
 /aes
@@ -134,3 +130,7 @@ gomodauth.env
 # xkey ssh store written into the repo root by a manual run with the data
 # directory set to "ssh" (#453). Runtime state, never source.
 /ssh/
+
+# Python bytecode (from running the CI template tests)
+__pycache__/
+*.pyc

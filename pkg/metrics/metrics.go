@@ -232,6 +232,18 @@ var (
 		[]string{LabelBackend},
 	)
 
+	// KeysRotationOverdue is the number of keys whose rotation policy asks
+	// for automatic rotation, whose next rotation time has passed and which
+	// the last scheduler tick did not rotate: a rotation that failed, or one
+	// left for the next tick by its per-tenant limit.
+	KeysRotationOverdue = promauto.NewGauge(
+		prometheus.GaugeOpts{
+			Namespace: Namespace,
+			Name:      "keys_rotation_overdue",
+			Help:      "Number of keys past their scheduled rotation that the last rotation tick did not rotate",
+		},
+	)
+
 	// CertsTotal tracks the total number of certificates stored in each backend.
 	CertsTotal = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
@@ -383,6 +395,15 @@ func IncrementKeysTotal(backend string) {
 		return
 	}
 	KeysTotal.WithLabelValues(backend).Inc()
+}
+
+// SetKeysRotationOverdue sets the number of keys the last rotation tick
+// left overdue (KeysRotationOverdue).
+func SetKeysRotationOverdue(count float64) {
+	if !enabled.Load() {
+		return
+	}
+	KeysRotationOverdue.Set(count)
 }
 
 // DecrementKeysTotal decrements the keys-total gauge for a backend by one.

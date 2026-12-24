@@ -42,7 +42,10 @@ func hasDisplay() bool {
 // runGUI launches the desktop GUI application with the ACME client service
 // and, when configured, the SDK client for workflow-based operations.
 func runGUI() error {
-	cfg := buildServiceConfig()
+	cfg, err := buildServiceConfig()
+	if err != nil {
+		return err
+	}
 	logger := service.InitLogger(cfg.Logging)
 	svc, err := service.NewService(cfg, logger)
 	if err != nil {

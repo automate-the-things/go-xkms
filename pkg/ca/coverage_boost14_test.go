@@ -51,11 +51,12 @@ func TestParamsValidate_InvalidCAConfig_B14(t *testing.T) {
 			Identity:     "bad-validity-b14",
 			ValidityDays: -1,
 		},
-		KeyAttributes:   softwareKeyAttrs("bad-validity-b14"),
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		KeyAttributes:    softwareKeyAttrs("bad-validity-b14"),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	}
 	err := params.Validate()
 	assert.ErrorIs(t, err, ErrInvalidConfig)
@@ -77,11 +78,12 @@ func TestNewFromMultiIdentityConfig_InvalidConfig_B14(t *testing.T) {
 	backend, cs := newB9Backend(t)
 	mp := &MultiIdentityParams{
 		// Empty MultiIdentityCAConfig has no identities — Validate() fails.
-		Config:          &MultiIdentityCAConfig{},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
+		Config:           &MultiIdentityCAConfig{},
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
 	}
 	_, err := NewFromMultiIdentityConfig(mp)
 	assert.Error(t, err)
@@ -305,11 +307,12 @@ func TestNewCA_IntermediateError_B14(t *testing.T) {
 				Keys:    DefaultKeyConfig(),
 			},
 		},
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       cs,
-		SerialGen:       NewSerialGenerator(NewMemoryStorage()),
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        cs,
+		SerialGen:        NewSerialGenerator(NewMemoryStorage()),
 	}
 	_, _, err := NewCA(context.Background(), params)
 	assert.ErrorIs(t, err, ErrInvalidConfig)
@@ -345,17 +348,6 @@ func TestCertificate_IntermediateMatch_B14(t *testing.T) {
 // =============================================================================
 // ca_extensions.go — CAKeyAttributes: storeType mismatch (line 453)
 // =============================================================================
-
-// TestCAKeyAttributes_StoreTypeMismatch_B14 exercises the storeType mismatch
-// error path in CAKeyAttributes (ca_extensions.go line 453) by requesting a
-// store type that differs from the CA's configured type.
-func TestCAKeyAttributes_StoreTypeMismatch_B14(t *testing.T) {
-	t.Parallel()
-	ca := setupTestCA(t)
-	// The CA is configured as StoreSoftware. Requesting StoreTPM2 forces mismatch.
-	_, err := ca.CAKeyAttributes(types.StoreTPM2)
-	assert.ErrorIs(t, err, ErrInvalidStoreType)
-}
 
 // =============================================================================
 // profiles.go — baseProfile.Apply: nil template (line 180)

@@ -38,6 +38,7 @@ type Config struct {
 	Server      ServerConfig              `yaml:"server"`
 	Protocols   ProtocolsConfig           `yaml:"protocols"`
 	Unix        UnixConfig                `yaml:"unix"`
+	REST        RESTConfig                `yaml:"rest"`
 	Logging     LoggingConfig             `yaml:"logging"`
 	TLS         TLSConfig                 `yaml:"tls"`
 	Auth        AuthConfig                `yaml:"auth"`
@@ -344,8 +345,9 @@ type ServerConfig struct {
 // xkms capability plane through the registered ServiceModule
 // (pkg/apimodule). It therefore requires datastore.mode "standalone" (the
 // node this process hosts) and tls.enabled (qrdb's transports, the Unix
-// socket included, are TLS-only) -- see Validate. QUIC is served as HTTP/3
-// on the REST port (advertised via Alt-Svc).
+// socket included, are TLS-only) -- see Validate. HTTP/3 on the REST port
+// (advertised via Alt-Svc) is decided by rest.http3 (REST.HTTP3Enabled), not
+// by Protocols.QUIC, which the node does not read.
 //
 // The loopback desktop engine (pkg/server/loopback) is local IPC, but it
 // does so by forcing Protocols.REST on for a 127.0.0.1 listener, so this
@@ -371,6 +373,25 @@ type UnixConfig struct {
 	// SocketPath is the path of the embedded qrdb node's TLS Unix listener
 	// (default: the pkg/api/unix default path). Protocols.Unix turns it on.
 	SocketPath string `yaml:"socket_path"`
+}
+
+// RESTConfig contains settings of the REST port the embedded qrdb node
+// serves (server.rest_port, turned on by protocols.rest).
+type RESTConfig struct {
+	// HTTP3 turns the HTTP/3 listener on the REST port on or off. On (the
+	// default, and what a nil value means), the node binds a UDP socket on
+	// the REST port next to the TCP one and advertises it with an Alt-Svc
+	// header. Off (`http3: false`), the REST port is TCP only: no UDP socket
+	// is bound and no response carries Alt-Svc. protocols.quic has no effect
+	// on this listener; this key is what decides.
+	HTTP3 *bool `yaml:"http3,omitempty"`
+}
+
+// HTTP3Enabled reports whether the REST port serves HTTP/3: true unless
+// rest.http3 is explicitly false. Off means TCP only, with no UDP socket
+// and no Alt-Svc header.
+func (r RESTConfig) HTTP3Enabled() bool {
+	return r.HTTP3 == nil || *r.HTTP3
 }
 
 // LoggingConfig controls logging behavior
@@ -567,6 +588,11 @@ type WebAuthnConfig struct {
 	// user-creation path enroll their first passkey; only implicit account
 	// creation is withheld.
 	AllowPublicRegistration *bool `yaml:"allow_public_registration,omitempty"`
+
+	// TenantHosts maps a request host (no port) to the tenant whose relying
+	// party serves logins on it. Each host must be an RP origin host; a login
+	// naming another tenant on a mapped host is decoyed.
+	TenantHosts map[string]string `yaml:"tenant_hosts,omitempty"`
 
 	// JWT settings for token generation after successful authentication
 	JWTKeyID     string   `yaml:"jwt_key_id"`     // Key ID in xkms for JWT signing
@@ -1743,6 +1769,13 @@ func (c *Config) Validate() error {
 	// CN and the node never gets a CA-issued certificate (#2253).
 	if c.TLS.Enabled && c.CA != nil && strings.TrimSpace(c.TLS.ServerCN) == "" && c.TLS.CertFile == "" && c.TLS.KeyFile == "" {
 		return &errs.Message{Msg: "tls.server_cn is required when tls.enabled is true without cert_file/key_file: the CA-issued server certificate needs a Common Name (set it to the external host name)"}
+	}
+
+	// A mistyped root pin fails here, before any store is opened.
+	if c.CA != nil {
+		if err := ca.ValidateExpectedRootSPKI(c.CA.ExpectedRootSPKI); err != nil {
+			return err
+		}
 	}
 
 	// Validate RNG mode

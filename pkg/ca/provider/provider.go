@@ -26,6 +26,47 @@ import (
 	"math/big"
 )
 
+// OfflineSigningRequest is the signing request of one child of an offline
+// root (SPEC row ca-continuity).
+type OfflineSigningRequest struct {
+	// CommonName names the identity the request is for.
+	CommonName string
+	// CSR is the PEM-encoded PKCS#10 request, signed by the identity's key.
+	// It asks for a CA certificate at the identity's path length and, for
+	// the TPM endorsement intermediate, the tcg-kp-EKCertificate usage.
+	CSR []byte
+}
+
+// OfflineRootCA is the part of a CA that works under an offline root: its
+// key never reaches the node, and the CA waits for the certificates the
+// offline root signs for the root's children. The concrete ca.CA type
+// satisfies it.
+type OfflineRootCA interface {
+	// OfflineSigningRequests returns a request for each child of the root
+	// that still waits for its certificate (empty when none waits): one
+	// snapshot of what is awaited, read from the stored hierarchy.
+	OfflineSigningRequests(ctx context.Context) ([]OfflineSigningRequest, error)
+	// ImportIssuedCA takes one certificate the offline root signed, PEM or
+	// DER, and returns the common name of the identity it completes.
+	ImportIssuedCA(ctx context.Context, cert []byte) (string, error)
+	// AwaitingIssuedCA lists the identities still waiting for their
+	// certificate, as the stored hierarchy has them.
+	AwaitingIssuedCA(ctx context.Context) ([]string, error)
+}
+
+// ProfileUsageCA is the part of a CA that resolves an issuance profile name
+// as issuance resolves it, through the CA's profile registry, where a
+// profile can be registered under any name. The concrete ca.CA type
+// satisfies it.
+type ProfileUsageCA interface {
+	// ProfileExtKeyUsage returns the extended key usages of the profile a
+	// certificate issued under name gets: the registered profile's, and
+	// for the empty name the CA's default TLS leaf's (serverAuth and
+	// clientAuth). A name that resolves to no profile issuance would use
+	// is an error.
+	ProfileExtKeyUsage(name string) ([]x509.ExtKeyUsage, error)
+}
+
 // CA defines the Certificate Authority operations that the XKMSService
 // needs. All methods use only stdlib types to avoid import cycles.
 //
@@ -108,19 +149,30 @@ type TCGCA interface {
 	// ekPubDER is DER-encoded public key bytes.
 	IssueEKCertificateRaw(ctx context.Context, commonName, organization string, ekPubDER []byte, tenantID string) (certDER []byte, err error)
 
-	// IssueAKCertificateRaw issues an Attestation Key certificate.
-	// pubDER is DER-encoded public key bytes.
+	// IssueAKCertificateRaw is the direct AK certificate route. It refuses
+	// with ca.ErrTCGAKResidencyRequired and signs nothing: a DER public key
+	// is no proof of TPM residency, and an AK certificate carries the TCG
+	// residency OIDs only after credential activation against a verified EK
+	// (go-xkms#2859).
 	IssueAKCertificateRaw(ctx context.Context, commonName, organization string, pubDER []byte, tenantID string) (certDER []byte, err error)
 
-	// SignTCGCSRIDevIDRaw signs a packed TCG-CSR-IDEVID.
-	// packedCSR is the binary-marshalled TCG_CSR_IDEVID bytes.
-	// Returns IAK cert DER and IDevID cert DER.
+	// SignTCGCSRIDevIDRaw is the direct TCG-CSR-IDEVID signing route. It
+	// refuses with an activation-required error: IAK and IDevID
+	// certificates are issued only through EnrollDeviceRaw and
+	// CompleteDeviceEnrollmentRaw, after credential activation.
 	SignTCGCSRIDevIDRaw(ctx context.Context, commonName, organization string, packedCSR []byte, tenantID string) (iakDER, idevidDER []byte, err error)
 
-	// EnrollDeviceRaw performs TCG device enrollment.
-	// packedCSR is the binary-packed TCG_CSR_IDEVID bytes.
+	// EnrollDeviceRaw is the challenge step of TCG device enrollment.
+	// packedCSR is the binary-packed TCG_CSR_IDEVID bytes. It returns the
+	// pending enrollment's id and the TPM2_MakeCredential challenge.
 	EnrollDeviceRaw(ctx context.Context, commonName, organization string, packedCSR []byte, tenantID string) (
-		iakDER, idevidDER, credBlob, encSecret, plainSecret []byte, err error,
+		enrollmentID string, credBlob, encSecret []byte, err error,
+	)
+
+	// CompleteDeviceEnrollmentRaw is the completion step: it issues the IAK
+	// and IDevID certificates once the activated secret matches.
+	CompleteDeviceEnrollmentRaw(ctx context.Context, enrollmentID string, activatedSecret []byte, tenantID string) (
+		iakDER, idevidDER []byte, err error,
 	)
 
 	// IssueLAKCertificateRaw issues a Local Attestation Key certificate in

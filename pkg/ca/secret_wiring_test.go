@@ -115,11 +115,12 @@ func TestCA_EmptyPassword_AllowedByDefault(t *testing.T) {
 
 	// rootIdentity carries no KeyConfig.Password, so attrs.Password will be nil.
 	root, _, err := NewCA(context.Background(), &Params{
-		Identity:        []Identity{rootIdentity("NoPassword Root CA")},
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		Identity:         []Identity{rootIdentity("NoPassword Root CA")},
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 		// RequireKeyPassword defaults to false — plaintext key is allowed.
 	})
 	require.NoError(t, err, "CA init with empty password must succeed when RequireKeyPassword=false (default)")
@@ -139,6 +140,7 @@ func TestCA_RequireKeyPassword_RejectsEmptyPassword(t *testing.T) {
 		KeyStore:           newInMemoryBackend(t),
 		BackendForStore:    singleBackendFactory(newInMemoryBackend(t)),
 		RevocationStore:    storage.NewMemory(),
+		UnloggedIssuance:   true,
 		CertStore:          newInMemoryCertStore(t),
 		RequireKeyPassword: true,
 	})
@@ -267,6 +269,7 @@ func TestCA_PasswordCleanupKeepsBackendParentPassword(t *testing.T) {
 		KeyStore:           backend,
 		BackendForStore:    singleBackendFactory(backend),
 		RevocationStore:    storage.NewMemory(),
+		UnloggedIssuance:   true,
 		CertStore:          newInMemoryCertStore(t),
 		RequireKeyPassword: true,
 	})
@@ -313,6 +316,7 @@ func TestCA_RequireKeyPassword_ConfiguredPasswordInitializes(t *testing.T) {
 			KeyStore:           backend,
 			BackendForStore:    singleBackendFactory(backend),
 			RevocationStore:    storage.NewMemory(),
+			UnloggedIssuance:   true,
 			CertStore:          newInMemoryCertStore(t),
 			RequireKeyPassword: true,
 		})
@@ -334,6 +338,7 @@ func TestCA_RequireKeyPassword_ConfiguredPasswordInitializes(t *testing.T) {
 			KeyStore:           backend,
 			BackendForStore:    singleBackendFactory(backend),
 			RevocationStore:    storage.NewMemory(),
+			UnloggedIssuance:   true,
 			CertStore:          newInMemoryCertStore(t),
 			RequireKeyPassword: true,
 		})
@@ -428,11 +433,12 @@ func TestCA_New_UnreadableKeyPasswordFails(t *testing.T) {
 			IsRootCA:  true,
 			StoreType: types.StoreSoftware,
 		},
-		KeyAttributes:   keyAttrs,
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		KeyAttributes:    keyAttrs,
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	})
 	require.ErrorIs(t, err, errUnreadablePassword, "construction must fail when the key password cannot be read")
 	assert.Nil(t, instance)

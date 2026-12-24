@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 	"crypto"
+	"crypto/x509"
 	"errors"
 	"fmt"
 
@@ -28,6 +29,10 @@ import (
 // errNoResultKeyStore is returned when attestation.results names a key but
 // xkmsd has no key store to find it in.
 var errNoResultKeyStore = errors.New("no xkms key store")
+
+// errNoTrustRootStore is returned when the attestation appraiser would be
+// built without the platform trust-root store, whose withdrawals it applies.
+var errNoTrustRootStore = errors.New("no platform trust-root store")
 
 // errResultKeyNotFound is returned when the configured backend holds no
 // system key of the configured key id.
@@ -54,6 +59,29 @@ func resultKeyResolver(ctx context.Context, svc *xkms.XKMSService) config.Result
 	}
 }
 
+// endorsementIntermediate is the initialized CA's TPM endorsement
+// intermediate, or nil when the server has no initialized CA or its
+// hierarchy has none.
+// The attestation appraiser classes an EK issued under it as
+// platform-rooted.
+func (s *Server) endorsementIntermediate() (*x509.Certificate, error) {
+	return compose.CAEndorsementIntermediate(s.ca, s.config.CA)
+}
+
+// setEndorsementIntermediate gives appraiser the CA's TPM endorsement
+// intermediate, when it has one. A configured intermediate the CA did not
+// load stops startup rather than classing no EK as platform-rooted.
+func (s *Server) setEndorsementIntermediate(appraiser *appraisal.Appraiser) error {
+	cert, err := s.endorsementIntermediate()
+	if err != nil {
+		return err
+	}
+	if cert != nil && appraiser != nil {
+		appraisal.WithEndorsementIntermediate(cert)(appraiser)
+	}
+	return nil
+}
+
 // buildAttestationAppraiser composes the attestation Verifier xkmsd serves:
 // the tenant-scoped endorsement, reference-value and signing-key store over
 // the appraisal database on the server's datastore, and the Appraiser over
@@ -78,6 +106,16 @@ func (s *Server) buildAttestationAppraiser(svc *xkms.XKMSService) (*appraisal.Ap
 	if resultIssuer != nil {
 		issuer = resultIssuer
 	}
+	// The platform trust-root store, opened before this call, is
+	// authoritative over the tenant's ak-root and ek-root endorsements: a
+	// root it has withdrawn anchors nothing. Without it the appraiser would
+	// trust a withdrawn root, so the build stops, as compose.Build's does.
+	if s.trustRoots == nil {
+		return nil, errNoTrustRootStore
+	}
+	// The appraiser consults the platform trust-root store svc serves,
+	// resolved on each appraisal, so a store wired in place of another is
+	// the one a withdrawal is read from (docs/SPEC.md trust-root-list-sync).
 	appraiser, err := compose.BuildAttestationAppraiser(daos, svc, issuer)
 	if err != nil {
 		return nil, &ErrStorageCreate{Resource: "attestation appraisal storage", Err: err}

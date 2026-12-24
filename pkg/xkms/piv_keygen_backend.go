@@ -104,6 +104,9 @@ func newBackendPIVKeyGenerator(backend Backend, storeType types.StoreType) *back
 // GeneratePIVKey generates a new key for the given PIV slot using the configured backend.
 // An empty algorithm defaults to "ecdsap256".
 func (g *backendPIVKeyGenerator) GeneratePIVKey(slot pivcert.PIVSlot, algorithm string, cn string) (crypto.Signer, error) {
+	if err := refuseReservedKey(cn); err != nil {
+		return nil, err
+	}
 	if algorithm == "" {
 		algorithm = "ecdsap256"
 	}
@@ -256,6 +259,9 @@ var _ PIVKeyGenerator = (*backendPIVKeyGenerator)(nil)
 // the operation, produces ErrPIVImportNotSupported so the refusal is
 // reportable rather than mistaken for success.
 func (g *backendPIVKeyGenerator) ImportPIVKey(ctx context.Context, slot pivcert.PIVSlot, algorithm string, cn string, key crypto.PrivateKey) (crypto.Signer, error) {
+	if err := refuseReservedKey(cn); err != nil {
+		return nil, err
+	}
 	builder, ok := pivAlgorithmDispatch[algorithm]
 	if !ok {
 		return nil, ErrPIVInvalidAlgorithm

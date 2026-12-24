@@ -14,9 +14,14 @@
 package policy
 
 import (
+	"bytes"
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"errors"
+	"strconv"
+
+	"github.com/google/go-tpm/tpm2"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
@@ -27,12 +32,24 @@ import (
 // UpdateBranch updates the policy's branch named branch from signed
 // reference values rather than the live PCRs. corim is a COSE_Sign1 signed
 // CoRIM that must verify under the configured reference signer at the
-// service clock's time. The values of the branch's pcr condition become those
+// service clock's time. The values of the PCRs the CoRIM covers become those
 // attestation.PredictPCRs predicts the platform will hold once the images
-// the CoRIM describes are booted, and the branch records the CoRIM as its
-// Reference. Like UpdatePolicy, it then moves the scope's counter to its next
-// epoch and re-signs every approved policy of the scope at it; the policy's
-// other branches keep their values.
+// the CoRIM describes are booted, every other PCR of the condition keeps its
+// approved value, and the branch records the CoRIM as its Reference (see
+// predictPCRs, which also covers the SHA-1 bank). An uncovered PCR keeps its
+// value only while the branch holds an approval the policy authority signed
+// at the scope's epoch over its stored values; a revoked branch, or one whose
+// record no longer matches its approval, is updated only from a CoRIM that
+// covers every PCR of the branch (ErrUncoveredPCRUnauthenticated). A CoRIM
+// that states no digests in the branch's bank is refused with
+// ErrPCRBankNotReferenced. Like ReapprovePolicy, it then
+// moves the scope's counter to its next epoch and re-signs every approved
+// branch of the scope at it, the named branch included; the policy's other
+// branches keep their values, and a branch revoked with the policy, a password
+// or locality recovery branch included, stays revoked: an update restores the
+// named branch alone. Every update needs a signed CoRIM: no branch, and so no
+// branch revoked with its policy, is re-approved without one, and an update
+// naming a branch with no pcr condition is refused with ErrNoPCRCondition.
 func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
 	if s.referenceSigner == nil {
 		return nil, ErrNoReferenceSigner
@@ -42,13 +59,20 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 		return nil, err
 	}
 	defer unlock()
-	b := p.branch(branch)
-	if b == nil {
+	idx := p.branchIndex(branch)
+	if idx < 0 {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoSuchBranch}
 	}
+	b := &p.Branches[idx]
 	c := branchPCRCondition(b)
 	if c == nil {
 		return nil, &InvalidBranchError{Branch: branch, Err: ErrNoPCRCondition}
+	}
+	// The baseline is judged before the branch changes: only values the
+	// authority signed at the scope's epoch may be carried forward.
+	baseline, err := s.authenticatedValues(st, scope, p, idx, c)
+	if err != nil {
+		return nil, err
 	}
 	opts := *s.referenceSigner
 	opts.Now = s.clock()
@@ -56,7 +80,7 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 	if err != nil {
 		return nil, &ReferenceValuesError{Op: "verify the signed CoRIM", Err: err}
 	}
-	values, err := s.predictPCRs(st, c, manifest)
+	values, err := s.predictPCRs(st, c, manifest, baseline)
 	if err != nil {
 		return nil, err
 	}
@@ -73,7 +97,43 @@ func (s *Service) UpdateBranch(ctx context.Context, tenant, name, branch string,
 	if err != nil {
 		return nil, err
 	}
-	return s.resignAll(ctx, st, scope, epoch, p)
+	// The named branch alone is restored: every other branch revoked with
+	// the policy, a recovery branch included, stays revoked.
+	return s.resignAll(ctx, st, scope, epoch, p, func(i int) bool { return i == idx })
+}
+
+// UpdatePolicy is the signed form of the policy update (docs/SPEC.md names
+// it Service.UpdateBranch): it updates the policy's branch named branch from the signed CoRIM corim,
+// exactly as UpdateBranch does. No form of it captures live PCR values.
+func (s *Service) UpdatePolicy(ctx context.Context, tenant, name, branch string, corim []byte) (*Policy, error) {
+	return s.UpdateBranch(ctx, tenant, name, branch, corim)
+}
+
+// ReapprovePolicy re-approves a policy none of whose branches holds a pcr
+// condition (only auth_value or locality conditions), for instance after a
+// revoke: the scope's counter moves to its next epoch and every policy of
+// the scope is re-signed at it, as UpdateBranch does after its CoRIM step.
+// A policy with a pcr condition is refused with ErrPCRConditionNeedsReference
+// in an InvalidBranchError, its recovery branches included: a branch of
+// such a policy is re-approved only by UpdateBranch from a signed CoRIM, so
+// live PCR capture stays unreachable and no unsigned call restores a
+// branch of it.
+func (s *Service) ReapprovePolicy(ctx context.Context, tenant, name string) (*Policy, error) {
+	st, scope, p, unlock, err := s.lockPolicy(ctx, tenant, name)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	for i := range p.Branches {
+		if branchPCRCondition(&p.Branches[i]) != nil {
+			return nil, &InvalidBranchError{Branch: p.Branches[i].Name, Err: ErrPCRConditionNeedsReference}
+		}
+	}
+	epoch, err := s.incrementCounter(st, scope)
+	if err != nil {
+		return nil, err
+	}
+	return s.resignAll(ctx, st, scope, epoch, p, allBranches)
 }
 
 // branchPCRCondition returns b's pcr condition, or nil when it has none.
@@ -89,12 +149,100 @@ func branchPCRCondition(b *Branch) *Condition {
 // predictPCRs predicts the values of c's PCRs from m, against the scope TPM's
 // live values and, on the physical TPM, its boot event log. A vTPM has no
 // boot event log, so only final PCR values can update its branches.
-func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest) (map[uint][]byte, error) {
+//
+// Only the PCRs m covers (a final value or a component) take a predicted
+// value. Every other PCR of c keeps the value c already approves, and only
+// when baseline reports that an approval the policy authority signed covers
+// that value (see authenticatedValues); without one an uncovered PCR is
+// refused with ErrUncoveredPCRUnauthenticated. The CoRIM is the branch's
+// reference, so it must never carry live drift of a PCR it does not
+// describe, nor an unauthenticated stored value, into the approval. A
+// covered set that is empty is refused (attestation.ErrNoReferencedPCR), and
+// a CoRIM that states no digests in the bank read is refused with
+// ErrPCRBankNotReferenced.
+//
+// A SHA-1 branch is predicted in the SHA-256 bank, and is updated only when
+// the CoRIM also authenticates the SHA-1 bank itself (see sha1BankValues):
+// the banks extend independently, so the live SHA-1 values are re-signed only
+// when the CoRIM states SHA-1 values for every covered PCR and the live ones
+// equal them. Otherwise the update is refused.
+func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest, baseline bool) (map[uint][]byte, error) {
 	bank, err := pkgtpm2.ParsePCRBankAlgID(c.Bank)
 	if err != nil {
 		return nil, &InvalidPCRBankError{Bank: c.Bank}
 	}
-	live, err := readPCRs(st.tpm.TPM, st.name, c.Bank, c.PCRs)
+	predictBank, predictName := bank, c.Bank
+	legacy := bank == tpm2.TPMAlgSHA1
+	if legacy {
+		predictBank, predictName = tpm2.TPMAlgSHA256, "sha256"
+	}
+	predicted, err := s.predictBank(st, c.PCRs, predictBank, predictName, m)
+	if err != nil {
+		return nil, err
+	}
+	hash, err := predictBank.Hash()
+	if err != nil {
+		return nil, &InvalidPCRBankError{Bank: predictName}
+	}
+	covered, err := coveredPCRs(m, hash)
+	if errors.Is(err, refvalue.ErrUnsupportedHash) {
+		err = errors.Join(ErrPCRBankNotReferenced, err)
+	}
+	if err != nil {
+		return nil, &ReferenceValuesError{Op: "read the CoRIM's PCR coverage", Err: err}
+	}
+	if legacy {
+		if predicted, err = sha1BankValues(st, c, m, bank, predicted, covered); err != nil {
+			return nil, err
+		}
+	}
+	out := make(map[uint][]byte, len(c.PCRs))
+	for _, pcr := range c.PCRs {
+		if covered[pcr] {
+			out[pcr] = predicted[pcr]
+			continue
+		}
+		op := "keep the approved value of PCR " + strconv.FormatUint(uint64(pcr), 10)
+		if !baseline {
+			return nil, &ReferenceValuesError{Op: op, Err: ErrUncoveredPCRUnauthenticated}
+		}
+		approved := c.PCRValues[pcr]
+		if len(approved) == 0 {
+			return nil, &ReferenceValuesError{
+				Op:  op,
+				Err: errors.New("the CoRIM does not cover the PCR and the branch approves no value for it"),
+			}
+		}
+		out[pcr] = bytes.Clone(approved)
+	}
+	return out, nil
+}
+
+// authenticatedValues reports whether branch i of p (whose pcr condition is
+// c) holds an approval the policy authority signed at the scope's epoch, and
+// c's stored values are the ones that approval covers (the PolicyPCR digest
+// it signs is the digest over them). Only then may a signed update carry an
+// uncovered PCR's stored value forward: a registry record is not itself
+// authenticated, and a revoked branch holds no approval at all.
+func (s *Service) authenticatedValues(st *scopeState, scope *Scope, p *Policy, i int, c *Condition) (bool, error) {
+	if !p.approvedAt(i) {
+		return false, nil
+	}
+	counterName, err := st.tpm.TPM.NVIndexName(tpm2.TPMHandle(scope.Counter))
+	if err != nil {
+		return false, &TPMError{Scope: st.name, Op: "read counter name", Err: err}
+	}
+	if !approvalSigned(scope, counterName, p, i, scope.Epoch) {
+		return false, nil
+	}
+	return bytes.Equal(pcrDigest(c.PCRs, c.PCRValues), c.PCRDigest), nil
+}
+
+// predictBank runs attestation.PredictPCRs for pcrs in bank (named name)
+// against the scope TPM's live values and, on the physical TPM, its boot
+// event log.
+func (s *Service) predictBank(st *scopeState, pcrs []uint, bank tpm2.TPMAlgID, name string, m *refvalue.Manifest) (map[uint][]byte, error) {
+	live, err := readPCRs(st.tpm.TPM, st.name, name, pcrs)
 	if err != nil {
 		return nil, err
 	}
@@ -116,6 +264,102 @@ func (s *Service) predictPCRs(st *scopeState, c *Condition, m *refvalue.Manifest
 	out := make(map[uint][]byte, len(predicted))
 	for pcr, value := range predicted {
 		out[uint(pcr)] = value
+	}
+	return out, nil
+}
+
+// sha1BankValues returns the live values in bank (c's bank) of c's covered
+// PCRs once the signed CoRIM m authenticates that bank: m must state, in
+// bank's own hash, a final value for every covered PCR, the live SHA-256
+// values of those PCRs must equal predicted (the values m predicts in that
+// bank), and the live values in bank must be ones m states. Banks extend
+// independently, so a SHA-256 match alone never authenticates SHA-1 values;
+// a CoRIM that states no SHA-1 values (refvalue selects no SHA-1 digest) is
+// refused with a ReferenceValuesError.
+func sha1BankValues(st *scopeState, c *Condition, m *refvalue.Manifest, bank tpm2.TPMAlgID, predicted map[uint][]byte, covered map[uint]bool) (map[uint][]byte, error) {
+	var pcrs []uint
+	for _, pcr := range c.PCRs {
+		if covered[pcr] {
+			pcrs = append(pcrs, pcr)
+		}
+	}
+	op := "update a " + c.Bank + " branch"
+	unauthenticated := errors.New("the CoRIM does not authenticate the " + c.Bank + " bank")
+	hash, err := bank.Hash()
+	if err != nil {
+		return nil, &InvalidPCRBankError{Bank: c.Bank}
+	}
+	stated, err := m.PCRDigests(hash)
+	if errors.Is(err, refvalue.ErrUnsupportedHash) {
+		err = errors.Join(ErrPCRBankNotReferenced, err)
+	}
+	if err != nil {
+		return nil, &ReferenceValuesError{Op: op, Err: errors.Join(unauthenticated, err)}
+	}
+	for _, pcr := range pcrs {
+		if len(stated[int(pcr)]) == 0 {
+			return nil, &ReferenceValuesError{
+				Op:  op,
+				Err: errors.Join(unauthenticated, errors.New("it states no "+c.Bank+" value for PCR "+strconv.FormatUint(uint64(pcr), 10))),
+			}
+		}
+	}
+	anchor, err := readPCRs(st.tpm.TPM, st.name, "sha256", pcrs)
+	if err != nil {
+		return nil, err
+	}
+	for _, pcr := range pcrs {
+		if !bytes.Equal(anchor[pcr], predicted[pcr]) {
+			return nil, &ReferenceValuesError{
+				Op: op,
+				Err: errors.New("the live sha256 value of PCR " + strconv.FormatUint(uint64(pcr), 10) +
+					" is not the one the CoRIM predicts: boot the images it registers first"),
+			}
+		}
+	}
+	live, err := readPCRs(st.tpm.TPM, st.name, c.Bank, pcrs)
+	if err != nil {
+		return nil, err
+	}
+	for _, pcr := range pcrs {
+		if !containsDigest(stated[int(pcr)], live[pcr]) {
+			return nil, &ReferenceValuesError{
+				Op: op,
+				Err: errors.New("the live " + c.Bank + " value of PCR " + strconv.FormatUint(uint64(pcr), 10) +
+					" is not one the CoRIM states"),
+			}
+		}
+	}
+	return live, nil
+}
+
+// containsDigest reports whether want is one of values.
+func containsDigest(values [][]byte, want []byte) bool {
+	for _, v := range values {
+		if bytes.Equal(v, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// coveredPCRs reports the PCRs m states a final value or a component for in
+// hash.
+func coveredPCRs(m *refvalue.Manifest, hash crypto.Hash) (map[uint]bool, error) {
+	finals, err := m.PCRDigests(hash)
+	if err != nil {
+		return nil, err
+	}
+	components, err := m.ComponentDigests(hash)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uint]bool, len(finals)+len(components))
+	for pcr := range finals {
+		out[uint(pcr)] = true
+	}
+	for _, c := range components {
+		out[uint(c.PCR)] = true
 	}
 	return out, nil
 }

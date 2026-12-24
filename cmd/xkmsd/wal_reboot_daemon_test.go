@@ -291,6 +291,21 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 		if client.Timeout <= 0 {
 			t.Fatalf("sealed-window listener never answered the unseal before the deadline")
 		}
+		// The unseal is posted only once the window reports a sealed barrier
+		// on its status verb. A listener that accepts connections can still
+		// answer the unseal 503 while the barrier behind it is not ready, and
+		// a written unseal is never retried; the status verb is safe to ask
+		// again, so it is the readiness the helper waits on.
+		if ready, why := walDaemonSealedWindowReady(client, base); !ready {
+			// The next attempt makes a fresh client: drop this one's idle
+			// connection, or each non-ready answer leaves one behind.
+			client.CloseIdleConnections()
+			if time.Now().After(deadline) {
+				t.Fatalf("sealed window never reported a sealed barrier: %s", why)
+			}
+			time.Sleep(50 * time.Millisecond)
+			continue
+		}
 		// Only an attempt whose request never reached the server is retried:
 		// once the request is written, the sealed window may have taken it.
 		var wrote bool
@@ -316,6 +331,7 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 			}
 			return
 		}
+		client.CloseIdleConnections()
 		if wrote {
 			t.Fatalf("sealed-window unseal sent but not answered: %v", err)
 		}
@@ -324,6 +340,37 @@ func walDaemonUnseal(t *testing.T, storage, base string, done <-chan int) {
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// walDaemonSealedWindowReady asks the sealed window's barrier status verb
+// once. It is ready only when the status answers 200 with a sealed barrier;
+// otherwise why says what it saw, for the failure message at the deadline.
+func walDaemonSealedWindowReady(client *http.Client, base string) (ready bool, why string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/barrier/status", nil)
+	if err != nil {
+		return false, err.Error()
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err.Error()
+	}
+	raw, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return false, err.Error()
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Sprintf("status answered %d %s", resp.StatusCode, raw)
+	}
+	var state struct {
+		Sealed *bool `json:"sealed"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil || state.Sealed == nil || !*state.Sealed {
+		return false, fmt.Sprintf("status answered 200 %s, want a sealed barrier", raw)
+	}
+	return true, ""
 }
 
 // walDaemonUnsealAnswer checks the answer to a written unseal request: only
@@ -340,32 +387,35 @@ func walDaemonUnsealAnswer(status int, body []byte) error {
 // TestDaemon_WALRebootBootFailureKeepsDaemonUp is the daemon-level
 // reproduction of the #2290 restart loop: after a post-unseal boot failure
 // run() must not return, and the daemon must still answer on its listener
-// and report the boot error precisely (stage and encfs cause).
+// and report the boot error precisely (stage and sealed state). Since go-qrdb
+// v0.59 the standalone node re-seals its barrier on a boot-completion
+// failure, as the clustered one does, so the report reads sealed=true: the
+// daemon stays up instead of exiting into a restart loop that needs an unseal
+// per boot.
 func TestDaemon_WALRebootBootFailureKeepsDaemonUp(t *testing.T) {
-	walDaemonBootFailureStaysUp(t, `"sealed":false`)
+	walDaemonBootFailureStaysUp(t, `"sealed":true`)
 }
 
-// TestDaemon_WALRebootResealedBootFailureKeepsDaemonUp covers the clustered
-// path (errors.go: completeClusteredBoot re-seals the barrier on a
-// boot-completion failure): the daemon stays up and reports sealed=true
-// instead of exiting into a restart loop that needs an unseal per boot. The
-// standalone node never re-seals, so the test marks the real boot failure
-// re-sealed at the server.New seam.
-func TestDaemon_WALRebootResealedBootFailureKeepsDaemonUp(t *testing.T) {
+// TestDaemon_WALRebootUnresealedBootFailureKeepsDaemonUp covers a
+// boot-completion failure that left the barrier unsealed (a node that does
+// not re-seal on it): the daemon stays up and reports sealed=false. go-qrdb
+// v0.59 re-seals on every such failure, so the test marks the real boot
+// failure not re-sealed at the server.New seam.
+func TestDaemon_WALRebootUnresealedBootFailureKeepsDaemonUp(t *testing.T) {
 	orig := newServer
 	newServer = func(cfg *config.Config, opts ...server.Option) (*server.Server, error) {
 		srv, err := orig(cfg, opts...)
 		var nodeErr *server.QRDBNodeError
 		for e := err; errors.As(e, &nodeErr); e = nodeErr.Err {
 			if nodeErr.Stage == server.StageBootAfterSealedWindow {
-				nodeErr.Resealed = true
+				nodeErr.Resealed = false
 				break
 			}
 		}
 		return srv, err
 	}
 	t.Cleanup(func() { newServer = orig })
-	walDaemonBootFailureStaysUp(t, `"sealed":true`)
+	walDaemonBootFailureStaysUp(t, `"sealed":false`)
 }
 
 // walDaemonBootFailureStaysUp provisions a daemon, corrupts an interior WAL
