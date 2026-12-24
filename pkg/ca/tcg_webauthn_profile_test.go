@@ -126,7 +126,7 @@ func TestIssueEKCertificate_EKUInStandardExtension(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Test EK WebAuthn Profile"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() returned unexpected error: %v", err)
 	}
