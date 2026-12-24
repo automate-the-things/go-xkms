@@ -53,6 +53,13 @@ func TestCATCGCmd_HasSubcommands(t *testing.T) {
 // the real command tree and returns the error and combined output.
 func runCATCGIssueAK(t *testing.T, args ...string) (string, error) {
 	t.Helper()
+	return runCATCG(t, append([]string{"issue-ak"}, args...)...)
+}
+
+// runCATCG runs "xkmsctl ca tcg" with args through the real command tree and
+// returns the error and combined output.
+func runCATCG(t *testing.T, args ...string) (string, error) {
+	t.Helper()
 	var buf bytes.Buffer
 	rootCmd.SetOut(&buf)
 	rootCmd.SetErr(&buf)
@@ -61,7 +68,7 @@ func runCATCGIssueAK(t *testing.T, args ...string) (string, error) {
 		rootCmd.SetErr(nil)
 		rootCmd.SetArgs([]string{})
 	}()
-	rootCmd.SetArgs(append([]string{"ca", "tcg", "issue-ak"}, args...))
+	rootCmd.SetArgs(append([]string{"ca", "tcg"}, args...))
 	err := rootCmd.Execute()
 	return buf.String(), err
 }
@@ -77,27 +84,17 @@ func assertIssueAKUnknown(t *testing.T, args ...string) {
 	assert.NotContains(t, out, "AK Certificate Issued")
 }
 
-// TestCATCGCmd_NoIssueEK proves xkmsctl offers no way for a certs:issue
-// caller to obtain an EK certificate (go-xkms#2876):
-// "ca tcg issue-ek" is not a subcommand, and invoking it is an unknown
-// command error rather than a call to the server.
-//
-// TCG EK Credential Profile for TPM Family 2.0, Version 2.6, §2.2: the
-// issuer of an EK credential must satisfy itself that the EK is resident in
-// a genuine TPM before it signs the credential. A certs:issue caller submits
-// a bare public key with no evidence, so the server cannot satisfy that rule;
-// EK certificates come only from ACME endorse-01 and the platform's own
-// in-process path.
+// TestCATCGCmd_NoIssueEK runs "xkmsctl ca tcg issue-ek" and expects an
+// unknown command (#2876): EK certificates come only from ACME endorse-01 and
+// the platform's own in-process path.
 func TestCATCGCmd_NoIssueEK(t *testing.T) {
 	for _, cmd := range caTCGCmd.Commands() {
 		assert.NotEqual(t, "issue-ek", cmd.Name(), "xkmsctl must not offer EK issuance")
 		assert.NotContains(t, cmd.Aliases, "issue-ek")
 	}
-	found, rest, err := caTCGCmd.Find([]string{"issue-ek"})
-	if err == nil {
-		assert.Same(t, caTCGCmd, found, "issue-ek must not resolve to a subcommand")
-		assert.Equal(t, []string{"issue-ek"}, rest)
-	}
+	_, err := runCATCG(t, "issue-ek")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `unknown command "issue-ek"`)
 }
 
 func TestCATCGIssueAKCmd_RequiredFlags(t *testing.T) {
