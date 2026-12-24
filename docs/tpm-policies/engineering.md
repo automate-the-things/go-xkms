@@ -332,6 +332,9 @@ documented `ErrConnectionLost` retry-once contract (`transport.go`).
   OR of branches, PCR and password, locality, descriptions, per-branch
   verification. `pkg/api/transport/tpm_policy_branch_test.go`: the branch
   spec grammar.
+- `pkg/tpm2/policy/stored_simulator_test.go` (simulator): altered and
+  misfiled policy records -- refused by update and re-approval, dropped by a
+  re-sign, and never able to undo or stop a revoke.
 - `pkg/xkms/servicer_tpm_policy_test.go`, `pkg/xkms/tenant_tpm_policies_test.go`, `pkg/api/{grpc,rest,mcp}/*tpm_policy*_test.go`,
   `pkg/api/grpc/pbconv`, `pkg/api/rest/wire`: binding, system scope, error
   mapping and wire mapping over a TPM-less service

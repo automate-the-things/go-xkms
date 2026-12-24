@@ -357,24 +357,36 @@ func (s *Service) approve(st *scopeState, scope *Scope, p *Policy, authority *Au
 // scope's authority of its generation signed at the scope's epoch, or at
 // epoch, the one a re-sign interrupted part-way signed at. Only these are
 // re-signed, so neither a stored approval no authority signed nor a genuine
-// one of an earlier epoch receives a fresh signature. A dropped approval is
-// logged.
+// one of an earlier epoch receives a fresh signature. Nor does one of a
+// branch a create does not store, or of a record that holds another policy's
+// reference: re-signing a copied approval would undo the other policy's
+// revoke. A dropped approval is logged, never an error, so one altered record
+// cannot stop the revoke of another policy.
 func (s *Service) signedBranches(st *scopeState, scope *Scope, p *Policy, epoch uint64) (func(i int) bool, error) {
 	counterName, err := st.tpm.TPM.NVIndexName(tpm2.TPMHandle(scope.Counter))
 	if err != nil {
 		return nil, &TPMError{Scope: st.name, Op: "read counter name", Err: err}
 	}
+	refErr := checkStoredPolicyRef(st.name, p)
 	return func(i int) bool {
 		if !p.approvedAt(i) {
 			return false
 		}
-		if approvalSigned(scope, counterName, p, i, epoch) {
+		err := refErr
+		if err == nil {
+			err = checkStoredBranches(p.Branches[i : i+1])
+		}
+		if err == nil && !approvalSigned(scope, counterName, p, i, epoch) {
+			err = errStoredApproval
+		}
+		if err == nil {
 			return true
 		}
-		s.logger.Warn("tpmpolicy: dropped a stored approval the policy authority did not sign at the scope's epoch",
+		s.logger.Warn("tpmpolicy: dropped a stored approval",
 			slog.String("scope", st.name),
 			slog.String("policy", p.Name),
-			slog.Int("branch", i))
+			slog.Int("branch", i),
+			slog.Any("error", err))
 		return false
 	}, nil
 }
@@ -442,7 +454,7 @@ func (s *Service) resignAll(ctx context.Context, st *scopeState, scope *Scope, e
 			err = errors.Join(err, s.release(st))
 		}
 	}()
-	policies, err := s.registry.ListPolicies(ctx, st.name)
+	policies, err := s.storedPolicies(ctx, st.name)
 	if err != nil {
 		return nil, err
 	}
@@ -693,7 +705,7 @@ func (s *Service) SetAutoUnseal(ctx context.Context, tenant, name string, on boo
 // clearAutoUnseal clears the auto-unseal mark of every policy of scope but
 // keep.
 func (s *Service) clearAutoUnseal(ctx context.Context, scope, keep string) error {
-	policies, err := s.registry.ListPolicies(ctx, scope)
+	policies, err := s.storedPolicies(ctx, scope)
 	if err != nil {
 		return err
 	}
@@ -768,7 +780,7 @@ func (s *Service) finishRotation(ctx context.Context, st *scopeState, scope *Sco
 		}
 	}()
 	next := scope.Rotating
-	policies, err := s.registry.ListPolicies(ctx, st.name)
+	policies, err := s.storedPolicies(ctx, st.name)
 	if err != nil {
 		return err
 	}
@@ -832,8 +844,10 @@ func (s *Service) PolicyIndex(scope, name string) (pkgtpm2.PolicyIndexInfo, erro
 // of every approved branch of the named policy, in branch order, or
 // ErrPolicyRevoked when none is approved. A revoked
 // branch has no entry, so an object never authorizes through it, and no
-// entry is nil. A key used through its outer password branch never asks
-// for them.
+// entry is nil. A record that holds another policy approves nothing under
+// this name, so it is reported as revoked too: the binding records of its
+// objects drop their approvals rather than stop the re-signing of the scope.
+// A key used through its outer password branch never asks for them.
 func (s *Service) Approvals(scope, name string) ([]*pkgtpm2.PolicyApproval, error) {
 	if err := checkPolicyName(name); err != nil {
 		return nil, err
@@ -844,6 +858,9 @@ func (s *Service) Approvals(scope, name string) ([]*pkgtpm2.PolicyApproval, erro
 		return nil, err
 	}
 	p, err := s.registry.Policy(ctx, scope, name)
+	if errors.Is(err, errStoredName) {
+		return nil, errors.Join(ErrPolicyRevoked, err)
+	}
 	if err != nil {
 		return nil, err
 	}

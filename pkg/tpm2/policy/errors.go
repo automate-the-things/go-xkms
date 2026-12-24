@@ -167,6 +167,17 @@ var (
 	// reads (refvalue selects SHA-256, SHA-384 and SHA-512 only, so a CoRIM
 	// never states the SHA-1 values a sha1 branch needs).
 	ErrPCRBankNotReferenced = errors.New("tpmpolicy: signed reference values state no digests in the branch's PCR bank")
+
+	// errStoredName, errStoredPolicyRef and errStoredCondition are the
+	// faults of a stored policy record (in a StoredPolicyError) that no
+	// create request can have.
+	errStoredName      = errors.New("tpmpolicy: the record holds a policy of another name")
+	errStoredPolicyRef = errors.New("tpmpolicy: the record's policy reference is not the policy's own")
+	errStoredCondition = errors.New("tpmpolicy: a condition is not in its stored form")
+
+	// errStoredApproval is logged for a stored approval that is not signed
+	// again (see Service.signedBranches).
+	errStoredApproval = errors.New("tpmpolicy: the policy authority did not sign the approval at the scope's epoch")
 )
 
 // InvalidTenantError reports a tenant ID that cannot name a scope.
@@ -317,6 +328,25 @@ type ConditionOperandError struct {
 func (e *ConditionOperandError) Error() string {
 	return fmt.Sprintf("tpmpolicy: a %s condition takes no %s", e.Type, e.Operand)
 }
+
+// StoredPolicyError reports a stored policy record the policy authority will
+// not sign: its structure is not one a create stores, or it is bound to
+// another policy. The registry does not authenticate its records, and a
+// revoked branch holds no approval that covers its structure, so a record is
+// checked before a branch of it is approved again.
+type StoredPolicyError struct {
+	Scope  string
+	Policy string
+	Err    error
+}
+
+// Error implements the error interface.
+func (e *StoredPolicyError) Error() string {
+	return fmt.Sprintf("tpmpolicy: scope %q: the stored policy %q cannot be approved: %v", e.Scope, e.Policy, e.Err)
+}
+
+// Unwrap returns the underlying cause.
+func (e *StoredPolicyError) Unwrap() error { return e.Err }
 
 // InvalidBranchError reports why the branch named Branch of a policy, or of
 // a policy request, is invalid.
