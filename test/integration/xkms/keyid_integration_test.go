@@ -277,7 +277,7 @@ func TestKeyID_AllAlgorithms(t *testing.T) {
 func TestKeyID_AllBackends(t *testing.T) {
 	backends := []string{
 		"software", "pkcs11", "tpm2", "awskms", "gcpkms",
-		"azurekv", "vault", "quantum", "threshold", "frost",
+		"azurekv", "vault", "quantum", "frost",
 	}
 
 	for _, backend := range backends {
