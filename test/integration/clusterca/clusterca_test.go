@@ -26,6 +26,7 @@
 package clusterca_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -50,6 +51,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	clusterenroll "github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll"
 	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/stretchr/testify/assert"
@@ -81,8 +83,12 @@ const (
 	challengePort = "8080"
 
 	// iakCertHandle is the NV index the joiner's IAK certificate is
-	// installed at once enroll-01 issues it.
-	iakCertHandle = 0x01C90010
+	// installed at once enroll-01 issues it. 0x01C90010 through 0x01C9001A
+	// belong to the DevID delegation policies the TPM backend writes.
+	iakCertHandle = 0x01C90008
+
+	// joinTimeout bounds one joiner's enrollment, which takes under a second.
+	joinTimeout = 30 * time.Second
 )
 
 // cluster is a running first node: the membership it serves, the directory
@@ -207,7 +213,11 @@ func provisionJoiner(t *testing.T, c *cluster, nodeID uint64, raftAddr string) (
 	}, testLogger())
 	require.NoError(t, err)
 
-	return p.Provision(t.Context())
+	// The ACME client retries a server error until its context ends, so a CA
+	// that cannot issue must fail the join here, not at the suite's timeout.
+	ctx, cancel := context.WithTimeout(t.Context(), joinTimeout)
+	defer cancel()
+	return p.Provision(ctx)
 }
 
 // serveACME starts the cluster CA's ACME server over TLS and returns its
@@ -279,7 +289,8 @@ func acmeRouter(svc handlers.RestServicer) http.Handler {
 }
 
 // serverCertificate issues the ACME server's TLS certificate for 127.0.0.1
-// from the cluster CA.
+// from the cluster CA. It belongs to the platform, so it is issued for the
+// system tenant.
 func serverCertificate(t *testing.T, tcgCA ca.TCGCA) tls.Certificate {
 	t.Helper()
 
@@ -295,6 +306,7 @@ func serverCertificate(t *testing.T, tcgCA ca.TCGCA) tls.Certificate {
 		&ca.SignOptions{
 			KeyUsage:    x509.KeyUsageDigitalSignature,
 			ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			TenantID:    qrdbsdk.SystemTenantID,
 		})
 	require.NoError(t, err)
 	caCert, err := tcgCA.CACertificate()
