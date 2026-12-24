@@ -287,10 +287,10 @@ func (s *Service) createPolicy(ctx context.Context, st *scopeState, scope *Scope
 	return p, nil
 }
 
-// writePolicyIndex writes p's NV index to name authority and returns the
-// index's Name once written.
+// writePolicyIndex writes p's NV index to name authority and the reference p's
+// scope and name give, and returns the index's Name once written.
 func (s *Service) writePolicyIndex(st *scopeState, p *Policy, authority *Authority) ([]byte, error) {
-	digest, err := pkgtpm2.AuthorizeDigest(policyHashAlg, tpm2.TPM2BName{Buffer: authority.Name}, p.PolicyRef)
+	digest, err := pkgtpm2.AuthorizeDigest(policyHashAlg, tpm2.TPM2BName{Buffer: authority.Name}, pkgtpm2.PolicyRef(st.name, p.Name))
 	if err != nil {
 		return nil, &TPMError{Scope: st.name, Op: "authorize digest", Err: err}
 	}

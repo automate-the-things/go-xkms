@@ -309,6 +309,30 @@ func TestService_RotationWritesThePolicysOwnRecord(t *testing.T) {
 	require.NoError(t, f.sign("acme", key))
 }
 
+// TestService_RotationWritesTheIndexFromThePolicysName proves an authority
+// rotation writes a policy's NV index from the policy's own scope and name, as
+// a create does.
+func TestService_RotationWritesTheIndexFromThePolicysName(t *testing.T) {
+	f := newSimFixture(t)
+	f.createComposite("acme", "boot", authValueBranch())
+	key := f.createKey("acme", "signer", "boot", []byte("pin"))
+	setRef := func(name string) {
+		t.Helper()
+		p, err := f.registry.Policy(f.ctx, "acme", "boot")
+		require.NoError(t, err)
+		p.PolicyRef = pkgtpm2.PolicyRef("acme", name)
+		require.NoError(t, f.registry.UpdatePolicy(f.ctx, "acme", p))
+	}
+
+	setRef("other")
+	_, err := f.svc.RotateAuthority(f.ctx, "acme")
+	require.NoError(t, err)
+	setRef("boot")
+	_, err = f.svc.ReapprovePolicy(f.ctx, "acme", "boot")
+	require.NoError(t, err)
+	require.NoError(t, f.sign("acme", key), "the index holds the policy's own reference")
+}
+
 // TestService_AutoUnsealWritesThePolicysOwnRecord proves clearing the
 // auto-unseal mark of the scope's other policies writes each policy to its own
 // record.
