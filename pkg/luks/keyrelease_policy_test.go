@@ -14,7 +14,12 @@
 package luks
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"os"
 	"testing"
 	"time"
 
@@ -177,6 +182,119 @@ func TestUnlockWithReleaseCryptoPolicy(t *testing.T) {
 	key, err := UnlockWithRelease(ctx, v, release, node.recipient, krAllow(cryptoagility.UseLUKS2KeySize, "512"))
 	require.NoError(t, err)
 	key.Destroy()
+}
+
+// krEditHeader rewrites the JSON metadata of both header copies of the
+// LUKS2 container image with edit, each under a valid checksum.
+func krEditHeader(t *testing.T, image []byte, edit func(metadata map[string]any)) []byte {
+	t.Helper()
+	const (
+		binaryHeader   = 4096
+		sizeOffset     = 8
+		checksumOffset = 0x1c0
+		checksumArea   = 64
+	)
+	out := bytes.Clone(image)
+	size := int(binary.BigEndian.Uint64(out[sizeOffset:]))
+	for _, start := range []int{0, size} {
+		header := out[start : start+size]
+		area := header[binaryHeader:]
+		var metadata map[string]any
+		require.NoError(t, json.Unmarshal(bytes.TrimRight(area, "\x00"), &metadata))
+		edit(metadata)
+		raw, err := json.Marshal(metadata)
+		require.NoError(t, err)
+		require.Less(t, len(raw), len(area))
+		clear(area)
+		copy(area, raw)
+		checksum := header[checksumOffset : checksumOffset+checksumArea]
+		clear(checksum)
+		sum := sha256.Sum256(header)
+		copy(checksum, sum[:])
+	}
+	return out
+}
+
+// krMembers returns the JSON objects under the named member of metadata.
+func krMembers(t *testing.T, metadata map[string]any, member string) []map[string]any {
+	t.Helper()
+	objects, ok := metadata[member].(map[string]any)
+	require.True(t, ok, member)
+	require.NotEmpty(t, objects, member)
+	var out []map[string]any
+	for _, o := range objects {
+		object, ok := o.(map[string]any)
+		require.True(t, ok, member)
+		out = append(out, object)
+	}
+	return out
+}
+
+// A header value that is no name of its use never opens a volume whose
+// policy limits the use, and no release is called for it.
+func TestUnlockWithReleaseCryptoPolicyUnknownHeaderValue(t *testing.T) {
+	ctx := context.Background()
+	svc := newKRService(t)
+	svc.addKey("vol-key-1")
+	node := newKRNode(t, true)
+	v := krVolume(t)
+	krFormatVolume(t, v, krProvider(t, svc, node, "vol-key-1"))
+	image, err := os.ReadFile(v.Path())
+	require.NoError(t, err)
+	headers := image[:2*binary.BigEndian.Uint64(image[8:])]
+	calls := svc.callCount()
+
+	set := func(member, name string, value any) func(*testing.T, map[string]any) {
+		return func(t *testing.T, metadata map[string]any) {
+			for _, object := range krMembers(t, metadata, member) {
+				object[name] = value
+			}
+		}
+	}
+	cipher := krAllow(cryptoagility.UseLUKS2Cipher, DefaultVolumeCipher)
+	keySize := krAllow(cryptoagility.UseLUKS2KeySize, "512")
+	kdf := krAllow(cryptoagility.UseLUKS2KDF, "pbkdf2")
+	integrity := krAllow(cryptoagility.UseLUKS2Integrity, IntegrityNone)
+	tests := []struct {
+		name   string
+		edit   func(*testing.T, map[string]any)
+		policy *cryptoagility.Policy
+		want   error
+	}{
+		{"cipher", set("segments", "encryption", "serpent-xts-plain64"), cipher, cryptoagility.ErrNoAllowedAlgorithm},
+		{"empty cipher", set("segments", "encryption", ""), cipher, luks2.ErrInvalidHeader},
+		{"no data segment", func(_ *testing.T, m map[string]any) {
+			m["segments"] = map[string]any{}
+			for _, digest := range krMembers(t, m, "digests") {
+				digest["segments"] = []any{}
+			}
+		}, cipher, luks2.ErrInvalidHeader},
+		{"key size", set("keyslots", "key_size", 48), keySize, cryptoagility.ErrNoAllowedAlgorithm},
+		{"KDF", func(t *testing.T, m map[string]any) {
+			for _, slot := range krMembers(t, m, "keyslots") {
+				slot["kdf"].(map[string]any)["type"] = "scrypt"
+			}
+		}, kdf, cryptoagility.ErrNoAllowedAlgorithm},
+		{"token integrity", set("tokens", "integrity", "hmac-sha256"), integrity, ErrInvalidReleaseToken},
+		{"segment integrity", set("segments", "integrity", map[string]any{
+			"type": "hmac(sha256)", "journal_encryption": "none", "journal_integrity": "none",
+		}), integrity, cryptoagility.ErrNoAllowedAlgorithm},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			edited := krEditHeader(t, headers, func(m map[string]any) { tt.edit(t, m) })
+			f, err := os.OpenFile(v.Path(), os.O_WRONLY, 0)
+			require.NoError(t, err)
+			_, err = f.WriteAt(edited, 0)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			key, err := UnlockWithRelease(ctx, v, svc.releaseFor(node.appraisal), node.recipient, tt.policy)
+			require.ErrorIs(t, err, tt.want)
+			assert.Nil(t, key)
+			assert.Equal(t, calls, svc.callCount(), "a refused volume calls no release")
+		})
+	}
 }
 
 func TestActivateWithReleaseCryptoPolicy(t *testing.T) {
