@@ -75,6 +75,10 @@ type Target struct {
 	// backend family seals under its own kind of key. The zero value is
 	// SealKeyAsymmetric.
 	SealKey SealKey
+
+	// WrapAlgorithm wraps the key material of the Import and Export sections.
+	// Empty selects DefaultWrapAlgorithm.
+	WrapAlgorithm backend.WrappingAlgorithm
 }
 
 // SealKey selects the key the Sealing section names in SealOptions and
@@ -115,6 +119,8 @@ type suite struct {
 	storeType types.StoreType
 	timeout   time.Duration
 	sealKey   SealKey
+
+	wrapAlgorithm backend.WrappingAlgorithm
 }
 
 // Run runs every section of the suite against target as subtests of t. Each
@@ -140,6 +146,11 @@ func Run(t *testing.T, target Target) {
 		storeType: target.StoreType,
 		timeout:   target.Timeout,
 		sealKey:   target.SealKey,
+
+		wrapAlgorithm: target.WrapAlgorithm,
+	}
+	if s.wrapAlgorithm == "" {
+		s.wrapAlgorithm = DefaultWrapAlgorithm
 	}
 	if s.storeType == "" {
 		s.storeType = types.StoreType(kp.Type())
@@ -156,6 +167,9 @@ func Run(t *testing.T, target Target) {
 	t.Run("Sealing", s.sealing)
 	t.Run("QuantumSigning", s.quantumSigning)
 	t.Run("KeyEncapsulation", s.keyEncapsulation)
+	t.Run("Import", s.importKey)
+	t.Run("Export", s.export)
+	t.Run("KeyAgreement", s.keyAgreement)
 }
 
 // ctx returns a context bounded by the suite's per-call timeout.
@@ -272,7 +286,6 @@ func uniqueCN(t *testing.T, section string) string {
 	return "conformance-" + section + "-" + hex.EncodeToString(b)
 }
 
-// generate creates a key of shape sh and deletes it when t ends.
 // generate creates a key of shape sh for keyType and deletes it when t
 // ends. The deletion is registered as soon as GenerateKey succeeds, before
 // the key is checked, so a key a failing check rejects is still deleted from
