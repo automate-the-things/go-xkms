@@ -3103,7 +3103,8 @@ jobs:
     # CUSTOMIZE (#3841): 300, was 90. A short pull request run also runs the
     # unit tests of the touched packages here, and a full selection is every
     # package in one job: what coverage splits over five parts of at most 150
-    # minutes each. It stays under the hosted runners' limit of 360.
+    # minutes each. It stays under the hosted runners' limit of 360. The
+    # build step keeps the 90 as its own limit in every run.
     timeout-minutes: 300
     env:
       CI_IMAGE_NAMESPACE: ${{ vars.CI_IMAGE_NAMESPACE }}   # v1.30; m2101
@@ -3337,6 +3338,7 @@ jobs:
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && env.NODE_CI_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' }}
         env:
           IN_IMAGE_NETWORK: bridge
+        timeout-minutes: 90       # #3841: the job's bound before its unit test step
         run: scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "make build GO_BUILD_TAGS='$GO_BUILD_TAGS'"
         # <<< CUSTOMIZE
 
@@ -3347,6 +3349,7 @@ jobs:
       # path has runs every package. The nested modules' targets are
       # preflight's: only `none` runs none of them.
       - name: Unit tests of the touched packages (short pull request run)
+        timeout-minutes: 210      # the job's 300 less the 90 of the build
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && needs.preflight.outputs.docs_only != 'true' && github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && !contains(github.event.pull_request.labels.*.name, 'ci:full') }}
         env:
           IN_IMAGE_NETWORK: bridge
