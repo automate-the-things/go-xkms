@@ -219,9 +219,15 @@ query parameters and the **400** an invalid one gets. With no `page`
 parameter every tenant is returned whole, which is the common case given
 deployments' typically small tenant counts. Tenant-scoped list operations
 elsewhere page normally too. The `status` query parameter filters on
-go-qrdb's tenant status (`active`, `suspended`, `disabled`); an empty one
-lists every tenant, and any other value answers **400**
+go-qrdb's tenant status (`active`, `suspended`, `disabled`, `provisioning`);
+an empty one lists every tenant, and any other value answers **400**
 (`*xkms.TenantInvalidStatusError`).
+
+A tenant is `provisioning` while go-qrdb is still creating it with its first
+administrator, and becomes `active` when that succeeds. It is not active until
+then, so nobody logs in to it. No administrator can set `provisioning` or move
+a tenant out of it: the ACME admin service refuses either with
+`*admin.TenantStatusTransitionError`.
 
 The create, get and list bodies carry that same go-qrdb status in `status`.
 The CA record a tenant may have beside it (its CAs and issuance settings) is
