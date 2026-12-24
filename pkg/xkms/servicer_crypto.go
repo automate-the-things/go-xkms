@@ -1371,8 +1371,12 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 	// enabled version; that version is resolved inside the decision, so a
 	// key with several enabled versions is an audited denial.
 	authenticated := decryptionAuthenticated(k.representative(), req)
-	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: authenticated, single: !authenticated}, func() (string, error) {
-		opened, err := decryptVersioned(ctx, k, req, s.permitDecryptVersion(ctx, req.Mode))
+	// The one version of a call that is no trial is judged inside the
+	// decision: a refused one is an audited denial that charges no use.
+	permit := s.permitDecryptVersion(ctx, req.Mode)
+	use := keyUse{requested: req.KeyVersion, trial: authenticated, single: !authenticated, check: permit}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, use, func() (string, error) {
+		opened, err := decryptVersioned(ctx, k, req, permit)
 		if err != nil {
 			return "", err
 		}
