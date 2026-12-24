@@ -5726,6 +5726,26 @@ integration-test-cluster: stage-gomodauth
 		$(call compose,cluster) run --build --rm test
 	@echo "$(GREEN)✓ Cluster integration tests complete$(RESET)"
 
+.PHONY: integration-test-threshold-ca
+## integration-test-threshold-ca: Run the threshold CA suite: a quorum issues and one fewer does not, a reshared-out holder's share signs nothing, every ceremony is logged (runs in devcontainer)
+integration-test-threshold-ca:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/threshold-ca/... -timeout 10m,integration-test-threshold-ca)
+
+.PHONY: integration-test-dispersal-key-provider
+## integration-test-dispersal-key-provider: Run the dispersal key provider suite over a PKCS#11 token: shred leaves an object unreadable, wraps use the configured suite, the manifest key never leaves the token (runs in devcontainer)
+integration-test-dispersal-key-provider:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration pkcs11 $(BUILD_TAGS))' ./test/integration/dispersal-key-provider/... -timeout 10m,integration-test-dispersal-key-provider)
+
+.PHONY: integration-test-cca-evidence
+## integration-test-cca-evidence: Run the Arm CCA evidence suite: a recorded token verifies and yields the realm measurement as measured, a broken chain is refused (runs in devcontainer)
+integration-test-cca-evidence:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/cca-evidence/... -timeout 10m,integration-test-cca-evidence)
+
+.PHONY: integration-test-gpu-evidence
+## integration-test-gpu-evidence: Run the GPU evidence suite: a recorded H100 report bound to a VM report yields gpu-confidential claims, an unbound report is refused (runs in devcontainer)
+integration-test-gpu-evidence:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/gpu-evidence/... -timeout 10m,integration-test-gpu-evidence)
+
 # ------------------------------------------------------------------
 # Developer backend server (xkms-server reachable from host)
 # ------------------------------------------------------------------
