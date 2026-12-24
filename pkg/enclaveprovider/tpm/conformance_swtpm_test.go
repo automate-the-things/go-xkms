@@ -293,3 +293,31 @@ func TestRetryOnUnprotect_OnSWTPM(t *testing.T) {
 		t.Fatalf("the TPM holds %d transient objects and %d sessions, %d and %d before", o, s, objects, sessions)
 	}
 }
+
+// TestKeySizeBounds_OnSWTPM seals and opens the smallest and the largest key
+// Protect takes. The largest one's private area is exactly maxPrivateBytes,
+// so parseBlob's bound is the size the TPM makes and not a byte more.
+func TestKeySizeBounds_OnSWTPM(t *testing.T) {
+	p := openSWTPM(t)
+	for _, n := range []int{1, maxKeyBytes} {
+		want := bytes.Repeat([]byte{0x5a}, n)
+		blob, err := p.Protect(context.Background(), want)
+		if err != nil {
+			t.Fatalf("Protect of %d bytes: %v", n, err)
+		}
+		got := make([]byte, n)
+		if err := p.Unprotect(context.Background(), blob, got); err != nil {
+			t.Fatalf("Unprotect of %d bytes: %v", n, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("Unprotect of %d bytes returned another key", n)
+		}
+		_, private, err := parseBlob(blob)
+		if err != nil {
+			t.Fatalf("parseBlob: %v", err)
+		}
+		if n == maxKeyBytes && len(private) != maxPrivateBytes {
+			t.Fatalf("a %d-byte key has a %d-byte private area, want %d", n, len(private), maxPrivateBytes)
+		}
+	}
+}
