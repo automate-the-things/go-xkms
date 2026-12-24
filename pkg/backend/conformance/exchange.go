@@ -61,6 +61,33 @@ func localKey(attrs *types.KeyAttributes) (crypto.Signer, error) {
 	return nil, fmt.Errorf("conformance: no local key generator for %s", attrs.KeyAlgorithm)
 }
 
+// localMaterial generates, outside the backend, a key of shape sh named
+// attrs. It returns the key material to import, PKCS#8 or the bytes of a
+// symmetric key, which the caller wipes, and the key's identity.
+func localMaterial(sh shape, attrs *types.KeyAttributes) (material []byte, id crypto.PublicKey, err error) {
+	switch {
+	case sh.symmetric != "":
+		if material, err = newSecret(sh.symmetric); err != nil {
+			return nil, nil, err
+		}
+		if id, err = identifySecret(sh.symmetric, material); err != nil {
+			secure.Wipe(material)
+			return nil, nil, err
+		}
+		return material, id, nil
+	case sh.quantum != "":
+		return nil, nil, errNoPortableEncoding
+	}
+	local, err := localKey(attrs)
+	if err != nil {
+		return nil, nil, err
+	}
+	if material, err = x509.MarshalPKCS8PrivateKey(local); err != nil {
+		return nil, nil, fmt.Errorf("encode the key: %w", err)
+	}
+	return material, local.Public(), nil
+}
+
 // importKey proves the Import capability: a claimed backend imports a key
 // generated outside it, wrapped under its own import parameters, and then
 // serves that key and no other; wrapped material altered in transit is
@@ -74,7 +101,7 @@ func (s *suite) importKey(t *testing.T) {
 		}
 		return
 	}
-	sh, ok := s.firstShape()
+	sh, ok := s.anyShape()
 	if !ok {
 		t.Fatal("conformance: no declared key shape to drive Import")
 	}
@@ -99,14 +126,11 @@ func (s *suite) importKey(t *testing.T) {
 		return
 	}
 
-	local, err := localKey(attrs)
+	material, want, err := localMaterial(sh, attrs)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("conformance: make the %s key to import: %v", sh.name, err)
 	}
-	material, err := x509.MarshalPKCS8PrivateKey(local)
-	if err != nil {
-		t.Fatalf("conformance: encode the %s key to import: %v", sh.name, err)
-	}
+	defer secure.Wipe(material)
 
 	t.Run("Tampered", func(t *testing.T) {
 		attrs, err := sh.attrs(uniqueCN(t, "import-tampered"), backend.KEY_TYPE_SIGNING)
@@ -121,14 +145,14 @@ func (s *suite) importKey(t *testing.T) {
 			s.cleanupKey(t, attrs)
 			t.Fatal("conformance: ImportKey accepted tampered wrapped key material")
 		}
-		if _, err := s.kp.GetKey(s.ctx(t), attrs); !errors.Is(err, backend.ErrKeyNotFound) {
-			t.Fatalf("conformance: GetKey after a refused import: got %v, want backend.ErrKeyNotFound", err)
+		if _, err := s.read(s.ctx(t), sh, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
+			t.Fatalf("conformance: %s after a refused import: got %v, want backend.ErrKeyNotFound", sh.op("GetKey"), err)
 		}
 	})
 
 	t.Run(sh.name, func(t *testing.T) {
 		wrapped := s.wrapForImport(t, importer, attrs, material)
-		s.importAndCheck(t, importer, attrs, wrapped, local.Public())
+		s.importAndCheck(t, importer, sh, attrs, wrapped, want)
 	})
 }
 
@@ -154,28 +178,24 @@ func (s *suite) wrapForImport(t *testing.T, importer backend.ImportBackend, attr
 }
 
 // importAndCheck imports wrapped as attrs and checks that the backend then
-// holds the key whose public half is want.
-func (s *suite) importAndCheck(t *testing.T, importer backend.ImportBackend, attrs *types.KeyAttributes, wrapped *backend.WrappedKeyMaterial, want crypto.PublicKey) {
+// holds the key of shape sh whose identity is want, and that the key works.
+func (s *suite) importAndCheck(t *testing.T, importer backend.ImportBackend, sh shape, attrs *types.KeyAttributes, wrapped *backend.WrappedKeyMaterial, want crypto.PublicKey) {
 	t.Helper()
 	if err := importer.ImportKey(s.ctx(t), attrs, wrapped); err != nil {
 		t.Fatalf("conformance: ImportKey: %v", err)
 	}
 	t.Cleanup(func() { s.cleanupKey(t, attrs) })
-	key, err := s.kp.GetKey(s.ctx(t), attrs)
+	got, err := s.read(s.ctx(t), sh, attrs)
 	if err != nil {
-		t.Fatalf("conformance: GetKey after ImportKey: %v", err)
+		t.Fatalf("conformance: %s after ImportKey: %v", sh.op("GetKey"), err)
 	}
-	if !samePublicKey(want, publicKey(t, key)) {
-		t.Fatal("conformance: GetKey after ImportKey returned a key other than the imported one")
+	if isOpaque(got) {
+		t.Fatalf("conformance: Import is claimed but the %s key does not show its bytes, so nothing shows it is the imported one", sh.name)
 	}
-	if !s.caps.Signing {
-		return
+	if !samePublicKey(want, got) {
+		t.Fatalf("conformance: %s after ImportKey returned a key other than the imported one", sh.op("GetKey"))
 	}
-	signer, err := s.kp.Signer(s.ctx(t), attrs)
-	if err != nil {
-		t.Fatalf("conformance: Signer of the imported key: %v", err)
-	}
-	if err := signAndVerify(signer, want); err != nil {
+	if err := s.use(t, sh, attrs, want); err != nil {
 		t.Fatalf("conformance: the imported key: %v", err)
 	}
 }
@@ -195,7 +215,7 @@ func (s *suite) export(t *testing.T) {
 		}
 		return
 	}
-	sh, ok := s.firstShape()
+	sh, ok := s.anyShape()
 	if !ok {
 		t.Fatal("conformance: no declared key shape to drive Export")
 	}
@@ -229,15 +249,18 @@ func (s *suite) export(t *testing.T) {
 	})
 
 	t.Run(sh.name, func(t *testing.T) {
-		exportable := shape{name: sh.name, attrs: func(cn string, keyType types.KeyType) (*types.KeyAttributes, error) {
+		exportable := sh
+		exportable.attrs = func(cn string, keyType types.KeyType) (*types.KeyAttributes, error) {
 			attrs, err := sh.attrs(cn, keyType)
 			if err == nil {
 				attrs.Exportable = true
 			}
 			return attrs, err
-		}}
-		attrs, key := s.generate(t, exportable, "export", backend.KEY_TYPE_SIGNING)
-		want := publicKey(t, key)
+		}
+		attrs, want := s.generate(t, exportable, "export", backend.KEY_TYPE_SIGNING)
+		if isOpaque(want) {
+			t.Fatalf("conformance: Export is claimed but the %s key does not show its bytes, so nothing shows the export holds it", sh.name)
+		}
 
 		wrapped, err := exporter.ExportKey(s.ctx(t), attrs, s.wrapAlgorithm)
 		if err != nil {
@@ -252,7 +275,7 @@ func (s *suite) export(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			s.importAndCheck(t, importer, copyAttrs, wrapped, want)
+			s.importAndCheck(t, importer, sh, copyAttrs, wrapped, want)
 			proved = true
 		}
 
@@ -264,7 +287,7 @@ func (s *suite) export(t *testing.T) {
 		case sent == nil:
 			t.Fatalf("conformance: ExportKeyTo %s returned no wrapped key and no error", sh.name)
 		default:
-			got, err := unwrapPublic(sent.WrappedKey, recipient, s.wrapAlgorithm)
+			got, err := unwrapIdentity(sh, sent.WrappedKey, recipient, s.wrapAlgorithm)
 			if err != nil {
 				t.Fatalf("conformance: ExportKeyTo %s: %v", sh.name, err)
 			}
@@ -279,9 +302,10 @@ func (s *suite) export(t *testing.T) {
 	})
 }
 
-// unwrapPublic unwraps a PKCS#8 private key with the recipient's key and
-// returns its public half.
-func unwrapPublic(wrapped []byte, recipient *rsa.PrivateKey, alg backend.WrappingAlgorithm) (crypto.PublicKey, error) {
+// unwrapIdentity unwraps a key of shape sh with the recipient's key, a
+// PKCS#8 private key or the bytes of a symmetric one, and returns its
+// identity.
+func unwrapIdentity(sh shape, wrapped []byte, recipient *rsa.PrivateKey, alg backend.WrappingAlgorithm) (crypto.PublicKey, error) {
 	var material []byte
 	var err error
 	switch alg {
@@ -296,15 +320,17 @@ func unwrapPublic(wrapped []byte, recipient *rsa.PrivateKey, alg backend.Wrappin
 		return nil, fmt.Errorf("unwrap the exported key: %w", err)
 	}
 	defer secure.Wipe(material)
+	switch {
+	case sh.symmetric != "":
+		return identifySecret(sh.symmetric, material)
+	case sh.quantum != "":
+		return nil, errNoPortableEncoding
+	}
 	key, err := x509.ParsePKCS8PrivateKey(material)
 	if err != nil {
 		return nil, fmt.Errorf("parse the exported key: %w", err)
 	}
-	signer, ok := key.(crypto.Signer)
-	if !ok {
-		return nil, fmt.Errorf("the exported key is a %T, which has no public half", key)
-	}
-	return signer.Public(), nil
+	return sh.identity(key)
 }
 
 // keyAgreement proves the KeyAgreement capability: for every declared ECDSA
@@ -321,12 +347,12 @@ func (s *suite) keyAgreement(t *testing.T) {
 		return
 	}
 	if !s.caps.KeyAgreement {
-		sh, ok := s.firstShape()
+		sh, ok := s.anyShape()
 		if !ok {
 			t.Fatal("conformance: no declared key shape to drive the KeyAgreement denial")
 		}
-		attrs, key := s.generate(t, sh, "noagree", backend.KEY_TYPE_ENCRYPTION)
-		if _, err := agreer.DeriveSharedSecret(s.ctx(t), attrs, publicKey(t, key)); !IsUnsupported(err) {
+		attrs, id := s.generate(t, sh, "noagree", backend.KEY_TYPE_ENCRYPTION)
+		if _, err := agreer.DeriveSharedSecret(s.ctx(t), attrs, id); !IsUnsupported(err) {
 			t.Fatalf("conformance: KeyAgreement is denied but DeriveSharedSecret returned %v, want the typed unsupported error", err)
 		}
 		return
@@ -357,8 +383,8 @@ func (s *suite) keyAgreement(t *testing.T) {
 	}
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
-			attrs, key := s.generate(t, sh, "agree", backend.KEY_TYPE_ENCRYPTION)
-			peer, want, err := peerSecret(publicKey(t, key))
+			attrs, id := s.generate(t, sh, "agree", backend.KEY_TYPE_ENCRYPTION)
+			peer, want, err := peerSecret(id)
 			if err != nil {
 				t.Fatalf("conformance: key agreement with the %s key: %v", sh.name, err)
 			}
