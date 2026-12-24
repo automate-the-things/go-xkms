@@ -92,7 +92,7 @@ The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
 are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
 `pkg/api/rest/routes.go:518-530`, handled in
 `pkg/api/rest/handlers_attestation_appraisal.go:73-128` and called through
-`pkg/api/rest/wire/attestation_appraisal.go:53-132`. Every sdk/go `Client` carries them
+`pkg/api/rest/wire/attestation_appraisal.go:53-178`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
 `sdk/go/attestation_appraisal.go:38`). A write sent to a follower is answered
 with the leader redirect before any other error.
@@ -100,7 +100,7 @@ QUIC rides the same REST wire client
 (`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
 routes the tools in `pkg/api/mcp/server.go:572-579`, handles them in
 `pkg/api/mcp/handlers_attestation_appraisal.go:36-113` and calls them from
-`pkg/api/transport/mcp/transport_attestation_appraisal.go:32-110`.
+`pkg/api/transport/mcp/transport_attestation_appraisal.go:45-91`.
 
 | Method and path | Verb | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -138,7 +138,7 @@ and classifies errors with the shared table below
 (`pkg/api/grpc/service_attestation_appraisal.go:64-76`). The Unix socket
 registers the same `Service` (`pkg/api/unix/grpc_server.go:337`). The gRPC and
 Unix transports call the RPCs through `pbconv.AttestationAppraisalClient`
-(`pkg/api/grpc/pbconv/attestation_appraisal.go:304`), from
+(`pkg/api/grpc/pbconv/attestation_appraisal.go:499`), from
 `pkg/api/transport/grpc/transport_attestation_appraisal.go:27-110` and
 `pkg/api/transport/unix/transport_attestation_appraisal.go:27-110`.
 
@@ -188,7 +188,7 @@ limit. The error names the size and the limit:
 | --- | --- | --- |
 | REST, QUIC | "attestation evidence is over the request body limit of the REST and QUIC transports", with the size of the body and of the list before base64 | HTTP 413 |
 | gRPC, Unix | status `ResourceExhausted`, "attestation evidence is over the transport's message limit", with the size of the request and of the list | `ResourceExhausted` |
-| MCP | "attestation evidence is over the MCP request limit", with the least size the request can have | refused as a malformed request |
+| MCP | "attestation evidence is over the MCP request limit", with the least size the request can have | refused by the MCP listener before a tool runs |
 
 A list is never cut to fit: register 10 is replayed from the first entry. Send
 a larger list over gRPC or the Unix socket, or call the service embedded.
