@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/hardware"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/miekg/pkcs11"
 	"github.com/stretchr/testify/assert"
@@ -238,4 +239,130 @@ func TestReadListedKey_UnreadableKeyIsAnError(t *testing.T) {
 		require.ErrorAs(t, err, &ckErr)
 		assert.Equal(t, pkcs11.Error(pkcs11.CKR_OBJECT_HANDLE_INVALID), ckErr)
 	}
+}
+
+// TestReadListedKeys_SkipsOnlyADeletedKey reads a search result one of whose
+// objects was destroyed since: that one is left out and the others are
+// listed, while an error that says nothing about the object fails the read.
+func TestReadListedKeys_SkipsOnlyADeletedKey(t *testing.T) {
+	b := newProvisionedBackend(t, "list-keys-deleted")
+	generate := func(cn string) pkcs11.ObjectHandle {
+		handle, err := b.GenerateSecretKey(secretKeyAttrs(cn), 256)
+		require.NoError(t, err)
+		return handle
+	}
+	gone, kept := generate("gone"), generate("kept")
+	handles := []pkcs11.ObjectHandle{gone, kept}
+
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		if err := b.p11ctx.DestroyObject(session, gone); err != nil {
+			return err
+		}
+		listed, err := b.readListedKeys(session, handles, pkcs11.CKO_SECRET_KEY)
+		require.NoError(t, err)
+		require.Len(t, listed, 1)
+		assert.Equal(t, "kept", listed[0].CN)
+		return nil
+	}))
+
+	const noSession = pkcs11.SessionHandle(1 << 30)
+	listed, err := b.readListedKeys(noSession, handles, pkcs11.CKO_SECRET_KEY)
+	require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_SESSION_HANDLE_INVALID))
+	assert.Nil(t, listed)
+}
+
+// secretKeyAttrs names an AES-256 key.
+func secretKeyAttrs(cn string) *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN:                 cn,
+		KeyType:            types.KeyTypeSecret,
+		SymmetricAlgorithm: types.SymmetricAES256GCM,
+		StoreType:          backend.STORE_PKCS11,
+	}
+}
+
+// TestDeleteKey_DestroysOnlyTheNamedKind deletes, in turn, the AES key and the
+// key pair that share a name: the other one stays on the token each time.
+func TestDeleteKey_DestroysOnlyTheNamedKind(t *testing.T) {
+	ctx := context.Background()
+	pair, secret := ecdsaKeyAttrs("shared", elliptic.P256()), secretKeyAttrs("shared")
+
+	for name, tc := range map[string]struct{ deleted, kept *types.KeyAttributes }{
+		"secret key": {deleted: secret, kept: pair},
+		"key pair":   {deleted: pair, kept: secret},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newProvisionedBackend(t, "delete-named-kind")
+			_, err := b.GenerateKey(ctx, pair)
+			require.NoError(t, err)
+			_, err = b.GenerateSecretKey(secret, 256)
+			require.NoError(t, err)
+
+			require.NoError(t, b.DeleteKey(ctx, tc.deleted))
+			listed, err := b.ListKeys(ctx)
+			require.NoError(t, err)
+			require.Len(t, listed, 1)
+			assert.Equal(t, tc.kept.IsSymmetric(), listed[0].IsSymmetric())
+
+			require.ErrorIs(t, b.DeleteKey(ctx, tc.deleted), backend.ErrKeyNotFound)
+		})
+	}
+}
+
+// TestDeleteKey_SecretKeyOnAFixedPIVSlot deletes an AES key through a backend
+// that resolves every name to one PIV slot: the slot's key pair stays.
+func TestDeleteKey_SecretKeyOnAFixedPIVSlot(t *testing.T) {
+	ctx := context.Background()
+	owner := newProvisionedBackend(t, "delete-fixed-slot")
+	_, err := owner.GenerateSecretKey(secretKeyAttrs("aes"), 256)
+	require.NoError(t, err)
+
+	slot := 1
+	piv := &Backend{p11ctx: owner.p11ctx, config: &Config{
+		Library: "/usr/lib/libykcs11.so",
+		Slot:    &slot,
+		SOPIN:   owner.config.SOPIN,
+		PIN:     owner.config.PIN,
+	}}
+	piv.SetSessionPool(owner.Pool())
+	require.True(t, piv.fixedKeySlot())
+
+	// SoftHSM refuses a key generated as CKU_SO, so the owner generates the
+	// slot's key pair and gives it the slot's ID.
+	pair := ecdsaKeyAttrs("slot-key", elliptic.P256())
+	_, err = owner.GenerateKey(ctx, pair)
+	require.NoError(t, err)
+	slotID, err := piv.resolveKeyID(pair)
+	require.NoError(t, err)
+	require.NoError(t, owner.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		for _, class := range []uint{pkcs11.CKO_PRIVATE_KEY, pkcs11.CKO_PUBLIC_KEY} {
+			objects, err := owner.findObjectsByClassAndID(session, class, []byte(createKeyID(pair)))
+			require.NoError(t, err)
+			require.Len(t, objects, 1)
+			require.NoError(t, owner.p11ctx.SetAttributeValue(session, objects[0],
+				[]*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_ID, slotID)}))
+		}
+		return nil
+	}))
+
+	require.NoError(t, piv.DeleteKey(ctx, secretKeyAttrs("aes")))
+	listed, err := owner.ListKeys(ctx)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.False(t, listed[0].IsSymmetric(), "the slot's key pair must stay")
+}
+
+// TestVerifyKeyRemoved_SecretKey reports a secret key a token quietly kept.
+func TestVerifyKeyRemoved_SecretKey(t *testing.T) {
+	b := newProvisionedBackend(t, "verify-removed-secret")
+	attrs := secretKeyAttrs("aes")
+	_, err := b.GenerateSecretKey(attrs, 256)
+	require.NoError(t, err)
+	searches, err := b.keyObjectSearches(attrs)
+	require.NoError(t, err)
+
+	verify := func(session pkcs11.SessionHandle) error { return b.verifyKeyRemoved(session, searches, attrs.CN) }
+	require.ErrorIs(t, b.pool.WithSession(verify), hardware.ErrDeleteNotSupportedOnToken)
+	require.NoError(t, b.DeleteKey(context.Background(), attrs))
+	require.NoError(t, b.pool.WithSession(verify))
 }
