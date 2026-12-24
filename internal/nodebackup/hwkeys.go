@@ -18,10 +18,15 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -37,6 +42,13 @@ var (
 	// errPagesDisagree is the cause when the pages of a listing do not add
 	// up to the total the node reported.
 	errPagesDisagree = errors.New("the pages of the listing do not add up to its total")
+	// errKeysChanged is the cause when a key whose current version is lost is
+	// not in the listing under the version the listing should give it.
+	errKeysChanged = errors.New("the keys changed while they were listed")
+	// errLostKeyUnclear is the cause when several tenants' keys share a name,
+	// some have lost their current version, and the listing, which names no
+	// tenant, does not tell which.
+	errLostKeyUnclear = errors.New("keys of several tenants share a name, and the listing does not tell which of them lost its current version")
 )
 
 // KeyLister is the part of transport.Client the hardware key list is read
@@ -59,6 +71,10 @@ type HardwareKey struct {
 	Algorithm   string
 	// KeyVersion is the key's current version.
 	KeyVersion uint32
+	// CurrentMissing reports that the backend does not hold the current
+	// version's key: it was lost outside the node, and only other versions
+	// are left.
+	CurrentMissing bool
 	// PublicKeyPEM is the current version's public key. It is empty for a
 	// key that has none and over a transport that does not list it.
 	PublicKeyPEM string
@@ -86,9 +102,34 @@ func (e *IncompleteKeyListError) Error() string {
 // Unwrap returns the cause.
 func (e *IncompleteKeyListError) Unwrap() error { return e.Err }
 
+// KeyNameCollisionError reports two keys of one tenant that a backend holds
+// under one name. The node's listing gives the name to one of them and does
+// not show the other.
+type KeyNameCollisionError struct {
+	// Tenant is the keys' tenant, empty for the system tenant.
+	Tenant string
+	KeyID  string
+}
+
+// Error implements error.
+func (e *KeyNameCollisionError) Error() string {
+	msg := "two keys share the name " + strconv.Quote(e.KeyID)
+	if e.Tenant != "" {
+		msg += " in tenant " + strconv.Quote(e.Tenant)
+	}
+	return msg
+}
+
 // ListHardwareKeys returns every key of every tenant that a hardware backend
 // of the node holds, ordered by backend and key ID. A listing that fails or
-// comes back short is an *IncompleteKeyListError, never a shorter list.
+// comes back short is an *IncompleteKeyListError, never a shorter list. So is
+// one that hides a key behind another of the same name, with a
+// *KeyNameCollisionError as its cause.
+//
+// The list is no more complete than the backend's own. The PKCS#11 backend
+// returns an error when it cannot read a key, so its list is the whole token.
+// The cloud and TPM backends leave out a key they cannot read and return no
+// error, so for them a list without an error may lack such a key.
 //
 // The caller must be shown to see every tenant, so lister must be the
 // in-process client over the node's own service and ctx must carry an
@@ -96,31 +137,34 @@ func (e *IncompleteKeyListError) Unwrap() error { return e.Err }
 // *IncompleteKeyListError: a node limits its answer to what the connection's
 // credential may see, and no response tells the client which tenant that is.
 func ListHardwareKeys(ctx context.Context, lister KeyLister) ([]HardwareKey, error) {
-	if err := requireSeesEveryTenant(ctx, lister); err != nil {
+	service, err := requireSeesEveryTenant(ctx, lister)
+	if err != nil {
 		return nil, &IncompleteKeyListError{Err: err}
 	}
-	return listHardwareKeys(ctx, lister)
+	return listHardwareKeys(ctx, lister, service)
 }
 
-// requireSeesEveryTenant returns nil when the node's answers to lister cover
-// every tenant. The in-process client hands ctx to the service, so the
-// identity in ctx is the one the node answers.
-func requireSeesEveryTenant(ctx context.Context, lister KeyLister) error {
+// requireSeesEveryTenant returns the service behind lister when its answers
+// cover every tenant, else an error. The in-process client hands ctx to the
+// service, so the identity in ctx is the one the node answers.
+func requireSeesEveryTenant(ctx context.Context, lister KeyLister) (*xkms.XKMSService, error) {
 	client, ok := lister.(*embedded.Transport)
 	if !ok {
-		return errRemoteClient
+		return nil, errRemoteClient
 	}
-	if _, ok := client.Service().(*xkms.XKMSService); !ok {
-		return errRemoteClient
+	service, ok := client.Service().(*xkms.XKMSService)
+	if !ok {
+		return nil, errRemoteClient
 	}
 	if id := auth.GetIdentity(ctx); id == nil || !auth.IsCrossTenant(id) {
-		return errNotSystemCaller
+		return nil, errNotSystemCaller
 	}
-	return nil
+	return service, nil
 }
 
-// listHardwareKeys reads the list for a caller that sees every tenant.
-func listHardwareKeys(ctx context.Context, lister KeyLister) ([]HardwareKey, error) {
+// listHardwareKeys reads the list for a caller that sees every tenant, and
+// checks it against what the backends of service hold.
+func listHardwareKeys(ctx context.Context, lister KeyLister, service *xkms.XKMSService) ([]HardwareKey, error) {
 	if _, err := lister.ListTenants(ctx); err != nil {
 		return nil, &IncompleteKeyListError{Err: err}
 	}
@@ -152,8 +196,9 @@ func listHardwareKeys(ctx context.Context, lister KeyLister) ([]HardwareKey, err
 		if err != nil {
 			return nil, &IncompleteKeyListError{Backend: backend.ID, Err: err}
 		}
+		listed := make([]HardwareKey, 0, len(keys))
 		for j := range keys {
-			hardware = append(hardware, HardwareKey{
+			listed = append(listed, HardwareKey{
 				Backend:      backend.ID,
 				BackendType:  backend.Type,
 				KeyID:        keys[j].KeyID,
@@ -163,6 +208,14 @@ func listHardwareKeys(ctx context.Context, lister KeyLister) ([]HardwareKey, err
 				PublicKeyPEM: keys[j].PublicKeyPEM,
 			})
 		}
+		lost, err := lostKeys(ctx, service, backend.ID)
+		if err == nil {
+			err = markLost(listed, lost)
+		}
+		if err != nil {
+			return nil, &IncompleteKeyListError{Backend: backend.ID, Err: err}
+		}
+		hardware = append(hardware, listed...)
 	}
 	slices.SortFunc(hardware, func(a, b HardwareKey) int {
 		return cmp.Or(
@@ -174,8 +227,144 @@ func listHardwareKeys(ctx context.Context, lister KeyLister) ([]HardwareKey, err
 	return hardware, nil
 }
 
+// tenantKey names one key of a backend.
+type tenantKey struct {
+	tenant string
+	keyID  string
+}
+
+// lostKey is a key whose current version the backend does not hold.
+type lostKey struct {
+	keyID string
+	// listed is the version the node's listing gives the key: the current
+	// one, or 1 when version 1 is the only one left.
+	listed uint32
+	// current is the version the key's record names.
+	current uint32
+}
+
+// heldVersions returns the version numbers the backend itself lists for each
+// key. Two keys of one name are a *KeyNameCollisionError: two backend keys for
+// one version, or a secret key among the versions of a key pair.
+func heldVersions(ctx context.Context, b xkms.Backend) (map[tenantKey]map[uint32]bool, error) {
+	keys, err := b.ListKeys(ctx)
+	if err != nil {
+		return nil, err
+	}
+	held := make(map[tenantKey]map[uint32]bool)
+	secret := make(map[tenantKey]bool)
+	for _, attrs := range keys {
+		if attrs == nil {
+			continue
+		}
+		id := tenantKey{tenant: attrs.TenantID, keyID: attrs.CN}
+		if qrdbsdk.IsSystemTenant(id.tenant) {
+			id.tenant = ""
+		}
+		version := uint32(1)
+		if base, n, ok := keyversion.Parse(attrs.CN); ok {
+			id.keyID, version = base, n
+		}
+		isSecret := attrs.IsSymmetric() || attrs.KeyType == types.KeyTypeSecret
+		if held[id] == nil {
+			held[id], secret[id] = make(map[uint32]bool), isSecret
+		}
+		if held[id][version] || secret[id] != isSecret {
+			return nil, &KeyNameCollisionError{Tenant: id.tenant, KeyID: id.keyID}
+		}
+		held[id][version] = true
+	}
+	return held, nil
+}
+
+// lostKeys returns the keys of the backend registered as name whose record
+// names a current version the backend does not hold.
+func lostKeys(ctx context.Context, service *xkms.XKMSService, name string) ([]lostKey, error) {
+	b, err := service.LookupBackend(name)
+	if err != nil {
+		return nil, err
+	}
+	held, err := heldVersions(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	store := service.KeyVersionStore()
+	if store == nil {
+		return nil, nil
+	}
+	current := make(map[tenantKey]uint32)
+	for id, versions := range held {
+		record, _, err := store.Load(ctx, id.tenant, name, id.keyID)
+		if err != nil {
+			return nil, err
+		}
+		if !versions[record.Current] {
+			current[id] = record.Current
+		}
+	}
+	if len(current) == 0 {
+		return nil, nil
+	}
+
+	// A rotation creates the new version's key before it records the version,
+	// so a listing taken after the record was read holds every version the
+	// record names.
+	if held, err = heldVersions(ctx, b); err != nil {
+		return nil, err
+	}
+	var lost []lostKey
+	for id, version := range current {
+		versions := held[id]
+		if len(versions) == 0 || versions[version] {
+			continue
+		}
+		listed := version
+		if len(versions) == 1 && versions[1] {
+			listed = 1
+		}
+		lost = append(lost, lostKey{keyID: id.keyID, listed: listed, current: version})
+	}
+	return lost, nil
+}
+
+// markLost sets CurrentMissing, and the version the record names, on the
+// entries of listed the lost keys belong to. An entry carries no tenant, so
+// when more entries fit than keys are lost, they must be alike.
+func markLost(listed []HardwareKey, lost []lostKey) error {
+	counts := make(map[lostKey]int)
+	for _, key := range lost {
+		counts[key]++
+	}
+	for key, count := range counts {
+		var fits []int
+		for i := range listed {
+			entry := &listed[i]
+			// The listing has a public key for the current version only.
+			if entry.KeyID == key.keyID && entry.KeyVersion == key.listed && !entry.CurrentMissing &&
+				(key.listed != key.current || entry.PublicKeyPEM == "") {
+				fits = append(fits, i)
+			}
+		}
+		if len(fits) < count {
+			return errKeysChanged
+		}
+		for _, i := range fits {
+			if len(fits) > count && listed[i] != listed[fits[0]] {
+				return errLostKeyUnclear
+			}
+		}
+		for _, i := range fits[:count] {
+			listed[i].KeyVersion, listed[i].CurrentMissing = key.current, true
+			// A public key listed here is that of an earlier version.
+			listed[i].PublicKeyPEM = ""
+		}
+	}
+	return nil
+}
+
 // ProbeHardwareKeys returns the keys of want the node no longer lists, in
-// want's order. A key of the same name at a later version is the wanted key
+// want's order. A key whose current version the backend has lost is missing,
+// whatever other versions are left. A key of the same name at a later version is the wanted key
 // rotated. One at an earlier version, or with another public key at the same
 // version, is another key, so the wanted one is missing. The caller must be
 // one ListHardwareKeys accepts, and a node whose hardware keys cannot all be
@@ -185,6 +374,7 @@ func ProbeHardwareKeys(ctx context.Context, lister KeyLister, want []HardwareKey
 	if err != nil {
 		return nil, err
 	}
+	present = slices.DeleteFunc(present, func(k HardwareKey) bool { return k.CurrentMissing })
 
 	// Each listed key accounts for one wanted key. Equal public keys are
 	// paired first, so that a key without one cannot take another's match.
