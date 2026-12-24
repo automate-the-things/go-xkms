@@ -191,6 +191,43 @@ func TestNegotiateCryptoPolicyArgon2Cost(t *testing.T) {
 	}
 }
 
+// In FIPS mode a keyslot whose KDF the mode does not approve is refused
+// before any release is asked for.
+func TestCryptoPolicyUnapprovedKDFCallsNoReleaseInFIPSMode(t *testing.T) {
+	if !runUnderFIPS140(t, "on") {
+		return
+	}
+	ctx := context.Background()
+	svc := newKRService(t)
+	svc.addKey("vol-key-1")
+	svc.addKey("vol-key-2")
+	node := newKRNode(t, true)
+	v := krVolume(t)
+	krFormatVolume(t, v, krProvider(t, svc, node, "vol-key-1"))
+	next := krProvider(t, svc, node, "vol-key-2")
+	key, err := UnlockWithRelease(ctx, v, svc.releaseFor(node.appraisal), node.recipient)
+	require.NoError(t, err)
+	defer key.Destroy()
+	calls := svc.callCount()
+
+	// The stored PBKDF2 keyslot still opens the volume, so only the new
+	// keyslot's KDF is refused.
+	policy := krRetired(cryptoagility.UseLUKS2KDF, "argon2id", "pbkdf2", time.Now().Add(time.Hour))
+	for name, kdf := range map[string]luks2.KDFParams{
+		"default":     {},
+		"named":       {Type: luks2.KDFArgon2id},
+		"Argon2 cost": {Time: 4, MemoryKiB: 65536, Parallel: 1},
+	} {
+		_, err = RotateRelease(ctx, v, next, kdf, policy)
+		require.ErrorIs(t, err, luks2.ErrFIPSNotApproved, name)
+		_, err = Enroll(ctx, v, key, next, kdf, policy)
+		require.ErrorIs(t, err, luks2.ErrFIPSNotApproved, name)
+		_, err = VolumeParams{KDF: kdf}.Negotiate(VolumePolicy{OperatorPolicy: policy})
+		require.ErrorIs(t, err, luks2.ErrFIPSNotApproved, name)
+		assert.Equal(t, calls, svc.callCount(), "%s: a refused keyslot calls no release", name)
+	}
+}
+
 func TestFormatWithReleaseCryptoPolicy(t *testing.T) {
 	ctx := context.Background()
 	svc := newKRService(t)
