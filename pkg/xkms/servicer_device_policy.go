@@ -19,9 +19,13 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 
@@ -109,13 +113,44 @@ func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.S
 			return nil, &ErrKeyOperation{Operation: "sign device-share policy", KeyID: deviceSharePolicyKeyID, Err: err}
 		}
 		return &devicereg.SignedPolicy{Statement: data, Signature: sig}, nil
-	}, func(ctx context.Context, event *audit.Event) error {
-		return audit.Emit(ctx, auditLogger, event)
+	}, func(st *devicereg.Statement, statement []byte, phase string) ([]byte, error) {
+		return json.Marshal(deviceSharePolicyEvent(ctx, st, statement, phase))
+	}, func(ctx context.Context, data []byte) error {
+		var event audit.Event
+		if err := json.Unmarshal(data, &event); err != nil {
+			return fmt.Errorf("decode device-share policy audit event: %w", err)
+		}
+		return audit.Emit(ctx, auditLogger, &event)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &transport.SignedDeviceSharePolicy{Statement: signed.Statement, Signature: signed.Signature}, nil
+}
+
+// deviceSharePolicyEvent is the audit event of phase of the caller's write of
+// st, whose signed bytes are statement. A commit event is stored with the
+// policy, so it names this caller also when another delivers it.
+func deviceSharePolicyEvent(ctx context.Context, st *devicereg.Statement, statement []byte, phase string) *audit.Event {
+	digest := sha256.Sum256(statement)
+	event := &audit.Event{
+		Timestamp: time.Now(),
+		TenantID:  st.Tenant,
+		Action:    "set_device_share_policy",
+		Resource:  auth.ResourceDevice,
+		Outcome:   audit.OutcomeAllow,
+		Details: map[string]string{
+			"layer":         "service",
+			"target_tenant": st.Tenant,
+			"serial":        strconv.FormatUint(st.Serial, 10),
+			"phase":         phase,
+			"statement":     hex.EncodeToString(digest[:]),
+		},
+	}
+	if identity := auth.GetIdentity(ctx); identity != nil {
+		event.Subject = identity.Subject
+	}
+	return event
 }
 
 // FetchDeviceSharePolicy returns the caller's tenant's current signed

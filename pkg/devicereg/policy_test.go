@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -68,6 +69,23 @@ func signer(priv ed25519.PrivateKey, tenant string, policy Policy) func(uint64) 
 	}
 }
 
+// policyEvent is the audit event a test's writer encodes.
+type policyEvent struct {
+	Subject string `json:"subject"`
+	Serial  uint64 `json:"serial"`
+	Phase   string `json:"phase"`
+}
+
+// testEvent returns a ReplacePolicy newEvent function for subject's writes.
+func testEvent(subject string) func(*Statement, []byte, string) ([]byte, error) {
+	return func(st *Statement, _ []byte, phase string) ([]byte, error) {
+		return json.Marshal(policyEvent{Subject: subject, Serial: st.Serial, Phase: phase})
+	}
+}
+
+// discardEvent is a ReplacePolicy emitAudit function that accepts any event.
+func discardEvent(context.Context, []byte) error { return nil }
+
 func TestPolicyAlgorithmIsACryptoAgilityName(t *testing.T) {
 	if _, err := cryptoagility.Lookup(cryptoagility.KindSignature, cryptoagility.Name(PolicyAlgorithmEd25519)); err != nil {
 		t.Fatalf("Lookup(%q) = %v; want a registered signature name", PolicyAlgorithmEd25519, err)
@@ -114,11 +132,11 @@ func TestReplacePolicyAndVerify(t *testing.T) {
 	r := newTestRegistry(t)
 	pub, priv := testPolicyKey(t)
 	provision(t, r, "acme", pub)
-	first, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{AllowSecretExport: true}))
+	first, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{AllowSecretExport: true}), testEvent("admin"), discardEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{Applications: []string{"app"}}))
+	second, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{Applications: []string{"app"}}), testEvent("admin"), discardEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +168,7 @@ func TestVerifyPolicyAppliesTheAllowedSet(t *testing.T) {
 	r := newTestRegistry(t)
 	pub, priv := testPolicyKey(t)
 	provision(t, r, "acme", pub)
-	signed, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}))
+	signed, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("admin"), discardEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +191,7 @@ func TestVerifyPolicyRefusals(t *testing.T) {
 	pub, priv := testPolicyKey(t)
 	otherPub, otherPriv := testPolicyKey(t)
 	provision(t, r, "acme", pub)
-	signed, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}))
+	signed, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("admin"), discardEvent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,21 +229,21 @@ func TestReplacePolicyRefusesABadStatement(t *testing.T) {
 	r := newTestRegistry(t)
 	pub, priv := testPolicyKey(t)
 	provision(t, r, "acme", pub)
-	if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "other", Policy{})); !errors.Is(err, ErrInvalidPolicy) {
+	if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "other", Policy{}), testEvent("admin"), discardEvent); !errors.Is(err, ErrInvalidPolicy) {
 		t.Fatalf("ReplacePolicy(other tenant) = %v; want ErrInvalidPolicy", err)
 	}
 	same := func(uint64) (*SignedPolicy, error) { return signer(priv, "acme", Policy{})(0) }
-	if _, err := r.ReplacePolicy(ctx, "acme", same); err != nil {
+	if _, err := r.ReplacePolicy(ctx, "acme", same, testEvent("admin"), discardEvent); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.ReplacePolicy(ctx, "acme", same); !errors.Is(err, ErrInvalidPolicy) {
+	if _, err := r.ReplacePolicy(ctx, "acme", same, testEvent("admin"), discardEvent); !errors.Is(err, ErrInvalidPolicy) {
 		t.Fatalf("ReplacePolicy(same serial) = %v; want ErrInvalidPolicy", err)
 	}
 	signErr := errors.New("sign failed")
-	if _, err := r.ReplacePolicy(ctx, "acme", func(uint64) (*SignedPolicy, error) { return nil, signErr }); !errors.Is(err, signErr) {
+	if _, err := r.ReplacePolicy(ctx, "acme", func(uint64) (*SignedPolicy, error) { return nil, signErr }, testEvent("admin"), discardEvent); !errors.Is(err, signErr) {
 		t.Fatalf("ReplacePolicy(sign error) = %v; want it", err)
 	}
-	if _, err := r.ReplacePolicy(ctx, "acme", func(uint64) (*SignedPolicy, error) { return nil, nil }); !errors.Is(err, ErrInvalidPolicy) {
+	if _, err := r.ReplacePolicy(ctx, "acme", func(uint64) (*SignedPolicy, error) { return nil, nil }, testEvent("admin"), discardEvent); !errors.Is(err, ErrInvalidPolicy) {
 		t.Fatalf("ReplacePolicy(nil) = %v; want ErrInvalidPolicy", err)
 	}
 }
@@ -248,7 +266,7 @@ func TestReplacePolicyConcurrentLeavesOne(t *testing.T) {
 		pub, priv := testPolicyKey(t)
 		provision(t, regs[0], "acme", pub)
 		if existing {
-			if _, err := regs[0].ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{})); err != nil {
+			if _, err := regs[0].ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("admin"), discardEvent); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -267,7 +285,7 @@ func TestReplacePolicyConcurrentLeavesOne(t *testing.T) {
 					ready.Done()
 					ready.Wait()
 					return signer(priv, "acme", Policy{Applications: []string{string(rune('a' + i))}})(prev)
-				})
+				}, testEvent("admin"), discardEvent)
 			}(i)
 		}
 		wg.Wait()
@@ -313,12 +331,12 @@ func TestPolicyStoreFailures(t *testing.T) {
 	if _, err := r.CurrentPolicy(ctx, "acme"); !errors.As(err, &storeErr) {
 		t.Fatalf("CurrentPolicy(read fault) = %v; want StoreError", err)
 	}
-	if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{})); !errors.As(err, &storeErr) {
+	if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("admin"), discardEvent); !errors.As(err, &storeErr) {
 		t.Fatalf("ReplacePolicy(read fault) = %v; want StoreError", err)
 	}
 	kv.failReads = false
 	kv.failWrites = true
-	if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{})); !errors.As(err, &storeErr) {
+	if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("admin"), discardEvent); !errors.As(err, &storeErr) {
 		t.Fatalf("ReplacePolicy(write fault) = %v; want StoreError", err)
 	}
 }
@@ -363,7 +381,7 @@ func TestPolicyKeyRecord(t *testing.T) {
 	if _, err := r.ProvisionedPolicyKey(ctx, "acme"); !errors.Is(err, ErrPolicyKeyNotProvisioned) {
 		t.Fatalf("ProvisionedPolicyKey = %v; want ErrPolicyKeyNotProvisioned", err)
 	}
-	if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{})); !errors.Is(err, ErrPolicyKeyNotProvisioned) {
+	if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("admin"), discardEvent); !errors.Is(err, ErrPolicyKeyNotProvisioned) {
 		t.Fatalf("ReplacePolicy(no key) = %v; want ErrPolicyKeyNotProvisioned", err)
 	}
 	der, err := x509.MarshalPKIXPublicKey(pub)
@@ -402,14 +420,14 @@ func TestPolicyKeyRecord(t *testing.T) {
 		t.Fatalf("CurrentPolicyKey(no policy) = %v; want ErrPolicyNotFound", err)
 	}
 
-	if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{})); err != nil {
+	if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("admin"), discardEvent); err != nil {
 		t.Fatal(err)
 	}
 	pin, err := r.CurrentPolicyKey(ctx, "acme")
 	if err != nil || !bytes.Equal(pin, der) {
 		t.Fatalf("CurrentPolicyKey = %x, %v; want the recorded key", pin, err)
 	}
-	if _, err := r.ReplacePolicy(ctx, "acme", signer(otherPriv, "acme", Policy{AllowSecretExport: true})); !errors.Is(err, ErrPolicyKeyMismatch) {
+	if _, err := r.ReplacePolicy(ctx, "acme", signer(otherPriv, "acme", Policy{AllowSecretExport: true}), testEvent("admin"), discardEvent); !errors.Is(err, ErrPolicyKeyMismatch) {
 		t.Fatalf("ReplacePolicy(other key) = %v; want ErrPolicyKeyMismatch", err)
 	}
 	current, err := r.CurrentPolicy(ctx, "acme")
