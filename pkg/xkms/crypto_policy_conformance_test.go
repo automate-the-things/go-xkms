@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto/fips140"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -100,20 +101,40 @@ var refusedByFIPSModule = cryptoagility.NewSet(
 	cryptoagility.Name(types.AEADXChaCha20Poly1305),
 )
 
-// conformanceNames are the names of the use this process supports: all of
-// them, less those FIPS 140 mode refuses when it is on.
-func conformanceNames(t *testing.T, use cryptoagility.Use, names ...cryptoagility.Name) []cryptoagility.Name {
+// notMade are the names of the uses of conformingUses that no key verb
+// makes, each with the reason.
+var notMade = map[cryptoagility.Use]map[cryptoagility.Name]string{
+	cryptoagility.UseKeyServiceWrap: {
+		cryptoagility.Name(types.WrapRSAAESKWSHA256): "WrapKeyByID has no such mechanism; it is the import wrap of the cloud backends",
+	},
+}
+
+// conformanceNames are the names of the use this process supports: every
+// name the identifier table has for the use's kinds is in calls or in
+// notMade, and those of calls are the supported ones, less the names FIPS 140
+// mode refuses when it is on.
+func conformanceNames[C any](t *testing.T, use cryptoagility.Use, calls map[cryptoagility.Name]C) []cryptoagility.Name {
 	t.Helper()
 	var out []cryptoagility.Name
-	for _, n := range names {
-		kind, err := use.KindOf(n)
-		require.NoError(t, err)
-		id, err := cryptoagility.Lookup(kind, n)
-		require.NoError(t, err)
-		if !fips140.Enabled() || !id.OutsideFIPSModule && !refusedByFIPSModule.Contains(n) {
-			out = append(out, n)
+	seen := 0
+	for _, id := range cryptoagility.Identifiers() {
+		if !slices.Contains(use.Kinds(), id.Kind) {
+			continue
 		}
+		_, made := calls[id.Name]
+		reason, listed := notMade[use][id.Name]
+		assert.NotEqual(t, made, listed, "use %s: %s must have a call or a reason in notMade", use, id.Name)
+		switch {
+		case !made:
+			t.Logf("use %s: %s is not run: %s", use, id.Name, reason)
+			continue
+		case fips140.Enabled() && (id.OutsideFIPSModule || refusedByFIPSModule.Contains(id.Name)):
+		default:
+			out = append(out, id.Name)
+		}
+		seen++
 	}
+	assert.Len(t, calls, seen, "use %s: a call has a name the identifier table does not", use)
 	return out
 }
 
@@ -176,35 +197,46 @@ func signedDocumentConformance(t *testing.T, f policyFault) agilitytest.Config {
 	genKey(t, svc, "", "ed25519", "ed25519", 0)
 	genKey(t, svc, "", "rsa", "rsa", 2048)
 
-	type call struct{ backend, key, hash string }
-	calls := map[cryptoagility.Name]call{
-		cryptoagility.Name(types.SigECDSAWithSHA256):      {"software", "p384", "SHA-256"},
-		cryptoagility.Name(types.SigECDSAWithSHA384):      {"software", "p384", "SHA-384"},
-		cryptoagility.Name(types.SigECDSAWithSHA512):      {"software", "p384", "SHA-512"},
-		cryptoagility.Name(types.SigEd25519):              {"software", "ed25519", ""},
-		cryptoagility.Name(types.SigSHA256WithRSA):        {"software", "rsa", "SHA-256"},
-		cryptoagility.Name(types.QuantumAlgorithmMLDSA65): {"quantum", "pq", ""},
+	quantum, err := svc.LookupBackend("quantum")
+	require.NoError(t, err)
+	for key, alg := range map[string]types.QuantumAlgorithm{
+		"pq44": types.QuantumAlgorithmMLDSA44, "pq87": types.QuantumAlgorithmMLDSA87,
+	} {
+		_, err = quantum.KeyProvider().GenerateKey(context.Background(), &types.KeyAttributes{
+			CN: key, KeyType: types.KeyTypeSigning, StoreType: types.StoreQuantum,
+			QuantumAttributes: &types.QuantumAttributes{Algorithm: alg},
+		})
+		require.NoError(t, err)
 	}
-	ecdsaNames := []cryptoagility.Name{
-		cryptoagility.Name(types.SigECDSAWithSHA256),
-		cryptoagility.Name(types.SigECDSAWithSHA384),
-		cryptoagility.Name(types.SigECDSAWithSHA512),
+
+	type call struct{ backend, key, hash, padding string }
+	calls := map[cryptoagility.Name]call{
+		cryptoagility.Name(types.SigECDSAWithSHA256):      {"software", "p384", "SHA-256", ""},
+		cryptoagility.Name(types.SigECDSAWithSHA384):      {"software", "p384", "SHA-384", ""},
+		cryptoagility.Name(types.SigECDSAWithSHA512):      {"software", "p384", "SHA-512", ""},
+		cryptoagility.Name(types.SigEd25519):              {"software", "ed25519", "", ""},
+		cryptoagility.Name(types.SigSHA256WithRSA):        {"software", "rsa", "SHA-256", ""},
+		cryptoagility.Name(types.SigSHA384WithRSA):        {"software", "rsa", "SHA-384", ""},
+		cryptoagility.Name(types.SigSHA512WithRSA):        {"software", "rsa", "SHA-512", ""},
+		cryptoagility.Name(types.SigSHA256WithRSAPSS):     {"software", "rsa", "SHA-256", "pss"},
+		cryptoagility.Name(types.SigSHA384WithRSAPSS):     {"software", "rsa", "SHA-384", "pss"},
+		cryptoagility.Name(types.SigSHA512WithRSAPSS):     {"software", "rsa", "SHA-512", "pss"},
+		cryptoagility.Name(types.QuantumAlgorithmMLDSA44): {"quantum", "pq44", "", ""},
+		cryptoagility.Name(types.QuantumAlgorithmMLDSA65): {"quantum", "pq", "", ""},
+		cryptoagility.Name(types.QuantumAlgorithmMLDSA87): {"quantum", "pq87", "", ""},
 	}
 	const use = cryptoagility.UseSignedDocument
 	data := []byte("document")
 	return agilitytest.Config{
-		Use: use,
-		Names: conformanceNames(t, use, append(ecdsaNames,
-			cryptoagility.Name(types.SigEd25519),
-			cryptoagility.Name(types.SigSHA256WithRSA),
-			cryptoagility.Name(types.QuantumAlgorithmMLDSA65))...),
+		Use:   use,
+		Names: conformanceNames(t, use, calls),
 		Absent: map[cryptoagility.Class]string{
 			cryptoagility.ClassHybrid: "Sign makes one signature with one key; no key verb makes a hybrid pair",
 		},
 		Make: func(t testing.TB, p agilitytest.Policies, name cryptoagility.Name) (any, error) {
 			f.enforce(t, svc, p)
 			c := calls[name]
-			resp, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: c.backend, KeyID: c.key, Data: data, Hash: c.hash})
+			resp, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: c.backend, KeyID: c.key, Data: data, Hash: c.hash, Padding: c.padding})
 			if err != nil {
 				return nil, err
 			}
@@ -214,7 +246,7 @@ func signedDocumentConformance(t *testing.T, f policyFault) agilitytest.Config {
 			f.enforce(t, svc, p)
 			c := calls[name]
 			resp, err := svc.Verify(context.Background(), &transport.VerifyRequest{
-				Backend: c.backend, KeyID: c.key, Data: data, Hash: c.hash, Signature: product.([]byte),
+				Backend: c.backend, KeyID: c.key, Data: data, Hash: c.hash, Padding: c.padding, Signature: product.([]byte),
 			})
 			if err != nil {
 				return err
@@ -227,7 +259,11 @@ func signedDocumentConformance(t *testing.T, f policyFault) agilitytest.Config {
 		Choice: &agilitytest.Choice{
 			// A Sign that omits the hash takes SHA-256 when it may.
 			Default: cryptoagility.Name(types.SigECDSAWithSHA256),
-			Names:   ecdsaNames,
+			Names: []cryptoagility.Name{
+				cryptoagility.Name(types.SigECDSAWithSHA256),
+				cryptoagility.Name(types.SigECDSAWithSHA384),
+				cryptoagility.Name(types.SigECDSAWithSHA512),
+			},
 			Choose: func(t testing.TB, p agilitytest.Policies) (cryptoagility.Name, error) {
 				f.enforce(t, svc, p)
 				resp, err := svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "p384", Data: data})
@@ -245,7 +281,6 @@ func storedSecretConformance(t *testing.T, f policyFault) agilitytest.Config {
 	svc := newPolicyEnforcer(t).svc
 	const use = cryptoagility.UseStoredSecret
 	algorithms := map[cryptoagility.Name]types.SymmetricAlgorithm{}
-	var all []cryptoagility.Name
 	for _, alg := range []types.SymmetricAlgorithm{
 		types.SymmetricAES128GCM, types.SymmetricAES192GCM, types.SymmetricAES256GCM,
 		types.SymmetricChaCha20Poly1305, types.SymmetricXChaCha20Poly1305,
@@ -253,9 +288,8 @@ func storedSecretConformance(t *testing.T, f policyFault) agilitytest.Config {
 		name, ok := aeadName(alg)
 		require.True(t, ok, alg)
 		algorithms[name] = alg
-		all = append(all, name)
 	}
-	names := conformanceNames(t, use, all...)
+	names := conformanceNames(t, use, algorithms)
 	for _, n := range names {
 		genKey(t, svc, "", string(n), string(algorithms[n]), 0)
 	}
@@ -299,13 +333,13 @@ func keyServiceWrapConformance(t *testing.T, f policyFault) agilitytest.Config {
 		cryptoagility.Name(types.WrapAES256KWP):     "kek-aes",
 		cryptoagility.Name(types.WrapAESGCM):        "kek-aes",
 		cryptoagility.Name(types.WrapRSAOAEPSHA256): "kek-rsa",
+		cryptoagility.Name(types.WrapRSAOAEPSHA384): "kek-rsa",
+		cryptoagility.Name(types.WrapRSAOAEPSHA512): "kek-rsa",
 	}
 	recovered := 0
 	return agilitytest.Config{
-		Use: use,
-		Names: conformanceNames(t, use,
-			cryptoagility.Name(types.WrapAESKWP), cryptoagility.Name(types.WrapAES256KWP),
-			cryptoagility.Name(types.WrapAESGCM), cryptoagility.Name(types.WrapRSAOAEPSHA256)),
+		Use:   use,
+		Names: conformanceNames(t, use, keks),
 		Absent: map[cryptoagility.Class]string{
 			cryptoagility.ClassPostQuantum: "no ML-KEM key wrap is implemented",
 			cryptoagility.ClassHybrid:      "no hybrid key wrap is implemented",
