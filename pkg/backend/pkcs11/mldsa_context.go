@@ -80,7 +80,8 @@ func checkMLDSAContext(context string) error {
 // of the context in C memory, which is freed then. use must therefore finish
 // C_SignInit, after which the token no longer reads the parameter.
 func withMLDSAMechanism(operation uint, context string, use func(*pkcs11.Mechanism) error) error {
-	if err := checkMLDSAContext(context); err != nil {
+	err := checkMLDSAContext(context)
+	if err != nil {
 		return err
 	}
 	if context == "" {
@@ -92,8 +93,8 @@ func withMLDSAMechanism(operation uint, context string, use func(*pkcs11.Mechani
 	contextPtr := C.CBytes([]byte(context))
 	defer C.free(contextPtr)
 
-	var params C.xkms_sign_additional_context
-	C.xkms_set_sign_context(&params, ckhHedgePreferred, contextPtr, C.ulong(len(context)))
-	parameter := C.GoBytes(unsafe.Pointer(&params), C.int(unsafe.Sizeof(params)))
+	params := new(C.xkms_sign_additional_context)
+	C.xkms_set_sign_context(params, ckhHedgePreferred, contextPtr, C.ulong(len(context)))
+	parameter := C.GoBytes(unsafe.Pointer(params), C.int(unsafe.Sizeof(*params)))
 	return use(pkcs11.NewMechanism(operation, parameter))
 }
