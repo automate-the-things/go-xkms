@@ -49,7 +49,10 @@ const (
 
 // systemctlShim stands in for systemd, which no container here runs: it
 // starts and stops the ExecStart of the installed unit as the unit's User,
-// with the runtime directory systemd gives and removes around each run.
+// with the runtime directory systemd gives and removes around each run. The
+// process outlives the shim that started it, and PID 1 of a container need not
+// reap it: a zombie has exited, so stop counts it as stopped.
+// SHIM_STOP_POLLS is how often stop looks, every 0.1 s, before it gives up.
 const systemctlShim = `#!/bin/bash
 set -euo pipefail
 unit=/etc/systemd/system/xkmsd.service
@@ -61,9 +64,11 @@ start() {
 	env -u XKMS_SO_PIN runuser -u "$user" -- $(get ExecStart) </dev/null >>"$SHIM_DIR/xkmsd.log" 2>&1 &
 	echo $! >"$pidfile"
 }
+running() { kill -0 "$1" 2>/dev/null && [[ "$(ps -o stat= -p "$1")" != Z* ]]; }
 stop() {
-	pkill -TERM -P "$(cat "$pidfile")" || kill -TERM "$(cat "$pidfile")"
-	for _ in $(seq 300); do kill -0 "$(cat "$pidfile")" 2>/dev/null || { rm -rf "$run"; return 0; }; sleep 0.1; done
+	local pid; pid=$(cat "$pidfile")
+	pkill -TERM -P "$pid" || kill -TERM "$pid"
+	for _ in $(seq "${SHIM_STOP_POLLS:-300}"); do running "$pid" || { rm -rf "$run"; return 0; }; sleep 0.1; done
 	echo "xkmsd did not stop" >&2; exit 1
 }
 case "$*" in
@@ -321,6 +326,63 @@ func TestSingleNodeCleanHost(t *testing.T) {
 		if _, err := os.Lstat(p); err != nil {
 			t.Errorf("a refused host lost %s: %v", p, err)
 		}
+	}
+}
+
+// TestSingleNodeSystemctlStop proves the stop of the systemctl stand-in: it
+// returns for a process that exited and that nobody reaps, as under a
+// container's PID 1, and fails for one that keeps running.
+func TestSingleNodeSystemctlStop(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, polls string
+		stops               bool
+	}{
+		{"exited and not reaped", "echo ready; exec sleep 300", "300", true},
+		{"keeps running", "trap '' TERM; echo ready; exec sleep 300", "20", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			unit, run, shim := filepath.Join(dir, "xkmsd.service"), filepath.Join(dir, "run"), filepath.Join(dir, "systemctl")
+			writeSingleNodeFile(t, unit, "[Service]\nUser=xkms\n", 0o644)
+			writeSingleNodeFile(t, shim, strings.NewReplacer(
+				"/etc/systemd/system/xkmsd.service", unit, "/run/xkms", run).Replace(systemctlShim), 0o755)
+			if err := os.Mkdir(run, 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			// This process is the parent and waits only in the cleanup, so the
+			// child stays a zombie once it has exited.
+			child := exec.Command("bash", "-c", tc.script)
+			ready, err := child.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := child.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = child.Process.Kill()
+				_ = child.Wait()
+			})
+			if _, err := ready.Read(make([]byte, 1)); err != nil {
+				t.Fatalf("the child did not start: %v", err)
+			}
+			writeSingleNodeFile(t, filepath.Join(dir, "pid"), strconv.Itoa(child.Process.Pid)+"\n", 0o644)
+
+			stop := exec.Command("bash", shim, "stop", "xkmsd")
+			stop.Env = append(os.Environ(), "SHIM_DIR="+dir, "SHIM_STOP_POLLS="+tc.polls)
+			out, err := stop.CombinedOutput()
+			_, statErr := os.Stat(run)
+			if tc.stops {
+				if err != nil || !os.IsNotExist(statErr) {
+					t.Errorf("stop of an exited process = %v, runtime directory: %v\n%s", err, statErr, out)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(string(out), "xkmsd did not stop") || statErr != nil {
+				t.Errorf("stop of a running process = %v, runtime directory: %v, want a failure\n%s", err, statErr, out)
+			}
+		})
 	}
 }
 
