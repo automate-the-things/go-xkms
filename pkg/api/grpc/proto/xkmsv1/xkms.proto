@@ -1642,6 +1642,11 @@ message SignResponse {
   // key_version is the key version that produced the signature: always the
   // current one. It is metadata beside the signature, never inside it.
   uint32 key_version = 2;
+  // hash is the digest function an RSA or ECDSA signature covers
+  // ("SHA-256", "SHA-384", ...), the one Verify needs: the request's, or
+  // for an omitted hash the default the crypto-agility policies permit.
+  // Empty for a scheme that hashes nothing first (Ed25519, ML-DSA).
+  string hash = 3;
 }
 
 // VerifyRequest requests signature verification
@@ -3931,6 +3936,9 @@ message PIVSlotStatus {
   string not_after = 8;
   // fingerprint is the certificate SHA-256 fingerprint.
   string fingerprint = 9;
+  // has_key indicates whether the slot holds a key, with or without a
+  // certificate.
+  bool has_key = 10;
 }
 
 // ListPIVSlotsRequest requests listing all PIV slots.

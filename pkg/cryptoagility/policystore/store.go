@@ -147,6 +147,14 @@ func (s *Store) Tenant(ctx context.Context, tenant string) (*Record, error) {
 // tenant write staged by then is dropped before it commits
 // (abortStagedTenants), so no tenant write commits after the operator
 // policy it was checked against is replaced.
+//
+// While a write is staged, readers see the policy it replaces and every
+// PutTenant fails with ErrRevisionConflict. A PutOperator interrupted
+// after staging (a crash between stage and commit) leaves its write staged
+// until the next PutOperator: rewriting the operator policy at its
+// committed revision replaces the staged write, and tenant writes succeed
+// again. A staged write is not cleared by readers or tenant writers, which
+// cannot tell an interrupted write from one still in flight.
 func (s *Store) PutOperator(ctx context.Context, revision uint64, p *cryptoagility.Policy) (*Record, error) {
 	if err := validate(p); err != nil {
 		return nil, err
@@ -247,6 +255,11 @@ func (s *Store) PutTenant(ctx context.Context, tenant string, revision uint64, p
 	_, _ = s.records.CompareAndSwap(ctx, staged, &Entity{ID: staged.ID, Name: name, Record: staged.Record})
 	if ferr != nil {
 		return nil, ferr
+	}
+	if fence.Revision == operator.Revision && fenced != nil && fenced.Pending != nil {
+		return nil, fmt.Errorf("%w: an operator policy write is staged over revision %d during the write of %s; "+
+			"retry once it commits, or rewrite the operator policy at revision %d if that write was interrupted",
+			ErrRevisionConflict, fence.Revision, name, fence.Revision)
 	}
 	return nil, fmt.Errorf("%w: the operator policy moved from revision %d to %d during the write of %s",
 		ErrRevisionConflict, operator.Revision, fence.Revision, name)

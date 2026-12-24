@@ -261,14 +261,16 @@ func TestHostPIVLogin_CertUserServiceRefusals(t *testing.T) {
 	})
 
 	t.Run("expired binding", func(t *testing.T) {
-		// The node enrols no binding already expired: bind one that
-		// expires shortly and wait it out. The binding stores its expiry
-		// in whole seconds and enrolment refuses one not in the future,
-		// so the lead is wide enough for a loaded -race run, and the
-		// wait passes the stored second.
-		notAfter := time.Now().Add(5 * time.Second)
+		// The node enrols no binding already expired, and the binding
+		// carries whole seconds: bind one that expires on a whole second
+		// several seconds out, prove it logs in, then wait until the clock
+		// is a whole second past its expiry. Each login is a fresh request
+		// with no session, so the refusal comes from the expiry alone.
+		notAfter := time.Now().Add(5 * time.Second).Truncate(time.Second)
 		expired := p.provision(t, "acme", "expired", notAfter)
-		time.Sleep(time.Until(time.Unix(notAfter.Unix(), 0)) + 1100*time.Millisecond)
+		w := p.login(t, expired, "")
+		require.Equal(t, http.StatusOK, w.Code, "the binding logs in before it expires: %s", w.Body.String())
+		time.Sleep(time.Until(notAfter.Add(time.Second)))
 		assert.Equal(t, http.StatusUnauthorized, p.login(t, expired, "").Code)
 	})
 

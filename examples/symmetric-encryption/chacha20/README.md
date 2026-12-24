@@ -192,14 +192,14 @@ key, _ := symBackend.GenerateSymmetricKey(attrs)
 Run the ChaCha20 backend tests:
 
 ```bash
-# Run all AES/ChaCha20 backend tests
-make test-backend-aes
+# Run the symmetric key package tests (AES and ChaCha20 keys)
+make test-symmetric
 
-# Run specific ChaCha20 tests
-go test -run TestChaCha20 ./pkg/backend/symmetric/
+# Run the ChaCha20-Poly1305 AEAD package tests
+make test-chacha20poly1305
 
-# Run with verbose output
-go test -v -run TestChaCha20 ./pkg/backend/symmetric/
+# Run specific ChaCha20 key tests
+go test -run TestChaCha20 ./pkg/keyprovider/symmetric/
 ```
 
 ## References

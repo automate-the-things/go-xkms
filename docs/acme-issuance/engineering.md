@@ -941,8 +941,9 @@ enabled and no anchor (`config.ErrACMEDeviceAttestNoAnchors`,
 
 ## DICE device registry
 
-A DICE alias certificate is signed by the key it carries, so on its own it
-vouches only for itself: any host can mint one for a key it generated and name
+A DICE alias certificate is signed by the device's own DeviceID key, which is
+the key it carries or the key that certified it, so on its own it vouches only
+for itself: any host can mint one for a key it generated and name
 any device's UEID. What says which key belongs to a device is the device's
 **provisioning record**, written when the device is provisioned, outside any
 field host (`pkg/acme/challenges/device-attest-01/registry.go`).
@@ -991,18 +992,23 @@ its record selects. Nothing else the leaf says is believed until then.
 | Path | Record | The leaf is anchored when | Attested SPKI |
 |---|---|---|---|
 | raw key | `DeviceIDKey` | its ECDSA-SHA256 signature verifies under the provisioned key, and it carries either that key (a self-signed alias; another signer is `ErrAliasSignatureInvalid`) or another ECDSA P-256 key, the alias key the DeviceID key certified (the two-tier chain `CN=DeviceID` over `CN=Alias`, #2673; a signature that does not verify is `ErrAttestedKeyMismatch`) | the leaf's key: the provisioned key, or the alias key |
-| endorsement | `DeviceIDCertificate` | the DeviceID certificate names the same UEID, and `dice.Verify([alias, DeviceID certificate])` anchors in `dice_roots` (`ErrDeviceEndorsementInvalid`) | the DeviceID certificate's key |
+| endorsement | `DeviceIDCertificate` | the DeviceID certificate names the same UEID, and `dice.Verify([alias, DeviceID certificate])` anchors in `dice_roots` (`ErrDeviceEndorsementInvalid`) | the leaf's key, the alias key |
 
 On the raw-key path the signature is the anchor: a leaf can copy the
 registered key and forge its measurements, and `dice.Verify` does not check a
-leaf's signature when it is given no roots. The record needs nothing more for
-the two-tier chain, and the evidence carries only the alias: the DeviceID
-certificate above it is not sent and not read, since the provisioned key is what
-vouches for the alias key (`rawKeyAnchor`, `registry.go`). On the endorsement path an empty
-`dice_roots` refuses the device (`ErrNoTrustAnchors`); it never falls back to
-the raw-key path. Because the attested SPKI there is the DeviceID certificate's
-key, finalization accepts only a CSR for that key, and the alias must carry it
-too.
+leaf's signature when it is given no roots. The two-tier chain needs no
+DeviceID certificate in the record, and the evidence carries only the alias:
+the DeviceID certificate above it is not sent and not read, since the
+provisioned key is what vouches for the alias key (`rawKeyAnchor`,
+`registry.go`). The record still needs its `ApplicationReference` on every
+path: the challenge passes without one, but finalization refuses the
+possession request (`RegisteredApplicationReference`,
+`ErrPossessionApplicationEvidenceMismatch`, `badCSR`). On the endorsement path
+an empty `dice_roots` refuses the device (`ErrNoTrustAnchors`); it never falls
+back to the raw-key path. On both paths the attested SPKI is the alias leaf's
+key, so finalization accepts only a CSR for that key: a CSR for the DeviceID
+key under a two-tier alias is refused (`ErrPossessionKeyMismatch`,
+`TestFinalizeRawKeyTwoTierAlias`).
 
 Only after anchoring does `dice.Verify` check the claims: the `eat_nonce`
 (`DICENonce(keyAuthorization)`), a required `Ueid`, and the configured
@@ -1668,7 +1674,7 @@ admin plane's issuance tenant, separate from the key-management tenant model in
 
 | Type | Fields that matter |
 |---|---|
-| `Tenant` | `ID`, `Name`, `Status` (the CA record's internal `deleted` marker; the tenant status a caller sets and filters on is go-qrdb's: `UpdateTenantStatus` moves it through go-qrdb's `UpdateTenant` (platform callers only, else `*PlatformScopeError`, REST 403) and a `ListTenants` status filter matches it; an unknown status returns `*InvalidTenantStatusError` (`errors.Is` `ErrTenantStatusInvalid`), REST 400 `urn:trusted-ca:error:tenant-status-invalid`, and a move go-qrdb does not allow `*TenantStatusTransitionError` (`ErrTenantStatusTransition`), REST 409 `urn:trusted-ca:error:tenant-status-transition`; the REST and QUIC client adapters send both and map the two problem types back to those typed errors, the MCP adapter (`admin.updateTenantStatus`, -32602/-32004) and the gRPC adapter (`UpdateTenantStatus` RPC, InvalidArgument/Aborted) do the same from the error text; the sdk/go admin client (`TenantCA().UpdateTenantStatus`, `Tenant().List` with `Status`) sends both, and the admin GUI API, through it, answers an unknown status 400 `INVALID_TENANT_STATUS`, a tenant-scoped caller 403 `FORBIDDEN`, a disallowed move 409 `TENANT_STATUS_TRANSITION` and a missing tenant 404 `NOT_FOUND`), `RootCA` (nil = issue under the global CA), `IntermediateCAs`, `DefaultIntermediateCAID`, `Settings` |
+| `Tenant` | `ID`, `Name`, `Status` (the CA record's internal `deleted` marker; the tenant status a caller sets, filters on and reads from the admin service (`GetTenant`, `ListTenants`, `UpdateTenant`) is go-qrdb's: `UpdateTenantStatus` moves it through go-qrdb's `UpdateTenant` (platform callers only, else `*PlatformScopeError`, REST 403) and a `ListTenants` status filter matches it; an unknown status returns `*InvalidTenantStatusError` (`errors.Is` `ErrTenantStatusInvalid`), REST 400 `urn:trusted-ca:error:tenant-status-invalid`, and a move go-qrdb does not allow `*TenantStatusTransitionError` (`ErrTenantStatusTransition`), REST 409 `urn:trusted-ca:error:tenant-status-transition`; the REST and QUIC client adapters send both and map the two problem types back to those typed errors, the MCP adapter (`admin.updateTenantStatus`, -32602/-32004) and the gRPC adapter (`UpdateTenantStatus` RPC, InvalidArgument/Aborted) do the same from the error text; the sdk/go admin client (`TenantCA().UpdateTenantStatus`, `Tenant().List` with `Status`) sends both, and the admin GUI API, through it, answers an unknown status 400 `INVALID_TENANT_STATUS`, a tenant-scoped caller 403 `FORBIDDEN`, a disallowed move 409 `TENANT_STATUS_TRANSITION` and a missing tenant 404 `NOT_FOUND`, and passes the tenant list's `status` query as the filter), `RootCA` (nil = issue under the global CA), `IntermediateCAs`, `DefaultIntermediateCAID`, `Settings` |
 | `TenantRootCA` (`:67-95`) | `CommonName`, `SerialNumber`, `KeyID`, `KeyAlgorithm`, validity, `Status` (`active` / `pending-rotation` / `revoked`), `CertificatePEM` |
 | `TenantIntermediateCA` (`:100-145`) | the same, plus `ID`, `ParentType` (`global` / `tenant`), `Purpose`, `ChainPEM` |
 | `TenantSettings` (`:148-183`) | `MaxCertificates`, `MaxAccounts`, `AllowedKeyAlgorithms`, `AllowedChallengeTypes`, `CertificateValidityDays`, `RequireEAB`, `AllowEndorse01`, `AllowEnroll01`, `ComplianceConfig`, `CustomMetadata` |

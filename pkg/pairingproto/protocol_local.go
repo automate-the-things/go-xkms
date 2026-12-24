@@ -63,6 +63,9 @@ type LocalGenerateKeyParams struct {
 	// phone refuses exportable asymmetric keys (hardware-backing is required
 	// for asymmetric keys on a security key).
 	Exportable bool `json:"exportable,omitempty"`
+	// KeyType optionally names what the key is for (go-xkey sends "dpop").
+	// Empty is not sent, so an older phone sees the message it always has.
+	KeyType string `json:"keyType,omitempty"`
 }
 
 // LocalGenerateKeyResult contains the result of local.generateKey.
