@@ -38,6 +38,8 @@
 # (go-quicraft main runs 57389 and 57484).
 # v4 (go-xkms, ruling 169): the registry-named CI images too, and no image an
 # existing container uses, a job's hold included (the block at the end).
+# #3838 (go-xkms): and the images a killed job tagged for itself,
+# <our image>:<prefix>... (the block before it).
 #
 # Stale: exited or dead and finished at least <min-age-seconds> ago, or
 # created and never started at least that long ago. A project with any
@@ -142,6 +144,28 @@ in_use() {
   echo "keep  image $1 (used by a container)"
 }
 
+# image_repos: the repositories this harness builds, XKMS_IMAGE_REPOS of the
+# Makefile beside this script's directory, the one place that names them
+# (#3838). Empty when it cannot be read there.
+image_repos=()
+while IFS= read -r line; do
+  case $line in "XKMS_IMAGE_REPOS := "*) read -ra image_repos <<<"${line#*:= }" ;; esac
+done < <(cat "$(dirname "$0")/../Makefile" 2>/dev/null)
+
+# our_repo <repository>: 0 when it matches one of image_repos, read as docker
+# reads a reference pattern: a "*" stands for any characters but "/".
+our_repo() {
+  local p
+  for p in "${image_repos[@]}"; do
+    p=${p//\'/}
+    [[ $p =~ ^[a-z0-9][a-z0-9._/*-]*$ ]] || continue
+    p=${p//./\\.}
+    p=${p//\*/[^/]*}
+    [[ $1 =~ ^$p$ ]] && return 0
+  done
+  return 1
+}
+
 reaped=0
 
 # Compose projects.
@@ -188,10 +212,11 @@ done < <(dk ps -a --filter "name=^$prefix" \
 # <prefix>dev:, <prefix>softhsm: and <prefix>swtpm:<hash>, and a handed-over
 # image's host tag, <prefix>handoff:<digest hex> (all scripts/ci-registry.sh
 # handoff), under the same age rule. A job removes the handed-over images it
-# took in its last step (#3838); the host tag finds those of a job killed
-# before it. A handed-over image also carries the digest reference it was
-# pulled by, which is removed with its host tag so the image itself is
-# reclaimed.
+# took in its last step (#3838); after a job killed before it, the host tag
+# finds the names jobs share. A handed-over image also carries the digest
+# reference it was pulled by, which is removed with its host tag. The killed
+# job's own tag, <image>:<job tag>, is the next loop's: the layers go with the
+# last of these names.
 images=0
 for ref in $(dk images --filter "reference=${prefix}it" --filter "reference=${prefix}dev" --filter "reference=${prefix}softhsm" --filter "reference=${prefix}swtpm" --filter "reference=${prefix}handoff" --format '{{.Repository}}:{{.Tag}}'); do
   case $ref in "${prefix}it:"* | "${prefix}dev:"* | "${prefix}softhsm:"* | "${prefix}swtpm:"* | "${prefix}handoff:"*) ;; *) continue ;; esac
@@ -232,6 +257,41 @@ for ref in $(dk images --filter "reference=${prefix}it" --filter "reference=${pr
   fi
 done
 
+# #3838, CUSTOMIZE (go-xkms): a job's own images, <image>:<job tag>, for
+# example go-xkms-server:<prefix><run>-<attempt>-<shard>. The job's teardown
+# removes them (make clean-run-images); a job killed before it leaves them,
+# and each keeps its layers whatever else is untagged. The selection is bounded
+# twice, as there: the repository is one this harness builds (our_repo) and the
+# tag starts with the prefix; either bound alone is not ownership. The rules
+# are those of the loop above, but for the age: a job tags these once, at its
+# start, and holds no lease on them, so a running job can still need one that
+# is REAP_IMAGE_MIN_AGE old for a suite it has not reached. The age is the
+# longer of that and <min-age-seconds>, by default the runners' 3h job
+# timeout plus 5 min.
+job_image_min_age=$image_min_age
+[ "$min_age" -le "$job_image_min_age" ] || job_image_min_age=$min_age
+[ "${#image_repos[@]}" -gt 0 ] || echo "warn  no XKMS_IMAGE_REPOS in the Makefile: the images of killed jobs are kept"
+while read -r repo tag; do
+  case $tag in "$prefix"*) ;; *) continue ;; esac
+  our_repo "$repo" || continue
+  ref=$repo:$tag
+  in_budget || break
+  if ! info=$(dk image inspect -f '{{.Created}} {{.Metadata.LastTagTime.Unix}}' "$ref" 2>/dev/null); then
+    echo "warn  image $ref kept (inspect failed or did not answer within ${cmd_timeout}s)"
+    continue
+  fi
+  read -r created tagged <<<"$info" || continue
+  t=$(date -d "$created" +%s 2>/dev/null) || continue
+  case $tagged in ''|*[!0-9]*) ;; *) [ "$tagged" -le "$t" ] || t=$tagged ;; esac
+  if [ $((now - t)) -lt "$job_image_min_age" ]; then
+    echo "keep  image $ref (created or tagged within ${job_image_min_age}s)"
+    continue
+  fi
+  in_use "$ref" && continue
+  echo "reap  image $ref"
+  if run docker image rm "$ref"; then images=$((images + 1)); else echo "warn  image $ref not removed (in use?)"; fi
+done < <(dk images --format '{{.Repository}} {{.Tag}}')
+
 # v4, CUSTOMIZE (go-xkms, ruling 169; the go-qrdb #1135 pattern): the CI
 # images in the forge's registry are <registry>/<owner>/<prefix>toolchain
 # and <registry>/<owner>/<prefix>it (scripts/ci-registry.sh), named by tag
@@ -252,9 +312,10 @@ done
 # not one of them.
 #
 # #3838, CUSTOMIZE (go-xkms): a handed-over image, <registry>/<owner>/
-# <prefix>handoff, whose job died between its pull and its host tag (or in
-# its release) has a digest reference alone, which the loop above never sees.
-# It goes by the same rules. A handoff name with a tag is a push on its way
+# <prefix>handoff, whose job died between its pull and its host tag has a
+# digest reference and no host tag, so the first image loop never sees it (the
+# job tag, if the job got that far, is the second's). The reference goes by
+# the same rules. A handoff name with a tag is a push on its way
 # (handoff publish removes it) and is not touched.
 alias=""
 case $prefix in *ci-) alias=${prefix%ci-}toolchain ;; esac

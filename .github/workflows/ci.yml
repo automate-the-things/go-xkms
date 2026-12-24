@@ -4804,7 +4804,10 @@ jobs:
       # it: handoff release removes the names handoff use recorded, after
       # every step that uses the images. On a hosted runner the host goes
       # with the job. A failed checkout left no script and took no image.
-      # What a killed job leaves is scripts/reap-stale-ci-stacks.sh's.
+      # The release ends by itself (HANDOFF_RELEASE_BUDGET, 200 s) before the
+      # step's timeout-minutes would fail the job. What it leaves, and every
+      # name a killed job leaves (its own <image>:$IT_PROJECT tags included),
+      # is scripts/reap-stale-ci-stacks.sh's, by age.
       - name: Remove the handed-over images
         timeout-minutes: 5
         if: ${{ always() && runner.environment == 'self-hosted' }}
@@ -5147,7 +5150,10 @@ jobs:
       # it: handoff release removes the names handoff use recorded, after
       # every step that uses the images. On a hosted runner the host goes
       # with the job. A failed checkout left no script and took no image.
-      # What a killed job leaves is scripts/reap-stale-ci-stacks.sh's.
+      # The release ends by itself (HANDOFF_RELEASE_BUDGET, 200 s) before the
+      # step's timeout-minutes would fail the job. What it leaves, and every
+      # name a killed job leaves (its own <image>:$IT_PROJECT tags included),
+      # is scripts/reap-stale-ci-stacks.sh's, by age.
       - name: Remove the handed-over images
         timeout-minutes: 5
         if: ${{ always() && runner.environment == 'self-hosted' }}
