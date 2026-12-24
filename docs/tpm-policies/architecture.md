@@ -424,10 +424,18 @@ inside its own container.
     known to have ended, `Stop` returns a `*StopError` with the cause and
     the manager keeps the vTPM: it does not restart it, refuses a start of
     the same ID with a `*StartError` until the process has ended, and
-    accepts another `Stop`, also after `Close`. `StopInstance` has the same
-    bound. A process that never became ready, at a start or a restart, is
-    killed and gets the same 5 seconds; nothing replaces it before it has
-    ended.
+    accepts another `Stop`, also after `Close`. If SIGKILL ended the process
+    after SIGTERM could not be sent, `Stop` returns a `*StopError` as well,
+    but the vTPM is no longer tracked and its ID is free: `Status` then
+    reports PID 0 and a second `Stop` returns `ErrNotRunning`.
+    `StopInstance` has the same bound. A process that never became ready, at
+    a start or a restart, is killed and gets the same 5 seconds; nothing
+    replaces it before it has ended.
+  - The bound of a stop, about 10 seconds, counts from the moment a start in
+    progress is over. A start of any vTPM holds the manager while it unseals
+    the state key, waits for the vTPM to answer and, if it never does, ends
+    its process; `Stop`, `StopInstance`, `Close`, `Status` and `Transport`
+    wait for it.
   - **Named instances** run beside the tenant vTPMs (`StartInstance`,
     `StopInstance`, `InstanceStatus`, `InstanceTransport`). Each has its own
     ID `instance:<name>` (no tenant can take it, since a tenant ID with `:`
@@ -480,9 +488,11 @@ inside its own container.
     as well if it cannot be written again). Every later start is then
     refused with `*StateMismatchError` (`Unrecorded`) until an operator
     resolves it. `Close` stops one vTPM after another, each within the bound
-    of `Stop`, waits for every stop in flight, and reports every failure,
-    including a process that is not known to have ended. The
-    digest
+    of `Stop`, counted from the moment a start in progress is over. It waits
+    for every stop in flight, and reports every failure, including a process
+    that is not known to have ended; a later `Close` tries again to end those
+    that remain and reports them, and returns nil once none does. A `Stop` of
+    a vTPM that waits its turn in `Close` returns `ErrNotRunning`. The digest
     refuses a link or other non-regular entry in the state directory and a
     state file over 16 MiB. Tenant vTPMs keep no record, so state written
     before records existed still starts. A start unseals the key first, then

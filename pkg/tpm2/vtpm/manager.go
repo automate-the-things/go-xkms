@@ -485,14 +485,27 @@ func (m *Manager) trackEnding(inst *instance, proc *process) {
 
 // Stop stops the tenant's vTPM and ends its supervision. swtpm saves its
 // state on SIGTERM; a process that has not exited after 5 seconds is killed,
-// and given 5 more to end, so Stop returns within about 10 seconds. For a
-// named instance the generation and digest of the state it left are
-// recorded; a failure to record them is a *StopError.
+// and given 5 more to end, so Stop takes about 10 seconds at most, counted
+// from the moment a start in progress is over. A start of any vTPM holds the
+// Manager while it unseals the state key, waits for the vTPM to answer and,
+// if it never does, ends its process. Stop waits for such a start before it
+// signals the process, and for one that began meanwhile before it returns;
+// Status waits the same way.
 //
-// So is a process that is not known to have ended by then, or that could not
-// be signalled. The Manager keeps such a vTPM: it is not restarted, a start
-// of the same ID is refused until its process has ended, and Stop can be
-// called again to end it, also after Close.
+// Stop returns a *StopError if a signal could not be sent, if the process is
+// not known to have ended in that time, or if the last exit of a named
+// instance, whose generation and state digest are recorded, could not be
+// recorded. The error alone does not say whether the process ended:
+//   - If it did, also by SIGKILL after SIGTERM could not be sent, the vTPM is
+//     no longer tracked and its ID is free: Status reports PID 0, and a
+//     second Stop returns ErrNotRunning.
+//   - If it may still run, the Manager keeps the vTPM: Status reports its
+//     PID, it is not restarted, a start of the same ID is refused until its
+//     process has ended, and a second Stop tries again to end it, also after
+//     Close.
+//
+// Stop also returns ErrNotRunning for a vTPM that another Stop or Close is
+// stopping; Status reports its PID until that is done.
 func (m *Manager) Stop(tenant string) error {
 	if err := validateTenant(tenant); err != nil {
 		return err
@@ -633,13 +646,18 @@ func (m *Manager) transport(id string) (transport.TPMCloser, error) {
 
 // Close stops every vTPM, waits for every stop already in flight to finish,
 // and releases the Manager's named-instance lock. The Manager cannot be
-// used afterwards, except to Stop a vTPM again whose process Close reports
-// as not known to have ended. Close stops one vTPM after another, each
-// within the bound of Stop.
+// used afterwards, except to stop a vTPM whose process is not known to have
+// ended: Close reports each with a *StopError and keeps it, and a later Stop,
+// or a later Close, tries again to end it. A later Close reports those that
+// still remain, and returns nil once none does.
+//
+// Close stops one vTPM after another, each in about 10 seconds at most, as
+// Stop does, counted from the moment a start in progress when Close was
+// called is over; no start begins after that. It takes them all at once, so
+// a Stop of one that still waits its turn returns ErrNotRunning although its
+// process runs; Status reports its PID until Close has stopped it.
 func (m *Manager) Close() error {
-	if !m.closed.CompareAndSwap(false, true) {
-		return nil
-	}
+	m.closed.Store(true)
 	// The map holds tenants and named instances alike: each is stopped by
 	// its internal ID, never through the tenant-validating Stop. One a
 	// concurrent Stop is already stopping is waited for all the same, and

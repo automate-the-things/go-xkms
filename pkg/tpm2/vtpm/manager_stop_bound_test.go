@@ -43,10 +43,13 @@ var errSignalRefused = errors.New("signal refused")
 
 // signalGate delivers a Manager's signals, or holds them back: a held
 // signal fails with err, or, with a nil err, is reported as sent and never
-// arrives, as SIGKILL does for a process in uninterruptible sleep.
+// arrives, as SIGKILL does for a process in uninterruptible sleep. With only
+// set, it holds back that signal alone.
 type signalGate struct {
+	m    *Manager
 	mu   sync.Mutex
 	held bool
+	only os.Signal
 	err  error
 	seen map[int]*os.Process
 }
@@ -56,7 +59,7 @@ type signalGate struct {
 // killed, before m is closed.
 func gateSignals(t *testing.T, m *Manager) *signalGate {
 	t.Helper()
-	g := &signalGate{seen: make(map[int]*os.Process)}
+	g := &signalGate{m: m, seen: make(map[int]*os.Process)}
 	m.sendSignal = g.send
 	m.limits.stop, m.limits.kill = testBound, testBound
 	t.Cleanup(func() {
@@ -75,7 +78,7 @@ func gateSignals(t *testing.T, m *Manager) *signalGate {
 func (g *signalGate) send(p *os.Process, sig os.Signal) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if g.held {
+	if g.held && (g.only == nil || g.only == sig) {
 		g.seen[p.Pid] = p
 		return g.err
 	}
@@ -86,11 +89,22 @@ func (g *signalGate) send(p *os.Process, sig os.Signal) error {
 func (g *signalGate) hold(err error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.held, g.err = true, err
+	g.held, g.only, g.err = true, nil, err
 }
 
-// open delivers signals again.
+// refuse fails every sig with errSignalRefused from now on, and delivers
+// every other signal.
+func (g *signalGate) refuse(sig os.Signal) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.held, g.only, g.err = true, sig, errSignalRefused
+}
+
+// open delivers signals again. A process then ends by itself on SIGTERM, and
+// gets testPatience for it: on a loaded host an exit and its record outlast
+// testBound. No stop is in flight when it is called.
 func (g *signalGate) open() {
+	g.m.limits.stop = testPatience
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.held = false
@@ -153,6 +167,30 @@ func TestStop_ProcessThatMayStillRunStaysTracked(t *testing.T) {
 			assert.Zero(t, m.Status("acme").Restarts)
 		})
 	}
+}
+
+func TestStop_ProcessThatSIGKILLEndsAfterARefusedSIGTERMIsReleased(t *testing.T) {
+	ctx := context.Background()
+	m := newTestManager(t, &fixedKeys{keys: map[string][]byte{"acme": key(1)}})
+	gate := gateSignals(t, m)
+	m.limits.kill = testPatience // SIGKILL arrives; a loaded host may take time to reap
+	require.NoError(t, m.Start(ctx, "acme"))
+	pid := m.Status("acme").PID
+
+	gate.refuse(syscall.SIGTERM)
+	err := m.Stop("acme")
+	var stopErr *StopError
+	require.ErrorAs(t, err, &stopErr)
+	assert.Equal(t, "acme", stopErr.Tenant)
+	require.ErrorIs(t, err, errSignalRefused)
+	require.NotErrorIs(t, err, errProcessNotEnded)
+	require.ErrorIs(t, syscall.Kill(pid, 0), syscall.ESRCH, "the process has ended")
+	assert.Equal(t, Status{Tenant: "acme"}, m.Status("acme"), "the vTPM is no longer tracked")
+	require.ErrorIs(t, m.Stop("acme"), ErrNotRunning)
+
+	require.NoError(t, m.Start(ctx, "acme"), "the ID is free")
+	assert.NotEqual(t, pid, m.Status("acme").PID)
+	gate.open()
 }
 
 func TestStart_RunsOnceAProcessStopLeftBehindHasEnded(t *testing.T) {
@@ -282,6 +320,64 @@ func TestClose_IsBoundedAndKeepsAProcessThatMayStillRun(t *testing.T) {
 		require.NoError(t, within(t, "Stop", func() error { return m.Stop(tenant) }), "a closed Manager still stops %s", tenant)
 	}
 	require.ErrorIs(t, m.Start(context.Background(), "acme"), ErrManagerClosed)
+}
+
+func TestClose_AgainReportsWhatStillRunsUntilItHasEnded(t *testing.T) {
+	m := newTestManager(t, &fixedKeys{keys: map[string][]byte{"acme": key(1), "beta": key(2)}})
+	gate := gateSignals(t, m)
+	require.NoError(t, m.Start(context.Background(), "acme"))
+	require.NoError(t, m.Start(context.Background(), "beta"))
+	pid := m.Status("beta").PID
+
+	gate.hold(nil)
+	require.ErrorIs(t, within(t, "Close", m.Close), errProcessNotEnded)
+	err := within(t, "Close", m.Close)
+	var stopErr *StopError
+	require.ErrorAs(t, err, &stopErr)
+	require.ErrorIs(t, err, errProcessNotEnded)
+	assert.Contains(t, err.Error(), `"acme"`)
+	assert.Contains(t, err.Error(), `"beta"`)
+
+	gate.open()
+	require.NoError(t, within(t, "Stop", func() error { return m.Stop("acme") }))
+	gate.hold(nil)
+	m.limits.stop = testBound
+	err = within(t, "Close", m.Close)
+	require.ErrorIs(t, err, errProcessNotEnded)
+	assert.NotContains(t, err.Error(), `"acme"`, "a process that has ended is not reported")
+	assert.Contains(t, err.Error(), `"beta"`)
+
+	gate.open()
+	require.NoError(t, within(t, "Close", m.Close), "a later Close ends it")
+	require.ErrorIs(t, syscall.Kill(pid, 0), syscall.ESRCH)
+	require.ErrorIs(t, m.Stop("beta"), ErrNotRunning)
+	require.NoError(t, m.Close())
+}
+
+func TestClose_StopOfAVTPMThatWaitsItsTurnReturnsErrNotRunning(t *testing.T) {
+	m := newTestManager(t, &fixedKeys{keys: map[string][]byte{"acme": key(1), "beta": key(2)}})
+	gate := gateSignals(t, m)
+	m.limits.stop = 4 * testBound
+	require.NoError(t, m.Start(context.Background(), "acme"))
+	require.NoError(t, m.Start(context.Background(), "beta"))
+
+	gate.hold(nil)
+	closed := make(chan error, 1)
+	go func() { closed <- m.Close() }()
+	require.Eventually(t, func() bool {
+		gate.mu.Lock()
+		defer gate.mu.Unlock()
+		return len(gate.seen) > 0
+	}, testPatience, time.Millisecond)
+	for _, tenant := range []string{"acme", "beta"} {
+		require.ErrorIs(t, m.Stop(tenant), ErrNotRunning)
+		pid := m.Status(tenant).PID
+		require.NotZero(t, pid, "Status still reports %s", tenant)
+		require.NoError(t, syscall.Kill(pid, 0), "the process of %s still runs", tenant)
+	}
+	require.ErrorIs(t, <-closed, errProcessNotEnded)
+	gate.open()
+	require.NoError(t, m.Close())
 }
 
 func TestClose_ReportsAStopInFlightThatDoesNotEndTheProcess(t *testing.T) {
