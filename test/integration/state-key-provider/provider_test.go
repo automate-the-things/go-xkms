@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/statekey"
+	"github.com/jeremyhahn/go-xkms/test/integration/xkmsdtest"
 )
 
 // transports are the transports xkmsctl reaches xkmsd over.
@@ -251,17 +252,64 @@ func TestRefusals(t *testing.T) {
 		t.Fatalf("metadata without a key version: stderr does not name the cause: %s", stderr)
 	}
 
-	rsaID := id + "-rsa"
-	stdout, stderr, err = xkmsctl(tr, nil, "key", "generate", rsaID, "--backend", "software",
-		"--key-type", "rsa", "--key-size", "2048")
-	if err != nil {
-		t.Fatalf("key generate %s: %v\nstdout: %s\nstderr: %s", rsaID, err, stdout, stderr)
-	}
-	stdout, stderr, err = runProvider(t, tr, rsaID, nil)
-	assertRefused(t, "RSA key", stdout, stderr, err)
-
 	stdout, stderr, err = xkmsctl(tr, []byte(`{"external_data":`), "key", "state-provider", id, "--backend", "software")
 	assertRefused(t, "malformed input", stdout, stderr, err)
+}
+
+// legacyWrapScript runs the xkmsd beside it as the server itself. On init, the
+// first command the harness runs ("init --config <file> ..."), it adds
+// crypto.allow_legacy_key_wrap to the configuration both runs read.
+const legacyWrapScript = `#!/bin/sh
+set -e
+if [ "$1" = init ]; then
+	printf 'crypto:\n  allow_legacy_key_wrap: true\n' >> "$3"
+fi
+exec "$(dirname "$0")/xkmsd" "$@"
+`
+
+// useLegacyWrapServer points env, for the rest of t, at an xkmsd of its own
+// that allows RSA PKCS#1 v1.5.
+func useLegacyWrapServer(t *testing.T) {
+	t.Helper()
+	bin := filepath.Join(filepath.Dir(env.xkmsctl), "xkmsd-legacy-wrap")
+	if err := os.WriteFile(bin, []byte(legacyWrapScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	server, err := xkmsdtest.Start(bin, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	suite := env
+	t.Cleanup(func() {
+		env = suite
+		if err := server.Close(); err != nil {
+			t.Errorf("stop xkmsd: %v", err)
+		}
+	})
+	env.caFile, env.urls = server.CAFile, server.URLs
+	env.adminCert, env.adminKey = server.AdminCert, server.AdminKey
+	if err := authBootstrap(server); err != nil {
+		t.Fatalf("authenticate as the first-boot admin: %v\n%s", err, server.LogTail(40))
+	}
+}
+
+// TestRSAKeyRefused checks that the provider itself refuses an RSA key, whose
+// encryption drops the additional data. By default xkmsd refuses the wrap
+// before that, so the server here allows it.
+func TestRSAKeyRefused(t *testing.T) {
+	const tr = "rest"
+	useLegacyWrapServer(t)
+	id := fmt.Sprintf("tofu-state-rsa-%d", time.Now().UnixNano())
+	stdout, stderr, err := xkmsctl(tr, nil, "key", "generate", id, "--backend", "software",
+		"--key-type", "rsa", "--key-size", "2048")
+	if err != nil {
+		t.Fatalf("key generate %s: %v\nstdout: %s\nstderr: %s", id, err, stdout, stderr)
+	}
+	stdout, stderr, err = runProvider(t, tr, id, nil)
+	assertRefused(t, "RSA key", stdout, stderr, err)
+	if !strings.Contains(stderr, "does not authenticate the additional data") {
+		t.Fatalf("RSA key: stderr does not name the provider's own refusal: %s", stderr)
+	}
 }
 
 // tofuVersion is the OpenTofu release TestOpenTofu drives, and tofuSHA256
@@ -394,7 +442,8 @@ output "secret" {
 // TestOpenTofu drives the pinned OpenTofu through its external key-provider
 // hook against xkmsd: init, apply, a key rotation in go-xkms and apply
 // again, with a saved plan in between. The state and plan files hold no
-// plaintext, and the stack never changes across the rotation.
+// plaintext, and the stack never changes across the rotation. A state whose
+// key version is lost opens again once the version is written back.
 func TestOpenTofu(t *testing.T) {
 	const tr = "rest"
 	tofu := tofuBinary(t)
@@ -416,18 +465,23 @@ func TestOpenTofu(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "none.tfrc"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	run := func(args ...string) string {
-		t.Helper()
+	tryRun := func(args ...string) (stdout, stderr string, err error) {
 		cmd := exec.Command(tofu, args...)
 		cmd.Dir = dir
 		cmd.Env = append(os.Environ(), "TF_IN_AUTOMATION=1", "CHECKPOINT_DISABLE=1",
 			"TF_CLI_CONFIG_FILE="+filepath.Join(dir, "none.tfrc"), "TF_DATA_DIR="+filepath.Join(dir, ".terraform"))
 		var out, errOut bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errOut
-		if err := cmd.Run(); err != nil {
-			t.Fatalf("tofu %s: %v\nstdout: %s\nstderr: %s", strings.Join(args, " "), err, out.String(), errOut.String())
+		err = cmd.Run()
+		return out.String(), errOut.String(), err
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		stdout, stderr, err := tryRun(args...)
+		if err != nil {
+			t.Fatalf("tofu %s: %v\nstdout: %s\nstderr: %s", strings.Join(args, " "), err, stdout, stderr)
 		}
-		return out.String()
+		return stdout
 	}
 	statePath := filepath.Join(dir, "terraform.tfstate")
 	// sealedUnder checks that OpenTofu encrypted the file at path and that it
@@ -501,6 +555,50 @@ func TestOpenTofu(t *testing.T) {
 		t.Fatalf("the plan is wrapped under key version %d, want %d", got, newVersion)
 	}
 	run("apply", "-input=false", "-no-color", "-auto-approve", planPath)
-	sealedUnder(statePath, third)
+	stateVersion := sealedUnder(statePath, third)
+	assertOutput(third)
+
+	// A state whose metadata names no key version does not open; writing the
+	// version into the file's metadata opens it again.
+	setKeyVersion := func(version uint64) {
+		t.Helper()
+		raw, err := os.ReadFile(statePath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var file map[string]json.RawMessage
+		var metas map[string][]byte
+		var meta statekey.Meta
+		const provider = "key_provider.external.xkms"
+		if err := json.Unmarshal(raw, &file); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(file["meta"], &metas); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(metas[provider], &meta); err != nil {
+			t.Fatal(err)
+		}
+		meta.ExternalData.KeyVersion = uint32(version)
+		if metas[provider], err = json.Marshal(meta); err != nil {
+			t.Fatal(err)
+		}
+		if file["meta"], err = json.Marshal(metas); err != nil {
+			t.Fatal(err)
+		}
+		if raw, err = json.Marshal(file); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(statePath, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, version := range []uint64{0, oldVersion} {
+		setKeyVersion(version)
+		if stdout, _, err := tryRun("output", "-raw", "secret"); err == nil || strings.Contains(stdout, third) {
+			t.Fatalf("a state naming key version %d opened: %v\n%s", version, err, stdout)
+		}
+	}
+	setKeyVersion(stateVersion)
 	assertOutput(third)
 }
