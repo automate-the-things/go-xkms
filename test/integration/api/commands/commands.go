@@ -1256,6 +1256,11 @@ func TenantCommands() []CommandDefinition {
 	}
 }
 
+// baseCertThumbprint is the base64url form of 32 bytes of 0xab: the value
+// user bind-cert names, which perTransportNames replaces with a digest unique
+// to the protocol and run.
+const baseCertThumbprint = "Q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s"
+
 // UserCommands returns the user family (cmd/xkmsctl/user.go, user_invite.go).
 // The register -> get -> update -> disable -> enable -> delete chain is
 // per-transport named like the tenant chain (username and email), and each
@@ -1310,7 +1315,7 @@ func UserCommands() []CommandDefinition {
 			return def
 		}(),
 		chain("user-bind-cert", []string{"user", "bind-cert"}, "Bind a client certificate to a user",
-			ArgDefinition{Flag: "thumbprint", Value: "Q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s", Description: "SPKI SHA-256 thumbprint, base64url (32 bytes of 0xab)"},
+			ArgDefinition{Flag: "thumbprint", Value: baseCertThumbprint, Description: "SPKI SHA-256 thumbprint, base64url"},
 			ArgDefinition{Flag: "not-after", Value: "4102444800", Description: "Binding expiry"}),
 		chain("user-delete", []string{"user", "delete"}, "Delete a user"),
 		{
