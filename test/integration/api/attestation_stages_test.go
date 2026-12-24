@@ -73,7 +73,8 @@ func newStageWorld(t *testing.T, runner *commands.TestRunner, protocol commands.
 	signerCert, signerKey, err := appraisaltest.SignerUnder(signerCA)
 	assertNoError(t, err, "issue reference signer")
 	w := &stageWorld{
-		protocol: protocol, runner: runner, suffix: fmt.Sprintf("%s-%d", protocol, time.Now().UnixNano()),
+		// The embedded transport keeps its records in the key directory.
+		protocol: protocol, runner: runner.WithKeyDir(commands.CreateTempKeyDir(t)), suffix: fmt.Sprintf("%s-%d", protocol, time.Now().UnixNano()),
 		dir: t.TempDir(), ak: ak, signerKey: signerKey, signerCert: signerCert,
 	}
 	w.store(t, "endorsement", "stages-ak-"+w.suffix, "--kind", "ak-root",
