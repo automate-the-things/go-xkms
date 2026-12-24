@@ -16,6 +16,12 @@
 // implementation of a use against the policy rules of §4 and §6. The caller
 // says how to make something under a policy and how to verify it; Run does
 // the rest.
+//
+// Two limits of a policy are not covered. The minimum RSA modulus is judged
+// on the key, which the suite does not see: the implementation tests it with
+// keys on both sides of the minimum. The minimum hash output limits only a
+// name that names a hash: the tests of pkg/cryptoagility cover which names
+// it refuses, and the implementation tests that its calls ask.
 package agilitytest
 
 import (
@@ -65,7 +71,8 @@ type Config struct {
 	// names have no class (an AEAD, an AES key wrap) needs none.
 	Absent map[cryptoagility.Class]string
 	// Make does a new operation with the name under the policies and
-	// returns what Verify needs to check it.
+	// returns what Verify needs to check it. Its key is at least as strong
+	// as the weakest of Names is rated (cryptoagility.Strength).
 	Make func(t testing.TB, p Policies, name cryptoagility.Name) (product any, err error)
 	// Verify verifies, decrypts or unwraps a product of Make, made under
 	// other policies, under these policies.
@@ -92,6 +99,8 @@ var rules = []rule{
 	{"a name outside the policy is refused", checkOutside},
 	{"a retired name verifies until its last date", checkInGrace},
 	{"a retired name is refused after its last date", checkPastGrace},
+	{"a minimum strength refuses a weaker name", checkMinStrength},
+	{"a required class refuses every other class", checkRequiredClass},
 	{"a tenant policy only narrows", checkTenantNarrows},
 	{"the default gives way to the strongest allowed name", checkChoice},
 	{"nothing allowed is an error", checkNothingAllowed},
@@ -174,15 +183,19 @@ func (c Config) other(name cryptoagility.Name) (cryptoagility.Name, error) {
 
 // allow is a policy that allows only the names for the use.
 func (c Config) allow(names ...cryptoagility.Name) *cryptoagility.Policy {
-	return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: c.Use, Allowed: names}}}
+	return c.limit(cryptoagility.UsePolicy{Allowed: names})
+}
+
+// limit is a policy that limits only the use.
+func (c Config) limit(up cryptoagility.UsePolicy) *cryptoagility.Policy {
+	up.Use = c.Use
+	return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
 }
 
 // retire is a policy that retires the name for the use; a zero until gives
 // it no last verification date.
 func (c Config) retire(name cryptoagility.Name, until time.Time) *cryptoagility.Policy {
-	return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
-		Use: c.Use, Retired: []cryptoagility.Retirement{{Name: name, VerifyUntil: until}},
-	}}}
+	return c.limit(cryptoagility.UsePolicy{Retired: []cryptoagility.Retirement{{Name: name, VerifyUntil: until}}})
 }
 
 // each runs check for every supported name and joins what fails.
@@ -225,6 +238,13 @@ func (c Config) refusesVerify(t testing.TB, p Policies, name cryptoagility.Name,
 	return want("verification", c.Verify(t, p, name, product), target)
 }
 
+// refuses checks that the policies leave the name out of new use and of
+// verification.
+func (c Config) refuses(t testing.TB, p Policies, name cryptoagility.Name) error {
+	return errors.Join(c.refusesNew(t, p, name),
+		c.refusesVerify(t, p, name, cryptoagility.ErrNoAllowedAlgorithm))
+}
+
 // want returns an error unless err wraps target.
 func want(what string, err, target error) error {
 	if errors.Is(err, target) {
@@ -233,14 +253,33 @@ func want(what string, err, target error) error {
 	return fmt.Errorf("%s returned error %v, want %w", what, err, target)
 }
 
+// classes are the classes a policy can require.
+var classes = []cryptoagility.Class{
+	cryptoagility.ClassClassical, cryptoagility.ClassPostQuantum, cryptoagility.ClassHybrid,
+}
+
+// classOf is the class of a name of the use.
+func (c Config) classOf(name cryptoagility.Name) (cryptoagility.Class, error) {
+	kind, err := c.Use.KindOf(name)
+	if err != nil {
+		return cryptoagility.ClassNone, err
+	}
+	return cryptoagility.ClassOf(kind, name)
+}
+
+// strength is the rating of a name of the use, in bits.
+func (c Config) strength(name cryptoagility.Name) (int, error) {
+	kind, err := c.Use.KindOf(name)
+	if err != nil {
+		return 0, err
+	}
+	return cryptoagility.Strength(kind, name)
+}
+
 func checkClasses(_ testing.TB, c Config) error {
 	have := map[cryptoagility.Class]bool{}
 	for _, n := range c.Names {
-		kind, err := c.Use.KindOf(n)
-		if err != nil {
-			return err
-		}
-		class, err := cryptoagility.ClassOf(kind, n)
+		class, err := c.classOf(n)
 		if err != nil {
 			return err
 		}
@@ -250,9 +289,7 @@ func checkClasses(_ testing.TB, c Config) error {
 		return nil
 	}
 	var errs []error
-	for _, class := range []cryptoagility.Class{
-		cryptoagility.ClassClassical, cryptoagility.ClassPostQuantum, cryptoagility.ClassHybrid,
-	} {
+	for _, class := range classes {
 		switch reason := c.Absent[class]; {
 		case have[class] && reason != "":
 			errs = append(errs, fmt.Errorf("use %s: class %s is in Absent, but Names has a name of it", c.Use, class))
@@ -279,9 +316,7 @@ func checkOutside(t testing.TB, c Config) error {
 		if err != nil {
 			return err
 		}
-		p := Policies{Operator: c.allow(other)}
-		return errors.Join(c.refusesNew(t, p, name),
-			c.refusesVerify(t, p, name, cryptoagility.ErrNoAllowedAlgorithm))
+		return c.refuses(t, Policies{Operator: c.allow(other)}, name)
 	})
 }
 
@@ -312,6 +347,76 @@ func checkPastGrace(t testing.TB, c Config) error {
 	})
 }
 
+// eitherPolicy is the limit as the operator's policy, then as the tenant's.
+func eitherPolicy(limit *cryptoagility.Policy) []Policies {
+	return []Policies{{Operator: limit}, {Tenant: limit}}
+}
+
+// checkMinStrength sets a minimum every name meets, then the lowest one
+// from the strongest name's rating up that some name misses. A name that
+// runs with keys of several sizes (RSA, an AES key wrap) is rated by its
+// key, which the suite does not see, so cryptoagility.Permit says which
+// names miss the minimum under every key.
+func checkMinStrength(t testing.TB, c Config) error {
+	weakest, strongest := cryptoagility.MaxPolicyBits, 0
+	for _, n := range c.Names {
+		bits, err := c.strength(n)
+		if err != nil {
+			return err
+		}
+		weakest, strongest = min(weakest, bits), max(strongest, bits)
+	}
+	var errs []error
+	for _, p := range eitherPolicy(c.limit(cryptoagility.UsePolicy{MinStrength: weakest})) {
+		errs = append(errs, c.each(func(name cryptoagility.Name) error { return c.works(t, p, name) }))
+	}
+	for bits := strongest; bits <= cryptoagility.MaxPolicyBits; bits++ {
+		limit := c.limit(cryptoagility.UsePolicy{MinStrength: bits})
+		missed := cryptoagility.NewSet()
+		for _, n := range c.Names {
+			if errors.Is(cryptoagility.Permit(c.Use, n, limit, nil), cryptoagility.ErrNoAllowedAlgorithm) {
+				missed[n] = struct{}{}
+			}
+		}
+		if len(missed) == 0 {
+			continue
+		}
+		for _, p := range eitherPolicy(limit) {
+			errs = append(errs, c.each(func(name cryptoagility.Name) error {
+				if !missed.Contains(name) {
+					return nil
+				}
+				return c.refuses(t, p, name)
+			}))
+		}
+		return errors.Join(errs...)
+	}
+	t.Logf("use %s: no minimum strength refuses any of the names, so none was refused", c.Use)
+	return errors.Join(errs...)
+}
+
+// checkRequiredClass requires each class in turn. A name that has no class
+// is refused by all of them.
+func checkRequiredClass(t testing.TB, c Config) error {
+	return c.each(func(name cryptoagility.Name) error {
+		class, err := c.classOf(name)
+		if err != nil {
+			return err
+		}
+		var errs []error
+		for _, required := range classes {
+			for _, p := range eitherPolicy(c.limit(cryptoagility.UsePolicy{RequiredClass: required})) {
+				if required == class {
+					errs = append(errs, c.works(t, p, name))
+				} else {
+					errs = append(errs, c.refuses(t, p, name))
+				}
+			}
+		}
+		return errors.Join(errs...)
+	})
+}
+
 func checkTenantNarrows(t testing.TB, c Config) error {
 	return c.each(func(name cryptoagility.Name) error {
 		other, err := c.other(name)
@@ -333,10 +438,8 @@ func checkTenantNarrows(t testing.TB, c Config) error {
 			}
 		}
 		add("the tenant allows the name too", c.works(t, Policies{Operator: both, Tenant: c.allow(name)}, name))
-		add("the tenant leaves the name out", c.refusesNew(t, narrowed, name))
-		add("the tenant leaves the name out", c.refusesVerify(t, narrowed, name, cryptoagility.ErrNoAllowedAlgorithm))
-		add("the tenant adds a name", c.refusesNew(t, widened, name))
-		add("the tenant adds a name", c.refusesVerify(t, widened, name, cryptoagility.ErrNoAllowedAlgorithm))
+		add("the tenant leaves the name out", c.refuses(t, narrowed, name))
+		add("the tenant adds a name", c.refuses(t, widened, name))
 		add("the tenant extends a last date", c.refusesVerify(t, extended, name, cryptoagility.ErrAlgorithmRetired))
 		return errors.Join(errs...)
 	})
@@ -394,11 +497,7 @@ func (c Config) pick(names cryptoagility.Set) (cryptoagility.Name, error) {
 	var best cryptoagility.Name
 	bestBits := -1
 	for _, n := range slices.Sorted(maps.Keys(names)) {
-		kind, err := c.Use.KindOf(n)
-		if err != nil {
-			return "", err
-		}
-		bits, err := cryptoagility.Strength(kind, n)
+		bits, err := c.strength(n)
 		if err != nil {
 			return "", err
 		}
