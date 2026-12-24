@@ -1258,8 +1258,8 @@ func TenantCommands() []CommandDefinition {
 
 // UserCommands returns the user family (cmd/xkmsctl/user.go, user_invite.go).
 // The register -> get -> update -> disable -> enable -> delete chain is
-// per-transport named like the tenant chain (username and email), and each
-// later verb has user-register as SetupSteps.
+// per-transport named like the tenant chain (username, email and bound
+// thumbprint), and each later verb has user-register as SetupSteps.
 func UserCommands() []CommandDefinition {
 	user := pos("it-user", "Username")
 	chain := func(name string, command []string, desc string, args ...ArgDefinition) CommandDefinition {
@@ -1310,7 +1310,7 @@ func UserCommands() []CommandDefinition {
 			return def
 		}(),
 		chain("user-bind-cert", []string{"user", "bind-cert"}, "Bind a client certificate to a user",
-			ArgDefinition{Flag: "thumbprint", Value: "Q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s", Description: "SPKI SHA-256 thumbprint, base64url (32 bytes of 0xab)"},
+			ArgDefinition{Flag: "thumbprint", Value: matrixUserThumbprint, Description: "SPKI SHA-256 thumbprint, base64url"},
 			ArgDefinition{Flag: "not-after", Value: "4102444800", Description: "Binding expiry"}),
 		chain("user-delete", []string{"user", "delete"}, "Delete a user"),
 		{

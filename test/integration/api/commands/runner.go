@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -764,13 +766,28 @@ func uniqueKeyIDs(runID int64) map[string]string {
 	}
 }
 
+// matrixUserThumbprint is the thumbprint literal of the user-bind-cert
+// definition (32 bytes of 0xab); perTransportNames gives every transport and
+// run its own.
+const matrixUserThumbprint = "Q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s"
+
+// CertThumbprint returns a well-formed certificate thumbprint (base64url of
+// a SHA-256 digest) derived from seed. A thumbprint binds one user of a
+// tenant, so a test derives it from a name no other test holds.
+func CertThumbprint(seed string) string {
+	sum := sha256.Sum256([]byte(seed))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
 // perTransportNames maps each literal create-chain identifier (tenant,
-// user, OIDC credential, backend credential) to a name unique to the
-// protocol and run, so the chains of two transports never collide on the
-// shared server. The email keeps its domain.
+// user, OIDC credential, backend credential, certificate thumbprint) to a
+// value unique to the protocol and run, so the chains of two transports
+// never collide on the shared server. The email keeps its domain and the
+// thumbprint its form.
 func perTransportNames(protocol ProtocolType, runID int64) map[string]string {
 	names := map[string]string{
 		"it-user@example.com": fmt.Sprintf("it-user-%s-%d@example.com", protocol, runID),
+		matrixUserThumbprint:  CertThumbprint(fmt.Sprintf("it-user-%s-%d", protocol, runID)),
 	}
 	for _, base := range []string{"it-tenant", "it-user", "it-oidc", "it-credential", "it-admin", "it-tenant-admin"} {
 		names[base] = fmt.Sprintf("%s-%s-%d", base, protocol, runID)

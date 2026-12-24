@@ -144,6 +144,57 @@ func TestUnix_CertificateRetrieval(t *testing.T) {
 }
 
 // catalogCommand returns the catalog command named name.
+// TestUnix_UserDeleteFreesThumbprint binds a thumbprint, deletes its user and
+// binds the same thumbprint to another user. The command sweep binds a
+// thumbprint of its own in every pass, so only this test fails when a delete
+// returns with the binding still held.
+func TestUnix_UserDeleteFreesThumbprint(t *testing.T) {
+	runner := commands.NewTestRunner()
+	runner.RequireCLI(t)
+
+	run := func(name string, overrides map[string]string) *commands.TestResult {
+		t.Helper()
+		return runner.RunCommandTest(t, commands.ProtocolUnix, catalogCommand(t, name), overrides)
+	}
+	must := func(name string, overrides map[string]string) {
+		t.Helper()
+		if r := run(name, overrides); !r.Passed {
+			t.Fatalf("%s %s: %s\nstdout: %s\nstderr: %s", name, overrides["Username"], r.Message,
+				commands.RedactOutput(r.Stdout), commands.RedactOutput(r.Stderr))
+		}
+	}
+	register := func(username string) {
+		t.Helper()
+		must("user-register", map[string]string{"Username": username, "email": username + "@example.com"})
+	}
+
+	first := commands.GenerateUniqueKeyID("it-rebind-first")
+	second := commands.GenerateUniqueKeyID("it-rebind-second")
+	thumbprint := commands.CertThumbprint(first)
+	register(first)
+	firstDeleted := false
+	t.Cleanup(func() {
+		if !firstDeleted {
+			run("user-delete", map[string]string{"Username": first})
+		}
+	})
+	register(second)
+	t.Cleanup(func() { must("user-delete", map[string]string{"Username": second}) })
+
+	must("user-bind-cert", map[string]string{"Username": first, "thumbprint": thumbprint})
+	// The first user holds the thumbprint: without this refusal the rebind
+	// below would pass whether or not the delete freed it.
+	r := run("user-bind-cert", map[string]string{"Username": second, "thumbprint": thumbprint})
+	if r.Passed || !strings.Contains(r.Stdout+r.Stderr, "already bound") {
+		t.Fatalf("binding a held thumbprint to a second user: passed=%v, want an already-bound refusal\nstdout: %s\nstderr: %s",
+			r.Passed, commands.RedactOutput(r.Stdout), commands.RedactOutput(r.Stderr))
+	}
+
+	must("user-delete", map[string]string{"Username": first})
+	firstDeleted = true
+	must("user-bind-cert", map[string]string{"Username": second, "thumbprint": thumbprint})
+}
+
 func catalogCommand(t *testing.T, name string) commands.CommandDefinition {
 	t.Helper()
 	for _, cmd := range commands.AllCommands() {
