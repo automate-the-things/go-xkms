@@ -266,6 +266,7 @@ jobs:
           LEG: ${{ matrix.leg }}
           IMAGE: ${{ matrix.image }}
           RELEASE_VERSION: ${{ inputs.version }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
           if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
@@ -298,18 +299,19 @@ jobs:
                   print("export " + var + "=" + shlex.quote(os.environ[var]))
           PY
           )
+          owner=${REPOSITORY%%/*}
           layout="$RUNNER_TEMP/repro-layout"
           "$tools/scripts/retry.sh" --attempts 3 --backoff 20 -- \
             docker buildx build --no-cache --file "$tools/$file" \
               --platform linux/amd64,linux/arm64 \
-              --tag "ghcr.io/jeremyhahn/xkms-${IMAGE}:$version" \
+              --tag "ghcr.io/${owner,,}/xkms-${IMAGE}:$version" \
               --build-arg GO_IMAGE="$GO_IMAGE" --build-arg RUNTIME_IMAGE="$RELEASE_RUNTIME_IMAGE" \
               --build-arg SOURCE_DATE_EPOCH="$epoch" \
               --build-arg VERSION="$version" --build-arg GIT_COMMIT="$commit" --build-arg DATE="$date" \
               --label org.opencontainers.image.created="$date" \
               --label org.opencontainers.image.version="$version" \
               --label org.opencontainers.image.revision="$commit" \
-              --label org.opencontainers.image.source=https://github.com/jeremyhahn/go-xkms \
+              --label org.opencontainers.image.source="https://github.com/$REPOSITORY" \
               --secret id=gomodauth,src="$auth" --provenance=false --sbom=false \
               --output "type=oci,dest=$layout,tar=false,rewrite-timestamp=true" .
           mkdir -p "$RUNNER_TEMP/repro-image"
