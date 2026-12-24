@@ -5217,6 +5217,10 @@ message AppraiseAttestationQuoteRequest {
   // holds the attestation key. Optional; with it the Verifier judges the
   // AK hardware-rooted or platform-rooted.
   bytes ek_certificate_pem = 10;
+  // ima_log is the Linux kernel's IMA measurement list in its binary form
+  // (binary_runtime_measurements). Unset when the attester sent none; a set
+  // empty list is malformed evidence, which is judged, never taken as absent.
+  optional bytes ima_log = 11;
 }
 
 // AttestationLaunchLog wraps a node measurement log so that an absent log
@@ -5300,6 +5304,54 @@ message AttestationResult {
   // table names, one per stage, in the firmware and the boot layer.
   repeated AttestationStageClaim firmware_stages = 20;
   repeated AttestationStageClaim boot_stages = 21;
+  // ima_measurements is the os layer's claim of the same name: what the
+  // appraisal of the request's ima_log found. Unset when it carried none.
+  AttestationIMAMeasurements ima_measurements = 22;
+  // ima_policy_exceptions is the os layer's claim of the same name: the
+  // folders in which the signed reference values allow files they do not
+  // list. Set only when a list was compared with them.
+  repeated string ima_policy_exceptions = 23;
+}
+
+// AttestationIMAMeasurements is what an appraisal learned from a Linux IMA
+// measurement list. Paths come from the measured machine: each '%' and each
+// byte that is not valid UTF-8 is written %XX.
+message AttestationIMAMeasurements {
+  // class is "measured" when a verified quote anchors the list, "declared"
+  // otherwise.
+  string class = 1;
+  // unanchored is set when no verified quote proves the list.
+  bool unanchored = 2;
+  int64 entries = 3;
+  // proven counts the register 10 entries the quoted value proves, unjudged
+  // the entries after that point (or the whole list when it is unanchored)
+  // and other_register the entries of another register before it.
+  int64 proven = 4;
+  int64 unjudged = 5;
+  int64 other_register = 6;
+  // matched counts the files whose digest equals the signed one, excused the
+  // unlisted files in a folder the signed reference values excuse.
+  int64 matched = 7;
+  int64 excused = 8;
+  // boot_aggregate is "matched", "differs", "missing" or "not_compared";
+  // empty when the list is not judged.
+  string boot_aggregate = 9;
+  // forged names files whose digest differs from the signed one, unknown
+  // files the reference values do not list, uncompared files whose digest
+  // algorithm they state no digest in. omitted counts the paths left out of
+  // the named lists.
+  repeated string forged = 10;
+  repeated string unknown = 11;
+  repeated string uncompared = 12;
+  // violations counts the entries in which the kernel recorded that it could
+  // not measure a file. violation_paths_listed are their paths as the list
+  // supplies them; no quote proves them.
+  int64 violations = 13;
+  repeated string violation_paths_listed = 14;
+  int64 omitted = 15;
+  // unsupported_template names the first template the Verifier does not read,
+  // when the list holds one.
+  string unsupported_template = 16;
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It
