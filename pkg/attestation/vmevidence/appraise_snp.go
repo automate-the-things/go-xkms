@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"crypto/x509"
 	"encoding/binary"
 	"fmt"
+	"strings"
 
 	"github.com/jeremyhahn/go-enclave"
 
@@ -70,10 +72,14 @@ type SNPReference struct {
 	// VMPL is the Virtual Machine Privilege Level the report must have
 	// been requested from: 0 for an SVSM, which runs below the guest OS.
 	VMPL uint32
-	// TCBFloor is the lowest REPORTED_TCB accepted, SPL by SPL, so a
-	// platform rolled back to older firmware is refused. A floor with every
-	// SPL zero names no floor and refuses every report.
-	TCBFloor SNPTCB
+	// TCBFloors are the lowest REPORTED_TCB accepted, SPL by SPL, so a
+	// platform rolled back to older firmware is refused, keyed by the AMD
+	// product whose ARK anchors the report's verified chain ("Milan" for
+	// ARK-Milan, "Genoa" for ARK-Genoa): patch levels are product-specific,
+	// so a report is held only to its own product's floor, and a product
+	// with no floor here is refused. A floor with every SPL zero names no
+	// floor and refuses every report.
+	TCBFloors map[string]SNPTCB
 	// HostData, when not nil, is the 32-byte HOST_DATA the report must
 	// carry.
 	HostData []byte
@@ -88,12 +94,16 @@ type SNPAppraisal struct {
 	TCB SNPTCB
 	// VMPL is the privilege level the report was requested from.
 	VMPL uint32
+	// Product is the AMD product whose ARK anchors the report's chain, and
+	// whose floor the TCB was held to.
+	Product string
 }
 
 // AppraiseSNP verifies an SEV-SNP report as Verify does, then appraises it
 // against ref: the guest policy must not allow debugging, the report must
-// come from ref.VMPL, its REPORTED_TCB must be at or above ref.TCBFloor in
-// every SPL, its launch measurement must be one of ref.Measurements, and
+// come from ref.VMPL, its REPORTED_TCB must be at or above, in every SPL,
+// the floor ref.TCBFloors names for the AMD product whose ARK anchors its
+// chain, its launch measurement must be one of ref.Measurements, and
 // its HOST_DATA must equal ref.HostData when that is set. The REPORT_DATA
 // must equal nonce, zero-padded: a caller binding a key passes the digest
 // of its nonce and the key's public bytes. Every refusal wraps one of the
@@ -115,9 +125,17 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, report []byte, chain [][]byt
 	if vmpl != ref.VMPL {
 		return nil, fmt.Errorf("%w: report from VMPL %d, want %d", ErrVMPL, vmpl, ref.VMPL)
 	}
+	product, err := snpProduct(res.Chain)
+	if err != nil {
+		return nil, err
+	}
+	floor, ok := ref.TCBFloors[product]
+	if !ok {
+		return nil, fmt.Errorf("%w: no TCB floor for AMD product %q", ErrReference, product)
+	}
 	tcb := snpTCBFromReported(res.ReportedTCB)
-	if below := tcb.belowFloor(ref.TCBFloor); below != "" {
-		return nil, fmt.Errorf("%w: %s", ErrTCBBelowFloor, below)
+	if below := tcb.belowFloor(floor); below != "" {
+		return nil, fmt.Errorf("%w: %s %s", ErrTCBBelowFloor, product, below)
 	}
 	if !oneOf(res.Measurement, ref.Measurements) {
 		return nil, fmt.Errorf("%w: launch measurement %x", ErrMeasurement, res.Measurement)
@@ -128,7 +146,7 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, report []byte, chain [][]byt
 			return nil, fmt.Errorf("%w: HOST_DATA %x", ErrHostData, got)
 		}
 	}
-	return &SNPAppraisal{Result: res, TCB: tcb, VMPL: vmpl}, nil
+	return &SNPAppraisal{Result: res, TCB: tcb, VMPL: vmpl, Product: product}, nil
 }
 
 // checkSNPReference refuses a reference that would accept every report: no
@@ -143,13 +161,33 @@ func checkSNPReference(ref SNPReference) error {
 			return fmt.Errorf("%w: measurement %d of %d bytes, want %d", ErrReference, i, len(m), snpMeasurementLen)
 		}
 	}
-	if ref.TCBFloor == (SNPTCB{}) {
+	if len(ref.TCBFloors) == 0 {
 		return fmt.Errorf("%w: no TCB floor", ErrReference)
+	}
+	for product, floor := range ref.TCBFloors {
+		if floor == (SNPTCB{}) {
+			return fmt.Errorf("%w: no TCB floor for AMD product %q", ErrReference, product)
+		}
 	}
 	if ref.HostData != nil && len(ref.HostData) != snpHostDataLen {
 		return fmt.Errorf("%w: HOST_DATA of %d bytes, want %d", ErrReference, len(ref.HostData), snpHostDataLen)
 	}
 	return nil
+}
+
+// snpProduct names the AMD product of a verified SEV-SNP chain from the CN
+// of the ARK it anchors on, "ARK-<product>" (rootFitsFormat admitted only
+// such a root).
+func snpProduct(chain []*x509.Certificate) (string, error) {
+	if len(chain) == 0 {
+		return "", fmt.Errorf("%w: no verified chain", ErrChain)
+	}
+	cn := chain[len(chain)-1].Subject.CommonName
+	product, ok := strings.CutPrefix(cn, "ARK-")
+	if !ok || product == "" {
+		return "", fmt.Errorf("%w: root %q names no AMD product", ErrChain, cn)
+	}
+	return product, nil
 }
 
 func oneOf(got []byte, want [][]byte) bool {

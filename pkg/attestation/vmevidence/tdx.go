@@ -95,10 +95,11 @@ func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Resul
 	if len(chain) != 0 && !equalChains(chain, q.pckChain) {
 		return nil, fmt.Errorf("%w: the caller's chain is not the quote's PCK chain", ErrChain)
 	}
-	leaf, err := v.verifyChain(q.pckChain, confidentialvm.FormatTDXQuote)
+	verified, err := v.verifyChain(q.pckChain, confidentialvm.FormatTDXQuote)
 	if err != nil {
 		return nil, err
 	}
+	leaf := verified[0]
 	pck, ok := leaf.PublicKey.(*ecdsa.PublicKey)
 	if !ok || pck.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("%w: the PCK key is not ECDSA P-256", ErrEvidenceSignature)
@@ -127,6 +128,7 @@ func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Resul
 		Format:      confidentialvm.FormatTDXQuote,
 		Measurement: bytes.Clone(q.body[tdxBodyOffMRTD : tdxBodyOffMRTD+tdxMRTDLen]),
 		Leaf:        leaf,
+		Chain:       verified,
 	}
 	copy(res.ReportData[:], q.body[tdxBodyOffReportData:])
 	return res, nil
