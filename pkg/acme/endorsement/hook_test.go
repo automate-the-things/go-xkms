@@ -3,8 +3,10 @@ package endorsement
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
 
@@ -159,6 +161,35 @@ func TestApprovalHooks_NotifyGivesEachObserverItsOwnCopy(t *testing.T) {
 
 	assert.Equal(t, []int{0, 1}, told)
 	assert.Equal(t, want, event)
+}
+
+// An observer that panics is logged with its position, and the others are
+// still told.
+func TestApprovalHooks_NotifyContainsAPanic(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	hooks := NewApprovalHooks()
+	var told []int
+	for i := range 3 {
+		require.NoError(t, hooks.RegisterObserver(func(context.Context, ApprovalEvent) {
+			told = append(told, i)
+			if i == 1 {
+				panic("host bug")
+			}
+		}))
+	}
+	require.NotPanics(t, func() { hooks.Notify(t.Context(), ApprovalEvent{Approval: testApproval(t, testAdmin())}) })
+
+	assert.Equal(t, []int{0, 1, 2}, told)
+	var line map[string]any
+	require.NoError(t, json.Unmarshal(logs.Bytes(), &line), "one log line: %s", logs.String())
+	assert.Equal(t, "ERROR", line["level"])
+	assert.EqualValues(t, 1, line["observer"])
+	assert.Equal(t, testAdmin().Tenant, line["tenant"])
+	assert.Equal(t, "host bug", line["panic"])
 }
 
 // Registering while approvals are asked about and told of is safe, also from
