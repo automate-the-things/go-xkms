@@ -2528,7 +2528,7 @@ func TestTenantAwareAdminService_ListTenants_StatusFilter(t *testing.T) {
 // with the CA record's own status (go-xkms#2624).
 func TestTenantAwareAdminService_TenantStatusReadsGoQRDB(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-read", Name: "Read"})
 	require.NoError(t, err)
