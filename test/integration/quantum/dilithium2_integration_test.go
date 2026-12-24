@@ -433,7 +433,7 @@ func TestDilithium2Integration_MultipleKeyPairs(t *testing.T) {
 	signatures := make([][]byte, numPairs)
 
 	for i := 0; i < numPairs; i++ {
-		sig, err := signers[i].Sign(message)
+		sig, err := signers[i].Sign(message, nil)
 		require.NoError(t, err)
 		signatures[i] = sig
 	}
@@ -441,7 +441,7 @@ func TestDilithium2Integration_MultipleKeyPairs(t *testing.T) {
 	// Verify each signature only validates with its own public key
 	for i := 0; i < numPairs; i++ {
 		for j := 0; j < numPairs; j++ {
-			valid, err := signers[i].Verify(message, signatures[i], pubKeys[j])
+			valid, err := signers[i].Verify(message, nil, signatures[i], pubKeys[j])
 			if err == nil {
 				if i == j {
 					assert.True(t, valid, "Signer %d's signature should verify with own key", i)
