@@ -90,6 +90,8 @@ Options:
   -c, --config PATH        Path to configuration file (default: /etc/xkms/xkmsd.yaml)
   --host HOST              Bind host for every network listener (server.host);
                            wins over XKMS_SERVER_HOST and the file, "" binds all interfaces
+  --rest-http3=BOOL        Serve HTTP/3 on the REST port (rest.http3, default true);
+                           false makes it TCP only, wins over XKMS_REST_HTTP3 and the file
   -d, --daemon             Run as daemon (deprecated - use systemd instead)
   --pid-file PATH          Write PID to file
   --version                Show version information
@@ -113,6 +115,7 @@ when the file pins a host.
 - `XKMS_SERVER_GRPC_PORT` - gRPC server port
 - `XKMS_SERVER_QUIC_PORT` - Checked when `protocols.quic` is on, but not used: HTTP/3 is served on the REST port
 - `XKMS_SERVER_MCP_PORT` - MCP server port
+- `XKMS_REST_HTTP3` - HTTP/3 on the REST port (`true`/`false`, default `true`); `false` binds no UDP socket and sends no `Alt-Svc`
 
 ### Unix Socket Configuration
 - `XKMS_UNIX_SOCKET_PATH` - Unix socket file path (the socket is gRPC over TLS)

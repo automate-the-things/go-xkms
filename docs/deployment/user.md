@@ -276,7 +276,7 @@ docker compose -f docker-compose.production.yml up -d xkms-server
 
 # REST:  https://localhost:8443
 # gRPC:  localhost:9443
-# QUIC:  HTTP/3 on https://localhost:8443 (via Alt-Svc, same port as REST)
+# QUIC:  HTTP/3 on https://localhost:8443 (via Alt-Svc, same port as REST), unless `rest.http3: false`
 # MCP:   localhost:9444
 ```
 

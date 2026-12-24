@@ -114,6 +114,12 @@ go-qrdb's built-in Admin role with the other module permissions
   datastore reopened as a restart — import, list and get per purpose,
   quarantine stopping a chain from verifying, removal holding across a restart
   for operator and config roots, and tenant refusal for every verb.
+- `test/integration/trust-root-list-sync` (build tag `integration`, target
+  `make integration-test-trust-root-list-sync`): signed trust-root lists
+  applied over an on-disk datastore reopened as a restart — a newer list
+  replacing a purpose's roots, the held list position surviving the restart,
+  older, unsigned and foreign-authority lists refused without change, and an
+  appraisal naming the list position it judged the attestation key's root by.
 
 ## Use from xkey
 

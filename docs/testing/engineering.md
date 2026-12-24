@@ -135,6 +135,16 @@ change prints every feature and no `ALL`, that a docs-only change prints
 nothing, that every feature resolves to an `integration-test-<feature>`
 target, and that every `INTEGRATION_FEATURES_NEED_DEVICE` name is a feature.
 
+`virtual-tpm-appraisal` (the vTPM layer appraisal) reads recorded evidence, so
+it needs no device, no service and no Docker:
+`make integration-test-virtual-tpm-appraisal` runs `go test` itself, on the
+worker or a workstation. It never uses the devcontainer, which is privileged
+and cannot start on a worker. With `SUITE_BUILD=` empty (the CI shards and
+`make integration-test`) the same command runs in the unprivileged suite image
+instead, through `test/integration/virtual-tpm-appraisal/docker-compose.yml`,
+because those runners need no Go of their own.
+`internal/buildgates/virtual_tpm_suite_direct_test.go` holds both forms.
+
 ## Testing Guides
 
 - [Docker Testing](#docker-integration-testing-guide) - Using Docker for isolated integration tests
@@ -212,8 +222,7 @@ Static Analysis job, which splits the combinations into two halves
 (`make vet-integration VET_SHARD=<n> VET_SHARDS=2`, `.github/workflows/ci.yml`).
 
 This gate is compile-only: it never runs a test body, dials hardware, or
-touches the host. The suites themselves still run only in the devcontainer
-via `make integration-test-*`.
+touches the host. The suites themselves run via `make integration-test-*`.
 
 ### Test Structure
 
@@ -648,6 +657,7 @@ Backends covered here:
 | gcpkms | `floci-gcp` (Floci GCP emulator) plus a mock client | `integration-test-gcpkms` (`Makefile:2869`) |
 | azurekv | none; mock client | `integration-test-azurekv` (`Makefile:2878`) |
 | vault | `vault` (HashiCorp Vault, dev mode) | `integration-test-vault` (`Makefile:2887`) |
+| virtual-tpm-appraisal | none; recorded evidence, runs `go test` directly unless `SUITE_BUILD` is empty | `integration-test-virtual-tpm-appraisal` (`Makefile:3745`) |
 
 ### Quick Start
 
@@ -657,8 +667,8 @@ Backends covered here:
 make integration-test
 ```
 
-`integration-test` (`Makefile:2065`) runs a much longer list than the seven
-backends above: bootstrap, pkcs8, the PKCS#11 barrier and module suites, ACME
+`integration-test` (`Makefile:2065`) runs a much longer list than the
+suites above: bootstrap, pkcs8, the PKCS#11 barrier and module suites, ACME
 challenges, storage, quantum, FROST, WebAuthn, FIDO2, the CLI and SDK
 suites, and more. Read the target's prerequisites for the current list.
 

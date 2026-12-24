@@ -27,7 +27,7 @@ Unexported but load-bearing, all in `pkg/config/load.go`:
 
 | Symbol | Contract |
 |---|---|
-| `registerServerFlags(fs) *serverFlags` | Declares `--host` on `fs`. |
+| `registerServerFlags(fs) *serverFlags` | Declares `--host` and `--rest-http3` on `fs`. |
 | `(*serverFlags).apply(cfg, fs)` | Writes each flag that was set into `cfg`. Never writes a flag's default. |
 | `flagWasSet(fs, name) bool` | `flag.Visit`-based `Changed()` for the standard library flag set. |
 
@@ -122,8 +122,11 @@ either is ever reached without going through `New`.
    qrdb node's multi-protocol server owns those ports, and `tls.enabled`,
    because its transports are TLS-only; `Validate` refuses either omission
    (`config.go:1551-1557`). `cert_file`/`key_file` stay optional: without them
-   a bootstrap certificate serves until the CA issues the real one. QUIC is
-   HTTP/3 on the REST port, advertised via `Alt-Svc` (`config.go:336-338`).
+   a bootstrap certificate serves until the CA issues the real one. HTTP/3 on
+   the REST port (a UDP socket beside TCP, advertised via `Alt-Svc`) is
+   decided by `rest.http3` (`RESTConfig.HTTP3Enabled`, nil means on), which
+   `initEmbeddedQRDBNode` hands to the node as `qrdbnode.WithHTTP3`; off, the
+   REST port is TCP only. `protocols.quic` does not reach the node.
 
 ## Decoding notes
 
@@ -339,6 +342,9 @@ with `errs.Wrapped{Msg: "failed to listen on <addr>"}`.
 | `pkg/config` `TestLoad_EnvValueOfWrongTypeIsRejected`, `TestLoad_MalformedFileIsRejected` | error handling |
 | `cmd/xkmsd` `TestServerHost_Precedence` | flags > env > file > defaults end to end |
 | `cmd/xkmsd` `TestServerHost_UnsetFlagDoesNotClobber` | `Changed()` semantics, including `--host ""` |
+| `cmd/xkmsd` `TestRESTHTTP3_Precedence` | `--rest-http3` wins over environment and file both ways; absent changes nothing |
+| `pkg/config` `TestLoad_RESTHTTP3DefaultAndPrecedence` | `rest.http3` absent is on, file false is off, `XKMS_REST_HTTP3` wins both ways, non-boolean refused |
+| `pkg/server` `TestServer_HTTP3OffOwnsNoUDPSocket`, `TestServer_HTTP3OffSendsNoAltSvc`, `TestServer_HTTP3OnServesQUIC` | off binds no UDP socket and sends no `Alt-Svc`; on (true or absent) serves HTTP/3 |
 | `pkg/server` `TestBuildRESTConfig_CarriesConfiguredHost` | `server.host` reaches `rest.Config.Host` |
 | `pkg/api/grpc` `TestServer_StartBindsConfiguredHost` | the gRPC listener binds the configured host |
 | `pkg/api/grpc` `TestServer_StartRejectsUnbindableHost` | typed error, no wildcard fallback |

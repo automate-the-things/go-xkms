@@ -189,6 +189,10 @@ and the ENGINE cannot carry an Ed25519 key.
 Ed25519 token key needs **OpenSSH 10.1 or later**
 (`openssl_ssh_test.go:1615`).
 
+**Java (`keytool`, `jarsigner`, `apksigner`).** The SunPKCS11 provider loads
+the module. [android-signing.md](android-signing.md) is a runbook that signs an
+Android App Bundle and an APK.
+
 **OpenSC `pkcs11-tool`** cannot rebuild a P-384 public key with
 `--read-object --type pubkey`; that is an OpenSC bug. Export it through the
 provider: `openssl pkey -in "pkcs11:object=my-key;type=public" -pubout`.

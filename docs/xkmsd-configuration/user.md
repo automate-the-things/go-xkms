@@ -48,6 +48,27 @@ listener. The embedded qrdb node's unified API server uses the same value.
 
 The shipped example pins `127.0.0.1`; open it up deliberately.
 
+## HTTP/3 on the REST port (`rest.http3`)
+
+By default the REST port serves HTTP/3 beside TCP: xkmsd binds a UDP socket
+on `server.rest_port` and advertises it with an `Alt-Svc` response header.
+Set `rest.http3: false` to make the REST port TCP only: no UDP socket is
+bound and no response carries `Alt-Svc`.
+
+| Key | Flag | Variable | Default |
+|---|---|---|---|
+| `rest.http3` | `--rest-http3=false` | `XKMS_REST_HTTP3=false` | `true` |
+
+`protocols.quic` has no effect on this listener; `rest.http3` is what
+decides. A value that is not a boolean is refused at start-up. An empty
+variable is a value, not an absent one: `XKMS_REST_HTTP3=` turns HTTP/3 off,
+also over `rest.http3: true` in the file. Unset the variable to get the file's
+value or the default.
+
+The switch also covers the listener xkmsd opens while the barrier is sealed.
+It is read when xkmsd starts: a change needs a restart, and a reload
+(`SIGHUP`) does not apply it.
+
 ## Behind a reverse proxy
 
 The REST login rate limiter (and the ACME request limiter) counts requests per
