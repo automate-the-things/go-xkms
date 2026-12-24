@@ -44,21 +44,21 @@ var conformingUses = map[cryptoagility.Use]func(t *testing.T) agilitytest.Config
 // unenforcedUses are the uses the key verbs do not enforce, each with the
 // reason.
 var unenforcedUses = map[cryptoagility.Use]string{
-	cryptoagility.UseKeyReleaseWrap:             "pkg/keyrelease wraps with one fixed suite and reads no policy; pkg/xkms has no encapsulate verb",
-	cryptoagility.UseEvidenceBindingDigest:      "no code judges it by policy yet",
-	cryptoagility.UseMeasurementLogDigest:       "no code judges it by policy yet",
-	cryptoagility.UseImageLayerKeyWrap:          "pkg/image reads no policy yet; it joins with the enforcement in stored choices",
-	cryptoagility.UseImageLayerCipher:           "pkg/image reads no policy yet; it joins with the enforcement in stored choices",
-	cryptoagility.UseStateDataKey:               "no code judges it by policy yet",
+	cryptoagility.UseKeyReleaseWrap:             "belongs to pkg/keyrelease, not to a key verb; pkg/xkms has no encapsulate verb",
+	cryptoagility.UseEvidenceBindingDigest:      "not a choice of a key verb",
+	cryptoagility.UseMeasurementLogDigest:       "not a choice of a key verb",
+	cryptoagility.UseImageLayerKeyWrap:          "belongs to pkg/image, not to a key verb",
+	cryptoagility.UseImageLayerCipher:           "belongs to pkg/image, not to a key verb",
+	cryptoagility.UseStateDataKey:               "not a choice of a key verb",
 	cryptoagility.UseUnitCertificateKey:         "issuance judges the issuer's signature, not the key of the certificate",
 	cryptoagility.UseUnitCertificateCurve:       "issuance judges the issuer's signature, not the key of the certificate",
 	cryptoagility.UseCertificateIssuerSignature: "issuance refuses an issuer outside the policy as not configured, not with ErrNoAllowedAlgorithm, and no verb verifies a certificate by policy",
 	cryptoagility.UseServiceAccountToken:        "pkg/kubernetes/tokensigner judges it by the policies of its configuration, not through a key verb, and verifies no token",
-	cryptoagility.UseTransparencyLogSignature:   "a policy write is judged against the log's signer; signing a log head reads no policy",
-	cryptoagility.UseLUKS2Cipher:                "pkg/luks reads no policy yet; it joins with the enforcement in stored choices",
-	cryptoagility.UseLUKS2KeySize:               "pkg/luks reads no policy yet; it joins with the enforcement in stored choices",
-	cryptoagility.UseLUKS2KDF:                   "pkg/luks reads no policy yet; it joins with the enforcement in stored choices",
-	cryptoagility.UseLUKS2Integrity:             "pkg/luks reads no policy yet; it joins with the enforcement in stored choices",
+	cryptoagility.UseTransparencyLogSignature:   "belongs to the transparency log, not to a key verb",
+	cryptoagility.UseLUKS2Cipher:                "belongs to pkg/luks, not to a key verb",
+	cryptoagility.UseLUKS2KeySize:               "belongs to pkg/luks, not to a key verb",
+	cryptoagility.UseLUKS2KDF:                   "belongs to pkg/luks, not to a key verb",
+	cryptoagility.UseLUKS2Integrity:             "belongs to pkg/luks, not to a key verb",
 }
 
 // TestConformance_EveryUse runs the conformance suite on every use the key
