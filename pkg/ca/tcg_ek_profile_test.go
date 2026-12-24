@@ -34,9 +34,9 @@ func issueTestEK(t *testing.T, ekPub crypto.PublicKey) *x509.Certificate {
 	t.Helper()
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
-	request := createTestCertRequest(t, signerKey, createSelfSignedCACert(t, signerKey))
+	request := createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, signerKey))
 	request.Subject.CommonName = "EK profile test"
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekPub)
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekPub)
 	require.NoError(t, err)
 	return cert
 }
@@ -114,4 +114,111 @@ func TestEKProfile_RefusesUnknownKey_TCGEKProfile_3_2_15(t *testing.T) {
 			assert.Zero(t, template.KeyUsage, "a refused template carries no key usage")
 		})
 	}
+}
+
+// newTestEKRequest returns an EK request for the test TPM, signed by a fresh
+// issuer, and the CA to issue it with.
+func newTestEKRequest(t *testing.T) (*CA, *CertificateRequest) {
+	t.Helper()
+	ca := createTestCAForTCG(t)
+	signerKey := generateTestECDSAKey(t)
+	return ca, createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, signerKey))
+}
+
+// TestIssueEKCertificate_RefusesMissingTPMIdentity_TCGEKProfile_3_2_9: TCG EK
+// Credential Profile v2.6 §3.2.9 makes the TPM manufacturer, model and
+// firmware version mandatory in the EK certificate's subjectAltName; a
+// request missing any of them is refused, never issued without it.
+func TestIssueEKCertificate_RefusesMissingTPMIdentity_TCGEKProfile_3_2_9(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(*CertificateRequest){
+		"manufacturer":     func(r *CertificateRequest) { r.TPMManufacturer = "" },
+		"model":            func(r *CertificateRequest) { r.TPMModel = "" },
+		"firmware version": func(r *CertificateRequest) { r.TPMFirmwareVersion = " " },
+	}
+	for name, drop := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ca, request := newTestEKRequest(t)
+			drop(request)
+			cert, err := issueEKActivated(t, ca, context.Background(), request, generateTestECDSAKey(t).Public())
+			require.ErrorIs(t, err, ErrTCGEKTPMIdentityRequired)
+			assert.Nil(t, cert)
+		})
+	}
+}
+
+// TestIssueEKCertificate_RefusesMissingTPMSpecification_TCGEKProfile: the TPM
+// specification attribute (TCG EK Credential Profile v2.6, tcg-at-tpmSpecification)
+// comes from the request; a request without one is refused, never defaulted.
+func TestIssueEKCertificate_RefusesMissingTPMSpecification_TCGEKProfile(t *testing.T) {
+	t.Parallel()
+	cases := map[string]*TCGTPMSpecification{
+		"absent":         nil,
+		"no family":      {Family: "", Level: 0, Revision: 138},
+		"negative level": {Family: "2.0", Level: -1, Revision: 138},
+	}
+	for name, spec := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ca, request := newTestEKRequest(t)
+			request.TPMSpecification = spec
+			cert, err := issueEKActivated(t, ca, context.Background(), request, generateTestECDSAKey(t).Public())
+			require.ErrorIs(t, err, ErrTCGEKTPMSpecificationRequired)
+			assert.Nil(t, cert)
+		})
+	}
+}
+
+// TestEKCertificate_SubjectAltNameNamesTPM_TCGEKProfile_3_2_9: §3.2.9 puts the
+// TPM manufacturer, model and firmware version in one directoryName of the
+// EK certificate's subjectAltName, as the request gave them.
+func TestEKCertificate_SubjectAltNameNamesTPM_TCGEKProfile_3_2_9(t *testing.T) {
+	t.Parallel()
+	cert := issueTestEK(t, generateTestECDSAKey(t).Public())
+
+	var san []byte
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(oidSubjectAltNameExt) {
+			san = ext.Value
+		}
+	}
+	require.NotNil(t, san, "EK certificate has no subjectAltName (§3.2.9)")
+
+	var names []asn1.RawValue
+	_, err := asn1.Unmarshal(san, &names)
+	require.NoError(t, err)
+	directoryNames := 0
+	for _, name := range names {
+		if name.Class == asn1.ClassContextSpecific && name.Tag == 4 {
+			directoryNames++
+		}
+	}
+	assert.Equal(t, 1, directoryNames, "the TPM attributes belong in one directoryName (§3.2.9)")
+
+	assert.Equal(t, testEKTPMManufacturer, subjectAltNameAttribute(san, OIDTCGAttributeTPMManufacturer))
+	assert.Equal(t, testEKTPMModel, subjectAltNameAttribute(san, OIDTCGAttributeTPMModel))
+	assert.Equal(t, testEKTPMFirmwareVersion, subjectAltNameAttribute(san, OIDTCGAttributeTPMVersion))
+}
+
+// TestEKCertificate_TPMSpecificationFromRequest_TCGEKProfile: the EK
+// certificate's TPM specification attribute is the request's family, level
+// and revision, not a built-in default.
+func TestEKCertificate_TPMSpecificationFromRequest_TCGEKProfile(t *testing.T) {
+	t.Parallel()
+	ca, request := newTestEKRequest(t)
+	want := TCGTPMSpecification{Family: "2.0", Level: 1, Revision: 159}
+	request.TPMSpecification = &want
+	cert, err := issueEKActivated(t, ca, context.Background(), request, generateTestECDSAKey(t).Public())
+	require.NoError(t, err)
+
+	var found []TCGTPMSpecification
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(OIDTCGAttributeTPMSpecification) {
+			spec, err := ParseTPMSpecificationExtension(ext.Value)
+			require.NoError(t, err)
+			found = append(found, spec)
+		}
+	}
+	assert.Equal(t, []TCGTPMSpecification{want}, found)
 }

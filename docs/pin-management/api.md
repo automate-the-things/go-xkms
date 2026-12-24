@@ -16,6 +16,22 @@ session alone can no longer drive the token's retry counter. Admin and Owner
 hold both permissions by default. MCP gates the same eight methods (`xkms.setSOPIN` and
 siblings) with the same `pin:read` / `pin:write` pairs when RBAC is enabled.
 
+## Go SDK PIN generation
+
+The Go SDK's `xkms.GeneratePIN(length, policy)` generates a PIN locally using
+`crypto/rand`. Pass a nonempty combination of `PINPolicyUppercase`,
+`PINPolicyLowercase`, `PINPolicyDigits` and `PINPolicySymbols` to require each
+selected ASCII character class and allow only characters from those classes.
+The symbol class is `!@#$%^&*()-_=+?.`. The length must be at least the number
+of selected classes and at most 128 characters. Unknown policy bits, empty
+policies and lengths outside this range return an error.
+
+For setup wizards, use `xkms.GeneratePIN(16, xkms.PINPolicyAll)` for an SO PIN
+and `xkms.GeneratePIN(12, xkms.PINPolicyAll)` for a User PIN.
+Every PIN satisfying the length and policy has equal probability, and
+generation retries candidate draws until the policy is satisfied or the
+random source fails.
+
 ## Capability matrix
 
 | Capability | REST | gRPC / Unix (`KeystoreService.`) | QUIC (HTTP/3) | MCP | Embedded (`PINService.`) | Permission |

@@ -32,9 +32,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/api"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 
 	pb "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
@@ -178,8 +180,10 @@ func (a *Adapter) withAuth(ctx context.Context) context.Context {
 // CreateTenant creates a new tenant.
 func (a *Adapter) CreateTenant(ctx context.Context, req *admin.CreateTenantRequest) (*admin.TenantInfo, error) {
 	pbReq := &pb.CreateTenantRequest{
-		Id:   req.ID,
-		Name: req.Name,
+		Id:                  req.ID,
+		Name:                req.Name,
+		AdminUsername:       req.AdminUsername,
+		AdminKeyFingerprint: req.AdminKeyFingerprint,
 	}
 	if req.Settings != nil {
 		pbReq.Settings = tenantSettingsToPb(req.Settings)
@@ -228,15 +232,13 @@ func (a *Adapter) DeleteTenant(ctx context.Context, tenantID string) error {
 
 // ListTenants lists all tenants.
 func (a *Adapter) ListTenants(ctx context.Context, req *admin.ListTenantsRequest) ([]*admin.TenantInfo, *admin.Pagination, error) {
-	if req.Status != "" {
-		return nil, nil, admin.TenantStatusUnsupported()
-	}
 	resp, err := a.client.ListTenants(a.withAuth(ctx), &pb.ListTenantsRequest{
 		Page:    int32(req.Page),
 		PerPage: int32(req.PerPage),
+		Status:  req.Status,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, tenantStatusGRPCError(err)
 	}
 
 	tenants := make([]*admin.TenantInfo, len(resp.Tenants))
@@ -653,8 +655,27 @@ func pbToOrderInfo(o *pb.OrderInfo) *admin.OrderInfo {
 // Tenant CA Operations
 
 // UpdateTenantStatus updates a tenant's status.
-func (a *Adapter) UpdateTenantStatus(_ context.Context, _ string, _ string) error {
-	return admin.TenantStatusUnsupported()
+func (a *Adapter) UpdateTenantStatus(ctx context.Context, tenantID string, newStatus string) error {
+	_, err := a.client.UpdateTenantStatus(a.withAuth(ctx), &pb.UpdateTenantStatusRequest{
+		TenantId: tenantID,
+		Status:   newStatus,
+	})
+	return tenantStatusGRPCError(err)
+}
+
+// tenantStatusGRPCError maps the server's tenant status refusals back to the
+// typed admin errors: InvalidArgument carries an invalid status and Aborted a
+// refused transition, each with the service's error text as the message. Any
+// other error is returned as is.
+func tenantStatusGRPCError(err error) error {
+	st, ok := status.FromError(err)
+	if !ok || (st.Code() != codes.InvalidArgument && st.Code() != codes.Aborted) {
+		return err
+	}
+	if typed := admin.TenantStatusErrorFromMessage(st.Message()); typed != nil {
+		return typed
+	}
+	return err
 }
 
 // CreateTenantRootCA creates a root CA for a tenant.

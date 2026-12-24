@@ -136,7 +136,7 @@ func (s *XKMSService) checkSharedPasswordOwnership(ctx context.Context, pw *stat
 	if !s.authorizer.Enabled() {
 		return staticpw.ErrNotOwner
 	}
-	if err := s.AuthorizeCaller(ctx, auth.ResourcePasswords, auth.ActionAdministerShared); err != nil {
+	if err := s.AuthorizeCaller(ctx, qrdbsdk.PermissionResource(PermissionPasswordsAdministerShared), qrdbsdk.PermissionAction(PermissionPasswordsAdministerShared)); err != nil {
 		return fmt.Errorf("%w: %w", staticpw.ErrNotOwner, err)
 	}
 	if ownerOnlySharedOverride(identity) {
@@ -144,6 +144,13 @@ func (s *XKMSService) checkSharedPasswordOwnership(ctx context.Context, pw *stat
 	}
 	return nil
 }
+
+// PermissionPasswordsAdministerShared (passwords:administer_shared) lets its
+// holder update or delete a shared password another user owns
+// (checkSharedPasswordOwnership). go-qrdb's SDK re-exports the rest of the
+// passwords family but not this permission, so xkms declares it here, in
+// go-qrdb's Permission type, and pkg/apimodule registers it.
+const PermissionPasswordsAdministerShared = qrdbsdk.Permission("passwords:administer_shared")
 
 // ownerOnlySharedOverride reports whether identity holds its tenant's Owner
 // system role id and neither its Admin nor SO system role id: the override

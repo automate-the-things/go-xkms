@@ -69,11 +69,6 @@ const (
 	OpGenerateMAC Operation = "generate_mac"
 	OpVerifyMAC   Operation = "verify_mac"
 
-	// OpReleaseKey returns the key, wrapped to a key its evidence binds,
-	// to a caller whose appraised evidence meets the key's release
-	// condition (Policy.Release). A release counts as one use.
-	OpReleaseKey Operation = "release_key"
-
 	// OpUnwrapKey is the inverse of OpWrapKey. A policy does not name it:
 	// the wrap_key usage allows both directions, so it is checked as
 	// OpWrapKey, and like decryption it does not count toward the safety
@@ -93,7 +88,6 @@ const (
 var validOperations = map[Operation]bool{
 	OpEncrypt: true, OpDecrypt: true, OpSign: true, OpVerify: true,
 	OpWrapKey: true, OpDeriveKey: true, OpGenerateMAC: true, OpVerifyMAC: true,
-	OpReleaseKey: true,
 }
 
 // Valid reports whether op is an Operation a policy may name.
@@ -148,7 +142,7 @@ type Policy struct {
 
 	// Release is the attestation a workload must present for the key to
 	// be released to it; nil means the key is never released.
-	Release *ReleasePolicy `json:"release,omitempty"`
+	Release *ReleaseCondition `json:"release,omitempty"`
 }
 
 // Rotation is a key's automatic rotation policy.
@@ -158,6 +152,30 @@ type Rotation struct {
 	NextRotation    int64 `json:"next_rotation"`
 	RetainVersions  int32 `json:"retain_versions,omitempty"`
 	AutoRotate      bool  `json:"auto_rotate,omitempty"`
+
+	// SkippedUntil is when the rotation scheduler judges again a due key
+	// it skipped (pinned or certified), 0 when it skipped none. It only
+	// delays the scheduler's retry: NextRotation, the deadline that
+	// rotation_required enforces, stays where it was, so a skipped key
+	// that must be rotated stays refused until it is. A rotation clears it.
+	SkippedUntil int64 `json:"skipped_until,omitempty"`
+
+	// Deadline is the next rotation time the schedule had set when a use
+	// crossed the key's rotate-on-limit threshold and marked it due
+	// (NextRotation now), 0 when no use did. It stays the deadline that
+	// rotation_required enforces, so a key marked due by use is not refused,
+	// decrypt included, before the scheduler's next tick. A rotation clears
+	// it.
+	Deadline int64 `json:"deadline,omitempty"`
+}
+
+// RequiredBy is the time after which rotation_required refuses the key:
+// the schedule's deadline, not the earlier time a use marked it due.
+func (r *Rotation) RequiredBy() int64 {
+	if r.Deadline > 0 {
+		return r.Deadline
+	}
+	return r.NextRotation
 }
 
 // Safety is a key's AEAD usage limits. Each limit is off at zero; at least
@@ -171,6 +189,20 @@ type Safety struct {
 	MaxOperations  uint64 `json:"max_operations,omitempty"`
 	MaxBytes       uint64 `json:"max_bytes,omitempty"`
 	WarningPercent int32  `json:"warning_percent"`
+
+	// RotateAtPercent is the usage percentage at which a key the rotation
+	// scheduler rotates (Rotation.AutoRotate) is marked due, so it rotates
+	// because of use and not only because of time; 0 is CriticalPercent.
+	RotateAtPercent int32 `json:"rotate_at_percent,omitempty"`
+}
+
+// RotateThreshold is the usage percentage at which s marks its key due for
+// rotation: RotateAtPercent, or CriticalPercent when it is 0.
+func (s *Safety) RotateThreshold() float64 {
+	if s.RotateAtPercent > 0 {
+		return float64(s.RotateAtPercent)
+	}
+	return CriticalPercent
 }
 
 // Usage counts a key's uses since its record began tracking them. Uses
@@ -347,21 +379,27 @@ func (r *Record) Clone() *Record {
 	return &c
 }
 
-// cloneRelease returns a deep copy of rc, nil for nil: its lists, each
-// launch measurement digest and the TCB floor are copied, so the copy
-// shares nothing with rc.
-func cloneRelease(rc *ReleasePolicy) *ReleasePolicy {
+// cloneRelease returns a deep copy of rc, nil for nil: its lists and each
+// launch measurement's digest are copied, so the copy shares nothing with rc.
+func cloneRelease(rc *ReleaseCondition) *ReleaseCondition {
 	if rc == nil {
 		return nil
 	}
 	c := *rc
 	c.PlatformClasses = slices.Clone(rc.PlatformClasses)
 	c.ReferenceValues = slices.Clone(rc.ReferenceValues)
-	c.MinTCB = slices.Clone(rc.MinTCB)
+	c.VTPMBoundaries = slices.Clone(rc.VTPMBoundaries)
+	c.legacyLaunch = slices.Clone(rc.legacyLaunch)
 	if rc.LaunchMeasurements != nil {
 		c.LaunchMeasurements = make([][]byte, len(rc.LaunchMeasurements))
 		for i, d := range rc.LaunchMeasurements {
 			c.LaunchMeasurements[i] = slices.Clone(d)
+		}
+	}
+	if rc.MinTCB != nil {
+		c.MinTCB = make(map[string]TCB, len(rc.MinTCB))
+		for class, floor := range rc.MinTCB {
+			c.MinTCB[class] = maps.Clone(floor)
 		}
 	}
 	return &c
@@ -445,7 +483,7 @@ func (r *Record) policyRefusal(principal string, op Operation, now time.Time) st
 		return "the operation is not allowed"
 	case p.MaxUsageCount > 0 && r.Usage.Uses-min(p.UsesBase, r.Usage.Uses) >= p.MaxUsageCount:
 		return "the usage count is exhausted"
-	case p.RotationRequired && r.Rotation != nil && r.Rotation.NextRotation > 0 && now.Unix() >= r.Rotation.NextRotation:
+	case p.RotationRequired && r.Rotation != nil && r.Rotation.RequiredBy() > 0 && now.Unix() >= r.Rotation.RequiredBy():
 		return "the key is overdue for rotation"
 	}
 	return ""
@@ -518,7 +556,11 @@ func (r *Record) Level() string {
 	if r.Safety == nil {
 		return ""
 	}
-	percent := r.UsagePercent()
+	return r.levelAt(r.UsagePercent())
+}
+
+// levelAt is the safety level of r's key at percent of its usage limits.
+func (r *Record) levelAt(percent float64) string {
 	warning := float64(r.Safety.WarningPercent)
 	if warning == 0 {
 		warning = DefaultWarningPercent
@@ -532,4 +574,53 @@ func (r *Record) Level() string {
 		return LevelWarning
 	}
 	return ""
+}
+
+// levelRank orders the safety levels: none, warning, critical, exceeded.
+var levelRank = map[string]int{"": 0, LevelWarning: 1, LevelCritical: 2, LevelExceeded: 3}
+
+// SafetyCrossing is what the counted uses of one guarded write did to a
+// key's safety level and rotation schedule (Record.Crossed).
+type SafetyCrossing struct {
+	// Level is the level the uses raised the key to, "" when they raised
+	// none.
+	Level string
+
+	// RotationDue reports that the uses crossed the key's rotate-on-limit
+	// threshold and marked it due.
+	RotationDue bool
+}
+
+// Crossed judges the counted uses that moved r's usage from before percent
+// (UsagePercent read before them) to where it is now, at now. When they
+// cross the rotate-on-limit threshold of a key the rotation scheduler
+// rotates, it marks the key due: NextRotation is now, and the schedule's
+// own deadline is kept for rotation_required (Rotation.Deadline). A key
+// already due is left as it is, and only the use that crosses the
+// threshold marks it, so a key is marked once. It also reports the safety
+// level the uses raised the key to. The caller writes r in the same
+// guarded write that counts the uses.
+func (r *Record) Crossed(before float64, now time.Time) SafetyCrossing {
+	var c SafetyCrossing
+	if r.Safety == nil {
+		return c
+	}
+	after := r.UsagePercent()
+	if level := r.levelAt(after); levelRank[level] > levelRank[r.levelAt(before)] {
+		c.Level = level
+	}
+	rot := r.Rotation
+	threshold := r.Safety.RotateThreshold()
+	if rot == nil || !rot.Enabled || !rot.AutoRotate || before >= threshold || after < threshold {
+		return c
+	}
+	if rot.NextRotation > 0 && rot.NextRotation <= now.Unix() {
+		return c
+	}
+	if rot.Deadline == 0 {
+		rot.Deadline = rot.NextRotation
+	}
+	rot.NextRotation = now.Unix()
+	c.RotationDue = true
+	return c
 }

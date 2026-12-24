@@ -34,6 +34,13 @@ type TenantRouterParams struct {
 	TenantExists func(ctx context.Context, tenantID string) (bool, error)
 	// Build builds the relying party of one confirmed tenant.
 	Build func(tenantID string) (*Service, error)
+	// AdmitSystem makes SystemTenant pass the same admission check as
+	// every other tenant: set it when SystemTenant is an ordinary tenant
+	// (a host's configured default login tenant), so suspending or
+	// deleting it refuses its logins as for any tenant (docs/SPEC.md,
+	// tenant-aware-login). The deployment's own system tenant leaves it
+	// false.
+	AdmitSystem bool
 }
 
 // TenantRouter selects the relying party of the tenant a passkey ceremony
@@ -45,6 +52,7 @@ type TenantRouterParams struct {
 type TenantRouter struct {
 	systemTenant string
 	system       *Service
+	admitSystem  bool
 	decoy        *Service
 	// decoySessions backs every unknown tenant's decoy ceremonies, each
 	// tenant under its own key scope (see decoyFor).
@@ -85,6 +93,7 @@ func NewTenantRouter(p TenantRouterParams) (*TenantRouter, error) {
 	return &TenantRouter{
 		systemTenant:  p.SystemTenant,
 		system:        p.System,
+		admitSystem:   p.AdmitSystem,
 		decoy:         decoy,
 		decoySessions: decoySessions,
 		exists:        p.TenantExists,
@@ -98,9 +107,23 @@ func (r *TenantRouter) System() *Service { return r.system }
 
 // For returns the relying party of tenantID: the system service for the
 // system tenant or an empty tenant, the cached or newly built service of a
-// known tenant, and the decoy service (scoped to tenantID) otherwise.
+// known tenant, and the decoy service (scoped to tenantID) otherwise. The
+// effective tenant is resolved first, so a system tenant that is an
+// ordinary tenant (AdmitSystem) is admitted as any other is.
 func (r *TenantRouter) For(ctx context.Context, tenantID string) (*Service, error) {
-	if tenantID == "" || tenantID == r.systemTenant {
+	if tenantID == "" {
+		tenantID = r.systemTenant
+	}
+	if tenantID == r.systemTenant {
+		if r.admitSystem {
+			known, err := r.exists(ctx, tenantID)
+			if err != nil {
+				return nil, WrapError("look up tenant", err)
+			}
+			if !known {
+				return r.decoyFor(tenantID), nil
+			}
+		}
 		return r.system, nil
 	}
 	// Admission is checked on every call, cached or not: a tenant deleted

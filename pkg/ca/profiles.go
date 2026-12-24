@@ -47,6 +47,7 @@ type defaultProfileRegistry struct {
 // Built-in profiles include:
 //   - server: TLS server authentication
 //   - client: TLS client authentication
+//   - tls-peer: TLS server and client authentication in one certificate, never a CA
 //   - code-signing: Code signing operations
 //   - email: S/MIME email protection
 //   - ocsp-responder: OCSP response signing
@@ -74,7 +75,9 @@ func (r *defaultProfileRegistry) registerBuiltinProfiles() {
 	profiles := []ProfileProvider{
 		NewServerProfile(),
 		NewClientProfile(),
+		NewTLSPeerProfile(),
 		NewCodeSigningProfile(),
+		NewPublisherProfile(),
 		NewEmailProfile(),
 		NewOCSPResponderProfile(),
 		NewTimestampingProfile(),
@@ -442,6 +445,9 @@ func (p *caProfile) Apply(template *x509.Certificate, request *CertificateReques
 	template.Policies = p.policies
 	template.IsCA = true
 	template.BasicConstraintsValid = true
+	if p.unknownExtKeyUsage != nil {
+		template.UnknownExtKeyUsage = p.unknownExtKeyUsage
+	}
 
 	// Set path length from request if specified
 	if request != nil {
@@ -450,6 +456,29 @@ func (p *caProfile) Apply(template *x509.Certificate, request *CertificateReques
 	}
 
 	return nil
+}
+
+// ProfileNameTPMEndorsementCA names the TPM endorsement intermediate's
+// profile: the CA profile plus the tcg-kp-EKCertificate extended key usage.
+// It is internal to hierarchy provisioning and never registered, so SignCSR
+// and IssueCertificateWithProfile cannot select it.
+const ProfileNameTPMEndorsementCA = "tpm-endorsement-ca"
+
+// NewTPMEndorsementCAProfile creates the profile of the TPM endorsement
+// intermediate, the CA that issues EK certificates only. Its key usage is the
+// CA profile's; its extended key usage is tcg-kp-EKCertificate (2.23.133.8.1)
+// alone: TCG EK Credential Profile v2.6 §3.2.16 lets an issuing CA that
+// signs only EK certificates carry the OID. Issuer.Sign refuses any non-EK
+// certificate under such an issuer (ErrEndorsementIssuerEKOnly).
+func NewTPMEndorsementCAProfile() ProfileProvider {
+	return &caProfile{
+		baseProfile: baseProfile{
+			name:               ProfileNameTPMEndorsementCA,
+			keyUsage:           x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
+			unknownExtKeyUsage: tcgEKCertificateExtKeyUsage(),
+			defaultValidity:    1825, // 5 years
+		},
+	}
 }
 
 // =============================================================================

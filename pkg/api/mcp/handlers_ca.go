@@ -147,6 +147,43 @@ func (s *Server) handleGenerateCRL(ctx context.Context, req *JSONRPCRequest) (in
 	return resp, nil
 }
 
+// handleOfflineSigningRequests handles the xkms.ca.offline-requests method:
+// the signing requests of the children of an offline root still waiting
+// for their certificate (SPEC row ca-continuity).
+func (s *Server) handleOfflineSigningRequests(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	svc := s.xkmsService
+	if svc == nil {
+		return nil, errXKMSServiceUnavailable()
+	}
+	var params transport.OfflineSigningRequestsRequest
+	if err := decodeParams(req, &params); err != nil {
+		return nil, err
+	}
+	resp, err := svc.OfflineSigningRequests(ctx, &params)
+	if err != nil {
+		return nil, mapCAError(err)
+	}
+	return resp, nil
+}
+
+// handleImportIssuedCA handles the xkms.ca.offline-import method: one CA
+// certificate the offline root signed.
+func (s *Server) handleImportIssuedCA(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
+	svc := s.xkmsService
+	if svc == nil {
+		return nil, errXKMSServiceUnavailable()
+	}
+	var params transport.ImportIssuedCARequest
+	if err := decodeParams(req, &params); err != nil {
+		return nil, err
+	}
+	resp, err := svc.ImportIssuedCA(ctx, &params)
+	if err != nil {
+		return nil, mapCAError(err)
+	}
+	return resp, nil
+}
+
 // handleIsRevoked handles the xkms.ca.is-revoked method.
 // It checks whether a certificate has been revoked by its serial number.
 func (s *Server) handleIsRevoked(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {

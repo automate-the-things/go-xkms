@@ -15,7 +15,9 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -29,7 +31,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/webui"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -58,9 +64,12 @@ func (s *Server) buildXKMSQRDBConfig() *qrdbsdk.DaemonConfig {
 	// Unified API server: network serving runs exclusively on the node's
 	// own multi-protocol server, which takes xkmsd's REST/gRPC/Unix/MCP
 	// ports and serves the xkms capability plane through the registered
-	// ServiceModule. QUIC is HTTP/3 on the REST port (the node's REST
-	// server runs an HTTP/3 listener alongside TCP and advertises it via
-	// Alt-Svc). Enabling protocols here means node construction runs the
+	// ServiceModule. HTTP/3 on the REST port (a UDP listener beside TCP,
+	// advertised via Alt-Svc) is decided by rest.http3, handed to the node
+	// twice: Protocols.HTTP3 below for the sealed window, and
+	// qrdbnode.WithHTTP3 (initEmbeddedQRDBNode) for the server built after
+	// unseal. Off, the REST port is TCP only. protocols.quic does not reach
+	// the node. Enabling protocols here means node construction runs the
 	// full qrdb server start pipeline — module surfaces answer
 	// Unavailable/503 until xkmsd finishes composing the XKMSService.
 	//
@@ -80,6 +89,10 @@ func (s *Server) buildXKMSQRDBConfig() *qrdbsdk.DaemonConfig {
 		qcfg.Protocols.REST = s.config.Protocols.REST
 		qcfg.Protocols.GRPC = s.config.Protocols.GRPC
 		qcfg.Protocols.MCP = s.config.Protocols.MCP
+		// The sealed-window listener is built from this config alone, not
+		// from the node options: left nil, HTTP/3 would be on until unseal
+		// whatever rest.http3 says.
+		qcfg.Protocols.HTTP3 = qrdbsdk.BoolPtr(s.config.REST.HTTP3Enabled())
 		// The Unix socket is the node's TLS unix listener: the same auth
 		// chain as every other transport (client certificate or session
 		// JWT), so the CLI and the pkcs11 module present credentials over
@@ -158,6 +171,10 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	nodeOpts := []qrdbnode.NodeOption{
 		qrdbnode.WithLogger(s.logger),
 		qrdbnode.WithAuthenticators(qrdbsdk.ChainAfterMTLS, auth.NewQRDBBearerAuthenticator(s.liveAuthenticator)),
+		// rest.http3 (default on): off, the node binds no UDP socket on the
+		// REST port and sends no Alt-Svc header. The loopback desktop engine
+		// opens no node listener, so the option has nothing to act on there.
+		qrdbnode.WithHTTP3(s.config.REST.HTTP3Enabled()),
 	}
 
 	// The audit sink and the hardware auth-factor registry are wired into the
@@ -212,6 +229,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	// cannot latch nil. NOTE for the Phase 4 cutover: an RPC arriving during
 	// server composition reads s.xkmsService without synchronization; the
 	// cutover must publish it safely (or enable transports post-composition).
+	var gateRegistry atomic.Pointer[seal.BarrierRegistry]
 	moduleOpts := []apimodule.Option{
 		apimodule.WithSSHClient(func() sdkssh.Client { return s.ensureSSHClient() }),
 		apimodule.WithRESTServer(func() *rest.Server { return s.ModuleRESTServer() }),
@@ -219,6 +237,11 @@ func (s *Server) initEmbeddedQRDBNode() error {
 		// The unified surface applies the same cors policy as the REST
 		// router (#2329).
 		apimodule.WithCORS(s.corsOptions()),
+		// The tenant gate on every KeystoreService method, gRPC and the
+		// MCP tools go-qrdb derives from them: the registry adopted below
+		// once the node barrier is unsealed, published through an atomic
+		// because the node serves before this function returns.
+		apimodule.WithBarrierRegistry(gateRegistry.Load),
 	}
 	// Embedded web UI: registration is config-driven (assets are installed
 	// after construction via SetUIAssets and late-bind through the REST
@@ -274,10 +297,16 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	// Each tenant's login CA (Key B) from its tenant-scoped xkms key, under
 	// the same condition as the cluster CA.
 	nodeOpts = append(nodeOpts, s.tenantCAKeyProviderOptions()...)
+	// Every verifiable log's head is signed by the CA key (row
+	// transparency-log), resolved once initializeCA binds the CA.
+	nodeOpts = append(nodeOpts, s.tlogHeadSignerOptions()...)
 
 	// newQRDBNode is build-tag specific: the default (!raft) build hosts a
 	// standalone node; the -tags raft build hosts a clustered node when
 	// Cluster.Enabled, falling back to standalone otherwise.
+	if s.nodeOptionsObserver != nil {
+		s.nodeOptionsObserver(serverOpts, nodeOpts)
+	}
 	node, err := s.newQRDBNode(qcfg, serverOpts, nodeOpts)
 	if err != nil {
 		return &QRDBNodeError{Stage: "new qrdb node", Err: err}
@@ -312,6 +341,7 @@ func (s *Server) initEmbeddedQRDBNode() error {
 		}
 		if registry := node.BarrierRegistry(); registry != nil {
 			s.barrierRegistry = registry
+			gateRegistry.Store(registry)
 			s.barrier = registry.SystemBarrier()
 		}
 		if svcNode := node.Services(); svcNode != nil {
@@ -340,6 +370,82 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	// identity nobody can authenticate as. New calls runFirstBoot once both are
 	// ready.
 	return nil
+}
+
+// tlogHeadSignerOptions passes the node a head signer over the CA key, so the
+// heads of the transparency log go-xkms keeps on go-qrdb's verifiable-log
+// type are signed by the CA. The node is built before the CA: the provider
+// resolves s.CA() on each use and answers *tlog.CAUnboundError until
+// initializeCA sets it. A server without a CA passes nothing. The provider is
+// kept in s.headSignerProvider: the CA's log appender reads the log key type
+// from it (transparencyLog).
+func (s *Server) tlogHeadSignerOptions() []qrdbnode.NodeOption {
+	provider := s.tlogHeadSignerProvider()
+	if provider == nil {
+		return nil
+	}
+	s.headSignerProvider = provider
+	return []qrdbnode.NodeOption{qrdbnode.WithHeadSignerProvider(provider)}
+}
+
+// ErrCAIssuanceLogUnavailable refuses to build the node's CA when the node
+// has no go-qrdb client to keep its transparency log: the CA never issues
+// without a log entry (#2661).
+var ErrCAIssuanceLogUnavailable = errors.New("server: the CA's transparency log needs the go-qrdb node")
+
+// caIssuanceLog is the node CA's transparency log: the verifiable log
+// tlog.IssuanceLogName in the CA's database (certstore.DatabaseName), on
+// the node's go-qrdb client, in the system tenant under the node's service
+// context: go-qrdb lets that principal reach only the system tenant's logs,
+// so every tenant's entry goes there and names its tenant.
+// Without the node it returns ErrCAIssuanceLogUnavailable, unless a test
+// set s.caIssuanceLogOverride. In a build without the qrdb_vlog tag, which
+// has no verifiable-log service, it reports unlogged: the CA's internal
+// opt-out from the log.
+func (s *Server) caIssuanceLog() (log ca.IssuanceLog, unlogged bool, err error) {
+	if s.caIssuanceLogOverride != nil {
+		return s.caIssuanceLogOverride, false, nil
+	}
+	if s.qrdbClient == nil || s.qrdbNode == nil {
+		return nil, false, ErrCAIssuanceLogUnavailable
+	}
+	if !vlogServiceCompiledIn {
+		// go-qrdb builds its verifiable-log service only under the
+		// qrdb_vlog tag: a binary without it has no log to write to, and
+		// its CA issues through the internal opt-out, which compose.BuildCA
+		// names in a start-up warning. The Makefile's server builds carry
+		// the tag.
+		return nil, true, nil
+	}
+	client, err := s.qrdbClient.DatabaseScoped(certstore.DatabaseName)
+	if err != nil {
+		return nil, false, fmt.Errorf("scope the CA database: %w", err)
+	}
+	bind := s.qrdbNode.ServiceContext
+	// tlog.IssuanceLog asks for tlog.SystemTenant only; the binding sets it
+	// over any tenant the request's context carries.
+	issuanceLog, err := tlog.NewIssuanceLog(client.Vlog(), func(ctx context.Context, tenantID string) (context.Context, error) {
+		return bind(qrdbsdk.ContextWithTenant(ctx, tenantID))
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("open the CA issuance log: %w", err)
+	}
+	return issuanceLog, false, nil
+}
+
+// tlogHeadSignerProvider is the head signer tlogHeadSignerOptions passes the
+// node, over the CA s.CA() returns; nil for a server without a CA.
+func (s *Server) tlogHeadSignerProvider() *tlog.HeadSignerProvider {
+	if s.config.CA == nil {
+		return nil
+	}
+	return tlog.NewHeadSignerProvider(func(context.Context) (tlog.CA, error) {
+		trustedCA := s.CA()
+		if trustedCA == nil {
+			return nil, nil
+		}
+		return trustedCA, nil
+	})
 }
 
 // waitForClusterLeader blocks until the cluster elects a leader for the

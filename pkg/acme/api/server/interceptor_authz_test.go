@@ -20,6 +20,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -118,35 +120,36 @@ func okHandler(ran *bool) grpc.UnaryHandler {
 // at build time.
 func TestAdminRPCPermissions_EveryRPCDeclaresItsPermission(t *testing.T) {
 	expected := map[string]qrdbsdk.Permission{
-		adminv1.AdminService_CreateTenant_FullMethodName:      "tenants:create",
-		adminv1.AdminService_UpdateTenant_FullMethodName:      "tenants:update",
-		adminv1.AdminService_DeleteTenant_FullMethodName:      "tenants:delete",
-		adminv1.AdminService_GetTenant_FullMethodName:         "tenants:read",
-		adminv1.AdminService_ListTenants_FullMethodName:       "tenants:list",
-		adminv1.AdminService_CreateEAB_FullMethodName:         "acme_eab:create",
-		adminv1.AdminService_DeleteEAB_FullMethodName:         "acme_eab:delete",
-		adminv1.AdminService_GetEAB_FullMethodName:            "acme_eab:read",
-		adminv1.AdminService_ListEABs_FullMethodName:          "acme_eab:list",
-		adminv1.AdminService_CreateTenantRole_FullMethodName:  "roles:create",
-		adminv1.AdminService_UpdateTenantRole_FullMethodName:  "roles:update",
-		adminv1.AdminService_DeleteTenantRole_FullMethodName:  "roles:delete",
-		adminv1.AdminService_GetTenantRole_FullMethodName:     "roles:read",
-		adminv1.AdminService_ListTenantRoles_FullMethodName:   "roles:list",
-		adminv1.AdminService_CreateTenantUser_FullMethodName:  "users:create",
-		adminv1.AdminService_UpdateTenantUser_FullMethodName:  "users:update",
-		adminv1.AdminService_DeleteTenantUser_FullMethodName:  "users:delete",
-		adminv1.AdminService_GetTenantUser_FullMethodName:     "users:read",
-		adminv1.AdminService_ListTenantUsers_FullMethodName:   "users:list",
-		adminv1.AdminService_RevokeCertificate_FullMethodName: "certs:revoke",
-		adminv1.AdminService_GetCertificate_FullMethodName:    "certs:read",
-		adminv1.AdminService_ListCertificates_FullMethodName:  "certs:list",
-		adminv1.AdminService_ListAccounts_FullMethodName:      "acme_accounts:list",
-		adminv1.AdminService_GetAccount_FullMethodName:        "acme_accounts:read",
-		adminv1.AdminService_DisableAccount_FullMethodName:    "acme_accounts:disable",
-		adminv1.AdminService_ListOrders_FullMethodName:        "acme_orders:list",
-		adminv1.AdminService_GetOrder_FullMethodName:          "acme_orders:read",
-		adminv1.AdminService_GetStatus_FullMethodName:         "admin:status",
-		adminv1.AdminService_GetStats_FullMethodName:          "admin:status",
+		adminv1.AdminService_CreateTenant_FullMethodName:       "tenants:create",
+		adminv1.AdminService_UpdateTenant_FullMethodName:       "tenants:update",
+		adminv1.AdminService_UpdateTenantStatus_FullMethodName: "tenants:update",
+		adminv1.AdminService_DeleteTenant_FullMethodName:       "tenants:delete",
+		adminv1.AdminService_GetTenant_FullMethodName:          "tenants:read",
+		adminv1.AdminService_ListTenants_FullMethodName:        "tenants:list",
+		adminv1.AdminService_CreateEAB_FullMethodName:          "acme_eab:create",
+		adminv1.AdminService_DeleteEAB_FullMethodName:          "acme_eab:delete",
+		adminv1.AdminService_GetEAB_FullMethodName:             "acme_eab:read",
+		adminv1.AdminService_ListEABs_FullMethodName:           "acme_eab:list",
+		adminv1.AdminService_CreateTenantRole_FullMethodName:   "roles:create",
+		adminv1.AdminService_UpdateTenantRole_FullMethodName:   "roles:update",
+		adminv1.AdminService_DeleteTenantRole_FullMethodName:   "roles:delete",
+		adminv1.AdminService_GetTenantRole_FullMethodName:      "roles:read",
+		adminv1.AdminService_ListTenantRoles_FullMethodName:    "roles:list",
+		adminv1.AdminService_CreateTenantUser_FullMethodName:   "users:create",
+		adminv1.AdminService_UpdateTenantUser_FullMethodName:   "users:update",
+		adminv1.AdminService_DeleteTenantUser_FullMethodName:   "users:delete",
+		adminv1.AdminService_GetTenantUser_FullMethodName:      "users:read",
+		adminv1.AdminService_ListTenantUsers_FullMethodName:    "users:list",
+		adminv1.AdminService_RevokeCertificate_FullMethodName:  "certs:revoke",
+		adminv1.AdminService_GetCertificate_FullMethodName:     "certs:read",
+		adminv1.AdminService_ListCertificates_FullMethodName:   "certs:list",
+		adminv1.AdminService_ListAccounts_FullMethodName:       "acme_accounts:list",
+		adminv1.AdminService_GetAccount_FullMethodName:         "acme_accounts:read",
+		adminv1.AdminService_DisableAccount_FullMethodName:     "acme_accounts:disable",
+		adminv1.AdminService_ListOrders_FullMethodName:         "acme_orders:list",
+		adminv1.AdminService_GetOrder_FullMethodName:           "acme_orders:read",
+		adminv1.AdminService_GetStatus_FullMethodName:          "admin:status",
+		adminv1.AdminService_GetStats_FullMethodName:           "admin:status",
 	}
 
 	for full, want := range expected {
@@ -190,6 +193,207 @@ func TestAdminRPCPermissions_MatchesServiceDescriptorExactly(t *testing.T) {
 	}
 }
 
+// TestAdminRPCPermissions_DescriptorGatesEveryListener proves the standalone
+// ACME admin gRPC interceptor and MCP dispatcher declare for each
+// AdminService method exactly the permission the unified xkmsd listener
+// declares: the qrdb.v1.permission option of api/proto/admin.proto, which
+// qrdb's chain reads both for the unified gRPC service and for the MCP tools
+// go-qrdb derives from it. It proves descriptor agreement only, not the same
+// effective decision: a system-tenant caller of ListTenants is asked for
+// another permission than the declared one
+// (TestAdminRPCPermissions_OnlyListTenantsDepartsFromDescriptor,
+// TestListTenants_EffectivePermissionsPerListener).
+func TestAdminRPCPermissions_DescriptorGatesEveryListener(t *testing.T) {
+	declared := descriptorPermissions(adminv1.File_api_proto_admin_proto)
+	require.Len(t, declared, len(adminv1.AdminService_ServiceDesc.Methods))
+	assert.Equal(t, declared, adminRPCPermissions, "the standalone gate must be the descriptor option, as on the unified listener")
+}
+
+// TestAdminRPCPermissions_OnlyListTenantsDepartsFromDescriptor bounds the
+// descriptor agreement above to what it proves. callerPermission, which the
+// standalone gRPC interceptor and MCP dispatcher authorize with, asks every
+// caller for the declared permission, except a system-tenant caller of
+// ListTenants, which it asks for tenants:list:cross.
+func TestAdminRPCPermissions_OnlyListTenantsDepartsFromDescriptor(t *testing.T) {
+	require.NotEmpty(t, adminRPCPermissions)
+	system := listTenantsIdentity(qrdbsdk.SystemTenantID)
+	confined := listTenantsIdentity("tenant-a")
+	for full, declared := range adminRPCPermissions {
+		got, mapped := callerPermission(confined, full)
+		require.True(t, mapped, full)
+		assert.Equal(t, declared, got, "%s: a confined caller is gated by the descriptor", full)
+
+		want := declared
+		if full == adminv1.AdminService_ListTenants_FullMethodName {
+			want = qrdbsdk.PermissionTenantsListCross
+			require.NotEqual(t, declared, want, "ListTenants must depart from its descriptor for a system-tenant caller")
+		}
+		got, mapped = callerPermission(system, full)
+		require.True(t, mapped, full)
+		assert.Equal(t, want, got, "%s: a system-tenant caller", full)
+	}
+}
+
+// TestListTenants_EffectivePermissionsPerListener compares what ListTenants
+// effectively requires on each listener, not what it declares: the standalone
+// interceptor in front of the real service, against the descriptor's
+// permission in front of the same service, which is how the unified listener
+// reaches it. A confined caller needs tenants:list on both. A system-tenant
+// caller needs tenants:list:cross on both and, on the unified listener,
+// the declared tenants:list as well, so a role holding only
+// tenants:list:cross is admitted on the standalone listener alone. No role is
+// admitted on the unified listener and refused on the standalone one.
+func TestListTenants_EffectivePermissionsPerListener(t *testing.T) {
+	full := adminv1.AdminService_ListTenants_FullMethodName
+	declared := adminRPCPermissions[full]
+	cross := qrdbsdk.PermissionTenantsListCross
+
+	service := func(gate *admin.PermissionGate) grpc.UnaryHandler {
+		srv := NewAdminServiceServer(&mockAdminService{}, &mockTenantService{pagination: &admin.Pagination{}},
+			newTestLogger(), WithPermissionGate(gate))
+		return func(ctx context.Context, _ any) (any, error) {
+			return srv.ListTenants(ctx, &adminv1.ListTenantsRequest{})
+		}
+	}
+	standalone := func(ctx context.Context, gate *admin.PermissionGate) error {
+		_, err := UnaryAuthorizationInterceptor(DefaultRoleMapping(), gate, testLogger())(
+			ctx, nil, &grpc.UnaryServerInfo{FullMethod: full}, service(gate))
+		return err
+	}
+	unified := func(ctx context.Context, gate *admin.PermissionGate) error {
+		if err := gate.Authorize(ctx, qrdbsdk.PermissionResource(declared), qrdbsdk.PermissionAction(declared)); err != nil {
+			return err
+		}
+		_, err := service(gate)(ctx, nil)
+		return err
+	}
+
+	for _, tc := range []struct {
+		name       string
+		tenant     string
+		grants     []qrdbsdk.Permission
+		standalone bool
+		unified    bool
+	}{
+		{"system tenant with both", qrdbsdk.SystemTenantID, []qrdbsdk.Permission{declared, cross}, true, true},
+		{"system tenant with the cross grant only", qrdbsdk.SystemTenantID, []qrdbsdk.Permission{cross}, true, false},
+		{"system tenant with the declared grant only", qrdbsdk.SystemTenantID, []qrdbsdk.Permission{declared}, false, false},
+		{"system tenant with neither", qrdbsdk.SystemTenantID, nil, false, false},
+		{"confined caller with the declared grant", "tenant-a", []qrdbsdk.Permission{declared}, true, true},
+		{"confined caller with the cross grant only", "tenant-a", []qrdbsdk.Permission{cross}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for listener, want := range map[string]struct {
+				call     func(context.Context, *admin.PermissionGate) error
+				admitted bool
+			}{
+				"standalone": {standalone, tc.standalone},
+				"unified":    {unified, tc.unified},
+			} {
+				gate, _ := grantsGate(tc.grants...)
+				err := want.call(listTenantsIdentity(tc.tenant), gate)
+				if want.admitted {
+					assert.NoError(t, err, "%s listener", listener)
+				} else {
+					assert.Error(t, err, "%s listener", listener)
+				}
+			}
+		})
+	}
+}
+
+// TestAdminRPCVocabulary_OptionsNameTheSDKConstant validates
+// api/proto/admin.proto against go-qrdb's vocabulary: the qrdb.v1.permission
+// option of every AdminService method must equal the qrdbsdk.Permission*
+// constant adminRPCVocabulary names for it, so the descriptor that gates
+// every listener carries go-qrdb's names. A renamed option is reported.
+func TestAdminRPCVocabulary_OptionsNameTheSDKConstant(t *testing.T) {
+	declared := descriptorPermissions(adminv1.File_api_proto_admin_proto)
+	assert.Empty(t, adminVocabularyMismatches(declared, adminRPCVocabulary))
+
+	renamed := map[string]qrdbsdk.Permission{}
+	for full, perm := range adminRPCVocabulary {
+		renamed[full] = perm
+	}
+	renamed[adminv1.AdminService_CreateEAB_FullMethodName] = "acme_eab:issue"
+	delete(renamed, adminv1.AdminService_GetStats_FullMethodName)
+	assert.Equal(t, []string{
+		adminv1.AdminService_CreateEAB_FullMethodName,
+		adminv1.AdminService_GetStats_FullMethodName,
+	}, adminVocabularyMismatches(declared, renamed))
+}
+
+// The generated descriptor lags api/proto/admin.proto until it is
+// regenerated, so the source options are checked as well: against the SDK
+// vocabulary, and against the descriptor that gates the listeners.
+func TestAdminRPCVocabulary_SourceProtoMatches(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "api", "proto", "admin.proto"))
+	require.NoError(t, err)
+	src := string(raw)
+
+	fromSource, err := sourceProtoPermissions(src)
+	require.NoError(t, err)
+	assert.Empty(t, adminVocabularyMismatches(fromSource, adminRPCVocabulary),
+		"api/proto/admin.proto options must name the SDK constants in adminRPCVocabulary")
+	assert.Empty(t, adminVocabularyMismatches(fromSource, descriptorPermissions(adminv1.File_api_proto_admin_proto)),
+		"api/proto/admin.proto and the generated adminv1 descriptor differ: run make proto")
+
+	const option = `option (qrdb.v1.permission) = "acme_eab:create";`
+	require.Equal(t, 1, strings.Count(src, option))
+	edited, err := sourceProtoPermissions(strings.Replace(src, option, `option (qrdb.v1.permission) = "acme_eab:issue";`, 1))
+	require.NoError(t, err)
+	assert.Equal(t, []string{adminv1.AdminService_CreateEAB_FullMethodName}, adminVocabularyMismatches(edited, adminRPCVocabulary))
+
+	for name, replacement := range map[string]string{
+		"dropped":                 "",
+		"line comment":            "// " + option,
+		"block comment":           "/* " + option + " */",
+		"multiline block comment": "/*\n    " + option + "\n    */",
+	} {
+		t.Run(name, func(t *testing.T) {
+			edited, err := sourceProtoPermissions(strings.Replace(src, option, replacement, 1))
+			require.NoError(t, err)
+			assert.Equal(t, qrdbsdk.Permission(""), edited[adminv1.AdminService_CreateEAB_FullMethodName])
+			assert.Equal(t, []string{adminv1.AdminService_CreateEAB_FullMethodName}, adminVocabularyMismatches(edited, adminRPCVocabulary))
+			assert.Equal(t, []string{adminv1.AdminService_CreateEAB_FullMethodName},
+				adminVocabularyMismatches(edited, descriptorPermissions(adminv1.File_api_proto_admin_proto)),
+				"a stale descriptor must not hide a commented-out option")
+		})
+	}
+}
+
+func TestSourceProtoPermissions_ParsesTheProtobufLanguage(t *testing.T) {
+	perms, err := sourceProtoPermissions(`syntax = "proto3";
+package a.b; // trailing comment with option (qrdb.v1.permission) = "x:y";
+/* service Hidden { rpc Gone(R) returns (R) { option (qrdb.v1.permission) = "x:y"; } } */
+service S {
+  option (qrdb.v1.permission) = "service:level";
+  rpc One(stream R) returns (R) { option (qrdb.v1.permission) = 'one:read'; }
+  rpc Two(R) returns (R);
+  rpc Three(R) returns (R) { option deprecated = true; }
+}
+message R { string s = 1 [(qrdb.v1.permission) = "field:level"]; }
+`)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]qrdbsdk.Permission{
+		"/a.b.S/One":   "one:read",
+		"/a.b.S/Two":   "",
+		"/a.b.S/Three": "",
+	}, perms)
+
+	for name, src := range map[string]string{
+		"unterminated block comment": "package a; /* service S {}",
+		"unterminated string":        `package a; service S { rpc A(R) returns (R) { option (qrdb.v1.permission) = "a:b; } }`,
+		"unbalanced braces":          "package a; service S { rpc A(R) returns (R) {",
+		"no rpc":                     "package a; service S {}",
+		"twice": `package a; service S { rpc A(R) returns (R) {
+			option (qrdb.v1.permission) = "a:b"; option (qrdb.v1.permission) = "a:c"; } }`,
+	} {
+		_, err := sourceProtoPermissions(src)
+		assert.Error(t, err, name)
+	}
+}
+
 // TestDescriptorPermissions_SkipsMethodsWithoutTheOption verifies a method
 // that declares no (qrdb.v1.permission) is left out of the derived table, so
 // the interceptor denies it rather than admitting it with an empty grant. The
@@ -209,43 +413,57 @@ type grpcAuthzCase struct {
 	deniedRole  string
 }
 
+// grpcPermCase builds a grpcAuthzCase for a method gated on one whole qrdb
+// permission constant, split into its resource and action the way qrdb
+// splits it.
+func grpcPermCase(method string, p qrdbsdk.Permission, allowedRole, deniedRole string) grpcAuthzCase {
+	return grpcAuthzCase{
+		method:      method,
+		resource:    qrdbsdk.PermissionResource(p),
+		action:      qrdbsdk.PermissionAction(p),
+		allowedRole: allowedRole,
+		deniedRole:  deniedRole,
+	}
+}
+
 var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_CreateTenant_FullMethodName, auth.ResourceTenants, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 	{adminv1.AdminService_UpdateTenant_FullMethodName, auth.ResourceTenants, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{adminv1.AdminService_UpdateTenantStatus_FullMethodName, auth.ResourceTenants, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 	{adminv1.AdminService_DeleteTenant_FullMethodName, auth.ResourceTenants, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 	{adminv1.AdminService_GetTenant_FullMethodName, auth.ResourceTenants, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_ListTenants_FullMethodName, auth.ResourceTenants, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 
-	{adminv1.AdminService_CreateEAB_FullMethodName, auth.ResourceACMEEAB, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{adminv1.AdminService_DeleteEAB_FullMethodName, auth.ResourceACMEEAB, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{adminv1.AdminService_GetEAB_FullMethodName, auth.ResourceACMEEAB, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_ListEABs_FullMethodName, auth.ResourceACMEEAB, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
+	grpcPermCase(adminv1.AdminService_CreateEAB_FullMethodName, qrdbsdk.PermissionACMEEABCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	grpcPermCase(adminv1.AdminService_DeleteEAB_FullMethodName, qrdbsdk.PermissionACMEEABDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	grpcPermCase(adminv1.AdminService_GetEAB_FullMethodName, qrdbsdk.PermissionACMEEABRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	grpcPermCase(adminv1.AdminService_ListEABs_FullMethodName, qrdbsdk.PermissionACMEEABList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
 
-	{adminv1.AdminService_CreateTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_UpdateTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_DeleteTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
-	{adminv1.AdminService_GetTenantRole_FullMethodName, auth.ResourceRoles, auth.ActionRead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_ListTenantRoles_FullMethodName, auth.ResourceRoles, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_CreateTenantRole_FullMethodName, "roles", auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_UpdateTenantRole_FullMethodName, "roles", auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_DeleteTenantRole_FullMethodName, "roles", auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
+	{adminv1.AdminService_GetTenantRole_FullMethodName, "roles", auth.ActionRead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_ListTenantRoles_FullMethodName, "roles", auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
 
-	{adminv1.AdminService_CreateTenantUser_FullMethodName, auth.ResourceUsers, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{adminv1.AdminService_UpdateTenantUser_FullMethodName, auth.ResourceUsers, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{adminv1.AdminService_DeleteTenantUser_FullMethodName, auth.ResourceUsers, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{adminv1.AdminService_GetTenantUser_FullMethodName, auth.ResourceUsers, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_ListTenantUsers_FullMethodName, auth.ResourceUsers, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_CreateTenantUser_FullMethodName, "users", auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{adminv1.AdminService_UpdateTenantUser_FullMethodName, "users", auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{adminv1.AdminService_DeleteTenantUser_FullMethodName, "users", auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+	{adminv1.AdminService_GetTenantUser_FullMethodName, "users", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_ListTenantUsers_FullMethodName, "users", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 
-	{adminv1.AdminService_RevokeCertificate_FullMethodName, auth.ResourceCerts, auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{adminv1.AdminService_GetCertificate_FullMethodName, auth.ResourceCerts, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_ListCertificates_FullMethodName, auth.ResourceCerts, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_RevokeCertificate_FullMethodName, "certs", auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{adminv1.AdminService_GetCertificate_FullMethodName, "certs", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{adminv1.AdminService_ListCertificates_FullMethodName, "certs", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 
-	{adminv1.AdminService_ListAccounts_FullMethodName, auth.ResourceACMEAccounts, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_GetAccount_FullMethodName, auth.ResourceACMEAccounts, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_DisableAccount_FullMethodName, auth.ResourceACMEAccounts, auth.ActionDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+	grpcPermCase(adminv1.AdminService_ListAccounts_FullMethodName, qrdbsdk.PermissionACMEAccountsList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	grpcPermCase(adminv1.AdminService_GetAccount_FullMethodName, qrdbsdk.PermissionACMEAccountsRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	grpcPermCase(adminv1.AdminService_DisableAccount_FullMethodName, qrdbsdk.PermissionACMEAccountsDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
 
-	{adminv1.AdminService_ListOrders_FullMethodName, auth.ResourceACMEOrders, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{adminv1.AdminService_GetOrder_FullMethodName, auth.ResourceACMEOrders, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
+	grpcPermCase(adminv1.AdminService_ListOrders_FullMethodName, qrdbsdk.PermissionACMEOrdersList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	grpcPermCase(adminv1.AdminService_GetOrder_FullMethodName, qrdbsdk.PermissionACMEOrdersRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
 
-	{adminv1.AdminService_GetStatus_FullMethodName, auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
-	{adminv1.AdminService_GetStats_FullMethodName, auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{adminv1.AdminService_GetStatus_FullMethodName, auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{adminv1.AdminService_GetStats_FullMethodName, auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
 }
 
 // TestUnaryAuthorizationInterceptor_RequestsExactPermission verifies each method
