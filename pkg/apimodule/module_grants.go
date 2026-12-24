@@ -319,10 +319,13 @@ func deviceConfigurationPermissions() []qrdbsdk.Permission {
 // attestationVerdictPermissions returns attestation_verdicts:list, which
 // XKMSService.ListAttestationVerdicts checks itself (go-xkms#3652). No route,
 // MCP method or RPC names it, so it is listed here: without the registration
-// no role could hold it and an embedded caller would always be refused. xkms
-// declares its ScopeSelf scope (module_scopes.go) and grants it to Admin with
-// the rest of modulePermissions, like the Verifier's own permissions; Owner
-// holds it through registration.
+// no role could hold it and every caller of a module host would be refused. A
+// host built with sdk/go NewEmbeddedService has no verdict store until it sets
+// one (XKMSService.SetAttestationVerdictStore); the verb answers
+// ErrNotConfigured there before any permission is checked. xkms declares its
+// ScopeSelf scope (module_scopes.go) and grants it to Admin with the rest of
+// modulePermissions, like the Verifier's own permissions; Owner holds it
+// through registration.
 func attestationVerdictPermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
 		qrdbsdk.Permission(auth.ResourceAttestationVerdicts + ":" + auth.ActionList),

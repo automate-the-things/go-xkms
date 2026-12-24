@@ -35,6 +35,8 @@ type ListVerdictsResponse struct {
 // ErrNilRequest reports a verdict listing asked for without a request.
 var ErrNilRequest = errors.New("continuous: request is nil")
 
+var errCursorNotIssued = errors.New("was not issued by a verdict listing")
+
 // ListVerdictsNewestFirst returns the page of tenant's device's verdicts req
 // asks for. The order is the reverse of the save order, the one order later
 // saves never change: a cursor names a place in the stored history rather
@@ -42,7 +44,10 @@ var ErrNilRequest = errors.New("continuous: request is nil")
 // repeats nor hides an older one. It belongs to a listing started afterwards.
 //
 // A nil request is ErrNilRequest; an unusable tenant, device ID, cursor or
-// limit is an *InputError.
+// limit is an *InputError. So is a cursor past the end of the history, which
+// no listing issued; a device without a verdict answers every well-formed
+// cursor with one empty page, so the answer never tells whether the device
+// exists elsewhere.
 func (s *Store) ListVerdictsNewestFirst(ctx context.Context, tenant string, req *ListVerdictsRequest) (*ListVerdictsResponse, error) {
 	if req == nil {
 		return nil, ErrNilRequest
@@ -72,17 +77,26 @@ func (s *Store) ListVerdictsNewestFirst(ctx context.Context, tenant string, req 
 	}
 	// Only a page that starts past the head looks there, for records whose
 	// head update failed; a later page reads its own records only.
-	last := before - 1
+	count := head.Count
 	var folded []Verdict
-	if before == 0 || last > head.Count {
+	if before == 0 || before > count {
 		next, extra, err := s.fold(ctx, prefix, head, 0, nil)
 		if err != nil {
 			return nil, err
 		}
-		folded = extra
-		if before == 0 || last > next.Count {
-			last = next.Count
-		}
+		folded, count = extra, next.Count
+	}
+	// A device without a verdict answers like an unknown one, whatever the
+	// cursor.
+	if count == 0 {
+		return page, nil
+	}
+	if before > count {
+		return nil, &InputError{Field: "cursor", Cause: errCursorNotIssued}
+	}
+	last := count
+	if before > 0 {
+		last = before - 1
 	}
 	if last == 0 {
 		return page, nil
@@ -115,7 +129,7 @@ func parseVerdictCursor(cursor string) (uint64, error) {
 	}
 	before, err := strconv.ParseUint(cursor, 10, 64)
 	if err != nil || before == 0 {
-		return 0, &InputError{Field: "cursor", Cause: errors.New("was not issued by a verdict listing")}
+		return 0, &InputError{Field: "cursor", Cause: errCursorNotIssued}
 	}
 	return before, nil
 }
