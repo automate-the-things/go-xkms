@@ -62,9 +62,19 @@ The certificates beside them, `spki-pin.txt` and `feature-activations.json` hold
 | `tpm2` | the node unseals itself with the TPM of this host |
 
 For `tpm2` the host needs a TPM 2.0 at `/dev/tpmrm0`, and the `xkms` user must be able to open it: `install.sh`
-adds the user to the `tss` group when that group exists. The TPM must already be provisioned with its endorsement key
-and the platform storage root key. No command of this release does that for a hardware TPM: `xkmsd init` refuses one
-that is not provisioned. `xkey tpm provision`, of the separate xkey program, provisions one. Then:
+adds the user to the `tss` group when that group exists. `xkmsd init` does not provision a hardware TPM, and refuses
+one that lacks a key it needs. Two commands of the separate xkey program create the keys, in this order:
+
+1. `xkey tpm provision` creates the endorsement key, the shared storage root key and the initial attestation key.
+2. `xkey tpm srk enroll` creates the platform storage root key under a user PIN you choose. The node's keys are
+   created under this key.
+
+The node opens the platform storage root key without that PIN, as long as the platform PCRs (7 and 11 of the SHA-256
+bank by default, the same set for xkey and `xkmsd`) read as they did when the key was enrolled. After a change to one
+of them, by a firmware or boot change for example, the TPM refuses and the node stays sealed; `xkmsd` has no setting
+that gives the barrier the PIN.
+
+The tests of this page run against a software TPM; a hardware TPM is untested. Then:
 
 <!-- run: tpm2 -->
 ```bash
