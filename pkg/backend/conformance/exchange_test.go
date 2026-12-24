@@ -17,6 +17,8 @@ import (
 	"context"
 	"crypto"
 	"errors"
+	"fmt"
+	"os"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -25,12 +27,17 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
+// errStoredThenFailed is the answer of an import that stored its key first.
+var errStoredThenFailed = errors.New("stored the key, then failed")
+
 // exchangeLies maps each way exchangeBackend misbehaves in the Import,
 // Export and KeyAgreement sections to the failures the suite must report.
 var exchangeLies = map[string][]string{
 	"import-denied-but-works":    {"Import is denied but GetImportParameters returned <nil>"},
 	"import-other-key":           {"ImportKey accepted tampered wrapped key material", "GetKey after ImportKey returned a key other than the imported one"},
-	"import-refused-but-stored":  {"GetKey after a refused import: got <nil>"},
+	"import-refused-but-stored":  {"GetKey after a refused import: got <nil>", "lying backend: deleted conformance-import-tampered-"},
+	"import-denied-but-stored":   {"Import is denied but ImportKey returned " + errStoredThenFailed.Error(), "lying backend: deleted conformance-import-"},
+	"import-stored-then-fails":   {"ImportKey: " + errStoredThenFailed.Error(), "lying backend: deleted conformance-import-"},
 	"export-denied-but-works":    {"Export is denied but ExportKey returned <nil>"},
 	"export-denied-wrong-error":  {"Export is denied but ExportKey returned " + backend.ErrExportToUnsupported.Error()},
 	"export-ignores-policy":      {"ExportKey of a key not marked exportable: got <nil>"},
@@ -62,7 +69,7 @@ func newExchange(t *testing.T, mode string) *exchangeBackend {
 func (b *exchangeBackend) Capabilities() types.Capabilities {
 	caps := b.SoftwareBackend.Capabilities()
 	switch b.mode {
-	case "import-denied-but-works", "export-unprovable":
+	case "import-denied-but-works", "import-denied-but-stored", "export-unprovable":
 		caps.Import = false
 	case "export-denied-but-works", "export-denied-wrong-error", "export-to-refuses":
 		caps.Export = false
@@ -75,7 +82,8 @@ func (b *exchangeBackend) Capabilities() types.Capabilities {
 }
 
 func (b *exchangeBackend) GetImportParameters(ctx context.Context, attrs *types.KeyAttributes, alg backend.WrappingAlgorithm) (*backend.ImportParameters, error) {
-	if b.mode == "refuses" {
+	switch b.mode {
+	case "refuses", "import-denied-but-stored":
 		return nil, backend.ErrImportNotSupported
 	}
 	return b.SoftwareBackend.GetImportParameters(ctx, attrs, alg)
@@ -88,6 +96,14 @@ func (b *exchangeBackend) ImportKey(ctx context.Context, attrs *types.KeyAttribu
 	case "import-other-key":
 		_, err := b.GenerateKey(ctx, attrs)
 		return err
+	case "import-denied-but-stored":
+		_, err := b.GenerateKey(ctx, attrs)
+		return errors.Join(errStoredThenFailed, err)
+	case "import-stored-then-fails":
+		if err := b.SoftwareBackend.ImportKey(ctx, attrs, wrapped); err != nil {
+			return err
+		}
+		return errStoredThenFailed
 	case "import-refused-but-stored":
 		if err := b.SoftwareBackend.ImportKey(ctx, attrs, wrapped); err != nil {
 			_, genErr := b.GenerateKey(ctx, attrs)
@@ -96,6 +112,19 @@ func (b *exchangeBackend) ImportKey(ctx context.Context, attrs *types.KeyAttribu
 		return nil
 	}
 	return b.SoftwareBackend.ImportKey(ctx, attrs, wrapped)
+}
+
+// DeleteKey reports, in the modes whose import stores a key and fails, each
+// key it deleted.
+func (b *exchangeBackend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	err := b.SoftwareBackend.DeleteKey(ctx, attrs)
+	switch b.mode {
+	case "import-refused-but-stored", "import-denied-but-stored", "import-stored-then-fails":
+		if err == nil {
+			fmt.Fprintf(os.Stderr, "lying backend: deleted %s\n", attrs.CN)
+		}
+	}
+	return err
 }
 
 func (b *exchangeBackend) ExportKey(ctx context.Context, attrs *types.KeyAttributes, alg backend.WrappingAlgorithm) (*backend.WrappedKeyMaterial, error) {

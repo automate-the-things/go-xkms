@@ -72,7 +72,9 @@ func localKey(attrs *types.KeyAttributes) (crypto.Signer, error) {
 // generated outside it, wrapped under its own import parameters, and then
 // serves that key and no other; wrapped material altered in transit is
 // refused and stores nothing. A denying backend either has no import methods
-// or refuses each with the typed unsupported error.
+// or refuses each with the typed unsupported error. Each deletion is
+// registered before the import, so a key stored by an import that then fails
+// is still deleted from a live key service.
 func (s *suite) importKey(t *testing.T) {
 	importer, implements := s.kp.(backend.ImportBackend)
 	if !implements {
@@ -94,12 +96,10 @@ func (s *suite) importKey(t *testing.T) {
 		if _, err := importer.GetImportParameters(s.ctx(t), attrs, s.wrapAlgorithm); !importRefused(err) {
 			t.Fatalf("conformance: Import is denied but GetImportParameters returned %v, want the typed unsupported error", err)
 		}
+		t.Cleanup(func() { s.cleanupKey(t, attrs) })
 		err := importer.ImportKey(s.ctx(t), attrs, &backend.WrappedKeyMaterial{
 			WrappedKey: []byte("conformance"), Algorithm: s.wrapAlgorithm,
 		})
-		if err == nil {
-			s.cleanupKey(t, attrs)
-		}
 		if !importRefused(err) {
 			t.Fatalf("conformance: Import is denied but ImportKey returned %v, want the typed unsupported error", err)
 		}
@@ -124,8 +124,8 @@ func (s *suite) importKey(t *testing.T) {
 		tampered := *wrapped
 		tampered.WrappedKey = bytes.Clone(wrapped.WrappedKey)
 		tampered.WrappedKey[len(tampered.WrappedKey)-1] ^= 0x01
+		t.Cleanup(func() { s.cleanupKey(t, attrs) })
 		if err := importer.ImportKey(s.ctx(t), attrs, &tampered); err == nil {
-			s.cleanupKey(t, attrs)
 			t.Fatal("conformance: ImportKey accepted tampered wrapped key material")
 		}
 		if _, err := s.kp.GetKey(s.ctx(t), attrs); !errors.Is(err, backend.ErrKeyNotFound) {
@@ -164,10 +164,10 @@ func (s *suite) wrapForImport(t *testing.T, importer backend.ImportBackend, attr
 // holds the key whose public half is want.
 func (s *suite) importAndCheck(t *testing.T, importer backend.ImportBackend, attrs *types.KeyAttributes, wrapped *backend.WrappedKeyMaterial, want crypto.PublicKey) {
 	t.Helper()
+	t.Cleanup(func() { s.cleanupKey(t, attrs) })
 	if err := importer.ImportKey(s.ctx(t), attrs, wrapped); err != nil {
 		t.Fatalf("conformance: ImportKey: %v", err)
 	}
-	t.Cleanup(func() { s.cleanupKey(t, attrs) })
 	key, err := s.kp.GetKey(s.ctx(t), attrs)
 	if err != nil {
 		t.Fatalf("conformance: GetKey after ImportKey: %v", err)
