@@ -128,7 +128,7 @@ kernel image's section names in PCR 11, also makes named claims by itself, in
 | `unified-kernel-image` | boot | PCR 4 |
 | `uki.<section>` (such as `uki.linux`), `pcr-policy-signer` | boot | PCR 11 |
 | `kernel`, `initrd` | boot | PCR 9 |
-| `command-line` | boot | PCR 12 |
+| `command-line` | boot | PCR 9 and 12 |
 
 - Each claim names its register, position and digest. An event is placed by
   its register, its position around the register's separator, and data that
