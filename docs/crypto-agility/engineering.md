@@ -134,7 +134,7 @@ func TestConformance(t *testing.T) {
 }
 ```
 
-An implementation that picks a name when the call states none sets `Choice` in place of `NoChoice`. `Now` replaces the clock the last dates are written against; no check sleeps. The suite does not cover a negotiated offer or a hybrid document with one signature removed: the contract that defines the offer or the document tests those. In go-xkms, `TestConformance_EveryUse` (`pkg/xkms`) runs it on every use the key verbs enforce and lists every other use with the reason it is not enforced.
+An implementation that picks a name when the call states none sets `Choice` in place of `NoChoice`. `Now` replaces the clock the last dates are written against; no check sleeps. The suite sets allow-lists, retirements, a minimum strength and a required class. It does not set the other two limits of a policy: the minimum RSA modulus is judged on the key, so the implementation tests it with keys on both sides of the minimum; the minimum hash output limits only names that name a hash, so the tests of `pkg/cryptoagility` cover which names it refuses, and the implementation tests that its calls ask. The suite does not cover a negotiated offer or a hybrid document with one signature removed: the contract that defines the offer or the document tests those. In go-xkms, `TestConformance_EveryUse` (`pkg/xkms`) runs it on every use the key verbs enforce and lists every other use with the reason it is not enforced.
 
 ## 8. Not parameters
 

@@ -192,6 +192,45 @@ var mutants = []struct {
 		}),
 	},
 	{
+		"new use ignores the minimum strength", "a minimum strength refuses a weaker name",
+		"new use returned error <nil>, want cryptoagility: no allowed algorithm",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			return next(t, edited(p, noMinStrength), name)
+		}),
+	},
+	{
+		"verification ignores the minimum strength", "a minimum strength refuses a weaker name",
+		"verification returned error <nil>, want cryptoagility: no allowed algorithm",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			return next(t, edited(p, noMinStrength), name, product)
+		}),
+	},
+	{
+		"any minimum strength refuses", "a minimum strength refuses a weaker name",
+		"new use: cryptoagility: no allowed algorithm",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			return next(t, edited(p, func(up *cryptoagility.UsePolicy) {
+				if up.MinStrength > 0 {
+					up.MinStrength = cryptoagility.MaxPolicyBits
+				}
+			}), name)
+		}),
+	},
+	{
+		"new use ignores the required class", "a required class refuses every other class",
+		"new use returned error <nil>, want cryptoagility: no allowed algorithm",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			return next(t, edited(p, noRequiredClass), name)
+		}),
+	},
+	{
+		"verification ignores the required class", "a required class refuses every other class",
+		"verification returned error <nil>, want cryptoagility: no allowed algorithm",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			return next(t, edited(p, noRequiredClass), name, product)
+		}),
+	},
+	{
 		"the tenant policy replaces the operator's", "a tenant policy only narrows",
 		"the tenant adds a name: new use returned error <nil>",
 		func(c *Config) {
@@ -363,6 +402,22 @@ func wrapChoose(f func(chooseFunc, testing.TB, Policies) (cryptoagility.Name, er
 func tenantFirst(p Policies) Policies {
 	if p.Tenant != nil {
 		p.Operator = nil
+	}
+	return p
+}
+
+func noMinStrength(up *cryptoagility.UsePolicy)   { up.MinStrength = 0 }
+func noRequiredClass(up *cryptoagility.UsePolicy) { up.RequiredClass = cryptoagility.ClassNone }
+
+// edited applies edit to a copy of both policies.
+func edited(p Policies, edit func(up *cryptoagility.UsePolicy)) Policies {
+	for _, side := range []**cryptoagility.Policy{&p.Operator, &p.Tenant} {
+		if *side == nil {
+			continue
+		}
+		up := (*side).Uses[0]
+		edit(&up)
+		*side = &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
 	}
 	return p
 }
