@@ -104,6 +104,9 @@ func TestRecord_CrossedAtTheExactPercentage(t *testing.T) {
 		ops := uint64(p)
 		at := &Record{Safety: &Safety{MaxOperations: 100, RotateAtPercent: p}, Usage: Usage{Operations: ops}, Rotation: auto()}
 		assert.True(t, at.Crossed(Usage{Operations: ops - 1}, now).RotationDue, "use %d of 100 reaches %d%%", ops, p)
+		if p == 1 {
+			continue // no use comes before the one short of 1%
+		}
 		short := &Record{Safety: &Safety{MaxOperations: 100, RotateAtPercent: p}, Usage: Usage{Operations: ops - 1}, Rotation: auto()}
 		assert.False(t, short.Crossed(Usage{Operations: ops - 2}, now).RotationDue, "use %d of 100 is short of %d%%", ops-1, p)
 	}
@@ -134,6 +137,18 @@ func TestRecord_CrossedReportsBothLevelsOfOneBatch(t *testing.T) {
 	r.Usage.Operations = 100
 	assert.Equal(t, []string{LevelWarning, LevelCritical, LevelExceeded}, r.Crossed(Usage{Operations: 70}, now).Level, "70% -> 100%")
 	assert.Equal(t, []string{LevelCritical, LevelExceeded}, r.Crossed(Usage{Operations: 90}, now).Level, "90% -> 100%")
+}
+
+// A warning threshold above the critical one is reported only by uses that
+// reach it: 90% to 96% with a warning at 99% reports critical alone.
+func TestRecord_CrossedSkipsAWarningNotReached(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	r := &Record{Safety: &Safety{MaxOperations: 100, WarningPercent: 99}, Usage: Usage{Operations: 96}}
+	assert.Equal(t, []string{LevelCritical}, r.Crossed(Usage{Operations: 90}, now).Level, "90% -> 96%")
+	r.Usage.Operations = 99
+	assert.Empty(t, r.Crossed(Usage{Operations: 96}, now).Level, "96% -> 99%: critical already")
+	r.Usage.Operations = 100
+	assert.Equal(t, []string{LevelWarning, LevelCritical, LevelExceeded}, r.Crossed(Usage{Operations: 90}, now).Level, "90% -> 100%")
 }
 
 // rotation_required enforces the schedule's deadline, kept when a use marked

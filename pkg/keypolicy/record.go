@@ -200,10 +200,7 @@ type Safety struct {
 // RotateThreshold is the usage percentage at which s marks its key due for
 // rotation: RotateAtPercent, or CriticalPercent when it is 0.
 func (s *Safety) RotateThreshold() float64 {
-	if s.RotateAtPercent > 0 {
-		return float64(s.RotateAtPercent)
-	}
-	return CriticalPercent
+	return float64(s.rotatePercent())
 }
 
 // Usage counts a key's uses since its record began tracking them. Uses
@@ -565,16 +562,12 @@ var levels = [...]string{"", LevelWarning, LevelCritical, LevelExceeded}
 
 // levelOf is the rank in levels of r's key with usage u.
 func (r *Record) levelOf(u Usage) int {
-	warning := uint64(DefaultWarningPercent)
-	if r.Safety.WarningPercent > 0 {
-		warning = uint64(r.Safety.WarningPercent)
-	}
 	switch {
 	case r.reached(u, 100):
 		return 3
 	case r.reached(u, CriticalPercent):
 		return 2
-	case r.reached(u, warning):
+	case r.reached(u, r.Safety.warningPercent()):
 		return 1
 	}
 	return 0
@@ -600,7 +593,17 @@ func reachedPercent(used, limit, percent uint64) bool {
 	return uh > lh || (uh == lh && ul >= ll)
 }
 
-// rotatePercent is RotateThreshold as a whole percentage.
+// warningPercent is the usage percentage of s's warning level:
+// WarningPercent, or DefaultWarningPercent when it is 0.
+func (s *Safety) warningPercent() uint64 {
+	if s.WarningPercent > 0 {
+		return uint64(s.WarningPercent)
+	}
+	return DefaultWarningPercent
+}
+
+// rotatePercent is the usage percentage at which s marks its key due for
+// rotation: RotateAtPercent, or CriticalPercent when it is 0.
 func (s *Safety) rotatePercent() uint64 {
 	if s.RotateAtPercent > 0 {
 		return uint64(s.RotateAtPercent)
@@ -628,7 +631,8 @@ type SafetyCrossing struct {
 // is kept for rotation_required (Rotation.Deadline). A key already due is
 // left as it is, and only the use that crosses the threshold marks it, so a
 // key is marked once. It also reports every safety level the uses raised
-// the key to. Both compare counts exactly. The caller writes r in the same
+// the key to, a warning only once its own threshold is reached. Both compare
+// counts exactly. The caller writes r in the same
 // guarded write that counts the uses.
 func (r *Record) Crossed(before Usage, now time.Time) SafetyCrossing {
 	var c SafetyCrossing
@@ -636,6 +640,11 @@ func (r *Record) Crossed(before Usage, now time.Time) SafetyCrossing {
 		return c
 	}
 	for rank := r.levelOf(before) + 1; rank <= r.levelOf(r.Usage); rank++ {
+		// A warning threshold may lie above the critical one, so a use can
+		// pass the warning rank without reaching its percentage.
+		if levels[rank] == LevelWarning && !r.reached(r.Usage, r.Safety.warningPercent()) {
+			continue
+		}
 		c.Level = append(c.Level, levels[rank])
 	}
 	rot := r.Rotation
