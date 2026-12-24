@@ -14,6 +14,10 @@
 package mcp
 
 import (
+	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -21,6 +25,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/trustrootlist"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
@@ -110,7 +115,7 @@ func TestTrustRootTools_Lifecycle(t *testing.T) {
 	var got transport.TrustRoot
 	require.NoError(t, invokeOIDC(t, s, sys, "root", "trust.root.get", named, &got))
 	assert.Equal(t, named.Fingerprint, got.Fingerprint)
-	assert.Contains(t, got.PEM, "BEGIN CERTIFICATE")
+	assert.Equal(t, req.PEM, got.PEM)
 
 	var quarantined transport.TrustRoot
 	require.NoError(t, invokeOIDC(t, s, sys, "root", "trust.root.quarantine", named, &quarantined))
@@ -174,6 +179,54 @@ func TestTrustRootTools_MapErrors(t *testing.T) {
 
 // TestTrustRootTools_Unavailable answers service unavailable on every
 // trust.root.* method when no store is wired.
+// applyTrustRootList makes a signed list that carries one fresh root the
+// owner of the image-signer purpose, and returns that root's fingerprint.
+func applyTrustRootList(t *testing.T, s *Server) string {
+	t.Helper()
+	authority, err := testutil.GenerateTestCA()
+	require.NoError(t, err)
+	root, err := testutil.GenerateTestCA()
+	require.NoError(t, err)
+
+	payload, err := json.Marshal(truststore.RootList{
+		Purpose:  truststore.PurposeImageSigner,
+		Sequence: 1,
+		Roots:    [][]byte{root.Cert.Raw},
+	})
+	require.NoError(t, err)
+	digest := sha256.Sum256(truststore.RootListPAE(payload))
+	sig, err := ecdsa.SignASN1(rand.Reader, authority.Key, digest[:])
+	require.NoError(t, err)
+	signed, err := json.Marshal(truststore.RootListEnvelope{
+		PayloadType: truststore.RootListPayloadType,
+		Payload:     payload,
+		Signatures:  []truststore.RootListSignatureItem{{KeyID: truststore.Fingerprint(authority.Cert), Sig: sig}},
+	})
+	require.NoError(t, err)
+	_, err = s.xkmsService.TrustRootStore().ApplyRootList(t.Context(),
+		truststore.RootListAuthority{Purpose: truststore.PurposeImageSigner, Certificate: authority.Cert}, signed)
+	require.NoError(t, err)
+	return truststore.Fingerprint(root.Cert)
+}
+
+// TestTrustRootTools_RemoveListManagedRefused refuses to remove a root a
+// signed list carries and leaves it in place. JSON-RPC has no failed
+// precondition code, so the refusal is told from a server fault by its
+// classification, which lets the client see its text.
+func TestTrustRootTools_RemoveListManagedRefused(t *testing.T) {
+	s := newTrustRootMCP(t)
+	fingerprint := applyTrustRootList(t, s)
+	before := listTrustRoots(t, s, truststore.PurposeImageSigner)
+	require.Len(t, before, 1)
+	require.Equal(t, fingerprint, before[0].Fingerprint)
+
+	err := requireTrustRootCode(t, s, qrdbsdk.SystemTenantID, "trust.root.remove",
+		transport.TrustRootRequest{Fingerprint: fingerprint}, ErrCodeInternalError)
+	require.ErrorIs(t, err, trustrootlist.ErrManaged)
+	assert.False(t, withheld(err), "the refusal is reported as a server fault")
+	assert.Equal(t, before, listTrustRoots(t, s, truststore.PurposeImageSigner))
+}
+
 func TestTrustRootTools_Unavailable(t *testing.T) {
 	s := createTestServer(t)
 	for method, params := range trustRootCalls(t, strings.Repeat("0", 64)) {
