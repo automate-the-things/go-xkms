@@ -41,6 +41,7 @@ type releaseSDKStep struct {
 }
 
 type releaseSDKJobDef struct {
+	Outputs     map[string]string `yaml:"outputs"`
 	Needs       needsList         `yaml:"needs"`
 	If          string            `yaml:"if"`
 	Uses        string            `yaml:"uses"`
@@ -174,7 +175,10 @@ func TestReproducibleJobsTakeTheDockerRunner(t *testing.T) {
 	if want := "./" + reproducibleWorkflow; job.Uses != want {
 		t.Errorf("%s job %s uses %q, want %q", ciWorkflow, releaseCompareJob, job.Uses, want)
 	}
-	const want = `${{ github.server_url == 'https://github.com' && needs.preflight.outputs.runner_docker || '"bigdisk"' }}`
+	if got := jobs["preflight"].Outputs["runner_docker"]; got != "${{ steps.runner.outputs.runner_docker }}" {
+		t.Errorf("%s preflight runner_docker output = %q", ciWorkflow, got)
+	}
+	const want = `${{ github.server_url == 'https://github.com' && (needs.preflight.outputs.runner_docker || '"ubuntu-latest"') || '"bigdisk"' }}`
 	if got := job.With["runner"]; got != want {
 		t.Errorf("%s job %s runner = %q, want %q", ciWorkflow, releaseCompareJob, got, want)
 	}
@@ -232,18 +236,29 @@ func TestReproducibleBuildsTheReleasedVersion(t *testing.T) {
 // reproToolsChoice picks the release tooling of a build step that runs in the
 // target checkout.
 const reproToolsChoice = `tools=$PWD
-[[ -f "$tools/scripts/release-build.sh" ]] || tools="$GITHUB_WORKSPACE/.release-tools"
+if [[ ! -f "$tools/scripts/release-build.sh" || ! -f "$tools/scripts/tool-pins.sh" ]] ||
+   ! grep -Fxq RELEASE_TOOLING_VERSION=1 "$tools/scripts/tool-pins.sh"; then
+  tools="$GITHUB_WORKSPACE/.release-tools"
+fi
 `
 
 // TestReproducibleBuildPrefersTheTargetsTooling: a release dispatched from
 // main for an older commit must build with that commit's scripts, Dockerfiles
 // and tool pins, or a rebuild of the commit gives other bytes. The workflow's
-// own copy serves only a tag that predates the tooling.
+// fixed fallback serves targets that predate the version-stamping contract.
 func TestReproducibleBuildPrefersTheTargetsTooling(t *testing.T) {
 	_, jobs := readSDKWorkflow(t, reproducibleWorkflow)
 	for name, wantSteps := range map[string]int{"reproducible-build": 1, releaseSDKJob: 2, "reproducible-image": 1} {
 		steps := 0
+		fallbacks := 0
 		for _, s := range jobs[name].Steps {
+			if s.With["path"] == ".release-tools" {
+				fallbacks++
+				const fallback = "0c99efdd6fd6ca5e0a0be26592d27746a1a6bfc6"
+				if got := s.With["ref"]; got != fallback || !strings.HasPrefix(s.Uses, "actions/checkout@") {
+					t.Errorf("%s job %s checks out legacy tooling with %q at %q, want actions/checkout at %s", reproducibleWorkflow, name, s.Uses, got, fallback)
+				}
+			}
 			// Masking the log is not part of the build.
 			run := strings.ReplaceAll(s.Run, "bash .release-tools/scripts/ci-mask-lan.sh", "")
 			if strings.Contains(run, reproToolsChoice) {
@@ -255,6 +270,9 @@ func TestReproducibleBuildPrefersTheTargetsTooling(t *testing.T) {
 			if strings.Contains(strings.ReplaceAll(run, reproToolsChoice, ""), ".release-tools") {
 				t.Errorf("%s job %s step %q uses the workflow's tooling without looking for the target's", reproducibleWorkflow, name, s.Name)
 			}
+		}
+		if fallbacks != 1 {
+			t.Errorf("%s job %s has %d legacy tooling checkouts, want one", reproducibleWorkflow, name, fallbacks)
 		}
 		if steps != wantSteps {
 			t.Errorf("%s job %s chooses its tooling in %d steps, want %d", reproducibleWorkflow, name, steps, wantSteps)
@@ -295,6 +313,16 @@ fi
 	if err := os.WriteFile(filepath.Join(source, "scripts", "release-build.sh"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	pins := filepath.Join(source, "scripts", "tool-pins.sh")
+	if err := os.WriteFile(pins, []byte("GO_IMAGE=old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := choose(), filepath.Join(workspace, ".release-tools"); got != want {
+		t.Errorf("a target with pre-override tooling builds with %q, want %q", got, want)
+	}
+	if err := os.WriteFile(pins, []byte("RELEASE_TOOLING_VERSION=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if got := choose(); got != source {
 		t.Errorf("a target with release tooling builds with %q, want its own (%q)", got, source)
 	}
@@ -312,6 +340,12 @@ func TestReproducibleArtifactJobsLeaveTheCallersRunner(t *testing.T) {
 	var wf poolWorkflow
 	if err := yaml.Unmarshal(data, &wf); err != nil {
 		t.Fatalf("parse %s: %v", reproducibleWorkflow, err)
+	}
+	_, jobs := readSDKWorkflow(t, reproducibleWorkflow)
+	compare := releaseSDKStepWith(jobs["reproducible-compare"], "for image in server cli", "binary=xkmsd; else binary=xkmsctl",
+		`bash .release-tools/scripts/repro-compare-images.sh "$binary" "$first" "$second"`)
+	if compare == nil {
+		t.Fatal("the download job must scan both images with the Docker-free OCI comparison")
 	}
 	labels := poolLabels(t)
 	downloads := 0

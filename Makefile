@@ -928,6 +928,11 @@ test-release-build:
 test-release-module-sbom:
 	@python3 test/scripts/release-module-sbom.test.py
 
+.PHONY: test-release-images
+## test-release-images: Compare OCI archives and check their embedded release binaries
+test-release-images:
+	@bash scripts/repro-compare-images_test.sh
+
 .PHONY: test-release-image-sbom
 ## test-release-image-sbom: Test CycloneDX collection for published image manifests
 test-release-image-sbom:
@@ -949,7 +954,7 @@ test-scripts:
 	@bash scripts/repro-compare_test.sh
 	@bash scripts/repro-collect_test.sh
 	@bash scripts/release-apt-sources_test.sh
-	@bash scripts/repro-compare-images_test.sh
+	@$(MAKE) test-release-images
 	@$(MAKE) test-release-module-sbom
 	@$(MAKE) test-release-image-sbom
 	@bash test/scripts/changelog-assemble.test.sh

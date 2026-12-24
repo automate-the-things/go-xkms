@@ -1,7 +1,7 @@
-# Two builds of a commit are byte-identical only under the same revision of this
-# workflow. The build scripts, Dockerfiles and tool pins come from the target
-# commit, but the QEMU and BuildKit pins and the steps below are the workflow's
-# and cannot follow it. See docs/plans/3559.md, "Rebuilding a release".
+# A byte-identical rebuild uses the same version and workflow revision.
+# The workflow revision fixes the build steps and the QEMU, Buildx and BuildKit
+# pins. Build scripts, Dockerfiles and language tool pins come from the target
+# or the fixed legacy tooling checkout. See docs/plans/3559.md.
 name: Reproducible release assets
 on:
   workflow_call:
@@ -44,7 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.sha }}
+          ref: 0c99efdd6fd6ca5e0a0be26592d27746a1a6bfc6
           path: .release-tools
           sparse-checkout: scripts
 
@@ -67,10 +67,12 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          # Build with the target commit's own release tooling, all of it or none.
-          # A tag that predates the tooling takes the workflow's.
+          # The capability marker identifies tooling that honors the release tag.
           tools=$PWD
-          [[ -f "$tools/scripts/release-build.sh" ]] || tools="$GITHUB_WORKSPACE/.release-tools"
+          if [[ ! -f "$tools/scripts/release-build.sh" || ! -f "$tools/scripts/tool-pins.sh" ]] ||
+             ! grep -Fxq RELEASE_TOOLING_VERSION=1 "$tools/scripts/tool-pins.sh"; then
+            tools="$GITHUB_WORKSPACE/.release-tools"
+          fi
           . "$tools/scripts/tool-pins.sh"
           source_path="/repro-checkout-$LEG"
           builder="xkms-repro-user-$LEG"
@@ -156,7 +158,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.sha }}
+          ref: 0c99efdd6fd6ca5e0a0be26592d27746a1a6bfc6
           path: .release-tools
           sparse-checkout: scripts
 
@@ -164,10 +166,12 @@ jobs:
         working-directory: source-${{ matrix.leg }}
         run: |
           set -euo pipefail
-          # Build with the target commit's own release tooling, all of it or none.
-          # A tag that predates the tooling takes the workflow's.
+          # The capability marker identifies tooling that honors the release tag.
           tools=$PWD
-          [[ -f "$tools/scripts/release-build.sh" ]] || tools="$GITHUB_WORKSPACE/.release-tools"
+          if [[ ! -f "$tools/scripts/release-build.sh" || ! -f "$tools/scripts/tool-pins.sh" ]] ||
+             ! grep -Fxq RELEASE_TOOLING_VERSION=1 "$tools/scripts/tool-pins.sh"; then
+            tools="$GITHUB_WORKSPACE/.release-tools"
+          fi
           . "$tools/scripts/tool-pins.sh"
           if [[ "$(uname -m)" != x86_64 ]]; then
             echo "::error::The SDK uses the linux-x64 Node pin"
@@ -192,10 +196,12 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
-          # Build with the target commit's own release tooling, all of it or none.
-          # A tag that predates the tooling takes the workflow's.
+          # The capability marker identifies tooling that honors the release tag.
           tools=$PWD
-          [[ -f "$tools/scripts/release-build.sh" ]] || tools="$GITHUB_WORKSPACE/.release-tools"
+          if [[ ! -f "$tools/scripts/release-build.sh" || ! -f "$tools/scripts/tool-pins.sh" ]] ||
+             ! grep -Fxq RELEASE_TOOLING_VERSION=1 "$tools/scripts/tool-pins.sh"; then
+            tools="$GITHUB_WORKSPACE/.release-tools"
+          fi
           export SOURCE_DATE_EPOCH npm_config_cache="$RUNNER_TEMP/repro-npm-cache"
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           version=${RELEASE_VERSION:-$(<VERSION)}
@@ -228,7 +234,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.sha }}
+          ref: 0c99efdd6fd6ca5e0a0be26592d27746a1a6bfc6
           path: .release-tools
           sparse-checkout: scripts
 
@@ -261,10 +267,12 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
-          # Build with the target commit's own release tooling, all of it or none.
-          # A tag that predates the tooling takes the workflow's.
+          # The capability marker identifies tooling that honors the release tag.
           tools=$PWD
-          [[ -f "$tools/scripts/release-build.sh" ]] || tools="$GITHUB_WORKSPACE/.release-tools"
+          if [[ ! -f "$tools/scripts/release-build.sh" || ! -f "$tools/scripts/tool-pins.sh" ]] ||
+             ! grep -Fxq RELEASE_TOOLING_VERSION=1 "$tools/scripts/tool-pins.sh"; then
+            tools="$GITHUB_WORKSPACE/.release-tools"
+          fi
           . "$tools/scripts/tool-pins.sh"
           epoch=$(git log -1 --format=%ct)
           commit=$(git rev-parse HEAD)
@@ -317,8 +325,8 @@ jobs:
   reproducible-compare:
     name: Compare complete release assets
     needs: [reproducible-build, reproducible-sdk, reproducible-image]
-    # Not the caller's runner: this job downloads every leg's artifacts, and a
-    # self-hosted pool host must not fetch those from GitHub over the WAN.
+    # Use a hosted downloader on github.com. The comparisons read the OCI
+    # archives directly, so the forge's bigdisk runner needs no Docker daemon.
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
     timeout-minutes: 75
     steps:
@@ -351,7 +359,8 @@ jobs:
           for image in server cli; do
             first="$RUNNER_TEMP/repro-images/repro-image-a-$image/$image.tar"
             second="$RUNNER_TEMP/repro-images/repro-image-b-$image/$image.tar"
-            bash .release-tools/scripts/repro-compare-images.sh "$first" "$second"
+            if [[ "$image" == server ]]; then binary=xkmsd; else binary=xkmsctl; fi
+            bash .release-tools/scripts/repro-compare-images.sh "$binary" "$first" "$second"
             cp "$first" "$RUNNER_TEMP/repro-verified-images/$image.tar"
           done
 
