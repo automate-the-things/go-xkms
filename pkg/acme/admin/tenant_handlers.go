@@ -40,7 +40,9 @@ type TenantHandlers struct {
 	// approvalHooks are the host's hooks and observers of those approvals
 	// (#3645); nil when it has none.
 	approvalHooks *endorsement.ApprovalHooks
-	// auditLog records stored approvals; nil when the host keeps no trail.
+	// auditLog records each approval before it is stored, and again when it
+	// then was not stored or that is unknown; nil when the host keeps no
+	// trail.
 	auditLog audit.AuditLogger
 	// deviceConfigurations keeps the device configurations admins define
 	// for enroll-01 (#2615); nil when the host has no configuration store.
