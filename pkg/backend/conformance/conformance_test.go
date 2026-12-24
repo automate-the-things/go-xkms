@@ -84,6 +84,7 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.Keys = false
 	case "quantum-signing-denied-but-works":
 		caps.QuantumSigning = false
+		caps.KeyAlgorithms.MLDSA = nil
 	case "kem-denied-but-declared":
 		caps.KeyEncapsulation = false
 		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}
