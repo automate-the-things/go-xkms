@@ -19,20 +19,23 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	restapi "github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -76,6 +79,7 @@ func (p *hardwareProvider) ListKeys(ctx context.Context) ([]*types.KeyAttributes
 type testNode struct {
 	client   *embedded.Transport
 	service  *xkms.XKMSService
+	backends map[string]xkms.Backend
 	hardware *hardwareProvider
 }
 
@@ -92,13 +96,11 @@ func newTestNode(t *testing.T) *testNode {
 		return b
 	}
 	hardware := &hardwareProvider{SymmetricKeyProvider: newProvider()}
-	service, err := xkms.NewService(&xkms.ServiceConfig{
-		Backends: map[string]xkms.Backend{
-			softwareName: newBackend(newProvider()),
-			hardwareName: newBackend(hardware),
-		},
-		DefaultBackend: softwareName,
-	})
+	backends := map[string]xkms.Backend{
+		softwareName: newBackend(newProvider()),
+		hardwareName: newBackend(hardware),
+	}
+	service, err := xkms.NewService(&xkms.ServiceConfig{Backends: backends, DefaultBackend: softwareName})
 	require.NoError(t, err)
 
 	registry := barriertest.NewRegistry(t)
@@ -114,10 +116,13 @@ func newTestNode(t *testing.T) *testNode {
 	policies, err := keypolicy.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
 	require.NoError(t, err)
 	service.SetKeyPolicyStore(policies)
+	versions, err := keyversion.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	require.NoError(t, err)
+	service.SetKeyVersionStore(versions)
 
 	client, err := embedded.New(service)
 	require.NoError(t, err)
-	return &testNode{client: client, service: service, hardware: hardware}
+	return &testNode{client: client, service: service, backends: backends, hardware: hardware}
 }
 
 // as returns a context whose caller belongs to tenant, "" for the system one.
@@ -190,13 +195,13 @@ func TestListHardwareKeys_UnlistableTenantFailsTheList(t *testing.T) {
 	t.Run("caller bound to one tenant", func(t *testing.T) {
 		keys, err := ListHardwareKeys(as(tenantA), node.client)
 		requireIncomplete(t, keys, err)
+		assert.ErrorIs(t, err, errNotSystemCaller)
 	})
 
-	t.Run("tenant the node does not serve", func(t *testing.T) {
-		keys, err := ListHardwareKeys(as(""), &refusingTenantLister{KeyLister: node.client, tenant: tenantB})
-		incomplete := requireIncomplete(t, keys, err)
-		assert.Equal(t, tenantB, incomplete.Tenant)
-		assert.Contains(t, err.Error(), "pool_unavailable")
+	t.Run("caller without an identity", func(t *testing.T) {
+		keys, err := ListHardwareKeys(context.Background(), node.client)
+		requireIncomplete(t, keys, err)
+		assert.ErrorIs(t, err, errNotSystemCaller)
 	})
 
 	t.Run("tenants cannot be listed", func(t *testing.T) {
@@ -207,23 +212,72 @@ func TestListHardwareKeys_UnlistableTenantFailsTheList(t *testing.T) {
 	})
 }
 
-// refusingTenantLister marks one tenant of the real listing as not served.
-type refusingTenantLister struct {
-	KeyLister
-	tenant string
+// restClient serves the node over REST and returns a connected client whose
+// token is bound to tenant.
+func (n *testNode) restClient(t *testing.T, tenant string) *rest.Transport {
+	t.Helper()
+	const token = "caller-token"
+	server, err := restapi.NewServer(&restapi.Config{
+		Backends:      n.backends,
+		XKMSService:   n.service,
+		Authenticator: auth.NewStaticTokenAuthenticator(token, *auth.GetIdentity(as(tenant)), boundUser{}),
+	})
+	require.NoError(t, err)
+	srv := httptest.NewServer(server.Handler())
+	t.Cleanup(srv.Close)
+
+	client, err := rest.NewWithConfig(&transport.Config{Address: srv.URL, JWTToken: token})
+	require.NoError(t, err)
+	require.NoError(t, client.Connect(context.Background()))
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	return client
 }
 
-func (l *refusingTenantLister) ListTenants(ctx context.Context) (*transport.ListTenantsResponse, error) {
-	resp, err := l.KeyLister.ListTenants(ctx)
-	if err != nil {
-		return nil, err
+// boundUser resolves a token to the user it is bound to, unchanged.
+type boundUser struct{}
+
+func (boundUser) ResolveUser(_ context.Context, id *auth.Identity) (*auth.Identity, error) {
+	return id, nil
+}
+
+// The node answers a REST client by its credential. The caller's own context
+// says nothing about that credential, and the answer to a tenant's one is
+// short without an error, so no remote client is taken at its word.
+func TestListHardwareKeys_RemoteClientIsRefused(t *testing.T) {
+	node := newTestNode(t)
+	node.generate(t, tenantA, hardwareName, "key-a")
+	node.generate(t, tenantB, hardwareName, "key-b")
+
+	short, err := node.restClient(t, tenantA).ListKeys(as(""), hardwareName)
+	require.NoError(t, err)
+	require.Len(t, short.Keys, 1, "a tenant's credential is shown that tenant's keys alone")
+
+	for name, tenant := range map[string]string{"tenant credential": tenantA, "system credential": ""} {
+		t.Run(name, func(t *testing.T) {
+			client := node.restClient(t, tenant)
+			for _, ctx := range []context.Context{context.Background(), as("")} {
+				keys, err := ListHardwareKeys(ctx, client)
+				requireIncomplete(t, keys, err)
+				assert.ErrorIs(t, err, errRemoteClient)
+
+				missing, err := ProbeHardwareKeys(ctx, client, []HardwareKey{{Backend: hardwareName, KeyID: "key-b"}})
+				requireIncomplete(t, missing, err)
+				assert.ErrorIs(t, err, errRemoteClient)
+			}
+		})
 	}
-	for i := range resp.Tenants {
-		if resp.Tenants[i].ID == l.tenant {
-			resp.Tenants[i].Refusal = &qrdbtransport.TenantRefusal{Code: "pool_unavailable", Message: "volume pool is offline"}
-		}
-	}
-	return resp, nil
+}
+
+// remoteServicer is a service that is not the node's own, as an embedded
+// client over a connection has.
+type remoteServicer struct{ embedded.XKMSServicer }
+
+func TestListHardwareKeys_EmbeddedClientOverAnotherServiceIsRefused(t *testing.T) {
+	client, err := embedded.New(remoteServicer{newTestNode(t).service})
+	require.NoError(t, err)
+	keys, err := ListHardwareKeys(as(""), client)
+	requireIncomplete(t, keys, err)
+	assert.ErrorIs(t, err, errRemoteClient)
 }
 
 func TestListHardwareKeys_UnlistableBackendFailsTheList(t *testing.T) {
@@ -271,7 +325,7 @@ func TestListHardwareKeys_PagedListingIsReadToItsEnd(t *testing.T) {
 		want = append(want, hardwareName+"/"+id)
 	}
 
-	keys, err := ListHardwareKeys(as(""), &pagingLister{KeyLister: node.client})
+	keys, err := listHardwareKeys(as(""), &pagingLister{KeyLister: node.client})
 	require.NoError(t, err)
 	assert.Equal(t, want, names(keys))
 
@@ -284,7 +338,7 @@ func TestListHardwareKeys_PagedListingIsReadToItsEnd(t *testing.T) {
 		"page loses keys": func(r *transport.ListKeysResponse) error { r.Keys = r.Keys[:1]; r.HasMore = false; return nil },
 	} {
 		t.Run(name, func(t *testing.T) {
-			keys, err := ListHardwareKeys(as(""), &pagingLister{KeyLister: node.client, mangle: mangle})
+			keys, err := listHardwareKeys(as(""), &pagingLister{KeyLister: node.client, mangle: mangle})
 			incomplete := requireIncomplete(t, keys, err)
 			assert.Equal(t, hardwareName, incomplete.Backend)
 		})
@@ -344,10 +398,50 @@ func TestProbeHardwareKeys_ReturnsTheKeysNoLongerListed(t *testing.T) {
 }
 
 func TestProbeHardwareKeys_RotatedKeyIsStillListed(t *testing.T) {
-	want := HardwareKey{Backend: hardwareName, KeyID: "k", KeyVersion: 1, PublicKeyPEM: "one"}
-	rotated := want
-	rotated.KeyVersion, rotated.PublicKeyPEM = 2, "two"
-	assert.True(t, compatibleKey(&want, &rotated))
-	rotated.KeyVersion = 1
-	assert.False(t, compatibleKey(&want, &rotated))
+	node := newTestNode(t)
+	node.generate(t, "", hardwareName, "k")
+	before, err := ListHardwareKeys(as(""), node.client)
+	require.NoError(t, err)
+	require.Len(t, before, 1)
+
+	_, err = node.client.RotateKey(as(""), &transport.RotateKeyRequest{Backend: hardwareName, KeyID: "k"})
+	require.NoError(t, err)
+	after, err := ListHardwareKeys(as(""), node.client)
+	require.NoError(t, err)
+	require.Len(t, after, 1)
+	require.Greater(t, after[0].KeyVersion, before[0].KeyVersion)
+	require.NotEqual(t, before[0].PublicKeyPEM, after[0].PublicKeyPEM)
+
+	missing, err := ProbeHardwareKeys(as(""), node.client, before)
+	require.NoError(t, err)
+	assert.Empty(t, missing, "a later version is the wanted key rotated")
+}
+
+// A key's version only rises, so a node that lists an earlier version under
+// the wanted key's name holds another key.
+func TestProbeHardwareKeys_EarlierVersionIsAMissingKey(t *testing.T) {
+	node := newTestNode(t)
+	node.generate(t, "", hardwareName, "k")
+	_, err := node.client.RotateKey(as(""), &transport.RotateKeyRequest{Backend: hardwareName, KeyID: "k"})
+	require.NoError(t, err)
+	want, err := ListHardwareKeys(as(""), node.client)
+	require.NoError(t, err)
+	require.Len(t, want, 1)
+
+	other := newTestNode(t)
+	other.generate(t, "", hardwareName, "k")
+	present, err := ListHardwareKeys(as(""), other.client)
+	require.NoError(t, err)
+	require.Len(t, present, 1)
+	require.Less(t, present[0].KeyVersion, want[0].KeyVersion)
+	require.NotEqual(t, want[0].PublicKeyPEM, present[0].PublicKeyPEM)
+
+	missing, err := ProbeHardwareKeys(as(""), other.client, want)
+	require.NoError(t, err)
+	assert.Equal(t, want, missing)
+
+	want[0].PublicKeyPEM = ""
+	missing, err = ProbeHardwareKeys(as(""), other.client, want)
+	require.NoError(t, err)
+	assert.Equal(t, want, missing, "the version tells without a public key")
 }

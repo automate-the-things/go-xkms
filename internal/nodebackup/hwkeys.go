@@ -20,35 +20,27 @@ import (
 	"slices"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
-	"github.com/jeremyhahn/go-xkms/pkg/scope"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 var (
-	// errTenantBoundCaller is the cause when the caller's identity is bound
-	// to one tenant: the node leaves every other tenant's keys out of its
-	// answer without saying so.
-	errTenantBoundCaller = errors.New("the caller is bound to one tenant and is shown only that tenant's keys")
+	// errRemoteClient is the cause when the client is not the in-process one:
+	// the node answers a connection by its credential, which no response
+	// describes, so an answer cut down to one tenant looks like a whole one.
+	errRemoteClient = errors.New("only the in-process client shows that its caller sees every tenant")
+	// errNotSystemCaller is the cause when the context carries no
+	// system-tenant identity: the node leaves the tenants its caller may not
+	// see out of its answer without saying so.
+	errNotSystemCaller = errors.New("the caller is not an identity of the system tenant, which alone sees every tenant")
 	// errPagesDisagree is the cause when the pages of a listing do not add
 	// up to the total the node reported.
 	errPagesDisagree = errors.New("the pages of the listing do not add up to its total")
 )
 
-// tenantRefusedError is the cause when the node reports that it does not
-// serve a tenant's data.
-type tenantRefusedError struct {
-	code    string
-	message string
-}
-
-func (e *tenantRefusedError) Error() string {
-	return "the node does not serve the tenant: " + e.code + ": " + e.message
-}
-
 // KeyLister is the part of transport.Client the hardware key list is read
-// through. It must act for the system tenant: a client whose credential is
-// bound to another tenant is answered with that tenant's keys alone, and the
-// answer does not say so.
+// through. ListHardwareKeys accepts only the in-process client.
 type KeyLister interface {
 	ListTenants(ctx context.Context) (*transport.ListTenantsResponse, error)
 	ListBackends(ctx context.Context, opts ...transport.ListOption) (*transport.ListBackendsResponse, error)
@@ -75,9 +67,6 @@ type HardwareKey struct {
 // IncompleteKeyListError reports that the hardware keys of a node could not
 // all be listed. No partial list accompanies it.
 type IncompleteKeyListError struct {
-	// Tenant is the tenant whose keys could not be listed, empty when the
-	// failure is not one tenant's.
-	Tenant string
 	// Backend is the backend whose keys could not be listed, empty when the
 	// failure is not one backend's.
 	Backend string
@@ -88,9 +77,6 @@ type IncompleteKeyListError struct {
 // Error implements error.
 func (e *IncompleteKeyListError) Error() string {
 	msg := "nodebackup: hardware key list is incomplete"
-	if e.Tenant != "" {
-		msg += ": tenant " + e.Tenant
-	}
 	if e.Backend != "" {
 		msg += ": backend " + e.Backend
 	}
@@ -103,22 +89,40 @@ func (e *IncompleteKeyListError) Unwrap() error { return e.Err }
 // ListHardwareKeys returns every key of every tenant that a hardware backend
 // of the node holds, ordered by backend and key ID. A listing that fails or
 // comes back short is an *IncompleteKeyListError, never a shorter list.
+//
+// The caller must be shown to see every tenant, so lister must be the
+// in-process client over the node's own service and ctx must carry an
+// identity of the system tenant. Every remote client is refused with an
+// *IncompleteKeyListError: a node limits its answer to what the connection's
+// credential may see, and no response tells the client which tenant that is.
 func ListHardwareKeys(ctx context.Context, lister KeyLister) ([]HardwareKey, error) {
-	if id := auth.GetIdentity(ctx); id != nil && !scope.IsSystem(id.TenantID) {
-		return nil, &IncompleteKeyListError{Err: errTenantBoundCaller}
-	}
-
-	tenants, err := lister.ListTenants(ctx)
-	if err != nil {
+	if err := requireSeesEveryTenant(ctx, lister); err != nil {
 		return nil, &IncompleteKeyListError{Err: err}
 	}
-	for i := range tenants.Tenants {
-		if r := tenants.Tenants[i].Refusal; r != nil {
-			return nil, &IncompleteKeyListError{
-				Tenant: tenants.Tenants[i].ID,
-				Err:    &tenantRefusedError{code: r.Code, message: r.Message},
-			}
-		}
+	return listHardwareKeys(ctx, lister)
+}
+
+// requireSeesEveryTenant returns nil when the node's answers to lister cover
+// every tenant. The in-process client hands ctx to the service, so the
+// identity in ctx is the one the node answers.
+func requireSeesEveryTenant(ctx context.Context, lister KeyLister) error {
+	client, ok := lister.(*embedded.Transport)
+	if !ok {
+		return errRemoteClient
+	}
+	if _, ok := client.Service().(*xkms.XKMSService); !ok {
+		return errRemoteClient
+	}
+	if id := auth.GetIdentity(ctx); id == nil || !auth.IsCrossTenant(id) {
+		return errNotSystemCaller
+	}
+	return nil
+}
+
+// listHardwareKeys reads the list for a caller that sees every tenant.
+func listHardwareKeys(ctx context.Context, lister KeyLister) ([]HardwareKey, error) {
+	if _, err := lister.ListTenants(ctx); err != nil {
+		return nil, &IncompleteKeyListError{Err: err}
 	}
 
 	backends, err := readAllPages(func(opts ...transport.ListOption) ([]transport.BackendInfo, transport.PageResponse, error) {
@@ -171,9 +175,11 @@ func ListHardwareKeys(ctx context.Context, lister KeyLister) ([]HardwareKey, err
 }
 
 // ProbeHardwareKeys returns the keys of want the node no longer lists, in
-// want's order. A key of the same name whose public key differs at the same
-// version is another key, so the wanted one is missing. A node whose hardware
-// keys cannot all be listed answers *IncompleteKeyListError.
+// want's order. A key of the same name at a later version is the wanted key
+// rotated. One at an earlier version, or with another public key at the same
+// version, is another key, so the wanted one is missing. The caller must be
+// one ListHardwareKeys accepts, and a node whose hardware keys cannot all be
+// listed answers *IncompleteKeyListError.
 func ProbeHardwareKeys(ctx context.Context, lister KeyLister, want []HardwareKey) ([]HardwareKey, error) {
 	present, err := ListHardwareKeys(ctx, lister)
 	if err != nil {
@@ -183,7 +189,7 @@ func ProbeHardwareKeys(ctx context.Context, lister KeyLister, want []HardwareKey
 	// Each listed key accounts for one wanted key. Equal public keys are
 	// paired first, so that a key without one cannot take another's match.
 	found := make([]bool, len(want))
-	for _, matches := range []func(a, b *HardwareKey) bool{samePublicKey, compatibleKey} {
+	for _, matches := range []func(a, b *HardwareKey) bool{samePublicKey, samePresentKey} {
 		for i := range want {
 			if found[i] {
 				continue
@@ -211,15 +217,15 @@ func samePublicKey(a, b *HardwareKey) bool {
 		a.PublicKeyPEM != "" && a.PublicKeyPEM == b.PublicKeyPEM
 }
 
-// compatibleKey reports whether a and b have one name and nothing listed
-// about them shows two keys. A rotated key has a new public key, so public
-// keys are compared at one version only.
-func compatibleKey(a, b *HardwareKey) bool {
-	if a.Backend != b.Backend || a.KeyID != b.KeyID {
+// samePresentKey reports whether present may be the key want names. A key's
+// version only rises, and rotation gives it a new public key, so public keys
+// are compared at one version only.
+func samePresentKey(want, present *HardwareKey) bool {
+	if want.Backend != present.Backend || want.KeyID != present.KeyID || present.KeyVersion < want.KeyVersion {
 		return false
 	}
-	return a.KeyVersion != b.KeyVersion || a.PublicKeyPEM == "" || b.PublicKeyPEM == "" ||
-		a.PublicKeyPEM == b.PublicKeyPEM
+	return present.KeyVersion > want.KeyVersion || want.PublicKeyPEM == "" || present.PublicKeyPEM == "" ||
+		want.PublicKeyPEM == present.PublicKeyPEM
 }
 
 // readAllPages reads a listing to its end. It asks for the whole listing
