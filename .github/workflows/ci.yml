@@ -3320,6 +3320,9 @@ jobs:
       # annotates `ci-scope` (the merge queue proof reads it: a scoped job is
       # never proven) and never runs on another event, so the merge queue,
       # main and the nightly test every package with the full tag set.
+      # CUSTOMIZE (#3841): the listing is go-xkms' own command. It adds the
+      # imports under the coverage unit tags, with which the unit tests run,
+      # and the nested module sdk/go. An error in it selects every package.
       - name: Affected packages (v1.86.0)
         id: affected
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && github.event_name == 'pull_request' }}
@@ -3327,7 +3330,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           CI_MERGE_QUEUE: ${{ vars.CI_MERGE_QUEUE }}
           CI_AFFECTED_SELECTION: ${{ vars.CI_AFFECTED_SELECTION }}   # `off` turns selection off
-        run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE" --makefile-var "${{ github.event_name == 'pull_request' && 'GO_TEST_PKGS' || '' }}"
+        run: python3 -I scripts/ci-affected.py select --event "$EVENT" --image "$TOOLCHAIN_IMAGE" --golist-cmd scripts/ci-affected-golist.py --makefile-var "${{ github.event_name == 'pull_request' && 'GO_TEST_PKGS' || '' }}"
 
       # CUSTOMIZE: nested modules (sdk/go) and variants (FIPS) are built
       # by `make build` itself, never by an extra step here.
