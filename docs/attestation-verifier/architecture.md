@@ -622,6 +622,14 @@ refusal (for a disabled key, its `keypolicy.KeyUnavailableError`) in the
 error. Without the section the Verifier appraises as
 before and issues no results.
 
+The crypto policy governs `signature_algorithm`, under the use
+`signed-document`, when the caller of `AttestationConfig.ResultIssuer`
+(`pkg/config/attestation_results.go`) passes the operator's and the
+tenant's policy. An algorithm outside a policy, or one a policy has retired
+for new use, is refused with `ErrNoAllowedAlgorithm` before the probe, so
+the key signs nothing. An invalid policy is refused the same way. xkmsd
+passes none yet, so its algorithm is checked against the key only.
+
 ## vTPM layer appraisal
 
 A virtual TPM (vTPM) is a TPM a hypervisor emulates for a VM. Its keys are
