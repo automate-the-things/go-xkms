@@ -75,6 +75,10 @@ const (
 	// policyCommitLease is how long a writer has to deliver a commit event
 	// before another writer may take it over.
 	policyCommitLease = time.Minute
+
+	// policyFinishTimeout bounds the write that ends a delivery. The delivery
+	// itself ends that long before its lease, so the write falls within it.
+	policyFinishTimeout = 10 * time.Second
 )
 
 // Policy is a tenant's device-share policy: what a host allows a phone that
@@ -447,6 +451,11 @@ func (r *Registry) CurrentPolicy(ctx context.Context, tenant string) (*SignedPol
 // delivered before the store; the commit is stored with the policy and
 // delivered after it. A commit event still pending is delivered, as its own
 // writer encoded it, before another replacement can proceed.
+//
+// An error matching ErrPolicyConflict means this write stored nothing. Once
+// the policy is stored, the commit is delivered also when ctx is canceled; a
+// delivery that fails is returned as an error while the policy is live, and
+// the next replacement delivers the event. An event can be delivered twice.
 func (r *Registry) ReplacePolicy(
 	ctx context.Context,
 	tenant string,
@@ -474,10 +483,18 @@ func (r *Registry) ReplacePolicy(
 		return nil, err
 	}
 	if found && stored.PendingCommit != nil {
-		stored, err = r.deliverPolicyCommit(ctx, tenant, stored, emitAudit)
+		claimed, err := r.claimPolicyCommit(ctx, tenant, stored)
 		if err != nil {
 			return nil, err
 		}
+		finished, won, err := r.deliverPolicyCommit(ctx, tenant, claimed, emitAudit)
+		if err != nil {
+			return nil, err
+		}
+		if !won {
+			return nil, fmt.Errorf("%w: finish audit commit for device-share policy of tenant %q serial %d", ErrPolicyConflict, tenant, stored.Serial)
+		}
+		stored = finished
 	}
 	var prev uint64
 	if found {
@@ -512,14 +529,17 @@ func (r *Registry) ReplacePolicy(
 		return nil, fmt.Errorf("audit commit for device-share policy of tenant %q serial %d: %w", tenant, st.Serial, err)
 	}
 	next := &policyEntity{
-		Key:           key,
-		Serial:        st.Serial,
-		Signed:        SignedPolicy{Statement: bytes.Clone(signed.Statement), Signature: bytes.Clone(signed.Signature)},
-		PublicKey:     bytes.Clone(provisioned.PublicKey),
-		PendingCommit: &policyCommit{Event: commit},
+		Key:       key,
+		Serial:    st.Serial,
+		Signed:    SignedPolicy{Statement: bytes.Clone(signed.Statement), Signature: bytes.Clone(signed.Signature)},
+		PublicKey: bytes.Clone(provisioned.PublicKey),
+		// Stored already claimed, so no other writer delivers the event while
+		// this one does.
+		PendingCommit: &policyCommit{Event: commit, LeaseUntil: time.Now().Add(policyCommitLease)},
 	}
 	var won bool
 	if !found {
+		// SaveIfAbsent sets the ID it generates on next.
 		won, err = r.policies.SaveIfAbsent(ctx, next)
 	} else {
 		next.ID = stored.ID
@@ -531,67 +551,59 @@ func (r *Registry) ReplacePolicy(
 	if !won {
 		return nil, ErrPolicyConflict
 	}
-	if next.PendingCommit != nil {
-		committed, found, err := r.loadPolicy(ctx, tenant)
-		if err != nil {
-			return nil, fmt.Errorf("reload committed device-share policy of tenant %q serial %d: %w", tenant, st.Serial, err)
-		}
-		if !found || committed.Serial < st.Serial {
-			return nil, fmt.Errorf("%w: committed device-share policy of tenant %q serial %d is missing", ErrPolicyConflict, tenant, st.Serial)
-		}
-		// A subsequent replacement can only follow delivery of this commit.
-		if committed.Serial == st.Serial && committed.PendingCommit != nil {
-			if _, err := r.deliverPolicyCommit(ctx, tenant, committed, emitAudit); err != nil {
-				return nil, err
-			}
-		}
+	// The policy is live. A claim lost to another writer means that writer
+	// delivers the event too; it is no conflict of this write.
+	if _, _, err := r.deliverPolicyCommit(ctx, tenant, next, emitAudit); err != nil {
+		return nil, err
 	}
 	return &SignedPolicy{Statement: bytes.Clone(next.Signed.Statement), Signature: bytes.Clone(next.Signed.Signature)}, nil
 }
 
-func (r *Registry) deliverPolicyCommit(ctx context.Context, tenant string, stored *policyEntity, emit func(context.Context, []byte) error) (*policyEntity, error) {
-	pending := *stored.PendingCommit
+// claimPolicyCommit takes over the pending commit event of stored, tenant's
+// policy, and returns the policy as claimed. An event another writer still
+// delivers, or claims first, is refused with ErrPolicyConflict. The lease is
+// stored, so a writer that stops during its delivery blocks the others only
+// until it ends.
+func (r *Registry) claimPolicyCommit(ctx context.Context, tenant string, stored *policyEntity) (*policyEntity, error) {
 	now := time.Now()
-	if now.Before(pending.LeaseUntil) {
+	if now.Before(stored.PendingCommit.LeaseUntil) {
 		return nil, fmt.Errorf("%w: audit in progress for device-share policy of tenant %q serial %d", ErrPolicyConflict, tenant, stored.Serial)
 	}
-
-	// Persist a deadline to other writers so they can retry if this process
-	// stops before releasing its claim on the event.
-	pending.LeaseUntil = now.Add(policyCommitLease)
 	claimed := *stored
-	claimed.PendingCommit = &pending
-	if err := r.swapPolicyCommit(ctx, stored, &claimed, "claim", tenant); err != nil {
-		return nil, err
-	}
-
-	deliveryCtx, cancel := context.WithDeadline(ctx, pending.LeaseUntil)
-	defer cancel()
-	emitErr := emit(deliveryCtx, bytes.Clone(pending.Event))
-	finished := claimed
-	if emitErr == nil {
-		finished.PendingCommit = nil
-	} else {
-		emitErr = fmt.Errorf("audit commit for device-share policy of tenant %q serial %d: %w", tenant, stored.Serial, emitErr)
-		retry := pending
-		retry.LeaseUntil = time.Time{}
-		finished.PendingCommit = &retry
-	}
-	if err := r.swapPolicyCommit(ctx, &claimed, &finished, "finish", tenant); err != nil {
-		return nil, errors.Join(emitErr, err)
-	}
-	return &finished, emitErr
-}
-
-func (r *Registry) swapPolicyCommit(ctx context.Context, old, next *policyEntity, op, tenant string) error {
-	won, err := r.policies.CompareAndSwap(ctx, old, next)
+	claimed.PendingCommit = &policyCommit{Event: stored.PendingCommit.Event, LeaseUntil: now.Add(policyCommitLease)}
+	won, err := r.policies.CompareAndSwap(ctx, stored, &claimed)
 	if err != nil {
-		return &StoreError{Op: fmt.Sprintf("%s audit commit for device-share policy of tenant %q serial %d", op, tenant, old.Serial), Err: err}
+		return nil, &StoreError{Op: fmt.Sprintf("claim audit commit for device-share policy of tenant %q serial %d", tenant, stored.Serial), Err: err}
 	}
 	if !won {
-		return fmt.Errorf("%w: %s audit commit for device-share policy of tenant %q serial %d", ErrPolicyConflict, op, tenant, old.Serial)
+		return nil, fmt.Errorf("%w: claim audit commit for device-share policy of tenant %q serial %d", ErrPolicyConflict, tenant, stored.Serial)
 	}
-	return nil
+	return &claimed, nil
+}
+
+// deliverPolicyCommit delivers the commit event of claimed, tenant's policy
+// under this writer's lease, and ends the claim: the event is removed, or,
+// when emit fails, left for the next writer. It returns the policy as
+// stored then, and false when another writer had taken the event over. Both
+// steps outlive ctx, each within a deadline of its own.
+func (r *Registry) deliverPolicyCommit(ctx context.Context, tenant string, claimed *policyEntity, emit func(context.Context, []byte) error) (*policyEntity, bool, error) {
+	detached := context.WithoutCancel(ctx)
+	deliveryCtx, cancelDelivery := context.WithDeadline(detached, claimed.PendingCommit.LeaseUntil.Add(-policyFinishTimeout))
+	defer cancelDelivery()
+	finished := *claimed
+	finished.PendingCommit = nil
+	emitErr := emit(deliveryCtx, bytes.Clone(claimed.PendingCommit.Event))
+	if emitErr != nil {
+		emitErr = fmt.Errorf("audit commit for device-share policy of tenant %q serial %d: %w", tenant, claimed.Serial, emitErr)
+		finished.PendingCommit = &policyCommit{Event: claimed.PendingCommit.Event}
+	}
+	finishCtx, cancelFinish := context.WithTimeout(detached, policyFinishTimeout)
+	defer cancelFinish()
+	won, err := r.policies.CompareAndSwap(finishCtx, claimed, &finished)
+	if err != nil {
+		err = &StoreError{Op: fmt.Sprintf("finish audit commit for device-share policy of tenant %q serial %d", tenant, claimed.Serial), Err: err}
+	}
+	return &finished, won, errors.Join(emitErr, err)
 }
 
 // loadPolicy reads tenant's stored policy and reports whether there is one.

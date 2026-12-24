@@ -20,6 +20,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -436,5 +438,329 @@ func TestPolicyKeyRecord(t *testing.T) {
 	}
 	if st, err := VerifyPolicy(pub, current, "acme", 0, nil); err != nil || st.Serial != 1 || st.Policy.AllowSecretExport {
 		t.Fatalf("current = %+v, %v; want serial 1 unchanged", st, err)
+	}
+}
+
+// hookKV is a memory KV store that runs a hook once around the next write of
+// a policy with a pending commit event: before it, or after it was stored.
+type hookKV struct {
+	*qrdbsdk.MemoryKVStore
+	before, after func()
+}
+
+func (h *hookKV) around(value []byte, write func() (bool, error)) (bool, error) {
+	if !bytes.Contains(value, []byte(`"pending_commit"`)) {
+		return write()
+	}
+	if before := h.before; before != nil {
+		h.before = nil
+		before()
+	}
+	won, err := write()
+	if after := h.after; won && after != nil {
+		h.after = nil
+		after()
+	}
+	return won, err
+}
+
+func (h *hookKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return h.around(value, func() (bool, error) { return h.MemoryKVStore.PutIfAbsent(ctx, key, value) })
+}
+
+func (h *hookKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	return h.around(next, func() (bool, error) { return h.MemoryKVStore.CompareAndSwap(ctx, key, expected, next) })
+}
+
+// eventLog records the events its emit accepts.
+type eventLog struct {
+	mu     sync.Mutex
+	events []policyEvent
+}
+
+func (l *eventLog) emit(_ context.Context, data []byte) error {
+	var ev policyEvent
+	if err := json.Unmarshal(data, &ev); err != nil {
+		return err
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.events = append(l.events, ev)
+	return nil
+}
+
+// hookedRegistry returns a registry over a hookKV, with tenant acme's policy
+// key provisioned.
+func hookedRegistry(t *testing.T) (*Registry, *hookKV, ed25519.PrivateKey) {
+	t.Helper()
+	kv := &hookKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	r, err := NewRegistry(dao.NewStoreFactory(kv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, priv := testPolicyKey(t)
+	provision(t, r, "acme", pub)
+	return r, kv, priv
+}
+
+// storedPolicy returns acme's stored policy.
+func storedPolicy(t *testing.T, r *Registry) *policyEntity {
+	t.Helper()
+	stored, found, err := r.loadPolicy(context.Background(), "acme")
+	if err != nil || !found {
+		t.Fatalf("loadPolicy = %v, %v; want a policy", found, err)
+	}
+	return stored
+}
+
+// setLease rewrites the lease of acme's pending commit event, as another
+// writer does that claims it.
+func setLease(t *testing.T, r *Registry, until time.Time) {
+	t.Helper()
+	stored := storedPolicy(t, r)
+	next := *stored
+	next.PendingCommit = &policyCommit{Event: stored.PendingCommit.Event, LeaseUntil: until}
+	won, err := r.policies.CompareAndSwap(context.Background(), stored, &next)
+	if err != nil || !won {
+		t.Fatalf("CompareAndSwap = %v, %v; want the lease written", won, err)
+	}
+}
+
+// TestReplacePolicySecondWriterBeforeDelivery holds that a writer whose
+// policy was stored succeeds and delivers its own commit event when a second
+// writer runs before the delivery, and that the second is refused.
+func TestReplacePolicySecondWriterBeforeDelivery(t *testing.T) {
+	ctx := context.Background()
+	for _, existing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("existing=%v", existing), func(t *testing.T) {
+			r, kv, priv := hookedRegistry(t)
+			serial := uint64(1)
+			if existing {
+				if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("admin"), discardEvent); err != nil {
+					t.Fatal(err)
+				}
+				serial = 2
+			}
+			var (
+				log       eventLog
+				secondErr error
+				emitting  = make(chan struct{})
+				release   = make(chan struct{})
+				done      = make(chan struct{})
+				once      sync.Once
+			)
+			kv.after = func() {
+				go func() {
+					defer close(done)
+					_, secondErr = r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("bob"), func(ctx context.Context, data []byte) error {
+						once.Do(func() { close(emitting) })
+						<-release
+						return log.emit(ctx, data)
+					})
+				}()
+				// The first writer goes on once the second is refused or is
+				// delivering an event it claimed.
+				select {
+				case <-emitting:
+				case <-done:
+				}
+			}
+			_, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("alice"), log.emit)
+			close(release)
+			<-done
+			if err != nil {
+				t.Errorf("first ReplacePolicy = %v; want nil", err)
+			}
+			if !errors.Is(secondErr, ErrPolicyConflict) {
+				t.Errorf("second ReplacePolicy = %v; want ErrPolicyConflict", secondErr)
+			}
+			want := []policyEvent{{"alice", serial, policyPhaseAttempt}, {"alice", serial, policyPhaseCommit}}
+			if !slices.Equal(log.events, want) {
+				t.Errorf("events = %+v; want %+v", log.events, want)
+			}
+			if stored := storedPolicy(t, r); stored.Serial != serial || stored.PendingCommit != nil {
+				t.Errorf("stored serial %d, pending %v; want serial %d, none pending", stored.Serial, stored.PendingCommit, serial)
+			}
+		})
+	}
+}
+
+// TestReplacePolicyCallerGoneAfterStore holds that a caller who goes away
+// after the store changes neither the delivery of the commit event, which has
+// a deadline of its own, nor the write that finishes it.
+func TestReplacePolicyCallerGoneAfterStore(t *testing.T) {
+	for _, during := range []string{"store", "delivery"} {
+		t.Run("canceled after "+during, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r, kv, priv := hookedRegistry(t)
+			if during == "store" {
+				kv.after = cancel
+			}
+			var log eventLog
+			emit := func(ectx context.Context, data []byte) error {
+				if err := ectx.Err(); err != nil {
+					return err
+				}
+				if err := log.emit(ectx, data); err != nil {
+					return err
+				}
+				if len(log.events) == 2 {
+					if _, ok := ectx.Deadline(); !ok {
+						t.Error("the commit event is delivered without a deadline")
+					}
+					cancel()
+				}
+				return nil
+			}
+			if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("alice"), emit); err != nil {
+				t.Errorf("ReplacePolicy = %v; want nil", err)
+			}
+			want := []policyEvent{{"alice", 1, policyPhaseAttempt}, {"alice", 1, policyPhaseCommit}}
+			if !slices.Equal(log.events, want) {
+				t.Errorf("events = %+v; want %+v", log.events, want)
+			}
+			if stored := storedPolicy(t, r); stored.PendingCommit != nil {
+				t.Error("the delivered commit event is still pending")
+			}
+		})
+	}
+}
+
+// TestReplacePolicyAfterStoreIsNoConflict holds that a write whose policy is
+// live never answers ErrPolicyConflict, whatever becomes of its commit event.
+func TestReplacePolicyAfterStoreIsNoConflict(t *testing.T) {
+	sinkErr := errors.New("sink down")
+	var storeErr *StoreError
+	for name, tc := range map[string]struct {
+		onCommit func(t *testing.T, r *Registry, kv *faultKV) error
+		check    func(error) bool
+	}{
+		"another writer took the event over": {
+			func(t *testing.T, r *Registry, _ *faultKV) error {
+				setLease(t, r, time.Now().Add(time.Hour))
+				return nil
+			},
+			func(err error) bool { return err == nil },
+		},
+		"the sink refuses the event": {
+			func(*testing.T, *Registry, *faultKV) error { return sinkErr },
+			func(err error) bool { return errors.Is(err, sinkErr) },
+		},
+		"the sink refuses it and another writer took it over": {
+			func(t *testing.T, r *Registry, _ *faultKV) error {
+				setLease(t, r, time.Now().Add(time.Hour))
+				return sinkErr
+			},
+			func(err error) bool { return errors.Is(err, sinkErr) },
+		},
+		"the finishing write fails": {
+			func(_ *testing.T, _ *Registry, kv *faultKV) error { kv.failWrites = true; return nil },
+			func(err error) bool { return errors.As(err, &storeErr) },
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kv := newFaultKV()
+			r, err := NewRegistry(dao.NewStoreFactory(kv))
+			if err != nil {
+				t.Fatal(err)
+			}
+			pub, priv := testPolicyKey(t)
+			provision(t, r, "acme", pub)
+			_, err = r.ReplacePolicy(context.Background(), "acme", signer(priv, "acme", Policy{}), testEvent("alice"), func(_ context.Context, data []byte) error {
+				if bytes.Contains(data, []byte(policyPhaseCommit)) {
+					return tc.onCommit(t, r, kv)
+				}
+				return nil
+			})
+			if !tc.check(err) || errors.Is(err, ErrPolicyConflict) {
+				t.Errorf("ReplacePolicy = %v", err)
+			}
+			if stored := storedPolicy(t, r); stored.Serial != 1 {
+				t.Errorf("stored serial %d; want 1", stored.Serial)
+			}
+		})
+	}
+}
+
+// TestReplacePolicyPendingCommit has bob replace a policy whose commit event,
+// alice's, is still pending: it is delivered as alice's before bob's write,
+// or bob's write is refused and stores nothing.
+func TestReplacePolicyPendingCommit(t *testing.T) {
+	ctx := context.Background()
+	sinkErr := errors.New("sink down")
+	recovered := policyEvent{"alice", 1, policyPhaseCommit}
+	replaced := []policyEvent{recovered, {"bob", 2, policyPhaseAttempt}, {"bob", 2, policyPhaseCommit}}
+	for name, tc := range map[string]struct {
+		lease time.Duration // from now; 0 is no lease
+		// beforeClaim runs before bob's claim is written, onEmit when bob's
+		// emitter has taken an event.
+		beforeClaim func(t *testing.T, r *Registry)
+		onEmit      func(t *testing.T, r *Registry) error
+		noEvent     bool
+		noEmitter   bool
+		wantErr     error
+		wantEvents  []policyEvent
+	}{
+		"no lease":                    {wantEvents: replaced},
+		"an expired lease":            {lease: -time.Second, wantEvents: replaced},
+		"a live lease":                {lease: time.Hour, wantErr: ErrPolicyConflict},
+		"a nil emitter":               {noEmitter: true, wantErr: ErrInvalidPolicy},
+		"a nil event encoder":         {noEvent: true, wantErr: ErrInvalidPolicy},
+		"a second emitter that fails": {onEmit: func(*testing.T, *Registry) error { return sinkErr }, wantErr: sinkErr, wantEvents: []policyEvent{recovered}},
+		"a lost claim": {
+			beforeClaim: func(t *testing.T, r *Registry) { setLease(t, r, time.Now().Add(time.Hour)) },
+			wantErr:     ErrPolicyConflict,
+		},
+		"a lost finish": {
+			onEmit:     func(t *testing.T, r *Registry) error { setLease(t, r, time.Now().Add(time.Hour)); return nil },
+			wantErr:    ErrPolicyConflict,
+			wantEvents: []policyEvent{recovered},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, kv, priv := hookedRegistry(t)
+			if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("alice"), func(_ context.Context, data []byte) error {
+				if bytes.Contains(data, []byte(policyPhaseCommit)) {
+					return sinkErr
+				}
+				return nil
+			}); !errors.Is(err, sinkErr) {
+				t.Fatalf("first ReplacePolicy = %v; want the sink's error", err)
+			}
+			if tc.lease != 0 {
+				setLease(t, r, time.Now().Add(tc.lease))
+			}
+			if tc.beforeClaim != nil {
+				kv.before = func() { tc.beforeClaim(t, r) }
+			}
+			var log eventLog
+			newEvent, emit := testEvent("bob"), func(ctx context.Context, data []byte) error {
+				if err := log.emit(ctx, data); err != nil || tc.onEmit == nil {
+					return err
+				}
+				return tc.onEmit(t, r)
+			}
+			if tc.noEvent {
+				newEvent = nil
+			}
+			if tc.noEmitter {
+				emit = nil
+			}
+			if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), newEvent, emit); !errors.Is(err, tc.wantErr) {
+				t.Errorf("ReplacePolicy = %v; want %v", err, tc.wantErr)
+			}
+			if !slices.Equal(log.events, tc.wantEvents) {
+				t.Errorf("events = %+v; want %+v", log.events, tc.wantEvents)
+			}
+			stored := storedPolicy(t, r)
+			if tc.wantErr == nil {
+				if stored.Serial != 2 || stored.PendingCommit != nil {
+					t.Errorf("stored serial %d, pending %v; want serial 2, none pending", stored.Serial, stored.PendingCommit)
+				}
+			} else if stored.Serial != 1 || stored.PendingCommit == nil {
+				t.Errorf("stored serial %d, pending %v; want serial 1, its event pending", stored.Serial, stored.PendingCommit)
+			}
+		})
 	}
 }
