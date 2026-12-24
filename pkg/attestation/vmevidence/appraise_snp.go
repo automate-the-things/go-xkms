@@ -231,7 +231,10 @@ type SNPCollateral interface {
 	// cache holds for product ("Milan", "Genoa"), nil when none is cached.
 	// The one the product's ARK signs, which covers the ASK and ASVK, is
 	// required. AMD publishes no list signed by an ASK or ASVK, so none
-	// covers a VCEK or VLEK; one the cache does hold is enforced.
+	// covers a VCEK or VLEK. When the cache does hold one from the ASK or
+	// ASVK that issued the report's signing certificate, that issuer must
+	// carry the CRL Sign key usage. The published ones do not, so such a
+	// list refuses the report with ErrCollateral, whatever it lists.
 	AMDCRLs(ctx context.Context, product string) ([][]byte, error)
 	// ReferenceValues returns the signed CoRIM (COSE_Sign1) the tenant
 	// stores under name: nil when none is stored.
@@ -453,7 +456,9 @@ var (
 // checkCompleteCRL refuses a CRL that may leave out a certificate its issuer
 // revoked: a delta CRL or one with an issuing distribution point, marked
 // critical or not, and one with any other critical extension, because the
-// appraisal evaluates no CRL extension.
+// appraisal evaluates no CRL extension. checkComplete in
+// pkg/attestation/collateral holds the same rule for the collateral cache,
+// so a change to one belongs in both.
 func checkCompleteCRL(crl *x509.RevocationList) error {
 	for _, ext := range crl.Extensions {
 		switch {
