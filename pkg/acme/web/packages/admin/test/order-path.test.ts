@@ -1,7 +1,8 @@
 // Run: node --test test/ (make test-web).
 //
 // Full-width order and account IDs survive list decoding, and opening a
-// listed order requests it under its exact IDs (#3137, #3207).
+// listed order requests it under its exact IDs (#3137, #3207). Every other
+// admin API answer with a 64-bit ID keeps its digits too.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
@@ -70,6 +71,47 @@ test('opening a listed order with full-width IDs requests the exact order', asyn
   }
 });
 
+test('every admin API answer with a 64-bit ID keeps its digits', async () => {
+  const wide = '9007199254740993';
+  const page = '"pagination":{"page":1,"per_page":20,"total":1}';
+  const account = `{"id":${wide},"status":"valid","order_count":2}`;
+  // As the server serializes each answer: 64-bit IDs as JSON numbers.
+  const answers: Record<string, string> = {
+    '/admin/accounts': `{"data":[${account}],${page}}`,
+    [`/admin/accounts/${wide}`]: `{"data":${account}}`,
+    '/admin/audit': `{"data":[{"id":${wide},"actor":"a","success":true}],${page}}`,
+    '/api/v1/tenants/t1/eab': `{"items":[{"id":"kid-1","account_id":${wide}}],"total":1,"page":1,"per_page":20}`,
+  };
+  const g = globalThis as any;
+  g.window = { location: { origin: 'http://gui.test' } };
+  g.fetch = async (url: string) =>
+    new Response(answers[new URL(url).pathname], {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  try {
+    const { adminApi } = await import('../src/lib/api/admin-api.ts');
+    const accounts = (await adminApi.listAccounts()) as any;
+    const got = {
+      listAccounts: String(accounts.data[0].id),
+      getAccount: String((await adminApi.getAccount(wide)).id),
+      listAuditLogs: String(((await adminApi.listAuditLogs()) as any).data[0].id),
+      listEABCredentials: String(((await adminApi.listEABCredentials('t1')) as any).items[0].account_id),
+    };
+    assert.deepEqual(got, {
+      listAccounts: wide,
+      getAccount: wide,
+      listAuditLogs: wide,
+      listEABCredentials: wide,
+    });
+    assert.equal(accounts.data[0].order_count, 2, 'other numbers stay numbers');
+    assert.equal(accounts.pagination.total, 1, 'other numbers stay numbers');
+  } finally {
+    delete g.fetch;
+    delete g.window;
+  }
+});
+
 test('small IDs keep their exact text', () => {
   assert.deepEqual(orderView({ id: 7, account_id: 42 }), { id: '7', accountId: '42' });
 });
@@ -81,8 +123,8 @@ test('only the named members are decoded losslessly', () => {
   };
   assert.deepEqual(orderView(res.data[0]), { id: '18446744073709551615', accountId: '9007199254740993' });
 
-  // An account list's full-width ID is not an order identifier: unnamed
-  // members keep JSON.parse's number, whatever their width.
+  // Members the caller does not name keep JSON.parse's number, whatever
+  // their width.
   const accounts = parseJSONLossless('{"data":[{"id":9007199254740993,"order_count":2}]}', ['account_id']) as {
     data: { id: unknown }[];
   };
