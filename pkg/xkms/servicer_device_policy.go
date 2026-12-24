@@ -84,43 +84,14 @@ func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.S
 	if auditLogger == nil {
 		return nil, errDeviceSharePolicyUnaudited
 	}
-	permit := func() error {
-		return s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, cryptoagility.Name(types.SigEd25519))
-	}
 	tenant := callerTenant(ctx)
-	var signer crypto.Signer
-	provisioned, err := reg.ProvisionedPolicyKey(ctx, tenant)
-	switch {
-	case errors.Is(err, devicereg.ErrPolicyKeyNotProvisioned):
-		// No key is made for an algorithm that is refused.
-		if err := permit(); err != nil {
-			return nil, err
-		}
-		// Only provisioning is serialised here: the read, signing and
-		// conditional write of the policy are not, so of competing writes the
-		// store's conditional put admits one and refuses the others.
-		deviceSharePolicyMu.Lock()
-		signer, err = s.deviceSharePolicySigner(ctx, reg, tenant)
-		deviceSharePolicyMu.Unlock()
-		if err != nil {
-			return nil, err
-		}
-	case err != nil:
-		return nil, err
-	}
 	signed, err := reg.ReplacePolicy(ctx, tenant, func(prev uint64) (*devicereg.SignedPolicy, error) {
-		// A provisioned tenant's algorithm and key are checked here, after
+		// The key's record, the algorithm and the key are checked here, after
 		// ReplacePolicy delivered the commit event of the write before, so
 		// their refusal does not hold that event back.
-		if signer == nil {
-			if err := permit(); err != nil {
-				return nil, err
-			}
-			recorded, err := s.recordedDeviceSharePolicySigner(ctx, provisioned)
-			if err != nil {
-				return nil, err
-			}
-			signer = recorded
+		signer, err := s.permittedDeviceSharePolicySigner(ctx, reg, tenant)
+		if err != nil {
+			return nil, err
 		}
 		st := &devicereg.Statement{
 			Tenant:    tenant,
@@ -214,6 +185,30 @@ func (s *XKMSService) DeviceSharePolicyKey(ctx context.Context) (*transport.Devi
 		return nil, err
 	}
 	return &transport.DeviceSharePolicyKeyResponse{Algorithm: devicereg.PolicyAlgorithmEd25519, PublicKey: der}, nil
+}
+
+// permittedDeviceSharePolicySigner returns the signer of tenant's policy key,
+// provisioned and recorded now for a tenant without a record in reg. The
+// algorithm policy is checked first, so no key is made for, or read under, an
+// algorithm that is refused.
+func (s *XKMSService) permittedDeviceSharePolicySigner(ctx context.Context, reg *devicereg.Registry, tenant string) (crypto.Signer, error) {
+	provisioned, err := reg.ProvisionedPolicyKey(ctx, tenant)
+	missing := errors.Is(err, devicereg.ErrPolicyKeyNotProvisioned)
+	if err != nil && !missing {
+		return nil, err
+	}
+	if err := s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, cryptoagility.Name(types.SigEd25519)); err != nil {
+		return nil, err
+	}
+	if !missing {
+		return s.recordedDeviceSharePolicySigner(ctx, provisioned)
+	}
+	// Only provisioning is serialised here: the read, signing and conditional
+	// write of the policy are not, so of competing writes the store's
+	// conditional put admits one and refuses the others.
+	deviceSharePolicyMu.Lock()
+	defer deviceSharePolicyMu.Unlock()
+	return s.deviceSharePolicySigner(ctx, reg, tenant)
 }
 
 // deviceSharePolicySigner returns the signer of tenant's policy key: the key

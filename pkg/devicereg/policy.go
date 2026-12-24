@@ -476,14 +476,6 @@ func (r *Registry) ReplacePolicy(
 	if err != nil {
 		return nil, err
 	}
-	provisioned, err := r.ProvisionedPolicyKey(ctx, tenant)
-	if err != nil {
-		return nil, err
-	}
-	pub, err := provisioned.ed25519Key()
-	if err != nil {
-		return nil, err
-	}
 	stored, found, err := r.loadPolicy(ctx, tenant)
 	if err != nil {
 		return nil, err
@@ -519,6 +511,16 @@ func (r *Registry) ReplacePolicy(
 	}
 	if st.Tenant != tenant || st.Serial <= prev {
 		return nil, fmt.Errorf("%w: statement of tenant %q serial %d does not follow serial %d of %q", ErrInvalidPolicy, st.Tenant, st.Serial, prev, tenant)
+	}
+	// The key is read only now: a record that is missing or malformed refuses
+	// this write, not the delivery of the event the write before left.
+	provisioned, err := r.ProvisionedPolicyKey(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	pub, err := provisioned.ed25519Key()
+	if err != nil {
+		return nil, err
 	}
 	if _, err := VerifyPolicy(pub, signed, tenant, prev+1, nil); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrPolicyKeyMismatch, err)

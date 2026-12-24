@@ -768,3 +768,70 @@ func TestReplacePolicyPendingCommit(t *testing.T) {
 		})
 	}
 }
+
+// TestReplacePolicyPendingCommitWithoutUsableKey has bob replace a policy
+// whose commit event, alice's, is still pending when the tenant's key record
+// is gone or malformed: the event is delivered once, however often bob
+// retries, and his write is refused and stores nothing.
+func TestReplacePolicyPendingCommitWithoutUsableKey(t *testing.T) {
+	ctx := context.Background()
+	sinkErr := errors.New("sink down")
+	for name, tc := range map[string]struct {
+		spoil   func(r *Registry, rec *policyKeyEntity) error
+		wantErr error
+	}{
+		"the record is missing": {
+			func(r *Registry, rec *policyKeyEntity) error { return r.policyKeys.Delete(ctx, rec) },
+			ErrPolicyKeyNotProvisioned,
+		},
+		"the recorded public key is malformed": {
+			func(r *Registry, rec *policyKeyEntity) error {
+				rec.Record.PublicKey = []byte{1}
+				return r.policyKeys.Save(ctx, rec)
+			},
+			ErrInvalidPolicy,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, _, priv := hookedRegistry(t)
+			if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{}), testEvent("alice"), func(_ context.Context, data []byte) error {
+				if bytes.Contains(data, []byte(policyPhaseCommit)) {
+					return sinkErr
+				}
+				return nil
+			}); !errors.Is(err, sinkErr) {
+				t.Fatalf("first ReplacePolicy = %v; want the sink's error", err)
+			}
+			before := storedPolicy(t, r)
+			natural, err := policyKeyRecordKey("acme")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec, err := r.policyKeys.GetByNaturalKey(ctx, natural)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.spoil(r, rec); err != nil {
+				t.Fatal(err)
+			}
+
+			var log eventLog
+			for range 2 {
+				if _, err := r.ReplacePolicy(ctx, "acme", signer(priv, "acme", Policy{AllowSecretExport: true}), testEvent("bob"), log.emit); !errors.Is(err, tc.wantErr) {
+					t.Errorf("ReplacePolicy = %v; want %v", err, tc.wantErr)
+				}
+			}
+			if want := []policyEvent{{"alice", 1, policyPhaseCommit}}; !slices.Equal(log.events, want) {
+				t.Errorf("events = %+v; want %+v", log.events, want)
+			}
+			after := storedPolicy(t, r)
+			if after.Serial != 1 || !bytes.Equal(after.Signed.Statement, before.Signed.Statement) ||
+				!bytes.Equal(after.Signed.Signature, before.Signed.Signature) || !bytes.Equal(after.PublicKey, before.PublicKey) {
+				t.Errorf("stored policy = %+v; want %+v", after, before)
+			}
+			if after.PendingCommit != nil {
+				t.Error("the delivered commit event is still pending")
+			}
+		})
+	}
+}

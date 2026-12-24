@@ -20,6 +20,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -829,6 +830,90 @@ func TestDeviceSharePolicy_RefusedWriteDeliversPendingCommit(t *testing.T) {
 			assert.Equal(t, "1", events[1].Details["serial"])
 			assert.Equal(t, "admin", events[1].Subject)
 			assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx))
+		})
+	}
+}
+
+// TestDeviceSharePolicy_BadKeyRecordDeliversPendingCommit holds that a write
+// refused because the policy key's record is missing, the key itself still in
+// the backend, or because the recorded public key is malformed, delivers the
+// commit event the write before left pending, once, and changes nothing else.
+func TestDeviceSharePolicy_BadKeyRecordDeliversPendingCommit(t *testing.T) {
+	for name, spoil := range map[string]func(kv *qrdbsdk.MemoryKVStore, key string, value []byte) error{
+		"record missing": func(kv *qrdbsdk.MemoryKVStore, key string, _ []byte) error {
+			return kv.Delete(context.Background(), key)
+		},
+		"recorded public key malformed": func(kv *qrdbsdk.MemoryKVStore, key string, value []byte) error {
+			var entity map[string]any
+			dec := json.NewDecoder(bytes.NewReader(value))
+			dec.UseNumber() // the entity's ID does not fit a float64
+			if err := dec.Decode(&entity); err != nil {
+				return err
+			}
+			record, ok := entity["record"].(map[string]any)
+			if !ok {
+				return errors.New("the stored entity holds no key record")
+			}
+			record["public_key"] = []byte{1}
+			spoiled, err := json.Marshal(entity)
+			if err != nil {
+				return err
+			}
+			return kv.Put(context.Background(), key, spoiled)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, ctx := policyAuthzService(t, permDeviceShare)
+			kv := qrdbsdk.NewMemoryKVStore()
+			reg, err := devicereg.NewRegistry(dao.NewStoreFactory(kv))
+			require.NoError(t, err)
+			svc.SetDeviceRegistry(reg)
+			sink := &policyCommitFaultSink{fail: true}
+			svc.SetAuditLogger(sink)
+			_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
+			require.ErrorIs(t, err, errPolicyCommitSink)
+			require.Len(t, sink.policyEvents(), 1, "the attempt alone is audited")
+			sink.fail = false
+			first, err := svc.FetchDeviceSharePolicy(ctx)
+			require.NoError(t, err)
+			pin := policyKeyOf(t, svc, ctx)
+
+			records := map[string][]byte{}
+			require.NoError(t, kv.Scan(ctx, "", func(key string, value []byte) error {
+				if bytes.Contains(value, []byte(`"record":{"backend"`)) {
+					records[key] = bytes.Clone(value)
+				}
+				return nil
+			}))
+			require.Len(t, records, 1, "the tenant has one key record")
+			for key, value := range records {
+				require.NoError(t, spoil(kv, key, value))
+			}
+			spoiled, spoiledErr := reg.ProvisionedPolicyKey(ctx, "tenant-1")
+
+			other := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "another-admin", TenantID: "tenant-1"})
+			for range 2 {
+				_, err = svc.SetDeviceSharePolicy(other, setPolicyRequest("second"))
+				assert.ErrorIs(t, err, devicereg.ErrPolicyKeyMismatch)
+			}
+
+			events := sink.policyEvents()
+			require.Len(t, events, 2, "the pending commit is delivered once, no refused write is attempted")
+			assert.Equal(t, deviceSharePolicyPhaseCommit, events[1].Details["phase"])
+			assert.Equal(t, "1", events[1].Details["serial"])
+			assert.Equal(t, "admin", events[1].Subject)
+			current, err := svc.FetchDeviceSharePolicy(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, first, current, "the stored policy is unchanged")
+			assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx))
+			assert.Equal(t, pin, policyKeyOf(t, svc, ctx), "the pin is unchanged")
+			record, recordErr := reg.ProvisionedPolicyKey(ctx, "tenant-1")
+			assert.Equal(t, spoiled, record, "a refused write records no key")
+			assert.Equal(t, spoiledErr, recordErr)
+			b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+			require.NoError(t, err)
+			_, err = findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+			assert.NoError(t, err, "the backend key is left in place")
 		})
 	}
 }
