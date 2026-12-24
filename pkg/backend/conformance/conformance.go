@@ -304,6 +304,14 @@ func uniqueCN(t *testing.T, section string) string {
 // failing check rejects is still deleted from a live key service.
 func (s *suite) generate(t *testing.T, sh shape, section string, keyType types.KeyType) (*types.KeyAttributes, crypto.PublicKey) {
 	t.Helper()
+	attrs, _, id := s.generateKey(t, sh, section, keyType)
+	return attrs, id
+}
+
+// generateKey is generate that also returns the key as the backend returned
+// it.
+func (s *suite) generateKey(t *testing.T, sh shape, section string, keyType types.KeyType) (*types.KeyAttributes, any, crypto.PublicKey) {
+	t.Helper()
 	attrs, err := sh.attrs(uniqueCN(t, section), keyType)
 	if err != nil {
 		t.Fatal(err)
@@ -320,7 +328,7 @@ func (s *suite) generate(t *testing.T, sh shape, section string, keyType types.K
 	if err != nil {
 		t.Fatalf("conformance: %s %s: %v", sh.op("GenerateKey"), sh.name, err)
 	}
-	return attrs, id
+	return attrs, key, id
 }
 
 // cleanupKey deletes a key the suite created, tolerating one a section
@@ -341,7 +349,9 @@ func samePublicKey(a, b crypto.PublicKey) bool {
 
 // keys proves the Keys capability: every backend generates, reads, lists
 // and deletes a key of each declared shape, asymmetric, post-quantum or
-// symmetric, and reports a missing key with backend.ErrKeyNotFound.
+// symmetric, and reports a missing key with backend.ErrKeyNotFound. The key
+// read must be the key generated: by its identity, or by use when it is a
+// symmetric key that does not show its bytes.
 func (s *suite) keys(t *testing.T) {
 	if !s.caps.Keys {
 		t.Fatal("conformance: Capabilities().Keys is false; every key backend stores keys")
@@ -366,6 +376,13 @@ func (s *suite) keys(t *testing.T) {
 		t.Run(sh.name, func(t *testing.T) {
 			get := sh.op("GetKey")
 			attrs, id := s.generate(t, sh, "keys", backend.KEY_TYPE_TLS)
+			var generated types.SymmetricEncrypter
+			if isOpaque(id) {
+				var err error
+				if generated, err = s.encrypter(t, attrs); err != nil {
+					t.Fatalf("conformance: after %s: %v", sh.op("GenerateKey"), err)
+				}
+			}
 
 			got, err := s.read(s.ctx(t), sh, attrs)
 			if err != nil {
@@ -373,6 +390,11 @@ func (s *suite) keys(t *testing.T) {
 			}
 			if !samePublicKey(id, got) {
 				t.Fatalf("conformance: %s %s returned a different key from %s", get, sh.name, sh.op("GenerateKey"))
+			}
+			if isOpaque(id) {
+				if err := s.sameKeyByUse(t, sh, attrs, generated); err != nil {
+					t.Fatalf("conformance: %s after %s: %v", sh.name, get, err)
+				}
 			}
 
 			listed, err := s.kp.ListKeys(s.ctx(t))
@@ -592,12 +614,28 @@ func (s *suite) decryption(t *testing.T) {
 // keyRotation proves the KeyRotation capability: a claimed backend rotates
 // a key to new key material, so reading it afterwards returns a different key
 // of the same shape that still does its work; a denying backend refuses
-// RotateKey with the typed unsupported error.
+// RotateKey with the typed unsupported error. A claimed backend also rotates
+// a key of every ML-KEM set it declares, whose work is decapsulation.
 func (s *suite) keyRotation(t *testing.T) {
 	sh, ok := s.anyShape()
 	if !ok {
 		t.Fatal("conformance: no declared key shape to drive KeyRotation")
 	}
+	s.rotate(t, sh)
+	if !s.caps.KeyRotation {
+		return
+	}
+	for _, kem := range s.quantumShapes(s.caps.KeyAlgorithms.MLKEM) {
+		if kem.name == sh.name {
+			continue
+		}
+		t.Run(kem.name, func(t *testing.T) { s.rotate(t, kem) })
+	}
+}
+
+// rotate drives RotateKey for a key of shape sh.
+func (s *suite) rotate(t *testing.T, sh shape) {
+	t.Helper()
 	attrs, before := s.generate(t, sh, "rotate", backend.KEY_TYPE_SIGNING)
 	err := s.kp.RotateKey(s.ctx(t), attrs)
 	if !s.caps.KeyRotation {
@@ -960,24 +998,34 @@ func (s *suite) keyEncapsulation(t *testing.T) {
 			if err != nil {
 				t.Fatalf("conformance: GenerateKey %s: %v", alg, err)
 			}
-			ct, want, err := mlkemEncapsulate(alg, pub)
-			if err != nil {
-				t.Fatalf("conformance: encapsulate under the %s public key: %v", alg, err)
-			}
-			got, err := dec.Decapsulate(ct)
-			if err != nil {
-				t.Fatalf("conformance: Decapsulate %s: %v", alg, err)
-			}
-			if !bytes.Equal(got, want) {
-				t.Fatalf("conformance: Decapsulate %s recovered a different shared secret", alg)
-			}
-			tampered := append([]byte(nil), ct...)
-			tampered[0] ^= 0x01
-			if other, err := dec.Decapsulate(tampered); err == nil && bytes.Equal(other, want) {
-				t.Fatalf("conformance: Decapsulate %s recovered the shared secret from a tampered ciphertext", alg)
+			if err := checkDecapsulation(alg, pub, dec); err != nil {
+				t.Fatalf("conformance: %v", err)
 			}
 		})
 	}
+}
+
+// checkDecapsulation reports an error unless dec recovers the shared secret
+// of a ciphertext made under pub, a key of the parameter set alg, and does
+// not recover it from a tampered one.
+func checkDecapsulation(alg types.QuantumAlgorithm, pub crypto.PublicKey, dec Decapsulator) error {
+	ct, want, err := mlkemEncapsulate(alg, pub)
+	if err != nil {
+		return fmt.Errorf("encapsulate under the %s public key: %w", alg, err)
+	}
+	got, err := dec.Decapsulate(ct)
+	if err != nil {
+		return fmt.Errorf("decapsulate with the %s key: %w", alg, err)
+	}
+	if !bytes.Equal(got, want) {
+		return fmt.Errorf("decapsulating with the %s key recovered a different shared secret", alg)
+	}
+	tampered := bytes.Clone(ct)
+	tampered[0] ^= 0x01
+	if other, err := dec.Decapsulate(tampered); err == nil && bytes.Equal(other, want) {
+		return fmt.Errorf("decapsulating with the %s key recovered the shared secret from a tampered ciphertext", alg)
+	}
+	return nil
 }
 
 // mlkemEncapsulate encapsulates a fresh shared secret under pub with the

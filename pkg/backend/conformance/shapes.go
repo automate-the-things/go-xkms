@@ -174,6 +174,9 @@ func (k encapsulationKey) Equal(x crypto.PublicKey) bool {
 	return ok && k == other
 }
 
+// Bytes returns the FIPS 203 encoding of the key.
+func (k encapsulationKey) Bytes() []byte { return []byte(k.encoded) }
+
 // mlkemPublicKey returns the identity of pub, which must encode a FIPS 203
 // encapsulation key of the parameter set alg.
 func mlkemPublicKey(alg types.QuantumAlgorithm, pub crypto.PublicKey) (crypto.PublicKey, error) {
@@ -199,7 +202,8 @@ func mlkemPublicKey(alg types.QuantumAlgorithm, pub crypto.PublicKey) (crypto.Pu
 // secretID identifies a symmetric key by a digest of its bytes, so the
 // suite keeps no copy of the key. A key that refuses to show its bytes, as a
 // hardware key does, is opaque and equals every other opaque key of its
-// algorithm.
+// algorithm: a section that must tell two such keys apart proves them by use
+// (see sameKeyByUse) or reports the case as unproved.
 type secretID struct {
 	alg    string
 	sum    [sha256.Size]byte
@@ -255,21 +259,23 @@ func (s *suite) create(ctx context.Context, sh shape, attrs *types.KeyAttributes
 	return skp.GenerateSymmetricKey(ctx, attrs)
 }
 
-// read returns the identity of the key the backend holds under attrs. An
-// error of the backend's is returned as it is.
-func (s *suite) read(ctx context.Context, sh shape, attrs *types.KeyAttributes) (crypto.PublicKey, error) {
+// fetch returns the key the backend holds under attrs, and an error of the
+// backend's as it is.
+func (s *suite) fetch(ctx context.Context, sh shape, attrs *types.KeyAttributes) (any, error) {
 	if sh.symmetric == "" {
-		key, err := s.kp.GetKey(ctx, attrs)
-		if err != nil {
-			return nil, err
-		}
-		return sh.identity(key)
+		return s.kp.GetKey(ctx, attrs)
 	}
 	skp, ok := s.kp.(types.SymmetricKeyProvider)
 	if !ok {
 		return nil, fmt.Errorf("%T does not implement types.SymmetricKeyProvider", s.kp)
 	}
-	key, err := skp.GetSymmetricKey(ctx, attrs)
+	return skp.GetSymmetricKey(ctx, attrs)
+}
+
+// read returns the identity of the key the backend holds under attrs. An
+// error of the backend's is returned as it is.
+func (s *suite) read(ctx context.Context, sh shape, attrs *types.KeyAttributes) (crypto.PublicKey, error) {
+	key, err := s.fetch(ctx, sh, attrs)
 	if err != nil {
 		return nil, err
 	}
@@ -277,15 +283,19 @@ func (s *suite) read(ctx context.Context, sh shape, attrs *types.KeyAttributes) 
 }
 
 // use proves the key named attrs, whose identity is want, does the work its
-// shape is for: a symmetric key encrypts and decrypts, and a signing key of
-// a backend that claims signing signs. Other keys pass unused.
+// shape is for: a symmetric key encrypts and decrypts, an ML-KEM key of a
+// backend that claims KeyEncapsulation decapsulates, and a signing key of a
+// backend that claims signing signs. Other keys pass unused.
 func (s *suite) use(t *testing.T, sh shape, attrs *types.KeyAttributes, want crypto.PublicKey) error {
 	t.Helper()
 	switch {
 	case sh.symmetric != "":
 		return s.roundTrip(t, attrs)
 	case sh.quantum.IsKEM():
-		return nil
+		if !s.caps.KeyEncapsulation {
+			return nil
+		}
+		return s.decapsulate(t, sh, attrs, want)
 	case sh.quantum == "" && !s.caps.Signing:
 		return nil
 	case sh.quantum.IsSignature() && !s.caps.QuantumSigning && !s.caps.Signing:
@@ -293,9 +303,73 @@ func (s *suite) use(t *testing.T, sh shape, attrs *types.KeyAttributes, want cry
 	}
 	signer, err := s.kp.Signer(s.ctx(t), attrs)
 	if err != nil {
-		return fmt.Errorf("Signer %s: %w", sh.name, err)
+		return fmt.Errorf("get the %s signer: %w", sh.name, err)
 	}
 	return signAndVerify(sh, signer, want)
+}
+
+// decapsulate proves the ML-KEM key the backend holds under attrs recovers
+// the shared secrets encapsulated to want.
+func (s *suite) decapsulate(t *testing.T, sh shape, attrs *types.KeyAttributes, want crypto.PublicKey) error {
+	t.Helper()
+	key, err := s.fetch(s.ctx(t), sh, attrs)
+	if err != nil {
+		return fmt.Errorf("get the %s key: %w", sh.name, err)
+	}
+	dec, ok := key.(Decapsulator)
+	if !ok {
+		return fmt.Errorf("the %s key of type %T cannot decapsulate", sh.name, key)
+	}
+	return checkDecapsulation(sh.quantum, want, dec)
+}
+
+// encrypter returns the backend's encrypter for the symmetric key named
+// attrs.
+func (s *suite) encrypter(t *testing.T, attrs *types.KeyAttributes) (types.SymmetricEncrypter, error) {
+	t.Helper()
+	skp, ok := s.kp.(types.SymmetricKeyProvider)
+	if !ok {
+		return nil, fmt.Errorf("%T does not implement types.SymmetricKeyProvider", s.kp)
+	}
+	enc, err := skp.SymmetricEncrypter(s.ctx(t), attrs)
+	if err != nil {
+		return nil, fmt.Errorf("get the %s encrypter: %w", attrs.SymmetricAlgorithm, err)
+	}
+	if enc == nil {
+		return nil, fmt.Errorf("the backend returned a nil %s encrypter and no error", attrs.SymmetricAlgorithm)
+	}
+	return enc, nil
+}
+
+// symmetricMessage and symmetricAAD are what the suite encrypts under a
+// symmetric key.
+const (
+	symmetricMessage = "go-xkms backend conformance"
+	symmetricAAD     = "conformance-aad"
+)
+
+// encrypt encrypts symmetricMessage with enc, of a key of algorithm alg.
+func encrypt(alg types.SymmetricAlgorithm, enc types.SymmetricEncrypter) (*types.EncryptedData, error) {
+	sealed, err := enc.Encrypt([]byte(symmetricMessage), &types.EncryptOptions{AdditionalData: []byte(symmetricAAD)})
+	if err != nil {
+		return nil, fmt.Errorf("encrypt with %s: %w", alg, err)
+	}
+	if sealed == nil || len(sealed.Ciphertext) == 0 {
+		return nil, fmt.Errorf("encrypting with %s returned no ciphertext and no error", alg)
+	}
+	return sealed, nil
+}
+
+// decrypt decrypts with enc what encrypt returned, and checks the message.
+func decrypt(alg types.SymmetricAlgorithm, enc types.SymmetricEncrypter, sealed *types.EncryptedData) error {
+	got, err := enc.Decrypt(sealed, &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)})
+	if err != nil {
+		return fmt.Errorf("decrypt with %s: %w", alg, err)
+	}
+	if string(got) != symmetricMessage {
+		return fmt.Errorf("decrypting with %s returned %q, want %q", alg, got, symmetricMessage)
+	}
+	return nil
 }
 
 // roundTrip encrypts and decrypts a message under the symmetric key named
@@ -303,35 +377,53 @@ func (s *suite) use(t *testing.T, sh shape, attrs *types.KeyAttributes, want cry
 func (s *suite) roundTrip(t *testing.T, attrs *types.KeyAttributes) error {
 	t.Helper()
 	alg := attrs.SymmetricAlgorithm
-	skp, ok := s.kp.(types.SymmetricKeyProvider)
-	if !ok {
-		return fmt.Errorf("%T does not implement types.SymmetricKeyProvider", s.kp)
-	}
-	enc, err := skp.SymmetricEncrypter(s.ctx(t), attrs)
+	enc, err := s.encrypter(t, attrs)
 	if err != nil {
-		return fmt.Errorf("SymmetricEncrypter %s: %w", alg, err)
+		return err
 	}
-	msg := []byte("go-xkms backend conformance")
-	aad := []byte("conformance-aad")
-	sealed, err := enc.Encrypt(msg, &types.EncryptOptions{AdditionalData: aad})
+	sealed, err := encrypt(alg, enc)
 	if err != nil {
-		return fmt.Errorf("Encrypt %s: %w", alg, err)
+		return err
 	}
-	if sealed == nil || len(sealed.Ciphertext) == 0 {
-		return fmt.Errorf("Encrypt %s returned no ciphertext and no error", alg)
-	}
-	got, err := enc.Decrypt(sealed, &types.DecryptOptions{AdditionalData: aad})
-	if err != nil {
-		return fmt.Errorf("Decrypt %s: %w", alg, err)
-	}
-	if !bytes.Equal(got, msg) {
-		return fmt.Errorf("Decrypt %s returned %q, want %q", alg, got, msg)
+	if err := decrypt(alg, enc, sealed); err != nil {
+		return err
 	}
 	tampered := *sealed
 	tampered.Ciphertext = bytes.Clone(sealed.Ciphertext)
 	tampered.Ciphertext[0] ^= 0x01
-	if _, err := enc.Decrypt(&tampered, &types.DecryptOptions{AdditionalData: aad}); err == nil {
-		return fmt.Errorf("Decrypt %s accepted a tampered ciphertext", alg)
+	if _, err := enc.Decrypt(&tampered, &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)}); err == nil {
+		return fmt.Errorf("decrypting with %s accepted a tampered ciphertext", alg)
+	}
+	return nil
+}
+
+// sameKeyByUse proves that the opaque symmetric key now held under attrs is
+// the one generated encrypts with: each decrypts what the other encrypted,
+// and a second key of the shape decrypts neither. A types.SymmetricKey has
+// no operation of its own, so the encrypters stand for the keys.
+func (s *suite) sameKeyByUse(t *testing.T, sh shape, attrs *types.KeyAttributes, generated types.SymmetricEncrypter) error {
+	t.Helper()
+	alg := sh.symmetric
+	held, err := s.encrypter(t, attrs)
+	if err != nil {
+		return err
+	}
+	otherAttrs, _ := s.generate(t, sh, "keys-other", backend.KEY_TYPE_SECRET)
+	other, err := s.encrypter(t, otherAttrs)
+	if err != nil {
+		return err
+	}
+	for _, pair := range []struct{ from, to types.SymmetricEncrypter }{{generated, held}, {held, generated}} {
+		sealed, err := encrypt(alg, pair.from)
+		if err != nil {
+			return err
+		}
+		if err := decrypt(alg, pair.to, sealed); err != nil {
+			return fmt.Errorf("the key held is not the key generated: %w", err)
+		}
+		if decrypt(alg, other, sealed) == nil {
+			return fmt.Errorf("another %s key decrypts what the generated key encrypted", alg)
+		}
 	}
 	return nil
 }

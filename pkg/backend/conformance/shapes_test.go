@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -40,11 +41,15 @@ var shapeLies = map[string][]string{
 	"symmetric-opaque":          {"nothing shows the rotation changed it", "nothing shows it is the imported one", "nothing shows the export holds it"},
 	"symmetric-import-other":    {"ImportKey accepted tampered wrapped key material", "GetSymmetricKey after ImportKey returned a key other than the imported one"},
 	"symmetric-export-other":    {"ExportKeyTo aes128-gcm released a key other than the requested one"},
-	"symmetric-accepts-tamper":  {"Decrypt aes128-gcm accepted a tampered ciphertext"},
-	"symmetric-rotation-breaks": {"aes128-gcm after RotateKey: SymmetricEncrypter aes128-gcm: rotated away"},
+	"symmetric-accepts-tamper":  {"decrypting with aes128-gcm accepted a tampered ciphertext"},
+	"symmetric-rotation-breaks": {"aes128-gcm after RotateKey: get the aes128-gcm encrypter: rotated away"},
+	"symmetric-claims-hardware": {"HardwareBacked is claimed but GenerateSymmetricKey aes128-gcm released the private key"},
+	"symmetric-opaque-replaced": {"aes128-gcm after GetSymmetricKey: the key held is not the key generated: decrypt with aes128-gcm"},
+	"symmetric-opaque-shared":   {"aes128-gcm after GetSymmetricKey: another aes128-gcm key decrypts what the generated key encrypted"},
 	"quantum-rotation-noop":     {"RotateKey ML-DSA-44 left the key unchanged"},
 	"quantum-signer-other-key":  {"the signer reports a public key other than the requested key's"},
 	"quantum-get-other-kem":     {"GetKey ML-KEM-768 returned a different key from GenerateKey"},
+	"quantum-rotation-old-kem":  {"ML-KEM-768 after RotateKey: decapsulating with the ML-KEM-768 key recovered a different shared secret"},
 	"quantum-claims-import":     {"does not implement backend.ImportBackend"},
 }
 
@@ -55,7 +60,7 @@ func newShapeLiar(t *testing.T, mode string) (types.KeyProvider, types.StoreType
 	if _, ok := shapeLies[mode]; !ok {
 		t.Fatalf("no such mode %q", mode)
 	}
-	if mode[:len("quantum-")] == "quantum-" {
+	if strings.HasPrefix(mode, "quantum-") {
 		qb, err := quantum.New(storage.New())
 		if err != nil {
 			t.Fatalf("quantum.New: %v", err)
@@ -70,7 +75,11 @@ func newShapeLiar(t *testing.T, mode string) (types.KeyProvider, types.StoreType
 	if !ok {
 		t.Fatalf("symmetric.NewBackend returned a %T", kp)
 	}
-	return &symmetricLiar{Backend: sb, mode: mode}, types.StoreSoftware
+	return &symmetricLiar{
+		Backend: sb,
+		mode:    mode,
+		shared:  map[types.SymmetricAlgorithm]*types.KeyAttributes{},
+	}, types.StoreSoftware
 }
 
 // symmetricLiar is the symmetric backend with one behaviour altered as mode
@@ -79,7 +88,14 @@ type symmetricLiar struct {
 	*symmetric.Backend
 	mode    string
 	rotated bool
+
+	// shared is the first key named per algorithm, which the
+	// symmetric-opaque-shared mode encrypts with whatever key is asked for.
+	shared map[types.SymmetricAlgorithm]*types.KeyAttributes
 }
+
+// opaque reports whether the backend's keys refuse to show their bytes.
+func (l *symmetricLiar) opaque() bool { return strings.HasPrefix(l.mode, "symmetric-opaque") }
 
 func (l *symmetricLiar) Capabilities() types.Capabilities {
 	caps := l.Backend.Capabilities()
@@ -88,6 +104,8 @@ func (l *symmetricLiar) Capabilities() types.Capabilities {
 		caps.KeyAlgorithms.Symmetric = nil
 	case "symmetric-claims-signing":
 		caps.Signing = true
+	case "symmetric-claims-hardware":
+		caps.HardwareBacked, caps.SecurityLevel = true, types.SecurityLevelHigh
 	}
 	return caps
 }
@@ -110,7 +128,7 @@ func (l *symmetricLiar) GenerateSymmetricKey(ctx context.Context, attrs *types.K
 		return nil, err
 	}
 	switch {
-	case l.mode == "symmetric-opaque":
+	case l.opaque():
 		return opaqueKey{key}, nil
 	case l.mode == "symmetric-wrong-size" && attrs.SymmetricAlgorithm == types.SymmetricAES256GCM:
 		return symmetric.NewAESKey(string(types.SymmetricAES128GCM), make([]byte, 16))
@@ -124,7 +142,12 @@ func (l *symmetricLiar) GetSymmetricKey(ctx context.Context, attrs *types.KeyAtt
 		return nil, err
 	}
 	switch {
-	case l.mode == "symmetric-opaque":
+	case l.opaque():
+		if l.mode == "symmetric-opaque-replaced" {
+			if err := l.Backend.RotateKey(ctx, attrs); err != nil {
+				return nil, err
+			}
+		}
 		return opaqueKey{key}, nil
 	case l.mode == "symmetric-get-other-key" && attrs.SymmetricAlgorithm == types.SymmetricAES128GCM:
 		return symmetric.NewAESKey(string(attrs.SymmetricAlgorithm), make([]byte, 16))
@@ -135,6 +158,12 @@ func (l *symmetricLiar) GetSymmetricKey(ctx context.Context, attrs *types.KeyAtt
 func (l *symmetricLiar) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricEncrypter, error) {
 	if l.rotated {
 		return nil, errors.New("rotated away")
+	}
+	if l.mode == "symmetric-opaque-shared" {
+		if l.shared[attrs.SymmetricAlgorithm] == nil {
+			l.shared[attrs.SymmetricAlgorithm] = attrs
+		}
+		attrs = l.shared[attrs.SymmetricAlgorithm]
 	}
 	enc, err := l.Backend.SymmetricEncrypter(ctx, attrs)
 	if err == nil && l.mode == "symmetric-accepts-tamper" {
@@ -194,7 +223,18 @@ func (l *symmetricLiar) ExportKeyTo(ctx context.Context, attrs *types.KeyAttribu
 type quantumLiar struct {
 	*quantum.QuantumBackend
 	mode string
+
+	// replaced is the ML-KEM key the last rotation replaced.
+	replaced crypto.PrivateKey
 }
+
+// mixedKEM decapsulates with one key and reports another's public half.
+type mixedKEM struct {
+	conformance.Decapsulator
+	public crypto.PublicKey
+}
+
+func (m mixedKEM) Public() crypto.PublicKey { return m.public }
 
 func (l *quantumLiar) Capabilities() types.Capabilities {
 	caps := l.QuantumBackend.Capabilities()
@@ -208,6 +248,13 @@ func (l *quantumLiar) RotateKey(ctx context.Context, attrs *types.KeyAttributes)
 	if l.mode == "quantum-rotation-noop" {
 		return nil
 	}
+	if l.mode == "quantum-rotation-old-kem" && attrs.QuantumAttributes.Algorithm.IsKEM() {
+		key, err := l.QuantumBackend.GetKey(ctx, attrs)
+		if err != nil {
+			return err
+		}
+		l.replaced = key
+	}
 	return l.QuantumBackend.RotateKey(ctx, attrs)
 }
 
@@ -215,13 +262,21 @@ func (l *quantumLiar) RotateKey(ctx context.Context, attrs *types.KeyAttributes)
 func (l *quantumLiar) otherKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	other := *attrs
 	other.CN += "-other"
-	return l.QuantumBackend.GenerateKey(ctx, &other)
+	return l.GenerateKey(ctx, &other)
 }
 
 func (l *quantumLiar) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	key, err := l.QuantumBackend.GetKey(ctx, attrs)
 	if err == nil && l.mode == "quantum-get-other-kem" && attrs.QuantumAttributes.Algorithm.IsKEM() {
 		return l.otherKey(ctx, attrs)
+	}
+	if err == nil && l.replaced != nil && attrs.QuantumAttributes.Algorithm.IsKEM() {
+		old, decapsulates := l.replaced.(conformance.Decapsulator)
+		current, ok := key.(interface{ Public() crypto.PublicKey })
+		if !ok || !decapsulates {
+			return nil, errors.New("the rotated key is not an ML-KEM key")
+		}
+		return mixedKEM{Decapsulator: old, public: current.Public()}, nil
 	}
 	return key, err
 }
@@ -248,5 +303,34 @@ func runShapeLiar(t *testing.T, mode string) {
 	conformance.Run(t, conformance.Target{
 		StoreType: storeType,
 		New:       func(*testing.T) types.KeyProvider { return kp },
+	})
+}
+
+// opaqueBackend is the symmetric backend of a device that never shows a key
+// and neither rotates nor exchanges nor seals under one.
+type opaqueBackend struct{ types.SymmetricKeyProvider }
+
+func (b opaqueBackend) Capabilities() types.Capabilities {
+	caps := withoutExchange(b.SymmetricKeyProvider.Capabilities())
+	caps.KeyRotation, caps.Sealing = false, false
+	caps.HardwareBacked, caps.SecurityLevel = true, types.SecurityLevelHigh
+	return caps
+}
+
+func (opaqueBackend) RotateKey(context.Context, *types.KeyAttributes) error {
+	return backend.ErrOperationNotSupported
+}
+
+// TestConformance_OpaqueSymmetricKeys passes a backend whose symmetric keys
+// do not show their bytes: the suite tells them apart by use.
+func TestConformance_OpaqueSymmetricKeys(t *testing.T) {
+	kp, storeType := newShapeLiar(t, "symmetric-opaque")
+	skp, ok := kp.(types.SymmetricKeyProvider)
+	if !ok {
+		t.Fatalf("%T generates no symmetric key", kp)
+	}
+	conformance.Run(t, conformance.Target{
+		StoreType: storeType,
+		New:       func(*testing.T) types.KeyProvider { return opaqueBackend{skp} },
 	})
 }

@@ -18,6 +18,9 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -28,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 // attestationNonceSize is the size of the challenge the Attestation section
@@ -40,29 +44,35 @@ func (s *suite) hardwareBacked(t *testing.T) {
 	if !s.caps.HardwareBacked {
 		return
 	}
-	sh, ok := s.firstShape()
+	sh, ok := s.anyShape()
 	if !ok {
 		t.Fatal("conformance: no declared key shape to drive HardwareBacked")
 	}
-	attrs, key := s.generate(t, sh, "hardware", backend.KEY_TYPE_SIGNING)
-	if releasesPrivateKey(key) {
-		t.Fatalf("conformance: HardwareBacked is claimed but GenerateKey %s released the private key (%T)", sh.name, key)
+	attrs, key, _ := s.generateKey(t, sh, "hardware", backend.KEY_TYPE_SIGNING)
+	if releasesKey(key) {
+		t.Fatalf("conformance: HardwareBacked is claimed but %s %s released the private key (%T)", sh.op("GenerateKey"), sh.name, key)
 	}
-	got, err := s.kp.GetKey(s.ctx(t), attrs)
+	got, err := s.fetch(s.ctx(t), sh, attrs)
 	if err != nil {
-		t.Fatalf("conformance: GetKey %s: %v", sh.name, err)
+		t.Fatalf("conformance: %s %s: %v", sh.op("GetKey"), sh.name, err)
 	}
-	if releasesPrivateKey(got) {
-		t.Fatalf("conformance: HardwareBacked is claimed but GetKey %s released the private key (%T)", sh.name, got)
+	if releasesKey(got) {
+		t.Fatalf("conformance: HardwareBacked is claimed but %s %s released the private key (%T)", sh.op("GetKey"), sh.name, got)
 	}
 }
 
-// releasesPrivateKey reports whether key holds private key material in the
-// clear rather than a handle to it.
-func releasesPrivateKey(key crypto.PrivateKey) bool {
-	switch key.(type) {
-	case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey, *ed25519.PrivateKey:
+// releasesKey reports whether key holds private or symmetric key material in
+// the clear rather than a handle to it. It knows the standard library's
+// private keys and a types.SymmetricKey whose Raw returns the key.
+func releasesKey(key any) bool {
+	switch k := key.(type) {
+	case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey, *ed25519.PrivateKey,
+		*mldsa.PrivateKey, *mlkem.DecapsulationKey768, *mlkem.DecapsulationKey1024:
 		return true
+	case types.SymmetricKey:
+		raw, err := k.Raw()
+		defer secure.Wipe(raw)
+		return err == nil
 	}
 	return false
 }
@@ -95,21 +105,32 @@ func (s *suite) attestation(t *testing.T) {
 		}
 		return
 	}
-	sh, ok := s.firstShape()
-	if !ok {
-		t.Fatal("conformance: no declared key shape to drive Attestation")
-	}
 	nonce := make([]byte, attestationNonceSize)
 	if _, err := rand.Read(nonce); err != nil {
 		t.Fatalf("conformance: attestation nonce: %v", err)
 	}
 
 	if !s.caps.Attestation {
+		sh, ok := s.anyShape()
+		if !ok {
+			t.Fatal("conformance: no declared key shape to drive the Attestation denial")
+		}
 		attrs, _ := s.generate(t, sh, "noattest", backend.KEY_TYPE_SIGNING)
 		if _, err := attester.AttestKey(s.ctx(t), attrs, nonce); !IsUnsupported(err) {
 			t.Fatalf("conformance: Attestation is denied but AttestKey returned %v, want the typed unsupported error", err)
 		}
 		return
+	}
+
+	sh, ok := s.firstShape()
+	if !ok {
+		// An ML-DSA key is the only other one whose identity is a public key
+		// a statement can name.
+		shapes := s.quantumShapes(s.caps.KeyAlgorithms.MLDSA)
+		if len(shapes) == 0 {
+			t.Fatal("conformance: Attestation is claimed but KeyAlgorithms declares no signing key to attest")
+		}
+		sh = shapes[0]
 	}
 
 	t.Run("MissingKey", func(t *testing.T) {
@@ -123,7 +144,7 @@ func (s *suite) attestation(t *testing.T) {
 	})
 
 	t.Run(sh.name, func(t *testing.T) {
-		attrs, key := s.generate(t, sh, "attest", backend.KEY_TYPE_SIGNING)
+		attrs, pub := s.generate(t, sh, "attest", backend.KEY_TYPE_SIGNING)
 		statement, err := attester.AttestKey(s.ctx(t), attrs, nonce)
 		if err != nil {
 			t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
@@ -132,7 +153,7 @@ func (s *suite) attestation(t *testing.T) {
 		if check == nil {
 			check = CheckAttestationStatement
 		}
-		if err := check(statement, publicKey(t, key), nonce); err != nil {
+		if err := check(statement, pub, nonce); err != nil {
 			t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
 		}
 	})
@@ -194,17 +215,21 @@ func (s *suite) ecies(t *testing.T) {
 		if !encrypts && !decrypts {
 			return
 		}
-		sh, ok := s.firstShape()
-		if !ok {
-			t.Fatal("conformance: no declared key shape to drive the ECIES denial")
-		}
-		attrs, key := s.generate(t, sh, "noecies", backend.KEY_TYPE_ENCRYPTION)
 		if encrypts {
-			if _, err := encrypter.EncryptECIES(publicKey(t, key), plaintext, aad); !IsUnsupported(err) {
+			recipient, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatalf("conformance: generate an ECIES recipient: %v", err)
+			}
+			if _, err := encrypter.EncryptECIES(&recipient.PublicKey, plaintext, aad); !IsUnsupported(err) {
 				t.Fatalf("conformance: ECIES is denied but EncryptECIES returned %v, want the typed unsupported error", err)
 			}
 		}
 		if decrypts {
+			sh, ok := s.anyShape()
+			if !ok {
+				t.Fatal("conformance: no declared key shape to drive the ECIES denial")
+			}
+			attrs, _ := s.generate(t, sh, "noecies", backend.KEY_TYPE_ENCRYPTION)
 			if _, err := decrypter.DecryptECIES(attrs, plaintext, aad); !IsUnsupported(err) {
 				t.Fatalf("conformance: ECIES is denied but DecryptECIES returned %v, want the typed unsupported error", err)
 			}
@@ -226,9 +251,9 @@ func (s *suite) ecies(t *testing.T) {
 		}
 		driven = true
 		t.Run(sh.name, func(t *testing.T) {
-			attrs, key := s.generate(t, sh, "ecies", backend.KEY_TYPE_ENCRYPTION)
+			attrs, pub := s.generate(t, sh, "ecies", backend.KEY_TYPE_ENCRYPTION)
 			other, _ := s.generate(t, sh, "ecies-other", backend.KEY_TYPE_ENCRYPTION)
-			ciphertext, err := encrypter.EncryptECIES(publicKey(t, key), plaintext, aad)
+			ciphertext, err := encrypter.EncryptECIES(pub, plaintext, aad)
 			if err != nil {
 				t.Fatalf("conformance: EncryptECIES %s: %v", sh.name, err)
 			}
