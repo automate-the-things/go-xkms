@@ -1269,54 +1269,6 @@ coverage-race-rest: check-insecure-tls
 	fi
 	@echo "$(GREEN)$(BOLD)✓ Race detector, packages outside the coverage shards, passed$(RESET)"
 
-# AFFECTED_PKGS is the selection of affected-pkgs and test-affected: package
-# patterns separated by spaces (./pkg/a ./cmd/b).
-AFFECTED_PKGS ?=
-# affected_pkg_list prints affected-pkgs' list. $(1) is race_rest_pkg_list's
-# directory, whose module.pkgs is what the shards and race-rest run together.
-# Discovery fails closed, and a selection with no package of the module lists
-# every package, never none.
-affected_pkg_list = { $(call race_rest_pkg_list,$(1)); } > /dev/null; _af_pkgs=; \
-	case " $(strip $(AFFECTED_PKGS)) " in "  " | *" ./... "*) ;; *) \
-		_af_sel=$$($(GO) list -e -tags="$(call go_tags,$(COVERAGE_UNIT_TAGS))" $(AFFECTED_PKGS)) || { echo "go list $(AFFECTED_PKGS) failed" >&2; exit 1; }; \
-		_af_pkgs=$$(printf "%s\n" "$$_af_sel" | LC_ALL=C sort -u | LC_ALL=C comm -12 - $(1)/module.pkgs); \
-		[ -n "$$_af_pkgs" ] || echo "no package of $(AFFECTED_PKGS) is in the module: every package runs" >&2 ;; \
-	esac; \
-	if [ -n "$$_af_pkgs" ]; then printf "%s\n" "$$_af_pkgs"; else cat $(1)/module.pkgs; fi
-.PHONY: affected-pkgs test-affected
-## affected-pkgs: Print the packages test-affected runs: those of AFFECTED_PKGS
-## that the coverage shards or coverage-race-rest run, or every one of them
-## when AFFECTED_PKGS is empty, holds ./... or names none of them
-affected-pkgs:
-	@mkdir -p $(COVERAGE_SHARD_DIR)
-	@$(call affected_pkg_list,$(COVERAGE_SHARD_DIR))
-
-## test-affected: Run the packages of AFFECTED_PKGS (affected-pkgs) under -race
-## with the coverage shards' tags, flags and environment, without a
-## coverprofile: a short pull request run's unit tests (#3841). test-go does
-## not fit: it runs without BACKEND_TAGS and leaves internal/... out. The pkcs11
-## tag needs a SoftHSM2 token at slot 0 (SOFTHSM2_CONF).
-test-affected: check-insecure-tls
-	@mkdir -p $(COVERAGE_SHARD_DIR)
-	@{ $(call affected_pkg_list,$(COVERAGE_SHARD_DIR)); } > $(COVERAGE_SHARD_DIR)/affected.pkgs
-	@if [ ! -s $(COVERAGE_SHARD_DIR)/affected.pkgs ]; then \
-		echo "$(RED)✗ test-affected lists no packages$(RESET)"; exit 1; \
-	fi
-	@echo "$(CYAN)$(BOLD)→ Unit tests of the touched packages: $$(wc -l < $(COVERAGE_SHARD_DIR)/affected.pkgs) packages$(RESET)"
-	@bash -c 'set -o pipefail; \
-	$(GO) test $(TEST_FLAGS_BACKENDS) $$(cat $(COVERAGE_SHARD_DIR)/affected.pkgs) \
-		2>&1 | tee $(COVERAGE_SHARD_DIR)/affected.log; \
-	EXIT_CODE=$${PIPESTATUS[0]}; \
-	if [ $$EXIT_CODE -ne 0 ]; then \
-		echo "$(RED)$(BOLD)✗ Unit tests of the touched packages failed with exit code $$EXIT_CODE$(RESET)"; \
-		grep -E "FAIL|panic" $(COVERAGE_SHARD_DIR)/affected.log | head -20; \
-		exit $$EXIT_CODE; \
-	fi'
-	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
-		git status --porcelain; echo "make test-affected left the tree dirty (#454)"; exit 1; \
-	fi
-	@echo "$(GREEN)$(BOLD)✓ Unit tests of the touched packages passed$(RESET)"
-
 ## backend-stub-pkgs: Print the packages test-backend-stubs runs (each holds a
 ## file built only without one of BACKEND_TAGS)
 backend-stub-pkgs:
@@ -6232,3 +6184,51 @@ deps-latest:
 	  V=$$(go list -m -versions "$$m" 2>/dev/null | tr " " "\n" | tail -1); \
 	  if [ -n "$$V" ] && [ "$$V" != "$$m" ]; then go get "$$m@$$V" || exit 1; fi; \
 	done; go mod tidy'
+
+# AFFECTED_PKGS is the selection of affected-pkgs and test-affected: package
+# patterns separated by spaces (./pkg/a ./cmd/b).
+AFFECTED_PKGS ?=
+# affected_pkg_list prints affected-pkgs' list. $(1) is race_rest_pkg_list's
+# directory, whose module.pkgs is what the shards and race-rest run together.
+# Discovery fails closed, and a selection with no package of the module lists
+# every package, never none.
+affected_pkg_list = { $(call race_rest_pkg_list,$(1)); } > /dev/null; _af_pkgs=; \
+	case " $(strip $(AFFECTED_PKGS)) " in "  " | *" ./... "*) ;; *) \
+		_af_sel=$$($(GO) list -e -tags="$(call go_tags,$(COVERAGE_UNIT_TAGS))" $(AFFECTED_PKGS)) || { echo "go list $(AFFECTED_PKGS) failed" >&2; exit 1; }; \
+		_af_pkgs=$$(printf "%s\n" "$$_af_sel" | LC_ALL=C sort -u | LC_ALL=C comm -12 - $(1)/module.pkgs); \
+		[ -n "$$_af_pkgs" ] || echo "no package of $(AFFECTED_PKGS) is in the module: every package runs" >&2 ;; \
+	esac; \
+	if [ -n "$$_af_pkgs" ]; then printf "%s\n" "$$_af_pkgs"; else cat $(1)/module.pkgs; fi
+.PHONY: affected-pkgs test-affected
+## affected-pkgs: Print the packages test-affected runs: those of AFFECTED_PKGS
+## that the coverage shards or coverage-race-rest run, or every one of them
+## when AFFECTED_PKGS is empty, holds ./... or names none of them
+affected-pkgs:
+	@mkdir -p $(COVERAGE_SHARD_DIR)
+	@$(call affected_pkg_list,$(COVERAGE_SHARD_DIR))
+
+## test-affected: Run the packages of AFFECTED_PKGS (affected-pkgs) under -race
+## with the coverage shards' tags, flags and environment, without a
+## coverprofile: a short pull request run's unit tests (#3841). test-go does
+## not fit: it runs without BACKEND_TAGS and leaves internal/... out. The pkcs11
+## tag needs a SoftHSM2 token at slot 0 (SOFTHSM2_CONF).
+test-affected: check-insecure-tls
+	@mkdir -p $(COVERAGE_SHARD_DIR)
+	@{ $(call affected_pkg_list,$(COVERAGE_SHARD_DIR)); } > $(COVERAGE_SHARD_DIR)/affected.pkgs
+	@if [ ! -s $(COVERAGE_SHARD_DIR)/affected.pkgs ]; then \
+		echo "$(RED)✗ test-affected lists no packages$(RESET)"; exit 1; \
+	fi
+	@echo "$(CYAN)$(BOLD)→ Unit tests of the touched packages: $$(wc -l < $(COVERAGE_SHARD_DIR)/affected.pkgs) packages$(RESET)"
+	@bash -c 'set -o pipefail; \
+	$(GO) test $(TEST_FLAGS_BACKENDS) $$(cat $(COVERAGE_SHARD_DIR)/affected.pkgs) \
+		2>&1 | tee $(COVERAGE_SHARD_DIR)/affected.log; \
+	EXIT_CODE=$${PIPESTATUS[0]}; \
+	if [ $$EXIT_CODE -ne 0 ]; then \
+		echo "$(RED)$(BOLD)✗ Unit tests of the touched packages failed with exit code $$EXIT_CODE$(RESET)"; \
+		grep -E "FAIL|panic" $(COVERAGE_SHARD_DIR)/affected.log | head -20; \
+		exit $$EXIT_CODE; \
+	fi'
+	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
+		git status --porcelain; echo "make test-affected left the tree dirty (#454)"; exit 1; \
+	fi
+	@echo "$(GREEN)$(BOLD)✓ Unit tests of the touched packages passed$(RESET)"
