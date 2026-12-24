@@ -25,6 +25,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/miekg/pkcs11"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -159,4 +160,82 @@ func TestListKeys_GeneratedKeyReportsSealedRegardlessOfRequestedExportable(t *te
 	_, err = b.ExportKey(ctx, ka, tokenOAEPAlgorithm)
 	assert.ErrorIs(t, err, backend.ErrKeyNotExportable,
 		"the round-tripped attributes must refuse export exactly as the token does")
+}
+
+// TestListKeys_ListsSecretKeys proves an AES key generated on the token is
+// listed beside the private keys, under attributes that find it again.
+func TestListKeys_ListsSecretKeys(t *testing.T) {
+	b := newProvisionedBackend(t, "list-keys-secret")
+	ctx := context.Background()
+
+	_, err := b.GenerateRSA(&types.KeyAttributes{
+		CN:            "list-beside-rsa",
+		KeyType:       backend.KEY_TYPE_TLS,
+		KeyAlgorithm:  x509.RSA,
+		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
+		StoreType:     backend.STORE_PKCS11,
+	})
+	require.NoError(t, err)
+
+	algorithms := map[int]types.SymmetricAlgorithm{
+		128: types.SymmetricAES128GCM,
+		192: types.SymmetricAES192GCM,
+		256: types.SymmetricAES256GCM,
+	}
+	for bits, algorithm := range algorithms {
+		_, err := b.GenerateSecretKey(&types.KeyAttributes{
+			CN:                 string(algorithm) + ".v1",
+			KeyType:            types.KeyTypeSecret,
+			SymmetricAlgorithm: algorithm,
+			StoreType:          backend.STORE_PKCS11,
+		}, bits)
+		require.NoError(t, err)
+	}
+
+	listed, err := b.ListKeys(ctx)
+	require.NoError(t, err)
+	require.Len(t, listed, 1+len(algorithms))
+	assert.Equal(t, x509.RSA, listedAttrsByCN(t, listed, "list-beside-rsa").KeyAlgorithm)
+
+	for _, algorithm := range algorithms {
+		ka := listedAttrsByCN(t, listed, string(algorithm)+".v1")
+		assert.Equal(t, algorithm, ka.SymmetricAlgorithm)
+		assert.Equal(t, types.KeyTypeSecret, ka.KeyType)
+		assert.True(t, ka.Sensitive)
+		assert.False(t, ka.Exportable)
+
+		handle, err := b.FindSecretKey(ka)
+		require.NoError(t, err, "the listed attributes must address the key")
+		assert.NotZero(t, handle)
+	}
+}
+
+// TestReadListedKey_UnreadableKeyIsAnError reads a key object that is gone, as
+// one destroyed between the search and the read is: the token's refusal is
+// returned, never an entry left out.
+func TestReadListedKey_UnreadableKeyIsAnError(t *testing.T) {
+	b := newProvisionedBackend(t, "list-keys-unreadable")
+	handle, err := b.GenerateSecretKey(&types.KeyAttributes{
+		CN:                 "gone",
+		KeyType:            types.KeyTypeSecret,
+		SymmetricAlgorithm: types.SymmetricAES256GCM,
+		StoreType:          backend.STORE_PKCS11,
+	}, 256)
+	require.NoError(t, err)
+
+	for _, class := range []uint{pkcs11.CKO_PRIVATE_KEY, pkcs11.CKO_SECRET_KEY} {
+		err = b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+			if class == pkcs11.CKO_PRIVATE_KEY {
+				if err := b.p11ctx.DestroyObject(session, handle); err != nil {
+					return err
+				}
+			}
+			ka, err := b.readListedKey(session, handle, class)
+			assert.Nil(t, ka)
+			return err
+		})
+		var ckErr pkcs11.Error
+		require.ErrorAs(t, err, &ckErr)
+		assert.Equal(t, pkcs11.Error(pkcs11.CKR_OBJECT_HANDLE_INVALID), ckErr)
+	}
 }

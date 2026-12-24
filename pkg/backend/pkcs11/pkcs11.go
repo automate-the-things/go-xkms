@@ -500,9 +500,10 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	return b.DeleteKey(context.Background(), attrs)
 }
 
-// ListKeys returns attributes for all keys managed by this backend.
-// It enumerates all private key objects on the PKCS#11 token and returns
-// their key attributes including algorithm type and PIV slot mapping.
+// ListKeys returns the attributes of every private key and every secret key
+// object on the token: algorithm, PIV slot mapping and the token's own
+// exportability record. A key whose attributes cannot be read fails the
+// listing, so a list without an error is the whole list.
 func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -513,65 +514,105 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 
 	var results []*types.KeyAttributes
 	err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		handles, err := b.findAllObjects(session, []*pkcs11.Attribute{
-			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
-			pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
-		})
-		if err != nil {
-			return &errs.Wrapped{Msg: "list keys", Err: err}
-		}
-
-		for _, h := range handles {
-			readAttrs, err := b.p11ctx.GetAttributeValue(session, h, []*pkcs11.Attribute{
-				pkcs11.NewAttribute(pkcs11.CKA_ID, nil),
-				pkcs11.NewAttribute(pkcs11.CKA_LABEL, nil),
-				pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, nil),
+		for _, class := range []uint{pkcs11.CKO_PRIVATE_KEY, pkcs11.CKO_SECRET_KEY} {
+			handles, err := b.findAllObjects(session, []*pkcs11.Attribute{
+				pkcs11.NewAttribute(pkcs11.CKA_CLASS, class),
+				pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
 			})
-			if err != nil || len(readAttrs) < 3 {
-				continue
+			if err != nil {
+				return &errs.Wrapped{Msg: "list keys", Err: err}
 			}
-
-			ka := &types.KeyAttributes{
-				StoreType: types.StorePKCS11,
-			}
-
-			// Map CKA_ID to PIV slot if applicable
-			if len(readAttrs[0].Value) == 1 {
-				if slot, ok := pivpkcs11.CKAIDToPIVSlot(readAttrs[0].Value[0]); ok {
-					ka.PIVSlot = string(slot)
+			for _, h := range handles {
+				ka, err := b.readListedKey(session, h, class)
+				if err != nil {
+					return &errs.Wrapped{Msg: "list keys", Err: err}
 				}
+				results = append(results, ka)
 			}
-
-			decodeListedLabel(ka, ckULong(readAttrs[2].Value), string(readAttrs[1].Value))
-
-			// CKA_EXTRACTABLE and CKA_SENSITIVE are the token's own record of
-			// whether this key may ever be wrapped out and whether its value
-			// may ever be disclosed in plaintext (PKCS#11 3.2 Table 30) --
-			// the hardware source of truth, not a value this backend keeps a
-			// parallel copy of. readBoolAttribute reads each one on its own,
-			// so a token that does not implement one of them still reports
-			// the other correctly rather than dropping the whole key from
-			// the list. An attribute the token declines to disclose is
-			// reported as false, understating rather than overstating what
-			// the token guarantees (see readBoolAttribute).
-			extractable, err := b.readBoolAttribute(session, h, pkcs11.CKA_EXTRACTABLE)
-			if err != nil {
-				return &errs.Wrapped{Msg: "list keys: read CKA_EXTRACTABLE", Err: err}
-			}
-			ka.Exportable = extractable
-
-			sensitive, err := b.readBoolAttribute(session, h, pkcs11.CKA_SENSITIVE)
-			if err != nil {
-				return &errs.Wrapped{Msg: "list keys: read CKA_SENSITIVE", Err: err}
-			}
-			ka.Sensitive = sensitive
-
-			results = append(results, ka)
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}
 
-	return results, err
+// readListedKey reads the attributes ListKeys reports for the key object h of
+// the given CKA_CLASS.
+func (b *Backend) readListedKey(session pkcs11.SessionHandle, h pkcs11.ObjectHandle, class uint) (*types.KeyAttributes, error) {
+	readAttrs, err := b.p11ctx.GetAttributeValue(session, h, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_ID, nil),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, nil),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, nil),
+	})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "read key attributes", Err: err}
+	}
+
+	ka := &types.KeyAttributes{
+		StoreType: types.StorePKCS11,
+	}
+	keyType, label := ckULong(readAttrs[2].Value), string(readAttrs[1].Value)
+
+	if class == pkcs11.CKO_SECRET_KEY {
+		if err := b.decodeListedSecretKey(session, h, ka, keyType, label); err != nil {
+			return nil, err
+		}
+	} else {
+		// Map CKA_ID to PIV slot if applicable
+		if len(readAttrs[0].Value) == 1 {
+			if slot, ok := pivpkcs11.CKAIDToPIVSlot(readAttrs[0].Value[0]); ok {
+				ka.PIVSlot = string(slot)
+			}
+		}
+		decodeListedLabel(ka, keyType, label)
+	}
+
+	// CKA_EXTRACTABLE and CKA_SENSITIVE are the token's own record of
+	// whether this key may ever be wrapped out and whether its value
+	// may ever be disclosed in plaintext (PKCS#11 3.2 Table 30) --
+	// the hardware source of truth, not a value this backend keeps a
+	// parallel copy of. readBoolAttribute reads each one on its own,
+	// so a token that does not implement one of them still reports
+	// the other correctly. An attribute the token declines to disclose is
+	// reported as false, understating rather than overstating what
+	// the token guarantees (see readBoolAttribute).
+	ka.Exportable, err = b.readBoolAttribute(session, h, pkcs11.CKA_EXTRACTABLE)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "read CKA_EXTRACTABLE", Err: err}
+	}
+	ka.Sensitive, err = b.readBoolAttribute(session, h, pkcs11.CKA_SENSITIVE)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "read CKA_SENSITIVE", Err: err}
+	}
+	return ka, nil
+}
+
+// decodeListedSecretKey populates ka from a secret key object. CKA_KEY_TYPE
+// names AES without its size, so an AES key's algorithm is told by
+// CKA_VALUE_LEN; a secret key of another type carries no algorithm.
+func (b *Backend) decodeListedSecretKey(session pkcs11.SessionHandle, h pkcs11.ObjectHandle, ka *types.KeyAttributes, keyType uint, label string) error {
+	ka.KeyType = types.KeyTypeSecret
+	decodeListedLabel(ka, keyType, label)
+	ka.CN = keyIDToCN(ka.CN, x509.UnknownPublicKeyAlgorithm)
+	if keyType != pkcs11.CKK_AES {
+		return nil
+	}
+
+	length, err := b.p11ctx.GetAttributeValue(session, h, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_VALUE_LEN, nil),
+	})
+	if err != nil {
+		return &errs.Wrapped{Msg: "read CKA_VALUE_LEN", Err: err}
+	}
+	bits := int(ckULong(length[0].Value)) * 8
+	for algorithm := range aesGCMAlgorithms {
+		if algorithm.KeySize() == bits {
+			ka.SymmetricAlgorithm = algorithm
+		}
+	}
+	return nil
 }
 
 // ckULong decodes a CK_ULONG attribute value. PKCS#11 returns these as the
