@@ -180,6 +180,11 @@ func Permissions() map[string]qrdbsdk.Permission {
 		"PermissionUsersDelete":        qrdbsdk.PermissionUsersDelete,
 		"PermissionUsersEnable":        qrdbsdk.PermissionUsersEnable,
 		"PermissionUsersDisable":       qrdbsdk.PermissionUsersDisable,
+		"PermissionRolesCreate":        qrdbsdk.PermissionRolesCreate,
+		"PermissionRolesList":          qrdbsdk.PermissionRolesList,
+		"PermissionRolesRead":          qrdbsdk.PermissionRolesRead,
+		"PermissionRolesUpdate":        qrdbsdk.PermissionRolesUpdate,
+		"PermissionRolesDelete":        qrdbsdk.PermissionRolesDelete,
 	}
 }
 

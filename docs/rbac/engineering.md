@@ -198,7 +198,7 @@ legacy per-transport listeners, including `pkg/api/quic`, were removed
 wholesale) and rejecting a raw string literal or an unknown constant name
 (see Test strategy). `internal/authzscan.Scan` covers the per-call-site
 transports — gRPC's `s.authorize(...)` calls, REST's `routes.go` route-table
-helper calls, and `pkg/acme/admin`'s `adminRoute`/`tenantRoute`/`tenantCrossRoute`
+helper calls, and `pkg/acme/admin`'s `adminRoute`/`tenantRoute`/`tenantPermissionRoute`
 route-table entries (`pkg/acme/admin/routes.go:97-174`) —
 `internal/authzscan.ScanMap` covers the `handle(...)` registrations in MCP's
 `rpcMethods` table directly, and `pkg/api/authz_consistency_test` cross-checks all three
