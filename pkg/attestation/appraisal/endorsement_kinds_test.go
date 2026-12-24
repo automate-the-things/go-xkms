@@ -14,6 +14,8 @@
 package appraisal
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -142,34 +144,47 @@ func TestAppraiser_StoredEKRootNeedsARegisteredFormat(t *testing.T) {
 }
 
 // A launch log is judged only while its format is registered. One that is not
-// passes no check and is not taken as proof of the launches it lists.
+// passes no check, is not taken as proof of the launches it lists, and leaves
+// the launch register to the event log's replay.
 func TestAppraiser_LaunchLogNeedsItsFormat(t *testing.T) {
 	w := newHostWorld(t)
 	log, launched := realLaunchLog(t)
-	pcrs := map[uint32][]byte{16: launched}
+	bootLog, boot := appraisaltest.BootEventLog([]appraisaltest.LogEvent{
+		{PCR: 0, Digest: bytes.Repeat([]byte{0x01}, sha256.Size)},
+	})
+	pcrs := map[uint32][]byte{0: boot[0], 16: launched}
 	w.putReferenceValues(t, "launch-one", pcrs)
 	ev := w.hostEvidence(t, pcrs, "launch-one")
 	ev.PCRBank, ev.LaunchPCRs, ev.LaunchLog = "sha256", []uint32{16}, log
+	ev.EventLog = bootLog
+	req := launchQuoteRequest(ev, log)
+	req.EventLog = bootLog
 
 	reg := format.NewRegistry()
 	require.NoError(t, reg.Register(LaunchLogEntry()))
 	w.app = w.reopen(t, reg)
-	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, log))
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
 	require.NoError(t, err)
 	require.Equal(t, AppraisalPass, launchLogCheck(t, result.Checks).Outcome)
+	require.Equal(t, AppraisalPass, outcomeOf(result, AppraisalCheckEventLog))
+	host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+	require.NoError(t, err)
+	require.Nil(t, failureOf(host, AppraisalCheckEventLog))
 
 	w.app = w.reopen(t, formatsAnchoring(t, string(EndorsementAKRoot)))
-	result, err = w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, log))
+	result, err = w.app.AppraiseQuote(w.ctx, w.tenant, req)
 	require.NoError(t, err)
 	assert.False(t, result.Verified)
 	check := launchLogCheck(t, result.Checks)
 	assert.Equal(t, AppraisalAbsent, check.Outcome)
 	assert.Contains(t, check.Reason, string(LaunchLogFormat))
+	assert.Equal(t, AppraisalForged, outcomeOf(result, AppraisalCheckEventLog))
 
-	host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+	host, err = w.app.AppraiseHost(w.ctx, w.tenant, ev)
 	require.NoError(t, err)
 	assert.False(t, host.Verified)
 	assert.Empty(t, host.LaunchEntries)
+	assert.NotNil(t, failureOf(host, AppraisalCheckEventLog))
 }
 
 // reference-signer is the kind of the key that signs reference values, never

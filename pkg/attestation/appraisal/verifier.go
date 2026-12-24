@@ -717,8 +717,8 @@ func (a *Appraiser) anchorsKind(kind EndorsementKind) bool {
 
 // registeredLaunchLog returns host as the Appraiser may judge it. A launch
 // log is judged only while LaunchLogFormat is registered: with a format
-// registry that does not hold it, the returned evidence carries no log, so it
-// proves no launch and excludes no register, and the check says why.
+// registry without it, the returned evidence has no log and names no launch
+// register, so it proves no launch and excludes none, and the check says why.
 func (a *Appraiser) registeredLaunchLog(host *HostEvidence) (*HostEvidence, []AppraisalCheck) {
 	if host == nil || host.LaunchLog == nil || a.formats == nil {
 		return host, nil
@@ -728,7 +728,7 @@ func (a *Appraiser) registeredLaunchLog(host *HostEvidence) (*HostEvidence, []Ap
 		return host, nil
 	}
 	judged := *host
-	judged.LaunchLog = nil
+	judged.LaunchLog, judged.LaunchPCRs = nil, nil
 	return &judged, []AppraisalCheck{absentCheck(AppraisalCheckLaunchLog, "not evaluated: "+err.Error())}
 }
 
