@@ -201,6 +201,92 @@ func TestAttestationAppraiseCmd_Stages(t *testing.T) {
 	assert.Len(t, got.BootStages, 1)
 }
 
+// The IMA list is sent byte for byte, an empty file as an empty list and no
+// flag as no list.
+func TestAttestationAppraiseCmd_SendsIMALog(t *testing.T) {
+	ev := writeAppraiseEvidence(t)
+	dir := t.TempDir()
+	list := []byte{0x0a, 0x00, 0x00, 0x00, 0xff, '\n'}
+	for name, tc := range map[string]struct {
+		path string
+		want []byte
+	}{
+		"list":   {writeAppraiseFile(t, dir, "ima.bin", list), list},
+		"empty":  {writeAppraiseFile(t, dir, "empty.bin", nil), []byte{}},
+		"absent": {"", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			flags := appraiseFlags(ev)
+			if tc.path != "" {
+				flags["ima-log"] = tc.path
+			}
+			mock := &mockAppraiseClient{}
+			_, _, code := runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, flags)
+			assert.Equal(t, -1, code)
+			require.Equal(t, 1, mock.calls)
+			// Equal keeps a nil slice apart from an empty one only through
+			// the interface comparison, so nil is asserted on its own.
+			assert.Equal(t, tc.want == nil, mock.last.IMALog == nil)
+			assert.Equal(t, string(tc.want), string(mock.last.IMALog))
+		})
+	}
+
+	flags := appraiseFlags(ev)
+	flags["ima-log"] = filepath.Join(dir, "missing.bin")
+	mock := &mockAppraiseClient{}
+	_, _, code := runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, flags)
+	assert.Equal(t, 1, code)
+	assert.Zero(t, mock.calls, "nothing is sent when the list cannot be read")
+}
+
+// The os claims are printed, and no text of the measured machine breaks a
+// line or reaches the terminal unquoted.
+func TestAttestationAppraiseCmd_PrintsOSClaims(t *testing.T) {
+	ev := writeAppraiseEvidence(t)
+	mock := &mockAppraiseClient{result: &client.AttestationAppraisalResult{
+		Verified: true,
+		Checks: []client.AttestationAppraisalCheck{
+			{Name: "ima-log", Outcome: "absent", Reason: "unknown file /tmp/\u202egnp.sh"},
+		},
+		IMAMeasurements: &client.AttestationIMAMeasurements{
+			Class: "declared", Unanchored: true, Entries: 9, Proven: 4, Unjudged: 3, OtherRegister: 2,
+			Matched: 1, Excused: 5, BootAggregate: "matched",
+			Forged:               []string{"/bin/a\nAppraisal: verified"},
+			Unknown:              []string{"/bin/\x1b[2Jb"},
+			Uncompared:           []string{"/bin/\u202ec"},
+			Violations:           6,
+			ViolationPathsListed: []string{"/var/log/d"},
+			Omitted:              7,
+			UnsupportedTemplate:  "ima-\rbuf",
+		},
+		IMAPolicyExceptions: []string{"/var/lib/"},
+	}}
+	stdout, _, code := runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	for _, line := range []string{
+		`Check ima-log: absent: "unknown file /tmp/\u202egnp.sh"`,
+		`IMA list: declared, unanchored (no verified quote proves it)`,
+		`IMA entries: 9 (proven 4, unjudged 3, of another register 2)`,
+		`IMA files: matched 1, excused 5`,
+		`IMA boot aggregate: matched`,
+		`IMA unsupported template: "ima-\rbuf"`,
+		`IMA forged file: "/bin/a\nAppraisal: verified"`,
+		`IMA unknown file: "/bin/\x1b[2Jb"`,
+		`IMA uncompared file: "/bin/\u202ec"`,
+		`IMA violations: 6`,
+		`IMA violation path, unproven: "/var/log/d"`,
+		`IMA paths not named: 7`,
+		`IMA excused folder: "/var/lib/"`,
+	} {
+		assert.Contains(t, stdout, line+"\n")
+	}
+	assert.NotContains(t, stdout, "\nAppraisal: verified\"")
+
+	mock = &mockAppraiseClient{}
+	stdout, _, _ = runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.NotContains(t, stdout, "IMA", "a result without a list prints no os claim")
+}
+
 // A stage name with a control character prints escaped, on one line, and
 // travels unchanged in JSON.
 func TestAttestationAppraiseCmd_StageNameControlCharacters(t *testing.T) {

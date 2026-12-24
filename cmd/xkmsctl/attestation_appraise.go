@@ -64,10 +64,19 @@ parse the quote or the certificate; xkmsd does.
 --pcr is <index>=<hex>, index 0-23, each index once; repeat the flag or give
 a comma-separated list.
 
+--ima-log is the kernel's binary IMA measurement list
+(/sys/kernel/security/ima/binary_runtime_measurements, or the
+binary_runtime_measurements_sha256 file of a newer kernel). An empty file is
+sent as an empty list, which xkmsd judges as malformed evidence; leave the
+flag out to send no list. The result then prints the os claims. File names in
+them come from the measured machine: they are printed quoted, with '%' and
+each byte that is not valid UTF-8 written %XX.
+
 Example:
   xkmsctl attestation appraise --reference-values fw-2026 \
     --ak-cert ak.pem --quote quote.bin --signature quote.sig \
-    --nonce 0a0b0c0d --pcr 0=<hex> --pcr 7=<hex> --event-log eventlog.bin`,
+    --nonce 0a0b0c0d --pcr 0=<hex> --pcr 7=<hex> --event-log eventlog.bin \
+    --ima-log binary_runtime_measurements`,
 	Args: cobra.NoArgs,
 	Run: func(cmd *cobra.Command, _ []string) {
 		fr := newFlagReader(cmd)
@@ -78,6 +87,7 @@ Example:
 			signature:       fr.String("signature"),
 			nonce:           fr.String("nonce"),
 			eventLog:        fr.String("event-log"),
+			imaLog:          fr.String("ima-log"),
 		}
 		if err := fr.Err(); err != nil {
 			handleError(err)
@@ -103,7 +113,7 @@ Example:
 
 // appraisePaths are the appraise verb's string flags.
 type appraisePaths struct {
-	referenceValues, akCert, quote, signature, nonce, eventLog string
+	referenceValues, akCert, quote, signature, nonce, eventLog, imaLog string
 }
 
 // appraiseRequest checks every input and builds the request; nothing is sent
@@ -128,6 +138,12 @@ func appraiseRequest(in appraisePaths, pcrs []string) (*client.AppraiseAttestati
 			return nil, err
 		}
 	}
+	if in.imaLog != "" {
+		// An empty list is evidence too: it is sent, and xkmsd judges it.
+		if req.IMALog, err = readAppraiseEvidence(in.imaLog); err != nil {
+			return nil, err
+		}
+	}
 	if in.nonce == "" {
 		return nil, fmt.Errorf("%w: --nonce is required", ErrInvalidAppraiseFlags)
 	}
@@ -145,12 +161,25 @@ func readAppraiseFile(flag, path string) ([]byte, error) {
 	if path == "" {
 		return nil, fmt.Errorf("%w: --%s is required", ErrInvalidAppraiseFlags, flag)
 	}
+	data, err := readAppraiseEvidence(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("%w: --%s file %q is empty", ErrInvalidAppraiseFlags, flag, path)
+	}
+	return data, nil
+}
+
+// readAppraiseEvidence reads an evidence file. The bytes of an empty file
+// are empty and never nil, so they stay apart from evidence not given.
+func readAppraiseEvidence(path string) ([]byte, error) {
 	data, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return nil, &WrappedError{Sentinel: ErrReadDataFileFailed, Err: err}
 	}
-	if len(data) == 0 {
-		return nil, fmt.Errorf("%w: --%s file %q is empty", ErrInvalidAppraiseFlags, flag, path)
+	if data == nil {
+		data = []byte{}
 	}
 	return data, nil
 }
@@ -213,12 +242,13 @@ func printAppraisalResult(p *Printer, result any) {
 	for _, check := range res.Checks {
 		line := fmt.Sprintf("Check %s: %s", check.Name, check.Outcome)
 		if check.Reason != "" {
-			line += ": " + check.Reason
+			line += ": " + escapeUnprintable(check.Reason)
 		}
 		lines = append(lines, line)
 	}
 	lines = append(lines, stageLines("Firmware", res.FirmwareStages)...)
 	lines = append(lines, stageLines("Boot", res.BootStages)...)
+	lines = append(lines, imaLines(res)...)
 	if err := p.PrintMessage(strings.Join(lines, "\n")); err != nil {
 		handleError(err)
 	}
@@ -263,6 +293,61 @@ func stageLines(layer string, stages client.AttestationStageList) []string {
 	return lines
 }
 
+// imaLines prints the os claims of a result whose request carried an IMA
+// list, and nothing for any other result. Every path and the template name
+// come from the measured machine, so each is quoted on a line of its own.
+func imaLines(res *client.AttestationAppraisalResult) []string {
+	var lines []string
+	named := func(label string, paths []string) {
+		for _, path := range paths {
+			lines = append(lines, label+": "+strconv.Quote(path))
+		}
+	}
+	if m := res.IMAMeasurements; m != nil {
+		class := "IMA list: " + escapeUnprintable(m.Class)
+		if m.Unanchored {
+			class += ", unanchored (no verified quote proves it)"
+		}
+		aggregate := "not judged"
+		if m.BootAggregate != "" {
+			aggregate = escapeUnprintable(m.BootAggregate)
+		}
+		lines = append(lines, class,
+			fmt.Sprintf("IMA entries: %d (proven %d, unjudged %d, of another register %d)", m.Entries, m.Proven, m.Unjudged, m.OtherRegister),
+			fmt.Sprintf("IMA files: matched %d, excused %d", m.Matched, m.Excused),
+			"IMA boot aggregate: "+aggregate)
+		if m.UnsupportedTemplate != "" {
+			lines = append(lines, "IMA unsupported template: "+strconv.Quote(m.UnsupportedTemplate))
+		}
+		named("IMA forged file", m.Forged)
+		named("IMA unknown file", m.Unknown)
+		named("IMA uncompared file", m.Uncompared)
+		if m.Violations > 0 {
+			lines = append(lines, fmt.Sprintf("IMA violations: %d", m.Violations))
+		}
+		// The quote proves that a violation occurred, never its path.
+		named("IMA violation path, unproven", m.ViolationPathsListed)
+		if m.Omitted > 0 {
+			lines = append(lines, fmt.Sprintf("IMA paths not named: %d", m.Omitted))
+		}
+	}
+	named("IMA excused folder", res.IMAPolicyExceptions)
+	return lines
+}
+
+// escapeUnprintable returns s quoted Go-style when it holds a character
+// that does not print, a direction override included, and s unchanged
+// otherwise. Unlike escapeControl it is for text the measured machine
+// supplies.
+func escapeUnprintable(s string) string {
+	for _, r := range s {
+		if !strconv.IsPrint(r) {
+			return strconv.Quote(s)
+		}
+	}
+	return s
+}
+
 func init() {
 	attestationCmd.AddCommand(attestationAppraiseCmd)
 
@@ -274,4 +359,5 @@ func init() {
 	flags.String("nonce", "", "Qualifying data the quote carries, hex (required)")
 	flags.Var(appraisePCRs, "pcr", "PCR value <index>=<hex>, index 0-23; repeatable (at least one required)")
 	flags.String("event-log", "", "TCG event log file (optional)")
+	flags.String("ima-log", "", "Linux IMA measurement list file, binary form; an empty file is sent as an empty list (optional)")
 }
