@@ -16,6 +16,7 @@ package encoding
 import (
 	"crypto"
 	"crypto/x509"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -178,27 +179,10 @@ func isPasswordError(err error) bool {
 	}
 
 	for _, msg := range passwordErrors {
-		if contains(errMsg, msg) {
+		if strings.Contains(errMsg, msg) {
 			return true
 		}
 	}
 
 	return false
-}
-
-// contains checks if a string contains a substring (case-sensitive)
-func contains(s, substr string) bool {
-	return len(s) >= len(substr) &&
-		(s == substr || len(s) > len(substr) &&
-			indexOf(s, substr) >= 0)
-}
-
-// indexOf returns the index of substr in s, or -1 if not found
-func indexOf(s, substr string) int {
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if s[i:i+len(substr)] == substr {
-			return i
-		}
-	}
-	return -1
 }
