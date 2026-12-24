@@ -628,7 +628,8 @@ func TestReplacePolicyCallerGoneAfterStore(t *testing.T) {
 }
 
 // TestReplacePolicyAfterStoreIsNoConflict holds that a write whose policy is
-// live never answers ErrPolicyConflict, whatever becomes of its commit event.
+// live never answers ErrPolicyConflict, whatever becomes of its commit event,
+// and that an error it does answer says that the policy is committed.
 func TestReplacePolicyAfterStoreIsNoConflict(t *testing.T) {
 	sinkErr := errors.New("sink down")
 	var storeErr *StoreError
@@ -675,6 +676,9 @@ func TestReplacePolicyAfterStoreIsNoConflict(t *testing.T) {
 			})
 			if !tc.check(err) || errors.Is(err, ErrPolicyConflict) {
 				t.Errorf("ReplacePolicy = %v", err)
+			}
+			if err != nil && !strings.Contains(err.Error(), `policy of tenant "acme" serial 1 is committed`) {
+				t.Errorf("ReplacePolicy = %v; want it to say that the policy is committed", err)
 			}
 			if stored := storedPolicy(t, r); stored.Serial != 1 {
 				t.Errorf("stored serial %d; want 1", stored.Serial)
