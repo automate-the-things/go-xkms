@@ -251,7 +251,7 @@ too-short payload, or a length prefix that overruns the buffer.
 | `ErrTPMPCRSelectionNotSupported` | `SealPassphrase` under `SealParentPSRK` with a non-empty `pcrs` |
 | `ErrTPMPolicyFailed` | `SealPassphrase` under `SealParentSSRK`, when `computePCRPolicyDigest` fails |
 | `ErrTPMSealFailed` | `SealPassphrase`, on `rand.Read`, secure-buffer construction, or `tpm.Seal` failure |
-| `ErrTPMUnsealFailed` | `UnsealPassphrase` under `SealParentPSRK`, on `tpm.Unseal` failure |
+| `ErrTPMUnsealFailed` | `UnsealPassphrase` under `SealParentPSRK`, on `tpm.Unseal` failure. It also covers a panic raised beneath the unseal, which `UnsealPassphrase` recovers |
 | `ErrTPMSSRKUnsealUnsupported` | `UnsealPassphrase` under `SealParentSSRK`, always |
 | `ErrTPMInvalidToken` | `UnsealPassphrase` (nil token, bad blob), `DecodeTPMSealBlobs` |
 
