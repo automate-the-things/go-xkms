@@ -40,13 +40,17 @@ var (
 	// ErrBindingKeyMismatch is returned when an encrypted MAC key was sealed
 	// for another binding than the one that carries it.
 	ErrBindingKeyMismatch = errors.New("objstore: encrypted MAC key belongs to another external account binding")
+
+	// errTenantBarrierNotLoaded is returned when a MAC key is sealed for a
+	// tenant that has a barrier of its own which this node has not loaded.
+	errTenantBarrierNotLoaded = errors.New("objstore: the tenant's barrier is not loaded on this node")
 )
 
 // BindingKeySealer encrypts the MAC key of an external account binding for
 // the store. A sealed key opens only for the tenant and key identifier it was
 // sealed for.
 type BindingKeySealer interface {
-	SealBindingKey(tenantID, kid, macKey string) ([]byte, error)
+	SealBindingKey(ctx context.Context, tenantID, kid, macKey string) ([]byte, error)
 	OpenBindingKey(tenantID, kid string, sealed []byte) (string, error)
 }
 
@@ -68,8 +72,8 @@ type barrierKeySealer struct {
 // tenant with a barrier of its own has its keys sealed there; the shared
 // store's keys, and those of a tenant without a barrier, are sealed on the
 // system barrier. The sealed key records which, so a tenant barrier that is
-// registered later does not strand an earlier key, and one that is sealed or
-// gone is an error, never a fall back to the system barrier.
+// registered later does not strand an earlier key, and one that is sealed,
+// not loaded or gone is an error, never a fall back to the system barrier.
 func NewBarrierKeySealer(registry *seal.BarrierRegistry) (BindingKeySealer, error) {
 	if registry == nil || registry.SystemBarrier() == nil {
 		return nil, seal.ErrNilSystemBarrier
@@ -92,16 +96,35 @@ type bindingKeyPlaintext struct {
 	MACKey   string `json:"macKey"`
 }
 
-func (s *barrierKeySealer) SealBindingKey(tenantID, kid, macKey string) ([]byte, error) {
-	barrier, ofTenant := s.registry.SystemBarrier(), false
-	if !scope.IsSystem(tenantID) {
-		tb, err := s.registry.Tenant(tenantID)
-		switch {
-		case err == nil:
-			barrier, ofTenant = tb.Barrier(), true
-		case !errors.Is(err, seal.ErrTenantNotFound):
-			return nil, fmt.Errorf("objstore: barrier of tenant %q: %w", tenantID, err)
-		}
+// sealingBarrier returns the barrier a new key of tenantID is sealed on and
+// whether it is the tenant's own. The registry reports ErrTenantNotFound both
+// for a tenant without a barrier and for one whose barrier is not loaded; only
+// a tenant the registry holds no state for uses the system barrier.
+func (s *barrierKeySealer) sealingBarrier(ctx context.Context, tenantID string) (*seal.Barrier, bool, error) {
+	if scope.IsSystem(tenantID) {
+		return s.registry.SystemBarrier(), false, nil
+	}
+	tb, err := s.registry.Tenant(tenantID)
+	if err == nil {
+		return tb.Barrier(), true, nil
+	}
+	if !errors.Is(err, seal.ErrTenantNotFound) {
+		return nil, false, fmt.Errorf("objstore: barrier of tenant %q: %w", tenantID, err)
+	}
+	exists, err := s.registry.HasTenantState(ctx, tenantID)
+	if err != nil {
+		return nil, false, fmt.Errorf("objstore: look up barrier of tenant %q: %w", tenantID, err)
+	}
+	if exists {
+		return nil, false, fmt.Errorf("tenant %q: %w", tenantID, errTenantBarrierNotLoaded)
+	}
+	return s.registry.SystemBarrier(), false, nil
+}
+
+func (s *barrierKeySealer) SealBindingKey(ctx context.Context, tenantID, kid, macKey string) ([]byte, error) {
+	barrier, ofTenant, err := s.sealingBarrier(ctx, tenantID)
+	if err != nil {
+		return nil, err
 	}
 	plaintext, err := json.Marshal(bindingKeyPlaintext{TenantID: tenantID, KID: kid, MACKey: macKey})
 	if err != nil {
@@ -164,14 +187,14 @@ func newBindingDAO(daos *qrdbsdk.DAOFactory, entityType string, sealer BindingKe
 // sealKey sets the encrypted MAC key of a binding that has a key and no
 // encrypted form yet. A binding's key never changes, so an encrypted form is
 // kept: a compare-and-swap then compares equal bytes.
-func (d *bindingDAO) sealKey(binding *entities.ExternalAccountBinding) error {
+func (d *bindingDAO) sealKey(ctx context.Context, binding *entities.ExternalAccountBinding) error {
 	if binding == nil || binding.MACKey == "" || len(binding.SealedMACKey) > 0 {
 		return nil
 	}
 	if d.sealer == nil {
 		return ErrNoBindingKeySealer
 	}
-	sealed, err := d.sealer.SealBindingKey(binding.TenantID, binding.ID, binding.MACKey)
+	sealed, err := d.sealer.SealBindingKey(ctx, binding.TenantID, binding.ID, binding.MACKey)
 	if err != nil {
 		return err
 	}
@@ -180,28 +203,28 @@ func (d *bindingDAO) sealKey(binding *entities.ExternalAccountBinding) error {
 }
 
 func (d *bindingDAO) Save(ctx context.Context, binding *entities.ExternalAccountBinding) error {
-	if err := d.sealKey(binding); err != nil {
+	if err := d.sealKey(ctx, binding); err != nil {
 		return err
 	}
 	return d.GenericDAO.Save(ctx, binding)
 }
 
 func (d *bindingDAO) SaveWithCondition(ctx context.Context, binding *entities.ExternalAccountBinding, cond qrdbsdk.Condition) error {
-	if err := d.sealKey(binding); err != nil {
+	if err := d.sealKey(ctx, binding); err != nil {
 		return err
 	}
 	return d.GenericDAO.SaveWithCondition(ctx, binding, cond)
 }
 
 func (d *bindingDAO) SaveIfAbsent(ctx context.Context, binding *entities.ExternalAccountBinding) (bool, error) {
-	if err := d.sealKey(binding); err != nil {
+	if err := d.sealKey(ctx, binding); err != nil {
 		return false, err
 	}
 	return d.GenericDAO.SaveIfAbsent(ctx, binding)
 }
 
 func (d *bindingDAO) CompareAndSwap(ctx context.Context, expected, next *entities.ExternalAccountBinding) (bool, error) {
-	if err := d.sealKey(next); err != nil {
+	if err := d.sealKey(ctx, next); err != nil {
 		return false, err
 	}
 	return d.GenericDAO.CompareAndSwap(ctx, expected, next)

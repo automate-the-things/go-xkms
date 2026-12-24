@@ -1981,6 +1981,7 @@ func (s *TenantAwareAdminService) CreateTenantEAB(ctx context.Context, tenantID 
 	if err != nil {
 		return nil, caerrors.KeyGenerationFailureError("failed to generate MAC key: %s", err)
 	}
+	defer clear(macKey)
 
 	// Calculate expiration if specified
 	var expiresAt *time.Time

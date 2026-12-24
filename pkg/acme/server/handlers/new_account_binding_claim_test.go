@@ -214,6 +214,9 @@ func TestNewAccount_BindingWithoutEncryptedKeyRefused(t *testing.T) {
 		TermsOfServiceAgreed:   true,
 		ExternalAccountBinding: createCoverageEABJWS(t, nil, "keyless", url, &jose.JSONWebKey{Key: key.PublicKey}),
 	}, false, 0))
-	require.NotEqual(t, http.StatusCreated, resp.Code)
+	require.Equal(t, http.StatusInternalServerError, resp.Code, resp.Body.String())
+	problem := parseErrorResponse(t, resp)
+	require.Equal(t, serverInternalType, problem.Type)
+	require.Equal(t, "External account binding could not be checked", problem.Detail)
 	require.Equal(t, entities.EABStatusActive, storedBinding(t, service.storageFactory, "keyless").Status)
 }
