@@ -2,13 +2,14 @@
 # go-xkms-ci-handoff (the images ci.yml's integration-images job hands to its
 # shards) as a run artifact, for house-keeping outside this repository.
 # The job token can read the package; an App installation token cannot. A
-# reader takes the artifact of the newest successful run through the Actions
-# API (#3854).
+# reader takes the artifact of the newest successful run on main through the
+# Actions API (#3854).
 #
-# The list is for deciding what may be deleted, so it is whole or absent. A
-# refused call, an answer that is not a JSON list, a version whose name is not
-# a sha256: digest, a failed page after a good one, or no version at all ends
-# the run red with nothing uploaded.
+# The list is for deciding what may be deleted, so a listing that cannot be
+# read to its end is not published. A refused call, an answer that is not a
+# JSON list, a version whose name is not a sha256: digest, a failed page after a
+# good one, an empty page where the page before it announced more (a Link header
+# with rel="next"), or no version at all ends the run red with nothing uploaded.
 #
 # What a reader must know:
 #   - `listed_at` is taken before the first call. A version created after it
@@ -17,6 +18,17 @@
 #     listed once, as last read; a version removed between two pages can move
 #     another one past the reader, so that one is missing.
 #   Therefore: treat a digest that is not in the list as IN USE.
+#   - The dates are of the push, not of the last use. A version tagged
+#     `*-main`, `queue-*` or `gocache-*` serves later runs whatever its age, so
+#     age alone does not free a version: also keep what is in use on your own
+#     host.
+#   - The workflow is scheduled hourly; a run may start hours late or be
+#     skipped. Set an age for yourself and refuse a list whose `listed_at` is
+#     older.
+#
+# The other scheduled workflows end with a job that calls failure-issue.yml.
+# This one does not: that job needs `issues: write`, and this workflow is held
+# to `packages: read`. The reader's age check shows that runs fail.
 #
 # The listing is written in the step, not in a script under scripts/: the job
 # has `packages: read` and nothing else, so it depends on no checkout.
@@ -39,7 +51,7 @@ concurrency:
 jobs:
   list:
     name: List the handoff package's versions
-    if: ${{ github.server_url == 'https://github.com' }}
+    if: ${{ github.ref == 'refs/heads/main' && github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -60,33 +72,46 @@ jobs:
           rm -f "$OUTPUT"
           die() { echo "::error::$PACKAGE: $*"; exit 1; }
 
-          # fetch writes page $1 to $work/body. Only a 5xx answer is retried.
+          # fetch writes page $1 to $work/body and its headers to $work/headers.
+          # A failed call (network, timeout), a 429 and a 5xx are retried. A page
+          # costs at most 3 calls of 30 s and 15 s of sleep.
           fetch() {
             local page=$1 try status
             for ((try = 1; ; try++)); do
               status=$(printf 'Authorization: Bearer %s\n' "$GH_TOKEN" |
                 curl -sS --connect-timeout 10 --max-time 30 \
                   -H @- -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' \
-                  -o "$work/body" -w '%{http_code}' \
+                  -D "$work/headers" -o "$work/body" -w '%{http_code}' \
                   "$API_URL/orgs/$OWNER/packages/container/$PACKAGE/versions?per_page=100&page=$page") ||
-                die "the call for page $page failed"
+                status=failed
               case $status in
                 200) return 0 ;;
-                5??) [ "$try" -lt "$attempts" ] || die "page $page answered HTTP $status $attempts times" ;;
+                failed) status="no complete answer" ;;
+                429 | 5??) status="HTTP $status" ;;
                 *) die "page $page was refused with HTTP $status" ;;
               esac
+              [ "$try" -lt "$attempts" ] || die "page $page failed $attempts times, the last time with $status"
+              echo "page $page: $status, attempt $try of $attempts"
               sleep $((try * 5))
             done
           }
 
           listed_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
           : > "$work/versions"
-          # An empty page ends the list; a short one is not taken for the end.
+          # An empty page ends the list, unless it or the page before it announces
+          # a next one; a short page is not taken for the end.
+          announced=0
           for ((page = 1; ; page++)); do
+            before=$announced
             fetch "$page"
+            # The count of Link headers with rel="next"; grep exits 1 for none.
+            announced=$(grep -Eic '^link:.*;[[:space:]]*rel="?next' "$work/headers" || [ $? -eq 1 ])
             jq -es 'length == 1 and (.[0] | type == "array")' "$work/body" >/dev/null 2>&1 ||
               die "page $page is not a JSON list"
-            if jq -e 'length == 0' "$work/body" >/dev/null; then break; fi
+            if jq -e 'length == 0' "$work/body" >/dev/null; then
+              [ "$before$announced" = 00 ] || die "page $page is empty, but a next page was announced"
+              break
+            fi
             jq -e 'all(.[];
               (.id | type == "number")
               and (.name | type == "string" and test("\\Asha256:[0-9a-f]{64}\\z"))
@@ -105,7 +130,7 @@ jobs:
             | {package: $package, listed_at: $listed_at, count: ($versions | length), versions: $versions}' \
             "$work/versions" > "$work/list"
           mv "$work/list" "$OUTPUT"
-          echo "$PACKAGE: $(jq .count "$OUTPUT") versions listed at $listed_at"
+          echo "$PACKAGE: $(jq .count "$OUTPUT") versions on $((page - 1)) pages listed at $listed_at"
 
       - name: Publish the list
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

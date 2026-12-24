@@ -718,10 +718,12 @@ toolchain stage without taking the hand-over fails the build) and
 
 `.github/workflows/handoff-package-list.yml` lists the versions of the private
 package `go-xkms-ci-handoff`, which holds the integration images of the section
-above. It runs once an hour and on `workflow_dispatch`, reads the package with
-the job token (`packages: read`) and changes nothing. A reader takes the
-artifact `go-xkms-ci-handoff-versions` (kept 3 days) of the newest successful
-run through the Actions API. It holds `go-xkms-ci-handoff-versions.json`:
+above. It is scheduled hourly (a run may start hours late or be skipped) and
+runs on `workflow_dispatch`, on `main` only. It reads the package with the job
+token (`packages: read`) and changes nothing. A reader takes the artifact
+`go-xkms-ci-handoff-versions` (kept 3 days) of a run on `main`, the newest
+successful one, through the Actions API. It holds
+`go-xkms-ci-handoff-versions.json`:
 
 | Field | Meaning |
 |---|---|
@@ -732,8 +734,19 @@ run through the Actions API. It holds `go-xkms-ci-handoff-versions.json`:
 
 **Treat a digest that is not in the list as in use.** A version created after
 `listed_at` is not in it, and a version removed while the pages are read can
-hide another. A run that cannot read the whole list fails and publishes no
-artifact. `internal/buildgates/handoff_package_list_test.go` checks the workflow
+hide another. A run that cannot read the list to its end fails and publishes no
+artifact.
+
+A reader also follows these rules:
+
+- **Refuse an old list.** Set an age for yourself and refuse a list whose
+  `listed_at` is older. This check also shows that runs fail: the workflow opens
+  no failure issue.
+- **Do not go by age alone.** The dates are of the push, not of the last use. A
+  version tagged `*-main`, `queue-*` or `gocache-*` serves later runs whatever
+  its age, so also keep what is in use on your own host.
+
+`internal/buildgates/handoff_package_list_test.go` checks the workflow
 and runs its listing step against a fake `curl`.
 
 #### Run Individual Backend Tests
