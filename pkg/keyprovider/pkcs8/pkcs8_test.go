@@ -167,6 +167,36 @@ func TestCapabilities(t *testing.T) {
 	if !caps.Decryption {
 		t.Error("Capabilities should indicate decryption support")
 	}
+	if !caps.Sealing {
+		t.Error("Capabilities should indicate sealing support")
+	}
+	if caps.Import || caps.Export {
+		t.Error("PKCS8 backend implements neither backend.ImportBackend nor backend.ExportBackend")
+	}
+}
+
+// TestGenerateKey_RefusesQuantum checks that a post-quantum request is the
+// typed unsupported error and stores no key.
+func TestGenerateKey_RefusesQuantum(t *testing.T) {
+	be, _ := createTestBackend(t)
+	defer func() { _ = be.Close() }()
+
+	attrs := &types.KeyAttributes{
+		CN:                "pq-key",
+		KeyType:           types.KeyTypeSigning,
+		StoreType:         types.StoreSoftware,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA44},
+	}
+	if _, err := be.GenerateKey(context.Background(), attrs); !errors.Is(err, backend.ErrOperationNotSupported) {
+		t.Fatalf("GenerateKey with quantum attributes: %v, want backend.ErrOperationNotSupported", err)
+	}
+	keys, err := be.ListKeys(context.Background())
+	if err != nil {
+		t.Fatalf("ListKeys: %v", err)
+	}
+	if len(keys) != 0 {
+		t.Fatalf("a refused request stored %d keys", len(keys))
+	}
 }
 
 // TestGenerateKey_RSA tests RSA key generation

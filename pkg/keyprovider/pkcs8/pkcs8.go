@@ -107,9 +107,10 @@ func (b *PKCS8Backend) Capabilities() types.Capabilities {
 		Decryption:          true,
 		KeyRotation:         true,
 		SymmetricEncryption: false,
-		Import:              true, // PKCS#8 supports key import via standard encoding
-		Export:              true, // PKCS#8 supports key export via standard encoding
-		KeyAgreement:        true, // PKCS#8 supports ECDH key agreement (P-256, P-384, P-521, X25519)
+		Sealing:             true,  // Sealer, under a key derived from a stored one
+		Import:              false, // no backend.ImportBackend; the software backend imports into this one
+		Export:              false, // no backend.ExportBackend
+		KeyAgreement:        true,  // PKCS#8 supports ECDH key agreement (P-256, P-384, P-521, X25519)
 		ECIES:               false,
 		KeyAlgorithms: types.KeyAlgorithms{
 			RSAKeySizes: []int{types.RSAKeySize2048, types.RSAKeySize3072, types.RSAKeySize4096},
@@ -503,6 +504,10 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 
 	if err := attrs.Validate(); err != nil {
 		return nil, &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("%v", err)}
+	}
+
+	if attrs.QuantumAttributes != nil {
+		return nil, &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "the PKCS#8 backend holds no post-quantum key"}
 	}
 
 	keyID := attrs.ID()
