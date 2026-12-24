@@ -1,0 +1,1 @@
+The PKCS#11 backend signs an ML-DSA key under the context string of a `crypto/mldsa` options value, refuses options that name a hash, and gives the public key as a `*mldsa.PublicKey` read from the token; before, the backend dropped the options and signed with an empty context (#3509).
