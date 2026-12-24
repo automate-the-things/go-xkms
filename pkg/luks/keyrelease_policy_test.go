@@ -21,6 +21,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -411,6 +412,46 @@ func TestUnlockWithReleaseCryptoPolicyUnknownHeaderValue(t *testing.T) {
 			require.ErrorIs(t, err, tt.want)
 			assert.Nil(t, key)
 			assert.Equal(t, calls, svc.callCount(), "a refused volume calls no release")
+		})
+	}
+}
+
+// A token that names a keyslot the volume does not have is refused with a
+// policy as it is without one, a live keyslot beside it or not.
+func TestUnlockWithReleaseCryptoPolicyMissingKeyslot(t *testing.T) {
+	ctx := context.Background()
+	svc := newKRService(t)
+	svc.addKey("vol-key-1")
+	node := newKRNode(t, true)
+	v := krVolume(t)
+	enr := krFormatVolume(t, v, krProvider(t, svc, node, "vol-key-1"))
+	image, err := os.ReadFile(v.Path())
+	require.NoError(t, err)
+	headers := image[:2*binary.BigEndian.Uint64(image[8:])]
+	live, missing := strconv.Itoa(enr.Keyslot.ID), strconv.Itoa(enr.Keyslot.ID+5)
+
+	for name, keyslots := range map[string][]any{
+		"live first":    {live, missing},
+		"missing first": {missing, live},
+		"missing only":  {missing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			edited := krEditHeader(t, headers, func(m map[string]any) {
+				for _, token := range krMembers(t, m, "tokens") {
+					token["keyslots"] = keyslots
+				}
+			})
+			f, err := os.OpenFile(v.Path(), os.O_WRONLY, 0)
+			require.NoError(t, err)
+			_, err = f.WriteAt(edited, 0)
+			require.NoError(t, err)
+			require.NoError(t, f.Close())
+
+			for _, policy := range []*cryptoagility.Policy{nil, krAllow(cryptoagility.UseLUKS2KDF, "pbkdf2")} {
+				key, err := UnlockWithRelease(ctx, v, svc.releaseFor(node.appraisal), node.recipient, policy)
+				require.ErrorIs(t, err, luks2.ErrKeyslotNotFound)
+				assert.Nil(t, key)
+			}
 		})
 	}
 }

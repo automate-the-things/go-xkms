@@ -256,6 +256,15 @@ func permitKeyslots(h *luks2.Header, slots []int, integrity string, policies []*
 		cryptoagility.UseLUKS2KDF, cryptoagility.UseLUKS2Integrity) {
 		return slots, nil
 	}
+	existing := h.Keyslots()
+	named := make([]luks2.KeyslotInfo, 0, len(slots))
+	for _, id := range slots {
+		i := slices.IndexFunc(existing, func(s luks2.KeyslotInfo) bool { return s.ID == id })
+		if i < 0 {
+			return nil, fmt.Errorf("%w: keyslot %d does not exist", luks2.ErrKeyslotNotFound, id)
+		}
+		named = append(named, existing[i])
+	}
 	stored, err := readHeaderValues(h)
 	if err != nil {
 		return nil, err
@@ -270,13 +279,7 @@ func permitKeyslots(h *luks2.Header, slots []int, integrity string, policies []*
 		permitted []int
 		errs      []error
 	)
-	existing := h.Keyslots()
-	for _, id := range slots {
-		i := slices.IndexFunc(existing, func(s luks2.KeyslotInfo) bool { return s.ID == id })
-		if i < 0 {
-			continue
-		}
-		slot := existing[i]
+	for _, slot := range named {
 		if err := permitKeyslot(h, slot, stored.kdfs[slot.ID], now, policies); err != nil {
 			errs = append(errs, fmt.Errorf("keyslot %d: %w", slot.ID, err))
 			continue
@@ -284,9 +287,6 @@ func permitKeyslots(h *luks2.Header, slots []int, integrity string, policies []*
 		permitted = append(permitted, slot.ID)
 	}
 	if len(permitted) == 0 {
-		if len(errs) == 0 {
-			return nil, fmt.Errorf("%w: names no keyslot of the volume", ErrInvalidReleaseToken)
-		}
 		return nil, errors.Join(errs...)
 	}
 	return permitted, nil
