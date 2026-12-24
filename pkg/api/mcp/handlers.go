@@ -478,6 +478,7 @@ func (s *Server) handleSign(ctx context.Context, req *JSONRPCRequest) (interface
 		Signature:  resp.Signature,
 		Algorithm:  resp.Algorithm,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, nil
 }
 

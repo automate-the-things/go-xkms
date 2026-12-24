@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -48,6 +49,7 @@ func setupExtendedTest(t *testing.T) *Service {
 	}
 
 	err = xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			"software": ks,
 		},

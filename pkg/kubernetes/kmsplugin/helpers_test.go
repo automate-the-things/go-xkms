@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	sdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -42,6 +43,7 @@ func newKeyService(t *testing.T) *keyService {
 	client, err := sdk.NewEmbeddedClient(sdk.EmbeddedServiceConfig{
 		KeyDir:      t.TempDir(),
 		KeyVersions: versions,
+		KeyUseAudit: audittest.Discard{},
 	})
 	if err != nil {
 		t.Fatalf("embedded service: %v", err)

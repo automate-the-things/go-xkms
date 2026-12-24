@@ -18,15 +18,15 @@ import "testing"
 // cryptoUtilityVerbs is every cryptoutil.go verb with the MCP method it calls.
 func cryptoUtilityVerbs() map[string]verbCase {
 	return map[string]verbCase{
-		"Rewrap":                 verb("xkms.rewrap", (*Transport).Rewrap),
-		"EncryptBatch":           verb("xkms.encryptBatch", (*Transport).EncryptBatch),
-		"DecryptBatch":           verb("xkms.decryptBatch", (*Transport).DecryptBatch),
-		"GenerateDataKey":        verb("xkms.generateDataKey", (*Transport).GenerateDataKey),
-		"GenerateWrappedDataKey": verb("xkms.generateWrappedDataKey", (*Transport).GenerateWrappedDataKey),
-		"GenerateHMAC":           verb("xkms.generateHMAC", (*Transport).GenerateHMAC),
-		"VerifyHMAC":             verb("xkms.verifyHMAC", (*Transport).VerifyHMAC),
-		"GenerateRandom":         verb("xkms.generateRandom", (*Transport).GenerateRandom),
-		"Hash":                   verb("xkms.hash", (*Transport).Hash),
+		"Rewrap":                 verb("Rewrap", (*Transport).Rewrap),
+		"EncryptBatch":           verb("EncryptBatch", (*Transport).EncryptBatch),
+		"DecryptBatch":           verb("DecryptBatch", (*Transport).DecryptBatch),
+		"GenerateDataKey":        verb("GenerateDataKey", (*Transport).GenerateDataKey),
+		"GenerateWrappedDataKey": verb("GenerateWrappedDataKey", (*Transport).GenerateWrappedDataKey),
+		"GenerateHMAC":           verb("GenerateHMAC", (*Transport).GenerateHMAC),
+		"VerifyHMAC":             verb("VerifyHMAC", (*Transport).VerifyHMAC),
+		"GenerateRandom":         verb("GenerateRandom", (*Transport).GenerateRandom),
+		"Hash":                   verb("Hash", (*Transport).Hash),
 	}
 }
 

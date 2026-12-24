@@ -65,7 +65,8 @@ func mapCAError(err error) error {
 	}
 
 	// A CSR may not request the issuer's fleet agent claim (go-xkms#1686).
-	if errors.Is(err, xkms.ErrNilRequest) || errors.Is(err, xkms.ErrNilData) || errors.Is(err, ca.ErrFleetAgentClaimRequested) {
+	// A profile's refusal of the request is the caller's error (api.md).
+	if errors.Is(err, xkms.ErrNilRequest) || errors.Is(err, xkms.ErrNilData) || errors.Is(err, ca.ErrFleetAgentClaimRequested) || ca.IsProfileRefusal(err) {
 		return &KeyOpError{Code: ErrCodeInvalidParams, Err: err}
 	}
 
@@ -85,7 +86,8 @@ func mapCAError(err error) error {
 	// An AK certificate needs TPM residency proof (go-xkms#2859), and
 	// generic issuance refuses the AK profiles (owner ruling 2026, #3140).
 	if errors.Is(err, ca.ErrTCGActivationSecretMismatch) || errors.Is(err, ca.ErrTCGActivationRequired) ||
-		errors.Is(err, ca.ErrTCGAKResidencyRequired) || errors.Is(err, ca.ErrAKProfileRefused) {
+		errors.Is(err, ca.ErrTCGAKResidencyRequired) || errors.Is(err, ca.ErrAKProfileRefused) ||
+		errors.Is(err, ca.ErrPublisherProfileRefused) {
 		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
 	}
 	if errors.Is(err, ca.ErrTCGEnrollmentNotFound) || errors.Is(err, ca.ErrTCGEnrollmentExpired) {

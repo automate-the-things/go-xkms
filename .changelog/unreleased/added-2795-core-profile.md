@@ -1,1 +1,0 @@
-`make build-core` builds xkmsd with exactly the named core tag set (`CORE_TAGS`, printed by `make print-core-tags`), ignoring any `GO_BUILD_TAGS`, and xkmsctl with that set plus `gms_pure_go`, the pure-Go CLI's own tag; every other build tag is outside the core (#2795).

@@ -27,6 +27,7 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	grpctransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
@@ -52,6 +53,7 @@ func newGRPCKeyService(t *testing.T) *grpctransport.Transport {
 	svc, err := xkms.NewService(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.Backend{"software": backend},
 		DefaultBackend: "software",
+		KeyUseAudit:    audittest.Discard{},
 	})
 	if err != nil {
 		t.Fatal(err)

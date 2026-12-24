@@ -42,7 +42,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Suspend(t *testing.T) {
 	service.SetTenantService(newFakeTenantServicer())
 
 	// Create tenant first so tenantDAO can find it
-	_, err := service.CreateTenant(platformCtx(), CreateTenantRequest{
+	_, err := service.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-suspend",
 		Name: "Suspend Test",
 	})
@@ -59,6 +59,7 @@ func TestCoverageBoost_UpdateTenantIntermediateCAStatus_Suspend(t *testing.T) {
 		defaultIntCA: "int-1",
 	}
 	service.mu.Unlock()
+	saveTenantRecordWithIntermediates(t, service, "tenant-suspend", "int-1")
 
 	// Suspend the CA - should clear signer and default
 	err = service.UpdateTenantIntermediateCAStatus(platformCtx(), "tenant-suspend", "int-1", "suspended")
@@ -107,7 +108,7 @@ func TestTenantAwareAdminService_CreateTenant_DelegatesToQRDB(t *testing.T) {
 	svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
 	svc.SetTenantService(fake)
 
-	info, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{ID: "acme-corp", Name: "ACME Corp"})
+	info, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "acme-corp", Name: "ACME Corp"})
 	require.NoError(t, err)
 	assert.Equal(t, "acme-corp", info.ID)
 	assert.Equal(t, "ACME Corp", info.Name)
@@ -127,10 +128,10 @@ func TestTenantAwareAdminService_CreateTenant_QRDBAlreadyExists(t *testing.T) {
 	svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
 	svc.SetTenantService(fake)
 
-	_, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{ID: "dup", Name: "Dup"})
+	_, err := svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "dup", Name: "Dup"})
 	require.NoError(t, err)
 
-	_, err = svc.CreateTenant(platformCtx(), CreateTenantRequest{ID: "dup", Name: "Dup Again"})
+	_, err = svc.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "dup", Name: "Dup Again"})
 	assert.ErrorIs(t, err, ErrTenantAlreadyExists)
 }
 func TestTenantAwareAdminService_CreateTenant_Success(t *testing.T) {
@@ -140,7 +141,7 @@ func TestTenantAwareAdminService_CreateTenant_Success(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 	service.SetTenantService(newFakeTenantServicer())
 
-	req := CreateTenantRequest{
+	req := CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-success",
 		Name: "Test Tenant",
 	}
@@ -183,7 +184,7 @@ func TestTenantAwareAdminService_DeleteTenant_Success(t *testing.T) {
 	service.SetTenantService(newFakeTenantServicer())
 
 	// Create tenant first
-	_, err := service.CreateTenant(platformCtx(), CreateTenantRequest{
+	_, err := service.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-delete-test",
 		Name: "Delete Test",
 	})

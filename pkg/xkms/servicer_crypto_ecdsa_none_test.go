@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 )
 
 // TestSign_ECDSAUnderNONE_SignsTheSuppliedDigest is PKCS#11 CKM_ECDSA: the
@@ -31,7 +32,7 @@ import (
 // to name the hash the digest length implies.
 func TestSign_ECDSAUnderNONE_SignsTheSuppliedDigest(t *testing.T) {
 	ctx := systemCtx()
-	svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": newRealSoftwareBackend(t)}})
+	svc, err := NewService(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": newRealSoftwareBackend(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +73,7 @@ func TestSign_ECDSAUnderNONE_SignsTheSuppliedDigest(t *testing.T) {
 
 func TestSign_ECDSAUnderNONE_RefusesUnnamedDigestLength(t *testing.T) {
 	ctx := systemCtx()
-	svc, err := NewService(&ServiceConfig{Backends: map[string]Backend{"software": newRealSoftwareBackend(t)}})
+	svc, err := NewService(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": newRealSoftwareBackend(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}

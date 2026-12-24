@@ -100,6 +100,7 @@ func (s *Service) ListPIVSlots(ctx context.Context, req *pb.ListPIVSlotsRequest)
 			Name:        slot.Name,
 			Description: slot.Description,
 			HasCert:     slot.HasCert,
+			HasKey:      slot.HasKey,
 			Subject:     slot.Subject,
 			Algorithm:   slot.Algorithm,
 			KeySize:     int32(slot.KeySize), // #nosec G115 - Key size fits in int32

@@ -68,7 +68,7 @@ func startRoundTripMCPServer(t *testing.T) string {
 	require.NoError(t, err)
 
 	srv := mcpserver.NewMCPServer("xkms-roundtrip-test", "0.0.0")
-	m.RegisterMCP(srv)
+	registerServedMCPTools(m, srv)
 
 	// The context hook stands in for the host's authentication layer: every
 	// call arrives as a system-tenant caller.

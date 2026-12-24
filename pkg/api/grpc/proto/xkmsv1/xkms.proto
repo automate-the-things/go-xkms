@@ -14,7 +14,9 @@ import "qrdb/v1/permission.proto";
 // KeystoreService provides key management and cryptographic operations
 service KeystoreService {
   // Health returns the health status of the service
-  rpc Health(HealthRequest) returns (HealthResponse);
+  rpc Health(HealthRequest) returns (HealthResponse) {
+    option (qrdb.v1.permission) = "keys:health";
+  }
 
   // ListBackends returns all available backend providers
   rpc ListBackends(ListBackendsRequest) returns (ListBackendsResponse) {
@@ -361,17 +363,25 @@ service KeystoreService {
   // DeriveKeyECDHSecure performs ECDH key agreement with configurable security modes
   // Supports EXPORT (returns key bytes), HSM_RESIDENT (keeps key in HSM),
   // HSM_KDF (runs KDF in HSM), and TPM_WRAPPED (seals key in TPM)
-  rpc DeriveKeyECDHSecure(DeriveKeyECDHSecureRequest) returns (DeriveKeyECDHSecureResponse);
+  rpc DeriveKeyECDHSecure(DeriveKeyECDHSecureRequest) returns (DeriveKeyECDHSecureResponse) {
+    option (qrdb.v1.permission) = "keys:derive_ecdh_secure";
+  }
 
   // UseResidentKey performs a cryptographic operation using an HSM/TPM-resident key
-  rpc UseResidentKey(UseResidentKeyRequest) returns (UseResidentKeyResponse);
+  rpc UseResidentKey(UseResidentKeyRequest) returns (UseResidentKeyResponse) {
+    option (qrdb.v1.permission) = "keys:use_resident";
+  }
 
   // DestroyResidentKey destroys an HSM/TPM-resident derived key
-  rpc DestroyResidentKey(DestroyResidentKeyRequest) returns (DestroyResidentKeyResponse);
+  rpc DestroyResidentKey(DestroyResidentKeyRequest) returns (DestroyResidentKeyResponse) {
+    option (qrdb.v1.permission) = "keys:destroy_resident";
+  }
 
   // GenerateEphemeralECDH generates an ephemeral ECDH key pair inside the TPM
   // and derives a shared secret with the peer's static public key
-  rpc GenerateEphemeralECDH(GenerateEphemeralECDHRequest) returns (GenerateEphemeralECDHResponse);
+  rpc GenerateEphemeralECDH(GenerateEphemeralECDHRequest) returns (GenerateEphemeralECDHResponse) {
+    option (qrdb.v1.permission) = "keys:generate_ephemeral_ecdh";
+  }
 
   // SaveCert stores a certificate
   rpc SaveCert(SaveCertRequest) returns (SaveCertResponse) {
@@ -732,9 +742,11 @@ service KeystoreService {
 
 
   // Algorithms reports the cryptographic algorithms this build supports and
-  // which backends provide each one. Public discovery: it reflects compiled-in
-  // capability only and reads no state.
-  rpc Algorithms(AlgorithmsRequest) returns (AlgorithmsResponse);
+  // which backends provide each one. It reflects compiled-in capability only
+  // and reads no state.
+  rpc Algorithms(AlgorithmsRequest) returns (AlgorithmsResponse) {
+    option (qrdb.v1.permission) = "keys:algorithms";
+  }
 
   // ==================== Tenant Operations ====================
 
@@ -1252,24 +1264,45 @@ service KeystoreService {
   // JSON-marshaled WebAuthn options plus an opaque session ID; the client
   // drives an authenticator and echoes the session ID back to
   // FinishRegistration together with the attestation JSON.
-  rpc BeginRegistration(BeginRegistrationRequest) returns (BeginRegistrationResponse);
-  rpc FinishRegistration(FinishRegistrationRequest) returns (FinishRegistrationResponse);
+  rpc BeginRegistration(BeginRegistrationRequest) returns (BeginRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:webauthn_begin_registration";
+  }
+  rpc FinishRegistration(FinishRegistrationRequest) returns (FinishRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:webauthn_finish_registration";
+  }
 
   // FIDO2/WebAuthn authentication (login) ceremony. BeginAuthentication returns
   // the JSON-marshaled WebAuthn assertion options plus an opaque session ID; the
   // client drives an authenticator and echoes the session ID back to
   // FinishAuthentication together with the assertion JSON.
-  rpc BeginAuthentication(BeginAuthenticationRequest) returns (BeginAuthenticationResponse);
-  rpc FinishAuthentication(FinishAuthenticationRequest) returns (FinishAuthenticationResponse);
+  rpc BeginAuthentication(BeginAuthenticationRequest) returns (BeginAuthenticationResponse) {
+    option (qrdb.v1.permission) = "keys:webauthn_begin_authentication";
+  }
+  rpc FinishAuthentication(FinishAuthenticationRequest) returns (FinishAuthenticationResponse) {
+    option (qrdb.v1.permission) = "keys:webauthn_finish_authentication";
+  }
 
   // Invitation redemption (go-xkms#1294 part B): how an account CreateUser
-  // provisioned with zero credentials enrolls its first one. Deliberately
-  // ungated, for the same reason the ceremony RPCs above are: there is no
-  // credential yet to authenticate a request with.
-  rpc GetInvite(GetInviteRequest) returns (GetInviteResponse);
-  rpc BeginInviteRegistration(BeginInviteRegistrationRequest) returns (BeginInviteRegistrationResponse);
-  rpc FinishInviteRegistration(FinishInviteRegistrationRequest) returns (FinishInviteRegistrationResponse);
-  rpc ActivateInvitePIV(ActivateInvitePIVRequest) returns (ActivateInvitePIVResponse);
+  // provisioned with zero credentials enrolls its first one. Every
+  // KeystoreService RPC carries a permission, these included: the unified
+  // listener admits no unauthenticated gRPC call, and their derived MCP
+  // tools are authenticated like every other. Each WebAuthn and invitation
+  // RPC holds its own keys:* permission, so granting one grants no key
+  // operation. Enrollment and login for an account with no credentials go
+  // through the rate-limited public REST surface only: MCP serves no public
+  // invitation or login tool.
+  rpc GetInvite(GetInviteRequest) returns (GetInviteResponse) {
+    option (qrdb.v1.permission) = "keys:invite_get";
+  }
+  rpc BeginInviteRegistration(BeginInviteRegistrationRequest) returns (BeginInviteRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:invite_begin_registration";
+  }
+  rpc FinishInviteRegistration(FinishInviteRegistrationRequest) returns (FinishInviteRegistrationResponse) {
+    option (qrdb.v1.permission) = "keys:invite_finish_registration";
+  }
+  rpc ActivateInvitePIV(ActivateInvitePIVRequest) returns (ActivateInvitePIVResponse) {
+    option (qrdb.v1.permission) = "keys:invite_activate_piv";
+  }
 
   // ==================== SSH Operations ====================
 
@@ -1609,6 +1642,11 @@ message SignResponse {
   // key_version is the key version that produced the signature: always the
   // current one. It is metadata beside the signature, never inside it.
   uint32 key_version = 2;
+  // hash is the digest function an RSA or ECDSA signature covers
+  // ("SHA-256", "SHA-384", ...), the one Verify needs: the request's, or
+  // for an omitted hash the default the crypto-agility policies permit.
+  // Empty for a scheme that hashes nothing first (Ed25519, ML-DSA).
+  string hash = 3;
 }
 
 // VerifyRequest requests signature verification
@@ -2406,6 +2444,10 @@ message SetKeySafetyRequest {
   uint64 max_bytes = 3;
   int32 warning_percent = 4;
   string backend = 5;
+  // rotate_at_percent is the usage percentage at which a key whose rotation
+  // policy sets auto_rotate is marked due for the rotation scheduler; 0 is
+  // the critical level (95).
+  int32 rotate_at_percent = 6;
 }
 
 message SetKeySafetyResponse {
@@ -3894,6 +3936,9 @@ message PIVSlotStatus {
   string not_after = 8;
   // fingerprint is the certificate SHA-256 fingerprint.
   string fingerprint = 9;
+  // has_key indicates whether the slot holds a key, with or without a
+  // certificate.
+  bool has_key = 10;
 }
 
 // ListPIVSlotsRequest requests listing all PIV slots.
@@ -4002,10 +4047,43 @@ message AlgorithmInfo {
   bool post_quantum = 5;
 }
 
-// AlgorithmsResponse groups the supported algorithms by purpose.
+// AlgorithmsResponse groups the supported algorithms by purpose
+// (docs/crypto-agility/engineering.md §1).
 message AlgorithmsResponse {
   repeated AlgorithmInfo signing = 1;
   repeated AlgorithmInfo key_encapsulation = 2;
+  // signatures are the signature algorithm names the signing keys produce.
+  repeated string signatures = 3;
+  repeated string hashes = 4;
+  repeated string aeads = 5;
+  repeated string key_wraps = 6;
+  // suites are the key-encapsulation suites, "<KEM>/<KDF>/<AEAD>".
+  repeated string suites = 7;
+  // allowed is the caller's tenant's allowed set; unset for an anonymous
+  // caller.
+  AllowedAlgorithms allowed = 8;
+  // luks2_ciphers, luks2_key_sizes, luks2_kdfs and luks2_integrity are the
+  // LUKS2 volume header values the build formats.
+  repeated string luks2_ciphers = 9;
+  repeated string luks2_key_sizes = 10;
+  repeated string luks2_kdfs = 11;
+  repeated string luks2_integrity = 12;
+  // ocicrypt_ciphers are the ocicrypt image layer ciphers.
+  repeated string ocicrypt_ciphers = 13;
+}
+
+// AllowedAlgorithms is the allowed set of the caller's tenant (§4).
+message AllowedAlgorithms {
+  string tenant = 1;
+  repeated AllowedUse uses = 2;
+}
+
+// AllowedUse is the allowed set of one use and the name it would choose;
+// default_name is empty when nothing is allowed.
+message AllowedUse {
+  string use = 1;
+  repeated string allowed = 2;
+  string default_name = 3;
 }
 
 
@@ -4088,6 +4166,17 @@ message CreateTenantRequest {
   // barrier_auto_unseal opts a dedicated-isolation tenant into system-managed
   // auto-unseal (entitlement-gated). Default false is self-managed.
   bool barrier_auto_unseal = 5;
+  // admin_username names the tenant's first admin (required): the user created
+  // in the tenant with the Admin role.
+  string admin_username = 6;
+  // admin_key_fingerprint is the lowercase hex SHA-256 of the first admin's
+  // DER SubjectPublicKeyInfo, bound to the admin user. Give it or
+  // admin_cert_pem, not both.
+  string admin_key_fingerprint = 7;
+  // admin_cert_pem is the first admin's PEM X.509 certificate: its key's
+  // fingerprint is bound to the admin user, until the certificate's NotAfter.
+  // Give it or admin_key_fingerprint, not both.
+  string admin_cert_pem = 8;
 }
 
 // CreateTenantResponse contains the created tenant.
