@@ -102,7 +102,9 @@ var (
 // checkComplete requires crl to name every certificate its issuer revoked. A
 // delta list and a list with an issuing distribution point are refused,
 // marked critical or not, and so is a list with any other critical
-// extension, because none is evaluated here.
+// extension, because none is evaluated here. checkCompleteCRL in
+// pkg/attestation/vmevidence holds the same rule for the SEV-SNP appraisal,
+// so a change to one belongs in both.
 func checkComplete(crl *x509.RevocationList) error {
 	for _, ext := range crl.Extensions {
 		switch {
