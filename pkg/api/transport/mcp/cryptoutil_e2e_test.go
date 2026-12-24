@@ -14,6 +14,7 @@
 package mcp
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/sha512"
 	"testing"
@@ -21,10 +22,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
 // cryptoUtilE2E is this package's Transport connected to the derived
@@ -261,4 +266,55 @@ func TestE2E_CryptoUtil_Hash(t *testing.T) {
 	want512 := sha512.Sum512(data)
 	assert.Equal(t, want512[:], resp.Digest)
 	assert.Equal(t, "SHA-512", resp.Hash)
+}
+
+// refusal adapts a Transport method to a call that keeps only its error.
+func refusal[Req, Resp any](call func(context.Context, *Req) (*Resp, error), req *Req) func(context.Context) error {
+	return func(ctx context.Context) error {
+		_, err := call(ctx, req)
+		return err
+	}
+}
+
+// TestE2E_CryptoUtil_RefusalCodes pins the *RPCError a client receives for
+// each kind of bad input.
+func TestE2E_CryptoUtil_RefusalCodes(t *testing.T) {
+	f := newCryptoUtilE2E(t)
+	tr := f.tr
+
+	tests := []struct {
+		name     string
+		call     func(context.Context) error
+		code     int
+		wireCode qrdbsdk.MCPCode
+		message  string
+	}{
+		// The derived tool answers a missing source as an unknown key, where
+		// the xkms.rewrap dispatcher answers "key_id is required".
+		{"rewrap without source", refusal(tr.Rewrap, &transport.RewrapRequest{TargetKeyID: "aead"}), sdkssh.JSONRPCCodeNotFound, qrdbsdk.MCPCodeNotFound, "key not found"},
+		{"empty encrypt batch", refusal(tr.EncryptBatch, &transport.EncryptBatchRequest{Backend: "software", KeyID: "aead"}), xkmsmcp.ErrCodeInvalidParams, qrdbsdk.MCPCodeInvalidArgument, "batch has 0 items"},
+		{"oversized encrypt batch", refusal(tr.EncryptBatch, &transport.EncryptBatchRequest{
+			Backend: "software", KeyID: "aead", Items: make([]transport.EncryptBatchItem, transport.MaxBatchItems+1),
+		}), xkmsmcp.ErrCodeInvalidParams, qrdbsdk.MCPCodeInvalidArgument, "batch has 101 items"},
+		{"empty decrypt batch", refusal(tr.DecryptBatch, &transport.DecryptBatchRequest{Backend: "software", KeyID: "aead"}), xkmsmcp.ErrCodeInvalidParams, qrdbsdk.MCPCodeInvalidArgument, "batch has 0 items"},
+		{"oversized decrypt batch", refusal(tr.DecryptBatch, &transport.DecryptBatchRequest{
+			Backend: "software", KeyID: "aead", Items: make([]transport.DecryptBatchItem, transport.MaxBatchItems+1),
+		}), xkmsmcp.ErrCodeInvalidParams, qrdbsdk.MCPCodeInvalidArgument, "batch has 101 items"},
+		{"data key size", refusal(tr.GenerateDataKey, &transport.GenerateDataKeyRequest{Backend: "software", KeyID: "aead", KeySize: 20}), xkmsmcp.ErrCodeInvalidParams, qrdbsdk.MCPCodeInvalidArgument, "data key size 20"},
+		{"wrapped data key size", refusal(tr.GenerateWrappedDataKey, &transport.GenerateDataKeyRequest{Backend: "software", KeyID: "aead", KeySize: 20}), xkmsmcp.ErrCodeInvalidParams, qrdbsdk.MCPCodeInvalidArgument, "data key size 20"},
+		{"hmac hash", refusal(tr.GenerateHMAC, &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Hash: "WHIRLPOOL"}), xkmsmcp.ErrCodeInvalidParams, qrdbsdk.MCPCodeInvalidArgument, "WHIRLPOOL"},
+		{"verify hmac hash", refusal(tr.VerifyHMAC, &transport.VerifyHMACRequest{Backend: "software", KeyID: "aead", Hash: "WHIRLPOOL"}), xkmsmcp.ErrCodeInvalidParams, qrdbsdk.MCPCodeInvalidArgument, "WHIRLPOOL"},
+		{"zero random length", refusal(tr.GenerateRandom, &transport.GenerateRandomRequest{}), xkmsmcp.ErrCodeInvalidParams, qrdbsdk.MCPCodeInvalidArgument, "random length 0"},
+		{"oversized random length", refusal(tr.GenerateRandom, &transport.GenerateRandomRequest{Length: transport.MaxRandomBytes + 1}), xkmsmcp.ErrCodeInvalidParams, qrdbsdk.MCPCodeInvalidArgument, "random length 1025"},
+		{"digest hash", refusal(tr.Hash, &transport.HashRequest{Hash: "WHIRLPOOL"}), xkmsmcp.ErrCodeInvalidParams, qrdbsdk.MCPCodeInvalidArgument, "WHIRLPOOL"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var rpcErr *RPCError
+			require.ErrorAs(t, tt.call(t.Context()), &rpcErr)
+			assert.Equal(t, tt.code, rpcErr.Code, rpcErr.Message)
+			assert.Equal(t, tt.wireCode, rpcErr.WireCode, rpcErr.Message)
+			assert.Contains(t, rpcErr.Message, tt.message)
+		})
+	}
 }
