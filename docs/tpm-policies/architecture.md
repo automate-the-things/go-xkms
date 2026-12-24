@@ -211,10 +211,10 @@ own replacement.
    `pkg/tpm2/policy/stored.go:282`). A record that names an index holding
    another policy's digest, or none, refuses the rotation with
    `*StoredPolicyError` before anything changes (`checkIndexes`,
-   `stored.go:375`). If the TPM holds a policy index that no record of the
+   `stored.go:373`). If the TPM holds a policy index that no record of the
    scope explains, as when a record is lost, the counter is incremented
-   first: that index keeps naming `k`, so the counter is what ends the
-   approvals exported for it.
+   first (`endUnexplainedApprovals`, `stored.go:435`): that index keeps
+   naming `k`, so the counter is what ends the approvals exported for it.
 2. Create authority `k+1`.
 3. For each policy, write the indices the TPM holds for it with
    `PolicyAuthorize(authority k+1, policyRef(P))`, and never an index of
@@ -225,8 +225,12 @@ own replacement.
 
 Approvals signed by `k` no longer match any index, so rotation also revokes
 them, the ones exported to an object's binding record included
-(`TestService_RotationEndsEveryExportedApproval`). If the process crashes after the first index write, `k` and `k+1` are
-both recorded as `rotating`, and startup finishes the remaining writes.
+(`TestService_RotationEndsEveryExportedApproval`). If the process crashes
+after the first index write, `k` and `k+1` are both recorded as `rotating`,
+and startup finishes the remaining writes. It repeats the search for an index
+no record explains first, so a record lost since the rotation started keeps no
+approval alive either
+(`TestService_ReopenedRotationEndsEveryExportedApproval`).
 
 **Tenant key rotation** (ruled 2026-09-29: a service-layer version model on
 every backend, with the version carried in an envelope header). It is
@@ -643,7 +647,7 @@ unseal at boot) before its database is reachable.
   `pkg/tpm2/policy/inventory.go:81`, through `RefreshPolicyBinding`,
   `policy_binding_record.go:241`): after re-signing at a new epoch (update,
   revoke, reconcile; `service.go:488`) and after an authority rotation
-  (`service.go:927`).
+  (`service.go:920`).
 - **Resolving.** `NewStaticPolicyResolver(records...)`
   (`policy_binding_record.go:296`) builds a `PolicyBindingResolver`
   (`pkg/tpm2/authorized_policy.go:309`) from records alone. It refuses an
