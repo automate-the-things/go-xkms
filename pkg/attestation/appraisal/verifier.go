@@ -416,8 +416,49 @@ type AttestationResult struct {
 
 	// PolicyExceptions are the launches among LaunchEntries the launch
 	// policy admitted only by an exception (an allow-unsigned grant). Like
-	// LaunchEntries they come only from a log that replays.
+	// LaunchEntries they come only from a log that replays. An empty list
+	// proves no exception since boot only when LaunchCoverage is
+	// LaunchCoverageSinceBoot: an empty list alone is not a clean history.
 	PolicyExceptions []PolicyException `json:"policy_exceptions,omitempty"`
+
+	// LaunchCoverage says how much launch history a submitted launch log
+	// proves: empty without a log, else LaunchCoverageUnproven,
+	// LaunchCoverageSinceReset or LaunchCoverageSinceBoot.
+	LaunchCoverage string `json:"launch_coverage,omitempty"`
+}
+
+const (
+	// LaunchCoverageUnproven is a launch log that proves no launch: no
+	// launch register is configured, the quote is not verified, or the
+	// replay did not cover every launch register. LaunchEntries and
+	// PolicyExceptions are unset and say nothing about the launches.
+	LaunchCoverageUnproven = "unproven"
+	// LaunchCoverageSinceReset is a log whose launches are proven on a
+	// register a process can reset during a boot (PCR 16 or 23): the
+	// launches and exceptions are those since the register's last reset,
+	// and earlier ones may be missing.
+	LaunchCoverageSinceReset = "since-reset"
+	// LaunchCoverageSinceBoot is a log whose launches are proven on
+	// registers only a platform reset clears, replayed from their reset
+	// value: the launches and exceptions are every one since boot.
+	LaunchCoverageSinceBoot = "since-boot"
+)
+
+// resettableLaunchPCRs are the registers locality 0 can reset during a
+// boot (PCR 16, debug, and PCR 23, application support; pkg/tpm2's
+// resettablePCRs): a replay to one proves history only since its last
+// reset.
+var resettableLaunchPCRs = []uint32{16, 23}
+
+// launchCoverage is the coverage of launches proven on registers: since
+// boot only when none of them can be reset during a boot.
+func launchCoverage(registers []uint32) string {
+	for _, index := range registers {
+		if slices.Contains(resettableLaunchPCRs, index) {
+			return LaunchCoverageSinceReset
+		}
+	}
+	return LaunchCoverageSinceBoot
 }
 
 // ResultFormatVersion is the AttestationResult format this code writes.
@@ -1176,6 +1217,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		// the log, and would discard this verdict.
 		if host != nil && host.LaunchLog != nil {
 			result.Checks = append(result.Checks, unquotedLaunchLogCheck(host.LaunchLog))
+			result.LaunchCoverage = LaunchCoverageUnproven
 		}
 		finishVerdict(result)
 		return result, nil, nil, nil, nil
@@ -1249,7 +1291,17 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 				launchCheck.Reason += "; no launch register is configured, so the log proves no launch"
 			} else if launchLogFullyReplayed(host, quote.Selected) {
 				result.LaunchEntries, result.PolicyExceptions = provenLaunches(host)
+				result.LaunchCoverage = launchCoverage(host.LaunchPCRs)
+				if result.LaunchCoverage == LaunchCoverageSinceReset {
+					launchCheck.Reason += "; a launch register is resettable, so launches before its last reset are unproven"
+				}
 			}
+		}
+		// A log that proves no launch says so in a field, not only in the
+		// reason: an empty exception list is then never read as a clean
+		// history.
+		if result.LaunchCoverage == "" {
+			result.LaunchCoverage = LaunchCoverageUnproven
 		}
 		result.Checks = append(result.Checks, launchCheck)
 	}

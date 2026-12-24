@@ -28187,6 +28187,11 @@ type AttestationResult struct {
 	// table names, one per stage, in the firmware and the boot layer.
 	FirmwareStages []*AttestationStageClaim `protobuf:"bytes,20,rep,name=firmware_stages,json=firmwareStages,proto3" json:"firmware_stages,omitempty"`
 	BootStages     []*AttestationStageClaim `protobuf:"bytes,21,rep,name=boot_stages,json=bootStages,proto3" json:"boot_stages,omitempty"`
+	// launch_coverage says how much launch history a submitted launch log
+	// proves: "" without a log, "unproven", "since-reset" or "since-boot".
+	// An empty policy_exceptions proves no exception since boot only when it
+	// is "since-boot".
+	LaunchCoverage string `protobuf:"bytes,22,opt,name=launch_coverage,json=launchCoverage,proto3" json:"launch_coverage,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -28366,6 +28371,13 @@ func (x *AttestationResult) GetBootStages() []*AttestationStageClaim {
 		return x.BootStages
 	}
 	return nil
+}
+
+func (x *AttestationResult) GetLaunchCoverage() string {
+	if x != nil {
+		return x.LaunchCoverage
+	}
+	return ""
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It
@@ -33252,7 +33264,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x19AttestationAppraisalCheck\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aoutcome\x18\x02 \x01(\tR\aoutcome\x12\x16\n" +
-	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xd2\a\n" +
+	"\x06reason\x18\x03 \x01(\tR\x06reason\"\xfb\a\n" +
 	"\x11AttestationResult\x12\x1a\n" +
 	"\bverified\x18\x01 \x01(\bR\bverified\x123\n" +
 	"\x15cryptographic_failure\x18\x02 \x01(\bR\x14cryptographicFailure\x12:\n" +
@@ -33280,7 +33292,8 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"root_class\x18\x13 \x01(\tR\trootClass\x12G\n" +
 	"\x0ffirmware_stages\x18\x14 \x03(\v2\x1e.xkms.v1.AttestationStageClaimR\x0efirmwareStages\x12?\n" +
 	"\vboot_stages\x18\x15 \x03(\v2\x1e.xkms.v1.AttestationStageClaimR\n" +
-	"bootStages\"\x90\x02\n" +
+	"bootStages\x12'\n" +
+	"\x0flaunch_coverage\x18\x16 \x01(\tR\x0elaunchCoverage\"\x90\x02\n" +
 	"\x16AttestationLaunchEntry\x12!\n" +
 	"\fimage_digest\x18\x03 \x01(\tR\vimageDigest\x12#\n" +
 	"\rconfig_digest\x18\x04 \x01(\tR\fconfigDigest\x12#\n" +

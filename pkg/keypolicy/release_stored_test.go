@@ -135,7 +135,9 @@ func TestStoreWritesAnUnchangedConditionInItsStoredBytes(t *testing.T) {
 	}
 }
 
-// A changed condition replaces the stored bytes with the current form.
+// A changed condition replaces the stored bytes with the current form. One
+// with a field this build does not know is refused instead, and the stored
+// bytes stay: the change would leave a restriction nobody checks.
 func TestStoreWritesAChangedConditionInTheCurrentForm(t *testing.T) {
 	ctx := context.Background()
 	for name, condition := range storedConditions {
@@ -147,6 +149,14 @@ func TestStoreWritesAChangedConditionInTheCurrentForm(t *testing.T) {
 			changed.Policy.Release.LaunchMeasurements = [][]byte{{4, 5, 6}}
 			changed.Policy.Release.MaxEvidenceAgeSeconds = 60
 			swapped, err := s.CompareAndPut(ctx, "acme", loaded, changed)
+			if strings.Contains(condition, "min_firmware") {
+				var invalid *InvalidReleaseConditionError
+				require.ErrorAs(t, err, &invalid)
+				assert.False(t, swapped)
+				require.ErrorAs(t, s.Put(ctx, "acme", changed), &invalid)
+				assert.Equal(t, condition, storedCondition())
+				return
+			}
 			require.NoError(t, err)
 			require.True(t, swapped)
 			assert.Equal(t, `{"platform_classes":["tpm"],"reference_values":["golden"],`+
@@ -164,14 +174,55 @@ func TestStoreKeepsNoBytesOfACallersCondition(t *testing.T) {
 	require.NoError(t, err)
 	next := loaded.Clone()
 	next.Policy.Release = &ReleaseCondition{}
+	require.NoError(t, json.Unmarshal([]byte(storedConditions["field order"]), next.Policy.Release))
+	require.NoError(t, s.Put(ctx, "acme", next))
+	assert.Equal(t, `{"platform_classes":["tpm"],"reference_values":["golden"]}`, storedCondition())
+
+	// A caller's condition with a field this build does not know is refused.
 	require.NoError(t, json.Unmarshal([]byte(storedConditions["unknown field"]), next.Policy.Release))
+	var invalid *InvalidReleaseConditionError
+	require.ErrorAs(t, s.Put(ctx, "acme", next), &invalid)
+	assert.Equal(t, `{"platform_classes":["tpm"],"reference_values":["golden"]}`, storedCondition())
+}
+
+// A caller cannot change or drop a stored field this build does not know:
+// another value of it is another condition, and the same one keeps it. A
+// new condition without the field replaces it.
+func TestStoreKeepsAnUnknownFieldOfTheStoredCondition(t *testing.T) {
+	ctx := context.Background()
+	condition := storedConditions["unknown field"]
+	s, storedCondition := newRawConditionStore(t, condition)
+	loaded, _, err := s.Load(ctx, "acme", "software", "k")
+	require.NoError(t, err)
+	next := loaded.Clone()
+
+	next.Policy.Release = &ReleaseCondition{}
+	require.NoError(t, json.Unmarshal([]byte(strings.Replace(condition, `"7"`, `"6"`, 1)), next.Policy.Release))
+	var invalid *InvalidReleaseConditionError
+	require.ErrorAs(t, s.Put(ctx, "acme", next), &invalid)
+	assert.Equal(t, condition, storedCondition())
+
+	next.Policy.Release = &ReleaseCondition{}
+	require.NoError(t, json.Unmarshal([]byte(condition), next.Policy.Release))
+	require.NoError(t, s.Put(ctx, "acme", next))
+	assert.Equal(t, condition, storedCondition())
+
+	next.Policy.Release = &ReleaseCondition{PlatformClasses: []string{"tpm"}, ReferenceValues: []string{"golden"}}
 	require.NoError(t, s.Put(ctx, "acme", next))
 	assert.Equal(t, `{"platform_classes":["tpm"],"reference_values":["golden"]}`, storedCondition())
 }
 
+// Field names compare without regard to case, as encoding/json compares
+// them, so a known field in another case is not an unknown one.
+func TestReleaseCondition_KnownFieldInAnotherCaseIsKnown(t *testing.T) {
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"PLATFORM_CLASSES":["tpm"],"Reference_Values":["golden"]}`), &c))
+	require.NoError(t, c.Validate())
+}
+
 // A condition in an old form with another field changed still encodes the
-// old launch measurements and the zero age, so it never reads back as one
-// that releases.
+// old launch measurements and the zero age, and one with an unknown field
+// that field, so it never reads back as one that releases.
 func TestReleaseCondition_PartlyChangedOldFormStaysInvalid(t *testing.T) {
 	for name, change := range map[string]struct {
 		stored string
@@ -184,6 +235,10 @@ func TestReleaseCondition_PartlyChangedOldFormStaysInvalid(t *testing.T) {
 		"zero age": {
 			`{"platform_classes":["tpm"],"reference_values":["golden"],"launch_measurements":["AQID"],"max_evidence_age_seconds":0}`,
 			func(c *ReleaseCondition) { c.LaunchMeasurements = [][]byte{{4, 5, 6}} },
+		},
+		"unknown field": {
+			`{"platform_classes":["tpm"],"min_firmware":"7","reference_values":["golden"]}`,
+			func(c *ReleaseCondition) { c.ReferenceValues = []string{"other"} },
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
