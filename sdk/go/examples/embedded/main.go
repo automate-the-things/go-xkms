@@ -13,6 +13,7 @@ import (
 	"log"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/auth"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -402,7 +403,13 @@ func (m *MockXKMSService) ListUserCredentials(ctx context.Context, username stri
 }
 
 func main() {
-	ctx := context.Background()
+	// No transport authenticates an in-process call, so the caller names
+	// itself. This mock ignores the identity; a real service refuses a key
+	// operation whose context carries none.
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
+		Subject:  "embedded-example",
+		TenantID: "tenant-1",
+	})
 
 	// Create the mock service (in production, use actual XKMSService)
 	service := &MockXKMSService{}
