@@ -246,6 +246,14 @@ func (m *mockService) GenerateCRL(ctx context.Context, req *GenerateCRLRequest) 
 	return nil, nil
 }
 
+func (m *mockService) OfflineSigningRequests(_ context.Context, _ *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error) {
+	return &OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *mockService) ImportIssuedCA(_ context.Context, _ *ImportIssuedCARequest) (*ImportIssuedCAResponse, error) {
+	return &ImportIssuedCAResponse{}, nil
+}
+
 func (m *mockService) IsRevoked(ctx context.Context, req *IsRevokedRequest) (*IsRevokedResponse, error) {
 	return nil, nil
 }
@@ -491,6 +499,12 @@ func (*mockService) OIDCCredentialGet(context.Context, *OIDCCredentialRef) (*OID
 	return nil, nil
 }
 func (*mockService) OIDCCredentialList(context.Context, *OIDCCredentialListRequest) (*OIDCCredentialListResponse, error) {
+	return nil, nil
+}
+func (*mockService) CryptoPolicyGet(context.Context, *CryptoPolicyRequest) (*CryptoPolicy, error) {
+	return nil, nil
+}
+func (*mockService) CryptoPolicySet(context.Context, *CryptoPolicySetRequest) (*CryptoPolicy, error) {
 	return nil, nil
 }
 func (*mockService) TrustRootList(context.Context, *TrustRootListRequest) (*TrustRootListResponse, error) {

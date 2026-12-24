@@ -260,6 +260,11 @@ func TestTPMPolicyRPCs_ReachTheCallersScope(t *testing.T) {
 				// refuses it on the missing reference signer before the
 				// tenant scope: the offline service configures no signer.
 				assert.Contains(t, err.Error(), tpmpolicy.ErrNoReferenceSigner.Error())
+				// The re-approval form needs no signer, so it reaches the
+				// tenant scope and must be refused for its mode.
+				_, err = s.TPMPolicyUpdate(platformScopeCtx("acme"), &pb.TPMPolicyUpdateRequest{Name: "boot"})
+				assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+				assert.Contains(t, err.Error(), tpmpolicy.ErrTPMModeNone.Error())
 				return
 			}
 			assert.Contains(t, err.Error(), tpmpolicy.ErrTPMModeNone.Error())

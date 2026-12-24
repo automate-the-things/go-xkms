@@ -396,11 +396,23 @@ func (s *XKMSService) checkKeyPolicy(ctx context.Context, k *versionedKey, op ke
 	if store == nil {
 		return nil
 	}
-	rec, _, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+	rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
 	if err != nil {
 		return err
 	}
-	return rec.Check(callerSubject(ctx), op, 0, time.Now())
+	now := time.Now()
+	if found {
+		// Judge the record as the meter will (meterKeyUseChecked): counters
+		// a rotation moved to k's version, which keyRotated did not
+		// reconcile, move its schedule on, so a key already rotated is not
+		// refused as overdue. The copy is judged, never saved.
+		rec = rec.Clone()
+		counted := rec.Usage.Version
+		if rec.Material(k.record.Current) && rec.Usage.Version != counted && (counted != 0 || rec.Usage.Version > 1) {
+			rotationReconciled(rec, versionCreatedAt(k, now))
+		}
+	}
+	return rec.Check(callerSubject(ctx), op, 0, now)
 }
 
 // coseAlgorithm picks the COSE algorithm a public key signs a CoRIM with.

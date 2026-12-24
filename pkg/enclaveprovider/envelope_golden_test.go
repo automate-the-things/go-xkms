@@ -170,12 +170,23 @@ func TestEnvelopeGolden_RefusesAChangedFormat(t *testing.T) {
 		t.Fatalf("an unchanged blob must match its golden: %v", err)
 	}
 
+	// refusedAt asserts that err is a changed-surface refusal raised by the
+	// stage that owns the defect (stage), not by a later comparison that
+	// would also fail if that stage were skipped.
+	refusedAt := func(what string, err, stage error) {
+		t.Helper()
+		if !errors.Is(err, publicsurface.ErrSurfaceChanged) {
+			t.Fatalf("%s must be refused as a changed surface, got %v", what, err)
+		}
+		if !errors.Is(err, stage) {
+			t.Fatalf("%s must be refused with %v, got %v", what, stage, err)
+		}
+	}
+
 	// A changed byte of the backend field: the tag no longer verifies.
 	changed := bytes.Clone(blob)
 	changed[len(envelopeMagic)+2+4] ^= 0x01
-	if err := checkEnvelopeGolden(write("changed.hex", changed), purposeKey, testKey); !errors.Is(err, publicsurface.ErrSurfaceChanged) {
-		t.Fatalf("a changed byte must be refused, got %v", err)
-	}
+	refusedAt("a changed byte", checkEnvelopeGolden(write("changed.hex", changed), purposeKey, testKey), ErrEnvelopeTag)
 	// A valid blob of other fields: it decodes and verifies, but is not the golden.
 	fields := fullSealedData()
 	fields.KeyVersion++
@@ -186,13 +197,9 @@ func TestEnvelopeGolden_RefusesAChangedFormat(t *testing.T) {
 	if err := checkEnvelopeGolden(write("fields.hex", other), purposeKey, testKey); !errors.Is(err, publicsurface.ErrSurfaceChanged) {
 		t.Fatalf("a golden of other fields must be refused, got %v", err)
 	}
-	if err := checkEnvelopeGolden(write("purpose.hex", blob), purposeRoot, testKey); !errors.Is(err, publicsurface.ErrSurfaceChanged) {
-		t.Fatalf("a golden of another purpose must be refused, got %v", err)
-	}
+	refusedAt("a golden of another purpose", checkEnvelopeGolden(write("purpose.hex", blob), purposeRoot, testKey), ErrWrongPurpose)
 	otherKey := bytes.Repeat([]byte{0x24}, len(testKey))
-	if err := checkEnvelopeGolden(write("key.hex", blob), purposeKey, otherKey); !errors.Is(err, publicsurface.ErrSurfaceChanged) {
-		t.Fatalf("a golden under another key must be refused, got %v", err)
-	}
+	refusedAt("a golden under another key", checkEnvelopeGolden(write("key.hex", blob), purposeKey, otherKey), ErrEnvelopeTag)
 	if err := checkEnvelopeGolden(write("short.hex", blob[:len(blob)-1]), purposeKey, testKey); !errors.Is(err, publicsurface.ErrSurfaceChanged) {
 		t.Fatalf("a truncated golden must be refused, got %v", err)
 	}

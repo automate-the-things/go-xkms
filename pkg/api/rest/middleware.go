@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/tenantgate"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	webauthnhttp "github.com/jeremyhahn/go-xkms/pkg/webauthn/http"
 )
@@ -260,6 +261,66 @@ func (s *Server) AuthenticationMiddleware() func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// optionalIdentity serves a public route with the caller's identity when
+// the request authenticates, and without one when it does not: the route
+// answers both, an authenticated caller with more (the algorithm discovery
+// route's allowed set). A failed authentication is not refused, since the
+// route needs none.
+//
+// The identity passes the same checks as on the authenticated /api/v1
+// group: the authenticator itself refuses a disabled user or a revoked
+// session (auth.ErrUserDisabled, the token store), and the tenant gate
+// (TenantMiddleware's tenantgate.Access) refuses an identity whose tenant
+// is unknown or sealed. An identity refused by either is served as an
+// anonymous caller, never with its tenant's allowed set. A credential the
+// request presents and that fails is logged as AuthenticationMiddleware
+// logs it, so a credential tried on this route is in the same audit trail
+// as one tried on any authenticated route (which answers it 401).
+func (s *Server) optionalIdentity(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.authenticator == nil {
+			next(w, r)
+			return
+		}
+		identity, err := s.authenticator.AuthenticateHTTP(r)
+		if err != nil || identity == nil {
+			if err != nil && presentsCredentials(r) && s.logger != nil {
+				s.logger.Warn("Authentication failed",
+					slog.String("method", r.Method),
+					slog.String("path", r.URL.Path),
+					slog.String("remote_addr", r.RemoteAddr),
+					slog.String("error", err.Error()))
+			}
+			next(w, r)
+			return
+		}
+		tb, err := tenantgate.Access(identity, s.barrierRegistry)
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("tenant access check failed; serving the public answer",
+					slog.String("path", r.URL.Path),
+					slog.String("error", err.Error()))
+			}
+			next(w, r)
+			return
+		}
+		ctx := auth.WithIdentity(r.Context(), identity)
+		if tb != nil {
+			ctx = auth.WithTenantBarrier(ctx, tb)
+		}
+		next(w, r.WithContext(ctx))
+	}
+}
+
+// presentsCredentials reports whether the request carries a credential an
+// authenticator reads: an Authorization header or a TLS client certificate.
+func presentsCredentials(r *http.Request) bool {
+	if r.Header.Get("Authorization") != "" {
+		return true
+	}
+	return r.TLS != nil && len(r.TLS.PeerCertificates) > 0
 }
 
 // SecurityHeadersMiddleware sets the browser security headers for the

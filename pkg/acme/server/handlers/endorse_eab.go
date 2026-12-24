@@ -96,19 +96,26 @@ type EndorseEABAuthorization struct {
 
 // EndorseEABValidator validates EAB authorization for endorse-01 challenges.
 type EndorseEABValidator struct {
-	eabDAO          qrdbsdk.GenericDAO[*entities.ExternalAccountBinding]
+	bindings        *bindingLookup
 	deviceIDMetaKey string
 	requireEAB      bool
 }
 
-// NewEndorseEABValidator creates a new validator for endorse-01 EAB authorization.
+// NewEndorseEABValidator creates a new validator for endorse-01 EAB
+// authorization over the shared binding store alone: a tenant key identifier
+// is not found.
 func NewEndorseEABValidator(
 	eabDAO qrdbsdk.GenericDAO[*entities.ExternalAccountBinding],
 	requireEAB bool,
 	deviceIDMetaKey string,
 ) *EndorseEABValidator {
+	return newEndorseValidator(sharedBindingLookup(eabDAO), requireEAB, deviceIDMetaKey)
+}
+
+// newEndorseValidator creates a validator that reads bindings through lookup.
+func newEndorseValidator(lookup *bindingLookup, requireEAB bool, deviceIDMetaKey string) *EndorseEABValidator {
 	return &EndorseEABValidator{
-		eabDAO:          eabDAO,
+		bindings:        lookup,
 		deviceIDMetaKey: deviceIDMetaKey,
 		requireEAB:      requireEAB,
 	}
@@ -171,9 +178,9 @@ func (v *EndorseEABValidator) ValidateEndorseAuthorization(
 	}
 
 	// Look up the full EAB binding by key identifier
-	binding, err := v.eabDAO.Get(ctx, entities.StringToEntityID(eabKID))
+	binding, err := v.bindings.get(ctx, eabKID)
 	if err != nil {
-		if qrdbsdk.IsDAONotFound(err) {
+		if errors.Is(err, errBindingNotFound) {
 			return nil, ErrEndorseEABNotFound
 		}
 		return nil, caerrors.StorageFailureError("failed to retrieve EAB binding: %v", err)
@@ -288,9 +295,9 @@ func (v *EndorseEABValidator) BoundTPMManufacturer(
 		return "", nil
 	}
 
-	binding, err := v.eabDAO.Get(ctx, entities.StringToEntityID(eabKID))
+	binding, err := v.bindings.get(ctx, eabKID)
 	if err != nil {
-		if qrdbsdk.IsDAONotFound(err) {
+		if errors.Is(err, errBindingNotFound) {
 			return "", ErrEndorseEABNotFound
 		}
 		return "", caerrors.StorageFailureError("failed to retrieve EAB binding: %v", err)

@@ -29,6 +29,7 @@ import (
 	"crypto/elliptic"
 	"crypto/subtle"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -188,14 +189,22 @@ type collection struct {
 }
 
 type realmClaims struct {
-	Profile                string   `cbor:"265,keyasint"`
-	Challenge              []byte   `cbor:"10,keyasint"`
-	Personalization        []byte   `cbor:"44235,keyasint"`
-	HashAlgorithm          string   `cbor:"44236,keyasint"`
-	PublicKey              []byte   `cbor:"44237,keyasint"`
-	InitialMeasurement     []byte   `cbor:"44238,keyasint"`
-	ExtensibleMeasurements [][]byte `cbor:"44239,keyasint"`
-	PublicKeyHashAlgorithm string   `cbor:"44240,keyasint"`
+	// RawProfile is claim 265 as it was encoded, nil only when the claim
+	// is absent: a null profile is present. Profile is its text value,
+	// nil when the claim is absent or null, so a present empty profile is
+	// told from no profile. resolveProfile fills Profile and
+	// profilePresent from RawProfile.
+	RawProfile             cbor.RawMessage `cbor:"265,keyasint"`
+	Profile                *string         `cbor:"-"`
+	Challenge              []byte          `cbor:"10,keyasint"`
+	Personalization        []byte          `cbor:"44235,keyasint"`
+	HashAlgorithm          string          `cbor:"44236,keyasint"`
+	PublicKey              []byte          `cbor:"44237,keyasint"`
+	InitialMeasurement     []byte          `cbor:"44238,keyasint"`
+	ExtensibleMeasurements [][]byte        `cbor:"44239,keyasint"`
+	PublicKeyHashAlgorithm string          `cbor:"44240,keyasint"`
+
+	profilePresent bool
 }
 
 type swComponent struct {
@@ -281,9 +290,12 @@ func Verify(token []byte, opts VerifyOptions) (*Evidence, error) {
 	if err := decodeClaims(realmMsg.Payload, &realm, "realm claims"); err != nil {
 		return nil, err
 	}
+	if err := realm.resolveProfile(); err != nil {
+		return nil, err
+	}
 	legacy := platform.Profile == profilePlatformLegacy
 	if legacy && !opts.AllowLegacyProfile {
-		return nil, malformed("legacy platform profile %q without AllowLegacyProfile", platform.Profile)
+		return nil, &errs.Joined{Lead: ErrMalformed, Detail: fmt.Sprintf("platform profile %q", platform.Profile), Cause: errLegacyProfile}
 	}
 	if err := realm.check(legacy); err != nil {
 		return nil, err
@@ -384,19 +396,37 @@ func decodeClaims(payload []byte, v any, what string) error {
 	return nil
 }
 
+// resolveProfile reads the realm profile from the raw claim 265 the
+// claims decode kept: the claim is present whenever its key is, whatever
+// its value, and a present value is text or null.
+func (r *realmClaims) resolveProfile() error {
+	r.profilePresent = r.RawProfile != nil
+	if !r.profilePresent {
+		return nil
+	}
+	if err := decMode.Unmarshal(r.RawProfile, &r.Profile); err != nil {
+		return &errs.Joined{Lead: ErrMalformed, Detail: "realm profile", Cause: err}
+	}
+	return nil
+}
+
 func malformed(format string, args ...any) error {
 	return &errs.Detail{Err: ErrMalformed, Detail: fmt.Sprintf(format, args...)}
 }
 
 // check validates the realm claims. legacy is true under the legacy
-// platform profile, whose realm token carries no profile claim.
+// platform profile, whose realm token carries no profile claim: a present
+// one, even empty or null, is refused.
 func (r *realmClaims) check(legacy bool) error {
-	want := ProfileRealm
-	if legacy {
-		want = ""
-	}
-	if r.Profile != want {
-		return malformed("realm profile %q under platform profile of the other version", r.Profile)
+	switch {
+	case legacy && r.Profile != nil:
+		return malformed("realm profile %q present under the legacy platform profile", *r.Profile)
+	case legacy && r.profilePresent:
+		return malformed("null realm profile present under the legacy platform profile")
+	case !legacy && r.Profile == nil:
+		return malformed("no realm profile under platform profile %q", ProfilePlatform)
+	case !legacy && *r.Profile != ProfileRealm:
+		return malformed("realm profile %q under platform profile of the other version", *r.Profile)
 	}
 	if len(r.Challenge) != 64 {
 		return malformed("realm challenge is %d bytes, want 64", len(r.Challenge))
@@ -517,17 +547,17 @@ func parseRealmKey(raw []byte, legacy bool) (crypto.PublicKey, error) {
 	if legacy {
 		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P384(), raw)
 		if err != nil {
-			return nil, &errs.Joined{Lead: ErrMalformed, Detail: "RAK (raw P-384 point)", Cause: err}
+			return nil, &errs.Joined{Lead: ErrMalformed, Detail: "RAK (raw P-384 point)", Cause: errors.Join(errRealmKey, err)}
 		}
 		return pub, nil
 	}
 	var key cose.Key
 	if err := key.UnmarshalCBOR(raw); err != nil {
-		return nil, &errs.Joined{Lead: ErrMalformed, Detail: "RAK", Cause: err}
+		return nil, &errs.Joined{Lead: ErrMalformed, Detail: "RAK", Cause: errors.Join(errRealmKey, err)}
 	}
 	pub, err := key.PublicKey()
 	if err != nil {
-		return nil, &errs.Joined{Lead: ErrMalformed, Detail: "RAK", Cause: err}
+		return nil, &errs.Joined{Lead: ErrMalformed, Detail: "RAK", Cause: errors.Join(errRealmKey, err)}
 	}
 	return pub, nil
 }
@@ -535,11 +565,13 @@ func parseRealmKey(raw []byte, legacy bool) (crypto.PublicKey, error) {
 func buildEvidence(p *platformClaims, r *realmClaims) *Evidence {
 	ev := &Evidence{
 		PlatformProfile:     p.Profile,
-		RealmProfile:        r.Profile,
 		RealmHashAlgorithm:  r.HashAlgorithm,
 		PlatformLifecycle:   *p.Lifecycle,
 		VerificationService: p.VerificationService,
 		RealmChallenge:      r.Challenge,
+	}
+	if r.Profile != nil {
+		ev.RealmProfile = *r.Profile
 	}
 	add := func(name string, class Class, value []byte) {
 		ev.Claims = append(ev.Claims, Claim{Name: name, Class: class, Value: value})

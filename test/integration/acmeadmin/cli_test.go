@@ -18,16 +18,29 @@ package acmeadmin
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// firstAdminArgs returns the "xkmsctl tenant create" flags naming the new
+// tenant's first admin, which the server requires of every tenant create:
+// testutil's first admin, its certificate written to a file under t.TempDir.
+func firstAdminArgs(t *testing.T) []string {
+	t.Helper()
+	certPath := filepath.Join(t.TempDir(), "first-admin.pem")
+	require.NoError(t, os.WriteFile(certPath, []byte(testutil.FirstAdminCertPEM()), 0o600))
+	return []string{"--admin-username", testutil.FirstBootTenantAdmin, "--admin-cert", certPath}
+}
 
 // parseJSON parses JSON output into the given interface.
 func parseJSON(t *testing.T, output string, v interface{}) {
@@ -136,8 +149,8 @@ func testCLITenantLifecycle(t *testing.T, cfg *xkmsctlConfig) {
 
 	// Create tenant. "xkmsctl tenant create" requires --id explicitly
 	// (cmd/xkmsctl/tenant.go: ErrTenantIDRequired).
-	createOutput := requireSuccess(t, cfg, "tenant", "create",
-		"--id", tenantID, "--name", tenantName, "-o", "json")
+	createOutput := requireSuccess(t, cfg, "tenant", append([]string{"create",
+		"--id", tenantID, "--name", tenantName, "-o", "json"}, firstAdminArgs(t)...)...)
 
 	var created db.TenantInfo
 	parseJSON(t, createOutput, &created)
@@ -191,7 +204,7 @@ func testCLITenantLifecycle(t *testing.T, cfg *xkmsctlConfig) {
 // go-xkms's ACME server, cmd/xkmsctl/acme_eab.go:18).
 func testCLIEABLifecycle(t *testing.T, cfg *xkmsctlConfig) {
 	tenantID := fmt.Sprintf("%seab-%d", testTenantPrefix, time.Now().UnixNano())
-	requireSuccess(t, cfg, "tenant", "create", "--id", tenantID, "--name", tenantID, "-o", "json")
+	requireSuccess(t, cfg, "tenant", append([]string{"create", "--id", tenantID, "--name", tenantID, "-o", "json"}, firstAdminArgs(t)...)...)
 	defer func() {
 		_, _ = runTenant(cfg, "delete", "--id", tenantID)
 	}()

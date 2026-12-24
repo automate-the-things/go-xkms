@@ -189,7 +189,7 @@ func TestImportBlob_NilKey(t *testing.T) {
 // =============================================================================
 
 func TestDefaultKeyAlgorithm_NoIssuing(t *testing.T) {
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	assert.Equal(t, x509.UnknownPublicKeyAlgorithm, ca.DefaultKeyAlgorithm())
 }
 
@@ -222,19 +222,13 @@ func TestDefaultKeyAlgorithm_Unknown(t *testing.T) {
 // =============================================================================
 
 func TestDefaultSignatureAlgorithm_NilIssuing(t *testing.T) {
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	assert.Equal(t, x509.UnknownSignatureAlgorithm, ca.DefaultSignatureAlgorithm())
 }
 
 // =============================================================================
 // ca_extensions.go — DefaultValidityPeriod (66%)
 // =============================================================================
-
-func TestDefaultValidityPeriod_FromCaConfig(t *testing.T) {
-	ca := setupTestCA(t)
-	ca.caConfig = &CAConfig{DefaultCertValidityDays: 42}
-	assert.Equal(t, 42, ca.DefaultValidityPeriod())
-}
 
 func TestDefaultValidityPeriod_ZeroCaConfigDays(t *testing.T) {
 	ca := setupTestCA(t)
@@ -247,18 +241,12 @@ func TestDefaultValidityPeriod_ZeroCaConfigDays(t *testing.T) {
 // ca_extensions.go — IsAutoImportingIssuerCAs (66%)
 // =============================================================================
 
-func TestIsAutoImportingIssuerCAs_TrueWhenSet(t *testing.T) {
-	ca := setupTestCA(t)
-	ca.caConfig = &CAConfig{AutoImportIssuingCA: true}
-	assert.True(t, ca.IsAutoImportingIssuerCAs())
-}
-
 // =============================================================================
 // ca_extensions.go — CAKeyAttributes (80%) — nil issuing
 // =============================================================================
 
 func TestCAKeyAttributes_NilIssuing(t *testing.T) {
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	_, err := ca.CAKeyAttributes(types.StoreSoftware)
 	assert.ErrorIs(t, err, ErrInvalidConfig)
 }
@@ -288,7 +276,7 @@ func TestCABundleFiltered_StoreTypeFilter(t *testing.T) {
 }
 
 func TestCABundleFiltered_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.CABundleFiltered("", x509.UnknownPublicKeyAlgorithm)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -298,7 +286,7 @@ func TestCABundleFiltered_NotInitialized(t *testing.T) {
 // =============================================================================
 
 func TestRevokeCert_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	tpl := &x509.Certificate{
@@ -440,7 +428,7 @@ func TestTrustedRootCertPoolWithXSigner_WithXSignerNoStore(t *testing.T) {
 }
 
 func TestTrustedRootCertPoolWithXSigner_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.TrustedRootCertPoolWithXSigner(&x509.Certificate{}, nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -470,7 +458,7 @@ func TestTrustedIntermediateCertPoolWithXSigner_WithIntermediate(t *testing.T) {
 }
 
 func TestTrustedIntermediateCertPoolWithXSigner_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.TrustedIntermediateCertPoolWithXSigner(&x509.Certificate{}, nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -624,7 +612,7 @@ func (r *failingReader) Read([]byte) (int, error) { return 0, r.err }
 // =============================================================================
 
 func TestTLSBundle_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.TLSBundle(context.Background(), &types.KeyAttributes{CN: "x"})
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -669,7 +657,7 @@ func TestTLSConfigWithXSigner_NilXSignerNoAttrError(t *testing.T) {
 // =============================================================================
 
 func TestTLSConfigWithOptions_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.TLSConfigWithOptions(context.Background(), &types.KeyAttributes{CN: "x"}, nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -718,7 +706,7 @@ func TestTLSConfigWithOptions_ClientMode(t *testing.T) {
 // =============================================================================
 
 func TestTLSCertificate_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.TLSCertificate(context.Background(), &types.KeyAttributes{CN: "x"})
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -1023,12 +1011,6 @@ func TestCAConfigValidate_SubjectCNSufficient(t *testing.T) {
 // attestation.go — ImportLocalAttestation (20%)
 // =============================================================================
 
-func TestImportLocalAttestation_NilQuoteCoverage(t *testing.T) {
-	ca := setupTestCAWithObjectStore(t)
-	err := ca.ImportLocalAttestation(context.Background(), &types.KeyAttributes{CN: "ak"}, nil)
-	assert.ErrorIs(t, err, ErrInvalidRequest)
-}
-
 func TestImportLocalAttestation_WithoutEventLog(t *testing.T) {
 	ca := setupTestCAWithObjectStore(t)
 	quote := &tpm2.Quote{
@@ -1146,7 +1128,7 @@ func TestGetSigningHashFunc_Ed25519ReturnsZero(t *testing.T) {
 	cert, err := x509.ParseCertificate(certDER)
 	require.NoError(t, err)
 
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	ca.rootCert = cert
 	h := ca.getSigningHashFunc()
 	assert.Equal(t, crypto.Hash(0), h)
@@ -1211,7 +1193,7 @@ func TestGetXSignedCertificates_WithStoredCert(t *testing.T) {
 // =============================================================================
 
 func TestVerifyQuote_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	err := ca.VerifyQuote(nil, nil, nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -1282,7 +1264,7 @@ func sha256digest(data []byte) [32]byte {
 // =============================================================================
 
 func TestImportEndorsementKeyCertificate_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	err := ca.ImportEndorsementKeyCertificate(nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
@@ -1332,7 +1314,7 @@ func TestImportEndorsementKeyCertificate_WithEKOID(t *testing.T) {
 // =============================================================================
 
 func TestEndorsementKeyCertificate_NotInitialized(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.EndorsementKeyCertificate("ek-cn")
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }

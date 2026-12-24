@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math/big"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral"
 	"github.com/jeremyhahn/go-xkms/pkg/enclaveprovider/confidentialvm"
 )
 
@@ -77,10 +78,11 @@ func (v *Verifier) verifySNP(report []byte, chain [][]byte, nonce []byte) (*Resu
 		return nil, fmt.Errorf("%w: SNP signing key %d", ErrEvidenceSignature, signingKey)
 	}
 
-	leaf, err := v.verifyChain(chain, confidentialvm.FormatSEVSNPReport)
+	path, err := v.verifyChain(v.withCachedAMDCertificates(chain), confidentialvm.FormatSEVSNPReport)
 	if err != nil {
 		return nil, err
 	}
+	leaf := path[0]
 	if err := verifySNPSignature(leaf, report); err != nil {
 		return nil, err
 	}
@@ -97,9 +99,30 @@ func (v *Verifier) verifySNP(report []byte, chain [][]byte, nonce []byte) (*Resu
 		ReportedTCB: binary.LittleEndian.Uint64(report[snpOffReportedTCB:]),
 		ChipID:      bytes.Clone(report[snpOffChipID : snpOffChipID+snpChipIDLen]),
 		Leaf:        leaf,
+		Chain:       path,
 	}
 	copy(res.ReportData[:], report[snpOffReportData:])
+	if v.coll != nil {
+		if err := v.coll.CheckRevocation(collateral.VendorAMD, path, v.now()); err != nil {
+			return nil, err
+		}
+		res.CollateralChecked = true
+	}
 	return res, nil
+}
+
+// withCachedAMDCertificates returns chain followed by the tenant's cached
+// AMD certificates, so a caller may send only the VCEK or VLEK. The cached
+// certificates are only intermediates: the store's roots alone anchor.
+func (v *Verifier) withCachedAMDCertificates(chain [][]byte) [][]byte {
+	if v.coll == nil || len(chain) == 0 {
+		return chain
+	}
+	out := append([][]byte(nil), chain...)
+	for _, c := range v.coll.Certificates() {
+		out = append(out, c.Raw)
+	}
+	return out
 }
 
 // verifySNPSignature checks the ECDSA P-384 SHA-384 signature at 0x2A0 over

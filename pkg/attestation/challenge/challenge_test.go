@@ -1,0 +1,229 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package challenge
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+)
+
+// memStore is one store shared by every node of a test cluster: its
+// conditional writes are atomic, as go-qrdb's are across a cluster.
+type memStore struct {
+	mu   sync.Mutex
+	data map[string][]byte
+}
+
+func newMemStore() *memStore { return &memStore{data: map[string][]byte{}} }
+
+func (m *memStore) Get(_ context.Context, key string) ([]byte, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v, ok := m.data[key]
+	return bytes.Clone(v), ok, nil
+}
+
+func (m *memStore) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.data[key]; ok {
+		return false, nil
+	}
+	m.data[key] = bytes.Clone(value)
+	return true, nil
+}
+
+func (m *memStore) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cur, ok := m.data[key]
+	if !ok || !bytes.Equal(cur, expected) {
+		return false, nil
+	}
+	m.data[key] = bytes.Clone(next)
+	return true, nil
+}
+
+// clock is a settable test clock.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func newIssuer(t *testing.T, store Store, opts ...Option) *Issuer {
+	t.Helper()
+	issuer, err := New(store, opts...)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return issuer
+}
+
+func TestNonce_UsedOnceAcrossTwoNodes(t *testing.T) {
+	ctx := context.Background()
+	store := newMemStore()
+	nodeA := newIssuer(t, store)
+	nodeB := newIssuer(t, store)
+	caller := Binding{Caller: "node-1"}
+
+	// Issued on one node, used on the other, refused again on either.
+	nonce, err := nodeA.Issue(ctx, "tenant-a", caller)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if len(nonce.Value) != NonceSize {
+		t.Fatalf("nonce is %d bytes, want %d", len(nonce.Value), NonceSize)
+	}
+	used, err := nodeB.Use(ctx, "tenant-a", caller, nonce.Value)
+	if err != nil {
+		t.Fatalf("Use on the other node: %v", err)
+	}
+	if !used.IssuedAt.Equal(nonce.IssuedAt) {
+		t.Fatalf("IssuedAt = %v, want %v", used.IssuedAt, nonce.IssuedAt)
+	}
+	for name, node := range map[string]*Issuer{"A": nodeA, "B": nodeB} {
+		if _, err := node.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, ErrNonceUsed) {
+			t.Fatalf("second Use on node %s: err = %v, want ErrNonceUsed", name, err)
+		}
+	}
+
+	// Used at the same time on both nodes: exactly one use succeeds.
+	nonce, err = nodeA.Issue(ctx, "tenant-a", caller)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	const tries = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, tries)
+	for i := range tries {
+		node := nodeA
+		if i%2 == 1 {
+			node = nodeB
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := node.Use(ctx, "tenant-a", caller, nonce.Value)
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	succeeded := 0
+	for err := range errs {
+		switch {
+		case err == nil:
+			succeeded++
+		case !errors.Is(err, ErrNonceUsed):
+			t.Fatalf("concurrent Use: unexpected error %v", err)
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("%d concurrent uses succeeded, want 1", succeeded)
+	}
+}
+
+func TestNonce_OnlyForItsCaller(t *testing.T) {
+	ctx := context.Background()
+	issuer := newIssuer(t, newMemStore())
+	owner := Binding{Caller: "node-1", Resource: "key-1"}
+
+	nonce, err := issuer.Issue(ctx, "tenant-a", owner)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	refused := []struct {
+		name    string
+		tenant  string
+		binding Binding
+		value   []byte
+	}{
+		{"another caller", "tenant-a", Binding{Caller: "node-2", Resource: "key-1"}, nonce.Value},
+		{"another resource", "tenant-a", Binding{Caller: "node-1", Resource: "key-2"}, nonce.Value},
+		{"no resource", "tenant-a", Binding{Caller: "node-1"}, nonce.Value},
+		{"another tenant", "tenant-b", owner, nonce.Value},
+		{"a nonce never issued", "tenant-a", owner, bytes.Repeat([]byte{7}, NonceSize)},
+	}
+	for _, tc := range refused {
+		_, err := issuer.Use(ctx, tc.tenant, tc.binding, tc.value)
+		// A foreign caller learns nothing: the refusal is the one an
+		// unknown nonce gets.
+		if !errors.Is(err, ErrUnknownNonce) {
+			t.Fatalf("%s: err = %v, want ErrUnknownNonce", tc.name, err)
+		}
+	}
+	// The refusals did not spend the nonce.
+	if _, err := issuer.Use(ctx, "tenant-a", owner, nonce.Value); err != nil {
+		t.Fatalf("Use by its caller: %v", err)
+	}
+
+	if _, err := issuer.Issue(ctx, "tenant-a", Binding{}); !errors.Is(err, ErrInvalidBinding) {
+		t.Fatalf("Issue without a caller: err = %v, want ErrInvalidBinding", err)
+	}
+	if _, err := issuer.Issue(ctx, "tenant/a", owner); !errors.Is(err, ErrInvalidTenant) {
+		t.Fatalf("Issue with a bad tenant: err = %v, want ErrInvalidTenant", err)
+	}
+}
+
+func TestNonce_Expires(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{now: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)}
+	const lifetime = 30 * time.Second
+	issuer := newIssuer(t, newMemStore(), WithLifetime(lifetime), WithClock(clk.Now))
+	caller := Binding{Caller: "node-1"}
+
+	nonce, err := issuer.Issue(ctx, "tenant-a", caller)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	if got := nonce.ExpiresAt.Sub(nonce.IssuedAt); got != lifetime {
+		t.Fatalf("lifetime = %v, want %v", got, lifetime)
+	}
+	clk.Advance(lifetime)
+	if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, ErrNonceExpired) {
+		t.Fatalf("Use at expiry: err = %v, want ErrNonceExpired", err)
+	}
+
+	fresh, err := issuer.Issue(ctx, "tenant-a", caller)
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	clk.Advance(lifetime - time.Nanosecond)
+	if _, err := issuer.Use(ctx, "tenant-a", caller, fresh.Value); err != nil {
+		t.Fatalf("Use just before expiry: %v", err)
+	}
+
+	if _, err := New(newMemStore(), WithLifetime(0)); !errors.Is(err, ErrConfig) {
+		t.Fatalf("New with no lifetime: err = %v, want ErrConfig", err)
+	}
+	if _, err := New(nil); !errors.Is(err, ErrConfig) {
+		t.Fatalf("New without a store: err = %v, want ErrConfig", err)
+	}
+}

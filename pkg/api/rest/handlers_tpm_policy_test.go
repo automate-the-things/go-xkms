@@ -135,7 +135,7 @@ func TestTPMPolicyREST_MapsErrors(t *testing.T) {
 		{"reserved name", "acme", http.MethodPost, "/api/v1/tpm/policies", `{"name":"platform","branches":[{"conditions":[{"type":"pcr","bank":"sha256","pcrs":[7]}]}]}`, http.StatusBadRequest},
 		{"another tenant", "acme", http.MethodGet, "/api/v1/tpm/policies?tenant_id=globex", "", http.StatusNotFound},
 		{"mode none refuses delete", "initech", http.MethodDelete, "/api/v1/tpm/policies/boot", "", http.StatusConflict},
-		{"mode none refuses update", "initech", http.MethodPost, "/api/v1/tpm/policies/boot/update", `{"branch":"next","reference_values":"0oQ="}`, http.StatusConflict},
+		{"mode none refuses update", "initech", http.MethodPost, "/api/v1/tpm/policies/boot/update", `{}`, http.StatusConflict},
 		{"branch without reference values", "acme", http.MethodPost, "/api/v1/tpm/policies/boot/update", `{"branch":"next"}`, http.StatusBadRequest},
 		{"integer branch index", "acme", http.MethodPost, "/api/v1/tpm/policies/boot/update", `{"branch":0,"reference_values":"0oQ="}`, http.StatusBadRequest},
 		{"reference values without a signer", "acme", http.MethodPost, "/api/v1/tpm/policies/boot/update", `{"branch":"next","reference_values":"0oQ="}`, http.StatusConflict},
@@ -150,10 +150,20 @@ func TestTPMPolicyREST_MapsErrors(t *testing.T) {
 		{"vtpm unavailable", sys, http.MethodPost, "/api/v1/tenants/acme/tpm/vtpm/start", "", http.StatusConflict},
 		{"vtpm stop unavailable", sys, http.MethodPost, "/api/v1/tenants/acme/tpm/vtpm/stop", "", http.StatusConflict},
 	}
+	// The text a row's response must carry, so the row cannot pass on another
+	// refusal that maps to the same status: the mode-none update is an empty
+	// re-approval, which needs no signer and so reaches the tenant's scope.
+	wantText := map[string]string{
+		"mode none refuses update":          tpmpolicy.ErrTPMModeNone.Error(),
+		"reference values without a signer": tpmpolicy.ErrNoReferenceSigner.Error(),
+	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			w := f.serve(tt.tenant, tt.method, tt.path, tt.body)
 			assert.Equal(t, tt.status, w.Code, w.Body.String())
+			if text, ok := wantText[tt.name]; ok {
+				assert.Contains(t, w.Body.String(), text)
+			}
 		})
 	}
 }

@@ -30,8 +30,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/stats"
 
+	"github.com/jeremyhahn/go-xkms/internal/keystoredesc"
 	grpcinternal "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
-	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/peercred"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -343,7 +343,7 @@ func (s *GRPCServer) Start() error {
 	service.SetSSHClient(s.config.SSHClient)
 	service.SetCA(s.config.CA)
 	service.SetCABundler(s.config.CABundler)
-	pb.RegisterKeystoreServiceServer(s.server, service)
+	keystoredesc.Register(s.server, service)
 	s.mu.Unlock()
 
 	s.logger.Info("Starting gRPC Unix socket server", slog.String("socket", s.config.SocketPath))

@@ -363,6 +363,9 @@ func sign(cfg *Config, printer *Printer, keyID, data, hashAlg string) {
 	sigBase64 := base64.StdEncoding.EncodeToString(resp.Signature)
 
 	printVerbose("Signed with key version %d", resp.KeyVersion)
+	if resp.Hash != "" {
+		printVerbose("Signed over a %s digest: verify with --hash %s", resp.Hash, resp.Hash)
+	}
 	if err := printer.PrintSignature(sigBase64, resp.KeyVersion); err != nil {
 		handleError(err)
 	}

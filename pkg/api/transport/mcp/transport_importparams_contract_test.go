@@ -10,12 +10,15 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
-	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
@@ -36,32 +39,32 @@ func TestGetImportParameters_ParamsAndRequestAgreeOnFieldNames(t *testing.T) {
 }
 
 // TestGetImportParameters_KeyTypeReachesTheHandlerAndTheKeyComesBack proves
-// the declared algorithm reaches the handler's params struct and the PEM
-// wrapping key in the handler's result comes back as the DER the contract
-// carries. Before this the transport marshalled the request and decoded the
-// contract's response, so the key type went nowhere and the wrapping key came
-// back empty.
+// the declared key type reaches the GetImportParameters request and the DER
+// wrapping key, token, key spec and expiry in the reply come back to the
+// caller.
 func TestGetImportParameters_KeyTypeReachesTheHandlerAndTheKeyComesBack(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
 	require.NoError(t, err)
-	expires := "2026-01-01T00:00:00Z"
+	expires := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-	var captured xkmsmcp.GetImportParametersParams
+	var captured pb.GetImportParametersRequest
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
 		if req.Method == "health" {
 			data, _ := json.Marshal(map[string]string{"status": "ok"})
 			return jsonrpcResponse{Result: data}
 		}
-		if err := json.Unmarshal(req.Params, &captured); err != nil {
+		if req.Method != "GetImportParameters" {
+			return jsonrpcResponse{ErrorText: "unexpected method " + req.Method}
+		}
+		if err := protoParams(req, &captured); err != nil {
 			return jsonrpcResponse{ErrorText: err.Error()}
 		}
-		data, _ := json.Marshal(xkmsmcp.GetImportParametersResult{
-			WrappingPublicKeyPEM: pemEncodePKIXPublicKey(der), ImportToken: []byte("tok"),
-			Algorithm: "RSAES_OAEP_SHA_256", KeySpec: "ECC_NIST_P256", ExpiresAt: &expires,
+		return protoResult(&pb.GetImportParametersResponse{
+			WrappingPublicKey: der, ImportToken: []byte("tok"),
+			Algorithm: "RSAES_OAEP_SHA_256", KeySpec: "ECC_NIST_P256", ExpiresAt: timestamppb.New(expires),
 		})
-		return jsonrpcResponse{Result: data}
 	})
 	defer cleanup()
 	tr := connectToMockServer(t, addr)
@@ -71,35 +74,33 @@ func TestGetImportParameters_KeyTypeReachesTheHandlerAndTheKeyComesBack(t *testi
 		Backend: "software", KeyID: "k", Algorithm: "RSAES_OAEP_SHA_256", KeyType: "ecdsa", KeySize: 256, Curve: "P-256",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, "ecdsa", captured.KeyType, "the declared key type must reach the handler")
-	assert.Equal(t, 256, captured.KeySize)
-	assert.Equal(t, "P-256", captured.Curve)
-	assert.Equal(t, der, resp.WrappingPublicKey, "the PEM wrapping key must come back as DER")
+	assert.Equal(t, "ecdsa", captured.GetKeyType(), "the declared key type must reach the handler")
+	assert.Equal(t, int32(256), captured.GetKeySize())
+	assert.Equal(t, "P-256", captured.GetCurve())
+	assert.Equal(t, "RSAES_OAEP_SHA_256", captured.GetWrappingAlgorithm())
+	assert.Equal(t, der, resp.WrappingPublicKey, "the DER wrapping key must come back unchanged")
 	assert.Equal(t, []byte("tok"), resp.ImportToken)
 	assert.Equal(t, "ECC_NIST_P256", resp.KeySpec)
-	assert.Equal(t, expires, resp.ExpiresAt)
+	assert.Equal(t, expires.String(), resp.ExpiresAt)
 }
 
-// TestGetImportParameters_RefusesAResultKeyThatIsNotPEM proves a handler
-// result whose wrapping key is not a PEM public key is refused with the typed
-// error rather than handed to the caller as an empty or garbage key.
-func TestGetImportParameters_RefusesAResultKeyThatIsNotPEM(t *testing.T) {
+// TestGetImportParameters_NilRequestRefusedBeforeTheCall proves a nil request
+// is refused with the typed error and never reaches the server.
+func TestGetImportParameters_NilRequestRefusedBeforeTheCall(t *testing.T) {
+	var called atomic.Bool
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
 		if req.Method == "health" {
 			data, _ := json.Marshal(map[string]string{"status": "ok"})
 			return jsonrpcResponse{Result: data}
 		}
-		data, _ := json.Marshal(xkmsmcp.GetImportParametersResult{WrappingPublicKeyPEM: "not a key", Algorithm: "x"})
-		return jsonrpcResponse{Result: data}
+		called.Store(true)
+		return jsonrpcResponse{Result: json.RawMessage(`{}`)}
 	})
 	defer cleanup()
 	tr := connectToMockServer(t, addr)
 	defer tr.Close()
 
-	_, err := tr.GetImportParameters(context.Background(), &transport.GetImportParametersRequest{Backend: "software", KeyID: "k"})
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, ErrWrappingPublicKeyNotPEM), "got %v", err)
-
-	_, err = tr.GetImportParameters(context.Background(), nil)
+	_, err := tr.GetImportParameters(context.Background(), nil)
 	assert.ErrorIs(t, err, transport.ErrInvalidRequest)
+	assert.False(t, called.Load(), "a nil request never reaches the server")
 }

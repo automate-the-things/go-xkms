@@ -687,6 +687,12 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	if req.KeyStore != "" {
 		body["key_store"] = req.KeyStore
 	}
+	if req.KeyVersion != 0 {
+		body["key_version"] = req.KeyVersion
+	}
+	if req.SignatureAlgorithm != "" {
+		body["signature_algorithm"] = req.SignatureAlgorithm
+	}
 
 	data, err := t.doRawRequest(ctx, http.MethodPost, path, body)
 	if err != nil {
@@ -1677,6 +1683,38 @@ func (t *Transport) GenerateCRL(ctx context.Context, req *transport.GenerateCRLR
 		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
 	}
 
+	return &resp, nil
+}
+
+// OfflineSigningRequests lists the signing requests of the children of an
+// offline root still waiting for their certificate
+// (GET /api/v1/ca/offline/requests), gated on certs:read.
+func (t *Transport) OfflineSigningRequests(ctx context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	data, err := t.doRawRequest(ctx, http.MethodGet, "/api/v1/ca/offline/requests", nil)
+	if err != nil {
+		return nil, err
+	}
+	var resp transport.OfflineSigningRequestsResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse offline signing requests response", Err: err}
+	}
+	return &resp, nil
+}
+
+// ImportIssuedCA imports one CA certificate the offline root signed
+// (POST /api/v1/ca/offline/import), gated on certs:issue.
+func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	if req == nil {
+		return nil, fmt.Errorf("%w: request is required", transport.ErrInvalidRequest)
+	}
+	data, err := t.doRawRequest(ctx, http.MethodPost, "/api/v1/ca/offline/import", req)
+	if err != nil {
+		return nil, err
+	}
+	var resp transport.ImportIssuedCAResponse
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse import issued CA response", Err: err}
+	}
 	return &resp, nil
 }
 

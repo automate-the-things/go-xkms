@@ -28,6 +28,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -38,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth/token"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
@@ -103,6 +105,10 @@ type XKMSService struct {
 	// (SetTenantRecords); until then tenants have no record and read as
 	// active.
 	tenantRecords subsystem[TenantRecords]
+	// tenantRecordsPending is set by AwaitTenantRecords and cleared by
+	// SetTenantRecords: while set, the tenant issuers are unknown
+	// (ErrTenantRecordsPending).
+	tenantRecordsPending atomic.Bool
 
 	pinManager    subsystem[qrdbsdk.PINBackend]
 	passwordStore subsystem[*staticpw.DAOStore]
@@ -117,6 +123,10 @@ type XKMSService struct {
 	// presents its own user-management API on top of them, so callers only
 	// ever see xkms users; qrdb is an internal implementation detail.
 	users qrdbtransport.UserClient
+	// firstAdminUsers returns the embedded node's user service a new
+	// tenant's first admin is created through (SetFirstAdminUsers); nil when
+	// none is wired, and then the admin goes through users.
+	firstAdminUsers func() FirstAdminUserService
 	// ceremonyUsers returns the tenant-confined user client of invitation
 	// redemption; nil uses users.
 	ceremonyUsers func(tenantID string) qrdbtransport.UserClient
@@ -125,16 +135,27 @@ type XKMSService struct {
 	tpmPolicies   subsystem[*tpmpolicy.Service]
 	keyVersions   subsystem[*keyversion.Store]
 	keyPolicies   subsystem[*keypolicy.Store]
+	// onSafetyLevel is the host's callback for a key reaching a safety
+	// level (SetOnSafetyLevel); nil when none is set.
+	onSafetyLevel atomic.Pointer[SafetyLevelFunc]
 	// purgeListedHook, when set by a test, runs after PurgeDueKeys lists a due record.
 	purgeListedHook func(keyID string)
 	// purgeDueHook, when set by a test, runs once the purge has found a record due.
 	purgeDueHook    func(keyID string)
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
-	devices         subsystem[*devicereg.Registry]
-	peerEvidence    subsystem[*peergate.Collector]
-	appraiser       subsystem[*appraisal.Appraiser]
-	dekStatus       subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
+	cryptoPolicies  subsystem[*policystore.Store]
+	// cryptoPolicyCache serves the key verbs' crypto-policy checks.
+	cryptoPolicyCache cryptoPolicyCache
+	// cryptoPolicyFault is why a configured crypto-policy store could not
+	// be built (SetCryptoPolicyStoreFailed): the key verbs and the crypto
+	// policy calls then refuse rather than run unjudged. nil while it was
+	// built, or was never asked for.
+	cryptoPolicyFault atomic.Pointer[error]
+	devices           subsystem[*devicereg.Registry]
+	peerEvidence      subsystem[*peergate.Collector]
+	appraiser         subsystem[*appraisal.Appraiser]
+	dekStatus         subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
 	// The relying party and tenant router are published by host builds
 	// while ceremonies may already read them.
 	webauthnService atomic.Pointer[webauthn.Service]
@@ -262,7 +283,16 @@ type XKMSService struct {
 	// yields a link with no origin, and empty TTL bounds fall back to
 	// qrdbsdk.DefaultInviteTTL and a 7-day cap (see effectiveInviteTTL).
 	inviteConfig InviteConfig
+
+	// tenantCAKeys holds tenant CA keys and certificates in a backend,
+	// addressed by tenant and CA identifier. pkg/server builds one instance
+	// and hands the same one to ACME, the tenant admin service and this
+	// service (SetTenantCAKeys). Nil until set.
+	tenantCAKeys atomic.Pointer[tenantCAKeysHolder]
 }
+
+// tenantCAKeysHolder boxes the kms.TenantCAKeys interface for atomic.Pointer.
+type tenantCAKeysHolder struct{ keys kms.TenantCAKeys }
 
 // ServiceConfig configures the xkms service
 type ServiceConfig struct {
@@ -364,6 +394,26 @@ func (s *XKMSService) DEKStatusSource() DEKStatusSource { return s.dekStatus.loa
 // SetEscrowRegistry wires the external key-escrow agent registry
 // (pkg/escrow) into the service.
 func (s *XKMSService) SetEscrowRegistry(r *escrow.Registry) { s.escrow = r }
+
+// SetTenantCAKeys hands the service the server's tenant CA key service, the
+// one that holds every tenant CA key in a backend. A nil keys clears it.
+func (s *XKMSService) SetTenantCAKeys(keys kms.TenantCAKeys) {
+	if keys == nil {
+		s.tenantCAKeys.Store(nil)
+		return
+	}
+	s.tenantCAKeys.Store(&tenantCAKeysHolder{keys: keys})
+}
+
+// TenantCAKeys returns the tenant CA key service set by SetTenantCAKeys, or
+// nil when none is set.
+func (s *XKMSService) TenantCAKeys() kms.TenantCAKeys {
+	h := s.tenantCAKeys.Load()
+	if h == nil {
+		return nil
+	}
+	return h.keys
+}
 
 // SetWebAuthn sets the WebAuthn/FIDO2 subsystem.
 func (s *XKMSService) SetWebAuthn(w *webauthn.Service) { s.webauthnService.Store(w) }
@@ -614,7 +664,28 @@ func (s *XKMSService) TenantService() qrdbsdk.ServiceTenantServicer { return s.t
 
 // SetTenantRecords wires the keeper of the tenants' CA records into the
 // tenant lifecycle. It may run while transports already serve requests.
-func (s *XKMSService) SetTenantRecords(r TenantRecords) { s.tenantRecords.store(r) }
+func (s *XKMSService) SetTenantRecords(r TenantRecords) {
+	s.tenantRecords.store(r)
+	s.tenantRecordsPending.Store(false)
+}
+
+// AwaitTenantRecords declares that SetTenantRecords will run once the
+// daemon has settled whether tenant records resolve tenant issuers (xkmsd
+// wires them after it starts serving). Until then SignCSR,
+// IssueCertificate and the crypto policy checks of the tenant issuers
+// refuse with ErrTenantRecordsPending, and discovery offers no issuer
+// default, rather than take the service-wide CA for an issuer the records
+// may name otherwise. SetTenantRecords, with records or nil, ends the wait.
+func (s *XKMSService) AwaitTenantRecords() { s.tenantRecordsPending.Store(true) }
+
+// tenantRecordsAwaited reports ErrTenantRecordsPending while the tenant
+// records are awaited (AwaitTenantRecords) and not yet wired.
+func (s *XKMSService) tenantRecordsAwaited() error {
+	if s.tenantRecordsPending.Load() {
+		return ErrTenantRecordsPending
+	}
+	return nil
+}
 
 // SetPasswordStoreManager sets the per-tenant password store manager.
 func (s *XKMSService) SetPasswordStoreManager(m *staticpw.TenantPasswordStoreManager) {
@@ -821,6 +892,11 @@ func NewService(config *ServiceConfig) (*XKMSService, error) {
 	// registering both.
 	if err := validateConfiguredBackendNames(config); err != nil {
 		return nil, err
+	}
+	for name, b := range config.Backends {
+		if b == nil {
+			return nil, &ErrBackendLookup{Sentinel: ErrNilBackend, Name: "backend " + validation.SanitizeForLog(name)}
+		}
 	}
 
 	// Resolve the default backend deterministically. A name the caller
@@ -1041,6 +1117,9 @@ func RegisterServiceBackend(name string, backend Backend) error {
 	if err := validation.ValidateBackendName(name); err != nil {
 		return &ErrBackendNameValidation{Err: err}
 	}
+	if backend == nil {
+		return &ErrBackendLookup{Sentinel: ErrNilBackend, Name: validation.SanitizeForLog(name)}
+	}
 
 	service.mu.Lock()
 	defer service.mu.Unlock()
@@ -1187,6 +1266,9 @@ func GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.Privat
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 	stampKeyOrigin(attrs, types.KeyOriginGenerated)
 
 	b, err := BackendFor(attrs)
@@ -1213,6 +1295,9 @@ func Key(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, er
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1226,6 +1311,9 @@ func Key(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, er
 // This is the primary method - use SignerByID for string-based lookups.
 func Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
 	if err := validateTenantAccess(attrs); err != nil {
+		return nil, err
+	}
+	if err := refuseReservedDestination(attrs); err != nil {
 		return nil, err
 	}
 
@@ -1243,6 +1331,9 @@ func Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypte
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1256,6 +1347,9 @@ func Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypte
 // This is the primary method - use DeleteKeyByID for string-based lookups.
 func DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if err := validateTenantAccess(attrs); err != nil {
+		return err
+	}
+	if err := refuseReservedDestination(attrs); err != nil {
 		return err
 	}
 
@@ -1363,6 +1457,9 @@ func TLSCertificate(ctx context.Context, attrs *types.KeyAttributes) (tls.Certif
 	if err := validateTenantAccess(attrs); err != nil {
 		return tls.Certificate{}, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return tls.Certificate{}, err
+	}
 
 	b, err := BackendFor(attrs)
 	if err != nil {
@@ -1383,6 +1480,9 @@ func KeyByID(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
+	}
 
 	b, _, err := getBackendForKID(kid)
 	if err != nil {
@@ -1398,6 +1498,9 @@ func KeyByID(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 func SignerByID(ctx context.Context, kid string) (crypto.Signer, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
 	}
 
 	b, _, err := getBackendForKID(kid)
@@ -1415,6 +1518,9 @@ func DecrypterByID(ctx context.Context, kid string) (crypto.Decrypter, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
+	}
 
 	b, _, err := getBackendForKID(kid)
 	if err != nil {
@@ -1430,6 +1536,9 @@ func DecrypterByID(ctx context.Context, kid string) (crypto.Decrypter, error) {
 func DeleteKeyByID(ctx context.Context, kid string) error {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return err
 	}
 
 	b, attrs, err := getBackendForKID(kid)
@@ -1798,6 +1907,9 @@ func GenerateKeyWithBackend(ctx context.Context, backendName string, attrs *type
 	if err := validateTenantAccess(attrs); err != nil {
 		return nil, err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return nil, err
+	}
 	stampKeyOrigin(attrs, types.KeyOriginGenerated)
 
 	if err := validation.ValidateBackendName(backendName); err != nil {
@@ -1850,7 +1962,7 @@ func RotateKey(ctx context.Context, kid string) (crypto.PrivateKey, error) {
 		backendName = svc.defaultBackendName()
 	}
 
-	rotated, err := svc.rotateKey(ctx, b, backendName, attrs.CN)
+	rotated, err := svc.rotateKey(ctx, b, backendName, attrs.CN, nil)
 	if errors.Is(err, ErrKeyNotFound) {
 		// A kid operation reports a missing key as the backend sentinel,
 		// as loadStoredKeyAttrs does.
@@ -1887,6 +1999,9 @@ type SignOptions struct {
 func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]byte, error) {
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return nil, &ErrKeyIDParse{Err: err}
+	}
+	if err := refuseReservedKey(kid); err != nil {
+		return nil, err
 	}
 
 	b, attrs, err := getBackendForKID(kid)
@@ -2120,6 +2235,9 @@ func TLSCertificateByID(ctx context.Context, kid string) (tls.Certificate, error
 	if err := validation.ValidateKeyReference(kid); err != nil {
 		return tls.Certificate{}, &ErrKeyIDParse{Err: err}
 	}
+	if err := refuseReservedKey(kid); err != nil {
+		return tls.Certificate{}, err
+	}
 
 	b, attrs, err := getBackendForKID(kid)
 	if err != nil {
@@ -2239,6 +2357,9 @@ func ImportKey(ctx context.Context, backendName string, attrs *types.KeyAttribut
 	if err := validateTenantAccess(attrs); err != nil {
 		return err
 	}
+	if err := refuseReservedDestination(attrs); err != nil {
+		return err
+	}
 	// Whatever the caller claimed, this is the import path.
 	stampKeyOrigin(attrs, types.KeyOriginImported)
 
@@ -2309,6 +2430,12 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 	if err := validateTenantAccess(destAttrs); err != nil {
 		return err
 	}
+	if err := refuseReservedKey(sourceKID); err != nil {
+		return err
+	}
+	if err := refuseReservedDestination(destAttrs); err != nil {
+		return err
+	}
 
 	if err := validation.ValidateBackendName(destBackend); err != nil {
 		return &ErrBackendNameValidation{Err: err}
@@ -2353,6 +2480,16 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 		destAttrs = sourceAttrs
 	}
 
+	// The same source check as XKMSService.CopyKey: the source's RSA modulus
+	// is measured and checked, and the destination is told the measured size.
+	measuredBits, err := checkCopySourceRSAKeySize(ctx, sourceB, sourceAttrs)
+	if err != nil {
+		return err
+	}
+	if destAttrs.KeyAlgorithm == x509.RSA || destAttrs.RSAAttributes != nil {
+		destAttrs = withMeasuredRSAKeySize(destAttrs, measuredBits)
+	}
+
 	algorithm := backend.WrappingAlgorithmRSAES_OAEP_SHA_256
 	importParams, err := destImporter.GetImportParameters(ctx, destAttrs, algorithm)
 	if err != nil {
@@ -2382,6 +2519,9 @@ func CopyKey(ctx context.Context, sourceKID string, destBackend string, destAttr
 // GenerateSymmetricKey generates a new symmetric key.
 func GenerateSymmetricKey(ctx context.Context, backendName string, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
 	if err := validateTenantAccess(attrs); err != nil {
+		return nil, err
+	}
+	if err := refuseReservedDestination(attrs); err != nil {
 		return nil, err
 	}
 

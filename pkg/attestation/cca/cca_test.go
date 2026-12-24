@@ -121,6 +121,21 @@ type tokenParts struct {
 	legacyPlatform  bool
 	noRealmProfile  bool
 	platformProfile string
+	// emptyRealmProfile sets the realm profile claim to an empty string;
+	// nullRealmProfile sets it to CBOR null; undefinedRealmProfile sets
+	// it to CBOR undefined.
+	emptyRealmProfile     bool
+	nullRealmProfile      bool
+	undefinedRealmProfile bool
+	// rawRAK carries the RAK as the raw uncompressed P-384 point the
+	// legacy realm token carries, not as a COSE_Key.
+	rawRAK bool
+	// rakClaim, when set, replaces the RAK claim's bytes (and the hash
+	// the platform challenge binds), so a malformed RAK reaches parsing.
+	rakClaim []byte
+	// textLabels adds a claim with a text label to both claims maps, as
+	// a token may carry claims this package does not read.
+	textLabels bool
 	// lifecycle, when set, replaces the secured (0x3000) platform
 	// security lifecycle claim.
 	lifecycle *uint64
@@ -188,6 +203,16 @@ func sign1(t *testing.T, key *ecdsa.PrivateKey, payload any) []byte {
 func (p *tokenParts) build(t *testing.T) []byte {
 	t.Helper()
 	rakPub := coseKey(t, &p.rak.PublicKey)
+	if p.rawRAK {
+		raw, err := p.rak.PublicKey.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rakPub = raw
+	}
+	if p.rakClaim != nil {
+		rakPub = p.rakClaim
+	}
 	bindPub := rakPub
 	if p.bindKey != nil {
 		bindPub = coseKey(t, p.bindKey)
@@ -208,6 +233,15 @@ func (p *tokenParts) build(t *testing.T) []byte {
 	}
 	if p.noRealmProfile {
 		delete(realm, claimProfile)
+	}
+	if p.emptyRealmProfile {
+		realm[claimProfile] = ""
+	}
+	if p.nullRealmProfile {
+		realm[claimProfile] = nil
+	}
+	if p.undefinedRealmProfile {
+		realm[claimProfile] = cbor.RawMessage{0xf7}
 	}
 	platform := map[int]any{
 		claimProfile:                  ProfilePlatform,
@@ -234,17 +268,33 @@ func (p *tokenParts) build(t *testing.T) []byte {
 	if p.lifecycle != nil {
 		platform[claimPlatformLifecycle] = *p.lifecycle
 	}
+	var platformPayload, realmPayload any = platform, realm
+	if p.textLabels {
+		platformPayload = withTextLabel(platform, "vendor-note", "platform")
+		realmPayload = withTextLabel(realm, "vendor-note", "realm")
+	}
 	token, err := cbor.Marshal(cbor.Tag{
 		Number: tagCCAToken,
 		Content: map[int][]byte{
-			collectionPlatform: sign1(t, p.cpak, platform),
-			collectionRealm:    sign1(t, realmSigner, realm),
+			collectionPlatform: sign1(t, p.cpak, platformPayload),
+			collectionRealm:    sign1(t, realmSigner, realmPayload),
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return token
+}
+
+// withTextLabel copies claims into a map that also carries a claim under
+// the text label label.
+func withTextLabel(claims map[int]any, label string, value any) map[any]any {
+	out := make(map[any]any, len(claims)+1)
+	for k, v := range claims {
+		out[k] = v
+	}
+	out[label] = value
+	return out
 }
 
 // TestVerifyYieldsRealmMeasurementAsMeasured is the row's acceptance: a CCA
@@ -481,17 +531,22 @@ func TestVerifyRefusesMissingChallenge(t *testing.T) {
 			}
 		})
 	}
-	t.Run("SkipChallenge admits a token without a challenge", func(t *testing.T) {
-		o := v.options(nil)
-		o.SkipChallenge = true
-		ev, err := Verify(token, o)
-		if err != nil {
-			t.Fatalf("Verify: %v", err)
-		}
-		if !bytes.Equal(ev.RealmChallenge, testChallenge) {
-			t.Fatalf("realm challenge = %x, want %x", ev.RealmChallenge, testChallenge)
-		}
-	})
+	for name, challenge := range map[string][]byte{"nil": nil, "empty": {}} {
+		t.Run("SkipChallenge admits a token with a "+name+" challenge", func(t *testing.T) {
+			o := v.options(challenge)
+			o.SkipChallenge = true
+			ev, err := Verify(token, o)
+			if err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+			if ev == nil {
+				t.Fatal("Verify returned no evidence")
+			}
+			if !bytes.Equal(ev.RealmChallenge, testChallenge) {
+				t.Fatalf("realm challenge = %x, want %x", ev.RealmChallenge, testChallenge)
+			}
+		})
+	}
 	t.Run("SkipChallenge still compares a challenge that is set", func(t *testing.T) {
 		o := v.options(bytes.Repeat([]byte{0x00}, 64))
 		o.SkipChallenge = true
@@ -516,6 +571,7 @@ func TestVerifyAppraisesLifecycle(t *testing.T) {
 		{"CCA platform RoT provisioning", 0x2000, ErrLifecycle},
 		{"secured", 0x3000, nil},
 		{"secured, implementation-defined low byte", 0x30ff, nil},
+		{"first value above the secured range", 0x3100, ErrLifecycle},
 		{"non-CCA platform RoT debug", 0x4000, ErrLifecycle},
 		{"recoverable CCA platform RoT debug", 0x5003, ErrLifecycle},
 		{"decommissioned", 0x6000, ErrLifecycle},

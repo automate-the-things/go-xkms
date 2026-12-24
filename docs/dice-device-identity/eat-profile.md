@@ -9,10 +9,10 @@ go-xkms appraises it. It is a **full** profile (RFC 9711 §6.2): a Verifier
 that follows it can decode, verify and check the freshness of every claims
 set a conforming device sends, so it may be named in `eat_profile`.
 
-This is the document; the Verifier code that accepts the profile is a later
-slice of the same row. Until it lands, go-xkms accepts only the version-1 and
-version-2 claims sets (see [Migration](#migration)) and refuses a claims set
-naming this profile as an unknown profile.
+`pkg/attestation/dice` reads and appraises claims sets of this profile
+(`VerifyClaimsSetTrustedFirmware`, `AppraiseModelLayers`); the tier
+endorsement (§4.4) is a later slice of the same row. ACME's device-attest-01
+does not accept this profile yet (see [Migration](#migration)).
 
 ## 1. Identifier
 
@@ -24,7 +24,8 @@ and `.200.1` (a test CoMID class). This profile opens `.102` for EAT profiles:
 | Item | Value |
 |------|-------|
 | Arc for EAT profiles | `1.3.6.1.4.1.29377.102` |
-| This profile | **`1.3.6.1.4.1.29377.102.1`** |
+| This profile, revision 1 | **`1.3.6.1.4.1.29377.102.1`** (evidence files always a list, §6) |
+| This profile, revision 2 | **`1.3.6.1.4.1.29377.102.2`** (one layer a bare file-entry, §6); content bytes end `66 02`, CBOR `4A 2B 06 01 04 01 81 E5 41 66 02` |
 | DER content bytes (10) | `2B 06 01 04 01 81 E5 41 66 01` |
 | DER encoding (12) | `06 0A 2B 06 01 04 01 81 E5 41 66 01` |
 | CBOR in `eat_profile` (11) | `4A 2B 06 01 04 01 81 E5 41 66 01` |
@@ -34,12 +35,22 @@ RFC 9711 §4.3.2 lets `eat_profile` (claim 265) be a URI or an OID, and §7.2.1
 encodes an OID as the RFC 9090 `oid` type **without the tag number**: a CBOR
 byte string (major type 2) holding the DER content bytes, no `06` identifier
 and no length octet of its own. The device sends the 11 bytes in the table's
-CBOR row. A Verifier also accepts the same content bytes under RFC 9090 tag 111
-(`D8 6F 4A ...`, 13 bytes), since a CBOR decoder that reads `~oid` loosely
-reads both; a device never sends the tag.
+CBOR row. A Verifier refuses the same content bytes under RFC 9090 tag 111
+(`D8 6F 4A ...`, 13 bytes), as it refuses any tag in a claims set: each
+claims set has one encoding.
 
 A later revision of this profile that changes anything a device sends takes
-the next number (`.102.2`); this number is never reused.
+the next number in the arc; a number is never reused. Revision 2 (`.102.2`)
+changes one thing a device sends: one measured layer is a bare file-entry
+where revision 1 (`.102.1`) sends a list of one (§6). go-xkms reads both
+revisions, each by its own rule, chosen by the OID the claims set names
+(`ProfileTrustedFirmware`, `ProfileTrustedFirmware2`), so a producer and a
+verifier upgrade independently; it refuses any other OID in `eat_profile`
+as an unknown profile (`VerifyClaimsSetTrustedFirmware`,
+`pkg/attestation/dice/eat_profile.go`; `TestEATProfile_OneProfileOID`). A
+new device sends `.102.2`. A
+claims set has exactly one encoding: the whole set and each claim in core
+deterministic encoding (§5), and any other encoding is refused.
 
 ## 2. Measured layers (fs-names)
 
@@ -225,11 +236,37 @@ what makes key -1 mean the tier.
 
 ### 4.4 Reporting
 
+The evidence's (`oemid`, `hwmodel`) is the device's own statement: the alias
+key signs whatever the firmware puts there, and the root type of §4.2 is too
+coarse to tell the tiers apart (tiers 2 to 5 all read `RootTypeHardware`). So
+neither the claim nor the root type establishes that the authenticated device
+is of the endorsed model, and the Verifier affirms a tier only when all of
+these hold:
+
+1. **An authorized endorsement.** The CoRIM carrying the tier verifies under
+   a signer the Verifier is configured to trust for endorsements of that
+   (`oemid`, `hwmodel`). A CoRIM from any other signer, or from a signer
+   trusted only for other models, is not an endorsement of this model.
+2. **A trusted device-to-model binding.** The device is bound to the model by
+   something other than its own claims, recorded when it was provisioned and
+   anchored the same way the chain is (§5, key identification):
+   - the device's provisioning record names the (`oemid`, `hwmodel`) the
+     device was provisioned as, or
+   - on the DeviceID certificate path, the DeviceID certificate's issuer is a
+     model-scoped issuer: a configured DICE root or intermediate the Verifier
+     trusts to issue DeviceID certificates only for that (`oemid`,
+     `hwmodel`).
+3. **The claims agree.** The evidence's (`oemid`, `hwmodel`) equals the
+   bound model, byte for byte, and the chain's root type agrees with the
+   endorsed tier (§4.2).
+
 go-xkms reports the outcome in EAR, in the trustworthiness vector's
-`hardware` claim (draft-ietf-rats-ar4si): affirming when the evidence names an
-(`oemid`, `hwmodel`) that an endorsement covers and the chain's root type
-agrees with the endorsed tier (§4.2); contraindicated when they disagree; no
-claim when no endorsement covers the model. The endorsed tier itself travels
+`hardware` claim (draft-ietf-rats-ar4si): affirming when all three hold;
+contraindicated when the device is bound to a model and its claims or root
+type disagree with it or with that model's endorsed tier; no claim when no
+authorized endorsement covers the model or no binding names the device's
+model. A device with no binding is never affirmed on the strength of the
+model it claims. The endorsed tier itself travels
 beside it in the EAR as the appraised tier. Whether a fleet accepts a given
 tier is the relying party's policy.
 
@@ -245,8 +282,8 @@ tier is the relying party's policy.
 | §6.3.6 COSE/JOSE protection | None at the token level. The claims set is an unsigned claims set (UCCS) in the DICE alias certificate extension `tcg-dice-UCCS-evidence` (2.23.133.5.4.6, TCG DICE Attestation Architecture r0.23 §6.1.4), and the alias certificate's signature authenticates it and protects its integrity. It is not a COSE_Sign1 CWT. |
 | §6.3.7 Algorithms | The alias certificate's: ECDSA P-256 keys, signed with ecdsa-with-SHA256 ([architecture.md](architecture.md#ecdsa-p-256-and-nothing-else)). Measurement digests are SHA-256 (§6). The security-event record's Detached Submodule Digest uses the algorithms `pkg/attestation/securityevent` accepts (SHA-256, SHA-384, SHA-512); the device sends SHA-256. |
 | §6.3.8 Detached EAT bundle | Not used. |
-| §6.3.9 Key identification | The alias key: the subject public key of the alias certificate that carries the claims set. The chain is anchored in the device's provisioning record or in a configured DICE root ([architecture.md](architecture.md#anchored-in-the-provisioning-record)). |
-| §6.3.10 Endorsement identification | By (`oemid`, `hwmodel`), matched to a CoRIM `class-map` (§4.3); reference values by the CoSWID tag-id (§7). |
+| §6.3.9 Key identification | Two keys, with two roles. The **attested key** is the alias certificate's subject public key: the key the claims set describes. The **verification key** is the key of the alias certificate's issuer: its signature over the certificate is what authenticates the UCCS and protects its integrity. On device-attest-01's raw-key path the provisioning record holds the DeviceID public key, the verification key: the two coincide on a self-signed alias, which carries that key, and differ on the two-tier chain, whose alias carries an alias key the DeviceID key certified (`TestVerifyRegisteredDeviceRawKeyAlias`). On the DeviceID certificate path they differ: the alias certificate is signed by the key of the DeviceID certificate the provisioning record holds, which the Verifier checks first (that certificate's subject is the alias's issuer and its key verifies the alias's signature, else `ErrDeviceEndorsementInvalid`; `TestVerifyRegisteredDeviceEndorsedAliasIssuedByTheDeviceID`), so a path to a configured root that leaves it out never anchors the alias (every verified path carries the registered DeviceID certificate), and [alias, DeviceID certificate] must anchor in the configured DICE roots (`TrustAnchors.DICERoots`); with none configured the device is refused (`pkg/acme/challenges/device-attest-01/registry.go`). On both paths the attested key is the one the CSR carries at finalization: on the DeviceID certificate path the alias key, distinct from the DeviceID key, and finalization confirms that the registered DeviceID certificate still issued the alias (`TestVerifyRegisteredDeviceEndorsedDistinctAliasKey`). Under ACME the provisioning record is required on both paths, and the configured roots in addition on the DeviceID certificate path; a Verifier that checks the signature under the subject key on the DeviceID certificate path rejects valid evidence ([architecture.md](architecture.md#anchored-in-the-provisioning-record)). |
+| §6.3.10 Endorsement identification | By (`oemid`, `hwmodel`), matched to a CoRIM `class-map` (§4.3); reference values by the same (`oemid`, `hwmodel`), then the CoSWID tag-id within that model (§7). |
 | §6.3.11 Freshness | `eat_nonce` (claim 10), one 32-byte byte string, the Verifier's challenge. No array of nonces. |
 | §6.3.12 Claims requirements | Listed below. A claim outside the list is refused. |
 
@@ -276,10 +313,19 @@ others:
 | CoSWID item | Key | Value |
 |-------------|----:|-------|
 | tag-id | 0 | The image's tag-id, equal to the tag-id of the image's reference CoSWID (§7). |
-| tag-version | 12 | The reference's tag-version. |
+| tag-version | 12 | The reference's tag-version; the Verifier refuses any other (`AppraiseLayers`, `TestEATProfile_TagVersionMustMatchReference`). |
 | software-name | 1 | `"tfw"` |
 | entity | 2 | `{entity-name (31): "tfw", role (33): tag-creator (1)}` |
-| evidence | 3 | `{file (17): [ + file-entry ]}` |
+| evidence | 3 | `.102.2`: `{file (17): file-entry / [2* file-entry]}`, one layer a bare file-entry, two or more a list (RFC 9393's one-or-more rule); `.102.1`: `{file (17): [+ file-entry]}` |
+
+Under revision 2 (`.102.2`) `file` follows CoSWID's one-or-more rule (RFC
+9393 §2.3): an image with one layer, such as a `fw`-only image, carries that
+layer as a bare file-entry, and an image with two or more carries a
+definite-length array of them; an array of one is refused. Under revision 1
+(`.102.1`) `file` is always a definite-length array of one or more, and a
+bare file-entry is refused. Each revision so has one encoding of a claims
+set (`evidenceFiles`, `pkg/attestation/dice/eat_profile.go`;
+`TestEATProfile_EvidenceFilesOneOrMore`, `TestEATProfile_OneProfileOID`).
 
 Each `file-entry` is one layer, in the order of §2's table:
 
@@ -298,17 +344,52 @@ The image's reference values are a CoSWID whose `payload` (6) lists the same
 files by the same fs-names and digests. It is carried either as a TCG RIM or
 inside a CoRIM `corim-map` as a `concise-swid-tag`. The Verifier:
 
-1. finds the reference CoSWID whose tag-id equals the evidence tag-id;
-2. requires the evidence's fs-names to be exactly the reference's (the layer
+1. takes as candidates only the references authorized for the model the
+   device is **bound** to: the (`oemid`, `hwmodel`) its provisioning record
+   names (§4.4), never the pair the evidence claims, and only references
+   whose signer it trusts for, and which are recorded against, that model,
+   the same key §4.3's endorsement uses. The evidence's (`oemid`, `hwmodel`)
+   must equal the bound model; a device reporting another model, even one
+   whose reference its measurements match, fails appraisal
+   (`ErrLayerReferenceNotFound`), and so does a model with no authorized
+   reference. A reference for another model is never a candidate, whatever
+   its tag-id;
+2. among them, finds the one reference CoSWID whose tag-id equals the
+   evidence tag-id, and requires its tag-version to equal the evidence's.
+   The tag-id is the producer's and selects an image within the model, never
+   the model;
+3. requires the evidence's fs-names to be exactly the reference's (the layer
    set is a per-image constant, §2);
-3. matches each evidence file-entry to the payload file-entry of the same
+4. matches each evidence file-entry to the payload file-entry of the same
    fs-name, comparing algorithm and digest; a 32-byte zero digest never
    matches (§2).
 
+`AppraiseModelLayers` (`pkg/attestation/dice/eat_profile.go`) is step 1, over
+the bound model's `LayerReference`s, each carrying the (`oemid`, `hwmodel`)
+it is authorized for: the caller selects them from the registered device, a
+set naming more than one model is refused (`ErrMalformedLayerReference`), and
+the evidence must name their model. `AppraiseLayers` is steps 2 to 4;
+`Verify` runs both over `VerifyOptions.LayerReferences`, the bound model's
+references, and refuses a mismatch; with no references it refuses a
+trusted-firmware set (`ErrLayerReferenceNotFound`), never returning it
+unappraised (`TestEATProfile_ReferenceScopedToModel`,
+`TestEATProfile_DeviceDoesNotSelectItsModel`,
+`TestEATProfileReview_AppraisalRequiresAReference`). The SDK exposes the same path:
+`DICEVerifyOptions.LayerReferences` of `DICELayerReference` (with
+`DICEOEMID` and `DICESoftwareTagFromCoSWID`), and `DICEAppraiseModelLayers`
+(`sdk/go`, `TestDICEVerifyAppraisesModelLayersThroughTheSDK`). The option was
+a list of bare reference tags before the references were scoped to a model;
+a caller migrates by wrapping each tag in a `LayerReference` naming the
+model the device is registered as.
+
 **Choice: a CoSWID payload, not CoMID reference-triples.** The evidence is one
 CoSWID evidence tag, and the reference is one CoSWID payload tag for the same
-image; matching one tag against the other by tag-id and fs-name is the shape
-shipped today, for the single `app` file of versions 1 and 2. Restating the
+image, so the two are matched by model, tag-id and fs-name. This is not what
+versions 1 and 2 do: there the Verifier matches no tag-id at all. It compares
+the single `app` file's opaque 32-byte digest with the reference registered
+for that one device, and the tag-id, tag-version, software-name and entity are
+the producer's, checked only for presence and type
+([SPEC.md](../SPEC.md) row `acme-issuance`). Restating the
 layers as CoMID `reference-triples` would need a second encoding of the same
 image, kept in step with the first, and a mapping from fs-names to CoMID
 environments, for no gain in what the Verifier can conclude. The crypto tier
@@ -363,12 +444,32 @@ Versions 1 and 2 stay accepted exactly as the `dice-device-identity` and
 |---------|--------|---------------|
 | 1 | {10, 256, 273} | none |
 | 2 | {10, 256, 265, 266, 273} | `https://github.com/jeremyhahn/trusted-firmware/uccs/2` |
-| this profile | {10, 256, 258, 259, 265, 273}, and 266 with a record | `1.3.6.1.4.1.29377.102.1` |
+| this profile | {10, 256, 258, 259, 265, 273}, and 266 with a record | `1.3.6.1.4.1.29377.102.2`, or `.102.1` (§1) |
 
 A device declares this profile by sending its OID in `eat_profile`; the
 Verifier chooses the rules by that value, and a set with no `eat_profile` is
 read as version 1. Nothing changes for a device that keeps sending version 1
 or 2.
+
+**This profile is initially outside ACME.** device-attest-01's ceremony
+needs more than the alias evidence: at finalize the device sends a possession
+request whose claims set is assembled from the alias's
+(`AssemblePossessionCSR`), and the server rechecks the application evidence
+against the device's registered reference ([SPEC.md](../SPEC.md) row
+`acme-issuance`). Both are defined for versions 1 and 2 only: the possession
+template (`possessionSet`) admits no claim 258 or 259, and its measurements
+parser (`dice.ApplicationEvidence`) admits only the single `app` file, so a
+multi-layer or `fw`-only image has no 32 bytes to recheck. Until a later
+revision of this document defines this profile's possession template and its
+finalize-time reference recheck, device-attest-01 refuses an alias whose
+claims set names this profile at the challenge's entry, before any appraisal
+of the claims set and whichever registry verifier is configured
+(`ErrEATProfileNotAccepted`, `refuseUnacceptedProfile`,
+`pkg/acme/challenges/device-attest-01/registry.go`;
+`TestDeviceAttestRefusesTheTrustedFirmwareProfileFirst`) rather than validating it and reading it as version 1, and the possession
+template refuses a request that carries it
+(`TestDeviceAttestRefusesTheTrustedFirmwareProfile`). A device that enrolls
+through ACME keeps sending version 1 or 2 until then.
 
 ## Open
 
@@ -378,5 +479,7 @@ or 2.
   adds rows.
 - **Writer cap** — widening trusted-firmware's 255-byte length (§9) is
   trusted-firmware's, and an owner question there.
-- **Verifier** — the code that accepts this profile, reads the tier
-  endorsement and reports EAR `hardware` is the next slice.
+- **Verifier** — the code that reads the tier endorsement, checks the
+  endorser's authorization and the device-to-model binding (§4.4), and
+  reports EAR `hardware` is the next slice; the provisioning record gains its
+  (`oemid`, `hwmodel`) field there.

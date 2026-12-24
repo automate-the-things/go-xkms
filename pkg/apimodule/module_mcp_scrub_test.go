@@ -69,7 +69,7 @@ func newScrubMCPClientTool(t *testing.T, listErr error) (func() *mcpgo.CallToolR
 		WithMCPServer(func() *xkmsmcp.Server { return backend }))
 	require.NoError(t, err)
 	srv := mcpserver.NewMCPServer("xkms-mcp-scrub-test", "0.0.0", mcpserver.WithToolCapabilities(true))
-	m.RegisterMCP(srv)
+	registerAllMCPTools(m, srv)
 	client := newInProcessMCPClient(t, srv)
 
 	return func() *mcpgo.CallToolResult {

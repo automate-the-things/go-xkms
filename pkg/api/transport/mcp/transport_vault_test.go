@@ -56,7 +56,7 @@ func newVaultTransport(t *testing.T) *Transport {
 		Authenticator: auth.NewNoOpAuthenticator(),
 	})
 	require.NoError(t, err)
-	return connectInProcessToModule(t, srv)
+	return connectInProcessToModule(t, srv, nil)
 }
 
 // vaultUser returns a context carrying subject's identity in the fixture's

@@ -18,9 +18,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -45,6 +47,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server/handlers"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
+	"github.com/miekg/dns"
 )
 
 // TestStartACMEServer_Disabled verifies that startACMEServer is a no-op when
@@ -205,6 +208,55 @@ func TestBuildChallengeMap_Selection(t *testing.T) {
 	})
 	if !errors.Is(err, acmesdk.ErrACMEEnrollCAUnsupported) {
 		t.Fatalf("enroll-01 with unsupported CA = %v, want ErrACMEEnrollCAUnsupported", err)
+	}
+}
+
+// TestBuildChallengeMap_DNS01VerifiesWithoutDNSService: the stock server
+// offers dns-01 with no DNS service configured. Its verifier reads the client's TXT record from DNS
+// and passes, and refuses a record that does not match (review finding 2
+// of go-xkms#3629).
+func TestBuildChallengeMap_DNS01VerifiesWithoutDNSService(t *testing.T) {
+	const name = "publisher.example.com"
+	keyAuth := "token.thumbprint"
+	sum := sha256.Sum256([]byte(keyAuth))
+	txt := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		for _, q := range r.Question {
+			if q.Qtype == dns.TypeTXT && q.Name == dns.Fqdn("_acme-challenge."+name) {
+				m.Answer = append(m.Answer, &dns.TXT{
+					Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60},
+					Txt: []string{txt},
+				})
+			}
+		}
+		_ = w.WriteMsg(m)
+	})}
+	go func() { _ = srv.ActivateAndServe() }()
+	t.Cleanup(func() { _ = srv.Shutdown() })
+
+	addr := pc.LocalAddr().String()
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "udp", addr)
+	}}
+
+	m, _ := buildChallengeMap(config.ACMEChallengesConfig{DNS01: true}, config.ACMEResilienceConfig{}, nil, nil)
+	verify := m[common.ChallengeTypeDNS01]
+	if verify == nil {
+		t.Fatal("dns-01 verifier not registered")
+	}
+	if err := verify(resolver, nil, name, "", "token", keyAuth); err != nil {
+		t.Fatalf("dns-01 verify of a matching record with no DNS service = %v, want nil", err)
+	}
+	if err := verify(resolver, nil, name, "", "token", "other.thumbprint"); err == nil {
+		t.Fatal("dns-01 verify of a record that does not match = nil, want an error")
 	}
 }
 
