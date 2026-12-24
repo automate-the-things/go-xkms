@@ -300,9 +300,6 @@ func TestResultGolden_VerifiesTheGoldenTokens(t *testing.T) {
 	}
 }
 
-// alterTenant returns token with its payload's tenant claim changed to
-// tenant and re-encoded, keeping the original protected header and
-// signature.
 // requireBasisChecks fails unless got holds exactly the named checks of the
 // appraisal in, in order, each with the outcome the appraisal gave it.
 func requireBasisChecks(t *testing.T, layer string, got []appraisal.AppraisalCheck, in *appraisal.AttestationResult, names ...string) {
@@ -322,6 +319,9 @@ func requireBasisChecks(t *testing.T, layer string, got []appraisal.AppraisalChe
 	}
 }
 
+// alterTenant returns token with its payload's tenant claim changed to
+// tenant and re-encoded, keeping the original protected header and
+// signature.
 func alterTenant(t *testing.T, token, tenant string) string {
 	t.Helper()
 	var claims map[string]any
