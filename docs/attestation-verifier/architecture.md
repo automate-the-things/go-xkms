@@ -303,12 +303,19 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
 values a platform will measure after an update, from a signed CoRIM, for
 [tpm-policies](../tpm-policies/architecture.md#branch-update-from-signed-reference-values)
 branch updates. The CoRIM is verified first with `VerifySigned`
-(`pkg/attestation/refvalue/refvalue.go:287`); the prediction trusts only a
+(`pkg/attestation/refvalue/refvalue.go:540`); the prediction trusts only a
 manifest that verification returned.
+
+The crypto policy governs signed reference values under its
+`signed-document` use: `refvalue.Sign` signs only with an algorithm the
+policies it is given allow, and `VerifySigned` checks the manifest's
+algorithm against `VerifyOptions.OperatorPolicy` and `TenantPolicy` before it
+verifies, accepting a retired one until its verify-until date. Without a
+policy nothing is limited.
 
 - **Final values.** A reference value without an environment class index is
   a final PCR value (`Manifest.PCRDigests`,
-  `pkg/attestation/refvalue/refvalue.go:177`) and replaces the PCR as stated.
+  `pkg/attestation/refvalue/refvalue.go:214`) and replaces the PCR as stated.
 - **Components.** A reference value whose environment class carries an index
   is a `Component` (`refvalue.go:215`; `Manifest.ComponentDigests`,
   `refvalue.go:225`): its measurement key is the PCR and its index the event's
@@ -462,7 +469,7 @@ certificate chains to.
   repository and returns the tenant-scoped backend's `crypto.Signer`, so the
   private key never leaves the backend. `SignReleaseCoRIM` (`:52`) signs an
   unsigned CoRIM with it through `refvalue.Sign`
-  (`pkg/attestation/refvalue/sign.go:51`, COSE_Sign1 with the CoRIM meta
+  (`pkg/attestation/refvalue/sign.go:58`, COSE_Sign1 with the CoRIM meta
   header). `image.NewRepositorySigner`
   (`pkg/image/repository_signer.go:21`) builds an image signer over it when
   the config names no `Signer`. `sdk/go` re-exports both as
