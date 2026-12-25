@@ -109,8 +109,9 @@ func (h *TenantHandlers) checkTenantAccess(w http.ResponseWriter, r *http.Reques
 
 // requireUser answers 401 when the request carries no authenticated user. The
 // tenant user and role routes check nothing more: the tenant they name is
-// go-qrdb's decision on the IAM call itself (bindTenantIAM), answered 403 by
-// writeIdentityError when go-qrdb refuses it.
+// go-qrdb's decision on the IAM call itself (bindTenantIAM), and
+// writeTenantIAMError answers its refusal: as a missing tenant for a
+// tenant-scoped caller that named another tenant, 403 otherwise.
 func (h *TenantHandlers) requireUser(w http.ResponseWriter, r *http.Request) bool {
 	if GetUserFromContext(r.Context()) == nil {
 		writeProblem(w, http.StatusUnauthorized, problemUnauthorized, "Authentication required")
