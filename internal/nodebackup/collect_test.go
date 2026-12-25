@@ -154,6 +154,21 @@ func TestCollect_StoreNameOfAnotherKindIsRefused(t *testing.T) {
 	}
 }
 
+// TestCollect_MalformedInventoryPatternIsRefused adds a row whose pattern does
+// not parse: the entry it is compared with is refused, not passed over.
+func TestCollect_MalformedInventoryPatternIsRefused(t *testing.T) {
+	rows := Inventory
+	t.Cleanup(func() { Inventory = rows })
+	Inventory = []Entry{{Name: "[", Class: Carried}}
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "admin-key.pem"), nil, 0o600))
+	got, err := Collect(dir)
+	require.ErrorIs(t, err, filepath.ErrBadPattern)
+	assert.ErrorContains(t, err, `inventory pattern "["`)
+	assert.Nil(t, got)
+}
+
 func TestUnknownEntryError_NamesTheKind(t *testing.T) {
 	for want, mode := range map[string]fs.FileMode{
 		"regular file":     0,
