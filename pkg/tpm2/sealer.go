@@ -529,8 +529,14 @@ func copySealOutputs(dst, src *types.KeyAttributes) {
 	if dst == nil || src == nil || dst == src {
 		return
 	}
-	dst.TPMAttributes = src.TPMAttributes
-	dst.SealData = src.SealData
+	// Nothing is written when the operation filled nothing in: operations
+	// that only use a key may share its attributes.
+	if dst.TPMAttributes != src.TPMAttributes {
+		dst.TPMAttributes = src.TPMAttributes
+	}
+	if dst.SealData != nil || src.SealData != nil {
+		dst.SealData = src.SealData
+	}
 }
 
 // resolvedPassword returns the resolved bytes of a TPM-backed password as a

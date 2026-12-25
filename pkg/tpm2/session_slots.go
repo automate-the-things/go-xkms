@@ -3,21 +3,28 @@ package tpm2
 import (
 	"sync"
 
+	"github.com/google/go-tpm/tpm2"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
-// operationLock lets one session-holding operation run at a time on a TPM.
+// operationLock lets one operation at a time hold sessions and transient
+// objects on a TPM.
 //
 // A TPM guarantees room for three loaded sessions (TPM_PT_HR_LOADED_MIN), and
 // one operation can need all three: a policy session for the object, an HMAC
 // session for the hierarchy or the NV index it proves, and a session that
 // encrypts a parameter. Two operations at once therefore run out of slots on
 // a TPM without a resource manager, and the TPM answers the command that asks
-// for one more with TPM_RC_SESSION_MEMORY. Transient objects run out the same
-// way (TPM_RC_OBJECT_MEMORY).
+// for one more with TPM_RC_SESSION_MEMORY. Transient objects have three slots
+// too (TPM_PT_HR_TRANSIENT_MIN) and run out the same way
+// (TPM_RC_OBJECT_MEMORY): a storage parent, the key under it and the key that
+// salts a session fill them.
 //
-// A lock around each command does not help, because the sessions stay loaded
-// between the commands of an operation. The lock covers the operation.
+// A lock around each command does not help, because the sessions and objects
+// stay loaded between the commands of an operation. The lock covers the
+// operation.
 //
 // The rules that keep it from waiting on itself:
 //
@@ -27,6 +34,9 @@ import (
 //     has an exported counterpart that takes the lock is named ...Locked.
 //   - Anything that itself needs this TPM -- a PlatformPassword unseals its
 //     bytes through it -- is resolved before the lock is taken.
+//   - An object an operation loads is flushed before the lock is freed. A
+//     storage parent that is not persistent travels as its blobs, and each
+//     operation loads it for itself (see unloadedParent).
 type operationLock struct {
 	mu sync.Mutex
 }
@@ -51,11 +61,41 @@ func (tpm *TPM2) lockSessions() func() {
 }
 
 // lockForKey resolves the TPM-backed passwords of keyAttrs and of its parent,
-// then reserves the session slots. It returns the attributes the operation
-// runs with (see resolveSealAuth) and the function that ends the operation:
-// it hands the attributes the operation filled in back to keyAttrs, frees the
-// slots and wipes the resolved passwords. On an error nothing is reserved.
+// reserves the TPM's slots, and loads the parent when it is not in the TPM
+// (see unloadedParent). It returns the attributes the operation runs with and
+// the function that ends the operation: it hands the attributes the operation
+// filled in back to keyAttrs, flushes the parent, frees the slots and wipes
+// the resolved passwords. On an error nothing is reserved.
 func (tpm *TPM2) lockForKey(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
+	resolved, release, err := resolveSealAuth(keyAttrs)
+	if err != nil {
+		return keyAttrs, func() {}, err
+	}
+	parent, releaseParent, err := unloadedParent(resolved)
+	if err != nil {
+		release()
+		return keyAttrs, func() {}, err
+	}
+	unlock := tpm.lockSessions()
+	attrs, flushParent, err := tpm.loadParentLocked(resolved, parent)
+	if err != nil {
+		unlock()
+		releaseParent()
+		release()
+		return keyAttrs, func() {}, err
+	}
+	return attrs, func() {
+		copySealOutputs(keyAttrs, attrs)
+		flushParent()
+		unlock()
+		releaseParent()
+		release()
+	}, nil
+}
+
+// lockForAuth is lockForKey for an operation that only proves passwords and
+// never names the parent to the TPM: a parent that is not loaded stays so.
+func (tpm *TPM2) lockForAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
 	attrs, release, err := resolveSealAuth(keyAttrs)
 	if err != nil {
 		return keyAttrs, func() {}, err
@@ -66,6 +106,49 @@ func (tpm *TPM2) lockForKey(keyAttrs *types.KeyAttributes) (*types.KeyAttributes
 		unlock()
 		release()
 	}, nil
+}
+
+// unloadedParent returns the parent of keyAttrs when an operation must load it
+// first, and nil when it is in the TPM already. Such a parent is a storage key
+// whose TPMAttributes hold its blobs (BPublic and PrivateKeyBlob) and no
+// Handle; it is loaded under its own parent, whose TPM-backed password is
+// resolved here, before the operation lock is taken. The returned release
+// wipes that password.
+func unloadedParent(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
+	if keyAttrs == nil || keyAttrs.Parent == nil {
+		return nil, func() {}, nil
+	}
+	parent := keyAttrs.Parent
+	if parent.Parent == nil || parent.TPMAttributes == nil ||
+		parent.TPMAttributes.Handle != 0 || len(parent.TPMAttributes.PrivateKeyBlob) == 0 {
+		return nil, func() {}, nil
+	}
+	return resolveSealAuth(parent)
+}
+
+// loadParentLocked loads the parent unloadedParent returned. It returns a copy
+// of keyAttrs under the loaded parent, so that a handle valid for one
+// operation never reaches attributes other operations share, and the function
+// that flushes the parent. A nil parent leaves keyAttrs as it is. The caller
+// holds the operation lock.
+func (tpm *TPM2) loadParentLocked(keyAttrs, parent *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
+	if parent == nil {
+		return keyAttrs, func() {}, nil
+	}
+	blobs := parent.TPMAttributes
+	loaded, err := tpm.loadKeyPairFromBlobsLocked(parent, nil, blobs.BPublic.Bytes(), blobs.PrivateKeyBlob)
+	if err != nil {
+		return keyAttrs, func() {}, &errs.Wrapped{Msg: "failed to load storage parent", Err: err}
+	}
+	parentTPM := *blobs
+	parentTPM.Handle = loaded.ObjectHandle
+	parentTPM.HandleType = tpm2.TPMHTTransient
+	parentTPM.Name = loaded.Name
+	loadedParent := *parent
+	loadedParent.TPMAttributes = &parentTPM
+	bound := *keyAttrs
+	bound.Parent = &loadedParent
+	return &bound, func() { tpm.Flush(loaded.ObjectHandle) }, nil
 }
 
 // resolveOwnAuth is resolveSealAuth for an operation that proves only the
