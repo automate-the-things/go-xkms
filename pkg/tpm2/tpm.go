@@ -895,6 +895,14 @@ func platformAddressFor(commandAddress string) string {
 
 // Parses a tpm2.TPM2BPublic byte array and returns the crypto.PublicKey
 func (tpm *TPM2) ParsePublicKey(tpm2BPublic []byte) (crypto.PublicKey, error) {
+	defer tpm.lockSessions()()
+	return tpm.parsePublicKeyLocked(tpm2BPublic)
+}
+
+// parsePublicKeyLocked is ParsePublicKey for a caller that holds the
+// operation lock: the TPM checks the public area by loading it, which takes
+// an object slot.
+func (tpm *TPM2) parsePublicKeyLocked(tpm2BPublic []byte) (crypto.PublicKey, error) {
 
 	loadRsp, err := tpm2.LoadExternal{
 		Hierarchy: tpm2.TPMRHNull,
@@ -1757,7 +1765,7 @@ func (tpm *TPM2) Sign(
 
 	case types.KeyTypeAttestation, types.KeyTypeLAK:
 
-		hashed, validationDigest, err := tpm.Hash(keyAttrs, digest)
+		hashed, validationDigest, err := tpm.hashLocked(keyAttrs, digest)
 		if err != nil {
 			tpm.logger.Error("failed to hash data for restricted signing key",
 				slog.String("error", err.Error()),
@@ -2035,7 +2043,7 @@ func (tpm *TPM2) Sign(
 				return nil, err
 			}
 
-			pubKey, err := tpm.ParsePublicKey(pub.OutPublic.Bytes())
+			pubKey, err := tpm.parsePublicKeyLocked(pub.OutPublic.Bytes())
 			if err != nil {
 				return nil, err
 			}
@@ -2141,12 +2149,21 @@ func (tpm *TPM2) Hash(
 	keyAttrs *types.KeyAttributes,
 	data []byte) ([]byte, []byte, error) {
 
+	defer tpm.lockSessions()()
+	return tpm.hashLocked(keyAttrs, data)
+}
+
+// hashLocked is Hash for a caller that holds the operation lock.
+func (tpm *TPM2) hashLocked(
+	keyAttrs *types.KeyAttributes,
+	data []byte) ([]byte, []byte, error) {
+
 	if keyAttrs == nil || keyAttrs.TPMAttributes == nil {
 		return nil, nil, ErrInvalidKeyAttributes
 	}
 
 	if len(data) > 1024 {
-		return tpm.HashSequence(keyAttrs, data)
+		return tpm.hashSequenceLocked(keyAttrs, data)
 	}
 	h, err := tpm2.Hash{
 		Hierarchy: tpm2.TPMRHEndorsement,
@@ -2174,6 +2191,16 @@ func (tpm *TPM2) Hash(
 // response with an authorization area is misparsed), so encrypting a secret
 // auth value was not an option either.
 func (tpm *TPM2) HashSequence(
+	keyAttrs *types.KeyAttributes,
+	data []byte) ([]byte, []byte, error) {
+
+	defer tpm.lockSessions()()
+	return tpm.hashSequenceLocked(keyAttrs, data)
+}
+
+// hashSequenceLocked is HashSequence for a caller that holds the operation
+// lock: the sequence takes an object slot until it completes.
+func (tpm *TPM2) hashSequenceLocked(
 	keyAttrs *types.KeyAttributes,
 	data []byte) ([]byte, []byte, error) {
 

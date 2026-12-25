@@ -121,7 +121,7 @@ func (tpm *TPM2) CreateLAK(
 	// Re-derive the cached attributes from the persisted handle itself,
 	// exactly as the restart path (LAKAttributes) does, so a key created in
 	// this process and one rebuilt after a restart are described identically.
-	persistedAttrs, err := tpm.KeyAttributes(persistentHandle)
+	persistedAttrs, err := tpm.keyAttributesLocked(persistentHandle)
 	if err != nil {
 		return nil, err
 	}
