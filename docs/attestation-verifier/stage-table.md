@@ -146,9 +146,10 @@ kernel image's section names in PCR 11, also makes named claims by itself, in
   use a stage table. A boot with several images in PCR 4 (shim and GRUB, or a
   separate boot manager) has such events.
 - A quoted register that only the submitted launch log takes out of the
-  replay is `unclassified` by register alone. This also holds when no
-  replayed register marks the log as a PC's and a hidden one could have (PCR
-  0 to 7, or 11).
+  replay is `unclassified` by register alone, in the layer the register's
+  events have: firmware for PCR 0, 2 and 7, boot for any other. This also
+  holds when no replayed register marks the log as a PC's and a hidden one
+  could have (PCR 0 to 7, or 11).
 - `secure-boot`, `secure-boot-pk`, `secure-boot-kek`, `secure-boot-db` and
   `secure-boot-dbx` have one value each. A variable measured twice before the
   separator of PCR 7 is not claimed, and none of the five is while an event

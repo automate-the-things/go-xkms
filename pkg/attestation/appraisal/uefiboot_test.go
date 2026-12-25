@@ -642,6 +642,18 @@ func TestUEFI_HiddenMarkersAreReported(t *testing.T) {
 		assertHidden(t, "firmware", firmware, 0, 2, 7)
 		assertHidden(t, "boot", boot, 4, 9, 11, 12)
 	})
+	// A replayed event of these registers is the boot layer's, so a hidden
+	// one is too.
+	t.Run("FirmwareRegistersWithNoFirmwareClaim", func(t *testing.T) {
+		firmware, boot, failures := appraiseUEFI(board(1, 3, 5, 6))
+		if len(failures) > 0 {
+			t.Fatalf("failures = %v, want none", failures)
+		}
+		if firmware != nil {
+			t.Fatalf("firmware claims = %+v, want none", firmware)
+		}
+		assertHidden(t, "boot", boot, 1, 3, 5, 6)
+	})
 	t.Run("OnlyTheUnifiedKernelImage", func(t *testing.T) {
 		firmware, boot, _ := appraiseUEFI(board(11))
 		assertHidden(t, "boot", boot, 11)

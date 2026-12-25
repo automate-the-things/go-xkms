@@ -733,7 +733,7 @@ func (u *uefiAppraisal) hiddenRegisters(hidden []int, stages []StageList) {
 			continue
 		}
 		claim.Position = nil
-		u.claims = append(u.claims, placedStage{claim: claim, firmware: pcr <= pcrLastFirmware && pcr != pcrBootManager, pcr: pcr})
+		u.claims = append(u.claims, placedStage{claim: claim, firmware: firmwareRegister(pcr), pcr: pcr})
 	}
 }
 
