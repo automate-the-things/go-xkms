@@ -559,31 +559,41 @@ func (s *XKMSService) ExportKey(ctx context.Context, req *transport.ExportKeyReq
 	if err != nil {
 		return nil, err
 	}
-	cur, err := k.current()
-	if err != nil {
-		return nil, err
-	}
-	keyAttrs := cur.attrs
-	if err := s.admitKey(ctx, k, keypolicy.OpExportKey); err != nil {
-		return nil, err
-	}
-
+	// The version exported is the one selected under the gate, so a rotation
+	// between resolution and admission exports, and audits, the new version.
+	// The export runs inside the audited decision: the version's material
+	// is resolved there and the backend decides whether the key is
+	// exportable, so a missing version or the backend's refusal is one
+	// denial, never an allow. The wrapped material is discarded when the
+	// event cannot be written.
 	algorithm := backend.WrappingAlgorithm(req.Algorithm)
-	wrapped, err := exporter.ExportKey(ctx, keyAttrs, algorithm)
+	err = s.admitKeyRun(ctx, k, keypolicy.OpExportKey, keyUse{inDecision: true}, func() (string, error) {
+		cur, err := k.current()
+		if err != nil {
+			return "", err
+		}
+		used := keyVersionList(cur.number)
+		wrapped, err := exporter.ExportKey(ctx, cur.attrs, algorithm)
+		if err != nil {
+			return used, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
+		}
+		// The import token names the wrapping key the backend wrapped under,
+		// and the metadata describes the blob; both travel with it to
+		// ImportKey. A response that dropped them returned material nothing
+		// could import.
+		resp = &transport.ExportKeyResponse{
+			KeyID:              req.KeyID,
+			WrappedKeyMaterial: wrapped.WrappedKey,
+			Algorithm:          string(wrapped.Algorithm),
+			ImportToken:        wrapped.ImportToken,
+			Metadata:           wrapped.Metadata,
+		}
+		return used, nil
+	})
 	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
+		return nil, err
 	}
-
-	// The import token names the wrapping key the backend wrapped under, and
-	// the metadata describes the blob; both travel with it to ImportKey. A
-	// response that dropped them returned material nothing could import.
-	return &transport.ExportKeyResponse{
-		KeyID:              req.KeyID,
-		WrappedKeyMaterial: wrapped.WrappedKey,
-		Algorithm:          string(wrapped.Algorithm),
-		ImportToken:        wrapped.ImportToken,
-		Metadata:           wrapped.Metadata,
-	}, nil
+	return resp, nil
 }
 
 // RotateKey creates the key's next version and makes it current.
@@ -663,7 +673,7 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 // backends reports a default size or curve. With no policy store wired
 // there is nothing to judge and the key is not read.
 func (s *XKMSService) permitKeyRotation(ctx context.Context, b Backend, backendName, keyID string) error {
-	if s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil {
+	if store, err := s.cryptoPolicyState(); err == nil && store == nil {
 		return nil
 	}
 	k, err := s.resolveKey(ctx, b, backendName, keyID)
@@ -814,10 +824,6 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if err != nil {
 		return nil, &ErrCopyKeyBackend{Role: "source key", Err: err}
 	}
-	if _, err := srcKey.current(); err != nil {
-		return nil, &ErrCopyKeyBackend{Role: "source key", Err: err}
-	}
-
 	if err := keyversion.CheckKeyID(req.DestKeyID); err != nil {
 		return nil, err
 	}
@@ -835,25 +841,12 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// The listed size is not trusted: the real modulus is read from the
 	// source key's public key and checked, and the measured size is what the
 	// destination is told (go-xkms#2510). Measuring reads the source key, so
-	// the export policy is applied first: a caller the policy refuses never
-	// causes that read. The policy is checked without charging a use, so a
-	// source refused for its size costs no allowance; the export is then
-	// admitted, and charged, against the measured version only.
-	if err := s.checkKeyPolicy(ctx, srcKey, keypolicy.OpExportKey); err != nil {
-		return nil, err
-	}
-	srcVersion, err := srcKey.current()
-	if err != nil {
-		return nil, &ErrCopyKeyBackend{Role: "source key", Err: err}
-	}
-	srcAttrs := srcVersion.attrs
-	measuredBits, err := checkCopySourceRSAKeySize(ctx, srcB, srcAttrs)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.admitKeyAt(ctx, srcKey, keypolicy.OpExportKey, srcVersion.number); err != nil {
-		return nil, err
-	}
+	// it runs inside the export's decision, once the export policy has
+	// admitted the caller: a caller the policy refuses never causes that
+	// read. The size is checked on the version the gate selects, before the
+	// use is charged, so a source refused for its size costs no allowance and
+	// is audited as a denial; a source whose current version has no material
+	// is refused by the gate in the same way.
 
 	// The destination describes the same key under a new name: the store type
 	// is the destination backend's, exactly as an import into it would derive
@@ -861,19 +854,20 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// addressed the way the source was. The tenant is deliberately not set
 	// here -- dstB is the caller's tenant-scoped view and its ImportKey stamps
 	// it, which is the one place the stamping belongs (go-xkms#222).
-	dstAttrs := &types.KeyAttributes{
-		CN:                 req.DestKeyID,
-		KeyAlgorithm:       srcAttrs.KeyAlgorithm,
-		KeyType:            srcAttrs.KeyType,
-		Backend:            destBackend,
-		StoreType:          dstB.Type(),
-		Hash:               srcAttrs.Hash,
-		Partition:          srcAttrs.Partition,
-		RSAAttributes:      srcAttrs.RSAAttributes,
-		ECCAttributes:      srcAttrs.ECCAttributes,
-		SymmetricAlgorithm: srcAttrs.SymmetricAlgorithm,
+	destAttrs := func(srcAttrs *types.KeyAttributes) *types.KeyAttributes {
+		return &types.KeyAttributes{
+			CN:                 req.DestKeyID,
+			KeyAlgorithm:       srcAttrs.KeyAlgorithm,
+			KeyType:            srcAttrs.KeyType,
+			Backend:            destBackend,
+			StoreType:          dstB.Type(),
+			Hash:               srcAttrs.Hash,
+			Partition:          srcAttrs.Partition,
+			RSAAttributes:      srcAttrs.RSAAttributes,
+			ECCAttributes:      srcAttrs.ECCAttributes,
+			SymmetricAlgorithm: srcAttrs.SymmetricAlgorithm,
+		}
 	}
-	dstAttrs = withMeasuredRSAKeySize(dstAttrs, measuredBits)
 	algorithm := backend.WrappingAlgorithmRSAES_OAEP_SHA_256
 	if req.Algorithm != "" {
 		algorithm = backend.WrappingAlgorithm(req.Algorithm)
@@ -890,24 +884,60 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	// which wraps under a key the EXPORTING backend mints for itself and
 	// names by ITS OWN token -- meaningless to any other backend instance's
 	// ImportKey, which looks the token up in its own state and finds nothing
-	// (go-xkms#154, go-xkms#222). The export policy was applied above,
-	// before the source key was measured.
+	// (go-xkms#154, go-xkms#222).
+	//
+	// The version copied is the one selected under the gate, so a rotation
+	// between resolution and admission copies, and audits, the new version.
+	// The material is only wrapped under the gate; the destination key is
+	// created once the use's audit event is written, so a use that cannot
+	// be audited leaves no copy behind.
 	done, err := s.reserveKey(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer done()
-	dstParams, err := dstImporter.GetImportParameters(ctx, dstAttrs, algorithm)
-	if err != nil {
-		return nil, &ErrKeyOperation{Operation: "get destination import parameters", Err: err}
+	var (
+		copyAttrs    *types.KeyAttributes
+		copyWrapped  *backend.WrappedKeyMaterial
+		measuredBits int
+		measuredOf   uint32
+		sizeMeasured bool
+	)
+	measure := func(v keyVersion) error {
+		bits, err := checkCopySourceRSAKeySize(ctx, srcB, v.attrs)
+		if err != nil {
+			return err
+		}
+		measuredBits, measuredOf, sizeMeasured = bits, v.number, true
+		return nil
 	}
-
-	wrappedKey, err := srcExporter.ExportKeyTo(ctx, srcAttrs, dstParams)
+	err = s.admitKeyRun(ctx, srcKey, keypolicy.OpExportKey, keyUse{inDecision: true, check: measure}, func() (string, error) {
+		v, err := srcKey.current()
+		if err != nil {
+			return "", err
+		}
+		used := keyVersionList(v.number)
+		// The version copied is the one measured: anything else is
+		// refused rather than copied under a size nobody checked.
+		if !sizeMeasured || measuredOf != v.number {
+			return used, &KeyVersionMissingError{KeyID: req.SourceKeyID, Version: measuredOf}
+		}
+		dstAttrs := withMeasuredRSAKeySize(destAttrs(v.attrs), measuredBits)
+		dstParams, err := dstImporter.GetImportParameters(ctx, dstAttrs, algorithm)
+		if err != nil {
+			return used, &ErrKeyOperation{Operation: "get destination import parameters", Err: err}
+		}
+		wrappedKey, err := srcExporter.ExportKeyTo(ctx, v.attrs, dstParams)
+		if err != nil {
+			return used, &ErrKeyOperation{Operation: "export key", Err: err}
+		}
+		copyAttrs, copyWrapped = dstAttrs, wrappedKey
+		return used, nil
+	})
 	if err != nil {
-		return nil, &ErrKeyOperation{Operation: "export key", Err: err}
+		return nil, err
 	}
-
-	if err := dstImporter.ImportKey(ctx, dstAttrs, wrappedKey); err != nil {
+	if err := dstImporter.ImportKey(ctx, copyAttrs, copyWrapped); err != nil {
 		return nil, &ErrKeyOperation{Operation: "import key", Err: err}
 	}
 
@@ -1038,11 +1068,9 @@ func (s *XKMSService) ExportKeyMaterial(ctx context.Context, req *transport.Expo
 	if err != nil {
 		return nil, roleLookupError("key", req.KeyID, err)
 	}
-	cur, err := k.current()
-	if err != nil {
-		return nil, roleLookupError("key", req.KeyID, err)
-	}
-	attrs := cur.attrs
+	// attrs are the exported version's, resolved inside the decision: a
+	// current version whose material is gone is a denial.
+	var attrs *types.KeyAttributes
 
 	// A sensitive key's plaintext is never released, whatever the caller says.
 	//
@@ -1057,19 +1085,33 @@ func (s *XKMSService) ExportKeyMaterial(ctx context.Context, req *transport.Expo
 	// that store is client-side state. attrs.Sensitive comes from the backend's
 	// record, fixed when the key was created, so clearing the client's copy
 	// changes nothing here.
-	if attrs.Sensitive {
-		return nil, &ErrOperationWrap{
-			Sentinel: ErrExportKeyMaterialFailed,
-			Err:      ErrKeySensitive,
+	//
+	// The refusal is part of the audited decision: the export runs inside
+	// the decision, on the version selected there, so the sensitivity check
+	// and the backend's own refusal of a key that is not exportable are each
+	// recorded as a policy denial, never as an allow followed by the error.
+	//
+	// The material released is the version selected under the gate, so a
+	// rotation between resolution and admission releases, and audits, the
+	// new version.
+	var keyMaterial []byte
+	err = s.admitKeyRun(ctx, k, keypolicy.OpExportKey, keyUse{inDecision: true}, func() (string, error) {
+		cur, err := k.current()
+		if err != nil {
+			return "", err
 		}
-	}
-	if err := s.admitKey(ctx, k, keypolicy.OpExportKey); err != nil {
-		return nil, err
-	}
-
-	keyMaterial, err := exporter.ExportKeyMaterial(ctx, attrs)
+		used := keyVersionList(cur.number)
+		attrs = cur.attrs
+		if attrs.Sensitive {
+			return used, &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Err: ErrKeySensitive}
+		}
+		if keyMaterial, err = exporter.ExportKeyMaterial(ctx, attrs); err != nil {
+			return used, &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Err: err}
+		}
+		return used, nil
+	})
 	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Err: err}
+		return nil, err
 	}
 
 	// The response's KeyMaterial is caller-owned: a caller seals and wipes it
@@ -1496,44 +1538,47 @@ func (s *XKMSService) wrapTargetKeyMaterialChecked(ctx context.Context, req *tra
 	if err != nil {
 		return nil, roleLookupError("target key", req.TargetKeyID, err)
 	}
-	targetVersion, err := targetKey.current()
-	if err != nil {
-		return nil, roleLookupError("target key", req.TargetKeyID, err)
-	}
-
 	// Only symmetric keys created with Exportable=true can be released here.
-	// The target's current version is the material wrapped. The kind is
-	// checked here, before the backend is asked, so every backend refuses a
-	// target that is not symmetric with the same error, and that error names
-	// the keys this call does wrap.
-	if !targetVersion.attrs.IsSymmetric() {
+	// The target's current version is the material wrapped, resolved inside
+	// the decision so a version whose material is gone is a denial. The kind
+	// is checked here, before the backend is asked, so every backend refuses
+	// a target that is not symmetric with the same error, and that error
+	// names the keys this call does wrap.
+	if a := targetKey.representative(); a != nil && !a.IsSymmetric() {
 		return nil, &ErrWrapTarget{KeyID: req.TargetKeyID, Err: ErrWrapTargetNotSymmetric}
 	}
 	if beforeRelease != nil {
 		if err := beforeRelease(); err != nil {
 			return nil, err
 		}
+		// The target may have rotated since it was read (during the
+		// wrapping key's check, say): read it again so the gate selects
+		// the version current at admission, not the one read before it.
+		if targetKey, err = s.resolveKey(ctx, targetBackend, req.TargetKeyBackend, req.TargetKeyID); err != nil {
+			return nil, roleLookupError("target key", req.TargetKeyID, err)
+		}
 	}
-	// The wrapped key's material leaves the keystore under the wrapping key.
-	if err := s.admitKey(ctx, targetKey, keypolicy.OpExportKey); err != nil {
+	// The wrapped key's material leaves the keystore under the wrapping key:
+	// the version released is the one selected under the gate. The export
+	// runs inside the decision, so the backend's refusal of a key that is
+	// not exportable is audited as a denial.
+	var keyMaterial []byte
+	err = s.admitKeyRun(ctx, targetKey, keypolicy.OpExportKey, keyUse{inDecision: true}, func() (string, error) {
+		v, err := targetKey.current()
+		if err != nil {
+			return "", err
+		}
+		used := keyVersionList(v.number)
+		if !v.attrs.IsSymmetric() {
+			return used, &ErrWrapTarget{KeyID: req.TargetKeyID, Err: ErrWrapTargetNotSymmetric}
+		}
+		if keyMaterial, err = targetExporter.ExportKeyMaterial(ctx, v.attrs); err != nil {
+			return used, &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Detail: "target key", Err: err}
+		}
+		return used, nil
+	})
+	if err != nil {
 		return nil, err
-	}
-	// The target may have rotated since it was read (during the wrapping
-	// key's check, say): export the version current after the admission,
-	// not the one read before it.
-	if targetKey, err = s.resolveKey(ctx, targetBackend, req.TargetKeyBackend, req.TargetKeyID); err != nil {
-		return nil, roleLookupError("target key", req.TargetKeyID, err)
-	}
-	targetVersion, err = targetKey.current()
-	if err != nil {
-		return nil, roleLookupError("target key", req.TargetKeyID, err)
-	}
-	if !targetVersion.attrs.IsSymmetric() {
-		return nil, &ErrWrapTarget{KeyID: req.TargetKeyID, Err: ErrWrapTargetNotSymmetric}
-	}
-	keyMaterial, err := targetExporter.ExportKeyMaterial(ctx, targetVersion.attrs)
-	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrExportKeyMaterialFailed, Detail: "target key", Err: err}
 	}
 	return keyMaterial, nil
 }
@@ -1639,36 +1684,47 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	if err := checkWrapKeySize(req.Algorithm, unwrappingKey.representative()); err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, unwrappingKey, keypolicy.OpUnwrapKey); err != nil {
-		return nil, err
-	}
 	mech, err := resolveWrapMechanism(req.Algorithm, "unwrap")
 	if err != nil {
 		return nil, err
 	}
-	versions, err := unwrappingKey.selectVersions(req.UnwrappingKeyVersion, mech.authenticated())
-	if err != nil {
-		return nil, err
-	}
-	for _, v := range versions {
-		if err := checkWrapKeySize(req.Algorithm, v.attrs); err != nil {
-			return nil, err
-		}
-	}
-
 	params := wrapParams{
 		iv:        req.IV,
 		aad:       req.AAD,
 		tagBits:   req.TagBits,
 		oaepLabel: req.OAEPLabel,
 	}
-	keyMaterial, err := unwrapFirstSuccess(ctx, unwrappingBackend, versions, req.Algorithm, params, req.WrappedKey)
-	if err != nil {
-		return nil, &ErrKeyOperation{Operation: "unwrap key", KeyID: req.TargetKeyID, Err: err}
-	}
+	// The audit event records the version that unwrapped the blob.
+	//
 	// The recovered plaintext outlives nothing beyond the import below, so it
-	// is wiped on the way out rather than left for the garbage collector.
-	defer secure.Wipe(keyMaterial)
+	// is wiped on the way out rather than left for the garbage collector. The
+	// unwrap runs inside the audited decision, so the wipe is registered
+	// before it: a use refused by a failed audit write after the unwrap ran
+	// still wipes what the unwrap recovered.
+	var keyMaterial []byte
+	defer func() { secure.Wipe(keyMaterial) }()
+	err = s.admitKeyRun(ctx, unwrappingKey, keypolicy.OpUnwrapKey, keyUse{requested: req.UnwrappingKeyVersion, trial: mech.authenticated(), single: !mech.authenticated()}, func() (string, error) {
+		versions, err := unwrappingKey.selectVersions(req.UnwrappingKeyVersion, mech.authenticated())
+		if err != nil {
+			return "", err
+		}
+		for _, v := range versions {
+			if err := checkWrapKeySize(req.Algorithm, v.attrs); err != nil {
+				return "", err
+			}
+		}
+		// Assigned straight to keyMaterial, which the deferred secure.Wipe
+		// above covers on every path.
+		var used uint32
+		keyMaterial, used, err = unwrapFirstSuccessVersion(ctx, unwrappingBackend, versions, req.Algorithm, params, req.WrappedKey)
+		if err != nil {
+			return "", &ErrKeyOperation{Operation: "unwrap key", KeyID: req.TargetKeyID, Err: err}
+		}
+		return keyVersionList(used), nil
+	})
+	if err != nil {
+		return nil, err
+	}
 
 	targetAttrs, err := unwrapTargetAttributes(req, len(keyMaterial), targetBackend.Type())
 	if err != nil {
