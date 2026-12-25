@@ -32,6 +32,10 @@ has() { # has <name> <needle> <haystack>
 	case "$3" in *"$2"*) ok "$1" ;; *) no "$1" "contains '$2'" "$3" ;; esac
 }
 
+hasnt() { # hasnt <name> <needle> <haystack>
+	case "$3" in *"$2"*) no "$1" "does not contain '$2'" "$3" ;; *) ok "$1" ;; esac
+}
+
 section() { printf '\n%s\n' "$1"; }
 
 FXROOT=$(mktemp -d)
@@ -41,9 +45,39 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
 export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
 
-# The gh stub appends its arguments, one line per call, to $GH_LOG.
+# The gh stub appends its arguments, one line per call, to $GH_LOG, and the
+# arguments of a `gh api` question to $GH_LOG.api. It answers the question
+# whether a tag has a release from GH_RELEASED and GH_DRAFTS (space-separated
+# tags), as GitHub's JSON put through the caller's own --jq filter; every
+# other tag has none. GH_API=fail refuses the question, GH_API=norepo answers
+# it without a repository, GH_API=empty with nothing at all.
 GH_STUB="$FXROOT/gh"
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >>"$GH_LOG"\n' >"$GH_STUB"
+cat >"$GH_STUB" <<'STUB'
+#!/usr/bin/env bash
+if [ "$1" != api ]; then
+	printf '%s\n' "$*" >>"$GH_LOG"
+	exit 0
+fi
+printf '%s\n' "$*" >>"$GH_LOG.api"
+tag="" filter=.
+while [ $# -gt 0 ]; do
+	case $1 in
+	tag=*) tag=${1#tag=} ;;
+	--jq) filter=$2 ;;
+	esac
+	shift
+done
+release=null
+case " ${GH_RELEASED:-} " in *" $tag "*) release='{"isDraft":false}' ;; esac
+case " ${GH_DRAFTS:-} " in *" $tag "*) release='{"isDraft":true}' ;; esac
+case ${GH_API:-} in
+fail) echo "gh: HTTP 502" >&2 && exit 1 ;;
+empty) exit 0 ;;
+norepo) json='{"data":{"repository":null}}' ;;
+*) json="{\"data\":{\"repository\":{\"release\":$release}}}" ;;
+esac
+printf '%s' "$json" | jq -r "$filter"
+STUB
 chmod +x "$GH_STUB"
 
 # mkfixture <name> creates a repository with two commits, "old" and HEAD, and
@@ -81,6 +115,7 @@ run_sha() {
 	local r=$1 sum="$1.summary.md"
 	GH_LOG="$r.gh.log"
 	: >"$GH_LOG"
+	: >"$GH_LOG.api"
 	: >"$sum"
 	OUT=$(cd "$r" && GH_LOG="$GH_LOG" GH="$GH_STUB" HEAD_SHA="$2" GITHUB_STEP_SUMMARY="$sum" \
 		bash "$SCRIPT" 2>&1)
@@ -166,6 +201,38 @@ eq "second run: exit 0" 0 "$RC"
 has "second run: summary has the command" "$DISPATCH" "$SUMMARY"
 eq "second run: does not dispatch" "" "$(cat "$GH_LOG")"
 eq "second run: no further tag" "sdk/go/v0.67.1-alpha v0.67.0-alpha v0.67.1-alpha " "$(remote_tags "$R")"
+
+section "a tagged commit: the dispatch command only for a tag without a release"
+
+# $R is the fixture above: HEAD carries v0.67.1-alpha.
+has "no release: says so" "v0.67.1-alpha has no release" "$SUMMARY"
+has "no release: asks for the tag" "tag=v0.67.1-alpha" "$(cat "$GH_LOG.api")"
+hasnt "no release: the question is read-only" "mutation" "$(cat "$GH_LOG.api")"
+
+GH_RELEASED="v0.67.1-alpha" run "$R"
+eq "released: exit 0" 0 "$RC"
+has "released: summary says so" "released in v0.67.1-alpha" "$SUMMARY"
+hasnt "released: no dispatch command" "gh workflow run" "$SUMMARY$OUT"
+eq "released: no dispatch" "" "$(cat "$GH_LOG")"
+
+GH_DRAFTS="v0.67.1-alpha" run "$R"
+has "only a draft: summary has the command" "$DISPATCH" "$SUMMARY"
+
+for answer in fail norepo empty; do
+	GH_API=$answer run "$R"
+	eq "question unanswered ($answer): exit 0" 0 "$RC"
+	has "question unanswered ($answer): says it could not be checked" \
+		"Whether v0.67.1-alpha has a release could not be checked" "$SUMMARY"
+	hasnt "question unanswered ($answer): not read as no release" "has no release" "$SUMMARY$OUT"
+	hasnt "question unanswered ($answer): no dispatch command" "gh workflow run" "$SUMMARY$OUT"
+	eq "question unanswered ($answer): no dispatch" "" "$(cat "$GH_LOG")"
+done
+
+# Two tags on the commit, the release on the lower one.
+git -C "$R" tag v0.68.0 HEAD
+GH_RELEASED="v0.67.1-alpha" run "$R"
+has "released by its lower tag: summary names it" "released in v0.67.1-alpha" "$SUMMARY"
+hasnt "released by its lower tag: no dispatch command" "gh workflow run" "$SUMMARY$OUT"
 
 section "a commit a v* tag already contains publishes nothing"
 

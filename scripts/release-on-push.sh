@@ -13,7 +13,7 @@
 #	REMOTE        Remote the tags are pushed to (default: origin).
 #	DISPATCH_REF  Branch the release workflow is dispatched from (default: main).
 #	GIT, GH       The git and gh commands (default: git, gh).
-#	GH_TOKEN      Read by gh for the dispatch.
+#	GH_TOKEN      Read by gh for the release question and the dispatch.
 #	GITHUB_STEP_SUMMARY
 #	              When set, the reason a run published nothing (1 and 2 below)
 #	              is appended to this file.
@@ -25,9 +25,11 @@
 #	   tagged.
 #	1. A v* tag already points at HEAD_SHA: a hand-cut release owns this
 #	   commit, or an earlier run of this script tagged it, so it is not
-#	   tagged twice. Notice, exit 0, no tag, no dispatch. When that earlier
-#	   run failed between the tag push and the dispatch, the release is
-#	   still missing: the summary gives the command that dispatches it.
+#	   tagged twice. Notice, exit 0, no tag, no dispatch. GitHub is asked
+#	   (read-only) whether the tag has a release. When it has none, as after
+#	   a run that failed between the tag push and the dispatch, the summary
+#	   gives the command that dispatches it; when GitHub does not answer, the
+#	   summary says that this could not be checked and gives no such command.
 #	2. Any v* tag contains HEAD_SHA: CI runs finish out of order, so a newer
 #	   commit was released first and that release already has this commit. A
 #	   higher version on it would publish older code. Notice, exit 0, no
@@ -69,6 +71,23 @@ dispatch_command() {
 	printf 'gh workflow run release.yml --ref %s -f tag=%s -f per_push=true' "$DISPATCH_REF" "$1"
 }
 
+# release_state prints "published" when GitHub has a published release for tag
+# $1 and "none" when it has none (a draft is not published). It fails when
+# GitHub gives no answer, which is never "none": the GraphQL query answers a
+# missing release with null and success, where REST answers 404 both for a
+# missing release and for a repository the token cannot read. Read-only.
+release_state() {
+	local query filter state
+	query="query(\$owner: String!, \$name: String!, \$tag: String!) { repository(owner: \$owner, name: \$name) { release(tagName: \$tag) { isDraft } } }"
+	filter='.data.repository | if . == null then error("no repository in the answer") elif .release == null or .release.isDraft then "none" else "published" end'
+	state=$($GH api graphql -F 'owner={owner}' -F 'name={repo}' -f "tag=$1" \
+		-f "query=$query" --jq "$filter" </dev/null) || return 1
+	case $state in
+	published | none) printf '%s' "$state" ;;
+	*) return 1 ;;
+	esac
+}
+
 # parse_version prints "MAJOR MINOR PATCH" for vMAJOR.MINOR.PATCH with an
 # optional -prerelease suffix, and fails for anything else.
 parse_version() {
@@ -108,8 +127,28 @@ POINTING=$($GIT -c versionsort.suffix=- tag --points-at "$SHA" --list 'v*' --sor
 if [ -n "$POINTING" ]; then
 	printf '::notice::release-on-push: %s is already tagged (%s); a hand-cut tag is not tagged twice\n' \
 		"$SHA" "${POINTING//$'\n'/, }"
-	summary "Nothing published: $SHA is already tagged (${POINTING//$'\n'/, })."
-	summary "If an earlier run of this job pushed that tag and then failed to dispatch its release, dispatch it by hand: \`$(dispatch_command "${POINTING%%$'\n'*}")\`"
+	# One tag with a release is enough: the commit is released. Otherwise a tag
+	# GitHub did not answer for decides, because it may have one.
+	RELEASED=""
+	UNKNOWN=""
+	while IFS= read -r tag; do
+		if ! STATE=$(release_state "$tag"); then
+			UNKNOWN=${UNKNOWN:-$tag}
+		elif [ "$STATE" = published ]; then
+			RELEASED=$tag
+			break
+		fi
+	done <<<"$POINTING"
+	if [ -n "$RELEASED" ]; then
+		summary "Nothing published: $SHA is already tagged (${POINTING//$'\n'/, }) and released in $RELEASED."
+	elif [ -n "$UNKNOWN" ]; then
+		printf '::warning::release-on-push: could not check whether %s has a release\n' "$UNKNOWN"
+		summary "Nothing published: $SHA is already tagged (${POINTING//$'\n'/, })."
+		summary "Whether $UNKNOWN has a release could not be checked: GitHub did not answer. Check it by hand: \`gh release view $UNKNOWN\`"
+	else
+		summary "Nothing published: $SHA is already tagged (${POINTING//$'\n'/, })."
+		summary "${POINTING%%$'\n'*} has no release. Unless a release.yml run for it is still under way, dispatch it by hand: \`$(dispatch_command "${POINTING%%$'\n'*}")\`"
+	fi
 	exit 0
 fi
 
