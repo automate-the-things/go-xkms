@@ -16,6 +16,11 @@ import App from "./App.svelte";
 import { setupAuth } from "./lib/auth.ts";
 import { bootstrapDesktop } from "./lib/desktop.ts";
 import { showToast } from "./stores/toast.svelte.ts";
+import "@fontsource/schibsted-grotesk/400.css";
+import "@fontsource/schibsted-grotesk/500.css";
+import "@fontsource/schibsted-grotesk/600.css";
+import "@fontsource/schibsted-grotesk/700.css";
+import "@fontsource/martian-mono/400.css";
 import "./app.css";
 
 // Wire the shared auth package before mount: this configures the token store

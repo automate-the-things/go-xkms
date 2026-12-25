@@ -101,7 +101,7 @@
             <td>{name}</td>
             <td class="text-right">
               <button class="btn btn-ghost btn-xs" onclick={() => reseal(name)}>Reseal</button>
-              <button class="btn btn-ghost btn-xs text-error" onclick={() => del(name)}>Delete</button>
+              <button class="btn btn-ghost btn-xs text-wax-text" onclick={() => del(name)}>Delete</button>
             </td>
           </tr>
         {/each}
