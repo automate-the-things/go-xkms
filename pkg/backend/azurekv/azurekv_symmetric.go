@@ -165,8 +165,7 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 
 // missingRecordError says why name, a key without a record, cannot be used:
 // backend.ErrKeyNotFound when Azure Key Vault has no secret of that name
-// either. A secret that is still there, as after Delete, may hold the key
-// that existing ciphertext needs.
+// either. The secret may hold the key that existing ciphertext needs.
 func (b *Backend) missingRecordError(ctx context.Context, name string) error {
 	if err := b.initSecretsClient(ctx); err != nil {
 		return err
