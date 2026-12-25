@@ -168,7 +168,9 @@ func (d *denial) noData(name string, qtype uint16) (optOut bool, err error) {
 		if n := d.nsec3Match(wildcard(ce)); n != nil {
 			return optOut, lacksType(n.TypeBitMap, wildcard(ce), qtype)
 		}
-		if qtype == dns.TypeDS && optOut {
+		// A zone that opts out may leave out the record of an unsigned
+		// delegation, and of a name that exists only through one.
+		if optOut {
 			return true, nil
 		}
 		return false, fmt.Errorf("no NSEC3 record at the wildcard of %s", ce)

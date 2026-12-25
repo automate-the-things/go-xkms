@@ -104,11 +104,18 @@ func TestNSEC3Proofs(t *testing.T) {
 		"*.wild.example. 3600 IN A 192.0.2.1",
 		"moved.example. 3600 IN DNAME a.example.",
 		"sub.example. 3600 IN NS ns.sub.example.",
-		"plain.example. 3600 IN NS ns.plain.example.")
+		"plain.example. 3600 IN NS ns.plain.example.",
+		"d.gap.example. 3600 IN NS ns.plain.example.")
 	z.delegate("sub.example.", dns.SHA256, k)
 	z.hashed = true
 	nameError := func(d *denial, name string) error { _, err := d.nameError(name); return err }
-	noData := func(d *denial, name string) error { _, err := d.noData(name, dns.TypeA); return err }
+	noData := func(d *denial, name string) error {
+		optOut, err := d.noData(name, dns.TypeA)
+		if optOut != (err == nil && d.nsec3[0].Flags&nsec3OptOut != 0) {
+			t.Errorf("no data at %s: opt-out %t with error %v", name, optOut, err)
+		}
+		return err
+	}
 	unsigned := func(d *denial, name string) error { return d.unsignedDelegation(name) }
 	for _, tc := range []struct {
 		what   string
@@ -128,6 +135,10 @@ func TestNSEC3Proofs(t *testing.T) {
 		{"no data at an empty non-terminal", noData, "wild.example.", false, []string{"wild.example."}, ""},
 		{"no data at a missing name", noData, "new.example.", false,
 			[]string{zone, "new.example.", "*.example."}, "no NSEC3 record at the wildcard of example."},
+		{"no data at a name above an opted-out delegation", noData, "gap.example.", true,
+			[]string{zone, "gap.example."}, ""},
+		{"no data at a covered name without opt-out", noData, "new.example.", false,
+			[]string{zone, "new.example."}, "no NSEC3 record at the wildcard of example."},
 		{"an unsigned delegation", unsigned, "plain.example.", false, []string{"plain.example."}, ""},
 		{"a delegation opted out", unsigned, "plain.example.", true, []string{zone, "plain.example."}, ""},
 		{"a delegation at a missing name", unsigned, "new.example.", false,
