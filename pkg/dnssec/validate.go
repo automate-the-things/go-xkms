@@ -169,6 +169,13 @@ func (s *validation) link(ctx context.Context, res *walkResult, cname *dns.CNAME
 	switch {
 	case cname != nil:
 		optOut, err = s.redirection(res.msg, zone, trust.keys, cname)
+	case len(res.answer) > 0 && res.qtype == dns.TypeCNAME:
+		// Any of them may be made from a DNAME record, so each is checked.
+		for _, rr := range res.answer {
+			if c, ok := rr.(*dns.CNAME); ok && err == nil {
+				optOut, err = s.redirection(res.msg, zone, trust.keys, c)
+			}
+		}
 	case len(res.answer) > 0:
 		optOut, err = s.positive(res.msg, zone, trust.keys, res.answer)
 	case res.rcode == dns.RcodeNameError:

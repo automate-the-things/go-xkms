@@ -89,6 +89,9 @@ func TestValidatorAnswerShapes(t *testing.T) {
 		{"www.", dns.TypeA, statusSecure, statusSecure, statusSecure},
 		{"alias.", dns.TypeA, statusSecure, statusSecure, statusSecure},
 		{"www.moved.", dns.TypeA, statusSecure, statusSecure, statusSecure},
+		{"alias.", dns.TypeCNAME, statusSecure, statusSecure, statusSecure},
+		{"www.moved.", dns.TypeCNAME, statusSecure, statusSecure, statusSecure},
+		{"moved.", dns.TypeDNAME, statusSecure, statusSecure, statusSecure},
 		{"x.wild.", dns.TypeA, statusSecure, statusSecure, statusInsecure},
 		{"y.x.wild.", dns.TypeA, statusSecure, statusSecure, statusInsecure},
 		{"x.wild.", dns.TypeAAAA, statusSecureDenial, statusSecureDenial, statusInsecure},
@@ -314,6 +317,23 @@ func TestValidatorBogus(t *testing.T) {
 					if c, ok := rr.(*dns.CNAME); ok {
 						c.Target = "www.unsigned."
 					}
+				}
+			}
+		}},
+		{"the target of a DNAME changed, CNAME asked", "not the one the DNAME record at moved.signed. gives", "signed.", "www.moved.signed.", dns.TypeCNAME, func(_ *testing.T, _ *signedTree, z *signedZone) {
+			z.edit = func(_ dns.Question, m *dns.Msg) {
+				for _, rr := range m.Answer {
+					if c, ok := rr.(*dns.CNAME); ok {
+						c.Target = "www.unsigned."
+					}
+				}
+			}
+		}},
+		{"a CNAME added beside the one a DNAME gives", "not the one the DNAME record at moved.signed. gives", "signed.", "www.moved.signed.", dns.TypeCNAME, func(t *testing.T, _ *signedTree, z *signedZone) {
+			added := testRRs(t, "www.moved.signed. 3600 IN CNAME www.unsigned.")
+			z.edit = func(q dns.Question, m *dns.Msg) {
+				if q.Qtype == dns.TypeCNAME {
+					m.Answer = append(m.Answer, added...)
 				}
 			}
 		}},
