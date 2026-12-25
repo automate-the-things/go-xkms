@@ -75,6 +75,8 @@ type chainConfig struct {
 	ecaKey      crypto.Signer
 	rawECATcb   []byte
 	leafSigAlg  x509.SignatureAlgorithm
+
+	tcbInfoNotCritical bool
 }
 
 // withTcbInfo replaces the leaf's DiceTcbInfo.
@@ -91,6 +93,12 @@ func withRawTcbInfo(value []byte) chainOption {
 // withoutTcbInfo leaves the leaf with no DiceTcbInfo extension.
 func withoutTcbInfo() chainOption {
 	return func(c *chainConfig) { c.omitTcbInfo = true }
+}
+
+// withNonCriticalTcbInfo clears the critical bit of the leaf's DiceTcbInfo,
+// which the specification allows: critical is a SHOULD.
+func withNonCriticalTcbInfo() chainOption {
+	return func(c *chainConfig) { c.tcbInfoNotCritical = true }
 }
 
 // withNonce replaces the challenge the leaf echoes in its eat_nonce claim.
@@ -283,6 +291,9 @@ func newTestChain(t *testing.T, options ...chainOption) *testChain {
 	case !config.omitTcbInfo:
 		extension, err := CreateTcbInfoExtension(config.tcbInfo)
 		require.NoError(t, err)
+		if config.tcbInfoNotCritical {
+			extension.Critical = false
+		}
 		leafTemplate.ExtraExtensions = append(leafTemplate.ExtraExtensions, extension)
 	}
 	switch {
@@ -598,6 +609,27 @@ func TestVerifyAnchorsACriticalTcbInfoChain(t *testing.T) {
 	evidence, err := Verify(chain.certs(), defaultOptions(chain))
 	require.NoError(t, err)
 	assert.NotNil(t, evidence)
+}
+
+// TestVerifyAcceptsANonCriticalTcbInfo covers a device that leaves the
+// extension non-critical. crypto/x509 then does not list it among the unhandled
+// critical extensions, and the verifier must read it all the same.
+func TestVerifyAcceptsANonCriticalTcbInfo(t *testing.T) {
+	info := rootTypeTcbInfo(t, RootTypeHardware, false)
+
+	critical := newTestChain(t, withTcbInfo(info))
+	require.Contains(t, oidStrings(critical.leaf.UnhandledCriticalExtensions), OIDTcbInfo.String())
+	expected, err := Verify(critical.certs(), defaultOptions(critical))
+	require.NoError(t, err)
+	require.Equal(t, RootTypeHardware, expected.RootType)
+
+	chain := newTestChain(t, withTcbInfo(info), withNonCriticalTcbInfo())
+	require.NotContains(t, oidStrings(chain.leaf.UnhandledCriticalExtensions), OIDTcbInfo.String(),
+		"the fixture still marks the extension critical")
+	evidence, err := Verify(chain.certs(), defaultOptions(chain))
+	require.NoError(t, err)
+	assert.Equal(t, expected.RootType, evidence.RootType)
+	assert.Equal(t, expected.TcbInfo, evidence.TcbInfo)
 }
 
 func poolOf(certs ...*x509.Certificate) *x509.CertPool {
