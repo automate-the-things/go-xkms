@@ -400,6 +400,11 @@ func TestPasswordAccessMode_ReportsEffectiveStrategy(t *testing.T) {
 
 	_, err = svc.PasswordAccessMode(context.Background())
 	require.ErrorIs(t, err, auth.ErrUnauthenticated, "no identity is never served the system store")
+
+	// With no tenant manager configured, an identity reaches the system store.
+	systemMode, err := setupServiceWithPasswordStore(t).PasswordAccessMode(systemCtx())
+	require.NoError(t, err)
+	assert.Equal(t, staticpw.AccessMode(""), systemMode)
 }
 
 func TestPasswordAccessMode_NotConfigured(t *testing.T) {
@@ -732,6 +737,18 @@ func TestPasswordStoreStatus_NoIdentityRefused(t *testing.T) {
 	require.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
 
+// With no tenant manager configured, an identity is answered with the system
+// store's status.
+func TestPasswordStoreStatus_SystemFallback(t *testing.T) {
+	svc := setupServiceWithPasswordStore(t)
+
+	resp, err := svc.PasswordStoreStatus(systemCtx())
+	require.NoError(t, err)
+	assert.Equal(t, "direct", resp.AccessMode)
+	assert.False(t, resp.IsLocked)
+	assert.True(t, resp.AutoUnsealed)
+}
+
 func TestPasswordStoreStatus_TenantUnlocked(t *testing.T) {
 	svc, _ := setupServiceWithPasswordManager(t)
 	ctx := contextWithTenant("tenant-1")
@@ -783,6 +800,26 @@ func TestResolvePasswordStore_NoIdentityRefused(t *testing.T) {
 		Password: "pass",
 	})
 	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+}
+
+// With no tenant manager configured, an identity is served the system store.
+func TestResolvePasswordStore_SystemStore(t *testing.T) {
+	svc := setupServiceWithPasswordStore(t)
+	ctx := systemCtx()
+
+	// Add via system store.
+	resp, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
+		Name:     "System Entry",
+		Username: "user",
+		Password: "pass",
+	})
+	require.NoError(t, err)
+	assert.NotEmpty(t, resp.ID)
+
+	// Verify system store has it.
+	listResp, err := svc.PasswordList(ctx, &transport.PasswordListRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, 1, listResp.Total)
 }
 
 func TestResolvePasswordStore_TenantLocked(t *testing.T) {

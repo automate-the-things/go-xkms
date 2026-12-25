@@ -400,9 +400,10 @@ func (s *XKMSService) PasswordDelete(ctx context.Context, req *transport.Passwor
 // Sessions are per user: each user of a tenant unlocks and locks their own
 // personal entries, and one user's session never opens or closes another's.
 // Shared entries need no session; they are usable whenever the tenant
-// barrier is unsealed. The unscoped system passwordStore, which serves only
-// requests without an identity, has no session of its own, so a request
-// without an identity gets ErrOperationNotSupported.
+// barrier is unsealed. A request without an identity is refused with
+// auth.ErrUnauthenticated. The system passwordStore has no session of its own,
+// so with no TenantPasswordStoreManager configured the call gets
+// ErrOperationNotSupported.
 func (s *XKMSService) PasswordStoreUnlock(ctx context.Context, req *transport.PasswordStoreUnlockRequest) error {
 	if err := requireIdentity(ctx, "password store unlock"); err != nil {
 		return err
