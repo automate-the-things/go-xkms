@@ -172,15 +172,27 @@ write_keyed_baseline() {
 		EOF
 }
 
+# vet_keyed vets the throwaway module in directory $1. The Makefile exports
+# GOFLAGS=-trimpath, and under it the build cache's key for a vet result does
+# not name the directory: a cached finding is printed again with the path of
+# the directory that produced it first. This module has the same content in a
+# new scratch directory on every run, so a warm cache would name the scratch
+# directory of an earlier run, which no longer exists. -trimpath=false puts
+# the directory back into the key.
+vet_keyed() {
+	(cd "$1" && $GO vet -trimpath=false -vettool="$TOOL" ./...)
+}
+
 write_keyed_baseline
 keyed_out="$WORK/keyed.out"
-(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$keyed_out" 2>&1 || true
+vet_keyed "$KEYWORK" >"$keyed_out" 2>&1 || true
 diagline=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out" || true)
 if [ -z "$diagline" ]; then
 	fail "keying fixture: expected a rule-3 finding on the baseline fixture, got:
       $(cat "$keyed_out")"
 else
-	relfile=$(printf '%s\n' "$diagline" | grep -Eo '^[^:]+')
+	printedfile=$(printf '%s\n' "$diagline" | grep -Eo '^[^:]+')
+	relfile=$(module_relative_file "$printedfile" "$KEYWORK")
 	lineno=$(printf '%s\n' "$diagline" | sed -E 's/^[^:]+:([0-9]+):[0-9]+:.*/\1/')
 	colno=$(printf '%s\n' "$diagline" | sed -E 's/^[^:]+:[0-9]+:([0-9]+):.*/\1/')
 	msg=$(printf '%s\n' "$diagline" | sed -E 's/^[^:]+:[0-9]+:[0-9]+: //')
@@ -188,6 +200,8 @@ else
 	# diagline; its final EOF read empties it. Keep the baseline finding.
 	baseline_diag=$diagline
 	baseline_relfile=$relfile
+	# Everything after the file: ":line:col: message".
+	baseline_rest=${diagline#"$printedfile"}
 	rule=$(rule_for "$msg") || fail "keying fixture: baseline diagnostic did not classify as a known securecheck rule"
 	symbol=$(symbol_for "$rule" "$KEYWORK/$relfile" "$lineno" "$colno" "$msg" "$KEYWORK") || fail "keying fixture: could not derive a symbol for the baseline finding"
 
@@ -201,6 +215,77 @@ else
 		note "ok: the baseline finding matches its freshly derived allowlist entry ($relfile [$rule] $symbol)"
 	else
 		fail "keying fixture: the baseline finding did not match its own freshly derived allowlist entry"
+	fi
+
+	# `go vet` prints a finding's file relative to the module directory on one
+	# runner and absolute on another. Both forms are built here from the
+	# baseline finding, so these cases do not depend on what this runner
+	# printed. Each must hit the entry derived from the relative path.
+	form_out="$WORK/keyed-form.out"
+	baseline_key=$(printf '%s\t%s\t%s' "$baseline_relfile" "$rule" "$symbol")
+	expect_form_allowed() {
+		# $1 = the file as printed, $2 = the module directory as passed,
+		# $3 = what the case shows.
+		printf '%s%s\n' "$1" "$baseline_rest" >"$form_out"
+		: >"$WORK/hits"
+		before=$fails
+		process_diagnostics "$form_out" "" "$2" >"$WORK/keyed-form.classify"
+		if [ "$fails" -eq "$before" ] && [ "$(cat "$WORK/hits")" = "$baseline_key" ]; then
+			note "ok: $3 matches the allowlist entry"
+		else
+			fails=$before
+			fail "path form: $3 did not match the allowlist entry:
+      $(cat "$WORK/keyed-form.classify")"
+		fi
+	}
+	expect_form_allowed "$KEYWORK/$baseline_relfile" "$KEYWORK" \
+		"the baseline finding with an absolute path"
+	expect_form_allowed "$baseline_relfile" "$KEYWORK" \
+		"the baseline finding with a relative path"
+	# The sweep passes the root module's directory with a trailing "/.".
+	expect_form_allowed "$KEYWORK/$baseline_relfile" "$KEYWORK/." \
+		"the baseline finding with an absolute path in a root module"
+
+	# An absolute path outside the module directory must still fail. The file
+	# exists with the same content, and its directory's name starts with the
+	# module directory's: only the path tells the two findings apart.
+	OUTSIDE="$KEYWORK-outside"
+	mkdir -p "$OUTSIDE"
+	cp "$KEYWORK/$baseline_relfile" "$OUTSIDE/$baseline_relfile"
+	printf '%s%s\n' "$OUTSIDE/$baseline_relfile" "$baseline_rest" >"$form_out"
+	: >"$WORK/hits"
+	before=$fails
+	process_diagnostics "$form_out" "" "$KEYWORK" >"$WORK/keyed-form.classify" 2>&1
+	if [ "$fails" -eq $((before + 1)) ] && [ ! -s "$WORK/hits" ]; then
+		fails=$before
+		note "ok: an absolute path outside the module directory still fails the sweep"
+	else
+		fails=$before
+		fail "path form: an absolute path outside the module directory did not fail the sweep exactly once:
+      $(cat "$WORK/keyed-form.classify")"
+	fi
+
+	# The same module in a second directory: its finding must name a file in
+	# that directory, not the first one's, whose result is now in the cache.
+	SECOND="$WORK/keying-second"
+	mkdir -p "$SECOND"
+	cp "$KEYWORK/go.mod" "$KEYWORK/keyed.go" "$SECOND/"
+	vet_keyed "$SECOND" >"$form_out" 2>&1 || true
+	second_diag=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$form_out" || true)
+	second_file=$(module_relative_file "${second_diag%%:*}" "$SECOND")
+	if [ "$second_file" = "$baseline_relfile" ]; then
+		note "ok: a cached finding is not printed with another directory's path"
+	else
+		fail "path form: the module in a second directory did not report its own file:
+      $(cat "$form_out")"
+	fi
+
+	# The module directory is a literal string, never a pattern.
+	if [ "$(module_relative_file '/m/abc/x.go' '/m/a*')" = '/m/abc/x.go' ] &&
+		[ "$(module_relative_file '/m/a*/x.go' '/m/a*')" = 'x.go' ]; then
+		note "ok: the module directory is compared literally"
+	else
+		fail "path form: module_relative_file read the module directory as a pattern"
 	fi
 
 	# A cold module cache makes `go vet` print `go: downloading <module>
@@ -261,7 +346,7 @@ else
 		}
 		EOF
 	shifted_out="$WORK/keyed-shifted.out"
-	(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$shifted_out" 2>&1 || true
+	vet_keyed "$KEYWORK" >"$shifted_out" 2>&1 || true
 	shifted_diag=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$shifted_out" || true)
 	if [ -z "$shifted_diag" ]; then
 		fail "keying fixture: expected a rule-3 finding after shifting the field, got:
@@ -296,7 +381,7 @@ else
 		}
 		EOF
 	removed_out="$WORK/keyed-removed.out"
-	(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$removed_out" 2>&1 || true
+	vet_keyed "$KEYWORK" >"$removed_out" 2>&1 || true
 	if grep -q 'field "Password"' "$removed_out"; then
 		fail "keying fixture: the Password finding is still present after removing the field; this case proves nothing"
 	else
