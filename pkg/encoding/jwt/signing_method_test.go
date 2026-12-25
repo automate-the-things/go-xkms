@@ -214,6 +214,21 @@ func TestNewSigningMethodSigner_Hash(t *testing.T) {
 	}
 }
 
+// TestNewSigningMethodSigner_NilAttributes pins that nil key attributes are an
+// error, not a panic.
+func TestNewSigningMethodSigner_NilAttributes(t *testing.T) {
+	require.NotPanics(t, func() {
+		method, err := NewSigningMethodSigner(nil)
+		assert.ErrorIs(t, err, ErrInvalidSignatureAlgorithm)
+		assert.Nil(t, method)
+	})
+	require.NotPanics(t, func() {
+		alg, err := AlgorithmFromKeyAttributes(nil)
+		assert.ErrorIs(t, err, ErrInvalidSignatureAlgorithm)
+		assert.Empty(t, alg)
+	})
+}
+
 func TestDigest_Ed25519_ReturnsRawMessage(t *testing.T) {
 	keyAttrs := &types.KeyAttributes{
 		SignatureAlgorithm: x509.PureEd25519,

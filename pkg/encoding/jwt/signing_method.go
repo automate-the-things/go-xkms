@@ -331,7 +331,11 @@ func verifyECDSAP1363(pub *ecdsa.PublicKey, digest, sig []byte) bool {
 }
 
 // AlgorithmFromKeyAttributes determines the JWT algorithm string from key attributes.
+// Nil attributes are refused with ErrInvalidSignatureAlgorithm.
 func AlgorithmFromKeyAttributes(keyAttrs *types.KeyAttributes) (string, error) {
+	if keyAttrs == nil {
+		return "", fmt.Errorf("%w: key attributes are nil", ErrInvalidSignatureAlgorithm)
+	}
 	switch keyAttrs.SignatureAlgorithm {
 	case x509.PureEd25519:
 		return "EdDSA", nil
