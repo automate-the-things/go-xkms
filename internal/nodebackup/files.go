@@ -97,6 +97,7 @@ var storeOwned = map[string]bool{
 	"objstore":                 true,
 	"objstore-lsm":             true,
 	"objstore-lsm-cache":       true,
+	"objstore-lsm-cache.lock":  false,
 	"pebble":                   true,
 	"releasing":                true,
 	"seal":                     true,
