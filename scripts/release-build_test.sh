@@ -56,7 +56,8 @@ STUB
     : > "$STUB_GO_LOG"
     RELEASE_VERSION=$override bash scripts/release-build.sh amd64 fips "$tmp/override"
     stamps=$(<"$STUB_GO_LOG")
-    if [[ "$stamps" != *"-X main.Version=$override "* || "$stamps" == *"=$version "* ]]; then
+    if [[ "$stamps" != *"-X main.Version=$override "* || "$stamps" == *"=$version "* ||
+        "$stamps" != *"/pkg/xkms.buildVersion=$override "* ]]; then
         echo "release-build.sh did not stamp RELEASE_VERSION in place of VERSION" >&2
         exit 1
     fi
