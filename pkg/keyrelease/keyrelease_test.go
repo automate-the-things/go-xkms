@@ -165,9 +165,10 @@ func newFixture(t *testing.T, opts ...Option) *fixture {
 }
 
 // memRecords is a policy record store with keypolicy.Store's guarded
-// write. A strict store, like keypolicy.Store, swaps no record it does not
-// hold; otherwise a guarded write of a record the test never stored first
-// stores expected, so a fixture request passes without seeding and its
+// write: an atomic compare-and-swap of the whole record, strict or not.
+// strict decides only a record the test never stored. A strict store, like
+// keypolicy.Store, swaps none it does not hold; otherwise the write takes
+// expected as stored, so a fixture request passes without seeding and its
 // use is still stored.
 type memRecords struct {
 	mu     sync.Mutex
@@ -802,6 +803,53 @@ func TestReleaseKey_ConcurrentReleasesKeepMaxUsageCount(t *testing.T) {
 	}
 	assert.Equal(t, 1, released, "one use left releases the key once")
 	assert.Equal(t, uint64(1), rec.Usage.Uses)
+}
+
+// Over keypolicy.Store, the store a server uses, concurrent releases that
+// each read the same record with one use left release the key once: its
+// compare-and-swap is the only guard of the limit.
+func TestReleaseKey_PolicyStoreKeepsMaxUsageCount(t *testing.T) {
+	const n = 4
+	ctx := context.Background()
+	f := newFixture(t)
+	store, err := keypolicy.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	require.NoError(t, err)
+	seed := testRecord()
+	seed.Policy.MaxUsageCount = 1
+	require.NoError(t, store.Put(ctx, testTenant, seed))
+	load := func() *keypolicy.Record {
+		rec, found, err := store.Load(ctx, testTenant, seed.Backend, testKeyID)
+		require.NoError(t, err)
+		require.True(t, found)
+		return rec
+	}
+
+	nonces := &barrierNonces{f: f, arrived: make(chan struct{}, n), n: n, wait: 10 * time.Second}
+	reqs := make([]Request, n)
+	releasers := make([]*Releaser, n)
+	for i := range n {
+		reqs[i], _ = f.request(t)
+		reqs[i].Record = load()
+		releasers[i], err = NewReleaser(testRegistry(t), nonces, store, f.sink, WithClock(func() time.Time { return testNow }))
+		require.NoError(t, err)
+	}
+	var wg sync.WaitGroup
+	errs := make([]error, n)
+	for i := range n {
+		wg.Go(func() { _, errs[i] = releasers[i].ReleaseKey(ctx, reqs[i]) })
+	}
+	wg.Wait()
+
+	released := 0
+	for _, err := range errs {
+		if err == nil {
+			released++
+			continue
+		}
+		assert.ErrorIs(t, err, ErrReleaseNotPermitted)
+	}
+	assert.Equal(t, 1, released, "one use left releases the key once")
+	assert.Equal(t, uint64(1), load().Usage.Uses, "one use is stored")
 }
 
 // Two servers that each read a key's record with one use left release it
