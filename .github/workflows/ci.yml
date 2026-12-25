@@ -3417,10 +3417,10 @@ jobs:
   # profiles and applies COVERAGE_THRESHOLD, unchanged. CI Gate reads the
   # matrix's one result as before, and coverage-total's.
   # #3475: the shards carry the retired Race Detector job's backend tags as
-  # well (COVERAGE_UNIT_TAGS), and the race-rest and stubs parts run the rest
-  # of the module under -race, so main runs the race detector once.
+  # well (COVERAGE_UNIT_TAGS), and the race-rest, race-core and stubs parts run the
+  # rest of the module under -race, so main runs the race detector once.
   coverage:
-    name: Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || matrix.part == 'lanes' && 'tpm2 simulator, pkcs11-tagged profiles' || matrix.part == 'race-rest' && 'race, packages outside the shards' || matrix.part == 'stubs' && 'race, backend stubs' || format('unit tests, race, shard {0}/4', matrix.part) }}]
+    name: Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || matrix.part == 'lanes' && 'tpm2 simulator, pkcs11-tagged profiles' || matrix.part == 'race-rest' && 'race, packages outside the shards' || matrix.part == 'race-core' && 'race, core profile build' || startsWith(matrix.part, 'stubs-') && format('race, backend {0} of 4', matrix.part) || format('unit tests, race, shard {0}/4', matrix.part) }}]
     # v1.48 (ruling 1024; replaces the #2240/#2241 routing, Codex #2323 P1):
     # ubuntu-latest, or the bigdisk-docker pool when the preflight's
     # `runner_docker` reports the hosted pool full; a fork pull request
@@ -3447,7 +3447,12 @@ jobs:
         # coverage-scope packages importing them, under -race without the
         # backend tags (make test-backend-stubs) and writes the profile
         # coverage-total merges with the shards' (COVERAGE_STUB_PROFILE=given).
-        part: ['1', '2', '3', '4', extras, lanes, race-rest, stubs]
+        # #2837: stubs took 30 min, race-rest 17. stubs-<n> is package shard n
+        # of BACKEND_STUB_SHARDS (4), and race-core runs race-rest's longest
+        # test, the core xkmsd build, alone (RACE_REST_PART); together they
+        # run what the two parts ran, once (coverage_parts_test.go in
+        # internal/buildgates, scripts/ci/*.test.sh).
+        part: ['1', '2', '3', '4', extras, lanes, race-rest, race-core, stubs-1, stubs-2, stubs-3, stubs-4]
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's CI images
       contents: read
       packages: read
@@ -3670,7 +3675,7 @@ jobs:
           # The container works on a copy of the checkout: copy the shard's
           # profile and package lists (the lanes part: its two profiles) back
           # for the upload step.
-          IN_IMAGE_COPY_OUT: ${{ contains(fromJSON('["lanes","stubs"]'), matrix.part) && 'build/coverage' || contains(fromJSON('["1","2","3","4"]'), matrix.part) && 'build/coverage/shards' || '' }}
+          IN_IMAGE_COPY_OUT: ${{ (matrix.part == 'lanes' || startsWith(matrix.part, 'stubs-')) && 'build/coverage' || contains(fromJSON('["1","2","3","4"]'), matrix.part) && 'build/coverage/shards' || '' }}
         # <<< CUSTOMIZE
         # CUSTOMIZE (go-xkms coverage split): a shard of make coverage's unit
         # suite, or its other lanes; the threshold is coverage-total's. The
@@ -3678,7 +3683,7 @@ jobs:
         # coverage (make coverage-lanes) for coverage-total's per-package
         # report, which coverage-total ran itself, on the coverage chain,
         # after the shards.
-        # #3475: the shards and race-rest carry the pkcs11 tag, whose tests
+        # #3475: the shards, race-rest and race-core carry the pkcs11 tag, whose tests
         # need a SoftHSM2 token at slot 0, set up as the retired Race
         # Detector job did. The token store is the part's own container's
         # /tmp, so no two parts share one token.
@@ -3689,10 +3694,12 @@ jobs:
             scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "make coverage-extras GO_BUILD_TAGS='$GO_BUILD_TAGS'"
           elif [ "$PART" = lanes ]; then
             scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-lanes GO_BUILD_TAGS='$GO_BUILD_TAGS'"
-          elif [ "$PART" = stubs ]; then
-            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-backend-stubs GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+          elif [[ "$PART" == stubs-* ]]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-backend-stubs GO_BUILD_TAGS='$GO_BUILD_TAGS' BACKEND_STUB_SHARD=${PART#stubs-} BACKEND_STUB_SHARDS=4"
           elif [ "$PART" = race-rest ]; then
-            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e; $softhsm; make coverage-race-rest GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e; $softhsm; make coverage-race-rest GO_BUILD_TAGS='$GO_BUILD_TAGS' RACE_REST_PART=rest"
+          elif [ "$PART" = race-core ]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e; $softhsm; make coverage-race-rest GO_BUILD_TAGS='$GO_BUILD_TAGS' RACE_REST_PART=core-profile"
           else
             scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e; $softhsm; make coverage-unit-shard GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_SHARD=$PART COVERAGE_SHARDS=4"
           fi
@@ -3711,15 +3718,16 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      # CUSTOMIZE (go-xkms, #3475): the stubs part's profile
-      # (BACKEND_STUB_PROFILE in the Makefile), which coverage-total merges
-      # with the shards' before it judges the threshold.
+      # CUSTOMIZE (go-xkms, #3475): a stubs part's profile
+      # (BACKEND_STUB_PROFILE in the Makefile), one artifact per part (#2837);
+      # coverage-total merges all of them with the shards' before it judges
+      # the threshold, and fails when one is missing.
       - name: Upload the backend stub builds' coverprofile
-        if: ${{ !cancelled() && matrix.part == 'stubs' && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && startsWith(matrix.part, 'stubs-') && env.TOOLCHAIN_IMAGE != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: coverage-stubs
-          path: build/coverage/backend-stubs.out
+          name: coverage-${{ matrix.part }}
+          path: build/coverage/backend-${{ matrix.part }}.out
           if-no-files-found: error
           retention-days: 3
 
@@ -3969,19 +3977,21 @@ jobs:
         if: runner.environment == 'github-hosted'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: coverage-stubs
+          pattern: coverage-stubs-*
+          merge-multiple: true
           path: build/coverage
 
       - name: Download the backend stub builds' coverprofile (Gitea, LAN)
         if: github.server_url != 'https://github.com'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: coverage-stubs
+          pattern: coverage-stubs-*
+          merge-multiple: true
           path: build/coverage
 
       - name: make coverage-total (merge and the threshold)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-total GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD COVERAGE_SHARDS=4 COVERAGE_LANE_PROFILES=given COVERAGE_STUB_PROFILE=given"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-total GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD COVERAGE_SHARDS=4 COVERAGE_LANE_PROFILES=given COVERAGE_STUB_PROFILE=given BACKEND_STUB_SHARDS=4"
 
       - name: Tear down
         if: always()
@@ -5319,15 +5329,15 @@ jobs:
   # `runner_docker`.
   static-analysis:
     name: Static Analysis (${{ matrix.part }})   # CUSTOMIZE (go-xkms): the MQ proof key matches the "Static Analysis" prefix
-    # >>> CUSTOMIZE (go-xkms): three parts in parallel, where one job ran them
+    # >>> CUSTOMIZE (go-xkms): five parts in parallel, where one job ran them
     # in series for 29 min (merge_group run 48770753644): vet-integration's
-    # 35 build-tag combinations (23 min) in two halves (scripts/vet-integration.sh
-    # VET_SHARD of VET_SHARDS), and the secure-analyzer self-test and run (7).
+    # build-tag combinations (38, 27 min) in four parts, vet-<n> (#2837,
+    # scripts/vet-integration.sh VET_SHARD of VET_SHARDS), and the secure-analyzer self-test and run (7).
     # Together the parts run every command the one job ran, once.
     strategy:
       fail-fast: false
       matrix:
-        part: [vet-1, vet-2, secure-analyzer]
+        part: [vet-1, vet-2, vet-3, vet-4, secure-analyzer]
     # <<< CUSTOMIZE
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',static-analysis,') }}
@@ -5518,8 +5528,7 @@ jobs:
           STATIC_PART: ${{ matrix.part }}
         run: |
           case $STATIC_PART in
-            vet-1) cmd='make vet-integration VET_SHARD=1 VET_SHARDS=2' ;;
-            vet-2) cmd='make vet-integration VET_SHARD=2 VET_SHARDS=2' ;;
+            vet-[1-4]) cmd="make vet-integration VET_SHARD=${STATIC_PART#vet-} VET_SHARDS=4" ;;
             secure-analyzer) cmd='make secure-analyzer-selftest; make secure-analyzer' ;;
             *) echo "unknown static analysis part $STATIC_PART"; exit 1 ;;
           esac
@@ -5546,8 +5555,7 @@ jobs:
           scripts/ci-go-integrity.sh
           set -e
           case $STATIC_PART in
-            vet-1) make vet-integration VET_SHARD=1 VET_SHARDS=2 ;;
-            vet-2) make vet-integration VET_SHARD=2 VET_SHARDS=2 ;;
+            vet-[1-4]) make vet-integration VET_SHARD="${STATIC_PART#vet-}" VET_SHARDS=4 ;;
             secure-analyzer)
               make secure-analyzer-selftest
               make secure-analyzer
@@ -6586,8 +6594,8 @@ jobs:
   # twice. Its tags (pkcs8, awskms, gcpkms, azurekv, pkcs11, vault, the
   # codecs, frost) are on the coverage job's unit shards (BACKEND_TAGS beside
   # TEST_TAGS in the Makefile), with its SoftHSM token setup; the packages
-  # outside the shards' scope run under -race in coverage's race-rest part,
-  # and the files built only without a backend tag in its stubs part. CI
+  # outside the shards' scope run under -race in coverage's race-rest and
+  # race-core parts, and the files built only without a backend tag in its stubs parts. CI
   # Gate checks coverage on the PR tier, so the race check left the full tier.
 
   # CUSTOMIZE (go-xkms #2961): the TPM2 Simulator Tests job is gone. Its one
