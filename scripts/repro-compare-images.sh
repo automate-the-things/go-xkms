@@ -21,10 +21,15 @@ BUILDER_PATH = re.compile(rb"/(?:build|root)(?=/)")
 # in full and covers just the match inside it, so a builder path before or
 # after one is still found.
 HARMLESS_TEXTS = (
-    # Go standard library package path, linked for its type and symbol names.
-    b"go/build/constraint",
-    # Vault API sudo path, linked from github.com/hashicorp/vault/api.
+    # Source files of the standard library package go/build. The Go line table
+    # names them without a directory before them, each between two NUL bytes.
+    b"\x00go/build/build.go\x00",
+    b"\x00go/build/gc.go\x00",
+    # Path in the sudo list of github.com/hashicorp/vault/api.
     b"/pki/root/sign-self-issued",
+    # Two paths of the same list, /pki/root and /sys/seal, which the linker
+    # puts one after the other.
+    b"/pki/root/sys/seal",
 )
 BUILDER_STRINGS = (
     b"/usr/local/go/", b"/go/pkg/mod/", b"/tmp/go-build",
