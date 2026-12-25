@@ -143,6 +143,77 @@ func TestNewSigningMethodSigner_InvalidAlgorithm(t *testing.T) {
 // Test Digest
 // ========================================================================
 
+// TestNewSigningMethodSigner_Hash pins that the hash follows the algorithm:
+// attributes that name no hash sign a token golang-jwt's own method verifies,
+// and attributes that name another hash are refused.
+func TestNewSigningMethodSigner_Hash(t *testing.T) {
+	ecKey := func(curve elliptic.Curve) crypto.Signer {
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
+		require.NoError(t, err)
+		return key
+	}
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	unset := []struct {
+		alg     string
+		sigAlgo x509.SignatureAlgorithm
+		keyAlgo x509.PublicKeyAlgorithm
+		key     crypto.Signer
+	}{
+		{"ES256", x509.ECDSAWithSHA256, x509.ECDSA, ecKey(elliptic.P256())},
+		{"ES384", x509.ECDSAWithSHA384, x509.ECDSA, ecKey(elliptic.P384())},
+		{"ES512", x509.ECDSAWithSHA512, x509.ECDSA, ecKey(elliptic.P521())},
+		{"EdDSA", x509.PureEd25519, x509.Ed25519, edKey},
+		{"RS256", x509.SHA256WithRSA, x509.RSA, rsaKey},
+		{"PS384", x509.SHA384WithRSAPSS, x509.RSA, rsaKey},
+	}
+	for _, tc := range unset {
+		t.Run(tc.alg+" with no hash", func(t *testing.T) {
+			attrs := &types.KeyAttributes{SignatureAlgorithm: tc.sigAlgo, KeyAlgorithm: tc.keyAlgo}
+			var signed string
+			require.NotPanics(t, func() {
+				var signErr error
+				signed, signErr = (&Signer{}).SignWithSigner(tc.key, jwt.MapClaims{"sub": "alice"}, attrs)
+				require.NoError(t, signErr)
+			})
+
+			// GetSigningMethod returns golang-jwt's own implementation.
+			parts := strings.Split(signed, ".")
+			require.Len(t, parts, 3)
+			sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+			require.NoError(t, err)
+			require.NoError(t, jwt.GetSigningMethod(tc.alg).Verify(parts[0]+"."+parts[1], sig, tc.key.Public()))
+		})
+	}
+
+	mismatched := []struct {
+		alg     string
+		sigAlgo x509.SignatureAlgorithm
+		keyAlgo x509.PublicKeyAlgorithm
+		hash    crypto.Hash
+	}{
+		{"ES256", x509.ECDSAWithSHA256, x509.ECDSA, crypto.SHA384},
+		{"RS512", x509.SHA512WithRSA, x509.RSA, crypto.SHA256},
+		{"EdDSA", x509.PureEd25519, x509.Ed25519, crypto.SHA512},
+	}
+	for _, tc := range mismatched {
+		t.Run(tc.alg+" with "+tc.hash.String(), func(t *testing.T) {
+			method, err := NewSigningMethodSigner(&types.KeyAttributes{
+				SignatureAlgorithm: tc.sigAlgo,
+				KeyAlgorithm:       tc.keyAlgo,
+				Hash:               tc.hash,
+			})
+			require.ErrorIs(t, err, ErrInvalidSignatureAlgorithm)
+			assert.ErrorContains(t, err, tc.alg)
+			assert.ErrorContains(t, err, tc.hash.String())
+			assert.Nil(t, method)
+		})
+	}
+}
+
 func TestDigest_Ed25519_ReturnsRawMessage(t *testing.T) {
 	keyAttrs := &types.KeyAttributes{
 		SignatureAlgorithm: x509.PureEd25519,
@@ -652,7 +723,6 @@ func TestAlg_ReturnsCorrectAlgorithm(t *testing.T) {
 		t.Run(tc.expected, func(t *testing.T) {
 			keyAttrs := &types.KeyAttributes{
 				SignatureAlgorithm: tc.sigAlgo,
-				Hash:               crypto.SHA256,
 			}
 			method, err := NewSigningMethodSigner(keyAttrs)
 			require.NoError(t, err)

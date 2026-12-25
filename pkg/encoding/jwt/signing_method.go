@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -61,19 +62,31 @@ type SigningMethodSigner struct {
 }
 
 // NewSigningMethodSigner creates a new SigningMethod for crypto.Signer keys.
-// The signing algorithm is determined from the key attributes.
+// The signing algorithm is determined from the key attributes, and the hash
+// from the algorithm (RFC 7518 Section 3.1): attributes that leave Hash unset
+// get the algorithm's hash, and attributes that name a different one are
+// refused with ErrInvalidSignatureAlgorithm. EdDSA takes no hash.
 func NewSigningMethodSigner(keyAttrs *types.KeyAttributes) (*SigningMethodSigner, error) {
 	isPSS := false
 	algorithm, err := AlgorithmFromKeyAttributes(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
+	hash := hashForAlgorithm(algorithm)
+	if keyAttrs.Hash != 0 && keyAttrs.Hash != hash {
+		want := "no hash"
+		if hash != 0 {
+			want = hash.String()
+		}
+		return nil, fmt.Errorf("%w: %s uses %s, the key attributes name %s",
+			ErrInvalidSignatureAlgorithm, algorithm, want, keyAttrs.Hash)
+	}
 	if len(algorithm) > 0 && algorithm[0] == 'P' {
 		isPSS = true
 	}
 	return &SigningMethodSigner{
 		algorithm:     algorithm,
-		hash:          keyAttrs.Hash,
+		hash:          hash,
 		keyAttributes: keyAttrs,
 		isPSS:         isPSS,
 	}, nil
@@ -342,6 +355,21 @@ func AlgorithmFromKeyAttributes(keyAttrs *types.KeyAttributes) (string, error) {
 		return "RS512", nil
 	default:
 		return "", ErrInvalidSignatureAlgorithm
+	}
+}
+
+// hashForAlgorithm returns the hash a JWS algorithm name fixes, or zero for
+// EdDSA, which signs the message unhashed.
+func hashForAlgorithm(algorithm string) crypto.Hash {
+	switch {
+	case strings.HasSuffix(algorithm, "256"):
+		return crypto.SHA256
+	case strings.HasSuffix(algorithm, "384"):
+		return crypto.SHA384
+	case strings.HasSuffix(algorithm, "512"):
+		return crypto.SHA512
+	default:
+		return 0
 	}
 }
 
