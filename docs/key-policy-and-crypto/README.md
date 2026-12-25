@@ -142,10 +142,11 @@ schedule's deadline, or for now plus the new interval when `next_rotation` is 0
 and the interval changed. Another `next_rotation` is the operator's own time
 and replaces the mark; a policy that is disabled or does not auto-rotate drops
 it. An encryption in an unauthenticated mode the backend ignores is charged
-after the backend ran, to the version that encrypted: once a rotation is
-recorded in the key's policy record before that charge, the call is refused
-with a key-version-missing error and no ciphertext, the new version is not
-charged, and the caller may retry.
+after the backend ran, to the version that encrypted: once a rotation has
+recorded a new version before that charge, the call is refused with a
+key-version-missing error and no ciphertext, the new version is not charged,
+and the caller may retry. The refusal's audit event names the version that
+encrypted, as does that of any use a rotation refuses after it was allowed.
 
 A cloud KMS backend charges for each key version it keeps, so every scheduled
 rotation adds to the bill.

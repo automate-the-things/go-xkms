@@ -924,6 +924,9 @@ func (s *XKMSService) rotateKeyAt(ctx context.Context, b Backend, backendName, k
 		}
 		return nil, release(err)
 	}
+	if s.versionCommittedHook != nil {
+		s.versionCommittedHook(keyID)
+	}
 	// The new version is committed: the rotation has happened whatever
 	// follows. A failure to move the usage counters to it is logged, not
 	// returned, and the next admission of the key moves them (admitKey).

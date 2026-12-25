@@ -11,7 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
 
 // rotateOnLimitService is a scheduler-ready service with an AES-GCM key
@@ -289,6 +292,68 @@ func TestRotateOnLimit_LateMeterSparesTheNewVersion(t *testing.T) {
 	_, err = svc.Encrypt(ctxFor(""), &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: make([]byte, 32), Mode: "cbc"})
 	require.NoError(t, err)
 	assert.Equal(t, uint64(1), policyRecordOf(t, svc, "aead").Usage.SafetyOperations())
+}
+
+// A rotation is paused after it has recorded version 2 and disabled version
+// 1, and before it moves the policy record: the cached key and the counters
+// both still name version 1. The late charge of an encryption that ran on
+// version 1 is refused all the same, no ciphertext of the disabled version is
+// returned, and the denial names version 1.
+func TestRotateOnLimit_LateMeterReadsTheCommittedVersion(t *testing.T) {
+	svc := rotateOnLimitService(t)
+	events := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(events)
+	_, err := svc.SetKeySafety(ctxFor(""), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 10})
+	require.NoError(t, err)
+	setRetainedRotation(t, svc, "aead", 1, time.Now().Add(-time.Minute))
+
+	committed, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	svc.versionCommittedHook = func(string) { close(committed); <-resume }
+	var rotateErr error
+	blind := installModeBlind(t, svc)
+	blind.onEncrypt = func() {
+		blind.onEncrypt = nil // the retry below runs without a rotation
+		go func() {
+			defer close(done)
+			_, rotateErr = svc.RotateDueKeys(context.Background(), "", time.Now())
+		}()
+		select {
+		case <-committed:
+		case <-done:
+			t.Error("the rotation ended before it recorded its version")
+		}
+	}
+	encrypt := func() (*transport.EncryptResponse, error) {
+		return svc.Encrypt(ctxFor(""), &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: make([]byte, 32), Mode: "cbc"})
+	}
+
+	resp, err := encrypt()
+	paused, states := policyRecordOf(t, svc, "aead"), statesOf(t, svc, "aead")
+	close(resume)
+	<-done
+	require.NoError(t, rotateErr)
+
+	assert.Equal(t, uint32(1), paused.Usage.Version, "the policy record was not moved yet")
+	assert.Zero(t, paused.Usage.SafetyOperations(), "the refused charge moves no counter")
+	assert.Equal(t, keyversion.StateDisabled, states[1], "version 1 was disabled")
+	var missing *KeyVersionMissingError
+	require.ErrorAs(t, err, &missing, "the late charge is refused")
+	assert.Equal(t, uint32(1), missing.Version)
+	assert.Nil(t, resp, "no ciphertext under the disabled version")
+	uses := keyUseEvents(events, "aead")
+	require.Len(t, uses, 2, "the allowed use, then its refusal")
+	assert.Equal(t, audit.OutcomeDeny, uses[1].Outcome)
+	assert.Equal(t, KeyUseReasonVersionUnavailable, uses[1].Details["reason"])
+	assert.Equal(t, "1", uses[1].Details["version"])
+
+	// The caller retries, and the retry is charged to the new version.
+	svc.versionCommittedHook = nil
+	resp, err = encrypt()
+	require.NoError(t, err)
+	assert.Equal(t, uint32(2), resp.KeyVersion)
+	rec := policyRecordOf(t, svc, "aead")
+	assert.Equal(t, uint32(2), rec.Usage.Version)
+	assert.Equal(t, uint64(1), rec.Usage.SafetyOperations())
 }
 
 // One use that passes two levels at once reports each, in rising order:
