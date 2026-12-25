@@ -266,6 +266,14 @@ hold, and otherwise adds nothing:
 - the order's `permanent-identifier` is exactly one of the configured member
   addresses — host **and** port.
 
+The hook grants the URI as a name, in `OrderPreSignHookContext.URIs`, and
+returns no extension. The CA encodes it in the IDevID's one `subjectAltName`
+extension, beside the two otherNames of TCG DevID v1 r12 §8.1; the IAK
+certificate does not carry it. A hook that returns a finished `subjectAltName`
+extension instead gets no certificate: the CA refuses it beside otherNames
+(`pkg/ca/issuance.go`). A member whose URI is not an absolute URI, as with an
+empty trust domain, gets no certificate either.
+
 `cmd/xkmsd` registers the hook only when `cluster.enabled` and
 `raft_enrollment.acme.enabled` are both set, with `members` taken from
 `cluster.peers` (`buildClusterPreSignHooks`, `cmd/xkmsd/acme.go`). The serving
