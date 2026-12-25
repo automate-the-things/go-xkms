@@ -66,6 +66,7 @@ func TestSignCSR_MapsSPIFFEKindRefusals(t *testing.T) {
 		}, codes.PermissionDenied},
 		{"foreign tenant", qrdbsdk.ErrTenantMissing, codes.NotFound},
 		{"ak profile refused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrAKProfileRefused}, codes.PermissionDenied},
+		{"ek profile refused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrTCGEKActivationRequired}, codes.PermissionDenied},
 		{"publisher profile refused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherProfileRefused}, codes.PermissionDenied},
 		{"ca failure", errors.New("sign failed"), codes.Internal},
 	}
@@ -93,6 +94,7 @@ func TestIssueCertificate_AKProfileRefusedIsPermissionDenied(t *testing.T) {
 		want codes.Code
 	}{
 		{"ak profile refused", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, codes.PermissionDenied},
+		{"ek profile refused", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrTCGEKActivationRequired}, codes.PermissionDenied},
 		{"publisher profile refused", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrPublisherProfileRefused}, codes.PermissionDenied},
 		{"ca failure", errors.New("issue failed"), codes.Internal},
 	}

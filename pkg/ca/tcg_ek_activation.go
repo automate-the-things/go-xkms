@@ -36,7 +36,8 @@ import (
 var (
 	// ErrTCGEKActivationRequired is returned when IssueEKCertificate is
 	// called without an activation token, or with one this CA never minted,
-	// already spent or let expire. The CA never signs an endorsement key on
+	// already spent or let expire, and when generic issuance names the
+	// tcg-ek profile. The CA never signs an endorsement key on
 	// its public key alone (TCG EK Credential Profile v2.6 §2.2).
 	ErrTCGEKActivationRequired = errors.New("ca: EK certificate issuance requires a completed credential activation")
 
