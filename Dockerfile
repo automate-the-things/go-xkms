@@ -13,7 +13,7 @@ ENV GOTOOLCHAIN=auto
 # Install build essentials and required packages for PKCS#11 and TPM testing
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
     aptx update && aptx install -y --no-install-recommends \
     build-essential \
     pkg-config \
@@ -69,7 +69,7 @@ ENV GOTOOLCHAIN=auto
 # module builds/tests below run.
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
-    aptx() { timeout 300 apt-get $p "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || timeout 300 apt-get update || return; timeout 300 apt-get "$@"; }; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
     aptx update && aptx install -y --no-install-recommends \
     opensc \
     swtpm \
@@ -178,9 +178,6 @@ COPY --chown=testuser:testuser go.mod go.sum ./
 
 # Copy the SDK module files before go mod download (required for replace directive)
 COPY --chown=testuser:testuser sdk/go/go.mod sdk/go/go.sum ./sdk/go/
-
-# Copy the xkey module files before go mod download (required for replace directive)
-COPY --chown=testuser:testuser xkey/go.mod xkey/go.sum ./xkey/
 
 # In-house modules resolve from Gitea tags (dependency-resolution.md §6) — no
 # build-time workspace and no sibling contexts. The fetch token arrives as a

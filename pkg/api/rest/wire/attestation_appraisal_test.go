@@ -85,6 +85,17 @@ func TestAttestationAppraisalClient_Routes(t *testing.T) {
 			"ak_certificate_pem": "YWs=", "quote": "cQ==", "signature": "cw==", "nonce": "bg==",
 			"pcrs": map[string]any{"7": "cA=="}, "reference_values": "fw",
 		}},
+		{"appraise quote with an empty launch log", func() error {
+			_, err := c.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{
+				AKCertificatePEM: []byte("ak"), Quote: []byte("q"), Signature: []byte("s"), Nonce: []byte("n"),
+				PCRs: map[uint32][]byte{7: []byte("p")}, ReferenceValues: "fw",
+				LaunchLog: []appraisal.MeasurementLogEntry{},
+			})
+			return err
+		}, http.MethodPost, "/api/v1/attestation/appraise", map[string]any{
+			"ak_certificate_pem": "YWs=", "quote": "cQ==", "signature": "cw==", "nonce": "bg==",
+			"pcrs": map[string]any{"7": "cA=="}, "reference_values": "fw", "launch_log": []any{},
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -95,6 +106,29 @@ func TestAttestationAppraisalClient_Routes(t *testing.T) {
 			assert.Equal(t, tt.body, got.body)
 		})
 	}
+}
+
+// TestAttestationAppraisalClient_RequiresIMALogAcknowledged: a client that
+// sent an IMA list refuses a response with no ima-log check, as an older
+// server that ignored the member returns, even a verified one; a response
+// that carries the check, or one to a request with no list, is accepted.
+// The QUIC transport uses this client too.
+func TestAttestationAppraisalClient_RequiresIMALogAcknowledged(t *testing.T) {
+	ctx := context.Background()
+	withList := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "fw", IMALog: []byte{}}
+
+	ignored := AttestationAppraisalClient{Do: (&recordingRequester{response: `{"verified":true,"checks":[{"name":"quote","outcome":"pass"}]}`}).do}
+	_, err := ignored.AppraiseAttestationQuote(ctx, withList)
+	require.ErrorIs(t, err, appraisal.ErrIMALogIgnored)
+
+	res, err := ignored.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "fw"})
+	require.NoError(t, err)
+	assert.True(t, res.Verified)
+
+	acknowledged := AttestationAppraisalClient{Do: (&recordingRequester{response: `{"verified":false,"checks":[{"name":"ima-log","outcome":"forged"}]}`}).do}
+	res, err = acknowledged.AppraiseAttestationQuote(ctx, withList)
+	require.NoError(t, err)
+	assert.False(t, res.Verified)
 }
 
 // TestAttestationAppraisalClient_DecodesResponses checks each call returns

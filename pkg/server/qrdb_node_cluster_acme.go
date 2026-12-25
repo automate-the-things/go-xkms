@@ -92,6 +92,9 @@ func (s *Server) provisionRaftClusterTrustedCA(members map[uint64]string) (*qrdb
 			return nil, nil, err
 		}
 	}
+	// The node key behind the Raft certificate also opens the tenant keys
+	// peers deliver to this node (qrdbKeyDeliveryDecrypter, go-xkms#2083).
+	s.raftNodeKey = result.NodeKey
 	return result.MTLS, result.Advertiser, nil
 }
 

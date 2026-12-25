@@ -14,12 +14,14 @@
 package image
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +31,8 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding"
+	"github.com/jeremyhahn/go-xkms/pkg/signing"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // errTestIssuer is the error a refusing testIssuer answers with.
@@ -62,7 +66,7 @@ func newSignerFixture(t *testing.T, config registryConfig) *signerFixture {
 func (f *signerFixture) signer(t *testing.T, key crypto.Signer, timestamper Timestamper) *Signer {
 	t.Helper()
 	signer, err := NewSigner(&SignerConfig{
-		Signer:      key,
+		Signer:      kms(key),
 		Certificate: f.pki.codeSigning(t, key.Public()),
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
@@ -100,7 +104,7 @@ func (p *testPKI) codeSigningBetween(t *testing.T, key crypto.PublicKey, notBefo
 
 func TestNewSigner(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	key := newECDSAKey(t)
+	key := kms(newECDSAKey(t))
 	certificate := f.pki.codeSigning(t, key.Public())
 
 	signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client})
@@ -126,7 +130,7 @@ func TestNewSigner(t *testing.T) {
 
 func TestNewSigner_Errors(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	key := newECDSAKey(t)
+	key := kms(newECDSAKey(t))
 	certificate := f.pki.codeSigning(t, key.Public())
 	// An ECDH key agreement key: no signature algorithm accepts it.
 	exchange, err := ecdh.P256().GenerateKey(rand.Reader)
@@ -180,6 +184,129 @@ func TestNewSigner_Errors(t *testing.T) {
 		})
 	}
 }
+
+// TestNewSigner_RefusesSoftwareKey checks the row's "never a key file": an
+// in-memory private key, which is what a parsed key file is, is refused
+// even with a valid code-signing certificate, and the same key behind an
+// opaque KMS signer is accepted.
+func TestNewSigner_RefusesSoftwareKey(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	for name, key := range signerKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			certificate := f.pki.codeSigning(t, key.Public())
+
+			signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client})
+			require.ErrorIs(t, err, ErrSoftwareKey)
+			assert.Nil(t, signer)
+
+			signer, err = NewSigner(&SignerConfig{Signer: kms(key), Certificate: certificate, Registry: f.client})
+			require.NoError(t, err)
+			assert.NotNil(t, signer)
+		})
+	}
+}
+
+// selfLabelled is a caller's signer that names a KMS store for an
+// in-memory private key, the gap #2974 found: a label the signer supplies
+// is no provenance.
+type selfLabelled struct{ crypto.Signer }
+
+func (selfLabelled) KeyStore() types.StoreType { return types.StoreTPM2 }
+
+// signOverride embeds a backend signer, so it inherits the backend's
+// KMSKey, and replaces Sign with the caller's own signing.
+type signOverride struct {
+	kmsKey
+	called *bool
+}
+
+func (s signOverride) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	*s.called = true
+	return nil, errTestSigner
+}
+
+// TestNewSigner_RefusesSelfLabelledSigner proves admission takes the store
+// from a backend's kmsprovenance.Key, never from the signer: a software key
+// whose wrapper claims a TPM store is refused, by NewSigner and by the
+// check RequestCodeSigningCertificate shares (checkKMSSigner).
+func TestNewSigner_RefusesSelfLabelledSigner(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	for name, key := range signerKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			certificate := f.pki.codeSigning(t, key.Public())
+			signer, err := NewSigner(&SignerConfig{Signer: selfLabelled{key}, Certificate: certificate, Registry: f.client})
+			require.ErrorIs(t, err, ErrSoftwareKey)
+			assert.Nil(t, signer)
+
+			_, err = checkKMSSigner(selfLabelled{key})
+			require.ErrorIs(t, err, ErrSoftwareKey)
+		})
+	}
+}
+
+// TestNewSigner_SignsThroughBackendSigner proves the signer pkg/image signs
+// with is the one the backend's provenance names: a wrapper that embeds a
+// backend signer but overrides Sign is admitted on the backend's store, and
+// its own Sign is never called.
+func TestNewSigner_SignsThroughBackendSigner(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	for name, key := range signerKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			called := false
+			backend := kms(key).(kmsKey)
+			wrapper := signOverride{kmsKey: backend, called: &called}
+			certificate := f.pki.codeSigning(t, key.Public())
+
+			signer, err := NewSigner(&SignerConfig{Signer: wrapper, Certificate: certificate, Registry: f.client})
+			require.NoError(t, err)
+			assert.Equal(t, crypto.Signer(backend), signer.signer, "the backend's signer signs, not the wrapper")
+			_, err = signEnvelope(signer.signer, PayloadTypeInToto, []byte("{}"))
+			require.NoError(t, err)
+			assert.False(t, called, "the wrapper's Sign is never called")
+		})
+	}
+}
+
+// TestNewSigner_SignsOnlyWithAKMSStore checks that provenance comes from
+// the signer's backend (KMSSigner.KMSKey().Store()), not from its concrete type: an
+// opaque signer that names no store, such as pkg/signing's wrapper of a
+// parsed key, is refused, and so is one whose backend names the software
+// store or any other store that is not a TPM, PKCS#11 or cloud KMS.
+func TestNewSigner_SignsOnlyWithAKMSStore(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	key := newECDSAKey(t)
+	certificate := f.pki.codeSigning(t, key.Public())
+	wrapped, err := signing.NewSigner(key)
+	require.NoError(t, err)
+
+	refused := map[string]crypto.Signer{
+		"pkg/signing wrapper of a parsed key": wrapped,
+		"opaque signer naming no store":       storelessSigner{key},
+		"software backend":                    heldIn(key, types.StoreSoftware),
+		"vault":                               heldIn(key, types.StoreVault),
+		"quantum":                             heldIn(key, types.StoreQuantum),
+		"unknown store":                       heldIn(key, types.StoreUnknown),
+		"empty store":                         heldIn(key, ""),
+	}
+	for name, signer := range refused {
+		t.Run("refuses "+name, func(t *testing.T) {
+			s, err := NewSigner(&SignerConfig{Signer: signer, Certificate: certificate, Registry: f.client})
+			require.ErrorIs(t, err, ErrSoftwareKey)
+			assert.Nil(t, s)
+		})
+	}
+	for _, store := range []types.StoreType{types.StoreTPM2, types.StorePKCS11, types.StoreAWSKMS, types.StoreGCPKMS, types.StoreAzureKV} {
+		t.Run("accepts "+string(store), func(t *testing.T) {
+			assert.True(t, IsKMSStore(store))
+			s, err := NewSigner(&SignerConfig{Signer: heldIn(key, store), Certificate: certificate, Registry: f.client})
+			require.NoError(t, err)
+			assert.NotNil(t, s)
+		})
+	}
+}
+
+// storelessSigner hides a key behind a crypto.Signer that names no key store.
+type storelessSigner struct{ crypto.Signer }
 
 func TestSigner_SignImage(t *testing.T) {
 	for name, key := range signerKeys(t) {
@@ -257,6 +384,75 @@ func TestSigner_SignImage_Timestamp(t *testing.T) {
 	require.NotNil(t, verified.Timestamp)
 	assert.Equal(t, info.SerialNumber, verified.Timestamp.SerialNumber)
 	assert.Equal(t, info.Time, verified.Timestamp.Time)
+}
+
+var errTestLog = errors.New("test transparency log refuses")
+
+// recordingLog is a TransparencyLog that records every append and answers
+// with err.
+type recordingLog struct {
+	err     error
+	digests []string
+	entries []*Attestation
+}
+
+func (l *recordingLog) Append(_ context.Context, digest string, attestation *Attestation) error {
+	l.digests = append(l.digests, digest)
+	l.entries = append(l.entries, attestation)
+	return l.err
+}
+
+// TestSigner_SignImage_TransparencyLog checks the transparency-log seam:
+// the caller's log receives every signed attestation once, and an append
+// that fails stops the push. The appender itself waits for #1601.
+func TestSigner_SignImage_TransparencyLog(t *testing.T) {
+	newSigner := func(t *testing.T, f *signerFixture, log TransparencyLog) *Signer {
+		t.Helper()
+		key := newECDSAKey(t)
+		signer, err := NewSigner(&SignerConfig{
+			Signer:          kms(key),
+			Certificate:     f.pki.codeSigning(t, key.Public()),
+			Registry:        f.client,
+			TransparencyLog: log,
+		})
+		require.NoError(t, err)
+		return signer
+	}
+	attestations := func(t *testing.T, f *signerFixture) ([]*Attestation, error) {
+		t.Helper()
+		reference, err := ParseReference(f.ref)
+		require.NoError(t, err)
+		pinned, err := reference.WithDigest(f.digest)
+		require.NoError(t, err)
+		return f.client.Attestations(t.Context(), pinned)
+	}
+
+	t.Run("appended", func(t *testing.T) {
+		f := newSignerFixture(t, registryConfig{referrers: true})
+		log := &recordingLog{}
+		result, err := newSigner(t, f, log).SignImage(t.Context(), f.ref, nil)
+		require.NoError(t, err)
+		require.Len(t, log.entries, 1, "one append per signature")
+		assert.Equal(t, []string{f.digest}, log.digests)
+		assert.Equal(t, result.Envelope, log.entries[0].Envelope)
+		assert.NotEmpty(t, log.entries[0].Certificate)
+		pushed, err := attestations(t, f)
+		require.NoError(t, err)
+		assert.Len(t, pushed, 1)
+	})
+
+	t.Run("append fails", func(t *testing.T) {
+		f := newSignerFixture(t, registryConfig{referrers: true})
+		log := &recordingLog{err: errTestLog}
+		result, err := newSigner(t, f, log).SignImage(t.Context(), f.ref, nil)
+		require.ErrorIs(t, err, ErrTransparencyLogFailed)
+		require.ErrorIs(t, err, errTestLog)
+		assert.Nil(t, result)
+		assert.Len(t, log.entries, 1)
+		pushed, err := attestations(t, f)
+		require.ErrorIs(t, err, ErrNoAttestation, "an attestation the log refused is never pushed")
+		assert.Empty(t, pushed)
+	})
 }
 
 func TestSigner_SignImage_Errors(t *testing.T) {
@@ -340,7 +536,8 @@ func TestSignOptions_Predicate(t *testing.T) {
 
 func TestRequestCodeSigningCertificate(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
-	for name, key := range signerKeys(t) {
+	for name, software := range signerKeys(t) {
+		key := kms(software)
 		t.Run(name, func(t *testing.T) {
 			issuer := &testIssuer{t: t, pki: f.pki}
 			certificate, err := RequestCodeSigningCertificate(t.Context(), issuer, key, "tenant-a", "release signer")
@@ -360,7 +557,7 @@ func TestRequestCodeSigningCertificate(t *testing.T) {
 
 func TestRequestCodeSigningCertificate_Errors(t *testing.T) {
 	pki := newTestPKI(t)
-	key := newECDSAKey(t)
+	key := kms(newECDSAKey(t))
 
 	issuer := func(edit func(*x509.Certificate), err error) func(t *testing.T) CertificateIssuer {
 		return func(t *testing.T) CertificateIssuer {
@@ -419,6 +616,22 @@ func TestRequestCodeSigningCertificate_Errors(t *testing.T) {
 				require.ErrorIs(t, err, tt.cause)
 			}
 			assert.Nil(t, certificate)
+		})
+	}
+}
+
+// TestRequestCodeSigningCertificate_RefusesSoftwareKey checks that a
+// software private key is never certified for code signing: the request
+// is refused before any CSR reaches the issuer.
+func TestRequestCodeSigningCertificate_RefusesSoftwareKey(t *testing.T) {
+	pki := newTestPKI(t)
+	for name, key := range signerKeys(t) {
+		t.Run(name, func(t *testing.T) {
+			issuer := &testIssuer{t: t, pki: pki}
+			certificate, err := RequestCodeSigningCertificate(t.Context(), issuer, key, "tenant-a", "release signer")
+			require.ErrorIs(t, err, ErrSoftwareKey)
+			assert.Nil(t, certificate)
+			assert.Empty(t, issuer.profile, "no CSR reached the issuer")
 		})
 	}
 }

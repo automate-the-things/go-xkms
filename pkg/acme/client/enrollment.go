@@ -37,6 +37,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	acmeserver "github.com/jeremyhahn/go-xkms/pkg/acme/server"
@@ -59,6 +60,7 @@ var (
 	ErrInvalidChallenge     = errors.New("acme-client: invalid challenge type")
 	ErrOrderNotReady        = errors.New("acme-client: order not ready for finalization")
 	ErrActivationFailed     = errors.New("acme-client: credential activation failed")
+	ErrInvalidMACAddress    = errors.New("acme-client: invalid MAC address")
 )
 
 // ekRequest represents the endorsement key request for endorse-01 challenge
@@ -118,6 +120,12 @@ type EnrollmentConfig struct {
 
 	// Timeout specifies the HTTP client timeout (default: 30 seconds)
 	Timeout time.Duration `yaml:"timeout,omitempty" json:"timeout,omitempty" mapstructure:"timeout"`
+
+	// MAC is the device's MAC address, named in the signed
+	// device-configuration request EnrollDevice makes after enroll-01: the
+	// server matches the configuration template by the device's EK and this
+	// MAC. Empty downloads nothing.
+	MAC string `yaml:"mac,omitempty" json:"mac,omitempty" mapstructure:"mac"`
 }
 
 // Validate validates the enrollment configuration
@@ -151,6 +159,12 @@ func (ec *EnrollmentConfig) Validate() error {
 		return ErrInvalidIPAddress
 	}
 
+	if ec.MAC != "" {
+		if _, err := parseDeviceMAC(ec.MAC); err != nil {
+			return err
+		}
+	}
+
 	// Set defaults
 	if ec.Port == "" {
 		ec.Port = "8080"
@@ -161,6 +175,96 @@ func (ec *EnrollmentConfig) Validate() error {
 	}
 
 	return nil
+}
+
+// NoDeviceConfigurationError ends an enroll-01 enrollment whose device the
+// server holds no configuration for: the order is not finalized and nothing
+// is issued. It hands the device to endorse-01: EndorsementRequest is the
+// device's endorsement request (its EK, its MAC and a fresh nonce,
+// endorsement.Request), which the device shows an admin to approve and then
+// presents to endorse-01 as EnrollmentConfig.EndorsementRequest
+// (RequestEndorsementKeyCertificate). It wraps ErrNoDeviceConfiguration.
+// Error() never carries the request: it reaches logs and HTTP answers, and
+// the request is shown only from the EndorsementRequest field.
+type NoDeviceConfigurationError struct {
+	// MAC is the device's MAC address, in canonical form.
+	MAC string
+	// OrderURL is the enroll-01 order the server refused to configure.
+	OrderURL string
+	// EndorsementRequest is the encoded endorse-01 endorsement request
+	// (endorsement.Request.Encode) for the device's EK and MAC. It is empty
+	// only when the request could not be built; Err then carries why.
+	EndorsementRequest string
+	// Err is the server's answer, wrapping ErrNoDeviceConfiguration, joined
+	// with the error that kept EndorsementRequest from being built, if any.
+	Err error
+}
+
+// Error implements error.
+func (e *NoDeviceConfigurationError) Error() string {
+	if e.EndorsementRequest == "" {
+		return fmt.Sprintf("acme-client: enrollment ended: the server holds no configuration for device %s (order %s); nothing was issued, and no endorse-01 endorsement request was built: %v", e.MAC, e.OrderURL, e.Err)
+	}
+	// The request (the EK, the MAC and the approval nonce) stays out of the
+	// text: Error() reaches logs and HTTP answers, and the request is only
+	// shown on purpose, from the EndorsementRequest field.
+	return fmt.Sprintf("acme-client: enrollment ended: the server holds no configuration for device %s (order %s); nothing was issued; the device goes to endorse-01 with the endorsement request in NoDeviceConfigurationError.EndorsementRequest: %v", e.MAC, e.OrderURL, e.Err)
+}
+
+// Unwrap returns the server's answer, so errors.Is matches
+// ErrNoDeviceConfiguration.
+func (e *NoDeviceConfigurationError) Unwrap() error { return e.Err }
+
+// noDeviceConfiguration hands the device config names to endorse-01 after
+// the server answered cause (wrapping ErrNoDeviceConfiguration) for
+// orderURL: it builds the device's endorsement request from the TPM's EK and
+// config.MAC with a fresh nonce from rnd. A request that cannot be built (no
+// TPM or EK, a MAC that is not EUI-48, a nonce that cannot be read) leaves
+// EndorsementRequest empty and is joined to cause in Err; the enrollment
+// ends with the typed error either way.
+func noDeviceConfiguration(config *EnrollmentConfig, orderURL string, cause error, rnd io.Reader) *NoDeviceConfigurationError {
+	e := &NoDeviceConfigurationError{MAC: config.MAC, OrderURL: orderURL, Err: cause}
+	encoded, err := deviceEndorsementRequest(config, &e.MAC, rnd)
+	if err != nil {
+		e.Err = errors.Join(cause, fmt.Errorf("acme-client: endorse-01 endorsement request for device %s: %w", e.MAC, err))
+		return e
+	}
+	e.EndorsementRequest = encoded
+	return e
+}
+
+// deviceEndorsementRequest builds and encodes the endorsement request for
+// the TPM's EK and config.MAC, writing the canonical MAC to *mac once it
+// parses.
+func deviceEndorsementRequest(config *EnrollmentConfig, mac *string, rnd io.Reader) (string, error) {
+	hw, err := parseDeviceMAC(config.MAC)
+	if err != nil {
+		return "", err
+	}
+	*mac = hw.String()
+	if config.TPMModule == nil {
+		return "", ErrMissingTPMModule
+	}
+	ek := config.TPMModule.EK()
+	if ek == nil {
+		return "", errors.New("the TPM's EK public key is not available")
+	}
+	req, err := endorsement.NewRequest(ek, hw, rnd)
+	if err != nil {
+		return "", err
+	}
+	return req.Encode()
+}
+
+// parseDeviceMAC parses the device's MAC address with the rule the server
+// applies (deviceconfig.ParseMAC: EUI-48 in any separator spelling, or
+// none) and refuses any other address with a malformed ErrInvalidMACAddress.
+func parseDeviceMAC(s string) (net.HardwareAddr, error) {
+	mac, err := deviceconfig.ParseMAC(s)
+	if err != nil {
+		return nil, caerrors.Wrap(caerrors.Malformed, ErrInvalidMACAddress, "invalid MAC address %q: %v", s, err)
+	}
+	return mac, nil
 }
 
 // expandEnvVars expands environment variables in the format ${VAR_NAME}
@@ -332,6 +436,13 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 		return nil, caerrors.InternalServerError("order not ready: order status is %s, expected ready", order.Status)
 	}
 
+	// A device whose tenant defined no configuration for it ends here with a
+	// *NoDeviceConfigurationError: ask before finalize, so nothing is issued
+	// to it. The error hands it to endorse-01 with its endorsement request.
+	if err := c.enrollmentConfigurationDefined(ctx, config, order.URI); err != nil {
+		return nil, err
+	}
+
 	// For enroll-01, send the TCG-CSR-IDEVID for finalization
 	// The server expects the packed TCG-CSR-IDEVID, not a standard x509 CSR
 	if tcgCSRDER == nil {
@@ -344,7 +455,7 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 	// Finalize the order with TCG-CSR-IDEVID
 	certChain, certURL, err := c.client.CreateOrderCert(ctx, order.FinalizeURL, tcgCSRDER, true)
 	if err != nil {
-		return nil, caerrors.InternalServerError("enrollment failed: order finalization failed: %v", err)
+		return nil, c.enrollmentFinalizeError(config, order.URI, err)
 	}
 
 	// The server returns both IAK and IDevID certificates, followed by the
@@ -383,6 +494,16 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 		return nil, err
 	}
 
+	deviceConfig, err := c.enrollmentDeviceConfiguration(ctx, config, order.URI)
+	if err != nil {
+		// The certificates are issued and the IAK installed, so they are returned with the error.
+		return &EnrollmentResult{
+			IAKCertificate:    iakCert,
+			IDevIDCertificate: idevidCert,
+			Chain:             chain,
+		}, err
+	}
+
 	c.logger.Info("device enrollment completed successfully",
 		"cert_url", certURL,
 		"iak_subject", iakCert.Subject.CommonName,
@@ -393,10 +514,67 @@ func (c *Client) EnrollDevice(ctx context.Context, config *EnrollmentConfig) (*E
 		"not_after", idevidCert.NotAfter)
 
 	return &EnrollmentResult{
-		IAKCertificate:    iakCert,
-		IDevIDCertificate: idevidCert,
-		Chain:             chain,
+		IAKCertificate:      iakCert,
+		IDevIDCertificate:   idevidCert,
+		Chain:               chain,
+		DeviceConfiguration: deviceConfig,
 	}, nil
+}
+
+// enrollmentDeviceConfiguration downloads the device configuration of a
+// finalized order when config names the device's MAC. Every download error,
+// ErrNoDeviceConfiguration included, is returned: EnrollDevice hands it back
+// with the issued certificates.
+func (c *Client) enrollmentDeviceConfiguration(ctx context.Context, config *EnrollmentConfig, orderURL string) ([]byte, error) {
+	if config.MAC == "" {
+		return nil, nil
+	}
+	// Validate already refused a MAC that does not parse.
+	mac, err := parseDeviceMAC(config.MAC)
+	if err != nil {
+		return nil, err
+	}
+	deviceConfig, err := c.DeviceConfiguration(ctx, orderURL, mac)
+	if err != nil {
+		return nil, caerrors.Wrap(caerrors.InternalServer, err, "enrollment: the certificates are issued but the device configuration download failed")
+	}
+	return deviceConfig, nil
+}
+
+// enrollmentConfigurationDefined asks the server, before enroll-01 finalize,
+// whether the device named by config.MAC has a configuration. With none, it
+// returns a *NoDeviceConfigurationError (wrapping ErrNoDeviceConfiguration):
+// the enrollment ends and enroll-01 issues nothing. Without
+// a MAC there is nothing to ask.
+func (c *Client) enrollmentConfigurationDefined(ctx context.Context, config *EnrollmentConfig, orderURL string) error {
+	if config.MAC == "" {
+		return nil
+	}
+	mac, err := parseDeviceMAC(config.MAC)
+	if err != nil {
+		return err
+	}
+	err = c.DeviceConfigurationDefined(ctx, orderURL, mac)
+	if errors.Is(err, ErrNoDeviceConfiguration) {
+		return noDeviceConfiguration(config, orderURL, err, rand.Reader)
+	}
+	if err != nil {
+		return caerrors.Wrap(caerrors.InternalServer, err, "enrollment: the device configuration check failed")
+	}
+	return nil
+}
+
+// enrollmentFinalizeError maps an enroll-01 finalize failure. A configuration
+// removed after the probe makes finalize answer the no-configuration problem:
+// that is the same outcome the probe reports, so it ends the enrollment with
+// the same *NoDeviceConfigurationError. Any other failure is kept as the
+// error's cause.
+func (c *Client) enrollmentFinalizeError(config *EnrollmentConfig, orderURL string, err error) error {
+	var problem *acme.Error
+	if errors.As(err, &problem) && problem.ProblemType == deviceconfig.ProblemTypeNoConfiguration {
+		return noDeviceConfiguration(config, orderURL, fmt.Errorf("%w: %w", ErrNoDeviceConfiguration, err), rand.Reader)
+	}
+	return caerrors.Wrap(caerrors.InternalServer, err, "enrollment failed: order finalization failed")
 }
 
 // challengeServer is a challenge-response HTTP server for the enroll-01 and
@@ -602,15 +780,25 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 
 	subject := pkix.Name{CommonName: commonName}
 
-	// Ask for the TPM's manufacturer code to be recorded in the EK
-	// certificate. A later enroll-01 names the TPM by it (TCG DevID v1 r12
-	// §8.1), and a TPM that needs endorse-01 has no manufacturer EK
-	// certificate to supply it from.
+	// Ask for the TPM's manufacturer, model and firmware version to be
+	// recorded in the EK certificate's subjectAltName (TCG EK Credential
+	// Profile v2.6 §3.2.9) and for its TPM specification attribute. A later
+	// enroll-01 names the TPM by its manufacturer (TCG DevID v1 r12 §8.1),
+	// and a TPM that needs endorse-01 has no manufacturer EK certificate to
+	// supply any of them from. The CA refuses a request missing any of them.
 	manufacturer, err := config.TPMModule.TPMManufacturer()
 	if err != nil {
 		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
 	}
-	manufacturerSAN, err := ca.TCGTPMManufacturerSubjectAltName(subject, manufacturer)
+	description, err := config.TPMModule.TPMDescription()
+	if err != nil {
+		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
+	}
+	identitySAN, err := ca.TCGTPMIdentitySubjectAltName(subject, manufacturer, description.Model, description.FirmwareVersion)
+	if err != nil {
+		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
+	}
+	specificationExt, err := ca.CreateTPMSpecificationExtension(description.Specification)
 	if err != nil {
 		return nil, caerrors.BadCSRError("endorsement failed: %v", err)
 	}
@@ -658,11 +846,15 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 			"token", endorseChallenge.Token,
 			"uri", endorseChallenge.URI)
 
-		// Accept the challenge - endorse-01 verification is handled by EAB/server policy
-		// (the verifier returns nil), so no HTTP server setup is needed
-		_, err = c.client.Accept(ctx, endorseChallenge)
-		if err != nil {
-			return nil, caerrors.InternalServerError("endorsement failed: failed to accept challenge: %v", err)
+		// Answer the challenge with EK credential activation (#2875): the
+		// server issues no EK certificate until the TPM proved it holds the
+		// EK. Both steps are POSTs to the challenge, so no listener is opened.
+		activator, ok := config.TPMModule.(EKActivator)
+		if !ok {
+			return nil, caerrors.Wrap(caerrors.Malformed, ErrEKActivationUnsupported, "endorsement failed")
+		}
+		if err := c.activateEndorsement(ctx, activator, endorseChallenge); err != nil {
+			return nil, caerrors.InternalServerError("endorsement failed: EK credential activation: %v", err)
 		}
 
 		c.logger.Debug("endorse-01 challenge accepted, waiting for authorization")
@@ -694,7 +886,7 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 	// EK public key named by the order's permanent identifier.
 	template := &x509.CertificateRequest{
 		Subject:         subject,
-		ExtraExtensions: []pkix.Extension{manufacturerSAN},
+		ExtraExtensions: []pkix.Extension{identitySAN, specificationExt},
 	}
 
 	// Create CSR with the account signer (the CA will issue a certificate

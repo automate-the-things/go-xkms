@@ -11,10 +11,12 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"math/big"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -23,9 +25,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
 
 // endorseFakeServer is a fake ACME directory offering endorse-01 that
@@ -36,6 +39,52 @@ type endorseFakeServer struct {
 	mu        sync.Mutex
 	newOrders int
 	finalize  []byte
+	// activationKeys are the begin steps of EK credential activation,
+	// completions the complete steps' payloads.
+	activationKeys []string
+	completions    []map[string]string
+}
+
+// endorseFakeChallengeID and endorseFakeSecret are the fake server's EK
+// credential challenge: a TPM answering it returns endorseFakeSecret.
+const (
+	endorseFakeChallengeID = "ek-challenge-1"
+	endorseFakeSecret      = "activated-secret"
+)
+
+// jwsPayload decodes the payload of a flattened JWS body.
+func jwsPayload(body []byte) map[string]string {
+	var jws struct {
+		Payload string `json:"payload"`
+	}
+	got := map[string]string{}
+	if json.Unmarshal(body, &jws) != nil {
+		return got
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(jws.Payload)
+	if err != nil {
+		return got
+	}
+	_ = json.Unmarshal(payload, &got)
+	return got
+}
+
+// activatingTPM is a mock TPM that answers the fake server's EK credential
+// challenge, recording the activation key it sent.
+type activatingTPM struct {
+	*mockTPM
+	activationKey []byte
+}
+
+func (a *activatingTPM) AnswerEKActivation(begin func([]byte) (*tpm2.CredentialChallenge, error)) ([]byte, error) {
+	challenge, err := begin(a.activationKey)
+	if err != nil {
+		return nil, err
+	}
+	if string(challenge.CredentialBlob) != "blob" || string(challenge.EncryptedSecret) != "seed" {
+		return nil, errors.New("unexpected credential challenge")
+	}
+	return []byte(endorseFakeSecret), nil
 }
 
 func newEndorseFakeServer(t *testing.T) *endorseFakeServer {
@@ -71,6 +120,38 @@ func newEndorseFakeServer(t *testing.T) *endorseFakeServer {
 			s.finalize = body
 			s.mu.Unlock()
 			r.Body = io.NopCloser(bytes.NewReader(body))
+		default:
+			if !strings.HasPrefix(r.URL.Path, "/challenge/") {
+				break
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			payload := jwsPayload(body)
+			if key := payload["activationKey"]; key != "" {
+				s.mu.Lock()
+				s.activationKeys = append(s.activationKeys, key)
+				s.mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"type":   string(ChallengeTypeEndorse01),
+					"status": "pending",
+					"ekActivation": map[string]string{
+						"challengeId":     endorseFakeChallengeID,
+						"credentialBlob":  base64.RawURLEncoding.EncodeToString([]byte("blob")),
+						"encryptedSecret": base64.RawURLEncoding.EncodeToString([]byte("seed")),
+					},
+				})
+				return
+			}
+			if len(payload) > 0 {
+				s.mu.Lock()
+				s.completions = append(s.completions, payload)
+				s.mu.Unlock()
+			}
 		}
 		inner.ServeHTTP(w, r)
 	})
@@ -103,7 +184,7 @@ func endorseTestConfig(ek crypto.PublicKey, request string) *EnrollmentConfig {
 	return &EnrollmentConfig{
 		Challenge:          string(ChallengeTypeEndorse01),
 		IPAddress:          "127.0.0.1",
-		TPMModule:          &mockTPM{ekFunc: func() crypto.PublicKey { return ek }},
+		TPMModule:          &activatingTPM{mockTPM: &mockTPM{ekFunc: func() crypto.PublicKey { return ek }}, activationKey: []byte("activation-key-public")},
 		CommonName:         "device",
 		EndorsementRequest: request,
 		Timeout:            30 * time.Second,
@@ -172,6 +253,46 @@ func TestRequestEndorsementKeyCertificate_WithoutRequestSendsOnlyTheCSR(t *testi
 	require.NoError(t, json.Unmarshal(payload, &got))
 	assert.Contains(t, got, "csr")
 	assert.NotContains(t, got, "endorsementRequest")
+}
+
+// endorse-01 proves EK possession before finalize (#2875): the client sends
+// the TPM's activation key, answers the credential challenge the server
+// returns, and accepts the challenge with the challengeId and the secret.
+func TestRequestEndorsementKeyCertificate_RunsEKCredentialActivation(t *testing.T) {
+	server := newEndorseFakeServer(t)
+	client := createTestARIClientSimple(t, server.DirectoryURL())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := client.RequestEndorsementKeyCertificate(ctx, endorseTestConfig(endorseTestEK(t), ""))
+	require.NoError(t, err)
+
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	require.Equal(t, []string{base64.RawURLEncoding.EncodeToString([]byte("activation-key-public"))}, server.activationKeys)
+	require.Len(t, server.completions, 1)
+	assert.Equal(t, endorseFakeChallengeID, server.completions[0]["challengeId"])
+	assert.Equal(t, base64.RawURLEncoding.EncodeToString([]byte(endorseFakeSecret)), server.completions[0]["secret"])
+}
+
+// A TPM module that cannot answer an EK credential challenge is refused
+// before the challenge is answered: the CA would issue nothing without one.
+func TestRequestEndorsementKeyCertificate_RefusesATPMWithoutActivation(t *testing.T) {
+	server := newEndorseFakeServer(t)
+	client := createTestARIClientSimple(t, server.DirectoryURL())
+	ek := endorseTestEK(t)
+	config := endorseTestConfig(ek, "")
+	config.TPMModule = &mockTPM{ekFunc: func() crypto.PublicKey { return ek }}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cert, err := client.RequestEndorsementKeyCertificate(ctx, config)
+	require.ErrorIs(t, err, ErrEKActivationUnsupported)
+	assert.Nil(t, cert)
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	assert.Empty(t, server.activationKeys)
+	assert.Empty(t, server.completions)
 }
 
 // A request that does not parse, or one for another EK than the TPM's, is

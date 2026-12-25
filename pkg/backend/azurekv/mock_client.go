@@ -118,6 +118,19 @@ func (m *MockKeyVaultClient) SetGetError(err error) {
 	m.getErr = err
 }
 
+// SetKeyEnabled marks the asymmetric key name enabled or disabled, as an
+// operator does in Key Vault; GetKey reports it. It reports whether the key
+// exists.
+func (m *MockKeyVaultClient) SetKeyEnabled(name string, enabled bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mock, ok := m.keys[name]
+	if ok {
+		mock.enabled = enabled
+	}
+	return ok
+}
+
 // SetDeleteError sets an error to be returned by DeleteKey operations.
 func (m *MockKeyVaultClient) SetDeleteError(err error) {
 	m.deleteErr = err
@@ -324,7 +337,7 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 
 	// Build response
 	keyID := azkeys.ID(fmt.Sprintf("https://mock-vault.vault.azure.net/keys/%s/%s", name, resolvedVersion))
-	enabled := true
+	enabled := mock.enabled
 
 	response := azkeys.GetKeyResponse{
 		KeyBundle: azkeys.KeyBundle{

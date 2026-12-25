@@ -31,7 +31,7 @@ func TestAssetsCarryTPMPolicyGates(t *testing.T) {
 	js := bundleJS(t, assets)
 	for _, marker := range []string{"tpm-deny-", "Ask an administrator for the tpm_policy:", "No keys or sealed objects use this policy yet"} {
 		if !strings.Contains(js, marker) {
-			t.Errorf("embedded console bundle lacks %q: rebuild it with make build-web", marker)
+			t.Errorf("embedded console bundle lacks %q: refresh web/dist from "+ConsoleRepository, marker)
 		}
 	}
 }

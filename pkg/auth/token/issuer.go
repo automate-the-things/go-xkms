@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	xkmsjwt "github.com/jeremyhahn/go-xkms/pkg/encoding/jwt"
@@ -220,7 +221,8 @@ func (i *Issuer) Refresh(ctx context.Context, refreshToken string) (*Pair, error
 		return nil, &InvalidTokenError{Reason: "missing jti or fam claim"}
 	}
 
-	identity := identityFromClaims(claims)
+	claimed := identityFromClaims(claims)
+	identity := claimed
 	if i.resolver != nil {
 		fresh, resolveErr := i.resolver.ResolveUser(ctx, identity)
 		if resolveErr != nil {
@@ -234,6 +236,20 @@ func (i *Issuer) Refresh(ctx context.Context, refreshToken string) (*Pair, error
 		return nil, err
 	}
 	if rec == nil {
+		return nil, &RefreshRevokedError{}
+	}
+	// The record must belong to the identity the token names: a token whose
+	// subject or tenant differs from the record it presents is refused.
+	if rec.Subject != claimed.Subject || (rec.TenantID != "" && qrdbsdk.NormalizeTenantID(rec.TenantID) != qrdbsdk.NormalizeTenantID(claimed.TenantID)) {
+		return nil, &InvalidTokenError{Reason: "refresh token does not match its record"}
+	}
+	// A legacy record carries no tenant. Only a system-tenant user may still
+	// refresh one; any other user's tenantless family is revoked, so the
+	// session must log in again and be minted into its tenant.
+	if rec.TenantID == "" && !auth.IsCrossTenant(identity) {
+		if revokeErr := i.store.RevokeFamily(ctx, family); revokeErr != nil {
+			return nil, revokeErr
+		}
 		return nil, &RefreshRevokedError{}
 	}
 	if rec.Rotated {
@@ -258,15 +274,16 @@ func (i *Issuer) Refresh(ctx context.Context, refreshToken string) (*Pair, error
 	return i.mintPair(ctx, identity, family)
 }
 
-// RevokeBySubject revokes every refresh-token family belonging to subject,
+// RevokeBySubject revokes every refresh-token family belonging to subject
+// in tenant (and every legacy, tenantless family of subject),
 // immediately ending every session it holds regardless of which login flow
 // minted it. It is the hook a user-lifecycle change (disable, delete) calls
 // once the underlying account update has succeeded (go-xkms#1297); the
 // refresh-time re-check a UserResolver performs is the backstop for a
 // lifecycle change that reaches the identity plane through a path this
 // method is never called from.
-func (i *Issuer) RevokeBySubject(ctx context.Context, subject string) error {
-	return i.store.RevokeBySubject(ctx, subject)
+func (i *Issuer) RevokeBySubject(ctx context.Context, tenant, subject string) error {
+	return i.store.RevokeBySubject(ctx, tenant, subject)
 }
 
 // Revoke invalidates the refresh token's whole family (logout). An invalid
@@ -328,9 +345,13 @@ func (i *Issuer) mintPair(ctx context.Context, id *auth.Identity, family string)
 	}
 
 	if err := i.store.Save(ctx, &Record{
-		JTI:       jti,
-		Family:    family,
-		Subject:   id.Subject,
+		JTI:     jti,
+		Family:  family,
+		Subject: id.Subject,
+		// Stored canonical: an empty tenant is the system tenant's
+		// spelling, and a stored empty tenant is reserved for legacy
+		// records (Record.ownedBy reads it as a wildcard).
+		TenantID:  qrdbsdk.NormalizeTenantID(id.TenantID),
 		ExpiresAt: refreshExp.Unix(),
 	}); err != nil {
 		return nil, err

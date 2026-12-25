@@ -93,4 +93,4 @@ insecure derivation must be re-enrolled — there is no flag to unlock it.
 
 - Using the key to log in to a server: [`../webauthn/user.md`](../webauthn/user.md)
 - Using the key as an authentication factor: [`../auth-factors/user.md`](../auth-factors/user.md)
-- Being an authenticator instead of driving one: [`../../xkey/docs/virtual-authenticator/user.md`](../../xkey/docs/virtual-authenticator/user.md)
+- Being an authenticator instead of driving one: [`go-xkey/docs/virtual-authenticator/user.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/virtual-authenticator/user.md)

@@ -18,13 +18,13 @@ go-xkms policy, which it caches signed for offline use.
      (`:89`) and `CapApplicationPolicy` (`:97`).
    - CLI: `loadPairingAttestationTrust`, `allowUnattestablePairing`,
      `allowPhoneSyncExport` and the seam `backendDeviceSharePolicy`
-     (`xkey/cmd/xkey/cmd/device_pairing_policy_shared.go:122`, `:211`,
-     `:241`, `:263`), used by `xkey device pair`
+     (`xkey/cmd/xkey/cmd/device_pairing_policy_shared.go:122`, `:216`,
+     `:246`, `:268`), used by `xkey device pair`
      (`device_pair.go:204`), `listen` (`device_listen.go:123`) and
      `relay` (`device_relay.go:105`).
    - GUI: `PhoneService.allowUnattestablePairing` and
      `ResolvedApplicationPolicy`
-     (`xkey/pkg/gui/services/phone_service.go:991`, `:2332`).
+     (`xkey/pkg/gui/services/phone_service.go:991`, `:2341`).
    - Tests: `xkey/pkg/config/device_share_policy_test.go:34`, `:63`,
      `:85`, `:238`; `device_share_policy_cap_test.go:26`, `:41`;
      `TestDeviceShareDecisions_BackendPolicyTakesTheStricterAnswer`

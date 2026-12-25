@@ -1013,6 +1013,14 @@ func (s *TestXKMSService) GenerateCRL(ctx context.Context, req *xkms.GenerateCRL
 	return &xkms.GenerateCRLResponse{}, nil
 }
 
+func (s *TestXKMSService) OfflineSigningRequests(_ context.Context, _ *xkms.OfflineSigningRequestsRequest) (*xkms.OfflineSigningRequestsResponse, error) {
+	return &xkms.OfflineSigningRequestsResponse{}, nil
+}
+
+func (s *TestXKMSService) ImportIssuedCA(_ context.Context, _ *xkms.ImportIssuedCARequest) (*xkms.ImportIssuedCAResponse, error) {
+	return &xkms.ImportIssuedCAResponse{}, nil
+}
+
 // IsRevoked checks if a certificate is revoked.
 func (s *TestXKMSService) IsRevoked(ctx context.Context, req *xkms.IsRevokedRequest) (*xkms.IsRevokedResponse, error) {
 	return &xkms.IsRevokedResponse{}, nil
@@ -1037,6 +1045,11 @@ func (s *TestXKMSService) SignTCGCSR(ctx context.Context, req *xkms.SignTCGCSRRe
 
 // EnrollDevice performs complete TCG device enrollment.
 func (s *TestXKMSService) EnrollDevice(ctx context.Context, req *xkms.EnrollDeviceRequest) (*xkms.EnrollDeviceResponse, error) {
+	return nil, ErrNotImplemented
+}
+
+// CompleteDeviceEnrollment is not implemented by the test service.
+func (s *TestXKMSService) CompleteDeviceEnrollment(ctx context.Context, req *xkms.CompleteDeviceEnrollmentRequest) (*xkms.CompleteDeviceEnrollmentResponse, error) {
 	return nil, ErrNotImplemented
 }
 
@@ -1312,6 +1325,12 @@ func (*TestXKMSService) OIDCCredentialGet(context.Context, *xkms.OIDCCredentialR
 func (*TestXKMSService) OIDCCredentialList(context.Context, *xkms.OIDCCredentialListRequest) (*xkms.OIDCCredentialListResponse, error) {
 	return nil, ErrNotImplemented
 }
+func (*TestXKMSService) CryptoPolicyGet(context.Context, *xkms.CryptoPolicyRequest) (*xkms.CryptoPolicy, error) {
+	return nil, ErrNotImplemented
+}
+func (*TestXKMSService) CryptoPolicySet(context.Context, *xkms.CryptoPolicySetRequest) (*xkms.CryptoPolicy, error) {
+	return nil, ErrNotImplemented
+}
 func (*TestXKMSService) TrustRootList(context.Context, *xkms.TrustRootListRequest) (*xkms.TrustRootListResponse, error) {
 	return nil, ErrNotImplemented
 }
@@ -1399,6 +1418,23 @@ func (s *TestXKMSService) ListTenants(ctx context.Context) (*xkms.ListTenantsRes
 // DeleteTenant deletes a tenant.
 func (s *TestXKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 	return ErrNotImplemented
+}
+
+func (s *TestXKMSService) PairDevice(_ context.Context, _ *xkms.PairDeviceRequest) (*xkms.PairDeviceResponse, error) {
+	return nil, ErrNotImplemented
+}
+
+func (s *TestXKMSService) RevokeDevice(_ context.Context, _ string) error {
+	return ErrNotImplemented
+}
+func (s *TestXKMSService) ShareDevice(_ context.Context, _, _ string) error {
+	return ErrNotImplemented
+}
+func (s *TestXKMSService) UnshareDevice(_ context.Context, _, _ string) error {
+	return ErrNotImplemented
+}
+func (s *TestXKMSService) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, ErrNotImplemented
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements. No-op in the

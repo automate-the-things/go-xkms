@@ -18,18 +18,27 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"math/big"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 )
 
@@ -810,5 +819,315 @@ func TestAppraiser_RefusesAnInvalidTenant(t *testing.T) {
 	// The tenant's records are untouched.
 	if list, err := w.app.ListEndorsements(w.ctx, w.tenant, nil); err != nil || len(list.Endorsements) != 2 {
 		t.Fatalf("acme's endorsements after the refusals = %+v, %v", list, err)
+	}
+}
+
+// rootClassWorld is a verifierWorld whose tenant also endorses a TPM
+// manufacturer's ek-root, and whose appraiser knows the endorsement
+// intermediate a virtualization platform issues EK certificates under.
+type rootClassWorld struct {
+	*verifierWorld
+	manufacturer *appraisaltest.Authority
+	intermediate *appraisaltest.Authority
+	stranger     *appraisaltest.Authority
+
+	// assigner is the permanentIdentifier assigner akNamingEK writes:
+	// nil writes tcg-on-ekPermIdSha256, and noAssigner writes none.
+	assigner   asn1.ObjectIdentifier
+	noAssigner bool
+}
+
+// testOIDTCGOnEKPermIDSha256 is tcg-on-ekPermIdSha256, the assigner of a
+// permanent identifier that is the SHA-256 of an EK certificate.
+var testOIDTCGOnEKPermIDSha256 = asn1.ObjectIdentifier{2, 23, 133, 12, 1}
+
+func newRootClassWorld(t *testing.T) *rootClassWorld {
+	t.Helper()
+	w := &rootClassWorld{verifierWorld: newVerifierWorld(t)}
+	w.endorse(t)
+	var err error
+	if w.manufacturer, err = appraisaltest.NewAuthority("TPM Manufacturer EK CA"); err != nil {
+		t.Fatal(err)
+	}
+	platform, err := appraisaltest.NewAuthority("Platform Root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.intermediate, err = appraisaltest.NewIntermediateAuthority(platform, "Endorsement Intermediate"); err != nil {
+		t.Fatal(err)
+	}
+	if w.stranger, err = appraisaltest.NewAuthority("Unendorsed EK CA"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.app.PutEndorsement(w.ctx, w.tenant, &PutEndorsementRequest{Name: "tpm-maker", Kind: EndorsementEKRoot, CertificatePEM: w.manufacturer.CertificatePEM()}); err != nil {
+		t.Fatalf("PutEndorsement ek-root: %v", err)
+	}
+	WithEndorsementIntermediate(w.intermediate.Certificate)(w.app)
+	return w
+}
+
+// issueEK issues an endorsement key certificate under ca, carrying the
+// virtual TPM policy when virtual.
+func issueEK(t *testing.T, ca *appraisaltest.Authority, virtual bool) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(time.Now().UnixNano()),
+		Subject:               pkix.Name{CommonName: "endorsement key"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageKeyEncipherment,
+		UnknownExtKeyUsage:    []asn1.ObjectIdentifier{evidence.OIDTCGKpEKCertificate},
+		BasicConstraintsValid: true,
+	}
+	if virtual {
+		tmpl.Policies = []x509.OID{evidence.OIDVirtualTPMPolicy}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Certificate, &key.PublicKey, ca.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+// permanentIdentifierSAN encodes a subjectAltName whose one otherName is
+// the permanentIdentifier id (RFC 4043).
+func permanentIdentifierSAN(t *testing.T, id string, assigner asn1.ObjectIdentifier) pkix.Extension {
+	t.Helper()
+	// A nil assigner is left out (the field is OPTIONAL).
+	value, err := asn1.Marshal(struct {
+		IdentifierValue string                `asn1:"utf8"`
+		Assigner        asn1.ObjectIdentifier `asn1:"optional"`
+	}{id, assigner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicit, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: value})
+	if err != nil {
+		t.Fatal(err)
+	}
+	typeID, err := asn1.Marshal(oidPermanentIdentifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherName, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: append(typeID, explicit...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names, err := asn1.Marshal(asn1.RawValue{Class: asn1.ClassUniversal, Tag: asn1.TagSequence, IsCompound: true, Bytes: otherName})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pkix.Extension{Id: oidSubjectAltName, Value: names}
+}
+
+// akNamingEK issues a restricted AK under the tenant's ak-root whose
+// permanentIdentifier names ek (the hex SHA-256 of its DER); a nil ek
+// names nothing. virtual adds the virtual TPM policy to the AK.
+func (w *rootClassWorld) akNamingEK(t *testing.T, ek *x509.Certificate, virtual bool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()),
+		Subject:      pkix.Name{CommonName: "attestation key naming its EK"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		Policies:     []x509.OID{evidence.OIDTCGVerifiedTPMRestrictedPolicy},
+	}
+	if virtual {
+		tmpl.Policies = append(tmpl.Policies, evidence.OIDVirtualTPMPolicy)
+	}
+	if ek != nil {
+		sum := sha256.Sum256(ek.Raw)
+		assigner := w.assigner
+		if assigner == nil {
+			assigner = testOIDTCGOnEKPermIDSha256
+		}
+		if w.noAssigner {
+			assigner = nil
+		}
+		tmpl.ExtraExtensions = []pkix.Extension{permanentIdentifierSAN(t, hex.EncodeToString(sum[:]), assigner)}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, w.akCA.Certificate, &key.PublicKey, w.akCA.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ak = &appraisaltest.AttestationKey{Certificate: cert, Key: key}
+}
+
+// quoteRequest is a genuine quote by the world's AK carrying ekPEM.
+func (w *rootClassWorld) quoteRequest(t *testing.T, ekPEM []byte) *AppraiseQuoteRequest {
+	t.Helper()
+	nonce := []byte("root-class-nonce")
+	quote, err := appraisaltest.SignQuote(w.ak, w.pcrs, nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &AppraiseQuoteRequest{
+		AKCertificatePEM: w.ak.CertificatePEM(),
+		EKCertificatePEM: ekPEM,
+		Quote:            quote.Attest,
+		Signature:        quote.Signature,
+		Nonce:            nonce,
+		PCRs:             w.pcrs,
+		ReferenceValues:  "golden",
+	}
+}
+
+func (w *rootClassWorld) rootClassOf(t *testing.T, req *AppraiseQuoteRequest) claims.RootClass {
+	t.Helper()
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if !result.Verified {
+		t.Fatalf("the quote did not verify: %+v", result.Checks)
+	}
+	return result.RootClass
+}
+
+func pemOf(cert *x509.Certificate) []byte {
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw})
+}
+
+// The class comes from the certificates alone: the EK's chain and policy,
+// tied to the AK by its permanentIdentifier. Nothing else in the request
+// sets it, not even a root_class field in the request's JSON.
+func TestRootClass_FromCertificatesOnly(t *testing.T) {
+	w := newRootClassWorld(t)
+	rows := []struct {
+		name string
+		ek   func() *x509.Certificate
+		want claims.RootClass
+	}{
+		{"virtual", func() *x509.Certificate { return issueEK(t, w.intermediate, true) }, claims.RootVirtual},
+		{"hardware-rooted", func() *x509.Certificate { return issueEK(t, w.manufacturer, false) }, claims.RootHardwareRooted},
+		{"platform-rooted", func() *x509.Certificate { return issueEK(t, w.intermediate, false) }, claims.RootPlatformRooted},
+		{"none", func() *x509.Certificate { return issueEK(t, w.stranger, false) }, ""},
+	}
+	for _, row := range rows {
+		ek := row.ek()
+		w.akNamingEK(t, ek, false)
+		if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != row.want {
+			t.Errorf("%s: root class = %q, want %q", row.name, got, row.want)
+		}
+	}
+
+	// An EK the AK does not name gives no class, whatever it chains to.
+	w.akNamingEK(t, issueEK(t, w.manufacturer, false), false)
+	if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(issueEK(t, w.manufacturer, false)))); got != "" {
+		t.Errorf("an EK the AK does not name: root class = %q, want none", got)
+	}
+
+	// A root_class in the request is not read.
+	w.akNamingEK(t, nil, false)
+	raw, err := json.Marshal(w.quoteRequest(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["root_class"] = string(claims.RootHardwareRooted)
+	if raw, err = json.Marshal(fields); err != nil {
+		t.Fatal(err)
+	}
+	var claimed AppraiseQuoteRequest
+	if err := json.Unmarshal(raw, &claimed); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.rootClassOf(t, &claimed); got != "" {
+		t.Errorf("a request claiming root_class: root class = %q, want none", got)
+	}
+}
+
+// The AK names its EK only by a permanent identifier whose assigner is
+// tcg-on-ekPermIdSha256: one with no assigner, or another assigner, is not
+// the EK's SHA-256 by definition and gives no class.
+func TestRootClass_PermanentIdentifierNeedsTCGAssigner(t *testing.T) {
+	w := newRootClassWorld(t)
+	ek := issueEK(t, w.manufacturer, false)
+
+	w.akNamingEK(t, ek, false)
+	if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != claims.RootHardwareRooted {
+		t.Fatalf("tcg-on-ekPermIdSha256 assigner: root class = %q, want %q", got, claims.RootHardwareRooted)
+	}
+
+	w.noAssigner = true
+	w.akNamingEK(t, ek, false)
+	if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != "" {
+		t.Errorf("no assigner: root class = %q, want none", got)
+	}
+
+	w.noAssigner, w.assigner = false, asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1}
+	w.akNamingEK(t, ek, false)
+	if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != "" {
+		t.Errorf("another assigner: root class = %q, want none", got)
+	}
+}
+
+// The virtual TPM policy is read first: on the AK or on the EK it makes the
+// class virtual even when the EK chains to a manufacturer's root.
+func TestRootClass_VirtualOIDWins(t *testing.T) {
+	w := newRootClassWorld(t)
+
+	ek := issueEK(t, w.manufacturer, false)
+	w.akNamingEK(t, ek, true)
+	if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != claims.RootVirtual {
+		t.Errorf("virtual AK, manufacturer EK: root class = %q, want virtual", got)
+	}
+
+	ek = issueEK(t, w.manufacturer, true)
+	w.akNamingEK(t, ek, false)
+	if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != claims.RootVirtual {
+		t.Errorf("virtual EK under the manufacturer: root class = %q, want virtual", got)
+	}
+}
+
+// A plain AK certificate is not enough: with no EK certificate in the
+// evidence the quote has no class, even when the AK names a manufacturer
+// EK; and an AK that fails its check gives no class whatever EK it names.
+func TestRootClass_NoEKNoClass(t *testing.T) {
+	w := newRootClassWorld(t)
+
+	ek := issueEK(t, w.manufacturer, false)
+	w.akNamingEK(t, ek, false)
+	if got := w.rootClassOf(t, w.quoteRequest(t, nil)); got != "" {
+		t.Errorf("no EK in the evidence: root class = %q, want none", got)
+	}
+
+	w.akNamingEK(t, nil, false)
+	if got := w.rootClassOf(t, w.quoteRequest(t, pemOf(ek))); got != "" {
+		t.Errorf("an AK naming no EK: root class = %q, want none", got)
+	}
+
+	// An AK outside the tenant's ak-root.
+	w.akNamingEK(t, ek, false)
+	req := w.quoteRequest(t, pemOf(ek))
+	if err := w.app.DeleteEndorsement(w.ctx, w.tenant, &DeleteEndorsementRequest{Name: "ak-ca"}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if result.RootClass != "" {
+		t.Errorf("an AK with no anchor: root class = %q, want none", result.RootClass)
 	}
 }

@@ -14,6 +14,10 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -199,7 +203,7 @@ func (p *Printer) PrintKeyInfo(key *client.KeyAttributes) error {
 		info := map[string]interface{}{
 			"cn":        key.CN,
 			"type":      key.KeyType,
-			"algorithm": key.KeyAlgorithm,
+			"algorithm": keyAlgorithmName(key),
 			"store":     key.StoreType,
 			"hash":      key.Hash,
 		}
@@ -217,7 +221,7 @@ func (p *Printer) PrintKeyInfo(key *client.KeyAttributes) error {
 		p.writer.printf("Key Information:\n")
 		p.writer.printf("  CN:        %s\n", key.CN)
 		p.writer.printf("  Type:      %s\n", key.KeyType)
-		p.writer.printf("  Algorithm: %s\n", key.KeyAlgorithm)
+		p.writer.printf("  Algorithm: %s\n", keyAlgorithmName(key))
 		p.writer.printf("  Store:     %s\n", key.StoreType)
 		p.writer.printf("  Hash:      %s\n", key.Hash)
 		if key.Partition != "" {
@@ -233,6 +237,104 @@ func (p *Printer) PrintKeyInfo(key *client.KeyAttributes) error {
 	default:
 		return &WrappedDetailError{Sentinel: ErrUnknownOutputFormat, Detail: string(p.format)}
 	}
+}
+
+// keyAlgorithmName names a key's algorithm for display: the public key
+// algorithm ("ECDSA") for an asymmetric key, the symmetric algorithm
+// ("aes256-gcm") for a symmetric one, and "unknown" when neither is known.
+// It never renders the numeric value of an unset x509.PublicKeyAlgorithm,
+// which printed as "0" (#2257).
+func keyAlgorithmName(key *client.KeyAttributes) string {
+	if key.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm {
+		return key.KeyAlgorithm.String()
+	}
+	if key.SymmetricAlgorithm != "" {
+		return string(key.SymmetricAlgorithm)
+	}
+	return "unknown"
+}
+
+// keyAttributesFromGetKey converts a GetKey response into the KeyAttributes
+// PrintKeyInfo renders. The public key, when the response carries one, is
+// the authority for the algorithm, the curve and the RSA size, because every
+// transport returns it while only some return the curve and size fields.
+// The response's algorithm name, curve and size fill in what the public key
+// does not give; an algorithm name that is not an asymmetric one is a
+// symmetric key's algorithm.
+func keyAttributesFromGetKey(resp *client.GetKeyResponse) *client.KeyAttributes {
+	attrs := &client.KeyAttributes{
+		CN:        resp.KeyID,
+		KeyType:   client.ParseKeyType(resp.KeyType),
+		Partition: client.Partition(resp.Partition),
+	}
+	if resp.PublicKeyPEM != "" {
+		setAttributesFromPublicKeyPEM(attrs, resp.PublicKeyPEM)
+	}
+	if attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm {
+		attrs.KeyAlgorithm = publicKeyAlgorithmByName(resp.Algorithm)
+	}
+	switch attrs.KeyAlgorithm {
+	case x509.UnknownPublicKeyAlgorithm:
+		if resp.Algorithm != "" {
+			attrs.SymmetricAlgorithm = client.SymmetricAlgorithm(resp.Algorithm)
+		}
+	case x509.ECDSA:
+		if attrs.ECCAttributes == nil {
+			if curve := curveByName(resp.Curve); curve != nil {
+				attrs.ECCAttributes = &client.ECCAttributes{Curve: curve}
+			}
+		}
+	case x509.RSA:
+		if attrs.RSAAttributes == nil && resp.KeySize > 0 {
+			attrs.RSAAttributes = &client.RSAAttributes{KeySize: resp.KeySize}
+		}
+	}
+	return attrs
+}
+
+// setAttributesFromPublicKeyPEM sets the algorithm, curve and RSA size of
+// attrs from a PEM-encoded PKIX public key. A PEM block that does not decode
+// or parse leaves attrs unchanged: the response's own fields are used then.
+func setAttributesFromPublicKeyPEM(attrs *client.KeyAttributes, publicKeyPEM string) {
+	block, _ := pem.Decode([]byte(publicKeyPEM))
+	if block == nil {
+		return
+	}
+	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return
+	}
+	switch k := pub.(type) {
+	case *ecdsa.PublicKey:
+		attrs.KeyAlgorithm = x509.ECDSA
+		attrs.ECCAttributes = &client.ECCAttributes{Curve: k.Curve}
+	case *rsa.PublicKey:
+		attrs.KeyAlgorithm = x509.RSA
+		attrs.RSAAttributes = &client.RSAAttributes{KeySize: k.N.BitLen()}
+	case ed25519.PublicKey:
+		attrs.KeyAlgorithm = x509.Ed25519
+	}
+}
+
+// publicKeyAlgorithmByName maps an x509 public key algorithm name ("ECDSA",
+// "rsa") to its value, or x509.UnknownPublicKeyAlgorithm for any other name.
+func publicKeyAlgorithmByName(name string) x509.PublicKeyAlgorithm {
+	for _, algo := range []x509.PublicKeyAlgorithm{x509.RSA, x509.ECDSA, x509.Ed25519} {
+		if strings.EqualFold(name, algo.String()) {
+			return algo
+		}
+	}
+	return x509.UnknownPublicKeyAlgorithm
+}
+
+// curveByName maps a NIST curve name ("P-256") to its curve, or nil.
+func curveByName(name string) elliptic.Curve {
+	for _, curve := range []elliptic.Curve{elliptic.P224(), elliptic.P256(), elliptic.P384(), elliptic.P521()} {
+		if strings.EqualFold(name, curve.Params().Name) {
+			return curve
+		}
+	}
+	return nil
 }
 
 // PrintSuccess prints a success message
