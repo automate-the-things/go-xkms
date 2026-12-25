@@ -323,8 +323,11 @@ type Server struct {
 	// Audit logging
 	auditLogger qrdbsdk.NodeAuditLogger
 	// ownedAuditLogger is the file sink opened when no node is hosted; nil
-	// when auditLogger is the node's sink.
+	// when auditLogger is the node's sink or the host's logger.
 	ownedAuditLogger qrdbsdk.NodeAuditLogger
+	// hostAuditLogger is the host's audit logger (WithAuditLogger); nil
+	// when the server opens its own sink. The server never closes it.
+	hostAuditLogger qrdbsdk.NodeAuditLogger
 
 	// barrier is the qrdb node's system barrier, adopted at node
 	// construction (initEmbeddedQRDBNode); nil without a node seal.
@@ -743,11 +746,20 @@ func (s *Server) decoratorUsers() DecoratorUsers {
 // the composing binary supplies modules built against its own resolvers (for
 // example an admin-surface module mounted on the unified mTLS listener), and
 // initEmbeddedQRDBNode appends them into the same qrdbserver.WithModule option
-// list it builds for the xkms module. Registering a module under a name that
-// collides with an existing one fails node construction, exactly as
-// qrdbserver.WithModule does for any other duplicate.
+// list it builds for the xkms module. New refuses a nil module, one without a
+// name and a name already mounted with a *HostModuleError, before it builds
+// the node.
 func WithExtraModules(mods ...qrdbserver.ServiceModule) Option {
 	return func(s *Server) { s.extraModules = append(s.extraModules, mods...) }
+}
+
+// WithAuditLogger makes the host's audit logger the server's one audit sink:
+// the embedded node's, the CA's and every service's. The host keeps ownership:
+// Shutdown leaves the logger open, and the host closes it afterwards;
+// HostNodeConfig.AuditLogger says when after a failed start. A nil logger
+// leaves the sink the configuration names.
+func WithAuditLogger(logger qrdbsdk.NodeAuditLogger) Option {
+	return func(s *Server) { s.hostAuditLogger = logger }
 }
 
 // WithBootContext ties server construction to ctx: when ctx is cancelled
@@ -886,11 +898,27 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		opt(s)
 	}
 
+	// The host's modules, whichever option brought them, are checked before
+	// anything is started.
+	if err := checkHostModules(s.extraModules); err != nil {
+		cancel()
+		return nil, err
+	}
+
 	// A boot context cancelled during construction cancels s.ctx, which
 	// ends the sealed-window wait; the watch stops when New returns.
 	if s.bootCtx != nil {
 		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
 		defer stopBootWatch()
+	}
+
+	// From here a failed step's cancel also waits for the goroutines
+	// construction started (the waits for an offline CA's certificates), so
+	// none uses the storage or the audit logger after New has returned.
+	cancelCtx := cancel
+	cancel = func() {
+		cancelCtx()
+		s.wg.Wait()
 	}
 
 	// A PKCS#11 backend this binary was built without is refused first: the
@@ -2039,6 +2067,13 @@ func (s *Server) initializeAuditLogger() error {
 	if s.qrdbAuditSink != nil {
 		s.auditLogger = s.qrdbAuditSink
 		s.logger.Info("Audit logging routed to qrdb chained subsystem")
+		return nil
+	}
+
+	// No hosted node, but the host brought its logger; the host closes it.
+	if s.hostAuditLogger != nil {
+		s.auditLogger = s.hostAuditLogger
+		s.logger.Info("Audit logging routed to the host's audit logger")
 		return nil
 	}
 
