@@ -179,15 +179,14 @@ func (h *TenantHandlers) ApproveTenantEndorsement(w http.ResponseWriter, r *http
 	if err := h.auditApproval(auditCtx, approval, nil); err != nil {
 		h.logger.Error("endorsement approval not audited, not stored",
 			slog.String("tenant", tenantID), slog.String("error", err.Error()))
+		// The success record may still reach the disk.
+		h.auditNotStored(auditCtx, approval, err)
 		writeProblem(w, http.StatusInternalServerError, problemInternal, "Failed to audit the endorsement approval")
 		return
 	}
 
 	if err := h.storeApproval(kept, approval); err != nil {
-		if auditErr := h.auditApproval(auditCtx, approval, err); auditErr != nil {
-			h.logger.Error("failed endorsement approval not audited as failed",
-				slog.String("tenant", tenantID), slog.String("error", auditErr.Error()))
-		}
+		h.auditNotStored(auditCtx, approval, err)
 		h.writeApprovalNotStored(w, approval, err)
 		return
 	}
@@ -299,11 +298,22 @@ func (h *TenantHandlers) writeApprovalRefused(w http.ResponseWriter, approval en
 	writeProblem(w, http.StatusInternalServerError, problemInternal, "The host could not decide on the endorsement approval")
 }
 
+// auditNotStored records approval as a failure, after its success record, with
+// reason: what kept it from being stored, or why that is unknown. The answer is
+// an error already, so a record that may be missing is only logged.
+func (h *TenantHandlers) auditNotStored(ctx context.Context, approval endorsement.Approval, reason error) {
+	if err := h.auditApproval(ctx, approval, reason); err != nil {
+		h.logger.Error("the failure record of an endorsement approval may be missing",
+			slog.String("tenant", approval.Tenant), slog.String("error", err.Error()))
+	}
+}
+
 // auditApproval records approval with its approver as the actor: as a success
-// before it is stored, and as a failure with storeErr as the reason when it
-// then was not, or when that is unknown. It returns once the record is on disk:
-// the logger may only have queued it, so it is flushed.
-func (h *TenantHandlers) auditApproval(ctx context.Context, approval endorsement.Approval, storeErr error) error {
+// before it is stored, and as a failure with reason when that record may not be
+// on disk, when the approval then was not stored, or when that is unknown. It
+// returns once the record is on disk: the logger may only have queued it, so it
+// is flushed.
+func (h *TenantHandlers) auditApproval(ctx context.Context, approval endorsement.Approval, reason error) error {
 	if h.auditLog == nil {
 		return nil
 	}
@@ -316,9 +326,9 @@ func (h *TenantHandlers) auditApproval(ctx context.Context, approval endorsement
 		"basis":     approval.Basis.String(),
 	}
 	result := audit.ResultSuccess
-	if storeErr != nil {
+	if reason != nil {
 		result = audit.ResultFailure
-		details["reason"] = storeErr.Error()
+		details["reason"] = reason.Error()
 	}
 	err := h.auditLog.LogWithContext(ctx, audit.EventEndorsementApproved,
 		"admin:"+approval.Principal, "endorsement:"+ek, "approve", result, details)

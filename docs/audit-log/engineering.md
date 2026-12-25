@@ -132,7 +132,9 @@ unaudited (`pkg/ca/audit.go`'s `CA.emitAudit`; the attestation gate in
   `POST /api/v1/tenants/{id}/endorsements`, `TenantHandlers.auditApproval` in
   `pkg/acme/admin/tenant_endorsement.go`), with the approver as the actor. The
   record is on disk before the approval is stored (`FileAuditLogger.Flush`);
-  when it cannot be written the route answers 500 and stores nothing. `Flush`
+  when it cannot be written the route answers 500 and stores nothing. The success
+  record may still reach the disk then, so the route adds a second record with
+  the result `failure` and the reason, if the trail takes one. `Flush`
   also returns the error of a queued event that failed to be written before the
   call, or of a failed sync, and keeps returning it: after one lost event no
   approval is stored until the process restarts. When the store then refuses the
@@ -215,7 +217,7 @@ The sink is go-qrdb's, chosen by composition:
 
 The ACME server writes its own trail, separate from the go-qrdb sink above,
 through `pkg/acme/audit` (xkmsd opens it with `audit.NewFileAuditLogger`,
-`cmd/xkmsd/acme.go:198`). It is configured by `acme.audit`
+`cmd/xkmsd/acme.go:226`). It is configured by `acme.audit`
 (`ACMEAuditConfig`, `pkg/config/acme.go:317-356`):
 
 | Key | Default (`pkg/config/acme.go:284-306`) |
