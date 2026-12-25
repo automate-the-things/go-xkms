@@ -176,6 +176,8 @@ type USBTransport struct {
 	// newContext opens a libusb session; tests replace it.
 	newContext func() usbContext
 
+	// mu guards the handles below. Connect holds it throughout, so that Close
+	// finds either no handle or all of them.
 	mu     sync.Mutex
 	usbCtx usbContext
 	device usbDevice
@@ -219,8 +221,12 @@ func NewUSBTransport(cfg *USBTransportConfig) (*USBTransport, error) {
 }
 
 // Connect enumerates USB devices, triggers AOA mode if necessary, and
-// opens the bulk endpoints for communication.
+// opens the bulk endpoints for communication. A Close during Connect waits
+// for it; Connect then releases what it opened and returns ErrBackendClosed.
 func (t *USBTransport) Connect(ctx context.Context) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
 	if t.closed.Load() {
 		return ErrBackendClosed
 	}
@@ -301,15 +307,23 @@ func (t *USBTransport) Connect(ctx context.Context) error {
 		return ErrConnectionFailed
 	}
 
-	t.mu.Lock()
+	if t.closed.Load() {
+		intf.Close()
+		cfgCloseErr := cfg.Close()
+		devCloseErr := dev.Close()
+		usbCtxCloseErr := usbCtx.Close()
+		if err := errors.Join(cfgCloseErr, devCloseErr, usbCtxCloseErr); err != nil {
+			t.log.Error("failed to release the USB device after close", "error", err)
+		}
+		return ErrBackendClosed
+	}
+
 	t.usbCtx = usbCtx
 	t.device = dev
 	t.config = cfg
 	t.intf = intf
 	t.inEP = inEP
 	t.outEP = outEP
-	t.mu.Unlock()
-
 	t.connected.Store(true)
 	t.log.Info("connected to phone via USB AOA")
 	return nil
@@ -607,11 +621,11 @@ func (t *USBTransport) Close() (err error) {
 	}
 
 	t.log.Debug("closing USB transport")
-	t.connected.Store(false)
 	t.endLifetime()
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	t.connected.Store(false)
 
 	// libusb does not allow a device to close under a transfer.
 	t.ops.Wait()
