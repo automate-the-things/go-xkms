@@ -256,6 +256,32 @@ func TestUSBTransport_CloseAfterConnect(t *testing.T) {
 	}
 }
 
+// TestUSBTransport_CloseDuringConnect closes the transport while Connect is
+// opening the device: whatever Connect opened must be closed again.
+func TestUSBTransport_CloseDuringConnect(t *testing.T) {
+	usb := newFakeUSB()
+	opening, proceed := make(chan struct{}), make(chan struct{})
+	usb.onOpen = func() {
+		close(opening)
+		<-proceed
+	}
+	transport := newFakeUSBTransport(t, usb)
+
+	connectErr, closeErr := make(chan error, 1), make(chan error, 1)
+	go func() { connectErr <- transport.Connect(context.Background()) }()
+	<-opening
+	go func() { closeErr <- transport.Close() }()
+	// Close marks the transport closed before it waits for anything.
+	require.Eventually(t, transport.closed.Load, 10*time.Second, time.Millisecond)
+	close(proceed)
+
+	assert.ErrorIs(t, <-connectErr, ErrBackendClosed)
+	assert.NoError(t, <-closeErr)
+	assert.False(t, transport.IsConnected())
+	assert.Equal(t, []string{"interface", "config", "device", "context"}, usb.closeOrder())
+	assert.Zero(t, usb.stillOpen(), "a handle was left open")
+}
+
 // stalledEndpoint is an endpoint of a phone that went silent: it transfers
 // data, then blocks until the transfer is cancelled, as gousb does.
 type stalledEndpoint struct {
