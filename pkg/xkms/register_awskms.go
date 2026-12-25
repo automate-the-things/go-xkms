@@ -23,7 +23,6 @@ package xkms
 
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend/awskms"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -45,25 +44,29 @@ func init() {
 //   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
 //     checks that it is there; the keystore saves certificates elsewhere, see
 //     AutoConfig.BackendConfigs (optional, in memory if absent)
+//
+// A "key_storage" or "cert_storage" that is present but nil or of another type
+// fails with ErrInvalidBackendConfigValue.
 func newAWSKMSKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	return keyProvider(awskms.NewBackend(awsKMSFactoryConfig(config)))
+	cfg, err := awsKMSFactoryConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return keyProvider(awskms.NewBackend(cfg))
 }
 
 // awsKMSFactoryConfig builds the AWS KMS backend's configuration from the
 // settings map newAWSKMSKeyProvider receives.
-func awsKMSFactoryConfig(config map[string]interface{}) *awskms.Config {
-	awsConfig := &awskms.Config{}
-
-	if ks, ok := config["key_storage"].(storage.Backend); ok {
-		awsConfig.KeyStorage = ks
-	} else {
-		awsConfig.KeyStorage = storage.New()
+func awsKMSFactoryConfig(config map[string]interface{}) (*awskms.Config, error) {
+	keyStorage, err := cloudStorage(config, BackendAWSKMS, "key_storage")
+	if err != nil {
+		return nil, err
 	}
-	if cs, ok := config["cert_storage"].(storage.Backend); ok {
-		awsConfig.CertStorage = cs
-	} else {
-		awsConfig.CertStorage = storage.New()
+	certStorage, err := cloudStorage(config, BackendAWSKMS, "cert_storage")
+	if err != nil {
+		return nil, err
 	}
+	awsConfig := &awskms.Config{KeyStorage: keyStorage, CertStorage: certStorage}
 
 	if region, ok := config["region"].(string); ok {
 		awsConfig.Region = region
@@ -84,5 +87,5 @@ func awsKMSFactoryConfig(config map[string]interface{}) *awskms.Config {
 		awsConfig.KeyID = keyID
 	}
 
-	return awsConfig
+	return awsConfig, nil
 }

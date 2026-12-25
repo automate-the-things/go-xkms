@@ -26,7 +26,10 @@ func init() {
 		backend:  BackendVault,
 		settings: map[string]interface{}{"address": "https://vault.example.com:8200", "token": "test-token"},
 		build: func(settings map[string]interface{}) (cloudFactoryConfig, error) {
-			cfg := vaultFactoryConfig(settings)
+			cfg, err := vaultFactoryConfig(settings)
+			if err != nil {
+				return cloudFactoryConfig{}, err
+			}
 			return cloudFactoryConfig{validate: cfg.Validate, keyStorage: cfg.KeyStorage, certStorage: cfg.CertStorage}, nil
 		},
 	})
