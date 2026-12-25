@@ -20,7 +20,9 @@ const (
 )
 
 // buildFIPSProbe builds a trivial program into dir/name with GOFIPS140 set to
-// module, and returns its path.
+// module, and returns its path. go unpacks that module from GOROOT into the
+// module cache, and the caller's cache may be read-only, so the probes of one
+// dir share a cache inside it. -modcacherw lets t.TempDir remove that cache.
 func buildFIPSProbe(t *testing.T, dir, name, module string) string {
 	t.Helper()
 	src := filepath.Join(dir, "main.go")
@@ -28,8 +30,8 @@ func buildFIPSProbe(t *testing.T, dir, name, module string) string {
 		t.Fatalf("write probe source: %v", err)
 	}
 	out := filepath.Join(dir, name)
-	cmd := exec.Command("go", "build", "-o", out, src)
-	cmd.Env = append(os.Environ(), "GOFIPS140="+module, "CGO_ENABLED=0")
+	cmd := exec.Command("go", "build", "-modcacherw", "-o", out, src)
+	cmd.Env = append(os.Environ(), "GOFIPS140="+module, "CGO_ENABLED=0", "GOMODCACHE="+filepath.Join(dir, "modcache"))
 	if msg, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("GOFIPS140=%s go build: %v\n%s", module, err, msg)
 	}
