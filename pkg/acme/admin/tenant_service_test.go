@@ -2523,6 +2523,30 @@ func TestTenantAwareAdminService_ListTenants_StatusFilter(t *testing.T) {
 	assert.Len(t, ids(""), 3)
 }
 
+// TestTenantAwareAdminService_TenantStatusReadsGoQRDB: a list, filtered or
+// not, and an update answer with the go-qrdb status, as GetTenant does, not
+// with the CA record's own status (go-xkms#2624).
+func TestTenantAwareAdminService_TenantStatusReadsGoQRDB(t *testing.T) {
+	service := newTenantAwareTestService(t)
+	ctx := context.Background()
+
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-read", Name: "Read"})
+	require.NoError(t, err)
+	suspended := string(qrdbsdk.TenantStatusSuspended)
+	require.NoError(t, service.UpdateTenantStatus(ctx, "tenant-read", suspended))
+
+	for _, filter := range []string{"", suspended} {
+		tenants, _, err := service.ListTenants(ctx, ListTenantsRequest{Page: 1, PerPage: 10, Status: filter})
+		require.NoError(t, err)
+		require.Len(t, tenants, 1, "filter %q", filter)
+		assert.Equal(t, suspended, tenants[0].Status, "filter %q", filter)
+	}
+
+	updated, err := service.UpdateTenant(ctx, "tenant-read", UpdateTenantRequest{Name: "Renamed"})
+	require.NoError(t, err)
+	assert.Equal(t, suspended, updated.Status)
+}
+
 func TestTenantAwareAdminService_GetTenantEABDAO_NoStorageFactory(t *testing.T) {
 	logger := slog.Default()
 	qrdbSvc := newTestQRDB(t)
