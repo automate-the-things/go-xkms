@@ -114,21 +114,26 @@ func caSection(identities string, selected int, pin string) string {
 	return section
 }
 
-// rootCA returns the ca section, for a given pin, of a root that issues
+// rootCA returns rootCANamed for the common name the cases share.
+func rootCA(key string) func(pin string) string {
+	return rootCANamed("continuity-root-ca", key)
+}
+
+// rootCANamed returns the ca section, for a given pin, of a root cn that issues
 // itself and whose key is the entry key of its keys. There is no
 // intermediate: without a pin xkmsd builds the CA from the issuing identity
 // alone, so a root above a selected intermediate would not exist before the
 // first pin is known. AWS KMS keeps the key under an alias made of the root's
 // common name, and an alias has no spaces.
-func rootCA(key string) func(pin string) string {
+func rootCANamed(cn, key string) func(pin string) string {
 	identity := fmt.Sprintf(`    - subject:
-        cn: "continuity-root-ca"
+        cn: %q
         organization: "XKMS Tests"
       valid: 10
       is-root: true
       max-path-length: 1
       keys:
-%s`, key)
+%s`, cn, key)
 	return func(pin string) string { return caSection(identity, 0, pin) }
 }
 
