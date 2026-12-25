@@ -99,9 +99,9 @@ The route helpers prepend `/api/v1` (`routes.go:167`).
 | POST | `/ca/offline/import` |
 | POST | `/ca/tcg/ek`, `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
 
-The standalone AK certificate route is disabled (`routes.go:375`). Without a
+The standalone AK certificate route is disabled (`routes.go:376`). Without a
 configured CA, `/ca/bundle` falls back to the generic bundle handler
-(`routes.go:363`, `:380`).
+(`routes.go:364`, `:381`).
 
 ### `/api/v1` — PIN, PIV, bootstrap, credentials
 
@@ -171,11 +171,11 @@ configured CA, `/ca/bundle` falls back to the generic bundle handler
 | POST | `/peer-attestation/challenge`, `/peer-attestation/evidence` |
 
 The peer-attestation routes answer only over mutual TLS, and only when the
-attested-caller gate is configured (`routes.go:559-567`).
+attested-caller gate is configured (`routes.go:560-568`).
 
 ### `/api/v1/auth`
 
-Registered when a token issuer is configured (`routes.go:589-593`).
+Registered when a token issuer is configured (`routes.go:590-594`).
 
 | Method | Path | Auth |
 |---|---|---|
@@ -185,8 +185,8 @@ Registered when a token issuer is configured (`routes.go:589-593`).
 
 ### `/api/v1/webauthn`
 
-Prefix: `routes.go:603`. The ceremony routes are public; adding a credential
-to an existing account (`POST /credentials/begin`, `routes.go:613`) needs a
+Prefix: `routes.go:604`. The ceremony routes are public; adding a credential
+to an existing account (`POST /credentials/begin`, `routes.go:614`) needs a
 session.
 
 | Method | Path |
@@ -197,7 +197,7 @@ session.
 
 ### `/api/v1/invites` (public)
 
-Prefix: `routes.go:622`.
+Prefix: `routes.go:623`.
 
 | Method | Path |
 |---|---|
@@ -206,7 +206,7 @@ Prefix: `routes.go:622`.
 
 ### `/api/v1/users`
 
-Prefix: `routes.go:634`.
+Prefix: `routes.go:635`.
 
 | Method | Path |
 |---|---|
@@ -217,7 +217,7 @@ Prefix: `routes.go:634`.
 
 ### `/xkms/v1/ssh`
 
-Prefix: `routes.go:656`.
+Prefix: `routes.go:657`.
 
 | Method | Path |
 |---|---|
