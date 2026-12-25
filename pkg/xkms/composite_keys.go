@@ -16,7 +16,10 @@ package xkms
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"errors"
 	"strings"
@@ -251,15 +254,21 @@ func (c *compositeBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes
 //
 // Whatever can be refused is refused while the old key is still there: a key
 // kind the provider cannot generate or delete, an unsupported algorithm, and a
-// key bound to a PIV slot. A provider whose own rotation keeps the old key when it fails
-// (see rotatesInPlace) then rotates the key itself. For every other provider a
-// key with the same attributes is first generated under a temporary name and
-// removed again, and only when that worked is the old key deleted and the new
-// one generated under its name.
+// key bound to a PIV slot. Then one of three ways is taken:
 //
-// That last step is not atomic: a provider can neither rename a key nor
-// generate over an existing one. The old key is lost if the provider fails, or
-// the process ends, between the delete and the generate that follows it.
+//   - A provider whose own rotation keeps the old key when it fails (see
+//     rotatesInPlace) rotates the key itself.
+//   - Where generating under a name that exists adds a version (see
+//     generatesNewVersion), the new key is generated directly over the old
+//     one. No key is deleted and there is no temporary one.
+//   - For every other key, one with the same attributes is first generated
+//     under a temporary name and removed again. Only when that worked is the
+//     old key deleted and the new one generated under its name.
+//
+// The last step of the third way is not atomic: those providers can neither
+// rename a key nor generate over an existing one. The old key is lost if the
+// provider fails, or the process ends, between the delete and the generate
+// that follows it.
 //
 // Returns the newly generated key wrapped in an OpaqueKey, or the provider's
 // types.SymmetricKey for a symmetric key.
@@ -272,6 +281,14 @@ func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttrib
 	}
 	if rotatesInPlace(c.backend.Type(), attrs.IsSymmetric()) {
 		return c.rotateInPlace(ctx, attrs)
+	}
+	if generatesNewVersion(c.backend.Type(), attrs.IsSymmetric()) {
+		// Generating would also create a key, so a name this keystore does
+		// not hold is refused here.
+		if _, err := c.storedKey(ctx, attrs); err != nil {
+			return nil, err
+		}
+		return c.generateForRotation(ctx, attrs)
 	}
 
 	if err := c.proveGeneration(ctx, attrs); err != nil {
@@ -322,8 +339,8 @@ func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 // version of the key under its name and leaves the old one alone when it
 // fails. The other providers delete the old key first, or do not rotate.
 //
-// AWS KMS rotates only symmetric keys. Azure Key Vault holds a symmetric key
-// as a secret, which its key rotation does not reach.
+// AWS KMS rotates only symmetric keys. For a symmetric key in Azure Key Vault
+// see generatesNewVersion.
 func rotatesInPlace(provider types.BackendType, symmetric bool) bool {
 	switch provider {
 	case types.BackendTypeGCPKMS, types.BackendTypeVault:
@@ -335,6 +352,14 @@ func rotatesInPlace(provider types.BackendType, symmetric bool) bool {
 	default:
 		return false
 	}
+}
+
+// generatesNewVersion reports whether the provider, asked to generate a key
+// under a name that exists, adds a version under that name and leaves the old
+// one alone when it fails. Azure Key Vault does so for a symmetric key, which
+// it holds as a secret.
+func generatesNewVersion(provider types.BackendType, symmetric bool) bool {
+	return provider == types.BackendTypeAzureKV && symmetric
 }
 
 // rotateInPlace has the provider rotate the key and returns the new version.
@@ -383,9 +408,14 @@ func (c *compositeBackend) proveGeneration(ctx context.Context, attrs *types.Key
 	if !attrs.IsSymmetric() {
 		// Nothing has this name yet. A provider that finds a key under it
 		// goes by a configured slot and not by the name, and would generate
-		// the temporary key over the old one.
-		if _, err := c.backend.GetKey(ctx, &temporary); err == nil {
+		// the temporary key over the old one. Any error but "not found"
+		// leaves open whether it would.
+		_, err := c.backend.GetKey(ctx, &temporary)
+		if err == nil {
 			return &ErrKeyOperation{Operation: "rotate key that is not found by name", KeyID: attrs.CN, Err: backend.ErrOperationNotSupported}
+		}
+		if !errors.Is(err, backend.ErrKeyNotFound) {
+			return &ErrKeyOperation{Operation: "look up temporary key during rotation", KeyID: temporary.CN, Err: err}
 		}
 	}
 
@@ -433,10 +463,15 @@ func (c *compositeBackend) generateForRotation(ctx context.Context, attrs *types
 // Helper Functions
 // ========================================================================
 
-// publicKey extracts the public key from a private key
+// publicKey extracts the public key from a private key. A provider that keeps
+// the private key to itself may return the bare public key in its place, as
+// Vault does; that is its own public half.
 func publicKey(priv crypto.PrivateKey) crypto.PublicKey {
-	if priv == nil {
+	switch pub := priv.(type) {
+	case nil:
 		return nil
+	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey:
+		return pub
 	}
 
 	type publicKeyer interface {
