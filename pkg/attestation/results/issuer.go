@@ -197,10 +197,15 @@ func signToken(key crypto.Signer, alg jose.SignatureAlgorithm, payload []byte) (
 // Results returns the unsigned result of each layer ar covers, hardware
 // first, stamped with the issuer, tenant and validity. Every layer of one
 // appraisal has jti <appraisal identifier>.<layer>: the appraisal
-// identifier is ar.ID, or one drawn for the call when ar has none.
+// identifier is ar.ID, or one drawn for the call when ar has none. A check
+// whose outcome is not one of the appraisal package's words is
+// ErrInvalidResult.
 func (i *Issuer) Results(tenant string, ar *appraisal.AttestationResult) ([]Result, error) {
 	if ar == nil {
 		return nil, ErrNoLayer
+	}
+	if err := checkOutcomes(ar.Checks); err != nil {
+		return nil, err
 	}
 	out := layerResults(ar)
 	if len(out) == 0 {

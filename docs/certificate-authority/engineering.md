@@ -1004,6 +1004,34 @@ gated on the underlying cause being the DAO's typed not-found, not any
 `certStore.GetCertificate` failure -- authorizes `initializeCA` to
 (re-)initialize.
 
+#### An endorsement intermediate whose key is stored without a certificate
+
+A hierarchy whose configuration gains the TPM endorsement intermediate gets
+it on the next `Load`: `provisionEndorsementIssuer` stores the key, then the
+certificate. When a step after the key fails (the serial, the issuance log,
+the audit write or the certificate store), `Load` returns that error and
+deletes the key it created, so the next start provisions again. It never
+deletes a key that was stored before the call.
+
+A process killed between the two writes cannot clean up. The next `Load`
+finds a key without a certificate and returns `ErrCAIncomplete`, because the
+stores look the same as those of an established intermediate that lost its
+certificate, and that one is never re-issued. The operator decides which case
+it is:
+
+- **The first provisioning was interrupted.** The endorsement intermediate
+  was only just added to the configuration and no start has succeeded since.
+  Its key never certified anything: remove that key from its key backend and
+  start again.
+- **The intermediate was in use.** A start with it has succeeded before.
+  Restore its certificate from a backup. Do not remove the key: EK
+  certificates it signed would no longer chain to a CA this node holds.
+
+`Load` holds the same per-root lock as `Init`, so two instances in one process
+never see each other's half-finished provisioning. Processes that share the
+stores can: the second returns `ErrCAIncomplete` while the first is between
+its two writes, and starts normally once the certificate is stored.
+
 ### Issued-key persistence (#751)
 
 `pkg/ca/ca_extensions.go`. A third sibling of `revocations/` and `crl/` in
