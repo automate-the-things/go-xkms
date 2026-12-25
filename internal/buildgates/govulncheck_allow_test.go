@@ -39,7 +39,11 @@ func fakeGovulncheck(args []string) int {
 		fmt.Fprintln(os.Stderr, "fake govulncheck: scan failed")
 		return 1
 	}
-	scan, err := fs.ReadFile(os.DirFS(govulncheckFixtures), os.Getenv("FAKE_GOVULNCHECK_JSON"))
+	dir := os.Getenv("FAKE_GOVULNCHECK_DIR")
+	if dir == "" {
+		dir = govulncheckFixtures
+	}
+	scan, err := fs.ReadFile(os.DirFS(dir), os.Getenv("FAKE_GOVULNCHECK_JSON"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fake govulncheck:", err)
 		return 1
@@ -180,6 +184,74 @@ func TestGovulncheckAllowScript(t *testing.T) {
 // passes no --allow-file or --today, is bound to the checked-in allowlist and
 // the current UTC date: GOVULNCHECK_ALLOW_FILE and GOVULNCHECK_TODAY in the
 // caller's environment cannot accept a reached id or revive an expired entry.
+// reachedTwiceScan is a scan with one id reached from two places, each with
+// its position, and a second id whose only frame carries no position.
+const reachedTwiceScan = `{"finding":{"osv":"GO-2026-6911","trace":[
+  {"module":"example.com/lib","package":"example.com/lib/transport","function":"Start","receiver":"*StreamableHTTP","position":{"filename":"transport/http.go","line":7,"column":1}},
+  {"module":"example.com/lib","package":"example.com/lib/client","function":"Dial","position":{"filename":"client/client.go","line":9,"column":2}},
+  {"module":"example.com/app","package":"example.com/app/pkg/a","function":"Open","receiver":"*Conn","position":{"filename":"pkg/a/a.go","line":41,"column":13}},
+  {"module":"example.com/app","package":"example.com/app/cmd","function":"main","position":{"filename":"cmd/main.go","line":5,"column":3}}]}}
+{"finding":{"osv":"GO-2026-6911","trace":[
+  {"module":"example.com/lib","package":"example.com/lib/transport","function":"Start","receiver":"*StreamableHTTP"},
+  {"module":"example.com/app","package":"example.com/app/pkg/b","function":"Run","position":{"filename":"pkg/b/b.go","line":88,"column":4}}]}}
+{"finding":{"osv":"GO-2026-7777","trace":[
+  {"module":"example.com/other","package":"example.com/other/pkg","function":"Parse"}]}}
+`
+
+// TestGovulncheckAllowScriptPrintsWhereReached: for every reached finding,
+// allowlisted or not, the gate prints the package, function and position in
+// the scanned module that reaches the vulnerable symbol. Printing a place
+// accepts nothing: the unlisted id still fails the gate.
+func TestGovulncheckAllowScriptPrintsWhereReached(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "scan.json"), []byte(reachedTwiceScan), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const vulnerable = "example.com/lib/transport.(*StreamableHTTP).Start"
+	placesOf6911 := []string{
+		"GO-2026-6911 reached at pkg/a/a.go:41:13 in example.com/app/pkg/a.(*Conn).Open, reaches " + vulnerable,
+		"GO-2026-6911 reached at pkg/b/b.go:88:4 in example.com/app/pkg/b.Run, reaches " + vulnerable,
+	}
+	for _, c := range []struct {
+		name  string
+		allow string
+		fail  bool
+		want  []string
+	}{
+		{
+			name: "an unlisted id fails and its place is printed", allow: allow6911, fail: true,
+			want: append([]string{
+				"GO-2026-7777 is reached and not allowlisted",
+				"GO-2026-7777 reached at an unknown position in example.com/other/pkg.Parse",
+			}, placesOf6911...),
+		},
+		{
+			name:  "allowlisted ids pass and their places are printed",
+			allow: allow6911 + "GO-2026-7777 2026-12-04 https://github.com/jeremyhahn/go-xkms/issues/2326\n",
+			want:  placesOf6911,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			allow := filepath.Join(t.TempDir(), "allow")
+			if err := os.WriteFile(allow, []byte(c.allow), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := govulncheckGate(t, "scan.json")
+			cmd.Env = append(cmd.Env, "FAKE_GOVULNCHECK_DIR="+dir)
+			cmd.Args = append(cmd.Args, "--allow-file", allow, "--today", "2026-11-20", "./...")
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != c.fail {
+				t.Fatalf("gate error = %v, want failure %v:\n%s", err, c.fail, out)
+			}
+			for _, w := range c.want {
+				if !strings.Contains(string(out), w) {
+					t.Errorf("the output lacks %q:\n%s", w, out)
+				}
+			}
+		})
+	}
+}
+
 func TestGovulncheckAllowScriptIgnoresEnvironment(t *testing.T) {
 	allow := filepath.Join(t.TempDir(), "allow")
 	if err := os.WriteFile(allow, []byte(allow6911), 0o600); err != nil {
