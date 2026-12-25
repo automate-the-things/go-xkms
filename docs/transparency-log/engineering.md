@@ -2,12 +2,12 @@
 
 > **Status: NORMATIVE** · Feature: `transparency-log` · Repo: `go-xkms` · Last verified: 2026-12-20
 
-This page covers the checkpoint format of the `transparency-log` SPEC row
-(owner ruling 122): `pkg/ca/checkpoint`. go-qrdb's verifiable-log type (go-qrdb #722) is in the
-go-qrdb release go-xkms pins (v0.58.7-alpha): `VlogClient`,
+This page covers the checkpoint format of the `transparency-log` SPEC row:
+`pkg/ca/checkpoint`. go-qrdb's verifiable-log type (go-qrdb #722) is in the
+go-qrdb release go-xkms pins (v0.59.1-alpha): `VlogClient`,
 `vlog.HeadSignerProvider` and `node.WithHeadSignerProvider`. The node CA's
-issuance log is wired (see [CA issuance log](#ca-issuance-log) below); the
-append verbs and the head signer over the CA key are not yet (plan:
+issuance log (see [CA issuance log](#ca-issuance-log) below) and the head signer
+over the CA key are wired; the append verbs are not yet (plan:
 `docs/plans/1601.md`). One blocker remains
 upstream: go-qrdb's head signer accepts only Ed25519 and ECDSA P-256, so until
 a go-qrdb release accepts every algorithm go-xkms offers and those an
@@ -266,3 +266,40 @@ The tests check:
 - malformed verifier keys and malformed checkpoints;
 - registry refusals, a concurrent `Register` under `-race`, and a custom
   Ed25519ph algorithm round trip.
+
+## Entry kinds
+
+`pkg/ca/tlog/entry.go` defines the three kinds go-xkms appends itself. Each
+entry is a JSON object with a `kind` field.
+
+| Kind | Log | Fields |
+|---|---|---|
+| `cert-issued` | `issuance` | `sha256` (of the certificate DER), `serial`, `profile`, `tenant` |
+| `image-signed` | `image-signing` | `image_digest`, `envelope_sha256`, `signer` (SHA-256 of the signing certificate DER) |
+| `revoked` | `revocation` | `serial`, `reason` |
+
+The node's CA also writes a `cert-issued` entry to its own log, `ca-issuance`,
+with the fields listed under [CA issuance log](#ca-issuance-log).
+
+### Planned entry kinds
+
+- `external`: appended by the layers above go-xkms, under the caller's SPIFFE
+  ID.
+- Manifest heads, manifest declarations and the revocation of each.
+- Validation-registry revisions.
+
+## Head signer
+
+`pkg/ca/tlog.HeadSignerProvider` implements go-qrdb's `HeadSignerProvider`. It
+returns a signer over the CA key, the same `crypto.Signer` that go-qrdb's
+`cakey.Provider` exposes. Today it signs with Ed25519 and ECDSA P-256 keys
+only. The SPEC row asks for every key go-xkms offers.
+
+## Verbs (planned)
+
+go-xkms will serve four verbs: append an entry, read the signed tree head, get
+an inclusion proof and get a consistency proof. Their new permissions follow
+go-qrdb's built-in role placement.
+
+go-quicbaas is a planned consumer. It appends its admissions, deployments and
+policy changes to the log.

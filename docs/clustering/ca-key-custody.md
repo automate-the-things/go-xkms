@@ -62,7 +62,7 @@ composition root supplies: the node-local data dir, the CA hierarchy config, the
 `KeyProtection` mode, the replicated (qrdb-routed) key and cert storage, the
 shared HSM backend, the TPM sealer and credential activator, and a
 `Bootstrapping` flag. Selection is a one-line config choice,
-`cluster.raft_enrollment.ca_key_strategy` (`pkg/config/config.go:934`); empty
+`cluster.raft_enrollment.ca_key_strategy` (`pkg/config/config.go:965`); empty
 selects `barrier`, and an unknown name fails with `ErrUnknownKeyStrategy`
 (`keystrategy.go:142-153`).
 
@@ -181,7 +181,7 @@ Each product supplies the same three things and gets identical behavior:
 2. **Delivery mount** — build `SecretDeliveryService` from
    `EnrollmentSecretStrategyOf(strategy).SecretProvider()` + the CA pool, and
    mount its handler on the node's server (xkmsd mounts it on the ACME mux at
-   `SecretDeliveryPath`, `cmd/xkmsd/acme.go:394-397`).
+   `SecretDeliveryPath`, `composeACMEHTTPRouter`, `cmd/xkmsd/acme.go:841-843`).
 3. **Joiner fetch** — after enrollment, read the TPM EK/AK material, fetch, and
    `ConsumeEnrollmentSecret` before the runtime CA is built.
 

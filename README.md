@@ -132,11 +132,11 @@ go-xkms serves the same operations over **six client interfaces**:
 | **Unix socket** | TLS over a unix socket | `xkms-data/xkms.sock` | Local administration; `xkmsctl`'s default |
 | **REST** | HTTPS | 8443/tcp | Web services, language-agnostic |
 | **gRPC** | gRPC/Protobuf over TLS | 9443/tcp | High-performance RPC |
-| **QUIC** | HTTP/3 over QUIC | 8444/udp | Low-latency, UDP-based |
+| **QUIC** | HTTP/3 over QUIC | 8443/udp (the REST port) | Low-latency, UDP-based |
 | **MCP** | JSON-RPC | 9444/tcp | Model Context Protocol |
 | **CLI** | `xkmsctl` | — | Interactive, scripts |
 
-Every transport is served from the same `Servicer` interface (`pkg/api/transport/servicer.go`), which is what keeps them in step. See [docs/architecture/api-specifications.md](docs/architecture/api-specifications.md) for per-protocol method coverage.
+Every transport is served from the same `Servicer` interface (`pkg/api/transport/servicer.go`), which is what keeps them in step. See [docs/architecture/api.md](docs/architecture/api.md) for per-protocol method coverage.
 
 ### Interface Examples
 
@@ -158,7 +158,7 @@ xkmsctl cert delete my-key
 
 # Admin Management (--method fido2 is the default; mtls is also supported)
 xkmsctl admin status
-xkmsctl admin create admin@example.com --display-name "Admin"
+xkmsctl admin create admin@example.com --email admin@example.com --display-name "Admin"
 xkmsctl admin create admin@example.com --method mtls --cert-file client.pem
 xkmsctl admin list
 xkmsctl admin get admin@example.com
@@ -246,11 +246,11 @@ keys, _ := client.ListKeys(ctx, &pb.ListKeysRequest{})
 
 **QUIC (HTTP/3 - low latency UDP-based):**
 ```bash
-# Same REST API over QUIC/HTTP3 (8444/udp)
-curl -k --http3 -H "Authorization: Bearer $TOKEN" https://localhost:8444/api/v1/keys
+# Same REST API over QUIC/HTTP3, on the REST port (8443/udp)
+curl -k --http3 -H "Authorization: Bearer $TOKEN" https://localhost:8443/api/v1/keys
 
 # Health check -- at the root, not under /api/v1
-curl -k --http3 https://localhost:8444/health
+curl -k --http3 https://localhost:8443/health
 ```
 
 ---
@@ -288,7 +288,7 @@ See [deploy/README.md](deploy/README.md) for systemd and OpenRC service installa
 ## Server Quick Start
 
 **xkmsd refuses to start with an insecure configuration.** Before serving, it
-checks `config.ComplianceGaps()` and exits if encryption-at-rest, TLS,
+checks `Config.ComplianceGaps()` and exits if encryption-at-rest, TLS,
 authentication or a CA is missing, or if CORS allows every origin — there is
 no override flag. The config below satisfies all of them. Nothing needs
 provisioning up front: the embedded CA mints the daemon's own TLS certificate
@@ -391,8 +391,13 @@ xkmsd init --config xkmsd.yaml \
   --hostname localhost
 ```
 
-It reports the SPKI pin of the server certificate, which is what clients use to
-pin their first connection. The default `--barrier-strategy` is `passphrase`;
+It writes the administrator's certificate and private key (`admin-cert.pem`,
+`admin-key.pem`), the ceremony CA bundle (`ca-bundle.pem`) and that CA's SPKI
+pin (`spki-pin.txt`) to the datastore directory, here `xkms-data/storage`, or
+to `--data-dir`. That bundle and pin belong to the CA of the administrator's
+client certificate, not to the server certificate; see the
+[init ceremony guide](docs/init-ceremony/user.md) for the pin clients use.
+The default `--barrier-strategy` is `passphrase`;
 `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` and `vault` are also
 available. Holder enrolment and Shamir custody are go-qrdb's own ceremony, run
 against the node. The default login factor for the administrator is `mtls` —
@@ -401,7 +406,8 @@ pass `--admin-factor` to enroll something else, such as a FIDO2 security key
 
 The canonical `XKMS_*` environment variables (`XKMS_SO_PIN`,
 `XKMS_BARRIER_STRATEGY`, `XKMS_HOSTNAME`, `XKMS_SANS`) are equivalent to the
-flags. Run `xkmsd init --help` for the full list.
+flags. `XKMS_PASSKEY_PIN` supplies the FIDO2 authenticator PIN, but prefer
+`--passkey-pin-stdin`. Run `xkmsd init --help` for the full list.
 
 ### 3. Start the Server
 
@@ -418,6 +424,16 @@ when set, overrides it. If the daemon
 exits immediately, read the `gaps` field in the error — each entry names the
 exact configuration key to turn on.
 
+With the `passphrase` strategy the daemon starts sealed and exits if nobody
+unseals it within 15 minutes (`barrier.sealed_window_timeout`). The unseal
+secret is the SO PIN, base64-encoded; success is HTTP 204:
+
+```bash
+printf '{"secret":"%s"}' "$(printf '%s' "$SO_PIN" | base64 -w0)" |
+  curl -k -X POST -H 'Content-Type: application/json' --data-binary @- \
+    https://localhost:8443/v1/barrier/unseal
+```
+
 ### 4. Verify the Server is Running
 
 ```bash
@@ -429,7 +445,9 @@ curl -k https://localhost:8443/health
 curl -k https://localhost:8443/health/ready
 
 # List keys via CLI (defaults to the unix transport and xkms-data/xkms.sock,
-# so run this from the same directory as the config)
+# so run this from the same directory as the config). The socket is TLS and
+# refuses anonymous callers: add --tls-cert, --tls-key and --tls-ca, or --token,
+# to these commands.
 xkmsctl key list
 
 # Generate a test key. The key ID is positional.
@@ -877,7 +895,7 @@ go-xkms/
 │   ├── tpm2/              # TPM2 implementation
 │   ├── ca/                # Certificate authority
 │   ├── acme/              # ACME
-│   ├── api/               # REST, gRPC, QUIC, MCP transports
+│   ├── api/               # REST (with HTTP/3), gRPC, MCP and unix transports
 │   │
 │   ├── encoding/          # PKCS#8 & PEM encoding
 │   ├── signing/           # Enhanced signer
@@ -1018,7 +1036,7 @@ go doc github.com/jeremyhahn/go-xkms/pkg/certstore
 
 Comprehensive documentation is available in the [docs/](docs/) directory, one directory per feature of [docs/SPEC.md](docs/SPEC.md):
 
-- [Architecture](docs/architecture/overview.md) - Overview of the system and its API surfaces
+- [Architecture](docs/architecture/architecture.md) - Overview of the system and its API surfaces
 - [Certificate Authority](docs/certificate-authority/architecture.md) - CA module, certificate lifecycle, and ACME
 - [Hardware Certificate Storage](docs/certificate-authority/engineering.md#hardware-certificate-storage--pkgstoragehardware) - Storing certificates in PKCS#11 and TPM2 modules
 - [Backend Guide](docs/crypto-backends/) - Backend-specific configuration and usage

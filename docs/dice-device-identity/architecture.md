@@ -202,8 +202,8 @@ id-tp-diceRootOfTrust (`pkg/attestation/dice/roottype.go:70-82`):
 | hardware | DER OID `1.3.6.1.4.1.29377.101.24.1` | clear |
 | software | DER OID `1.3.6.1.4.1.29377.101.24.2` | set |
 
-A software root anywhere in the ancestry makes the identity software-rooted
-(CA m452). A layer whose `notSecure` flag is set is a software root whatever
+A software root anywhere in the ancestry makes the identity software-rooted.
+A layer whose `notSecure` flag is set is a software root whatever
 its `vendorInfo` says, and so is a layer whose `vendorInfo` names software;
 the chain is hardware only when some layer names hardware and none is a
 software root (`roottype.go:126-197`). A chain that declares nothing, or whose
@@ -213,8 +213,8 @@ verifier that does not permit `NotSecure` refuses it with
 `ErrOperationalStateNotPermitted` even when only an embedded CA said so
 (`verify.go:512`).
 
-The root type is read only from a chain that verified to a trusted root
-(CA m452): an unauthenticated chain carries no DiceTcbInfo a verifier may
+The root type is read only from a chain that verified to a trusted root:
+an unauthenticated chain carries no DiceTcbInfo a verifier may
 believe. It comes from the certificates on the paths `x509.Verify`
 authenticated to a configured root and nothing else (`RootTypeFromPaths`,
 `roottype.go:157`); a certificate appended beside those paths is signed by no
@@ -222,8 +222,8 @@ one the verifier trusts, so its declaration — a hardware root, say — is neve
 read. Without a trusted root, or when the chain did not verify to one, the
 root type is `RootTypeUnreported` whatever the certificates declare. That
 includes device-attest-01's raw-key records, whose leaf is authenticated by
-the provisioned DeviceID key rather than by a root (`registry.go:193`); its
-endorsed DeviceID path reports one (`registry.go:218`). `attestation.Verifier`
+the provisioned DeviceID key rather than by a root (`registry.go:293`); its
+endorsed DeviceID path reports one (`registry.go:311`). `attestation.Verifier`
 anchors a `dice` statement through `dice.VerifyChain` (`verifier.go:317`),
 which handles the critical DiceTcbInfo that `crypto/x509` alone would refuse.
 `dice.Verify` puts the result on
@@ -233,7 +233,7 @@ carries it: `attestation.Result.RootType`, device-attest-01's
 it), and `sdk/go`'s `DICERootType`.
 
 Rejected: a claim inside measurements (273). The possession set
-{10, 256, 273} and the ruled 273 shape belong to the application's evidence,
+{10, 256, 273} and the required 273 shape belong to the application's evidence,
 and RFC 9711 has no root-type claim to borrow. DiceTcbInfo is the TCG's place
 for what the device's layer says about itself, and a verifier that does not
 know the go-xkms values still reads `notSecure` correctly.
@@ -325,10 +325,10 @@ with its own error:
 | the UCCS nonce is SHA-256 of this order's key authorization, compared in constant time | `ErrPossessionNonceMismatch` | `possession.go:392` |
 | the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:395` |
 
-The ACME finalize handler runs it for every `dice` record and then still runs
-`BindCSRKey`, the gate every format shares
-(`pkg/acme/server/handlers/device_attest.go:228-235`, called from
-`order_finalize.go:605`). A refusal is `badCSR`.
+The ACME finalize handler first runs `BindCSRKey`, the gate every format
+shares, and then runs this check for every `dice` record
+(`pkg/acme/server/handlers/device_attest.go:229-258`, called from
+`order_finalize.go:974`). A refusal is `badCSR`.
 
 A consequence of the identifier check: a `dice` order names one device and
 nothing else. An order that also asks for a DNS name, or for a second device,

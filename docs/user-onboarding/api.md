@@ -29,7 +29,7 @@ with, the same reason the pre-existing FIDO2/WebAuthn ceremony RPCs
 **MCP exclusion.** `BeginInviteRegistration`/`FinishInviteRegistration` are
 NOT exposed as MCP tools (`pkg/api/transport/mcp/transport.go` returns
 `ErrIdentityCeremonyExcluded` for both). This is the exact go-xkms#193
-ruling already applied to `BeginRegistration`/`FinishRegistration`: MCP
+decision already applied to `BeginRegistration`/`FinishRegistration`: MCP
 holds no state to correlate a Begin call with its matching Finish call, and
 an agent-facing tool surface must not mint sessions or enroll credentials.
 `GetInvite` and `ActivateInvitePIV` are single calls, but xkmsd does not

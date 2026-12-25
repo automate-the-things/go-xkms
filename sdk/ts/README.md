@@ -1,7 +1,7 @@
 # @go-xkms/sdk (TypeScript)
 
 The TypeScript SDK for go-xkms: a framework-free **REST client** for the
-entire xkmsd HTTP surface, the **WebAuthn wire bridge** (go-webauthn
+xkmsd HTTP API, the **WebAuthn wire bridge** (go-webauthn
 base64url JSON ⇄ browser BufferSource), and — on the separate
 `@go-xkms/sdk/ssh-console` subpath — a framework-agnostic **embedded SSH
 console** client (xterm.js + the go-xkms console WebSocket protocol), reusable
@@ -38,10 +38,17 @@ try {
 ```
 
 Domain clients: `health`, `capabilities`, `auth`, `backends`, `keys`, `certs`,
-`seal`, `frost`, `pin`, `piv`, `ca`, `cluster`, `tenants`, `passwords`,
+`seal`, `frost`, `pin`, `piv`, `ca`, `tenants`, `passwords`,
 `oidcCredentials`, `platform`, `tpmPolicies`, `credentials`,
-`factors`, `users`, `ssh`. Every request/response type mirrors the Go
+`signingKeys`, `attestation`, `users`, `ssh`. There is no crypto-policy client.
+Every request/response type mirrors the Go
 DTO json tags exactly; Go `[]byte` members are standard-base64 strings.
+
+`keys.versions` lists, enables, disables, retires and rotates key versions
+(`list`, `enable`, `disable`, `retire`, `enableAll`, `disableAll`, `rotateAll`).
+
+Failed calls throw `XkmsApiError` (the server answered with an error) or
+`XkmsNetworkError` (no answer).
 
 Named TPM policies (PCR-bank capture, approval lifecycle, auto-unseal, and
 the keys/sealed objects bound to them) are `tpmPolicies` — see
@@ -96,6 +103,20 @@ refreshed), `google`, `microsoft`, `okta`, `auth0`, `keycloak`.
   `parseRequestOptions`, `encodeAttestationResponse`,
   `encodeAssertionResponse` bridging the browser credential API.
 
+### Password vault in the browser
+
+- **Passkeys.** `enrollVaultPasskey({ status, label, userName })` creates a
+  passkey and returns the credential for `passwords.vaultEnroll`;
+  `unlockVaultPasskey(factors)` returns the unlock credential. Both need the
+  WebAuthn PRF extension and user verification, and work only on a page the
+  vault's relying party serves (`relyingPartyServes`). They throw
+  `VaultPasskeyPrfUnsupportedError` or `VaultPasskeyUnavailableError`.
+- **Browser extension.** `detectXkeyExtension()` reports whether the xKey
+  extension answers on this page. `unlockWithXkey(keyFactorFingerprints(factors))`
+  asks it to unlock the vault with a PIV, certificate or TPM factor; the page
+  learns only whether that worked. It throws `XkeyExtensionUnavailableError` or
+  `XkeyBridgeError`.
+
 ## SSH console
 
 The console is a **client-side** terminal, and it lives on its own subpath so
@@ -140,8 +161,10 @@ running in the client-side host app:
 | **text** `{"type":"resize","rows":R,"cols":C}` | client→server | window resize |
 | **text** `{"type":"error","message":"..."}` | server→client | error |
 | **text** `{"type":"exit"}` | server→client | session ended |
+| **text** `{"type":"hostkey","host":"...","key_type":"...","fingerprint":"...","known":false,"mode":"confirm"}` | server→client | the SSH server's host key; `mode` is `confirm` or `notify` |
+| **text** `{"type":"hostkey-response","accept":true}` | client→server | the answer to a host key in `confirm` mode |
 
-The pure helpers `parseControl` / `encodeResize` implement the text-frame
+The pure helpers `parseControl`, `encodeResize` and `encodeHostKeyResponse` implement the text-frame
 encoding and are tested independently of the DOM.
 
 ## Build & test

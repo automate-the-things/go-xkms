@@ -177,7 +177,7 @@ re-checks a claims set against a reference without verifying the chain again.
 | `ErrNonceClaimLength` | The echoed nonce is shorter than 8 bytes, so it establishes no freshness. |
 | `ErrMalformedClaimsSet` / `ErrDuplicateClaim` | The claims set is not one this verifier can read in full — a duplicate claim key, an indefinite-length or tagged encoding, trailing bytes. |
 | `ErrUnsupportedKeyType` | A device certificate carries something other than ECDSA P-256. The hardware holds P-256 only. |
-| `ErrOperationalStateNotPermitted` | The device declared a state you did not permit. The message names which. A software root on any certificate of the verified path counts as `notSecure` (CA m452). |
+| `ErrOperationalStateNotPermitted` | The device declared a state you did not permit. The message names which. A software root on any certificate of the verified path counts as `notSecure`. |
 | `ErrUnknownTcbInfoField` / `ErrUnknownOperationalFlag` | The device sent something this verifier cannot read. Refused rather than ignored — an unread claim is not a claim you can rely on. |
 | `ErrUeidMismatch` | The device is not the one `ExpectedUeid` names. |
 | `ErrUeidNotFound` | `RequireUeid` or `ExpectedUeid` was set and the leaf states no identifier in either place. |
@@ -267,7 +267,7 @@ an `AttestedKey` whose `Format` is `deviceattest01.FormatDICE`.
 | Finalize refusal (`badCSR`) | What happened |
 |-----------------------------|---------------|
 | `ErrPossessionCSRMalformed` | The request is not exactly what the template writes: an ordinary CSR, a subject, an extra extension, attribute or claim, a non-critical extension, a claims set without its ueid or measurements, an identifier that is not the claims set's ueid, another curve. |
-| `ErrPossessionMeasurementsShape` | The measurements claim (273) is not the ruled shape: not one `[258, CoSWID]` entry, not one file `"app"` with a sha-256 32-byte hash, a required CoSWID field (tag-id, tag-version, software-name, tag-creator entity) missing or of the wrong CBOR type, another field, or not core deterministic CBOR. Their values are the producer's and are not compared. Also `ErrPossessionCSRMalformed`. |
+| `ErrPossessionMeasurementsShape` | The measurements claim (273) is not the required shape: not one `[258, CoSWID]` entry, not one file `"app"` with a sha-256 32-byte hash, a required CoSWID field (tag-id, tag-version, software-name, tag-creator entity) missing or of the wrong CBOR type, another field, or not core deterministic CBOR. Their values are the producer's and are not compared. Also `ErrPossessionCSRMalformed`. |
 | `ErrPossessionSignatureInvalid` | The signature does not verify under the request's key. |
 | `ErrPossessionKeyMismatch` | The request is for a key other than the one the device attested. |
 | `ErrPossessionNonceMismatch` | The request was signed for another order's challenge. |

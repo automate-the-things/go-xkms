@@ -2,7 +2,7 @@ services:
   # Unified server (all protocols)
   xkms-server:
     # `docker compose build` is unsupported here — see
-    # Dockerfile.compose-build-unsupported and docs/deployment/docker.md
+    # Dockerfile.compose-build-unsupported and docs/deployment/engineering.md
     # ("Building Images"). Build with `make docker-build-server` (or
     # `docker-build-all`); this image: tag is what that target produces.
     build:
@@ -38,7 +38,7 @@ services:
   # REST-only server
   xkms-rest:
     # `docker compose build` is unsupported here — see
-    # Dockerfile.compose-build-unsupported and docs/deployment/docker.md
+    # Dockerfile.compose-build-unsupported and docs/deployment/engineering.md
     # ("Building Images"). Build with `make docker-build-rest` (or
     # `docker-build-all`); this image: tag is what that target produces.
     build:
@@ -73,7 +73,7 @@ services:
   # gRPC-only server
   xkms-grpc:
     # `docker compose build` is unsupported here — see
-    # Dockerfile.compose-build-unsupported and docs/deployment/docker.md
+    # Dockerfile.compose-build-unsupported and docs/deployment/engineering.md
     # ("Building Images"). Build with `make docker-build-grpc` (or
     # `docker-build-all`); this image: tag is what that target produces.
     build:
@@ -105,7 +105,7 @@ services:
   # QUIC-only server
   xkms-quic:
     # `docker compose build` is unsupported here — see
-    # Dockerfile.compose-build-unsupported and docs/deployment/docker.md
+    # Dockerfile.compose-build-unsupported and docs/deployment/engineering.md
     # ("Building Images"). Build with `make docker-build-quic` (or
     # `docker-build-all`); this image: tag is what that target produces.
     build:
@@ -137,7 +137,7 @@ services:
   # MCP-only server
   xkms-mcp:
     # `docker compose build` is unsupported here — see
-    # Dockerfile.compose-build-unsupported and docs/deployment/docker.md
+    # Dockerfile.compose-build-unsupported and docs/deployment/engineering.md
     # ("Building Images"). Build with `make docker-build-mcp` (or
     # `docker-build-all`); this image: tag is what that target produces.
     build:

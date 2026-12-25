@@ -3,8 +3,8 @@
 > **Status: NORMATIVE** · Feature: `confidential-vm-provider` · Repo: `go-xkms` · Last verified: 2026-11-24
 
 This proof is PARTIAL: 7 rows are GAP. go-enclave PR #504 deletes go-enclave's
-`backends/tpm` module. Owner ruling 1234 (Tenant order DS-10492) allows that
-deletion only once go-xkms gives written proof that its provider has
+`backends/tpm` module. That
+deletion is allowed only once go-xkms gives written proof that its provider has
 equivalent behaviour and tests. This document is that proof. Rows marked
 EQUIVALENT or N/A are covered below; the deletion must not rely on any row
 marked GAP (rows 7, 14, 15, 16, 19, 20, 22).

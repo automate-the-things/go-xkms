@@ -40,8 +40,9 @@ chain and POSTs. `deviceattest01.EncodeAttestationRequest` builds the payload
 (`ACMEEncodeDeviceAttestRequest` in `sdk/go/acme`).
 
 The server anchors the alias certificate in the **device's provisioning
-record**, never in a root pool alone: a DICE alias is signed by the key it
-carries, so on its own it vouches for nothing. The embedder that owns
+record**, never in a root pool alone: a DICE alias is signed by the
+device's DeviceID key, which is the key it carries or the key that certified it,
+so on its own it vouches for nothing. The embedder that owns
 enrollment injects a `deviceattest01.DeviceResolver` through
 `TrustAnchors.Devices` (`ACMEDeviceResolver` in `sdk/go/acme`).
 `TrustAnchorVerifier` looks the alias's UEID up in it — 34 lowercase hex digits,
@@ -96,8 +97,8 @@ the `permanentIdentifier` otherName `hex(ueid)` and a critical
 measurements}`
 ([architecture.md](architecture.md#possession-at-finalize-the-device-signs-a-fixed-template)).
 The order's identifier is `permanent-identifier` / `hex(ueid)`. The ACME
-finalize handler runs `VerifyPossessionCSR` and then `BindCSRKey` for a `dice`
-record (`pkg/acme/server/handlers/device_attest.go:228-235`); any other request
+finalize handler runs `BindCSRKey` and then `VerifyPossessionCSR` for a `dice`
+record (`pkg/acme/server/handlers/device_attest.go:229-258`); any other request
 is `badCSR`, so a `dice` order names one device and nothing else. The UCCS
 extension and every other requested extension stay off the certificate: the
 handler issues with the attested `permanentIdentifier` alone
@@ -124,7 +125,7 @@ a `dice` record without one was never anchored in a registry and its finalize is
 DiceTcbInfo — hardware, software, or unreported
 ([architecture.md](architecture.md#the-root-of-trust-is-hardware-or-software-and-the-chain-says-which)) —
 and is persisted with it too (`entities.DeviceAttestation.RootType`, stored as
-its number: 0 unreported, 1 hardware, 2 software). Under CA m452 it is read
+its number: 0 unreported, 1 hardware, 2 software). It is read
 only from the certificates on the path that verified to a configured trusted
 root, so a raw DeviceIDKey record, whose leaf no root authenticates, reports
 unreported; only the DeviceIDCertificate path reports hardware or software. A

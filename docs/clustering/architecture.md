@@ -65,17 +65,14 @@ Cluster status, membership and membership changes have exactly one surface:
 go-qrdb's own control plane, which the embedded node serves itself on its TLS
 Unix socket with zero xkms-authored handlers (xkms only maps
 `protocols.unix` and `unix.socket_path` onto the node,
-`pkg/server/qrdb_node.go:85-89`), plus the embedded node's admin-plane
+`pkg/server/qrdb_node.go:93-97`), plus the embedded node's admin-plane
 `GET /peers`. `xkmsctl cluster
 status|members|add|remove` and `xkmsctl rebalance ...`
 (`cmd/xkmsctl/cluster.go`, `rebalance.go`) drive it as a qrdb SDK client over
 gRPC or the Unix socket. go-qrdb's `AdminService`/`RebalanceService` RPCs
 answer.
 
-xkms re-hosts none of it. The former `GET /api/v1/cluster/status` and
-`GET /api/v1/cluster/members` REST routes, their servicer methods and the web
-console's Cluster page proxied go-qrdb's reads through xkms and were removed:
-go-xkms extends go-qrdb and never duplicates it.
+xkms re-hosts none of it: go-xkms extends go-qrdb and never duplicates it.
 
 The one cluster call xkms makes itself is leader-endpoint resolution for the
 not-leader redirect. `xkms.ClusterClient`
@@ -97,7 +94,8 @@ reports it, and the web console's dashboard shows it as "clustered" or
 | Build-tag dispatch (standalone vs. clustered `newQRDBNode`) | `pkg/server/qrdb_node_standalone.go` (`!raft`), `qrdb_node_cluster.go` (`raft`); shared logic in `pkg/embeddednode` | go-xkms |
 | Inter-node Raft mTLS provisioning (4-tier precedence) | `Server.resolveRaftMTLS` (`pkg/server/qrdb_node_cluster.go`) | go-xkms (composes the runtime CA / TPM attestation xkms owns) |
 | Cluster CA key custody strategies (`barrier` / `hsm` / `tpm-kek`) | `pkg/trust/clusterca`, wired by `pkg/server/cluster_ca_strategy.go` | go-xkms (strategy toolkit re-exported via `sdk/go/clusterca` for the rest of the stack) |
-| Leader wait, cluster advertisement | `Server.waitForClusterLeader`, `startClusterAdvertiser` (`pkg/server/qrdb_node.go`, `cluster_advertise.go`) | go-xkms |
+| Leader wait | `Server.waitForClusterLeader` (`pkg/server/qrdb_node.go`) | go-xkms |
+| Cluster advertisement | go-qrdb's embedded node (`pkg/cluster/advertise.go` in go-qrdb) | **go-qrdb** |
 | Not-leader → redirect translation per transport | `pkg/api/rest/errors.go`, `pkg/api/grpc/errors.go`, `pkg/xkms/errors.go` | go-xkms |
 | Cluster admin / rebalance control plane (status, membership, shard stats) | go-qrdb's `AdminServicer`/`RebalanceServicer`, registered by `pkg/server/qrdb_control_plane.go` | **go-qrdb** implements; go-xkms registers it onto its own listeners |
 | `xkmsctl cluster` / `xkmsctl rebalance` | `cmd/xkmsctl/cluster.go`, `rebalance.go` | go-xkms CLI, speaking the qrdb SDK client directly |
@@ -115,7 +113,7 @@ boot (raft build, cluster.enabled=true):
   → qrdbnode.NewClusteredNode(..., WithClusterCAKeyProvider(TrustedCA)
     unless operator PEM files are configured; bound in initializeCA)
   → waitForClusterLeader (30s, 250ms poll) before the server reports ready
-  → startClusterAdvertiser publishes this node's API endpoints
+  → the embedded go-qrdb node publishes this node's API endpoints
 
 joiner enrolls over ACME enroll-01 (raft_enrollment.acme.enabled):
   joiner fetches the anchor (raft_enrollment.bootstrap)
@@ -177,9 +175,9 @@ For a redirect to be actionable, a client must be able to turn "the leader is
 replica N" into a dialable address. Each node publishes its own
 client-facing API endpoints into the cluster registry, keyed by protocol
 (`rest`, `grpc`, `quic`, `mcp` — never the Unix socket, which is meaningful
-only on the node that owns it). Values come from the node's own
-configuration (`cluster.advertise_host` plus each enabled protocol's
-configured port), never derived from the Raft address by port arithmetic.
+only on the node that owns it). go-qrdb builds
+them from the embedded node's own settings: the host of `raft_address` and
+the ports of the protocols that node serves. go-xkms has no setting for them.
 When no concrete host is available the node advertises nothing rather than
 an address no client can dial. `xkmsctl cluster members` surfaces these
 endpoints per replica.
@@ -210,8 +208,6 @@ certificates is a separate design surface from Raft membership itself. See
   served by the embedded node behind go-qrdb's authentication chain, which
   carries xkms's session-JWT authenticator; an anonymous call answers
   `Unauthenticated` on every transport (`pkg/server/unified_api_e2e_test.go`).
-  The former plaintext Unix control plane, which trusted filesystem
-  permissions alone, was removed.
 - **A joiner's claimed address is not its cluster identity.** The ACME
   `permanent-identifier` is client-declared. enroll-01 proves a TPM holds
   the key, not that the TPM belongs at that address. So the node URI is

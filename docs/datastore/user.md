@@ -4,16 +4,20 @@
 
 ## What this is
 
-Every persistent thing `xkmsd` owns — keys, users, certificates, audit
-records — is written through one global datastore, chosen once when the
-server is configured. This page is for the operator making that choice; it
+Almost everything persistent that `xkmsd` owns — keys, users, certificates,
+product audit records — is written through one global datastore, chosen once
+when the server is configured. This page is for the operator making that choice; it
 is not something an end user or API caller interacts with directly.
 
-Unlike older releases, there is no way to configure a subsystem to skip the
-datastore: `xkmsd` always stores through it, so encryption-at-rest (the
-barrier), RBAC's identity plane, and (when enabled) Raft replication apply
-uniformly to everything the server persists — nothing is written to disk in
-the clear or outside the barrier by default.
+No setting makes a subsystem skip the datastore. Encryption at rest (the
+barrier), RBAC's identity plane and, when enabled, Raft replication apply to
+everything stored in it.
+
+A few files stay outside the datastore: the PIN state in
+`<datastore.path>/pin`, the ACME server's own audit log file, and the files
+the server needs before the datastore opens. The files themselves
+are not replicated. See
+[engineering.md](engineering.md#genuinely-pre-datastore-material).
 
 ## Choosing the local engine
 

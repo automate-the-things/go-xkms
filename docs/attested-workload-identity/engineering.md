@@ -97,3 +97,10 @@ A Pod also gets the Kubernetes projected service-account token for its cluster's
 - It does not serve the SPIFFE Workload API socket.
 - It does not issue an identity to a unit on a node with no affirming result when the tenant requires the condition, by any path.
 - It does not give a Pod an IP or DNS name in its certificate; serving certificates for Kubernetes components are `kubernetes-pki`.
+
+## attested-workload-identity
+
+The detail behind the `attested-workload-identity` row of [SPEC.md](../SPEC.md).
+
+- Algorithms are negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)); default: an `ECDSA` key on `P-256`.
+- The certificate's public key digest is listed in the service's manifest head, and the `tp-attestationEvidence` extension cites the head digest beside the result identifier.

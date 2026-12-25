@@ -240,8 +240,9 @@ records after N days would be worse than one that grows.
   logger with its fields and actor, no identity folds onto the system tenant,
   and a sink failure surfaces as `*qrdbsdk.AuditGateError`.
 
-- **Transport** — `pkg/api/rest/handlers_transport_audit_test.go`; `pkg/api/grpc/service_transport_audit_test.go`,
-  `service_authz_test.go` (`TestAuthz_AuthorizeAuditWriteFailureFailsRequest`).
+- **Transport** — `pkg/api/rest/handlers_auth_audit_test.go` (PIV login and logout),
+  `pkg/api/rest/host_audit_test.go` (`TestNewHostServer_AuditLoggerRecordsRefusal`);
+  `pkg/api/grpc/service_authz_test.go` (`TestAuthz_AuthorizeAuditWriteFailureFailsRequest`).
 - **Subsystem audit** — `pkg/seal/audit_test.go`, `platform_sealer_test.go`
   (`TestPlatformSealer_{Seal,Unseal}_AuditWriteFailureFailsOperation`);
   `pkg/acme/server/handlers/audit_e2e_test.go` (one test per newly emitted
@@ -275,10 +276,39 @@ records after N days would be worse than one that grows.
   proving both that the wired logger receives the record and that a failing
   logger refuses the operation, end to end from that entry point.
 
-`handlers_transport_audit_test.go` and its gRPC counterpart are the ones that
-matter most: they assert that operations reaching the service through a
-transport are audited, which is what catches a new route added without an audit
-call.
+`handlers_auth_audit_test.go` and `service_authz_test.go` cover the transports:
+a login, a logout and an authorization decision are recorded, and the request
+fails when the audit write fails. A new route needs its own audit test.
+
+## authz-xkey-uid0 (planned)
+
+The requirement in full behind the `authz-xkey-uid0` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- xkey authorizes over go-qrdb's identity and RBAC through go-xkms `sdk/go`'s
+  go-qrdb re-export and writes its audit events to go-qrdb's audit store; xkey
+  keeps no local authorizer.
+- Audit reads are authorized for the go-qrdb identity bound to the request
+  context against `audit:read`; a missing authorizer, a missing identity or a
+  denial refuses with a typed error; the uid-0 `IsAdmin` is removed (#1605).
+- Its audit store is `QRDBStore` over go-qrdb's audit sink: the in-process
+  ring at start-up and, once the data dir opens with the barrier unsealed,
+  `BarrierSink`, which hash-chains each record over its plaintext and persists
+  it through the barrier, so the audit trail is sealed under the barrier key
+  at rest; with no barrier nothing is persisted.
+- Open decision: the production GUI never gets an enabled authorizer or
+  identity; `initLocalKeyStore` builds the service through `AutoInitialize`
+  (no RBAC authorizer) and the Wails context binds no go-qrdb identity, so the
+  desktop app refuses every audit read, until the identity the desktop user
+  carries is decided (signed-in go-qrdb user or a local system identity).
+
+Test once decided:
+
+- An authorized audit read through App init.
+
+Parent: `authz-tenant-iam`.
+
+Seams: consumes go-qrdb (identity, RBAC, audit store) through go-xkms
+`sdk/go`'s go-qrdb re-export.
 
 ## Observability
 

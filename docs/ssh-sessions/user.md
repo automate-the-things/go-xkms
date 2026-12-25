@@ -72,7 +72,7 @@ through the SDK re-exports (`sshsdk.NewProfileStore` /
 never need to import `pkg/ssh/profile` or `pkg/ssh/sessions` directly:
 
 ```go
-store, _ := sshsdk.NewProfileStore(backend)
+store, _ := sshsdk.NewProfileStore(daos) // daos: the *qrdbsdk.DAOFactory of an open datastore
 store.Add(&sshsdk.Profile{
     Name: "prod-app01", FolderPath: "work/prod",
     Host: "app01.example.com", Port: 22, User: "deploy",

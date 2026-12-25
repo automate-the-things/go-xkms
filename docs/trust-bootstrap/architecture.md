@@ -184,10 +184,10 @@ suite selector, so a client built through it can only ever offer Noise_NK
 (go-xkms#436). Its lower layer, `noiseboot.Client`, already negotiates both
 suites. `ModeNoise` therefore composes the lower layer directly — the same
 primitive the listener side composes — and owns the ~15 lines of response
-decoding the facade used to. This is the one place in the stack that does so.
+decoding itself. This is the one place in the stack that does so.
 The right fix is upstream (go-truststrap#51: give the facade the fields its own
 lower layer has); when it lands, `fetchNoise` returns to pass-through and the
-composition here is deleted. For the same reason `ModeAuto` no longer delegates
+composition here is deleted. For the same reason `ModeAuto` does not delegate
 to go-truststrap's Auto dispatcher, whose Noise arm is built from that facade:
 the walk over the method order lives here and runs this package's single-mode
 fetchers, so the Noise arm under `ModeAuto` is the composed client. The order,
@@ -200,7 +200,7 @@ before it, the Noise bootstrap sent a bare Noise message 1. Upstream lists
 "strip the header and speak the old wire" among the downgrade attacks it
 deliberately defends against, so there is no silent fallback and an
 un-upgraded peer is refused. Adding a shim here to accept the old wire would
-reintroduce exactly the downgrade upstream closed. Owner-ruled: clean
+reintroduce exactly the downgrade upstream closed. Decided: clean
 integration, both bootstrap ends move together.
 
 ## Reporting the listener's own identity is a separate, reversed-trust capability (go-xkms#632)

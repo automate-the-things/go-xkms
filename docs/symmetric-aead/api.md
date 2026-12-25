@@ -44,8 +44,7 @@ not only the node that saw the first request (go-xkms#1201). The error wraps
 `aead.ErrNonceReuse` and is reported as `409 Conflict` (gRPC `AlreadyExists`,
 the MCP JSON-RPC duplicate code) through the shared
 `apierrors.AEADSentinelClasses` table (`pkg/api/apierrors/tables.go`) every
-transport's `mapKeyOpError` consults (go-xkms#1223); it used to fall through
-to the catch-all `500`. A bounded nonce tracker that has reached capacity
+transport's `mapKeyOpError` consults. A bounded nonce tracker that has reached capacity
 wraps `aead.ErrNonceTrackerFull` and is reported as `503 Service Unavailable`
 (gRPC `ResourceExhausted`) through the same table — that bound is on the
 in-memory tracker's own entry count, not on the persistent store. Leave
@@ -59,7 +58,7 @@ phone's symmetric backend is refused outright with
 `backend.ErrCallerNonceNotSupported` (`400 Bad Request` / `InvalidArgument` /
 MCP Invalid params): those backends' remote encryption service manages nonce
 generation itself and exposes no parameter to accept a caller's choice, so a
-supplied nonce used to be silently dropped rather than honored (go-xkms#1223).
+supplied nonce cannot be honored.
 
 Response (`EncryptResponse`, `types.go:182-189`):
 
@@ -74,20 +73,19 @@ Request (`DecryptRequest`, `types.go:191-207`) adds `ciphertext`, `tag`, and
 `TagSize` used to encrypt) to the same field set; `mode` must match the mode
 used to encrypt. Response is `{"plaintext": "<base64>"}`.
 
-Note that `EncryptRequest`/`DecryptRequest` have no `"ecb"` value documented
-in the REST field comments even though the backend implements
-`types.CipherModeECB` — confirm against
-[`../key-management/api.md`](../key-management/api.md) and the handler
-source (`pkg/api/rest/handlers.go:786-905`) before depending on ECB over
-REST; this document does not claim it is wired through every transport
-identically without checking that transport's own type definitions.
+`mode` also accepts `ecb`. REST (`pkg/api/rest/handlers.go:591`, `:672`) and
+gRPC (`pkg/api/grpc/service.go:704`, `:754`) pass `mode` to the service
+unchanged. The service counts `ecb`, `cbc` and `cbc-pad` as modes without
+authentication (`nonAEADMode`, `pkg/xkms/servicer_crypto.go`).
 
-## GCM nonce mode is not a request field
+## GCM nonce mode is not an encrypt request field
 
 `types.GCMNonceMode` (`GCMNonceModeExplicit`/`GCMNonceModeRandom`) is
 resolved internally by `pkg/crypto/aead.NewGCMForFreshEncrypt` based on the
-process's own FIPS posture and whether the caller supplied a nonce — it is
-never a request parameter a client sets. A client that always leaves `nonce`
+process's own FIPS posture and whether the caller supplied a nonce. A client
+does not set it on `Encrypt`. The REST answer reports it as `gcm_nonce_mode`,
+and the client sends that value back unchanged on `Decrypt`. A client that
+always leaves `nonce`
 empty on `Encrypt` gets `GCMNonceModeRandom` automatically under
 `GODEBUG=fips140=only` and `GCMNonceModeExplicit` (server-generated, but
 still the caller-nonce-shaped construction) otherwise; supplying a

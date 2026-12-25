@@ -106,10 +106,9 @@ tenant's issuer of that name (go-quicbaas#1993). A nil `store` returns
 **`CATCGEnrollment`** —
 `VerifyTCG_CSR_IDevIDBytes(packedCSR []byte, sigAlg x509.SignatureAlgorithm) (blob, secret, plain []byte, err error)`.
 The `TPM2_MakeCredential` challenge is built in software
-(`tpm2.NewCredentialChallenge`, `tpm2.ActivationKeyName`); this method no
-longer calls `ca.getTPM()` and no longer requires `SetTPM` to have been
-called (go-xkms#798) -- `EnrollDevice` (the full IAK/IDevID issuance path)
-still does, for `SignTCGCSRIDevID`.
+(`tpm2.NewCredentialChallenge`, `tpm2.ActivationKeyName`); this method does
+not call `ca.getTPM()` and does not require `SetTPM` -- `EnrollDevice` (the
+full IAK/IDevID issuance path) does, for `SignTCGCSRIDevID`.
 
 **TCG DevID certificate conformance** (`tcg.go`, `tcg_oids.go`,
 `tcg_devid_name.go`, `san.go`) — the IDevID and IAK certificates
@@ -425,8 +424,8 @@ Overlay-profile invariants:
 ### Fleet agent claim
 
 The fleet agent claim marks a certificate as issued to a fleet agent. Only the
-issuing call stamps it; it is never copied from a CSR (go-xkms#1686, CA m1077
-(1)). go-quicbaas's fleet enrolment row (go-quicbaas#1821) consumes it through
+issuing call stamps it; it is never copied from a CSR (go-xkms#1686).
+go-quicbaas's fleet enrolment row (go-quicbaas#1821) consumes it through
 `sdk/go`.
 
 The claim is `tp-fleetAgent`, OID 1.3.6.1.4.1.29377.101.25. It is a private
@@ -444,7 +443,7 @@ A standard form was considered first. None fits:
 |---|---|
 | SPIFFE ID URI SAN | An X.509-SVID carries exactly one URI SAN (X.509-SVID §2), already used for the workload's identity. The SPIFFE kind is chosen by the caller and CSR URIs are copied, so it cannot be issuer-only. |
 | Extended key usage (RFC 5280 §4.2.1.12) | An EKU states what the key may be used for, and the issuance profile owns the EKU extension. Being a fleet agent is a role of the subject, not a purpose of the key. |
-| Subject OU | OU[0] is the tenant (ruling 62(a)), and the other OUs come from the CSR. |
+| Subject OU | OU[0] is the tenant, and the other OUs come from the CSR. |
 | subjectDirectoryAttributes (RFC 5280 §4.2.1.8) | RFC 5280 says it is not recommended as an essential part of the profile, so relying parties need not process it. |
 
 | Symbol | Purpose |
@@ -514,7 +513,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   when it already names the tenant. An empty tenant is refused with
   `ErrTenantRequired`; the system tenant's own certificates name
   `qrdbsdk.SystemTenantID`. `qrdbsdk.TenantFromClientCert` reads the tenant
-  back when the certificate has no SPIFFE tenant SAN. The tenant is the
+  back only when the certificate's SPIFFE SAN names the same tenant. The tenant is the
   request's, never one the CSR asserts:
   - `SignCSR`/`IssueCertificate*` through the `issueSignedSpec` funnel
     (`pkg/ca/ca.go:2018`) take `SignOptions.TenantID` / `CertificateRequest.TenantID`;
@@ -532,17 +531,24 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   - the PIV slot self-signed certificate (`GeneratePIVKey` and
     `SelfSignExistingPIVKey`) the caller's tenant, or the system tenant without
     an identity (`buildAndStoreSelfSigned`, `pkg/xkms/piv_manager.go:901`);
+  - the PIV login factor's enrollment certificate the enrolling tenant (`Enroll`,
+    `pkg/factor/piv/factor.go`), and the decoy certificates answered for an
+    unknown user the tenant of the holder they imitate
+    (`pkg/factor/piv/decoy.go`);
+  - a tenant's go-qrdb login CA certificate its own tenant
+    (`pkg/server/tenant_ca_keyprovider.go`, which sets the OU itself);
   - the xkmsd bootstrap listener certificate the system tenant, and a persisted
     one without it is regenerated (`ensureBootstrapCert`,
     `pkg/server/unified_tls.go:267`);
   - a hybrid (classical + ML-DSA) leaf certificate the caller's `tenantID`,
     stamped on the working copy before the first signature, and an empty
     tenant is refused with `ErrTenantRequired` (`CreateHybridCertificate`,
-    `pkg/ca/hybrid.go:146-153`); a hybrid CA template keeps its subject;
+    `pkg/ca/hybrid.go:146-153`); a hybrid CA template for a tenant is
+    stamped the same way, and one with no tenant keeps its subject;
   - ACME issuance is in [acme-issuance](../acme-issuance/engineering.md#invariants).
 
-  Not stamped: CA hierarchy certificates (roots, intermediates, subordinate
-  CAs, per-tenant ACME roots), whose subject names the CA; the TCG LAK, whose
+  Not stamped: the system CA hierarchy (roots, intermediates, subordinate
+  CAs), whose subject names the CA; the TCG LAK, whose
   subject must be empty; and the FIDO2 attestation profile, which rewrites the
   subject to WebAuthn §8.2.1's fixed OU after the tenant is required; and the
   virtual-authenticator attestation CSR
@@ -681,11 +687,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
 - **TCG TPM attributes are subjectAltName directoryName entries, never
   standalone extensions.** tcg-at-tpmManufacturer, tpmModel and tpmVersion
   are attribute types, not extension identifiers; an extension under one of
-  those OIDs is read by nothing. An EK certificate once recorded its
-  manufacturer that way, and every IDevID enrollment of a TPM endorsed here was
-  refused with `ErrTCGEKManufacturerUnknown`. The standalone encoders
-  (`CreateTPMManufacturerExtension`, `CreateTPMModelExtension`,
-  `CreateTPMVersionExtension`) were removed with it.
+  those OIDs is read by nothing.
 - **The device serial number lives in the subject, the device model under
   tcg-at-platformModel.** Neither belongs under tcg-at-tpmModel or
   tcg-at-tpmVersion, which name the TPM's own model and firmware version.
@@ -994,7 +996,7 @@ under the YAML field `key_type`, which the struct tag does not bind) failed
 restart, and `initializeCA` silently re-ran `Init`, minting a new
 self-signed root certificate (new serial, new validity window; the key
 itself was often reused because `getOrGenerateCAKey` is get-or-generate) on
-every `xkmsd run` over the same data directory. This invalidated every
+every `xkmsd` start over the same data directory. This invalidated every
 certificate issued from the previous root and every client's pin to it.
 
 **The contract going forward:** an identity's key attributes must resolve
@@ -1051,7 +1053,7 @@ A real failure at any cleanup step (`keyStore.DeleteKey`,
 typed error and joined with `errors.Join` into `RevokeCert`'s return rather
 than discarded; the revocation record itself is already durable by the time
 cleanup runs, so a cleanup failure never leaves a certificate un-revoked
-(go-xkms#687, go-xkms#751). `RevokeCert` no longer calls
+(go-xkms#687, go-xkms#751). `RevokeCert` does not call
 `keyStore.DeleteCert`: the keystore's own certificate side is never
 populated for issued certificates — only `ImportCertificate` /
 `ImportCertificatePEM` call `keyStore.SaveCert`, and only best-effort — so
@@ -1219,3 +1221,35 @@ Issuance and revocation emit audit records through `pkg/audit`
 (see [`../audit-log/`](../audit-log/engineering.md)); every request carries a
 correlation ID. Certificate lifetimes and CRL generation are exposed through
 `pkg/metrics`.
+
+## authz-tenant-ou
+
+The detail behind the `authz-tenant-ou` row of [SPEC.md](../SPEC.md). The
+issuing paths that stamp the tenant, and the certificates that are not
+stamped, stand under [Invariants](#invariants). They also include caller-named
+CSRs (`pkg/ca/subordinate.go`) and SPIFFE SVIDs (`pkg/ca/service_adapter.go`),
+both through `issueSignedSpec`.
+
+- `Issuer.Template` refuses, before signing, a tenant issuance whose finished
+  subject, or raw subject, lacks the tenant OU (`CheckOwnerOU`,
+  `ErrOwnerOUMissing`). The tests stand in `pkg/ca/owner_ou_issuer_test.go`.
+- The ACME admin tenant root and intermediate CAs carry the tenant OU in both
+  the certificate subject and the request subject
+  (`pkg/acme/admin/tenant_service.go`), so the check admits them with no
+  exemption. The test stands in `pkg/acme/admin/tenant_ca_owner_ou_test.go`.
+- The exemptions follow the certificate kind (`OwnerOUKindFor` and `Exempt` in
+  `pkg/ca/owner_ou.go`): the FIDO2 attestation profile, the TCG LAK
+  certificate, and the system root, intermediate and subordinate CA
+  certificates. The virtual-authenticator attestation CSR keeps the OU
+  `Authenticator Attestation`, fixed by WebAuthn Level 2 §8.2.1.
+
+Open: confirmation of these exemptions in the row.
+
+Parent: `authz-tenant-iam`.
+
+## ca-ek-anchors
+
+The detail behind the `ca-ek-anchors` row of [SPEC.md](../SPEC.md).
+
+- The PEM paths of `TCGConfig` seed the store at start and are no separate pool.
+- A CA built with no persisted store builds the in-memory store from the same configuration.

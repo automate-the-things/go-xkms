@@ -85,27 +85,16 @@ guarantees.
 
 ## Rejected alternatives
 
-- **Wiring persistence inside `pkg/tpm2` only.** `pkg/tpm2.Params` (formerly
-  documented here as `pkg/tpm2.Config`) carried a `SignerStore` field
-  (`pkg/tpm2/tpm.go`) that nothing read — the most direct place to "finish"
-  `SaveSignature` for TPM2 alone. Rejected: the company standard for a new
-  behavior on a multi-backend interface is a complete implementation for
-  every backend in the same change, and TPM2 is one of eight. The field was
-  dead config with the move described below already superseding its would-be
-  purpose, so it was deleted rather than left as an unread field for a future
-  change to trip over (go-xkms#724 review).
-- **Leaving the generic signer/signature store under `pkg/tpm2/store`.** The
-  first cut of this feature did exactly that: `SignerStore`'s implementation
-  was already backend-agnostic (`storage.Backend` in, `qrdbsdk.GenericDAO`
-  out — the same pattern `pkg/acme`, `pkg/staticpw` and `pkg/trust/clusterca`
-  use against their own unrelated `storage.Backend` instances), so only its
-  package path was wrong, and `pkg/xkms` importing `pkg/tpm2/store` compiled
-  and passed every test. Rejected on review anyway: a new
+- **Wiring persistence inside `pkg/tpm2` only.** Rejected: a new behavior on a
+  multi-backend interface is implemented for every backend in the same change,
+  and TPM2 is one of eight.
+- **Leaving the generic signer/signature store under `pkg/tpm2/store`.** `SignerStore`'s
+  implementation is backend-agnostic (`storage.Backend` in,
+  `qrdbsdk.GenericDAO` out). Rejected: a
   `pkg/xkms` → `pkg/tpm2/store` dependency for code that is not TPM-specific
   misrepresents ownership regardless of whether it compiles, and the
-  `pkg/tpm2/store` package itself mixed genuinely TPM-specific code (blob and
-  PCR-policy storage) with this generic part in the same directory. Moved to
-  `pkg/signing/store` instead — this package, alongside the pre-existing
+  `pkg/tpm2/store` package holds TPM-specific code (blob and
+  PCR-policy storage). It is in `pkg/signing/store` instead, alongside the pre-existing
   `pkg/signing` (the `crypto.Signer` wrapper with `BlobCN`-aware
   `SignerOpts`) — leaving `pkg/tpm2/store.SignerOpts` (the *different*,
   TPM-specific type with the same name, carrying `Backend`/`PSSOptions` for

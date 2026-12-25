@@ -111,7 +111,7 @@ lives in `pkg/attestation/purpose.go` as methods on the one `Verifier`:
   `NewVerifier` option (`verifier.go:79`). It backs the purpose-pooled checks
   with a `truststore.TrustStore` plus an optional loader of compiled-in roots.
 - `WithRevocation(source)` (`purpose.go:96`) sets the Android attestation
-  certificate revocation status list (ruling 180). `VerifyAndroidAttestation`
+  certificate revocation status list. `VerifyAndroidAttestation`
   refuses a verifier without one (`ErrNoRevocationSource`, `purpose.go:175`)
   and checks every certificate of the presented and the verified chain, the
   pool anchor included (`purpose.go:213`); a listed certificate fails with
@@ -149,7 +149,7 @@ hardware-held device key against an `AndroidDeviceTrust`, which holds the
 roots, an `android.ApplicationMatcher` and the `Revocation` status list
 source. It also moved out of xkey in go-xkms#1548. A trust without a
 `Revocation` source is refused with `ErrNoRevocationSource`
-(`android_device.go:86`, ruling 180). In order it calls:
+(`android_device.go:86`). In order it calls:
 
 - `ParseDERChain` (`android_device.go:124`);
 - `android.VerifyKeyAttestation` with `android.DeviceVerifyOptions`
@@ -305,15 +305,15 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
 values a platform will measure after an update, from a signed CoRIM, for
 [tpm-policies](../tpm-policies/architecture.md#branch-update-from-signed-reference-values)
 branch updates. The CoRIM is verified first with `VerifySigned`
-(`pkg/attestation/refvalue/refvalue.go:287`); the prediction trusts only a
+(`pkg/attestation/refvalue/refvalue.go:530`); the prediction trusts only a
 manifest that verification returned.
 
 - **Final values.** A reference value without an environment class index is
   a final PCR value (`Manifest.PCRDigests`,
-  `pkg/attestation/refvalue/refvalue.go:177`) and replaces the PCR as stated.
+  `pkg/attestation/refvalue/refvalue.go:204`) and replaces the PCR as stated.
 - **Components.** A reference value whose environment class carries an index
-  is a `Component` (`refvalue.go:215`; `Manifest.ComponentDigests`,
-  `refvalue.go:225`): its measurement key is the PCR and its index the event's
+  is a `Component` (`refvalue.go:351`; `Manifest.ComponentDigests`,
+  `refvalue.go:466`): its measurement key is the PCR and its index the event's
   ordinal within that PCR, counted from 0 without `EV_NO_ACTION` events.
   The node's boot event log is checked against the live PCRs with
   `VerifyEventLog` (`pkg/attestation/evidence/eventlog.go:435`), then replayed
@@ -339,9 +339,7 @@ its history: the go-quicbaas lineage enters at merge `9a146f6d7`. The
 Appraiser (`verifier.go`) is carried over from `3a7666548`, the container
 appraisal (`container.go`) from `ff9f87846` and the host appraisal
 (`host.go`) from `39847dfeb`; the tenant-scoped store (`store.go`) was
-written here for the move (`e0953c105`). go-quicbaas is to re-export the
-package; no tagged go-quicbaas does yet (v0.16.1-alpha requires go-xkms
-v0.49.0-alpha, which predates the move).
+written here for the move (`e0953c105`).
 
 - **Store.** `NewStore` (`pkg/attestation/appraisal/store.go:87`) keeps
   endorsements and reference values in the qrdb DAO database `attestation`,
@@ -416,14 +414,14 @@ v0.49.0-alpha, which predates the move).
   unix, REST, QUIC, gRPC, MCP and embedded; USB answers `ErrNotSupported`. The
   eight permissions are self-scoped (`pkg/apimodule/module_scopes.go`), like
   the signing-key verbs, because the service binds every call to the
-  caller's tenant. See [`api.md`](api.md#attestation-verifier).
+  caller's tenant. See [`api.md`](api.md#endorsements-reference-values-and-quote-appraisal).
 
 ## Repository signing keys
 
 A tenant's images and signed CoRIM verify under its release key,
 `appraisal.ReleaseSigningKeyID` (`"release-signing"`,
 `pkg/attestation/appraisal/signing_keys.go:31`), unless a binding names
-another tenant key for the repository (#1697, owner ruling 134). The
+another tenant key for the repository (#1697). The
 binding changes which key a signature must be by, not which roots a
 certificate chains to.
 
@@ -487,41 +485,41 @@ certificate chains to.
 
 A device appraised once, at enrollment, says nothing about the device an
 hour later. `pkg/attestation/continuous` re-attests enrolled devices and
-publishes each verdict (docs/SPEC.md:81). The composing product runs the
+publishes each verdict (docs/SPEC.md, row `continuous-attestation`). The composing product runs the
 engine in process; no transport serves a verdict verb. A remote re-attest
-verb is withheld pending a scope ruling, and reading stored verdicts back
+verb is withheld pending a scope decision, and reading stored verdicts back
 is a library call.
 
-- **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
+- **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:198)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
   with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1027).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
-  (pkg/attestation/continuous/engine.go:274) compares the public key of the
+  (pkg/attestation/continuous/engine.go:288) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
-  (pkg/attestation/continuous/engine.go:37) names for the device; a quote
+  (pkg/attestation/continuous/engine.go:38) names for the device; a quote
   from another device's key is an unverified verdict.
 - **Baseline from the enrolment record.** The engine appraises against the
   reference values `EnrolledKeys.ReferenceValues` names for the device and
   overwrites whatever baseline the collected request names, so a device
   cannot pick another of its tenant's baselines.
-- **On a schedule.** `Engine.Run` (pkg/attestation/continuous/engine.go:331)
-  makes one `Pass` (pkg/attestation/continuous/engine.go:299) per `Interval`
+- **On a schedule.** `Engine.Run` (pkg/attestation/continuous/engine.go:345)
+  makes one `Pass` (pkg/attestation/continuous/engine.go:313) per `Interval`
   tick of an injected `Ticker`: every enrolled device of every tenant the
   `Inventory` lists, once. Tests drive the ticker by hand; nothing sleeps.
 - **No silent skip.** A failed collection, a failed appraisal call or
   evidence that fails appraisal is still a `Verdict`
-  (pkg/attestation/continuous/engine.go:62) with `Verified=false` and a
-  `Cause` (pkg/attestation/continuous/engine.go:77). The cause is one of the
+  (pkg/attestation/continuous/engine.go:63) with `Verified=false` and a
+  `Cause` (pkg/attestation/continuous/engine.go:78). The cause is one of the
   stable `Cause*` phrases (`collection failed`, `enrolled key not found`,
   `appraisal failed`, `timeout`, ...); backend error text goes only to
   `Config.Logger`, never into a verdict.
 - **Stored per tenant.** `Store.SaveVerdict`
-  (pkg/attestation/continuous/store.go:103) keeps every verdict in the
+  (pkg/attestation/continuous/store.go:104) keeps every verdict in the
   `attestation_verdicts` DAO of the appraisal database, keyed under the
   tenant's scope prefix like the appraisal records;
-  `Store.ListVerdicts` (pkg/attestation/continuous/store.go:308) and
-  `Store.LatestVerdict` (pkg/attestation/continuous/store.go:411) read one
+  `Store.ListVerdicts` (pkg/attestation/continuous/store.go:309) and
+  `Store.LatestVerdict` (pkg/attestation/continuous/store.go:412) read one
   device of one tenant only; the latest is the newest appraisal by `At`,
   not the last write. The composing product builds the store on its
   own DAO factory (sdk/go `NewAttestationVerdictStore`); no go-xkms host

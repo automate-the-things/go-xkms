@@ -16,7 +16,7 @@
 #   make docker-build-server   make docker-build-rest
 #   make docker-build-grpc     make docker-build-quic
 #   make docker-build-mcp      make docker-build-all
-# See docs/deployment/docker.md ("Building Images") for details.
+# See docs/deployment/engineering.md ("Building Images") for details.
 FROM alpine:3
 ARG MAKE_TARGET=docker-build-all
-RUN echo "error: 'docker compose build' is not supported for docker-compose.production.yml; run 'make ${MAKE_TARGET}' instead (see docs/deployment/docker.md)" >&2 && exit 1
+RUN echo "error: 'docker compose build' is not supported for docker-compose.production.yml; run 'make ${MAKE_TARGET}' instead (see docs/deployment/engineering.md)" >&2 && exit 1

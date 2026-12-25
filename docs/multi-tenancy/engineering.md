@@ -189,7 +189,7 @@ a code change.
 - **Concurrency.** Tenant scoping is per-request context; barrier operations for
   different tenants are independent.
 - **Import/export is tenant-scoped at the wrapper, not per transport.**
-  `xkms.TenantScopedBackend` implements `xkms.ImportExporter` and stamps the
+  `xkms.TenantScopedBackend` implements the backend import and export methods and stamps the
   tenant on every attribute set, so BYOK import, wrapped export and raw
   material export address the tenant's namespace the same way `GetKey` does.
   Callers must never reach the capability through `KeyProvider()`, which

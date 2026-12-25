@@ -6,8 +6,8 @@
 
 1. Write `xkmsd.yaml` (storage, seal strategy, relying party) with
    `datastore.path` set to the durable directory, the same one step 2 passes
-   as `--data-dir` (here `/var/lib/xkms`), so `xkmsd init` and `xkmsd run`
-   share one datastore and `xkmsd run` accepts the administrator's
+   as `--data-dir` (here `/var/lib/xkms`), so `xkmsd init` and `xkmsd`
+   share one datastore and `xkmsd` accepts the administrator's
    certificate (the ceremony root init wrote joins its client CAs).
    `--data-dir` is only the fallback for an empty `datastore.path` and the
    directory init writes its artifacts to.

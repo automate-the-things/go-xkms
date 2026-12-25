@@ -42,22 +42,22 @@ Unexported but load-bearing, all in `pkg/config/load.go`:
 
 | Symbol | Contract |
 |---|---|
-| `New(cfg *config.Config, opts ...Option) (*Server, error)` (`pkg/server/server.go`) | Calls `cfg.Validate()` first, before any filesystem or storage touch. A failure is returned as `*ErrServiceInit{Service: "configuration"}` wrapping `Validate`'s typed error. `Validate` also normalizes `cfg` in place (defaults `Storage.Backend` to `"pebble"`, `Storage.QRDB.Transport` to `"embedded"`, `Cluster.ShardID` to `1`), so every subsystem `New` initializes afterward sees the normalized values. |
-| `config.Config.LoopbackDesktop` (`pkg/config/config.go`, `yaml:"-"`) | Pure embedder signal, unreachable from any config file/env/flag. Set only by `pkg/server/loopback.desktopConfig`, which forces `Protocols.REST` on for the 127.0.0.1-only desktop engine listener. `Validate` reads it to skip, for that one launch shape, the `datastore.mode "standalone"` + `tls.enabled` requirement `NetworkServing` otherwise imposes on any REST-enabled config — no other check is affected. |
+| `New(cfg *config.Config, opts ...Option) (*Server, error)` (`pkg/server/server.go`) | Calls `cfg.Validate()` first, before any filesystem or storage touch. A failure is returned as `*ErrServiceInit{Service: "configuration"}` wrapping `Validate`'s typed error. `Validate` also normalizes `cfg` in place (defaults `Datastore.Engine` to `"pebble"`, `Datastore.Mode` to `"standalone"` and, with clustering on, `Cluster.ShardID` to `1`), so every subsystem `New` initializes afterward sees the normalized values. |
+| `config.Config.LoopbackDesktop` (`pkg/config/config.go`, `yaml:"-"`) | Pure embedder signal, unreachable from any config file/env/flag. Set only by `pkg/server/loopback.desktopConfig`, which forces `Protocols.REST` on for the 127.0.0.1-only desktop engine listener. `Validate` reads it to skip, for that one launch shape, the `datastore.mode "standalone"` + `tls.enabled` requirement `NodeServing` otherwise imposes on any config with a transport on — no other check is affected. |
 
 ## Invariant — `Server.New` always validates
 
 Before go-xkms#666, `config.Load` called `Validate`, but `server.New` did not
 call it itself — a caller that built `*config.Config` by hand (an embedder,
 or a test) could reach `New` with a configuration `Load` would have refused,
-including an empty `storage.path` that a PIN-manager or TPM2-backend code
+including an empty `datastore.path` that a PIN-manager or TPM2-backend code
 path then resolved directly against the filesystem (`Storage.Path + "/pin"`,
 pre-#666), reaching the filesystem root when the path was empty. `New` now
 calls `cfg.Validate()` unconditionally as its first action, so `config.Load`
 callers and hand-built-`*config.Config` callers get the identical fail-closed
 check; there is no path through `New` that skips it. `initializePINManager`
 and `initializePasswordStore` (`pkg/server/server.go`) additionally guard
-`storage.path` directly and use `filepath.Join`, for defense in depth if
+`datastore.path` directly and use `filepath.Join`, for defense in depth if
 either is ever reached without going through `New`.
 
 ## Invariants
@@ -108,15 +108,16 @@ either is ever reached without going through `New`.
 8. **A field this package removes is gone outright, not deprecated in
    place.** There is no reader that still parses a retired key so an old
    config file "still works" — an old key is simply unknown, and this
-   package's config loaders ignore unknown YAML/JSON keys (go-xkms#35 removed
+   package's config loaders ignore unknown YAML/JSON keys. Two removed keys
+   are the exception: `barrier.passphrase` and `acme.reuse_tls` are refused
+   with `RemovedFieldError`, from the file or the environment (go-xkms#35 removed
    `config.NoiseBootstrapConfig`'s four `static_key_*` / `p256_static_key_*`
    fields this way: the bootstrap static keys are barrier-sealed, persisted-
    file, or generated — see
    [`../trust-bootstrap/engineering.md`](../trust-bootstrap/engineering.md)
    §Configuration for that custody decision, which this file does not own).
-9. **Network serving is the unified API server.** `NetworkServing` is true
-   when any of `protocols.rest`, `grpc`, `quic` or `mcp` is on
-   (`pkg/config/config.go:346`); the Unix socket never counts. Such a
+9. **Serving is the unified API server.** `NodeServing` (`pkg/config`) is true
+   when any of `protocols.unix`, `rest`, `grpc`, `quic` or `mcp` is on. Such a
    configuration must set `datastore.mode: standalone`, because the embedded
    qrdb node's multi-protocol server owns those ports, and `tls.enabled`,
    because its transports are TLS-only; `Validate` refuses either omission
@@ -132,8 +133,9 @@ either is ever reached without going through `New`.
 viper reads the YAML into a map before mapstructure decodes it with
 `TagName = "yaml"`. Two consequences differ from a direct `yaml.Unmarshal`:
 
-- map keys are lowercased (the only map-typed field, `attestation.formats`, is
-  matched case-insensitively by its consumer, so nothing changes);
+- map keys are lowercased (the map-typed fields are `attestation.formats`,
+  which its consumer matches case-insensitively, `webauthn.tenant_hosts`,
+  `acme.policy.identifier_challenge_types` and `trust.scopes`);
 - an unquoted scalar such as `0660` is a YAML integer, so a
   string field receives `"432"`. The shipped configurations quote such values;
   operators must too;
@@ -171,15 +173,13 @@ viper reads the YAML into a map before mapstructure decodes it with
   including a value built directly in Go (e.g. via
   `types.NewLiteralSecretValue`) and only later placed somewhere the walker
   reaches. There is no config-file, environment, or CLI-flag way to give one
-  of these fields a literal secret any more; every one must be a
+  of these fields a literal secret; every one must be a
   `credential://<name>` reference resolved through the qrdb credential
   store. `types.SecretValueBytes` mirrors this: it is a thin borrow over an
   *already-resolved* enclave, and refuses (with
   `*types.SecretReferenceUnresolvedError`) a configured field whose enclave
   is still empty — including a bare literal — rather than falling back to
-  `Raw`, which was go-xkms#654's original divergence from the contract
-  above. The former `types.SecretValueSet` helper is deleted for the same
-  reason it is dispensable: in the pointer-based field model, "is this
+  `Raw`. "Is this
   configured" is answered by the field itself (`field != nil`), not a
   resolution-dependent wrapper.
 
@@ -310,8 +310,8 @@ adds the CA's own bundle to that union, not in place of it
 empty or `none` `tls.client_auth` (`pkg/config/config.go:1671-1675`).
 `Config.Validate` also refuses `tls.enabled` with `tls.client_auth` none or
 unset when the auth chain accepts mTLS (`config.go:1659-1664`;
-`AuthConfig.usesMTLS`, `config.go:445`: type `mtls`, the `mtls` flag, or a
-composite with `mtls` or the default methods), so the administrator `xkmsd
+`AuthConfig.usesMTLS`, `pkg/config/config.go:453`: type `mtls`, or a composite with
+`mtls` or the default methods; the `auth.mtls` flag alone does not count), so the administrator `xkmsd
 init` provisions is asked for its certificate; the shipped
 `configs/xkmsd.yaml` sets `client_auth: verify`. Pinned by
 `TestShippedConfigRequestsAdminClientCert`,
@@ -321,6 +321,10 @@ init` provisions is asked for its certificate; the shipped
 `tls.prefer_server_ciphers` and `tls.watch_cert_files` are parsed
 (`config.go:413`, `:416`) but read by nothing: certificates are not reloaded
 when the files change.
+
+The unified API server's TLS configuration (`pkg/server/unified_tls.go`) sets
+a TLS 1.3 minimum and does not read `tls.min_version`, `tls.max_version` or
+`tls.cipher_suites`.
 
 ## Errors
 
@@ -346,9 +350,66 @@ with `errs.Wrapped{Msg: "failed to listen on <addr>"}`.
 | `pkg/server` `TestResolveConfigSecrets_ResolvesReferenceAcrossConfig` | a `credential://` reference anywhere in the config resolves in the same pass, alongside untouched literal/empty fields elsewhere |
 | `pkg/server` `TestResolveConfigSecrets_UnresolvableReferenceFailsClosed`, `TestResolveConfigSecrets_UnresolvableCredentialReference` | a reference the registry claims but cannot fetch fails with the typed `*ErrConfigSecretResolution` |
 | `pkg/server` `TestResolveClusterCAKeyPassphrase_*`, `TestRegisterPhoneBackend_ResolvableCredentialReference` | the CA/cluster/phone call sites read an already-resolved field through `types.SecretValueBytes` alone, no per-field `Resolve` of their own |
-| `pkg/server` `TestNew_EmptyStoragePath_RejectedBeforeAnyFilesystemWrite` | `New` refuses an empty `storage.path` before any subsystem touches the filesystem; nothing is created under the working directory |
+| `pkg/server` `TestNew_EmptyStoragePath_RejectedBeforeAnyFilesystemWrite` | `New` refuses an empty `datastore.path` before any subsystem touches the filesystem; nothing is created under the working directory |
 | `pkg/server` `TestNew_InvalidConfig_RejectedWithTypedError`, `TestNew_ValidConfig_Succeeds` | `New` wraps any `Validate` failure as `*ErrServiceInit{Service: "configuration"}`, and still constructs normally for a configuration `Validate` accepts |
 | `pkg/server` `TestConfig_Validate_LoopbackDesktopExemptsNetworkServingRequirements`, `TestConfig_Validate_LoopbackDesktopDoesNotExemptOtherRESTConfigs` | `Config.LoopbackDesktop` skips the network-serving requirement for exactly the loopback desktop launch shape, and only that shape |
 | `pkg/server/loopback` `TestDesktopConfig_ForcesLoopbackRESTOnly`, `TestLaunch_BindsLoopbackOnly` | `desktopConfig` sets `LoopbackDesktop`, and a real loopback launch still succeeds through `New`'s `Validate` call |
 
 Run: `make test-config`, `make test-server`, `go test ./cmd/xkmsd/ ./pkg/api/grpc/`.
+
+## HTTP/3 listener switch (planned)
+
+SPEC row `http3-listener-switch` (#2653), not built yet: today HTTP/3 always
+runs on the REST port (invariant 9). `rest.http3` will have the flag and
+environment forms that the configuration precedence gives every key, and the
+configuration reference will document it.
+
+Acceptance:
+
+- A started xkmsd with REST on and `rest.http3: false` owns no UDP socket on the
+  REST port and answers REST without `Alt-Svc`.
+- With `rest.http3: true` the QUIC client still reaches it.
+- The default configuration behaves as before.
+
+## Configuration on go-qrdb's system (planned)
+
+SPEC row `product-configuration`, not built yet: the sections above describe the
+loader that runs today. The slices, the key inventory and the reasons are in
+[plans/3605.md](../plans/3605.md).
+
+**Declaring a key.** A key is a field of go-xkms's configuration struct, with the
+tags go-qrdb's registry reads: the name (`yaml`, snake case), the default, the
+scope (`node` or `cluster`) and when a change applies (`restart` or `live`). The
+struct is registered beside go-qrdb's. A field with no scope fails a test, and so
+does a name that go-qrdb also declares.
+
+**Names.** The file says `seal` and `raft`, not `barrier`, `cluster` and
+`datastore.path`, and the environment follows (`XKMS_SEAL_STRATEGY`). A go-xkms
+section that is the same thing as a go-qrdb one (`server`, `tls`, `logging`) is
+removed. A setting that is go-xkms's own has its own name. The first slice is the
+inventory of every go-xkms key that is a go-qrdb key under another name.
+
+**Cluster keys.** They are read, set, cleared and rolled back through go-qrdb's
+settings service. The deployment-wide default of a per-tenant value is a cluster
+key.
+
+**Tools.** `xkmsctl` and `acme-client` use the same registry and loader with node
+keys only and no store. The PKCS#11 module uses the loader with the environment as
+its only source. The daemon moves first, the tools second.
+
+**Replaced, each when its slice lands:**
+
+- the loader in `pkg/config/load.go`;
+- the code that copies go-xkms keys onto go-qrdb's configuration, in
+  `pkg/server/qrdb_node.go` and `pkg/embeddednode`;
+- the loaders of `acme-client` and `xkmsctl`;
+- the PKCS#11 module's environment block.
+
+**Acceptance:**
+
+- xkmsd starts from a file that uses go-qrdb's key names, and refuses a file that
+  uses a removed name, naming the key.
+- A cluster key set through the API is the value on every node after a restart
+  with a different file.
+- No package in go-xkms constructs a configuration loader.
+- A host test registers its own struct and prefix through `sdk/go` alone.

@@ -8,8 +8,8 @@ authorization checks beside go-qrdb's one IAM/RBAC model.
 
 Audit of main at e108af114 (2026-12-23, go-qrdb v0.59.1-alpha): items 1-6
 shipped to main with #2680, #2739 and #2919; every line reference in the
-table is to that commit, plus this branch's
-`TestNewServer_ServiceDecidesForeignTenantOnHostTarget`.
+table is to that commit, plus
+`TestNewServer_ServiceDecidesForeignTenantOnHostTarget`, which #3730 added.
 
 | # | Item | State | Evidence |
 |---|---|---|---|
@@ -18,7 +18,7 @@ table is to that commit, plus this branch's
 | 3 | A tenant-bound caller naming another tenant's users and roles is refused by go-qrdb, answered as Tenant not found on REST | MET | `TestTenantBinding_ForeignTenantRefusedAsNotFound` pkg/acme/admin/tenant_binding_test.go:131; `TestTenantHandlers_ForeignTenantAnswersNotFound` :724 |
 | 4 | `CreateUser` in a named foreign tenant is go-qrdb's decision on that tenant, on every path, whatever the own-tenant RBAC setting. `authorizeTenant` (pkg/xkms/service.go:561) refuses it when no target authorizer is wired, and otherwise asks the target authorizer for `users:create` on the named tenant before the users client runs; the users client then enforces go-qrdb's tenant boundary on what the target admits. xkmsd wires the host's target authorizer onto the service it composes (`wireServiceAuthorization` pkg/server/rbac_node.go:54), and the module's self-built service gets it in `hostStores` whatever authorizer the host set | MET | pkg/xkms/servicer_user.go:158 (`authorizeAudited`); `TestCreateUser_ForeignTenantRefusedWithoutTarget`, `TestCreateUser_ForeignTenantDecidedByTarget`, `TestCreateUser_ForeignTenantRBACDisabled` pkg/xkms/servicer_user_tenant_authz_test.go:20, :35, :62; `TestWireServiceAuthorization_DaemonForeignCreateAskedOfHostTarget`, `TestWireServiceAuthorization_NoHostTargetRefusesForeignCreate` pkg/server/service_tenant_target_test.go:78, :141; `TestNewServer_ServiceDecidesForeignTenantOnHostTarget` :111 (xkmsd's production constructor: the host's own authorizer decides, by go-qrdb's self-scope rule) |
 | 5 | gRPC `CreateUser` forwarding `req.TenantId` (pkg/api/grpc/service_user.go:61) does not let a system-tenant admin create a user in another tenant, and answers go-qrdb's refusal as the caller's | MET | `createUserErrorCode` pkg/api/grpc/service_user.go:258 maps `CrossTenantDeniedError` to `PermissionDenied` (was `Internal` before #2919); `TestCreateUser_CrossTenantDeniedIsPermissionDenied` pkg/api/grpc/service_user_cross_tenant_test.go:60 (mapping); `TestCreateUser_CrossTenantRealNodeRefused` :94 (admitting target, real go-qrdb users client, provisioned tenant-b: refused, and tenant-b lists no such user) |
-| 6 | The same holds over REST and MCP, past an admitting target authorizer | MET | `TestHandleCreateUser_CrossTenantDeniedIsForbidden` pkg/api/rest/user_handlers_invite_authz_test.go:65 and pkg/api/mcp/handlers_user_invite_authz_test.go:59 (the users client receives the create; its refusal is answered 403 / Forbidden); `TestHSMDeviceNode_AdminCannotCreateUserInAnotherTenant` pkg/server/hsm_device_tenant_test.go:32 on a real node |
+| 6 | The same holds over REST and MCP, past an admitting target authorizer | MET | `TestHandleCreateUser_CrossTenantDeniedIsForbidden` pkg/api/rest/user_handlers_invite_authz_test.go:65 and pkg/api/mcp/handlers_user_invite_authz_test.go:59 (the users client receives the create; its refusal is answered 403 / Forbidden); `TestHSMDeviceNode_AdminCannotCreateUserInAnotherTenant` pkg/server/hsm_device_tenant_test.go:33 on a real node |
 | 7 | go-xkms keeps no roles, permissions or authorization checks beside go-qrdb's model | UNMET | the permission vocabulary pkg/auth/permissions.go (authz-permission-vocabulary #2610, in progress; go-qrdb's own families left it with #2923), the peer-credential role mapping pkg/acme/api/server/role_mapper.go (authz-peercred-roles #2609, in progress) and `auth.AdmitTenant` pkg/auth/auth.go:145 (tenant CRUD, CA and EAB admission: a cross-tenant caller passes, any other caller is `qrdbsdk.OwnTenant`'s decision) remain. Met since the last audit: the shared-password override is the go-qrdb permission `passwords:administer_shared` (authz-shared-password #2611, shipped) and peer admission goes through `qrdbsdk.Authorizer` (authz-peercred-admission #2608, shipped) |
 
 Item 7 is the parent clause of the `authz-*` rows; it is delivered by the
@@ -74,7 +74,8 @@ named tenant, as `CreateUser` does (item 4). Which permission it is asked
 for is not the bare `resource:action` verb; it keeps the grant selection
 the routes make today, per scope:
 
-- Tenant records. docs/SPEC.md:68 (authz-platform-scope) and :74
+- Tenant records. docs/SPEC.md:72 (authz-platform-scope) and :78
+
   (authz-tenant-cross) require the explicit cross grant for every tenant
   CRUD call reaching beyond the caller's own tenant, and the self-scoped
   `tenants:*` grant only for the caller's own tenant. The ACME admin routes
@@ -116,15 +117,15 @@ admin service alone:
   authorizer; `admitTenant` (pkg/acme/admin/tenant_binding.go:106) asks it
   and refuses a foreign tenant when none is wired.
 - Core tenant registry: `XKMSService.GetTenantDetail`, `ListTenantDetails`
-  and `DeleteTenant` (pkg/xkms/servicer_tenant.go:172, :231, :281) reach
+  and `DeleteTenant` (pkg/xkms/servicer_tenant.go:213, :257, :322) reach
   `auth.AdmitTenant` through `admitTenantRecord`
   (pkg/xkms/tenant_binding.go:135). Left alone they keep the local rule
-  item 7 and docs/SPEC.md:75 remove, so `admitTenantRecord` asks the
+  item 7 and docs/SPEC.md:79 remove, so `admitTenantRecord` asks the
   service's `tenantTarget` (the authorizer `authorizeTenant`,
-  pkg/xkms/service.go:511, already uses) with the grant selection above,
+  pkg/xkms/service.go:592, already uses) with the grant selection above,
   and refuses a foreign tenant when no target authorizer is wired.
 - Trusted in-process calls. `TestAdmitTenantRecord_SystemOwnsTheRegistry`
-  (pkg/xkms/tenant_binding_test.go:223) admits a context with no identity
+  (pkg/xkms/tenant_binding_test.go:224) admits a context with no identity
   to another tenant's record, while `authorizeTenant` refuses a named
   foreign tenant to a context with no identity (`auth.ErrUnauthenticated`).
   The registry keeps its rule, not `CreateUser`'s: a context with no

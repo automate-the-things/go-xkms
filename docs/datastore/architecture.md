@@ -239,14 +239,12 @@ backend name anymore — there is nothing left to switch on. An invalid
   still resolves `Path`, points it at a real (typically ephemeral, e.g.
   `t.TempDir()`) directory, and gets non-durable KV data with that
   directory as the only trace left behind.
-- **Network protocols and RBAC no longer require a specific engine or
-  mode combination the way the old `"qrdb"` backend did — they require the
-  datastore to be hosted in this process.** REST/gRPC/QUIC/MCP require
+- **Network protocols require the datastore to be hosted in this process.**
+  REST/gRPC/QUIC/MCP require
   `datastore.mode == "standalone"` (`pkg/config/config.go` `Validate`, via
   `NetworkServing`) because the embedded qrdb node is the unified API
-  server; RBAC's authorizer is now always buildable, in either mode, because
-  every deployment is qrdb-backed (`config.ComplianceGaps` no longer reports
-  the old "RBAC without an identity plane" gap — see engineering.md).
+  server. RBAC's authorizer is buildable in either mode, because every
+  deployment is qrdb-backed.
   `Cluster.Enabled` requires `datastore.mode == "standalone"` for the same
   reason — see [`../clustering/architecture.md`](../clustering/architecture.md).
 - **xkms's own calls run as a named, least-privilege principal, never as
@@ -288,8 +286,8 @@ backend name anymore — there is nothing left to switch on. An invalid
   engineering.md's "Genuinely pre-datastore material" section.
 - **It does not absorb secrets whose job is to leave the server as a file**
   (`--output` exports, ACME client cert/key deploy to a web-server path, the
-  first-boot admin credential's generate-and-distribute copy) — go-xkms#1323,
-  2026-09-30 ruling. See engineering.md's "Secrets that intentionally leave
+  first-boot admin credential's generate-and-distribute copy) — go-xkms#1323.
+  See engineering.md's "Secrets that intentionally leave
   the server" section.
 - **The SDK/library composition path (`pkg/xkms/register_*.go`,
   `pkg/xkms/auto.go`) is unified onto the same shared datastore as of

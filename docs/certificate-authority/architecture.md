@@ -137,7 +137,7 @@ ordered so the state enforcement reads lands first), and the next stale read
 repairs the CRL.
 
 There is deliberately **no leader election and no background scheduler**
-(owner ruling, #275, option A). A CRL was never a live query — it is a
+(#275, option A). A CRL was never a live query — it is a
 document with `thisUpdate`/`nextUpdate` — so "regenerate on write, detect
 and repair staleness on read" needs no cluster awareness the CA layer does
 not already have, and is correct on a single node with no configuration
@@ -163,20 +163,17 @@ fails closed (go-xkms#1116):
 
 - **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:1558`)
   checks this instance's in-memory map, then reads through to
-  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:3691`) — and so `Verify`
-  (`pkg/ca/ca.go:3554`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:508`,
+  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:3719`) — and so `Verify`
+  (`pkg/ca/ca.go:3582`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:508`,
   `:544`) — and the OCSP responder's `checkCertificateStatus`
-  (`pkg/ca/ocsp.go:242`) all call it. Before #1116 only OCSP read through;
-  `IsRevoked` answered from the map alone, which is filled at `Load` and by
-  this instance's own revocations, so a certificate revoked on node A still
-  passed `Verify` on node B.
+  (`pkg/ca/ocsp.go:242`) all call it. A certificate revoked on one node is
+  therefore refused by `Verify` on every node that shares the store.
 - **Full set** — `CA.loadPersistedRevocations`
   (`pkg/ca/ca_extensions.go:1590`) scans every record in `revocationStore`
-  into the map. `Load` runs it at startup (`pkg/ca/ca.go:1399`), and
+  into the map. `Load` runs it at startup (`pkg/ca/ca.go:1409`), and
   `generateAndPersistCRL` runs it before building a CRL
-  (`pkg/ca/crl_persistence.go:285`). Before #1116 CRL generation built from
-  the map alone, so node B's regenerated CRL overwrote the shared
-  `crl/<ski>` artifact without node A's revocations.
+  (`pkg/ca/crl_persistence.go:285`), so the shared `crl/<ski>` artifact holds
+  the revocations of every node, whichever node builds it.
 
 A store hit on the single-serial path is cached in the map; a miss never is.
 Revocation is permanent here — there is no un-revoke or certificate-hold

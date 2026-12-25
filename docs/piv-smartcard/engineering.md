@@ -109,7 +109,7 @@ type PIVAttestLevelReporter interface {
 `types.ErrUnknownAttestLevel` on an unrecognized value, JSON/YAML tags
 `attest_level`). `types.KeyAttributes.AttestLevel` sits next to `KeyOrigin`
 on the same struct — see [`architecture.md`](architecture.md) for why they
-are siblings, not one field, and #220 for the ownership ruling that put xkms
+are siblings, not one field, and #220 for the ownership decision that put xkms
 in charge of this vocabulary for go-quicbaas#379 as well.
 
 `rest.PIVLoginOptions.RecordedLevel` (`pkg/api/rest`) is the resolver the PIV
@@ -423,8 +423,8 @@ whether there is any evidence to check.
   provenance to judge.
 - **Provenance must survive persistence, and the import verifies that it did.**
   `keyMetadata` schema 2 carries it (`pkg/keyprovider/pkcs8`), and the import
-  path writes that record too — it previously wrote none, so tenant,
-  exportability, digest and origin were all lost for imported keys (#162).
+  path writes that record too with
+  tenant, exportability, digest and origin.
   `ImportPIVKey` then **reads the origin back** and rolls the import back with
   `ErrPIVImportProvenanceNotRecorded` if the backend did not record it. A
   backend that does not persist the origin therefore cannot hold an imported

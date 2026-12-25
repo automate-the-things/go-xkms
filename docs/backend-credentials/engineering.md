@@ -40,9 +40,9 @@ The transports never call `pkg/server/credentials` directly. They go through
 
 | Method | Behaviour | Source |
 |---|---|---|
-| `SubmitCredential(ctx, *transport.CredentialSubmitRequest)` | Platform-scope check, base64-decode `Value`, submit, return `{status: "accepted"}` | `:31-55` |
-| `GetCredentialStrategy(ctx)` | `{strategy, auto_unseal}`; no scope check | `:59-69` |
-| `ListCredentials(ctx)` | Platform-scope check, then names | `:74-83` |
+| `SubmitCredential(ctx, *transport.CredentialSubmitRequest)` | Platform-scope check, base64-decode `Value`, submit, return `{status: "accepted"}` | `:33-57` |
+| `GetCredentialStrategy(ctx)` | Platform-scope check, then `{strategy, auto_unseal, backend_pin_strategy}` | `:65-84` |
+| `ListCredentials(ctx)` | Platform-scope check, then names | `:95-104` |
 
 The service is installed with `XKMSService.SetCredentialService`
 (`pkg/xkms/service.go:351-353`), and `pkg/compose` calls it
@@ -68,6 +68,69 @@ The service is installed with `XKMSService.SetCredentialService`
 There is no other key under `credentials:`. For what `xkmsd` does with each
 value, see [`architecture.md`](architecture.md) §"What `xkmsd` actually
 builds".
+
+## secrets-backends (planned)
+
+The requirement in full behind the `secrets-backends` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- go-xkms provides cloud backends for go-qrdb's credential store, each an
+  implementation of go-qrdb's credential backend contract
+  (`CredentialBackend`, registered with `RegisterCredentialBackend`) and never
+  a second secrets store.
+- The backends are AWS Secrets Manager, GCP Secret Manager and Azure Key Vault
+  secrets, each behind its own build tag (`awssecrets`, `gcpsecrets`,
+  `azuresecrets`); a build without the tag refuses a configuration that names
+  the backend with the typed not-compiled-in error.
+- Envelope custody: a credential value is encrypted before it leaves the node,
+  under a data key wrapped by the provider's KMS key, so the provider's secret
+  store holds only ciphertext, and the backend reports the custody class
+  `provider-envelope`.
+- Version digests: the digest of each stored version is kept in the
+  credential's own record, and a read whose stored version does not match its
+  digest is refused with a typed error.
+- Each tenant's records are kept apart in the provider.
+- Each backend takes its provider credential from a credential source
+  (`provider-identity`).
+- With the custody class `provider-plaintext`, set only explicitly and never
+  for a secret released on evidence, the plaintext is stored and the class is
+  returned with every read.
+- Each backend also serves as a read-only reference scheme through the
+  resolver registry.
+
+Acceptance:
+
+- The backend passes go-qrdb's exported conformance suite
+  (`pkg/credentials/credtest`).
+- A test shows that the bytes sent to the provider do not contain the value.
+- A version changed at the provider is refused on read.
+- Two tenants that store one name never read each other's value.
+- Each backend passes the suite on an emulator or a fake in CI, and on the
+  live service on a schedule only on a free-tier account with a configured
+  spending ceiling, skipping and saying so otherwise.
+
+Seams: consumes go-qrdb `credential-store-backends`; provides go-quicbaas
+`secrets`.
+
+## provider-identity (planned)
+
+The requirement in full behind the `provider-identity` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- A credential source exchanges the node's workload identity for a short-lived
+  credential of AWS, GCP or Azure by each provider's federation, and refreshes
+  it before expiry; a credential held in the credential store is the second
+  source.
+- Every cloud key backend, secret backend and DNS-01 provider takes its
+  credential from a source, and none reads a static key from configuration in
+  a production build.
+- The source type is exported in `sdk/go` with no provider SDK type in it.
+- A federation the provider refuses returns the typed authentication error
+  naming the account.
+- Builds on `workload-identity`.
+
+Seams: consumes go-qrdb `credential-store-seam`; provides go-quicbaas
+`cloud-accounts`, through which go-objstore `provider-identity` and
+go-trusted-platform `compute-aws`, `compute-gcp` and `compute-azure` take
+their credentials.
 
 ## Tests
 

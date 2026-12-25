@@ -81,7 +81,7 @@ signature      = Sign(authority(S), aHash)
 
 ### Composite policies and descriptions
 
-Owner ruling (2026-09-30): named policies can combine conditions beyond
+Named policies can combine conditions beyond
 PCR-or-password, and carry a free-text description.
 
 - A named policy is an **OR of branches**. Each branch is an **AND of
@@ -163,15 +163,15 @@ approval is current". The server makes no software comparison.
      is verified against that Name.
 4. **Signing** happens only inside xkms, on policy create and update. A caller
    never supplies a signature.
-5. **Rotation** is required (owner ruling, 2026-09-29). See
+5. **Rotation** is required. See
    [Authority rotation](#authority-rotation).
 
 ## Authority rotation
 
 **Feasibility.** Rotation uses `TPM2_PolicyAuthorizeNV` indirection: an object
 binds to an NV index, and the NV index names the current authority, so writing
-the index moves every bound object to a new authority without re-keying. This
-was verified on 2026-09-29:
+the index moves every bound object to a new authority without re-keying.
+PolicyAuthorizeNV support:
 
 | TPM | Revision | PolicyAuthorizeNV |
 |---|---|---|
@@ -192,7 +192,7 @@ enforced only in software. Three ways to keep the TPM enforcing it:
 
 | Option | Object binds to | Stored in NV | Update or rotation cost | NV cost on the physical TPM |
 |---|---|---|---|---|
-| **A** (ruled 2026-09-29, built) | `PolicyAuthorizeNV(index(P))`, one index per named policy | `PolicyAuthorize(authority, policyRef(P))` digest | rotation rewrites each of the tenant's policy indices; an update re-signs the tenant's policies (a few) | one index per named policy, plus one counter per tenant |
+| **A** (chosen, built) | `PolicyAuthorizeNV(index(P))`, one index per named policy | `PolicyAuthorize(authority, policyRef(P))` digest | rotation rewrites each of the tenant's policy indices; an update re-signs the tenant's policies (a few) | one index per named policy, plus one counter per tenant |
 | B | `PolicyAuthorizeNV(index(tenant))` | `PolicyAuthorize(authority, tenantRef)` digest | approvals are per object (`PolicyNameHash(object Name)`), so every update or rotation re-signs every object of the tenant | one index plus one counter per tenant |
 | C | same as B | same as B | same as A | same as B, but the object-to-policy binding is enforced only by the registry |
 
@@ -213,9 +213,9 @@ Approvals signed by `k` no longer match any index, so rotation also revokes
 them. If the process crashes after the first index write, `k` and `k+1` are
 both recorded as `rotating`, and startup finishes the remaining writes.
 
-**Tenant key rotation** (ruled 2026-09-29: a service-layer version model on
+**Tenant key rotation** (chosen: a service-layer version model on
 every backend, with the version carried in an envelope header). It is
-designed in [Key versions](#key-versions). Before that ruling, the gap was:
+designed in [Key versions](#key-versions). Before that design, the gap was:
 a new version under the tenant's scope, old versions kept for verify and
 decrypt until retired, and "rotate all keys in this scope". xkms has no such
 model today:
@@ -230,7 +230,7 @@ verify or decrypt call selects a version.
 
 ## Key versions
 
-Owner rulings (2026-09-29, 2026-09-30): a service-layer version model on
+A service-layer version model on
 every backend, with interoperability with standard tooling first.
 
 - **A version is its own backend key.** Version 1 is the key as generated,
@@ -635,35 +635,35 @@ unseal at boot) before its database is reachable.
 
 A platform update changes PCR values, so a policy captured before the update
 refuses the updated platform. `Service.UpdateBranch`
-(`pkg/tpm2/policy/reference.go:35`) approves one named branch for the values the
+(`pkg/tpm2/policy/reference.go:53`) approves one named branch for the values the
 updated platform will measure, before it boots, from a CoRIM its reference
 value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
-(`pkg/tpm2/policy/errors.go:96`) keeps its meaning.
+(`pkg/tpm2/policy/errors.go:120`) keeps its meaning.
 
 - **Signer.** The CoRIM is verified with `refvalue.VerifySigned`
-  (`pkg/attestation/refvalue/refvalue.go:287`) against the service's
+  (`pkg/attestation/refvalue/refvalue.go:530`) against the service's
   `Config.ReferenceSigner` (`pkg/tpm2/policy/service.go:76`). xkmsd fills it
-  from `backends.tpm2.reference_signer` (`pkg/config/config.go:1164`), a pinned
+  from `backends.tpm2.reference_signer` (`pkg/config/config.go:1205`), a pinned
   `public_key` or a `roots` certificate bundle (`Server.referenceSigner`,
   `pkg/server/backend_tpm2.go:200`). With no signer configured every branch
   update is refused with `ErrNoReferenceSigner`
-  (`pkg/tpm2/policy/errors.go:107`); xKey's local mode configures none.
+  (`pkg/tpm2/policy/errors.go:132`); xKey's local mode configures none.
 - **Branch.** A branch is updated by name (`Policy.branchIndex`,
   `pkg/tpm2/policy/types.go:276`). Every branch has one: a create names it in
   its spec (`name=current`) or gets `branch-N`, N its position counted from 1;
   a name is 1-64 letters, digits, `.`, `_` or `-` (`ErrInvalidBranchName`,
-  `errors.go:116`) and unique within the policy (`ErrDuplicateBranch`,
-  `errors.go:120`), both as `*InvalidBranchError` (`errors.go:278`;
+  `errors.go:141`) and unique within the policy (`ErrDuplicateBranch`,
+  `errors.go:145`), both as `*InvalidBranchError` (`errors.go:323`;
   `validateBranches`, `conditions.go:83`). The branch must exist
-  (`ErrNoSuchBranch`, `errors.go:111`; `reference.go:44-46`) and carry a pcr
-  condition (`ErrNoPCRCondition`, `errors.go:124`; `branchPCRCondition`,
-  `reference.go:79`).
+  (`ErrNoSuchBranch`, `errors.go:136`; `reference.go:62-64`) and carry a pcr
+  condition (`ErrNoPCRCondition`, `errors.go:149`; `branchPCRCondition`,
+  `reference.go:140`).
 - **Unlock.** A policy with branches `current` and `next` lets a platform
   update proceed without a window where nothing unseals: before the update,
   `next` is updated from the new image's CoRIM while `current` still holds for
   the running image, so either image satisfies the policy; after it,
   `current` is updated the same way (`TestService_UpdateBranchFromReferenceValues`,
-  `pkg/tpm2/policy/reference_simulator_test.go:127`).
+  `pkg/tpm2/policy/reference_simulator_test.go:130`).
 - **Prediction.** `predictPCRs` (`reference.go:169`) reads the branch's live
   PCRs and calls `attestation.PredictPCRs` (`pkg/attestation/predict.go:48`):
   a final value in the CoRIM replaces the PCR and a component digest is
@@ -692,31 +692,32 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   `reference.go:279`), is refused with it as well.
 - **Approval.** The branch's values and digest are replaced and it records a
   `Reference` (`pkg/tpm2/policy/types.go:210`): the CoRIM's id, profile, signer
-  and SHA-256 digest. The scope's counter is incremented and every policy
-  re-signed at the new epoch, the named branch included (`UpdateBranch`,
-  `reference.go:53`). There is no live re-capture: every update of a pcr
+  and SHA-256 digest. The scope's counter is incremented and every approved
+  policy re-signed at the new epoch, the named branch included; other revoked
+  branches stay revoked (`UpdateBranch`, `reference.go:53`; `resignAll`,
+  `service.go:439`). There is no live re-capture: every update of a pcr
   branch needs a signed CoRIM, and `UpdatePolicy` (`reference.go:108`) is an
   alias of `UpdateBranch`.
 - **Verify.** `verify` reports each branch by name with its reference
-  (`verifyBranch`, `conditions.go:347`), so a branch that does not match the
+  (`verifyBranch`, `conditions.go:352`), so a branch that does not match the
   running platform but is approved for a registered image says which branch
   and which image.
 - **Refusals.** A CoRIM that is unsigned, signed by another key or tampered
   with, or whose values cannot be predicted, is refused with
-  `*ReferenceValuesError` (`errors.go:390`), classed as an invalid argument.
+  `*ReferenceValuesError` (`errors.go:435`), classed as an invalid argument.
   A refused update leaves the approvals at their epoch
   (`TestService_UpdateBranchRefusals`,
-  `pkg/tpm2/policy/reference_simulator_test.go:173`).
-- **Surface.** `TPMPolicyUpdateRequest` (`pkg/api/transport/types.go:2276`)
+  `pkg/tpm2/policy/reference_simulator_test.go:509`).
+- **Surface.** `TPMPolicyUpdateRequest` (`pkg/api/transport/types.go:2330`)
   carries the branch name in `branch` with `reference_values`; they come
   together or the request is refused with `ErrTPMPolicyBranchUpdate`
-  (`pkg/xkms/errors.go:334`; `TenantTPMPolicies.TPMPolicyUpdate`,
+  (`pkg/xkms/errors.go:380`; `TenantTPMPolicies.TPMPolicyUpdate`,
   `pkg/xkms/tenant_tpm_policies.go:111`). gRPC carries `string branch = 5`
-  (`xkms.proto:3521`, field 3 reserved) and a branch's `name`
-  (`xkms.proto:3455`, `3599`). There is no branch index form. The permission
+  (`xkms.proto:4689`, field 3 reserved) and a branch's `name`
+  (`xkms.proto:4623`, `4817`). There is no branch index form. The permission
   is `tpm_policy:update`, unchanged. xkmsctl and xkey take
   `tpm policy update <name> --branch <name> --reference-values <corim>`
-  (`cmd/xkmsctl/tpm_policy.go:738`, `go-xkey/cmd/xkey/cmd/tpm_policy.go:342`);
+  (`cmd/xkmsctl/tpm_policy.go:744-745`, `go-xkey/cmd/xkey/cmd/tpm_policy.go:342`);
   the xKey GUI updates a branch from a CoRIM file in the policy details
   (`TPMPolicyService.UpdateBranch`,
   `go-xkey/pkg/gui/services/tpm_policy_service.go:363`).

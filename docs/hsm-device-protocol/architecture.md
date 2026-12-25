@@ -3,7 +3,7 @@
 > **Status: NORMATIVE** · Feature: `hsm-device-protocol` · Repo: `go-xkms` · Last verified: 2026-12-09
 
 The contract is the SPEC row `hsm-device-protocol` ([SPEC.md](../SPEC.md)),
-issue #1573, owner ruling 1243. The build plan is
+issue #1573. The build plan is
 [plans/1573.md](../plans/1573.md).
 
 ## The model: an HSM device is a go-xkms node
@@ -31,7 +31,7 @@ Nothing device-specific. The device node is an ordinary xkmsd:
   and the init ceremony root bundle (`configuredClientCAs`,
   `pkg/server/tls_pool.go:86`).
 - The tenant of an mTLS peer is resolved by go-qrdb,
-  `qrdbsdk.TenantFromClientCert` (SPIFFE tenant SAN, then subject OU[0]),
+  `qrdbsdk.TenantFromClientCert` (the SPIFFE SAN and the first subject OU must name the same tenant),
   called by `certIdentity` (`pkg/auth/mtls.go:288-289`); a peer bound to a
   go-qrdb user is identified by its SPKI thumbprint (`userIdentity`,
   `pkg/auth/mtls.go:238`). Every call is then decided by `auth.Authorizer`

@@ -16,7 +16,7 @@ Analysis` and `Preflight` (its architecture gates) jobs run checks no local defa
 does — `make fmt-check`, `make secure-analyzer` (go-qrdb's secure-memory
 analyzer over every module and tag set), `make secure-analyzer-selftest`,
 `make vet-integration`, `make check-public-literals`, and the sdk/go-only
-import gates for `xkmsctl` and `xkey` — and a dependency bump can turn any of
+import gate for `xkmsctl` — and a dependency bump can turn any of
 them red with no change to this repository's own code. Every change,
 release commits included, reaches `main` through a pull request whose CI run
 is fully green, `CI Gate` included. Never push straight to `main` to save a
@@ -196,8 +196,8 @@ and one defensive:
 - `build-binaries`' matrix caps at `max-parallel: 2`, so at most two of the
   four legs compete for a runner host's docker daemon at once.
 
-None of this changes what a release publishes: the same 21 assets (20 from
-the build matrix, plus `checksums.txt`), the same names, on the same
+None of this changes what a release publishes: the same 27 assets (24 from
+the build matrix, the SDK tarball and its `.sha256`, and `checksums.txt`), the same names, on the same
 Docker image tags.
 
 ### Recovery

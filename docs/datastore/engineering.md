@@ -145,7 +145,7 @@ qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
 }
 ```
 
-`(*Server).initEmbeddedQRDBNode` (`xkmsd run`), `xkmsd init`'s
+`(*Server).initEmbeddedQRDBNode` (`xkmsd`), `xkmsd init`'s
 `openDurableInitNode`, and `pkg/datastore.Open`'s `"standalone"` case all
 derive their qrdb daemon config through this one package (`ResolveNodeSeal`
 + `EmbeddedNodeStorageConfig`, and for the latter two, `OpenEmbeddedNode`),
@@ -621,11 +621,20 @@ to open, and stays outside it by construction, not by omission:
 | The qrdb node's own Raft data directory | `Datastore.Path` itself, via `Raft.DataDir` | It IS the datastore's on-disk root; nothing is "above" it to store it in |
 | TPM-sealed pre-barrier blobs (PKCS#11 PIN, cluster CA signing key) | `pkg/trust/clusterca`, under `Datastore.Path` | Sealed before the barrier exists, so they can unseal it or the node that hosts it; they promote into the replicated datastore once it is up (go-xkms#677) |
 | Bootstrap TLS certificate cache | `pkg/server/unified_tls.go`, under `Datastore.Path` | Served before the CA (which lives in the datastore) has composed, so the unified API server has *something* to present |
-| First-boot administrator credential | `pkg/server/firstboot.go`, under `Datastore.Path` | Persisted by `xkmsd init`, a one-shot ceremony that runs before `xkmsd run` ever opens the datastore for API traffic |
+| First-boot administrator credential | `pkg/server/firstboot.go`, under `Datastore.Path` | Persisted by `xkmsd init`, a one-shot ceremony that runs before `xkmsd` ever opens the datastore for API traffic |
 | TPM2 node-barrier seal strategy's own key | `embeddednode.KeyDirSubdir` ("tpm2-keys"), under `Datastore.Path` (`embeddednode.ResolveTPM2KeyDir`); also `pkg/seal/autodetect.go`'s `TPM2ProbeConfig.KeyDir` for the same strategy's autodetect probe (xkey, cluster CA key protection, quicbaas) | This key seals (and can unseal) the datastore's own barrier; it cannot itself live inside the store it protects |
 
-All four resolve their root from `cfg.Datastore.Path`, not a separate
+All of them resolve their root from `cfg.Datastore.Path`, not a separate
 configuration knob — there is still exactly one path an operator names.
+
+Two more things stay in files, although they are not needed before the
+datastore opens:
+
+- The PIN state, in the `pin` directory under `Datastore.Path`
+  (`pkg/server/pin_manager.go`). See
+  [pin-management](../pin-management/engineering.md).
+- The ACME server's audit trail, in its own log file (`cmd/xkmsd/acme.go`,
+  `pkg/acme/audit/logger.go`). See [audit-log](../audit-log/engineering.md).
 
 ## Secrets that intentionally leave the server, not a datastore gap
 
@@ -633,8 +642,8 @@ go-xkms#1323's audit of hand-rolled file writes also found a second category,
 distinct from "genuinely pre-datastore material" above: material whose job
 *is* to leave the server as a file, for a consumer that is never xkms itself.
 Moving these into the datastore would not close a gap — it would strand the
-consumer, since nothing would still write the file the consumer needs. Per
-the owner's 2026-09-30 ruling, these stay files and will move onto
+consumer, since nothing would still write the file the consumer needs.
+These stay files and will move onto
 go-qrdb's exported atomic-write helper once it ships, same as every other
 file write in this repository; they do not become datastore entities.
 
@@ -642,7 +651,7 @@ file write in this repository; they do not become datastore entities.
 |---|---|---|
 | `--output` exports (a Shamir share, a CA/key/cert PEM, a decrypted key) | `cmd/xkmsctl/{init,ca,cert,key,platform}.go`, `go-xkey/cmd/xkey/cmd/{share,ca,seal_store}.go`, `go-xkey/pkg/gui/services/key_service.go` | The operator who explicitly asked for the file with `--output`; the datastore already holds the canonical copy (where one exists) |
 | ACME client certificate/key deploy | `pkg/acme/client/service/deploy.go` | A third-party web server (nginx, Apache, ...) that `TLSConfig.Certificates` or an equivalent loads certificates from a filesystem path, not from xkms |
-| First-boot administrator credential | `pkg/server/firstboot.go` `PersistAdminCredential` | The bootstrap operator, by the same generate-and-distribute contract qrdbd uses: once issued, the private key is handed over and must not also persist server-side — a server that retained a copy of the admin's own authentication key would defeat the credential's purpose. (This item is also genuinely pre-datastore in the timing sense documented above: `xkmsd init` persists it before `xkmsd run` ever opens the datastore for API traffic.) |
+| First-boot administrator credential | `pkg/server/firstboot.go` `PersistAdminCredential` | The bootstrap operator, by the same generate-and-distribute contract qrdbd uses: once issued, the private key is handed over and must not also persist server-side — a server that retained a copy of the admin's own authentication key would defeat the credential's purpose. (This item is also genuinely pre-datastore in the timing sense documented above: `xkmsd init` persists it before `xkmsd` ever opens the datastore for API traffic.) |
 
 xkey (the desktop module) has no datastore of its own to receive anything
 moved out of a file: it has no embedded qrdb node (it is a `sdk/go`-only
@@ -654,7 +663,7 @@ seal-strategy-protected KV (`go-xkey/docs/seal/architecture.md`), which several
 services (`SealService`, `OIDCService`) already route through when a barrier
 is open, falling back to a plaintext file only when no barrier was ever
 initialized on the host (`go-xkey/docs/seal/architecture.md`'s "sealed-blob
-store" section, and the `device_barrier_shared.go` #42 ruling for the Noise
+store" section, and the `device_barrier_shared.go` #42 decision for the Noise
 pairing key in `devices.yaml`). `go-xkey/cmd/xkey/cmd/device_enroll.go`'s
 agent mTLS enrollment material is a further pre-reach exception of its own:
 it is the credential xkey needs to reach the remote server at all, so it
@@ -732,7 +741,7 @@ func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal,
 
 (`pkg/embeddednode/embedded_node.go`, moved out of `pkg/server` in this
 batch.) The shared, Server-independent embedded-qrdb-node builder both
-`pkg/server` (`xkmsd run`'s heavier node with modules/TLS/cluster/barrier
+`pkg/server` (`xkmsd`'s heavier node with modules/TLS/cluster/barrier
 adoption, and `xkmsd init`, both via `qrdb_node.go`/`cmd/xkmsd/init_node.go`)
 and `pkg/datastore` build on, so the engine-mapping and seal-resolution logic
 has exactly one implementation. It has no dependency on `pkg/factor` (which
@@ -804,6 +813,29 @@ in-memory `storage.Backend` for the non-barrier cases, independent of
   not a `Datastore.Engine` choice.
 - **Makefile targets** — `test-datastore`, `test-dao`, `test-compose`,
   `test-storage`; `integration-test-storage`.
+
+## node-backup-restore (planned)
+
+The requirement in full behind the `node-backup-restore` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- `xkmsctl` takes one encrypted, verified backup of everything a single
+  `xkmsd` node needs to start again: the go-qrdb store, the key material and
+  certificates of the software backends, the vaults, the configuration and the
+  barrier state.
+- The restore brings it back onto an empty directory on the same host or on
+  another one.
+- go-qrdb's standalone backup (go-qrdb #1777) carries the store; go-xkms adds
+  only what lies outside it.
+- A key held in a TPM or another hardware backend cannot leave it: the backup
+  lists each such key, and the restore names each one it could not bring back.
+- A node with a `tpm2` barrier restores on another host through its recovery
+  credential.
+
+Acceptance:
+
+- A test backs up a node under write load, restores it on an empty second
+  node, unseals it, signs with a restored software key, reads a vault entry,
+  and refuses a truncated or altered backup with a typed error.
 
 ## Observability
 

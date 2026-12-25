@@ -4,7 +4,8 @@
 
 Status: shipped ([#1681](../../../../issues/1681)): the key management RPCs
 and the crypto utilities are served. SPEC row:
-[key-policy-and-crypto](../SPEC.md#features).
+[key-policy-and-crypto](../SPEC.md#features). Key states, scheduled deletion,
+the key quota and deletion protection: [engineering.md](engineering.md).
 
 go-quicbaas served key policy and crypto utilities over its own
 `quicbaas.kms.v1` services, wrapping the go-xkms library. Those services move
@@ -26,7 +27,7 @@ serves it through its `DEKClient`.
    with a typed error.
 4. Key and rotation policies, safety limits, key status and metadata persist
    in the deployment's one go-qrdb datastore through a feature-owned DAO in
-   `pkg/dao`. There is no other store.
+   `pkg/keypolicy`. There is no other store.
 5. Keys, versions and backends are the existing keystore's; this feature adds
    no parallel key model.
 6. Crypto utilities use the backends' keys and the Go standard library. FIPS
@@ -151,6 +152,55 @@ written to the audit log with the actor `scheduler`, the actions
 The gauge `xkms_keys_rotation_overdue` is the number of due keys the last tick
 did not rotate: those whose rotation failed, and those past the per-tenant
 limit.
+
+A pinned or certified key that is due is skipped with the reason
+`RotateScopeKeys` gives, audited as `keys:rotate:scheduled:skip`. The scheduler
+judges it again one interval later, and the gauge does not count it. Its
+`next_rotation` does not move, so `rotation_required` still applies.
+
+A key or a tenant that fails is reported and does not stop the others. On
+several nodes, the version claim of `key-version-cas` decides which node
+rotates a due key; the other nodes rotate nothing.
+
+Acceptance for `kms-rotation-scheduler`:
+
+- A due key is rotated on the tick, and its next rotation moves on by one
+  interval. A key that is not yet due is untouched.
+- Two nodes that tick together make one new version.
+- A failing key does not stop the next one.
+- A pinned key is skipped with its reason.
+- After a rotation the retained versions still decrypt, and an older one does
+  not.
+
+Acceptance for `kms-rotate-on-limit`:
+
+- Crossing the threshold marks the key due exactly once.
+- The next tick rotates the key, and its counters restart at the new version.
+- At 100% before a tick, encrypt is refused and decrypt still works.
+- The same holds for an AES-GCM key and for a ChaCha20-Poly1305 key
+  (RFC 8439 §4).
+
+### DEK rewrap job (planned)
+
+SPEC row `kms-dek-rewrap-job` (#2422). This job is not built yet.
+
+For each named DEK wrapped under an older KEK version, the job unwraps the DEK
+and wraps it under the current version. A host ticks the job in the same way
+as the rotation scheduler.
+
+The job needs two operations from go-qrdb: list the wrapped DEKs, and replace
+one wrapped key under a guard. The DEK records stay in go-qrdb.
+
+The job does not touch ciphertexts that a caller holds. The caller moves those
+with `Rewrap`, or with a batch form of it, which is also planned.
+
+Acceptance:
+
+- After a rotation the job rewraps every DEK exactly once.
+- A job stopped part way resumes at its cursor.
+- A DEK under a revoked KEK is reported and unchanged.
+- The old KEK version can be retired after the job, and every DEK still
+  decrypts.
 
 ## Crypto utilities
 

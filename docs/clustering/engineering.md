@@ -14,8 +14,8 @@ type ClusterConfig struct {
 	DeploymentID  uint64               `yaml:"deployment_id"`
 	RaftAddress   string               `yaml:"raft_address"`
 	ListenAddress string               `yaml:"listen_address"`
-	AdvertiseHost string               `yaml:"advertise_host"`
 	Peers         string               `yaml:"peers"`
+	MemberIdentities string            `yaml:"member_identities"`
 	Join          bool                 `yaml:"join"`
 	RaftTLS       RaftTLSConfig        `yaml:"raft_tls"`
 	RaftEnrollment RaftEnrollmentConfig `yaml:"raft_enrollment"`
@@ -147,10 +147,10 @@ control plane (`pkg/permission/constants.go` in go-qrdb: `AdminStatus`,
 ## Invariants
 
 - **Clustering requires the `raft` build tag at compile time**, and
-  `storage.backend: "qrdb"` at config time. Neither is optional; the
+  `datastore.mode: "standalone"` at config time. Neither is optional; the
   non-raft build refuses `cluster.enabled=true` outright
   (`ErrClusterRequiresRaftBuild`), and `Config.Validate` refuses
-  `cluster.enabled=true` with any backend other than `"qrdb"`.
+  `cluster.enabled=true` with any other mode.
 - **A raft-tagged binary without `cluster.enabled` still runs standalone.**
   The tag adds capability; it does not change default behavior.
 - **Multi-node Raft always requires mTLS.** `resolveRaftMTLS` is consulted
@@ -173,7 +173,7 @@ control plane (`pkg/permission/constants.go` in go-qrdb: `AdminStatus`,
 | Condition | Type / mechanism | Notes |
 |---|---|---|
 | `cluster.enabled` on a non-`raft` build | `ErrClusterRequiresRaftBuild` (`pkg/embeddednode/node_errors.go`) | "embeddednode: clustering requires building with -tags raft" |
-| `cluster.enabled` with a non-`qrdb` storage backend | `Config.Validate` error | "cluster.enabled requires storage.backend \"qrdb\"" |
+| `cluster.enabled` with another `datastore.mode` | `Config.Validate` error | "cluster.enabled requires datastore.mode \"standalone\"" |
 | `node_id` unset / `raft_address` unset / `peers` empty or malformed | `Config.Validate` error, or `*errs.Message` from `ClusterConfig.Members()` | e.g. `"cluster: peer %q is not in nodeID=address form"` |
 | bootstrapping node's own `node_id` missing from `peers` (when `join=false`) | `Config.Validate` error | must list itself when bootstrapping |
 | partial `raft_tls` (one or two of the three PEM paths set) | `ErrClusterRaftTLSIncomplete` (`pkg/config/config.go`) | all three or none |
@@ -187,14 +187,14 @@ control plane (`pkg/permission/constants.go` in go-qrdb: `AdminStatus`,
 
 | Field | YAML Key | Env Var | Type | Description |
 |-------|----------|---------|------|-------------|
-| Enabled | `enabled` | `XKMS_CLUSTER_ENABLED` | bool | Turns on Raft clustering. Requires `Storage.Backend == "qrdb"`. |
+| Enabled | `enabled` | `XKMS_CLUSTER_ENABLED` | bool | Turns on Raft clustering. Requires `datastore.mode: standalone`. |
 | NodeID | `node_id` | `XKMS_CLUSTER_NODE_ID` | uint64 | This node's unique Raft replica ID within the shard. Must be non-zero and unique across the cluster. |
 | ShardID | `shard_id` | `XKMS_CLUSTER_SHARD_ID` | uint64 | The Raft shard (group) identifier. Defaults to 1. |
 | DeploymentID | `deployment_id` | (config only) | uint64 | Isolates clusters that share a network. Optional; defaults to 0. |
 | RaftAddress | `raft_address` | `XKMS_CLUSTER_RAFT_ADDRESS` | string | This node's advertised address for Raft peer communication. |
 | ListenAddress | `listen_address` | `XKMS_CLUSTER_LISTEN_ADDRESS` | string | The address to bind for Raft communication. Defaults to `RaftAddress`. |
-| AdvertiseHost | `advertise_host` | (config only) | string | Host/IP clients use to reach this node's xkms APIs. Defaults to the host portion of `raft_address`. |
 | Peers | `peers` | `XKMS_CLUSTER_PEERS` | string | Comma-separated `nodeID=address` list of initial members. |
+| MemberIdentities | `member_identities` | `XKMS_CLUSTER_MEMBER_IDENTITIES` | string | Comma-separated `nodeID=spki:<hex>` list of the other members' Raft certificate identities. Required on every multi-node replica. |
 | Join | `join` | `XKMS_CLUSTER_JOIN` | bool | `false` bootstraps a new cluster; `true` joins an existing one. |
 | RaftTLS.{CACertFile,CertFile,KeyFile} | `raft_tls.*` | `XKMS_CLUSTER_RAFT_TLS_*` | string | Raft peer mTLS material; all three or none (`ErrClusterRaftTLSIncomplete` on a partial set). |
 | RaftEnrollment.* | `raft_enrollment.*` | (config only, mostly) | — | Auto-provisioned Raft mTLS — see user.md. |
@@ -206,7 +206,7 @@ underscores). Confirmed in real deployment fixtures
 `XKMS_CLUSTER_RAFT_ADDRESS`, `XKMS_CLUSTER_LISTEN_ADDRESS`,
 `XKMS_CLUSTER_PEERS`, `XKMS_CLUSTER_JOIN`,
 `XKMS_CLUSTER_RAFT_TLS_CA_CERT_FILE`, `_CERT_FILE`, `_KEY_FILE`.
-`deployment_id`, `advertise_host`, and every `raft_enrollment.*` field are
+`deployment_id` and every `raft_enrollment.*` field are
 config-file-only in the fixtures examined (no environment variable observed
 in use), though the general `XKMS_<PATH>` rule would still resolve them if
 set.
@@ -216,7 +216,7 @@ set.
 ```go
 if c.Cluster.Enabled {
 	// ShardID defaults to 1 if zero.
-	// storage.backend must equal "qrdb" (case-insensitive).
+	// datastore.mode must equal "standalone" (case-insensitive).
 	// NodeID must be non-zero.
 	// RaftAddress must be non-empty.
 	// Peers must parse and be non-empty.
@@ -329,6 +329,56 @@ Cluster CA key protection at rest, before the datastore exists
 | `"passphrase"` | PBES2 with `ca_key_passphrase` (supports `credential://`) |
 | `"none"` | plaintext PKCS#8 — reported by `Config.ComplianceGaps`, so `cmd/xkmsd` refuses to start with it; reachable only by a program embedding `pkg/server` directly |
 
+## qrdb-crypto-provider-seam
+
+The detail behind the `qrdb-crypto-provider-seam` row of
+[SPEC.md](../SPEC.md).
+
+The providers:
+
+- The cluster-CA `crypto.Signer` that `clusterca.KeyProvider`
+  (`pkg/trust/clusterca/keyprovider.go`) exposes as go-qrdb's `cakey.Provider`
+  (`qrdbsdk.CAKeyProvider`).
+- The backend key providers, `types.KeyProvider` (`pkg/types/types.go`),
+  tenant-scoped by `TenantScopedBackend.Signer`
+  (`pkg/xkms/backend_tenant.go`).
+
+They are passed in at node construction, `initEmbeddedQRDBNode` and
+`newQRDBNode` in `pkg/server/qrdb_node.go`. The options wired against the
+pinned go-qrdb v0.59.1-alpha:
+
+- `node.WithClusterCAKeyProvider` (`pkg/server/cluster_ca_keyprovider.go`).
+- `node.WithCertKeyProviderFactory`, whenever the trusted CA is the cluster
+  CA, with the tenant login CA key factory
+  (`pkg/server/tenant_ca_keyprovider.go`). It provisions each tenant's login
+  CA key in the go-xkms backend under one go-qrdb lease per tenant. It
+  replaces the login CAs go-qrdb stored in software before, so login
+  certificates they issued must be re-issued.
+- `node.WithSealStrategy` (`pkg/embeddednode/embedded_node.go`).
+- `node.WithHeadSignerProvider`, the verifiable-log head signer, over the CA's
+  key (`tlogHeadSignerOptions` in `pkg/server/qrdb_node.go`). Without a
+  configured CA no provider is passed. The release builds carry the
+  `qrdb_vlog` tag that compiles head signing in.
+- `node.WithKeyDeliveryDecrypter`, on a clustered node: an `hpke.PrivateKey`
+  whose DHKEM(P-256) key agreement runs in the backend that holds the Raft
+  certificate key, as raw ECDH (`types.KeyAgreementProvider.DeriveKeyECDH`
+  with `KDFAlgorithmRaw`). `qrdbKeyDeliveryDecrypter`
+  (`pkg/server/qrdb_key_delivery.go`) builds it over the node key that cluster
+  ACME provisioning names in `clusterca.Result.NodeKey`, passed as
+  `embeddednode.KeyDeliveryResolver`.
+
+Operator PEM files and the signing-only IDevID key pass no decrypter. A node
+key its backend refuses key agreement on is logged and passes none. go-qrdb
+then derives the decrypter from the PEM key or turns its cluster key plane
+off; a software key never takes the hardware key's place.
+
+Owed by go-qrdb: an `sdk/go` alias for `dek.Provider`, which
+`node.WithDEKProvider` takes from `go-qrdb/pkg/dek`, and a seam for every
+operation go-qrdb still performs in software.
+
+Seams: provides go-qrdb (hardware providers into its seams); go-quicbaas's
+SPEC carries the consumer side.
+
 ## Persistence
 
 Every node's data is the same replicated `qrdb` datastore described in
@@ -336,7 +386,7 @@ Every node's data is the same replicated `qrdb` datastore described in
 clustering does not add a second store. The cluster CA's own bootstrap
 keystore is the one exception — it must exist **before** the replicated
 datastore does, so it lives node-local under
-`<Storage.Path>/cluster-ca` (`clusterCACacheSubdir`,
+`<datastore.path>/cluster-ca` (`clusterCACacheSubdir`,
 `pkg/server/cluster_ca_adopt.go`) in every TrustedCA mode, protected by the
 seal strategies above rather than the barrier. The CA keys stay in that
 sealed keystore and are used only through the TrustedCA's `crypto.Signer`; no
@@ -344,9 +394,9 @@ mode writes a `ca-key.pem`.
 
 ## Test strategy
 
-- **Unit** — `pkg/config/cluster_test.go`; `pkg/server/cluster_advertise_test.go`,
+- **Unit** — `pkg/config/cluster_test.go`; `pkg/server/cluster_adapter_test.go`,
   `cluster_ca_strategy_test.go`, `qrdb_node_cluster_test.go`,
-  `qrdb_node_cluster_hw_test.go`, `qrdb_node_cluster_acme_test.go`,
+  `qrdb_node_cluster_acme_test.go`,
   `node_seal_test.go`, `node_seal_simulator_test.go`,
   `tenant_node_barrier_test.go`; `pkg/embeddednode/node_standalone_test.go`,
   `node_options_test.go` (a standalone node starts and round-trips a write),

@@ -230,8 +230,7 @@ Two consequences follow directly from this table:
   listed with `X25519Attributes` set and `KeyAlgorithm` unset (the shape
   `GenerateKey` accepts and the software backend's key-type validation
   requires on re-import), and an algorithm the backend does not produce is
-  listed with `KeyAlgorithm` unset. It used to default both to RSA-2048
-  (#154).
+  listed with `KeyAlgorithm` unset.
 - **Vault asymmetric keys are non-exportable** (H8: the public half is
   already available through the ordinary read-key endpoint); a **symmetric**
   key created with `Exportable: true` is genuinely exportable through
@@ -327,7 +326,7 @@ Two consequences follow directly from this table:
   (`aead.NewGCMForDecrypt`) rather than off the current process's FIPS
   posture, so a ciphertext's own recorded framing — not the environment it
   is opened in — decides how `Nonce`, `Ciphertext` and `Tag` recombine; see
-  [`docs/fips/README.md`](../fips/README.md#aead-construction). A caller
+  [`docs/fips/engineering.md`](../fips/engineering.md#aead-construction). A caller
   that supplies its own nonce, or asks for a truncated tag, has no
   substitute construction under `fips140=only` and fails closed with
   `aead.ErrArbitraryIVGCMUnavailable` — this applies equally to Vault
@@ -499,7 +498,7 @@ sets `WITH_AWS_S3` and `WITH_GLACIER`, `WITH_GCP` sets `WITH_GCP_STORAGE`, and
 The codec tags `codec_cbor codec_json codec_msgpack` are not toggles: they
 seed `BUILD_TAGS` (`Makefile:82`) because the qrdb DAO layer needs them. The
 toggles do not reach `TEST_TAGS` (`Makefile:408`), and a plain `go build`
-outside `make` passes no tags at all. `make show-backends` (`Makefile:4701`)
+outside `make` passes no tags at all. `make show-backends` (`Makefile:5770`)
 prints the key-backend toggles and the resulting `BUILD_TAGS`.
 
 `go-xkey/Makefile` has its own, smaller set: `WITH_PKCS11` (`go-xkey/Makefile:35`)
@@ -657,11 +656,11 @@ ChaCha20-Poly1305 and XChaCha20-Poly1305
 | SDK | `key_storage`, `allow_plaintext_keys` |
 
 - **Password protection.** When `KeyAttributes.Password` is set, the key is
-  stored as an encrypted PKCS#8 blob (`pkg/keyprovider/pkcs8/pkcs8.go:277`,
-  `:333`) via `github.com/youmark/pkcs8` (`:688`, `:726`).
-- **Key agreement.** `DeriveSharedSecret` (`pkcs8.go:820`) supports X25519 and
+  stored as an encrypted PKCS#8 blob (`pkg/keyprovider/pkcs8/pkcs8.go:534`,
+  `:668`) via `github.com/youmark/pkcs8` (`:1259`, `:1299`).
+- **Key agreement.** `DeriveSharedSecret` (`pkcs8.go:1401`) supports X25519 and
   the NIST curves; `Capabilities` reports `KeyAgreement: true` and
-  `SymmetricEncryption`/`ECIES: false` (`pkcs8.go:75-79`).
+  `SymmetricEncryption`/`ECIES: false` (`pkcs8.go:109-113`).
 - **Sealing.** `Seal` derives an AES-256-GCM key from the private key with
   stdlib HKDF-SHA256 (`pkg/keyprovider/pkcs8/sealer.go:305`).
 - **Close.** Every operation after `Close` returns `pkcs8.ErrStorageClosed`
@@ -839,3 +838,33 @@ go-qrdb `storage.Backend` (`pkg/storage/certadapter.go:35`).
 Backend selection and resolution are logged with the correlation ID.
 `pkg/backend/aead_tracker.go` tracks AEAD invocation counts, which is what
 enforces nonce-reuse limits on symmetric backends. Metrics: `pkg/metrics`.
+
+## backend-conformance (planned)
+
+The requirement in full behind the `backend-conformance` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- One exported package runs a key backend through the `KeyProvider` contract
+  and one section per field of its `Capabilities`: a claimed capability that
+  fails is a failure, and a denied one must return the typed unsupported
+  error.
+- Every shipped backend runs it, and a backend registered from another module
+  runs it unchanged.
+- CI runs it against the software backend, the TPM and PKCS#11 simulators and
+  the cloud emulators inside the CI time budget; a scheduled job runs it
+  against live AWS, GCP and Azure key services with federated credentials
+  (`provider-identity`) only on a free-tier account with a configured spending
+  ceiling, and otherwise skips and says so; it uses no paid instance and
+  deletes what it created.
+- No exported client seam carries a provider SDK type (`awskms.KMSClient`,
+  `gcpkms.KMSClient`, `azurekv.KeyVaultClient`, `vault.VaultClient` leave the
+  exported surface).
+- Builds on `crypto-backends`.
+
+Seams: `backend-registry`, `pq-capability-matrix` and `key-custody-claims`
+build on it; go-quicbaas `provider-registry` consumes the registry it proves.
+
+## backend-registry
+
+The detail behind the `backend-registry` row of [SPEC.md](../SPEC.md).
+
+go-quicbaas composes trusted-firmware's xkms adapter by blank import, and go-trusted-platform reaches it only through go-quicbaas.

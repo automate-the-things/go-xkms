@@ -3,10 +3,6 @@
 > **Status: REFERENCE** · Feature: `testing` · Repo: `go-xkms` · Last verified: 2026-12-23
 > Scope: the test tiers and top-level test Make targets, the integration suites under `test/integration/`, the Docker Compose layout and CI images, the live-backend Playwright tier, and the GUI / CLI / xkmsctl parity matrix.
 
-This file merges the former `docs/testing/README.md`, `integration-tests.md`,
-`docker-testing.md`, `live-e2e.md` and `parity-matrix.md`. Each former guide is
-one section below and keeps its own Last verified date.
-
 ## Test Types
 
 ### Unit Tests
@@ -28,20 +24,20 @@ make test
 make integration-test
 ```
 
-`integration-test` (`Makefile:2062`) runs the aggregate list of backend,
+`integration-test` (`Makefile:2065`) runs the aggregate list of backend,
 API, CLI and SDK suites. Any `make integration-test-<dir>` without its own
 rule falls through to a pattern rule that runs `test/integration/<dir>`
-(`Makefile:6078`).
+(`Makefile:6098`).
 
 ### Backend-Specific Tests
 - PKCS#11: `make integration-test-pkcs11` (alias of
-  `integration-test-pkcs11-backend`, `Makefile:2422`)
-- TPM2: `make integration-test-tpm2` (`Makefile:2760`)
-- Software: `make integration-test-software` (`Makefile:2398`)
-- ACME challenge framework (enroll01/endorse01): `make integration-test-challenges` (`Makefile:2812`)
+  `integration-test-pkcs11-backend`, `Makefile:2426`)
+- TPM2: `make integration-test-tpm2` (`Makefile:2770`)
+- Software: `make integration-test-software` (`Makefile:2401`)
+- ACME challenge framework (enroll01/endorse01): `make integration-test-challenges` (`Makefile:2822`)
 - ACME + TPM end-to-end (device-attest-01/enroll-01/permanent-identifier),
   run on its own, outside the `integration-test` aggregate, pending
-  go-xkms#737: `make integration-test-acme-tpm` (`Makefile:2797`)
+  go-xkms#737: `make integration-test-acme-tpm` (`Makefile:2807`)
 
 ### Touched Tests
 A local verify runs the tests a change touches.
@@ -117,7 +113,7 @@ for f in $(scripts/touched-features origin/main HEAD); do
 done
 ```
 
-`integration-test-feature` (`Makefile:6070`) runs `integration-test-$(FEATURE)`,
+`integration-test-feature` (`Makefile:6090`) runs `integration-test-$(FEATURE)`,
 the explicit rule when there is one, else the pattern rule; it fails on a missing
 `FEATURE` or a name that is neither a feature nor an explicit
 `integration-test-<name>` rule. The worker has Docker but no devices (no
@@ -161,7 +157,7 @@ View coverage for specific packages:
 make coverage
 
 # Coverage for one package: coverage-<name> covers ./pkg/<name> or
-# ./cmd/<name> (pattern rule, Makefile:6086)
+# ./cmd/<name> (pattern rule, Makefile:6106)
 make coverage-xkms
 make coverage-backend
 make coverage-certstore
@@ -177,7 +173,7 @@ make coverage-certstore
 
 ## Integration test suites
 
-> Section last verified: 2026-12-23 (former `integration-tests.md`).
+> Section last verified: 2026-12-23.
 > Scope: the backend, PKCS#11 conformance, WebAuthn and ACME integration suites under `test/integration/` and the Make targets that run them.
 
 This section describes how to run the go-xkms backend integration tests.
@@ -207,7 +203,7 @@ Integration tests use Docker Compose to provide:
 `integration` (or other suite) build tag, because that tag is never set —
 which is how a package API change can break an integration suite with
 nothing noticing until someone runs it in the devcontainer. `make
-vet-integration` (`Makefile:4725`) closes that gap without running anything:
+vet-integration` (`Makefile:4746`) closes that gap without running anything:
 it discovers every distinct `//go:build` tag combination declared under
 `test/integration/` and runs one `go vet -tags "..."` per combination,
 scoped to `./test/integration/...`.
@@ -274,7 +270,7 @@ There is no `test/integration/software/` directory; see
 make integration-test
 ```
 
-This runs the aggregate (`Makefile:2062`): bootstrap and the backends below
+This runs the aggregate (`Makefile:2065`): bootstrap and the backends below
 except acme-tpm, plus pkcs8, the PKCS#11 barrier and module suites, storage,
 utils, quantum, FROST, WebAuthn, FIDO2, the CLI, SDK, sshagent, init-ceremony,
 virtual-TPM appraisal and Kubernetes suites.
@@ -326,7 +322,7 @@ make integration-test-software
 
 No Compose environment: the target runs
 `go test -v -tags=integration ./pkg/backend/software/...` in the devcontainer
-(`Makefile:2398`). No file in `pkg/backend/software` carries an
+(`Makefile:2401`). No file in `pkg/backend/software` carries an
 `integration` build tag, so this runs that package's regular tests.
 
 
@@ -339,7 +335,7 @@ make integration-test-pkcs11
 ```
 
 `integration-test-pkcs11` is an alias of `integration-test-pkcs11-backend`
-(`Makefile:2422`), which runs the backend suite in `test/integration/pkcs11`.
+(`Makefile:2426`), which runs the backend suite in `test/integration/pkcs11`.
 
 #### Manual Execution
 
@@ -371,10 +367,12 @@ BOTH tags are passed.
 make integration-test-pkcs11-conformance
 ```
 
-The target (`Makefile:2518`) runs in the devcontainer against a live
+The target (`Makefile:2528`) runs in the devcontainer against a live
 `xkms-server` (same transport env as `integration-test-pkcs11-module`) and is
 part of the aggregate `make integration-test` through
-`integration-test-pkcs11-module-all` (`Makefile:2704`).
+`integration-test-pkcs11-module-all` (`Makefile:2714`).
+`integration-test-pkcs11-android-signing` (`Makefile:2453`), which signs an App
+Bundle and an APK through Java, is in neither list; run it on its own.
 
 
 ### WebAuthn Integration Tests
@@ -389,17 +387,9 @@ login (404) and the cross-origin CORS path
 (`test/integration/webauthn-browser/tests/rp-ceremony.spec.ts`).
 
 ```bash
-make integration-test-webauthn           # alias of the target below (Makefile:2931)
-make integration-test-webauthn-browser   # runs on the host; needs Node + Chromium (Makefile:2935)
+make integration-test-webauthn           # alias of the target below (Makefile:2941)
+make integration-test-webauthn-browser   # runs on the host; needs Node + Chromium (Makefile:2945)
 ```
-
-A second Go/chromedp suite used to live in `test/integration/webauthn`. It was
-deleted: its `TestVirtualAuthenticator_*` tests exercised Chrome's own CDP
-virtual authenticator and asserted nothing about our Relying Party, and its
-`TestE2E_*` tests navigated to `/webauthn/test` -- a path the server does not
-serve -- while logging every failure instead of failing, so they passed whether
-or not the RP worked.
-
 
 ### TPM2 Integration Tests
 
@@ -440,7 +430,7 @@ docker compose down -v
 make integration-test-challenges
 ```
 
-Part of the `make integration-test` aggregate (`Makefile:2812`).
+Part of the `make integration-test` aggregate (`Makefile:2822`).
 
 #### Manual Execution
 
@@ -468,10 +458,10 @@ make integration-test-acme-tpm
 
 **Not** part of the `make integration-test` aggregate: `device-attest-01` has
 no registered server-side challenge verifier yet (go-xkms#737, pending an
-owner ruling on go-xkms#828), so a subset of this suite fails against current
+owner decision on go-xkms#828), so a subset of this suite fails against current
 `main` for a known, tracked reason rather than a regression. Run it on its
 own; the comment above `Makefile`'s `integration-test-acme-tpm` target
-(`Makefile:2797`) explains where to add it back once #737 lands.
+(`Makefile:2796-2798`) explains where to add it back once #737 lands.
 
 #### Manual Execution
 
@@ -615,7 +605,7 @@ Or test individual backends as needed.
 
 ## Docker integration testing guide
 
-> Section last verified: 2026-12-23 (former `docker-testing.md`).
+> Section last verified: 2026-12-23.
 > Scope: the per-backend Docker Compose integration suites under `test/integration/` and the `integration-test-<backend>` Make targets that drive them.
 
 This section describes how the Docker-based backend integration suites are
@@ -648,14 +638,14 @@ Backends covered here:
 
 | Backend | Dependency | Make target |
 |---|---|---|
-| software | none; no compose file, runs `./pkg/backend/software/...` in the devcontainer | `integration-test-software` (`Makefile:2398`) |
-| tpm2 | `tpm-simulator` (swtpm) | `integration-test-tpm2` (`Makefile:2760`) |
-| pkcs11 | SoftHSM2 inside the test image | `integration-test-pkcs11` (`Makefile:2422`) |
-| awskms | `floci` (Floci AWS emulator) | `integration-test-awskms` (`Makefile:2849`) |
-| gcpkms | `floci-gcp` (Floci GCP emulator) plus a mock client | `integration-test-gcpkms` (`Makefile:2859`) |
-| azurekv | none; mock client | `integration-test-azurekv` (`Makefile:2868`) |
-| vault | `vault` (HashiCorp Vault, dev mode) | `integration-test-vault` (`Makefile:2877`) |
-| virtual-tpm-appraisal | none; recorded evidence, runs `go test` directly unless `SUITE_BUILD` is empty | `integration-test-virtual-tpm-appraisal` (`Makefile:3727`) |
+| software | none; no compose file, runs `./pkg/backend/software/...` in the devcontainer | `integration-test-software` (`Makefile:2401`) |
+| tpm2 | `tpm-simulator` (swtpm) | `integration-test-tpm2` (`Makefile:2770`) |
+| pkcs11 | SoftHSM2 inside the test image | `integration-test-pkcs11` (`Makefile:2425`) |
+| awskms | `floci` (Floci AWS emulator) | `integration-test-awskms` (`Makefile:2859`) |
+| gcpkms | `floci-gcp` (Floci GCP emulator) plus a mock client | `integration-test-gcpkms` (`Makefile:2869`) |
+| azurekv | none; mock client | `integration-test-azurekv` (`Makefile:2878`) |
+| vault | `vault` (HashiCorp Vault, dev mode) | `integration-test-vault` (`Makefile:2887`) |
+| virtual-tpm-appraisal | none; recorded evidence, runs `go test` directly unless `SUITE_BUILD` is empty | `integration-test-virtual-tpm-appraisal` (`Makefile:3745`) |
 
 ### Quick Start
 
@@ -665,7 +655,7 @@ Backends covered here:
 make integration-test
 ```
 
-`integration-test` (`Makefile:2062`) runs a much longer list than the
+`integration-test` (`Makefile:2065`) runs a much longer list than the
 suites above: bootstrap, pkcs8, the PKCS#11 barrier and module suites, ACME
 challenges, storage, quantum, FROST, WebAuthn, FIDO2, the CLI and SDK
 suites, and more. Read the target's prerequisites for the current list.
@@ -729,9 +719,9 @@ make integration-test-vault
 ### Backend-Specific Details
 
 The Make targets run Compose as `docker compose -p <namespace>-<backend>`
-(the `compose` macro, `Makefile:342`). Running Compose by hand works too,
+(the `compose` macro, `Makefile:344`). Running Compose by hand works too,
 but the test image mounts the `gomodauth` build secret from
-`build/docker/devcontainer/gomodauth.env`: run `make stage-gomodauth` (`Makefile:4140`)
+`build/docker/devcontainer/gomodauth.env`: run `make stage-gomodauth` (`Makefile:4161`)
 first.
 
 #### Software
@@ -907,7 +897,7 @@ When you run a compose-backed `make integration-test-<backend>`:
    vault; the others rely on `depends_on`)
 3. **Build and run**: `docker compose run $(SUITE_BUILD) --rm test` runs the
    `test` service's command. `SUITE_BUILD` defaults to `--build`
-   (`Makefile:3034`); `make integration-test` empties it, since its
+   (`Makefile:3044`); `make integration-test` empties it, since its
    `integration-images` prerequisite has built the images already
 4. **Cleanup**: a shell `trap` runs `docker compose down -v --remove-orphans`
    on exit, including on failure or interrupt
@@ -969,7 +959,7 @@ For more details on specific backends, see [Integration test suites](#integratio
 
 ## Live-backend E2E testing
 
-> Section last verified: 2026-12-23 (former `live-e2e.md`).
+> Section last verified: 2026-12-23.
 > Scope: the live-backend Playwright tier (`go-xkey/frontend/tests/e2e/live/`) and the `dev-server-*` Make targets.
 
 This section describes the end-to-end testing tier that exercises the
@@ -1034,8 +1024,8 @@ make dev-server-down
 
 | Target | Purpose |
 |---|---|
-| `make dev-server-up` | Start the `xkms-server` container, publish ports, wait up to 30 s for health, emit connection info (`Makefile:5715`) |
-| `make dev-server-down` | Stop the stack and remove its volumes (`Makefile:5731`) |
+| `make dev-server-up` | Start the `xkms-server` container, publish ports, wait up to 30 s for health, emit connection info (`Makefile:5735`) |
+| `make dev-server-down` | Stop the stack and remove its volumes (`Makefile:5751`) |
 | `make dev-server-info` | Re-print CA cert / SPKI pin / Noise key / xkey wiring hints |
 | `make dev-server-logs` | Tail server logs |
 
@@ -1091,7 +1081,7 @@ their live-test status.
 
 ## xkey GUI, CLI and xkmsctl parity matrix
 
-> Section last verified: 2026-12-23 (former `parity-matrix.md`, titled "xkey GUI / CLI / xkmsctl Parity Matrix"); the REST routes and line numbers were checked against this repository, the GUI and xkey CLI columns are go-xkey's and were not re-checked here.
+> Section last verified: 2026-12-23; the REST routes and line numbers were checked against this repository, the GUI and xkey CLI columns are go-xkey's and were not re-checked here.
 > Scope: server-backed operations, their GUI / xkey CLI / xkmsctl entry points and REST routes, and their live-backend test status.
 
 Surface-level map of every operation that round-trips to the xkms-server,

@@ -83,18 +83,21 @@ Cryptoki consumers cannot pass configuration, so the module reads it itself.
 Constants are in `pkg/pkcs11/module/config.go` (environment names at `:48-61`)
 and `cmd/pkcs11-module/offline.go`.
 
-- **Remote mode** — `C_Initialize` (`cmd/pkcs11-module/exports.go:226`) calls
-  `Module.Initialize(nil)`, which runs `Load()` (`module.go:496`) →
+- **Remote mode** — `C_Initialize` (`cmd/pkcs11-module/exports.go:232-233`) calls
+  `Module.Initialize(nil)`, which runs `Load()` (`module.go:532`) →
   `LoadWithPath(DefaultConfigPath)` (`config.go:632-663`). That reads the INI
   file `/etc/xkms/pkcs11.conf` (`config.go:34`) **if it exists**
   (`LoadFromFile`, `:532`), then applies the environment over it
   (`applyEnvOverrides`, `:666` — **the environment wins**), fills defaults and
-  validates. Any failure answers `CKR_GENERAL_ERROR`; a server the module
-  cannot reach, or one whose barrier is sealed, answers `CKR_DEVICE_ERROR`.
-  Cryptoki has no room for the reason, so `Module.LastInitError` keeps it and
-  `C_Initialize` writes it to stderr as `pkcs11: cannot initialize the module`.
-- **Offline mode** reads the environment only (`LoadFromEnv`, `offline.go:162`,
-  `config.go:431`).
+  validates. Any failure answers `CKR_GENERAL_ERROR` (`module.go:534`,
+  `:544`). A server the module cannot reach, one whose barrier is sealed, or a
+  token storage that does not open answers `CKR_DEVICE_ERROR` (`:561`,
+  `:574`). Cryptoki has no room for the reason, so `Module.LastInitError`
+  (`:252`) keeps it and `C_Initialize` writes it to standard error as
+  `pkcs11: cannot initialize the module` (`exports.go:236-238`). Offline mode
+  returns only the code (`exports.go:228-230`).
+- **Offline mode** reads the environment only (`LoadFromEnv`, `offline.go:168`,
+  `config.go:432`).
 
 The file is refused unless its mode grants nothing to group or other
 (`checkConfigFilePermissions`, `config.go:507-512`, `ErrConfigFilePermissions`).
@@ -108,7 +111,7 @@ Defaults: target `unix:///var/run/xkms/xkms.sock` (`config.go:40`), timeout 30s
 (`:37`), backend `software` (`:43`).
 
 A `unix://` target dials with the same transport options as a network target
-(`createUnixClient`, `module.go:1063-1065`). xkmsd's socket is the embedded
+(`createUnixClient`, `module.go:1103-1105`). xkmsd's socket is the embedded
 qrdb node's TLS listener and refuses anonymous callers, so reaching it takes
 `tls_enabled` with `tls_cert`/`tls_key`/`tls_ca`; only the sign server's
 socket is plaintext.
@@ -167,17 +170,19 @@ sees the same token, PINs and keys.
 | `XKMS_PKCS11_PIV_BACKENDS` | PIV backends exposed through the token; see [PIV objects](#piv-objects) |
 | `XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING` | `true`/`1`/`yes`/`on` keeps `CKF_SIGN` on `CKM_SHA1_RSA_PKCS` and `CKM_ECDSA_SHA1`; otherwise they advertise verify only (`mechanism.go:2351-2376`). Both modes |
 
-**Build-tag trap, documented at `config.go:266`:**
-`XKMS_PKCS11_DEFAULT_BACKEND=vault` fails `C_Initialize` when the module was
-built without the `vault` tag. The backend set is fixed at build time; the
-environment can only select from what was compiled in. A `C_Initialize` failure
-naming a backend is this, not a configuration typo.
+**Backend names are not checked against the build:** the configuration check
+refuses only a blank name in `XKMS_PKCS11_DEFAULT_BACKEND` or
+`XKMS_PKCS11_PIV_BACKENDS` (`validateBackends`, `config.go:291`,
+`ErrEmptyBackendName`). It does not look at the build tags of this module: in
+remote mode the xkms daemon decides which backends it serves, and its refusal
+names the backend.
 
 ## Invariants
 
-- **`C_Initialize` fails closed.** An unreachable target, an unavailable
-  backend, a missing tag, or unusable storage all fail initialization rather
-  than degrading. A consumer that got a function list has a working token.
+- **`C_Initialize` fails closed.** An unreachable target, a blank backend
+  name, or unusable storage all fail initialization rather than degrading. A
+  backend name the daemon does not serve is refused by the daemon when it is
+  used, not here. A consumer that got a function list has a working token.
   Loading PIV objects is the one best-effort step (see [PIV objects](#piv-objects)).
 - **The module never builds its own sealer.** Offline at-rest protection uses
   go-qrdb's barrier (`offline.go`). A local sealer would be a second,
@@ -322,7 +327,7 @@ opens the same token shares one counter per PIN (`MaxPINAttempts`,
   counter was reset underneath, nothing is returned.
 - **The ledger fails closed.** An error from the spend or the refund answers
   `CKR_DEVICE_ERROR` and grants nothing. The cause is recorded through
-  `LastStorageError` by `tokenAttemptLedger` (`module.go:293`). `C_InitToken`, `C_InitPIN` and
+  `LastStorageError` by `tokenAttemptLedger` (`module.go:328`). `C_InitToken`, `C_InitPIN` and
   `C_SetPIN` answer `CKR_DEVICE_ERROR` when the counter reset they perform does
   not reach the store (`ResetPINAttempts`, `session.go:1367`).
 - **The in-memory counters are a cache.** With a store configured they only
@@ -340,9 +345,9 @@ opens the same token shares one counter per PIN (`MaxPINAttempts`,
 
 ## Interfaces and v3.2 status
 
-`C_GetInterface` (`exports.go:320-382`) accepts only the name `"PKCS 11"`
-(`:350`) and refuses any non-zero flags, `CKF_INTERFACE_FORK_SAFE` included
-(`:338`). A NULL name or version returns v3.2; version 2 returns the v2.40
+`C_GetInterface` (`exports.go:332-394`) accepts only the name `"PKCS 11"`
+(`:362`) and refuses any non-zero flags, `CKF_INTERFACE_FORK_SAFE` included
+(`:350`). A NULL name or version returns v3.2; version 2 returns the v2.40
 list, 3.0 the 3.0 list, 3.2 the 3.2 list; anything else is
 `CKR_ARGUMENTS_BAD`. The v3.2 functions are only in `functionList32`
 (`function_list.go:342`; `C_EncapsulateKey` at `:443`).
@@ -364,10 +369,10 @@ do not.
 
 Only these answer `CKR_FUNCTION_NOT_SUPPORTED`: the asynchronous functions
 (`module_async.go:58`, `:78`, `:94`, `:114`, `:131`, `:151`) and
-`C_WaitForSlotEvent` without `CKF_DONT_BLOCK` (`exports.go:2081-2087`). The
+`C_WaitForSlotEvent` without `CKF_DONT_BLOCK` (`exports.go:2098-2105`). The
 message-based signature-first verification functions
 (`C_MessageVerifySignatureInit` and its siblings) do not exist; ordinary message
-verification does (`module.go:5466-5669`). Changes from v3.0:
+verification does (`module.go:5522-5725`). Changes from v3.0:
 [`../references/pkcs11-v3.0-to-v3.2-changes.md`](../references/pkcs11-v3.0-to-v3.2-changes.md).
 
 ## Mechanisms
@@ -421,7 +426,7 @@ signing, AES-CTR or AES-CCM, and no DSA, DH, DES, RC2, RC4 or IDEA mechanism.
 
 `C_DeriveKey` sends the base key's `CKA_VALUE` when it has one, otherwise its
 backend key identifier, so the KDF runs inside the backend over the key it
-already holds (`module.go:7672-7675`). A base key with neither is
+already holds (`module.go:7709-7718`). A base key with neither is
 `CKR_KEY_HANDLE_INVALID`. Backends implementing `types.SymmetricKeyDeriver`
 (`pkg/types/kdf.go:137`): software (`pkg/backend/software/software.go:458`),
 the symmetric key provider (`pkg/keyprovider/symmetric/kdf.go:42`), TPM 2.0
@@ -445,7 +450,7 @@ in `pkg/config/config.go` refuse operations the module still lists:
 ## Deviations and limits
 
 - **Init gates on registration only.** `validateInitMechanism`
-  (`module.go:2984-2992`) checks `GetMechanismDescriptor`, so a registered but
+  (`module.go:3032-3040`) checks `GetMechanismDescriptor`, so a registered but
   unadvertised mechanism passes `C_*Init` and fails at the operation.
 - **No raw RSA sign or decrypt.** `CKM_RSA_X_509` is verify-recover only.
 - **RSA-PSS** (`validateRSAPSSParams`, `crypto.go:1206-1250`): parameters are
@@ -464,21 +469,21 @@ in `pkg/config/config.go` refuse operations the module still lists:
   cannot be reversed (`oneWayBoolAttributes`, `object.go:914-919`;
   `checkOneWayTransition`, `:928`). Setting `CKA_TRUSTED` is SO-gated, and a
   trusted certificate is immutable (`checkTrustedAssertion`, `:964-974`).
-- **Objects are not slot-scoped** (`destroyTokenObjects`, `module.go:3021`).
+- **Objects are not slot-scoped** (`destroyTokenObjects`, `module.go:3069`).
 - **`C_InitToken` on an initialized token** requires its existing SO PIN
-  (`module.go:1447-1448`).
-- **`*Update` length queries** do not consume input (`exports.go:1000`,
-  `:1144`).
+  (`module.go:1498-1502`).
+- **`*Update` length queries** do not consume input (`exports.go:1011`,
+  `:1155`).
 - **No fork safety**; `CKF_INTERFACE_FORK_SAFE` is refused.
 - **Finalize** destroys session objects and zeroizes the object manager
-  (`module.go:1079`, `:1087`; `ObjectManager.Zeroize`, `object.go:3212`).
-  `C_CloseAllSessions` destroys the slot's session objects (`module.go:1796`).
+  (`module.go:1127`, `:1135`; `ObjectManager.Zeroize`, `object.go:3212`).
+  `C_CloseAllSessions` destroys the slot's session objects (`module.go:1844`).
 
 ## PIV objects
 
 With `piv_backends` set, `Initialize` calls `LoadPIVObjects`
-(`module_piv.go:304`) for each listed backend (`module.go:597-607`). This is
-**best effort**: a failure is logged (`logInitWarning`, `:605`) and does not
+(`module_piv.go:304`) for each listed backend (`module.go:637-648`). This is
+**best effort**: a failure is logged (`logInitWarning`, `:645`) and does not
 fail `C_Initialize`.
 
 Each occupied slot yields a certificate, public key and private key sharing
@@ -545,7 +550,7 @@ to `GeneratePIVKeyPair`, and its private key is always `CKA_PRIVATE` true
   `C_Sign` / `C_SignRecover` (hash `NONE`) the way the service does: with
   `types.ErrRawPKCS1v15Enforced`, so the verb fails as `CKR_FUNCTION_FAILED`
   instead of dying in `crypto/rsa`, which panics on `crypto.Hash(0)` in the
-  only mode and used to abort the whole test binary (#486). Expectations that a
+  only mode. Expectations that a
   non-approved form succeeds — the `SignRecover` happy path among them — are
   therefore ordinary failures in that mode, not crashes; the mock's own
   `crypto_mock_client_fips_test.go` re-execs under both modes to hold that.

@@ -22,12 +22,8 @@ holder of `passwords:administer_shared` (Admin and SO by default; Owner is
 refused), which the service enforces whatever the route permission
 (`staticpw.ErrNotOwner`).
 
-`POST /api/v1/passwords/access-mode` used to be the one route in this family
-served to any authenticated session (`RouteAuthSession`) with no RBAC
-permission of its own; go-xkms#1249 closed that gap (the owner's 2026-09-29
-ruling that the password vault is not a login feature) by gating it on
-`passwords:write`, the same permission its other mutating siblings already
-required.
+`POST /api/v1/passwords/access-mode` requires `passwords:write`, the same
+permission as the other mutating routes of the family.
 
 ## Capability matrix
 
@@ -187,12 +183,6 @@ every store reachable through this servicer -- `staticpw.DAOStore` and
 field-level decryption entry point. `PasswordList` never returns plaintext
 under any parameter, matching `PasswordGet`.
 
-An earlier revision of this API accepted `decrypt` and `user_pin` fields on
-the request and silently dropped them. They were removed (go-xkms#1061)
-rather than kept as accepted-but-ignored fields, since a client could not
-tell "the server did what I asked" from "the server ignored a
-security-relevant field."
-
 ## Access mode
 
 `PasswordStoreSetAccessMode` accepts `pin_per_operation` and `session_based`,
@@ -246,6 +236,22 @@ enumerable across scopes and tenants. The `403` above is the permission gate,
 which decides from the caller's grant alone before any entry is looked up, so
 it reveals nothing about which entries exist.
 
+## Go SDK packages
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/vaulttoken` | The client side of a key factor: a PIV slot 9d key, a certificate key or a TPM key | `NewKeyToken`, `NewBackendToken`, `Token`, `Key`, `EnrollCredential`, `UnlockCredential`, `Find`, `Resolve`, `Verify`, `SelfTest`, `Fingerprint`, `FactorPIV`, `FactorCertificate`, `FactorTPM` |
+
+The TypeScript SDK has the browser side:
+
+- Passkeys: `enrollVaultPasskey` and `unlockVaultPasskey` return the credential
+  for `passwords.vaultEnroll` and the unlock call. They need the WebAuthn PRF
+  extension and user verification.
+- The browser extension: `detectXkeyExtension` and `unlockWithXkey`. The page
+  learns only whether the vault was unlocked.
+
+See the [TypeScript SDK README](../../sdk/ts/README.md).
+
 ## Pagination
 
 `PasswordList` takes folder, tenant and scope filters. A vault is bounded by
@@ -254,9 +260,8 @@ what humans put in it; results are returned filtered rather than paged.
 ## Versioning and deprecation
 
 `/api/v1/passwords/*`, gRPC package `xkmsv1`. This is a pre-release API: a
-capability that cannot work is removed outright rather than deprecated. The
-gRPC `PasswordGetRequest.decrypt` field (`2`) was removed this way in
-go-xkms#1061; its number and name are `reserved` in the proto
+capability that cannot work is removed outright rather than deprecated. Field
+`2` (`decrypt`) of the gRPC `PasswordGetRequest` is `reserved` in the proto
 (`pkg/api/grpc/proto/xkmsv1/xkms.proto:3163`-`3166`) and must not be reused.
 
 One contract callers rely on: out-of-scope entries reporting as not-found.

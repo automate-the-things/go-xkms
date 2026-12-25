@@ -6,7 +6,7 @@
 
 A brand-new KMS has no CA, no barrier and no administrator, and nothing that
 could authenticate one. `xkmsd init` is the one-shot bootstrap that creates the
-trust root and the first administrator so `xkmsd run` has someone to serve.
+trust root and the first administrator so `xkmsd` has someone to serve.
 
 ## Shape chosen: one administrator, bootstrapped by go-qrdb's first boot
 
@@ -24,17 +24,17 @@ interface (`CALifecycle`, `CAIssuer`, `CATrustChain`) wrapped by
    (`ca-bundle.pem`, `spki-pin.txt`) to the data directory
    (`persistCABundle`, `cmd/xkmsd/init_ceremony.go:376`).
 2. Open the durable qrdb node from the same storage and seal configuration
-   `xkmsd run` resolves, and unseal it.
+   `xkmsd` resolves, and unseal it.
 3. Run `RunFirstBoot` (system tenant, built-in roles, the administrator and its
    CA-issued certificate, bound by SPKI thumbprint) and persist the
    administrator credential (`admin-cert.pem`, `admin-key.pem`).
 4. Preflight, then enroll, the administrator's login factors (`mtls`, `piv`,
-   `pkcs11`, `fido2`), persisting each through the node's user auth-factor
+   `fido2`), persisting each through the node's user auth-factor
    store.
-5. Close the node so `xkmsd run` can reopen the same Pebble directory.
+5. Close the node so `xkmsd` can reopen the same Pebble directory.
 
 The bootstrap CA's key is discarded when init exits, but its root stays in
-`ca-bundle.pem`, and the administrator certificate chains to it. `xkmsd run`
+`ca-bundle.pem`, and the administrator certificate chains to it. `xkmsd`
 adds `<datastore.path>/ca-bundle.pem` to the client CAs it advertises
 (`configuredClientCAs`, `pkg/server/tls_pool.go:86`), because a `crypto/tls`
 client with a static certificate list, as every SDK transport and `xkmsctl`
@@ -82,4 +82,4 @@ tenant, because no tenant barrier is unsealed when it is issued.
 | Admin factor enrollment | `pkg/init/admin_enrollment.go`, `admin_factors.go` | go-xkms |
 | Threshold registry aliases | `pkg/init/threshold*.go` | go-qrdb (aliases) |
 | Driver | `cmd/xkmsd/init.go`, `init_ceremony.go`, `init_node.go` | go-xkms |
-| First-boot wiring shared with `xkmsd run` | `pkg/server` (`RunFirstBoot`, `PersistAdminCredential`) | go-xkms |
+| First-boot wiring shared with `xkmsd` | `pkg/server` (`RunFirstBoot`, `PersistAdminCredential`) | go-xkms |

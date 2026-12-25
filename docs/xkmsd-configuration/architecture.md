@@ -6,7 +6,7 @@
 
 An infrastructure decision — which host a listener binds, which port, what
 address is advertised — must come from configuration, never from a literal in
-the code. The company ruling of 2026-08-26 (handbook
+the code. The company convention (handbook
 `software/conventions/configuration.md` §3) makes every such value settable
 through the configuration file, the environment and command-line flags,
 resolved by viper under one precedence order, with a literal allowed only as
@@ -69,8 +69,7 @@ caller and binds `net.JoinHostPort(host, port)`.
 
 ## Environment names
 
-There is no pre-viper alias ladder: `pkg/config/config.go`'s
-`applyEnvOverrides`/`legacyEnv` ladder was removed outright. Every
+Every
 configuration key resolves from exactly one environment name,
 `XKMS_<SECTION>_<KEY>` (`canonicalEnvName` in `pkg/config/load.go`), bound
 generically by `registerEnvKeys`/`walkYAMLKeys`. A variable spelled any other
@@ -80,11 +79,10 @@ contest to resolve.
 ## Rejected alternatives
 
 - **A mutation-guard test around the literal.** Detecting a reintroduced
-  literal is a fence, not a fix; the ruling requires the configuration path
+  literal is a fence, not a fix; the convention requires the configuration path
   to be correct.
 - **`BindPFlag`.** A bound flag's zero value is indistinguishable from unset,
   so `--host ""` could not be expressed. `Changed()` semantics can.
 - **Defaulting the host to `0.0.0.0`.** See above.
-- **Converting all 66 legacy environment names in this slice.** Out of the
-  cluster's scope and would exceed the reviewable diff budget; the table
-  exists so each cluster converts its own.
+- **Keeping the legacy environment names as aliases.** A key resolves under
+  one name only, `XKMS_<SECTION>_<KEY>`.

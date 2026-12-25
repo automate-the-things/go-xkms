@@ -96,7 +96,7 @@ a tenant with `ca.ErrTenantRequired`. See
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth / permission |
 |---|---|---|---|---|---|---|
 | Issue EK certificate from a bare public key: refused on every call, because the request carries neither the TPM description (manufacturer, model, firmware version, specification) nor an EK credential-activation token (go-xkms#2875). EK certificates are issued through ACME endorse-01, which runs the activation | `POST /api/v1/ca/tcg/ek` | `IssueEKCertificate` | same as REST | `xkms.ca.tcg.issue-ek` | `IssueEKCertificate` | `certs:issue` |
-| Issue AK certificate from a bare public key: disabled, because a public key is no TPM-residency proof (owner ruling 2026, go-xkms#3013, #3140). No listener serves it, so it is answered as an unknown method on every transport, whatever the caller's permissions | `POST /api/v1/ca/tcg/ak` is not registered: 404 or 405, as any absent route | `IssueAKCertificate` is declared in xkms.v1 but not registered: `Unimplemented`, as an unknown RPC | same as REST | not offered | `IssueAKCertificate` returns `transport.ErrMethodNotFound`, connected or not | — |
+| Issue AK certificate from a bare public key: disabled, because a public key is no TPM-residency proof (go-xkms#3013, #3140). No listener serves it, so it is answered as an unknown method on every transport, whatever the caller's permissions | `POST /api/v1/ca/tcg/ak` is not registered: 404 or 405, as any absent route | `IssueAKCertificate` is declared in xkms.v1 but not registered: `Unimplemented`, as an unknown RPC | same as REST | not offered | `IssueAKCertificate` returns `transport.ErrMethodNotFound`, connected or not | — |
 | Issue AK certificate after credential activation against a verified EK | **MISSING** | **MISSING** | **MISSING** | **MISSING** | **MISSING** — in process only, `(*ca.CA).BeginAKActivation` then `CompleteAKActivation` (`pkg/ca/tcg_ak_activation.go`) | — |
 | Sign TCG CSR | `POST /api/v1/ca/tcg/sign-csr` | `SignTCGCSR` | same as REST | `xkms.ca.tcg.sign-csr` | `SignTCGCSR` | `certs:issue` |
 | Enroll device (returns an activation challenge, no certificate) | `POST /api/v1/ca/tcg/enroll` | `EnrollDevice` | same as REST | `xkms.ca.tcg.enroll` | `EnrollDevice` | `certs:issue` |
@@ -163,7 +163,7 @@ from the identity on the context (`scopedTenantIDFromContext`,
 - A platform-scoped caller (no identity, or the system tenant) operates on
   the unscoped store and sees every entry, including `tenant/id` ones.
 - `GetTLSCertificate` reads the leaf and the chain from the caller's
-  namespace. It no longer loads the private key to build a bundle that never
+  namespace. It never loads the private key to build a bundle that never
   carries it, and `chain_pem` omits the leaf when the stored chain opens with
   it (`pkg/xkms/servicer_cert.go:293`).
 
@@ -286,6 +286,13 @@ a keystore key (`TrustedCASignOptions.BoundKey`, refused with
 `ErrCABoundKeyNotFound` or `ErrCABoundKeyMismatch`) has no wire field and is
 reached through the SDK's `TrustedCA` only. See
 [engineering.md](engineering.md#built-in-profiles).
+
+## Go SDK packages
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/ca/provider` | The CA interface a host supplies | `CA` |
+| `sdk/go/certstore` | Certificate storage in process | `New`, `Config` |
 
 ## Request and response schemas
 

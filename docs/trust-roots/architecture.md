@@ -1,6 +1,6 @@
 # Trust Roots — Architecture
 
-> **Status: NORMATIVE** · Feature: `trust-roots` · Repo: `go-xkms` · Last verified: 2026-12-05
+> **Status: NORMATIVE** · Feature: `trust-roots` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 ## The problem
 
@@ -28,16 +28,17 @@ The store is xkey's truststore, moved with its history to
   Intel root never files as `tpm-manufacturer`.
 - **Quarantine** is the `synced` purpose. A quarantined root stays listed but
   anchors nothing: `IsAnchorPurpose` is false for it (`types.go:90`), and
-  `Anchors(synced)` returns `ErrNotAnchorPurpose` (`dao_store.go:365-367`).
-- **Persistence** is `DAOStore` (`dao_store.go:41`) over the `trust_roots`
-  database, entity type `trust_certs` (`dao_store.go:31`, `:34`). The entity ID
-  is a hash of the fingerprint (`NewDAOStore`, `dao_store.go:48`).
-- **Removal is a tombstone.** `Delete` (`dao_store.go:480`) marks the record
+  `Anchors(synced)` returns `ErrNotAnchorPurpose` (`dao_store.go:660-662`).
+- **Persistence** is `DAOStore` (`dao_store.go:44`) over the `trust_roots`
+  database, entity type `trust_certs` (`dao_store.go:34`, `:37`). The entity ID
+  is a hash of the fingerprint (`computeID`, `dao_store.go:148`).
+- **Removal is a tombstone.** `Delete` (`dao_store.go:1442`) marks the record
   `removed` rather than erasing it, so a root an operator removed is not
   brought back by the config import on the next start.
 - **Config roots are tracked.** A root the node's configuration imports is
   recorded `config_seeded` (`entity.go`); the seed commits all its records in
-  one guarded batch against the records it read (`SeedConfig`), retried a
+  one guarded batch against the records it read (`SeedConfig`,
+  `dao_store.go:345`; `commitSeed`, `:401`), retried a
   bounded number of times, ending with `ErrConfigSeedConflict` instead of
   spinning. Both fields are
   `omitempty`, so a record written before they existed still matches.
@@ -63,7 +64,7 @@ Rejected alternatives:
 | Verbs | `pkg/xkms/servicer_trust_roots.go`, `pkg/api/*` | go-xkms |
 | `trust_roots:*` permissions, scope and grants | `pkg/auth`, `pkg/apimodule` | go-xkms (declared into go-qrdb's registry) |
 | DAO, database, pagination | `go-qrdb/sdk/go` (`DAOFactory`, `GenericDAO`) | **go-qrdb** |
-| Composition | `pkg/compose` (`BuildTrustRootStore`, `builders.go:122`) | go-xkms |
+| Composition | `pkg/compose` (`BuildTrustRootStore`, `builders.go:130`) | go-xkms |
 
 ## Data flow
 
@@ -75,9 +76,9 @@ transport (REST / gRPC / QUIC / Unix / MCP / embedded)
 ```
 
 `compose.Build` builds the store whenever a DAO factory exists
-(`pkg/compose/compose.go:284-285`), lists its database in `Databases`
-(`:181`) and wires it into the service (`:339`). The server builds the same
-store for its own readers (`initializeTrustRootStore`, `pkg/server/server.go:1743-1756`).
+(`pkg/compose/compose.go:340-344`), lists its database in `Databases`
+(`:235`) and wires it into the service (`:459-460`). The server builds the same
+store for its own readers (`initializeTrustRootStore`, `pkg/server/server.go:2166-2179`).
 
 ## Trust boundaries
 
@@ -85,7 +86,7 @@ store for its own readers (`initializeTrustRootStore`, `pkg/server/server.go:174
   before it touches the store (`trustRootStore`,
   `pkg/xkms/servicer_trust_roots.go:40-42`), and the permissions are declared
   `ScopeCross` (`crossScopedPermissions`,
-  `pkg/apimodule/module_scopes.go:182-189`). A tenant cannot see or change the
+  `pkg/apimodule/module_scopes.go:259-266`). A tenant cannot see or change the
   platform's anchors.
 - **Quarantine fails closed.** A root received from a peer (pairing, sync) is
   recorded as `synced` and anchors nothing until an operator classifies it.
@@ -95,29 +96,34 @@ store for its own readers (`initializeTrustRootStore`, `pkg/server/server.go:174
 
 ## Readers
 
-Readers take a `truststore.PurposeLister` (`truststore.go:61`), which
-`DAOStore.CertificatesByPurpose` (`dao_store.go:434`) satisfies, and ask for
+Readers take a `truststore.PurposeLister` (`import.go:111`), which
+`DAOStore.CertificatesByPurpose` (`dao_store.go:927`) satisfies, and ask for
 one purpose. A reader that anchors a chain refuses `synced` itself
 (`IsAnchorPurpose`), as `Anchors` does.
 
 | Reader | Where | Purpose read | Test |
 |---|---|---|---|
-| Peer gate (server) | `pkg/server/peer_gate.go:89`, store from `server.go:1752` | `idevid-issuer` | `TestAttestedCallerGate_ReadsTheLiveTrustRootStore` (`pkg/server/peer_gate_anchors_test.go:47`) |
+| Peer gate (server) | `pkg/server/peer_gate.go:89`, store from `server.go:2166` | `idevid-issuer` | `TestAttestedCallerGate_ReadsTheLiveTrustRootStore` (`pkg/server/peer_gate_anchors_test.go:47`) |
 | Peer gate (module) | `pkg/apimodule/module_peergate.go:150` | `idevid-issuer` | `TestAttestedCallerAnchors_FromPersistedStore` (`pkg/apimodule/module_peergate_anchors_test.go:76`) |
-| Attestation verifier, purpose pools | `pkg/attestation/purpose.go:84`, `:336` | `tpm-manufacturer`, `android-hardware`, `idevid-issuer`, or the caller's purpose | `TestWithTrustStore_BacksPurposeChecks` (`pkg/attestation/purpose_test.go:243`) |
-| Attestation verifier, chain anchors | `pkg/attestation/verifier.go:212` | the format's chain purpose | `TestVerifyChainAnchored_QuarantinedPurposeRefused` (`pkg/attestation/verifier_anchor_snapshot_test.go:118`) |
-| Configured attestation verifiers | `pkg/config/attestation.go:148` (`Verifiers`, `:85`) | per format | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
-| Image verification | `pkg/image/verifier.go:124`; SDK `NewImageVerifier`, `sdk/go/image.go:134` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
-| go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:662` (`WithPlatformRoots`, `:260`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:52`) |
-| VM evidence (SEV-SNP reports, TDX quotes) | `pkg/attestation/vmevidence/verifier.go:95` (row confidential-vm-provider) | `vm-vendor` | `TestVerifySNP_ReadsTheStoreOnEveryCall` (`pkg/attestation/vmevidence/snp_test.go:121`) |
+| Attestation verifier, purpose pools | `pkg/attestation/purpose.go:84`, `:368` | `tpm-manufacturer`, `android-hardware`, `idevid-issuer`, or the caller's purpose | `TestWithTrustStore_BacksPurposeChecks` (`pkg/attestation/purpose_test.go:244`) |
+| Attestation verifier, chain anchors | `pkg/attestation/verifier.go:264` | the format's chain purpose | `TestVerifyChainAnchored_QuarantinedPurposeRefused` (`pkg/attestation/verifier_anchor_snapshot_test.go:118`) |
+| Configured attestation verifiers | `pkg/config/attestation.go:158` (`Verifiers`, `:89`; `formatChainPurpose`, `:170`) | `tpm-manufacturer` for `tpm` and `tpm2`, `android-hardware` for `android-key-attestation` | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
+| Image verification | `pkg/image/verifier.go:124`; SDK `NewImageVerifier`, `sdk/go/image.go:163` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
+| go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:1629` (`WithPlatformRoots`, `:600`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:91`) |
+| VM evidence (SEV-SNP reports, TDX quotes) | `pkg/attestation/vmevidence/verifier.go:121` (row `confidential-vm-appraisal`, not this row) | `vm-vendor` | `TestVerifySNP_ReadsTheStoreOnEveryCall` (`pkg/attestation/vmevidence/snp_test.go:141`) |
 
 Not readers of this store:
 
-- **TCG EK chain checks in the CA** (`pkg/ca/tcg_ek_trust.go:74-78`) build a
+- **DICE chains** (`dice.VerifyChain`, through `verifyChainAnchoring`,
+  `pkg/attestation/verifier.go:468`) anchor at the `dice` format's configured
+  roots only: the taxonomy has no DICE purpose, so `formatChainPurpose`
+  (`pkg/config/attestation.go:170`) maps no store purpose to `dice`.
+- **TCG EK chain checks in the CA** (`ekRootPool`,
+  `pkg/ca/tcg_ek_trust.go:70`) build a
   file truststore from the CA's own `trust-anchors` configuration.
 
 The appraiser still anchors on the tenant's `ak-root` endorsements; the store
-only withdraws them (`platformRootSnapshot` in `dao_store.go`, read through
+only withdraws them (`platformRootSnapshot`, `dao_store.go:1124`, read through
 `rootsnapshot.Read`). The appraiser
 judges only by a store that reads its quarantine, removals and list positions
 as one snapshot; a store that answers them apart fails the appraisal, since a
@@ -168,6 +174,10 @@ The end-to-end suite is `test/integration/trust-roots`
 (`make integration-test-trust-roots`): import, list and get for every
 purpose, quarantine stopping a chain from verifying, removal holding across a
 restart (config roots included), and tenant refusal for every verb.
+Signed lists have their own suite, `test/integration/trust-root-list-sync`
+(`make integration-test-trust-root-list-sync`): a newer list replaces a
+purpose's roots across a restart, refused lists change nothing, and an
+appraisal names the list position it used.
 
 ## What this feature deliberately does not do
 

@@ -212,6 +212,6 @@ backends:
 # - XKMS_UNIX_SOCKET_PATH: Override Unix socket path
 # - XKMS_LOGGING_LEVEL: Override log level
 # - XKMS_LOGGING_FORMAT: Override log format
-# - XKMS_STORAGE_PATH: Override storage path
+# - XKMS_DATASTORE_PATH: Override datastore path
 # - XKMS_RNG_MODE: Override RNG mode
 # - XKMS_RNG_FALLBACK_MODE: Override RNG fallback mode

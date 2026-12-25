@@ -62,12 +62,13 @@ for the exact contract). For the `tpm` format the evidence is the WebAuthn
 Level 2 §8.3 TPM2_Certify of `pubArea` by the AIK in `x5c[0]`; the binding
 requires the CSR's key to be `pubArea`'s key, and the identity is the AIK
 certificate's RFC 4043 `permanentIdentifier` otherName. For `dice` the alias
-certificate is self-signed and vouches for nothing on its own, so the challenge
-first anchors it in the device's provisioning record, which an injected device
-registry (`DeviceResolver`) returns by UEID: either the leaf carries the
-provisioned DeviceID key and is signed by it, or a provisioned DeviceID
-certificate endorses it and anchors in `dice_roots`. No registry, no record, or
-a record that does not vouch for the key is `unauthorized`; the server never
+certificate is signed by the device's DeviceID key, which is the key it carries
+or the key that certified it, and vouches for nothing on its own, so the
+challenge first anchors it in the device's provisioning record, which an
+injected device registry (`DeviceResolver`) returns by UEID: either the
+provisioned DeviceID key signed the leaf, which carries that key or an ECDSA
+P-256 alias key it certified, or a provisioned DeviceID certificate endorses the
+leaf and anchors in `dice_roots`. No registry, no record, or a record that does not vouch for the key is `unauthorized`; the server never
 falls back to a root pool alone. The binding then requires the CSR's key to be
 the key the record vouched for (the persisted attested SPKI), finalization
 re-queries the registry so a device withdrawn in between is refused, and the
@@ -144,22 +145,26 @@ client → GET  /acme/directory              (URLs for everything else)
        → HEAD /acme/new-nonce              (a nonce; every POST needs one)
        → POST /acme/new-account            (JWS-signed; account key established)
        → POST /acme/new-order              (identifiers requested)
-       → GET  /acme/authz/{id}             (challenges offered)
+       → POST /acme/authz/{id}             (challenges offered)
        → POST /acme/challenge/{id}         (client says "ready")
          ← server validates out of band (HTTP fetch / DNS lookup)
        → POST /acme/order/{id}/finalize    (CSR submitted)
          → OrderFinalizeHandler → s.ca.SignCSR (pkg/ca) → keystore signer
-       → GET  /acme/cert/{id}              (certificate chain, PEM)
+       → POST /acme/cert/{id}              (certificate chain, PEM)
 ```
 
 `enroll-01`, the hardware path:
 
 ```
-joining node → POST /acme/new-order with a TCG-CSR-IDEVID identifier
+joining node → POST /acme/new-order with a permanent-identifier (its own address)
+  → node: builds a TCG-CSR-IDEVID over the key authorization, serves it over HTTP
+  → node: POST /acme/challenge/{id} (says "ready")
+  → server → node: GET /.well-known/acme-challenge/{token} → TCG-CSR-IDEVID
   → server: CATCGEnrollment.VerifyTCG_CSR_IDevIDBytes → (blob, secret, plain)
-  → server issues a TPM2_MakeCredential challenge carrying the blob
+  → server → node: POST /.well-known/acme-activation/{token} (blob, encrypted secret)
   → node: TPM2_ActivateCredential — only the TPM holding the EK can recover the secret
-  → node returns the secret; server finalizes and issues
+  → node returns the secret in the response; server compares it, challenge is valid
+  → node: POST /acme/order/{id}/finalize → certificate
 ```
 
 The node's certificate is therefore evidence that the private key is inside a
@@ -304,9 +309,5 @@ through ACME against an existing node's directory.
   front of it.
 - **It does not define identity.** Accounts are ACME accounts. Platform users,
   RBAC and tenancy are go-qrdb's.
-- **`cactl` is not part of this repo, and no longer part of anything.** It was
-  the CLI of a separate standalone CA project, which was decommissioned in
-  August 2026 when its CA work was folded into go-xkms as `TrustedCA` plus this
-  ACME implementation. The integration compose file still points
-  `CACTL_BINARY` at a checkout of that retired project. See this feature
-  folder's `cli.md`.
+- **There is no `cactl` binary.** The CLIs are in this feature folder's
+  `cli.md`.

@@ -218,10 +218,8 @@ Injected as `*Config` at handler construction; the same fields appear in
 `xkmsctl fido2` flags (`--rp-id`, `--rp-name`, `--timeout`, `--device`,
 `--user-verification`). Precedence: flag → config file → struct default.
 
-**BREAKING (2026-09-22):** `--legacy-hmac-derivation` on
-`xkmsctl fido2 authenticate`, the `DerivationModeLegacyInsecure` mode it
-selected, and the pre-fix `hmac-secret` derivation itself have been deleted
-outright. `DerivationModeCTAP2` (CTAP 2.1 §12.5) is the only mode.
+`DerivationModeCTAP2` (CTAP 2.1 §12.5) is the only `hmac-secret` derivation
+mode.
 
 ## Persistence
 

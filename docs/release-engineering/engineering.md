@@ -95,8 +95,7 @@ for the outcome: this leg's TPM backend (`google/go-tpm`,
 `github.com/google/go-tpm-tools`) is pure Go with no cgo dependency on
 libtss2 at all, and `go-icu-regex`/`gousb` are likewise not reachable under
 the leg's own build tags (`gousb` sits behind a separate `usb` tag this leg
-does not pass). The packages stay installed to match the previously-QEMU'd
-leg's footprint unchanged, but the actual cgo surface this leg statically
+does not pass). The packages stay installed, but the actual cgo surface this leg statically
 links is narrower than the apt list suggests: `miekg/pkcs11` (`dlopen`-based,
 no static lib needed) plus glibc's own NSS lookups (`os/user`, `net`'s cgo
 resolver) — which is why `-static` still links cleanly with no tpm2-tss/ICU/
@@ -207,8 +206,8 @@ exportsurface --old DIR --new DIR --module PATH [--module PATH ...]
 ```
 
 `DIR` is a module's directory relative to both `--old` and `--new`; repeat
-`--module` once per published module (`release-alpha.sh` passes `.`, `sdk/go`
-and `xkey`). For each, `exportsurface` walks every package directory reachable
+`--module` once per published module (`release-alpha.sh` passes `.` and
+`sdk/go`). For each, `exportsurface` walks every package directory reachable
 under it — except one beginning another Go module (has its own `go.mod`),
 named or nested under `internal`, `testdata` or `vendor`, or whose package
 clause is `main` — and parses its non-test `.go` files with `go/parser`
@@ -237,9 +236,7 @@ evaluate a `".."` instead of refusing it, and neither can see a symlink under
 `fs.WalkDir`, `fs.ReadDir`, `fs.ReadFile` over `root.FS()`, never the raw
 `os`/`path/filepath` equivalents) — real containment enforced at the syscall
 level, which is what actually stops the symlink case
-(`TestCollectModule_RejectsSymlinkEscape`), and incidentally why gosec's own
-taint analyzer no longer has anything to flag: `os.Root`'s methods are not in
-its configured `os.Stat`/`filepath.WalkDir` sink list at all.
+(`TestCollectModule_RejectsSymlinkEscape`).
 
 `release-alpha.sh` runs it only when `bump_level CURRENT NEXT` is `patch`, and
 only when the previous release's root tag (`$CURRENT`) exists locally (it does
@@ -377,7 +374,7 @@ with.
 
 `release-alpha.test.sh` covers the pure functions directly — the `v0.7.9 ->
 v0.7.10` carry, the `0.9.10 > 0.9.9` ordering that lexical comparison gets
-wrong, the `replace`-block-first shape of `xkey/go.mod`, stale/deleted/missing
+wrong, the `replace`-block-first shape of a `go.mod`, stale/deleted/missing
 edges, `bump_level`'s MAJOR-then-MINOR precedence, and `forge_repo_url` over
 the ssh, scp-like, http and https remote forms and the shapes that name no
 forge — and then, end to end, a throwaway fixture repository (under

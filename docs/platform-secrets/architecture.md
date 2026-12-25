@@ -77,7 +77,7 @@ credential strategy. See
 for the per-strategy sealer resolution:
 
 - **`tpm2`** seals under the Platform SRK only — go-xkms never seals under
-  the TCG Shared SRK (owner ruling; PR #681 removes every Shared-SRK
+  the TCG Shared SRK (PR #681 removes every Shared-SRK
   fallback in `pkg/tpm2`/`pkg/backend/tpm2`). It reuses a single TPM open
   with the node-seal flip and the general tpm2 backend rather than opening
   the simulator/device a second time, and fails closed with a typed error
@@ -93,7 +93,7 @@ for the per-strategy sealer resolution:
 - **`pkcs11`/`vault`** fail closed today (go-xkms#677): the PIN/token is
   only resolvable through the credential service this call itself builds
   storage for.
-- **`passphrase`** fails closed pending an owner ruling on where the
+- **`passphrase`** fails closed pending an owner decision on where the
   operator passphrase comes from — see Trust boundaries.
 
 ## Data flow
@@ -140,10 +140,8 @@ reseal: PlatformStore.Reseal(name)
   `CredentialsConfig` has no field for an operator passphrase, and a
   literal/inline secret in a protected `*types.SecretValue` field is refused
   by the qrdb secret-value contract, so this strategy cannot derive a real
-  seal key without either new config surface or a design the owner has not
-  yet chosen. An earlier version generated a random secret and persisted it
-  **unsealed** next to the data as a stand-in; that is not sealing, and it
-  was removed — `credentials.seal_strategy: passphrase` now fails
+  seal key without new config surface.
+  `credentials.seal_strategy: passphrase` fails
   `Server.New` with a typed error rather than silently protecting nothing.
 - **Secret names are not secret.** `List` returns them.
 - **Backend credentials share the store but not the surface.** The

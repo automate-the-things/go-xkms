@@ -5,7 +5,7 @@ Official Go SDK for the Trusted CA ACME RFC-8555 compliant Certificate Authority
 ## Installation
 
 ```bash
-go get github.com/jeremyhahn/go-trusted-ca/sdk/go
+go get github.com/jeremyhahn/go-xkms/sdk/go
 ```
 
 ## Quick Start
@@ -17,12 +17,13 @@ import (
     "context"
     "log"
 
-    trustedca "github.com/jeremyhahn/go-trusted-ca/sdk/go"
+    trustedca "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 )
 
 func main() {
     // Create client via Unix socket (recommended for local)
-    client, err := trustedca.NewClient("/var/run/trusted-ca.sock")
+    client, err := trustedca.NewClient("/var/run/trusted-ca.sock",
+        trustedca.WithUnix("/var/run/trusted-ca.sock"))
     if err != nil {
         log.Fatal(err)
     }
@@ -54,13 +55,18 @@ func main() {
 ### Unix Socket (Recommended for Local)
 
 ```go
-client, err := trustedca.NewClient("/var/run/trusted-ca.sock")
+client, err := trustedca.NewClient("/var/run/trusted-ca.sock",
+    trustedca.WithUnix("/var/run/trusted-ca.sock"),
+)
 ```
 
-### TCP with mTLS
+### HTTPS with mTLS
+
+An `https://` address selects REST. An address with no scheme and no transport
+option selects gRPC, which `NewClient` refuses.
 
 ```go
-client, err := trustedca.NewClient("acme.example.com:443",
+client, err := trustedca.NewClient("https://acme.example.com:8443",
     trustedca.WithTLS(trustedca.TLSConfig{
         CertFile:   "client.crt",
         KeyFile:    "client.key",
@@ -116,11 +122,12 @@ client, err := trustedca.NewClient("embedded://local",
 | `Certificate()` | Certificate operations (get, revoke) |
 | `Directory()` | ACME directory operations |
 | `Nonce()` | Nonce generation |
+| `Admin()` | Admin API: tenants, EAB, accounts, certificates, roles and users |
 
 ## Configuration Options
 
 ```go
-client, err := trustedca.NewClient("acme.example.com:443",
+client, err := trustedca.NewClient("https://acme.example.com:8443",
     // TLS configuration
     trustedca.WithTLS(trustedca.TLSConfig{
         CertFile:           "client.crt",
@@ -151,23 +158,27 @@ client, err := trustedca.NewClient("acme.example.com:443",
 The SDK provides typed errors for programmatic error handling:
 
 ```go
-import "github.com/jeremyhahn/go-trusted-ca/sdk/go/errors"
+import (
+    "errors"
+
+    caerrors "github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
+)
 
 account, err := client.Account().Create(ctx, req)
 if err != nil {
     // Check for specific ACME errors
-    if errors.IsACMEBadNonce(err) {
+    if caerrors.IsACMEBadNonce(err) {
         // Retry with fresh nonce
     }
-    if errors.IsACMERateLimited(err) {
+    if caerrors.IsACMERateLimited(err) {
         // Back off and retry later
     }
-    if errors.IsRetryable(err) {
+    if caerrors.IsRetryable(err) {
         // General retryable error
     }
 
     // Get error details
-    var tcErr *errors.TrustedCAError
+    var tcErr *caerrors.CAError
     if errors.As(err, &tcErr) {
         log.Printf("Operation: %s, Code: %s, Message: %s",
             tcErr.Op, tcErr.Code, tcErr.Message)
@@ -181,7 +192,7 @@ The SDK supports multiple transport protocols:
 
 | Protocol | Port | Use Case |
 |----------|------|----------|
-| gRPC | 9443 | High-performance service-to-service |
+| gRPC | 9443 | Admin API only, through `admin.NewClient`; `NewClient` refuses gRPC because ACME is HTTP with JWS |
 | REST | 8443 | Web clients, external systems |
 | QUIC | 9444 | Low-latency, mobile clients |
 | Unix | /run/trusted-ca.sock | Local IPC, CLI |

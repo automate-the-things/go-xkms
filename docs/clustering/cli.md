@@ -92,6 +92,7 @@ REPLICA ID   RAFT ADDRESS              LEADER   API ENDPOINTS
 | `--shard` | uint64 | `1` | shard to modify |
 | `--replica-id` | uint64 | `0` (**required**) | replica ID to add |
 | `--raft-address` | string | `""` (**required**) | the new replica's Raft peer address (`host:port`) |
+| `--identity` | string | `""` | the new member's identity, `spki:<sha256-hex>`, as `qrdbd node-identity --cert` prints it; required for a node the cluster has not committed |
 
 ```
 xkmsctl cluster add --replica-id 2 --raft-address 10.0.0.2:63001

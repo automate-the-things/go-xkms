@@ -7,11 +7,12 @@ Binary: `xkmsctl`, group `tenant` (`cmd/xkmsctl/tenant.go`). Global flags:
 
 ## Who the CLI acts as
 
-Over the unix socket — `xkmsctl`'s default transport — the daemon identifies
-the CLI by its kernel credentials: subject `uid:<your uid>` in the `system`
-tenant (see [`api.md`](api.md#identity-on-the-unix-socket)). That identity
+On every transport, the unix socket (`xkmsctl`'s default) included, the daemon
+identifies the CLI by its client certificate or session token, and the tenant
+is the one that credential names (see
+[`api.md`](api.md#identity-on-the-unix-socket)). A `system` tenant identity
 administers the tenant registry and plans below, but it is confined to the
-system tenant for everything else: `xkmsctl` over the socket cannot sign a
+system tenant for everything else: it cannot sign a
 CSR for, revoke a certificate of, or read the SSH assets or TPM policies of
 another tenant. Act as that tenant's own identity instead (a tenant
 certificate over gRPC/TLS or REST).

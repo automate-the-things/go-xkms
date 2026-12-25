@@ -40,8 +40,7 @@
   (`CircuitBreaker`, `Manager`, the bounded per-target groups in
   `target.go` (go-xkms#1189, #1190), the `Middleware` HTTP wrapper, and the
   `WrapChallengeVerifier`/`WrapChallengeVerifierPerTarget`/`WrapLogSubmitter`/`WrapKMSService`
-  decorators; go-xkms#975 deleted the unreferenced duplicate
-  `pkg/acme/server/circuit_breaker.go` that #735 had left behind) and
+  decorators) and
   `pkg/acme/server/degradation` (the cache-backed graceful-degradation
   primitives) — the protective layer, wired into both xkmsd and the
   standalone `TrustedCA` (go-xkms#820). Both compositions build their
@@ -57,7 +56,7 @@
   [api.md](api.md#transport-adapters).
 - `pkg/acme/auth` — a token-validation `Client` interface (`interface.go`)
   with an in-memory implementation (`memory.go:32`), consumed by the admin
-  `AuthMiddleware` (`pkg/acme/admin/auth.go:105-111`) and by
+  `AuthMiddleware` (`pkg/acme/admin/auth.go:112-115`) and by
   `pkg/acme/client`'s `WithAuthClient` (`options.go:44`).
 - `pkg/acme/ct` — Certificate Transparency: per-log config, RFC 6962
   submission and SCT verification (see [Certificate Transparency](#certificate-transparency)).
@@ -341,9 +340,10 @@ KeyChange:  baseRESTURI + "/acme/key-change"
 ```
 
 `baseRESTURI` is configured, not derived from the request, and
-`service.go:581` documents the trap it prevents: a mis-set base produces
-doubled prefixes such as `https://host/api/v1/api/v1/acme/new-account`. Set it
-once, to the externally visible base.
+`pkg/acme/server/handlers/service.go:1335` documents the trap it prevents: a
+mis-set base produces doubled prefixes such as `https://host/acme/acme/new-account`. `xkmsd` takes it
+from `acme.external_url`: set that once, to the externally visible scheme, host
+and port, without the ACME path.
 
 `meta.profiles` lists the order profiles a newOrder may name, with their
 descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
@@ -380,7 +380,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   qrdb's authentication chain refuses an anonymous caller before the admin
   package runs (go-xkms#1380). The admin package still resolves the caller
   itself rather than trusting the module boundary.
-  `MTLSAuthHandler` (`pkg/acme/admin/auth_mtls.go:85-108`) applies qrdb's
+  `MTLSAuthHandler` (`pkg/acme/admin/auth_mtls.go:86-157`) applies qrdb's
   own rule, `qrdbsdk.TenantFromClientCert`, pinned to the deployment's trust
   domain (`Server.TrustDomain`, `pkg/server/firstboot.go:377`, passed at
   `cmd/xkmsd/admin.go:158`): a tenant SPIFFE SAN wins, else the first
@@ -393,13 +393,13 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   domain, malformed, or naming two tenants — never a fallback to the OU or
   the system tenant), and `auth.ErrCertNotBound` (no user bound in that
   tenant). `withUser` then binds the user's tenant, so go-xkms#1225's
-  `admitTenant` (`pkg/acme/admin/tenant_binding.go:105`) confines a
+  `admitTenant` (`pkg/acme/admin/tenant_binding.go:106`) confines a
   tenant user to its own tenant's routes.
 - **The admin plane resolves every mTLS caller to its qrdb user before the
   permission gate runs.** xkmsd builds the admin plane's authenticator with
   the qrdb SPKI-thumbprint user store (`cmd/xkmsd/admin.go:153`,
   `Server.QRDBUserStore`, `pkg/server/server.go:1586`), so the
-  identity `PermissionGate.Authorize` (`pkg/acme/admin/authz.go:83`) hands to
+  identity `PermissionGate.Authorize` (`pkg/acme/admin/authz.go:96`) hands to
   qrdb's RBAC carries the user's tenant and **qrdb role IDs** — every role,
   verbatim (`pkg/auth/qrdb_userstore.go:50-59`, `pkg/auth/mtls.go:220`).
   go-qrdb resolves permissions by role ID only; a role name, or a missing
@@ -407,7 +407,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   answers 403, which is what go-xkms#1069 was. A certificate bound to no user
   is refused with `401` and never authenticates from its fields
   (go-xkms#1096). The admin plane declares no permission of its own: each
-  route permission in `admin.Routes()` (`pkg/acme/admin/routes.go:97-174`) is
+  route permission in `admin.Routes()` (`pkg/acme/admin/routes.go:152-249`) is
   a qrdb-registered permission that qrdb
   places on its built-in roles — Owner holds all of them; Admin holds all but
   `roles:delete` (go-qrdb v0.58.5 places `roles:create`/`roles:update` on
@@ -424,9 +424,9 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   listing/lookup, revoke, and `GetStatus`/`GetStats`
   (`pkg/acme/admin/service.go`) — guards its dependency and returns the
   typed `ErrCANotConfigured` / `ErrStorageNotConfigured`
-  (`pkg/acme/admin/types.go:40-54`) instead of dereferencing a nil
+  (`pkg/acme/admin/types.go:42-56`) instead of dereferencing a nil
   interface. `Handlers`' `writeUnavailableIfNotConfigured`
-  (`pkg/acme/admin/handlers.go:576`) answers both with RFC 7807's 501 Not
+  (`pkg/acme/admin/handlers.go:549`) answers both with RFC 7807's 501 Not
   Implemented, the same shape `ListAuditLogs` already used for a missing
   audit trail. Separately, a nil qrdb client (`srv.QRDBClient() == nil`,
   reachable only if the admin surface is composed without the embedded
@@ -446,7 +446,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   pass it for a request naming any tenant; the confinement is the admin
   service's, applied for every transport (REST handlers, the gRPC admin
   server, MCP), in `pkg/acme/admin/tenant_binding.go`:
-  - `admitTenant` (`tenant_binding.go:105`), over `auth.AdmitTenant`, admits a cross-tenant
+  - `admitTenant` (`tenant_binding.go:106`), over `auth.AdmitTenant`, admits a cross-tenant
     caller (`auth.IsCrossTenant`: no identity, empty or system tenant) to
     any tenant and a tenant-scoped caller to its own only. Its refusal,
     `*TenantBindingError` (`:36`), unwraps to `ErrTenantNotFound` and renders
@@ -455,46 +455,47 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
     `{id}`-scoped `TenantAwareAdminService` method calls it after the
     empty-ID check (lifecycle, CA hierarchy, EAB, roles, users;
     `tenant_service.go`), and every `{id}` handler repeats it through
-    `checkTenantAccess` (`tenant_handlers.go:72`) before the body is read,
-    answering `writeTenantNotFound` (`:92`).
+    `checkTenantAccess` (`tenant_handlers.go:83`) before the body is read,
+    answering `writeTenantNotFound` (`:115`).
   - A `qrdbsdk.IdentityIsSystemTenant` check reserves tenant creation
-    (`tenant_service.go:195`) and the audit trail (`handlers.go:416`) — whose
+    (`tenant_service.go:286`) and the audit trail (`handlers.go:420`) — whose
     events carry no tenant to filter by — to a cross-tenant caller. Tenant
     creation refuses with `*PlatformScopeError` (`tenant_binding.go:63`),
-    which unwraps to `ErrForbidden` and is answered `403`
-    (`tenant_handlers.go:143-144`); the audit trail answers with the gate's own
-    denial body (`writePermissionDenied`, `authz.go:170`).
+    which unwraps to `ErrForbidden` and is answered `PermissionDenied` on gRPC
+    (`convertAdminErrorToGRPC`); the core REST route refuses the caller at its
+    permission gate with `403`; the audit trail answers with the gate's own
+    denial body (`writePermissionDenied`, `authz.go:199`).
   - The admin plane carries no `/admin/barrier/*` routes: the barrier is
     go-qrdb's and the ACME admin API does not re-expose it.
   - `ListTenants` returns only the caller's tenant, and counts only it
-    (`tenant_service.go:547`).
+    (`tenant_service.go:946-952`).
   - A role or user is looked up before it is returned, updated or deleted,
     and must belong to the tenant the path names — for the platform as for a
-    tenant caller (`tenantRole`, `tenant_service.go:1598`; `tenantUser`,
-    `:1705`). A foreign one and a missing one are the same
-    `ErrRoleNotFound` / `ErrUserNotFound` (`types.go:550`, `:555`). qrdb's
+    tenant caller (`tenantRole`, `tenant_service.go:2274`; `tenantUser`,
+    `:2371`). A foreign one and a missing one are the same
+    `ErrRoleNotFound` / `ErrUserNotFound` (`types.go:615`, `:620`). qrdb's
     two role-miss shapes (the embedded role service's and the wire
     transports') are both recognized (`isRoleNotFound`,
-    `tenant_binding.go:130`).
+    `tenant_binding.go:135`).
   - `/admin/*` certificates, accounts, orders and stats are scoped by the
     caller's tenant. An account belongs to the tenant its `TenantID` names
     (set from the EAB at registration); a tenant-less account is
-    platform-owned (`visibleAccounts`, `service.go:551`; `visibleAccount`,
-    `:576`). A certificate row records no owner, so a tenant caller sees the
+    platform-owned (`visibleAccounts`, `service.go:569`; `visibleAccount`,
+    `:594`). A certificate row records no owner, so a tenant caller sees the
     certificates its accounts' orders were issued (`order.Certificate`,
-    `ownedCertificateURLs`, `service.go:669`; `visibleCertificates`, `:635`).
+    `ownedCertificateURLs`, `service.go:687`; `visibleCertificates`, `:653`).
     Get, revoke and disable of anything outside that set are
     `ErrCertificateNotFound` / `ErrAccountNotFound` / `ErrOrderNotFound`,
-    as for a missing one (`visibleCertificate`, `service.go:694`).
+    as for a missing one (`visibleCertificate`, `service.go:712`).
   - The authentication boundary binds the caller's tenant as the context's
-    qrdb tenant (`withUser`, `auth.go:98-101`), because the admin routes are
+    qrdb tenant (`withUser`, `auth.go:97-102`), because the admin routes are
     public qrdb module routes and qrdb's middleware binds none
     (`cmd/xkmsd/admin.go:109`). qrdb's `EffectiveTenant` enforcement then
     confines every role and user call the service makes through the
     embedded client as well.
-- **`PermissionGate.Authorize` (`pkg/acme/admin/authz.go:93`) is the one place
+- **`PermissionGate.Authorize` (`pkg/acme/admin/authz.go:96`) is the one place
   that logs an admin authorization denial, for every transport.** REST
-  (`Wrap`, `authz.go:142-156`), gRPC (`UnaryAuthorizationInterceptor`,
+  (`Wrap`, `authz.go:145-165`), gRPC (`UnaryAuthorizationInterceptor`,
   `pkg/acme/api/server/interceptor_authz.go:118-126`) and MCP
   (`authorizeMCPMethod`, `pkg/acme/api/server/mcp_authz.go:65`) all resolve
   their decision through this one gate, so a `slog.Warn` there — subject,
@@ -570,7 +571,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   (go-xkms#1171).** `server.RequestBodyMiddleware`
   (`pkg/acme/server/request_body.go:142`) is the first middleware after
   metrics instrumentation on both compositions
-  (`cmd/xkmsd/acme.go:609`, `pkg/acme/client/trustedca.go:443`). It reads
+  (`cmd/xkmsd/acme.go:783`, `pkg/acme/client/trustedca.go:443`). It reads
   the body through `http.MaxBytesReader` at `server.MaxRequestBodySize`
   (256 KiB, `request_body.go:38`) and replaces `r.Body` with a buffered
   copy; every later consumer — `TenantAuthMiddleware`
@@ -619,7 +620,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   fail-closed policy `TenantRateLimiter` applies per tenant with
   `MaxEntriesPerTenant` (which now defaults to the same constant,
   `tenant_rate_limiter.go:145`). Of xkmsd's five category limiters
-  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:722`), new-account is a
+  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:948`), new-account is a
   `RateLimiter` and gets these bounds directly; tenant, new-order,
   certificate and failed-validation are `TenantRateLimiter`s, already capped
   per tenant and swept by their cleanup goroutine, and their tenants and
@@ -854,44 +855,45 @@ request: a PKCS#10 CertificationRequestInfo built from a fixed template whose
 inputs are the attested key, the alias certificate's claims set and one
 host-supplied value, `b = DICENonce(keyAuthorization)`, signed by the device
 and wrapped by the host
-(`pkg/acme/challenges/device-attest-01/possession.go:38-77`). The template is an
+(`pkg/acme/challenges/device-attest-01/possession.go:40-81`). The template is an
 empty subject, a P-256 key and one `extensionRequest` holding a critical
 `subjectAltName` with the `permanentIdentifier` otherName `hex(ueid)` and a
 critical `tcg-dice-UCCS-evidence` carrying the alias claims
 `{10: b, 256: ueid, 273: measurements}`; the ADR's 365-byte vector pins it
-(`possession_test.go:126`). The ACME identifier type is `permanent-identifier`
-(`possession.go:85`).
-`bindDeviceAttestationKey` runs `VerifyPossessionCSR` for every `dice` record
-before `BindCSRKey` (`pkg/acme/server/handlers/device_attest.go:228-235`).
-`ParsePossessionCSR` (`possession.go:318`) refuses anything the template would
+(`possession_test.go:141`). The ACME identifier type is `permanent-identifier`
+(`possession.go:89`).
+`bindDeviceAttestationKey` runs `BindCSRKey` first, before it reads the registry,
+and then `VerifyPossessionCSR` for every `dice` record
+(`pkg/acme/server/handlers/device_attest.go:229-259`).
+`ParsePossessionCSR` (`possession.go:430`) refuses anything the template would
 not have written, then five checks run, each its own `badCSR` cause:
 
 | Check | Error | Where |
 |---|---|---|
-| the signature verifies under the request's key | `ErrPossessionSignatureInvalid` | `possession.go:386` |
-| the SubjectPublicKeyInfo is byte-equal to the attested leaf's | `ErrPossessionKeyMismatch` | `possession.go:389` |
-| the UCCS nonce is SHA-256 of this order's key authorization | `ErrPossessionNonceMismatch` | `possession.go:392` |
-| the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:395` |
-| the 32-byte application evidence equals the device's registered reference (constant-time) | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:756` |
+| the signature verifies under the request's key | `ErrPossessionSignatureInvalid` | `possession.go:502` |
+| the SubjectPublicKeyInfo is byte-equal to the attested leaf's | `ErrPossessionKeyMismatch` | `possession.go:505` |
+| the UCCS nonce is SHA-256 of this order's key authorization | `ErrPossessionNonceMismatch` | `possession.go:508` |
+| the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:518` |
+| the 32-byte application evidence equals the device's registered reference (constant-time) | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:526` |
 
 The reference is the provisioning record's `ApplicationReference`
-(`anchors.go:114`), 32 bytes when set; a record carrying any other length is
-`ErrProvisioningRecordInvalid` (`registry.go:178`). The handler re-reads it from
-the registry before the checks (`VerifiedAttestation.ApplicationReference`,
-`registry.go:353`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
-`registry.go:205`; called at `handlers/device_attest.go:229`). The reference
+(`anchors.go:120`), 32 bytes when set; a record carrying any other length is
+`ErrProvisioningRecordInvalid` (`registry.go:246`). The handler re-reads it from
+the registry before the checks (`VerifiedAttestation.ApplicationReferenceIn`,
+`registry.go:648`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
+`registry.go:258`; called at `handlers/device_attest.go:247`). The reference
 is mandatory: a device registered without one is refused at finalize as badCSR
 with `ErrPossessionApplicationEvidenceMismatch`, returned by
 `TrustAnchorVerifier.RegisteredApplicationReference` when the record carries no
 reference. There is no option to admit such a device. Tests:
-`TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:675`) and
-`TestApplicationReference` (`registry_test.go:73`).
+`TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:686`) and
+`TestApplicationReference` (`registry_test.go:75`).
 
-`BindCSRKey` (`binding.go:153`) then refuses, as `ErrKeyBindingUnavailable`
+`BindCSRKey` (`binding.go:167`) refuses, as `ErrKeyBindingUnavailable`
 ("no attested SPKI"), a record without `AttestedSPKI`, the key the device
 registry vouched for at the challenge, and as `attestation.ErrKeyNotBound` a
 request whose SubjectPublicKeyInfo is not byte-equal to it (`diceCSREvidence`,
-`binding.go:184`).
+`binding.go:198`).
 
 A request that passes is then **re-confirmed against the device registry**
 (`ConfirmRegistration`, `registry.go:389`, called from
@@ -975,13 +977,13 @@ type ProvisionedDevice struct {
   (`ErrPossessionApplicationEvidenceMismatch`): the possession request's
   measurements are matched against the registered reference, always.
 - At finalization the verifier selects the reference through
-  `RegisteredApplicationReference(ctx, record, ueid)` (`registry.go:118`),
+  `RegisteredApplicationReference(ctx, record, ueid)` (`registry.go:258`),
   where `record` is the finalization's one registry snapshot
   (`RegistrySnapshot`); a nil `record` means the registry is queried again for
   `ueid`. A verifier that overrides it can refuse the device, and finalization
   honours that refusal.
 
-**The two paths.** `VerifyRegisteredDevice` (`registry.go:116`) reads the UEID
+**The two paths.** `VerifyRegisteredDevice` (`registry.go:149`) reads the UEID
 from the alias leaf only as the lookup key, then anchors the leaf along the path
 its record selects. Nothing else the leaf says is believed until then.
 
@@ -1149,9 +1151,10 @@ refuses every attestation (`ErrNoAttestationVerifier`).
 (`findDeviceAttestation`, scanning the order's authorizations for a `valid`
 `device-attest-01` challenge carrying one) and calls
 `bindDeviceAttestationKey`, which reconstructs the `VerifiedAttestation`
-(`deviceattest01.FromRecord`), checks a `dice` record's possession request with
-`VerifyPossessionCSR`, and re-runs `BindCSRKey` against the submitted CSR
-(`device_attest.go:179-200`, called from `order_finalize.go:605`). A permanent-identifier order reaching this point with no record is
+(`deviceattest01.FromRecord`), re-runs `BindCSRKey` against the submitted CSR,
+and then checks a `dice` record's possession request with
+`VerifyPossessionCSR` (`device_attest.go:217-258`, called from
+`order_finalize.go:974`). A permanent-identifier order reaching this point with no record is
 refused (`badCSR`) rather than signed as an ordinary certificate request — the
 order is never anything other than `device-attest-01` once `enroll-01`'s
 TCG-CSR-IDEVID path and `endorse-01`'s EK-public-key identifier have been
@@ -1263,7 +1266,7 @@ What the client guarantees:
   the challenge is not an oracle for which names resolve internally.
 
 One client is built per ACME server: `buildChallengeMap`
-(`cmd/xkmsd/acme.go:486`) for xkmsd, and a `TrustedCA` embedder builds its
+(`cmd/xkmsd/acme.go:636`) for xkmsd, and a `TrustedCA` embedder builds its
 own with `NewACMEChallengeClient` (`sdk/go/acme`) and passes it to
 `http01.Verify` / `ACMEAttestingVerifiers(client, enroll, endorse, deviceAttest)`.
 
@@ -1482,8 +1485,7 @@ CA against it:
 
 ## Circuit breakers and degradation
 
-`pkg/acme/server/circuitbreaker` is the one circuit breaker implementation
-(go-xkms#735 folded the previously-duplicated HTTP middleware into it).
+`pkg/acme/server/circuitbreaker` is the one circuit breaker implementation.
 `circuitbreaker.Manager` holds two kinds of breaker:
 
 | Kind | Registered as | Guards | Wired by |
@@ -1682,11 +1684,11 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
   tenant's root CA and fails with `ErrTenantRootCANotFound` when the tenant
   has none. Any other value is signed by the global `TrustedCA` root, and
   fails with `ErrCANotConfigured` when ACME is disabled
-  (`pkg/acme/admin/tenant_service.go:801-830`).
+  (`pkg/acme/admin/tenant_service.go:1412-1430`).
 - **Default.** A new intermediate becomes the default when `set_as_default`
-  is true or no default is set yet (`tenant_service.go:926-927`). Setting an
+  is true or no default is set yet (`tenant_service.go:1565-1566`). Setting an
   intermediate's status to anything but `active` clears it as the default
-  (`:1100-1101`). `GetDefaultIntermediateCA` (`tenant.go:317`) returns the
+  (`:1754-1755`). `GetDefaultIntermediateCA` (`tenant.go:317`) returns the
   default if it is still active, otherwise the first active intermediate.
 - **Selection at finalize.** For an account bound to a tenant,
   `resolveTenantSigningCA` (`pkg/acme/server/handlers/order_finalize.go:120`)
@@ -1703,7 +1705,7 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
   The other purposes are labels that finalize never requests.
 - **Settings are recorded, not enforced.** `TenantSettings` is stored and
   round-tripped by the admin service and the gRPC adapters
-  (`tenant_service.go:2068-2091`, `pkg/acme/api/server/grpc_service.go:669-676`).
+  (`tenant_service.go:2870-2901`, `pkg/acme/api/server/grpc_service.go:669-676`).
   No issuance path reads it: EAB, endorse-01 and challenge policy come from the
   server configuration (see Configuration).
 
@@ -1769,7 +1771,7 @@ appear only when the CA identity configures them; the validity period is
 the operator's; and the signature algorithm is the CA key's, which may be
 Ed25519 (`pkg/ca/ca.go:1615`), not only RSA or ECDSA. xkmsd adds the operator's exclusions from `acme.lint`
 (`pkg/config/acme.go:221`, merged by `acmeLintConfig`,
-`cmd/xkmsd/acme.go:982`):
+`cmd/xkmsd/acme.go:1135`):
 
 ```yaml
 acme:
@@ -1852,7 +1854,7 @@ cluster:
     key_backend: tpm2
     acme:
       enabled: true
-      directory_url: "https://node1.example.com:8443/api/v1/acme/directory"
+      directory_url: "https://node1.example.com:8443/acme/directory"
       challenge_port: "8080"
 ```
 
@@ -2003,20 +2005,13 @@ embedded ACME server decides multi-tenancy: `cmd/xkmsd/admin.go`
 `finalizeAdminModule` always calls `admin.NewTenantAwareAdminService`
 directly, and `pkg/config.ACMEConfig` (`pkg/config/acme.go`) has no
 multi-tenant key at all — the switch there is structural (which constructor
-runs), not a boolean read from config. `DefaultTenantID` and
-`TenantIsolation` had no runtime meaning anywhere in the tree (confirmed by
-searching every package for the field names before deleting them), so
-neither was wired; the whole `MultiTenantConfig`/`TenantIsolationConfig`
-section, its `Validate` method, and the `multi_tenant:` YAML key were
-deleted rather than kept as a second, inert switch.
+runs), not a boolean read from config.
 
 **`TrustedCAConfig.Validate` runs once, at construction, and fails closed
 (`trustedca.go` `New`, `trustedca_config.go` `TrustedCAConfig.Validate`,
 go-xkms#938).** `client.New` calls `tca.config.Validate()` after applying
 every `Option` and before `initialize()`; an invalid standalone `TrustedCA`
-config no longer constructs (previously `Validate` existed but neither `New`
-nor `Serve` called it, so a config missing `acme.ca_identifiers` or a
-malformed `acme.external_url` would construct and run — go-xkms#938). A nil
+config does not construct. A nil
 config (`WithConfig(nil)`) fails the same way rather than panicking on a nil
 receiver. `Serve` never calls `Validate` again: it reads the fields `New`
 already validated and resolved. Every rule returns a typed
@@ -2273,7 +2268,7 @@ gap.** `pkg/acme/client/service.Deployer.Deploy` writes the issued
 certificate and private key PEM to the operator-configured `CertPath`/
 `KeyPath` (`trusted-acme-client cert deploy <spec>`), because the consumer is
 a third-party web server (nginx, Apache, ...) that loads TLS material from a
-filesystem path, not from xkms's datastore. go-xkms#1323's 2026-09-30 ruling
+filesystem path, not from xkms's datastore. go-xkms#1323
 confirms this stays a plain file, moving onto go-qrdb's exported atomic-write
 helper once it ships rather than a shared ad hoc temp-then-rename copy; see
 `docs/datastore/engineering.md`'s "Secrets that intentionally leave the
@@ -2439,10 +2434,10 @@ events it counts, not left to accumulate unread (#734):
 
 `metrics.Mount` (`middleware.go:31`) is the single call both ACME server
 compositions use to initialize the registry and attach `Middleware`:
-`cmd/xkmsd/acme.go:576` (embedded xkmsd) and
+`cmd/xkmsd/acme.go:775` (embedded xkmsd) and
 `pkg/acme/client/trustedca.go` (standalone TrustedCA). xkmsd additionally
 calls `srv.RegisterMetricsGatherer(acmemetrics.Registry)`
-(`cmd/xkmsd/acme.go:330`), so the ACME registry - which is deliberately
+(`cmd/xkmsd/acme.go:461`), so the ACME registry - which is deliberately
 private, not `prometheus.DefaultRegisterer` - becomes part of the same
 `/metrics` response `pkg/server/server.go`'s `startMetrics` already serves,
 gathered fresh on every scrape via `serverGatherer`
@@ -2508,3 +2503,50 @@ automatically join the Prometheus registry or the dashboards above. OCSP
 stapling, CRL distribution-point automation, CT log submission automation
 and cross-signing automation remain roadmap items, not implemented. They are
 deliberately not documented here as if they existed.
+
+## dns01-provider-tags (planned)
+
+The requirement in full behind the `dns01-provider-tags` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- Each cloud DNS-01 provider (`pkg/acme/challenges/dns-01/providers`) is
+  compiled only under its service's build tag (`awsroute53`, `gcpdns`,
+  `azuredns`), and a configured name whose tag is off returns the typed
+  not-compiled error.
+- The ACME client builds any registered provider from its settings block, with
+  no switch on the name.
+- Every provider takes its credential from a credential source
+  (`provider-identity`) and passes one exported conformance suite, on a fake
+  in CI, and on the live service on a schedule only on a free-tier account
+  with a configured spending ceiling, skipping and saying so otherwise.
+- The provider contract covers record sets: a provider lists a zone's record
+  sets and creates, replaces and deletes a record set (name, type, TTL,
+  values) in a zone, and the DNS-01 TXT record is one use of it.
+- The contract and each cloud provider's code are written once, here; the DANE
+  publisher and go-quicbaas row `dns` use the same contract, and a first-party
+  DNS provider plugin is this code behind the plugin protocol.
+
+Parent: `acme-issuance`.
+
+## acme-issuance
+
+The detail behind the `acme-issuance` row of [SPEC.md](../SPEC.md).
+
+### The possession request
+
+At finalize, trusted-firmware's xkms adapter, composed by go-quicbaas, assembles the possession request with `AssemblePossessionCSR` from the signature `Device.AttestCSR` returns and the device's alias certificate; go-trusted-platform reaches it only through go-quicbaas. The possession request (acme-device-attest-10 §5, its identifier the permanentIdentifier of §3.2) carries a UCCS claims set (TCG DICE Attestation Architecture r0.23 §6.1.4) of exactly eat_nonce 10, ueid 256 and measurements 273 (version 1; RFC 9711 §4.1, §4.2.1, §4.2.16), or exactly those and eat_profile 265 and submods 266 (version 2, dice-claims-set-v2; RFC 9711 §4.3.2, §4.2.18), and nothing else (`pkg/acme/challenges/device-attest-01/possession.go:50-67`, `possessionSet` `:311`). A version-2 set is checked with `dice.VerifyClaimsSetV2` (`pkg/attestation/dice/claims_v2.go:75`), and a request whose claims set is not the verified alias certificate's version, or whose eat_profile or submods differ from the alias's, is refused with `ErrPossessionClaimsMismatch` (`possession.go:133`, `matchAliasClaims` `:178`).
+
+### The measurements claim (273)
+
+trusted-firmware application evidence travels only inside 273, as one opaque 32-byte string in one fixed shape go-xkms owns: 273 is exactly one measurements-format `[258, bstr .cbor evidence CoSWID]` (258 is the CoAP content-format of CoSWID; §4.2.16 requires an evidence CoSWID), whose evidence (3) holds one file (17), fs-name (24) `"app"`, with hash (7) the hash-entry `[1 (sha-256), 32 bytes]`; those 32 bytes are the application evidence, opaque to go-xkms, and the server matches them against the registered reference. The tag-id, tag-version, software-name and entity (with the tag-creator role) are the producer's (RFC 9393 §2.3): they are checked for presence and CBOR type, never fixed to a value; the shape carries no other field, and 273 and its CoSWID are each in RFC 8949 core deterministic encoding. Device and server hold 273 to that shape in one parser: `possessionSet` (`possession.go:311`) hands it to `dice.ApplicationEvidence` (`pkg/attestation/dice/measurements.go:128`), which refuses, under `ErrPossessionMeasurementsShape` (`possession.go:128`), any other entry count, content-format, payload, file count, fs-name, hash algorithm or digest length, a missing or mistyped required field (`producerFields` `measurements.go:248`, `tagCreator` `:283`), any other field (`evidenceFile` `:334`) and any other encoding (`deterministic` `:184`); `ParsePossessionCSR` (`possession.go:430`) returns the 32 bytes as `PossessionRequest.ApplicationEvidence` (`:210`), and `TestPossessionMeasurementsShape` (`possession_test.go:495`) pins each refusal and accepts trusted-firmware's own CoSWID (`:618`).
+
+### The registered application reference
+
+At finalize, `bindDeviceAttestationKey` (`pkg/acme/server/handlers/device_attest.go:217`, `:247`) takes the device's registered reference from `TrustAnchorVerifier.RegisteredApplicationReference` (`pkg/acme/challenges/device-attest-01/registry.go:258`), which refuses a device registered without one (`:270`) and a `ProvisionedDevice.ApplicationReference` (`anchors.go:120`) that is not exactly `ApplicationReferenceSize` 32 bytes (`anchors.go:125`, `registry.go:246`), and `VerifyPossessionCSR` matches the request's 32 bytes against it in constant time (`possession.go:525`), refusing any other value with `ErrPossessionApplicationEvidenceMismatch` (`possession.go:138`); `TestBindDeviceAttestationKey_ApplicationReference` (`pkg/acme/server/handlers/device_attest_appref_test.go:43`), `TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:686`) and `TestApplicationReference` (`registry_test.go:75`) pin the match, a one-byte mismatch, a missing reference and a reference of another length.
+
+### Wire contract
+
+The wire contract is the pinned vector in `pkg/acme/challenges/device-attest-01/possession_test.go` (`vectorClaims` `:55`, `TestPossessionVector` `:141`); `TestPossessionTemplateAcceptsBothClaimsSetVersions`, `TestPossessionTemplateRefusesABadClaimsSetV2` and `TestVerifyPossessionCSRMatchesTheClaimsSetVersion` (`possession_v2_test.go:59`, `:153`, `:182`) pin the two versions. go-xkms serves no evidence endpoint; one comes only when an application needs more than the 32 bytes. csr-attestation-29's evidence attribute (§4.3) is not used. trusted-firmware's consumer row is written against `AssemblePossessionCSR`, the possession set and the 273 shape.
+
+### ACME client front ends
+
+`cmd/acme-client` keeps its desktop GUI: a build with the `gui` tag includes it, and a build without the tag (`!gui`) is the headless binary that installers and the initrd use.

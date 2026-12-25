@@ -578,3 +578,59 @@ on the transport connection for authentication.
 `HTTPRelyingParty` non-2xx response; `RelyingPartyRejection` reports a
 `TransportRelyingParty` ceremony the server completed but declined
 (`Success: false`).
+
+## Tenant-aware login
+
+SPEC row `tenant-aware-login`. How a request names its tenant, on each wire, is
+in [api.md](api.md#tenant-aware-login-go-xkms2319); the design is in
+[plans/2319.md](../plans/2319.md). This section says where each rule lives.
+
+| Rule | Code |
+|---|---|
+| One relying party per tenant, chosen from the request | `TenantRouter.ForRequest` and `For` (`pkg/webauthn/tenant_router.go`), built by `BuildWebAuthnTenantRouter` (`pkg/api/rest/host.go`) |
+| Only an active tenant is admitted; a suspended or deleted tenant is answered as an unknown one, and a failed lookup fails closed | `WebAuthnTenantExists` (`pkg/xkms/service.go`), asked on every request, cached relying party or not |
+| The decoy differs per tenant and is stable within it; its sessions are never found under another tenant | `scopedDecoySubject` (`pkg/webauthn/decoy.go`), `decoyFor` (`pkg/webauthn/tenant_router.go`) |
+| With no router, a request that names a tenant the relying party does not serve is refused with `ErrTenantNotRouted` | `loginService` (`pkg/webauthn/http/handler.go`) |
+| Public registration on a tenant's host, or naming another tenant, is refused with `ErrTenantNotRouted` | `registrationService` (`pkg/webauthn/http/handler.go`) |
+| A login or registration finish refuses a signed origin that `tenant_hosts` maps to another tenant | `checkTenantOrigin`, `checkRegistrationOrigin` (`pkg/webauthn/service.go`) |
+| A refresh asks again whether the tenant is admitted, and refuses an account of another tenant | `TenantUserResolver.ResolveUser` (`pkg/auth/refresh_resolver.go`) |
+| An invitation enrols on its tenant's relying party and activates a pending account by compare-and-swap, so it activates once | `FinishInviteRegistration`, `ActivateInvitePIV` (`pkg/xkms/servicer_invite.go`), over `ActivatePending` and `ActivateWithCertBinding` (`pkg/auth/node_users.go`) |
+
+A host whose default login tenant is not the deployment's system tenant sets
+`TenantRouterParams.AdmitSystem`, so suspending that tenant refuses its logins
+too.
+
+Tests:
+
+- Router and decoy: `pkg/webauthn/tenant_router_test.go`.
+- REST: `pkg/api/rest/webauthn_tenant_login_test.go` (`TestTenantLogin_CrossTenantIsDecoy`).
+- gRPC: `pkg/api/grpc/service_fido2_tenant_test.go` (`TestGRPCLogin_OtherTenantFailsLikeAWrongAssertion`).
+- Client transports: `pkg/api/transport/grpc/transport_login_tenant_test.go`, `pkg/api/transport/unix/transport_login_tenant_test.go`.
+- `xkmsctl`: `cmd/xkmsctl/user_login_tenant_test.go`.
+- Embedded node, end to end: `pkg/server/tenant_login_node_test.go` (`TestTenantLogin_EmbeddedNodeCeremonyLookups`, `TestTenantLogin_EmbeddedNodeInvitation`, `TestTenantLogin_EmbeddedNodeBrowserHandleAndDiscoverable`).
+
+## Unified login (planned)
+
+SPEC row `unified-login`, not built yet: the sections above describe what runs
+today. The slices, the design and the full test list are in
+[plans/3463.md](../plans/3463.md). When the row ships:
+
+- **Passkey record.** The passkey's key, flags and sign counter move into the
+  go-qrdb `fido2` factor. Existing passkeys are not carried over: each user
+  enrols again.
+- **Session.** A sign-in returns `access_token`, `refresh_token`, `expires_in`
+  and `token_type`. A refresh goes to the issuer that made the session.
+- **Invitation.** It redeems through go-qrdb invitations and enrols the user's
+  first passkey in the same commit.
+- **Sign-up.** `POST /api/v1/auth/register/begin` and
+  `POST /api/v1/auth/register/finish` run the go-qrdb registration ceremony,
+  which enrols the factor in the same commit.
+- **Assurance.** The policy covers `fido2`, `piv`, `pkcs11` and `mtls`. A tenant
+  that runs a public service may, for example, accept passkeys with no
+  attestation from users who are not administrators. The level is recorded as
+  `attest_level` on the factor, and as `attest_level`, `amr` and `acr` in the
+  session.
+- **Removed.** The SDK authentication routes
+  `/api/v1/webauthn/sdk/authentication/*`, open registration, `CallContext` and
+  `CeremonyUsers` in login, `InviteStore`, and
+  `PIVLoginOptions.AllowUnattested`.

@@ -341,17 +341,17 @@ pre-release, so old layouts are not carried forward).
   PRF over a fake authenticator, typed errors, the same vectors), and the
   console's Playwright `e2e/password-vault-passkey.spec.ts` (Chrome's
   WebAuthn stack with a CDP virtual authenticator with PRF).
-- **Browser bridge** — xkey `pkg/gui/services/staticpw_vault_bridge*_test.go`
+- **Browser bridge** — `go-xkey/pkg/gui/services/staticpw_vault_bridge*_test.go`
   (origin rules, approval, denial, timeout, user mismatch, and the whole
   chain extension -> encrypted native host -> IPC -> service -> vault),
-  `pkg/ipc/server_vault_test.go`, the extension's `npm test`
+  `go-xkey/pkg/ipc/server_vault_test.go`, the extension's `npm test`
   (`src/vaultBridge.test.ts`: browser-attributed origin, top frame only,
   validated fingerprints), `sdk/ts/src/vaultBridge.test.ts`, and the
   console's `e2e/password-vault-xkey.spec.ts`.
 - **Transport** — `pkg/api/rest/password_handlers_test.go`;
   `pkg/api/mcp/handlers_password_test.go`, `handlers_password_unlock_test.go`;
   `pkg/xkms/servicer_password_test.go`.
-- **Cross-module** — xkey's autofill and extension suites exercise the same
+- **Cross-repository** — go-xkey's autofill and extension suites exercise the same
   store through IPC.
 - **Integration** — `go-xkey/test/integration/password` (devcontainer, as
   root for `/dev/uhid`; this repository's Makefile has no target for it) is
@@ -384,6 +384,36 @@ store, and a read of an entry outside the caller's scope. Both must fail, and
 the second must fail as not-found
 (`TestPasswordGet_LockedSessionReturnsErrStoreLocked`,
 `pkg/xkms/servicer_password_test.go:1421`).
+
+## pairingproto-usb-export
+
+The detail behind the `pairingproto-usb-export` row of [SPEC.md](../SPEC.md).
+
+- `sdk/go/pairingproto` re-exports the raw USB accessory transport of
+  `pkg/pairingproto` as aliases: `USBTransport`, `USBTransportConfig`,
+  `DefaultUSBTransportConfig`, `NewUSBTransport`, `ErrUSBUnavailable` and the
+  accessory identity constants `XKeyAOAManufacturer`, `XKeyAOAModel`,
+  `XKeyAOADescription` and `XKeyAOAVersion`.
+- The transport is compiled with the build tag `usb` and needs cgo and libusb.
+  Without the tag the same names exist; `NewUSBTransport` returns nil and
+  `ErrUSBUnavailable`, and every operation of a `USBTransport` returns
+  `ErrUSBUnavailable`. Match it with `errors.Is`.
+- The transport frames messages and does not encrypt or authenticate them. The
+  caller runs the Noise handshake (`PerformHandshake`) over it. The encrypted
+  USB transport is `sdk/go/transport/usb`.
+
+Tests:
+
+- `TestPairingUSBVariants`
+  (`internal/buildgates/pairing_usb_variants_test.go`) builds and tests
+  `pkg/pairingproto` and `sdk/go/pairingproto` with and without the tag. The
+  tagged cases need cgo, `libusb-1.0-0-dev` and pkg-config.
+- `sdk/go/pairingproto/usb_stub_test.go` checks that a build without the tag
+  returns `ErrUSBUnavailable`.
+
+Parent: `password-vault-usb`.
+
+Consumer: go-xkey `e2eprobe-usb`.
 
 ## Observability
 

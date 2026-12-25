@@ -18,12 +18,11 @@ the same image locally.
 
 | Order | Gate | Make target | What it enforces |
 |-------|------|-------------|-------------------|
-| 1 | gofmt | `make fmt-check` | Every `.go` file in every module is `gofmt -s` formatted. Path-based, so one run reaches all four modules. |
-| 2 | go vet | `make vet` | `go vet` passes for every module in `LINT_MODULES` (`.`, `sdk/go`, `xkey`; `Makefile:4612`), each under its own build tags: `LINT_TAGS_xkey` for `xkey`, and `LINT_TAGS_root` (`TEST_TAGS`, comma-joined) plus `VET_BUILD_TAGS` for `.` and `sdk/go`. Two more passes vet the root module under `LINT_TAGS_root_backends` and `LINT_TAGS_root_raft` (`Makefile:3873`). Go tooling does not cross a module boundary, so this loops rather than running `go vet ./...` once from the root. |
+| 1 | gofmt | `make fmt-check` | Every `.go` file in every module is `gofmt -s` formatted. Path-based, so one run reaches both modules. |
+| 2 | go vet | `make vet` | `go vet` passes for every module in `LINT_MODULES` (`.`, `sdk/go`; `Makefile:4641`), under `LINT_TAGS_root` (`TEST_TAGS`, comma-joined) plus `VET_BUILD_TAGS`. Two more passes vet the root module under `LINT_TAGS_root_backends` and `LINT_TAGS_root_raft` (`Makefile:4738`). Go tooling does not cross a module boundary, so this loops rather than running `go vet ./...` once from the root. |
 | 3 | actionlint | `make lint` (`make actionlint`) | Every workflow in `.github/workflows/` passes actionlint at `ACTIONLINT_VERSION` (Makefile): syntax, expressions, runner labels, and every `run:` script through shellcheck when it is installed. A missing or different actionlint is replaced by the pin (`make install-actionlint`); a pin that cannot be installed fails the target. The installed version must match the pin exactly. The target fails at once when `.github/actionlint.yaml` is missing: it lists the self-hosted runner labels the workflows request (`qwen`), and must name exactly those. `make install-trivy` builds Trivy at `TRIVY_VERSION` with `go install`, stamping the version as Trivy's release build does; no install script is piped into a shell. A missing Trivy, or one that does not report the pin, is replaced by the pin, and an install that does not report the pin fails the target. `.github/scripts/make-gates-test.sh` proves this gate, and `make trivy`/`make trivy-image`, fail closed with the tool absent (go-xkms#1434). |
 | 4 | golangci-lint | `make lint` | The pinned `golangci-lint` version (`GOLANGCI_VERSION` in `scripts/tool-pins.sh`, installed in the toolchain image) against `.golangci.yml`, over the same `LINT_MODULES` × tags matrix as `go vet`. |
-| 5 | xkey skill reference | `make -C xkey check-skill-reference` | Fails when the xkey skill's generated CLI reference is stale, or `SKILL.md` cites a command or flag that does not exist (`go-xkey/Makefile:1048`). |
-| 6 | internal literals | `make check-public-literals` | No lab-network address, fleet host name or owner workstation path in any tracked file, reported as `path:line` without the line's text (go-xkms#1030). |
+| 5 | internal literals | `make check-public-literals` | No lab-network address, fleet host name or owner workstation path in any tracked file, reported as `path:line` without the line's text (go-xkms#1030). |
 
 Between gates 2 and 3 the job also runs the CI scripts' own self-tests
 (`.github/scripts/disk-usage-test.sh`, `require-tool-test.sh`,
@@ -107,8 +106,7 @@ the Makefile's `SECURE_ANALYZER_RUNGS` names, each under its own build tags.
 The root module gets two rungs — untagged (matching `make vet`) and under
 `TEST_TAGS` (matching what `make test` actually compiles) — because a
 single tag combination only answers for the files it compiles; `sdk/go` builds
-untagged, and `xkey` uses `LINT_TAGS_xkey`, the widest
-combination already declared for its own `vet`/`lint`. `go vet ./...` does
+untagged. `go vet ./...` does
 not cross a module boundary, so the sweep loops per module rather than
 running once from the root — the same reason `make vet` and `make lint`
 loop.
@@ -144,16 +142,12 @@ using `scripts/secure-analyzer-symbol`, a small `go/ast`-based helper built
 alongside the analyzer itself. One consequence: multiple call sites in the
 same file with textually identical call expressions collapse onto the same
 rule-2 key — correct when, as in `pkg/ssh/keys/signer.go`, they really are
-the same shape for the same reason. (`signer.go` now parses in one helper,
+the same shape for the same reason. (`signer.go` parses in one helper,
 `parseSealedPEM` (`pkg/ssh/keys/signer.go:144`), so its entry names a single
 call; `pkg/ssh/keys/parse.go:63` has an entry of its own.)
 
-The file's own header documents two classes. Rule 1 has none: no file in
-this repository imports `memguard` any more, now that the bootstrap P-256
-static key is encoded and decoded through a go-enclave buffer rather than a
-`*memguard.LockedBuffer` (`decodeP256StaticKey`,
-`pkg/server/bootstrap_suite.go:168-192`), so the four go-truststrap#60 entries were removed
-when they went stale.
+The file's own header documents two classes. Rule 1 has none: no file in this
+repository imports `memguard`.
 
 - **A rule-2 narrowing filed on go-qrdb**: sites in `pkg/ssh/keys` that
   already parse only `*secure.Buffer`/`*secure.Secret`-backed bytes, where

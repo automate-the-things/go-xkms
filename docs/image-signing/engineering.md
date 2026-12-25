@@ -83,9 +83,10 @@ after a software backend is registered under the name.
 `SignerConfig.TransparencyLog` is set, calls its `Append` once with the
 resolved digest and the finished `Attestation`, before the push. An `Append`
 error stops `SignImage` with `ErrTransparencyLogFailed`, joined with the
-cause, and nothing is pushed. A nil `TransparencyLog` means no append. No
-appender ships in this repository yet: the log waits for SPEC row
-transparency-log (#1601).
+cause, and nothing is pushed. A nil `TransparencyLog` means no append. This
+repository ships no implementation of the `TransparencyLog` interface. The
+separate field `SignerConfig.Log` takes a `tlog.Appender`, for example
+`tlog.NodeAppender` (`pkg/ca/tlog/node_appender.go:55`); nil appends nothing.
 
 ### Verification — `pkg/image/verifier.go`
 
@@ -319,6 +320,30 @@ Unit tests run with `make test-image`, against `httptest` servers only:
 
 There is no integration suite against a real registry or TSA; the fakes
 above speak the OCI distribution and RFC 3161 wire protocols.
+
+## image-signing
+
+The detail behind the `image-signing` row of [SPEC.md](../SPEC.md).
+
+- The reference parsing, the registry referrer push, the RFC 3161 client and
+  their tests come from go-trusted-platform's `pkg/image`. cosign's
+  verify-attestation reads both the referrer and the `.att` tag.
+- `pkg/signing.Verify` is go-trusted-platform's manifest RSA check as the
+  verify half of `pkg/signing`: RSA keys only, through the one existing RSA
+  verify, `types.SimpleVerifier`; its five tests move with it. The manifest
+  format and its attestation-key extraction stay in go-trusted-platform and
+  call this verify through go-quicbaas.
+
+Open:
+
+- The transparency-log append, on go-qrdb's `pkg/vlog` appender (go-qrdb
+  #722).
+- go-quicbaas replacing its Tier 0 `ImageSignature` with `VerifyImage` and
+  re-exporting the `pkg/signing` verify.
+- go-trusted-platform dropping its `pkg/image`.
+
+Seams: provides go-quicbaas (`VerifyImage` and the `pkg/signing` verify),
+through which go-trusted-platform consumes the `pkg/signing` verify.
 
 ## Observability
 

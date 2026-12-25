@@ -92,7 +92,7 @@ sudo systemctl status xkmsd
 # View logs
 sudo journalctl -u xkmsd -f
 
-# Reload configuration (sends HUP signal)
+# Reload the logging and auth sections (sends HUP signal)
 sudo systemctl reload xkmsd
 
 # Stop the service
@@ -150,7 +150,7 @@ sudo rc-service xkms status
 # View logs
 sudo tail -f /var/log/xkms/xkms.log
 
-# Reload configuration
+# Reload the logging and auth sections
 sudo rc-service xkms reload
 
 # Stop the service
@@ -159,23 +159,39 @@ sudo rc-service xkms stop
 
 ## First-Time Setup
 
-After the service is running, you need to initialize the admin user with a FIDO2 security key:
+Provision the node once, before the service starts for the first time:
 
-1. Ensure you have a FIDO2-compatible security key (YubiKey 5, SoloKey, etc.)
-
-2. Run the admin creation command:
+1. Run `xkmsd init` as the service user, from `/var/lib/xkms`, because
+   `configs/xkmsd.yaml` uses relative paths. `XKMS_SO_PIN` is the Security
+   Officer PIN you choose; it is also the unseal secret of a `passphrase`
+   barrier.
    ```bash
-   sudo -u xkms xkmsctl admin create admin --email admin@example.com
+   export XKMS_SO_PIN='<your SO PIN>'
+   sudo -u xkms --preserve-env=XKMS_SO_PIN \
+     sh -c 'cd /var/lib/xkms && xkmsd init --config /etc/xkms/xkmsd.yaml'
    ```
 
-3. Follow the prompts to register your security key.
+2. Start the service, then unseal it. A `passphrase` or `shamir` barrier is
+   sealed after every start; a node still sealed after 15 minutes exits.
+   Success is HTTP 204.
+   ```bash
+   printf '{"secret":"%s"}' "$(printf '%s' "$XKMS_SO_PIN" | base64 -w0)" |
+     curl -k -X POST -H 'Content-Type: application/json' --data-binary @- \
+       https://127.0.0.1:8443/v1/barrier/unseal
+   ```
+
+`init` creates the first administrator, with a client certificate by default.
+See the [init ceremony guide](../docs/init-ceremony/user.md) for the other
+factors and the files it writes. `xkmsctl admin create` adds another
+administrator and prints a one-time activation invitation; it does not
+register a security key itself.
 
 See the [User Onboarding CLI guide](../docs/user-onboarding/cli.md) for more details on admin enrollment.
 
 ## Security Considerations
 
 - The xkms service runs as a dedicated non-privileged user
-- Private keys are stored with mode 0700 (owner read/write only)
+- The private key directory `/var/lib/xkms/keys` has mode 0700 (owner only)
 - The service is hardened with systemd security features:
   - NoNewPrivileges
   - ProtectSystem=strict
@@ -272,10 +288,9 @@ its own copy (`metrics.RegisterRuntimeCollectors`, called once from
    sudo cat /var/log/xkms/xkms.log
    ```
 
-2. Verify configuration:
-   ```bash
-   sudo -u xkms xkmsd --config /etc/xkms/xkmsd.yaml -version
-   ```
+2. Read the refusal in the log. `xkmsd` checks the whole configuration when it
+   starts and names each setting it refuses. There is no separate check
+   command, and `--version` does not read the file.
 
 3. Check file permissions:
    ```bash
