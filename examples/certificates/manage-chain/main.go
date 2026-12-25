@@ -16,11 +16,13 @@ package main
 
 import (
 	"context"
+	"crypto"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -35,6 +37,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
+// errKeyCannotSign is returned when the keystore gives back a key that is not a
+// crypto.Signer, so it has no public key to put in a certificate.
+var errKeyCannotSign = errors.New("key is not a crypto.Signer")
+
 func main() {
 	// Create a temporary directory
 	tmpDir := filepath.Join(os.TempDir(), "keystore-cert-chain")
@@ -46,9 +52,12 @@ func main() {
 		log.Fatalf("Failed to create storage: %v", err)
 	}
 
-	// Create PKCS#8 backend
+	// Create PKCS#8 backend. The backend refuses to store a key without a
+	// password unless it is told to; this example's keys are for demonstration
+	// only. Give each key a password (KeyAttributes.Password) in production.
 	pkcs8Backend, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage: storage,
+		KeyStorage:         storage,
+		AllowPlaintextKeys: true,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
@@ -69,17 +78,26 @@ func main() {
 
 	// Step 1: Create Root CA
 	fmt.Println("1. Creating Root CA...")
-	rootCert, rootKey := createRootCA(ks, "Example Root CA")
+	rootCert, rootKey, err := createRootCA(ks, "Example Root CA")
+	if err != nil {
+		log.Fatalf("Failed to create root CA: %v", err)
+	}
 	fmt.Printf("   ✓ Root CA created: %s\n\n", rootCert.Subject.CommonName)
 
 	// Step 2: Create Intermediate CA
 	fmt.Println("2. Creating Intermediate CA...")
-	intermediateCert, intermediateKey := createIntermediateCA(ks, rootCert, rootKey, "Example Intermediate CA")
+	intermediateCert, intermediateKey, err := createIntermediateCA(ks, rootCert, rootKey, "Example Intermediate CA")
+	if err != nil {
+		log.Fatalf("Failed to create intermediate CA: %v", err)
+	}
 	fmt.Printf("   ✓ Intermediate CA created: %s\n\n", intermediateCert.Subject.CommonName)
 
 	// Step 3: Create End-Entity (Leaf) Certificate
 	fmt.Println("3. Creating end-entity certificate...")
-	leafCert := createLeafCertificate(ks, intermediateCert, intermediateKey, "server.example.com")
+	leafCert, err := createLeafCertificate(ks, intermediateCert, intermediateKey, "server.example.com")
+	if err != nil {
+		log.Fatalf("Failed to create end-entity certificate: %v", err)
+	}
 	fmt.Printf("   ✓ End-entity certificate created: %s\n\n", leafCert.Subject.CommonName)
 
 	// Step 4: Build and store complete certificate chain
@@ -132,7 +150,7 @@ func main() {
 }
 
 // createRootCA creates a root CA certificate
-func createRootCA(ks xkms.Backend, cn string) (*x509.Certificate, interface{}) {
+func createRootCA(ks xkms.Backend, cn string) (*x509.Certificate, crypto.Signer, error) {
 	keyAttrs := &types.KeyAttributes{
 		CN:           cn,
 		KeyType:      backend.KEY_TYPE_TLS,
@@ -145,7 +163,11 @@ func createRootCA(ks xkms.Backend, cn string) (*x509.Certificate, interface{}) {
 
 	privKey, err := ks.GenerateECDSA(context.Background(), keyAttrs)
 	if err != nil {
-		log.Fatalf("Failed to generate key: %v", err)
+		return nil, nil, fmt.Errorf("failed to generate key: %w", err)
+	}
+	signer, ok := privKey.(crypto.Signer)
+	if !ok {
+		return nil, nil, fmt.Errorf("%w: %T", errKeyCannotSign, privKey)
 	}
 
 	serialNumber, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
@@ -171,23 +193,23 @@ func createRootCA(ks xkms.Backend, cn string) (*x509.Certificate, interface{}) {
 		rand.Reader,
 		template,
 		template,
-		privKey.(interface{ Public() interface{} }).Public(),
-		privKey,
+		signer.Public(),
+		signer,
 	)
 	if err != nil {
-		log.Fatalf("Failed to create certificate: %v", err)
+		return nil, nil, fmt.Errorf("failed to create certificate: %w", err)
 	}
 
 	cert, _ := x509.ParseCertificate(certBytes)
 	if err := ks.SaveCert(context.Background(), cn, cert); err != nil {
-		log.Fatalf("Failed to save certificate: %v", err)
+		return nil, nil, fmt.Errorf("failed to save certificate: %w", err)
 	}
 
-	return cert, privKey
+	return cert, signer, nil
 }
 
 // createIntermediateCA creates an intermediate CA certificate
-func createIntermediateCA(ks xkms.Backend, issuerCert *x509.Certificate, issuerKey interface{}, cn string) (*x509.Certificate, interface{}) {
+func createIntermediateCA(ks xkms.Backend, issuerCert *x509.Certificate, issuerKey crypto.Signer, cn string) (*x509.Certificate, crypto.Signer, error) {
 	keyAttrs := &types.KeyAttributes{
 		CN:           cn,
 		KeyType:      backend.KEY_TYPE_TLS,
@@ -200,7 +222,11 @@ func createIntermediateCA(ks xkms.Backend, issuerCert *x509.Certificate, issuerK
 
 	privKey, err := ks.GenerateECDSA(context.Background(), keyAttrs)
 	if err != nil {
-		log.Fatalf("Failed to generate key: %v", err)
+		return nil, nil, fmt.Errorf("failed to generate key: %w", err)
+	}
+	signer, ok := privKey.(crypto.Signer)
+	if !ok {
+		return nil, nil, fmt.Errorf("%w: %T", errKeyCannotSign, privKey)
 	}
 
 	serialNumber, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
@@ -226,23 +252,23 @@ func createIntermediateCA(ks xkms.Backend, issuerCert *x509.Certificate, issuerK
 		rand.Reader,
 		template,
 		issuerCert,
-		privKey.(interface{ Public() interface{} }).Public(),
+		signer.Public(),
 		issuerKey,
 	)
 	if err != nil {
-		log.Fatalf("Failed to create certificate: %v", err)
+		return nil, nil, fmt.Errorf("failed to create certificate: %w", err)
 	}
 
 	cert, _ := x509.ParseCertificate(certBytes)
 	if err := ks.SaveCert(context.Background(), cn, cert); err != nil {
-		log.Fatalf("Failed to save certificate: %v", err)
+		return nil, nil, fmt.Errorf("failed to save certificate: %w", err)
 	}
 
-	return cert, privKey
+	return cert, signer, nil
 }
 
 // createLeafCertificate creates an end-entity (leaf) certificate
-func createLeafCertificate(ks xkms.Backend, issuerCert *x509.Certificate, issuerKey interface{}, cn string) *x509.Certificate {
+func createLeafCertificate(ks xkms.Backend, issuerCert *x509.Certificate, issuerKey crypto.Signer, cn string) (*x509.Certificate, error) {
 	keyAttrs := &types.KeyAttributes{
 		CN:           cn,
 		KeyType:      backend.KEY_TYPE_TLS,
@@ -255,7 +281,11 @@ func createLeafCertificate(ks xkms.Backend, issuerCert *x509.Certificate, issuer
 
 	privKey, err := ks.GenerateECDSA(context.Background(), keyAttrs)
 	if err != nil {
-		log.Fatalf("Failed to generate key: %v", err)
+		return nil, fmt.Errorf("failed to generate key: %w", err)
+	}
+	signer, ok := privKey.(crypto.Signer)
+	if !ok {
+		return nil, fmt.Errorf("%w: %T", errKeyCannotSign, privKey)
 	}
 
 	serialNumber, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
@@ -279,19 +309,19 @@ func createLeafCertificate(ks xkms.Backend, issuerCert *x509.Certificate, issuer
 		rand.Reader,
 		template,
 		issuerCert,
-		privKey.(interface{ Public() interface{} }).Public(),
+		signer.Public(),
 		issuerKey,
 	)
 	if err != nil {
-		log.Fatalf("Failed to create certificate: %v", err)
+		return nil, fmt.Errorf("failed to create certificate: %w", err)
 	}
 
 	cert, _ := x509.ParseCertificate(certBytes)
 	if err := ks.SaveCert(context.Background(), cn, cert); err != nil {
-		log.Fatalf("Failed to save certificate: %v", err)
+		return nil, fmt.Errorf("failed to save certificate: %w", err)
 	}
 
-	return cert
+	return cert, nil
 }
 
 // verifyChain verifies a complete certificate chain
