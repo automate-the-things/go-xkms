@@ -1575,8 +1575,8 @@ jobs:
         run: .release-tools/scripts/release-assets.sh verify-hashes "${{ needs.create-release.outputs.version }}"
 
       # The release is public before its images are built, and the checks
-      # above look at its files only: v0.68.0-alpha to v0.70.3-alpha lack an
-      # image and nothing named it (go-xkms#3601). This asks the registry,
+      # above look at its files only, so without this step a release that
+      # lacks an image would pass (go-xkms#3601). This asks the registry,
       # not needs.*.result: a job cancelled after its push has published its
       # image. The condition is the one the images are pushed under, and
       # always() so that a missing file above does not hide a missing image.
