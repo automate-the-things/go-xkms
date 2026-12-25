@@ -582,6 +582,67 @@ func TestService_RotateAuthority(t *testing.T) {
 	assert.False(t, errors.As(err, &mismatch), "the PCRs did not move")
 }
 
+// loadedSessions returns the number of HMAC and policy sessions the TPM holds
+// loaded.
+func (f *fixture) loadedSessions() int {
+	f.t.Helper()
+	n := 0
+	for _, kind := range []tpm2.TPMHT{tpm2.TPMHTHMACSession, tpm2.TPMHTPolicySession} {
+		rsp, err := tpm2.GetCapability{
+			Capability:    tpm2.TPMCapHandles,
+			Property:      uint32(kind) << 24,
+			PropertyCount: 64,
+		}.Execute(f.tpm.Transport())
+		require.NoError(f.t, err)
+		handles, err := rsp.CapabilityData.Data.Handles()
+		require.NoError(f.t, err)
+		n += len(handles.Handle)
+	}
+	return n
+}
+
+// TestService_LeavesNoSessionLoaded repeats the policy operations, those that
+// succeed and those the service or the TPM refuses, against one TPM: a session
+// one of them left loaded would take a slot from every later operation.
+func TestService_LeavesNoSessionLoaded(t *testing.T) {
+	f := newSimFixture(t)
+	f.createPolicy("", "bound")
+	key := f.createKey("", "bound-key", "bound", nil)
+	before := f.loadedSessions()
+
+	for range 4 {
+		_, err := f.svc.CreatePolicy(f.ctx, "", CreatePolicyRequest{Name: "p", Branches: []Branch{pcrBranch()}})
+		require.NoError(t, err)
+		assert.Equal(t, before, f.loadedSessions(), "create")
+
+		_, err = f.svc.CreatePolicy(f.ctx, "", CreatePolicyRequest{Name: "p", Branches: []Branch{pcrBranch()}})
+		require.Error(t, err)
+		assert.Equal(t, before, f.loadedSessions(), "refused create")
+
+		_, err = f.svc.VerifyPolicy(f.ctx, "", "p")
+		require.NoError(t, err)
+		assert.Equal(t, before, f.loadedSessions(), "verify")
+
+		_, err = f.svc.RevokePolicy(f.ctx, "", "p")
+		require.NoError(t, err)
+		assert.Equal(t, before, f.loadedSessions(), "revoke")
+
+		_, err = f.svc.RotateAuthority(f.ctx, "")
+		require.NoError(t, err)
+		assert.Equal(t, before, f.loadedSessions(), "rotate")
+
+		require.NoError(t, f.svc.DeletePolicy(f.ctx, "", "p", nil))
+		assert.Equal(t, before, f.loadedSessions(), "delete")
+
+		require.NoError(t, f.sign("", key))
+		assert.Equal(t, before, f.loadedSessions(), "sign")
+	}
+
+	extendPCR(t, f.tpm.Transport())
+	require.Error(t, f.sign("", key), "the policy's PCR has moved")
+	assert.Equal(t, before, f.loadedSessions(), "refused sign")
+}
+
 // bindingRecord returns the binding record (.tpmpolicy blob) of tenant's key.
 func (f *fixture) bindingRecord(tenant string, key *types.KeyAttributes) []byte {
 	f.t.Helper()
