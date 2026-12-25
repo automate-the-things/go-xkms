@@ -38,21 +38,34 @@ import (
 var ErrInvalidCryptoPolicy = errors.New("keystore: invalid crypto policy")
 
 // SetCryptoPolicyStore wires the crypto policy store and clears any fault
-// SetCryptoPolicyStoreFailed recorded.
+// SetCryptoPolicyStoreFailed recorded. The key verbs' policy cache is
+// cleared, so no call is judged by policies the previous store held.
+//
+// The fault is cleared last and read first (CryptoPolicies,
+// enforcedCryptoPolicies), so a reader never sees a state between a
+// failure and the store that replaces it other than a refusal.
 func (s *XKMSService) SetCryptoPolicyStore(store *policystore.Store) {
-	s.cryptoPolicyFault.Store(nil)
 	s.cryptoPolicies.store(store)
+	s.cryptoPolicyCache.clear()
+	s.cryptoPolicyFault.Store(nil)
 }
 
-// SetCryptoPolicyStoreFailed records that the crypto policy store could not
-// be built. Every crypto policy call then refuses with ErrNotConfigured,
-// wrapping cause, rather than serve as if no policy were stored.
+// SetCryptoPolicyStoreFailed records that the crypto policy store was
+// configured but could not be opened or built. Unlike a service with no
+// store wired, whose key verbs are not limited by any policy, every crypto
+// policy call and every key verb a policy would judge then refuses with
+// ErrNotConfigured, wrapping cause: the policies the unavailable store holds
+// may be restrictive.
 func (s *XKMSService) SetCryptoPolicyStoreFailed(cause error) {
 	fault := ErrNotConfigured
 	if cause != nil {
-		fault = fmt.Errorf("%w: %w", ErrNotConfigured, cause)
+		fault = fmt.Errorf("%w: the crypto policy store failed to open: %w", ErrNotConfigured, cause)
 	}
+	// The fault is published before the previous store is dropped, so no
+	// call runs under that store's policies once the failure is recorded.
 	s.cryptoPolicyFault.Store(&fault)
+	s.cryptoPolicies.store(nil)
+	s.cryptoPolicyCache.clear()
 }
 
 // cryptoPolicyStore returns the wired store, the recorded build fault, or
@@ -133,13 +146,20 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		if err := policy.Validate(); err != nil {
 			return nil, cryptoPolicyWriteError(err)
 		}
-		if err := s.refuseCryptoPolicyLockout(policy); err != nil {
+		// The system tenant's own policy judges system callers beside
+		// this one, so the guard checks the two together.
+		system, err := store.Tenant(ctx, qrdbsdk.SystemTenantID)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.refuseCryptoPolicyLockout(ctx, policy, storedPolicy(system)); err != nil {
 			return nil, err
 		}
 		rec, err := store.PutOperator(ctx, req.Revision, policy)
 		if err != nil {
 			return nil, cryptoPolicyWriteError(err)
 		}
+		s.cryptoPolicyCache.clear()
 		return cryptoPolicyToTransport(req.Scope, "", rec), nil
 	case transport.CryptoPolicyScopeTenant:
 		tenant, err := policyTenant(ctx, "set crypto policy", req.Tenant)
@@ -154,10 +174,26 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		if err != nil {
 			return nil, err
 		}
+		if qrdbsdk.IsSystemTenant(tenant) {
+			// The system tenant's own policy judges the service's system
+			// callers, so it may no more lock out the CA or sealing key
+			// than the operator policy may.
+			if err := policy.Validate(); err != nil {
+				return nil, cryptoPolicyWriteError(err)
+			}
+			op, err := store.Operator(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.refuseCryptoPolicyLockout(ctx, storedPolicy(op), policy); err != nil {
+				return nil, err
+			}
+		}
 		rec, err := store.PutTenant(ctx, tenant, req.Revision, policy)
 		if err != nil {
 			return nil, cryptoPolicyWriteError(err)
 		}
+		s.cryptoPolicyCache.clear()
 		return cryptoPolicyToTransport(req.Scope, tenant, rec), nil
 	}
 	return nil, unknownCryptoPolicyScope(req.Scope)
@@ -167,7 +203,11 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 // policy, the two cryptoagility.Allowed applies to a call. A policy that is
 // not stored is nil: it limits nothing. With no store wired the call fails
 // with ErrNotConfigured, and with a store that could not be built, with why,
-// so no caller reads an unavailable store as an empty policy.
+// so no caller reads an unavailable store as an empty policy. Both stored
+// policies are validated as they are read (cryptoagility.Policy.Validate):
+// a malformed record, such as one listing a use twice, fails the call with
+// ErrInvalidCryptoPolicy, so no caller decides from it whether a use is
+// restricted before Allowed would have refused it.
 func (s *XKMSService) CryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
 	store, err := s.cryptoPolicyStore()
 	if err != nil {
@@ -177,6 +217,12 @@ func (s *XKMSService) CryptoPolicies(ctx context.Context) (operator, tenant *cry
 	if err != nil {
 		return nil, nil, err
 	}
+	return cryptoPoliciesOf(ctx, store, name)
+}
+
+// cryptoPoliciesOf returns the operator policy and the policy of the named
+// tenant from store, each validated as CryptoPolicies validates them.
+func cryptoPoliciesOf(ctx context.Context, store *policystore.Store, name string) (operator, tenant *cryptoagility.Policy, err error) {
 	op, err := store.Operator(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -185,7 +231,14 @@ func (s *XKMSService) CryptoPolicies(ctx context.Context) (operator, tenant *cry
 	if err != nil {
 		return nil, nil, err
 	}
-	return storedPolicy(op), storedPolicy(tn), nil
+	operator, tenant = storedPolicy(op), storedPolicy(tn)
+	if err := operator.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("%w: the stored operator policy: %w", ErrInvalidCryptoPolicy, err)
+	}
+	if err := tenant.Validate(); err != nil {
+		return nil, nil, fmt.Errorf("%w: the stored policy of tenant %q: %w", ErrInvalidCryptoPolicy, name, err)
+	}
+	return operator, tenant, nil
 }
 
 // storedPolicy returns a record's policy, nil when none is stored.

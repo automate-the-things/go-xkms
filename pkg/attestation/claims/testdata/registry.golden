@@ -15,6 +15,8 @@ layer boot
   boot_state type=string classes=[measured verified] default=member floor=public mandatory=false
   boot_stages type=stage_list classes=[measured endorsed] default=customer floor=member mandatory=false
 layer os
+  ima_measurements type=object classes=[measured declared] default=party floor=party mandatory=false
+  ima_policy_exceptions type=string_list classes=[endorsed] default=party floor=party mandatory=false
 layer node
   nonce type=bytes classes=[verified] default=customer floor=member mandatory=true
   verified type=bool classes=[verified] default=public floor=public mandatory=true

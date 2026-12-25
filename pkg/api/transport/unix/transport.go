@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"time"
 
@@ -35,8 +36,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/local"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -392,7 +395,7 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 		Algorithm:   req.Algorithm,
 		ImportToken: req.ImportToken,
 		KeyType:     req.KeyType,
-		KeySize:     int32(req.KeySize),
+		KeySize:     int32(importKeySize(req)),
 		Curve:       req.Curve,
 		Hash:        req.Hash,
 		Partition:   req.Partition,
@@ -411,6 +414,17 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 		KeyID:   resp.KeyId,
 		Message: resp.Message,
 	}, nil
+}
+
+// importKeySize is the key size the protobuf ImportKeyRequest carries. The
+// message has one key_size field; the CLI's --aes-key-size lands in
+// AESKeySize and leaves KeySize at zero, so an AES import sent KeySize alone
+// reached the service as size 0, which no AES backend accepts.
+func importKeySize(req *transport.ImportKeyRequest) int {
+	if req.KeySize == 0 && req.AESKeySize != 0 {
+		return req.AESKeySize
+	}
+	return req.KeySize
 }
 
 // ExportKey exports a key.
@@ -434,6 +448,8 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 		KeyID:              req.KeyID,
 		WrappedKeyMaterial: resp.WrappedKey,
 		Algorithm:          resp.Algorithm,
+		ImportToken:        resp.ImportToken,
+		Metadata:           resp.Metadata,
 	}, nil
 }
 
@@ -559,6 +575,7 @@ func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSig
 	return &transport.SignResponse{
 		Signature:  resp.Signature,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, nil
 }
 
@@ -584,7 +601,8 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 
 	expiresAt := ""
 	if resp.ExpiresAt != nil {
-		expiresAt = resp.ExpiresAt.AsTime().String()
+		// RFC 3339 in UTC: the format every transport writes and the CLI parses.
+		expiresAt = resp.ExpiresAt.AsTime().UTC().Format(time.RFC3339Nano)
 	}
 
 	return &transport.GetImportParametersResponse{
@@ -592,6 +610,7 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 		ImportToken:       resp.ImportToken,
 		Algorithm:         resp.Algorithm,
 		ExpiresAt:         expiresAt,
+		KeySpec:           resp.KeySpec,
 	}, nil
 }
 
@@ -656,6 +675,7 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 		Algorithm:         req.Algorithm,
 		ImportToken:       req.ImportToken,
 		WrappingPublicKey: req.WrappingPublicKey,
+		KeySpec:           req.KeySpec,
 	}
 
 	resp, err := t.client.WrapKey(ctx, pbReq)
@@ -666,6 +686,8 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 	return &transport.WrapKeyResponse{
 		WrappedKeyMaterial: resp.WrappedKey,
 		Algorithm:          resp.Algorithm,
+		ImportToken:        resp.ImportToken,
+		Metadata:           resp.Metadata,
 	}, nil
 }
 
@@ -676,10 +698,13 @@ func (t *Transport) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReque
 	}
 
 	pbReq := &pb.UnwrapKeyRequest{
-		Backend:     req.Backend,
-		WrappedKey:  req.WrappedKeyMaterial,
-		Algorithm:   req.Algorithm,
-		ImportToken: req.ImportToken,
+		Backend:           req.Backend,
+		WrappedKey:        req.WrappedKeyMaterial,
+		Algorithm:         req.Algorithm,
+		ImportToken:       req.ImportToken,
+		WrappingPublicKey: req.WrappingPublicKey,
+		KeySpec:           req.KeySpec,
+		Metadata:          req.Metadata,
 	}
 
 	resp, err := t.client.UnwrapKey(ctx, pbReq)
@@ -794,6 +819,7 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	return &transport.SignResponse{
 		Signature:  resp.Signature,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, nil
 }
 
@@ -1235,6 +1261,7 @@ func (t *Transport) ListPIVSlots(ctx context.Context, req *transport.ListPIVSlot
 			Name:        s.Name,
 			Description: s.Description,
 			HasCert:     s.HasCert,
+			HasKey:      s.HasKey,
 			Subject:     s.Subject,
 			Algorithm:   s.Algorithm,
 			KeySize:     int(s.KeySize),
@@ -1649,6 +1676,11 @@ func (t *Transport) IssueCertificate(ctx context.Context, req *transport.IssueCe
 func (t *Transport) RevokeCertificate(ctx context.Context, req *transport.RevokeCertificateRequest) (*transport.RevokeCertificateResponse, error) {
 	if t.client == nil {
 		return nil, ErrNotConnected
+	}
+	// The wire carries the reason as int32: a reason it cannot hold is
+	// refused here, never narrowed into another, possibly assigned, reason.
+	if req.Reason < math.MinInt32 || req.Reason > math.MaxInt32 {
+		return nil, status.Errorf(codes.InvalidArgument, "unassigned revocation reason %d", req.Reason)
 	}
 
 	resp, err := t.client.RevokeCertificate(ctx, &pb.RevokeCertificateRequest{
@@ -2644,9 +2676,12 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	}
 
 	pbReq := &pb.CreateTenantRequest{
-		Id:          req.ID,
-		Name:        req.Name,
-		Description: "",
+		Id:                req.ID,
+		Name:              req.Name,
+		IsolationType:     string(req.IsolationType),
+		BarrierAutoUnseal: req.BarrierAutoUnseal,
+		AdminUsername:     req.AdminUsername,
+		AdminCertPem:      req.AdminCertPEM,
 	}
 
 	resp, err := t.client.CreateTenant(ctx, pbReq)

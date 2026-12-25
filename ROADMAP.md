@@ -123,6 +123,9 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **vtpm-state-package** — Export, backup and migration packages hold the state ciphertext, the state key wrapped to an appraised destination or a tenant backup key, the generation and a signature, in a canonical encoding. — [#2890](../../issues/2890) — open (owner ruling 1968)
 - **virtual-tpm-appraisal** — The vTPM layer is appraised in the order of design §3.1 item 9, with the binding quote. — [#2891](../../issues/2891) — open (owner ruling 1968)
 - **confidential-vm-appraisal** — SNP reports, SVSM vTPM service attestation (manifest versions 0 and 1), the report-bound register and TDX quotes with RTMR and CCEL replay are appraised against reference values and TCB floors, giving boundary and register classes. — [#2892](../../issues/2892) — open (owner ruling 1968)
+- **measurement-register** — one register interface with four backends (`tpm`, `svsm-vtpm`, `report-bound`, `tdx-rtmr`), each naming its boundary; go-quicbaas's launch path drives it — [#3797](../../issues/3797), [docs/plans/3797.md](docs/plans/3797.md) — open
+- **build-provenance-claims** — builder, source, SLSA level and SBOM digest of a release as verified claims of the application layer — [#3847](../../issues/3847) — blocked: waits on `attestation-manifest`
+- **tcg-rim-import** — a hardware maker's TCG reference manifests and platform certificates taken into the one reference-value store, beside CoRIM — [#3848](../../issues/3848) — open
 - **acme-issuance** — admin listeners, goodkey/zlint finalize, CT precertificates — [#743](../../issues/743), [#744](../../issues/744), [#745](../../issues/745), [#746](../../issues/746) — open
 - **trust-roots** — one purpose-classified root store on a qrdb DAO — [Dev complete](../../milestone/14) — open
 - **image-signing** — DSSE/in-toto image signatures as OCI referrers with `VerifyImage` — [Dev complete](../../milestone/14) — open
@@ -146,8 +149,15 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Later
 
+- **single-node-install** — one xkmsd on one Linux host from the release assets, sealed again and unsealed after a restart; Dogfood milestone — [#3659](../../issues/3659) — open
+- **node-backup-restore** — back up and restore the whole data directory of a single xkmsd; Dogfood milestone — [#3660](../../issues/3660) — blocked: go-qrdb #1777
+- **data-directory-upgrade** — an alpha opens the data directory of the release before it; Dogfood milestone — [#3661](../../issues/3661) — blocked: owner decision on `public-surface-stability`
+- **android-signing** — sign an APK and an App Bundle with a key held in go-xkms, through the PKCS#11 module; Dogfood milestone — [#3662](../../issues/3662) — open
+- **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#3608](../../issues/3608) — planned
+- **docs-match-main** — the SPEC statuses, every `docs/<feature>/` folder, the README, the API and SDK reference and the operator guides describe what main does today — [#3658](../../issues/3658) — planned
 - **second-factor** — the second factor for the stack: TOTP and recovery codes checked by go-xkms after the first proof, one `pkg/oath` moved from go-xkey, a per-tenant setting `off`, `optional` or `required` in the assurance policy — [#3543](../../issues/3543) — blocked: `unified-login`, go-qrdb #2760 (`second-factor-ceremony`)
 - **host-node** — one `sdk/go` entry point starts a go-qrdb node with go-xkms at every seam, for xkmsd and for every host; consumer go-quicbaas `composition` — [#3547](../../issues/3547), [docs/plans/3547.md](docs/plans/3547.md) — open
+- **product-configuration** — go-xkms's keys declared once in go-qrdb's one registry, a go-qrdb key under go-qrdb's name, cluster keys in go-qrdb's store, xkmsd and the tools on go-qrdb's loader; takes go-qrdb `stored-configuration`; consumer go-quicbaas `product-configuration` — [#3605](../../issues/3605), [docs/plans/3605.md](docs/plans/3605.md) — blocked: go-qrdb `stored-configuration` (go-qrdb #2813)
 - **ca-host-exports** — `sdk/go` exports `ErrTCGEKCertUntrusted` and `TCGConfig` beside the CA names it has; consumer go-quicbaas — [#3548](../../issues/3548), [docs/plans/3548.md](docs/plans/3548.md) — open
 - **ca-ek-anchors** — the CA's EK chain check reads its trust anchors from the trust store on every check; consumer go-quicbaas — [#3549](../../issues/3549), [docs/plans/3549.md](docs/plans/3549.md) — blocked: `trust-roots`
 - **acme-issuance** — one ACME client library, `pkg/acme/client`, behind two front ends: xkey `acme` and `cmd/acme-client` (GUI under the `gui` tag, headless without it) — [SPEC](docs/SPEC.md#features) — open
@@ -195,6 +205,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **image-key-wrap** — the ocicrypt key-provider wrap and release of image layer keys under a tenant image key — [docs/image-key-wrap/](docs/image-key-wrap/) — open
 - **state-key-provider** — OpenTofu state encryption with a key that stays in go-xkms — [SPEC](docs/SPEC.md#features) — open
 - **ca-continuity** — a re-created deployment keeps a CA chain its earlier clients trust — [SPEC](docs/SPEC.md#features) — open
+- **inspection-authority** — a tenant's inspection authority; one-hour signing certificates to attested callers, limited by name — [#3791](../../issues/3791), [docs/plans/3791.md](docs/plans/3791.md) — open
+- **service-principals** — the built-in name `xkms` on a seeded default role that is data; no grant in code — [#3796](../../issues/3796), [docs/plans/3796.md](docs/plans/3796.md) — open
 - **secrets-backends** — AWS, GCP and Azure secret-manager backends for go-qrdb's credential store with envelope custody — [#2821](../../issues/2821) — open
 - **backend-conformance** — one exported conformance suite for every key backend, live clouds on a schedule — [#3494](../../issues/3494) — open
 - **pq-capability-matrix** — every backend declares its post-quantum key shapes, probed — [#3507](../../issues/3507) — open
@@ -206,7 +218,22 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **pq-kem-wrap** — ML-KEM and hybrid HPKE suites for key release and key wrapping — [#3513](../../issues/3513) — open
 - **pq-hash-based** — SLH-DSA and HSS/LMS, with stateful signing only where the state is safe — [#3514](../../issues/3514) — open
 - **pq-cloud-hsm** — the post-quantum keys of cloud key services and PKCS#11 v3.2 tokens — [#3515](../../issues/3515) — open
-- **dns01-provider-tags** — DNS-01 providers under service tags, built from the registry, with federated credentials — [#3496](../../issues/3496) — open
+- **dns01-provider-tags** — DNS-01 providers under service tags, built from the registry, with federated credentials; the provider contract covers record sets, listing included — [#3496](../../issues/3496) — open
+- **domain-proof** — fills go-qrdb's trusted-domain proof seam with DNSSEC-validated proof, the re-check and the optional registry lookup; the one rule for certificates, DANE records and the passkey domain; revoke-by-name when a name leaves a tenant — [#3594](../../issues/3594), [docs/plans/3594.md](docs/plans/3594.md) — open
+- **validating-resolver** — one DNSSEC-validating resolver from the root, with no cache, with named keys and a validation policy per name, for the domain proof, DNS-01, CAA, DANE and plugin egress — [#3595](../../issues/3595), [docs/plans/3595.md](docs/plans/3595.md) — open
+- **pin-management** — one PIN generator beside the password generator, exported in `sdk/go`, for go-xkey's setup wizard — [#3597](../../issues/3597) — open
+- **tpm-auto-configuration** — `auto: true` on each key of the TPM configuration configures that key from what the device offers, at the TCG default handle; a blank key block is ignored; a handshake key is proven at set-up; the in-memory simulator in test code only — [#3642](../../issues/3642), [docs/plans/3642.md](docs/plans/3642.md) — open
+- **enrolment-admission-hook** — a host's named admission hook decides an ACME order at new-order, at a validated attestation challenge and at finalize; a required hook must be registered before the server serves — [#3643](../../issues/3643), [docs/plans/3643.md](docs/plans/3643.md) — open
+- **enrolment-outcome-event** — one outcome event per ACME order on every path (issued, refused, failed, expired), the order read by id, the order named on its certificate — [#3644](../../issues/3644), [docs/plans/3644.md](docs/plans/3644.md) — open
+- **endorsement-approval-hook** — a host is asked before and told after an endorsement approval — [#3645](../../issues/3645), [docs/plans/3645.md](docs/plans/3645.md) — blocked: waits on `device-endorsement`
+- **acme-binding-scope** — an external account binding scoped to identifiers, a profile and a required hook; single use, always expiring, cancellable, its MAC key encrypted — [#3646](../../issues/3646), [docs/plans/3646.md](docs/plans/3646.md) — open
+- **acme-order-profile** — an ACME order issues under a named profile (`tls-peer`), with lifetime and renewal point as settings, names from the hook or the binding, and an LDevID from `device-attest-01` — [#3647](../../issues/3647), [docs/plans/3647.md](docs/plans/3647.md) — open
+- **enrolment-in-band** — `enroll-01` and `endorse-01` on the device's own connection for a device identifier, every TCG step unchanged; a client preflight that changes nothing — [#3648](../../issues/3648), [docs/plans/3648.md](docs/plans/3648.md) — open
+- **tls13-only** — TLS 1.3 only from go-qrdb's one constructor; the version settings removed; no early data, no resumption where a client certificate is checked; the scanner's TLS check on — [#3649](../../issues/3649), [docs/plans/3649.md](docs/plans/3649.md) — blocked: waits on go-qrdb `tls13-only`
+- **attestation-keeper** — the device's side of continual attestation in `sdk/go`: a round per interval over the server's fresh nonce, evidence by kind, a caller's own evidence carried — [#3650](../../issues/3650), [docs/plans/3650.md](docs/plans/3650.md) — blocked: waits on `identity-standing`
+- **identity-standing** — the standing of every enrolled device: one record per device, the gate on the tenant's Verifier, wrong evidence revokes the LDevID, old evidence does not, continual attestation a setting on by default — [#3651](../../issues/3651), [docs/plans/3651.md](docs/plans/3651.md) — blocked: waits on go-qrdb `holds` and `attested-connection`
+- **attestation-verdict-api** — read standing, list verdicts, place and lift a hold, ask for fresh evidence, on every transport — [#3652](../../issues/3652), [docs/plans/3652.md](docs/plans/3652.md) — blocked: waits on `identity-standing`
+- **reference-value-sets** — reference values over time on the Verifier's store: assignment of several sets, staging, a signed baseline, the upgrade procedure, revert, the signed recovery set — [#3653](../../issues/3653), [docs/plans/3653.md](docs/plans/3653.md) — blocked: waits on `attestation-verifier`
 - **key-custody-claims** — where each key is stored, by proof — [#3498](../../issues/3498) — open
 - **validation-registry** — module validations by certificate number, signed and logged — [#3499](../../issues/3499) — open
 - **attestation-manifest** — the layered, signed manifest of a service — [#3500](../../issues/3500) — open
@@ -222,6 +249,10 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **attestation-results** — per-layer attestation results with a trust vector and a class and proof per claim — [#2820](../../issues/2820) — open
 - **single-descriptor-services** — every service this project owns is served from its descriptor through the go-qrdb module seam, with no per-transport handler, route table, tool table or permission table here — [#3550](../../issues/3550), [docs/plans/3550.md](docs/plans/3550.md) — blocked: waits on go-qrdb `module-single-descriptor`, `module-shared-request-policy` and `module-transport-coverage-assert`
 - **single-descriptor-clients** — the SDK and the CLI call every service through its generated client over go-qrdb's connections, with no per-transport client here — [#3551](../../issues/3551), [docs/plans/3551.md](docs/plans/3551.md) — blocked: waits on go-qrdb `module-client-connections` and `module-embedded-derivation`
+- **publisher-identity** — a publisher certificate for a DNS name, issued on DNS-01, with its key in a KMS backend; consumer go-quicbaas — [#3556](../../issues/3556), [docs/publisher-identity/](docs/publisher-identity/) — open
+- **package-signing** — package manifests signed and verified by the image-signing service, each release in the transparency log; consumer go-quicbaas — [#3557](../../issues/3557), [docs/package-signing/](docs/package-signing/) — blocked: `publisher-identity`, `image-signing`, `transparency-log`
+- **key-ring-namespaces** — keys under a plugin's prefix usable only by its identity, destroyed together on uninstall; consumer go-quicbaas — [#3558](../../issues/3558), [docs/key-ring-namespaces/](docs/key-ring-namespaces/) — blocked: `attested-key-release`
+- **reproducible-builds** — two builds of one commit are byte-identical; CI builds each release target twice and compares — [#3559](../../issues/3559), [docs/plans/3559.md](docs/plans/3559.md) — open
 
 ## Future
 

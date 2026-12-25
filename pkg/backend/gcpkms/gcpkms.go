@@ -504,6 +504,13 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 		return nil, backend.ErrInvalidAttributes
 	}
 
+	// Capabilities declares no post-quantum parameter set. Refuse one here,
+	// before KeyAlgorithm is read: a classical key must not be created in
+	// place of the post-quantum key asked for.
+	if attrs.QuantumAttributes != nil {
+		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("post-quantum key generation: %s", attrs.QuantumAttributes.Algorithm)}
+	}
+
 	var err error
 	switch attrs.KeyAlgorithm {
 	case x509.RSA:
@@ -910,6 +917,12 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	// is rotated later.
 	keyName, err := b.resolvePrimaryVersionName(ctx, attrs.CN)
 	if err != nil {
+		// A key with no enabled version is told apart as Delete tells it:
+		// backend.ErrKeyDestroyed when every version is destroyed or
+		// scheduled for destruction, the original error otherwise.
+		if errors.Is(err, ErrNoUsableVersion) {
+			return nil, b.destroyedKeyError(ctx, attrs.CN, err)
+		}
 		return nil, err
 	}
 
@@ -1034,7 +1047,8 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	}
 
 	if len(signature) == 0 {
-		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature is empty"}
+		// An empty signature verifies under no key: a rejection, not a fault.
+		return backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature is empty"})
 	}
 
 	// Get the public key
@@ -1071,11 +1085,14 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	switch pub := publicKey.(type) {
 	case *rsa.PublicKey:
 		// RSA verification
-		return rsa.VerifyPKCS1v15(pub, cryptoHash, digest, signature)
+		if err := rsa.VerifyPKCS1v15(pub, cryptoHash, digest, signature); err != nil {
+			return backend.RejectSignature(err)
+		}
+		return nil
 	case *ecdsa.PublicKey:
 		// ECDSA verification
 		if !ecdsa.VerifyASN1(pub, digest, signature) {
-			return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature verification failed"}
+			return backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature verification failed"})
 		}
 		return nil
 	default:

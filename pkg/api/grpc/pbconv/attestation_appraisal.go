@@ -16,6 +16,7 @@ package pbconv
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -216,10 +217,16 @@ func DeleteAttestationReferenceValuesRequestFromProto(r *pb.DeleteAttestationRef
 	return &transport.DeleteAttestationReferenceValuesRequest{Name: r.GetName()}
 }
 
-// AppraiseAttestationQuoteRequestToProto converts an appraisal request.
-func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuoteRequest) *pb.AppraiseAttestationQuoteRequest {
+// AppraiseAttestationQuoteRequestToProto converts an appraisal request. The
+// gRPC request has no field for an IMA measurement list, so a request that
+// carries one, empty or not, is refused (errors.ErrUnsupported) rather than
+// converted without it.
+func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuoteRequest) (*pb.AppraiseAttestationQuoteRequest, error) {
 	if r == nil {
-		return nil
+		return nil, nil
+	}
+	if r.IMALog != nil {
+		return nil, errIMALogNotCarried
 	}
 	return &pb.AppraiseAttestationQuoteRequest{
 		AkCertificatePem: r.AKCertificatePEM,
@@ -232,7 +239,7 @@ func AppraiseAttestationQuoteRequestToProto(r *transport.AppraiseAttestationQuot
 		ReferenceValues:  r.ReferenceValues,
 		PcrBank:          r.PCRBank,
 		LaunchLog:        launchLogToProto(r.LaunchLog),
-	}
+	}, nil
 }
 
 // launchLogToProto converts a node measurement log. A nil log is unset on
@@ -521,7 +528,11 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if req == nil {
 		return nil, ErrNilRequest
 	}
-	resp, err := c.Client.AppraiseAttestationQuote(ctx, AppraiseAttestationQuoteRequestToProto(req))
+	in, err := AppraiseAttestationQuoteRequestToProto(req)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.Client.AppraiseAttestationQuote(ctx, in)
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
@@ -548,6 +559,11 @@ func judgedLaunchLog(resp *pb.AttestationResult) bool {
 	}
 	return false
 }
+
+// errIMALogNotCarried refuses a request carrying an IMA measurement list,
+// empty or not, for the same reason: the gRPC request has no field for it,
+// and the server would judge the quote without the list.
+var errIMALogNotCarried = fmt.Errorf("pbconv: the gRPC transport does not carry an IMA measurement list; appraise it over REST or QUIC: %w", errors.ErrUnsupported)
 
 // EvidenceRefusalStatus returns the gRPC status of a classified appraisal
 // error, with appraisal.EvidenceRefusedCode in its details when err is a

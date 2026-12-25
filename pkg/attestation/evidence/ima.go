@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"strconv"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -37,9 +38,10 @@ import (
 // digest), n-ng (the path with its terminating NUL) and, for ima-sig, sig.
 // The kernel extends each bank with the bank's hash of the template data;
 // a violation entry carries an all-zero template digest and is extended as
-// all 0xFF bytes. The SHA-1 template digest in the list is never used here
-// except to recognise a violation: every digest is computed again in the
-// bank that was quoted.
+// all 0xFF bytes. The SHA-1 template digest in the list is checked against
+// the template data of every other entry (a list whose recorded digest
+// was altered is malformed), and recognises a violation; the replay never
+// reads it: every digest is computed again in the bank that was quoted.
 
 // Limits on a measurement list.
 const (
@@ -49,6 +51,10 @@ const (
 	MaxIMASize = 64 << 20
 	// MaxIMAEntries bounds the number of entries in a measurement list.
 	MaxIMAEntries = 1_000_000
+	// MaxIMAPath bounds an entry's path (its n-ng field) in bytes, its
+	// terminating NUL included: the kernel's PATH_MAX. A longer one is
+	// malformed, so no single path can hold the list's whole size budget.
+	MaxIMAPath = 4096
 
 	imaTemplateDigestSize = 20
 	imaMaxTemplateName    = 255
@@ -62,9 +68,13 @@ const (
 )
 
 var (
-	// ErrIMAMalformed reports a measurement list that cannot be parsed, or
-	// that is over MaxIMASize or MaxIMAEntries.
+	// ErrIMAMalformed reports a measurement list that cannot be parsed.
 	ErrIMAMalformed = errors.New("evidence: malformed IMA measurement list")
+
+	// ErrIMALimit reports a measurement list over MaxIMASize or
+	// MaxIMAEntries: a bound of this package, which says nothing about
+	// whether the list is genuine.
+	ErrIMALimit = errors.New("evidence: IMA measurement list is over the parser's limits")
 
 	// ErrIMATemplate reports an entry whose template is not ima-ng or
 	// ima-sig; the error names the template.
@@ -74,10 +84,32 @@ var (
 	// register value: an entry was altered, removed or moved.
 	ErrIMAReplay = errors.New("evidence: no point in the IMA measurement list reaches the quoted register")
 
+	// ErrIMAUnavailable reports a list this process cannot check: the
+	// SHA-1 its template digests need is refused (GODEBUG=fips140=only).
+	// It says nothing about whether the list is genuine.
+	ErrIMAUnavailable = errors.New("evidence: IMA measurement list cannot be checked in this process")
+
 	// ErrIMABank reports a bank the replay does not compute, or a quoted
 	// value of the wrong length for its bank.
 	ErrIMABank = errors.New("evidence: IMA replay needs a SHA-256, SHA-384 or SHA-512 register value")
 )
+
+// IMATemplateError is the ErrIMATemplate of one entry: it names the entry
+// and its template, so a caller can report a genuine list of an
+// unsupported template (ima-buf, for one) as unsupported, not as forged.
+type IMATemplateError struct {
+	// Entry is the entry's position in the list, from 0.
+	Entry int
+	// Template is the entry's template name, as the list supplies it.
+	Template string
+}
+
+func (e *IMATemplateError) Error() string {
+	return ErrIMATemplate.Error() + ": entry " + strconv.Itoa(e.Entry) + ": template " + strconv.Quote(e.Template)
+}
+
+// Unwrap makes errors.Is(err, ErrIMATemplate) hold.
+func (e *IMATemplateError) Unwrap() error { return ErrIMATemplate }
 
 // imaFileHash names the file digest algorithms of a d-ng field.
 var imaFileHash = map[string]crypto.Hash{
@@ -118,32 +150,45 @@ type IMALog struct {
 // IMAReplay is the result of replaying a list against a quoted register.
 type IMAReplay struct {
 	// Unanchored is set when the register is at its reset value and the
-	// list holds entries for it: the kernel never extended the register, so
-	// no entry is proven.
+	// list is not empty: the kernel never extended the register, so no
+	// entry is proven, whichever registers the entries name.
 	Unanchored bool
-	// Proven is the number of entries, from the start of the list, up to
+	// Prefix is the number of entries, from the start of the list, up to
 	// and including the one at which the register reaches the quoted value.
+	Prefix int
+	// Proven is the number of entries of the register within the prefix:
+	// the entries the quoted value proves. It is at least 1 when the
+	// replay succeeds and the list is not unanchored.
 	Proven int
-	// OtherRegister counts the proven entries of another register: they are
-	// within the proven part of the list, and this register proves nothing
-	// about them.
+	// OtherRegister counts the entries of another register within the
+	// prefix: this register proves nothing about them, so they are neither
+	// proven nor judged, and the list's coverage is incomplete.
 	OtherRegister int
-	// Unjudged is the number of entries after the proven ones.
+	// Unjudged is the number of entries after the prefix.
 	Unjudged int
-	// Violations lists the paths of the proven violation entries.
-	Violations []string
+	// Violations is the number of proven violation entries. The quote
+	// proves that each occurred: a violation extends a fixed value.
+	Violations int
+	// ViolationPaths are the paths the list gives for those violations. A
+	// violation extends the fixed value whatever its template data, so the
+	// quote does not prove these paths: they are as the list supplies them.
+	ViolationPaths []string
 }
 
 // ParseIMA parses the kernel's binary measurement list. It refuses a list
-// over MaxIMASize bytes or MaxIMAEntries entries, an empty list, and any
-// template but ima-ng and ima-sig.
+// over MaxIMASize bytes or MaxIMAEntries entries (ErrIMALimit), an empty list, and any
+// template but ima-ng and ima-sig. On an entry of another template the
+// error is an *IMATemplateError and, when entries precede it, the log of
+// those entries is returned with it; on any other error the log is nil.
+// A process that refuses SHA-1 (GODEBUG=fips140=only) cannot check the
+// template digests: the error is then ErrIMAUnavailable, never a panic.
 func ParseIMA(data []byte) (*IMALog, error) {
 	return parseIMA(data, MaxIMASize, MaxIMAEntries)
 }
 
 func parseIMA(data []byte, maxSize, maxEntries int) (*IMALog, error) {
 	if len(data) > maxSize {
-		return nil, imaFail(0, 0, "list is larger than "+strconv.Itoa(maxSize)+" bytes")
+		return nil, &errs.Detail{Err: ErrIMALimit, Detail: "list is larger than " + strconv.Itoa(maxSize) + " bytes"}
 	}
 	if len(data) == 0 {
 		return nil, imaFail(0, 0, "list is empty")
@@ -152,10 +197,17 @@ func parseIMA(data []byte, maxSize, maxEntries int) (*IMALog, error) {
 	log := &IMALog{}
 	for r.off < len(r.data) {
 		if len(log.Entries) >= maxEntries {
-			return nil, imaFail(r.off, len(log.Entries), "list holds more than "+strconv.Itoa(maxEntries)+" entries")
+			return nil, &errs.Detail{Err: ErrIMALimit, Detail: "list holds more than " + strconv.Itoa(maxEntries) + " entries"}
 		}
 		e, err := r.entry(len(log.Entries))
 		if err != nil {
+			// An entry of a template this package does not read ends the
+			// parse; the entries before it are returned with the error, so
+			// a caller can still judge a prefix the quote proves (#3395).
+			var unsupported *IMATemplateError
+			if errors.As(err, &unsupported) && len(log.Entries) > 0 {
+				return log, err
+			}
 			return nil, err
 		}
 		log.Entries = append(log.Entries, *e)
@@ -222,6 +274,18 @@ func (r *imaReader) entry(n int) (*IMAEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The template is checked before any of its data is read: the legacy
+	// ima template writes its digest where ima-ng writes the data length,
+	// so its bytes must never be read as one.
+	var fields int
+	switch string(name) {
+	case IMATemplateNG:
+		fields = 2
+	case IMATemplateSig:
+		fields = 3
+	default:
+		return nil, &IMATemplateError{Entry: n, Template: string(name)}
+	}
 	dataLen, err := r.u32(n, "template data length")
 	if err != nil {
 		return nil, err
@@ -230,25 +294,51 @@ func (r *imaReader) entry(n int) (*IMAEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The entry owns its template data: Data, FileDigest and Signature are
+	// slices of this copy, never of the caller's buffer, so reusing the
+	// buffer cannot change what the replay hashes or what was reported.
+	data = bytes.Clone(data)
 	e := &IMAEntry{
 		PCR:       pcr,
 		Template:  string(name),
 		Data:      data,
 		Violation: isZero(digest),
 	}
-	var fields int
-	switch e.Template {
-	case IMATemplateNG:
-		fields = 2
-	case IMATemplateSig:
-		fields = 3
-	default:
-		return nil, &errs.Detail{Err: ErrIMATemplate, Detail: "entry " + strconv.Itoa(n) + ": template " + strconv.Quote(e.Template)}
-	}
 	if err := e.parseFields(data, fields, start, n); err != nil {
 		return nil, err
 	}
+	if e.Violation {
+		return e, nil
+	}
+	sum, err := imaTemplateDigest(data)
+	if err != nil {
+		return nil, &errs.Detail{Err: ErrIMAUnavailable, Detail: "entry " + strconv.Itoa(n) + " at byte " + strconv.Itoa(start) + ": " + err.Error()}
+	}
+	if !bytes.Equal(digest, sum) {
+		// The kernel writes the SHA-1 of the template data: a recorded
+		// digest that differs from it was altered, even when the replay
+		// in the quoted bank, which never reads it, still passes (#3471).
+		return nil, imaFail(start, n, "template digest is not the SHA-1 of the template data")
+	}
 	return e, nil
+}
+
+// imaTemplateDigest is the SHA-1 of template data, the digest the kernel
+// records for an entry that is not a violation. crypto/x509, which this
+// package imports, registers SHA-1. It returns an error, never a panic,
+// when this process refuses SHA-1.
+func imaTemplateDigest(data []byte) (sum []byte, err error) {
+	// Under GODEBUG=fips140=only the SHA-1 digest panics at Sum
+	// (docs/fips/README.md): the refusal is returned here, so an ordinary
+	// list is reported as not evaluated instead of ending the process.
+	defer func() {
+		if r := recover(); r != nil {
+			sum, err = nil, fmt.Errorf("the SHA-1 template digest is unavailable in this process: %v", r)
+		}
+	}()
+	h := crypto.SHA1.New()
+	h.Write(data)
+	return h.Sum(nil), nil
 }
 
 // parseFields reads the d-ng, n-ng and, for ima-sig, sig fields of data.
@@ -283,6 +373,9 @@ func (e *IMAEntry) parseFields(data []byte, fields, start, n int) error {
 	}
 	e.FileDigest = digest
 
+	if len(values[1]) > MaxIMAPath {
+		return imaFail(start, n, "n-ng field is over "+strconv.Itoa(MaxIMAPath)+" bytes")
+	}
 	path, ok := bytes.CutSuffix(values[1], []byte{0})
 	if !ok || len(path) == 0 || bytes.IndexByte(path, 0) >= 0 {
 		return imaFail(start, n, "n-ng field is not a NUL-terminated name")
@@ -323,10 +416,10 @@ func (l *IMALog) Replay(hash crypto.Hash, pcr int, quoted []byte) (*IMAReplay, e
 
 	value := ResetValue(pcr, hash.Size())
 	if bytes.Equal(value, quoted) {
-		for _, e := range l.Entries {
-			if e.PCR == pcr {
-				return &IMAReplay{Unanchored: true, Unjudged: len(l.Entries)}, nil
-			}
+		// The register was never extended, so it proves no entry: of its
+		// own, or of another register. Only an empty list is consistent.
+		if len(l.Entries) > 0 {
+			return &IMAReplay{Unanchored: true, Unjudged: len(l.Entries)}, nil
 		}
 		return &IMAReplay{}, nil
 	}
@@ -354,15 +447,18 @@ func (l *IMALog) Replay(hash crypto.Hash, pcr int, quoted []byte) (*IMAReplay, e
 	return nil, ErrIMAReplay
 }
 
-// proven reports the first n entries as proven against register pcr.
+// proven reports the entries of register pcr among the first n as proven.
 func (l *IMALog) proven(n, pcr int) *IMAReplay {
-	r := &IMAReplay{Proven: n, Unjudged: len(l.Entries) - n}
+	r := &IMAReplay{Prefix: n, Unjudged: len(l.Entries) - n}
 	for _, e := range l.Entries[:n] {
-		switch {
-		case e.PCR != pcr:
+		if e.PCR != pcr {
 			r.OtherRegister++
-		case e.Violation:
-			r.Violations = append(r.Violations, e.Path)
+			continue
+		}
+		r.Proven++
+		if e.Violation {
+			r.Violations++
+			r.ViolationPaths = append(r.ViolationPaths, e.Path)
 		}
 	}
 	return r

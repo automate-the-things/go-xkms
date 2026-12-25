@@ -18,6 +18,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // After RegisterRoleGrants, go-qrdb's own view of the built-in Admin role
@@ -35,4 +36,17 @@ func TestRegisterRoleGrants_SystemAdminHoldsCertsReadAndBackendsList(t *testing.
 		assert.True(t, qrdbsdk.PermissionGranted(held, want), "admin must hold %s", want)
 		assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, want), "admin grant for %s", want)
 	}
+}
+
+// TestRegisterRoleGrants_AdminGrantsReachTheAdminRole pins that the role xkms
+// registers the Admin grants on (qrdbsdk.PermissionRoleAdmin) is the built-in
+// role a tenant's administrator is assigned (qrdbsdk.RoleNameAdmin, through
+// SystemRoleID): the first admin xkms binds (pkg/xkms firstAdminBinder) holds
+// SystemRoleID(tenant, RoleNameAdmin). Were the two names to part, every
+// Admin grant here would land on a role no administrator holds.
+func TestRegisterRoleGrants_AdminGrantsReachTheAdminRole(t *testing.T) {
+	require.Equal(t, qrdbsdk.RoleNameAdmin, qrdbsdk.PermissionRoleAdmin,
+		"the Admin grant role and the Admin system role must be one role")
+	assert.Equal(t, qrdbsdk.SystemRoleID("tenant-x", qrdbsdk.RoleNameAdmin),
+		qrdbsdk.SystemRoleID("tenant-x", qrdbsdk.PermissionRoleAdmin))
 }

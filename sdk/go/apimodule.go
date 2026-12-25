@@ -117,6 +117,18 @@ type ServiceModuleCeremonyUserService = auth.CeremonyUserService
 // WithServiceModuleWebAuthn and WithServiceModuleQRDBClient.
 var WithServiceModuleCeremonyUserService = apimodule.WithCeremonyUserService
 
+// ServiceModuleCertUserResolver is an embedded qrdb node's own user service
+// as PIV login's certificate user lookup reads it.
+type ServiceModuleCertUserResolver = auth.CertUserResolver
+
+// WithServiceModuleCertUserService supplies the host node's own user
+// service to the certificate user lookup of the module's PIV login
+// (POST /api/v1/auth/login/piv). A host needs it for certificate login on
+// an embedded node that requires authorization: without it the lookup runs
+// on the host's qrdb client with no caller, which such a node refuses. Only
+// that lookup uses it. Requires WithServiceModulePIVLogin.
+var WithServiceModuleCertUserService = apimodule.WithCertUserService
+
 // ServiceModuleWebAuthnCredentialStoreDecorator wraps the qrdb-backed
 // WebAuthn credential store the module's self-built relying party persists
 // passkeys through. A composer uses it to attach its own registration side

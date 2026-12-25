@@ -2275,7 +2275,12 @@ type SignResponse struct {
 	Signature []byte                 `protobuf:"bytes,1,opt,name=signature,proto3" json:"signature,omitempty"`
 	// key_version is the key version that produced the signature: always the
 	// current one. It is metadata beside the signature, never inside it.
-	KeyVersion    uint32 `protobuf:"varint,2,opt,name=key_version,json=keyVersion,proto3" json:"key_version,omitempty"`
+	KeyVersion uint32 `protobuf:"varint,2,opt,name=key_version,json=keyVersion,proto3" json:"key_version,omitempty"`
+	// hash is the digest function an RSA or ECDSA signature covers
+	// ("SHA-256", "SHA-384", ...), the one Verify needs: the request's, or
+	// for an omitted hash the default the crypto-agility policies permit.
+	// Empty for a scheme that hashes nothing first (Ed25519, ML-DSA).
+	Hash          string `protobuf:"bytes,3,opt,name=hash,proto3" json:"hash,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2322,6 +2327,13 @@ func (x *SignResponse) GetKeyVersion() uint32 {
 		return x.KeyVersion
 	}
 	return 0
+}
+
+func (x *SignResponse) GetHash() string {
+	if x != nil {
+		return x.Hash
+	}
+	return ""
 }
 
 // VerifyRequest requests signature verification
@@ -8274,8 +8286,12 @@ type SetKeySafetyRequest struct {
 	MaxBytes       uint64                 `protobuf:"varint,3,opt,name=max_bytes,json=maxBytes,proto3" json:"max_bytes,omitempty"`
 	WarningPercent int32                  `protobuf:"varint,4,opt,name=warning_percent,json=warningPercent,proto3" json:"warning_percent,omitempty"`
 	Backend        string                 `protobuf:"bytes,5,opt,name=backend,proto3" json:"backend,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// rotate_at_percent is the usage percentage at which a key whose rotation
+	// policy sets auto_rotate is marked due for the rotation scheduler; 0 is
+	// the critical level (95).
+	RotateAtPercent int32 `protobuf:"varint,6,opt,name=rotate_at_percent,json=rotateAtPercent,proto3" json:"rotate_at_percent,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SetKeySafetyRequest) Reset() {
@@ -8341,6 +8357,13 @@ func (x *SetKeySafetyRequest) GetBackend() string {
 		return x.Backend
 	}
 	return ""
+}
+
+func (x *SetKeySafetyRequest) GetRotateAtPercent() int32 {
+	if x != nil {
+		return x.RotateAtPercent
+	}
+	return 0
 }
 
 type SetKeySafetyResponse struct {
@@ -17717,7 +17740,10 @@ type PIVSlotStatus struct {
 	// not_after is the certificate expiry date (RFC 3339).
 	NotAfter string `protobuf:"bytes,8,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
 	// fingerprint is the certificate SHA-256 fingerprint.
-	Fingerprint   string `protobuf:"bytes,9,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	Fingerprint string `protobuf:"bytes,9,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	// has_key indicates whether the slot holds a key, with or without a
+	// certificate.
+	HasKey        bool `protobuf:"varint,10,opt,name=has_key,json=hasKey,proto3" json:"has_key,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -17813,6 +17839,13 @@ func (x *PIVSlotStatus) GetFingerprint() string {
 		return x.Fingerprint
 	}
 	return ""
+}
+
+func (x *PIVSlotStatus) GetHasKey() bool {
+	if x != nil {
+		return x.HasKey
+	}
+	return false
 }
 
 // ListPIVSlotsRequest requests listing all PIV slots.
@@ -18548,9 +18581,17 @@ type AlgorithmsResponse struct {
 	Suites []string `protobuf:"bytes,7,rep,name=suites,proto3" json:"suites,omitempty"`
 	// allowed is the caller's tenant's allowed set; unset for an anonymous
 	// caller.
-	Allowed       *AllowedAlgorithms `protobuf:"bytes,8,opt,name=allowed,proto3" json:"allowed,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Allowed *AllowedAlgorithms `protobuf:"bytes,8,opt,name=allowed,proto3" json:"allowed,omitempty"`
+	// luks2_ciphers, luks2_key_sizes, luks2_kdfs and luks2_integrity are the
+	// LUKS2 volume header values the build formats.
+	Luks2Ciphers   []string `protobuf:"bytes,9,rep,name=luks2_ciphers,json=luks2Ciphers,proto3" json:"luks2_ciphers,omitempty"`
+	Luks2KeySizes  []string `protobuf:"bytes,10,rep,name=luks2_key_sizes,json=luks2KeySizes,proto3" json:"luks2_key_sizes,omitempty"`
+	Luks2Kdfs      []string `protobuf:"bytes,11,rep,name=luks2_kdfs,json=luks2Kdfs,proto3" json:"luks2_kdfs,omitempty"`
+	Luks2Integrity []string `protobuf:"bytes,12,rep,name=luks2_integrity,json=luks2Integrity,proto3" json:"luks2_integrity,omitempty"`
+	// ocicrypt_ciphers are the ocicrypt image layer ciphers.
+	OcicryptCiphers []string `protobuf:"bytes,13,rep,name=ocicrypt_ciphers,json=ocicryptCiphers,proto3" json:"ocicrypt_ciphers,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *AlgorithmsResponse) Reset() {
@@ -18635,6 +18676,41 @@ func (x *AlgorithmsResponse) GetSuites() []string {
 func (x *AlgorithmsResponse) GetAllowed() *AllowedAlgorithms {
 	if x != nil {
 		return x.Allowed
+	}
+	return nil
+}
+
+func (x *AlgorithmsResponse) GetLuks2Ciphers() []string {
+	if x != nil {
+		return x.Luks2Ciphers
+	}
+	return nil
+}
+
+func (x *AlgorithmsResponse) GetLuks2KeySizes() []string {
+	if x != nil {
+		return x.Luks2KeySizes
+	}
+	return nil
+}
+
+func (x *AlgorithmsResponse) GetLuks2Kdfs() []string {
+	if x != nil {
+		return x.Luks2Kdfs
+	}
+	return nil
+}
+
+func (x *AlgorithmsResponse) GetLuks2Integrity() []string {
+	if x != nil {
+		return x.Luks2Integrity
+	}
+	return nil
+}
+
+func (x *AlgorithmsResponse) GetOcicryptCiphers() []string {
+	if x != nil {
+		return x.OcicryptCiphers
 	}
 	return nil
 }
@@ -19294,8 +19370,19 @@ type CreateTenantRequest struct {
 	// barrier_auto_unseal opts a dedicated-isolation tenant into system-managed
 	// auto-unseal (entitlement-gated). Default false is self-managed.
 	BarrierAutoUnseal bool `protobuf:"varint,5,opt,name=barrier_auto_unseal,json=barrierAutoUnseal,proto3" json:"barrier_auto_unseal,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// admin_username names the tenant's first admin (required): the user created
+	// in the tenant with the Admin role.
+	AdminUsername string `protobuf:"bytes,6,opt,name=admin_username,json=adminUsername,proto3" json:"admin_username,omitempty"`
+	// admin_key_fingerprint is the lowercase hex SHA-256 of the first admin's
+	// DER SubjectPublicKeyInfo, bound to the admin user. Give it or
+	// admin_cert_pem, not both.
+	AdminKeyFingerprint string `protobuf:"bytes,7,opt,name=admin_key_fingerprint,json=adminKeyFingerprint,proto3" json:"admin_key_fingerprint,omitempty"`
+	// admin_cert_pem is the first admin's PEM X.509 certificate: its key's
+	// fingerprint is bound to the admin user, until the certificate's NotAfter.
+	// Give it or admin_key_fingerprint, not both.
+	AdminCertPem  string `protobuf:"bytes,8,opt,name=admin_cert_pem,json=adminCertPem,proto3" json:"admin_cert_pem,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CreateTenantRequest) Reset() {
@@ -19361,6 +19448,27 @@ func (x *CreateTenantRequest) GetBarrierAutoUnseal() bool {
 		return x.BarrierAutoUnseal
 	}
 	return false
+}
+
+func (x *CreateTenantRequest) GetAdminUsername() string {
+	if x != nil {
+		return x.AdminUsername
+	}
+	return ""
+}
+
+func (x *CreateTenantRequest) GetAdminKeyFingerprint() string {
+	if x != nil {
+		return x.AdminKeyFingerprint
+	}
+	return ""
+}
+
+func (x *CreateTenantRequest) GetAdminCertPem() string {
+	if x != nil {
+		return x.AdminCertPem
+	}
+	return ""
 }
 
 // CreateTenantResponse contains the created tenant.
@@ -31119,11 +31227,12 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\vkey_version\x18\t \x01(\rR\n" +
 	"keyVersion\x12/\n" +
 	"\x13signature_algorithm\x18\n" +
-	" \x01(\tR\x12signatureAlgorithm\"M\n" +
+	" \x01(\tR\x12signatureAlgorithm\"a\n" +
 	"\fSignResponse\x12\x1c\n" +
 	"\tsignature\x18\x01 \x01(\fR\tsignature\x12\x1f\n" +
 	"\vkey_version\x18\x02 \x01(\rR\n" +
-	"keyVersion\"\x88\x02\n" +
+	"keyVersion\x12\x12\n" +
+	"\x04hash\x18\x03 \x01(\tR\x04hash\"\x88\x02\n" +
 	"\rVerifyRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x18\n" +
 	"\abackend\x18\x02 \x01(\tR\abackend\x12\x12\n" +
@@ -31552,13 +31661,14 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\vduration_ms\x18\x02 \x01(\x03R\n" +
 	"durationMs\x12\x18\n" +
 	"\amessage\x18\x03 \x01(\tR\amessage\x12\x1c\n" +
-	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\"\xb3\x01\n" +
+	"\ttimestamp\x18\x04 \x01(\x03R\ttimestamp\"\xdf\x01\n" +
 	"\x13SetKeySafetyRequest\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12%\n" +
 	"\x0emax_operations\x18\x02 \x01(\x04R\rmaxOperations\x12\x1b\n" +
 	"\tmax_bytes\x18\x03 \x01(\x04R\bmaxBytes\x12'\n" +
 	"\x0fwarning_percent\x18\x04 \x01(\x05R\x0ewarningPercent\x12\x18\n" +
-	"\abackend\x18\x05 \x01(\tR\abackend\"K\n" +
+	"\abackend\x18\x05 \x01(\tR\abackend\x12*\n" +
+	"\x11rotate_at_percent\x18\x06 \x01(\x05R\x0frotateAtPercent\"K\n" +
 	"\x14SetKeySafetyResponse\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x1c\n" +
 	"\ttimestamp\x18\x02 \x01(\x03R\ttimestamp\"H\n" +
@@ -32340,7 +32450,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\rlockout_until\x18\x04 \x01(\tR\flockoutUntil\x12)\n" +
 	"\x10recovery_seconds\x18\x05 \x01(\x05R\x0frecoverySeconds\",\n" +
 	"\x13ResetLockoutRequest\x12\x15\n" +
-	"\x06so_pin\x18\x01 \x01(\tR\x05soPin\"\x86\x02\n" +
+	"\x06so_pin\x18\x01 \x01(\tR\x05soPin\"\x9f\x02\n" +
 	"\rPIVSlotStatus\x12\x12\n" +
 	"\x04slot\x18\x01 \x01(\tR\x04slot\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
@@ -32350,7 +32460,9 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\talgorithm\x18\x06 \x01(\tR\talgorithm\x12\x19\n" +
 	"\bkey_size\x18\a \x01(\x05R\akeySize\x12\x1b\n" +
 	"\tnot_after\x18\b \x01(\tR\bnotAfter\x12 \n" +
-	"\vfingerprint\x18\t \x01(\tR\vfingerprint\"/\n" +
+	"\vfingerprint\x18\t \x01(\tR\vfingerprint\x12\x17\n" +
+	"\ahas_key\x18\n" +
+	" \x01(\bR\x06hasKey\"/\n" +
 	"\x13ListPIVSlotsRequest\x12\x18\n" +
 	"\abackend\x18\x01 \x01(\tR\abackend\"D\n" +
 	"\x14ListPIVSlotsResponse\x12,\n" +
@@ -32394,7 +32506,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x06curves\x18\x02 \x03(\tR\x06curves\x12\x1b\n" +
 	"\tkey_sizes\x18\x03 \x03(\x05R\bkeySizes\x12\x1a\n" +
 	"\bbackends\x18\x04 \x03(\tR\bbackends\x12!\n" +
-	"\fpost_quantum\x18\x05 \x01(\bR\vpostQuantum\"\xc4\x02\n" +
+	"\fpost_quantum\x18\x05 \x01(\bR\vpostQuantum\"\x84\x04\n" +
 	"\x12AlgorithmsResponse\x120\n" +
 	"\asigning\x18\x01 \x03(\v2\x16.xkms.v1.AlgorithmInfoR\asigning\x12C\n" +
 	"\x11key_encapsulation\x18\x02 \x03(\v2\x16.xkms.v1.AlgorithmInfoR\x10keyEncapsulation\x12\x1e\n" +
@@ -32405,7 +32517,14 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x05aeads\x18\x05 \x03(\tR\x05aeads\x12\x1b\n" +
 	"\tkey_wraps\x18\x06 \x03(\tR\bkeyWraps\x12\x16\n" +
 	"\x06suites\x18\a \x03(\tR\x06suites\x124\n" +
-	"\aallowed\x18\b \x01(\v2\x1a.xkms.v1.AllowedAlgorithmsR\aallowed\"T\n" +
+	"\aallowed\x18\b \x01(\v2\x1a.xkms.v1.AllowedAlgorithmsR\aallowed\x12#\n" +
+	"\rluks2_ciphers\x18\t \x03(\tR\fluks2Ciphers\x12&\n" +
+	"\x0fluks2_key_sizes\x18\n" +
+	" \x03(\tR\rluks2KeySizes\x12\x1d\n" +
+	"\n" +
+	"luks2_kdfs\x18\v \x03(\tR\tluks2Kdfs\x12'\n" +
+	"\x0fluks2_integrity\x18\f \x03(\tR\x0eluks2Integrity\x12)\n" +
+	"\x10ocicrypt_ciphers\x18\r \x03(\tR\x0focicryptCiphers\"T\n" +
 	"\x11AllowedAlgorithms\x12\x16\n" +
 	"\x06tenant\x18\x01 \x01(\tR\x06tenant\x12'\n" +
 	"\x04uses\x18\x02 \x03(\v2\x13.xkms.v1.AllowedUseR\x04uses\"[\n" +
@@ -32458,13 +32577,16 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12-\n" +
 	"\x06quotas\x18\x02 \x01(\v2\x15.xkms.v1.TenantQuotasR\x06quotas\"I\n" +
 	"\x1aUpdateTenantQuotasResponse\x12+\n" +
-	"\x06tenant\x18\x01 \x01(\v2\x13.xkms.v1.TenantInfoR\x06tenant\"\xb2\x01\n" +
+	"\x06tenant\x18\x01 \x01(\v2\x13.xkms.v1.TenantInfoR\x06tenant\"\xb3\x02\n" +
 	"\x13CreateTenantRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x03 \x01(\tR\vdescription\x12%\n" +
 	"\x0eisolation_type\x18\x04 \x01(\tR\risolationType\x12.\n" +
-	"\x13barrier_auto_unseal\x18\x05 \x01(\bR\x11barrierAutoUnseal\"C\n" +
+	"\x13barrier_auto_unseal\x18\x05 \x01(\bR\x11barrierAutoUnseal\x12%\n" +
+	"\x0eadmin_username\x18\x06 \x01(\tR\radminUsername\x122\n" +
+	"\x15admin_key_fingerprint\x18\a \x01(\tR\x13adminKeyFingerprint\x12$\n" +
+	"\x0eadmin_cert_pem\x18\b \x01(\tR\fadminCertPem\"C\n" +
 	"\x14CreateTenantResponse\x12+\n" +
 	"\x06tenant\x18\x01 \x01(\v2\x13.xkms.v1.TenantInfoR\x06tenant\"/\n" +
 	"\x10GetTenantRequest\x12\x1b\n" +
@@ -33410,9 +33532,9 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x13RESIDENT_KEY_OP_MAC\x10\x02\x12\x1e\n" +
 	"\x1aRESIDENT_KEY_OP_VERIFY_MAC\x10\x03\x12\x18\n" +
 	"\x14RESIDENT_KEY_OP_WRAP\x10\x04\x12\x1a\n" +
-	"\x16RESIDENT_KEY_OP_UNWRAP\x10\x052Խ\x01\n" +
-	"\x0fKeystoreService\x129\n" +
-	"\x06Health\x12\x16.xkms.v1.HealthRequest\x1a\x17.xkms.v1.HealthResponse\x12^\n" +
+	"\x16RESIDENT_KEY_OP_UNWRAP\x10\x052\x8c\xc1\x01\n" +
+	"\x0fKeystoreService\x12J\n" +
+	"\x06Health\x12\x16.xkms.v1.HealthRequest\x1a\x17.xkms.v1.HealthResponse\"\x0f\xc2\xf3\x18\vkeys:health\x12^\n" +
 	"\fListBackends\x12\x1c.xkms.v1.ListBackendsRequest\x1a\x1d.xkms.v1.ListBackendsResponse\"\x11\xc2\xf3\x18\rbackends:list\x12d\n" +
 	"\x0eGetBackendInfo\x12\x1e.xkms.v1.GetBackendInfoRequest\x1a\x1f.xkms.v1.GetBackendInfoResponse\"\x11\xc2\xf3\x18\rbackends:read\x12Y\n" +
 	"\vGenerateKey\x12\x1b.xkms.v1.GenerateKeyRequest\x1a\x1c.xkms.v1.GenerateKeyResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12N\n" +
@@ -33473,11 +33595,11 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\vSafetyCheck\x12\x1b.xkms.v1.SafetyCheckRequest\x1a\x1c.xkms.v1.SafetyCheckResponse\"\f\xc2\xf3\x18\bkeys:get\x12Y\n" +
 	"\fSafetyReport\x12\x1c.xkms.v1.SafetyReportRequest\x1a\x1d.xkms.v1.SafetyReportResponse\"\f\xc2\xf3\x18\bkeys:get\x12S\n" +
 	"\tDeriveKey\x12\x19.xkms.v1.DeriveKeyRequest\x1a\x1a.xkms.v1.DeriveKeyResponse\"\x0f\xc2\xf3\x18\vkeys:derive\x12_\n" +
-	"\rDeriveKeyECDH\x12\x1d.xkms.v1.DeriveKeyECDHRequest\x1a\x1e.xkms.v1.DeriveKeyECDHResponse\"\x0f\xc2\xf3\x18\vkeys:derive\x12`\n" +
-	"\x13DeriveKeyECDHSecure\x12#.xkms.v1.DeriveKeyECDHSecureRequest\x1a$.xkms.v1.DeriveKeyECDHSecureResponse\x12Q\n" +
-	"\x0eUseResidentKey\x12\x1e.xkms.v1.UseResidentKeyRequest\x1a\x1f.xkms.v1.UseResidentKeyResponse\x12]\n" +
-	"\x12DestroyResidentKey\x12\".xkms.v1.DestroyResidentKeyRequest\x1a#.xkms.v1.DestroyResidentKeyResponse\x12f\n" +
-	"\x15GenerateEphemeralECDH\x12%.xkms.v1.GenerateEphemeralECDHRequest\x1a&.xkms.v1.GenerateEphemeralECDHResponse\x12Q\n" +
+	"\rDeriveKeyECDH\x12\x1d.xkms.v1.DeriveKeyECDHRequest\x1a\x1e.xkms.v1.DeriveKeyECDHResponse\"\x0f\xc2\xf3\x18\vkeys:derive\x12}\n" +
+	"\x13DeriveKeyECDHSecure\x12#.xkms.v1.DeriveKeyECDHSecureRequest\x1a$.xkms.v1.DeriveKeyECDHSecureResponse\"\x1b\xc2\xf3\x18\x17keys:derive_ecdh_secure\x12h\n" +
+	"\x0eUseResidentKey\x12\x1e.xkms.v1.UseResidentKeyRequest\x1a\x1f.xkms.v1.UseResidentKeyResponse\"\x15\xc2\xf3\x18\x11keys:use_resident\x12x\n" +
+	"\x12DestroyResidentKey\x12\".xkms.v1.DestroyResidentKeyRequest\x1a#.xkms.v1.DestroyResidentKeyResponse\"\x19\xc2\xf3\x18\x15keys:destroy_resident\x12\x88\x01\n" +
+	"\x15GenerateEphemeralECDH\x12%.xkms.v1.GenerateEphemeralECDHRequest\x1a&.xkms.v1.GenerateEphemeralECDHResponse\" \xc2\xf3\x18\x1ckeys:generate_ephemeral_ecdh\x12Q\n" +
 	"\bSaveCert\x12\x18.xkms.v1.SaveCertRequest\x1a\x19.xkms.v1.SaveCertResponse\"\x10\xc2\xf3\x18\fcerts:enroll\x12L\n" +
 	"\aGetCert\x12\x17.xkms.v1.GetCertRequest\x1a\x18.xkms.v1.GetCertResponse\"\x0e\xc2\xf3\x18\n" +
 	"certs:read\x12W\n" +
@@ -33554,9 +33676,9 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x0eGeneratePIVKey\x12\x1e.xkms.v1.GeneratePIVKeyRequest\x1a\x1f.xkms.v1.GeneratePIVKeyResponse\"\r\xc2\xf3\x18\tpiv:write\x12b\n" +
 	"\x14ImportPIVCertificate\x12#.xkms.v1.StorePIVCertificateRequest\x1a\x16.google.protobuf.Empty\"\r\xc2\xf3\x18\tpiv:write\x12k\n" +
 	"\x14ExportPIVCertificate\x12!.xkms.v1.GetPIVCertificateRequest\x1a\".xkms.v1.GetPIVCertificateResponse\"\f\xc2\xf3\x18\bpiv:read\x12^\n" +
-	"\x0eGeneratePIVCSR\x12\x1e.xkms.v1.GeneratePIVCSRRequest\x1a\x1f.xkms.v1.GeneratePIVCSRResponse\"\v\xc2\xf3\x18\apiv:use\x12E\n" +
+	"\x0eGeneratePIVCSR\x12\x1e.xkms.v1.GeneratePIVCSRRequest\x1a\x1f.xkms.v1.GeneratePIVCSRResponse\"\v\xc2\xf3\x18\apiv:use\x12Z\n" +
 	"\n" +
-	"Algorithms\x12\x1a.xkms.v1.AlgorithmsRequest\x1a\x1b.xkms.v1.AlgorithmsResponse\x12_\n" +
+	"Algorithms\x12\x1a.xkms.v1.AlgorithmsRequest\x1a\x1b.xkms.v1.AlgorithmsResponse\"\x13\xc2\xf3\x18\x0fkeys:algorithms\x12_\n" +
 	"\fCreateTenant\x12\x1c.xkms.v1.CreateTenantRequest\x1a\x1d.xkms.v1.CreateTenantResponse\"\x12\xc2\xf3\x18\x0etenants:create\x12T\n" +
 	"\tGetTenant\x12\x19.xkms.v1.GetTenantRequest\x1a\x1a.xkms.v1.GetTenantResponse\"\x10\xc2\xf3\x18\ftenants:read\x12Z\n" +
 	"\vListTenants\x12\x1b.xkms.v1.ListTenantsRequest\x1a\x1c.xkms.v1.ListTenantsResponse\"\x10\xc2\xf3\x18\ftenants:list\x12X\n" +
@@ -33654,15 +33776,15 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\fBindUserCert\x12\x1c.xkms.v1.BindUserCertRequest\x1a\x15.xkms.v1.UserResponse\"\x10\xc2\xf3\x18\fusers:update\x12p\n" +
 	"\x13ListUserCredentials\x12#.xkms.v1.ListUserCredentialsRequest\x1a$.xkms.v1.ListUserCredentialsResponse\"\x0e\xc2\xf3\x18\n" +
 	"users:read\x12}\n" +
-	"\x15GetCredentialStrategy\x12%.xkms.v1.GetCredentialStrategyRequest\x1a#.xkms.v1.CredentialStrategyResponse\"\x18\xc2\xf3\x18\x14credentials:strategy\x12Z\n" +
-	"\x11BeginRegistration\x12!.xkms.v1.BeginRegistrationRequest\x1a\".xkms.v1.BeginRegistrationResponse\x12]\n" +
-	"\x12FinishRegistration\x12\".xkms.v1.FinishRegistrationRequest\x1a#.xkms.v1.FinishRegistrationResponse\x12`\n" +
-	"\x13BeginAuthentication\x12#.xkms.v1.BeginAuthenticationRequest\x1a$.xkms.v1.BeginAuthenticationResponse\x12c\n" +
-	"\x14FinishAuthentication\x12$.xkms.v1.FinishAuthenticationRequest\x1a%.xkms.v1.FinishAuthenticationResponse\x12B\n" +
-	"\tGetInvite\x12\x19.xkms.v1.GetInviteRequest\x1a\x1a.xkms.v1.GetInviteResponse\x12l\n" +
-	"\x17BeginInviteRegistration\x12'.xkms.v1.BeginInviteRegistrationRequest\x1a(.xkms.v1.BeginInviteRegistrationResponse\x12o\n" +
-	"\x18FinishInviteRegistration\x12(.xkms.v1.FinishInviteRegistrationRequest\x1a).xkms.v1.FinishInviteRegistrationResponse\x12Z\n" +
-	"\x11ActivateInvitePIV\x12!.xkms.v1.ActivateInvitePIVRequest\x1a\".xkms.v1.ActivateInvitePIVResponse\x12X\n" +
+	"\x15GetCredentialStrategy\x12%.xkms.v1.GetCredentialStrategyRequest\x1a#.xkms.v1.CredentialStrategyResponse\"\x18\xc2\xf3\x18\x14credentials:strategy\x12\x80\x01\n" +
+	"\x11BeginRegistration\x12!.xkms.v1.BeginRegistrationRequest\x1a\".xkms.v1.BeginRegistrationResponse\"$\xc2\xf3\x18 keys:webauthn_begin_registration\x12\x84\x01\n" +
+	"\x12FinishRegistration\x12\".xkms.v1.FinishRegistrationRequest\x1a#.xkms.v1.FinishRegistrationResponse\"%\xc2\xf3\x18!keys:webauthn_finish_registration\x12\x88\x01\n" +
+	"\x13BeginAuthentication\x12#.xkms.v1.BeginAuthenticationRequest\x1a$.xkms.v1.BeginAuthenticationResponse\"&\xc2\xf3\x18\"keys:webauthn_begin_authentication\x12\x8c\x01\n" +
+	"\x14FinishAuthentication\x12$.xkms.v1.FinishAuthenticationRequest\x1a%.xkms.v1.FinishAuthenticationResponse\"'\xc2\xf3\x18#keys:webauthn_finish_authentication\x12W\n" +
+	"\tGetInvite\x12\x19.xkms.v1.GetInviteRequest\x1a\x1a.xkms.v1.GetInviteResponse\"\x13\xc2\xf3\x18\x0fkeys:invite_get\x12\x90\x01\n" +
+	"\x17BeginInviteRegistration\x12'.xkms.v1.BeginInviteRegistrationRequest\x1a(.xkms.v1.BeginInviteRegistrationResponse\"\"\xc2\xf3\x18\x1ekeys:invite_begin_registration\x12\x94\x01\n" +
+	"\x18FinishInviteRegistration\x12(.xkms.v1.FinishInviteRegistrationRequest\x1a).xkms.v1.FinishInviteRegistrationResponse\"#\xc2\xf3\x18\x1fkeys:invite_finish_registration\x12x\n" +
+	"\x11ActivateInvitePIV\x12!.xkms.v1.ActivateInvitePIVRequest\x1a\".xkms.v1.ActivateInvitePIVResponse\"\x1c\xc2\xf3\x18\x18keys:invite_activate_piv\x12X\n" +
 	"\x0eSSHGenerateKey\x12\x1e.xkms.v1.SSHGenerateKeyRequest\x1a\x17.xkms.v1.SSHKeyResponse\"\r\xc2\xf3\x18\tssh:write\x12T\n" +
 	"\fSSHImportKey\x12\x1c.xkms.v1.SSHImportKeyRequest\x1a\x17.xkms.v1.SSHKeyResponse\"\r\xc2\xf3\x18\tssh:write\x12V\n" +
 	"\vSSHListKeys\x12\x1b.xkms.v1.SSHListKeysRequest\x1a\x1c.xkms.v1.SSHListKeysResponse\"\f\xc2\xf3\x18\bssh:read\x12F\n" +
