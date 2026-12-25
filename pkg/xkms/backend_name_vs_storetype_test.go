@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -64,6 +65,7 @@ func setupTokenABackendService(t *testing.T) *XKMSService {
 	t.Cleanup(Reset)
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": newRealSoftwareBackend(t),
 			"token-a":  newRealSoftwareBackend(t),
@@ -136,6 +138,7 @@ func TestBackendFor_StoreTypeAloneIsNotAName(t *testing.T) {
 	t.Cleanup(Reset)
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": newRealSoftwareBackend(t),
 			"token-a":  newRealSoftwareBackend(t),
@@ -330,6 +333,7 @@ func TestCopyKey_ToNonKeywordBackendName(t *testing.T) {
 	dstStore.storeType = types.StorePKCS11
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": srcStore,
 			"token-a":  dstStore,
