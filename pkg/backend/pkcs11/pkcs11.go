@@ -23,6 +23,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -405,16 +406,10 @@ type keyObjectSearch struct {
 // symmetric key, the private and public key objects of any other key. An AES
 // key and a key pair may share a CN, and a YubiKey PIV backend with a
 // configured slot resolves every CN to that slot's CKA_ID, so a secret key is
-// matched by its class and by the ID GenerateSecretKey and ImportKey write to
-// both CKA_ID and CKA_LABEL, never by resolveKeyID.
+// matched by secretKeyTemplate, never by resolveKeyID.
 func (b *Backend) keyObjectSearches(attrs *types.KeyAttributes) ([]keyObjectSearch, error) {
 	if isSecretKey(attrs) {
-		id := createKeyID(attrs)
-		return []keyObjectSearch{{kind: "secret key", template: []*pkcs11.Attribute{
-			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
-			pkcs11.NewAttribute(pkcs11.CKA_ID, []byte(id)),
-			pkcs11.NewAttribute(pkcs11.CKA_LABEL, id),
-		}}}, nil
+		return []keyObjectSearch{{kind: "secret key", template: secretKeyTemplate(attrs)}}, nil
 	}
 	id, err := b.resolveKeyID(attrs)
 	if err != nil {
@@ -430,6 +425,22 @@ func (b *Backend) keyObjectSearches(attrs *types.KeyAttributes) ([]keyObjectSear
 			pkcs11.NewAttribute(pkcs11.CKA_ID, id),
 		}},
 	}, nil
+}
+
+// secretKeyTemplate is the search for the secret key object attrs names. It
+// matches all that GenerateSecretKey and ImportKey write to tell a key: an AES
+// secret key with the key's ID in both CKA_ID and CKA_LABEL. Other software may
+// keep secret keys on the same token, and a label alone would take one of them
+// for the key. A key that copies the label, the ID and the type cannot be told
+// apart.
+func secretKeyTemplate(attrs *types.KeyAttributes) []*pkcs11.Attribute {
+	id := createKeyID(attrs)
+	return []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, pkcs11.CKK_AES),
+		pkcs11.NewAttribute(pkcs11.CKA_ID, []byte(id)),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, id),
+	}
 }
 
 // isSecretKey reports whether attrs names a secret key object rather than a
@@ -614,7 +625,7 @@ func (b *Backend) readListedKey(session pkcs11.SessionHandle, h pkcs11.ObjectHan
 	keyType, label := ckULong(readAttrs[2].Value), string(readAttrs[1].Value)
 
 	if class == pkcs11.CKO_SECRET_KEY {
-		if err := b.decodeListedSecretKey(session, h, ka, keyType, label); err != nil {
+		if err := b.decodeListedSecretKey(session, h, ka, keyType, readAttrs[0].Value, label); err != nil {
 			return nil, err
 		}
 	} else {
@@ -647,16 +658,28 @@ func (b *Backend) readListedKey(session pkcs11.SessionHandle, h pkcs11.ObjectHan
 	return ka, nil
 }
 
-// decodeListedSecretKey populates ka from a secret key object. CKA_KEY_TYPE
-// names AES without its size, so an AES key's algorithm is told by
-// CKA_VALUE_LEN; a secret key of another type carries no algorithm.
-func (b *Backend) decodeListedSecretKey(session pkcs11.SessionHandle, h pkcs11.ObjectHandle, ka *types.KeyAttributes, keyType uint, label string) error {
+// decodeListedSecretKey populates ka from a secret key object. An AES key in
+// the form secretKeyTemplate searches for gets the CN and tenant of its label,
+// and the algorithm its CKA_VALUE_LEN tells.
+//
+// Any other secret key was not created here. It is listed, so that the list is
+// the whole token, but without an algorithm and under a CN that is its label
+// as the token has it, or its CKA_ID in hex when it has no label. Attributes
+// listed that way name no key of this backend, so passing them back finds,
+// uses and deletes nothing.
+func (b *Backend) decodeListedSecretKey(session pkcs11.SessionHandle, h pkcs11.ObjectHandle, ka *types.KeyAttributes, keyType uint, id []byte, label string) error {
 	ka.KeyType = types.KeyTypeSecret
-	decodeListedLabel(ka, keyType, label)
-	ka.CN = keyIDToCN(ka.CN, x509.UnknownPublicKeyAlgorithm)
-	if keyType != pkcs11.CKK_AES {
+	own := *ka
+	decodeListedLabel(&own, keyType, label)
+	own.CN = keyIDToCN(own.CN, x509.UnknownPublicKeyAlgorithm)
+	if keyType != pkcs11.CKK_AES || own.CN == "" || string(id) != label || createKeyID(&own) != label {
+		ka.CN = label
+		if label == "" {
+			ka.CN = hex.EncodeToString(id)
+		}
 		return nil
 	}
+	*ka = own
 
 	length, err := b.p11ctx.GetAttributeValue(session, h, []*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_VALUE_LEN, nil),
@@ -1557,7 +1580,7 @@ func (b *Backend) GenerateSecretKey(attrs *types.KeyAttributes, keySize int) (pk
 	return handle, nil
 }
 
-// FindSecretKey finds an existing secret key by label.
+// FindSecretKey finds a secret key this backend created or imported.
 //
 // Parameters:
 //   - attrs: Key attributes including the CN to search for
@@ -1568,15 +1591,9 @@ func (b *Backend) FindSecretKey(attrs *types.KeyAttributes) (pkcs11.ObjectHandle
 		return 0, ErrNotInitialized
 	}
 
-	label := createKeyID(attrs)
-	template := []*pkcs11.Attribute{
-		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
-		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
-	}
-
 	var handle pkcs11.ObjectHandle
 	err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		found, searchErr := b.pool.FindObjectHandle(session, template)
+		found, searchErr := b.pool.FindObjectHandle(session, secretKeyTemplate(attrs))
 		if searchErr != nil {
 			return &errs.Wrapped{Msg: "failed to find objects", Err: searchErr}
 		}

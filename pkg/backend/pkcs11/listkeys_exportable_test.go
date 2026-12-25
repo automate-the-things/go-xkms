@@ -211,6 +211,81 @@ func TestListKeys_ListsSecretKeys(t *testing.T) {
 	}
 }
 
+// TestListKeys_ForeignSecretKeyHasNoAlgorithm lists secret keys this backend
+// did not create. Each is named by what the token says of it and carries no
+// algorithm, which is what keeps it out of the service's lookups; only a key
+// that copies the backend's label and ID passes for one of its own.
+func TestListKeys_ForeignSecretKeyHasNoAlgorithm(t *testing.T) {
+	aes := [2]uint{pkcs11.CKM_AES_KEY_GEN, pkcs11.CKK_AES}
+	generic := [2]uint{pkcs11.CKM_GENERIC_SECRET_KEY_GEN, pkcs11.CKK_GENERIC_SECRET}
+	for name, tc := range map[string]struct {
+		kind      [2]uint
+		label, id string
+		cn        string
+		algorithm types.SymmetricAlgorithm
+	}{
+		"label only":              {kind: aes, label: "foreign", cn: "foreign"},
+		"label is the CN":         {kind: aes, label: "foreign", id: "foreign", cn: "foreign"},
+		"label form, another ID":  {kind: aes, label: "x.", id: "\x07", cn: "x."},
+		"label form, no ID":       {kind: aes, label: "x.", cn: "x."},
+		"no label":                {kind: aes, id: "\x07\xff", cn: "07ff"},
+		"no label and no ID":      {kind: aes},
+		"empty name":              {kind: aes, label: ".", id: ".", cn: "."},
+		"tenant of a plain name":  {kind: aes, label: "tenant=t/x.", id: "tenant=t/x.", cn: "tenant=t/x."},
+		"not AES":                 {kind: generic, label: "x.", id: "x.", cn: "x."},
+		"copies the label and ID": {kind: aes, label: "x.", id: "x.", cn: "x", algorithm: types.SymmetricAES256GCM},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newProvisionedBackend(t, "list-foreign-secret")
+			generateForeignSecretKey(t, b, tc.kind[0], tc.kind[1], tc.label, tc.id)
+			listed, err := b.ListKeys(context.Background())
+			require.NoError(t, err)
+			require.Len(t, listed, 1)
+			assert.Equal(t, tc.cn, listed[0].CN)
+			assert.Equal(t, types.KeyTypeSecret, listed[0].KeyType)
+			assert.Equal(t, tc.algorithm, listed[0].SymmetricAlgorithm)
+			assert.Empty(t, listed[0].TenantID)
+		})
+	}
+}
+
+// TestSecretKeyIsNeverAForeignOne names a key whose label a foreign key has
+// under another CKA_ID, and one a key of another type has whole: no operation
+// takes the foreign key for it.
+func TestSecretKeyIsNeverAForeignOne(t *testing.T) {
+	ctx := context.Background()
+	b := newProvisionedBackend(t, "foreign-secret-lookup")
+	generateForeignSecretKey(t, b, pkcs11.CKM_AES_KEY_GEN, pkcs11.CKK_AES, "x.", "\x07")
+	generateForeignSecretKey(t, b, pkcs11.CKM_GENERIC_SECRET_KEY_GEN, pkcs11.CKK_GENERIC_SECRET, "x.", "x.")
+	attrs := secretKeyAttrs("x")
+	attrs.Exportable = true
+
+	_, err := b.FindSecretKey(attrs)
+	require.ErrorIs(t, err, backend.ErrKeyNotFound)
+	_, err = b.SymmetricEncrypter(ctx, attrs)
+	require.ErrorIs(t, err, backend.ErrKeyNotFound)
+
+	// The operations look the key up again in a session of their own.
+	encrypter := &pkcs11SymmetricEncrypter{backend: b, attrs: attrs}
+	_, err = encrypter.Encrypt([]byte("plaintext"), nil)
+	require.ErrorContains(t, err, "key not found")
+	_, err = encrypter.Decrypt(&types.EncryptedData{
+		Ciphertext: make([]byte, 16), Nonce: make([]byte, 12), Tag: make([]byte, 16),
+		Algorithm: string(attrs.SymmetricAlgorithm),
+	}, nil)
+	require.ErrorContains(t, err, "key not found")
+	_, err = encrypter.Encrypt(make([]byte, 16), &types.EncryptOptions{Mode: types.CipherModeCBC})
+	require.ErrorContains(t, err, "key not found")
+
+	_, err = b.ExportKey(ctx, attrs, tokenOAEPAlgorithm)
+	require.ErrorIs(t, err, backend.ErrKeyNotFound)
+	require.ErrorIs(t, b.DeleteKey(ctx, attrs), backend.ErrKeyNotFound)
+
+	listed, err := b.ListKeys(ctx)
+	require.NoError(t, err)
+	assert.Len(t, listed, 2, "the foreign keys stay on the token")
+}
+
 // TestReadListedKey_UnreadableKeyIsAnError reads a key object that is gone, as
 // one destroyed between the search and the read is: the token's refusal is
 // returned, never an entry left out.

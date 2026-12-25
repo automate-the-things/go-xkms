@@ -198,8 +198,8 @@ func isSecretKey(attrs *types.KeyAttributes) bool {
 		(attrs.KeyType == types.KeyTypeSecret && attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm && attrs.QuantumAttributes == nil)
 }
 
-// keyNameHolders returns keys without the secret keys whose name a key pair
-// of the same tenant has. A backend may hold both under one name; the key pair
+// keyNameHolders returns the service's keys among keys (see isServiceKey),
+// without the secret keys whose name a key pair of the same tenant has. A backend may hold both under one name; the key pair
 // has the name, with every version of it, whatever order the backend lists
 // them in. A full Key ID still reaches the secret key, and one that selects
 // both is refused as ambiguous (see versionsSelected).
@@ -215,7 +215,7 @@ func keyNameHolders(keys []*types.KeyAttributes) []*types.KeyAttributes {
 	}
 	holders := make([]*types.KeyAttributes, 0, len(keys))
 	for _, attrs := range keys {
-		if attrs == nil {
+		if attrs == nil || !isServiceKey(attrs) {
 			continue
 		}
 		if _, taken := pairs[group(attrs)]; taken && isSecretKey(attrs) {
@@ -258,7 +258,7 @@ func versionsSelected(keys []*types.KeyAttributes, keyID, tenant string, sel *ty
 	}
 	selected := make([]*types.KeyAttributes, 0, len(keys))
 	for _, attrs := range keys {
-		if attrs != nil && selects(sel, attrs) {
+		if attrs != nil && isServiceKey(attrs) && selects(sel, attrs) {
 			selected = append(selected, attrs)
 		}
 	}

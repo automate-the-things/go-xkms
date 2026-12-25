@@ -19,9 +19,12 @@ import (
 	"slices"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -81,4 +84,69 @@ func TestKeyPairKeepsItsNameFromASecretKey(t *testing.T) {
 			assert.ElementsMatch(t, []*types.KeyAttributes{pair, alone, other}, attrs)
 		})
 	}
+}
+
+// TestSecretKeyOfAnotherOwnerIsNoServiceKey lists the node's wrapping keys and
+// a token's foreign secret key beside the service's keys: none of the three is
+// resolved, listed, rotated or counted. A key pair of a wrapping key's name,
+// and a tenant's own secret key of it, are the service's as before.
+func TestSecretKeyOfAnotherOwnerIsNoServiceKey(t *testing.T) {
+	ctx := context.Background()
+	secret := func(cn, tenant string, store types.StoreType, algorithm types.SymmetricAlgorithm) *types.KeyAttributes {
+		return &types.KeyAttributes{CN: cn, TenantID: tenant, KeyType: types.KeyTypeSecret, StoreType: store, SymmetricAlgorithm: algorithm}
+	}
+	own := secret("aes", "", types.StorePKCS11, types.SymmetricAES256GCM)
+	hidden := []*types.KeyAttributes{
+		secret(seal.SealKeyCN, "", types.StorePKCS11, types.SymmetricAES256GCM),
+		secret(seal.SealKeyCN+"--v2", "", types.StoreSoftware, types.SymmetricAES256GCM),
+		secret(frostWrapKeyCN, qrdbsdk.SystemTenantID, types.StoreSoftware, types.SymmetricAES256GCM),
+		secret("foreign", "", types.StorePKCS11, ""),
+	}
+	b := &orderedKeysBackend{keys: append(slices.Clone(hidden), own)}
+	svc := &XKMSService{backends: map[string]Backend{"hsm": b}}
+
+	for _, attrs := range hidden {
+		_, err := findKeyAttrs(ctx, b, attrs.CN)
+		require.ErrorIs(t, err, ErrKeyNotFound, attrs.CN)
+		name := keyversion.BaseKeyID(attrs.CN)
+		_, err = FindKeyAttributes(ctx, b, name)
+		require.ErrorIs(t, err, ErrKeyNotFound, attrs.CN)
+		_, err = svc.resolveKeySelected(ctx, b, "hsm", name, "", kidSelector(attrs))
+		require.ErrorIs(t, err, ErrKeyNotFound, attrs.CN)
+	}
+	listed, err := svc.appendPagedKeys(ctx, nil, b, "hsm", b.keys)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Same(t, own, listed[0].attrs)
+	assert.Equal(t, []string{"aes"}, tenantKeyIDs(b.keys, ""))
+	assert.Equal(t, []*types.KeyAttributes{own}, serviceKeys(b.keys))
+	count, err := svc.tenantKeyCount(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), count)
+
+	pair := &types.KeyAttributes{CN: seal.SealKeyCN, KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.ECDSA}
+	tenants := secret(frostWrapKeyCN, "tenant-a", types.StoreSoftware, types.SymmetricAES256GCM)
+	kept := []*types.KeyAttributes{pair, tenants}
+	assert.Equal(t, kept, keyNameHolders(kept))
+}
+
+// TestWrappingKeyIsRefusedByAttributes names the wrapping keys in the calls
+// that take key attributes or a key ID and skip the listing.
+func TestWrappingKeyIsRefusedByAttributes(t *testing.T) {
+	aes := types.SymmetricAES256GCM
+	for name, attrs := range map[string]*types.KeyAttributes{
+		"barrier":            {CN: seal.SealKeyCN, SymmetricAlgorithm: aes},
+		"FROST":              {CN: frostWrapKeyCN, SymmetricAlgorithm: aes},
+		"a version":          {CN: seal.SealKeyCN + "--v2", SymmetricAlgorithm: aes},
+		"no algorithm named": {CN: seal.SealKeyCN},
+		"a tenant":           {CN: frostWrapKeyCN, TenantID: "tenant-a", SymmetricAlgorithm: aes},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.ErrorIs(t, refuseReservedDestination(attrs), errReservedKey)
+			_, err := generateKeyWithAttributes(context.Background(), nil, "hsm", attrs)
+			assert.ErrorIs(t, err, errReservedKey)
+		})
+	}
+	assert.NoError(t, refuseReservedDestination(&types.KeyAttributes{CN: seal.SealKeyCN, KeyAlgorithm: x509.ECDSA}))
+	assert.NoError(t, refuseReservedDestination(&types.KeyAttributes{CN: "aes", SymmetricAlgorithm: aes}))
 }
