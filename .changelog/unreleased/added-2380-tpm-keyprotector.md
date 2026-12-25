@@ -1,1 +1,0 @@
-- **TPM 2.0 sealed-data KeyProtector in `pkg/enclaveprovider/tpm`.** go-enclave's TPM KeyProtector provider moves into go-xkms with its history as a root-module package: `Open` returns a `KeyProtector` over /dev/tpmrm0, a TPM device or a swtpm socket that seals keys in a TPM sealed-data object under a label-bound storage primary; nothing imports it by default.

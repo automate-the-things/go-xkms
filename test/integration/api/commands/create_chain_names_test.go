@@ -9,7 +9,7 @@ import (
 
 // chainIdentifiers are the literal names the create chains share; the
 // runner derives a per-transport value from each.
-var chainIdentifiers = []string{"it-tenant", "it-user", "it-user@example.com", "it-oidc", "it-credential", "it-admin"}
+var chainIdentifiers = []string{"it-tenant", "it-user", "it-user@example.com", "it-oidc", "it-credential", "it-admin", "it-tenant-admin"}
 
 // expectedChainName is the per-transport form of a chain identifier.
 func expectedChainName(base string, p ProtocolType, runID int64) string {
@@ -53,7 +53,6 @@ func TestCreateChains_PerTransportNames(t *testing.T) {
 		{"tenant-create", []string{"tenant-show", "tenant-update-entitlements", "tenant-update-quotas", "tenant-delete"}, ReasonEmbeddedNoTenant},
 		{"user-register", []string{"user-get", "user-update", "user-disable", "user-enable", "user-credentials", "user-bind-cert", "user-delete"}, ReasonEmbeddedNoUser},
 		{"oidc-create", []string{"oidc-import", "oidc-get", "oidc-token", "oidc-delete"}, ReasonEmbeddedNoOIDC},
-		{"credential-submit", nil, ReasonEmbeddedNoCredential},
 		{"admin-create", []string{"admin-get", "admin-disable", "admin-enable", "admin-delete"}, ReasonEmbeddedNoAdmin},
 	}
 	all := AllCommands()

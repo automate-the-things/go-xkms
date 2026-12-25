@@ -487,12 +487,124 @@ func digestProblems(wf digestWorkflow, floor int) []string {
 	return problems
 }
 
+// handoverTake is the ci-template v1.85 take step: a toolchain consumer
+// pulls the digest preflight resolved, or loads the toolchain job's one
+// build, through ci-image-cache.sh (v8) and builds nothing on a hosted
+// runner.
+const handoverTake = "scripts/ci-image-cache.sh pull"
+
+// handedOver and handoverRefusal guard a consumer's fallback build: it runs
+// only when nothing was handed over or off a hosted runner.
+const (
+	handedOver      = "${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}"
+	handoverRefusal = `if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then`
+)
+
+// handoverProblems holds the v1.85/v1.86 hand-over design that replaced the
+// ci-images producer: preflight resolves main's toolchain digest once
+// (output toolchain_ref), the toolchain job builds it once on a miss with no
+// packages permission and hands it over as an artifact with its id, and
+// every job that runs a toolchain stage needs both and takes the image with
+// the take step bound to their outputs before the stage, never rebuilding
+// or probing it in another step and never writing the registry.
+func handoverProblems(wf digestWorkflow, floor int) []string {
+	var problems []string
+	problems = append(problems, credentialProblems("workflow", wf.Env)...)
+	if pre, ok := wf.Jobs["preflight"]; !ok || !strings.Contains(pre.Outputs["toolchain_ref"], "steps.") {
+		problems = append(problems, "preflight: does not output toolchain_ref from a step; nothing resolves main's toolchain digest")
+	}
+	if tc, ok := wf.Jobs["toolchain"]; !ok {
+		problems = append(problems, "toolchain: no such job; nothing builds the toolchain image once on a miss")
+	} else {
+		if p := tc.Permissions["packages"]; p != "" {
+			problems = append(problems, fmt.Sprintf("toolchain: has packages: %s; the run's one build is handed over as an artifact, never pushed", p))
+		}
+		for _, out := range []string{"artifact", "id"} {
+			if !strings.Contains(tc.Outputs[out], "steps.") {
+				problems = append(problems, fmt.Sprintf("toolchain: does not output %s from a step", out))
+			}
+		}
+	}
+
+	names := make([]string, 0, len(wf.Jobs))
+	for name := range wf.Jobs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	fam := imageFamilies[0] // toolchain
+	consumers := 0
+	for _, name := range names {
+		job := wf.Jobs[name]
+		problems = append(problems, credentialProblems(name, job.Env)...)
+		for _, step := range job.Steps {
+			problems = append(problems, credentialProblems(name, step.Env)...)
+			if registryWrite.MatchString(step.Run) && !handsOverRunImages(name, job.Steps) {
+				problems = append(problems, fmt.Sprintf("%s: writes to the registry", name))
+			}
+		}
+		if name == "preflight" || name == "toolchain" {
+			continue
+		}
+		stage := slices.IndexFunc(job.Steps, func(s digestStep) bool { return fam.stage.MatchString(s.Run) })
+		if stage < 0 {
+			continue
+		}
+		consumers++
+		add := func(format string, args ...any) {
+			problems = append(problems, fmt.Sprintf(name+": "+format, args...))
+		}
+		for _, need := range []string{"preflight", "toolchain"} {
+			if !slices.Contains(job.Needs, need) {
+				add("does not need %s, whose toolchain hand-over it runs", need)
+			}
+		}
+		if job.Permissions["packages"] == "write" {
+			add("has packages: write; a consumer only reads")
+		}
+		taken := false
+		for _, step := range job.Steps[:stage] {
+			if strings.Contains(step.Run, handoverTake) {
+				taken = true
+				for env, want := range map[string]string{
+					"IMAGE_REF": "${{ needs.preflight.outputs.toolchain_ref }}",
+					"IMAGE_ID":  "${{ needs.toolchain.outputs.id }}",
+				} {
+					if got := collapse(step.Env[env]); got != want {
+						add("binds %s to %q, want %q", env, got, want)
+					}
+				}
+				continue
+			}
+			if imageRebuild.MatchString(step.Run) {
+				// v1.85: the one fallback build (no hand-over this run, or a
+				// pool host building from its cache, ruling 862) comes after
+				// the take step and refuses on a hosted runner whenever the
+				// run handed the image over: no job builds a second copy.
+				if !taken || collapse(step.Env["HANDED_OVER"]) != handedOver || !strings.Contains(step.Run, handoverRefusal) {
+					add("rebuilds or probes a CI image itself instead of taking the hand-over")
+				}
+				continue
+			}
+			problems = append(problems, readProblems(name, step)...)
+		}
+		if !taken {
+			add("runs a toolchain stage without taking the hand-over (%s) before it", handoverTake)
+		}
+	}
+	if consumers < floor {
+		problems = append(problems, fmt.Sprintf("found %d toolchain consumers, want at least %d", consumers, floor))
+	}
+	return problems
+}
+
 func TestCIImageDigest_EveryConsumerTakesTheProducersImage(t *testing.T) {
 	data, err := os.ReadFile(ciWorkflow)
 	if err != nil {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
-	for _, p := range digestProblems(parseDigestWorkflow(t, data), consumerFloor) {
+	// ci-template v1.85/v1.86: the ci-images producer retired; preflight
+	// and the toolchain job hand the toolchain image over.
+	for _, p := range handoverProblems(parseDigestWorkflow(t, data), consumerFloor) {
 		t.Error(p)
 	}
 }
@@ -504,16 +616,16 @@ func TestCIImageDigest_RevertedConsumerFails(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
-	// The take step's run is a block (#2302: it masks the registry first);
-	// the revert swaps its last line.
-	take := `scripts/ci-registry.sh use toolchain "$TOOLCHAIN_REF" >> "$GITHUB_ENV"`
-	revert := `docker image inspect "$TOOLCHAIN_REF" >/dev/null 2>&1 || make docker-build-toolchain TOOLCHAIN_IMAGE="$TOOLCHAIN_REF"`
+	// v1.85: the take step pulls or loads the hand-over; the revert swaps
+	// it for the retired probe-and-rebuild.
+	take := "if " + handoverTake + "; then"
+	revert := "if docker image inspect \"$TOOLCHAIN_REF\" >/dev/null 2>&1 || make docker-build-toolchain TOOLCHAIN_IMAGE=\"$TOOLCHAIN_REF\"; then"
 	src := string(data)
 	if !strings.Contains(src, take) {
 		t.Fatalf("%s has no %q to revert", ciWorkflow, take)
 	}
 	src = strings.Replace(src, take, revert, 1)
-	problems := digestProblems(parseDigestWorkflow(t, []byte(src)), consumerFloor)
+	problems := handoverProblems(parseDigestWorkflow(t, []byte(src)), consumerFloor)
 	for _, want := range []string{"lint: runs a toolchain stage without", "lint: rebuilds or probes"} {
 		if !slices.ContainsFunc(problems, func(p string) bool { return strings.HasPrefix(p, want) }) {
 			t.Errorf("reverted lint job: want a problem %q, got %q", want, problems)

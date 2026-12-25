@@ -67,35 +67,44 @@ func (s *XKMSService) IssueEKCertificate(ctx context.Context, req *transport.Iss
 	}, nil
 }
 
-// IssueAKCertificate issues a TCG Attestation Key certificate.
-func (s *XKMSService) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
-	if req == nil {
-		return nil, ErrNilRequest
-	}
-	if req.CommonName == "" {
-		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "common name required"}
-	}
-	if len(req.PublicKey) == 0 {
-		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "public key required"}
-	}
+// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+//
+// // IssueAKCertificate issues a TCG Attestation Key certificate.
+// func (s *XKMSService) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+//	if req == nil {
+//		return nil, ErrNilRequest
+//	}
+//	if req.CommonName == "" {
+//		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "common name required"}
+//	}
+//	if len(req.PublicKey) == 0 {
+//		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "public key required"}
+//	}
+//
+//	tcg, err := s.getTCGCA()
+//	if err != nil {
+//		return nil, err
+//	}
+//
+//	certDER, err := tcg.IssueAKCertificateRaw(ctx, req.CommonName, req.Organization, req.PublicKey, callerTenant(ctx))
+//	if err != nil {
+//		return nil, &ErrCAOperation{Operation: "issue ak certificate", Err: err}
+//	}
+//
+//	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
+//
+//	return &transport.IssueAKCertificateResponse{
+//		CertificateDER: certDER,
+//		CertificatePEM: certPEM,
+//		SerialNumber:   serialFromDER(certDER),
+//	}, nil
+// }
 
-	tcg, err := s.getTCGCA()
-	if err != nil {
-		return nil, err
-	}
-
-	certDER, err := tcg.IssueAKCertificateRaw(ctx, req.CommonName, req.Organization, req.PublicKey, callerTenant(ctx))
-	if err != nil {
-		return nil, &ErrCAOperation{Operation: "issue ak certificate", Err: err}
-	}
-
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
-
-	return &transport.IssueAKCertificateResponse{
-		CertificateDER: certDER,
-		CertificatePEM: certPEM,
-		SerialNumber:   serialFromDER(certDER),
-	}, nil
+// IssueAKCertificate is kept because transport.Servicer declares it. The
+// standalone AK certificate command is disabled (owner ruling 2026, #3013),
+// so it answers transport.ErrMethodNotFound, as an absent verb does.
+func (s *XKMSService) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
+	return nil, transport.ErrMethodNotFound
 }
 
 // SignTCGCSR signs a TCG-CSR-IDEVID for device identity enrollment.
@@ -143,7 +152,7 @@ func (s *XKMSService) EnrollDevice(ctx context.Context, req *transport.EnrollDev
 		return nil, err
 	}
 
-	iakDER, idevidDER, credBlob, encSecret, plainSecret, err := tcg.EnrollDeviceRaw(
+	enrollmentID, credBlob, encSecret, err := tcg.EnrollDeviceRaw(
 		ctx,
 		req.CommonName, req.Organization, req.PackedCSR,
 		callerTenant(ctx),
@@ -153,11 +162,39 @@ func (s *XKMSService) EnrollDevice(ctx context.Context, req *transport.EnrollDev
 	}
 
 	return &transport.EnrollDeviceResponse{
-		IAKCertDER:      iakDER,
-		IDevIDCertDER:   idevidDER,
+		EnrollmentID:    enrollmentID,
 		CredentialBlob:  credBlob,
 		EncryptedSecret: encSecret,
-		PlainSecret:     plainSecret,
+	}, nil
+}
+
+// CompleteDeviceEnrollment completes a TCG device enrollment: it issues the
+// IAK and IDevID certificates once the secret the device recovered with
+// TPM2_ActivateCredential matches the enrollment's challenge.
+func (s *XKMSService) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	if req.EnrollmentID == "" {
+		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "enrollment id required"}
+	}
+	if len(req.ActivatedSecret) == 0 {
+		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "activated secret required"}
+	}
+
+	tcg, err := s.getTCGCA()
+	if err != nil {
+		return nil, err
+	}
+
+	iakDER, idevidDER, err := tcg.CompleteDeviceEnrollmentRaw(ctx, req.EnrollmentID, req.ActivatedSecret, callerTenant(ctx))
+	if err != nil {
+		return nil, &ErrCAOperation{Operation: "complete device enrollment", Err: err}
+	}
+
+	return &transport.CompleteDeviceEnrollmentResponse{
+		IAKCertDER:    iakDER,
+		IDevIDCertDER: idevidDER,
 	}, nil
 }
 

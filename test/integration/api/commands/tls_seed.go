@@ -28,12 +28,30 @@ const (
 	// MatrixAdminCertFile is the operator certificate admin create binds;
 	// SeedAdminCertificate writes it into the run's work dir.
 	MatrixAdminCertFile = "admin-operator.pem"
+
+	// MatrixTenantAdminCertFile is the certificate tenant create binds to the
+	// tenant's first admin. Its key differs from MatrixAdminCertFile's: a key
+	// binds one user.
+	MatrixTenantAdminCertFile = "tenant-admin.pem"
 )
 
 // SeedAdminCertificate writes a self-signed client certificate on a fresh
 // P-256 key into workDir as MatrixAdminCertFile. admin create binds its SPKI
 // thumbprint, so every run and transport binds a key no other one holds.
 func SeedAdminCertificate(workDir string) error {
+	return seedClientCertificate(workDir, MatrixAdminCertFile)
+}
+
+// SeedTenantAdminCertificate writes the certificate of the first admin tenant
+// create provisions into workDir as MatrixTenantAdminCertFile, on its own
+// fresh key.
+func SeedTenantAdminCertificate(workDir string) error {
+	return seedClientCertificate(workDir, MatrixTenantAdminCertFile)
+}
+
+// seedClientCertificate writes a self-signed client certificate on a fresh
+// P-256 key into workDir as name.
+func seedClientCertificate(workDir, name string) error {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return fmt.Errorf("admin key: %w", err)
@@ -56,8 +74,8 @@ func SeedAdminCertificate(workDir string) error {
 		return fmt.Errorf("admin certificate: %w", err)
 	}
 	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	if err := os.WriteFile(filepath.Join(workDir, MatrixAdminCertFile), data, 0o600); err != nil {
-		return fmt.Errorf("write %s: %w", MatrixAdminCertFile, err)
+	if err := os.WriteFile(filepath.Join(workDir, name), data, 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", name, err)
 	}
 	return nil
 }

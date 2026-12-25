@@ -10,7 +10,9 @@ import (
 
 // keyPolicyVerbs is the verb set row #2321 slice (f) requires in the CLI
 // matrix: the key lifecycle verbs beyond generate/list/info/sign/verify/delete
-// and the full TPM policy verb set.
+// and the full TPM policy verb set but "tpm policy update", which needs a
+// CoRIM signed under a reference signer the integration xkmsd lacks (see
+// PolicyCommands).
 var keyPolicyVerbs = [][]string{
 	{"key", "rotate"},
 	{"key", "import"},
@@ -31,7 +33,6 @@ var keyPolicyVerbs = [][]string{
 	{"tpm", "policy", "list"},
 	{"tpm", "policy", "get"},
 	{"tpm", "policy", "verify"},
-	{"tpm", "policy", "update"},
 	{"tpm", "policy", "objects"},
 	{"tpm", "policy", "revoke"},
 	{"tpm", "policy", "describe"},

@@ -14,7 +14,7 @@ on:
 # ci.yml records -- `GOSUMDB: off` disabled checksum verification for every
 # third-party dependency.
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   lint:
@@ -82,8 +82,11 @@ jobs:
       - name: Build Docker image
         run: make docker-build
 
+      # integration-test is the Makefile's whole integration run (its suites
+      # start their own containers); docker-integration-test never existed
+      # (#2962).
       - name: Run integration tests
-        run: make docker-integration-test
+        run: make integration-test
 
       - name: Upload test results
         if: always()

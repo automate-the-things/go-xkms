@@ -98,11 +98,26 @@ func TestCheckSharedPasswordOwnership_TenantAdminAllowed(t *testing.T) {
 func TestCheckSharedPasswordOwnership_OwnerRefused(t *testing.T) {
 	s := newSharedOverrideNode(t)
 	ctx := bobCtx(qrdbsdk.SystemTenantID, s.roleID(t, qrdbsdk.SystemTenantID, qrdbsdk.RoleNameOwner))
-	require.NoError(t, s.authz.Authorize(ctx, auth.GetIdentity(ctx), auth.ResourcePasswords, auth.ActionAdministerShared),
+	require.NoError(t, s.authz.Authorize(ctx, auth.GetIdentity(ctx),
+		qrdbsdk.PermissionResource(xkms.PermissionPasswordsAdministerShared), qrdbsdk.PermissionAction(xkms.PermissionPasswordsAdministerShared)),
 		"the authorizer must grant Owner the override for this test to prove the service refusal")
 	err := s.check(ctx, alicesEntry())
 	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
 	assert.ErrorIs(t, err, xkms.ErrOwnerSharedOverride)
+}
+
+// TestPermissionPasswordsAdministerShared_IsTheXKMSOwnedWholePermission pins
+// passwords:administer_shared as a whole permission pkg/xkms declares:
+// go-qrdb's registry has no such name, so xkms owns it and pkg/auth declares
+// no passwords resource or administer_shared action for it.
+func TestPermissionPasswordsAdministerShared_IsTheXKMSOwnedWholePermission(t *testing.T) {
+	assert.Equal(t, qrdbsdk.Permission("passwords:administer_shared"), xkms.PermissionPasswordsAdministerShared)
+	for _, p := range []qrdbsdk.Permission{
+		qrdbsdk.PermissionPasswordsRead, qrdbsdk.PermissionPasswordsWrite, qrdbsdk.PermissionPasswordsDelete,
+		qrdbsdk.PermissionPasswordsGenerate, qrdbsdk.PermissionPasswordsLock, qrdbsdk.PermissionPasswordsUnlock,
+	} {
+		assert.NotEqual(t, p, xkms.PermissionPasswordsAdministerShared, "passwords:administer_shared must not shadow a go-qrdb permission")
+	}
 }
 
 // TestCheckSharedPasswordOwnership_OwnerAndAdminAllowed: holding Owner does

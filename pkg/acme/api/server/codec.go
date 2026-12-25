@@ -63,3 +63,11 @@ func (jsonCodec) Name() string {
 func init() {
 	encoding.RegisterCodec(jsonCodec{})
 }
+
+// JSONCodec returns the "json" codec xkmsd registers for gRPC. A test that
+// also links the SDK's own "json" codec serves with this one through
+// grpc.ForceServerCodec, so the server side is xkmsd's whichever init ran
+// last.
+func JSONCodec() encoding.Codec {
+	return jsonCodec{}
+}

@@ -23,7 +23,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
-	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
 
 // Compile-time assertions: *CA satisfies both provider.CA and provider.TCGCA.
@@ -179,6 +178,15 @@ func (ca *CA) GetCACertificatePEM() ([]byte, error) {
 
 // IssueEKCertificateRaw issues an EK certificate using primitive types.
 // ekPubDER is DER-encoded public key bytes. tenantID is the caller's tenant.
+//
+// It carries no TPM manufacturer, model, firmware version or TPM
+// specification, all of which IssueEKCertificate requires (TCG EK
+// Credential Profile v2.6 §3.2.9), so every call fails with
+// ErrTCGEKTPMIdentityRequired: an EK certificate is issued through
+// endorse-01, which reads them from the device's request. It carries no
+// credential activation either, so it is refused with
+// ErrTCGEKActivationRequired before anything else is checked: the CA never
+// signs an EK on its public key alone (#2875).
 // Thread-safe: Yes
 func (ca *CA) IssueEKCertificateRaw(ctx context.Context, commonName, organization string, ekPubDER []byte, tenantID string) (certDER []byte, err error) {
 	pubKey, err := x509.ParsePKIXPublicKey(ekPubDER)
@@ -194,7 +202,7 @@ func (ca *CA) IssueEKCertificateRaw(ctx context.Context, commonName, organizatio
 		TenantID: tenantID,
 	}
 
-	cert, err := ca.IssueEKCertificate(ctx, request, pubKey)
+	cert, err := ca.IssueEKCertificate(ctx, request, pubKey, "")
 	if err != nil {
 		return nil, err
 	}
@@ -202,59 +210,38 @@ func (ca *CA) IssueEKCertificateRaw(ctx context.Context, commonName, organizatio
 	return cert.Raw, nil
 }
 
-// IssueAKCertificateRaw issues an AK certificate using primitive types.
-// pubDER is DER-encoded public key bytes. tenantID is the caller's tenant.
+// IssueAKCertificateRaw is the direct AK certificate route over primitive
+// types (REST, gRPC, MCP and the transports reach it). It is refused with
+// ErrTCGAKResidencyRequired, as IssueAKCertificate is: a DER public key is
+// no proof that the key is resident in a TPM, and an AK certificate's TCG
+// residency OIDs may be signed only after credential activation against a
+// verified EK (BeginAKActivation, CompleteAKActivation).
 // Thread-safe: Yes
-func (ca *CA) IssueAKCertificateRaw(ctx context.Context, commonName, organization string, pubDER []byte, tenantID string) (certDER []byte, err error) {
-	pubKey, err := x509.ParsePKIXPublicKey(pubDER)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "parse AK public key", Err: err}
+func (ca *CA) IssueAKCertificateRaw(_ context.Context, _, _ string, _ []byte, _ string) (certDER []byte, err error) {
+	if !ca.initialized.Load() {
+		return nil, ErrNotInitialized
 	}
-
-	request := &CertificateRequest{
-		Subject: Subject{
-			CommonName:   commonName,
-			Organization: organization,
-		},
-		TenantID: tenantID,
-	}
-
-	cert, err := ca.IssueAKCertificate(ctx, request, pubKey)
-	if err != nil {
-		return nil, err
-	}
-
-	return cert.Raw, nil
+	return nil, ErrTCGAKResidencyRequired
 }
 
-// SignTCGCSRIDevIDRaw signs a packed TCG-CSR-IDEVID using primitive types.
-// packedCSR is the binary-marshalled TCG_CSR_IDEVID bytes.
-// Returns IAK cert DER and IDevID cert DER. tenantID is the caller's tenant.
+// SignTCGCSRIDevIDRaw is the direct TCG-CSR-IDEVID signing route. It is
+// refused with ErrTCGActivationRequired: the request carries no proof that
+// the IAK is resident in the TPM holding the EK, and TCG DevID v1.00 r12
+// §6.1.2 step 9 issues the IAK and IDevID only after the device activates
+// the credential challenge. Callers use EnrollDeviceRaw and
+// CompleteDeviceEnrollmentRaw instead.
 // Thread-safe: Yes
-func (ca *CA) SignTCGCSRIDevIDRaw(ctx context.Context, commonName, organization string, packedCSR []byte, tenantID string) (iakDER, idevidDER []byte, err error) {
-	// Unmarshal the packed bytes into a TCG_CSR_IDEVID structure.
-	tcgCSR, err := tpm2.UnmarshalIDevIDCSR(packedCSR)
-	if err != nil {
-		return nil, nil, &errs.Wrapped{Msg: "unmarshal TCG CSR", Err: err}
-	}
-
-	request := &CertificateRequest{
-		Subject: Subject{
-			CommonName:   commonName,
-			Organization: organization,
-		},
-		TenantID: tenantID,
-	}
-
-	return ca.SignTCGCSRIDevID(ctx, tcgCSR, request)
+func (ca *CA) SignTCGCSRIDevIDRaw(_ context.Context, _, _ string, _ []byte, _ string) (iakDER, idevidDER []byte, err error) {
+	return nil, nil, ErrTCGActivationRequired
 }
 
-// EnrollDeviceRaw performs TCG device enrollment using primitive types.
-// packedCSR is the binary-packed TCG_CSR_IDEVID bytes. tenantID is the
-// caller's tenant.
+// EnrollDeviceRaw is the challenge step of TCG device enrollment using
+// primitive types. packedCSR is the binary-packed TCG_CSR_IDEVID bytes.
+// tenantID is the caller's tenant. It returns the pending enrollment's id
+// and the TPM2_MakeCredential challenge; no certificate.
 // Thread-safe: Yes
 func (ca *CA) EnrollDeviceRaw(ctx context.Context, commonName, organization string, packedCSR []byte, tenantID string) (
-	iakDER, idevidDER, credBlob, encSecret, plainSecret []byte, err error,
+	enrollmentID string, credBlob, encSecret []byte, err error,
 ) {
 	request := &CertificateRequest{
 		Subject: Subject{
@@ -264,12 +251,27 @@ func (ca *CA) EnrollDeviceRaw(ctx context.Context, commonName, organization stri
 		TenantID: tenantID,
 	}
 
-	result, err := ca.EnrollDevice(ctx, packedCSR, request)
+	challenge, err := ca.EnrollDevice(ctx, packedCSR, request)
 	if err != nil {
-		return nil, nil, nil, nil, nil, err
+		return "", nil, nil, err
 	}
 
-	return result.IAKCertDER, result.IDevIDCertDER, result.CredentialBlob, result.EncryptedSecret, result.PlainSecret, nil
+	return challenge.EnrollmentID, challenge.CredentialBlob, challenge.EncryptedSecret, nil
+}
+
+// CompleteDeviceEnrollmentRaw is the completion step of TCG device
+// enrollment using primitive types: it issues the IAK and IDevID
+// certificates once activatedSecret matches the challenge. tenantID is the
+// caller's tenant and must be the tenant that started the enrollment.
+// Thread-safe: Yes
+func (ca *CA) CompleteDeviceEnrollmentRaw(ctx context.Context, enrollmentID string, activatedSecret []byte, tenantID string) (
+	iakDER, idevidDER []byte, err error,
+) {
+	result, err := ca.CompleteDeviceEnrollment(ctx, enrollmentID, activatedSecret, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return result.IAKCertDER, result.IDevIDCertDER, nil
 }
 
 // IssueLAKCertificateRaw issues a Local Attestation Key certificate using

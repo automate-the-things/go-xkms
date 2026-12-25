@@ -72,3 +72,48 @@ func TestRunCommand_VerboseRedactsMACKey(t *testing.T) {
 		t.Errorf("verbose log lost the MAC Key label or the key ID:\n%s", logged)
 	}
 }
+
+// TestRedact_InvitationsAndRecoveryCodes: the activation invitation of
+// "user register" and the vault recovery code, in text and JSON, and the
+// credential flags the matrix passes never reach a log; the labels and the
+// non-secret fields do (go-xkms#3282).
+func TestRedact_InvitationsAndRecoveryCodes(t *testing.T) {
+	const (
+		invite = "INVITE-SENTINEL-41"
+		code   = "RECOVERY-SENTINEL-7Q"
+	)
+	outputs := []string{
+		"\nActivation invitation (shown once — only its digest is stored):\n  Token:      " + invite +
+			"\n  Link:       https://xkms.example/activate?token=" + invite + "\n  Expires:    2026-12-18T00:00:00Z\n",
+		`{"invite_token": "` + invite + `", "invite_url": "https://xkms.example/activate?token=` + invite + `", "invite_expires_at": "2026-12-18T00:00:00Z"}`,
+		`{"invite": {"token":"` + invite + `","url":"https://xkms.example/a?t=` + invite + `"}}`,
+		"Passphrase enrolled:\n  ID:      f-1\n\n================================ RECOVERY CODE ================================\n  " + code + "\n\n  Store this now\n",
+		`{"factor": {"id": "f-1"}, "recovery_code": "` + code + `"}`,
+	}
+	for _, out := range outputs {
+		got := RedactOutput(out)
+		if strings.Contains(got, invite) || strings.Contains(got, code) {
+			t.Errorf("redacted output still carries a credential:\n%s", got)
+		}
+		if !strings.Contains(got, "[REDACTED]") {
+			t.Errorf("redacted output lost its placeholder:\n%s", got)
+		}
+	}
+	if got := RedactOutput("  ID:      f-1\n  Expires:    2026"); got != "  ID:      f-1\n  Expires:    2026" {
+		t.Errorf("non-secret fields changed: %q", got)
+	}
+
+	args := []string{"password", "vault", "recover", "--recovery-code", code, "--passphrase=" + invite, "--new-pin", "1234", "--current-pin=5678", "--label", "it"}
+	logged := strings.Join(RedactArgs(args), " ")
+	for _, secret := range []string{code, invite, "1234", "5678"} {
+		if strings.Contains(logged, secret) {
+			t.Errorf("redacted args carry %q: %s", secret, logged)
+		}
+	}
+	if !strings.Contains(logged, "--recovery-code") || !strings.Contains(logged, "--label it") {
+		t.Errorf("redacted args lost a flag name or a non-secret value: %s", logged)
+	}
+	if args[4] != code {
+		t.Errorf("RedactArgs changed the caller's args: %v", args)
+	}
+}

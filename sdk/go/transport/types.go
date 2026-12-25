@@ -28,6 +28,8 @@ type ListBackendsResponse = pkgtransport.ListBackendsResponse
 // Algorithm discovery types.
 type AlgorithmInfo = pkgtransport.AlgorithmInfo
 type AlgorithmsResponse = pkgtransport.AlgorithmsResponse
+type AllowedAlgorithms = pkgtransport.AllowedAlgorithms
+type AllowedUse = pkgtransport.AllowedUse
 
 // Key management types.
 type GenerateKeyRequest = pkgtransport.GenerateKeyRequest
@@ -133,6 +135,13 @@ type RevokeCertificateRequest = pkgtransport.RevokeCertificateRequest
 type RevokeCertificateResponse = pkgtransport.RevokeCertificateResponse
 type GenerateCRLRequest = pkgtransport.GenerateCRLRequest
 type GenerateCRLResponse = pkgtransport.GenerateCRLResponse
+
+// Offline root (SPEC row ca-continuity).
+type OfflineSigningRequest = pkgtransport.OfflineSigningRequest
+type OfflineSigningRequestsRequest = pkgtransport.OfflineSigningRequestsRequest
+type OfflineSigningRequestsResponse = pkgtransport.OfflineSigningRequestsResponse
+type ImportIssuedCARequest = pkgtransport.ImportIssuedCARequest
+type ImportIssuedCAResponse = pkgtransport.ImportIssuedCAResponse
 type IsRevokedRequest = pkgtransport.IsRevokedRequest
 type IsRevokedResponse = pkgtransport.IsRevokedResponse
 
@@ -145,6 +154,8 @@ type SignTCGCSRRequest = pkgtransport.SignTCGCSRRequest
 type SignTCGCSRResponse = pkgtransport.SignTCGCSRResponse
 type EnrollDeviceRequest = pkgtransport.EnrollDeviceRequest
 type EnrollDeviceResponse = pkgtransport.EnrollDeviceResponse
+type CompleteDeviceEnrollmentRequest = pkgtransport.CompleteDeviceEnrollmentRequest
+type CompleteDeviceEnrollmentResponse = pkgtransport.CompleteDeviceEnrollmentResponse
 type IssueLAKCertificateRequest = pkgtransport.IssueLAKCertificateRequest
 type IssueLAKCertificateResponse = pkgtransport.IssueLAKCertificateResponse
 
@@ -371,6 +382,8 @@ type ListSigningKeyBindingsResponse = pkgtransport.ListSigningKeyBindingsRespons
 type DeleteSigningKeyBindingRequest = pkgtransport.DeleteSigningKeyBindingRequest
 type ResolveSigningKeyRequest = pkgtransport.ResolveSigningKeyRequest
 type SigningKeyResolution = pkgtransport.SigningKeyResolution
+type SignReleaseCoRIMRequest = pkgtransport.SignReleaseCoRIMRequest
+type SignReleaseCoRIMResponse = pkgtransport.SignReleaseCoRIMResponse
 
 // Attestation appraisal types (the verifier's endorsements, reference
 // values and quote appraisal).
@@ -393,6 +406,12 @@ type OIDCAccessToken = pkgtransport.OIDCAccessToken
 type TrustRoot = pkgtransport.TrustRoot
 type TrustRootRequest = pkgtransport.TrustRootRequest
 type TrustRootListRequest = pkgtransport.TrustRootListRequest
+type CryptoPolicy = pkgtransport.CryptoPolicy
+type CryptoPolicyRequest = pkgtransport.CryptoPolicyRequest
+type CryptoPolicySetRequest = pkgtransport.CryptoPolicySetRequest
+type CryptoPolicyDocument = pkgtransport.CryptoPolicyDocument
+type CryptoPolicyUse = pkgtransport.CryptoPolicyUse
+type CryptoPolicyRetirement = pkgtransport.CryptoPolicyRetirement
 type TrustRootListResponse = pkgtransport.TrustRootListResponse
 type TrustRootImportRequest = pkgtransport.TrustRootImportRequest
 type TrustRootImportResponse = pkgtransport.TrustRootImportResponse

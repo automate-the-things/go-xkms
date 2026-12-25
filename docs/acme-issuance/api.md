@@ -25,6 +25,7 @@ clients only ever hard-code the directory URL.
 | New order | `POST /acme/new-order` | JWS, account key |
 | Order | `POST /acme/order/{id}` | JWS, account key |
 | Finalize | `POST /acme/order/{id}/finalize` | JWS, account key |
+| Device configuration (non-RFC 8555) | `POST /acme/order/{id}/device-configuration` | JWS, account key; payload `{"mac": "..."}`: 204 to a ready enroll-01 order whose device has a configuration, the template (`application/octet-stream`) once the order is valid, the `urn:go-xkms:acme:error:noDeviceConfiguration` problem (endorse-01) when it has none. xkmsd holds no configuration store yet, so it answers every device with that problem |
 | New authorization | `POST /acme/new-authz` | JWS, account key |
 | Authorization | `POST /acme/authz/{id}` | JWS, account key |
 | Challenge | `POST /acme/challenge/{id}` | JWS, account key |
@@ -78,6 +79,13 @@ cluster enrollment config uses (`pkg/config/config.go:711`). Setting
 when that is empty (`acmeclient.AdvertisedURL`): a wildcard bind advertises
 `https://localhost:<port>`, a named bind advertises its name.
 
+A new-order payload may carry the RFC 9773 `replaces` member. Its value is the
+certificate identifier `GET /acme/renewal-info/{certID}` takes, for a
+certificate this account was issued that the new order renews. The order
+object then carries `replaces` in canonical form. Once one order replacing a
+certificate is processing or valid, another new-order or finalize naming the
+same certificate answers 409 `alreadyReplaced`.
+
 ### JWS algorithms
 
 Every signed request must use one of `AllowedJOSEAlgorithms`
@@ -99,7 +107,7 @@ account-scoped objects.
 | `dns-01` | resolves `_acme-challenge.<identifier>` TXT | `pkg/acme/challenges/dns-01` |
 | `device-attest-01` | verifies the attestation object the client POSTs to the challenge URL (`{"attObj": base64url(CBOR)}`); contacts nothing | `pkg/acme/challenges/device-attest-01` |
 | `enroll-01` | `TPM2_MakeCredential` / `ActivateCredential` against a verified EK, from a TCG-CSR-IDEVID | `pkg/acme/challenges/enroll-01` |
-| `endorse-01` | endorsement by an existing trusted party, with EAB | `pkg/acme/challenges/endorse-01`, `handlers/endorse_eab.go` |
+| `endorse-01` | endorsement by an existing trusted party, with EAB, then `TPM2_MakeCredential` / `ActivateCredential` against the bound EK over two POSTs to the challenge URL (see [endorse-01 credential activation](#endorse-01-credential-activation)) | `pkg/acme/challenges/endorse-01`, `handlers/endorse_eab.go`, `handlers/endorse_activation.go` |
 
 `enroll-01` and `endorse-01` are go-xkms extensions. A standard client never
 selects them and is unaffected by their presence.
@@ -114,6 +122,40 @@ large"` or `"... redirect not permitted"`, or `incorrectResponse` with
 `"Challenge validation failed"` / `"... invalid validation target"` -- never
 the server's dial error, resolved address or the target's status code
 (go-xkms#1172).
+
+### endorse-01 credential activation
+
+The CA issues an EK certificate only after the device proves that it holds
+the EK's private half. The proof is a `TPM2_MakeCredential` challenge against
+the EK, which only that TPM can answer with `TPM2_ActivateCredential` (TCG EK
+Credential Profile v2.6 §2.2). endorse-01's identifier is the EK, not an
+address, so the server never contacts the device. The exchange runs over two
+JWS POSTs to the challenge URL:
+
+1. `{"activationKey": base64url(TPMT_PUBLIC)}`: the TPM's activation key
+   (`tpm2.CreateActivationKey`). The server builds the challenge against the
+   EK the account's binding authorizes, never a key the payload names. It
+   answers `200` with the challenge object, still `pending`, carrying
+   `"ekActivation": {"challengeId", "credentialBlob", "encryptedSecret",
+   "expires"}` (byte fields base64url).
+2. `{"challengeId": ..., "secret": base64url(secret)}`: the secret the TPM
+   recovered (`tpm2.AnswerCredentialChallenge`). The CA checks it for the
+   account's tenant and mints a single-use token bound to the EK and that
+   tenant. The token is recorded on the challenge, and the challenge becomes
+   `valid`. Finalize spends the token on the EK certificate.
+
+| Condition | Result |
+|---|---|
+| any other answer: an empty payload, a wrong secret, a `challengeId` never begun or already answered, begin and complete fields mixed | the challenge does not validate |
+| too many pending activations for the tenant | `rateLimited` at the begin step |
+| the token is for another EK or another tenant, or was already spent | the CA refuses issuance at finalize |
+
+A pending activation is single use and expires after five minutes, and an
+unspent token after ten.
+`acmeclient.RequestEndorsementKeyCertificate` runs both steps through the
+TPM module (`EKActivator`). A module that cannot answer a credential
+challenge is refused (`ErrEKActivationUnsupported`) before the challenge is
+answered.
 
 ### endorse-01 finalize
 
@@ -141,8 +183,9 @@ public key the order asserts. An operator who registers the device through an
 EAB with `deviceInfo.tpmManufacturer` bounds it: the device may assert only
 that code, whether or not EAB is required for endorse-01.
 
-endorse-01 itself proves nothing about the key, so the External Account Binding
-is its only control:
+Credential activation proves that the device holds the EK. It does not
+prove that the EK belongs to a genuine TPM, or to this account. The
+External Account Binding decides which EK the account may certify:
 
 | Condition | Problem |
 |---|---|
@@ -160,6 +203,29 @@ The EK certificate endorse-01 issues uses the `tcg-ek` profile: extended key
 usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:510,590`), and
 the TPM's permanent identifier as an otherName in the subjectAltName
 (`pkg/ca/tcg.go:140`).
+
+A host that keeps endorsement approvals (`RestService.endorsementApprovals`,
+backed by `endorsement.ApprovalStore`; xkmsd wires one from its ACME
+datastore, `cmd/xkmsd/acme.go` `EndorsementApprovals`) also requires an admin's approval. The device shows its endorsement request
+(EK, MAC, nonce; `endorsement.Request.Encode`) as a QR code, an admin of the
+account's tenant approves it through `POST /api/v1/tenants/{id}/endorsements`
+([Admin API tenant routes](#admin-api-tenant-routes)), and the finalize payload
+carries the same request as `endorsementRequest`. Finalize takes the approval
+once and records the approving admin on the EK certificate
+(`endorsement.OIDEndorser`), with the approval's basis: `endorsed`, or `tofu`
+when the admin accepted the EK of a node it bootstraps trust-on-first-use
+(`"basis": "tofu"` on the approve route, `endorsement.AcceptTOFU`). `acmeclient.RequestEndorsementKeyCertificate`
+sends the request from `EnrollmentConfig.EndorsementRequest`, after refusing
+(`malformed`, no order opened) one that does not parse or names another EK
+than the TPM's; without one it sends only the CSR.
+
+| Condition | Problem |
+|---|---|
+| no `endorsementRequest`, one that does not parse, or one for another EK | `malformed` (400) |
+| no approval of the account's tenant for the order's EK | `unauthorized` (401) |
+| the approval is for another MAC or nonce | `unauthorized` (401); the approval stays |
+
+Each is refused before the CA is called, so the order stays `ready`.
 
 ### enroll-01 finalize
 
@@ -271,9 +337,9 @@ permission is denied, and an admin session is served.
 |---|---|---|---|
 | **rest** | `/admin` and `/api/v1/tenants` on the unified mTLS listener (`cmd/xkmsd/admin.go:71`, `:91-106`) | `:8443` (`pkg/acme/api/server/server.go:49`) | `pkg/acme/api/rest` |
 | **grpc** | `trustedca.admin.v1.AdminService` on the unified mTLS listener, each RPC authorized by its `qrdb.v1.permission` option (`pkg/apimodule/admin_module.go:231`) | `:9443` (`server.go:50`), plus the Unix socket `/run/trusted-ca-grpc.sock`, mode 0660 (`server.go:53`, `:55`) | `pkg/acme/api/grpc` |
-| **quic** | the `/admin` and `/api/v1/tenants` routes over HTTP/3 on the unified REST port: the node's REST server runs an HTTP/3 listener beside TCP with the same handler and chain and advertises it via `Alt-Svc` (`pkg/server/qrdb_node.go:61-62`). xkmsd does not enable qrdb's native QUIC frame protocol, so the `AdminService` is not projected onto it | `:9444` over HTTP/3, disabled without TLS (`server.go:51`, `:713-723`) | `pkg/acme/api/quic` |
+| **quic** | the `/admin` and `/api/v1/tenants` routes over HTTP/3 on the unified REST port: the node's REST server runs an HTTP/3 listener beside TCP with the same handler and chain and advertises it via `Alt-Svc`, unless `rest.http3: false` makes the port TCP only (`pkg/server/qrdb_node.go:95`, `:177`). xkmsd does not enable qrdb's native QUIC frame protocol, so the `AdminService` is not projected onto it | `:9444` over HTTP/3, disabled without TLS (`server.go:51`, `:713-723`) | `pkg/acme/api/quic` |
 | **mcp** | one MCP tool per `AdminService` RPC on the unified mTLS listener, `params_json` carrying the request message in protojson form, each tool authorized by its RPC's `qrdb.v1.permission` option (`pkg/apimodule/admin_module_mcp.go:64`) | `:9445`, plus `POST /mcp` on the REST router (`server.go:52`, `:650-655`) | `pkg/acme/api/mcp`; it still speaks JSON-RPC to `MultiProtocolServer`'s `/mcp` and does not reach the unified listener's tools yet |
-| **unix** | `trustedca.admin.v1.AdminService` over gRPC on the node's TLS Unix socket (`unix.socket_path`) when `protocols.unix` is on (`pkg/server/qrdb_node.go:87-90`): the node registers the module's gRPC services on that listener too (`pkg/apimodule/admin_module.go:231`), behind the same authentication chain and per-RPC permissions | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:54`, `:56`, `:905-942`) | — |
+| **unix** | `trustedca.admin.v1.AdminService` over gRPC on the node's TLS Unix socket (`unix.socket_path`) when `protocols.unix` is on (`pkg/server/qrdb_node.go:100-104`): the node registers the module's gRPC services on that listener too (`pkg/apimodule/admin_module.go:231`), behind the same authentication chain and per-RPC permissions | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:54`, `:56`, `:905-942`) | — |
 | **embedded** | `pkg/acme/client` in-process; first-node issuance goes straight to `TrustedCA` without ACME | — | `pkg/acme/client` |
 
 The client adapters implement `AdminAdapter` (`adapter.go:164-179`).
@@ -495,13 +561,30 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/ca-status` | `GET` | `ca:read` |
 | `/api/v1/tenants/{id}/eab` | `GET` / `POST` | `acme_eab:list` / `acme_eab:create` |
 | `/api/v1/tenants/{id}/eab/{kid}` | `GET` / `DELETE` | `acme_eab:read` / `acme_eab:delete` |
+| `/api/v1/tenants/{id}/endorsements` | `POST` | `acme_endorsements:approve` |
+| `/api/v1/tenants/{id}/device-configurations`, `/device-configurations/{configId}` | `POST` / `DELETE` | `acme_device_configurations:configure` |
 | `/api/v1/tenants/{id}/roles`, `/roles/{roleID}` | CRUD | `roles:*` |
 | `/api/v1/tenants/{id}/users`, `/users/{userID}` | CRUD | `users:*` |
 
-Resource names are `pkg/auth/permissions.go:45,109,116`. `acme_eab:create` is
-the endorser authority: a deployment that wants an endorse-only principal
-creates a qrdb role holding just that permission (the comment above the EAB
-routes in `RegisterRoutes`).
+Resource names are `pkg/auth/permissions.go:52,122,124,136`.
+`acme_endorsements:approve` is the endorse permission: who may approve a
+device's endorsement request, or accept a bootstrapped node's EK TOFU, so
+that the issued EK certificate names them. go-qrdb has no endorse permission,
+so xkms registers this one in go-qrdb's IAM registry (`pkg/apimodule`
+`endorsementPermissions`), self-scoped, and grants it to Admin; Owner holds it
+through registration and no other built-in role does. A deployment that wants
+an endorse-only principal creates a qrdb role holding just that permission.
+`acme_eab:create` mints account bindings and does not reach the approve
+route.
+`acme_device_configurations:configure` is the configure-devices permission
+(#2615): who may define (`POST`, body `mac`, `ek_public_key` (base64 PKIX DER)
+or `ek_sha256` (hex), and `template` (base64, at most 4 MiB)) or delete a
+device configuration, the template a device downloads over enroll-01 once
+its EK and MAC match. go-qrdb has no configure-devices permission, so xkms
+registers this one the same way (`pkg/apimodule`
+`deviceConfigurationPermissions`), self-scoped, granted to Admin; Owner holds
+it through registration and no other built-in role does. A configuration of
+another tenant is not found; a host with no configuration store answers 501.
 
 Request bodies (`pkg/acme/admin/types.go`):
 
@@ -512,6 +595,7 @@ Request bodies (`pkg/acme/admin/types.go`):
 | `CreateTenantRootCARequest` (`:426`) | `common_name`, `key_algorithm`, `validity_years` |
 | `CreateTenantIntermediateCARequest` (`:433`) | `common_name`, `parent_type` (`global` or `tenant`), `purpose`, `key_algorithm`, `validity_years`, `set_as_default` |
 | `CreateEABRequest` | `purpose` — `account-binding` (the default), `endorse-01` or `enroll-01`; anything else is `400` (`tenant_handlers.go:649-658`). An `endorse-01` EAB without `device_info` is accepted with a logged warning (`:661-663`), but endorse-01 then refuses it at the challenge because it names no EK (see [endorse-01 finalize](#endorse-01-finalize)). |
+| `ApproveEndorsementRequest` (`tenant_endorsement.go`) | `request`, the endorsement request the device shows, and `basis`: `endorsed` (the default) or `tofu`, for the EK of a node the caller bootstraps, accepted trust-on-first-use. The caller is recorded as the endorser (or, with `tofu`, as the admin who accepted the EK) of the tenant the route reaches; the answer is `201` with `tenant`, `principal`, `ek_sha256`, `mac`, `basis`, `approved_at`. A request that does not parse, or another `basis`, is `400`, an EK that already has an approval waiting is `409`, and a host with no approval store answers `501`. |
 
 ```bash
 curl --cert admin.pem --key admin.key \
@@ -545,6 +629,8 @@ Errors are RFC 7807 problem documents with `urn:ietf:params:acme:error:*` types
 | rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:281`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
 | request body larger than 256 KiB (`server.MaxRequestBodySize`, `pkg/acme/server/request_body.go:38`) | 413, `malformed` problem |
 | new-order with more than 100 identifiers (`pkg/acme/server/handlers/new_order.go:36`) | 400, `malformed` problem |
+| new-order `replaces` (RFC 9773) malformed, not this account's certificate, or sharing no identifier with it | 400, `malformed` problem |
+| new-order or finalize whose `replaces` certificate another order already replaces | 409, `alreadyReplaced` problem |
 
 Every response carries a fresh `Replay-Nonce` header — a client that does not
 read it will fail its next POST with `badNonce`.

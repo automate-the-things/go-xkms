@@ -301,6 +301,7 @@ func TestSignCSR_Success(t *testing.T) {
 	ca := &mockCA{
 		signCSRCert: signedCert,
 		cert:        caCert,
+		bundlePEM:   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caCert.Raw}),
 	}
 	svc := setupServiceWithCA(t, ca)
 	ctx := context.Background()
@@ -332,26 +333,21 @@ func TestSignCSR_Success(t *testing.T) {
 	assert.Equal(t, signedCert.SerialNumber.Text(16), resp.SerialNumber)
 }
 
-func TestSignCSR_SuccessNoChain(t *testing.T) {
-	// Test when CACertificate() returns an error - chain should be empty.
+func TestSignCSR_ChainErrorIsReturned(t *testing.T) {
+	// A CABundle() failure is the caller's error (#3413), never a leaf
+	// without its chain.
 	signedCert := createSelfSignedCert(t)
 	ca := &mockCA{
 		signCSRCert: signedCert,
-		certErr:     errors.New("no ca cert"),
+		bundleErr:   errors.New("no ca bundle"),
 	}
 	svc := setupServiceWithCA(t, ca)
 	ctx := context.Background()
 
-	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
+	_, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM: []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
 	})
-	require.NoError(t, err)
-	require.NotNil(t, resp)
-
-	// CertificatePEM should still be present.
-	assert.NotEmpty(t, resp.CertificatePEM)
-	// Chain should be nil/empty since CACertificate() failed.
-	assert.Empty(t, resp.ChainPEM)
+	require.ErrorContains(t, err, "no ca bundle")
 }
 
 func TestSignCSR_NilRequest(t *testing.T) {

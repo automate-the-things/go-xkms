@@ -36,9 +36,9 @@ var errTPMPolicyUnclassified = errors.New("test: unclassified")
 // newTPMPolicyGRPC returns a Service over an XKMSService whose TPM policy
 // service has no TPM, and that policy service. The TPM-backed RPCs are
 // exercised end to end over the simulator in pkg/server.
-func newTPMPolicyGRPC(t *testing.T) (*Service, *tpmpolicy.Service) {
+func newTPMPolicyGRPC(t *testing.T, opts ...tpmpolicytest.Option) (*Service, *tpmpolicy.Service) {
 	t.Helper()
-	policies, _ := tpmpolicytest.NewOffline(t)
+	policies, _ := tpmpolicytest.NewOffline(t, opts...)
 	svc := &xkms.XKMSService{}
 	svc.SetTPMPolicyService(policies)
 	return NewService(nil, nil, svc), policies
@@ -123,6 +123,36 @@ func TestTPMPolicyRPCs_MapErrors(t *testing.T) {
 	}
 }
 
+// TestTPMPolicyRPCs_CarryBranchAndReferenceValues proves the update RPC
+// hands the branch and its reference values to the service: each
+// combination draws the service's own answer, which a dropped field would
+// change (a dropped branch re-captures from the live PCRs, which the
+// offline service cannot reach, Internal; dropped
+// reference values leave a branch without them, InvalidArgument). The
+// offline service has no reference signer, so signed values stop at
+// FailedPrecondition, as on REST.
+func TestTPMPolicyRPCs_CarryBranchAndReferenceValues(t *testing.T) {
+	s, _ := newTPMPolicyGRPC(t)
+	ctx := platformScopeCtx("acme")
+	corim := []byte{0xd2, 0x84, 0x43, 0xa1, 0x01, 0x26}
+
+	tests := []struct {
+		name string
+		req  *pb.TPMPolicyUpdateRequest
+		code codes.Code
+	}{
+		{"branch without reference values", &pb.TPMPolicyUpdateRequest{Name: "boot", Branch: "next"}, codes.InvalidArgument},
+		{"reference values without a branch", &pb.TPMPolicyUpdateRequest{Name: "boot", ReferenceValues: corim}, codes.InvalidArgument},
+		{"branch and reference values without a signer", &pb.TPMPolicyUpdateRequest{Name: "boot", Branch: "next", ReferenceValues: corim}, codes.FailedPrecondition},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := s.TPMPolicyUpdate(ctx, tt.req)
+			assert.Equal(t, tt.code, status.Code(err), "%v", err)
+		})
+	}
+}
+
 // TestTPMPolicyRPCs_TenantModeLifecycle proves the system caller reads and
 // changes a tenant's mode, after which the tenant's policy RPCs refuse with
 // FailedPrecondition.
@@ -179,7 +209,10 @@ func tpmPolicyRPCs(s *Service, tenant string) map[string]func(context.Context) e
 			return err
 		},
 		"TPMPolicyUpdate": func(ctx context.Context) error {
-			_, err := s.TPMPolicyUpdate(ctx, &pb.TPMPolicyUpdateRequest{TenantId: tenant, Name: "boot"})
+			_, err := s.TPMPolicyUpdate(ctx, &pb.TPMPolicyUpdateRequest{
+				TenantId: tenant, Name: "boot", Branch: "next",
+				ReferenceValues: []byte{0xd2, 0x84, 0x43, 0xa1, 0x01, 0x26},
+			})
 			return err
 		},
 		"TPMPolicyRevoke": func(ctx context.Context) error {
@@ -214,7 +247,9 @@ func tpmPolicyRPCs(s *Service, tenant string) map[string]func(context.Context) e
 // each of the tenant's RPCs answers FailedPrecondition from that scope. The
 // TPM-backed success paths run over the simulator in pkg/server.
 func TestTPMPolicyRPCs_ReachTheCallersScope(t *testing.T) {
-	s, _ := newTPMPolicyGRPC(t)
+	// A reference signer is configured, so a signed named-branch Update
+	// passes the service's signer check and only the tenant scope refuses it.
+	s, _ := newTPMPolicyGRPC(t, tpmpolicytest.WithReferenceSigner(t))
 	_, err := s.SetTenantTPMMode(platformScopeCtx(qrdbsdk.SystemTenantID), &pb.SetTenantTPMModeRequest{TenantId: "acme", Mode: "none"})
 	require.NoError(t, err)
 
@@ -222,9 +257,30 @@ func TestTPMPolicyRPCs_ReachTheCallersScope(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			err := call(platformScopeCtx("acme"))
 			assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+			if name == "TPMPolicyUpdate" {
+				// The signed named-branch Update reaches the tenant scope
+				// and is refused for its mode.
+				assert.Contains(t, err.Error(), tpmpolicy.ErrTPMModeNone.Error())
+				assert.NotContains(t, err.Error(), tpmpolicy.ErrNoReferenceSigner.Error())
+				// The re-approval form is refused for the mode as well.
+				_, err = s.TPMPolicyUpdate(platformScopeCtx("acme"), &pb.TPMPolicyUpdateRequest{Name: "boot"})
+				assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+				assert.Contains(t, err.Error(), tpmpolicy.ErrTPMModeNone.Error())
+				return
+			}
 			assert.Contains(t, err.Error(), tpmpolicy.ErrTPMModeNone.Error())
 		})
 	}
+}
+
+// TestTPMPolicyUpdate_NeedsAReferenceSigner proves a signed named-branch
+// Update on a server configured with no reference signer is refused with
+// ErrNoReferenceSigner, before any scope is read.
+func TestTPMPolicyUpdate_NeedsAReferenceSigner(t *testing.T) {
+	s, _ := newTPMPolicyGRPC(t)
+	err := tpmPolicyRPCs(s, "")["TPMPolicyUpdate"](platformScopeCtx("acme"))
+	assert.Equal(t, codes.FailedPrecondition, status.Code(err))
+	assert.Contains(t, err.Error(), tpmpolicy.ErrNoReferenceSigner.Error())
 }
 
 // TestTPMPolicyRPCs_RefuseAnotherTenant proves no policy RPC lets a tenant

@@ -23,48 +23,45 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
 const otaBadBoard = "Bad--Board"
 
-// newOTAImageMCPServer answers the OTA image-key methods the way the xkmsd
-// MCP server does: a malformed board id is invalid params, any other board
+// newOTAImageMCPServer answers the OTA image-key tools go-qrdb derives: a malformed board id is invalid params, any other board
 // gets a result naming its key.
 func newOTAImageMCPServer(t *testing.T) *Transport {
 	t.Helper()
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
-		var params struct {
-			BoardID string `json:"board_id"`
+		if req.Method == "health" {
+			d, _ := json.Marshal(map[string]string{"status": "ok"})
+			return jsonrpcResponse{Result: d}
 		}
+		// Every OTA image-key request carries board_id as field 1.
+		var params pb.OTAImageKeyRequest
 		if len(req.Params) > 0 {
-			require.NoError(t, json.Unmarshal(req.Params, &params))
+			require.NoError(t, protoParams(req, &params))
 		}
-		if params.BoardID == otaBadBoard {
+		board := params.GetBoardId()
+		if board == otaBadBoard {
 			return jsonrpcResponse{ErrorText: "validation failed: invalid board id", Envelope: qrdbsdk.MCPCodeInvalidArgument}
 		}
-		var result interface{}
 		switch req.Method {
-		case "health":
-			result = map[string]string{"status": "ok"}
-		case "xkms.createOTAImageKey":
-			result = map[string]string{"key_id": "ota-image-" + params.BoardID}
-		case "xkms.rotateOTAImageKey":
-			result = map[string]interface{}{"key_id": "ota-image-" + params.BoardID, "key_version": 2}
-		case "xkms.exportOTAImagePublicKey":
-			result = map[string]interface{}{
-				"key_id": "ota-image-" + params.BoardID, "board_id": params.BoardID, "version": 2,
-				"raw": make([]byte, 64), "cose_key": []byte{0xa5},
-			}
-		case "xkms.signOTAImage":
-			result = map[string]interface{}{"signature": []byte("sig"), "key_version": 2}
-		default:
-			return jsonrpcResponse{ErrorText: "unexpected method " + req.Method, Envelope: qrdbsdk.MCPCodeUnimplemented}
+		case "CreateOTAImageKey":
+			return protoResult(&pb.GenerateKeyResponse{KeyId: "ota-image-" + board})
+		case "RotateOTAImageKey":
+			return protoResult(&pb.RotateKeyResponse{KeyId: "ota-image-" + board, KeyVersion: 2})
+		case "ExportOTAImagePublicKey":
+			return protoResult(&pb.OTAImagePublicKeyResponse{
+				KeyId: "ota-image-" + board, BoardId: board, Version: 2,
+				Raw: make([]byte, 64), CoseKey: []byte{0xa5},
+			})
+		case "SignOTAImage":
+			return protoResult(&pb.SignResponse{Signature: []byte("sig"), KeyVersion: 2})
 		}
-		data, err := json.Marshal(result)
-		require.NoError(t, err)
-		return jsonrpcResponse{Result: data}
+		return jsonrpcResponse{ErrorText: "unexpected method " + req.Method, Envelope: qrdbsdk.MCPCodeUnimplemented}
 	})
 	t.Cleanup(cleanup)
 	tr := connectToMockServer(t, addr)

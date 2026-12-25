@@ -62,6 +62,28 @@ const (
 	skipChain = "requires prior setup (workflow tests; later #2321 slices)"
 	// skipFIDO2 names commands that need a FIDO2 authenticator touch.
 	skipFIDO2 = "needs a FIDO2 authenticator (user presence); the compose stack has none"
+
+	// ReasonFixtureNoHidraw names the fido2 list-devices skip on a host
+	// without /sys/class/hidraw (the compose fixture loads no hidraw
+	// driver); pkg/fido2 reports that as an enumeration error.
+	ReasonFixtureNoHidraw = "the CLI host has no hidraw class (/sys/class/hidraw); the compose fixture loads no hidraw driver"
+
+	// ReasonRotateAllNeedsTenantPrincipal names the key rotate-all skip:
+	// rotate-all acts on the caller's own tenant, and the fixture holds only
+	// the system admin certificate, with no way to sign in as a principal of
+	// the disposable tenant tenant-create makes.
+	ReasonRotateAllNeedsTenantPrincipal = "rotates every key of the caller's tenant; the fixture has no principal in a disposable tenant, and the system tenant is shared"
+
+	// fixtureNoHidrawMarker is the pkg/fido2 enumeration error text.
+	fixtureNoHidrawMarker = "failed to read hidraw devices"
+
+	// ReasonFixtureNoShard names the cluster and rebalance skip on a node
+	// that hosts no Raft shard: the compose fixture runs xkmsd standalone
+	// (cluster.enabled false, no raft build), so its node loads no shard and
+	// membership and shard stats have nothing to report. A clustered fixture
+	// answers and the cells run.
+	ReasonFixtureNoShard = "the server node hosts no Raft shard (the compose fixture runs xkmsd standalone, cluster.enabled false)"
+
 	// skipNoOIDCProvider names oidc verbs that need a live identity provider.
 	skipNoOIDCProvider = "needs an OIDC provider; the compose stack configures none"
 )
@@ -220,6 +242,7 @@ func AllCommands() []CommandDefinition {
 		SSHCommands(),
 		PKCS11Commands(),
 		AttestationCommands(),
+		CryptoPolicyCommands(),
 		ServerCommands(),
 		AlgorithmsCommands(),
 		PlatformCommands(),
@@ -371,9 +394,9 @@ func KeyCommands() []CommandDefinition {
 			RequiresServer:  true,
 		},
 		{
-			Name:            "key-info",
+			Name:            "key-get",
 			Category:        CategoryKey,
-			Command:         []string{"key", "info"},
+			Command:         []string{"key", "get"},
 			Description:     "Show key information",
 			RequiresBackend: true,
 			RequiresKeyDir:  true,
@@ -381,6 +404,7 @@ func KeyCommands() []CommandDefinition {
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "test-key", Description: "Key ID", IsPositional: true},
 			},
+			ExpectedOutputContains: []string{"Key Information:", "CN:"},
 		},
 		{
 			Name:            "key-sign",
@@ -490,14 +514,18 @@ func KeyCommands() []CommandDefinition {
 		if slices.Contains(importCeremonySteps, cmds[i].Name) {
 			cmds[i] = limitToServer(cmds[i], ReasonEmbeddedImportCeremony)
 		}
+		if cmds[i].Name == "key-delete" {
+			cmds[i] = limitToServer(cmds[i], ReasonEmbeddedNoKeyPolicies)
+		}
 	}
 	return cmds
 }
 
 // importCeremonySteps need the import token an earlier step minted in the
 // same backend, which an embedded CLI call (a fresh SoftwareBackend each
-// time) never has.
-var importCeremonySteps = []string{"key-unwrap", "key-get-import-params-for-import", "key-wrap-for-import", "key-import"}
+// time) never has. key-import-exported opens the file key-export wrote
+// under that call's wrapping key, so it is one of them.
+var importCeremonySteps = []string{"key-unwrap", "key-get-import-params-for-import", "key-wrap-for-import", "key-import", "key-import-exported"}
 
 // keyVersionCommands are the lifecycle verbs (#2321 slice f). They run
 // between key-verify and key-delete, so test-key still exists and the
@@ -573,16 +601,20 @@ func CertCommands() []CommandDefinition {
 			RequiresServer:  true,
 		},
 		{
-			Name:            "cert-info",
+			Name:            "cert-get",
 			Category:        CategoryCert,
-			Command:         []string{"cert", "info"},
-			Description:     "Show certificate information",
+			Command:         []string{"cert", "get"},
+			Description:     "Retrieve a saved certificate",
 			RequiresBackend: true,
 			RequiresKeyDir:  true,
 			RequiresServer:  true,
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "test-key", Description: "Key ID", IsPositional: true},
 			},
+			// A certificate must be saved under the key ID first: the
+			// protocol suites provision one and run this with its ID.
+			RequiresSetup:          true,
+			ExpectedOutputContains: []string{"-----BEGIN CERTIFICATE-----"},
 		},
 	}
 }
@@ -612,8 +644,12 @@ func TLSCommands() []CommandDefinition {
 		server("tls-chain-save", "Store the seeded TLS chain (leaf, CA)", []string{"cert", "save-chain"},
 			[]string{"tls-cert-save"},
 			keyIDArg(matrixTLSKey), fileArg(leaf, "TLS chain leaf file"), fileArg(ca, "TLS chain CA file")),
-		withVerifyStdout(server("tls-get", "Get the TLS certificate and chain", []string{"tls", "get"},
-			[]string{"tls-cert-save", "tls-chain-save"}, keyIDArg(matrixTLSKey)), VerifyTLSGetOutput),
+		func() CommandDefinition {
+			def := withVerifyStdout(server("tls-get", "Get the TLS certificate and chain", []string{"tls", "get"},
+				[]string{"tls-cert-save", "tls-chain-save"}, keyIDArg(matrixTLSKey)), VerifyTLSGetOutput)
+			def.ExpectedOutputContains = []string{"TLS Certificate:", "-----BEGIN CERTIFICATE-----"}
+			return def
+		}(),
 		server("tls-cert-delete", "Delete the seeded TLS certificate", []string{"cert", "delete"},
 			[]string{"tls-cert-save"}, keyIDArg(matrixTLSKey)),
 	}
@@ -741,6 +777,10 @@ func FIDO2Commands() []CommandDefinition {
 			RequiresLocal:          true,
 			BuildTags:              []string{"fido2"},
 			ExpectedOutputContains: []string{},
+			// The compose fixture has no hidraw class directory, and the
+			// enumerator reports that as an error: a fixture limit, named here.
+			SkipWhenOutputContains: []string{fixtureNoHidrawMarker},
+			SkipWhenReason:         ReasonFixtureNoHidraw,
 		},
 		// Wait for device
 		{
@@ -874,7 +914,15 @@ func SealingCommands() []CommandDefinition {
 // "tpm policy" verb group, served on every transport. Every command but
 // tpm-policy-create depends on the "it-tpm-policy" policy that command
 // creates, so they carry RequiresSetup like the sealing workflow's
-// unseal/can-seal above.
+// unseal/can-seal above. The policy has a current and a next branch, as the
+// row's image-update flow uses, and verify expects both to match and be
+// approved.
+//
+// "tpm policy update" is not listed: a pcr policy moves only through a CoRIM
+// signed under the server's reference signer, and the integration xkmsd has
+// neither a signer nor a CoRIM. The signed update is proved against the TPM
+// simulator in pkg/tpm2/policy (TestService_UpdateBranchFromReferenceValues)
+// and xkey (TestTPMPolicyCommands_LocalSignedBranchUpdate).
 func PolicyCommands() []CommandDefinition {
 	create := []string{"tpm-policy-create"}
 	return limitAllToServer(ReasonEmbeddedNoPolicyService, []CommandDefinition{
@@ -882,21 +930,28 @@ func PolicyCommands() []CommandDefinition {
 			Name:           "tpm-policy-create",
 			Category:       CategoryPolicy,
 			Command:        []string{"tpm", "policy", "create"},
-			Description:    "Create a TPM policy over the live PCR values",
+			Description:    "Create a two-branch TPM policy (current, next) over the live PCR values",
 			RequiresServer: true,
 			RequiredArgs: []ArgDefinition{
 				{Flag: "", Value: "it-tpm-policy", Description: "Policy name", IsPositional: true},
 			},
 			OptionalArgs: []ArgDefinition{
-				{Flag: "bank", Value: "sha256", Description: "PCR bank"},
-				{Flag: "pcrs", Value: "23", Description: "Comma-separated PCR indices"},
+				{Flag: "branch", Value: "name=current;pcr=sha256:23", Description: "Current branch"},
+				{Flag: "branch", Value: "name=next;pcr=sha256:23", Description: "Next branch"},
 			},
 			ExpectedOutputContains: []string{"it-tpm-policy"},
 		},
 		expectPolicyName(policyCommand("tpm-policy-list", "List TPM policies", []string{"tpm", "policy", "list"}, create, false)),
 		expectPolicyName(policyCommand("tpm-policy-get", "Show a TPM policy", []string{"tpm", "policy", "get"}, create, true)),
-		policyCommand("tpm-policy-verify", "Compare a TPM policy with the live PCR values",
-			[]string{"tpm", "policy", "verify"}, create, true),
+		func() CommandDefinition {
+			def := policyCommand("tpm-policy-verify", "Compare a TPM policy with the live PCR values",
+				[]string{"tpm", "policy", "verify"}, create, true)
+			def.ExpectedOutputContains = []string{
+				"Branch current: PCRs match, approved: true",
+				"Branch next: PCRs match, approved: true",
+			}
+			return def
+		}(),
 		func() CommandDefinition {
 			def := policyCommand("tpm-policy-describe", "Set a TPM policy's description",
 				[]string{"tpm", "policy", "describe"}, create, true)
@@ -908,9 +963,6 @@ func PolicyCommands() []CommandDefinition {
 			[]string{"tpm", "policy", "objects"}, create, true)),
 		policyCommand("tpm-policy-revoke", "Withdraw a TPM policy's approval",
 			[]string{"tpm", "policy", "revoke"}, create, true),
-		// update after revoke: it re-captures the PCRs and re-approves.
-		expectPolicyName(policyCommand("tpm-policy-update", "Re-capture a TPM policy and re-approve it",
-			[]string{"tpm", "policy", "update"}, []string{"tpm-policy-revoke"}, true)),
 		policyCommand("tpm-policy-auto-unseal", "Mark a TPM policy as the auto-unseal barrier",
 			[]string{"tpm", "policy", "auto-unseal"}, create, true),
 		func() CommandDefinition {
@@ -1170,7 +1222,9 @@ func TenantCommands() []CommandDefinition {
 			Description:    "Create a tenant",
 			RequiresServer: true,
 			RequiredArgs: []ArgDefinition{id,
-				{Flag: "name", Value: "IT tenant", Description: "Tenant display name"}},
+				{Flag: "name", Value: "IT tenant", Description: "Tenant display name"},
+				{Flag: "admin-username", Value: "it-tenant-admin", Description: "First admin username"},
+				{Flag: "admin-cert", Value: MatrixWorkDir + "/" + MatrixTenantAdminCertFile, Description: "First admin certificate"}},
 			OptionalArgs: []ArgDefinition{{Flag: "isolation", Value: "prefix", Description: "Isolation mode"}},
 		}, ReasonEmbeddedNoTenant),
 		limitToServer(CommandDefinition{
@@ -1184,18 +1238,19 @@ func TenantCommands() []CommandDefinition {
 			ArgDefinition{Flag: "isolation-modes", Value: "prefix,barrier", Description: "Permitted isolation modes"}),
 		chain("tenant-update-quotas", []string{"tenant", "update-quotas"}, "Update a tenant's quotas",
 			ArgDefinition{Flag: "max-keys", Value: "100", Description: "Max keys"}),
-		// key rotate-all advances every key of a tenant, so it never runs
-		// against the caller's own tenant: it names the disposable tenant
-		// tenant-create made, before tenant-delete removes it.
+		// key rotate-all advances every key of the caller's own tenant (the
+		// CLI takes no --tenant), so it never runs as the fixture's system
+		// principal on a shared endpoint; it is a named skip until the
+		// fixture can sign in as a principal of the disposable tenant.
 		limitToServer(CommandDefinition{
 			Name:           "key-rotate-all",
 			Category:       CategoryKey,
 			Command:        []string{"key", "rotate-all"},
-			Description:    "Rotate every key of the disposable matrix tenant",
+			Description:    "Rotate every key of the caller's tenant",
 			RequiresServer: true,
 			RequiresSetup:  true,
 			SetupSteps:     []string{"tenant-create"},
-			RequiredArgs:   []ArgDefinition{{Flag: "tenant", Value: id.Value, Description: "Disposable tenant to rotate"}},
+			Skip:           ReasonRotateAllNeedsTenantPrincipal,
 		}, ReasonEmbeddedNoKeyVersions),
 		chain("tenant-delete", []string{"tenant", "delete"}, "Delete a tenant"),
 	}
@@ -1248,9 +1303,14 @@ func UserCommands() []CommandDefinition {
 			Description:    "Show user setup status",
 			RequiresServer: true,
 		}, ReasonEmbeddedNoUser),
-		chain("user-credentials", []string{"user", "credentials"}, "List a user's credentials"),
+		func() CommandDefinition {
+			def := chain("user-credentials", []string{"user", "credentials"}, "List a user's credentials")
+			def.SkipWhenOutputContains = []string{"has no credentials"}
+			def.SkipWhenReason = ReasonUserNoWebAuthnCredential
+			return def
+		}(),
 		chain("user-bind-cert", []string{"user", "bind-cert"}, "Bind a client certificate to a user",
-			ArgDefinition{Flag: "thumbprint", Value: "abababababababababababababababababababababababababababababababab", Description: "SPKI SHA-256 thumbprint"},
+			ArgDefinition{Flag: "thumbprint", Value: "Q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s", Description: "SPKI SHA-256 thumbprint, base64url (32 bytes of 0xab)"},
 			ArgDefinition{Flag: "not-after", Value: "4102444800", Description: "Binding expiry"}),
 		chain("user-delete", []string{"user", "delete"}, "Delete a user"),
 		{
@@ -1290,7 +1350,11 @@ func AuthCommands() []CommandDefinition {
 			ArgDefinition{Flag: "label", Value: "it-factor", Description: "Factor label"},
 			credential("00ff")),
 		def("auth-factor-list", []string{"auth", "factor", "list"}, "List a user's factors", user),
+		// rotate builds the replacement from the add flag set, so it names the
+		// new factor's type and label as add does.
 		def("auth-factor-rotate", []string{"auth", "factor", "rotate"}, "Rotate a factor", factor, user,
+			ArgDefinition{Flag: "type", Value: "fido2", Description: "Replacement factor type"},
+			ArgDefinition{Flag: "label", Value: "it-factor-rotated", Description: "Replacement factor label"},
 			credential("ff00")),
 		def("auth-factor-relabel", []string{"auth", "factor", "relabel"}, "Relabel a factor", factor,
 			ArgDefinition{Flag: "label", Value: "it-factor-2", Description: "New label"}),
@@ -1303,10 +1367,11 @@ func AuthCommands() []CommandDefinition {
 }
 
 // CredentialCommands returns the credential family (cmd/xkmsctl/credential.go
-// and the verbs augmentCanonicalCredentialCmd adds in canonical.go).
+// and the verbs augmentCanonicalCredentialCmd adds in canonical.go). The
+// verbs call the REST credential routes, so they run on REST alone.
 func CredentialCommands() []CommandDefinition {
 	return []CommandDefinition{
-		limitToServer(CommandDefinition{
+		limitToREST(CommandDefinition{
 			Name: "credential-submit", Category: CategoryCredential,
 			Command:        []string{"credential", "submit"},
 			Description:    "Submit a backend credential",
@@ -1315,19 +1380,19 @@ func CredentialCommands() []CommandDefinition {
 				{Flag: "name", Value: "it-credential", Description: "Credential name"},
 				{Flag: "value", Value: "it-secret", Description: "Credential value"},
 			},
-		}, ReasonEmbeddedNoCredential),
-		limitToServer(CommandDefinition{
+		}, ReasonCredentialRESTOnly),
+		limitToREST(CommandDefinition{
 			Name: "credential-list", Category: CategoryCredential,
 			Command:        []string{"credential", "list"},
 			Description:    "List the credentials the server holds",
 			RequiresServer: true,
-		}, ReasonEmbeddedNoCredential),
-		limitToServer(CommandDefinition{
+		}, ReasonCredentialRESTOnly),
+		limitToREST(CommandDefinition{
 			Name: "credential-strategy", Category: CategoryCredential,
 			Command:        []string{"credential", "strategy"},
 			Description:    "Show the configured credential strategy",
 			RequiresServer: true,
-		}, ReasonEmbeddedNoCredential),
+		}, ReasonCredentialRESTOnly),
 		{
 			Name: "credential-rotate", Category: CategoryCredential,
 			Command:        []string{"credential", "rotate"},

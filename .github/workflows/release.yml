@@ -32,6 +32,18 @@ on:
         description: 'Existing tag to build a release for, e.g. v0.7.6-alpha. The tag is read, never written.'
         required: true
         type: string
+      # Set by release-on-push.yml, which tags every green push to main with
+      # the next vX.Y.Z-alpha and dispatches this workflow (a tag pushed with
+      # the workflow token starts no workflow by itself). Such a tag has no
+      # release commit behind it, so VERSION, CHANGELOG and the reciprocal
+      # pins still name the last hand-cut release; validate checks instead
+      # that the tag is a vX.Y.Z-alpha on a commit of main. A hand-cut tag
+      # (pushed, or dispatched with this false) is validated as before.
+      per_push:
+        description: 'The tag is a per-push vX.Y.Z-alpha on main (set by release-on-push.yml only).'
+        required: false
+        default: false
+        type: boolean
 
 env:
   # The tag this run is releasing. On a tag push github.ref_name IS the tag; on
@@ -39,6 +51,8 @@ env:
   # Every version derivation and every checkout below reads THIS, so the two
   # trigger paths cannot disagree about which tag is being released.
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  # 'true' only on a release-on-push dispatch; a tag push has no inputs.
+  PER_PUSH: ${{ github.event_name == 'workflow_dispatch' && inputs.per_push && 'true' || 'false' }}
   # PINNED (devops.md §9, documented): same reason as ci.yml — Go 1.27.0 broke
   # github.com/cockroachdb/swiss (undefined fastrand64 / hashFn /
   # getRuntimeHasher; toolchain-gated runtime hooks the pinned commit predates).
@@ -55,15 +69,15 @@ env:
   # drift apart: there is one pin, and unpinning is one edit.
   #
   # The image tag must therefore stay a real published tag. go.mod declares
-  # `go 1.27.4`, which this image satisfies, so the GOTOOLCHAIN=auto in the
+  # `go 1.27.5`, which this image satisfies, so the GOTOOLCHAIN=auto in the
   # generated Dockerfile does not fetch anything -- the pin holds.
   #
   # Bump together with ci.yml's pin as 1.27.x patch releases ship.
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
   # BUILD AND SCAN IMAGES BY DIGEST (go-xkms#1332). The runners share one
   # Docker daemon with pull_request jobs, and `docker create`/`docker run`
   # use whatever image that daemon has cached under a tag -- a PR's test code
-  # can re-tag a malicious image as golang:1.27.4-bookworm or
+  # can re-tag a malicious image as golang:1.27.5-bookworm or
   # aquasec/trivy:0.75.0 and the next release would compile in it, or pass a
   # fake gate. A digest names content, not a mutable tag: every use below
   # pulls by digest first and runs by digest, so a re-tagged local image is
@@ -79,12 +93,14 @@ env:
   # (go-xkms#135), so a pinned base is reproducible and still patched.
   # Dockerfile.cli receives GO_IMAGE/RUNTIME_IMAGE as build args from these
   # values; its ARG defaults mirror them for ci.yml, so bump both together.
-  GO_IMAGE_DIGEST: 'sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea' # golang:1.27.4-bookworm
+  GO_IMAGE_DIGEST: 'sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f' # golang:1.27.5-bookworm
   DEBIAN_SLIM_DIGEST: 'sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587' # debian:bookworm-slim
   TRIVY_DIGEST: 'sha256:af6acf9a6b85dfe389a1941505c0ce9efef52a4719635e1a962f022a3d855daa' # aquasec/trivy:0.75.0
   REGISTRY: ghcr.io
-  IMAGE_NAME_SERVER: jeremyhahn/xkms-server
-  IMAGE_NAME_CLI: jeremyhahn/xkms-cli
+  # The image names live under the repository owner's namespace, lower-cased
+  # (ghcr refuses upper case), computed once in create-release
+  # (outputs.image_owner) and set as IMAGE_NAME_SERVER / IMAGE_NAME_CLI in
+  # each job that pushes or names an image. Never a hard-coded account.
   # NO GOPROXY / GOSUMDB OVERRIDES HERE (ci-template v1.1 prohibition, go-xkms#112).
   # ci.yml carries the same prohibition; it lands harder on THIS workflow,
   # because this is the one that publishes. A release is the one artifact a
@@ -105,10 +121,10 @@ env:
   #                                          GONOSUMDB=github.com/jeremyhahn/*
   #                                          GOSUMDB=sum.golang.org
   #
-  # That covers every first-party requirement across all four modules:
+  # That covers every first-party requirement across both modules:
   # go-codec, go-enclave, go-frost, go-luks2, go-objstore, go-qrdb (+sdk/go),
-  # go-quicraft, go-truststrap, and this repo's own sdk/go, xkey and
-  # web/desktop. Every other requirement is a public module in the sum db.
+  # go-quicraft, go-truststrap, and this repo's own sdk/go. Every other
+  # requirement is a public module in the sum db.
   #
   # This is not a change of resolution behavior for the compiled artifacts.
   # The binaries and images are built INSIDE containers that never received
@@ -146,7 +162,7 @@ jobs:
   # A module tag cannot be retracted -- the proxy caches it and deleting the
   # tag does not unpublish it -- so this runs before anything is created.
   # Only the ROOT tag reaches this workflow: the trigger is 'v*', which does
-  # not match refs/tags/sdk/go/v* or refs/tags/xkey/v*.
+  # not match refs/tags/sdk/go/v*.
   validate:
     name: Validate tag
     runs-on: ubuntu-latest
@@ -179,6 +195,22 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
+          if [ "$PER_PUSH" = true ]; then
+            # A per-push tag: no release commit, so VERSION and CHANGELOG
+            # still name the last hand-cut release. Accept only the shape
+            # release-on-push.sh creates, on a commit of main.
+            if ! [[ $RELEASE_TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha$ ]]; then
+              echo "FAIL: per-push tag $RELEASE_TAG is not a vX.Y.Z-alpha version"
+              exit 1
+            fi
+            TAG_COMMIT="$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")"
+            if ! git merge-base --is-ancestor "$TAG_COMMIT" refs/remotes/origin/main; then
+              echo "FAIL: per-push tag $RELEASE_TAG points at $TAG_COMMIT, which is not on origin/main"
+              exit 1
+            fi
+            echo "OK: per-push tag $RELEASE_TAG points at $TAG_COMMIT on origin/main"
+            exit 0
+          fi
           if ! echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
             echo "FAIL: tag v$VERSION is not a semantic version"
             exit 1
@@ -240,6 +272,10 @@ jobs:
                 echo "OK:       $modfile pins $path at $ver"
               elif [ "$scope" = "advisory" ]; then
                 echo "ADVISORY: $modfile (unreleased module) pins $path at '$ver'"
+              elif [ "$PER_PUSH" = true ]; then
+                # A per-push tag moves no pin: the pins name the last
+                # hand-cut release, which the tagged commit requires.
+                echo "PER-PUSH: $modfile pins $path at '$ver' (last hand-cut release)"
               else
                 echo "FAIL:     $modfile pins $path at '$ver', expected 'v$VERSION'"
                 rc=1
@@ -263,6 +299,9 @@ jobs:
       # with a commit that is not the one it was built from. Resolved from the
       # checked-out RELEASE_TAG instead, and consumed by every build job.
       commit: ${{ steps.get_version.outputs.commit }}
+      # The registry namespace every image is pushed to and named under: the
+      # repository owner, lower-cased because ghcr refuses upper case.
+      image_owner: ${{ steps.get_version.outputs.image_owner }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -275,11 +314,16 @@ jobs:
         id: get_version
         run: |
           VERSION=${RELEASE_TAG#v}
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           # The tag is checked out, so HEAD is the released commit -- true on
           # both trigger paths, unlike github.sha.
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=${VERSION}"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "image_owner=${REPOSITORY_OWNER,,}"
+          } >> "$GITHUB_OUTPUT"
           echo "Version: ${VERSION} at $(git rev-parse HEAD)"
+        env:
+          REPOSITORY_OWNER: ${{ github.repository_owner }}
 
       - name: Generate changelog
         id: changelog
@@ -309,9 +353,11 @@ jobs:
           **Available Binaries**:
           - \`xkmsctl-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}\` - Standard CLI
           - \`xkmsd-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}\` - Standard Server
-          - \`xkey-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}\` - Virtual FIDO2 Device
           - \`xkmsctl-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant CLI
           - \`xkmsd-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant Server
+
+          ### TypeScript SDK
+          \`go-xkms-sdk-${{ steps.get_version.outputs.version }}.tgz\` - the built \`@go-xkms/sdk\` package at this version, with its \`.sha256\`. Install it by its release URL; it is not published to an npm registry.
 
           **Quick Start**:
           \`\`\`bash
@@ -324,10 +370,10 @@ jobs:
           ### Docker Images
           \`\`\`bash
           # Multi-protocol server (REST, gRPC, QUIC, MCP)
-          docker pull ghcr.io/jeremyhahn/xkms-server:${{ steps.get_version.outputs.version }}
+          docker pull ghcr.io/${{ steps.get_version.outputs.image_owner }}/xkms-server:${{ steps.get_version.outputs.version }}
 
           # CLI tool
-          docker pull ghcr.io/jeremyhahn/xkms-cli:${{ steps.get_version.outputs.version }}
+          docker pull ghcr.io/${{ steps.get_version.outputs.image_owner }}/xkms-cli:${{ steps.get_version.outputs.version }}
           \`\`\`
 
           ### Verify Checksums
@@ -341,7 +387,7 @@ jobs:
           cat CHANGELOG.md
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           body_path: CHANGELOG.md
@@ -452,13 +498,13 @@ jobs:
             # CGO_ENABLED=0 -- this is a required tag whenever cgo is off,
             # not merely an optional one (matches the Makefile's own
             # CLI_BUILD_TAGS).
-            BUILD_FLAGS="-tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go"
+            BUILD_FLAGS="-tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go,qrdb_vlog"
             echo "Building FIPS 140-3 compliant binary with GOFIPS140=v1.0.0"
             echo "Note: FIPS builds exclude TPM2/PKCS11 backends (require CGO)"
             echo "Note: CGO_ENABLED=0 needs no C toolchain on either arch -- GOARCH=${GOARCH} cross-compiles natively, no QEMU (go-xkms#1026)"
           else
             # Standard build with all backends
-            BUILD_FLAGS="-tags=pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost"
+            BUILD_FLAGS="-tags=pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,qrdb_vlog"
             echo "Building standard binary with all backends"
           fi
 
@@ -529,21 +575,14 @@ jobs:
             -o /src/dist/xkmsd \
             ./cmd/xkmsd
 
-          # Build Virtual FIDO2 Device (Linux only, requires CGO for UHID)
-          # Note: xkey is Linux-only due to UHID dependency
-          if [ "$CGO_MODE" = "1" ]; then
-            echo "Building xkey..."
-            # xkey is a separate Go module (xkey/go.mod) with its own
-            # ./cmd/xkey package -- there is no ./cmd/xkey at the repo root
-            # (same pattern ci.yml's Build Binaries matrix step uses). Without
-            # the `cd xkey` this resolves to /src/cmd/xkey, which does not
-            # exist: "stat /src/cmd/xkey: directory not found" (task 3598).
-            (cd /src/xkey && CGO_ENABLED=1 go build -buildvcs=false -ldflags="${LDFLAGS}" ${BUILD_FLAGS} \
-              -o /src/dist/xkey \
-              ./cmd/xkey)
-          else
-            echo "Skipping xkey for FIPS build (requires CGO)"
-          fi
+          # Build the Kubernetes KMS v2 plugin: pure Go, only the kubernetes
+          # tag (the default build links no k8s.io package). It takes the
+          # version stamps of LDFLAGS above, without the cgo build's external
+          # static link flags, which a CGO_ENABLED=0 build cannot use.
+          echo "Building xkms-kubernetes-kms..."
+          CGO_ENABLED=0 go build -buildvcs=false -ldflags="${LDFLAGS% -linkmode external*}" -tags=kubernetes \
+            -o /src/dist/xkms-kubernetes-kms \
+            ./cmd/xkms-kubernetes-kms
 
           # Verify binaries are statically linked
           echo ""
@@ -681,7 +720,7 @@ jobs:
           # Create renamed binaries with platform/variant info
           cd dist
 
-          for binary in xkmsctl xkmsd xkey; do
+          for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
             if [ -f "$binary" ]; then
               # Create binary with full name including platform/arch/variant
               NEW_NAME="${binary}-${VERSION}-linux-${ARCH}${VARIANT_SUFFIX}"
@@ -697,7 +736,7 @@ jobs:
           cd ..
 
           echo "Created release assets:"
-          ls -lh xkmsctl-* xkmsd-* xkey-* 2>/dev/null || ls -lh xkmsctl-* xkmsd-*
+          ls -lh xkmsctl-* xkmsd-* xkms-kubernetes-kms-*
 
       # Idempotent on purpose (#447). The generic release action deleted an
       # existing asset and re-uploaded it, which Gitea answers with 404, so a
@@ -719,17 +758,20 @@ jobs:
           files=(
             "xkmsctl-${V}-linux-${A}${SUFFIX}" "xkmsctl-${V}-linux-${A}${SUFFIX}.sha256"
             "xkmsd-${V}-linux-${A}${SUFFIX}"   "xkmsd-${V}-linux-${A}${SUFFIX}.sha256"
+            "xkms-kubernetes-kms-${V}-linux-${A}${SUFFIX}" "xkms-kubernetes-kms-${V}-linux-${A}${SUFFIX}.sha256"
           )
-          if [ "${{ matrix.variant }}" = "standard" ]; then
-            files+=("xkey-${V}-linux-${A}" "xkey-${V}-linux-${A}.sha256")
-          fi
           .release-tools/scripts/release-assets.sh upload "${files[@]}"
 
   build-docker:
     name: Build Docker Server Image
     needs: create-release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 75 like build-binaries: a slow GitHub Actions cache export after the
+    # images and manifests are pushed must not cancel a published release.
+    timeout-minutes: 75
+    env:
+      IMAGE_NAME_SERVER: ${{ needs.create-release.outputs.image_owner }}/xkms-server
+      IMAGE_NAME_CLI: ${{ needs.create-release.outputs.image_owner }}/xkms-cli
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -793,10 +835,15 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_SERVER }}
+          # value= names the release tag: on a workflow_dispatch repair the
+          # ref is a branch, and semver read from it gives no tag at all, so
+          # the push had nothing to push. On a tag push it is the same tag.
+          # {{version}} keeps the pre-release suffix, so an alpha tag pushes
+          # <version>; {{major}}.{{minor}} and {{major}} skip pre-releases.
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
+            type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG }}
+            type=semver,pattern={{major}},value=${{ env.RELEASE_TAG }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       - name: Create Dockerfile for server
@@ -838,12 +885,6 @@ jobs:
           COPY go.mod go.sum ./
           COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 
-          # Copy the xkey module files before go mod download (required for
-          # the replace directive: go.mod replaces
-          # github.com/jeremyhahn/go-xkms/xkey with ./xkey, and go mod
-          # download reads that go.mod even though this image never builds
-          # xkey itself).
-          COPY xkey/go.mod xkey/go.sum ./xkey/
 
           # In-house modules resolve from Gitea tags (dependency-resolution.md
           # §6). The fetch token arrives as a BuildKit secret, never a build
@@ -865,7 +906,7 @@ jobs:
 
           RUN CGO_ENABLED=1 GOOS=linux go build \
               -buildvcs=false \
-              -tags="pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost" \
+              -tags="pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,qrdb_vlog" \
               -ldflags="-X main.Version=${VERSION} -X main.GitCommit=${COMMIT} -X main.BuildDate=${DATE} -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -s -w" \
               -o /build/xkmsd \
               ./cmd/xkmsd
@@ -961,7 +1002,7 @@ jobs:
           set -euo pipefail
           CACHE_ARGS=()
           if [ "${{ github.server_url }}" = "https://github.com" ]; then
-            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max")
+            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max,ignore-error=true")
           fi
           .release-tools/scripts/retry.sh --attempts 3 --backoff 20 -- \
             docker buildx build \
@@ -1020,13 +1061,18 @@ jobs:
           secret-files: |
             gomodauth=./gomodauth.env
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
+          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
   build-docker-cli:
     name: Build Docker CLI Image
     needs: create-release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 75 like build-binaries: a slow GitHub Actions cache export after the
+    # images and manifests are pushed must not cancel a published release.
+    timeout-minutes: 75
+    env:
+      IMAGE_NAME_SERVER: ${{ needs.create-release.outputs.image_owner }}/xkms-server
+      IMAGE_NAME_CLI: ${{ needs.create-release.outputs.image_owner }}/xkms-cli
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1074,10 +1120,15 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_CLI }}
+          # value= names the release tag: on a workflow_dispatch repair the
+          # ref is a branch, and semver read from it gives no tag at all, so
+          # the push had nothing to push. On a tag push it is the same tag.
+          # {{version}} keeps the pre-release suffix, so an alpha tag pushes
+          # <version>; {{major}}.{{minor}} and {{major}} skip pre-releases.
           tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
+            type=semver,pattern={{version}},value=${{ env.RELEASE_TAG }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.RELEASE_TAG }}
+            type=semver,pattern={{major}},value=${{ env.RELEASE_TAG }}
             type=raw,value=latest,enable={{is_default_branch}}
 
       # docker build does NOT inherit the job environment
@@ -1105,7 +1156,7 @@ jobs:
           set -euo pipefail
           CACHE_ARGS=()
           if [ "${{ github.server_url }}" = "https://github.com" ]; then
-            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max")
+            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max,ignore-error=true")
           fi
           .release-tools/scripts/retry.sh --attempts 3 --backoff 20 -- \
             docker buildx build \
@@ -1165,7 +1216,7 @@ jobs:
           secret-files: |
             gomodauth=./gomodauth.env
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
+          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
   # Runs whenever the release exists, not only when every matrix leg went
   # green in THIS run (#447): it checks the release for the complete asset
@@ -1174,9 +1225,112 @@ jobs:
   # even though the other legs were uploaded by the previous attempt. The
   # `gh` CLI it used before does not speak to Gitea, so the download was
   # silently empty on every release cut here.
+  # The TypeScript SDK (sdk/ts, @go-xkms/sdk) as a release asset (go-xkms#2993;
+  # handbook gui-projects.md §3/§4). The console project's package.json pins
+  # the SDK by this release URL and its lockfile by the tarball's integrity,
+  # so every tag, alpha included, must carry it. The package `version` is set
+  # to the release version in the job's checkout only -- nothing is committed
+  # back -- and the package is built (dist/ is in its `files`) and packed.
+  # Nothing here publishes to an npm registry: the tarball goes to the
+  # release, through the same idempotent uploader as the binaries.
+  pack-sdk:
+    name: Pack TypeScript SDK
+    needs: create-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_API: ${{ github.api_url }}
+      RELEASE_REPO: ${{ github.repository }}
+      RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.create-release.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ env.RELEASE_TAG }}
+
+      # See build-docker: the tooling comes from the workflow's own commit.
+      - name: Checkout release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+
+      # The repo's one Node pin: scripts/tool-pins.sh, the same NODE_VERSION,
+      # npm and SHA-256 values the devcontainer's node stage installs, each
+      # archive checked against its pin before it is unpacked. No setup
+      # action and no runner-provided Node, so the SDK is packed by the Node
+      # the SDK is developed and tested with.
+      - name: Install the pinned Node and npm
+        run: |
+          set -euo pipefail
+          . .release-tools/scripts/tool-pins.sh
+          if [ "$(uname -m)" != x86_64 ]; then
+            echo "::error::pack-sdk installs the linux-x64 Node pin; this runner is $(uname -m)"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          node_txz="node-${NODE_VERSION}-linux-x64.tar.xz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$node_txz" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}"
+          echo "${NODE_SHA256_LINUX_AMD64}  ${node_txz}" | sha256sum -c -
+          mkdir -p node && tar -xJf "$node_txz" -C node --strip-components=1
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz"
+          echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c -
+          PATH="$RUNNER_TEMP/node/bin:$PATH" npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz"
+          rm -f "$node_txz" "npm-${NPM_VERSION}.tgz"
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
+
+      # npm ci installs exactly the committed lockfile; --ignore-scripts keeps
+      # dependency install scripts out of a release job. `npm pkg set` edits
+      # only this checkout's package.json. The tarball must carry dist/, and
+      # its name must be the one release-assets.sh `sdk` states.
+      - name: Build and pack the SDK at the release version
+        working-directory: sdk/ts
+        run: |
+          set -euo pipefail
+          node --version
+          npm --version
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm pkg set "version=${VERSION}"
+          npm run build
+          # Read every name, then take the first: a `| head -n 1` closes the
+          # pipe while the script still writes, and pipefail fails the step.
+          mapfile -t sdk < <("$GITHUB_WORKSPACE/.release-tools/scripts/release-assets.sh" sdk "$VERSION")
+          tgz="${sdk[0]}"
+          npm pack --pack-destination "$GITHUB_WORKSPACE"
+          cd "$GITHUB_WORKSPACE"
+          if [ ! -f "$tgz" ]; then
+            echo "::error::npm pack did not produce ${tgz}"
+            exit 1
+          fi
+          # List to a file, then search it: `tar | grep -q` closes the pipe at
+          # the first match and pipefail fails the step on tar's write error.
+          tar -tzf "$tgz" > "$RUNNER_TEMP/sdk-tarball.list"
+          if ! grep -qx 'package/dist/index.js' "$RUNNER_TEMP/sdk-tarball.list"; then
+            echo "::error::${tgz} carries no dist/index.js"
+            exit 1
+          fi
+          packed="$(tar -xzOf "$tgz" package/package.json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')"
+          if [ "$packed" != "$VERSION" ]; then
+            echo "::error::${tgz} has version ${packed}, want ${VERSION}"
+            exit 1
+          fi
+          sha256sum "$tgz" > "${tgz}.sha256"
+          cat "${tgz}.sha256"
+
+      # Idempotent on purpose (#447), as build-binaries' upload.
+      - name: Upload the SDK tarball
+        run: |
+          set -euo pipefail
+          mapfile -t files < <(.release-tools/scripts/release-assets.sh sdk "$VERSION")
+          .release-tools/scripts/release-assets.sh upload "${files[@]}"
+
   create-checksums:
     name: Create Master Checksums
-    needs: [create-release, build-binaries]
+    needs: [create-release, build-binaries, pack-sdk]
     # This is the run's terminal state: it runs whatever happened to the
     # build matrix and FAILS naming every expected asset the release lacks,
     # so a release with a missing leg is a red run, never a green-looking
@@ -1226,8 +1380,13 @@ jobs:
       # verify exits 1 naming each absent asset, and only when every asset
       # is present are the master checksums built, so a partial release
       # never publishes a checksums.txt that vouches for less than the set.
-      - name: Verify the release carries every matrix asset
-        run: .release-tools/scripts/release-assets.sh verify "${{ needs.create-release.outputs.version }}"
+      # The SDK tarball pair (pack-sdk) is expected on top of the matrix.
+      - name: Verify the release carries every matrix and SDK asset
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          mapfile -t sdk < <(.release-tools/scripts/release-assets.sh sdk "$V")
+          .release-tools/scripts/release-assets.sh verify "$V" "${sdk[@]}"
 
       - name: Download the per-asset checksums
         run: .release-tools/scripts/release-assets.sh download checksums '*.sha256'
@@ -1279,7 +1438,7 @@ jobs:
               core.info('Release notes already carry the Docker Images section.');
               return;
             }
-            const dockerInfo = `\n\n## Docker Images\n\nMulti-protocol server supporting REST, gRPC, QUIC, and MCP:\n\n- \`ghcr.io/jeremyhahn/xkms-server:${{ needs.create-release.outputs.version }}\`\n\nCLI tool:\n\n- \`ghcr.io/jeremyhahn/xkms-cli:${{ needs.create-release.outputs.version }}\`\n\nAll images support both \`linux/amd64\` and \`linux/arm64\` platforms.\n`;
+            const dockerInfo = `\n\n## Docker Images\n\nMulti-protocol server supporting REST, gRPC, QUIC, and MCP:\n\n- \`ghcr.io/${{ needs.create-release.outputs.image_owner }}/xkms-server:${{ needs.create-release.outputs.version }}\`\n\nCLI tool:\n\n- \`ghcr.io/${{ needs.create-release.outputs.image_owner }}/xkms-cli:${{ needs.create-release.outputs.version }}\`\n\nAll images support both \`linux/amd64\` and \`linux/arm64\` platforms.\n`;
 
             await github.rest.repos.updateRelease({
               owner: context.repo.owner,
@@ -1299,12 +1458,11 @@ jobs:
             echo ""
             echo "- **xkmsctl** - CLI tool"
             echo "- **xkmsd** - Multi-protocol server (REST, gRPC, QUIC, MCP)"
-            echo "- **xkey** - Virtual FIDO2 device (Linux only)"
             echo ""
             echo "### Artifacts Published"
             echo ""
             echo "#### Linux Binaries"
-            echo "- **Standard** (amd64, arm64) - xkmsctl, xkmsd, xkey"
+            echo "- **Standard** (amd64, arm64) - xkmsctl, xkmsd"
             echo "- **FIPS 140-3** (amd64, arm64) - xkmsctl, xkmsd (GOFIPS140=v1.0.0)"
             echo ""
             echo "#### Docker Images"
@@ -1315,10 +1473,10 @@ jobs:
             echo "### Docker Images"
             echo '```bash'
             echo "# Multi-protocol server (REST, gRPC, QUIC, MCP)"
-            echo "docker pull ghcr.io/jeremyhahn/xkms-server:${{ needs.create-release.outputs.version }}"
+            echo "docker pull ghcr.io/${{ needs.create-release.outputs.image_owner }}/xkms-server:${{ needs.create-release.outputs.version }}"
             echo ""
             echo "# CLI tool"
-            echo "docker pull ghcr.io/jeremyhahn/xkms-cli:${{ needs.create-release.outputs.version }}"
+            echo "docker pull ghcr.io/${{ needs.create-release.outputs.image_owner }}/xkms-cli:${{ needs.create-release.outputs.version }}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -1344,6 +1502,7 @@ jobs:
         build-binaries,
         build-docker,
         build-docker-cli,
+        pack-sdk,
         create-checksums,
         announce-release,
       ]
@@ -1389,4 +1548,15 @@ jobs:
       # release is actually complete, independent of which individual jobs
       # in THIS run happened to succeed.
       - name: Verify the published release is complete
-        run: .release-tools/scripts/release-assets.sh verify-complete "${{ needs.create-release.outputs.version }}"
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          mapfile -t sdk < <(.release-tools/scripts/release-assets.sh sdk "$V")
+          .release-tools/scripts/release-assets.sh verify-complete "$V" "${sdk[@]}"
+
+      # What the console project pins by SHA-256 (handbook gui-projects.md
+      # §3/§4): the SDK tarball and the linux-amd64 xkmsd and xkmsctl. Each
+      # is downloaded from the release as published and checked against its
+      # .sha256 asset; a missing, malformed or mismatched one fails the run.
+      - name: Verify the pinned assets against their .sha256
+        run: .release-tools/scripts/release-assets.sh verify-hashes "${{ needs.create-release.outputs.version }}"

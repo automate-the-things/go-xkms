@@ -49,8 +49,18 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/api/quic"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/stretchr/testify/require"
 )
+
+// withFirstAdmin names the shared test first admin on req. A tenant
+// create must carry its first admin, so a test that means to exercise
+// some other field sets these first and leaves that field the only defect.
+func withFirstAdmin(req *admin.CreateTenantRequest) *admin.CreateTenantRequest {
+	req.AdminUsername = testutil.FirstBootTenantAdmin
+	req.AdminKeyFingerprint = testutil.FirstAdminKeyFingerprint()
+	return req
+}
 
 // TestContext provides access to all protocol adapters for integration testing.
 type TestContext struct {

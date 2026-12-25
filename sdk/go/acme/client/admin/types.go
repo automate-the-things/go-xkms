@@ -19,6 +19,7 @@
 package admin
 
 import (
+	"bytes"
 	"encoding/json"
 	"strconv"
 	"time"
@@ -115,6 +116,11 @@ type CreateTenantRequest struct {
 	ID       string              `json:"id"`
 	Name     string              `json:"name"`
 	Settings *TenantSettingsInfo `json:"settings,omitempty"`
+	// AdminUsername and AdminKeyFingerprint name the tenant's first admin
+	// (required): the key fingerprint is the lowercase hex SHA-256 of the
+	// admin key's DER SubjectPublicKeyInfo.
+	AdminUsername       string `json:"admin_username"`
+	AdminKeyFingerprint string `json:"admin_key_fingerprint"`
 }
 
 // UpdateTenantRequest contains parameters for updating a tenant.
@@ -124,8 +130,7 @@ type UpdateTenantRequest struct {
 }
 
 // UpdateTenantStatusRequest contains parameters for updating a tenant's status.
-// The admin client refuses the set with ErrTenantStatusUnsupported until
-// go-qrdb carries a tenant status.
+// Status is a go-qrdb tenant status: active, suspended or disabled.
 type UpdateTenantStatusRequest struct {
 	Status string `json:"status"`
 }
@@ -156,8 +161,8 @@ type UpdateIntermediateCAStatusRequest struct {
 type ListTenantsRequest struct {
 	Page    int `json:"page,omitempty"`
 	PerPage int `json:"per_page,omitempty"`
-	// Status filters by tenant status; a non-empty value is refused with
-	// ErrTenantStatusUnsupported until go-qrdb carries a tenant status.
+	// Status filters on the go-qrdb tenant status (active, suspended or
+	// disabled); the server refuses an unknown value as invalid input.
 	Status string `json:"status,omitempty"`
 }
 
@@ -186,6 +191,21 @@ type EABInfo struct {
 	UsedAt            *time.Time        `json:"used_at,omitempty"`
 	ExpiresAt         *time.Time        `json:"expires_at,omitempty"`
 	Metadata          map[string]string `json:"metadata,omitempty"`
+}
+
+// UnmarshalJSON decodes AccountID from a JSON number or, as protojson writes
+// a uint64 over gRPC, a quoted string.
+func (e *EABInfo) UnmarshalJSON(data []byte) error {
+	type plain EABInfo
+	wire := struct {
+		*plain
+		AccountID FlexUint64 `json:"account_id"`
+	}{plain: (*plain)(e), AccountID: FlexUint64(e.AccountID)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	e.AccountID = uint64(wire.AccountID)
+	return nil
 }
 
 // EABDeviceInfo represents device information in EAB responses.
@@ -372,8 +392,12 @@ type AccountInfo struct {
 // quoted strings (protojson encodes uint64 as strings per proto3 spec).
 type FlexUint64 uint64
 
-// UnmarshalJSON handles both "123" and 123.
+// UnmarshalJSON handles both "123" and 123, and leaves f as it was on a
+// JSON null, as encoding/json does for a plain uint64.
 func (f *FlexUint64) UnmarshalJSON(data []byte) error {
+	if string(bytes.TrimSpace(data)) == "null" {
+		return nil
+	}
 	var n uint64
 	if err := json.Unmarshal(data, &n); err == nil {
 		*f = FlexUint64(n)
@@ -426,6 +450,23 @@ type OrderInfo struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+// UnmarshalJSON decodes ID and AccountID from JSON numbers or, as protojson
+// writes a uint64 over gRPC, quoted strings.
+func (o *OrderInfo) UnmarshalJSON(data []byte) error {
+	type plain OrderInfo
+	wire := struct {
+		*plain
+		ID        FlexUint64 `json:"id"`
+		AccountID FlexUint64 `json:"account_id"`
+	}{plain: (*plain)(o), ID: FlexUint64(o.ID), AccountID: FlexUint64(o.AccountID)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	o.ID = uint64(wire.ID)
+	o.AccountID = uint64(wire.AccountID)
+	return nil
+}
+
 // ListOrdersRequest contains parameters for listing orders.
 type ListOrdersRequest struct {
 	Page      int    `json:"page,omitempty"`
@@ -454,6 +495,32 @@ type CAStatus struct {
 	SignatureAlgo  string    `json:"signature_algorithm"`
 	RootCA         string    `json:"root_ca"`
 	IntermediateCA string    `json:"intermediate_ca,omitempty"`
+}
+
+// UnmarshalJSON reads signature_algorithm, the name xkmsd's REST routes
+// send, and falls back to signature_algo, the proto field name the gRPC and
+// MCP transports carry (api/proto/admin/v1's CAStatus).
+func (s *CAStatus) UnmarshalJSON(data []byte) error {
+	// Decoding through a pointer to the receiver leaves the fields the
+	// document does not carry, and all of them on null, as they were.
+	type plain CAStatus
+	wire := struct {
+		*plain
+		SignatureAlgo      *string `json:"signature_algorithm"`
+		ProtoSignatureAlgo *string `json:"signature_algo"`
+	}{plain: (*plain)(s)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	switch {
+	case wire.SignatureAlgo != nil && *wire.SignatureAlgo != "":
+		s.SignatureAlgo = *wire.SignatureAlgo
+	case wire.ProtoSignatureAlgo != nil:
+		s.SignatureAlgo = *wire.ProtoSignatureAlgo
+	case wire.SignatureAlgo != nil:
+		s.SignatureAlgo = *wire.SignatureAlgo
+	}
+	return nil
 }
 
 // CAStats represents CA statistics.

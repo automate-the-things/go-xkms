@@ -200,7 +200,7 @@ func isUserVerificationAuthType(authType int) bool {
 }
 
 // RequirePerUseUserAuth enforces the phone-verify-user key policy
-// (xkey/docs/phone-hsm/engineering.md step 5): the TEE enforces
+// (go-xkey/docs/phone-hsm/engineering.md step 5): the TEE enforces
 // userAuthType BIOMETRIC with no authTimeout and no allowWhileOnBody, so
 // every signature needs a fresh biometric, and neither list carries
 // noAuthRequired. Any other policy returns ErrUserAuthNotPerUse.

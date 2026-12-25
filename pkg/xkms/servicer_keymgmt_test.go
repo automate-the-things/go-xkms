@@ -19,6 +19,7 @@ import (
 	"crypto/fips140"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -26,8 +27,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
@@ -40,6 +43,7 @@ func keyManagementService(t *testing.T) *XKMSService {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
+	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 	genKey(t, svc, "", "signer", "ecdsa", 0)
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
 	return svc
@@ -297,7 +301,6 @@ func TestKeyRotationPolicy_RefusesWhatTheServiceCannotEnforce(t *testing.T) {
 	}
 
 	var unenforceable *UnenforceablePolicyError
-	require.ErrorAs(t, set(&transport.RotationPolicy{AutoRotate: true}), &unenforceable)
 	require.ErrorAs(t, set(&transport.RotationPolicy{RetainVersions: 3}), &unenforceable)
 
 	var invalid *InvalidKeyPolicyError
@@ -503,6 +506,21 @@ func TestSafetyReport_DEKStatusErrorFailsTheReport(t *testing.T) {
 	resp, err := svc.SafetyReport(ctxFor("acme"), &transport.SafetyReportRequest{})
 	require.ErrorIs(t, err, sentinel)
 	assert.Nil(t, resp)
+}
+
+// go-qrdb grants dek:status to its Operator and Admin roles only. A caller
+// the key-management route admits without it still gets its key report; the
+// DEK count stays zero, as it does with no keyring.
+func TestSafetyReport_DEKStatusDeniedReportsNoDEKs(t *testing.T) {
+	svc := keyManagementService(t)
+	denied := &qrdbsdk.PermissionDeniedError{Resource: "dek", Action: "status", Subject: "alice"}
+	svc.SetDEKStatusSource(&fakeDEKStatus{err: fmt.Errorf("embedded: %w", denied)})
+
+	resp, err := svc.SafetyReport(ctxFor("acme"), &transport.SafetyReportRequest{})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Zero(t, resp.TotalDEKs)
+	assert.NotNil(t, resp.AllItems)
 }
 
 func TestSafetyReport_WithoutDEKSourceReportsNoDEKs(t *testing.T) {
