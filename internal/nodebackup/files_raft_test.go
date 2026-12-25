@@ -18,6 +18,8 @@ package nodebackup
 import (
 	"context"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -52,5 +54,17 @@ func TestInventory_ClusterCACache(t *testing.T) {
 	defer cancel()
 	_, err := server.StartHostNode(server.HostNodeConfig{Config: cfg, BootContext: ctx})
 	require.Error(t, err)
-	assert.DirExists(t, filepath.Join(dataDir, "cluster-ca"))
+
+	info, err := os.Lstat(filepath.Join(dataDir, "cluster-ca"))
+	require.NoError(t, err)
+	row, ok, err := lookup(fs.FileInfoToDirEntry(info))
+	require.NoError(t, err)
+	require.True(t, ok, "cluster-ca has an Inventory row")
+	assert.Equal(t, Entry{Name: "cluster-ca", Class: Regenerated, Dir: true}, row)
+
+	// The directory as a whole is refused: the clustered store beside the
+	// cache is not one the standalone backup answers for.
+	_, err = Collect(dataDir)
+	var unknown *UnknownEntryError
+	require.ErrorAs(t, err, &unknown)
 }
