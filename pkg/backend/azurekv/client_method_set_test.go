@@ -68,10 +68,12 @@ func TestClientWithExportedMethodSetOnly(t *testing.T) {
 	plantKey(t, vault, external.CN, nil)
 	require.ErrorIs(t, b.AdoptKey(ctx, external, nil), backend.ErrNotSupported)
 	require.Empty(t, vault.keys[external.CN].tags, "a refused adoption writes no tag")
-	_, err = storage.GetKey(ctx, keyStorage, external.CN)
-	require.Error(t, err, "a refused adoption writes no record")
+	_, err = storage.GetKey(ctx, keyStorage, vaultName(external))
+	require.ErrorIs(t, err, storage.ErrNotFound, "a refused adoption writes no record")
 
+	version := vault.keys[vaultName(own)].version
 	require.ErrorIs(t, b.RotateKey(ctx, own), backend.ErrNotSupported)
+	require.Equal(t, version, vault.keys[vaultName(own)].version, "a refused rotation makes no version")
 
 	sym := &types.KeyAttributes{
 		CN:                 "main-set-secret",

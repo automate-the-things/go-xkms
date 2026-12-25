@@ -372,8 +372,8 @@ func (b *Backend) Capabilities() types.Capabilities {
 	caps.SymmetricEncryption = true // Supported via Secrets API
 	caps.Import = true              // Supported via ImportKey API
 	caps.Export = false             // Azure KV does not allow key extraction for security
-	// RotateKey makes a new key version, or a new secret version for a
-	// symmetric key, and never deletes the key it rotates.
+	// RotateKey makes a new key version and never deletes the key it
+	// rotates. A symmetric key held in a secret is refused rotation.
 	caps.KeyRotation = true
 	caps.SecurityLevel = types.SecurityLevelMedium
 	// getKeyParameters creates the RSA sizes in rsaKeySizes and the curves
@@ -467,11 +467,6 @@ func (b *Backend) Save(attrs *types.KeyAttributes, data []byte, extension types.
 	return nil
 }
 
-// checkSave refuses a Save of data as the metadata record of attrs that
-// would change whose key the record lists it as (go-xkms#3292): the record
-// is the caller's own (its name carries the owner hash) and only a cache for
-// ListKeys, but only key creation writes its tenant_id and tenant_bound.
-// From a tenant, data that is not a JSON object is refused as well.
 // getRecord reads the metadata record stored under name. The file and
 // Pebble stores answer an absent key with no data and no error
 // (pkg/storage/constructors.go); getRecord answers it with
@@ -486,6 +481,11 @@ func (b *Backend) getRecord(ctx context.Context, name string) ([]byte, error) {
 	return data, err
 }
 
+// checkSave refuses a Save of data as the metadata record of attrs that
+// would change whose key the record lists it as (go-xkms#3292): the record
+// is the caller's own (its name carries the owner hash) and only a cache for
+// ListKeys, but only key creation writes its tenant_id and tenant_bound.
+// From a tenant, data that is not a JSON object is refused as well.
 func (b *Backend) checkSave(ctx context.Context, attrs *types.KeyAttributes, data []byte) error {
 	// A tenant writes a record only for a key or secret it owns in the
 	// vault: the owner is read from the object, never from the record.
@@ -651,8 +651,9 @@ func (b *Backend) Close() error {
 		b.client = nil
 	}
 	// SecretsClient has no Close method -- *azsecrets.Client requires none --
-	// so only the reference is dropped, which is what makes initSecretsClient
-	// re-create a real client if this Backend is reused after Close.
+	// so only the reference is dropped. initSecretsClient builds a real client
+	// again if this Backend is reused after Close, unless its clients were
+	// injected (keysOnly): it then refuses.
 	b.secretsClient = nil
 
 	return nil
@@ -660,7 +661,9 @@ func (b *Backend) Close() error {
 
 // CreateKey creates a new Azure Key Vault key with the specified attributes.
 // Returns the key ID of the created key.
-// This operation is idempotent - if the key already exists, it returns the existing key ID.
+// It only ever creates: a name the vault or the metadata store already holds is
+// refused with ErrKeyAlreadyExists, or with ErrKeyNotAdopted when the object of
+// the name carries no go-xkms tag.
 func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	if attrs == nil {
 		return "", &errs.Message{Msg: "attributes cannot be nil"}
@@ -1653,15 +1656,23 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 }
 
 // RotateKey rotates/updates a key identified by attrs.
-// For Azure Key Vault, this uses the RotateKey API to create a new key version;
-// a symmetric key, held in a secret, gets a new secret version. Neither
-// deletes the key being rotated.
+// For Azure Key Vault, this uses the RotateKey API to create a new key version,
+// for an oct (symmetric) key as for an asymmetric one, and never deletes the
+// key being rotated. A symmetric key held in a secret is refused with
+// ErrUnsupportedOperation (refuseSecretRotation).
 func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return &errs.Message{Msg: "attributes cannot be nil"}
 	}
 
 	if err := b.initClient(ctx); err != nil {
+		return err
+	}
+
+	// A rotation of this caller's whose tags were not written is finished
+	// first, for every kind of key: its new version carries no owner, so
+	// the owner checks below would refuse it (go-xkms#3292).
+	if done, err := b.finishRotation(ctx, attrs); done || err != nil {
 		return err
 	}
 
@@ -1682,12 +1693,7 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		}
 	}
 
-	// Only the owner's tenant rotates a key (go-xkms#3322). A rotation of
-	// this caller's whose tags were not written is finished first: its new
-	// version carries no owner, so the check would refuse it.
-	if done, err := b.finishRotation(ctx, attrs); done || err != nil {
-		return err
-	}
+	// Only the owner's tenant rotates a key (go-xkms#3322).
 	name, err := b.checkTenant(ctx, attrs)
 	if err != nil {
 		return err
@@ -1722,7 +1728,8 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 	}
 	if _, err := updater.UpdateKey(ctx, name, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(resp.Tags, attrs.TenantID)}, nil); err != nil {
 		// The new version is the owner's, made by this call after the
-		// owner check: a retry by the owner tags this exact version.
+		// owner check: a retry by the owner tags this exact version, and
+		// after a restart AdoptKey does (finishUntaggedVersion).
 		b.untagged.Store(rotationKey(attrs), pendingRotation{name: name, version: version})
 		return &errs.Wrapped{Msg: "failed to tag the rotated key", Err: err}
 	}
@@ -2039,7 +2046,11 @@ func parsePublicKey(pubKeyBytes []byte) (crypto.PublicKey, error) {
 // (adoptSymmetric). Every kind keeps its name and its material; the record
 // names the vault name it is under. A non-nil expected public key is compared
 // with the public key of the version adopted before the tag write: a
-// mismatch is ErrAdoptedKeyMismatch and nothing is written.
+// mismatch is ErrAdoptedKeyMismatch and nothing is written. A symmetric key
+// has no public key: a non-nil expected is refused for it with
+// backend.ErrNotSupported.
+// AdoptKey also finishes a rotation whose new version got no owner tags, for
+// the tenant that owns the version before it (finishUntaggedVersion).
 func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expected crypto.PublicKey) error {
 	if attrs == nil {
 		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "attributes cannot be nil"}
@@ -2051,6 +2062,9 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 		return err
 	}
 	if attrs.IsSymmetric() {
+		if expected != nil {
+			return &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("adopt: symmetric key %q has no public key to compare with the expected one", attrs.CN)}
+		}
 		return b.adoptSymmetric(ctx, attrs)
 	}
 
@@ -2063,13 +2077,10 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 		return err
 	}
 
-	// The tenant already has a key of this CN under its owner-hash name.
-	ownName := vaultName(attrs)
-	own, err := b.client.GetKey(ctx, ownName, "", nil)
-	if found, err := vaultKeyFound(ownName, own, err); err != nil {
+	// The tenant already has a key of this CN under its owner-hash name:
+	// only an interrupted rotation of it is left to finish.
+	if found, err := b.adoptOwnName(ctx, attrs, expected); found || err != nil {
 		return err
-	} else if found {
-		return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN}
 	}
 	// A key and a secret share one name and one metadata record, as on
 	// create and on symmetric adoption: a secret under either name refuses

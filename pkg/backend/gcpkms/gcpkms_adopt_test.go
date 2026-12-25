@@ -169,6 +169,14 @@ func TestAdoptKey_SymmetricKey(t *testing.T) {
 	require.Error(t, err, "an existing key of the name is never replaced")
 	require.Len(t, client.keys, 1)
 
+	// A symmetric key has no public key to compare: an expected one is
+	// refused, and nothing is written.
+	public, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	require.ErrorIs(t, b.AdoptKey(ctx, attrs, public.Public()), backend.ErrNotSupported)
+	_, err = b.GetSymmetricKey(ctx, attrs)
+	require.ErrorIs(t, err, ErrKeyNotAdopted, "a refused adoption leaves the key unadopted")
+
 	require.NoError(t, b.AdoptKey(ctx, attrs, nil))
 	_, err = b.GetSymmetricKey(ctx, attrs)
 	require.NoError(t, err)

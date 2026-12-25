@@ -1164,7 +1164,9 @@ var _ types.KeyAdopter = (*Backend)(nil)
 // labels) and the record GenerateRSA or GenerateECDSA would have written. It
 // never creates a key. A non-nil expected public key is compared with the
 // public key of the version every use selects before the label write: a
-// mismatch is ErrAdoptedKeyMismatch and nothing is written.
+// mismatch is ErrAdoptedKeyMismatch and nothing is written. A symmetric key
+// has no public key: a non-nil expected is refused for it with
+// backend.ErrNotSupported.
 func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expected crypto.PublicKey) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
@@ -1187,6 +1189,9 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expe
 	)
 	switch {
 	case attrs.IsSymmetric():
+		if expected != nil {
+			return &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("adopt: symmetric key %q has no public key to compare with the expected one", attrs.CN)}
+		}
 		// Cloud KMS holds every symmetric key as GOOGLE_SYMMETRIC_ENCRYPTION
 		// (AES-256-GCM); GenerateSymmetricKey makes no other.
 		wantPurpose = kmspb.CryptoKey_ENCRYPT_DECRYPT

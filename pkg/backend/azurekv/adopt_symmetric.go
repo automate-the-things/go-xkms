@@ -17,6 +17,7 @@ package azurekv
 
 import (
 	"context"
+	"crypto"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -51,11 +52,8 @@ func (b *Backend) adoptSymmetric(ctx context.Context, attrs *types.KeyAttributes
 	} else if !isNotFound(err) {
 		return &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to look up secret %q", own), Cause: err}
 	}
-	ownKey, err := b.client.GetKey(ctx, own, "", nil)
-	if found, err := vaultKeyFound(own, ownKey, err); err != nil {
+	if found, err := b.adoptOwnName(ctx, attrs, nil); found || err != nil {
 		return err
-	} else if found {
-		return &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN}
 	}
 
 	resp, err := b.secretsClient.GetSecret(ctx, attrs.CN, "", nil)
@@ -116,6 +114,94 @@ func (b *Backend) adoptSymmetric(ctx context.Context, attrs *types.KeyAttributes
 	return b.saveAdoptedRecord(ctx, attrs, metadata)
 }
 
+// adoptOwnName answers an adoption of a CN the tenant already has a key of,
+// under its owner-hash name. found is false when it has none. A key whose
+// rotation was interrupted before the owner tags were written is finished
+// (finishUntaggedVersion); any other is ErrKeyAlreadyExists.
+func (b *Backend) adoptOwnName(ctx context.Context, attrs *types.KeyAttributes, expected crypto.PublicKey) (found bool, err error) {
+	name := vaultName(attrs)
+	latest, err := b.client.GetKey(ctx, name, "", nil)
+	found, err = vaultKeyFound(name, latest, err)
+	if err != nil || !found {
+		return false, err
+	}
+	done, err := b.finishUntaggedVersion(ctx, attrs, name, latest, expected)
+	if err == nil && !done {
+		err = &errs.Detail{Err: ErrKeyAlreadyExists, Detail: attrs.CN}
+	}
+	return true, err
+}
+
+// finishUntaggedVersion writes the owner tags on latest, the current version
+// of the key name, when RotateKey made it and could not tag it. The proof is
+// in the vault: the version the record names, an earlier one of the same key,
+// carries the tags of attrs' tenant. The record only says which version to
+// read. done is false, and nothing is written, when latest carries a tag of
+// ours or no earlier version proves the owner (go-xkms#3292).
+func (b *Backend) finishUntaggedVersion(ctx context.Context, attrs *types.KeyAttributes, name string, latest azkeys.GetKeyResponse, expected crypto.PublicKey) (done bool, err error) {
+	if latest.Tags[managedTag] != nil || latest.Tags[ownerTag] != nil || isOctKey(latest.Key) != attrs.IsSymmetric() {
+		return false, nil
+	}
+	version, err := parseKeyVersion(*latest.Key.KID)
+	if err != nil {
+		return false, err
+	}
+	data, err := b.getRecord(ctx, vaultName(attrs))
+	switch {
+	case errors.Is(err, storage.ErrNotFound):
+		return false, nil
+	case err != nil:
+		return false, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read the record of %q", attrs.CN), Cause: err}
+	}
+	var record struct {
+		KeyID azkeys.ID `json:"key_id"`
+	}
+	if json.Unmarshal(data, &record) != nil {
+		return false, nil
+	}
+	recorded, err := parseKeyVersion(record.KeyID)
+	if err != nil || recorded == version {
+		return false, nil
+	}
+	earlier, err := b.client.GetKey(ctx, name, recorded, nil)
+	if found, err := vaultKeyFound(name, earlier, err); err != nil || !found {
+		return false, err
+	}
+	if checkOwnerTags("key", name, earlier.Tags, attrs) != nil {
+		return false, nil
+	}
+	if latest.Attributes != nil && latest.Attributes.Enabled != nil && !*latest.Attributes.Enabled {
+		return false, &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is disabled", attrs.CN)}
+	}
+	if expected != nil {
+		pubKeyBytes, err := b.client.GetPublicKey(ctx, name, version)
+		if err != nil {
+			return false, &errs.Wrapped{Msg: "failed to get public key", Err: err}
+		}
+		publicKey, err := parsePublicKey(pubKeyBytes)
+		if err != nil {
+			return false, err
+		}
+		if !publicKeyMatches(publicKey, expected) {
+			return false, &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s does not hold the expected public key", attrs.CN)}
+		}
+	}
+	updater, err := b.keyTagUpdater("adopt")
+	if err != nil {
+		return false, err
+	}
+	if _, err := updater.UpdateKey(ctx, name, version, azkeys.UpdateKeyParameters{Tags: withOwnerTags(latest.Tags, attrs.TenantID)}, nil); err != nil {
+		return false, &errs.Wrapped{Msg: "failed to tag the rotated key", Err: err}
+	}
+	b.untagged.Delete(rotationKey(attrs))
+	return true, nil
+}
+
+// isOctKey reports whether key is a symmetric (oct) Key Vault key.
+func isOctKey(key *azkeys.JSONWebKey) bool {
+	return key != nil && key.Kty != nil && (*key.Kty == azkeys.KeyTypeOct || *key.Kty == azkeys.KeyTypeOctHSM)
+}
+
 // adoptOctKey adopts an oct (symmetric) Key Vault key of the bare name
 // attrs.CN. With no such key it returns backend.ErrKeyNotFound.
 func (b *Backend) adoptOctKey(ctx context.Context, attrs *types.KeyAttributes) error {
@@ -141,8 +227,12 @@ func (b *Backend) adoptOctKey(ctx context.Context, attrs *types.KeyAttributes) e
 	if resp.Attributes != nil && resp.Attributes.Enabled != nil && !*resp.Attributes.Enabled {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is disabled", attrs.CN)}
 	}
-	if resp.Key.Kty == nil || (*resp.Key.Kty != azkeys.KeyTypeOct && *resp.Key.Kty != azkeys.KeyTypeOctHSM) {
+	if !isOctKey(resp.Key) {
 		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is not a symmetric key", attrs.CN)}
+	}
+	// The size is checked when the service reports one.
+	if want := attrs.SymmetricAlgorithm.KeySize(); want != 0 && resp.Attributes != nil && resp.Attributes.KeySize != nil && int(*resp.Attributes.KeySize) != want {
+		return &errs.Detail{Err: ErrAdoptedKeyMismatch, Detail: fmt.Sprintf("key %s is a %d-bit key, want %d", attrs.CN, *resp.Attributes.KeySize, want)}
 	}
 	if !finish {
 		updater, err := b.keyTagUpdater("adopt")
@@ -167,9 +257,6 @@ func (b *Backend) adoptOctKey(ctx context.Context, attrs *types.KeyAttributes) e
 	return b.saveAdoptedRecord(ctx, attrs, metadata)
 }
 
-// saveAdoptedRecord binds metadata to attrs.TenantID and writes it as the
-// record of attrs, at vaultName(attrs), where every record of the tenant's
-// name lives.
 // adoptionUnfinished reports whether an object that already carries owner
 // tags is this tenant's adoption stopped after its tags were written: the
 // tags name the requesting tenant, and the adopted record is missing or the
@@ -209,6 +296,9 @@ func (b *Backend) adoptionUnfinished(ctx context.Context, attrs *types.KeyAttrib
 	return true, nil
 }
 
+// saveAdoptedRecord binds metadata to attrs.TenantID and writes it as the
+// record of attrs, at vaultName(attrs), where every record of the tenant's
+// name lives.
 func (b *Backend) saveAdoptedRecord(ctx context.Context, attrs *types.KeyAttributes, metadata map[string]interface{}) error {
 	bindTenant(metadata, attrs.TenantID)
 	data, err := json.Marshal(metadata)

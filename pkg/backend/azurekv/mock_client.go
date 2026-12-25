@@ -361,6 +361,7 @@ func (m *MockKeyVaultClient) GetKey(ctx context.Context, name, version string, o
 				},
 				Attributes: &azkeys.KeyAttributes{
 					Enabled: &enabled,
+					KeySize: mock.keySize,
 				},
 				Tags: tags,
 			},
