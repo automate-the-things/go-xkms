@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/withdrawals"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/rootsnapshot"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
@@ -584,6 +585,17 @@ type Option func(*Appraiser)
 // quarantine (the synced purpose) or has removed (a tombstone that keeps its
 // fingerprint) anchors no attestation key, and a store error fails the
 // appraisal.
+//
+// A *truststore.DAOStore, or a store with a method
+//
+//	PlatformRootSnapshot(ctx context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error)
+//
+// is read as one snapshot, and the result names the signed trust-root
+// lists it was judged by. A truststore.RootListPositioner (an adapter
+// embedding a DAOStore) is read with its positions on both sides of its
+// withdrawals; an unreadable or unsettled position fails the appraisal.
+// Any other PlatformRootLister is read apart (see listedWithdrawals) and
+// names no list. A store whose roots move, or that holds lists, adds it.
 func WithPlatformRoots(roots truststore.PlatformRootLister) Option {
 	return func(a *Appraiser) {
 		a.platformRoots = roots
@@ -1111,14 +1123,19 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		AppraisedAt: now.UTC(), ReferenceValues: req.ReferenceValues,
 	}
 
-	akKey, akLeaf, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now, result)
+	// withdrawn is the one read of the platform trust-root store the AK
+	// check judged by and result.TrustRootLists reports: the root class is
+	// read from the same snapshot, never from a second read a list update
+	// could have moved.
+	var withdrawn map[string]struct{}
+	akKey, akLeaf, akCheck, anchor, err := a.appraiseAKCertificate(ctx, tenant, req.AKCertificatePEM, now, result, &withdrawn)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
 	result.Checks = append(result.Checks, akCheck)
 	result.TrustAnchor = anchor
 	if akLeaf != nil && akCheck.Outcome == AppraisalPass {
-		rootClass, err := a.rootClass(ctx, tenant, akLeaf, req.EKCertificatePEM, now)
+		rootClass, err := a.rootClass(ctx, tenant, akLeaf, req.EKCertificatePEM, now, withdrawn)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -1320,7 +1337,7 @@ func CheckIMALogAcknowledged(req *AppraiseQuoteRequest, result *AttestationResul
 
 // appraiseAKCertificate chains the AK certificate to the tenant's ak-root
 // endorsements. It returns the certified key when the check passes.
-func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult) (crypto.PublicKey, *x509.Certificate, AppraisalCheck, string, error) {
+func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, chainPEM []byte, now time.Time, result *AttestationResult, withdrawnOut *map[string]struct{}) (crypto.PublicKey, *x509.Certificate, AppraisalCheck, string, error) {
 	if len(chainPEM) == 0 {
 		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no attestation key certificate in evidence"), "", nil
 	}
@@ -1331,11 +1348,12 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 	if len(roots) == 0 {
 		return nil, nil, absentCheck(AppraisalCheckAKCertificate, "no ak-root endorsement is stored; the attestation key certificate cannot be chained"), "", nil
 	}
-	withdrawn, positions, err := a.withdrawnPlatformRoots()
+	withdrawn, positions, err := a.withdrawnPlatformRoots(ctx)
 	if err != nil {
 		return nil, nil, AppraisalCheck{}, "", err
 	}
 	result.TrustRootLists = positions
+	*withdrawnOut = withdrawn
 	pool := x509.NewCertPool()
 	anchors := make(map[string]string, len(roots))
 	anchored, skipped := 0, 0
@@ -1385,7 +1403,7 @@ func (a *Appraiser) appraiseAKCertificate(ctx context.Context, tenant string, ch
 // endorsement intermediates is platform-rooted, read before any ek-root;
 // one under a tenant's ek-root (a TPM manufacturer's CA) hardware-rooted. Anything else,
 // and an AK with no EK tied to it, has no class.
-func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certificate, ekPEM []byte, now time.Time) (claims.RootClass, error) {
+func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certificate, ekPEM []byte, now time.Time, withdrawn map[string]struct{}) (claims.RootClass, error) {
 	if evidence.HasVirtualTPMPolicy(ak) {
 		return claims.RootVirtual, nil
 	}
@@ -1401,11 +1419,8 @@ func (a *Appraiser) rootClass(ctx context.Context, tenant string, ak *x509.Certi
 	}
 	// The platform trust-root store is authoritative over the endorsement
 	// intermediate as over the ek-roots: one it holds in quarantine or has
-	// removed establishes nothing.
-	withdrawn, _, err := a.withdrawnPlatformRoots()
-	if err != nil {
-		return "", err
-	}
+	// removed establishes nothing. withdrawn is the snapshot the AK check
+	// read, so the class is judged by the lists the result reports.
 	// Nor does one establish anything as a supplied intermediate: a path
 	// through a withdrawn certificate is no path, whichever root it ends at.
 	chain = withoutWithdrawn(chain, withdrawn)
@@ -1580,51 +1595,172 @@ func permanentIdentifier(cert *x509.Certificate) (id string, ok bool) {
 // an exported method: the SDK aliases Appraiser, and the SPEC names no
 // public operation that enumerates the withdrawn fingerprints.
 func init() {
-	withdrawals.Register(func(appraiser any) (map[string]struct{}, error) {
+	withdrawals.Register(func(ctx context.Context, appraiser any) (withdrawals.Snapshot, error) {
 		a, ok := appraiser.(*Appraiser)
 		if !ok || a == nil {
-			return nil, fmt.Errorf("withdrawals: %T is no appraisal appraiser", appraiser)
+			return withdrawals.Snapshot{}, fmt.Errorf("withdrawals: %T is no appraisal appraiser", appraiser)
 		}
-		withdrawn, _, err := a.withdrawnPlatformRoots()
-		return withdrawn, err
+		withdrawn, positions, err := a.withdrawnPlatformRoots(ctx)
+		if err != nil {
+			return withdrawals.Snapshot{}, err
+		}
+		return withdrawals.Snapshot{Owner: a, Withdrawn: withdrawn, Positions: positions}, nil
 	})
 }
 
 // withdrawnPlatformRoots returns the fingerprints the platform trust-root
 // store holds in quarantine or has removed, read afresh on each appraisal
-// so a withdrawal takes effect at once. With no store configured it
-// returns none.
-func (a *Appraiser) withdrawnPlatformRoots() (map[string]struct{}, []truststore.RootListPosition, error) {
+// so a withdrawal takes effect at once, and the positions of the root
+// lists those withdrawals come from. With no store configured it returns
+// none.
+//
+// The positions must name the lists the withdrawals were taken from: a
+// newer list may restore a root an older one withdrew, so a position read
+// apart from the withdrawals could report a list the verdict was not
+// judged by. A store that can is read once, as one snapshot (the
+// trust-root store's own reader through rootsnapshot, or a store's own
+// PlatformRootSnapshot method). A list-aware store without one is read by
+// positionedWithdrawals; a plain PlatformRootLister is read by
+// listedWithdrawals and reports no positions.
+func (a *Appraiser) withdrawnPlatformRoots(ctx context.Context) (map[string]struct{}, []truststore.RootListPosition, error) {
 	if a.platformRoots == nil {
 		return nil, nil, nil
 	}
-	// The list positions are read first: a list applied after this read
-	// only withdraws more, so the appraisal never reports a position newer
-	// than the withdrawals it judged by.
-	var positions []truststore.RootListPosition
-	if positioner, ok := a.platformRoots.(truststore.RootListPositioner); ok {
-		held, err := positioner.RootListPositions()
-		if err != nil {
-			return nil, nil, &StoreError{Op: "list", Key: "platform trust-root list positions", Err: err}
-		}
-		positions = held
+	// An appraisal that is one step of a larger one (the vTPM appraisal's
+	// VM quote) judges by the snapshot its other steps were judged by.
+	if snap, ok := withdrawals.SnapshotFor(ctx, a); ok {
+		positions, _ := snap.Positions.([]truststore.RootListPosition)
+		return snap.Withdrawn, positions, nil
 	}
-	certs, err := a.platformRoots.CertificatesByPurpose(truststore.PurposeSynced)
+	var (
+		quarantined, removed []string
+		positions            []truststore.RootListPosition
+		err                  error
+	)
+	switch roots := a.platformRoots.(type) {
+	case *truststore.DAOStore:
+		var snap rootsnapshot.Snapshot[truststore.RootListPosition]
+		snap, err = rootsnapshot.Read[truststore.RootListPosition](ctx, roots)
+		quarantined, removed, positions = snap.Quarantined, snap.Removed, snap.Positions
+	case platformRootSnapshotter:
+		quarantined, removed, positions, err = roots.PlatformRootSnapshot(ctx)
+	case truststore.RootListPositioner:
+		// A list-aware store without a snapshot method (an adapter
+		// embedding *truststore.DAOStore): its withdrawals are judged by
+		// its lists, so the verdict reports their positions, read on both
+		// sides of the withdrawals.
+		quarantined, removed, positions, err = positionedWithdrawals(ctx, a.platformRoots, roots)
+	default:
+		quarantined, removed, err = listedWithdrawals(roots)
+	}
 	if err != nil {
 		return nil, nil, &StoreError{Op: "list", Key: "platform trust roots", Err: err}
 	}
-	removed, err := a.platformRoots.RemovedFingerprints()
-	if err != nil {
-		return nil, nil, &StoreError{Op: "list", Key: "removed platform trust roots", Err: err}
+	return withdrawnSet(quarantined, removed), positions, nil
+}
+
+// platformRootSnapshotter is a platform trust-root store that reads its
+// quarantined roots, withdrawals and list positions together (as
+// rootsnapshot.Read reads a DAOStore). A store of any package implements it
+// with public types: the fingerprints of the quarantined roots, those of
+// the roots withdrawn for the attestation-key judgement, and the positions
+// of the lists held, sorted by purpose, all read from one state of the
+// store.
+type platformRootSnapshotter interface {
+	PlatformRootSnapshot(ctx context.Context) (quarantined, removed []string, positions []truststore.RootListPosition, err error)
+}
+
+// listedWithdrawals reads the withdrawals of a store that has no snapshot
+// method: the quarantine, then the removals, then the quarantine again. A
+// root withdrawn throughout the read that moves once between the
+// quarantine and the removals is in one of the three reads, whichever way
+// it moves. A root moving back and forth during one read can still be
+// missed: a store whose roots can is read through PlatformRootSnapshot
+// instead.
+// maxPositionedReads bounds the reads of positionedWithdrawals.
+const maxPositionedReads = 5
+
+// positionedWithdrawals reads the withdrawals of a list-aware store that has
+// no snapshot method, and the positions of the lists they are judged by:
+// the positions are read before and after the withdrawals, and the read is
+// made again until they are the same, so the positions reported name the
+// lists held throughout the read. An error reading them, or lists that
+// change during every read, fails the appraisal: a list-governed verdict
+// is never reported without its position (docs/SPEC.md
+// trust-root-list-sync).
+func positionedWithdrawals(ctx context.Context, roots truststore.PlatformRootLister, lists truststore.RootListPositioner) (quarantined, removed []string, positions []truststore.RootListPosition, err error) {
+	for attempt := 0; attempt < maxPositionedReads; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, nil, err
+		}
+		before, err := lists.RootListPositions()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		quarantined, removed, err = listedWithdrawals(roots)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		after, err := lists.RootListPositions()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if slices.EqualFunc(before, after, sameRootListPosition) {
+			return quarantined, removed, judgedPositions(after), nil
+		}
 	}
-	withdrawn := make(map[string]struct{}, len(certs)+len(removed))
-	for _, cert := range certs {
-		withdrawn[truststore.Fingerprint(cert)] = struct{}{}
+	return nil, nil, nil, errors.New("trust-root lists changed during every read")
+}
+
+// sameRootListPosition reports whether a and b name the same list.
+func sameRootListPosition(a, b truststore.RootListPosition) bool {
+	return a.Purpose == b.Purpose && a.Authority == b.Authority && a.Sequence == b.Sequence && a.Digest == b.Digest && a.IssuedAt.Equal(b.IssuedAt)
+}
+
+// judgedPositions returns the positions of the lists an attestation-key
+// judgement reads, the quarantine list and the tpm-manufacturer list, as a
+// trust-root store snapshot reports them; nil when none is held.
+func judgedPositions(positions []truststore.RootListPosition) []truststore.RootListPosition {
+	var judged []truststore.RootListPosition
+	for _, position := range positions {
+		if position.Purpose == truststore.PurposeSynced || position.Purpose == truststore.PurposeTPMManufacturer {
+			judged = append(judged, position)
+		}
+	}
+	return judged
+}
+
+func listedWithdrawals(roots truststore.PlatformRootLister) (quarantined, removed []string, err error) {
+	before, err := roots.CertificatesByPurpose(truststore.PurposeSynced)
+	if err != nil {
+		return nil, nil, err
+	}
+	if removed, err = roots.RemovedFingerprints(); err != nil {
+		return nil, nil, err
+	}
+	after, err := roots.CertificatesByPurpose(truststore.PurposeSynced)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, cert := range append(before, after...) {
+		if cert != nil {
+			quarantined = append(quarantined, truststore.Fingerprint(cert))
+		}
+	}
+	return quarantined, removed, nil
+}
+
+// withdrawnSet returns the quarantined and the removed fingerprints as one
+// set.
+func withdrawnSet(quarantined, removed []string) map[string]struct{} {
+	withdrawn := make(map[string]struct{}, len(quarantined)+len(removed))
+	for _, fingerprint := range quarantined {
+		withdrawn[fingerprint] = struct{}{}
 	}
 	for _, fingerprint := range removed {
 		withdrawn[fingerprint] = struct{}{}
 	}
-	return withdrawn, positions, nil
+	return withdrawn
 }
 
 // appraiseEventLog replays the optional event log against the quoted boot

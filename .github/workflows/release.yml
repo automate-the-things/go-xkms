@@ -286,9 +286,45 @@ jobs:
           if [ "$rc" -eq 0 ]; then echo "OK: every released cross-pin equals v$VERSION"; fi
           exit "$rc"
 
+  # The SBOMs are signed after the binaries and images are public, so an
+  # absent, malformed or mismatched signing setting must be found before the
+  # release exists (go-xkms#3608). The signer checks each signature under the
+  # public key, so signing one constant document proves the pair. The job runs
+  # on every forge and only its last step is GitHub's: a skipped job would
+  # skip create-release, which needs it, on a forge that signs nothing.
+  check-signing-key:
+    name: Check SBOM Signing Key
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+
+      - name: Sign and verify a constant SBOM
+        if: github.server_url == 'https://github.com'
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          probe_dir=$(mktemp -d)
+          trap 'rm -rf "$probe_dir"' EXIT
+          printf '%s\n' '{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"components":[]}' \
+            > "$probe_dir/probe.cdx.json"
+          python3 .release-tools/scripts/release-sbom-sign.py sign "$probe_dir/probe.cdx.json"
+          unset RELEASE_SIGNING_KEY
+          python3 .release-tools/scripts/release-sbom-sign.py verify "$probe_dir/probe.cdx.json"
+
   create-release:
     name: Create Release
-    needs: validate
+    needs: [validate, check-signing-key]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -600,9 +636,13 @@ jobs:
           # Preserve both resolved Go module lists from the successful build
           # container. Module selection is architecture independent, so one
           # standard matrix leg owns the two module SBOMs.
+          # Each attempt writes its file from the start, so a failed one leaves
+          # no partial list in front of the next.
           if [ "$SBOM_MODULES" = true ]; then
-            GOWORK=off go list -mod=readonly -m -json all > /src/dist/root.modules.json
-            (cd /src/sdk/go && GOWORK=off go list -mod=readonly -m -json all) > /src/dist/sdk.modules.json
+            /src/.release-tools/scripts/retry.sh --attempts 3 --backoff 5 -- \
+              bash -c 'cd /src && GOWORK=off go list -mod=readonly -m -json all > /src/dist/root.modules.json'
+            /src/.release-tools/scripts/retry.sh --attempts 3 --backoff 5 -- \
+              bash -c 'cd /src/sdk/go && GOWORK=off go list -mod=readonly -m -json all > /src/dist/sdk.modules.json'
           fi
           EOF
 
@@ -747,6 +787,31 @@ jobs:
           echo "Created release assets:"
           ls -lh xkmsctl-* xkmsd-* xkms-kubernetes-kms-*
 
+      # Before the upload below, so a failure here leaves no binaries behind
+      # that a re-run of this leg would replace with a new build. Signing is
+      # sign-sboms' work: this job never sees the signing key.
+      - name: Generate module SBOMs from the build
+        if: github.server_url == 'https://github.com' && matrix.arch == 'amd64' && matrix.variant == 'standard'
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          python3 .release-tools/scripts/release-module-sbom.py github.com/jeremyhahn/go-xkms "v$V" \
+            < dist/root.modules.json > "go-xkms-$V.cdx.json"
+          python3 .release-tools/scripts/release-module-sbom.py github.com/jeremyhahn/go-xkms/sdk/go "v$V" \
+            < dist/sdk.modules.json > "go-xkms-sdk-go-$V.cdx.json"
+
+      - name: Hand over the unsigned module SBOMs
+        if: github.server_url == 'https://github.com' && matrix.arch == 'amd64' && matrix.variant == 'standard'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sboms-modules
+          path: |
+            go-xkms-${{ needs.create-release.outputs.version }}.cdx.json
+            go-xkms-sdk-go-${{ needs.create-release.outputs.version }}.cdx.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
       # Idempotent on purpose (#447). The generic release action deleted an
       # existing asset and re-uploaded it, which Gitea answers with 404, so a
       # re-run of this workflow failed on every leg that had already
@@ -771,37 +836,13 @@ jobs:
           )
           .release-tools/scripts/release-assets.sh upload "${files[@]}"
 
-      - name: Generate module SBOMs from the build
-        if: github.server_url == 'https://github.com' && matrix.arch == 'amd64' && matrix.variant == 'standard'
-        run: |
-          set -euo pipefail
-          V="${{ needs.create-release.outputs.version }}"
-          python3 .release-tools/scripts/release-module-sbom.py github.com/jeremyhahn/go-xkms "v$V" \
-            < dist/root.modules.json > "go-xkms-$V.cdx.json"
-          python3 .release-tools/scripts/release-module-sbom.py github.com/jeremyhahn/go-xkms/sdk/go "v$V" \
-            < dist/sdk.modules.json > "go-xkms-sdk-go-$V.cdx.json"
-
-      - name: Sign and upload module SBOMs
-        if: github.server_url == 'https://github.com' && matrix.arch == 'amd64' && matrix.variant == 'standard'
-        env:
-          RELEASE_API: ${{ github.api_url }}
-          RELEASE_REPO: ${{ github.repository }}
-          RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-          RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
-        run: |
-          set -euo pipefail
-          V="${{ needs.create-release.outputs.version }}"
-          files=("go-xkms-$V.cdx.json" "go-xkms-sdk-go-$V.cdx.json")
-          python3 .release-tools/scripts/release-sbom-sign.py sign "${files[@]}"
-          unset RELEASE_SIGNING_KEY
-          .release-tools/scripts/release-assets.sh upload "${files[@]}" "${files[@]/%/.sig}"
-
   build-docker:
     name: Build Docker Server Image
     needs: create-release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 75 like build-binaries: a slow GitHub Actions cache export after the
+    # images and manifests are pushed must not cancel a published release.
+    timeout-minutes: 75
     env:
       IMAGE_NAME_SERVER: ${{ needs.create-release.outputs.image_owner }}/xkms-server
       IMAGE_NAME_CLI: ${{ needs.create-release.outputs.image_owner }}/xkms-cli
@@ -1035,7 +1076,7 @@ jobs:
           set -euo pipefail
           CACHE_ARGS=()
           if [ "${{ github.server_url }}" = "https://github.com" ]; then
-            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max")
+            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max,ignore-error=true")
           fi
           .release-tools/scripts/retry.sh --attempts 3 --backoff 20 -- \
             docker buildx build \
@@ -1095,7 +1136,7 @@ jobs:
           secret-files: |
             gomodauth=./gomodauth.env
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
+          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
       - name: Generate server image SBOMs from the published digests
         if: github.server_url == 'https://github.com'
@@ -1104,30 +1145,29 @@ jobs:
         run: |
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
-          python3 .release-tools/scripts/release-image-sbom.py \
+          .release-tools/scripts/retry.sh --attempts 3 --backoff 15 -- \
+            python3 .release-tools/scripts/release-image-sbom.py \
             "${REGISTRY}/${IMAGE_NAME_SERVER}" "$INDEX_DIGEST" "$TRIVY_DIGEST" "xkms-server-$V"
 
-      - name: Sign and upload server image SBOMs
+      - name: Hand over the unsigned server image SBOMs
         if: github.server_url == 'https://github.com'
-        env:
-          RELEASE_API: ${{ github.api_url }}
-          RELEASE_REPO: ${{ github.repository }}
-          RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
-          RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
-        run: |
-          set -euo pipefail
-          V="${{ needs.create-release.outputs.version }}"
-          files=("xkms-server-$V-linux-amd64.cdx.json" "xkms-server-$V-linux-arm64.cdx.json")
-          python3 .release-tools/scripts/release-sbom-sign.py sign "${files[@]}"
-          unset RELEASE_SIGNING_KEY
-          .release-tools/scripts/release-assets.sh upload "${files[@]}" "${files[@]/%/.sig}"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sboms-server
+          path: |
+            xkms-server-${{ needs.create-release.outputs.version }}-linux-amd64.cdx.json
+            xkms-server-${{ needs.create-release.outputs.version }}-linux-arm64.cdx.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
 
   build-docker-cli:
     name: Build Docker CLI Image
     needs: create-release
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # 75 like build-binaries: a slow GitHub Actions cache export after the
+    # images and manifests are pushed must not cancel a published release.
+    timeout-minutes: 75
     env:
       IMAGE_NAME_SERVER: ${{ needs.create-release.outputs.image_owner }}/xkms-server
       IMAGE_NAME_CLI: ${{ needs.create-release.outputs.image_owner }}/xkms-cli
@@ -1214,7 +1254,7 @@ jobs:
           set -euo pipefail
           CACHE_ARGS=()
           if [ "${{ github.server_url }}" = "https://github.com" ]; then
-            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max")
+            CACHE_ARGS=(--cache-from type=gha --cache-to "type=gha,mode=max,ignore-error=true")
           fi
           .release-tools/scripts/retry.sh --attempts 3 --backoff 20 -- \
             docker buildx build \
@@ -1275,7 +1315,7 @@ jobs:
           secret-files: |
             gomodauth=./gomodauth.env
           cache-from: ${{ github.server_url == 'https://github.com' && 'type=gha' || '' }}
-          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max' || '' }}
+          cache-to: ${{ github.server_url == 'https://github.com' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
       - name: Generate cli image SBOMs from the published digests
         if: github.server_url == 'https://github.com'
@@ -1284,24 +1324,77 @@ jobs:
         run: |
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
-          python3 .release-tools/scripts/release-image-sbom.py \
+          .release-tools/scripts/retry.sh --attempts 3 --backoff 15 -- \
+            python3 .release-tools/scripts/release-image-sbom.py \
             "${REGISTRY}/${IMAGE_NAME_CLI}" "$INDEX_DIGEST" "$TRIVY_DIGEST" "xkms-cli-$V"
 
-      - name: Sign and upload cli image SBOMs
+      - name: Hand over the unsigned cli image SBOMs
         if: github.server_url == 'https://github.com'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sboms-cli
+          path: |
+            xkms-cli-${{ needs.create-release.outputs.version }}-linux-amd64.cdx.json
+            xkms-cli-${{ needs.create-release.outputs.version }}-linux-arm64.cdx.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  # The only job that signs and publishes the SBOMs, and with
+  # check-signing-key the only one given the signing key. It builds nothing:
+  # the build and image jobs hand their unsigned SBOMs over as workflow
+  # artifacts, so re-running this job after a signing failure signs those
+  # files and leaves the published binaries and images alone. The artifacts
+  # are kept as long as GitHub allows a run to be re-run.
+  sign-sboms:
+    name: Sign SBOMs
+    needs: [create-release, build-binaries, build-docker, build-docker-cli]
+    if: github.server_url == 'https://github.com'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+
+      - name: Collect the unsigned SBOMs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sboms-*
+          path: sboms
+          merge-multiple: true
+
+      - name: Sign the SBOMs
         env:
-          RELEASE_API: ${{ github.api_url }}
-          RELEASE_REPO: ${{ github.repository }}
-          RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
           RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
         run: |
           set -euo pipefail
-          V="${{ needs.create-release.outputs.version }}"
-          files=("xkms-cli-$V-linux-amd64.cdx.json" "xkms-cli-$V-linux-arm64.cdx.json")
+          names=$(.release-tools/scripts/release-assets.sh sboms "${{ needs.create-release.outputs.version }}" all)
+          files=()
+          while IFS= read -r name; do
+            if [[ "$name" == *.cdx.json ]]; then
+              files+=("sboms/$name")
+            fi
+          done <<<"$names"
           python3 .release-tools/scripts/release-sbom-sign.py sign "${files[@]}"
-          unset RELEASE_SIGNING_KEY
-          .release-tools/scripts/release-assets.sh upload "${files[@]}" "${files[@]/%/.sig}"
+
+      - name: Upload the signed SBOMs
+        env:
+          RELEASE_API: ${{ github.api_url }}
+          RELEASE_REPO: ${{ github.repository }}
+          RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          names=$(.release-tools/scripts/release-assets.sh sboms "${{ needs.create-release.outputs.version }}" all)
+          mapfile -t files <<<"$names"
+          .release-tools/scripts/release-assets.sh upload "${files[@]/#/sboms/}"
 
   # Runs whenever the release exists, not only when every matrix leg went
   # green in THIS run (#447): it checks the release for the complete asset
@@ -1415,7 +1508,7 @@ jobs:
 
   create-checksums:
     name: Create Master Checksums
-    needs: [create-release, build-binaries, pack-sdk]
+    needs: [create-release, build-binaries, pack-sdk, sign-sboms]
     # This is the run's terminal state: it runs whatever happened to the
     # build matrix and FAILS naming every expected asset the release lacks,
     # so a release with a missing leg is a red run, never a green-looking
@@ -1471,12 +1564,13 @@ jobs:
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
           names=$(.release-tools/scripts/release-assets.sh sdk "$V")
+          mapfile -t sdk <<<"$names"
+          sboms=()
           if [ "${{ github.server_url }}" = https://github.com ]; then
-            module_sboms=$(.release-tools/scripts/release-assets.sh sboms "$V" modules)
-            names="$names"$'\n'"$module_sboms"
+            names=$(.release-tools/scripts/release-assets.sh sboms "$V" modules)
+            mapfile -t sboms <<<"$names"
           fi
-          mapfile -t expected <<<"$names"
-          .release-tools/scripts/release-assets.sh verify "$V" "${expected[@]}"
+          .release-tools/scripts/release-assets.sh verify "$V" "${sdk[@]}" "${sboms[@]}"
 
       - name: Download the per-asset checksums
         run: .release-tools/scripts/release-assets.sh download checksums '*.sha256'
@@ -1496,14 +1590,15 @@ jobs:
     # Gated on the checksums job rather than on this run's build matrix, so
     # a recovery run whose only job was the flaked leg still announces once
     # the release is verified complete (#447).
-    needs: [create-release, create-checksums, build-docker, build-docker-cli]
+    needs: [create-release, create-checksums, build-docker, build-docker-cli, sign-sboms]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: >-
       always() &&
       needs.create-checksums.result == 'success' &&
       needs.build-docker.result == 'success' &&
-      needs.build-docker-cli.result == 'success'
+      needs.build-docker-cli.result == 'success' &&
+      (needs.sign-sboms.result == 'success' || github.server_url != 'https://github.com')
     steps:
       - name: Update release notes
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -1593,6 +1688,7 @@ jobs:
         build-docker,
         build-docker-cli,
         pack-sdk,
+        sign-sboms,
         create-checksums,
         announce-release,
       ]
@@ -1642,16 +1738,29 @@ jobs:
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
           names=$(.release-tools/scripts/release-assets.sh sdk "$V")
+          mapfile -t sdk <<<"$names"
+          sboms=()
           if [ "${{ github.server_url }}" = https://github.com ]; then
-            sboms=$(.release-tools/scripts/release-assets.sh sboms "$V" all)
-            names="$names"$'\n'"$sboms"
+            names=$(.release-tools/scripts/release-assets.sh sboms "$V" all)
+            mapfile -t sboms <<<"$names"
           fi
-          mapfile -t expected <<<"$names"
-          .release-tools/scripts/release-assets.sh verify-complete "$V" "${expected[@]}"
+          .release-tools/scripts/release-assets.sh verify-complete "$V" "${sdk[@]}" "${sboms[@]}"
 
+      - name: Log in to Container Registry
+        if: github.server_url == 'https://github.com'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # A signature vouches for the bytes of an SBOM, not for its name, so
+      # each document must also describe the module or image it is named for,
+      # and the image ones the digest the registry serves for this version.
       - name: Verify the published SBOM signatures
         if: github.server_url == 'https://github.com'
         env:
+          IMAGE_OWNER: ${{ needs.create-release.outputs.image_owner }}
           RELEASE_SIGNING_PUBLIC_KEY: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY }}
         run: |
           set -euo pipefail
@@ -1666,7 +1775,14 @@ jobs:
               files+=("$sbom_dir/$name")
             fi
           done <<<"$names"
-          python3 .release-tools/scripts/release-sbom-sign.py verify "${files[@]}"
+          digests=()
+          for image in xkms-server xkms-cli; do
+            digest=$(.release-tools/scripts/retry.sh --attempts 3 --backoff 15 -- \
+              docker buildx imagetools inspect --format '{{.Manifest.Digest}}' \
+              "${REGISTRY}/${IMAGE_OWNER}/${image}:${V}")
+            digests+=("--image-digest=${image}=${digest}")
+          done
+          python3 .release-tools/scripts/release-sbom-sign.py verify --release "$V" "${digests[@]}" "${files[@]}"
 
       # What the console project pins by SHA-256 (handbook gui-projects.md
       # §3/§4): the SDK tarball and the linux-amd64 xkmsd and xkmsctl. Each

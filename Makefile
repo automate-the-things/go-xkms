@@ -89,9 +89,11 @@ SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 minio 
 ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 
 # The core tag set: what build-minimal compiles (every WITH_* off), that is
-# only the codec tags the go-qrdb DAO layer always needs. build-core builds
-# with exactly this set; every other tag is outside the core (ci-tag-scope).
-CORE_TAGS := codec_cbor codec_json codec_msgpack
+# only the codec tags the go-qrdb DAO layer always needs, and qrdb_vlog, which
+# compiles go-qrdb's verifiable-log service: the node's CA refuses to issue
+# without its transparency log (#2661). build-core builds with exactly this
+# set; every other tag is outside the core (ci-tag-scope).
+CORE_TAGS := codec_cbor codec_json codec_msgpack qrdb_vlog
 
 # Build tags based on backend flags (for development/testing)
 # Codec tags are always required for go-qrdb DAO layer serialization
@@ -468,6 +470,7 @@ XKMS_PKCS11_BACKENDS ?= software
 # Include frost tag for threshold signature scheme unit tests (issue #703)
 # Include kubernetes tag for the Kubernetes token signer (pkg/kubernetes, #3073)
 # and the KMS v2 plugin (pkg/kubernetes/kmsplugin, cmd/xkms-kubernetes-kms, #3452)
+# Include qrdb_vlog for go-qrdb's verifiable-log service, the CA's issuance log (#2661)
 TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost qrdb_vlog kubernetes
 # Per-binary go test bound for the unit lanes CI's Unit Tests job runs through
 # `make coverage` (#1587): above that job's slowest green run, 70m, and below
@@ -910,11 +913,6 @@ test:
 	@$(MAKE) --no-print-directory test-web
 	@echo "$(GREEN)$(BOLD)✓ All unit tests passed (shell + Go + web)!$(RESET)"
 
-.PHONY: test-release-assets
-## test-release-assets: Test release asset publication and completeness
-test-release-assets:
-	@bash test/scripts/release-assets.test.sh
-
 .PHONY: test-release-module-sbom
 ## test-release-module-sbom: Test CycloneDX generation from a resolved Go module graph
 test-release-module-sbom:
@@ -928,12 +926,12 @@ test-release-image-sbom:
 .PHONY: test-release-sbom-sign
 ## test-release-sbom-sign: Test detached release SBOM signing and verification
 test-release-sbom-sign:
-	@python3 test/scripts/release-sbom-sign.test.py
+	@PYTHONDONTWRITEBYTECODE=1 python3 test/scripts/release-sbom-sign.test.py
 
 .PHONY: test-release-sbom-workflow
 ## test-release-sbom-workflow: Exercise release SBOM generation and signature steps
 test-release-sbom-workflow:
-	@python3 test/scripts/release-sbom-workflow.test.py
+	@PYTHONDONTWRITEBYTECODE=1 python3 test/scripts/release-sbom-workflow.test.py
 
 .PHONY: test-scripts
 ## test-scripts: Run the shell-level tests for test/scripts helpers
@@ -947,7 +945,7 @@ test-scripts:
 	@bash test/scripts/release-alpha.test.sh
 	@bash test/scripts/release-tag.test.sh
 	@bash test/scripts/release-on-push.test.sh
-	@$(MAKE) test-release-assets
+	@bash test/scripts/release-assets.test.sh
 	@$(MAKE) test-release-module-sbom
 	@$(MAKE) test-release-image-sbom
 	@$(MAKE) test-release-sbom-sign
@@ -2460,6 +2458,13 @@ integration-test-pkcs11-barrier: integration-gocache
 		./test/integration/pkcs11/barrier/...
 	@echo "$(GREEN)✓ TPM-sealed PKCS#11 barrier PIN integration tests complete$(RESET)"
 
+.PHONY: integration-test-pkcs11-android-signing
+## integration-test-pkcs11-android-signing: Sign an App Bundle and an APK with a key in xkmsd through Java's SunPKCS11 provider (runs in devcontainer)
+# The suite starts, and at the end seals, an xkmsd of its own, so it never
+# touches the server the other module suites share.
+integration-test-pkcs11-android-signing:
+	$(call run_in_devcontainer,$(GO) test -v -count=1 -tags='$(call go_tags,integration pkcs11 codec_cbor codec_json codec_msgpack)' ./test/integration/pkcs11/androidsigning/... -timeout 20m,integration-test-pkcs11-android-signing)
+
 .PHONY: integration-test-pkcs11-module
 ## integration-test-pkcs11-module: Run PKCS#11 module multi-protocol integration tests (runs in devcontainer with xkms-server)
 # The package's top-level tests run as one go test invocation per
@@ -3336,9 +3341,16 @@ INTEGRATION_CONTENT_BUILD = $(foreach p,$(INTEGRATION_CONTENT_SERVICES),$(if $(f
 integration-content-images:
 	@echo $(INTEGRATION_CONTENT_TAGS)
 
-# The api compose build names xkms-server and integration-tests alone: its
-# softhsm and swtpm are the same images, from the same definitions, as the
-# devcontainer build's, which built or pulled them.
+# The handoff's six other root-Dockerfile services have the same build
+# inputs as the devcontainer project's xkms-server. CI builds and exports
+# this image once, tags it for each service and hands them the same digest.
+# Local/fallback builds retain their individual compose build entry points.
+INTEGRATION_SERVER_ALIASES := go-xkms-integration-acme-server go-xkms-integration-test go-xkms-bootstrap-xkms-server go-xkms-bootstrap-zone-generator go-xkms-integration-xkms-server go-xkms-integration-integration-tests
+INTEGRATION_SHARE_SERVER_IMAGE ?=
+
+# In the fallback build, the api compose build names xkms-server and
+# integration-tests alone: its softhsm and swtpm are the same images,
+# from the same definitions, as the devcontainer build's.
 .PHONY: integration-images
 ## integration-images: Build the devcontainer, shared suite, challenges, bootstrap and api images once for integration-test
 # The api project's softhsm and swtpm are the devcontainer project's images
@@ -3349,17 +3361,19 @@ integration-images:
 	$(if $(strip $(INTEGRATION_CONTENT_REFS)),INTEGRATION_CONTENT_TAGS='$(INTEGRATION_CONTENT_TAGS)' INTEGRATION_CONTENT_REFS='$(strip $(INTEGRATION_CONTENT_REFS))' scripts/ci-registry.sh handoff use $(strip $(INTEGRATION_CONTENT_REFS)))
 	$(DOCKER_COMPOSE) build $(INTEGRATION_CONTENT_BUILD) xkms-server
 	$(SUITE_COMPOSE) build suite suite-softhsm
-	cd test/integration/challenges && $(call compose,challenges) $(call it-cache,challenges,docker-compose.yml) build
-	cd test/integration/bootstrap && $(call compose,bootstrap) $(call it-cache,bootstrap,docker-compose.yml) build xkms-server zone-generator
-	$(API_COMPOSE) build xkms-server integration-tests
+	$(if $(INTEGRATION_SHARE_SERVER_IMAGE),@[ -n "$(XKMS_IMAGE_TAG)" ] && for image in $(INTEGRATION_SERVER_ALIASES); do docker tag "$(XKMS_SERVER_IMAGE)" "$$image:$(XKMS_IMAGE_TAG)" || exit 1; done)
+	$(if $(INTEGRATION_SHARE_SERVER_IMAGE),,cd test/integration/challenges && $(call compose,challenges) $(call it-cache,challenges,docker-compose.yml) build)
+	$(if $(INTEGRATION_SHARE_SERVER_IMAGE),,cd test/integration/bootstrap && $(call compose,bootstrap) $(call it-cache,bootstrap,docker-compose.yml) build xkms-server zone-generator)
+	$(if $(INTEGRATION_SHARE_SERVER_IMAGE),,$(API_COMPOSE) build xkms-server integration-tests)
 
 # #2690: CI's integration-images job hands the images over with this target on
 # its docker-container builder. Ruling 888 holds before anything leaves the
 # host: it builds the integration-images set into the daemon (with the layer
 # cache above), runs check-run-images on it (as the job's own check step does),
 # and only then pushes the images to the run's handoff repository
-# (scripts/ci-registry.sh handoff publish, one push per image). On a push to
-# main (IT_CACHE_WRITE) it then saves the checked images as the layer cache
+# (scripts/ci-registry.sh handoff publish, one push for the canonical server
+# and its aliases). On a push to main (IT_CACHE_WRITE) it then saves the
+# checked images as the layer cache
 # (cache-save), on a self-hosted or a GitHub-hosted runner alike (#3011).
 # The check runs on every run, on any runner, with or without a cache write:
 # it needs only docker and bash, which a hosted runner has, so no image reaches
@@ -3370,6 +3384,8 @@ integration-images:
 # else; the build and check logs go to stderr.
 # Its recipe exports INTEGRATION_CONTENT_TAGS, set below TOOLCHAIN_INPUTS.
 .PHONY: integration-images-push
+integration-images-push: export INTEGRATION_SHARE_SERVER_IMAGE := 1
+integration-images-push: export INTEGRATION_SERVER_ALIASES := $(INTEGRATION_SERVER_ALIASES)
 ## integration-images-push: CI only: build the integration-images set, check it (Ruling 888), then push it to the run's handoff repository
 integration-images-push:
 	@[ -n "$(IMAGES_BUILDER)" ] || { echo "integration-images-push: IMAGES_BUILDER names no docker-container builder" >&2; exit 1; }
@@ -3410,6 +3426,7 @@ IT_IMAGES.integration-test-tpm2 := go-xkms-integration-suite
 IT_IMAGES.integration-test-pkcs11-module := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-cabi := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-provider-keygen := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-android-signing := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-compat-all := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-openssl-all := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-tool := $(IT_IMAGES_DEVCONTAINER)
@@ -3445,7 +3462,7 @@ IT_IMAGES.integration-test-utils := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-quantum := go-xkms-integration-suite
 IT_IMAGES.integration-test-webauthn := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-fido2 := $(IT_IMAGES_DEVCONTAINER)
-IT_IMAGES.integration-test-virtual-tpm-appraisal := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-virtual-tpm-appraisal := go-xkms-integration-suite
 
 # The images integration-images-pull takes: those of the integration-test-*
 # goals of this make (the CI group's suites). A goal with no IT_IMAGES.<goal>
@@ -3726,9 +3743,9 @@ integration-test-luks-key-release:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/luks-key-release/... -timeout 10m,integration-test-luks-key-release)
 
 .PHONY: integration-test-virtual-tpm-appraisal
-## integration-test-virtual-tpm-appraisal: Run the vTPM layer appraisal suite: recorded host and VM evidence affirms, another host's or a missing binding quote is refused (runs in devcontainer)
+## integration-test-virtual-tpm-appraisal: Run the vTPM layer appraisal suite: recorded host and VM evidence affirms, another host's or a missing binding quote is refused (runs directly; in the suite image when SUITE_BUILD is empty)
 integration-test-virtual-tpm-appraisal:
-	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/virtual-tpm-appraisal/... -timeout 10m,integration-test-virtual-tpm-appraisal)
+	$(if $(SUITE_BUILD),,@docker volume create $(XKMS_GOCACHE_VOLUME) >/dev/null && trap '$(call compose,virtual-tpm-appraisal) -f test/integration/virtual-tpm-appraisal/docker-compose.yml down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && $(call compose,virtual-tpm-appraisal) -f test/integration/virtual-tpm-appraisal/docker-compose.yml run --rm test )$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/virtual-tpm-appraisal/... -timeout 10m
 
 .PHONY: integration-test-utils
 ## integration-test-utils: Run all utility package integration tests
@@ -5506,9 +5523,8 @@ integration-test-api-kill:
 	@echo "$(GREEN)✓ All integration test containers killed$(RESET)"
 
 .PHONY: integration-test-api-all
-## integration-test-api-all: Run ALL API protocol integration tests (Unix, REST, gRPC, QUIC)
-## MCP is excluded: SDK transport speaks HTTP but MCP server speaks JSON-RPC over TCP.
-integration-test-api-all: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc integration-test-api-quic
+## integration-test-api-all: Run ALL API protocol integration tests (Unix, REST, gRPC, QUIC, MCP)
+integration-test-api-all: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc integration-test-api-quic integration-test-api-mcp integration-test-api-parity
 	@echo "$(GREEN)$(BOLD)✓ All API protocol integration tests complete!$(RESET)"
 
 .PHONY: integration-test-api-unix
@@ -5618,7 +5634,7 @@ integration-test-api-parity:
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'Parity|AllProtocols' -timeout 20m"
+		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'Parity|AllProtocols|PlatformMatrix|AuthMatrix|AttestationMatrix|SecretsMatrix|ClusterMatrix|BootstrapMatrix|EmbeddedProtocol' -timeout 20m"
 	@echo "$(GREEN)✓ API protocol parity tests complete$(RESET)"
 
 .PHONY: integration-test-sdk-go
