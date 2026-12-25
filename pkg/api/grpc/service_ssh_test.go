@@ -17,6 +17,9 @@ import (
 	"context"
 	"testing"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	sshbackend "github.com/jeremyhahn/go-xkms/pkg/ssh/backend"
@@ -112,6 +115,34 @@ func TestService_SSHGenerateListSignDelete(t *testing.T) {
 	}
 	if len(listResp.GetKeys()) != 0 {
 		t.Fatalf("expected 0 keys after delete, got %d", len(listResp.GetKeys()))
+	}
+}
+
+// TestService_SSHSignRefusesEmptyDigest asserts a sign request without a
+// digest is refused as an invalid argument, as on REST and MCP, and that no
+// signature over the empty message is returned.
+func TestService_SSHSignRefusesEmptyDigest(t *testing.T) {
+	ctx := context.Background()
+	svc := newSSHService(t)
+	if _, err := svc.SSHGenerateKey(ctx, &pb.SSHGenerateKeyRequest{
+		Scope: "user", Owner: "alice", Name: "empty-digest", Algorithm: "ed25519",
+	}); err != nil {
+		t.Fatalf("SSHGenerateKey: %v", err)
+	}
+	ref := &pb.SSHKeyRef{Scope: "user", Owner: "alice", Name: "empty-digest"}
+	for name, digest := range map[string][]byte{"absent": nil, "zero length": {}} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := svc.SSHSign(ctx, &pb.SSHSignRequest{Key: ref, Digest: digest})
+			if got := status.Code(err); got != codes.InvalidArgument {
+				t.Fatalf("SSHSign code = %v (%v), want InvalidArgument", got, err)
+			}
+			if got, want := status.Convert(err).Message(), "digest is required"; got != want {
+				t.Errorf("SSHSign message = %q, want %q", got, want)
+			}
+			if resp != nil {
+				t.Errorf("SSHSign returned a signature for an empty digest: %v", resp)
+			}
+		})
 	}
 }
 
