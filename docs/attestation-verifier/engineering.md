@@ -9,17 +9,17 @@ subpackages — see [`architecture.md`](architecture.md)):
 
 | Symbol | Kind | Where |
 |---|---|---|
-| `Verifier` | type | `verifier.go:49` |
-| `NewVerifier(trustedRoots []*x509.Certificate, opts ...VerifierOption) *Verifier` | func | `verifier.go:69` |
-| `(*Verifier).Verify(stmt, opts) (*Result, error)` | method | `verifier.go:91` |
-| `(*Verifier).TrustAnchorCount() int` | method | `verifier.go:162` |
-| `(*Verifier).VerifyChain(stmt, opts) error` | method | `verifier.go:195` |
-| `(*Verifier).VerifyChainAnchored(stmt, opts) error` | method | `verifier.go:233` |
-| `(*Verifier).VerifySignature(stmt, opts) error` | method | `verifier.go:335` |
+| `Verifier` | type | `verifier.go:53` |
+| `NewVerifier(trustedRoots []*x509.Certificate, opts ...VerifierOption) *Verifier` | func | `verifier.go:81` |
+| `(*Verifier).Verify(stmt, opts) (*Result, error)` | method | `verifier.go:103` |
+| `(*Verifier).TrustAnchorCount() int` | method | `verifier.go:221` |
+| `(*Verifier).VerifyChain(stmt, opts) error` | method | `verifier.go:288` |
+| `(*Verifier).VerifyChainAnchored(stmt, opts) error` | method | `verifier.go:350` |
+| `(*Verifier).VerifySignature(stmt, opts) error` | method | `verifier.go:546` |
 | `AttestationStatement` | type | `types.go:47` |
 | `(*AttestationStatement).String() string` | method | `types.go:228` |
 | `(*AttestationStatement).Validate() error` | method | `types.go:241` |
-| `(*AttestationStatement).Hash() ([]byte, error)` | method | `verifier.go:490` |
+| `(*AttestationStatement).Hash() ([]byte, error)` | method | `verifier.go:886` |
 | `Attestation` | interface (`Verify`/`VerifyChain`/`VerifySignature`) | `types.go:100` |
 | `VerifyOptions` | type | `types.go:148` |
 | `(*VerifyOptions).Validate() error` | method | `types.go:270` |
@@ -41,23 +41,23 @@ name:
 |---|---|---|
 | `AttestationConfig` | type (`pkg/config`) | `attestation.go:47` |
 | `(*AttestationConfig).Verifiers() (map[string]*attestation.Verifier, error)` | method | `attestation.go:58` |
-| `(*XKMSService).SetAttestationVerifiers(map[string]*attestation.Verifier) error` | method (`pkg/xkms`) | `servicer_ca.go:219` |
-| `(*XKMSService).AttestationFormats() []string` | method | `servicer_ca.go:243` |
+| `(*XKMSService).SetAttestationVerifiers(map[string]*attestation.Verifier) error` | method (`pkg/xkms`) | `servicer_ca.go:438` |
+| `(*XKMSService).AttestationFormats() []string` | method | `servicer_ca.go:463` |
 | `(*XKMSService).AllowUnboundAttestationFormats(allow bool)` | method | `servicer_ca_attestpolicy.go:56` |
 
 ## Invariants
 
 - **`VerifyChainAnchored` fails closed with zero anchors.** It returns
   `ErrNoTrustAnchors` rather than degrading to `VerifyChain`'s structural-only
-  path (`verifier.go:233-241`). `SetAttestationVerifiers` and
+  path (`verifier.go:350-363`). `SetAttestationVerifiers` and
   `AttestationConfig.Verifiers` both additionally refuse to construct or
   register an anchorless verifier in the first place
-  (`servicer_ca.go:229-231`, `attestation.go:77-79`) — the same guarantee
+  (`servicer_ca.go:449-451`, `attestation.go:77-79`) — the same guarantee
   enforced twice, at config load and at wiring.
 - **Chain anchoring alone is not provenance.** `VerifyChain` with no anchors
   configured validates structure only; it is `VerifyChainAnchored` a caller
   must use to gate a security decision on hardware provenance
-  (`verifier.go:190-194`).
+  (`verifier.go:283-287`).
 - **Binding and freshness invariants are not configurable**, except one
   narrow, logged opt-in. `VerifyInvariants` enforces `ErrKeyNotBound` and
   `ErrStaleEvidence` unconditionally; only `ErrBindingUnavailable` (the
@@ -67,7 +67,7 @@ name:
   (`servicer_ca_attestpolicy.go:48-60,107-118`).
 - **Anchors are per format.** A verifier is registered per attestation
   format string (case-insensitive, `normalizeAttestationFormat`); a Yubico
-  anchor can never validate a TPM chain (`servicer_ca.go:303`).
+  anchor can never validate a TPM chain (`servicer_ca.go:523`).
 - **Binding is per-format, and the mechanism is fixed, not policy.**
   `formatProfile.bindLeafSPKI` (Android, PIV) compares
   `RawSubjectPublicKeyInfo` directly; `bindTPMCertify` (TPM2) compares
@@ -122,7 +122,7 @@ missing — the one waivable case).
 Configuration (`pkg/config/attestation.go:27-38`): `ErrAttestationFormatEmpty`,
 `ErrAttestationTrustStoreMissing`, `ErrAttestationTrustStoreEmpty`.
 
-CSR-gate wrapping (`pkg/xkms`): `servicer_ca.go:38-64` declares
+CSR-gate wrapping (`pkg/xkms`): `servicer_ca.go:40-65` declares
 `ErrAttestationRequired`, `ErrAttestationVerificationFailed`,
 `ErrAttestationNotConfigured`, `ErrAttestationFormatNotConfigured`,
 `ErrAttestationVerifierInvalid`; `servicer_ca_attestpolicy.go:28-45`
@@ -139,9 +139,9 @@ distinguished by the wrapped `errs.Detail`'s text, not by a second sentinel
 
 ## Configuration
 
-Top-level `attestation:` key on the xkmsd `Config` (`pkg/config/config.go:65`,
+Top-level `attestation:` key on the xkmsd `Config` (`pkg/config/config.go:71`,
 `yaml:"attestation,omitempty"`). `nil` means attestation-gated CSR signing
-fails closed for every format (`config.go:61-63`).
+fails closed for every format (`config.go:68-70`).
 
 ```yaml
 attestation:
@@ -250,7 +250,7 @@ Tests:
 `sdk/go` re-exports these under an `Attestation` prefix
 (`sdk/go/attestation_appraisal.go:56`–`:170`, `:251`–`:276`), plus
 `ImageSigningKeyResolver`, `NewRepositoryImageSigner` and
-`ErrImageSigningKeyMismatch` (`sdk/go/image.go:101`, `:124`, `:192`).
+`ErrImageSigningKeyMismatch` (`sdk/go/image.go:125`, `:152`, `:223`).
 
 Invariants:
 
@@ -277,7 +277,7 @@ Errors (`pkg/attestation/appraisal/errors.go:79`–`:155`):
   another key;
 - in `pkg/xkms`, `ErrSigningKeyForbidden` / `*SigningKeyPermissionError`
   (`servicer_signing_keys.go:40`, `:45`);
-- in `pkg/image`, `ErrSigningKeyMismatch` (`errors.go:190`).
+- in `pkg/image`, `ErrSigningKeyMismatch` (`errors.go:205`).
 
 One table, `apierrors.SigningKeySentinelClasses`
 (`pkg/api/apierrors/tables.go:335`), classifies these errors for gRPC, MCP
@@ -328,7 +328,7 @@ share `akChainPEM`, so it covers both.
   (`pkg/ca/errors.go:289`), wrapping the same `pkg/attestation` invariant
   errors this folder documents, not the `pkg/xkms` wrapper sentinels above.
 - `pkg/server.Server` — startup wiring for the `pkg/xkms` path only, fatal on
-  a broken anchor configuration (`server.go:916-923`).
+  a broken anchor configuration (`server.go:1313-1339`).
 - `examples/attestation/basic-attestation` — a narrated walk through
   `DefaultVerifyOptions`/`InsecureVerifyOptions` and the full `Verify` call
   shape; not itself a production consumer (see
