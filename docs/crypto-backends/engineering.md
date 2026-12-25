@@ -619,7 +619,9 @@ no certificate to it; the keystore saves certificates elsewhere, see
   `cert_storage`, each a `storage.Backend`. `AutoInitialize` derives both from
   `AutoConfig.Datastore` unless the caller gave them. With neither a
   `Datastore` nor a value, the factory uses in-memory storage, so key metadata
-  lasts only as long as the process.
+  lasts only as long as the process. A value that is `nil` or not a
+  `storage.Backend` fails with `ErrInvalidBackendConfigValue` (`cloudStorage`
+  in `pkg/xkms/register_cloud.go`).
 
 #### software
 
