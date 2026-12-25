@@ -229,10 +229,12 @@ CSR arrives with AttestationFormat/AttestationChain/AttestationNonce set
 
   → verifyCSRAttestation                    (pkg/xkms/servicer_ca.go:306)
       attestationVerifierFor(format) — fails closed if format unconfigured
-      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring
+      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring;
+                                                   for dice also dice.Verify: P-256 device
+                                                   keys, nonce (required) and claims set
       → enforceAttestationInvariants           (servicer_ca_attestpolicy.go:76)
           builds Evidence{Format, Leaf, SubjectSPKI, ExpectedChallenge}
-          attestation.VerifyInvariants(ev)       — binding + challenge
+          attestation.VerifyInvariants(ev)       — binding to the CSR key + challenge
       → (android-key-attestation only) verifyAndroidCSRAttestation — deployment policy
 
   → issue, or refuse with a typed error
@@ -344,17 +346,21 @@ v0.49.0-alpha, which predates the move).
 - **Store.** `NewStore` (`pkg/attestation/appraisal/store.go:87`) keeps
   endorsements and reference values in the qrdb DAO database `attestation`,
   keyed by tenant. A tenant that names no record scope is `ErrInvalidTenant`.
-- **Endorsements.** An endorsement is an `ak-root` (a CA the AK certificate
-  must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
-  must verify under). They are managed with `PutEndorsement`,
-  `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:650`, `:745`, `:824`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:835`) stores a
+- **Endorsements.** An endorsement is a `reference-signer` (a CA or pinned
+  key a signed CoRIM must verify under) or a trust root of a registered
+  attestation format, such as `ak-root` (a CA the AK certificate must chain
+  to). The root kinds are the root purposes of the server's format registry
+  (`pkg/attestation/format`), read on each store, so a format registered at
+  start brings its own root kind; a root kind needs a CA certificate. They
+  are managed with `PutEndorsement`, `ListEndorsements` and
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:665`, `:785`,
+  `:864`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:875`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:993`,
-  `:1002`, `:1015`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1027`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1033`,
+  `:1042`, `:1055`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1067`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -400,7 +406,7 @@ v0.49.0-alpha, which predates the move).
   `attestation_reference_values` and `attestation_verifier`
   (`pkg/auth/permissions.go:143`, `:148`, `:153`). The SDK re-exports the
   package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
-  `NewAttestationAppraisalStore`, `:48`, `:98`).
+  `NewAttestationAppraisalStore`, `:48`, `:103`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
