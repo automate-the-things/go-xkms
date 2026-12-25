@@ -52,14 +52,20 @@ datastore:
     transport: "rest"
 ```
 
-## The one combination to know about
+## What a remote datastore rules out
 
-If you want `xkmsd` reachable over the network, `datastore.mode` must be
-`"standalone"` — the embedded qrdb node is the unified API server. A
-`"remote"` deployment only serves the local Unix socket. This is not a
-missing feature to work around; it is because the network API server is
-built on the node this process hosts, and a `"remote"` deployment does not
-host one. See [`../clustering/user.md`](../clustering/user.md).
+Two settings need `datastore.mode: "standalone"`, because both are built on
+the qrdb node this process hosts and a `"remote"` deployment hosts none.
+`xkmsd` refuses either one with `"remote"` when it checks its configuration,
+before it opens any storage:
+
+- **The API protocols: Unix socket, REST, gRPC, QUIC and MCP.** The embedded
+  qrdb node is the unified API server, the local Unix socket included. A
+  `"remote"` deployment can enable only the `noise` protocol. See
+  [`../clustering/user.md`](../clustering/user.md).
+- **A certificate authority (the `ca` section).** The CA issues nothing
+  without an entry in its transparency log, and that log is kept on the
+  embedded node.
 
 RBAC has no such restriction: it works in either mode, because every
 deployment is qrdb-backed now. See [`../rbac/user.md`](../rbac/user.md).
@@ -104,7 +110,8 @@ if one is needed), never as a config edit on a running system.
 | What you see | What it means | What to do |
 |---|---|---|
 | server refuses to start: "datastore.path must be specified for datastore.engine ..." | `datastore.path` is empty | Set `datastore.path` (or `XKMS_DATASTORE_PATH`) |
-| server refuses to start: "network protocols require datastore.mode \"standalone\"" | you enabled REST/gRPC/QUIC/MCP with `datastore.mode: remote` | switch to `standalone`, or disable those protocols and use the Unix socket |
+| server refuses to start: "the unix, rest, grpc, quic and mcp protocols require datastore.mode \"standalone\" ..." | you enabled the Unix socket, REST, gRPC, QUIC or MCP with `datastore.mode: remote` | switch to `standalone`, or disable all five; only `noise` works with a remote datastore |
+| server refuses to start: "ca requires datastore.mode \"standalone\" ..." | the configuration has a `ca` section and `datastore.mode: remote` | switch to `standalone`, or remove the `ca` section |
 | server refuses to start: "config: unknown datastore.engine ..." / "config: unknown datastore.mode ..." | a typo in `datastore.engine`/`datastore.mode` | use one of `memory`/`file`/`pebble` for engine, `standalone`/`remote` for mode |
 | "storage: engine open-pebble: database already open" | two `xkmsd` processes pointed at the same `pebble` path | use separate `path` values, or run one server |
 | data from before a `datastore.engine`/`.mode` change is gone | expected — see "Switching engines or modes" above | restore the old configuration, or plan a real migration |
