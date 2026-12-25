@@ -149,7 +149,9 @@ func (i gousbInterface) endpoints(log *slog.Logger) (in usbInEndpoint, out usbOu
 
 // USBTransportConfig configures the USB transport for phone communication.
 type USBTransportConfig struct {
-	// OperationTimeout is the timeout for individual send/receive operations.
+	// OperationTimeout is the timeout of each Send and each Receive. An
+	// earlier deadline of the caller's context wins. Zero or less means
+	// DefaultUSBOperationTimeout.
 	OperationTimeout time.Duration
 
 	// Logger is the structured logger.
@@ -182,6 +184,12 @@ type USBTransport struct {
 	inEP   usbInEndpoint
 	outEP  usbOutEndpoint
 
+	// lifetime ends when Close begins, which cancels the operations in
+	// flight; ops counts them.
+	lifetime    context.Context
+	endLifetime context.CancelFunc
+	ops         sync.WaitGroup
+
 	connected atomic.Bool
 	closed    atomic.Bool
 }
@@ -193,17 +201,20 @@ func NewUSBTransport(cfg *USBTransportConfig) (*USBTransport, error) {
 	if cfg == nil {
 		cfg = DefaultUSBTransportConfig()
 	}
-	if cfg.OperationTimeout == 0 {
+	if cfg.OperationTimeout <= 0 {
 		cfg.OperationTimeout = DefaultUSBOperationTimeout
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
 
+	lifetime, endLifetime := context.WithCancel(context.Background())
 	return &USBTransport{
-		cfg:        cfg,
-		log:        cfg.Logger.With("component", "usb_transport"),
-		newContext: newGousbContext,
+		cfg:         cfg,
+		log:         cfg.Logger.With("component", "usb_transport"),
+		newContext:  newGousbContext,
+		lifetime:    lifetime,
+		endLifetime: endLifetime,
 	}, nil
 }
 
@@ -402,7 +413,71 @@ func (c gousbContext) switchToAOA(log *slog.Logger) error {
 	return ErrDeviceNotFound
 }
 
+// usbOperation is one Send or Receive in flight.
+type usbOperation struct {
+	// ctx ends with the caller's context, after the operation timeout or when
+	// the transport closes, whichever is first.
+	ctx   context.Context
+	end   func()
+	inEP  usbInEndpoint
+	outEP usbOutEndpoint
+}
+
+// beginOperation starts a Send or Receive. Close waits until its end function
+// has run before it releases the device.
+func (t *USBTransport) beginOperation(parent context.Context) (*usbOperation, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.closed.Load() {
+		return nil, ErrBackendClosed
+	}
+	t.ops.Add(1)
+
+	ctx, cancel := context.WithCancelCause(parent)
+	stop := context.AfterFunc(t.lifetime, func() { cancel(ErrBackendClosed) })
+	ctx, cancelTimeout := context.WithTimeoutCause(ctx, t.cfg.OperationTimeout, ErrTimeout)
+
+	return &usbOperation{
+		ctx: ctx,
+		end: func() {
+			cancelTimeout()
+			stop()
+			cancel(nil)
+			t.ops.Done()
+		},
+		inEP:  t.inEP,
+		outEP: t.outEP,
+	}, nil
+}
+
+// failOperation returns the error of an operation whose transfer failed with
+// err. Part of a frame may have been transferred, so the frame boundary is
+// lost: the transport is disconnected and refuses further operations.
+func (t *USBTransport) failOperation(ctx context.Context, err error) error {
+	t.connected.Store(false)
+
+	if ctx.Err() == nil {
+		return ErrConnectionFailed
+	}
+	cause := context.Cause(ctx)
+	t.log.Debug("USB operation cut short", "cause", cause, "error", err)
+	switch {
+	case errors.Is(cause, ErrBackendClosed):
+		return ErrBackendClosed
+	case errors.Is(cause, ErrTimeout):
+		return ErrTimeout
+	default:
+		return &SentinelCauseError{Sentinel: ErrConnectionFailed, Cause: ctx.Err()}
+	}
+}
+
 // Send transmits a length-prefixed message to the connected phone.
+//
+// It returns ErrTimeout after the operation timeout, and an error matching
+// ctx.Err() when ctx ends first. Either way the phone may hold part of the
+// frame, so the transport is disconnected afterwards: every later operation
+// returns ErrNotConnected. Close it and connect a new one.
 func (t *USBTransport) Send(ctx context.Context, message []byte) error {
 	if t.closed.Load() {
 		return ErrBackendClosed
@@ -414,11 +489,13 @@ func (t *USBTransport) Send(ctx context.Context, message []byte) error {
 		return &MessageTooLargeError{Size: len(message), Limit: MaxUSBMessageSize}
 	}
 
-	t.mu.Lock()
-	outEP := t.outEP
-	t.mu.Unlock()
+	op, err := t.beginOperation(ctx)
+	if err != nil {
+		return err
+	}
+	defer op.end()
 
-	if outEP == nil {
+	if op.outEP == nil {
 		return ErrNotConnected
 	}
 
@@ -433,10 +510,10 @@ func (t *USBTransport) Send(ctx context.Context, message []byte) error {
 		if end > len(frame) {
 			end = len(frame)
 		}
-		n, err := outEP.WriteContext(ctx, frame[offset:end])
+		n, err := op.outEP.WriteContext(op.ctx, frame[offset:end])
 		if err != nil {
-			t.handleWriteError(err)
-			return ErrConnectionFailed
+			t.log.Error("USB write error", "error", err)
+			return t.failOperation(op.ctx, err)
 		}
 		offset += n
 	}
@@ -446,6 +523,12 @@ func (t *USBTransport) Send(ctx context.Context, message []byte) error {
 }
 
 // Receive reads a complete length-prefixed message from the phone.
+//
+// It returns ErrTimeout after the operation timeout, and an error matching
+// ctx.Err() when ctx ends first. Either way part of a frame may have been
+// read, and an answer that comes late would be taken for the next one, so the
+// transport is disconnected afterwards: every later operation returns
+// ErrNotConnected. Close it and connect a new one.
 func (t *USBTransport) Receive(ctx context.Context) ([]byte, error) {
 	if t.closed.Load() {
 		return nil, ErrBackendClosed
@@ -454,17 +537,19 @@ func (t *USBTransport) Receive(ctx context.Context) ([]byte, error) {
 		return nil, ErrNotConnected
 	}
 
-	t.mu.Lock()
-	inEP := t.inEP
-	t.mu.Unlock()
+	op, err := t.beginOperation(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer op.end()
 
-	if inEP == nil {
+	if op.inEP == nil {
 		return nil, ErrNotConnected
 	}
 
 	// Read the 2-byte length header.
 	header := make([]byte, usbFrameHeaderSize)
-	if err := t.readFull(ctx, inEP, header); err != nil {
+	if err := t.readFull(op.ctx, op.inEP, header); err != nil {
 		return nil, err
 	}
 
@@ -475,7 +560,7 @@ func (t *USBTransport) Receive(ctx context.Context) ([]byte, error) {
 
 	// Read the payload.
 	payload := make([]byte, length)
-	if err := t.readFull(ctx, inEP, payload); err != nil {
+	if err := t.readFull(op.ctx, op.inEP, payload); err != nil {
 		return nil, err
 	}
 
@@ -493,8 +578,7 @@ func (t *USBTransport) readFull(ctx context.Context, inEP usbInEndpoint, buf []b
 				t.connected.Store(false)
 				return ErrNotConnected
 			}
-			t.connected.Store(false)
-			return ErrConnectionFailed
+			return t.failOperation(ctx, err)
 		}
 		offset += n
 	}
@@ -515,7 +599,8 @@ func (t *USBTransport) IsConnected() bool {
 }
 
 // Close closes the transport permanently and releases all resources.
-// After Close, the transport cannot be reconnected.
+// After Close, the transport cannot be reconnected. A Send or Receive in
+// flight ends with ErrBackendClosed before the device is released.
 func (t *USBTransport) Close() (err error) {
 	if t.closed.Swap(true) {
 		return nil
@@ -523,9 +608,13 @@ func (t *USBTransport) Close() (err error) {
 
 	t.log.Debug("closing USB transport")
 	t.connected.Store(false)
+	t.endLifetime()
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
+
+	// libusb does not allow a device to close under a transfer.
+	t.ops.Wait()
 
 	if t.intf != nil {
 		t.intf.Close()
@@ -559,10 +648,4 @@ func (t *USBTransport) Close() (err error) {
 	t.outEP = nil
 
 	return err
-}
-
-// handleWriteError updates connection state on write failures.
-func (t *USBTransport) handleWriteError(err error) {
-	t.log.Error("USB write error", "error", err)
-	t.connected.Store(false)
 }
