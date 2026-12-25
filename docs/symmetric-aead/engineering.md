@@ -259,11 +259,14 @@ atomically and rolls the add back when it passes the limit;
 
 ## Password-wrapped key storage
 
-`encryptWithPassword` (`backend.go:1282`) derives the wrapping key with
-Argon2id, t=1, 64 MiB, p=4, from a fresh 32-byte `crypto/rand` salt
-(`backend.go:1291`), and stores `[salt][nonce][ciphertext+tag]`.
-`decryptWithPassword` (`backend.go:1324`) refuses a blob shorter than 60
-bytes before deriving.
+`encryptWithPassword` (`backend.go:1277`) derives the wrapping key with the
+password hasher of `pkg/crypto/kdf` (`passwordGCM`, `backend.go:1338`): Argon2id,
+or PBKDF2 in FIPS mode. It stores
+`[magic][length][derivation record][nonce][ciphertext+tag]`, where the record is
+the hasher's `PasswordKeyParams` and everything before the nonce is the
+additional authenticated data. `decryptWithPassword` (`backend.go:1304`) refuses
+a blob shorter than 60 bytes, and one whose layout names no key derivation,
+before deriving.
 
 ## `EncryptedData` wire format
 
