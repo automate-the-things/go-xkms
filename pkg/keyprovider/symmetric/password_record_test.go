@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // storedDerivation returns the key-derivation record a password-protected key
@@ -121,4 +123,70 @@ func TestDecryptWithPassword_RefusesTruncatedDerivation(t *testing.T) {
 
 	_, err = decryptWithPassword(stored[:64], password)
 	assert.ErrorContains(t, err, "key derivation record")
+}
+
+// TestGetSymmetricKey_PasswordRecordAcrossModes stores a key under a password in
+// one mode and reads it in the other, each in a process of its own. FIPS mode
+// refuses a key whose record names Argon2id and leaves the record as it is;
+// outside FIPS mode a key whose record names PBKDF2 opens.
+func TestGetSymmetricKey_PasswordRecordAcrossModes(t *testing.T) {
+	const fileEnv, stepEnv = "XKMS_TEST_RECORD_FILE", "XKMS_TEST_RECORD_STEP"
+	step := os.Getenv(stepEnv)
+	if step == "" {
+		run := func(step, mode, file string) {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestGetSymmetricKey_PasswordRecordAcrossModes$", "-test.v")
+			cmd.Env = append(os.Environ(), stepEnv+"="+step, fileEnv+"="+file, "GODEBUG=fips140="+mode)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, "%s", out)
+			require.Contains(t, string(out), "--- PASS: TestGetSymmetricKey_PasswordRecordAcrossModes")
+		}
+		argon := filepath.Join(t.TempDir(), "argon2id")
+		run("write", "off", argon)
+		run("refuse", "only", argon)
+		pbkdf2 := filepath.Join(t.TempDir(), "pbkdf2")
+		run("write", "only", pbkdf2)
+		run("open", "off", pbkdf2)
+		return
+	}
+
+	ctx := t.Context()
+	file := os.Getenv(fileEnv)
+	store := storage.New()
+	b, err := NewBackend(&Config{KeyStorage: store})
+	require.NoError(t, err)
+	defer func() { _ = b.Close() }()
+	attrs := &types.KeyAttributes{
+		CN:                 "a-key",
+		KeyType:            backend.KEY_TYPE_SECRET,
+		StoreType:          backend.STORE_SW,
+		SymmetricAlgorithm: types.SymmetricAES256GCM,
+		Password:           backend.StaticPassword([]byte("a password")),
+	}
+
+	if step == "write" {
+		_, err := b.GenerateSymmetricKey(ctx, attrs)
+		require.NoError(t, err)
+		stored, err := storage.GetKey(ctx, store, attrs.ID())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(file, stored, 0o600))
+		return
+	}
+	stored, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.NoError(t, storage.SaveKey(ctx, store, attrs.ID(), bytes.Clone(stored)))
+	key, err := b.GetSymmetricKey(ctx, attrs)
+	if step == "open" {
+		require.Equal(t, kdf.AlgorithmPBKDF2, storedDerivation(t, stored).Algorithm)
+		require.NoError(t, err)
+		assert.NotNil(t, key)
+		return
+	}
+	require.Equal(t, kdf.AlgorithmArgon2id, storedDerivation(t, stored).Algorithm)
+	require.ErrorIs(t, err, kdf.ErrUnsupportedAlgorithm)
+	assert.ErrorContains(t, err, "Argon2id")
+	assert.ErrorContains(t, err, "FIPS mode")
+	after, err := storage.GetKey(ctx, store, attrs.ID())
+	require.NoError(t, err)
+	assert.Equal(t, stored, after, "the refused key was changed")
 }

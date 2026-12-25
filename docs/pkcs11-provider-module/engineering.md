@@ -380,8 +380,8 @@ Three registries describe every mechanism: `mechanismRegistry`
 the authority for flags and key sizes.
 
 `C_GetMechanismList` / `C_GetMechanismInfo` read `defaultMechanismInfo`
-(`token.go:1089-1117`): unadvertised entries are skipped, non-FIPS entries are
-skipped when FIPS mode is on (`:1098`), and key sizes and flags come from
+(`token.go:1096-1124`): unadvertised entries are skipped, non-FIPS entries are
+skipped when FIPS mode is on (`:1105`), and key sizes and flags come from
 `effectiveKeySizeRange` (`mechanism.go:2478-2486`) and
 `effectiveMechanismFlags` (`:2385-2390`).
 

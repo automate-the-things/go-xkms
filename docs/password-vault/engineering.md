@@ -57,6 +57,8 @@ Argon2id (64 MiB, t=3, p=4) or PBKDF2-SHA-256 (600000 iterations) in FIPS mode.
 The factor stores the hasher's record as `derivation`, which is also additional
 data of the wrapped DEK. A record whose algorithm or costs differ from the ones
 its version pins is refused, and so is a passphrase factor with no `derivation`.
+In FIPS mode a factor whose record names Argon2id is refused with
+`kdf.ErrUnsupportedAlgorithm` and is not changed; the user's other factors open.
 `NewTenantPasswordStoreManager` takes functional `Option`s;
 `WithPassphraseKDFParams(func() *kdf.KDFParams)` has no effect, since the hasher
 pins the costs. Passkey and recovery KEKs: HKDF-SHA256 with a per-factor salt

@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -191,4 +192,102 @@ func TestWithPassphraseKDFParams_LeavesTheDerivation(t *testing.T) {
 	require.NoError(t, err)
 	want.Salt = got.Salt
 	assert.Equal(t, want, got)
+}
+
+// storedRecords returns every record tenant-a holds.
+func storedRecords(t *testing.T, stores *testutil.TenantStores) map[string][]byte {
+	t.Helper()
+	all := map[string][]byte{}
+	require.NoError(t, stores.Store("tenant-a").Scan(t.Context(), "", func(key string, value []byte) error {
+		all[key] = bytes.Clone(value)
+		return nil
+	}))
+	return all
+}
+
+// TestVault_PassphraseRecordAcrossModes enrolls a passphrase in one mode and
+// unlocks the vault in the other, each in a process of its own. FIPS mode
+// refuses a factor whose record names Argon2id and leaves the store as it is;
+// outside FIPS mode a factor whose record names PBKDF2 opens.
+func TestVault_PassphraseRecordAcrossModes(t *testing.T) {
+	const fileEnv, stepEnv = "XKMS_TEST_RECORD_FILE", "XKMS_TEST_RECORD_STEP"
+	step := os.Getenv(stepEnv)
+	if step == "" {
+		run := func(step, mode, file string) {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestVault_PassphraseRecordAcrossModes$", "-test.v")
+			cmd.Env = append(os.Environ(), stepEnv+"="+step, fileEnv+"="+file, "GODEBUG=fips140="+mode)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			require.Contains(t, string(out), "--- PASS: TestVault_PassphraseRecordAcrossModes")
+		}
+		argon := filepath.Join(t.TempDir(), "argon2id")
+		run("write", "off", argon)
+		run("refuse", "only", argon)
+		pbkdf2 := filepath.Join(t.TempDir(), "pbkdf2")
+		run("write", "only", pbkdf2)
+		run("open", "off", pbkdf2)
+		return
+	}
+
+	file := os.Getenv(fileEnv)
+	mgr, stores := vaultFixture(t)
+	if step == "write" {
+		_, err := mgr.EnrollFactor(t.Context(), "tenant-a", "alice", pass(t, "alice"))
+		require.NoError(t, err)
+		data, err := json.Marshal(storedRecords(t, stores))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(file, data, 0o600))
+		return
+	}
+	data, err := os.ReadFile(file)
+	require.NoError(t, err)
+	var stored map[string][]byte
+	require.NoError(t, json.Unmarshal(data, &stored))
+	for key, value := range stored {
+		require.NoError(t, stores.Store("tenant-a").Put(t.Context(), key, value))
+	}
+	algorithm := derivationOf(t, passphraseFactor(t, mgr, stores)).Algorithm
+	err = mgr.UnlockUser(t.Context(), "tenant-a", "alice", pass(t, "alice"))
+	if step == "open" {
+		require.Equal(t, kdf.AlgorithmPBKDF2, algorithm)
+		require.NoError(t, err)
+		return
+	}
+	require.Equal(t, kdf.AlgorithmArgon2id, algorithm)
+	require.ErrorIs(t, err, kdf.ErrUnsupportedAlgorithm)
+	assert.ErrorContains(t, err, "Argon2id")
+	assert.ErrorContains(t, err, "FIPS mode")
+	assert.Equal(t, stored, storedRecords(t, stores), "the refused factor was changed")
+}
+
+// TestVault_Argon2idFactorLeavesNewerFactorUsableInFIPSMode proves a passphrase
+// factor made outside FIPS mode, which FIPS mode refuses, does not keep a
+// passphrase factor enrolled in FIPS mode from opening the vault.
+func TestVault_Argon2idFactorLeavesNewerFactorUsableInFIPSMode(t *testing.T) {
+	if !fips140.Enabled() {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestVault_Argon2idFactorLeavesNewerFactorUsableInFIPSMode$", "-test.v")
+		cmd.Env = append(os.Environ(), "GODEBUG=fips140=only")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		require.Contains(t, string(out), "--- PASS: TestVault_Argon2idFactorLeavesNewerFactorUsableInFIPSMode")
+		return
+	}
+	k, err := newVaultKeyring(newMemoryDAOs(), "tenant-a", "alice")
+	require.NoError(t, err)
+	dek := bytes.Repeat([]byte{9}, dekLength)
+	newer, err := k.wrap(t.Context(), pass(t, "alice"), dek)
+	require.NoError(t, err)
+	argon, err := kdf.NewPasswordHasher(kdf.HashV1)
+	require.NoError(t, err)
+	older := *newer
+	older.ID = "0011223344556677"
+	older.Derivation, err = argon.NewKeyParams()
+	require.NoError(t, err)
+
+	_, err = unwrapWith(t.Context(), k, []*vaultFactor{&older}, pass(t, "alice"))
+	require.ErrorIs(t, err, kdf.ErrUnsupportedAlgorithm)
+	got, err := unwrapWith(t.Context(), k, []*vaultFactor{&older, newer}, pass(t, "alice"))
+	require.NoError(t, err)
+	assert.Equal(t, dek, got)
 }
