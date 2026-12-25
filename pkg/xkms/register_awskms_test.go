@@ -60,7 +60,7 @@ func TestAWSKMS_KeyStoredAsChaCha20IsLimitedAndRotates(t *testing.T) {
 
 	_, err = svc.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: "old"})
 	require.NoError(t, err)
-	k, err := svc.resolveKeyIn(ctx, "software", "old")
+	k, err := svc.resolveKeyIn(systemCtx(), "software", "old")
 	require.NoError(t, err)
 	v, err := k.current()
 	require.NoError(t, err)
