@@ -133,13 +133,15 @@ func (s *XKMSService) SetOnSafetyLevel(fn SafetyLevelFunc) {
 }
 
 // reportSafetyLevel calls the host's safety level callback, if one is set,
-// for a level the uses of k just raised it to.
-func (s *XKMSService) reportSafetyLevel(k *versionedKey, level string) {
+// once for each level the uses of k just raised it to, in order.
+func (s *XKMSService) reportSafetyLevel(k *versionedKey, levels []string) {
 	fn := s.onSafetyLevel.Load()
-	if fn == nil || level == "" {
+	if fn == nil {
 		return
 	}
-	(*fn)(SafetyKey{Tenant: k.tenant, Backend: k.backendName, KeyID: k.keyID}, level)
+	for _, level := range levels {
+		(*fn)(SafetyKey{Tenant: k.tenant, Backend: k.backendName, KeyID: k.keyID}, level)
+	}
 }
 
 // requirePolicyStore returns the key-policy store, or
@@ -531,40 +533,52 @@ func (s *XKMSService) meterKeyUse(ctx context.Context, k *versionedKey, op keypo
 }
 
 // meterLateAt is the late AEAD charge of a use that ran on version (0: the
-// key's current version). The use's allow event was written under
+// current version k was resolved to). The use's allow event was written under
 // meterCheck. A late charge that is refused withholds the use's output, so
 // the refusal is recorded as the use's final event: the trail never ends on
 // an allow for a use whose result was not returned. A key rotated since the
-// use ran is refused rather than charged: the counters are the current
-// version's, and the version that ran is no longer the one they count, so
-// charging them would bill the new version for the old one's invocation.
-// Both the refusal and the charge name the version that ran.
+// use ran is refused rather than charged (lateVersionCurrent): the counters
+// are the current version's, and the version that ran is no longer the one
+// they count, so charging them would bill the new version for the old one's
+// invocation. Both the refusal and the charge name the version that ran.
 func (s *XKMSService) meterLateAt(ctx context.Context, k *versionedKey, op keypolicy.Operation, version uint32, sizes ...uint64) error {
 	store := s.keyPolicies.load()
 	if store == nil {
 		return nil
 	}
-	selected := func() string {
-		if version != 0 {
-			return keyVersionList(version)
-		}
-		return keyUseVersions(k, []keyUse{{}})
+	if version == 0 {
+		version = k.record.Current
 	}
-	refuse := s.supersedeKeyUse(ctx, k, op, selected, nil)
+	refuse := s.supersedeKeyUse(ctx, k, op, func() string { return keyVersionList(version) }, nil)
 	charge := func(decision error) (bool, error) {
-		if decision == nil && version != 0 && k.record != nil && k.record.Current != version {
-			decision = &KeyVersionMissingError{KeyID: k.keyID, Version: version}
-		}
 		if decision != nil {
 			return false, refuse(decision)
 		}
 		return true, nil
 	}
-	level, err := s.admitKeyDecision(ctx, store, k, op, meterLate, charge, refuse, nil, sizes...)
+	levels, err := s.admitKeyDecision(ctx, store, k, op, meterLate, version, charge, refuse, nil, sizes...)
 	// A late charge raises the level too; the host hears of it outside
 	// the key's lock.
-	s.reportSafetyLevel(k, level)
+	s.reportSafetyLevel(k, levels)
 	return err
+}
+
+// lateVersionCurrent refuses the late charge of a use of k that ran on
+// version once the key's version record holds another current version. The
+// record is read here because neither k nor the policy record can tell: a
+// rotation commits its version, and disables the versions it does not retain,
+// before keyRotated moves the policy record's counters, so until then both
+// still name the version that ran. A version record that cannot be read
+// refuses the charge with the read's error.
+func (s *XKMSService) lateVersionCurrent(ctx context.Context, k *versionedKey, version uint32) error {
+	current, err := s.currentVersionIn(ctx, k)
+	if err != nil {
+		return err
+	}
+	if current != version {
+		return &KeyVersionMissingError{KeyID: k.keyID, Version: version}
+	}
+	return nil
 }
 
 // admitKeyAt is admitKey for a caller bound to one version of the key. A
@@ -780,6 +794,10 @@ func (s *XKMSService) gateKeyItems(ctx context.Context, k *versionedKey, op keyp
 	// it runs: it runs only once the use's event is written and its charge
 	// persisted, so a use that cannot be recorded never reaches the backend.
 	var after keyUseRun
+	// allowed is the version the use was decided for. A refusal that
+	// supersedes the decision names it: by then k may be resolved again, to
+	// the version of the rotation that refused the use.
+	var allowed string
 	finish := func(decision error) (bool, error) {
 		if decision == nil && known != nil {
 			// The version is resolved inside the decision: one that is
@@ -843,6 +861,7 @@ func (s *XKMSService) gateKeyItems(ctx context.Context, k *versionedKey, op keyp
 			after = nil
 			return false, decision
 		}
+		allowed = version
 		return true, opErr
 	}
 	if s.beforeKeyGate != nil {
@@ -852,11 +871,11 @@ func (s *XKMSService) gateKeyItems(ctx context.Context, k *versionedKey, op keyp
 	if store := s.keyPolicies.load(); store == nil {
 		_, err = finish(nil)
 	} else {
-		var level string
-		level, err = s.admitKeyDecision(ctx, store, k, op, mode, finish, s.supersedeKeyUse(ctx, k, op, selected, func() { after = nil }), admitted, sizes...)
+		var levels []string
+		levels, err = s.admitKeyDecision(ctx, store, k, op, mode, 0, finish, s.supersedeKeyUse(ctx, k, op, func() string { return allowed }, func() { after = nil }), admitted, sizes...)
 		// The host hears of a level the uses raised once they are recorded,
 		// and outside the key's lock, so a slow callback holds up no other use.
-		s.reportSafetyLevel(k, level)
+		s.reportSafetyLevel(k, levels)
 	}
 	if err != nil || after == nil {
 		return err
@@ -889,9 +908,10 @@ func (s *XKMSService) supersedeKeyUse(ctx context.Context, k *versionedKey, op k
 
 // admitKeyDecision is the per-key policy gate's decision for one use of k;
 // finish audits the decision (running the use when allowed) and reports
-// whether the use may be charged. It returns the safety level the charged
-// uses raised the key to, "" when they raised none.
-func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, mode meterMode, finish func(decision error) (bool, error), superseded func(decision error) error, admitted func() []bool, sizes ...uint64) (string, error) {
+// whether the use may be charged. It returns the safety levels the charged
+// uses raised the key to, in rising order, none when they raised none. ran is
+// the version a meterLate use ran on; the other modes do not read it.
+func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Store, k *versionedKey, op keypolicy.Operation, mode meterMode, ran uint32, finish func(decision error) (bool, error), superseded func(decision error) error, admitted func() []bool, sizes ...uint64) ([]string, error) {
 	if len(sizes) == 0 {
 		sizes = []uint64{0}
 	}
@@ -937,11 +957,11 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 	var opErr error
 	for attempt := range maxPolicyUseAttempts {
 		if err := policyRetryWait(ctx, attempt, k); err != nil {
-			return "", err
+			return nil, err
 		}
 		rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		// A key whose deletion is under way, or died before its material
 		// went, is not used: the deletion is unresolved until it settles or
@@ -951,10 +971,10 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 		// charged.
 		if rec.Deleting && rec.DeletingVersion == 0 {
 			if decided {
-				return "", superseded(ErrKeyDeletionInProgress)
+				return nil, superseded(ErrKeyDeletionInProgress)
 			}
 			_, err := finish(ErrKeyDeletionInProgress)
-			return "", err
+			return nil, err
 		}
 		var expected *keypolicy.Record
 		if found {
@@ -970,7 +990,7 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			// versions, not the deleted key's.
 			fresh, err := s.resolveKeySelected(ctx, k.backend, k.backendName, k.keyID, k.tenant, k.selector)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			k.rebind(fresh)
 		}
@@ -982,11 +1002,11 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			// the new version.
 			fresh, err := s.resolveKeySelected(ctx, k.backend, k.backendName, k.keyID, k.tenant, k.selector)
 			if err != nil {
-				return "", err
+				return nil, err
 			}
 			k.rebind(fresh)
 			if !rec.Material(k.record.Current) {
-				return "", &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
+				return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: rec.Usage.Version}
 			}
 		}
 		// Each attempt checks the policy at its own time, after its read: a
@@ -1003,16 +1023,23 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 		// before it in the request have already charged.
 		probe := rec.Clone()
 		var decision error
+		if mode == meterLate {
+			// Read on every attempt: a rotation may commit between a lost
+			// swap and its retry.
+			decision = s.lateVersionCurrent(ctx, k, ran)
+		}
 		for _, n := range sizes {
+			if decision != nil {
+				break
+			}
 			if mode == meterLate {
 				decision = probe.CheckSafety(n)
 			} else {
 				decision = probe.CheckMetered(principal, op, mode != meterNone, n, now)
 			}
-			if decision != nil {
-				break
+			if decision == nil {
+				charge(probe, n, now)
 			}
-			charge(probe, n, now)
 		}
 		if decided && decision == nil && k.record.Current != decidedCurrent {
 			// A rotation by another instance landed after the use was
@@ -1024,12 +1051,12 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			// A write by another instance (a revocation, a policy change)
 			// landed after the use was decided and before its charge: the
 			// charge is refused, and the use's output with it.
-			return "", superseded(decision)
+			return nil, superseded(decision)
 		}
 		if !decided {
 			ok, err := finish(decision)
 			if !ok {
-				return "", err
+				return nil, err
 			}
 			decided, opErr, decidedCurrent = true, err, k.record.Current
 			if admitted != nil {
@@ -1041,7 +1068,7 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 		// The uses that cross the key's rotate-on-limit threshold mark it
 		// due in this same guarded write; the scheduler rotates it on its
 		// next tick, never this operation.
-		before := rec.UsagePercent()
+		before := rec.Usage
 		// A nil mask admits every use; a mask admits use i only when it
 		// covers i and marks it.
 		chargeAll := mask == nil
@@ -1053,7 +1080,7 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 		crossed := rec.Crossed(before, now)
 		swapped, err := store.CompareAndPut(ctx, k.tenant, expected, rec)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if testHookAdmitSwapLost != nil && testHookAdmitSwapLost() {
 			swapped = false
@@ -1062,7 +1089,7 @@ func (s *XKMSService) admitKeyDecision(ctx context.Context, store *keypolicy.Sto
 			return crossed.Level, opErr
 		}
 	}
-	return "", &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
+	return nil, &KeyPolicyConflictError{KeyID: k.keyID, Backend: k.backendName}
 }
 
 // testHookAdmitSwapLost, when set by a test and returning true, makes
