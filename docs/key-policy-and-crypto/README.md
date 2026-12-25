@@ -58,24 +58,24 @@ go-qrdb DAO entity (`pkg/keypolicy/store.go:59`).
 
 | RPC | Permission | REST | What it does |
 | --- | --- | --- | --- |
-| GetPublicKey | keys:get | `GET /api/v1/keys/{id}/public-key` | The DER SubjectPublicKeyInfo (RFC 5280 §4.1.2.7) of the named or current version; a symmetric key is refused (`servicer_keymgmt.go:128`). |
-| RevokeKey | keys:delete | `POST /api/v1/keys/{id}/revoke` | Takes the key out of service for good; it stays in its backend (`servicer_keymgmt.go:190`). |
-| UpdateKeyStatus | keys:rotate | `POST /api/v1/keys/{id}/status` | Enables or disables the key, or one version; a revoked key cannot change status (`servicer_keymgmt.go:220`). |
-| GetKeyMetadata | keys:get | `GET /api/v1/keys/{id}/metadata` | The backend's algorithm and exportability with the record's status, name, tags and policy (`servicer_keymgmt.go:275`). |
-| UpdateKeyMetadata | keys:rotate | `PUT /api/v1/keys/{id}/metadata` | Sets name and description, merges and removes tags (`servicer_keymgmt.go:321`). |
-| SetKeyPolicy | keys:rotate | `PUT /api/v1/keys/{id}/policy` | Sets or replaces the access policy, each with the next version; a policy narrows RBAC, never widens it (`servicer_keymgmt.go:421`). |
-| GetKeyPolicy | keys:get | `GET /api/v1/keys/{id}/policy` | The access policy, nil when RBAC alone governs the key (`servicer_keymgmt.go:490`). |
-| DeleteKeyPolicy | keys:delete | `DELETE /api/v1/keys/{id}/policy` | Removes the access policy (`servicer_keymgmt.go:507`). |
-| SetKeyRotationPolicy | keys:rotate | `PUT /api/v1/keys/{id}/rotation-policy` | Sets the rotation interval and next rotation; with rotation required, the key is refused once that time passes (`servicer_keymgmt.go:515`). |
-| GetKeyRotationPolicy | keys:get | `GET /api/v1/keys/{id}/rotation-policy` | The rotation policy, nil when none (`servicer_keymgmt.go:578`). |
-| DeleteKeyRotationPolicy | keys:delete | `DELETE /api/v1/keys/{id}/rotation-policy` | Removes the rotation policy (`servicer_keymgmt.go:594`). |
-| SetKeySafety | keys:rotate | `PUT /api/v1/keys/{id}/safety` | Usage limits on a symmetric AEAD key; an AES-GCM operation limit above 2^32 is refused (NIST SP 800-38D §8.3), ChaCha20-Poly1305 is bounded by RFC 8439 §4; `rotate_at_percent` marks an `auto_rotate` key due for rotation (`servicer_keymgmt.go:607`). |
-| ClearKeySafety | keys:rotate | `DELETE /api/v1/keys/{id}/safety` | Removes the usage limits (`servicer_keymgmt.go:651`). |
-| SafetyCheck | keys:get | `GET /api/v1/safety/check` | The tenant's keys at or past their warning threshold (`servicer_keymgmt.go:675`). |
-| SafetyReport | keys:get | `GET /api/v1/safety/report` | Usage of every key with limits, with warning and critical counts (`servicer_keymgmt.go:699`). |
-| GetSupportedAlgorithms | keys:list | `GET /api/v1/backend/algorithms` | The key algorithms the backend declares in `Capabilities().KeyAlgorithms` (`pkg/types/types.go:1720`), named through the transport name maps; a shape without a transport name (an ML-DSA or ML-KEM parameter set) is left out, and under `GODEBUG=fips140=only` so are ChaCha20-Poly1305, XChaCha20-Poly1305 and X25519 (`servicer_keymgmt.go:790`). The Algorithms RPC reads the same declaration (`algorithms.go:43`), so the two agree. |
-| BackendStatus | backends:read | `GET /api/v1/backend/status` | Type, capabilities and health (`servicer_keymgmt.go:845`). |
-| BackendTest | backends:read | `POST /api/v1/backend/test` | A non-destructive seal round trip under the existing default sealing key, admitted through its status, policy and usage count; a failed or refused trip is `success: false`; a backend that cannot seal, or has no default sealing key yet, is refused and nothing is created (`servicer_keymgmt.go:896`, `servicer_keymgmt.go:927`). |
+| GetPublicKey | keys:get | `GET /api/v1/keys/{id}/public-key` | The DER SubjectPublicKeyInfo (RFC 5280 §4.1.2.7) of the named or current version; a symmetric key is refused (`servicer_keymgmt.go:129`). |
+| RevokeKey | keys:delete | `POST /api/v1/keys/{id}/revoke` | Takes the key out of service for good; it stays in its backend (`servicer_keymgmt.go:191`). |
+| UpdateKeyStatus | keys:rotate | `POST /api/v1/keys/{id}/status` | Enables or disables the key, or one version; a revoked key cannot change status (`servicer_keymgmt.go:221`). |
+| GetKeyMetadata | keys:get | `GET /api/v1/keys/{id}/metadata` | The backend's algorithm and exportability with the record's status, name, tags and policy (`servicer_keymgmt.go:276`). |
+| UpdateKeyMetadata | keys:rotate | `PUT /api/v1/keys/{id}/metadata` | Sets name and description, merges and removes tags (`servicer_keymgmt.go:322`). |
+| SetKeyPolicy | keys:rotate | `PUT /api/v1/keys/{id}/policy` | Sets or replaces the access policy, each with the next version; a policy narrows RBAC, never widens it (`servicer_keymgmt.go:422`). |
+| GetKeyPolicy | keys:get | `GET /api/v1/keys/{id}/policy` | The access policy, nil when RBAC alone governs the key (`servicer_keymgmt.go:491`). |
+| DeleteKeyPolicy | keys:delete | `DELETE /api/v1/keys/{id}/policy` | Removes the access policy (`servicer_keymgmt.go:508`). |
+| SetKeyRotationPolicy | keys:rotate | `PUT /api/v1/keys/{id}/rotation-policy` | Sets the rotation interval and next rotation; with rotation required, the key is refused once that time passes (`servicer_keymgmt.go:516`). |
+| GetKeyRotationPolicy | keys:get | `GET /api/v1/keys/{id}/rotation-policy` | The rotation policy, nil when none (`servicer_keymgmt.go:644`). |
+| DeleteKeyRotationPolicy | keys:delete | `DELETE /api/v1/keys/{id}/rotation-policy` | Removes the rotation policy (`servicer_keymgmt.go:660`). |
+| SetKeySafety | keys:rotate | `PUT /api/v1/keys/{id}/safety` | Usage limits on a symmetric AEAD key; an AES-GCM operation limit above 2^32 is refused (NIST SP 800-38D §8.3), ChaCha20-Poly1305 is bounded by RFC 8439 §4; `rotate_at_percent` marks an `auto_rotate` key due for rotation (`servicer_keymgmt.go:673`). |
+| ClearKeySafety | keys:rotate | `DELETE /api/v1/keys/{id}/safety` | Removes the usage limits (`servicer_keymgmt.go:717`). |
+| SafetyCheck | keys:get | `GET /api/v1/safety/check` | The tenant's keys at or past their warning threshold (`servicer_keymgmt.go:741`). |
+| SafetyReport | keys:get | `GET /api/v1/safety/report` | Usage of every key with limits, with warning and critical counts (`servicer_keymgmt.go:765`). |
+| GetSupportedAlgorithms | keys:list | `GET /api/v1/backend/algorithms` | The key algorithms the backend declares in `Capabilities().KeyAlgorithms` (`pkg/types/types.go:1720`), named through the transport name maps; a shape without a transport name (an ML-DSA or ML-KEM parameter set) is left out, and under `GODEBUG=fips140=only` so are ChaCha20-Poly1305, XChaCha20-Poly1305 and X25519 (`servicer_keymgmt.go:856`). The Algorithms RPC reads the same declaration (`algorithms.go:43`), so the two agree. |
+| BackendStatus | backends:read | `GET /api/v1/backend/status` | Type, capabilities and health (`servicer_keymgmt.go:911`). |
+| BackendTest | backends:read | `POST /api/v1/backend/test` | A non-destructive seal round trip under the existing default sealing key, admitted through its status, policy and usage count; a failed or refused trip is `success: false`; a backend that cannot seal, or has no default sealing key yet, is refused and nothing is created (`servicer_keymgmt.go:962`, `servicer_keymgmt.go:993`). |
 
 The routes are at `pkg/api/rest/routes.go:247`–`266`; the MCP methods are
 `xkms.getPublicKey` … `xkms.safetyReport` (`pkg/api/mcp/server.go:315`–`334`).
@@ -87,20 +87,20 @@ cannot be tested, is `Unimplemented`; a forbidden status change or an
 unavailable key is `FailedPrecondition`; a policy refusal is
 `PermissionDenied`; an exhausted usage limit is `ResourceExhausted`; and a
 service without a key policy store (`ErrKeyPoliciesNotConfigured`,
-`pkg/xkms/key_policies.go:33`) is `Unavailable`.
+`pkg/xkms/key_policies.go:35`) is `Unavailable`.
 
 Every key-use path is admitted through the key's record by `admitKey`
-(`pkg/xkms/key_policies.go:402`): sign, verify, encrypt, decrypt, MAC, seal,
+(`pkg/xkms/key_policies.go:482`): sign, verify, encrypt, decrypt, MAC, seal,
 unseal, derive, ECDH, wrap and unwrap by ID, and the export paths (ExportKey,
 ExportKeyMaterial, CopyKey and the key WrapKeyByID wraps). A revoked or
 disabled key, or an operation its policy does not allow, is refused before
 the backend is reached. The export paths admit `OpExportKey`
-(`pkg/keypolicy/record.go:84`), which no policy can name: a key whose policy
+(`pkg/keypolicy/record.go:85`), which no policy can name: a key whose policy
 restricts its operations is never exported. Wrapping under an AES-GCM key
 counts toward its usage limits. GetKey and AttestKey release no key material
 and stay readable for a revoked key. GetPublicKey falls back to the backend's
 signer or decrypter for a key whose private key never leaves its KMS
-(`pkg/xkms/servicer_keymgmt.go:169`).
+(`pkg/xkms/servicer_keymgmt.go:170`).
 
 ### Scheduled rotation
 
