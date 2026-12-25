@@ -669,18 +669,15 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		}, nil
 	}
 
-	// Only Ed25519 signs an empty message (RFC 8032); everything else needs
-	// data to hash, so an empty payload is a client error rather than a
-	// signature over nothing.
-	if len(req.Data) == 0 {
-		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
-	}
-
-	// ML-DSA signs the message itself under the empty context (FIPS 204); a
-	// hash the request names does not apply, as for Ed25519.
+	// ML-DSA signs the message itself under the empty context (FIPS 204),
+	// an empty message included. A hash the request names does not apply, but
+	// it still has to be one.
 	if isMLDSAKey(attrs, signer.Public()) {
 		if req.DataIsDigest {
 			return nil, errMLDSADigestInput()
+		}
+		if _, hashErr := ResolveHash(req.Hash); hashErr != nil {
+			return nil, hashErr
 		}
 		sig, signErr := signer.Sign(rand.Reader, req.Data, crypto.Hash(0))
 		if signErr != nil {
@@ -690,6 +687,13 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 			Signature: sig,
 			Algorithm: algorithmString(attrs),
 		}, nil
+	}
+
+	// Only Ed25519 (RFC 8032) and ML-DSA sign an empty message; everything
+	// else needs data to hash, so an empty payload is a client error rather
+	// than a signature over nothing.
+	if len(req.Data) == 0 {
+		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
 	}
 
 	// For RSA and ECDSA, hash the data first. Hash(0) ("NONE" on the wire)
@@ -1006,19 +1010,22 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 		return &transport.VerifyResponse{Valid: valid}, nil
 	}
 
-	// Only Ed25519 verifies over an empty message (RFC 8032); everything else
-	// needs data to hash.
-	if len(req.Data) == 0 {
-		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
-	}
-
-	// An ML-DSA signature covers the message itself. See the matching comment
-	// in Sign.
+	// An ML-DSA signature covers the message itself, an empty one included.
+	// See the matching comment in Sign.
 	if isMLDSAKey(attrs, pubKey) {
 		if req.DataIsDigest {
 			return nil, errMLDSADigestInput()
 		}
+		if _, hashErr := ResolveHash(req.Hash); hashErr != nil {
+			return nil, hashErr
+		}
 		return verifyMLDSA(b, attrs, pubKey, req)
+	}
+
+	// Only Ed25519 and ML-DSA verify over an empty message; everything else
+	// needs data to hash.
+	if len(req.Data) == 0 {
+		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
 	}
 
 	// Hash the data for RSA/ECDSA verification. Hash(0) ("NONE" on the wire)

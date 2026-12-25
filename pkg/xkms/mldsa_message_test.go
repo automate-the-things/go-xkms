@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -131,8 +132,10 @@ func (b namedKeyBackend) Signer(ctx context.Context, _ *types.KeyAttributes) (cr
 }
 
 // TestSignVerifyKID_MLDSA_SignsMessage: the package-level Sign and Verify,
-// which name the key by key ID, sign and verify the message itself, and the
-// integrity check compares the message recorded at sign time.
+// which name the key by key ID, sign and verify the message itself. The record
+// kept for a blob holds a digest of the message, never the message, and the
+// integrity check accepts the recorded blob and refuses another one the key
+// signed too.
 func TestSignVerifyKID_MLDSA_SignsMessage(t *testing.T) {
 	e, _ := peMLDSA(t)
 	pub := pqPublicKey(t, e.svc)
@@ -148,4 +151,54 @@ func TestSignVerifyKID_MLDSA_SignsMessage(t *testing.T) {
 	require.NoError(t, Verify(ctx, kid, message, sig, nil))
 	require.NoError(t, Verify(ctx, kid, message, sig, &types.VerifyOpts{Hash: crypto.SHA256, BlobCN: "blob", IntegrityCheck: true}))
 	require.Error(t, Verify(ctx, kid, []byte("another message"), sig, nil))
+
+	recorded, recordedSig, err := e.svc.backends["quantum"].SignerStore().GetSignature(&store.SignerOpts{KeyAttributes: pqAttrs(), BlobCN: "blob"})
+	require.NoError(t, err)
+	want := sha256.Sum256(message)
+	assert.Equal(t, want[:], recorded, "the record holds the digest of the message")
+	assert.Equal(t, sig, recordedSig)
+
+	other := []byte("another message")
+	otherSig, err := Sign(ctx, kid, other, nil)
+	require.NoError(t, err)
+	err = Verify(ctx, kid, other, otherSig, &types.VerifyOpts{BlobCN: "blob", IntegrityCheck: true})
+	require.ErrorIs(t, err, types.ErrIntegrityCheckFailed)
+	err = Verify(ctx, kid, message, sig, &types.VerifyOpts{IntegrityCheck: true})
+	require.ErrorIs(t, err, types.ErrBlobCNRequired)
+}
+
+// TestSignVerify_MLDSA_EmptyMessage: an empty message is a message to ML-DSA
+// (FIPS 204), so it signs and verifies.
+func TestSignVerify_MLDSA_EmptyMessage(t *testing.T) {
+	e, _ := peMLDSA(t)
+	pub := pqPublicKey(t, e.svc)
+
+	signed, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq"})
+	require.NoError(t, err)
+	require.NoError(t, mldsa.Verify(pub, nil, signed.Signature, nil))
+
+	got, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Signature: signed.Signature})
+	require.NoError(t, err)
+	assert.True(t, got.Valid)
+	got, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{
+		Backend: "quantum", KeyID: "pq", Data: []byte("not empty"), Signature: signed.Signature,
+	})
+	require.NoError(t, err)
+	assert.False(t, got.Valid, "the signature covers the empty message only")
+}
+
+// TestSignVerify_MLDSA_UnknownHashRefused: ML-DSA applies no hash, but a
+// request that names one the service does not know is refused on both verbs.
+func TestSignVerify_MLDSA_UnknownHashRefused(t *testing.T) {
+	e, _ := peMLDSA(t)
+	message := []byte("the whole message")
+	signed, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message})
+	require.NoError(t, err)
+
+	_, err = e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message, Hash: "SHA-265"})
+	require.ErrorIs(t, err, ErrInvalidHashFunction)
+	_, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{
+		Backend: "quantum", KeyID: "pq", Data: message, Signature: signed.Signature, Hash: "SHA-265",
+	})
+	require.ErrorIs(t, err, ErrInvalidHashFunction)
 }
