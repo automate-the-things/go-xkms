@@ -200,11 +200,14 @@ hear of it (`endorsement.ApprovalHooks`, set with
   stored: the approval (its `Principal` is the approver), the EK, and the
   device configuration the tenant holds for the device, `nil` when it holds
   none. `DeviceConfigurationErr` is set when the configuration could not be
-  read. Nothing is sent for an approval that was not stored.
+  read. Nothing is sent for an approval that was not stored. An observer that
+  panics is logged with its position, and the next one is told.
 
-Each stored approval is recorded in the ACME audit trail as
-`ENDORSEMENT_APPROVED`, with the approver as the actor. An approval that cannot
-be audited is taken back out of the store and answers 500. The hooks are Go
+Each approval is recorded in the ACME audit trail as `ENDORSEMENT_APPROVED`,
+with the approver as the actor, before it is stored. When the record cannot be
+written, the route answers 500 and stores nothing. When the approval then
+cannot be stored, or the EK already has one, a second record has the result
+`failure` and the reason. The hooks are Go
 functions of the host's process: the standalone xkmsd registers none, and it
 keeps no device configurations yet (row `device-configuration`).
 

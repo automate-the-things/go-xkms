@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"runtime/debug"
 	"sync"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
@@ -90,7 +92,8 @@ type ApprovalEvent struct {
 }
 
 // ApprovalObserver is told of an approval after it is stored. It runs before
-// the approve route answers, and cannot undo the approval.
+// the approve route answers, and cannot undo the approval: a panic is logged
+// and the next observer is told.
 type ApprovalObserver func(ctx context.Context, event ApprovalEvent)
 
 // ApprovalHooks holds a host's approval hooks and observers. It is safe for
@@ -168,7 +171,8 @@ func (h *ApprovalHooks) Observed() bool {
 	return len(h.observers) > 0
 }
 
-// Notify tells every observer of event. Each observer gets its own copy.
+// Notify tells every observer of event. Each observer gets its own copy, and
+// one that panics does not keep the event from the next.
 func (h *ApprovalHooks) Notify(ctx context.Context, event ApprovalEvent) {
 	if h == nil {
 		return
@@ -177,7 +181,7 @@ func (h *ApprovalHooks) Notify(ctx context.Context, event ApprovalEvent) {
 	observers := h.observers[:len(h.observers):len(h.observers)]
 	h.mu.RUnlock()
 
-	for _, observer := range observers {
+	for i, observer := range observers {
 		own := event
 		own.EKPublic = bytes.Clone(event.EKPublic)
 		own.Approval.MAC = bytes.Clone(event.Approval.MAC)
@@ -189,6 +193,21 @@ func (h *ApprovalHooks) Notify(ctx context.Context, event ApprovalEvent) {
 			c.Template = bytes.Clone(cfg.Template)
 			own.DeviceConfiguration = &c
 		}
-		observer(ctx, own)
+		tellObserver(ctx, i, observer, own)
 	}
+}
+
+// tellObserver calls observer and logs a panic with the observer's position
+// in registration order, counted from 0.
+func tellObserver(ctx context.Context, position int, observer ApprovalObserver, event ApprovalEvent) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.ErrorContext(ctx, "endorsement approval observer panicked",
+				slog.Int("observer", position),
+				slog.String("tenant", event.Approval.Tenant),
+				slog.Any("panic", p),
+				slog.String("stack", string(debug.Stack())))
+		}
+	}()
+	observer(ctx, event)
 }

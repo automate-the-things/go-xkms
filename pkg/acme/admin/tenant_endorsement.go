@@ -2,7 +2,6 @@ package admin
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -33,9 +32,6 @@ const (
 // (endorsement.ApprovalStore).
 type EndorsementApprovalStore interface {
 	Put(ctx context.Context, a endorsement.Approval) error
-	// TakeApproval removes and returns the tenant's approval of the EK. The
-	// approve route takes back an approval it cannot audit.
-	TakeApproval(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error)
 }
 
 var _ EndorsementApprovalStore = (*endorsement.ApprovalStore)(nil)
@@ -76,8 +72,9 @@ func (h *TenantHandlers) WithEndorsementApprovalHooks(hooks *endorsement.Approva
 	return h
 }
 
-// WithAuditLogger sets the audit trail stored endorsement approvals are
-// recorded in, naming the approver. Without one they are not audited.
+// WithAuditLogger sets the audit trail endorsement approvals are recorded in,
+// naming the approver. An approval is recorded before it is stored, and one
+// that cannot be recorded is not stored. Without a logger they are not audited.
 func (h *TenantHandlers) WithAuditLogger(logger audit.AuditLogger) *TenantHandlers {
 	h.auditLog = logger
 	return h
@@ -143,7 +140,22 @@ func (h *TenantHandlers) ApproveTenantEndorsement(w http.ResponseWriter, r *http
 		return
 	}
 
+	// The approval is recorded before it is stored, so none stands unaudited.
+	// A caller that hangs up stops neither record, nor the host's event.
+	kept := context.WithoutCancel(r.Context())
+	auditCtx := audit.RequestContext(kept, r)
+	if err := h.auditApproval(auditCtx, approval, nil); err != nil {
+		h.logger.Error("endorsement approval not audited, not stored",
+			slog.String("tenant", tenantID), slog.String("error", err.Error()))
+		writeProblem(w, http.StatusInternalServerError, problemInternal, "Failed to audit the endorsement approval")
+		return
+	}
+
 	if err := h.endorsements.Put(r.Context(), approval); err != nil {
+		if auditErr := h.auditApproval(auditCtx, approval, err); auditErr != nil {
+			h.logger.Error("failed endorsement approval not audited as failed",
+				slog.String("tenant", tenantID), slog.String("error", auditErr.Error()))
+		}
 		if errors.Is(err, endorsement.ErrApprovalExists) {
 			writeProblem(w, http.StatusConflict, problemConflict, "This EK already has an approval waiting for its endorse-01 order")
 			return
@@ -154,16 +166,7 @@ func (h *TenantHandlers) ApproveTenantEndorsement(w http.ResponseWriter, r *http
 		return
 	}
 
-	// The approval is stored: a caller that hangs up no longer stops its
-	// audit record or the host's event.
-	stored := context.WithoutCancel(r.Context())
-	if err := h.auditApproval(audit.RequestContext(stored, r), approval); err != nil {
-		h.logger.Error("endorsement approval not audited",
-			slog.String("tenant", tenantID), slog.String("error", err.Error()))
-		writeProblem(w, http.StatusInternalServerError, problemInternal, "Failed to audit the endorsement approval")
-		return
-	}
-	h.notifyApproval(stored, shown, approval)
+	h.notifyApproval(kept, shown, approval)
 
 	h.logger.Info("endorsement approved",
 		slog.String("tenant", tenantID),
@@ -203,31 +206,28 @@ func (h *TenantHandlers) writeApprovalRefused(w http.ResponseWriter, approval en
 	writeProblem(w, http.StatusInternalServerError, problemInternal, "The host could not decide on the endorsement approval")
 }
 
-// auditApproval records the stored approval with its approver as the actor.
-// An approval that cannot be audited is taken back out of the store, so it
-// does not stand unaudited.
-func (h *TenantHandlers) auditApproval(ctx context.Context, approval endorsement.Approval) error {
+// auditApproval records approval with its approver as the actor: as a success
+// before it is stored, and as a failure with putErr when it then was not.
+func (h *TenantHandlers) auditApproval(ctx context.Context, approval endorsement.Approval, putErr error) error {
 	if h.auditLog == nil {
 		return nil
 	}
 	ek := hex.EncodeToString(approval.EKSHA256[:])
-	err := audit.HandleWriteFailure(h.logger, audit.EventEndorsementApproved,
+	details := map[string]interface{}{
+		"tenant":    approval.Tenant,
+		"approver":  approval.Principal,
+		"ek_sha256": ek,
+		"mac":       approval.MAC.String(),
+		"basis":     approval.Basis.String(),
+	}
+	result := audit.ResultSuccess
+	if putErr != nil {
+		result = audit.ResultFailure
+		details["reason"] = putErr.Error()
+	}
+	return audit.HandleWriteFailure(h.logger, audit.EventEndorsementApproved,
 		h.auditLog.LogWithContext(ctx, audit.EventEndorsementApproved,
-			"admin:"+approval.Principal, "endorsement:"+ek, "approve", audit.ResultSuccess,
-			map[string]interface{}{
-				"tenant":    approval.Tenant,
-				"approver":  approval.Principal,
-				"ek_sha256": ek,
-				"mac":       approval.MAC.String(),
-				"basis":     approval.Basis.String(),
-			}))
-	if err == nil {
-		return nil
-	}
-	if _, takeErr := h.endorsements.TakeApproval(ctx, approval.Tenant, approval.EKSHA256); takeErr != nil {
-		return errors.Join(err, fmt.Errorf("take back the unaudited approval: %w", takeErr))
-	}
-	return err
+			"admin:"+approval.Principal, "endorsement:"+ek, "approve", result, details))
 }
 
 // notifyApproval tells the host's observers of the stored approval, with the
