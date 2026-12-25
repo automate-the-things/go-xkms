@@ -212,14 +212,41 @@ ca:
             curve: "P-256"
 ```
 
-After the first start and after each wipe, sign the request with the offline
-key and import the result. Until then the server presents its bootstrap
-certificate, `unified-tls/cert.pem` in the data directory. Your clients do not
-trust it; trust it for these two commands only.
+After the first start and after each wipe, bring the request to the offline key
+and the certificate back. This needs no administrator, only access to the data
+directory:
+
+1. Start the server. It writes one request for each waiting CA to
+   `offline-ca-requests` in the data directory. The file is named after the
+   CA's `cn`: `Example_Issuing_CA-<16 hex digits>.csr.pem`. Every character
+   other than a letter, a digit, `-` or `.` becomes `_`.
+2. Sign each request with the offline key, as a CA certificate.
+3. Create `offline-ca-issued` in the data directory and put the certificates
+   there as PEM, one per file. The file names are free.
+
+The server reads `offline-ca-issued` when it starts and every 5 seconds until
+no CA waits. It then presents its CA-issued certificate, and creates the
+administrator (`admin-cert.pem` and `admin-key.pem` in the data directory) if
+there is none.
+
+- Only the server's user can read `offline-ca-requests` and its files. Work as
+  that user or as root.
+- The server does not create `offline-ca-issued`. Its user must be able to read
+  the directory and the files in it.
+- A certificate that is refused stays in place, and the log says why
+  (`offline CA: staged certificate not imported`). Replace the file.
+
+`xkmsctl` does the same over the network, but both commands need an
+administrator's certificate first. `xkmsd init` creates one before the first
+start; without it there is none until the import is done. A waiting server
+presents its bootstrap certificate, `unified-tls/cert.pem` in the data
+directory. Your clients do not trust it; trust it for these two commands only.
 
 ```
-xkmsctl ca requests > issuing.csr
-xkmsctl ca import --cert issuing.pem
+xkmsctl --tls-ca unified-tls/cert.pem --tls-cert admin-cert.pem --tls-key admin-key.pem \
+  ca requests > issuing.csr
+xkmsctl --tls-ca unified-tls/cert.pem --tls-cert admin-cert.pem --tls-key admin-key.pem \
+  ca import --cert issuing.pem
 ```
 
 `pin` and `secret_key` take only a `credential://` reference, and the wipe
