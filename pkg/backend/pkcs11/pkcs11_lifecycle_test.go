@@ -465,9 +465,13 @@ func TestBackend_ProbeQuantumMechanisms_RealToken(t *testing.T) {
 
 	var sets []types.QuantumAlgorithm
 	if advertisesMLDSA && signsMLDSA {
-		info, err := b.p11ctx.GetMechanismInfo(slot, []*pkcs11.Mechanism{pkcs11.NewMechanism(CKM_ML_DSA_KEY_PAIR_GEN, nil)})
+		generate, err := b.p11ctx.GetMechanismInfo(slot, []*pkcs11.Mechanism{pkcs11.NewMechanism(CKM_ML_DSA_KEY_PAIR_GEN, nil)})
 		require.NoError(t, err)
-		sets = mldsaSetsInRange(info.MinKeySize, info.MaxKeySize)
+		sign, err := b.p11ctx.GetMechanismInfo(slot, []*pkcs11.Mechanism{pkcs11.NewMechanism(CKM_ML_DSA, nil)})
+		require.NoError(t, err)
+		if generate.Flags&pkcs11.CKF_GENERATE_KEY_PAIR != 0 && sign.Flags&pkcs11.CKF_SIGN != 0 {
+			sets = mldsaSetsInRange(max(generate.MinKeySize, sign.MinKeySize), min(generate.MaxKeySize, sign.MaxKeySize))
+		}
 	}
 
 	caps := b.Capabilities()
@@ -494,7 +498,7 @@ func TestBackend_ProbeQuantumMechanisms_RealToken(t *testing.T) {
 			p11ctx: b.p11ctx,
 		}
 		probe.probeQuantumMechanisms()
-		assert.Equal(t, advertisesMLDSA, probe.supportsMLDSA)
+		assert.Equal(t, len(sets) > 0, probe.supportsMLDSA)
 		assert.Equal(t, advertisesMLKEM, probe.supportsMLKEM)
 	})
 }
