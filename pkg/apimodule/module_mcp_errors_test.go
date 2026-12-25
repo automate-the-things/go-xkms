@@ -164,7 +164,7 @@ func TestWireCodeForKeyOp_MapsEveryDeclaredRowAndFallsBackOnUnknown(t *testing.T
 // envelope instead of collapsing it to prose -- issue #791.
 func TestMCPToolHandler_ErrorCodesReachCaller(t *testing.T) {
 	backend := newMCPBackendWithBarrier(t)
-	m, err := NewModule(func() *xkms.XKMSService { return nil },
+	m, err := NewModule(initializedService,
 		WithMCPServer(func() *xkmsmcp.Server { return backend }))
 	require.NoError(t, err)
 

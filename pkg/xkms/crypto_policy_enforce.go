@@ -118,13 +118,16 @@ func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, ten
 	if err != nil {
 		return nil, nil, err
 	}
-	if fault := s.cryptoPolicyFault.Load(); fault != nil {
-		return nil, nil, *fault
+	store, err := s.cryptoPolicyState()
+	if err != nil {
+		return nil, nil, err
 	}
-	if s.cryptoPolicies.load() == nil {
+	if store == nil {
 		return nil, nil, nil
 	}
 	return s.cryptoPolicyCache.load(name, func() (*cryptoagility.Policy, *cryptoagility.Policy, error) {
+		// Read again on each attempt: a load that a failure or a new
+		// store overtook must not serve the replaced one.
 		store, err := s.cryptoPolicyStore()
 		if err != nil {
 			return nil, nil, err
