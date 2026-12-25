@@ -142,11 +142,6 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	}, nil
 }
 
-// nameInVault refuses with ErrKeyAlreadyExists a name the vault already
-// holds as a key or as a secret, whoever owns it, and with ErrKeyNotAdopted
-// one it holds without any go-xkms tag.
-// Only an HTTP 404 means it holds neither: any other failed lookup is
-// ErrKeyRetrievalFailed (go-xkms#3292).
 // secretsCheckable refuses a secret write on a backend built over an
 // injected keys client alone: nameInVault has no secrets client to check the
 // name with there, and a secrets client built later to write would append a
@@ -160,6 +155,11 @@ func (b *Backend) secretsCheckable() error {
 	return nil
 }
 
+// nameInVault refuses with ErrKeyAlreadyExists a name the vault already
+// holds as a key or as a secret, whoever owns it, and with ErrKeyNotAdopted
+// one it holds without any go-xkms tag.
+// Only an HTTP 404 means it holds neither: any other failed lookup is
+// ErrKeyRetrievalFailed (go-xkms#3292).
 func (b *Backend) nameInVault(ctx context.Context, attrs *types.KeyAttributes) error {
 	if err := b.initClient(ctx); err != nil {
 		return err
@@ -232,7 +232,29 @@ func (b *Backend) refuseSecretRotation(ctx context.Context, attrs *types.KeyAttr
 	return &errs.Detail{Err: ErrUnsupportedOperation, Detail: fmt.Sprintf("secret %q is not rotated: Unseal reads only the latest secret version, so the version that sealed earlier data could not be resolved", name)}
 }
 
-// GetSymmetricKey retrieves an existing symmetric key from Azure Key Vault.
+// noSecretHeld is the error for reading a symmetric key no secret holds:
+// ErrUnsupportedOperation when an oct key of the caller's holds it, the owner
+// check's error when that oct key is not the caller's, else ErrKeyNotFound.
+func (b *Backend) noSecretHeld(ctx context.Context, attrs *types.KeyAttributes) error {
+	if err := b.initClient(ctx); err != nil {
+		return err
+	}
+	name, resp, found, err := b.findKey(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if !found || !isOctKey(resp.Key) {
+		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+	}
+	if err := checkOwnerTags("key", name, resp.Tags, attrs); err != nil {
+		return err
+	}
+	return &errs.Detail{Err: ErrUnsupportedOperation, Detail: fmt.Sprintf("symmetric key %q is held as an oct key: its material does not leave the vault", name)}
+}
+
+// GetSymmetricKey reads a symmetric key held in a Key Vault secret. One held
+// as an oct key is ErrUnsupportedOperation: its material does not leave the
+// vault.
 func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
 	if attrs == nil {
 		return nil, &errs.Message{Msg: "attributes cannot be nil"}
@@ -245,7 +267,7 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 		return nil, err
 	}
 	if !found {
-		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+		return nil, b.noSecretHeld(ctx, attrs)
 	}
 	// A secret that exists but answered no value is not absent: reporting
 	// it as not found would let a get-or-create caller take the existing
@@ -324,6 +346,9 @@ var (
 // (azurekv.go) so a client injected through NewBackendWithClients is never
 // overwritten and concurrent first callers of
 // GenerateSymmetricKey/GetSymmetricKey converge on a single real client.
+// A backend over injected clients never gets a real one: with no injected
+// secrets client it refuses with ErrUnsupportedOperation, so no call reaches
+// a vault the caller did not name a client for (go-xkms#3292).
 func (b *Backend) initSecretsClient(ctx context.Context) error {
 	// Fast path: check if the secrets client is already initialized with a
 	// read lock.
@@ -340,6 +365,9 @@ func (b *Backend) initSecretsClient(ctx context.Context) error {
 
 	if b.secretsClient != nil {
 		return nil
+	}
+	if b.keysOnly {
+		return &errs.Detail{Err: ErrUnsupportedOperation, Detail: "the backend was built over an injected keys client and has no secrets client"}
 	}
 
 	var client *azsecrets.Client

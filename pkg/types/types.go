@@ -2592,7 +2592,8 @@ func (m KeyCustodyMode) IsExternal() bool { return m == KeyCustodyModeExternal }
 // it writes anything, owner tags or labels and record alike, and refuses a
 // mismatch, so a wrong key is never claimed. expected is nil only where the
 // caller holds no public key: a symmetric key, or a key whose record and
-// certificate are both lost (go-xkms#3292).
+// certificate are both lost (go-xkms#3292). A symmetric key has no public
+// key, so AdoptKey refuses a non-nil expected for one.
 type KeyAdopter interface {
 	AdoptKey(ctx context.Context, attrs *KeyAttributes, expected crypto.PublicKey) error
 }

@@ -788,6 +788,29 @@ Symmetric keys are `oct` keys. Imported keys are `RSA-HSM`/`EC-HSM`
 - RSA-OAEP for OAEP with SHA-1;
 - RSA1_5 when the opts are nil.
 
+**A key and a secret of one name.** One tenant has one metadata record per
+CN, shared by a key and a secret. A vault from before the owner tags may hold
+an untagged key and an untagged secret of the same CN. `AdoptKey` takes the
+secret and refuses the key with `ErrKeyAlreadyExists`. Adopting both would
+give two objects one record: listing would show one of them, and deleting
+either would drop the record of the other. While the untagged key is there,
+a delete of the adopted secret is refused with `ErrKeyNotAdopted`. To bring
+the key under go-xkms:
+
+1. Adopt the secret, with symmetric attributes.
+2. Unseal the data sealed under it and seal it again under a new key with
+   another CN. Do not copy the secret to another name instead: sealed data
+   names its key, and unsealing it under another CN is refused.
+3. Delete the secret in Key Vault, outside go-xkms.
+4. Adopt the key. It takes over the record of the CN.
+
+**An interrupted rotation.** Key Vault may give a rotated key's new version no
+tags, so `RotateKey` writes the owner tags on it. When that write fails, the
+owner's next `RotateKey` finishes the same rotation. After a restart every use
+answers `ErrKeyNotAdopted`, and `AdoptKey` with the same CN and tenant writes
+the tags. It does so only when the version in the key's metadata record
+carries that tenant's owner tags.
+
 #### vault
 
 | Surface | Keys |
