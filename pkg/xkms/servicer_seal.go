@@ -19,10 +19,12 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/google/uuid"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -48,7 +50,20 @@ var tpmSealedObjectPrefix = fmt.Sprintf("%s-%s-", sealingKeyCNPrefix, types.Back
 // tenant's default sealing key is its own key, stored under its own
 // identifier, and a platform-scoped caller's is the untenanted one
 // (go-xkms#1228).
+//
+// AWS KMS, GCP KMS, Azure Key Vault and Vault Transit seal under a symmetric
+// key only, so their default is an AES-256 key.
 func defaultSealingKeyAttributes(backendType types.BackendType) *types.KeyAttributes {
+	switch backendType {
+	case types.BackendTypeAWSKMS, types.BackendTypeGCPKMS, types.BackendTypeAzureKV, types.BackendTypeVault:
+		return &types.KeyAttributes{
+			CN:                 fmt.Sprintf("%s-%s", sealingKeyCNPrefix, backendType),
+			KeyAlgorithm:       x509.UnknownPublicKeyAlgorithm,
+			SymmetricAlgorithm: types.SymmetricAES256GCM,
+			KeyType:            types.KeyTypeEncryption,
+			StoreType:          backendTypeToStoreType(backendType),
+		}
+	}
 	return &types.KeyAttributes{
 		CN:           fmt.Sprintf("%s-%s", sealingKeyCNPrefix, backendType),
 		KeyAlgorithm: x509.ECDSA,
@@ -63,8 +78,12 @@ func defaultSealingKeyAttributes(backendType types.BackendType) *types.KeyAttrib
 // ensureSealingKey guarantees the default sealing key exists in b. It first
 // attempts to load the key via GetKey; if the key does not exist it generates
 // a new one. b is the caller's tenant view of the backend, so the key is
-// loaded from, and generated into, the caller's tenant.
+// loaded from, and generated into, the caller's tenant. A symmetric key has no
+// public key for GetKey to load; see ensureSymmetricSealingKey.
 func ensureSealingKey(ctx context.Context, b Backend, attrs *types.KeyAttributes) error {
+	if attrs.IsSymmetric() {
+		return ensureSymmetricSealingKey(ctx, b, attrs)
+	}
 	if _, err := b.GetKey(ctx, attrs); err != nil {
 		if _, genErr := b.GenerateECDSA(ctx, attrs); genErr != nil {
 			return &ErrSealOperation{
@@ -72,6 +91,42 @@ func ensureSealingKey(ctx context.Context, b Backend, attrs *types.KeyAttributes
 				Err:       genErr,
 			}
 		}
+	}
+	return nil
+}
+
+// symmetricSealingKeyMu makes the lookup and the generation in
+// ensureSymmetricSealingKey one step within this process.
+var symmetricSealingKeyMu sync.Mutex
+
+// ensureSymmetricSealingKey is ensureSealingKey for a symmetric key. It
+// generates the key only when the provider reports that there is none: Azure
+// Key Vault replaces a key generated again under its name, and data sealed
+// under the replaced key no longer unseals. Any other lookup error is
+// returned, since it does not tell whether the key exists.
+func ensureSymmetricSealingKey(ctx context.Context, b Backend, attrs *types.KeyAttributes) error {
+	const operation = "auto-generate sealing key"
+	provider, ok := b.KeyProvider().(types.SymmetricKeyProvider)
+	if !ok {
+		return &ErrSealOperation{Operation: operation, Err: ErrOperationNotSupported}
+	}
+	owned := *attrs
+	if scoped, ok := b.(*TenantScopedBackend); ok {
+		owned.TenantID = scoped.tenantID
+	}
+
+	symmetricSealingKeyMu.Lock()
+	defer symmetricSealingKeyMu.Unlock()
+	_, err := provider.GetSymmetricKey(ctx, &owned)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, backend.ErrKeyNotFound) {
+		return &ErrSealOperation{Operation: operation, Err: err}
+	}
+	_, err = generateKeyWithAttributes(ctx, b, string(provider.Type()), &owned)
+	if err != nil && !errors.Is(err, ErrKeyAlreadyExists) {
+		return &ErrSealOperation{Operation: operation, Err: err}
 	}
 	return nil
 }
@@ -135,6 +190,7 @@ func (s *XKMSService) sealingKey(ctx context.Context, b Backend, backendName, te
 	if err != nil {
 		return nil, nil, err
 	}
+	k.unlistedSymmetric = defaults.SymmetricAlgorithm
 	return k, nil, nil
 }
 

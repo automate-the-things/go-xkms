@@ -145,6 +145,11 @@ type versionedKey struct {
 	// re-resolution (see admitKeyDecision) keeps it.
 	selector *types.KeyAttributes
 
+	// unlistedSymmetric, when set, is the symmetric algorithm of a version
+	// whose listing names no algorithm at all: GCP KMS lists a symmetric
+	// key so (see sealingKey). A re-resolution keeps it.
+	unlistedSymmetric types.SymmetricAlgorithm
+
 	// literal, when set, is the version a literal versioned storage ID
 	// named (see bindLiteralShare); a re-resolution binds it again.
 	literal uint32
@@ -176,10 +181,11 @@ func (k *versionedKey) bindLiteralShare(n uint32) {
 }
 
 // rebind replaces k with fresh, a re-resolution of the same key, keeping
-// the literal version k was bound to.
+// the literal version k was bound to and its unlisted symmetric algorithm.
 func (k *versionedKey) rebind(fresh *versionedKey) {
-	n := k.literal
+	n, symmetric := k.literal, k.unlistedSymmetric
 	*k = *fresh
+	k.unlistedSymmetric = symmetric
 	k.bindLiteralShare(n)
 }
 
@@ -447,6 +453,11 @@ func (k *versionedKey) attrsOf(n uint32) (keyVersion, error) {
 	attrs, ok := k.present[n]
 	if !ok {
 		return keyVersion{}, &KeyVersionMissingError{KeyID: k.keyID, Version: n}
+	}
+	if k.unlistedSymmetric != "" && attrs.SymmetricAlgorithm == "" && attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm {
+		symmetric := *attrs
+		symmetric.SymmetricAlgorithm = k.unlistedSymmetric
+		attrs = &symmetric
 	}
 	return keyVersion{number: n, attrs: attrs}, nil
 }
