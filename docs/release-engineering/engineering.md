@@ -110,8 +110,8 @@ re-verify static-archive availability for `arm64` before assuming this leg's
 | Name | Declared in | Contents |
 |---|---|---|
 | `TAG_NAMESPACES` | `release-alpha.sh` | `""`, `sdk/go/`, `xkey/` |
-| `API_MODULES` | `release-alpha.sh` | `.`, `sdk/go`, `xkey` — same three, without the trailing slash a directory path does not carry |
-| `PIN_EDGES` | `release-alpha.sh` | nine `<file>:<module>` pairs over `go.mod`, `sdk/go/go.mod`, `xkey/go.mod`, `web/desktop/go.mod` |
+| `API_MODULES` | `release-alpha.sh` | `.`, `sdk/go` — the namespaces whose module is still in this repository, without the trailing slash a directory path does not carry |
+| `PIN_EDGES` | `release-alpha.sh` | two `<file>:<module>` pairs over `go.mod` and `sdk/go/go.mod` |
 | `RELEASE_FILES` | `release-alpha.sh` | **derived** from `PIN_EDGES`: `VERSION` plus every file carrying an edge |
 
 `release-tag.sh` declares none of these itself. It sources `release-alpha.sh`

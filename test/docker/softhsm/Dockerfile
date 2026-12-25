@@ -43,6 +43,10 @@ FROM alpine:3.24
 # gets libstdc++/libgcc for free from build-base while this stage copies only
 # /usr/local -- so the C++ runtime must be installed here explicitly or
 # libsofthsm2.so and softhsm2-util cannot load (#227).
+# #2690: CI builds this image against a registry layer cache, keyed so the
+# source build above stays cached; CACHE_EPOCH (the UTC date in CI, empty
+# elsewhere) makes this stage's package upgrade run again each day.
+ARG CACHE_EPOCH=
 RUN --mount=type=bind,from=softhsm-pin,source=apk-mirror.sh,target=/usr/local/bin/apk-mirror \
     --mount=type=secret,id=apk_mirror,env=APK_MIRROR \
     apk-mirror --no-cache upgrade && apk-mirror add --no-cache \

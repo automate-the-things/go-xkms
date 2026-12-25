@@ -83,8 +83,8 @@ func TestDefaultMultiIdentityCAConfigWithIntermediate_ReturnsValidDefaults(t *te
 		t.Fatal("DefaultMultiIdentityCAConfigWithIntermediate() returned nil")
 	}
 
-	if len(config.Identity) != 2 {
-		t.Fatalf("expected 2 identities, got %d", len(config.Identity))
+	if len(config.Identity) != 3 {
+		t.Fatalf("expected 3 identities, got %d", len(config.Identity))
 	}
 
 	// Check root CA
@@ -1104,9 +1104,9 @@ func TestMultiIdentityCAConfig_IntermediateIdentities(t *testing.T) {
 			expected: 0,
 		},
 		{
-			name:     "with one intermediate",
+			name:     "with the TLS and TPM endorsement intermediates",
 			config:   DefaultMultiIdentityCAConfigWithIntermediate(),
-			expected: 1,
+			expected: 2,
 		},
 		{
 			name:     "empty identities",

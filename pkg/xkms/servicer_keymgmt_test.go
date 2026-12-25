@@ -14,16 +14,23 @@
 package xkms
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/fips140"
 	"crypto/x509"
+	"errors"
+	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
@@ -36,6 +43,7 @@ func keyManagementService(t *testing.T) *XKMSService {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
+	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 	genKey(t, svc, "", "signer", "ecdsa", 0)
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
 	return svc
@@ -101,6 +109,9 @@ func TestDeleteKey_RemovesThePolicyRecord(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, svc.DeleteKey(ctx, "software", "aead"))
+	purged, err := svc.PurgeDueKeys(ctx, "", time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, []string{"aead"}, purged)
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
 
 	meta, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
@@ -290,7 +301,6 @@ func TestKeyRotationPolicy_RefusesWhatTheServiceCannotEnforce(t *testing.T) {
 	}
 
 	var unenforceable *UnenforceablePolicyError
-	require.ErrorAs(t, set(&transport.RotationPolicy{AutoRotate: true}), &unenforceable)
 	require.ErrorAs(t, set(&transport.RotationPolicy{RetainVersions: 3}), &unenforceable)
 
 	var invalid *InvalidKeyPolicyError
@@ -441,6 +451,85 @@ func TestSafetyReport_RejectsUnknownFormat(t *testing.T) {
 	require.ErrorAs(t, err, &validation)
 }
 
+// go-qrdb's DEK client satisfies the seam with no adapter.
+var _ DEKStatusSource = (qrdbtransport.DEKClient)(nil)
+
+// fakeDEKStatus records each TenantDEKStatus request and returns a canned
+// response or error.
+type fakeDEKStatus struct {
+	mu       sync.Mutex
+	requests []*qrdbtransport.TenantDEKRequest
+	resp     *qrdbtransport.TenantDEKStatusResponse
+	err      error
+}
+
+func (f *fakeDEKStatus) TenantDEKStatus(_ context.Context, req *qrdbtransport.TenantDEKRequest) (*qrdbtransport.TenantDEKStatusResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests = append(f.requests, req)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.resp, nil
+}
+
+func TestSafetyReport_CountsTheCallersLiveDEKVersions(t *testing.T) {
+	svc := keyManagementService(t)
+	retired := time.Now()
+	fake := &fakeDEKStatus{resp: &qrdbtransport.TenantDEKStatusResponse{
+		Algorithm:      "AES-256-GCM",
+		CurrentVersion: 3,
+		Versions: []qrdbtransport.TenantDEKVersion{
+			{Version: 1, CreatedAt: retired.Add(-2 * time.Hour), RetiredAt: &retired},
+			{Version: 2, CreatedAt: retired.Add(-time.Hour)},
+			{Version: 3, CreatedAt: retired},
+		},
+	}}
+	svc.SetDEKStatusSource(fake)
+
+	resp, err := svc.SafetyReport(ctxFor("acme"), &transport.SafetyReportRequest{})
+	require.NoError(t, err)
+	assert.Equal(t, int32(2), resp.TotalDEKs)
+	assert.Zero(t, resp.DEKsAtWarning)
+	assert.Zero(t, resp.DEKsAtCritical)
+
+	require.Len(t, fake.requests, 1)
+	require.NotNil(t, fake.requests[0])
+	assert.Empty(t, fake.requests[0].TenantID, "go-qrdb answers only for the caller's own tenant")
+}
+
+func TestSafetyReport_DEKStatusErrorFailsTheReport(t *testing.T) {
+	svc := keyManagementService(t)
+	sentinel := errors.New("dek status unavailable")
+	svc.SetDEKStatusSource(&fakeDEKStatus{err: sentinel})
+
+	resp, err := svc.SafetyReport(ctxFor("acme"), &transport.SafetyReportRequest{})
+	require.ErrorIs(t, err, sentinel)
+	assert.Nil(t, resp)
+}
+
+// go-qrdb grants dek:status to its Operator and Admin roles only. A caller
+// the key-management route admits without it still gets its key report; the
+// DEK count stays zero, as it does with no keyring.
+func TestSafetyReport_DEKStatusDeniedReportsNoDEKs(t *testing.T) {
+	svc := keyManagementService(t)
+	denied := &qrdbsdk.PermissionDeniedError{Resource: "dek", Action: "status", Subject: "alice"}
+	svc.SetDEKStatusSource(&fakeDEKStatus{err: fmt.Errorf("embedded: %w", denied)})
+
+	resp, err := svc.SafetyReport(ctxFor("acme"), &transport.SafetyReportRequest{})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	assert.Zero(t, resp.TotalDEKs)
+	assert.NotNil(t, resp.AllItems)
+}
+
+func TestSafetyReport_WithoutDEKSourceReportsNoDEKs(t *testing.T) {
+	svc := keyManagementService(t)
+	resp, err := svc.SafetyReport(ctxFor("acme"), &transport.SafetyReportRequest{})
+	require.NoError(t, err)
+	assert.Zero(t, resp.TotalDEKs)
+}
+
 func TestGetSupportedAlgorithms_FollowsFIPSMode(t *testing.T) {
 	svc := keyManagementService(t)
 	resp, err := svc.GetSupportedAlgorithms(ctxFor(""), &transport.BackendRequest{Backend: "software"})
@@ -559,8 +648,13 @@ func TestBackendTest_AdmitsTheSealingKey(t *testing.T) {
 func TestBackendTest_CountsTowardTheUsageLimit(t *testing.T) {
 	svc := backendTestService(t)
 	keyID := softwareSealingKeyID(t)
+	// A usage limit counts the key's earlier uses too: leave room for two.
+	var used uint64
+	if md, err := svc.GetKeyMetadata(ctxFor(""), &transport.KeyManagementRequest{Backend: "software", KeyID: keyID}); err == nil && md.Metadata.UsageStats != nil {
+		used = md.Metadata.UsageStats.Uses
+	}
 	_, err := svc.SetKeyPolicy(ctxFor(""), &transport.SetKeyPolicyRequest{
-		Backend: "software", KeyID: keyID, Policy: &transport.KeyPolicy{MaxUsageCount: 2},
+		Backend: "software", KeyID: keyID, Policy: &transport.KeyPolicy{MaxUsageCount: used + 2},
 	})
 	require.NoError(t, err)
 

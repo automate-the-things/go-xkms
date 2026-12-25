@@ -24,6 +24,7 @@ import (
 	"time"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -55,6 +56,7 @@ func setupServiceTest(t *testing.T) *Service {
 	}
 
 	err = xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			"software": ks,
 		},
@@ -712,6 +714,7 @@ func TestService_DeleteKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to generate key: %v", err)
 	}
+	withKeyPolicyStore(t)
 
 	t.Run("deletes key", func(t *testing.T) {
 		resp, err := service.DeleteKey(context.Background(), &pb.DeleteKeyRequest{

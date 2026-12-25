@@ -43,6 +43,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/goodkey"
@@ -163,6 +165,9 @@ type RestServicer interface {
 	// CertificateHandler downloads a certificate
 	CertificateHandler(w http.ResponseWriter, r *http.Request)
 
+	// RenewalInfoHandler answers a certificate's RFC 9773 suggested renewal window
+	RenewalInfoHandler(w http.ResponseWriter, r *http.Request)
+
 	// ChallengeHandler initiates or retrieves challenge status
 	ChallengeHandler(w http.ResponseWriter, r *http.Request)
 
@@ -186,6 +191,12 @@ type RestServicer interface {
 
 	// OrderFinalizeHandler finalizes an order with a CSR
 	OrderFinalizeHandler(w http.ResponseWriter, r *http.Request)
+
+	// OrderDeviceConfigurationHandler answers an enroll-01 device's request
+	// for the configuration its tenant defined for it (non-RFC 8555): 204 to
+	// a ready order when one exists, the template to a finalized one, the
+	// noDeviceConfiguration problem (endorse-01) when there is none.
+	OrderDeviceConfigurationHandler(w http.ResponseWriter, r *http.Request)
 
 	// RevokeCertHandler revokes a certificate
 	RevokeCertHandler(w http.ResponseWriter, r *http.Request)
@@ -345,6 +356,27 @@ type Params struct {
 	// registration order. A hook error aborts finalization fail-closed.
 	OrderPreSignHooks *OrderPreSignHookRegistry
 
+	// IssuerSignaturePolicy, when set, rates the certificate of the CA
+	// that is about to sign an order's precertificate and certificate
+	// (the tenant's own CA, or the CA's issuing certificate) under the
+	// crypto policies of the order's tenant, as the XKMS issuance verbs
+	// do. An error refuses the order before either signature is produced.
+	IssuerSignaturePolicy IssuerSignaturePolicy
+
+	// DeviceConfigurations holds the configurations tenants defined for
+	// their devices. An enroll-01 device downloads its own from its order
+	// (OrderDeviceConfigurationHandler). When nil no device has a
+	// configuration.
+	DeviceConfigurations *deviceconfig.Store
+
+	// EndorsementApprovals is the source of the admin approvals that endorse
+	// an EK for endorse-01. When set, endorse-01 finalize looks the approval
+	// up by the account's tenant and the EK, puts its endorser extension on
+	// the EK certificate and refuses an EK with no approval. When nil,
+	// endorse-01 finalize is unchanged: the account's EAB binding is the
+	// only control.
+	EndorsementApprovals EndorsementApprovals
+
 	// AuditLogger records the security-relevant decisions this service makes:
 	// account creation, order creation, certificate issuance and revocation,
 	// account key rollover, TPM enrollment, and rejected authentication. When
@@ -478,8 +510,25 @@ type CAAValidatorInterface interface {
 // nonce store used.
 const DefaultNonceLifetime = 10 * time.Minute
 
+// EndorsementApprovals holds the admin approvals that endorse EKs. An
+// approval endorses one EK certificate: endorse-01 finalize takes it, and
+// puts it back when the CA fails to issue the certificate.
+type EndorsementApprovals interface {
+	// TakeApproval removes and returns the approval of the EK whose PKIX
+	// DER has the given SHA-256, made by an admin of tenant, or an error
+	// wrapping endorsement.ErrNoApproval when it holds none. Of concurrent
+	// callers at most one gets a given approval.
+	TakeApproval(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error)
+	// Put stores an approval; finalize uses it to return an approval it
+	// took when the EK certificate was not issued.
+	Put(ctx context.Context, a endorsement.Approval) error
+}
+
 // RestService implements the ACME REST service handlers.
 type RestService struct {
+	// bindingClaimMu serializes the claim of a single-use external
+	// account binding, so one binding admits one account.
+	bindingClaimMu          sync.Mutex
 	allowLoopbackIdentifier bool
 	auditLog                audit.AuditLogger
 	baseRESTURI             string
@@ -500,8 +549,17 @@ type RestService struct {
 	failedValidationLimiter *server.TenantRateLimiter
 	globalComplianceConfig  *GlobalComplianceConfig
 	kmsService              kms.KMSService
-	logger                  *slog.Logger
-	nonceGenerator          NonceGeneratorFunc
+	// tenantCAKeys finds a tenant CA key and certificate by CA identifier,
+	// so a tenant may hold several intermediates; nil when KMSService does
+	// not implement kms.TenantCAKeys. kmsBreaker, when set, guards its calls.
+	tenantCAKeys kms.TenantCAKeys
+	tenantStatus tenantStatusFunc
+	kmsBreaker   *circuitbreaker.CircuitBreaker
+	// kmsTimeout bounds each tenant CA key call kmsBreaker guards: the
+	// breaker's configured operation timeout.
+	kmsTimeout     time.Duration
+	logger         *slog.Logger
+	nonceGenerator NonceGeneratorFunc
 
 	// nonceService routes a nonce's redemption to the epoch registered under
 	// its prefix (see nonceEpoch and nonceRotateMu). It always holds exactly
@@ -521,20 +579,32 @@ type RestService struct {
 	// all observe an expired epoch do not each construct and register a
 	// separate replacement.
 	nonceRotateMu sync.Mutex
+	// replacesMu serializes, within this node, the check that no other
+	// order already replaces an order's predecessor with the save that
+	// moves the order to "processing" (moveToProcessing).
+	replacesMu    sync.Mutex
 	nonceKey      []byte
 	noncePrefix   string
 	nonceLifetime time.Duration
 	nonceMaxUsed  int
 
-	orderFinalizeHooks  *OrderFinalizeHookRegistry
-	orderCommitHooks    *OrderFinalizeCommitHookRegistry
-	params              *Params
-	preIssuanceHooks    *PreIssuanceHookRegistry
-	preSignHooks        *OrderPreSignHookRegistry
-	rejectReservedIPs   bool
-	requirePublicSuffix bool
-	storageFactory      storage.Factory
-	termsOfService      string
+	orderFinalizeHooks *OrderFinalizeHookRegistry
+	orderCommitHooks   *OrderFinalizeCommitHookRegistry
+	params             *Params
+	preIssuanceHooks   *PreIssuanceHookRegistry
+	preSignHooks       *OrderPreSignHookRegistry
+	// issuerSignaturePolicy is Params.IssuerSignaturePolicy (nil: none).
+	issuerSignaturePolicy IssuerSignaturePolicy
+	deviceConfigurations  *deviceconfig.Store
+	// orderWrites serializes an order's state changes against the device
+	// configuration probe's conditional record (orderWriteLocks).
+	orderWrites orderWriteLocks
+	// endorsementApprovals is the endorse-01 approvals source (nil: none).
+	endorsementApprovals EndorsementApprovals
+	rejectReservedIPs    bool
+	requirePublicSuffix  bool
+	storageFactory       storage.Factory
+	termsOfService       string
 
 	// Resilience: nil breakers and caches when Params.Breakers is nil, which
 	// is the default. See serveOrDegrade and serveCachedWhenOpen in
@@ -830,13 +900,22 @@ func NewRestService(params *Params) (RestServicer, error) {
 	// signing operation this service performs (getTenantCASigner,
 	// tenantIssuerCertificate in order_finalize.go). Left unwrapped when
 	// either Breakers or KMSService is nil.
+	//
+	// The tenant CA key service, which finds a key by tenant and CA
+	// identifier, is taken from KMSService before the wrap hides it; its
+	// calls run through the same breaker.
 	kmsService := params.KMSService
+	tenantCAKeys, _ := params.KMSService.(kms.TenantCAKeys)
+	var kmsBreaker *circuitbreaker.CircuitBreaker
+	var kmsTimeout time.Duration
 	if params.Breakers != nil && kmsService != nil {
 		kmsBreakerCfg := params.KMSBreaker
 		if kmsBreakerCfg == nil {
 			kmsBreakerCfg = circuitbreaker.DefaultConfig("kms")
 		}
-		kmsService = circuitbreaker.WrapKMSService(params.Breakers.GetOrCreate(kmsBreakerCfg), kmsService)
+		kmsBreaker = params.Breakers.GetOrCreate(kmsBreakerCfg)
+		kmsTimeout = kmsBreakerCfg.Timeout
+		kmsService = circuitbreaker.WrapKMSService(kmsBreaker, kmsService)
 	}
 
 	degradationDefaults := degradation.DefaultConfig()
@@ -875,6 +954,9 @@ func NewRestService(params *Params) (RestServicer, error) {
 		failedValidationLimiter: params.FailedValidationRateLimiter,
 		globalComplianceConfig:  params.GlobalComplianceConfig,
 		kmsService:              kmsService,
+		tenantCAKeys:            tenantCAKeys,
+		kmsBreaker:              kmsBreaker,
+		kmsTimeout:              kmsTimeout,
 		logger:                  params.Logger,
 		nonceGenerator:          params.NonceGenerator,
 		nonceService:            acmenonce.NewMultiService(epoch),
@@ -887,6 +969,9 @@ func NewRestService(params *Params) (RestServicer, error) {
 		params:                  params,
 		preIssuanceHooks:        params.PreIssuanceHooks,
 		preSignHooks:            params.OrderPreSignHooks,
+		issuerSignaturePolicy:   params.IssuerSignaturePolicy,
+		deviceConfigurations:    params.DeviceConfigurations,
+		endorsementApprovals:    params.EndorsementApprovals,
 		rejectReservedIPs:       rejectReservedIPs,
 		requirePublicSuffix:     requirePublicSuffix,
 		storageFactory:          params.StorageFactory,
@@ -1172,6 +1257,7 @@ func (s *RestService) orderResponse(w http.ResponseWriter, order *entities.ACMEO
 		Finalize       string                    `json:"finalize"`
 		Certificate    string                    `json:"certificate,omitempty"`
 		Profile        string                    `json:"profile,omitempty"`
+		Replaces       string                    `json:"replaces,omitempty"`
 	}{
 		Status:         order.Status,
 		Expires:        order.Expires,
@@ -1183,6 +1269,7 @@ func (s *RestService) orderResponse(w http.ResponseWriter, order *entities.ACMEO
 		Finalize:       order.Finalize,
 		Certificate:    order.Certificate,
 		Profile:        order.Profile,
+		Replaces:       order.Replaces,
 	}
 
 	w.Header().Set("Content-Type", "application/json")

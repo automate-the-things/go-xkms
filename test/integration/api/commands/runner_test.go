@@ -14,6 +14,8 @@
 package commands
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -139,6 +141,17 @@ func TestPolicyCommandsCreateNamedBranches(t *testing.T) {
 	assert.Contains(t, verify.ExpectedOutputContains, "Branch next: PCRs match, approved: true")
 }
 
+// TestPolicyCommandsNeedNoReferenceFixture proves the generic policy commands
+// never pass a signed CoRIM: the integration xkmsd has no reference signer and
+// nothing writes a CoRIM file, so a signed branch update could not succeed.
+func TestPolicyCommandsNeedNoReferenceFixture(t *testing.T) {
+	runner := &TestRunner{}
+	for _, cmd := range PolicyCommands() {
+		assert.NotContains(t, runner.BuildCommandArgs(cmd, nil), "--reference-values", cmd.Name)
+		assert.NotEqual(t, []string{"tpm", "policy", "update"}, cmd.Command, cmd.Name)
+	}
+}
+
 // TestBuildCommandArgsOverrideReplacesValue pins the override path, which is how
 // the suite gives each run unique key identifiers.
 func TestBuildCommandArgsOverrideReplacesValue(t *testing.T) {
@@ -210,5 +223,56 @@ func TestEveryKeyIDIsUniquified(t *testing.T) {
 					"created by the first protocol and rejected by every protocol after it",
 				cmd.Name, arg.Value)
 		}
+	}
+}
+
+// fakeCLI writes a CLI stand-in that prints out and exits 0.
+func fakeCLI(t *testing.T, out string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "xkmsctl")
+	script := "#!/bin/sh\ncat <<'EOF'\n" + out + "\nEOF\n"
+	require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
+	return path
+}
+
+// TestRunCommandTestFailsAServerCommandTheCLIDoesNotDispatch covers a
+// catalog verb the CLI does not register: the CLI prints the group's help and
+// exits 0, which must not count as a command that reached the server.
+func TestRunCommandTestFailsAServerCommandTheCLIDoesNotDispatch(t *testing.T) {
+	help := "Manage keys\n\nUsage:\n  xkmsctl key [command]\n\nAvailable Commands:\n  get         Get key information"
+	r := &TestRunner{CLIBinPath: fakeCLI(t, help)}
+	cmd := CommandDefinition{Name: "key-bogus", Command: []string{"key", "bogus"}, RequiresServer: true}
+	result := r.RunCommandTest(t, ProtocolEmbedded, cmd, nil)
+	assert.False(t, result.Passed, "a server command answered by the CLI's help must fail")
+	assert.Contains(t, result.Message, "help")
+}
+
+// TestRunCommandTestPassesADispatchedServerCommand is the control: output
+// that is not help, carrying what the command expects, passes.
+func TestRunCommandTestPassesADispatchedServerCommand(t *testing.T) {
+	r := &TestRunner{CLIBinPath: fakeCLI(t, "Key Information:\n  CN:        k1")}
+	cmd := CommandDefinition{Name: "key-get", Command: []string{"key", "get"}, RequiresServer: true,
+		ExpectedOutputContains: []string{"Key Information:"}}
+	result := r.RunCommandTest(t, ProtocolEmbedded, cmd, nil)
+	assert.True(t, result.Passed, result.Message)
+}
+
+// TestRetrievalCommandsUseTheCLIVerbs pins the retrieval verbs the CLI
+// registers (key get, cert get, tls get) and requires each to assert output
+// only that operation prints.
+func TestRetrievalCommandsUseTheCLIVerbs(t *testing.T) {
+	want := map[string]string{"key-get": "key get", "cert-get": "cert get", "tls-get": "tls get"}
+	found := map[string]bool{}
+	for _, cmd := range AllCommands() {
+		verb, ok := want[cmd.Name]
+		if !ok {
+			continue
+		}
+		found[cmd.Name] = true
+		assert.Equal(t, verb, strings.Join(cmd.Command, " "), cmd.Name)
+		assert.NotEmpty(t, cmd.ExpectedOutputContains, "%s asserts no output", cmd.Name)
+	}
+	for name := range want {
+		assert.True(t, found[name], "catalog has no %s", name)
 	}
 }

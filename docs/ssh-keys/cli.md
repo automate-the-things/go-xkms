@@ -169,5 +169,5 @@ saved connection profiles are separate surfaces of the `xkey` CLI/GUI built
 on top of this feature and on
 [`../ssh-agent-sessions/`](../ssh-agent-sessions/) — see
 [`../ssh-sessions/`](../ssh-sessions/) for consoles and profiles, and
-[`../../xkey/docs/ssh/cli.md`](../../xkey/docs/ssh/cli.md) for the `xkey ssh`
+[`go-xkey/docs/ssh/cli.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/ssh/cli.md) for the `xkey ssh`
 verbs.

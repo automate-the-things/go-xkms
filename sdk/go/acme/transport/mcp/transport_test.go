@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -284,7 +285,7 @@ func TestTransport_Request(t *testing.T) {
 		}
 		defer tr.Close()
 
-		_, err = tr.Request(context.Background(), "admin", "getStatus", nil)
+		_, err = tr.Request(context.Background(), "directory", "get", nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -750,27 +751,6 @@ func TestMapMethodName(t *testing.T) {
 		{"certificate", "list", "acme.certificate.list"},
 		{"certificate", "download", "acme.certificate.download"},
 
-		// Admin methods
-		{"admin", "createTenant", "admin.createTenant"},
-		{"admin", "getTenant", "admin.getTenant"},
-		{"admin", "updateTenant", "admin.updateTenant"},
-		{"admin", "deleteTenant", "admin.deleteTenant"},
-		{"admin", "listTenants", "admin.listTenants"},
-		{"admin", "createEAB", "admin.createEAB"},
-		{"admin", "getEAB", "admin.getEAB"},
-		{"admin", "deleteEAB", "admin.deleteEAB"},
-		{"admin", "listEABs", "admin.listEABs"},
-		{"admin", "createPolicy", "admin.createPolicy"},
-		{"admin", "getPolicy", "admin.getPolicy"},
-		{"admin", "updatePolicy", "admin.updatePolicy"},
-		{"admin", "deletePolicy", "admin.deletePolicy"},
-		{"admin", "listPolicies", "admin.listPolicies"},
-		{"admin", "listCertificates", "admin.listCertificates"},
-		{"admin", "getCertificate", "admin.getCertificate"},
-		{"admin", "revokeCertificate", "admin.revokeCertificate"},
-		{"admin", "getStatus", "admin.getStatus"},
-		{"admin", "getStats", "admin.getStats"},
-
 		// Unknown service
 		{"unknown", "method", "unknown.method"},
 		{"custom", "operation", "custom.operation"},
@@ -790,18 +770,23 @@ func TestMapMethodName(t *testing.T) {
 func TestBuildBaseURL(t *testing.T) {
 	testCases := []struct {
 		address  string
+		tls      bool
 		expected string
 	}{
-		{"localhost:9445", "http://localhost:9445"},
-		{"http://localhost:9445", "http://localhost:9445"},
-		{"https://localhost:8443", "https://localhost:8443"},
-		{"192.168.1.1:9445", "http://192.168.1.1:9445"},
+		{"localhost:9445", false, "http://localhost:9445"},
+		{"http://localhost:9445", false, "http://localhost:9445"},
+		{"https://localhost:8443", false, "https://localhost:8443"},
+		{"192.168.1.1:9445", false, "http://192.168.1.1:9445"},
+		// A bare address with TLS material (xkmsctl's mcps://host:port) is TLS.
+		{"localhost:9444", true, "https://localhost:9444"},
+		// An explicit scheme wins over the TLS material.
+		{"http://localhost:9445", true, "http://localhost:9445"},
 	}
 
 	for _, tc := range testCases {
-		t.Run(tc.address, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/tls=%t", tc.address, tc.tls), func(t *testing.T) {
 			parsed := transport.ParseAddress(tc.address)
-			result := buildBaseURL(parsed, false)
+			result := buildBaseURL(parsed, tc.tls)
 			if result != tc.expected {
 				t.Errorf("expected %s, got %s", tc.expected, result)
 			}

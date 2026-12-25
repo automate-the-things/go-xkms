@@ -11,7 +11,10 @@
 #       -f build/docker/devcontainer/Dockerfile.virt-piv build/docker/devcontainer
 
 FROM debian:bookworm-slim AS softhsm
-RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     build-essential autoconf automake libtool pkg-config libssl-dev \
     curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
@@ -23,7 +26,10 @@ FROM debian:bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive
 
 # Install runtime dependencies
-RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     libssl3 \
     opensc \
     opensc-pkcs11 \

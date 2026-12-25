@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 
@@ -34,7 +35,7 @@ type TenantServicer interface {
 }
 
 // TenantRecords keeps the CA record each tenant carries beside its go-qrdb
-// identity — lifecycle status, CA hierarchy and issuance settings — and the
+// identity — its own state, CA hierarchy and issuance settings — and the
 // CA data hanging off it. The hosted ACME CA implements it; the tenant
 // lifecycle composes it so /api/v1/tenants has one owner.
 type TenantRecords interface {
@@ -43,11 +44,35 @@ type TenantRecords interface {
 	CreateTenantRecord(ctx context.Context, tenantID, name string, settings *transport.TenantSettingsInfo) error
 	// TenantRecord returns the tenant's record, or nil when none is kept.
 	TenantRecord(ctx context.Context, tenantID string) (*transport.TenantRecord, error)
-	// ReleaseTenant removes the CA data kept for a tenant about to be
-	// deleted (roles, CA material), best-effort.
-	ReleaseTenant(ctx context.Context, tenantID string)
-	// DeleteTenantRecord removes the record of a deleted tenant.
+	// PrepareTenantRelease reads the inventory of the CA data kept for a
+	// tenant about to be deleted (roles, CA material) and removes nothing.
+	// The returned release removes it, best-effort, and is called only
+	// after the tenant's deletion has committed. It removes nothing a
+	// tenant made again under the ID meanwhile holds.
+	PrepareTenantRelease(ctx context.Context, tenantID string) (release func(context.Context))
+	// DeleteTenantRecord removes the record of a deleted tenant, never that
+	// of a tenant made again under the ID.
 	DeleteTenantRecord(ctx context.Context, tenantID string) error
+}
+
+// TenantEndorsementRecords is the optional part of TenantRecords that reads
+// a tenant's TPM endorsement intermediate CAs, split into active and
+// revoked by the record's current status.
+type TenantEndorsementRecords interface {
+	TenantEndorsementIntermediates(ctx context.Context, tenantID string) (active, revoked []*x509.Certificate, err error)
+}
+
+// TenantEndorsementIntermediates reads the tenant's TPM endorsement
+// intermediates from the tenant records wired with SetTenantRecords. It is
+// read at each call, so the attestation appraiser installed with it applies
+// a revocation as soon as the record carries it. Without records, or
+// records that keep no endorsement intermediates, a tenant has none.
+func (s *XKMSService) TenantEndorsementIntermediates(ctx context.Context, tenantID string) (active, revoked []*x509.Certificate, err error) {
+	records, ok := s.tenantRecords.load().(TenantEndorsementRecords)
+	if !ok || records == nil {
+		return nil, nil, nil
+	}
+	return records.TenantEndorsementIntermediates(ctx, tenantID)
 }
 
 // CreateTenant provisions a SEALED tenant shell (Phase 1 of the two-phase
@@ -92,6 +117,22 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 	if req == nil {
 		return nil, ErrNilRequest
 	}
+	admin, err := firstAdminFromRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	return s.CreateTenantWithAdmin(ctx, req, admin, settings)
+}
+
+// CreateTenantWithAdmin is CreateTenantDetail with the tenant's first admin
+// named apart from the request. A create naming no admin username or no key
+// fingerprint is refused with *FirstAdminRequiredError before go-qrdb is asked;
+// go-qrdb runs the admin's binding inside the create and undoes the create when
+// the binding fails.
+func (s *XKMSService) CreateTenantWithAdmin(ctx context.Context, req *transport.CreateTenantRequest, admin TenantFirstAdmin, settings *transport.TenantSettingsInfo) (*transport.TenantDetail, error) {
+	if req == nil {
+		return nil, ErrNilRequest
+	}
 	if req.ID == "" {
 		return nil, ErrTenantIDRequired
 	}
@@ -117,6 +158,9 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 	if records == nil && settings != nil {
 		return nil, ErrTenantRecordsNotConfigured
 	}
+	if err := admin.validate(tenantID); err != nil {
+		return nil, err
+	}
 
 	// Delegate to go-qrdb's TenantService, which owns the entitlement-gated
 	// isolation modes (prefix/barrier/volume/raft) and the system-managed
@@ -128,6 +172,7 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 		ctx, tenantID, req.Name,
 		qrdbsdk.TenantIsolationType(req.IsolationType),
 		qrdbsdk.WithBarrierAutoUnseal(req.BarrierAutoUnseal),
+		qrdbsdk.WithFirstAdmin(s.firstAdminBinder(admin)),
 	)
 	if err != nil {
 		return nil, err
@@ -201,16 +246,18 @@ func (s *XKMSService) ListTenants(ctx context.Context) (*transport.ListTenantsRe
 // their CA records: every tenant for a system-tenant caller, only its own
 // tenant for any other. Filtering here rather than in each transport keeps
 // tenant enumeration under the same single owner as the per-tenant binding.
-// A non-empty status is refused with *TenantUnsupportedFieldError
-// (ErrTenantStatusUnsupported) before any tenant is read, until go-qrdb
-// carries a tenant status; tenants whose record marks them deleted are never
-// listed.
+// status filters on go-qrdb's operational tenant status (active, suspended,
+// disabled): an empty status lists every tenant, and a tenant with no status
+// matches no filter. A status go-qrdb does not know is refused with
+// *TenantInvalidStatusError (ErrTenantStatusInvalid) before any tenant is
+// read. Tenants whose CA record marks them deleted are never listed.
 //
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
 func (s *XKMSService) ListTenantDetails(ctx context.Context, status string) ([]transport.TenantDetail, error) {
-	if status != "" {
-		return nil, &TenantUnsupportedFieldError{Field: "status"}
+	want := qrdbsdk.TenantStatus(status)
+	if status != "" && !want.Valid() {
+		return nil, &TenantInvalidStatusError{Value: status}
 	}
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured
@@ -223,6 +270,9 @@ func (s *XKMSService) ListTenantDetails(ctx context.Context, status string) ([]t
 	records := s.tenantRecords.load()
 	details := make([]transport.TenantDetail, 0, len(infos))
 	for i := range infos {
+		if status != "" && infos[i].Status != want {
+			continue
+		}
 		if admitTenantRecord(ctx, "list tenants", infos[i].ID) != nil {
 			continue
 		}
@@ -280,22 +330,33 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 		return ErrTenantServiceNotConfigured
 	}
 
+	// The tenant's CA data is inventoried first and released only once the
+	// deletion has committed: a failed delete keeps a live tenant's CA keys.
 	records := s.tenantRecords.load()
+	release := func(context.Context) {}
 	if records != nil {
 		if _, err := s.tenantService.GetTenant(ctx, tenantID); err != nil {
 			return err
 		}
-		records.ReleaseTenant(ctx, tenantID)
+		release = records.PrepareTenantRelease(ctx, tenantID)
 	}
-	if err := s.tenantService.DeleteTenant(ctx, tenantID); err != nil {
-		return err
-	}
-	if records != nil {
-		if err := records.DeleteTenantRecord(ctx, tenantID); err != nil {
-			return &TenantRecordError{Op: "delete tenant record", TenantID: tenantID, Err: err}
+	deleteErr := s.tenantService.DeleteTenant(ctx, tenantID)
+	if deleteErr != nil {
+		// An error may come from cleanup after the deletion committed
+		// (its login keys, say): a tenant that is gone is still released,
+		// so a tenant made again under the ID inherits nothing.
+		if _, err := s.tenantService.GetTenant(ctx, tenantID); err == nil ||
+			(!errors.Is(err, qrdbsdk.ErrTenantMissing) && !qrdbsdk.IsNotFound(err)) {
+			return deleteErr
 		}
 	}
-	return nil
+	release(ctx)
+	if records != nil {
+		if err := records.DeleteTenantRecord(ctx, tenantID); err != nil {
+			return errors.Join(deleteErr, &TenantRecordError{Op: "delete tenant record", TenantID: tenantID, Err: err})
+		}
+	}
+	return deleteErr
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements (which

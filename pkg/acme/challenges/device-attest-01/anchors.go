@@ -49,8 +49,8 @@ import (
 //     (VerifyRegisteredDevice, go-xkms#1441), and only then must satisfy the
 //     configured DICE policy (dice.Verify), including the eat_nonce that makes
 //     the answer this challenge's. A DICE root alone anchors nothing: the alias
-//     certificate is self-signed by the key it carries, so it vouches only for
-//     itself.
+//     certificate is signed by the device's own DeviceID key, which is the key
+//     it carries or the key that certified it, so it vouches only for itself.
 //
 // The two root sets are separate on purpose. A root that vouches for TPM
 // AIKs has no say over DICE certificates and the reverse, and a format
@@ -84,7 +84,7 @@ type TrustAnchors struct {
 // injects it through TrustAnchors.Devices, so the dependency points from the
 // enrolment layer to go-xkms and never back. The record is written at
 // provisioning, outside any field host, and that is what makes it an anchor:
-// a self-signed alias certificate vouches only for itself.
+// an alias certificate vouches only for itself.
 type DeviceResolver interface {
 	// ResolveDevice returns the provisioning record of the device whose UEID
 	// is ueid: the lowercase hex of the complete RFC 9711 UEID, 0x01 followed
@@ -112,9 +112,17 @@ type ProvisionedDevice struct {
 	// for the device. When set, the alias certificate's UCCS measurements
 	// claim (273) must carry exactly these bytes, at the challenge and again
 	// at finalization (dice.VerifyOptions.ApplicationReference); a differing
-	// one is dice.ErrApplicationEvidenceMismatch. Nil leaves it unchecked.
+	// one is dice.ErrApplicationEvidenceMismatch. It is also the value the
+	// possession request's measurements must carry at finalize
+	// (VerifiedAttestation.VerifyPossessionCSR), where a device registered
+	// without one is refused. A record whose reference is set with any other
+	// length is refused.
 	ApplicationReference []byte
 }
+
+// ApplicationReferenceSize is the length of a registered application
+// reference: the 32-byte hash-entry value the possession request carries.
+const ApplicationReferenceSize = 32
 
 // DICEPolicy is the policy a DICE alias certificate must meet. Each field is a
 // requirement of dice.VerifyOptions; the zero value is the strictest operational

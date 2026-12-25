@@ -37,9 +37,40 @@ var (
 	// ErrSignatureRequired indicates an empty signature was given to Verify
 	ErrSignatureRequired = errors.New("signing: signature is required")
 
-	// ErrUnsupportedKeyType indicates Verify was given a key that is not RSA
-	ErrUnsupportedKeyType = errors.New("signing: unsupported key type, RSA required")
+	// ErrUnsupportedKeyType indicates Verify was given a key that is
+	// neither RSA nor ML-DSA
+	ErrUnsupportedKeyType = errors.New("signing: unsupported key type, RSA or ML-DSA required")
 
 	// ErrVerificationFailed indicates the signature does not verify
 	ErrVerificationFailed = errors.New("signing: signature verification failed")
+
+	// ErrKeyVersionListerRequired indicates KeySet was given no way to list
+	// the key's versions
+	ErrKeyVersionListerRequired = errors.New("signing: key version lister is required")
+
+	// ErrKeyIDRequired indicates KeySet was given no key name
+	ErrKeyIDRequired = errors.New("signing: key identifier is required")
+
+	// ErrBackendRequired indicates KeySet was given no backend name
+	ErrBackendRequired = errors.New("signing: key backend is required")
+
+	// ErrKeyStatusMissing indicates a key version listing that does not
+	// report the key's own status, so a revoked key cannot be told apart
+	ErrKeyStatusMissing = errors.New("signing: key version listing has no key status")
+
+	// ErrPublicKeyMissing indicates an enabled key version has no public key
+	ErrPublicKeyMissing = errors.New("signing: enabled key version has no public key")
+
+	// ErrPublicKeyUnreadable indicates an enabled key version's public key
+	// does not parse
+	ErrPublicKeyUnreadable = errors.New("signing: key version public key cannot be read")
+
+	// ErrKeyAlgorithmUnsupported indicates a key whose public key maps to no
+	// JOSE signature algorithm
+	ErrKeyAlgorithmUnsupported = errors.New("signing: key algorithm has no JOSE name")
+
+	// ErrSignatureSchemeMismatch indicates a key version whose recorded
+	// signature scheme does not fit its public key, such as an RSA scheme on
+	// an elliptic-curve key
+	ErrSignatureSchemeMismatch = errors.New("signing: key version signature scheme does not fit its public key")
 )

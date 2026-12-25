@@ -1,1 +1,0 @@
-- The challenges and acme-tpm integration test containers are limited to 8 CPUs (GOMAXPROCS defaults to 8, overridable).

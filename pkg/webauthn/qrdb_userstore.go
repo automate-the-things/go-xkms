@@ -36,6 +36,12 @@ type QRDBUserStoreOptions struct {
 	// by exactly one account (go-xkms#1295).
 	DAOFactory *qrdbsdk.DAOFactory
 
+	// LegacyDAOFactory, when set, is the deployment-wide credential table an
+	// earlier release stored a tenant's credentials in: they stay readable,
+	// usable and removable from there, while new credentials go to
+	// DAOFactory, the tenant's own store (go-xkms#2319).
+	LegacyDAOFactory *qrdbsdk.DAOFactory
+
 	// TenantID is the tenant scope for user creation and lookup. Use
 	// the system tenant ("system") for daemon-internal use, or a
 	// per-tenant id for multi-tenant deployments. Required.
@@ -94,8 +100,16 @@ func NewQRDBUserStoreAdapter(opts QRDBUserStoreOptions) (UserStore, CredentialSt
 	if err != nil {
 		return nil, nil, WrapError("build credential store", err)
 	}
-	users := &qrdbUserStore{users: opts.Users, creds: creds, tenantID: opts.TenantID, bind: opts.CallContext}
-	return users, creds, nil
+	var store CredentialStore = creds
+	if opts.LegacyDAOFactory != nil && opts.LegacyDAOFactory != opts.DAOFactory {
+		legacy, err := newCredentialStore(opts.LegacyDAOFactory)
+		if err != nil {
+			return nil, nil, WrapError("build legacy credential store", err)
+		}
+		store = &tenantCredentialStore{tenant: creds, legacy: legacy}
+	}
+	users := &qrdbUserStore{users: opts.Users, creds: store, tenantID: opts.TenantID, bind: opts.CallContext}
+	return users, store, nil
 }
 
 // ----- handle <-> qrdb user id encoding -----
@@ -142,6 +156,11 @@ func (s *qrdbUserStore) GetByID(ctx context.Context, userID []byte) (User, error
 	u, err := s.users.GetUser(callCtx, id)
 	if err != nil {
 		return nil, mapNotFound(err)
+	}
+	// A handle names an account in one tenant: another tenant's account is
+	// not found on this RP, exactly like an unknown handle (go-xkms#2319).
+	if u.TenantID != s.tenantID {
+		return nil, ErrUserNotFound
 	}
 	return s.materialize(ctx, u)
 }
@@ -280,6 +299,9 @@ func (s *qrdbUserStore) materialize(ctx context.Context, u *qrdbtransport.User) 
 	// active — only qrdbsdk.LifecycleActive authenticates.
 	user.SetLifecycle(qrdbsdk.Lifecycle(u.Lifecycle))
 	user.SetAuthMethods(u.AuthMethods)
+	// Roles are the record's go-qrdb role IDs, read on every path; Save
+	// never writes them back.
+	user.SetRoleIDs(u.RoleIDs)
 
 	// A read failure is returned, never skipped: a user handed back with
 	// silently FEWER credentials than they have would make the

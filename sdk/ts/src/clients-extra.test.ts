@@ -498,6 +498,18 @@ describe('TpmPolicyClient (named TPM policy lifecycle)', () => {
     expect(fake.calls[2]?.url).toBe(`${BASE}/api/v1/tpm/policies/boot/update`);
     expect(fake.calls[2]?.body).toEqual({ tenant_id: 't1', name: 'boot' });
 
+    // A branch update carrying extra properties (TypeScript admits them on a
+    // variable) never replaces the explicit tenant or name.
+    const smuggled = { branch: 'firmware', reference_values: 'Y29yaW0=', tenant_id: 'other', name: 'other' };
+    const branchFake = newFakeFetch({ body: {} });
+    await make(branchFake).tpmPolicies.update('boot', 't1', smuggled);
+    expect(branchFake.calls[0]?.body).toEqual({
+      tenant_id: 't1',
+      name: 'boot',
+      branch: 'firmware',
+      reference_values: 'Y29yaW0=',
+    });
+
     await c.tpmPolicies.revoke('boot');
     expect(fake.calls[3]?.method).toBe('POST');
     expect(fake.calls[3]?.url).toBe(`${BASE}/api/v1/tpm/policies/boot/revoke`);
@@ -762,7 +774,7 @@ describe('SshClient (generate/import/delete keys, known-hosts, authorized-keys)'
       scope: 'user',
       owner: 'alice',
       host: 'db1',
-      public_key: 'ssh-ed25519 AAAA',
+      fingerprint: 'SHA256:x',
     });
     expect(fake.calls[0]?.method).toBe('POST');
     expect(fake.calls[0]?.url).toBe(`${BASE}/xkms/v1/ssh/known-hosts`);

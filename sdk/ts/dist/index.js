@@ -3,7 +3,7 @@ import {
   encodeHostKeyResponse,
   encodeResize,
   parseControl
-} from "./chunk-JUMKVBAM.js";
+} from "./chunk-LPWA3QSF.js";
 
 // src/errors.ts
 var XkmsApiError = class extends Error {
@@ -164,8 +164,70 @@ function isWailsRuntime() {
   return w["go"] !== void 0 || w["runtime"] !== void 0;
 }
 
+// src/clients/attestationAppraisal.ts
+var ENDORSEMENTS = "/api/v1/attestation/endorsements";
+var REFERENCE_VALUES = "/api/v1/attestation/reference-values";
+var REFERENCE_VALUES_ENTRY = "/api/v1/attestation/reference-values/entry";
+var APPRAISE = "/api/v1/attestation/appraise";
+var LAUNCH_LOG_BANKS = /* @__PURE__ */ new Set(["sha256", "sha384", "sha512"]);
+var AttestationAppraisalClient = class {
+  constructor(http) {
+    __publicField(this, "http", http);
+  }
+  /** PUT /api/v1/attestation/endorsements — stores a trust anchor. */
+  putEndorsement(req) {
+    return this.http.request("PUT", ENDORSEMENTS, { body: req });
+  }
+  /** GET /api/v1/attestation/endorsements?kind= — the tenant's trust anchors, of one kind when given. */
+  listEndorsements(kind) {
+    return this.http.request("GET", ENDORSEMENTS, { query: { kind } });
+  }
+  /** DELETE /api/v1/attestation/endorsements?name= (204). */
+  async deleteEndorsement(name) {
+    await this.http.request("DELETE", ENDORSEMENTS, { query: { name } });
+  }
+  /** PUT /api/v1/attestation/reference-values — verifies and stores a signed CoRIM. */
+  putReferenceValues(req) {
+    return this.http.request("PUT", REFERENCE_VALUES, { body: req });
+  }
+  /** GET /api/v1/attestation/reference-values/entry?name=. */
+  getReferenceValues(name) {
+    return this.http.request("GET", REFERENCE_VALUES_ENTRY, { query: { name } });
+  }
+  /** GET /api/v1/attestation/reference-values — the tenant's reference values. */
+  listReferenceValues() {
+    return this.http.request("GET", REFERENCE_VALUES);
+  }
+  /** DELETE /api/v1/attestation/reference-values/entry?name= (204). */
+  async deleteReferenceValues(name) {
+    await this.http.request("DELETE", REFERENCE_VALUES_ENTRY, { query: { name } });
+  }
+  /**
+   * POST /api/v1/attestation/appraise — appraises a TPM quote against stored
+   * reference values. A request carrying a launch log without the bank the
+   * PCRs were quoted in rejects with a TypeError before anything is sent:
+   * the Verifier would judge every logged launch on a quoted register as
+   * forged, because its bank differs from the empty one. A bank the
+   * Verifier cannot replay a launch log in (anything but "sha256", "sha384"
+   * or "sha512", spelled so: the Verifier matches the name exactly) rejects
+   * the same way.
+   */
+  appraiseQuote(req) {
+    if (req.launch_log !== void 0 && !req.pcr_bank) {
+      return Promise.reject(new TypeError("appraiseQuote: a launch_log requires the pcr_bank the PCRs were quoted in"));
+    }
+    if (req.launch_log !== void 0 && !LAUNCH_LOG_BANKS.has(req.pcr_bank)) {
+      return Promise.reject(
+        new TypeError(`appraiseQuote: pcr_bank ${JSON.stringify(req.pcr_bank)} is not a bank a launch_log replays in (sha256, sha384, sha512)`)
+      );
+    }
+    return this.http.request("POST", APPRAISE, { body: req });
+  }
+};
+
 // src/clients/auth.ts
 var HEADER_SESSION_ID = "X-Session-Id";
+var HEADER_TENANT_ID = "X-Tenant-Id";
 var WEBAUTHN_BASE = "/api/v1/webauthn";
 var AuthClient = class {
   constructor(http, paths) {
@@ -234,7 +296,8 @@ var AuthClient = class {
    * POST /api/v1/webauthn/credentials/begin — start adding a passkey to the
    * signed-in account. Rides the configured TokenProvider: the account is the
    * session's own, never one named in the request. Complete the ceremony with
-   * webAuthnRegisterFinish under the returned session ID.
+   * webAuthnRegisterFinish under the returned session ID and, when the server
+   * returned one, the tenant ID.
    */
   async webAuthnAddCredentialBegin() {
     const { data, response } = await this.http.requestRaw(
@@ -242,21 +305,31 @@ var AuthClient = class {
       `${WEBAUTHN_BASE}/credentials/begin`,
       {}
     );
-    return {
+    const start = {
       options: data,
       sessionId: response.headers.get(HEADER_SESSION_ID) ?? ""
     };
+    const tenantId = response.headers.get(HEADER_TENANT_ID);
+    if (tenantId) {
+      start.tenantId = tenantId;
+    }
+    return start;
   }
   /**
    * POST /api/v1/webauthn/registration/finish — submit the encoded
    * attestation (encodeAttestationResponse) under the session's
-   * X-Session-Id header.
+   * X-Session-Id header. Pass the add-passkey begin's tenantId so the
+   * server finishes on that tenant's relying party (X-Tenant-Id).
    */
-  webAuthnRegisterFinish(sessionId, credential) {
+  webAuthnRegisterFinish(sessionId, credential, tenantId) {
+    const headers = { [HEADER_SESSION_ID]: sessionId };
+    if (tenantId) {
+      headers[HEADER_TENANT_ID] = tenantId;
+    }
     return this.http.request("POST", `${WEBAUTHN_BASE}/registration/finish`, {
       auth: false,
       body: credential,
-      headers: { [HEADER_SESSION_ID]: sessionId }
+      headers
     });
   }
   /**
@@ -280,12 +353,21 @@ var AuthClient = class {
   /**
    * POST /api/v1/webauthn/login/finish — submit the encoded assertion
    * (encodeAssertionResponse) under the session's X-Session-Id header.
+   *
+   * tenantId is the tenant the login named at begin (`tenant_id`); when it
+   * is non-empty it is sent as X-Tenant-Id so finish selects the same
+   * tenant's relying party that holds the ceremony session (go-xkms#2319).
+   * Omit it when begin named no tenant.
    */
-  webAuthnFinishLogin(sessionId, credential) {
+  webAuthnFinishLogin(sessionId, credential, tenantId) {
+    const headers = { [HEADER_SESSION_ID]: sessionId };
+    if (tenantId) {
+      headers[HEADER_TENANT_ID] = tenantId;
+    }
     return this.http.request("POST", `${WEBAUTHN_BASE}/login/finish`, {
       auth: false,
       body: credential,
-      headers: { [HEADER_SESSION_ID]: sessionId }
+      headers
     });
   }
 };
@@ -1067,6 +1149,12 @@ var BASE13 = "/xkms/v1/ssh";
 function keyPath2(scope, owner, name, suffix = "") {
   return `${BASE13}/keys/${encodePathSegment(scope)}/${encodePathSegment(owner)}/${encodePathSegment(name)}${suffix}`;
 }
+function keyReadPath(scope, owner, name, suffix = "") {
+  if (owner === "") {
+    return `${BASE13}/caller/keys/${encodePathSegment(scope)}/${encodePathSegment(name)}${suffix}`;
+  }
+  return keyPath2(scope, owner, name, suffix);
+}
 function authorizedPath(scope, owner, name) {
   return `${BASE13}/authorized-keys/${encodePathSegment(scope)}/${encodePathSegment(owner)}/${encodePathSegment(name)}`;
 }
@@ -1091,7 +1179,7 @@ var SshClient = class {
   }
   /** GET /xkms/v1/ssh/keys/{scope}/{owner}/{name} */
   getKey(scope, owner, name) {
-    return this.http.request("GET", keyPath2(scope, owner, name));
+    return this.http.request("GET", keyReadPath(scope, owner, name));
   }
   /** DELETE /xkms/v1/ssh/keys/{scope}/{owner}/{name} (204). */
   async deleteKey(scope, owner, name) {
@@ -1099,15 +1187,17 @@ var SshClient = class {
   }
   /** GET /xkms/v1/ssh/keys/{scope}/{owner}/{name}/public */
   exportPublic(scope, owner, name) {
-    return this.http.request("GET", keyPath2(scope, owner, name, "/public"));
+    return this.http.request("GET", keyReadPath(scope, owner, name, "/public"));
   }
   /** POST /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign */
   async sign(scope, owner, name, req) {
-    const res = await this.http.request("POST", keyPath2(scope, owner, name, "/sign"), {
-      body: req
+    const { digest, algorithm } = req;
+    const sent = algorithm === void 0 ? { digest } : { digest, algorithm };
+    const res = await this.http.request("POST", keyReadPath(scope, owner, name, "/sign"), {
+      body: sent
     });
-    if (req.algorithm && res.format !== req.algorithm) {
-      throw new UnsupportedSignatureAlgorithmError(req.algorithm, res.format);
+    if (algorithm && res.format !== algorithm) {
+      throw new UnsupportedSignatureAlgorithmError(algorithm, res.format);
     }
     return res;
   }
@@ -1265,13 +1355,19 @@ var TpmPolicyClient = class {
     return this.http.request("GET", policyPath(name), { query: { tenant_id: tenantId } });
   }
   /**
-   * POST /api/v1/tpm/policies/{name}/update — re-captures and re-approves.
-   * A policy with a pcr condition needs branchUpdate: the branch and its
-   * signed reference values (pkg/api/transport.TPMPolicyUpdateRequest).
+   * POST /api/v1/tpm/policies/{name}/update — updates one named branch from a
+   * signed CoRIM. A policy with a pcr condition needs branchUpdate: the
+   * branch and its signed reference values
+   * (pkg/api/transport.TPMPolicyUpdateRequest); the server never captures
+   * live PCR values. Without branchUpdate it re-approves a policy that has
+   * no pcr condition, and refuses one that has.
    */
   update(name, tenantId, branchUpdate) {
     return this.http.request("POST", policyPath(name, "update"), {
-      body: { tenant_id: tenantId, name, ...branchUpdate }
+      // Only the update's own fields are copied: a branchUpdate object with
+      // extra properties (TypeScript admits them) must never replace the
+      // explicit tenantId or name.
+      body: branchUpdate ? { tenant_id: tenantId, name, branch: branchUpdate.branch, reference_values: branchUpdate.reference_values } : { tenant_id: tenantId, name }
     });
   }
   /** POST /api/v1/tpm/policies/{name}/revoke — withdraws the approval. */
@@ -1394,6 +1490,7 @@ var XkmsClient = class {
     __publicField(this, "passwords");
     __publicField(this, "oidcCredentials");
     __publicField(this, "signingKeys");
+    __publicField(this, "attestation");
     __publicField(this, "platform");
     __publicField(this, "tpmPolicies");
     __publicField(this, "credentials");
@@ -1416,6 +1513,7 @@ var XkmsClient = class {
     this.passwords = new PasswordsClient(this.http);
     this.oidcCredentials = new OidcCredentialClient(this.http);
     this.signingKeys = new SigningKeyClient(this.http);
+    this.attestation = new AttestationAppraisalClient(this.http);
     this.platform = new PlatformClient(this.http);
     this.tpmPolicies = new TpmPolicyClient(this.http);
     this.credentials = new CredentialsClient(this.http);
@@ -1746,6 +1844,7 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
   }
 }
 export {
+  AttestationAppraisalClient,
   AuthClient,
   BackendsClient,
   CaClient,
@@ -1807,4 +1906,3 @@ export {
   unlockVaultPasskey,
   unlockWithXkey
 };
-//# sourceMappingURL=index.js.map

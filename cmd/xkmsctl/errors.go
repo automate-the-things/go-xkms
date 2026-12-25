@@ -269,6 +269,9 @@ var (
 
 	// ErrCreateTenantFailed is the sentinel error "failed to create tenant".
 	ErrCreateTenantFailed = errors.New("failed to create tenant")
+	// ErrReadAdminCertFailed reports a tenant create whose --admin-cert file
+	// could not be read.
+	ErrReadAdminCertFailed = errors.New("failed to read the first admin certificate")
 
 	// ErrCreateUserFailed is the sentinel error "failed to create user".
 	ErrCreateUserFailed = errors.New("failed to create user")
@@ -377,8 +380,17 @@ var (
 	// ErrEnrollDeviceFailed is the sentinel error "failed to enroll device".
 	ErrEnrollDeviceFailed = errors.New("failed to enroll device")
 
+	// ErrCompleteEnrollmentFailed is the sentinel error "failed to complete device enrollment".
+	ErrCompleteEnrollmentFailed = errors.New("failed to complete device enrollment")
+
+	// ErrReadActivatedSecretFailed is the sentinel error "failed to read activated secret file".
+	ErrReadActivatedSecretFailed = errors.New("failed to read activated secret file")
+
 	// ErrExportKeyFailed is the sentinel error "failed to export key".
 	ErrExportKeyFailed = errors.New("failed to export key")
+
+	// ErrEmptyExportedKey is the sentinel error "export returned no wrapped key material".
+	ErrEmptyExportedKey = errors.New("export returned no wrapped key material")
 
 	// ErrExportPIVCertificateFailed is the sentinel error "failed to export PIV certificate".
 	ErrExportPIVCertificateFailed = errors.New("failed to export PIV certificate")
@@ -503,6 +515,18 @@ var (
 	// ErrGenerateCRLFailed is the sentinel error "failed to generate CRL".
 	ErrGenerateCRLFailed = errors.New("failed to generate CRL")
 
+	// ErrOfflineSigningRequestsFailed is the sentinel error "failed to list
+	// the offline root's signing requests".
+	ErrOfflineSigningRequestsFailed = errors.New("failed to list the offline root's signing requests")
+
+	// ErrReadIssuedCAFileFailed is the sentinel error "failed to read issued
+	// CA certificate file".
+	ErrReadIssuedCAFileFailed = errors.New("failed to read issued CA certificate file")
+
+	// ErrImportIssuedCAFailed is the sentinel error "failed to import issued
+	// CA certificate".
+	ErrImportIssuedCAFailed = errors.New("failed to import issued CA certificate")
+
 	// ErrGenerateFROSTKeyFailed is the sentinel error "failed to generate FROST key".
 	ErrGenerateFROSTKeyFailed = errors.New("failed to generate FROST key")
 
@@ -604,6 +628,9 @@ var (
 
 	// ErrInvalidKeyType is the sentinel error "invalid key type".
 	ErrInvalidKeyType = errors.New("invalid key type")
+
+	// ErrInvalidValidityDays is the sentinel error "--validity must be between 0 and 106751 days".
+	ErrInvalidValidityDays = errors.New("--validity must be between 0 and 106751 days")
 
 	// ErrInvalidMessageHex is the sentinel error "invalid message hex".
 	ErrInvalidMessageHex = errors.New("invalid message hex")
@@ -841,6 +868,10 @@ var (
 	// OTA image key".
 	ErrRotateOTAImageKeyFailed = errors.New("failed to rotate the OTA image key")
 
+	// ErrStateKeyProviderFailed is the sentinel error "the OpenTofu state key
+	// provider refused".
+	ErrStateKeyProviderFailed = errors.New("the OpenTofu state key provider refused")
+
 	// ErrExportOTAImagePublicKeyFailed is the sentinel error "failed to
 	// export the OTA image public key".
 	ErrExportOTAImagePublicKeyFailed = errors.New("failed to export the OTA image public key")
@@ -849,6 +880,29 @@ var (
 	// image".
 	ErrSignOTAImageFailed = errors.New("failed to sign the OTA image")
 
+	// ErrSignReleaseCoRIMFailed is the sentinel error "failed to sign the
+	// release CoRIM".
+	ErrSignReleaseCoRIMFailed = errors.New("failed to sign the release CoRIM")
+
+	// ErrSetSigningKeyBindingFailed is the sentinel error "failed to set the
+	// signing-key binding".
+	ErrSetSigningKeyBindingFailed = errors.New("failed to set the signing-key binding")
+
+	// ErrGetSigningKeyBindingFailed is the sentinel error "failed to get the
+	// signing-key binding".
+	ErrGetSigningKeyBindingFailed = errors.New("failed to get the signing-key binding")
+
+	// ErrListSigningKeyBindingsFailed is the sentinel error "failed to list
+	// the signing-key bindings".
+	ErrListSigningKeyBindingsFailed = errors.New("failed to list the signing-key bindings")
+
+	// ErrDeleteSigningKeyBindingFailed is the sentinel error "failed to
+	// delete the signing-key binding".
+	ErrDeleteSigningKeyBindingFailed = errors.New("failed to delete the signing-key binding")
+
+	// ErrResolveSigningKeyFailed is the sentinel error "failed to resolve the
+	// signing key".
+	ErrResolveSigningKeyFailed = errors.New("failed to resolve the signing key")
 	// ErrPutAttestationEndorsementFailed is the sentinel error "failed to put
 	// the attestation endorsement".
 	ErrPutAttestationEndorsementFailed = errors.New("failed to put the attestation endorsement")
@@ -864,6 +918,18 @@ var (
 	// ErrInvalidEndorsementFlags is the sentinel error "invalid attestation
 	// endorsement flags".
 	ErrInvalidEndorsementFlags = errors.New("invalid attestation endorsement flags")
+
+	// ErrGetCryptoPolicyFailed is the sentinel error "failed to get the
+	// crypto policy".
+	ErrGetCryptoPolicyFailed = errors.New("failed to get the crypto policy")
+
+	// ErrSetCryptoPolicyFailed is the sentinel error "failed to set the
+	// crypto policy".
+	ErrSetCryptoPolicyFailed = errors.New("failed to set the crypto policy")
+
+	// ErrInvalidCryptoPolicyFlags is the sentinel error "invalid crypto
+	// policy flags".
+	ErrInvalidCryptoPolicyFlags = errors.New("invalid crypto policy flags")
 
 	// ErrPutAttestationReferenceValuesFailed is the sentinel error "failed to
 	// put the attestation reference values".

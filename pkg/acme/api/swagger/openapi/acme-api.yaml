@@ -88,6 +88,7 @@ paths:
                 newOrder: "https://ca.example.com/acme/new-order"
                 revokeCert: "https://ca.example.com/acme/revoke-cert"
                 keyChange: "https://ca.example.com/acme/key-change"
+                renewalInfo: "https://ca.example.com/acme/renewal-info"
                 meta:
                   termsOfService: "https://ca.example.com/terms"
                   website: "https://ca.example.com"
@@ -245,6 +246,14 @@ paths:
         - Returns authorizations that must be completed
         - Order expires if not finalized within the validity period
 
+        Per RFC 9773 Section 5, the payload may carry `replaces`: the
+        certificate identifier (as in /renewal-info/{certID}) of a
+        certificate this account was issued that the new order renews. The
+        order must share at least one identifier with it. An unknown
+        certificate and another account's certificate both answer 400
+        `malformed`. A certificate another order already replaces (that
+        order is processing or valid) answers 409 `alreadyReplaced`.
+
       operationId: newOrder
       requestBody:
         required: true
@@ -271,6 +280,15 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '403':
           description: Authorization failed (e.g., CAA check failed)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: |
+            The certificate named by `replaces` is already replaced by
+            another order (`urn:ietf:params:acme:error:alreadyReplaced`,
+            RFC 9773 Section 7.4)
           content:
             application/problem+json:
               schema:
@@ -344,6 +362,15 @@ paths:
                 $ref: '#/components/schemas/Order'
         '403':
           description: Order not ready for finalization
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: |
+            Another order replacing the same certificate reached processing
+            first (`urn:ietf:params:acme:error:alreadyReplaced`); this order
+            stays ready
           content:
             application/problem+json:
               schema:
@@ -496,6 +523,63 @@ paths:
                 -----END CERTIFICATE-----
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /renewal-info/{certID}:
+    get:
+      tags:
+        - Certificate
+      summary: Get renewal information
+      description: |
+        Returns the certificate's suggested renewal window (RFC 9773 Section 4).
+        Unauthenticated GET. An issued certificate's window spans two thirds to
+        five sixths of its validity; a revoked certificate's window is already
+        open. An unknown serial and a foreign AKI answer the same 404.
+      operationId: getRenewalInfo
+      parameters:
+        - name: certID
+          in: path
+          required: true
+          description: Certificate identifier "<base64url AKI>.<base64url serial>" (RFC 9773 Section 4.1)
+          schema:
+            type: string
+          example: "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE"
+      responses:
+        '200':
+          description: Suggested renewal window
+          headers:
+            Retry-After:
+              description: Seconds until the client should poll again (21600, RFC 9773 Section 4.3)
+              schema:
+                type: integer
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - suggestedWindow
+                properties:
+                  suggestedWindow:
+                    type: object
+                    required:
+                      - start
+                      - end
+                    properties:
+                      start:
+                        type: string
+                        format: date-time
+                      end:
+                        type: string
+                        format: date-time
+              example:
+                suggestedWindow:
+                  start: "2026-03-01T00:00:00Z"
+                  end: "2026-03-16T00:00:00Z"
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          description: Method not allowed (only GET is served)
 
   /revoke-cert:
     post:
@@ -727,6 +811,10 @@ components:
           type: string
           format: uri
           description: URL for account key rollover
+        renewalInfo:
+          type: string
+          format: uri
+          description: Base URL of the ACME Renewal Information resource (RFC 9773 Section 3)
         meta:
           $ref: '#/components/schemas/DirectoryMeta'
 
@@ -818,6 +906,11 @@ components:
           type: string
           format: uri
           description: URL to download certificate (when valid)
+        replaces:
+          type: string
+          description: |
+            RFC 9773 certificate identifier of the certificate this order
+            replaces, in canonical form (present only when newOrder sent it)
         error:
           $ref: '#/components/schemas/ProblemDetails'
 

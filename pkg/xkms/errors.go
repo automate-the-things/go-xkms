@@ -54,6 +54,19 @@ var (
 	// ServiceInitialize — was not.
 	ErrInvalidBackendName = errors.New("keystore: invalid backend name in configuration")
 
+	// ErrNilBackend is returned when a backend is registered as nil: it
+	// has no key provider, and every scan of the registry (discovery,
+	// ListBackends) would dereference it.
+	ErrNilBackend = errors.New("keystore: backend cannot be nil")
+
+	// ErrTenantRecordsPending is returned while the daemon has declared
+	// that it will wire tenant records (AwaitTenantRecords) and has not
+	// yet done so (SetTenantRecords): until then no one can tell which CA
+	// issues a tenant's certificates, so issuance and the policy checks
+	// that read the tenant issuers refuse rather than assume the
+	// service-wide CA.
+	ErrTenantRecordsPending = errors.New("xkms: the tenant issuer records are not wired yet")
+
 	// ErrNoDefaultBackend is returned when no default backend is set.
 	ErrNoDefaultBackend = errors.New("keystore: no default backend configured")
 
@@ -84,6 +97,10 @@ var (
 
 	// ErrInvalidKeyAttributes indicates the key attributes are invalid or incomplete.
 	ErrInvalidKeyAttributes = errors.New("keystore: invalid key attributes")
+
+	// errInvalidRevocationReason reports a revocation reason RFC 5280
+	// §5.3.1 leaves unassigned (7, or anything outside 0-10).
+	errInvalidRevocationReason = errors.New("keystore: unassigned revocation reason")
 
 	// ErrInvalidParentAttributes indicates the parent key attributes are invalid.
 	ErrInvalidParentAttributes = errors.New("keystore: invalid parent key attributes")
@@ -369,6 +386,12 @@ var (
 	// subsystem has not been wired into the XKMSService via its setter.
 	ErrNotConfigured = errors.New("keystore: subsystem not configured")
 
+	// ErrWebAuthnTenantNotRouted is returned when a WebAuthn ceremony names
+	// a tenant but no tenant router is installed and the installed relying
+	// party serves another tenant: the request fails closed rather than
+	// authenticating against the default tenant (go-xkms#2319).
+	ErrWebAuthnTenantNotRouted = errors.New("keystore: webauthn tenant not routed")
+
 	// ErrNotSupported is returned when a requested operation is not supported
 	// by the current configuration (e.g., TCG operations on a non-TCG CA).
 	ErrNotSupported = errors.New("keystore: operation not supported")
@@ -442,11 +465,9 @@ var (
 	// the TenantService.
 	ErrTenantServiceNotConfigured = errors.New("keystore: tenant service not configured")
 
-	// ErrTenantStatusUnsupported is matched by a TenantUnsupportedFieldError
-	// naming the status field: a tenant status is a go-qrdb tenant field that
-	// go-qrdb does not carry yet, so a caller-set status, or one used as a
-	// list filter, is refused rather than applied.
-	ErrTenantStatusUnsupported = errors.New("keystore: tenant status is not supported")
+	// ErrTenantStatusInvalid is matched by a TenantInvalidStatusError: a
+	// tenant list filter names a status go-qrdb does not know.
+	ErrTenantStatusInvalid = errors.New("keystore: invalid tenant status")
 
 	// ErrTenantRecordsNotConfigured is returned when a tenant is created with
 	// CA issuance settings but no keeper of tenant records is wired to hold
@@ -1182,24 +1203,21 @@ func (e *TenantDeletedError) Error() string { return qrdbsdk.ErrTenantMissing.Er
 // Unwrap returns qrdbsdk.ErrTenantMissing.
 func (e *TenantDeletedError) Unwrap() error { return qrdbsdk.ErrTenantMissing }
 
-// TenantUnsupportedFieldError is returned when a caller sets, or filters on,
-// a tenant field go-qrdb does not carry yet. Field names the refused field.
-type TenantUnsupportedFieldError struct {
-	Field string
+// TenantInvalidStatusError is returned when a tenant list filter names a
+// status go-qrdb does not know. Value is the refused status.
+type TenantInvalidStatusError struct {
+	Value string
 }
 
-// Error implements the error interface.
-func (e *TenantUnsupportedFieldError) Error() string {
-	return "keystore: tenant " + e.Field + " is not supported"
+// Error names the refused status and the statuses go-qrdb carries.
+func (e *TenantInvalidStatusError) Error() string {
+	return fmt.Sprintf("keystore: invalid tenant status %q; allowed: %s, %s, %s",
+		e.Value, qrdbsdk.TenantStatusActive, qrdbsdk.TenantStatusSuspended, qrdbsdk.TenantStatusDisabled)
 }
 
-// Unwrap returns ErrTenantStatusUnsupported for the status field, nil for
-// any other.
-func (e *TenantUnsupportedFieldError) Unwrap() error {
-	if e.Field == "status" {
-		return ErrTenantStatusUnsupported
-	}
-	return nil
+// Unwrap returns ErrTenantStatusInvalid.
+func (e *TenantInvalidStatusError) Unwrap() error {
+	return ErrTenantStatusInvalid
 }
 
 // PIVRekeyError is returned when a slot's previous key cannot be listed or

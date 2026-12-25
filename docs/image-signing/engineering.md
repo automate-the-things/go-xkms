@@ -10,7 +10,9 @@ Every `pkg/image` name is re-exported from `sdk/go/image.go` under an
 `xkms.ErrImageNoValidAttestation`. The exceptions are `RFC3161Client`,
 `PredicateTypeCosign`, `NewRFC3161Client` and `RequestCodeSigningCertificate`,
 which keep their names, and `VerifyTimestamp`, which becomes
-`VerifyRFC3161Timestamp`. Type aliases and `var` assignments keep the SDK
+`VerifyRFC3161Timestamp`. `pkg/ca/tlog`'s `Appender`, the type of
+`SignerConfig.Log`, is `xkms.ImageLogAppender`, and `image.ErrLogRequired`
+is `xkms.ErrImageLogRequired`. Type aliases and `var` assignments keep the SDK
 values identical to the package values, so `errors.Is` matches across the
 boundary.
 
@@ -18,11 +20,17 @@ boundary.
 
 ```go
 type SignerConfig struct {
-	Signer      crypto.Signer       // a TPM, PKCS#11 or cloud KMS key
-	Certificate *x509.Certificate   // Signer's code-signing certificate
-	Chain       []*x509.Certificate // issuer chain up to and including the root
-	Registry    RegistryClient
-	Timestamper Timestamper         // optional
+	Signer          crypto.Signer       // a TPM, PKCS#11 or cloud KMS key
+	Certificate     *x509.Certificate   // Signer's code-signing certificate
+	Chain           []*x509.Certificate // issuer chain up to and including the root
+	Registry        RegistryClient
+	Timestamper     Timestamper         // optional
+	Log             tlog.Appender       // required: receives the image-signed entry
+	TransparencyLog TransparencyLog     // optional; nil means no append
+}
+
+type TransparencyLog interface {
+	Append(ctx context.Context, digest string, attestation *Attestation) error
 }
 
 func NewSigner(cfg *SignerConfig) (*Signer, error)
@@ -46,6 +54,52 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 `*ca.CA` (`TrustedCA`) satisfies `CertificateIssuer`; `sdk/go/image_test.go`
 proves it at compile time. `SignResult` (`:79`) carries the image digest, the
 envelope, the timestamp and the `PushResult`.
+
+`SignerConfig.Signer` must be a KMS `crypto.Signer` (TPM, PKCS#11 or cloud)
+that keeps its private key out of the process. The key's provenance comes
+from the backend that holds it, not from the signer's concrete type: the
+signer must be a `KMSSigner`, whose `KeyStore` names that backend's store,
+and the store must be a TPM, PKCS#11 or cloud KMS store (`IsKMSStore`:
+`tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`). `NewSigner` and
+`RequestCodeSigningCertificate` refuse any other signer with
+`ErrSoftwareKey` before any other check: an in-memory private key (what
+parsing a key file yields) or a wrapper of one, such as `pkg/signing`'s,
+names no store, and a key of the software backend names `software`;
+`RequestCodeSigningCertificate` sends no CSR to the issuer
+(`checkKMSSigner`). The signers the TPM, PKCS#11, AWS KMS, GCP KMS and
+Azure Key Vault backends return (`Backend.Signer`) are `KMSSigner`s naming
+their own store, so they sign as they are, with no wrapper.
+`XKMSService.RepositorySigner`'s signer reports the store type of the
+registered backend holding the repository key (`Backend.Type`), and refuses
+to sign once a backend of another store is registered under that name, so
+`NewRepositorySigner` refuses a repository key the software backend holds.
+`sdk/go`'s `XKMSSigner` reports the store type the server gives for its
+backend (`GetBackend`), or `unknown`, which is refused, when the server
+does not give it. It binds that store to every sign request
+(`SignRequest.KeyStore`, on every transport): `XKMSService.Sign` refuses
+with `ErrKeyStoreChanged` once the backend name resolves to another kind of
+store, so a retained signer admitted as a KMS key never signs in software
+after a software backend is registered under the name.
+
+`SignerConfig.Log` is required: `NewSigner`, `NewRepositorySigner` and the
+SDK's `NewImageSigner` and `NewRepositoryImageSigner` refuse a nil `Log`
+with `ErrLogRequired`, and `NewRepositorySigner` refuses it before it asks
+for the repository's key. A signer therefore never signs an image without
+logging it.
+
+`SignImage` resolves the image digest, signs the DSSE envelope and adds the
+RFC 3161 timestamp when a `Timestamper` is set. It then appends an
+`image-signed` entry (image digest, SHA-256 of the envelope, SHA-256 of the
+signing certificate) to `SignerConfig.Log`'s `image-signing` log, before
+anything is pushed. A failed append fails the call with a
+`*tlog.AppendError` and nothing reaches the registry: no blob, manifest,
+cosign tag or referrer. After that, when
+`SignerConfig.TransparencyLog` is set, `SignImage` calls its `Append` once with the
+resolved digest and the finished `Attestation`, before the push. An `Append`
+error stops `SignImage` with `ErrTransparencyLogFailed`, joined with the
+cause, and nothing is pushed. A nil `TransparencyLog` means no append. No
+appender ships in this repository yet: the log waits for SPEC row
+transparency-log (#1601).
 
 ### Verification — `pkg/image/verifier.go`
 
@@ -131,7 +185,10 @@ through `types.SimpleVerifier`. The SDK name is `xkms.VerifySignature`
 ## Invariants
 
 - **The key never leaves the KMS.** `SignerConfig.Signer` is a
-  `crypto.Signer`; `pkg/image` takes no key material.
+  `crypto.Signer`; `pkg/image` takes no key material, and refuses with
+  `ErrSoftwareKey` every signer that is not a `KMSSigner` naming a TPM,
+  PKCS#11 or cloud KMS store, a software private key and the software
+  backend's keys included.
   `RequestCodeSigningCertificate` sends only a CSR, under
   `ca.ProfileNameCodeSigning` and the caller's tenant, which `TrustedCA`
   stamps as the certificate's first OU and refuses when empty
@@ -201,6 +258,10 @@ prefix.
 |---|---|
 | `ErrInvalidReference` (`:21`), `ErrInvalidDigest` (`:25`) | The reference does not parse, or the digest is malformed or not SHA-256 where a tag is derived |
 | `ErrKeyMismatch` (`:51`), `ErrNotCodeSigning` (`:55`), `ErrCertificateNotValid` (`:59`) | The signing certificate fails the code-signing check: `NewSigner` and the verifier both require the codeSigning EKU and digitalSignature usage |
+| `ErrSoftwareKey` | `NewSigner`, `NewRepositorySigner` or `RequestCodeSigningCertificate` is given a signer that is not a `KMSSigner` naming a TPM, PKCS#11 or cloud KMS store: an in-memory private key, a wrapper naming no store, or a key of the software backend |
+| `ErrLogRequired` | `NewSigner`, `NewRepositorySigner`, `NewImageSigner` or `NewRepositoryImageSigner` is given a configuration with no `Log` |
+| `*tlog.AppendError` | `SignerConfig.Log` refused the `image-signed` entry; the cause is wrapped and nothing was pushed |
+| `ErrTransparencyLogFailed` | `SignerConfig.TransparencyLog.Append` returned an error; the cause is joined and nothing was pushed |
 | `ca.ErrTenantRequired` | `RequestCodeSigningCertificate` is given a blank tenant |
 | `ErrUnsupportedKey` (`:62`) | The key is not RSA, ECDSA or Ed25519 |
 | `ErrRegistryUnavailable` (`:86`) | Retries ran out on 5xx or transport errors |

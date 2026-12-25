@@ -78,6 +78,14 @@ func (m *mcpMockUserClient) AddCertBinding(ctx context.Context, userID uint64, t
 	return m.addCertBinding(ctx, userID, thumbprint, notAfterUnix)
 }
 
+func (m *mcpMockUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errMCPMockUnused
+}
+
+func (m *mcpMockUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errMCPMockUnused
+}
+
 func (m *mcpMockUserClient) RemoveCertBinding(ctx context.Context, userID uint64, thumbprint string) (*qrdbtransport.User, error) {
 	return nil, errMCPMockUnused
 }

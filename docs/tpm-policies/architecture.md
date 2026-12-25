@@ -105,9 +105,14 @@ PCR-or-password, and carry a free-text description.
   - A branch whose `PolicyPCR` or `PolicyLocality` fails moves on to the next.
   - If no branch succeeds, the typed errors from the branches tried are
     returned.
-- **Structure is immutable.** An update re-captures the PCR values of every
-  `pcr` condition, re-signs, and never changes the branches. A different
-  structure is a new policy plus a re-key.
+- **Structure is immutable.** An update replaces the PCR values of one named
+  branch's `pcr` condition from a signed CoRIM (see
+  [Branch update from signed reference values](#branch-update-from-signed-reference-values)),
+  re-signs, and never changes the branches. A different
+  structure is a new policy plus a re-key. The authority signs the structure
+  when the policy is created, and nothing approves a branch again without
+  that signature or a current approval of the branch (see
+  [Stored structure](#branch-update-from-signed-reference-values)).
 - **The object's own password branch.** The outer
   `PolicyOR(PolicyAuthorizeNV, PolicyAuthValue)` exists only when the object
   has a password **and** its policy has no `auth_value` condition. When the
@@ -201,15 +206,31 @@ own vTPM's NV. The policy indices and the tenant counter are written with an
 own replacement.
 
 **Rotation steps (option A):**
-1. Create authority `k+1`.
-2. For each policy, write the index with `PolicyAuthorize(authority k+1, policyRef(P))`.
-3. Sign every policy's current approval with `k+1`.
-4. Store the scope record and the approvals in the registry.
-5. Flush and evict authority `k`.
+1. Read every policy index the TPM holds and match each to the policy whose
+   `PolicyAuthorize` digest it stores (`policyIndexes`,
+   `pkg/tpm2/policy/stored.go:282`). A record that names an index holding
+   another policy's digest, or none, refuses the rotation with
+   `*StoredPolicyError` before anything changes (`checkIndexes`,
+   `stored.go:373`). If the TPM holds a policy index that no record of the
+   scope explains, as when a record is lost, the counter is incremented
+   first (`endUnexplainedApprovals`, `stored.go:435`): that index keeps
+   naming `k`, so the counter is what ends the approvals exported for it.
+2. Create authority `k+1`.
+3. For each policy, write the indices the TPM holds for it with
+   `PolicyAuthorize(authority k+1, policyRef(P))`, and never an index of
+   another policy.
+4. Sign every policy's definition and current approvals with `k+1`.
+5. Store the scope record and the approvals in the registry.
+6. Flush and evict authority `k`.
 
 Approvals signed by `k` no longer match any index, so rotation also revokes
-them. If the process crashes after the first index write, `k` and `k+1` are
-both recorded as `rotating`, and startup finishes the remaining writes.
+them, the ones exported to an object's binding record included
+(`TestService_RotationEndsEveryExportedApproval`). If the process crashes
+after the first index write, `k` and `k+1` are both recorded as `rotating`,
+and startup finishes the remaining writes. It repeats the search for an index
+no record explains first, so a record lost since the rotation started keeps no
+approval alive either
+(`TestService_ReopenedRotationEndsEveryExportedApproval`).
 
 **Tenant key rotation** (ruled 2026-09-29: a service-layer version model on
 every backend, with the version carried in an envelope header). It is
@@ -345,21 +366,42 @@ in `<data dir>/tpm-policies`.
   existing name with `ErrPolicyExists`.
 - Every entity also carries its tenant and its node. Listing filters on both,
   and the natural key is prefixed with the node and the tenant's root
-  (`pkg/tpm2/policy/registry.go:158`), so one tenant never reads another's
+  (`pkg/tpm2/policy/registry.go:159`), so one tenant never reads another's
   records and nodes sharing the database never read or overwrite each
   other's. Each node's records describe its own TPM.
 - `<node>` is the deployment's node ID, passed to `NewRegistry`
-  (`registry.go:60`) through `compose.TPMPolicyParams.NodeID`
-  (`pkg/compose/builders.go:322`). xkmsd passes `cluster.node_id`
-  (`pkg/server/backend_tpm2.go:154`), which is 0 on a single node. `pkg/localtpm`
-  (`localtpm.go:183`) and the embedding host (`pkg/apimodule/module_host.go:147`)
+  (`registry.go:61`) through `compose.TPMPolicyParams.NodeID`
+  (`pkg/compose/builders.go:585`). xkmsd passes `cluster.node_id`
+  (`pkg/server/backend_tpm2.go:159`), which is 0 on a single node. `pkg/localtpm`
+  (`localtpm.go:190`) and the embedding host (`pkg/apimodule/module_host.go:200`)
   have no node ID and use 0.
 - `DeletePolicy` refuses with `*PolicyInUseError{Policy, Objects}` while an
   assignment names the policy, and lists the object IDs.
 - A store failure is a `*StoreError{Op, Key, Err}`, never a not-found answer.
+- A policy record names the policy it holds. `Registry.Policy` refuses one
+  that holds a policy of another name with `*StoredPolicyError`, and a
+  re-sign or an authority rotation writes back only the record stored under
+  each policy's own name (`Service.storedPolicies`,
+  `pkg/tpm2/policy/stored.go:259`), so each policy keeps its own record
+  (`TestService_RefusesARecordOfAnotherPolicy`,
+  `TestService_RevokeRenewsNoApprovalOfTheRevokedPolicy`). A list returns
+  only policies stored under their own names, and logs any other record
+  (`TestService_ListOmitsAMisplacedRecord`).
+- A revoke by name completes whatever record the name holds (`revokeName`,
+  `pkg/tpm2/policy/service.go:618`; `TestService_RevokeCompletesForAnyRecord`).
+  When the record cannot show that the policy is already revoked, each call
+  increments the scope's counter, so an approval exported for the policy ends
+  with it (`TestService_RevokeEndsAnExportedApprovalWhateverTheRecord`,
+  `TestService_RepeatedRevokeOfAMisplacedRecordMovesTheCounter`).
+- The TPM, not the record, says which NV index is a policy's: an index is the
+  policy's when it stores the digest of the scope's authority and the
+  policy's own scope and name. A rotation writes only those indices
+  (`TestService_RotationWritesTheIndexFromThePolicysName`,
+  `TestService_RotationRefusesTheIndexOfAnotherPolicy`), and a delete
+  undefines only those (`TestService_DeleteKeepsTheIndexOfAnotherPolicy`).
 - A policy cannot be updated in a way that changes its selection or bank.
   Doing that means creating a new policy and re-keying, because the `policyRef`
-  would still match but the meaning would silently change. `update` re-captures
+  would still match but the meaning would silently change. `update` replaces
   values only.
 - An object ID is `<kind>/<CN>`, where kind is `key` or `sealed`, inside the
   scope. The registry key and the TPM blob's natural key (`<tenant>/<CN>/<ext>`,
@@ -416,11 +458,124 @@ inside its own container.
     running until the replacement's command socket actually accepts
     connections -- the same readiness wait the first `Start` performs --
     so a client never dials a socket swtpm has not created yet.
+  - **Named instances** run beside the tenant vTPMs (`StartInstance`,
+    `StopInstance`, `InstanceStatus`, `InstanceTransport`). Each has its own
+    ID `instance:<name>` (no tenant can take it, since a tenant ID with `:`
+    is refused), its own state
+    directory and state key, and its own user (`InstanceSpec.RunAs`): not
+    root, not the manager's own user or group (`ErrRunAsShared`), and not a
+    user another instance is bound to. The generation record binds the name
+    to its user, so a later start as a different user is refused before
+    anything is created, and a start of a running instance as another user
+    is refused with `ErrRunAsConflict`. The user owns a private 0700 socket
+    directory, and its 0700 state directory only while its process runs:
+    from each exit until the next start has checked the state, the manager
+    owns it (it is parked), and every regular state file in it is the
+    manager's, 0600; a hard-linked state file is refused. Named instances
+    live under manager-owned `:instances` parents in the state and run
+    directories (0711, search access only); the state and run directories
+    themselves are never opened up. The user a name was started as stays
+    bound to it for as long as its state exists. A second manager on the
+    same state directory is refused (`ErrManagerLocked`). A tenant scope
+    named `instance:<name>` is refused by the policy service
+    (`ErrReservedScope`), so a tenant never shares an instance's state key.
+    A state or run directory or ID containing a comma is
+    refused, since it would split swtpm's options. Named instances are not
+    supported on Windows (`ErrRunAsUnsupported`). It runs in one of
+    two modes: `server` (a command socket; swtpm initializes the TPM) or
+    `qemu` (only the `--ctrl` control socket, which a QEMU `tpm-emulator`
+    chardev connects to; QEMU initializes the TPM). Starting a running
+    instance in the other mode is refused with `ErrModeConflict`. QEMU runs
+    as the instance's user, so a `qemu` start is refused with
+    `ErrSocketUnreachable` unless that user can search every directory from
+    `/` down to `<RunDir>/:instances`; a RunDir the manager creates is
+    0711.
+  - State files and sockets are created 0600.
+  - **Generations (named instances):** every exit of a named instance's
+    process, a stop or a crash, parks the state directory and records the
+    next generation, the instance's user and the SHA-256 digest of the state
+    it left (a manager-only 0700 store,
+    `<data>/vtpm/:generations/<id>.json`, written durably: a temporary
+    file, synced, renamed, then the directory synced), authenticated by an HMAC-SHA256
+    under a key derived from the instance's state key, which is sealed under
+    `vtpm-state`. The instance ID stays held until that record is written,
+    and a start after a failed restart reports the failure. Every start
+    durably writes an `<id>.unrecorded` marker before the state is handed
+    to swtpm, and refuses to start if it cannot. The marker is removed only
+    once the exit is recorded, so an exit whose record could not be written,
+    or a manager that died while the instance ran, leaves it (kept in memory
+    as well if it cannot be written again). Every later start is then
+    refused with `*StateMismatchError` (`Unrecorded`) until an operator
+    resolves it. `Close` waits for every stop in flight to release its
+    instance and reports that stop's failure. The
+    digest
+    refuses a link or other non-regular entry in the state directory and a
+    state file over 16 MiB. Tenant vTPMs keep no record, so state written
+    before records existed still starts. A start unseals the key first, then
+    checks the record and the parked state, and hands the directory to the
+    instance's user just before swtpm starts. A start over state whose digest
+    differs from the record (an older state file swapped in while the
+    instance was stopped), over state with no record, or with a record
+    whose state is gone is refused with `*StateMismatchError`; a record that
+    cannot be read, does not carry its MAC (`ErrRecordNotAuthentic`) or
+    names another user refuses the start with `*GenerationError`.
+    **What the record does not stop:** it is not a monotonic counter.
+    Restoring the state directory and its record together from an older
+    copy (a disk or backup restore) is not detected, since both were
+    written by the manager. While the process runs, its own user, and in
+    `qemu` mode the QEMU client of the control socket (which can also set
+    swtpm's state blobs), can replace the state, and the next exit records
+    whatever the process left: the instance's user and its QEMU client are
+    trusted with that instance's state. The record detects changes made
+    outside a running instance by anyone without the sealed key.
 - **State key:** a random 32 bytes created when the tenant's scope is created,
   and sealed under `vtpm-state`, a named policy in the system scope. It is
   stored in the system scope's storage and unsealed by the node at start. A
   vTPM's state cannot be read on a different platform, and a firmware change is
-  handled by updating `vtpm-state` rather than by losing the vTPMs.
+  handled by updating `vtpm-state` rather than by losing the vTPMs. A named
+  instance's key is sealed the same way by
+  `Service.EnsureInstanceStateKey(name)`, under the ID `instance:<name>`
+  and the object name `vtpm-instance-state-<name>`. It never overwrites a
+  key: a key with only some of its sealed blobs is refused
+  (`ErrStateKeyIncomplete`) and one whose blobs survive but whose policy
+  binding is gone is refused (`ErrStateKeyUnbound`), since state may be
+  encrypted under it. The manager clears its copy of a key once swtpm has
+  it.
+  On a host boot outside the policy the key does not unseal, and the start
+  fails with a typed error (`*SecretsError`, or `*vtpm.StateKeyError` from
+  the Manager).
+- **Changes for existing tenants:** when upgrading from a release before
+  named instances moved to `instance:`:
+  - `validateTenant` refuses a tenant ID that is empty, `.` or `..`, or
+    contains `/`, `\`, `,` or `:`. `:` is new; `_instance-<name>` and
+    `_generations` are ordinary tenant IDs again. At start the manager logs
+    an error (`vTPM state directory collides`) naming every entry of the
+    state directory whose ID is now refused; move or remove those by hand,
+    since the manager cannot tell whose state they hold. An entry the old
+    layout used (`_generations`, `_instance-*`) is not named: it is read as
+    that tenant's state, so move any the old release left before a tenant
+    takes the ID.
+  - A named instance's swtpm runs with an environment of `PATH` and `TZ`
+    only; a tenant vTPM runs as the manager and inherits its environment,
+    as before.
+  - `Start` on a supervised tenant whose restart failed returns that
+    failure instead of reporting success.
+  - Policy: a scope named `instance:<name>` is refused with
+    `ErrReservedScope`; `EnsureInstanceStateKey` seals under
+    `vtpm-instance-state-<name>` and never replaces a key
+    (`ErrStateKeyIncomplete`, `ErrStateKeyUnbound`); an instance ID's key
+    is unsealed on each start.
+  - Layout and modes: tenant state stays `<StateDir>/<id>`. Named
+    instances use `<StateDir>/:instances/<name>` (parent 0711, state
+    directory 0700, files 0600) and `<RunDir>/:instances/<name>` (0700,
+    sockets 0600); records and markers live in the 0700
+    `<StateDir>/:generations` (`<id>.json`, `<id>.uid`,
+    `<id>.unrecorded`); the manager locks are
+    `<StateDir>/:instances/:manager.lock` and
+    `<RunDir>/:instances/:manager.lock` (0600). A second manager on either
+    directory is refused with `ErrManagerLocked`. Every named instance's
+    swtpm inherits both locks, so they stay held while it runs, also after
+    the manager that started it has exited.
 - **First start:** `swtpm_setup` with an EK, then xkms provisions the vTPM's
   SRK, the tenant's authority and the counter.
 - **Tests:**
@@ -438,7 +593,7 @@ xKey uses the same package, `pkg/tpm2/policy`, re-exported through `sdk/go`:
 
 - **Local mode:** the `system` scope over xKey's own TPM. The registry's
   database is served from xKey's store under `<dataDir>/tpm-policies`. This replaces
-  `xkey/pkg/pcr_policy`, `PlatformPolicyService` and the `platform.policy` file.
+  `go-xkey/pkg/pcr_policy`, `PlatformPolicyService` and the `platform.policy` file.
 - **Connected mode:** the same service calls go through `transport.Client`
   against the server.
 - **Barrier auto-unseal:** becomes the named policy's `auto_unseal` attribute.
@@ -458,7 +613,7 @@ and every transport calls it through `XKMSService`.
 |---|---|---|---|---|
 | Create a policy (captures live PCRs) | `POST /api/v1/tpm/policies` | `TPMPolicyCreate` | `tpm.policy.create` | `tpm policy create <name> --pcrs 0,7 --bank sha256 [--auto-unseal]` |
 | List or get | `GET /api/v1/tpm/policies[/{name}]` | `TPMPolicyList/Get` | `tpm.policy.list/get` | `tpm policy list/get` |
-| Update (re-capture, re-approve) | `POST …/{name}/update` | `TPMPolicyUpdate` | `tpm.policy.update` | `tpm policy update <name>` |
+| Update (signed branch update, re-approve) | `POST …/{name}/update` | `TPMPolicyUpdate` | `tpm.policy.update` | `tpm policy update <name>` |
 | Update one branch from signed reference values | `POST …/{name}/update` `{branch, reference_values}` | `TPMPolicyUpdate{branch, reference_values}` | `tpm.policy.update{branch, reference_values}` | `tpm policy update <name> --branch <name> --reference-values <corim>` |
 | Revoke the current approval | `POST …/{name}/revoke` | `TPMPolicyRevoke` | `tpm.policy.revoke` | `tpm policy revoke <name>` |
 | Verify live PCRs against a policy | `POST …/{name}/verify` | `TPMPolicyVerify` | `tpm.policy.verify` | `tpm policy verify <name>` |
@@ -484,27 +639,27 @@ unseal at boot) before its database is reachable.
 
 - **Writing.** Creating a bound object fills the record's authority and
   approvals from the resolver (`bindingApprovals`,
-  `pkg/tpm2/policy_binding_record.go:201`). Approvals signed by different
+  `pkg/tpm2/policy_binding_record.go:204`). Approvals signed by different
   authorities (an object created mid-rotation) and a revoked policy leave both
   out.
 - **Refreshing.** Whenever the scope's approvals change, the service rewrites
   the record of every object assigned a named policy (`refreshBindings`,
-  `pkg/tpm2/policy/inventory.go:79`, through `RefreshPolicyBinding`,
-  `policy_binding_record.go:238`): after re-signing at a new epoch (update,
-  revoke, reconcile; `service.go:358`) and after an authority rotation
-  (`service.go:653`).
+  `pkg/tpm2/policy/inventory.go:81`, through `RefreshPolicyBinding`,
+  `policy_binding_record.go:241`): after re-signing at a new epoch (update,
+  revoke, reconcile; `service.go:488`) and after an authority rotation
+  (`service.go:920`).
 - **Resolving.** `NewStaticPolicyResolver(records...)`
-  (`policy_binding_record.go:293`) builds a `PolicyBindingResolver`
-  (`pkg/tpm2/authorized_policy.go:293`) from records alone. It refuses an
+  (`policy_binding_record.go:296`) builds a `PolicyBindingResolver`
+  (`pkg/tpm2/authorized_policy.go:309`) from records alone. It refuses an
   approval not signed by the record's authority or not describing the
   record's policy (`ErrPolicyApprovalMismatch`), a malformed or unsigned
   approval (`ErrInvalidPolicyApproval`, `validateApproval`,
-  `pkg/tpm2/authorized_policy_session.go:378`), and two different records for
+  `pkg/tpm2/authorized_policy_session.go:381`), and two different records for
   one policy.
   `Approvals` returns `ErrPolicyRevoked` for a record with none, and
   `ErrPolicyBindingUnknown` (`policy_binding_record.go:30`) for a policy no
   record names. Install it with `SetPolicyBindingResolver`, a method of the
-  `TrustedPlatformModule` interface (`pkg/tpm2/tpm.go:203`).
+  `TrustedPlatformModule` interface (`pkg/tpm2/tpm.go:205`).
 - **Trust.** The record is not trusted. The TPM checks each approval's
   signature against the authority the policy's NV index names
   (`PolicyAuthorizeNV`) and its epoch against the scope's revocation counter
@@ -520,72 +675,122 @@ unseal at boot) before its database is reachable.
 
 A platform update changes PCR values, so a policy captured before the update
 refuses the updated platform. `Service.UpdateBranch`
-(`pkg/tpm2/policy/reference.go:35`) approves one named branch for the values the
+(`pkg/tpm2/policy/reference.go:55`) approves one named branch for the values the
 updated platform will measure, before it boots, from a CoRIM its reference
 value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
-(`pkg/tpm2/policy/errors.go:96`) keeps its meaning.
+(`pkg/tpm2/policy/errors.go:120`) keeps its meaning.
 
 - **Signer.** The CoRIM is verified with `refvalue.VerifySigned`
-  (`pkg/attestation/refvalue/refvalue.go:287`) against the service's
+  (`pkg/attestation/refvalue/refvalue.go:530`) against the service's
   `Config.ReferenceSigner` (`pkg/tpm2/policy/service.go:76`). xkmsd fills it
-  from `backends.tpm2.reference_signer` (`pkg/config/config.go:1164`), a pinned
+  from `backends.tpm2.reference_signer` (`pkg/config/config.go:1205`), a pinned
   `public_key` or a `roots` certificate bundle (`Server.referenceSigner`,
   `pkg/server/backend_tpm2.go:200`). With no signer configured every branch
   update is refused with `ErrNoReferenceSigner`
-  (`pkg/tpm2/policy/errors.go:107`); xKey's local mode configures none.
-- **Branch.** A branch is updated by name (`Policy.branch`,
-  `pkg/tpm2/policy/types.go:254`). Every branch has one: a create names it in
+  (`pkg/tpm2/policy/errors.go:132`); xKey's local mode configures none.
+- **Branch.** A branch is updated by name (`Policy.branchIndex`,
+  `pkg/tpm2/policy/types.go:291`). Every branch has one: a create names it in
   its spec (`name=current`) or gets `branch-N`, N its position counted from 1;
   a name is 1-64 letters, digits, `.`, `_` or `-` (`ErrInvalidBranchName`,
-  `errors.go:116`) and unique within the policy (`ErrDuplicateBranch`,
-  `errors.go:120`), both as `*InvalidBranchError` (`errors.go:278`;
-  `validateBranches`, `conditions.go:83`). The branch must exist
-  (`ErrNoSuchBranch`, `errors.go:111`; `reference.go:44-46`) and carry a pcr
-  condition (`ErrNoPCRCondition`, `errors.go:124`; `branchPCRCondition`,
-  `reference.go:79`).
+  `errors.go:141`) and unique within the policy (`ErrDuplicateBranch`,
+  `errors.go:145`), both as `*InvalidBranchError` (`errors.go:361`;
+  `validateBranches`, `conditions.go:84`). The branch must exist
+  (`ErrNoSuchBranch`, `errors.go:136`; `reference.go:64-70`) and carry a pcr
+  condition (`ErrNoPCRCondition`, `errors.go:149`; `branchPCRCondition`,
+  `reference.go:149`).
 - **Unlock.** A policy with branches `current` and `next` lets a platform
   update proceed without a window where nothing unseals: before the update,
   `next` is updated from the new image's CoRIM while `current` still holds for
   the running image, so either image satisfies the policy; after it,
   `current` is updated the same way (`TestService_UpdateBranchFromReferenceValues`,
-  `pkg/tpm2/policy/reference_simulator_test.go:127`).
-- **Prediction.** `predictPCRs` (`reference.go:91`) reads the branch's live
+  `pkg/tpm2/policy/reference_simulator_test.go:158`).
+- **Prediction.** `predictPCRs` (`reference.go:179`) reads the branch's live
   PCRs and calls `attestation.PredictPCRs` (`pkg/attestation/predict.go:48`):
-  a final value in the CoRIM replaces the PCR, a component digest is replayed
-  through the node's boot event log, and a PCR the CoRIM does not mention keeps
-  its live value (see
+  a final value in the CoRIM replaces the PCR and a component digest is
+  replayed through the node's boot event log (see
   [attestation-verifier](../attestation-verifier/architecture.md#reference-value-replay)).
   Only the scope on the node's own TPM reads the event log; a vTPM has none,
   so a vTPM branch takes final values only.
+- **Uncovered PCRs.** A PCR of the branch the CoRIM does not cover (no final
+  value, no component; `coveredPCRs`, `reference.go:395`) keeps its
+  previously *approved* value, not its live one: the update never carries
+  live drift of a PCR the CoRIM does not describe into the approval. So a
+  platform whose uncovered PCR has drifted since the approval still fails to
+  unseal after a successful update; a CoRIM that covers that PCR, or a new
+  policy, is the remedy. The stored value is carried forward only while the
+  branch holds an approval the policy authority signed at the scope's epoch
+  and the stored values hash to the PolicyPCR digest it signs
+  (`authenticatedValues`, `reference.go:241`). A revoked branch holds no
+  approval, and a record changed since its approval no longer matches it:
+  either is updated only from a CoRIM that covers every PCR of the branch,
+  else the update is refused with `ErrUncoveredPCRUnauthenticated`
+  (`errors.go:163`).
+- **Unreferenced banks.** A CoRIM that states no digest, for any PCR, in the
+  bank the update reads is refused with `ErrPCRBankNotReferenced`
+  (`errors.go:171`) before the live values are read (`statesBank`,
+  `reference.go:377`). It makes no difference whether the CoRIM states final
+  values or components. A CoRIM that states the bank but none of the branch's
+  PCRs is refused with `attestation.ErrNoReferencedPCR`. A `sha1` branch is
+  never updated today: it is predicted in the SHA-256 bank and also needs SHA-1
+  values the CoRIM states (`sha1BankValues`, `reference.go:293`), and
+  `refvalue` selects SHA-256, SHA-384 and SHA-512 only. The SHA-1 bank is
+  checked first, before the SHA-256 prediction reads the live values or the
+  event log, so the error is always `ErrPCRBankNotReferenced`
+  (`TestService_UpdateBranchSHA1BankIsCheckedBeforePrediction`).
 - **Approval.** The branch's values and digest are replaced and it records a
-  `Reference` (`pkg/tpm2/policy/types.go:199`): the CoRIM's id, profile, signer
-  and SHA-256 digest. The scope's counter is incremented and every policy
-  re-signed at the new epoch, as for a re-capture (`reference.go:71-75`).
-  A live re-capture (`UpdatePolicy`, `service.go:431`) drops every reference
-  (`pkg/tpm2/policy/conditions.go:167`).
+  `Reference` (`pkg/tpm2/policy/types.go:211`): the CoRIM's id, profile, signer
+  and SHA-256 digest. The scope's counter is incremented, and the named
+  branch and every branch that holds an approval are re-signed at the new epoch;
+  a revoked branch stays revoked (`UpdateBranch`, `reference.go:101-107`).
+  There is no live re-capture: every update of a pcr branch needs a signed
+  CoRIM, and `UpdatePolicy` (`reference.go:113`) is an alias of `UpdateBranch`.
+- **Stored structure.** `UpdateBranch` and `ReapprovePolicy` hold the stored
+  policy to the form a create stores before the counter moves
+  (`checkStoredPolicy`, `pkg/tpm2/policy/stored.go:55`): its policy reference
+  is the one its scope and name give, its branches and conditions pass the
+  rules of a create request, and they are the ones the policy was created
+  with. A create has the authority sign that definition: the scope, the name,
+  the NV index and every branch without its PCR values (`definitionDigest`,
+  `stored.go:95`). A record without a valid signature, such as one written
+  before definitions were signed, is approved again only for a branch that
+  still holds an approval the authority signed at the scope's epoch, which
+  covers the branch itself. Once such a policy is revoked it cannot be
+  approved again, and its objects need a new policy
+  (`TestService_ReapproveOfAPolicyWithoutADefinition`). Any other record is
+  refused with
+  `*StoredPolicyError` (`errors.go:345`) and nothing changes
+  (`TestService_UpdateBranchRequiresTheCreatedForm`,
+  `TestService_ReapproveRequiresTheCreatedForm`,
+  `TestService_UpdateBranchChecksTheStoredBranch`). Re-signing the scope's
+  other policies drops and logs an approval of such a branch instead
+  (`signedBranches`, `service.go:378`), and one of a branch that shares its
+  name with another or whose PCR values do not give its PCR digest
+  (`TestService_ResignDropsBranchesOfOneName`,
+  `TestService_ResignDropsABranchWithDamagedValues`), so a revoke completes
+  for every policy of the scope.
 - **Verify.** `verify` reports each branch by name with its reference
-  (`verifyBranch`, `conditions.go:347`), so a branch that does not match the
+  (`verifyBranch`, `conditions.go:370`), so a branch that does not match the
   running platform but is approved for a registered image says which branch
   and which image.
 - **Refusals.** A CoRIM that is unsigned, signed by another key or tampered
   with, or whose values cannot be predicted, is refused with
-  `*ReferenceValuesError` (`errors.go:390`), classed as an invalid argument.
+  `*ReferenceValuesError` (`errors.go:473`), classed as an invalid argument.
   A refused update leaves the approvals at their epoch
   (`TestService_UpdateBranchRefusals`,
-  `pkg/tpm2/policy/reference_simulator_test.go:173`).
-- **Surface.** `TPMPolicyUpdateRequest` (`pkg/api/transport/types.go:2276`)
+  `pkg/tpm2/policy/reference_simulator_test.go:537`).
+- **Surface.** `TPMPolicyUpdateRequest` (`pkg/api/transport/types.go:2330`)
   carries the branch name in `branch` with `reference_values`; they come
   together or the request is refused with `ErrTPMPolicyBranchUpdate`
-  (`pkg/xkms/errors.go:334`; `TenantTPMPolicies.TPMPolicyUpdate`,
+  (`pkg/xkms/errors.go:380`; `TenantTPMPolicies.TPMPolicyUpdate`,
   `pkg/xkms/tenant_tpm_policies.go:111`). gRPC carries `string branch = 5`
-  (`xkms.proto:3521`, field 3 reserved) and a branch's `name`
-  (`xkms.proto:3455`, `3599`). There is no branch index form. The permission
+  (`xkms.proto:4689`, field 3 reserved) and a branch's `name`
+  (`xkms.proto:4623`, `4817`). There is no branch index form. The permission
   is `tpm_policy:update`, unchanged. xkmsctl and xkey take
   `tpm policy update <name> --branch <name> --reference-values <corim>`
-  (`cmd/xkmsctl/tpm_policy.go:738`, `xkey/cmd/xkey/cmd/tpm_policy.go:342`);
+  (`cmd/xkmsctl/tpm_policy.go:744`, `go-xkey/cmd/xkey/cmd/tpm_policy.go:342`);
   the xKey GUI updates a branch from a CoRIM file in the policy details
   (`TPMPolicyService.UpdateBranch`,
-  `xkey/pkg/gui/services/tpm_policy_service.go:363`).
+  `go-xkey/pkg/gui/services/tpm_policy_service.go:363`).
 - **Consumer.** go-quicbaas consumes this surface by SDK re-export
   (`Security().TPMPolicy()` and the initrd static-resolver re-exports).
   go-trusted-platform reaches it only through go-quicbaas.

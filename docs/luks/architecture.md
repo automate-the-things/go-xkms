@@ -32,7 +32,7 @@ give you: a KDF choice that respects the process's FIPS 140 policy, and (for
 unattended systems) a way to protect the passphrase itself without a human
 typing it in — hence the TPM sealer. Before go-xkms#917, this logic existed
 twice: once here as an untested state machine with no production `Executor`,
-and once in `xkey/pkg/luks` as a complete, working implementation driving
+and once in `go-xkey/pkg/luks` as a complete, working implementation driving
 `github.com/jeremyhahn/go-luks2` directly. go-xkms#917 collapsed that into
 one implementation, here, built on `go-luks2`; `xkey` now consumes it
 through `sdk/go/luks` and keeps only what is genuinely desktop-specific
@@ -277,10 +277,10 @@ persisted (e.g. handed to `go-luks2.AddKey`) or otherwise consumed.
   `VolumeOperator` interface exists specifically to prevent an import cycle
   between the root module and `xkey`, whose `luks.Volume` satisfies this
   contract. This is the fail-closed storage gate described in detail in
-  [`../../xkey/docs/luks/architecture.md`](../../xkey/docs/luks/architecture.md)
+  [`go-xkey/docs/luks/architecture.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/luks/architecture.md)
   §"The gate: `pkg/storage/luks.Backend`" — read that document for its
   design, not this one.
-- **`xkey/pkg/luks`** — xKey's desktop/CLI-facing LUKS glue
+- **`go-xkey/pkg/luks`** — xKey's desktop/CLI-facing LUKS glue
   (`xkey luks2 create|unseal|lock|migrate|wipe`,
   `pkg/gui/services.StorageService`). As of go-xkms#917 it no longer drives
   `go-luks2` itself: `xkey.Volume` is a thin wrapper around `sdk/go/luks`'s
@@ -289,14 +289,14 @@ persisted (e.g. handed to `go-luks2.AddKey`) or otherwise consumed.
   (`resolveCallingUser`/`chownTreeToCallingUser`, driven by `SUDO_UID`/
   `PKEXEC_UID`) and secure container wipe (`Wipe`, DoD/NIST pattern
   sequences). Documented in full in
-  [`../../xkey/docs/luks/`](../../xkey/docs/luks/).
+  [`go-xkey/docs/luks/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/luks).
 
 ## Consumers
 
 `sdk/go/luks/luks.go` is the only importer of `pkg/luks` in this repository,
 by design — its own package comment states the intent: downstream consumers
 reach LUKS + TPM sealing through this package instead of importing
-`go-xkms/pkg/luks` directly. As of go-xkms#917, `xkey/pkg/luks` is the first
+`go-xkms/pkg/luks` directly. As of go-xkms#917, `go-xkey/pkg/luks` is the first
 in-tree consumer of that re-export (previously `pkg/luks` had no in-tree
 caller at all). Consumers outside this repository (go-quicbaas SDK shims,
 go-trusted-platform's LUKS backend) are out of scope here under the

@@ -66,6 +66,14 @@ func handle(resource, action string, handler rpcHandler) rpcMethod {
 	return rpcMethod{perm: qrdbsdk.Permission(resource + ":" + action), handler: handler}
 }
 
+// handlePermission registers a method gated on a permission go-qrdb's SDK
+// re-exports. The entry names the qrdbsdk.Permission* constant, so the name
+// is go-qrdb's and no local resource:action pair can drift from it (row
+// #2610). authzscan.ScanMap reads it as the table's permission register.
+func handlePermission(perm qrdbsdk.Permission, handler rpcHandler) rpcMethod {
+	return rpcMethod{perm: perm, handler: handler}
+}
+
 // handlePublic registers a method that carries no authorization requirement.
 // Reserve it for methods that reach no caller data and that every other
 // transport also serves unauthenticated.
