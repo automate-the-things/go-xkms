@@ -353,8 +353,10 @@ jobs:
           **Available Binaries**:
           - \`xkmsctl-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}\` - Standard CLI
           - \`xkmsd-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}\` - Standard Server
-          - \`xkmsctl-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant CLI
-          - \`xkmsd-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - FIPS 140-3 compliant Server
+          - \`xkmsctl-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - CLI. Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+          - \`xkmsd-${{ steps.get_version.outputs.version }}-linux-{amd64,arm64}-fips\` - Server. Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+
+          The certificate's tested configurations are the operating systems and processors in Table 3 of its [security policy](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf). They do not include any other platform a \`-fips\` binary runs on.
 
           ### TypeScript SDK
           \`go-xkms-sdk-${{ steps.get_version.outputs.version }}.tgz\` - the built \`@go-xkms/sdk\` package at this version, with its \`.sha256\`. Install it by its release URL; it is not published to an npm registry.
@@ -429,8 +431,8 @@ jobs:
             arch: arm64
             variant: standard
             fips: false
-          # FIPS 140-3 compliant builds (Linux only, Go's built-in
-          # GOFIPS140 mode). CGO_ENABLED=0 unconditionally (pure Go crypto,
+          # FIPS builds (Linux only), pinned by GOFIPS140 in build.sh to the
+          # Go Cryptographic Module v1.26.0 (go-xkms#3956). CGO_ENABLED=0 unconditionally (pure Go crypto,
           # gms_pure_go instead of the cgo ICU regex engine, tpm2/pkcs11
           # excluded) -- there is nothing here for a C toolchain to link,
           # on EITHER architecture, so neither FIPS leg ever needed QEMU
@@ -486,9 +488,16 @@ jobs:
           WITH_FIPS="${WITH_FIPS}"
           CGO_MODE="1"
 
-          # Handle FIPS builds (uses Go's built-in FIPS 140-3 mode)
+          # FIPS builds pin the module NIST certificate 5581 names, by exact
+          # version: "latest", "inprocess" and "certified" move with the
+          # toolchain (go-xkms#3956). scripts/check-fips-artifacts.sh checks
+          # the result before the upload.
+          FIPS_TAG=""
           if [ "$WITH_FIPS" = "true" ]; then
-            export GOFIPS140=v1.0.0
+            export GOFIPS140=v1.26.0
+            # The fips tag is the other half of a FIPS build: it compiles
+            # go-truststrap's X25519 handshake (Noise_NK) out.
+            FIPS_TAG=",fips"
             # FIPS builds use CGO_ENABLED=0 for pure Go crypto
             CGO_MODE="0"
             # gms_pure_go selects go-mysql-server's non-cgo regex engine
@@ -498,8 +507,8 @@ jobs:
             # CGO_ENABLED=0 -- this is a required tag whenever cgo is off,
             # not merely an optional one (matches the Makefile's own
             # CLI_BUILD_TAGS).
-            BUILD_FLAGS="-tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go,qrdb_vlog"
-            echo "Building FIPS 140-3 compliant binary with GOFIPS140=v1.0.0"
+            BUILD_FLAGS="-tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go,qrdb_vlog${FIPS_TAG}"
+            echo "Building FIPS binary with GOFIPS140=${GOFIPS140}"
             echo "Note: FIPS builds exclude TPM2/PKCS11 backends (require CGO)"
             echo "Note: CGO_ENABLED=0 needs no C toolchain on either arch -- GOARCH=${GOARCH} cross-compiles natively, no QEMU (go-xkms#1026)"
           else
@@ -576,11 +585,12 @@ jobs:
             ./cmd/xkmsd
 
           # Build the Kubernetes KMS v2 plugin: pure Go, only the kubernetes
-          # tag (the default build links no k8s.io package). It takes the
+          # tag (the default build links no k8s.io package), plus fips on a
+          # FIPS leg: the plugin links go-truststrap too. It takes the
           # version stamps of LDFLAGS above, without the cgo build's external
           # static link flags, which a CGO_ENABLED=0 build cannot use.
           echo "Building xkms-kubernetes-kms..."
-          CGO_ENABLED=0 go build -buildvcs=false -ldflags="${LDFLAGS% -linkmode external*}" -tags=kubernetes \
+          CGO_ENABLED=0 go build -buildvcs=false -ldflags="${LDFLAGS% -linkmode external*}" -tags=kubernetes${FIPS_TAG} \
             -o /src/dist/xkms-kubernetes-kms \
             ./cmd/xkms-kubernetes-kms
 
@@ -737,6 +747,24 @@ jobs:
 
           echo "Created release assets:"
           ls -lh xkmsctl-* xkmsd-* xkms-kubernetes-kms-*
+
+      # The next step reads each binary's build information with the go
+      # command, which the runner image does not promise.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      # Before the upload, so a binary that does not record the module its
+      # name promises never reaches the release (go-xkms#3956).
+      - name: Check the FIPS module each binary records
+        run: |
+          set -euo pipefail
+          V="${{ needs.create-release.outputs.version }}"
+          SUFFIX="linux-${{ matrix.arch }}${{ matrix.variant == 'fips' && '-fips' || '' }}"
+          .release-tools/scripts/check-fips-artifacts.sh \
+            "xkmsctl-${V}-${SUFFIX}" "xkmsd-${V}-${SUFFIX}" "xkms-kubernetes-kms-${V}-${SUFFIX}"
 
       # Idempotent on purpose (#447). The generic release action deleted an
       # existing asset and re-uploaded it, which Gitea answers with 404, so a
@@ -1463,7 +1491,7 @@ jobs:
             echo ""
             echo "#### Linux Binaries"
             echo "- **Standard** (amd64, arm64) - xkmsctl, xkmsd"
-            echo "- **FIPS 140-3** (amd64, arm64) - xkmsctl, xkmsd (GOFIPS140=v1.0.0)"
+            echo "- **FIPS** (amd64, arm64) - xkmsctl, xkmsd. Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode."
             echo ""
             echo "#### Docker Images"
             echo "- Multi-arch (amd64, arm64)"
