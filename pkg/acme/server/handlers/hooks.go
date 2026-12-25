@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/json"
+	"net/url"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -322,7 +323,9 @@ func (r *PreIssuanceHookRegistry) Count() int {
 //   - TCG-CSR-IDEVID path (IsTCGCSR == true): called before ca.SignTCGCSRIDevID.
 //
 // Returned extensions are appended to ExtraExtensions in registration order;
-// extensions from later-registered hooks follow those from earlier ones.
+// extensions from later-registered hooks follow those from earlier ones. A hook
+// that adds a subject alternative name appends it to URIs instead: a
+// certificate carries one subjectAltName extension, and the CA encodes it.
 type OrderPreSignHookContext struct {
 	// Context is the request context.
 	Context context.Context
@@ -352,14 +355,23 @@ type OrderPreSignHookContext struct {
 	// TCGData contains device identity fields extracted from the TCG-CSR-IDEVID.
 	// Only populated when IsTCGCSR is true.
 	TCGData *TCGEnrollmentData
+
+	// URIs is set by the hooks: each appends the uniformResourceIdentifier
+	// names it grants, and the CA encodes them in the certificate's one
+	// subjectAltName extension beside the certificate's other names. On the
+	// TCG-CSR-IDEVID path the IDevID certificate carries them and the IAK
+	// certificate does not. It is empty when the first hook runs.
+	URIs []*url.URL
 }
 
 // OrderPreSignHook is a function that fires immediately before the CA signs
 // the certificate. It returns additional pkix.Extension values to embed in
 // the issued certificate, or an error to abort finalization.
 //
-// Returning a nil slice with a nil error is valid and leaves the certificate
-// unchanged. All non-nil extension slices from registered hooks are appended
+// Returning a nil slice with a nil error is valid and adds no extension. A
+// hook adds a name through OrderPreSignHookContext.URIs, never as a
+// subjectAltName extension: a certificate that has otherNames, as every
+// TCG-CSR-IDEVID certificate does, is refused with a second one. All non-nil extension slices from registered hooks are appended
 // to the certificate's ExtraExtensions in registration order.
 //
 // A non-nil error causes the finalization request to fail with a server-error
