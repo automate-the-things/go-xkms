@@ -189,6 +189,38 @@ eq "names it as unexpected, not missing" "unexpected: xkmsd-$V-linux-mips.sha256
 rm -f "$ASSETS/xkmsd-$V-linux-mips.sha256" "$ASSETS/checksums.txt"
 eq "state restored to the 24-asset matrix for the sections below" "24" "$("$SCRIPT" list | wc -l | tr -d ' ')"
 
+section "SBOM assets"
+SBOMS=$("$SCRIPT" sboms "$V" all)
+eq "all module and image SBOM pairs" "go-xkms-$V.cdx.json
+go-xkms-$V.cdx.json.sig
+go-xkms-sdk-go-$V.cdx.json
+go-xkms-sdk-go-$V.cdx.json.sig
+xkms-server-$V-linux-amd64.cdx.json
+xkms-server-$V-linux-amd64.cdx.json.sig
+xkms-server-$V-linux-arm64.cdx.json
+xkms-server-$V-linux-arm64.cdx.json.sig
+xkms-cli-$V-linux-amd64.cdx.json
+xkms-cli-$V-linux-amd64.cdx.json.sig
+xkms-cli-$V-linux-arm64.cdx.json
+xkms-cli-$V-linux-arm64.cdx.json.sig" "$SBOMS"
+eq "module SBOM pairs without image SBOMs" "go-xkms-$V.cdx.json
+go-xkms-$V.cdx.json.sig
+go-xkms-sdk-go-$V.cdx.json
+go-xkms-sdk-go-$V.cdx.json.sig" "$("$SCRIPT" sboms "$V" modules)"
+false_ "unknown SBOM scope refused" "$SCRIPT" sboms "$V" unknown
+eq "usage prints the whole header" "# every other root is a Gitea (uploads under RELEASE_API)." "$("$SCRIPT" sboms "$V" unknown 2>&1 | tail -n 1)"
+mapfile -t sbom_names <<<"$SBOMS"
+printf '%s\n' master > "$ASSETS/checksums.txt"
+for n in "${sbom_names[@]}"; do printf '%s\n' "$n" > "$ASSETS/$n"; done
+rm -f "$ASSETS/go-xkms-$V.cdx.json.sig"
+OUT=$("$SCRIPT" verify-complete "$V" "${sbom_names[@]}" 2>&1); RC=$?
+eq "missing SBOM signature fails completeness" "1" "$RC"
+eq "missing SBOM signature is named" "missing: go-xkms-$V.cdx.json.sig" "$(grep '^missing: ' <<<"$OUT")"
+printf '%s\n' signature > "$ASSETS/go-xkms-$V.cdx.json.sig"
+eq "matrix, checksums and all SBOM pairs complete the release" "0" "$("$SCRIPT" verify-complete "$V" "${sbom_names[@]}" >/dev/null; echo $?)"
+for n in "${sbom_names[@]}"; do rm -f "$ASSETS/$n"; done
+rm -f "$ASSETS/checksums.txt"
+
 # --- download: honours the glob and the token ---------------------------------
 section "download"
 D="$STUB/dl"

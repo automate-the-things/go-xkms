@@ -3,6 +3,54 @@
 > **Status: NORMATIVE** · Last verified: 2026-10-13
 > Conflicts with this document are defects. Fix them here first.
 
+## Signed software bills of materials
+
+GitHub releases carry CycloneDX JSON inventories for the root Go module,
+the Go SDK module and the linux/amd64 and linux/arm64 manifests of the
+server and CLI images. The module lists are captured inside the standard
+amd64 release build container. The image inventories are scanned by the
+immutable platform digests of the OCI index produced by the push step.
+
+Each `.cdx.json` asset has a detached OpenSSH `.cdx.json.sig` signature.
+A GitHub release needs both of these repository settings:
+
+| Setting | Kind | Value |
+|---|---|---|
+| `RELEASE_SIGNING_KEY` | Actions secret | The release's Ed25519 private key in OpenSSH format, without a passphrase |
+| `RELEASE_SIGNING_PUBLIC_KEY` | Actions variable | The matching public key, one `ssh-ed25519 ...` line, configured independently of the secret |
+
+Use a key approved for release signing. Signing is not optional and there is
+no fallback key. `Check SBOM Signing Key`, one of the first two jobs, signs and
+verifies a constant document before the release is created: when a setting is empty or
+malformed, or the two are not a pair, the run fails there and nothing has been
+published. Correct the setting and re-run the failed jobs. On Gitea, which
+publishes no SBOMs, that job passes without checking anything.
+
+The build and image jobs hand their unsigned inventories over as workflow
+artifacts, and one job, `Sign SBOMs`, signs and uploads all six. If it fails,
+the binaries and images that run already published stay published, but the
+release gets no `checksums.txt` and is not announced. Correct the cause and
+re-run the failed jobs: this signs the inventories already handed over and
+rebuilds nothing. The artifacts are kept for 30 days.
+
+The final release gate requires all six inventory/signature pairs and
+verifies the downloaded bytes under the public key. It also refuses an
+inventory that is not what its file name says: a module inventory must name
+that module at the released version, and an image inventory must name its
+platform and the index digest the registry serves for the released tag.
+
+The module inventories list each module and its version. They carry no licence
+data yet.
+
+A consumer needs the release public key (one `ssh-ed25519 ...` line) from the
+maintainers. With it, the `verify` command checks a downloaded inventory whose
+`.sig` file is in the same directory:
+
+```sh
+RELEASE_SIGNING_PUBLIC_KEY="$(cat release.pub)" \
+  python3 scripts/release-sbom-sign.py verify go-xkms-0.99.1-alpha.cdx.json
+```
+
 ## Cutting a release, in two steps (go-xkms#419, go-xkms#211)
 
 Step one PREPARES a pull request and stops. Step two, run only after that pull
@@ -196,9 +244,10 @@ and one defensive:
 - `build-binaries`' matrix caps at `max-parallel: 2`, so at most two of the
   four legs compete for a runner host's docker daemon at once.
 
-None of this changes what a release publishes: the same 21 assets (20 from
-the build matrix, plus `checksums.txt`), the same names, on the same
-Docker image tags.
+None of this changes what a release publishes. A release on GitHub has 39
+assets: 24 from the build matrix, the TypeScript SDK tarball and its
+`.sha256`, `checksums.txt`, and 12 for the SBOMs (six inventories and their
+signatures). On Gitea it has 27, without the SBOMs.
 
 ### Recovery
 
@@ -207,16 +256,22 @@ workflow** — from the run's page, or `POST
 /repos/<owner>/<repo>/actions/runs/<id>/rerun`, the only rerun endpoint Gitea
 exposes. Every job runs again, and that is fine:
 
-- a leg whose assets are already on the release finds each one present with
-  the same SHA-256 and leaves it alone;
+- a leg whose assets are already on the release builds them again. The build
+  date is part of each binary, so the new files have other SHA-256 values and
+  replace the published ones, `.sha256` files included;
 - the leg that flaked uploads what was missing;
 - the checksums job checks the release, not this run, so it completes once
-  the asset set is whole, and the announcement follows.
+  the asset set is whole and writes `checksums.txt` for the files now published,
+  and the announcement follows.
+
+On GitHub, choose **re-run failed jobs** instead: only the failed jobs and the
+jobs that need them run again, so the binaries of the legs that passed stay as
+published. After a failure of `Sign SBOMs` nothing is rebuilt.
 
 A tag cannot be re-cut (versioning §3), so this is the only recovery path;
 before #447 it did not exist, and one flaked leg cost the release its
-checksums for good. If `Verify the release carries every matrix asset` still
-fails after the re-run, something is genuinely missing: the step names it.
+checksums for good. If `Verify the release carries every matrix and SDK asset`
+still fails after the re-run, something is genuinely missing: the step names it.
 
 ### The final check: `Verify Release Assets`
 
@@ -225,8 +280,8 @@ release object exists at all — `if: always()`, independent of whether every
 other job in the run went green — and calls `scripts/release-assets.sh
 verify-complete <version>`. Unlike the checksums job's own verification (which
 necessarily runs *before* `checksums.txt` exists, to decide whether creating
-it is safe), this is the run's true terminal state: it requires the full 21
-asset set — the build matrix plus `checksums.txt` — names anything `missing:`
-or `unexpected:`, and fails loudly on either. A green run here is the only
+it is safe), this is the run's true terminal state: it requires the full
+asset set — 39 assets on GitHub, 27 on Gitea, as counted above — names anything
+`missing:` or `unexpected:`, and fails loudly on either. A green run here is the only
 statement in the workflow that the published release is actually complete,
 regardless of which individual jobs happened to succeed in that run.
