@@ -492,6 +492,8 @@ func (b *BackendStorage) Close() error {
 
 // Clear removes all stored credentials from the backend storage.
 // This implements the ClearableStorage interface for efficient reset operations.
+// A failed deletion does not stop the others; the errors are returned together,
+// and the credentials that are left stay in the index.
 // Returns ErrStorageClosed if the storage has been closed.
 func (b *BackendStorage) Clear() error {
 	b.mu.Lock()
@@ -509,20 +511,32 @@ func (b *BackendStorage) Clear() error {
 		return wrapStorageError(err)
 	}
 
-	// Delete each credential
+	// Delete each credential, continuing after a failure to ensure maximum
+	// cleanup. One that is already gone needs no deletion.
+	var deleteErrs []error
+	left := make(map[string]struct{})
 	for _, key := range keys {
-		if err := b.backend.Delete(context.Background(), key); err != nil {
-			// Continue deleting even if individual deletions fail
-			// to ensure maximum cleanup
+		err := b.backend.Delete(context.Background(), key)
+		if err != nil && !errors.Is(err, xkms.ErrStorageNotFound) {
+			deleteErrs = append(deleteErrs, err)
+			left[key] = struct{}{}
 			continue
 		}
 		b.indexMarkChanged(key)
 	}
 
-	// Reset the RP index
-	b.rpIndex = make(map[string][]credentialMeta)
+	// Reset the RP index to the credentials that could not be deleted
+	rpIndex := make(map[string][]credentialMeta)
+	for rpID, metas := range b.rpIndex {
+		for _, meta := range metas {
+			if _, ok := left[b.credentialKey(meta.credentialID)]; ok {
+				rpIndex[rpID] = append(rpIndex[rpID], meta)
+			}
+		}
+	}
+	b.rpIndex = rpIndex
 
-	return nil
+	return wrapStorageError(errors.Join(deleteErrs...))
 }
 
 // ListAll returns all credential IDs in storage.

@@ -13,7 +13,10 @@
 
 package authenticator
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // handleReset implements the CTAP2 authenticatorReset command (0x07).
 //
@@ -115,6 +118,7 @@ func (a *Authenticator) handleReset() ([]byte, error) {
 // clearAllCredentials removes all credentials from storage.
 // This iterates through known relying parties and deletes their credentials.
 // For storage backends that support listing all credentials, we use that.
+// It returns an error if a credential could not be deleted.
 func (a *Authenticator) clearAllCredentials() error {
 	// First, try to use the Clearable interface if available
 	if clearable, ok := a.storage.(ClearableStorage); ok {
@@ -127,14 +131,15 @@ func (a *Authenticator) clearAllCredentials() error {
 		if err != nil {
 			return err
 		}
+		// Continue deleting even if individual deletions fail to ensure
+		// maximum cleanup. One that is already gone needs no deletion.
+		var deleteErrs []error
 		for _, id := range credentialIDs {
-			if err := a.storage.Delete(id); err != nil {
-				// Continue deleting even if individual deletions fail
-				// to ensure maximum cleanup
-				continue
+			if err := a.storage.Delete(id); err != nil && !errors.Is(err, ErrCredentialNotFound) {
+				deleteErrs = append(deleteErrs, err)
 			}
 		}
-		return nil
+		return errors.Join(deleteErrs...)
 	}
 
 	// If neither interface is available, we cannot clear credentials
@@ -202,7 +207,8 @@ func (a *Authenticator) clearCredMgmtState() {
 // ClearableStorage is an optional interface for storage backends that support
 // clearing all credentials in a single operation.
 type ClearableStorage interface {
-	// Clear removes all stored credentials.
+	// Clear removes all stored credentials. It returns an error if one of them
+	// could not be deleted.
 	// This is more efficient than iterating and deleting individually.
 	Clear() error
 }

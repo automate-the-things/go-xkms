@@ -1264,9 +1264,10 @@ func TestBackendStorage_Clear(t *testing.T) {
 		s.WaitForIndex()
 		defer func() { _ = s.Close() }()
 
-		// Clear should not return error even when deletes fail
+		// Clear must report that credentials are left
 		err = s.Clear()
-		require.NoError(t, err)
+		require.ErrorIs(t, err, ErrStorageError)
+		require.ErrorIs(t, err, mockBackend.deleteErr)
 	})
 }
 
