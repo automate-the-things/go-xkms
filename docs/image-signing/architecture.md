@@ -115,9 +115,10 @@ HTTP(S) by `pkg/image`; nothing is persisted locally.
 
 ## What this feature does not do
 
-- **No transparency-log append.** Appending each signature to the
-  transparency log waits on the transparency-log rows (#1549); nothing here
-  stubs it.
+- **No signature without its log entry, and no ready log for an SDK caller.**
+  A signer requires a transparency log and appends an `image-signed` entry
+  before it pushes (`SignerConfig.Log`). Nothing in the server or the
+  commands builds an image signer yet, so an SDK caller supplies the log.
 - **No transport route.** Image signing is an embedded Go and SDK call; it
   has no REST, gRPC, QUIC, MCP or Unix-socket route.
 - **No non-SHA-256 digests.** A `sha512-<hex>.att` tag would exceed the
