@@ -262,10 +262,20 @@ func (s *Service) createPolicy(ctx context.Context, st *scopeState, scope *Scope
 	if err != nil {
 		return nil, err
 	}
+	recorded := false
 	defer func() {
-		if err != nil {
-			err = errors.Join(err, s.undefineIndex(st, index, req.OwnerAuth))
+		if err == nil {
+			return
 		}
+		if recorded {
+			// A record that cannot be deleted keeps its index: the policy is
+			// whole, and DeletePolicy removes both.
+			if deleteErr := s.registry.DeletePolicy(context.WithoutCancel(ctx), st.name, p.Name); deleteErr != nil {
+				err = errors.Join(err, deleteErr)
+				return
+			}
+		}
+		err = errors.Join(err, s.undefineIndex(st, index, req.OwnerAuth))
 	}()
 	p.Index = uint32(index)
 	if p.IndexName, err = s.writePolicyIndex(st, index, p.Name, &scope.Authority); err != nil {
@@ -280,6 +290,7 @@ func (s *Service) createPolicy(ctx context.Context, st *scopeState, scope *Scope
 	if err := s.registry.CreatePolicy(ctx, st.name, p); err != nil {
 		return nil, err
 	}
+	recorded = true
 	if p.AutoUnseal {
 		if err := s.clearAutoUnseal(ctx, st.name, p.Name); err != nil {
 			return nil, err
