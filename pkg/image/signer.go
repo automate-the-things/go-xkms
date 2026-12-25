@@ -60,8 +60,10 @@ type SignerConfig struct {
 	// envelope.
 	Timestamper Timestamper
 
-	// Log, when set, receives an image-signed entry for every pushed
-	// signature (docs/SPEC.md, transparency-log). Nil appends nothing.
+	// Log receives an image-signed entry for every pushed signature
+	// (docs/SPEC.md, transparency-log) before the push. It is required:
+	// NewSigner refuses a nil Log with ErrLogRequired, so no signature is
+	// ever published without its log entry.
 	Log tlog.Appender
 
 	// TransparencyLog, when set, receives every signed attestation before
@@ -143,7 +145,8 @@ type CertificateIssuer interface {
 }
 
 // NewSigner returns a Signer for cfg. The certificate must certify the
-// signer's key for code signing and be valid now.
+// signer's key for code signing and be valid now, cfg.Log must be set, and a
+// crypto policy cfg names must be valid.
 func NewSigner(cfg *SignerConfig) (*Signer, error) {
 	if cfg == nil || cfg.Signer == nil {
 		return nil, ErrSignerRequired
@@ -157,6 +160,9 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 	}
 	if cfg.Registry == nil {
 		return nil, ErrRegistryRequired
+	}
+	if cfg.Log == nil {
+		return nil, ErrLogRequired
 	}
 	policies := []*cryptoagility.Policy{cfg.OperatorPolicy, cfg.TenantPolicy}
 	if err := validatePolicies(policies...); err != nil {
