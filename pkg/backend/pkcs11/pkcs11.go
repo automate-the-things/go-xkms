@@ -678,7 +678,7 @@ func checkKeyAnswer(attrs []*pkcs11.Attribute, want int) error {
 
 // decodeListedSecretKey populates ka from a secret key object. An AES key in
 // the form secretKeyTemplate searches for gets the CN and tenant of its label,
-// and the algorithm its CKA_VALUE_LEN tells.
+// and the AES-GCM algorithm of its size.
 //
 // Any other secret key was not created here. It is listed, so that the list is
 // the whole token, but without an algorithm and under a CN that is its label
@@ -708,6 +708,9 @@ func (b *Backend) decodeListedSecretKey(session pkcs11.SessionHandle, h pkcs11.O
 	if err != nil {
 		return &errs.Wrapped{Msg: "read CKA_VALUE_LEN", Err: err}
 	}
+	// The token tells the key's size, not a mode: one AES key serves GCM, CBC
+	// and ECB, and the request chooses. The algorithm is the name this backend
+	// has for a key of that size, not a limit on its use.
 	bits := int(ckULong(length[0].Value)) * 8
 	for algorithm := range aesGCMAlgorithms {
 		if algorithm.KeySize() == bits {
