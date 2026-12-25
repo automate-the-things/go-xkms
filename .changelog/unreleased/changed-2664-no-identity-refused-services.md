@@ -2,5 +2,5 @@
 - **BREAKING** certificates: `SaveCertificate` and `SaveCertificateChain` store in the caller's own tenant and refuse a request that names another one, for a platform caller too. (#2664)
 - **BREAKING** piv: `GeneratePIVKey` needs platform scope, because it makes or replaces slot key material. `SelfSignExistingPIVKey` makes no key and accepts a tenant caller. (#2664)
 - **BREAKING** embedding: A host that embeds the service and calls it in-process with no identity on the context is now refused. Bind the caller's identity on the context, or a system identity for platform work, before the go-xkms pin bump. (#2664)
-- **BREAKING** sdk/go: `xkms.NewEmbedded` and `xkms.NewEmbeddedClient` carry no identity, so every call through them is refused with `auth.ErrUnauthenticated` unless the call's context carries an identity (`auth.WithIdentity`). (#2664)
+- **BREAKING** sdk/go: `xkms.NewEmbedded` and `xkms.NewEmbeddedClient` carry no identity, so every call through them to a method that needs an identity is refused with `auth.ErrUnauthenticated` unless the call's context carries an identity (`auth.WithIdentity`). (#2664)
 - **BREAKING** mcp: A wrong PIN answers the JSON-RPC unauthorized code, as REST (401) and gRPC (`Unauthenticated`) do, instead of invalid params. (#2664)
