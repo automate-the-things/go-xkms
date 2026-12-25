@@ -134,10 +134,16 @@ dropping the second agent.
 - **No agent ever receives plaintext key material.** `EscrowRequest.WrappedKey`
   and `RecoverResponse.WrappedKey` are always already wrapped (AES-KW or
   RSA-OAEP); wrapping and unwrapping are the caller's responsibility.
-- **`EscrowKeyAll` and `RevokeEscrowAll` are belt-and-suspenders**: they
-  succeed if at least one agent succeeds, and collect the rest into a joined
-  error. A partial failure is visible via `errors.Is` against the per-agent
-  wrapped errors, not swallowed.
+- **`EscrowKeyAll` and `RevokeEscrowAll` are belt-and-suspenders**: they send
+  to every agent, whatever another agent answered.
+- **`EscrowKeyAll` and `ListAll` report a partial failure with the result**:
+  they return the receipts or records of the agents that succeeded together
+  with a joined error that `errors.Is` can inspect for each agent that failed.
+  A caller keeps the result even when the error is not nil. The error is nil
+  only when every agent succeeded. When every agent fails there is no result,
+  and the `EscrowKeyAll` error leads with `ErrEscrowFailed`.
+- **`RevokeEscrowAll` returns an error only when every agent fails**, a joined
+  error led by `ErrRevokeFailed`.
 - **`RecoverKeyAny` is failover**: first success wins, order is
   registration-map order (unordered) — callers needing a specific agent use
   `Registry.Get` plus the agent's own methods directly, in-process, not
@@ -165,7 +171,8 @@ Typed sentinels in `pkg/escrow/errors.go`: `ErrAgentNotConfigured`,
 - `pkg/escrow/factory_test.go` — factory dispatch for a registered type,
   `ErrUnknownAgentType` for an unregistered one, nil/invalid config guards,
   `NewRegistryFromConfig` success/duplicate-name/no-agents/unknown-type paths.
-- `pkg/escrow/registry_test.go` — `RevokeEscrowAll` success, empty escrow ID,
+- `pkg/escrow/registry_test.go` — `EscrowKeyAll` and `ListAll` with one of two
+  agents failing; `RevokeEscrowAll` success, empty escrow ID,
   empty registry, partial failure, and all-agents-fail paths (added to the
   existing `mockAgent`-based suite).
 - `pkg/config/escrow_test.go` — `Escrow` stays nil when undeclared, a full

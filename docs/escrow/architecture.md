@@ -38,8 +38,10 @@ two dispatch strategies, not one, because escrow and recovery have opposite
 failure tolerances:
 
 - **`EscrowKeyAll` / `RevokeEscrowAll`** — belt-and-suspenders: send to every
-  agent, succeed if at least one accepts. A key that only reached one of two
-  configured escrow sites is a key escrow silently failed to fully replicate.
+  agent. A key that only reached one of two configured escrow sites is not
+  fully replicated, so `EscrowKeyAll` returns the receipts it has together
+  with the errors of the agents that failed. `RevokeEscrowAll` returns an
+  error only if every agent fails.
 - **`RecoverKeyAny`** — failover: try each agent in turn, return the first
   success. Recovery only needs one surviving copy.
 
