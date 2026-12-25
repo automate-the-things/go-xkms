@@ -365,14 +365,14 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.canSeal": handle(auth.ResourceKeys, auth.ActionGet, (*Server).handleCanSeal),
 
 	// PIV slots -- pkg/api/grpc/service_piv.go.
-	"xkms.listPIVSlots":         handle(auth.ResourcePIV, auth.ActionRead, (*Server).handleListPIVSlots),
-	"xkms.getPIVCertificate":    handle(auth.ResourcePIV, auth.ActionRead, (*Server).handleGetPIVCertificate),
-	"xkms.storePIVCertificate":  handle(auth.ResourcePIV, auth.ActionWrite, (*Server).handleStorePIVCertificate),
-	"xkms.deletePIVCertificate": handle(auth.ResourcePIV, auth.ActionDelete, (*Server).handleDeletePIVCertificate),
-	"xkms.generatePIVKey":       handle(auth.ResourcePIV, auth.ActionWrite, (*Server).handleGeneratePIVKey),
-	"xkms.importPIVCertificate": handle(auth.ResourcePIV, auth.ActionWrite, (*Server).handleImportPIVCertificate),
-	"xkms.exportPIVCertificate": handle(auth.ResourcePIV, auth.ActionRead, (*Server).handleExportPIVCertificate),
-	"xkms.generatePIVCSR":       handle(auth.ResourcePIV, auth.ActionUse, (*Server).handleGeneratePIVCSR),
+	"xkms.listPIVSlots":         handlePermission(qrdbsdk.PermissionPIVRead, (*Server).handleListPIVSlots),
+	"xkms.getPIVCertificate":    handlePermission(qrdbsdk.PermissionPIVRead, (*Server).handleGetPIVCertificate),
+	"xkms.storePIVCertificate":  handlePermission(qrdbsdk.PermissionPIVWrite, (*Server).handleStorePIVCertificate),
+	"xkms.deletePIVCertificate": handlePermission(qrdbsdk.PermissionPIVDelete, (*Server).handleDeletePIVCertificate),
+	"xkms.generatePIVKey":       handlePermission(qrdbsdk.PermissionPIVWrite, (*Server).handleGeneratePIVKey),
+	"xkms.importPIVCertificate": handlePermission(qrdbsdk.PermissionPIVWrite, (*Server).handleImportPIVCertificate),
+	"xkms.exportPIVCertificate": handlePermission(qrdbsdk.PermissionPIVRead, (*Server).handleExportPIVCertificate),
+	"xkms.generatePIVCSR":       handlePermission(qrdbsdk.PermissionPIVUse, (*Server).handleGeneratePIVCSR),
 
 	// Certificate authority -- pkg/api/grpc/service_ca.go.
 	"xkms.ca.bundle":      handle(auth.ResourceCerts, auth.ActionRead, (*Server).handleGetCABundle),
@@ -394,17 +394,19 @@ var rpcMethods = map[string]rpcMethod{
 	"bootstrap.showKeys": handle(auth.ResourceBootstrap, auth.ActionRead, (*Server).handleBootstrapShowKeys),
 
 	// PIN management (SO PIN / user PIN / lockout) -- pkg/api/grpc/
-	// service_pin.go's s.authorize(ctx, auth.ResourcePIN, ...) calls. Delegates
+	// service_pin.go's s.authorizePermission(ctx, qrdbsdk.PermissionPIN*, ...)
+	// calls; the PIN and PIV entries name go-qrdb's own permissions (#2610).
+	// Delegates
 	// entirely to the xkms service layer's composed qrdbsdk.PINBackend
 	// (go-xkms#773).
-	"xkms.setSOPIN":         handle(auth.ResourcePIN, auth.ActionWrite, (*Server).handleSetSOPIN),
-	"xkms.setUserPIN":       handle(auth.ResourcePIN, auth.ActionWrite, (*Server).handleSetUserPIN),
-	"xkms.changeSOPIN":      handle(auth.ResourcePIN, auth.ActionWrite, (*Server).handleChangeSOPIN),
-	"xkms.changeUserPIN":    handle(auth.ResourcePIN, auth.ActionWrite, (*Server).handleChangeUserPIN),
-	"xkms.verifySOPIN":      handle(auth.ResourcePIN, auth.ActionRead, (*Server).handleVerifySOPIN),
-	"xkms.verifyUserPIN":    handle(auth.ResourcePIN, auth.ActionRead, (*Server).handleVerifyUserPIN),
-	"xkms.getLockoutStatus": handle(auth.ResourcePIN, auth.ActionRead, (*Server).handleGetLockoutStatus),
-	"xkms.resetLockout":     handle(auth.ResourcePIN, auth.ActionWrite, (*Server).handleResetLockout),
+	"xkms.setSOPIN":         handlePermission(qrdbsdk.PermissionPINWrite, (*Server).handleSetSOPIN),
+	"xkms.setUserPIN":       handlePermission(qrdbsdk.PermissionPINWrite, (*Server).handleSetUserPIN),
+	"xkms.changeSOPIN":      handlePermission(qrdbsdk.PermissionPINWrite, (*Server).handleChangeSOPIN),
+	"xkms.changeUserPIN":    handlePermission(qrdbsdk.PermissionPINWrite, (*Server).handleChangeUserPIN),
+	"xkms.verifySOPIN":      handlePermission(qrdbsdk.PermissionPINRead, (*Server).handleVerifySOPIN),
+	"xkms.verifyUserPIN":    handlePermission(qrdbsdk.PermissionPINRead, (*Server).handleVerifyUserPIN),
+	"xkms.getLockoutStatus": handlePermission(qrdbsdk.PermissionPINRead, (*Server).handleGetLockoutStatus),
+	"xkms.resetLockout":     handlePermission(qrdbsdk.PermissionPINWrite, (*Server).handleResetLockout),
 
 	// Tenant administration -- pkg/api/grpc/service_tenant.go's s.authorize
 	// calls (go-xkms#773), delegating to the xkms service layer's composed

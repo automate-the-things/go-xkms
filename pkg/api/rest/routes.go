@@ -165,6 +165,12 @@ func Routes() []RouteSpec {
 	perm := func(method, pattern, resource, action string, h func(s *Server) http.HandlerFunc) {
 		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: resource, Action: action, Handler: h})
 	}
+	// permQRDB appends a permission-gated /api/v1 route whose permission is
+	// a go-qrdb qrdbsdk.Permission* constant, so the name is go-qrdb's own
+	// (row #2610).
+	permQRDB := func(method, pattern string, p qrdbsdk.Permission, h func(s *Server) http.HandlerFunc) {
+		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthPermission, Resource: qrdbsdk.PermissionResource(p), Action: qrdbsdk.PermissionAction(p), Handler: h})
+	}
 	// session appends an authenticated-session /api/v1 route.
 	session := func(method, pattern string, enabled func(*Server) bool, h func(s *Server) http.HandlerFunc) {
 		specs = append(specs, RouteSpec{Method: method, Pattern: "/api/v1" + pattern, Group: GroupAPIv1, Auth: RouteAuthSession, Enabled: enabled, Handler: h})
@@ -306,27 +312,27 @@ func Routes() []RouteSpec {
 	// changing, or resetting a PIN's lockout is pin:write; verifying a PIN
 	// or reading the lockout counters is pin:read. An authenticated session
 	// alone never reaches the token's PIN surface (go-xkms#780). ---
-	perm("POST", "/pin/so/set", auth.ResourcePIN, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.SetSOPINHandler })
-	perm("POST", "/pin/user/set", auth.ResourcePIN, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.SetUserPINHandler })
-	perm("POST", "/pin/so/change", auth.ResourcePIN, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.ChangeSOPINHandler })
-	perm("POST", "/pin/user/change", auth.ResourcePIN, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.ChangeUserPINHandler })
-	perm("POST", "/pin/so/verify", auth.ResourcePIN, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.VerifySOPINHandler })
-	perm("POST", "/pin/user/verify", auth.ResourcePIN, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.VerifyUserPINHandler })
-	perm("GET", "/pin/lockout", auth.ResourcePIN, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.GetLockoutStatusHandler })
-	perm("POST", "/pin/lockout/reset", auth.ResourcePIN, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.ResetLockoutHandler })
+	permQRDB("POST", "/pin/so/set", qrdbsdk.PermissionPINWrite, func(s *Server) http.HandlerFunc { return s.handlers.SetSOPINHandler })
+	permQRDB("POST", "/pin/user/set", qrdbsdk.PermissionPINWrite, func(s *Server) http.HandlerFunc { return s.handlers.SetUserPINHandler })
+	permQRDB("POST", "/pin/so/change", qrdbsdk.PermissionPINWrite, func(s *Server) http.HandlerFunc { return s.handlers.ChangeSOPINHandler })
+	permQRDB("POST", "/pin/user/change", qrdbsdk.PermissionPINWrite, func(s *Server) http.HandlerFunc { return s.handlers.ChangeUserPINHandler })
+	permQRDB("POST", "/pin/so/verify", qrdbsdk.PermissionPINRead, func(s *Server) http.HandlerFunc { return s.handlers.VerifySOPINHandler })
+	permQRDB("POST", "/pin/user/verify", qrdbsdk.PermissionPINRead, func(s *Server) http.HandlerFunc { return s.handlers.VerifyUserPINHandler })
+	permQRDB("GET", "/pin/lockout", qrdbsdk.PermissionPINRead, func(s *Server) http.HandlerFunc { return s.handlers.GetLockoutStatusHandler })
+	permQRDB("POST", "/pin/lockout/reset", qrdbsdk.PermissionPINWrite, func(s *Server) http.HandlerFunc { return s.handlers.ResetLockoutHandler })
 
 	// --- PIV. The piv:* pairs of pkg/api/grpc/service_piv.go and the MCP
 	// xkms.*PIV* methods: reads are piv:read, certificate and key
 	// provisioning piv:write, deletion piv:delete, and CSR generation —
 	// a signature by a slot key that never leaves the card — piv:use. ---
-	perm("GET", "/piv/slots", auth.ResourcePIV, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.ListPIVSlotsHandler })
-	perm("GET", "/piv/slots/{slot}/certificate", auth.ResourcePIV, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.GetPIVCertificateHandler })
-	perm("POST", "/piv/slots/{slot}/certificate", auth.ResourcePIV, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.StorePIVCertificateHandler })
-	perm("DELETE", "/piv/slots/{slot}/certificate", auth.ResourcePIV, auth.ActionDelete, func(s *Server) http.HandlerFunc { return s.handlers.DeletePIVCertificateHandler })
-	perm("POST", "/piv/slots/{slot}/generate", auth.ResourcePIV, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.GeneratePIVKeyHandler })
-	perm("POST", "/piv/slots/{slot}/import", auth.ResourcePIV, auth.ActionWrite, func(s *Server) http.HandlerFunc { return s.handlers.ImportPIVCertificateHandler })
-	perm("GET", "/piv/slots/{slot}/export", auth.ResourcePIV, auth.ActionRead, func(s *Server) http.HandlerFunc { return s.handlers.ExportPIVCertificateHandler })
-	perm("POST", "/piv/slots/{slot}/csr", auth.ResourcePIV, auth.ActionUse, func(s *Server) http.HandlerFunc { return s.handlers.GeneratePIVCSRHandler })
+	permQRDB("GET", "/piv/slots", qrdbsdk.PermissionPIVRead, func(s *Server) http.HandlerFunc { return s.handlers.ListPIVSlotsHandler })
+	permQRDB("GET", "/piv/slots/{slot}/certificate", qrdbsdk.PermissionPIVRead, func(s *Server) http.HandlerFunc { return s.handlers.GetPIVCertificateHandler })
+	permQRDB("POST", "/piv/slots/{slot}/certificate", qrdbsdk.PermissionPIVWrite, func(s *Server) http.HandlerFunc { return s.handlers.StorePIVCertificateHandler })
+	permQRDB("DELETE", "/piv/slots/{slot}/certificate", qrdbsdk.PermissionPIVDelete, func(s *Server) http.HandlerFunc { return s.handlers.DeletePIVCertificateHandler })
+	permQRDB("POST", "/piv/slots/{slot}/generate", qrdbsdk.PermissionPIVWrite, func(s *Server) http.HandlerFunc { return s.handlers.GeneratePIVKeyHandler })
+	permQRDB("POST", "/piv/slots/{slot}/import", qrdbsdk.PermissionPIVWrite, func(s *Server) http.HandlerFunc { return s.handlers.ImportPIVCertificateHandler })
+	permQRDB("GET", "/piv/slots/{slot}/export", qrdbsdk.PermissionPIVRead, func(s *Server) http.HandlerFunc { return s.handlers.ExportPIVCertificateHandler })
+	permQRDB("POST", "/piv/slots/{slot}/csr", qrdbsdk.PermissionPIVUse, func(s *Server) http.HandlerFunc { return s.handlers.GeneratePIVCSRHandler })
 
 	// --- CA. When the full CA subsystem is absent the legacy bundle
 	// endpoint serves bootstrap alone; both variants of GET /ca/bundle carry
