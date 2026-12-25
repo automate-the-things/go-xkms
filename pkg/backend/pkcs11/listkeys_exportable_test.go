@@ -459,3 +459,24 @@ func TestVerifyKeyRemoved_SecretKey(t *testing.T) {
 	require.NoError(t, b.DeleteKey(context.Background(), attrs))
 	require.NoError(t, b.pool.WithSession(verify))
 }
+
+// TestCheckKeyAnswer refuses an answer that lacks an attribute, or the value of
+// the number that ends it. The ID and the label before it may be empty.
+func TestCheckKeyAnswer(t *testing.T) {
+	text := pkcs11.NewAttribute(pkcs11.CKA_LABEL, "")
+	number := pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, pkcs11.CKK_AES)
+	require.NoError(t, checkKeyAnswer([]*pkcs11.Attribute{text, text, number}, 3))
+	require.NoError(t, checkKeyAnswer([]*pkcs11.Attribute{number}, 1))
+
+	for name, answer := range map[string][]*pkcs11.Attribute{
+		"no attributes":    nil,
+		"one missing":      {text, number},
+		"one nil":          {text, nil, number},
+		"the number empty": {text, text, pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.ErrorIs(t, checkKeyAnswer(answer, 3), errShortKeyAnswer)
+		})
+	}
+	require.ErrorIs(t, checkKeyAnswer(nil, 1), errShortKeyAnswer)
+}

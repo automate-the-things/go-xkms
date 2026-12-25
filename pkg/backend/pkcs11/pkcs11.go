@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 
@@ -615,6 +616,9 @@ func (b *Backend) readListedKey(session pkcs11.SessionHandle, h pkcs11.ObjectHan
 		pkcs11.NewAttribute(pkcs11.CKA_LABEL, nil),
 		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, nil),
 	})
+	if err == nil {
+		err = checkKeyAnswer(readAttrs, 3)
+	}
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "read key attributes", Err: err}
 	}
@@ -658,6 +662,20 @@ func (b *Backend) readListedKey(session pkcs11.SessionHandle, h pkcs11.ObjectHan
 	return ka, nil
 }
 
+// errShortKeyAnswer reports an answer to a read of a key's attributes that
+// lacks a value the listing cannot do without.
+var errShortKeyAnswer = &errs.Message{Msg: "the token left out an attribute of the key"}
+
+// checkKeyAnswer checks an answer to a read of want attributes, the last of
+// them a number. An ID or a label may be empty; a number may not, since an
+// empty one would read as zero, which is a key type of its own.
+func checkKeyAnswer(attrs []*pkcs11.Attribute, want int) error {
+	if len(attrs) != want || slices.Contains(attrs, nil) || len(attrs[want-1].Value) == 0 {
+		return errShortKeyAnswer
+	}
+	return nil
+}
+
 // decodeListedSecretKey populates ka from a secret key object. An AES key in
 // the form secretKeyTemplate searches for gets the CN and tenant of its label,
 // and the algorithm its CKA_VALUE_LEN tells.
@@ -684,6 +702,9 @@ func (b *Backend) decodeListedSecretKey(session pkcs11.SessionHandle, h pkcs11.O
 	length, err := b.p11ctx.GetAttributeValue(session, h, []*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_VALUE_LEN, nil),
 	})
+	if err == nil {
+		err = checkKeyAnswer(length, 1)
+	}
 	if err != nil {
 		return &errs.Wrapped{Msg: "read CKA_VALUE_LEN", Err: err}
 	}
