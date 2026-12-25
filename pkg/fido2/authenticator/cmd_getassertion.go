@@ -1401,10 +1401,7 @@ func mapKeyBackendError(err error) error {
 	}
 }
 
-// lowerASCII lowercases the ASCII letters of s and leaves every other
-// character alone. strings.ToLower would also fold characters such as U+212A
-// (Kelvin sign) to ASCII letters, and the text of a backend error is not
-// known to be ASCII.
+// lowerASCII lowers the ASCII letters of s only.
 func lowerASCII(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' {
