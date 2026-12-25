@@ -6,6 +6,7 @@
 #	scripts/release-assets.sh list
 #	scripts/release-assets.sh expected        VERSION
 #	scripts/release-assets.sh sdk             VERSION
+#	scripts/release-assets.sh install
 #	scripts/release-assets.sh hashed          VERSION
 #	scripts/release-assets.sh verify          VERSION [NAME...]
 #	scripts/release-assets.sh verify-complete VERSION [NAME...]
@@ -39,7 +40,7 @@
 # through the API, never against what this run happens to have built.
 set -euo pipefail
 
-usage() { sed -n '3,25p' "$0" >&2; exit 2; }
+usage() { sed -n '3,26p' "$0" >&2; exit 2; }
 
 need_env() {
 	local v
@@ -128,6 +129,16 @@ sdk_tarball() { echo "go-xkms-sdk-$1.tgz"; }
 cmd_sdk() {
 	sdk_tarball "$1"
 	echo "$(sdk_tarball "$1").sha256"
+}
+
+# install — the files that install one node beside the binaries
+# (docs/deployment/single-node.md), each with its .sha256. They are in configs/.
+cmd_install() {
+	local name
+	for name in install.sh xkmsd.service xkmsd-single-node.yaml; do
+		echo "$name"
+		echo "$name.sha256"
+	done
 }
 
 # hashed VERSION — the assets a consumer pins by SHA-256 (handbook
@@ -365,6 +376,7 @@ case "$cmd" in
 list)            cmd_list "$@" ;;
 expected)        [ $# -eq 1 ] || usage; cmd_expected "$@" ;;
 sdk)             [ $# -eq 1 ] || usage; cmd_sdk "$@" ;;
+install)         [ $# -eq 0 ] || usage; cmd_install ;;
 verify)          [ $# -ge 1 ] || usage; cmd_verify "$@" ;;
 verify-complete) [ $# -ge 1 ] || usage; cmd_verify_complete "$@" ;;
 verify-hashes)   [ $# -eq 1 ] || usage; cmd_verify_hashes "$@" ;;

@@ -96,7 +96,8 @@ fails before anything is changed, so retrying is safe.
 ## After a restart
 
 A software (`passphrase`) barrier does not auto-unseal; unseal the node through
-go-qrdb's barrier surface. Hardware strategies (`tpm2`, `pkcs11`) unseal
+go-qrdb's barrier surface; the command is in the
+[single-node runbook](../deployment/single-node.md#7-unseal-after-a-restart). Hardware strategies (`tpm2`, `pkcs11`) unseal
 unattended.
 
 ## Holders and quorum

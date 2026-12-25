@@ -1377,16 +1377,39 @@ jobs:
           path: .release-tools
           sparse-checkout: scripts
 
+      # The files that install one node (docs/deployment/single-node.md), from
+      # the tag's configs/, each with a .sha256 that checksums.txt takes in
+      # below. A tag cut before configs/ had them is repaired without them.
+      - name: Upload the single-node install files
+        run: |
+          set -euo pipefail
+          if [ ! -f configs/xkmsd-single-node.yaml ]; then
+            echo "::notice::${RELEASE_TAG} predates the single-node install files"
+            exit 0
+          fi
+          mapfile -t files < <(.release-tools/scripts/release-assets.sh install)
+          for f in "${files[@]}"; do
+            case "$f" in
+            *.sha256) (cd configs && sha256sum "${f%.sha256}" > "$f") ;;
+            esac
+          done
+          .release-tools/scripts/release-assets.sh upload "${files[@]/#/configs/}"
+
       # verify exits 1 naming each absent asset, and only when every asset
       # is present are the master checksums built, so a partial release
       # never publishes a checksums.txt that vouches for less than the set.
-      # The SDK tarball pair (pack-sdk) is expected on top of the matrix.
-      - name: Verify the release carries every matrix and SDK asset
+      # The SDK tarball pair (pack-sdk) and the install files are expected on
+      # top of the matrix.
+      - name: Verify the release carries every matrix, SDK and install asset
         run: |
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
           mapfile -t sdk < <(.release-tools/scripts/release-assets.sh sdk "$V")
-          .release-tools/scripts/release-assets.sh verify "$V" "${sdk[@]}"
+          install=()
+          if [ -f configs/xkmsd-single-node.yaml ]; then
+            mapfile -t install < <(.release-tools/scripts/release-assets.sh install)
+          fi
+          .release-tools/scripts/release-assets.sh verify "$V" "${sdk[@]}" "${install[@]}"
 
       - name: Download the per-asset checksums
         run: .release-tools/scripts/release-assets.sh download checksums '*.sha256'
@@ -1485,7 +1508,7 @@ jobs:
   # was created at all -- even if build-binaries, build-docker,
   # build-docker-cli or create-checksums failed outright -- and states plainly
   # whether the release Gitea is actually serving is complete: exactly the
-  # build matrix's assets plus checksums.txt, nothing missing, nothing extra.
+  # matrix, SDK and install assets plus checksums.txt, nothing missing or extra.
   #
   # This is deliberately independent of create-checksums' own "Verify the
   # release carries every matrix asset" step: that step runs BEFORE
@@ -1552,7 +1575,11 @@ jobs:
           set -euo pipefail
           V="${{ needs.create-release.outputs.version }}"
           mapfile -t sdk < <(.release-tools/scripts/release-assets.sh sdk "$V")
-          .release-tools/scripts/release-assets.sh verify-complete "$V" "${sdk[@]}"
+          install=()
+          if [ -f configs/xkmsd-single-node.yaml ]; then
+            mapfile -t install < <(.release-tools/scripts/release-assets.sh install)
+          fi
+          .release-tools/scripts/release-assets.sh verify-complete "$V" "${sdk[@]}" "${install[@]}"
 
       # What the console project pins by SHA-256 (handbook gui-projects.md
       # §3/§4): the SDK tarball and the linux-amd64 xkmsd and xkmsctl. Each

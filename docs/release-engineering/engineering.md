@@ -19,7 +19,8 @@ part of its precondition checks; see below.
 `scripts/release-assets.sh`, driven by `.github/workflows/release.yml`, is the
 workflow's view of a Gitea release's assets: `list`, `expected VERSION` (the
 asset names the build matrix produces — the one statement of the matrix
-outside the workflow), `verify VERSION` (exit 1 naming what the release
+outside the workflow), `install` (the names of the single-node install files in
+`configs/`), `verify VERSION` (exit 1 naming what the release
 lacks), `verify-complete VERSION` (go-xkms#1026: `verify` plus a required
 `checksums.txt` and a check for any asset the matrix does NOT expect —
 `create-checksums` runs plain `verify` because it runs *before*

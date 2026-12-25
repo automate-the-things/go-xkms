@@ -5734,11 +5734,26 @@ integration-test-sshagent:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/sshagent/... -timeout 5m,integration-test-sshagent)
 	@echo "$(GREEN)✓ Agent-only SSH session integration tests complete$(RESET)"
 
+# Installs release-named artifacts to / in a fresh container of the devcontainer
+# image (docs/deployment/single-node.md). The files go in as a tar stream: a
+# bind mount would name the runner host's filesystem in CI. Inside the
+# devcontainer there is no container to start, and the target runs only the
+# same test below a temporary directory.
+define single_node_clean_container
+	@if [ -z "$$XKMS_DEVCONTAINER" ]; then \
+		assets=$$(mktemp) && trap 'rm -f "$$assets"' EXIT && \
+		$(DOCKER_COMPOSE) exec -T devcontainer bash -c "cd $(DEVCONTAINER_REPO) && bash scripts/single-node-assets.sh '$(call go_tags,integration initceremony codec_cbor codec_json codec_msgpack tpm_simulator)'" >"$$assets" && \
+		docker run --rm -i --network none --user root --entrypoint bash $(INTEGRATION_DEV_IMAGE) -c \
+			'mkdir /assets && cd /assets && tar -xf - && env -u XKMS_DEVCONTAINER XKMS_SINGLE_NODE_ASSETS=/assets ./initceremony.test -test.v -test.run "^TestSingleNodeInstall$$"' <"$$assets"; \
+	fi
+endef
+
 .PHONY: integration-test-initceremony
 ## integration-test-initceremony: xkmsd init persists admin factors across a restart (builds and runs its own xkmsd)
 integration-test-initceremony:
 	@echo "$(CYAN)$(BOLD)→ Running init-ceremony integration tests...$(RESET)"
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration initceremony codec_cbor codec_json codec_msgpack tpm_simulator)' ./test/integration/initceremony/... -timeout 10m,integration-test-initceremony)
+	$(single_node_clean_container)
 	@echo "$(GREEN)✓ Init-ceremony integration tests complete$(RESET)"
 
 .PHONY: integration-test-kubernetes

@@ -1,91 +1,83 @@
 #!/bin/bash
-# Installation script for xkmsd
-# This script installs the xkms daemon and sets up the systemd service
+# Installs one xkmsd on this Linux host from the files of a release.
+# Runbook: docs/deployment/single-node.md
+#
+# Usage: install.sh        (as root)
+#
+# The files are read from the directory this script is in: the xkmsd and
+# xkmsctl binaries under their release names (xkmsd-<version>-linux-<arch>),
+# xkmsd.service and xkmsd-single-node.yaml. In a source checkout, where the
+# script is in configs/, the binaries are read from bin/.
+#
+# An existing /etc/xkms/xkmsd.yaml is kept. Nothing is started.
+#
+# DESTDIR=<dir> installs below <dir> for packaging: it needs no root, creates
+# no user, sets no owner and does not call systemctl.
+set -euo pipefail
 
-set -e
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+dest=${DESTDIR:-}
 
-# Colors for output
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
+die() { echo "install.sh: $*" >&2; exit 1; }
 
-# Check if running as root
-if [ "$EUID" -ne 0 ]; then
-    echo -e "${RED}Error: This script must be run as root${NC}"
-    exit 1
+case "$(uname -m)" in
+x86_64) arch=amd64 ;;
+aarch64) arch=arm64 ;;
+*) die "no release binaries for $(uname -m)" ;;
+esac
+
+# find_binary NAME prints the one binary NAME to install.
+find_binary() {
+	local name=$1 f found=()
+	for f in "$here/$name"-*-linux-"$arch" "$here/$name"-*-linux-"$arch"-fips; do
+		[ ! -f "$f" ] || found+=("$f")
+	done
+	if [ ${#found[@]} -eq 0 ] && [ -f "$here/../bin/$name" ]; then
+		found=("$here/../bin/$name")
+	fi
+	[ ${#found[@]} -gt 0 ] || die "no $name-<version>-linux-$arch in $here"
+	[ ${#found[@]} -eq 1 ] || die "more than one $name in $here, keep the one to install: ${found[*]}"
+	echo "${found[0]}"
+}
+
+# Everything is found before anything is changed.
+if [ -z "$dest" ] && [ "$EUID" -ne 0 ]; then
+	die "must run as root"
+fi
+xkmsd=$(find_binary xkmsd)
+xkmsctl=$(find_binary xkmsctl)
+for f in xkmsd.service xkmsd-single-node.yaml; do
+	[ -f "$here/$f" ] || die "$f is not in $here"
+done
+
+root=() service=() config=()
+if [ -z "$dest" ]; then
+	if ! id -u xkms >/dev/null 2>&1; then
+		useradd --system --user-group --no-create-home --home-dir /var/lib/xkms --shell /usr/sbin/nologin xkms
+	fi
+	# The group that may open /dev/tpmrm0, for the tpm2 barrier.
+	if getent group tss >/dev/null; then
+		usermod -aG tss xkms
+	fi
+	root=(-o root -g root) service=(-o xkms -g xkms) config=(-o root -g xkms)
 fi
 
-echo -e "${GREEN}Installing xkms daemon...${NC}"
-
-# Create xkms user and group
-if ! id -u xkms &>/dev/null; then
-    echo "Creating xkms user..."
-    useradd --system --no-create-home --shell /bin/false xkms
+install -d "$dest/usr/bin" "$dest/etc/systemd/system"
+install -d -m 0750 "${config[@]}" "$dest/etc/xkms"
+install -d -m 0750 "${service[@]}" "$dest/var/lib/xkms"
+install -m 0755 "${root[@]}" "$xkmsd" "$dest/usr/bin/xkmsd"
+install -m 0755 "${root[@]}" "$xkmsctl" "$dest/usr/bin/xkmsctl"
+install -m 0644 "${root[@]}" "$here/xkmsd.service" "$dest/etc/systemd/system/xkmsd.service"
+if [ -e "$dest/etc/xkms/xkmsd.yaml" ]; then
+	echo "Kept the existing /etc/xkms/xkmsd.yaml"
 else
-    echo "User 'xkms' already exists"
+	install -m 0640 "${config[@]}" "$here/xkmsd-single-node.yaml" "$dest/etc/xkms/xkmsd.yaml"
 fi
 
-# Create required directories
-echo "Creating directories..."
-mkdir -p /etc/xkms /var/lib/xkms /var/run/xkms /var/log/xkms
-chown xkms:xkms /var/lib/xkms /var/run/xkms /var/log/xkms
-chmod 750 /var/lib/xkms /var/run/xkms /var/log/xkms
-
-# Install binary
-if [ -f "bin/xkmsd" ]; then
-    echo "Installing binary to /usr/bin/xkmsd..."
-    install -m 755 -o root -g root bin/xkmsd /usr/bin/xkmsd
-elif [ -f "../bin/xkmsd" ]; then
-    echo "Installing binary to /usr/bin/xkmsd..."
-    install -m 755 -o root -g root ../bin/xkmsd /usr/bin/xkmsd
-else
-    echo -e "${RED}Error: xkmsd binary not found${NC}"
-    echo "Please build the binary first: go build -o bin/xkmsd ./cmd/server"
-    exit 1
+# Absent when no systemd runs, for example in an image build.
+if [ -z "$dest" ] && [ -d /run/systemd/system ]; then
+	systemctl daemon-reload
 fi
 
-# Install configuration
-if [ ! -f /etc/xkms/xkmsd.yaml ]; then
-    echo "Installing default configuration..."
-    if [ -f "configs/xkmsd.yaml.example" ]; then
-        install -m 640 -o xkms -g xkms configs/xkmsd.yaml.example /etc/xkms/xkmsd.yaml
-    elif [ -f "xkmsd.yaml.example" ]; then
-        install -m 640 -o xkms -g xkms xkmsd.yaml.example /etc/xkms/xkmsd.yaml
-    else
-        echo -e "${YELLOW}Warning: Example config not found, skipping config installation${NC}"
-    fi
-
-    # Update paths in config for production
-    if [ -f /etc/xkms/xkmsd.yaml ]; then
-        sed -i 's|/tmp/xkms|/var/lib/xkms|g' /etc/xkms/xkmsd.yaml
-        sed -i 's|socket_path: "/tmp/xkms.sock"|socket_path: "/var/run/xkms/xkms.sock"|g' /etc/xkms/xkmsd.yaml
-    fi
-else
-    echo "Configuration file already exists at /etc/xkms/xkmsd.yaml"
-fi
-
-# Install systemd service
-echo "Installing systemd service..."
-if [ -f "configs/xkmsd.service" ]; then
-    install -m 644 -o root -g root configs/xkmsd.service /etc/systemd/system/xkmsd.service
-elif [ -f "xkmsd.service" ]; then
-    install -m 644 -o root -g root xkmsd.service /etc/systemd/system/xkmsd.service
-else
-    echo -e "${YELLOW}Warning: Service file not found${NC}"
-fi
-
-# Reload systemd
-echo "Reloading systemd daemon..."
-systemctl daemon-reload
-
-echo -e "${GREEN}Installation complete!${NC}"
-echo ""
-echo "Next steps:"
-echo "  1. Review and customize the configuration: /etc/xkms/xkmsd.yaml"
-echo "  2. Enable the service: systemctl enable xkmsd"
-echo "  3. Start the service: systemctl start xkmsd"
-echo "  4. Check the status: systemctl status xkmsd"
-echo "  5. View logs: journalctl -u xkmsd -f"
-echo ""
-echo "For more information, see: /etc/xkms/README.md"
+echo "Installed xkmsd. Next: choose the barrier in /etc/xkms/xkmsd.yaml, then run xkmsd init"
+echo "(docs/deployment/single-node.md)."

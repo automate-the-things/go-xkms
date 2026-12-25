@@ -1,11 +1,13 @@
 # Deployment Documentation
 
 > **Status: REFERENCE** · Last verified: 2026-10-13
-> Scope: index of the container deployment guides in this folder; service units live in `deploy/`.
+> Scope: index of the deployment guides in this folder; service units live in `deploy/`.
 
 This directory contains deployment guides for go-xkms.
 
 ## Available Guides
+
+- [single-node.md](single-node.md) - One `xkmsd` on one Linux host from the files of a release, with systemd
 
 - [docker.md](docker.md) - Comprehensive Docker deployment guide covering:
   - Multi-protocol server deployment

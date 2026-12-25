@@ -1,0 +1,138 @@
+# One xkmsd on one Linux host
+
+> **Status: REFERENCE** · Last verified: 2026-12-23
+> Scope: install, first start, restart and unseal of one `xkmsd` from the files of a release.
+
+Run every command as root, in one shell. `TestSingleNodeInstall`
+(`test/integration/initceremony`) runs the marked blocks of this page as they are written.
+
+## 1. Download
+
+You need a Linux host with systemd, OpenSSL 3 (`libcrypto.so.3`) and `curl`, on amd64 or arm64. Set `VERSION`
+to the release, without its `v`:
+
+```bash
+VERSION=<version>
+ARCH=$(uname -m | sed -e s/x86_64/amd64/ -e s/aarch64/arm64/)
+mkdir xkms-install && cd xkms-install
+for f in "xkmsd-$VERSION-linux-$ARCH" "xkmsctl-$VERSION-linux-$ARCH" \
+	install.sh xkmsd.service xkmsd-single-node.yaml checksums.txt; do
+	curl -fsSLO "https://github.com/jeremyhahn/go-xkms/releases/download/v$VERSION/$f"
+done
+```
+
+Releases carry `install.sh`, `xkmsd.service` and `xkmsd-single-node.yaml` from the next release on. An older
+release has none of them and cannot be installed with this page.
+
+For the FIPS build, download the two binaries with `-fips` at the end of the name instead.
+
+## 2. Install
+
+<!-- run: install -->
+```bash
+sha256sum --ignore-missing -c checksums.txt && bash install.sh
+```
+
+Nothing is installed when a file fails its checksum: download that file again. The script installs `xkmsd` and
+`xkmsctl` in `/usr/bin`, the service unit, the `xkms` user, the empty data directory `/var/lib/xkms` and the
+configuration `/etc/xkms/xkmsd.yaml`. A configuration that is already there is kept.
+
+## 3. Choose the barrier
+
+The barrier encrypts everything the node stores. Its strategy cannot be changed after step 4.
+
+| Strategy | After a restart of the service or the host |
+|---|---|
+| `passphrase` (default) | the node waits until you unseal it ([step 7](#7-unseal-after-a-restart)) |
+| `tpm2` | the node unseals itself with the TPM of this host |
+
+For `tpm2` the host needs a TPM 2.0 at `/dev/tpmrm0`, and the `xkms` user must be able to open it: `install.sh`
+adds the user to the `tss` group when that group exists. The TPM must already be provisioned with its endorsement key
+and the platform storage root key. No command of this release does that for a hardware TPM: `xkmsd init` refuses one
+that is not provisioned. `xkey tpm provision`, of the separate xkey program, provisions one. Then:
+
+<!-- run: tpm2 -->
+```bash
+sed -i 's/^  strategy: "passphrase"$/  strategy: "tpm2"/' /etc/xkms/xkmsd.yaml
+```
+
+## 4. Initialize
+
+Choose the Security Officer PIN. With the `passphrase` barrier it is also the secret that unseals the node: a node
+whose PIN is lost cannot be opened again.
+
+<!-- run: init -->
+```bash
+read -rsp 'Security Officer PIN: ' XKMS_SO_PIN
+export XKMS_SO_PIN
+runuser -u xkms -- xkmsd init --config /etc/xkms/xkmsd.yaml --data-dir /var/lib/xkms --hostname localhost
+```
+
+`xkmsd init` runs once. It writes the first administrator's credential, `admin-cert.pem` and `admin-key.pem`, to
+`/var/lib/xkms`. Whoever has that key administers the node: keep a copy off the host.
+
+## 5. Start
+
+<!-- run: start -->
+```bash
+systemctl enable --now xkmsd
+```
+
+With the `passphrase` barrier, unseal the node now with the command of [step 7](#7-unseal-after-a-restart).
+
+## 6. Use it
+
+`xkmsctl` reaches the node over its Unix socket with the administrator's credential. `curl` waits here until the
+node serves the certificate of its own CA, which `ca-bundle.pem` verifies; a sealed node serves `cert.pem`:
+
+<!-- run: client -->
+```bash
+xk() {
+	xkmsctl --server unix:///run/xkms/xkms.sock --tls-ca /var/lib/xkms/unified-tls/ca-bundle.pem \
+		--tls-cert /var/lib/xkms/admin-cert.pem --tls-key /var/lib/xkms/admin-key.pem "$@"
+}
+curl -fsS -o /dev/null --retry 60 --retry-delay 1 --retry-all-errors \
+	--cacert /var/lib/xkms/unified-tls/ca-bundle.pem https://localhost:8443/health
+xk status
+```
+
+Generate a key, then store a password in your personal vault. The vault has its own passphrase; the first
+`enroll` prints a recovery code, which is not shown again.
+
+<!-- run: use -->
+```bash
+xk key generate signing-1 --key-type signing --key-algorithm ecdsa
+read -rsp 'Vault passphrase: ' VAULT_PASSPHRASE
+printf %s "$VAULT_PASSPHRASE" | xk password vault enroll --passphrase -
+read -rsp 'Password to store: ' WIKI_PASSWORD
+printf %s "$WIKI_PASSWORD" | xk password add wiki --username alice --password -
+```
+
+## 7. Unseal after a restart
+
+A node with the `tpm2` barrier needs nothing here. A node with the `passphrase` barrier serves only its barrier
+routes, on `localhost`, until this command, with the Security Officer PIN in `XKMS_SO_PIN` as in step 4:
+
+<!-- run: unseal -->
+```bash
+printf '{"secret":"%s"}' "$(printf %s "$XKMS_SO_PIN" | base64 -w0)" |
+	curl -fsS --retry 60 --retry-delay 1 --retry-connrefused --cacert /var/lib/xkms/unified-tls/cert.pem \
+		-H 'Content-Type: application/json' --data-binary @- https://localhost:8443/v1/barrier/unseal
+```
+
+It prints nothing when the node is unsealed. A node nobody unseals for 15 minutes exits, and systemd starts it
+again, still sealed.
+
+Your vault locks at every restart, whatever the barrier. Open it to read your entries:
+
+<!-- run: read-back -->
+```bash
+xk key get signing-1
+printf %s "$VAULT_PASSPHRASE" | xk password unlock --passphrase -
+xk password get wiki
+```
+
+## If it does not start
+
+`journalctl -u xkmsd` has the reason. Barrier strategies and their recovery:
+[sealing-and-barrier](../sealing-and-barrier/user.md); the ceremony: [init-ceremony](../init-ceremony/user.md).
