@@ -19,6 +19,7 @@ import (
 	"crypto/ecdh"
 	"crypto/hpke"
 	"crypto/rand"
+	"crypto/sha512"
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
@@ -74,8 +75,7 @@ type fakeAppraisal struct {
 	exceptions []string
 	rootClass  string
 	boundary   string
-	hostID     string
-	hostAffirm bool
+	host       *HostAppraisal
 }
 
 func (a *fakeAppraisal) ResultID() string           { return a.resultID }
@@ -91,7 +91,7 @@ func (a *fakeAppraisal) LaunchEntries() [][]byte    { return a.entries }
 func (a *fakeAppraisal) PolicyExceptions() []string { return a.exceptions }
 func (a *fakeAppraisal) RootClass() string          { return a.rootClass }
 func (a *fakeAppraisal) VTPMBoundary() string       { return a.boundary }
-func (a *fakeAppraisal) HostResult() (string, bool) { return a.hostID, a.hostAffirm }
+func (a *fakeAppraisal) HostResult() *HostAppraisal { return a.host }
 
 type recordingSink struct {
 	mu     sync.Mutex
@@ -1038,6 +1038,31 @@ func TestReleaseKey_ErrEvidenceNotBound(t *testing.T) {
 	})
 }
 
+// The release has one binding, the binding digest, for every evidence
+// format: report data that is the SHA-512 digest of the recipient key,
+// in its raw form or as a SubjectPublicKeyInfo, binds neither the nonce
+// nor the offer and is refused as not bound, for confidential-VM and TPM
+// evidence alike.
+func TestReleaseKey_KeyDigestBindingRefused(t *testing.T) {
+	for _, format := range []EvidenceFormat{formatSNP, formatTPM} {
+		for name, digest := range map[string]func(f *fixture, req *Request) []byte{
+			"raw key": func(f *fixture, _ *Request) []byte { return certifiedDigest(f.priv.PublicKey().Bytes()) },
+			"spki":    func(_ *fixture, req *Request) []byte { return certifiedDigest(req.RecipientPublicKey) },
+		} {
+			t.Run(string(format)+"/"+name, func(t *testing.T) {
+				assertRefused(t, ErrEvidenceNotBound, func(_ *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
+					if format == formatTPM {
+						a.format = formatTPM
+						req.Record.Policy.Release.PlatformClasses = []string{classTPM}
+						req.Record.Policy.Release.MinTCB = nil
+					}
+					a.binding = digest(f, req)
+				})
+			})
+		}
+	}
+}
+
 func TestReleaseKey_ErrReleaseClassRefused(t *testing.T) {
 	assertRefused(t, ErrReleaseClassRefused, func(t *testing.T, _ *fixture, req *Request, a *fakeAppraisal) {
 		a.format = formatTPM
@@ -1177,7 +1202,7 @@ func TestJudge_OldTPMConditionRefusesVirtual(t *testing.T) {
 		rec.Policy.Release = cond
 		a.format = formatTPM
 		virtual(a, claims.BoundaryHypervisor)
-		a.hostID, a.hostAffirm = testHostResultID, true
+		a.host = affirmingHost()
 	}, ErrReleaseClassRefused)
 
 	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
@@ -1289,7 +1314,7 @@ func TestJudge_BoundaryNotListed(t *testing.T) {
 			requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
 				accept(rec)
 				virtual(a, b)
-				a.hostID, a.hostAffirm = testHostResultID, true
+				a.host = affirmingHost()
 			}, ErrReleaseClassRefused)
 		})
 	}
@@ -1299,20 +1324,17 @@ func TestJudge_BoundaryNotListed(t *testing.T) {
 // identified, affirming host result its evidence is refused (step 5), and
 // that is not a class refusal.
 func TestJudge_HypervisorWithoutHostResult(t *testing.T) {
-	cases := map[string]struct {
-		id     string
-		affirm bool
-	}{
-		"no host result":            {"", false},
-		"affirming without an id":   {"", true},
-		"identified, not affirming": {testHostResultID, false},
+	cases := map[string]*HostAppraisal{
+		"no host result":            nil,
+		"affirming without an id":   withHost(func(h *HostAppraisal) { h.ResultID = "" }),
+		"identified, not affirming": withHost(func(h *HostAppraisal) { h.Affirming = false }),
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			change := func(rec *keypolicy.Record, a *fakeAppraisal) {
 				acceptVirtual(rec, claims.BoundaryHypervisor)
 				virtual(a, claims.BoundaryHypervisor)
-				a.hostID, a.hostAffirm = tc.id, tc.affirm
+				a.host = tc
 			}
 			requireDecision(t, change, ErrEvidenceRefused)
 
@@ -1331,8 +1353,235 @@ func TestJudge_HypervisorIdentifiedAffirmingHostReleases(t *testing.T) {
 	requireDecision(t, func(rec *keypolicy.Record, a *fakeAppraisal) {
 		acceptVirtual(rec, claims.BoundaryHypervisor)
 		virtual(a, claims.BoundaryHypervisor)
-		a.hostID, a.hostAffirm = testHostResultID, true
+		a.host = affirmingHost()
 	}, nil)
+}
+
+// affirmingHost is a verified, affirming host result rooted in a
+// manufacturer's TPM.
+func affirmingHost() *HostAppraisal {
+	return &HostAppraisal{
+		ResultID:  testHostResultID,
+		Verified:  true,
+		Affirming: true,
+		HostClass: claims.HostClassNone,
+		RootClass: string(claims.RootHardwareRooted),
+	}
+}
+
+// withHost is affirmingHost changed by edit.
+func withHost(edit func(h *HostAppraisal)) *HostAppraisal {
+	h := affirmingHost()
+	edit(h)
+	return h
+}
+
+// A hypervisor vTPM is judged with its host: a host result that is not
+// identified, verified and affirming, or names no known host class, is
+// refused at step 5; a host root class missing, unknown or below
+// platform-rooted is refused at step 7 as a class refusal. Every refusal
+// names the guest's appraisal result, never the host's.
+func TestJudge_HostResultJudged(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(h *HostAppraisal)
+		want error
+	}{
+		{"no result id", func(h *HostAppraisal) { h.ResultID = "" }, ErrEvidenceRefused},
+		{"not verified", func(h *HostAppraisal) { h.Verified = false }, ErrEvidenceRefused},
+		{"verified, not affirming", func(h *HostAppraisal) { h.Affirming = false }, ErrEvidenceRefused},
+		{"affirming, not verified", func(h *HostAppraisal) { h.Verified = false; h.Affirming = true }, ErrEvidenceRefused},
+		{"no host class", func(h *HostAppraisal) { h.HostClass = "" }, ErrEvidenceRefused},
+		{"unknown host class", func(h *HostAppraisal) { h.HostClass = "sgx" }, ErrEvidenceRefused},
+		{"no root class", func(h *HostAppraisal) { h.RootClass = "" }, ErrReleaseClassRefused},
+		{"unknown root class", func(h *HostAppraisal) { h.RootClass = "firmware-rooted" }, ErrReleaseClassRefused},
+		{"virtual host", func(h *HostAppraisal) { h.RootClass = string(claims.RootVirtual) }, ErrReleaseClassRefused},
+		{"platform-rooted host", func(h *HostAppraisal) { h.RootClass = string(claims.RootPlatformRooted) }, nil},
+		{"sev-snp host", func(h *HostAppraisal) { h.HostClass = claims.HostClassSEVSNP }, nil},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			host := withHost(tc.edit)
+			change := func(rec *keypolicy.Record, a *fakeAppraisal) {
+				acceptVirtual(rec, claims.BoundaryHypervisor)
+				virtual(a, claims.BoundaryHypervisor)
+				a.host = host
+			}
+			requireDecision(t, change, tc.want)
+			if tc.want == nil {
+				return
+			}
+
+			f := newFixture(t)
+			req, a := f.request(t)
+			change(req.Record, a)
+			rel, err := f.r.ReleaseKey(context.Background(), req)
+			assert.Nil(t, rel)
+			var refusal *RefusalError
+			require.True(t, errors.As(err, &refusal), "got %v", err)
+			assert.Equal(t, resultName, refusal.ResultID)
+			assert.Equal(t, errors.Is(tc.want, ErrReleaseClassRefused), errors.Is(err, ErrReleaseClassRefused))
+
+			require.Len(t, f.sink.events, 1)
+			ev := f.sink.events[0]
+			assert.Equal(t, resultName, ev.ResultID)
+			assert.NotEqual(t, host.ResultID, ev.ResultID)
+			assert.Equal(t, testKeyID, ev.KeyID)
+			assert.Equal(t, verdictName(t, tc.want), ev.Verdict)
+		})
+	}
+}
+
+// boundVTPMAppraisal is confidential-VM evidence in its bound-vTPM form: the
+// report data binds the vTPM attestation key, which the Verifier found
+// certifies the recipient key.
+type boundVTPMAppraisal struct {
+	*fakeAppraisal
+	ak, certified []byte
+}
+
+func (a *boundVTPMAppraisal) VTPMAttestationKey() []byte { return a.ak }
+func (a *boundVTPMAppraisal) VTPMKeyBinding() []byte     { return a.certified }
+
+// certifiedDigest is the SHA-512 digest of a recipient key's
+// SubjectPublicKeyInfo, the key a vTPM attestation key certified.
+func certifiedDigest(spki []byte) []byte {
+	sum := sha512.Sum512(spki)
+	return sum[:]
+}
+
+// attestationKeySPKI is a fresh P-256 vTPM attestation key's
+// SubjectPublicKeyInfo.
+func attestationKeySPKI(t *testing.T) []byte {
+	t.Helper()
+	k, err := ecdh.P256().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	return spkiOf(t, k.PublicKey())
+}
+
+// bindVTPM makes a's report data VTPMBindingDigest over ak for req and
+// returns the request carrying it as a bound vTPM certifying certified.
+func bindVTPM(t *testing.T, req *Request, a *fakeAppraisal, ak, boundAK, certified []byte) {
+	t.Helper()
+	d, err := VTPMBindingDigest(Params{BindingHash: DefaultBindingHash, Suites: req.Suites}, req.Nonce, boundAK)
+	require.NoError(t, err)
+	a.binding = d
+	req.Appraisal = &boundVTPMAppraisal{fakeAppraisal: a, ak: ak, certified: certified}
+}
+
+// An SEV-SNP report with a bound vTPM binds the vTPM attestation key, not
+// the recipient key: the release judges the report data against that key's
+// VTPMBindingDigest and releases, wrapped to the recipient key; report data
+// over another attestation key, or over the recipient key, is refused.
+func TestReleaseKey_BoundVTPMChainReleases(t *testing.T) {
+	f := newFixture(t)
+	req, a := f.request(t)
+	ak := attestationKeySPKI(t)
+	bindVTPM(t, &req, a, ak, ak, certifiedDigest(req.RecipientPublicKey))
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	require.NoError(t, err)
+	opened, err := openRelease(t, f.priv, rel.Info, rel)
+	require.NoError(t, err)
+	assert.Equal(t, req.Material, opened)
+	require.Len(t, f.sink.events, 1)
+	assert.Equal(t, VerdictReleased, f.sink.events[0].Verdict)
+
+	assertRefused(t, ErrEvidenceNotBound, func(t *testing.T, _ *fixture, req *Request, a *fakeAppraisal) {
+		bindVTPM(t, req, a, attestationKeySPKI(t), attestationKeySPKI(t), certifiedDigest(req.RecipientPublicKey))
+	})
+	assertRefused(t, ErrEvidenceNotBound, func(_ *testing.T, _ *fixture, req *Request, a *fakeAppraisal) {
+		// a's report data is the BindingDigest over the recipient key.
+		req.Appraisal = &boundVTPMAppraisal{fakeAppraisal: a, ak: attestationKeySPKI(t), certified: certifiedDigest(req.RecipientPublicKey)}
+	})
+}
+
+// A bound vTPM whose attestation key the report data binds correctly still
+// releases only to the recipient key that attestation key certified: a
+// certification of another key, of the key's raw form, or none, is refused
+// and audited as not bound, and nothing is sealed.
+func TestReleaseKey_BoundVTPMWrongRecipientRefused(t *testing.T) {
+	other := spkiOf(t, workloadKey(t).PublicKey())
+	for name, certified := range map[string]func(f *fixture) []byte{
+		"another key certified": func(*fixture) []byte { return certifiedDigest(other) },
+		"raw key certified":     func(f *fixture) []byte { return certifiedDigest(f.priv.PublicKey().Bytes()) },
+		"no certification":      func(*fixture) []byte { return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRefused(t, ErrEvidenceNotBound, func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
+				ak := attestationKeySPKI(t)
+				bindVTPM(t, req, a, ak, ak, certified(f))
+			})
+		})
+	}
+}
+
+// The bound-vTPM path authenticates the algorithm parameters and the nonce as
+// the plain path does: report data binding the right attestation key, with
+// the right key certified, is refused when it was made for another suite
+// offer, hash name or nonce than the request presents.
+func TestReleaseKey_BoundVTPMParamsNotBoundRefused(t *testing.T) {
+	const hybrid = Suite("DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM")
+	for name, change := range map[string]func(t *testing.T, f *fixture, p *Params, nonce *[]byte){
+		"hybrid stripped from the offer": func(_ *testing.T, _ *fixture, p *Params, _ *[]byte) {
+			p.Suites = append([]Suite{hybrid}, p.Suites...)
+		},
+		"offer dropped":  func(_ *testing.T, _ *fixture, p *Params, _ *[]byte) { p.Suites = nil },
+		"hash name":      func(_ *testing.T, _ *fixture, p *Params, _ *[]byte) { p.BindingHash = "SHA-384" },
+		"nonce replaced": func(t *testing.T, f *fixture, _ *Params, nonce *[]byte) { *nonce = f.issue(t, testKeyID, testNow) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRefused(t, ErrEvidenceNotBound, func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
+				req.Suites = []Suite{SuiteDHKEMP256HKDFSHA256AES256GCM}
+				p := Params{BindingHash: DefaultBindingHash, Suites: req.Suites}
+				nonce := req.Nonce
+				change(t, f, &p, &nonce)
+				ak := attestationKeySPKI(t)
+				d, err := VTPMBindingDigest(p, nonce, ak)
+				require.NoError(t, err)
+				a.binding = d
+				req.Appraisal = &boundVTPMAppraisal{fakeAppraisal: a, ak: ak, certified: certifiedDigest(req.RecipientPublicKey)}
+			})
+		})
+	}
+}
+
+// A policy that allows a hybrid suite this build cannot seal with releases
+// with the next allowed offer, never under the hybrid's name, and refuses an
+// offer of the hybrid alone; a policy that allows only the hybrid refuses
+// the classical suite too.
+func TestReleaseKey_HybridSuiteUnderPolicy(t *testing.T) {
+	const hybrid = Suite("DHKEM-X25519+ML-KEM-768/HKDF-SHA-256/AES-256-GCM")
+	classical := SuiteDHKEMP256HKDFSHA256AES256GCM
+	both := cryptoagility.NewSet(cryptoagility.Name(hybrid), cryptoagility.Name(classical))
+	hybridOnly := cryptoagility.NewSet(cryptoagility.Name(hybrid))
+	for name, tc := range map[string]struct {
+		allowed cryptoagility.Set
+		offer   []Suite
+		want    Suite // empty when the release is refused
+	}{
+		"hybrid first, classical next": {both, []Suite{hybrid, classical}, classical},
+		"hybrid alone":                 {both, []Suite{hybrid}, ""},
+		"policy allows hybrid only":    {hybridOnly, []Suite{hybrid, classical}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, WithAllowed(tc.allowed, nil))
+			req, a := f.request(t)
+			req.Suites = tc.offer
+			ak := attestationKeySPKI(t)
+			bindVTPM(t, &req, a, ak, ak, certifiedDigest(req.RecipientPublicKey))
+			rel, err := f.r.ReleaseKey(context.Background(), req)
+			if tc.want == "" {
+				require.ErrorIs(t, err, ErrNoAllowedAlgorithm)
+				assert.Nil(t, rel)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, rel.Suite)
+			opened, err := openRelease(t, f.priv, rel.Info, rel)
+			require.NoError(t, err)
+			assert.Equal(t, req.Material, opened)
+		})
+	}
 }
 
 // The root class and boundary are judged at step 7 with the platform

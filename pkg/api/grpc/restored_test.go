@@ -26,6 +26,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 func TestDeleteTenant(t *testing.T) {
@@ -80,7 +82,7 @@ func TestGetTenant(t *testing.T) {
 
 	t.Run("returns tenant on success", func(t *testing.T) {
 		svc := NewService(nil, nil, newTenantServiceWiredXKMS(t))
-		_, err := svc.CreateTenant(context.Background(), &pb.CreateTenantRequest{Id: "my-tenant", Name: "Mine"})
+		_, err := svc.CreateTenant(context.Background(), &pb.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(), Id: "my-tenant", Name: "Mine"})
 		require.NoError(t, err)
 
 		resp, err := svc.GetTenant(context.Background(), &pb.GetTenantRequest{TenantId: "my-tenant"})
@@ -107,7 +109,7 @@ func TestListTenants(t *testing.T) {
 	t.Run("returns populated list", func(t *testing.T) {
 		svc := NewService(nil, nil, newTenantServiceWiredXKMS(t))
 		for _, id := range []string{"tenant-a", "tenant-b"} {
-			_, err := svc.CreateTenant(context.Background(), &pb.CreateTenantRequest{Id: id, Name: id})
+			_, err := svc.CreateTenant(context.Background(), &pb.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(), Id: id, Name: id})
 			require.NoError(t, err)
 		}
 

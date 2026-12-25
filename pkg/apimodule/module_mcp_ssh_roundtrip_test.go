@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -34,19 +35,12 @@ import (
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
-// startSSHRoundTripMCPServer wires a real xkms MCP surface (pkg/api/mcp),
-// with a real embedded SSH sub-system (sdk/go/client/ssh's in-process
-// Client, backed by an in-memory DAO factory), onto a real mcp-go
-// Streamable HTTP server through the same module registration path
-// production uses (Module.RegisterMCP). It returns the "host:port" the
-// SDK's MCP SSH client can dial — go-xkms#792: proving the raw mcp://
-// client this package retired in favor of the unified server actually
-// reaches that server's ssh.keys.*/ssh.knownHosts.*/ssh.authorizedKeys.*
-// tools, with every SSH sub-system error passing through mapSSHError
-// (pkg/api/mcp/errors_ssh.go) onto a real go-qrdb wire.ErrorEnvelope, not
-// just a fake harness that re-implements the wire protocol (see
-// sdk/go/client/ssh/mcp_test.go and mcp_dial_test.go for that layer's own
-// coverage).
+// startSSHRoundTripMCPServer serves, over a real mcp-go Streamable HTTP
+// server, the tools a go-qrdb v0.59 server serves for the module
+// (registerServedMCPTools), with a real embedded SSH sub-system behind the
+// KeystoreService SSH RPCs. It returns the "host:port" the SDK's MCP SSH
+// client dials, so a client call that names a tool xkmsd does not serve
+// fails here as it would there.
 func startSSHRoundTripMCPServer(t *testing.T) string {
 	t.Helper()
 	xkms.Reset()
@@ -57,6 +51,7 @@ func startSSHRoundTripMCPServer(t *testing.T) string {
 	ks, err := xkms.New(&xkms.BackendConfig{Backend: backend, CertStorage: storage.New()})
 	require.NoError(t, err)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"software": ks},
 		DefaultBackend: "software",
 	}))
@@ -72,16 +67,16 @@ func startSSHRoundTripMCPServer(t *testing.T) string {
 	mcpSrv, err := xkmsmcp.NewServer(&xkmsmcp.Config{
 		XKMSService:   svc,
 		Authenticator: auth.NewNoOpAuthenticator(),
-		SSHClient:     embeddedSSH,
 	})
 	require.NoError(t, err)
 
 	m, err := NewModule(func() *xkms.XKMSService { return svc },
-		WithMCPServer(func() *xkmsmcp.Server { return mcpSrv }))
+		WithMCPServer(func() *xkmsmcp.Server { return mcpSrv }),
+		WithSSHClient(func() sdkssh.Client { return embeddedSSH }))
 	require.NoError(t, err)
 
 	srv := mcpserver.NewMCPServer("xkms-ssh-roundtrip-test", "0.0.0")
-	m.RegisterMCP(srv)
+	registerServedMCPTools(m, srv)
 
 	httpServer := mcpserver.NewStreamableHTTPServer(srv, mcpserver.WithEndpointPath("/mcp"))
 	testServer := httptest.NewServer(httpServer)
@@ -91,13 +86,9 @@ func startSSHRoundTripMCPServer(t *testing.T) string {
 }
 
 // TestSSHRoundTrip_RealServer drives the production sdk/go/client/ssh MCP
-// client (mcp.go) against the real server wiring above: real tool
-// registration, real pkg/api/mcp dispatch (tenant/authz gates included),
-// and a real embedded SSH backend performing genuine Ed25519 key
-// generation, export, and listing. This is the end-to-end proof go-xkms#792
-// asks for: the raw mcp:// client was retired without a server counterpart
-// until it was repointed at this, the unified server's real tool-call
-// surface.
+// client (mcp.go) against the server wiring above: the module's real gRPC
+// service through its derived tools, and a real embedded SSH backend doing
+// genuine Ed25519 key generation, export, and listing.
 func TestSSHRoundTrip_RealServer(t *testing.T) {
 	addr := startSSHRoundTripMCPServer(t)
 
@@ -125,17 +116,9 @@ func TestSSHRoundTrip_RealServer(t *testing.T) {
 	assert.Len(t, keys, 1)
 }
 
-// TestSSHRoundTrip_NotFound proves a genuine server-side not-found
-// condition (pkg/ssh/keys.KeyNotFoundError, from the real embedded key
-// store) survives the full round trip -- real handler, real mapSSHError
-// classification (sdkssh.JSONRPCCodeNotFound), real pkg/apimodule.
-// keyOpCodeToWire translation onto wire.CodeNotFound, real go-qrdb
-// wire.ErrorEnvelope, real sdk/go/client/ssh MCP client decode -- reaching
-// the caller as its own *sdkssh.NotFoundError, not the generic
-// *sdkssh.InvalidRequestError an earlier, coarser mapSSHError produced
-// (go-xkms#792). Resource stays empty: go-qrdb's wire.ErrorEnvelope has no
-// field for it (see mcp.go's package doc comment); Message carries the
-// server's detail.
+// TestSSHRoundTrip_NotFound proves a server-side not-found condition
+// (pkg/ssh/keys.KeyNotFoundError, from the real embedded key store) reaches
+// the caller as its own *sdkssh.NotFoundError carrying the server's message.
 func TestSSHRoundTrip_NotFound(t *testing.T) {
 	addr := startSSHRoundTripMCPServer(t)
 
@@ -189,16 +172,9 @@ func TestSSHRoundTrip_Duplicate(t *testing.T) {
 	assert.Contains(t, dupErr.Message, "already exists")
 }
 
-// TestSSHRoundTrip_Mismatch proves a genuine server-side host-key mismatch
-// (pkg/ssh/known_hosts.MismatchError, from the real embedded known_hosts
-// store comparing an unrelated presented key against a pinned one) survives
-// the same round trip as TestSSHRoundTrip_NotFound, reaching the caller as
-// its own *sdkssh.MismatchError -- distinct from both NotFound and
-// Duplicate, proving go-xkms#792's keyOpCodeToWire/wireCodeToRPCCode
-// extension actually keeps the three apart end to end rather than merely
-// asserting it should. Host and Received come from Verify's own parameters
-// (mcpKnownHostsClient.Verify fills them in locally); Expected has no wire
-// source and stays empty -- a real, documented limitation, not a bug.
+// TestSSHRoundTrip_Mismatch proves an unrelated key presented for a pinned
+// host is refused as a *sdkssh.MismatchError naming the host, the pinned
+// fingerprint and the presented one.
 func TestSSHRoundTrip_Mismatch(t *testing.T) {
 	addr := startSSHRoundTripMCPServer(t)
 
@@ -242,5 +218,5 @@ func TestSSHRoundTrip_Mismatch(t *testing.T) {
 	require.ErrorAsf(t, err, &mismatchErr, "expected *MismatchError, got %T: %v", err, err)
 	assert.Equal(t, "git.example.com", mismatchErr.Host)
 	assert.Equal(t, gossh.FingerprintSHA256(sshPub), mismatchErr.Received)
-	assert.Empty(t, mismatchErr.Expected, "Expected has no wire source and must stay empty")
+	assert.Equal(t, pinned.Fingerprint, mismatchErr.Expected)
 }

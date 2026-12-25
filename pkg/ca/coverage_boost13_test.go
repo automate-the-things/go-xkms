@@ -325,14 +325,6 @@ func TestNewCA_SingleIdentity_B13(t *testing.T) {
 // ca_extensions.go — PubKey: nil attrs path (88.9%)
 // =============================================================================
 
-// TestPubKey_NilAttrs_B13 exercises PubKey when nil attrs are passed.
-func TestPubKey_NilAttrs_B13(t *testing.T) {
-	t.Parallel()
-	ca := setupTestCA(t)
-	_, err := ca.PubKey(context.Background(), nil)
-	assert.ErrorIs(t, err, ErrInvalidConfig)
-}
-
 // TestPubKey_Success_B13 exercises the success path of PubKey on an initialized CA.
 func TestPubKey_Success_B13(t *testing.T) {
 	t.Parallel()

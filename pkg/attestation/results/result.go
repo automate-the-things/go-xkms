@@ -34,6 +34,11 @@ const (
 	// LayerBoot is the measured boot: the signed quote, the event log and
 	// the reference-value baseline.
 	LayerBoot Layer = "boot"
+	// LayerOS is the operating system: the kernel's IMA measurement list
+	// (the check ima-log) and the claims it yields. It has a result
+	// whenever the appraisal was given a list, anchored or not, so a
+	// relying party tells an unanchored list from no list.
+	LayerOS Layer = "os"
 	// LayerVM is a virtual machine judged through its virtual TPM: the
 	// vTPM's certificates, the host's binding quote and the VM's quote,
 	// never above the host's own result.
@@ -56,6 +61,11 @@ type Basis struct {
 	BaselineSource  string                     `json:"baseline-source,omitempty"`
 	TrustAnchor     string                     `json:"trust-anchor,omitempty"`
 	BootState       string                     `json:"boot-state,omitempty"`
+	// IMAMeasurements and IMAPolicyExceptions are the os layer's claims,
+	// ima_measurements and ima_policy_exceptions: set on its result only,
+	// and serialized under those registered names.
+	IMAMeasurements     *appraisal.IMAMeasurements `json:"ima_measurements,omitempty"`
+	IMAPolicyExceptions []string                   `json:"ima_policy_exceptions,omitempty"`
 	// Stages are the layer's stage claims, when a stage table named any.
 	Stages appraisal.StageList `json:"stages,omitempty"`
 	// HostAppraisal is the identifier of the host's appraisal a vm layer
@@ -66,12 +76,20 @@ type Basis struct {
 // Result is one layer's attestation result, the JWS payload the Issuer
 // signs.
 type Result struct {
-	ID          string      `json:"jti"`
-	Issuer      string      `json:"iss"`
-	Tenant      string      `json:"tenant"`
-	IssuedAt    int64       `json:"iat"`
-	ExpiresAt   int64       `json:"exp"`
-	AppraisedAt time.Time   `json:"appraised-at"`
+	ID          string    `json:"jti"`
+	Issuer      string    `json:"iss"`
+	Tenant      string    `json:"tenant"`
+	IssuedAt    int64     `json:"iat"`
+	ExpiresAt   int64     `json:"exp"`
+	AppraisedAt time.Time `json:"appraised-at"`
+	// Appraisal is the ID of the appraisal the result was issued for
+	// (AttestationResult.ID), set only when the appraisal issues an os
+	// result (an IMA list was supplied): its results share it, so a relying
+	// party ties the os result to the quote and boot results and an audit
+	// finds the stored result. Empty for any other appraisal, whose
+	// layer tokens carry no shared identifier, and when the appraisal has
+	// no ID.
+	Appraisal   string      `json:"appraisal,omitempty"`
 	Layer       Layer       `json:"layer"`
 	Class       string      `json:"class"`
 	Status      Tier        `json:"status"`
@@ -95,12 +113,30 @@ type Result struct {
 func layerChecks(ar *appraisal.AttestationResult, layer Layer) []appraisal.AppraisalCheck {
 	var out []appraisal.AppraisalCheck
 	for _, c := range ar.Checks {
-		if c.Outcome == appraisal.AppraisalSkipped || checkLayer(c.Name) != layer {
+		l := checkLayer(c.Name)
+		if c.Name == appraisal.AppraisalCheckIMALog && imaInBootLayer(ar, c) {
+			l = LayerBoot
+		}
+		if c.Outcome == appraisal.AppraisalSkipped || l != layer {
 			continue
 		}
 		out = append(out, c)
 	}
 	return out
+}
+
+// imaInBootLayer reports whether the ima-log check c is also judged with
+// the boot layer's measurements. Every list has the os layer's result; a
+// list that was judged (anchored: register 10 may then have left the fixed
+// comparison, and the list replaced it) or that is forged is part of the
+// boot layer too, like the launch log. An unanchored list leaves register
+// 10 in the fixed comparison, so the boot layer does not depend on it.
+func imaInBootLayer(ar *appraisal.AttestationResult, c appraisal.AppraisalCheck) bool {
+	if c.Outcome == appraisal.AppraisalForged {
+		return true
+	}
+	m := ar.IMAMeasurements
+	return m != nil && !m.Unanchored
 }
 
 func checkLayer(name string) Layer {
@@ -119,27 +155,25 @@ func checkLayer(name string) Layer {
 	}
 }
 
-// judge folds the named checks into one claim: any forged check
-// contraindicates, any absent one warns, passing ones affirm, and no
-// named check makes no claim.
+// judge folds the named checks into one claim, the worst value the outcome
+// table gives them: any forged check contraindicates, any absent one warns,
+// passing ones affirm, and no named check makes no claim. An outcome outside
+// the table, which Issuer.Results refuses first, contraindicates.
 func judge(checks []appraisal.AppraisalCheck, names ...string) Value {
-	v := ValueNoClaim
+	worst := ValueNoClaim
 	for _, c := range checks {
 		if !contains(names, c.Name) {
 			continue
 		}
-		switch c.Outcome {
-		case appraisal.AppraisalForged:
+		v, ok := outcomeValues[c.Outcome]
+		if !ok {
 			return ValueContraindicated
-		case appraisal.AppraisalAbsent:
-			v = ValueWarning
-		case appraisal.AppraisalPass:
-			if v == ValueNoClaim {
-				v = ValueAffirming
-			}
+		}
+		if tierRank(v.Tier()) > tierRank(worst.Tier()) {
+			worst = v
 		}
 	}
-	return v
+	return worst
 }
 
 func contains(names []string, name string) bool {
@@ -198,15 +232,38 @@ func layerResults(ar *appraisal.AttestationResult) []Result {
 		}
 		out = append(out, measuredResult(ar, LayerBoot, class, checks, ar.BootStages))
 	}
+	if ar.IMAMeasurements != nil {
+		// A list was supplied: its os result is issued whatever the list
+		// proved, carrying its claims and its check.
+		var checks []appraisal.AppraisalCheck
+		for _, c := range ar.Checks {
+			if c.Name == appraisal.AppraisalCheckIMALog && c.Outcome != appraisal.AppraisalSkipped {
+				checks = append(checks, c)
+			}
+		}
+		if len(checks) == 0 {
+			checks = []appraisal.AppraisalCheck{{Name: appraisal.AppraisalCheckIMALog, Outcome: appraisal.AppraisalAbsent, Reason: "the appraisal carries no ima-log check"}}
+		}
+		v := TrustVector{Executables: judge(checks, appraisal.AppraisalCheckIMALog)}
+		out = append(out, Result{
+			Layer: LayerOS, Class: class, TrustVector: v, Status: v.Status(),
+			Basis: Basis{
+				Checks: checks, ReferenceValues: ar.ReferenceValues, ManifestID: ar.ManifestID,
+				Signer: ar.Signer, IMAMeasurements: ar.IMAMeasurements,
+				IMAPolicyExceptions: ar.IMAPolicyExceptions,
+			},
+		})
+	}
 	return out
 }
 
 // firmwareChecks is the basis of the firmware result: the boot layer's
-// checks without the launch-log check, which judges runtime launches.
+// checks without the launch-log and ima-log checks, which judge runtime
+// launches and the files the kernel read after boot.
 func firmwareChecks(checks []appraisal.AppraisalCheck) []appraisal.AppraisalCheck {
 	var out []appraisal.AppraisalCheck
 	for _, c := range checks {
-		if c.Name != appraisal.AppraisalCheckLaunchLog {
+		if c.Name != appraisal.AppraisalCheckLaunchLog && c.Name != appraisal.AppraisalCheckIMALog {
 			out = append(out, c)
 		}
 	}
@@ -221,7 +278,8 @@ func measuredResult(ar *appraisal.AttestationResult, layer Layer, class string, 
 	v := TrustVector{
 		InstanceIdentity: judge(judged, appraisal.AppraisalCheckQuote),
 		Executables: judge(judged, appraisal.AppraisalCheckEventLog,
-			appraisal.AppraisalCheckBaseline, appraisal.AppraisalCheckLaunchLog),
+			appraisal.AppraisalCheckBaseline, appraisal.AppraisalCheckLaunchLog,
+			appraisal.AppraisalCheckIMALog),
 		Configuration: judge(judged, appraisal.AppraisalCheckBaseline),
 	}
 	if !stages.Affirms() && v.Executables == ValueAffirming {

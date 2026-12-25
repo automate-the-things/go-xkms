@@ -153,14 +153,15 @@ func TestBuildCA_PreUpgradeAzureRoot_InitPinMismatchRefused(t *testing.T) {
 
 // TestBuildCA_PreUpgradeAzureRoot_InitWithoutPinIsStoredState (go-xkms#3292):
 // without a pin a pre-upgrade root key with no certificate is stored state:
-// BuildCA stops with ErrCAStateExists, never ErrKeyRetrievalFailed, and
-// creates nothing.
+// Load reports a partly stored CA (go-xkms#3264), so BuildCA stops with
+// ErrCAIncomplete, never ErrKeyRetrievalFailed, and creates nothing.
 func TestBuildCA_PreUpgradeAzureRoot_InitWithoutPinIsStoredState(t *testing.T) {
 	vault, _ := preUpgradeVault(t, preUpgradeRootCN)
 	params, _ := preUpgradeCAParams(t, vault, newPreUpgradeState(t), storage.New())
 
 	_, err := BuildCA(context.Background(), params)
-	require.ErrorIs(t, err, ca.ErrCAStateExists)
+	require.ErrorIs(t, err, ca.ErrCAIncomplete)
+	require.NotErrorIs(t, err, ca.ErrKeyRetrievalFailed)
 	require.Equal(t, 1, vault.CreateKeyCallCount(preUpgradeRootCN), "no key is created")
 }
 

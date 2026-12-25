@@ -229,10 +229,12 @@ CSR arrives with AttestationFormat/AttestationChain/AttestationNonce set
 
   → verifyCSRAttestation                    (pkg/xkms/servicer_ca.go:306)
       attestationVerifierFor(format) — fails closed if format unconfigured
-      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring
+      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring;
+                                                   for dice also dice.Verify: P-256 device
+                                                   keys, nonce (required) and claims set
       → enforceAttestationInvariants           (servicer_ca_attestpolicy.go:76)
           builds Evidence{Format, Leaf, SubjectSPKI, ExpectedChallenge}
-          attestation.VerifyInvariants(ev)       — binding + challenge
+          attestation.VerifyInvariants(ev)       — binding to the CSR key + challenge
       → (android-key-attestation only) verifyAndroidCSRAttestation — deployment policy
 
   → issue, or refuse with a typed error
@@ -348,16 +350,27 @@ v0.49.0-alpha, which predates the move).
   must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
   must verify under). They are managed with `PutEndorsement`,
   `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:616`, `:711`, `:790`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:801`) stores a
+  (`pkg/attestation/appraisal/verifier.go:650`, `:745`, `:824`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:835`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:942`,
-  `:951`, `:964`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:976`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:993`,
+  `:1002`, `:1015`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1027`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
-  if every check that ran passed and none was absent. Every result has its own
+  if every check that ran passed and none was absent. A request that carries
+  the kernel's IMA list (`ima_log`) adds a fifth check, `ima-log`: the list
+  is replayed against the quoted register 10 and each proven file is compared
+  with the signed file entries. The check passes only when the list's first
+  entry, `boot_aggregate`, matches the quoted registers 0 to 9, so the list
+  is tied to this boot. Only when that check judged the list is register 10
+  left out of the fixed baseline comparison; whenever a list is supplied,
+  judged or not, register 10 is left out of the firmware event log's
+  replay, which never records the kernel's runtime extensions; a baseline left with no register to compare is `absent`, never a
+  pass. A signed folder that excuses unlisted files must be clean and is
+  never `/`. The gRPC client refuses a request that carries the list
+  until the transport carries it. Every result has its own
   identifier, a format version and the platform class the Verifier judged.
   It names the launch entries of the launch log, and those a policy exception
   (an allow-unsigned grant) admitted, only when the log replays to every
@@ -372,6 +385,15 @@ v0.49.0-alpha, which predates the move).
   (`pkg/attestation/appraisal/container.go:74`) applies the same checks to a
   container launch's evidence. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
+- **Launch log.** A host's launch (measurement) log is judged by its own
+  chain first: a broken sequence or hash chain is `forged` even when no quote
+  verified or the quoted PCR set is refused. A sound log with no verified
+  quote is `absent`. A launch register the verified quote does not cover is
+  `absent` as well, whatever bank the log names for it; only a covered
+  register can contradict the log. The reason of a passing check names, by
+  bank and index, the registers that were replayed and the logged registers
+  no quote vouches for. A register in another bank is never reported as
+  quoted, and a bank name no TPM holds is not repeated.
 - **Service layer.** `XKMSService` holds the Appraiser in a subsystem
   (`SetAttestationAppraiser`, `pkg/xkms/servicer_attestation.go:33`). Its
   verbs (`:52`–`:158`) take the tenant from the caller's identity
@@ -389,7 +411,7 @@ v0.49.0-alpha, which predates the move).
   (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
   (`pkg/api/mcp/server.go:572`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
-  (`pkg/api/apierrors/tables.go:424`). A server with no
+  (`pkg/api/apierrors/tables.go:425`). A server with no
   Appraiser answers unavailable. The client transports carry the verbs over
   unix, REST, QUIC, gRPC, MCP and embedded; USB answers `ErrNotSupported`. The
   eight permissions are self-scoped (`pkg/apimodule/module_scopes.go`), like
@@ -421,11 +443,11 @@ certificate chains to.
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
-  (`pkg/attestation/appraisal/verifier.go:163`, `:182`) verifies under that
+  (`pkg/attestation/appraisal/verifier.go:176`, `:195`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:604`), again on
-  appraisal (`verifier.go:1023`, `host.go:128`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:1133`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:850`), again on
+  appraisal (`verifier.go:1879`, `host.go:162`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2140`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -473,7 +495,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:781).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1027).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:274) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
@@ -748,8 +770,13 @@ disclosure levels and whether it is mandatory.
 - **Classes.** `measured` (recorded by a measuring root), `verified`
   (checked by the appraiser), `endorsed` (vouched for by a signer) or
   `declared` (asserted by whoever supplied it). `Check(name, class)` refuses
-  a class the claim does not allow, and accepts a name the registry does not
-  know only as `declared`.
+  a class the claim does not allow, and refuses a name the registry does not
+  know in every class, `declared` included.
+- **Reserved prefix.** Names that begin with `declared.` are reserved for
+  signed declarations (SPEC row `manifest-declarations`, #3502, not built
+  yet), which are never registry claims. A registry that names a claim under
+  the prefix is refused at load, and `Check` refuses such a name for every
+  class.
 - **Disclosure.** Each claim has a default level and a floor, the widest
   level policy may open it to, from the widest to the narrowest: `public`,
   `member`, `customer`, `party`. The floor never sits above the default.

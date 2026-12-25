@@ -53,13 +53,13 @@
 # preflight resolves the toolchain image once and the toolchain job builds it
 # once on a miss, and every Go job of this file (the template's lint, image
 # and lint-gates, and coverage, coverage-total, static-analysis, build,
-# nested-module-build, nested-module-test, build-raft, race, hsm-device)
+# nested-module-build, nested-module-test, build-raft, hsm-device)
 # takes it with the v1.85.0 steps. image is the image-build job renamed;
 # coverage no longer needs it (#2690). The integration family stays this
 # repository's integration-images job (the compose images, handed over by
 # digest), with no integration-image or publish-integration-image job: the
-# suites never use the `integration` stage. Race Detector stays its own
-# full-tier job in two parts, and Static Analysis runs in parts (#2777);
+# suites never use the `integration` stage. The Race Detector job is gone
+# (#3475: coverage's parts run -race once), and Static Analysis runs in parts (#2777);
 # Integration follows the runner balancer (ruling 1915, #2783) in fifteen
 # groups (#2769); CI_COMPONENTS scope image, build and nested-module-build.
 # Hosted Go cache classes: lint, unit (image), race (coverage) save; the
@@ -598,7 +598,7 @@
 # same-repository PRs to the bigdisk pools, is gone: every job is hosted unless
 # the hosted pool is full. go-xkms deviations for v1.48, one per line:
 #   - static-analysis, build, nested-module-build, nested-module-test,
-#     build-raft and race (CUSTOMIZE) run natively on a pool
+#     and build-raft (CUSTOMIZE) run natively on a pool
 #     runner, which has no Docker for them, so they read `runner` (bigdisk),
 #     not runner_docker, and need preflight beside ci-images;
 #   - ci-images publishes images to the registry and stays on ubuntu-latest on
@@ -633,7 +633,7 @@
 #   - so the v1.29.4/v1.29.5 Athens probe is a "Route the image build through Athens" step that exports GO_BUILD_PROXY to the job's environment ahead of ci-registry.sh, whose make docker-build-* reads it, in place of the template's ${bp:+"$bp"} argument;
 #   - the integration and soak jobs run no make docker-build (they take IT_IMAGE by name), so they have no Athens step;
 #   - ci-images takes the schedule guard as the Devcontainer jobs (lint, image-build, coverage) do; the CUSTOMIZE jobs that need ci-images skip with it on a busy schedule run;
-#   - CUSTOMIZE jobs static-analysis, build, nested-module-build, nested-module-test, build-raft and race, each in CI Gate's needs and results (#2961: tpm2-simulator is gone, coverage's lanes part runs its suite);
+#   - CUSTOMIZE jobs static-analysis, build, nested-module-build, nested-module-test and build-raft, each in CI Gate's needs and results (#2961: tpm2-simulator is gone, coverage's lanes part runs its suite; #3475: race is gone, coverage's parts run its -race suite);
 #   - the template's image job is three jobs (#2261, rulings 833-835): lint (timeout 90, hosted), image-build (90, hosted) and coverage (150, runner_docker, needs image-build); the integration (180) and soak (210) jobs keep longer bounds;
 #   - scripts/in-toolchain-image.sh v4 already held the /var/tmp scratch volume (#1733) and keeps its CUSTOMIZE blocks; it takes v5's bridge GOPROXY (no `direct` entry, v1.34.1).
 #   - v1.30 fix 1 is ci-images (above): no publish-images job, no scripts/ci-image-cache.sh, and (until #2261) no separate lint job. The lint job keeps Lint and the releasability test (and deps-check until the v1.42 hermetic gate moved it to scans.yml), so it runs on a docs-only PR and CI Gate checks it as `pr`; image-build and coverage skip on a docs-only PR and are `code`; gosec is in lint on the PR tier (`make gosec`, v1.30 fix 5).
@@ -879,7 +879,7 @@
 # template v1.35.3 (go-xkms DS-10362) ready_for_review is a trigger again: the
 # draft run it follows has already failed at the gate, so it cancels nothing.
 # >>> CUSTOMIZE (go-xkms)
-# go-xkms: build, nested-module-build, nested-module-test, build-raft and race
+# go-xkms: build, nested-module-build, nested-module-test and build-raft
 # need no skipped job, so each carries the draft guard itself,
 # as integration does; static-analysis needs `changes` and skips with it.
 # <<< CUSTOMIZE
@@ -1186,7 +1186,7 @@
 # >>> CUSTOMIZE (go-xkms)
 # go-xkms runs the v1.24 tiers. The pr tier (changes, image, arch-gates,
 # static-analysis, build, nested-module-build) runs on every event. The full
-# tier (integration, nested-module-test, build-raft, race)
+# tier (integration, nested-module-test, build-raft)
 # runs on push to main, nightly, on workflow_dispatch and on a PR labelled
 # ci:full; its jobs carry CI_FULL_TIER's expression as `if:`. Soak is
 # nightly: the schedule and workflow_dispatch only (m751 (e)). Every job runs
@@ -2231,6 +2231,10 @@ jobs:
       - name: Code review workflow tests (v5.21.2)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5212-tests.py .github/workflows/code-review.yml
+      # A second review round checks the earlier findings and the fix diff only (code-review v5.22.0, owner ruling 2105).
+      - name: Code review workflow tests (v5.22.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
       - name: Code review Claude workflow tests (v1.1.1)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
@@ -2445,7 +2449,6 @@ jobs:
             build=Build (all backends
             nested-module-build=Nested Module Build (
             build-raft=Build & Test (raft tag matrix
-            race=Race Detector (
             hsm-device=HSM device node (
           # v1.86.0: <gate check key>=<job name prefix> of the job whose
           # `ci-scope` annotation says whether the pull request run tested
@@ -2698,7 +2701,7 @@ jobs:
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "artifact=toolchain-image-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.save.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain/toolchain.tar
@@ -2824,7 +2827,7 @@ jobs:
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
@@ -3171,7 +3174,7 @@ jobs:
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
@@ -3413,8 +3416,11 @@ jobs:
   # make coverage's flags and tags. coverage-total below merges the shard
   # profiles and applies COVERAGE_THRESHOLD, unchanged. CI Gate reads the
   # matrix's one result as before, and coverage-total's.
+  # #3475: the shards carry the retired Race Detector job's backend tags as
+  # well (COVERAGE_UNIT_TAGS), and the race-rest, race-core and stubs parts run the
+  # rest of the module under -race, so main runs the race detector once.
   coverage:
-    name: Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || matrix.part == 'lanes' && 'tpm2 simulator, pkcs11-tagged profiles' || format('unit tests, race, shard {0}/4', matrix.part) }}]
+    name: Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || matrix.part == 'lanes' && 'tpm2 simulator, pkcs11-tagged profiles' || matrix.part == 'race-rest' && 'race, packages outside the shards' || matrix.part == 'race-core' && 'race, core profile build' || startsWith(matrix.part, 'stubs-') && format('race, backend {0} of 4', matrix.part) || format('unit tests, race, shard {0}/4', matrix.part) }}]
     # v1.48 (ruling 1024; replaces the #2240/#2241 routing, Codex #2323 P1):
     # ubuntu-latest, or the bigdisk-docker pool when the preflight's
     # `runner_docker` reports the hosted pool full; a fork pull request
@@ -3433,7 +3439,20 @@ jobs:
         # The shards: COVERAGE_SHARDS (4) in the Makefile.
         # lanes: the tpm2 simulator and pkcs11-tagged profiles (make
         # coverage-lanes) for coverage-total's per-package report.
-        part: ['1', '2', '3', '4', extras, lanes]
+        # #3475 (the race detector runs once): race-rest runs every package
+        # of the module no shard runs (make coverage-race-rest: internal/...,
+        # test/..., scripts/..., examples/..., the mocks and helpers,
+        # pkg/tpm2) under -race with the shards' tags, with no profile;
+        # stubs runs the packages holding a `!<backend tag>` file, and the
+        # coverage-scope packages importing them, under -race without the
+        # backend tags (make test-backend-stubs) and writes the profile
+        # coverage-total merges with the shards' (COVERAGE_STUB_PROFILE=given).
+        # #2837: stubs took 30 min, race-rest 17. stubs-<n> is package shard n
+        # of BACKEND_STUB_SHARDS (4), and race-core runs race-rest's longest
+        # test, the core xkmsd build, alone (RACE_REST_PART); together they
+        # run what the two parts ran, once (coverage_parts_test.go in
+        # internal/buildgates, scripts/ci/*.test.sh).
+        part: ['1', '2', '3', '4', extras, lanes, race-rest, race-core, stubs-1, stubs-2, stubs-3, stubs-4]
     permissions:              # CUSTOMIZE (go-xkms, ruling 169): pull main's CI images
       contents: read
       packages: read
@@ -3528,7 +3547,7 @@ jobs:
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
@@ -3656,7 +3675,7 @@ jobs:
           # The container works on a copy of the checkout: copy the shard's
           # profile and package lists (the lanes part: its two profiles) back
           # for the upload step.
-          IN_IMAGE_COPY_OUT: ${{ matrix.part == 'lanes' && 'build/coverage' || matrix.part != 'extras' && 'build/coverage/shards' || '' }}
+          IN_IMAGE_COPY_OUT: ${{ (matrix.part == 'lanes' || startsWith(matrix.part, 'stubs-')) && 'build/coverage' || contains(fromJSON('["1","2","3","4"]'), matrix.part) && 'build/coverage/shards' || '' }}
         # <<< CUSTOMIZE
         # CUSTOMIZE (go-xkms coverage split): a shard of make coverage's unit
         # suite, or its other lanes; the threshold is coverage-total's. The
@@ -3664,19 +3683,31 @@ jobs:
         # coverage (make coverage-lanes) for coverage-total's per-package
         # report, which coverage-total ran itself, on the coverage chain,
         # after the shards.
+        # #3475: the shards, race-rest and race-core carry the pkcs11 tag, whose tests
+        # need a SoftHSM2 token at slot 0, set up as the retired Race
+        # Detector job did. The token store is the part's own container's
+        # /tmp, so no two parts share one token.
         run: |
+          # shellcheck disable=SC2016 # the stage expands the script, not this shell
+          softhsm='mkdir -p /tmp/softhsm2/tokens; printf "directories.tokendir = /tmp/softhsm2/tokens\nobjectstore.backend = file\nlog.level = INFO\n" > /tmp/softhsm2.conf; export SOFTHSM2_CONF=/tmp/softhsm2.conf; softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234'
           if [ "$PART" = extras ]; then
             scripts/in-toolchain-image.sh "$NODE_CI_IMAGE" "make coverage-extras GO_BUILD_TAGS='$GO_BUILD_TAGS'"
           elif [ "$PART" = lanes ]; then
             scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-lanes GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+          elif [[ "$PART" == stubs-* ]]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-backend-stubs GO_BUILD_TAGS='$GO_BUILD_TAGS' BACKEND_STUB_SHARD=${PART#stubs-} BACKEND_STUB_SHARDS=4"
+          elif [ "$PART" = race-rest ]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e; $softhsm; make coverage-race-rest GO_BUILD_TAGS='$GO_BUILD_TAGS' RACE_REST_PART=rest"
+          elif [ "$PART" = race-core ]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e; $softhsm; make coverage-race-rest GO_BUILD_TAGS='$GO_BUILD_TAGS' RACE_REST_PART=core-profile"
           else
-            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-unit-shard GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_SHARD=$PART COVERAGE_SHARDS=4"
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "set -e; $softhsm; make coverage-unit-shard GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_SHARD=$PART COVERAGE_SHARDS=4"
           fi
 
       # CUSTOMIZE (go-xkms coverage split): the shard's profile and package
       # lists, for coverage-total.
       - name: Upload the shard's coverprofile
-        if: ${{ !cancelled() && matrix.part != 'extras' && matrix.part != 'lanes' && env.TOOLCHAIN_IMAGE != '' }}
+        if: ${{ !cancelled() && contains(fromJSON('["1","2","3","4"]'), matrix.part) && env.TOOLCHAIN_IMAGE != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-shard-${{ matrix.part }}
@@ -3684,6 +3715,19 @@ jobs:
             build/coverage/shards/shard-${{ matrix.part }}.out
             build/coverage/shards/shard-${{ matrix.part }}.pkgs
             build/coverage/shards/all-${{ matrix.part }}.pkgs
+          if-no-files-found: error
+          retention-days: 3
+
+      # CUSTOMIZE (go-xkms, #3475): a stubs part's profile
+      # (BACKEND_STUB_PROFILE in the Makefile), one artifact per part (#2837);
+      # coverage-total merges all of them with the shards' before it judges
+      # the threshold, and fails when one is missing.
+      - name: Upload the backend stub builds' coverprofile
+        if: ${{ !cancelled() && startsWith(matrix.part, 'stubs-') && env.TOOLCHAIN_IMAGE != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.part }}
+          path: build/coverage/backend-${{ matrix.part }}.out
           if-no-files-found: error
           retention-days: 3
 
@@ -3845,7 +3889,7 @@ jobs:
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
         if: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
@@ -3929,9 +3973,25 @@ jobs:
           name: coverage-lanes
           path: build/coverage
 
+      - name: Download the backend stub builds' coverprofile (GitHub-hosted)
+        if: runner.environment == 'github-hosted'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-stubs-*
+          merge-multiple: true
+          path: build/coverage
+
+      - name: Download the backend stub builds' coverprofile (Gitea, LAN)
+        if: github.server_url != 'https://github.com'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-stubs-*
+          merge-multiple: true
+          path: build/coverage
+
       - name: make coverage-total (merge and the threshold)
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-total GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD COVERAGE_SHARDS=4 COVERAGE_LANE_PROFILES=given"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make coverage-total GO_BUILD_TAGS='$GO_BUILD_TAGS' COVERAGE_THRESHOLD=$COVERAGE_THRESHOLD COVERAGE_SHARDS=4 COVERAGE_LANE_PROFILES=given COVERAGE_STUB_PROFILE=given BACKEND_STUB_SHARDS=4"
 
       - name: Tear down
         if: always()
@@ -4071,7 +4131,7 @@ jobs:
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
         if: ${{ runner.environment == 'github-hosted' && steps.probe.outputs.has_target == 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
@@ -4414,6 +4474,26 @@ jobs:
         timeout-minutes: 2
         run: scripts/ci-mask-lan.sh
 
+      # >>> CUSTOMIZE (go-xkms): #3189, on a push to main alone, after the LAN
+      # mask and before any build: the queue cache tags (queue-<tag> in the handoff repository,
+      # which queue and pull request builds read as a layer cache source) move
+      # to the images the merge group run that built this commit's tree handed
+      # to its shards. That run is found by its handoff tags,
+      # mq-<run id>-<attempt>-<tree>-<image>: the step lists the handoff
+      # repository's tags with the run's token (packages) and takes the newest
+      # run whose tags carry `git rev-parse HEAD^{tree}`. A registry retag
+      # each, no build. No such run, or any failure, warns and moves nothing;
+      # the step never fails the run. No other run moves a queue cache tag
+      # (scripts/ci-registry.sh queue-cache).
+      - name: Point the queue cache tags at the merge group run of this tree
+        if: ${{ github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        timeout-minutes: 5
+        env:
+          CI_REGISTRY_USER: ${{ github.actor }}
+          CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/ci-registry.sh queue-cache || echo "::warning::queue-cache failed; the queue cache tags stay as they were"
+      # <<< CUSTOMIZE
+
       - name: Reap stale CI stacks
         timeout-minutes: 15
         run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
@@ -4450,6 +4530,11 @@ jobs:
       # records the builder there. Every run reads the cache; only a push to
       # main writes it (Tenant 02:32Z 12-10): merge_group, pull_request and
       # fork runs write nothing. A failed login builds without the cache.
+      # #3189: every run but a push to main also reads the handoff
+      # repository's queue-<tag> images (IT_CACHE_HANDOFF), read only: the
+      # images the merge group run of main's tree handed to its shards, which
+      # a step of main's push points them at before any build, so the queue run after
+      # an image-input change starts warm before main's push saved the cache.
       - name: Log in to the image layer cache
         if: ${{ github.server_url == 'https://github.com' }}
         timeout-minutes: 5
@@ -4479,6 +4564,13 @@ jobs:
             echo "IT_CACHE_WRITE=$CACHE_WRITE"
             echo "IT_CACHE_EPOCH=$(date -u +%F)"
           } >> "$GITHUB_ENV"
+          if [ -z "$CACHE_WRITE" ]; then
+            if handoff=$(scripts/ci-registry.sh cache-handoff); then
+              echo "IT_CACHE_HANDOFF=$handoff" >> "$GITHUB_ENV"
+            else
+              echo "::warning::cannot name the handoff repository; building with main's layer cache alone"
+            fi
+          fi
       # <<< CUSTOMIZE
 
       # >>> CUSTOMIZE (go-xkms): the images that read no source tree, the
@@ -4562,10 +4654,11 @@ jobs:
 
       # >>> CUSTOMIZE (go-xkms): #2690, Tenant 02:32Z 12-10. A run that hands
       # the images over on the job's builder builds them in the handoff step
-      # below, which pushes them from the builder straight to the run's
-      # handoff repository (no image export into the daemon); the step after
+      # below, checks them in the daemon, then pushes them to the run's
+      # handoff repository. #3011: it builds the root Dockerfile once and
+      # gives each service alias the same checked digest. The step after
       # it pulls exactly those digests, as a shard does, and runs the Ruling
-      # 888 check on them. Any other run (a fork's pull request, off
+      # 888 check on them again. Any other run (a fork's pull request, off
       # github.com) builds and checks here, as before. #3011: a GitHub-hosted
       # runner has the builder too, so it hands over from it, and
       # integration-images-push checks its images before the publish on
@@ -4610,8 +4703,8 @@ jobs:
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # CUSTOMIZE (go-xkms): #2690, the job's builder, which builds and
-          # pushes the images here (Makefile integration-images-push, which
-          # runs scripts/ci-registry.sh handoff bake).
+          # pushes the checked images here (Makefile integration-images-push,
+          # which runs scripts/ci-registry.sh handoff publish).
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
         shell: bash
         run: |
@@ -5236,15 +5329,15 @@ jobs:
   # `runner_docker`.
   static-analysis:
     name: Static Analysis (${{ matrix.part }})   # CUSTOMIZE (go-xkms): the MQ proof key matches the "Static Analysis" prefix
-    # >>> CUSTOMIZE (go-xkms): three parts in parallel, where one job ran them
+    # >>> CUSTOMIZE (go-xkms): five parts in parallel, where one job ran them
     # in series for 29 min (merge_group run 48770753644): vet-integration's
-    # 35 build-tag combinations (23 min) in two halves (scripts/vet-integration.sh
-    # VET_SHARD of VET_SHARDS), and the secure-analyzer self-test and run (7).
+    # build-tag combinations (38, 27 min) in four parts, vet-<n> (#2837,
+    # scripts/vet-integration.sh VET_SHARD of VET_SHARDS), and the secure-analyzer self-test and run (7).
     # Together the parts run every command the one job ran, once.
     strategy:
       fail-fast: false
       matrix:
-        part: [vet-1, vet-2, secure-analyzer]
+        part: [vet-1, vet-2, vet-3, vet-4, secure-analyzer]
     # <<< CUSTOMIZE
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',static-analysis,') }}
@@ -5336,7 +5429,7 @@ jobs:
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
         if: ${{ runner.environment == 'github-hosted' && needs.preflight.outputs.docs_only != 'true' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
@@ -5435,8 +5528,7 @@ jobs:
           STATIC_PART: ${{ matrix.part }}
         run: |
           case $STATIC_PART in
-            vet-1) cmd='make vet-integration VET_SHARD=1 VET_SHARDS=2' ;;
-            vet-2) cmd='make vet-integration VET_SHARD=2 VET_SHARDS=2' ;;
+            vet-[1-4]) cmd="make vet-integration VET_SHARD=${STATIC_PART#vet-} VET_SHARDS=4" ;;
             secure-analyzer) cmd='make secure-analyzer-selftest; make secure-analyzer' ;;
             *) echo "unknown static analysis part $STATIC_PART"; exit 1 ;;
           esac
@@ -5463,8 +5555,7 @@ jobs:
           scripts/ci-go-integrity.sh
           set -e
           case $STATIC_PART in
-            vet-1) make vet-integration VET_SHARD=1 VET_SHARDS=2 ;;
-            vet-2) make vet-integration VET_SHARD=2 VET_SHARDS=2 ;;
+            vet-[1-4]) make vet-integration VET_SHARD="${STATIC_PART#vet-}" VET_SHARDS=4 ;;
             secure-analyzer)
               make secure-analyzer-selftest
               make secure-analyzer
@@ -5590,7 +5681,7 @@ jobs:
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
         if: ${{ runner.environment == 'github-hosted' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
@@ -5717,7 +5808,7 @@ jobs:
               exit 1
             fi
             rm -f "$probe"
-            TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost
+            TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost,qrdb_vlog
             go build -tags="$TAGS" -o build/xkmsctl ./cmd/xkmsctl
             go build -tags="$TAGS" -o build/xkmsd ./cmd/xkmsd
             go build -tags "gui production webkit2_41" -o /dev/null ./cmd/acme-client
@@ -5758,7 +5849,7 @@ jobs:
             exit 1
           fi
           rm -f "$probe"
-          TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost
+          TAGS=pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,vault,frost,qrdb_vlog
           go build -tags="$TAGS" -o build/xkmsctl ./cmd/xkmsctl
           go build -tags="$TAGS" -o build/xkmsd ./cmd/xkmsd
           go build -tags "gui production webkit2_41" -o /dev/null ./cmd/acme-client
@@ -5872,7 +5963,7 @@ jobs:
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
         if: ${{ runner.environment == 'github-hosted' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
@@ -6130,7 +6221,7 @@ jobs:
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
         if: ${{ runner.environment == 'github-hosted' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
@@ -6366,7 +6457,7 @@ jobs:
       # builds from its host's cache instead.
       - name: Download the run's toolchain image (v1.85.0)
         if: ${{ runner.environment == 'github-hosted' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
@@ -6499,253 +6590,13 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
 
-  # race: the race detector over every backend, FROST included, on SoftHSM
-  # with a token at slot 0. -p 2 because under -race the
-  # password-vault packages (pkg/api/mcp, pkg/api/rest) each peak near 7 GB,
-  # and eight in parallel OOM-killed the job (#1389). The PR tier's race
-  # check is make coverage (make test runs -race); this job adds the backend
-  # tag set and stays full tier.
-  # Routing (v1.48, ruling 1024; replaces m2475): ubuntu-latest, or the
-  # bigdisk pool [self-hosted, linux, x64, bigdisk] when the preflight's
-  # `runner` reports the hosted pool full. The pool has no Docker, so the
-  # toolchain-image steps are hosted-only and the pool runs the same commands
-  # natively (needs the runner image's package set); hence `runner`, not
-  # `runner_docker`.
-  # v1.80 (Tenant Agent order 2026-12-03 15:33Z, item 3): two parts, one
-  # job each, at 43 min median and 66 min max as one job. Each part lists
-  # the packages under the job's tag set (go list, the same ./... and -tags)
-  # and tests every second one, part 1 the odd lines and part 2 the even, so
-  # together they test exactly the packages one job did, each once, with the
-  # same flags. CI Gate reads the matrix's one result, unchanged.
-  # Four parts (owner order 2026-12-15: every job under 30 minutes): part 2
-  # of 2 ran 28 minutes and set the queue run's wall time. #2837: the four
-  # parts split the listed packages by measured race seconds
-  # (scripts/ci/race-shard.sh), not by line number, so the four together
-  # test exactly the packages two did, each once, with the same flags.
-  race:
-    name: Race Detector (${{ matrix.part }} of 4)
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
-    # v1.26: never on a draft PR, ci:full or not.
-    # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',race,') }}
-    needs: [preflight, toolchain]   # CUSTOMIZE (go-xkms, ruling 169); v1.48: preflight's runner output for runs-on
-    permissions:          # CUSTOMIZE (go-xkms, ruling 169): pull main's toolchain image
-      contents: read
-      packages: read
-    timeout-minutes: 145  # #1587: ~2x 71m, slowest green (forge API, last 60 CI runs, 2026-10-17)
-    env:
-      GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
-      CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
-      CI_CACHE_CLASS: ${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Mask the forge credentials
-        run: |
-          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-            val=${!v:-}
-            [ -n "$val" ] || continue
-            echo "::add-mask::$val"
-            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
-          done
-
-      # Ruling 887: the LAN addresses this runner's environment names, masked
-      # before any step that builds can print one.
-      # go-xkms deviation from v1.53 (on purpose): no repository variable in
-      # this step's env, since Actions prints a step's env unredacted before
-      # the step runs; an internal registry is a secret, never a variable.
-      - name: Mask the LAN addresses
-        run: scripts/ci-mask-lan.sh
-
-      # v1.85.0 (the cache trust split): on a pool runner the host's Go
-      # caches are scoped by the run's trust class, CI_CACHE_CLASS (`main`
-      # for a push or schedule, `mq` for merge_group, `pr` for the rest):
-      # GOCACHE, GOMODCACHE and CI_HOST_CACHE point at
-      # $CI_HOST_CACHE/<class>/, which the runner host provides, so a pull
-      # request job never writes a directory a main or merge queue job reads.
-      - name: Scope the host caches by trust class (v1.85.0)
-        if: ${{ runner.environment == 'self-hosted' }}
-        run: |
-          if [ -z "${CI_HOST_CACHE:-}" ]; then
-            echo "no CI_HOST_CACHE on this runner; the job uses its class-scoped volumes only"
-            exit 0
-          fi
-          # v1.85.3, the host contract: a job writes $CI_HOST_CACHE/<class> only
-          # when the runner mounts it writable; a pr pool mounts main/ and mq/
-          # read-only, so a main, schedule or mq job there writes a job-local
-          # directory instead. A job never touches another class's directory.
-          case $CI_CACHE_CLASS in
-            pr | mq | main) ;;
-            *) echo "::error::CI_CACHE_CLASS must be pr, mq or main, not '$CI_CACHE_CLASS': the job would write outside its trust class"; exit 1 ;;
-          esac
-          d="$CI_HOST_CACHE/$CI_CACHE_CLASS"
-          if mkdir -p "$d/gocache" "$d/gomod" "$d/host" 2>/dev/null && [ -w "$d/gocache" ] && [ -w "$d/gomod" ] && [ -w "$d/host" ]; then
-            { echo "GOCACHE=$d/gocache"; echo "GOMODCACHE=$d/gomod"; echo "CI_HOST_CACHE=$d/host"; } >> "$GITHUB_ENV"
-            exit 0
-          fi
-          l="${RUNNER_TEMP:?}/ci-cache-$CI_CACHE_CLASS"
-          mkdir -p "$l/gocache" "$l/gomod" "$l/host"
-          echo "::notice::the runner's $d is read-only on this runner; the job runs with a job-local cache"
-          { echo "GOCACHE=$l/gocache"; echo "GOMODCACHE=$l/gomod"; echo "CI_HOST_CACHE=$l/host"; } >> "$GITHUB_ENV"
-
-      - name: Reap stale CI stacks
-        if: runner.environment == 'github-hosted'
-        run: scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"
-
-      # v1.29.4, v1.29.5: Athens first, as in the Devcontainer jobs.
-      - name: Route the image build through Athens
-        if: runner.environment == 'github-hosted'
-        run: |
-          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
-            echo "GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org" >> "$GITHUB_ENV"
-          fi
-
-      # >>> CUSTOMIZE (go-xkms): v1.85.0, the run's one toolchain image (main's
-      # digest preflight resolved, or the toolchain job's build), in place of
-      # the retired ci-images job and scripts/ci-registry.sh use.
-
-      # v1.30 (fix 1): the registry cache first. A miss, or an unreachable
-      # registry, falls through to the local build below.
-      # v1.85.0: the run's one toolchain build, handed over as an artifact
-      # when preflight's lookup missed. Only a GitHub-hosted job downloads it;
-      # a pool job never pulls an artifact over the WAN (ruling 862) and
-      # builds from its host's cache instead.
-      - name: Download the run's toolchain image (v1.85.0)
-        if: ${{ runner.environment == 'github-hosted' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          name: ${{ needs.toolchain.outputs.artifact }}
-          path: ${{ runner.temp }}/handoff-toolchain
-      - name: Pull the toolchain image from the registry cache
-        if: ${{ runner.environment == 'github-hosted' }}
-        id: tcache
-        env:
-          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read
-          # v1.85.0: the digest preflight resolved once, or the run's one build
-          # (artifact and image id); empty on a pool runner's miss.
-          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
-          IMAGE_TAR: ${{ needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' && format('{0}/handoff-toolchain/toolchain.tar', runner.temp) || '' }}
-          IMAGE_ID: ${{ needs.toolchain.outputs.id }}
-        run: |
-          # v1.77: on github.com, ghcr.io by digest (toolchain-image.yml
-          # publishes it from main). A hit names TOOLCHAIN_IMAGE and the
-          # build step below does not run; a miss builds, as before.
-          if scripts/ci-image-cache.sh pull; then
-            echo "hit=true" >> "$GITHUB_OUTPUT"
-            echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
-          else
-            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
-          fi
-
-      # v1.30: the toolchain image alone (`make docker-build-toolchain`,
-      # devcontainer.md §6), which skips when the daemon holds its tag.
-      - name: Build the toolchain image
-        if: ${{ runner.environment == 'github-hosted' && steps.tcache.outputs.hit != 'true' }}   # v1.77
-        env:
-          HANDED_OVER: ${{ needs.preflight.outputs.toolchain_ref || needs.toolchain.outputs.artifact }}   # v1.85.0
-        run: |
-          # v1.85.0: the run resolved or built its one toolchain image; on a
-          # GitHub-hosted runner a job that could not take it fails and never
-          # builds a second copy. A pool runner builds from its host's cache
-          # (ruling 862: no artifact over the WAN).
-          if [ -n "$HANDED_OVER" ] && [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
-            echo "::error::this run handed over the toolchain image ($HANDED_OVER) and this job could not take it; no job builds a second copy"
-            exit 1
-          fi
-          ( umask 077; : > "$RUNNER_TEMP/gomodauth.env"
-            for v in GOPRIVATE GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
-              if [ -n "${!v:-}" ]; then printf '%s=%s\n' "$v" "${!v}" >> "$RUNNER_TEMP/gomodauth.env"; fi
-            done )
-          # v1.29.4: Athens first, as in the image job.
-          bp=
-          if [ -n "${DEVCACHE_GOPROXY:-}" ] && curl -s -o /dev/null --max-time 5 "$DEVCACHE_GOPROXY/"; then
-            bp="GO_BUILD_PROXY=$DEVCACHE_GOPROXY|https://proxy.golang.org"
-          fi
-          make docker-build-toolchain ${bp:+"$bp"} MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env"
-          rm -f "$RUNNER_TEMP/gomodauth.env"
-          echo "TOOLCHAIN_IMAGE=$(make -s toolchain-image)" >> "$GITHUB_ENV"
-      # <<< CUSTOMIZE
-
-      # -timeout 75m, not the 10m default (#1587: above this job's slowest
-      # green run, 71m, forge API, last 60 CI runs, 2026-10-17, and below its
-      # 145m bound; it was 30m before). The default is a PER-PACKAGE limit,
-      # and pkg/pkcs11/module exceeds it on a busy runner: the `pkcs11` tag
-      # enables the soft-token suite, each login paying an Argon2id
-      # derivation at 64 MiB. The bound keeps a real hang bounded with ample
-      # headroom over the healthy cost.
-      #
-      # bridge network, as make coverage has.
-      #
-      # #2837: four parts, packages assigned by measured race seconds
-      # (scripts/ci/race-weights.txt, greedy longest-processing-time in
-      # scripts/ci/race-shard.sh), not by list position: every package runs
-      # in exactly one part. The shard script's own test runs first.
-      - name: Race detector, all backends including FROST (toolchain image)
-        if: runner.environment == 'github-hosted'
-        env:
-          IN_IMAGE_NETWORK: bridge
-          RACE_PART: ${{ matrix.part }}
-        # The part number goes into the script text: the stage gets only the
-        # variables in-toolchain-image.sh forwards.
-        run: |
-          # shellcheck disable=SC2016 # the stage expands the script, not this shell
-          scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "RACE_PART=$RACE_PART"'
-            set -e
-            mkdir -p /tmp/softhsm2/tokens
-            printf "directories.tokendir = /tmp/softhsm2/tokens\nobjectstore.backend = file\nlog.level = INFO\n" > /tmp/softhsm2.conf
-            export SOFTHSM2_CONF=/tmp/softhsm2.conf
-            softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
-            tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
-            bash scripts/ci/race-shard.test.sh
-            pkgs=$(go list -tags="$tags" ./... | scripts/ci/race-shard.sh "$RACE_PART" 4)
-            [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
-            GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs
-          '
-
-      # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
-      # Go from setup-go at GO_VERSION; the runner image carries the toolchain
-      # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
-      # sets them; modules from the pool's GOPROXY, the LAN proxy first (ruling
-      # 862: a step's own public GOPROXY sent them over the WAN).
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: ${{ runner.environment == 'self-hosted' }}
-        with:
-          cache: ${{ runner.environment != 'self-hosted' }}
-          go-version: ${{ env.GO_VERSION }}
-
-      # v1.80: the SoftHSM token store is under RUNNER_TEMP, not /tmp, so
-      # the parts never share one token when a host runs several.
-      - name: Race detector, all backends including FROST (native)
-        if: ${{ runner.environment == 'self-hosted' }}
-        env:
-          GOTOOLCHAIN: local
-          XKMS_NATIVE_BUILD: '1'
-          RACE_PART: ${{ matrix.part }}
-        run: |
-          scripts/ci-go-integrity.sh
-          set -e
-          hsm="$RUNNER_TEMP/softhsm2"
-          rm -rf "$hsm"
-          mkdir -p "$hsm/tokens"
-          printf "directories.tokendir = %s/tokens\nobjectstore.backend = file\nlog.level = INFO\n" "$hsm" > "$hsm/softhsm2.conf"
-          export SOFTHSM2_CONF="$hsm/softhsm2.conf"
-          softhsm2-util --init-token --slot 0 --label test-token --so-pin 1234 --pin 1234
-          tags=pkcs8,awskms,gcpkms,azurekv,pkcs11,vault,codec_cbor,codec_json,codec_msgpack,frost
-          bash scripts/ci/race-shard.test.sh
-          pkgs=$(go list -tags="$tags" ./... | scripts/ci/race-shard.sh "$RACE_PART" 4)
-          [ -n "$pkgs" ] || { echo "race part $RACE_PART: no packages listed"; exit 1; }
-          # shellcheck disable=SC2086
-          GOMEMLIMIT=10GiB GOMAXPROCS=8 go test -race -p 2 -timeout 75m -tags="$tags" $pkgs
-
-      - name: Tear down
-        if: always() && runner.environment == 'github-hosted'
-        run: rm -f "$RUNNER_TEMP/gomodauth.env"
+  # CUSTOMIZE (go-xkms #3475): the Race Detector job is gone; main ran -race
+  # twice. Its tags (pkcs8, awskms, gcpkms, azurekv, pkcs11, vault, the
+  # codecs, frost) are on the coverage job's unit shards (BACKEND_TAGS beside
+  # TEST_TAGS in the Makefile), with its SoftHSM token setup; the packages
+  # outside the shards' scope run under -race in coverage's race-rest and
+  # race-core parts, and the files built only without a backend tag in its stubs parts. CI
+  # Gate checks coverage on the PR tier, so the race check left the full tier.
 
   # CUSTOMIZE (go-xkms #2961): the TPM2 Simulator Tests job is gone. Its one
   # command, go test -tags "codec_cbor codec_json codec_msgpack tpm_simulator"
@@ -6840,7 +6691,7 @@ jobs:
       # TPM2 Simulator Tests; it carries swtpm.
       - name: Download the run's toolchain image (v1.85.0)
         if: ${{ runner.environment == 'github-hosted' && needs.toolchain.outputs.artifact != '' && runner.environment == 'github-hosted' }}
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.toolchain.outputs.artifact }}
           path: ${{ runner.temp }}/handoff-toolchain
@@ -7079,7 +6930,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, hsm-device, gitleaks] # v1.80 gitleaks; #2525: integration-images; v1.85.0 toolchain (ci-images retired); #1573: hsm-device; #2961: enclaveprovider-swtpm folded into hsm-device, tpm2-simulator gone
+    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, gitleaks] # v1.80 gitleaks; #2525: integration-images; v1.85.0 toolchain (ci-images retired); #1573: hsm-device; #2961: enclaveprovider-swtpm folded into hsm-device, tpm2-simulator gone
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -7243,7 +7094,6 @@ jobs:
           check nested-module-build "${{ needs.nested-module-build.result }}" code   # v1.86.0: component scope
           check nested-module-test "${{ needs.nested-module-test.result }}" full
           check build-raft         "${{ needs.build-raft.result }}" full
-          check race               "${{ needs.race.result }}" full
           check hsm-device         "${{ needs.hsm-device.result }}" full   # #2961: with the enclaveprovider-swtpm steps
           # <<< CUSTOMIZE
           exit $BAD
@@ -7344,7 +7194,7 @@ jobs:
       pull-requests: read     # a PR's head and the day's merges
       issues: write           # the one audit issue
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -7372,7 +7222,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, race, hsm-device, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #1573: hsm-device; #2961: tpm2-simulator gone, enclaveprovider-swtpm folded into hsm-device
+    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #1573: hsm-device; #2961: tpm2-simulator gone, enclaveprovider-swtpm folded into hsm-device
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

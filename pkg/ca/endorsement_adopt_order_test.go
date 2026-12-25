@@ -86,3 +86,39 @@ func TestLoadEndorsementIssuer_InvalidCertificateIsNotAdopted(t *testing.T) {
 	require.ErrorIs(t, err, ErrEndorsementIssuerInvalid)
 	require.Zero(t, probe.adopts, "a certificate Load refuses adopts no key")
 }
+
+// go-xkms#3264, #3292: a key made before keys carried their owner
+// (ErrKeyNotAdopted) is a stored key. Without its certificate Load reports a
+// partly stored CA rather than an unreadable key or an empty store, and Init
+// never takes it over as a key of its own.
+func TestCA_NotAdoptedKeyCountsAsStored(t *testing.T) {
+	ctx := context.Background()
+	notAdopted := func(f *partialFixture, cn string) *CA {
+		c := f.instance()
+		useBackend(c, &cnFailingBackend{Backend: f.backend, cn: cn, err: backendpkg.ErrKeyNotAdopted})
+		return c
+	}
+	t.Run("root key", func(t *testing.T) {
+		f := newPartialFixture(t, true)
+		for _, identity := range f.cfg.Identity {
+			f.deleteCert(t, identity.Subject.CommonName)
+		}
+		err := notAdopted(f, partialRootCN).Load(ctx)
+		require.ErrorIs(t, err, ErrCAIncomplete)
+		require.NotErrorIs(t, err, ErrCertificateNotFound)
+		require.ErrorContains(t, err, "root key is stored")
+	})
+	t.Run("endorsement key", func(t *testing.T) {
+		f := newPartialFixture(t, true)
+		f.deleteCert(t, partialEndorseCN)
+		err := notAdopted(f, partialEndorseCN).Load(ctx)
+		require.ErrorIs(t, err, ErrCAIncomplete)
+		require.ErrorContains(t, err, "certificate is missing while its key is stored")
+	})
+	t.Run("root creation", func(t *testing.T) {
+		f := newPartialFixture(t, false)
+		_, err := notAdopted(f, partialRootCN).createCAKey(ctx, f.keyAttrs(t, partialRootCN))
+		require.ErrorIs(t, err, ErrCAStateExists)
+		require.ErrorIs(t, err, backendpkg.ErrKeyNotAdopted)
+	})
+}

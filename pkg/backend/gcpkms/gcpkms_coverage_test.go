@@ -253,8 +253,8 @@ func TestVerify_AllBranches(t *testing.T) {
 	}
 
 	wrongDigest := sha256.Sum256([]byte("not the same data"))
-	if err := b.Verify(attrs, wrongDigest[:], sig); err == nil {
-		t.Error("Verify() with wrong digest expected error, got nil")
+	if err := b.Verify(attrs, wrongDigest[:], sig); !errors.Is(err, backend.ErrSignatureInvalid) {
+		t.Errorf("Verify() with wrong digest error = %v, want ErrSignatureInvalid", err)
 	}
 
 	if err := b.Verify(attrs, nil, sig); !errors.Is(err, backend.ErrInvalidAttributes) {
@@ -268,8 +268,8 @@ func TestVerify_AllBranches(t *testing.T) {
 	mockClient.GetPublicKeyFunc = func(ctx context.Context, req *kmspb.GetPublicKeyRequest, opts ...interface{}) (*kmspb.PublicKey, error) {
 		return nil, errors.New("mock: not found")
 	}
-	if err := b.Verify(attrs, digest[:], sig); err == nil {
-		t.Error("Verify() expected error when public key lookup fails, got nil")
+	if err := b.Verify(attrs, digest[:], sig); err == nil || errors.Is(err, backend.ErrSignatureInvalid) {
+		t.Errorf("Verify() error = %v when public key lookup fails, want a fault that is not ErrSignatureInvalid", err)
 	}
 }
 
