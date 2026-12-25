@@ -229,3 +229,36 @@ func TestLookupUsesTheReadableKeysOfAnIncompleteListing(t *testing.T) {
 	_, err = svc.tenantKeyCount(ctx, "")
 	require.ErrorIs(t, err, unreadable)
 }
+
+// TestFullKeyIDAndASecretKeyBesideAKeyPair selects by type and algorithm, as a
+// full Key ID does, beside a key pair of the name: the secret key of that name
+// is reached, and one named like a version of the key pair is not. No name
+// reaches the latter, since its own is reserved.
+func TestFullKeyIDAndASecretKeyBesideAKeyPair(t *testing.T) {
+	ctx := context.Background()
+	secret := func(cn string) *types.KeyAttributes {
+		return &types.KeyAttributes{CN: cn, KeyType: types.KeyTypeSecret, StoreType: types.StorePKCS11, SymmetricAlgorithm: types.SymmetricAES256GCM}
+	}
+	pair := &types.KeyAttributes{CN: "shared", KeyType: types.KeyTypeSigning, StoreType: types.StorePKCS11, KeyAlgorithm: x509.ECDSA}
+	named, versioned := secret("shared"), secret("shared--v2")
+	svc := &XKMSService{}
+
+	b := &orderedKeysBackend{keys: []*types.KeyAttributes{pair, named, versioned}}
+	k, err := svc.resolveKeySelected(ctx, b, "hsm", "shared", "", kidSelector(named))
+	require.NoError(t, err)
+	current, err := k.current()
+	require.NoError(t, err)
+	assert.Same(t, named, current.attrs)
+
+	b.keys = []*types.KeyAttributes{pair, versioned}
+	_, err = svc.resolveKeySelected(ctx, b, "hsm", "shared--v2", "", kidSelector(versioned))
+	var reserved *keyversion.ReservedKeyIDError
+	require.ErrorAs(t, err, &reserved)
+	k, err = svc.resolveKeySelected(ctx, b, "hsm", "shared", "", kidSelector(versioned))
+	require.NoError(t, err)
+	_, err = k.current()
+	require.ErrorIs(t, err, ErrKeyNotFound)
+	_, err = k.use(2)
+	var unknown *keyversion.VersionNotFoundError
+	require.ErrorAs(t, err, &unknown)
+}

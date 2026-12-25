@@ -199,10 +199,18 @@ func isSecretKey(attrs *types.KeyAttributes) bool {
 }
 
 // keyNameHolders returns the service's keys among keys (see isServiceKey),
-// without the secret keys whose name a key pair of the same tenant has. A backend may hold both under one name; the key pair
-// has the name, with every version of it, whatever order the backend lists
-// them in. A full Key ID still reaches the secret key, and one that selects
-// both is refused as ambiguous (see versionsSelected).
+// without the secret keys whose name a key pair of the same tenant has. A
+// backend may hold both under one name; the key pair has the name, with every
+// version of it, whatever order the backend lists them in.
+//
+// A full Key ID, which names the key's type and algorithm too, still reaches
+// a secret key that has the key pair's own name, and one that selects both is
+// refused as ambiguous (see versionsSelected). It does not reach a secret key
+// named like a version of the key pair ("shared--v2" beside "shared"): the
+// service creates no key by such a name, and reads it as version 2 of
+// "shared", which it refuses unless the record of that name has a version 2.
+// The backup's hardware key list fails on either secret key, as neither is
+// in the service's listing under a name of its own.
 func keyNameHolders(keys []*types.KeyAttributes) []*types.KeyAttributes {
 	group := func(attrs *types.KeyAttributes) keyGroup {
 		return keyGroup{tenant: recordTenant(attrs.TenantID), keyID: keyversion.BaseKeyID(attrs.CN)}

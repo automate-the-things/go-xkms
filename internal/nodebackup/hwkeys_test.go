@@ -548,20 +548,24 @@ func TestListHardwareKeys_LostKeyOfAnUnclearTenantFailsTheList(t *testing.T) {
 }
 
 func TestListHardwareKeys_TwoKeysOfOneNameFailTheList(t *testing.T) {
-	node := newTestNode(t)
-	node.generate(t, "", hardwareName, "shared")
-	node.generate(t, tenantA, hardwareName, "shared")
-	_, err := ListHardwareKeys(as(""), node.client)
-	require.NoError(t, err, "each tenant has its own names")
+	for _, name := range []string{"shared", "shared--v2"} {
+		t.Run(name, func(t *testing.T) {
+			node := newTestNode(t)
+			node.generate(t, "", hardwareName, "shared")
+			node.generate(t, tenantA, hardwareName, "shared")
+			_, err := ListHardwareKeys(as(""), node.client)
+			require.NoError(t, err, "each tenant has its own names")
 
-	node.generateSecret(t, "shared")
-	keys, err := ListHardwareKeys(as(""), node.client)
-	incomplete := requireIncomplete(t, keys, err)
-	assert.Equal(t, hardwareName, incomplete.Backend)
-	var collision *KeyNameCollisionError
-	require.ErrorAs(t, err, &collision)
-	assert.Equal(t, KeyNameCollisionError{KeyID: "shared"}, *collision)
-	assert.Contains(t, err.Error(), `"shared"`)
+			node.generateSecret(t, name)
+			keys, err := ListHardwareKeys(as(""), node.client)
+			incomplete := requireIncomplete(t, keys, err)
+			assert.Equal(t, hardwareName, incomplete.Backend)
+			var collision *KeyNameCollisionError
+			require.ErrorAs(t, err, &collision)
+			assert.Equal(t, KeyNameCollisionError{KeyID: "shared"}, *collision)
+			assert.Contains(t, err.Error(), `"shared"`)
+		})
+	}
 }
 
 // The service does not list the node's wrapping key, nor a secret key it did
