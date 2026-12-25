@@ -1050,6 +1050,11 @@ func expectPolicyName(def CommandDefinition) CommandDefinition {
 // first-boot admin credential (--tls-cert/--tls-key) authenticates them.
 const acmeAdminServer = "https://xkms-server:8443"
 
+// matrixUserThumbprint is the thumbprint user bind-cert names in the catalog
+// (32 bytes of 0xab, base64url); perTransportNames gives every transport and
+// run its own.
+const matrixUserThumbprint = "Q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s"
+
 // acmeCmd builds one acme matrix entry: it runs over --acme-transport rest
 // (MatrixSkipReason skips the other transports, acmeTransportSkip).
 func acmeCmd(name string, parts []string, desc string, positional ...ArgDefinition) CommandDefinition {
@@ -1310,7 +1315,7 @@ func UserCommands() []CommandDefinition {
 			return def
 		}(),
 		chain("user-bind-cert", []string{"user", "bind-cert"}, "Bind a client certificate to a user",
-			ArgDefinition{Flag: "thumbprint", Value: "Q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s", Description: "SPKI SHA-256 thumbprint, base64url (32 bytes of 0xab)"},
+			ArgDefinition{Flag: "thumbprint", Value: matrixUserThumbprint, Description: "SPKI SHA-256 thumbprint, base64url"},
 			ArgDefinition{Flag: "not-after", Value: "4102444800", Description: "Binding expiry"}),
 		chain("user-delete", []string{"user", "delete"}, "Delete a user"),
 		{
