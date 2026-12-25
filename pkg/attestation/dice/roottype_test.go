@@ -86,6 +86,32 @@ func TestRootTypeVendorInfo(t *testing.T) {
 	})
 }
 
+// TestRootTypeVendorInfoLiteralBytes pins the encoded values themselves, which
+// devices already carry in their certificates, independently of the OID
+// variables the encoder and the reader share.
+func TestRootTypeVendorInfoLiteralBytes(t *testing.T) {
+	tests := []struct {
+		root  RootType
+		value []byte
+	}{
+		{
+			root:  RootTypeHardware,
+			value: []byte{0x06, 0x0B, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x65, 0x18, 0x01},
+		},
+		{
+			root:  RootTypeSoftware,
+			value: []byte{0x06, 0x0B, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x65, 0x18, 0x02},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.root.String(), func(t *testing.T) {
+			assert.Equal(t, test.value, mustRootTypeVendorInfo(t, test.root))
+			assert.Equal(t, test.root, rootTypeFromVendorInfo(test.value))
+		})
+	}
+}
+
 func TestRootTypeFromVendorInfoIgnoresOtherVendorsData(t *testing.T) {
 	arc, err := asn1.Marshal(OIDRootOfTrust)
 	require.NoError(t, err)
