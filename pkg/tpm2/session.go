@@ -705,7 +705,7 @@ func (tpm *TPM2) NonceSession(hierarchyAuth types.Password) (tpm2.Session, func(
 func (tpm *TPM2) CreateSession(
 	keyAttrs *types.KeyAttributes) (tpm2.Session, func() error, error) {
 
-	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	keyAttrs, end, err := tpm.lockForAuth(keyAttrs)
 	if err != nil {
 		return nil, noopCloser, err
 	}
@@ -893,7 +893,7 @@ func (tpm *TPM2) loadPlatformPolicyPin(
 func (tpm *TPM2) CreateKeySession(
 	keyAttrs *types.KeyAttributes) (tpm2.Session, func() error, error) {
 
-	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	keyAttrs, end, err := tpm.lockForAuth(keyAttrs)
 	if err != nil {
 		return nil, noopCloser, err
 	}

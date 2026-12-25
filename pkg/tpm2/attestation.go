@@ -230,6 +230,15 @@ func (tpm *TPM2) certifyKeyAs(
 		return nil, err
 	}
 	defer releaseTarget()
+	var targetParent *types.KeyAttributes
+	if !persistent {
+		var releaseParent func()
+		targetParent, releaseParent, err = unloadedParent(keyAttrs)
+		if err != nil {
+			return nil, err
+		}
+		defer releaseParent()
+	}
 	kind, isDevID := devidKeyKindOf(keyAttrs.KeyType)
 	var hierarchyAuth []byte
 	if isDevID && signerAttrs.Parent != nil && signerAttrs.Parent.TPMAttributes != nil &&
@@ -260,7 +269,14 @@ func (tpm *TPM2) certifyKeyAs(
 			return nil, &errs.Wrapped{Msg: "failed to read persistent key public", Err: err}
 		}
 	} else {
-		// Transient key — load from blob storage.
+		// Transient key — load from blob storage, under its parent, which
+		// is loaded first when it is not in the TPM.
+		bound, flushParent, err := tpm.loadParentLocked(keyAttrs, targetParent)
+		if err != nil {
+			return nil, &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: fmt.Sprintf("failed to load target key: %v", err)}
+		}
+		defer flushParent()
+		keyAttrs = bound
 		loadResp, err := tpm.loadKeyPairLocked(keyAttrs, nil, backend)
 		if err != nil {
 			tpm.logger.Error("failed to load target key for certification",

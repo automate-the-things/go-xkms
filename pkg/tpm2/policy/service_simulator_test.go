@@ -596,19 +596,55 @@ func TestService_RotateAuthority(t *testing.T) {
 // loaded.
 func (f *fixture) loadedSessions() int {
 	f.t.Helper()
-	n := 0
-	for _, kind := range []tpm2.TPMHT{tpm2.TPMHTHMACSession, tpm2.TPMHTPolicySession} {
-		rsp, err := tpm2.GetCapability{
-			Capability:    tpm2.TPMCapHandles,
-			Property:      uint32(kind) << 24,
-			PropertyCount: 64,
-		}.Execute(f.tpm.Transport())
-		require.NoError(f.t, err)
-		handles, err := rsp.CapabilityData.Data.Handles()
-		require.NoError(f.t, err)
-		n += len(handles.Handle)
+	return f.loadedHandles(tpm2.TPMHTHMACSession) + f.loadedHandles(tpm2.TPMHTPolicySession)
+}
+
+// loadedObjects returns the number of transient objects the TPM holds loaded.
+func (f *fixture) loadedObjects() int {
+	f.t.Helper()
+	return f.loadedHandles(tpm2.TPMHTTransient)
+}
+
+// loadedHandles returns the number of handles of kind the TPM holds.
+func (f *fixture) loadedHandles(kind tpm2.TPMHT) int {
+	f.t.Helper()
+	rsp, err := tpm2.GetCapability{
+		Capability:    tpm2.TPMCapHandles,
+		Property:      uint32(kind) << 24,
+		PropertyCount: 64,
+	}.Execute(f.tpm.Transport())
+	require.NoError(f.t, err)
+	handles, err := rsp.CapabilityData.Data.Handles()
+	require.NoError(f.t, err)
+	return len(handles.Handle)
+}
+
+// TestService_OpenScopesHoldNoObjectSlot keeps the scopes of as many tenants
+// open as the TPM has object slots and uses a key of each. A storage key that
+// stayed loaded with its scope would take a slot from every other operation,
+// and the last tenant would find none (TPM_RC_OBJECT_MEMORY).
+func TestService_OpenScopesHoldNoObjectSlot(t *testing.T) {
+	f := newSimFixture(t)
+	require.Zero(t, f.loadedObjects())
+	tenants := []string{"acme", "globex", "initech"}
+	for _, tenant := range tenants {
+		defer f.closeScopeTPM(f.scopeTPM(tenant))
+		assert.Zero(t, f.loadedObjects(), "%s: open scope", tenant)
 	}
-	return n
+	for _, tenant := range tenants {
+		f.createPolicy(tenant, "boot")
+		assert.Zero(t, f.loadedObjects(), "%s: create policy", tenant)
+
+		key := f.createKey(tenant, "signer", "boot", nil)
+		assert.Zero(t, f.loadedObjects(), "%s: create key", tenant)
+
+		require.NoError(t, f.sign(tenant, key))
+		assert.Zero(t, f.loadedObjects(), "%s: sign", tenant)
+
+		_, err := f.svc.RotateAuthority(f.ctx, tenant)
+		require.NoError(t, err)
+		assert.Zero(t, f.loadedObjects(), "%s: rotate", tenant)
+	}
 }
 
 // TestService_LeavesNoSessionLoaded repeats the policy operations, those that
@@ -656,8 +692,8 @@ func TestService_LeavesNoSessionLoaded(t *testing.T) {
 // TestService_ParallelOperationsShareTheSessionSlots runs the operations that
 // hold sessions side by side on one TPM: authority rotation, key creation,
 // signing under a policy, unsealing and random reads. The TPM holds three
-// loaded sessions, fewer than two of these operations need together, so each
-// must wait for the others. The test has a time limit of its own: operations
+// loaded sessions and three transient objects, fewer than two of these
+// operations need together, so each must wait for the others. The test has a time limit of its own: operations
 // that wait for each other forever fail it instead of hanging the package.
 func TestService_ParallelOperationsShareTheSessionSlots(t *testing.T) {
 	const (
@@ -734,6 +770,7 @@ func TestService_ParallelOperationsShareTheSessionSlots(t *testing.T) {
 		}
 	}
 	assert.Equal(t, before, f.loadedSessions())
+	assert.Zero(t, f.loadedObjects())
 }
 
 // bindingRecord returns the binding record (.tpmpolicy blob) of tenant's key.
