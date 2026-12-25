@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -210,6 +211,45 @@ func TestNewSigningMethodSigner_Hash(t *testing.T) {
 			assert.ErrorContains(t, err, tc.alg)
 			assert.ErrorContains(t, err, tc.hash.String())
 			assert.Nil(t, method)
+		})
+	}
+}
+
+// TestSigningMethodSigner_AlgorithmDecidesForm: attributes that name the
+// signature algorithm but no key algorithm still sign in the form the
+// algorithm fixes: raw r||s for ES*, the unhashed message for EdDSA.
+func TestSigningMethodSigner_AlgorithmDecidesForm(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+
+	const signingString = "header.payload"
+	digest := sha256.Sum256([]byte(signingString))
+	for _, tc := range []struct {
+		alg        string
+		sigAlgo    x509.SignatureAlgorithm
+		key        crypto.Signer
+		wantDigest []byte
+	}{
+		{"ES256", x509.ECDSAWithSHA256, ecKey, digest[:]},
+		{"EdDSA", x509.PureEd25519, edKey, []byte(signingString)},
+	} {
+		t.Run(tc.alg, func(t *testing.T) {
+			method, err := NewSigningMethodSigner(&types.KeyAttributes{SignatureAlgorithm: tc.sigAlgo})
+			require.NoError(t, err)
+			require.NotPanics(t, func() {
+				got, err := method.Digest(signingString)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantDigest, got)
+
+				sig, err := method.Sign(signingString, tc.key)
+				require.NoError(t, err)
+				// GetSigningMethod returns golang-jwt's own implementation.
+				require.NoError(t, jwt.GetSigningMethod(tc.alg).Verify(signingString, sig, tc.key.Public()))
+				require.NoError(t, method.Verify(signingString, sig, tc.key.Public()))
+				require.ErrorIs(t, method.Verify("other", sig, tc.key.Public()), jwt.ErrSignatureInvalid)
+			})
 		})
 	}
 }

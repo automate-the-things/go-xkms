@@ -55,17 +55,17 @@ var (
 // This enables JWT signing with hardware-backed keys (TPM, PKCS11, PKCS8)
 // that implement the crypto.Signer interface.
 type SigningMethodSigner struct {
-	algorithm     string
-	hash          crypto.Hash
-	keyAttributes *types.KeyAttributes
-	isPSS         bool
+	algorithm string
+	hash      crypto.Hash // zero for EdDSA alone
+	isPSS     bool
 }
 
 // NewSigningMethodSigner creates a new SigningMethod for crypto.Signer keys.
 // The signing algorithm is determined from the key attributes, and the hash
 // from the algorithm (RFC 7518 Section 3.1): attributes that leave Hash unset
 // get the algorithm's hash, and attributes that name a different one are
-// refused with ErrInvalidSignatureAlgorithm. EdDSA takes no hash.
+// refused with ErrInvalidSignatureAlgorithm. EdDSA takes no hash. The
+// algorithm alone decides the signature form; KeyAlgorithm is not read.
 func NewSigningMethodSigner(keyAttrs *types.KeyAttributes) (*SigningMethodSigner, error) {
 	isPSS := false
 	algorithm, err := AlgorithmFromKeyAttributes(keyAttrs)
@@ -85,10 +85,9 @@ func NewSigningMethodSigner(keyAttrs *types.KeyAttributes) (*SigningMethodSigner
 		isPSS = true
 	}
 	return &SigningMethodSigner{
-		algorithm:     algorithm,
-		hash:          hash,
-		keyAttributes: keyAttrs,
-		isPSS:         isPSS,
+		algorithm: algorithm,
+		hash:      hash,
+		isPSS:     isPSS,
 	}, nil
 }
 
@@ -101,7 +100,7 @@ func (sm *SigningMethodSigner) Alg() string {
 // For Ed25519, returns the raw message (Ed25519 signs unhashed).
 func (sm *SigningMethodSigner) Digest(signingString string) ([]byte, error) {
 	// Ed25519 signs raw message
-	if sm.keyAttributes.KeyAlgorithm == x509.Ed25519 {
+	if sm.hash == 0 {
 		return []byte(signingString), nil
 	}
 	hash := sm.hash.New()
@@ -122,7 +121,7 @@ func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]by
 	}
 
 	// Ed25519 signs raw message (unhashed)
-	if sm.keyAttributes.KeyAlgorithm == x509.Ed25519 {
+	if sm.hash == 0 {
 		return signer.Sign(rand.Reader, []byte(signingString), crypto.Hash(0))
 	}
 
@@ -154,7 +153,7 @@ func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]by
 	// (software ecdsa, TPM, PKCS#11) or occasionally raw already (some cloud
 	// KMS backends); normalize to raw so every standards-compliant verifier
 	// — including golang-jwt's ES methods — accepts the token.
-	if sm.keyAttributes.KeyAlgorithm == x509.ECDSA {
+	if strings.HasPrefix(sm.algorithm, "ES") {
 		return ECDSASignatureForDigest(sig, signer.Public(), digest)
 	}
 	return sig, nil
@@ -168,7 +167,7 @@ func (sm *SigningMethodSigner) Verify(signingString string, signature []byte, ke
 	}
 
 	// Ed25519 verifies raw message (unhashed)
-	if sm.keyAttributes.KeyAlgorithm == x509.Ed25519 {
+	if sm.hash == 0 {
 		edKey, ok := publicKey.(ed25519.PublicKey)
 		if !ok {
 			return ErrInvalidKey
