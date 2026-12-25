@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/connectivity"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -108,6 +109,23 @@ func TestUnifiedAPIServer_E2E_ListTenantsGrants(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
+	// Wait for both listeners, so that no case below is the first to dial.
+	require.Eventually(t, func() bool {
+		conn.Connect()
+		return conn.GetState() == connectivity.Ready
+	}, 10*time.Second, 100*time.Millisecond, "gRPC listener")
+	const probe = "listener-probe"
+	createCustomRoleUser(ctx, t, server, tenant, probe, unrelated)
+	probeClient := mcptool.NewClient(&apitransport.Config{
+		Address:    fmt.Sprintf("localhost:%d", cfg.Server.MCPPort),
+		TLSEnabled: true,
+		TLSCAFile:  caFile,
+		JWTToken:   mintTestSessionJWTForTenant(t, probe, tenant),
+	})
+	t.Cleanup(func() { _ = probeClient.Close() })
+	require.Eventually(t, func() bool { return probeClient.Connect(ctx) == nil },
+		10*time.Second, 100*time.Millisecond, "MCP listener")
+
 	for _, tc := range []struct {
 		name     string
 		tenant   string
@@ -150,8 +168,9 @@ func TestUnifiedAPIServer_E2E_ListTenantsGrants(t *testing.T) {
 				require.NoError(t, err, "MCP")
 				assert.Equal(t, before+1, tenants.calls.Load(), "MCP must reach the tenant service")
 			} else {
-				require.Error(t, err, "MCP")
-				assert.Contains(t, err.Error(), "denied", "MCP must refuse for want of the permission")
+				var rpcErr *mcptool.RPCError
+				require.ErrorAs(t, err, &rpcErr, "MCP")
+				require.Equal(t, qrdbsdk.MCPCodePermissionDenied, rpcErr.WireCode, "MCP must refuse for want of the permission: %v", err)
 				assert.Equal(t, before, tenants.calls.Load(), "a refused MCP call must not reach the tenant service")
 			}
 		})
