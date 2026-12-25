@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"encoding/json"
+	"maps"
 	"strconv"
 	"strings"
 	"testing"
@@ -418,6 +419,63 @@ func TestUEFI_ClaimsOnlyAfterReplay(t *testing.T) {
 		other[0].Digest = stageDigest(hash, 0xEE)
 		otherLog, otherPCRs := appraisaltest.BootEventLogBank(hash, other)
 		assertNone(t, w.appraiseLog(t, hash, otherLog, otherPCRs, "pc"))
+	})
+}
+
+// A stage table whose events all match makes no claim when a final register
+// value is wrong: neither the table's nor the platform's own.
+func TestUEFI_WrongFinalValueLeavesNoClaim(t *testing.T) {
+	eachBank(t, func(t *testing.T, hash crypto.Hash) {
+		events := appraisaltest.PCBoot(hash)
+		eventLog, pcrs := appraisaltest.BootEventLogBank(hash, events)
+		stage := stageAt("crtm", hash, 0, 0, events[0].Digest)
+		w := newHostWorld(t)
+		w.putFinals(t, "right", hash, pcrs, stage)
+		if got := w.appraiseLog(t, hash, eventLog, pcrs, "right"); got.FirmwareStages == nil || got.UEFIFirmware == nil || got.UEFIBoot == nil {
+			t.Fatalf("claims = %+v %+v %+v, want the stage's and the platform's", got.FirmwareStages, got.UEFIFirmware, got.UEFIBoot)
+		}
+		wrong := maps.Clone(pcrs)
+		wrong[4] = stageDigest(hash, 0xEE)
+		w.putFinals(t, "wrong", hash, wrong, stage)
+		assertUEFIRefused(t, w.appraiseLog(t, hash, eventLog, pcrs, "wrong"), "PCR [4]")
+	})
+}
+
+// The claims rest on the quote and the replay, not on reference values: a
+// baseline that is absent for want of them keeps every claim, in a result
+// that is not verified.
+func TestUEFI_AbsentBaselineKeepsTheClaims(t *testing.T) {
+	eachBank(t, func(t *testing.T, hash crypto.Hash) {
+		w := newHostWorld(t)
+		eventLog, pcrs := appraisaltest.BootEventLogBank(hash, appraisaltest.PCBoot(hash))
+		w.putFinals(t, "pc", hash, pcrs)
+		verified := w.appraiseLog(t, hash, eventLog, pcrs, "pc")
+		assertVerifiedBoot(t, verified)
+		want, err := json.Marshal([]StageList{verified.UEFIFirmware, verified.UEFIBoot})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, values := range map[string]string{"NoneNamed": "", "NoneStored": "missing"} {
+			t.Run(name, func(t *testing.T) {
+				result := w.appraiseLog(t, hash, eventLog, pcrs, values)
+				if baseline := checkOf(t, result, AppraisalCheckBaseline); baseline.Outcome != AppraisalAbsent {
+					t.Fatalf("baseline = %+v, want absent", baseline)
+				}
+				if result.Verified || result.CryptographicFailure {
+					t.Fatalf("verified = %v, cryptographic failure = %v; want neither", result.Verified, result.CryptographicFailure)
+				}
+				got, err := json.Marshal([]StageList{result.UEFIFirmware, result.UEFIBoot})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got, want) {
+					t.Fatalf("claims = %s, want %s", got, want)
+				}
+				if result.FirmwareStages != nil || result.BootStages != nil {
+					t.Fatalf("stages = %+v %+v, want none with no stage table", result.FirmwareStages, result.BootStages)
+				}
+			})
+		}
 	})
 }
 
