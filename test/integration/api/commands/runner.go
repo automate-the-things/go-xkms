@@ -535,11 +535,13 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 			overrides["Signature"] = capturedSignature
 		}
 
-		// Skip server-required commands if testing version, etc.
+		// A command that needs no server (version, fido2 list-devices, ...)
+		// runs in the parent test, not a subtest.
 		if !cmd.RequiresServer {
-			result := r.RunCommandTest(t, protocol, cmd, overrides)
-			results = append(results, result)
-			passed[cmd.Name] = result.Passed
+			if result := r.runNoServerCommand(t, protocol, cmd, overrides); result != nil {
+				results = append(results, result)
+				passed[cmd.Name] = result.Passed
+			}
 			continue
 		}
 
@@ -584,15 +586,39 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 				}
 			}
 
-			if !result.Passed {
-				t.Logf("Command %s failed: %s", cmd.Name, result.Message)
-				t.Logf("Stdout: %s", redactOutput(result.Stdout))
-				t.Logf("Stderr: %s", redactOutput(result.Stderr))
-			}
+			logFailedCommand(t, result)
 		})
 	}
 
 	return results
+}
+
+// runNoServerCommand runs a command that needs no server. A failure whose
+// output names something this host lacks (unsupportedOnBackend) is logged as
+// a named skip and returns nil: the cell has no result. Any other failure
+// keeps its result and logs its message and output.
+func (r *TestRunner) runNoServerCommand(t *testing.T, protocol ProtocolType, cmd CommandDefinition, overrides map[string]string) *TestResult {
+	t.Helper()
+
+	result := r.RunCommandTest(t, protocol, cmd, overrides)
+	if reason, skip := unsupportedOnBackend(cmd, result); skip {
+		t.Logf("Skipping (%s, %s) %s: %s", cmd.Category, protocol, cmd.Name, reason)
+		return nil
+	}
+	logFailedCommand(t, result)
+	return result
+}
+
+// logFailedCommand logs the message and redacted output of a failed command.
+func logFailedCommand(t *testing.T, result *TestResult) {
+	t.Helper()
+
+	if result.Passed {
+		return
+	}
+	t.Logf("Command %s failed: %s", result.Command.Name, result.Message)
+	t.Logf("Stdout: %s", redactOutput(result.Stdout))
+	t.Logf("Stderr: %s", redactOutput(result.Stderr))
 }
 
 // commandOverrides builds the per-cell argument overrides for cmd: unique
