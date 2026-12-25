@@ -1174,16 +1174,28 @@ var eccKeySpecs = map[string]awstypes.KeySpec{
 }
 
 // getKeySpec converts types.KeyAttributes to AWS KMS KeySpec: symmetric key
-// types get SYMMETRIC_DEFAULT and RSA or ECDSA keys get asymmetricKeySpec.
+// types get SYMMETRIC_DEFAULT and RSA or ECDSA keys get asymmetricKeySpec. A
+// key of type encryption is symmetric when it names no public key algorithm;
+// of the public key algorithms AWS KMS offers only RSA for encrypt/decrypt,
+// so any other returns ErrInvalidKeyType.
 func (b *Backend) getKeySpec(attrs *types.KeyAttributes) (awstypes.KeySpec, error) {
-	// Check if this is a symmetric key request
-	// KEY_TYPE_SIGNING can be used for HMAC symmetric keys
-	if attrs.KeyType == backend.KEY_TYPE_SECRET ||
-		attrs.KeyType == backend.KEY_TYPE_ENCRYPTION ||
-		attrs.KeyType == backend.KEY_TYPE_HMAC ||
-		(attrs.KeyType == backend.KEY_TYPE_SIGNING && attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm) {
-		// For symmetric keys, use SYMMETRIC_DEFAULT (AES-256-GCM)
+	switch attrs.KeyType {
+	case backend.KEY_TYPE_SECRET, backend.KEY_TYPE_HMAC:
 		return awstypes.KeySpecSymmetricDefault, nil
+	case backend.KEY_TYPE_ENCRYPTION:
+		switch attrs.KeyAlgorithm {
+		case x509.UnknownPublicKeyAlgorithm:
+			return awstypes.KeySpecSymmetricDefault, nil
+		case x509.RSA:
+			return asymmetricKeySpec(attrs)
+		default:
+			return "", &errs.Detail{Err: backend.ErrInvalidKeyType, Detail: fmt.Sprintf("AWS KMS has no %s key for encrypt/decrypt", attrs.KeyAlgorithm)}
+		}
+	case backend.KEY_TYPE_SIGNING:
+		// KEY_TYPE_SIGNING can be used for HMAC symmetric keys
+		if attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm {
+			return awstypes.KeySpecSymmetricDefault, nil
+		}
 	}
 	return asymmetricKeySpec(attrs)
 }
