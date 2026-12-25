@@ -42,6 +42,72 @@ func TestAudit_NoCrossTenantRead(t *testing.T) {
 	assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAuditor, qrdbsdk.PermissionAuditRead))
 }
 
+// TestBuiltInRoles_DEKAndEnrollmentGrants pins which built-in role holds which
+// data-encryption-key and tenant-enrollment permission. go-qrdb decides these
+// grants and go-xkms deploys them unchanged, so a go-qrdb bump that gives one
+// to another role, takes one away, or adds a permission or a role must fail
+// here and be reviewed. The roles and the permissions are read from go-qrdb's
+// registry; only the expected grants are stated here.
+func TestBuiltInRoles_DEKAndEnrollmentGrants(t *testing.T) {
+	want := map[string][]string{
+		qrdbsdk.PermissionRoleAdmin: {
+			"dek:create", "dek:destroy", "dek:disable", "dek:list",
+			"dek:retire", "dek:rewrap", "dek:rotate", "dek:status",
+			"tenants:set_enrollment", "tenants:set_enrollment:cross",
+		},
+		qrdbsdk.PermissionRoleOperator: {
+			"dek:decrypt", "dek:encrypt", "dek:list", "dek:rewrap", "dek:status",
+		},
+		qrdbsdk.PermissionRoleSO:      {"tenants:set_enrollment"},
+		qrdbsdk.PermissionRoleUser:    {"dek:decrypt", "dek:encrypt"},
+		qrdbsdk.PermissionRoleAuditor: {},
+		"tenant-agent":                {},
+	}
+
+	pinned := map[string]bool{}
+	for _, perms := range want {
+		for _, p := range perms {
+			pinned[p] = true
+		}
+	}
+	registered := dekAndEnrollmentPermissions(qrdbsdk.AllPermissions())
+	assert.Len(t, registered, len(pinned), "go-qrdb registers %v", registered)
+	for _, p := range registered {
+		assert.True(t, pinned[p], "%s is registered but no role is pinned to it", p)
+	}
+
+	// tenant-agent is built in only outside the system tenant.
+	got := map[string][]string{}
+	for _, r := range qrdbsdk.BuiltInRoles("tenant-a") {
+		got[r.Name] = dekAndEnrollmentPermissions(r.Permissions)
+	}
+	assert.Equal(t, want, got)
+
+	for _, r := range qrdbsdk.BuiltInRoles("") {
+		assert.Equal(t, want[r.Name], dekAndEnrollmentPermissions(r.Permissions),
+			"%s of the system tenant", r.Name)
+	}
+}
+
+// dekAndEnrollmentPermissions returns, sorted, the members of perms that act
+// on data-encryption keys or on a tenant's enrollment, with the wildcards that
+// would include them.
+func dekAndEnrollmentPermissions[P ~string](perms []P) []string {
+	out := []string{}
+	for _, perm := range perms {
+		p := string(perm)
+		switch {
+		case strings.HasPrefix(p, "dek:"),
+			strings.HasPrefix(p, "tenants:set_enrollment"),
+			strings.HasPrefix(p, "tenants:*"),
+			strings.HasPrefix(p, "*"):
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // TestVocabulary_NoGoQRDBFamilyNames proves permissions.go declares no
 // Resource* or Action* name that belongs to one of the eight go-qrdb
 // permission families row #2610 moves to the SDK's constants (keys, certs,

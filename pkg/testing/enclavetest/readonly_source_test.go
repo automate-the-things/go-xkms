@@ -15,6 +15,7 @@ package enclavetest
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"testing"
 
@@ -24,8 +25,6 @@ import (
 // NewMemory and Allocator.New wipe the source they take over. A frozen enclave's
 // view cannot be wiped, so both must refuse it with ErrSourceReadOnly and leave
 // the held secret as it was, instead of crashing the process on the wipe.
-// Sealing such a view returns ErrSealSourceReadOnly instead, and NewMemoryCopy
-// accepts it, because it copies the source and never wipes it.
 func TestEnclaveConstructors_RefuseAFrozenSource(t *testing.T) {
 	secret := []byte("a secret already held in a frozen enclave")
 	alloc, err := enclave.ProcessAllocator()
@@ -66,5 +65,71 @@ func TestEnclaveConstructors_RefuseAFrozenSource(t *testing.T) {
 				t.Fatalf("WithBytes after the refusal: %v", err)
 			}
 		})
+	}
+}
+
+// Sealing wipes its input too, so a frozen enclave's view is refused with
+// ErrSealSourceReadOnly and the held secret stays as it was.
+func TestNewSealed_RefusesAFrozenSource(t *testing.T) {
+	secret := []byte("a secret already held in a frozen enclave")
+	held := holdFrozen(t, secret)
+
+	var refusal error
+	if err := held.WithBytes(func(view []byte) error {
+		_, refusal = enclave.NewSealed(context.Background(), view)
+		return nil
+	}); err != nil {
+		t.Fatalf("WithBytes: %v", err)
+	}
+	if !errors.Is(refusal, enclave.ErrSealSourceReadOnly) {
+		t.Fatalf("err = %v, want ErrSealSourceReadOnly", refusal)
+	}
+	requireHolds(t, held, secret)
+}
+
+// NewMemoryCopy never wipes its source, so it accepts a frozen enclave's view:
+// the copy and the source both hold the secret afterwards.
+func TestNewMemoryCopy_AcceptsAFrozenSource(t *testing.T) {
+	secret := []byte("a secret already held in a frozen enclave")
+	held := holdFrozen(t, secret)
+
+	var copied enclave.ByteAccess
+	if err := held.WithBytes(func(view []byte) error {
+		var err error
+		copied, err = enclave.NewMemoryCopy(view)
+		return err
+	}); err != nil {
+		t.Fatalf("NewMemoryCopy of a frozen view: %v", err)
+	}
+	defer copied.Destroy()
+	requireHolds(t, copied, secret)
+	requireHolds(t, held, secret)
+}
+
+// holdFrozen returns a frozen enclave holding a copy of secret, destroyed when
+// the test ends.
+func holdFrozen(t *testing.T, secret []byte) enclave.ByteAccess {
+	t.Helper()
+	alloc, err := enclave.ProcessAllocator()
+	if err != nil {
+		t.Fatalf("ProcessAllocator: %v", err)
+	}
+	held, err := alloc.New(bytes.Clone(secret))
+	if err != nil {
+		t.Fatalf("hold the secret: %v", err)
+	}
+	t.Cleanup(func() { held.Destroy() })
+	return held
+}
+
+// requireHolds fails the test unless e holds exactly want.
+func requireHolds(t *testing.T, e enclave.ByteAccess, want []byte) {
+	t.Helper()
+	same, err := e.EqualTo(want)
+	if err != nil {
+		t.Fatalf("EqualTo: %v", err)
+	}
+	if !same {
+		t.Fatal("the enclave does not hold the secret")
 	}
 }
