@@ -83,7 +83,7 @@ Verification is therefore two phases:
 | `VerifyAttestation(...) (*VerifiedAttestation, error)` | challenge | Format, registry anchoring, freshness. Returns the **verified leaf**, the **attested SPKI** (the key the provisioning record vouched for) and the **root type** the chain declares. |
 | `(*VerifiedAttestation).VerifyPossessionCSR(csr, orderIdentifiers)` | finalization, `dice` only | The CSR is the device's possession request: the fixed template, signed by the alias key, over `DICENonce(keyAuthorization)`, naming exactly the order's identifiers (`possession.go:370`). |
 | `(*VerifiedAttestation).BindCSRKey(csr)` | finalization | The record carries an attested SPKI and the CSR's SubjectPublicKeyInfo is byte-equal to it; the CSR self-signature verifies; the alias certificate carries the same key, through `attestation.VerifyInvariants`. |
-| `(*VerifiedAttestation).ConfirmRegistration(ctx, verifier)` | finalization | The device registry still holds the device's record, and its key is still the attested SPKI. A refusal is `unauthorized`. |
+| `(*VerifiedAttestation).ConfirmRegistration(ctx, verifier, record)` | finalization | The device registry still holds the device's record, and it still vouches for the attested SPKI, the alias certificate's key: on a `DeviceIDKey` record the current DeviceID key verifies the alias certificate's signature (the alias carries that key or an alias key it certified), on a `DeviceIDCertificate` record that certificate still issued the alias. The CSR's key must be that alias SPKI. A refusal is `unauthorized`. |
 
 **The `dice` CSR is a possession request.** A template-minting device signs a
 CertificationRequestInfo built from a fixed template whose inputs are the
