@@ -30,13 +30,14 @@
 #	   a run that failed between the tag push and the dispatch, the summary
 #	   gives the command that dispatches it; when GitHub does not answer, the
 #	   summary says that this could not be checked and gives no such command.
-#	2. Any v* tag contains HEAD_SHA: CI runs finish out of order, so a newer
-#	   commit was released first and that release already has this commit. A
-#	   higher version on it would publish older code. Notice, exit 0, no
-#	   tag, no dispatch.
-#	3. The next version is the highest v* tag (git's version sort with
-#	   versionsort.suffix=-) with PATCH bumped and the -alpha suffix
-#	   (v0.68.0-alpha -> v0.68.1-alpha, v0.68.0 -> v0.68.1-alpha).
+#	2. A v* tag on $REMOTE/$DISPATCH_REF contains HEAD_SHA: CI runs finish
+#	   out of order, so a newer commit was tagged first and that tag already
+#	   has this commit. A higher version on it would publish older code.
+#	   Notice, exit 0, no tag, no dispatch. A tag whose commit is not on
+#	   that branch does not count.
+#	3. The next version is the highest v* tag, wherever it points (git's
+#	   version sort with versionsort.suffix=-), with PATCH bumped and the
+#	   -alpha suffix (v0.68.0-alpha -> v0.68.1-alpha, v0.68.0 -> v0.68.1-alpha).
 #	4. That version must be strictly greater than every tag in every lockstep
 #	   namespace with a module here ("" and sdk/go/), and taken in none.
 #	5. Annotated tags v<next> and sdk/go/v<next> are created on HEAD_SHA and
@@ -152,9 +153,12 @@ if [ -n "$POINTING" ]; then
 	exit 0
 fi
 
-# Any containing tag counts, not only the highest: whichever release has this
-# commit, a new version on it would be a higher number with older code.
-CONTAINING=$($GIT tag --contains "$SHA" --list 'v*') ||
+# Any containing tag on the branch counts, hand-cut ones included and not only
+# the highest: whichever of them has this commit, a new version on it would be
+# a higher number with older code. A tag on a side branch (--merged leaves it
+# out) is no release of the branch and holds nothing back here; the version
+# choice below still reads every tag, so its version is never taken again.
+CONTAINING=$($GIT tag --contains "$SHA" --merged "$BRANCH_REF" --list 'v*') ||
 	die "could not list the tags that contain $SHA"
 if [ -n "$CONTAINING" ]; then
 	printf '::notice::release-on-push: %s is already released in %s; nothing is published for it\n' \

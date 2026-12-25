@@ -286,6 +286,54 @@ has "contained by a lower tag only: names it" "v0.67.1-alpha" "$OUT"
 eq "contained by a lower tag only: no tag pushed" "v0.67.1-alpha v0.68.0 " "$(remote_tags "$R")"
 eq "contained by a lower tag only: no dispatch" "" "$(cat "$GH_LOG")"
 
+# A hand-cut release tag is annotated; on main it counts like any other.
+R=$(mkfixture hand-cut)
+tagold "$R" v0.67.0-alpha
+MID=$(git -C "$R" rev-parse HEAD)
+git -C "$R" -c commit.gpgsign=false commit -q --allow-empty -m newer
+git -C "$R" -c tag.gpgsign=false tag -a -m v0.68.0 v0.68.0
+git -C "$R" push -q origin main refs/tags/v0.68.0
+run_sha "$R" "$MID"
+eq "contained by a hand-cut tag on main: exit 0" 0 "$RC"
+has "contained by a hand-cut tag on main: names it" "v0.68.0" "$OUT"
+eq "contained by a hand-cut tag on main: no tag pushed" "v0.67.0-alpha v0.68.0 " "$(remote_tags "$R")"
+eq "contained by a hand-cut tag on main: no dispatch" "" "$(cat "$GH_LOG")"
+
+section "a v* tag on a side branch holds no release back, and its version is not reused"
+
+# The side branch starts at main's HEAD, so its tag contains that commit.
+R=$(mkfixture side-tag)
+tagold "$R" v0.67.0-alpha
+HEAD=$(git -C "$R" rev-parse HEAD)
+git -C "$R" checkout -q -b side
+git -C "$R" -c commit.gpgsign=false commit -q --allow-empty -m side
+SIDE=$(git -C "$R" rev-parse HEAD)
+git -C "$R" tag v0.67.1-alpha
+git -C "$R" push -q origin side refs/tags/v0.67.1-alpha
+git -C "$R" checkout -q main
+run "$R"
+eq "exit 0" 0 "$RC"
+eq "the commit on main is tagged above the side tag" "$HEAD" "$(peeled "$R" v0.67.2-alpha)"
+eq "the side tag is not moved" "$SIDE" "$(peeled "$R" v0.67.1-alpha)"
+eq "release.yml dispatched once with the new tag" \
+	"workflow run release.yml --ref main -f tag=v0.67.2-alpha -f per_push=true" "$(cat "$GH_LOG")"
+
+# Once the side branch is merged, its tag is on main and counts.
+R=$(mkfixture side-merged)
+tagold "$R" v0.67.0-alpha
+MID=$(git -C "$R" rev-parse HEAD)
+git -C "$R" checkout -q -b side
+git -C "$R" -c commit.gpgsign=false commit -q --allow-empty -m side
+git -C "$R" tag v0.67.1-alpha
+git -C "$R" push -q origin refs/tags/v0.67.1-alpha
+git -C "$R" checkout -q main
+git -C "$R" -c commit.gpgsign=false merge -q --no-ff -m merge side
+git -C "$R" push -q origin main
+run_sha "$R" "$MID"
+eq "side branch merged: exit 0" 0 "$RC"
+has "side branch merged: names its tag" "v0.67.1-alpha" "$OUT"
+eq "side branch merged: no tag pushed" "v0.67.0-alpha v0.67.1-alpha " "$(remote_tags "$R")"
+
 # git failing to answer is not "no tag contains it".
 R=$(mkfixture contains-error)
 tagold "$R" v0.67.0-alpha
