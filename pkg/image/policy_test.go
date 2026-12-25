@@ -114,6 +114,7 @@ func TestSigner_SignImage_CryptoPolicy(t *testing.T) {
 				Certificate:    f.pki.codeSigning(t, tc.key.Public()),
 				Chain:          []*x509.Certificate{f.pki.certificate},
 				Registry:       f.client,
+				Log:            &tlogRecorder{},
 				OperatorPolicy: tc.operator,
 				TenantPolicy:   tc.tenant,
 			})
@@ -185,6 +186,7 @@ func TestCryptoPolicy_Unreadable(t *testing.T) {
 				Signer:         kms(key),
 				Certificate:    f.pki.codeSigning(t, key.Public()),
 				Registry:       f.client,
+				Log:            &tlogRecorder{},
 				OperatorPolicy: pair[0],
 				TenantPolicy:   pair[1],
 			})
