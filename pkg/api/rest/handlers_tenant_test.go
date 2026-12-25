@@ -307,6 +307,8 @@ func TestListTenantsHandler_StatusFilter(t *testing.T) {
 	// New tenants start active.
 	assert.Equal(t, []string{"alpha-org", "beta-org"}, listIDs(t, "active"))
 	assert.Empty(t, listIDs(t, "suspended"))
+	// A known status, so the filter takes it: only CreateTenant sets it.
+	assert.Empty(t, listIDs(t, "provisioning"))
 
 	req := httptest.NewRequest(http.MethodGet, "/tenants/?status=deleted", nil)
 	rec := httptest.NewRecorder()
