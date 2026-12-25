@@ -167,6 +167,78 @@ func TestCompatibilityDoc_RESTRoutesOutsideTheGolden(t *testing.T) {
 	if strings.Contains(doc, "unversioned only the health probes") {
 		t.Errorf("%s calls the health probes the only unversioned routes", compatibilityDoc)
 	}
+	webui, err := os.ReadFile("../../pkg/api/rest/testdata/webui-routes.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fam := range webUIFamiliesMissing(restRowCodeSpans(t, doc), webui, ui) {
+		t.Errorf("the REST routes row of %s has no code span %q for a route of the web UI route golden", compatibilityDoc, fam)
+	}
+}
+
+// webUIRouteFamily maps a "METHOD PATH" line of the web UI route golden to
+// the REST row's code span for it: the UI path prefix (ui, with or without
+// its trailing slash) or, for any other route, "METHOD PATH" itself (the
+// root redirect is "GET /").
+func webUIRouteFamily(method, p, ui string) string {
+	if p == strings.TrimSuffix(ui, "/") || strings.HasPrefix(p, ui) {
+		return ui
+	}
+	return method + " " + p
+}
+
+// webUIFamiliesMissing returns, sorted, the families of the web UI route
+// golden's routes that spans (the REST row's code spans) lack.
+func webUIFamiliesMissing(spans []string, golden []byte, ui string) []string {
+	have := map[string]bool{}
+	for _, s := range spans {
+		have[s] = true
+	}
+	seen := map[string]bool{}
+	var missing []string
+	sc := bufio.NewScanner(bytes.NewReader(golden))
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 || strings.HasPrefix(fields[0], "#") || !strings.HasPrefix(fields[1], "/") {
+			continue
+		}
+		fam := webUIRouteFamily(fields[0], fields[1], ui)
+		if seen[fam] {
+			continue
+		}
+		seen[fam] = true
+		if !have[fam] {
+			missing = append(missing, fam)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+// TestCompatibilityDoc_WebUIRouteFamilyGuard proves the web UI family check
+// refuses a REST row that lost the UI prefix or the root redirect, and a
+// golden route outside both.
+func TestCompatibilityDoc_WebUIRouteFamilyGuard(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	ui := constInSource(t, "../../pkg/webui/spa.go", "DefaultPathPrefix")
+	golden, err := os.ReadFile("../../pkg/api/rest/testdata/webui-routes.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spans := restRowCodeSpans(t, doc)
+	if got := webUIFamiliesMissing(spans, golden, ui); len(got) != 0 {
+		t.Fatalf("the REST row lacks %q", got)
+	}
+	for _, fam := range []string{ui, "GET /"} {
+		cut := slices.DeleteFunc(slices.Clone(spans), func(s string) bool { return s == fam })
+		if got := webUIFamiliesMissing(cut, golden, ui); !slices.Equal(got, []string{fam}) {
+			t.Errorf("a row without %q reports missing %q, want [%s]", fam, got, fam)
+		}
+	}
+	extra := append(slices.Clone(golden), []byte("GET /setup\n")...)
+	if got := webUIFamiliesMissing(spans, extra, ui); !slices.Equal(got, []string{"GET /setup"}) {
+		t.Errorf("a golden with GET /setup reports missing %q, want [GET /setup]", got)
+	}
 }
 
 // codeSpan matches one inline code span of a Markdown line.
@@ -542,7 +614,124 @@ func TestCompatibilityDoc_XkmsdMountedRoutes(t *testing.T) {
 		"the ACME admin plane `/admin/...`",
 		"the admin web UI under `"+ui+"`",
 		"`"+delivery+"`",
+		"`cmd/xkmsd/testdata/xkmsd-routes.golden`",
 		"`TestCompatibilityDoc_XkmsdMountedRoutes`")
+	golden, err := os.ReadFile(xkmsdRoutesGolden)
+	if err != nil {
+		t.Fatalf("the xkmsd route golden the routes row names is missing: %v", err)
+	}
+	paths := xkmsdGoldenPaths(golden)
+	if len(paths) == 0 {
+		t.Fatal("the xkmsd route golden holds no routes")
+	}
+	row := xkmsdRoutesRow(t, doc)
+	for _, fam := range xkmsdFamiliesMissing(row, paths, ui) {
+		t.Errorf("the xkmsd routes row of %s does not list the route family %s the xkmsd route golden mounts", compatibilityDoc, fam)
+	}
+}
+
+const xkmsdRoutesGolden = "../../cmd/xkmsd/testdata/xkmsd-routes.golden"
+
+// xkmsdGoldenPaths returns the route paths of the xkmsd route golden
+// ("<mount> METHOD PATH [auth]" lines; comments skipped).
+func xkmsdGoldenPaths(golden []byte) []string {
+	var paths []string
+	sc := bufio.NewScanner(bytes.NewReader(golden))
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 3 || strings.HasPrefix(fields[0], "#") || !strings.HasPrefix(fields[2], "/") {
+			continue
+		}
+		paths = append(paths, fields[2])
+	}
+	return paths
+}
+
+// xkmsdRoutesRow returns the line of the compatibility inventory that is the
+// xkmsd routes row.
+func xkmsdRoutesRow(t *testing.T, doc string) string {
+	t.Helper()
+	for _, line := range strings.Split(doc, "\n") {
+		if strings.HasPrefix(line, "| Routes `xkmsd` mounts beside the REST API") {
+			return line
+		}
+	}
+	t.Fatalf("%s has no xkmsd routes row", compatibilityDoc)
+	return ""
+}
+
+// xkmsdRouteFamily maps a path of the xkmsd route golden to the code span the
+// inventory row lists it under: the ACME directory path (/acme), the admin
+// web UI prefix (ui), a path-versioned resource family
+// (/api/v1/<resource>/{id}/...), an unversioned family (/<segment>/...), or
+// the path itself.
+func xkmsdRouteFamily(p, ui string) string {
+	switch {
+	case p == ui || strings.HasPrefix(p, ui+"/"):
+		return ui
+	case strings.HasPrefix(p, "/acme/"):
+		return "/acme"
+	}
+	segs := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	if len(segs) >= 4 && segs[0] == "api" && strings.HasPrefix(segs[1], "v") && strings.HasPrefix(segs[3], "{") {
+		return "/" + strings.Join(segs[:4], "/") + "/..."
+	}
+	if segs[0] != "api" && len(segs) >= 2 {
+		return "/" + segs[0] + "/..."
+	}
+	return p
+}
+
+// xkmsdFamiliesMissing returns, sorted, the route families of paths the
+// inventory row does not list as a code span.
+func xkmsdFamiliesMissing(row string, paths []string, ui string) []string {
+	seen := map[string]bool{}
+	var missing []string
+	for _, p := range paths {
+		fam := xkmsdRouteFamily(p, ui)
+		if seen[fam] {
+			continue
+		}
+		seen[fam] = true
+		if !strings.Contains(row, "`"+fam+"`") {
+			missing = append(missing, fam)
+		}
+	}
+	sort.Strings(missing)
+	return missing
+}
+
+// TestCompatibilityDoc_XkmsdRouteFamilyGuard proves the family check refuses
+// an inventory row that lost a family the golden mounts, the admin module's
+// tenant routes among them, and maps each kind of path to its family.
+func TestCompatibilityDoc_XkmsdRouteFamilyGuard(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	ui := constInSource(t, "../../cmd/xkmsd/admin.go", "adminUIPrefix")
+	golden, err := os.ReadFile(xkmsdRoutesGolden)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := xkmsdGoldenPaths(golden)
+	row := xkmsdRoutesRow(t, doc)
+	for _, fam := range []string{"/api/v1/tenants/{id}/...", "/admin/...", "/api/v1/cluster/secret", ui, "/acme"} {
+		cut := strings.ReplaceAll(row, "`"+fam+"`", "")
+		if got := xkmsdFamiliesMissing(cut, paths, ui); !slices.Equal(got, []string{fam}) {
+			t.Errorf("a row without `%s` reports missing %q, want [%s]", fam, got, fam)
+		}
+	}
+	for p, want := range map[string]string{
+		"/acme/new-order":                     "/acme",
+		ui:                                    ui,
+		ui + "/*":                             ui,
+		"/admin/status":                       "/admin/...",
+		"/api/v1/tenants/{id}":                "/api/v1/tenants/{id}/...",
+		"/api/v1/tenants/{id}/users/{userID}": "/api/v1/tenants/{id}/...",
+		"/api/v1/cluster/secret":              "/api/v1/cluster/secret",
+	} {
+		if got := xkmsdRouteFamily(p, ui); got != want {
+			t.Errorf("xkmsdRouteFamily(%q) = %q, want %q", p, got, want)
+		}
+	}
 }
 
 // TestCompatibilityDoc_TPMEventLogFormat holds the event log entry to the
