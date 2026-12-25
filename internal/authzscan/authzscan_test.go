@@ -526,7 +526,7 @@ func TestScanMap_RejectsUnknownOrLiteralPermission(t *testing.T) {
 	for name, arg := range map[string]string{
 		"raw literal":      `"users:create"`,
 		"unknown constant": `qrdbsdk.PermissionNoSuchThing`,
-		"local constant":   `auth.ResourceUsers`,
+		"local constant":   `auth.ResourceKeys`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := writePkg(t, map[string]string{
