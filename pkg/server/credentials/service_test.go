@@ -760,10 +760,10 @@ func TestStoreCredential_Barrier_Overwrite(t *testing.T) {
 // replaced version number no longer reads, so one number never names two
 // values (go-qrdb#2577).
 func TestStoreCredential_OverwriteTakesTheNextVersion(t *testing.T) {
-	for _, strategy := range []string{StrategyManual, "barrier"} {
+	for _, strategy := range []string{StrategyManual, StrategyBarrier} {
 		t.Run(strategy, func(t *testing.T) {
 			var barrier *seal.Barrier
-			if strategy == "barrier" {
+			if strategy == StrategyBarrier {
 				barrier = newTestBarrier(t)
 			}
 			svc, err := New(&Config{Strategy: strategy}, nil, barrier, testLogger())
