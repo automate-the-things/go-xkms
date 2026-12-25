@@ -50,9 +50,9 @@ type PasswordServicer interface {
 // is served for, and false when ctx carries no identity.
 //
 // A system-tenant identity is served from the system tenant's own store,
-// with shared entries and per-user personal entries like any tenant's; only
-// a request with no identity at all (an internal caller, or authentication
-// disabled) falls back to the unscoped system passwordStore.
+// with shared entries and per-user personal entries like any tenant's. A
+// request with no identity is served from no store: every password method
+// refuses it with auth.ErrUnauthenticated.
 func passwordCaller(ctx context.Context) (tenantID, subject string, ok bool) {
 	identity := auth.GetIdentity(ctx)
 	if identity == nil {
@@ -428,8 +428,8 @@ func (s *XKMSService) PasswordStoreUnlock(ctx context.Context, req *transport.Pa
 
 // PasswordStoreLock closes the caller's personal password session. It
 // mirrors PasswordStoreUnlock: sessions are per user, so locking closes only
-// the caller's, and a request without an identity reports
-// ErrOperationNotSupported.
+// the caller's. A request without an identity is refused, and with no
+// TenantPasswordStoreManager configured the call gets ErrOperationNotSupported.
 //
 // Locking needs no credential: it only ever removes access, so requiring one
 // would risk leaving entries readable when the caller cannot produce a PIN.
@@ -503,8 +503,8 @@ var ErrInvalidAccessMode = errors.New("xkms: invalid password store access mode"
 //
 // A tenant store, the system tenant's included, is session based: each user's
 // personal entries start locked and stay readable until that user locks them
-// again, which is exactly staticpw.AccessSessionBased. The unscoped system
-// store serving requests without an identity has no access-control strategy
+// again, which is exactly staticpw.AccessSessionBased. The system store
+// serving with no TenantPasswordStoreManager has no access-control strategy
 // of its own -- entries are protected by the system barrier -- so it reports
 // an empty mode. Returns ErrNotConfigured when no password store is wired.
 func (s *XKMSService) PasswordAccessMode(ctx context.Context) (staticpw.AccessMode, error) {
