@@ -2551,7 +2551,7 @@ integration-test-logins:
 # /v1/ca/bootstrap route, and runs the same suite as integration-test-logins
 # with QUICBAAS_REST_URL set so targets() adds the quicbaasd rows.
 integration-test-logins-quicbaas:
-	@echo "$(CYAN)$(BOLD)→ Starting quicbaas-server fixture...$(RESET)"
+	$(need_host_gotmpdir)@echo "$(CYAN)$(BOLD)→ Starting quicbaas-server fixture...$(RESET)"
 	@$(MAKE) --no-print-directory stage-gomodauth
 	$(DOCKER_COMPOSE) --profile quicbaas up -d --build --wait quicbaas-server
 	@echo "$(CYAN)$(BOLD)→ Publishing quicbaasd admin credential to build/quicbaas-fixture...$(RESET)"
@@ -3031,6 +3031,17 @@ COMPOSE_PROJECT := $(COMPOSE_NS)-devcontainer
 # that changes.
 ifneq ($(COMPOSE_RUN_ID),local)
 DOCKER_COMPOSE := $(call compose,devcontainer) -f build/docker/devcontainer/compose.yaml -f build/docker/devcontainer/compose.ci.yaml
+# A self-hosted runner gives each job RUNNER_HOST_GOTMPDIR, a directory on its
+# work disk; compose.gotmpdir.yaml makes it the devcontainer's GOTMPDIR, which
+# is otherwise on the Docker data disk (#3789). GitHub-hosted runners set none.
+ifneq ($(strip $(RUNNER_HOST_GOTMPDIR)),)
+DOCKER_COMPOSE += -f build/docker/devcontainer/compose.gotmpdir.yaml
+else ifeq ($(RUNNER_ENVIRONMENT),self-hosted)
+# Expanded only by the recipes that start the stack, before their first line
+# runs: every other target, devcontainer-clean first, works without the
+# variable. Inside the devcontainer a suite starts no stack.
+need_host_gotmpdir = $(if $(XKMS_DEVCONTAINER),,$(error RUNNER_HOST_GOTMPDIR is empty on a self-hosted runner: the devcontainer needs it for GOTMPDIR, on the runner's work disk))
+endif
 else
 DOCKER_COMPOSE := $(call compose,devcontainer) -f build/docker/devcontainer/compose.yaml
 endif
@@ -3078,7 +3089,7 @@ devcontainer_goflags = export GOFLAGS=\"\$${GOFLAGS:+\$$GOFLAGS }\$$XKMS_CALLER_
 # command; it may set exec_user, the --user the command is exec'd as, and
 # exits the recipe when it fails.
 define run_in_devcontainer
-	@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
+	$(need_host_gotmpdir)@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
 		$(1); \
 	else \
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
@@ -3111,7 +3122,7 @@ XKMS_GOCACHE_VOLUME ?= go-xkms-gocache-$(IMAGE_TAG)
 export XKMS_GOCACHE_VOLUME
 
 define compose_up_xkms_server
-	@$(MAKE) --no-print-directory stage-gomodauth
+	$(need_host_gotmpdir)@$(MAKE) --no-print-directory stage-gomodauth
 	@case "$(XKMS_COMPOSE_SERVER)" in \
 		0|no|off) \
 			echo "$(YELLOW)xkms-server disabled (XKMS_COMPOSE_SERVER=0); the devcontainer serves the socket.$(RESET)" ;; \
@@ -3162,7 +3173,7 @@ export PKCS11_LIB_ONCE_ID
 # server's CA is then published for the suites (ensure-server-ca.sh); a
 # server whose CA cannot be fetched from it, verified, stops the target too.
 define run_with_server
-	@if [ -z "$$XKMS_DEVCONTAINER" ]; then \
+	$(need_host_gotmpdir)@if [ -z "$$XKMS_DEVCONTAINER" ]; then \
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
 		$(MAKE) --no-print-directory stage-gomodauth && \
 		{ $(DOCKER_COMPOSE) up -d devcontainer --wait 2>/dev/null || $(DOCKER_COMPOSE) up -d devcontainer; } && \
@@ -3204,7 +3215,7 @@ devcontainer-module-env:
 .PHONY: devcontainer-up
 ## devcontainer-up: Build and start go-xkms's own devcontainer stack (devcontainer + swtpm + softhsm)
 devcontainer-up: stage-gomodauth
-	@echo "$(CYAN)$(BOLD)→ Bringing up the go-xkms devcontainer stack...$(RESET)"
+	$(need_host_gotmpdir)@echo "$(CYAN)$(BOLD)→ Bringing up the go-xkms devcontainer stack...$(RESET)"
 	$(DOCKER_COMPOSE) up -d --build devcontainer
 	@echo "$(GREEN)✓ devcontainer is up (compose project $(COMPOSE_PROJECT))$(RESET)"
 
@@ -3236,13 +3247,13 @@ devcontainer-clean:
 .PHONY: devcontainer-shell
 ## devcontainer-shell: Open an interactive shell in go-xkms's devcontainer
 devcontainer-shell: stage-gomodauth
-	@$(DOCKER_COMPOSE) up -d devcontainer >/dev/null 2>&1 || true
+	$(need_host_gotmpdir)@$(DOCKER_COMPOSE) up -d devcontainer >/dev/null 2>&1 || true
 	@$(DOCKER_COMPOSE) exec devcontainer bash
 
 .PHONY: devcontainer-verify
 ## devcontainer-verify: Print the toolchain versions the integration suites depend on
 devcontainer-verify: stage-gomodauth
-	@$(DOCKER_COMPOSE) up -d devcontainer --wait >/dev/null 2>&1 || $(DOCKER_COMPOSE) up -d devcontainer
+	$(need_host_gotmpdir)@$(DOCKER_COMPOSE) up -d devcontainer --wait >/dev/null 2>&1 || $(DOCKER_COMPOSE) up -d devcontainer
 	@$(DOCKER_COMPOSE) exec -T devcontainer bash -c '\
 		set -e; \
 		echo "repo:        $$(ls -d $(DEVCONTAINER_REPO)/go.mod)"; \
@@ -3565,7 +3576,7 @@ SUITE_COMPOSE := $(call compose,suite) -f $(CURDIR)/test/integration/compose.sui
 # of the tree - tens of GB of layers and build cache. Rebuild explicitly with
 # `make devcontainer-server-build` when the server binary needs to be refreshed.
 devcontainer-server-up:
-	$(DOCKER_COMPOSE) up -d xkms-server
+	$(need_host_gotmpdir)$(DOCKER_COMPOSE) up -d xkms-server
 	@$(MAKE) --no-print-directory devcontainer-server-wait
 
 .PHONY: devcontainer-server-wait
