@@ -26,9 +26,11 @@ import (
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log"
 	"log/slog"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -253,15 +255,17 @@ func TestInitialize(t *testing.T) {
 	t.Run("logs an invalid configuration", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Target = "xkms.example.com:9443" // no TLS
-		require.ErrorIs(t, initRefusal(t, cfg, CKR_GENERAL_ERROR), ErrInsecureRemoteTarget)
+		require.ErrorIs(t, initRefusal(t, cfg, CKR_GENERAL_ERROR).refusals[0], ErrInsecureRemoteTarget)
 	})
 }
 
 // refusalLog is a slog.Handler that keeps every record as the error it
-// reports: "<operation>: <cause>".
+// reports: "<operation>: <cause>". It is also the log package's output, so what
+// other packages write there is captured without counting as a refusal.
 type refusalLog struct {
 	mu       sync.Mutex
 	refusals []error
+	others   []error
 }
 
 func (l *refusalLog) Enabled(context.Context, slog.Level) bool { return true }
@@ -287,16 +291,34 @@ func (l *refusalLog) Handle(_ context.Context, record slog.Record) error {
 	return nil
 }
 
-// captureRefusals makes a refusalLog the default logger until the test ends.
+// Write keeps a line of the log package.
+func (l *refusalLog) Write(line []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.others = append(l.others, errors.New(string(line)))
+	return len(line), nil
+}
+
+// text returns all that was captured, the lines of the log package included.
+func (l *refusalLog) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return fmt.Sprint(l.refusals, l.others)
+}
+
+// captureRefusals makes a refusalLog the default logger, and the output of the
+// log package, until the test ends.
 // The default logger is shared, so the test must not run in parallel.
 func captureRefusals(t *testing.T) *refusalLog {
 	t.Helper()
 	captured := &refusalLog{}
 	logger, out, flags := slog.Default(), log.Writer(), log.Flags()
 	slog.SetDefault(slog.New(captured))
+	// slog.SetDefault makes the log package write slog records, which would
+	// count as refusals.
+	log.SetOutput(captured)
 	t.Cleanup(func() {
 		slog.SetDefault(logger)
-		// slog.SetDefault redirected the log package as well.
 		log.SetOutput(out)
 		log.SetFlags(flags)
 	})
@@ -304,8 +326,8 @@ func captureRefusals(t *testing.T) *refusalLog {
 }
 
 // initRefusal initializes a new module with cfg, requires that it refuses with
-// want and logs that once, and returns what it logged.
-func initRefusal(t *testing.T, cfg *Config, want CK_RV) error {
+// want and logs that once, and returns what was logged meanwhile.
+func initRefusal(t *testing.T, cfg *Config, want CK_RV) *refusalLog {
 	t.Helper()
 	captured := captureRefusals(t)
 	m, err := New()
@@ -314,7 +336,29 @@ func initRefusal(t *testing.T, cfg *Config, want CK_RV) error {
 	assert.False(t, m.IsInitialized())
 	require.Len(t, captured.refusals, 1)
 	require.Contains(t, captured.refusals[0].Error(), "pkcs11: cannot initialize the module: ")
-	return captured.refusals[0]
+	require.Equal(t, 1, strings.Count(captured.text(), "pkcs11: cannot initialize the module"))
+	return captured
+}
+
+// TestCaptureRefusals_KeepsLogPackageLinesApart: a line another package writes
+// through the log package is captured, and is not one of the refusals.
+func TestCaptureRefusals_KeepsLogPackageLinesApart(t *testing.T) {
+	const line = "another package dialed alice@kms.example"
+	cfg := DefaultConfig()
+	cfg.Target = "kms.example:9443" // no TLS
+	m, err := New()
+	require.NoError(t, err)
+
+	captured := captureRefusals(t)
+	log.Print(line)
+	require.Equal(t, CKR_GENERAL_ERROR, m.Initialize(cfg))
+	require.Len(t, captured.refusals, 1)
+	require.ErrorIs(t, captured.refusals[0], ErrInsecureRemoteTarget)
+	assert.Contains(t, captured.text(), line)
+	assert.Contains(t, captured.text(), captured.refusals[0].Error())
+
+	require.Equal(t, CKR_GENERAL_ERROR, m.Initialize(cfg))
+	assert.Len(t, captured.refusals, 2, "a refusal that is logged again is counted again")
 }
 
 // TestInitialize_ConcurrentRefusalsLogTheirOwnCause: two refusals at the same
@@ -405,11 +449,11 @@ func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
 			cfg.AllowInsecureTransport = tt.allowInsecure
 			cfg.Timeout = time.Second
 
-			refusal := initRefusal(t, cfg, tt.rv)
-			require.ErrorIs(t, refusal, tt.cause)
-			assert.Contains(t, refusal.Error(), tt.host)
+			captured := initRefusal(t, cfg, tt.rv)
+			require.ErrorIs(t, captured.refusals[0], tt.cause)
+			assert.Contains(t, captured.refusals[0].Error(), tt.host)
 			for _, hidden := range []string{"alice", "secret", "opened"} {
-				assert.NotContains(t, refusal.Error(), hidden)
+				assert.NotContains(t, captured.text(), hidden)
 			}
 			assert.Equal(t, tt.target, cfg.Target, "the module dials the target as configured")
 		})
@@ -419,7 +463,7 @@ func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Target = "unix://" + filepath.Join(t.TempDir(), "a@b?c#d.sock")
 		cfg.Timeout = time.Second
-		assert.Contains(t, initRefusal(t, cfg, CKR_DEVICE_ERROR).Error(), cfg.Target)
+		assert.Contains(t, initRefusal(t, cfg, CKR_DEVICE_ERROR).refusals[0].Error(), cfg.Target)
 	})
 }
 
