@@ -30,6 +30,11 @@ type refusingKeyService struct{ calls int }
 
 var errKeyServiceDown = errors.New("key service down")
 
+func (r *refusingKeyService) GetKey(context.Context, string, string) (*transport.GetKeyResponse, error) {
+	r.calls++
+	return nil, errKeyServiceDown
+}
+
 func (r *refusingKeyService) Encrypt(context.Context, *transport.EncryptRequest) (*transport.EncryptResponse, error) {
 	r.calls++
 	return nil, errKeyServiceDown
