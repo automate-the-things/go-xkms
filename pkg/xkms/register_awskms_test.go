@@ -37,7 +37,10 @@ func init() {
 		backend:  BackendAWSKMS,
 		settings: map[string]interface{}{"region": "us-east-1"},
 		build: func(settings map[string]interface{}) (cloudFactoryConfig, error) {
-			cfg := awsKMSFactoryConfig(settings)
+			cfg, err := awsKMSFactoryConfig(settings)
+			if err != nil {
+				return cloudFactoryConfig{}, err
+			}
 			return cloudFactoryConfig{validate: cfg.Validate, keyStorage: cfg.KeyStorage, certStorage: cfg.CertStorage}, nil
 		},
 	})

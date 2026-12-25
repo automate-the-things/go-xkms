@@ -27,7 +27,6 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/azurekv"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -52,6 +51,9 @@ func init() {
 //   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
 //     checks that it is there; the keystore saves certificates elsewhere, see
 //     AutoConfig.BackendConfigs (optional, in memory if absent)
+//
+// A "key_storage" or "cert_storage" that is present but nil or of another type
+// fails with ErrInvalidBackendConfigValue.
 func newAzureKVKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
 	cfg, err := azureKVFactoryConfig(config)
 	if err != nil {
@@ -63,18 +65,15 @@ func newAzureKVKeyProvider(config map[string]interface{}) (types.KeyProvider, er
 // azureKVFactoryConfig builds the Azure Key Vault backend's configuration from
 // the settings map newAzureKVKeyProvider receives.
 func azureKVFactoryConfig(config map[string]interface{}) (*azurekv.Config, error) {
-	azConfig := &azurekv.Config{}
-
-	if ks, ok := config["key_storage"].(storage.Backend); ok {
-		azConfig.KeyStorage = ks
-	} else {
-		azConfig.KeyStorage = storage.New()
+	keyStorage, err := cloudStorage(config, BackendAzureKV, "key_storage")
+	if err != nil {
+		return nil, err
 	}
-	if cs, ok := config["cert_storage"].(storage.Backend); ok {
-		azConfig.CertStorage = cs
-	} else {
-		azConfig.CertStorage = storage.New()
+	certStorage, err := cloudStorage(config, BackendAzureKV, "cert_storage")
+	if err != nil {
+		return nil, err
 	}
+	azConfig := &azurekv.Config{KeyStorage: keyStorage, CertStorage: certStorage}
 
 	if vaultURL, ok := config["vault_url"].(string); ok {
 		azConfig.VaultURL = vaultURL

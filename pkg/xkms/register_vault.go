@@ -23,7 +23,6 @@ package xkms
 
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend/vault"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -51,25 +50,29 @@ func init() {
 //   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
 //     checks that it is there; the keystore saves certificates elsewhere, see
 //     AutoConfig.BackendConfigs (optional, in memory if absent)
+//
+// A "key_storage" or "cert_storage" that is present but nil or of another type
+// fails with ErrInvalidBackendConfigValue.
 func newVaultKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	return keyProvider(vault.NewBackend(vaultFactoryConfig(config)))
+	cfg, err := vaultFactoryConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return keyProvider(vault.NewBackend(cfg))
 }
 
 // vaultFactoryConfig builds the Vault backend's configuration from the
 // settings map newVaultKeyProvider receives.
-func vaultFactoryConfig(config map[string]interface{}) *vault.Config {
-	vaultConfig := &vault.Config{}
-
-	if ks, ok := config["key_storage"].(storage.Backend); ok {
-		vaultConfig.KeyStorage = ks
-	} else {
-		vaultConfig.KeyStorage = storage.New()
+func vaultFactoryConfig(config map[string]interface{}) (*vault.Config, error) {
+	keyStorage, err := cloudStorage(config, BackendVault, "key_storage")
+	if err != nil {
+		return nil, err
 	}
-	if cs, ok := config["cert_storage"].(storage.Backend); ok {
-		vaultConfig.CertStorage = cs
-	} else {
-		vaultConfig.CertStorage = storage.New()
+	certStorage, err := cloudStorage(config, BackendVault, "cert_storage")
+	if err != nil {
+		return nil, err
 	}
+	vaultConfig := &vault.Config{KeyStorage: keyStorage, CertStorage: certStorage}
 
 	if address, ok := config["address"].(string); ok {
 		vaultConfig.Address = address
@@ -96,5 +99,5 @@ func vaultFactoryConfig(config map[string]interface{}) *vault.Config {
 		vaultConfig.TLSKeyFile = keyFile
 	}
 
-	return vaultConfig
+	return vaultConfig, nil
 }
