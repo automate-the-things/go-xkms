@@ -95,10 +95,12 @@ a tenant with `ca.ErrTenantRequired`. See
 
 No API surface issues an EK certificate (go-xkms#2876).
 The REST route `POST /api/v1/ca/tcg/ek`, the gRPC method
-`KeystoreService/IssueEKCertificate`, the MCP tool `xkms.ca.tcg.issue-ek`,
-the `xkmsctl ca tcg issue-ek` command and the SDK's `IssueEKCertificate`
+`KeystoreService/IssueEKCertificate`, the MCP tool derived from it
+(`xkms_v1_KeystoreService_IssueEKCertificate`, internally
+`xkms.ca.tcg.issue-ek`), the `xkmsctl ca tcg issue-ek` command and the SDK's `IssueEKCertificate`
 were removed with no backward compatibility: the route answers 404, the RPC
-`Unimplemented` and the tool `-32601` (method not found). They already
+`Unimplemented`, and MCP `tools/list` omits the tool and `tools/call` answers
+`-32602` (invalid params, "tool not found"), as for any unknown tool. They already
 refused every call (go-xkms#2875), because the request carried no completed
 credential activation, which the CA requires before it issues an EK
 certificate (TCG EK Credential Profile v2.6 §2.2). EK certificates come only from
@@ -121,7 +123,7 @@ or by any registry alias for either, is refused with 403 / `PermissionDenied`
 / `ca.ErrAKProfileRefused` before any key is generated: AK and IAK
 certificates are issued only by device enrollment. One that selects the
 `tcg-ek` profile, by name or alias, is refused the same way with
-`ca.ErrTCGEKActivationRequired`: EK certificates come only from the paths
+`ca.ErrEKProfileRefused`: EK certificates come only from the paths
 named above.
 
 Device enrollment takes two calls. `EnrollDevice` returns `enrollment_id`,
