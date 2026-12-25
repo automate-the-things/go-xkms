@@ -118,6 +118,14 @@ type remoteKeyBackend struct {
 	cert     *x509.Certificate // the backend's copy of the certificate
 	adoptErr error             // what the next AdoptKey fails with, once
 	signErr  error             // what Signer fails with
+	getErr   error             // what GetKey fails with
+}
+
+func (b *remoteKeyBackend) GetCert(context.Context, string) (*x509.Certificate, error) {
+	if b.cert == nil {
+		return nil, xkms.ErrCertNotFound
+	}
+	return b.cert, nil
 }
 
 func (b *remoteKeyBackend) SaveCert(_ context.Context, _ string, cert *x509.Certificate) error {
@@ -131,6 +139,9 @@ func (b *remoteKeyBackend) DeleteCert(context.Context, string) error {
 }
 
 func (b *remoteKeyBackend) GetKey(context.Context, *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if b.getErr != nil {
+		return nil, b.getErr
+	}
 	if !b.record {
 		return nil, backendpkg.ErrKeyNotFound
 	}
