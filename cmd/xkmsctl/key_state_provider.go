@@ -38,11 +38,17 @@ the metadata, the key-encryption key never leaves go-xkms. Stored metadata is
 unwrapped under the key version it names, so rotating <key-id> in go-xkms
 needs no change to the stack.
 
-<key-id> must authenticate additional data, as an AES-GCM key does. Every new
-wrap is checked by decrypting it, so the caller needs permission to encrypt and
-to decrypt with <key-id>, also for the first state file. A key that does not
-authenticate the additional data, such as an RSA key, and stored metadata or a
-wrap without a key version are refused. Any refusal writes no keys and exits 1.
+go-xkms must name the algorithm of <key-id> as an authenticated symmetric
+cipher, as it does for an AES-GCM key in the software backend, in Azure Key
+Vault, and in Vault while go-xkms has the key's metadata. A key without a named
+algorithm is refused: symmetric keys in AWS KMS, GCP KMS and a TPM have none,
+and those in PKCS#11 are not found.
+
+Each run reads the description of <key-id> once and checks its new wrap by
+decrypting it, so the caller needs the permissions keys:get, keys:encrypt and
+keys:decrypt, also for the first state file. Reading the description does not
+count toward the key's usage limit. An RSA key, and stored metadata or a wrap
+without a key version, are refused. Any refusal writes no keys and exits 1.
 
 --data-key names the data key OpenTofu's aes_gcm method uses: AES-128-GCM,
 AES-192-GCM or AES-256-GCM (the default).

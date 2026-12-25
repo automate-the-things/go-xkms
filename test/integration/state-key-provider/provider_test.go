@@ -296,8 +296,8 @@ func useLegacyWrapServer(t *testing.T) {
 }
 
 // TestRSAKeyRefused checks that the provider itself refuses an RSA key, whose
-// encryption drops the additional data. By default xkmsd refuses the wrap
-// before that, so the server here allows it.
+// encryption drops the additional data. The server here allows that encryption,
+// so the refusal cannot be xkmsd's own.
 func TestRSAKeyRefused(t *testing.T) {
 	const tr = "rest"
 	useLegacyWrapServer(t)
