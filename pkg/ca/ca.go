@@ -2125,7 +2125,10 @@ func (ca *CA) configuresKey(cn string) bool {
 }
 
 // adoptExternalCAKey takes back a CA key held by a remote service (custody:
-// external) whose metadata record was lost, and returns it with ok true. It
+// external) that its backend reports as not found because its metadata record
+// was lost, and returns it with ok true. AWS KMS answers so. Azure Key Vault
+// and Google Cloud KMS keep the owner on the cloud key and find it without a
+// record: after a data wipe their key never gets here. It
 // returns ok false when the key is not external, the backend cannot adopt
 // keys, or the remote service holds no such key: the caller then treats the
 // key as missing. Any other failure, a remote key of another algorithm
@@ -2178,8 +2181,12 @@ func (ca *CA) getOrGenerateCAKey(ctx context.Context, attrs *types.KeyAttributes
 // or reported by the backend's create as ErrKeyAlreadyExists, was written
 // by another instance sharing the store since Init's preflight, and is
 // refused with ErrCAStateExists instead of being reused to sign a second
-// root certificate (go-xkms#3264). A key held externally whose record was
-// lost is still adopted.
+// root certificate (go-xkms#3264). After a data wipe that also holds for a
+// root key in Azure Key Vault or Google Cloud KMS (custody: external), which
+// the backend finds without a local record: it is taken back only when
+// ca.expected-root-spki pins it, through getPinnedCAKey. Only an external key
+// the backend reports as not found, as AWS KMS does once its metadata record
+// is lost, is adopted here without a pin (adoptExternalCAKey).
 func (ca *CA) createCAKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	key, _, err := ca.resolveOrGenerateCAKey(ctx, attrs, false)
 	return key, err
