@@ -16,6 +16,8 @@
 package audit
 
 import (
+	"bytes"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -106,6 +108,88 @@ func TestFileAuditLogger_FlushKeepsAFailedSync(t *testing.T) {
 
 	logger.logPath = path
 	assert.ErrorContains(t, logger.Flush(), "failed to sync")
+}
+
+// fillLogFile fills the log file of an idle logger up to left bytes below its
+// size limit, with nothing synced.
+func fillLogFile(t *testing.T, logger *FileAuditLogger, left int) {
+	t.Helper()
+	info, err := os.Stat(logger.logPath)
+	require.NoError(t, err)
+	fill := logger.config.MaxSizeMB<<20 - int(info.Size()) - left
+	logger.mu.Lock()
+	defer logger.mu.Unlock()
+	_, err = logger.writer.Write(bytes.Repeat([]byte("x"), fill))
+	require.NoError(t, err)
+}
+
+// A file is whole on disk when the writer rotates it out, also when only the
+// newline of an event no longer fits in it.
+func TestFileAuditLogger_FileIsSyncedBeforeItsRotation(t *testing.T) {
+	event := newTestAuditEvent()
+	data, err := DefaultCodec().Marshal(event)
+	require.NoError(t, err)
+	for name, left := range map[string]int{"the event does not fit": len(data) - 1, "its newline does not fit": len(data)} {
+		t.Run(name, func(t *testing.T) {
+			logger := newFlushTestLogger(t)
+			require.NoError(t, logger.Log(t.Context(), newTestAuditEvent()))
+			require.NoError(t, logger.Flush())
+			fillLogFile(t, logger, left)
+			var synced []os.FileInfo
+			logger.mu.Lock()
+			logger.syncFile = func(f *os.File) error {
+				info, err := f.Stat()
+				synced = append(synced, info)
+				return errors.Join(err, f.Sync())
+			}
+			logger.mu.Unlock()
+
+			require.NoError(t, logger.Log(t.Context(), event))
+			require.NoError(t, logger.Flush())
+
+			files, err := filepath.Glob(filepath.Join(filepath.Dir(logger.logPath), "audit-*.log"))
+			require.NoError(t, err)
+			require.Len(t, files, 1, "the file is rotated once")
+			rotated, err := os.Stat(files[0])
+			require.NoError(t, err)
+			logger.mu.Lock()
+			defer logger.mu.Unlock()
+			require.GreaterOrEqual(t, len(synced), 2)
+			require.True(t, os.SameFile(rotated, synced[len(synced)-2]), "the rotated file is synced")
+			assert.Equal(t, rotated.Size(), synced[len(synced)-2].Size(), "nothing is written to it after its sync")
+			current, err := os.Stat(logger.logPath)
+			require.NoError(t, err)
+			assert.True(t, os.SameFile(current, synced[len(synced)-1]), "Flush syncs the new file")
+		})
+	}
+}
+
+// A sync that fails before a rotation fails every later Flush, though the new
+// file can be synced, and the event is still written.
+func TestFileAuditLogger_FailedSyncBeforeRotationIsKept(t *testing.T) {
+	logger := newFlushTestLogger(t)
+	require.NoError(t, logger.Log(t.Context(), newTestAuditEvent()))
+	require.NoError(t, logger.Flush())
+	fillLogFile(t, logger, 1)
+	failed := false
+	logger.mu.Lock()
+	logger.syncFile = func(f *os.File) error {
+		if !failed {
+			failed = true
+			return errForcedWrite
+		}
+		return f.Sync()
+	}
+	logger.mu.Unlock()
+
+	require.NoError(t, logger.Log(t.Context(), newTestAuditEvent()))
+
+	assert.ErrorContains(t, logger.Flush(), errForcedWrite.Error())
+	assert.ErrorContains(t, logger.Flush(), errForcedWrite.Error())
+	written, err := os.ReadFile(logger.logPath)
+	require.NoError(t, err)
+	assert.Contains(t, string(written), string(EventCertificateIssued))
+	assert.NotContains(t, string(written), "xxx", "the event is in the new file")
 }
 
 // A Flush that passed the closed check just before Close ends, and writes
