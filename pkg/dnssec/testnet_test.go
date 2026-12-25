@@ -228,3 +228,24 @@ func (rc rcodeOnly) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	m.SetRcode(r, int(rc))
 	_ = w.WriteMsg(m)
 }
+
+// multiZone serves several zones from one address, as an authoritative server
+// that hosts a zone and a zone below it: a query is answered from the zone
+// nearest above its name, so a name in the lower zone is answered with no
+// referral from the upper one. A name in none of the zones is refused.
+type multiZone []*testZone
+
+func (mz multiZone) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
+	name := dns.CanonicalName(r.Question[0].Name)
+	var best *testZone
+	for _, z := range mz {
+		if dns.IsSubDomain(z.origin, name) && (best == nil || dns.CountLabel(z.origin) > dns.CountLabel(best.origin)) {
+			best = z
+		}
+	}
+	if best == nil {
+		rcodeOnly(dns.RcodeRefused).ServeDNS(w, r)
+		return
+	}
+	best.ServeDNS(w, r)
+}
