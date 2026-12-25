@@ -515,11 +515,11 @@ What happens depends on the entry point:
 
 - **`xkms.AutoInitialize`** (SDK embedders, xkey) fails closed. A
   `BackendConfigs` key or `DefaultBackend` naming an unregistered backend
-  returns `*xkms.FeatureNotCompiledError` (`pkg/xkms/auto.go:85-97`), whose
+  returns `*xkms.FeatureNotCompiledError` (`pkg/xkms/auto.go:102-115`), whose
   `Feature`, `Toggle` and `Tag` fields name the backend, its `WITH_*` toggle
   and its build tag (`pkg/xkms/errors_auto.go:35-49`); it matches
   `xkms.ErrFeatureNotCompiled` with `errors.Is`. `xkms.RequireBackend`
-  (`pkg/xkms/registry.go:223`) applies the same check to a direct factory
+  (`pkg/xkms/registry.go:239`) applies the same check to a direct factory
   lookup. The check covers any name with no registered factory: a
   misspelled `BackendConfigs` key, and a name registered with
   `xkms.RegisterBackend` but no factory (its `FeatureNotCompiledError` has
@@ -529,8 +529,8 @@ What happens depends on the entry point:
   does when the device is absent) fails closed too: `AutoInitialize`
   returns an error matching `xkms.ErrDefaultBackendNotFound` that wraps the
   backend's error and closes every provider it opened
-  (`pkg/xkms/auto.go:144-182`), and a default that is not among the loaded
-  backends is refused the same way (`pkg/xkms/auto.go:196-202`). It never
+  (`pkg/xkms/auto.go:161-194`), and a default that is not among the loaded
+  backends is refused the same way (`pkg/xkms/auto.go:213-220`). It never
   falls back to software: `ResolveDefaultBackend` runs only when no default
   is configured. A backend that is not the default and fails is skipped
   with a warning, and its provider closed if its factory succeeded. Tests:
@@ -581,13 +581,13 @@ path. `pkg/xkms.AutoInitialize` instead derives `KeyStorage` from
 caller that leaves `Datastore` nil and wants the tpm2 backend must set
 `key_storage` explicitly in `BackendConfigs`, or the backend factory returns
 an error. `AutoInitialize` skips it (logged, not fatal, like every other
-backend that fails to initialize at run time, `pkg/xkms/auto.go:150-158`)
+backend that fails to initialize at run time, `pkg/xkms/auto.go:167-176`)
 unless tpm2 is the configured `DefaultBackend`, in which case startup fails
 closed with `xkms.ErrDefaultBackendNotFound` as described above.
 
 `AutoInitialize` does **not** skip a backend whose key storage it cannot
 derive: when `storage.NewPrefixBackend` over `Datastore` fails, it returns
-`*xkms.BackendStorageError` (`pkg/xkms/auto.go:112-115`), which names the
+`*xkms.BackendStorageError` (`pkg/xkms/auto.go:156-159`), which names the
 backend and wraps the cause, and matches `xkms.ErrBackendStorageUnresolved`
 as well as the cause with `errors.Is` (`pkg/xkms/errors_auto.go:58-72`).
 
