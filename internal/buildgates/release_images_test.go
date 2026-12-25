@@ -3,6 +3,7 @@ package buildgates
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,7 +11,7 @@ import (
 )
 
 // go-xkms#3601: the GitHub release is public before its images are built,
-// and several releases lacked an image without anything naming it.
+// so a release can lack an image without anything naming it.
 // verify-release-assets must therefore ask the registry for both images at
 // the release's version, also when an earlier step of the job failed.
 func TestReleaseVerifiesItsImages(t *testing.T) {
@@ -28,6 +29,8 @@ func TestReleaseVerifiesItsImages(t *testing.T) {
 	var wf struct {
 		Env  map[string]string `yaml:"env"`
 		Jobs map[string]struct {
+			Needs needsList         `yaml:"needs"`
+			If    string            `yaml:"if"`
 			Env   map[string]string `yaml:"env"`
 			Steps []struct {
 				If              string            `yaml:"if"`
@@ -48,6 +51,16 @@ func TestReleaseVerifiesItsImages(t *testing.T) {
 	verify, ok := wf.Jobs["verify-release-assets"]
 	if !ok {
 		t.Fatalf("%s has no verify-release-assets job", path)
+	}
+	// The job waits for both image builds, and a failed one does not skip it:
+	// that is the run whose images are missing.
+	for _, job := range []string{"create-release", "build-docker", "build-docker-cli"} {
+		if !slices.Contains(verify.Needs, job) {
+			t.Errorf("verify-release-assets needs %v, want %s: the image check would not wait for it", verify.Needs, job)
+		}
+	}
+	if verify.If != "always()" {
+		t.Errorf("verify-release-assets if = %q, want always(): a failed image build would skip the image check", verify.If)
 	}
 	// The names checked are the names pushed.
 	for key, builder := range map[string]string{
