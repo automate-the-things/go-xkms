@@ -68,7 +68,7 @@ USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
 parameter (`pkg/api/rest/wire/signing_key.go:16`–`:30`). The gRPC methods
 are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1020`–`:1047`. MCP routes them in
-`pkg/api/mcp/server.go:555`–`:560`. The TypeScript SDK serves them as
+`pkg/api/mcp/server.go:562`–`:567`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
 Fields (JSON): a binding is `repository`, `key_id`, `backend` (omitted when

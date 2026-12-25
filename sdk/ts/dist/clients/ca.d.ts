@@ -1,6 +1,6 @@
 import type { HttpCore } from '../http.js';
 import type { EnrollDeviceRequest, EnrollDeviceResponse, GenerateCRLRequest, GenerateCRLResponse, GetCABundleResponse, GetCACertificateResponse, IsRevokedResponse, IssueAKCertificateRequest, IssueAKCertificateResponse, IssueCertificateRequest, IssueCertificateResponse, RevokeCertificateRequest, RevokeCertificateResponse, SignCSRRequest, SignCSRResponse, SignTCGCSRRequest, SignTCGCSRResponse } from '../types/ca.js';
-/** TrustedCA operations, including the TCG (TPM EK/AK/IDevID) surface. */
+/** TrustedCA operations, including the TCG (TPM AK/IDevID) surface. */
 export declare class CaClient {
     private readonly http;
     constructor(http: HttpCore);

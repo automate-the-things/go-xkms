@@ -34,7 +34,7 @@ import type {
 
 const BASE = '/api/v1/ca';
 
-/** TrustedCA operations, including the TCG (TPM EK/AK/IDevID) surface. */
+/** TrustedCA operations, including the TCG (TPM AK/IDevID) surface. */
 export class CaClient {
   constructor(private readonly http: HttpCore) {}
 

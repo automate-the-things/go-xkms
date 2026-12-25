@@ -99,9 +99,9 @@ The route helpers prepend `/api/v1` (`routes.go:167`).
 | POST | `/ca/offline/import` |
 | POST | `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
 
-The standalone AK certificate route is disabled (`routes.go:375`). Without a
+The standalone AK certificate route is disabled (`routes.go:374`). Without a
 configured CA, `/ca/bundle` falls back to the generic bundle handler
-(`routes.go:363`, `:380`).
+(`routes.go:363`, `:379`).
 
 ### `/api/v1` — PIN, PIV, bootstrap, credentials
 
