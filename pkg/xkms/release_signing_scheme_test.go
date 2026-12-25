@@ -37,6 +37,10 @@ func TestSignatureFromKey_HoldsTheRequestedRSAScheme(t *testing.T) {
 	require.NoError(t, err)
 	pssMaxSalt, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto})
 	require.NoError(t, err)
+	// Shorter than the hash: the module caps the automatic length at the hash
+	// length, so only an explicit one differs from it in every FIPS mode.
+	pssShortSalt, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: 20})
+	require.NoError(t, err)
 
 	pssEqualsHash := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash}
 	pssAuto := &rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthAuto}
@@ -47,5 +51,5 @@ func TestSignatureFromKey_HoldsTheRequestedRSAScheme(t *testing.T) {
 
 	require.False(t, signatureFromKey(&key.PublicKey, digest[:], pkcs1, pssEqualsHash), "PKCS#1 v1.5 where PSS was asked")
 	require.False(t, signatureFromKey(&key.PublicKey, digest[:], pssHashSalt, crypto.SHA256), "PSS where PKCS#1 v1.5 was asked")
-	require.False(t, signatureFromKey(&key.PublicKey, digest[:], pssMaxSalt, pssEqualsHash), "PSS with another salt length")
+	require.False(t, signatureFromKey(&key.PublicKey, digest[:], pssShortSalt, pssEqualsHash), "PSS with another salt length")
 }
