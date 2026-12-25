@@ -8,6 +8,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
@@ -96,6 +97,10 @@ func TestCheckSharedPasswordOwnership_TenantAdminAllowed(t *testing.T) {
 // provisioned tenant seeds no Owner role, so the Owner first boot seeds in
 // the system tenant is the one that holds the permission.
 func TestCheckSharedPasswordOwnership_OwnerRefused(t *testing.T) {
+	// In FIPS mode go-qrdb separates duties and the Owner role grants nothing.
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	s := newSharedOverrideNode(t)
 	ctx := bobCtx(qrdbsdk.SystemTenantID, s.roleID(t, qrdbsdk.SystemTenantID, qrdbsdk.RoleNameOwner))
 	require.NoError(t, s.authz.Authorize(ctx, auth.GetIdentity(ctx),

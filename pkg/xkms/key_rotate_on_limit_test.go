@@ -12,6 +12,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 )
 
 // rotateOnLimitService is a scheduler-ready service with an AES-GCM key
@@ -43,7 +44,7 @@ func encryptOnce(t *testing.T, svc *XKMSService, keyID string) *transport.Encryp
 
 func decryptOf(svc *XKMSService, keyID string, enc *transport.EncryptResponse) error {
 	_, err := svc.Decrypt(ctxFor(""), &transport.DecryptRequest{
-		Backend: "software", KeyID: keyID, Ciphertext: enc.Ciphertext, Nonce: enc.Nonce, Tag: enc.Tag, KeyVersion: enc.KeyVersion,
+		Backend: "software", KeyID: keyID, Ciphertext: enc.Ciphertext, Nonce: enc.Nonce, Tag: enc.Tag, GCMNonceMode: enc.GCMNonceMode, KeyVersion: enc.KeyVersion,
 	})
 	return err
 }
@@ -56,6 +57,9 @@ func decryptOf(svc *XKMSService, keyID string, enc *transport.EncryptResponse) e
 func TestRotateOnLimit_CrossingMarksDueOnceAndTheTickRotates(t *testing.T) {
 	for _, keyID := range []string{"aead", "chacha"} {
 		t.Run(keyID, func(t *testing.T) {
+			if keyID == "chacha" && !fipstest.OutsideFIPS(t) {
+				return
+			}
 			svc := rotateOnLimitService(t)
 			_, err := svc.SetKeySafety(ctxFor(""), &transport.SetKeySafetyRequest{Backend: "software", KeyID: keyID, MaxOperations: 20})
 			require.NoError(t, err)
@@ -115,6 +119,9 @@ func TestRotateOnLimit_CrossingMarksDueOnceAndTheTickRotates(t *testing.T) {
 // limit above 2^32 is accepted and rotates on its threshold, and the
 // AES-GCM one is refused.
 func TestRotateOnLimit_ChaCha20Poly1305LimitsPerRFC8439(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	svc := rotateOnLimitService(t)
 	over := uint64(keypolicy.MaxGCMInvocations) + 1
 	_, err := svc.SetKeySafety(ctxFor(""), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: over})
