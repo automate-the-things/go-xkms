@@ -11,17 +11,17 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package trustedca provides the main entry point for the Trusted CA library.
+// Package client provides the main entry point for the Trusted CA library.
 // It integrates ACME server functionality with multi-tenant support, using
 // go-qrdb for storage, and go-qrdb for authentication.
 //
 // Usage:
 //
-//	tca, err := trustedca.New(
-//	    trustedca.WithQRDB(datastore.Client()),
-//	    trustedca.WithAuthClient(authClient),
-//	    trustedca.WithConfig(config),
-//	    trustedca.WithMultiTenant(),
+//	tca, err := client.New(
+//	    client.WithQRDB(datastore.Client()),
+//	    client.WithAuthClient(authClient),
+//	    client.WithConfig(config),
+//	    client.WithMultiTenant(),
 //	)
 //	tca.Serve(ctx)
 package client
@@ -102,8 +102,8 @@ type TrustedCA struct {
 	// Tenant rate limiting (#886): the per-tenant overall admission-control
 	// quota, shared across every account belonging to the same tenant.
 	// Meaningful only when multiTenant is true; zero (the default) leaves it
-	// disabled, matching rateLimitRequests/rateLimitInterval's own
-	// no-default, explicit-opt-in convention (WithRateLimit / WithTenantRateLimit).
+	// disabled until WithTenantRateLimit sets it, unlike the per-client limit
+	// above, which New defaults to 20 requests per second (WithRateLimit).
 	tenantRateLimitRequests int
 	tenantRateLimitInterval time.Duration
 	tenantRateLimiter       *server.TenantRateLimiter
