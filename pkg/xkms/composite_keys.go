@@ -16,10 +16,14 @@ package xkms
 import (
 	"context"
 	"crypto"
+	"crypto/rand"
 	"crypto/x509"
+	"errors"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/opaque"
+	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -242,23 +246,167 @@ func (c *compositeBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes
 	return keys, nil
 }
 
-// RotateKey replaces an existing key with a newly generated key.
-// This operation atomically deletes the old key and generates a new one
-// with the same attributes.
+// RotateKey replaces an existing key with a newly generated key that has the
+// same attributes.
 //
-// Returns the newly generated key wrapped in an OpaqueKey.
+// Whatever can be refused is refused while the old key is still there: a key
+// kind the provider cannot generate or delete, an unsupported algorithm, and a
+// key bound to a PIV slot. A provider whose own rotation keeps the old key when it fails
+// (see rotatesInPlace) then rotates the key itself. For every other provider a
+// key with the same attributes is first generated under a temporary name and
+// removed again, and only when that worked is the old key deleted and the new
+// one generated under its name.
+//
+// That last step is not atomic: a provider can neither rename a key nor
+// generate over an existing one. The old key is lost if the provider fails, or
+// the process ends, between the delete and the generate that follows it.
+//
+// Returns the newly generated key wrapped in an OpaqueKey, or the provider's
+// types.SymmetricKey for a symmetric key.
 func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	if attrs == nil {
 		return nil, ErrInvalidKeyAttributes
 	}
+	if err := c.checkRotation(attrs); err != nil {
+		return nil, err
+	}
+	if rotatesInPlace(c.backend.Type(), attrs.IsSymmetric()) {
+		return c.rotateInPlace(ctx, attrs)
+	}
 
-	// Handle symmetric keys first
+	if err := c.proveGeneration(ctx, attrs); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	// From the delete on, the caller's cancellation or deadline must not
+	// stop the rotation: between the delete and the generate there is no key.
+	ctx = context.WithoutCancel(ctx)
+	if err := c.DeleteKey(ctx, attrs); err != nil {
+		return nil, &ErrKeyOperation{Operation: "delete old key during rotation", Err: err}
+	}
+	return c.generateForRotation(ctx, attrs)
+}
+
+// checkRotation reports why the key attrs names cannot be rotated, as far as
+// that can be known without asking the provider to do anything.
+func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 	if attrs.IsSymmetric() {
-		// Delete the old key
-		if err := c.DeleteKey(ctx, attrs); err != nil {
-			return nil, &ErrKeyOperation{Operation: "delete old key during rotation", Err: err}
+		if _, ok := c.backend.(types.SymmetricKeyProvider); !ok {
+			return ErrSymmetricNotSupported
 		}
-		// Generate a new symmetric key
+		// DeleteKey on a PKCS#11 token removes key pairs, not secret keys,
+		// so neither the old key nor a temporary one could be removed.
+		if c.backend.Type() == types.BackendTypePKCS11 {
+			return &ErrKeyOperation{Operation: "rotate symmetric key", KeyID: attrs.CN, Err: backend.ErrOperationNotSupported}
+		}
+	} else {
+		switch attrs.KeyAlgorithm {
+		case x509.RSA, x509.ECDSA, x509.Ed25519:
+		default:
+			return ErrUnsupportedKeyAlgorithm
+		}
+	}
+
+	// On a PIV token a key's place is its slot, whatever its name. A key
+	// under a temporary name would land on the old key.
+	if token, ok := c.backend.(interface{ SlotModel() pivcert.SlotModel }); ok && token.SlotModel() != nil {
+		return &ErrKeyOperation{Operation: "rotate key in a PIV slot", KeyID: attrs.CN, Err: backend.ErrOperationNotSupported}
+	}
+	return nil
+}
+
+// rotatesInPlace reports whether the provider's own RotateKey makes a new
+// version of the key under its name and leaves the old one alone when it
+// fails. The other providers delete the old key first, or do not rotate.
+//
+// AWS KMS rotates only symmetric keys. Azure Key Vault holds a symmetric key
+// as a secret, which its key rotation does not reach.
+func rotatesInPlace(provider types.BackendType, symmetric bool) bool {
+	switch provider {
+	case types.BackendTypeGCPKMS, types.BackendTypeVault:
+		return true
+	case types.BackendTypeAWSKMS:
+		return symmetric
+	case types.BackendTypeAzureKV:
+		return !symmetric
+	default:
+		return false
+	}
+}
+
+// rotateInPlace has the provider rotate the key and returns the new version.
+func (c *compositeBackend) rotateInPlace(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	// The provider's rotation addresses the key by name only, so a name this
+	// keystore does not hold is refused here.
+	if _, err := c.storedKey(ctx, attrs); err != nil {
+		return nil, err
+	}
+	if err := c.backend.RotateKey(ctx, attrs); err != nil {
+		return nil, &ErrKeyOperation{Operation: "rotate key", Err: err}
+	}
+	return c.storedKey(ctx, attrs)
+}
+
+// storedKey returns the key attrs names, symmetric or not.
+func (c *compositeBackend) storedKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if !attrs.IsSymmetric() {
+		return c.GetKey(ctx, attrs)
+	}
+	symBackend, ok := c.backend.(types.SymmetricKeyProvider)
+	if !ok {
+		return nil, ErrSymmetricNotSupported
+	}
+	key, err := symBackend.GetSymmetricKey(ctx, attrs)
+	if err != nil {
+		return nil, &ErrKeyOperation{Operation: "get key", Err: err}
+	}
+	return key, nil
+}
+
+// proveGeneration generates a key with the attributes of attrs under a
+// temporary name and deletes it again, so a provider that cannot generate the
+// key says so while the old one still exists. The temporary key is deleted
+// when the generation failed too: a provider may store a key and then fail.
+func (c *compositeBackend) proveGeneration(ctx context.Context, attrs *types.KeyAttributes) error {
+	temporary := *attrs
+	temporary.CN = attrs.CN + "-rotating-" + strings.ToLower(rand.Text())
+	temporary.PIVSlot = ""
+	if attrs.TPMAttributes != nil {
+		// The persistent handle is the old key's place in the TPM.
+		tpmAttrs := *attrs.TPMAttributes
+		tpmAttrs.PersistentHandle = 0
+		temporary.TPMAttributes = &tpmAttrs
+	}
+	if !attrs.IsSymmetric() {
+		// Nothing has this name yet. A provider that finds a key under it
+		// goes by a configured slot and not by the name, and would generate
+		// the temporary key over the old one.
+		if _, err := c.backend.GetKey(ctx, &temporary); err == nil {
+			return &ErrKeyOperation{Operation: "rotate key that is not found by name", KeyID: attrs.CN, Err: backend.ErrOperationNotSupported}
+		}
+	}
+
+	_, genErr := c.generateForRotation(ctx, &temporary)
+	// A cancelled caller must not leave the temporary key behind.
+	delErr := c.DeleteKey(context.WithoutCancel(ctx), &temporary)
+	if delErr != nil {
+		delErr = &ErrKeyOperation{Operation: "delete temporary key during rotation", KeyID: temporary.CN, Err: delErr}
+	}
+	if genErr != nil {
+		if delErr == nil || errors.Is(delErr, backend.ErrKeyNotFound) {
+			return genErr
+		}
+		return errors.Join(genErr, delErr)
+	}
+	return delErr
+}
+
+// generateForRotation generates the key attrs describes.
+func (c *compositeBackend) generateForRotation(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if attrs.IsSymmetric() {
 		symBackend, ok := c.backend.(types.SymmetricKeyProvider)
 		if !ok {
 			return nil, ErrSymmetricNotSupported
@@ -269,13 +417,6 @@ func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttrib
 		}
 		return key, nil
 	}
-
-	// Delete the old key
-	if err := c.DeleteKey(ctx, attrs); err != nil {
-		return nil, &ErrKeyOperation{Operation: "delete old key during rotation", Err: err}
-	}
-
-	// Generate a new key based on the algorithm
 	switch attrs.KeyAlgorithm {
 	case x509.RSA:
 		return c.GenerateRSA(ctx, attrs)
