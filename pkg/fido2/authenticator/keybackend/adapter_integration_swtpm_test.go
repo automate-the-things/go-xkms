@@ -16,11 +16,10 @@
 // Package keybackend — swtpm backend integration tests.
 //
 // Registers a tpm2 BackendType entry in the TestAllBackends_* matrix that runs
-// against a REAL ephemeral swtpm exposed as a unix-socket device (the
-// fido2-hardware docker-compose starts swtpm with --create-ek-cert on a unix
-// socket; the test opens it via TPM_DEVICE, default /tmp/swtpm/swtpm.sock, the
-// same way real hardware is opened). It NEVER opens the host /dev/tpmrm0 and
-// NEVER uses the in-process MS simulator.
+// against a REAL ephemeral swtpm exposed as a unix-socket device
+// (make test-keybackend-swtpm starts it; the test opens it via TPM_DEVICE,
+// default /tmp/swtpm/swtpm.sock, the same way real hardware is opened). It
+// NEVER opens the host /dev/tpmrm0 and NEVER uses the in-process MS simulator.
 //
 // The swtpm is provisioned exactly ONCE per test binary (provisioning RSA EK/
 // SSRK/PlatformSRK/IAK is expensive — tens of seconds — so doing it per subtest
@@ -53,8 +52,8 @@ func init() {
 	})
 }
 
-// swtpmDevice returns the swtpm unix-socket device path the integration
-// container exposes (set by fido2-hardware-entrypoint.sh). xkms opens this
+// swtpmDevice returns the swtpm unix-socket device path
+// make test-keybackend-swtpm sets. xkms opens this
 // exactly like a real hardware TPM device (a ".sock" device is served via
 // linuxudstpm) — no TCP, no in-process simulator.
 func swtpmDevice() string {
@@ -65,14 +64,14 @@ func swtpmDevice() string {
 }
 
 // requireSwtpm fails the tpm2 entry when no swtpm device socket is present.
-// swtpm is a software TPM started by the integration container entrypoint, so
+// swtpm is a software TPM started by make test-keybackend-swtpm, so
 // a missing socket is an environment fault that must be reported rather than
 // silently dropping the whole TPM2 matrix.
 func requireSwtpm(t *testing.T) {
 	t.Helper()
 	if _, err := os.Stat(swtpmDevice()); err != nil {
-		t.Fatalf("swtpm device %s not present: %v; start swtpm or run this suite "+
-			"via the devcontainer (make integration-test)", swtpmDevice(), err)
+		t.Fatalf("swtpm device %s not present: %v; run this suite "+
+			"with make test-keybackend-swtpm", swtpmDevice(), err)
 	}
 }
 
