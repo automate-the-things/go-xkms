@@ -330,7 +330,7 @@ with its own error:
 
 The ACME finalize handler first binds the request's key to the attested key with
 `BindCSRKeyIn`, the gate every format shares, and then runs `VerifyPossessionCSR`
-for every `dice` record (`pkg/acme/server/handlers/device_attest.go:262-298`,
+for every `dice` record (`pkg/acme/server/handlers/device_attest.go:271-307`,
 called from `order_finalize.go:974`). A refusal is `badCSR`.
 
 A consequence of the identifier check: a `dice` order names one device and

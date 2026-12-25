@@ -40,6 +40,14 @@ func TestBuildAttestationFormats(t *testing.T) {
 		assert.Equal(t, want, class)
 	}
 
+	// A Releaser may be given this registry: no format a device enrols with
+	// is a release target of attested key release.
+	for _, name := range reg.Names() {
+		entry, err := reg.Lookup(name)
+		require.NoError(t, err)
+		assert.False(t, entry.ReleaseTarget, name)
+	}
+
 	launch := appraisal.LaunchLogEntry().Name
 	assert.True(t, reg.StartsAtBoot(launch), "the launch log starts at boot")
 	assert.True(t, reg.RecordsExceptions(launch), "the launch log records exceptions")

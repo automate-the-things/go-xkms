@@ -103,6 +103,12 @@ type Entry struct {
 	// without one is known by name and class, and Verify refuses its
 	// evidence with ErrNoVerifier.
 	Verifier Verifier
+	// ReleaseTarget declares that a protected key may be released to a
+	// workload that proves itself with this format's evidence
+	// (pkg/keyrelease). It is false unless the entry says so: a format
+	// whose devices only enrol or are appraised is never a target. An
+	// entry that sets it needs a Verifier.
+	ReleaseTarget bool
 }
 
 // The registry's refusals. Each is returned inside an *Error that names the
@@ -112,7 +118,7 @@ var (
 	ErrUnknownFormat = errors.New("format: not registered")
 	// ErrInvalidEntry: the entry lacks its name or class, or declares a
 	// claim the manifest claims registry does not know or allow under the
-	// declared class.
+	// declared class, or is a release target without a verifier.
 	ErrInvalidEntry = errors.New("format: invalid entry")
 	// ErrNoClaimDeclarations: the entry declares no manifest claims.
 	ErrNoClaimDeclarations = errors.New("format: entry declares no manifest claims")
@@ -172,8 +178,12 @@ func NewRegistry() *Registry {
 // (ErrInvalidEntry), without claim declarations (ErrNoClaimDeclarations), with
 // a claim the manifest claims registry does not know or allow under the
 // declared class (ErrInvalidEntry), with a root purpose that is blank or
-// "reference-signer" (ErrInvalidEntry), and a format already registered
+// "reference-signer" (ErrInvalidEntry), that is a release target without a
+// verifier (ErrInvalidEntry), and a format already registered
 // (ErrClassConflict under another class, ErrDuplicateFormat otherwise).
+// Registering the same format and class again is refused, not ignored: two
+// verifiers cannot be compared, so the caller learns that its entry is not
+// the one in use. The first registration stands.
 func (r *Registry) Register(e Entry) error {
 	if strings.TrimSpace(string(e.Name)) == "" {
 		return &Error{Format: e.Name, Err: ErrInvalidEntry, Detail: "the name is blank"}
@@ -201,6 +211,9 @@ func (r *Registry) Register(e Entry) error {
 		if purpose == referenceSignerPurpose {
 			return &Error{Format: e.Name, Err: ErrInvalidEntry, Detail: fmt.Sprintf("%q is the kind of a pinned reference signer key, not a root purpose", purpose)}
 		}
+	}
+	if e.ReleaseTarget && e.Verifier == nil {
+		return &Error{Format: e.Name, Err: ErrInvalidEntry, Detail: "a release target has no verifier"}
 	}
 	e.Claims = maps.Clone(e.Claims)
 	e.RootPurposes = slices.Clone(e.RootPurposes)

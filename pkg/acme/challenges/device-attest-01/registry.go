@@ -571,8 +571,9 @@ func notAuthorized(reason error) error {
 // is the finalization's RegistrySnapshot, so the possession request and the
 // registration are checked against the same record while the verifier keeps
 // the authorization decision; a nil record lets the verifier read the
-// registry. A format that is not anchored in the registry has nothing to
-// confirm.
+// registry. Only "dice" evidence is anchored in the registry, so any other
+// format, one a deployment registers included, has nothing to confirm and the
+// registry is not asked.
 func (v *VerifiedAttestation) ConfirmRegistration(ctx context.Context, verifier AttestationVerifier, record *ProvisionedDevice) error {
 	if v == nil {
 		return ErrNoVerifiedAttestation
@@ -598,8 +599,9 @@ func (v *VerifiedAttestation) ConfirmRegistration(ctx context.Context, verifier 
 // ApplicationReference returns, for FormatDICE, the application reference
 // the device's provisioning record registers, re-read from verifier's
 // registry: the value VerifyPossessionCSR compares the request's
-// application evidence with. It is nil for FormatTPM and for a device
-// registered without one that the policy admits.
+// application evidence with. It is nil, without a registry read, for any
+// other format, and nil for a device registered without one that the policy
+// admits.
 func (v *VerifiedAttestation) ApplicationReference(ctx context.Context, verifier AttestationVerifier) ([]byte, error) {
 	if v == nil {
 		return nil, ErrNoVerifiedAttestation
@@ -622,7 +624,8 @@ func (v *VerifiedAttestation) ApplicationReference(ctx context.Context, verifier
 // record from verifier's registry once. A finalization checks the possession
 // request (ApplicationReferenceIn) and the registration (ConfirmRegistration)
 // against this one record, so a registry change between two reads cannot
-// authorize evidence no single record does. It is nil for FormatTPM.
+// authorize evidence no single record does. It is nil, without a registry
+// read, for any other format.
 func (v *VerifiedAttestation) RegistrySnapshot(ctx context.Context, verifier AttestationVerifier) (*ProvisionedDevice, error) {
 	if v == nil {
 		return nil, ErrNoVerifiedAttestation
@@ -644,7 +647,8 @@ func (v *VerifiedAttestation) RegistrySnapshot(ctx context.Context, verifier Att
 // ApplicationReferenceIn is ApplicationReference selected from record, a
 // RegistrySnapshot: verifier's RegisteredApplicationReference decides it from
 // that record, so a verifier that refuses the device refuses it on the same
-// snapshot the finalization confirms the key against.
+// snapshot the finalization confirms the key against. It is nil for any
+// format but FormatDICE, whatever record is.
 func (v *VerifiedAttestation) ApplicationReferenceIn(ctx context.Context, verifier AttestationVerifier, record *ProvisionedDevice) ([]byte, error) {
 	if v == nil {
 		return nil, ErrNoVerifiedAttestation
