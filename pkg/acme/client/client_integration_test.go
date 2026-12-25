@@ -27,6 +27,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -43,6 +44,7 @@ import (
 
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
 
 // fullACMEMockServer is a complete ACME server mock for integration testing
@@ -59,6 +61,12 @@ type fullACMEMockServer struct {
 	challenges     map[string]*mockChallenge
 	certificates   map[string][]byte
 	finalizeCSRs   [][]byte
+
+	// endorseBegins counts endorse-01 EK credential activation begin steps,
+	// endorseRefused the endorse-01 answers refused for carrying no
+	// completed activation.
+	endorseBegins  int
+	endorseRefused int
 
 	// Test control
 	orderStatusOverride string
@@ -171,6 +179,12 @@ func (m *fullACMEMockServer) handleNewNonce(w http.ResponseWriter, r *http.Reque
 func (m *fullACMEMockServer) handleNewAccount(w http.ResponseWriter, r *http.Request) {
 	m.logRequest(r.Method, r.URL.Path)
 	m.setHeaders(w)
+
+	// An onlyReturnExisting lookup answers 200 with the account already
+	// registered (RFC 8555 §7.3.1); anything else registers one (201).
+	if m.lookupExistingAccount(w, r) {
+		return
+	}
 
 	accountID := fmt.Sprintf("account-%d", time.Now().UnixNano())
 	accountURL := m.Server.URL + "/acme/account/" + accountID
@@ -376,6 +390,12 @@ func (m *fullACMEMockServer) handleChallenge(w http.ResponseWriter, r *http.Requ
 
 	m.mu.Lock()
 	chal, exists := m.challenges[chalID]
+	if exists && r.Method == http.MethodPost && chal.Type == "endorse-01" {
+		if m.answerEndorse01(w, r, chal) {
+			m.mu.Unlock()
+			return
+		}
+	}
 	if exists && r.Method == http.MethodPost {
 		// Mark challenge as processing -> valid
 		chal.Status = "valid"
@@ -413,6 +433,97 @@ func (m *fullACMEMockServer) handleChallenge(w http.ResponseWriter, r *http.Requ
 		"token":  chal.Token,
 		"status": status,
 	})
+}
+
+// lookupExistingAccount answers a new-account request whose payload sets
+// onlyReturnExisting with the registered account, and reports whether it did.
+func (m *fullACMEMockServer) lookupExistingAccount(w http.ResponseWriter, r *http.Request) bool {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return true
+	}
+	var jws struct {
+		Payload string `json:"payload"`
+	}
+	var request struct {
+		OnlyReturnExisting bool `json:"onlyReturnExisting"`
+	}
+	if json.Unmarshal(body, &jws) != nil {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(jws.Payload)
+	if err != nil || json.Unmarshal(raw, &request) != nil || !request.OnlyReturnExisting {
+		return false
+	}
+	m.mu.RLock()
+	var accountID string
+	for id := range m.accounts {
+		accountID = id
+	}
+	m.mu.RUnlock()
+	if accountID == "" {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"type": "urn:ietf:params:acme:error:accountDoesNotExist"})
+		return true
+	}
+	accountURL := m.Server.URL + "/acme/account/" + accountID
+	w.Header().Set("Location", accountURL)
+	w.WriteHeader(http.StatusOK)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "valid",
+		"contact": []string{"mailto:test@example.com"},
+		"orders":  accountURL + "/orders",
+	})
+	return true
+}
+
+// answerEndorse01 runs endorse-01 as the server does (#2875): the begin step
+// gets an EK credential challenge and the challenge stays pending; a
+// POST-as-GET reads it; only the completion carrying the activated secret
+// validates it, and any other answer is refused. It reports whether it wrote
+// the response; false lets the completion validate the challenge.
+func (m *fullACMEMockServer) answerEndorse01(w http.ResponseWriter, r *http.Request, chal *mockChallenge) bool {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return true
+	}
+	var jws struct {
+		Payload string `json:"payload"`
+	}
+	_ = json.Unmarshal(body, &jws)
+	if jws.Payload == "" {
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"type": chal.Type, "url": chal.URL, "token": chal.Token, "status": chal.Status,
+		})
+		return true
+	}
+	payload := jwsPayload(body)
+	if payload["activationKey"] != "" {
+		m.endorseBegins++
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"type": chal.Type, "url": chal.URL, "token": chal.Token, "status": "pending",
+			"ekActivation": map[string]string{
+				"challengeId":     endorseFakeChallengeID,
+				"credentialBlob":  base64.RawURLEncoding.EncodeToString([]byte("blob")),
+				"encryptedSecret": base64.RawURLEncoding.EncodeToString([]byte("seed")),
+			},
+		})
+		return true
+	}
+	if m.endorseBegins == 0 || payload["challengeId"] != endorseFakeChallengeID ||
+		payload["secret"] != base64.RawURLEncoding.EncodeToString([]byte(endorseFakeSecret)) {
+		m.endorseRefused++
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"type":   "urn:ietf:params:acme:error:unauthorized",
+			"detail": "endorse-01 requires EK credential activation",
+		})
+		return true
+	}
+	return false
 }
 
 func (m *fullACMEMockServer) handleFinalize(w http.ResponseWriter, r *http.Request) {
@@ -812,8 +923,8 @@ func TestClient_RequestEndorsementKeyCertificate_FullFlow(t *testing.T) {
 	_, err := client.RegisterAccount()
 	require.NoError(t, err)
 
-	// Create TPM mock
-	tpm := newIntegrationTPM(t)
+	// Create TPM mock: it answers the server's EK credential challenge.
+	tpm := &activatingIntegrationTPM{integrationTPM: newIntegrationTPM(t)}
 
 	// Configure endorsement
 	config := &EnrollmentConfig{
@@ -828,6 +939,13 @@ func TestClient_RequestEndorsementKeyCertificate_FullFlow(t *testing.T) {
 	cert, err := client.RequestEndorsementKeyCertificate(ctx, config)
 	require.NoError(t, err)
 	assert.NotNil(t, cert)
+
+	// Both activation steps ran, and the server refused nothing.
+	server.mu.RLock()
+	begins, refused := server.endorseBegins, server.endorseRefused
+	server.mu.RUnlock()
+	assert.Equal(t, 1, begins)
+	assert.Equal(t, 0, refused)
 
 	// The certificate request asks for the TPM's manufacturer code to be
 	// recorded, in the subjectAltName directoryName the CA reads it from.
@@ -884,6 +1002,56 @@ func TestClient_RequestEndorsementKeyCertificate_ManufacturerUnavailable(t *test
 	require.ErrorAs(t, err, &caErr)
 	assert.Equal(t, caerrors.BadCSR, caErr.Type)
 	assert.NotContains(t, server.requestLog, "POST /acme/new-order")
+}
+
+// activatingIntegrationTPM is an integrationTPM that answers the mock
+// server's EK credential challenge with the secret it expects.
+type activatingIntegrationTPM struct {
+	*integrationTPM
+}
+
+func (a *activatingIntegrationTPM) AnswerEKActivation(begin func([]byte) (*tpm2.CredentialChallenge, error)) ([]byte, error) {
+	challenge, err := begin([]byte("integration-activation-key"))
+	if err != nil {
+		return nil, err
+	}
+	if string(challenge.CredentialBlob) != "blob" || string(challenge.EncryptedSecret) != "seed" {
+		return nil, errors.New("unexpected credential challenge")
+	}
+	return []byte(endorseFakeSecret), nil
+}
+
+// TestClient_RequestEndorsementKeyCertificate_NoActivationRefused: a TPM
+// that cannot run EK credential activation gets no EK certificate; the
+// client never answers the challenge with an empty payload, and nothing is
+// finalized.
+func TestClient_RequestEndorsementKeyCertificate_NoActivationRefused(t *testing.T) {
+	server := newFullACMEMockServer(t)
+	defer server.Close()
+
+	client := createRealClientWithMockServer(t, server)
+	defer func() { _ = client.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	_, err := client.RegisterAccount()
+	require.NoError(t, err)
+
+	cert, err := client.RequestEndorsementKeyCertificate(ctx, &EnrollmentConfig{
+		Challenge: "endorse-01",
+		IPAddress: "192.168.1.1",
+		Port:      "19994",
+		TPMModule: newIntegrationTPM(t),
+		Timeout:   10 * time.Second,
+	})
+	assert.Nil(t, cert)
+	require.ErrorIs(t, err, ErrEKActivationUnsupported)
+
+	server.mu.RLock()
+	defer server.mu.RUnlock()
+	assert.Empty(t, server.finalizeCSRs)
+	assert.Zero(t, server.endorseBegins)
 }
 
 // manufacturerlessTPM is a TPM whose fixed properties cannot be read.

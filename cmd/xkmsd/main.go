@@ -99,9 +99,21 @@ func runProcess() int {
 // count to prove the goroutine does not outlive run.
 var liveReloaders atomic.Int32
 
-// newServer is server.New; the daemon lifecycle tests wrap it to shape the
-// boot failure the real node returns.
-var newServer = server.New
+// newServer starts xkmsd through server.StartHostNode, the one start path
+// xkmsd shares with every host that embeds go-xkms (row host-node, #3547);
+// the daemon lifecycle tests wrap it to shape the boot failure the real node
+// returns.
+var newServer = startHostNode
+
+// startHostNode hands cfg and opts to server.StartHostNode and returns the
+// composed server.
+func startHostNode(cfg *config.Config, opts ...server.Option) (*server.Server, error) {
+	hn, err := server.StartHostNode(server.HostNodeConfig{Config: cfg, Options: opts})
+	if err != nil {
+		return nil, err
+	}
+	return hn.Server, nil
+}
 
 func run() int {
 	// Check for subcommands before parsing global flags.
@@ -172,7 +184,8 @@ func run() int {
 	logger.Info("Configuration loaded successfully",
 		slog.Any("backends", cfg.GetEnabledBackends()),
 		slog.String("default_backend", string(cfg.Default)),
-		slog.String("host", cfg.Server.Host))
+		slog.String("host", cfg.Server.Host),
+		slog.Bool("rest_http3", cfg.REST.HTTP3Enabled()))
 
 	// Secure-by-default gate: refuse to serve a non-compliant configuration
 	// (no encryption-at-rest / TLS / authentication / CA). There is no
