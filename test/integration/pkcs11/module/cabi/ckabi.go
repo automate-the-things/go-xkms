@@ -227,6 +227,13 @@ const (
 	CKU_USER = uint(C.CKU_USER)
 )
 
+// Mechanism flags of the message-based functions (v3.2 section 3.6).
+const (
+	ckfMessageSign   = uint(C.CKF_MESSAGE_SIGN)
+	ckfMessageVerify = uint(C.CKF_MESSAGE_VERIFY)
+	ckfMultiMessage  = uint(C.CKF_MULTI_MESSAGE)
+)
+
 // CKError reports a Cryptoki function that returned other than CKR_OK.
 type CKError struct {
 	// Function is the C_ name of the call that failed.
@@ -481,6 +488,14 @@ func (m *Module) MechanismList(slot uint) ([]uint, error) {
 		out[i] = uint(list[i])
 	}
 	return out, nil
+}
+
+// mechanismFlags returns the flags C_GetMechanismInfo reports for mechType: the
+// functions an application may use the mechanism with.
+func (m *Module) mechanismFlags(slot, mechType uint) (uint, error) {
+	var info C.CK_MECHANISM_INFO
+	err := check("C_GetMechanismInfo", C.xk_GetMechanismInfo(m.fl, C.CK_SLOT_ID(slot), C.CK_MECHANISM_TYPE(mechType), &info))
+	return uint(info.flags), err
 }
 
 // OpenSession opens a session on slot with the given flags and returns it.
