@@ -353,6 +353,28 @@ func TestRegistry_ScopeCannotBeRemovedWhilePopulated(t *testing.T) {
 	assert.ErrorIs(t, err, ErrScopeNotFound)
 }
 
+// TestRegistry_ListOmitsAMisplacedRecord proves the list omits a record stored
+// under another policy's name, which still keeps the scope from being removed.
+func TestRegistry_ListOmitsAMisplacedRecord(t *testing.T) {
+	r := newTestRegistry(t)
+	ctx := context.Background()
+	require.NoError(t, r.PutScope(ctx, &Scope{Tenant: "acme", Mode: ModeShared}))
+	require.NoError(t, r.CreatePolicy(ctx, "acme", testPolicy("boot")))
+	k, tenant, err := r.policyKey("acme", "misplaced")
+	require.NoError(t, err)
+	require.NoError(t, r.policies.Save(ctx, &policyEntity{Key: k, Node: r.node, Tenant: tenant, Policy: *testPolicy("other")}))
+
+	listed, err := r.ListPolicies(ctx, "acme")
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	assert.Equal(t, "boot", listed[0].Name)
+
+	require.NoError(t, r.DeletePolicy(ctx, "acme", "boot"))
+	var inUse *ScopeInUseError
+	require.ErrorAs(t, r.DeleteScope(ctx, "acme"), &inUse)
+	assert.Equal(t, []string{"misplaced", "other"}, inUse.Policies)
+}
+
 // TestRegistry_RefusesBadInput covers the argument errors.
 func TestRegistry_RefusesBadInput(t *testing.T) {
 	r := newTestRegistry(t)
