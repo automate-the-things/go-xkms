@@ -97,9 +97,9 @@ func TestAppraiseQuote_LogAddsNoLaunchRegister(t *testing.T) {
 		{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 17, Bank: "sha256"}, added,
 	})
 	pcrs := map[uint32][]byte{}
-	for _, e := range []MeasurementLogEntry{configured, added} {
+	for pcr, e := range map[uint32]MeasurementLogEntry{16: configured, 17: added} {
 		h := sha256.Sum256(e.Measurement)
-		pcrs[uint32(e.PCR)] = appraisaltest.ExtendSHA256(make([]byte, sha256.Size), h[:]) // #nosec G115 -- 16 and 17
+		pcrs[pcr] = appraisaltest.ExtendSHA256(make([]byte, sha256.Size), h[:])
 	}
 	appraise := func(t *testing.T, registers ...uint32) *AttestationResult {
 		t.Helper()
