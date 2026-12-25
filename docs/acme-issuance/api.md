@@ -74,7 +74,7 @@ URL is `https://<host>:<rest_port>/api/v1/acme/directory` — that is the form t
 cluster enrollment config uses (`pkg/config/config.go:711`). Setting
 `baseRESTURI` wrong yields doubled prefixes such as
 `https://host/api/v1/api/v1/acme/new-account`; the code comments this at
-`pkg/acme/server/handlers/service.go:581`. The standalone `TrustedCA` takes
+`pkg/acme/server/handlers/service.go:1343`. The standalone `TrustedCA` takes
 `baseRESTURI` from `acme.external_url`, and derives it from the listen address
 when that is empty (`acmeclient.AdvertisedURL`): a wildcard bind advertises
 `https://localhost:<port>`, a named bind advertises its name.
@@ -92,7 +92,7 @@ Every signed request must use one of `AllowedJOSEAlgorithms`
 (`pkg/acme/server/types.go:25-36`): `RS256`, `RS384`, `RS512`, `PS256`,
 `PS384`, `PS512`, `ES256`, `ES384`, `ES512`, `EdDSA`. Anything else fails to
 parse. The list is enforced on every signed request
-(`pkg/acme/server/handlers/service.go:1139`), on the key-change inner JWS
+(`pkg/acme/server/handlers/service.go:1397`), on the key-change inner JWS
 (`key_change.go:100`) and on tenant-scoped requests (`tenant_auth.go:70`).
 
 `POST-as-GET` is used throughout, per RFC 8555 §6.3: reads are POSTs with an
@@ -355,7 +355,7 @@ permanent identifier — only its DNS/IP SANs are.
 ## Transport adapters
 
 xkmsd serves the RFC 8555 surface on its own ACME listener
-(`acme.https_addr`, `pkg/config/acme.go:106`; `cmd/xkmsd/acme.go:409`). No
+(`acme.https_addr`, `pkg/config/acme.go:106`; `cmd/xkmsd/acme.go:480`). No
 other transport carries the ACME protocol: `ACMEAdapter`
 (`pkg/acme/api/adapter.go:184-198`) is an interface with no implementation.
 The transports below carry the **admin** plane only.
@@ -678,7 +678,7 @@ Errors are RFC 7807 problem documents with `urn:ietf:params:acme:error:*` types
 | nonce issued (`HEAD /acme/new-nonce`) | 200 with `Replay-Nonce` |
 | order still processing | 200 with `Retry-After` |
 | problem document | 4xx/5xx per the error table |
-| rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:281`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
+| rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:376`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
 | request body larger than 256 KiB (`server.MaxRequestBodySize`, `pkg/acme/server/request_body.go:38`) | 413, `malformed` problem |
 | new-order with more than 100 identifiers (`pkg/acme/server/handlers/new_order.go:36`) | 400, `malformed` problem |
 | new-order `replaces` (RFC 9773) malformed, not this account's certificate, or sharing no identifier with it | 400, `malformed` problem |
