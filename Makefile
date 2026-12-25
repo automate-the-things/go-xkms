@@ -2446,6 +2446,13 @@ integration-test-pkcs11-barrier: integration-gocache
 		./test/integration/pkcs11/barrier/...
 	@echo "$(GREEN)✓ TPM-sealed PKCS#11 barrier PIN integration tests complete$(RESET)"
 
+.PHONY: integration-test-pkcs11-android-signing
+## integration-test-pkcs11-android-signing: Sign an App Bundle and an APK with a key in xkmsd through Java's SunPKCS11 provider (runs in devcontainer)
+# The suite starts, and at the end seals, an xkmsd of its own, so it never
+# touches the server the other module suites share.
+integration-test-pkcs11-android-signing:
+	$(call run_in_devcontainer,$(GO) test -v -count=1 -tags='$(call go_tags,integration pkcs11 codec_cbor codec_json codec_msgpack)' ./test/integration/pkcs11/androidsigning/... -timeout 20m,integration-test-pkcs11-android-signing)
+
 .PHONY: integration-test-pkcs11-module
 ## integration-test-pkcs11-module: Run PKCS#11 module multi-protocol integration tests (runs in devcontainer with xkms-server)
 # The package's top-level tests run as one go test invocation per
@@ -3407,6 +3414,7 @@ IT_IMAGES.integration-test-tpm2 := go-xkms-integration-suite
 IT_IMAGES.integration-test-pkcs11-module := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-cabi := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-provider-keygen := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-pkcs11-android-signing := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-compat-all := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-openssl-all := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-pkcs11-tool := $(IT_IMAGES_DEVCONTAINER)
@@ -3442,7 +3450,7 @@ IT_IMAGES.integration-test-utils := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-quantum := go-xkms-integration-suite
 IT_IMAGES.integration-test-webauthn := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-fido2 := $(IT_IMAGES_DEVCONTAINER)
-IT_IMAGES.integration-test-virtual-tpm-appraisal := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-virtual-tpm-appraisal := go-xkms-integration-suite
 
 # The images integration-images-pull takes: those of the integration-test-*
 # goals of this make (the CI group's suites). A goal with no IT_IMAGES.<goal>
@@ -3724,15 +3732,25 @@ integration-test-trust-roots:
 integration-test-kubernetes-pki:
 	CGO_ENABLED=1 $(GO) test -race -timeout $(UNIT_TEST_TIMEOUT) -tags='$(call go_tags,kubernetes $(TEST_TAGS))' -run 'Kubernetes' ./pkg/ca/
 
+.PHONY: integration-test-trust-root-list-sync
+## integration-test-trust-root-list-sync: Run the signed trust-root list suite: newer list replaces roots, position held across a restart, stale/unsigned/foreign lists refused, appraisal reports the list position (runs in devcontainer)
+integration-test-trust-root-list-sync:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/trust-root-list-sync/... -timeout 10m,integration-test-trust-root-list-sync)
+
+.PHONY: integration-test-kms-key-state
+## integration-test-kms-key-state: Run the KMS key-state suite: enabled/disabled/revoked/pending-deletion, deletion window, cancel, host-ticked purge, typed refusal of private use (runs in devcontainer)
+integration-test-kms-key-state:
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/kms-key-state/... -timeout 10m,integration-test-kms-key-state)
+
 .PHONY: integration-test-luks-key-release
 ## integration-test-luks-key-release: Run the LUKS key-release suite: format, unlock, rotate and refusal of a volume whose keyslot credential attested-key-release releases (runs in devcontainer)
 integration-test-luks-key-release:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/luks-key-release/... -timeout 10m,integration-test-luks-key-release)
 
 .PHONY: integration-test-virtual-tpm-appraisal
-## integration-test-virtual-tpm-appraisal: Run the vTPM layer appraisal suite: recorded host and VM evidence affirms, another host's or a missing binding quote is refused (runs in devcontainer)
+## integration-test-virtual-tpm-appraisal: Run the vTPM layer appraisal suite: recorded host and VM evidence affirms, another host's or a missing binding quote is refused (runs directly; in the suite image when SUITE_BUILD is empty)
 integration-test-virtual-tpm-appraisal:
-	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/virtual-tpm-appraisal/... -timeout 10m,integration-test-virtual-tpm-appraisal)
+	$(if $(SUITE_BUILD),,@docker volume create $(XKMS_GOCACHE_VOLUME) >/dev/null && trap '$(call compose,virtual-tpm-appraisal) -f test/integration/virtual-tpm-appraisal/docker-compose.yml down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && $(call compose,virtual-tpm-appraisal) -f test/integration/virtual-tpm-appraisal/docker-compose.yml run --rm test )$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/virtual-tpm-appraisal/... -timeout 10m
 
 .PHONY: integration-test-utils
 ## integration-test-utils: Run all utility package integration tests
