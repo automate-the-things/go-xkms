@@ -33,12 +33,21 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+const (
+	auditActionSetDeviceSharePolicy = "set_device_share_policy"
+	deviceSharePolicyPhaseAttempt   = "attempt"
+	deviceSharePolicyPhaseCommit    = "commit"
 )
 
 var testPinnedDigest = strings.Repeat("0f", 32)
@@ -589,6 +598,75 @@ func TestDeviceSharePolicy_AuditCommitOnlyWhenWritten(t *testing.T) {
 	assert.Equal(t, hex.EncodeToString(digest[:]), ev.Details["statement"], "the commit names the statement that won")
 }
 
+var errPolicyCommitSink = errors.New("device-share policy commit audit unavailable")
+
+type policyCommitFaultSink struct {
+	audittest.Recorder
+	fail bool
+}
+
+func (f *policyCommitFaultSink) policyEvents() []*audit.Event {
+	var events []*audit.Event
+	for _, event := range f.Events() {
+		if event.Action == auditActionSetDeviceSharePolicy {
+			events = append(events, event)
+		}
+	}
+	return events
+}
+
+func (f *policyCommitFaultSink) Emit(ctx context.Context, ev qrdbsdk.NodeAuditEvent) error {
+	if f.fail && ev.Action == auditActionSetDeviceSharePolicy && ev.Attributes["phase"] == deviceSharePolicyPhaseCommit {
+		return errPolicyCommitSink
+	}
+	return f.Recorder.Emit(ctx, ev)
+}
+
+func TestDeviceSharePolicy_RetriesCommitAudit(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	factory := dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore())
+	reg, err := devicereg.NewRegistry(factory)
+	require.NoError(t, err)
+	svc.SetDeviceRegistry(reg)
+	sink := &policyCommitFaultSink{fail: true}
+	svc.SetAuditLogger(sink)
+
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
+	require.ErrorIs(t, err, errPolicyCommitSink)
+	first, err := svc.FetchDeviceSharePolicy(ctx)
+	require.NoError(t, err)
+	digest := sha256.Sum256(first.Statement)
+	initial := sink.policyEvents()
+	require.Len(t, initial, 1)
+	assert.Equal(t, deviceSharePolicyPhaseAttempt, initial[0].Details["phase"])
+
+	reopened, err := devicereg.NewRegistry(factory)
+	require.NoError(t, err)
+	svc.SetDeviceRegistry(reopened)
+	retry := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "another-admin", TenantID: "tenant-1"})
+	_, err = svc.SetDeviceSharePolicy(retry, setPolicyRequest("second"))
+	assert.ErrorIs(t, err, errPolicyCommitSink)
+	assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx))
+
+	sink.fail = false
+	_, err = svc.SetDeviceSharePolicy(retry, setPolicyRequest("second"))
+	require.NoError(t, err)
+	_, err = svc.SetDeviceSharePolicy(retry, setPolicyRequest("third"))
+	require.NoError(t, err)
+
+	events := sink.policyEvents()
+	require.Len(t, events, 6)
+	recovered := events[1]
+	assert.Equal(t, deviceSharePolicyPhaseCommit, recovered.Details["phase"])
+	assert.Equal(t, "1", recovered.Details["serial"])
+	assert.Equal(t, "tenant-1", recovered.Details["target_tenant"])
+	assert.Equal(t, hex.EncodeToString(digest[:]), recovered.Details["statement"])
+	assert.Equal(t, "admin", recovered.Subject)
+	assert.Equal(t, deviceSharePolicyPhaseAttempt, events[2].Details["phase"])
+	assert.Equal(t, "2", events[2].Details["serial"])
+	assert.Equal(t, uint64(3), currentPolicySerial(t, svc, ctx))
+}
+
 // policyWriteFaultKV is a memory KV store that refuses, on demand, every
 // write of a policy statement.
 type policyWriteFaultKV struct {
@@ -684,4 +762,85 @@ func TestDeviceSharePolicy_KeyQuota(t *testing.T) {
 	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("b"))
 	require.NoError(t, err, "an existing policy is updated at the limit")
 	assert.Equal(t, uint64(2), currentPolicySerial(t, svc, ctx))
+}
+
+func TestDeviceSharePolicy_OperatorAlgorithmRefusal(t *testing.T) {
+	svc, ctx := policyAuthzService(t, permDeviceShare)
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetCryptoPolicyStore(store)
+	e := &policyEnforcer{svc: svc, store: store, revisions: map[string]uint64{}}
+	deny := []string{string(types.SigECDSAWithSHA256)}
+	e.operator(t, cryptoagility.UseSignedDocument, deny)
+
+	b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	require.NoError(t, err)
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
+	assert.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	_, err = findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+	assert.ErrorIs(t, err, ErrKeyNotFound)
+	_, err = svc.FetchDeviceSharePolicy(ctx)
+	assert.ErrorIs(t, err, devicereg.ErrPolicyNotFound)
+
+	e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigEd25519)})
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
+	require.NoError(t, err)
+
+	e.operator(t, cryptoagility.UseSignedDocument, deny)
+	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("second"))
+	assert.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx))
+}
+
+// TestDeviceSharePolicy_RefusedWriteDeliversPendingCommit holds that a write
+// refused for its algorithm, or for a policy key that is gone, still delivers
+// the pending commit event of the write before it, as that writer's.
+func TestDeviceSharePolicy_RefusedWriteDeliversPendingCommit(t *testing.T) {
+	for name, tc := range map[string]struct {
+		refuse  func(t *testing.T, svc *XKMSService, ctx context.Context)
+		wantErr error
+	}{
+		"algorithm": {
+			refuse: func(t *testing.T, svc *XKMSService, _ context.Context) {
+				store, err := policystore.New(testutil.NewMemoryDAOFactory())
+				require.NoError(t, err)
+				svc.SetCryptoPolicyStore(store)
+				e := &policyEnforcer{svc: svc, store: store, revisions: map[string]uint64{}}
+				e.operator(t, cryptoagility.UseSignedDocument, []string{string(types.SigECDSAWithSHA256)})
+			},
+			wantErr: cryptoagility.ErrNoAllowedAlgorithm,
+		},
+		"key gone": {
+			refuse: func(t *testing.T, svc *XKMSService, ctx context.Context) {
+				b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+				require.NoError(t, err)
+				attrs, err := findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
+				require.NoError(t, err)
+				require.NoError(t, b.DeleteKey(ctx, attrs))
+			},
+			wantErr: devicereg.ErrPolicyKeyMismatch,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, ctx := policyAuthzService(t, permDeviceShare)
+			sink := &policyCommitFaultSink{fail: true}
+			svc.SetAuditLogger(sink)
+			_, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
+			require.ErrorIs(t, err, errPolicyCommitSink)
+			require.Len(t, sink.policyEvents(), 1, "the attempt alone is audited")
+			sink.fail = false
+
+			tc.refuse(t, svc, ctx)
+			other := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "another-admin", TenantID: "tenant-1"})
+			_, err = svc.SetDeviceSharePolicy(other, setPolicyRequest("second"))
+			assert.ErrorIs(t, err, tc.wantErr)
+
+			events := sink.policyEvents()
+			require.Len(t, events, 2, "the pending commit is delivered, the refused write is not attempted")
+			assert.Equal(t, deviceSharePolicyPhaseCommit, events[1].Details["phase"])
+			assert.Equal(t, "1", events[1].Details["serial"])
+			assert.Equal(t, "admin", events[1].Subject)
+			assert.Equal(t, uint64(1), currentPolicySerial(t, svc, ctx))
+		})
+	}
 }
