@@ -15,21 +15,15 @@ package handlers
 
 import (
 	"crypto/x509/pkix"
-	"encoding/asn1"
+	"errors"
+	"net/url"
 
 	"github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 )
-
-// oidExtensionSubjectAltName is the SubjectAltName extension OID (2.5.29.17).
-var oidExtensionSubjectAltName = asn1.ObjectIdentifier{2, 5, 29, 17}
-
-// sanGeneralNameURITag is the context-specific tag of a
-// uniformResourceIdentifier GeneralName inside a SubjectAltName extension
-// (RFC 5280 section 4.2.1.6).
-const sanGeneralNameURITag = 6
 
 // ErrURISANNotIA5 is returned when a pre-sign hook URI contains non-ASCII
 // characters and therefore cannot be encoded as an IA5String GeneralName.
@@ -41,6 +35,9 @@ type ErrURISANNotIA5 struct {
 func (e ErrURISANNotIA5) Error() string {
 	return "acme: uri san is not an IA5 (ASCII) string: " + e.URI
 }
+
+// errURISANNotAbsolute is wrapped when a pre-sign hook URI has no scheme.
+var errURISANNotAbsolute = errors.New("acme: uri san is not an absolute uri")
 
 // NewClusterNodeURISANHook returns an OrderPreSignHook that stamps a cluster
 // node's SPIFFE identity, spiffe://<trustDomain>/node/<raftAddr>, as a
@@ -58,11 +55,12 @@ func (e ErrURISANNotIA5) Error() string {
 // members maps replica ID to Raft address; the hook copies it, so later
 // changes to the map do not affect it.
 //
-// Otherwise the hook leaves the certificate unchanged (returns nil, nil):
-// standard CSR paths carry their SANs in the CSR itself, and appending a
-// second SubjectAltName extension would produce an invalid duplicate. It
-// returns an error — aborting issuance — only when the URI cannot be encoded
-// as an IA5String.
+// The URI is granted as a name, through OrderPreSignHookContext.URIs, and the
+// hook returns no extension: the CA encodes it in the IDevID's one
+// subjectAltName extension with the otherNames TCG DevID v1 r12 section 8.1
+// requires. Otherwise the hook leaves the certificate unchanged. It returns an
+// error — aborting issuance — only when the URI is not an absolute URI or
+// cannot be encoded as an IA5String.
 func NewClusterNodeURISANHook(trustDomain string, members map[uint64]string) OrderPreSignHook {
 	memberAddrs := make(map[string]struct{}, len(members))
 	for _, addr := range members {
@@ -78,11 +76,12 @@ func NewClusterNodeURISANHook(trustDomain string, members map[uint64]string) Ord
 		if _, member := memberAddrs[permanentID]; !member {
 			return nil, nil
 		}
-		ext, err := buildURISANExtension(clusterenroll.NodeURI(trustDomain, permanentID))
+		uri, err := parseURISAN(clusterenroll.NodeURI(trustDomain, permanentID))
 		if err != nil {
 			return nil, err
 		}
-		return []pkix.Extension{ext}, nil
+		ctx.URIs = append(ctx.URIs, uri)
+		return nil, nil
 	}
 }
 
@@ -103,37 +102,36 @@ func orderPermanentIdentifier(order *entities.ACMEOrder) string {
 	return ""
 }
 
-// buildURISANExtension marshals a SubjectAltName extension containing a single
-// uniformResourceIdentifier GeneralName.
-func buildURISANExtension(uri string) (pkix.Extension, error) {
+// parseURISAN parses a uniformResourceIdentifier subject alternative name,
+// which RFC 5280 section 4.2.1.6 restricts to an IA5String and an absolute URI.
+// The CA skips a name it cannot use, so what is no URI is refused here.
+func parseURISAN(uri string) (*url.URL, error) {
 	for i := 0; i < len(uri); i++ {
 		if uri[i] > 127 {
-			return pkix.Extension{}, ErrURISANNotIA5{URI: uri}
+			return nil, ErrURISANNotIA5{URI: uri}
 		}
 	}
-
-	uriName, err := asn1.Marshal(asn1.RawValue{
-		Class: asn1.ClassContextSpecific,
-		Tag:   sanGeneralNameURITag,
-		Bytes: []byte(uri),
-	})
+	parsed, err := url.Parse(uri)
 	if err != nil {
-		return pkix.Extension{}, err
+		return nil, err
 	}
-
-	generalNames, err := asn1.Marshal(asn1.RawValue{
-		Class:      asn1.ClassUniversal,
-		Tag:        asn1.TagSequence,
-		IsCompound: true,
-		Bytes:      uriName,
-	})
-	if err != nil {
-		return pkix.Extension{}, err
+	if !parsed.IsAbs() {
+		return nil, &url.Error{Op: "parse", URL: uri, Err: errURISANNotAbsolute}
 	}
+	return parsed, nil
+}
 
-	return pkix.Extension{
-		Id:       oidExtensionSubjectAltName,
-		Critical: false,
-		Value:    generalNames,
-	}, nil
+// withURISANs returns sans with the names the pre-sign hooks granted added,
+// allocating it when it is nil and there is a name to add.
+func withURISANs(sans *ca.SubjectAlternativeNames, uris []*url.URL) *ca.SubjectAlternativeNames {
+	for _, uri := range uris {
+		if uri == nil {
+			continue
+		}
+		if sans == nil {
+			sans = &ca.SubjectAlternativeNames{}
+		}
+		sans.URIs = append(sans.URIs, uri.String())
+	}
+	return sans
 }
