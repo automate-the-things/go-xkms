@@ -188,9 +188,15 @@ func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Both are objects with members: platform_classes is always encoded.
-	enc[len(enc)-1] = ','
-	return append(enc, unknown[1:]...), nil
+	return joinObjects(enc, unknown), nil
+}
+
+// joinObjects returns one JSON object with the members of a followed by
+// those of b, two objects json.Marshal encoded with no member in common.
+func joinObjects(a, b []byte) []byte {
+	members := [][]byte{a[1 : len(a)-1], b[1 : len(b)-1]}
+	members = slices.DeleteFunc(members, func(m []byte) bool { return len(m) == 0 })
+	return slices.Concat([]byte{'{'}, bytes.Join(members, []byte{','}), []byte{'}'})
 }
 
 // marshalFields encodes the condition's fields, without its unknown members.

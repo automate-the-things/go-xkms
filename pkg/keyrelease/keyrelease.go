@@ -179,11 +179,15 @@ type AuditSink interface {
 }
 
 // Records stores keys' policy records: keypolicy.Store is one.
-// CompareAndPut stores next only while the stored record still equals
-// expected, as one guarded write, and reports swapped false when another
-// writer changed it first. A release is counted through it, so the usage
-// limit it checked and the use it counts are one step across every server
-// sharing the store, not only within one Releaser. Load reads the stored
+//
+// CompareAndPut must be an atomic compare-and-swap of the whole record: it
+// stores next only while every field of the stored record still equals
+// expected, with no other writer in between, and reports swapped false,
+// storing nothing, when another writer changed the record first. It alone
+// keeps a key's usage limit, for releases of one Releaser as for those of
+// every server sharing the store: no lock is held across a release, so with
+// a CompareAndPut that reads and then writes, or compares only part of the
+// record, concurrent releases go past MaxUsageCount. Load reads the stored
 // record, so a release whose audit fails gives its use back to a record
 // another writer changed meanwhile.
 type Records interface {
@@ -308,9 +312,11 @@ func WithAllowed(suites, hashes cryptoagility.Set) Option {
 
 // NewReleaser returns a Releaser judging formats by registry, consuming
 // nonces from nonces, counting each release through records and recording
-// every decision to audit. The allowed
-// sets default to the contract's defaults for the key release wrap and the
-// evidence binding digest.
+// every decision to audit. The CompareAndPut of records must be an atomic
+// compare-and-swap of the whole record, as Records states: the Releaser has
+// no other guard of a key's usage limit and cannot tell a store that breaks
+// this from one that keeps it. The allowed sets default to the contract's
+// defaults for the key release wrap and the evidence binding digest.
 func NewReleaser(registry *Registry, nonces Nonces, records Records, audit AuditSink, opts ...Option) (*Releaser, error) {
 	switch {
 	case registry == nil:
