@@ -3041,8 +3041,11 @@ DOCKER_COMPOSE += -f build/docker/devcontainer/compose.gotmpdir.yaml
 else ifeq ($(RUNNER_ENVIRONMENT),self-hosted)
 # Expanded only by the recipes that start the stack, before their first line
 # runs: every other target, devcontainer-clean first, works without the
-# variable. Inside the devcontainer a suite starts no stack.
-need_host_gotmpdir = $(if $(XKMS_DEVCONTAINER),,$(error RUNNER_HOST_GOTMPDIR is empty on a self-hosted runner: the devcontainer needs it for GOTMPDIR, on the runner's work disk))
+# variable. need_host_gotmpdir_outside is for a start the recipe skips inside
+# the devcontainer, and for no other: a recipe that starts a service there too
+# takes need_host_gotmpdir (#3853).
+need_host_gotmpdir = $(error RUNNER_HOST_GOTMPDIR is empty on a self-hosted runner: the devcontainer needs it for GOTMPDIR, on the runner's work disk)
+need_host_gotmpdir_outside = $(if $(XKMS_DEVCONTAINER),,$(need_host_gotmpdir))
 endif
 else
 DOCKER_COMPOSE := $(call compose,devcontainer) -f build/docker/devcontainer/compose.yaml
@@ -3091,7 +3094,7 @@ devcontainer_goflags = export GOFLAGS=\"\$${GOFLAGS:+\$$GOFLAGS }\$$XKMS_CALLER_
 # command; it may set exec_user, the --user the command is exec'd as, and
 # exits the recipe when it fails.
 define run_in_devcontainer
-	$(need_host_gotmpdir)@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
+	$(need_host_gotmpdir_outside)@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
 		$(1); \
 	else \
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
@@ -3123,8 +3126,10 @@ SUITE_BUILD ?= --build
 XKMS_GOCACHE_VOLUME ?= go-xkms-gocache-$(IMAGE_TAG)
 export XKMS_GOCACHE_VOLUME
 
+# It runs inside the devcontainer too, so it needs the runner's work directory
+# there unless XKMS_COMPOSE_SERVER turns the start off.
 define compose_up_xkms_server
-	$(need_host_gotmpdir)@$(MAKE) --no-print-directory stage-gomodauth
+	$(if $(filter 0 no off,$(XKMS_COMPOSE_SERVER)),,$(need_host_gotmpdir))@$(MAKE) --no-print-directory stage-gomodauth
 	@case "$(XKMS_COMPOSE_SERVER)" in \
 		0|no|off) \
 			echo "$(YELLOW)xkms-server disabled (XKMS_COMPOSE_SERVER=0); the devcontainer serves the socket.$(RESET)" ;; \
@@ -3175,7 +3180,7 @@ export PKCS11_LIB_ONCE_ID
 # server's CA is then published for the suites (ensure-server-ca.sh); a
 # server whose CA cannot be fetched from it, verified, stops the target too.
 define run_with_server
-	$(need_host_gotmpdir)@if [ -z "$$XKMS_DEVCONTAINER" ]; then \
+	$(need_host_gotmpdir_outside)@if [ -z "$$XKMS_DEVCONTAINER" ]; then \
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
 		$(MAKE) --no-print-directory stage-gomodauth && \
 		{ $(DOCKER_COMPOSE) up -d devcontainer --wait 2>/dev/null || $(DOCKER_COMPOSE) up -d devcontainer; } && \
