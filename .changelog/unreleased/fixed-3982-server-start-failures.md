@@ -1,0 +1,1 @@
+- **A failed start closes its audit file (#3982).** A server without a hosted go-qrdb node opens its own `audit-events.ndjson`. When a later start step failed, the file stayed open and locked, so a second start in the same process failed with "audit trail is open in another logger" instead of the first cause. The failed start now closes it.
