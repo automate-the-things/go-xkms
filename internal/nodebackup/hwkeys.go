@@ -49,6 +49,12 @@ var (
 	// some have lost their current version, and the listing, which names no
 	// tenant, does not tell which.
 	errLostKeyUnclear = errors.New("keys of several tenants share a name, and the listing does not tell which of them lost its current version")
+	// errHiddenKeyUnclear is the cause when keys of several tenants share a
+	// name and the service lists only some of them.
+	errHiddenKeyUnclear = errors.New("keys of several tenants share a name, and the listing does not tell which of them it leaves out")
+	// errUnnamedKey is the cause when a backend holds a key that has neither
+	// a label nor an ID, so that no list can name it.
+	errUnnamedKey = errors.New("the backend holds a key without a name")
 )
 
 // KeyLister is the part of transport.Client the hardware key list is read
@@ -121,10 +127,11 @@ func (e *KeyNameCollisionError) Error() string {
 }
 
 // ListHardwareKeys returns every key of every tenant that a hardware backend
-// of the node holds, ordered by backend and key ID. A listing that fails or
-// comes back short is an *IncompleteKeyListError, never a shorter list. So is
-// one that hides a key behind another of the same name, with a
-// *KeyNameCollisionError as its cause.
+// of the node holds, ordered by backend and key ID. That includes the keys the
+// node itself does not list: its own wrapping keys, and the secret keys other
+// software put on a PKCS#11 token. A listing that fails or comes back short is
+// an *IncompleteKeyListError, never a shorter list. So is one that hides a key
+// behind another of the same name, with a *KeyNameCollisionError as its cause.
 //
 // The list is no more complete than the backend's own. The PKCS#11 backend
 // returns an error when it cannot read a key, so its list is the whole token.
@@ -208,10 +215,7 @@ func listHardwareKeys(ctx context.Context, lister KeyLister, service *xkms.XKMSS
 				PublicKeyPEM: keys[j].PublicKeyPEM,
 			})
 		}
-		lost, err := lostKeys(ctx, service, backend.ID)
-		if err == nil {
-			err = markLost(listed, lost)
-		}
+		listed, err = checkHeldKeys(ctx, service, backend, listed)
 		if err != nil {
 			return nil, &IncompleteKeyListError{Backend: backend.ID, Err: err}
 		}
@@ -243,16 +247,94 @@ type lostKey struct {
 	current uint32
 }
 
-// heldVersions returns the version numbers the backend itself lists for each
-// key. Two keys of one name are a *KeyNameCollisionError: two backend keys for
-// one version, or a secret key among the versions of a key pair.
-func heldVersions(ctx context.Context, b xkms.Backend) (map[tenantKey]map[uint32]bool, error) {
+// checkHeldKeys compares listed, the keys the node lists for backend, with
+// the keys the backend itself holds. It returns listed with the keys that have
+// lost their current version marked, and with an entry for each key the node
+// does not list.
+func checkHeldKeys(ctx context.Context, service *xkms.XKMSService, backend *transport.BackendInfo, listed []HardwareKey) ([]HardwareKey, error) {
+	b, err := service.LookupBackend(backend.ID)
+	if err != nil {
+		return nil, err
+	}
+	held, err := heldVersions(ctx, b)
+	if err != nil {
+		return nil, err
+	}
+	hidden, err := takeHidden(held, listed, backend)
+	if err != nil {
+		return nil, err
+	}
+	lost, err := lostKeys(ctx, service.KeyVersionStore(), b, backend.ID, held)
+	if err != nil {
+		return nil, err
+	}
+	if err := markLost(listed, lost); err != nil {
+		return nil, err
+	}
+	return append(listed, hidden...), nil
+}
+
+// takeHidden removes from held the keys listed has no entry for, and returns
+// an entry for each, under the name the backend gives it. The node does not
+// list its own wrapping keys, nor a secret key on a token that it did not
+// make; neither is in the backup. A key created since the node's listing is
+// named here too.
+//
+// An entry of listed carries no tenant. When the node lists some of the keys
+// of one name and leaves out others, they cannot be told apart, which is an
+// error.
+func takeHidden(held map[tenantKey]map[uint32]*types.KeyAttributes, listed []HardwareKey, backend *transport.BackendInfo) ([]HardwareKey, error) {
+	entries, holders := make(map[string]int), make(map[string]int)
+	for i := range listed {
+		entries[listed[i].KeyID]++
+	}
+	for id := range held {
+		holders[id.keyID]++
+	}
+	var hidden []HardwareKey
+	for id, versions := range held {
+		if entries[id.keyID] >= holders[id.keyID] {
+			continue
+		}
+		if entries[id.keyID] > 0 {
+			return nil, errHiddenKeyUnclear
+		}
+		for _, attrs := range versions {
+			if attrs.CN == "" {
+				return nil, errUnnamedKey
+			}
+			hidden = append(hidden, HardwareKey{
+				Backend:     backend.ID,
+				BackendType: backend.Type,
+				KeyID:       attrs.CN,
+				KeyType:     attrs.KeyType.String(),
+				Algorithm:   attrs.AlgorithmString(),
+				KeyVersion:  1,
+			})
+		}
+		delete(held, id)
+	}
+	return hidden, nil
+}
+
+// keyKind is what every version of one key has in common.
+type keyKind struct {
+	secret bool
+	// noAlgorithm is set for a secret key the backend lists without an
+	// algorithm, as the PKCS#11 backend does one it did not create.
+	noAlgorithm bool
+}
+
+// heldVersions returns what the backend itself lists for each key, by version
+// number. Two keys of one name are a *KeyNameCollisionError: two backend keys
+// for one version, or a key of another kind among the versions of a key.
+func heldVersions(ctx context.Context, b xkms.Backend) (map[tenantKey]map[uint32]*types.KeyAttributes, error) {
 	keys, err := b.ListKeys(ctx)
 	if err != nil {
 		return nil, err
 	}
-	held := make(map[tenantKey]map[uint32]bool)
-	secret := make(map[tenantKey]bool)
+	held := make(map[tenantKey]map[uint32]*types.KeyAttributes)
+	kinds := make(map[tenantKey]keyKind)
 	for _, attrs := range keys {
 		if attrs == nil {
 			continue
@@ -265,30 +347,22 @@ func heldVersions(ctx context.Context, b xkms.Backend) (map[tenantKey]map[uint32
 		if base, n, ok := keyversion.Parse(attrs.CN); ok {
 			id.keyID, version = base, n
 		}
-		isSecret := attrs.IsSymmetric() || attrs.KeyType == types.KeyTypeSecret
+		kind := keyKind{secret: attrs.IsSymmetric() || attrs.KeyType == types.KeyTypeSecret}
+		kind.noAlgorithm = kind.secret && attrs.SymmetricAlgorithm == ""
 		if held[id] == nil {
-			held[id], secret[id] = make(map[uint32]bool), isSecret
+			held[id], kinds[id] = make(map[uint32]*types.KeyAttributes), kind
 		}
-		if held[id][version] || secret[id] != isSecret {
+		if held[id][version] != nil || kinds[id] != kind {
 			return nil, &KeyNameCollisionError{Tenant: id.tenant, KeyID: id.keyID}
 		}
-		held[id][version] = true
+		held[id][version] = attrs
 	}
 	return held, nil
 }
 
-// lostKeys returns the keys of the backend registered as name whose record
-// names a current version the backend does not hold.
-func lostKeys(ctx context.Context, service *xkms.XKMSService, name string) ([]lostKey, error) {
-	b, err := service.LookupBackend(name)
-	if err != nil {
-		return nil, err
-	}
-	held, err := heldVersions(ctx, b)
-	if err != nil {
-		return nil, err
-	}
-	store := service.KeyVersionStore()
+// lostKeys returns the keys in held, a listing of b, whose record names a
+// current version b does not hold. b is registered as name.
+func lostKeys(ctx context.Context, store *keyversion.Store, b xkms.Backend, name string, held map[tenantKey]map[uint32]*types.KeyAttributes) ([]lostKey, error) {
 	if store == nil {
 		return nil, nil
 	}
@@ -298,7 +372,7 @@ func lostKeys(ctx context.Context, service *xkms.XKMSService, name string) ([]lo
 		if err != nil {
 			return nil, err
 		}
-		if !versions[record.Current] {
+		if versions[record.Current] == nil {
 			current[id] = record.Current
 		}
 	}
@@ -309,17 +383,18 @@ func lostKeys(ctx context.Context, service *xkms.XKMSService, name string) ([]lo
 	// A rotation creates the new version's key before it records the version,
 	// so a listing taken after the record was read holds every version the
 	// record names.
-	if held, err = heldVersions(ctx, b); err != nil {
+	held, err := heldVersions(ctx, b)
+	if err != nil {
 		return nil, err
 	}
 	var lost []lostKey
 	for id, version := range current {
 		versions := held[id]
-		if len(versions) == 0 || versions[version] {
+		if len(versions) == 0 || versions[version] != nil {
 			continue
 		}
 		listed := version
-		if len(versions) == 1 && versions[1] {
+		if len(versions) == 1 && versions[1] != nil {
 			listed = 1
 		}
 		lost = append(lost, lostKey{keyID: id.keyID, listed: listed, current: version})
