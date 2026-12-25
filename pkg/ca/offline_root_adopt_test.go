@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"math/big"
 	"sync"
@@ -48,6 +49,8 @@ type unownedKeyModel struct {
 	unowned map[string]bool
 	remote  map[string]crypto.PublicKey
 	adopted []string
+	// failing is the error the store answers for a name it cannot read.
+	failing map[string]error
 }
 
 var _ types.KeyAdopter = (*unownedKeyModel)(nil)
@@ -59,6 +62,9 @@ func (m *unownedKeyModel) isUnowned(cn string) bool {
 }
 
 func (m *unownedKeyModel) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if err := m.failing[attrs.CN]; err != nil {
+		return nil, err
+	}
 	if m.isUnowned(attrs.CN) {
 		return nil, fmt.Errorf("cloud: %q has no owner: %w", attrs.CN, backendpkg.ErrKeyNotAdopted)
 	}
@@ -66,6 +72,9 @@ func (m *unownedKeyModel) GetKey(ctx context.Context, attrs *types.KeyAttributes
 }
 
 func (m *unownedKeyModel) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if err := m.failing[attrs.CN]; err != nil {
+		return nil, err
+	}
 	if m.isUnowned(attrs.CN) {
 		return nil, fmt.Errorf("cloud: %q has no owner: %w", attrs.CN, backendpkg.ErrKeyNotAdopted)
 	}
@@ -225,10 +234,76 @@ func TestOfflineRoot_LoadAdoptsUnownedKeys(t *testing.T) {
 		loaded.rootCert = f.root.cert
 		_, err := loaded.resumeOfflineHierarchy(ctx, false)
 		loaded.mu.Unlock()
-		require.Error(t, err)
+		require.ErrorIs(t, err, backendpkg.ErrKeyNotAdopted)
+		require.ErrorIs(t, err, ErrKeyRetrievalFailed)
 		assert.Empty(t, model.adopted)
 		assert.True(t, model.isUnowned(offlineIssuingCN))
 	})
+}
+
+// TestOfflineRoot_WalkKeepsTheKeyFailure (go-xkms#3292): at each of the four
+// key lookups of the offline walk, a key with no owner and a key that cannot
+// be read stay what they are, with the backend's error in the chain. Only a
+// key the backend reports as not stored is called missing.
+func TestOfflineRoot_WalkKeepsTheKeyFailure(t *testing.T) {
+	ctx := context.Background()
+	unreadable := errors.New("cloud: request throttled")
+
+	lookups := map[string]func(t *testing.T) *offlineRootFixture{
+		"stored certificate": importedOfflineHierarchy,
+		"expired certificate": func(t *testing.T) *offlineRootFixture {
+			f := importedOfflineHierarchy(t)
+			stored, err := f.stores.certs.GetCertificate(offlineIssuingCN)
+			require.NoError(t, err)
+			expiring := f.root.reissue(t, stored, expireCert)
+			require.NoError(t, f.stores.certs.StoreCertificate(expiring))
+			time.Sleep(time.Until(expiring.NotAfter) + 100*time.Millisecond)
+			return f
+		},
+		"awaited certificate": func(t *testing.T) *offlineRootFixture {
+			f := newOfflineRootFixture(t)
+			f.initWaiting(t)
+			return f
+		},
+		"certificate below an imported child": func(t *testing.T) *offlineRootFixture {
+			f := newPolicyFixture(t)
+			completePolicyHierarchy(t, f, false)
+			return f
+		},
+	}
+	for name, build := range lookups {
+		t.Run(name, func(t *testing.T) {
+			f := build(t)
+			// A read-only walk, which adopts nothing and makes no key.
+			walk := func(failure error) error {
+				sw, err := software.NewBackend(&software.Config{KeyStorage: f.stores.keys})
+				require.NoError(t, err)
+				instance := f.newUnownedCA(t, &unownedKeyModel{
+					KeyProvider: sw,
+					failing:     map[string]error{offlineIssuingCN: failure},
+				})
+				instance.mu.Lock()
+				defer instance.mu.Unlock()
+				instance.rootCert = f.root.cert
+				_, err = instance.resumeOfflineHierarchy(ctx, false)
+				return err
+			}
+
+			for _, failure := range []error{backendpkg.ErrKeyNotAdopted, unreadable} {
+				err := walk(fmt.Errorf("cloud: %q: %w", offlineIssuingCN, failure))
+				require.ErrorIs(t, err, failure)
+				require.ErrorIs(t, err, ErrKeyRetrievalFailed)
+				assert.NotErrorIs(t, err, ErrCAIncomplete, "a key that is there is not missing")
+				assert.NotErrorIs(t, err, ErrKeyStoreRequired)
+			}
+
+			err := walk(fmt.Errorf("cloud: %q: %w", offlineIssuingCN, backendpkg.ErrKeyNotFound))
+			require.ErrorIs(t, err, backendpkg.ErrKeyNotFound)
+			require.ErrorIs(t, err, ErrCAIncomplete)
+			require.ErrorIs(t, err, ErrKeyStoreRequired)
+			assert.NotErrorIs(t, err, ErrKeyRetrievalFailed)
+		})
+	}
 }
 
 // expireCert makes a certificate expire a moment after it is stored.

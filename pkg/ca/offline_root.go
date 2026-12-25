@@ -680,18 +680,6 @@ func (ca *CA) initOfflineRoot(ctx context.Context) error {
 	return err
 }
 
-// resumeOfflineHierarchy walks the identities below an offline root in the
-// order Init creates them. A child of the root gets its key and is either
-// imported (its stored certificate is checked) or waits; an identity under
-// a waiting one waits with it; any other is loaded, or created by its
-// parent on this node. With nothing waiting the CA is made working. Called
-// with ca.mu held; returns the children still waiting, in configuration
-// order, and ErrAwaitingIssuedCA while something waits.
-//
-// provision false makes the walk read-only (#3400): an identity below an
-// imported child whose certificate is not stored yet is neither issued nor
-// stored; the CA stays waiting (ErrAwaitingIssuedCA, no child pending)
-// until a provisioning walk (an import, Load or issuance) completes it.
 // storedSignerFor is getSignerFor for an identity whose certificate cert the
 // walk found stored. A cloud key made before keys carried their owner answers
 // ErrKeyNotAdopted; a provisioning walk adopts it for the system tenant
@@ -720,6 +708,31 @@ func (ca *CA) storedSignerFor(ctx context.Context, identity *Identity, cert *x50
 	return ca.passwordScoped(ctx, identity, owned, signer), nil
 }
 
+// offlineKeyError classifies a failed lookup, or adoption, of the key of cn in
+// the offline walk. A key that is not the certified one keeps
+// ErrKeyCertMismatch, and an adoption already classified as
+// ErrKeyRetrievalFailed keeps that. Any other failure is classified by
+// loadCAKeyError, so only a key the backend reports as not stored is called
+// missing, and the backend's error stays in the chain.
+func offlineKeyError(cn, missing string, err error) error {
+	if errors.Is(err, ErrKeyCertMismatch) || errors.Is(err, ErrKeyRetrievalFailed) {
+		return err
+	}
+	return loadCAKeyError(fmt.Sprintf("intermediate %q key is missing while %s", cn, missing), fmt.Sprintf("intermediate %q key", cn), err)
+}
+
+// resumeOfflineHierarchy walks the identities below an offline root in the
+// order Init creates them. A child of the root gets its key and is either
+// imported (its stored certificate is checked) or waits; an identity under
+// a waiting one waits with it; any other is loaded, or created by its
+// parent on this node. With nothing waiting the CA is made working. Called
+// with ca.mu held; returns the children still waiting, in configuration
+// order, and ErrAwaitingIssuedCA while something waits.
+//
+// provision false makes the walk read-only (#3400): an identity below an
+// imported child whose certificate is not stored yet is neither issued nor
+// stored; the CA stays waiting (ErrAwaitingIssuedCA, no child pending)
+// until a provisioning walk (an import, Load or issuance) completes it.
 func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]string, error) {
 	type issuer struct {
 		cert   *x509.Certificate
@@ -761,11 +774,7 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 					return nil, err
 				}
 				if _, err := ca.storedSignerFor(ctx, identity, expired, provision); err != nil {
-					if errors.Is(err, ErrKeyCertMismatch) {
-						return nil, err
-					}
-					return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its renewal is awaited", cn),
-						&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
+					return nil, offlineKeyError(cn, "its renewal is awaited", err)
 				}
 				pending = append(pending, cn)
 				blocked[cn] = true
@@ -777,11 +786,7 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 					return nil, err
 				}
 				if signer, err = ca.storedSignerFor(ctx, identity, cert, provision); err != nil {
-					if errors.Is(err, ErrKeyCertMismatch) {
-						return nil, err
-					}
-					return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its certificate is stored", cn),
-						&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
+					return nil, offlineKeyError(cn, "its certificate is stored", err)
 				}
 				if err := checkIssuedCA(identity, depths[cn], ca.rootCert, cert, signer.Public()); err != nil {
 					return nil, err
@@ -798,8 +803,7 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 						return nil, err
 					}
 				} else if _, err := ca.getSignerFor(ctx, identity); err != nil {
-					return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its certificate is awaited", cn),
-						&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
+					return nil, offlineKeyError(cn, "its certificate is awaited", err)
 				}
 				pending = append(pending, cn)
 				blocked[cn] = true
@@ -834,11 +838,7 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 				return nil, err
 			}
 			if signer, err = ca.storedSignerFor(ctx, identity, cert, provision); err != nil {
-				if errors.Is(err, ErrKeyCertMismatch) {
-					return nil, err
-				}
-				return nil, incompleteCAError(fmt.Sprintf("intermediate %q key is missing while its certificate is stored", cn),
-					&errs.Detail{Err: ErrKeyStoreRequired, Detail: fmt.Sprintf("intermediate %q key not found: %v", cn, err)})
+				return nil, offlineKeyError(cn, "its certificate is stored", err)
 			}
 			if err := checkOfflineDescendant(identity, depths[cn], p.cert, cert, signer.Public()); err != nil {
 				return nil, err
