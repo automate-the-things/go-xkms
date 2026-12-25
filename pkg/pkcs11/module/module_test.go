@@ -361,39 +361,57 @@ func TestCaptureRefusals_KeepsLogPackageLinesApart(t *testing.T) {
 	assert.Len(t, captured.refusals, 2, "a refusal that is logged again is counted again")
 }
 
-// TestInitialize_ConcurrentRefusalsLogTheirOwnCause: two refusals at the same
-// time are two lines, each with its own operation and cause.
+// TestInitialize_ConcurrentRefusalsLogTheirOwnCause: calls that race on one
+// module and are refused for two different reasons log one line each, with the
+// operation and the cause of that call.
 func TestInitialize_ConcurrentRefusalsLogTheirOwnCause(t *testing.T) {
+	const callsPerCause = 8
 	captured := captureRefusals(t)
+	m, err := New()
+	require.NoError(t, err)
 
-	insecure := DefaultConfig()
-	insecure.Target = "xkms.example.com:9443" // no TLS
-	uninjected := DefaultConfig()
-	uninjected.Target = "rest://xkms.example.com:9443"
-	uninjected.TLS.Enabled = true
+	type call struct {
+		cfg       *Config
+		rv        CK_RV
+		cause     error
+		operation string
+	}
+	// Each call has a host of its own, by which its line is found.
+	calls := make([]call, 0, 2*callsPerCause)
+	for i := range callsPerCause {
+		insecure := DefaultConfig()
+		insecure.Target = fmt.Sprintf("insecure-%d.example:9443", i) // no TLS
+		calls = append(calls, call{insecure, CKR_GENERAL_ERROR, ErrInsecureRemoteTarget, "validate the module configuration"})
+
+		uninjected := DefaultConfig()
+		uninjected.Target = fmt.Sprintf("rest://uninjected-%d.example:9443", i)
+		uninjected.TLS.Enabled = true
+		calls = append(calls, call{uninjected, CKR_DEVICE_ERROR, ErrRESTClientMustBeInjected, "create the client for " + uninjected.Target})
+	}
 
 	start := make(chan struct{})
 	var wg sync.WaitGroup
-	for _, cfg := range []*Config{insecure, uninjected} {
-		m, err := New()
-		require.NoError(t, err)
+	for _, c := range calls {
 		wg.Go(func() {
 			<-start
-			assert.NotEqual(t, CKR_OK, m.Initialize(cfg))
+			assert.Equal(t, c.rv, m.Initialize(c.cfg))
 		})
 	}
 	close(start)
 	wg.Wait()
 
-	require.Len(t, captured.refusals, 2)
-	first, second := captured.refusals[0], captured.refusals[1]
-	if errors.Is(first, ErrRESTClientMustBeInjected) {
-		first, second = second, first
+	require.Len(t, captured.refusals, len(calls))
+	for _, c := range calls {
+		var own []error
+		for _, refusal := range captured.refusals {
+			if strings.Contains(refusal.Error(), c.cfg.Target) {
+				own = append(own, refusal)
+			}
+		}
+		require.Len(t, own, 1, "lines that name %s", c.cfg.Target)
+		require.ErrorIs(t, own[0], c.cause)
+		assert.Contains(t, own[0].Error(), c.operation)
 	}
-	require.ErrorIs(t, first, ErrInsecureRemoteTarget)
-	assert.Contains(t, first.Error(), "validate the module configuration")
-	require.ErrorIs(t, second, ErrRESTClientMustBeInjected)
-	assert.Contains(t, second.Error(), "create the client for rest://xkms.example.com:9443")
 }
 
 // TestInitialize_RefusalHidesTargetCredentials: the refusal goes to the log, so
@@ -440,6 +458,10 @@ func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
 			name: "quic, nothing listens", target: "quic://alice@127.0.0.1:1?key=opened", tls: true,
 			rv: CKR_DEVICE_ERROR, cause: quic.ErrConnectionFailed, host: "127.0.0.1:1",
 		},
+		{
+			name: "quic, unclear where the credentials end", target: "quic://alice@corp.example:secret", tls: true,
+			rv: CKR_DEVICE_ERROR, cause: quic.ErrConnectionFailed, host: "connect to xkmsd at quic:// (",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -452,7 +474,7 @@ func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
 			captured := initRefusal(t, cfg, tt.rv)
 			require.ErrorIs(t, captured.refusals[0], tt.cause)
 			assert.Contains(t, captured.refusals[0].Error(), tt.host)
-			for _, hidden := range []string{"alice", "secret", "opened"} {
+			for _, hidden := range []string{"alice", "secret", "opened", "corp.example"} {
 				assert.NotContains(t, captured.text(), hidden)
 			}
 			assert.Equal(t, tt.target, cfg.Target, "the module dials the target as configured")
