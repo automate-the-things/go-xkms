@@ -400,3 +400,28 @@ func TestRPCPermissions_PINAndPIVGatesNameQRDBPermissions(t *testing.T) {
 	require.NotEmpty(t, want)
 	assert.Equal(t, want, got, "the pin:* and piv:* RPCs must name a qrdbsdk.PermissionPIN*/PermissionPIV* constant")
 }
+
+// TestRPCPermissions_SSHGatesNameQRDBPermissions pins the ssh:* RPC gates to
+// go-qrdb's own PermissionSSH* constants through authorizePermission.
+func TestRPCPermissions_SSHGatesNameQRDBPermissions(t *testing.T) {
+	seams := []authzscan.Seam{
+		{Method: "authorizePermission", Args: 3, ResourceArg: 1, Permission: true},
+	}
+	sites, err := authzscan.Scan(".", seams)
+	require.NoError(t, err, "scanning the RPCs for go-qrdb permission constants must succeed")
+
+	got := make(map[string]string, len(sites))
+	for _, site := range sites {
+		if strings.HasPrefix(site.Pair(), "ssh:") {
+			got[site.Key] = site.Pair()
+		}
+	}
+	want := make(map[string]string)
+	for rpc, pair := range goldenRPCPermissions {
+		if strings.HasPrefix(pair, "ssh:") {
+			want[rpc] = pair
+		}
+	}
+	require.NotEmpty(t, want)
+	assert.Equal(t, want, got, "the ssh:* RPCs must name a qrdbsdk.PermissionSSH* constant")
+}
