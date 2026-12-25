@@ -150,7 +150,8 @@ func IsPEMResponse(raw interface{}) bool {
 		return isPEM
 	}
 
-	return false
+	// The unix transport's envelope has no such mark, only the content type.
+	return strings.Contains(ExtractHeaders(raw).Get("Content-Type"), "application/pem")
 }
 
 // ExtractLinks extracts Link header URLs from a transport response.
