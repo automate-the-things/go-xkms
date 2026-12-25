@@ -167,7 +167,7 @@ func DefaultUSBTransportConfig() *USBTransportConfig {
 }
 
 // USBTransport implements Transport over USB Accessory Mode (AOA).
-// It uses 4-byte big-endian length-prefixed framing for message boundaries,
+// It uses 2-byte big-endian length-prefixed framing for message boundaries,
 // matching the Android UsbAccessoryServer protocol.
 type USBTransport struct {
 	cfg *USBTransportConfig
