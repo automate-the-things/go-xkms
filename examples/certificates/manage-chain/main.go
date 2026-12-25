@@ -444,17 +444,20 @@ func demonstratePathValidation(leaf, intermediate, root *x509.Certificate) {
 		fmt.Printf("     ✗ Verification succeeded (unexpected)\n")
 	}
 
-	// Scenario 3: Trust intermediate as root (incorrect)
+	// Scenario 3: Trust the intermediate directly. Go takes every certificate in
+	// Roots as a trust anchor, self-signed or not, so the chain ends there and
+	// the root CA is never consulted. Put only the CAs you mean to trust in Roots.
 	fmt.Println("   Scenario 3: Trusting intermediate as root")
-	wrongRoots := x509.NewCertPool()
-	wrongRoots.AddCert(intermediate)
+	intermediateRoots := x509.NewCertPool()
+	intermediateRoots.AddCert(intermediate)
 
-	_, err = leaf.Verify(x509.VerifyOptions{
-		Roots: wrongRoots,
+	chains, err := leaf.Verify(x509.VerifyOptions{
+		Roots: intermediateRoots,
 	})
 	if err != nil {
-		fmt.Printf("     ✓ Verification correctly failed: %v\n", err)
+		fmt.Printf("     ✗ Verification failed (unexpected): %v\n", err)
 	} else {
-		fmt.Printf("     ✗ Verification succeeded (unexpected)\n")
+		anchor := chains[0][len(chains[0])-1]
+		fmt.Printf("     ✓ Verification succeeded: the chain ends at %s\n", anchor.Subject.CommonName)
 	}
 }

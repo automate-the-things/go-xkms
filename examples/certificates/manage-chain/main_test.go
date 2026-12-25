@@ -63,3 +63,21 @@ func TestMain_RunsToEnd(t *testing.T) {
 		}
 	}
 }
+
+// TestMain_PathValidationMatchesGo proves each path validation scenario ends as
+// the example says it does. An intermediate in the root pool is a trust anchor,
+// so the third scenario verifies.
+func TestMain_PathValidationMatchesGo(t *testing.T) {
+	printed := runMain(t)
+
+	if strings.Contains(printed, "unexpected") {
+		t.Errorf("a scenario did not end as the example expects:\n%s", printed)
+	}
+	_, scenario3, found := strings.Cut(printed, "Scenario 3:")
+	if !found {
+		t.Fatalf("output has no scenario 3:\n%s", printed)
+	}
+	if want := "Verification succeeded: the chain ends at Example Intermediate CA"; !strings.Contains(scenario3, want) {
+		t.Errorf("scenario 3 does not contain %q:\n%s", want, scenario3)
+	}
+}
