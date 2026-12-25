@@ -13,13 +13,18 @@
 
 //go:build integration
 
-// Package vtpminstances drives the SPEC row vtpm-instances end to end: the
-// TPM policy service runs named vTPM instances (real swtpm processes) beside
-// tenant vTPMs, with each state key sealed under the vtpm-state policy of a
-// swtpm standing in for the physical TPM. It proves the row's acceptance:
-// the state files hold no plaintext TPM structure, a host boot outside the
-// policy fails the start with a typed error, and a swapped older state file
-// is refused.
+// Package vtpminstances drives the SPEC row vtpm-instances end to end: a vTPM
+// Manager runs named instances (real swtpm processes), and the TPM policy
+// service is its state key provider, sealing each key under the vtpm-state
+// policy of a swtpm standing in for the physical TPM. It proves the row's
+// acceptance: the state files hold no plaintext TPM structure, a host boot
+// outside the policy fails the start with a typed error, and a swapped older
+// state file is refused.
+//
+// A named instance runs as its own user, which only root can switch to: run
+// the suite as root to exercise the starts. Without root only the state key's
+// seal and its refusal on another host boot are proven, and the tests that
+// start an instance are skipped.
 package vtpminstances
 
 import (
@@ -54,12 +59,13 @@ func (physicalKey) StateKey(string) ([]byte, error) {
 	return bytes.Repeat([]byte{0x5a}, vtpm.StateKeySize), nil
 }
 
-// node is a policy service over a swtpm "physical" TPM, with named
-// instances under instanceDir.
+// node is a policy service over a swtpm "physical" TPM, and the Manager whose
+// named instances get their state keys from it.
 type node struct {
-	svc         *policy.Service
-	physical    *pkgtpm2.TPM2
-	instanceDir string
+	svc      *policy.Service
+	physical *pkgtpm2.TPM2
+	manager  *vtpm.Manager
+	stateDir string
 }
 
 // shortDir returns a temporary directory with a short path, for sockets.
@@ -80,8 +86,8 @@ func blobs(t *testing.T) *store.BlobStore {
 	return factory.KeyBackend()
 }
 
-// newNode provisions a swtpm as the physical TPM and builds the policy
-// service with named instances enabled.
+// newNode provisions a swtpm as the physical TPM, builds the policy service
+// over it, and a Manager of named instances keyed by the service.
 func newNode(t *testing.T) *node {
 	t.Helper()
 	physicalManager, err := vtpm.NewManager(vtpm.Config{StateDir: t.TempDir(), RunDir: shortDir(t), Logger: quiet}, physicalKey{})
@@ -106,7 +112,6 @@ func newNode(t *testing.T) *node {
 
 	registry, err := policy.NewRegistry(testutil.NewMemoryDAOFactory(), 0)
 	require.NoError(t, err)
-	instanceDir := shortDir(t)
 	svc, err := policy.NewService(policy.Config{
 		Registry:    registry,
 		TPM:         physical,
@@ -114,37 +119,59 @@ func newNode(t *testing.T) *node {
 		Keys:        keys,
 		TenantKeys:  blobs(t),
 		Sealer:      physical,
-		VTPM:        &vtpm.Config{StateDir: t.TempDir(), RunDir: shortDir(t), InstanceDir: instanceDir, Logger: quiet},
 		Logger:      quiet,
 	})
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, svc.Close()) })
-	return &node{svc: svc, physical: physical, instanceDir: instanceDir}
+
+	// An instance's user reaches its socket by path, so it must be able to
+	// search the run directory.
+	stateDir, runDir := t.TempDir(), shortDir(t)
+	require.NoError(t, os.Chmod(runDir, 0o711)) // #nosec G302 -- search only, for the instances' users
+	manager, err := vtpm.NewManager(vtpm.Config{StateDir: stateDir, RunDir: runDir, Logger: quiet}, svc)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, manager.Close()) })
+	return &node{svc: svc, physical: physical, manager: manager, stateDir: stateDir}
 }
 
-// spec returns an instance spec run by a user the test can run it as: its
-// own, or nobody when the test runs as root (root is refused).
-func spec(name string, mode vtpm.InstanceMode) vtpm.InstanceSpec {
-	if os.Geteuid() == 0 {
-		return vtpm.InstanceSpec{Name: name, Mode: mode, UID: 65534, GID: 65534}
+// requireRoot skips a test that starts a named instance when the suite cannot
+// switch to the instance's user.
+func requireRoot(t *testing.T) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Skip("a named instance runs as its own user, which only root can switch to")
 	}
-	return vtpm.InstanceSpec{Name: name, Mode: mode, UID: uint32(os.Getuid()), GID: uint32(os.Getgid())}
 }
 
-// stateDir is the named instance's state directory (InstanceDir/state/<name>).
-func (n *node) stateDir(name string) string {
-	return filepath.Join(n.instanceDir, "state", name)
+// spec returns the spec of an instance run by the user uid, which is neither
+// root nor any other instance's.
+func spec(name string, mode vtpm.Mode, uid uint32) vtpm.InstanceSpec {
+	return vtpm.InstanceSpec{Name: name, Mode: mode, RunAs: &vtpm.Credential{UID: uid, GID: uid}}
+}
+
+// start seals the instance's state key if it has none and starts it.
+func (n *node) start(t *testing.T, s vtpm.InstanceSpec) {
+	t.Helper()
+	ctx := context.Background()
+	require.NoError(t, n.svc.EnsureInstanceStateKey(ctx, s.Name, nil))
+	require.NoError(t, n.manager.StartInstance(ctx, s))
+	require.True(t, n.manager.InstanceStatus(s.Name).Running)
+}
+
+// instanceDir is the named instance's state directory.
+func (n *node) instanceDir(name string) string {
+	return filepath.Join(n.stateDir, ":instances", name)
 }
 
 // stateFiles returns the instance's state files, without swtpm's lock file.
 func (n *node) stateFiles(t *testing.T, name string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(n.stateDir(name))
+	entries, err := os.ReadDir(n.instanceDir(name))
 	require.NoError(t, err)
 	var files []string
 	for _, e := range entries {
 		if e.Name() != ".lock" {
-			files = append(files, filepath.Join(n.stateDir(name), e.Name()))
+			files = append(files, filepath.Join(n.instanceDir(name), e.Name()))
 		}
 	}
 	require.NotEmpty(t, files)
@@ -172,27 +199,40 @@ func defineNV(t *testing.T, tpm transport.TPM, index tpm2.TPMHandle, data []byte
 	require.NoError(t, err)
 }
 
+// readNV reads the owner NV index of tpm.
+func readNV(t *testing.T, tpm transport.TPM, index tpm2.TPMHandle, size int) []byte {
+	t.Helper()
+	public, err := tpm2.NVReadPublic{NVIndex: index}.Execute(tpm)
+	require.NoError(t, err)
+	read, err := tpm2.NVRead{
+		AuthHandle: tpm2.TPMRHOwner,
+		NVIndex:    tpm2.NamedHandle{Handle: index, Name: public.NVName},
+		Size:       uint16(size),
+	}.Execute(tpm)
+	require.NoError(t, err)
+	return read.Data.Buffer
+}
+
 // TestVTPMInstances_StateHoldsNoPlaintextTPMStructure writes a marker into
 // an instance's NV and proves no state file holds it once the instance has
-// stopped and saved its state, and that the state and sockets are 0600.
+// stopped, though the state carries it to the next start, and that the state
+// and the command socket are 0600.
 func TestVTPMInstances_StateHoldsNoPlaintextTPMStructure(t *testing.T) {
+	requireRoot(t)
 	n := newNode(t)
-	ctx := context.Background()
+	s := spec("web", vtpm.ModeServer, 65534)
+	const index = tpm2.TPMHandle(0x01500010)
 	marker := []byte("vtpm-instances integration marker held in an NV index")
 
-	require.NoError(t, n.svc.StartInstance(ctx, spec("web", vtpm.InstanceModeServer), nil))
-	status := n.svc.InstanceStatus("web")
-	require.True(t, status.Running)
-	for _, socket := range []string{status.Socket, status.Ctrl} {
-		info, err := os.Stat(socket)
-		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	}
-	tpm, err := n.svc.InstanceTransport("web")
+	n.start(t, s)
+	info, err := os.Stat(n.manager.InstanceStatus("web").Socket)
 	require.NoError(t, err)
-	defineNV(t, tpm, 0x01500010, marker)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	tpm, err := n.manager.InstanceTransport("web")
+	require.NoError(t, err)
+	defineNV(t, tpm, index, marker)
 	require.NoError(t, tpm.Close())
-	require.NoError(t, n.svc.StopInstance("web"))
+	require.NoError(t, n.manager.StopInstance("web"))
 
 	for _, file := range n.stateFiles(t, "web") {
 		info, err := os.Stat(file)
@@ -202,60 +242,101 @@ func TestVTPMInstances_StateHoldsNoPlaintextTPMStructure(t *testing.T) {
 		require.NoError(t, err)
 		assert.False(t, bytes.Contains(data, marker[:16]), "%s holds plaintext NV contents", file)
 	}
+
+	n.start(t, s)
+	tpm, err = n.manager.InstanceTransport("web")
+	require.NoError(t, err)
+	assert.Equal(t, marker, readNV(t, tpm, index, len(marker)), "the saved state holds the NV index")
+	require.NoError(t, tpm.Close())
+	require.NoError(t, n.manager.StopInstance("web"))
 }
 
 // TestVTPMInstances_QEMUControlMode proves an instance runs in QEMU control
-// mode beside a server-mode one, each under its own key.
+// mode, with no command channel, beside a server-mode one.
 func TestVTPMInstances_QEMUControlMode(t *testing.T) {
+	requireRoot(t)
+	n := newNode(t)
+	n.start(t, spec("vm", vtpm.ModeQEMU, 65534))
+	n.start(t, spec("srv", vtpm.ModeServer, 65533))
+
+	status := n.manager.InstanceStatus("vm")
+	assert.True(t, status.Running)
+	assert.Equal(t, vtpm.ModeQEMU, status.Mode)
+	info, err := os.Stat(status.Control)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	_, err = n.manager.InstanceTransport("vm")
+	require.ErrorIs(t, err, vtpm.ErrControlMode)
+
+	require.NoError(t, n.manager.StopInstance("vm"))
+	assert.False(t, n.manager.InstanceStatus("vm").Running)
+	assert.True(t, n.manager.InstanceStatus("srv").Running, "stopping one instance leaves the other running")
+	require.NoError(t, n.manager.StopInstance("srv"))
+}
+
+// TestVTPMInstances_EachInstanceHasItsOwnKey proves two instances never share
+// a state key, and an instance with no sealed key gets none.
+func TestVTPMInstances_EachInstanceHasItsOwnKey(t *testing.T) {
 	n := newNode(t)
 	ctx := context.Background()
-	require.NoError(t, n.svc.StartInstance(ctx, spec("vm", vtpm.InstanceModeQEMU), nil))
-	status := n.svc.InstanceStatus("vm")
-	require.True(t, status.Running)
-	assert.Equal(t, vtpm.InstanceModeQEMU, status.Mode)
-	_, err := n.svc.InstanceTransport("vm")
-	assert.ErrorIs(t, err, vtpm.ErrNoCommandSocket)
-	require.NoError(t, n.svc.StopInstance("vm"))
+	require.NoError(t, n.svc.EnsureInstanceStateKey(ctx, "a", nil))
+	require.NoError(t, n.svc.EnsureInstanceStateKey(ctx, "b", nil))
+	a, err := n.svc.StateKey(vtpm.InstanceID("a"))
+	require.NoError(t, err)
+	assert.Len(t, a, vtpm.StateKeySize)
+	b, err := n.svc.StateKey(vtpm.InstanceID("b"))
+	require.NoError(t, err)
+	assert.NotEqual(t, a, b)
 
-	vmKey, err := n.svc.InstanceStateKey("vm")
-	require.NoError(t, err)
-	require.NoError(t, n.svc.StartInstance(ctx, spec("srv", vtpm.InstanceModeServer), nil))
-	srvKey, err := n.svc.InstanceStateKey("srv")
-	require.NoError(t, err)
-	assert.NotEqual(t, vmKey, srvKey, "each instance has a key of its own")
-	require.NoError(t, n.svc.StopInstance("srv"))
+	_, err = n.svc.StateKey(vtpm.InstanceID("unsealed"))
+	var secretsErr *policy.SecretsError
+	require.ErrorAs(t, err, &secretsErr)
 }
 
 // TestVTPMInstances_HostBootOutsidePolicyFailsTheStart changes a platform
-// PCR of the physical TPM and proves the next start fails with
-// *policy.HostBootError.
+// PCR of the physical TPM and proves the state key no longer unseals and, as
+// root, that the next start fails with *vtpm.StateKeyError.
 func TestVTPMInstances_HostBootOutsidePolicyFailsTheStart(t *testing.T) {
 	n := newNode(t)
-	ctx := context.Background()
-	s := spec("boot", vtpm.InstanceModeServer)
-	require.NoError(t, n.svc.StartInstance(ctx, s, nil))
-	require.NoError(t, n.svc.StopInstance("boot"))
+	s := spec("boot", vtpm.ModeServer, 65534)
+	root := os.Geteuid() == 0
+	if root {
+		n.start(t, s)
+		require.NoError(t, n.manager.StopInstance("boot"))
+	} else {
+		require.NoError(t, n.svc.EnsureInstanceStateKey(context.Background(), "boot", nil))
+	}
+	_, err := n.svc.StateKey(vtpm.InstanceID("boot"))
+	require.NoError(t, err, "the key unseals on the allowed boot")
 
 	measurement := sha256.Sum256([]byte("a bootloader the policy does not allow"))
 	require.NoError(t, n.physical.ExtendPCR(int(pkgtpm2.DefaultPlatformPCRs()[0]), pkgtpm2.PCRBankSHA256, measurement[:]))
 
-	err := n.svc.StartInstance(ctx, s, nil)
-	var boot *policy.HostBootError
-	require.ErrorAs(t, err, &boot)
-	assert.Equal(t, "boot", boot.Instance)
-	assert.False(t, n.svc.InstanceStatus("boot").Running)
+	_, err = n.svc.StateKey(vtpm.InstanceID("boot"))
+	var secretsErr *policy.SecretsError
+	require.ErrorAs(t, err, &secretsErr)
+	if !root {
+		t.Log("not root: the start on the disallowed boot is not exercised")
+		return
+	}
+	err = n.manager.StartInstance(context.Background(), s)
+	var keyErr *vtpm.StateKeyError
+	require.ErrorAs(t, err, &keyErr)
+	assert.Equal(t, vtpm.InstanceID("boot"), keyErr.Tenant)
+	require.ErrorAs(t, err, &secretsErr)
+	assert.False(t, n.manager.InstanceStatus("boot").Running)
 }
 
 // TestVTPMInstances_SwappedOlderStateIsRefused keeps an instance's state
 // from one generation, changes the TPM in the next, swaps the older state
 // file back and proves the start is refused with *vtpm.StateMismatchError.
 func TestVTPMInstances_SwappedOlderStateIsRefused(t *testing.T) {
+	requireRoot(t)
 	n := newNode(t)
-	ctx := context.Background()
-	s := spec("db", vtpm.InstanceModeServer)
+	s := spec("db", vtpm.ModeServer, 65534)
 
-	require.NoError(t, n.svc.StartInstance(ctx, s, nil))
-	require.NoError(t, n.svc.StopInstance("db"))
+	n.start(t, s)
+	require.NoError(t, n.manager.StopInstance("db"))
 	older := map[string][]byte{}
 	for _, file := range n.stateFiles(t, "db") {
 		data, err := os.ReadFile(file)
@@ -263,12 +344,12 @@ func TestVTPMInstances_SwappedOlderStateIsRefused(t *testing.T) {
 		older[file] = data
 	}
 
-	require.NoError(t, n.svc.StartInstance(ctx, s, nil))
-	tpm, err := n.svc.InstanceTransport("db")
+	n.start(t, s)
+	tpm, err := n.manager.InstanceTransport("db")
 	require.NoError(t, err)
 	defineNV(t, tpm, 0x01500011, []byte("the second generation"))
 	require.NoError(t, tpm.Close())
-	require.NoError(t, n.svc.StopInstance("db"))
+	require.NoError(t, n.manager.StopInstance("db"))
 
 	changed := false
 	for file, data := range older {
@@ -279,9 +360,10 @@ func TestVTPMInstances_SwappedOlderStateIsRefused(t *testing.T) {
 	}
 	require.True(t, changed, "the second generation changed the state")
 
-	err = n.svc.StartInstance(ctx, s, nil)
+	err = n.manager.StartInstance(context.Background(), s)
 	var mismatch *vtpm.StateMismatchError
 	require.ErrorAs(t, err, &mismatch)
 	assert.Equal(t, uint64(2), mismatch.Generation)
-	assert.False(t, n.svc.InstanceStatus("db").Running)
+	assert.False(t, mismatch.Unrecorded)
+	assert.False(t, n.manager.InstanceStatus("db").Running)
 }
