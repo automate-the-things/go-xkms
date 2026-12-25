@@ -59,12 +59,28 @@ The one other thing that creates a release tag is
 when CI passes for a push to `main`. It tags that commit with the highest
 `v*` version, PATCH bumped, `-alpha` appended, and dispatches `release.yml`.
 
-It publishes nothing for a commit that a `v*` tag already points at or
-contains. CI runs finish out of order, so a newer commit can be released
-first; a higher version on the older commit would then carry older code. The
-run ends green and its summary names the tag. If an earlier run pushed the tag
-but failed to dispatch the release, a second run does not dispatch it either:
-the summary gives the command to run by hand.
+It publishes nothing for a commit that a `v*` tag already points at, or that a
+`v*` tag on `main` already contains. CI runs finish out of order, so a newer
+commit can be tagged first; a higher version on the older commit would then
+carry older code. The run ends green and its summary names the tag. Hand-cut
+tags on `main` count like the script's own. A tag on a side branch that is not
+merged holds nothing back, but its version is still never used again: the next
+version is chosen above every `v*` tag, wherever it points.
+
+For a commit that is itself tagged, the script asks GitHub whether the tag has
+a published release, and the summary says which of three cases it is:
+
+- it has one: the commit is already released, and there is nothing to do;
+- it has none, for example because an earlier run pushed the tag but failed to
+  dispatch the release: the script does not dispatch it either, and the summary
+  gives the command to run by hand;
+- GitHub did not answer: the summary says that this could not be checked, and
+  gives no dispatch command.
+
+Not every green push gets a version of its own. The runs share one concurrency
+group: one runs at a time and is never cancelled by a newer one, but GitHub
+keeps only one more waiting, and a newer run replaces it. The commit of a
+replaced run is released as part of the next commit of `main` that is tagged.
 
 ## The invariant
 

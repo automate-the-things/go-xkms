@@ -161,9 +161,9 @@ fi
 CONTAINING=$($GIT tag --contains "$SHA" --merged "$BRANCH_REF" --list 'v*') ||
 	die "could not list the tags that contain $SHA"
 if [ -n "$CONTAINING" ]; then
-	printf '::notice::release-on-push: %s is already released in %s; nothing is published for it\n' \
+	printf '::notice::release-on-push: %s is already contained in %s; nothing is published for it\n' \
 		"$SHA" "${CONTAINING%%$'\n'*}"
-	summary "Nothing published: $SHA is already contained in the release tag ${CONTAINING%%$'\n'*}."
+	summary "Nothing published: $SHA is already contained in ${CONTAINING%%$'\n'*}."
 	exit 0
 fi
 

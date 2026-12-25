@@ -4,20 +4,23 @@ name: Release on push
 # successfully for a push to main, scripts/release-on-push.sh (run from
 # main's current revision, not from the tagged commit) tags the commit
 # CI passed on with the next vX.Y.Z-alpha (and sdk/go/vX.Y.Z-alpha) and
-# dispatches release.yml with per_push=true. A commit any v* tag already
-# points at or contains is left alone: CI runs finish out of order, and a
-# higher version on an older commit would publish older code. The run's
-# summary then says why nothing was published. Hand-cut releases (make
-# release-alpha, make release-tag) are unchanged.
+# dispatches release.yml with per_push=true. A commit that a v* tag already
+# points at, or that a v* tag on main already contains, is left alone: CI
+# runs finish out of order, and a higher version on an older commit would
+# publish older code. The run's summary then says why nothing was published.
+# Hand-cut releases (make release-alpha, make release-tag) are unchanged.
 on:
   workflow_run:
     workflows: [CI]
     types: [completed]
     branches: [main]
 
-# Never two at once, never cancelled: each run reads the tags the previous
-# one pushed, and a cancelled run could stop between the tag push and the
-# dispatch.
+# Never two at once: each run reads the tags the previous one pushed. A run
+# in progress is not cancelled by a newer one, which could stop it between
+# the tag push and the dispatch. A run still WAITING for the group is: GitHub
+# keeps one waiting run per group, and a newer one replaces it. The commit of
+# a replaced run gets no tag of its own; it is released as part of the next
+# commit of main that is tagged.
 concurrency:
   group: release-on-push
   cancel-in-progress: false
@@ -42,8 +45,8 @@ jobs:
       # script tags HEAD_SHA by git rev-parse without checking it out, and
       # refuses it unless it is on origin/main. fetch-depth: 0 brings every
       # tag and branch (origin/main included), which the version, the
-      # "already tagged or released" and the "on main" checks read. The credentials are
-      # kept: the script pushes the two tags with them.
+      # "already tagged or contained" and the "on main" checks read. The
+      # credentials are kept: the script pushes the two tags with them.
       - name: Checkout main's revision of this workflow
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
