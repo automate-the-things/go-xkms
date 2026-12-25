@@ -6030,20 +6030,11 @@ func TestServerPortInUse(t *testing.T) {
 		accountSigner: signer,
 	}
 
-	// This should fail silently (logs error) as port is in use
-	// Just ensure it doesn't panic
-	done := make(chan struct{})
-	go func() {
-		client.startEnrollServer(config, &IDevIDCSR{CSR: []byte("test")}, "token")
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		// Server exited as expected
-	case <-time.After(2 * time.Second):
-		// Timeout is acceptable - server tried to start
-	}
+	srv, err := client.startEnrollServer(config, &IDevIDCSR{CSR: []byte("test")}, "token")
+	defer srv.shutdown()
+	require.Error(t, err)
+	assert.True(t, caerrors.IsType(err, caerrors.ConnectionFailure), "want ConnectionFailure, got %v", err)
+	assert.Nil(t, srv)
 }
 
 // TestEndorseServerPortInUse tests server behavior when port is already in use
