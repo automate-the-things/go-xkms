@@ -4644,10 +4644,11 @@ jobs:
 
       # >>> CUSTOMIZE (go-xkms): #2690, Tenant 02:32Z 12-10. A run that hands
       # the images over on the job's builder builds them in the handoff step
-      # below, which pushes them from the builder straight to the run's
-      # handoff repository (no image export into the daemon); the step after
+      # below, checks them in the daemon, then pushes them to the run's
+      # handoff repository. #3011: it builds the root Dockerfile once and
+      # gives each service alias the same checked digest. The step after
       # it pulls exactly those digests, as a shard does, and runs the Ruling
-      # 888 check on them. Any other run (a fork's pull request, off
+      # 888 check on them again. Any other run (a fork's pull request, off
       # github.com) builds and checks here, as before. #3011: a GitHub-hosted
       # runner has the builder too, so it hands over from it, and
       # integration-images-push checks its images before the publish on
@@ -4692,8 +4693,8 @@ jobs:
           CI_REGISTRY_USER: ${{ github.actor }}
           CI_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # CUSTOMIZE (go-xkms): #2690, the job's builder, which builds and
-          # pushes the images here (Makefile integration-images-push, which
-          # runs scripts/ci-registry.sh handoff bake).
+          # pushes the checked images here (Makefile integration-images-push,
+          # which runs scripts/ci-registry.sh handoff publish).
           IT_BUILDER: ${{ steps.buildx.outputs.name }}
         shell: bash
         run: |

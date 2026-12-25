@@ -28,22 +28,53 @@ import (
 // ErrNoReader is returned when no appraiser registered its reader.
 var ErrNoReader = errors.New("withdrawals: no platform trust-root withdrawal reader registered")
 
-var reader func(appraiser any) (map[string]struct{}, error)
+// Snapshot is one read of an appraiser's platform trust-root store: the
+// fingerprints it holds in quarantine or has removed, and the positions
+// of the root lists they were read with.
+type Snapshot struct {
+	// Owner is the appraiser the snapshot was read for.
+	Owner any
+	// Withdrawn holds the quarantined and removed fingerprints.
+	Withdrawn map[string]struct{}
+	// Positions are the list positions, in the appraiser's own type.
+	Positions any
+}
+
+var reader func(ctx context.Context, appraiser any) (Snapshot, error)
 
 // Register sets the reader of an appraiser's withdrawals. The appraisal
 // package calls it once, at init.
-func Register(read func(appraiser any) (map[string]struct{}, error)) {
+func Register(read func(ctx context.Context, appraiser any) (Snapshot, error)) {
 	reader = read
 }
 
-// PlatformRoots returns the fingerprints of the certificates the platform
-// trust-root store of appraiser holds in quarantine or has removed, read
-// afresh on each call.
-func PlatformRoots(appraiser any) (map[string]struct{}, error) {
+// PlatformRoots reads the platform trust-root store of appraiser afresh:
+// the certificates it holds in quarantine or has removed, with the list
+// positions they were read with. The read runs under ctx, the appraisal's
+// context.
+func PlatformRoots(ctx context.Context, appraiser any) (Snapshot, error) {
 	if reader == nil {
-		return nil, ErrNoReader
+		return Snapshot{}, ErrNoReader
 	}
-	return reader(appraiser)
+	return reader(ctx, appraiser)
+}
+
+type snapshotKey struct{}
+
+// WithSnapshot returns ctx carrying snap: an appraisal its Owner runs
+// under the returned context judges by snap rather than read the store
+// again, so the checks of one appraisal span a single store state.
+func WithSnapshot(ctx context.Context, snap Snapshot) context.Context {
+	return context.WithValue(ctx, snapshotKey{}, snap)
+}
+
+// SnapshotFor returns the snapshot ctx carries for owner, if any.
+func SnapshotFor(ctx context.Context, owner any) (Snapshot, bool) {
+	snap, ok := ctx.Value(snapshotKey{}).(Snapshot)
+	if !ok || snap.Owner != owner {
+		return Snapshot{}, false
+	}
+	return snap, true
 }
 
 var tenantReader func(ctx context.Context, appraiser any, tenant string) ([]*x509.Certificate, error)

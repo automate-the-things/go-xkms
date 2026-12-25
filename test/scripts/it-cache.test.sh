@@ -63,6 +63,25 @@ done
 lacks ".cache-to.yml" "no cache-to file"
 has_line "handoff=$HANDOFF_REPO" "IT_CACHE_HANDOFF names the handoff repository"
 
+start_case "the handoff builds the root Dockerfile once and tags each service image"
+make_n integration-images "${QUEUE[@]}" INTEGRATION_SHARE_SERVER_IMAGE=1 XKMS_IMAGE_TAG=ci-test
+for image in go-xkms-integration-acme-server go-xkms-integration-test go-xkms-bootstrap-xkms-server go-xkms-bootstrap-zone-generator go-xkms-integration-xkms-server go-xkms-integration-integration-tests; do
+  has_line "$image" "the $image alias is tagged"
+done
+has_line 'docker tag "go-xkms-server:ci-test"' "aliases use the canonical server image"
+for p in challenges bootstrap api; do
+  lacks "$CACHE_DIR/$p.cache-from.yml" "the $p project does not export the root Dockerfile again"
+done
+has_line "-f $CACHE_DIR/devcontainer.cache-from.yml" "the canonical server reads the registry cache"
+
+start_case "the main handoff exports the canonical server cache and tags the same aliases"
+make_n integration-images "${QUEUE[@]}" IT_CACHE_WRITE=1 INTEGRATION_SHARE_SERVER_IMAGE=1 XKMS_IMAGE_TAG=ci-test
+has_line "-f $CACHE_DIR/devcontainer.cache-to.yml" "the canonical server writes its inline cache"
+has_line 'docker tag "go-xkms-server:ci-test"' "the main handoff shares the server image"
+lacks ".cache-from.yml" "main reads no branch-written cache"
+lacks "build xkms-server zone-generator" "the main handoff does not rebuild bootstrap"
+lacks "build xkms-server integration-tests" "the main handoff does not rebuild API"
+
 start_case "a queue run with no IT_CACHE_HANDOFF reads the cache repository's (absent) queue tags: never an empty reference"
 make_n integration-images IMAGES_BUILDER=xkms-img-1 "IT_CACHE_REPO=$CACHE_REPO"
 has_line "handoff=$CACHE_REPO" "IT_CACHE_HANDOFF falls back to IT_CACHE_REPO"
