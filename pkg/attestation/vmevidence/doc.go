@@ -26,12 +26,15 @@
 // tenant's cached collateral and with no network call: the ASK or ASVK must
 // be covered by a current, complete CRL the ARK signed that does not list it
 // (a delta CRL, one with an issuing distribution point, marked critical or
-// not, and one with any other critical extension are refused), and the
+// not, and one with any other critical extension, on the list or on any of
+// its entries, are refused), any further intermediate of the chain must be
+// covered in the same way by a CRL of its own issuer, and the
 // signing VCEK or VLEK must not be on a CRL of its issuer when the cache
 // holds one (AMD publishes none, so a revoked VCEK or VLEK is then not
-// detected by a list). The published ASK and ASVK certificates do not carry
-// the CRL Sign key usage, so a list signed by one of them is refused, not
-// enforced. The REPORT_DATA must be the key-release contract's binding
+// detected by a list). A CRL whose issuer lacks the CRL Sign key usage, or
+// has no Key Usage extension, is refused. The published ASK and ASVK
+// certificates do not carry that usage, so a list signed by one of them is
+// refused, not enforced. The REPORT_DATA must be the key-release contract's binding
 // digest of the verifier's nonce, the algorithm parameters and the recipient
 // key (SNPBinding); the guest policy
 // must not allow debugging; the report must come from the reference VMPL;
