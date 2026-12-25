@@ -2446,6 +2446,8 @@ integration-test-pkcs11-barrier: integration-gocache
 		./test/integration/pkcs11/barrier/...
 	@echo "$(GREEN)✓ TPM-sealed PKCS#11 barrier PIN integration tests complete$(RESET)"
 
+CACONTINUITY_COMPOSE := $(call compose,cacontinuity) -f test/integration/cacontinuity/docker-compose.yml
+
 .PHONY: integration-test-ca-continuity
 ## integration-test-ca-continuity: Run the proof that the CA survives a wipe of xkmsd's data (SoftHSM + swtpm + AWS emulator)
 # Each case deletes a real xkmsd's data directory and starts xkmsd again from
@@ -2457,9 +2459,9 @@ integration-test-pkcs11-barrier: integration-gocache
 integration-test-ca-continuity: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running CA continuity integration tests (SoftHSM + swtpm + AWS emulator)...$(RESET)"
 	@$(MAKE) --no-print-directory stage-gomodauth
-	@cd test/integration/cacontinuity && $(call compose,cacontinuity) down -v >/dev/null 2>&1 || true
-	@cd test/integration/cacontinuity && trap '$(call compose,cacontinuity) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,cacontinuity) run $(SUITE_BUILD) --rm test \
+	@$(CACONTINUITY_COMPOSE) down -v >/dev/null 2>&1 || true
+	@trap '$(CACONTINUITY_COMPOSE) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
+		$(CACONTINUITY_COMPOSE) run $(SUITE_BUILD) --rm test \
 		go test -v -count=1 -tags='$(call go_tags,integration pkcs11 ca_continuity codec_cbor codec_json codec_msgpack)' -timeout 15m \
 		./test/integration/cacontinuity/...
 	@echo "$(GREEN)✓ CA continuity integration tests complete$(RESET)"
