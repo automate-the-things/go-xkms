@@ -19,6 +19,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"log/slog"
+	"math"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -119,9 +120,14 @@ func (s *AdminService) ListCertificates(ctx context.Context, req ListCertificate
 			}
 		}
 
-		// Filter by expiration days
-		if req.ExpiresDays > 0 && !expiresWithin(cert, now, req.ExpiresDays) {
-			continue
+		// Filter by expiration days. The window is judged on the leaf; a
+		// record whose leaf does not parse never matches: it would take a
+		// page slot and a count and then render as nothing (#3207).
+		if req.ExpiresDays > 0 {
+			leaf, err := parsePEMCertificate(cert.PEM)
+			if err != nil || !expiresWithin(leaf.NotAfter, now, req.ExpiresDays) {
+				continue
+			}
 		}
 
 		filteredCerts = append(filteredCerts, cert)
@@ -837,21 +843,26 @@ func convertToOrderInfo(order *entities.ACMEOrder) *OrderInfo {
 	}
 }
 
-// expiresWithin reports whether cert is still valid at now and expires no
-// later than days whole days after now. It judges the signed leaf's
-// NotAfter: the stored ExpiresAt is the issuance time plus 90 days for every
-// certificate, whatever its real lifetime (a one-hour X.509-SVID among
-// them). Only a record without a parseable leaf falls back to ExpiresAt.
-func expiresWithin(cert *entities.ACMECertificate, now time.Time, days int) bool {
-	notAfter := cert.ExpiresAt
-	if leaf, err := parsePEMCertificate(cert.PEM); err == nil {
-		notAfter = leaf.NotAfter
-	}
+// expiresWithin reports whether a certificate whose signed leaf has
+// notAfter is still valid at now and expires no later than days whole days
+// after now. Callers pass the leaf's NotAfter, not the stored ExpiresAt: that
+// is the issuance time plus 90 days for every certificate, whatever its real
+// lifetime (a one-hour X.509-SVID among them).
+func expiresWithin(notAfter, now time.Time, days int) bool {
 	if !notAfter.After(now) {
 		return false
 	}
-	return !notAfter.After(now.Add(time.Duration(days) * 24 * time.Hour))
+	if days >= maxExpiresDays {
+		// days*24h would overflow time.Duration and wrap into the past;
+		// every still-valid certificate expires within such a window.
+		return true
+	}
+	return notAfter.Sub(now) <= time.Duration(days)*24*time.Hour
 }
+
+// maxExpiresDays is the first day count whose window overflows
+// time.Duration (106752 days).
+const maxExpiresDays = int(math.MaxInt64/int64(24*time.Hour)) + 1
 
 func parsePEMCertificate(pemData string) (*x509.Certificate, error) {
 	block, _ := pem.Decode([]byte(pemData))

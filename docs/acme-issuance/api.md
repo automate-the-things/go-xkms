@@ -219,6 +219,36 @@ sends the request from `EnrollmentConfig.EndorsementRequest`, after refusing
 (`malformed`, no order opened) one that does not parse or names another EK
 than the TPM's; without one it sends only the CSR.
 
+A host that embeds the tenant admin handlers can decide on each approval and
+hear of it (`endorsement.ApprovalHooks`, set with
+`TenantHandlers.WithEndorsementApprovalHooks`; `sdk/go/acme` exports it as
+`ACMEEndorsementApprovalHooks`):
+
+- `RegisterHook` adds a hook that is asked before the approval is stored, with
+  the request (its `EKPublic` is the device's EK), the approver and the basis.
+  `nil` allows. `endorsement.DenyApproval(reason)` denies: the approve route
+  answers 403 with the problem type
+  `urn:trusted-ca:error:endorsement-denied` and the reason. Any other error is
+  a failed hook and answers 500. Hooks are asked in registration order, and
+  the first that does not allow ends the approval with nothing stored.
+- `RegisterObserver` adds a function that is told of an approval after it is
+  stored: the approval (its `Principal` is the approver), the EK, and the
+  device configuration the tenant holds for the device, `nil` when it holds
+  none. `DeviceConfigurationErr` is set when the configuration could not be
+  read. Nothing is sent for an approval that was not stored. An observer that
+  panics is logged with its position, and the next one is told.
+
+Each approval is recorded in the ACME audit trail as `ENDORSEMENT_APPROVED`,
+with the approver as the actor, before it is stored. When the record cannot be
+written, the route answers 500 and stores nothing. When the approval then
+cannot be stored, or the EK already has one, a second record has the result
+`failure` and the reason. When the store fails without telling whether it wrote
+and the approval cannot be read back either, the route answers 500 and the
+reason of that second record says that it is unknown whether the approval was
+stored. The hooks are Go
+functions of the host's process: the standalone xkmsd registers none, and it
+keeps no device configurations yet (row `device-configuration`).
+
 | Condition | Problem |
 |---|---|
 | no `endorsementRequest`, one that does not parse, or one for another EK | `malformed` (400) |
