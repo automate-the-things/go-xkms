@@ -24,9 +24,11 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-enclave"
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -35,8 +37,15 @@ import (
 )
 
 func TestSecretLiteral(t *testing.T) {
-	secret := xkmstest.SecretLiteral(t, []byte("fixture secret"))
-	require.NotNil(t, secret)
+	want := []byte("fixture secret")
+	secret := xkmstest.SecretLiteral(t, append([]byte(nil), want...))
+
+	var got []byte
+	require.NoError(t, secret.WithBytes(t.Context(), func(b []byte) error {
+		got = append(got, b...)
+		return nil
+	}))
+	require.Equal(t, want, got, "the secret opens to the literal")
 }
 
 func TestOIDCCredentialServiceOverABarrierRegistry(t *testing.T) {
@@ -177,10 +186,15 @@ func TestOutsideFIPS(t *testing.T) {
 }
 
 func TestRunWithEnclaveBudget(t *testing.T) {
-	if xkmstest.RunWithEnclaveBudget(t, 64<<20) {
-		// The budgeted child: it runs to a pass, which the parent checks.
+	page := int64(os.Getpagesize())
+	if !xkmstest.RunWithEnclaveBudget(t, page) {
+		// The parent: the fixture failed it if the budgeted child failed.
 		return
 	}
+
+	alloc, err := enclave.ProcessAllocator()
+	require.NoError(t, err)
+	require.Equal(t, page, alloc.Limit(), "the child's allocator has the given budget")
 }
 
 func selfSignedCert(t *testing.T, cn string) *x509.Certificate {
