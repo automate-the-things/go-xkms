@@ -24,6 +24,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
@@ -309,17 +310,18 @@ type StoreType string
 
 const (
 	// Store type constants
-	StoreSoftware StoreType = "software"
-	StorePKCS11   StoreType = "pkcs11"
-	StoreTPM2     StoreType = "tpm2"
-	StoreAWSKMS   StoreType = "awskms"
-	StoreGCPKMS   StoreType = "gcpkms"
-	StoreAzureKV  StoreType = "azurekv"
-	StoreVault    StoreType = "vault"
-	StoreQuantum  StoreType = "quantum"
-	StoreFrost    StoreType = "frost"
-	StorePhone    StoreType = "phone"
-	StoreUnknown  StoreType = "unknown"
+	StoreSoftware    StoreType = "software"
+	StorePKCS11      StoreType = "pkcs11"
+	StoreTPM2        StoreType = "tpm2"
+	StoreAWSKMS      StoreType = "awskms"
+	StoreGCPKMS      StoreType = "gcpkms"
+	StoreAzureKV     StoreType = "azurekv"
+	StoreVault       StoreType = "vault"
+	StoreQuantum     StoreType = "quantum"
+	StoreFrost       StoreType = "frost"
+	StorePhone       StoreType = "phone"
+	StoreIMXEdgeLock StoreType = "imxedgelock" // NXP EdgeLock Enclave (i.MX 95)
+	StoreUnknown     StoreType = "unknown"
 )
 
 // String returns the string representation of the store type.
@@ -337,7 +339,7 @@ func (st StoreType) IsValid() bool {
 // defines itself.
 func isBuiltinStoreType(st StoreType) bool {
 	switch st {
-	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone:
+	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone, StoreIMXEdgeLock:
 		return true
 	default:
 		return false
@@ -369,6 +371,8 @@ func ParseStoreType(s string) StoreType {
 		return StoreFrost
 	case "phone":
 		return StorePhone
+	case "imxedgelock":
+		return StoreIMXEdgeLock
 	default:
 		if IsRegisteredBackendType(BackendType(s)) {
 			return StoreType(s)
@@ -399,6 +403,7 @@ const (
 	BackendTypeSmartCardHSM BackendType = "smartcardhsm" // SmartCard-HSM (Nitrokey HSM, CardContact)
 	BackendTypeYubiKey      BackendType = "yubikey"      // YubiKey PIV
 	BackendTypeSoftHSM      BackendType = "softhsm"      // SoftHSM2 (development/testing)
+	BackendTypeIMXEdgeLock  BackendType = "imxedgelock"  // NXP EdgeLock Enclave (i.MX 95)
 )
 
 // =============================================================================
@@ -2512,8 +2517,12 @@ const (
 
 	// KeyCustodyNonExportable is an explicit answer that the private half
 	// cannot leave the backend and never could, and that the backend holds
-	// it in hardware it has evidence of (for PKCS#11, the module stating
-	// the device performs the key's mechanism, CKF_HW).
+	// it in hardware it has trusted evidence of: provenance verified
+	// against the device manufacturer (for a TPM, an endorsement key
+	// certified by its manufacturer and proven held by the TPM that holds
+	// the key). A device's own statement about itself is no such evidence:
+	// a PKCS#11 module's CKF_HW flag and an opened TPM character device are
+	// both claims a software module or vTPM can make.
 	KeyCustodyNonExportable
 
 	// KeyCustodySoftwareNonExportable is an explicit answer that the
@@ -3722,9 +3731,18 @@ func NewVerifier(opts *VerifyOpts) Verifier {
 	return &SimpleVerifier{opts: opts}
 }
 
-// Verify verifies a signature against a digest. When opts.IntegrityCheck is
-// set, a successful signature check is followed by a check of digest against
-// the checksum opts.ChecksumProvider recorded for opts.BlobCN at sign time.
+// mldsaPublicKey is an ML-DSA public key of a backend's own type
+// (quantum.MLDSAPublicKey), as a crypto/mldsa key.
+type mldsaPublicKey interface {
+	MLDSA() (*mldsa.PublicKey, error)
+}
+
+// Verify verifies a signature against a digest; for an Ed25519 or ML-DSA key
+// digest is the message itself. An ML-DSA signature is verified under the
+// empty context, and opts.Hash must be zero for it. When opts.IntegrityCheck
+// is set, a successful signature check is followed by a check of digest
+// against the checksum opts.ChecksumProvider recorded for opts.BlobCN at sign
+// time.
 func (v *SimpleVerifier) Verify(publicKey crypto.PublicKey, digest, signature []byte) error {
 	if publicKey == nil {
 		return &errs.Message{Msg: "public key is nil"}
@@ -3746,6 +3764,14 @@ func (v *SimpleVerifier) Verify(publicKey crypto.PublicKey, digest, signature []
 		if !ed25519.Verify(pub, digest, signature) {
 			sigErr = &errs.Message{Msg: "Ed25519 signature verification failed"}
 		}
+	case *mldsa.PublicKey:
+		sigErr = v.verifyMLDSA(pub, digest, signature)
+	case mldsaPublicKey:
+		key, err := pub.MLDSA()
+		if err != nil {
+			return err
+		}
+		sigErr = v.verifyMLDSA(key, digest, signature)
 	default:
 		return &errs.Message{Msg: fmt.Sprintf("unsupported public key type: %T", publicKey)}
 	}
@@ -3757,6 +3783,19 @@ func (v *SimpleVerifier) Verify(publicKey crypto.PublicKey, digest, signature []
 		return v.verifyIntegrity(digest)
 	}
 
+	return nil
+}
+
+// verifyMLDSA verifies an ML-DSA signature over message under the empty
+// context. A hash in the options says message is a digest, which an ML-DSA key
+// does not sign.
+func (v *SimpleVerifier) verifyMLDSA(key *mldsa.PublicKey, message, signature []byte) error {
+	if v.opts.Hash != 0 {
+		return &errs.Message{Msg: fmt.Sprintf("ML-DSA verifies the message, not a %v digest", v.opts.Hash)}
+	}
+	if err := mldsa.Verify(key, message, signature, nil); err != nil {
+		return &errs.Wrapped{Msg: "ML-DSA signature verification failed", Err: err}
+	}
 	return nil
 }
 

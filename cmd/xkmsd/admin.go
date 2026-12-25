@@ -130,6 +130,20 @@ func acmeEndorsementApprovals(acme *acmeServer) admin.EndorsementApprovalStore {
 	return store
 }
 
+// newTenantHandlers returns the admin tenant handlers over service. The
+// endorsement approvals they take go into the ACME server's approval store and
+// audit trail; with ACME disabled they have neither.
+func newTenantHandlers(service admin.TenantService, acme *acmeServer, logger *slog.Logger) *admin.TenantHandlers {
+	handlers := admin.NewTenantHandlers(service, logger)
+	if store := acmeEndorsementApprovals(acme); store != nil {
+		handlers.WithEndorsementApprovals(store)
+	}
+	if trail := acme.AuditLogger(); trail != nil {
+		handlers.WithAuditLogger(trail)
+	}
+	return handlers
+}
+
 // finalizeAdminModule builds the ACME admin surface's service, HTTP
 // handlers and mTLS authentication, then publishes the resulting router so the AdminModule registered in newAdminModule
 // starts serving it. Call once, after both srv (server.New) and acme
@@ -162,6 +176,9 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 		qrdbClient,
 		logger,
 		Version,
+		// The ACME listener signs with no tenant KMS (its RestService has
+		// none), so the admin service resolves tenant issuers as it does.
+		nil,
 	)
 	if err != nil {
 		return &acmeInitError{Stage: "construct tenant-aware admin service", Err: err}
@@ -185,10 +202,7 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 	adminSvc.SetFirstAdminBinder(xkmsService.FirstAdminBinder)
 
 	handlers := admin.NewHandlers(adminSvc, logger)
-	tenantHandlers := admin.NewTenantHandlers(adminSvc, logger)
-	if store := acmeEndorsementApprovals(acme); store != nil {
-		tenantHandlers.WithEndorsementApprovals(store)
-	}
+	tenantHandlers := newTenantHandlers(adminSvc, acme, logger)
 
 	// The client certificate is resolved to its qrdb user through the same
 	// SPKI-thumbprint store the crypto plane's mTLS authenticator uses, so the

@@ -59,7 +59,7 @@ func TestTenantCAKeys_OneInstanceForACMEAndXKMSService(t *testing.T) {
 	require.NoError(t, err)
 	records, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv)
 	require.NoError(t, err)
-	tenants, err := admin.NewTenantAwareAdminService(nil, records, nil, slog.Default(), "test")
+	tenants, err := admin.NewTenantAwareAdminService(nil, records, nil, slog.Default(), "test", nil)
 	require.NoError(t, err)
 	tenants.SetTenantCAKeys(keys)
 	require.NoError(t, tenants.CreateTenantRecord(ctx, tenantID, "One Instance", nil))
