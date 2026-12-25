@@ -38,6 +38,7 @@ field xkms.v1.AllowedUse 2 allowed json=allowed repeated string
 field xkms.v1.AllowedUse 3 default_name json=defaultName singular string
 field xkms.v1.AppraiseAttestationQuoteRequest 1 ak_certificate_pem json=akCertificatePem singular bytes
 field xkms.v1.AppraiseAttestationQuoteRequest 10 ek_certificate_pem json=ekCertificatePem singular bytes
+field xkms.v1.AppraiseAttestationQuoteRequest 11 ima_log json=imaLog optional bytes
 field xkms.v1.AppraiseAttestationQuoteRequest 2 quote json=quote singular bytes
 field xkms.v1.AppraiseAttestationQuoteRequest 3 signature json=signature singular bytes
 field xkms.v1.AppraiseAttestationQuoteRequest 4 nonce json=nonce singular bytes
@@ -64,6 +65,22 @@ field xkms.v1.AttestationEndorsement 2 kind json=kind singular string
 field xkms.v1.AttestationEndorsement 3 certificate_pem json=certificatePem singular bytes
 field xkms.v1.AttestationEndorsement 4 public_key_pem json=publicKeyPem singular bytes
 field xkms.v1.AttestationEndorsement 5 created_at json=createdAt singular google.protobuf.Timestamp
+field xkms.v1.AttestationIMAMeasurements 1 class json=class singular string
+field xkms.v1.AttestationIMAMeasurements 10 forged json=forged repeated string
+field xkms.v1.AttestationIMAMeasurements 11 unknown json=unknown repeated string
+field xkms.v1.AttestationIMAMeasurements 12 uncompared json=uncompared repeated string
+field xkms.v1.AttestationIMAMeasurements 13 violations json=violations singular int64
+field xkms.v1.AttestationIMAMeasurements 14 violation_paths_listed json=violationPathsListed repeated string
+field xkms.v1.AttestationIMAMeasurements 15 omitted json=omitted singular int64
+field xkms.v1.AttestationIMAMeasurements 16 unsupported_template json=unsupportedTemplate singular string
+field xkms.v1.AttestationIMAMeasurements 2 unanchored json=unanchored singular bool
+field xkms.v1.AttestationIMAMeasurements 3 entries json=entries singular int64
+field xkms.v1.AttestationIMAMeasurements 4 proven json=proven singular int64
+field xkms.v1.AttestationIMAMeasurements 5 unjudged json=unjudged singular int64
+field xkms.v1.AttestationIMAMeasurements 6 other_register json=otherRegister singular int64
+field xkms.v1.AttestationIMAMeasurements 7 matched json=matched singular int64
+field xkms.v1.AttestationIMAMeasurements 8 excused json=excused singular int64
+field xkms.v1.AttestationIMAMeasurements 9 boot_aggregate json=bootAggregate singular string
 field xkms.v1.AttestationLaunchEntry 3 image_digest json=imageDigest singular string
 field xkms.v1.AttestationLaunchEntry 4 config_digest json=configDigest singular string
 field xkms.v1.AttestationLaunchEntry 5 policy_digest json=policyDigest singular string
@@ -113,6 +130,8 @@ field xkms.v1.AttestationResult 19 root_class json=rootClass singular string
 field xkms.v1.AttestationResult 2 cryptographic_failure json=cryptographicFailure singular bool
 field xkms.v1.AttestationResult 20 firmware_stages json=firmwareStages repeated xkms.v1.AttestationStageClaim
 field xkms.v1.AttestationResult 21 boot_stages json=bootStages repeated xkms.v1.AttestationStageClaim
+field xkms.v1.AttestationResult 22 ima_measurements json=imaMeasurements singular xkms.v1.AttestationIMAMeasurements
+field xkms.v1.AttestationResult 23 ima_policy_exceptions json=imaPolicyExceptions repeated string
 field xkms.v1.AttestationResult 3 checks json=checks repeated xkms.v1.AttestationAppraisalCheck
 field xkms.v1.AttestationResult 4 reference_values json=referenceValues singular string
 field xkms.v1.AttestationResult 5 manifest_id json=manifestId singular string
@@ -1615,6 +1634,7 @@ message xkms.v1.AttestKeyRequest
 message xkms.v1.AttestKeyResponse
 message xkms.v1.AttestationAppraisalCheck
 message xkms.v1.AttestationEndorsement
+message xkms.v1.AttestationIMAMeasurements
 message xkms.v1.AttestationLaunchEntry
 message xkms.v1.AttestationLaunchLog
 message xkms.v1.AttestationMeasurementLogEntry
