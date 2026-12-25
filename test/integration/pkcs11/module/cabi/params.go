@@ -243,6 +243,27 @@ func (p EdDSAParams) build(a *arena) (unsafe.Pointer, C.CK_ULONG) {
 	return unsafe.Pointer(raw), C.CK_ULONG(size)
 }
 
+// SignContextParams is CK_SIGN_ADDITIONAL_CONTEXT (PKCS#11 v3.2 section 6.67.1),
+// the optional parameter of CKM_ML_DSA. It is given to an init function for the
+// whole operation or to C_SignMessage for one message.
+type SignContextParams struct {
+	// Hedge is the CK_HEDGE_TYPE; zero is CKH_HEDGE_PREFERRED.
+	Hedge uint
+	// Context is the FIPS 204 context string.
+	Context []byte
+}
+
+// build lays out CK_SIGN_ADDITIONAL_CONTEXT.
+func (p SignContextParams) build(a *arena) (unsafe.Pointer, C.CK_ULONG) {
+	size := C.size_t(unsafe.Sizeof(C.CK_SIGN_ADDITIONAL_CONTEXT{}))
+	raw := (*C.CK_SIGN_ADDITIONAL_CONTEXT)(a.alloc(int(size)))
+	raw.hedgeVariant = C.CK_HEDGE_TYPE(p.Hedge)
+	ctx, ctxLen := a.bytes(p.Context)
+	raw.pContext = C.CK_BYTE_PTR(ctx)
+	raw.ulContextLen = ctxLen
+	return unsafe.Pointer(raw), C.CK_ULONG(size)
+}
+
 // ECDH1DeriveParams is CK_ECDH1_DERIVE_PARAMS (PKCS#11 v3.2 section 6.3.7),
 // used by CKM_ECDH1_DERIVE and CKM_ECDH1_COFACTOR_DERIVE.
 //

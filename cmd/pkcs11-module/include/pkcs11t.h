@@ -1022,6 +1022,25 @@ typedef struct CK_EDDSA_PARAMS {
 
 typedef CK_EDDSA_PARAMS *CK_EDDSA_PARAMS_PTR;
 
+/* Whether an ML-DSA or SLH-DSA signature mixes in fresh randomness (v3.2
+ * section 6.67.5). A verification ignores the choice. */
+typedef CK_ULONG CK_HEDGE_TYPE;
+
+#define CKH_HEDGE_PREFERRED                   0x00000000UL
+#define CKH_HEDGE_REQUIRED                    0x00000001UL
+#define CKH_DETERMINISTIC_REQUIRED            0x00000002UL
+
+/* ML-DSA signature parameters (v3.2 section 6.67.5,
+ * CK_SIGN_ADDITIONAL_CONTEXT). Absence of this parameter (NULL pParameter)
+ * selects the empty FIPS 204 context and CKH_HEDGE_PREFERRED. */
+typedef struct CK_SIGN_ADDITIONAL_CONTEXT {
+    CK_HEDGE_TYPE hedgeVariant;
+    CK_BYTE_PTR pContext;
+    CK_ULONG ulContextLen;
+} CK_SIGN_ADDITIONAL_CONTEXT;
+
+typedef CK_SIGN_ADDITIONAL_CONTEXT *CK_SIGN_ADDITIONAL_CONTEXT_PTR;
+
 /* PKCS#11 v3.0 interface functions */
 
 typedef struct CK_INTERFACE {

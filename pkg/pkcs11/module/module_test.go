@@ -2797,7 +2797,7 @@ func TestSignMessageBegin(t *testing.T) {
 	t.Run("fails when not initialized", func(t *testing.T) {
 		m := createTestModule(t)
 
-		rv := m.SignMessageBegin(1)
+		rv := m.SignMessageBegin(1, nil)
 		assert.Equal(t, CKR_CRYPTOKI_NOT_INITIALIZED, rv)
 	})
 
@@ -2805,7 +2805,7 @@ func TestSignMessageBegin(t *testing.T) {
 		m := initializeTestModule(t)
 		defer m.Finalize()
 
-		rv := m.SignMessageBegin(9999)
+		rv := m.SignMessageBegin(9999, nil)
 		assert.Equal(t, CKR_SESSION_HANDLE_INVALID, rv)
 	})
 }
@@ -2890,7 +2890,7 @@ func TestVerifyMessageBegin(t *testing.T) {
 	t.Run("fails when not initialized", func(t *testing.T) {
 		m := createTestModule(t)
 
-		rv := m.VerifyMessageBegin(1)
+		rv := m.VerifyMessageBegin(1, nil)
 		assert.Equal(t, CKR_CRYPTOKI_NOT_INITIALIZED, rv)
 	})
 
@@ -2898,7 +2898,7 @@ func TestVerifyMessageBegin(t *testing.T) {
 		m := initializeTestModule(t)
 		defer m.Finalize()
 
-		rv := m.VerifyMessageBegin(9999)
+		rv := m.VerifyMessageBegin(9999, nil)
 		assert.Equal(t, CKR_SESSION_HANDLE_INVALID, rv)
 	})
 }
@@ -4537,7 +4537,7 @@ func TestSignMessageBeginExtended(t *testing.T) {
 
 		handle := loginAsNormalUser(t, m)
 
-		rv := m.SignMessageBegin(handle)
+		rv := m.SignMessageBegin(handle, nil)
 		assert.Equal(t, CKR_OPERATION_NOT_INITIALIZED, rv)
 	})
 
@@ -4548,7 +4548,7 @@ func TestSignMessageBeginExtended(t *testing.T) {
 		rv := m.SignInit(handle, &Mechanism{Type: CKM_RSA_PKCS}, keyHandle)
 		require.Equal(t, CKR_OK, rv)
 
-		rv = m.SignMessageBegin(handle)
+		rv = m.SignMessageBegin(handle, nil)
 		assert.Equal(t, CKR_OK, rv)
 	})
 }
@@ -4561,7 +4561,7 @@ func TestVerifyMessageBeginExtended(t *testing.T) {
 
 		handle := loginAsNormalUser(t, m)
 
-		rv := m.VerifyMessageBegin(handle)
+		rv := m.VerifyMessageBegin(handle, nil)
 		assert.Equal(t, CKR_OPERATION_NOT_INITIALIZED, rv)
 	})
 
@@ -4572,7 +4572,7 @@ func TestVerifyMessageBeginExtended(t *testing.T) {
 		rv := m.VerifyInit(handle, &Mechanism{Type: CKM_RSA_PKCS}, keyHandle)
 		require.Equal(t, CKR_OK, rv)
 
-		rv = m.VerifyMessageBegin(handle)
+		rv = m.VerifyMessageBegin(handle, nil)
 		assert.Equal(t, CKR_OK, rv)
 	})
 }

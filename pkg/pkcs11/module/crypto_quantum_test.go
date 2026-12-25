@@ -103,7 +103,7 @@ func TestMLDSA44SignAndVerify(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
 
 		// Initialize signing
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 		require.NotNil(t, signOp)
 
@@ -114,7 +114,7 @@ func TestMLDSA44SignAndVerify(t *testing.T) {
 		assert.LessOrEqual(t, len(signature), MLDSA44SignatureSize)
 
 		// Initialize verification
-		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key", "test", keyPair.PublicKey)
+		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 		require.NotNil(t, verifyOp)
 
@@ -127,14 +127,14 @@ func TestMLDSA44SignAndVerify(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
 
 		// Sign original message
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 		signature, err := qcm.QuantumSign(signOp, testMessage)
 		require.NoError(t, err)
 
 		// Verify with different message
 		wrongMessage := []byte("wrong message")
-		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key", "test", keyPair.PublicKey)
+		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 
 		err = qcm.QuantumVerify(verifyOp, wrongMessage, signature)
@@ -149,7 +149,7 @@ func TestMLDSA44SignAndVerify(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
 
 		// Sign
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 		signature, err := qcm.QuantumSign(signOp, testMessage)
 		require.NoError(t, err)
@@ -160,7 +160,7 @@ func TestMLDSA44SignAndVerify(t *testing.T) {
 		tamperedSig[0] ^= 0xFF
 
 		// Verify
-		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key", "test", keyPair.PublicKey)
+		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 
 		err = qcm.QuantumVerify(verifyOp, testMessage, tamperedSig)
@@ -181,7 +181,7 @@ func TestMLDSA65SignAndVerify(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_65}
 
 		// Initialize signing
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-65", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-65", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 		require.NotNil(t, signOp)
 
@@ -192,7 +192,7 @@ func TestMLDSA65SignAndVerify(t *testing.T) {
 		assert.LessOrEqual(t, len(signature), MLDSA65SignatureSize)
 
 		// Initialize verification
-		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-65", "test", keyPair.PublicKey)
+		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-65", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 		require.NotNil(t, verifyOp)
 
@@ -205,14 +205,14 @@ func TestMLDSA65SignAndVerify(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_65}
 
 		// Sign original message
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-65", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-65", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 		signature, err := qcm.QuantumSign(signOp, testMessage)
 		require.NoError(t, err)
 
 		// Verify with different message
 		wrongMessage := []byte("wrong message")
-		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-65", "test", keyPair.PublicKey)
+		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-65", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 
 		err = qcm.QuantumVerify(verifyOp, wrongMessage, signature)
@@ -227,7 +227,7 @@ func TestMLDSA65SignAndVerify(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_65}
 
 		// Sign
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-65", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-65", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 		signature, err := qcm.QuantumSign(signOp, testMessage)
 		require.NoError(t, err)
@@ -238,7 +238,7 @@ func TestMLDSA65SignAndVerify(t *testing.T) {
 		tamperedSig[0] ^= 0xFF
 
 		// Verify
-		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-65", "test", keyPair.PublicKey)
+		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-65", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 
 		err = qcm.QuantumVerify(verifyOp, testMessage, tamperedSig)
@@ -259,7 +259,7 @@ func TestMLDSA87SignAndVerify(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_87}
 
 		// Initialize signing
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-87", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-87", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 		require.NotNil(t, signOp)
 
@@ -270,7 +270,7 @@ func TestMLDSA87SignAndVerify(t *testing.T) {
 		assert.LessOrEqual(t, len(signature), MLDSA87SignatureSize)
 
 		// Initialize verification
-		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-87", "test", keyPair.PublicKey)
+		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-87", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 		require.NotNil(t, verifyOp)
 
@@ -283,14 +283,14 @@ func TestMLDSA87SignAndVerify(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_87}
 
 		// Sign original message
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-87", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-87", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 		signature, err := qcm.QuantumSign(signOp, testMessage)
 		require.NoError(t, err)
 
 		// Verify with different message
 		wrongMessage := []byte("wrong message")
-		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-87", "test", keyPair.PublicKey)
+		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-87", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 
 		err = qcm.QuantumVerify(verifyOp, wrongMessage, signature)
@@ -305,7 +305,7 @@ func TestMLDSA87SignAndVerify(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_87}
 
 		// Sign
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-87", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key-87", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 		signature, err := qcm.QuantumSign(signOp, testMessage)
 		require.NoError(t, err)
@@ -316,7 +316,7 @@ func TestMLDSA87SignAndVerify(t *testing.T) {
 		tamperedSig[0] ^= 0xFF
 
 		// Verify
-		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-87", "test", keyPair.PublicKey)
+		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key-87", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 
 		err = qcm.QuantumVerify(verifyOp, testMessage, tamperedSig)
@@ -335,7 +335,7 @@ func TestMLDSA44MultiPartSigning(t *testing.T) {
 		require.NoError(t, err)
 
 		// Initialize
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 
 		// Update in parts
@@ -352,7 +352,7 @@ func TestMLDSA44MultiPartSigning(t *testing.T) {
 		require.NotEmpty(t, signature)
 
 		// Verify with single-part
-		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key", "test", keyPair.PublicKey)
+		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 
 		err = qcm.QuantumVerify(verifyOp, testData, signature)
@@ -365,13 +365,13 @@ func TestMLDSA44MultiPartSigning(t *testing.T) {
 		require.NoError(t, err)
 
 		// Single-part sign
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 		signature, err := qcm.QuantumSign(signOp, testData)
 		require.NoError(t, err)
 
 		// Multi-part verify
-		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key", "test", keyPair.PublicKey)
+		verifyOp, err := qcm.QuantumVerifyInit(mech, 1, "test-key", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 
 		err = qcm.QuantumVerifyUpdate(verifyOp, []byte("part1 "))
@@ -390,7 +390,7 @@ func TestQuantumSignInitErrors(t *testing.T) {
 	qcm := NewQuantumCryptoManager()
 
 	t.Run("nil mechanism returns error", func(t *testing.T) {
-		_, err := qcm.QuantumSignInit(nil, 1, "test-key", "test", []byte("key"))
+		_, err := qcm.QuantumSignInit(nil, 1, "test-key", "test", []byte("key"), nil)
 		assert.Error(t, err)
 
 		pkcs11Err, ok := err.(*PKCS11Error)
@@ -400,7 +400,7 @@ func TestQuantumSignInitErrors(t *testing.T) {
 
 	t.Run("zero key handle returns error", func(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
-		_, err := qcm.QuantumSignInit(mech, 0, "test-key", "test", []byte("key"))
+		_, err := qcm.QuantumSignInit(mech, 0, "test-key", "test", []byte("key"), nil)
 		assert.Error(t, err)
 
 		pkcs11Err, ok := err.(*PKCS11Error)
@@ -410,7 +410,7 @@ func TestQuantumSignInitErrors(t *testing.T) {
 
 	t.Run("non-ML-DSA mechanism returns error", func(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_KEM_768_ENCAPSULATE}
-		_, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", []byte("key"))
+		_, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", []byte("key"), nil)
 		assert.Error(t, err)
 
 		pkcs11Err, ok := err.(*PKCS11Error)
@@ -420,7 +420,7 @@ func TestQuantumSignInitErrors(t *testing.T) {
 
 	t.Run("empty secret key returns error", func(t *testing.T) {
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
-		_, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", nil)
+		_, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", nil, nil)
 		assert.Error(t, err)
 
 		pkcs11Err, ok := err.(*PKCS11Error)
@@ -446,7 +446,7 @@ func TestQuantumSignErrors(t *testing.T) {
 		require.NoError(t, err)
 
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
-		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey)
+		signOp, err := qcm.QuantumSignInit(mech, 1, "test-key", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 
 		// First sign succeeds
@@ -834,7 +834,7 @@ func TestQuantumOperationTypes(t *testing.T) {
 		require.NoError(t, err)
 
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
-		op, err := qcm.QuantumSignInit(mech, 1, "test", "test", keyPair.SecretKey)
+		op, err := qcm.QuantumSignInit(mech, 1, "test", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 
 		assert.Equal(t, OperationSign, op.Type())
@@ -850,7 +850,7 @@ func TestQuantumOperationTypes(t *testing.T) {
 		require.NoError(t, err)
 
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
-		op, err := qcm.QuantumVerifyInit(mech, 1, "test", "test", keyPair.PublicKey)
+		op, err := qcm.QuantumVerifyInit(mech, 1, "test", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 
 		assert.Equal(t, OperationVerify, op.Type())
@@ -902,7 +902,7 @@ func TestQuantumOperationReset(t *testing.T) {
 		require.NoError(t, err)
 
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
-		op, err := qcm.QuantumSignInit(mech, 1, "test", "test", keyPair.SecretKey)
+		op, err := qcm.QuantumSignInit(mech, 1, "test", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 
 		// Add some data
@@ -924,7 +924,7 @@ func TestQuantumOperationReset(t *testing.T) {
 		require.NoError(t, err)
 
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
-		op, err := qcm.QuantumVerifyInit(mech, 1, "test", "test", keyPair.PublicKey)
+		op, err := qcm.QuantumVerifyInit(mech, 1, "test", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 
 		// Add some data
@@ -984,7 +984,7 @@ func TestQuantumMechanismAccessor(t *testing.T) {
 		require.NoError(t, err)
 
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
-		op, err := qcm.QuantumSignInit(mech, 1, "test", "test", keyPair.SecretKey)
+		op, err := qcm.QuantumSignInit(mech, 1, "test", "test", keyPair.SecretKey, nil)
 		require.NoError(t, err)
 
 		assert.Equal(t, mech, op.Mechanism())
@@ -995,7 +995,7 @@ func TestQuantumMechanismAccessor(t *testing.T) {
 		require.NoError(t, err)
 
 		mech := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
-		op, err := qcm.QuantumVerifyInit(mech, 1, "test", "test", keyPair.PublicKey)
+		op, err := qcm.QuantumVerifyInit(mech, 1, "test", "test", keyPair.PublicKey, nil)
 		require.NoError(t, err)
 
 		assert.Equal(t, mech, op.Mechanism())
