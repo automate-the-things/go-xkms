@@ -219,6 +219,36 @@ sends the request from `EnrollmentConfig.EndorsementRequest`, after refusing
 (`malformed`, no order opened) one that does not parse or names another EK
 than the TPM's; without one it sends only the CSR.
 
+A host that embeds the tenant admin handlers can decide on each approval and
+hear of it (`endorsement.ApprovalHooks`, set with
+`TenantHandlers.WithEndorsementApprovalHooks`; `sdk/go/acme` exports it as
+`ACMEEndorsementApprovalHooks`):
+
+- `RegisterHook` adds a hook that is asked before the approval is stored, with
+  the request (its `EKPublic` is the device's EK), the approver and the basis.
+  `nil` allows. `endorsement.DenyApproval(reason)` denies: the approve route
+  answers 403 with the problem type
+  `urn:trusted-ca:error:endorsement-denied` and the reason. Any other error is
+  a failed hook and answers 500. Hooks are asked in registration order, and
+  the first that does not allow ends the approval with nothing stored.
+- `RegisterObserver` adds a function that is told of an approval after it is
+  stored: the approval (its `Principal` is the approver), the EK, and the
+  device configuration the tenant holds for the device, `nil` when it holds
+  none. `DeviceConfigurationErr` is set when the configuration could not be
+  read. Nothing is sent for an approval that was not stored. An observer that
+  panics is logged with its position, and the next one is told.
+
+Each approval is recorded in the ACME audit trail as `ENDORSEMENT_APPROVED`,
+with the approver as the actor, before it is stored. When the record cannot be
+written, the route answers 500 and stores nothing. When the approval then
+cannot be stored, or the EK already has one, a second record has the result
+`failure` and the reason. When the store fails without telling whether it wrote
+and the approval cannot be read back either, the route answers 500 and the
+reason of that second record says that it is unknown whether the approval was
+stored. The hooks are Go
+functions of the host's process: the standalone xkmsd registers none, and it
+keeps no device configurations yet (row `device-configuration`).
+
 | Condition | Problem |
 |---|---|
 | no `endorsementRequest`, one that does not parse, or one for another EK | `malformed` (400) |
@@ -337,9 +367,9 @@ permission is denied, and an admin session is served.
 |---|---|---|---|
 | **rest** | `/admin` and `/api/v1/tenants` on the unified mTLS listener (`cmd/xkmsd/admin.go:71`, `:91-106`) | `:8443` (`pkg/acme/api/server/server.go:49`) | `pkg/acme/api/rest` |
 | **grpc** | `trustedca.admin.v1.AdminService` on the unified mTLS listener, each RPC authorized by its `qrdb.v1.permission` option (`pkg/apimodule/admin_module.go:231`) | `:9443` (`server.go:50`), plus the Unix socket `/run/trusted-ca-grpc.sock`, mode 0660 (`server.go:53`, `:55`) | `pkg/acme/api/grpc` |
-| **quic** | the `/admin` and `/api/v1/tenants` routes over HTTP/3 on the unified REST port: the node's REST server runs an HTTP/3 listener beside TCP with the same handler and chain and advertises it via `Alt-Svc` (`pkg/server/qrdb_node.go:61-62`). xkmsd does not enable qrdb's native QUIC frame protocol, so the `AdminService` is not projected onto it | `:9444` over HTTP/3, disabled without TLS (`server.go:51`, `:713-723`) | `pkg/acme/api/quic` |
+| **quic** | the `/admin` and `/api/v1/tenants` routes over HTTP/3 on the unified REST port: the node's REST server runs an HTTP/3 listener beside TCP with the same handler and chain and advertises it via `Alt-Svc`, unless `rest.http3: false` makes the port TCP only (`pkg/server/qrdb_node.go:95`, `:177`). xkmsd does not enable qrdb's native QUIC frame protocol, so the `AdminService` is not projected onto it | `:9444` over HTTP/3, disabled without TLS (`server.go:51`, `:713-723`) | `pkg/acme/api/quic` |
 | **mcp** | one MCP tool per `AdminService` RPC on the unified mTLS listener, `params_json` carrying the request message in protojson form, each tool authorized by its RPC's `qrdb.v1.permission` option (`pkg/apimodule/admin_module_mcp.go:64`) | `:9445`, plus `POST /mcp` on the REST router (`server.go:52`, `:650-655`) | `pkg/acme/api/mcp`; it still speaks JSON-RPC to `MultiProtocolServer`'s `/mcp` and does not reach the unified listener's tools yet |
-| **unix** | `trustedca.admin.v1.AdminService` over gRPC on the node's TLS Unix socket (`unix.socket_path`) when `protocols.unix` is on (`pkg/server/qrdb_node.go:87-90`): the node registers the module's gRPC services on that listener too (`pkg/apimodule/admin_module.go:231`), behind the same authentication chain and per-RPC permissions | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:54`, `:56`, `:905-942`) | — |
+| **unix** | `trustedca.admin.v1.AdminService` over gRPC on the node's TLS Unix socket (`unix.socket_path`) when `protocols.unix` is on (`pkg/server/qrdb_node.go:100-104`): the node registers the module's gRPC services on that listener too (`pkg/apimodule/admin_module.go:231`), behind the same authentication chain and per-RPC permissions | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:54`, `:56`, `:905-942`) | — |
 | **embedded** | `pkg/acme/client` in-process; first-node issuance goes straight to `TrustedCA` without ACME | — | `pkg/acme/client` |
 
 The client adapters implement `AdminAdapter` (`adapter.go:164-179`).

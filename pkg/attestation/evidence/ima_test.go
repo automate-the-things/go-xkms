@@ -476,3 +476,26 @@ func FuzzParseIMA(f *testing.F) {
 		_, _ = log.Replay(crypto.SHA384, IMAPCR, bytes.Repeat([]byte{1}, crypto.SHA384.Size()))
 	})
 }
+
+// A parsed list owns its bytes: reusing the caller's buffer changes neither
+// what the replay hashes nor any reported field.
+func TestIMA_ParsedEntriesDoNotAliasTheInput(t *testing.T) {
+	list := imaTestList()
+	data := encodeIMA(list...)
+	log, err := ParseIMA(data)
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	for i := range data {
+		data[i] = 0xA5
+	}
+	got := log.Entries[2]
+	if got.Path != list[2].path || !bytes.Equal(got.FileDigest, list[2].digest) || !bytes.Equal(got.Signature, list[2].sig) ||
+		!bytes.Equal(got.Data, imaTemplateData(list[2])) {
+		t.Fatalf("entry 2 changed with the source buffer: %+v", got)
+	}
+	r, err := log.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, list...))
+	if err != nil || r.Proven != len(list) {
+		t.Fatalf("replay after the source buffer was reused = %+v, %v", r, err)
+	}
+}
