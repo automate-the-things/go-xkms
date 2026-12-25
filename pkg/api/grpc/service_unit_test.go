@@ -712,6 +712,7 @@ func TestService_DeleteKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to generate key: %v", err)
 	}
+	withKeyPolicyStore(t)
 
 	t.Run("deletes key", func(t *testing.T) {
 		resp, err := service.DeleteKey(context.Background(), &pb.DeleteKeyRequest{

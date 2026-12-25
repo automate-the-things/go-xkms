@@ -64,6 +64,7 @@ type Server struct {
 	platformHandlers       *SealStoreHandlers
 	tpmPolicyHandlers      *TPMPolicyHandlers
 	trustRootHandlers      *TrustRootHandlers
+	cryptoPolicyHandlers   *CryptoPolicyHandlers
 	oidcCredentialHandlers *OIDCCredentialHandlers
 	signingKeyHandlers     *SigningKeyHandlers
 	// attestationAppraisalHandlers serves the attestation Verifier.
@@ -163,6 +164,12 @@ type Config struct {
 	// browser ceremony and the SDK ceremony (via XKMSService.SetWebAuthn), so
 	// sessions and credentials live in one place.
 	WebAuthnService *webauthn.Service
+
+	// WebAuthnTenants, when set, makes the browser login tenant-aware
+	// (go-xkms#2319): tenant_id, X-Tenant-Id or the tenant_hosts entry of
+	// the request host selects the relying party. Its System service must
+	// be WebAuthnService.
+	WebAuthnTenants *webauthn.TenantRouter
 
 	// RateLimiter is the rate limiter instance (optional, disables rate limiting if not provided)
 	RateLimiter *ratelimit.Limiter
@@ -404,6 +411,9 @@ func NewServer(cfg *Config) (*Server, error) {
 			return nil, ErrWebAuthnServiceRequired
 		}
 		server.webauthnHandler = webauthnhttp.NewHandler(cfg.WebAuthnService).WithLogger(server.logger)
+		if cfg.WebAuthnTenants != nil {
+			server.webauthnHandler.WithTenants(cfg.WebAuthnTenants)
+		}
 
 		log.Info("WebAuthn enabled",
 			slog.String("rpid", cfg.WebAuthnConfig.RPID))
@@ -461,6 +471,7 @@ func NewServer(cfg *Config) (*Server, error) {
 		server.platformHandlers = NewSealStoreHandlers(cfg.XKMSService)
 		server.tpmPolicyHandlers = NewTPMPolicyHandlers(cfg.XKMSService)
 		server.trustRootHandlers = NewTrustRootHandlers(cfg.XKMSService)
+		server.cryptoPolicyHandlers = NewCryptoPolicyHandlers(cfg.XKMSService)
 		server.oidcCredentialHandlers = NewOIDCCredentialHandlers(cfg.XKMSService)
 		server.signingKeyHandlers = NewSigningKeyHandlers(cfg.XKMSService)
 		server.attestationAppraisalHandlers = NewAttestationAppraisalHandlers(cfg.XKMSService)
@@ -511,6 +522,9 @@ func (s *Server) setupRouter() *chi.Mux {
 
 	// Apply global middleware
 	r.Use(s.RecoveryMiddleware())
+	// Route on the decoded path: chi matches URL.RawPath when it is set,
+	// and every handler reads URL.Path (go-xkms#3295).
+	r.Use(DecodedPathMiddleware)
 	r.Use(correlation.Middleware()) // Add correlation ID before logging
 	r.Use(s.LoggingMiddleware())
 	r.Use(metrics.HTTPMiddleware) // Metrics middleware
@@ -734,6 +748,15 @@ func (s *Server) Addr() net.Addr {
 // routes without binding a port.
 func (s *Server) Handler() http.Handler {
 	return s.server.Handler
+}
+
+// WebAuthnTenants returns the tenant router the browser WebAuthn lane
+// routes logins through, nil when that lane is not tenant-aware.
+func (s *Server) WebAuthnTenants() *webauthn.TenantRouter {
+	if s.webauthnHandler == nil {
+		return nil
+	}
+	return s.webauthnHandler.Tenants()
 }
 
 // Stop gracefully stops the REST API server.

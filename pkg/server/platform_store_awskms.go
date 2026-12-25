@@ -50,12 +50,18 @@ func (s *Server) buildAWSKMSPlatformSealer() (types.Sealer, error) {
 		return nil, &ErrStorageCreate{Resource: "platform store awskms storage", Err: err}
 	}
 
+	leases, err := s.clusterLeases()
+	if err != nil {
+		return nil, err
+	}
+
 	backend, err := awskms.NewBackend(&awskms.Config{
 		Region:      s.config.Backends.AWSKMS.Region,
 		Endpoint:    s.config.Backends.AWSKMS.Endpoint,
 		KeyID:       s.config.Backends.AWSKMS.KeyID,
 		KeyStorage:  metadataStorage,
 		CertStorage: metadataStorage,
+		Leases:      leases,
 	})
 	if err != nil {
 		return nil, err

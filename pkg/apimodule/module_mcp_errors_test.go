@@ -167,7 +167,7 @@ func TestMCPToolHandler_ErrorCodesReachCaller(t *testing.T) {
 	require.NoError(t, err)
 
 	srv := mcpserver.NewMCPServer("xkms-mcp-error-codes-test", "0.0.0", mcpserver.WithToolCapabilities(true))
-	m.RegisterMCP(srv)
+	registerAllMCPTools(m, srv)
 
 	client := newInProcessMCPClient(t, srv)
 

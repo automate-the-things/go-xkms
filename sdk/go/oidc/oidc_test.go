@@ -15,6 +15,7 @@ package oidc_test
 
 import (
 	"errors"
+	"reflect"
 	"sort"
 	"testing"
 
@@ -38,6 +39,36 @@ var (
 func TestDatabaseName_MatchesPkg(t *testing.T) {
 	if oidc.DatabaseName != pkg.DatabaseName {
 		t.Fatalf("oidc.DatabaseName = %q, want %q", oidc.DatabaseName, pkg.DatabaseName)
+	}
+}
+
+// TestXkeyAliases_AreIdenticalToPkg asserts that each alias xkey reaches
+// through the SDK is the go-xkms symbol itself, not a copy.
+func TestXkeyAliases_AreIdenticalToPkg(t *testing.T) {
+	if oidc.TokenEncodingJSON != pkg.TokenEncodingJSON {
+		t.Errorf("oidc.TokenEncodingJSON = %q, want %q", oidc.TokenEncodingJSON, pkg.TokenEncodingJSON)
+	}
+	if oidc.CodexAuthModeChatGPT != pkg.CodexAuthModeChatGPT {
+		t.Errorf("oidc.CodexAuthModeChatGPT = %q, want %q", oidc.CodexAuthModeChatGPT, pkg.CodexAuthModeChatGPT)
+	}
+	errs := map[string][2]error{
+		"ErrInvalidTokenEncoding": {oidc.ErrInvalidTokenEncoding, pkg.ErrInvalidTokenEncoding},
+		"ErrCodexAuthInvalid":     {oidc.ErrCodexAuthInvalid, pkg.ErrCodexAuthInvalid},
+		"ErrCodexAuthMode":        {oidc.ErrCodexAuthMode, pkg.ErrCodexAuthMode},
+	}
+	for name, v := range errs {
+		if v[0] != v[1] {
+			t.Errorf("oidc.%s is not pkg.%s", name, name)
+		}
+	}
+	types := map[string][2]reflect.Type{
+		"RedirectURLError":  {reflect.TypeOf(oidc.RedirectURLError{}), reflect.TypeOf(pkg.RedirectURLError{})},
+		"CallbackHostError": {reflect.TypeOf(oidc.CallbackHostError{}), reflect.TypeOf(pkg.CallbackHostError{})},
+	}
+	for name, v := range types {
+		if v[0] != v[1] {
+			t.Errorf("oidc.%s is %v, want the alias of %v", name, v[0], v[1])
+		}
 	}
 }
 

@@ -49,7 +49,7 @@ enrollment injects a `deviceattest01.DeviceResolver` through
 
 | Record (`ProvisionedDevice`) | The alias is accepted when |
 |---|---|
-| `DeviceIDKey`, a DER SubjectPublicKeyInfo | it carries exactly that key and its ECDSA-SHA256 signature verifies under it |
+| `DeviceIDKey`, a DER SubjectPublicKeyInfo | its ECDSA-SHA256 signature verifies under that key, and it carries that key or the ECDSA P-256 alias key the DeviceID key certified (the attested key is the leaf's) |
 | `DeviceIDCertificate`, a DER DeviceID certificate | the certificate names the same UEID and `[alias, DeviceID certificate]` anchors in `acme.challenges.device_attest.dice_roots` |
 
 Only then does `dice.Verify` check the nonce, the UEID and the `dice_require_*`

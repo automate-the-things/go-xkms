@@ -52,7 +52,10 @@ func mcpAuthenticatedRequest(req *http.Request) *http.Request {
 	return req.WithContext(auth.WithIdentity(req.Context(), &auth.Identity{
 		Subject:  "mcp-test-admin",
 		TenantID: "",
-		Roles:    []string{qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameSO},
+		Roles: []string{
+			qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameAdmin),
+			qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameSO),
+		},
 	}))
 }
 
@@ -66,28 +69,42 @@ type mcpAuthzCase struct {
 	deniedRole  string
 }
 
+// mcpPermCase builds an mcpAuthzCase for a method gated on one whole qrdb
+// permission constant, split into its resource and action the way qrdb
+// splits it.
+func mcpPermCase(method string, p qrdbsdk.Permission, allowedRole, deniedRole string) mcpAuthzCase {
+	return mcpAuthzCase{
+		method:      method,
+		resource:    qrdbsdk.PermissionResource(p),
+		action:      qrdbsdk.PermissionAction(p),
+		allowedRole: allowedRole,
+		deniedRole:  deniedRole,
+	}
+}
+
 var mcpAuthzCases = []mcpAuthzCase{
-	{"admin.getStatus", auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
-	{"admin.getStats", auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{"admin.getStatus", auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{"admin.getStats", auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
 
-	{"admin.listCertificates", auth.ResourceCerts, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"admin.getCertificate", auth.ResourceCerts, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"admin.revokeCertificate", auth.ResourceCerts, auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{"admin.listCertificates", "certs", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"admin.getCertificate", "certs", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"admin.revokeCertificate", "certs", auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 
-	{"admin.listAccounts", auth.ResourceACMEAccounts, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"admin.getAccount", auth.ResourceACMEAccounts, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"admin.disableAccount", auth.ResourceACMEAccounts, auth.ActionDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+	mcpPermCase("admin.listAccounts", qrdbsdk.PermissionACMEAccountsList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	mcpPermCase("admin.getAccount", qrdbsdk.PermissionACMEAccountsRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	mcpPermCase("admin.disableAccount", qrdbsdk.PermissionACMEAccountsDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
 
 	{"admin.createTenant", auth.ResourceTenants, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 	{"admin.getTenant", auth.ResourceTenants, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 	{"admin.updateTenant", auth.ResourceTenants, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{"admin.updateTenantStatus", auth.ResourceTenants, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 	{"admin.deleteTenant", auth.ResourceTenants, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 	{"admin.listTenants", auth.ResourceTenants, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 
-	{"admin.createEAB", auth.ResourceACMEEAB, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{"admin.getEAB", auth.ResourceACMEEAB, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"admin.deleteEAB", auth.ResourceACMEEAB, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{"admin.listEABs", auth.ResourceACMEEAB, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
+	mcpPermCase("admin.createEAB", qrdbsdk.PermissionACMEEABCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	mcpPermCase("admin.getEAB", qrdbsdk.PermissionACMEEABRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	mcpPermCase("admin.deleteEAB", qrdbsdk.PermissionACMEEABDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	mcpPermCase("admin.listEABs", qrdbsdk.PermissionACMEEABList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
 
 	{"admin.createRole", "roles", auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
 	{"admin.getRole", "roles", auth.ActionRead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
@@ -127,7 +144,7 @@ func TestAuthorizeMCPMethod_RequestsExactPermission(t *testing.T) {
 			s, client := newAuthzTestServer(t)
 
 			ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-				Subject: "tester", TenantID: "t1", Roles: []string{tc.allowedRole},
+				Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", tc.allowedRole)},
 			})
 
 			require.NoError(t, s.authorizeMCPMethod(ctx, tc.method))
@@ -144,7 +161,7 @@ func TestAuthorizeMCPMethod_DeniesWithoutGrant(t *testing.T) {
 			s, _ := newAuthzTestServer(t)
 
 			ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-				Subject: "tester", TenantID: "t1", Roles: []string{tc.deniedRole},
+				Subject: "tester", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", tc.deniedRole)},
 			})
 
 			require.Error(t, s.authorizeMCPMethod(ctx, tc.method))
@@ -192,7 +209,7 @@ func TestAuthorizeMCPMethod_DispatchableButUnmappedIsDenied(t *testing.T) {
 	}
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "root", Roles: []string{qrdbsdk.RoleNameAdmin},
+		Subject: "root", Roles: []string{qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameAdmin)},
 	})
 
 	err := s.authorizeMCPMethod(ctx, "admin.unmappedFuture")
@@ -207,7 +224,7 @@ func TestAuthorizeMCPMethod_NilGateDenies(t *testing.T) {
 	s.gate = nil
 
 	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
-		Subject: "root", Roles: []string{qrdbsdk.RoleNameAdmin},
+		Subject: "root", Roles: []string{qrdbsdk.SystemRoleID("", qrdbsdk.RoleNameAdmin)},
 	})
 
 	require.ErrorIs(t, s.authorizeMCPMethod(ctx, "admin.listTenants"), admin.ErrGateNotConfigured)
@@ -230,7 +247,7 @@ func TestAuthorizeMCPMethod_QRDBAdminReachesMCPSurface(t *testing.T) {
 			s, _ := newAuthzTestServer(t)
 
 			granted := auth.WithIdentity(context.Background(), &auth.Identity{
-				Subject: "someone", TenantID: "t1", Roles: []string{qrdbsdk.RoleNameAdmin},
+				Subject: "someone", TenantID: "t1", Roles: []string{qrdbsdk.SystemRoleID("t1", qrdbsdk.RoleNameAdmin)},
 			})
 			require.NoError(t, s.authorizeMCPMethod(granted, method))
 

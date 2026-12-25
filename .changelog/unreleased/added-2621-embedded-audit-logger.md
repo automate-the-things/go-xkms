@@ -1,1 +1,0 @@
-- **Embedded service audit logger.** `NewEmbeddedService` (sdk/go) takes an audit logger, `EmbeddedServiceConfig.AuditLogger`, and records the service's audited decisions on it; nil leaves auditing off.

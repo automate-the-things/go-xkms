@@ -100,8 +100,8 @@ type VerifiedAttestation struct {
 
 	// AttestedSPKI is, for FormatDICE, the DER SubjectPublicKeyInfo of the
 	// key the device's provisioning record vouches for (go-xkms#1441): the
-	// provisioned DeviceID key, or the key of the provisioned DeviceID
-	// certificate. Only RegisteredDeviceVerifier sets it, after the registry
+	// provisioned DeviceID key, or the key of the alias leaf the provisioned
+	// DeviceID certificate issued (eat-profile.md §6.3.9). Only RegisteredDeviceVerifier sets it, after the registry
 	// check, and never from the payload. BindCSRKey refuses a certificate
 	// request for any other key, and a FormatDICE record without one. Nil for
 	// FormatTPM.
@@ -113,6 +113,12 @@ type VerifiedAttestation struct {
 	// dice.RootTypeUnreported for a chain that declares nothing and for
 	// FormatTPM.
 	RootType dice.RootType
+
+	// ClaimsV2 is, for FormatDICE, what the anchored alias's version-2
+	// claims set states beyond version 1: its eat_profile and the
+	// security-event record's Detached Submodule Digest
+	// (dice.VerifyClaimsSetV2). Nil for a version-1 set and for FormatTPM.
+	ClaimsV2 *dice.ClaimsSetV2
 }
 
 // csrEvidence builds the evidence the binding gate judges for one format,

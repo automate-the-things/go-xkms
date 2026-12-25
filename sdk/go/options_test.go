@@ -246,6 +246,14 @@ func (m *mockService) GenerateCRL(ctx context.Context, req *GenerateCRLRequest) 
 	return nil, nil
 }
 
+func (m *mockService) OfflineSigningRequests(_ context.Context, _ *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error) {
+	return &OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *mockService) ImportIssuedCA(_ context.Context, _ *ImportIssuedCARequest) (*ImportIssuedCAResponse, error) {
+	return &ImportIssuedCAResponse{}, nil
+}
+
 func (m *mockService) IsRevoked(ctx context.Context, req *IsRevokedRequest) (*IsRevokedResponse, error) {
 	return nil, nil
 }
@@ -263,6 +271,10 @@ func (m *mockService) SignTCGCSR(ctx context.Context, req *SignTCGCSRRequest) (*
 }
 
 func (m *mockService) EnrollDevice(ctx context.Context, req *EnrollDeviceRequest) (*EnrollDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) CompleteDeviceEnrollment(ctx context.Context, req *CompleteDeviceEnrollmentRequest) (*CompleteDeviceEnrollmentResponse, error) {
 	return nil, nil
 }
 
@@ -487,6 +499,12 @@ func (*mockService) OIDCCredentialGet(context.Context, *OIDCCredentialRef) (*OID
 	return nil, nil
 }
 func (*mockService) OIDCCredentialList(context.Context, *OIDCCredentialListRequest) (*OIDCCredentialListResponse, error) {
+	return nil, nil
+}
+func (*mockService) CryptoPolicyGet(context.Context, *CryptoPolicyRequest) (*CryptoPolicy, error) {
+	return nil, nil
+}
+func (*mockService) CryptoPolicySet(context.Context, *CryptoPolicySetRequest) (*CryptoPolicy, error) {
 	return nil, nil
 }
 func (*mockService) TrustRootList(context.Context, *TrustRootListRequest) (*TrustRootListResponse, error) {
@@ -1487,6 +1505,23 @@ func (m *mockService) DeleteTenant(ctx context.Context, tenantID string) error {
 	return nil
 }
 
+func (m *mockService) PairDevice(_ context.Context, _ *PairDeviceRequest) (*PairDeviceResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) RevokeDevice(_ context.Context, _ string) error {
+	return nil
+}
+func (m *mockService) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockService) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockService) SyncDevices(_ context.Context) (*SyncDevicesResponse, error) {
+	return nil, nil
+}
+
 func (m *mockService) UpdateTenantEntitlements(_ context.Context, _ *UpdateTenantEntitlementsRequest) (*UpdateTenantEntitlementsResponse, error) {
 	return nil, nil
 }
@@ -1552,5 +1587,9 @@ func (*mockService) DeleteSigningKeyBinding(context.Context, *DeleteAttestationS
 	return nil
 }
 func (*mockService) ResolveSigningKey(context.Context, *ResolveAttestationSigningKeyRequest) (*AttestationSigningKeyResolution, error) {
+	return nil, nil
+}
+
+func (*mockService) SignReleaseCoRIM(context.Context, *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
 	return nil, nil
 }

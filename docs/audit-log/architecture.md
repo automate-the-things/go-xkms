@@ -93,7 +93,7 @@ An audit write that fails must not look like a healthy one. `Emit` wraps every
 sink error in go-qrdb's typed `*AuditGateError`, and the call site propagates
 it so the request fails closed. The old per-event severity split
 (security vs. informational) is gone from `pkg/audit`: it duplicated go-qrdb's
-levels. It remains only in `xkey/pkg/audit` and `pkg/acme/audit`, which still
+levels. It remains only in `go-xkey/pkg/audit` and `pkg/acme/audit`, which still
 own separate sinks.
 
 Rejected alternatives:

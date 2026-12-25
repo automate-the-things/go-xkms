@@ -140,6 +140,86 @@ func TestRotateKey_SignVerifyAcrossVersions(t *testing.T) {
 	assert.ErrorAs(t, err, new(*keyversion.VersionNotFoundError))
 }
 
+// TestSign_RefusesAVersionOrSchemeTheCallerDidNotCheck checks
+// SignRequest.KeyVersion and SignRequest.SignatureAlgorithm: a caller that
+// checked one version and scheme (a token signer against its algorithm
+// policy) names both, and the service signs nothing with another version or
+// scheme, before any signature exists. A request that names neither is
+// unaffected.
+func TestSign_RefusesAVersionOrSchemeTheCallerDidNotCheck(t *testing.T) {
+	ctx := context.Background()
+	digest := sha256.Sum256([]byte("payload"))
+	signAs := func(svc *XKMSService, keyID string, version uint32, scheme, padding string) (*transport.SignResponse, error) {
+		return svc.Sign(ctx, &transport.SignRequest{
+			Backend: "software", KeyID: keyID, Data: digest[:], Hash: "SHA-256", DataIsDigest: true,
+			Padding: padding, KeyVersion: version, SignatureAlgorithm: scheme,
+		})
+	}
+	refused := func(t *testing.T, resp *transport.SignResponse, err error, msg string) {
+		t.Helper()
+		require.ErrorIs(t, err, keyversion.ErrVersionConflict, msg)
+		assert.Nil(t, resp, msg)
+	}
+
+	t.Run("version", func(t *testing.T) {
+		svc := setupDeriveService(t)
+		genKey(t, svc, "", "signer", "ecdsa", 0)
+		resp, err := signAs(svc, "signer", 1, "ECDSA-SHA256", "")
+		require.NoError(t, err, "the version and scheme the caller checked sign")
+		assert.Equal(t, uint32(1), resp.KeyVersion)
+
+		rotate(t, svc, "", "signer")
+		resp, err = signAs(svc, "signer", 1, "ECDSA-SHA256", "")
+		refused(t, resp, err, "version 1 is no longer current")
+		resp, err = signAs(svc, "signer", 2, "ECDSA-SHA256", "")
+		require.NoError(t, err)
+		assert.Equal(t, uint32(2), resp.KeyVersion)
+		resp, err = signAs(svc, "signer", 0, "", "")
+		require.NoError(t, err, "a request that names no version or scheme is not checked")
+		assert.Equal(t, uint32(2), resp.KeyVersion)
+	})
+
+	t.Run("scheme", func(t *testing.T) {
+		svc := setupDeriveService(t)
+		genKey(t, svc, "", "ecdsa", "ecdsa", 0)
+		genKey(t, svc, "", "rsa", "rsa", 2048)
+		for _, tc := range []struct {
+			keyID, scheme, padding string
+			ok                     bool
+		}{
+			{"ecdsa", "ECDSA-SHA256", "", true},
+			{"ecdsa", "ECDSA-SHA384", "", false},
+			{"ecdsa", "SHA256-RSA", "", false},
+			{"rsa", "SHA256-RSA", "", true},
+			{"rsa", "SHA256-RSA-PSS", "pss", true},
+			{"rsa", "SHA256-RSA", "pss", false},
+			{"rsa", "SHA256-RSA-PSS", "", false},
+			{"rsa", "ECDSA-SHA256", "", false},
+		} {
+			resp, err := signAs(svc, tc.keyID, 0, tc.scheme, tc.padding)
+			msg := tc.keyID + " " + tc.scheme + " padding " + tc.padding
+			if tc.ok {
+				require.NoError(t, err, msg)
+				assert.NotEmpty(t, resp.Signature, msg)
+				continue
+			}
+			refused(t, resp, err, msg)
+		}
+	})
+
+	t.Run("recorded scheme", func(t *testing.T) {
+		svc := setupDeriveService(t)
+		stamped := &schemeStampingBackend{Backend: svc.backends["software"], scheme: x509.SHA256WithRSAPSS}
+		svc.backends["software"] = stamped
+		genKey(t, svc, "", "rsa", "rsa", 2048)
+		resp, err := signAs(svc, "rsa", 0, "SHA256-RSA", "")
+		refused(t, resp, err, "a version that fixes PSS does not sign as PKCS #1 v1.5")
+		resp, err = signAs(svc, "rsa", 0, "SHA256-RSA-PSS", "pss")
+		require.NoError(t, err, "the recorded scheme signs")
+		assert.NotEmpty(t, resp.Signature)
+	})
+}
+
 // TestRotateKey_KeepsAlgorithmAndSize proves the new version is generated
 // with the current version's algorithm and size, read from its key.
 func TestRotateKey_KeepsAlgorithmAndSize(t *testing.T) {
@@ -409,7 +489,9 @@ func TestDeleteKey_DeletesEveryVersion(t *testing.T) {
 	rotate(t, svc, "", "k")
 	rotate(t, svc, "", "k")
 
+	withKeyPolicyStore(t, svc)
 	require.NoError(t, svc.DeleteKey(ctx, "software", "k"))
+	purgeDeletedKeys(t, svc)
 
 	b, err := svc.LookupBackend("software")
 	require.NoError(t, err)
@@ -1010,7 +1092,7 @@ func TestRotateKey_StaleRecordFailsWithVersionConflict(t *testing.T) {
 		}
 	}}
 
-	_, err = svc.rotateKey(ctx, b, "software", "k")
+	_, err = svc.rotateKey(ctx, b, "software", "k", nil)
 	require.ErrorIs(t, err, keyversion.ErrVersionConflict)
 	var conflict *keyversion.VersionConflictError
 	require.ErrorAs(t, err, &conflict)
@@ -1093,7 +1175,7 @@ func TestRotateKey_OrphanCleanupKeepsAVersionNewerThanTheRecordRead(t *testing.T
 		}
 	}}
 
-	_, err = svc.rotateKey(ctx, b, "software", "k")
+	_, err = svc.rotateKey(ctx, b, "software", "k", nil)
 	require.ErrorIs(t, err, keyversion.ErrVersionConflict)
 
 	stored, found, err := store.Load(ctx, "", "software", "k")
@@ -1182,9 +1264,9 @@ func TestRotateKey_OrphanRemovalNeverDeletesAVersionRecordedElsewhere(t *testing
 	var other *rotation
 	var otherErr error
 	b := &deleteHookBackend{Backend: shared, beforeDelete: func(ctx context.Context) {
-		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k")
+		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k", nil)
 	}}
-	mine, err := here.rotateKey(ctx, b, "software", "k")
+	mine, err := here.rotateKey(ctx, b, "software", "k", nil)
 	requireRecordedVersionKeepsItsKey(t, here, mine, err, other, otherErr)
 }
 
@@ -1198,8 +1280,8 @@ func TestRotateKey_ConflictCleanupNeverDeletesAVersionRecordedElsewhere(t *testi
 	var other *rotation
 	var otherErr error
 	b := &generateHookBackend{Backend: shared, afterGenerate: func(ctx context.Context) {
-		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k")
+		other, otherErr = elsewhere.rotateKey(ctx, shared, "software", "k", nil)
 	}}
-	mine, err := here.rotateKey(ctx, b, "software", "k")
+	mine, err := here.rotateKey(ctx, b, "software", "k", nil)
 	requireRecordedVersionKeepsItsKey(t, here, mine, err, other, otherErr)
 }

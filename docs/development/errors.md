@@ -33,11 +33,11 @@ cause (`Wrapped`, `Detail`, `Affix`, `Joined`) are transparent to `errors.Is` /
   is preserved byte-for-byte; only the construction changes.
 - **Tests and examples follow the same rules.** Integration tests in
   submodules that cannot import `pkg/errs` carry their own small typed-error
-  file with matching build tags (see `xkey/test/integration/errors.go`).
+  file with matching build tags (see `go-xkey/test/integration/errors.go`).
 - New code does not call `fmt.Errorf`. The intended exceptions are the parity
   oracles in `pkg/errs/errs_test.go`, which verify that each type renders
   identically to the format expression it replaces. The rule is not
   machine-enforced yet: `err113` is left disabled in `.golangci.yml` over a
   backlog, and production files such as `pkg/attestation/invariants.go`,
-  `pkg/trust/bootstrap/suite.go` and `xkey/pkg/attestation/device.go` still
+  `pkg/trust/bootstrap/suite.go` and `go-xkey/pkg/attestation/device.go` still
   call `fmt.Errorf`. Do not copy them.

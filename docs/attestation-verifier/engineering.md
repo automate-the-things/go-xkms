@@ -207,7 +207,7 @@ REST (`pkg/api/rest/handlers_attestation_appraisal.go`), gRPC
 (`pkg/api/mcp/handlers_attestation_appraisal.go`). Each delegates to
 `XKMSService`, which takes the tenant from the caller's identity, and maps
 errors through `apierrors.AttestationAppraisalClassOf`
-(`pkg/api/apierrors/attestation_appraisal.go:44`).
+(`pkg/api/apierrors/tables.go:411`).
 
 Invariants:
 
@@ -238,26 +238,19 @@ Tests:
 
 | Symbol | Kind | Where |
 |---|---|---|
-| `ReleaseSigningKeyID` | const `"release-signing"` | `signing_keys.go:30` |
-| `SigningKeyBinding`, `SigningKeyResolution` | types | `signing_keys.go:43`, `:88` |
-| `SignCoRIMRequest`, `SignedCoRIM` | types | `signing_keys.go:101`, `:120` |
-| `ValidateRepository` | func | `signing_keys.go:129` |
-| `Appraiser.SetSigningKeyBinding` / `GetSigningKeyBinding` / `ListSigningKeyBindings` / `DeleteSigningKeyBinding` / `ResolveSigningKey` | methods | `signing_keys.go:153`–`:206` |
-| `SigningKeySource`, `WithSigningKeySource` | interface, option | `signing_keys.go:223`, `:230` |
-| `Appraiser.RepositorySigningKey`, `Appraiser.TenantSigningKeys` | methods | `signing_keys.go:236`, `:254` |
-| `XKMSService.SigningPublicKey` | method (a `SigningKeySource`) | `pkg/xkms/servicer_signing_keys.go:158` |
-| `XKMSService.SignCoRIM` | method | `pkg/xkms/servicer_signing_keys.go:219` |
-| `refvalue.Sign`, `refvalue.Meta` | func, type | `pkg/attestation/refvalue/sign.go:69`, `:40` |
-| `refvalue.ErrSignerKey` / `ErrMeta` / `ErrSign` | errors | `pkg/attestation/refvalue/errors.go:66`, `:70`, `:74` |
+| `ReleaseSigningKeyID` | const `"release-signing"` | `signing_keys.go:31` |
+| `SigningKeyBinding`, `SigningKeyResolution` | types | `signing_keys.go:44`, `:111` |
+| `ValidateRepository` | func | `signing_keys.go:123` |
+| `Appraiser.SetSigningKeyBinding` / `GetSigningKeyBinding` / `ListSigningKeyBindings` / `DeleteSigningKeyBinding` / `ResolveSigningKey` | methods | `signing_keys.go:147`–`:200` |
+| `SigningKeySource`, `WithSigningKeySource` | interface, option | `signing_keys.go:217`, `:224` |
+| `Appraiser.RepositorySigningKey`, `Appraiser.TenantSigningKeys` | methods | `signing_keys.go:230`, `:248` |
+| `XKMSService.SigningPublicKey` | method (a `SigningKeySource`) | `pkg/xkms/servicer_signing_keys.go:136` |
 | `image.SigningKeyResolver`, `VerifierConfig.SigningKeys` | interface, field | `pkg/image/verifier.go:68`, `:62` |
 
 `sdk/go` re-exports these under an `Attestation` prefix
-(`sdk/go/attestation_appraisal.go:47`–`:134`, `:186`–`:208`), among them
-`SignAttestationCoRIMRequest` and `SignedAttestationCoRIM` (`:122`, `:124`),
-plus `ImageSigningKeyResolver` and `ErrImageSigningKeyMismatch`
-(`sdk/go/image.go:101`, `:181`). `sdk/go/evidence` re-exports the CoRIM
-signer as `SignCoRIM`, `CoRIMMeta` and `ErrCoRIMSignerKey` / `ErrCoRIMMeta` /
-`ErrCoRIMSign` (`sdk/go/evidence/refvalue.go:58`, `:62`, `:76`–`:78`).
+(`sdk/go/attestation_appraisal.go:56`–`:170`, `:251`–`:276`), plus
+`ImageSigningKeyResolver`, `NewRepositoryImageSigner` and
+`ErrImageSigningKeyMismatch` (`sdk/go/image.go:101`, `:124`, `:192`).
 
 Invariants:
 
@@ -265,17 +258,17 @@ Invariants:
   `Default: true`; resolution never returns not-found.
 - A repository's CoRIM verifies under the repository's key alone. The
   tenant's `reference-signer` endorsements do not apply to it
-  (`verifyReferenceValues`, `signing_keys.go:263`).
+  (`verifyReferenceValues`, `signing_keys.go:285`).
 - The Appraiser sees public keys only, through its `SigningKeySource`.
   Verifying a repository's signature without one is a `*ConfigError`
-  (`signing_keys.go:208`).
+  (`signing_keys.go:230`).
 - Every `XKMSService` signing-key verb authorizes
-  `attestation_signing_keys:{bind,get,list}` itself
+  `attestation_signing_keys:{bind,get,list,sign}` itself
   (`authorizeSigningKeys`, `pkg/xkms/servicer_signing_keys.go:64`), as well
-  as being gated on the wire. The permissions are in `pkg/auth/permissions.go:155`
-  and `:268`, and in the module scopes at `pkg/apimodule/module_scopes.go:147`–`:155`.
+  as being gated on the wire. The permissions are in `pkg/auth/permissions.go:154`,
+  `:294` and `:220`, and in the module scopes at `pkg/apimodule/module_scopes.go:147`–`:160`.
 
-Errors (`pkg/attestation/appraisal/errors.go:79`–`:121`):
+Errors (`pkg/attestation/appraisal/errors.go:79`–`:155`):
 
 - `ErrInvalidRepository` / `*RepositoryError`;
 - `ErrInvalidSigningKey` / `*SigningKeyError`, for a bad key ID or backend
@@ -284,10 +277,10 @@ Errors (`pkg/attestation/appraisal/errors.go:79`–`:121`):
   another key;
 - in `pkg/xkms`, `ErrSigningKeyForbidden` / `*SigningKeyPermissionError`
   (`servicer_signing_keys.go:40`, `:45`);
-- in `pkg/image`, `ErrSigningKeyMismatch` (`errors.go:182`).
+- in `pkg/image`, `ErrSigningKeyMismatch` (`errors.go:190`).
 
 One table, `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:330`), classifies these errors for gRPC, MCP
+(`pkg/api/apierrors/tables.go:335`), classifies these errors for gRPC, MCP
 and REST.
 
 Tests:
@@ -307,7 +300,7 @@ Tests:
 `HostEvidence.AKIntermediates` and `ContainerEvidence.AKIntermediates`
 (`pkg/attestation/appraisal/host.go:39`, `container.go:50`) carry the CA
 certificates between the AK certificate and the endorsed `ak-root`, issuer
-first, without the leaf. `akChainPEM` (`host.go:199`) forwards the leaf, then
+first, without the leaf. `akChainPEM` (`host.go:212`) forwards the leaf, then
 each intermediate, into `AppraiseQuoteRequest.AKCertificatePEM`, so an AK
 issued by an intermediate chains to a root-only endorsement. A nil entry is
 `ErrInvalidAKIntermediate` / `*AKIntermediateError` (`errors.go:91`, `:96`),

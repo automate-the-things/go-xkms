@@ -31,6 +31,14 @@ func (m *stubClient) UpdateKeyStatus(context.Context, *UpdateKeyStatusRequest) (
 	return nil, nil
 }
 
+func (m *stubClient) ScheduleKeyDeletion(context.Context, *ScheduleKeyDeletionRequest) (*KeyDeletionResponse, error) {
+	return nil, nil
+}
+
+func (m *stubClient) CancelKeyDeletion(context.Context, *KeyManagementRequest) (*KeyDeletionResponse, error) {
+	return nil, nil
+}
+
 func (m *stubClient) GetKeyMetadata(context.Context, *KeyManagementRequest) (*KeyMetadataResponse, error) {
 	return nil, nil
 }

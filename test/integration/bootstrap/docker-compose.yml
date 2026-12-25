@@ -11,8 +11,6 @@ services:
     build:
       context: ../../..
       dockerfile: Dockerfile
-      args:
-        - VERSION=${VERSION:-0.0.1-alpha}
       secrets:
         - gomodauth
         - apt_proxy
@@ -112,6 +110,7 @@ services:
       dockerfile: test/integration/Dockerfile.suite
       secrets:
         - gomodauth
+        - apt_proxy
     image: go-xkms-integration-suite:${XKMS_IMAGE_TAG:-latest}
     depends_on:
       xkms-server:
@@ -153,41 +152,6 @@ services:
       go test -v -tags='integration codec_cbor codec_json codec_msgpack' ./test/integration/bootstrap/... -timeout 10m
       "
 
-  # TrustService facade integration runner — exercises
-  # xkey/pkg/gui/services.TrustService.ImportFromTrustStrap end-to-end
-  # against the same xkms-server + CoreDNS stack, verifying the
-  # upper-most GUI facade (per xkey integration test conventions).
-  # Runs inside the xkey Go module so cross-module imports resolve
-  # naturally without workspace or replace-directive gymnastics.
-  xkey-truststrap-test:
-    image: go-xkms-integration-suite:${XKMS_IMAGE_TAG:-latest}
-    depends_on:
-      xkms-server:
-        condition: service_healthy
-      coredns:
-        condition: service_started
-    volumes:
-      - xkms-certs:/etc/xkms/certs:ro
-      - gocache:/root/.cache/go-build
-      # The first-boot administrator's mTLS pair, which xkmsd writes into
-      # datastore.path: the admin API the suite calls requires authentication.
-      - xkms-data:/data:ro
-      - go-build-cache:/root/.cache/go-build
-    environment:
-      - CGO_ENABLED=1
-      - BOOTSTRAP_SERVER_URL=https://xkms-server:8443
-      - BOOTSTRAP_NOISE_ADDR=xkms-server:8445
-      - BOOTSTRAP_DNS_SERVER=coredns:1053
-      - BOOTSTRAP_HOSTNAME=bootstrap.test
-      - BOOTSTRAP_TLS_CA=/etc/xkms/certs/ca.crt
-      - BOOTSTRAP_ADMIN_CERT=/data/datastore/admin-cert.pem
-      - BOOTSTRAP_ADMIN_KEY=/data/datastore/admin-key.pem
-    working_dir: /workspace/xkey
-    networks:
-      - bootstrap-net
-    profiles:
-      - xkey
-    command: ["/workspace/test/integration/bootstrap/scripts/run-xkey-truststrap-tests.sh"]
 
 volumes:
   gocache:

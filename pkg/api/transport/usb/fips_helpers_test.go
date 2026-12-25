@@ -26,7 +26,7 @@ import (
 // one to exercise the USB transport's pairing/handshake behavior, and
 // reports whether the caller can continue using it.
 //
-// The USB transport's Noise Protocol handshake (xkey/pkg/pairing) is
+// The USB transport's Noise Protocol handshake (go-xkey/pkg/pairing) is
 // hard-wired to Curve25519 -- Noise's "25519" DH function, the same
 // primitive the Noise Protocol Framework specification names -- with no
 // FIPS-approved substitute offered at this layer (NIST P-256/P-384 are not

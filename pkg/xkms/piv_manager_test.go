@@ -946,6 +946,39 @@ func TestGeneratePIVKey_GeneratorError(t *testing.T) {
 	assert.ErrorIs(t, err, genErr)
 }
 
+func TestGeneratePIVKey_NilSignerIsAnError(t *testing.T) {
+	ResetPIV()
+	t.Cleanup(func() { ResetPIV() })
+
+	store := newMockPIVCertStorage()
+	err := InitializePIV(&PIVManagerConfig{
+		Stores: map[string]pivcert.PIVCertificateStorage{
+			"software": store,
+		},
+	})
+	require.NoError(t, err)
+
+	// A generator that reports success but returns no signer.
+	err = SetPIVBackendResolver(func(_ string) (PIVKeyGenerator, error) {
+		return &mockPIVKeyGenerator{}, nil
+	})
+	require.NoError(t, err)
+
+	for _, format := range []string{PIVOutputSelfSigned, PIVOutputPublicKey, PIVOutputCSR} {
+		t.Run(format, func(t *testing.T) {
+			resp, err := GeneratePIVKey(context.Background(), &transport.GeneratePIVKeyRequest{
+				Backend:      "software",
+				Slot:         "9a",
+				Algorithm:    "ecdsap256",
+				OutputFormat: format,
+			})
+			require.ErrorIs(t, err, ErrPIVSignerNotAvailable)
+			assert.Contains(t, err.Error(), "key generator returned no signer")
+			assert.Nil(t, resp)
+		})
+	}
+}
+
 // TestGeneratePIVKey_StoreError verifies that GeneratePIVKey propagates
 // errors from the certificate store's Store operation.
 func TestGeneratePIVKey_StoreError(t *testing.T) {

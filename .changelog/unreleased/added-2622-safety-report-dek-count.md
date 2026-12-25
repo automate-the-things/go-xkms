@@ -1,1 +1,0 @@
-- **SafetyReport DEK count (#2622)** — `XKMSService.SetDEKStatusSource` takes go-qrdb's data-encryption keyring client, and SafetyReport's `total_deks` counts the caller's live keyring versions; the next slice of the kms-dek-lifecycle row.

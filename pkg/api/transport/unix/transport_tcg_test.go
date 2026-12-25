@@ -80,7 +80,7 @@ func TestTCGCA_CallsItsRPC(t *testing.T) {
 
 	t.Run("EnrollDevice", func(t *testing.T) {
 		rec := &rpcRecorder{reply: &pb.EnrollDeviceResponse{
-			IakCertDer: []byte{7}, IdevidCertDer: []byte{8}, CredentialBlob: []byte{9}, EncryptedSecret: []byte{10},
+			EnrollmentId: "enrollment-7", CredentialBlob: []byte{9}, EncryptedSecret: []byte{10},
 		}}
 		resp, err := rec.connect(t).EnrollDevice(ctx, &transport.EnrollDeviceRequest{
 			CommonName: "dev-2", PackedCSR: []byte{11},
@@ -91,10 +91,26 @@ func TestTCGCA_CallsItsRPC(t *testing.T) {
 		assert.Equal(t, "EnrollDevice", rec.request(t, &sent))
 		assert.Equal(t, "dev-2", sent.GetCommonName())
 		assert.Equal(t, []byte{11}, sent.GetPackedCsr())
-		assert.Equal(t, []byte{7}, resp.IAKCertDER)
-		assert.Equal(t, []byte{8}, resp.IDevIDCertDER)
+		assert.Equal(t, "enrollment-7", resp.EnrollmentID)
 		assert.Equal(t, []byte{9}, resp.CredentialBlob)
 		assert.Equal(t, []byte{10}, resp.EncryptedSecret)
+	})
+
+	t.Run("CompleteDeviceEnrollment", func(t *testing.T) {
+		rec := &rpcRecorder{reply: &pb.CompleteDeviceEnrollmentResponse{
+			IakCertDer: []byte{7}, IdevidCertDer: []byte{8},
+		}}
+		resp, err := rec.connect(t).CompleteDeviceEnrollment(ctx, &transport.CompleteDeviceEnrollmentRequest{
+			EnrollmentID: "enrollment-7", ActivatedSecret: []byte{12},
+		})
+		require.NoError(t, err)
+
+		var sent pb.CompleteDeviceEnrollmentRequest
+		assert.Equal(t, "CompleteDeviceEnrollment", rec.request(t, &sent))
+		assert.Equal(t, "enrollment-7", sent.GetEnrollmentId())
+		assert.Equal(t, []byte{12}, sent.GetActivatedSecret())
+		assert.Equal(t, []byte{7}, resp.IAKCertDER)
+		assert.Equal(t, []byte{8}, resp.IDevIDCertDER)
 	})
 
 	t.Run("IssueLAKCertificate", func(t *testing.T) {
@@ -133,6 +149,10 @@ func tcgCalls(ctx context.Context, tr *Transport) map[string]func() error {
 		},
 		"EnrollDevice": func() error {
 			_, err := tr.EnrollDevice(ctx, &transport.EnrollDeviceRequest{})
+			return err
+		},
+		"CompleteDeviceEnrollment": func() error {
+			_, err := tr.CompleteDeviceEnrollment(ctx, &transport.CompleteDeviceEnrollmentRequest{})
 			return err
 		},
 		"IssueLAKCertificate": func() error {

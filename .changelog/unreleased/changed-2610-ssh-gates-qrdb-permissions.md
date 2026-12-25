@@ -1,1 +1,0 @@
-- **SSH gates name go-qrdb permissions (#2610)** — the REST, gRPC and MCP `ssh:*` gates name go-qrdb's own `PermissionSSH*` constants, the xkms-owned `ssh:service` is declared once as `sshtenancy.PermissionService`, and `pkg/auth` no longer declares an `ssh` resource or a `service` action; the permissions they require are unchanged.

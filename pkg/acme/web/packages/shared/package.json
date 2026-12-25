@@ -12,6 +12,6 @@
     "./utils/*": "./src/utils/*"
   },
   "peerDependencies": {
-    "svelte": "^5.0.0"
+    "svelte": "^5.60.2"
   }
 }

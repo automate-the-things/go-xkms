@@ -8,6 +8,12 @@
 #   ci-registry.sh use toolchain|it <ref>  prints <FAMILY>_IMAGE= and <FAMILY>_HOLD= for $GITHUB_ENV
 #   ci-registry.sh release <hold>...       removes the holds
 #   ci-registry.sh retain toolchain|it     push to main: removes all but the newest two local generations
+#   ci-registry.sh handoff publish|use|find  the integration-images job's per-run handoff (below)
+#   ci-registry.sh cache-login             logs in for the integration-images layer cache, prints its repository
+#   ci-registry.sh cache-save <image:tag>...  push to main, after check-run-images: saves the layer cache
+#   ci-registry.sh cache-handoff           prints the handoff repository whose queue cache tags builds read
+#   ci-registry.sh queue-cache             push to main, before any build: moves the queue cache tags (below)
+#   ci-registry.sh buildcache restore|save <builder>  the xkms-server image's Go build cache (below)
 #
 # Each image is named by its content: the Makefile's tag (`make -s
 # toolchain-image`, `make -s it-image`) carries a hash of its inputs, and the
@@ -352,7 +358,8 @@ manifest_get() {
 
 # token_get answers Bearer challenge $1 (Distribution "Token Authentication
 # Specification", "How to authenticate"): it asks the challenge's realm for a
-# token for its service and scopes with token_request.
+# token for its service and scopes with token_request: the space-separated
+# scopes $2 when given (manifest_copy asks for push), else the challenge's.
 token_get() {
   local challenge=${1#* } realm="" service="" scope=""
   local param_re='([A-Za-z_]+)="([^"]*)"'
@@ -364,7 +371,7 @@ token_get() {
     esac
     challenge=${challenge#*"${BASH_REMATCH[0]}"}
   done
-  token_request "$realm" "$service" "${scope:-repository:$name:pull}"
+  token_request "$realm" "$service" "${2:-${scope:-repository:$name:pull}}"
 }
 
 # token_request asks token service $1 for a token for service $2 and the
@@ -922,81 +929,489 @@ release() {
   done
 }
 
+# tag_content tags image $1 as the content tag $2. Shards on one host tag the
+# same content tag at once, and the daemon can refuse the loser ("failed to
+# create an image"); that is success when $2 now names $1's image.
+tag_content() {
+  local want got
+  docker tag "$1" "$2" && return 0
+  want=$(docker image inspect -f '{{.Id}}' "$1" 2>/dev/null) || return 1
+  got=$(docker image inspect -f '{{.Id}}' "$2" 2>/dev/null) || return 1
+  [ -n "$want" ] && [ "$want" = "$got" ] || return 1
+  echo "==> $2 was tagged by a concurrent job; it names the same image" >&2
+}
+
+# The integration images built from their own inputs alone, never the source
+# tree, each named by a hash of those inputs (the Makefile's
+# INTEGRATION_CONTENT_TAGS): image go-xkms-<family> has the content tag
+# go-xkms-ci-<family>:<16 hex>, and main's copy in the handoff repository is
+# <family>-<16 hex>-main.
+content_re='^go-xkms-ci-(dev|softhsm|swtpm):[0-9a-f]{16}$'
+# #3189: the image part of a merge_group run's handoff tag (handoff publish).
+handoff_name_re='^[a-z0-9][a-z0-9._-]*$'
+
+# content_tag_of prints the content tag INTEGRATION_CONTENT_TAGS gives image
+# $1 (a repository name, no tag), or nothing when it has none.
+content_tag_of() {
+  local t family
+  for t in ${INTEGRATION_CONTENT_TAGS:-}; do
+    family=${t%%:*}
+    family=${family#go-xkms-ci-}
+    if [ "$1" = "go-xkms-$family" ]; then
+      printf '%s\n' "$t"
+      return 0
+    fi
+  done
+}
+
+# content_ref_of prints the digest reference INTEGRATION_CONTENT_REFS (the
+# <image>=<ref> pairs `handoff find` looked up) gives image $1, or nothing.
+content_ref_of() {
+  local pair
+  for pair in ${INTEGRATION_CONTENT_REFS:-}; do
+    if [ "${pair%%=*}" = "$1" ]; then
+      printf '%s\n' "${pair#*=}"
+      return 0
+    fi
+  done
+}
+
+# content_main_tag prints main's tag in the handoff repository for content
+# tag $1: go-xkms-ci-<family>:<hash> -> <family>-<hash>-main.
+content_main_tag() {
+  local family=${1%%:*}
+  printf '%s-%s-main\n' "${family#go-xkms-ci-}" "${1##*:}"
+}
+
 # handoff publish <image:tag>... | handoff use <image=ref>...
 #
 # #2525: the integration-images job builds the integration images once per
 # run and hands them to the integration shards, which run on other pool
 # hosts, through the registry. publish pushes each image under
-# go-xkms-ci-handoff:run-<run id>-<attempt>-<n> and prints <image>=<digest
-# ref>, one per line (the image without its tag). use pulls each ref by digest
-# and tags it <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start.
+# go-xkms-ci-handoff:run-<run id>-<attempt>-<n> (a merge_group run:
+# mq-<run id>-<attempt>-<tree>-<image>, #3189) and prints <image>=<digest
+# ref>, one per line (the image without its tag). use pulls each ref by digest,
+# unless this host holds that digest already, and tags it
+# <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start; with
+# INTEGRATION_PULL_IMAGES set (make integration-images-pull sets it to the
+# images of the shard's suites), only the images it names. The handoff's
+# INTEGRATION_SERVER_ALIASES are checked against the local go-xkms-server
+# image ID and receive that image's published digest without another push.
+#
+# The images built from their own inputs alone, never the source tree (the
+# devcontainer image go-xkms-dev, from the toolchain inputs; go-xkms-softhsm
+# and go-xkms-swtpm, from their Dockerfiles, the scripts they read and the
+# Alpine package index), are also named by their content:
+# INTEGRATION_CONTENT_TAGS, go-xkms-ci-<family>:<hash> each (`make -s
+# integration-content-images`). find looks one up in the handoff repository
+# as <family>-<hash>-main and prints its digest reference, or nothing when it
+# is not there (the integration-images job then builds that image). publish,
+# on a push to main alone, also pushes each such image it built as
+# <family>-<hash>-main, so the next run of the same inputs pulls it instead
+# of building it; any other run (a pull request, a merge_group run) only
+# reads what main published, as with the toolchain's <hash>-main. An image
+# the run pulled by its content (INTEGRATION_CONTENT_REFS, find's results) is
+# handed over by that same reference, never pushed again. publish and use tag
+# each image locally as its content tag as well, so the runner host keeps
+# its layers across runs and the next pull of the same digest downloads
+# nothing; scripts/reap-stale-ci-stacks.sh removes a content tag no job has
+# tagged for REAP_IMAGE_MIN_AGE.
+# handoff_push pushes image $1 to the handoff repository as $2 and prints
+# <image>=<repo>@<digest>, with handoff publish's variables (repo, attempts,
+# backoff) in scope. handoff publish runs one per image in the
+# background; a failure exits that subshell alone, naming the image.
+handoff_push() {
+  local image=$1 target=$2 try d digest="" content ct
+  docker tag "$image" "$target" || die "cannot tag $image as $target"
+  # #2773: GHCR refused the seventh of a run's pushes once, after six
+  # had gone through with the same login: a transient refusal is
+  # retried with the use side's backoff before the run fails.
+  for ((try = 1; ; try++)); do
+    docker push "$target" >&2 && break
+    [ "$try" -lt "$attempts" ] || die "$(registry_name "${repo%%/*}") refused the push of $target after $attempts attempts"
+    echo "==> push of $target failed (attempt $try of $attempts); retrying" >&2
+    sleep $((try * backoff))
+  done
+  while IFS= read -r d; do
+    case $d in "$repo@"*) digest=${d#"$repo@"} ;; esac
+  done < <(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$target")
+  [ -n "$digest" ] || die "the push of $target reported no digest"
+  # Untag the handoff name only; the image keeps its run tag.
+  docker rmi "$target" >/dev/null 2>&1 || true
+  check_ref "$repo@$digest"
+  echo "==> handed over $image as $repo@$digest" >&2
+  printf '%s=%s@%s\n' "${image%:*}" "$repo" "$digest"
+  # A content-named image this run built is saved under its content for
+  # the next run of the same inputs, from a push to main alone. A
+  # failed save costs the next run a build, never this run its images.
+  ct=$(content_tag_of "${image%:*}")
+  if [ -n "$ct" ]; then
+    if [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF:-}" = refs/heads/main ]; then
+      content=$repo:$(content_main_tag "$ct")
+      if docker tag "$image" "$content" && docker push "$content" >&2; then
+        echo "==> saved $image as $content" >&2
+      else
+        warn "handoff publish: cannot push $content; the next run of these inputs builds ${image%:*}"
+      fi
+      docker rmi "$content" >/dev/null 2>&1 || true
+    else
+      echo "==> only a push to main saves $image under its content; this ${GITHUB_EVENT_NAME:-local} run reads it" >&2
+    fi
+  fi
+}
+
+# handoff_take makes this host hold image $1 as $2, its digest reference, and
+# tags it <image>:$tag, the per-shard tag the suites start, with handoff
+# use's variables (tag, attempts, backoff) in scope. handoff use runs
+# one per image in the background; a failure exits that subshell alone,
+# naming the image.
+#
+# A digest this host already holds is not pulled again: the image is looked
+# up by its digest reference, never by a tag, so only the exact content
+# counts. A miss pulls. The image keeps a host tag, <prefix>handoff:<digest
+# hex>, so it outlives this job's tag (which the shard's teardown removes)
+# and the next shard of any run on this host that is handed the same digest
+# finds it; scripts/reap-stale-ci-stacks.sh removes it once no job has
+# tagged it for REAP_IMAGE_MIN_AGE. Look-up, pull and tags are one step: the
+# reaper can remove the image between them, so a failed tag tries again.
+# Every job tags its own <image>:<job tag>, so concurrent runs never share a
+# name the suites start.
+handoff_take() {
+  local image=$1 ref=$2 keep try how start ct
+  keep=${CI_STACK_PREFIX:-go-xkms-ci-}handoff:${ref##*@sha256:}
+  for ((try = 1; ; try++)); do
+    start=$SECONDS
+    if docker image inspect --format '{{.Id}}' "$ref" >/dev/null 2>&1; then
+      how="on this host"
+    elif docker pull --quiet "$ref" >/dev/null; then
+      how="pulled"
+    else
+      how=""
+    fi
+    [ -n "$how" ] && docker tag "$ref" "$image:$tag" && docker tag "$ref" "$keep" && break
+    [ "$try" -lt "$attempts" ] || die "cannot pull and tag $ref as $image:$tag after $attempts attempts"
+    echo "==> pull and tag of $ref failed (attempt $try of $attempts); retrying" >&2
+    sleep $((try * backoff))
+  done
+  echo "==> $image: $how in $((SECONDS - start)) s" >&2
+  echo "==> $image:$tag is $ref" >&2
+  # A content-named image keeps its content tag on this host, so the next
+  # run's pull of the same digest downloads nothing.
+  ct=$(content_tag_of "$image")
+  if [ -n "$ct" ]; then
+    tag_content "$image:$tag" "$ct" || die "cannot tag $image:$tag as $ct"
+  fi
+}
+
 handoff() {
-  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>..."
+  [ $# -ge 1 ] || die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash>"
   local cmd=$1 host repo run attempt n=0 image target d digest ref pair tag try backoff=${CI_REGISTRY_BACKOFF:-10}
+  local keep how start ct tree="" key name
+  local scheme reply rc user token
+  local jobs=${CI_REGISTRY_PUSH_JOBS:-4} results i=0 k rc
+  local pull_jobs=${CI_REGISTRY_PULL_JOBS:-8} names=${INTEGRATION_IMAGE_NAMES:-} wanted=${INTEGRATION_PULL_IMAGES:-}
+  local server_aliases=${INTEGRATION_SERVER_ALIASES:-} server="" server_id alias alias_ref alias_id server_index=""
+  local -a pids=() handed=() aliases=()
   shift
   [[ $backoff =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
+  for ct in ${INTEGRATION_CONTENT_TAGS:-}; do
+    [[ $ct =~ $content_re ]] || die "INTEGRATION_CONTENT_TAGS names '$ct', which is not go-xkms-ci-<dev|softhsm|swtpm>:<16 hex>"
+  done
+  for pair in ${INTEGRATION_CONTENT_REFS:-}; do
+    [ -n "$(content_tag_of "${pair%%=*}")" ] || die "INTEGRATION_CONTENT_REFS names '${pair%%=*}', which INTEGRATION_CONTENT_TAGS gives no content tag"
+  done
   case $cmd in
+    find)
+      [ $# -eq 1 ] && [[ $1 =~ $content_re ]] || die "usage: handoff find go-xkms-ci-<dev|softhsm|swtpm>:<16 hex>"
+      image=${1%%:*}
+      image=go-xkms-${image#go-xkms-ci-}
+      host=$(registry_host)
+      scheme=$(registry_scheme "$host")
+      repo=$(main_repo handoff "$host")
+      target=$repo:$(content_main_tag "$1")
+      read_credential "$host"
+      rc=0
+      if [ -n "$user" ]; then
+        remote_digest "$target" "$scheme" "$user" "$token" || rc=$?
+      else
+        remote_digest "$target" "$scheme" || rc=$?
+      fi
+      if [ "$rc" -eq "${lookup_rc[missing]}" ]; then
+        echo "==> no $target yet; this run builds $image" >&2
+        return 0
+      fi
+      if [ "$rc" -ne 0 ]; then
+        warn "handoff find: $(lookup_failure "$rc" "$target" "$host" "the run's token" "$reply"); this run builds $image"
+        return 0
+      fi
+      check_ref "$repo@$digest"
+      echo "==> $target is $digest; this run pulls it instead of building it" >&2
+      printf '%s@%s\n' "$repo" "$digest"
+      ;;
     publish)
       run=${GITHUB_RUN_ID:-} attempt=${GITHUB_RUN_ATTEMPT:-}
       [[ $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || die "handoff publish needs GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
       [ $# -ge 1 ] || die "handoff publish: no image to hand over"
+      [[ $jobs =~ ^[1-9][0-9]*$ ]] || die "CI_REGISTRY_PUSH_JOBS is not a positive number"
       host=$(push_host)
       repo=$(main_repo handoff "$host")
+      # #3189: a merge_group run keys its images to its run and to the tree
+      # it built, mq-<run id>-<attempt>-<tree>-<image>, so the push to main
+      # of that tree finds them (queue-cache); every other run keys them
+      # run-<run id>-<attempt>-<n>, which no run reads by name. Neither tag
+      # is one a later run reads as a layer cache: only queue-cache, on a
+      # push to main, moves one.
+      if [ "${GITHUB_EVENT_NAME:-}" = merge_group ] && ! tree=$(git rev-parse --verify -q 'HEAD^{tree}'); then
+        tree=""
+        warn "handoff publish: cannot read this merge group run's tree; its images go out as run-$run-$attempt-<n>, which no push to main finds"
+      fi
+      # CI tags the root Dockerfile's one build for six other services.
+      # Require every alias to be present and have the canonical image's
+      # full ID before any push. Only that image needs a registry manifest;
+      # the other service names will carry its exact digest.
+      if [ -n "$server_aliases" ]; then
+        for image in "$@"; do
+          if [ "${image%:*}" = go-xkms-server ]; then
+            [ -z "$server" ] || die "handoff publish: more than one canonical server image"
+            server=$image
+          fi
+        done
+        [ -n "$server" ] || die "handoff publish: server aliases require go-xkms-server"
+        server_id=$(docker image inspect -f '{{.Id}}' "$server") ||
+          die "handoff publish: cannot inspect $server"
+        [[ $server_id =~ ^sha256:[0-9a-f]{64}$ ]] || die "handoff publish: invalid image ID for $server"
+        for alias in $server_aliases; do
+          [[ $alias =~ $handoff_name_re && $alias != go-xkms-server ]] ||
+            die "handoff publish: invalid server alias '$alias'"
+          [ -z "$(cache_tag_of "$alias")$(content_tag_of "$alias")" ] ||
+            die "handoff publish: a cache or content image cannot be a server alias: $alias"
+          alias_ref=$alias:${server##*:}
+          [[ " $* " == *" $alias_ref "* ]] || die "handoff publish: missing server alias $alias_ref"
+          for image in "$@"; do
+            if [ "${image%:*}" = "$alias" ] && [ "$image" != "$alias_ref" ]; then
+              die "handoff publish: unexpected tag on server alias $image"
+            fi
+          done
+          alias_id=$(docker image inspect -f '{{.Id}}' "$alias_ref") ||
+            die "handoff publish: cannot inspect $alias_ref"
+          [ "$alias_id" = "$server_id" ] || die "handoff publish: $alias_ref does not name the checked server image $server"
+        done
+      fi
       private_config
       push_login "$host"
+      results=$(mktemp -d)
+      cleanup+=("$results")
+      # The pushes run in parallel, CI_REGISTRY_PUSH_JOBS at a time (each
+      # compresses and uploads its own layers); the refs are printed in the
+      # order of the arguments, and the first push that fails fails the
+      # publish after the refs before it.
       for image in "$@"; do
         [[ $image == *:* ]] || die "handoff publish: '$image' carries no tag"
+        i=$((i + 1))
+        if [[ " $server_aliases " == *" ${image%:*} "* ]]; then
+          aliases[i]=${image%:*}
+          continue
+        fi
+        [ "$image" != "$server" ] || server_index=$i
+        ct=$(content_tag_of "${image%:*}")
+        if [ -n "$ct" ]; then
+          tag_content "$image" "$ct" || die "cannot tag $image as $ct"
+          # The run pulled this image by its content (find): the shards
+          # take that same digest, which a runner host that ran an earlier
+          # run of these inputs already holds.
+          ref=$(content_ref_of "${image%:*}")
+          if [ -n "$ref" ]; then
+            check_ref "$ref"
+            [ "${ref%%@*}" = "$repo" ] || die "INTEGRATION_CONTENT_REFS gives ${image%:*} '$ref', which is not in $repo"
+            echo "==> handed over $image as $ref (its content, $ct)" >&2
+            printf '%s=%s\n' "${image%:*}" "$ref" >"$results/$i"
+            pids[i]=""
+            continue
+          fi
+        fi
         n=$((n + 1))
-        target=$repo:run-$run-$attempt-$n
-        docker tag "$image" "$target" || die "cannot tag $image as $target"
-        # #2773: GHCR refused the seventh of a run's pushes once, after six
-        # had gone through with the same login: a transient refusal is
-        # retried with the use side's backoff before the run fails.
-        for ((try = 1; ; try++)); do
-          docker push "$target" >&2 && break
-          [ "$try" -lt "$attempts" ] || die "$(registry_name "$host") refused the push of $target after $attempts attempts"
-          echo "==> push of $target failed (attempt $try of $attempts); retrying" >&2
-          sleep $((try * backoff))
+        while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do
+          wait -n || true
         done
-        digest=""
-        while IFS= read -r d; do
-          case $d in "$repo@"*) digest=${d#"$repo@"} ;; esac
-        done < <(docker image inspect -f '{{range .RepoDigests}}{{println .}}{{end}}' "$target")
-        [ -n "$digest" ] || die "the push of $target reported no digest"
-        # Untag the handoff name only; the image keeps its run tag.
-        docker rmi "$target" >/dev/null 2>&1 || true
-        check_ref "$repo@$digest"
-        echo "==> handed over $image as $repo@$digest" >&2
-        printf '%s=%s@%s\n' "${image%:*}" "$repo" "$digest"
+        key=run-$run-$attempt-$n
+        name=${image%:*}
+        name=${name#go-xkms-}
+        [ -z "$tree" ] || ! [[ $name =~ $handoff_name_re ]] || key=mq-$run-$attempt-$tree-$name
+        handoff_push "$image" "$repo:$key" >"$results/$i" &
+        pids[i]=$!
+      done
+      if [ -n "$server_index" ]; then
+        if ! wait "${pids[server_index]}"; then
+          wait || true
+          exit 1
+        fi
+        pids[server_index]=""
+        ref=$(<"$results/$server_index")
+        ref=${ref#*=}
+        check_ref "$ref"
+      fi
+      for ((k = 1; k <= i; k++)); do
+        if [ -n "${aliases[k]:-}" ]; then
+          printf '%s=%s\n' "${aliases[k]}" "$ref"
+          continue
+        fi
+        if [ -n "${pids[k]}" ] && ! wait "${pids[k]}"; then
+          wait || true
+          exit 1
+        fi
+        cat "$results/$k"
       done
       ;;
     use)
       tag=${XKMS_IMAGE_TAG:-}
       [ -n "$tag" ] || die "handoff use needs XKMS_IMAGE_TAG, the tag this job's suites start"
+      [[ $pull_jobs =~ ^[1-9][0-9]*$ ]] || die "CI_REGISTRY_PULL_JOBS is not a positive number"
       host=$(registry_host)
       private_config
       read_login "$host"
+      results=$(mktemp -d)
+      cleanup+=("$results")
+      start=$SECONDS
+      # Every pair is checked before any pull: a handed-over image that
+      # INTEGRATION_IMAGE_NAMES (the Makefile's list of what
+      # integration-images builds) does not name fails the shard, so no
+      # image reaches the shards without a suite declaration that can name
+      # it. An image of the list that INTEGRATION_PULL_IMAGES (the images of
+      # this shard's suites) does not name is not pulled; an image it names
+      # that was not handed over fails the shard.
       for pair in "$@"; do
         image=${pair%%=*} ref=${pair#*=}
         [ -n "$image" ] && [ "$image" != "$pair" ] || die "'$pair' is not <image>=<ref>"
         check_ref "$ref"
         [ "${ref%%/*}" = "$host" ] || die "'$ref' is not in this run's registry, $host"
-        # Pull and tag as one step: another consumer on this daemon can untag
-        # the shared digest reference between this pull and this tag, so a
-        # failed tag pulls again.
-        for ((try = 1; ; try++)); do
-          docker pull --quiet "$ref" >/dev/null && docker tag "$ref" "$image:$tag" && break
-          [ "$try" -lt "$attempts" ] || die "cannot pull and tag $ref as $image:$tag after $attempts attempts"
-          echo "==> pull and tag of $ref failed (attempt $try of $attempts); retrying" >&2
-          sleep $((try * backoff))
-        done
-        # Untag the digest reference, or pruning cannot reclaim the image. A
-        # concurrent consumer may have untagged it already.
-        docker rmi "$ref" >/dev/null 2>&1 || true
-        echo "==> $image:$tag is $ref" >&2
+        if [ -n "$names" ] && [[ " $names " != *" $image "* ]]; then
+          die "handed over $image, which INTEGRATION_IMAGE_NAMES does not name: add it there and to the IT_IMAGES.<suite> of each suite that starts it"
+        fi
+        handed+=("$image")
       done
+      # go-xkms-dev excepted: a handoff without it (a run before #2690)
+      # leaves it to make integration-images-pull, which builds it.
+      for image in $wanted; do
+        [ "$image" != go-xkms-dev ] || continue
+        [[ " ${handed[*]} " == *" $image "* ]] || die "this shard's suites start $image, which the integration-images job did not hand over"
+      done
+      # The pulls run in parallel, CI_REGISTRY_PULL_JOBS at a time: the
+      # daemon fetches the layers the images share once.
+      for pair in "$@"; do
+        image=${pair%%=*} ref=${pair#*=}
+        if [ -n "$wanted" ] && [[ " $wanted " != *" $image "* ]]; then
+          echo "==> $image: not started by this shard's suites; not pulled" >&2
+          continue
+        fi
+        i=$((i + 1))
+        while [ "$(jobs -rp | wc -l)" -ge "$pull_jobs" ]; do
+          wait -n || true
+        done
+        handoff_take "$image" "$ref" >"$results/$i" 2>&1 &
+        pids[i]=$!
+      done
+      rc=0
+      for ((k = 1; k <= i; k++)); do
+        wait "${pids[k]}" || rc=1
+        cat "$results/$k" >&2
+      done
+      [ "$rc" -eq 0 ] || exit 1
+      echo "==> handoff use: $i of $# handed-over images in $((SECONDS - start)) s" >&2
       ;;
-    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>..." ;;
+    *) die "usage: handoff publish <image:tag>... | handoff use <image=ref>... | handoff find <go-xkms-ci-<family>:hash>" ;;
+  esac
+}
+
+# buildcache restore|save <builder>
+#
+# The xkms-server image (the root Dockerfile) compiles xkmsd and the module
+# with its Go build cache and module download in two BuildKit cache mounts,
+# go-xkms-server-gocache and go-xkms-server-gomodcache. CI builds it on a
+# per-job builder, <builder>, removed with the job, so without these the
+# mounts start empty and every run compiles everything. restore, before the
+# build, fills both mounts from the handoff repository's gocache-<key>-main;
+# save, after it, pushes them back there as gocache-<key>-main (one layer
+# each, so an unchanged module download uploads nothing). Only a push to main
+# saves, as with the toolchain's <hash>-main: pull request and merge_group
+# runs read what main compiled and never write what the next run reads. <key>
+# hashes the Dockerfile's FROM lines: a new Go image starts a new cache.
+#
+# A cache is never a gate: a missing one is a cold build; a lookup, pull or
+# restore that fails is a warning and a cold build (the build itself never
+# skips anything); a save that fails is a warning, and the next run reads the
+# cache an earlier run saved.
+buildcache() {
+  [ $# -eq 2 ] || die "usage: buildcache restore|save <builder>"
+  local cmd=$1 builder=$2 key base host scheme repo target dir user token digest reply rc=0
+  # buildx keeps its builders under the Docker config's buildx directory, so
+  # the private config links the runner's (the builder the job set up).
+  local buildx_state=${DOCKER_CONFIG:-${HOME:-/nonexistent}/.docker}/buildx
+  local mounts='--mount=type=cache,id=go-xkms-server-gocache,target=/gocache,uid=1000,gid=1000 --mount=type=cache,id=go-xkms-server-gomodcache,target=/gomodcache,uid=1000,gid=1000'
+  [[ $builder =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || die "buildcache: '$builder' is not a buildx builder name"
+  [ -f Dockerfile ] || die "buildcache runs at the repository root, where the xkms-server Dockerfile is"
+  key=$(grep -E '^FROM ' Dockerfile | sha256sum | cut -c1-16)
+  base=$(awk '/^FROM /{print $2; exit}' Dockerfile)
+  [ -n "$base" ] || die "buildcache: the Dockerfile names no base image"
+  dir=$(mktemp -d)
+  cleanup+=("$dir")
+  case $cmd in
+    restore)
+      host=$(registry_host)
+      scheme=$(registry_scheme "$host")
+      repo=$(main_repo handoff "$host")
+      target=$repo:gocache-$key-main
+      read_credential "$host"
+      if [ -n "$user" ]; then
+        remote_digest "$target" "$scheme" "$user" "$token" || rc=$?
+      else
+        remote_digest "$target" "$scheme" || rc=$?
+      fi
+      if [ "$rc" -eq "${lookup_rc[missing]}" ]; then
+        echo "==> no $target yet; the xkms-server image compiles cold" >&2
+        return 0
+      fi
+      if [ "$rc" -ne 0 ]; then
+        warn "buildcache restore: $(lookup_failure "$rc" "$target" "$host" "the run's token" "$reply"); the xkms-server image compiles cold"
+        return 0
+      fi
+      check_ref "$repo@$digest"
+      private_config
+      [ ! -d "$buildx_state" ] || ln -s "$buildx_state" "$DOCKER_CONFIG/buildx"
+      read_login "$host"
+      printf '%s\n' "FROM $repo@$digest AS cache" "FROM $base" \
+        "RUN --mount=type=bind,from=cache,target=/seed $mounts cp -a /seed/gocache/. /gocache/ && cp -a /seed/gomodcache/. /gomodcache/ && chown -R 1000:1000 /gocache /gomodcache" >"$dir/Dockerfile"
+      if docker buildx build --builder "$builder" --output type=cacheonly "$dir" >&2; then
+        echo "==> restored the Go build cache from $repo@$digest into $builder" >&2
+      else
+        warn "buildcache restore: cannot load $repo@$digest into $builder; the xkms-server image compiles cold"
+      fi
+      ;;
+    save)
+      if [ "${GITHUB_EVENT_NAME:-}" != push ] || [ "${GITHUB_REF:-}" != refs/heads/main ]; then
+        echo "==> only a push to main saves the Go build cache; this ${GITHUB_EVENT_NAME:-local} run reads it" >&2
+        return 0
+      fi
+      host=$(push_host)
+      repo=$(main_repo handoff "$host")
+      target=$repo:gocache-$key-main
+      private_config
+      [ ! -d "$buildx_state" ] || ln -s "$buildx_state" "$DOCKER_CONFIG/buildx"
+      # push_login dies on a refused login; here that is a warning.
+      if ! (push_login "$host"); then
+        warn "buildcache save: no login to $(registry_name "$host"); the next run reads the cache an earlier run saved"
+        return 0
+      fi
+      printf '%s\n' "FROM $base AS dump" \
+        "RUN $mounts mkdir /out && cp -a /gomodcache /out/gomodcache && cp -a /gocache /out/gocache" \
+        "FROM scratch" "COPY --from=dump /out/gomodcache /gomodcache" "COPY --from=dump /out/gocache /gocache" >"$dir/Dockerfile"
+      if docker buildx build --builder "$builder" --no-cache --provenance=false \
+        --output "type=image,name=$target,push=true,oci-mediatypes=true,compression=zstd" "$dir" >&2; then
+        echo "==> saved the Go build cache of $builder as $target" >&2
+      else
+        warn "buildcache save: cannot push $target; the next run reads the cache an earlier run saved"
+      fi
+      ;;
+    *) die "usage: buildcache restore|save <builder>" ;;
   esac
 }
 
@@ -1058,8 +1473,328 @@ retain() {
   done <<<"$generations"
 }
 
+# The job-scoped Docker config (DOCKER_CONFIG) a login may write to: never the
+# runner user's own, which every later job on the runner reads.
+job_config() {
+  local cfg=${DOCKER_CONFIG:-}
+  [ -n "$cfg" ] && [ -d "$cfg" ] || die "$1 needs DOCKER_CONFIG, a job-scoped Docker config directory"
+  [ "$(cd "$cfg" && pwd -P)" != "$(cd "${HOME:-/nonexistent}/.docker" 2>/dev/null && pwd -P)" ] ||
+    die "$1: DOCKER_CONFIG is the runner user's own config"
+}
+
+# The cache tag of each image the integration-images job saves as the layer
+# cache (#2690): test/integration/cache/*.cache-from.yml read these tags.
+cache_tag_of() {
+  case $1 in
+    go-xkms-server) echo server ;;
+    go-xkms-softhsm) echo softhsm ;;
+    go-xkms-swtpm) echo swtpm ;;
+    go-xkms-integration-suite) echo suite ;;
+    go-xkms-integration-suite-softhsm) echo suite-softhsm ;;
+  esac
+}
+
+# #3189: the queue cache tag of each image, queue-<cache tag> (queue-dev for
+# the devcontainer image), in the handoff repository:
+# test/integration/cache/*.cache-from.yml read these tags (IT_CACHE_HANDOFF)
+# next to main's cache tags. Only queue-cache, on a push to main, moves one,
+# to the image the merge group run that built main's tree handed to its
+# shards: until main's push has saved the cache of a changed image input,
+# that run's images are the only warm layers there are.
+queue_images='go-xkms-dev go-xkms-server go-xkms-softhsm go-xkms-swtpm go-xkms-integration-suite go-xkms-integration-suite-softhsm'
+queue_tag_of() {
+  local t
+  case $1 in
+    go-xkms-dev) echo queue-dev ;;
+    *)
+      t=$(cache_tag_of "$1")
+      [ -z "$t" ] || echo "queue-$t"
+      ;;
+  esac
+}
+
+# cache-save <image:tag>...: #2690, writes the integration-images layer cache.
+# Each image with a cache tag (cache_tag_of) is pushed from the daemon to the
+# cache repository under that tag. The images carry their layer cache inline
+# (test/integration/cache/*.cache-to.yml, cache_to type=inline, which holds
+# only the final image's layers), so nothing leaves the host but the images
+# themselves, and the job runs this only after check-run-images passed on
+# them (Ruling 888): no intermediate stage and no unchecked layer is pushed.
+# Only a push to main writes the cache (Tenant 02:32Z (a)); any other run is
+# refused here as well as by the workflow step's condition. A failed push
+# warns and leaves the old cache: the next run builds with less cache.
+cache_save() {
+  [ $# -ge 1 ] || die "usage: cache-save <image:tag>..."
+  [ "${GITHUB_EVENT_NAME:-}" = push ] && [ "${GITHUB_REF:-}" = refs/heads/main ] ||
+    die "cache-save: only a push to main writes the layer cache, not this ${GITHUB_EVENT_NAME:-local} run"
+  local i name tag host repo n=0
+  job_config cache-save
+  for i in "$@"; do
+    [[ $i == go-xkms-*:* ]] || die "cache-save: '$i' is not a go-xkms image:tag"
+  done
+  host=$(push_host) || exit 1
+  repo=$(main_repo buildcache "$host") || exit 1
+  push_login "$host"
+  for i in "$@"; do
+    name=${i%%:*}
+    tag=$(cache_tag_of "$name")
+    [ -n "$tag" ] || continue
+    if ! docker image inspect "$i" >/dev/null 2>&1; then
+      echo "::warning::cache-save: no image $i in the daemon; its layer cache stays as it was"
+      continue
+    fi
+    if docker tag "$i" "$repo:$tag" && docker push -q "$repo:$tag" >/dev/null; then
+      n=$((n + 1))
+      echo "==> saved the layer cache of $i as $repo:$tag" >&2
+    else
+      echo "::warning::cache-save: the push of $i as $repo:$tag failed; its layer cache stays as it was"
+    fi
+    docker image rm "$repo:$tag" >/dev/null 2>&1 || true
+  done
+  echo "==> cache-save: $n layer cache images saved" >&2
+}
+
+# cache-login: logs in to the run registry for the integration-images job's
+# layer cache (#2690) and prints the cache repository, next to the handoff
+# repository in the registry owner's namespace. The login lands in the
+# caller's DOCKER_CONFIG, which must be a job-scoped directory (job_config).
+cache_login() {
+  [ $# -eq 0 ] || die "usage: cache-login"
+  local host
+  job_config cache-login
+  host=$(push_host) || exit 1
+  push_login "$host"
+  main_repo buildcache "$host"
+}
+
+# cache-handoff: #3189, prints the handoff repository whose queue-<tag> images
+# (queue_tag_of) the integration-images builds read as a second layer cache
+# source. It reads and writes nothing: cache-login's login covers the same
+# host, and only queue-cache, on a push to main, moves those tags.
+cache_handoff() {
+  [ $# -eq 0 ] || die "usage: cache-handoff"
+  local host
+  host=$(push_host) || exit 1
+  main_repo handoff "$host"
+}
+
+
+# tag_list reads the tag list of repository $1 (<host>/<name>) over scheme $2
+# as remote_digest reads a manifest: anonymously, then once more with a token
+# for a Bearer challenge or the credential in the variables named $3 (user)
+# and $4 (token) for a Basic one. It follows the registry's Link header
+# ("Listing Tags"), at most 100 pages of 1000 tags. It sets tag_pages to
+# the pages' bodies and returns 0, or sets reply to what the registry said and
+# returns lookup_rc's code. The caller declares tag_pages and reply.
+tag_list() {
+  local host=${1%%/*} name=${1#*/} scheme=$2 basic="" authorization="" dir status challenge url next page
+  local link_re='<([^>]+)>[^,]*rel="?next'
+  tag_pages="" reply=""
+  dir=$(mktemp -d)
+  cleanup+=("$dir")
+  [ $# -eq 2 ] || basic=$(printf '%s:%s' "${!3}" "${!4}" | base64 | tr -d '\n')
+  url="$scheme://$host/v2/$name/tags/list?n=1000"
+  for ((page = 1; page <= 100; page++)); do
+    tags_get "$url" || return $?
+    if [ "$status" = 401 ] && [ -z "$authorization" ]; then
+      challenge=$(header_value www-authenticate)
+      case ${challenge,,} in
+        "bearer "*) token_get "$challenge" || return $? ;;
+        *) authorization=${basic:+"Basic $basic"} ;;
+      esac
+      if [ -n "$authorization" ]; then
+        tags_get "$url" || return $?
+      fi
+    fi
+    case $status in
+      200) ;;
+      404)
+        reply="HTTP 404"
+        return "${lookup_rc[missing]}"
+        ;;
+      401 | 403)
+        reply="HTTP $status"
+        return "${lookup_rc[refused]}"
+        ;;
+      *)
+        reply="HTTP $status"
+        return "${lookup_rc[unexpected]}"
+        ;;
+    esac
+    tag_pages+=$(<"$dir/tags")$'\n'
+    next=$(header_value link)
+    [[ $next =~ $link_re ]] || return 0
+    next=${BASH_REMATCH[1]}
+    case $next in
+      /v2/*) url="$scheme://$host$next" ;;
+      "$scheme://$host/v2/"*) url=$next ;;
+      *)
+        reply="a Link header to another registry"
+        return "${lookup_rc[unexpected]}"
+        ;;
+    esac
+  done
+  reply="more than 100 pages of tags"
+  return "${lookup_rc[unexpected]}"
+}
+
+# tags_get GETs one tag list page, with tag_list's variables in scope.
+tags_get() {
+  local out rc=0
+  out=$(auth_config | curl -sS --max-time 60 -o "$dir/tags" -D "$dir/headers" -K - -w '%{http_code}' "$1" 2>"$dir/error") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    request_error
+    return "$(request_failure "$rc")"
+  fi
+  status=$out
+}
+
+# manifest_copy points tag $3 of repository $1 (<host>/<name>) at the
+# manifest tag $2 names, over scheme $4, by the registry API alone (OCI
+# Distribution Spec v1.1.1, "Pulling manifests" and "Pushing manifests"): a
+# GET of $2's manifest and a PUT of the same bytes, with the Content-Type the
+# registry served, under $3. The layers it names are in the same repository,
+# so no layer moves and nothing builds. (Not buildx imagetools, which speaks
+# https alone.) It authenticates as tag_list does: anonymously, then with a
+# token for pull and push for a Bearer challenge, or the credential in the
+# variables named $5 (user) and $6 (token) for a Basic one. It returns 0 when
+# the registry stored the manifest, or sets reply to what the registry said
+# and returns lookup_rc's code. The caller declares reply.
+manifest_copy() {
+  local host=${1%%/*} name=${1#*/} src=$2 dst=$3 scheme=$4 basic="" authorization="" dir status challenge url ctype out rc=0
+  reply=""
+  dir=$(mktemp -d)
+  cleanup+=("$dir")
+  [ $# -eq 4 ] || basic=$(printf '%s:%s' "${!5}" "${!6}" | base64 | tr -d '\n')
+  url="$scheme://$host/v2/$name/manifests/$src"
+  manifest_get "$url" || return $?
+  if [ "$status" = 401 ] && [ -z "$authorization" ]; then
+    challenge=$(header_value www-authenticate)
+    case ${challenge,,} in
+      "bearer "*) token_get "$challenge" "repository:$name:pull,push" || return $? ;;
+      *) authorization=${basic:+"Basic $basic"} ;;
+    esac
+    if [ -n "$authorization" ]; then
+      manifest_get "$url" || return $?
+    fi
+  fi
+  case $status in
+    200) ;;
+    404)
+      reply="HTTP 404 for $src"
+      return "${lookup_rc[missing]}"
+      ;;
+    401 | 403)
+      reply="HTTP $status for $src"
+      return "${lookup_rc[refused]}"
+      ;;
+    *)
+      reply="HTTP $status for $src"
+      return "${lookup_rc[unexpected]}"
+      ;;
+  esac
+  ctype=$(header_value content-type)
+  ctype=${ctype%%;*}
+  if [[ " ${manifest_types[*]} " != *" $ctype "* ]] || [ ! -s "$dir/manifest" ]; then
+    reply="a reply for $src that is no manifest (Content-Type '$ctype')"
+    return "${lookup_rc[unexpected]}"
+  fi
+  out=$(auth_config | curl -sS --max-time 60 -X PUT -H "Content-Type: $ctype" --data-binary "@$dir/manifest" -o /dev/null -D "$dir/headers" -K - -w '%{http_code}' "$scheme://$host/v2/$name/manifests/$dst" 2>"$dir/error") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    request_error
+    return "$(request_failure "$rc")"
+  fi
+  case $out in
+    201 | 200) return 0 ;;
+    401 | 403)
+      reply="HTTP $out for the PUT of $dst"
+      return "${lookup_rc[refused]}"
+      ;;
+    *)
+      reply="HTTP $out for the PUT of $dst"
+      return "${lookup_rc[unexpected]}"
+      ;;
+  esac
+}
+
+# queue-cache: #3189, the integration-images job's first step on a push to
+# main, before any build. It points each queue cache tag (queue_tag_of) of
+# the handoff repository at the image the merge group run that built this
+# commit's tree handed to its shards. A merge_group run hands its images over
+# as mq-<run id>-<attempt>-<tree>-<image> (handoff publish), keyed to its run
+# and to the tree it built. This reads the handoff repository's tag list
+# (the registry API, with the run's token, which the job's packages
+# permission lets read) and takes the newest run and attempt whose tags
+# carry HEAD^{tree}: the merge queue fast-forwards main to the commit its
+# group run tested, so that run built exactly this tree. Each tag moves by a
+# registry retag (manifest_copy: the run's manifest written again under the
+# queue tag, by the registry API; no layer moves and nothing builds). No such run
+# (a push that did not come through the queue, a group whose images were
+# all pulled by their content), a tag list or login the registry refuses, or
+# a failed retag warns and leaves the tags as they were; it never fails the
+# run. Any other run moves nothing. So only a push to main writes a tag a
+# queue run reads, and only to images of the tree main now holds: a group
+# that failed or was evicted never became main's tree and seeds no run.
+queue_cache() {
+  [ $# -eq 0 ] || die "usage: queue-cache"
+  local host scheme repo tree tag_pages reply user token t r a run="" attempt="" found="" img qt src n=0
+  local tag_re
+  if [ "${GITHUB_EVENT_NAME:-}" != push ] || [ "${GITHUB_REF:-}" != refs/heads/main ]; then
+    echo "==> queue-cache: only a push to main moves the queue cache tags; this ${GITHUB_EVENT_NAME:-local} run moves none" >&2
+    return 0
+  fi
+  if ! tree=$(git rev-parse --verify -q 'HEAD^{tree}'); then
+    warn "queue-cache: cannot read this commit's tree; the queue cache tags stay as they were"
+    return 0
+  fi
+  host=$(push_host) || exit 1
+  scheme=$(registry_scheme "$host") || exit 1
+  repo=$(main_repo handoff "$host") || exit 1
+  read_credential "$host"
+  if [ -n "$user" ]; then
+    tag_list "$repo" "$scheme" "$user" "$token" || {
+      warn "queue-cache: cannot list the tags of $repo ($reply); the queue cache tags stay as they were"
+      return 0
+    }
+  else
+    tag_list "$repo" "$scheme" || {
+      warn "queue-cache: cannot list the tags of $repo ($reply); the queue cache tags stay as they were"
+      return 0
+    }
+  fi
+  tag_re="^mq-([0-9]+)-([0-9]+)-$tree-"
+  while read -r t; do
+    [[ $t =~ $tag_re ]] || continue
+    found+="$t "
+    r=${BASH_REMATCH[1]} a=${BASH_REMATCH[2]}
+    if [ -z "$run" ] || [ "$r" -gt "$run" ] || { [ "$r" -eq "$run" ] && [ "$a" -gt "$attempt" ]; }; then
+      run=$r attempt=$a
+    fi
+  done < <(printf '%s' "$tag_pages" | grep -oE "\"mq-[0-9]+-[0-9]+-$tree-[a-z0-9._-]+\"" | tr -d '"')
+  if [ -z "$run" ]; then
+    warn "queue-cache: no merge group run handed over images of this tree ($tree); the queue cache tags stay as they were"
+    return 0
+  fi
+  echo "==> queue-cache: merge group run $run (attempt $attempt) built this tree ($tree)" >&2
+  for img in $queue_images; do
+    qt=$(queue_tag_of "$img")
+    src=mq-$run-$attempt-$tree-${img#go-xkms-}
+    if [[ " $found " != *" $src "* ]]; then
+      echo "==> queue-cache: run $run handed over no $img under its run (pulled by its content, or not built); $repo:$qt stays as it was" >&2
+      continue
+    fi
+    if manifest_copy "$repo" "$src" "$qt" "$scheme" ${user:+"$user" "$token"}; then
+      n=$((n + 1))
+      echo "==> queue-cache: $repo:$qt is $repo:$src" >&2
+    else
+      warn "queue-cache: cannot point $repo:$qt at $repo:$src ($reply); it stays as it was"
+    fi
+  done
+  echo "==> queue-cache: $n queue cache tags point at merge group run $run" >&2
+}
+
 main() {
-  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain|handoff ..."
+  [ $# -ge 1 ] || die "usage: ci-registry.sh publish|resolve|pool|use|release|retain|handoff|cache-login|cache-handoff|queue-cache|cache-save|buildcache ..."
   local cmd=$1
   shift
   case $cmd in
@@ -1070,6 +1805,11 @@ main() {
     release) release "$@" ;;
     retain) retain "$@" ;;
     handoff) handoff "$@" ;;
+    cache-login) cache_login "$@" ;;
+    cache-handoff) cache_handoff "$@" ;;
+    queue-cache) queue_cache "$@" ;;
+    cache-save) cache_save "$@" ;;
+    buildcache) buildcache "$@" ;;
     *) die "unknown command '$cmd'" ;;
   esac
 }

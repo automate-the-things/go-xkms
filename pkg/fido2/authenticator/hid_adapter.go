@@ -123,6 +123,17 @@ func isU2FAppID(rpid string) bool {
 	return strings.Contains(rpid, "://")
 }
 
+// isUVTokenRequest reports whether a CTAP2 command is the ClientPIN
+// getPinUvAuthTokenUsingUvWithPermissions subcommand, whose built-in user
+// verification waits for the user as a touch does and so needs keepalives.
+func isUVTokenRequest(cmd byte, data []byte) bool {
+	if cmd != CmdClientPIN {
+		return false
+	}
+	req, err := decodeClientPINRequest(data)
+	return err == nil && req.SubCommand == ClientPINSubCmdGetPinUvAuthTokenUsingUvWithPermissions
+}
+
 // CTAPHIDHandler errors.
 var (
 	// ErrInvalidPacketSize indicates the HID packet is not 64 bytes.
@@ -170,6 +181,12 @@ type CTAPHIDHandler struct {
 	// to abort blocking operations (e.g., user presence prompts) when the host
 	// sends CTAPHID_CANCEL.
 	cancelCBOR context.CancelFunc
+	// cborCID is the channel of the command cancelCBOR belongs to.
+	cborCID uint32
+	// cancelArmed holds channels whose next CBOR command starts cancelled.
+	cancelArmed map[uint32]bool
+	// stopped makes every later CBOR command start cancelled.
+	stopped bool
 
 	mu sync.Mutex
 }
@@ -491,7 +508,7 @@ func (h *CTAPHIDHandler) handleCancel(cid uint32) {
 
 	// Cancel the in-flight CBOR command context. This unblocks any pending
 	// user presence request, causing it to return context.Canceled.
-	if h.cancelCBOR != nil {
+	if h.cancelCBOR != nil && h.cborCID == cid {
 		h.cancelCBOR()
 		h.cancelCBOR = nil
 	}
@@ -531,6 +548,11 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	// calls h.cancelCBOR() to abort blocking operations like user presence.
 	ctx, cancel := context.WithCancel(context.Background())
 	h.cancelCBOR = cancel
+	h.cborCID = cid
+	if h.cancelArmed[cid] || h.stopped {
+		delete(h.cancelArmed, cid)
+		cancel()
+	}
 
 	// Multi-authenticator coexistence: when this authenticator has no
 	// matching credentials for a GetAssertion request AND the request
@@ -620,7 +642,8 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 		return
 	}
 
-	// Start keepalive goroutine for commands that require user presence.
+	// Start keepalive goroutine for commands that require user presence,
+	// and for the ClientPIN subcommand that verifies the user built-in.
 	// Per CTAP HID spec, the authenticator must send CTAPHID_KEEPALIVE
 	// messages while processing long-running commands to prevent host timeout.
 	// GetAssertion only reaches here if matching credentials exist (the
@@ -632,11 +655,12 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	//     Chrome should show the PIN dialog, NOT "touch your security key".
 	//   - KeepaliveStatusUpNeeded (0x02): PIN was already verified (or not
 	//     required) and the authenticator is waiting for a physical touch.
+	//   - authenticatorSelection always waits for a touch (CTAP 2.1 §6.9).
 	keepaliveDone := make(chan struct{})
 	var keepaliveWG sync.WaitGroup
-	if cmd == CmdMakeCredential || cmd == CmdGetAssertion {
+	if cmd == CmdMakeCredential || cmd == CmdGetAssertion || cmd == CmdSelection || isUVTokenRequest(cmd, data) {
 		keepaliveStatus := byte(KeepaliveStatusUpNeeded)
-		if h.authenticator.NeedsPINBeforeTouch(cmd, data) {
+		if cmd != CmdClientPIN && h.authenticator.NeedsPINBeforeTouch(cmd, data) {
 			keepaliveStatus = KeepaliveStatusProcessing
 		}
 		if h.logger != nil {

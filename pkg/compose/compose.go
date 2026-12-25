@@ -15,8 +15,11 @@ package compose
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -26,6 +29,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
@@ -80,11 +85,26 @@ type Deps struct {
 	// backends by each CA key's store type. It needs DAOs and Storage.
 	CA *ca.MultiIdentityCAConfig
 
+	// CAUnloggedIssuance is the CA's internal opt-out from the
+	// transparency log (CAParams.UnloggedIssuance), chosen by the host,
+	// never from configuration. Unset, the CA refuses to issue.
+	CAUnloggedIssuance bool
+
+	// CAIssuanceLog receives the cert-issued transparency log entry of
+	// every certificate the CA issues (CAParams.IssuanceLog). Exclusive
+	// with CAUnloggedIssuance.
+	CAIssuanceLog ca.IssuanceLog
+
 	// DAOs serves the go-qrdb database of each feature that persists through
 	// DAOs; Databases names them, for the composition root to open first.
 	// Enables key versions, trust roots and the Password Manager; with CA and Storage, the Certificate Authority;
 	// with TPMBackend, the TPM policy service.
 	DAOs *qrdbsdk.DAOFactory
+
+	// ResultIssuer signs the per-layer attestation results the attestation
+	// appraiser issues after each appraisal. Optional: without it the
+	// appraiser issues none.
+	ResultIssuer appraisal.ResultIssuer
 
 	// TPMBackend is the TPM2 key backend. With DAOs it enables
 	// the TPM policy service, which Build installs as the backend's scope
@@ -168,13 +188,35 @@ type Stores struct {
 
 	// TrustRoots is the platform trust-root store.
 	TrustRoots *truststore.DAOStore
+	// appraiserServed is the first service Wire handed TrustRoots to: from
+	// then on AttestationAppraiser reads only that service's trust-root
+	// store.
+	appraiserServed *atomic.Pointer[xkms.XKMSService]
+	// buildAppraiser builds an appraiser that reads the trust-root store
+	// of the service served holds: Wire builds one for each service after
+	// the first.
+	buildAppraiser func(svc *xkms.XKMSService, served *atomic.Pointer[xkms.XKMSService]) (*appraisal.Appraiser, error)
+
+	// CryptoPolicies is the cryptographic agility policy store.
+	CryptoPolicies *policystore.Store
+
+	// Devices is the tenant-scoped paired-device registry.
+	Devices *devicereg.Registry
 
 	// AttestationAppraiser is the attestation Verifier's appraiser.
 	AttestationAppraiser *appraisal.Appraiser
 
 	// Disabled holds one *FeatureDisabledError or *FeatureBuildError per
-	// feature Build left off.
+	// feature Build left off. Build publishes it and nothing changes it
+	// afterwards: a host may read it while services are wired.
 	Disabled []error
+
+	// logger reports what Wire leaves off; wireFailures holds one
+	// *FeatureBuildError per service Wire could not build an appraiser
+	// for, guarded by wireMu.
+	logger       *slog.Logger
+	wireMu       sync.Mutex
+	wireFailures []error
 }
 
 // Databases returns the go-qrdb databases that the DAO-backed features d
@@ -182,7 +224,7 @@ type Stores struct {
 // each on its datastore and sets d.DAOs to the factory serving them before
 // Build; a root that opens none leaves those features off.
 func Databases(d Deps) []string {
-	databases := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, appraisal.DatabaseName}
+	databases := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, policystore.DatabaseName, devicereg.DatabaseName, appraisal.DatabaseName}
 	if d.CA != nil {
 		databases = append(databases, certstore.DatabaseName)
 	}
@@ -203,7 +245,7 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 	if d.Service == nil {
 		return nil, &NilServiceError{}
 	}
-	b := &builder{logger: orDefault(d.Logger), stores: &Stores{}}
+	b := &builder{logger: orDefault(d.Logger), stores: &Stores{logger: orDefault(d.Logger)}}
 	st := b.stores
 
 	var systemBarrier *seal.Barrier
@@ -248,11 +290,13 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		b.need(FeatureCA, d.Storage != nil, "storage") {
 		st.CA = built(b, FeatureCA, func() (ca.TrustedCA, error) {
 			return BuildCA(ctx, CAParams{
-				Config:          d.CA,
-				DAOs:            d.DAOs,
-				Storage:         d.Storage,
-				BackendForStore: backendForStore(d.Service),
-				Logger:          b.logger,
+				Config:           d.CA,
+				DAOs:             d.DAOs,
+				Storage:          d.Storage,
+				BackendForStore:  backendForStore(d.Service),
+				Logger:           b.logger,
+				IssuanceLog:      d.CAIssuanceLog,
+				UnloggedIssuance: d.CAUnloggedIssuance,
 			})
 		})
 	}
@@ -289,9 +333,48 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 			return BuildTrustRootStore(d.DAOs)
 		})
 	}
-	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") {
+
+	if b.need(FeatureCryptoPolicies, d.DAOs != nil, "DAO factory") {
+		st.CryptoPolicies = built(b, FeatureCryptoPolicies, func() (*policystore.Store, error) {
+			return BuildCryptoPolicyStore(d.DAOs)
+		})
+	}
+
+	if b.need(FeatureDevices, d.DAOs != nil, "DAO factory") {
+		st.Devices = built(b, FeatureDevices, func() (*devicereg.Registry, error) {
+			return BuildDeviceRegistry(d.DAOs)
+		})
+	}
+	// The platform trust-root store is authoritative over the tenant's
+	// ak-root and ek-root endorsements (SPEC trust-roots): an appraiser
+	// without it would take a withdrawn root as trusted, so a store that
+	// did not open keeps the appraisal off. The appraiser reads the store
+	// the service it is wired into serves, resolved on each appraisal, and
+	// the store composed here until then (docs/SPEC.md trust-root-list-sync).
+	if b.need(FeatureAttestationAppraisal, d.DAOs != nil, "DAO factory") &&
+		b.need(FeatureAttestationAppraisal, st.TrustRoots != nil, "platform trust-root store") {
 		st.AttestationAppraiser = built(b, FeatureAttestationAppraisal, func() (*appraisal.Appraiser, error) {
-			return BuildAttestationAppraiser(d.DAOs, d.Service)
+			var extra []appraisal.Option
+			// The composed CA's TPM endorsement intermediate, as xkmsd
+			// gives its own: an EK issued under it is platform-rooted.
+			// A CA configuration naming an endorsement identity whose
+			// intermediate did not load keeps the appraisal off with its
+			// error: it never runs without that intermediate.
+			intermediate, err := CAEndorsementIntermediate(st.CA, d.CA)
+			if err != nil {
+				return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+			}
+			if intermediate == nil && d.CA != nil && d.CA.EndorsementIdentity() != nil {
+				return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: errEndorsementIntermediateNotLoaded}
+			}
+			if intermediate != nil {
+				extra = append(extra, appraisal.WithEndorsementIntermediate(intermediate))
+			}
+			st.appraiserServed = new(atomic.Pointer[xkms.XKMSService])
+			st.buildAppraiser = func(svc *xkms.XKMSService, served *atomic.Pointer[xkms.XKMSService]) (*appraisal.Appraiser, error) {
+				return buildAttestationAppraiser(d.DAOs, svc, d.ResultIssuer, st.TrustRoots, served, extra...)
+			}
+			return st.buildAppraiser(d.Service, st.appraiserServed)
 		})
 	}
 
@@ -344,11 +427,34 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.KeyPolicies != nil {
 		svc.SetKeyPolicyStore(st.KeyPolicies)
 	}
+	appraiser := st.AttestationAppraiser
 	if st.TrustRoots != nil {
 		svc.SetTrustRootStore(st.TrustRoots)
+		// The composed appraiser follows the first service it is wired
+		// into: wiring a second service never redirects the first
+		// service's appraisals to the second service's store. A later
+		// service gets an appraiser of its own that reads its own store,
+		// so a root its store withdrew is refused on its appraisals and
+		// they report its list positions (docs/SPEC.md
+		// trust-root-list-sync).
+		if st.appraiserServed != nil && !st.appraiserServed.CompareAndSwap(nil, svc) && st.appraiserServed.Load() != svc {
+			appraiser = st.appraiserFor(svc)
+		}
 	}
-	if st.AttestationAppraiser != nil {
-		svc.SetAttestationAppraiser(st.AttestationAppraiser)
+	if st.CryptoPolicies != nil {
+		svc.SetCryptoPolicyStore(st.CryptoPolicies)
+	} else if err := st.buildError(FeatureCryptoPolicies); err != nil {
+		// Configured storage that failed is not a storeless embedding: the
+		// key verbs refuse instead of running outside its policies.
+		svc.SetCryptoPolicyStoreFailed(err)
+	}
+	if st.Devices != nil {
+		svc.SetDeviceRegistry(st.Devices)
+	}
+	// An appraiser the host installed itself (SetAttestationAppraiser)
+	// holds bindings the composed one has never seen: keep it.
+	if appraiser != nil && svc.AttestationAppraiser() == nil {
+		svc.SetAttestationAppraiser(appraiser)
 	}
 	if st.OIDCCredentials != nil {
 		svc.SetOIDCCredentialService(st.OIDCCredentials)
@@ -362,6 +468,43 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	if st.Invite != nil {
 		svc.SetInviteStore(st.Invite)
 	}
+}
+
+// appraiserFor builds the appraiser a service wired after the first one
+// serves: it reads svc's trust-root store only. When it cannot be built
+// the service is left without an appraiser (its "not configured" error)
+// rather than one that judges by another service's store, and the cause is
+// recorded apart from Disabled, which Build published, and logged.
+func (st *Stores) appraiserFor(svc *xkms.XKMSService) *appraisal.Appraiser {
+	if st.buildAppraiser == nil {
+		return nil
+	}
+	served := new(atomic.Pointer[xkms.XKMSService])
+	served.Store(svc)
+	appraiser, err := st.buildAppraiser(svc, served)
+	if err != nil {
+		// The service answers appraisals "not configured": the cause is
+		// recorded and logged, as a feature that fails to build is.
+		buildErr := &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
+		st.wireMu.Lock()
+		st.wireFailures = append(st.wireFailures, buildErr)
+		st.wireMu.Unlock()
+		orDefault(st.logger).Error("xkms feature failed to build for a wired service; it stays off", "feature", FeatureAttestationAppraisal, "error", buildErr.Error())
+		return nil
+	}
+	return appraiser
+}
+
+// buildError returns the *FeatureBuildError Build recorded for feature: nil
+// when the feature was built or was left off for a missing dependency.
+func (st *Stores) buildError(feature Feature) error {
+	for _, err := range st.Disabled {
+		var buildErr *FeatureBuildError
+		if errors.As(err, &buildErr) && buildErr.Feature == feature {
+			return buildErr
+		}
+	}
+	return nil
 }
 
 // builder accumulates the stores and the reasons features are off.
@@ -423,6 +566,37 @@ func built[T any](b *builder, feature Feature, build func() (T, error)) T {
 	}
 	b.logger.Info("xkms feature on", "feature", feature)
 	return v
+}
+
+// errEndorsementIntermediateNotLoaded is the composed appraisal's error when
+// the CA configuration names a TPM endorsement identity and the CA holds no
+// endorsement intermediate.
+var errEndorsementIntermediateNotLoaded = errors.New("the configured TPM endorsement intermediate did not load")
+
+// endorsementIssuerSource is a CA holding a TPM endorsement intermediate.
+type endorsementIssuerSource interface {
+	EndorsementIssuerCertificate() (*x509.Certificate, error)
+}
+
+// CAEndorsementIntermediate is the initialized CA trusted's TPM endorsement
+// intermediate, or nil when there is no CA, it is not yet initialized, or
+// cfg configures no endorsement identity. The attestation appraiser classes
+// an EK issued under it as platform-rooted; both compositions (Build and
+// xkmsd) give it the same way. A configured intermediate the CA did not
+// load is an error, rather than classing no EK as platform-rooted.
+func CAEndorsementIntermediate(trusted ca.TrustedCA, cfg *ca.MultiIdentityCAConfig) (*x509.Certificate, error) {
+	src, ok := trusted.(endorsementIssuerSource)
+	if !ok {
+		return nil, nil
+	}
+	cert, err := src.EndorsementIssuerCertificate()
+	if errors.Is(err, ca.ErrNotInitialized) {
+		return nil, nil
+	}
+	if errors.Is(err, ca.ErrEndorsementIssuerNotConfigured) && (cfg == nil || cfg.EndorsementIdentity() == nil) {
+		return nil, nil
+	}
+	return cert, err
 }
 
 // TPM2Backend returns svc's TPM2 key backend -- the key provider of the

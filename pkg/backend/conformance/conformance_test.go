@@ -1,0 +1,433 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package conformance_test
+
+import (
+	"context"
+	"crypto"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/conformance"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+)
+
+// newSoftware returns a software backend over memory storage.
+func newSoftware(t *testing.T) types.SymmetricKeyProvider {
+	t.Helper()
+	kp, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+	if err != nil {
+		t.Fatalf("software.NewBackend: %v", err)
+	}
+	return kp
+}
+
+// TestConformance_Software runs the suite against the software backend.
+func TestConformance_Software(t *testing.T) {
+	conformance.Run(t, conformance.Target{
+		New: func(t *testing.T) types.KeyProvider { return newSoftware(t) },
+	})
+}
+
+// lyingBackend wraps the software backend with a Capabilities answer and
+// method overrides that break the contract, one way per mode.
+type lyingBackend struct {
+	types.SymmetricKeyProvider
+	mode string
+}
+
+func (l *lyingBackend) Capabilities() types.Capabilities {
+	caps := l.SymmetricKeyProvider.Capabilities()
+	switch l.mode {
+	case "signing-denied-but-works":
+		caps.Signing = false
+	case "rotation-denied-but-works":
+		caps.KeyRotation = false
+	case "symmetric-claimed-undeclared":
+		caps.KeyAlgorithms.Symmetric = nil
+	case "keys-false":
+		caps.Keys = false
+	case "quantum-signing-denied-but-works":
+		caps.QuantumSigning = false
+	case "kem-denied-but-declared":
+		caps.KeyEncapsulation = false
+		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}
+	case "kem-claimed-undrivable":
+		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA65}
+	case "sealing-denied-but-works":
+		caps.Sealing = false
+	case "mldsa-wrong-set":
+		caps.KeyAlgorithms.MLDSA = []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44}
+	}
+	return caps
+}
+
+// remap swaps a requested ML-DSA-44 key for an ML-DSA-65 one in the
+// mldsa-wrong-set mode.
+func (l *lyingBackend) remap(attrs *types.KeyAttributes) *types.KeyAttributes {
+	if l.mode != "mldsa-wrong-set" || attrs == nil || attrs.QuantumAttributes == nil ||
+		attrs.QuantumAttributes.Algorithm != types.QuantumAlgorithmMLDSA44 {
+		return attrs
+	}
+	c := *attrs
+	c.QuantumAttributes = &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA65}
+	return &c
+}
+
+func (l *lyingBackend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	key, err := l.SymmetricKeyProvider.GenerateKey(ctx, l.remap(attrs))
+	if l.mode == "generate-nil-key" && err == nil {
+		return nil, nil
+	}
+	return key, err
+}
+
+func (l *lyingBackend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	err := l.SymmetricKeyProvider.DeleteKey(ctx, l.remap(attrs))
+	if l.mode == "generate-nil-key" && err == nil {
+		fmt.Fprintf(os.Stderr, "lying backend: deleted %s\n", attrs.CN)
+	}
+	return err
+}
+
+func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	switch l.mode {
+	case "signing-denied-other-error":
+		return nil, errors.New("some other failure")
+	case "signer-wrong-key", "signer-wrong-key-honest-public":
+		own, err := l.SymmetricKeyProvider.Signer(ctx, attrs)
+		if err != nil {
+			return nil, err
+		}
+		other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, err
+		}
+		if l.mode == "signer-wrong-key" {
+			return other, nil
+		}
+		return &reportsOther{Signer: other, public: own.Public()}, nil
+	}
+	return l.SymmetricKeyProvider.Signer(ctx, l.remap(attrs))
+}
+
+// reportsOther signs with one key and reports another's public key.
+type reportsOther struct {
+	crypto.Signer
+	public crypto.PublicKey
+}
+
+func (r *reportsOther) Public() crypto.PublicKey { return r.public }
+
+func (l *lyingBackend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypter, error) {
+	if l.mode == "decrypter-wrong-key" {
+		return rsa.GenerateKey(rand.Reader, 2048)
+	}
+	return l.SymmetricKeyProvider.Decrypter(ctx, attrs)
+}
+
+func (l *lyingBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	switch l.mode {
+	case "rotation-claimed-fails":
+		return errors.New("rotation broke")
+	case "rotation-noop":
+		return nil
+	}
+	return l.SymmetricKeyProvider.RotateKey(ctx, attrs)
+}
+
+func (l *lyingBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if l.mode == "missing-key-wrong-error" {
+		key, err := l.SymmetricKeyProvider.GetKey(ctx, attrs)
+		if errors.Is(err, backend.ErrKeyNotFound) {
+			return nil, errors.New("unreachable")
+		}
+		return key, err
+	}
+	return l.SymmetricKeyProvider.GetKey(ctx, l.remap(attrs))
+}
+
+func (l *lyingBackend) sealer() types.Sealer { return l.SymmetricKeyProvider.(types.Sealer) }
+
+func (l *lyingBackend) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
+	return l.sealer().Seal(ctx, data, opts)
+}
+
+func (l *lyingBackend) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
+	return l.sealer().Unseal(ctx, sealed, opts)
+}
+
+func (l *lyingBackend) CanSeal() bool {
+	if l.mode == "sealing-denied-but-works" {
+		return false
+	}
+	return l.sealer().CanSeal()
+}
+
+const lyingModeEnv = "XKMS_CONFORMANCE_LYING_MODE"
+
+// TestConformance_LyingHelper runs the suite against a lying backend when
+// the parent test re-executes this binary with lyingModeEnv set; otherwise
+// it does nothing.
+func TestConformance_LyingHelper(t *testing.T) {
+	mode := os.Getenv(lyingModeEnv)
+	if mode == "" {
+		return
+	}
+	if mode == "signing-denied-other-error" {
+		// Deny Signing too, so the suite drives the denial path.
+		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
+			return &deniedSigning{lyingBackend{SymmetricKeyProvider: newSoftware(t), mode: mode}}
+		}})
+		return
+	}
+	conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
+		return &lyingBackend{SymmetricKeyProvider: newSoftware(t), mode: mode}
+	}})
+}
+
+// deniedSigning denies Signing and fails Signer with an error that is not
+// the typed unsupported error.
+type deniedSigning struct{ lyingBackend }
+
+func (d *deniedSigning) Capabilities() types.Capabilities {
+	caps := d.lyingBackend.Capabilities()
+	caps.Signing = false
+	return caps
+}
+
+// TestConformance_FailsBrokenBackend proves the suite fails a backend whose
+// claim fails, whose denial is not the typed unsupported error, or whose
+// working capability is denied, and that it deletes a key it generated even
+// when the generation's answer fails a check.
+func TestConformance_FailsBrokenBackend(t *testing.T) {
+	if os.Getenv(lyingModeEnv) != "" {
+		t.Skip("running as the lying-backend helper")
+	}
+	cases := []struct {
+		mode string
+		want []string
+	}{
+		{"signing-denied-but-works", []string{"Signing is denied but Signer returned <nil>"}},
+		{"signing-denied-other-error", []string{"Signing is denied but Signer returned some other failure"}},
+		{"rotation-denied-but-works", []string{"KeyRotation is denied but RotateKey returned <nil>"}},
+		{"rotation-claimed-fails", []string{"RotateKey ECDSA-P-256: rotation broke"}},
+		{"rotation-noop", []string{"RotateKey ECDSA-P-256 left the key unchanged"}},
+		{"symmetric-claimed-undeclared", []string{"SymmetricEncryption is claimed but KeyAlgorithms declares no symmetric algorithm"}},
+		{"keys-false", []string{"Capabilities().Keys is false"}},
+		{"quantum-signing-denied-but-works", []string{"QuantumSigning is denied but GenerateKey ML-DSA-65 returned <nil>"}},
+		{"kem-denied-but-declared", []string{"KeyEncapsulation is denied but KeyAlgorithms declares ML-KEM [ML-KEM-768]"}},
+		{"kem-claimed-undrivable", []string{"cannot decapsulate"}},
+		{"missing-key-wrong-error", []string{"GetKey of a key never created: got unreachable, want backend.ErrKeyNotFound"}},
+		{"generate-nil-key", []string{"returned a nil key and no error", "lying backend: deleted conformance-keys-"}},
+		{"signer-wrong-key", []string{"the signer reports a public key other than the requested key's"}},
+		{"signer-wrong-key-honest-public", []string{"signature does not verify under the requested key"}},
+		{"decrypter-wrong-key", []string{"reports a public key other than the requested key's"}},
+		{"sealing-denied-but-works", []string{"Sealing is denied but Seal returned <nil> (sealed true)"}},
+		{"mldsa-wrong-set", []string{"ML-DSA-44 public key: the key is ML-DSA-65, not the declared ML-DSA-44"}},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.mode, func(t *testing.T) {
+			cmd := exec.Command(os.Args[0], "-test.run=^TestConformance_LyingHelper$", "-test.count=1")
+			cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, tc.mode))
+			out, err := cmd.CombinedOutput()
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) {
+				t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", tc.mode, err, out)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(string(out), want) {
+					t.Fatalf("suite against the %s backend: output lacks %q:\n%s", tc.mode, want, out)
+				}
+			}
+		})
+	}
+}
+
+// strictBackend wraps the software backend with the stricter rules other
+// backend families keep, one per mode: a conforming backend of that family
+// passes the suite.
+type strictBackend struct {
+	types.SymmetricKeyProvider
+	mode string
+	// aead is the keyless-sealer mode's own sealing key.
+	aead cipher.AEAD
+}
+
+// Decrypter refuses, in the key-usage mode, a key not generated for
+// encryption, as a key service that fixes a key's usage at creation does.
+func (b *strictBackend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypter, error) {
+	if b.mode == "key-usage" && attrs.KeyType != backend.KEY_TYPE_ENCRYPTION {
+		return nil, fmt.Errorf("strict backend: %s is a %v key, not an encryption key", attrs.CN, attrs.KeyType)
+	}
+	return b.SymmetricKeyProvider.Decrypter(ctx, attrs)
+}
+
+// Signer refuses, in the ecdsa-hash mode, an ECDSA digest of a hash other
+// than the one the key's curve pairs with, as cloud key services do.
+func (b *strictBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	signer, err := b.SymmetricKeyProvider.Signer(ctx, attrs)
+	if err != nil || b.mode != "ecdsa-hash" {
+		return signer, err
+	}
+	return hashStrictSigner{signer}, nil
+}
+
+type hashStrictSigner struct{ crypto.Signer }
+
+func (h hashStrictSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if pub, ok := h.Public().(*ecdsa.PublicKey); ok {
+		want := map[string]crypto.Hash{"P-256": crypto.SHA256, "P-384": crypto.SHA384, "P-521": crypto.SHA512}[pub.Curve.Params().Name]
+		if opts.HashFunc() != want || len(digest) != want.Size() {
+			return nil, fmt.Errorf("strict backend: %s signs %s digests, got %s", pub.Curve.Params().Name, want, opts.HashFunc())
+		}
+	}
+	return h.Signer.Sign(r, digest, opts)
+}
+
+// Seal seals, in the symmetric-sealer mode, under the symmetric key named
+// with the payload in WrappedDEK (as an envelope backend does), and in the
+// keyless-sealer mode under the backend's own key with the payload in
+// TPMPrivate (as the TPM does); otherwise it is the software backend's.
+func (b *strictBackend) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
+	switch b.mode {
+	case "symmetric-sealer":
+		if opts == nil || opts.KeyAttributes == nil || !opts.KeyAttributes.IsSymmetric() {
+			return nil, errors.New("strict backend: sealing requires a symmetric key")
+		}
+		enc, err := b.SymmetricEncrypter(ctx, opts.KeyAttributes)
+		if err != nil {
+			return nil, err
+		}
+		ed, err := enc.Encrypt(data, &types.EncryptOptions{AdditionalData: opts.AAD})
+		if err != nil {
+			return nil, err
+		}
+		return &types.SealedData{
+			Backend:    types.BackendTypeSoftware,
+			WrappedDEK: ed.Ciphertext,
+			Nonce:      ed.Nonce,
+			Tag:        ed.Tag,
+			KeyID:      opts.KeyAttributes.CN,
+			Metadata: map[string][]byte{
+				"strict:algorithm": []byte(ed.Algorithm),
+				"strict:gcm-mode":  []byte(ed.GCMNonceMode),
+			},
+		}, nil
+	case "keyless-sealer":
+		if opts != nil && opts.KeyAttributes != nil {
+			return nil, errors.New("strict backend: sealing names no key")
+		}
+		return &types.SealedData{Backend: types.BackendTypeSoftware, TPMPrivate: b.aead.Seal(nil, nil, data, nil)}, nil
+	}
+	return b.SymmetricKeyProvider.(types.Sealer).Seal(ctx, data, opts)
+}
+
+func (b *strictBackend) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
+	switch b.mode {
+	case "symmetric-sealer":
+		if opts == nil || opts.KeyAttributes == nil || opts.KeyAttributes.CN != sealed.KeyID {
+			return nil, errors.New("strict backend: unsealing requires the sealing key")
+		}
+		enc, err := b.SymmetricEncrypter(ctx, opts.KeyAttributes)
+		if err != nil {
+			return nil, err
+		}
+		return enc.Decrypt(&types.EncryptedData{
+			Ciphertext:   sealed.WrappedDEK,
+			Nonce:        sealed.Nonce,
+			Tag:          sealed.Tag,
+			Algorithm:    string(sealed.Metadata["strict:algorithm"]),
+			GCMNonceMode: types.GCMNonceMode(sealed.Metadata["strict:gcm-mode"]),
+		}, &types.DecryptOptions{AdditionalData: opts.AAD})
+	case "keyless-sealer":
+		return b.aead.Open(nil, nil, sealed.TPMPrivate, nil)
+	}
+	return b.SymmetricKeyProvider.(types.Sealer).Unseal(ctx, sealed, opts)
+}
+
+func (b *strictBackend) CanSeal() bool { return true }
+
+// TestConformance_StrictBackends proves the suite passes a conforming
+// backend that keeps a stricter rule than the software backend: a key used
+// only as generated, the hash an ECDSA curve pairs with, and a sealing key
+// and sealed-data representation of its own.
+func TestConformance_StrictBackends(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		sealKey conformance.SealKey
+	}{
+		{"key-usage", conformance.SealKeyAsymmetric},
+		{"ecdsa-hash", conformance.SealKeyAsymmetric},
+		{"symmetric-sealer", conformance.SealKeySymmetric},
+		{"keyless-sealer", conformance.SealKeyNone},
+	} {
+		tc := tc
+		t.Run(tc.mode, func(t *testing.T) {
+			conformance.Run(t, conformance.Target{
+				SealKey: tc.sealKey,
+				New: func(t *testing.T) types.KeyProvider {
+					key := make([]byte, 32)
+					if _, err := rand.Read(key); err != nil {
+						t.Fatal(err)
+					}
+					block, err := aes.NewCipher(key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					aead, err := cipher.NewGCMWithRandomNonce(block)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return &strictBackend{SymmetricKeyProvider: newSoftware(t), mode: tc.mode, aead: aead}
+				},
+			})
+		})
+	}
+}
+
+// TestIsUnsupported pins the typed unsupported error the suite accepts for
+// a denied capability.
+func TestIsUnsupported(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{errors.New("other"), false},
+		{backend.ErrKeyNotFound, false},
+		{backend.ErrNotSupported, true},
+		{backend.ErrOperationNotSupported, true},
+		{fmt.Errorf("wrapped: %w", backend.ErrNotSupported), true},
+	} {
+		if got := conformance.IsUnsupported(tc.err); got != tc.want {
+			t.Errorf("IsUnsupported(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}

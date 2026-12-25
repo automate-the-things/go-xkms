@@ -216,3 +216,78 @@ var (
 	// by this package.
 	ErrCriticalEvidenceUnreadable = errors.New("dice: critical DICE evidence could not be decoded")
 )
+
+// Version-2 claims set failures. A version-2 alias claims set adds
+// eat_profile (265) and submods (266) to the version-1 set; each of these
+// means one of them, or where it was read from, is not one this verifier
+// accepts.
+var (
+	// ErrClaimsSetV2Unanchored indicates a version-2 claims set was read from
+	// a chain that was not verified to a configured trusted root, nor from a
+	// leaf verified against VerifyOptions.LeafSignerKey. Its profile
+	// and submodules mean nothing until the certificate that carries them is
+	// known to descend from a root the operator configured, or to be signed
+	// by the key the caller holds for its issuer (LeafSignerKey).
+	ErrClaimsSetV2Unanchored = errors.New("dice: version-2 claims set from a chain anchored neither to a trusted root nor to the leaf signer key")
+
+	// ErrMalformedEatProfile indicates the eat_profile claim is absent from a
+	// version-2 set or is not a CBOR text string.
+	ErrMalformedEatProfile = errors.New("dice: eat_profile is not a text URI")
+
+	// ErrUnknownEatProfile indicates the eat_profile claim names a profile
+	// this verifier does not know.
+	ErrUnknownEatProfile = errors.New("dice: unknown eat_profile")
+
+	// ErrMalformedSubmods indicates the submods claim is absent from a
+	// version-2 set, or is not a non-empty map keyed by text names.
+	ErrMalformedSubmods = errors.New("dice: malformed submods claim")
+
+	// ErrUnknownSubmodule indicates the submods claim names a submodule this
+	// verifier has no verifier for. A submodule nobody checks is not accepted
+	// as if it had been.
+	ErrUnknownSubmodule = errors.New("dice: unknown submodule")
+
+	// ErrSubmoduleInvalid indicates a known submodule did not verify. The
+	// submodule verifier's own error is joined beside it.
+	ErrSubmoduleInvalid = errors.New("dice: submodule did not verify")
+)
+
+// Errors of the trusted-firmware EAT profile (OID 1.3.6.1.4.1.29377.102.1,
+// docs/dice-device-identity/eat-profile.md): its claims set and the
+// appraisal of its measured layers against the image's reference CoSWID.
+var (
+	// ErrEATProfileClaims indicates a claims set naming the trusted-firmware
+	// profile lacks one of its required claims or carries a claim the profile
+	// does not list. The profile refuses a claim it cannot place.
+	ErrEATProfileClaims = errors.New("dice: the claims set is not the trusted-firmware profile's claim set")
+
+	// ErrMalformedOemid indicates the oemid claim (258) is neither an IANA
+	// Private Enterprise Number nor a random 16-byte OEM ID.
+	ErrMalformedOemid = errors.New("dice: oemid is neither a PEN nor a random 16-byte OEM ID")
+
+	// ErrMalformedHwmodel indicates the hwmodel claim (259) is not a 3-byte
+	// byte string.
+	ErrMalformedHwmodel = errors.New("dice: hwmodel is not a 3-byte byte string")
+
+	// ErrDuplicateLayer indicates the evidence names one fs-name twice, so
+	// which digest the device meant for that layer is undecidable.
+	ErrDuplicateLayer = errors.New("dice: the measurements name a layer twice")
+
+	// ErrLayerReferenceNotFound indicates no reference CoSWID has the
+	// evidence's tag-id.
+	ErrLayerReferenceNotFound = errors.New("dice: no reference CoSWID has the evidence's tag-id")
+
+	// ErrLayerSetMismatch indicates the evidence's fs-names are not exactly
+	// the reference's: the layer set is a per-image constant.
+	ErrLayerSetMismatch = errors.New("dice: the evidence's layers are not the reference's")
+
+	// ErrLayerMismatch indicates a layer's algorithm or digest differs from
+	// the reference, the evidence's digest is the all-zero digest, which
+	// never matches, or the evidence's tag-version is not the reference's.
+	ErrLayerMismatch = errors.New("dice: a layer does not match its reference")
+
+	// ErrMalformedLayerReference indicates the reference CoSWID cannot be
+	// appraised against: two references share the tag-id, a file has no
+	// sha-256 digest, a fs-name repeats, or a digest is the all-zero digest.
+	ErrMalformedLayerReference = errors.New("dice: malformed layer reference")
+)

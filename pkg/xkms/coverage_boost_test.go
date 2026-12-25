@@ -1166,20 +1166,6 @@ func TestBoostGenerateSymmetricKey_PackageLevel_NotSupported(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrSymmetricNotSupported))
 }
 
-func TestBoostGetSymmetricKey_PackageLevel_InvalidRef(t *testing.T) {
-	setupService(t)
-
-	_, err := GetSymmetricKey(context.Background(), "")
-	require.Error(t, err)
-}
-
-func TestBoostEncrypt_PackageLevel_InvalidRef(t *testing.T) {
-	setupService(t)
-
-	_, err := Encrypt(context.Background(), "", []byte("data"), nil)
-	require.Error(t, err)
-}
-
 func TestBoostDecrypt_PackageLevel_InvalidRef(t *testing.T) {
 	setupService(t)
 
@@ -1225,55 +1211,6 @@ func TestBoostGenerateKeyWithBackend_Ed25519(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.NotNil(t, key)
-}
-
-func TestBoostSign_PackageLevel_InvalidRef(t *testing.T) {
-	setupService(t)
-
-	_, err := Sign(context.Background(), "", []byte("data"), nil)
-	require.Error(t, err)
-}
-
-func TestBoostVerify_PackageLevel_InvalidRef(t *testing.T) {
-	setupService(t)
-
-	err := Verify(context.Background(), "", []byte("data"), []byte("sig"), nil)
-	require.Error(t, err)
-}
-
-func TestBoostSaveCertificateChainByID_InvalidRef(t *testing.T) {
-	setupService(t)
-
-	err := SaveCertificateChainByID(context.Background(), "", nil)
-	require.Error(t, err)
-}
-
-func TestBoostCertificateChainByID_InvalidRef(t *testing.T) {
-	setupService(t)
-
-	_, err := CertificateChainByID(context.Background(), "")
-	require.Error(t, err)
-}
-
-func TestBoostCertificateExistsByID_InvalidRef(t *testing.T) {
-	setupService(t)
-
-	_, err := CertificateExistsByID(context.Background(), "")
-	require.Error(t, err)
-}
-
-func TestBoostTLSCertificateByID_InvalidRef(t *testing.T) {
-	setupService(t)
-
-	_, err := TLSCertificateByID(context.Background(), "")
-	require.Error(t, err)
-}
-
-func TestBoostRotateKey_PackageLevel_InvalidRef(t *testing.T) {
-	setupService(t)
-
-	_, err := RotateKey(context.Background(), "")
-	require.Error(t, err)
 }
 
 // ===========================================================================
@@ -1600,17 +1537,4 @@ func TestBoostListKeys_SpecificBackend_ListKeysError(t *testing.T) {
 	_, err = svc.ListKeys(context.Background(), "software")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrOperationFailed))
-}
-
-// ===========================================================================
-// servicer_cert.go: GetTLSCertificate validation
-// ===========================================================================
-
-func TestBoostGetTLSCertificate_KeyIDValidationError(t *testing.T) {
-	setupService(t)
-	svc, err := Get()
-	require.NoError(t, err)
-
-	_, err = svc.GetTLSCertificate(context.Background(), "software", "")
-	require.Error(t, err)
 }

@@ -55,6 +55,50 @@ func TestSign_ECDSA_Success(t *testing.T) {
 	assert.NotEmpty(t, resp.Signature)
 }
 
+// TestSign_RefusesAStoreOtherThanTheCallerChecked checks SignRequest.KeyStore
+// (#2620): a caller that admitted a key on the store its backend reported
+// (an SDK XKMSSigner admitted by an image signer as a KMS key) binds that
+// store to every sign request, and once a backend of another store is
+// registered under the name, the service signs nothing for it, while a
+// request that binds no store is unaffected.
+func TestSign_RefusesAStoreOtherThanTheCallerChecked(t *testing.T) {
+	setupService(t)
+	svc, err := Get()
+	require.NoError(t, err)
+	ctx := context.Background()
+	attrs := func() *types.KeyAttributes {
+		return &types.KeyAttributes{CN: "image-key", KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()}}
+	}
+
+	hsm := newMockKeyStore("hsm")
+	hsm.storeType = types.StoreTPM2
+	_, err = hsm.GenerateECDSA(ctx, attrs())
+	require.NoError(t, err)
+	require.NoError(t, RegisterServiceBackend("hsm", hsm))
+	sign := func(store string) (*transport.SignResponse, error) {
+		return svc.Sign(ctx, &transport.SignRequest{Backend: "hsm", KeyID: "image-key", Data: []byte("image"), Hash: "SHA-256", KeyStore: store})
+	}
+
+	resp, err := sign(string(types.StoreTPM2))
+	require.NoError(t, err, "the store the caller checked signs")
+	assert.NotEmpty(t, resp.Signature)
+
+	software := newMockKeyStore("hsm")
+	_, err = software.GenerateECDSA(ctx, attrs())
+	require.NoError(t, err)
+	require.NoError(t, RegisterServiceBackend("hsm", software))
+	resp, err = sign(string(types.StoreTPM2))
+	require.ErrorIs(t, err, ErrKeyStoreChanged, "a software backend registered under the name signs nothing for a TPM-bound request")
+	assert.Nil(t, resp)
+
+	_, err = sign("")
+	require.NoError(t, err, "a request that binds no store is not checked")
+
+	require.NoError(t, RegisterServiceBackend("hsm", hsm))
+	_, err = sign(string(types.StoreTPM2))
+	require.NoError(t, err, "the checked store registered again signs")
+}
+
 func TestSign_RSA_Success(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
