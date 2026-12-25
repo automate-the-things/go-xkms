@@ -85,9 +85,6 @@ func writeClassifiedError(w http.ResponseWriter, err error, classOf classifier) 
 // classified through apierrors.TPMPolicyClassOf -- the classification the
 // gRPC and MCP handlers of the same API read.
 func writeTPMPolicyError(w http.ResponseWriter, err error) {
-	if writeUnauthenticated(w, err) {
-		return
-	}
 	writeClassifiedError(w, err, apierrors.TPMPolicyClassOf)
 }
 
