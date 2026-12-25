@@ -513,6 +513,15 @@ func (tpm *TPM2) PlatformSRKAttributes() (*types.KeyAttributes, error) {
 func (tpm *TPM2) KeyAttributes(
 	handle tpm2.TPMHandle) (*types.KeyAttributes, error) {
 
+	defer tpm.lockSessions()()
+	return tpm.keyAttributesLocked(handle)
+}
+
+// keyAttributesLocked is KeyAttributes for a caller that holds the operation
+// lock.
+func (tpm *TPM2) keyAttributesLocked(
+	handle tpm2.TPMHandle) (*types.KeyAttributes, error) {
+
 	pub, err := tpm2.ReadPublic{
 		ObjectHandle: handle,
 	}.Execute(tpm.transport)
@@ -576,7 +585,7 @@ func (tpm *TPM2) KeyAttributes(
 		return nil, err
 	}
 
-	pubKey, err := tpm.ParsePublicKey(pub.OutPublic.Bytes())
+	pubKey, err := tpm.parsePublicKeyLocked(pub.OutPublic.Bytes())
 	if err != nil {
 		return nil, err
 	}
@@ -735,7 +744,7 @@ func (tpm *TPM2) CreateEK(
 	ekAttrs.TPMAttributes.Name = primaryKey.Name
 	ekAttrs.TPMAttributes.Public = *pub
 
-	publicKey, err := tpm.ParsePublicKey(primaryKey.OutPublic.Bytes())
+	publicKey, err := tpm.parsePublicKeyLocked(primaryKey.OutPublic.Bytes())
 	if err != nil {
 		return err
 	}
@@ -909,7 +918,7 @@ func (tpm *TPM2) CreateSRK(
 	tpm.logger.Debug("tpm: SRK Hierarchy", slog.String("hierarchy", srkHierName))
 	tpm.logger.Debug("tpm: SRK Name", slog.String("name", fmt.Sprintf("0x%s", Encode(primaryKey.Name.Buffer))))
 
-	publicKey, err := tpm.ParsePublicKey(primaryKey.OutPublic.Bytes())
+	publicKey, err := tpm.parsePublicKeyLocked(primaryKey.OutPublic.Bytes())
 	if err != nil {
 		return err
 	}
@@ -1892,6 +1901,9 @@ func (tpm *TPM2) CreateIDevID(
 	return idevidAttrs, &tcgCSR, nil
 }
 
+// DeleteKey evicts a persistent key, or deletes the stored blobs of any other
+// key once the TPM has loaded it, or unsealed it, for the caller. It is one
+// operation: no other one runs between that proof and the deletion.
 func (tpm *TPM2) DeleteKey(
 	keyAttrs *types.KeyAttributes,
 	backend store.KeyBackend) error {
@@ -1922,19 +1934,25 @@ func (tpm *TPM2) DeleteKey(
 		return nil
 	}
 
+	attrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return err
+	}
+	defer end()
+
 	// For signing keys (RSA/ECDSA), skip the unseal check since they cannot be unsealed.
 	// Unseal only works for sealed objects (KEYEDHASH).
 	// For signing keys, we just verify the key can be loaded and then delete the files.
 	if keyAttrs.KeyAlgorithm == x509.RSA || keyAttrs.KeyAlgorithm == x509.ECDSA {
 		// Load the key to verify ownership/authorization
-		loadResp, err := tpm.LoadKeyPair(keyAttrs, nil, backend)
+		loadResp, err := tpm.loadKeyPairLocked(attrs, nil, backend)
 		if err != nil {
 			return err
 		}
 		tpm.Flush(loadResp.ObjectHandle)
 	} else {
 		// For sealed objects (KEYEDHASH), perform an unseal operation to ensure the caller owns the key
-		if _, err := tpm.UnsealKey(keyAttrs, backend); err != nil {
+		if _, err := tpm.unsealKeyInternal(attrs, backend); err != nil {
 			return err
 		}
 	}

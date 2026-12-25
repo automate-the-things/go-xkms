@@ -606,6 +606,8 @@ func (tpm *TPM2) MakeCredentialWithExternalEK(
 		}
 	}
 
+	defer tpm.lockSessions()()
+
 	// Load the IAK public key onto the TPM to get the TPM-computed name
 	iakLoadRsp, err := tpm2.LoadExternal{
 		Hierarchy: tpm2.TPMRHEndorsement,

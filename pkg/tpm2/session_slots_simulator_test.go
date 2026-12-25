@@ -3,6 +3,7 @@
 package tpm2
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -10,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
@@ -151,4 +153,87 @@ func TestOperationLock_AttestationAndNVShareTheSessionSlots(t *testing.T) {
 		return nil
 	})
 	require.Zero(t, loadedSessionCount(t, h.TPM.transport), "no operation may leave a session loaded")
+}
+
+// TestOperationLock_ObjectLoadersShareTheObjectSlots runs the operations that
+// load a public area or a hash sequence, and hold no session, at the same time
+// as a signature and key deletions. Together they need more transient objects
+// than the three a TPM guarantees.
+func TestOperationLock_ObjectLoadersShareTheObjectSlots(t *testing.T) {
+	const rounds = 8
+
+	verify := map[EnrollmentStrategy]func(*TPM2, *TCG_CSR_IDEVID) error{
+		EnrollmentStrategyIAK: func(tpm *TPM2, csr *TCG_CSR_IDEVID) error {
+			_, _, err := tpm.VerifyTCG_CSR_IAK(csr, x509.SHA256WithRSAPSS)
+			return err
+		},
+		EnrollmentStrategyIAK_IDEVID_SINGLE_PASS: func(tpm *TPM2, csr *TCG_CSR_IDEVID) error {
+			_, _, err := tpm.VerifyTCG_CSR_IDevID(csr, x509.SHA256WithRSAPSS)
+			return err
+		},
+	}
+	for strategy, verifyCSR := range verify {
+		t.Run(string(strategy), func(t *testing.T) {
+			h := newIdentityHarness(t, strategy, false)
+			csr := h.csr(t)
+			ekCert, iakPub := credentialChallengeInputs(t, h.simHarness)
+			_, err := h.TPM.EKAttributes()
+			require.NoError(t, err)
+
+			signing := childKeyAttrs(t, h.simHarness, "slots-object-sign", x509.ECDSA, types.KeyTypeSigning)
+			_, err = h.TPM.CreateECDSA(signing, h.Backend, true)
+			require.NoError(t, err)
+			doomed := make([]*types.KeyAttributes, rounds)
+			for round := range doomed {
+				doomed[round] = childKeyAttrs(t, h.simHarness, fmt.Sprintf("slots-object-delete-%d", round),
+					x509.ECDSA, types.KeyTypeSigning)
+				_, err := h.TPM.CreateECDSA(doomed[round], h.Backend, true)
+				require.NoError(t, err)
+			}
+
+			message := bytes.Repeat([]byte("slots"), 1024)
+			want := sha256.Sum256(message)
+			hashAttrs := &types.KeyAttributes{TPMAttributes: &types.TPMAttributes{HashAlg: tpm2.TPMAlgSHA256}}
+			checkDigest := func(digest, _ []byte, err error) error {
+				if err == nil && !bytes.Equal(want[:], digest) {
+					return fmt.Errorf("digest %x, want %x", digest, want)
+				}
+				return err
+			}
+
+			operations := map[string]func(round int) error{
+				"hash sequence": func(int) error { return checkDigest(h.TPM.HashSequence(hashAttrs, message)) },
+				"long hash":     func(int) error { return checkDigest(h.TPM.Hash(hashAttrs, message)) },
+				"parse public key": func(int) error {
+					_, err := h.TPM.ParsePublicKey(iakPub)
+					return err
+				},
+				"make credential": func(int) error {
+					_, _, _, err := h.TPM.MakeCredentialWithExternalEK(ekCert, iakPub, nil)
+					return err
+				},
+				"verify CSR": func(int) error { return verifyCSR(h.TPM, csr) },
+				"sign":       func(int) error { return signWith(h.simHarness, signing) },
+				"delete key": func(round int) error { return h.TPM.DeleteKey(doomed[round], h.Backend) },
+			}
+
+			held := loadedHandles(t, h.TPM.transport)
+			withinDeadline(t, "parallel object loaders", func() error {
+				var wg sync.WaitGroup
+				for name, operation := range operations {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						for round := range rounds {
+							assert.NoError(t, operation(round), fmt.Sprintf("%s, round %d", name, round))
+						}
+					}()
+				}
+				wg.Wait()
+				return nil
+			})
+			require.Equal(t, held, loadedHandles(t, h.TPM.transport),
+				"no operation may leave an object or a session loaded")
+		})
+	}
 }
