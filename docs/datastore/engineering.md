@@ -502,7 +502,7 @@ read/write linearizability.
 |---|---|---|
 | `*config.ErrUnknownDatastoreEngine{Engine}` | `pkg/config/datastore.go:24`, from `config.Validate` and `embeddednode.OpenEmbeddedNode` | `datastore.engine` not one of memory/file/pebble |
 | `*config.ErrUnknownDatastoreMode{Mode}` | `pkg/config/datastore.go:36`, from `config.Validate` | `datastore.mode` not one of standalone/remote |
-| `*errs.Message` from `config.Validate` | `pkg/config/config.go` | `datastore.path` unset for `mode: standalone` (every engine, `memory` included -- go-qrdb roots the node's on-disk state under it regardless of the primary KV engine, so there is no engine choice that waives this), or a `mode: remote` requirement (address, transport) unmet |
+| `*errs.Message` from `config.Validate` | `pkg/config/config.go` | `datastore.path` unset for `mode: standalone` (every engine, `memory` included -- go-qrdb roots the node's on-disk state under it regardless of the primary KV engine, so there is no engine choice that waives this), or a `mode: remote` requirement (address, transport, no `ca` section) unmet |
 | `*datastore.ErrUnsupportedStorageBackend{Backend: "qrdb:" + transport}` | `pkg/datastore/remote.go`, used by both `pkg/server/qrdb_storage.go` and `pkg/datastore.Open` | `datastore.remote.transport` names a transport `DialRemote` does not implement (only reachable by bypassing `config.Validate`) |
 | `*datastore.ErrUnsupportedDatastoreMode{Mode}` | `pkg/datastore/errors.go` | `datastore.mode` is neither `standalone` nor `remote` (only reachable by bypassing `config.Validate`) |
 | `*datastore.ErrOpenDatastore{Mode, Err}` | `pkg/datastore/datastore.go` | `Open` failed to build the standalone datastore; `Err` is the underlying cause |
@@ -556,7 +556,11 @@ check reads an already-defaulted `Datastore`):
   tests) with `engine: memory`, which still leaves the primary KV data
   non-durable.
 - `Mode == "remote"`: `Remote.Address` is required, and `Remote.Transport`
-  must be `"rest"` or `"grpc"`.
+  must be `"rest"` or `"grpc"`. `CA` must be unset: the CA's transparency log
+  is kept on the embedded qrdb node, and a remote datastore hosts none.
+  `cmd/xkmsd` refuses to start or reload without a CA
+  (`Config.ComplianceGaps`), so only a program embedding `pkg/server` can use
+  this mode.
 - `Engine` and `Mode` are trimmed and lowercased before the check, and
   `Validate` stores the normalised values (`pkg/config/config.go:1482-1496`).
   Any other value is a hard error, `*config.ErrUnknownDatastoreEngine` or
