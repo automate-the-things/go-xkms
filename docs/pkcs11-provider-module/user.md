@@ -209,8 +209,9 @@ Each item is enforced by the code cited.
 - **Protect the config file.** Group- or world-accessible files are refused
   (`config.go:507-512`); it may hold PINs.
 - **Keep the seal strategy at `passphrase`** in offline mode.
-- **PINs are slow to guess.** They are stored as Argon2id hashes with a 16-byte
-  salt (`token.go:796`, `:854`), compared in constant time (`token.go:931`),
+- **PINs are slow to guess.** Each is stored as a verifier that names its own
+  key derivation, Argon2id or PBKDF2 in FIPS mode, with a 32-byte salt
+  (`token.go:903`), compared in constant time (`token.go:970`),
   and locked after 3 failures shared by every process on the token
   (`session.go:1204`).
 - **Sessions see only what they may.** Every key lookup goes through the

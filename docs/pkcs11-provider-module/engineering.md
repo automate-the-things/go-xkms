@@ -176,8 +176,8 @@ naming a backend is this, not a configuration typo.
 ## Invariants
 
 - **`C_Initialize` fails closed.** An unreachable target, an unavailable
-  backend, a missing tag, or unusable storage all fail initialization rather
-  than degrading. A consumer that got a function list has a working token.
+  backend, a missing tag, unusable storage, or a stored PIN verifier that cannot
+  be read all fail it. A consumer that got a function list has a working token.
   Loading PIV objects is the one best-effort step (see [PIV objects](#piv-objects)).
 - **The module never builds its own sealer.** Offline at-rest protection uses
   go-qrdb's barrier (`offline.go`). A local sealer would be a second,
@@ -289,7 +289,7 @@ opens the same token shares one counter per PIN (`MaxPINAttempts`,
 
 - **An attempt is spent before it is checked** (#1144).
   `finishPINVerification` (`session.go:1169`) charges the attempt through the
-  `AttemptLedger` (`session.go:733`) and runs the Argon2id derivation only if
+  `AttemptLedger` (`session.go:733`) and runs the PIN key derivation only if
   the ledger admits it. A wrong PIN leaves the attempt spent; a correct one is
   refunded. The ledger's answer is the only thing that admits a derivation,
   so a process whose cached count is stale cannot verify a PIN, or clear a
@@ -380,8 +380,8 @@ Three registries describe every mechanism: `mechanismRegistry`
 the authority for flags and key sizes.
 
 `C_GetMechanismList` / `C_GetMechanismInfo` read `defaultMechanismInfo`
-(`token.go:1026-1054`): unadvertised entries are skipped, non-FIPS entries are
-skipped when FIPS mode is on (`:1035`), and key sizes and flags come from
+(`token.go:1089-1117`): unadvertised entries are skipped, non-FIPS entries are
+skipped when FIPS mode is on (`:1098`), and key sizes and flags come from
 `effectiveKeySizeRange` (`mechanism.go:2478-2486`) and
 `effectiveMechanismFlags` (`:2385-2390`).
 
