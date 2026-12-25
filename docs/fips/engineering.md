@@ -666,7 +666,7 @@ These are not GCM, but they come up in the same suite.
   `pkg/trust/bootstrap`, `pkg/pairingproto`, `pkg/trust/clusterca` and
   `cmd/xkmsctl` assert that refusal, then the round trip outside FIPS.
 - **HKDF secrets under 112 bits.** The personal vault derives keys with stdlib
-  `crypto/hkdf` ([vault.go:573](../../pkg/staticpw/vault.go#L573)). That
+  `crypto/hkdf` ([vault.go:589](../../pkg/staticpw/vault.go#L589)). That
   returns the refusal as a `*VaultCryptoError`, where `x/crypto/hkdf`
   panicked. Real factor secrets are 160 bits or more.
 
