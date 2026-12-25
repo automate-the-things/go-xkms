@@ -164,13 +164,14 @@ func TestCryptoUtilREST_GenerateWrappedDataKey(t *testing.T) {
 }
 
 // TestCryptoUtilREST_GenerateHMAC returns the MAC the service computes with
-// the same key.
+// the key the path names, whatever key the body names.
 func TestCryptoUtilREST_GenerateHMAC(t *testing.T) {
 	f := newCryptoUtilRESTFixture(t)
 	req := transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message"), Hash: "SHA-512"}
 	want, err := f.svc.GenerateHMAC(context.Background(), &req)
 	require.NoError(t, err)
 
+	req.KeyID = "ghost"
 	resp := postCryptoUtil[transport.GenerateHMACResponse](f, "/api/v1/keys/aead/hmac", req)
 	assert.Len(t, resp.MAC, sha512.Size)
 	assert.Equal(t, want.MAC, resp.MAC)
