@@ -233,7 +233,7 @@ func ResolveComplianceConfig(global *GlobalComplianceConfig, tenant *TenantSetti
 }
 
 // Tenant record states. They are the CA record's own marker, not the tenant's
-// status: go-qrdb owns that (active, suspended, disabled) and
+// status: go-qrdb owns that (active, suspended, disabled, provisioning) and
 // UpdateTenantStatus moves it there. A record is written active. Deleting a
 // tenant removes it from go-qrdb and removes its record, so "deleted" has no
 // go-qrdb status; a tenant to be stopped and kept is disabled.
