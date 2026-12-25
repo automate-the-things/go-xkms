@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/hardware"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -208,6 +209,38 @@ func TestListKeys_ListsSecretKeys(t *testing.T) {
 		handle, err := b.FindSecretKey(ka)
 		require.NoError(t, err, "the listed attributes must address the key")
 		assert.NotZero(t, handle)
+	}
+}
+
+// TestListKeys_ListsTenantSecretKeys proves the secret keys that several
+// tenants hold under one name are listed one by one, each with its tenant and
+// under attributes that find that tenant's key.
+func TestListKeys_ListsTenantSecretKeys(t *testing.T) {
+	b := newProvisionedBackend(t, "list-keys-tenant-secret")
+
+	generated := make(map[string]pkcs11.ObjectHandle)
+	for _, tenant := range []string{"", "tenant-a", "tenant-b"} {
+		attrs := secretKeyAttrs(devicepolicykey.KeyCN)
+		attrs.TenantID = tenant
+		handle, err := b.GenerateSecretKey(attrs, 256)
+		require.NoError(t, err)
+		generated[tenant] = handle
+	}
+
+	listed, err := b.ListKeys(context.Background())
+	require.NoError(t, err)
+	require.Len(t, listed, len(generated))
+	for _, ka := range listed {
+		assert.Equal(t, devicepolicykey.KeyCN, ka.CN)
+		assert.Equal(t, types.KeyTypeSecret, ka.KeyType)
+		assert.Equal(t, types.SymmetricAES256GCM, ka.SymmetricAlgorithm)
+
+		want, ok := generated[ka.TenantID]
+		require.True(t, ok, "listed twice, or under no tenant that has the key: %q", ka.TenantID)
+		delete(generated, ka.TenantID)
+		handle, err := b.FindSecretKey(ka)
+		require.NoError(t, err)
+		assert.Equal(t, want, handle)
 	}
 }
 
