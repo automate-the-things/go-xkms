@@ -5300,6 +5300,11 @@ message AttestationResult {
   // table names, one per stage, in the firmware and the boot layer.
   repeated AttestationStageClaim firmware_stages = 20;
   repeated AttestationStageClaim boot_stages = 21;
+  // launch_coverage says how much launch history a submitted launch log
+  // proves: "" without a log, "unproven", "since-reset" or "since-boot".
+  // An empty policy_exceptions proves no exception since boot only when it
+  // is "since-boot".
+  string launch_coverage = 22;
 }
 
 // AttestationLaunchEntry is one launch a replayed event log proves. It

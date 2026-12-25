@@ -290,6 +290,109 @@ func TestResult_ExceptionsReported(t *testing.T) {
 	})
 }
 
+// A result says in a field how much launch history its log proves: an
+// empty exception list is a clean history since boot only on registers no
+// process can reset during a boot, and a log that proves nothing says so.
+func TestResult_LaunchCoverage(t *testing.T) {
+	// launchOn is an allow-unsigned launch on pcr, its log from reset and
+	// the register value it leaves.
+	launchOn := func(t *testing.T, pcr int) ([]MeasurementLogEntry, []byte) {
+		e := workloadLaunch("05", "unsigned")
+		policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: pcr, MeasurementBank: "sha256", AllowUnsigned: "grant-dev"}
+		e.PCR, e.AllowUnsigned, e.PolicyDigest = pcr, "grant-dev", policy.Digest()
+		e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
+		h := sha256.Sum256(e.Measurement)
+		log := chainedLog(t, []MeasurementLogEntry{{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: pcr, Bank: "sha256"}, e})
+		return log, appraisaltest.ExtendSHA256(make([]byte, sha256.Size), h[:])
+	}
+	appraise := func(t *testing.T, pcr uint32, configured []uint32, withLog bool) *AttestationResult {
+		t.Helper()
+		w := newHostWorld(t)
+		if configured != nil {
+			WithLaunchRegisters(configured...)(w.app)
+		}
+		log, quoted := launchOn(t, int(pcr))
+		pcrs := map[uint32][]byte{pcr: quoted}
+		w.putReferenceValues(t, "launched", pcrs)
+		ev := w.hostEvidence(t, pcrs, "launched")
+		req := launchQuoteRequest(ev, log)
+		if !withLog {
+			req.LaunchLog = nil
+		}
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		return result
+	}
+
+	cases := []struct {
+		name           string
+		pcr            uint32
+		configured     []uint32
+		withLog        bool
+		wantCoverage   string
+		wantExceptions bool
+	}{
+		{"NonResettableRegisterCoversSinceBoot", 15, []uint32{15}, true, LaunchCoverageSinceBoot, true},
+		{"ResettableRegisterCoversSinceReset", 16, []uint32{16}, true, LaunchCoverageSinceReset, true},
+		{"ApplicationRegisterCoversSinceReset", 23, []uint32{23}, true, LaunchCoverageSinceReset, true},
+		{"UnconfiguredAppraiserIsUnproven", 15, nil, true, LaunchCoverageUnproven, false},
+		{"NoLaunchLogStatesNoCoverage", 15, []uint32{15}, false, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := appraise(t, tc.pcr, tc.configured, tc.withLog)
+			if result.LaunchCoverage != tc.wantCoverage {
+				t.Fatalf("launch coverage %q, want %q: %+v", result.LaunchCoverage, tc.wantCoverage, result.Checks)
+			}
+			if got := len(result.PolicyExceptions) == 1; got != tc.wantExceptions {
+				t.Fatalf("policy exceptions %+v, want reported=%v", result.PolicyExceptions, tc.wantExceptions)
+			}
+		})
+	}
+
+	t.Run("AlteredLogIsUnproven", func(t *testing.T) {
+		w := newHostWorld(t)
+		WithLaunchRegisters(15)(w.app)
+		_, quoted := launchOn(t, 15)
+		other, _ := launchOn(t, 15)
+		other[1].TrustLabel = "changed"
+		pcrs := map[uint32][]byte{15: quoted}
+		w.putReferenceValues(t, "launched", pcrs)
+		ev := w.hostEvidence(t, pcrs, "launched")
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, chainedLog(t, other)))
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		if result.LaunchCoverage != LaunchCoverageUnproven || result.PolicyExceptions != nil {
+			t.Fatalf("coverage %q, exceptions %+v: an altered log proves no history", result.LaunchCoverage, result.PolicyExceptions)
+		}
+	})
+
+	// A quote with a malformed PCR set is forged before any replay: a
+	// submitted launch log is reported not evaluated and proves nothing.
+	t.Run("MalformedPCRSetIsUnproven", func(t *testing.T) {
+		w := newLaunchWorld(t)
+		log, quoted := launchOn(t, 16)
+		pcrs := map[uint32][]byte{16: quoted}
+		w.putReferenceValues(t, "launched", pcrs)
+		ev := w.hostEvidence(t, pcrs, "launched")
+		req := launchQuoteRequest(ev, log)
+		req.PCRs = map[uint32][]byte{99: make([]byte, sha256.Size)}
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		if !result.CryptographicFailure || result.LaunchCoverage != LaunchCoverageUnproven {
+			t.Fatalf("forged %v, coverage %q, want a forged quote with coverage unproven", result.CryptographicFailure, result.LaunchCoverage)
+		}
+		if got := launchLogCheck(t, result.Checks); got.Outcome != AppraisalAbsent {
+			t.Fatalf("launch-log check %+v, want absent", got)
+		}
+	})
+}
+
 // Every appraisal is kept under its own identifier, exactly as returned:
 // the latest-per-key record is not the only copy.
 func TestResults_ByIdentifier(t *testing.T) {

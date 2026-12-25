@@ -226,6 +226,33 @@ func TestMeasurementLog_Record(t *testing.T) {
 		}
 	})
 
+	// The writer refuses what its own replay would refuse, before the
+	// irreversible extend: the register is never read nor extended.
+	t.Run("EntryTheReplayRefusesIsNeverExtended", func(t *testing.T) {
+		tabbed := measuredEntry("web\tapp", "")
+		upper := measuredEntry("a", "")
+		upper.ImageDigest = strings.ToUpper(upper.ImageDigest)
+		upper.Measurement = LaunchMeasurementRecord(upper.ImageDigest, upper.ConfigDigest, upper.PolicyDigest, upper.TrustLabel)
+		badPolicy := measuredEntry("a", "")
+		badPolicy.AllowUnsigned = "grant"
+		badBank := measuredEntry("a", "")
+		badBank.Bank = "md5"
+		for name, entry := range map[string]MeasurementLogEntry{
+			"ControlCharacterInLabel": tabbed, "NonCanonicalDigest": upper,
+			"PolicyDigestMismatch": badPolicy, "UnknownBank": badBank,
+		} {
+			t.Run(name, func(t *testing.T) {
+				log := NewMeasurementLog()
+				_, err := log.Record(entry,
+					func() ([]byte, error) { t.Fatal("register read for a refused entry"); return nil, nil },
+					func() error { t.Fatal("register extended with a refused entry"); return nil })
+				if err == nil || len(log.Entries()) != 0 {
+					t.Fatalf("Record = %v with %d entries, want a refusal and none", err, len(log.Entries()))
+				}
+			})
+		}
+	})
+
 	t.Run("SnapshotSeesTheEntries", func(t *testing.T) {
 		log := NewMeasurementLog()
 		if _, err := log.Record(measuredEntry("a", ""), zero, extended); err != nil {

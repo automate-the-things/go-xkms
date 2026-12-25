@@ -277,9 +277,13 @@ func chainDigest(prev []byte, e *MeasurementLogEntry) []byte {
 // must be the reset value (all zero), which is appended as an anchor ahead
 // of the launch. A register that is not at reset, with no log that replays
 // to it, refuses the launch with ErrMeasurementRegisterNotReset before any
-// extend. So does an entry ReplayMeasurementLog would refuse, with that
-// error: an extend cannot be undone, and one the log cannot replay would
-// leave the register unprovable until its next reset.
+// extend. An entry its own replay would refuse is refused before readBase
+// or extend runs: an unknown bank with a *PCRBankUnavailableError, and a
+// non-canonical digest, a control character in the trust label, or a policy
+// digest or measurement its fields do not produce with a
+// *MeasurementLogError. So is a base that is not a digest of the bank,
+// before extend runs. An extend cannot be undone, and every later replay of
+// the register would fail on it.
 func (l *MeasurementLog) Record(entry MeasurementLogEntry, readBase func() ([]byte, error), extend func() error) (MeasurementLogEntry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

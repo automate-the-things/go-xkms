@@ -114,6 +114,10 @@ type HostAppraisal struct {
 	// a replayed launch log proves, and those admitted by an exception.
 	LaunchEntries    []LaunchEntry
 	PolicyExceptions []PolicyException
+
+	// LaunchCoverage is the result's: how much launch history the log
+	// proves (AttestationResult.LaunchCoverage).
+	LaunchCoverage string
 }
 
 // HostAppraisalFailure is one appraisal check that did not pass.
@@ -223,6 +227,7 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 		ResultID:             result.ID,
 		LaunchEntries:        result.LaunchEntries,
 		PolicyExceptions:     result.PolicyExceptions,
+		LaunchCoverage:       result.LaunchCoverage,
 	}
 	for _, check := range result.Checks {
 		if check.Outcome != AppraisalForged && check.Outcome != AppraisalAbsent {

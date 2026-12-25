@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Launch-log appraisal and result keeping.** A submitted launch log no longer adds registers to the ones `WithLaunchRegisters` configures, so a launch it records on another register is never stated as proven. A quote refused for its PCR set still answers the launch log, so a gRPC client no longer discards the forged verdict. `MeasurementLog.Record` refuses an entry its own replay would refuse before it extends the PCR. `NewAppraiser` refuses a results store that cannot keep a result (`ErrResultKeepNotAtomic`) instead of failing every appraisal (#2822).
+- **An appraisal result says how much launch history its log proves.** `launch_coverage` (`AttestationResult.LaunchCoverage`) is `since-boot`, `since-reset` when a launch register is PCR 16 or 23, or `unproven`, so an empty exception list is not read as a clean history (#2822).
+- **A release condition with an unknown field releases nothing.** A field a newer build stored may be a restriction this build cannot check, so the key stays until its owner writes a new condition without the field. Usage counts, a disable and a revocation still keep the field (#2822).
 - **Attested key release: no store is called under a lock.** A slow nonce or record store no longer delays releases of other keys, and a policy record whose release condition was stored in an older form is written back with its stored bytes, so its guarded writes match (#2822).
 
 ## [0.70.0-alpha] - 2026-12-22

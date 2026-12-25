@@ -334,6 +334,7 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 			Kind: x.Kind, Grant: x.Grant, ImageDigest: x.ImageDigest,
 		})
 	}
+	out.LaunchCoverage = r.LaunchCoverage
 	for _, c := range r.Checks {
 		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{
 			Name: c.Name, Outcome: string(c.Outcome), Reason: c.Reason,
@@ -418,6 +419,7 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 			Kind: x.GetKind(), Grant: x.GetGrant(), ImageDigest: x.GetImageDigest(),
 		})
 	}
+	out.LaunchCoverage = r.GetLaunchCoverage()
 	for _, c := range r.GetChecks() {
 		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
 			Name: c.GetName(), Outcome: appraisal.AppraisalOutcome(c.GetOutcome()), Reason: c.GetReason(),
@@ -538,7 +540,11 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	}
 	// A server that predates launch logs drops the field unread and
 	// answers as though none was sent; its result never judged the log.
-	if req.LaunchLog != nil && !judgedLaunchLog(resp) {
+	// Such a server also predates the result format version, so a current
+	// server's result (format version set) is kept whatever checks it
+	// carries: a forged-quote verdict keeps its classification and its
+	// identifier.
+	if req.LaunchLog != nil && resp.GetFormatVersion() < launchLogResultFormatVersion && !judgedLaunchLog(resp) {
 		return nil, ErrLaunchLogNotAppraised
 	}
 	return AttestationResultFromProto(resp), nil
@@ -548,6 +554,11 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 // log and the server's result carries no launch-log check: the server does
 // not read launch logs, so its result proves nothing about the launches.
 var ErrLaunchLogNotAppraised = errors.New("pbconv: the server did not appraise the launch log; it predates launch-log appraisal")
+
+// launchLogResultFormatVersion is the first result format version, the one
+// launch-log appraisal shipped with: a server writing it or a later one
+// reads the launch log of every quote it appraises.
+const launchLogResultFormatVersion = 1
 
 // judgedLaunchLog reports whether resp carries the launch-log check every
 // appraisal of a quote sent with a launch log reports.

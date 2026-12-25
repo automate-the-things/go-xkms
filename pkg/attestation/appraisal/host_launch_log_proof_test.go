@@ -226,7 +226,8 @@ func TestAppraiseQuote_PartialCoverageNamesTheVerifiedScope(t *testing.T) {
 		t.Fatalf("appraisal did not verify: %+v", result.Checks)
 	}
 	got := launchLogCheck(t, issuer.seen.Checks)
-	want := "replayed launch PCR 16 in bank sha256; logged but not quoted, unproven: PCR 17"
+	want := "replayed launch PCR 16 in bank sha256; logged but not quoted, unproven: PCR 17" +
+		"; a launch register is resettable, so launches before its last reset are unproven"
 	if got.Outcome != AppraisalPass || got.Reason != want {
 		t.Fatalf("signed launch-log check %+v, want pass with reason %q", got, want)
 	}
@@ -263,14 +264,16 @@ func TestAppraiseHost_QuotedRegisterNotSelectedForReplayIsNotUnquoted(t *testing
 			name: "OtherBank",
 			bank: "sha384",
 			size: sha512.Size384,
-			want: "replayed launch PCR 16 in bank sha256; logged in bank sha384, not quoted, unproven: PCR 17",
+			want: "replayed launch PCR 16 in bank sha256; logged in bank sha384, not quoted, unproven: PCR 17" +
+				"; a launch register is resettable, so launches before its last reset are unproven",
 		},
 		{
 			// A bank name the caller made up never reaches the basis.
 			name: "UnknownBank",
 			bank: "sha256; every launch proven",
 			size: sha256.Size,
-			want: "replayed launch PCR 16 in bank sha256; logged registers outside the bank are unproven",
+			want: "replayed launch PCR 16 in bank sha256; logged registers outside the bank are unproven" +
+				"; a launch register is resettable, so launches before its last reset are unproven",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

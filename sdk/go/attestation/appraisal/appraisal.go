@@ -184,11 +184,15 @@ var (
 )
 
 // The result format this code writes, the platform class of a TPM quote
-// appraisal and the policy exception of an allow-unsigned launch.
+// appraisal, the policy exception of an allow-unsigned launch and the
+// launch coverage of a result.
 const (
 	ResultFormatVersion          = xkmsappraisal.ResultFormatVersion
 	PlatformClassTPM             = xkmsappraisal.PlatformClassTPM
 	PolicyExceptionAllowUnsigned = xkmsappraisal.PolicyExceptionAllowUnsigned
+	LaunchCoverageUnproven       = xkmsappraisal.LaunchCoverageUnproven
+	LaunchCoverageSinceReset     = xkmsappraisal.LaunchCoverageSinceReset
+	LaunchCoverageSinceBoot      = xkmsappraisal.LaunchCoverageSinceBoot
 )
 
 // Typed errors.
