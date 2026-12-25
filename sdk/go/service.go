@@ -404,8 +404,9 @@ var (
 var NewServiceBackend = pkgxkms.New
 
 // NewXKMSService builds an *XKMSService over the backends a ServiceConfig
-// names, the constructor an embedding host (or an xkey test standing up an
-// in-process xkmsd) uses instead of the package-level singleton.
+// names, separate from the package-level service: neither sees or closes the
+// other's backends. A program that runs its own key service in process uses
+// it, and closes the backends it passed in itself.
 var NewXKMSService = pkgxkms.NewService
 
 // ========================================================================
@@ -501,7 +502,8 @@ var ServiceErrKeyNotFound = pkgxkms.ErrKeyNotFound
 var ServiceErrBackendNotFound = pkgxkms.ErrBackendNotFound
 
 // NewServiceAuthorizer returns the authorizer XKMSService.SetAuthorizer
-// takes: it decides each request through the given go-qrdb RBAC client.
+// takes: it decides each request through the given go-qrdb RBAC client. A nil
+// client disables authorization, and every request is allowed.
 var NewServiceAuthorizer = auth.NewAuthorizer
 
 // SPIFFE kind refusals for CSR signing, re-exported from pkg/xkms
