@@ -235,6 +235,16 @@ func (f *revokeFailingRevocationStore) Put(ctx context.Context, key string, valu
 	return f.Backend.Put(ctx, key, value)
 }
 
+// CompareAndDelete delegates to the embedded Backend, which the interface
+// embedding alone would hide.
+func (f *revokeFailingRevocationStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	deleter, ok := f.Backend.(storage.CompareAndDeleter)
+	if !ok {
+		return false, ErrEKActivationStoreNotAtomic
+	}
+	return deleter.CompareAndDelete(ctx, key, expected)
+}
+
 // TestIssueCertificateWithProfile_RecordIssuedKeyFailurePropagates proves
 // that a failure persisting the issuance-time key-attribute record surfaces
 // from IssueCertificateWithProfile as a real error instead of issuing a

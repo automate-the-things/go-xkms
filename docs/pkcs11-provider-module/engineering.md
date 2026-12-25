@@ -80,32 +80,33 @@ GUI. The real implementation is build-tagged `pkcs11`
 ## Configuration — environment and an optional file
 
 Cryptoki consumers cannot pass configuration, so the module reads it itself.
-Constants are in `pkg/pkcs11/module/config.go` (environment names at `:48-61`)
+Constants are in `pkg/pkcs11/module/config.go` (environment names at `:52-65`)
 and `cmd/pkcs11-module/offline.go`.
 
 - **Remote mode** — `C_Initialize` (`cmd/pkcs11-module/exports.go:226`) calls
   `Module.Initialize(nil)`, which runs `Load()` (`module.go:496`) →
-  `LoadWithPath(DefaultConfigPath)` (`config.go:632-663`). That reads the INI
-  file `/etc/xkms/pkcs11.conf` (`config.go:34`) **if it exists**
-  (`LoadFromFile`, `:532`), then applies the environment over it
-  (`applyEnvOverrides`, `:666` — **the environment wins**), fills defaults and
+  `LoadWithPath(DefaultConfigPath)` (`config.go:803-834`). That reads the INI
+  file `/etc/xkms/pkcs11.conf` (`config.go:38`) **if it exists**
+  (`LoadFromFile`, `:702`), then applies the environment over it
+  (`applyEnvOverrides`, `:837` — **the environment wins**), fills defaults and
   validates. Any failure answers `CKR_GENERAL_ERROR`; a server the module
   cannot reach, or one whose barrier is sealed, answers `CKR_DEVICE_ERROR`.
-  Cryptoki has no room for the reason, so `Module.LastInitError` keeps it and
-  `C_Initialize` writes it to stderr as `pkcs11: cannot initialize the module`.
+  Cryptoki has no room for the reason, so `Module.Initialize` writes the step
+  that failed and its cause to stderr as `pkcs11: cannot initialize the module`,
+  without the user information, query or fragment of the target.
 - **Offline mode** reads the environment only (`LoadFromEnv`, `offline.go:162`,
-  `config.go:431`).
+  `config.go:601`).
 
 The file is refused unless its mode grants nothing to group or other
-(`checkConfigFilePermissions`, `config.go:507-512`, `ErrConfigFilePermissions`).
-Its keys (`config.go:588-620`) mirror the remote-mode variables below:
+(`checkConfigFilePermissions`, `config.go:677-688`, `ErrConfigFilePermissions`).
+Its keys (`config.go:758-791`) mirror the remote-mode variables below:
 `target`, `tls_enabled`, `tls_cert`, `tls_key`, `tls_ca`,
 `allow_insecure_transport`, `timeout`, `default_backend`, `auto_init_token`,
 `so_pin`, `user_pin`, `token_label`, `storage_type`, `storage_path`,
-`piv_backends`. `TenantID` (`config.go:158`) is settable from Go only.
+`piv_backends`. `TenantID` (`config.go:162`) is settable from Go only.
 
-Defaults: target `unix:///var/run/xkms/xkms.sock` (`config.go:40`), timeout 30s
-(`:37`), backend `software` (`:43`).
+Defaults: target `unix:///var/run/xkms/xkms.sock` (`config.go:44`), timeout 30s
+(`:41`), backend `software` (`:47`).
 
 A `unix://` target dials with the same transport options as a network target
 (`createUnixClient`, `module.go:1063-1065`). xkmsd's socket is the embedded
@@ -113,12 +114,12 @@ qrdb node's TLS listener and refuses anonymous callers, so reaching it takes
 `tls_enabled` with `tls_cert`/`tls_key`/`tls_ca`; only the sign server's
 socket is plaintext.
 
-`Validate` (`config.go:203`) refuses: a nil config (`ErrNilConfig`, `:205`), an
-empty target (`ErrEmptyTarget`, `:209`), a non-`unix://` target without TLS
-unless insecure transport is allowed (`ErrInsecureRemoteTarget`, `:228`;
-`isLocalTarget`, `:252-254`), a non-positive timeout (`ErrInvalidTimeout`,
-`:233`), inconsistent storage settings (`:319-333`), incomplete TLS material
-(`:342-362`), and an MCP target (`ErrMCPTargetNotSupported`, `:405`).
+`Validate` (`config.go:207`) refuses: a nil config (`ErrNilConfig`, `:209`), an
+empty target (`ErrEmptyTarget`, `:213`), a non-`unix://` target without TLS
+unless insecure transport is allowed (`ErrInsecureRemoteTarget`, `:232`;
+`isLocalTarget`, `:256-258`), a non-positive timeout (`ErrInvalidTimeout`,
+`:237`), inconsistent storage settings (`:489-503`), incomplete TLS material
+(`:512-532`), and an MCP target (`ErrMCPTargetNotSupported`, `:575`).
 
 ### Mode selection
 

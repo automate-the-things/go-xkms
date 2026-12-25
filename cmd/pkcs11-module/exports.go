@@ -229,14 +229,9 @@ func C_Initialize(pInitArgs C.CK_VOID_PTR) (rv C.CK_RV) {
 		return C.CK_RV(initializeOffline())
 	}
 
-	m := module.GetGlobalModule()
-	mrv := m.Initialize(nil)
-	// A CK_RV cannot say why, and an application such as jarsigner prints only
-	// its own "Initialization failed", so the reason goes to the log.
-	if mrv != module.CKR_OK && mrv != module.CKR_CRYPTOKI_ALREADY_INITIALIZED {
-		slog.Error("pkcs11: cannot initialize the module", "error", m.LastInitError())
-	}
-	return C.CK_RV(mrv)
+	// Initialize logs why it refuses: a CK_RV cannot say why, and an
+	// application such as jarsigner prints only its own "Initialization failed".
+	return C.CK_RV(module.GetGlobalModule().Initialize(nil))
 }
 
 //export C_Finalize
