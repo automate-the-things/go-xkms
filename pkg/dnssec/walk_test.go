@@ -409,6 +409,93 @@ func TestWalkCutInsideOneServerKeepsItsServers(t *testing.T) {
 	}
 }
 
+// A zone found inside one server is asked through the server that answered.
+// The first server of dead. never answers and the second serves three zones
+// below it: the dead one is asked once, not again at each cut.
+func TestWalkAsksADeadServerOnce(t *testing.T) {
+	n := newTestNet(t, "127.0.0.2", "127.0.0.3", "127.0.0.4")
+	n.serve("127.0.0.2", newTestZone(t, ".",
+		"dead. 3600 IN NS ns1.dead.",
+		"dead. 3600 IN NS ns2.dead.",
+		"ns1.dead. 3600 IN A 127.0.0.3",
+		"ns2.dead. 3600 IN A 127.0.0.4",
+	))
+	dead := &counted{h: silent{}}
+	n.serve("127.0.0.3", dead)
+	var zones multiZone
+	for _, z := range []string{"dead.", "a.dead.", "b.a.dead.", "c.b.a.dead."} {
+		zones = append(zones, newTestZone(t, z, z+" 3600 IN NS ns1.dead.", z+" 3600 IN NS ns2.dead.",
+			"www."+z+" 3600 IN A 192.0.2.20"))
+	}
+	n.serve("127.0.0.4", zones)
+
+	res, err := n.walker("127.0.0.2").lookup(context.Background(), "www.c.b.a.dead.", dns.TypeA)
+	if got := dead.udp.Load() + dead.tcp.Load(); got != 1 {
+		t.Errorf("the dead server was asked %d times, want 1", got)
+	}
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	wantAddress(t, res, "192.0.2.20")
+	if got, want := cutZones(res), ". dead. a.dead. b.a.dead. c.b.a.dead."; got != want {
+		t.Fatalf("zones walked %q, want %q", got, want)
+	}
+}
+
+// The parent's list names the child's server without an address; the address
+// the child's NS answer carries is used.
+func TestWalkUsesChildGlueForAServerTheParentListsWithoutOne(t *testing.T) {
+	n := newTestNet(t, "127.0.0.2", "127.0.0.3", "127.0.0.4")
+	n.serve("127.0.0.2", newTestZone(t, ".",
+		"half. 3600 IN NS ns1.half.",
+		"half. 3600 IN NS ns.low.half.",
+		"ns1.half. 3600 IN A 127.0.0.3",
+	))
+	low := newTestZone(t, "low.half.",
+		"low.half. 3600 IN NS ns.low.half.",
+		"ns.low.half. 3600 IN A 127.0.0.4",
+		"www.low.half. 3600 IN A 192.0.2.21",
+	)
+	n.serve("127.0.0.3", halfServing{child: low, zones: multiZone{newTestZone(t, "half.", "half. 3600 IN NS ns1.half."), low}})
+	n.serve("127.0.0.4", low)
+
+	res, err := n.walker("127.0.0.2").lookup(context.Background(), "www.low.half.", dns.TypeA)
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	wantAddress(t, res, "192.0.2.21")
+}
+
+// Six servers of the parent fail for the names in the child zone; the
+// child's own server is asked, not cut off by the limit of servers.
+func TestWalkAsksTheChildsServerBesideSixParentServers(t *testing.T) {
+	parents := []string{"127.0.0.3", "127.0.0.4", "127.0.0.5", "127.0.0.6", "127.0.0.7", "127.0.0.8"}
+	n := newTestNet(t, append([]string{"127.0.0.2", "127.0.0.9"}, parents...)...)
+	low := newTestZone(t, "low.six.",
+		"low.six. 3600 IN NS ns.low.six.",
+		"ns.low.six. 3600 IN A 127.0.0.9",
+		"www.low.six. 3600 IN A 192.0.2.22",
+	)
+	var delegation []string
+	for i, ip := range parents {
+		ns := "ns" + string(rune('1'+i)) + ".six."
+		delegation = append(delegation, "six. 3600 IN NS "+ns, ns+" 3600 IN A "+ip)
+		n.serve(ip, halfServing{child: low, zones: multiZone{newTestZone(t, "six.", "six. 3600 IN NS ns1.six."), low}})
+	}
+	n.serve("127.0.0.2", newTestZone(t, ".", delegation...))
+	own := &counted{h: low}
+	n.serve("127.0.0.9", own)
+
+	res, err := n.walker("127.0.0.2").lookup(context.Background(), "www.low.six.", dns.TypeA)
+	if own.udp.Load() == 0 {
+		t.Error("the child's server was not asked")
+	}
+	if err != nil {
+		t.Fatalf("lookup: %v", err)
+	}
+	wantAddress(t, res, "192.0.2.22")
+}
+
 // DS records are the parent side's: the answer the delegating zone gives is
 // taken, whether the child zone is on another server or on the same one, and
 // the walk does not pass into the child.

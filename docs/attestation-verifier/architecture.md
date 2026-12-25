@@ -229,10 +229,12 @@ CSR arrives with AttestationFormat/AttestationChain/AttestationNonce set
 
   → verifyCSRAttestation                    (pkg/xkms/servicer_ca.go:306)
       attestationVerifierFor(format) — fails closed if format unconfigured
-      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring
+      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring;
+                                                   for dice also dice.Verify: P-256 device
+                                                   keys, nonce (required) and claims set
       → enforceAttestationInvariants           (servicer_ca_attestpolicy.go:76)
           builds Evidence{Format, Leaf, SubjectSPKI, ExpectedChallenge}
-          attestation.VerifyInvariants(ev)       — binding + challenge
+          attestation.VerifyInvariants(ev)       — binding to the CSR key + challenge
       → (android-key-attestation only) verifyAndroidCSRAttestation — deployment policy
 
   → issue, or refuse with a typed error
