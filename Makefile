@@ -4781,9 +4781,10 @@ LINT_TAGS_root_raft := $(LINT_TAGS_root),raft
 # cleaned before any pass whose tag set differs from the previous pass's:
 # that cache is keyed by build tags, so a different tag set reuses none of
 # it, while root -> sdk/go (same tags, sdk/go replaces root with ../..) does.
-# GOCACHE is NOT cleaned: golangci-lint loads every dependency from the
-# export data `make vet` already compiled under the same tags, so cleaning it
-# would recompile the whole graph once more.
+# GOCACHE is NOT cleaned: the passes share the export data of every package
+# their tags do not change, and so does the `make vet` that follows them in
+# CI. lint and vet both run without -trimpath, so they share these entries
+# with each other and not with builds and tests, which keep the flag (#4038).
 LINT_CI ?=
 
 vet_empty :=
@@ -4804,14 +4805,19 @@ VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 # module's raft pass. Each pass's command and tags are those of the full run.
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@for m in $(LINT_PART_MODULES); do \
+	@# go vet re-reads cgo files by the paths in the cached cgo output. Under
+	@# -trimpath clones share that entry, and its paths are those of the clone
+	@# that wrote it (#4038): vet without the flag, as lint does.
+	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
 			*) tags="$(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))" ;; \
 		esac; \
 		echo "$(CYAN)  → go vet ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
 		( cd "$$m" && $(GO) vet $${tags:+-tags "$$tags"} ./... ) || exit 1; \
 	done
-	@for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"); do \
+	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"); do \
 		echo "$(CYAN)  → go vet (.) [tags: $$tags]$(RESET)"; \
 		CGO_ENABLED=1 $(GO) vet -tags "$$tags" ./... || exit 1; \
 	done
@@ -4821,7 +4827,10 @@ vet:
 ## vet-integration: Compile-only gate for every test/integration suite, one go vet per distinct //go:build tag combination (go-xkms#650)
 vet-integration:
 	@echo "$(CYAN)$(BOLD)→ Running go vet across test/integration (per build-tag combination)...$(RESET)"
-	@scripts/vet-integration.sh
+	@# Without -trimpath as in vet (#4038): test/integration/pkcs11/module/cabi
+	@# is cgo source.
+	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	scripts/vet-integration.sh
 	@echo "$(GREEN)✓ Integration compile gate passed$(RESET)"
 
 # actionlint validates workflow syntax, expressions, runner labels and (when
