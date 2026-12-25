@@ -30,6 +30,7 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"sync"
 
 	pkcs11module "github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -87,6 +88,11 @@ type pkcs11Signer struct {
 	session   pkcs11module.SessionHandle
 	keyHandle pkcs11module.ObjectHandle
 	publicKey crypto.PublicKey
+
+	// mu is held from C_SignInit to the end of the operation. A session has
+	// one signing operation, and every connection of a tls.Config signs on
+	// this one session.
+	mu sync.Mutex
 }
 
 // Public returns the public key corresponding to the PKCS#11 private key.
@@ -103,26 +109,41 @@ func (s *pkcs11Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) 
 		return nil, err
 	}
 
-	rv := s.module.SignInit(s.session, mechanism, s.keyHandle)
-	if rv != pkcs11module.CKR_OK {
-		return nil, &PKCS11TLSError{
-			Op:   "SignInit",
-			Code: rv,
-			Err:  ErrPKCS11SignInit,
-		}
+	signature, err := s.signOnSession(mechanism, digest)
+	if err != nil {
+		return nil, err
+	}
+	if pub, ok := s.publicKey.(*ecdsa.PublicKey); ok {
+		return ecdsaSignatureToASN1(pub.Curve, signature)
+	}
+	return signature, nil
+}
+
+// signOnSession runs one C_SignInit / C_Sign pair on the signer's session.
+//
+// The module keeps a finished operation active until FinishOperation confirms
+// that the caller has the signature, so the operation is ended on every path:
+// left open, it fails the session's next C_SignInit with CKR_OPERATION_ACTIVE.
+func (s *pkcs11Signer) signOnSession(mechanism *pkcs11module.Mechanism, digest []byte) ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if rv := s.module.SignInit(s.session, mechanism, s.keyHandle); rv != pkcs11module.CKR_OK {
+		return nil, &PKCS11TLSError{Op: "SignInit", Code: rv, Err: ErrPKCS11SignInit}
 	}
 
 	signature, rv := s.module.Sign(s.session, digest)
+	var err error
 	if rv != pkcs11module.CKR_OK {
-		return nil, &PKCS11TLSError{
-			Op:   "Sign",
-			Code: rv,
-			Err:  ErrPKCS11Sign,
-		}
+		err = &PKCS11TLSError{Op: "Sign", Code: rv, Err: ErrPKCS11Sign}
 	}
-
-	if pub, ok := s.publicKey.(*ecdsa.PublicKey); ok {
-		return ecdsaSignatureToASN1(pub.Curve, signature)
+	// CKR_OPERATION_NOT_INITIALIZED means a failed C_Sign ended it already.
+	rv = s.module.FinishOperation(s.session, pkcs11module.OperationSign)
+	if rv != pkcs11module.CKR_OK && rv != pkcs11module.CKR_OPERATION_NOT_INITIALIZED {
+		err = errors.Join(err, &PKCS11TLSError{Op: "FinishOperation", Code: rv, Err: ErrPKCS11Sign})
+	}
+	if err != nil {
+		return nil, err
 	}
 	return signature, nil
 }

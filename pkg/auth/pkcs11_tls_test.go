@@ -31,6 +31,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -2209,6 +2210,47 @@ func TestPKCS11Signer_Sign_ECDSA_WrongLength(t *testing.T) {
 	if !errors.Is(err, ErrPKCS11Sign) {
 		t.Fatalf("Sign() = %x, %v; want ErrPKCS11Sign", signature, err)
 	}
+}
+
+// TestPKCS11Signer_Sign_Repeated proves one signature leaves the session ready
+// for the next: a tls.Config signs once per connection on the same session.
+func TestPKCS11Signer_Sign_Repeated(t *testing.T) {
+	key := mustECDSAKey(t, elliptic.P256())
+	signer := newTokenSigner(t, key)
+
+	for i := range 3 {
+		digest := sha256.Sum256([]byte{byte(i)})
+		signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+		if err != nil {
+			t.Fatalf("signature %d: %v", i+1, err)
+		}
+		if !ecdsa.VerifyASN1(&key.PublicKey, digest[:], signature) {
+			t.Errorf("signature %d does not verify over its own digest", i+1)
+		}
+	}
+}
+
+// TestPKCS11Signer_Sign_Concurrent proves concurrent handshakes that share the
+// signer's session each get a signature over their own digest.
+func TestPKCS11Signer_Sign_Concurrent(t *testing.T) {
+	key := mustECDSAKey(t, elliptic.P256())
+	signer := newTokenSigner(t, key)
+
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			digest := sha256.Sum256([]byte{byte(i)})
+			signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+			if err != nil {
+				t.Errorf("signer %d: %v", i, err)
+				return
+			}
+			if !ecdsa.VerifyASN1(&key.PublicKey, digest[:], signature) {
+				t.Errorf("signer %d: signature does not verify over its own digest", i)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // ---------------------------------------------------------------------------
