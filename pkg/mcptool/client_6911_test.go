@@ -165,3 +165,24 @@ func TestCall_RedirectOnToolCallNeverReachesAnotherOrigin(t *testing.T) {
 		})
 	}
 }
+
+// TestConnect_RedirectDuringHandshakeMatchesErrRedirectRefused: a caller of
+// Connect can tell a refused redirect from any other handshake failure with
+// errors.Is, and still matches ErrConnectionFailed.
+func TestConnect_RedirectDuringHandshakeMatchesErrRedirectRefused(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "/elsewhere")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer server.Close()
+
+	cfg := transport.DefaultConfig()
+	cfg.Address = server.Listener.Addr().String()
+	c := NewClient(cfg)
+	err := c.Connect(context.Background())
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrConnectionFailed)
+	assert.ErrorIs(t, err, ErrRedirectRefused)
+	assert.False(t, c.IsConnected())
+	assert.Nil(t, c.Conn(), "a failed Connect leaves no session")
+}

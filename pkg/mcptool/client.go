@@ -210,8 +210,8 @@ func WithErrorClassifier(classify ErrorClassifier) ClientOption {
 }
 
 // Client is a session against the unified qrdb MCP server's Streamable HTTP
-// tool-call surface. It owns the underlying mcp-go client and connection
-// state; Call is the sole request path once Connect succeeds.
+// tool-call surface. It owns the underlying Session and the connection state;
+// Call and CallTool are the request paths once Connect succeeds.
 type Client struct {
 	config    *transport.Config
 	client    Session
@@ -220,8 +220,10 @@ type Client struct {
 }
 
 // Session is the MCP session a Client calls tools on. Connect builds one on
-// the go-xkms streamable transport; mcp-go's in-process client also
-// satisfies it, for tests that pass one to NewClientWithSession.
+// this package's own streamable HTTP transport; NewClientWithSession takes
+// one from the caller. A Client reads every result CallTool returns as the
+// outcome of a finished call, so the session Connect builds returns an error
+// for a result type that asks for more input or that it does not know.
 type Session interface {
 	CallTool(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error)
 	Close() error
@@ -239,12 +241,12 @@ func NewClient(cfg *transport.Config, opts ...ClientOption) *Client {
 	return c
 }
 
-// NewClientWithSession wraps an already-started mcp-go client (one whose
-// Start/Initialize the caller has already run, e.g.
-// mcpclient.NewInProcessClient for an in-process test) as a Client in the
-// connected state, skipping Connect's HTTP dial and MCP handshake. This is a
-// deliberate escape hatch for exactly that scenario, not a general
-// constructor: production callers use NewClient and Connect.
+// NewClientWithSession wraps session, whose MCP handshake the caller has
+// already run, as a Client in the connected state, skipping Connect's HTTP
+// dial and handshake. Any Session will do; an in-process test passes mcp-go's
+// in-process client, which satisfies the interface. Close closes the session.
+// This is a deliberate escape hatch for tests, not a general constructor:
+// production callers use NewClient and Connect.
 func NewClientWithSession(cfg *transport.Config, session Session, opts ...ClientOption) *Client {
 	c := NewClient(cfg, opts...)
 	c.client = session
@@ -256,7 +258,9 @@ func NewClientWithSession(cfg *transport.Config, session Session, opts ...Client
 // HTTP client, starts the Streamable HTTP transport, and negotiates the MCP
 // protocol version with Initialize. It does not perform an application-level
 // health check; callers that want one (e.g. Transport.Connect's "xkms_health"
-// tool call) issue it themselves once Connect returns successfully.
+// tool call) issue it themselves once Connect returns successfully. A failed
+// handshake matches both ErrConnectionFailed and its cause, for example
+// ErrRedirectRefused, with errors.Is.
 func (c *Client) Connect(ctx context.Context) error {
 	addr := c.config.Address
 	addr = strings.TrimPrefix(addr, "https://")
@@ -284,9 +288,9 @@ func (c *Client) Connect(ctx context.Context) error {
 	session := newStreamSession(httpTransport, mcp.Implementation{Name: clientName, Version: clientVersion})
 	if initErr := session.initialize(ctx, mcp.LATEST_PROTOCOL_VERSION); initErr != nil {
 		if closeErr := session.Close(); closeErr != nil {
-			return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("initialize failed: %v (close error: %v)", initErr, closeErr)}
+			initErr = &errs.Affix{Err: initErr, Suffix: fmt.Sprintf(" (close error: %v)", closeErr)}
 		}
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("initialize failed: %v", initErr)}
+		return &errs.Joined{Lead: ErrConnectionFailed, Detail: "initialize failed", Cause: initErr}
 	}
 
 	c.client = session
@@ -360,11 +364,11 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// Conn returns the Session the Client calls tools on, or nil for a nil or
-// never-connected *Client. Since GO-2026-6911 it is no longer an mcp-go
-// *client.Client: Connect builds the session on the go-xkms streamable
-// transport. Callers that type-asserted Conn() to *client.Client call
-// CallTool and Close on the returned Session instead.
+// Conn returns the Session the Client calls tools on: the one Connect built
+// on this package's streamable HTTP transport, or the one passed to
+// NewClientWithSession. It is nil for a nil or never-connected *Client. After
+// Close it still returns the closed Session; IsConnected reports whether the
+// Client can be used.
 func (c *Client) Conn() Session {
 	if c == nil {
 		return nil
