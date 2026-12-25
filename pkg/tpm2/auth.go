@@ -14,6 +14,7 @@
 package tpm2
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -216,10 +217,53 @@ func flushSessionWithRetry(close func() error) error {
 	return errors.Join(ErrAuthSessionFlushFailed, lastErr)
 }
 
+// errPrimaryNotReproducible reports a persistent primary key that its public
+// area's creation template does not derive, so that recreating it would
+// replace it with another key.
+var errPrimaryNotReproducible = errors.New("tpm2: the key cannot be recreated from its template, " +
+	"because it was created from another one or an earlier PIN change replaced it; " +
+	"the key and its PIN are unchanged")
+
+// primaryCreationTemplate returns the template that pub, the public area of a
+// primary key, was created from. A TPM derives a primary key from the whole
+// template, unique field included. The storage root key templates carry zeros
+// of the key's size there, and the public area carries the public key instead.
+// The unique field of any other key type is left as it is.
+func primaryCreationTemplate(pub tpm2.TPMTPublic) (tpm2.TPMTPublic, error) {
+	switch pub.Type {
+	case tpm2.TPMAlgRSA:
+		detail, err := pub.Parameters.RSADetail()
+		if err != nil {
+			return tpm2.TPMTPublic{}, err
+		}
+		pub.Unique = tpm2.NewTPMUPublicID(tpm2.TPMAlgRSA, &tpm2.TPM2BPublicKeyRSA{
+			Buffer: make([]byte, int(detail.KeyBits)/8),
+		})
+	case tpm2.TPMAlgECC:
+		detail, err := pub.Parameters.ECCDetail()
+		if err != nil {
+			return tpm2.TPMTPublic{}, err
+		}
+		curve, err := detail.CurveID.Curve()
+		if err != nil {
+			return tpm2.TPMTPublic{}, err
+		}
+		size := (curve.Params().BitSize + 7) / 8
+		pub.Unique = tpm2.NewTPMUPublicID(tpm2.TPMAlgECC, &tpm2.TPMSECCPoint{
+			X: tpm2.TPM2BECCParameter{Buffer: make([]byte, size)},
+			Y: tpm2.TPM2BECCParameter{Buffer: make([]byte, size)},
+		})
+	}
+	return pub, nil
+}
+
 // ChangeAuth changes the auth value on a persistent primary key. For primary
 // keys, this recreates the key with the same template (deterministic key
 // material) and new auth, then evicts the old key and re-persists at the
-// same handle.
+// same handle. The old key is evicted only once the recreated one is known to
+// be the same key: a key its template does not derive is refused with
+// ErrAuthChangeRecreate and stays in place with its current auth, because
+// replacing it would orphan everything created or sealed under it.
 func (tpm *TPM2) ChangeAuth(handle tpm2.TPMHandle, currentAuth, newAuth []byte) error {
 	if tpm.transport == nil {
 		return ErrTransportNotInitialized
@@ -244,13 +288,9 @@ func (tpm *TPM2) ChangeAuth(handle tpm2.TPMHandle, currentAuth, newAuth []byte) 
 		hierarchy = tpm2.TPMRHPlatform
 	}
 
-	// Evict the current persistent key.
-	err = tpm.evictControl(hierarchy, nil, tpm2.NamedHandle{
-		Handle: handle,
-		Name:   name,
-	}, handle)
+	template, err := primaryCreationTemplate(pub)
 	if err != nil {
-		return errors.Join(ErrAuthChangeRecreate, &errs.Wrapped{Msg: fmt.Sprintf("evict old handle 0x%x", handle), Err: err})
+		return errors.Join(ErrAuthChangeRecreate, &errs.Wrapped{Msg: "rebuild creation template", Err: err})
 	}
 
 	// Recreate the primary with the same template but new auth.
@@ -258,7 +298,7 @@ func (tpm *TPM2) ChangeAuth(handle tpm2.TPMHandle, currentAuth, newAuth []byte) 
 	// (same hierarchy seed + same template = same key). The new auth value
 	// is encrypted on its way into the TPM (see createPrimary).
 	primaryKey, err := tpm.createPrimary(hierarchy, nil, tpm2.CreatePrimary{
-		InPublic: tpm2.New2B(pub),
+		InPublic: tpm2.New2B(template),
 		InSensitive: tpm2.TPM2BSensitiveCreate{
 			Sensitive: &tpm2.TPMSSensitiveCreate{
 				UserAuth: tpm2.TPM2BAuth{
@@ -271,6 +311,20 @@ func (tpm *TPM2) ChangeAuth(handle tpm2.TPMHandle, currentAuth, newAuth []byte) 
 		return errors.Join(ErrAuthChangeRecreate, &errs.Wrapped{Msg: "recreate primary", Err: err})
 	}
 	defer tpm.Flush(primaryKey.ObjectHandle)
+
+	if !bytes.Equal(primaryKey.Name.Buffer, name.Buffer) {
+		return errors.Join(ErrAuthChangeRecreate, &errs.Wrapped{Msg: fmt.Sprintf("handle 0x%x", handle), Err: errPrimaryNotReproducible})
+	}
+
+	// Evict the current persistent key: the TPM persists no object at a
+	// handle that is in use.
+	err = tpm.evictControl(hierarchy, nil, tpm2.NamedHandle{
+		Handle: handle,
+		Name:   name,
+	}, handle)
+	if err != nil {
+		return errors.Join(ErrAuthChangeRecreate, &errs.Wrapped{Msg: fmt.Sprintf("evict old handle 0x%x", handle), Err: err})
+	}
 
 	// Persist the recreated key at the same handle.
 	err = tpm.evictControl(hierarchy, nil, tpm2.NamedHandle{
