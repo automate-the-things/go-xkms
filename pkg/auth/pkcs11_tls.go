@@ -23,9 +23,13 @@ import (
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
+	"math"
+	"math/big"
 
 	pkcs11module "github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -117,7 +121,28 @@ func (s *pkcs11Signer) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) 
 		}
 	}
 
+	if pub, ok := s.publicKey.(*ecdsa.PublicKey); ok {
+		return ecdsaSignatureToASN1(pub.Curve, signature)
+	}
 	return signature, nil
+}
+
+// ecdsaSignatureToASN1 converts the r||s that C_Sign returns for CKM_ECDSA,
+// each half padded to the curve size, to the ASN.1 sequence crypto.Signer
+// returns and TLS sends.
+func ecdsaSignatureToASN1(curve elliptic.Curve, raw []byte) ([]byte, error) {
+	size := curveByteSize(curve)
+	if len(raw) != 2*size {
+		return nil, &PKCS11TLSError{
+			Op:   fmt.Sprintf("Sign: ECDSA signature of %d bytes, want %d", len(raw), 2*size),
+			Code: pkcs11module.CKR_SIGNATURE_LEN_RANGE,
+			Err:  ErrPKCS11Sign,
+		}
+	}
+	return asn1.Marshal(struct{ R, S *big.Int }{
+		R: new(big.Int).SetBytes(raw[:size]),
+		S: new(big.Int).SetBytes(raw[size:]),
+	})
 }
 
 // PKCS11TLSError wraps a PKCS#11 operation error with context.
@@ -143,41 +168,78 @@ func (e *PKCS11TLSError) Unwrap() error {
 // CKM_ECDSA for ECDSA).
 //
 // Mechanism mapping:
-//   - RSA keys: CKM_RSA_PKCS (PKCS#1 v1.5, pre-hashed)
+//   - RSA keys: CKM_RSA_PKCS_PSS for *rsa.PSSOptions, which is what TLS 1.3
+//     uses, else CKM_RSA_PKCS (PKCS#1 v1.5, pre-hashed)
 //   - ECDSA keys: CKM_ECDSA (raw ECDSA, pre-hashed)
 //   - Ed25519 keys: CKM_EDDSA
 func selectMechanism(pub crypto.PublicKey, opts crypto.SignerOpts) (*pkcs11module.Mechanism, error) {
-	mechanism, ok := mechanismDispatch(pub, opts)
-	if !ok {
-		return nil, ErrPKCS11UnsupportedKeyType
-	}
-	return mechanism, nil
-}
-
-// mechanismDispatch selects the PKCS#11 mechanism based on key type and
-// signer options. Returns the mechanism and true if a match was found.
-func mechanismDispatch(pub crypto.PublicKey, opts crypto.SignerOpts) (*pkcs11module.Mechanism, bool) {
-	switch pub.(type) {
+	switch key := pub.(type) {
 	case *rsa.PublicKey:
-		return selectRSAMechanism(opts), true
+		return selectRSAMechanism(key, opts)
 	case *ecdsa.PublicKey:
-		return pkcs11module.NewMechanism(pkcs11module.CKM_ECDSA), true
+		return pkcs11module.NewMechanism(pkcs11module.CKM_ECDSA), nil
 	case ed25519.PublicKey:
-		return pkcs11module.NewMechanism(pkcs11module.CKM_EDDSA), true
+		return pkcs11module.NewMechanism(pkcs11module.CKM_EDDSA), nil
 	default:
-		return nil, false
+		return nil, ErrPKCS11UnsupportedKeyType
 	}
 }
 
 // selectRSAMechanism selects the RSA signing mechanism. For TLS, the Go
 // standard library provides pre-hashed digests, so we use CKM_RSA_PKCS
 // (PKCS#1 v1.5 raw) which accepts DigestInfo-prefixed data. If PSS opts
-// are provided, we use CKM_RSA_PKCS_PSS instead.
-func selectRSAMechanism(opts crypto.SignerOpts) *pkcs11module.Mechanism {
-	if _, ok := opts.(*rsa.PSSOptions); ok {
-		return pkcs11module.NewMechanism(pkcs11module.CKM_RSA_PKCS_PSS)
+// are provided, we use CKM_RSA_PKCS_PSS with the parameters they name.
+func selectRSAMechanism(key *rsa.PublicKey, opts crypto.SignerOpts) (*pkcs11module.Mechanism, error) {
+	pss, ok := opts.(*rsa.PSSOptions)
+	if !ok {
+		return pkcs11module.NewMechanism(pkcs11module.CKM_RSA_PKCS), nil
 	}
-	return pkcs11module.NewMechanism(pkcs11module.CKM_RSA_PKCS)
+	params, err := pssParams(key, pss)
+	if err != nil {
+		return nil, err
+	}
+	return pkcs11module.NewMechanismWithTypedParams(pkcs11module.CKM_RSA_PKCS_PSS, params), nil
+}
+
+// pssHashMechanisms maps the hashes TLS 1.3 signs RSA-PSS with to the digest
+// mechanism that names each in CK_RSA_PKCS_PSS_PARAMS.
+var pssHashMechanisms = map[crypto.Hash]pkcs11module.MechanismType{
+	crypto.SHA256: pkcs11module.CKM_SHA256,
+	crypto.SHA384: pkcs11module.CKM_SHA384,
+	crypto.SHA512: pkcs11module.CKM_SHA512,
+}
+
+// pssParams builds the CK_RSA_PKCS_PSS_PARAMS for opts: the hash, MGF1 over the
+// same hash, and the salt length. rsa.PSSSaltLengthAuto selects the largest
+// salt the key's modulus holds, as crypto/rsa does.
+func pssParams(key *rsa.PublicKey, opts *rsa.PSSOptions) (*pkcs11module.RSAPSSParams, error) {
+	hashMechanism, ok := pssHashMechanisms[opts.Hash]
+	if !ok {
+		return nil, &PKCS11TLSError{
+			Op:   "RSA-PSS hash " + opts.Hash.String(),
+			Code: pkcs11module.CKR_MECHANISM_PARAM_INVALID,
+			Err:  ErrPKCS11SignInit,
+		}
+	}
+
+	// RFC 8017 section 9.1.1: the encoded message holds the hash, the salt and
+	// two more bytes.
+	longest := (key.N.BitLen()+6)/8 - opts.Hash.Size() - 2
+	salt := opts.SaltLength
+	switch salt {
+	case rsa.PSSSaltLengthEqualsHash:
+		salt = opts.Hash.Size()
+	case rsa.PSSSaltLengthAuto:
+		salt = longest
+	}
+	if salt <= 0 || salt > longest || salt > math.MaxUint16 {
+		return nil, &PKCS11TLSError{
+			Op:   fmt.Sprintf("RSA-PSS salt length %d", opts.SaltLength),
+			Code: pkcs11module.CKR_MECHANISM_PARAM_INVALID,
+			Err:  ErrPKCS11SignInit,
+		}
+	}
+	return pkcs11module.NewRSAPSSParamsWithSaltLen(hashMechanism, uint32(salt)), nil
 }
 
 // pkcs11TLSTokenLabel labels the token of a module NewPKCS11TLSConfig creates.
