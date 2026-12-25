@@ -333,7 +333,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	noise := t.noise
 	if noise == nil || noise.localKey == nil {
 		if noise != nil && noise.loadErr != nil && !errors.Is(noise.loadErr, ErrNoiseNotConfigured) {
-			return &errs.Detail{Err: ErrNoiseNotConfigured, Detail: fmt.Sprintf("%v", noise.loadErr)}
+			return fmt.Errorf("%w: %w", ErrNoiseNotConfigured, noise.loadErr)
 		}
 		return ErrNoiseNotConfigured
 	}
@@ -346,7 +346,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	// memory, never touching the Go heap in between.
 	localKey, err := bootstrap.CloneNoiseStaticKey(noise.localKey)
 	if err != nil {
-		return &errs.Detail{Err: ErrNoiseNotConfigured, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", ErrNoiseNotConfigured, err)
 	}
 	// Until the handshake succeeds this key belongs to Connect, and every
 	// failure path below has to release it.
@@ -366,7 +366,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 
 		usb, err := pairingproto.NewUSBTransport(usbCfg)
 		if err != nil {
-			return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+			return fmt.Errorf("%w: %w", transport.ErrConnectionFailed, err)
 		}
 		// Published under busMu, the single lock guarding this field.
 		t.busMu.Lock()
@@ -381,7 +381,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 		// failed instance would be silently reused by every retry — the same
 		// defect Close had, on the other path into it.
 		t.discardPhoneUSB()
-		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", transport.ErrConnectionFailed, err)
 	}
 
 	session, err := bootstrap.NewNoiseSession(&bootstrap.NoiseSessionConfig{
@@ -391,7 +391,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	})
 	if err != nil {
 		t.discardPhoneUSB()
-		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("noise session: %v", err)}
+		return fmt.Errorf("%w: noise session: %w", transport.ErrConnectionFailed, err)
 	}
 
 	// The identity exchange runs on every connection: the phone's stream
@@ -405,7 +405,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 		ExpectedDeviceFingerprint: noise.expectedDeviceFingerprint,
 	}); err != nil {
 		t.discardPhoneUSB()
-		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("noise handshake: %v", err)}
+		return fmt.Errorf("%w: noise handshake: %w", transport.ErrConnectionFailed, err)
 	}
 
 	// Publication under mu so a concurrent Request never observes a
