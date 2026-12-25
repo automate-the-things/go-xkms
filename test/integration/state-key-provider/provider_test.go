@@ -24,8 +24,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -331,22 +333,12 @@ func tofuBinary(t *testing.T) string {
 	if !ok {
 		t.Fatalf("no pinned OpenTofu %s release for %s", tofuVersion, platform)
 	}
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		cache = os.TempDir()
-	}
-	zipPath := filepath.Join(cache, "go-xkms-it", "opentofu", fmt.Sprintf("tofu_%s_%s.zip", tofuVersion, platform))
+	zipPath := filepath.Join(tofuCacheDir(t), fmt.Sprintf("tofu_%s_%s.zip", tofuVersion, platform))
 	archive, err := os.ReadFile(zipPath)
 	if err != nil || sha256Hex(archive) != want {
 		archive = downloadTofu(t, platform)
-		if got := sha256Hex(archive); got != want {
-			t.Fatalf("OpenTofu %s %s: SHA-256 %s, want %s", tofuVersion, platform, got, want)
-		}
-		if err := os.MkdirAll(filepath.Dir(zipPath), 0o755); err != nil {
-			t.Fatalf("cache dir: %v", err)
-		}
-		if err := os.WriteFile(zipPath, archive, 0o644); err != nil {
-			t.Fatalf("cache the OpenTofu release: %v", err)
+		if err := cacheArchive(zipPath, archive, want); err != nil {
+			t.Fatalf("cache OpenTofu %s %s: %v", tofuVersion, platform, err)
 		}
 	}
 	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
@@ -376,6 +368,125 @@ func tofuBinary(t *testing.T) string {
 	}
 	t.Fatalf("the OpenTofu %s zip has no tofu binary", tofuVersion)
 	return ""
+}
+
+// tofuCacheDir returns the directory that keeps the OpenTofu release between
+// runs. Without a user cache directory it is the test's own temporary one:
+// another user of the machine could write to a fixed path under the shared one.
+func tofuCacheDir(t *testing.T) string {
+	t.Helper()
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return t.TempDir()
+	}
+	return filepath.Join(cache, "go-xkms-it", "opentofu")
+}
+
+// cacheArchive puts archive at path. It writes a new file beside path and
+// renames it into place only when that file has the SHA-256 want, so path
+// never holds a partial or a wrong archive.
+func cacheArchive(path string, archive []byte, want string) (err error) {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.Remove(tmp))
+		}
+	}()
+	_, err = f.Write(archive)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	written, err := os.ReadFile(tmp)
+	if err != nil {
+		return err
+	}
+	if got := sha256Hex(written); got != want {
+		return fmt.Errorf("SHA-256 %s, want %s", got, want)
+	}
+	return os.Rename(tmp, path)
+}
+
+// TestTofuCacheDirWithoutUserCache checks that the fallback is a directory of
+// the test's own, which goes away with the test.
+func TestTofuCacheDirWithoutUserCache(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HOME", "")
+	if dir, err := os.UserCacheDir(); err == nil {
+		t.Fatalf("the user cache directory is still %s", dir)
+	}
+	var dir string
+	t.Run("fallback", func(t *testing.T) {
+		dir = tofuCacheDir(t)
+		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+			t.Fatalf("%s is not a directory: %v", dir, err)
+		}
+		if other := tofuCacheDir(t); other == dir {
+			t.Fatalf("the fallback is the fixed path %s", dir)
+		}
+	})
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("%s outlives its test: %v", dir, err)
+	}
+}
+
+// TestCacheArchive checks that an archive with the wrong SHA-256 is not put
+// in place and leaves nothing behind, and that a good one is.
+func TestCacheArchive(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "cache", "opentofu")
+	path := filepath.Join(dir, "tofu.zip")
+	good := []byte("the release")
+	want := sha256Hex(good)
+	assertCached := func(content []byte) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if content == nil {
+			if len(entries) != 0 {
+				t.Fatalf("the cache holds %v, want nothing", entries)
+			}
+			return
+		}
+		if len(entries) != 1 || entries[0].Name() != filepath.Base(path) {
+			t.Fatalf("the cache holds %v, want only %s", entries, filepath.Base(path))
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, content) {
+			t.Fatalf("cached archive = %q, %v, want %q", got, err, content)
+		}
+	}
+
+	if err := cacheArchive(path, []byte("another file"), want); err == nil {
+		t.Fatal("an archive with the wrong SHA-256 was cached")
+	}
+	assertCached(nil)
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mode := info.Mode().Perm(); mode != 0o700 {
+		t.Fatalf("cache directory mode = %o, want 700", mode)
+	}
+
+	if err := cacheArchive(path, good, want); err != nil {
+		t.Fatal(err)
+	}
+	assertCached(good)
+	if err := cacheArchive(path, []byte("another file"), want); err == nil {
+		t.Fatal("an archive with the wrong SHA-256 replaced the cached one")
+	}
+	assertCached(good)
 }
 
 func downloadTofu(t *testing.T, platform string) []byte {
