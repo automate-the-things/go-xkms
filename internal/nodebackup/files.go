@@ -19,16 +19,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 )
 
-// class says what a node backup does with an entry.
-type class int
+// Class says what a node backup does with an entry.
+type Class int
 
 const (
 	// Carried entries are archived and restore onto any host.
-	Carried class = iota + 1
+	Carried Class = iota + 1
 	// HostBound entries are archived, but are sealed to the source host's
 	// TPM: they are of use on that host only.
 	HostBound
@@ -42,7 +43,7 @@ type Entry struct {
 	// pattern; Collect returns the name found on disk.
 	Name string
 	// Class says what a backup does with the entry.
-	Class class
+	Class Class
 	// Dir is true for a directory and false for a regular file.
 	Dir bool
 }
@@ -51,6 +52,11 @@ type Entry struct {
 // outside the go-qrdb store. A new file under datastore.path gets a row here;
 // without one, Collect refuses the directory.
 var Inventory = []Entry{
+	// The packaging creates these two for the operator: keys is the software
+	// backend's path in the packaged configuration, certs holds certificates
+	// placed there by hand.
+	{Name: "keys", Class: Carried, Dir: true},
+	{Name: "certs", Class: Carried, Dir: true},
 	{Name: "pin", Class: Carried, Dir: true},
 	{Name: "admin-cert.pem", Class: Carried},
 	{Name: "admin-key.pem", Class: Carried},
@@ -78,24 +84,25 @@ var Inventory = []Entry{
 }
 
 // storeOwned names what the standalone go-qrdb node keeps in the same
-// directory. go-qrdb's own backup answers for these.
-var storeOwned = map[string]struct{}{
-	".qrdb-node-store.lock":    {},
-	".qrdb-run-mode":           {},
-	".qrdb-run-mode.lock":      {},
-	"databases":                {},
-	"dropped":                  {},
-	"feature-activations.json": {},
-	"file":                     {},
-	"objstore":                 {},
-	"objstore-lsm":             {},
-	"objstore-lsm-cache":       {},
-	"pebble":                   {},
-	"releasing":                {},
-	"seal":                     {},
-	"tenant-volumes":           {},
-	"tenants":                  {},
-	"vector":                   {},
+// directory, true for a directory and false for a regular file. go-qrdb's own
+// backup answers for these.
+var storeOwned = map[string]bool{
+	".qrdb-node-store.lock":    false,
+	".qrdb-run-mode":           false,
+	".qrdb-run-mode.lock":      false,
+	"databases":                true,
+	"dropped":                  true,
+	"feature-activations.json": false,
+	"file":                     true,
+	"objstore":                 true,
+	"objstore-lsm":             true,
+	"objstore-lsm-cache":       true,
+	"pebble":                   true,
+	"releasing":                true,
+	"seal":                     true,
+	"tenant-volumes":           true,
+	"tenants":                  true,
+	"vector":                   true,
 }
 
 // vtpmState names the virtual TPM's state and runtime directories.
@@ -105,9 +112,10 @@ var vtpmState = map[string]struct{}{
 }
 
 // Collect returns the Inventory entries present in dataDir, in name order and
-// with every class included. It answers *VTPMStateError for virtual TPM state
-// and *UnknownEntryError for an entry that is neither in Inventory nor
-// store-owned.
+// with every class included. It answers *VTPMStateError for virtual TPM state,
+// *InterruptedWriteError for the temporary file of an atomic write that never
+// finished, and *UnknownEntryError for an entry that is neither in Inventory
+// nor store-owned, or is not of the kind listed there. It follows no symlink.
 func Collect(dataDir string) ([]Entry, error) {
 	found, err := os.ReadDir(dataDir)
 	if err != nil {
@@ -116,7 +124,7 @@ func Collect(dataDir string) ([]Entry, error) {
 	var entries []Entry
 	for _, de := range found {
 		name := de.Name()
-		if _, ok := storeOwned[name]; ok {
+		if dir, ok := storeOwned[name]; ok && isKind(de, dir) {
 			continue
 		}
 		path := filepath.Join(dataDir, name)
@@ -128,6 +136,13 @@ func Collect(dataDir string) ([]Entry, error) {
 			return nil, err
 		}
 		if !ok {
+			interrupted, err := interruptedWrite(de)
+			if err != nil {
+				return nil, err
+			}
+			if interrupted {
+				return nil, &InterruptedWriteError{Path: path}
+			}
 			return nil, &UnknownEntryError{Path: path, Mode: de.Type()}
 		}
 		entries = append(entries, entry)
@@ -137,13 +152,47 @@ func Collect(dataDir string) ([]Entry, error) {
 
 // lookup finds the Inventory row for de, by name and by kind.
 func lookup(de os.DirEntry) (Entry, bool, error) {
+	return lookupName(de.Name(), func(row Entry) bool { return isKind(de, row.Dir) })
+}
+
+// isKind reports whether de is a directory (dir) or a regular file (!dir).
+func isKind(de os.DirEntry, dir bool) bool {
+	if dir {
+		return de.IsDir()
+	}
+	return de.Type().IsRegular()
+}
+
+// interruptedWrite reports whether de is the temporary file that
+// fsutil.WriteFileAtomic, stopped before its rename, leaves beside a file
+// Inventory or storeOwned names: ".<name>.<digits>.tmp".
+func interruptedWrite(de os.DirEntry) (bool, error) {
+	rest, dotted := strings.CutPrefix(de.Name(), ".")
+	rest, tmp := strings.CutSuffix(rest, ".tmp")
+	i := strings.LastIndexByte(rest, '.')
+	if !dotted || !tmp || i < 0 || !de.Type().IsRegular() {
+		return false, nil
+	}
+	name, random := rest[:i], rest[i+1:]
+	if random == "" || strings.Trim(random, "0123456789") != "" {
+		return false, nil
+	}
+	if dir, ok := storeOwned[name]; ok {
+		return !dir, nil
+	}
+	_, ok, err := lookupName(name, func(row Entry) bool { return !row.Dir })
+	return ok, err
+}
+
+// lookupName finds the Inventory row that matches name and that accept takes.
+func lookupName(name string, accept func(Entry) bool) (Entry, bool, error) {
 	for _, row := range Inventory {
-		match, err := filepath.Match(row.Name, de.Name())
+		match, err := filepath.Match(row.Name, name)
 		if err != nil {
 			return Entry{}, false, fmt.Errorf("nodebackup: inventory pattern %q: %w", row.Name, err)
 		}
-		if match && (row.Dir && de.IsDir() || !row.Dir && de.Type().IsRegular()) {
-			row.Name = de.Name()
+		if match && accept(row) {
+			row.Name = name
 			return row, true, nil
 		}
 	}
