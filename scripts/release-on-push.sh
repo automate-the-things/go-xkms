@@ -7,6 +7,9 @@
 # the workflow's shell text.
 #
 #	HEAD_SHA      REQUIRED. The commit CI passed on (workflow_run.head_sha).
+#	              It is resolved with git rev-parse and never checked out:
+#	              the workflow runs this script from main's own revision, so
+#	              the logic that runs is main's, whatever commit is tagged.
 #	REMOTE        Remote the tags are pushed to (default: origin).
 #	DISPATCH_REF  Branch the release workflow is dispatched from (default: main).
 #	GIT, GH       The git and gh commands (default: git, gh).
@@ -14,6 +17,9 @@
 #
 # What it does, in order, stopping at the first refusal:
 #
+#	0. HEAD_SHA must be an ancestor of $REMOTE/$DISPATCH_REF (fetched, that
+#	   branch only, when the clone lacks it): a commit not on main is never
+#	   tagged.
 #	1. A v* tag already points at HEAD_SHA: a hand-cut release owns this
 #	   commit, so it is not tagged twice. Notice, exit 0, nothing written.
 #	2. The next version is the highest v* tag (git's version sort with
@@ -65,6 +71,16 @@ core_gt() {
 [ -n "${HEAD_SHA:-}" ] || die "HEAD_SHA is not set"
 SHA=$($GIT rev-parse --verify --quiet "${HEAD_SHA}^{commit}") ||
 	die "HEAD_SHA '$HEAD_SHA' is not a commit in this clone"
+
+# The checkout is main's revision, not HEAD_SHA, so nothing else guarantees
+# HEAD_SHA is on main: refuse any commit that is not.
+BRANCH_REF="refs/remotes/${REMOTE}/${DISPATCH_REF}"
+if ! $GIT rev-parse --verify --quiet "${BRANCH_REF}^{commit}" >/dev/null; then
+	$GIT fetch --quiet --no-tags "$REMOTE" "+refs/heads/${DISPATCH_REF}:${BRANCH_REF}" ||
+		die "could not fetch ${DISPATCH_REF} from $REMOTE"
+fi
+$GIT merge-base --is-ancestor "$SHA" "$BRANCH_REF" ||
+	die "$SHA is not on ${REMOTE}/${DISPATCH_REF}; only a commit on ${DISPATCH_REF} is tagged"
 
 POINTING=$($GIT tag --points-at "$SHA" --list 'v*')
 if [ -n "$POINTING" ]; then
