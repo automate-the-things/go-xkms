@@ -18,19 +18,24 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -343,6 +348,124 @@ func TestModule_HostMount_NoQRDBClientLeavesStoresOff(t *testing.T) {
 	// fault: it refuses with the bare ErrNotConfigured, as with no store.
 	_, _, err = svc.CryptoPolicies(context.Background())
 	assert.Equal(t, xkms.ErrNotConfigured, err, "a storeless embedding is not a build fault")
+}
+
+// TestModule_HostMount_StartingDatastoreIsNotStoreless: a host whose qrdb
+// node is still starting (the resolver answers nil) is no storeless
+// embedding. Every transport answers "still composing", the key service
+// refuses what a crypto policy could govern, nothing is composed for good,
+// and the first use after the node is up serves the policy store.
+func TestModule_HostMount_StartingDatastoreIsNotStoreless(t *testing.T) {
+	ctx := context.Background()
+	ready := newHostNodeClient(t)
+	var client atomic.Pointer[qrdbsdk.Client]
+	svc := hostdeps.NewService(t)
+	m, err := NewModule(func() *xkms.XKMSService { return svc }, WithQRDBClient(client.Load))
+	require.NoError(t, err)
+	reg, recs := newCaptureRegistrar()
+	m.RegisterHTTP(reg)
+	h := &hostMount{module: m, routes: recs, svc: svc}
+
+	w := h.call(t, http.MethodGet, "/api/v1/passwords/", "/api/v1/passwords/", nil, nil)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "still composing")
+	_, err = m.keystore()
+	assert.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
+	assert.Nil(t, m.HostStores())
+	sign := &transport.GenerateKeyRequest{Backend: "software", KeyID: "early", KeyType: "signing", Algorithm: "ed25519"}
+	_, err = svc.GenerateKey(ctx, sign)
+	require.ErrorIs(t, err, xkms.ErrNotConfigured)
+	assert.ErrorContains(t, err, "not yet available")
+
+	client.Store(ready)
+	_, err = m.keystore()
+	require.NoError(t, err)
+	require.NotNil(t, m.HostStores())
+	assert.NotNil(t, m.HostStores().CryptoPolicies)
+	_, _, err = svc.CryptoPolicies(auth.WithIdentity(ctx, hostAdmin))
+	require.NoError(t, err)
+	w = h.call(t, http.MethodGet, "/xkms/v1/ssh/keys", "/xkms/v1/ssh/keys", nil, nil)
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+}
+
+// TestModule_HostMount_ClientLostAfterStoresBuildsNoRESTServer: a resolver
+// that answers a client for the stores and nil for the REST server builds no
+// server. One built then would lack its login plane for the life of the
+// process; the request answers "still composing" and the next one builds it.
+func TestModule_HostMount_ClientLostAfterStoresBuildsNoRESTServer(t *testing.T) {
+	ready := newHostNodeClient(t)
+	var calls atomic.Int64
+	svc := hostdeps.NewService(t)
+	m, err := NewModule(func() *xkms.XKMSService { return svc }, WithQRDBClient(func() *qrdbsdk.Client {
+		if calls.Add(1) == 2 {
+			return nil
+		}
+		return ready
+	}))
+	require.NoError(t, err)
+	reg, recs := newCaptureRegistrar()
+	m.RegisterHTTP(reg)
+	h := &hostMount{module: m, routes: recs, svc: svc}
+
+	w := h.call(t, http.MethodGet, "/xkms/v1/ssh/keys", "/xkms/v1/ssh/keys", nil, nil)
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "still composing")
+	assert.Equal(t, int64(2), calls.Load(), "the stores and the REST server each resolve the client")
+	require.NotNil(t, m.HostStores(), "the first answer composed the stores")
+	assert.Nil(t, m.selfREST.Load(), "no REST server is kept without the host's client")
+
+	w = h.call(t, http.MethodGet, "/xkms/v1/ssh/keys", "/xkms/v1/ssh/keys", nil, nil)
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.NotNil(t, m.selfREST.Load())
+}
+
+// TestModule_MCPFirst_StartingDatastoreIsStillComposing: an MCP-first
+// request that arrives before the XKMSService, or the host's datastore, is
+// available reaches no key verb. The tool answers "not yet available", even
+// for a key that exists, and the first call after the node is up runs with
+// the policy store and the key-use sink wired.
+func TestModule_MCPFirst_StartingDatastoreIsStillComposing(t *testing.T) {
+	sink := qrdbsdk.NewAuditRingBuffer(64)
+	node := newKeyUseHostNode(t, sink)
+	var client atomic.Pointer[qrdbsdk.Client]
+	var resolved atomic.Pointer[xkms.XKMSService]
+	svc := hostdeps.NewService(t)
+	mcpSrv, err := xkmsmcp.NewServer(&xkmsmcp.Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
+	require.NoError(t, err)
+	m, err := NewModule(resolved.Load,
+		WithQRDBClient(client.Load), WithServiceContext(node.ServiceContext),
+		WithMCPServer(func() *xkmsmcp.Server { return mcpSrv }))
+	require.NoError(t, err)
+
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa",
+	})
+	require.NoError(t, err)
+
+	handler := m.mcpToolHandler(xkmsmcp.MethodSpec{Method: "xkms.sign", Tool: "xkms_sign"})
+	sign := toolCallRequest(`{"key_id":"signer","backend":"` + hostdeps.BackendName + `","data":"ZGF0YQ=="}`)
+	requireComposing := func() {
+		t.Helper()
+		res, err := handler(ctx, sign)
+		require.NoError(t, err)
+		require.True(t, res.IsError)
+		require.Contains(t, fmt.Sprintf("%+v", res.Content), "not yet available (the host's datastore is still starting)")
+		require.Nil(t, m.HostStores())
+	}
+	requireComposing()
+	resolved.Store(svc)
+	requireComposing()
+
+	client.Store(node.Client())
+	res, err := handler(ctx, sign)
+	require.NoError(t, err)
+	require.False(t, res.IsError, "%+v", res.Content)
+	require.NotNil(t, m.HostStores())
+	assert.NotNil(t, m.HostStores().CryptoPolicies)
+	page, err := sink.Query(ctx, qrdbsdk.NodeAuditFilter{Action: xkms.KeyUseAuditAction})
+	require.NoError(t, err)
+	require.Len(t, page.Events, 1, "one event, for the one key use that ran")
 }
 
 // hostIssuanceLog counts the cert-issued entries it is given.

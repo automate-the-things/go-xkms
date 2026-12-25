@@ -228,7 +228,13 @@ func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureAttestationAppraisal, Err: err}
 	}
-	opts := []appraisal.Option{appraisal.WithResults(results)}
+	formats, err := BuildAttestationFormats()
+	if err != nil {
+		return nil, err
+	}
+	// The endorsement kinds beside reference-signer are the root purposes
+	// of the server's formats.
+	opts := []appraisal.Option{appraisal.WithResults(results), appraisal.WithFormats(formats)}
 	if svc != nil {
 		// The tenant records' TPM endorsement intermediates, read at each
 		// appraisal: xkmsd and Build both compose through here, so an EK
@@ -551,9 +557,9 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	}
 
 	// Only ca.ErrCertificateNotFound means "never initialized": the store is
-	// empty (the root certificate is absent and no other configured
-	// certificate is stored). Any other load failure is a problem with
-	// existing state and stops start-up: ca.ErrCAIncomplete when only part
+	// empty (the root certificate is absent, and no other configured
+	// certificate and no unpinned root key is stored). Any other load
+	// failure is a problem with existing state and stops start-up: ca.ErrCAIncomplete when only part
 	// of the CA is stored (go-xkms#3225), a distinct error when a record is
 	// unreadable (go-xkms#793). Init itself refuses with ca.ErrCAStateExists
 	// over any stored certificate or root key, so a new root is never
