@@ -75,6 +75,10 @@ type Target struct {
 	// backend family seals under its own kind of key. The zero value is
 	// SealKeyAsymmetric.
 	SealKey SealKey
+
+	// WrapAlgorithm wraps the key material of the Import and Export sections.
+	// Empty selects DefaultWrapAlgorithm.
+	WrapAlgorithm backend.WrappingAlgorithm
 }
 
 // SealKey selects the key the Sealing section names in SealOptions and
@@ -115,6 +119,8 @@ type suite struct {
 	storeType types.StoreType
 	timeout   time.Duration
 	sealKey   SealKey
+
+	wrapAlgorithm backend.WrappingAlgorithm
 }
 
 // Run runs every section of the suite against target as subtests of t. Each
@@ -140,6 +146,11 @@ func Run(t *testing.T, target Target) {
 		storeType: target.StoreType,
 		timeout:   target.Timeout,
 		sealKey:   target.SealKey,
+
+		wrapAlgorithm: target.WrapAlgorithm,
+	}
+	if s.wrapAlgorithm == "" {
+		s.wrapAlgorithm = DefaultWrapAlgorithm
 	}
 	if s.storeType == "" {
 		s.storeType = types.StoreType(kp.Type())
@@ -156,6 +167,9 @@ func Run(t *testing.T, target Target) {
 	t.Run("Sealing", s.sealing)
 	t.Run("QuantumSigning", s.quantumSigning)
 	t.Run("KeyEncapsulation", s.keyEncapsulation)
+	t.Run("Import", s.importKey)
+	t.Run("Export", s.export)
+	t.Run("KeyAgreement", s.keyAgreement)
 }
 
 // ctx returns a context bounded by the suite's per-call timeout.
@@ -272,7 +286,6 @@ func uniqueCN(t *testing.T, section string) string {
 	return "conformance-" + section + "-" + hex.EncodeToString(b)
 }
 
-// generate creates a key of shape sh and deletes it when t ends.
 // generate creates a key of shape sh for keyType and deletes it when t
 // ends. The deletion is registered as soon as GenerateKey succeeds, before
 // the key is checked, so a key a failing check rejects is still deleted from
@@ -873,7 +886,8 @@ func (s *suite) generateQuantum(t *testing.T, attrs *types.KeyAttributes) (crypt
 // quantumSigning proves the QuantumSigning capability: a claimed backend
 // generates an ML-DSA key of each declared set (DefaultMLDSA when none is
 // declared), and its Signer's signature verifies under FIPS 204 and fails
-// for another message; a denying backend declares no ML-DSA set and refuses
+// for another message. The Signer signs under the context *mldsa.Options
+// carries and refuses options that name a hash. A denying backend declares no ML-DSA set and refuses
 // to generate an ML-DSA key with the typed unsupported error.
 func (s *suite) quantumSigning(t *testing.T) {
 	algs := s.caps.KeyAlgorithms.MLDSA
@@ -915,6 +929,25 @@ func (s *suite) quantumSigning(t *testing.T) {
 			}
 			if err := mldsa.Verify(pub, []byte("another message"), sig, nil); err == nil {
 				t.Fatalf("conformance: the %s signature verifies for another message", alg)
+			}
+
+			inContext := &mldsa.Options{Context: "go-xkms conformance"}
+			sig, err = signer.Sign(rand.Reader, msg, inContext)
+			if err != nil {
+				t.Fatalf("conformance: Sign %s with a context: %v", alg, err)
+			}
+			if err := mldsa.Verify(pub, msg, sig, inContext); err != nil {
+				t.Fatalf("conformance: the %s signature does not verify under its context: %v", alg, err)
+			}
+			for _, other := range []*mldsa.Options{nil, {Context: "another context"}} {
+				if err := mldsa.Verify(pub, msg, sig, other); err == nil {
+					t.Fatalf("conformance: the %s signature verifies under a context other than its own", alg)
+				}
+			}
+
+			digest := sha256.Sum256(msg)
+			if _, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256); err == nil {
+				t.Fatalf("conformance: the %s signer signs a SHA-256 digest, want a refusal: ML-DSA signs the message", alg)
 			}
 		})
 	}
