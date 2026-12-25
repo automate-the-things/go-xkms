@@ -434,7 +434,7 @@ const (
 	// PolicyExceptions are unset and say nothing about the launches.
 	LaunchCoverageUnproven = "unproven"
 	// LaunchCoverageSinceReset is a log whose launches are proven on a
-	// register a process can reset during a boot (PCR 16 or 23): the
+	// register that can be reset during a boot (PCRs 16 to 23): the
 	// launches and exceptions are those since the register's last reset,
 	// and earlier ones may be missing.
 	LaunchCoverageSinceReset = "since-reset"
@@ -444,17 +444,17 @@ const (
 	LaunchCoverageSinceBoot = "since-boot"
 )
 
-// resettableLaunchPCRs are the registers locality 0 can reset during a
-// boot (PCR 16, debug, and PCR 23, application support; pkg/tpm2's
-// resettablePCRs): a replay to one proves history only since its last
-// reset.
-var resettableLaunchPCRs = []uint32{16, 23}
+// lastBootLaunchPCR is the last register only a platform reset clears:
+// above it a process can reset PCRs 16 and 23, and a dynamic launch (DRTM)
+// PCRs 17 to 22, so a replay proves history only since the last reset.
+const lastBootLaunchPCR = 15
 
 // launchCoverage is the coverage of launches proven on registers: since
-// boot only when none of them can be reset during a boot.
+// boot only when none can be reset during a boot. ReplayMeasurementLog has
+// already refused a log that does not start each at its reset value.
 func launchCoverage(registers []uint32) string {
 	for _, index := range registers {
-		if slices.Contains(resettableLaunchPCRs, index) {
+		if index > lastBootLaunchPCR {
 			return LaunchCoverageSinceReset
 		}
 	}
