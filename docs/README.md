@@ -355,7 +355,7 @@ Encrypted-at-rest storage and credential management:
 - [Password Vault](password-vault/architecture.md) - Password manager with per-user vaults and tenant sharing
 
 ### [FIPS 140](fips/)
-FIPS compliance and algorithm selection:
+FIPS mode, the FIPS release artifacts and algorithm selection:
 - [FIPS Strategy](fips/README.md) - crypto/fips140.Enabled mode detection, build provenance, KDF selection, and PasswordHasher
 
 ### [Development](development/)
