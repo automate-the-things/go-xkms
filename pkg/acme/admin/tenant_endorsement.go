@@ -1,7 +1,9 @@
 package admin
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
@@ -28,13 +31,36 @@ const (
 	problemApprovalDenied = "urn:trusted-ca:error:endorsement-denied"
 )
 
+// approvalStoreTimeout bounds each call of the approval store. A caller that
+// hangs up does not end one.
+const approvalStoreTimeout = 5 * time.Second
+
+// errApprovalUnknown reports an approval of which nobody can tell whether it
+// is stored.
+var errApprovalUnknown = errors.New("it is unknown whether the approval was stored")
+
+// errNoApprovalRead is why an approval cannot be read back from a store that
+// is no approvalReader.
+var errNoApprovalRead = errors.New("the store has no read")
+
 // EndorsementApprovalStore keeps the approvals endorse-01 finalize takes
-// (endorsement.ApprovalStore).
+// (endorsement.ApprovalStore). When Put fails without an answer, the approval
+// is read back with the store's ApprovalFor (as endorsement.ApprovalStore has
+// it); of a store without one the outcome stays unknown.
 type EndorsementApprovalStore interface {
 	Put(ctx context.Context, a endorsement.Approval) error
 }
 
-var _ EndorsementApprovalStore = (*endorsement.ApprovalStore)(nil)
+// approvalReader is an EndorsementApprovalStore that can be asked for the
+// approval a tenant holds for an EK.
+type approvalReader interface {
+	ApprovalFor(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error)
+}
+
+var (
+	_ EndorsementApprovalStore = (*endorsement.ApprovalStore)(nil)
+	_ approvalReader           = (*endorsement.ApprovalStore)(nil)
+)
 
 // ApproveEndorsementRequest is the body of POST /tenants/{id}/endorsements.
 type ApproveEndorsementRequest struct {
@@ -132,7 +158,7 @@ func (h *TenantHandlers) ApproveTenantEndorsement(w http.ResponseWriter, r *http
 
 	err = h.approvalHooks.Ask(r.Context(), endorsement.ApprovalHookRequest{
 		Request:  shown,
-		Approver: endorsement.Endorser{Tenant: approval.Tenant, Principal: approval.Principal},
+		Approver: endorsement.Endorser{Tenant: approval.Tenant, Principal: approval.Principal, Basis: approval.Basis},
 		Basis:    approval.Basis,
 	})
 	if err != nil {
@@ -141,7 +167,8 @@ func (h *TenantHandlers) ApproveTenantEndorsement(w http.ResponseWriter, r *http
 	}
 
 	// The approval is recorded before it is stored, so none stands unaudited.
-	// A caller that hangs up stops neither record, nor the host's event.
+	// A caller that hangs up stops neither the records, the store, nor the
+	// host's event.
 	kept := context.WithoutCancel(r.Context())
 	auditCtx := audit.RequestContext(kept, r)
 	if err := h.auditApproval(auditCtx, approval, nil); err != nil {
@@ -151,18 +178,12 @@ func (h *TenantHandlers) ApproveTenantEndorsement(w http.ResponseWriter, r *http
 		return
 	}
 
-	if err := h.endorsements.Put(r.Context(), approval); err != nil {
+	if err := h.storeApproval(kept, approval); err != nil {
 		if auditErr := h.auditApproval(auditCtx, approval, err); auditErr != nil {
 			h.logger.Error("failed endorsement approval not audited as failed",
 				slog.String("tenant", tenantID), slog.String("error", auditErr.Error()))
 		}
-		if errors.Is(err, endorsement.ErrApprovalExists) {
-			writeProblem(w, http.StatusConflict, problemConflict, "This EK already has an approval waiting for its endorse-01 order")
-			return
-		}
-		h.logger.Error("failed to store endorsement approval",
-			slog.String("tenant", tenantID), slog.String("error", err.Error()))
-		writeProblem(w, http.StatusInternalServerError, problemInternal, "Failed to store the endorsement approval")
+		h.writeApprovalNotStored(w, approval, err)
 		return
 	}
 
@@ -181,6 +202,73 @@ func (h *TenantHandlers) ApproveTenantEndorsement(w http.ResponseWriter, r *http
 		Basis:      approval.Basis.String(),
 		ApprovedAt: approval.ApprovedAt,
 	})
+}
+
+// storeApproval stores approval; nil means it is stored. When Put fails
+// without telling whether it wrote, the approval is read back, and an error
+// that then is not errApprovalUnknown means it is not stored:
+// endorsement.ErrApprovalExists when the EK has another approval, else Put's.
+func (h *TenantHandlers) storeApproval(ctx context.Context, approval endorsement.Approval) error {
+	putCtx, cancelPut := context.WithTimeout(ctx, approvalStoreTimeout)
+	defer cancelPut()
+	putErr := h.endorsements.Put(putCtx, approval)
+	if putErr == nil || errors.Is(putErr, endorsement.ErrApprovalExists) || errors.Is(putErr, qrdbsdk.ErrKVNotApplied) {
+		return putErr
+	}
+
+	reader, ok := h.endorsements.(approvalReader)
+	if !ok {
+		return approvalUnknown(putErr, errNoApprovalRead)
+	}
+	readCtx, cancelRead := context.WithTimeout(ctx, approvalStoreTimeout)
+	defer cancelRead()
+	stored, readErr := reader.ApprovalFor(readCtx, approval.Tenant, approval.EKSHA256)
+	switch {
+	case errors.Is(readErr, endorsement.ErrNoApproval):
+		return putErr
+	case readErr != nil:
+		return approvalUnknown(putErr, readErr)
+	case !sameApproval(*stored, approval):
+		return fmt.Errorf("%w (the store failed: %w)", endorsement.ErrApprovalExists, putErr)
+	}
+	h.logger.Warn("the store failed, but the endorsement approval is stored",
+		slog.String("tenant", approval.Tenant), slog.String("error", putErr.Error()))
+	return nil
+}
+
+// approvalUnknown is errApprovalUnknown with what Put and the read back failed
+// with.
+func approvalUnknown(putErr, readErr error) error {
+	return fmt.Errorf("%w: %w; read back: %w", errApprovalUnknown, putErr, readErr)
+}
+
+// sameApproval reports whether a and b are one admin's one approval, not two
+// approvals of the same EK.
+func sameApproval(a, b endorsement.Approval) bool {
+	return a.EKSHA256 == b.EKSHA256 &&
+		bytes.Equal(a.MAC, b.MAC) &&
+		bytes.Equal(a.Nonce, b.Nonce) &&
+		a.Principal == b.Principal &&
+		a.Tenant == b.Tenant &&
+		a.ApprovedAt.Equal(b.ApprovedAt) &&
+		a.Basis == b.Basis
+}
+
+// writeApprovalNotStored answers an approval storeApproval returned err for:
+// 409 when the EK already has one, else 500.
+func (h *TenantHandlers) writeApprovalNotStored(w http.ResponseWriter, approval endorsement.Approval, err error) {
+	unknown := errors.Is(err, errApprovalUnknown)
+	if !unknown && errors.Is(err, endorsement.ErrApprovalExists) {
+		writeProblem(w, http.StatusConflict, problemConflict, "This EK already has an approval waiting for its endorse-01 order")
+		return
+	}
+	h.logger.Error("failed to store endorsement approval",
+		slog.String("tenant", approval.Tenant), slog.String("error", err.Error()))
+	detail := "Failed to store the endorsement approval"
+	if unknown {
+		detail = "It is unknown whether the endorsement approval was stored"
+	}
+	writeProblem(w, http.StatusInternalServerError, problemInternal, detail)
 }
 
 // writeApprovalRefused answers an approval the host's hooks did not allow:
@@ -207,8 +295,9 @@ func (h *TenantHandlers) writeApprovalRefused(w http.ResponseWriter, approval en
 }
 
 // auditApproval records approval with its approver as the actor: as a success
-// before it is stored, and as a failure with putErr when it then was not.
-func (h *TenantHandlers) auditApproval(ctx context.Context, approval endorsement.Approval, putErr error) error {
+// before it is stored, and as a failure with storeErr as the reason when it
+// then was not, or when that is unknown.
+func (h *TenantHandlers) auditApproval(ctx context.Context, approval endorsement.Approval, storeErr error) error {
 	if h.auditLog == nil {
 		return nil
 	}
@@ -221,9 +310,9 @@ func (h *TenantHandlers) auditApproval(ctx context.Context, approval endorsement
 		"basis":     approval.Basis.String(),
 	}
 	result := audit.ResultSuccess
-	if putErr != nil {
+	if storeErr != nil {
 		result = audit.ResultFailure
-		details["reason"] = putErr.Error()
+		details["reason"] = storeErr.Error()
 	}
 	return audit.HandleWriteFailure(h.logger, audit.EventEndorsementApproved,
 		h.auditLog.LogWithContext(ctx, audit.EventEndorsementApproved,
