@@ -540,25 +540,30 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	}
 	// A server that predates launch logs drops the field unread and
 	// answers as though none was sent; its result never judged the log.
-	// Such a server also predates the result format version, so a current
-	// server's result (format version set) is kept whatever checks it
-	// carries: a forged-quote verdict keeps its classification and its
-	// identifier.
-	if req.LaunchLog != nil && resp.GetFormatVersion() < launchLogResultFormatVersion && !judgedLaunchLog(resp) {
+	if req.LaunchLog != nil && !judgedLaunchLog(resp) && !forgedBeforeLaunchLog(resp) {
 		return nil, ErrLaunchLogNotAppraised
 	}
 	return AttestationResultFromProto(resp), nil
 }
 
 // ErrLaunchLogNotAppraised is returned when a quote was sent with a launch
-// log and the server's result carries no launch-log check: the server does
-// not read launch logs, so its result proves nothing about the launches.
+// log and the server's result carries no launch-log check: the server did
+// not read the log, so its result proves nothing about the launches. Only a
+// forged-quote verdict is returned without that check.
 var ErrLaunchLogNotAppraised = errors.New("pbconv: the server did not appraise the launch log; it predates launch-log appraisal")
 
 // launchLogResultFormatVersion is the first result format version, the one
-// launch-log appraisal shipped with: a server writing it or a later one
-// reads the launch log of every quote it appraises.
+// launch-log appraisal shipped with: a server that writes none predates it.
 const launchLogResultFormatVersion = 1
+
+// forgedBeforeLaunchLog reports whether resp is the verdict on a forged
+// quote from a server that reads launch logs. The first of them ended a
+// forged quote's appraisal before its launch-log check; that verdict trusts
+// nothing, so it keeps its classification and its identifier. No other
+// result is exempt, whatever its format version.
+func forgedBeforeLaunchLog(resp *pb.AttestationResult) bool {
+	return resp.GetFormatVersion() >= launchLogResultFormatVersion && resp.GetCryptographicFailure() && !resp.GetVerified()
+}
 
 // judgedLaunchLog reports whether resp carries the launch-log check every
 // appraisal of a quote sent with a launch log reports.
