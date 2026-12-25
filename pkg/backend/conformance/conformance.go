@@ -964,8 +964,10 @@ func (s *suite) generateQuantum(t *testing.T, attrs *types.KeyAttributes) (crypt
 // quantumSigning proves the QuantumSigning capability: a claimed backend
 // generates an ML-DSA key of each declared set, of which there is at
 // least one, and its Signer's signature verifies under FIPS 204 and fails
-// for another message; a denying backend declares no ML-DSA set and refuses
-// to generate an ML-DSA key with the typed unsupported error.
+// for another message. The Signer signs under the context *mldsa.Options
+// carries and refuses options that name a hash. A denying backend declares
+// no ML-DSA set and refuses to generate an ML-DSA key with the typed
+// unsupported error.
 func (s *suite) quantumSigning(t *testing.T) {
 	algs := s.caps.KeyAlgorithms.MLDSA
 	if !s.caps.QuantumSigning {
@@ -984,41 +986,63 @@ func (s *suite) quantumSigning(t *testing.T) {
 	}
 	for _, alg := range algs {
 		t.Run(string(alg), func(t *testing.T) {
-			if err := s.mldsaRoundTrip(t, alg); err != nil {
+			signer, pub, err := s.mldsaRoundTrip(t, alg)
+			if err != nil {
 				t.Fatalf("conformance: %v", err)
+			}
+
+			msg := []byte("go-xkms backend conformance")
+			inContext := &mldsa.Options{Context: "go-xkms conformance"}
+			sig, err := signer.Sign(rand.Reader, msg, inContext)
+			if err != nil {
+				t.Fatalf("conformance: Sign %s with a context: %v", alg, err)
+			}
+			if err := mldsa.Verify(pub, msg, sig, inContext); err != nil {
+				t.Fatalf("conformance: the %s signature does not verify under its context: %v", alg, err)
+			}
+			for _, other := range []*mldsa.Options{nil, {Context: "another context"}} {
+				if err := mldsa.Verify(pub, msg, sig, other); err == nil {
+					t.Fatalf("conformance: the %s signature verifies under a context other than its own", alg)
+				}
+			}
+
+			digest := sha256.Sum256(msg)
+			if _, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256); err == nil {
+				t.Fatalf("conformance: the %s signer signs a SHA-256 digest, want a refusal: ML-DSA signs the message", alg)
 			}
 		})
 	}
 }
 
 // mldsaRoundTrip generates an ML-DSA key of set alg and verifies its
-// Signer's signature under FIPS 204.
-func (s *suite) mldsaRoundTrip(t *testing.T, alg types.QuantumAlgorithm) error {
+// Signer's signature under FIPS 204. It returns the Signer and the key's
+// public half.
+func (s *suite) mldsaRoundTrip(t *testing.T, alg types.QuantumAlgorithm) (crypto.Signer, *mldsa.PublicKey, error) {
 	t.Helper()
 	attrs := s.quantumAttrs(t, "mldsa", backend.KEY_TYPE_TLS, alg)
 	if _, err := s.generateQuantum(t, attrs); err != nil {
-		return fmt.Errorf("GenerateKey %s: %w", alg, err)
+		return nil, nil, fmt.Errorf("GenerateKey %s: %w", alg, err)
 	}
 	signer, err := s.kp.Signer(s.ctx(t), attrs)
 	if err != nil {
-		return fmt.Errorf("signer %s: %w", alg, err)
+		return nil, nil, fmt.Errorf("signer %s: %w", alg, err)
 	}
 	pub, err := mldsaPublicKey(alg, signer.Public())
 	if err != nil {
-		return fmt.Errorf("%s public key: %w", alg, err)
+		return nil, nil, fmt.Errorf("%s public key: %w", alg, err)
 	}
 	msg := []byte("go-xkms backend conformance")
 	sig, err := signer.Sign(rand.Reader, msg, crypto.Hash(0))
 	if err != nil {
-		return fmt.Errorf("sign %s: %w", alg, err)
+		return nil, nil, fmt.Errorf("sign %s: %w", alg, err)
 	}
 	if err := mldsa.Verify(pub, msg, sig, nil); err != nil {
-		return fmt.Errorf("the %s signature does not verify: %w", alg, err)
+		return nil, nil, fmt.Errorf("the %s signature does not verify: %w", alg, err)
 	}
 	if err := mldsa.Verify(pub, []byte("another message"), sig, nil); err == nil {
-		return fmt.Errorf("the %s signature verifies for another message", alg)
+		return nil, nil, fmt.Errorf("the %s signature verifies for another message", alg)
 	}
-	return nil
+	return signer, pub, nil
 }
 
 // mldsaParameters maps a declared ML-DSA set to its FIPS 204 parameters.
@@ -1227,7 +1251,8 @@ func (s *suite) keyAlgorithms(t *testing.T) {
 	})
 	t.Run("MLDSA", func(t *testing.T) {
 		checkField(t, "MLDSA", mldsaShapes, algs.MLDSA, func(t *testing.T, alg types.QuantumAlgorithm) (string, error) {
-			return string(alg), s.mldsaRoundTrip(t, alg)
+			_, _, err := s.mldsaRoundTrip(t, alg)
+			return string(alg), err
 		})
 	})
 	t.Run("MLKEM", func(t *testing.T) {

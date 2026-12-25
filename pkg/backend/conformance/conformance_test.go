@@ -20,6 +20,7 @@ import (
 	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
@@ -156,7 +157,31 @@ func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (
 		}
 		return &reportsOther{Signer: other, public: own.Public()}, nil
 	}
-	return l.SymmetricKeyProvider.Signer(ctx, l.remap(attrs))
+	signer, err := l.SymmetricKeyProvider.Signer(ctx, l.remap(attrs))
+	if err != nil || (l.mode != "mldsa-context-dropped" && l.mode != "mldsa-hash-accepted") {
+		return signer, err
+	}
+	return &dropsOptions{Signer: signer, mode: l.mode}, nil
+}
+
+// dropsOptions signs with the backend's key but drops what the options of an
+// ML-DSA signature say: the context, or that the input is a digest.
+type dropsOptions struct {
+	crypto.Signer
+	mode string
+}
+
+func (d *dropsOptions) Sign(r io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if _, ok := d.Public().(interface {
+		MLDSA() (*mldsa.PublicKey, error)
+	}); !ok {
+		return d.Signer.Sign(r, message, opts)
+	}
+	_, hasContext := opts.(*mldsa.Options)
+	if hasContext == (d.mode == "mldsa-context-dropped") {
+		return d.Signer.Sign(r, message, nil)
+	}
+	return d.Signer.Sign(r, message, opts)
 }
 
 // reportsOther signs with one key and reports another's public key.
@@ -347,6 +372,7 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 		{"kem-claimed-no-set", []string{"KeyEncapsulation is claimed but KeyAlgorithms.MLKEM declares none of [ML-KEM-512 ML-KEM-768 ML-KEM-1024]"}},
 		{"x25519-declared-no-agreement", []string{"KeyAlgorithms.X25519 declares X25519 but its round trip fails", "does not implement types.KeyAgreement"}},
 		{"x25519-constant", []string{"DeriveSharedSecret X25519 derives a secret other than the outside peer's"}},
+		{"mldsa-hash-accepted", []string{"the ML-DSA-65 signer signs a SHA-256 digest"}},
 		{"exchange-claimed-not-implemented", []string{
 			"does not implement backend.ImportBackend",
 			"does not implement backend.ExportBackend",
@@ -373,20 +399,34 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 				// Only these sections see the lie; the others generate RSA keys.
 				run += "/^(Import|Export|KeyAgreement)$"
 			}
-			cmd := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1")
-			cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, tc.mode))
-			out, err := cmd.CombinedOutput()
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
-				t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", tc.mode, err, out)
-			}
-			for _, want := range tc.want {
-				if !strings.Contains(string(out), want) {
-					t.Fatalf("suite against the %s backend: output lacks %q:\n%s", tc.mode, want, out)
-				}
-			}
+			requireSuiteFails(t, run, tc.mode, tc.want...)
 		})
 	}
+}
+
+// requireSuiteFails runs the suite, limited to the tests the -test.run filter
+// run matches, against the lying backend of mode in a child process and
+// requires that it fails with each of want in its output.
+func requireSuiteFails(t *testing.T, run, mode string, want ...string) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1")
+	cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, mode))
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", mode, err, out)
+	}
+	for _, w := range want {
+		if !strings.Contains(string(out), w) {
+			t.Fatalf("suite against the %s backend: output lacks %q:\n%s", mode, w, out)
+		}
+	}
+}
+
+// TestConformance_FailsContextDroppingBackend proves the suite fails a
+// backend whose ML-DSA signer ignores the context its options carry.
+func TestConformance_FailsContextDroppingBackend(t *testing.T) {
+	requireSuiteFails(t, "^TestConformance_LyingHelper$", "mldsa-context-dropped", "the ML-DSA-65 signature does not verify under its context")
 }
 
 // strictBackend wraps the software backend with the stricter rules other
