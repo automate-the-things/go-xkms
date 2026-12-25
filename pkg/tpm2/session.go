@@ -73,6 +73,37 @@ var paramEncryptionOptions = map[paramEncryption]tpm2.AuthOption{
 // noopCloser is the closer handed back with a session that needs no flush.
 func noopCloser() error { return nil }
 
+// sessionGuard runs the closer of a session, or the release of a salt key, at
+// most once. A function that starts a session defers close, so a panic in a
+// later step -- the session cryptography can panic -- does not leave the
+// session loaded in the TPM. On a normal return the deferred close does
+// nothing: the session was closed in place, or handOver gave it to the caller.
+type sessionGuard struct {
+	closer  func() error
+	settled bool
+}
+
+// guardSession returns the guard of a session closed by closer.
+func guardSession(closer func() error) *sessionGuard {
+	return &sessionGuard{closer: closer}
+}
+
+// close runs the closer unless it already ran or was handed over.
+func (g *sessionGuard) close() error {
+	if g.settled {
+		return nil
+	}
+	g.settled = true
+	return g.closer()
+}
+
+// handOver returns the closer to the session's next owner; close then does
+// nothing.
+func (g *sessionGuard) handOver() func() error {
+	g.settled = true
+	return g.closer
+}
+
 // saltKeyFunc resolves the loaded key a session is salted against, together
 // with a release function the caller runs once the session has started.
 type saltKeyFunc func() (tpm2.TPMHandle, tpm2.TPMTPublic, func() error, error)
@@ -186,8 +217,12 @@ func startSaltedSession(
 	if err != nil {
 		return nil, noopCloser, err
 	}
+	// Only a panic reaches the deferred release with the salt key loaded; the
+	// panic, not the release's own failure, is then what the caller sees.
+	guard := guardSession(release)
+	defer func() { _ = guard.close() }()
 	session, closer, err := startHMACSession(t, saltHandle, saltPub, dir, opts...)
-	releaseErr := release()
+	releaseErr := guard.close()
 	if releaseErr != nil {
 		releaseErr = &errs.Joined{Lead: ErrSaltKey, Detail: "release salt key", Cause: releaseErr}
 	}
@@ -489,6 +524,9 @@ func (tpm *TPM2) platformPolicySession(
 	if err != nil {
 		return nil, nil, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
+	guard := guardSession(closer)
+	closer = guard.close
+	defer tpm.closeSession(closer, "platform policy")
 
 	if usePCRBranch {
 		if err := tpm.platformPolicyPCR(session, hashAlgID, pcrDigest); err != nil {
@@ -543,7 +581,7 @@ func (tpm *TPM2) platformPolicySession(
 			slog.String("branch2_auth", fmt.Sprintf("%x", branch2Digest)))
 	}
 
-	return session, closer, nil
+	return session, guard.handOver(), nil
 }
 
 // platformPolicyPCR executes TPM2_PolicyPCR over the platform PCR set in
@@ -600,11 +638,14 @@ func (tpm *TPM2) platformPCRSessionOver(pcrs PCRSet) (tpm2.Session, func() error
 	if err != nil {
 		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
+	guard := guardSession(closer)
+	closer = guard.close
+	defer tpm.closeSession(closer, "platform PCR policy")
 	if err := tpm.platformPolicyPCROver(session, hashAlgID, pcrs, pcrDigest); err != nil {
 		tpm.closeSession(closer, "platform PCR policy")
 		return nil, noopCloser, err
 	}
-	return session, closer, nil
+	return session, guard.handOver(), nil
 }
 
 // platformORPCRSessionOver opens the PCR branch of a PolicyOR(PolicyPCR,
@@ -629,6 +670,9 @@ func (tpm *TPM2) platformORPCRSessionOver(pcrs PCRSet) (tpm2.Session, func() err
 	if err != nil {
 		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
+	guard := guardSession(closer)
+	closer = guard.close
+	defer tpm.closeSession(closer, "platform PCR branch policy")
 	if err := tpm.platformPolicyPCROver(session, hashAlgID, pcrs, pcrDigest); err != nil {
 		tpm.closeSession(closer, "platform PCR branch policy")
 		return nil, noopCloser, err
@@ -646,7 +690,7 @@ func (tpm *TPM2) platformORPCRSessionOver(pcrs PCRSet) (tpm2.Session, func() err
 		tpm.closeSession(closer, "platform PCR branch policy")
 		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyOR execute: %v", err)}
 	}
-	return session, closer, nil
+	return session, guard.handOver(), nil
 }
 
 // NonceSession returns a policy session that has executed TPM2_PolicySecret
