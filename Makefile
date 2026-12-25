@@ -710,7 +710,7 @@ else
 	@echo "$(CYAN)$(BOLD)→ Testing @go-xkms/svelte-auth...$(RESET)"
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Testing the ACME admin GUI...$(RESET)"
-	@cd pkg/acme/web/packages/admin && npm test
+	@cd pkg/acme/web && npm ci --silent && npm -w packages/admin test
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
 endif
 
