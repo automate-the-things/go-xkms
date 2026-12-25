@@ -17,6 +17,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	sshtenancy "github.com/jeremyhahn/go-xkms/pkg/ssh/tenancy"
 )
 
 // ---------------------------------------------------------------------------
@@ -128,7 +129,7 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// declares: a tenant identity reaches its own tenant's service
 		// assets, a system-tenant identity any tenant's. qrdb does not
 		// declare this name; xkms owns it.
-		qrdbsdk.Permission(auth.ResourceSSH + ":" + auth.ActionService),
+		sshtenancy.PermissionService,
 
 		// certs:issue_service admits a SignCSR request for the svc SPIFFE
 		// kind (checked in pkg/xkms SignCSR, go-xkms#1659). It is ScopeSelf
