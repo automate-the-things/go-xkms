@@ -229,7 +229,8 @@ it is safe), this is the run's true terminal state: it requires the full 21
 asset set — the build matrix plus `checksums.txt` — names anything `missing:`
 or `unexpected:`, and fails loudly on either. A green run here is the only
 statement in the workflow that the published release is actually complete,
-regardless of which individual jobs happened to succeed in that run.
+regardless of which individual jobs happened to succeed in that run. The
+release carries no `xkey` binaries.
 
 On GitHub, where the images are pushed, its last step also asks the registry
 for `xkms-server` and `xkms-cli` at the release's version and requires
@@ -243,7 +244,9 @@ shows both reasons. Each finding is one line:
 | `missing: IMAGE:VERSION linux/arm64` | the image lacks that platform |
 | `error: IMAGE:VERSION: ...` | the registry failed, did not answer in time or gave an unreadable answer, three times; the image may exist |
 
-After an `error:` line alone, re-run the job. To repair a release that lacks an
+After an `error:` line alone, re-run the job. An `error:` that stays after the
+new run can also mean that the image was never pushed: a registry may answer
+"denied" for a package that does not exist. To repair a release that lacks an
 image, build it again from `main`:
 
 ```bash
