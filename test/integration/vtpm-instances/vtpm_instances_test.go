@@ -158,6 +158,17 @@ func (n *node) start(t *testing.T, s vtpm.InstanceSpec) {
 	require.True(t, n.manager.InstanceStatus(s.Name).Running)
 }
 
+// connect opens the instance's command channel. A test closes it before it
+// stops the instance; the cleanup closes it when an assertion failed first, and
+// a second Close does nothing.
+func (n *node) connect(t *testing.T, name string) transport.TPMCloser {
+	t.Helper()
+	tpm, err := n.manager.InstanceTransport(name)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, tpm.Close()) })
+	return tpm
+}
+
 // instanceDir is the named instance's state directory.
 func (n *node) instanceDir(name string) string {
 	return filepath.Join(n.stateDir, ":instances", name)
@@ -228,8 +239,7 @@ func TestVTPMInstances_StateHoldsNoPlaintextTPMStructure(t *testing.T) {
 	info, err := os.Stat(n.manager.InstanceStatus("web").Socket)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
-	tpm, err := n.manager.InstanceTransport("web")
-	require.NoError(t, err)
+	tpm := n.connect(t, "web")
 	defineNV(t, tpm, index, marker)
 	require.NoError(t, tpm.Close())
 	require.NoError(t, n.manager.StopInstance("web"))
@@ -244,8 +254,7 @@ func TestVTPMInstances_StateHoldsNoPlaintextTPMStructure(t *testing.T) {
 	}
 
 	n.start(t, s)
-	tpm, err = n.manager.InstanceTransport("web")
-	require.NoError(t, err)
+	tpm = n.connect(t, "web")
 	assert.Equal(t, marker, readNV(t, tpm, index, len(marker)), "the saved state holds the NV index")
 	require.NoError(t, tpm.Close())
 	require.NoError(t, n.manager.StopInstance("web"))
@@ -345,8 +354,7 @@ func TestVTPMInstances_SwappedOlderStateIsRefused(t *testing.T) {
 	}
 
 	n.start(t, s)
-	tpm, err := n.manager.InstanceTransport("db")
-	require.NoError(t, err)
+	tpm := n.connect(t, "db")
 	defineNV(t, tpm, 0x01500011, []byte("the second generation"))
 	require.NoError(t, tpm.Close())
 	require.NoError(t, n.manager.StopInstance("db"))
@@ -360,7 +368,7 @@ func TestVTPMInstances_SwappedOlderStateIsRefused(t *testing.T) {
 	}
 	require.True(t, changed, "the second generation changed the state")
 
-	err = n.manager.StartInstance(context.Background(), s)
+	err := n.manager.StartInstance(context.Background(), s)
 	var mismatch *vtpm.StateMismatchError
 	require.ErrorAs(t, err, &mismatch)
 	assert.Equal(t, uint64(2), mismatch.Generation)
