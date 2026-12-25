@@ -435,3 +435,41 @@ func TestRotateOnLimit_PolicySaveKeepsTheDeadline(t *testing.T) {
 		assert.Zero(t, rot.Deadline)
 	})
 }
+
+// A policy saved after a rotation whose bookkeeping is still open does not
+// carry the replaced version's due mark onto the new version: the next tick
+// clears the mark and sets the schedule, and rotates nothing.
+func TestRotateOnLimit_PolicySaveDropsAReplacedVersionsMark(t *testing.T) {
+	svc := rotateOnLimitService(t)
+	_, err := svc.SetKeySafety(ctxFor(""), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 2, RotateAtPercent: 50})
+	require.NoError(t, err)
+	setScheduledRotation(t, svc, "aead", true, time.Now().Add(time.Hour))
+	encryptOnce(t, svc, "aead") // 50%: marks the key due
+
+	k, err := svc.resolveKeyIn(context.Background(), "software", "aead")
+	require.NoError(t, err)
+	marked, err := svc.loadPolicyRecord(context.Background(), k)
+	require.NoError(t, err)
+	require.NotZero(t, marked.Rotation.Deadline, "marked due")
+	_, err = svc.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
+	require.NoError(t, err)
+	// The record as it stands when the rotation's bookkeeping failed.
+	_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
+		rec.Rotation, rec.Usage = marked.Rotation, marked.Usage
+		return nil
+	})
+	require.NoError(t, err)
+
+	_, err = svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{
+		Backend: "software", KeyID: "aead",
+		Policy: &transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 3600},
+	})
+	require.NoError(t, err)
+	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	require.NoError(t, err)
+	assert.Empty(t, rotated, "the new version is not rotated for the old one's use")
+	rot := rotationOf(t, svc, "aead")
+	assert.Greater(t, rot.NextRotation, time.Now().Unix())
+	assert.Zero(t, rot.Deadline)
+	assert.Equal(t, uint32(2), rot.ScheduledVersion)
+}
