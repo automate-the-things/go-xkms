@@ -44,6 +44,9 @@ tls:
 auth:
   enabled: true
   type: "composite"
+  audit:
+    enabled: true
+    path: /var/run/xkms/key-use-audit.ndjson
   # The suites run every login and ceremony from one address within seconds; the limiter stays on.
   session:
     login_rate_per_min: 6000
