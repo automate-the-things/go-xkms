@@ -17,10 +17,12 @@
 //
 // A Registry stores one Device record per tenant and ID on the qrdb DAO.
 // Pair refuses an ID the tenant already holds; Revoke marks a record
-// revoked and keeps it, so a revoked ID is never silently reused. Every
-// call is scoped to one tenant: a tenant can neither read nor revoke
-// another tenant's device.
+// revoked and keeps it, so a revoked ID is never silently reused. Share
+// and Unshare grant and withdraw one subject's use of a device (row
+// device-share-policy). Every call is scoped to one tenant: a tenant can
+// neither read, revoke nor share another tenant's device.
 //
-// The package adds no permission, route or service verb; those belong to
-// row device-share-policy. See docs/device-registry/architecture.md.
+// The package adds no permission, route or service verb; the XKMSService
+// device verbs gate it on the device:* permissions (row
+// device-share-policy). See docs/device-registry/architecture.md.
 package devicereg

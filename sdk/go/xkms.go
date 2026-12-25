@@ -416,17 +416,26 @@ type (
 	IsRevokedRequest          = transport.IsRevokedRequest
 	IsRevokedResponse         = transport.IsRevokedResponse
 
+	// Offline root (SPEC row ca-continuity)
+	OfflineSigningRequest          = transport.OfflineSigningRequest
+	OfflineSigningRequestsRequest  = transport.OfflineSigningRequestsRequest
+	OfflineSigningRequestsResponse = transport.OfflineSigningRequestsResponse
+	ImportIssuedCARequest          = transport.ImportIssuedCARequest
+	ImportIssuedCAResponse         = transport.ImportIssuedCAResponse
+
 	// TCG CA Operations
-	IssueEKCertificateRequest   = transport.IssueEKCertificateRequest
-	IssueEKCertificateResponse  = transport.IssueEKCertificateResponse
-	IssueAKCertificateRequest   = transport.IssueAKCertificateRequest
-	IssueAKCertificateResponse  = transport.IssueAKCertificateResponse
-	SignTCGCSRRequest           = transport.SignTCGCSRRequest
-	SignTCGCSRResponse          = transport.SignTCGCSRResponse
-	EnrollDeviceRequest         = transport.EnrollDeviceRequest
-	EnrollDeviceResponse        = transport.EnrollDeviceResponse
-	IssueLAKCertificateRequest  = transport.IssueLAKCertificateRequest
-	IssueLAKCertificateResponse = transport.IssueLAKCertificateResponse
+	IssueEKCertificateRequest        = transport.IssueEKCertificateRequest
+	IssueEKCertificateResponse       = transport.IssueEKCertificateResponse
+	IssueAKCertificateRequest        = transport.IssueAKCertificateRequest
+	IssueAKCertificateResponse       = transport.IssueAKCertificateResponse
+	SignTCGCSRRequest                = transport.SignTCGCSRRequest
+	SignTCGCSRResponse               = transport.SignTCGCSRResponse
+	EnrollDeviceRequest              = transport.EnrollDeviceRequest
+	EnrollDeviceResponse             = transport.EnrollDeviceResponse
+	CompleteDeviceEnrollmentRequest  = transport.CompleteDeviceEnrollmentRequest
+	CompleteDeviceEnrollmentResponse = transport.CompleteDeviceEnrollmentResponse
+	IssueLAKCertificateRequest       = transport.IssueLAKCertificateRequest
+	IssueLAKCertificateResponse      = transport.IssueLAKCertificateResponse
 
 	// PIV Operations
 	ListPIVSlotsRequest         = transport.ListPIVSlotsRequest
@@ -636,6 +645,14 @@ type (
 	TrustRootImportRequest  = transport.TrustRootImportRequest
 	TrustRootImportResponse = transport.TrustRootImportResponse
 
+	// Crypto Policy Operations
+	CryptoPolicy           = transport.CryptoPolicy
+	CryptoPolicyRequest    = transport.CryptoPolicyRequest
+	CryptoPolicySetRequest = transport.CryptoPolicySetRequest
+	CryptoPolicyDocument   = transport.CryptoPolicyDocument
+	CryptoPolicyUse        = transport.CryptoPolicyUse
+	CryptoPolicyRetirement = transport.CryptoPolicyRetirement
+
 	// Audit Operations
 
 	// Backup Operations
@@ -654,6 +671,13 @@ type (
 	UpdateTenantEntitlementsResponse = transport.UpdateTenantEntitlementsResponse
 	UpdateTenantQuotasRequest        = transport.UpdateTenantQuotasRequest
 	UpdateTenantQuotasResponse       = transport.UpdateTenantQuotasResponse
+
+	// Device Operations (SPEC row device-share-policy)
+	PairDeviceRequest   = transport.PairDeviceRequest
+	PairDeviceResponse  = transport.PairDeviceResponse
+	DeviceShare         = transport.DeviceShare
+	DeviceRecord        = transport.DeviceRecord
+	SyncDevicesResponse = transport.SyncDevicesResponse
 
 	// Init Ceremony Operations
 	CredentialSubmitRequest    = transport.CredentialSubmitRequest

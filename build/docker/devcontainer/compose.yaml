@@ -60,7 +60,7 @@ services:
     <<: *posture
     profiles: [toolchain]
     # Offline unless the caller opts in: make docker-run gives its default
-    # `make build` a bridge, for build-xkey-local's `npm ci`.
+    # `make build` a bridge, for test-web's `npm ci`.
     network_mode: ${GO_XKMS_TOOLCHAIN_NETWORK:-none}
     image: go-xkms-toolchain:${GO_XKMS_TOOLCHAIN_TAG:-latest}
     pull_policy: never
@@ -93,6 +93,7 @@ services:
         - gomodauth
         - goproxy
         - apt_proxy
+        - npm_registry
     image: go-xkms-dev:${XKMS_IMAGE_TAG:-latest}
     # Privileged mode required for QEMU with KVM acceleration
     privileged: true
@@ -464,9 +465,18 @@ secrets:
     environment: DEVCACHE_APK_MIRROR
   apt_proxy:
     environment: DEVCACHE_APT_PROXY
+  # The npm cache for the node stage's npm fetch (go-xkms#2659), from the
+  # runner's NPM_CONFIG_REGISTRY; unset, it is empty and the fetch goes to
+  # registry.npmjs.org.
+  npm_registry:
+    environment: NPM_CONFIG_REGISTRY
   # The module cache for the tools and modules stages' fetches, as a BuildKit
   # secret: no layer or history entry keeps it, where a build argument would
-  # be recorded in history (handbook devcontainer.md §4). Unset, the file is
-  # /dev/null and the Dockerfile fetches from https://proxy.golang.org.
+  # be recorded in history (handbook devcontainer.md §4). It carries
+  # GO_BUILD_PROXY, the value the Makefile's docker builds pass as the same
+  # secret; unset, it is empty and the Dockerfile fetches from
+  # https://proxy.golang.org. An environment source, not a file: compose
+  # builds through bake, which refuses a file outside the repository (such
+  # as /dev/null) without --allow=fs.read.
   goproxy:
-    file: ${DEVCONTAINER_GOPROXY_FILE:-/dev/null}
+    environment: GO_BUILD_PROXY

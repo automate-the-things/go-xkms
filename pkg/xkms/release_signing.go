@@ -28,6 +28,7 @@ import (
 
 	"github.com/veraison/go-cose"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -160,8 +161,15 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 	if err != nil {
 		return nil, err
 	}
-	// A disabled, revoked or policy-denied key yields no signer.
+	// A disabled, revoked or policy-denied key yields no signer. The
+	// refusal is decided here, so it is recorded here, once, as a denied
+	// use; an admitted signer is charged and audited per Sign.
 	if err := s.checkKeyPolicy(ctx, k, keypolicy.OpSign); err != nil {
+		if outcome, reason, decided := keyUseDecision(err); decided {
+			if aerr := s.auditKeyUse(ctx, k, keypolicy.OpSign, keyUseVersions(k, []keyUse{{}}), outcome, reason); aerr != nil {
+				return nil, aerr
+			}
+		}
 		return nil, err
 	}
 	cur, err := k.current()
@@ -192,6 +200,7 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 	// checked to be the key Public returns.
 	signCtx := context.WithoutCancel(ctx)
 	version := k.record.Current
+	keyStore := b.Type()
 	sign := func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 		// The backend is looked up again too: a retained signer never keeps
 		// using a backend that was removed or replaced since it was obtained.
@@ -199,7 +208,9 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		if err != nil {
 			return nil, err
 		}
-		if cbName != backendName {
+		// A backend registered again under the name must be the same kind of
+		// store: the signer's KeyStore never names a store it does not use.
+		if cbName != backendName || cb.Type() != keyStore {
 			return nil, &KeyVersionMissingError{KeyID: k.keyID, Version: version}
 		}
 		use, err := s.resolveKeyOf(signCtx, cb, cbName, k.keyID, owner)
@@ -254,7 +265,7 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 		}
 		return sig, nil
 	}
-	return opaqueSigner{pub: pinned, sigAlg: cur.attrs.SignatureAlgorithm, store: cur.attrs.StoreType, backend: backendName, sign: sign}, nil
+	return opaqueSigner{pub: pinned, sigAlg: cur.attrs.SignatureAlgorithm, store: cur.attrs.StoreType, backend: backendName, keyStore: keyStore, sign: sign}, nil
 }
 
 // checkRepositorySignDigest refuses the digests XKMSService.Sign refuses: a
@@ -306,7 +317,11 @@ type opaqueSigner struct {
 	// backend is the registered name of the backend that holds the key,
 	// resolved from the binding or the default backend.
 	backend string
-	sign    func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
+	// keyStore is the store type the backend that holds the key reports
+	// (Backend.Type), not a label in the key's attributes: KeyStore hands
+	// it to pkg/image, which signs only with a KMS store's key.
+	keyStore types.StoreType
+	sign     func(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error)
 }
 
 // errOpaqueSignerUnbound is returned by an opaqueSigner with no signing
@@ -343,6 +358,19 @@ func (o opaqueSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts
 	return nil, errOpaqueSignerUnbound
 }
 
+// KeyStore returns the store type the backend holding the key reports, so
+// pkg/image (image.KMSSigner) refuses a repository key the software backend
+// holds and signs only with a TPM, PKCS#11 or cloud KMS key.
+func (o opaqueSigner) KeyStore() types.StoreType {
+	return o.keyStore
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (o opaqueSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(o.KeyStore(), o)
+}
+
 // SignsPKCS1v15 reports whether an RSA key signs PKCS#1 v1.5 when given bare
 // hash options: a backend that honours the options does, a fixed-padding one
 // only when its key is recorded as PKCS#1 v1.5. Non-RSA keys report true.
@@ -375,11 +403,23 @@ func (s *XKMSService) checkKeyPolicy(ctx context.Context, k *versionedKey, op ke
 	if store == nil {
 		return nil
 	}
-	rec, _, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+	rec, found, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
 	if err != nil {
 		return err
 	}
-	return rec.Check(callerSubject(ctx), op, 0, time.Now())
+	now := time.Now()
+	if found {
+		// Judge the record as the meter will (meterKeyUseChecked): counters
+		// a rotation moved to k's version, which keyRotated did not
+		// reconcile, move its schedule on, so a key already rotated is not
+		// refused as overdue. The copy is judged, never saved.
+		rec = rec.Clone()
+		counted := rec.Usage.Version
+		if rec.Material(k.record.Current) && rec.Usage.Version != counted && (counted != 0 || rec.Usage.Version > 1) {
+			rotationReconciled(rec, rec.Usage.Version, versionCreatedAt(k, now))
+		}
+	}
+	return rec.Check(callerSubject(ctx), op, 0, now)
 }
 
 // coseAlgorithm picks the COSE algorithm a public key signs a CoRIM with.

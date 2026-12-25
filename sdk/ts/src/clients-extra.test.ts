@@ -498,6 +498,18 @@ describe('TpmPolicyClient (named TPM policy lifecycle)', () => {
     expect(fake.calls[2]?.url).toBe(`${BASE}/api/v1/tpm/policies/boot/update`);
     expect(fake.calls[2]?.body).toEqual({ tenant_id: 't1', name: 'boot' });
 
+    // A branch update carrying extra properties (TypeScript admits them on a
+    // variable) never replaces the explicit tenant or name.
+    const smuggled = { branch: 'firmware', reference_values: 'Y29yaW0=', tenant_id: 'other', name: 'other' };
+    const branchFake = newFakeFetch({ body: {} });
+    await make(branchFake).tpmPolicies.update('boot', 't1', smuggled);
+    expect(branchFake.calls[0]?.body).toEqual({
+      tenant_id: 't1',
+      name: 'boot',
+      branch: 'firmware',
+      reference_values: 'Y29yaW0=',
+    });
+
     await c.tpmPolicies.revoke('boot');
     expect(fake.calls[3]?.method).toBe('POST');
     expect(fake.calls[3]?.url).toBe(`${BASE}/api/v1/tpm/policies/boot/revoke`);
@@ -530,6 +542,20 @@ describe('TpmPolicyClient (named TPM policy lifecycle)', () => {
     expect(fake.calls[8]?.url).toBe(`${BASE}/api/v1/tpm/policies/boot/description`);
     expect(fake.calls[8]?.body).toEqual({ tenant_id: 't1', name: 'boot', description: 'firmware' });
     expect(described.description).toBe('firmware');
+  });
+
+  it('sends the signed branch form of a PCR-policy update', async () => {
+    const fake = newFakeFetch({ body: { name: 'boot', branches: [], index: 1, approved: true, created_at: '' } });
+    const c = make(fake);
+    await c.tpmPolicies.update('boot', 't1', { branch: 'next', reference_values: 'oUQBAgME' });
+    expect(fake.calls[0]?.method).toBe('POST');
+    expect(fake.calls[0]?.url).toBe(`${BASE}/api/v1/tpm/policies/boot/update`);
+    expect(fake.calls[0]?.body).toEqual({
+      tenant_id: 't1',
+      name: 'boot',
+      branch: 'next',
+      reference_values: 'oUQBAgME',
+    });
   });
 
   it('surfaces a refused description change as an API error', async () => {

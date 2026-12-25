@@ -22,6 +22,10 @@ import (
 // tests issue are valid around it.
 var testNow = time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
 
+// testChallenge is the realm challenge of every token newParts builds:
+// the verifier's nonce the tests pass in VerifyOptions.Challenge.
+var testChallenge = bytes.Repeat([]byte{0xC1}, 64)
+
 // vendor is a test CCA vendor: a root CA and a CPAK certificate it issued.
 // Keys are generated at test time; no key material is committed.
 type vendor struct {
@@ -111,6 +115,30 @@ type tokenParts struct {
 	rems        [4][]byte
 	rpv         []byte
 	swMeasure   []byte
+	// legacyPlatform signs the legacy platform profile; noRealmProfile
+	// leaves the realm profile claim out, as the legacy realm token does.
+	// platformProfile, when set, replaces the platform profile claim.
+	legacyPlatform  bool
+	noRealmProfile  bool
+	platformProfile string
+	// emptyRealmProfile sets the realm profile claim to an empty string;
+	// nullRealmProfile sets it to CBOR null; undefinedRealmProfile sets
+	// it to CBOR undefined.
+	emptyRealmProfile     bool
+	nullRealmProfile      bool
+	undefinedRealmProfile bool
+	// rawRAK carries the RAK as the raw uncompressed P-384 point the
+	// legacy realm token carries, not as a COSE_Key.
+	rawRAK bool
+	// rakClaim, when set, replaces the RAK claim's bytes (and the hash
+	// the platform challenge binds), so a malformed RAK reaches parsing.
+	rakClaim []byte
+	// textLabels adds a claim with a text label to both claims maps, as
+	// a token may carry claims this package does not read.
+	textLabels bool
+	// lifecycle, when set, replaces the secured (0x3000) platform
+	// security lifecycle claim.
+	lifecycle *uint64
 }
 
 func newParts(v *vendor, t *testing.T) *tokenParts {
@@ -118,7 +146,7 @@ func newParts(v *vendor, t *testing.T) *tokenParts {
 	p := &tokenParts{
 		cpak:      v.cpak,
 		rak:       mustKey(t, elliptic.P384()),
-		challenge: bytes.Repeat([]byte{0xC1}, 64),
+		challenge: testChallenge,
 		rim:       sha512Sum([]byte("realm initial measurement")),
 		rpv:       bytes.Repeat([]byte{0x50}, 64),
 		swMeasure: sha256Sum([]byte("rmm firmware")),
@@ -175,6 +203,16 @@ func sign1(t *testing.T, key *ecdsa.PrivateKey, payload any) []byte {
 func (p *tokenParts) build(t *testing.T) []byte {
 	t.Helper()
 	rakPub := coseKey(t, &p.rak.PublicKey)
+	if p.rawRAK {
+		raw, err := p.rak.PublicKey.Bytes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		rakPub = raw
+	}
+	if p.rakClaim != nil {
+		rakPub = p.rakClaim
+	}
 	bindPub := rakPub
 	if p.bindKey != nil {
 		bindPub = coseKey(t, p.bindKey)
@@ -193,6 +231,18 @@ func (p *tokenParts) build(t *testing.T) []byte {
 		claimRealmPublicKey:              rakPub,
 		claimRealmPublicKeyHashAlg:       "sha-256",
 	}
+	if p.noRealmProfile {
+		delete(realm, claimProfile)
+	}
+	if p.emptyRealmProfile {
+		realm[claimProfile] = ""
+	}
+	if p.nullRealmProfile {
+		realm[claimProfile] = nil
+	}
+	if p.undefinedRealmProfile {
+		realm[claimProfile] = cbor.RawMessage{0xf7}
+	}
 	platform := map[int]any{
 		claimProfile:                  ProfilePlatform,
 		claimChallenge:                sha256Sum(bindPub),
@@ -209,17 +259,42 @@ func (p *tokenParts) build(t *testing.T) []byte {
 		claimPlatformVerificationService: "https://verifier.example/",
 		claimPlatformHashAlgorithm:       "sha-256",
 	}
+	if p.legacyPlatform {
+		platform[claimProfile] = profilePlatformLegacy
+	}
+	if p.platformProfile != "" {
+		platform[claimProfile] = p.platformProfile
+	}
+	if p.lifecycle != nil {
+		platform[claimPlatformLifecycle] = *p.lifecycle
+	}
+	var platformPayload, realmPayload any = platform, realm
+	if p.textLabels {
+		platformPayload = withTextLabel(platform, "vendor-note", "platform")
+		realmPayload = withTextLabel(realm, "vendor-note", "realm")
+	}
 	token, err := cbor.Marshal(cbor.Tag{
 		Number: tagCCAToken,
 		Content: map[int][]byte{
-			collectionPlatform: sign1(t, p.cpak, platform),
-			collectionRealm:    sign1(t, realmSigner, realm),
+			collectionPlatform: sign1(t, p.cpak, platformPayload),
+			collectionRealm:    sign1(t, realmSigner, realmPayload),
 		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return token
+}
+
+// withTextLabel copies claims into a map that also carries a claim under
+// the text label label.
+func withTextLabel(claims map[int]any, label string, value any) map[any]any {
+	out := make(map[any]any, len(claims)+1)
+	for k, v := range claims {
+		out[k] = v
+	}
+	out[label] = value
+	return out
 }
 
 // TestVerifyYieldsRealmMeasurementAsMeasured is the row's acceptance: a CCA
@@ -252,7 +327,7 @@ func TestVerifyYieldsRealmMeasurementAsMeasured(t *testing.T) {
 func TestVerifyClassifiesEveryClaim(t *testing.T) {
 	v := newVendor(t)
 	p := newParts(v, t)
-	ev, err := Verify(p.build(t), v.options(nil))
+	ev, err := Verify(p.build(t), v.options(testChallenge))
 	if err != nil {
 		t.Fatalf("Verify: %v", err)
 	}
@@ -300,7 +375,7 @@ func TestVerifyRefusesBrokenChain(t *testing.T) {
 			name:  "CPAK certificate from another vendor root",
 			token: func(t *testing.T) []byte { return newParts(other, t).build(t) },
 			opts: func() VerifyOptions {
-				o := v.options(nil)
+				o := v.options(testChallenge)
 				o.PlatformChain = []*x509.Certificate{other.cpakCert}
 				return o
 			},
@@ -313,7 +388,7 @@ func TestVerifyRefusesBrokenChain(t *testing.T) {
 				p.cpak = mustKey(t, elliptic.P256())
 				return p.build(t)
 			},
-			opts: func() VerifyOptions { return v.options(nil) },
+			opts: func() VerifyOptions { return v.options(testChallenge) },
 			want: ErrSignature,
 		},
 		{
@@ -323,7 +398,7 @@ func TestVerifyRefusesBrokenChain(t *testing.T) {
 				p.bindKey = &mustKey(t, elliptic.P384()).PublicKey
 				return p.build(t)
 			},
-			opts: func() VerifyOptions { return v.options(nil) },
+			opts: func() VerifyOptions { return v.options(testChallenge) },
 			want: ErrRealmBinding,
 		},
 		{
@@ -333,14 +408,14 @@ func TestVerifyRefusesBrokenChain(t *testing.T) {
 				p.realmSigner = mustKey(t, elliptic.P384())
 				return p.build(t)
 			},
-			opts: func() VerifyOptions { return v.options(nil) },
+			opts: func() VerifyOptions { return v.options(testChallenge) },
 			want: ErrSignature,
 		},
 		{
 			name:  "expired CPAK certificate",
 			token: func(t *testing.T) []byte { return newParts(v, t).build(t) },
 			opts: func() VerifyOptions {
-				o := v.options(nil)
+				o := v.options(testChallenge)
 				o.Now = testNow.Add(48 * time.Hour)
 				return o
 			},
@@ -384,24 +459,140 @@ func TestVerifyRefusesMalformed(t *testing.T) {
 		"trailing data": append(append([]byte{}, good...), 0x00),
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Verify(token, v.options(nil)); !errors.Is(err, ErrMalformed) {
+			if _, err := Verify(token, v.options(testChallenge)); !errors.Is(err, ErrMalformed) {
 				t.Fatalf("Verify error = %v, want ErrMalformed", err)
 			}
 		})
 	}
 
 	t.Run("no vendor root", func(t *testing.T) {
-		o := v.options(nil)
+		o := v.options(testChallenge)
 		o.Roots = nil
 		if _, err := Verify(good, o); !errors.Is(err, ErrTrustSource) {
 			t.Fatalf("Verify error = %v, want ErrTrustSource", err)
 		}
 	})
 	t.Run("no CPAK certificate", func(t *testing.T) {
-		o := v.options(nil)
+		o := v.options(testChallenge)
 		o.PlatformChain = nil
 		if _, err := Verify(good, o); !errors.Is(err, ErrTrustSource) {
 			t.Fatalf("Verify error = %v, want ErrTrustSource", err)
 		}
 	})
+}
+
+// TestVerifyRefusesMismatchedProfiles refuses a realm token in another
+// profile than its platform token's, even when every signature verifies
+// and the legacy profile is allowed.
+func TestVerifyRefusesMismatchedProfiles(t *testing.T) {
+	v := newVendor(t)
+	cases := map[string]func(p *tokenParts){
+		"SSD platform with a 2023 realm token":               func(p *tokenParts) { p.legacyPlatform = true },
+		"2023 platform with a realm token naming no profile": func(p *tokenParts) { p.noRealmProfile = true },
+		"unknown platform profile":                           func(p *tokenParts) { p.platformProfile = "tag:arm.com,2099:cca_platform#9.0.0" },
+		"SSD realm token whose RAK is a COSE_Key, not a raw point": func(p *tokenParts) {
+			p.legacyPlatform = true
+			p.noRealmProfile = true
+		},
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			p := newParts(v, t)
+			mutate(p)
+			// AllowLegacyProfile is set so the SSD cases reach the pairing
+			// checks rather than the opt-in refusal.
+			opts := v.options(testChallenge)
+			opts.AllowLegacyProfile = true
+			ev, err := Verify(p.build(t), opts)
+			if !errors.Is(err, ErrMalformed) {
+				t.Fatalf("Verify error = %v, want ErrMalformed", err)
+			}
+			if ev != nil {
+				t.Fatalf("refused token yielded evidence %+v", ev)
+			}
+		})
+	}
+}
+
+// TestVerifyRefusesMissingChallenge: with no verifier challenge a token
+// recorded earlier would replay, so Verify refuses options without one
+// unless the caller sets SkipChallenge.
+func TestVerifyRefusesMissingChallenge(t *testing.T) {
+	v := newVendor(t)
+	token := newParts(v, t).build(t)
+	for name, challenge := range map[string][]byte{"nil": nil, "empty": {}} {
+		t.Run(name+" challenge refused", func(t *testing.T) {
+			ev, err := Verify(token, v.options(challenge))
+			if !errors.Is(err, ErrNoChallenge) {
+				t.Fatalf("Verify error = %v, want ErrNoChallenge", err)
+			}
+			if ev != nil {
+				t.Fatalf("refused token yielded evidence %+v", ev)
+			}
+		})
+	}
+	for name, challenge := range map[string][]byte{"nil": nil, "empty": {}} {
+		t.Run("SkipChallenge admits a token with a "+name+" challenge", func(t *testing.T) {
+			o := v.options(challenge)
+			o.SkipChallenge = true
+			ev, err := Verify(token, o)
+			if err != nil {
+				t.Fatalf("Verify: %v", err)
+			}
+			if ev == nil {
+				t.Fatal("Verify returned no evidence")
+			}
+			if !bytes.Equal(ev.RealmChallenge, testChallenge) {
+				t.Fatalf("realm challenge = %x, want %x", ev.RealmChallenge, testChallenge)
+			}
+		})
+	}
+	t.Run("SkipChallenge still compares a challenge that is set", func(t *testing.T) {
+		o := v.options(bytes.Repeat([]byte{0x00}, 64))
+		o.SkipChallenge = true
+		if _, err := Verify(token, o); !errors.Is(err, ErrChallenge) {
+			t.Fatalf("Verify error = %v, want ErrChallenge", err)
+		}
+	})
+}
+
+// TestVerifyAppraisesLifecycle admits only a secured platform (0x3000 to
+// 0x30ff, the low byte implementation defined) and refuses every other
+// state of the Arm CCA platform token profile.
+func TestVerifyAppraisesLifecycle(t *testing.T) {
+	v := newVendor(t)
+	cases := []struct {
+		name  string
+		state uint64
+		want  error
+	}{
+		{"unknown", 0x0000, ErrLifecycle},
+		{"assembly and test", 0x1000, ErrLifecycle},
+		{"CCA platform RoT provisioning", 0x2000, ErrLifecycle},
+		{"secured", 0x3000, nil},
+		{"secured, implementation-defined low byte", 0x30ff, nil},
+		{"first value above the secured range", 0x3100, ErrLifecycle},
+		{"non-CCA platform RoT debug", 0x4000, ErrLifecycle},
+		{"recoverable CCA platform RoT debug", 0x5003, ErrLifecycle},
+		{"decommissioned", 0x6000, ErrLifecycle},
+		{"undefined state", 0x7000, ErrLifecycle},
+		{"secured shifted out of range", 0x13000, ErrLifecycle},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newParts(v, t)
+			state := tc.state
+			p.lifecycle = &state
+			ev, err := Verify(p.build(t), v.options(testChallenge))
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Verify error = %v, want %v", err, tc.want)
+			}
+			if tc.want == nil && ev.PlatformLifecycle != state {
+				t.Fatalf("platform lifecycle = %#x, want %#x", ev.PlatformLifecycle, state)
+			}
+			if tc.want != nil && ev != nil {
+				t.Fatalf("refused token yielded evidence %+v", ev)
+			}
+		})
+	}
 }

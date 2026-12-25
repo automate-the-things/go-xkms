@@ -43,13 +43,20 @@ above it knows it is talking to an HSM.
 
 Every file in `pkg/backend/pkcs11` carries `//go:build pkcs11`
 (`Backend` binds `github.com/miekg/pkcs11`, which is cgo). Without the tag,
-`pkg/server/backend_pkcs11_stub.go` logs a warning and the backend is absent:
+`pkg/server/backend_pkcs11_stub.go` refuses a configuration that enables
+`backends.pkcs11` or sets `rng.mode: pkcs11`, so `server.New` fails ("Failed
+to create server") during start-up validation, before the backend-PIN step
+asks for a PIN the binary could not use. Every refusal wraps the one sentinel
+`server.ErrPKCS11NotCompiledIn` ("PKCS#11 backend enabled in config but not
+compiled in (use -tags pkcs11)"):
 
 ```go
-// initPKCS11Backend is a stub when PKCS#11 support is not compiled in
-func (s *Server) initPKCS11Backend() error {
-	if s.config.Backends.PKCS11 != nil && s.config.Backends.PKCS11.Enabled {
-		s.logger.Warn("PKCS#11 backend enabled in config but not compiled in (use -tags pkcs11)")
+func (s *Server) refusePKCS11NotCompiledIn() error {
+	if s.pkcs11Enabled() {
+		return &ErrBackendInit{Backend: "PKCS#11", Err: ErrPKCS11NotCompiledIn}
+	}
+	if s.config.RNG.Mode == "pkcs11" {
+		return &ErrBackendInit{Backend: "RNG PKCS#11", Err: ErrPKCS11NotCompiledIn}
 	}
 	return nil
 }

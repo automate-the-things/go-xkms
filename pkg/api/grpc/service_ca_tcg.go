@@ -15,13 +15,15 @@ package grpc
 
 import (
 	"context"
+	"errors"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	xkmsca "github.com/jeremyhahn/go-xkms/pkg/ca"
 )
 
 // grpcCAMethodIssueEK issues an Endorsement Key certificate.
@@ -29,10 +31,11 @@ type grpcCAMethodIssueEK interface {
 	IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error)
 }
 
-// grpcCAMethodIssueAK issues an Attestation Key certificate.
-type grpcCAMethodIssueAK interface {
-	IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error)
-}
+// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+// // grpcCAMethodIssueAK issues an Attestation Key certificate.
+// type grpcCAMethodIssueAK interface {
+//	IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error)
+// }
 
 // grpcCAMethodSignTCGCSR signs a TCG-CSR-IDEVID.
 type grpcCAMethodSignTCGCSR interface {
@@ -42,6 +45,10 @@ type grpcCAMethodSignTCGCSR interface {
 // grpcCAMethodEnrollDevice performs full TCG device enrollment.
 type grpcCAMethodEnrollDevice interface {
 	EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error)
+}
+
+type grpcCAMethodCompleteDeviceEnrollment interface {
+	CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error)
 }
 
 // grpcCAMethodIssueLAK issues a Local Attestation Key certificate.
@@ -56,7 +63,7 @@ func (s *Service) IssueEKCertificate(ctx context.Context, req *pb.IssueEKCertifi
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
 		return nil, err
 	}
 
@@ -89,45 +96,51 @@ func (s *Service) IssueEKCertificate(ctx context.Context, req *pb.IssueEKCertifi
 	}, nil
 }
 
-// IssueAKCertificate issues an Attestation Key certificate for a TPM.
-func (s *Service) IssueAKCertificate(ctx context.Context, req *pb.IssueAKCertificateRequest) (*pb.IssueAKCertificateResponse, error) {
-	ca := s.ca
-	if ca == nil {
-		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
-	}
-
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
-		return nil, err
-	}
-
-	if req.GetCommonName() == "" {
-		return nil, status.Error(codes.InvalidArgument, "common name is required")
-	}
-
-	if len(req.GetPublicKey()) == 0 {
-		return nil, status.Error(codes.InvalidArgument, "public key is required")
-	}
-
-	issuer, ok := ca.(grpcCAMethodIssueAK)
-	if !ok {
-		return nil, status.Error(codes.Unavailable, "CA does not support TCG operations")
-	}
-
-	resp, err := issuer.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{
-		CommonName:   req.GetCommonName(),
-		Organization: req.GetOrganization(),
-		PublicKey:    req.GetPublicKey(),
-	})
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to issue AK certificate: %v", err)
-	}
-
-	return &pb.IssueAKCertificateResponse{
-		CertificateDer: resp.CertificateDER,
-		CertificatePem: resp.CertificatePEM,
-		SerialNumber:   resp.SerialNumber,
-	}, nil
-}
+// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
+// // IssueAKCertificate issues an Attestation Key certificate for a TPM.
+// func (s *Service) IssueAKCertificate(ctx context.Context, req *pb.IssueAKCertificateRequest) (*pb.IssueAKCertificateResponse, error) {
+//	ca := s.ca
+//	if ca == nil {
+//		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
+//	}
+//
+//	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
+//		return nil, err
+//	}
+//
+//	if req.GetCommonName() == "" {
+//		return nil, status.Error(codes.InvalidArgument, "common name is required")
+//	}
+//
+//	if len(req.GetPublicKey()) == 0 {
+//		return nil, status.Error(codes.InvalidArgument, "public key is required")
+//	}
+//
+//	issuer, ok := ca.(grpcCAMethodIssueAK)
+//	if !ok {
+//		return nil, status.Error(codes.Unavailable, "CA does not support TCG operations")
+//	}
+//
+//	resp, err := issuer.IssueAKCertificate(ctx, &transport.IssueAKCertificateRequest{
+//		CommonName:   req.GetCommonName(),
+//		Organization: req.GetOrganization(),
+//		PublicKey:    req.GetPublicKey(),
+//	})
+//	if err != nil {
+//		code := codes.Internal
+//		// An AK certificate needs TPM residency proof (go-xkms#2859).
+//		if errors.Is(err, xkmsca.ErrTCGAKResidencyRequired) {
+//			code = codes.PermissionDenied
+//		}
+//		return nil, status.Errorf(code, "failed to issue AK certificate: %v", err)
+//	}
+//
+//	return &pb.IssueAKCertificateResponse{
+//		CertificateDer: resp.CertificateDER,
+//		CertificatePem: resp.CertificatePEM,
+//		SerialNumber:   resp.SerialNumber,
+//	}, nil
+// }
 
 // SignTCGCSR signs a TCG-CSR-IDEVID and returns IAK and IDevID certificates.
 func (s *Service) SignTCGCSR(ctx context.Context, req *pb.SignTCGCSRRequest) (*pb.SignTCGCSRResponse, error) {
@@ -136,7 +149,7 @@ func (s *Service) SignTCGCSR(ctx context.Context, req *pb.SignTCGCSRRequest) (*p
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
 		return nil, err
 	}
 
@@ -175,7 +188,7 @@ func (s *Service) EnrollDevice(ctx context.Context, req *pb.EnrollDeviceRequest)
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
 		return nil, err
 	}
 
@@ -202,12 +215,65 @@ func (s *Service) EnrollDevice(ctx context.Context, req *pb.EnrollDeviceRequest)
 	}
 
 	return &pb.EnrollDeviceResponse{
-		IakCertDer:      resp.IAKCertDER,
-		IdevidCertDer:   resp.IDevIDCertDER,
+		EnrollmentId:    resp.EnrollmentID,
 		CredentialBlob:  resp.CredentialBlob,
 		EncryptedSecret: resp.EncryptedSecret,
-		PlainSecret:     resp.PlainSecret,
 	}, nil
+}
+
+// CompleteDeviceEnrollment finishes a pending TCG enrollment. The CA
+// compares the activated secret with the one sealed by EnrollDevice and
+// only then issues the IAK and IDevID certificates.
+func (s *Service) CompleteDeviceEnrollment(ctx context.Context, req *pb.CompleteDeviceEnrollmentRequest) (*pb.CompleteDeviceEnrollmentResponse, error) {
+	ca := s.ca
+	if ca == nil {
+		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
+	}
+
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
+		return nil, err
+	}
+
+	if req.GetEnrollmentId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "enrollment id is required")
+	}
+
+	if len(req.GetActivatedSecret()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "activated secret is required")
+	}
+
+	completer, ok := ca.(grpcCAMethodCompleteDeviceEnrollment)
+	if !ok {
+		return nil, status.Error(codes.Unavailable, "CA does not support TCG operations")
+	}
+
+	resp, err := completer.CompleteDeviceEnrollment(ctx, &transport.CompleteDeviceEnrollmentRequest{
+		EnrollmentID:    req.GetEnrollmentId(),
+		ActivatedSecret: req.GetActivatedSecret(),
+	})
+	if err != nil {
+		return nil, status.Errorf(completeEnrollmentCode(err), "failed to complete device enrollment: %v", err)
+	}
+
+	return &pb.CompleteDeviceEnrollmentResponse{
+		IakCertDer:    resp.IAKCertDER,
+		IdevidCertDer: resp.IDevIDCertDER,
+	}, nil
+}
+
+// completeEnrollmentCode maps the enrollment sentinels to gRPC codes.
+func completeEnrollmentCode(err error) codes.Code {
+	switch {
+	case errors.Is(err, xkmsca.ErrTCGActivationSecretMismatch):
+		return codes.PermissionDenied
+	case errors.Is(err, xkmsca.ErrTCGEnrollmentNotFound),
+		errors.Is(err, xkmsca.ErrTCGEnrollmentExpired):
+		return codes.NotFound
+	case errors.Is(err, xkmsca.ErrTCGActivationSecretRequired):
+		return codes.InvalidArgument
+	default:
+		return codes.Internal
+	}
 }
 
 // IssueLAKCertificate issues a Local Attestation Key certificate in the
@@ -218,7 +284,7 @@ func (s *Service) IssueLAKCertificate(ctx context.Context, req *pb.IssueLAKCerti
 		return nil, status.Error(codes.Unavailable, ErrCANotConfigured.Error())
 	}
 
-	if err := s.authorize(ctx, auth.ResourceCerts, auth.ActionIssue, ""); err != nil {
+	if err := s.authorizePermission(ctx, qrdbsdk.PermissionCertsIssue, ""); err != nil {
 		return nil, err
 	}
 
