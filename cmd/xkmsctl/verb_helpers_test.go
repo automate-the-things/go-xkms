@@ -34,13 +34,40 @@ type verbFlag struct{ name, value string }
 func resetVerbFlags(t *testing.T, cmd *cobra.Command) {
 	t.Helper()
 	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+		f.Changed = false
+		if isRootFlag(f) {
+			return
+		}
 		if sv, ok := f.Value.(pflag.SliceValue); ok {
 			require.NoError(t, sv.Replace(nil))
 		} else {
 			require.NoError(t, f.Value.Set(f.DefValue))
 		}
-		f.Changed = false
 	})
+}
+
+// TestResetFlags_KeepTheGlobalConfig checks that resetting a command's flags
+// leaves globalConfig alone. Once a command has run through the root command,
+// its flag set also holds the root's flags, which write to globalConfig.
+func TestResetFlags_KeepTheGlobalConfig(t *testing.T) {
+	versionCmd.InheritedFlags() // merges the root's flags, as Execute does
+	require.NotNil(t, versionCmd.Flags().Lookup("key-dir"))
+
+	for name, reset := range map[string]func(*testing.T, *cobra.Command){
+		"resetVerbFlags": resetVerbFlags,
+		"resetCmdFlags":  resetCmdFlags,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := NewConfig()
+			cfg.KeyDir = t.TempDir()
+			cfg.OutputFormat = "json"
+			withGlobalConfig(t, cfg)
+
+			reset(t, versionCmd)
+			require.Equal(t, cfg.KeyDir, globalConfig.KeyDir)
+			require.Equal(t, "json", globalConfig.OutputFormat)
+		})
+	}
 }
 
 // runVerb runs cmd as cfg's operator with the given flags and arguments
