@@ -425,6 +425,10 @@ system administrator can set it:
 - A mode change is allowed only when the tenant's scope holds no objects and no
   policies other than `platform`. TPM objects cannot move between TPMs, so any
   other transition is refused with `*TPMModeChangeError{Objects}`.
+- A mode change that fails part way is recorded in the scope record, and every
+  use of the scope is refused until the mode is set again, to the new mode or
+  the old one. That finishes the removal: a resource already gone counts as
+  removed, and only the scope's own NV index is removed.
 - In `shared` and `vtpm` modes, `platform` means the tenant's own TPM's
   platform policy. For `shared` that is the physical TPM's.
 - Scoping follows the plan's model: policies and the registry are

@@ -140,6 +140,11 @@ type Scope struct {
 	// reopening the scope stores that policy revoked before it moves the
 	// counter.
 	revokePolicy string
+
+	// removing records that a mode change started to remove the scope's TPM
+	// resources, so some may be gone: nothing uses the scope until SetMode
+	// finishes the change.
+	removing bool
 }
 
 // Approval is the authority's signed approval of one policy branch, with

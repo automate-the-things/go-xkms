@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/vtpm"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -115,4 +117,266 @@ func TestService_ReportsPolicyChangesItCannotStore(t *testing.T) {
 	assert.True(t, stored.approved(), "an unstored revocation leaves the policy approved")
 	assert.Equal(t, created.Description, stored.Description)
 	assert.False(t, stored.AutoUnseal)
+}
+
+// newServiceOverFailingBlobs returns a service with f's TPM whose tenant key
+// store fails once the returned store is armed.
+func newServiceOverFailingBlobs(t *testing.T, f *fixture) (*Service, *entityFailingStore) {
+	t.Helper()
+	failing := &entityFailingStore{AtomicKVStore: qrdbsdk.NewMemoryKVStore(), entity: "tpm_blobs", ops: map[string]bool{}}
+	blobs, err := store.NewBlobStore(quietLogger, dao.NewStoreFactory(failing))
+	require.NoError(t, err)
+	f.cfg.TenantKeys = blobs
+	f.restart()
+	return f.svc, failing
+}
+
+// requireUsableScope proves tenant's scope signs policies on f's TPM.
+func requireUsableScope(t *testing.T, f *fixture, tenant string) {
+	t.Helper()
+	f.createPolicy(tenant, "boot")
+	check, err := f.svc.VerifyPolicy(f.ctx, tenant, "boot")
+	require.NoError(t, err)
+	assert.True(t, check.Approved)
+}
+
+// TestSetMode_RetryAfterTeardownFailure proves a mode change that failed part
+// way is finished by the next one: the first deletes the counter and fails on
+// the authority's blob, and the second, in the same process or after a
+// restart, and to the new mode or back to the old one, succeeds. Until then
+// the scope refuses every use.
+func TestSetMode_RetryAfterTeardownFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		restart bool
+		retry   Mode
+	}{
+		{"to the new mode", false, ModeNone},
+		{"to the new mode after a restart", true, ModeNone},
+		{"back to the old mode", false, ModeShared},
+		{"back to the old mode after a restart", true, ModeShared},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSimFixture(t)
+			_, blobs := newServiceOverFailingBlobs(t, f)
+			created, err := f.svc.EnsureScope(f.ctx, "acme", nil)
+			require.NoError(t, err)
+
+			blobs.arm("delete")
+			require.ErrorIs(t, f.svc.SetMode(f.ctx, "acme", ModeNone, nil), errStoreDown)
+			blobs.disarm("delete")
+			_, err = f.tpm.NVIndexName(tpm2.TPMHandle(created.Counter))
+			require.ErrorIs(t, err, tpm2.TPMRCHandle, "the failed change had already removed the counter")
+			if tc.restart {
+				f.restart()
+			}
+			_, err = f.svc.ScopeTPM(f.ctx, "acme")
+			require.ErrorIs(t, err, errModeChangeUnfinished)
+			_, err = f.svc.EnsureScope(f.ctx, "acme", nil)
+			require.ErrorIs(t, err, errModeChangeUnfinished)
+
+			require.NoError(t, f.svc.SetMode(f.ctx, "acme", tc.retry, nil))
+			mode, err := f.svc.Mode(f.ctx, "acme")
+			require.NoError(t, err)
+			assert.Equal(t, tc.retry, mode)
+			require.NoError(t, f.svc.SetMode(f.ctx, "acme", ModeShared, nil))
+			requireUsableScope(t, f, "acme")
+		})
+	}
+}
+
+// TestSetMode_RetryAfterEveryRemovalFailure proves the change is also
+// finished when the last steps failed: the storage key and authority are gone
+// and only the scope record is left.
+// TestSetMode_RetryAfterLeavingVTPMFails proves a change away from the vtpm
+// mode that failed part way is finished by the next one, in the same process
+// or after a restart: until then every use of the scope's vTPM is refused, the
+// new mode stops the vTPM, and the old one resumes it with its state key.
+func TestSetMode_RetryAfterLeavingVTPMFails(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		restart bool
+		retry   Mode
+	}{
+		{"to the new mode", false, ModeShared},
+		{"to the new mode after a restart", true, ModeShared},
+		{"back to the old mode", false, ModeVTPM},
+		{"back to the old mode after a restart", true, ModeVTPM},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSWTPMFixture(t)
+			_, blobs := newServiceOverFailingBlobs(t, f)
+			require.NoError(t, f.svc.SetMode(f.ctx, "acme", ModeVTPM, nil))
+			stateKey, err := f.svc.StateKey("acme")
+			require.NoError(t, err)
+
+			blobs.arm("delete")
+			require.ErrorIs(t, f.svc.SetMode(f.ctx, "acme", ModeShared, nil), errStoreDown)
+			blobs.disarm("delete")
+			if tc.restart {
+				f.restart()
+			}
+			for name, use := range map[string]func() error{
+				"EnsureScope": func() error { _, err := f.svc.EnsureScope(f.ctx, "acme", nil); return err },
+				"ScopeTPM":    func() error { _, err := f.svc.ScopeTPM(f.ctx, "acme"); return err },
+				"StartVTPM":   func() error { return f.svc.StartVTPM(f.ctx, "acme") },
+				"CreatePolicy": func() error {
+					_, err := f.svc.CreatePolicy(f.ctx, "acme", CreatePolicyRequest{Name: "boot", Branches: []Branch{PCRBranch("sha256", testPCR)}})
+					return err
+				},
+				"VerifyPolicy":    func() error { _, err := f.svc.VerifyPolicy(f.ctx, "acme", "boot"); return err },
+				"DeletePolicy":    func() error { return f.svc.DeletePolicy(f.ctx, "acme", "boot", nil) },
+				"RotateAuthority": func() error { _, err := f.svc.RotateAuthority(f.ctx, "acme"); return err },
+			} {
+				require.ErrorIs(t, use(), errModeChangeUnfinished, name)
+			}
+
+			require.NoError(t, f.svc.SetMode(f.ctx, "acme", tc.retry, nil))
+			mode, err := f.svc.Mode(f.ctx, "acme")
+			require.NoError(t, err)
+			assert.Equal(t, tc.retry, mode)
+			assert.Equal(t, tc.retry == ModeVTPM, f.svc.VTPMStatus("acme").Running)
+			kept, err := f.svc.StateKey("acme")
+			require.NoError(t, err)
+			assert.Equal(t, stateKey, kept)
+			requireUsableScope(t, f, "acme")
+		})
+	}
+}
+
+func TestSetMode_RetryAfterEveryRemovalFailure(t *testing.T) {
+	f := newSimFixture(t)
+	svc, records := newServiceOverFailingStore(t, f, scopeEntityType)
+	ctx := context.Background()
+	_, err := svc.EnsureScope(ctx, "acme", nil)
+	require.NoError(t, err)
+
+	records.arm("delete")
+	requireStoreOp(t, svc.SetMode(ctx, "acme", ModeNone, nil), "delete")
+	records.disarm("delete")
+
+	require.NoError(t, svc.SetMode(ctx, "acme", ModeNone, nil))
+	mode, err := svc.Mode(ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, ModeNone, mode)
+}
+
+// TestSetMode_RetryKeepsAnotherScopesIndex proves a repeated mode change does
+// not delete the NV index another tenant's scope was given after the first
+// one freed it, whether that index is a counter or a policy index.
+func TestSetMode_RetryKeepsAnotherScopesIndex(t *testing.T) {
+	f := newSimFixture(t)
+	_, blobs := newServiceOverFailingBlobs(t, f)
+	acme, err := f.svc.EnsureScope(f.ctx, "acme", nil)
+	require.NoError(t, err)
+	hooli, err := f.svc.EnsureScope(f.ctx, "hooli", nil)
+	require.NoError(t, err)
+
+	blobs.arm("delete")
+	require.ErrorIs(t, f.svc.SetMode(f.ctx, "acme", ModeNone, nil), errStoreDown)
+	require.ErrorIs(t, f.svc.SetMode(f.ctx, "hooli", ModeNone, nil), errStoreDown)
+	blobs.disarm("delete")
+
+	globex, err := f.svc.EnsureScope(f.ctx, "globex", nil)
+	require.NoError(t, err)
+	policy := f.createPolicy("globex", "boot")
+	require.ElementsMatch(t, []uint32{acme.Counter, hooli.Counter}, []uint32{globex.Counter, policy.Index},
+		"globex was given both freed indices")
+	before, err := f.tpm.ReadCounter(tpm2.TPMHandle(globex.Counter))
+	require.NoError(t, err)
+
+	require.NoError(t, f.svc.SetMode(f.ctx, "acme", ModeNone, nil))
+	require.NoError(t, f.svc.SetMode(f.ctx, "hooli", ModeNone, nil))
+	after, err := f.tpm.ReadCounter(tpm2.TPMHandle(globex.Counter))
+	require.NoError(t, err, "the other scope's counter is kept")
+	assert.Equal(t, before, after)
+	check, err := f.svc.VerifyPolicy(f.ctx, "globex", "boot")
+	require.NoError(t, err)
+	assert.True(t, check.Approved)
+	f.restart()
+	require.NoError(t, f.sign("globex", f.createKey("globex", "signer", "boot", nil)))
+}
+
+// TestSetMode_RefusedOwnerAuthKeepsTheScope proves a mode change that removed
+// nothing, here for a wrong owner auth, leaves the scope in use.
+func TestSetMode_RefusedOwnerAuthKeepsTheScope(t *testing.T) {
+	f := newSimFixture(t)
+	_, err := f.svc.EnsureScope(f.ctx, "acme", nil)
+	require.NoError(t, err)
+
+	var tpmErr *TPMError
+	require.ErrorAs(t, f.svc.SetMode(f.ctx, "acme", ModeNone, []byte("wrong")), &tpmErr)
+	requireUsableScope(t, f, "acme")
+	mode, err := f.svc.Mode(f.ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, ModeShared, mode)
+}
+
+// TestSetMode_RemovesAScopeWhoseCounterIsGone proves a scope a failed mode
+// change left without its counter, and without a record of that change, is
+// removed by the next one.
+func TestSetMode_RemovesAScopeWhoseCounterIsGone(t *testing.T) {
+	f := newSimFixture(t)
+	scope, err := f.svc.EnsureScope(f.ctx, "acme", nil)
+	require.NoError(t, err)
+	require.NoError(t, f.tpm.UndefineNVIndex(tpm2.TPMHandle(scope.Counter), nil))
+	f.restart()
+
+	require.NoError(t, f.svc.SetMode(f.ctx, "acme", ModeNone, nil))
+	require.NoError(t, f.svc.SetMode(f.ctx, "acme", ModeShared, nil))
+	requireUsableScope(t, f, "acme")
+}
+
+// TestCreatePolicy_AutoUnsealFailureLeavesNoRecord proves a create that fails
+// while it moves the auto-unseal mark leaves neither the policy's record nor
+// its NV index, so it can be repeated.
+func TestCreatePolicy_AutoUnsealFailureLeavesNoRecord(t *testing.T) {
+	f := newSimFixture(t)
+	svc, records := newServiceOverFailingStore(t, f, policyEntityType)
+	ctx := context.Background()
+	_, err := svc.EnsureScope(ctx, "acme", nil)
+	require.NoError(t, err)
+	free, err := f.tpm.FindFreeNVIndex(pkgtpm2.NVOwnerIndexFirst, pkgtpm2.NVOwnerIndexLast)
+	require.NoError(t, err)
+	request := CreatePolicyRequest{Name: "boot", Branches: []Branch{PCRBranch("sha256", testPCR)}, AutoUnseal: true}
+
+	records.arm("list")
+	_, err = svc.CreatePolicy(ctx, "acme", request)
+	require.ErrorIs(t, err, errStoreDown)
+	records.disarm("list")
+
+	_, err = svc.Policy(ctx, "acme", "boot")
+	require.ErrorIs(t, err, ErrPolicyNotFound)
+	after, err := f.tpm.FindFreeNVIndex(pkgtpm2.NVOwnerIndexFirst, pkgtpm2.NVOwnerIndexLast)
+	require.NoError(t, err)
+	assert.Equal(t, free, after, "the policy's NV index is removed")
+	_, err = svc.CreatePolicy(ctx, "acme", request)
+	require.NoError(t, err)
+	marked, err := svc.AutoUnsealPolicy(ctx, "acme")
+	require.NoError(t, err)
+	assert.Equal(t, "boot", marked.Name)
+}
+
+// TestCreatePolicy_KeepsTheIndexOfARecordItCannotRemove proves a create whose
+// clean-up cannot delete the record keeps the NV index too, so the policy is
+// whole and DeletePolicy removes both.
+func TestCreatePolicy_KeepsTheIndexOfARecordItCannotRemove(t *testing.T) {
+	f := newSimFixture(t)
+	svc, records := newServiceOverFailingStore(t, f, policyEntityType)
+	ctx := context.Background()
+	_, err := svc.EnsureScope(ctx, "acme", nil)
+	require.NoError(t, err)
+
+	records.arm("list", "delete")
+	_, err = svc.CreatePolicy(ctx, "acme", CreatePolicyRequest{Name: "boot", Branches: []Branch{PCRBranch("sha256", testPCR)}, AutoUnseal: true})
+	require.ErrorIs(t, err, errStoreDown)
+	records.disarm("list", "delete")
+
+	p, err := svc.Policy(ctx, "acme", "boot")
+	require.NoError(t, err)
+	_, err = f.tpm.NVIndexName(tpm2.TPMHandle(p.Index))
+	require.NoError(t, err, "the stored policy still has its index")
+	require.NoError(t, svc.DeletePolicy(ctx, "acme", "boot", nil))
+	_, err = f.tpm.NVIndexName(tpm2.TPMHandle(p.Index))
+	require.ErrorIs(t, err, tpm2.TPMRCHandle)
 }
