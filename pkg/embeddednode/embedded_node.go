@@ -445,22 +445,12 @@ type EmbeddedNodeOptions struct {
 	// is used when nil.
 	AuditSink qrdbsdk.NodeAuditLogger
 
-	// ExtraServerOptions and ExtraNodeOptions are appended after the options
-	// this function derives from the resolved seal posture (TLS, additional
-	// ServiceModules, cluster tuning -- concerns specific to the caller, not
-	// to the node's on-disk identity).
+	// ExtraServerOptions and ExtraNodeOptions are appended after every option
+	// OpenEmbeddedNode derives itself: the audit sink, the factor registry
+	// and the resolved seal posture. go-qrdb applies options in order, so an
+	// extra option overrides the derived one of its kind.
 	ExtraServerOptions []qrdbserver.ServerOption
 	ExtraNodeOptions   []qrdbnode.NodeOption
-
-	// Cluster describes the topology. The zero value builds a standalone
-	// node, which is what xkmsd init and the SDK/library composition path
-	// always use (a one-shot bootstrap ceremony, or an embedded library
-	// caller, is never a cluster member).
-	Cluster ClusterOptions
-
-	// RaftMTLSResolver supplies inter-node mTLS material for a multi-node
-	// cluster. Unused (and safe to leave nil) for a standalone node.
-	RaftMTLSResolver RaftMTLSResolver
 }
 
 // OpenEmbeddedNode resolves this deployment's node-barrier seal posture,
@@ -508,10 +498,8 @@ func openEmbeddedNodeWithSeal(ctx context.Context, opts EmbeddedNodeOptions, sea
 		}
 	}
 
-	nodeOpts := append([]qrdbnode.NodeOption{qrdbnode.WithLogger(opts.Logger)}, opts.ExtraNodeOptions...)
-	serverOpts := append([]qrdbserver.ServerOption{
-		qrdbserver.WithAuditLogger(auditSink),
-	}, opts.ExtraServerOptions...)
+	nodeOpts := []qrdbnode.NodeOption{qrdbnode.WithLogger(opts.Logger)}
+	serverOpts := []qrdbserver.ServerOption{qrdbserver.WithAuditLogger(auditSink)}
 	if opts.FactorRegistry != nil {
 		serverOpts = append(serverOpts, qrdbserver.WithFactorRegistry(opts.FactorRegistry))
 	}
@@ -523,13 +511,17 @@ func openEmbeddedNodeWithSeal(ctx context.Context, opts EmbeddedNodeOptions, sea
 	nodeOpts = append(nodeOpts, sealNodeOpts...)
 	serverOpts = append(serverOpts, sealServerOpts...)
 
+	// The caller's options go last, so they override the derived ones.
+	nodeOpts = append(nodeOpts, opts.ExtraNodeOptions...)
+	serverOpts = append(serverOpts, opts.ExtraServerOptions...)
+
+	// Always standalone: a standalone node starts no cluster TLS advertiser,
+	// so the result carries nothing to stop besides the node.
 	res, err := NewNode(ctx, &NodeOptions{
-		QRDB:             qcfg,
-		Cluster:          opts.Cluster,
-		Logger:           opts.Logger,
-		ServerOptions:    serverOpts,
-		NodeOptions:      nodeOpts,
-		RaftMTLSResolver: opts.RaftMTLSResolver,
+		QRDB:          qcfg,
+		Logger:        opts.Logger,
+		ServerOptions: serverOpts,
+		NodeOptions:   nodeOpts,
 	})
 	if err != nil {
 		return nil, err

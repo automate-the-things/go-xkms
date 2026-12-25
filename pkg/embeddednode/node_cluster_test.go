@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -295,6 +296,56 @@ func TestNewNode_ClusteredPassesEveryNodeOption(t *testing.T) {
 		"node.WithRaftMTLS",
 		"node.WithKeyDeliveryDecrypter",
 	}, got)
+}
+
+// TestNewNode_FailedBuildStopsTheAdvertiser proves a node build that fails
+// after the resolver started the enrollment advertiser stops it: the caller
+// gets no NodeResult to stop it through.
+func TestNewNode_FailedBuildStopsTheAdvertiser(t *testing.T) {
+	orig := newClusteredNode
+	t.Cleanup(func() { newClusteredNode = orig })
+	newClusteredNode = func(context.Context, *qrdbsdk.DaemonConfig, map[uint64]string, []qrdbserver.ServerOption, ...qrdbnode.NodeOption) (*qrdbnode.Node, error) {
+		return nil, errOptionsRecorded
+	}
+	ca, err := qrdbdharness.NewCA(t.TempDir())
+	require.NoError(t, err)
+	port, err := qrdbdharness.ReserveTCPPort()
+	require.NoError(t, err)
+
+	var addr string
+	res, err := NewNode(t.Context(), &NodeOptions{
+		QRDB:   newTestQRDBConfig(),
+		Logger: testLogger(),
+		Cluster: ClusterOptions{
+			Enabled: true,
+			NodeID:  1,
+			Peers:   "1=10.0.0.1:9001,2=10.0.0.2:9001",
+		},
+		RaftMTLSResolver: func(context.Context, map[uint64]string) (*qrdbnode.RaftMTLSConfig, *clusterenroll.Advertiser, error) {
+			adv, advErr := clusterenroll.StartAnchorAdvertiser(ca.CertPEM, clusterenroll.AdvertiseOptions{
+				NoiseHost: "127.0.0.1",
+				NoisePort: port,
+			}, t.TempDir(), testLogger())
+			if advErr != nil {
+				return nil, nil, advErr
+			}
+			t.Cleanup(adv.Stop)
+			addr = adv.Addr()
+			conn, dialErr := net.Dial("tcp", addr)
+			if dialErr != nil {
+				return nil, nil, dialErr
+			}
+			return &qrdbnode.RaftMTLSConfig{}, adv, conn.Close()
+		},
+	})
+
+	require.ErrorIs(t, err, errOptionsRecorded)
+	assert.Nil(t, res)
+	conn, err := net.Dial("tcp", addr)
+	if err == nil {
+		_ = conn.Close()
+	}
+	assert.Error(t, err, "the advertiser must not outlive the failed build")
 }
 
 // clusterFormationBudget bounds how long the three-replica cluster below may
