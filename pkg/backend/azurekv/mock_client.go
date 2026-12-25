@@ -1021,8 +1021,7 @@ func (m *MockSecretsClient) SetSecret(ctx context.Context, name string, params a
 }
 
 // GetSecret retrieves a secret from the mock vault. A name with no stored
-// entry returns a "not found" error, mirroring how MockKeyVaultClient.GetKey
-// reports a missing key.
+// entry returns the 404 that Azure Key Vault answers.
 func (m *MockSecretsClient) GetSecret(ctx context.Context, name, version string, options *azsecrets.GetSecretOptions) (azsecrets.GetSecretResponse, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -1033,7 +1032,7 @@ func (m *MockSecretsClient) GetSecret(ctx context.Context, name, version string,
 
 	value, exists := m.secrets[name]
 	if !exists {
-		return azsecrets.GetSecretResponse{}, &errs.Message{Msg: fmt.Sprintf("secret not found: %s", name)}
+		return azsecrets.GetSecretResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "SecretNotFound"}
 	}
 
 	return azsecrets.GetSecretResponse{

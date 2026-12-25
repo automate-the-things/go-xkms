@@ -21,10 +21,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -119,6 +122,9 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 }
 
 // GetSymmetricKey retrieves an existing symmetric key from Azure Key Vault.
+// It returns backend.ErrKeyNotFound only when neither the key's record nor a
+// secret of its name exists: a caller may generate the key on that answer,
+// and generating it replaces the secret.
 func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
 	if attrs == nil {
 		return nil, &errs.Message{Msg: "attributes cannot be nil"}
@@ -126,8 +132,11 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 
 	// Check if metadata exists
 	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, b.missingRecordError(ctx, attrs.CN)
+	}
 	if err != nil {
-		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+		return nil, &errs.Wrapped{Msg: "failed to read key metadata", Err: err}
 	}
 
 	// Extract metadata
@@ -152,6 +161,25 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 		attrs:     attrs,
 		keyData:   keyBytes,
 	}, nil
+}
+
+// missingRecordError says why name, a key without a record, cannot be used:
+// backend.ErrKeyNotFound when Azure Key Vault has no secret of that name
+// either. A secret that is still there, as after Delete, may hold the key
+// that existing ciphertext needs.
+func (b *Backend) missingRecordError(ctx context.Context, name string) error {
+	if err := b.initSecretsClient(ctx); err != nil {
+		return err
+	}
+	_, err := b.secretsClient.GetSecret(ctx, name, "", nil)
+	if err == nil {
+		return &errs.Message{Msg: fmt.Sprintf("key %s has no record, but its secret is still in Azure Key Vault", name)}
+	}
+	var respErr *azcore.ResponseError
+	if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
+		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: name}
+	}
+	return &errs.Wrapped{Msg: "failed to look for the key's secret", Err: err}
 }
 
 // SymmetricEncrypter returns an encrypter/decrypter for symmetric operations.

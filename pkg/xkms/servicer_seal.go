@@ -172,6 +172,7 @@ func (s *XKMSService) sealingKey(ctx context.Context, b Backend, backendName, te
 		if err != nil {
 			return nil, nil, err
 		}
+		k.nameDefaultSealingAlgorithm()
 		return k, nil, nil
 	}
 	kp := b.KeyProvider()
@@ -190,8 +191,22 @@ func (s *XKMSService) sealingKey(ctx context.Context, b Backend, backendName, te
 	if err != nil {
 		return nil, nil, err
 	}
-	k.unlistedSymmetric = defaults.SymmetricAlgorithm
+	k.nameDefaultSealingAlgorithm()
 	return k, nil, nil
+}
+
+// nameDefaultSealingAlgorithm gives k the algorithm its backend's default
+// sealing key is created with, when k is that key: the sealer needs it, and
+// a listing may not name it (see versionedKey.unlistedSymmetric). It leaves
+// any other key as it is.
+func (k *versionedKey) nameDefaultSealingAlgorithm() {
+	kp := k.backend.KeyProvider()
+	if kp == nil {
+		return
+	}
+	if defaults := defaultSealingKeyAttributes(kp.Type()); k.keyID == defaults.CN {
+		k.unlistedSymmetric = defaults.SymmetricAlgorithm
+	}
 }
 
 // isTPM2Backend reports whether b seals TPM 2.0 keyed-hash objects.
