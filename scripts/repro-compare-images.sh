@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Scan each platform's release ELF and compare the original OCI archives.
+# --platforms prints each platform of an archive with its manifest digest.
+# --binaries searches standalone ELF files for the same builder strings.
 set -euo pipefail
 exec python3 - "$@" <<'PY'
 import filecmp
@@ -47,6 +49,13 @@ def builder_path(data):
     return None
 
 
+def builder_string(data):
+    for marker in BUILDER_STRINGS:
+        if marker in data:
+            return marker
+    return builder_path(data)
+
+
 def scan_layer(package, member, binary, subject):
     found = False
     try:
@@ -60,11 +69,8 @@ def scan_layer(package, member, binary, subject):
                     data = stream.read()
                 if not data.startswith(b"\x7fELF"):
                     raise ValueError(f"{subject}: {binary} is not an ELF binary")
-                for marker in BUILDER_STRINGS:
-                    if marker in data:
-                        raise ValueError(f"{subject}: {binary} contains builder string {marker.decode()!r}")
-                if prefix := builder_path(data):
-                    raise ValueError(f"{subject}: {binary} contains builder string {prefix.decode()!r}")
+                if marker := builder_string(data):
+                    raise ValueError(f"{subject}: {binary} contains builder string {marker.decode()!r}")
                 found = True
     except (OSError, EOFError, tarfile.TarError, zlib.error) as exc:
         raise ValueError(f"{subject}: cannot read OCI layer: {exc}") from exc
@@ -142,16 +148,29 @@ def contents(archive, binary=None):
     return files, manifests
 
 
+def scan_binaries(paths):
+    failed = False
+    for path in paths:
+        with open(path, "rb") as stream:
+            data = stream.read()
+        if data.startswith(b"\x7fELF") and (marker := builder_string(data)):
+            print(f"{path}: contains builder string {marker.decode()!r}", file=sys.stderr)
+            failed = True
+    return int(failed)
+
+
 def main():
     args = sys.argv[1:]
+    if len(args) > 1 and args[0] == "--binaries":
+        return scan_binaries(args[1:])
     if len(args) == 2 and args[0] == "--platforms":
         _, manifests = contents(args[1])
         for (os_name, arch), digest in sorted(manifests):
             print(f"{os_name}/{arch} {digest}")
         return 0
     if len(args) != 3 or args[0] not in ("xkmsd", "xkmsctl"):
-        print("Usage: repro-compare-images.sh {xkmsd|xkmsctl} first.tar second.tar | --platforms image.tar",
-              file=sys.stderr)
+        print("Usage: repro-compare-images.sh {xkmsd|xkmsctl} first.tar second.tar"
+              " | --platforms image.tar | --binaries file...", file=sys.stderr)
         return 2
     name, first, second = args
     binary = PurePosixPath("usr/local/bin", name)

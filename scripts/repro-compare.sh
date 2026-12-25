@@ -2,12 +2,14 @@
 # Compare the release assets from two independent builders, including ELF
 # binaries that must not contain builder-specific strings.
 set -euo pipefail
-exec python3 - "$@" <<'PY'
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+exec python3 - "$script_dir/repro-compare-images.sh" "$@" <<'PY'
 import argparse
 import filecmp
 import mmap
 import os
 from pathlib import Path
+import subprocess
 import sys
 
 
@@ -43,6 +45,7 @@ def builder_strings(path, markers):
 
 
 def main():
+    path_scanner = sys.argv.pop(1)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("first", type=Path)
     parser.add_argument("second", type=Path)
@@ -70,6 +73,10 @@ def main():
             for marker in builder_strings(path, args.forbid):
                 print(f"{path}: contains builder string {marker!r}", file=sys.stderr)
                 failed = True
+        # The image scan's search for the builder paths no leg names itself.
+        scan = subprocess.run(["bash", path_scanner, "--binaries", *files.values()], check=False)
+        if scan.returncode != 0:
+            failed = True
     return int(failed)
 
 
