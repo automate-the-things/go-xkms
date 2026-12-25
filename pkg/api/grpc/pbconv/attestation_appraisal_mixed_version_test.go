@@ -91,6 +91,7 @@ func TestAttestationAppraisalClient_RefusesAResultThatIgnoredTheLaunchLog(t *tes
 			c := AttestationAppraisalClient{Client: answeringClient{resp: resp}}
 			result, err := c.AppraiseAttestationQuote(ctx, withLog)
 			require.ErrorIs(t, err, ErrLaunchLogNotAppraised)
+			assert.NotContains(t, err.Error(), "predates", "a current server's result can lack the check too")
 			assert.Nil(t, result)
 
 			result, err = c.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})

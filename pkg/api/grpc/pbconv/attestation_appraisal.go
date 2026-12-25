@@ -538,8 +538,8 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
-	// A server that predates launch logs drops the field unread and
-	// answers as though none was sent; its result never judged the log.
+	// A result without a launch-log check never judged the log. A server
+	// that predates launch logs answers so: it drops the field unread.
 	if req.LaunchLog != nil && !judgedLaunchLog(resp) && !forgedBeforeLaunchLog(resp) {
 		return nil, ErrLaunchLogNotAppraised
 	}
@@ -547,10 +547,10 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 }
 
 // ErrLaunchLogNotAppraised is returned when a quote was sent with a launch
-// log and the server's result carries no launch-log check: the server did
-// not read the log, so its result proves nothing about the launches. Only a
+// log and the server's result carries no launch-log check: such a result
+// proves nothing about the launches, whatever the server's version. Only a
 // forged-quote verdict is returned without that check.
-var ErrLaunchLogNotAppraised = errors.New("pbconv: the server did not appraise the launch log; it predates launch-log appraisal")
+var ErrLaunchLogNotAppraised = errors.New("pbconv: the server's result carries no launch-log check")
 
 // launchLogResultFormatVersion is the first result format version, the one
 // launch-log appraisal shipped with: a server that writes none predates it.
