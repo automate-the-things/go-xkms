@@ -31,8 +31,8 @@ const (
 	problemApprovalDenied = "urn:trusted-ca:error:endorsement-denied"
 )
 
-// approvalStoreTimeout bounds each call of the approval store. A caller that
-// hangs up does not end one.
+// approvalStoreTimeout bounds each call of the approval store, and the lookup of
+// the approved device's configuration. A caller that hangs up does not end one.
 const approvalStoreTimeout = 5 * time.Second
 
 // errApprovalUnknown reports an approval of which nobody can tell whether it
@@ -43,10 +43,13 @@ var errApprovalUnknown = errors.New("it is unknown whether the approval was stor
 // is no approvalReader.
 var errNoApprovalRead = errors.New("the store has no read")
 
+// errAnotherApproval is a read back that finds another approval of the EK.
+var errAnotherApproval = errors.New("the EK has another approval")
+
 // EndorsementApprovalStore keeps the approvals endorse-01 finalize takes
 // (endorsement.ApprovalStore). When Put fails without an answer, the approval
 // is read back with the store's ApprovalFor (as endorsement.ApprovalStore has
-// it); of a store without one the outcome stays unknown.
+// it). Only finding it there settles the outcome: it is stored.
 type EndorsementApprovalStore interface {
 	Put(ctx context.Context, a endorsement.Approval) error
 }
@@ -99,8 +102,9 @@ func (h *TenantHandlers) WithEndorsementApprovalHooks(hooks *endorsement.Approva
 }
 
 // WithAuditLogger sets the audit trail endorsement approvals are recorded in,
-// naming the approver. An approval is recorded before it is stored, and one
-// that cannot be recorded is not stored. Without a logger they are not audited.
+// naming the approver. An approval is recorded, and the logger flushed, before
+// it is stored, and one that cannot be recorded is not stored. Without a logger
+// they are not audited.
 func (h *TenantHandlers) WithAuditLogger(logger audit.AuditLogger) *TenantHandlers {
 	h.auditLog = logger
 	return h
@@ -166,7 +170,8 @@ func (h *TenantHandlers) ApproveTenantEndorsement(w http.ResponseWriter, r *http
 		return
 	}
 
-	// The approval is recorded before it is stored, so none stands unaudited.
+	// The record is on disk before the approval is stored, so none stands
+	// unaudited.
 	// A caller that hangs up stops neither the records, the store, nor the
 	// host's event.
 	kept := context.WithoutCancel(r.Context())
@@ -204,10 +209,12 @@ func (h *TenantHandlers) ApproveTenantEndorsement(w http.ResponseWriter, r *http
 	})
 }
 
-// storeApproval stores approval; nil means it is stored. When Put fails
-// without telling whether it wrote, the approval is read back, and an error
-// that then is not errApprovalUnknown means it is not stored:
-// endorsement.ErrApprovalExists when the EK has another approval, else Put's.
+// storeApproval stores approval; nil means it is stored. The error is Put's
+// when Put says that it did not write: endorsement.ErrApprovalExists when the
+// EK has an approval, or qrdbsdk.ErrKVNotApplied. When Put fails without
+// telling, the approval is read back, and unless it is found the error is
+// errApprovalUnknown: an endorse-01 order may have consumed it meanwhile, and
+// another approval of the EK may have been stored after that.
 func (h *TenantHandlers) storeApproval(ctx context.Context, approval endorsement.Approval) error {
 	putCtx, cancelPut := context.WithTimeout(ctx, approvalStoreTimeout)
 	defer cancelPut()
@@ -223,13 +230,11 @@ func (h *TenantHandlers) storeApproval(ctx context.Context, approval endorsement
 	readCtx, cancelRead := context.WithTimeout(ctx, approvalStoreTimeout)
 	defer cancelRead()
 	stored, readErr := reader.ApprovalFor(readCtx, approval.Tenant, approval.EKSHA256)
-	switch {
-	case errors.Is(readErr, endorsement.ErrNoApproval):
-		return putErr
-	case readErr != nil:
+	if readErr != nil {
 		return approvalUnknown(putErr, readErr)
-	case !sameApproval(*stored, approval):
-		return fmt.Errorf("%w (the store failed: %w)", endorsement.ErrApprovalExists, putErr)
+	}
+	if !sameApproval(*stored, approval) {
+		return approvalUnknown(putErr, errAnotherApproval)
 	}
 	h.logger.Warn("the store failed, but the endorsement approval is stored",
 		slog.String("tenant", approval.Tenant), slog.String("error", putErr.Error()))
@@ -296,7 +301,8 @@ func (h *TenantHandlers) writeApprovalRefused(w http.ResponseWriter, approval en
 
 // auditApproval records approval with its approver as the actor: as a success
 // before it is stored, and as a failure with storeErr as the reason when it
-// then was not, or when that is unknown.
+// then was not, or when that is unknown. It returns once the record is on disk:
+// the logger may only have queued it, so it is flushed.
 func (h *TenantHandlers) auditApproval(ctx context.Context, approval endorsement.Approval, storeErr error) error {
 	if h.auditLog == nil {
 		return nil
@@ -314,9 +320,12 @@ func (h *TenantHandlers) auditApproval(ctx context.Context, approval endorsement
 		result = audit.ResultFailure
 		details["reason"] = storeErr.Error()
 	}
-	return audit.HandleWriteFailure(h.logger, audit.EventEndorsementApproved,
-		h.auditLog.LogWithContext(ctx, audit.EventEndorsementApproved,
-			"admin:"+approval.Principal, "endorsement:"+ek, "approve", result, details))
+	err := h.auditLog.LogWithContext(ctx, audit.EventEndorsementApproved,
+		"admin:"+approval.Principal, "endorsement:"+ek, "approve", result, details)
+	if err == nil {
+		err = h.auditLog.Flush()
+	}
+	return audit.HandleWriteFailure(h.logger, audit.EventEndorsementApproved, err)
 }
 
 // notifyApproval tells the host's observers of the stored approval, with the
@@ -344,6 +353,8 @@ func (h *TenantHandlers) approvedConfiguration(ctx context.Context, shown endors
 	if err != nil {
 		return nil, fmt.Errorf("parse the approved EK: %w", err)
 	}
+	ctx, cancel := context.WithTimeout(ctx, approvalStoreTimeout)
+	defer cancel()
 	cfg, err := h.deviceConfigurations.Lookup(ctx, tenant, ek, shown.MAC)
 	if errors.Is(err, deviceconfig.ErrNoConfiguration) {
 		return nil, nil

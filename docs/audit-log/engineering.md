@@ -131,11 +131,14 @@ unaudited (`pkg/ca/audit.go`'s `CA.emitAudit`; the attestation gate in
 - Endorsement approvals — `ENDORSEMENT_APPROVED` (an approval made with
   `POST /api/v1/tenants/{id}/endorsements`, `TenantHandlers.auditApproval` in
   `pkg/acme/admin/tenant_endorsement.go`), with the approver as the actor. The
-  record is written before the approval is stored; when it cannot be written
-  the route answers 500 and stores nothing. When the store then fails or
-  already holds an approval of the EK, a second record has the result
+  record is on disk before the approval is stored (`FileAuditLogger.Flush`);
+  when it cannot be written the route answers 500 and stores nothing. `Flush`
+  also returns the error of a queued event that failed to be written before the
+  call, or of a failed sync, and keeps returning it: after one lost event no
+  approval is stored until the process restarts. When the store then refuses the
+  approval, or already holds one of the EK, a second record has the result
   `failure` and the reason. When the store fails without telling whether it
-  wrote and the approval cannot be read back either, that second record's
+  wrote and the approval is not found on reading it back, that second record's
   reason says that it is unknown whether the approval was stored.
 - `pkg/fido2/authenticator` — `OpFIDO2CredentialCreated`
   (`storeCredentialWithPolicy`, the single persist path both `MakeCredential`
