@@ -492,6 +492,7 @@ func (s *Server) waitForClusterLeader() error {
 // stopQRDBNode closes the hosted qrdb node and clears the references. It is
 // idempotent; a nil node is silently skipped.
 func (s *Server) stopQRDBNode() error {
+	s.stopRaftClusterAdvertiser()
 	node := s.qrdbNode
 	if node == nil {
 		return nil
@@ -522,6 +523,23 @@ func (s *Server) stopQRDBNode() error {
 		}
 	}
 	return nil
+}
+
+// stopRaftClusterAdvertiser stops the cluster TLS advertiser the first node of
+// a cluster runs. The advertiser is claimed under the lock, so it is stopped
+// once however many callers tear the server down. A boot that fails after the
+// node opened reaches it through closeQRDBStorage, and Shutdown calls it
+// directly.
+func (s *Server) stopRaftClusterAdvertiser() {
+	s.mu.Lock()
+	adv := s.raftClusterAdvertiser
+	s.raftClusterAdvertiser = nil
+	s.mu.Unlock()
+	if adv == nil {
+		return
+	}
+	s.logger.Info("Stopping Raft cluster-TLS advertiser...")
+	adv.Stop()
 }
 
 // qrdbNodeContext returns the context the embedded qrdb node is built

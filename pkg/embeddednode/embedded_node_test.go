@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/stretchr/testify/assert"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/factor"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 )
 
 // testLogger returns a logger that discards output, matching the other
@@ -271,6 +273,68 @@ func TestOpenEmbeddedNode_ExtraNodeAndServerOptionsApplied(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, node)
 	defer func() { _ = node.Close() }()
+}
+
+// TestOpenEmbeddedNode_ExtraOptionsWin proves a caller's extra option
+// overrides the one derived from the resolved seal: the barrier is sealed
+// under the extra strategy's key, so a later open under that key alone
+// unseals it, and the resolved strategy's key does not.
+func TestOpenEmbeddedNode_ExtraOptionsWin(t *testing.T) {
+	cfg := cloudNodeSealConfig(t, seal.StrategyAWSKMS)
+	resolved := cloudNodeSealThrough(seal.StrategyAWSKMS, newKMSSealer(t))
+	extra := cloudNodeSealThrough(seal.StrategyAWSKMS, newKMSSealer(t))
+
+	node, err := openEmbeddedNodeWithSeal(context.Background(), EmbeddedNodeOptions{
+		Config:           cfg,
+		Logger:           testLogger(),
+		ExtraNodeOptions: []qrdbnode.NodeOption{qrdbnode.WithSealStrategy(extra.Strategy)},
+	}, resolved)
+	require.NoError(t, err)
+	require.False(t, node.IsSealed())
+	require.NoError(t, node.Close())
+
+	opts := EmbeddedNodeOptions{Config: cfg, Logger: testLogger()}
+	node, err = openEmbeddedNodeWithSeal(context.Background(), opts, resolved)
+	require.NoError(t, err)
+	assert.True(t, node.IsSealed(), "the resolved strategy must not have sealed the barrier")
+	require.NoError(t, node.Close())
+
+	node, err = openEmbeddedNodeWithSeal(context.Background(), opts, extra)
+	require.NoError(t, err)
+	assert.False(t, node.IsSealed(), "the extra strategy must have sealed the barrier")
+	require.NoError(t, node.Close())
+}
+
+// TestOpenEmbeddedNode_ExtraServerOptionsComeLast checks the server option
+// list at go-qrdb's constructor: go-qrdb applies options in order, so the
+// caller's extra option must follow every derived one to override it.
+func TestOpenEmbeddedNode_ExtraServerOptionsComeLast(t *testing.T) {
+	orig := newStandaloneNode
+	t.Cleanup(func() { newStandaloneNode = orig })
+	var got []string
+	newStandaloneNode = func(_ context.Context, _ *qrdbsdk.DaemonConfig, serverOpts []qrdbserver.ServerOption, _ ...qrdbnode.NodeOption) (*qrdbnode.Node, error) {
+		for _, o := range serverOpts {
+			got = append(got, optionConstructor(o))
+		}
+		return nil, errOptionsRecorded
+	}
+	registry, err := factor.NewDefaultRegistry(factor.Config{})
+	require.NoError(t, err)
+
+	_, err = openEmbeddedNodeWithSeal(context.Background(), EmbeddedNodeOptions{
+		Config:             cloudNodeSealConfig(t, seal.StrategyAWSKMS),
+		Logger:             testLogger(),
+		FactorRegistry:     registry,
+		ExtraServerOptions: []qrdbserver.ServerOption{qrdbserver.WithPINBackend(nil)},
+	}, cloudNodeSealThrough(seal.StrategyAWSKMS, newKMSSealer(t)))
+
+	require.ErrorIs(t, err, errOptionsRecorded)
+	assert.Equal(t, []string{
+		"server.WithAuditLogger",
+		"server.WithFactorRegistry",
+		"server.WithStrategyRegistry",
+		"server.WithPINBackend",
+	}, got)
 }
 
 // TestNodeSealError_ErrorAndUnwrap exercises the Error()/Unwrap() methods
