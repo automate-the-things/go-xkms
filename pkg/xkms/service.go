@@ -2146,11 +2146,12 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 		}
 
 		var digest, sig []byte
-		// Ed25519 uses pure signing (no prehashing) by default. The signer
-		// expects the raw message and crypto.Hash(0) as SignerOpts; the
-		// digest persisted for BlobCN is the raw message itself in this
-		// case, matching how signing.SignerOpts.GetDigest treats a zero Hash.
-		if attrs.KeyAlgorithm == x509.Ed25519 {
+		// Ed25519 uses pure signing (no prehashing) by default, and ML-DSA
+		// has no other form. The signer expects the raw message and
+		// crypto.Hash(0) as SignerOpts; the digest persisted for BlobCN is
+		// the raw message itself in this case, matching how
+		// signing.SignerOpts.GetDigest treats a zero Hash.
+		if attrs.KeyAlgorithm == x509.Ed25519 || isMLDSAKey(attrs, signer.Public()) {
 			digest = data
 			sig, err = signer.Sign(nil, data, crypto.Hash(0))
 		} else {
@@ -2235,14 +2236,14 @@ func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes
 		}
 	}
 
-	// Ed25519 uses pure verification (no prehashing) by default. Verify
+	// Ed25519 and ML-DSA use pure verification (no prehashing). Verify
 	// against the raw message, not a hash. A local copy carries BlobCN,
 	// IntegrityCheck and ChecksumProvider through without mutating the
 	// caller's opts.
-	if attrs.KeyAlgorithm == x509.Ed25519 {
-		edOpts := *opts
-		edOpts.Hash = crypto.Hash(0)
-		verifier := types.NewVerifier(&edOpts)
+	if attrs.KeyAlgorithm == x509.Ed25519 || isMLDSAKey(attrs, pubKey) {
+		pureOpts := *opts
+		pureOpts.Hash = crypto.Hash(0)
+		verifier := types.NewVerifier(&pureOpts)
 		return verifier.Verify(pubKey, data, signature)
 	}
 
