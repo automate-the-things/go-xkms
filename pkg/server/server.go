@@ -3290,7 +3290,7 @@ func (s *Server) start() error {
 	// config.Validate guarantees datastore.mode "standalone" + TLS) and
 	// serves the xkms capability plane through the registered
 	// ServiceModule, behind one authentication chain on every transport.
-	// QUIC is HTTP/3 on the REST port, advertised via Alt-Svc.
+	// HTTP/3 on the REST port (advertised via Alt-Svc) follows rest.http3.
 	// The loopback desktop engine is the one NodeServing() deployment
 	// that does NOT reach this node's own listeners (Config.LoopbackDesktop
 	// -- see buildXKMSQRDBConfig): it forces Protocols.REST on but serves
@@ -3301,7 +3301,7 @@ func (s *Server) start() error {
 			"grpc_port", s.config.Server.GRPCPort,
 			"mcp_port", s.config.Server.MCPPort,
 			"unix", s.config.Protocols.Unix,
-			"quic", "http3 on rest_port")
+			"rest_http3", s.config.REST.HTTP3Enabled())
 	}
 
 	// Loopback desktop engine: serve REST on the injected pre-bound
