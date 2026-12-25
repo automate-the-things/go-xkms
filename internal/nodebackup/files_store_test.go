@@ -32,7 +32,15 @@ import (
 // TestStoreOwned_CoversEveryEntryOfANodeInUse opens a standalone node on each
 // storage engine, uses the store features that write files, closes it and
 // requires that Collect finds nothing unknown and nothing of go-xkms's own.
-// It then names every storeOwned entry that no engine wrote.
+// It then names every storeOwned entry that no engine wrote, and accepts only
+// those in unseen.
+// unseen names the storeOwned entries a stopped standalone node need not have,
+// with the reason each one stays in the list.
+var unseen = map[string]string{
+	"releasing": "holds a dropped object-storage database only until its namespace is released",
+	"tenants":   "no writer found on a standalone node, and none ruled out",
+}
+
 func TestStoreOwned_CoversEveryEntryOfANodeInUse(t *testing.T) {
 	seen := map[string]bool{}
 	for _, engine := range []string{"pebble", "file", "objstore"} {
@@ -63,7 +71,9 @@ func TestStoreOwned_CoversEveryEntryOfANodeInUse(t *testing.T) {
 	}
 	for name := range storeOwned {
 		if !seen[name] {
-			t.Logf("never seen: %s", name)
+			why, explained := unseen[name]
+			assert.True(t, explained, "no engine wrote the storeOwned entry %q", name)
+			t.Logf("never seen: %s: %s", name, why)
 		}
 	}
 }
@@ -93,12 +103,13 @@ func storeNode(t *testing.T, dataDir, engine string) *qrdbnode.Node {
 	// The service identity may not drop a database, and which files a node
 	// writes does not depend on who asks.
 	daemon.Auth.Enabled = qrdbsdk.BoolPtr(false)
+	// Both the node's own store and its default database are on engine.
+	daemon.Storage.Backend = engine
 	daemon.Databases[0].Backend = engine
 	if engine == "objstore" {
-		daemon.Databases[0].Backend = "pebble"
-		db := qrdbsdk.DaemonDatabaseConfig{Name: "objects", Backend: engine}
-		db.Objstore = &qrdbsdk.DaemonObjstoreConfig{Provider: "local"}
-		daemon.Databases = append(daemon.Databases, db)
+		local := qrdbsdk.DaemonObjstoreConfig{Provider: "local"}
+		daemon.Storage.Objstore = local
+		daemon.Databases[0].Objstore = &local
 	}
 	require.NoError(t, embeddednode.ProvisionVolumePools(daemon))
 	nodeOpts, serverOpts, err := embeddednode.NodeSealOptions(seal)
@@ -106,7 +117,7 @@ func storeNode(t *testing.T, dataDir, engine string) *qrdbnode.Node {
 	// go-xkms's own default entitles a tenant to volume isolation but to no
 	// volume pool, so a volume tenant needs one named here.
 	nodeOpts = append(nodeOpts, qrdbnode.WithDefaultTenantEntitlements(&qrdbsdk.Entitlements{
-		AllowedIsolationModes:     []string{string(qrdbsdk.TenantIsolationVolume)},
+		AllowedIsolationModes:     []string{string(qrdbsdk.TenantIsolationVolume), string(qrdbsdk.TenantIsolationBarrier)},
 		AllowVolumeStorage:        true,
 		AllowSystemManagedBarrier: true,
 		AllowedVolumePools:        []string{volumePool},
@@ -122,17 +133,13 @@ func storeNode(t *testing.T, dataDir, engine string) *qrdbnode.Node {
 }
 
 // useStore creates two databases and drops one, writes a vector and creates a
-// tenant on its own volume.
+// tenant on its own volume and one behind its own barrier.
 func useStore(t *testing.T, node *qrdbnode.Node, engine string) {
 	t.Helper()
 	ctx := storeContext(t, node)
-	backend := engine
-	if engine == "objstore" {
-		backend = "pebble"
-	}
 	databases := node.Client().Database()
 	for _, name := range []string{"kept", "gone"} {
-		_, err := databases.CreateDatabase(ctx, transport.CreateDatabaseRequest{Name: name, Backend: backend})
+		_, err := databases.CreateDatabase(ctx, transport.CreateDatabaseRequest{Name: name, Backend: engine})
 		require.NoError(t, err)
 	}
 	require.NoError(t, databases.DropDatabase(ctx, "gone"))
@@ -147,7 +154,9 @@ func useStore(t *testing.T, node *qrdbnode.Node, engine string) {
 	})
 	require.NoError(t, err)
 
-	_, err = node.Services().Tenant.CreateTenant(ctx, "volume-tenant", "Volume tenant",
-		qrdbsdk.TenantIsolationVolume, qrdbsdk.WithBarrierAutoUnseal(true), testutil.NoFirstAdmin())
-	require.NoError(t, err)
+	for _, isolation := range []qrdbsdk.TenantIsolationType{qrdbsdk.TenantIsolationVolume, qrdbsdk.TenantIsolationBarrier} {
+		_, err = node.Services().Tenant.CreateTenant(ctx, string(isolation)+"-tenant", "Isolated tenant",
+			isolation, qrdbsdk.WithBarrierAutoUnseal(true), testutil.NoFirstAdmin())
+		require.NoError(t, err)
+	}
 }
