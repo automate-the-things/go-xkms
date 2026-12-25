@@ -1,0 +1,68 @@
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package pbconv
+
+import (
+	"context"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+)
+
+// answeringClient answers AppraiseAttestationQuote with resp, as a server
+// of some version would.
+type answeringClient struct {
+	pb.KeystoreServiceClient
+	resp *pb.AttestationResult
+}
+
+func (c answeringClient) AppraiseAttestationQuote(context.Context, *pb.AppraiseAttestationQuoteRequest, ...grpc.CallOption) (*pb.AttestationResult, error) {
+	return c.resp, nil
+}
+
+// A server that predates launch logs drops the log unread and answers a
+// verified result with no launch-log check: a client that sent a log
+// refuses that answer rather than take it as a judged launch, and keeps
+// accepting it for a quote sent without a log.
+func TestAttestationAppraisalClient_RefusesAResultThatIgnoredTheLaunchLog(t *testing.T) {
+	ctx := context.Background()
+	old := AttestationAppraisalClient{Client: answeringClient{resp: &pb.AttestationResult{
+		Verified: true,
+		Checks:   []*pb.AttestationAppraisalCheck{{Name: appraisal.AppraisalCheckQuote, Outcome: string(appraisal.AppraisalPass)}},
+	}}}
+	withLog := &transport.AppraiseAttestationQuoteRequest{LaunchLog: []appraisal.MeasurementLogEntry{}}
+
+	result, err := old.AppraiseAttestationQuote(ctx, withLog)
+	require.ErrorIs(t, err, ErrLaunchLogNotAppraised)
+	assert.Nil(t, result)
+
+	result, err = old.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
+	require.NoError(t, err)
+	assert.True(t, result.Verified, "a quote sent without a log reads an old server's result as before")
+
+	current := AttestationAppraisalClient{Client: answeringClient{resp: &pb.AttestationResult{
+		Checks: []*pb.AttestationAppraisalCheck{
+			{Name: appraisal.AppraisalCheckQuote, Outcome: string(appraisal.AppraisalPass)},
+			{Name: appraisal.AppraisalCheckLaunchLog, Outcome: string(appraisal.AppraisalAbsent)},
+		},
+	}}}
+	result, err = current.AppraiseAttestationQuote(ctx, withLog)
+	require.NoError(t, err)
+	assert.False(t, result.Verified)
+}

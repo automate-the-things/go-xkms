@@ -131,7 +131,9 @@ finalization `ConfirmRegisteredDevice` (`registry.go:144`) re-reads the record
 and holds the recorded alias certificate's 273 to the reference it carries
 now, through `dice.VerifyApplicationReference`, so a reference changed after
 the challenge refuses the order under `ErrDeviceNotAuthorized`. A record with
-no reference leaves the application unchecked.
+no reference passes the challenge, but finalization refuses the possession
+request (`RegisteredApplicationReference`,
+`ErrPossessionApplicationEvidenceMismatch`), so ACME issuance needs one.
 
 The ACME client mints the request for a `dice` device:
 `AttestedKey.Format` selects it (`pkg/acme/client/tpm.go`), and

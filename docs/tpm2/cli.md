@@ -1,9 +1,12 @@
 # TPM 2.0 — CLI
 
-> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-12-23
 
-`xkmsctl` has **no `tpm` command group**. The TPM is reached through whichever
-feature is using it, by selecting it as the backend or strategy:
+`xkmsctl tpm` holds TPM policies (`tpm policy`, see
+[`../tpm-policies/cli.md`](../tpm-policies/cli.md)) and their signing
+authority (`tpm authority rotate`); it has no verb that drives the TPM itself.
+The TPM is reached through whichever feature is using it, by selecting it as
+the backend or strategy:
 
 | To do this | Use | Documented in |
 |---|---|---|
@@ -21,7 +24,7 @@ and TPM state from the client side. See the xkey documentation.
 
 ## Device identity enrollment: no flags changed, the ceremony did
 
-`xkmsctl ca tcg sign` (`cmd/xkmsctl/ca_tcg.go`) is the CA side: it signs a
+`xkmsctl ca tcg sign-csr` (`cmd/xkmsctl/ca_tcg.go`) is the CA side: it signs a
 packed `TCG_CSR_IDEVID` to issue the IAK and IDevID certificates. Its flags
 are unchanged. What changed is the device side that produced the CSR: the
 `TPM2_Certify` proving the IDevID lives in the same TPM as the IAK now runs
@@ -33,7 +36,7 @@ emitting an unverifiable CSR. See `user.md`, "Identity keys".
 
 Two further changes on the device side that a CA operator will see: the
 packed CSR's first four bytes are now `01 00 01 00` (§13.1's structure
-version for an IDevID CSR) instead of `00 00 01 00` — `xkmsctl ca tcg sign`
+version for an IDevID CSR) instead of `00 00 01 00` — `xkmsctl ca tcg sign-csr`
 and the ACME `enroll-01` path accept both — and a device whose EK certificate
 is missing no longer produces a CSR at all; its `xkmsd` install stops with
 `ErrDevIDProvisionEKCert`. See `user.md`, "Provisioning either completes or
@@ -44,7 +47,7 @@ carry the `'IDEVID'` / `'IAK'` `unique` strings of TCG §7.3.1, an RSA IDevID
 names no signature scheme, and `tpm.device-string` in the server configuration
 appends the optional per-device string. All three are inputs to how the TPM
 derives the key, so a device provisioned before this release presents a
-different key to `ca tcg sign` than it did and needs its certificates
+different key to `ca tcg sign-csr` than it did and needs its certificates
 re-issued. See `user.md`, "Upgrading a device provisioned before this
 release".
 
@@ -54,7 +57,7 @@ Two things are worth confirming on any TPM deployment, because a healthy TPM, a
 simulator and a locked-out TPM all look the same until something fails:
 
 ```
-xkmsctl backends get tpm2 -o json     # is tpm2 configured, and what can it do?
+xkmsctl backends info tpm2 -o json    # is tpm2 configured, and what can it do?
 xkmsctl pin lockout -o json           # is the TPM in dictionary-attack lockout?
 ```
 
@@ -71,6 +74,6 @@ blocks rather than being refused, which looks like a hang.
 
 ## Parity coverage
 
-No verbs, so no `CommandDefinition` entries. TPM coverage rides on the features
-that use it — `key-generate-*`, `seal`, `unseal`, `can-seal`, `tls-cert` — plus
+The `tpm policy` verbs have `tpm-policy-*` `CommandDefinition` entries. Other
+TPM coverage rides on the features that use it — `key-generate-*`, `seal`, `unseal`, `can-seal`, `tls-cert` — plus
 the large simulator suite in `pkg/tpm2` and `test/integration/tpm2`.

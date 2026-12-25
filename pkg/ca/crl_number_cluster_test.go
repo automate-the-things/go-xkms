@@ -232,8 +232,10 @@ func TestGenerateCRL_StoreWithoutCompareAndSwap_FailsClosed(t *testing.T) {
 	ca := setupTestCA(t)
 	ca.revocationStore = &crlNoSwapStore{Backend: ca.revocationStore}
 
-	_, err := ca.GenerateCRL(ctx)
+	firstDER, err := ca.GenerateCRL(ctx)
 	require.NoError(t, err, "the first CRL is a create: PutIfAbsent guards it")
+	firstCRL, err := x509.ParseRevocationList(firstDER)
+	require.NoError(t, err)
 
 	_, err = ca.GenerateCRL(ctx)
 	require.ErrorIs(t, err, ErrCRLGenerationFailed)
@@ -243,7 +245,7 @@ func TestGenerateCRL_StoreWithoutCompareAndSwap_FailsClosed(t *testing.T) {
 	require.NoError(t, err)
 	rec, err := ca.getCRLBlob(ctx, issuing.SubjectKeyId)
 	require.NoError(t, err)
-	assert.Equal(t, "1", rec.Number, "the refused replacement must leave the first CRL in place")
+	assert.Equal(t, firstCRL.Number.String(), rec.Number, "the refused replacement must leave the first CRL in place")
 }
 
 // crlSwapFault fails every CRL artifact CompareAndSwap with a store error.

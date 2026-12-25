@@ -60,6 +60,9 @@ COPY --from=softhsm /build/softhsm-install/ /
 ENV GOTOOLCHAIN=auto
 ENV GOWORK=off
 ENV CGO_ENABLED=1
+# Every suite's go test builds with -trimpath, as the Makefile's exported
+# GOFLAGS do, so suite containers share Go build cache keys with lanes (#2309).
+ENV GOFLAGS=-trimpath
 
 # The suites' working_dir is /app or /workspace: both name the same tree.
 WORKDIR /app
