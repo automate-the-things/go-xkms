@@ -35,6 +35,7 @@ var (
 	NewAppraiser                = xkmsappraisal.NewAppraiser
 	WithClock                   = xkmsappraisal.WithClock
 	WithEndorsementIntermediate = xkmsappraisal.WithEndorsementIntermediate
+	WithFormats                 = xkmsappraisal.WithFormats
 	WithLaunchRegisters         = xkmsappraisal.WithLaunchRegisters
 	WithPlatformRoots           = xkmsappraisal.WithPlatformRoots
 	WithResultIssuer            = xkmsappraisal.WithResultIssuer
@@ -185,6 +186,13 @@ var (
 	LaunchMeasurementRecord = xkmsappraisal.LaunchMeasurementRecord
 	CheckIMALogAcknowledged = xkmsappraisal.CheckIMALogAcknowledged
 )
+
+// The launch log's evidence format: its name and the format registry entry
+// a host registers so an Appraiser given its own registry (WithFormats)
+// still appraises the launch log.
+const LaunchLogFormat = xkmsappraisal.LaunchLogFormat
+
+var LaunchLogEntry = xkmsappraisal.LaunchLogEntry
 
 // Attestation results recording.
 type (

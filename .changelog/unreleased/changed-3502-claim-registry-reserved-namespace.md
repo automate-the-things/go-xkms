@@ -1,0 +1,1 @@
+- **The claim registry refuses unregistered names in every class.** `claims.Check` no longer accepts a name the registry does not know as `declared`: it returns `ErrUnregistered`. The prefix `declared.` is reserved for signed declarations: `Check` refuses a name under it for every class, and a registry that names a claim under it does not load.

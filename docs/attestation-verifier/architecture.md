@@ -229,10 +229,12 @@ CSR arrives with AttestationFormat/AttestationChain/AttestationNonce set
 
   → verifyCSRAttestation                    (pkg/xkms/servicer_ca.go:306)
       attestationVerifierFor(format) — fails closed if format unconfigured
-      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring
+      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring;
+                                                   for dice also dice.Verify: P-256 device
+                                                   keys, nonce (required) and claims set
       → enforceAttestationInvariants           (servicer_ca_attestpolicy.go:76)
           builds Evidence{Format, Leaf, SubjectSPKI, ExpectedChallenge}
-          attestation.VerifyInvariants(ev)       — binding + challenge
+          attestation.VerifyInvariants(ev)       — binding to the CSR key + challenge
       → (android-key-attestation only) verifyAndroidCSRAttestation — deployment policy
 
   → issue, or refuse with a typed error
@@ -344,17 +346,21 @@ v0.49.0-alpha, which predates the move).
 - **Store.** `NewStore` (`pkg/attestation/appraisal/store.go:87`) keeps
   endorsements and reference values in the qrdb DAO database `attestation`,
   keyed by tenant. A tenant that names no record scope is `ErrInvalidTenant`.
-- **Endorsements.** An endorsement is an `ak-root` (a CA the AK certificate
-  must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
-  must verify under). They are managed with `PutEndorsement`,
-  `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:661`, `:756`, `:835`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:846`) stores a
+- **Endorsements.** An endorsement is a `reference-signer` (a CA or pinned
+  key a signed CoRIM must verify under) or a trust root of a registered
+  attestation format, such as `ak-root` (a CA the AK certificate must chain
+  to). The root kinds are the root purposes of the server's format registry
+  (`pkg/attestation/format`), read on each store, so a format registered at
+  start brings its own root kind; a root kind needs a CA certificate. They
+  are managed with `PutEndorsement`, `ListEndorsements` and
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:676`, `:796`,
+  `:875`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:886`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1004`,
-  `:1013`, `:1026`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1038`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1044`,
+  `:1053`, `:1066`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1078`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -400,7 +406,7 @@ v0.49.0-alpha, which predates the move).
   `attestation_reference_values` and `attestation_verifier`
   (`pkg/auth/permissions.go:143`, `:148`, `:153`). The SDK re-exports the
   package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
-  `NewAttestationAppraisalStore`, `:48`, `:98`).
+  `NewAttestationAppraisalStore`, `:48`, `:103`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
@@ -441,11 +447,11 @@ certificate chains to.
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
-  (`pkg/attestation/appraisal/verifier.go:176`, `:195`) verifies under that
+  (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:861`), again on
-  appraisal (`verifier.go:1891`, `host.go:162`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2139`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:901`), again on
+  appraisal (`verifier.go:1931`, `host.go:162`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2179`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -493,7 +499,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1038).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1078).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:274) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
@@ -768,8 +774,13 @@ disclosure levels and whether it is mandatory.
 - **Classes.** `measured` (recorded by a measuring root), `verified`
   (checked by the appraiser), `endorsed` (vouched for by a signer) or
   `declared` (asserted by whoever supplied it). `Check(name, class)` refuses
-  a class the claim does not allow, and accepts a name the registry does not
-  know only as `declared`.
+  a class the claim does not allow, and refuses a name the registry does not
+  know in every class, `declared` included.
+- **Reserved prefix.** Names that begin with `declared.` are reserved for
+  signed declarations (SPEC row `manifest-declarations`, #3502, not built
+  yet), which are never registry claims. A registry that names a claim under
+  the prefix is refused at load, and `Check` refuses such a name for every
+  class.
 - **Disclosure.** Each claim has a default level and a floor, the widest
   level policy may open it to, from the widest to the narrowest: `public`,
   `member`, `customer`, `party`. The floor never sits above the default.
