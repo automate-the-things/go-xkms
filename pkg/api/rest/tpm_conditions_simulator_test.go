@@ -69,7 +69,7 @@ type tpmAnswer struct {
 func newTPMConditionServers(t *testing.T) *tpmConditionServers {
 	t.Helper()
 	host := localtpmtest.OpenSimulator(t, t.TempDir(), localtpmtest.MemoryStores)
-	b, err := xkms.New(&xkms.BackendConfig{Backend: host.Policies.Backend(), CertStorage: storage.New()})
+	b, err := xkms.New(&xkms.BackendConfig{Backend: host.Backend(), CertStorage: storage.New()})
 	require.NoError(t, err)
 	svc, err := xkms.NewService(&xkms.ServiceConfig{
 		KeyUseAudit:    audittest.Discard{},
@@ -174,7 +174,7 @@ func TestTPMConditions_Lockout(t *testing.T) {
 	s := newTPMConditionServers(t)
 	sealed := s.seal(t, "pin", "", "right")
 
-	tpm := s.host.Device.TPM().Transport()
+	tpm := s.host.TPM().Transport()
 	setTries := func(tries uint32) error {
 		_, err := gotpm2.DictionaryAttackParameters{
 			AuthHandle: gotpm2.AuthHandle{Handle: gotpm2.TPMRHLockout, Auth: gotpm2.PasswordAuth(nil)},
@@ -255,7 +255,7 @@ func extendPCR(t *testing.T, host *localtpm.Host, pcr gotpm2.TPMHandle) {
 		Digests: gotpm2.TPMLDigestValues{Digests: []gotpm2.TPMTHA{{
 			HashAlg: gotpm2.TPMAlgSHA256, Digest: bytes.Repeat([]byte{1}, 32),
 		}}},
-	}.Execute(host.Device.TPM().Transport())
+	}.Execute(host.TPM().Transport())
 	require.NoError(t, err)
 }
 
@@ -282,7 +282,7 @@ func TestTPMConditions_NVSpaceExhausted(t *testing.T) {
 // smallest, and undefines them when the test ends.
 func fillNV(t *testing.T, host *localtpm.Host) {
 	t.Helper()
-	tpm := host.Device.TPM().Transport()
+	tpm := host.TPM().Transport()
 	owner := gotpm2.AuthHandle{Handle: gotpm2.TPMRHOwner, Auth: gotpm2.PasswordAuth(nil)}
 	next := gotpm2.TPMHandle(0x01900000)
 	for _, size := range []uint16{2048, 256, 32, 1} {
