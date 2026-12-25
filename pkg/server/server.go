@@ -846,6 +846,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// oracle. FIPS mode ignores the request on the same terms.
 	types.SetAllowLegacyKeyWrap(cfg.Crypto.AllowLegacyKeyWrap)
 
+	// The metrics package collects unless it is told not to. The embedded node
+	// serves requests before Start, so the switch goes off here;
+	// initializeMetrics turns it on for a server with metrics.enabled.
+	if !cfg.Metrics.Enabled {
+		metrics.Disable()
+	}
+
 	// Log the resulting posture so which algorithms this process will perform is
 	// unambiguous in the operator's logs, and name the digests when the operator
 	// has opted into the forgeable ones.
