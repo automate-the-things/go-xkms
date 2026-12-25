@@ -234,9 +234,11 @@ func (b *Backend) Capabilities() types.Capabilities {
 	// The flag feeds pkg/xkms/algorithms.go, which publishes ML-KEM-1024 as an
 	// algorithm this backend offers — but the backend implements no
 	// encapsulate or decapsulate operation at all, and types.KeyProvider
-	// defines none, so an ML-KEM key here can be generated, listed, resolved
-	// and deleted and never actually used. Advertising an algorithm the
-	// backend cannot perform is the defect; b.supportsMLKEM is retained
+	// defines none, so an ML-KEM key here could never be used.
+	// generateQuantumKey refuses to generate one for the same reason; a key
+	// already on the token can still be listed, resolved and deleted.
+	// Advertising an algorithm the backend cannot perform is the defect;
+	// b.supportsMLKEM is retained
 	// because it correctly records what the TOKEN supports, which is what a
 	// future implementation will gate on.
 	//
@@ -1077,8 +1079,8 @@ func (b *Backend) initializeToken(soPIN, userPIN string) (err error) {
 }
 
 // GenerateKey dispatches key generation to the appropriate algorithm-specific method.
-// Supports RSA, ECDSA, Ed25519, and post-quantum algorithms (ML-DSA, ML-KEM)
-// when QuantumAttributes are specified.
+// Supports RSA, ECDSA, Ed25519, and ML-DSA when QuantumAttributes are specified
+// and the token offers it. ML-KEM is refused with backend.ErrNotSupported.
 func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	// Check for quantum key generation first
 	if attrs.QuantumAttributes != nil {
@@ -1182,12 +1184,15 @@ func (f *quantumFamily) parameterSet(id []byte) string {
 }
 
 // generateQuantumKey generates a post-quantum key pair on the HSM using PKCS#11 v3.2 mechanisms.
-// It supports ML-DSA (signing) and ML-KEM (key encapsulation) algorithms. The private key
-// never leaves the HSM hardware; a wrapper type carrying the object handles is returned.
+// It supports ML-DSA (signing). The private key never leaves the HSM hardware; the
+// returned wrapper carries the object handles, implements crypto.Signer and signs on
+// the token.
 //
-// For ML-DSA the returned value implements crypto.Signer and signs on the token.
-// For ML-KEM it carries the key-encapsulation handles; signing with it is refused,
-// because C_SignInit is not defined over CKM_ML_KEM.
+// A parameter set Capabilities does not declare is refused before any call to the
+// token, with an error that is both ErrUnsupportedKeyAlgorithm and
+// backend.ErrNotSupported. That is every ML-KEM set, even on a token that lists the
+// mechanism, and every ML-DSA set the token does not report that it generates and
+// signs with.
 func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1204,15 +1209,19 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 
 	family, ok := quantumFamilyForAlgorithm(algorithm)
 	if !ok {
-		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm), Cause: backend.ErrNotSupported}
 	}
 	if !family.supported(b) {
-		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", algorithm)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", algorithm), Cause: backend.ErrNotSupported}
+	}
+	// Capabilities declares no key-encapsulation set, whatever the token lists.
+	if !family.signs {
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("%s keys are not declared by this backend", family.name), Cause: backend.ErrNotSupported}
 	}
 	// A key generated here is handed back as a signer, so only the sets the
 	// token also signs with, those Capabilities declares, are requested from it.
 	if family == quantumFamilyMLDSA && !slices.Contains(b.mldsaSets, attrs.QuantumAttributes.Algorithm) {
-		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not report support for %s", algorithm)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not report support for %s", algorithm), Cause: backend.ErrNotSupported}
 	}
 
 	id := []byte(createQuantumKeyID(attrs))
