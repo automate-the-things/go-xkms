@@ -216,6 +216,30 @@ jobs:
           trivy fs --scanners vuln,secret --severity CRITICAL,HIGH --exit-code 1 --format table \
             --skip-dirs test --skip-dirs examples --skip-dirs data --skip-dirs bin --skip-dirs build .
 
+  # go-xkms#3956: the release's FIPS build, under test. One leg runs the module
+  # the FIPS artifacts pin, one the module of the toolchain's own source tree,
+  # both with GODEBUG=fips140=only. The packages are FIPS_TEST_PKGS in the
+  # Makefile; the TPM simulator is not among them (go-xkms#23).
+  fips:
+    name: FIPS (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [v1.26.0, latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Unit tests under GODEBUG=fips140=only
+        env:
+          GOFIPS140_FIPS: ${{ matrix.module }}
+        run: make test-fips
+
   # MOVED OFF THE PUSH PATH 2026-08-21 (go-xkms #19, #61).
   #
   # This job was already ADVISORY in ci-gate -- ruled 2026-08-18 because it had
@@ -426,7 +450,7 @@ jobs:
   # never on a pull request.
   failure-issue:
     name: Failure issue
-    needs: [trivy, integration-test, scans]
+    needs: [trivy, fips, integration-test, scans]
     if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
       issues: write
