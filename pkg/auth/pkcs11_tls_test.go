@@ -31,6 +31,8 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1550,6 +1552,32 @@ func TestNewPKCS11TLSConfig_InitializeError_NoModule(t *testing.T) {
 	var tlsErr *PKCS11TLSError
 	if !errors.As(err, &tlsErr) {
 		t.Fatalf("expected *PKCS11TLSError, got %T: %v", err, err)
+	}
+}
+
+// TestNewPKCS11TLSConfig_ModulePathIsLoaded proves a module path that names no
+// file is an error about that path, not a search of an empty in-memory token.
+func TestNewPKCS11TLSConfig_ModulePathIsLoaded(t *testing.T) {
+	pkcs11module.ResetGlobalModule()
+	defer pkcs11module.ResetGlobalModule()
+
+	modulePath := filepath.Join(t.TempDir(), "no-such-module.so")
+	_, _, err := NewPKCS11TLSConfig(&PKCS11TLSConfig{
+		ModulePath: modulePath,
+		PIN:        mustSecret(t, "1234"),
+	})
+	if err == nil {
+		t.Fatal("expected an error for a module path that does not exist")
+	}
+	if !strings.Contains(err.Error(), modulePath) {
+		t.Errorf("error does not name the module path %q: %v", modulePath, err)
+	}
+	var tlsErr *PKCS11TLSError
+	if !errors.As(err, &tlsErr) {
+		t.Fatalf("expected *PKCS11TLSError, got %T: %v", err, err)
+	}
+	if tlsErr.Code != pkcs11module.CKR_FUNCTION_NOT_SUPPORTED {
+		t.Errorf("code = %s, want CKR_FUNCTION_NOT_SUPPORTED", tlsErr.Code)
 	}
 }
 

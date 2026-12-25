@@ -56,6 +56,10 @@ var (
 // PKCS11TLSConfig configures PKCS#11-backed TLS client authentication.
 type PKCS11TLSConfig struct {
 	// ModulePath is the filesystem path to the PKCS#11 shared object (e.g., libxkey11.so).
+	//
+	// Loading a shared object is not supported yet. Without Module,
+	// NewPKCS11TLSConfig refuses the path with a PKCS11TLSError whose Code is
+	// CKR_FUNCTION_NOT_SUPPORTED.
 	ModulePath string
 
 	// SlotID is the PKCS#11 slot to use (default: 0).
@@ -73,10 +77,9 @@ type PKCS11TLSConfig struct {
 	// When nil, the system root CAs are used.
 	CACerts *x509.CertPool
 
-	// Module is an optional pre-initialized PKCS#11 module instance.
-	// When set, NewPKCS11TLSConfig skips module creation and initialization,
-	// using this module directly. This enables unit testing with the in-memory
-	// store without requiring a real PKCS#11 shared object.
+	// Module is a pre-initialized PKCS#11 module instance, which
+	// NewPKCS11TLSConfig uses directly and leaves initialized. It is the only
+	// source of a token until ModulePath can be loaded.
 	Module *pkcs11module.Module
 }
 
@@ -263,13 +266,14 @@ func pssParams(key *rsa.PublicKey, opts *rsa.PSSOptions) (*pkcs11module.RSAPSSPa
 	return pkcs11module.NewRSAPSSParamsWithSaltLen(hashMechanism, uint32(salt)), nil
 }
 
-// pkcs11TLSTokenLabel labels the token of a module NewPKCS11TLSConfig creates.
+// pkcs11TLSTokenLabel labels a token initOwnedToken provisions.
 const pkcs11TLSTokenLabel = "pkcs11-tls"
 
-// initOwnedToken provisions the token of a module NewPKCS11TLSConfig created
-// itself, exactly as an operator would: C_InitToken with pin as the Security
-// Officer PIN, then C_InitPIN setting the same pin as the user PIN. It returns
-// nil on success.
+// initOwnedToken provisions the token of a module this package created itself,
+// exactly as an operator would: C_InitToken with pin as the Security Officer
+// PIN, then C_InitPIN setting the same pin as the user PIN. It returns nil on
+// success. NewPKCS11TLSConfig creates no module while it refuses a ModulePath,
+// so only tests call this.
 //
 // A token that is already initialized (the module restores a persisted one) is
 // left alone, as Config.AutoInitToken left it: C_InitToken on it would reset
@@ -302,15 +306,15 @@ func initOwnedToken(mod *pkcs11module.Module, slotID pkcs11module.SlotID, pin []
 }
 
 // NewPKCS11TLSConfig creates a tls.Config that uses a PKCS#11 token for
-// client authentication. It initializes the PKCS#11 module, opens a session,
-// authenticates, locates the certificate and matching private key, and
-// constructs a tls.Config with a PKCS#11-backed crypto.Signer.
+// client authentication. It opens a session on cfg.Module, authenticates,
+// locates the certificate and matching private key, and constructs a
+// tls.Config with a PKCS#11-backed crypto.Signer. A configuration with only a
+// ModulePath is refused: see PKCS11TLSConfig.
 //
 // The returned cleanup function must be called when the TLS config is no
-// longer needed to close the PKCS#11 session, log out, and release resources.
+// longer needed, to log out and close the PKCS#11 session.
 //
 // Per OASIS PKCS#11 specification, the function performs:
-//   - C_Initialize (via Module.Initialize)
 //   - C_OpenSession with CKF_RW_SESSION | CKF_SERIAL_SESSION
 //   - C_Login with CKU_USER
 //   - C_FindObjectsInit / C_FindObjects / C_FindObjectsFinal for certificate lookup
@@ -329,8 +333,8 @@ func NewPKCS11TLSConfig(cfg *PKCS11TLSConfig) (*tls.Config, func(), error) {
 	}
 
 	// The PIN leaves the Secret once, as a []byte held under one borrow and
-	// wiped on every path. Module.Login, InitToken and InitPIN all take the
-	// PIN as []byte, so it never becomes a string.
+	// wiped on every path. Module.Login takes the PIN as []byte, so it never
+	// becomes a string.
 	pinBuf, err := cfg.PIN.Open(context.Background())
 	if err != nil {
 		return nil, nil, err
@@ -343,68 +347,28 @@ func NewPKCS11TLSConfig(cfg *PKCS11TLSConfig) (*tls.Config, func(), error) {
 	defer secure.Wipe(pin)
 
 	mod := cfg.Module
-	moduleOwned := mod == nil
-
-	if moduleOwned {
-		// Create and initialize the PKCS#11 module.
-		moduleCfg := pkcs11module.DefaultConfig()
-		// pkcs11module.Config carries its PINs as strings, so the token
-		// is provisioned below with C_InitToken/C_InitPIN, which take
-		// []byte, rather than through Config.AutoInitToken.
-		moduleCfg.AutoInitToken = false
-		moduleCfg.TokenLabel = pkcs11TLSTokenLabel
-
-		var err error
-		mod, err = pkcs11module.New(pkcs11module.WithConfig(moduleCfg))
-		if err != nil {
-			return nil, nil, &PKCS11TLSError{Op: "New", Err: ErrPKCS11ModuleInit}
-		}
-
-		rv := mod.Initialize(moduleCfg)
-		if rv != pkcs11module.CKR_OK {
-			return nil, nil, &PKCS11TLSError{
-				Op:   "Initialize",
-				Code: rv,
-				Err:  ErrPKCS11ModuleInit,
-			}
-		}
-
-		if tlsErr := initOwnedToken(mod, pkcs11module.SlotID(cfg.SlotID), pin, pkcs11TLSTokenLabel); tlsErr != nil {
-			mod.Finalize()
-			return nil, nil, tlsErr
-		}
-	}
-
-	// Track state for cleanup on error.
-	var sessionOpened bool
-	var session pkcs11module.SessionHandle
-	slotID := pkcs11module.SlotID(cfg.SlotID)
-
-	cleanup := func() {
-		if sessionOpened {
-			mod.Logout(session)
-			mod.CloseSession(session)
-		}
-		if moduleOwned {
-			mod.Finalize()
+	if mod == nil {
+		return nil, nil, &PKCS11TLSError{
+			Op:   fmt.Sprintf("loading the shared object %q is not supported", cfg.ModulePath),
+			Code: pkcs11module.CKR_FUNCTION_NOT_SUPPORTED,
+			Err:  ErrPKCS11ModuleInit,
 		}
 	}
 
 	// Open a read-write session on the specified slot.
-	var rv pkcs11module.CK_RV
-	session, rv = mod.OpenSession(slotID,
+	session, rv := mod.OpenSession(pkcs11module.SlotID(cfg.SlotID),
 		pkcs11module.CKF_RW_SESSION|pkcs11module.CKF_SERIAL_SESSION)
 	if rv != pkcs11module.CKR_OK {
-		if moduleOwned {
-			mod.Finalize()
-		}
 		return nil, nil, &PKCS11TLSError{
 			Op:   "OpenSession",
 			Code: rv,
 			Err:  ErrPKCS11OpenSession,
 		}
 	}
-	sessionOpened = true
+	cleanup := func() {
+		mod.Logout(session)
+		mod.CloseSession(session)
+	}
 
 	// Login as normal user. CKR_USER_ALREADY_LOGGED_IN is acceptable when
 	// the caller provides a pre-authenticated module.
