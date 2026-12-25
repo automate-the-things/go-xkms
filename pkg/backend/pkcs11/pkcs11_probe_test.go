@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -126,13 +127,24 @@ var allMLDSASets = []types.QuantumAlgorithm{
 	types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87,
 }
 
-// generateMLDSA asks the backend for a key of the given parameter set.
-func generateMLDSA(b *Backend, set types.QuantumAlgorithm) error {
+// generateQuantumSet asks the backend for a key of the given parameter set.
+func generateQuantumSet(b *Backend, set types.QuantumAlgorithm) error {
 	_, err := b.GenerateKey(context.Background(), &types.KeyAttributes{
 		CN:                "probe-" + string(set),
 		QuantumAttributes: &types.QuantumAttributes{Algorithm: set},
 	})
 	return err
+}
+
+// requireUndeclaredSet checks the refusal of a parameter set the backend does
+// not declare: it names the set and matches the package's own sentinel as well
+// as the one every backend uses for an operation it does not support.
+func requireUndeclaredSet(t *testing.T, err error, set types.QuantumAlgorithm) {
+	t.Helper()
+
+	require.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
+	require.ErrorIs(t, err, backend.ErrNotSupported)
+	assert.Contains(t, err.Error(), string(set))
 }
 
 // TestGenerateKey_MLDSAFollowsDeclaredSets proves generation accepts exactly
@@ -149,15 +161,14 @@ func TestGenerateKey_MLDSAFollowsDeclaredSets(t *testing.T) {
 					mldsaSets:     []types.QuantumAlgorithm{declared},
 				}
 
-				err := generateMLDSA(b, requested)
+				err := generateQuantumSet(b, requested)
 				if requested == declared {
 					require.ErrorIs(t, err, ErrSessionPoolClosed)
 					require.NotErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
 					return
 				}
-				require.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
+				requireUndeclaredSet(t, err, requested)
 				require.NotErrorIs(t, err, ErrSessionPoolClosed, "a refused set must take no session")
-				assert.Contains(t, err.Error(), string(requested))
 			})
 		}
 	}
@@ -169,15 +180,58 @@ func TestGenerateKey_MLDSAFollowsDeclaredSets(t *testing.T) {
 func TestGenerateKey_MLDSAAsksTheTokenForItsSetOnly(t *testing.T) {
 	b := loginTo(t, provisionMLDSATokens(t, "mldsa-1312-1312")[0])
 
-	require.ErrorIs(t, generateMLDSA(b, types.QuantumAlgorithmMLDSA44), pkcs11.Error(pkcs11.CKR_MECHANISM_INVALID))
+	require.ErrorIs(t, generateQuantumSet(b, types.QuantumAlgorithmMLDSA44), pkcs11.Error(pkcs11.CKR_MECHANISM_INVALID))
 	for _, set := range allMLDSASets[1:] {
-		err := generateMLDSA(b, set)
-		require.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
-		assert.Contains(t, err.Error(), string(set))
+		requireUndeclaredSet(t, generateQuantumSet(b, set), set)
 	}
 }
 
 // poolOn opens a one-session pool on the token and closes it with the test.
+// TestGenerateKey_AcceptsExactlyWhatCapabilitiesDeclares proves the two agree
+// for every post-quantum set, on a token that reports all ML-DSA sets, some and
+// none. Each token also lists ML-KEM key generation, which is never declared. An
+// accepted set reaches C_GenerateKeyPair, which SoftHSM answers with
+// CKR_MECHANISM_INVALID.
+func TestGenerateKey_AcceptsExactlyWhatCapabilitiesDeclares(t *testing.T) {
+	tests := []struct {
+		name, label string
+		want        []types.QuantumAlgorithm
+	}{
+		{"all", "mldsa-1312-2592", allMLDSASets},
+		{"some", "mldsa-1312-1952", allMLDSASets[:2]},
+		{"none", "mldsa-1-2", nil},
+	}
+	labels := make([]string, 0, len(tests))
+	for _, tt := range tests {
+		labels = append(labels, tt.label)
+	}
+	tokens := provisionMLDSATokens(t, labels...)
+
+	for i, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := loginTo(t, tokens[i])
+			require.True(t, b.supportsMLKEM, "the token lists ML-KEM key generation")
+
+			assertDeclaredSets(t, b, tt.want...)
+			algorithms := b.Capabilities().KeyAlgorithms
+			declared := slices.Concat(algorithms.MLDSA, algorithms.MLKEM)
+			for _, set := range quantumTestAlgorithms {
+				t.Run(string(set), func(t *testing.T) {
+					err := generateQuantumSet(b, set)
+					if slices.Contains(declared, set) {
+						require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_MECHANISM_INVALID))
+						require.NotErrorIs(t, err, backend.ErrNotSupported)
+						return
+					}
+					require.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
+					require.ErrorIs(t, err, backend.ErrNotSupported)
+					require.NotErrorIs(t, err, pkcs11.Error(pkcs11.CKR_MECHANISM_INVALID))
+				})
+			}
+		})
+	}
+}
+
 func poolOn(t *testing.T, ctx *pkcs11.Ctx, token softhsmtest.Token) *SessionPool {
 	t.Helper()
 
@@ -226,7 +280,7 @@ func TestProbe_IncompleteAnswerDeclaresNothing(t *testing.T) {
 			assertDeclaredSets(t, b)
 			assert.False(t, b.supportsMLDSA)
 			for _, set := range allMLDSASets {
-				require.ErrorIs(t, generateMLDSA(b, set), ErrUnsupportedKeyAlgorithm)
+				requireUndeclaredSet(t, generateQuantumSet(b, set), set)
 			}
 		})
 	}
@@ -267,12 +321,12 @@ func TestProbe_DeclaresOnlySetsTheTokenGeneratesAndSigns(t *testing.T) {
 			assertDeclaredSets(t, b, tt.want...)
 			assert.Equal(t, len(tt.want) > 0, b.supportsMLDSA)
 			for _, set := range allMLDSASets {
-				err := generateMLDSA(b, set)
+				err := generateQuantumSet(b, set)
 				if slices.Contains(tt.want, set) {
 					require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_MECHANISM_INVALID))
 					continue
 				}
-				require.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
+				requireUndeclaredSet(t, err, set)
 			}
 		})
 	}
