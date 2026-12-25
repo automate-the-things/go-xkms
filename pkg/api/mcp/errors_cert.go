@@ -82,7 +82,7 @@ func mapCAError(err error) error {
 	// and the EK profile (go-xkms#2876).
 	if errors.Is(err, ca.ErrTCGActivationSecretMismatch) || errors.Is(err, ca.ErrTCGActivationRequired) ||
 		errors.Is(err, ca.ErrTCGAKResidencyRequired) || errors.Is(err, ca.ErrAKProfileRefused) ||
-		errors.Is(err, ca.ErrTCGEKActivationRequired) ||
+		errors.Is(err, ca.ErrEKProfileRefused) ||
 		errors.Is(err, ca.ErrPublisherProfileRefused) {
 		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
 	}

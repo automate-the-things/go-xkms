@@ -2600,7 +2600,7 @@ func (ca *CA) signCSR(ctx context.Context, csrPEM []byte, opts *SignOptions, req
 // certificates are issued only by device enrollment, which loads those
 // profiles itself and never reaches the generic paths (owner ruling 2026,
 // #3013). The tcg-ek profile is refused the same way, with
-// ErrTCGEKActivationRequired: an EK certificate is issued only by
+// ErrEKProfileRefused: an EK certificate is issued only by
 // IssueEKCertificate, which takes a completed credential activation and loads
 // the profile itself (#2876). An empty name resolves to no profile; a failed lookup is returned.
 // The provider returned is the one the caller must issue under: a second
@@ -2619,7 +2619,7 @@ func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 		return nil, ErrAKProfileRefused
 	}
 	if isEKProfileName(name) {
-		return nil, ErrTCGEKActivationRequired
+		return nil, ErrEKProfileRefused
 	}
 	if name == "" {
 		return nil, nil
@@ -2635,7 +2635,7 @@ func (ca *CA) resolveIssuanceProfile(name string) (ProfileProvider, error) {
 		return nil, ErrAKProfileRefused
 	}
 	if isEKProfileName(provider.Name()) {
-		return nil, ErrTCGEKActivationRequired
+		return nil, ErrEKProfileRefused
 	}
 	if isPublisherProfileName(provider.Name()) {
 		return nil, ErrPublisherProfileRefused

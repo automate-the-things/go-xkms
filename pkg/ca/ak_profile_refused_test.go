@@ -17,7 +17,7 @@ import (
 // device enrollment. Generic issuance refuses the tcg-ak and tcg-iak profiles
 // with ErrAKProfileRefused, whatever the case or surrounding space, and
 // whatever registry key resolves to either built-in AK provider (#3140). It
-// refuses the tcg-ek profile the same way with ErrTCGEKActivationRequired: an
+// refuses the tcg-ek profile the same way with ErrEKProfileRefused: an
 // EK certificate is issued only by IssueEKCertificate (#2876).
 
 var refusedTCGProfiles = []struct {
@@ -30,10 +30,10 @@ var refusedTCGProfiles = []struct {
 	{" tcg-iak ", ErrAKProfileRefused},
 	{akAliasName, ErrAKProfileRefused},
 	{iakAliasName, ErrAKProfileRefused},
-	{ProfileNameTCGEndorsementKey, ErrTCGEKActivationRequired},
-	{"TCG-EK", ErrTCGEKActivationRequired},
-	{" tcg-ek ", ErrTCGEKActivationRequired},
-	{ekAliasName, ErrTCGEKActivationRequired},
+	{ProfileNameTCGEndorsementKey, ErrEKProfileRefused},
+	{"TCG-EK", ErrEKProfileRefused},
+	{" tcg-ek ", ErrEKProfileRefused},
+	{ekAliasName, ErrEKProfileRefused},
 }
 
 const (

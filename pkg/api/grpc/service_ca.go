@@ -190,7 +190,7 @@ func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err err
 // isTCGKeyProfileRefusal reports whether err is the CA refusing an AK or EK
 // profile on a generic issuance path, a permanent policy refusal.
 func isTCGKeyProfileRefusal(err error) bool {
-	return errors.Is(err, ca.ErrAKProfileRefused) || errors.Is(err, ca.ErrTCGEKActivationRequired)
+	return errors.Is(err, ca.ErrAKProfileRefused) || errors.Is(err, ca.ErrEKProfileRefused)
 }
 
 // isPublisherRefusal reports whether err is the CA refusing the publisher

@@ -115,7 +115,7 @@ var caErrorStatusMap = map[error]int{
 	// only through device enrollment (owner ruling 2026, #3013, #3140).
 	ca.ErrAKProfileRefused: http.StatusForbidden,
 	// Generic issuance refuses the EK profile (go-xkms#2876).
-	ca.ErrTCGEKActivationRequired: http.StatusForbidden,
+	ca.ErrEKProfileRefused: http.StatusForbidden,
 	// Generic issuance refuses the publisher profile (publisher-identity).
 	ca.ErrPublisherProfileRefused: http.StatusForbidden,
 }

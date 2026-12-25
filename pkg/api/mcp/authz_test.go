@@ -418,9 +418,11 @@ func TestAuthorizeMethod_UnknownMethod_StillMethodNotFound(t *testing.T) {
 }
 
 // TestIssueEKTool_Removed proves a caller holding certs:issue cannot obtain
-// an EK certificate over MCP (go-xkms#2876): the
-// xkms.ca.tcg.issue-ek tool is unknown and answers -32601, while its sibling
-// xkms.ca.tcg.sign-csr on the same grant still reaches its handler.
+// an EK certificate through this package's JSON-RPC dispatcher
+// (go-xkms#2876): the xkms.ca.tcg.issue-ek method is unknown and answers
+// -32601, while its sibling xkms.ca.tcg.sign-csr on the same grant still
+// reaches its handler. What a client of the MCP port sees is tested in
+// pkg/server (TestUnifiedAPIServer_E2E_IssueEKToolRemoved).
 //
 // TCG EK Credential Profile for TPM Family 2.0, Version 2.6, §2.2: the
 // issuer of an EK credential must satisfy itself that the EK is resident in
