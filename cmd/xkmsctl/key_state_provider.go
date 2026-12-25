@@ -20,6 +20,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	client "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/statekey"
 )
 
@@ -62,21 +63,25 @@ Example OpenTofu configuration:
 			return
 		}
 		cfg := getConfig()
-		cl, err := cfg.CreateClient()
-		if err != nil {
-			handleError(&WrappedError{Sentinel: ErrCreateClientFailed, Err: err})
-			return
-		}
-		defer closeQuietly(cl)
-		ctx := context.Background()
-		if err := cl.Connect(ctx); err != nil {
-			handleError(&WrappedError{Sentinel: ErrConnectFailed, Err: err})
-			return
-		}
-		if err := serveStateKey(ctx, cl, statekey.Config{Backend: cfg.Backend, KeyID: args[0], DataKey: dataKey}, os.Stdin, os.Stdout); err != nil {
+		keyCfg := statekey.Config{Backend: cfg.Backend, KeyID: args[0], DataKey: dataKey}
+		if err := runStateKeyProvider(context.Background(), cfg, keyCfg, os.Stdin, os.Stdout); err != nil {
 			handleError(err)
 		}
 	},
+}
+
+// runStateKeyProvider answers one OpenTofu key-provider call with the go-xkms
+// client cfg names. It connects only when the input needs a key operation, so
+// refused input is reported as such also while go-xkms cannot be reached. A
+// failed connection is returned as it is, not as a refusal.
+func runStateKeyProvider(ctx context.Context, cfg *Config, keyCfg statekey.Config, in io.Reader, out io.Writer) error {
+	svc := &lazyKeyService{create: cfg.CreateClient}
+	defer closeQuietly(svc)
+	err := serveStateKey(ctx, svc, keyCfg, in, out)
+	if svc.err != nil {
+		return svc.err
+	}
+	return err
 }
 
 // serveStateKey answers one OpenTofu key-provider call and wraps a refusal
@@ -86,6 +91,66 @@ func serveStateKey(ctx context.Context, svc statekey.KeyService, cfg statekey.Co
 		return &WrappedError{Sentinel: ErrStateKeyProviderFailed, Err: err}
 	}
 	return nil
+}
+
+// lazyKeyService is a statekey.KeyService that creates and connects its
+// go-xkms client at the first key operation, once: a failed connection is not
+// tried again. It is not safe for concurrent use.
+type lazyKeyService struct {
+	create func() (client.Client, error)
+	cl     client.Client
+	err    error
+}
+
+// connected returns the connected client, or the error that connecting gave.
+func (s *lazyKeyService) connected(ctx context.Context) (client.Client, error) {
+	if s.cl != nil || s.err != nil {
+		return s.cl, s.err
+	}
+	cl, err := s.create()
+	if err != nil {
+		s.err = &WrappedError{Sentinel: ErrCreateClientFailed, Err: err}
+		return nil, s.err
+	}
+	if err := cl.Connect(ctx); err != nil {
+		closeQuietly(cl)
+		s.err = &WrappedError{Sentinel: ErrConnectFailed, Err: err}
+		return nil, s.err
+	}
+	s.cl = cl
+	return s.cl, nil
+}
+
+func (s *lazyKeyService) GetKey(ctx context.Context, backend, keyID string) (*client.GetKeyResponse, error) {
+	cl, err := s.connected(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return cl.GetKey(ctx, backend, keyID)
+}
+
+func (s *lazyKeyService) Encrypt(ctx context.Context, req *client.EncryptRequest) (*client.EncryptResponse, error) {
+	cl, err := s.connected(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return cl.Encrypt(ctx, req)
+}
+
+func (s *lazyKeyService) Decrypt(ctx context.Context, req *client.DecryptRequest) (*client.DecryptResponse, error) {
+	cl, err := s.connected(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return cl.Decrypt(ctx, req)
+}
+
+// Close closes the client when one is connected.
+func (s *lazyKeyService) Close() error {
+	if s.cl == nil {
+		return nil
+	}
+	return s.cl.Close()
 }
 
 func init() {
