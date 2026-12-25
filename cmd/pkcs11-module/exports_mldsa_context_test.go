@@ -310,8 +310,22 @@ func TestMLDSASignMessage_AdditionalContext(t *testing.T) {
 	signature, rv = signMessageParamViaC(C_SignMessage, session, other, data, mldsa65.SignatureSize)
 	assertSigned("C_SignMessage after a query under another context", "other", signature, rv)
 
+	// Nor may a collecting call that carries another message.
+	if _, rv = signMessageParamViaC(C_SignMessage, session, param, []byte("queried message"), 0); rv != module.CKR_OK {
+		t.Fatalf("C_SignMessage length query = %s, want CKR_OK", rv)
+	}
+	signature, rv = signMessageParamViaC(C_SignMessage, session, param, data, mldsa65.SignatureSize)
+	assertSigned("C_SignMessage after a query for another message", "message", signature, rv)
+
 	if rv = messageBeginViaC(C_SignMessageBegin, session, param); rv != module.CKR_OK {
 		t.Fatalf("C_SignMessageBegin = %s, want CKR_OK", rv)
+	}
+	// The message is active before its first part (v3.2 section 5.14.3).
+	if rv = messageBeginViaC(C_SignMessageBegin, session, nil); rv != module.CKR_OPERATION_ACTIVE {
+		t.Fatalf("second C_SignMessageBegin = %s, want CKR_OPERATION_ACTIVE", rv)
+	}
+	if _, rv = signMessageParamViaC(C_SignMessage, session, nil, data, mldsa65.SignatureSize); rv != module.CKR_OPERATION_ACTIVE {
+		t.Fatalf("C_SignMessage after C_SignMessageBegin = %s, want CKR_OPERATION_ACTIVE", rv)
 	}
 	signature, rv = signMessageParamViaC(C_SignMessageNext, session, nil, data, mldsa65.SignatureSize)
 	assertSigned("C_SignMessageNext", "message", signature, rv)
@@ -347,6 +361,13 @@ func TestMLDSAVerifyMessage_AdditionalContext(t *testing.T) {
 	}
 	if rv := messageBeginViaC(C_VerifyMessageBegin, session, param); rv != module.CKR_OK {
 		t.Fatalf("C_VerifyMessageBegin = %s, want CKR_OK", rv)
+	}
+	// The message is active before its first part (v3.2 section 5.16.3).
+	if rv := messageBeginViaC(C_VerifyMessageBegin, session, nil); rv != module.CKR_OPERATION_ACTIVE {
+		t.Fatalf("second C_VerifyMessageBegin = %s, want CKR_OPERATION_ACTIVE", rv)
+	}
+	if rv := verifyMessageParamViaC(C_VerifyMessage, session, nil, data, signature); rv != module.CKR_OPERATION_ACTIVE {
+		t.Fatalf("C_VerifyMessage after C_VerifyMessageBegin = %s, want CKR_OPERATION_ACTIVE", rv)
 	}
 	if rv := verifyMessageParamViaC(C_VerifyMessageNext, session, nil, data, signature); rv != module.CKR_OK {
 		t.Fatalf("C_VerifyMessageNext = %s, want CKR_OK", rv)
