@@ -131,7 +131,8 @@ unaudited (`pkg/ca/audit.go`'s `CA.emitAudit`; the attestation gate in
 - Endorsement approvals — `ENDORSEMENT_APPROVED` (an approval made with
   `POST /api/v1/tenants/{id}/endorsements`, `TenantHandlers.auditApproval` in
   `pkg/acme/admin/tenant_endorsement.go`), with the approver as the actor. The
-  record is on disk before the approval is stored (`FileAuditLogger.Flush`);
+  record is on disk before the approval is stored (`FileAuditLogger.Flush`, see
+  [ACME audit trail](#acme-audit-trail));
   when it cannot be written the route answers 500 and stores nothing. The success
   record may still reach the disk then, so the route adds a second record with
   the result `failure` and the reason, if the trail takes one. `Flush`
@@ -231,6 +232,12 @@ through `pkg/acme/audit` (xkmsd opens it with `audit.NewFileAuditLogger`,
 | `flush_interval_seconds` | 5 |
 | `compress` | off |
 | `format` | `json`, the only accepted value (`ErrACMEAuditUnsupportedFormat`, `:59`) |
+
+`FileAuditLogger.Flush` syncs the current log file. A file that the next write
+does not fit in is synced before it is rotated out, so its events are on disk
+too when `Flush` returns; a sync that fails there fails every later `Flush`. Two
+things are not synced: the directory, and with `compress` the compressed copy
+that replaces a rotated file.
 
 Turning the trail off while ACME is enabled is a compliance gap
 (`pkg/config/config.go:1426-1429`): xkmsd refuses to start
