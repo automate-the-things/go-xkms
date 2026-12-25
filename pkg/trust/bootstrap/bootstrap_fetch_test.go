@@ -14,11 +14,13 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -34,6 +36,9 @@ import (
 
 	"github.com/jeremyhahn/go-truststrap/pkg/spkipin"
 	"github.com/jeremyhahn/go-truststrap/pkg/truststrap"
+	"github.com/miekg/dns"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // =============================================================================
@@ -276,6 +281,99 @@ func TestFetch_DANEFetchFailureWithoutResolver(t *testing.T) {
 	})
 	if !errors.Is(err, ErrFetch) {
 		t.Fatalf("expected ErrFetch, got %v", err)
+	}
+}
+
+// newDANEServer serves a CA's certificate at the DANE bundle path over TLS,
+// with a chain for kms.example.com that ends in that CA. It returns the CA and
+// the server's URL.
+func newDANEServer(t *testing.T) (*testutil.TestCA, string) {
+	t.Helper()
+	ca, err := testutil.GenerateTestCA()
+	if err != nil {
+		t.Fatalf("GenerateTestCA: %v", err)
+	}
+	leaf, err := testutil.GenerateTestServerCert(ca, "kms.example.com")
+	if err != nil {
+		t.Fatalf("GenerateTestServerCert: %v", err)
+	}
+	chain := leaf.TLSCert
+	chain.Certificate = append(chain.Certificate, ca.Cert.Raw)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc(truststrap.DefaultDANEBundlePath, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(ca.CertPEM)
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{chain}, MinVersion: tls.VersionTLS12}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return ca, srv.URL
+}
+
+// daneTARecord builds a DANE-TA (usage 2) SPKI/SHA-256 TLSA wire record naming
+// the given CA certificate.
+func daneTARecord(cert *x509.Certificate) *dns.TLSA {
+	return &dns.TLSA{
+		Usage:        2, // DANE-TA
+		Selector:     1, // SPKI
+		MatchingType: 1, // SHA-256
+		Certificate:  spkiSHA256Hex(cert),
+	}
+}
+
+// fetchOverDANE fetches the bundle from serverURL as kms.example.com, with
+// record as the zone's only TLSA record.
+func fetchOverDANE(t *testing.T, serverURL string, record *dns.TLSA) (*CABundle, error) {
+	t.Helper()
+	return Fetch(context.Background(), Config{
+		Mode:      ModeDANE,
+		ServerURL: serverURL,
+		DANE: &DANEConfig{
+			Hostname:  "kms.example.com",
+			DNSServer: startMockTLSADNS(t, []*dns.TLSA{record}, true),
+		},
+		PerMethodTimeout: 5 * time.Second,
+		Logger:           discardLogger(),
+	})
+}
+
+func TestFetch_DANESuccess(t *testing.T) {
+	ca, serverURL := newDANEServer(t)
+
+	got, err := fetchOverDANE(t, serverURL, daneTARecord(ca.Cert))
+	if err != nil {
+		t.Fatalf("Fetch dane: %v", err)
+	}
+	if len(got.Certificates) != 1 || !bytes.Equal(got.Certificates[0], ca.Cert.Raw) {
+		t.Fatalf("bundle does not hold exactly the served CA: %d certificates", len(got.Certificates))
+	}
+	if !bytes.Equal(got.PEM, ca.CertPEM) {
+		t.Fatalf("CABundle.PEM = %q, want the served PEM", got.PEM)
+	}
+}
+
+func TestFetch_DANERecordMismatchIsRefused(t *testing.T) {
+	_, serverURL := newDANEServer(t)
+	other, err := testutil.GenerateTestCA()
+	if err != nil {
+		t.Fatalf("GenerateTestCA: %v", err)
+	}
+
+	got, err := fetchOverDANE(t, serverURL, daneTARecord(other.Cert))
+	if !errors.Is(err, ErrFetch) {
+		t.Fatalf("expected ErrFetch, got %v", err)
+	}
+	var fe *FetchError
+	if !errors.As(err, &fe) || fe.Mode != ModeDANE {
+		t.Fatalf("expected FetchError{Mode:dane}, got %v", err)
+	}
+	if !errors.Is(err, truststrap.ErrDANEVerificationFailed) {
+		t.Fatalf("expected ErrDANEVerificationFailed as the cause, got %v", err)
+	}
+	if got != nil {
+		t.Fatalf("a refused fetch returned a bundle: %+v", got)
 	}
 }
 
