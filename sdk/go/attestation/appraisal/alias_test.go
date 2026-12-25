@@ -121,6 +121,7 @@ var aliasFuncs = []struct {
 }{
 	{"AttestationSubject", AttestationSubject, xkmsappraisal.AttestationSubject},
 	{"CheckIMALogAcknowledged", CheckIMALogAcknowledged, xkmsappraisal.CheckIMALogAcknowledged},
+	{"LaunchLogEntry", LaunchLogEntry, xkmsappraisal.LaunchLogEntry},
 	{"LaunchMeasurementRecord", LaunchMeasurementRecord, xkmsappraisal.LaunchMeasurementRecord},
 	{"LayerResultID", LayerResultID, xkmsappraisal.LayerResultID},
 	{"NewAppraiser", NewAppraiser, xkmsappraisal.NewAppraiser},
@@ -134,6 +135,7 @@ var aliasFuncs = []struct {
 	{"VerifyMeasurementLog", VerifyMeasurementLog, xkmsappraisal.VerifyMeasurementLog},
 	{"WithClock", WithClock, xkmsappraisal.WithClock},
 	{"WithEndorsementIntermediate", WithEndorsementIntermediate, xkmsappraisal.WithEndorsementIntermediate},
+	{"WithFormats", WithFormats, xkmsappraisal.WithFormats},
 	{"WithLaunchRegisters", WithLaunchRegisters, xkmsappraisal.WithLaunchRegisters},
 	{"WithPlatformRoots", WithPlatformRoots, xkmsappraisal.WithPlatformRoots},
 	{"WithResultIssuer", WithResultIssuer, xkmsappraisal.WithResultIssuer},
@@ -197,6 +199,7 @@ var aliasValues = []struct {
 	{"LaunchCoverageSinceBoot", LaunchCoverageSinceBoot, xkmsappraisal.LaunchCoverageSinceBoot},
 	{"LaunchCoverageSinceReset", LaunchCoverageSinceReset, xkmsappraisal.LaunchCoverageSinceReset},
 	{"LaunchCoverageUnproven", LaunchCoverageUnproven, xkmsappraisal.LaunchCoverageUnproven},
+	{"LaunchLogFormat", LaunchLogFormat, xkmsappraisal.LaunchLogFormat},
 	{"MeasurementLogAnchor", MeasurementLogAnchor, xkmsappraisal.MeasurementLogAnchor},
 	{"MeasurementLogLaunch", MeasurementLogLaunch, xkmsappraisal.MeasurementLogLaunch},
 	{"PlatformClassTPM", PlatformClassTPM, xkmsappraisal.PlatformClassTPM},
