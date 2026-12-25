@@ -365,6 +365,60 @@ func TestBackend_MLKEMToken_RefusesUndeclaredMLKEM(t *testing.T) {
 	}, "the token must see no GenerateKeyPair call")
 }
 
+// TestBackend_MLDSAToken_RefusesUndeclaredParameterSet proves a name that only
+// begins like an ML-DSA parameter set is refused on a token that lists the
+// ML-DSA generation mechanism, and that the refusal comes before the token is
+// asked, while every set Capabilities declares still reaches the token.
+//
+// For the refused names the backend holds no module handle, so a
+// GenerateKeyPair call would panic instead of returning. For the declared sets
+// the handle is in place, and SoftHSM2's own CKR_MECHANISM_INVALID is the proof
+// that the token was asked.
+func TestBackend_MLDSAToken_RefusesUndeclaredParameterSet(t *testing.T) {
+	b := newProvisionedBackend(t, "pq-mldsa-undeclared")
+	b.supportsMLDSA = true
+
+	generate := func(algorithm types.QuantumAlgorithm) (crypto.PrivateKey, error) {
+		return b.GenerateKey(context.Background(), &types.KeyAttributes{
+			CN:                "mldsa-parameter-set-key",
+			StoreType:         types.StorePKCS11,
+			QuantumAttributes: &types.QuantumAttributes{Algorithm: algorithm},
+		})
+	}
+
+	declared := b.Capabilities().KeyAlgorithms.MLDSA
+	require.Equal(t, []types.QuantumAlgorithm{
+		types.QuantumAlgorithmMLDSA44,
+		types.QuantumAlgorithmMLDSA65,
+		types.QuantumAlgorithmMLDSA87,
+	}, declared)
+
+	for _, algorithm := range []types.QuantumAlgorithm{"ML-DSA", "ML-DSA-99", "ML-DSA-65x"} {
+		t.Run("refused-"+string(algorithm), func(t *testing.T) {
+			module := b.p11ctx
+			b.p11ctx = nil
+			t.Cleanup(func() { b.p11ctx = module })
+
+			require.NotPanics(t, func() {
+				key, err := generate(algorithm)
+				assert.ErrorIs(t, err, backend.ErrNotSupported)
+				assert.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
+				assert.Nil(t, key)
+			}, "the token must see no GenerateKeyPair call")
+		})
+	}
+
+	for _, algorithm := range declared {
+		t.Run("declared-"+string(algorithm), func(t *testing.T) {
+			key, err := generate(algorithm)
+			require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_MECHANISM_INVALID),
+				"the answer must be the token's own")
+			assert.NotErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
+			assert.Nil(t, key)
+		})
+	}
+}
+
 // TestBackend_Signer_QuantumKeyReachesTheToken proves Signer routes a
 // post-quantum key to a token lookup on the CKA_ID the key would live under,
 // instead of refusing the algorithm before it ever gets there.
