@@ -1,6 +1,6 @@
 # TPM equivalence: go-xkms enclave provider vs go-enclave `backends/tpm`
 
-> **Status: NORMATIVE** · Feature: `confidential-vm-provider` · Repo: `go-xkms` · Last verified: 2026-12-25 at commit `64db9343c1`
+> **Status: NORMATIVE** · Feature: `confidential-vm-provider` · Repo: `go-xkms` · Last verified: 2026-12-25
 
 This proof is PARTIAL: row 28 is a GAP. It compares go-enclave's `backends/tpm`
 module with [`pkg/enclaveprovider/tpm`](../../pkg/enclaveprovider/tpm/protector.go),
@@ -122,8 +122,8 @@ Unprefixed go-xkms paths are in `pkg/enclaveprovider/tpm/`.
 
 EQUIVALENT: 30, GAP: 1, N/A: 0
 
-Last verified: 2026-12-25 at commit `64db9343c1`, whose code the go-xkms columns
-cite, with go-enclave v0.13.0-alpha's provider suite. Gates:
+Last verified: 2026-12-25, with go-enclave v0.13.0-alpha's provider suite. The
+go-xkms columns cite the code in this repository as of that date. Gates:
 `go test -race ./pkg/enclaveprovider/...`, `make test-enclaveprovider-swtpm`, 30 s
 of each fuzz target rows 4, 5, 21 and 26 cite, and, for row 28,
 `GOOS=darwin go vet ./pkg/enclaveprovider/tpm/`, which compiles and does not run.
