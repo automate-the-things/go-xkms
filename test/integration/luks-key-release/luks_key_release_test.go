@@ -38,7 +38,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	attappraisal "github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	attformat "github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 	"github.com/jeremyhahn/go-xkms/pkg/luks"
@@ -65,9 +67,10 @@ type appraisal struct {
 // pcr7 is the launch digest the volume's release condition names.
 var pcr7 = bytes.Repeat([]byte{0x07}, 32)
 
-// logFormat is the node's measurement log format, registered as one that
-// records policy exceptions.
-const logFormat keyrelease.LogFormat = "tcg-pc-client-event-log"
+// logFormat is the node's measurement log format: the launch log the
+// server registers, declared as starting at boot and recording policy
+// exceptions.
+const logFormat = attappraisal.LaunchLogFormat
 
 func (a appraisal) ResultID() string                  { return "ar-node-1" }
 func (a appraisal) Format() keyrelease.EvidenceFormat { return format }
@@ -113,9 +116,12 @@ type keyService struct {
 
 func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 	t.Helper()
-	reg := keyrelease.NewRegistry()
-	require.NoError(t, reg.Register(format, class))
-	require.NoError(t, reg.RegisterExceptionLog(logFormat))
+	reg := attformat.NewRegistry()
+	require.NoError(t, reg.Register(attformat.Entry{
+		Name: format, Class: class,
+		Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+	}))
+	require.NoError(t, reg.Register(attappraisal.LaunchLogEntry()))
 	audit := &auditLog{}
 	clock := func() time.Time { return now }
 	nonces := keyrelease.NewChallengeStore(time.Minute, clock)
