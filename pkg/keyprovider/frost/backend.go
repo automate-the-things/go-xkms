@@ -375,6 +375,18 @@ func (b *FrostBackend) Decrypter(ctx context.Context, attrs *types.KeyAttributes
 	return nil, ErrDecryptionNotSupported
 }
 
+// checkParticipantID refuses a participant ID outside 1..total. The error
+// matches both ErrInvalidAttributes and ErrInvalidParticipant.
+func checkParticipantID(participantID uint32, total int) error {
+	if participantID < 1 || int64(participantID) > int64(total) {
+		return &errs.Joined{
+			Lead:  ErrInvalidAttributes,
+			Cause: &errs.Detail{Err: ErrInvalidParticipant, Detail: fmt.Sprintf("ID %d is not in 1..%d", participantID, total)},
+		}
+	}
+	return nil
+}
+
 // RotateKey rotates a FROST key by generating new key shares.
 // This preserves the key ID but generates new key material. The new key is
 // generated and sealed before the stored one is touched, and a failure while
@@ -409,12 +421,19 @@ func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes
 	if err := genConfig.Validate(); err != nil {
 		return &errs.Wrapped{Msg: "key cannot be rotated", Err: err}
 	}
+	if err := checkParticipantID(metadata.ParticipantID, metadata.Total); err != nil {
+		return &errs.Wrapped{Msg: "key cannot be rotated", Err: err}
+	}
 
 	packages, _, err := b.keyGenerator.Generate(genConfig)
 	if err != nil {
 		return &errs.Wrapped{Msg: "key generation failed", Err: err}
 	}
 
+	// A custom generator may return fewer packages than participants
+	if err := checkParticipantID(metadata.ParticipantID, len(packages)); err != nil {
+		return &errs.Wrapped{Msg: "key generation returned no package for this participant", Err: err}
+	}
 	pkg := packages[metadata.ParticipantID-1]
 
 	// Update metadata timestamp
@@ -463,7 +482,9 @@ func (b *FrostBackend) PublicKeyPackage(ctx context.Context, attrs *types.KeyAtt
 // the key and attrs.TenantID the tenant that owns it, so an import can only
 // ever write inside its own tenant; attrs.FrostAttributes, when set,
 // contributes the participant names. The threshold, participant count,
-// participant ID and ciphersuite are taken from pkg itself.
+// participant ID and ciphersuite are taken from pkg itself; a participant ID
+// outside 1..MaxSigners is refused with ErrInvalidParticipant before anything
+// is stored.
 func (b *FrostBackend) ImportKeyPackage(ctx context.Context, attrs *types.KeyAttributes, pkg *KeyPackage) error {
 	b.mu.RLock()
 	if b.closed {
@@ -478,6 +499,9 @@ func (b *FrostBackend) ImportKeyPackage(ctx context.Context, attrs *types.KeyAtt
 	}
 	if pkg == nil || pkg.SecretShare == nil {
 		return ErrInvalidAttributes
+	}
+	if err := checkParticipantID(pkg.ParticipantID, int(pkg.MaxSigners)); err != nil {
+		return err
 	}
 
 	var participants []string
