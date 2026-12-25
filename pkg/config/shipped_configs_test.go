@@ -174,10 +174,6 @@ func TestProductionConfigsKeepSealedWindowLocal(t *testing.T) {
 	}
 }
 
-// TestWebAuthnBrowserConfigValidates loads the WebAuthn browser suite's xkmsd
-// config through the loader xkmsd uses: Playwright's webServer cannot start
-// xkmsd when it fails validation (main run 73740: TLS disabled on a serving
-// node, config.go Validate).
 // testServerScriptConfig returns the configuration scripts/start-test-xkmsd.sh
 // writes: the text of its here-document, with the shell variables expanded to
 // paths under dir. A variable this helper does not know fails the test, so a
@@ -234,6 +230,10 @@ func TestTestServerScriptConfigIsAccepted(t *testing.T) {
 	}
 }
 
+// TestWebAuthnBrowserConfigValidates loads the WebAuthn browser suite's xkmsd
+// config through the loader xkmsd uses: Playwright's webServer cannot start
+// xkmsd when it fails validation (main run 73740: TLS disabled on a serving
+// node, config.go Validate).
 func TestWebAuthnBrowserConfigValidates(t *testing.T) {
 	path := filepath.Join("..", "..", "test", "integration", "webauthn-browser", "config.yaml")
 	cfg, err := Load(path)
