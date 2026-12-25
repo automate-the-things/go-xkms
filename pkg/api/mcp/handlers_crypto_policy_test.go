@@ -13,6 +13,8 @@
 package mcp
 
 import (
+	"context"
+	"encoding/json"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -109,6 +111,30 @@ func TestCryptoPolicyTools_MapErrors(t *testing.T) {
 			var keyErr *KeyOpError
 			require.ErrorAs(t, err, &keyErr)
 			assert.Equal(t, tt.code, keyErr.Code)
+		})
+	}
+}
+
+// TestCryptoPolicyTools_NoIdentityIsUnauthorized proves both tools answer a
+// call with no caller identity with ErrCodeUnauthorized when RBAC is off,
+// from their handlers and through InvokeMethod.
+func TestCryptoPolicyTools_NoIdentityIsUnauthorized(t *testing.T) {
+	s := newCryptoPolicyMCP(t)
+	require.False(t, s.rbacEnabled)
+	for method, params := range map[string]any{
+		"crypto.policy.get": transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator},
+		"crypto.policy.set": digestPolicySet(transport.CryptoPolicyScopeOperator, 0, "SHA-384"),
+	} {
+		t.Run(method, func(t *testing.T) {
+			raw, err := json.Marshal(params)
+			require.NoError(t, err)
+
+			req := &JSONRPCRequest{JSONRPC: "2.0", Method: method, Params: raw}
+			_, err = rpcMethods[method].handler(s, context.Background(), req)
+			requireCode(t, err, ErrCodeUnauthorized)
+
+			_, err = s.InvokeMethod(context.Background(), method, raw)
+			requireCode(t, err, ErrCodeUnauthorized)
 		})
 	}
 }
