@@ -3,12 +3,14 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -38,13 +40,16 @@ type auditRecord struct {
 }
 
 // recordingAudit is an audit trail that keeps what it is given. It fails the
-// writes of a result that has an error in errs, and those of a caller that
-// hung up.
+// writes of a result that has an error in errs, those of a caller that hung up,
+// and with flushErr every flush.
 type recordingAudit struct {
 	audit.NoOpLogger
-	records []auditRecord
-	errs    map[audit.Result]error
+	records  []auditRecord
+	errs     map[audit.Result]error
+	flushErr error
 }
+
+func (l *recordingAudit) Flush() error { return l.flushErr }
 
 func (l *recordingAudit) LogWithContext(ctx context.Context, event audit.EventType, actor, resource, action string, result audit.Result, details map[string]interface{}) error {
 	if err := errors.Join(ctx.Err(), l.errs[result]); err != nil {
@@ -457,16 +462,42 @@ func TestApproveTenantEndorsement_EventReportsAnUnreadableConfiguration(t *testi
 // An approval that cannot be audited is never given to the store, nor told.
 func TestApproveTenantEndorsement_UnauditedApprovalIsNotStored(t *testing.T) {
 	host := newApprovalHost()
-	host.trail.errs = map[audit.Result]error{audit.ResultSuccess: errors.New("audit disk full")}
+	full := errors.New("audit disk full")
+	host.trail.errs = map[audit.Result]error{audit.ResultSuccess: full, audit.ResultFailure: full}
 	host.store.onPut = func() { t.Error("an unaudited approval reached the store") }
 	_, encoded := shownEndorsementRequest(t)
+	h := host.handlers(t)
+	var logged bytes.Buffer
+	h.logger = slog.New(slog.NewTextHandler(&logged, nil))
 
-	w := approveEndorsement(host.handlers(t), "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
+	w := approveEndorsement(h, "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
 
 	requireProblem(t, w, http.StatusInternalServerError, problemInternal, "Failed to audit the endorsement approval")
 	assert.Empty(t, host.store.puts)
 	assert.Empty(t, host.trail.records)
 	assert.Empty(t, host.told)
+	assert.Contains(t, logged.String(), "the failure record of an endorsement approval may be missing")
+}
+
+// A success record that is taken but not flushed may still reach the disk, so
+// a failure record follows it: the approval was not stored.
+func TestApproveTenantEndorsement_UnflushedApprovalIsRecordedAsFailed(t *testing.T) {
+	host := newApprovalHost()
+	host.trail.flushErr = errors.New("audit disk full")
+	host.store.onPut = func() { t.Error("an unaudited approval reached the store") }
+	shown, encoded := shownEndorsementRequest(t)
+
+	w := approveEndorsement(host.handlers(t), "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
+
+	requireProblem(t, w, http.StatusInternalServerError, problemInternal, "Failed to audit the endorsement approval")
+	assert.Empty(t, host.store.puts)
+	assert.Empty(t, host.told)
+	reason := audit.HandleWriteFailure(nil, audit.EventEndorsementApproved, host.trail.flushErr)
+	assert.Equal(t, []auditRecord{
+		approvalRecord(shown, endorsement.BasisEndorsed, nil),
+		approvalRecord(shown, endorsement.BasisEndorsed, reason),
+	}, host.trail.records)
+	assert.ErrorContains(t, reason, "audit disk full")
 }
 
 // fileAudit is the audit trail xkmsd sets, which queues what it is given, and
