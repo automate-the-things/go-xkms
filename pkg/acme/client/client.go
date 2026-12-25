@@ -14,6 +14,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/tls"
@@ -36,9 +37,11 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/crypto/acme"
 
+	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 var (
@@ -64,6 +67,8 @@ var (
 	ErrInvalidOrderURL           = errors.New("acme-client: invalid order URL")
 	ErrInvalidAuthorizationURL   = errors.New("acme-client: invalid authorization URL")
 	ErrNoOrdersURL               = errors.New("acme-client: account has no orders URL")
+	ErrRenewalMismatch           = errors.New("acme-client: renewal does not match the certificate it renews")
+	ErrNoChallengeSolver         = errors.New("acme-client: no solver for the challenge type")
 
 	mailTo = "mailto:"
 )
@@ -81,6 +86,7 @@ type Client struct {
 	storage            qrdbsdk.GenericDAO[*entities.ACMEAccount]
 	certificateStorage qrdbsdk.GenericDAO[*entities.ACMECertificate]
 	orderStorage       qrdbsdk.GenericDAO[*entities.ACMEOrder]
+	eab                *acme.ExternalAccountBinding
 }
 
 // Params defines the parameters for creating a new ACME client
@@ -92,6 +98,14 @@ type Params struct {
 	Storage            qrdbsdk.GenericDAO[*entities.ACMEAccount]
 	CertificateStorage qrdbsdk.GenericDAO[*entities.ACMECertificate]
 	OrderStorage       qrdbsdk.GenericDAO[*entities.ACMEOrder]
+
+	// EABKeyID and EABHMACKey are the external account binding the server
+	// issued (RFC 8555 §7.3.4); registration sends it when both are set.
+	// Neither is ever logged. NewClient copies EABHMACKey and wipes its
+	// copy once the account binding is done (registration succeeded) or
+	// at Close; the caller wipes its own slice.
+	EABKeyID   string
+	EABHMACKey []byte
 }
 
 // NewClient creates a new ACME client with the provided parameters
@@ -122,6 +136,9 @@ func NewClient(params *Params) (*Client, error) {
 		orderStorage:       params.OrderStorage,
 		mutex:              sync.RWMutex{},
 	}
+	if (params.EABKeyID == "") != (len(params.EABHMACKey) == 0) {
+		return nil, fmt.Errorf("%w: an external account binding needs both a key ID and an HMAC key", ErrInvalidConfiguration)
+	}
 
 	// Create HTTP client with custom transport
 	httpClient, err := client.createHTTPClient(params.Config.DirectoryURL)
@@ -129,6 +146,12 @@ func NewClient(params *Params) (*Client, error) {
 		return nil, caerrors.ConnectionFailureError("failed to create HTTP client: %v", err)
 	}
 	client.httpClient = httpClient
+
+	// The client keeps its own copy of the EAB HMAC key, taken last so no
+	// error return above leaves a copy behind; wipeEABLocked zeroes it.
+	if params.EABKeyID != "" {
+		client.eab = &acme.ExternalAccountBinding{KID: params.EABKeyID, Key: bytes.Clone(params.EABHMACKey)}
+	}
 
 	// Create ACME client
 	acmeClient := &acme.Client{
@@ -145,6 +168,12 @@ func NewClient(params *Params) (*Client, error) {
 func (c *Client) createHTTPClient(directoryURL string) (*http.Client, error) {
 	defer c.mutex.Unlock()
 	c.mutex.Lock()
+
+	if c.config.RequireHTTPS {
+		if u, err := url.Parse(directoryURL); err != nil || u.Scheme != "https" || u.Host == "" {
+			return nil, fmt.Errorf("%w: directory URL must be https", ErrInvalidConfiguration)
+		}
+	}
 
 	// Create x509 root CA certificate pool using the OS trusted root CA store
 	rootCAs, err := c.createCACertPool(directoryURL)
@@ -172,10 +201,28 @@ func (c *Client) createHTTPClient(directoryURL string) (*http.Client, error) {
 		TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
 	}
 
+	var rt http.RoundTripper = transport
+	if c.config.RequireHTTPS {
+		// Every request, redirects included, passes through RoundTrip.
+		rt = httpsOnlyTransport{next: transport}
+	}
 	return &http.Client{
-		Transport: transport,
+		Transport: rt,
 		Timeout:   c.config.Timeout,
 	}, nil
+}
+
+// httpsOnlyTransport refuses any request whose URL is not https.
+type httpsOnlyTransport struct {
+	next http.RoundTripper
+}
+
+// RoundTrip implements http.RoundTripper.
+func (t httpsOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL == nil || req.URL.Scheme != "https" {
+		return nil, fmt.Errorf("acme client: refusing non-https request to %s", req.URL.Redacted())
+	}
+	return t.next.RoundTrip(req)
 }
 
 // createCACertPool creates a certificate pool for TLS verification
@@ -397,7 +444,7 @@ func extractAccountIDFromURI(uri string) (uint64, error) {
 // exists. Consolidating the registration call here means it is never
 // duplicated at, or omitted from, an individual call site.
 func (c *Client) authorizeOrder(ctx context.Context, ids []acme.AuthzID) (*acme.Order, error) {
-	if err := c.ensureAccountRegistered(); err != nil {
+	if err := c.ensureAccountRegistered(ctx); err != nil {
 		return nil, err
 	}
 	return c.client.AuthorizeOrder(ctx, ids)
@@ -410,8 +457,9 @@ func (c *Client) authorizeOrder(ctx context.Context, ids []acme.AuthzID) (*acme.
 // concurrent caller racing this check-then-act at most performs the
 // registration request twice, both of which succeed. A failure is not
 // cached, so the next order attempt retries it rather than failing forever
-// on a transient error.
-func (c *Client) ensureAccountRegistered() error {
+// on a transient error. Registration runs under ctx, so the deadline of the
+// order that needs it also bounds the newAccount request.
+func (c *Client) ensureAccountRegistered(ctx context.Context) error {
 	c.mutex.RLock()
 	registered := c.accountRegistered
 	c.mutex.RUnlock()
@@ -419,18 +467,50 @@ func (c *Client) ensureAccountRegistered() error {
 		return nil
 	}
 
-	if _, err := c.RegisterAccount(); err != nil {
+	if _, err := c.registerAccount(ctx); err != nil {
 		return err
 	}
 
 	c.mutex.Lock()
 	c.accountRegistered = true
+	c.wipeEABLocked()
 	c.mutex.Unlock()
 	return nil
 }
 
 // RegisterAccount registers a new account with the ACME server
 func (c *Client) RegisterAccount() (*acme.Account, error) {
+	account, err := c.registerAccount(context.Background())
+	if err != nil {
+		// A failed registration keeps the key so a later call can retry;
+		// Close wipes it.
+		return nil, err
+	}
+	// The account is bound: later orders skip registration, so the
+	// dropped binding is never needed again.
+	c.mutex.Lock()
+	c.accountRegistered = true
+	c.wipeEABLocked()
+	c.mutex.Unlock()
+	return account, nil
+}
+
+// wipeEABLocked zeroes the client's copy of the external account binding
+// HMAC key and drops the binding: the account is bound, or the client is
+// closing. The caller holds c.mutex. registerAccount holds the read lock
+// for the whole Register call, the only place x/crypto/acme reads the key,
+// so a wipe under the write lock cannot race a registration in flight.
+func (c *Client) wipeEABLocked() {
+	if c.eab == nil {
+		return
+	}
+	secure.Wipe(c.eab.Key)
+	c.eab = nil
+}
+
+// registerAccount registers the account with every newAccount and account
+// request bound by ctx.
+func (c *Client) registerAccount(ctx context.Context) (*acme.Account, error) {
 	defer c.mutex.RUnlock()
 	c.mutex.RLock()
 
@@ -438,7 +518,7 @@ func (c *Client) RegisterAccount() (*acme.Account, error) {
 		slog.String("email", c.accountEmail),
 		slog.String("directory_url", c.config.DirectoryURL))
 
-	account := &acme.Account{}
+	account := &acme.Account{ExternalAccountBinding: c.eab}
 	// Contact is optional per RFC 8555 §7.3; omit it rather than send a
 	// bare "mailto:" when no account email was configured (e.g. the
 	// ephemeral accounts pkg/trust/clusterca generates per enrollment).
@@ -446,7 +526,7 @@ func (c *Client) RegisterAccount() (*acme.Account, error) {
 		account.Contact = []string{fmt.Sprintf("%s%s", mailTo, c.accountEmail)}
 	}
 
-	newAccount, err := c.client.Register(context.Background(), account, acme.AcceptTOS)
+	newAccount, err := c.client.Register(ctx, account, acme.AcceptTOS)
 	if err != nil {
 		// When the account key is already registered, x/crypto/acme
 		// returns ErrAccountAlreadyExists AFTER caching the account URL
@@ -457,7 +537,7 @@ func (c *Client) RegisterAccount() (*acme.Account, error) {
 		if errors.Is(err, acme.ErrAccountAlreadyExists) {
 			c.logger.Info("ACME account already registered; reusing cached KID",
 				slog.String("directory_url", c.config.DirectoryURL))
-			existing, regErr := c.client.GetReg(context.Background(), "")
+			existing, regErr := c.client.GetReg(ctx, "")
 			if regErr != nil {
 				c.logger.Warn("failed to fetch existing ACME account (continuing with cached KID)",
 					slog.String("error", regErr.Error()))
@@ -832,6 +912,9 @@ func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest
 	if err := req.Validate(); err != nil {
 		return nil, caerrors.MalformedError("invalid certificate request: %v", err)
 	}
+	if req.ChallengeSetup == nil && req.HTTP01Addr != "" && req.ChallengeType != "http-01" {
+		return nil, fmt.Errorf("%w %q: a listen address solves only http-01", ErrNoChallengeSolver, req.ChallengeType)
+	}
 
 	// Create an order for the certificate
 	order, err := c.authorizeOrder(ctx, []acme.AuthzID{
@@ -846,56 +929,8 @@ func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest
 
 	// Process each authorization
 	for _, authzURL := range order.AuthzURLs {
-		authz, err := c.client.GetAuthorization(ctx, authzURL)
-		if err != nil {
-			return nil, caerrors.InternalServerError("failed to get authorization: %v", err)
-		}
-
-		// Find and accept the requested challenge type
-		var acceptedChallenge *acme.Challenge
-		for _, challenge := range authz.Challenges {
-			if challenge.Type == req.ChallengeType {
-				// Generate key authorization
-				keyAuth, err := c.client.HTTP01ChallengeResponse(challenge.Token)
-				if err != nil {
-					return nil, caerrors.InternalServerError("failed to generate key authorization: %v", err)
-				}
-
-				// Setup challenge (implementation-specific)
-				if req.ChallengeSetup != nil {
-					if err := req.ChallengeSetup(challenge.Type, challenge.Token, keyAuth); err != nil {
-						return nil, caerrors.InternalServerError("challenge setup failed: %v", err)
-					}
-				}
-
-				acceptedChallenge = challenge
-				break
-			}
-		}
-
-		if acceptedChallenge == nil {
-			return nil, caerrors.MalformedError("challenge type %s not offered by server", req.ChallengeType)
-		}
-
-		// Notify the ACME server that the challenge is ready
-		_, err = c.client.Accept(ctx, acceptedChallenge)
-		if err != nil {
-			return nil, caerrors.InternalServerError("failed to accept challenge: %v", err)
-		}
-
-		// Wait for authorization to complete
-		authz, err = c.client.WaitAuthorization(ctx, authz.URI)
-		if err != nil {
-			return nil, caerrors.InternalServerError("failed to wait for authorization: %v", err)
-		}
-
-		if authz.Status != acme.StatusValid {
-			return nil, caerrors.InternalServerError("authorization status is not valid: %s", authz.Status)
-		}
-
-		// Cleanup challenge if needed
-		if req.ChallengeCleanup != nil {
-			req.ChallengeCleanup(acceptedChallenge.Type)
+		if err := c.solveAuthorization(ctx, req, authzURL); err != nil {
+			return nil, err
 		}
 	}
 
@@ -960,8 +995,90 @@ func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest
 	return cert, nil
 }
 
+// solveAuthorization brings the authorization at authzURL to valid. One the
+// server already holds as valid needs no challenge and is left alone.
+// Otherwise the challenge of req.ChallengeType is set up, by
+// req.ChallengeSetup or, failing that, by an http-01 responder the client
+// runs on req.HTTP01Addr, then accepted and waited on. Once set up, the
+// challenge is cleaned up however the authorization ends.
+func (c *Client) solveAuthorization(ctx context.Context, req *CertificateRequest, authzURL string) error {
+	authz, err := c.client.GetAuthorization(ctx, authzURL)
+	if err != nil {
+		return caerrors.InternalServerError("failed to get authorization: %v", err)
+	}
+	if authz.Status == acme.StatusValid {
+		c.logger.Info("authorization already valid; no challenge needed", slog.String("authzURL", authzURL))
+		return nil
+	}
+
+	var challenge *acme.Challenge
+	for _, ch := range authz.Challenges {
+		if ch.Type == req.ChallengeType {
+			challenge = ch
+			break
+		}
+	}
+	if challenge == nil {
+		return caerrors.MalformedError("challenge type %s not offered by server", req.ChallengeType)
+	}
+
+	keyAuth, err := c.client.HTTP01ChallengeResponse(challenge.Token)
+	if err != nil {
+		return caerrors.InternalServerError("failed to generate key authorization: %v", err)
+	}
+	cleanup, err := setUpChallenge(req, challenge, keyAuth)
+	if err != nil {
+		return caerrors.InternalServerError("challenge setup failed: %v", err)
+	}
+	defer cleanup()
+
+	// Notify the ACME server that the challenge is ready
+	if _, err := c.client.Accept(ctx, challenge); err != nil {
+		return caerrors.InternalServerError("failed to accept challenge: %v", err)
+	}
+
+	// Wait for authorization to complete
+	authz, err = c.client.WaitAuthorization(ctx, authz.URI)
+	if err != nil {
+		return caerrors.InternalServerError("failed to wait for authorization: %v", err)
+	}
+	if authz.Status != acme.StatusValid {
+		return caerrors.InternalServerError("authorization status is not valid: %s", authz.Status)
+	}
+	return nil
+}
+
+// setUpChallenge readies challenge to be validated and returns what undoes
+// it. A caller-supplied ChallengeSetup does the work, with ChallengeCleanup
+// as the undo; without one, an HTTP01Addr makes the client serve the http-01
+// key authorization there until the undo closes the responder.
+func setUpChallenge(req *CertificateRequest, challenge *acme.Challenge, keyAuth string) (func(), error) {
+	cleanup := func() {
+		if req.ChallengeCleanup != nil {
+			req.ChallengeCleanup(challenge.Type)
+		}
+	}
+	if req.ChallengeSetup != nil {
+		if err := req.ChallengeSetup(challenge.Type, challenge.Token, keyAuth); err != nil {
+			return nil, err
+		}
+		return cleanup, nil
+	}
+	if req.HTTP01Addr == "" {
+		return cleanup, nil
+	}
+	responder, err := http01.NewResponder(http01.ResponderConfig{Addr: req.HTTP01Addr, KeyAuth: keyAuth})
+	if err != nil {
+		return nil, fmt.Errorf("http-01 responder on %s: %w", req.HTTP01Addr, err)
+	}
+	return func() { _ = responder.Close() }, nil
+}
+
 // RenewCertificate renews an existing certificate
 func (c *Client) RenewCertificate(ctx context.Context, oldCert *x509.Certificate, req *CertificateRequest) (*x509.Certificate, error) {
+	if err := checkRenewalBinding(oldCert, req); err != nil {
+		return nil, fmt.Errorf("failed to renew certificate: %w", err)
+	}
 	c.logger.Info("renewing certificate", slog.String("subject", oldCert.Subject.CommonName))
 
 	// Request a new certificate with the same parameters
@@ -971,6 +1088,74 @@ func (c *Client) RenewCertificate(ctx context.Context, oldCert *x509.Certificate
 	}
 
 	return newCert, nil
+}
+
+// checkRenewalBinding refuses a renewal that is not for the certificate it
+// renews: the request's identifier and every identifier of the CSR must be
+// identifiers of oldCert, and the CSR must be over oldCert's public key.
+func checkRenewalBinding(oldCert *x509.Certificate, req *CertificateRequest) error {
+	if oldCert == nil {
+		return fmt.Errorf("%w: no certificate to renew", ErrRenewalMismatch)
+	}
+	if req == nil {
+		return fmt.Errorf("%w: no certificate request", ErrRenewalMismatch)
+	}
+	known := certificateIdentifiers(oldCert)
+	if !known[req.AuthzValue] {
+		return fmt.Errorf("%w: identifier %q is not in the certificate", ErrRenewalMismatch, req.AuthzValue)
+	}
+	csr, err := x509.ParseCertificateRequest(req.CSR)
+	if err != nil {
+		return fmt.Errorf("%w: parse CSR: %v", ErrRenewalMismatch, err)
+	}
+	for id := range csrIdentifiers(csr) {
+		if !known[id] {
+			return fmt.Errorf("%w: CSR names %q, which the certificate does not", ErrRenewalMismatch, id)
+		}
+	}
+	oldKey, ok := oldCert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !oldKey.Equal(csr.PublicKey) {
+		return fmt.Errorf("%w: CSR public key is not the certificate's", ErrRenewalMismatch)
+	}
+	return nil
+}
+
+// certificateIdentifiers returns the identifiers a certificate names: its
+// DNS, IP and URI subject alternative names and its common name.
+func certificateIdentifiers(cert *x509.Certificate) map[string]bool {
+	ids := make(map[string]bool)
+	if cert.Subject.CommonName != "" {
+		ids[cert.Subject.CommonName] = true
+	}
+	for _, n := range cert.DNSNames {
+		ids[n] = true
+	}
+	for _, ip := range cert.IPAddresses {
+		ids[ip.String()] = true
+	}
+	for _, u := range cert.URIs {
+		ids[u.String()] = true
+	}
+	return ids
+}
+
+// csrIdentifiers returns the identifiers a CSR asks for, as
+// certificateIdentifiers does for a certificate.
+func csrIdentifiers(csr *x509.CertificateRequest) map[string]bool {
+	ids := make(map[string]bool)
+	if csr.Subject.CommonName != "" {
+		ids[csr.Subject.CommonName] = true
+	}
+	for _, n := range csr.DNSNames {
+		ids[n] = true
+	}
+	for _, ip := range csr.IPAddresses {
+		ids[ip.String()] = true
+	}
+	for _, u := range csr.URIs {
+		ids[u.String()] = true
+	}
+	return ids
 }
 
 // RevokeCertificate revokes a certificate
@@ -1027,6 +1212,10 @@ func (c *Client) AccountKeyRollover(ctx context.Context, newKey crypto.Signer) e
 // Close closes the ACME client and releases resources
 func (c *Client) Close() error {
 	c.logger.Info("closing ACME client")
+
+	c.mutex.Lock()
+	c.wipeEABLocked()
+	c.mutex.Unlock()
 
 	// Close HTTP client if it has an idle connection closer
 	if c.httpClient != nil {

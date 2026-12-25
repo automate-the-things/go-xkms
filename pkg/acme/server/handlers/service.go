@@ -163,6 +163,9 @@ type RestServicer interface {
 	// CertificateHandler downloads a certificate
 	CertificateHandler(w http.ResponseWriter, r *http.Request)
 
+	// RenewalInfoHandler answers a certificate's RFC 9773 suggested renewal window
+	RenewalInfoHandler(w http.ResponseWriter, r *http.Request)
+
 	// ChallengeHandler initiates or retrieves challenge status
 	ChallengeHandler(w http.ResponseWriter, r *http.Request)
 

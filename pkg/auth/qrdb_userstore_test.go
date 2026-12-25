@@ -81,6 +81,14 @@ func (f *fakeQRDBUserClient) AddCertBinding(ctx context.Context, userID uint64, 
 	return nil, errors.New("not implemented in fake")
 }
 
+func (f *fakeQRDBUserClient) ActivateWithCertBinding(ctx context.Context, userID uint64, thumbprint string, notAfterUnix int64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not implemented in fake")
+}
+
+func (f *fakeQRDBUserClient) ActivatePending(ctx context.Context, userID uint64) (*qrdbtransport.User, error) {
+	return nil, errors.New("not implemented in fake")
+}
+
 func (f *fakeQRDBUserClient) UpdateUser(ctx context.Context, req *qrdbtransport.UpdateUserRequest) (*qrdbtransport.User, error) {
 	return nil, errors.New("not implemented in fake")
 }

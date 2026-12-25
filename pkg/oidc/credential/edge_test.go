@@ -31,7 +31,7 @@ func TestEventsReachAuditAndStopAfterUnsubscribe(t *testing.T) {
 	rec := &audittest.Recorder{}
 	e := newEnv(t, WithAudit(rec), WithLogger(discardLogger()))
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	e.importDue(t, alice, shared("codex"))
 
 	var got []Event
@@ -53,7 +53,7 @@ func TestEventsReachAuditAndStopAfterUnsubscribe(t *testing.T) {
 
 func TestAuditFailureDoesNotFailRefresh(t *testing.T) {
 	e := newEnv(t, WithAudit(&audittest.Failing{Err: errors.New("audit down")}), WithLogger(discardLogger()))
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	e.importDue(t, alice, shared("codex"))
 	_, err := e.svc.GetAccessToken(context.Background(), alice, shared("codex"))
 	require.NoError(t, err)
@@ -67,7 +67,7 @@ func TestDeviceLoginEnds(t *testing.T) {
 		t.Run(code, func(t *testing.T) {
 			e := newEnv(t)
 			ctx := context.Background()
-			alice := user(tenantA, "alice")
+			alice := user(tenantA, 7)
 			_, err := e.svc.Create(ctx, alice, shared("g"), e.customConfig(), nil)
 			require.NoError(t, err)
 			_, err = e.svc.StartDeviceLogin(ctx, alice, shared("g"))
@@ -86,7 +86,7 @@ func TestDeviceLoginEnds(t *testing.T) {
 func TestDeviceLoginSlowDown(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
-	alice := user(tenantA, "alice")
+	alice := user(tenantA, 7)
 	_, err := e.svc.Create(ctx, alice, shared("g"), e.customConfig(), nil)
 	require.NoError(t, err)
 	c, err := e.svc.StartDeviceLogin(ctx, alice, shared("g"))
@@ -108,11 +108,11 @@ func TestCorruptRecord(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	_, err = e.svc.Get(ctx, user(tenantA, "alice"), shared("bad"))
+	_, err = e.svc.Get(ctx, user(tenantA, 7), shared("bad"))
 	assert.ErrorIs(t, err, ErrCorruptRecord)
 	_, err = e.svc.RefreshDue(ctx)
 	assert.ErrorIs(t, err, ErrCorruptRecord)
-	_, err = e.svc.List(ctx, user(tenantA, "alice"), "")
+	_, err = e.svc.List(ctx, user(tenantA, 7), "")
 	assert.ErrorIs(t, err, ErrCorruptRecord)
 }
 
