@@ -70,7 +70,7 @@ func (f *tenantCARestartFixture) lifetime(t *testing.T) (*TenantAwareAdminServic
 	require.NoError(t, err)
 	keys := backendkms.NewForBackend(base)
 
-	svc, err := NewTenantAwareAdminService(nil, f.factory, f.qrdb, slog.Default(), "1.0.0")
+	svc, err := NewTenantAwareAdminService(nil, f.factory, f.qrdb, slog.Default(), "1.0.0", nil)
 	require.NoError(t, err)
 	svc.SetTenantService(newFakeTenantServicer())
 	svc.SetTenantCAKeys(keys)
@@ -208,7 +208,7 @@ func TestTenantCA_StoreFailureRefused(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNoSigningCAAvailable, "a refused CA must not sign")
 
 	// Without a key service no tenant CA key is made at all.
-	bare, err := NewTenantAwareAdminService(nil, f.factory, f.qrdb, slog.Default(), "1.0.0")
+	bare, err := NewTenantAwareAdminService(nil, f.factory, f.qrdb, slog.Default(), "1.0.0", nil)
 	require.NoError(t, err)
 	_, err = bare.CreateTenantRootCA(ctx, tenantID, CreateTenantRootCARequest{CommonName: "No Keys", KeyAlgorithm: "ECDSA"})
 	assert.ErrorIs(t, err, ErrTenantCAKeysNotConfigured)

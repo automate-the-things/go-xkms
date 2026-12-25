@@ -222,9 +222,11 @@ func (b *Backend) Capabilities() types.Capabilities {
 	// The flag feeds pkg/xkms/algorithms.go, which publishes ML-KEM-1024 as an
 	// algorithm this backend offers — but the backend implements no
 	// encapsulate or decapsulate operation at all, and types.KeyProvider
-	// defines none, so an ML-KEM key here can be generated, listed, resolved
-	// and deleted and never actually used. Advertising an algorithm the
-	// backend cannot perform is the defect; b.supportsMLKEM is retained
+	// defines none, so an ML-KEM key here could never be used.
+	// generateQuantumKey refuses to generate one for the same reason; a key
+	// already on the token can still be listed, resolved and deleted.
+	// Advertising an algorithm the backend cannot perform is the defect;
+	// b.supportsMLKEM is retained
 	// because it correctly records what the TOKEN supports, which is what a
 	// future implementation will gate on.
 	//
@@ -989,8 +991,8 @@ func (b *Backend) initializeToken(soPIN, userPIN string) (err error) {
 }
 
 // GenerateKey dispatches key generation to the appropriate algorithm-specific method.
-// Supports RSA, ECDSA, Ed25519, and post-quantum algorithms (ML-DSA, ML-KEM)
-// when QuantumAttributes are specified.
+// Supports RSA, ECDSA, Ed25519, and ML-DSA when QuantumAttributes are specified
+// and the token offers it. ML-KEM is refused with backend.ErrNotSupported.
 func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	// Check for quantum key generation first
 	if attrs.QuantumAttributes != nil {
@@ -1093,12 +1095,14 @@ func (f *quantumFamily) parameterSet(id []byte) string {
 }
 
 // generateQuantumKey generates a post-quantum key pair on the HSM using PKCS#11 v3.2 mechanisms.
-// It supports ML-DSA (signing) and ML-KEM (key encapsulation) algorithms. The private key
-// never leaves the HSM hardware; a wrapper type carrying the object handles is returned.
+// It supports ML-DSA (signing). The private key never leaves the HSM hardware; the
+// returned wrapper carries the object handles, implements crypto.Signer and signs on
+// the token.
 //
-// For ML-DSA the returned value implements crypto.Signer and signs on the token.
-// For ML-KEM it carries the key-encapsulation handles; signing with it is refused,
-// because C_SignInit is not defined over CKM_ML_KEM.
+// A parameter set Capabilities does not declare is refused before any call to the
+// token, with an error that is both ErrUnsupportedKeyAlgorithm and
+// backend.ErrNotSupported. That is every ML-KEM set, even on a token that lists the
+// mechanism, and ML-DSA on a token that does not.
 func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1115,10 +1119,14 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 
 	family, ok := quantumFamilyForAlgorithm(algorithm)
 	if !ok {
-		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm), Cause: backend.ErrNotSupported}
 	}
 	if !family.supported(b) {
-		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", family.name)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", family.name), Cause: backend.ErrNotSupported}
+	}
+	// Capabilities declares no key-encapsulation set, whatever the token lists.
+	if !family.signs {
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("%s keys are not declared by this backend", family.name), Cause: backend.ErrNotSupported}
 	}
 
 	id := []byte(createQuantumKeyID(attrs))
@@ -1621,12 +1629,12 @@ func verifyPublicKey(public crypto.PublicKey, attrs *types.KeyAttributes, digest
 		return verifyRSA(pub, attrs, digest, signature)
 	case *ecdsa.PublicKey:
 		if !ecdsa.VerifyASN1(pub, digest, signature) {
-			return &errs.Message{Msg: "signature verification failed"}
+			return signatureRejected()
 		}
 		return nil
 	case ed25519.PublicKey:
 		if !ed25519.Verify(pub, digest, signature) {
-			return &errs.Message{Msg: "signature verification failed"}
+			return signatureRejected()
 		}
 		return nil
 	case *pkcs11QuantumPublicKey:
@@ -1667,7 +1675,7 @@ func verifyQuantum(pub *pkcs11QuantumPublicKey, digest, signature []byte) error 
 
 		if err := pub.pool.Ctx().Verify(session, digest, signature); err != nil {
 			if isSignatureRejection(err) {
-				return &errs.Message{Msg: "signature verification failed"}
+				return signatureRejected()
 			}
 			return &errs.Wrapped{Msg: fmt.Sprintf("pkcs11: %s Verify", pub.algorithm), Err: err}
 		}
@@ -1691,6 +1699,13 @@ func isSignatureRejection(err error) bool {
 		return false
 	}
 	return signatureRejections[ckr]
+}
+
+// signatureRejected is the error of a check that completed and found the
+// signature wrong, marked backend.ErrSignatureInvalid so a caller does not
+// read a device or session fault as an invalid signature.
+func signatureRejected() error {
+	return backend.RejectSignature(&errs.Message{Msg: "signature verification failed"})
 }
 
 // rsaScheme describes how one x509.SignatureAlgorithm verifies an RSA
@@ -1748,7 +1763,7 @@ func verifyRSA(pub *rsa.PublicKey, attrs *types.KeyAttributes, digest, signature
 // verifyRSAPKCS1v15 verifies an RFC 8017 RSASSA-PKCS1-v1_5 signature.
 func verifyRSAPKCS1v15(pub *rsa.PublicKey, hash crypto.Hash, digest, signature []byte) error {
 	if err := rsa.VerifyPKCS1v15(pub, hash, digest, signature); err != nil {
-		return &errs.Message{Msg: "signature verification failed"}
+		return signatureRejected()
 	}
 	return nil
 }
@@ -1761,7 +1776,7 @@ func verifyRSAPKCS1v15(pub *rsa.PublicKey, hash crypto.Hash, digest, signature [
 func verifyRSAPSS(pub *rsa.PublicKey, hash crypto.Hash, digest, signature []byte) error {
 	opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: hash}
 	if err := rsa.VerifyPSS(pub, hash, digest, signature, opts); err != nil {
-		return &errs.Message{Msg: "signature verification failed"}
+		return signatureRejected()
 	}
 	return nil
 }

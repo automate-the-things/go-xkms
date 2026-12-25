@@ -224,6 +224,7 @@ func (tca *TrustedCA) initialize() error {
 			tca.qrdbClient,
 			tca.logger,
 			tca.version,
+			tca.kmsService,
 		)
 		if err != nil {
 			return caerrors.Wrap(caerrors.StorageFailure, err, "trustedca: failed to construct tenant-aware admin service: %s", err)

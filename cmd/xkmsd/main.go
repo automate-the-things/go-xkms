@@ -184,7 +184,8 @@ func run() int {
 	logger.Info("Configuration loaded successfully",
 		slog.Any("backends", cfg.GetEnabledBackends()),
 		slog.String("default_backend", string(cfg.Default)),
-		slog.String("host", cfg.Server.Host))
+		slog.String("host", cfg.Server.Host),
+		slog.Bool("rest_http3", cfg.REST.HTTP3Enabled()))
 
 	// Secure-by-default gate: refuse to serve a non-compliant configuration
 	// (no encryption-at-rest / TLS / authentication / CA). There is no
@@ -321,6 +322,13 @@ func startConfigReloader(reloadCh <-chan os.Signal, reload func()) (stop func())
 // example context.WithCancel, canceled once the test has observed the
 // server is up) instead of a real SIGTERM/SIGINT delivered to the process.
 func serve(shutdownCtx context.Context, srv *server.Server, cfg *config.Config, logger *slog.Logger) int {
+	// The tenant records are wired by finalizeAdminModule, after the
+	// transports start: until then no tenant's issuer is known, so
+	// issuance waits for them rather than sign with the service CA.
+	if xkmsService := srv.XKMSService(); xkmsService != nil {
+		xkmsService.AwaitTenantRecords()
+	}
+
 	// Start the server
 	if err := srv.Start(); err != nil {
 		logger.Error("Failed to start server", slog.Any("error", err))

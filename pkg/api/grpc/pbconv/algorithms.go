@@ -27,6 +27,11 @@ func AlgorithmListsToProto(in *types.AlgorithmsResponse, out *pb.AlgorithmsRespo
 	out.Aeads = in.AEADs
 	out.KeyWraps = in.KeyWraps
 	out.Suites = in.Suites
+	out.Luks2Ciphers = in.LUKS2Ciphers
+	out.Luks2KeySizes = in.LUKS2KeySizes
+	out.Luks2Kdfs = in.LUKS2KDFs
+	out.Luks2Integrity = in.LUKS2Integrity
+	out.OcicryptCiphers = in.OCICryptCiphers
 	if in.Allowed == nil {
 		return
 	}
@@ -44,6 +49,11 @@ func AlgorithmListsFromProto(in *pb.AlgorithmsResponse, out *types.AlgorithmsRes
 	out.AEADs = in.GetAeads()
 	out.KeyWraps = in.GetKeyWraps()
 	out.Suites = in.GetSuites()
+	out.LUKS2Ciphers = in.GetLuks2Ciphers()
+	out.LUKS2KeySizes = in.GetLuks2KeySizes()
+	out.LUKS2KDFs = in.GetLuks2Kdfs()
+	out.LUKS2Integrity = in.GetLuks2Integrity()
+	out.OCICryptCiphers = in.GetOcicryptCiphers()
 	if in.GetAllowed() == nil {
 		return
 	}

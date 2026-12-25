@@ -21,7 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/releasesigningtest"
 )
 
@@ -37,7 +37,7 @@ func TestBuild_AppraisalOffWhenConfiguredEndorsementCADidNotLoad(t *testing.T) {
 	require.NotNil(t, cfg.EndorsementIdentity())
 	// No storage: the CA feature stays off, so no endorsement
 	// intermediate loads.
-	st, err := Build(context.Background(), Deps{Service: svc, DAOs: testutil.NewMemoryDAOFactory(), CA: cfg})
+	st, err := Build(context.Background(), Deps{Service: svc, DAOs: daotestutil.NewGuardedMemoryDAOFactory(t), CA: cfg})
 	require.NoError(t, err)
 	require.Nil(t, st.CA)
 	assert.Nil(t, st.AttestationAppraiser, "no appraisal runs without its configured endorsement intermediate")
