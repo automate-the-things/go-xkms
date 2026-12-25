@@ -376,7 +376,9 @@ func (b *FrostBackend) Decrypter(ctx context.Context, attrs *types.KeyAttributes
 }
 
 // RotateKey rotates a FROST key by generating new key shares.
-// This preserves the key ID but generates new key material.
+// This preserves the key ID but generates new key material. The new key is
+// generated and sealed before the stored one is touched, and a failure while
+// it is saved puts the old key back, so a failed rotation keeps the old key.
 func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	b.mu.RLock()
 	if b.closed {
@@ -396,11 +398,6 @@ func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes
 		return err
 	}
 
-	// Delete existing key
-	if err := b.keystore.DeleteKey(ctx, keyID); err != nil {
-		return &errs.Wrapped{Msg: "failed to delete old key", Err: err}
-	}
-
 	// Generate new key with same parameters
 	genConfig := FrostConfig{
 		Threshold:     metadata.Threshold,
@@ -408,6 +405,9 @@ func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes
 		Algorithm:     metadata.Algorithm,
 		Participants:  metadata.Participants,
 		ParticipantID: metadata.ParticipantID,
+	}
+	if err := genConfig.Validate(); err != nil {
+		return &errs.Wrapped{Msg: "key cannot be rotated", Err: err}
 	}
 
 	packages, _, err := b.keyGenerator.Generate(genConfig)
@@ -430,8 +430,8 @@ func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes
 		SecretBackendType: b.config.SecretBackend.Type(),
 	}
 
-	// Store new key package
-	if err := b.keystore.StoreKeyPackage(ctx, keyID, pkg, newMetadata); err != nil {
+	// Replace the stored key only now that the new one is ready
+	if err := b.keystore.replaceKeyPackage(ctx, keyID, pkg, newMetadata); err != nil {
 		return &errs.Wrapped{Msg: "failed to store rotated key", Err: err}
 	}
 

@@ -177,14 +177,9 @@ func (ks *KeyStore) StoreKeyPackage(ctx context.Context, keyID string, pkg *KeyP
 		return err
 	}
 
-	// Seal the secret share using the secret backend's own native
-	// mechanism (TPM2: PCR-bound seal under the Platform SRK; PKCS#11/cloud
-	// KMS: AES-GCM under a provisioned symmetric wrapping key;
-	// software/PKCS#8: HKDF-derived AES-GCM key from a provisioned private
-	// key).
-	sealed, err := ks.secretBackend.Seal(ctx, pkg.SecretShare.Value, ks.secretSealOptions(keyID))
+	sealed, err := ks.sealSecretShare(ctx, keyID, pkg)
 	if err != nil {
-		return &errs.Wrapped{Msg: "failed to seal secret share", Err: err}
+		return err
 	}
 
 	key := &FrostKey{Name: keyID, Metadata: *metadata, GroupPublicKey: pkg.GroupPublicKey}
@@ -196,6 +191,136 @@ func (ks *KeyStore) StoreKeyPackage(ctx context.Context, keyID string, pkg *KeyP
 		return errors.Join(err, ks.DeleteKey(ctx, keyID))
 	}
 	return nil
+}
+
+// sealSecretShare seals pkg's secret share using the secret backend's own
+// native mechanism (TPM2: PCR-bound seal under the Platform SRK;
+// PKCS#11/cloud KMS: AES-GCM under a provisioned symmetric wrapping key;
+// software/PKCS#8: HKDF-derived AES-GCM key from a provisioned private key).
+func (ks *KeyStore) sealSecretShare(ctx context.Context, keyID string, pkg *KeyPackage) (*types.SealedData, error) {
+	sealed, err := ks.secretBackend.Seal(ctx, pkg.SecretShare.Value, ks.secretSealOptions(keyID))
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to seal secret share", Err: err}
+	}
+	return sealed, nil
+}
+
+// keyRecords is every stored entity of one FROST key.
+type keyRecords struct {
+	key    *FrostKey
+	shares map[uint32]*FrostShare
+	// secret is nil when the key has no stored secret share.
+	secret *FrostSecretShare
+}
+
+// replaceKeyPackage replaces the stored key keyID with pkg. metadata must
+// keep the stored key's participant ID and total.
+//
+// The old records are read and the new secret share is sealed before
+// anything is written, so a failure up to there changes nothing. A failure
+// while the new records are saved puts the old ones back before the error is
+// returned, even when ctx has ended by then; a record that could not be put
+// back is reported in the same error.
+func (ks *KeyStore) replaceKeyPackage(ctx context.Context, keyID string, pkg *KeyPackage, metadata *KeyMetadata) error {
+	if err := ks.canSeal(); err != nil {
+		return err
+	}
+	old, err := ks.loadRecords(ctx, keyID)
+	if err != nil {
+		return err
+	}
+	sealed, err := ks.sealSecretShare(ctx, keyID, pkg)
+	if err != nil {
+		return err
+	}
+	if err := ks.overwriteRecords(ctx, keyID, old, pkg, metadata, sealed); err != nil {
+		return errors.Join(err, ks.restoreRecords(context.WithoutCancel(ctx), keyID, old))
+	}
+	return nil
+}
+
+// loadRecords loads keyID's stored entities, the secret share still sealed.
+func (ks *KeyStore) loadRecords(ctx context.Context, keyID string) (*keyRecords, error) {
+	key, err := ks.loadKey(ctx, keyID)
+	if err != nil {
+		return nil, err
+	}
+	records := &keyRecords{key: key, shares: make(map[uint32]*FrostShare)}
+	for index := uint32(1); index <= uint32(key.Metadata.Total); index++ {
+		name := shareName(keyID, index)
+		share, err := ks.shares.GetByNaturalKey(ctx, name)
+		if qrdbsdk.IsDAONotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, &StoreError{Op: "load verification share", Key: name, Err: err}
+		}
+		records.shares[index] = share
+	}
+	secret, err := ks.secrets.GetByNaturalKey(ctx, shareName(keyID, key.Metadata.ParticipantID))
+	if err != nil && !qrdbsdk.IsDAONotFound(err) {
+		return nil, &StoreError{Op: "load secret share", Key: keyID, Err: err}
+	}
+	if err == nil {
+		records.secret = secret
+	}
+	return records, nil
+}
+
+// overwriteRecords saves pkg over the stored records old, stopping at the
+// first failure. An old verification share pkg has no successor for is
+// deleted, so shares of two keys are never loaded together.
+func (ks *KeyStore) overwriteRecords(ctx context.Context, keyID string, old *keyRecords, pkg *KeyPackage, metadata *KeyMetadata, sealed *types.SealedData) error {
+	if err := ks.storeShares(ctx, keyID, pkg, metadata, sealed); err != nil {
+		return err
+	}
+	for index, share := range old.shares {
+		if _, replaced := pkg.VerificationShares[index]; replaced {
+			continue
+		}
+		if err := ks.shares.Delete(ctx, share); err != nil {
+			return &StoreError{Op: "delete verification share", Key: share.Name, Err: err}
+		}
+	}
+	key := &FrostKey{Name: keyID, Metadata: *metadata, GroupPublicKey: pkg.GroupPublicKey}
+	if err := ks.keys.Save(ctx, key); err != nil {
+		return &StoreError{Op: "save key", Key: keyID, Err: err}
+	}
+	return nil
+}
+
+// restoreRecords makes the stored records of keyID those of old again. It
+// attempts every record whatever fails before it and joins the failures.
+func (ks *KeyStore) restoreRecords(ctx context.Context, keyID string, old *keyRecords) error {
+	var restoreErr error
+	for index := uint32(1); index <= uint32(old.key.Metadata.Total); index++ {
+		name := shareName(keyID, index)
+		var err error
+		if share, ok := old.shares[index]; ok {
+			err = ks.shares.Save(ctx, share)
+		} else {
+			err = deleteByName(ctx, ks.shares, name)
+		}
+		if err != nil {
+			restoreErr = errors.Join(restoreErr, &StoreError{Op: "restore verification share", Key: name, Err: err})
+		}
+	}
+
+	secretName := shareName(keyID, old.key.Metadata.ParticipantID)
+	var err error
+	if old.secret != nil {
+		err = ks.secrets.Save(ctx, old.secret)
+	} else {
+		err = deleteByName(ctx, ks.secrets, secretName)
+	}
+	if err != nil {
+		restoreErr = errors.Join(restoreErr, &StoreError{Op: "restore secret share", Key: secretName, Err: err})
+	}
+
+	if err := ks.keys.Save(ctx, old.key); err != nil {
+		restoreErr = errors.Join(restoreErr, &StoreError{Op: "restore key", Key: keyID, Err: err})
+	}
+	return restoreErr
 }
 
 // storeShares saves keyID's verification shares and its sealed secret share.
