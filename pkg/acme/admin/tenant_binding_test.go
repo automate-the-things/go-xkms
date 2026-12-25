@@ -161,11 +161,9 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 		})
 	}
 
-	// A tenant-scoped caller naming another tenant in a tenant user or role
-	// operation is refused by the admin service's tenant admission, before
-	// go-qrdb is asked, with the same not-found refusal as every other
-	// tenant-addressed operation. A platform caller reaches go-qrdb, whose
-	// self-scope rule decides (below).
+	// Tenant users and roles are go-qrdb's decision on the tenant the call
+	// names: go-xkms admits nothing of its own, and go-qrdb's self-scope
+	// rule refuses tenant-a's caller in tenant-b (SPEC row authz-tenant-iam).
 	iamOps := map[string]func() error{
 		"create role": func() error {
 			_, err := svc.CreateTenantRole(ctx, boundTenantB, &db.CreateRoleRequest{Name: "planted", Permissions: []string{"keys:get"}})
@@ -198,7 +196,7 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 	}
 	for op, call := range iamOps {
 		t.Run(op, func(t *testing.T) {
-			requireTenantRefusal(t, call(), op)
+			requireSelfScopeDenied(t, call(), op)
 		})
 	}
 
@@ -231,8 +229,9 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 	}
 }
 
-// requireSelfScopeDenied asserts go-qrdb refused a platform caller's
-// cross-tenant role or user operation: roles:* and users:* are self-scope.
+// requireSelfScopeDenied asserts go-qrdb refused a role or user operation on a
+// tenant that is not the caller's own, for a tenant-scoped caller and for the
+// platform alike: roles:* and users:* are self-scope.
 func requireSelfScopeDenied(t *testing.T, err error, op string) {
 	t.Helper()
 	var denied *qrdbsdk.PermissionDeniedError
@@ -799,7 +798,7 @@ func TestBindTenantTarget(t *testing.T) {
 	requireTenantRefusal(t, admitTenant(ctx, "op", ""), "empty target is the system scope")
 }
 
-// TestBindTenantIAM proves an admitted IAM call is scoped to the tenant the
+// TestBindTenantIAM proves an IAM call is scoped to the tenant the
 // request addressed, so a platform caller's user or role lookup resolves in
 // that tenant rather than its own.
 func TestBindTenantIAM(t *testing.T) {

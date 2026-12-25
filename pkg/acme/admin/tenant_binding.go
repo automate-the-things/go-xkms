@@ -113,9 +113,8 @@ func callerTenant(ctx context.Context) (string, bool, error) {
 // cannot do this: auth.Authorizer.Authorize binds the caller's OWN tenant as
 // the request's target tenant, so a self-scoped grant such as tenants:delete
 // admits a tenant-scoped caller no matter which tenant the request names.
-// The tenant user and role methods come here too, before go-qrdb decides
-// the caller's users:* or roles:* permission on the target tenant itself
-// (bindTenantIAM).
+// Tenant users and roles do not come here: go-qrdb decides those on the
+// target tenant itself (bindTenantIAM).
 //
 // The rule is auth.AdmitTenant's: a cross-tenant caller may address any
 // tenant, a tenant-scoped caller only its own (qrdbsdk.OwnTenant). Its
