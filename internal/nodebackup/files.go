@@ -67,6 +67,9 @@ var Inventory = []Entry{
 	{Name: "audit-events.ndjson", Class: Carried},
 	// Rotation archives: audit-events-<date>-<n>.ndjson.
 	{Name: "audit-events-*.ndjson", Class: Carried},
+	// The key-use trail of xkmsctl's embedded mode on the packaged key
+	// directory: it lies beside that directory, named after it.
+	{Name: "keys.key-use-audit", Class: Carried, Dir: true},
 	{Name: "acme", Class: Carried, Dir: true},
 	// The root bundle the init ceremony writes.
 	{Name: "ca-bundle.pem", Class: Carried},

@@ -329,6 +329,30 @@ func TestInventory_AuditTrail(t *testing.T) {
 	}), "a rotated trail is in %v", names)
 }
 
+// TestInventory_EmbeddedCLIWriter runs xkmsctl in embedded mode on the packaged
+// key directory: it keeps its key-use trail beside that directory, and so in
+// the node's data directory.
+func TestInventory_EmbeddedCLIWriter(t *testing.T) {
+	work := t.TempDir()
+	dataDir := filepath.Join(work, "data")
+	require.NoError(t, os.Mkdir(dataDir, 0o700))
+	bin := filepath.Join(work, "xkmsctl")
+	buildCommand(t, "xkmsctl", bin)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	generate := exec.CommandContext(ctx, bin, "--transport", "embedded",
+		"--key-dir", filepath.Join(dataDir, "keys"),
+		"key", "generate", "trail-key", "--key-algorithm", "ecdsa")
+	generate.Dir = work
+	generate.Env = append(os.Environ(), "HOME="+work)
+	output, err := generate.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	assert.Equal(t, []string{"keys", "keys.key-use-audit"}, collectNames(t, dataDir))
+	assert.FileExists(t, filepath.Join(dataDir, "keys.key-use-audit", "key-use-audit.log"))
+}
+
 // TestInventory_DaemonWriters runs the daemon binary: `xkmsd init` writes the
 // CA bundle and the SPKI pin, and the daemon keeps its ACME server's state
 // under the data directory when acme.data_dir is unset.
@@ -338,7 +362,7 @@ func TestInventory_DaemonWriters(t *testing.T) {
 	dataDir := filepath.Join(work, "data")
 	require.NoError(t, os.Mkdir(dataDir, 0o700))
 	bin := filepath.Join(work, "xkmsd")
-	buildDaemon(t, bin)
+	buildCommand(t, "xkmsd", bin)
 
 	authority, err := qrdbdharness.NewCA(work)
 	require.NoError(t, err)
@@ -388,9 +412,9 @@ func TestInventory_DaemonWriters(t *testing.T) {
 	assert.Subset(t, collectNames(t, dataDir), []string{"acme", "ca-bundle.pem", "spki-pin.txt", "unified-tls"})
 }
 
-// buildDaemon builds cmd/xkmsd into bin with the tags and the race setting of
+// buildCommand builds cmd/<name> into bin with the tags and the race setting of
 // this test binary, so the packages both need are compiled once.
-func buildDaemon(t *testing.T, bin string) {
+func buildCommand(t *testing.T, name, bin string) {
 	t.Helper()
 	info, ok := debug.ReadBuildInfo()
 	require.True(t, ok)
@@ -400,7 +424,7 @@ func buildDaemon(t *testing.T, bin string) {
 			args = append(args, setting.Key+"="+setting.Value)
 		}
 	}
-	build := exec.Command("go", append(args, "github.com/jeremyhahn/go-xkms/cmd/xkmsd")...)
+	build := exec.Command("go", append(args, "github.com/jeremyhahn/go-xkms/cmd/"+name)...)
 	output, err := build.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 }
