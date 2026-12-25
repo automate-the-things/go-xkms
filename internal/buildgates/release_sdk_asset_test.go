@@ -369,6 +369,50 @@ func TestReproducibleArtifactJobsLeaveTheCallersRunner(t *testing.T) {
 	}
 }
 
+// TestReleaseScansEveryPlatformImage: Trivy finds a digest only at the top
+// level of a layout's index.json, where BuildKit names no platform. So the
+// release scans through scripts/release-image-scan.sh, which writes a layout
+// per platform, and it does so before the step that logs in to the registry.
+func TestReleaseScansEveryPlatformImage(t *testing.T) {
+	_, jobs := readReleaseSDKWorkflow(t)
+	scan, publish := -1, -1
+	for i, s := range jobs["publish-images"].Steps {
+		if s.Run == `bash .release-tools/scripts/release-image-scan.sh "verified-images/$IMAGE.tar"` {
+			scan = i
+		}
+		if strings.Contains(s.Run, "skopeo copy") {
+			publish = i
+			if !strings.Contains(s.Run, `"oci-archive:verified-images/$IMAGE.tar"`) {
+				t.Errorf("%s step %q does not publish the scanned archive", releaseSDKWorkflow, s.Name)
+			}
+		}
+		if strings.Contains(s.Run, "--input") {
+			t.Errorf("%s step %q calls the scanner without release-image-scan.sh", releaseSDKWorkflow, s.Name)
+		}
+	}
+	if scan < 0 || publish < 0 || scan > publish {
+		t.Errorf("%s publish-images scans in step %d and publishes in step %d, want the scan first", releaseSDKWorkflow, scan, publish)
+	}
+}
+
+// TestReproducibleImagesNameTheRunningRepository: the image tag and source
+// label follow the repository the workflow runs in, not a fixed account.
+func TestReproducibleImagesNameTheRunningRepository(t *testing.T) {
+	text, jobs := readSDKWorkflow(t, reproducibleWorkflow)
+	build := releaseSDKStepWith(jobs["reproducible-image"], "owner=${REPOSITORY%%/*}\n",
+		`--tag "ghcr.io/${owner,,}/xkms-${IMAGE}:$version"`,
+		`--label org.opencontainers.image.source="https://github.com/$REPOSITORY"`)
+	if build == nil {
+		t.Fatalf("%s does not name the images after the running repository", reproducibleWorkflow)
+	}
+	if got, want := build.Env["REPOSITORY"], "${{ github.repository }}"; got != want {
+		t.Errorf("%s step %q REPOSITORY = %q, want %q", reproducibleWorkflow, build.Name, got, want)
+	}
+	if fixed := regexp.MustCompile(`(ghcr\.io|github\.com)/[A-Za-z0-9]`).FindString(text); fixed != "" {
+		t.Errorf("%s names a fixed account: %q", reproducibleWorkflow, fixed)
+	}
+}
+
 // TestReleaseAlphaPublishes: nothing holds an alpha release back. No job
 // waits on an environment (a manual approval), the release is created as a
 // published pre-release, never a draft, and no xkey leg is left.
