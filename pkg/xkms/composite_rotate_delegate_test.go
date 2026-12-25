@@ -27,8 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// nonRotatingCaps are the capabilities of a key provider without key
-// rotation, on which the composite deletes and generates.
+// nonRotatingCaps are the capabilities of a key provider that reports no key
+// rotation.
 func nonRotatingCaps() types.Capabilities {
 	return types.Capabilities{Keys: true, Signing: true, Decryption: true}
 }
@@ -43,13 +43,14 @@ func rotateRSAAttrs(cn string) *types.KeyAttributes {
 	}
 }
 
-// TestCompositeRotateKey_DelegatesToRotatingBackend checks that a backend
-// that rotates keys is asked to rotate, and the active key is never deleted
-// first (go-xkms#3292).
+// TestCompositeRotateKey_DelegatesToRotatingBackend checks that a cloud
+// KMS provider that rotates in place is asked to rotate, and the active key is
+// never deleted first (go-xkms#3292).
 func TestCompositeRotateKey_DelegatesToRotatingBackend(t *testing.T) {
 	ctx := context.Background()
 	provider := backmocks.NewMockBackend()
-	// Only the Azure and GCP providers rotate in place (go-xkms#3292).
+	// Only the Azure Key Vault, GCP KMS and AWS KMS providers rotate in place
+	// (go-xkms#3292).
 	provider.TypeFunc = func() types.BackendType { return types.BackendTypeAzureKV }
 	ks, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storagemocks.NewMockCertStorage()})
 	require.NoError(t, err)

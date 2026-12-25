@@ -2258,8 +2258,6 @@ func TestEnsureSealKey_LoginError(t *testing.T) {
 	assert.Contains(t, err.Error(), "PKCS11 login failed")
 }
 
-// genKeyAlreadyExistsProvider returns ErrKeyAlreadyExists from GenerateSymmetricKey
-// (idempotent case — should not be treated as an error).
 // genKeyAlreadyExistsProvider loses the create race: the key is not there
 // when first read, another start-up makes it before this one's create, and
 // from then on it reads as a usable seal key.
