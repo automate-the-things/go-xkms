@@ -11,7 +11,7 @@
 | P0-2 zlint | Open. `pkg/acme/issuance` has a `CertificateLinter` seam (`issuance.go:47-48`, `lintCertificate` at `:527`), but nothing implements it outside tests and zlint is not a dependency |
 | P0-3 TBS determinism | Implemented as `ca.VerifyTBSDeterminism` (`pkg/ca/tbs_determinism.go:70`), called only by `pkg/acme/issuance` (`issuance.go:234,295`) |
 | P0-4 private-key verification | Open for issuance. `verifyKeyMatchesCertificate` (`pkg/ca/tls.go:819`) covers the CA's own TLS material only |
-| P1-1 domain blocklist | Implemented and wired: `pkg/acme/policy/blocklist.go`, built at `pkg/acme/server/handlers/service.go:623` |
+| P1-1 domain blocklist | Implemented and wired: `pkg/acme/policy/blocklist.go`, built at `pkg/acme/server/handlers/service.go:735` |
 | P1-2 CT multi-operator policy | Code exists in `pkg/acme/ct/` (`policy.go`, `submitter.go`), but no production path constructs it |
 | P1-3 GCRA | Open. Rate limiting is token bucket (`pkg/acme/server/rate_limiter.go:113`, `pkg/ratelimit/ratelimit.go:30`), with per-tenant limits in `pkg/acme/server/tenant_rate_limiter.go` |
 | P1-4 Redis rate limiting | Open. Limiter state is in-process; there is no Redis dependency |

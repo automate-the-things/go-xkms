@@ -203,7 +203,7 @@ through ACME against an existing node's directory.
   (RFC 8659, plus RFC 8657's `accounturi`/`validationmethods` parameters)
   before issuing, wired through `Params.CAAValidator` and
   constructed from the required `acme.caa_identities` config in both xkmsd
-  (`cmd/xkmsd/acme.go:245`, `order_finalize.go:523,539`) and the standalone
+  (`cmd/xkmsd/acme.go:358`, `order_finalize.go:523,539`) and the standalone
   `TrustedCA` (`pkg/acme/client/trustedca.go`); go-xkms#788. An ACME server
   cannot start enabled without naming the issuer identity a CAA record must
   list, and a DNS failure that leaves the CAA RRset undetermined denies

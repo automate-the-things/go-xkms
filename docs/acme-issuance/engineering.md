@@ -341,7 +341,7 @@ KeyChange:  baseRESTURI + "/acme/key-change"
 ```
 
 `baseRESTURI` is configured, not derived from the request, and
-`service.go:581` documents the trap it prevents: a mis-set base produces
+`service.go:1343` documents the trap it prevents: a mis-set base produces
 doubled prefixes such as `https://host/api/v1/api/v1/acme/new-account`. Set it
 once, to the externally visible base.
 
@@ -570,12 +570,12 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   (go-xkms#1171).** `server.RequestBodyMiddleware`
   (`pkg/acme/server/request_body.go:142`) is the first middleware after
   metrics instrumentation on both compositions
-  (`cmd/xkmsd/acme.go:609`, `pkg/acme/client/trustedca.go:443`). It reads
+  (`cmd/xkmsd/acme.go:804`, `pkg/acme/client/trustedca.go:443`). It reads
   the body through `http.MaxBytesReader` at `server.MaxRequestBodySize`
   (256 KiB, `request_body.go:38`) and replaces `r.Body` with a buffered
   copy; every later consumer — `TenantAuthMiddleware`
   (`handlers/tenant_auth.go:114`), and `parseKID`/`parseJWS` through
-  `parseSignedRequest` (`handlers/service.go:1078`) — calls
+  `parseSignedRequest` (`handlers/service.go:1357`) — calls
   `server.RequestBody` (`request_body.go:102`) and gets those bytes without
   touching the connection. A failed read is remembered, so a second caller
   gets the same `*server.RequestBodyError` rather than reading the rest of an
@@ -619,7 +619,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   fail-closed policy `TenantRateLimiter` applies per tenant with
   `MaxEntriesPerTenant` (which now defaults to the same constant,
   `tenant_rate_limiter.go:145`). Of xkmsd's five category limiters
-  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:722`), new-account is a
+  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:969`), new-account is a
   `RateLimiter` and gets these bounds directly; tenant, new-order,
   certificate and failed-validation are `TenantRateLimiter`s, already capped
   per tenant and swept by their cleanup goroutine, and their tenants and
@@ -1283,7 +1283,7 @@ What the client guarantees:
   the challenge is not an oracle for which names resolve internally.
 
 One client is built per ACME server: `buildChallengeMap`
-(`cmd/xkmsd/acme.go:645`) for xkmsd, and a `TrustedCA` embedder builds its
+(`cmd/xkmsd/acme.go:656`) for xkmsd, and a `TrustedCA` embedder builds its
 own with `NewACMEChallengeClient` (`sdk/go/acme`) and passes it to
 `http01.Verify` / `ACMEAttestingVerifiers(client, enroll, endorse, formats, deviceAttest)`.
 
@@ -1440,14 +1440,14 @@ through the device-identity issuer and are logged when CT is enabled.
 
 **Wiring.** `issuance.New` (`issuance.go:71`) refuses `Config.CT` without
 `Config.Chain` (`ErrInvalidConfig`). `newIssuer`
-(`pkg/acme/server/handlers/service.go:678`) sets both, for the default and
-the device-identity issuer, only when `Params.CT.Enabled()` (`service.go:361`);
-`newCTPolicy` (`service.go:714`) submits over HTTP through
+(`pkg/acme/server/handlers/service.go:760`) sets both, for the default and
+the device-identity issuer, only when `Params.CT.Enabled()` (`service.go:776`);
+`newCTPolicy` (`service.go:794`) submits over HTTP through
 `ct.NewHTTPLogSubmitter`, wrapped by `circuitbreaker.WrapLogSubmitter`
 (`pkg/acme/server/circuitbreaker/decorators.go:92`) when `Params.Breakers`
-is set, with `Params.CTBreaker` (`service.go:367`) or the `ct_submitter`
+is set, with `Params.CTBreaker` (`service.go:409`) or the `ct_submitter`
 defaults. An invalid policy fails `NewRestService`. xkmsd
-(`cmd/xkmsd/acme.go:352`) and the standalone `TrustedCA`
+(`cmd/xkmsd/acme.go:400`) and the standalone `TrustedCA`
 (`pkg/acme/client/trustedca.go:395`) both build `Params.CT` from
 `config.ACMECTConfig.PolicyConfig` (`pkg/config/acme_ct.go:115`) and the
 breaker from `acme.resilience.ct_submitter`.
@@ -1732,7 +1732,7 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
 Every non-TCG finalize (RFC 8555 §7.4) issues through
 `pkg/acme/issuance.Issuer`; the handler calls `Issue` at
 `pkg/acme/server/handlers/order_finalize.go:900` and `NewRestService` builds
-the issuer in `newIssuer` (`pkg/acme/server/handlers/service.go:678`).
+the issuer in `newIssuer` (`pkg/acme/server/handlers/service.go:760`).
 `Issue` (`pkg/acme/issuance/issuance.go:105`) runs, in order:
 
 1. **goodkey.** The CSR's public key passes
@@ -1778,9 +1778,9 @@ cannot be recorded stops issuance (`ErrAudit`, `serverInternal`;
 `pkg/acme/issuance/issuance.go:266`).
 
 **Lint configuration.** `handlers.Params.Lint`
-(`pkg/acme/server/handlers/service.go:353`) selects the lints; its zero
+(`pkg/acme/server/handlers/service.go:396`) selects the lints; its zero
 value runs every lint zlint registers. The go-xkms CA is a private PKI, so
-both xkmsd (`cmd/xkmsd/acme.go:364`) and the client's `TrustedCA`
+both xkmsd (`cmd/xkmsd/acme.go:1157`) and the client's `TrustedCA`
 (`pkg/acme/client/trustedca.go:405`) run `linter.PrivatePKIConfig`
 (`pkg/acme/linter/linter.go:61`). It excludes the Baseline Requirements
 lints that policy decides differently: the tenant is the subject OU with no
@@ -1789,7 +1789,7 @@ appear only when the CA identity configures them; the validity period is
 the operator's; and the signature algorithm is the CA key's, which may be
 Ed25519 (`pkg/ca/ca.go:1615`), not only RSA or ECDSA. xkmsd adds the operator's exclusions from `acme.lint`
 (`pkg/config/acme.go:221`, merged by `acmeLintConfig`,
-`cmd/xkmsd/acme.go:982`):
+`cmd/xkmsd/acme.go:1156`):
 
 ```yaml
 acme:
@@ -1801,7 +1801,7 @@ acme:
 Finalize issues every identifier authorization accepted: when the
 identifier policy does not require a public suffix or does not reject
 reserved IP addresses, `newIssuer`
-(`pkg/acme/server/handlers/service.go:678`) also excludes the lints that
+(`pkg/acme/server/handlers/service.go:760`) also excludes the lints that
 refuse internal names or reserved IPs (`linter.Config.Admit`,
 `pkg/acme/linter/linter.go:104`).
 
@@ -2459,10 +2459,10 @@ events it counts, not left to accumulate unread (#734):
 
 `metrics.Mount` (`middleware.go:31`) is the single call both ACME server
 compositions use to initialize the registry and attach `Middleware`:
-`cmd/xkmsd/acme.go:576` (embedded xkmsd) and
+`cmd/xkmsd/acme.go:796` (embedded xkmsd) and
 `pkg/acme/client/trustedca.go` (standalone TrustedCA). xkmsd additionally
 calls `srv.RegisterMetricsGatherer(acmemetrics.Registry)`
-(`cmd/xkmsd/acme.go:330`), so the ACME registry - which is deliberately
+(`cmd/xkmsd/acme.go:470`), so the ACME registry - which is deliberately
 private, not `prometheus.DefaultRegisterer` - becomes part of the same
 `/metrics` response `pkg/server/server.go`'s `startMetrics` already serves,
 gathered fresh on every scrape via `serverGatherer`
@@ -2491,11 +2491,11 @@ the transport peer address, or, only when that peer is a configured trusted
 proxy, the right-most untrusted `X-Forwarded-For` hop. A package-level
 `trustedProxies` var (`hooks.go:107`) holds the value; `SetTrustedProxies`
 (`hooks.go:117`) sets it once at start-up. `startACMEServer`
-(`cmd/xkmsd/acme.go:164`) is the one place that parses
+(`cmd/xkmsd/acme.go:182`) is the one place that parses
 `server.trusted_proxies` for the embedded ACME listener — the same config key
 `pkg/server/server.go:2892` parses for REST — and hands the result to both
 `acmeserver.TrustedProxies` (the ACME rate limiter's resolver) and
-`audit.SetTrustedProxies` (`cmd/xkmsd/acme.go:168-169`), so a forwarding
+`audit.SetTrustedProxies` (`cmd/xkmsd/acme.go:206-207`), so a forwarding
 header is trusted, or not, identically for rate limiting and for the audit
 trail. Neither introduces a second `trusted_proxies`-shaped key. An untrusted
 peer's forged `X-Forwarded-For` is never recorded as the source IP; audit
