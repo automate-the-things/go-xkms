@@ -4,6 +4,34 @@
 
 For a developer embedding go-xkms in a daemon that hosts a go-qrdb node.
 
+## Start the whole node
+
+`sdk/go/hostnode` starts a go-qrdb node with go-xkms at every seam, through
+the same function xkmsd starts with. You give it the go-xkms settings and your
+own modules; it builds the node, the datastore, the CA and the xkms module:
+
+```go
+hn, err := hostnode.Start(hostnode.Config{
+    Config:  settings,                                 // *hostnode.Settings
+    Modules: []qrdbserver.ServiceModule{myModule},
+})
+if err != nil {
+    return err
+}
+defer hn.Server.Shutdown()
+```
+
+A nil, unnamed or duplicate module is refused with a `*hostnode.ModuleError`
+before anything starts. An error `hostnode.BootCompletionFailure` matches
+still owns the open node: pass it to `hostnode.ServeBootFailure`, or close it.
+
+When the barrier is sealed, `Start` blocks and serves only the unseal flow
+(`POST /v1/barrier/unseal`) until an operator unseals it; your own routes answer
+503 until then. Set up a new passphrase barrier with `xkmsd init` before the
+first start: `hostnode` cannot do it yet.
+
+To mount go-xkms on a node you build yourself, use the module, as below.
+
 ## Mount the full module
 
 1. Initialize the XKMSService with your key backends
