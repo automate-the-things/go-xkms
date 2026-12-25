@@ -81,6 +81,16 @@ run() {
 	RC=$?
 }
 
+# run_sha <repo> <sha> runs the script in <repo> (HEAD left where it is)
+# with HEAD_SHA=<sha>; sets OUT and RC.
+run_sha() {
+	local r=$1
+	GH_LOG="$r.gh.log"
+	: >"$GH_LOG"
+	OUT=$(cd "$r" && GH_LOG="$GH_LOG" GH="$GH_STUB" HEAD_SHA="$2" bash "$SCRIPT" 2>&1)
+	RC=$?
+}
+
 remote_tags() { git -C "$1" ls-remote --tags --refs origin | while read -r _ ref; do printf '%s ' "${ref#refs/tags/}"; done; }
 # peeled <repo> <tag> prints the commit a tag on origin names: the ^{} line
 # of an annotated tag (listed last), or the ref itself for a lightweight one.
@@ -172,6 +182,44 @@ eq "exit 1" 1 "$RC"
 has "says the push was refused" "refused" "$OUT"
 eq "remote tag not moved" "$OLD" "$(peeled "$R" v0.67.1-alpha)"
 eq "atomic: sdk/go tag not pushed" "" "$(peeled "$R" sdk/go/v0.67.1-alpha)"
+eq "no dispatch" "" "$(cat "$GH_LOG")"
+
+section "run from a newer main checkout, an older HEAD_SHA on main is tagged"
+
+R=$(mkfixture older-on-main)
+tagold "$R" v0.67.0-alpha sdk/go/v0.67.0-alpha
+MID=$(git -C "$R" rev-parse HEAD)
+git -C "$R" -c commit.gpgsign=false commit -q --allow-empty -m newer
+git -C "$R" push -q origin main
+run_sha "$R" "$MID"
+eq "exit 0" 0 "$RC"
+eq "v0.67.1-alpha pushed on the older commit" "$MID" "$(peeled "$R" v0.67.1-alpha)"
+eq "sdk/go/v0.67.1-alpha pushed on the older commit" "$MID" "$(peeled "$R" sdk/go/v0.67.1-alpha)"
+eq "the newer HEAD is not tagged" "" "$(git -C "$R" tag --points-at HEAD)"
+eq "release.yml dispatched once with the tag" \
+	"workflow run release.yml --ref main -f tag=v0.67.1-alpha -f per_push=true" "$(cat "$GH_LOG")"
+
+# The clone lacks origin/main: the script fetches that branch and tags.
+R=$(mkfixture fetch-main)
+tagold "$R" v0.67.0-alpha
+git -C "$R" update-ref -d refs/remotes/origin/main
+run "$R"
+eq "origin/main fetched when missing: exit 0" 0 "$RC"
+eq "origin/main fetched when missing: tagged" "v0.67.1-alpha" "$(git -C "$R" tag --points-at HEAD --list 'v*')"
+
+section "a HEAD_SHA not on origin/main is refused"
+
+R=$(mkfixture off-main)
+tagold "$R" v0.67.0-alpha
+git -C "$R" checkout -q -b side old
+git -C "$R" -c commit.gpgsign=false commit -q --allow-empty -m side
+SIDE=$(git -C "$R" rev-parse HEAD)
+git -C "$R" checkout -q main
+run_sha "$R" "$SIDE"
+eq "exit 1" 1 "$RC"
+has "says it is not on origin/main" "is not on origin/main" "$OUT"
+eq "no tag created" "" "$(git -C "$R" tag --points-at "$SIDE")"
+eq "no tag pushed" "v0.67.0-alpha " "$(remote_tags "$R")"
 eq "no dispatch" "" "$(cat "$GH_LOG")"
 
 section "inputs"
