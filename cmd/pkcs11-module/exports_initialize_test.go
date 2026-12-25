@@ -15,6 +15,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"log"
 	"log/slog"
 	"reflect"
@@ -57,6 +59,15 @@ func captureLog(t *testing.T) *bytes.Buffer {
 		log.SetFlags(flags)
 	})
 	return &buf
+}
+
+// requireOneRefusal requires that got is one logged refusal of C_Initialize that
+// names cause.
+func requireOneRefusal(t *testing.T, got, cause string) {
+	t.Helper()
+	if strings.Count(got, "\n") != 1 || !strings.Contains(got, "pkcs11: cannot initialize the module") || !strings.Contains(got, cause) {
+		t.Fatalf("C_Initialize logged %q, want one refusal that names %q", got, cause)
+	}
 }
 
 // TestInitialize_LogsWhyItRefused: a CK_RV cannot carry the reason, and the
@@ -117,29 +128,83 @@ func TestInitialize_LogHidesTargetCredentials(t *testing.T) {
 // CK_C_INITIALIZE_ARGS (v3.2 §5.6.1), each answered before the module is
 // touched: a non-NULL pReserved and a partial callback set are
 // CKR_ARGUMENTS_BAD, and a full callback set without CKF_OS_LOCKING_OK is
-// CKR_CANT_LOCK, because the module never calls application mutexes.
+// CKR_CANT_LOCK, because the module never calls application mutexes. Each one is
+// logged with its cause.
 func TestInitialize_RefusesMalformedArguments(t *testing.T) {
 	cb := unsafe.Pointer(&callbackStandIn)
 	tests := []struct {
 		name string
 		args initializeArgs
 		want module.CK_RV
+		// logged is a piece of the cause the refusal logs.
+		logged string
 	}{
-		{"reserved pointer set", initializeArgs{reserved: cb, flags: ckfOSLockingOK}, module.CKR_ARGUMENTS_BAD},
-		{"only CreateMutex", initializeArgs{createMutex: cb}, module.CKR_ARGUMENTS_BAD},
-		{"three of four callbacks", initializeArgs{createMutex: cb, destroyMutex: cb, lockMutex: cb, flags: ckfOSLockingOK}, module.CKR_ARGUMENTS_BAD},
-		{"CreateMutex missing only", initializeArgs{destroyMutex: cb, lockMutex: cb, unlockMutex: cb}, module.CKR_ARGUMENTS_BAD},
-		{"all callbacks without OS locking", initializeArgs{createMutex: cb, destroyMutex: cb, lockMutex: cb, unlockMutex: cb}, module.CKR_CANT_LOCK},
+		{"reserved pointer set", initializeArgs{reserved: cb, flags: ckfOSLockingOK}, module.CKR_ARGUMENTS_BAD, "pReserved"},
+		{"only CreateMutex", initializeArgs{createMutex: cb}, module.CKR_ARGUMENTS_BAD, "some, but not all"},
+		{"three of four callbacks", initializeArgs{createMutex: cb, destroyMutex: cb, lockMutex: cb, flags: ckfOSLockingOK}, module.CKR_ARGUMENTS_BAD, "some, but not all"},
+		{"CreateMutex missing only", initializeArgs{destroyMutex: cb, lockMutex: cb, unlockMutex: cb}, module.CKR_ARGUMENTS_BAD, "some, but not all"},
+		{"all callbacks without OS locking", initializeArgs{createMutex: cb, destroyMutex: cb, lockMutex: cb, unlockMutex: cb}, module.CKR_CANT_LOCK, "CKF_OS_LOCKING_OK"},
 	}
 	ft := reflect.TypeOf(C_Initialize)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			logged := captureLog(t)
 			args := tt.args
 			out := reflect.ValueOf(C_Initialize).Call([]reflect.Value{
 				reflect.ValueOf(unsafe.Pointer(&args)).Convert(ft.In(0)),
 			})
 			if rv := module.CK_RV(out[0].Uint()); rv != tt.want {
 				t.Fatalf("C_Initialize(%s) = %s, want %s", tt.name, rv, tt.want)
+			}
+			requireOneRefusal(t, logged.String(), tt.logged)
+		})
+	}
+}
+
+// panickingTransport is a transport whose Connect panics with value. The other
+// methods are never called.
+type panickingTransport struct {
+	module.PKCS11Transport
+	value any
+}
+
+// Connect implements module.PKCS11Transport.
+func (p panickingTransport) Connect(context.Context) error { panic(p.value) }
+
+// TestInitialize_LogsARecoveredPanic: a panic is answered with
+// CKR_FUNCTION_FAILED and logged. Only the text of a runtime error is shown: any
+// other panic value may repeat the target or a PIN.
+func TestInitialize_LogsARecoveredPanic(t *testing.T) {
+	tests := []struct {
+		name   string
+		client module.PKCS11Transport
+		logged string
+	}{
+		{"runtime error", struct{ module.PKCS11Transport }{}, "nil pointer dereference"},
+		{"text", panickingTransport{value: "dial alice:secret@kms.example"}, "a panic of type string"},
+		{"error", panickingTransport{value: errors.New("dial alice:secret@kms.example")}, "a panic of type *errors.errorString"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XKMS_PKCS11_MODE", "remote")
+			m, err := module.New(module.WithClient(tt.client), module.WithConfig(module.DefaultConfig()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			module.ResetGlobalModule()
+			module.SetGlobalModule(m)
+			t.Cleanup(module.ResetGlobalModule)
+
+			logged := captureLog(t)
+			fn := reflect.ValueOf(C_Initialize)
+			out := fn.Call([]reflect.Value{reflect.Zero(fn.Type().In(0))})
+			if rv := module.CK_RV(out[0].Uint()); rv != module.CKR_FUNCTION_FAILED {
+				t.Fatalf("C_Initialize = %s, want CKR_FUNCTION_FAILED", rv)
+			}
+			got := logged.String()
+			requireOneRefusal(t, got, tt.logged)
+			if strings.Contains(got, "alice") || strings.Contains(got, "secret") {
+				t.Errorf("C_Initialize logged the text of the panic: %q", got)
 			}
 		})
 	}

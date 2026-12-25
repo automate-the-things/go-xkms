@@ -30,8 +30,11 @@ package main
 import "C"
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"math"
+	"runtime"
 	"unsafe"
 
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
@@ -45,6 +48,38 @@ func recoverCKRV(rv *C.CK_RV) {
 	if r := recover(); r != nil {
 		*rv = C.CKR_FUNCTION_FAILED
 	}
+}
+
+// The causes C_Initialize logs when it refuses its CK_C_INITIALIZE_ARGS.
+var (
+	errReservedNotNull  = errors.New("pReserved is not NULL_PTR")
+	errPartialCallbacks = errors.New("some, but not all, of the mutex callbacks are NULL_PTR")
+	errCallbacksOnly    = errors.New("the application supplies mutex callbacks, which this module never calls, and does not set CKF_OS_LOCKING_OK")
+)
+
+// refuseInitialize logs why C_Initialize refuses before or outside
+// Module.Initialize, which logs its own refusals, and returns rv.
+func refuseInitialize(rv C.CK_RV, operation string, err error) C.CK_RV {
+	slog.Error("pkcs11: cannot initialize the module", "operation", operation, "error", err)
+	return rv
+}
+
+// recoverInitialize is recoverCKRV for C_Initialize, which logs each refusal.
+func recoverInitialize(rv *C.CK_RV) {
+	if r := recover(); r != nil {
+		*rv = C.CKR_FUNCTION_FAILED
+		refuseInitialize(*rv, "recover from a panic", panicCause(r))
+	}
+}
+
+// panicCause describes a recovered panic for the log. The Go runtime's own
+// errors hold no data of the caller. Any other value may repeat the target, with
+// its credentials, or a PIN, so only its type is named.
+func panicCause(value any) error {
+	if err, ok := value.(runtime.Error); ok {
+		return err
+	}
+	return fmt.Errorf("a panic of type %T; its text is not shown, because it may repeat a credential", value)
 }
 
 // cBytes copies ulLen bytes from a caller-supplied C buffer into a new Go
@@ -170,14 +205,14 @@ func cancelResult(rv module.CK_RV) module.CK_RV {
 
 //export C_Initialize
 func C_Initialize(pInitArgs C.CK_VOID_PTR) (rv C.CK_RV) {
-	defer recoverCKRV(&rv)
+	defer recoverInitialize(&rv)
 
 	if pInitArgs != nil {
 		args := (*C.CK_C_INITIALIZE_ARGS)(pInitArgs)
 
 		// Per PKCS#11 spec section 5.4.1, pReserved must be NULL_PTR.
 		if args.pReserved != nil {
-			return C.CKR_ARGUMENTS_BAD
+			return refuseInitialize(C.CKR_ARGUMENTS_BAD, "check the arguments", errReservedNotNull)
 		}
 
 		// The "some but not all" rule is unconditional. PKCS#11 v3.2 §5.6.1: "If
@@ -201,7 +236,7 @@ func C_Initialize(pInitArgs C.CK_VOID_PTR) (rv C.CK_RV) {
 			callbacks++
 		}
 		if callbacks != 0 && callbacks != 4 {
-			return C.CKR_ARGUMENTS_BAD
+			return refuseInitialize(C.CKR_ARGUMENTS_BAD, "check the arguments", errPartialCallbacks)
 		}
 
 		// Only the combination that demands application-supplied locking is
@@ -211,7 +246,7 @@ func C_Initialize(pInitArgs C.CK_VOID_PTR) (rv C.CK_RV) {
 		// application, which needs nothing; with the flag, this module is
 		// natively thread-safe (Go's runtime serializes access internally).
 		if args.flags&C.CKF_OS_LOCKING_OK == 0 && callbacks == 4 {
-			return C.CKR_CANT_LOCK
+			return refuseInitialize(C.CKR_CANT_LOCK, "check the arguments", errCallbacksOnly)
 		}
 	}
 
