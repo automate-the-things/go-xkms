@@ -15,6 +15,7 @@ package dnssec
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,7 +43,8 @@ func TestNSECProofs(t *testing.T) {
 		"a.example. 300 IN NSEC x.ent.example. A RRSIG NSEC",
 		"x.ent.example. 300 IN NSEC moved.example. A RRSIG NSEC",
 		"moved.example. 300 IN NSEC sub.example. DNAME RRSIG NSEC",
-		"sub.example. 300 IN NSEC www.example. NS RRSIG NSEC",
+		"sub.example. 300 IN NSEC *.wild.example. NS RRSIG NSEC",
+		"*.wild.example. 300 IN NSEC www.example. A RRSIG NSEC",
 		"www.example. 300 IN NSEC example. CNAME RRSIG NSEC",
 	) {
 		d.nsec = append(d.nsec, rr.(*dns.NSEC))
@@ -62,6 +64,7 @@ func TestNSECProofs(t *testing.T) {
 		{"a name under a delegation", nameError("x.sub.example."), false},
 		{"a name under a DNAME", nameError("x.moved.example."), false},
 		{"a name outside the zone", nameError("example2."), false},
+		{"a name a wildcard answers", nameError("x.wild.example."), false},
 		{"no data at a name", noData("a.example.", dns.TypeTXT), true},
 		{"no data at an empty non-terminal", noData("ent.example.", dns.TypeA), true},
 		{"a type that exists", noData("a.example.", dns.TypeA), false},
@@ -87,6 +90,61 @@ func TestNSECProofs(t *testing.T) {
 	}
 	if _, err := d.noCloser("b.a.example.", "example."); err == nil {
 		t.Error("the wildcard of the apex answered under a.example., which exists")
+	}
+}
+
+// NSEC3 records prove nothing about a name when one record of the proof is
+// missing or speaks for another zone. Each proof is given the records at, or
+// covering, the names listed, from the zone as it is or as it opts out.
+func TestNSEC3Proofs(t *testing.T) {
+	const zone = "example."
+	k := newTestKey(t, zone, algByName(t, "Ed25519"))
+	z := newSignedZone(t, zone, []*testKey{k},
+		"a.example. 3600 IN A 192.0.2.1",
+		"*.wild.example. 3600 IN A 192.0.2.1",
+		"moved.example. 3600 IN DNAME a.example.",
+		"sub.example. 3600 IN NS ns.sub.example.",
+		"plain.example. 3600 IN NS ns.plain.example.")
+	z.delegate("sub.example.", dns.SHA256, k)
+	z.hashed = true
+	nameError := func(d *denial, name string) error { _, err := d.nameError(name); return err }
+	noData := func(d *denial, name string) error { _, err := d.noData(name, dns.TypeA); return err }
+	unsigned := func(d *denial, name string) error { return d.unsignedDelegation(name) }
+	for _, tc := range []struct {
+		what   string
+		prove  func(*denial, string) error
+		name   string
+		optOut bool
+		from   []string
+		why    string // what the proof lacks, empty when it holds
+	}{
+		{"a missing name", nameError, "new.example.", false, []string{zone, "new.example.", "*.example."}, ""},
+		{"a name a wildcard answers", nameError, "x.wild.example.", false,
+			[]string{"wild.example.", "x.wild.example."}, "covers the wildcard of wild.example."},
+		{"a name under a delegation", nameError, "www.sub.example.", false,
+			[]string{"sub.example.", "www.sub.example.", "*.sub.example."}, "does not hold the names under sub.example."},
+		{"a name under a DNAME", nameError, "www.moved.example.", false,
+			[]string{"moved.example.", "www.moved.example.", "*.moved.example."}, "does not hold the names under moved.example."},
+		{"no data at an empty non-terminal", noData, "wild.example.", false, []string{"wild.example."}, ""},
+		{"no data at a missing name", noData, "new.example.", false,
+			[]string{zone, "new.example.", "*.example."}, "no NSEC3 record at the wildcard of example."},
+		{"an unsigned delegation", unsigned, "plain.example.", false, []string{"plain.example."}, ""},
+		{"a delegation opted out", unsigned, "plain.example.", true, []string{zone, "plain.example."}, ""},
+		{"a delegation at a missing name", unsigned, "new.example.", false,
+			[]string{zone, "new.example."}, "does not opt out"},
+	} {
+		z.optOut = tc.optOut
+		d := &denial{zone: zone}
+		for _, n := range tc.from {
+			d.nsec3 = append(d.nsec3, z.denialAt(n)[0].(*dns.NSEC3))
+		}
+		err := tc.prove(d, tc.name)
+		switch {
+		case tc.why == "" && err != nil:
+			t.Errorf("%s: %v, want proven", tc.what, err)
+		case tc.why != "" && (!errors.Is(err, errBogus) || !strings.Contains(err.Error(), tc.why)):
+			t.Errorf("%s: %v, want bogus with %q", tc.what, err, tc.why)
+		}
 	}
 }
 
