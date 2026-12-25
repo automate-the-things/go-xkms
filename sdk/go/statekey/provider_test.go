@@ -244,6 +244,8 @@ func TestRun_InputRefusals(t *testing.T) {
 		"null external_data":  {`{"external_data":null}`, ErrMalformedInput},
 		"unknown field":       {`{"external_data":{},"other":1}`, ErrMalformedInput},
 		"trailing data":       {metaInput(t, &stored) + " null", ErrMalformedInput},
+		"trailing brace":      {metaInput(t, &stored) + "}", ErrMalformedInput},
+		"trailing bracket":    {metaInput(t, &stored) + "]", ErrMalformedInput},
 		"unknown inner field": {strings.Replace(metaInput(t, &stored), `"version":1`, `"version":1,"x":1`, 1), ErrMalformedInput},
 		"no ciphertext":       {edit(func(m *Metadata) { m.Ciphertext = nil }), ErrMalformedInput},
 		"unknown version":     {edit(func(m *Metadata) { m.Version = 2 }), ErrUnknownMetadataVersion},
