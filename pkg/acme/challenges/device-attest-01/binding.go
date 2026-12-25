@@ -100,8 +100,8 @@ type VerifiedAttestation struct {
 
 	// AttestedSPKI is, for FormatDICE, the DER SubjectPublicKeyInfo of the
 	// key the device's provisioning record vouches for (go-xkms#1441): the
-	// provisioned DeviceID key, or the key of the provisioned DeviceID
-	// certificate. Only RegisteredDeviceVerifier sets it, after the registry
+	// provisioned DeviceID key, or the key of the alias leaf the provisioned
+	// DeviceID certificate issued (eat-profile.md §6.3.9). Only RegisteredDeviceVerifier sets it, after the registry
 	// check, and never from the payload. BindCSRKey refuses a certificate
 	// request for any other key, and a FormatDICE record without one. Nil for
 	// FormatTPM.
@@ -119,28 +119,6 @@ type VerifiedAttestation struct {
 	// security-event record's Detached Submodule Digest
 	// (dice.VerifyClaimsSetV2). Nil for a version-1 set and for FormatTPM.
 	ClaimsV2 *dice.ClaimsSetV2
-}
-
-// csrEvidence builds the evidence the binding gate judges for one format,
-// given the certificate request whose key must be the attested key.
-type csrEvidence func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)
-
-// csrBindings maps each format whose key binding completes against the CSR to
-// the evidence it hands the gate. A format absent from it has no binding this
-// carrier can express, and BindCSRKey says so rather than passing.
-var csrBindings = map[AttestationFormat]csrEvidence{
-	FormatDICE: diceCSREvidence,
-	FormatTPM:  tpmCSREvidence,
-}
-
-// bindsThroughTheCSR reports whether this format's key binding can only be
-// completed against the CSR, which is to say later than the challenge.
-func (v *VerifiedAttestation) bindsThroughTheCSR() bool {
-	if v == nil {
-		return false
-	}
-	_, binds := csrBindings[v.Format]
-	return binds
 }
 
 // BindCSRKey checks that the CSR asks the CA to certify the attested key.
@@ -164,33 +142,15 @@ func (v *VerifiedAttestation) bindsThroughTheCSR() bool {
 // Freshness is re-checked rather than assumed, and it is a nonce, never a
 // clock: a DICE device has no clock, and a TPM's clockInfo is not signed
 // against anything this server chose, so nothing here reads a timestamp.
+//
+// BindCSRKey binds by the shipped device-attest-01 formats (FormatEntries);
+// BindCSRKeyIn binds by a registry.
 func (v *VerifiedAttestation) BindCSRKey(csr *x509.CertificateRequest) error {
-	if v == nil {
-		return ErrNoVerifiedAttestation
-	}
-	if csr == nil {
-		return &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: "no certificate request to bind to"}
-	}
-	evidenceFor, binds := csrBindings[v.Format]
-	if !binds {
-		return &errs.Detail{
-			Err:    ErrKeyBindingUnavailable,
-			Detail: string(v.Format) + " does not bind the attested key through the CSR",
-		}
-	}
-	evidence, err := evidenceFor(v, csr)
+	formats, err := defaultFormats()
 	if err != nil {
 		return err
 	}
-	if err := csr.CheckSignature(); err != nil {
-		return &errs.Joined{
-			Lead:   attestation.ErrKeyNotBound,
-			Detail: "the certificate request signature does not verify",
-			Cause:  err,
-		}
-	}
-
-	return attestation.VerifyInvariants(evidence)
+	return v.BindCSRKeyIn(formats, csr)
 }
 
 // diceCSREvidence is the binding evidence for FormatDICE: the alias leaf must

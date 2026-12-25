@@ -2433,3 +2433,37 @@ func TestExportKey_WithAlgorithm(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 }
+
+// TestExportKey_MapsHandlerBody: the REST handler answers with
+// "wrapped_key", not the transport struct's "wrapped_key_material"; the
+// client maps the body explicitly so the ciphertext, token and metadata
+// all arrive (go-xkms#3282).
+func TestExportKey_MapsHandlerBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/health" {
+			json.NewEncoder(w).Encode(map[string]string{"status": "ok", "version": "1.0.0"})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]interface{}{
+			"key_id":       "k1",
+			"wrapped_key":  []byte("ciphertext"),
+			"algorithm":    "RSA_AES_KEY_WRAP_SHA_256",
+			"import_token": []byte("export-token"),
+			"metadata":     map[string]string{"hash_function": "sha256"},
+		})
+	}))
+	defer srv.Close()
+
+	tr, err := New(transport.WithAddress(srv.URL))
+	require.NoError(t, err)
+	require.NoError(t, tr.Connect(context.Background()))
+	defer tr.Close()
+
+	resp, err := tr.ExportKey(context.Background(), &transport.ExportKeyRequest{KeyID: "k1", Backend: "sw", Algorithm: "RSA_AES_KEY_WRAP_SHA_256"})
+	require.NoError(t, err)
+	assert.Equal(t, []byte("ciphertext"), resp.WrappedKeyMaterial)
+	assert.Equal(t, []byte("export-token"), resp.ImportToken)
+	assert.Equal(t, map[string]string{"hash_function": "sha256"}, resp.Metadata)
+	assert.Equal(t, "RSA_AES_KEY_WRAP_SHA_256", resp.Algorithm)
+}

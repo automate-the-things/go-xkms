@@ -22,12 +22,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/derivedmcp"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -43,6 +43,7 @@ func newMCPBackend(t *testing.T) *xkmsmcp.Server {
 	ks, err := xkms.New(&xkms.BackendConfig{Backend: backend, CertStorage: storage.New()})
 	require.NoError(t, err)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"software": ks},
 		DefaultBackend: "software",
 	}))
@@ -57,6 +58,17 @@ func newMCPBackend(t *testing.T) *xkmsmcp.Server {
 	return srv
 }
 
+// initializedService resolves the service an MCP backend fixture
+// initialized, nil before it did: the module serves no MCP call until it can
+// compose that service's stores.
+func initializedService() *xkms.XKMSService {
+	svc, err := xkms.Get()
+	if err != nil {
+		return nil
+	}
+	return svc
+}
+
 // toolCallRequest builds a CallToolRequest carrying the given params_json.
 func toolCallRequest(paramsJSON string) mcpgo.CallToolRequest {
 	req := mcpgo.CallToolRequest{}
@@ -66,10 +78,33 @@ func toolCallRequest(paramsJSON string) mcpgo.CallToolRequest {
 	return req
 }
 
-// TestRegisterMCP_RegistersFullToolSurface proves every module method
-// registers as a tool on the shared mcp-go server, and that a module
-// without a resolver registers nothing.
-func TestRegisterMCP_RegistersFullToolSurface(t *testing.T) {
+// registerAllMCPTools registers a tool for every xkms JSON-RPC method,
+// public and protected, on srv through the module's real tool handler. The
+// production RegisterMCP registers only the public methods (go-qrdb v0.59
+// refuses a hand-registered tool that carries no permission); tests that
+// drive a protected method through the handler use this instead.
+func registerAllMCPTools(m *Module, srv *mcpserver.MCPServer) {
+	for _, spec := range xkmsmcp.ModuleMethods() {
+		srv.AddTool(mcpgo.NewTool(spec.Tool, mcpgo.WithString("params_json")), m.mcpToolHandler(spec))
+	}
+}
+
+// registerServedMCPTools registers on srv the tools a go-qrdb v0.59 server
+// serves for the module: the public tools of the real RegisterMCP, and one
+// derived tool per KeystoreService RPC of the real RegisterGRPC
+// (xkms_v1_KeystoreService_<Rpc>, the calls the CLI MCP transport makes).
+// Round-trip tests use it so a client call that names a tool the server
+// does not serve fails to route, as it would against xkmsd.
+func registerServedMCPTools(m *Module, srv *mcpserver.MCPServer) {
+	m.RegisterMCP(srv)
+	derivedmcp.Register(srv, m.RegisterGRPC)
+}
+
+// TestRegisterMCP_RegistersOnlyPublicTools proves RegisterMCP registers
+// exactly the public xkms methods, that PublicMCPTools declares the same
+// names so go-qrdb's registry admits them, and that a module without a
+// resolver registers and declares nothing.
+func TestRegisterMCP_RegistersOnlyPublicTools(t *testing.T) {
 	backend := newMCPBackend(t)
 
 	m, err := NewModule(func() *xkms.XKMSService { return nil },
@@ -77,47 +112,77 @@ func TestRegisterMCP_RegistersFullToolSurface(t *testing.T) {
 	require.NoError(t, err)
 
 	srv := mcpserver.NewMCPServer("test", "0.0.0", mcpserver.WithToolCapabilities(true))
-	// Registration must not panic and must accept the full surface.
 	m.RegisterMCP(srv)
+
+	var public []string
+	for _, spec := range xkmsmcp.ModuleMethods() {
+		if spec.Public && !mcpUnservedPublicMethods[spec.Method] {
+			public = append(public, spec.Tool)
+		}
+	}
+	require.NotEmpty(t, public, "test fixture assumption: the xkms surface has public methods")
+	registered := make([]string, 0, len(srv.ListTools()))
+	for name := range srv.ListTools() {
+		registered = append(registered, name)
+	}
+	assert.ElementsMatch(t, public, registered)
+	assert.ElementsMatch(t, public, m.PublicMCPTools())
 
 	// Without a resolver: no-op.
 	bare, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
-	bare.RegisterMCP(mcpserver.NewMCPServer("bare", "0.0.0"))
+	bareSrv := mcpserver.NewMCPServer("bare", "0.0.0", mcpserver.WithToolCapabilities(true))
+	bare.RegisterMCP(bareSrv)
+	assert.Empty(t, bareSrv.ListTools())
+	assert.Empty(t, bare.PublicMCPTools())
 }
 
-// TestModule_MCPToolPermissions_MatchesMethodSpecs proves every module MCP
-// tool gets exactly one permission entry, derived from its MethodSpec: a
-// spec carrying a resource:action gets that permission, and one carrying
-// neither (public or handler-gated) gets qrdb's identity-gated sentinel —
-// the mapping qrdb's MCP authorization path relies on to decide, per tool,
-// whether authorization is enforced here or deferred to the module's own
-// dispatch gates.
-func TestModule_MCPToolPermissions_MatchesMethodSpecs(t *testing.T) {
-	m, err := NewModule(func() *xkms.XKMSService { return nil })
+// TestPublicMCPTools_PinnedNames pins, by name, the only tools go-qrdb admits
+// with no caller: health and algorithm discovery. A method newly registered
+// public fails here, so no tool becomes anonymous through the flag alone.
+func TestPublicMCPTools_PinnedNames(t *testing.T) {
+	backend := newMCPBackend(t)
+	m, err := NewModule(func() *xkms.XKMSService { return nil },
+		WithMCPServer(func() *xkmsmcp.Server { return backend }))
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{
+		"xkms_health",
+		"xkms_algorithms",
+	}, m.PublicMCPTools())
+}
+
+// TestRegisterMCP_InviteRedemptionNotPublic proves the invitation lookup and
+// PIV activation, public JSON-RPC methods whose REST routes run behind the
+// auth rate limiter, are neither registered nor declared public over MCP:
+// go-qrdb's MCP host would serve a declared module tool anonymously with no
+// rate limit, so the token checks would be all that stands in front of them.
+func TestRegisterMCP_InviteRedemptionNotPublic(t *testing.T) {
+	backend := newMCPBackend(t)
+	m, err := NewModule(func() *xkms.XKMSService { return nil },
+		WithMCPServer(func() *xkmsmcp.Server { return backend }))
 	require.NoError(t, err)
 
-	specs := xkmsmcp.ModuleMethods()
-	perms := m.MCPToolPermissions()
-	require.Len(t, perms, len(specs), "one permission entry per declared tool, no more, no fewer")
+	srv := mcpserver.NewMCPServer("test", "0.0.0", mcpserver.WithToolCapabilities(true))
+	m.RegisterMCP(srv)
+	tools := srv.ListTools()
 
-	var sawResourceMapped, sawIdentityGated bool
-	for _, spec := range specs {
-		got, ok := perms[spec.Tool]
-		require.True(t, ok, "tool %q missing a permission entry", spec.Tool)
+	for _, method := range []string{"invite.get", "invite.pivActivate"} {
+		spec, ok := moduleMethodSpec(method)
+		require.True(t, ok, "test fixture assumption: %s is an xkms method", method)
+		require.True(t, spec.Public, "test fixture assumption: %s is public on JSON-RPC", method)
+		assert.NotContains(t, m.PublicMCPTools(), spec.Tool)
+		assert.NotContains(t, tools, spec.Tool)
+	}
+}
 
-		if !spec.Public {
-			assert.Equal(t, spec.Permission, got,
-				"tool %q must carry its resource:action permission", spec.Tool)
-			sawResourceMapped = true
-		} else {
-			assert.Equal(t, qrdbsdk.PermissionIdentityGated, got,
-				"tool %q with no resource:action must carry the identity-gated sentinel", spec.Tool)
-			sawIdentityGated = true
+// moduleMethodSpec returns the xkms MCP method spec for method.
+func moduleMethodSpec(method string) (xkmsmcp.MethodSpec, bool) {
+	for _, spec := range xkmsmcp.ModuleMethods() {
+		if spec.Method == method {
+			return spec, true
 		}
 	}
-	assert.True(t, sawResourceMapped, "test fixture assumption: at least one tool carries a resource:action permission")
-	assert.True(t, sawIdentityGated, "test fixture assumption: at least one tool carries the identity-gated sentinel")
+	return xkmsmcp.MethodSpec{}, false
 }
 
 // TestMCPToolHandler_LazyAndDispatch proves the tool handler answers a tool
@@ -125,7 +190,7 @@ func TestModule_MCPToolPermissions_MatchesMethodSpecs(t *testing.T) {
 // rejects invalid params JSON.
 func TestMCPToolHandler_LazyAndDispatch(t *testing.T) {
 	var backend *xkmsmcp.Server
-	m, err := NewModule(func() *xkms.XKMSService { return nil },
+	m, err := NewModule(initializedService,
 		WithMCPServer(func() *xkmsmcp.Server { return backend }))
 	require.NoError(t, err)
 
@@ -161,7 +226,7 @@ func TestMCPToolHandler_LazyAndDispatch(t *testing.T) {
 // unconfigured).
 func TestMCPToolHandler_GapMethods_RoundTrip(t *testing.T) {
 	backend := newMCPBackend(t)
-	m, err := NewModule(func() *xkms.XKMSService { return nil },
+	m, err := NewModule(initializedService,
 		WithMCPServer(func() *xkmsmcp.Server { return backend }))
 	require.NoError(t, err)
 

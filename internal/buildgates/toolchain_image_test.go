@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -145,7 +146,7 @@ func TestCIIntegrationPathsV176(t *testing.T) {
 	}
 	ci := string(data)
 	for _, want := range []string{
-		"\n  INTEGRATION_PATTERN: '.'\n",
+		"\n  INTEGRATION_PATTERN: '^(",
 		"      integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76\n",
 		"          docs_only=false lint_gates=true integration_paths=true\n",
 		"          if [ \"$EVENT\" = pull_request ] && [ \"$CI_FULL_TIER\" = true ]; then\n",
@@ -169,6 +170,75 @@ func TestCIIntegrationPathsV176(t *testing.T) {
 	}
 	if i := strings.Index(ci, "id: tcache"); i < 0 || i > strings.Index(ci, "      - name: Build the toolchain image\n") {
 		t.Errorf("%s: the toolchain cache pull must come before the fallback Build the toolchain image", path)
+	}
+}
+
+// TestCIIntegrationPatternNarrowed pins issue #2700 (hosted CI cut 2): a
+// ci:full pull request runs Integration only when a changed file is one the
+// integration tests exercise. The diff step tests each changed path with
+// `grep -qE "$INTEGRATION_PATTERN"`; the pattern uses only ERE syntax that Go's
+// regexp reads the same way, so each case below is what grep decides.
+func TestCIIntegrationPatternNarrowed(t *testing.T) {
+	const path = "../../.github/workflows/ci.yml"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	m := regexp.MustCompile(`\n  INTEGRATION_PATTERN: '([^'\n]*)'\n`).FindAllStringSubmatch(string(data), -1)
+	if len(m) != 1 {
+		t.Fatalf("%s: want exactly one INTEGRATION_PATTERN env line, found %d", path, len(m))
+	}
+	re, err := regexp.Compile(m[0][1])
+	if err != nil {
+		t.Fatalf("%s: INTEGRATION_PATTERN %q does not compile: %v", path, m[0][1], err)
+	}
+	for _, p := range []string{
+		"test/integration/acmeserver/acme_test.go",
+		"test/integration/compose.suite.yml",
+		"test/docker/swtpm/Dockerfile",
+		"test/mocks/ca_mock.go",
+		"pkg/ca/ca.go",
+		"internal/server/server.go",
+		"cmd/xkmsd/main.go",
+		"api/proto/xkms.proto",
+		"sdk/go/client.go",
+		"web/embed.go",
+		"configs/xkmsd-integration.yaml",
+		"build/docker/Dockerfile.integration",
+		"scripts/go-build-tags.mk",
+		"Makefile",
+		"Dockerfile.server",
+		"docker-compose.yml",
+		".dockerignore",
+		"go.mod",
+		"go.sum",
+		".github/workflows/ci.yml",
+	} {
+		if !re.MatchString(p) {
+			t.Errorf("INTEGRATION_PATTERN misses %s, which the integration tests exercise", p)
+		}
+	}
+	for _, p := range []string{
+		"README.md",
+		"CHANGELOG.md",
+		"ROADMAP.md",
+		"docs/SPEC.md",
+		"changelog.d/ci.md",
+		"examples/client/main.go",
+		"assets/logo.svg",
+		"deploy/systemd/xkmsd.service",
+		"sdk/ts/src/index.ts",
+		"test/e2e/run.sh",
+		"test/lint/lint_test.go",
+		"test/scripts/retry.test.sh",
+		".github/workflows/nightly.yml",
+		".github/workflows/testdata/ci-v184-tests.py",
+		".golangci.yml",
+		"VERSION",
+	} {
+		if re.MatchString(p) {
+			t.Errorf("INTEGRATION_PATTERN matches %s: a ci:full PR touching only it would run Integration", p)
+		}
 	}
 }
 
@@ -624,6 +694,7 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		"needs.preflight.outputs.docs_only", outputs["docs_only"],
 		"needs.preflight.outputs.lint_gates", outputs["lint_gates"],
 		"needs.preflight.outputs.integration_paths", outputs["integration_paths"],
+		"needs.preflight.outputs.full_paths", outputs["full_paths"],
 		// v1.80: only a merge_group run sets mq_skip; on a push it is empty.
 		"needs.preflight.outputs.mq_skip", "",
 		// v1.85: the toolchain job skips on preflight's hit; the images job

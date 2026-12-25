@@ -16,17 +16,22 @@ package results
 import (
 	"crypto"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"strings"
 	"time"
 
 	jose "github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/cryptosigner"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/encoding/jwk"
 )
 
 // MediaType is the JWS "typ" of a signed attestation result.
@@ -46,7 +51,27 @@ var (
 	// ErrInvalidResult is returned when a signed result does not verify,
 	// is not an attestation result or is outside its validity.
 	ErrInvalidResult = errors.New("results: invalid attestation result")
+	// ErrUnknownKey is returned, wrapped in ErrInvalidResult, when a signed
+	// result names a key id none of the verifier's keys carries.
+	ErrUnknownKey = errors.New("results: no key for the result's key id")
 )
+
+// headerKeyID is the JWS protected header that carries the key id of the
+// key a result is signed with (RFC 7515 §4.1.4).
+const headerKeyID = "kid"
+
+// KeyID returns the key id a result signed by pub's private key carries in
+// its "kid" header: the unpadded base64url SHA-256 of pub's DER
+// SubjectPublicKeyInfo, the form the session signing key's JWKS publishes
+// (jwk.SPKIKeyID). A relying party derives it from each public key it
+// trusts to select the key a result names.
+func KeyID(pub crypto.PublicKey) (string, error) {
+	kid, err := jwk.SPKIKeyID(pub)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalidIssuer, err)
+	}
+	return kid, nil
+}
 
 // IssuerOption configures an Issuer.
 type IssuerOption func(*Issuer)
@@ -73,9 +98,13 @@ func WithIssuerClock(now func() time.Time) IssuerOption {
 // satisfies appraisal.ResultIssuer.
 type Issuer struct {
 	name     string
-	signer   jose.Signer
+	key      crypto.Signer
+	alg      jose.SignatureAlgorithm
 	lifetime time.Duration
 	now      func() time.Time
+	// random is the source of each result's ID: crypto/rand outside
+	// tests, a fixed stream in the wire-format golden.
+	random io.Reader
 }
 
 // joseAlgorithm maps a cryptoagility signature name to its JWS "alg".
@@ -106,69 +135,199 @@ func NewIssuer(name string, key crypto.Signer, sig cryptoagility.Name, opts ...I
 	if err != nil {
 		return nil, err
 	}
-	signer, err := jose.NewSigner(
-		jose.SigningKey{Algorithm: alg, Key: cryptosigner.Opaque(key)},
-		(&jose.SignerOptions{}).WithType(MediaType),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalidIssuer, err)
-	}
-	if err := probe(signer, key.Public(), alg); err != nil {
+	// The probe signs once through the key now, so a key that is
+	// disabled, revoked or outside its policy at startup, or that does not
+	// fit alg, stops the issuer's build (fail closed) instead of failing
+	// every appraisal.
+	if _, err := signToken(key, alg, []byte("attestation-results probe")); err != nil {
 		return nil, err
 	}
-	i := &Issuer{name: name, signer: signer, lifetime: DefaultLifetime, now: time.Now}
+	i := &Issuer{name: name, key: key, alg: alg, lifetime: DefaultLifetime, now: time.Now, random: rand.Reader}
 	for _, opt := range opts {
 		opt(i)
 	}
 	return i, nil
 }
 
-// probe signs one payload and verifies it with pub, so a key that does not
-// fit the algorithm (an Ed25519 key under ES256, a P-384 key under ES256)
-// is refused when the issuer is built rather than on every appraisal.
-func probe(signer jose.Signer, pub crypto.PublicKey, alg jose.SignatureAlgorithm) error {
-	obj, err := signer.Sign([]byte("attestation-results probe"))
-	if err != nil {
-		return fmt.Errorf("%w: key does not sign under %s: %v", ErrInvalidIssuer, alg, err)
+// signToken signs payload as a compact JWS of type MediaType with the id of
+// key's current public key in its "kid" header, and verifies the signature
+// with that public key before returning the token. key may follow a
+// rotating key's current version (xkms.SystemKeySigner), so its public key
+// is read before each signature: should the key rotate between that read
+// and the signature, the payload is signed once more under the new version,
+// and a token whose kid does not name its signing key is never returned.
+// A key that does not fit alg (an Ed25519 key under ES256) fails both
+// attempts.
+func signToken(key crypto.Signer, alg jose.SignatureAlgorithm, payload []byte) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		pub := key.Public()
+		kid, err := KeyID(pub)
+		if err != nil {
+			return "", err
+		}
+		signer, err := jose.NewSigner(
+			jose.SigningKey{Algorithm: alg, Key: cryptosigner.Opaque(key)},
+			(&jose.SignerOptions{}).WithType(MediaType).WithHeader(headerKeyID, kid),
+		)
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrInvalidIssuer, err)
+		}
+		obj, err := signer.Sign(payload)
+		if err != nil {
+			return "", fmt.Errorf("%w: key does not sign under %s: %w", ErrInvalidIssuer, alg, err)
+		}
+		token, err := obj.CompactSerialize()
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrInvalidIssuer, err)
+		}
+		parsed, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{alg})
+		if err != nil {
+			return "", fmt.Errorf("%w: %w", ErrInvalidIssuer, err)
+		}
+		if _, err := parsed.Verify(pub); err != nil {
+			lastErr = fmt.Errorf("%w: key does not fit %s: %w", ErrInvalidIssuer, alg, err)
+			continue
+		}
+		return token, nil
 	}
-	token, err := obj.CompactSerialize()
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidIssuer, err)
-	}
-	parsed, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{alg})
-	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidIssuer, err)
-	}
-	if _, err := parsed.Verify(pub); err != nil {
-		return fmt.Errorf("%w: key does not fit %s: %v", ErrInvalidIssuer, alg, err)
-	}
-	return nil
+	return "", lastErr
 }
 
 // Results returns the unsigned result of each layer ar covers, hardware
-// first, stamped with the issuer, tenant and validity.
+// first, stamped with the issuer, tenant and validity. Every layer of one
+// appraisal has jti <appraisal identifier>.<layer>: the appraisal
+// identifier is ar.ID, or one drawn for the call when ar has none. A check
+// whose outcome is not one of the appraisal package's words is
+// ErrInvalidResult.
 func (i *Issuer) Results(tenant string, ar *appraisal.AttestationResult) ([]Result, error) {
 	if ar == nil {
 		return nil, ErrNoLayer
+	}
+	if err := checkOutcomes(ar.Checks); err != nil {
+		return nil, err
 	}
 	out := layerResults(ar)
 	if len(out) == 0 {
 		return nil, ErrNoLayer
 	}
-	now := i.now().UTC()
-	for n := range out {
+	appraisalID := ar.ID
+	if appraisalID == "" {
 		id := make([]byte, 16)
-		if _, err := rand.Read(id); err != nil {
+		if _, err := io.ReadFull(i.random, id); err != nil {
 			return nil, err
 		}
-		out[n].ID = hex.EncodeToString(id)
-		out[n].Issuer = i.name
-		out[n].Tenant = tenant
-		out[n].IssuedAt = now.Unix()
-		out[n].ExpiresAt = now.Add(i.lifetime).Unix()
+		appraisalID = hex.EncodeToString(id)
+	}
+	now := i.now().UTC()
+	for n := range out {
+		i.stamp(&out[n], tenant, appraisalID, now)
 		out[n].AppraisedAt = ar.AppraisedAt
+		if ar.IMAMeasurements != nil {
+			// Only an appraisal that issues an os result shares its ID
+			// across its results, to tie that result to the quote and
+			// boot results; the payload of any other appraisal's results
+			// is unchanged, and no identifier links its separately
+			// disclosed layer tokens (#3471).
+			out[n].Appraisal = ar.ID
+		}
 	}
 	return out, nil
+}
+
+// stamp sets r's identifier, issuer, tenant and validity.
+func (i *Issuer) stamp(r *Result, tenant, appraisalID string, now time.Time) {
+	r.ID = appraisalID + "." + string(r.Layer)
+	r.Issuer = i.name
+	r.Tenant = tenant
+	r.IssuedAt = now.Unix()
+	r.ExpiresAt = now.Add(i.lifetime).Unix()
+}
+
+// hostValue is the claim a host result's tier gives the hardware of the
+// virtual machines it hosts; an unknown tier is not a host result.
+func hostValue(t Tier) (Value, bool) {
+	switch t {
+	case TierAffirming:
+		return ValueAffirming, true
+	case TierWarning:
+		return ValueWarning, true
+	case TierContraindicated:
+		return ValueContraindicated, true
+	default:
+		return ValueNoClaim, false
+	}
+}
+
+// IssueVM stamps and signs r as the vm layer result of the appraisal
+// appraisalID, and returns the result signed and its compact JWS. r is the
+// result of a virtual TPM: root class virtual, an approved boundary and
+// host class, a state generation; a hypervisor vTPM also names the tier of
+// its host's result and, in its basis, the host appraisal's identifier.
+// The result is never above its host: the vector's hardware claim is the
+// host's tier, or no claim when r names no host result, and the status is
+// the vector's worst claim, whatever r carried. A result that breaks these rules is ErrInvalidResult.
+func (i *Issuer) IssueVM(tenant, appraisalID string, r Result) (*Result, string, error) {
+	if appraisalID == "" {
+		return nil, "", fmt.Errorf("%w: no appraisal identifier", ErrInvalidResult)
+	}
+	if r.Layer != "" && r.Layer != LayerVM {
+		return nil, "", fmt.Errorf("%w: layer %q is not %q", ErrInvalidResult, r.Layer, LayerVM)
+	}
+	if r.RootClass != claims.RootVirtual {
+		return nil, "", fmt.Errorf("%w: root class %q of a vm result is not %q", ErrInvalidResult, r.RootClass, claims.RootVirtual)
+	}
+	if !claims.ValidVTPMBoundary(r.VTPMBoundary) {
+		return nil, "", fmt.Errorf("%w: vTPM boundary %q", ErrInvalidResult, r.VTPMBoundary)
+	}
+	if !claims.ValidHostClass(r.HostClass) {
+		return nil, "", fmt.Errorf("%w: host class %q", ErrInvalidResult, r.HostClass)
+	}
+	if r.VTPMGeneration == 0 {
+		return nil, "", fmt.Errorf("%w: no vTPM state generation", ErrInvalidResult)
+	}
+	if r.HostResult != "" || r.VTPMBoundary == claims.BoundaryHypervisor {
+		hardware, ok := hostValue(r.HostResult)
+		if !ok {
+			return nil, "", fmt.Errorf("%w: host result %q", ErrInvalidResult, r.HostResult)
+		}
+		if r.Basis.HostAppraisal == "" {
+			return nil, "", fmt.Errorf("%w: no host appraisal identifier", ErrInvalidResult)
+		}
+		r.TrustVector.Hardware = hardware
+	} else {
+		// No host result: the issuer has no host verdict to give, and
+		// takes none from the caller.
+		r.TrustVector.Hardware = ValueNoClaim
+	}
+	r.Layer = LayerVM
+	r.Status = r.TrustVector.Status()
+	if r.Class == "" {
+		r.Class = ClassTPM2
+	}
+	now := i.now().UTC()
+	if r.AppraisedAt.IsZero() {
+		r.AppraisedAt = now
+	}
+	i.stamp(&r, tenant, appraisalID, now)
+	token, err := i.sign(r)
+	if err != nil {
+		return nil, "", err
+	}
+	return &r, token, nil
+}
+
+// sign signs r as a compact JWS.
+func (i *Issuer) sign(r Result) (string, error) {
+	payload, err := json.Marshal(r)
+	if err != nil {
+		return "", err
+	}
+	token, err := signToken(i.key, i.alg, payload)
+	if err != nil {
+		return "", fmt.Errorf("results: sign %s result: %w", r.Layer, err)
+	}
+	return token, nil
 }
 
 // IssueResults signs the result of each layer ar covers, one compact JWS
@@ -180,15 +339,7 @@ func (i *Issuer) IssueResults(tenant string, ar *appraisal.AttestationResult) ([
 	}
 	tokens := make([]string, 0, len(rs))
 	for _, r := range rs {
-		payload, err := json.Marshal(r)
-		if err != nil {
-			return nil, err
-		}
-		obj, err := i.signer.Sign(payload)
-		if err != nil {
-			return nil, fmt.Errorf("results: sign %s result: %w", r.Layer, err)
-		}
-		token, err := obj.CompactSerialize()
+		token, err := i.sign(r)
 		if err != nil {
 			return nil, err
 		}
@@ -205,6 +356,94 @@ func Verify(token string, pub crypto.PublicKey, sig cryptoagility.Name, now time
 	if err != nil {
 		return nil, err
 	}
+	obj, err := parseResult(token, alg)
+	if err != nil {
+		return nil, err
+	}
+	return verifyResult(obj, pub, now)
+}
+
+// VerifyWithKeys checks token as Verify does, with the one of keys its
+// "kid" header names (KeyID of each key), so a relying party that holds
+// the public keys of every version of the Verifier's results key verifies
+// results signed before and after a rotation. A kid no key carries is
+// ErrUnknownKey. A token without a kid, signed before results carried one,
+// is checked against each key in turn; a present but empty kid is
+// ErrInvalidResult. A key whose KeyID fails is reported when no key matches.
+func VerifyWithKeys(token string, keys []crypto.PublicKey, sig cryptoagility.Name, now time.Time) (*Result, error) {
+	alg, err := joseAlgorithm(sig)
+	if err != nil {
+		return nil, err
+	}
+	obj, err := parseResult(token, alg)
+	if err != nil {
+		return nil, err
+	}
+	kid := obj.Signatures[0].Protected.KeyID
+	if kid == "" {
+		// The parsed header does not tell an absent kid from an empty one:
+		// read the protected header only for a token without a kid value.
+		present, err := hasProtectedKeyID(token)
+		if err != nil {
+			return nil, err
+		}
+		if present {
+			// No SPKI key id is empty: a present, empty kid names no key
+			// and never falls back to trying every trusted key.
+			return nil, fmt.Errorf("%w: empty %q header", ErrInvalidResult, headerKeyID)
+		}
+		lastErr := fmt.Errorf("%w: %w", ErrInvalidResult, ErrUnknownKey)
+		for _, pub := range keys {
+			r, err := verifyResult(obj, pub, now)
+			if err == nil {
+				return r, nil
+			}
+			lastErr = err
+		}
+		return nil, lastErr
+	}
+	var keyErr error
+	for _, pub := range keys {
+		id, err := KeyID(pub)
+		if err != nil {
+			keyErr = errors.Join(keyErr, err)
+			continue
+		}
+		if id == kid {
+			return verifyResult(obj, pub, now)
+		}
+	}
+	if keyErr != nil {
+		// A key whose id cannot be derived is a verifier configuration
+		// error, not the unknown key a caller refreshes its keys for.
+		return nil, keyErr
+	}
+	return nil, fmt.Errorf("%w: %w: %q", ErrInvalidResult, ErrUnknownKey, kid)
+}
+
+// hasProtectedKeyID reports whether the protected header of the compact
+// JWS token carries a "kid" member at all, which the parsed header's
+// KeyID, empty for both, does not tell apart from an empty one.
+func hasProtectedKeyID(token string) (bool, error) {
+	protected, _, ok := strings.Cut(token, ".")
+	if !ok {
+		return false, fmt.Errorf("%w: not a compact JWS", ErrInvalidResult)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(protected)
+	if err != nil {
+		return false, fmt.Errorf("%w: protected header: %v", ErrInvalidResult, err)
+	}
+	var header map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &header); err != nil {
+		return false, fmt.Errorf("%w: protected header: %v", ErrInvalidResult, err)
+	}
+	_, present := header[headerKeyID]
+	return present, nil
+}
+
+// parseResult parses token as a compact JWS of one signature under alg and
+// of type MediaType.
+func parseResult(token string, alg jose.SignatureAlgorithm) (*jose.JSONWebSignature, error) {
 	obj, err := jose.ParseSignedCompact(token, []jose.SignatureAlgorithm{alg})
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidResult, err)
@@ -212,6 +451,12 @@ func Verify(token string, pub crypto.PublicKey, sig cryptoagility.Name, now time
 	if len(obj.Signatures) != 1 || obj.Signatures[0].Protected.ExtraHeaders[jose.HeaderType] != MediaType {
 		return nil, fmt.Errorf("%w: not of type %s", ErrInvalidResult, MediaType)
 	}
+	return obj, nil
+}
+
+// verifyResult checks obj's signature with pub and the result's validity at
+// now, and returns the result it carries.
+func verifyResult(obj *jose.JSONWebSignature, pub crypto.PublicKey, now time.Time) (*Result, error) {
 	payload, err := obj.Verify(pub)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidResult, err)

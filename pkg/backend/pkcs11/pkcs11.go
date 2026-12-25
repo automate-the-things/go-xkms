@@ -29,7 +29,9 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/internal/loginca"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -220,9 +222,11 @@ func (b *Backend) Capabilities() types.Capabilities {
 	// The flag feeds pkg/xkms/algorithms.go, which publishes ML-KEM-1024 as an
 	// algorithm this backend offers — but the backend implements no
 	// encapsulate or decapsulate operation at all, and types.KeyProvider
-	// defines none, so an ML-KEM key here can be generated, listed, resolved
-	// and deleted and never actually used. Advertising an algorithm the
-	// backend cannot perform is the defect; b.supportsMLKEM is retained
+	// defines none, so an ML-KEM key here could never be used.
+	// generateQuantumKey refuses to generate one for the same reason; a key
+	// already on the token can still be listed, resolved and deleted.
+	// Advertising an algorithm the backend cannot perform is the defect;
+	// b.supportsMLKEM is retained
 	// because it correctly records what the TOKEN supports, which is what a
 	// future implementation will gate on.
 	//
@@ -987,8 +991,8 @@ func (b *Backend) initializeToken(soPIN, userPIN string) (err error) {
 }
 
 // GenerateKey dispatches key generation to the appropriate algorithm-specific method.
-// Supports RSA, ECDSA, Ed25519, and post-quantum algorithms (ML-DSA, ML-KEM)
-// when QuantumAttributes are specified.
+// Supports RSA, ECDSA, Ed25519, and ML-DSA when QuantumAttributes are specified
+// and the token offers it. ML-KEM is refused with backend.ErrNotSupported.
 func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	// Check for quantum key generation first
 	if attrs.QuantumAttributes != nil {
@@ -1091,12 +1095,14 @@ func (f *quantumFamily) parameterSet(id []byte) string {
 }
 
 // generateQuantumKey generates a post-quantum key pair on the HSM using PKCS#11 v3.2 mechanisms.
-// It supports ML-DSA (signing) and ML-KEM (key encapsulation) algorithms. The private key
-// never leaves the HSM hardware; a wrapper type carrying the object handles is returned.
+// It supports ML-DSA (signing). The private key never leaves the HSM hardware; the
+// returned wrapper carries the object handles, implements crypto.Signer and signs on
+// the token.
 //
-// For ML-DSA the returned value implements crypto.Signer and signs on the token.
-// For ML-KEM it carries the key-encapsulation handles; signing with it is refused,
-// because C_SignInit is not defined over CKM_ML_KEM.
+// A parameter set Capabilities does not declare is refused before any call to the
+// token, with an error that is both ErrUnsupportedKeyAlgorithm and
+// backend.ErrNotSupported. That is every ML-KEM set, even on a token that lists the
+// mechanism, and ML-DSA on a token that does not.
 func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1113,10 +1119,14 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 
 	family, ok := quantumFamilyForAlgorithm(algorithm)
 	if !ok {
-		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm), Cause: backend.ErrNotSupported}
 	}
 	if !family.supported(b) {
-		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", family.name)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", family.name), Cause: backend.ErrNotSupported}
+	}
+	// Capabilities declares no key-encapsulation set, whatever the token lists.
+	if !family.signs {
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("%s keys are not declared by this backend", family.name), Cause: backend.ErrNotSupported}
 	}
 
 	id := []byte(createQuantumKeyID(attrs))
@@ -1356,16 +1366,7 @@ func (b *Backend) GenerateEd25519(attrs *types.KeyAttributes) (crypto.Signer, er
 		pkcs11.NewAttribute(pkcs11.CKA_EC_PARAMS, ed25519OID),
 	}
 
-	privateKeyTemplate := []*pkcs11.Attribute{
-		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
-		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, CKK_EC_EDWARDS),
-		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
-		pkcs11.NewAttribute(pkcs11.CKA_PRIVATE, true),
-		pkcs11.NewAttribute(pkcs11.CKA_SENSITIVE, true),
-		pkcs11.NewAttribute(pkcs11.CKA_SIGN, true),
-		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
-		pkcs11.NewAttribute(pkcs11.CKA_ID, id),
-	}
+	privateKeyTemplate := ed25519PrivateKeyTemplate(label, id)
 
 	var pubKey, privKey pkcs11.ObjectHandle
 	err = b.pool.WithSession(func(session pkcs11.SessionHandle) error {
@@ -1388,6 +1389,23 @@ func (b *Backend) GenerateEd25519(attrs *types.KeyAttributes) (crypto.Signer, er
 	}
 
 	return signer, nil
+}
+
+// ed25519PrivateKeyTemplate is the private-key template of a generated
+// Ed25519 key labelled label under CKA_ID id. CKA_EXTRACTABLE is set here,
+// never left to the token's default (see generatedKeySensitive).
+func ed25519PrivateKeyTemplate(label, id []byte) []*pkcs11.Attribute {
+	return []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, CKK_EC_EDWARDS),
+		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_PRIVATE, true),
+		pkcs11.NewAttribute(pkcs11.CKA_SENSITIVE, true),
+		pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, generatedKeyExtractable),
+		pkcs11.NewAttribute(pkcs11.CKA_SIGN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
+		pkcs11.NewAttribute(pkcs11.CKA_ID, id),
+	}
 }
 
 // GenerateSecretKey generates an AES secret key on the HSM.
@@ -1611,12 +1629,12 @@ func verifyPublicKey(public crypto.PublicKey, attrs *types.KeyAttributes, digest
 		return verifyRSA(pub, attrs, digest, signature)
 	case *ecdsa.PublicKey:
 		if !ecdsa.VerifyASN1(pub, digest, signature) {
-			return &errs.Message{Msg: "signature verification failed"}
+			return signatureRejected()
 		}
 		return nil
 	case ed25519.PublicKey:
 		if !ed25519.Verify(pub, digest, signature) {
-			return &errs.Message{Msg: "signature verification failed"}
+			return signatureRejected()
 		}
 		return nil
 	case *pkcs11QuantumPublicKey:
@@ -1657,7 +1675,7 @@ func verifyQuantum(pub *pkcs11QuantumPublicKey, digest, signature []byte) error 
 
 		if err := pub.pool.Ctx().Verify(session, digest, signature); err != nil {
 			if isSignatureRejection(err) {
-				return &errs.Message{Msg: "signature verification failed"}
+				return signatureRejected()
 			}
 			return &errs.Wrapped{Msg: fmt.Sprintf("pkcs11: %s Verify", pub.algorithm), Err: err}
 		}
@@ -1681,6 +1699,13 @@ func isSignatureRejection(err error) bool {
 		return false
 	}
 	return signatureRejections[ckr]
+}
+
+// signatureRejected is the error of a check that completed and found the
+// signature wrong, marked backend.ErrSignatureInvalid so a caller does not
+// read a device or session fault as an invalid signature.
+func signatureRejected() error {
+	return backend.RejectSignature(&errs.Message{Msg: "signature verification failed"})
 }
 
 // rsaScheme describes how one x509.SignatureAlgorithm verifies an RSA
@@ -1738,7 +1763,7 @@ func verifyRSA(pub *rsa.PublicKey, attrs *types.KeyAttributes, digest, signature
 // verifyRSAPKCS1v15 verifies an RFC 8017 RSASSA-PKCS1-v1_5 signature.
 func verifyRSAPKCS1v15(pub *rsa.PublicKey, hash crypto.Hash, digest, signature []byte) error {
 	if err := rsa.VerifyPKCS1v15(pub, hash, digest, signature); err != nil {
-		return &errs.Message{Msg: "signature verification failed"}
+		return signatureRejected()
 	}
 	return nil
 }
@@ -1751,7 +1776,7 @@ func verifyRSAPKCS1v15(pub *rsa.PublicKey, hash crypto.Hash, digest, signature [
 func verifyRSAPSS(pub *rsa.PublicKey, hash crypto.Hash, digest, signature []byte) error {
 	opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto, Hash: hash}
 	if err := rsa.VerifyPSS(pub, hash, digest, signature, opts); err != nil {
-		return &errs.Message{Msg: "signature verification failed"}
+		return signatureRejected()
 	}
 	return nil
 }
@@ -2020,18 +2045,26 @@ func createKeyID(attrs *types.KeyAttributes) string {
 	} else {
 		id = fmt.Sprintf("%s.%s", attrs.CN, strings.ToLower(attrs.KeyAlgorithm.String()))
 	}
-	// Every tenant's login CA key has one CN, so its token ID carries its
-	// tenant: two tenants' login CA keys are two objects. Only that key
-	// takes the scoped ID; every other key keeps the unscoped ID. System
+	// Every tenant's login CA key and device-share policy key has one CN,
+	// so its token ID carries its tenant: two tenants' keys are two
+	// objects, and deleting one never destroys the other. Only those keys
+	// take the scoped ID; every other key keeps the unscoped ID. System
 	// keys are never scoped.
-	if loginca.IsKeyName(attrs.CN) && !scope.IsSystem(attrs.TenantID) {
+	if isTenantScopedKeyName(attrs.CN) && !scope.IsSystem(attrs.TenantID) {
 		id = tenantKeyIDPrefix + attrs.TenantID + "/" + id
 	}
 	return id
 }
 
+// isTenantScopedKeyName reports whether a key named cn takes a
+// tenant-scoped token ID: a login CA key or a device-share policy key, each
+// of which every tenant holds under the same name.
+func isTenantScopedKeyName(cn string) bool {
+	return loginca.IsKeyName(cn) || devicepolicykey.IsKeyName(cn)
+}
+
 // tenantKeyIDPrefix opens the token ID (CKA_ID and CKA_LABEL) of a tenant's
-// login CA key: "tenant=<tenant>/<CN>.<algorithm>".
+// login CA key or device-share policy key: "tenant=<tenant>/<CN>.<algorithm>".
 const tenantKeyIDPrefix = "tenant="
 
 // decodeListedLabel fills ka from a listed key's CKA_KEY_TYPE and CKA_LABEL,
@@ -2139,6 +2172,12 @@ func (s *pkcs11Ed25519Signer) KeyStore() types.StoreType {
 	return types.StorePKCS11
 }
 
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *pkcs11Ed25519Signer) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
+}
+
 // Public returns the public key corresponding to the opaque private key. It
 // never touches the HSM: the key was read and validated once, when this
 // signer was constructed, so this is a pure accessor.
@@ -2193,6 +2232,12 @@ type pkcs11MLDSASigner struct {
 // (image.KMSSigner) accepts this signer as a KMS key.
 func (s *pkcs11MLDSASigner) KeyStore() types.StoreType {
 	return types.StorePKCS11
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *pkcs11MLDSASigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // Public returns the public key corresponding to the opaque private key.

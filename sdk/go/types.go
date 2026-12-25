@@ -182,6 +182,13 @@ type (
 	// AlgorithmsResponse holds the full algorithm discovery response.
 	AlgorithmsResponse = types.AlgorithmsResponse
 
+	// AllowedAlgorithms is an authenticated caller's tenant's allowed set
+	// in the algorithm discovery response.
+	AllowedAlgorithms = types.AllowedAlgorithms
+
+	// AllowedUse is the allowed set of one use.
+	AllowedUse = types.AllowedUse
+
 	// AEADAlgorithm identifies an AEAD encryption algorithm.
 	AEADAlgorithm = types.AEADAlgorithm
 

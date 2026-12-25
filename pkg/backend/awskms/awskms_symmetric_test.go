@@ -88,6 +88,18 @@ func TestGenerateSymmetricKey(t *testing.T) {
 			errContains: "only supports AES-256",
 		},
 		{
+			name: "error - ChaCha20-Poly1305 not supported",
+			attrs: &types.KeyAttributes{
+				CN:                 "test-chacha-key",
+				KeyType:            backend.KEY_TYPE_SECRET,
+				StoreType:          backend.STORE_AWSKMS,
+				SymmetricAlgorithm: types.SymmetricChaCha20Poly1305,
+			},
+			setupMock:   func(m *mockKMSClientSymmetric) {},
+			wantErr:     true,
+			errContains: "only supports AES-256",
+		},
+		{
 			name: "error - asymmetric algorithm",
 			attrs: &types.KeyAttributes{
 				CN:           "test-rsa-key",
@@ -831,6 +843,88 @@ func TestCapabilitiesSupportsSymmetricEncryption(t *testing.T) {
 
 // TestAWSKMSBackend_BytesLimit tests AEAD bytes limit enforcement.
 // AWS KMS manages nonces server-side, so only bytes tracking is tested.
+// Every algorithm but AES-256-GCM is refused before a KMS key is created: a
+// SYMMETRIC_DEFAULT key is AES-256-GCM whatever name was asked for
+// (go-xkms#3266).
+func TestGenerateSymmetricKey_RefusesOtherAlgorithmsBeforeCreateKey(t *testing.T) {
+	for _, algorithm := range []types.SymmetricAlgorithm{
+		types.SymmetricChaCha20Poly1305, types.SymmetricXChaCha20Poly1305,
+		types.SymmetricAES128GCM, types.SymmetricAES192GCM,
+	} {
+		t.Run(string(algorithm), func(t *testing.T) {
+			created := 0
+			client := &MockKMSClient{
+				CreateKeyFunc: func(context.Context, *kms.CreateKeyInput, ...func(*kms.Options)) (*kms.CreateKeyOutput, error) {
+					created++
+					return &kms.CreateKeyOutput{KeyMetadata: &kmstypes.KeyMetadata{KeyId: aws.String("k")}}, nil
+				},
+			}
+			b, err := NewBackendWithClient(&Config{Region: "us-east-1", KeyStorage: storage.New(), CertStorage: storage.New()}, client)
+			if err != nil {
+				t.Fatalf("NewBackendWithClient() error = %v", err)
+			}
+			_, err = b.GenerateSymmetricKey(context.Background(), &types.KeyAttributes{
+				CN: "k", KeyType: backend.KEY_TYPE_SECRET, StoreType: backend.STORE_AWSKMS, SymmetricAlgorithm: algorithm,
+			})
+			if !errors.Is(err, backend.ErrNotSupported) {
+				t.Errorf("GenerateSymmetricKey() error = %v, want ErrNotSupported", err)
+			}
+			if created != 0 {
+				t.Errorf("CreateKey was called %d times, want 0", created)
+			}
+		})
+	}
+}
+
+// A key stored under a ChaCha20 name keeps its byte count when it is used
+// under the algorithm ListKeys reports, and a KMS rotation restarts that
+// count (go-xkms#3266).
+func TestAWSKMSBackend_MislabelledKeyKeepsItsByteCount(t *testing.T) {
+	ctx := context.Background()
+	client := &MockKMSClient{
+		EncryptFunc: func(_ context.Context, params *kms.EncryptInput, _ ...func(*kms.Options)) (*kms.EncryptOutput, error) {
+			return &kms.EncryptOutput{CiphertextBlob: []byte("blob"), KeyId: params.KeyId}, nil
+		},
+	}
+	config := &Config{Region: "us-east-1", KeyStorage: storage.New(), CertStorage: storage.New()}
+	b, err := NewBackendWithClient(config, client)
+	if err != nil {
+		t.Fatalf("NewBackendWithClient() error = %v", err)
+	}
+	record := []byte(`{"key_id":"k-id","key_spec":"SYMMETRIC_DEFAULT","key_type":"SECRET","algorithm":"chacha20-poly1305","cn":"old"}`)
+	if err := storage.SaveKey(ctx, config.KeyStorage, "old", record); err != nil {
+		t.Fatalf("SaveKey() error = %v", err)
+	}
+	stored := &types.KeyAttributes{
+		CN: "old", KeyType: backend.KEY_TYPE_SECRET, StoreType: backend.STORE_AWSKMS, SymmetricAlgorithm: types.SymmetricChaCha20Poly1305,
+	}
+	if err := b.GetTracker().SetAEADOptions(stored.ID(), &types.AEADOptions{BytesTracking: true, BytesTrackingLimit: 100}); err != nil {
+		t.Fatalf("SetAEADOptions() error = %v", err)
+	}
+	if err := b.GetTracker().IncrementBytes(stored.ID(), 80); err != nil {
+		t.Fatalf("IncrementBytes() error = %v", err)
+	}
+
+	keys, err := b.ListKeys(ctx)
+	if err != nil || len(keys) != 1 {
+		t.Fatalf("ListKeys() = %v, %v, want one key", keys, err)
+	}
+	encrypter, err := b.SymmetricEncrypter(ctx, keys[0])
+	if err != nil {
+		t.Fatalf("SymmetricEncrypter() error = %v", err)
+	}
+	if _, err := encrypter.Encrypt(make([]byte, 50), nil); !errors.Is(err, backend.ErrBytesLimitExceeded) {
+		t.Errorf("Encrypt() error = %v, want ErrBytesLimitExceeded: 80 of 100 bytes were used", err)
+	}
+
+	if err := b.RotateKey(ctx, keys[0]); err != nil {
+		t.Fatalf("RotateKey() error = %v", err)
+	}
+	if _, err := encrypter.Encrypt(make([]byte, 50), nil); err != nil {
+		t.Errorf("Encrypt() after the rotation error = %v", err)
+	}
+}
+
 func TestAWSKMSBackend_BytesLimit(t *testing.T) {
 	mockClient := &mockKMSClientSymmetric{}
 

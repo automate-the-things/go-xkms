@@ -54,9 +54,15 @@ var _ types.KeyCustodyReporter = (*Backend)(nil)
 // is no evidence and the answer is KeyCustodyUnknown with
 // ErrCustodyUndisclosed, never non-exportable.
 //
-// Those attributes are API restrictions a software token sets as well: a
-// sealed key on a slot the module does not flag CKF_HW_SLOT (SoftHSM's) is
-// KeyCustodySoftwareNonExportable, not KeyCustodyNonExportable.
+// Those attributes are API restrictions a software token sets as well, and
+// PKCS#11 states nothing about the selected key's hardware residency:
+// CKF_HW in a mechanism's CK_MECHANISM_INFO is a property of the slot and
+// mechanism, with no key handle (a module can generate and keep an EC key
+// in software while offloading ECDH to a device, and the same flag would
+// vouch for an RSA key), and CKF_HW_SLOT (PKCS#11 3.2) only says the slot is
+// a physical device. Without evidence tied to the key's generation and
+// hardware residency a sealed key is KeyCustodySoftwareNonExportable, never
+// KeyCustodyNonExportable (#3216).
 func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustody, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -101,23 +107,14 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 	if err != nil {
 		return types.KeyCustodyUnknown, err
 	}
-	if custody != types.KeyCustodyNonExportable {
-		return custody, nil
-	}
-	info, err := b.p11ctx.GetSlotInfo(b.pool.SlotID())
-	if err != nil {
-		return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "pkcs11: read slot info for key custody", Err: err}
-	}
-	return custodyOnSlot(custody, info.Flags), nil
+	return withoutHardwareEvidence(custody), nil
 }
 
-// custodyOnSlot judges a key object's custody on the slot whose
-// CK_SLOT_INFO flags are slotFlags. The four object attributes are token
-// API restrictions a software token (SoftHSM) sets too: a sealed key is
-// non-exportable in hardware only when the module flags the slot
-// CKF_HW_SLOT, and KeyCustodySoftwareNonExportable otherwise.
-func custodyOnSlot(custody types.KeyCustody, slotFlags uint) types.KeyCustody {
-	if custody == types.KeyCustodyNonExportable && slotFlags&pkcs11.CKF_HW_SLOT == 0 {
+// withoutHardwareEvidence judges a key object's custody on a token that
+// gives no evidence tied to the key of its hardware residency (PKCS#11 has
+// none): a sealed key is held, as far as anything shows, in software.
+func withoutHardwareEvidence(custody types.KeyCustody) types.KeyCustody {
+	if custody == types.KeyCustodyNonExportable {
 		return types.KeyCustodySoftwareNonExportable
 	}
 	return custody

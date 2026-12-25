@@ -55,7 +55,7 @@ func TestSigner_SignsWithATPMBackendKey(t *testing.T) {
 
 	held, ok := key.(KMSSigner)
 	require.True(t, ok, "%T names the store that holds its key", key)
-	assert.Equal(t, types.StoreTPM2, held.KeyStore())
+	assert.Equal(t, types.StoreTPM2, held.KMSKey().Store())
 
 	f := newSignerFixture(t, registryConfig{referrers: true})
 	certificate, err := RequestCodeSigningCertificate(t.Context(), &testIssuer{t: t, pki: f.pki}, key, "tenant-a", "release signer")
@@ -66,6 +66,7 @@ func TestSigner_SignsWithATPMBackendKey(t *testing.T) {
 		Certificate: certificate,
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
+		Log:         &tlogRecorder{},
 	})
 	require.NoError(t, err, "a TPM key signs images")
 	result, err := signer.SignImage(t.Context(), f.ref, nil)
