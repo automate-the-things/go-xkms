@@ -204,8 +204,8 @@ func TestFrostService_ListKeys(t *testing.T) {
 	assert.False(t, keys[0].CreatedAt.IsZero(), "CreatedAt is the stored creation time")
 
 	for name, ctx := range map[string]context.Context{
-		"no identity":     systemCtx(),
-		"system identity": identityCtx(qrdbsdk.SystemTenantID),
+		"system identity":             systemCtx(),
+		"caller in the system tenant": identityCtx(qrdbsdk.SystemTenantID),
 	} {
 		t.Run(name, func(t *testing.T) {
 			keys, err := svc.FrostListKeys(ctx)

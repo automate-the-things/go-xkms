@@ -864,7 +864,7 @@ func TestCallerTenantID(t *testing.T) {
 }
 
 // mcpCallAs invokes a handler with an authenticated identity belonging to
-// tenantID. An empty tenantID sends no identity at all.
+// tenantID. An empty tenantID sends the system identity.
 func mcpCallAs(
 	t *testing.T,
 	handler func(context.Context, *JSONRPCRequest) (interface{}, error),
