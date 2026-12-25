@@ -231,6 +231,39 @@ func (rc rcodeOnly) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	_ = w.WriteMsg(m)
 }
 
+// silent takes queries and never answers.
+type silent struct{}
+
+func (silent) ServeDNS(dns.ResponseWriter, *dns.Msg) {}
+
+// halfServing serves zones, child among them, and gives child's NS records
+// with their addresses, but fails for the NS records of any name below
+// child: only child's own server answers those.
+type halfServing struct {
+	zones multiZone
+	child *testZone
+}
+
+func (hs halfServing) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
+	name := dns.CanonicalName(r.Question[0].Name)
+	if r.Question[0].Qtype != dns.TypeNS || !dns.IsSubDomain(hs.child.origin, name) {
+		hs.zones.ServeDNS(w, r)
+		return
+	}
+	if name != hs.child.origin {
+		rcodeOnly(dns.RcodeServerFailure).ServeDNS(w, r)
+		return
+	}
+	m := new(dns.Msg)
+	m.SetReply(r)
+	m.Authoritative = true
+	m.Answer = hs.child.find(name, dns.TypeNS)
+	for _, rr := range m.Answer {
+		m.Extra = append(m.Extra, hs.child.find(rr.(*dns.NS).Ns, dns.TypeA)...)
+	}
+	_ = w.WriteMsg(m)
+}
+
 // multiZone serves several zones from one address, as an authoritative server
 // that hosts a zone and a zone below it: a query is answered from the zone
 // nearest above its name, so a name in the lower zone is answered with no
