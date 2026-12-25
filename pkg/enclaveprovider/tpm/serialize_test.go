@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-tpm/tpm2"
@@ -24,8 +25,9 @@ type overlapGuard struct {
 	overlaps atomic.Int32
 }
 
-// enter takes the TPM for a command and holds it long enough for a second
-// caller to run into it.
+// enter takes the TPM for a command. The sleep only makes it likelier that a
+// second caller runs into it: checkQueuedCallSendsNothing is what finds a
+// missing serialization on every run.
 func (g *overlapGuard) enter() error {
 	if !g.busy.CompareAndSwap(false, true) {
 		g.overlaps.Add(1)
@@ -130,11 +132,55 @@ func hammer(ops ...func() error) []error {
 	return errs
 }
 
-// TestProtector_ConcurrentCallsAreSerialized runs Protect, Unprotect and
-// Health at once on one protector, over a device that fails when two commands
-// overlap. Every call succeeds, and the device sees whole command sequences
-// one after the other, never the commands of two calls mixed.
+// checkQueuedCallSendsNothing holds first inside its first TPM command, starts
+// second, and waits until neither can go on. The device must have seen no
+// command of second by then; once it is released, both calls succeed.
+func checkQueuedCallSendsNothing(t *testing.T, first, second func(p *KeyProtector, blob []byte) error) {
+	t.Helper()
+	synctest.Test(t, func(t *testing.T) {
+		p, d, a := newTestProtector()
+		blob, err := p.Protect(t.Context(), canary(32))
+		if err != nil {
+			t.Fatalf("Protect: %v", err)
+		}
+		before := len(d.commands())
+		d.blockAt, d.blocked, d.release = before+1, make(chan struct{}), make(chan struct{})
+		firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+		go func() { firstDone <- first(p, blob) }()
+		<-d.blocked
+		go func() { secondDone <- second(p, blob) }()
+		synctest.Wait()
+		if sent := d.commands()[before:]; len(sent) != 1 {
+			t.Errorf("sent %v while the first command was held, want only that command", sent)
+		}
+		close(d.release)
+		if err := <-firstDone; err != nil {
+			t.Errorf("the held call: %v", err)
+		}
+		if err := <-secondDone; err != nil {
+			t.Errorf("the queued call: %v", err)
+		}
+		a.check(t)
+	})
+}
+
+// TestProtector_ConcurrentCallsAreSerialized first holds one call inside a TPM
+// command and shows that a second one sends nothing until the release. It then
+// runs Protect, Unprotect and Health at once on one protector, over a device
+// that fails when two commands overlap. Every call succeeds, and the device
+// sees whole command sequences one after the other, never the commands of two
+// calls mixed.
 func TestProtector_ConcurrentCallsAreSerialized(t *testing.T) {
+	protectOne := func(p *KeyProtector, _ []byte) error {
+		_, err := p.Protect(context.Background(), canary(32))
+		return err
+	}
+	unprotectOne := func(p *KeyProtector, blob []byte) error {
+		return p.Unprotect(context.Background(), blob, make([]byte, 32))
+	}
+	checkQueuedCallSendsNothing(t, protectOne, unprotectOne)
+	checkQueuedCallSendsNothing(t, unprotectOne, protectOne)
+
 	d, a := &overlapDevice{fakeDevice: newFakeDevice()}, newFakeAllocator()
 	p := newKeyProtector(d, a, config{attempts: 1})
 	ctx := context.Background()
