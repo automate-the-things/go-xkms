@@ -28,6 +28,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -492,6 +493,69 @@ func TestDeriveKeyECDHHandler_InvalidJSON(t *testing.T) {
 func TestDeriveKeyECDHHandler_RBACDenied(t *testing.T) {
 	requireRBACDenied(t, http.MethodPost, "/api/v1/keys/derive-ecdh", &transport.DeriveKeyECDHRequest{
 		KeyID: "ecdh-key", Backend: "hardware", PeerPublicKey: []byte("peer"),
+	})
+}
+
+// ===========================================================================
+// POST /api/v1/keys/derive
+// ===========================================================================
+
+// serveDeriveKey sends body to POST /api/v1/keys/derive through the router of a
+// server over svc, which may be nil.
+func serveDeriveKey(t *testing.T, svc *xkms.XKMSService, query, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	server, err := NewServer(&Config{
+		Authenticator: auth.NewNoOpAuthenticator(),
+		Backends:      map[string]xkms.Backend{"test": newMockKeyStore()},
+		XKMSService:   svc,
+	})
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	server.server.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/keys/derive"+query, strings.NewReader(body)))
+	return w
+}
+
+// TestDeriveKeyRoute_Refusals proves the route refuses what the gRPC DeriveKey
+// refuses, under this transport's status for the same fault.
+func TestDeriveKeyRoute_Refusals(t *testing.T) {
+	const ikm = `"input_key_material":"dGVzdC1pbnB1dC1rZXktbWF0ZXJpYWwtMzJieXRlcyE="`
+	tests := []struct {
+		name, query, body string
+		status            int
+		message           string
+	}{
+		{"malformed body", "", `{not json`, http.StatusBadRequest, ErrInvalidRequest.Error()},
+		{"tenant in the body", "", `{"algorithm":"HKDF",` + ikm + `,"tenant_id":"tenant-b"}`, http.StatusBadRequest, ErrTenantIDNotAccepted.Error()},
+		{"no algorithm", "", `{` + ikm + `}`, http.StatusBadRequest, "algorithm is required"},
+		{"unknown algorithm", "", `{"algorithm":"HKDFF",` + ikm + `}`, http.StatusBadRequest, "unsupported KDF algorithm"},
+		{"oversized key length", "", `{"algorithm":"HKDF","key_length":1025,` + ikm + `}`, http.StatusBadRequest, "exceeds the maximum"},
+		{"stored result", "", `{"algorithm":"HKDF","store_result":true,` + ikm + `}`, http.StatusNotImplemented, "store_result"},
+		{"unknown backend", "?backend=absent", `{"algorithm":"HKDF","key_id":"k"}`, http.StatusNotFound, "absent"},
+		{"backend without derivation", "?backend=hardware", `{"algorithm":"HKDF","key_id":"k"}`, http.StatusNotImplemented, "not supported"},
+	}
+	h, provider := setupKeyOpsHandlerContext(t)
+	provider.addKey(&types.KeyAttributes{CN: "k", KeyAlgorithm: x509.ECDSA})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := serveDeriveKey(t, h.xkmsService, tt.query, tt.body)
+			assert.Equal(t, tt.status, w.Code, w.Body.String())
+			assert.Contains(t, w.Body.String(), tt.message)
+		})
+	}
+}
+
+// TestDeriveKeyRoute_NotInitialized proves the algorithm is checked before the
+// service, in the order of the gRPC DeriveKey.
+func TestDeriveKeyRoute_NotInitialized(t *testing.T) {
+	assert.Equal(t, http.StatusBadRequest, serveDeriveKey(t, nil, "", `{}`).Code)
+	assert.Equal(t, http.StatusServiceUnavailable, serveDeriveKey(t, nil, "", `{"algorithm":"HKDF"}`).Code)
+}
+
+// TestDeriveKeyRoute_RBACDenied proves the route refuses a caller without the
+// derive permission.
+func TestDeriveKeyRoute_RBACDenied(t *testing.T) {
+	requireRBACDenied(t, http.MethodPost, "/api/v1/keys/derive", &transport.DeriveKeyRequest{
+		Algorithm: "HKDF", InputKeyMaterial: []byte("ikm"),
 	})
 }
 
