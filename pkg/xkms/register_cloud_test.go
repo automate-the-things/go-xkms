@@ -21,7 +21,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"maps"
 	"testing"
@@ -136,8 +138,8 @@ func barePublicKey(key crypto.PrivateKey, err error) (crypto.PrivateKey, error) 
 	return key.(crypto.Signer).Public(), nil
 }
 
-// TestKeystore_ProviderReturnsBarePublicKey proves a keystore generates and
-// reads back a key whose provider hands out only its public half.
+// TestKeystore_ProviderReturnsBarePublicKey proves a keystore generates, reads
+// back and signs with a key whose provider hands out only its public half.
 func TestKeystore_ProviderReturnsBarePublicKey(t *testing.T) {
 	ctx := context.Background()
 	software, err := newSoftwareKeyProvider(map[string]interface{}{})
@@ -170,6 +172,25 @@ func TestKeystore_ProviderReturnsBarePublicKey(t *testing.T) {
 			got, err := ks.GetKey(ctx, tc.attrs)
 			require.NoError(t, err)
 			require.Equal(t, public, got.(crypto.Signer).Public())
+
+			message := []byte("signed by a key the provider keeps")
+			digest := sha256.Sum256(message)
+			for _, key := range []crypto.PrivateKey{generated, got} {
+				switch pub := public.(type) {
+				case *rsa.PublicKey:
+					signature, err := key.(crypto.Signer).Sign(rand.Reader, digest[:], crypto.SHA256)
+					require.NoError(t, err)
+					require.NoError(t, rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], signature))
+				case *ecdsa.PublicKey:
+					signature, err := key.(crypto.Signer).Sign(rand.Reader, digest[:], crypto.SHA256)
+					require.NoError(t, err)
+					require.True(t, ecdsa.VerifyASN1(pub, digest[:], signature))
+				case ed25519.PublicKey:
+					signature, err := key.(crypto.Signer).Sign(rand.Reader, message, crypto.Hash(0))
+					require.NoError(t, err)
+					require.True(t, ed25519.Verify(pub, message, signature))
+				}
+			}
 		})
 	}
 }
