@@ -232,6 +232,7 @@ func init() {
 	sshKeysDeleteCmd.Flags().String("name", "", "Key name (required)")
 	sshKeysSignCmd.Flags().String("name", "", "Key name (required)")
 	sshKeysSignCmd.Flags().String("data", "xkmsctl-ssh-sign", "Data to sign")
+	sshKeysSignCmd.Flags().String("algorithm", "", "Signature algorithm, e.g. rsa-sha2-256 or rsa-sha2-512 for an RSA key (default: the server's default for the key)")
 	sshKeysImportCmd.Flags().String("file", "", "Path to the PEM-encoded private key (required)")
 	sshKeysImportCmd.Flags().String("name", "", "Key name (defaults to the file base name)")
 	sshKeysImportCmd.Flags().String("comment", "", "Key comment")
@@ -415,6 +416,7 @@ func runXkmsctlSSHSign(cmd *cobra.Command, _ []string) error {
 	owner := fr.String("owner")
 	name := fr.String("name")
 	data := fr.String("data")
+	algorithm := fr.String("algorithm")
 	if err := fr.Err(); err != nil {
 		return err
 	}
@@ -430,12 +432,52 @@ func runXkmsctlSSHSign(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	sig, err := signer.Sign(rand.Reader, []byte(data))
+	sig, err := signSSHData(signer, []byte(data), algorithm)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Format: %s\nSignature: %s\n", sig.Format, base64.StdEncoding.EncodeToString(sig.Blob))
 	return nil
+}
+
+// sshAlgorithmError reports a --algorithm value the key cannot sign with,
+// and names the values it can.
+type sshAlgorithmError struct {
+	usable []string
+	err    error
+}
+
+// Error renders the refusal and the algorithms that fit the key.
+func (e *sshAlgorithmError) Error() string {
+	return e.err.Error() + "; use one of: " + strings.Join(e.usable, ", ")
+}
+
+// Unwrap returns the refusal.
+func (e *sshAlgorithmError) Unwrap() error { return e.err }
+
+// signSSHData signs data with algorithm. An empty algorithm leaves the choice
+// to the signer: the server's default for the key.
+func signSSHData(signer gossh.Signer, data []byte, algorithm string) (*gossh.Signature, error) {
+	if algorithm == "" {
+		return signer.Sign(rand.Reader, data)
+	}
+	pub := signer.PublicKey()
+	if err := sshsdk.CheckSignatureAlgorithm(pub, algorithm); err != nil {
+		return nil, &sshAlgorithmError{usable: usableSSHAlgorithms(pub), err: err}
+	}
+	return sshsdk.SignWithAlgorithm(signer, rand.Reader, data, algorithm)
+}
+
+// usableSSHAlgorithms returns the signature algorithms a key of pub's type
+// signs with under the policy in force.
+func usableSSHAlgorithms(pub gossh.PublicKey) []string {
+	var usable []string
+	for _, algorithm := range []string{gossh.KeyAlgoRSASHA512, gossh.KeyAlgoRSASHA256, pub.Type()} {
+		if sshsdk.CheckSignatureAlgorithm(pub, algorithm) == nil {
+			usable = append(usable, algorithm)
+		}
+	}
+	return usable
 }
 
 func runXkmsctlSSHDelete(cmd *cobra.Command, _ []string) error {
