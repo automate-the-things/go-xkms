@@ -359,12 +359,15 @@ func (s *Server) initEmbeddedQRDBNode() error {
 // heads of the transparency log go-xkms keeps on go-qrdb's verifiable-log
 // type are signed by the CA. The node is built before the CA: the provider
 // resolves s.CA() on each use and answers *tlog.CAUnboundError until
-// initializeCA sets it. A server without a CA passes nothing.
+// initializeCA sets it. A server without a CA passes nothing. The provider is
+// kept in s.headSignerProvider: the CA's log appender reads the log key type
+// from it (transparencyLog).
 func (s *Server) tlogHeadSignerOptions() []qrdbnode.NodeOption {
 	provider := s.tlogHeadSignerProvider()
 	if provider == nil {
 		return nil
 	}
+	s.headSignerProvider = provider
 	return []qrdbnode.NodeOption{qrdbnode.WithHeadSignerProvider(provider)}
 }
 

@@ -397,6 +397,10 @@ func (h *CAHandlers) HandleIsRevoked(w http.ResponseWriter, r *http.Request) {
 
 // mapCAError maps a CA error to the appropriate HTTP status code.
 func mapCAError(err error) int {
+	// A profile's refusal of the request is the caller's error (api.md).
+	if ca.IsProfileRefusal(err) {
+		return http.StatusBadRequest
+	}
 	for sentinelErr, status := range caErrorStatusMap {
 		if errors.Is(err, sentinelErr) {
 			return status

@@ -67,7 +67,7 @@ go-qrdb DAO entity (`pkg/keypolicy/store.go:57`).
 | SetKeyRotationPolicy | keys:rotate | `PUT /api/v1/keys/{id}/rotation-policy` | Sets the rotation interval and next rotation; with rotation required, the key is refused once that time passes (`servicer_keymgmt.go:380`). |
 | GetKeyRotationPolicy | keys:get | `GET /api/v1/keys/{id}/rotation-policy` | The rotation policy, nil when none (`servicer_keymgmt.go:431`). |
 | DeleteKeyRotationPolicy | keys:delete | `DELETE /api/v1/keys/{id}/rotation-policy` | Removes the rotation policy (`servicer_keymgmt.go:447`). |
-| SetKeySafety | keys:rotate | `PUT /api/v1/keys/{id}/safety` | Usage limits on a symmetric AEAD key; an AES-GCM operation limit above 2^32 is refused (NIST SP 800-38D §8.3), ChaCha20-Poly1305 is bounded by RFC 8439 §4 (`servicer_keymgmt.go:457`). |
+| SetKeySafety | keys:rotate | `PUT /api/v1/keys/{id}/safety` | Usage limits on a symmetric AEAD key; an AES-GCM operation limit above 2^32 is refused (NIST SP 800-38D §8.3), ChaCha20-Poly1305 is bounded by RFC 8439 §4; `rotate_at_percent` marks an `auto_rotate` key due for rotation (`servicer_keymgmt.go:457`). |
 | ClearKeySafety | keys:rotate | `DELETE /api/v1/keys/{id}/safety` | Removes the usage limits (`servicer_keymgmt.go:494`). |
 | SafetyCheck | keys:get | `GET /api/v1/safety/check` | The tenant's keys at or past their warning threshold (`servicer_keymgmt.go:518`). |
 | SafetyReport | keys:get | `GET /api/v1/safety/report` | Usage of every key with limits, with warning and critical counts (`servicer_keymgmt.go:539`). |
@@ -110,6 +110,21 @@ policy is set. A policy without `auto_rotate`, as every policy stored before
 the scheduler, is never rotated by it. A disabled, revoked or pending-deletion
 key is skipped. On several nodes a due key is rotated once. Each tick rotates
 at most 100 keys per tenant and leaves the rest to the next tick.
+
+A key with usage limits also rotates because of use (`kms-rotate-on-limit`).
+`rotate_at_percent`, set with the limits by `SetKeySafety`, is the usage
+percentage at which a key whose rotation policy sets `auto_rotate` is marked
+due; 0, the default, is the critical level (95). The encryption that crosses
+it sets `next_rotation` to now, once, in the same write that counts it; the
+next tick rotates the key, and its counters restart at the new version. No
+rotation runs inside the encryption. Until the tick the key encrypts up to its
+limit, then refuses encrypt and wrap; decrypt keeps working. With
+`rotation_required`, the key is refused at the time its schedule had set, not
+at the earlier time a use marked it due. A key without `auto_rotate` is not
+marked: its limit refuses it at 100%, as before. A host that embeds the
+service may set `SetOnSafetyLevel(func(key, level))`, called once for each
+rise of a key's level (`warning`, `critical`, `exceeded`) after the use is
+recorded, for metrics and alerts.
 
 A cloud KMS backend charges for each key version it keeps, so every scheduled
 rotation adds to the bill.

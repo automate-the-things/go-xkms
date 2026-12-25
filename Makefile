@@ -84,9 +84,9 @@ endif
 # CLI doesn't include pkcs11 (requires CGO) for easier distribution
 CLI_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault frost codec_cbor codec_json codec_msgpack gms_pure_go
 # Server includes all tags including pkcs11 and the object-storage cloud backends
-SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack
+SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 # All tags for integration testing (includes all possible build tags)
-ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack
+ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 
 # The core tag set: what build-minimal compiles (every WITH_* off), that is
 # only the codec tags the go-qrdb DAO layer always needs. build-core builds
@@ -95,7 +95,7 @@ CORE_TAGS := codec_cbor codec_json codec_msgpack
 
 # Build tags based on backend flags (for development/testing)
 # Codec tags are always required for go-qrdb DAO layer serialization
-BUILD_TAGS := $(CORE_TAGS)
+BUILD_TAGS := $(CORE_TAGS) qrdb_vlog
 ifeq ($(WITH_PKCS8),1)
 	BUILD_TAGS += pkcs8
 endif
@@ -468,7 +468,7 @@ XKMS_PKCS11_BACKENDS ?= software
 # Include frost tag for threshold signature scheme unit tests (issue #703)
 # Include kubernetes tag for the Kubernetes token signer (pkg/kubernetes, #3073)
 # and the KMS v2 plugin (pkg/kubernetes/kmsplugin, cmd/xkms-kubernetes-kms, #3452)
-TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost kubernetes
+TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost qrdb_vlog kubernetes
 # Per-binary go test bound for the unit lanes CI's Unit Tests job runs through
 # `make coverage` (#1587): above that job's slowest green run, 70m, and below
 # its 140m timeout-minutes, so a hung test fails with a goroutine dump first.
@@ -921,6 +921,7 @@ test-scripts:
 	@bash test/scripts/clean-test-containers.test.sh
 	@bash test/scripts/release-alpha.test.sh
 	@bash test/scripts/release-tag.test.sh
+	@bash test/scripts/release-on-push.test.sh
 	@bash test/scripts/release-assets.test.sh
 	@bash test/scripts/changelog-assemble.test.sh
 	@bash test/scripts/retry.test.sh
@@ -3584,11 +3585,11 @@ integration-test-oidc-credentials: stage-gomodauth
 	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -v -count=1 -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/oidccredentials/... -timeout 20m,integration-test-oidc-credentials)
 
 .PHONY: integration-test-public-surface-stability
-## integration-test-public-surface-stability: public-surface-stability guards (REST route and web UI route goldens, protobuf surface goldens, golden certificate per profile, sealed-blob and TPM and confidential-VM enclave key-blob, stored appraisal-result, attestation-result and reference-value goldens, algorithm-identifier golden) and the REST golden against a running xkmsd
+## integration-test-public-surface-stability: public-surface-stability guards (REST route, web UI route and xkmsd mounted-route goldens, protobuf surface goldens, golden certificate per profile, sealed-blob and TPM and confidential-VM enclave key-blob, stored appraisal-result, attestation-result and reference-value goldens, algorithm-identifier golden) and the REST golden against a running xkmsd
 # The suite builds xkmsd inside the devcontainer, so it resolves the private
 # first-party modules through the staged gomodauth env.
 integration-test-public-surface-stability: stage-gomodauth
-	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -count=1 -run 'TestProfileGolden_' ./pkg/ca/ && $(GO) test -count=1 -run 'TestEnvelopeGolden_' ./pkg/enclaveprovider/ && $(GO) test -count=1 -run 'TestEnclaveBlobGolden_' ./pkg/enclaveprovider/tpm/ ./pkg/enclaveprovider/confidentialvm/ && $(GO) test -count=1 -run 'TestResultGolden_' ./pkg/attestation/results/ && $(GO) test -count=1 -run 'TestStoredResultGolden_' ./pkg/attestation/appraisal/ && $(GO) test -count=1 -run 'TestRefValueGolden_' ./pkg/attestation/refvalue/ && $(GO) test -count=1 -run 'TestIdentifiersGolden_' ./pkg/cryptoagility/ && $(GO) test -count=1 ./internal/publicsurface/... && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
+	$(call run_in_devcontainer,if [ -s build/docker/devcontainer/gomodauth.env ]; then . build/docker/devcontainer/gomodauth.env; fi; $(GO) test -count=1 -run 'TestRESTRoutes_' ./pkg/api/rest/ && $(GO) test -count=1 -run 'TestXkmsdRoutes_' ./cmd/xkmsd/ && $(GO) test -count=1 -run 'TestProfileGolden_' ./pkg/ca/ && $(GO) test -count=1 -run 'TestEnvelopeGolden_' ./pkg/enclaveprovider/ && $(GO) test -count=1 -run 'TestEnclaveBlobGolden_' ./pkg/enclaveprovider/tpm/ ./pkg/enclaveprovider/confidentialvm/ && $(GO) test -count=1 -run 'TestResultGolden_' ./pkg/attestation/results/ && $(GO) test -count=1 -run 'TestStoredResultGolden_' ./pkg/attestation/appraisal/ && $(GO) test -count=1 -run 'TestRefValueGolden_' ./pkg/attestation/refvalue/ && $(GO) test -count=1 -run 'TestIdentifiersGolden_' ./pkg/cryptoagility/ && $(GO) test -count=1 ./internal/publicsurface/... && $(GO) test -v -count=1 -tags='$(call go_tags,integration publicsurface codec_cbor codec_json codec_msgpack)' ./test/integration/publicsurface/... -timeout 20m,integration-test-public-surface-stability)
 
 .PHONY: coverage-fido2
 ## coverage-fido2: Generate FIDO2 integration test coverage report

@@ -449,6 +449,43 @@ func issuanceTenant(account *entities.ACMEAccount) string {
 	return account.TenantID
 }
 
+// IssuerSignaturePolicy rates issuer, the certificate of the CA about to
+// sign a certificate for tenant, under the crypto policies that govern
+// the issuer signature; an error refuses the issuance.
+type IssuerSignaturePolicy func(ctx context.Context, tenant string, issuer *x509.Certificate) error
+
+// ErrIssuerSignatureRefused is returned when the issuer signature policy
+// refuses the CA that would sign an order's certificate.
+var ErrIssuerSignatureRefused = errors.New("acme: the crypto policy refuses the issuer signature")
+
+// permitIssuerSignature applies the issuer signature policy, if any, to
+// the CA that signs the order: issuerCert when the tenant's own CA signs,
+// otherwise the CA's issuing certificate (intermediate, else root), as
+// the tenant records resolve it for the XKMS issuance verbs.
+func (s *RestService) permitIssuerSignature(ctx context.Context, tenant string, issuerCert *x509.Certificate) error {
+	if s.issuerSignaturePolicy == nil {
+		return nil
+	}
+	issuer := issuerCert
+	if issuer == nil {
+		if s.ca == nil {
+			return fmt.Errorf("%w: no CA certificate to rate", ErrIssuerSignatureRefused)
+		}
+		cert, err := s.ca.TrustedIntermediate()
+		if err != nil || cert == nil {
+			cert, err = s.ca.TrustedRoot()
+		}
+		if err != nil || cert == nil {
+			return fmt.Errorf("%w: the CA certificate cannot be read: %v", ErrIssuerSignatureRefused, err)
+		}
+		issuer = cert
+	}
+	if err := s.issuerSignaturePolicy(ctx, tenant, issuer); err != nil {
+		return fmt.Errorf("%w: %w", ErrIssuerSignatureRefused, err)
+	}
+	return nil
+}
+
 // endorse01Endorser takes the admin approval of the endorse-01 EK (the
 // base64url PKIX DER of the order's identifier) for the account's tenant
 // out of the store and returns its endorser extension for the EK
@@ -1200,6 +1237,14 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		// verified device identity gets the issuer whose linter admits its
 		// permanentIdentifier otherName, and only an x509-svid order the one
 		// whose linter admits its SPIFFE URI SAN.
+		// The crypto policies rate the CA before it produces either
+		// signature, as they do for the XKMS issuance verbs.
+		if err := s.permitIssuerSignature(ctx, issuanceTenant(account), signOpts.IssuerCert); err != nil {
+			s.logger.Warn("Certificate issuance refused by the issuer signature policy",
+				"error", err, "order_id", order.ID, "account_id", account.ID)
+			s.failOrder(ctx, orderDAO, order, account, start, w, common.Unauthorized("The crypto policy does not allow the issuer's signature"))
+			return
+		}
 		issuer := s.issuer
 		switch {
 		case attestedIdentity != "":
