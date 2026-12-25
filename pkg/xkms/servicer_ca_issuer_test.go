@@ -237,7 +237,8 @@ func TestCAIssuance_TenantRetirementOfTheIssuerSignatureRefuses(t *testing.T) {
 		t.Helper()
 		for name, issue := range issuanceVerbs(svc) {
 			err := issue(ctx)
-			require.ErrorIs(t, err, ErrNotConfigured, label+": "+name)
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, label+": "+name)
+			assert.NotErrorIs(t, err, ErrNotConfigured, label+": "+name)
 			assert.Contains(t, err.Error(), string(cryptoagility.UseCertificateIssuerSignature), label+": "+name)
 			assert.NoError(t, issue(tenantCtx("tenant-b")), label+": "+name+": another tenant")
 		}
@@ -267,7 +268,8 @@ func TestPermitIssuerSignature_ACMEFinalizationAppliesTheIssuerPolicy(t *testing
 	_, err := setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))
 	require.NoError(t, err)
 	err = svc.PermitIssuerSignature(ctx, "tenant-a", caCert)
-	require.ErrorIs(t, err, ErrNotConfigured)
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+	assert.NotErrorIs(t, err, ErrNotConfigured)
 	assert.Contains(t, err.Error(), string(cryptoagility.UseCertificateIssuerSignature))
 	assert.NoError(t, svc.PermitIssuerSignature(ctx, "tenant-b", caCert), "another tenant")
 	assert.NoError(t, svc.PermitIssuerSignature(ctx, "", caCert), "the system tenant")
