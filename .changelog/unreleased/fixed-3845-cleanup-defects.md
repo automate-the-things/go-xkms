@@ -1,0 +1,1 @@
+- **`xkmsd init` flags win over their environment variables (#3845).** A flag given on the command line, also with its default or an empty value, is no longer replaced by `XKMS_SO_PIN`, `XKMS_BARRIER_STRATEGY`, `XKMS_HOSTNAME` or `XKMS_SANS`: `--barrier-strategy passphrase` stays `passphrase`.
