@@ -123,5 +123,6 @@ func TestSign_StalePinsSignNothing(t *testing.T) {
 	resp, err = sign(2, "ECDSA-SHA256")
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), resp.GetKeyVersion())
+	assert.Equal(t, "SHA-256", resp.GetHash(), "the response names the hash the signature covers")
 	assert.Equal(t, int32(2), signs.Load())
 }

@@ -33,40 +33,43 @@ import (
 // keyed-hash object of its own and uses no AEAD of the policy.
 const sealingAEAD = cryptoagility.Name(types.AEADAES256GCM)
 
-// refuseCryptoPolicyLockout refuses an operator policy under which a key
-// the service depends on could no longer be used (docs/plans/3211.md,
-// Risks): the CA key, which must keep a signed-document signature the
-// policy allows, the issuer of every tenant, whose certificate-issuer
-// signature it must still allow (tenantIssuersPermitted), and the sealing
-// key of every backend that seals, whose AEAD the stored-secret use must
-// still allow (looked up only when the policy restricts that use:
-// restrictsIssuerSignature), and the same CA key as the transparency log's head signer,
-// whose head signature the log use must still allow (logSignerPermitted).
-// The error names the key.
-func (s *XKMSService) refuseCryptoPolicyLockout(ctx context.Context, policy *cryptoagility.Policy) error {
+// refuseCryptoPolicyLockout refuses a policy write under which a key the
+// service depends on could no longer be used (docs/plans/3211.md, Risks):
+// the CA key, which must keep a signed-document signature the policies
+// allow and the certificate-issuer signature it issues with, the issuer of
+// every tenant, whose certificate-issuer signature the operator policy
+// must still allow (tenantIssuersPermitted, looked up only when that
+// policy restricts the use: restrictsIssuerSignature), the sealing key of
+// every backend that seals, whose AEAD the stored-secret use must still
+// allow, and the same CA key as the transparency log's head signer, whose
+// head signature the log use must still allow (logSignerPermitted).
+// operator and tenant are the operator policy and the system tenant's own
+// policy as they would stand after the write: the service's system
+// callers are judged by both. The error names the key.
+func (s *XKMSService) refuseCryptoPolicyLockout(ctx context.Context, operator, tenant *cryptoagility.Policy) error {
 	if ca := s.ca.load(); ca != nil && ca.IsInitialized() {
 		cert, err := ca.CACertificate()
 		if err != nil {
 			return fmt.Errorf("check the CA key against the crypto policy: %w", err)
 		}
-		if err := caKeyPermitted(cert, policy); err != nil {
+		if err := caKeyPermitted(cert, operator, tenant); err != nil {
 			return err
 		}
-		if err := logSignerPermitted(cert, policy); err != nil {
+		if err := logSignerPermitted(cert, operator, tenant); err != nil {
 			return err
 		}
 	}
-	if restrictsIssuerSignature(policy) {
+	if restrictsIssuerSignature(operator) {
 		// Only a policy that limits the certificate-issuer use can lock
 		// out a tenant issuer; any other write needs no issuer lookup, so
 		// an unavailable tenant issuer cannot block it.
-		if err := s.tenantIssuersPermitted(ctx, policy); err != nil {
+		if err := s.tenantIssuersPermitted(ctx, operator); err != nil {
 			return err
 		}
 	}
 	for _, name := range s.sealingBackendNames() {
 		allowed, err := cryptoagility.Allowed(cryptoagility.UseStoredSecret,
-			cryptoagility.Set{sealingAEAD: {}}, policy, nil, nil)
+			cryptoagility.Set{sealingAEAD: {}}, operator, tenant, nil)
 		if err != nil {
 			return err
 		}
@@ -93,12 +96,13 @@ func (s *XKMSService) sealingBackendNames() []string {
 	return names
 }
 
-// caKeyPermitted refuses policy when no signed-document signature the CA
-// key can make is allowed by it, when it refuses the key's RSA modulus, or
-// when the certificate-issuer use refuses the signature the CA issues with.
+// caKeyPermitted refuses the operator and tenant policies when no
+// signed-document signature the CA key can make is allowed by both, when
+// either refuses the key's RSA modulus, or when the certificate-issuer use
+// refuses the signature the CA issues with.
 // A key of a type with no signature of the contract is refused too: the
 // check cannot show the CA would keep working.
-func caKeyPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) error {
+func caKeyPermitted(cert *x509.Certificate, operator, tenant *cryptoagility.Policy) error {
 	if cert == nil {
 		return nil
 	}
@@ -109,7 +113,7 @@ func caKeyPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) error 
 		names = []types.SignatureAlgorithmName{types.SigECDSAWithSHA256, types.SigECDSAWithSHA384, types.SigECDSAWithSHA512}
 	case *rsa.PublicKey:
 		bits := pub.N.BitLen()
-		ok, err := cryptoagility.RSAModulusPermitted(cryptoagility.UseSignedDocument, bits, policy, nil)
+		ok, err := cryptoagility.RSAModulusPermitted(cryptoagility.UseSignedDocument, bits, operator, tenant)
 		if err != nil {
 			return err
 		}
@@ -137,7 +141,7 @@ func caKeyPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) error 
 	if err != nil {
 		return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, key, err)
 	}
-	allowed, err := cryptoagility.Allowed(cryptoagility.UseSignedDocument, supported, policy, nil, caKey)
+	allowed, err := cryptoagility.Allowed(cryptoagility.UseSignedDocument, supported, operator, tenant, caKey)
 	if err != nil {
 		if errors.Is(err, cryptoagility.ErrInvalidKey) {
 			return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, key, err)
@@ -148,16 +152,16 @@ func caKeyPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) error 
 		return fmt.Errorf("%w: the %s (%s) could sign with no signature use %s would allow",
 			ErrInvalidCryptoPolicy, key, cert.PublicKeyAlgorithm, cryptoagility.UseSignedDocument)
 	}
-	return issuerPermitted(cert, key, policy)
+	return issuerPermitted(cert, key, operator, tenant)
 }
 
-// logSignerPermitted refuses policy when the transparency-log use would
-// not allow the head signature the CA key of cert signs: the log's heads
+// logSignerPermitted refuses the operator and tenant policies when the
+// transparency-log use either judges would not allow the head signature the CA key of cert signs: the log's heads
 // are signed by the service-wide CA key (pkg/ca/tlog), with Ed25519 under
 // an Ed25519 key and ECDSA with SHA-256 under a P-256 key. A key of
 // another type signs no head, so no log runs under it and the policy
 // retires nothing the log uses.
-func logSignerPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) error {
+func logSignerPermitted(cert *x509.Certificate, operator, tenant *cryptoagility.Policy) error {
 	if cert == nil {
 		return nil
 	}
@@ -179,7 +183,7 @@ func logSignerPermitted(cert *x509.Certificate, policy *cryptoagility.Policy) er
 		return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, key, err)
 	}
 	allowed, err := cryptoagility.Allowed(cryptoagility.UseTransparencyLogSignature,
-		cryptoagility.NewSet(cryptoagility.Name(head)), policy, nil, logKey)
+		cryptoagility.NewSet(cryptoagility.Name(head)), operator, tenant, logKey)
 	if err != nil {
 		return err
 	}
@@ -199,15 +203,15 @@ var issuerSignatures = cryptoagility.NewSet(
 	cryptoagility.Name(types.SigEd25519),
 )
 
-// issuerPermitted refuses policy when the certificate-issuer use would not
-// allow the one signature pkg/ca selects for the key of the CA cert, which
+// issuerPermitted refuses the operator and tenant policies when the
+// certificate-issuer use either judges would not allow the one signature pkg/ca selects for the key of the CA cert, which
 // what names in errors.
-func issuerPermitted(cert *x509.Certificate, what string, policy *cryptoagility.Policy) error {
+func issuerPermitted(cert *x509.Certificate, what string, operator, tenant *cryptoagility.Policy) error {
 	caKey, err := cryptoagility.KeyFromPublic(cert.PublicKey)
 	if err != nil {
 		return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, what, err)
 	}
-	issuer, err := cryptoagility.Allowed(cryptoagility.UseCertificateIssuerSignature, issuerSignatures, policy, nil, caKey)
+	issuer, err := cryptoagility.Allowed(cryptoagility.UseCertificateIssuerSignature, issuerSignatures, operator, tenant, caKey)
 	if err != nil {
 		if errors.Is(err, cryptoagility.ErrInvalidKey) {
 			return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, what, err)
@@ -286,7 +290,7 @@ func (s *XKMSService) tenantIssuersPermitted(ctx context.Context, policy *crypto
 				ErrNotConfigured, infos[i].ID)
 		}
 		what := fmt.Sprintf("issuer %q of tenant %q", cert.Subject.CommonName, infos[i].ID)
-		if err := issuerPermitted(cert, what, policy); err != nil {
+		if err := issuerPermitted(cert, what, policy, nil); err != nil {
 			return err
 		}
 	}

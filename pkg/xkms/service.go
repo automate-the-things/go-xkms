@@ -145,8 +145,12 @@ type XKMSService struct {
 	oidcCredentials subsystem[*credential.Service]
 	trustRoots      subsystem[*truststore.DAOStore]
 	cryptoPolicies  subsystem[*policystore.Store]
-	// cryptoPolicyFault is why the crypto policy store could not be built;
-	// nil while it was, or was never asked for.
+	// cryptoPolicyCache serves the key verbs' crypto-policy checks.
+	cryptoPolicyCache cryptoPolicyCache
+	// cryptoPolicyFault is why a configured crypto-policy store could not
+	// be built (SetCryptoPolicyStoreFailed): the key verbs and the crypto
+	// policy calls then refuse rather than run unjudged. nil while it was
+	// built, or was never asked for.
 	cryptoPolicyFault atomic.Pointer[error]
 	devices           subsystem[*devicereg.Registry]
 	peerEvidence      subsystem[*peergate.Collector]
@@ -852,6 +856,24 @@ func Initialize(config *ServiceConfig) error {
 	})
 
 	return initErr
+}
+
+// Install makes svc, a service its caller built with NewService, the
+// process-wide service Get returns, but only when none is installed. It
+// reports whether it installed svc. A caller that gets false keeps serving
+// its own svc and leaves the installed one, which another module owns, alone:
+// it must not wire into, release or close it. Once svc is installed, a later
+// Initialize keeps it, and Release(svc) empties the slot again.
+func Install(svc *XKMSService) bool {
+	initMu.Lock()
+	defer initMu.Unlock()
+	if svc == nil || service != nil {
+		return false
+	}
+	// Spend the once, so a later Initialize does not build over svc.
+	initOnce.Do(func() {})
+	service = svc
+	return true
 }
 
 // NewService builds an XKMSService from config without touching the

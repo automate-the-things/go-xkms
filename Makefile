@@ -89,9 +89,11 @@ SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 minio 
 ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 
 # The core tag set: what build-minimal compiles (every WITH_* off), that is
-# only the codec tags the go-qrdb DAO layer always needs. build-core builds
-# with exactly this set; every other tag is outside the core (ci-tag-scope).
-CORE_TAGS := codec_cbor codec_json codec_msgpack
+# only the codec tags the go-qrdb DAO layer always needs, and qrdb_vlog, which
+# compiles go-qrdb's verifiable-log service: the node's CA refuses to issue
+# without its transparency log (#2661). build-core builds with exactly this
+# set; every other tag is outside the core (ci-tag-scope).
+CORE_TAGS := codec_cbor codec_json codec_msgpack qrdb_vlog
 
 # Build tags based on backend flags (for development/testing)
 # Codec tags are always required for go-qrdb DAO layer serialization
@@ -468,6 +470,7 @@ XKMS_PKCS11_BACKENDS ?= software
 # Include frost tag for threshold signature scheme unit tests (issue #703)
 # Include kubernetes tag for the Kubernetes token signer (pkg/kubernetes, #3073)
 # and the KMS v2 plugin (pkg/kubernetes/kmsplugin, cmd/xkms-kubernetes-kms, #3452)
+# Include qrdb_vlog for go-qrdb's verifiable-log service, the CA's issuance log (#2661)
 TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost qrdb_vlog kubernetes
 # Per-binary go test bound for the unit lanes CI's Unit Tests job runs through
 # `make coverage` (#1587): above that job's slowest green run, 70m, and below
@@ -5500,9 +5503,8 @@ integration-test-api-kill:
 	@echo "$(GREEN)✓ All integration test containers killed$(RESET)"
 
 .PHONY: integration-test-api-all
-## integration-test-api-all: Run ALL API protocol integration tests (Unix, REST, gRPC, QUIC)
-## MCP is excluded: SDK transport speaks HTTP but MCP server speaks JSON-RPC over TCP.
-integration-test-api-all: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc integration-test-api-quic
+## integration-test-api-all: Run ALL API protocol integration tests (Unix, REST, gRPC, QUIC, MCP)
+integration-test-api-all: integration-test-api-kill integration-test-api-unix integration-test-api-rest integration-test-api-grpc integration-test-api-quic integration-test-api-mcp integration-test-api-parity
 	@echo "$(GREEN)$(BOLD)✓ All API protocol integration tests complete!$(RESET)"
 
 .PHONY: integration-test-api-unix
@@ -5612,7 +5614,7 @@ integration-test-api-parity:
 	$(if $(SUITE_BUILD),@$(API_COMPOSE) build)
 	@trap '$(API_STACK_TEARDOWN)' EXIT INT TERM ; \
 		$(API_COMPOSE) run --rm integration-tests \
-		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'Parity|AllProtocols' -timeout 20m"
+		sh -c "mkdir -p /app/build/bin && CGO_ENABLED=0 go build -buildvcs=false -tags='$(call go_tags,frost gms_pure_go codec_cbor codec_json codec_msgpack)' -o /app/build/bin/xkmsctl ./cmd/xkmsctl && go test -v -tags='$(call go_tags,integration frost codec_cbor codec_json codec_msgpack)' ./test/integration/api/... -run 'Parity|AllProtocols|PlatformMatrix|AuthMatrix|AttestationMatrix|SecretsMatrix|ClusterMatrix|BootstrapMatrix|EmbeddedProtocol' -timeout 20m"
 	@echo "$(GREEN)✓ API protocol parity tests complete$(RESET)"
 
 .PHONY: integration-test-sdk-go

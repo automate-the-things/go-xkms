@@ -177,7 +177,7 @@ func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err err
 	switch {
 	case errors.As(err, &validation):
 		return status.Error(codes.InvalidArgument, validationMessage(validation))
-	case errors.Is(err, xkms.ErrSPIFFEKindForbidden), errors.Is(err, ca.ErrAKProfileRefused):
+	case errors.Is(err, xkms.ErrSPIFFEKindForbidden), errors.Is(err, ca.ErrAKProfileRefused), isPublisherRefusal(err):
 		return status.Error(codes.PermissionDenied, err.Error())
 	case errors.Is(err, ca.ErrFleetAgentClaimRequested), ca.IsProfileRefusal(err):
 		return status.Error(codes.InvalidArgument, err.Error())
@@ -187,12 +187,18 @@ func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err err
 	return wrapWriteError(ctx, xkmsService, err, codes.Internal, "failed to sign CSR: %v", err)
 }
 
+// isPublisherRefusal reports whether err is the CA refusing the publisher
+// profile on a generic issuance path, a permanent policy refusal.
+func isPublisherRefusal(err error) bool {
+	return errors.Is(err, ca.ErrPublisherProfileRefused)
+}
+
 // mapIssueCertificateError maps an IssueCertificate failure to its gRPC
 // status: generic issuance refusing an AK profile is a permanent policy
 // refusal, PermissionDenied (owner ruling 2026, #3140); anything else is the
 // CA failure it always was.
 func mapIssueCertificateError(err error) error {
-	if errors.Is(err, ca.ErrAKProfileRefused) {
+	if errors.Is(err, ca.ErrAKProfileRefused) || isPublisherRefusal(err) {
 		return status.Error(codes.PermissionDenied, err.Error())
 	}
 	// A profile's refusal of the request is the caller's error (api.md).
