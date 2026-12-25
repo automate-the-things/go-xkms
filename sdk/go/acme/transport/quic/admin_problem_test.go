@@ -104,6 +104,12 @@ func TestParseACMEError_UnknownTypeFallsBackToStatus(t *testing.T) {
 		http.StatusNotFound:            errors.CodeNotFound,
 		http.StatusConflict:            errors.CodeConflict,
 		http.StatusInternalServerError: errors.CodeInternal,
+		// xkmsd answers a typed 501 problem when admin storage is not
+		// configured; 502 stays retryable as over REST and unix (#3207).
+		http.StatusNotImplemented:     errors.CodeUnimplemented,
+		http.StatusBadGateway:         errors.CodeUnavailable,
+		http.StatusServiceUnavailable: errors.CodeUnavailable,
+		http.StatusGatewayTimeout:     errors.CodeTimeout,
 	} {
 		body := []byte(`{"type":"urn:trusted-ca:error:whatever","detail":"d","status":0}`)
 		if got := errors.Code(qt.parseACMEError("test", status, body)); got != want {
