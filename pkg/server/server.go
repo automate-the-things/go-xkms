@@ -643,7 +643,9 @@ type Server struct {
 	noiseDeferred   bool
 	// keyRotationEvery, when a test sets it, replaces keyRotationInterval.
 	keyRotationEvery time.Duration
-	shutdownCh       chan struct{}
+	// keyPurgeEvery, when a test sets it, replaces keyPurgeInterval.
+	keyPurgeEvery time.Duration
+	shutdownCh    chan struct{}
 }
 
 // SetUIAssets installs the compiled web UI filesystem (rooted at the vite
@@ -3405,12 +3407,17 @@ func (s *Server) startWebAuthnSessionSweeper() {
 const keyPurgeInterval = time.Hour
 
 // startKeyPurge purges keys past their deletion date every keyPurgeInterval
-// until Shutdown; each node purges and a purge is idempotent.
+// (keyPurgeEvery when a test sets it) until Shutdown; each node purges and a
+// purge is idempotent.
 func (s *Server) startKeyPurge() {
 	if s.xkmsService == nil {
 		return
 	}
-	ticker := time.NewTicker(keyPurgeInterval)
+	every := s.keyPurgeEvery
+	if every <= 0 {
+		every = keyPurgeInterval
+	}
+	ticker := time.NewTicker(every)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
