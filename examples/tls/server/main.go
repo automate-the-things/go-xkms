@@ -24,6 +24,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math/big"
 	"net/http"
@@ -107,19 +108,10 @@ func main() {
 
 	// Step 4: Create TLS configuration
 	fmt.Println("4. Configuring TLS server...")
-	tlsConfig := &tls.Config{
-		Certificates: []tls.Certificate{tlsCert},
-		MinVersion:   tls.VersionTLS13,
-		CipherSuites: []uint16{
-			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-		},
-	}
+	tlsConfig := newTLSConfig(tlsCert)
+
 	fmt.Printf("   ✓ TLS configuration created\n")
-	fmt.Printf("     Minimum TLS version: 1.2\n")
-	fmt.Printf("     Cipher suites: %d configured\n\n", len(tlsConfig.CipherSuites))
+	printTLSConfig(os.Stdout, tlsConfig)
 
 	// Step 5: Setup HTTP handlers
 	fmt.Println("5. Setting up HTTP handlers...")
@@ -194,6 +186,26 @@ func newKeyBackend(keys storage.Backend) (types.KeyProvider, error) {
 		KeyStorage:         keys,
 		AllowPlaintextKeys: true,
 	})
+}
+
+// newTLSConfig creates the server's TLS configuration.
+func newTLSConfig(cert tls.Certificate) *tls.Config {
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+		CipherSuites: []uint16{
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+		},
+	}
+}
+
+// printTLSConfig prints the settings of the server's TLS configuration.
+func printTLSConfig(w io.Writer, config *tls.Config) {
+	_, _ = fmt.Fprintf(w, "     Minimum TLS version: %s\n", tlsVersionString(config.MinVersion))
+	_, _ = fmt.Fprintf(w, "     Cipher suites: %d configured\n\n", len(config.CipherSuites))
 }
 
 // createCA creates a Certificate Authority

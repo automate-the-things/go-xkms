@@ -14,7 +14,9 @@
 package main
 
 import (
+	"crypto/tls"
 	"crypto/x509"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/storage/file"
@@ -62,5 +64,20 @@ func TestCreateCAAndServerCertificate(t *testing.T) {
 	roots.AddCert(caCert)
 	if _, err := serverCert.Verify(x509.VerifyOptions{DNSName: "localhost", Roots: roots}); err != nil {
 		t.Errorf("server certificate does not verify: %v", err)
+	}
+}
+
+// TestPrintTLSConfig_MinimumVersion proves the printed minimum version is the
+// one the server's configuration sets.
+func TestPrintTLSConfig_MinimumVersion(t *testing.T) {
+	config := newTLSConfig(tls.Certificate{})
+	if config.MinVersion != tls.VersionTLS13 {
+		t.Fatalf("MinVersion = %s, want TLS 1.3", tls.VersionName(config.MinVersion))
+	}
+
+	var printed strings.Builder
+	printTLSConfig(&printed, config)
+	if want := "Minimum TLS version: TLS 1.3\n"; !strings.Contains(printed.String(), want) {
+		t.Errorf("output does not contain %q:\n%s", want, printed.String())
 	}
 }
