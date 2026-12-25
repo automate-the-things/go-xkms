@@ -75,4 +75,31 @@ func requireDefaultKeySeals(t *testing.T, svc *XKMSService, created func() int) 
 	assert.Equal(t, 1, created(), "the second seal uses the key the first one created")
 	requireUnseals(t, svc, "", "first secret", first)
 	requireUnseals(t, svc, "", "second secret", second)
+	requireDefaultKeyByName(t, svc, first, "first secret")
+	assert.Equal(t, 1, created(), "naming the default key creates none")
+}
+
+// requireDefaultKeyByName requires that a caller who names the default
+// sealing key reaches the key that a caller without a key ID does: sealed
+// opens under its name, and what is sealed under its name opens without one.
+// The package-level seal names it too.
+func requireDefaultKeyByName(t *testing.T, svc *XKMSService, sealed *transport.SealResponse, plaintext string) {
+	t.Helper()
+	b, name := svc.backendNamed(func(Backend) bool { return true })
+	attrs := defaultSealingKeyAttributes(b.KeyProvider().Type())
+	req := unsealOf("", sealed)
+	req.KeyID = attrs.CN
+	opened, err := svc.Unseal(ctxFor(""), req)
+	require.NoError(t, err)
+	assert.Equal(t, plaintext, string(opened.Plaintext))
+
+	named, err := svc.Seal(ctxFor(""), &transport.SealRequest{KeyID: attrs.CN, Data: []byte("named secret")})
+	require.NoError(t, err)
+	requireUnseals(t, svc, "", "named secret", named)
+
+	packaged, err := svc.sealWith(ctxFor(""), b, name, []byte("package secret"), &types.SealOptions{KeyAttributes: attrs})
+	require.NoError(t, err)
+	unsealed, err := svc.unsealWith(ctxFor(""), b, name, packaged, &types.UnsealOptions{KeyAttributes: attrs})
+	require.NoError(t, err)
+	assert.Equal(t, "package secret", string(unsealed))
 }

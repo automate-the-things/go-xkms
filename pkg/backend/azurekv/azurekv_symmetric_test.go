@@ -22,7 +22,10 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"net/http"
 	"testing"
+
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
@@ -185,7 +188,7 @@ func TestSupportedSymmetricAlgorithmsReportTheirKeySize(t *testing.T) {
 
 // TestGetSymmetricKeyNotFound tests error when key doesn't exist
 func TestGetSymmetricKeyNotFound(t *testing.T) {
-	b, _ := testBackend(t)
+	b, _ := testBackendWithSecrets(t)
 	defer func() { _ = b.Close() }()
 
 	attrs := &types.KeyAttributes{
@@ -200,6 +203,56 @@ func TestGetSymmetricKeyNotFound(t *testing.T) {
 	if err == nil {
 		t.Error("Expected error for non-existent key, got nil")
 	}
+	if !errors.Is(err, backend.ErrKeyNotFound) {
+		t.Errorf("expected ErrKeyNotFound, got %v", err)
+	}
+}
+
+// TestGetSymmetricKey_MissingIsNotUnreadable requires ErrKeyNotFound, on
+// which a caller may generate the key and so replace its secret, only when
+// the key is known to be missing.
+func TestGetSymmetricKey_MissingIsNotUnreadable(t *testing.T) {
+	attrs := &types.KeyAttributes{
+		CN:                 "kept-key",
+		KeyType:            backend.KEY_TYPE_SECRET,
+		StoreType:          backend.STORE_AZUREKV,
+		SymmetricAlgorithm: types.SymmetricAES256GCM,
+	}
+	get := func(t *testing.T, b *Backend) {
+		t.Helper()
+		_, err := b.GetSymmetricKey(context.Background(), attrs)
+		if err == nil || errors.Is(err, backend.ErrKeyNotFound) {
+			t.Errorf("expected an error other than ErrKeyNotFound, got %v", err)
+		}
+	}
+	t.Run("the secret outlives the record", func(t *testing.T) {
+		b, _ := testBackendWithSecrets(t)
+		if _, err := b.GenerateSymmetricKey(context.Background(), attrs); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Delete(attrs); err != nil {
+			t.Fatal(err)
+		}
+		get(t, b)
+	})
+	t.Run("the secret cannot be looked up", func(t *testing.T) {
+		b, secrets := testBackendWithSecrets(t)
+		secrets.SetGetError(&azcore.ResponseError{StatusCode: http.StatusForbidden, ErrorCode: "Forbidden"})
+		get(t, b)
+	})
+	t.Run("the record cannot be read", func(t *testing.T) {
+		records := newFailingStorage(t)
+		records.getErr = errStorageUnavailable
+		b, err := NewBackendWithClients(&Config{
+			VaultURL:    "https://mock-vault.vault.azure.net",
+			KeyStorage:  records,
+			CertStorage: storage.New(),
+		}, NewMockKeyVaultClient(), NewMockSecretsClient())
+		if err != nil {
+			t.Fatal(err)
+		}
+		get(t, b)
+	})
 }
 
 // TestGenerateSymmetricKey_StoresSecretAndRoundTrips is the happy path for
