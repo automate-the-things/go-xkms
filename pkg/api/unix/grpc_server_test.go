@@ -15,6 +15,10 @@ package unix
 
 import (
 	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -188,6 +192,92 @@ func TestGRPCServer_StartStop(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		// Timeout is OK, server stopped
+	}
+}
+
+// beforeServeHandler is a slog.Handler that runs hook when Start logs that it
+// is about to serve. Start logs that line after it assigns the gRPC server
+// and before it calls Serve, on its own goroutine, so hook runs between the
+// two steps on every run and not only when the timing falls that way.
+type beforeServeHandler struct {
+	slog.Handler
+	hook func()
+}
+
+func (h beforeServeHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == "Starting gRPC Unix socket server" {
+		h.hook()
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+// startWithBeforeServe runs Start to its end with hook called just before
+// Serve, and returns Start's result.
+func startWithBeforeServe(t *testing.T, hook func(*GRPCServer)) error {
+	t.Helper()
+	tmpDir, err := os.MkdirTemp("", "xkms-grpc-test-*")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmpDir) })
+
+	var server *GRPCServer
+	hookRan := false
+	server, err = NewGRPCServer(&GRPCConfig{
+		SocketPath: filepath.Join(tmpDir, "test-grpc.sock"),
+		Logger: slog.New(beforeServeHandler{
+			Handler: slog.NewTextHandler(io.Discard, nil),
+			hook: func() {
+				hookRan = true
+				hook(server)
+			},
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewGRPCServer() error = %v", err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- server.Start() }()
+	select {
+	case startErr := <-done:
+		if !hookRan {
+			t.Fatalf("Start() returned %v without reaching the point before Serve", startErr)
+		}
+		return startErr
+	case <-time.After(30 * time.Second):
+		_ = server.Stop(context.Background())
+		t.Fatal("Start() did not return: it is serving after the hook ran, or never ran it")
+		return nil
+	}
+}
+
+// TestGRPCServer_StopBeforeServe proves a Stop that lands after Start assigned
+// the gRPC server and before it serves is a clean shutdown (#3940).
+func TestGRPCServer_StopBeforeServe(t *testing.T) {
+	err := startWithBeforeServe(t, func(server *GRPCServer) {
+		if server.GRPCServer() == nil {
+			t.Error("GRPCServer() returned nil just before Serve")
+		}
+		if err := server.Stop(context.Background()); err != nil {
+			t.Errorf("Stop() error = %v", err)
+		}
+	})
+	if err != nil {
+		t.Fatalf("Start() error = %v, want nil after a clean Stop", err)
+	}
+}
+
+// TestGRPCServer_ServeErrorReturned proves Start still reports a Serve error
+// that no Stop caused.
+func TestGRPCServer_ServeErrorReturned(t *testing.T) {
+	err := startWithBeforeServe(t, func(server *GRPCServer) {
+		if err := server.listener.Close(); err != nil {
+			t.Errorf("listener Close() error = %v", err)
+		}
+	})
+	if !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("Start() error = %v, want %v", err, net.ErrClosed)
 	}
 }
 
