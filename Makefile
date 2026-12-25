@@ -2452,16 +2452,23 @@ integration-test-pkcs11-barrier: integration-gocache
 # the same configuration; clients with the old trust file must accept it. The
 # swtpm and the AWS emulator are compose services that outlive every xkmsd,
 # never the devcontainer's TPM or an AWS account. compose run waits for both
-# healthchecks.
+# healthchecks. The compose project is named after the directory, which is how
+# test/scripts/clean-test-containers.sh finds the stack of an interrupted run.
 integration-test-ca-continuity: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running CA continuity integration tests (SoftHSM + swtpm + AWS emulator)...$(RESET)"
 	@$(MAKE) --no-print-directory stage-gomodauth
-	@cd test/integration/cacontinuity && $(call compose,ca-continuity) down -v >/dev/null 2>&1 || true
-	@cd test/integration/cacontinuity && trap '$(call compose,ca-continuity) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
-		$(call compose,ca-continuity) run $(SUITE_BUILD) --rm test \
+	@cd test/integration/cacontinuity && $(call compose,cacontinuity) down -v >/dev/null 2>&1 || true
+	@cd test/integration/cacontinuity && trap '$(call compose,cacontinuity) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
+		$(call compose,cacontinuity) run $(SUITE_BUILD) --rm test \
 		go test -v -count=1 -tags='$(call go_tags,integration pkcs11 ca_continuity codec_cbor codec_json codec_msgpack)' -timeout 15m \
 		./test/integration/cacontinuity/...
 	@echo "$(GREEN)✓ CA continuity integration tests complete$(RESET)"
+
+.PHONY: integration-test-cacontinuity
+## integration-test-cacontinuity: Run integration-test-ca-continuity under the name of its test directory
+# integration-test-feature takes the directory's name. The integration-test-%
+# pattern would run the suite without its build tags and compose services.
+integration-test-cacontinuity: integration-test-ca-continuity
 
 .PHONY: integration-test-pkcs11-android-signing
 ## integration-test-pkcs11-android-signing: Sign an App Bundle and an APK with a key in xkmsd through Java's SunPKCS11 provider (runs in devcontainer)
