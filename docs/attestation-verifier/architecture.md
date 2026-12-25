@@ -229,10 +229,12 @@ CSR arrives with AttestationFormat/AttestationChain/AttestationNonce set
 
   → verifyCSRAttestation                    (pkg/xkms/servicer_ca.go:306)
       attestationVerifierFor(format) — fails closed if format unconfigured
-      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring
+      verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring;
+                                                   for dice also dice.Verify: P-256 device
+                                                   keys, nonce (required) and claims set
       → enforceAttestationInvariants           (servicer_ca_attestpolicy.go:76)
           builds Evidence{Format, Leaf, SubjectSPKI, ExpectedChallenge}
-          attestation.VerifyInvariants(ev)       — binding + challenge
+          attestation.VerifyInvariants(ev)       — binding to the CSR key + challenge
       → (android-key-attestation only) verifyAndroidCSRAttestation — deployment policy
 
   → issue, or refuse with a typed error
@@ -344,21 +346,42 @@ v0.49.0-alpha, which predates the move).
 - **Store.** `NewStore` (`pkg/attestation/appraisal/store.go:87`) keeps
   endorsements and reference values in the qrdb DAO database `attestation`,
   keyed by tenant. A tenant that names no record scope is `ErrInvalidTenant`.
-- **Endorsements.** An endorsement is an `ak-root` (a CA the AK certificate
-  must chain to) or a `reference-signer` (a CA or pinned key a signed CoRIM
-  must verify under). They are managed with `PutEndorsement`,
-  `ListEndorsements` and `DeleteEndorsement`
-  (`pkg/attestation/appraisal/verifier.go:424`, `:519`, `:598`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:609`) stores a
+- **Endorsements.** An endorsement is a `reference-signer` (a CA or pinned
+  key a signed CoRIM must verify under) or a trust root of a registered
+  attestation format, such as `ak-root` (a CA the AK certificate must chain
+  to). The root kinds are the root purposes of the server's format registry
+  (`pkg/attestation/format`), read on each store, so a format registered at
+  start brings its own root kind; a root kind needs a CA certificate. They
+  are managed with `PutEndorsement`, `ListEndorsements` and
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:665`, `:785`,
+  `:864`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:875`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:753`,
-  `:762`, `:775`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:787`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1033`,
+  `:1042`, `:1055`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1067`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
-  if every check that ran passed and none was absent.
-- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:155`)
+  if every check that ran passed and none was absent. A request that carries
+  the kernel's IMA list (`ima_log`) adds a fifth check, `ima-log`: the list
+  is replayed against the quoted register 10 and each proven file is compared
+  with the signed file entries. The check passes only when the list's first
+  entry, `boot_aggregate`, matches the quoted registers 0 to 9, so the list
+  is tied to this boot. Only when that check judged the list is register 10
+  left out of the fixed baseline comparison; whenever a list is supplied,
+  judged or not, register 10 is left out of the firmware event log's
+  replay, which never records the kernel's runtime extensions; a baseline left with no register to compare is `absent`, never a
+  pass. A signed folder that excuses unlisted files must be clean and is
+  never `/`. The gRPC client refuses a request that carries the list
+  until the transport carries it. Every result has its own
+  identifier, a format version and the platform class the Verifier judged.
+  It names the launch entries of the launch log, and those a policy exception
+  (an allow-unsigned grant) admitted, only when the log replays to every
+  launch register a verified quote vouches for: an altered log yields none.
+  An Appraiser with a results store keeps every result under its identifier
+  (`Results.Get`), besides the latest result of each attestation key.
+- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:189`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to
   `ErrPCRMismatch` when PCRs diverged. It also refuses PCR reads that do not
@@ -366,24 +389,33 @@ v0.49.0-alpha, which predates the move).
   (`pkg/attestation/appraisal/container.go:74`) applies the same checks to a
   container launch's evidence. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
+- **Launch log.** A host's launch (measurement) log is judged by its own
+  chain first: a broken sequence or hash chain is `forged` even when no quote
+  verified or the quoted PCR set is refused. A sound log with no verified
+  quote is `absent`. A launch register the verified quote does not cover is
+  `absent` as well, whatever bank the log names for it; only a covered
+  register can contradict the log. The reason of a passing check names, by
+  bank and index, the registers that were replayed and the logged registers
+  no quote vouches for. A register in another bank is never reported as
+  quoted, and a bank name no TPM holds is not repeated.
 - **Service layer.** `XKMSService` holds the Appraiser in a subsystem
   (`SetAttestationAppraiser`, `pkg/xkms/servicer_attestation.go:33`). Its
   verbs (`:52`–`:158`) take the tenant from the caller's identity
   (`callerTenant`), so one tenant cannot read or appraise against another's
   records. Each verb names its permission: `attestation_endorsements`,
   `attestation_reference_values` and `attestation_verifier`
-  (`pkg/auth/permissions.go:156`, `:161`, `:166`). The SDK re-exports the
+  (`pkg/auth/permissions.go:143`, `:148`, `:153`). The SDK re-exports the
   package in `sdk/go/attestation_appraisal.go` (`NewAttestationAppraiser`,
-  `NewAttestationAppraisalStore`, `:48`, `:80`).
+  `NewAttestationAppraisalStore`, `:48`, `:103`).
 - **Transports.** The eight endorsement, reference-value and quote verbs are
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
-  transport `Client` (`pkg/api/transport/client.go:730`). The server routes
-  are REST (`pkg/api/rest/routes.go:505`), gRPC
+  transport `Client` (`pkg/api/transport/client.go:751`). The server routes
+  are REST (`pkg/api/rest/routes.go:530`), gRPC
   (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
-  (`pkg/api/mcp/server.go:563`). Each gates on the verb's permission and maps
+  (`pkg/api/mcp/server.go:572`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
-  (`pkg/api/apierrors/tables.go:409`). A server with no
+  (`pkg/api/apierrors/tables.go:425`). A server with no
   Appraiser answers unavailable. The client transports carry the verbs over
   unix, REST, QUIC, gRPC, MCP and embedded; USB answers `ErrNotSupported`. The
   eight permissions are self-scoped (`pkg/apimodule/module_scopes.go`), like
@@ -415,11 +447,11 @@ certificate chains to.
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
-  (`pkg/attestation/appraisal/verifier.go:163`, `:182`) verifies under that
+  (`pkg/attestation/appraisal/verifier.go:176`, `:195`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:604`), again on
-  appraisal (`verifier.go:1023`, `host.go:128`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:1133`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:850`), again on
+  appraisal (`verifier.go:1879`, `host.go:162`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2140`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -467,7 +499,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:781).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1027).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:274) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
@@ -512,6 +544,7 @@ covered:
 |-------|--------------------|---------------------|
 | `hardware` | `ek-certificate`, `ak-certificate`, `android-key-attestation` | `hardware`, `instance-identity` |
 | `boot` | `quote`, `event-log`, `baseline`, `launch-log` | `instance-identity` (quote), `executables` (event log, baseline, launch log), `configuration` (baseline) |
+| `vm` | the six steps of [vTPM layer appraisal](#vtpm-layer-appraisal) | `hardware` (the host's result), `instance-identity` (steps 2 to 4), `executables` and `configuration` (step 5) |
 
 Each result carries:
 
@@ -533,6 +566,20 @@ is refused until the JWS signer implements it). A result is valid for
 five minutes by default (`WithLifetime`). `results.Verify` checks the
 signature under the expected algorithm, the type, the validity window and
 that `status` matches the vector.
+
+The JWS protected header carries `kid`, the id of the key version that
+signed the result: the unpadded base64url SHA-256 of the public key's DER
+SubjectPublicKeyInfo, the same form the session signing key's JWKS
+publishes (`jwk.SPKIKeyID`; `results.KeyID(pub)` derives it). The issuer
+reads the key's current public key before each signature, so after the
+results key rotates every later result names the new version, and a
+result whose `kid` does not name the key that signed it is never issued.
+A relying party that keeps the public key of each version it trusts
+verifies with `results.VerifyWithKeys(token, keys, alg, now)`, which picks
+the key the `kid` names (`ErrUnknownKey` when none does) and runs the
+checks `Verify` runs; a result without a `kid`, issued before results
+carried one, is tried against each key. `results.Verify` with one public
+key still works and ignores the `kid`.
 
 An `Appraiser` built `WithResultIssuer(issuer)` issues the results after
 each `AppraiseQuote` and returns them in `AttestationResult.Results`,
@@ -567,8 +614,153 @@ result.
 the section is present. A key the backend does not hold, or one that does
 not fit the algorithm (an Ed25519 key under `ECDSA-SHA256`, a P-384 key
 under `ECDSA-SHA256`), stops startup: `NewIssuer` signs and verifies one probe
-payload before it returns. Without the section the Verifier appraises as
+payload before it returns. The probe is signed through the key store as a
+result is, so a results key already disabled, revoked or outside its
+policy at startup also stops startup (fail closed), with the key's
+refusal (for a disabled key, its `keypolicy.KeyUnavailableError`) in the
+error. Without the section the Verifier appraises as
 before and issues no results.
+
+## vTPM layer appraisal
+
+A virtual TPM (vTPM) is a TPM a hypervisor emulates for a VM. Its keys are
+software keys of the host, so a vTPM quote says only as much as the host
+that runs it. `pkg/attestation/vtpmappraisal` (#3089) appraises a vTPM
+together with its host and signs the result as a `vm` layer result.
+
+### Root class from certificates
+
+Every TPM quote result names what its keys are rooted in,
+`AttestationResult.RootClass` (`claims.RootClass`,
+`pkg/attestation/claims/rootclass.go`), strongest first:
+
+| `root.class` | Evidence |
+|---|---|
+| `hardware-rooted` | The EK certificate chains to a manufacturer root, a tenant `ek-root` endorsement that is not a withdrawn platform root |
+| `platform-rooted` | The EK certificate chains to the endorsement intermediate, without the virtual policy |
+| `virtual` | The AK or EK certificate carries the virtual TPM policy |
+| none | No EK certificate tied to the AK, or one that chains to none of these |
+
+`Appraiser.AppraiseQuote` sets the class from certificates only; no other
+request field can set or raise it. The EK certificate arrives as
+`AppraiseQuoteRequest.EKCertificatePEM`, and it counts only when the AK
+certificate names it: the AK's SAN `permanentIdentifier` is the SHA-256 of
+the EK certificate. The class is set only when the AK certificate check
+passes. The virtual policy is tested first, so a certificate with the
+virtual policy OID gives `virtual` whatever it chains to. The endorsement
+intermediate reaches the Appraiser through
+`appraisal.WithEndorsementIntermediate` (sdk/go
+`WithAttestationEndorsementIntermediate`). The virtual policy OID is
+`evidence.OIDVirtualTPMPolicy` (1.3.6.1.4.1.29377.101.30,
+`pkg/attestation/evidence/virtual.go`). gRPC carries both: the request's
+`ek_certificate_pem` and the result's `root_class` (`pbconv` maps them).
+
+The `hardware` and `boot` layer results carry the appraisal's class as
+`root.class`. A `virtual` appraisal yields no `hardware` layer result.
+Tokens signed before `root.class` existed still verify.
+
+**Upgrade note: `hardware` is `warning` without an EK.** The `hardware`
+layer affirms its `hardware` claim only when the appraisal set a root
+class, which needs an EK certificate the AK names. A TPM quote appraised
+without one, as every caller that sends no `EKCertificatePEM` does
+(`xkmsctl attestation appraise` among them), now signs `hardware:
+warning`, and the layer's status is `warning`. A relying party or release
+condition that requires an affirming `hardware` layer refuses such a
+result after the upgrade: send the EK certificate with the quote to keep
+it affirming.
+
+### What the appraisal takes
+
+`Appraiser.Appraise(ctx, *Evidence)` needs a results store (`Results`),
+the quote Appraiser (`Quotes`, whose tenant `ek-root` and `ak-root`
+endorsements are the anchors), the `EndorsementIntermediate`, the result
+`Issuer` and a `GenerationSource`; without the first four it returns
+`ErrAppraiserConfig`. `Evidence` carries the tenant, the host's AK certificate with its
+intermediates (`HostAKChain`), the host's EK certificate, the host's binding quote (`Binding`), the vTPM's EK and AK
+certificates with their chains, the VM quote (`Quote`), the verifier's
+nonce, the call's `keyrelease.Params` and the name of the VM's reference
+values.
+
+### The six steps
+
+Each step needs the one before it; the first refusal ends the appraisal.
+The errors are in `pkg/attestation/vtpmappraisal/errors.go`, each wrapped
+with its cause.
+
+| # | Check | Refused with |
+|---|---|---|
+| 1 | The host's own result: the latest stored result of exactly the host AK certificate (`Results.Latest`) is verified, has passing `ak-certificate`, `quote`, `event-log` and `baseline` checks (a host appraisal that skipped its boot event log signs no vm result), no absent or forged check and no cryptographic failure, and is at most `MaxHostResultAge` old (`DefaultMaxHostResultAge`, 10 minutes). The host AK certificate chains again at this appraisal, through the delivered intermediates the platform trust-root store has not withdrawn, to the tenant's `ak-root` anchors it has not withdrawn, so a withdrawal after the host's appraisal stops the next VM result. The host EK certificate chains to the tenant's `ek-root` anchors, was not issued by a TPM endorsement intermediate the tenant's records revoke at this appraisal, has no virtual policy, and is the one the host AK names | `ErrHostResultMissing`, `ErrHostNotVerified`, `ErrHostAKCheckMissing`, `ErrHostQuoteCheckMissing`, `ErrHostEventLogCheckMissing`, `ErrHostBootCheckMissing`, `ErrHostNotAffirming`, `ErrHostResultTooOld`, `ErrHostAKRefused`, `ErrHostEKMissing`, `ErrHostEKRefused`, `ErrHostEKRevokedIntermediate`, `ErrHostIsVirtual`, `ErrHostEKNotOfHostAK` |
+| 2 | The vTPM's EK certificate chains to the endorsement intermediate, carries the virtual policy, and its subject `vm:<id>@host:<digest>` names the host of step 1: the digest is the SHA-256 of the host EK's SubjectPublicKeyInfo (`evidence.HostEKDigest`) | `ErrVTPMEKMissing`, `ErrVTPMEKIssuer`, `ErrVTPMEKManufacturerRooted`, `ErrVTPMEKNotVirtual`, `ErrVTPMEKSubject`, `ErrVTPMEKOtherHost` |
+| 3 | The vTPM's AK certificate chains to the tenant's `ak-root` anchors, carries the virtual policy, and names the vTPM EK certificate as its permanent identifier | `ErrVTPMAKMissing`, `ErrVTPMAKRefused`, `ErrVTPMAKNotVirtual`, `ErrVTPMAKNotOfEK` |
+| 4 | The host's binding quote verifies under the key of the host AK certificate whose stored result step 1 read, over the binding digest of the nonce and the vTPM AK; the host TPM has not been reset or restarted since its stored result, and the quote's clock is not older than it | `ErrBindingHash`, `ErrBindingQuoteMissing`, `ErrBindingQuoteRefused`, `ErrHostRestarted`, `ErrBindingQuoteStale` |
+| 5 | The VM quote, through `Appraiser.AppraiseQuote` under the vTPM AK certificate and the nonce, against the named reference values; then the vTPM state generation from the `GenerationSource` by `VMRef`: the tenant, the host EK digest of step 2 and the VM ID, so a VM of the same ID on another host or of another tenant is another VM | `ErrReferenceValuesMissing`, `ErrVMQuoteRefused`, `ErrVMRegisterNotInReferenceValues`, `ErrGenerationSourceMissing`, `ErrGenerationUnknown` |
+| 6 | The signed `vm` layer result, linked to the host's result and never above it | a result the issuer refuses (`results.ErrInvalidResult`) fails the call |
+
+**The binding digest.** Step 4 uses the one binding digest of the
+attested key release, `keyrelease.VTPMBindingDigest` (contract §3): a hash
+over the label, the encoded parameters, the nonce and the vTPM AK's
+SubjectPublicKeyInfo, padded with zeros to 64 bytes. SNP and TDX report
+data carry the 64 bytes. A TPM quote's qualifying data is bounded by the
+TPM's largest digest, so the host's quote carries
+`keyrelease.VTPMQuoteQualifyingData`: the hash of the 64 bytes with the
+hash of the register bank the quote selects. The bank is read from the
+quote before its signature is checked, and the signature covers it.
+`ErrBindingHash` is a binding hash name the digest does not compute.
+
+### The `vm` layer result
+
+`results.Issuer.IssueVM(tenant, appraisalID, r)` signs the result. Beside
+the fields every layer result has, it carries:
+
+| Field | JSON | Value on this path |
+|---|---|---|
+| `RootClass` | `root.class` | `virtual` (`IssueVM` refuses any other) |
+| `VTPMBoundary` | `vtpm.boundary` | `hypervisor` |
+| `VTPMGeneration` | `vtpm.generation` | the generation of step 5 (zero is refused) |
+| `HostClass` | `host.class` | `none` |
+| `HostResult` | `host.result` | the host result's tier |
+| `Basis.HostAppraisal` | `basis.host-appraisal` | the identifier of the host's appraisal |
+
+The value sets are defined once in `pkg/attestation/claims/rootclass.go`:
+`vtpm.boundary` is `hypervisor`, `in-guest-svsm`, `in-guest-software` or
+`paravisor:<provider>`; `host.class` is `none`, `sev-snp`, `tdx` or
+`arm-trustzone`. `IssueVM` refuses, with `ErrInvalidResult`, a result
+without an appraisal identifier, of another layer, with another root
+class, an unknown boundary or host class, or no generation; and a
+`hypervisor` result, or any result naming a host result, without a valid
+`host.result` and `Basis.HostAppraisal`. Boundary and generation are not
+inputs of `Evidence`; the appraisal sets them.
+
+**Never above the host.** `IssueVM` sets the trust vector's `hardware`
+claim to the host's tier and the status to the worst claim, so a `vm`
+result cannot be better than the host result it rests on. A result that
+names no host result (an in-guest boundary) signs no `hardware` claim;
+the caller's own is never taken. Steps 2 to 4
+affirm `instance-identity`; step 5 affirms `executables` and
+`configuration`.
+
+**One appraisal identifier.** `jti` is `<appraisal identifier>.<layer>`
+for every layer result. `Issuer.Results` takes the identifier from the
+appraisal's `ID` and draws one only when it is empty; the `vm` result uses
+the identifier of the VM quote's appraisal of step 5, so its `jti` is
+`<identifier>.vm`. `vtpmappraisal.Result` returns the signed fields, the
+host's subject and appraisal time, the VM ID, the `jti` and the compact JWS
+(`Token`).
+
+`jti` names the appraisal layer, not the token: it is not unique per
+token. Signing the results of one stored appraisal again gives new tokens
+with the same `jti`. A consumer that keeps a replay or one-time-use cache
+keys it on the compact JWS or its signature, not on `jti`. go-xkms reads
+an attestation result's `jti` only to find the stored appraisal it names
+(`appraisal` result lookup by layer), never as a replay key.
+
+A key release refuses a result below its `min_root_class` (default
+`platform-rooted`, never `virtual`) or a `virtual` result whose boundary
+is not in `vtpm_boundaries`, with `keyrelease.ErrReleaseClassRefused`
+(see `docs/attested-key-release/engineering.md`). Serving `ReleaseKey` on a
+vTPM quote, with the host's binding quote in `Bindings` and this
+appraisal as its production caller, is planned (#3089 slice 6) and not
+built yet; no verb calls `Appraiser.Appraise` today.
 
 ## Claim registry
 
@@ -576,19 +768,29 @@ SPEC row `attestation-results` (#2820) names the claim registry as one of
 the pieces that come first. `pkg/attestation/claims` (#2793) is that
 registry: the one list of claim names evidence, appraisal results and
 manifests may carry. `registry.json`, embedded and versioned, gives each
-claim its value type, its layer, the classes it may carry and its
-disclosure levels, and marks the claims a result must carry.
+claim its value type, its layer, the classes it may carry, its
+disclosure levels and whether it is mandatory.
 
 - **Classes.** `measured` (recorded by a measuring root), `verified`
   (checked by the appraiser), `endorsed` (vouched for by a signer) or
   `declared` (asserted by whoever supplied it). `Check(name, class)` refuses
-  a class the claim does not allow, and accepts a name the registry does not
-  know only as `declared`.
+  a class the claim does not allow, and refuses a name the registry does not
+  know in every class, `declared` included.
+- **Reserved prefix.** Names that begin with `declared.` are reserved for
+  signed declarations (SPEC row `manifest-declarations`, #3502, not built
+  yet), which are never registry claims. A registry that names a claim under
+  the prefix is refused at load, and `Check` refuses such a name for every
+  class.
 - **Disclosure.** Each claim has a default level and a floor, the widest
   level policy may open it to, from the widest to the narrowest: `public`,
   `member`, `customer`, `party`. The floor never sits above the default.
 - **Mandatory claims.** Every claim states `mandatory` as an explicit
-  boolean; an omitted or null member is refused at load.
+  boolean; an omitted or null member is refused at load. `mandatory` is
+  registry metadata about the evidence claim. It does not define the fields
+  of the signed result payload: `pkg/attestation/results.Result` carries a
+  trust vector, a class and its basis, not the claims marked mandatory
+  (`ak_certificate_pem`, `quote`, `pcrs`, `nonce`), and a consumer must not
+  refuse a signed per-layer result for lacking them.
 - **Names follow the producers.** A claim is registered under the name its
   producer serializes: the AK chain is `ak_certificate_pem`, as the
   appraisal request and the peer evidence transport carry it; the nonce is

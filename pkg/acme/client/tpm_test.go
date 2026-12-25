@@ -37,6 +37,7 @@ import (
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -149,7 +150,8 @@ func (s *simpleTPM) EKAttributes() (*KeyAttributes, error) {
 	}, nil
 }
 
-func (s *simpleTPM) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+func (s *simpleTPM) TPMManufacturer() (string, error)         { return testTPMManufacturer, nil }
+func (s *simpleTPM) TPMDescription() (*TPMDescription, error) { return testTPMDescription(), nil }
 
 func (s *simpleTPM) IAKAttributes() (*KeyAttributes, error) {
 	if s.iakAttrs != nil {
@@ -2108,6 +2110,45 @@ func TestIDevIDCSR_Structure(t *testing.T) {
 // testTPMManufacturer is the TCG manufacturer code swtpm reports ("IBM"),
 // returned by every TPM test double.
 const testTPMManufacturer = "id:49424D00"
+
+// testTPMDescription is the model, firmware version and TPM specification
+// every TPM test double reports.
+func testTPMDescription() *TPMDescription {
+	return &TPMDescription{
+		Model:           "SW   TPM",
+		FirmwareVersion: "8217.4131",
+		Specification:   ca.TCGTPMSpecification{Family: "2.0", Level: 0, Revision: 138},
+	}
+}
+
+func TestTPMDescriptionFromProperties_TCGEKProfile_3_2_9(t *testing.T) {
+	got, err := tpmDescriptionFromProperties("SW   TPM", 8217, 4131, "2.0", 0, "1.38")
+	if err != nil {
+		t.Fatalf("tpmDescriptionFromProperties: %v", err)
+	}
+	if *got != *testTPMDescription() {
+		t.Fatalf("description = %+v, want %+v", *got, *testTPMDescription())
+	}
+}
+
+func TestTPMDescriptionFromProperties_RefusesMissingValues(t *testing.T) {
+	cases := []struct {
+		name, model, family, revision string
+	}{
+		{"no model", "", "2.0", "1.38"},
+		{"no family", "SW   TPM", " ", "1.38"},
+		{"no revision", "SW   TPM", "2.0", ""},
+		{"revision not major.minor", "SW   TPM", "2.0", "138"},
+		{"revision not numeric", "SW   TPM", "2.0", "1.x"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := tpmDescriptionFromProperties(tc.model, 1, 2, tc.family, 0, tc.revision); err == nil {
+				t.Fatal("tpmDescriptionFromProperties accepted a TPM missing a value, want an error")
+			}
+		})
+	}
+}
 
 func TestXKMSTPMAdapter_TPMManufacturer(t *testing.T) {
 	t.Run("returns the code the TPM reports", func(t *testing.T) {

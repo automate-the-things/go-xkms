@@ -4,8 +4,6 @@ services:
     build:
       context: ../../..
       dockerfile: Dockerfile
-      args:
-        - VERSION=${VERSION:-0.0.1-alpha}
       secrets:
         - gomodauth
         - apt_proxy
@@ -147,6 +145,10 @@ services:
     environment:
       - CGO_ENABLED=1
       - GOWORK=off
+      # The image's default (-buildvcs=false) plus the caller's GOFLAGS, which
+      # the Makefile exports with -trimpath (#2309): the CLI builds and the
+      # go test this service runs share the build flags of every other stage.
+      - GOFLAGS=-buildvcs=false ${GOFLAGS:-}
       - GOPRIVATE=${GOMODAUTH_GOPRIVATE:-${GOPRIVATE:-}}
       - GIT_CONFIG_COUNT=${GOMODAUTH_GIT_CONFIG_COUNT:-${GITEA_HOST:+1}}
       - GIT_CONFIG_KEY_0=${GOMODAUTH_GIT_CONFIG_KEY_0:-url.http://x:${FORGE_MODULE_TOKEN}@${GITEA_HOST}/jeremyhahn/.insteadOf}

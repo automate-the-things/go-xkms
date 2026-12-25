@@ -47,9 +47,8 @@ func (s *XKMSService) deviceRegistry(ctx context.Context, action string) (*devic
 	return reg, nil
 }
 
-// enforcedDeviceRegistry is deviceRegistry failing closed, for the share,
-// unshare and sync verbs (row device-share-policy): with no Authorizer
-// wired, or one with RBAC disabled, there is no decision to obtain, so the
+// enforcedDeviceRegistry is deviceRegistry failing closed, for every device
+// verb (row device-share-policy): with no Authorizer wired, or one with RBAC disabled, there is no decision to obtain, so the
 // call is refused with a PermissionDeniedError recorded as a denial, never
 // allowed as a disabled-RBAC request is elsewhere.
 func (s *XKMSService) enforcedDeviceRegistry(ctx context.Context, action string) (*devicereg.Registry, error) {
@@ -73,7 +72,7 @@ func (s *XKMSService) enforcedDeviceRegistry(ctx context.Context, action string)
 // registry refuses a device with no identity key, a revoked one and an ID the
 // tenant already holds.
 func (s *XKMSService) DevicePair(ctx context.Context, device *devicereg.Device) error {
-	reg, err := s.deviceRegistry(ctx, auth.ActionPair)
+	reg, err := s.enforcedDeviceRegistry(ctx, auth.ActionPair)
 	if err != nil {
 		return err
 	}
@@ -92,7 +91,7 @@ func (s *XKMSService) DevicePair(ctx context.Context, device *devicereg.Device) 
 // DeviceRevoke revokes the caller's tenant's device id now, gated on
 // device:revoke. A device already revoked keeps its first revocation time.
 func (s *XKMSService) DeviceRevoke(ctx context.Context, id string) error {
-	reg, err := s.deviceRegistry(ctx, auth.ActionRevoke)
+	reg, err := s.enforcedDeviceRegistry(ctx, auth.ActionRevoke)
 	if err != nil {
 		return err
 	}

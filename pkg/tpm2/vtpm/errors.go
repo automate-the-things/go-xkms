@@ -50,99 +50,86 @@ var (
 	// size beyond the TPM 2.0 maximum.
 	ErrResponseTooLarge = errors.New("vtpm: response exceeds the maximum TPM response size")
 
+	// ErrStateMismatch is the cause of a StateMismatchError: a vTPM's state
+	// is not the state recorded at its last stop, so it is not started.
+	ErrStateMismatch = errors.New("vtpm: state does not match its recorded generation")
+
+	// ErrInvalidMode is returned for an instance mode other than ModeServer
+	// or ModeQEMU.
+	ErrInvalidMode = errors.New("vtpm: instance mode must be server or qemu")
+
+	// ErrModeConflict is returned when a running instance is started again
+	// in another mode.
+	ErrModeConflict = errors.New("vtpm: the instance is running in another mode")
+
+	// ErrRunAsConflict is returned when a running instance is started again
+	// as another user.
+	ErrRunAsConflict = errors.New("vtpm: the instance is running as another user")
+
+	// ErrRecordNotAuthentic is the cause of a GenerationError whose record
+	// does not carry the MAC of the instance's sealed state key: it was
+	// written or edited by something other than the Manager.
+	ErrRecordNotAuthentic = errors.New("vtpm: the generation record is not authentic")
+
+	// ErrRunAsRequired is returned for a named instance with no own user.
+	ErrRunAsRequired = errors.New("vtpm: a named instance needs its own user")
+
+	// ErrRunAsRoot is returned for a named instance whose user or group is
+	// root. A group shared with the Manager is refused with ErrRunAsShared.
+	ErrRunAsRoot = errors.New("vtpm: a named instance never runs as root")
+
+	// ErrRunAsShared is returned for a named instance whose user is not its
+	// own: the Manager's user, the user of another named instance, or a user
+	// other than the one its state directory is bound to.
+	ErrRunAsShared = errors.New("vtpm: a named instance's user runs nothing else")
+
+	// ErrRunAsUnsupported is returned for a named instance on a platform
+	// that cannot run a process as another user.
+	ErrRunAsUnsupported = errors.New("vtpm: named instances are not supported on this platform")
+
+	// ErrInvalidDir is returned by NewManager for a Config.StateDir or
+	// Config.RunDir containing a comma, swtpm's option delimiter.
+	ErrInvalidDir = errors.New("vtpm: Config.StateDir and Config.RunDir must not contain a comma")
+
+	// ErrSocketUnreachable is returned for a ModeQEMU instance whose user
+	// cannot search every directory from / down to its socket directory:
+	// QEMU, running as that user, could never connect to the control
+	// channel.
+	ErrSocketUnreachable = errors.New("vtpm: the instance's user cannot reach its socket directory")
+
+	// ErrControlMode is returned for the command channel of a ModeQEMU
+	// instance: its data channel belongs to QEMU.
+	ErrControlMode = errors.New("vtpm: a qemu-mode instance has no command channel")
+
+	// ErrSocketNotManaged refuses a connection to a vTPM socket whose peer
+	// is not the listener the Manager bound at that path: something put a
+	// link or another socket in its place.
+	ErrSocketNotManaged = errors.New("vtpm: the socket is not the one the Manager bound")
+
+	// ErrUnsafeInstanceDir refuses named instances while a parent of their
+	// directories is not a directory owned by the Manager and writable by
+	// it alone.
+	ErrUnsafeInstanceDir = errors.New("vtpm: the named-instance parent directory is not the Manager's alone")
+
+	// ErrManagerLocked refuses a named instance's start while another
+	// Manager holds the lock on the same StateDir: two Managers would park,
+	// hand over and record the same state.
+	ErrManagerLocked = errors.New("vtpm: another Manager holds the named-instance lock on this StateDir")
+
 	// errBinaryNotExecutable is BinaryError's sentinel cause when the
 	// resolved path exists but is not a regular, executable file (a
 	// directory, a socket, a file with no execute bit).
 	errBinaryNotExecutable = errors.New("not a regular, executable file")
 
-	// ErrInvalidInstance is returned for an instance name that is not 1 to
-	// 32 of [a-z0-9_-] starting with a letter or digit.
-	ErrInvalidInstance = errors.New("vtpm: invalid instance name")
+	// errNotDirectory refuses a named instance's state directory that is not
+	// a directory (a link put in its place).
+	errNotDirectory = errors.New("not a directory")
 
-	// ErrInstanceDirRequired is returned for an instance call on a Manager
-	// whose Config.InstanceDir is empty.
-	ErrInstanceDirRequired = errors.New("vtpm: Config.InstanceDir is required for named instances")
-
-	// ErrInstanceKeysUnavailable is returned when the Manager's key provider
-	// is not an InstanceKeyProvider: an instance's state is never written
-	// unencrypted.
-	ErrInstanceKeysUnavailable = errors.New("vtpm: the key provider supplies no instance state keys")
-
-	// ErrNoCommandSocket is returned by InstanceTransport for a qemu-mode
-	// instance, whose only socket is QEMU's control channel.
-	ErrNoCommandSocket = errors.New("vtpm: a qemu-mode instance has no command socket")
-
-	// errNotADirectory, errNotRegularStateFile and errMalformedRecord are
-	// the causes of instance directory, state and record refusals.
-	errNotADirectory       = errors.New("not a directory")
-	errNotRegularStateFile = errors.New("not a regular file")
-	errMalformedRecord     = errors.New("malformed state record")
+	// errProcessNotEnded is the cause of a stop or a start that found a
+	// vTPM's process not known to have ended: it may still run, or its exit
+	// is not recorded yet. The Manager keeps the ID until it has ended.
+	errProcessNotEnded = errors.New("the vTPM's process is not known to have ended")
 )
-
-// InstanceConflictError reports a start of a running instance with a
-// different spec (mode or user).
-type InstanceConflictError struct {
-	Name string
-}
-
-// Error implements the error interface.
-func (e *InstanceConflictError) Error() string {
-	return fmt.Sprintf("vtpm: instance %q is running with a different spec", e.Name)
-}
-
-// InstanceUserError reports an instance user the Manager refuses: root, a
-// user another running instance has, or, when the Manager is not root, any
-// user but its own.
-type InstanceUserError struct {
-	Name   string
-	UID    uint32
-	Reason string
-}
-
-// Error implements the error interface.
-func (e *InstanceUserError) Error() string {
-	return fmt.Sprintf("vtpm: instance %q user %d refused: %s", e.Name, e.UID, e.Reason)
-}
-
-// InstanceModeError reports an instance mode other than server or qemu.
-type InstanceModeError struct {
-	Name string
-	Mode InstanceMode
-}
-
-// Error implements the error interface.
-func (e *InstanceModeError) Error() string {
-	return fmt.Sprintf("vtpm: instance %q mode %q is not %q or %q", e.Name, e.Mode, InstanceModeServer, InstanceModeQEMU)
-}
-
-// StateMismatchError refuses a start whose state files are not the ones the
-// instance's last stop recorded: an older or swapped state file, an edit,
-// or state with no record. Generation is the recorded generation (0 for no
-// record), Want the recorded digest and Got the digest of the files found.
-type StateMismatchError struct {
-	Name       string
-	Generation uint64
-	Want       string
-	Got        string
-}
-
-// Error implements the error interface.
-func (e *StateMismatchError) Error() string {
-	if e.Want == "" {
-		return fmt.Sprintf("vtpm: instance %q has state but no stop record (digest %s)", e.Name, e.Got)
-	}
-	return fmt.Sprintf("vtpm: instance %q state does not match generation %d: digest %s, recorded %s", e.Name, e.Generation, e.Got, e.Want)
-}
-
-// CtrlError reports a non-zero result code on swtpm's control channel.
-type CtrlError struct {
-	Code uint32
-}
-
-// Error implements the error interface.
-func (e *CtrlError) Error() string {
-	return fmt.Sprintf("vtpm: control command failed with result 0x%08x", e.Code)
-}
 
 // BinaryError reports that Config.Binary could not be resolved to a regular,
 // executable file at Manager construction: a bare name exec.LookPath could

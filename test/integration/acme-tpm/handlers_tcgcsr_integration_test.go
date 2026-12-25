@@ -538,7 +538,8 @@ func newTestCA(t *testing.T) (ca.TCGCA, func()) {
 		BackendForStore: func(string, types.StoreType) (xkms.Backend, error) {
 			return keyStore, nil
 		},
-		RevocationStore: xkmsstorage.NewMemory(),
+		RevocationStore:  xkmsstorage.NewMemory(),
+		UnloggedIssuance: true,
 		// pkg/ca/attestation.go's local-attestation import (exercised by
 		// TestCAImportLocalAttestation*) persists evidence through the
 		// object store and refuses with ErrObjectStoreRequired when none is

@@ -300,7 +300,8 @@ func TestIssueLAKCertificate_MissingDeviceAttributes(t *testing.T) {
 	ca := createTestCAForTCG(t)
 	signerKey := generateTestECDSAKey(t)
 	issuerCert := createSelfSignedCACert(t, signerKey)
-	request := createTestCertRequest(t, signerKey, issuerCert) // no TPM* fields set
+	request := createTestCertRequest(t, signerKey, issuerCert)
+	request.TPMManufacturer, request.TPMModel, request.TPMFirmwareVersion = "", "", ""
 
 	_, err := ca.IssueLAKCertificate(context.Background(), request, &LAKCertificationEvidence{
 		IAKCertificate: issuerCert,

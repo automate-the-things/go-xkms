@@ -178,8 +178,13 @@ func TestResults_Errors(t *testing.T) {
 	if err := results.Record(ctx, "a/b", akPEM, &appraisal.AttestationResult{}, appraisal.QuoteClock{Clock: 1}); err == nil {
 		t.Fatal("a tenant holding '/' must be refused")
 	}
-	if _, err := results.List(ctx, ""); err == nil {
-		t.Fatal("an empty tenant must be refused")
+	// The empty tenant is the system tenant, as at appraisal: it lists the
+	// system tenant's results, not an error.
+	if list, err := results.List(ctx, ""); err != nil || len(list) != 0 {
+		t.Fatalf("List(\"\") = %+v, %v; want the system tenant's (empty) list", list, err)
+	}
+	if _, err := results.List(ctx, "a/b"); err == nil {
+		t.Fatal("a tenant holding '/' must be refused on List")
 	}
 	if err := results.Record(ctx, "acme", akPEM, nil, appraisal.QuoteClock{Clock: 1}); !errors.Is(err, appraisal.ErrNilRequest) {
 		t.Fatalf("nil result: %v", err)
