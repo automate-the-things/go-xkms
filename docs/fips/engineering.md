@@ -262,6 +262,7 @@ The FIPS strategy is consumed by several subsystems:
 | Subsystem | Usage |
 |-----------|-------|
 | xkey backup encryption | `go-xkey/pkg/backup/key.go` derives the backup key through the SDK's `NewFIPSAwareHasher` (`sdk/go/kdf.go:51`), so the version follows the process's FIPS state |
+| FIDO2 authenticator PINs | `pkg/fido2/authenticator` derives the keys of the Security Officer PIN and the user PIN through `NewFIPSAwareHasher`. The stored state holds a record of each derivation; `NewAuthenticator` returns `kdf.ErrUnsupportedAlgorithm` in FIPS mode for a state with a record that names Argon2id, and leaves the state as it is. Remove the stored authenticator state and set the PINs again |
 | Raw PKCS#1 v1.5 signatures | `Sign` / `Verify` with hash `NONE` on an in-process RSA key refuse with `types.ErrRawPKCS1v15Enforced` under `GODEBUG=fips140=only` (see [Hash selection](#hash-selection)) |
 | AEAD auto-selection | Forces AES-256-GCM over ChaCha20-Poly1305 ([AEAD Auto-Selection](../symmetric-aead/engineering.md#algorithm-auto-selection--pkgcryptoaeadautogo)) |
 | Key-ID grammar | `pkg/validation` and `pkg/xkms/keyid` validate spelling only; algorithm approval is enforced by the stdlib crypto package a caller reaches for, not here |
@@ -459,7 +460,9 @@ their AEAD with `cipher.NewGCMWithRandomNonce` instead:
   in-process key-wrap format `nonce (12) || ciphertext || tag (16)`). The
   wire format is byte-for-byte unchanged — `cipher.NewGCMWithRandomNonce`'s
   own framing already matches it — only the nonce's source moved from
-  `crypto/rand` in this package to the module's internal generator.
+  `crypto/rand` in this package to the module's internal generator. A key
+  wrapped under one that a PIN derives also authenticates the record of that
+  derivation as additional data.
 
 `go-xkey/pkg/nativemsg/crypto.go` (the browser-extension session cipher) is
 deliberately NOT converted. Its handshake is X25519, which `fips140=only`
