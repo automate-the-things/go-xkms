@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
@@ -793,9 +795,13 @@ func uniqueKeyIDs(runID int64) map[string]string {
 // perTransportNames maps each literal create-chain identifier (tenant,
 // user, OIDC credential, backend credential) to a name unique to the
 // protocol and run, so the chains of two transports never collide on the
-// shared server. The email keeps its domain.
+// shared server. The email keeps its domain. The client-certificate thumbprint,
+// which belongs to one user of a tenant, becomes a SHA-256 digest of the
+// protocol and run.
 func perTransportNames(protocol ProtocolType, runID int64) map[string]string {
+	thumbprint := sha256.Sum256(fmt.Appendf(nil, "it-cert-%s-%d", protocol, runID))
 	names := map[string]string{
+		baseCertThumbprint:    base64.RawURLEncoding.EncodeToString(thumbprint[:]),
 		"it-user@example.com": fmt.Sprintf("it-user-%s-%d@example.com", protocol, runID),
 	}
 	for _, base := range []string{"it-tenant", "it-user", "it-oidc", "it-credential", "it-admin", "it-tenant-admin"} {

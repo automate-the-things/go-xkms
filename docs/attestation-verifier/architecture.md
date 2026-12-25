@@ -773,8 +773,13 @@ disclosure levels and whether it is mandatory.
 - **Classes.** `measured` (recorded by a measuring root), `verified`
   (checked by the appraiser), `endorsed` (vouched for by a signer) or
   `declared` (asserted by whoever supplied it). `Check(name, class)` refuses
-  a class the claim does not allow, and accepts a name the registry does not
-  know only as `declared`.
+  a class the claim does not allow, and refuses a name the registry does not
+  know in every class, `declared` included.
+- **Reserved prefix.** Names that begin with `declared.` are reserved for
+  signed declarations (SPEC row `manifest-declarations`, #3502, not built
+  yet), which are never registry claims. A registry that names a claim under
+  the prefix is refused at load, and `Check` refuses such a name for every
+  class.
 - **Disclosure.** Each claim has a default level and a floor, the widest
   level policy may open it to, from the widest to the narrowest: `public`,
   `member`, `customer`, `party`. The floor never sits above the default.
