@@ -20,6 +20,10 @@ xkmsctl --backend pkcs11 key sign my-hsm-key "$(base64 -w0 payload.bin)"
 xkmsctl --backend pkcs11 key delete my-hsm-key
 ```
 
+`key sign` signs the bytes of its `<data>` argument as given. The example
+above signs the base64 text of `payload.bin`, so `key verify` needs that same
+text.
+
 See [`../key-management/cli.md`](../key-management/cli.md) for the full
 `xkmsctl key ...` verb reference — every verb there works against
 `--backend pkcs11` exactly as it does against `software`; this backend adds

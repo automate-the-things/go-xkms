@@ -88,7 +88,7 @@ by bare key ID, so every key it writes is an untenanted (platform) key — see
 
 ### The network API path goes through the service layer
 
-REST (`pkg/api/rest/routes.go:174-182`), gRPC
+REST (`pkg/api/rest/routes.go:308-316`), gRPC
 (`pkg/api/grpc/service_frost.go`, nine RPCs) and MCP (nine `frost.*` methods,
 `pkg/api/mcp/server.go:615-623`) are thin adapters: each decodes its wire
 format, authorizes, and calls the matching `XKMSService` method
