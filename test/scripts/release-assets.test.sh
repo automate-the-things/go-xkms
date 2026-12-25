@@ -483,6 +483,11 @@ eq "it fails" "1" "$RC"
 eq "one line names the image and the platform" "missing: $SRV_IMG:$V linux/arm64
 $OK_CLI" "$OUT"
 true_ "the repair command is printed" grep -qF "$REPAIR" <<<"$ERR"
+images_reset; echo '{"manifests":[]}' > "$IMG/xkms-server.json"; verify_images
+eq "an index without entries fails" "1" "$RC"
+eq "it lacks every expected platform" "missing: $SRV_IMG:$V linux/amd64
+missing: $SRV_IMG:$V linux/arm64
+$OK_CLI" "$OUT"
 
 section "verify-images: a registry error is not an answer"
 images_reset; echo "ERROR: unexpected status from HEAD request: 403 Forbidden" > "$IMG/xkms-server.err"; verify_images
