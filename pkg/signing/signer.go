@@ -17,6 +17,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
@@ -25,8 +26,14 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
+// mldsaPublicKey is an ML-DSA public key of a backend's own type
+// (quantum.MLDSAPublicKey), as a crypto/mldsa key.
+type mldsaPublicKey interface {
+	MLDSA() (*mldsa.PublicKey, error)
+}
+
 // Signer wraps a crypto.Signer and provides enhanced signing capabilities
-// including support for RSA PKCS#1 v1.5, RSA PSS, ECDSA, and Ed25519.
+// including support for RSA PKCS#1 v1.5, RSA PSS, ECDSA, Ed25519, and ML-DSA.
 //
 // This wrapper adds:
 //   - Automatic digest computation from blob data
@@ -53,12 +60,13 @@ func (s *Signer) Public() crypto.PublicKey {
 	return s.signer.Public()
 }
 
-// Sign signs the provided digest using the wrapped signer.
-// Implements crypto.Signer.
+// Sign signs the provided digest using the wrapped signer. For an Ed25519 or
+// ML-DSA key digest is the message itself. Implements crypto.Signer.
 //
 // The opts parameter can be:
 //   - *SignerOpts: Enhanced options with blob support
 //   - *rsa.PSSOptions: RSA-PSS specific options
+//   - *mldsa.Options: the context of an ML-DSA signature
 //   - crypto.Hash: Simple hash-based signing
 //   - nil: Uses default signing options
 func (s *Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
@@ -88,6 +96,8 @@ func (s *Signer) signWithOpts(rand io.Reader, digest []byte, opts *SignerOpts) (
 		return s.signECDSA(rand, actualDigest, opts)
 	case ed25519.PublicKey:
 		return s.signEd25519(rand, actualDigest, opts)
+	case *mldsa.PublicKey, mldsaPublicKey:
+		return s.signMLDSA(rand, actualDigest, opts)
 	default:
 		return nil, &errs.Detail{Err: ErrUnsupportedAlgorithm, Detail: fmt.Sprintf("%T", key)}
 	}
@@ -118,6 +128,16 @@ func (s *Signer) signEd25519(rand io.Reader, digest []byte, opts *SignerOpts) ([
 	return s.signer.Sign(rand, digest, crypto.Hash(0))
 }
 
+// signMLDSA performs pure ML-DSA signing of message under the empty context.
+// Options that name a hash are refused: ML-DSA signs the message, not a
+// digest of it.
+func (s *Signer) signMLDSA(rand io.Reader, message []byte, opts *SignerOpts) ([]byte, error) {
+	if opts.Hash != 0 {
+		return nil, &errs.Detail{Err: ErrInvalidHashFunction, Detail: "an ML-DSA key signs the message, not a digest"}
+	}
+	return s.signer.Sign(rand, message, crypto.Hash(0))
+}
+
 // GetKeyAlgorithm returns the public key algorithm of the wrapped signer.
 func (s *Signer) GetKeyAlgorithm() x509.PublicKeyAlgorithm {
 	switch s.signer.Public().(type) {
@@ -127,6 +147,8 @@ func (s *Signer) GetKeyAlgorithm() x509.PublicKeyAlgorithm {
 		return x509.ECDSA
 	case ed25519.PublicKey:
 		return x509.Ed25519
+	case *mldsa.PublicKey, mldsaPublicKey:
+		return x509.MLDSA
 	default:
 		return x509.UnknownPublicKeyAlgorithm
 	}
@@ -137,8 +159,8 @@ func (s *Signer) SupportsHashAlgorithm(hash crypto.Hash) bool {
 	switch s.signer.Public().(type) {
 	case *rsa.PublicKey, *ecdsa.PublicKey:
 		return hash.Available()
-	case ed25519.PublicKey:
-		// Ed25519 doesn't use external hash functions
+	case ed25519.PublicKey, *mldsa.PublicKey, mldsaPublicKey:
+		// Ed25519 and ML-DSA don't use external hash functions
 		return hash == 0 || hash == crypto.Hash(0)
 	default:
 		return false
