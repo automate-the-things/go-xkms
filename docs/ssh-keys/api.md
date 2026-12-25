@@ -162,7 +162,7 @@ On the wire:
 - **gRPC**: an invalid-argument status with the refusal text above and a
   `google.rpc.ErrorInfo` detail: reason `unsupported_signature_algorithm`,
   domain `xkms.ssh`, metadata `algorithm` and `key_type`
-  (`sshStatus`, `pkg/api/grpc/service_ssh.go:360-379`;
+  (`sshStatus`, `pkg/api/grpc/service_ssh.go:369-388`;
   `internal/sshwire/sshwire.go`). The SDK rebuilds the typed error from that
   detail when its algorithm is the one it asked for, with the key type the
   server reports (`grpcSignRefusal`, `sdk/go/client/ssh/algorithm_wire.go:18-28`).
