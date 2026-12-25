@@ -324,7 +324,9 @@ type TPM2 struct {
 	// sealMu serializes Seal and Unseal: each runs a sequence of TPM
 	// commands (load parent, start session, create or unseal, flush) on the
 	// one transport, and two interleaved sequences break each other's
-	// sessions and handles.
+	// sessions and handles; overlapping operations also exhaust the TPM's
+	// session and object slots (TPM_RC_SESSION_MEMORY, TPM_RC_OBJECT_MEMORY)
+	// on a TPM without a resource manager.
 	sealMu sync.Mutex
 	algID  tpm2.TPMAlgID
 	// storageCloser is Params.StorageCloser: Close closes it last.
@@ -594,7 +596,8 @@ func (tpm *TPM2) Open() error {
 	if err != nil {
 		return err
 	}
-	return tpm.installTransport(t, sim, conn, device)
+	// serialise keeps the new transport's commands from overlapping.
+	return tpm.installTransport(serialise(t), sim, conn, device)
 }
 
 // installTransport makes t, held by sim, conn or device, this TPM's
@@ -676,7 +679,7 @@ func liveTransportFor(t transport.TPM) transport.TPM {
 	if t == nil {
 		return nil
 	}
-	return &liveTransport{inner: t}
+	return &liveTransport{inner: serialise(t)}
 }
 
 // pinTransport returns the transport an operation of several commands

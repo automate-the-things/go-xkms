@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -73,5 +74,29 @@ func TestNewPINTPMBackend_Resolves(t *testing.T) {
 	}
 	if !backend.UserPINSet() {
 		t.Fatal("UserPINSet() = false for a provisioned, auth-ready provider")
+	}
+}
+
+func TestGeneratePIN(t *testing.T) {
+	policy := PINPolicyUppercase | PINPolicyLowercase | PINPolicyDigits | PINPolicySymbols
+	if policy != PINPolicyAll {
+		t.Fatal("PINPolicyAll must include all four character classes")
+	}
+	for _, length := range []int{16, 12} {
+		pin, err := GeneratePIN(length, policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pin) != length {
+			t.Fatalf("PIN length = %d, want %d", len(pin), length)
+		}
+		for _, class := range []string{"ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz", "0123456789", "!@#$%^&*()-_=+?."} {
+			if !strings.ContainsAny(pin, class) {
+				t.Fatal("PIN is missing a required character class")
+			}
+		}
+	}
+	if pin, err := GeneratePIN(3, PINPolicyAll); err == nil || pin != "" {
+		t.Fatal("GeneratePIN accepted an infeasible length")
 	}
 }

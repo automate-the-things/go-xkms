@@ -225,15 +225,23 @@ use `errors.Is`.
 // device registry.
 verified, err := deviceattest01.VerifyAttestation(verifier, payload, keyAuthorization)
 
-// At finalization: the device's possession request, the key the CA is about
-// to certify, and the registry again.
-if err := verified.VerifyPossessionCSR(csr, order.Identifiers); err != nil {
+// At finalization: one read of the registry, the device's possession
+// request, the key the CA is about to certify, and the registration again.
+record, err := verified.RegistrySnapshot(ctx, verifier)
+if err != nil {
+    return err            // unauthorized: the device is no longer registered
+}
+reference, err := verified.ApplicationReferenceIn(ctx, verifier, record)
+if err != nil {
+    return err            // badCSR: no application reference is registered
+}
+if err := verified.VerifyPossessionCSR(csr, order.Identifiers, reference); err != nil {
     return err            // not the device's request for this order
 }
 if err := verified.BindCSRKey(csr); err != nil {
-    return err            // badCSR: the CSR is not for the attested key
+    return err            // badCSR: the CSR is not for the alias certificate's key
 }
-if err := verified.ConfirmRegistration(ctx, verifier); err != nil {
+if err := verified.ConfirmRegistration(ctx, verifier, record); err != nil {
     return err            // unauthorized: the device was withdrawn or re-keyed
 }
 ```
@@ -267,8 +275,9 @@ an `AttestedKey` whose `Format` is `deviceattest01.FormatDICE`.
 
 ### Provisioning the device registry
 
-A DICE alias certificate is signed by the key it carries, so the server accepts
-it only for a device you provisioned. Implement `deviceattest01.DeviceResolver`
+A DICE alias certificate is signed by the device's own DeviceID key, which is
+the key it carries or the key that certified it, so the server accepts it only
+for a device you provisioned. Implement `deviceattest01.DeviceResolver`
 over wherever you record provisioning, and pass it as `TrustAnchors.Devices`:
 
 ```go
@@ -290,12 +299,21 @@ verifier, err := deviceattest01.NewTrustAnchorVerifier(deviceattest01.TrustAncho
 
 - Key the record by the device's UEID as 34 lowercase hex digits: `01`
   followed by its 16-byte DeviceID, e.g. `01a1b2c3d4e5f60718293a4b5c6d7e8f90`.
-- Set **one** field: `DeviceIDKey`, the DER SubjectPublicKeyInfo of the
-  device's P-256 DeviceID key, when the DeviceID key signs the alias
-  certificate, whether the alias carries the DeviceID key itself or an alias
-  key of its own (the two-tier chain; nothing more goes in the record);
-  or `DeviceIDCertificate`, the DER DeviceID certificate issued at provisioning,
-  when that certificate signs the alias and chains to `DICERoots`.
+- Set **one** of two anchor fields: `DeviceIDKey`, the DER
+  SubjectPublicKeyInfo of the device's P-256 DeviceID key, when the DeviceID
+  key signs the alias certificate, whether the alias carries the DeviceID key
+  itself or an alias key of its own (the two-tier chain: no DeviceID
+  certificate needs registering or sending); or `DeviceIDCertificate`, the DER
+  DeviceID certificate issued at provisioning, when that certificate signs the
+  alias and chains to `DICERoots`.
+- Set `ApplicationReference` as well, the 32-byte reference of the device's
+  registered application, on either path. The challenge passes without it,
+  but finalization refuses the order (`badCSR`): the possession request's
+  application evidence must equal the registered reference
+  ([SPEC](../SPEC.md), acme-issuance).
+- The certificate request at finalization is for the alias certificate's key:
+  the DeviceID key on a self-signed alias, the alias key on the two-tier
+  chain. A request for any other key is refused.
 - Return an error wrapping `ErrDeviceNotProvisioned` for an unknown UEID, and
   any other error when the lookup itself fails. Both refuse the device.
 
