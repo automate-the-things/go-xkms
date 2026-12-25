@@ -170,7 +170,9 @@ func (z *testZone) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	m.SetReply(r)
 	q := r.Question[0]
 	name := dns.CanonicalName(q.Name)
-	if cut := z.cut(name); cut != "" {
+	// A delegation's DS records are the delegating zone's: DS at the cut is
+	// answered here, with authority.
+	if cut := z.cut(name); cut != "" && (q.Qtype != dns.TypeDS || cut != name) {
 		m.Ns = z.find(cut, dns.TypeNS)
 		for _, rr := range m.Ns {
 			target := rr.(*dns.NS).Ns
@@ -229,23 +231,68 @@ func (rc rcodeOnly) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
 	_ = w.WriteMsg(m)
 }
 
+// silent takes queries and never answers.
+type silent struct{}
+
+func (silent) ServeDNS(dns.ResponseWriter, *dns.Msg) {}
+
+// halfServing serves zones, child among them, and gives child's NS records
+// with their addresses, but fails for the NS records of any name below
+// child: only child's own server answers those.
+type halfServing struct {
+	zones multiZone
+	child *testZone
+}
+
+func (hs halfServing) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
+	name := dns.CanonicalName(r.Question[0].Name)
+	if r.Question[0].Qtype != dns.TypeNS || !dns.IsSubDomain(hs.child.origin, name) {
+		hs.zones.ServeDNS(w, r)
+		return
+	}
+	if name != hs.child.origin {
+		rcodeOnly(dns.RcodeServerFailure).ServeDNS(w, r)
+		return
+	}
+	m := new(dns.Msg)
+	m.SetReply(r)
+	m.Authoritative = true
+	m.Answer = hs.child.find(name, dns.TypeNS)
+	for _, rr := range m.Answer {
+		m.Extra = append(m.Extra, hs.child.find(rr.(*dns.NS).Ns, dns.TypeA)...)
+	}
+	_ = w.WriteMsg(m)
+}
+
 // multiZone serves several zones from one address, as an authoritative server
 // that hosts a zone and a zone below it: a query is answered from the zone
 // nearest above its name, so a name in the lower zone is answered with no
-// referral from the upper one. A name in none of the zones is refused.
+// referral from the upper one. DS records, a delegation's, are answered from
+// the zone nearest above the name's parent. A name in none of the zones is
+// refused.
 type multiZone []*testZone
 
 func (mz multiZone) ServeDNS(w dns.ResponseWriter, r *dns.Msg) {
-	name := dns.CanonicalName(r.Question[0].Name)
-	var best *testZone
-	for _, z := range mz {
-		if dns.IsSubDomain(z.origin, name) && (best == nil || dns.CountLabel(z.origin) > dns.CountLabel(best.origin)) {
-			best = z
-		}
-	}
-	if best == nil {
+	i := nearestZone(r.Question[0], len(mz), func(i int) string { return mz[i].origin })
+	if i < 0 {
 		rcodeOnly(dns.RcodeRefused).ServeDNS(w, r)
 		return
 	}
-	best.ServeDNS(w, r)
+	mz[i].ServeDNS(w, r)
+}
+
+// nearestZone returns which of n zones answers q: the one nearest above the
+// name asked, for DS the one nearest above its parent, or -1.
+func nearestZone(q dns.Question, n int, origin func(int) string) int {
+	name := dns.CanonicalName(q.Name)
+	if q.Qtype == dns.TypeDS {
+		name = parentName(name)
+	}
+	best := -1
+	for i := range n {
+		if dns.IsSubDomain(origin(i), name) && (best < 0 || dns.CountLabel(origin(i)) > dns.CountLabel(origin(best))) {
+			best = i
+		}
+	}
+	return best
 }
