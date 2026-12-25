@@ -64,6 +64,89 @@ type usbOutEndpoint interface {
 	WriteContext(ctx context.Context, p []byte) (int, error)
 }
 
+// usbContext is the libusb session a connection runs in. This interface and
+// the three below are the part of gousb that Connect and Close use, declared
+// so both can be exercised without a physical device.
+type usbContext interface {
+	// openAccessory opens a device that is already in AOA accessory mode.
+	openAccessory(log *slog.Logger) (usbDevice, error)
+	// switchToAOA asks the first AOA-capable device to enter accessory mode.
+	switchToAOA(log *slog.Logger) error
+	// Close fails while a device is open.
+	Close() error
+}
+
+// usbDevice is an open USB device.
+type usbDevice interface {
+	SetAutoDetach(autodetach bool) error
+	config(num int) (usbConfig, error)
+	// Close fails while a configuration is open.
+	Close() error
+}
+
+// usbConfig is a claimed device configuration.
+type usbConfig interface {
+	claim(num, alt int) (usbInterface, error)
+	// Close fails while an interface is claimed.
+	Close() error
+}
+
+// usbInterface is a claimed device interface.
+type usbInterface interface {
+	// endpoints opens the IN and OUT endpoints. One that is missing or cannot
+	// be opened is nil.
+	endpoints(log *slog.Logger) (usbInEndpoint, usbOutEndpoint)
+	Close()
+}
+
+// gousbContext, gousbDevice, gousbConfig and gousbInterface are the gousb
+// implementations of the interfaces above.
+type (
+	gousbContext   struct{ *gousb.Context }
+	gousbDevice    struct{ *gousb.Device }
+	gousbConfig    struct{ *gousb.Config }
+	gousbInterface struct{ *gousb.Interface }
+)
+
+func newGousbContext() usbContext { return gousbContext{gousb.NewContext()} }
+
+func (d gousbDevice) config(num int) (usbConfig, error) {
+	cfg, err := d.Config(num)
+	if err != nil {
+		return nil, err
+	}
+	return gousbConfig{cfg}, nil
+}
+
+func (c gousbConfig) claim(num, alt int) (usbInterface, error) {
+	intf, err := c.Interface(num, alt)
+	if err != nil {
+		return nil, err
+	}
+	return gousbInterface{intf}, nil
+}
+
+func (i gousbInterface) endpoints(log *slog.Logger) (in usbInEndpoint, out usbOutEndpoint) {
+	for _, ep := range i.Setting.Endpoints {
+		if ep.Direction == gousb.EndpointDirectionIn {
+			inEP, err := i.InEndpoint(ep.Number)
+			if err != nil {
+				log.Error("failed to open IN endpoint", "error", err)
+				continue
+			}
+			in = inEP
+		} else {
+			outEP, err := i.OutEndpoint(ep.Number)
+			if err != nil {
+				log.Error("failed to open OUT endpoint", "error", err)
+				continue
+			}
+			out = outEP
+		}
+	}
+	return in, out
+}
+
 // USBTransportConfig configures the USB transport for phone communication.
 type USBTransportConfig struct {
 	// OperationTimeout is the timeout for individual send/receive operations.
@@ -88,10 +171,14 @@ type USBTransport struct {
 	cfg *USBTransportConfig
 	log *slog.Logger
 
+	// newContext opens a libusb session; tests replace it.
+	newContext func() usbContext
+
 	mu     sync.Mutex
-	usbCtx *gousb.Context
-	device *gousb.Device
-	intf   *gousb.Interface
+	usbCtx usbContext
+	device usbDevice
+	config usbConfig
+	intf   usbInterface
 	inEP   usbInEndpoint
 	outEP  usbOutEndpoint
 
@@ -114,8 +201,9 @@ func NewUSBTransport(cfg *USBTransportConfig) (*USBTransport, error) {
 	}
 
 	return &USBTransport{
-		cfg: cfg,
-		log: cfg.Logger.With("component", "usb_transport"),
+		cfg:        cfg,
+		log:        cfg.Logger.With("component", "usb_transport"),
+		newContext: newGousbContext,
 	}, nil
 }
 
@@ -131,14 +219,14 @@ func (t *USBTransport) Connect(ctx context.Context) error {
 
 	t.log.Debug("connecting to phone via USB AOA")
 
-	usbCtx := gousb.NewContext()
+	usbCtx := t.newContext()
 
 	// First, look for a device already in AOA mode.
-	dev, err := t.findAOADevice(usbCtx)
+	dev, err := usbCtx.openAccessory(t.log)
 	if err != nil {
 		// No AOA device found — try to switch an Android device into AOA mode.
 		t.log.Debug("no AOA device found, attempting AOA switchover")
-		if switchErr := t.switchToAOA(usbCtx); switchErr != nil {
+		if switchErr := usbCtx.switchToAOA(t.log); switchErr != nil {
 			if closeErr := usbCtx.Close(); closeErr != nil {
 				t.log.Warn("USB context close failed", "error", closeErr)
 			}
@@ -153,9 +241,9 @@ func (t *USBTransport) Connect(ctx context.Context) error {
 		if closeErr := usbCtx.Close(); closeErr != nil {
 			t.log.Warn("USB context close failed", "error", closeErr)
 		}
-		usbCtx = gousb.NewContext()
+		usbCtx = t.newContext()
 
-		dev, err = t.findAOADevice(usbCtx)
+		dev, err = usbCtx.openAccessory(t.log)
 		if err != nil {
 			if closeErr := usbCtx.Close(); closeErr != nil {
 				t.log.Warn("USB context close failed", "error", closeErr)
@@ -173,7 +261,7 @@ func (t *USBTransport) Connect(ctx context.Context) error {
 	}
 
 	// Open the default configuration and claim interface 0.
-	cfg, err := dev.Config(1)
+	cfg, err := dev.config(1)
 	if err != nil {
 		devCloseErr := dev.Close()
 		usbCtxCloseErr := usbCtx.Close()
@@ -181,7 +269,7 @@ func (t *USBTransport) Connect(ctx context.Context) error {
 		return ErrConnectionFailed
 	}
 
-	intf, err := cfg.Interface(0, 0)
+	intf, err := cfg.claim(0, 0)
 	if err != nil {
 		cfgCloseErr := cfg.Close()
 		devCloseErr := dev.Close()
@@ -191,25 +279,7 @@ func (t *USBTransport) Connect(ctx context.Context) error {
 	}
 
 	// Find bulk IN and OUT endpoints.
-	var inEP *gousb.InEndpoint
-	var outEP *gousb.OutEndpoint
-
-	for _, ep := range intf.Setting.Endpoints {
-		if ep.Direction == gousb.EndpointDirectionIn {
-			inEP, err = intf.InEndpoint(ep.Number)
-			if err != nil {
-				t.log.Error("failed to open IN endpoint", "error", err)
-				continue
-			}
-		} else {
-			outEP, err = intf.OutEndpoint(ep.Number)
-			if err != nil {
-				t.log.Error("failed to open OUT endpoint", "error", err)
-				continue
-			}
-		}
-	}
-
+	inEP, outEP := intf.endpoints(t.log)
 	if inEP == nil || outEP == nil {
 		intf.Close()
 		cfgCloseErr := cfg.Close()
@@ -223,6 +293,7 @@ func (t *USBTransport) Connect(ctx context.Context) error {
 	t.mu.Lock()
 	t.usbCtx = usbCtx
 	t.device = dev
+	t.config = cfg
 	t.intf = intf
 	t.inEP = inEP
 	t.outEP = outEP
@@ -233,9 +304,9 @@ func (t *USBTransport) Connect(ctx context.Context) error {
 	return nil
 }
 
-// findAOADevice searches for a USB device already in AOA accessory mode.
-func (t *USBTransport) findAOADevice(usbCtx *gousb.Context) (*gousb.Device, error) {
-	devs, err := usbCtx.OpenDevices(func(desc *gousb.DeviceDesc) bool {
+// openAccessory searches for a USB device already in AOA accessory mode.
+func (c gousbContext) openAccessory(log *slog.Logger) (usbDevice, error) {
+	devs, err := c.OpenDevices(func(desc *gousb.DeviceDesc) bool {
 		return IsAOADevice(uint16(desc.Vendor), uint16(desc.Product))
 	})
 	if err != nil {
@@ -249,18 +320,18 @@ func (t *USBTransport) findAOADevice(usbCtx *gousb.Context) (*gousb.Device, erro
 	// Use the first matching device, close extras.
 	for i := 1; i < len(devs); i++ {
 		if closeErr := devs[i].Close(); closeErr != nil {
-			t.log.Warn("failed to close extra AOA device", "error", closeErr)
+			log.Warn("failed to close extra AOA device", "error", closeErr)
 		}
 	}
 
-	return devs[0], nil
+	return gousbDevice{devs[0]}, nil
 }
 
 // switchToAOA finds the first Android device and sends AOA control transfers
 // to switch it into accessory mode.
-func (t *USBTransport) switchToAOA(usbCtx *gousb.Context) error {
+func (c gousbContext) switchToAOA(log *slog.Logger) error {
 	// Open all USB devices to find an Android phone.
-	devs, err := usbCtx.OpenDevices(func(_ *gousb.DeviceDesc) bool {
+	devs, err := c.OpenDevices(func(_ *gousb.DeviceDesc) bool {
 		return true // Open all devices, filter below
 	})
 	if err != nil {
@@ -270,7 +341,7 @@ func (t *USBTransport) switchToAOA(usbCtx *gousb.Context) error {
 	defer func() {
 		for _, d := range devs {
 			if closeErr := d.Close(); closeErr != nil {
-				t.log.Warn("failed to close USB device", "error", closeErr)
+				log.Warn("failed to close USB device", "error", closeErr)
 			}
 		}
 	}()
@@ -291,7 +362,7 @@ func (t *USBTransport) switchToAOA(usbCtx *gousb.Context) error {
 			continue
 		}
 
-		t.log.Debug("found AOA-capable device", "version", version)
+		log.Debug("found AOA-capable device", "version", version)
 
 		// Send accessory identification strings.
 		strings := []struct {
@@ -324,7 +395,7 @@ func (t *USBTransport) switchToAOA(usbCtx *gousb.Context) error {
 			return &USBError{Op: "start AOA mode", Err: err}
 		}
 
-		t.log.Info("AOA switchover initiated")
+		log.Info("AOA switchover initiated")
 		return nil
 	}
 
@@ -459,6 +530,15 @@ func (t *USBTransport) Close() (err error) {
 	if t.intf != nil {
 		t.intf.Close()
 		t.intf = nil
+	}
+
+	// The device does not close while its configuration is open, nor the
+	// context while the device is.
+	if t.config != nil {
+		if closeErr := t.config.Close(); closeErr != nil {
+			err = errors.Join(err, &USBError{Op: "close config", Err: closeErr})
+		}
+		t.config = nil
 	}
 
 	if t.device != nil {

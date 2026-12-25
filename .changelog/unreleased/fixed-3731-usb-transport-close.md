@@ -1,0 +1,1 @@
+- **USB accessory transport: close, timeout and close during connect (#3731).** `USBTransport.Close` closes the USB configuration before the device, so it no longer fails and keeps the phone claimed after every successful `Connect`.
