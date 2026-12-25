@@ -172,7 +172,7 @@ func TestSSHKeyNameOverrideReachesFlag(t *testing.T) {
 	for _, cmd := range AllCommands() {
 		defs[cmd.Name] = cmd
 	}
-	for _, name := range []string{"ssh-keys-generate", "ssh-keys-get", "ssh-keys-export", "ssh-keys-delete"} {
+	for _, name := range []string{"ssh-keys-generate", "ssh-keys-get", "ssh-keys-export", "ssh-keys-sign", "ssh-keys-delete"} {
 		def, ok := defs[name]
 		require.True(t, ok, "%s not defined", name)
 		argv := runner.BuildCommandArgs(def, commandOverrides(def, ProtocolGRPC, runID, keyIDs, t.TempDir(), nil))
@@ -183,5 +183,35 @@ func TestSSHKeyNameOverrideReachesFlag(t *testing.T) {
 			}
 		}
 		assert.Equal(t, want, got, "%s argv %v", name, argv)
+	}
+}
+
+// TestSSHPinAndEntryCellsRunOnEveryTransport checks the known-hosts and
+// authorized-keys cells: none is limited to some transports, each runs after
+// the add it reads, and the remove comes last, so a pass leaves nothing for
+// the next transport to collide with.
+func TestSSHPinAndEntryCellsRunOnEveryTransport(t *testing.T) {
+	index := map[string]int{}
+	cmds := SSHCommands()
+	for i, cmd := range cmds {
+		index[cmd.Name] = i
+	}
+	for _, chain := range [][]string{
+		{"ssh-keys-generate", "ssh-keys-sign", "ssh-keys-delete"},
+		{"ssh-known-hosts-add", "ssh-known-hosts-list", "ssh-known-hosts-verify", "ssh-known-hosts-remove"},
+		{"ssh-authorized-keys-add", "ssh-authorized-keys-list", "ssh-authorized-keys-get", "ssh-authorized-keys-remove"},
+	} {
+		add, remove := chain[0], chain[len(chain)-1]
+		for _, name := range chain {
+			i, ok := index[name]
+			require.True(t, ok, "%s not defined", name)
+			assert.Empty(t, cmds[i].Transports, "%s is limited to some transports", name)
+			assert.True(t, cmds[i].RequiresServer, "%s does not reach the server", name)
+			if name != add {
+				assert.Greater(t, i, index[add], "%s runs before %s", name, add)
+				assert.Equal(t, []string{add}, cmds[i].SetupSteps, "%s setup", name)
+				assert.LessOrEqual(t, i, index[remove], "%s runs after %s", name, remove)
+			}
+		}
 	}
 }
