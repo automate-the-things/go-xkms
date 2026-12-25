@@ -342,7 +342,7 @@ func TestCAIssuance_IssuerPolicyAppliesOnlyToUnitCertificates(t *testing.T) {
 	_, err := setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))
 	require.NoError(t, err)
 	for name, issue := range issuanceVerbs(svc) {
-		require.ErrorIs(t, issue(ctx), ErrNotConfigured, name+": unit certificate")
+		require.ErrorIs(t, issue(ctx), cryptoagility.ErrNoAllowedAlgorithm, name+": unit certificate")
 	}
 	_, err = svc.SignCSR(ctx, &transport.SignCSRRequest{
 		CSRPEM:       []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
@@ -427,7 +427,7 @@ func TestCAIssuance_IssuerPolicyClassifiesTheResolvedProfile(t *testing.T) {
 	svc, _ := newIssuanceService(t)
 	_, err := setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))
 	require.NoError(t, err)
-	require.ErrorIs(t, signCSR(svc, ctx, "X509-SVID"), ErrNotConfigured, "built-in workload profile")
+	require.ErrorIs(t, signCSR(svc, ctx, "X509-SVID"), cryptoagility.ErrNoAllowedAlgorithm, "built-in workload profile")
 
 	// A CA that resolves its profiles: the alias is classified by what it issues.
 	caCert := createSelfSignedCert(t)
@@ -451,11 +451,11 @@ func TestCAIssuance_IssuerPolicyClassifiesTheResolvedProfile(t *testing.T) {
 	svc.SetCryptoPolicyStore(store)
 	_, err = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))
 	require.NoError(t, err)
-	require.ErrorIs(t, signCSR(svc, ctx, "workload"), ErrNotConfigured, "a TLS profile registered under another name")
+	require.ErrorIs(t, signCSR(svc, ctx, "workload"), cryptoagility.ErrNoAllowedAlgorithm, "a TLS profile registered under another name")
 	_, err = svc.IssueCertificate(ctx, &transport.IssueCertificateRequest{
 		CommonName: "unit.example", Profile: "workload", ValidityDays: 1,
 	})
-	require.ErrorIs(t, err, ErrNotConfigured, "IssueCertificate under the alias")
-	require.ErrorIs(t, signCSR(svc, ctx, "unresolvable"), ErrNotConfigured, "a profile the CA cannot resolve is rated")
+	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, "IssueCertificate under the alias")
+	require.ErrorIs(t, signCSR(svc, ctx, "unresolvable"), cryptoagility.ErrNoAllowedAlgorithm, "a profile the CA cannot resolve is rated")
 	assert.NoError(t, signCSR(svc, ctx, "code-signing"), "code signing is not the certificate-issuer use's")
 }
