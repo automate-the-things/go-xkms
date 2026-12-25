@@ -3,9 +3,11 @@ package buildgates
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -108,5 +110,43 @@ func TestReleaseVerifiesItsImages(t *testing.T) {
 	}
 	if got := verify.Steps[login].With["registry"]; got != "${{ env.REGISTRY }}" {
 		t.Errorf("registry login registry = %q, want ${{ env.REGISTRY }}", got)
+	}
+}
+
+// verify-images requires the platforms scripts/release-assets.sh lists and
+// the build jobs push the ones release.yml lists. A platform in one list only
+// would go unchecked, or fail every release.
+func TestReleaseImagePlatforms(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot, releaseSDKScript))
+	if err != nil {
+		t.Fatalf("read %s: %v", releaseSDKScript, err)
+	}
+	lists := regexp.MustCompile(`(?m)^IMAGE_PLATFORMS=\(([^)]*)\)$`).FindAllStringSubmatch(string(data), -1)
+	if len(lists) != 1 {
+		t.Fatalf("%s sets IMAGE_PLATFORMS %d times, want once", releaseSDKScript, len(lists))
+	}
+	want := strings.Fields(lists[0][1])
+	if len(want) == 0 {
+		t.Fatalf("%s expects no image platform", releaseSDKScript)
+	}
+	slices.Sort(want)
+
+	_, jobs := readReleaseSDKWorkflow(t)
+	for _, job := range []string{"build-docker", "build-docker-cli"} {
+		pushes := 0
+		for _, s := range jobs[job].Steps {
+			if !strings.HasPrefix(s.Uses, "docker/build-push-action@") || s.With["push"] != "true" {
+				continue
+			}
+			pushes++
+			got := strings.FieldsFunc(s.With["platforms"], func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("%s pushes platforms %v, want %v as %s expects", job, got, want, releaseSDKScript)
+			}
+		}
+		if pushes != 1 {
+			t.Errorf("%s has %d steps that push an image, want 1", job, pushes)
+		}
 	}
 }

@@ -372,7 +372,9 @@ a differing one (DELETE then POST) and adds an absent one, with the requests
 the stub recorded as the evidence. `verify-images` runs against a stand-in
 `docker` first on `PATH`: both images present, an image missing, a platform
 missing, a registry error, a timeout, and answers that are not an image index.
-`internal/buildgates/release_images_test.go` requires the workflow step.
+`internal/buildgates/release_images_test.go` requires the workflow step, that
+its job waits for both image builds and runs when one failed, and that both
+builds push exactly the platforms the script expects.
 
 `retry.test.sh` drives `scripts/retry.sh` against a fake command that fails a
 fixed number of times before succeeding (`--backoff 0` throughout, so the

@@ -262,7 +262,8 @@ cmd_verify_hashes() {
 	echo "release ${RELEASE_TAG}: every pinned asset matches its .sha256"
 }
 
-# The platforms release.yml's build-docker and build-docker-cli push.
+# The platforms release.yml's build-docker and build-docker-cli push;
+# internal/buildgates/release_images_test.go fails when they differ.
 IMAGE_PLATFORMS=(linux/amd64 linux/arm64)
 # Attempts per image, and the seconds one attempt may take. The waits between
 # attempts are 5 s and 10 s, so an image costs at most 105 s and the pair
