@@ -396,8 +396,8 @@ func (m *TenantPasswordStoreManager) keyring(ctx context.Context, state *tenantV
 }
 
 // unwrapWith returns the DEK the first factor matching cred unwraps. A
-// passphrase factor that names no key derivation is passed over, and is the
-// reason returned when no other factor opens.
+// passphrase factor that names no key derivation, or one this mode refuses, is
+// passed over, and is the reason returned when no other factor opens.
 func unwrapWith(ctx context.Context, keyring *vaultKeyring, factors []*vaultFactor, cred VaultCredential) ([]byte, error) {
 	refused := ErrVaultCredentialRejected
 	for _, f := range factors {
@@ -414,7 +414,7 @@ func unwrapWith(ctx context.Context, keyring *vaultKeyring, factors []*vaultFact
 		if errors.Is(err, ErrVaultCredentialRejected) {
 			continue
 		}
-		if errors.Is(err, errVaultNoKeyDerivation) {
+		if errors.Is(err, errVaultNoKeyDerivation) || errors.Is(err, kdf.ErrUnsupportedAlgorithm) {
 			refused = err
 			continue
 		}

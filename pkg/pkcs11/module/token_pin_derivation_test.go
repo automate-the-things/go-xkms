@@ -122,6 +122,13 @@ func startStoredToken(t *testing.T, dir string) (*Module, CK_RV) {
 func storeTokenPINs(t *testing.T, change func(*Token)) string {
 	t.Helper()
 	dir := t.TempDir()
+	storeTokenPINsIn(t, dir, change)
+	return dir
+}
+
+// storeTokenPINsIn is storeTokenPINs with the token state kept in dir.
+func storeTokenPINsIn(t *testing.T, dir string, change func(*Token)) {
+	t.Helper()
 	m, rv := startStoredToken(t, dir)
 	require.Equal(t, CKR_OK, rv)
 	require.Equal(t, CKR_OK, m.InitToken(0, []byte("so-pin-1234"), "Token"))
@@ -131,7 +138,6 @@ func storeTokenPINs(t *testing.T, change func(*Token)) string {
 	change(slot.Token)
 	require.NoError(t, m.saveTokenState(0))
 	require.Equal(t, CKR_OK, m.Finalize())
-	return dir
 }
 
 // tokenPINs names the two verifiers a token stores.
@@ -235,5 +241,101 @@ func TestLogin_RefusesChangedPINDerivation(t *testing.T) {
 				assert.Equal(t, CKR_PIN_INCORRECT, m.Login(session, user.userType, []byte(user.pin)))
 			})
 		}
+	}
+}
+
+// storedTokenRecord returns the token record kept in dir.
+func storedTokenRecord(t *testing.T, dir string) []byte {
+	t.Helper()
+	m, err := New(WithClient(newMockClient()), WithConfig(&Config{StorageType: StorageTypeFile, StoragePath: dir}))
+	require.NoError(t, err)
+	require.NoError(t, m.initializeStorage())
+	record, err := m.storage.backend.Get(t.Context(), prefixToken+"0")
+	require.NoError(t, err)
+	return record
+}
+
+// TestInitialize_PINRecordsAcrossModes stores a token's PINs in one mode and
+// starts the token in the other, each in a process of its own. FIPS mode
+// refuses, at C_Initialize, a token whose records name Argon2id and leaves them
+// as they are; outside FIPS mode a token whose records name PBKDF2 takes its
+// PINs.
+func TestInitialize_PINRecordsAcrossModes(t *testing.T) {
+	const dirEnv, stepEnv = "XKMS_TEST_TOKEN_DIR", "XKMS_TEST_TOKEN_STEP"
+	step := os.Getenv(stepEnv)
+	if step == "" {
+		run := func(step, mode, dir string) {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestInitialize_PINRecordsAcrossModes$", "-test.v")
+			cmd.Env = append(os.Environ(), stepEnv+"="+step, dirEnv+"="+dir, "GODEBUG=fips140="+mode)
+			out, err := cmd.CombinedOutput()
+			require.NoError(t, err, string(out))
+			require.Contains(t, string(out), "--- PASS: TestInitialize_PINRecordsAcrossModes")
+		}
+		argon := t.TempDir()
+		run("write", "off", argon)
+		run("refuse", "only", argon)
+		pbkdf2 := t.TempDir()
+		run("write", "only", pbkdf2)
+		run("open", "off", pbkdf2)
+		return
+	}
+
+	withProductionPINHashCost(t)
+	dir := os.Getenv(dirEnv)
+	if step == "write" {
+		storeTokenPINsIn(t, dir, func(*Token) {})
+		return
+	}
+	before := storedTokenRecord(t, dir)
+	m, rv := startStoredToken(t, dir)
+	if step == "refuse" {
+		assert.Equal(t, CKR_DEVICE_ERROR, rv)
+		for _, err := range []error{m.LastInitError(), m.LastStorageError()} {
+			require.ErrorIs(t, err, kdf.ErrUnsupportedAlgorithm)
+			assert.ErrorContains(t, err, "Argon2id")
+			assert.ErrorContains(t, err, "FIPS mode")
+		}
+		assert.Equal(t, before, storedTokenRecord(t, dir), "the refused token record was changed")
+		return
+	}
+	require.Equal(t, CKR_OK, rv)
+	slot, err := m.slotManager.GetSlot(0)
+	require.NoError(t, err)
+	require.Equal(t, kdf.AlgorithmPBKDF2, storedPINDerivation(t, slot.Token.UserPinHash).Algorithm)
+	session, rv := m.OpenSession(0, CKF_SERIAL_SESSION|CKF_RW_SESSION)
+	require.Equal(t, CKR_OK, rv)
+	assert.Equal(t, CKR_OK, m.Login(session, CKU_USER, []byte("user-pin-1234")))
+	assert.Equal(t, CKR_OK, m.Logout(session))
+	assert.Equal(t, CKR_OK, m.Login(session, CKU_SO, []byte("so-pin-1234")))
+}
+
+// TestInitialize_RefusesEitherArgon2idPINInFIPSMode proves one record that names
+// Argon2id is enough for FIPS mode to refuse the token, whichever PIN it is.
+func TestInitialize_RefusesEitherArgon2idPINInFIPSMode(t *testing.T) {
+	if !fips140.Enabled() {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestInitialize_RefusesEitherArgon2idPINInFIPSMode$", "-test.v")
+		cmd.Env = append(os.Environ(), "GODEBUG=fips140=only")
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, string(out))
+		require.Contains(t, string(out), "--- PASS: TestInitialize_RefusesEitherArgon2idPINInFIPSMode")
+		return
+	}
+	withProductionPINHashCost(t)
+	argon, err := kdf.NewPasswordHasher(kdf.HashV1)
+	require.NoError(t, err)
+	params, err := argon.NewKeyParams()
+	require.NoError(t, err)
+	record, err := json.Marshal(params)
+	require.NoError(t, err)
+	stored := binary.BigEndian.AppendUint16([]byte{0x02}, uint16(len(record)))
+	stored = append(append(stored, record...), bytes.Repeat([]byte{0x42}, 32)...)
+	for name, verifier := range tokenPINs {
+		t.Run(name, func(t *testing.T) {
+			dir := storeTokenPINs(t, func(token *Token) { *verifier(token) = stored })
+			m, rv := startStoredToken(t, dir)
+			assert.Equal(t, CKR_DEVICE_ERROR, rv)
+			assert.ErrorIs(t, m.LastInitError(), kdf.ErrUnsupportedAlgorithm)
+		})
 	}
 }

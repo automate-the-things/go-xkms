@@ -266,7 +266,8 @@ or PBKDF2 in FIPS mode. It stores
 the hasher's `PasswordKeyParams` and everything before the nonce is the
 additional authenticated data. `decryptWithPassword` (`backend.go:1304`) refuses
 a blob shorter than 60 bytes, and one whose layout names no key derivation,
-before deriving.
+before deriving. In FIPS mode a blob whose record names Argon2id is refused with
+`kdf.ErrUnsupportedAlgorithm` and stays as it is.
 
 ## `EncryptedData` wire format
 

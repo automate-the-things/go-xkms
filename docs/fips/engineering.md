@@ -177,7 +177,7 @@ Argon2id is the default because it provides superior resistance to GPU/ASIC atta
 
 ## PasswordHasher
 
-`PasswordHasher` in `pkg/crypto/kdf` provides FIPS-aware password hashing with versioned algorithms. Both adapters (Argon2id and PBKDF2) are always initialized, allowing verification of hashes produced by any version regardless of the current mode.
+`PasswordHasher` in `pkg/crypto/kdf` provides FIPS-aware password hashing with versioned algorithms. Outside FIPS mode a hasher derives a record of either version. In FIPS mode a record that names Argon2id is refused with `kdf.ErrUnsupportedAlgorithm`: no Argon2 code runs, and the record is neither changed nor converted.
 
 ```mermaid
 graph TD
@@ -186,7 +186,9 @@ graph TD
     B --> D[PasswordHasher]
     C --> D
     D -->|Hash| E[key + salt + version]
-    D -->|DeriveKey| F[Verify any version]
+    D -->|DeriveKey| F{FIPS mode and an Argon2id record?}
+    F -->|no| G[Derived key]
+    F -->|yes| H[ErrUnsupportedAlgorithm]
 ```
 
 ### Versions
@@ -219,7 +221,7 @@ derived, err := hasher.DeriveKey([]byte("my-password"), salt, version)
 ### Explicit Version Selection
 
 ```go
-// Force Argon2id regardless of FIPS mode.
+// Argon2id. In FIPS mode its derivations return kdf.ErrUnsupportedAlgorithm.
 hasher, err := kdf.NewPasswordHasher(kdf.HashV1)
 
 // Force PBKDF2 regardless of FIPS mode.
@@ -233,18 +235,25 @@ if hasher.IsFIPS() {
 
 ### Cross-Version Verification
 
-A hasher created with any version can verify hashes from any other version, because both Argon2id and PBKDF2 adapters are always initialized internally:
+The stored version selects the derivation, not the hasher's own version. A hash made in FIPS mode therefore verifies after the process leaves FIPS mode:
 
 ```go
-// Hash was created in standard mode (V1/Argon2id).
-key, salt, version, _ := standardHasher.Hash(password)
+// Hash was created in FIPS mode (V2/PBKDF2).
+key, salt, version, _ := fipsHasher.Hash(password)
 
-// System later switches to FIPS mode (V2/PBKDF2).
-fipsHasher := kdf.NewFIPSAwareHasher()
-
-// Verification still works -- DeriveKey dispatches on the stored version.
-derived, err := fipsHasher.DeriveKey(password, salt, version)
+// Verified later by a process outside FIPS mode.
+derived, err := kdf.NewFIPSAwareHasher().DeriveKey(password, salt, version)
 ```
+
+The other direction is refused. A process in FIPS mode does not verify a hash made with Argon2id:
+
+```go
+// Hash was created in standard mode (V1/Argon2id); this process is in FIPS mode.
+_, err := kdf.NewFIPSAwareHasher().DeriveKey(password, salt, kdf.HashV1)
+errors.Is(err, kdf.ErrUnsupportedAlgorithm) // true
+```
+
+`DeriveKeyFromParams` answers the same for a stored `PasswordKeyParams` record, and answers it before it looks at the password. To use such a password in FIPS mode, set it again there: the new record names PBKDF2.
 
 ## Integration Points
 

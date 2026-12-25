@@ -213,7 +213,8 @@ Each item is enforced by the code cited.
   key derivation, Argon2id or PBKDF2 in FIPS mode, with a 32-byte salt
   (`token.go:903`), compared in constant time (`token.go:970`),
   and locked after 3 failures shared by every process on the token
-  (`session.go:1204`).
+  (`session.go:1204`). In FIPS mode `C_Initialize` refuses a token whose stored
+  verifier names Argon2id (`token.go:977`), and leaves the token state as it is.
 - **Sessions see only what they may.** Every key lookup goes through the
   session's access context (`GetObjectFor`, `object.go:3170`), private objects
   need a login (`requireLogin`, `module.go:3039`), and a key whose type does

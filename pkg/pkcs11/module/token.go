@@ -972,7 +972,8 @@ func verifyPin(stored []byte, pin string) bool {
 
 // loadTokenPINState loads a slot's token record and refuses one whose PIN
 // verifiers do not read back, so that a damaged verifier is never taken for a
-// PIN that was not set.
+// PIN that was not set. It refuses one whose derivation this mode refuses too:
+// a login could only answer that as a wrong PIN.
 func loadTokenPINState(storage *ModuleStorage, slotID SlotID) (*PersistentTokenState, error) {
 	state, err := storage.LoadTokenState(slotID)
 	if err != nil || state == nil {
@@ -988,7 +989,12 @@ func loadTokenPINState(storage *ModuleStorage, slotID SlotID) (*PersistentTokenS
 		if len(pin.verifier) == 0 && !pin.set {
 			continue
 		}
-		if _, _, _, err := parsePinVerifier(pin.verifier); err != nil {
+		_, _, params, err := parsePinVerifier(pin.verifier)
+		if err != nil {
+			return nil, err
+		}
+		// With no PIN the hasher derives nothing and only answers for the record.
+		if _, err := pinHasher.DeriveKeyFromParams(nil, params); errors.Is(err, kdf.ErrUnsupportedAlgorithm) {
 			return nil, err
 		}
 	}
