@@ -14,11 +14,15 @@
 package server
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // twoMemberCluster is a cluster whose Raft transport key is enrolled on
@@ -110,5 +114,55 @@ func TestConfiguredBackendNames(t *testing.T) {
 			}
 			assert.Equal(t, tc.want, got)
 		})
+	}
+}
+
+// TestNew_RefusedConfigurationKeepsCryptoPolicy checks a configuration New
+// refuses for a backend that is not compiled in leaves the process-wide
+// weak-hash and legacy key-wrap policies as they were, whichever of the two
+// refusals stops it: a service already running in the process keeps its own.
+func TestNew_RefusedConfigurationKeepsCryptoPolicy(t *testing.T) {
+	weakHashes, legacyKeyWrap := types.AllowWeakHashes(), types.AllowLegacyKeyWrap()
+	t.Cleanup(func() {
+		types.SetAllowWeakHashes(weakHashes)
+		types.SetAllowLegacyKeyWrap(legacyKeyWrap)
+	})
+
+	refused := []struct {
+		backend xkms.BackendType
+		set     func(*config.Config)
+		want    error
+	}{
+		{xkms.BackendPKCS11, func(c *config.Config) {
+			c.Backends.PKCS11 = &config.PKCS11Config{Enabled: true, Library: "/nonexistent/lib.so", Token: "token"}
+		}, ErrBackendNotCompiled},
+		{xkms.BackendVault, func(c *config.Config) { c.Default = config.DefaultConfig(xkms.BackendVault) }, xkms.ErrFeatureNotCompiled},
+	}
+	for _, tc := range refused {
+		// A build with this backend's tag does not refuse the configuration.
+		if _, err := xkms.RequireBackend(tc.backend); err == nil {
+			continue
+		}
+		for _, allow := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/running service allows=%t", tc.backend, allow), func(t *testing.T) {
+				types.SetAllowWeakHashes(allow)
+				types.SetAllowLegacyKeyWrap(allow)
+				// FIPS mode ignores a request to allow, so there both policies
+				// refuse before New in either direction, and must after it.
+				want := allow && !types.FIPSMode()
+				require.Equal(t, want, types.AllowWeakHashes())
+				require.Equal(t, want, types.AllowLegacyKeyWrap())
+
+				cfg := createMinimalConfig(t)
+				tc.set(cfg)
+				cfg.Crypto.AllowWeakHashes = !allow
+				cfg.Crypto.AllowLegacyKeyWrap = !allow
+
+				_, err := newServerWithCleanup(t, cfg)
+				require.ErrorIs(t, err, tc.want)
+				assert.Equal(t, want, types.AllowWeakHashes(), "weak-hash policy")
+				assert.Equal(t, want, types.AllowLegacyKeyWrap(), "legacy key-wrap policy")
+			})
+		}
 	}
 }
