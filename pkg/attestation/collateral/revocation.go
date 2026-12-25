@@ -35,9 +35,9 @@ func (vd Vendor) String() string {
 // CheckRevocation checks chain, a verified chain leaf first and its root
 // last, against the tenant's lists at now. A list that the vendor
 // publishes and the cache lacks, that expired or is not yet valid, whose
-// signature does not verify under its issuer, or that is not a complete
-// list (checkComplete) wraps ErrCollateralUnavailable; a revoked certificate
-// wraps ErrRevoked.
+// issuer lacks the CRL Sign key usage, whose signature does not verify under
+// that issuer, or that is not a complete list (checkComplete) wraps
+// ErrCollateralUnavailable; a revoked certificate wraps ErrRevoked.
 func (v *View) CheckRevocation(vendor Vendor, chain []*x509.Certificate, now time.Time) error {
 	if vendor != VendorAMD && vendor != VendorIntel {
 		return fmt.Errorf("%w: unknown vendor %v", ErrCollateralUnavailable, vendor)
@@ -69,9 +69,14 @@ func checkChain(e *entries, vendor Vendor, chain []*x509.Certificate, now time.T
 	return nil
 }
 
-// checkCRL checks cert against crl, issued by issuer, at now.
+// checkCRL checks cert against crl, issued by issuer, at now. The issuer must
+// carry the CRL Sign key usage: one with no Key Usage extension is refused
+// too, which CheckSignatureFrom alone would accept.
 func checkCRL(crl *x509.RevocationList, cert, issuer *x509.Certificate, now time.Time) error {
 	name := issuer.Subject.CommonName
+	if issuer.KeyUsage&x509.KeyUsageCRLSign == 0 {
+		return fmt.Errorf("%w: the revocation list from %q: its issuer lacks the CRL Sign key usage", ErrCollateralUnavailable, name)
+	}
 	if err := crl.CheckSignatureFrom(issuer); err != nil {
 		return fmt.Errorf("%w: the revocation list from %q: %w", ErrCollateralUnavailable, name, err)
 	}
@@ -102,7 +107,9 @@ var (
 // checkComplete requires crl to name every certificate its issuer revoked. A
 // delta list and a list with an issuing distribution point are refused,
 // marked critical or not, and so is a list with any other critical
-// extension, because none is evaluated here. checkCompleteCRL in
+// extension, because none is evaluated here. A critical extension on an
+// entry refuses the whole list, whichever certificate the entry names (RFC
+// 5280 section 5.3). checkCompleteCRL in
 // pkg/attestation/vmevidence holds the same rule for the SEV-SNP appraisal,
 // so a change to one belongs in both.
 func checkComplete(crl *x509.RevocationList) error {
@@ -114,6 +121,13 @@ func checkComplete(crl *x509.RevocationList) error {
 			return errors.New("a list with an issuing distribution point is not a complete list")
 		case ext.Critical:
 			return fmt.Errorf("critical extension %s is not evaluated", ext.Id)
+		}
+	}
+	for _, entry := range crl.RevokedCertificateEntries {
+		for _, ext := range entry.Extensions {
+			if ext.Critical {
+				return fmt.Errorf("critical extension %s of the entry for serial %s is not evaluated", ext.Id, entry.SerialNumber)
+			}
 		}
 	}
 	return nil
