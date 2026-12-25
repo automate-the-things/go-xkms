@@ -212,9 +212,9 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **pq-capability-matrix** — every backend declares its post-quantum key shapes, probed — [#3507](../../issues/3507) — open
 - **pq-key-surface** — ML-DSA and ML-KEM keys on every transport and the CLI, with a persisted ML-KEM tracker — [#3508](../../issues/3508) — open
 - **pq-signer** — one signer for ML-DSA keys from any backend and for hybrid pairs — [#3509](../../issues/3509) — open
-- **pq-x509** — ML-DSA certificates on the single issuance path, alternative signatures verified only — [#3510](../../issues/3510) — open
-- **pq-tls-auth** — a post-quantum proof bound to the TLS session for every transport — [#3511](../../issues/3511) — open
-- **paired-device-link** — the phone link on TLS 1.3 with pinned keys in place of Noise; pairing bound to the TLS session; a hybrid proof by default — [#3941](../../issues/3941) — blocked: go-truststrap's two-sided pinned TLS (go-truststrap#137)
+- **pq-x509** — ML-DSA certificates on the single issuance path, related certificates (RFC 9763), alternative signatures verified only; composite issuance is [#3946](../../issues/3946) — [#3510](../../issues/3510) — open
+- **pq-tls-auth** — channel authentication by class: an ML-DSA certificate in the handshake, or the hybrid of a classical handshake certificate and an exported authenticator (RFC 9261) — [#3511](../../issues/3511) — blocked: `pq-x509` (#3510), go-truststrap `exported-authenticator`, go-qrdb `connection-admission`
+- **paired-device-link** — the phone link on TLS 1.3 with pinned keys in place of Noise; pairing bound to the TLS session; a hybrid proof by default (the transcript and an exported authenticator) — [#3941](../../issues/3941) — blocked: go-truststrap's two-sided pinned TLS (go-truststrap#137)
 - **pq-envelopes** — JOSE, COSE, DSSE, attestation results and manifest heads in ML-DSA and hybrid — [#3512](../../issues/3512) — open
 - **pq-kem-wrap** — ML-KEM and hybrid HPKE suites for key release and key wrapping — [#3513](../../issues/3513) — open
 - **pq-hash-based** — SLH-DSA and HSS/LMS, with stateful signing only where the state is safe — [#3514](../../issues/3514) — open
