@@ -437,6 +437,9 @@ func (tpm *TPM2) PlatformPolicySession(auth []byte) (tpm2.Session, func() error,
 // is recorded beside its blobs, and a persistent SRK, whose pin is recorded
 // under its handle. pin may be nil, in which case the historical live-PCR
 // behaviour is used for both branches.
+//
+// The closer is never nil. With an error it is noopCloser: a session that was
+// started before the failure is already closed.
 func (tpm *TPM2) platformPolicySession(
 	auth []byte,
 	pin *store.PlatformPolicyPin) (tpm2.Session, func() error, error) {
@@ -445,7 +448,7 @@ func (tpm *TPM2) platformPolicySession(
 
 	hashAlgID, err := ParsePCRBankAlgID(tpm.config.PlatformPCRBank)
 	if err != nil {
-		return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
 	}
 
 	// Branch digests for PolicyOR. pcrDigest is only read from the TPM when
@@ -457,7 +460,7 @@ func (tpm *TPM2) platformPolicySession(
 		branch1Digest, branch2Digest, err = platformPolicyBranchDigests(
 			tpm2.TPMAlgID(pin.PCRBank), PCRSetFromMask(pin.PCRSelect), pin.PCRDigest)
 		if err != nil {
-			return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+			return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
 		}
 		if tpm2.TPMAlgID(pin.PCRBank) != hashAlgID {
 			tpm.logger.Warn("tpm: platform policy pin was recorded in a different PCR bank",
@@ -467,12 +470,12 @@ func (tpm *TPM2) platformPolicySession(
 	} else {
 		pcrDigest, err = tpm.PlatformPolicyDigestHash()
 		if err != nil {
-			return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+			return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
 		}
 		branch1Digest, branch2Digest, err = platformPolicyBranchDigests(
 			hashAlgID, tpm.config.PlatformPCRs, pcrDigest)
 		if err != nil {
-			return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+			return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
 		}
 	}
 
@@ -487,13 +490,13 @@ func (tpm *TPM2) platformPolicySession(
 	// salted all the same (see startPolicySession).
 	session, closer, err := tpm.startPolicySession(hashAlgID, auth)
 	if err != nil {
-		return nil, nil, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 
 	if usePCRBranch {
 		if err := tpm.platformPolicyPCR(session, hashAlgID, pcrDigest); err != nil {
 			tpm.closeSession(closer, "platform policy")
-			return nil, nil, err
+			return nil, noopCloser, err
 		}
 		tpm.logger.Debug("tpm: PlatformPolicySession - PCR branch executed")
 	} else {
@@ -506,7 +509,7 @@ func (tpm *TPM2) platformPolicySession(
 				tpm.logger.Error("failed to close session after PolicyAuthValue error",
 					slog.String("error", closeErr.Error()))
 			}
-			return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyAuthValue execute: %v", err)}
+			return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyAuthValue execute: %v", err)}
 		}
 		tpm.logger.Debug("tpm: PlatformPolicySession - password branch executed")
 	}
@@ -526,7 +529,7 @@ func (tpm *TPM2) platformPolicySession(
 			tpm.logger.Error("failed to close session after PolicyOR error",
 				slog.String("error", closeErr.Error()))
 		}
-		return nil, nil, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyOR execute: %v", err)}
+		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyOR execute: %v", err)}
 	}
 
 	// Get the final session policy digest for caching
@@ -889,9 +892,9 @@ func (tpm *TPM2) createKeySession(
 	var closer func() error
 	var err error
 
-	// Callers register their closer in a defer before inspecting the error,
-	// so every return path -- including the failures -- has to hand back a
-	// callable closer (noopCloser).
+	// A caller may register the closer in a defer before inspecting the
+	// error, so every return path -- including the failures -- has to hand
+	// back a callable closer (noopCloser).
 
 	// An object bound to a named, authorized policy is authorized only
 	// through that policy, whatever the caller's attributes say: its
