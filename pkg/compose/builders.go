@@ -540,9 +540,9 @@ func BuildCA(ctx context.Context, p CAParams) (ca.TrustedCA, error) {
 	}
 
 	// Only ca.ErrCertificateNotFound means "never initialized": the store is
-	// empty (the root certificate is absent and no other configured
-	// certificate is stored). Any other load failure is a problem with
-	// existing state and stops start-up: ca.ErrCAIncomplete when only part
+	// empty (the root certificate is absent, and no other configured
+	// certificate and no unpinned root key is stored). Any other load
+	// failure is a problem with existing state and stops start-up: ca.ErrCAIncomplete when only part
 	// of the CA is stored (go-xkms#3225), a distinct error when a record is
 	// unreadable (go-xkms#793). Init itself refuses with ca.ErrCAStateExists
 	// over any stored certificate or root key, so a new root is never
