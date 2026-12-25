@@ -3,6 +3,7 @@ package leaselock
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,23 +56,89 @@ func TestLock_DeadHolderExpiresAndIsTakenOver(t *testing.T) {
 	_ = held.Unlock(context.Background())
 }
 
-// A live holder renews, so it keeps the lock past its TTL.
+// A live holder renews, so it keeps the lock past its TTL. The leases expire
+// on a clock the test moves, and only after it saw the holder renew at the
+// current time, so a renewer the scheduler delays cannot lose the lock.
 func TestLock_RenewalKeepsLockPastTTL(t *testing.T) {
-	leases := newFakeLeases()
-	a, b := New(leases, "p/", 60*time.Millisecond), New(leases, "p/", 60*time.Millisecond)
+	const ttl = 60 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The contender gives up once the lease service refused it.
+	leases := &clockLeases{renewals: make(chan time.Duration, 16), refused: cancel}
+	a, b := New(leases, "p/", ttl), New(leases, "p/", ttl)
 	held, err := a.Lock(context.Background(), "t1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer held.Unlock(context.Background())
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
-	defer cancel()
-	if _, err := b.Lock(ctx, "t1"); err == nil {
-		t.Fatal("a renewing holder lost its lock")
+	defer func() { _ = held.Unlock(context.Background()) }()
+	for i := 0; i < 6; i++ { // three TTLs in all
+		now := leases.advance(ttl / 2)
+		timeout := time.After(10 * time.Second)
+		for renewed := time.Duration(-1); renewed != now; {
+			select {
+			case renewed = <-leases.renewals:
+			case <-timeout:
+				t.Fatalf("the holder did not renew its lease at %v", now)
+			}
+		}
+	}
+	if _, err := b.Lock(ctx, "t1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("contender Lock = %v, want it refused while the holder renews", err)
 	}
 	if err := held.Check(); err != nil {
 		t.Fatalf("Check = %v", err)
 	}
+}
+
+// clockLeases grants one lease at a time, which expires on a clock only
+// advance moves. renewals receives the clock time of each accepted renewal;
+// refused runs when a held lease refuses an acquire.
+type clockLeases struct {
+	renewals chan time.Duration
+	refused  func()
+
+	mu       sync.Mutex
+	now      time.Duration
+	deadline time.Duration
+	holder   *ctlLease
+}
+
+// advance moves the clock by d, ends a lease that expired by then, and
+// returns the new time.
+func (c *clockLeases) advance(d time.Duration) time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now += d
+	if c.holder != nil && c.now >= c.deadline {
+		close(c.holder.done)
+		c.holder = nil
+	}
+	return c.now
+}
+
+func (c *clockLeases) AcquireLease(_ context.Context, key string, ttl time.Duration) (qrdbsdk.Lease, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.holder != nil {
+		c.refused()
+		return nil, &qrdbsdk.LeaseHeldError{Key: key}
+	}
+	var lease *ctlLease
+	lease = newCtlLease(func(context.Context) error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.holder != lease {
+			return errors.New("lease lost")
+		}
+		c.deadline = c.now + ttl
+		select {
+		case c.renewals <- c.now:
+		default:
+		}
+		return nil
+	})
+	c.holder, c.deadline = lease, c.now+ttl
+	return lease, nil
 }
 
 func TestHold_LostLeaseCancelsAndReports(t *testing.T) {
