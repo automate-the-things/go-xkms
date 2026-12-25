@@ -68,7 +68,7 @@ ARG DATE
 RUN CGO_ENABLED=1 GOOS=linux go build \
     -trimpath -buildvcs=false \
     -tags="pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault,frost,qrdb_vlog" \
-    -ldflags="-X main.Version=${VERSION} -X main.GitCommit=${GIT_COMMIT:-$COMMIT} -X main.BuildDate=${DATE} -X main.version=${VERSION} -X main.commit=${GIT_COMMIT:-$COMMIT} -X main.date=${DATE} -s -w" \
+    -ldflags="-X main.Version=${VERSION} -X github.com/jeremyhahn/go-xkms/pkg/xkms.buildVersion=${VERSION} -X main.GitCommit=${GIT_COMMIT:-$COMMIT} -X main.BuildDate=${DATE} -X main.version=${VERSION} -X main.commit=${GIT_COMMIT:-$COMMIT} -X main.date=${DATE} -s -w" \
     -o /build/xkmsd \
     ./cmd/xkmsd
 

@@ -70,7 +70,9 @@ fi
 # Keep the legacy lowercase stamps for workflow_dispatch repair of older tags.
 # The linker ignores variables absent from the selected main package.
 # One line: the current variable names and the pre-#2255 ones older tags declare.
-stamps="-X main.Version=$version -X main.GitCommit=$commit -X main.BuildDate=$build_date -X main.version=$version -X main.commit=$commit -X main.date=$build_date"
+# pkg/xkms.buildVersion is the library version health clients read: under
+# -trimpath the package cannot find it any other way.
+stamps="-X main.Version=$version -X github.com/jeremyhahn/go-xkms/pkg/xkms.buildVersion=$version -X main.GitCommit=$commit -X main.BuildDate=$build_date -X main.version=$version -X main.commit=$commit -X main.date=$build_date"
 stamps+=" -s -w"
 ldflags=$stamps
 if [[ "$cgo" == 1 ]]; then
