@@ -70,12 +70,45 @@ func TestTransparencyLog_RecordsCeremonies(t *testing.T) {
 	m = rec.last(t)
 	require.Equal(t, "issue", m["ceremony"])
 	require.Equal(t, hex.EncodeToString(sum[:]), m["sha256"])
-	require.Equal(t, "1f", m["serial"], "the serial is hex, as in the cert-issued entry")
+	require.Equal(t, "1f", m["serial"], "the serial is hex, in the form a cert-issued entry uses")
 	require.EqualValues(t, 2, m["participants"])
 
-	require.Equal(t, []string{tlog.LogCeremony, tlog.LogCeremony}, rec.logs)
+	// check reads the last entry, the count-th of the log.
+	check := func(count int, ceremony string, threshold, holders, participants, removed int) map[string]any {
+		t.Helper()
+		require.Len(t, rec.entries, count, "one entry per ceremony")
+		m := rec.last(t)
+		require.Equal(t, "ca-ceremony", m["kind"])
+		require.Equal(t, ceremony, m["ceremony"])
+		require.Equal(t, a.KeyID(), m["key_id"])
+		require.EqualValues(t, threshold, m["threshold"], "threshold")
+		require.EqualValues(t, holders, m["holders"], "holders")
+		require.EqualValues(t, participants, m["participants"], "participants")
+		require.EqualValues(t, removed, m["removed"], "removed")
+		return m
+	}
+	msg := []byte("a message")
+	_, err = a.Sign(ctx, msg, pick(shares, "bob", "carol"))
+	require.NoError(t, err)
+	m = check(3, "sign", 2, 3, 2, 0)
+	sum = sha256.Sum256(msg)
+	require.Equal(t, hex.EncodeToString(sum[:]), m["sha256"])
+
+	shares, err = a.Refresh(ctx, pick(shares, holders...))
+	require.NoError(t, err)
+	check(4, "refresh", 2, 3, 3, 0)
+
+	// carol leaves, dave and erin join, and the threshold rises.
+	next := CustodyRule{Threshold: 3, Holders: []string{"alice", "bob", "dave", "erin"}}
+	_, err = a.Reshare(ctx, next, pick(shares, "alice", "carol"))
+	require.NoError(t, err)
+	check(5, "reshare", 3, 4, 2, 1)
+
+	require.Equal(t, []string{
+		tlog.LogCeremony, tlog.LogCeremony, tlog.LogCeremony, tlog.LogCeremony, tlog.LogCeremony,
+	}, rec.logs)
 	for _, e := range rec.entries {
-		for _, h := range holders {
+		for _, h := range append(holders, "dave", "erin") {
 			require.NotContains(t, e, h, "a permanent entry names no holder")
 		}
 	}
