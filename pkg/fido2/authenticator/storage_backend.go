@@ -102,6 +102,11 @@ type BackendStorage struct {
 	indexBuilding atomic.Bool
 	indexFailedAt time.Time
 
+	// indexChanged holds the storage keys stored or deleted since the running
+	// index build began, nil while none runs. For these the rpIndex is newer
+	// than what the build read. Guarded by mu.
+	indexChanged map[string]struct{}
+
 	mu     sync.RWMutex
 	closed bool
 }
@@ -178,6 +183,7 @@ func (b *BackendStorage) Store(credential *StoredCredential) error {
 	}
 
 	// Update the RP index
+	b.indexMarkChanged(key)
 	b.indexUpsert(credential)
 
 	return nil
@@ -332,6 +338,7 @@ func (b *BackendStorage) Delete(credentialID []byte) error {
 	}
 
 	// Remove from RP index
+	b.indexMarkChanged(key)
 	if rpID != "" {
 		b.indexRemove(rpID, credentialID)
 	}
@@ -509,6 +516,7 @@ func (b *BackendStorage) Clear() error {
 			// to ensure maximum cleanup
 			continue
 		}
+		b.indexMarkChanged(key)
 	}
 
 	// Reset the RP index
@@ -626,25 +634,32 @@ func (b *BackendStorage) retryIndexBuild() {
 // buildIndexAsync scans all existing credentials and populates the rpIndex.
 // Runs in a goroutine whose starter has set indexBuilding. Storage I/O is
 // performed without holding locks, then the results are merged under the write
-// lock (preserving any Store/Delete updates that arrived concurrently). On a
+// lock (preserving any Store/Delete/Clear that arrived concurrently). On a
 // storage error the index stays not ready, so lookups keep scanning storage
 // instead of missing credentials that could not be read.
 func (b *BackendStorage) buildIndexAsync() {
 	defer b.indexBuilding.Store(false)
 
 	scanned, err := b.scanIndexEntries()
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	changed := b.indexChanged
+	b.indexChanged = nil
+
 	if err != nil {
 		b.indexFailedAt = time.Now()
 		return
 	}
 
-	// Merge scanned entries into rpIndex under the write lock.
-	// Concurrent Store/Delete calls may have already added entries, so
-	// we only insert entries that are not yet present.
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	// Merge scanned entries into rpIndex under the write lock. A credential
+	// stored or deleted since the scan began is left as the rpIndex has it, and
+	// an entry that an earlier Store added is not added twice.
 	for rpID, metas := range scanned {
 		for _, meta := range metas {
+			if _, ok := changed[b.credentialKey(meta.credentialID)]; ok {
+				continue
+			}
 			if !b.indexHasCredential(rpID, meta.credentialID) {
 				b.rpIndex[rpID] = append(b.rpIndex[rpID], meta)
 			}
@@ -657,11 +672,12 @@ func (b *BackendStorage) buildIndexAsync() {
 // scanIndexEntries reads all stored credentials and returns their index
 // entries by RPID. A record that does not parse, or that was deleted after it
 // was listed, is skipped; any other storage error ends the scan. Must be called
-// without b.mu held.
+// without b.mu held. Changes made from here on are recorded in indexChanged.
 func (b *BackendStorage) scanIndexEntries() (map[string][]credentialMeta, error) {
-	b.mu.RLock()
+	b.mu.Lock()
 	closed := b.closed
-	b.mu.RUnlock()
+	b.indexChanged = make(map[string]struct{})
+	b.mu.Unlock()
 	if closed {
 		return nil, ErrStorageClosed
 	}
@@ -698,6 +714,15 @@ func (b *BackendStorage) scanIndexEntries() (map[string][]credentialMeta, error)
 	}
 
 	return scanned, nil
+}
+
+// indexMarkChanged records that the credential under the given storage key was
+// stored or deleted, for the index build that is running, if any. Must be
+// called with the write lock held, after the backend has made the change.
+func (b *BackendStorage) indexMarkChanged(key string) {
+	if b.indexChanged != nil {
+		b.indexChanged[key] = struct{}{}
+	}
 }
 
 // indexHasCredential checks if a credential ID already exists in the rpIndex
