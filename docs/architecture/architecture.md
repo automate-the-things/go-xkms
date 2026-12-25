@@ -110,7 +110,7 @@ Barrier, bootstrap and the user model are consumed from go-qrdb; see
 
 A **backend** implements the full `xkms.Backend` contract
 (`pkg/xkms/keystore.go:39`). A **key provider** implements the narrower
-`types.KeyProvider` (`pkg/types/types.go:1878`) and is composed into a backend.
+`types.KeyProvider` (`pkg/types/types.go:1883`) and is composed into a backend.
 
 Backends are registered in `pkg/xkms/registry.go` (`RegisterBackend`,
 line 128; `RegisterBackendFactory`, line 183), with `register_<name>.go` files beside it; the cloud, Vault and PKCS#11
@@ -122,14 +122,14 @@ registry.
 | Software | `pkg/backend/software` | none | Low (`software.go:223`) |
 | TPM 2.0 | `pkg/backend/tpm2` | none | VeryHigh (`backend.go:235`) |
 | PKCS#11 | `pkg/backend/pkcs11` | `pkcs11` | High (`pkcs11.go:236`) |
-| AWS KMS | `pkg/backend/awskms` | `awskms` | Medium (`awskms.go:1281`) |
-| GCP KMS | `pkg/backend/gcpkms` | `gcpkms` | Medium (`gcpkms.go:276`) |
-| Azure Key Vault | `pkg/backend/azurekv` | `azurekv` | Medium (`azurekv.go:333`) |
+| AWS KMS | `pkg/backend/awskms` | `awskms` | Medium (`awskms.go:1335`) |
+| GCP KMS | `pkg/backend/gcpkms` | `gcpkms` | Medium (`gcpkms.go:296`) |
+| Azure Key Vault | `pkg/backend/azurekv` | `azurekv` | Medium (`azurekv.go:378`) |
 | HashiCorp Vault | `pkg/backend/vault` | `vault` | Medium (`vault.go:175`) |
 | Phone | `pkg/backend/phone` | none | High (`backend.go:232`) |
 
-`SecurityLevel` runs from 0 (Low) to 3 (VeryHigh) (`pkg/types/types.go:1605-1623`)
-and is read with `Capabilities.GetSecurityLevel()` (`types.go:1812`).
+`SecurityLevel` runs from 0 (Low) to 3 (VeryHigh) (`pkg/types/types.go:1605-1629`)
+and is read with `Capabilities.GetSecurityLevel()` (`types.go:1817`).
 
 Key providers live in `pkg/keyprovider`: `pkcs8`, `symmetric`, `quantum` and
 `frost`.
