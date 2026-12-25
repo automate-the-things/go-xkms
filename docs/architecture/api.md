@@ -54,7 +54,7 @@ The route helpers prepend `/api/v1` (`routes.go:167`).
 | POST | `/keys/{id}/versions/{version}/enable`, `/disable`, `/retire` |
 | POST | `/keys/rotate-all`, `/keys/import-params`, `/keys/import`, `/keys/copy` |
 | POST | `/keys/wrap`, `/keys/unwrap`, `/keys/wrap-by-id`, `/keys/unwrap-by-id` |
-| POST | `/keys/derive-ecdh`, `/attest` |
+| POST | `/keys/derive`, `/keys/derive-ecdh`, `/attest` |
 | GET | `/keys/{id}/public-key`, `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy` |
 | PUT | `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety` |
 | DELETE | `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety`, `/keys/{id}/deletion` |
