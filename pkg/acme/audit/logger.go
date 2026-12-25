@@ -369,8 +369,8 @@ func (l *FileAuditLogger) Enabled() bool {
 // processEvents runs in a background goroutine to process buffered events
 func (l *FileAuditLogger) processEvents() {
 	defer l.wg.Done()
-	// Signal Flush that no concurrent buffer reader remains, so a late
-	// flush drains directly instead of blocking on a dead processor.
+	// Signal Flush that the buffer is closed and empty, so a late flush
+	// goes on to the sync instead of blocking on a dead processor.
 	defer close(l.procDone)
 
 	for {
