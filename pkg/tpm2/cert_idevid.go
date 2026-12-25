@@ -54,6 +54,7 @@ func (tpm *TPM2) ProvisionIDevIDCert(hierarchyAuth []byte, cert *x509.Certificat
 		return tpm.writeCertToStore(idevidAttrs, cert)
 	}
 
+	defer tpm.lockSessions()()
 	return tpm.writeCertToNVRAM(tpm2.TPMHandle(tpm.config.IDevID.CertHandle), hierarchyAuth, cert.Raw)
 }
 
@@ -84,6 +85,7 @@ func (tpm *TPM2) IDevIDCertificate() (*x509.Certificate, error) {
 		return cert, nil
 	}
 
+	defer tpm.lockSessions()()
 	certDER, err := tpm.readCertFromNVRAM(tpm2.TPMHandle(tpm.config.IDevID.CertHandle))
 	if err != nil {
 		return nil, err
@@ -112,6 +114,7 @@ func (tpm *TPM2) DeleteIDevIDCertificate(hierarchyAuth []byte) error {
 		return tpm.certStore.Delete(idevidAttrs)
 	}
 
+	defer tpm.lockSessions()()
 	return tpm.deleteCertFromNVRAM(tpm2.TPMHandle(tpm.config.IDevID.CertHandle), hierarchyAuth)
 }
 
@@ -140,6 +143,7 @@ func (tpm *TPM2) ProvisionIAKCert(hierarchyAuth []byte, cert *x509.Certificate) 
 		return tpm.writeCertToStore(iakAttrs, cert)
 	}
 
+	defer tpm.lockSessions()()
 	return tpm.writeCertToNVRAM(tpm2.TPMHandle(tpm.config.IAK.CertHandle), hierarchyAuth, cert.Raw)
 }
 
@@ -170,6 +174,7 @@ func (tpm *TPM2) IAKCertificate() (*x509.Certificate, error) {
 		return cert, nil
 	}
 
+	defer tpm.lockSessions()()
 	certDER, err := tpm.readCertFromNVRAM(tpm2.TPMHandle(tpm.config.IAK.CertHandle))
 	if err != nil {
 		return nil, err
@@ -198,6 +203,7 @@ func (tpm *TPM2) DeleteIAKCertificate(hierarchyAuth []byte) error {
 		return tpm.certStore.Delete(iakAttrs)
 	}
 
+	defer tpm.lockSessions()()
 	return tpm.deleteCertFromNVRAM(tpm2.TPMHandle(tpm.config.IAK.CertHandle), hierarchyAuth)
 }
 
@@ -226,6 +232,7 @@ func (tpm *TPM2) ProvisionLAKCert(hierarchyAuth []byte, cert *x509.Certificate) 
 		return tpm.writeCertToStore(lakAttrs, cert)
 	}
 
+	defer tpm.lockSessions()()
 	return tpm.writeCertToNVRAM(tpm2.TPMHandle(tpm.config.LAK.CertHandle), hierarchyAuth, cert.Raw)
 }
 
@@ -256,6 +263,7 @@ func (tpm *TPM2) LAKCertificate() (*x509.Certificate, error) {
 		return cert, nil
 	}
 
+	defer tpm.lockSessions()()
 	certDER, err := tpm.readCertFromNVRAM(tpm2.TPMHandle(tpm.config.LAK.CertHandle))
 	if err != nil {
 		return nil, err
@@ -284,5 +292,6 @@ func (tpm *TPM2) DeleteLAKCertificate(hierarchyAuth []byte) error {
 		return tpm.certStore.Delete(lakAttrs)
 	}
 
+	defer tpm.lockSessions()()
 	return tpm.deleteCertFromNVRAM(tpm2.TPMHandle(tpm.config.LAK.CertHandle), hierarchyAuth)
 }

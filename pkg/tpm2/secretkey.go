@@ -17,6 +17,12 @@ func (tpm *TPM2) CreateSecretKey(
 		return store.ErrInvalidKeyAttributes
 	}
 
+	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return err
+	}
+	defer end()
+
 	// Get the persisted SRK
 	srkHandle := keyAttrs.Parent.TPMAttributes.Handle
 	srkName, _, err := tpm.ReadHandle(srkHandle)
@@ -52,7 +58,7 @@ func (tpm *TPM2) CreateSecretKey(
 	}
 
 	// Create the parent key authorization session
-	session, closer, err := tpm.CreateSession(keyAttrs)
+	session, closer, err := tpm.createSessionLocked(keyAttrs)
 	if err != nil {
 		return err
 	}

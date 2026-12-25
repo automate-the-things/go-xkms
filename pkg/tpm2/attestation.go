@@ -211,6 +211,34 @@ func (tpm *TPM2) certifyKeyAs(
 	tpm.logger.Info("Performing TPM2_Certify",
 		slog.String("cn", keyAttrs.CN))
 
+	// Everything that may itself need this TPM is read before the operation
+	// lock is taken: the signer's password, the target's, and its parent's
+	// when the target is loaded, and the auth of the signer's hierarchy.
+	signerAttrs, releaseSigner, err := resolveOwnAuth(signerAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseSigner()
+	handle := keyAttrs.TPMAttributes.Handle
+	persistent := uint32(handle) >= 0x81000000 && uint32(handle) <= 0x81FFFFFF
+	resolveTarget := resolveSealAuth
+	if persistent {
+		resolveTarget = resolveOwnAuth
+	}
+	keyAttrs, releaseTarget, err := resolveTarget(keyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseTarget()
+	kind, isDevID := devidKeyKindOf(keyAttrs.KeyType)
+	var hierarchyAuth []byte
+	if isDevID && signerAttrs.Parent != nil && signerAttrs.Parent.TPMAttributes != nil &&
+		signerAttrs.Parent.TPMAttributes.HierarchyAuth != nil {
+		hierarchyAuth = signerAttrs.Parent.TPMAttributes.HierarchyAuth.Bytes()
+	}
+
+	defer tpm.lockSessions()()
+
 	// Determine the target key handle and public area.
 	// Persistent handles (0x81xxxxxx) are already resident in the TPM and
 	// can be certified directly via ReadPublic. Transient keys must first
@@ -218,8 +246,7 @@ func (tpm *TPM2) certifyKeyAs(
 	var targetHandle tpm2.TPMHandle
 	var targetPubResp *tpm2.ReadPublicResponse
 
-	handle := keyAttrs.TPMAttributes.Handle
-	if uint32(handle) >= 0x81000000 && uint32(handle) <= 0x81FFFFFF {
+	if persistent {
 		// Persistent handle — already resident in the TPM.
 		targetHandle = handle
 		var err error
@@ -234,7 +261,7 @@ func (tpm *TPM2) certifyKeyAs(
 		}
 	} else {
 		// Transient key — load from blob storage.
-		loadResp, err := tpm.LoadKeyPair(keyAttrs, nil, backend)
+		loadResp, err := tpm.loadKeyPairLocked(keyAttrs, nil, backend)
 		if err != nil {
 			tpm.logger.Error("failed to load target key for certification",
 				slog.String("error", err.Error()))
@@ -298,17 +325,12 @@ func (tpm *TPM2) certifyKeyAs(
 	// authorization here is the TPM's own design, not a gap this package
 	// should route around.
 	var targetAuth tpm2.Session
-	if kind, isDevID := devidKeyKindOf(keyAttrs.KeyType); isDevID {
+	if isDevID {
 		targetPublic, err := targetPubResp.OutPublic.Contents()
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "failed to parse target key public", Err: err}
 		}
-		var hierarchyAuth []byte
-		if signerAttrs.Parent != nil && signerAttrs.Parent.TPMAttributes != nil &&
-			signerAttrs.Parent.TPMAttributes.HierarchyAuth != nil {
-			hierarchyAuth = signerAttrs.Parent.TPMAttributes.HierarchyAuth.Bytes()
-		}
-		adminSession, closeAdmin, err := tpm.DevIDAdminSession(
+		adminSession, closeAdmin, err := tpm.devidAdminSessionLocked(
 			kind, targetPublic.NameAlg, tpm2.TPMCCCertify, hierarchyAuth)
 		if err != nil {
 			return nil, err
@@ -675,7 +697,14 @@ func (tpm *TPM2) ActivateCredential(
 	if err != nil {
 		return nil, err
 	}
-	iakAdmin, closeIAKAdmin, err := tpm.DevIDAdminSession(
+	ekAttrs, releaseEK, err := resolveHierarchyAuth(ekAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseEK()
+
+	defer tpm.lockSessions()()
+	iakAdmin, closeIAKAdmin, err := tpm.devidAdminSessionLocked(
 		DevIDKeyAttestation, iakNameAlg, tpm2.TPMCCActivateCredential, hierarchyAuth)
 	if err != nil {
 		return nil, err
@@ -801,6 +830,7 @@ func (tpm *TPM2) Quote(pcrs []uint, nonce []byte) (Quote, error) {
 		},
 	}
 
+	defer tpm.lockSessions()()
 	akSession, closeAKSession, err := tpm.objectAuthSession(akAuth, encryptNone)
 	if err != nil {
 		return Quote{}, err

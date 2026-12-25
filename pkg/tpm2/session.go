@@ -367,7 +367,12 @@ func (tpm *TPM2) closeSession(closer func() error, what string) {
 // the Endorsement Key (see saltKey), so neither the auth value nor anything
 // derived from it can be recovered from the TPM bus. The caller must invoke
 // the returned closer to flush the session.
+//
+// Like every exported method that hands out a session, it holds the operation
+// lock only while the session starts: the session is the caller's from then
+// on, and stays one of the TPM's three slots until the closer runs.
 func (tpm *TPM2) HMACSession(auth []byte) (s tpm2.Session, close func() error, err error) {
+	defer tpm.lockSessions()()
 	return tpm.saltedSession(encryptNone, tpm2.Auth(auth))
 }
 
@@ -382,6 +387,7 @@ func (tpm *TPM2) HMACSaltedSession(
 
 	tpm.logger.Debug("tpm: creating salted HMAC session",
 		slog.String("salt_handle", fmt.Sprintf("0x%x", handle)))
+	defer tpm.lockSessions()()
 	return startHMACSession(tpm.transport, handle, pub, encryptNone, tpm2.Auth(auth))
 }
 
@@ -404,6 +410,7 @@ func (tpm *TPM2) HMACSaltedSession(
 //
 // The resulting policy digest is cached in tpm.policyDigest.
 func (tpm *TPM2) PlatformPolicySession(auth []byte) (tpm2.Session, func() error, error) {
+	defer tpm.lockSessions()()
 	return tpm.platformPolicySession(auth, nil)
 }
 
@@ -660,6 +667,8 @@ func (tpm *TPM2) NonceSession(hierarchyAuth types.Password) (tpm2.Session, func(
 		auth = hierarchyAuth.Bytes()
 	}
 
+	defer tpm.lockSessions()()
+
 	session, closer, err := tpm.startPolicySession(tpm2.TPMAlgSHA256, nil)
 	if err != nil {
 		tpm.logger.Error("failed to create nonce policy session", slog.String("error", err.Error()))
@@ -696,6 +705,19 @@ func (tpm *TPM2) NonceSession(hierarchyAuth types.Password) (tpm2.Session, func(
 func (tpm *TPM2) CreateSession(
 	keyAttrs *types.KeyAttributes) (tpm2.Session, func() error, error) {
 
+	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return nil, noopCloser, err
+	}
+	defer end()
+	return tpm.createSessionLocked(keyAttrs)
+}
+
+// createSessionLocked is CreateSession for a caller that holds the operation
+// lock.
+func (tpm *TPM2) createSessionLocked(
+	keyAttrs *types.KeyAttributes) (tpm2.Session, func() error, error) {
+
 	var session tpm2.Session
 	var err error
 	var parentAuth []byte
@@ -703,7 +725,7 @@ func (tpm *TPM2) CreateSession(
 	closer := func() error { return nil }
 
 	if keyAttrs.Parent == nil {
-		return tpm.CreateKeySession(keyAttrs)
+		return tpm.createKeySession(keyAttrs, nil)
 	}
 
 	if keyAttrs.Parent.TPMPolicy == types.TPMPolicyPlatform {
@@ -749,7 +771,7 @@ func (tpm *TPM2) CreateSession(
 		}
 
 		// PlatformPolicy without password: use compound policy PCR branch
-		session, closer, err = tpm.PlatformPolicySession(nil)
+		session, closer, err = tpm.platformPolicySession(nil, nil)
 		if err != nil {
 			return session, closer, err
 		}
@@ -871,6 +893,11 @@ func (tpm *TPM2) loadPlatformPolicyPin(
 func (tpm *TPM2) CreateKeySession(
 	keyAttrs *types.KeyAttributes) (tpm2.Session, func() error, error) {
 
+	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return nil, noopCloser, err
+	}
+	defer end()
 	return tpm.createKeySession(keyAttrs, nil)
 }
 
@@ -954,7 +981,7 @@ func (tpm *TPM2) platformKeySession(
 		keyAuth = keyAttrs.Password.Bytes()
 	}
 	if len(keyAuth) == 0 {
-		return tpm.PlatformPolicySession(nil)
+		return tpm.platformPolicySession(nil, nil)
 	}
 
 	// The key's auth value must be passed so the session HMAC includes it
@@ -995,6 +1022,25 @@ func (tpm *TPM2) passwordKeySession(
 // creation therefore issue the same session commands, so a TPM that can
 // create a key under a parent can also load it.
 func (tpm *TPM2) LoadKeyPair(
+	keyAttrs *types.KeyAttributes,
+	session *tpm2.Session,
+	backend store.KeyBackend) (*tpm2.LoadResponse, error) {
+
+	if keyAttrs.Parent == nil {
+		return nil, store.ErrInvalidParentAttributes
+	}
+
+	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+	return tpm.loadKeyPairLocked(keyAttrs, session, backend)
+}
+
+// loadKeyPairLocked is LoadKeyPair for a caller that holds the operation
+// lock.
+func (tpm *TPM2) loadKeyPairLocked(
 	keyAttrs *types.KeyAttributes,
 	session *tpm2.Session,
 	backend store.KeyBackend) (*tpm2.LoadResponse, error) {
@@ -1044,7 +1090,7 @@ func (tpm *TPM2) LoadKeyPair(
 	// no role in loading it.
 	closer := func() error { return nil }
 	if session == nil {
-		sess, sessCloser, err := tpm.CreateSession(keyAttrs)
+		sess, sessCloser, err := tpm.createSessionLocked(keyAttrs)
 		if err != nil {
 			return nil, err
 		}
@@ -1127,13 +1173,32 @@ func (tpm *TPM2) LoadKeyPairFromBlobs(
 		return nil, store.ErrInvalidParentAttributes
 	}
 
+	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+	return tpm.loadKeyPairFromBlobsLocked(keyAttrs, session, tpmPublic, tpmPrivate)
+}
+
+// loadKeyPairFromBlobsLocked is LoadKeyPairFromBlobs for a caller that holds
+// the operation lock.
+func (tpm *TPM2) loadKeyPairFromBlobsLocked(
+	keyAttrs *types.KeyAttributes,
+	session *tpm2.Session,
+	tpmPublic, tpmPrivate []byte) (*tpm2.LoadResponse, error) {
+
+	if keyAttrs.Parent == nil {
+		return nil, store.ErrInvalidParentAttributes
+	}
+
 	if err := checkLoadAreaSizes(tpmPublic, tpmPrivate); err != nil {
 		return nil, err
 	}
 
 	closer := func() error { return nil }
 	if session == nil {
-		sess, sessCloser, err := tpm.CreateSession(keyAttrs)
+		sess, sessCloser, err := tpm.createSessionLocked(keyAttrs)
 		if err != nil {
 			return nil, err
 		}

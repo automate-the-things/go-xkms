@@ -16,12 +16,18 @@
 package policy
 
 import (
+	"bytes"
 	"context"
+	"crypto"
+	"crypto/elliptic"
 	"crypto/sha256"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -32,6 +38,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// errUnsealedOther reports an unseal that returned other bytes than were
+// sealed.
+var errUnsealedOther = errors.New("unsealed data differs from the sealed data")
 
 // newSimFixture opens a fresh, provisioned simulator as the physical TPM and
 // builds a Service over it. The simulator is a process-wide singleton: each
@@ -641,6 +651,89 @@ func TestService_LeavesNoSessionLoaded(t *testing.T) {
 	extendPCR(t, f.tpm.Transport())
 	require.Error(t, f.sign("", key), "the policy's PCR has moved")
 	assert.Equal(t, before, f.loadedSessions(), "refused sign")
+}
+
+// TestService_ParallelOperationsShareTheSessionSlots runs the operations that
+// hold sessions side by side on one TPM: authority rotation, key creation,
+// signing under a policy, unsealing and random reads. The TPM holds three
+// loaded sessions, fewer than two of these operations need together, so each
+// must wait for the others. The test has a time limit of its own: operations
+// that wait for each other forever fail it instead of hanging the package.
+func TestService_ParallelOperationsShareTheSessionSlots(t *testing.T) {
+	const (
+		rounds = 12
+		limit  = 90 * time.Second
+	)
+	f := newSimFixture(t)
+	f.createPolicy("", "bound")
+	f.createPolicy("acme", "boot")
+	key := f.createKey("", "signer", "bound", nil)
+	secret := []byte("sealed beside other work")
+	sealed := f.sealObject("", "sealed-secret", "bound", secret)
+	system := f.scopeTPM("")
+	pin := mustPassword(t, []byte("key-pin"))
+	before := f.loadedSessions()
+
+	operations := map[string]func(round int) error{
+		"rotate": func(int) error {
+			_, err := f.svc.RotateAuthority(f.ctx, "acme")
+			return err
+		},
+		"create": func(round int) error {
+			_, err := system.TPM.CreateECDSA(&types.KeyAttributes{
+				CN:                 fmt.Sprintf("created-%d", round),
+				Hash:               crypto.SHA256,
+				KeyAlgorithm:       x509.ECDSA,
+				KeyType:            types.KeyTypeSigning,
+				Parent:             system.Parent,
+				Password:           pin,
+				SignatureAlgorithm: x509.ECDSAWithSHA256,
+				StoreType:          types.StoreTPM2,
+				ECCAttributes:      &types.ECCAttributes{Curve: elliptic.P256()},
+				TPMAttributes:      &types.TPMAttributes{Hierarchy: tpm2.TPMRHOwner},
+			}, system.Keys, false)
+			return err
+		},
+		"sign": func(int) error { return f.sign("", key) },
+		"unseal": func(int) error {
+			got, err := f.unseal("", sealed)
+			if err == nil && !bytes.Equal(secret, got) {
+				return errUnsealedOther
+			}
+			return err
+		},
+		"random": func(int) error {
+			_, err := f.tpm.RandomBytes(32)
+			return err
+		},
+	}
+
+	type result struct {
+		operation string
+		errs      []error
+	}
+	results := make(chan result, len(operations))
+	for name, operation := range operations {
+		go func() {
+			r := result{operation: name}
+			for round := range rounds {
+				if err := operation(round); err != nil {
+					r.errs = append(r.errs, err)
+				}
+			}
+			results <- r
+		}()
+	}
+	timeout := time.After(limit)
+	for range operations {
+		select {
+		case r := <-results:
+			assert.Empty(t, r.errs, "%s failed %d of %d times", r.operation, len(r.errs), rounds)
+		case <-timeout:
+			t.Fatalf("operations still wait for the TPM after %s", limit)
+		}
+	}
+	assert.Equal(t, before, f.loadedSessions())
 }
 
 // bindingRecord returns the binding record (.tpmpolicy blob) of tenant's key.

@@ -663,6 +663,8 @@ func (tpm *TPM2) CreateEK(
 		userAuth = ekAttrs.Password.Bytes()
 	}
 
+	defer tpm.lockSessions()()
+
 	if ekAttrs.TPMPolicy == types.TPMPolicyPlatform {
 		template := ekAttrs.TPMAttributes.Template
 		policyDigest, err := tpm.PlatformPolicyDigest()
@@ -772,6 +774,8 @@ func (tpm *TPM2) CreateSRK(
 	if srkAttrs.Password != nil {
 		userAuth = srkAttrs.Password.Bytes()
 	}
+
+	defer tpm.lockSessions()()
 
 	// Diagnostic summary of what is about to be passed to CreatePrimary.
 	// Presence flags only -- never the auth bytes nor their lengths, at any
@@ -961,6 +965,8 @@ func (tpm *TPM2) CreateIAK(
 	if iakAttrs.Password != nil {
 		iakAuth = iakAttrs.Password.Bytes()
 	}
+
+	defer tpm.lockSessions()()
 
 	// Get the platform PCR bank hash algorithm
 	// This must match the bank used in CreatePlatformPolicy for consistency
@@ -1228,10 +1234,12 @@ func (tpm *TPM2) DeleteIAK(ekAttrs *types.KeyAttributes) error {
 	iakAttrs, err := tpm.IAKAttributes()
 	switch {
 	case err == nil:
+		unlock := tpm.lockSessions()
 		err = tpm.evictControl(tpm2.TPMRHOwner, hierarchyAuth, tpm2.NamedHandle{
 			Handle: iakAttrs.TPMAttributes.Handle,
 			Name:   iakAttrs.TPMAttributes.Name,
 		}, iakAttrs.TPMAttributes.Handle)
+		unlock()
 		if err != nil {
 			tpm.logger.Error("failed to evict IAK", slog.String("error", err.Error()))
 			return err
@@ -1583,6 +1591,9 @@ func (tpm *TPM2) CreateIDevID(
 		idevidAuth = idevidAttrs.Password.Bytes()
 	}
 
+	unlock := tpm.lockSessions()
+	defer unlock()
+
 	// The IDevID is Template H-0 over its configured crypto suite: TCG "TPM
 	// 2.0 Keys for Device Identity and Attestation" v1.00 r12, section 7.3.4,
 	// Templates H-1 (RSA) and H-2 through H-4 (ECC P-256, P-384, P-521). It is
@@ -1711,8 +1722,8 @@ func (tpm *TPM2) CreateIDevID(
 	if err != nil {
 		return nil, nil, err
 	}
-	defer tpm.closeSession(closeAKSession, "IDevID Certify signer")
-	adminSession, closeAdmin, err := tpm.DevIDAdminSession(
+	defer func() { tpm.closeSession(closeAKSession, "IDevID Certify signer") }()
+	adminSession, closeAdmin, err := tpm.devidAdminSessionLocked(
 		DevIDKeySigning, idevidTemplate.NameAlg, tpm2.TPMCCCertify, hierarchyAuth)
 	if err != nil {
 		return nil, nil, err
@@ -1861,6 +1872,12 @@ func (tpm *TPM2) CreateIDevID(
 	idevidAttrs.TPMAttributes.Public = *idevidPub
 	idevidAttrs.TPMAttributes.Signature = signature
 
+	// The CSR is signed by operations that take the lock themselves, so the
+	// signer's session is closed and this phase ends first.
+	tpm.closeSession(closeAKSession, "IDevID Certify signer")
+	closeAKSession = noopCloser
+	unlock()
+
 	tcgCSR, err := tpm.CreateTCG_CSR_IDEVID(
 		ekCert, akAttrs, idevidAttrs)
 	if err != nil {
@@ -1892,6 +1909,8 @@ func (tpm *TPM2) DeleteKey(
 		if keyAttrs.TPMAttributes.HierarchyAuth != nil {
 			hierarchyAuth = keyAttrs.TPMAttributes.HierarchyAuth.Bytes()
 		}
+
+		defer tpm.lockSessions()()
 		err = tpm.evictControl(tpm2.TPMRHOwner, hierarchyAuth, tpm2.NamedHandle{
 			Handle: keyAttrs.TPMAttributes.Handle,
 			Name:   keyAttrs.TPMAttributes.Name,
