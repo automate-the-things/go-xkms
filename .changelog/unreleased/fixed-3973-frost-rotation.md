@@ -1,0 +1,1 @@
+- **A failed FROST rotation keeps the old key (#3973)** — Rotating a FROST key validates its parameters, then generates and seals the new key share before the stored one is touched, and puts the old records back when saving the new ones fails, so a rotation that returns an error no longer loses the participant's key share.

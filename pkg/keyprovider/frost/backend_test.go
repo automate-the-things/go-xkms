@@ -457,6 +457,94 @@ func TestFrostBackend_RotateKey_Closed(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrBackendClosed))
 }
 
+// rotateTestPackage returns participant 1's package of a fresh 2-of-3 key.
+func rotateTestPackage(t *testing.T) *KeyPackage {
+	t.Helper()
+	packages, _, err := NewTrustedDealer().Generate(FrostConfig{
+		Threshold: 2, Total: 3, Algorithm: types.FrostAlgorithmEd25519, ParticipantID: 1,
+	})
+	require.NoError(t, err)
+	return packages[0]
+}
+
+// TestFrostBackend_RotateKey_FailureKeepsOldKey proves a rotation that fails
+// at any step returns an error and leaves the old key package usable: its
+// group public key, verification shares and secret share all still load.
+func TestFrostBackend_RotateKey_FailureKeepsOldKey(t *testing.T) {
+	tests := []struct {
+		name string
+		// threshold replaces the imported package's threshold when set.
+		threshold uint32
+		// breakBackend makes the next rotation fail.
+		breakBackend func(kv *failingKV, secrets *mockSecretBackend)
+		wantIs       error
+	}{
+		{
+			name:         "threshold generation refuses",
+			threshold:    1,
+			breakBackend: func(*failingKV, *mockSecretBackend) {},
+		},
+		{
+			name:         "seal fails",
+			breakBackend: func(_ *failingKV, secrets *mockSecretBackend) { secrets.sealErr = errInjected },
+			wantIs:       errInjected,
+		},
+		{
+			name:         "saving a verification share fails",
+			breakBackend: func(kv *failingKV, _ *mockSecretBackend) { kv.failOn(failPut, shareEntityType) },
+			wantIs:       errInjected,
+		},
+		{
+			name:         "saving the secret share fails",
+			breakBackend: func(kv *failingKV, _ *mockSecretBackend) { kv.failOn(failPut, secretShareEntityType) },
+			wantIs:       errInjected,
+		},
+		{
+			name:         "saving the key record fails",
+			breakBackend: func(kv *failingKV, _ *mockSecretBackend) { kv.failOn(failPut, keyEntityType) },
+			wantIs:       errInjected,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			kv, daos := newFailingDAOs()
+			secrets := newMockSecretBackend()
+			backend, err := NewBackend(&Config{
+				DAOs:             daos,
+				SecretBackend:    secrets,
+				Algorithm:        types.FrostAlgorithmEd25519,
+				DefaultThreshold: 2,
+				DefaultTotal:     3,
+				ParticipantID:    1,
+			})
+			require.NoError(t, err)
+
+			old := rotateTestPackage(t)
+			if tt.threshold != 0 {
+				old.MinSigners = tt.threshold
+			}
+			attrs := tenantKeyAttrs("tenant-a", "k1")
+			require.NoError(t, backend.ImportKeyPackage(ctx, attrs, old))
+
+			tt.breakBackend(kv, secrets)
+			err = backend.RotateKey(ctx, attrs)
+			require.Error(t, err)
+			if tt.wantIs != nil {
+				assert.ErrorIs(t, err, tt.wantIs)
+			}
+
+			keyID, err := storageKeyIDOf(attrs)
+			require.NoError(t, err)
+			loaded, _, err := backend.keystore.LoadKeyPackage(ctx, keyID, 0)
+			require.NoError(t, err, "the old key must survive a failed rotation")
+			assert.Equal(t, old.GroupPublicKey, loaded.GroupPublicKey)
+			assert.Equal(t, old.VerificationShares, loaded.VerificationShares)
+			assert.Equal(t, old.SecretShare.Value, loaded.SecretShare.Value)
+		})
+	}
+}
+
 func TestFrostBackend_Close_Multiple(t *testing.T) {
 	backend := createTestBackend(t)
 
