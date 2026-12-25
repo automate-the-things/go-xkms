@@ -758,8 +758,8 @@ same auxiliary-wiring pattern `SetSSHClient` already used. Before this fix,
 `SetCA`/`SetCABundler` were package-level functions writing a single
 process-wide global that no production composition root ever called, so
 every CA RPC (`GetCACertificate`, `SignCSR`, `IssueCertificate`,
-`RevokeCertificate`, `GenerateCRL`, `IsRevoked`, and the TCG EK/AK/enroll
-variants) answered `codes.Unavailable` over `unix://`, `grpc://` and
+`RevokeCertificate`, `GenerateCRL`, `IsRevoked`, and the TCG CSR and
+enrollment calls) answered `codes.Unavailable` over `unix://`, `grpc://` and
 `grpcs://` regardless of whether a CA was configured. REST was unaffected —
 `pkg/api/rest`'s `Config.CA` was always per-`Server`.
 
