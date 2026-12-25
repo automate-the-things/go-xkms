@@ -17,8 +17,14 @@ package embeddednode
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/hpke"
+	"crypto/rand"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +34,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	clusterenroll "github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -183,6 +190,113 @@ func TestNewNode_MultiNodeRequiresResolver(t *testing.T) {
 	require.ErrorIs(t, err, ErrNilRaftMTLSResolver)
 }
 
+// errOptionsRecorded is what a recording constructor returns instead of a
+// node, so no engine starts.
+var errOptionsRecorded = errors.New("node options recorded")
+
+// optionConstructor names the go-qrdb constructor a functional option came
+// from: "node.WithLogger" for the closure WithLogger returns.
+func optionConstructor(opt any) string {
+	fn := runtime.FuncForPC(reflect.ValueOf(opt).Pointer())
+	if fn == nil {
+		return "<unknown>"
+	}
+	name := fn.Name()
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	// Strip the closure suffixes: WithX.func1, WithX.func1.1.
+	parts := strings.Split(name, ".")
+	for len(parts) > 2 && (strings.HasPrefix(parts[len(parts)-1], "func") || isDigits(parts[len(parts)-1])) {
+		parts = parts[:len(parts)-1]
+	}
+	return strings.Join(parts, ".")
+}
+
+func isDigits(s string) bool {
+	return s != "" && strings.Trim(s, "0123456789") == ""
+}
+
+func optionConstructors(opts []qrdbnode.NodeOption) []string {
+	names := make([]string, 0, len(opts))
+	for _, o := range opts {
+		names = append(names, optionConstructor(o))
+	}
+	return names
+}
+
+// recordStandaloneOptions replaces the standalone constructor for the test
+// and returns the option names it is called with. The caller must not be a
+// parallel test.
+func recordStandaloneOptions(t *testing.T) *[]string {
+	t.Helper()
+	orig := newStandaloneNode
+	t.Cleanup(func() { newStandaloneNode = orig })
+	var got []string
+	newStandaloneNode = func(_ context.Context, _ *qrdbsdk.DaemonConfig, _ []qrdbserver.ServerOption, opts ...qrdbnode.NodeOption) (*qrdbnode.Node, error) {
+		got = optionConstructors(opts)
+		return nil, errOptionsRecorded
+	}
+	return &got
+}
+
+// TestNewNode_StandalonePassesEveryNodeOption checks the option list at the
+// go-qrdb constructor: the caller's options and the service principal.
+func TestNewNode_StandalonePassesEveryNodeOption(t *testing.T) {
+	got := recordStandaloneOptions(t)
+
+	_, err := NewNode(t.Context(), &NodeOptions{
+		QRDB:        newTestQRDBConfig(),
+		Logger:      testLogger(),
+		NodeOptions: []qrdbnode.NodeOption{qrdbnode.WithLogger(testLogger())},
+	})
+
+	require.ErrorIs(t, err, errOptionsRecorded)
+	assert.ElementsMatch(t, []string{"node.WithLogger", "node.WithServicePrincipal"}, *got)
+}
+
+// TestNewNode_ClusteredPassesEveryNodeOption checks the option list at the
+// go-qrdb constructor of a multi-node cluster: the caller's options, the
+// service principal, the Raft mTLS material and the key delivery decrypter.
+func TestNewNode_ClusteredPassesEveryNodeOption(t *testing.T) {
+	orig := newClusteredNode
+	t.Cleanup(func() { newClusteredNode = orig })
+	var got []string
+	newClusteredNode = func(_ context.Context, _ *qrdbsdk.DaemonConfig, _ map[uint64]string, _ []qrdbserver.ServerOption, opts ...qrdbnode.NodeOption) (*qrdbnode.Node, error) {
+		got = optionConstructors(opts)
+		return nil, errOptionsRecorded
+	}
+	priv, err := ecdh.P256().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	dec, err := hpke.NewDHKEMPrivateKey(priv)
+	require.NoError(t, err)
+
+	_, err = NewNode(t.Context(), &NodeOptions{
+		QRDB:        newTestQRDBConfig(),
+		Logger:      testLogger(),
+		NodeOptions: []qrdbnode.NodeOption{qrdbnode.WithLogger(testLogger())},
+		Cluster: ClusterOptions{
+			Enabled: true,
+			NodeID:  1,
+			Peers:   "1=10.0.0.1:9001,2=10.0.0.2:9001",
+		},
+		RaftMTLSResolver: func(context.Context, map[uint64]string) (*qrdbnode.RaftMTLSConfig, *clusterenroll.Advertiser, error) {
+			return &qrdbnode.RaftMTLSConfig{}, nil, nil
+		},
+		KeyDeliveryResolver: func(context.Context, *qrdbnode.RaftMTLSConfig) (hpke.PrivateKey, error) {
+			return dec, nil
+		},
+	})
+
+	require.ErrorIs(t, err, errOptionsRecorded)
+	assert.ElementsMatch(t, []string{
+		"node.WithLogger",
+		"node.WithServicePrincipal",
+		"node.WithRaftMTLS",
+		"node.WithKeyDeliveryDecrypter",
+	}, got)
+}
+
 // clusterFormationBudget bounds how long the three-replica cluster below may
 // take to elect a leader and replicate one write. It is a failure bound, not a
 // pacing interval: the waits return as soon as their condition holds.
@@ -313,9 +427,56 @@ func TestNewNode_FormsClusterOverRaftMTLS(t *testing.T) {
 		return false
 	}, clusterFormationBudget, 50*time.Millisecond, "the cluster never committed a write")
 
-	for i, res := range results {
-		got, err := res.Node.Client().KV().Get(ctx, "embeddednode/cluster-probe")
-		require.NoError(t, err, "replica %d read", replicas[i].id)
-		assert.Equal(t, "formed", string(got), "replica %d", replicas[i].id)
+	// A replica can refuse reads for a while after the cluster commits its
+	// first write (go-qrdb v0.59 holds service until the replica has read the
+	// cluster seal records once). The test waits for each replica to answer
+	// the ordinary way and matches no error: every replica's read is retried
+	// until it succeeds or the formation deadline passes, and at the deadline
+	// the test fails with the last error of each replica that never answered.
+	got := make([][]byte, len(results))
+	lastErr := make([]error, len(results))
+	answered := make([]bool, len(results))
+	poll := time.NewTicker(50 * time.Millisecond)
+	defer poll.Stop()
+	for pending := len(results); pending > 0; {
+		for i, res := range results {
+			if answered[i] {
+				continue
+			}
+			v, err := res.Node.Client().KV().Get(ctx, "embeddednode/cluster-probe")
+			if err != nil {
+				// A read cut short by the deadline itself says nothing about
+				// the replica; keep the error it last answered with.
+				if ctx.Err() == nil {
+					lastErr[i] = err
+				}
+				continue
+			}
+			got[i], answered[i], lastErr[i] = v, true, nil
+			pending--
+		}
+		if pending == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			var silent []string
+			for i := range results {
+				if answered[i] {
+					continue
+				}
+				reason := "no read returned before the deadline"
+				if lastErr[i] != nil {
+					reason = lastErr[i].Error()
+				}
+				silent = append(silent, fmt.Sprintf("replica %d: %s", replicas[i].id, reason))
+			}
+			t.Fatalf("%d of %d replicas never answered the read within the formation budget:\n%s",
+				len(silent), len(results), strings.Join(silent, "\n"))
+		case <-poll.C:
+		}
+	}
+	for i := range results {
+		assert.Equal(t, "formed", string(got[i]), "replica %d", replicas[i].id)
 	}
 }

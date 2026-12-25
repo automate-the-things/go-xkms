@@ -46,6 +46,7 @@ func TestCA_RepeatedSigningKeepsPasswordAllocationsBounded(t *testing.T) {
 		KeyStore:           backend,
 		BackendForStore:    singleBackendFactory(backend),
 		RevocationStore:    storage.NewMemory(),
+		UnloggedIssuance:   true,
 		CertStore:          newInMemoryCertStore(t),
 		RequireKeyPassword: true,
 	})
@@ -100,6 +101,7 @@ func TestCA_RepeatedCASignerKeepsPasswordAllocationsBounded(t *testing.T) {
 		KeyStore:           backend,
 		BackendForStore:    singleBackendFactory(backend),
 		RevocationStore:    storage.NewMemory(),
+		UnloggedIssuance:   true,
 		CertStore:          newInMemoryCertStore(t),
 		RequireKeyPassword: true,
 	})
@@ -188,6 +190,7 @@ func TestCA_SignerReadsPasswordAtSignTime(t *testing.T) {
 		KeyStore:           backend,
 		BackendForStore:    singleBackendFactory(backend),
 		RevocationStore:    storage.NewMemory(),
+		UnloggedIssuance:   true,
 		CertStore:          newInMemoryCertStore(t),
 		RequireKeyPassword: true,
 	})
@@ -255,6 +258,7 @@ func TestCA_RepeatedSignKeepsParentPasswordsBounded(t *testing.T) {
 		KeyStore:           backend,
 		BackendForStore:    singleBackendFactory(backend),
 		RevocationStore:    storage.NewMemory(),
+		UnloggedIssuance:   true,
 		CertStore:          newInMemoryCertStore(t),
 		RequireKeyPassword: true,
 	})

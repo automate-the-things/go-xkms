@@ -64,6 +64,7 @@ type Server struct {
 	platformHandlers       *SealStoreHandlers
 	tpmPolicyHandlers      *TPMPolicyHandlers
 	trustRootHandlers      *TrustRootHandlers
+	cryptoPolicyHandlers   *CryptoPolicyHandlers
 	oidcCredentialHandlers *OIDCCredentialHandlers
 	signingKeyHandlers     *SigningKeyHandlers
 	// attestationAppraisalHandlers serves the attestation Verifier.
@@ -470,6 +471,7 @@ func NewServer(cfg *Config) (*Server, error) {
 		server.platformHandlers = NewSealStoreHandlers(cfg.XKMSService)
 		server.tpmPolicyHandlers = NewTPMPolicyHandlers(cfg.XKMSService)
 		server.trustRootHandlers = NewTrustRootHandlers(cfg.XKMSService)
+		server.cryptoPolicyHandlers = NewCryptoPolicyHandlers(cfg.XKMSService)
 		server.oidcCredentialHandlers = NewOIDCCredentialHandlers(cfg.XKMSService)
 		server.signingKeyHandlers = NewSigningKeyHandlers(cfg.XKMSService)
 		server.attestationAppraisalHandlers = NewAttestationAppraisalHandlers(cfg.XKMSService)
@@ -520,6 +522,9 @@ func (s *Server) setupRouter() *chi.Mux {
 
 	// Apply global middleware
 	r.Use(s.RecoveryMiddleware())
+	// Route on the decoded path: chi matches URL.RawPath when it is set,
+	// and every handler reads URL.Path (go-xkms#3295).
+	r.Use(DecodedPathMiddleware)
 	r.Use(correlation.Middleware()) // Add correlation ID before logging
 	r.Use(s.LoggingMiddleware())
 	r.Use(metrics.HTTPMiddleware) // Metrics middleware

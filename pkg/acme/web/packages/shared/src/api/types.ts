@@ -2,6 +2,10 @@
  * TypeScript types matching the Go structs in pkg/admin/types.go.
  */
 
+import type { WideId } from './lossless-json';
+
+export type { WideId };
+
 // ---------------------------------------------------------------------------
 // Pagination & Response envelope
 // ---------------------------------------------------------------------------
@@ -102,7 +106,8 @@ export interface RevokeRequest {
 // ---------------------------------------------------------------------------
 
 export interface AccountInfo {
-  id: number;
+  // 64-bit ID: a string when beyond 2^53 (api/lossless-json.ts).
+  id: WideId;
   status: string;
   contact?: string[];
   created_at: string;
@@ -118,8 +123,9 @@ export interface ListAccountsParams extends ListParams {}
 // ---------------------------------------------------------------------------
 
 export interface OrderInfo {
-  id: number;
-  account_id: number;
+  // 64-bit IDs: a string when beyond 2^53 (api/lossless-json.ts).
+  id: WideId;
+  account_id: WideId;
   status: string;
   identifiers: string[];
   not_before?: string;
@@ -260,7 +266,8 @@ export interface EABInfo {
   tenant_id?: string;
   status: string;
   purpose: string;
-  account_id?: number;
+  // 64-bit ID: a string when beyond 2^53 (api/lossless-json.ts).
+  account_id?: WideId;
   external_account_id?: string;
   device_info?: EABDeviceInfoDTO;
   contact?: string[];
@@ -305,7 +312,8 @@ export interface ListEABParams extends ListParams {
 // ---------------------------------------------------------------------------
 
 export interface AuditLog {
-  id: number;
+  // 64-bit ID: a string when beyond 2^53 (api/lossless-json.ts).
+  id: WideId;
   timestamp: string;
   actor: string;
   action: string;

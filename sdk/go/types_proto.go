@@ -19,6 +19,7 @@ package xkms
 
 import (
 	xkmspb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	sdkpb "github.com/jeremyhahn/go-xkms/sdk/go/api/grpc/proto/xkmsv1"
 	"google.golang.org/grpc"
 )
 
@@ -26,8 +27,13 @@ import (
 // gRPC Service Registration
 // ==========================================================================
 
-// ProtoRegisterKeystoreServiceServer registers a KeystoreServiceServer with a gRPC server.
-var ProtoRegisterKeystoreServiceServer = xkmspb.RegisterKeystoreServiceServer
+// ProtoRegisterKeystoreServiceServer registers a KeystoreServiceServer with a
+// gRPC server under the KeystoreService descriptor every xkmsd listener
+// registers: the disabled IssueAKCertificate RPC is left out, so it is
+// answered Unimplemented as an unknown RPC is. It is the lightweight
+// sdk/go/api/grpc/proto/xkmsv1 helper, which keeps the generated
+// registration checks.
+var ProtoRegisterKeystoreServiceServer = sdkpb.RegisterKeystoreServiceServer
 
 // ProtoUnimplementedKeystoreServiceServer is the embedded type for
 // forward-compatible gRPC server implementations.
@@ -252,10 +258,11 @@ type ProtoListPIVSlotsResponse = xkmspb.ListPIVSlotsResponse
 type ProtoPIVSlotStatus = xkmspb.PIVSlotStatus
 
 // ==========================================================================
-// Convenience: ProtoRegister wraps RegisterKeystoreServiceServer for shorter calls.
+// Convenience: ProtoRegister wraps ProtoRegisterKeystoreServiceServer for shorter calls.
 // ==========================================================================
 
-// ProtoRegister registers a KeystoreServiceServer with the given gRPC server.
+// ProtoRegister registers a KeystoreServiceServer with the given gRPC server,
+// leaving out the disabled IssueAKCertificate RPC.
 func ProtoRegister(server *grpc.Server, impl ProtoKeystoreServiceServer) {
-	xkmspb.RegisterKeystoreServiceServer(server, impl)
+	sdkpb.RegisterKeystoreServiceServer(server, impl)
 }

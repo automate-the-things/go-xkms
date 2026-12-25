@@ -47,18 +47,18 @@ type routeCase struct {
 
 // adminRouteCases covers every route registered by Handlers.RegisterRoutes.
 var adminRouteCases = []routeCase{
-	{"list certificates", http.MethodGet, "/admin/certificates", auth.ResourceCerts, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
-	{"list expiring certificates", http.MethodGet, "/admin/certificates/expiring", auth.ResourceCerts, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"get certificate", http.MethodGet, "/admin/certificates/abc123", auth.ResourceCerts, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"revoke certificate", http.MethodPost, "/admin/certificates/abc123/revoke", auth.ResourceCerts, auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{"list accounts", http.MethodGet, "/admin/accounts", auth.ResourceACMEAccounts, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"get account", http.MethodGet, "/admin/accounts/1", auth.ResourceACMEAccounts, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"disable account", http.MethodDelete, "/admin/accounts/1", auth.ResourceACMEAccounts, auth.ActionDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{"list orders", http.MethodGet, "/admin/orders", auth.ResourceACMEOrders, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"get order", http.MethodGet, "/admin/orders/1", auth.ResourceACMEOrders, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"list audit logs", http.MethodGet, "/admin/audit", auth.ResourceAudit, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"get status", http.MethodGet, "/admin/status", auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
-	{"get stats", http.MethodGet, "/admin/stats", auth.ResourceAdmin, auth.ActionStatus, qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{"list certificates", http.MethodGet, "/admin/certificates", "certs", auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
+	{"list expiring certificates", http.MethodGet, "/admin/certificates/expiring", "certs", auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"get certificate", http.MethodGet, "/admin/certificates/abc123", "certs", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"revoke certificate", http.MethodPost, "/admin/certificates/abc123/revoke", "certs", auth.ActionRevoke, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	permRouteCase("list accounts", http.MethodGet, "/admin/accounts", qrdbsdk.PermissionACMEAccountsList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	permRouteCase("get account", http.MethodGet, "/admin/accounts/1", qrdbsdk.PermissionACMEAccountsRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	permRouteCase("disable account", http.MethodDelete, "/admin/accounts/1", qrdbsdk.PermissionACMEAccountsDisable, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	permRouteCase("list orders", http.MethodGet, "/admin/orders", qrdbsdk.PermissionACMEOrdersList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	permRouteCase("get order", http.MethodGet, "/admin/orders/1", qrdbsdk.PermissionACMEOrdersRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	{"list audit logs", http.MethodGet, "/admin/audit", "audit", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"get status", http.MethodGet, "/admin/status", auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
+	{"get stats", http.MethodGet, "/admin/stats", auth.ResourceAdmin, "status", qrdbsdk.RoleNameOperator, unprivilegedRole},
 	{"get algorithms", http.MethodGet, "/admin/algorithms", auth.ResourceAdmin, auth.ActionCapabilities, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
 }
 
@@ -73,18 +73,18 @@ var tenantRouteCases = []routeCase{
 	{"update own tenant", http.MethodPut, "/api/v1/tenants/t1", auth.ResourceTenants, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
 	{"update own tenant status", http.MethodPut, "/api/v1/tenants/t1/status", auth.ResourceTenants, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 
-	{"create tenant root CA", http.MethodPost, "/api/v1/tenants/t1/root-ca", auth.ResourceCA, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{"list intermediate CAs", http.MethodGet, "/api/v1/tenants/t1/intermediate-cas", auth.ResourceCA, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"create intermediate CA", http.MethodPost, "/api/v1/tenants/t1/intermediate-cas", auth.ResourceCA, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameOperator},
-	{"get intermediate CA", http.MethodGet, "/api/v1/tenants/t1/intermediate-cas/ca1", auth.ResourceCA, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"update intermediate CA status", http.MethodPut, "/api/v1/tenants/t1/intermediate-cas/ca1/status", auth.ResourceCA, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{"set default intermediate CA", http.MethodPut, "/api/v1/tenants/t1/default-intermediate-ca", auth.ResourceCA, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{"get tenant CA status", http.MethodGet, "/api/v1/tenants/t1/ca-status", auth.ResourceCA, auth.ActionRead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
+	permRouteCase("create tenant root CA", http.MethodPost, "/api/v1/tenants/t1/root-ca", qrdbsdk.PermissionCACreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	permRouteCase("list intermediate CAs", http.MethodGet, "/api/v1/tenants/t1/intermediate-cas", qrdbsdk.PermissionCAList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	permRouteCase("create intermediate CA", http.MethodPost, "/api/v1/tenants/t1/intermediate-cas", qrdbsdk.PermissionCACreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameOperator),
+	permRouteCase("get intermediate CA", http.MethodGet, "/api/v1/tenants/t1/intermediate-cas/ca1", qrdbsdk.PermissionCARead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser),
+	permRouteCase("update intermediate CA status", http.MethodPut, "/api/v1/tenants/t1/intermediate-cas/ca1/status", qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	permRouteCase("set default intermediate CA", http.MethodPut, "/api/v1/tenants/t1/default-intermediate-ca", qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
+	permRouteCase("get tenant CA status", http.MethodGet, "/api/v1/tenants/t1/ca-status", qrdbsdk.PermissionCARead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
 
-	{"list EABs", http.MethodGet, "/api/v1/tenants/t1/eab", auth.ResourceACMEEAB, auth.ActionList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser},
-	{"create EAB", http.MethodPost, "/api/v1/tenants/t1/eab", auth.ResourceACMEEAB, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
-	{"get EAB", http.MethodGet, "/api/v1/tenants/t1/eab/kid1", auth.ResourceACMEEAB, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"delete EAB", http.MethodDelete, "/api/v1/tenants/t1/eab/kid1", auth.ResourceACMEEAB, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+	permRouteCase("list EABs", http.MethodGet, "/api/v1/tenants/t1/eab", qrdbsdk.PermissionACMEEABList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	permRouteCase("create EAB", http.MethodPost, "/api/v1/tenants/t1/eab", qrdbsdk.PermissionACMEEABCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	permRouteCase("get EAB", http.MethodGet, "/api/v1/tenants/t1/eab/kid1", qrdbsdk.PermissionACMEEABRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser),
+	permRouteCase("delete EAB", http.MethodDelete, "/api/v1/tenants/t1/eab/kid1", qrdbsdk.PermissionACMEEABDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
 
 	// Approving a device's endorsement request is the endorse permission
 	// (#2616), which xkms registers and grants to Admin
@@ -97,17 +97,17 @@ var tenantRouteCases = []routeCase{
 	{"define device configuration", http.MethodPost, "/api/v1/tenants/t1/device-configurations", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 	{"delete device configuration", http.MethodDelete, "/api/v1/tenants/t1/device-configurations/42", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 
-	{"list roles", http.MethodGet, "/api/v1/tenants/t1/roles", auth.ResourceRoles, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
-	{"create role", http.MethodPost, "/api/v1/tenants/t1/roles", auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
-	{"get role", http.MethodGet, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"update role", http.MethodPut, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
-	{"delete role", http.MethodDelete, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
+	{"list roles", http.MethodGet, "/api/v1/tenants/t1/roles", "roles", auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
+	{"create role", http.MethodPost, "/api/v1/tenants/t1/roles", "roles", auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{"get role", http.MethodGet, "/api/v1/tenants/t1/roles/r1", "roles", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"update role", http.MethodPut, "/api/v1/tenants/t1/roles/r1", "roles", auth.ActionUpdate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
+	{"delete role", http.MethodDelete, "/api/v1/tenants/t1/roles/r1", "roles", auth.ActionDelete, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameAdmin},
 
-	{"list users", http.MethodGet, "/api/v1/tenants/t1/users", auth.ResourceUsers, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
-	{"create user", http.MethodPost, "/api/v1/tenants/t1/users", auth.ResourceUsers, auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{"get user", http.MethodGet, "/api/v1/tenants/t1/users/u1", auth.ResourceUsers, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
-	{"update user", http.MethodPut, "/api/v1/tenants/t1/users/u1", auth.ResourceUsers, auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
-	{"delete user", http.MethodDelete, "/api/v1/tenants/t1/users/u1", auth.ResourceUsers, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+	{"list users", http.MethodGet, "/api/v1/tenants/t1/users", "users", auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
+	{"create user", http.MethodPost, "/api/v1/tenants/t1/users", "users", auth.ActionCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{"get user", http.MethodGet, "/api/v1/tenants/t1/users/u1", "users", auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+	{"update user", http.MethodPut, "/api/v1/tenants/t1/users/u1", "users", auth.ActionUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor},
+	{"delete user", http.MethodDelete, "/api/v1/tenants/t1/users/u1", "users", auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 }
 
 // unprivilegedRole names a role that is not a canonical go-qrdb role and so
@@ -173,6 +173,21 @@ func crossRouteCase(name, method, path string, p qrdbsdk.Permission, deniedRole 
 		resource:    qrdbsdk.PermissionResource(p),
 		action:      qrdbsdk.PermissionAction(p),
 		allowedRole: qrdbsdk.RoleNameAdmin,
+		deniedRole:  deniedRole,
+	}
+}
+
+// permRouteCase builds a routeCase for a route gated on one whole qrdb
+// permission constant, split into its resource and action the way qrdb
+// splits it.
+func permRouteCase(name, method, path string, p qrdbsdk.Permission, allowedRole, deniedRole string) routeCase {
+	return routeCase{
+		name:        name,
+		method:      method,
+		path:        path,
+		resource:    qrdbsdk.PermissionResource(p),
+		action:      qrdbsdk.PermissionAction(p),
+		allowedRole: allowedRole,
 		deniedRole:  deniedRole,
 	}
 }

@@ -20,4 +20,20 @@ var (
 	ErrRealmBinding = errors.New("cca: realm token not bound to the platform token")
 	// ErrChallenge reports a realm challenge other than the verifier's.
 	ErrChallenge = errors.New("cca: realm challenge differs from the verifier's")
+	// ErrNoChallenge reports options with no Challenge and no
+	// SkipChallenge: without the verifier's nonce a recorded token
+	// replays.
+	ErrNoChallenge = errors.New("cca: no verifier challenge to compare the realm challenge with")
+	// ErrLifecycle reports a platform whose security lifecycle state is
+	// not secured (a debug, provisioning or decommissioned platform).
+	ErrLifecycle = errors.New("cca: platform security lifecycle is not secured")
+)
+
+// Causes under ErrMalformed that tell two legacy-path refusals apart.
+var (
+	// errLegacyProfile is the cause when Verify refuses the legacy
+	// platform profile without VerifyOptions.AllowLegacyProfile.
+	errLegacyProfile = errors.New("legacy platform profile without AllowLegacyProfile")
+	// errRealmKey is the cause when the realm token's RAK does not parse.
+	errRealmKey = errors.New("realm key does not parse")
 )
