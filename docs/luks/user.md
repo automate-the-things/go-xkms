@@ -6,7 +6,7 @@
 
 If you are looking for how to create, unlock, or wipe an encrypted `xkey`
 data directory, this is the wrong document — see
-[`../../xkey/docs/luks/user.md`](../../xkey/docs/luks/user.md) and the
+[`go-xkey/docs/luks/user.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/luks/user.md) and the
 `xkey luks2` commands it describes. `xkey` is a consumer of this package
 (through `sdk/go/luks`), not a separate implementation.
 

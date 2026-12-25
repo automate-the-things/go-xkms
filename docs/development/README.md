@@ -13,7 +13,7 @@ This directory contains development-focused documentation for contributors and m
 ## For Other Documentation
 
 - **Architecture**: See [docs/architecture/](../architecture/)
-- **Usage Guides**: See [xkey/docs/usage/](../../xkey/docs/usage/)
+- **Usage Guides**: See [go-xkey/docs/usage/](https://github.com/automate-the-things/go-xkey/tree/main/docs/usage)
 - **Backend Guides**: See [docs/crypto-backends/](../crypto-backends/)
 - **Testing**: See [docs/testing/](../testing/)
 - **Configuration**: See [docs/configuration/](../configuration/)

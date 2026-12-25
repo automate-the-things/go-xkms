@@ -2,22 +2,39 @@
 # compose `test` service runs its own `go test` command in it, so one build
 # serves pkcs8, pkcs11, pkcs11/barrier, tpm2, awskms, gcpkms, azurekv, vault,
 # quantum, frost, storage and bootstrap.
+#
+# Ruling 888: the pool's LAN apt cache, the BuildKit secret apt_proxy (in no
+# layer and no history entry), empty on a hosted runner; with a proxy set,
+# apt's history log, which records the command line, goes to /dev/null.
+# Every apt RUN calls apt-get through aptx: when the proxied call fails (the
+# cache is down or stalls), aptx drops the proxy, refreshes the lists upstream
+# and runs the call again, so a cache outage slows the build instead of failing
+# the queue shards' image build (#2577). apt checks the signed Release files
+# either way, so the image's packages are the same through the cache or not.
 
 # SoftHSM 2.7.0 from its pinned, checksum-verified release
 # (scripts/build-softhsm.sh) instead of Debian's 2.6.1, which answers an AES-GCM
 # tag mismatch with the ambiguous CKR_GENERAL_ERROR so PKCS#11 tamper could not
 # be classified as types.ErrSealedDataAuthentication (go-xkms#1418).
-FROM golang:1.27.4-bookworm AS softhsm
-RUN timeout 300 apt-get update && timeout 300 apt-get install -y --no-install-recommends \
+FROM golang:1.27.5-bookworm AS softhsm
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx install -y --no-install-recommends \
     autoconf automake libtool libssl-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY scripts/build-softhsm.sh /build/build-softhsm.sh
 RUN DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh
 
-FROM golang:1.27.4-bookworm
+FROM golang:1.27.5-bookworm
 
 # The union of the apt packages the per-suite images installed.
-RUN timeout 300 apt-get update && timeout 300 apt-get install -y \
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
+RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
+    aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    aptx update && aptx install -y \
     ca-certificates \
     curl \
     wget \
@@ -43,6 +60,9 @@ COPY --from=softhsm /build/softhsm-install/ /
 ENV GOTOOLCHAIN=auto
 ENV GOWORK=off
 ENV CGO_ENABLED=1
+# Every suite's go test builds with -trimpath, as the Makefile's exported
+# GOFLAGS do, so suite containers share Go build cache keys with lanes (#2309).
+ENV GOFLAGS=-trimpath
 
 # The suites' working_dir is /app or /workspace: both name the same tree.
 WORKDIR /app
@@ -53,7 +73,6 @@ RUN ln -s /app /workspace && mkdir -p /root/.cache/go-build
 # in the job container that holds the checkout.
 COPY go.mod go.sum ./
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
-COPY xkey/go.mod xkey/go.sum ./xkey/
 
 # In-house modules resolve from Gitea tags (dependency-resolution.md §6). The
 # fetch token arrives as a BuildKit secret, never a build arg or ENV, mounted

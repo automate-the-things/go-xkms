@@ -81,7 +81,7 @@ auditing is off and `Emit` returns nil.
 
 The informational/security severity split (`HandleWriteFailure`,
 `ClassifyAction`, `metrics.AuditWriteFailuresTotal`) survives only in the two
-modules that own a separate vocabulary and sink: `xkey/pkg/audit` and
+modules that own a separate vocabulary and sink: `go-xkey/pkg/audit` and
 `pkg/acme/audit`. Classification there is a fixed set; **an operation not in
 the set defaults to security** — fail-closed for anything nobody reviewed.
 
@@ -128,6 +128,15 @@ unaudited (`pkg/ca/audit.go`'s `CA.emitAudit`; the attestation gate in
   `ChallengeHandler` already holds the account, challenge and `s.auditLog`
   the sibling `CHALLENGE_FAILED` gate uses. A successful `device-attest-01`
   challenge emits `DEVICE_ATTESTATION` the same way.
+- Endorsement approvals — `ENDORSEMENT_APPROVED` (an approval made with
+  `POST /api/v1/tenants/{id}/endorsements`, `TenantHandlers.auditApproval` in
+  `pkg/acme/admin/tenant_endorsement.go`), with the approver as the actor. The
+  record is written before the approval is stored; when it cannot be written
+  the route answers 500 and stores nothing. When the store then fails or
+  already holds an approval of the EK, a second record has the result
+  `failure` and the reason. When the store fails without telling whether it
+  wrote and the approval cannot be read back either, that second record's
+  reason says that it is unknown whether the approval was stored.
 - `pkg/fido2/authenticator` — `OpFIDO2CredentialCreated`
   (`storeCredentialWithPolicy`, the single persist path both `MakeCredential`
   call sites share) and `OpPINSeeded` (`establishPINLocked`, the single path
@@ -135,30 +144,30 @@ unaudited (`pkg/ca/audit.go`'s `CA.emitAudit`; the attestation gate in
   share). The `Authenticator` takes an `AuditLogger` (its own two-method
   interface, `LogCredentialCreated`/`LogPINSeeded`) via `SetAuditLogger`
   (nil disables it, like `SetPINVerifier`). xkey adapts its audit store with
-  `xkey/pkg/audit.NewFIDO2Logger`, which records both as `SeveritySecurity`
-  under backend `fido2`; `xkey/pkg/gui/app.go`'s `PostBarrierUnseal` wires it
+  `go-xkey/pkg/audit.NewFIDO2Logger`, which records both as `SeveritySecurity`
+  under backend `fido2`; `go-xkey/pkg/gui/app.go`'s `PostBarrierUnseal` wires it
   alongside every other service's `SetAuditLogger(auditStore)` call.
 
 The authenticator itself never constructs a logger; every production
 entry point that can create a FIDO2 credential or seed a PIN wires one in
 explicitly after constructing the `Authenticator` (#804):
 
-- the xKey GUI (`xkey/pkg/gui/app.go`, `PostBarrierUnseal` →
+- the xKey GUI (`go-xkey/pkg/gui/app.go`, `PostBarrierUnseal` →
   `initializeAuthenticator`) — the shared `audit.BackendStore`, barrier
   encrypted and used by every other GUI service (#803);
 - the `xkey fido2` virtual USB device daemon
-  (`xkey/cmd/xkey/cmd/fido2.go`, `newFIDO2Device`) — `audit.NewSlogLogger`,
+  (`go-xkey/cmd/xkey/cmd/fido2.go`, `newFIDO2Device`) — `audit.NewSlogLogger`,
   the same slog-backed logger the headless extension-serve daemon already
   used for `AutoFillService`; this daemon has no durable, queryable audit
   store of its own, so its security events land in the structured log stream
   it already writes;
 - the headless browser-extension daemon
-  (`xkey/cmd/xkey/cmd/extension_serve.go`, `initHeadlessAuthenticator` →
+  (`go-xkey/cmd/xkey/cmd/extension_serve.go`, `initHeadlessAuthenticator` →
   `runExtensionServe`) — the same `audit.NewSlogLogger` instance already
   wired to `AutoFillService`, so both share one audit trail.
 
 The offline token/attestation operator verbs
-(`xkey/cmd/xkey/cmd/fido2_offline_device.go`'s `newOfflineAuthenticator`,
+(`go-xkey/cmd/xkey/cmd/fido2_offline_device.go`'s `newOfflineAuthenticator`,
 used by `fido2 init-token`, `fido2 change-so-pin`, and
 `fido2 provision-attestation`) construct an authenticator only to drive
 `InitializeToken`/`ChangeSOPIN`/attestation provisioning — none of which
@@ -166,6 +175,25 @@ reach `establishPINLocked` or `storeCredentialWithPolicy` — so they carry no
 audit wiring for these two events; the Security Officer PIN lifecycle they
 drive is a separate, already-covered surface (`OpSOPINChanged` etc. in
 `pkg/gui/services/pin_service.go`).
+
+## Key-use audit event
+
+Every key-use decision in `pkg/xkms`, allow or deny, including keys with no
+policy record, writes one event through `auditKeyUse`
+(`pkg/xkms/key_use_audit.go:89`), under the key's tenant:
+
+- `Action` `key_use`, `Resource` `keys`, `ResourceID` the key ID, `Subject`
+  the authenticated principal (the local-service subject for an in-process
+  caller), `Outcome` allow or deny, `TenantID` the key's tenant.
+- `Details` exactly `tenant`, `backend`, `key_id`, `version` (the version
+  actually used), `operation` and `reason` (`allowed`, `policy_denied`,
+  `safety_limit`, `key_unavailable`, `version_unavailable`). No other
+  attribute is written, so no key material or plaintext reaches the event.
+- A batch writes one event per admitted or denied item.
+
+Fail closed: with no sink the use fails with `ErrKeyUseAuditNotConfigured`
+(`pkg/xkms/key_use_audit.go:46`); a failed write fails the use, unlike the
+best-effort write-failure policy above.
 
 ## Configuration
 
@@ -231,8 +259,8 @@ records after N days would be worse than one that grows.
   `TestAuditTrail_WriteFailureFailsSecurityOperation`), `audit_tcg_test.go`;
   `pkg/acme/server/rate_limiter_audit_test.go`
   (`TestRateLimiter_RecordsEventRateLimitExceeded`).
-- **xkey** — `xkey/pkg/audit/severity_test.go` (its own severity policy); per-service tests alongside each emitter, e.g.
-  `xkey/pkg/gui/services/staticpw_service_audit_test.go`,
+- **xkey** — `go-xkey/pkg/audit/severity_test.go` (its own severity policy); per-service tests alongside each emitter, e.g.
+  `go-xkey/pkg/gui/services/staticpw_service_audit_test.go`,
   `autofill_service_test.go`, `tpm_service_reset_audit_test.go`.
 - **#766's newly wired events**, each with a success test (fields), an
   audit-write-failure test (the operation fails and its state is asserted
@@ -247,11 +275,11 @@ records after N days would be worse than one that grows.
   `pkg/api/rest/handlers_auth_audit_test.go` (`auth.login.piv` allow and deny
   outcomes, `auth.logout`); `pkg/fido2/authenticator/cmd_clientpin_audit_test.go`
   (`OpPINSeeded`) and `cmd_makecredential_audit_test.go`
-  (`OpFIDO2CredentialCreated`); `xkey/pkg/audit/fido2_test.go` (the adapter's
+  (`OpFIDO2CredentialCreated`); `go-xkey/pkg/audit/fido2_test.go` (the adapter's
   records and its write-failure error).
 - **#804's non-GUI entry points** — one `*_audit_test.go` per production
   entry point that wires `SetAuditLogger`:
-  `xkey/cmd/xkey/cmd/fido2_audit_test.go` (the `xkey fido2` daemon) and
+  `go-xkey/cmd/xkey/cmd/fido2_audit_test.go` (the `xkey fido2` daemon) and
   `extension_serve_audit_test.go` (the headless extension-serve daemon),
   proving both that the wired logger receives the record and that a failing
   logger refuses the operation, end to end from that entry point.

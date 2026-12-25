@@ -84,6 +84,9 @@ var platformScopeRoutes = map[string]platformScopeRoute{
 	"tenant vtpm status":  {http.MethodGet, "/tenants/tenant-b/tpm/vtpm", ""},
 	"tenant vtpm start":   {http.MethodPost, "/tenants/tenant-b/tpm/vtpm/start", ""},
 	"tenant vtpm stop":    {http.MethodPost, "/tenants/tenant-b/tpm/vtpm/stop", ""},
+
+	"ca offline requests": {http.MethodGet, "/ca/offline/requests", ""},
+	"ca offline import":   {http.MethodPost, "/ca/offline/import", `{"certificate_pem":"eA=="}`},
 }
 
 // newPlatformScopeService returns an XKMSService composed with the
@@ -130,6 +133,7 @@ func platformScopeRouter(t *testing.T, svc *xkms.XKMSService, identity *auth.Ide
 	platform := NewSealStoreHandlers(svc)
 	tpm := NewTPMPolicyHandlers(svc)
 	creds := NewCredentialHandlers(svc, nil)
+	caHandlers := NewCAHandlers(svc, nil)
 
 	r := chi.NewRouter()
 	r.Use(func(next http.Handler) http.Handler {
@@ -169,6 +173,9 @@ func platformScopeRouter(t *testing.T, svc *xkms.XKMSService, identity *auth.Ide
 	r.Get("/tenants/{tenantID}/tpm/vtpm", tpm.VTPMStatusHandler)
 	r.Post("/tenants/{tenantID}/tpm/vtpm/start", tpm.VTPMStartHandler)
 	r.Post("/tenants/{tenantID}/tpm/vtpm/stop", tpm.VTPMStopHandler)
+
+	r.Get("/ca/offline/requests", caHandlers.HandleOfflineSigningRequests)
+	r.Post("/ca/offline/import", caHandlers.HandleImportIssuedCA)
 	return r
 }
 

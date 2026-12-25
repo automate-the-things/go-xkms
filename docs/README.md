@@ -33,9 +33,10 @@ code, and change the folder in the same commit that changes the behavior.
 | [fido2-ctap2](fido2-ctap2/) | The canonical FIDO2 CTAP2 implementation |
 | [frost-threshold-signing](frost-threshold-signing/) | RFC 9591 FROST threshold signing (`-tags frost`) — trusted-dealer keygen, the explicit round API, and why the CLI's local path and the REST/gRPC/MCP network surface are independent |
 | [host-embedding](host-embedding/) | Mounting the `xkms` ServiceModule in a qrdb-embedding host: the host supplies dependencies (qrdb client, barrier registry, PIN backend, sealer, CA config, PCR reader), `pkg/compose` builds the Password Manager, SSH, CA, platform store, credential and policy stores through the same path as `xkmsd`, and the barrier routes stay the host's unless it opts in |
+| [hsm-device-protocol](hsm-device-protocol/) | An HSM device as an ordinary xkmsd node: the existing service API over mTLS on a direct-attached or network link, the required client certificate mode, the linux/arm64 headless build, and the seams to trusted-imx95 and go-trusted-platform |
 | [init-ceremony](init-ceremony/) | `xkmsd init` — the single-administrator bootstrap: CA artifacts, the node's first boot and the administrator's login factors |
 | [key-management](key-management/) | Key lifecycle, key providers, symmetric and asymmetric operations |
-| [luks](luks/) | The single LUKS implementation in the stack: FIPS-aware volume lifecycle (`Manager`/`Executor`, `LibExecutor` on `go-luks2`) and TPM 2.0 passphrase sealing (`TPMSealer`, configurable Platform-SRK/Shared-SRK parent). `xkey` consumes it through `sdk/go/luks`; its desktop-specific glue is documented separately in `xkey/docs/luks/` |
+| [luks](luks/) | The single LUKS implementation in the stack: FIPS-aware volume lifecycle (`Manager`/`Executor`, `LibExecutor` on `go-luks2`) and TPM 2.0 passphrase sealing (`TPMSealer`, configurable Platform-SRK/Shared-SRK parent). `xkey` consumes it through `sdk/go/luks`; its desktop-specific glue is documented separately in `go-xkey/docs/luks/` |
 | [multi-tenancy](multi-tenancy/) | Per-tenant isolation, tenant barriers, tenant-scoped keys |
 | [observability](observability/) | Prometheus instrumentation — operation counters/histograms, backend health, keys/certs totals, connection tracking |
 | [oidc-credentials](oidc-credentials/) | Server-side OIDC credentials: named OAuth/OIDC logins on the tenant barrier, tenant-shared or personal, kept fresh by a leader-elected scheduler; rotating refresh tokens under a per-credential lock with compare-and-swap; device-flow and import logins; `GetAccessToken` by reference and the codex `chatgptAuthTokens` projection — alongside xkey's unchanged local OIDC on the shared `pkg/oidc` core |
@@ -63,7 +64,7 @@ code, and change the folder in the same commit that changes the behavior.
 | [webauthn](webauthn/) | The canonical WebAuthn relying party |
 | [xkmsd-configuration](xkmsd-configuration/) | How the daemon resolves its configuration: defaults, file, `XKMS_*` environment, flags, and the listeners that consume the result |
 
-xkey has its own feature folders under [xkey/docs/](../xkey/docs/).
+xkey has its own feature folders under [go-xkey/docs/](https://github.com/automate-the-things/go-xkey/tree/main/docs).
 
 Two files are worth reading before the rest, because the other folders
 cross-reference them instead of repeating them:
@@ -73,6 +74,18 @@ cross-reference them instead of repeating them:
   as-shipped port-conflict table.
 - [`key-management/cli.md`](key-management/cli.md) §"Global flags" — the
   `xkmsctl` flags every command group inherits.
+
+## Upgrading
+
+Steps for a release with a **BREAKING** changelog entry. Each links the
+feature folder that holds the full migration note.
+
+- **tpm-policies: live PCR re-capture removed** (#2184). A policy with a pcr
+  condition is updated one branch at a time from a signed CoRIM, and
+  `Service.UpdatePolicy` is gone: configure the reference signer, then replace
+  `tpm policy update <name>` with `--branch` and `--reference-values`, and
+  `UpdatePolicy` with `UpdateBranch` or `ReapprovePolicy`. See
+  [tpm-policies/user.md](tpm-policies/user.md#migrating-from-live-re-capture).
 
 Everything below this section predates the feature-folder convention. It is
 **unconverted debt, not a precedent**.
@@ -107,7 +120,7 @@ folder wins.
 | [piv-smartcard](piv-smartcard/) | `piv/README.md`, `piv/certificate-storage-architecture.md`, `piv/tpm2-nv-storage.md` — **absorbed and deleted** (go-xkms#1433): output formats, CA profiles, key-generator resolution, the storage interface, TPM2 NV mapping and the PKCS#11 CKA_ID mapping moved to [`piv-smartcard/engineering.md`](piv-smartcard/engineering.md) and [`api.md`](piv-smartcard/api.md); the pre-implementation storage design (fixed NV indices, file layout, metrics) and the unverified xkey CLI examples were dropped, and the feature folder's own `GetNVIndex` claims were corrected |
 | [auth-factors](auth-factors/) | `auth/factors.md`, `auth/layering.md` — **absorbed and deleted** (go-xkms#1433): the `auth factor` / `auth login` CLI and the SDK login plane moved to [`auth-factors/cli.md`](auth-factors/cli.md) and [`api.md`](auth-factors/api.md); the layering split is in [`rbac/`](rbac/), [`init-ceremony/`](init-ceremony/) and [`certificate-authority/`](certificate-authority/); the obsolete qrdb registry sample and wrong CLI flags were dropped; `configuration/auth.md` (client-side mTLS flags and PKCS#11 client certificates) — **absorbed and deleted** (go-xkms#1433); see the [xkmsd-configuration](xkmsd-configuration/) row |
 | [pin-management](pin-management/) | `pin/` — **absorbed and deleted** (go-xkms#1433): the `PlatformAuthProvider` contract and the TPM2 backend's PIN-length, auth-failure, lockout-error and FIDO2-hash behaviour moved to [`pin-management/engineering.md`](pin-management/engineering.md); its software backend, `HashConfig`, `PINRecord`, PIN service and sentinel list are go-qrdb's and were dropped; `architecture/pin-architecture.md` — **absorbed and deleted** (go-xkms#1433): its `PINCoordinator`/`pkg/pin` design has no code and was dropped; the real `UnifiedPIN` FIDO2 link is noted in [`pin-management/architecture.md`](pin-management/architecture.md); `seal/pin.md` — **absorbed and deleted** (go-xkms#1433): its Platform SRK enrollment, auth-readiness and dictionary-attack facts moved to [`pin-management/engineering.md`](pin-management/engineering.md); its software backend, hashing and `pkg/pin` API were go-qrdb's or no longer exist |
-| [sealing-and-barrier](sealing-and-barrier/) | `seal/README.md`, `seal/api.md`, `seal/pcr-policies.md` — **absorbed and deleted** (go-xkms#1433): the `PlatformSealer` contract moved to [`sealing-and-barrier/engineering.md`](sealing-and-barrier/engineering.md); the barrier internals, Shamir, recovery and the `/api/v1/barrier/*` routes are go-qrdb's, and named PCR policies are [`tpm-policies/`](tpm-policies/). `seal/barrier.md` — **absorbed and deleted** (go-xkms#707): its layered LUKS+barrier architecture, the `pkg/storage/luks.Backend` gate, and barrier auto-unseal content are now covered by [`../xkey/docs/luks/architecture.md`](../xkey/docs/luks/architecture.md) §"The gate: `pkg/storage/luks.Backend`", [`../xkey/docs/seal/`](../xkey/docs/seal/) (policy-based barrier auto-unseal), [`../xkey/docs/setup-wizard/`](../xkey/docs/setup-wizard/) (the GUI's separate LUKS-volume TPM auto-unseal, `BarrierAutoUnsealBlobID`), and [`../xkey/docs/password/`](../xkey/docs/password/) (static-password-behind-the-barrier layering) — re-verified against all four for this pass; `architecture/barrier-integration.md` — **absorbed and deleted** (go-xkms#1433): `BarrierConfig` and the strategy constructors moved to [`sealing-and-barrier/engineering.md`](sealing-and-barrier/engineering.md); the epoch/storage barrier internals and the barrier servicer table are go-quicraft's and go-qrdb's, and its claim that an omitted `PreferenceOrder` falls back to a default was false; `sealed-storage/` — **absorbed and deleted** (go-xkms#1433): the `pkg/storage/sealed` decorator moved to [`sealing-and-barrier/engineering.md`](sealing-and-barrier/engineering.md); its passthrough `Scan`, eight-sealer table and constructor examples did not match the code and were dropped |
+| [sealing-and-barrier](sealing-and-barrier/) | `seal/README.md`, `seal/api.md`, `seal/pcr-policies.md` — **absorbed and deleted** (go-xkms#1433): the `PlatformSealer` contract moved to [`sealing-and-barrier/engineering.md`](sealing-and-barrier/engineering.md); the barrier internals, Shamir, recovery and the `/api/v1/barrier/*` routes are go-qrdb's, and named PCR policies are [`tpm-policies/`](tpm-policies/). `seal/barrier.md` — **absorbed and deleted** (go-xkms#707): its layered LUKS+barrier architecture, the `pkg/storage/luks.Backend` gate, and barrier auto-unseal content are now covered by [`go-xkey/docs/luks/architecture.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/luks/architecture.md) §"The gate: `pkg/storage/luks.Backend`", [`go-xkey/docs/seal/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/seal) (policy-based barrier auto-unseal), [`go-xkey/docs/setup-wizard/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/setup-wizard) (the GUI's separate LUKS-volume TPM auto-unseal, `BarrierAutoUnsealBlobID`), and [`go-xkey/docs/password/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/password) (static-password-behind-the-barrier layering) — re-verified against all four for this pass; `architecture/barrier-integration.md` — **absorbed and deleted** (go-xkms#1433): `BarrierConfig` and the strategy constructors moved to [`sealing-and-barrier/engineering.md`](sealing-and-barrier/engineering.md); the epoch/storage barrier internals and the barrier servicer table are go-quicraft's and go-qrdb's, and its claim that an omitted `PreferenceOrder` falls back to a default was false; `sealed-storage/` — **absorbed and deleted** (go-xkms#1433): the `pkg/storage/sealed` decorator moved to [`sealing-and-barrier/engineering.md`](sealing-and-barrier/engineering.md); its passthrough `Scan`, eight-sealer table and constructor examples did not match the code and were dropped |
 | [init-ceremony](init-ceremony/) | `init/ceremony.md`, `init/roles.md`, `init/threshold.md`, `init/README.md`, `auth/bootstrap.md` — **deleted**; the M-of-N officer ceremony they described was removed (go-qrdb holder/quorum model) |
 | [backend-credentials](backend-credentials/) | `init/credentials.md` — **absorbed and deleted** (go-xkms#1450). It had been filed as cross-cutting, but it documents one feature. Its per-strategy `credentials.<strategy>.*` config blocks, `CredentialSealer` interface, `Enter User PIN:` prompt and `storage.backend: qrdb` precondition never matched the code, and it presented `pkcs11`, `vault` and `passphrase` as working when `xkmsd` refuses all three at startup |
 | [multi-tenancy](multi-tenancy/) | `architecture/multi-tenant.md` — **absorbed and deleted** (go-xkms#1433): the `pkg/api/tenantgate` decision and its per-transport mapping moved to [`multi-tenancy/engineering.md`](multi-tenancy/engineering.md); its `staticpw` tenant DAO factory, `BuildTenantInfra`, `BarrierRegistryAccessor` and OU-based tenant extraction do not exist and were dropped; `seal/tenant-barriers.md` — **absorbed and deleted** (go-xkms#1433): its default volume-pool path moved to [`multi-tenancy/engineering.md`](multi-tenancy/engineering.md); its `BarrierRegistry`/`TenantBarrier` tables are go-qrdb's, and `TenantBarrierConfig` is read by nothing; `acme/multi-tenancy.md` — **absorbed and deleted** (go-xkms#1433): its ACME tenant CA hierarchy and admin routes went to [`acme-issuance/`](acme-issuance/engineering.md#acme-tenant-ca-hierarchy) |
@@ -120,14 +133,14 @@ folder wins.
 | [luks](luks/) | — |
 | [signing](signing/) | `verification/` — **absorbed and deleted** (its `ChecksumProvider` was never wired to a live verifier; superseded by `types.ChecksumProvider`) |
 | [ssh-agent-sessions](ssh-agent-sessions/) | — (new surface; supersedes nothing) |
-| [ssh-keys](ssh-keys/), [ssh-sessions](ssh-sessions/) | `ssh/README.md` — **absorbed and deleted** (go-xkms#1433), together with [ssh-agent-sessions](ssh-agent-sessions/) and [`../xkey/docs/ssh/`](../xkey/docs/ssh/): the cross-transport error table moved to [`ssh-keys/engineering.md`](ssh-keys/engineering.md), and the console wire protocol and host-key policy to [`ssh-sessions/engineering.md`](ssh-sessions/engineering.md); its MCP `wire.Code` column and GUI badge notes were not re-verified and were dropped |
+| [ssh-keys](ssh-keys/), [ssh-sessions](ssh-sessions/) | `ssh/README.md` — **absorbed and deleted** (go-xkms#1433), together with [ssh-agent-sessions](ssh-agent-sessions/) and [`go-xkey/docs/ssh/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/ssh): the cross-transport error table moved to [`ssh-keys/engineering.md`](ssh-keys/engineering.md), and the console wire protocol and host-key policy to [`ssh-sessions/engineering.md`](ssh-sessions/engineering.md); its MCP `wire.Code` column and GUI badge notes were not re-verified and were dropped |
 | [user-onboarding](user-onboarding/) | — (new surface; supersedes nothing) |
 | [host-embedding](host-embedding/) | `architecture/server-architecture.md` §"Unified API Server" — **absorbed and deleted** (go-xkms#1433): module registration on each transport, unified-server TLS and the composition roots moved to [`host-embedding/engineering.md`](host-embedding/engineering.md); its service-layer types (`KeyManager`, `BackendRegistry`), per-transport servers and route/RPC listings no longer exist and were dropped. `architecture/correlation-ids.md` — **absorbed and deleted** (go-xkms#1433): ID generation and middleware placement moved there; its context-logging adapter, log field name and benchmark figures were dropped |
 | [xkmsd-configuration](xkmsd-configuration/) | `architecture/server-architecture.md` §"Configuration Management" — **absorbed and deleted** (go-xkms#1433): the network-serving requirement moved to [`xkmsd-configuration/engineering.md`](xkmsd-configuration/engineering.md); its YAML example and `XKMS_REST_ADDRESS`-style names never existed; `configuration/auth.md` — **absorbed and deleted** (go-xkms#1433): `auth.type`, `tls.client_auth` and the client-CA pool are in [`xkmsd-configuration/engineering.md`](xkmsd-configuration/engineering.md#authentication-and-client-certificate-settings), the storeless mTLS identity and admin cert binding in [rbac](rbac/), client flags in [auth-factors](auth-factors/); its adaptive authenticator, OIDC `auth.type`, `watch_cert_files` reload and certificate workflow (`xkmsctl key create`, `cert create --is-ca`, …) do not exist and were dropped |
 | [clustering](clustering/) | `cluster/` (`cluster/README.md`, `cluster/ca-key-custody.md`) — **absorbed and deleted**. The legacy `README.md`'s `/api/v1/cluster/*` REST routes and `admin:add_member`/`admin:remove_member` permissions described a proxy plane that was since deleted; `ca-key-custody.md` is retained as a companion deep-dive, now [`clustering/ca-key-custody.md`](clustering/ca-key-custody.md), linked from [`clustering/architecture.md`](clustering/architecture.md). A separate `docs/cluster/` five-file folder landed briefly (go-xkms#847, the read-only REST cluster status/membership surface for the web console) and duplicated this one; it was merged into `clustering/` in the same pass rather than kept as two folders for one feature. |
 | [rbac](rbac/) | `architecture/rbac.md` — **absorbed and deleted** (go-xkms#1433): every true claim was already in the folder; its `storage.backend: "qrdb"` precondition, `ssh:use` permission and audit-chain claim no longer match the code and were dropped; `configuration/auth.md` (storeless mTLS identity, public methods, admin cert binding) — **absorbed and deleted** (go-xkms#1433); see the [xkmsd-configuration](xkmsd-configuration/) row |
 | [datastore](datastore/) | `storage/README.md` — **absorbed and deleted** (go-xkms#1433): `pkg/storage.OpenEngine`'s engine kinds and errors moved to [`datastore/engineering.md`](datastore/engineering.md), and xkmsctl's `--storage-path`/`XKMS_STORAGE_PATH` to [`datastore/cli.md`](datastore/cli.md). Its `storage:` config block, `~/.xkms/data` default, performance table and provider build tags match no code and were dropped; its `objstore` backend is not reachable through `xkmsd`'s own datastore. Also supersedes this repo's own now-deleted `storage-engines/` folder (go-xkms#1345): the old per-subsystem `storage.backend` (file/pebble/memory as private, unreplicated alternatives to `qrdb`) was replaced by one global, always-qrdb-backed `datastore.engine`/`datastore.mode`. `architecture/storage.md`, `architecture/dao-integration.md`, `architecture/dao-storage.md`, `architecture/objstore-integration.md` — **absorbed and deleted** (go-xkms#1433): guarded writes, the KV adapter and the entity layer moved to [`datastore/engineering.md`](datastore/engineering.md); their store lists, `UnitOfWork`, `TenantDAOFactory`, `storage.backend` config, old `Scan` signature, performance table and S3/Azure/GCS examples do not match the code and were dropped |
-| [web-console](web-console/) | `web/` (`README.md`, `parity.md`, `running.md`, `screens.md`, `testing.md`) — **absorbed and deleted** (go-xkms#1433), each claim re-verified against the code: the `ui:`/`cors:`/`auth.piv_login:`/`auth.session:` keys went to [`web-console/user.md`](web-console/user.md), the per-entry RBAC/capability gates and signed-out routes to [`web-console/api.md`](web-console/api.md), the Playwright tier internals and the native-`<dialog>` modal to [`web-console/engineering.md`](web-console/engineering.md). Dropped: the Barrier & Seal, Audit, Custodians, Shares and Init Ceremony screens, the `#/policies` route and `ssh:use` gate, the barrier/audit live spec and the `/health` readiness wait — none exist in `web/app` or `test/integration/web` |
+| [web-console](web-console/) | `web/` (`README.md`, `parity.md`, `running.md`, `screens.md`, `testing.md`) — **absorbed and deleted** (go-xkms#1433), each claim re-verified against the code: the `ui:`/`cors:`/`auth.piv_login:`/`auth.session:` keys went to [`web-console/user.md`](web-console/user.md), the per-entry RBAC/capability gates and signed-out routes to [`web-console/api.md`](web-console/api.md), the Playwright tier internals and the native-`<dialog>` modal to [`web-console/engineering.md`](web-console/engineering.md). Dropped: the Barrier & Seal, Audit, Custodians, Shares and Init Ceremony screens, the `#/policies` route and `ssh:use` gate, the barrier/audit live spec and the `/health` readiness wait — none exist in [`web/app`](https://github.com/automate-the-things/xkms-console/tree/main/web/app) or [`test/integration/web`](https://github.com/automate-the-things/xkms-console/tree/main/test/integration/web) (now in xkms-console) |
 
 Several of these need a note rather than a row:
 
@@ -162,18 +175,18 @@ Several of these need a note rather than a row:
 - **`cli/barrier.md` — deleted**: `xkmsctl barrier` was removed (go-qrdb owns the barrier surface).
 - **`cli/trust-platform.md` — absorbed and deleted** (this pass). It split
   three ways, across two modules: the `xkey browser launch` section (NSS
-  `cert9.db` via `xkey/pkg/nssdb`, Firefox `policies.json` overlay) is
+  `cert9.db` via `go-xkey/pkg/nssdb`, Firefox `policies.json` overlay) is
   covered by
-  [`../xkey/docs/browser-trust-injection/`](../xkey/docs/browser-trust-injection/)
+  [`go-xkey/docs/browser-trust-injection/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/browser-trust-injection)
   (`cli.md`'s `xkey browser launch` section, `user.md`'s `~/.pki/nssdb` and
   shared-mode-Firefox notes); the `xkey trust bootstrap` walkthrough by
   [`trust-bootstrap/`](trust-bootstrap/); and the `xkey trust fetch <url>
   --spki-pin`/`xkey trust import-platform <host:port> --spki-pin`
   walkthrough, the "Security model" three-path table, the "out-of-band"
   SPKI-pin sourcing guidance, and the WebAuthn-login handoff, by
-  [`../xkey/docs/platform-trust/`](../xkey/docs/platform-trust/) — `cli.md`
+  [`go-xkey/docs/platform-trust/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/platform-trust) — `cli.md`
   now documents `fetch`/`import-platform` (defined in the separate file
-  `xkey/cmd/xkey/cmd/trust_fetch.go`, verified against
+  `go-xkey/cmd/xkey/cmd/trust_fetch.go`, verified against
   `trust_fetch_test.go`'s flag-name assertions) alongside the rest of the
   `trust` group, `user.md` carries the out-of-band sourcing guidance and a
   pointer to `headless-webauthn/user.md` for the login handoff, and
@@ -233,7 +246,7 @@ module) by the time they were re-verified for this pass.
 | Web console | [`web-console/`](web-console/) |
 | Clustering | [`clustering/`](clustering/) |
 | RBAC | [`rbac/`](rbac/) |
-| Browser trust injection | [`../xkey/docs/browser-trust-injection/`](../xkey/docs/browser-trust-injection/) — converted, but in the xkey module; see the note below |
+| Browser trust injection | [`go-xkey/docs/browser-trust-injection/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/browser-trust-injection) — converted, but in the xkey module; see the note below |
 | LUKS | [`luks/`](luks/) |
 | Datastore | [`datastore/`](datastore/) |
 | Backend credentials (found missing by the 2026-10-11 audit, go-xkms#1450) | [`backend-credentials/`](backend-credentials/) |
@@ -251,8 +264,8 @@ module) by the time they were re-verified for this pass.
 
 Browser trust injection is converted, but the code and its folder live in the
 xkey module, not here — see
-[`../xkey/docs/browser-trust-injection/`](../xkey/docs/browser-trust-injection/)
-and the superseded-path row in `xkey/docs/README.md`. That folder also
+[`go-xkey/docs/browser-trust-injection/`](https://github.com/automate-the-things/go-xkey/tree/main/docs/browser-trust-injection)
+and the superseded-path row in `go-xkey/docs/README.md`. That folder also
 covers `xkey browser launch`'s NSS `cert9.db` and Firefox `policies.json`
 mechanics — one of the three pieces `cli/trust-platform.md` (deleted this
 pass) split into; see the "absorbed and deleted" note above (§"Legacy paths
@@ -319,11 +332,11 @@ Converted to a feature folder — see [Feature documentation](#feature-documenta
 ### [Sealing and Barrier](sealing-and-barrier/)
 - [Architecture](sealing-and-barrier/architecture.md) - qrdb owns the barrier and StrategyRegistry; xkms owns every hardware/cloud strategy
 
-### [Usage](../xkey/docs/usage/)
-CLI usage guides and tutorials have moved to [xkey/docs/usage/](../xkey/docs/usage/README.md).
+### [Usage](https://github.com/automate-the-things/go-xkey/tree/main/docs/usage)
+CLI usage guides and tutorials have moved to [go-xkey/docs/usage/](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/README.md).
 
-### [xKey Application](../xkey/docs/)
-xKey is the desktop GUI and CLI application built on go-xkms. All xKey documentation (setup wizard, auto-unseal, FIDO2 daemon, enterprise mode, password management, etc.) lives in [xkey/docs/](../xkey/docs/README.md).
+### [xKey Application](https://github.com/automate-the-things/go-xkey/tree/main/docs)
+xKey is the desktop GUI and CLI application built on go-xkms. All xKey documentation (setup wizard, auto-unseal, FIDO2 daemon, enterprise mode, password management, etc.) lives in [go-xkey/docs/](https://github.com/automate-the-things/go-xkey/blob/main/docs/README.md).
 
 ### [Testing](testing/)
 Testing documentation and best practices:
@@ -410,7 +423,7 @@ resp, _ := client.GenerateKey(ctx, &xkms.GenerateKeyRequest{
 })
 ```
 
-See the [Getting Started](../xkey/docs/usage/getting-started.md) guide for all initialization patterns.
+See the [Getting Started](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md) guide for all initialization patterns.
 
 ## Key Features
 
@@ -455,8 +468,7 @@ make integration-test
 
 There is no `CONTRIBUTING.md` yet. The contribution guidelines currently live in
 the [Contributing section of the root README](../README.md#contributing), and the
-coding, testing, and documentation rules agents and contributors must follow are
-in [CLAUDE.md](../CLAUDE.md).
+development conventions are in [Development Documentation](development/README.md).
 
 ## License
 

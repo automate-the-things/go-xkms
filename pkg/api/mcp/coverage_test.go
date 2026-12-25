@@ -483,6 +483,7 @@ func TestHandler_DeleteKey_SearchSymmetricBackend(t *testing.T) {
 	genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
 	_, err := server.handleGenerateKey(context.Background(), genReq)
 	require.NoError(t, err)
+	withKeyPolicyStore(t)
 
 	t.Run("deletes key from symmetric backend without specifying backend", func(t *testing.T) {
 		params := DeleteKeyParams{

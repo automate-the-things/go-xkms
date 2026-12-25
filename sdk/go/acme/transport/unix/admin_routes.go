@@ -27,12 +27,12 @@ var adminEndpointRegistry = map[string]EndpointInfo{
 	endpointKey("admin.status", "stats"):  {Path: "/admin/stats", Method: http.MethodGet, RequiresBody: false},
 
 	// Certificate service
-	endpointKey("admin.certificate", "list"):   {Path: "/admin/certificates", Method: http.MethodGet, RequiresBody: false},
+	endpointKey("admin.certificate", "list"):   {Path: "/admin/certificates", Method: http.MethodGet, RequiresBody: false, Query: transport.CertificateListQuery},
 	endpointKey("admin.certificate", "get"):    {Path: "/admin/certificates/{serial}", Method: http.MethodGet, RequiresBody: false},
 	endpointKey("admin.certificate", "revoke"): {Path: "/admin/certificates/{serial}/revoke", Method: http.MethodPost, RequiresBody: true},
 
 	// Account service
-	endpointKey("admin.account", "list"):    {Path: "/admin/accounts", Method: http.MethodGet, RequiresBody: false},
+	endpointKey("admin.account", "list"):    {Path: "/admin/accounts", Method: http.MethodGet, RequiresBody: false, Query: transport.AccountListQuery},
 	endpointKey("admin.account", "get"):     {Path: "/admin/accounts/{accountId}", Method: http.MethodGet, RequiresBody: false},
 	endpointKey("admin.account", "disable"): {Path: "/admin/accounts/{accountId}", Method: http.MethodDelete, RequiresBody: false},
 
@@ -65,8 +65,8 @@ var adminEndpointRegistry = map[string]EndpointInfo{
 	endpointKey("admin.user", "delete"): {Path: "/api/v1/tenants/{tenantId}/users/{userId}", Method: http.MethodDelete, RequiresBody: false},
 
 	// Order service (admin)
-	endpointKey("admin.order", "list"): {Path: "/admin/orders", Method: http.MethodGet, RequiresBody: false},
-	endpointKey("admin.order", "get"):  {Path: "/admin/orders/{orderId}", Method: http.MethodGet, RequiresBody: false},
+	endpointKey("admin.order", "list"): {Path: "/admin/orders", Method: http.MethodGet, RequiresBody: false, Query: transport.OrderListQuery},
+	endpointKey("admin.order", "get"):  {Path: "/admin/orders/{orderId}", Method: http.MethodGet, RequiresBody: false, Query: transport.OrderGetQuery},
 
 	// Tenant CA service
 	endpointKey("admin.tenant.ca", "createRootCA"):               {Path: "/api/v1/tenants/{tenantId}/root-ca", Method: http.MethodPost, RequiresBody: true},
@@ -74,7 +74,7 @@ var adminEndpointRegistry = map[string]EndpointInfo{
 	endpointKey("admin.tenant.ca", "createIntermediateCA"):       {Path: "/api/v1/tenants/{tenantId}/intermediate-cas", Method: http.MethodPost, RequiresBody: true},
 	endpointKey("admin.tenant.ca", "listIntermediateCAs"):        {Path: "/api/v1/tenants/{tenantId}/intermediate-cas", Method: http.MethodGet, RequiresBody: false},
 	endpointKey("admin.tenant.ca", "getIntermediateCA"):          {Path: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", Method: http.MethodGet, RequiresBody: false},
-	endpointKey("admin.tenant.ca", "updateIntermediateCAStatus"): {Path: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", Method: http.MethodPut, RequiresBody: true},
+	endpointKey("admin.tenant.ca", "updateIntermediateCAStatus"): {Path: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", Method: http.MethodPut, RequiresBody: true},
 }
 
 func init() {

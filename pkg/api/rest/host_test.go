@@ -28,6 +28,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -210,6 +211,22 @@ func TestWebAuthnConfigFromXKMS_Defaults(t *testing.T) {
 	assert.Equal(t, []string{"https://example.com"}, cfg.RPOrigins, "origin derived from RPID")
 }
 
+func TestWebAuthnConfigFromXKMS_TenantHosts(t *testing.T) {
+	hosts := map[string]string{"b.example.com": "tenant-b"}
+	cfg := WebAuthnConfigFromXKMS(&config.WebAuthnConfig{
+		RPID:        "example.com",
+		RPOrigins:   []string{"https://example.com", "https://b.example.com"},
+		TenantHosts: hosts,
+	})
+	require.NotNil(t, cfg)
+	assert.Equal(t, hosts, cfg.TenantHosts, "tenant_hosts reaches the relying-party config")
+	for _, host := range []string{"b.example.com", "b.example.com:443"} {
+		tenant, ok := cfg.TenantForHost(host)
+		assert.True(t, ok, host)
+		assert.Equal(t, "tenant-b", tenant, host)
+	}
+}
+
 func TestWebAuthnConfigFromXKMS_Nil(t *testing.T) {
 	assert.Nil(t, WebAuthnConfigFromXKMS(nil))
 }
@@ -238,6 +255,7 @@ func TestNewHostServer_MinimalSuccess(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "test",
 	}))
@@ -265,6 +283,7 @@ func TestNewHostServer_WebAuthnServesRealCeremony(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "test",
 	}))
@@ -308,6 +327,7 @@ func TestNewHostServer_AuthenticateHTTP(t *testing.T) {
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"test": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "test",
 	}))

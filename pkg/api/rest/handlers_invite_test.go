@@ -30,6 +30,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	xkmstransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/invitetest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
@@ -60,6 +61,7 @@ func setupInviteHandlerTest(t *testing.T) *inviteHandlerFixture {
 
 	xkms.Reset()
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"mem": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "mem",
 	}))
@@ -221,6 +223,7 @@ func TestHandleInviteBeginFIDO2_Success(t *testing.T) {
 func TestHandleInviteBeginFIDO2_NoWebAuthnConfigured(t *testing.T) {
 	xkms.Reset()
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"mem": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "mem",
 	}))

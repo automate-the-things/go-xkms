@@ -131,7 +131,9 @@ finalization `ConfirmRegisteredDevice` (`registry.go:144`) re-reads the record
 and holds the recorded alias certificate's 273 to the reference it carries
 now, through `dice.VerifyApplicationReference`, so a reference changed after
 the challenge refuses the order under `ErrDeviceNotAuthorized`. A record with
-no reference leaves the application unchecked.
+no reference passes the challenge, but finalization refuses the possession
+request (`RegisteredApplicationReference`,
+`ErrPossessionApplicationEvidenceMismatch`), so ACME issuance needs one.
 
 The ACME client mints the request for a `dice` device:
 `AttestedKey.Format` selects it (`pkg/acme/client/tpm.go`), and
@@ -267,7 +269,8 @@ contract with the device firmware. `TestPossessionVector`
 `BuildPossessionCRI` writes exactly those bytes for the vector's key, claims
 set (ueid `01a1b2c3…90` and a measurement) and `b` = `00..1f`, and that the
 parser reads them back. `TestPossessionSigningVector` (`:147`) signs the
-template with the RFC 6979 A.2.5 key, deterministically, and pins the signature
+template with a P-256 key derived at test time from a fixed seed (no private
+key is held in the source), deterministically per RFC 6979, and pins the signature
 and the assembled request (`:61-63`). A device implementation that mints the
 template must reproduce the vector; never regenerate it.
 `TestPossessionExtensionCriticality` (`:189`) pins the criticality of both

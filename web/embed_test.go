@@ -17,10 +17,10 @@ package web
 
 import (
 	"io/fs"
-	"os"
 	"regexp"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 var scriptSrc = regexp.MustCompile(`<script[^>]+src="(?:\./|/)?([^"]+\.js)"`)
@@ -54,7 +54,7 @@ func TestEmbeddedBundleCarriesCAView(t *testing.T) {
 		"Your role cannot revoke certificates",
 	} {
 		if !strings.Contains(js, want) {
-			t.Errorf("embedded bundle lacks %q: rebuild with make build-web", want)
+			t.Errorf("embedded bundle lacks %q: refresh web/dist from "+ConsoleRepository, want)
 		}
 	}
 }
@@ -73,21 +73,27 @@ func TestEmbeddedBundleCarriesOverview(t *testing.T) {
 		"overview-health-title",
 	} {
 		if !strings.Contains(js, want) {
-			t.Errorf("embedded bundle lacks %q: rebuild with make build-web", want)
+			t.Errorf("embedded bundle lacks %q: refresh web/dist from "+ConsoleRepository, want)
 		}
 	}
 }
 
-func TestDesktopBundleMatchesDaemonBundle(t *testing.T) {
-	daemon, err := os.ReadFile("dist/index.html")
-	if err != nil {
-		t.Fatalf("read daemon index.html: %v", err)
+// TestAssetsWithoutIndexReportsTheConsoleRepository pins the no-artifact
+// path: a dist tree without index.html embeds no console, and the message
+// xkmsd logs then names the repository the console is built in.
+func TestAssetsWithoutIndexReportsTheConsoleRepository(t *testing.T) {
+	empty := fstest.MapFS{"dist/assets/app.js": &fstest.MapFile{Data: []byte("x")}}
+	if fsys, ok := assetsFrom(empty); ok || fsys != nil {
+		t.Fatalf("assetsFrom(dist without index.html) = (%v, %v), want (nil, false)", fsys, ok)
 	}
-	desktop, err := os.ReadFile("desktop/frontend/dist/index.html")
-	if err != nil {
-		t.Fatalf("read desktop index.html: %v", err)
+	full := fstest.MapFS{"dist/index.html": &fstest.MapFile{Data: []byte("<html>")}}
+	if _, ok := assetsFrom(full); !ok {
+		t.Fatal("assetsFrom(dist with index.html) reported no console")
 	}
-	if string(daemon) != string(desktop) {
-		t.Error("web/desktop/frontend/dist differs from web/dist: rebuild with make build-web")
+	if !strings.Contains(MissingBundleMessage, "https://github.com/automate-the-things/xkms-console") {
+		t.Errorf("MissingBundleMessage does not name the console repository: %q", MissingBundleMessage)
+	}
+	if got := MissingBundle(); got != "" {
+		t.Errorf("MissingBundle() = %q with the committed web/dist, want \"\"", got)
 	}
 }

@@ -901,9 +901,11 @@ type IAKCertificateReader interface {
 //	tcgCA.SetTPM(tpmInstance)
 //
 //	// Enroll a device
-//	result, err := tcgCA.EnrollDevice(ctx, packedCSR, &ca.CertificateRequest{
+//	challenge, err := tcgCA.EnrollDevice(ctx, packedCSR, &ca.CertificateRequest{
 //	    Subject: ca.Subject{CommonName: "device-001"},
 //	})
+//	// The device runs TPM2_ActivateCredential on the challenge.
+//	result, err := tcgCA.CompleteDeviceEnrollment(ctx, challenge.EnrollmentID, activated, tenantID)
 type TCGCA interface {
 	TrustedCA
 
@@ -917,20 +919,33 @@ type TCGCA interface {
 	// Returns ErrNotInitialized if the CA has not been initialized.
 	// Returns ErrTCGInvalidPublicKey if ekPubKey is nil or unsupported.
 	// Returns ErrTCGInvalidIssuer if Signer is set without IssuerCert.
+	// Returns ErrTCGEKActivationRequired without a live activation token from
+	// CompleteEKActivation, and ErrTCGEKActivationMismatch for a token minted
+	// for another key or tenant: no EK is signed on its public key alone.
 	//
 	// Thread-safe: Yes
-	IssueEKCertificate(ctx context.Context, request *CertificateRequest, ekPubKey crypto.PublicKey) (*x509.Certificate, error)
+	IssueEKCertificate(ctx context.Context, request *CertificateRequest, ekPubKey crypto.PublicKey, activation string) (*x509.Certificate, error)
 
-	// IssueAKCertificate issues an Attestation Key certificate per TCG spec.
-	// AK certs use indefinite validity and DigitalSignature key usage with
-	// TCG policy OIDs for TPM residency and fixed attributes.
+	// BeginEKActivation returns a TPM2_MakeCredential challenge against
+	// ekPub for the activation key activationKeyPublic (a marshalled
+	// TPMT_PUBLIC). The device answers it with TPM2_ActivateCredential.
+	BeginEKActivation(ctx context.Context, tenantID string, ekPub crypto.PublicKey, activationKeyPublic []byte) (*EKActivationChallenge, error)
+
+	// CompleteEKActivation checks the secret the device recovered and returns
+	// the single-use token IssueEKCertificate requires. A challenge completes
+	// at most once.
+	CompleteEKActivation(ctx context.Context, challengeID string, activatedSecret []byte, tenantID string) (string, error)
+
+	// IssueAKCertificate is the direct Attestation Key certificate route and
+	// is refused: an AK certificate carries the TCG policy OIDs for TPM
+	// residency and fixed attributes, which a CA signs only after it proved
+	// TPM residency of the key (TCG TPM 2.0 Keys for Device Identity and
+	// Attestation v1.00 r12 §4). A bare public key is no such proof; the CA
+	// issues AK certificates through BeginAKActivation and
+	// CompleteAKActivation.
 	//
-	// If request.Signer and request.IssuerCert are set, uses them for signing
-	// (multi-tenant mode). Otherwise uses the CA's internal signer.
-	//
-	// Returns ErrNotInitialized if the CA has not been initialized.
-	// Returns ErrTCGInvalidPublicKey if pubKey is nil or unsupported.
-	// Returns ErrTCGInvalidIssuer if Signer is set without IssuerCert.
+	// Returns ErrNotInitialized if the CA has not been initialized, and
+	// ErrTCGAKResidencyRequired otherwise.
 	//
 	// Thread-safe: Yes
 	IssueAKCertificate(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey) (*x509.Certificate, error)
@@ -946,10 +961,12 @@ type TCGCA interface {
 	// Thread-safe: Yes
 	SignTCGCSRIDevID(ctx context.Context, tcgCSR *tpm2.TCG_CSR_IDEVID, request *CertificateRequest) (iakDER, idevidDER []byte, err error)
 
-	// EnrollDevice performs complete TCG enrollment: verifies the packed CSR,
-	// generates a MakeCredential challenge, and prepares certificates.
-	// The caller must complete the ActivateCredential challenge/response before
-	// delivering the certificates to the device.
+	// EnrollDevice is the challenge step of TCG enrollment: it verifies the
+	// packed CSR and its EK certificate chain, generates a MakeCredential
+	// challenge, and keeps the enrollment pending server-side. It returns the
+	// challenge and an enrollment id; no certificate and never the secret.
+	// The device activates the credential and completes the enrollment with
+	// CompleteDeviceEnrollment.
 	//
 	// Requires SetTPM() to have been called with a TrustedPlatformModule.
 	//
@@ -958,7 +975,19 @@ type TCGCA interface {
 	// Returns ErrTCGCSRUnmarshalFailed if the packed CSR is invalid.
 	//
 	// Thread-safe: Yes
-	EnrollDevice(ctx context.Context, packedCSR []byte, request *CertificateRequest) (*TCGEnrollmentResult, error)
+	EnrollDevice(ctx context.Context, packedCSR []byte, request *CertificateRequest) (*TCGEnrollmentChallenge, error)
+
+	// CompleteDeviceEnrollment issues the IAK and IDevID certificates of a
+	// pending enrollment once the device presents the secret
+	// TPM2_ActivateCredential recovered. The pending enrollment is single
+	// use: it is removed on every attempt.
+	//
+	// Returns ErrTCGActivationSecretRequired, ErrTCGEnrollmentNotFound,
+	// ErrTCGEnrollmentExpired or ErrTCGActivationSecretMismatch when the
+	// enrollment cannot complete.
+	//
+	// Thread-safe: Yes
+	CompleteDeviceEnrollment(ctx context.Context, enrollmentID string, activatedSecret []byte, tenantID string) (*TCGEnrollmentResult, error)
 
 	// SetTPM configures the TPM instance for enrollment operations requiring
 	// MakeCredentialWithExternalEK (server-side credential challenge).

@@ -25,9 +25,12 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmsmocks "github.com/jeremyhahn/go-xkms/pkg/xkms/mocks"
 	"github.com/stretchr/testify/assert"
@@ -76,12 +79,15 @@ func testTenantRegistry(t *testing.T) (*seal.BarrierRegistry, *xkms.XKMSService)
 
 	xkms.Reset()
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"mem": xkmsmocks.NewMockKeyStore()},
 		DefaultBackend: "mem",
 	}))
 	svc, err := xkms.Get()
 	require.NoError(t, err)
 	svc.SetTenantService(tenantSvc)
+	admins := testutil.NewFirstAdminUsers()
+	svc.SetFirstAdminUsers(func() xkms.FirstAdminUserService { return admins })
 	t.Cleanup(func() { xkms.Reset() })
 
 	return registry, svc
@@ -111,7 +117,10 @@ func setupTenantTestHandlers(t *testing.T) (*TenantHandlers, *chi.Mux) {
 // returns the HTTP response recorder.
 func createTenantViaAPI(t *testing.T, router *chi.Mux, id, name string) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := json.Marshal(createTenantRequest{ID: id, Name: name})
+	body, err := json.Marshal(createTenantRequest{
+		ID: id, Name: name,
+		AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
+	})
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -133,6 +142,50 @@ func TestCreateTenantHandler_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "acme-corp", resp.Tenant.ID)
 	assert.Equal(t, "Acme Corporation", resp.Tenant.Name)
+}
+
+// postTenant POSTs body as a tenant create and returns the recorder.
+func postTenant(t *testing.T, router *chi.Mux, body createTenantRequest) *httptest.ResponseRecorder {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	require.NoError(t, err)
+	req := httptest.NewRequest(http.MethodPost, "/tenants/", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	return rec
+}
+
+// TestCreateTenantHandler_FirstAdmin checks the create names its first admin:
+// a create without one, or naming its key twice, is refused with 400 and
+// leaves no tenant; the admin's certificate stands in for its fingerprint.
+func TestCreateTenantHandler_FirstAdmin(t *testing.T) {
+	fp := testutil.FirstAdminKeyFingerprint()
+	refused := map[string]createTenantRequest{
+		"no admin":        {ID: "t1", Name: "T1"},
+		"no username":     {ID: "t1", Name: "T1", AdminKeyFingerprint: fp},
+		"no key":          {ID: "t1", Name: "T1", AdminUsername: "alice"},
+		"fingerprint+pem": {ID: "t1", Name: "T1", AdminUsername: "alice", AdminKeyFingerprint: fp, AdminCertPEM: testutil.FirstAdminCertPEM()},
+		"pem not a cert":  {ID: "t1", Name: "T1", AdminUsername: "alice", AdminCertPEM: "not pem"},
+	}
+	for name, body := range refused {
+		t.Run(name, func(t *testing.T) {
+			_, router := setupTenantTestHandlers(t)
+			rec := postTenant(t, router, body)
+			assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+
+			get := httptest.NewRequest(http.MethodGet, "/tenants/t1", nil)
+			getRec := httptest.NewRecorder()
+			router.ServeHTTP(getRec, get)
+			assert.Equal(t, http.StatusNotFound, getRec.Code, "a refused create leaves no tenant")
+		})
+	}
+
+	t.Run("certificate", func(t *testing.T) {
+		_, router := setupTenantTestHandlers(t)
+		rec := postTenant(t, router, createTenantRequest{ID: "t1", Name: "T1", AdminUsername: "alice", AdminCertPEM: testutil.FirstAdminCertPEM()})
+		assert.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+	})
 }
 
 func TestCreateTenantHandler_InvalidRequest(t *testing.T) {
@@ -229,31 +282,122 @@ func TestListTenantsHandler_InvalidPageParam(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }
 
-// TestListTenantsHandler_StatusFilterRefused proves a status filter on the
-// tenant list answers 400 with the typed refusal, while the unfiltered list
-// still answers 200.
-func TestListTenantsHandler_StatusFilterRefused(t *testing.T) {
-	_, router := setupTenantTestHandlers(t)
+// TestListTenantsHandler_StatusFilter proves the tenant list filters on
+// go-qrdb's tenant status and answers 400 for a status go-qrdb does not know.
+func TestListTenantsHandler_StatusFilter(t *testing.T) {
+	handlers, router := setupTenantTestHandlers(t)
 	require.Equal(t, http.StatusCreated, createTenantViaAPI(t, router, "alpha-org", "Alpha Organization").Code)
+	require.Equal(t, http.StatusCreated, createTenantViaAPI(t, router, "beta-org", "Beta Organization").Code)
 
-	req := httptest.NewRequest(http.MethodGet, "/tenants/?status=active", nil)
+	listIDs := func(t *testing.T, status string) []string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/tenants/?status="+status, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var resp listTenantsResponse
+		require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
+		ids := make([]string, 0, len(resp.Tenants))
+		for i := range resp.Tenants {
+			ids = append(ids, resp.Tenants[i].ID)
+		}
+		return ids
+	}
+
+	// New tenants start active.
+	assert.Equal(t, []string{"alpha-org", "beta-org"}, listIDs(t, "active"))
+	assert.Empty(t, listIDs(t, "suspended"))
+
+	req := httptest.NewRequest(http.MethodGet, "/tenants/?status=deleted", nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
-
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
 	var errResp ErrorResponse
 	require.NoError(t, json.NewDecoder(rec.Body).Decode(&errResp))
-	assert.Contains(t, errResp.Error, "tenant status is not supported")
+	assert.Contains(t, errResp.Error, "invalid tenant status")
 
-	req = httptest.NewRequest(http.MethodGet, "/tenants/", nil)
-	rec = httptest.NewRecorder()
-	router.ServeHTTP(rec, req)
+	suspended := qrdbsdk.TenantStatusSuspended
+	_, err := handlers.xkmsService.TenantService().UpdateTenant(context.Background(), "beta-org", qrdbsdk.TenantPatch{Status: &suspended})
+	require.NoError(t, err)
+	assert.Equal(t, []string{"beta-org"}, listIDs(t, "suspended"))
+	assert.Equal(t, []string{"alpha-org"}, listIDs(t, "active"))
+}
 
-	assert.Equal(t, http.StatusOK, rec.Code)
-	var resp listTenantsResponse
-	require.NoError(t, json.NewDecoder(rec.Body).Decode(&resp))
-	require.Len(t, resp.Tenants, 1)
-	assert.Equal(t, "alpha-org", resp.Tenants[0].ID)
+// activeTenantRecords keeps an active CA record for every tenant, as the
+// hosted ACME CA does: a status moved in go-qrdb does not touch it.
+type activeTenantRecords struct{}
+
+func (activeTenantRecords) CreateTenantRecord(context.Context, string, string, *transport.TenantSettingsInfo) error {
+	return nil
+}
+
+func (activeTenantRecords) TenantRecord(context.Context, string) (*transport.TenantRecord, error) {
+	return &transport.TenantRecord{Status: transport.TenantStatusActive, CreatedBy: "record"}, nil
+}
+
+func (activeTenantRecords) PrepareTenantRelease(context.Context, string) func(context.Context) {
+	return func(context.Context) {}
+}
+
+func (activeTenantRecords) DeleteTenantRecord(context.Context, string) error { return nil }
+
+// TestTenantHandlers_BodyStatusIsQRDBStatus proves the create, get and list
+// bodies carry go-qrdb's tenant status, with and without a CA record, and
+// not the status the CA record keeps for itself.
+func TestTenantHandlers_BodyStatusIsQRDBStatus(t *testing.T) {
+	for name, records := range map[string]xkms.TenantRecords{
+		"no record":     nil,
+		"active record": activeTenantRecords{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handlers, router := setupTenantTestHandlers(t)
+			if records != nil {
+				handlers.xkmsService.SetTenantRecords(records)
+			}
+			created := createTenantViaAPI(t, router, "beta-org", "Beta Organization")
+			require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+
+			get := func(path string) []byte {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				return rec.Body.Bytes()
+			}
+			type body struct {
+				Status    string `json:"status"`
+				CreatedBy string `json:"created_by"`
+			}
+			one := func(raw []byte) body {
+				t.Helper()
+				var resp struct {
+					Tenant body `json:"tenant"`
+				}
+				require.NoError(t, json.Unmarshal(raw, &resp))
+				return resp.Tenant
+			}
+			assert.Equal(t, "active", one(created.Body.Bytes()).Status)
+
+			for _, status := range []qrdbsdk.TenantStatus{qrdbsdk.TenantStatusSuspended, qrdbsdk.TenantStatusDisabled} {
+				_, err := handlers.xkmsService.TenantService().UpdateTenant(context.Background(), "beta-org",
+					qrdbsdk.TenantPatch{Status: &status})
+				require.NoError(t, err)
+
+				got := one(get("/tenants/beta-org"))
+				assert.Equal(t, string(status), got.Status)
+				if records != nil {
+					assert.Equal(t, "record", got.CreatedBy, "the rest of the CA record stays inlined")
+				}
+
+				var list struct {
+					Tenants []body `json:"tenants"`
+				}
+				require.NoError(t, json.Unmarshal(get("/tenants/?status="+string(status)), &list))
+				require.Len(t, list.Tenants, 1)
+				assert.Equal(t, string(status), list.Tenants[0].Status)
+			}
+		})
+	}
 }
 
 func TestListTenantsHandler_WithTenants(t *testing.T) {

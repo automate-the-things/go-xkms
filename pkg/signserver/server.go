@@ -78,10 +78,19 @@ type Config struct {
 	// SocketMode is the socket file mode. Zero selects DefaultSocketMode.
 	SocketMode os.FileMode
 
-	// AllowedUIDs and AllowedGIDs are the only peers admitted. At least one
-	// entry across the two is required.
+	// AllowedUIDs and AllowedGIDs are the only peers admitted when
+	// PeerAdmission is nil: they build the exclusive
+	// unix.PeerCredentialPolicy (no implicit daemon uid or root). At least
+	// one entry across the two is required then.
 	AllowedUIDs []uint32
 	AllowedGIDs []uint32
+
+	// PeerAdmission is the qrdbsdk.Authorizer asked
+	// unix.PeerAdmissionResource:unix.PeerAdmissionAction for every
+	// connection, on the peer's identity (subject "uid:<uid>", auth method
+	// unix.PeerAuthMethod) -- a go-qrdb peer-credential Authorizer, for one.
+	// Optional; when set, AllowedUIDs and AllowedGIDs must be empty.
+	PeerAdmission qrdbsdk.Authorizer
 
 	// Backends are the key backends the server's key service uses, by name
 	// ("tpm2", "software", "pkcs11", a cloud KMS). Required.
@@ -103,6 +112,11 @@ type Config struct {
 
 	// Logger receives server logs. Nil selects slog.Default().
 	Logger *slog.Logger
+
+	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
+	// written to, supplied by the host. Required: New refuses a config
+	// without one rather than install a private sink the host cannot read.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
 }
 
 // Server is the node-local sign-only server.
@@ -141,6 +155,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		return nil, &Error{Op: "open token store", Err: err}
 	}
 	service.SetPKCS11StateStore(state)
+	service.SetKeyUseAuditLogger(cfg.KeyUseAudit)
 
 	client, err := embedded.New(service)
 	if err != nil {
@@ -157,9 +172,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	s.grpc, err = unix.NewGRPCServer(&unix.GRPCConfig{
 		SocketPath:         cfg.SocketPath,
 		SocketMode:         cfg.SocketMode,
-		ExclusivePeers:     true,
-		AllowedUIDs:        cfg.AllowedUIDs,
-		AllowedGIDs:        cfg.AllowedGIDs,
+		PeerAdmission:      peerAdmission(cfg),
 		XKMSService:        service,
 		Logger:             cfg.Logger,
 		UnaryInterceptors:  []grpc.UnaryServerInterceptor{policy.unary},
@@ -176,7 +189,9 @@ func validateConfig(cfg *Config) (map[string]map[string]struct{}, error) {
 	switch {
 	case cfg.SocketPath == "":
 		return nil, &Error{Op: "config", Err: ErrSocketPathRequired}
-	case len(cfg.AllowedUIDs) == 0 && len(cfg.AllowedGIDs) == 0:
+	case cfg.PeerAdmission != nil && (len(cfg.AllowedUIDs) > 0 || len(cfg.AllowedGIDs) > 0):
+		return nil, &Error{Op: "config", Err: ErrPeerAdmissionConflict}
+	case cfg.PeerAdmission == nil && len(cfg.AllowedUIDs) == 0 && len(cfg.AllowedGIDs) == 0:
 		return nil, &Error{Op: "config", Err: ErrNoAllowedPeers}
 	case len(cfg.Backends) == 0:
 		return nil, &Error{Op: "config", Err: ErrBackendsRequired}
@@ -184,6 +199,8 @@ func validateConfig(cfg *Config) (map[string]map[string]struct{}, error) {
 		return nil, &Error{Op: "config", Err: ErrStateStorageRequired}
 	case len(cfg.Slots) == 0:
 		return nil, &Error{Op: "config", Err: ErrSlotsRequired}
+	case cfg.KeyUseAudit == nil:
+		return nil, &Error{Op: "config", Err: xkms.ErrKeyUseAuditNotConfigured}
 	}
 	if cfg.SocketMode == 0 {
 		cfg.SocketMode = DefaultSocketMode
@@ -204,6 +221,16 @@ func validateConfig(cfg *Config) (map[string]map[string]struct{}, error) {
 		slots[slot.Token] = labels
 	}
 	return slots, nil
+}
+
+// peerAdmission returns the Authorizer that admits the server's peers:
+// cfg.PeerAdmission, else the exclusive peer-credential policy of
+// cfg.AllowedUIDs and cfg.AllowedGIDs.
+func peerAdmission(cfg Config) qrdbsdk.Authorizer {
+	if cfg.PeerAdmission != nil {
+		return cfg.PeerAdmission
+	}
+	return unix.NewExclusivePeerCredentialPolicy(cfg.AllowedUIDs, cfg.AllowedGIDs)
 }
 
 // validateSlot refuses a slot that cannot be served.

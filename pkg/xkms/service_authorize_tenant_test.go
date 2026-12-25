@@ -90,13 +90,19 @@ func TestAuthorizeTenant_DisabledAllowsAndNilIdentityRefused(t *testing.T) {
 	ctx := auth.WithIdentity(context.Background(), id)
 	target := &targetRecorder{err: errors.New("x")}
 
+	// RBAC disabled admits the caller's own tenant, but a foreign tenant
+	// is still the target authorizer's decision, refused without one.
 	off := &XKMSService{}
 	off.SetAuthorizer(auth.NewAuthorizer(nil))
+	assert.NoError(t, off.authorizeTenant(ctx, id, "tenant-a", "users", "invite"))
 	off.SetTenantTargetAuthorizer(target)
-	assert.NoError(t, off.authorizeTenant(ctx, id, "tenant-b", "users", "invite"))
+	assert.EqualError(t, off.authorizeTenant(ctx, id, "tenant-b", "users", "invite"), "x")
+	assert.Equal(t, "tenant-b", target.tenant)
 
 	unset := &XKMSService{}
-	assert.NoError(t, unset.authorizeTenant(ctx, id, "tenant-b", "users", "invite"))
+	assert.NoError(t, unset.authorizeTenant(ctx, id, "tenant-a", "users", "invite"))
+	var denied *qrdbsdk.PermissionDeniedError
+	assert.ErrorAs(t, unset.authorizeTenant(ctx, id, "tenant-b", "users", "invite"), &denied)
 
 	on := &XKMSService{}
 	on.SetAuthorizer(auth.NewAuthorizer(&recordingRBAC{}))

@@ -325,6 +325,7 @@ func (r *Registry) Policy(ctx context.Context, tenant, name string) (*Policy, er
 	if !found {
 		return nil, ErrPolicyNotFound
 	}
+	entity.Policy.nameBranches()
 	return &entity.Policy, nil
 }
 
@@ -340,6 +341,7 @@ func (r *Registry) ListPolicies(ctx context.Context, tenant string) ([]*Policy, 
 	}
 	out := make([]*Policy, 0, len(entities))
 	for _, entity := range entities {
+		entity.Policy.nameBranches()
 		out = append(out, &entity.Policy)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

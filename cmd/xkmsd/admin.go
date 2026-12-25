@@ -22,7 +22,9 @@ import (
 
 	"github.com/gorilla/mux"
 
+	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
+	adminserver "github.com/jeremyhahn/go-xkms/pkg/acme/api/server"
 	adminweb "github.com/jeremyhahn/go-xkms/pkg/acme/web/packages/admin"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -83,6 +85,11 @@ func adminRoutes() []apimodule.AdminRoute {
 // for the crypto-plane module.
 var adminRouterState atomic.Pointer[http.Handler]
 
+// adminGRPCState holds the ACME AdminService gRPC implementation, published
+// by finalizeAdminModule beside the admin router. Until it is stored every
+// AdminService RPC on the unified listener answers Unavailable.
+var adminGRPCState atomic.Pointer[adminv1.AdminServiceServer]
+
 // newAdminModule constructs the ACME admin ServiceModule ahead of
 // server.New, so it can be registered via server.WithExtraModules before the
 // embedded qrdb node — and therefore the unified mTLS listener that module
@@ -103,7 +110,38 @@ func newAdminModule() (*apimodule.AdminModule, error) {
 		},
 		adminRoutes(),
 		apimodule.WithAdminWebUI(adminUIPrefix, uiFS, false),
+		apimodule.WithAdminGRPCService(func() adminv1.AdminServiceServer {
+			if s := adminGRPCState.Load(); s != nil {
+				return *s
+			}
+			return nil
+		}),
 	)
+}
+
+// acmeEndorsementApprovals is the ACME server's endorsement approval store
+// as the admin tenant handlers take it: nil when ACME is disabled or keeps
+// no store, never an interface holding a nil pointer.
+func acmeEndorsementApprovals(acme *acmeServer) admin.EndorsementApprovalStore {
+	store := acme.EndorsementApprovals()
+	if store == nil {
+		return nil
+	}
+	return store
+}
+
+// newTenantHandlers returns the admin tenant handlers over service. The
+// endorsement approvals they take go into the ACME server's approval store and
+// audit trail; with ACME disabled they have neither.
+func newTenantHandlers(service admin.TenantService, acme *acmeServer, logger *slog.Logger) *admin.TenantHandlers {
+	handlers := admin.NewTenantHandlers(service, logger)
+	if store := acmeEndorsementApprovals(acme); store != nil {
+		handlers.WithEndorsementApprovals(store)
+	}
+	if trail := acme.AuditLogger(); trail != nil {
+		handlers.WithAuditLogger(trail)
+	}
+	return handlers
 }
 
 // finalizeAdminModule builds the ACME admin surface's service, HTTP
@@ -119,6 +157,10 @@ func newAdminModule() (*apimodule.AdminModule, error) {
 // (pkg/acme/admin's ErrCANotConfigured / ErrStorageNotConfigured, go-xkms#1075)
 // instead of failing to mount. A nil qrdb client is a different case and IS
 // an error: see ErrAdminQRDBClientRequired.
+//
+// The admin tenant handlers put device endorsement approvals into the ACME
+// server's approval store (acme.EndorsementApprovals()), the one endorse-01
+// finalize takes them from (go-xkms#2616).
 func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logger) error {
 	qrdbClient := srv.QRDBClient()
 	if qrdbClient == nil {
@@ -134,12 +176,18 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 		qrdbClient,
 		logger,
 		Version,
+		// The ACME listener signs with no tenant KMS (its RestService has
+		// none), so the admin service resolves tenant issuers as it does.
+		nil,
 	)
 	if err != nil {
 		return &acmeInitError{Stage: "construct tenant-aware admin service", Err: err}
 	}
 	adminSvc.SetTenantService(srv.TenantService())
 	adminSvc.SetClusterTrustDomain(srv.TrustDomain())
+	// Tenant CA keys are made in, and loaded from, the server's one tenant
+	// CA key service: the instance ACME and XKMSService sign with.
+	adminSvc.SetTenantCAKeys(srv.TenantCAKeys())
 
 	// The core /api/v1/tenants routes own the tenant lifecycle; the admin
 	// service keeps each tenant's CA record beside it (go-xkms#794).
@@ -151,9 +199,10 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 		}
 	}
 	xkmsService.SetTenantRecords(adminSvc)
+	adminSvc.SetFirstAdminBinder(xkmsService.FirstAdminBinder)
 
 	handlers := admin.NewHandlers(adminSvc, logger)
-	tenantHandlers := admin.NewTenantHandlers(adminSvc, logger)
+	tenantHandlers := newTenantHandlers(adminSvc, acme, logger)
 
 	// The client certificate is resolved to its qrdb user through the same
 	// SPKI-thumbprint store the crypto plane's mTLS authenticator uses, so the
@@ -177,6 +226,17 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 
 	var h http.Handler = router
 	adminRouterState.Store(&h)
+
+	// The same admin service backs trustedca.admin.v1.AdminService on the
+	// unified listener's gRPC transport. Authentication and RBAC there are
+	// qrdb's chain, each RPC authorized by its qrdb.v1.permission option,
+	// so only the service implementation is taken from the ACME API server.
+	// That chain grants ListTenants on tenants:list alone; the service
+	// checks the system-tenant caller's tenants:list:cross through gate, on
+	// gRPC and on the MCP tools that dispatch to it.
+	grpcSvc := adminserver.NewAdminServiceServer(adminSvc, adminSvc, logger,
+		adminserver.WithPermissionGate(gate))
+	adminGRPCState.Store(&grpcSvc)
 
 	logger.Info("ACME admin surface mounted on the unified mTLS listener",
 		slog.Int("routes", len(admin.Routes())),

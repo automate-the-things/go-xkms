@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
@@ -58,6 +59,7 @@ func TestGetKey_ConfinedToTheCallersTenant(t *testing.T) {
 func TestDeleteKey_ConfinedToTheCallersTenant(t *testing.T) {
 	svc := setupDeriveService(t)
 	storeExportableRSAKey(t, svc, "acme", "acme-key")
+	withKeyPolicyStore(t, svc)
 
 	err := svc.DeleteKey(identityCtx("globex"), "software", "acme-key")
 	require.Error(t, err)
@@ -66,6 +68,7 @@ func TestDeleteKey_ConfinedToTheCallersTenant(t *testing.T) {
 		"acme's key must survive another tenant's delete")
 
 	require.NoError(t, svc.DeleteKey(identityCtx("acme"), "software", "acme-key"))
+	purgeDeletedKeys(t, svc)
 	assert.False(t, tenantSeesKey(t, svc, "acme", "acme-key"))
 }
 
@@ -150,6 +153,7 @@ func TestExportKey_NamesTheMissingHalf(t *testing.T) {
 	Reset()
 	t.Cleanup(Reset)
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"plain": newMockKeyStore("plain")},
 		DefaultBackend: "plain",
 	}))
@@ -179,6 +183,7 @@ func TestCopyKey_NamesTheMissingHalf(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 			"plain":    newMockKeyStore("plain"),

@@ -44,8 +44,10 @@ func (s *RestService) ekRequired(ctx context.Context, account *entities.ACMEAcco
 // the account's tenant has relaxed the EK requirement. Such a device's
 // identifier key is its own key, so the request must be signed by it: the
 // certificate it is issued certifies that key, with no hardware-provenance
-// claim. A request that names a manufacturer, or a tenant that requires the
-// EK, is an EK endorsement (false, nil).
+// claim. An account whose external account binding authorizes a TPM
+// manufacturer is for a device with a TPM, so it is refused here. A request
+// that names a manufacturer, or a tenant that requires the EK, is an EK
+// endorsement (false, nil).
 func (s *RestService) endorse01WithoutEK(
 	ctx context.Context,
 	account *entities.ACMEAccount,
@@ -62,6 +64,16 @@ func (s *RestService) endorse01WithoutEK(
 	if !ok || !key.Equal(csr.PublicKey) {
 		return false, common.BadCSR("endorse-01 certificate request for a device without an EK " +
 			"must be signed by the key the order identifies")
+	}
+	bound, problem := s.boundTPMManufacturer(ctx, account)
+	if problem != nil {
+		return false, problem
+	}
+	if bound != "" {
+		s.logger.Warn("endorse-01 request without an EK for an account bound to a TPM manufacturer",
+			"account_id", account.ID, "authorized", bound)
+		return false, common.Unauthorized("The external account binding authorizes a device with a TPM; " +
+			"the certificate request names no TPM manufacturer")
 	}
 	return true, nil
 }

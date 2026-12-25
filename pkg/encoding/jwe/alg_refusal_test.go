@@ -79,7 +79,7 @@ func encryptA128KW(kek, plaintext []byte) (*jose.JSONWebEncryption, error) {
 // falls back to a header-only vector when go-jose refuses the encryption.
 func pbes2JWE(t *testing.T, password []byte) string {
 	t.Helper()
-	compact, ok := requireJWE(t, func() (string, error) {
+	compact, ok := requireJWE(t, string(jose.PBES2_HS256_A128KW), string(jose.A128GCM), func() (string, error) {
 		enc, err := jose.NewEncrypter(jose.A128GCM, jose.Recipient{
 			Algorithm:  jose.PBES2_HS256_A128KW,
 			Key:        password,
@@ -107,7 +107,7 @@ func pbes2JWE(t *testing.T, password []byte) string {
 func jsonJWE(t *testing.T) (string, []byte) {
 	t.Helper()
 	kek := randomBytes(t, 16)
-	full, ok := requireJWE(t, func() (string, error) {
+	full, ok := requireJWE(t, string(jose.A128KW), string(jose.A128GCM), func() (string, error) {
 		obj, err := encryptA128KW(kek, []byte("refused"))
 		if err != nil {
 			return "", err
@@ -174,7 +174,7 @@ func TestDecrypt_RefusesAKeyAlgorithmOutsideTheAllowList(t *testing.T) {
 
 	t.Run("A128KW is accepted", func(t *testing.T) {
 		kek := randomBytes(t, 16)
-		compact, ok := requireJWE(t, func() (string, error) {
+		compact, ok := requireJWE(t, string(jose.A128KW), string(jose.A128GCM), func() (string, error) {
 			obj, err := encryptA128KW(kek, []byte("refused"))
 			if err != nil {
 				return "", err

@@ -33,6 +33,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -117,16 +118,26 @@ type TrustedCA struct {
 	// ACME service
 	restService handlers.RestServicer
 
-	// Audit trail. auditLog records the CA's decisions and auditQuerier serves
-	// them back through the admin API's GET /admin/audit. Both are built from
-	// config.Audit, so the endpoint always reads the trail the CA writes.
-	auditLog     audit.AuditLogger
-	auditQuerier audit.Querier
+	// Audit trail. auditLog records the CA's decisions; Shutdown closes it.
+	// The querier serving it back through GET /admin/audit is local to each
+	// Serve run and handed to that run's admin goroutine, so a goroutine left
+	// over from an earlier run never reads state a later run writes.
+	auditLog audit.AuditLogger
 
 	// State
 	mu          sync.RWMutex
 	initialized bool
 	started     bool
+	// shutdownGen counts Shutdown calls. Serve records it when it starts and
+	// publishes each start-up field only while it is unchanged (see
+	// publish), so a Shutdown that runs during Serve's setup is never
+	// followed by Serve storing, or starting, something nobody will close.
+	shutdownGen uint64
+
+	// serveStopHook, when set (tests only), runs in Serve's ctx.Done branch
+	// before that run's shutdown, so a test can hold a cancelled run there
+	// while a replacement run starts.
+	serveStopHook func()
 }
 
 // New creates a new TrustedCA instance with the provided options.
@@ -158,6 +169,19 @@ func New(opts ...Option) (*TrustedCA, error) {
 	// (go-xkms#938, go-xkms#929).
 	if err := tca.config.Validate(); err != nil {
 		return nil, err
+	}
+
+	// Make the enabled trail's path absolute here, once: the audit logger
+	// resolves a relative path against the working directory each time a
+	// Serve run opens it, so a relative LogPath (or DataDir) would move the
+	// trail if the working directory changed between runs. Each run copies
+	// this absolute value.
+	if tca.config.Audit.Enabled {
+		absLogPath, err := filepath.Abs(tca.config.Audit.LogPath)
+		if err != nil {
+			return nil, caerrors.InternalServerError("failed to resolve audit log path: %v", err)
+		}
+		tca.config.Audit.LogPath = absLogPath
 	}
 
 	// Initialize components
@@ -200,9 +224,16 @@ func (tca *TrustedCA) initialize() error {
 			tca.qrdbClient,
 			tca.logger,
 			tca.version,
+			tca.kmsService,
 		)
 		if err != nil {
 			return caerrors.Wrap(caerrors.StorageFailure, err, "trustedca: failed to construct tenant-aware admin service: %s", err)
+		}
+		// The tenant CA keys come from the same KMS the handlers sign
+		// with; without them a tenant CA could not be created through
+		// the library.
+		if keys, ok := tca.kmsService.(kms.TenantCAKeys); ok {
+			tenantAwareAdminSvc.SetTenantCAKeys(keys)
 		}
 		tca.adminService = tenantAwareAdminSvc
 	} else {
@@ -298,6 +329,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 		return ErrAlreadyStarted
 	}
 	tca.started = true
+	gen := tca.shutdownGen
 	tca.mu.Unlock()
 
 	// Determine HTTPS listen address
@@ -330,32 +362,57 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	if err != nil {
 		return caerrors.TLSErrorCreate("failed to get TLS config from CA: %v", err)
 	}
-	// Enforce TLS 1.3
-	tlsConfig.MinVersion = tls.VersionTLS13
-	tlsConfig.MaxVersion = tls.VersionTLS13
+	// Enforce TLS 1.3 on this run's own copy: a CA may hand every caller the
+	// same config, and a replacement Serve starting while this one is still
+	// in setup must not write the struct this run (or the CA) holds.
+	tlsConfig = boundTLS13(tlsConfig)
 
 	// Audit.LogPath was already resolved against config.DataDir by
-	// TrustedCAConfig.Validate() in New() (go-xkms#938, go-xkms#929): Serve
-	// never repeats or diverges from that resolution.
+	// TrustedCAConfig.Validate() in New() (go-xkms#938, go-xkms#929), and
+	// made absolute there (#3118): Serve never repeats or diverges from that
+	// resolution, whatever the working directory is now.
 
 	// Open the audit trail before the CA can sign anything. A disabled trail
 	// yields the no-op logger; an enabled trail whose file cannot be created
 	// fails the start-up rather than running a CA that records nothing.
-	auditLog, err := audit.NewFileAuditLogger(&tca.config.Audit)
+	//
+	// Each run builds from its own copy of config.Audit: Validate writes
+	// defaults (Format, sizes) and NewFileAuditLogger writes LogPath into the
+	// config it is given, and a replacement Serve that starts while this one
+	// is still in setup (after a Shutdown) must not write the same struct.
+	// The logger keeps the pointer, so the copy lives as long as the run.
+	auditCfg := tca.config.Audit
+	auditLog, err := audit.NewFileAuditLogger(&auditCfg)
 	if err != nil {
 		return caerrors.InternalServerError("failed to open audit trail: %v", err)
 	}
-	tca.auditLog = auditLog
 
 	// The admin API reads back the same trail. A disabled trail has no querier,
 	// so GET /admin/audit reports that none is configured.
+	var querier audit.Querier
 	if auditLog.Enabled() {
-		querier, err := audit.NewFileQuerier(&tca.config.Audit)
+		fileQuerier, err := audit.NewFileQuerier(&auditCfg)
 		if err != nil {
+			// Nothing has published auditLog yet, so Shutdown cannot close
+			// it: close it here rather than leak the open trail.
+			_ = auditLog.Close()
 			return caerrors.InternalServerError("failed to open audit trail for querying: %v", err)
 		}
-		tca.auditQuerier = querier
-		tca.logger.Info("audit trail enabled", slog.String("log_path", tca.config.Audit.LogPath))
+		querier = fileQuerier
+	}
+
+	// Publish auditLog under tca.mu: Shutdown reads and clears auditLog under the
+	// same lock. If Shutdown already ran, it will never see this logger, so
+	// close it here and stop: from then on Shutdown owns every field Serve
+	// published, and Serve closes only what it did not publish.
+	if !tca.publish(gen, func() {
+		tca.auditLog = auditLog
+	}) {
+		_ = auditLog.Close()
+		return nil
+	}
+	if querier != nil {
+		tca.logger.Info("audit trail enabled", slog.String("log_path", auditCfg.LogPath))
 	} else {
 		tca.logger.Warn("audit trail disabled: certificate issuance and revocation will not be recorded")
 	}
@@ -425,9 +482,10 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	if err != nil {
 		return caerrors.InternalServerError("failed to initialize ACME service: %v", err)
 	}
-	tca.mu.Lock()
-	tca.restService = restService
-	tca.mu.Unlock()
+	// Shutdown has already closed the published audit trail if it ran.
+	if !tca.publish(gen, func() { tca.restService = restService }) {
+		return nil
+	}
 
 	// Set up rate limiter. server.NewClientRateLimiterMiddleware is the single
 	// construction path shared with xkmsd's embedded ACME listener
@@ -484,9 +542,11 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 		// it before the ACME listener goroutine even starts), and an
 		// unsynchronized write here raced Shutdown's locked read of the same
 		// field.
-		tca.mu.Lock()
-		tca.tenantRateLimiter = tenantRateLimiter
-		tca.mu.Unlock()
+		if !tca.publish(gen, func() { tca.tenantRateLimiter = tenantRateLimiter }) {
+			// Shutdown never saw this limiter: stop its sweeper here.
+			tenantRateLimiter.Stop()
+			return nil
+		}
 		acmeRouter.Use(tenantRateLimiter.Middleware())
 		tca.logger.Info("ACME tenant rate limiting enabled",
 			slog.Int("max_requests", tca.tenantRateLimitRequests),
@@ -504,6 +564,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	acmeRouter.HandleFunc("/authz/{id}", restService.AuthorizationHandler).Methods("POST", "GET")
 	acmeRouter.HandleFunc("/challenge/{id}", restService.ChallengeHandler).Methods("POST", "GET")
 	acmeRouter.HandleFunc("/cert/{id}", restService.CertificateHandler).Methods("POST", "GET")
+	acmeRouter.HandleFunc("/renewal-info/{id}", restService.RenewalInfoHandler).Methods("GET")
 	acmeRouter.HandleFunc("/revoke-cert", restService.RevokeCertHandler).Methods("POST")
 	acmeRouter.HandleFunc("/key-change", restService.KeyChangeHandler).Methods("POST")
 	acmeRouter.HandleFunc("/orders/{id}", restService.OrdersListHandler).Methods("POST", "GET")
@@ -537,10 +598,13 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 		IdleTimeout:  120 * time.Second,
 	}
 
-	// Store server reference under lock to avoid race with Shutdown()
-	tca.mu.Lock()
-	tca.acmeServer = acmeServer
-	tca.mu.Unlock()
+	// Store server reference under lock to avoid race with Shutdown(). A
+	// server Shutdown never saw has not been started, so there is nothing to
+	// close; a server it did see makes ListenAndServeTLS return
+	// http.ErrServerClosed at once.
+	if !tca.publish(gen, func() { tca.acmeServer = acmeServer }) {
+		return nil
+	}
 
 	// Start servers in goroutines
 	errCh := make(chan error, 2)
@@ -573,8 +637,9 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 			// Set up admin router
 			adminRouter := mux.NewRouter()
 			var adminOpts []admin.HandlerOption
-			if tca.auditQuerier != nil {
-				adminOpts = append(adminOpts, admin.WithAuditQuerier(tca.auditQuerier))
+			// querier is this run's own: never a field a later Serve rewrites.
+			if querier != nil {
+				adminOpts = append(adminOpts, admin.WithAuditQuerier(querier))
 			}
 			adminHandlers := admin.NewHandlers(tca.adminService, tca.logger, adminOpts...)
 
@@ -605,10 +670,13 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 				IdleTimeout:  120 * time.Second,
 			}
 
-			// Store server reference under lock to avoid race with Shutdown()
-			tca.mu.Lock()
-			tca.adminServer = adminServer
-			tca.mu.Unlock()
+			// Store server reference under lock to avoid race with
+			// Shutdown(). If Shutdown already ran it will never stop this
+			// server, so do not start it.
+			if !tca.publish(gen, func() { tca.adminServer = adminServer }) {
+				errCh <- nil
+				return
+			}
 
 			tca.logger.Info("starting admin HTTPS server",
 				slog.String("addr", adminListenAddr),
@@ -624,7 +692,12 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	// Wait for context cancellation or error
 	select {
 	case <-ctx.Done():
-		return tca.Shutdown(context.Background())
+		// Shut down only this run: if an external Shutdown already ended it
+		// and a replacement Serve has started, that run is not ours to stop.
+		if tca.serveStopHook != nil {
+			tca.serveStopHook()
+		}
+		return tca.shutdownGeneration(context.Background(), gen)
 	case err := <-errCh:
 		if err != nil {
 			return err
@@ -634,11 +707,49 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	return nil
 }
 
+// publish runs store under tca.mu if no Shutdown has run since the Serve
+// that read gen started, and reports whether it did. Serve builds every
+// start-up value outside the lock (opening files, listening) and calls
+// publish only to store it, so Shutdown, which reads those fields under
+// tca.mu, never races the store. When publish reports false the caller owns
+// the unpublished value and must release it itself.
+func (tca *TrustedCA) publish(gen uint64, store func()) bool {
+	tca.mu.Lock()
+	defer tca.mu.Unlock()
+	if tca.shutdownGen != gen {
+		return false
+	}
+	store()
+	return true
+}
+
 // Shutdown gracefully shuts down the servers.
 func (tca *TrustedCA) Shutdown(ctx context.Context) error {
 	tca.mu.Lock()
 	defer tca.mu.Unlock()
+	return tca.shutdownLocked(ctx)
+}
 
+// shutdownGeneration shuts the TrustedCA down only while gen, the
+// generation a Serve run recorded when it started, is still current. A run
+// whose context is cancelled after an external Shutdown already ended it
+// returns nil without touching the replacement run (#3118): a second
+// shutdown would stop the replacement's servers, or bump shutdownGen so its
+// next publish fails and it returns without serving. The check and the
+// shutdown happen under one hold of tca.mu.
+func (tca *TrustedCA) shutdownGeneration(ctx context.Context, gen uint64) error {
+	tca.mu.Lock()
+	defer tca.mu.Unlock()
+	if tca.shutdownGen != gen {
+		return nil
+	}
+	return tca.shutdownLocked(ctx)
+}
+
+// shutdownLocked stops the servers, the tenant rate limiter and the audit
+// trail Serve published, and starts a new generation. The caller holds
+// tca.mu.
+func (tca *TrustedCA) shutdownLocked(ctx context.Context) error {
 	var errs []error
 
 	if tca.acmeServer != nil {
@@ -668,6 +779,7 @@ func (tca *TrustedCA) Shutdown(ctx context.Context) error {
 	}
 
 	tca.started = false
+	tca.shutdownGen++
 
 	if len(errs) > 0 {
 		return errors.Join(errs...)
@@ -688,7 +800,14 @@ func (tca *TrustedCA) Close() error {
 // qrdb-backed PermissionGate then decides what that caller may do.
 func (tca *TrustedCA) adminAuthMiddleware() admin.AuthHandler {
 	if tca.authClient != nil {
-		return admin.NewAuthMiddleware(tca.authClient)
+		// The token's roles are those of the go-qrdb user it binds to (with
+		// WithQRDB); without a go-qrdb client no token binds and the admin
+		// API refuses every JWT caller.
+		var users admin.UserResolver
+		if tca.qrdbClient != nil {
+			users = xkmsauth.NewQRDBUserResolver(tca.qrdbClient.Users())
+		}
+		return admin.NewAuthMiddleware(tca.authClient, users)
 	}
 	// The caller's tenant is the one qrdbsdk.TenantFromClientCert names and its
 	// roles are those of the go-qrdb user the certificate binds to (with
@@ -699,4 +818,30 @@ func (tca *TrustedCA) adminAuthMiddleware() admin.AuthHandler {
 		mtlsConfig.UserStore = xkmsauth.NewQRDBUserStore(tca.qrdbClient.Users())
 	}
 	return admin.NewMTLSAuthHandler(xkmsauth.NewMTLSAuthenticator(mtlsConfig), "")
+}
+
+// boundTLS13 returns a private clone of cfg limited to TLS 1.3. A
+// GetConfigForClient callback cfg carries stays in use, but each non-nil
+// configuration it returns for a connection is replaced by a private clone
+// limited to TLS 1.3 too: the callback's configuration is the one a
+// handshake then uses, so bounding only the outer clone would let a CA's own
+// per-connection configuration negotiate TLS 1.2. Nothing the CA holds is
+// written.
+func boundTLS13(cfg *tls.Config) *tls.Config {
+	bounded := cfg.Clone()
+	bounded.MinVersion = tls.VersionTLS13
+	bounded.MaxVersion = tls.VersionTLS13
+	if getConfig := bounded.GetConfigForClient; getConfig != nil {
+		bounded.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+			perConn, err := getConfig(hello)
+			if err != nil || perConn == nil {
+				return perConn, err
+			}
+			perConn = perConn.Clone()
+			perConn.MinVersion = tls.VersionTLS13
+			perConn.MaxVersion = tls.VersionTLS13
+			return perConn, nil
+		}
+	}
+	return bounded
 }

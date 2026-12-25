@@ -35,6 +35,13 @@ var (
 	// policy forbids extraction.
 	ErrExportKeyMaterialFailed = errors.New("keystore: export key material failed")
 
+	// ErrKeyStoreChanged indicates a sign request named the store type the
+	// caller checked holds the key (SignRequest.KeyStore), and the backend the
+	// request resolves to now reports a different one: the backend was
+	// registered again under the same name as another kind of store. A
+	// precondition failure: the caller must check the backend again.
+	ErrKeyStoreChanged = errors.New("keystore: the backend holding the key is not the store the caller checked")
+
 	// ErrKeySensitive indicates the key's record marks it sensitive, so its
 	// plaintext is never released through the API. It mirrors PKCS#11
 	// CKA_SENSITIVE and is distinct from a key that is merely not exportable:

@@ -43,6 +43,8 @@ var (
 	_ xkms.ImageTimestamper             = (*xkms.RFC3161Client)(nil)
 	_ xkms.ImageCertificateIssuer       = (*xkms.CA)(nil)
 	_ xkms.ImageRootStore[purpose]      = rootStore{}
+	_ image.KMSSigner                   = xkms.ImageKMSSigner(nil)
+	_ xkms.ImageKMSSigner               = image.KMSSigner(nil)
 )
 
 // purpose stands in for the trust-roots purpose type.
@@ -107,6 +109,7 @@ func TestImageErrorsAreTheCanonicalSentinels(t *testing.T) {
 		{"signer required", xkms.ErrImageSignerRequired, image.ErrSignerRequired},
 		{"certificate required", xkms.ErrImageCertificateRequired, image.ErrCertificateRequired},
 		{"registry required", xkms.ErrImageRegistryRequired, image.ErrRegistryRequired},
+		{"log required", xkms.ErrImageLogRequired, image.ErrLogRequired},
 		{"issuer required", xkms.ErrImageIssuerRequired, image.ErrIssuerRequired},
 		{"common name required", xkms.ErrImageCommonNameRequired, image.ErrCommonNameRequired},
 		{"key mismatch", xkms.ErrImageKeyMismatch, image.ErrKeyMismatch},

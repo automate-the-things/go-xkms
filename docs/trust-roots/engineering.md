@@ -11,8 +11,8 @@
 | `NewDAOStore(*qrdbsdk.DAOFactory) (*DAOStore, error)` | `dao_store.go:48` | opens the `trust_roots` database; a DAO failure is `ErrDAOCreation` |
 | `(*DAOStore).Add` | `dao_store.go:76` | classifies with `ClassifyCertificate` unless `opts.Purpose` is set; a held certificate is `ErrCertificateExists`; the write is compare-and-swap guarded |
 | `(*DAOStore).ImportPEM` | `dao_store.go:254` | adds every `CERTIFICATE` block; returns `ImportResult{Added, Skipped}`, held certificates counted as skipped |
-| `(*DAOStore).SeedConfig` | `dao_store.go:173` | imports the attestation config's roots at startup, apart from `Add`: a held root keeps its purpose (a quarantine wins) and is marked `config_seeded`; a removal tombstone refuses the seed; every root is validated before any write, and a failed write rolls back the records the call created |
-| `ErrConfigSeedConflict` | `dao_store.go` | the config import lost every compare-and-swap adopting a held root (bounded by `maxConfigSeedAttempts`); a cancelled context returns its own error |
+| `(*DAOStore).SeedConfig` | `dao_store.go:173` | imports the attestation config's roots at startup, apart from `Add`: a held root keeps its purpose (a quarantine wins) and is marked `config_seeded`; a removal tombstone refuses the seed; every root is validated before any write, and all the seed's writes commit in one guarded batch, so a failed seed publishes nothing |
+| `ErrConfigSeedConflict` | `dao_store.go` | the config import's batch lost to a writer changing a record it read on every attempt (bounded by `maxConfigSeedAttempts`); a cancelled context returns its own error |
 | `(*DAOStore).SetPurpose` | `dao_store.go:319` | reclassifies one root; quarantine is `SetPurpose(…, PurposeSynced)` |
 | `(*DAOStore).Anchors` | `dao_store.go:364` | the certificates of an anchor purpose; `ErrNotAnchorPurpose` for `synced` |
 | `(*DAOStore).CertificatesByPurpose` | `dao_store.go:434` | `truststore.PurposeLister` (`truststore.go:61`), the interface every reader takes; classifies only, so an anchoring reader refuses `synced` itself |
@@ -32,7 +32,7 @@
 `sdk/go`: type aliases `TrustRoot`, `TrustRootRequest`,
 `TrustRootListRequest`, `TrustRootListResponse`, `TrustRootImportRequest`,
 `TrustRootImportResponse` (`xkms.go:628-633`, `transport/types.go:375-380`)
-and `transport.TrustRootService` (`transport/client.go:40`).
+and `transport.TrustRootService` (`transport/client.go:41`).
 
 ## Invariants
 
@@ -114,3 +114,9 @@ go-qrdb's built-in Admin role with the other module permissions
   datastore reopened as a restart — import, list and get per purpose,
   quarantine stopping a chain from verifying, removal holding across a restart
   for operator and config roots, and tenant refusal for every verb.
+- `test/integration/trust-root-list-sync` (build tag `integration`, target
+  `make integration-test-trust-root-list-sync`): signed trust-root lists
+  applied over an on-disk datastore reopened as a restart — a newer list
+  replacing a purpose's roots, the held list position surviving the restart,
+  older, unsigned and foreign-authority lists refused without change, and an
+  appraisal naming the list position it judged the attestation key's root by.

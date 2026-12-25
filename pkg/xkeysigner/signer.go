@@ -334,7 +334,7 @@ func (s *Signer) sendIPC(msg *ipcMessage) (*ipcResponse, error) {
 
 // defaultSocketPath returns the platform default IPC socket path. It uses
 // $XDG_RUNTIME_DIR/xkey/xkey.sock when set, and /tmp/xkey-$UID/xkey.sock
-// otherwise. This mirrors the logic in xkey/pkg/ipc/socket.go without
+// otherwise. This mirrors the logic in go-xkey/pkg/ipc/socket.go without
 // importing it (to avoid circular dependencies).
 func defaultSocketPath() string {
 	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
