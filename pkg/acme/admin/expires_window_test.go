@@ -67,16 +67,51 @@ func TestAdminService_ListCertificates_ExpiresDaysUsesLeafNotAfter(t *testing.T)
 	}
 }
 
-// A record without a parseable leaf falls back to its stored ExpiresAt.
-func TestExpiresWithin_FallsBackToExpiresAt(t *testing.T) {
+// A record whose stored ExpiresAt is in the window but whose PEM does not
+// parse is neither counted nor given a page slot: one such record does not
+// produce an empty page with total 1 (#3207).
+func TestAdminService_ListCertificates_ExpiresDaysExcludesUnrenderable(t *testing.T) {
+	ctx := context.Background()
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	certDAO, err := service.storageFactory.CertificateDAO()
+	require.NoError(t, err)
+
+	bad := createTestACMECertificate(t, 1, "nopem.example.com", "valid")
+	bad.PEM = "not a pem"
+	bad.ExpiresAt = time.Now().Add(10 * 24 * time.Hour)
+	require.NoError(t, certDAO.Save(ctx, bad))
+
+	certs, pagination, err := service.ListCertificates(ctx, ListCertificatesRequest{ExpiresDays: 30})
+	require.NoError(t, err)
+	assert.Empty(t, certs)
+	assert.Equal(t, 0, pagination.Total)
+}
+
+// A day count whose window overflows time.Duration (106752 days and more)
+// does not wrap into the past: a certificate expiring tomorrow stays listed
+// and an expired one stays out (#3207).
+func TestAdminService_ListCertificates_ExpiresDaysOverflow(t *testing.T) {
+	ctx := context.Background()
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	certDAO, err := service.storageFactory.CertificateDAO()
+	require.NoError(t, err)
+
 	now := time.Now()
-	cert := createTestACMECertificate(t, 1, "nopem.example.com", "valid")
-	cert.PEM = ""
-	cert.ExpiresAt = now.Add(10 * 24 * time.Hour)
-	assert.True(t, expiresWithin(cert, now, 30))
-	assert.False(t, expiresWithin(cert, now, 5))
-	cert.ExpiresAt = now.Add(-time.Minute)
-	assert.False(t, expiresWithin(cert, now, 30), "an expired certificate is not expiring")
+	require.NoError(t, certDAO.Save(ctx, createTestACMECertificateNotAfter(t, 1, "tomorrow.example.com", "valid", now.Add(24*time.Hour))))
+	require.NoError(t, certDAO.Save(ctx, createTestACMECertificateNotAfter(t, 2, "expired.example.com", "valid", now.Add(-time.Hour))))
+
+	assert.Equal(t, 106752, maxExpiresDays, "first overflowing day count")
+	for _, days := range []int{maxExpiresDays - 1, maxExpiresDays, maxExpiresDays + 1, int(^uint(0) >> 1)} {
+		certs, pagination, err := service.ListCertificates(ctx, ListCertificatesRequest{ExpiresDays: days})
+		require.NoError(t, err, "days=%d", days)
+		require.Len(t, certs, 1, "days=%d", days)
+		assert.Equal(t, "tomorrow.example.com", trimCN(certs[0].Subject), "days=%d", days)
+		assert.Equal(t, 1, pagination.Total, "days=%d", days)
+	}
 }
 
 // trimCN returns the common name of a subject rendered as "CN=x" or "x".
