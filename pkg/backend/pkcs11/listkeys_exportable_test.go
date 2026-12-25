@@ -318,7 +318,7 @@ func TestReadListedKey_UnreadableKeyIsAnError(t *testing.T) {
 
 // TestReadListedKeys_SkipsOnlyADeletedKey reads a search result one of whose
 // objects was destroyed since: that one is left out and the others are
-// listed, while an error that says nothing about the object fails the read.
+// listed. Any other error is returned beside the keys that could be read.
 func TestReadListedKeys_SkipsOnlyADeletedKey(t *testing.T) {
 	b := newProvisionedBackend(t, "list-keys-deleted")
 	generate := func(cn string) pkcs11.ObjectHandle {
@@ -335,6 +335,24 @@ func TestReadListedKeys_SkipsOnlyADeletedKey(t *testing.T) {
 		}
 		listed, err := b.readListedKeys(session, handles, pkcs11.CKO_SECRET_KEY)
 		require.NoError(t, err)
+		require.Len(t, listed, 1)
+		assert.Equal(t, "kept", listed[0].CN)
+		return nil
+	}))
+
+	// A data object has no key type, so reading it as a key fails as reading
+	// an unreadable key does. The key after it is still listed.
+	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		notAKey, err := b.p11ctx.CreateObject(session, []*pkcs11.Attribute{
+			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_DATA),
+			pkcs11.NewAttribute(pkcs11.CKA_TOKEN, false),
+			pkcs11.NewAttribute(pkcs11.CKA_LABEL, "not a key"),
+		})
+		if err != nil {
+			return err
+		}
+		listed, err := b.readListedKeys(session, []pkcs11.ObjectHandle{notAKey, kept}, pkcs11.CKO_SECRET_KEY)
+		require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_ATTRIBUTE_TYPE_INVALID))
 		require.Len(t, listed, 1)
 		assert.Equal(t, "kept", listed[0].CN)
 		return nil

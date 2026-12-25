@@ -16,26 +16,41 @@ package xkms
 import (
 	"context"
 	"crypto/x509"
+	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
-// orderedKeysBackend lists keys in the order given.
+// orderedKeysBackend lists keys in the order given, beside err when a key
+// could not be read.
 type orderedKeysBackend struct {
 	Backend
 	keys []*types.KeyAttributes
+	err  error
 }
 
 func (b *orderedKeysBackend) ListKeys(context.Context) ([]*types.KeyAttributes, error) {
-	return b.keys, nil
+	return b.keys, b.err
+}
+
+// orderedKeysProvider is orderedKeysBackend as a key provider.
+type orderedKeysProvider struct {
+	types.KeyProvider
+	*orderedKeysBackend
+}
+
+func (p orderedKeysProvider) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	return p.orderedKeysBackend.ListKeys(ctx)
 }
 
 // TestKeyPairKeepsItsNameFromASecretKey resolves a name that a key pair and
@@ -149,4 +164,68 @@ func TestWrappingKeyIsRefusedByAttributes(t *testing.T) {
 	}
 	assert.NoError(t, refuseReservedDestination(&types.KeyAttributes{CN: seal.SealKeyCN, KeyAlgorithm: x509.ECDSA}))
 	assert.NoError(t, refuseReservedDestination(&types.KeyAttributes{CN: "aes", SymmetricAlgorithm: aes}))
+}
+
+// TestLookupUsesTheReadableKeysOfAnIncompleteListing resolves keys on a
+// backend that cannot read one of its objects, through the composite backend
+// and a tenant's view of it. A key that was read is found. A name, or a
+// recorded version, that is not among the keys read may be the unreadable one,
+// so its lookup returns the listing error and not "not found".
+func TestLookupUsesTheReadableKeysOfAnIncompleteListing(t *testing.T) {
+	ctx := context.Background()
+	const tenant = "tenant-a"
+	unreadable := errors.New("object cannot be read")
+	pair := func(cn, tenantID string) *types.KeyAttributes {
+		return &types.KeyAttributes{CN: cn, TenantID: tenantID, KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.ECDSA}
+	}
+	listing := &orderedKeysBackend{err: unreadable, keys: []*types.KeyAttributes{
+		pair("k", ""), pair("k", tenant), pair("rotated", ""), pair("rotated", tenant),
+	}}
+	system := &compositeBackend{backend: orderedKeysProvider{orderedKeysBackend: listing}}
+	scoped, err := ScopeBackendToTenant(system, tenant)
+	require.NoError(t, err)
+
+	store, err := keyversion.NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	require.NoError(t, err)
+	for _, owner := range []string{"", tenant} {
+		rec := keyversion.Implicit("rotated", "hsm")
+		rec.AddCurrent(2, time.Now(), "")
+		require.NoError(t, store.CompareAndPut(ctx, owner, "", nil, rec))
+	}
+	svc := &XKMSService{backends: map[string]Backend{"hsm": system}}
+	svc.SetKeyVersionStore(store)
+
+	lookups := map[string]func(b Backend, keyID string) error{
+		"findKeyAttrs":      func(b Backend, keyID string) error { _, err := findKeyAttrs(ctx, b, keyID); return err },
+		"FindKeyAttributes": func(b Backend, keyID string) error { _, err := FindKeyAttributes(ctx, b, keyID); return err },
+		"resolveKey":        func(b Backend, keyID string) error { _, err := svc.resolveKey(ctx, b, "hsm", keyID); return err },
+	}
+	for view, b := range map[string]Backend{"system": system, "tenant": scoped} {
+		for name, lookup := range lookups {
+			t.Run(view+" "+name, func(t *testing.T) {
+				listing.err = unreadable
+				require.NoError(t, lookup(b, "k"))
+				err := lookup(b, "absent")
+				require.ErrorIs(t, err, unreadable)
+				require.NotErrorIs(t, err, ErrKeyNotFound)
+
+				listing.err = nil
+				require.NoError(t, lookup(b, "k"))
+				require.ErrorIs(t, lookup(b, "absent"), ErrKeyNotFound)
+			})
+		}
+		t.Run(view+" recorded version", func(t *testing.T) {
+			listing.err = unreadable
+			require.ErrorIs(t, lookups["resolveKey"](b, "rotated"), unreadable)
+			listing.err = nil
+			require.NoError(t, lookups["resolveKey"](b, "rotated"))
+		})
+	}
+
+	// Every other caller needs the whole list.
+	listing.err = unreadable
+	_, err = svc.ListKeys(ctx, "hsm")
+	require.ErrorIs(t, err, unreadable)
+	_, err = svc.tenantKeyCount(ctx, "")
+	require.ErrorIs(t, err, unreadable)
 }

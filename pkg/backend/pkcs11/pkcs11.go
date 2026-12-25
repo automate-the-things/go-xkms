@@ -554,9 +554,9 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 
 // ListKeys returns the attributes of every private key and every secret key
 // object on the token: algorithm, PIV slot mapping and the token's own
-// exportability record. A key deleted while the listing runs is left out; any
-// other key whose attributes cannot be read fails the listing, so a list
-// without an error is the whole list.
+// exportability record. A key deleted while the listing runs is left out. When
+// any other key cannot be read, the first such error is returned beside the
+// keys that could be read: only a list without an error is the whole list.
 func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -567,6 +567,7 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 
 	var results []*types.KeyAttributes
 	err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		var firstErr error
 		for _, class := range []uint{pkcs11.CKO_PRIVATE_KEY, pkcs11.CKO_SECRET_KEY} {
 			handles, err := b.findAllObjects(session, []*pkcs11.Attribute{
 				pkcs11.NewAttribute(pkcs11.CKA_CLASS, class),
@@ -576,35 +577,34 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 				return &errs.Wrapped{Msg: "list keys", Err: err}
 			}
 			listed, err := b.readListedKeys(session, handles, class)
-			if err != nil {
-				return &errs.Wrapped{Msg: "list keys", Err: err}
+			if err != nil && firstErr == nil {
+				firstErr = &errs.Wrapped{Msg: "list keys", Err: err}
 			}
 			results = append(results, listed...)
 		}
-		return nil
+		return firstErr
 	})
-	if err != nil {
-		return nil, err
-	}
-	return results, nil
+	return results, err
 }
 
 // readListedKeys reads the attributes of the key objects a search for the
 // given CKA_CLASS returned. An object another process deleted since the search
-// is no longer on the token, so it is left out; any other error is returned.
+// is no longer on the token, so it is left out. Any other object that cannot
+// be read does not keep the rest from being read: the first error is returned
+// beside the keys that could be.
 func (b *Backend) readListedKeys(session pkcs11.SessionHandle, handles []pkcs11.ObjectHandle, class uint) ([]*types.KeyAttributes, error) {
-	listed := make([]*types.KeyAttributes, 0, len(handles))
+	var listed []*types.KeyAttributes
+	var firstErr error
 	for _, h := range handles {
 		ka, err := b.readListedKey(session, h, class)
-		if isCKR(err, pkcs11.CKR_OBJECT_HANDLE_INVALID) {
-			continue
+		switch {
+		case err == nil:
+			listed = append(listed, ka)
+		case !isCKR(err, pkcs11.CKR_OBJECT_HANDLE_INVALID) && firstErr == nil:
+			firstErr = err
 		}
-		if err != nil {
-			return nil, err
-		}
-		listed = append(listed, ka)
 	}
-	return listed, nil
+	return listed, firstErr
 }
 
 // readListedKey reads the attributes ListKeys reports for the key object h of
