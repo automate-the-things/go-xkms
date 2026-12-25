@@ -65,13 +65,13 @@ func appraisePC(t *testing.T, hash crypto.Hash, events []appraisaltest.LogEvent)
 }
 
 // putFinals stores signed reference values with no stage table.
-func (w *verifierWorld) putFinals(t *testing.T, name string, hash crypto.Hash, pcrs map[uint32][]byte) {
+func (w *verifierWorld) putFinals(t *testing.T, name string, hash crypto.Hash, pcrs map[uint32][]byte, stages ...appraisaltest.StageEntry) {
 	t.Helper()
 	var finals []appraisaltest.PCRDigest
 	for idx, value := range pcrs {
 		finals = append(finals, appraisaltest.PCRDigest{Index: idx, Hash: hash, Value: value})
 	}
-	corim, err := appraisaltest.SignCoRIMStages(finals, nil, w.signerKey, []*x509.Certificate{w.signerCert})
+	corim, err := appraisaltest.SignCoRIMStages(finals, stages, w.signerKey, []*x509.Certificate{w.signerCert})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,6 +310,74 @@ func TestUEFI_UnparsedVariableEventFailsWithNoClaim(t *testing.T) {
 				events[at(t, events, 7, 0)] = appraisaltest.DataEvent(hash, 7, appraisaltest.EventEFIVariableConfig, data)
 				assertUEFIRefused(t, appraisePC(t, hash, events), place(7, 0), "does not parse")
 			})
+		}
+	})
+}
+
+// stageAt is the stage table entry of the event at pos of register pcr,
+// signed with digest.
+func stageAt(name string, hash crypto.Hash, pcr uint32, pos uint64, digest []byte) appraisaltest.StageEntry {
+	return appraisaltest.StageEntry{Stage: name, PCR: &pcr, Ordinal: pos, Digests: map[crypto.Hash][]byte{hash: digest}}
+}
+
+// The stage table's own judgment names the malformed variable events too.
+// Each failure is named or counted once, however many there are and
+// whatever text the other findings hold.
+func TestUEFI_EachFailureIsReportedOnce(t *testing.T) {
+	hash := crypto.SHA256
+	const disagrees = " has an event type that disagrees with what was measured"
+	// malformed is a PC's log with ten malformed variable events on PCR 5,
+	// and named the baseline reason that reports them.
+	malformed := appraisaltest.PCBoot(hash)
+	var places []string
+	for i := range maxNamedStages + 2 {
+		malformed = append(malformed, appraisaltest.DataEvent(hash, 5, appraisaltest.EventEFIVariableConfig, []byte{byte(i)}))
+		places = append(places, "the EFI variable event at "+place(5, i)+" does not parse")
+	}
+	named := strings.Join(places[:maxNamedStages], "; ") + "; and 2 more"
+
+	assertReason := func(t *testing.T, events []appraisaltest.LogEvent, want string, stages ...appraisaltest.StageEntry) {
+		t.Helper()
+		w := newHostWorld(t)
+		eventLog, pcrs := appraisaltest.BootEventLogBank(hash, events)
+		w.putFinals(t, "pc", hash, pcrs, stages...)
+		result := w.appraiseLog(t, hash, eventLog, pcrs, "pc")
+		assertUEFIRefused(t, result)
+		if got := checkOf(t, result, AppraisalCheckBaseline).Reason; got != want {
+			t.Fatalf("baseline reason = %q, want %q", got, want)
+		}
+	}
+	t.Run("NoStageTable", func(t *testing.T) {
+		assertReason(t, malformed, named)
+	})
+	t.Run("MoreThanAReasonNames", func(t *testing.T) {
+		assertReason(t, malformed, named, stageAt("crtm", hash, 0, 0, malformed[0].Digest))
+	})
+	t.Run("AndAFailureOfTheClaims", func(t *testing.T) {
+		events := append([]appraisaltest.LogEvent(nil), malformed...)
+		events[at(t, events, 2, 0)].Type = appraisaltest.EventSCRTMVersion
+		assertReason(t, events, named+"; the event at "+place(2, 0)+disagrees, stageAt("crtm", hash, 0, 0, events[0].Digest))
+	})
+	t.Run("TextInsideAnotherFinding", func(t *testing.T) {
+		failure := "the event at " + place(2, 0) + disagrees
+		events := appraisaltest.PCBoot(hash)
+		events[at(t, events, 2, 0)].Type = appraisaltest.EventSCRTMVersion
+		assertReason(t, events, "stage "+strconv.Quote(failure)+" ("+place(4, 2)+") differs from its signed digest; "+failure,
+			stageAt(failure, hash, 4, 2, stageDigest(hash, 0xEE)))
+	})
+	t.Run("OneEventFailingTwiceAlike", func(t *testing.T) {
+		replay := twoBankReplay()
+		result := &AttestationResult{}
+		pass := AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}
+		variable := appraisaltest.UEFIVariable(appraisaltest.EFIImageSecurityDatabase, "db", []byte("signer"))
+		zeros := make([]byte, 4)
+		replay.log.Events = append(replay.log.Events, evidence.Event{PCR: 7, Type: evEFIVariableDriverConfig, Data: variable, Digests: map[tpm2.TPMAlgID][]byte{
+			tpm2.TPMAlgSHA256: appraisaltest.DataEvent(crypto.SHA256, 7, appraisaltest.EventSeparator, zeros).Digest,
+			tpm2.TPMAlgSHA384: appraisaltest.DataEvent(crypto.SHA384, 7, appraisaltest.EventSeparator, zeros).Digest,
+		}})
+		got := judgeUEFI(replay, pass, result)
+		if failure := "the event at " + place(7, 7) + disagrees; got.Outcome != AppraisalForged || strings.Count(got.Reason, failure) != 1 {
+			t.Fatalf("baseline = %+v, want forged naming %q once", got, failure)
 		}
 	})
 }

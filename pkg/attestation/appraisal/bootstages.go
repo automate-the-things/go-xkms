@@ -48,6 +48,10 @@ type bootReplay struct {
 	// submitted launch log calls them launch registers (see
 	// undeclaredLaunchRegisters).
 	hidden []int
+	// judged are the findings the stage table's own judgment put in a
+	// forged baseline, each named or counted in its reason (see
+	// joinStages).
+	judged []string
 }
 
 // eventDigests returns, per replayed register, the digests in the replayed
@@ -131,6 +135,7 @@ func compareComponents(components []refvalue.Component, replay *bootReplay) Appr
 	forged = append(forged, malformedVariables(replay)...)
 	switch {
 	case len(forged) > 0:
+		replay.judged = forged
 		return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: joinStages(forged)}
 	case len(absent) > 0:
 		return absentCheck(AppraisalCheckBaseline, joinStages(absent))

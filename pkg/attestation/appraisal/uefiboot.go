@@ -255,14 +255,7 @@ func appraiseUEFI(replay *bootReplay, stages ...StageList) (firmware, boot Stage
 // baseline forged, and a forged baseline leaves no claim of any stage.
 func judgeUEFI(replay *bootReplay, baseline AppraisalCheck, result *AttestationResult) AppraisalCheck {
 	firmware, boot, failures := appraiseUEFI(replay, result.FirmwareStages, result.BootStages)
-	var found []string
-	for _, failure := range failures {
-		// A stage table's own judgment names malformed variables too.
-		if !strings.Contains(baseline.Reason, failure) {
-			found = append(found, failure)
-		}
-	}
-	if len(found) > 0 {
+	if found := unreportedFailures(replay, failures); len(found) > 0 {
 		baseline = mergeBaseline(baseline, AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: joinStages(found)})
 	}
 	if baseline.Outcome == AppraisalForged {
@@ -271,6 +264,28 @@ func judgeUEFI(replay *bootReplay, baseline AppraisalCheck, result *AttestationR
 	}
 	result.UEFIFirmware, result.UEFIBoot = firmware, boot
 	return baseline
+}
+
+// unreportedFailures returns failures without repeats and without those the
+// stage table's judgment of replay already reported: it names malformed
+// variables too. The findings themselves are compared, never the baseline's
+// reason, which names only the first of them and may quote one in another.
+func unreportedFailures(replay *bootReplay, failures []string) []string {
+	if len(failures) == 0 {
+		return nil
+	}
+	reported := make(map[string]bool, len(replay.judged)+len(failures))
+	for _, finding := range replay.judged {
+		reported[finding] = true
+	}
+	var found []string
+	for _, failure := range failures {
+		if !reported[failure] {
+			reported[failure] = true
+			found = append(found, failure)
+		}
+	}
+	return found
 }
 
 // uefiEvents returns the events of each replayed register, in order.
