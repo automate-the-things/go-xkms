@@ -1,0 +1,1 @@
+- **The KeystoreService listeners refuse a server with a nil embedded `Unimplemented` pointer at registration.** `keystoredesc.Register` now runs the generated registration check, so such a server stops at startup and not at its first unimplemented call (#3429).
