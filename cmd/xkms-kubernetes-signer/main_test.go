@@ -247,7 +247,9 @@ func (b *syncBuffer) String() string {
 
 // startSigner runs the binary's run for tenant and key, with extra lines in
 // its configuration, and returns an ExternalJWTSigner client on its socket,
-// the socket path and the run's log.
+// the socket path and the run's log. run creates the socket before it logs its
+// start line, so startSigner returns only once both are there: a caller may
+// read the start line from the log at once.
 func startSigner(t *testing.T, x *xkmsd, tenant, key string, extra ...string) (externaljwtv1.ExternalJWTSignerClient, string, *syncBuffer) {
 	t.Helper()
 	config, sock := writeConfig(t, x, tenant, key, extra...)
@@ -276,7 +278,16 @@ func startSigner(t *testing.T, x *xkmsd, tenant, key string, extra ...string) (e
 
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if _, err := os.Stat(sock); err == nil {
+		var missing []string
+		if _, err := os.Stat(sock); err != nil {
+			missing = append(missing, "the signer socket")
+		}
+		// The handler writes a record in one Write, so the message in the
+		// log means the whole line is.
+		if !strings.Contains(logs.String(), "serving the ExternalJWTSigner socket") {
+			missing = append(missing, "the start line in the log")
+		}
+		if len(missing) == 0 {
 			break
 		}
 		select {
@@ -286,7 +297,7 @@ func startSigner(t *testing.T, x *xkmsd, tenant, key string, extra ...string) (e
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the signer socket did not appear\n%s", logs.String())
+			t.Fatalf("the signer did not start in time, missing: %s\n%s", strings.Join(missing, " and "), logs.String())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
