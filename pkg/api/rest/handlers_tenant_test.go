@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -320,6 +321,83 @@ func TestListTenantsHandler_StatusFilter(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"beta-org"}, listIDs(t, "suspended"))
 	assert.Equal(t, []string{"alpha-org"}, listIDs(t, "active"))
+}
+
+// activeTenantRecords keeps an active CA record for every tenant, as the
+// hosted ACME CA does: a status moved in go-qrdb does not touch it.
+type activeTenantRecords struct{}
+
+func (activeTenantRecords) CreateTenantRecord(context.Context, string, string, *transport.TenantSettingsInfo) error {
+	return nil
+}
+
+func (activeTenantRecords) TenantRecord(context.Context, string) (*transport.TenantRecord, error) {
+	return &transport.TenantRecord{Status: transport.TenantStatusActive, CreatedBy: "record"}, nil
+}
+
+func (activeTenantRecords) PrepareTenantRelease(context.Context, string) func(context.Context) {
+	return func(context.Context) {}
+}
+
+func (activeTenantRecords) DeleteTenantRecord(context.Context, string) error { return nil }
+
+// TestTenantHandlers_BodyStatusIsQRDBStatus proves the create, get and list
+// bodies carry go-qrdb's tenant status, with and without a CA record, and
+// not the status the CA record keeps for itself.
+func TestTenantHandlers_BodyStatusIsQRDBStatus(t *testing.T) {
+	for name, records := range map[string]xkms.TenantRecords{
+		"no record":     nil,
+		"active record": activeTenantRecords{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handlers, router := setupTenantTestHandlers(t)
+			if records != nil {
+				handlers.xkmsService.SetTenantRecords(records)
+			}
+			created := createTenantViaAPI(t, router, "beta-org", "Beta Organization")
+			require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+
+			get := func(path string) []byte {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+				require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+				return rec.Body.Bytes()
+			}
+			type body struct {
+				Status    string `json:"status"`
+				CreatedBy string `json:"created_by"`
+			}
+			one := func(raw []byte) body {
+				t.Helper()
+				var resp struct {
+					Tenant body `json:"tenant"`
+				}
+				require.NoError(t, json.Unmarshal(raw, &resp))
+				return resp.Tenant
+			}
+			assert.Equal(t, "active", one(created.Body.Bytes()).Status)
+
+			for _, status := range []qrdbsdk.TenantStatus{qrdbsdk.TenantStatusSuspended, qrdbsdk.TenantStatusDisabled} {
+				_, err := handlers.xkmsService.TenantService().UpdateTenant(context.Background(), "beta-org",
+					qrdbsdk.TenantPatch{Status: &status})
+				require.NoError(t, err)
+
+				got := one(get("/tenants/beta-org"))
+				assert.Equal(t, string(status), got.Status)
+				if records != nil {
+					assert.Equal(t, "record", got.CreatedBy, "the rest of the CA record stays inlined")
+				}
+
+				var list struct {
+					Tenants []body `json:"tenants"`
+				}
+				require.NoError(t, json.Unmarshal(get("/tenants/?status="+string(status)), &list))
+				require.Len(t, list.Tenants, 1)
+				assert.Equal(t, string(status), list.Tenants[0].Status)
+			}
+		})
+	}
 }
 
 func TestListTenantsHandler_WithTenants(t *testing.T) {

@@ -24,6 +24,13 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 )
 
+// newStandaloneNode and newClusteredNode are the go-qrdb constructors NewNode
+// calls. Only tests replace them, to record the final option list.
+var (
+	newStandaloneNode = qrdbnode.NewStandaloneNode
+	newClusteredNode  = qrdbnode.NewClusteredNode
+)
+
 // NewNode hosts a clustered go-qrdb engine when clustering is enabled,
 // replicating all datastore state (keys, users, RBAC, custodian records,
 // shares, CA serials/revocations, …) across the cluster via Raft. When
@@ -45,7 +52,7 @@ func NewNode(ctx context.Context, opts *NodeOptions) (*NodeResult, error) {
 
 	if !opts.Cluster.Enabled {
 		opts.Logger.Info("Hosting qrdb engine in-process via NewStandaloneNode")
-		node, err := qrdbnode.NewStandaloneNode(ctx, opts.QRDB, opts.ServerOptions, nodeOpts...)
+		node, err := newStandaloneNode(ctx, opts.QRDB, opts.ServerOptions, nodeOpts...)
 		if err != nil {
 			return nil, err
 		}
@@ -87,7 +94,7 @@ func NewNode(ctx context.Context, opts *NodeOptions) (*NodeResult, error) {
 		"members", len(members),
 		"join", opts.Cluster.Join)
 
-	node, err := qrdbnode.NewClusteredNode(ctx, opts.QRDB, members, opts.ServerOptions, nodeOpts...)
+	node, err := newClusteredNode(ctx, opts.QRDB, members, opts.ServerOptions, nodeOpts...)
 	if err != nil {
 		return nil, err
 	}
