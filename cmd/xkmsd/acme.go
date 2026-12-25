@@ -580,6 +580,16 @@ func (a *acmeServer) EndorsementApprovals() *endorsement.ApprovalStore {
 	return a.endorsements
 }
 
+// AuditLogger returns the ACME server's audit trail, or nil on a nil
+// *acmeServer (ACME disabled). The admin tenant handlers record endorsement
+// approvals in the same trail.
+func (a *acmeServer) AuditLogger() audit.AuditLogger {
+	if a == nil {
+		return nil
+	}
+	return a.auditLog
+}
+
 // Shutdown gracefully terminates the ACME HTTPS server and releases
 // associated filesystem handles. It is safe to call Shutdown on a nil
 // *acmeServer; this makes the caller side of shutdown cleaner when ACME is

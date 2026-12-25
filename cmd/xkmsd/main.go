@@ -184,7 +184,8 @@ func run() int {
 	logger.Info("Configuration loaded successfully",
 		slog.Any("backends", cfg.GetEnabledBackends()),
 		slog.String("default_backend", string(cfg.Default)),
-		slog.String("host", cfg.Server.Host))
+		slog.String("host", cfg.Server.Host),
+		slog.Bool("rest_http3", cfg.REST.HTTP3Enabled()))
 
 	// Secure-by-default gate: refuse to serve a non-compliant configuration
 	// (no encryption-at-rest / TLS / authentication / CA). There is no
