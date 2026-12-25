@@ -161,7 +161,8 @@ func writeErrorWithMessage(w http.ResponseWriter, err error, message string, sta
 
 // isInternalStatus reports whether statusCode is the server-fault floor
 // whose error text is withheld from the client. Every 5xx status is, except
-// the two this package assigns only to a named, client-facing sentinel:
+// the three this package assigns only to a named, client-facing sentinel:
+// 507 Insufficient Storage (a TPM with no NV space left),
 // 501 Not Implemented (a backend capability boundary such as
 // backend.ErrExportNotSupported or xkms.ErrOperationNotSupported,
 // apierrors.ClassUnimplemented) and 503 Service Unavailable (an unconfigured
@@ -172,7 +173,8 @@ func writeErrorWithMessage(w http.ResponseWriter, err error, message string, sta
 func isInternalStatus(statusCode int) bool {
 	return statusCode >= http.StatusInternalServerError &&
 		statusCode != http.StatusNotImplemented &&
-		statusCode != http.StatusServiceUnavailable
+		statusCode != http.StatusServiceUnavailable &&
+		statusCode != http.StatusInsufficientStorage
 }
 
 // clientErrorText returns the text an error response may carry for err at

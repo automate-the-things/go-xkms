@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 
+	gotpm2 "github.com/google/go-tpm/tpm2"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -234,6 +235,11 @@ var TPMPolicySentinelClasses = []SentinelClass{
 	{tpm2backend.ErrReservedObject, ClassInvalidArgument},
 	{tpm2backend.ErrSymmetricKeysUnsupported, ClassUnimplemented},
 	{tpm2backend.ErrTenantImportUnsupported, ClassUnimplemented},
+	// The TPM refuses every authorization until its dictionary-attack
+	// lockout ends. A wrong password is another code, and unclassified.
+	{gotpm2.TPMRCLockout, ClassFailedPrecondition},
+	{pkgtpm2.ErrTPMNVExhausted, ClassResourceExhausted},
+	{gotpm2.TPMRCNVSpace, ClassResourceExhausted},
 }
 
 // OIDCCredentialSentinelClasses classifies the sentinel errors of the OIDC
@@ -507,6 +513,20 @@ var TPMPolicyTypedClasses = []TypedClass{
 	{As[*tpmpolicy.ReferenceValuesError], ClassInvalidArgument},
 	{As[*xkms.InvalidTPMObjectKindError], ClassInvalidArgument},
 	{As[*xkms.ErrKeyIDParse], ClassInvalidArgument},
+	{isUnsealPCRMismatch, ClassFailedPrecondition},
+}
+
+// isUnsealPCRMismatch reports whether err is an unseal the TPM refused
+// because its PCRs are not the ones the data was sealed against. A named
+// policy reports its refused PCR condition by type; the platform policy has
+// PCR conditions only, and the TPM answers it with TPM_RC_POLICY_FAIL. Either
+// error on another operation is not an unseal, and stays unclassified.
+func isUnsealPCRMismatch(err error) bool {
+	var op *xkms.ErrSealOperation
+	if !errors.As(err, &op) || op.Operation != "unseal" {
+		return false
+	}
+	return As[*pkgtpm2.PolicyPCRMismatchError](op.Err) || errors.Is(op.Err, gotpm2.TPMRCPolicyFail)
 }
 
 // TPMPolicyClassOf classifies an error of the TPM policy API: its typed
