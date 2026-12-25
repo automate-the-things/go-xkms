@@ -81,6 +81,38 @@ func TestInitialize_LogsWhyItRefused(t *testing.T) {
 	}
 }
 
+// TestInitialize_LogHidesTargetCredentials: the logged refusal names the host
+// of the target and none of its credentials.
+func TestInitialize_LogHidesTargetCredentials(t *testing.T) {
+	for _, target := range []string{
+		"mcp://alice:secret@kms.example:9444",
+		"rest://alice@kms.example:9444?key=secret",
+	} {
+		t.Run(target[:strings.Index(target, ":")], func(t *testing.T) {
+			t.Setenv("XKMS_PKCS11_MODE", "remote")
+			t.Setenv("XKMS_PKCS11_TARGET", target)
+			t.Setenv("XKMS_PKCS11_TLS_ENABLED", "false")
+			t.Setenv("XKMS_PKCS11_ALLOW_INSECURE_TRANSPORT", "false")
+			module.ResetGlobalModule()
+			t.Cleanup(module.ResetGlobalModule)
+
+			logged := captureLog(t)
+			fn := reflect.ValueOf(C_Initialize)
+			out := fn.Call([]reflect.Value{reflect.Zero(fn.Type().In(0))})
+			if rv := module.CK_RV(out[0].Uint()); rv != module.CKR_GENERAL_ERROR {
+				t.Fatalf("C_Initialize = %s, want CKR_GENERAL_ERROR", rv)
+			}
+			got := logged.String()
+			if !strings.Contains(got, "kms.example:9444") {
+				t.Errorf("C_Initialize logged %q, want the host of the target", got)
+			}
+			if strings.Contains(got, "alice") || strings.Contains(got, "secret") {
+				t.Errorf("C_Initialize logged the credentials of the target: %q", got)
+			}
+		})
+	}
+}
+
 // TestInitialize_RefusesMalformedArguments pins C_Initialize's refusals of
 // CK_C_INITIALIZE_ARGS (v3.2 §5.6.1), each answered before the module is
 // touched: a non-NULL pReserved and a partial callback set are

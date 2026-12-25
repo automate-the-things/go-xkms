@@ -55,7 +55,7 @@ const (
 	// MinLength is the minimum allowed password length.
 	MinLength = 8
 
-	// MaxLength is the maximum allowed password length.
+	// MaxLength is the maximum allowed password or PIN length.
 	MaxLength = 128
 )
 
@@ -216,7 +216,7 @@ const (
 // GeneratePIN returns a cryptographically random PIN of exactly length ASCII
 // characters, uniformly distributed over all PINs satisfying policy. A policy
 // must select at least one known class, and length must accommodate every
-// selected class.
+// selected class without exceeding MaxLength.
 func GeneratePIN(length int, policy PINPolicy) (string, error) {
 	return generatePIN(rand.Reader, length, policy)
 }
@@ -244,6 +244,10 @@ func generatePIN(reader io.Reader, length int, policy PINPolicy) (string, error)
 	}
 	if length < len(required) {
 		return "", fmt.Errorf("generate PIN: length %d is less than the %d required character classes", length, len(required))
+	}
+
+	if length > MaxLength {
+		return "", fmt.Errorf("generate PIN: length %d exceeds maximum %d", length, MaxLength)
 	}
 
 	// Every candidate has the same probability, since all positions are
