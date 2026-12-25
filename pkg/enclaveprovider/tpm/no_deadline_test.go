@@ -27,10 +27,11 @@ func (s heldStream) Close() error { return nil }
 
 // TestStreamWithoutDeadlines_FinishesItsCommandFirst pins the limit of an
 // interrupt on a stream that has no deadlines: neither the end of the context
-// nor Close ends the command in progress. Each returns once the device has
-// answered, and a canceled call then returns its context's error.
+// nor Close ends the command in progress. The call returns once the device has
+// answered: a canceled call with its context's error, a call Close interrupted
+// with the device's answer. Close itself waits for that answer.
 func TestStreamWithoutDeadlines_FinishesItsCommandFirst(t *testing.T) {
-	run := func(t *testing.T, stop func(p *KeyProtector, cancel func()) error, check func(error)) {
+	run := func(t *testing.T, stop func(p *KeyProtector, cancel func()) error, stopWaits bool, check func(error)) {
 		synctest.Test(t, func(t *testing.T) {
 			release := make(chan struct{})
 			st, err := newStreamTransport(heldStream{release}, "held", newFakeAllocator())
@@ -54,6 +55,9 @@ func TestStreamWithoutDeadlines_FinishesItsCommandFirst(t *testing.T) {
 				t.Fatalf("Protect returned %v while the device held its command", err)
 			default:
 			}
+			if waits := len(stopped) == 0; waits != stopWaits {
+				t.Errorf("stopping the call waits for the held command: %v, want %v", waits, stopWaits)
+			}
 			close(release)
 			check(<-called)
 			if err := <-stopped; err != nil {
@@ -62,16 +66,19 @@ func TestStreamWithoutDeadlines_FinishesItsCommandFirst(t *testing.T) {
 		})
 	}
 	t.Run("context", func(t *testing.T) {
-		run(t, func(_ *KeyProtector, cancel func()) error { cancel(); return nil }, func(err error) {
+		run(t, func(_ *KeyProtector, cancel func()) error { cancel(); return nil }, false, func(err error) {
 			if !errors.Is(err, context.Canceled) {
 				t.Errorf("got %v, want context.Canceled", err)
 			}
 		})
 	})
 	t.Run("close", func(t *testing.T) {
-		run(t, func(p *KeyProtector, _ func()) error { return p.Close() }, func(err error) {
-			if err == nil {
-				t.Error("the interrupted Protect succeeded")
+		// The device answers TPM_RC_FAILURE whether or not Close interrupted
+		// the call, so Protect's error shows nothing about Close. What this
+		// subtest proves is the order: Close returns after the answer.
+		run(t, func(p *KeyProtector, _ func()) error { return p.Close() }, true, func(err error) {
+			if !errors.Is(err, tpm2.TPMRCFailure) || !errors.Is(err, ErrCommandFailed) {
+				t.Errorf("got %v, want the device's TPM_RC_FAILURE", err)
 			}
 		})
 	})
