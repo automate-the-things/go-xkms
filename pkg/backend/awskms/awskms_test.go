@@ -508,9 +508,8 @@ func TestCreateKey(t *testing.T) {
 					return &kms.CreateAliasOutput{}, nil
 				}
 			},
-			wantErr:     false,
-			wantKeyID:   "test-key-id-456",
-			aliasExists: true,
+			// AWS KMS has no ECC key for encrypt/decrypt.
+			wantErr: true,
 		},
 		{
 			name: "create key with alias failure",
@@ -1032,6 +1031,57 @@ func TestGetKeySpec(t *testing.T) {
 			},
 			wantErr: backend.ErrInvalidKeyType,
 		},
+		{
+			name: "RSA 2048 encryption key",
+			attrs: &types.KeyAttributes{
+				KeyType:       backend.KEY_TYPE_ENCRYPTION,
+				KeyAlgorithm:  x509.RSA,
+				RSAAttributes: &types.RSAAttributes{KeySize: 2048},
+			},
+			wantSpec: kmstypes.KeySpecRsa2048,
+		},
+		{
+			name: "RSA 3072 encryption key",
+			attrs: &types.KeyAttributes{
+				KeyType:       backend.KEY_TYPE_ENCRYPTION,
+				KeyAlgorithm:  x509.RSA,
+				RSAAttributes: &types.RSAAttributes{KeySize: 3072},
+			},
+			wantSpec: kmstypes.KeySpecRsa3072,
+		},
+		{
+			name: "RSA 4096 encryption key",
+			attrs: &types.KeyAttributes{
+				KeyType:       backend.KEY_TYPE_ENCRYPTION,
+				KeyAlgorithm:  x509.RSA,
+				RSAAttributes: &types.RSAAttributes{KeySize: 4096},
+			},
+			wantSpec: kmstypes.KeySpecRsa4096,
+		},
+		{
+			name: "AES-256-GCM encryption key",
+			attrs: &types.KeyAttributes{
+				KeyType:            backend.KEY_TYPE_ENCRYPTION,
+				SymmetricAlgorithm: types.SymmetricAES256GCM,
+			},
+			wantSpec: kmstypes.KeySpecSymmetricDefault,
+		},
+		{
+			name: "ECDSA encryption key is not offered by AWS KMS",
+			attrs: &types.KeyAttributes{
+				KeyType:      backend.KEY_TYPE_ENCRYPTION,
+				KeyAlgorithm: x509.ECDSA,
+			},
+			wantErr: backend.ErrInvalidKeyType,
+		},
+		{
+			name: "Ed25519 encryption key is not offered by AWS KMS",
+			attrs: &types.KeyAttributes{
+				KeyType:      backend.KEY_TYPE_ENCRYPTION,
+				KeyAlgorithm: x509.Ed25519,
+			},
+			wantErr: backend.ErrInvalidKeyType,
+		},
 	}
 
 	for _, tt := range tests {
@@ -1050,6 +1100,50 @@ func TestGetKeySpec(t *testing.T) {
 				t.Errorf("getKeySpec() = %v, want %v", spec, tt.wantSpec)
 			}
 		})
+	}
+}
+
+// TestCreateKey_RSAEncryptionSpec checks that an RSA key of type encryption is
+// created in AWS KMS as an RSA key for encrypt/decrypt, not as an AES key.
+func TestCreateKey_RSAEncryptionSpec(t *testing.T) {
+	var got *kms.CreateKeyInput
+	mockClient := &MockKMSClient{
+		CreateKeyFunc: func(_ context.Context, params *kms.CreateKeyInput, _ ...func(*kms.Options)) (*kms.CreateKeyOutput, error) {
+			got = params
+			return &kms.CreateKeyOutput{
+				KeyMetadata: &kmstypes.KeyMetadata{KeyId: aws.String("rsa-encryption-key-id")},
+			}, nil
+		},
+		CreateAliasFunc: func(context.Context, *kms.CreateAliasInput, ...func(*kms.Options)) (*kms.CreateAliasOutput, error) {
+			return &kms.CreateAliasOutput{}, nil
+		},
+	}
+	b, err := NewBackendWithClient(&Config{
+		Region:      "us-east-1",
+		KeyStorage:  storage.New(),
+		CertStorage: storage.New(),
+	}, mockClient)
+	if err != nil {
+		t.Fatalf("NewBackendWithClient() error = %v", err)
+	}
+
+	if _, err := b.CreateKey(&types.KeyAttributes{
+		CN:            "rsa-encryption-key",
+		KeyType:       backend.KEY_TYPE_ENCRYPTION,
+		StoreType:     backend.STORE_AWSKMS,
+		KeyAlgorithm:  x509.RSA,
+		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
+	}); err != nil {
+		t.Fatalf("CreateKey() error = %v", err)
+	}
+	if got == nil {
+		t.Fatal("CreateKey() did not call AWS KMS")
+	}
+	if got.KeySpec != kmstypes.KeySpecRsa2048 {
+		t.Errorf("CreateKeyInput.KeySpec = %v, want %v", got.KeySpec, kmstypes.KeySpecRsa2048)
+	}
+	if got.KeyUsage != kmstypes.KeyUsageTypeEncryptDecrypt {
+		t.Errorf("CreateKeyInput.KeyUsage = %v, want %v", got.KeyUsage, kmstypes.KeyUsageTypeEncryptDecrypt)
 	}
 }
 

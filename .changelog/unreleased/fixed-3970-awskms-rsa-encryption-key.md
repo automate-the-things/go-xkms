@@ -1,0 +1,1 @@
+- **An RSA encryption key in AWS KMS is an RSA key (#3970).** The AWS KMS backend creates an RSA key of type encryption with the RSA key spec of its size, so its decrypter works; before, it created an AES key and reported success. An ECDSA or Ed25519 key of type encryption is refused as an invalid key type, because AWS KMS has no such key for encrypt/decrypt.
