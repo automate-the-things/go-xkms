@@ -373,7 +373,6 @@ func (s *streamableHTTP) dispatchEvent(data string, id mcp.RequestId) (*mcptrans
 	return nil, nil
 }
 
-// wireMessage is the part of a JSON-RPC message the transport inspects.
 // badRequest handles an HTTP 400 answer to request. A server that rejects
 // the request at the protocol level, such as an unsupported protocol
 // version, says why in a JSON-RPC error response for the request's id: that
@@ -399,6 +398,7 @@ func badRequest(resp *http.Response, request mcptransport.JSONRPCRequest) (*mcpt
 	return rpcResp, nil
 }
 
+// wireMessage is the part of a JSON-RPC message the transport inspects.
 type wireMessage struct {
 	JSONRPC string                   `json:"jsonrpc"`
 	ID      json.RawMessage          `json:"id,omitempty"`
