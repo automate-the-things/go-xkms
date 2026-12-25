@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/google/go-tpm/tpm2"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -144,7 +145,7 @@ func requireUsableScope(t *testing.T, f *fixture, tenant string) {
 // way is finished by the next one: the first deletes the counter and fails on
 // the authority's blob, and the second, in the same process or after a
 // restart, and to the new mode or back to the old one, succeeds. Until then
-// the scope refuses every use.
+// the scope's TPM cannot be opened.
 func TestSetMode_RetryAfterTeardownFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -185,9 +186,6 @@ func TestSetMode_RetryAfterTeardownFailure(t *testing.T) {
 	}
 }
 
-// TestSetMode_RetryAfterEveryRemovalFailure proves the change is also
-// finished when the last steps failed: the storage key and authority are gone
-// and only the scope record is left.
 // TestSetMode_RetryAfterLeavingVTPMFails proves a change away from the vtpm
 // mode that failed part way is finished by the next one, in the same process
 // or after a restart: until then every use of the scope's vTPM is refused, the
@@ -244,6 +242,101 @@ func TestSetMode_RetryAfterLeavingVTPMFails(t *testing.T) {
 	}
 }
 
+// TestAssign_RefusedWhileAModeChangeIsUnfinished proves a scope whose mode
+// change failed part way takes no new assignment, so the change can still be
+// repeated; its records can be read, and an assignment removed.
+func TestAssign_RefusedWhileAModeChangeIsUnfinished(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		restart bool
+		retry   Mode
+	}{
+		{"to the new mode", false, ModeNone},
+		{"back to the old mode after a restart", true, ModeShared},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSimFixture(t)
+			_, blobs := newServiceOverFailingBlobs(t, f)
+			_, err := f.svc.EnsureScope(f.ctx, "acme", nil)
+			require.NoError(t, err)
+			blobs.arm("delete")
+			require.ErrorIs(t, f.svc.SetMode(f.ctx, "acme", ModeNone, nil), errStoreDown)
+			blobs.disarm("delete")
+			if tc.restart {
+				f.restart()
+			}
+
+			err = f.svc.Assign(f.ctx, "acme", ObjectKey, "signer", "", nil)
+			assert.ErrorIs(t, err, errModeChangeUnfinished)
+			var tpmErr *TPMError
+			assert.ErrorAs(t, err, &tpmErr)
+			require.NoError(t, f.svc.SetMode(f.ctx, "acme", tc.retry, nil), "no assignment blocks the retry")
+
+			require.NoError(t, f.svc.SetMode(f.ctx, "acme", ModeShared, nil))
+			require.NoError(t, f.svc.Assign(f.ctx, "acme", ObjectKey, "signer", "", nil))
+			requireUsableScope(t, f, "acme")
+		})
+	}
+}
+
+// TestUnfinishedModeChange_RecordsStayReadable proves the calls that only
+// read the records of a scope, and Unassign, work while its mode change is
+// unfinished.
+func TestUnfinishedModeChange_RecordsStayReadable(t *testing.T) {
+	f := newSimFixture(t)
+	_, blobs := newServiceOverFailingBlobs(t, f)
+	_, err := f.svc.EnsureScope(f.ctx, "acme", nil)
+	require.NoError(t, err)
+	blobs.arm("delete")
+	require.ErrorIs(t, f.svc.SetMode(f.ctx, "acme", ModeNone, nil), errStoreDown)
+	blobs.disarm("delete")
+
+	policies, err := f.svc.ListPolicies(f.ctx, "acme")
+	require.NoError(t, err)
+	assert.Empty(t, policies)
+	_, err = f.svc.Policy(f.ctx, "acme", "boot")
+	require.ErrorIs(t, err, ErrPolicyNotFound)
+	_, err = f.svc.AutoUnsealPolicy(f.ctx, "acme")
+	require.ErrorIs(t, err, ErrPolicyNotFound)
+	_, err = f.svc.PolicyOf(f.ctx, "acme", ObjectKey, "signer")
+	require.ErrorIs(t, err, ErrNotAssigned)
+	objects, err := f.svc.ObjectsOf(f.ctx, "acme", "")
+	require.NoError(t, err)
+	assert.Empty(t, objects)
+	require.NoError(t, f.svc.Unassign(f.ctx, "acme", ObjectKey, "signer"))
+}
+
+// TestAssign_WaitsForTheScopeLock proves an assignment is not recorded while
+// a mode change holds the scope, and that it sees what the change left.
+func TestAssign_WaitsForTheScopeLock(t *testing.T) {
+	f := newSimFixture(t)
+	scope, err := f.svc.EnsureScope(f.ctx, "acme", nil)
+	require.NoError(t, err)
+
+	_, unlock, err := f.svc.lockScope("acme")
+	require.NoError(t, err)
+	done := make(chan error, 1)
+	go func() { done <- f.svc.Assign(f.ctx, "acme", ObjectKey, "signer", "", nil) }()
+	select {
+	case err = <-done:
+		unlock()
+		require.Fail(t, "Assign did not wait for the scope lock", "it returned %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	scope.removing = true
+	err = f.registry.PutScope(f.ctx, scope)
+	unlock()
+	require.NoError(t, err)
+
+	require.ErrorIs(t, <-done, errModeChangeUnfinished)
+	objects, err := f.svc.ObjectsOf(f.ctx, "acme", "")
+	require.NoError(t, err)
+	assert.Empty(t, objects)
+}
+
+// TestSetMode_RetryAfterEveryRemovalFailure proves the change is also
+// finished when the last steps failed: the storage key and authority are gone
+// and only the scope record is left.
 func TestSetMode_RetryAfterEveryRemovalFailure(t *testing.T) {
 	f := newSimFixture(t)
 	svc, records := newServiceOverFailingStore(t, f, scopeEntityType)

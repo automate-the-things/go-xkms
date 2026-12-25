@@ -142,8 +142,8 @@ type Scope struct {
 	revokePolicy string
 
 	// removing records that a mode change started to remove the scope's TPM
-	// resources, so some may be gone: nothing uses the scope until SetMode
-	// finishes the change.
+	// resources, so some may be gone: until SetMode finishes the change, the
+	// scope's TPM is not opened and no object is assigned to it.
 	removing bool
 }
 

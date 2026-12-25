@@ -42,8 +42,9 @@ const (
 	authorityCNPrefix = "tpm-policy-authority-"
 )
 
-// errModeChangeUnfinished refuses the use of a scope whose mode change failed
-// part way: some of its TPM resources are gone. SetMode finishes the change.
+// errModeChangeUnfinished refuses to open the TPM of a scope whose mode change
+// failed part way, or to assign an object to it: some of its TPM resources are
+// gone. SetMode finishes the change.
 var errModeChangeUnfinished = errors.New("tpmpolicy: the tenant's TPM mode change did not finish; set the TPM mode again")
 
 // ScopeTPM is where a scope's TPM objects live: the TPM, the storage parent
@@ -294,8 +295,10 @@ func (s *Service) requireTPM(ctx context.Context, tenant string) (string, error)
 // Leaving vtpm mode stops the tenant's vTPM but keeps its state and state
 // key, so returning to vtpm mode resumes the same vTPM.
 //
-// A change that fails part way leaves a scope nothing can use. The next
-// SetMode, to any mode, finishes removing it and creates the new one.
+// A change that fails part way leaves a scope that refuses every operation
+// that opens its TPM, and new assignments; its recorded policies and
+// assignments can still be read. The next SetMode, to any mode, finishes
+// removing it and creates the new one.
 func (s *Service) SetMode(ctx context.Context, tenant string, mode Mode, ownerAuth []byte) error {
 	if _, ok := modes[mode]; !ok {
 		return &InvalidModeError{Mode: string(mode)}

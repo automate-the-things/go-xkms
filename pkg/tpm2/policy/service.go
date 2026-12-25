@@ -1071,13 +1071,28 @@ func policyOrPlatform(policy string) string {
 
 // Assign records that the object of kind named name was created under
 // policy ("" is the platform policy), with authPolicy its authPolicy digest.
-// A named policy must exist.
+// A named policy must exist. It refuses a scope whose mode change did not
+// finish, as open does: SetMode refuses a scope that holds objects, so an
+// assignment would keep the change from being repeated. The scope's lock
+// keeps a mode change from starting between that check and the record.
 func (s *Service) Assign(ctx context.Context, tenant string, kind ObjectKind, name, policy string, authPolicy []byte) error {
-	scope, err := s.requireTPM(ctx, tenant)
+	st, unlock, err := s.lockScope(tenant)
 	if err != nil {
 		return err
 	}
-	return s.registry.Assign(ctx, scope, &Assignment{
+	defer unlock()
+	if _, err := s.requireTPM(ctx, st.name); err != nil {
+		return err
+	}
+	// An object may be recorded before its scope exists.
+	scope, err := s.registry.Scope(ctx, st.name)
+	if err != nil && !errors.Is(err, ErrScopeNotFound) {
+		return err
+	}
+	if err == nil && scope.removing {
+		return &TPMError{Scope: st.name, Op: "assign", Err: errModeChangeUnfinished}
+	}
+	return s.registry.Assign(ctx, st.name, &Assignment{
 		ObjectID:   ObjectID(kind, name),
 		Kind:       kind,
 		Policy:     policyOrPlatform(policy),
