@@ -20,6 +20,8 @@ import (
 	"reflect"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
@@ -100,30 +102,32 @@ func TestIdentityGuard_EveryAdminServiceMethod(t *testing.T) {
 	}
 }
 
-// TestTenantIAM_AnotherTenantRefused proves the tenant role and user methods
-// admit the caller for the tenant the request names before go-qrdb is asked:
-// a tenant-scoped caller naming another tenant is refused.
+// TestTenantIAM_AnotherTenantRefused proves every tenant role and user method
+// refuses a tenant-scoped caller naming another tenant, and that the refusal
+// is go-qrdb's own: go-xkms makes no tenant decision there.
 func TestTenantIAM_AnotherTenantRefused(t *testing.T) {
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "u", TenantID: "tenant-a"})
-	svc := reflect.ValueOf(&TenantAwareAdminService{AdminService: &AdminService{}})
+	ctx := callerCtx(boundTenantA)
+	svc := reflect.ValueOf(newBindingFixture(t).svc)
 	for _, name := range []string{
 		"CreateTenantRole", "GetTenantRole", "ListTenantRoles", "UpdateTenantRole", "DeleteTenantRole",
 		"CreateTenantUser", "GetTenantUser", "ListTenantUsers", "UpdateTenantUser", "DeleteTenantUser",
 	} {
 		fn := svc.MethodByName(name)
 		ft := fn.Type()
-		args := []reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf("tenant-b")}
+		args := []reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf(boundTenantB)}
 		for i := 2; i < ft.NumIn(); i++ {
 			if ft.In(i).Kind() == reflect.Pointer {
 				args = append(args, reflect.New(ft.In(i).Elem()))
 			} else {
-				args = append(args, reflect.Zero(ft.In(i)))
+				// A role or user ID. It parses as either, so the call
+				// reaches go-qrdb.
+				args = append(args, reflect.ValueOf("1"))
 			}
 		}
 		outs := fn.Call(args)
 		err, _ := outs[len(outs)-1].Interface().(error)
-		var bindErr *TenantBindingError
-		if !errors.As(err, &bindErr) {
+		var denied *qrdbsdk.PermissionDeniedError
+		if !errors.As(err, &denied) {
 			t.Errorf("%s served tenant-b to a tenant-a caller: err = %v", name, err)
 		}
 	}
