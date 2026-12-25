@@ -26,7 +26,10 @@ func init() {
 		backend:  BackendGCPKMS,
 		settings: map[string]interface{}{"project_id": "p", "location_id": "global", "key_ring_id": "r"},
 		build: func(settings map[string]interface{}) (cloudFactoryConfig, error) {
-			cfg := gcpKMSFactoryConfig(settings)
+			cfg, err := gcpKMSFactoryConfig(settings)
+			if err != nil {
+				return cloudFactoryConfig{}, err
+			}
 			return cloudFactoryConfig{validate: cfg.Validate, keyStorage: cfg.KeyStorage, certStorage: cfg.CertStorage}, nil
 		},
 	})

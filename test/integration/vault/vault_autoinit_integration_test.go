@@ -28,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -56,6 +57,7 @@ func TestAutoInitialize_VaultSigns(t *testing.T) {
 	t.Cleanup(xkms.Reset)
 	datastore := storage.New()
 	require.NoError(t, xkms.AutoInitialize(&xkms.AutoConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Datastore:      datastore,
 		DefaultBackend: string(xkms.BackendVault),
 		BackendConfigs: map[xkms.BackendType]map[string]interface{}{
