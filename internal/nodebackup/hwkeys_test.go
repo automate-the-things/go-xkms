@@ -357,6 +357,26 @@ func TestListHardwareKeys_PagedListingIsReadToItsEnd(t *testing.T) {
 	}
 }
 
+// TestReadAllPages_IsBoundByItsTotal ends a listing whose node promises another
+// page forever, whether it gives a total or none.
+func TestReadAllPages_IsBoundByItsTotal(t *testing.T) {
+	for name, total := range map[string]int{"without a total": 0, "beyond its total": 3} {
+		t.Run(name, func(t *testing.T) {
+			calls := 0
+			items, err := readAllPages(func(opts ...transport.ListOption) ([]int, transport.PageResponse, error) {
+				if calls++; calls > 10 {
+					return nil, transport.PageResponse{}, errListing
+				}
+				page := max(transport.BuildPageRequest(opts...).Page, 1)
+				return []int{page}, transport.PageResponse{Page: page, PageSize: 1, Total: total, HasMore: true}, nil
+			})
+			require.ErrorIs(t, err, errPagesDisagree)
+			assert.Empty(t, items)
+			assert.LessOrEqual(t, calls, total+1)
+		})
+	}
+}
+
 func TestProbeHardwareKeys_ReturnsTheKeysNoLongerListed(t *testing.T) {
 	node := newTestNode(t)
 	node.generate(t, "", hardwareName, "kept")
@@ -525,6 +545,29 @@ func TestProbeHardwareKeys_LostCurrentVersionIsAMissingKey(t *testing.T) {
 			})
 		}
 	}
+}
+
+// TestListHardwareKeys_KeyWithoutAVersionRecord covers a key whose version
+// record is gone. Its first version is then the current one, as it is for a key
+// that was never rotated. Without that version nothing tells which is current.
+func TestListHardwareKeys_KeyWithoutAVersionRecord(t *testing.T) {
+	node := newTestNode(t)
+	node.generate(t, "", hardwareName, "k")
+	node.rotate(t, "", "k")
+	require.NoError(t, node.service.KeyVersionStore().Delete(as(""), "", hardwareName, "k"))
+
+	keys, err := ListHardwareKeys(as(""), node.client)
+	require.NoError(t, err)
+	require.Equal(t, []string{"hardware/k"}, names(keys))
+	assert.Equal(t, uint32(1), keys[0].KeyVersion)
+	assert.False(t, keys[0].CurrentMissing)
+
+	node.lose(t, "", "k")
+	keys, err = ListHardwareKeys(as(""), node.client)
+	incomplete := requireIncomplete(t, keys, err)
+	assert.Equal(t, hardwareName, incomplete.Backend)
+	require.ErrorIs(t, err, errNoVersionRecord)
+	assert.ErrorContains(t, err, `"k"`)
 }
 
 // Two tenants' keys share a name and one has lost its current version: the

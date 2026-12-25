@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -52,6 +53,9 @@ var (
 	// errHiddenKeyUnclear is the cause when keys of several tenants share a
 	// name and the service lists only some of them.
 	errHiddenKeyUnclear = errors.New("keys of several tenants share a name, and the listing does not tell which of them it leaves out")
+	// errNoVersionRecord is the cause when a key's first version is gone and
+	// no record tells which of the others is current.
+	errNoVersionRecord = errors.New("the key has later versions only, and no record of its current one")
 	// errUnnamedKey is the cause when a backend holds a key that has neither
 	// a label nor an ID, so that no list can name it.
 	errUnnamedKey = errors.New("the backend holds a key without a name")
@@ -361,19 +365,22 @@ func heldVersions(ctx context.Context, b xkms.Backend) (map[tenantKey]map[uint32
 }
 
 // lostKeys returns the keys in held, a listing of b, whose record names a
-// current version b does not hold. b is registered as name.
+// current version b does not hold. b is registered as name. A key without a
+// record was never rotated, so its first version is the current one; when b
+// does not hold that version either, the record is lost, which is an error.
 func lostKeys(ctx context.Context, store *keyversion.Store, b xkms.Backend, name string, held map[tenantKey]map[uint32]*types.KeyAttributes) ([]lostKey, error) {
 	if store == nil {
 		return nil, nil
 	}
 	current := make(map[tenantKey]uint32)
+	recorded := make(map[tenantKey]bool)
 	for id, versions := range held {
-		record, _, err := store.Load(ctx, id.tenant, name, id.keyID)
+		record, found, err := store.Load(ctx, id.tenant, name, id.keyID)
 		if err != nil {
 			return nil, err
 		}
 		if versions[record.Current] == nil {
-			current[id] = record.Current
+			current[id], recorded[id] = record.Current, found
 		}
 	}
 	if len(current) == 0 {
@@ -392,6 +399,9 @@ func lostKeys(ctx context.Context, store *keyversion.Store, b xkms.Backend, name
 		versions := held[id]
 		if len(versions) == 0 || versions[version] != nil {
 			continue
+		}
+		if !recorded[id] {
+			return nil, &errs.Wrapped{Msg: "key " + strconv.Quote(id.keyID), Err: errNoVersionRecord}
 		}
 		listed := version
 		if len(versions) == 1 && versions[1] != nil {
@@ -503,6 +513,11 @@ func readAllPages[T any](fetch func(opts ...transport.ListOption) ([]T, transpor
 	}
 	total := page.Total
 	for page.HasMore {
+		// Each page adds an item, so the total bounds the loop. A node that
+		// promises a page beyond it, or pages without a total, has no end.
+		if len(all) >= total {
+			return nil, errPagesDisagree
+		}
 		next, size := page.Page+1, page.PageSize
 		var items []T
 		items, page, err = fetch(transport.WithPage(next), transport.WithPageSize(size))
