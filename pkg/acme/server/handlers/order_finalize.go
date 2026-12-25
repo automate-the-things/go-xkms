@@ -138,6 +138,13 @@ func (s *RestService) resolveTenantSigningCA(ctx context.Context, account *entit
 		return nil, nil
 	}
 
+	// The authoritative tenant status is checked first, before any other
+	// lookup can return: the ACME record's status is not moved by
+	// UpdateTenantStatus, and a failed read of it refuses issuance.
+	if err := s.checkTenantOperational(ctx, account.TenantID); err != nil {
+		return nil, err
+	}
+
 	// Check if storage factory supports tenant-aware operations
 	tenantAwareFactory, ok := s.storageFactory.(storage.TenantAwareFactory)
 	if !ok {
@@ -212,6 +219,26 @@ func (s *RestService) getTenantCASigner(ctx context.Context, signingCAInfo *enti
 		return nil, nil
 	}
 
+	// The tenant CA key service finds the key by CA identifier, so the order
+	// is signed by the very intermediate the tenant resolved, not by whichever
+	// key holds the purpose.
+	if caID, ok := tenantCAID(signingCAInfo); ok && s.tenantCAKeys != nil {
+		var signer crypto.Signer
+		err := s.withKMSBreaker(ctx, func(ctx context.Context) error {
+			var innerErr error
+			signer, innerErr = s.tenantCAKeys.CASigner(ctx, signingCAInfo.TenantID, caID)
+			return innerErr
+		})
+		if err != nil {
+			s.logger.Error("Failed to get tenant CA signer, refusing tenant-bound issuance",
+				"error", err,
+				"tenant_id", signingCAInfo.TenantID,
+				"ca_id", caID)
+			return nil, ErrTenantSignerUnavailable
+		}
+		return signer, nil
+	}
+
 	// A tenant-bound signing CA with no KMS service configured cannot be
 	// resolved: fail closed rather than silently using the global CA.
 	if s.kmsService == nil {
@@ -252,6 +279,54 @@ func (s *RestService) getTenantCASigner(ctx context.Context, signingCAInfo *enti
 	return signer, nil
 }
 
+// tenantCAID names the tenant CA that signingCAInfo resolved: the
+// intermediate's identifier, or kms.TenantRootCAID for the tenant root. ok is
+// false when the info names no CA by identifier.
+func tenantCAID(signingCAInfo *entities.SigningCAInfo) (string, bool) {
+	switch signingCAInfo.Type {
+	case entities.SigningCATypeIntermediate:
+		if signingCAInfo.IntermediateCA == nil || signingCAInfo.IntermediateCA.ID == "" {
+			return "", false
+		}
+		return signingCAInfo.IntermediateCA.ID, true
+	case entities.SigningCATypeRoot:
+		return kms.TenantRootCAID, true
+	default:
+		return "", false
+	}
+}
+
+// withKMSBreaker runs fn through the KMS circuit breaker when one is set.
+func (s *RestService) withKMSBreaker(ctx context.Context, fn func(context.Context) error) error {
+	if s.kmsBreaker == nil {
+		return fn(ctx)
+	}
+	// fn runs synchronously: it writes the caller's signer or certificate,
+	// so it must have returned before this does. ExecuteContext would
+	// abandon it running on a breaker timeout. The configured operation
+	// timeout bounds it instead through its context, so a stalled backend
+	// releases the admission once the deadline passes.
+	adm, err := s.kmsBreaker.Allow()
+	if err != nil {
+		return err
+	}
+	if s.kmsTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, s.kmsTimeout)
+		defer cancel()
+	}
+	err = fn(ctx)
+	// A key or certificate one tenant lacks is that tenant's state, not a
+	// KMS fault: the backend answered, so it settles as a success and is
+	// never counted as a failure by the breaker every tenant shares.
+	if errors.Is(err, kms.ErrKeyNotFound) || errors.Is(err, kms.ErrNotFound) {
+		s.kmsBreaker.Complete(adm, nil)
+		return err
+	}
+	s.kmsBreaker.Complete(adm, err)
+	return err
+}
+
 // tenantIssuerCertificate retrieves and parses the tenant's own issuing
 // certificate from KMS for the CA type described by signingCAInfo. It never
 // falls back to the global CA's certificates: a tenant-specific signer must
@@ -261,6 +336,23 @@ func (s *RestService) getTenantCASigner(ctx context.Context, signingCAInfo *enti
 // a different CA's certificate produces a certificate whose signature does
 // not verify against its stated issuer.
 func (s *RestService) tenantIssuerCertificate(ctx context.Context, signingCAInfo *entities.SigningCAInfo) (*x509.Certificate, error) {
+	if caID, ok := tenantCAID(signingCAInfo); ok && s.tenantCAKeys != nil {
+		var cert *x509.Certificate
+		err := s.withKMSBreaker(ctx, func(ctx context.Context) error {
+			var innerErr error
+			cert, innerErr = s.tenantCAKeys.CACertificate(ctx, signingCAInfo.TenantID, caID)
+			return innerErr
+		})
+		if err != nil || cert == nil {
+			s.logger.Error("Failed to get tenant CA certificate, refusing tenant-bound issuance",
+				"error", err,
+				"tenant_id", signingCAInfo.TenantID,
+				"ca_id", caID)
+			return nil, ErrTenantIssuerCertUnavailable
+		}
+		return cert, nil
+	}
+
 	if s.kmsService == nil {
 		return nil, ErrTenantIssuerCertUnavailable
 	}
@@ -291,11 +383,46 @@ func (s *RestService) tenantIssuerCertificate(ctx context.Context, signingCAInfo
 		return nil, ErrTenantIssuerCertUnavailable
 	}
 
+	// The KMS service keeps one tenant-intermediate slot, which need not
+	// hold the intermediate the tenant resolved for this purpose (a
+	// code-signing order may find the general intermediate there): the
+	// certificate must be the selected one, or issuance is refused.
+	if err := legacySlotHoldsSelectedCA(signingCAInfo, cert); err != nil {
+		s.logger.Error("Tenant CA certificate from KMS is not the selected intermediate, refusing tenant-bound issuance",
+			"error", err,
+			"tenant_id", signingCAInfo.TenantID)
+		return nil, ErrTenantSignerIssuerMismatch
+	}
+
 	s.logger.Info("Using tenant CA certificate from KMS",
 		"tenant_id", signingCAInfo.TenantID,
 		"signing_ca_type", signingCAInfo.Type)
 
 	return cert, nil
+}
+
+// legacySlotHoldsSelectedCA reports whether cert, read from the KMS
+// service's single tenant-intermediate slot, is the intermediate
+// signingCAInfo selected. Only the selection's own certificate identifies
+// it: a serial number is chosen by whoever issued the intermediate and two
+// issuers may share one, so a selection without a certificate cannot be
+// shown to be in the slot and is refused, whatever its purpose.
+func legacySlotHoldsSelectedCA(signingCAInfo *entities.SigningCAInfo, cert *x509.Certificate) error {
+	if signingCAInfo.Type != entities.SigningCATypeIntermediate || signingCAInfo.IntermediateCA == nil {
+		return nil
+	}
+	selected := signingCAInfo.IntermediateCA
+	if selected.CertificatePEM == "" {
+		return fmt.Errorf("intermediate %q: no certificate to match the KMS slot against", selected.ID)
+	}
+	block, _ := pem.Decode([]byte(selected.CertificatePEM))
+	if block == nil {
+		return fmt.Errorf("intermediate %q: certificate PEM does not decode", selected.ID)
+	}
+	if !bytes.Equal(block.Bytes, cert.Raw) {
+		return fmt.Errorf("intermediate %q: the KMS slot holds another certificate", selected.ID)
+	}
+	return nil
 }
 
 // signerMatchesIssuer reports whether signer's public key matches the
@@ -355,6 +482,43 @@ func issuanceTenant(account *entities.ACMEAccount) string {
 		return qrdbsdk.SystemTenantID
 	}
 	return account.TenantID
+}
+
+// IssuerSignaturePolicy rates issuer, the certificate of the CA about to
+// sign a certificate for tenant, under the crypto policies that govern
+// the issuer signature; an error refuses the issuance.
+type IssuerSignaturePolicy func(ctx context.Context, tenant string, issuer *x509.Certificate) error
+
+// ErrIssuerSignatureRefused is returned when the issuer signature policy
+// refuses the CA that would sign an order's certificate.
+var ErrIssuerSignatureRefused = errors.New("acme: the crypto policy refuses the issuer signature")
+
+// permitIssuerSignature applies the issuer signature policy, if any, to
+// the CA that signs the order: issuerCert when the tenant's own CA signs,
+// otherwise the CA's issuing certificate (intermediate, else root), as
+// the tenant records resolve it for the XKMS issuance verbs.
+func (s *RestService) permitIssuerSignature(ctx context.Context, tenant string, issuerCert *x509.Certificate) error {
+	if s.issuerSignaturePolicy == nil {
+		return nil
+	}
+	issuer := issuerCert
+	if issuer == nil {
+		if s.ca == nil {
+			return fmt.Errorf("%w: no CA certificate to rate", ErrIssuerSignatureRefused)
+		}
+		cert, err := s.ca.TrustedIntermediate()
+		if err != nil || cert == nil {
+			cert, err = s.ca.TrustedRoot()
+		}
+		if err != nil || cert == nil {
+			return fmt.Errorf("%w: the CA certificate cannot be read: %v", ErrIssuerSignatureRefused, err)
+		}
+		issuer = cert
+	}
+	if err := s.issuerSignaturePolicy(ctx, tenant, issuer); err != nil {
+		return fmt.Errorf("%w: %w", ErrIssuerSignatureRefused, err)
+	}
+	return nil
 }
 
 // endorse01Endorser takes the admin approval of the endorse-01 EK (the
@@ -571,6 +735,16 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			if order.Identifiers[0].Type == common.AuthzTypeIP ||
 				order.Identifiers[0].Type == common.AuthzTypePermanentIdentifier {
 
+				// The tenant is checked as for an x509 finalize: an account
+				// of a tenant that is not active, or whose status cannot be
+				// read, fails its order here.
+				if _, err := s.resolveTenantSigningCA(ctx, account, entities.CAPurposeGeneral); err != nil {
+					s.logger.Error("Failed to resolve tenant for a TCG-CSR finalize",
+						"error", err, "account_id", account.ID, "tenant_id", account.TenantID)
+					s.failOrder(ctx, orderDAO, order, account, start, w, tenantSigningCAProblem(err))
+					return
+				}
+
 				authzDAO, daoErr := s.storageFactory.AuthorizationDAO(account.ID)
 				if daoErr != nil {
 					writeError(w, common.ServerInternal("Failed to create authorization DAO"))
@@ -595,8 +769,11 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 					return
 				}
 
-				var tcgHookCtx *OrderFinalizeHookContext
-				serialNumber, pem, tcgHookCtx, err = s.finalizeTCGCSR(
+				var (
+					tcgHookCtx *OrderFinalizeHookContext
+					expiresAt  time.Time
+				)
+				serialNumber, expiresAt, pem, tcgHookCtx, err = s.finalizeTCGCSR(
 					order.Identifiers[0].Value, csrDER, r, account, order, validatedChallenges)
 				if err != nil {
 					// finalizeTCGCSR returns *entities.Error or common errors
@@ -609,7 +786,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 				}
 
 				// Send the final order response
-				s.sendFinalizeResponse(ctx, orderDAO, order, account, start, serialNumber, pem, tcgHookCtx, w)
+				s.sendFinalizeResponse(ctx, orderDAO, order, account, start, serialNumber, expiresAt, pem, tcgHookCtx, w)
 				return
 			}
 		}
@@ -664,7 +841,16 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	var matches bool
 	var matchErr error
 	var svid *spiffe.ID
+	var publisherName string
 	switch {
+	case order.Profile == ca.ProfileNamePublisher:
+		name, problem := s.publisherFinalizeName(ctx, account.ID, order)
+		if problem != nil {
+			writeError(w, problem)
+			return
+		}
+		publisherName = name
+		matches, matchErr = matchesIdentifier(csr, order)
 	case order.Profile == ca.ProfileNameX509SVID:
 		id, problem := svidFinalizeIdentity(account, order, csr)
 		if problem != nil {
@@ -686,16 +872,50 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		writeError(w, common.MalformedError("CSR does not match order identifiers", nil))
 		return
 	}
+	// The publisher profile's CSR rules are checked here, before the order
+	// moves, so a correctable request is a badCSR the client may retry
+	// rather than an order failed after its DNS-01 validation.
+	if publisherName != "" {
+		if problem := publisherCSRProblem(csr); problem != nil {
+			writeError(w, problem)
+			return
+		}
+		// docs/SPEC.md publisher-identity: the publisher key is held in the
+		// KMS or a hardware token. A finalize request carries no evidence
+		// naming one, and the CA's generic signing refuses the profile
+		// (ca.ErrPublisherProfileRefused), so the order is refused here,
+		// before it moves, and stays ready.
+		writeError(w, common.Unauthorized(errPublisherResidencyUnproved.Error()))
+		return
+	}
 
 	// An endorse-01 CSR must also assert the TPM's manufacturer code for the
 	// EK certificate to record. Checked here, before the order moves, so a
 	// device that sends a bad request can correct it and retry.
-	var endorse01Manufacturer string
+	// It must also name the TPM's model and firmware version and the TPM
+	// specification it implements: TCG EK Credential Profile v2.6 §3.2.9 and
+	// the TPM specification attribute make them mandatory in the EK
+	// certificate, and the CA never defaults them.
+	var endorse01Manufacturer, endorse01Model, endorse01Firmware string
+	var endorse01Spec *ca.TCGTPMSpecification
 	if isEndorse01 {
 		var problem *entities.Error
 		endorse01Manufacturer, problem = s.endorse01TPMManufacturer(ctx, account, csr)
 		if problem != nil {
 			writeError(w, problem)
+			return
+		}
+		var err error
+		endorse01Model, endorse01Firmware, err = ca.TCGTPMModelFromCSR(csr)
+		if err != nil {
+			writeError(w, common.BadCSR("endorse-01 certificate request must name the TPM model and firmware version "+
+				"(tcg-at-tpmModel and tcg-at-tpmVersion in a subjectAltName directoryName)"))
+			return
+		}
+		endorse01Spec, err = ca.TCGTPMSpecificationFromCSR(csr)
+		if err != nil {
+			writeError(w, common.BadCSR("endorse-01 certificate request must carry the TPM specification "+
+				"(tcg-at-tpmSpecification extension): "+err.Error()))
 			return
 		}
 	}
@@ -921,6 +1141,9 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 
 		// Validated with the CSR, before the order moved to processing.
 		ekRequest.TPMManufacturer = endorse01Manufacturer
+		ekRequest.TPMModel = endorse01Model
+		ekRequest.TPMFirmwareVersion = endorse01Firmware
+		ekRequest.TPMSpecification = endorse01Spec
 		// The approving admin, looked up before the order moved to processing.
 		if endorse01Endorser != nil {
 			ekRequest.ExtraExtensions = append(ekRequest.ExtraExtensions, *endorse01Endorser)
@@ -975,7 +1198,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		// publish a permanent, correlatable device identifier that TCG
 		// DevID v1.1 §11 keeps private. CT exists to audit Web PKI
 		// certificates (RFC 6962 §1), not private device identities.
-		cert, err = s.ca.IssueEKCertificate(r.Context(), ekRequest, ekPubKey)
+		// The token is the EK credential activation the endorse-01
+		// challenge completed (#2875); the CA spends it and refuses unless
+		// it names this EK and this tenant.
+		cert, err = s.ca.IssueEKCertificate(r.Context(), ekRequest, ekPubKey, endorse01Activation(validated))
 		if err != nil {
 			s.logger.Error("Failed to issue EK certificate", "error", err)
 			s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to issue EK certificate"))
@@ -1077,6 +1303,14 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 		// verified device identity gets the issuer whose linter admits its
 		// permanentIdentifier otherName, and only an x509-svid order the one
 		// whose linter admits its SPIFFE URI SAN.
+		// The crypto policies rate the CA before it produces either
+		// signature, as they do for the XKMS issuance verbs.
+		if err := s.permitIssuerSignature(ctx, issuanceTenant(account), signOpts.IssuerCert); err != nil {
+			s.logger.Warn("Certificate issuance refused by the issuer signature policy",
+				"error", err, "order_id", order.ID, "account_id", account.ID)
+			s.failOrder(ctx, orderDAO, order, account, start, w, common.Unauthorized("The crypto policy does not allow the issuer's signature"))
+			return
+		}
 		issuer := s.issuer
 		switch {
 		case attestedIdentity != "":
@@ -1128,9 +1362,14 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// Encode the certificate to PEM, followed by the issuing chain so the
 	// body matches the application/pem-certificate-chain media type it is
 	// served under (RFC 8555 §7.4.2).
-	if ekIssuerCert != nil {
+	switch {
+	case ekIssuerCert != nil:
 		pem = s.appendEndorsementChain(encodeCertificatePEM(cert.Raw), ekIssuerCert)
-	} else {
+	case issuerCert != nil:
+		// A tenant CA signed: the chain is that CA's and its parents',
+		// never the global CA's bundle, which lacks the tenant issuer.
+		pem = s.appendTenantIssuingChain(ctx, encodeCertificatePEM(cert.Raw), signingCAInfo, issuerCert)
+	default:
 		pem = s.appendIssuingChain(encodeCertificatePEM(cert.Raw))
 	}
 
@@ -1185,7 +1424,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Send the final order response
-	s.sendFinalizeResponse(ctx, orderDAO, order, account, start, serialNumber, pem, hookCtx, w)
+	s.sendFinalizeResponse(ctx, orderDAO, order, account, start, serialNumber, cert.NotAfter, pem, hookCtx, w)
 }
 
 // sendFinalizeResponse sends the final order response to the client. It is
@@ -1194,7 +1433,10 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 // where a completed order stops counting as active and where issuance is
 // recorded as successful: account carries the tenant scope for the
 // tenant-aware counters, and start is when OrderFinalizeHandler began, used
-// to observe the finalize call's total latency.
+// to observe the finalize call's total latency. The stored record expires
+// at expiresAt, the NotAfter of the certificate whose serial is
+// serialNumber: profiles fix lifetimes other than 90 days (publisher: 365),
+// and an enroll-01 response carries the IAK before the IDevID it records.
 func (s *RestService) sendFinalizeResponse(
 	ctx context.Context,
 	orderDAO qrdbsdk.GenericDAO[*entities.ACMEOrder],
@@ -1202,6 +1444,7 @@ func (s *RestService) sendFinalizeResponse(
 	account *entities.ACMEAccount,
 	start time.Time,
 	serialNumber string,
+	expiresAt time.Time,
 	pem []byte,
 	hookCtx *OrderFinalizeHookContext,
 	w http.ResponseWriter) {
@@ -1213,7 +1456,7 @@ func (s *RestService) sendFinalizeResponse(
 		CertURL:   certURL,
 		PEM:       string(pem),
 		IssuedAt:  time.Now(),
-		ExpiresAt: time.Now().Add(90 * 24 * time.Hour),
+		ExpiresAt: expiresAt,
 	}
 
 	certDAO, err := s.storageFactory.CertificateDAO()
@@ -1527,13 +1770,12 @@ func (s *RestService) endorse01TPMManufacturer(
 		return "", common.BadCSR(err.Error())
 	}
 
-	eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-	if err != nil {
+	if _, err := s.storageFactory.ExternalAccountBindingDAO(); err != nil {
 		s.logger.Error("Failed to create EAB DAO for endorse-01 manufacturer binding",
 			"error", err.Error(), "account_id", account.ID)
 		return "", common.ServerInternal("Failed to resolve external account binding")
 	}
-	validator := NewEndorseEABValidator(eabDAO, s.endorseEABRequired, s.endorseDeviceIDMetaKey)
+	validator := newEndorseValidator(newBindingLookup(s.storageFactory), s.endorseEABRequired, s.endorseDeviceIDMetaKey)
 	bound, err := validator.BoundTPMManufacturer(ctx, account)
 	if err != nil {
 		s.logger.Error("Failed to resolve the TPM manufacturer bound by the external account binding",
@@ -1672,14 +1914,14 @@ func (s *RestService) finalizeTCGCSR(
 	account *entities.ACMEAccount,
 	order *entities.ACMEOrder,
 	validatedChallenges []string,
-) (string, []byte, *OrderFinalizeHookContext, error) {
+) (string, time.Time, []byte, *OrderFinalizeHookContext, error) {
 	var pem []byte
 	ctx := r.Context()
 
 	// Unmarshal the TCG-CSR-IDEVID
 	tcgCSR, err := xkmssdk.UnmarshalIDevIDCSR(csrDER)
 	if err != nil {
-		return "", nil, nil, common.MalformedError("Failed to parse TCG-CSR-IDEVID", nil)
+		return "", time.Time{}, nil, nil, common.MalformedError("Failed to parse TCG-CSR-IDEVID", nil)
 	}
 
 	// Get the CA's issuing certificate to populate the subject fields
@@ -1688,7 +1930,7 @@ func (s *RestService) finalizeTCGCSR(
 	if err != nil || caCert == nil {
 		caCert, err = s.ca.TrustedRoot()
 		if err != nil {
-			return "", nil, nil, common.ServerInternal("Failed to get CA certificate")
+			return "", time.Time{}, nil, nil, common.ServerInternal("Failed to get CA certificate")
 		}
 	}
 
@@ -1748,7 +1990,7 @@ func (s *RestService) finalizeTCGCSR(
 		// Parse EK certificate for hook context (same as post-issuance hooks)
 		ekcert, ekErr := x509.ParseCertificate(tcgCSR.CsrContents.EkCert)
 		if ekErr != nil {
-			return "", nil, nil, common.ServerInternal("Failed to parse EK certificate for pre-issuance hook")
+			return "", time.Time{}, nil, nil, common.ServerInternal("Failed to parse EK certificate for pre-issuance hook")
 		}
 
 		// Build TCG enrollment data for hook context
@@ -1788,7 +2030,7 @@ func (s *RestService) finalizeTCGCSR(
 				"order_id", order.ID,
 				"account_id", account.ID,
 				"product_serial", string(tcgCSR.CsrContents.ProdSerial))
-			return "", nil, nil, common.Unauthorized(fmt.Sprintf("Pre-issuance check failed: %v", err))
+			return "", time.Time{}, nil, nil, common.Unauthorized(fmt.Sprintf("Pre-issuance check failed: %v", err))
 		}
 	}
 
@@ -1809,7 +2051,7 @@ func (s *RestService) finalizeTCGCSR(
 		}
 		extraExts, hookErr := s.preSignHooks.Execute(preSignCtx)
 		if hookErr != nil {
-			return "", nil, nil, common.ServerInternal(fmt.Sprintf("Pre-sign hook failed: %v", hookErr))
+			return "", time.Time{}, nil, nil, common.ServerInternal(fmt.Sprintf("Pre-sign hook failed: %v", hookErr))
 		}
 		tcgCSRRequest.ExtraExtensions = append(tcgCSRRequest.ExtraExtensions, extraExts...)
 	}
@@ -1824,7 +2066,7 @@ func (s *RestService) finalizeTCGCSR(
 	if issuerErr != nil {
 		s.logger.Error("Failed to resolve cluster CA issuer for enroll-01 issuance",
 			"cluster_ca_cn", s.clusterCACN, "error", issuerErr.Error())
-		return "", nil, nil, common.ServerInternal("Failed to resolve cluster CA issuer")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to resolve cluster CA issuer")
 	}
 	if clusterSigner != nil {
 		tcgCSRRequest.Signer = clusterSigner
@@ -1839,12 +2081,12 @@ func (s *RestService) finalizeTCGCSR(
 			"account_id", account.ID,
 			"permanent_identifier", idevidCN,
 			"error", err.Error())
-		return "", nil, nil, common.ServerInternal("Failed to sign TCG-CSR-IDEVID")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to sign TCG-CSR-IDEVID")
 	}
 
 	idevidCert, err := x509.ParseCertificate(idevidDER)
 	if err != nil {
-		return "", nil, nil, common.ServerInternal("Failed to parse certificate")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to parse certificate")
 	}
 
 	// The IAK certificate's subject is the CA's business: SignTCGCSRIDevID
@@ -1865,7 +2107,7 @@ func (s *RestService) finalizeTCGCSR(
 	// Parse EK certificate for hook context
 	ekcert, err := x509.ParseCertificate(tcgCSR.CsrContents.EkCert)
 	if err != nil {
-		return "", nil, nil, common.ServerInternal("Failed to parse EK certificate")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to parse EK certificate")
 	}
 
 	// enroll-01 binds a device identity to a TPM, so the trail records both the
@@ -1874,7 +2116,7 @@ func (s *RestService) finalizeTCGCSR(
 	if auditErr := s.recordAudit(audit.EventTPMEnrollment, audit.LogTPMEnrollment(auditCtx, s.auditLog,
 		auditAccountID(account.ID), idevidCN,
 		ekcert.Subject.CommonName, idevidCert.Subject.CommonName)); auditErr != nil {
-		return "", nil, nil, common.ServerInternal("Failed to record audit event")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to record audit event")
 	}
 	if auditErr := s.recordAudit(audit.EventCertificateIssued, audit.LogCertificateIssued(auditCtx, s.auditLog,
 		auditAccountID(account.ID),
@@ -1882,7 +2124,7 @@ func (s *RestService) finalizeTCGCSR(
 		idevidCert.Subject.CommonName,
 		auditValidityDays(idevidCert),
 		idevidCert.SerialNumber.String())); auditErr != nil {
-		return "", nil, nil, common.ServerInternal("Failed to record audit event")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to record audit event")
 	}
 
 	// The hook context is built whenever finalize or commit hooks are
@@ -1927,7 +2169,7 @@ func (s *RestService) finalizeTCGCSR(
 			// A hook vetoed issuance: an earlier hook may have staged
 			// state, so the commit hooks undo it with the veto error.
 			s.runOrderFinalizeCommitHooks(hookCtx, err)
-			return "", nil, nil, common.ServerInternal(fmt.Sprintf("Order finalization hook failed: %v", err))
+			return "", time.Time{}, nil, nil, common.ServerInternal(fmt.Sprintf("Order finalization hook failed: %v", err))
 		}
 	} else {
 		s.logger.Warn("No order finalization hooks registered for TCG CSR")
@@ -1947,11 +2189,11 @@ func (s *RestService) finalizeTCGCSR(
 	// identical treatment in OrderFinalizeHandler above.
 	if idevidCert.SerialNumber == nil {
 		s.runOrderFinalizeCommitHooks(hookCtx, errors.New("certificate serial number is nil"))
-		return "", nil, nil, common.ServerInternal("Certificate serial number is nil")
+		return "", time.Time{}, nil, nil, common.ServerInternal("Certificate serial number is nil")
 	}
 	serialNumber := idevidCert.SerialNumber.Text(16)
 
-	return serialNumber, pem, hookCtx, nil
+	return serialNumber, idevidCert.NotAfter, pem, hookCtx, nil
 }
 
 // encodeCertificatePEM encodes DER-encoded certificate data to PEM format.
@@ -1982,6 +2224,34 @@ func (s *RestService) appendIssuingChain(pem []byte) []byte {
 		return pem
 	}
 	return append(pem, bundle...)
+}
+
+// appendTenantIssuingChain appends the chain of the tenant CA that signed
+// the certificate(s) in pem: the issuer, then its parents up to a root. A
+// tenant root that signs is the whole chain; a tenant intermediate is
+// followed by the tenant root, or by the global CA's bundle when the global
+// CA is its parent. A parent that cannot be read is logged and left out, as
+// appendIssuingChain does: the certificate is already signed.
+func (s *RestService) appendTenantIssuingChain(ctx context.Context, pem []byte, signingCAInfo *entities.SigningCAInfo, issuer *x509.Certificate) []byte {
+	pem = append(pem, encodeCertificatePEM(issuer.Raw)...)
+	if signingCAInfo == nil || signingCAInfo.Type != entities.SigningCATypeIntermediate {
+		return pem
+	}
+	// The admin service signs an intermediate with the tenant root only
+	// when its parent type is "tenant"; any other parent is the global CA.
+	if signingCAInfo.IntermediateCA == nil || signingCAInfo.IntermediateCA.ParentType != "tenant" {
+		return s.appendIssuingChain(pem)
+	}
+	root, err := s.tenantIssuerCertificate(ctx, &entities.SigningCAInfo{
+		Type:     entities.SigningCATypeRoot,
+		TenantID: signingCAInfo.TenantID,
+	})
+	if err != nil {
+		s.logger.Warn("ACME: serving a tenant certificate without its tenant root; the root is unavailable",
+			"error", err, "tenant_id", signingCAInfo.TenantID)
+		return pem
+	}
+	return append(pem, encodeCertificatePEM(root.Raw)...)
 }
 
 // endorsementIssuerSource is the CA that names its TPM endorsement

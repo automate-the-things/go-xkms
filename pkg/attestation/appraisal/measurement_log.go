@@ -22,8 +22,10 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // =============================================================================
@@ -409,6 +411,19 @@ func checkLaunchEntry(e *MeasurementLogEntry) error {
 	if e.ConfigDigest == "" {
 		return &MeasurementLogError{Sequence: e.Sequence, Reason: "launch entry has no config_digest"}
 	}
+	// The measured record separates its fields with NUL bytes. Only
+	// canonical digests and a label free of control characters make the
+	// fields it carries the only ones that encode it: otherwise distinct
+	// field values could replay as the same measured bytes.
+	if !canonicalDigest(e.ImageDigest) {
+		return &MeasurementLogError{Sequence: e.Sequence, Reason: "launch entry image_digest is not a canonical <algorithm>:<lowercase hex> digest"}
+	}
+	if !canonicalDigest(e.ConfigDigest) {
+		return &MeasurementLogError{Sequence: e.Sequence, Reason: "launch entry config_digest is not a canonical <algorithm>:<lowercase hex> digest"}
+	}
+	if strings.IndexFunc(e.TrustLabel, unicode.IsControl) >= 0 {
+		return &MeasurementLogError{Sequence: e.Sequence, Reason: "launch entry trust_label holds a control character"}
+	}
 	policyMatches := false
 	for _, level := range measuredTrustLevels {
 		policy := LaunchPolicy{
@@ -429,6 +444,32 @@ func checkLaunchEntry(e *MeasurementLogEntry) error {
 		return &MeasurementLogError{Sequence: e.Sequence, Reason: "launch entry measurement does not match its image_digest, config_digest, policy_digest and trust_label"}
 	}
 	return nil
+}
+
+// canonicalDigestHexLen is the hex length of each digest algorithm a launch
+// entry may name.
+var canonicalDigestHexLen = map[string]int{
+	"sha256": 2 * sha256.Size,
+	"sha384": 2 * sha512.Size384,
+	"sha512": 2 * sha512.Size,
+}
+
+// canonicalDigest reports whether d is "<algorithm>:<hex>" with a known
+// algorithm and exactly its length of lowercase hex: the one spelling of
+// a digest, holding no delimiter of the measured record.
+func canonicalDigest(d string) bool {
+	alg, digest, ok := strings.Cut(d, ":")
+	want, known := canonicalDigestHexLen[alg]
+	if !ok || !known || len(digest) != want {
+		return false
+	}
+	for i := 0; i < len(digest); i++ {
+		c := digest[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // ReplayMeasurementLog verifies entries and returns the value the PCR at

@@ -790,6 +790,127 @@ func TestTenantCAKeyFactory_FactoriesMakeOneKey(t *testing.T) {
 	}
 }
 
+// shortTenantLoginCAProvenanceWait shortens how long adoption waits for
+// another pass's provenance, so a test reaches the wait's end quickly.
+func shortTenantLoginCAProvenanceWait(t *testing.T) {
+	t.Helper()
+	prev := tenantLoginCAProvenanceWait
+	tenantLoginCAProvenanceWait = 80 * time.Millisecond
+	t.Cleanup(func() { tenantLoginCAProvenanceWait = prev })
+}
+
+// intentCheckBackend runs onIntentCheck once, the first time a caller asks
+// whether a tenant login CA provisioning intent exists, before it answers.
+type intentCheckBackend struct {
+	xkms.Backend
+	once          sync.Once
+	onIntentCheck func()
+}
+
+func (b *intentCheckBackend) CertExists(ctx context.Context, keyID string) (bool, error) {
+	if strings.HasSuffix(keyID, tenantLoginCAIntentID) {
+		b.once.Do(b.onIntentCheck)
+	}
+	return b.Backend.CertExists(ctx, keyID)
+}
+
+// adoptedTenantLoginCAKey makes tenant-a's login CA key over base the way a
+// provisioning pass does, intent first, and stops before its provenance.
+func adoptedTenantLoginCAKey(t *testing.T, base xkms.Backend, intent bool) (*types.KeyAttributes, crypto.Signer) {
+	t.Helper()
+	ctx := context.Background()
+	scoped := xkms.NewTenantScopedBackend(base, "tenant-a")
+	if intent {
+		require.NoError(t, recordTenantLoginCAIntent(ctx, scoped, "tenant-a"))
+	}
+	_, err := scoped.GenerateECDSA(ctx, tenantLoginCAKeyGenAttrs("tenant-a"))
+	require.NoError(t, err)
+	attrs, err := tenantLoginCAKeyAttrs(ctx, base, "tenant-a")
+	require.NoError(t, err)
+	signer, err := scoped.Signer(ctx, attrs)
+	require.NoError(t, err)
+	return attrs, signer
+}
+
+// The generating pass saves the key's provenance and deletes its intent
+// after an adopter's last poll and before the adopter, at the end of its
+// wait, asks for the intent: the adopter takes the finished key, not a
+// collision (#3300).
+func TestTenantCAKeyFactory_AdoptionSeesPassFinishedAtWaitEnd(t *testing.T) {
+	shortTenantLoginCAProvenanceWait(t)
+	ctx := context.Background()
+	base, _ := sharedTenantCABackends(t)
+	attrs, signer := adoptedTenantLoginCAKey(t, base, true)
+	generator := xkms.NewTenantScopedBackend(base, "tenant-a")
+	var provenance *x509.Certificate
+	adopterBase := &intentCheckBackend{Backend: base, onIntentCheck: func() {
+		var err error
+		provenance, err = selfSignTenantLoginCA("tenant-a", signer)
+		require.NoError(t, err)
+		require.NoError(t, generator.SaveCert(ctx, tenantLoginCAProvenanceID, provenance))
+		require.NoError(t, generator.DeleteCert(ctx, tenantLoginCAIntentID))
+	}}
+	adopter := xkms.NewTenantScopedBackend(adopterBase, "tenant-a")
+
+	require.NoError(t, adoptTenantLoginCAKey(ctx, adopter, "tenant-a", attrs))
+	require.NotNil(t, provenance, "the adoption never reached the end of its wait")
+	saved, err := generator.GetCert(ctx, tenantLoginCAProvenanceID)
+	require.NoError(t, err)
+	assert.True(t, provenance.Equal(saved), "the adopter replaced the generating pass's provenance")
+	assert.True(t, tenantLoginCACertValid(ctx, generator, signer.Public()), "the adopter left no certificate over the key")
+}
+
+// A key with neither provenance nor a provisioning intent was not made by
+// this path: adoption refuses it as a collision once its wait ends.
+func TestTenantCAKeyFactory_AdoptionRefusesKeyWithoutProvenance(t *testing.T) {
+	shortTenantLoginCAProvenanceWait(t)
+	ctx := context.Background()
+	base, _ := sharedTenantCABackends(t)
+	attrs, _ := adoptedTenantLoginCAKey(t, base, false)
+	scoped := xkms.NewTenantScopedBackend(base, "tenant-a")
+
+	require.ErrorIs(t, adoptTenantLoginCAKey(ctx, scoped, "tenant-a", attrs), errTenantLoginCAKeyCollision)
+	exists, err := scoped.CertExists(ctx, tenantLoginCAProvenanceID)
+	require.NoError(t, err)
+	assert.False(t, exists, "a refused adoption recorded provenance")
+	exists, err = scoped.CertExists(ctx, tenantLoginCAKeyCN)
+	require.NoError(t, err)
+	assert.False(t, exists, "a refused adoption published a certificate")
+}
+
+// A key another pass is storing is listed before its metadata record is
+// written: the listing then parses the tenant as a partition, attributes that
+// name no key. The lookup resolves the stored key instead, so a losing
+// factory never reports "key not found" for the key the winner made (#3290).
+func TestTenantCAKeyFactory_KeyListedBeforeItsRecordResolves(t *testing.T) {
+	ctx := context.Background()
+	keys := storage.New()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: keys})
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = base.Close() })
+	scoped := xkms.NewTenantScopedBackend(base, "tenant-a")
+	made, err := scoped.GenerateECDSA(ctx, tenantLoginCAKeyGenAttrs("tenant-a"))
+	require.NoError(t, err)
+
+	// The window between the key's store and its record's.
+	records, err := keys.List(ctx, "meta/")
+	require.NoError(t, err)
+	require.NotEmpty(t, records, "the provider wrote no metadata record")
+	for _, record := range records {
+		require.NoError(t, keys.Delete(ctx, record))
+	}
+
+	attrs, err := tenantLoginCAKeyAttrs(ctx, base, "tenant-a")
+	require.NoError(t, err)
+	signer, err := scoped.Signer(ctx, attrs)
+	require.NoError(t, err, "the lookup returned attributes that name no key")
+	pub, ok := made.(crypto.Signer)
+	require.True(t, ok, "the generated key is no signer")
+	assert.True(t, pub.Public().(*ecdsa.PublicKey).Equal(signer.Public()))
+}
+
 // A pass whose lease is lost while its generate runs reports the loss: the
 // next holder adopts the key it made, and makes no second one.
 func TestTenantCAKeyFactory_LostLeaseDuringGenerateMakesOneKey(t *testing.T) {

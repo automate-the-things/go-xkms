@@ -79,6 +79,15 @@ func (m *mockTenantClient) PairDevice(_ context.Context, _ *transport.PairDevice
 func (m *mockTenantClient) RevokeDevice(_ context.Context, _ string) error {
 	return nil
 }
+func (m *mockTenantClient) ShareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockTenantClient) UnshareDevice(_ context.Context, _, _ string) error {
+	return nil
+}
+func (m *mockTenantClient) SyncDevices(_ context.Context) (*transport.SyncDevicesResponse, error) {
+	return nil, nil
+}
 
 func (m *mockTenantClient) UpdateTenantEntitlements(_ context.Context, _ *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
 	return m.updateEntitlementsResp, m.updateEntitlementsErr
@@ -102,7 +111,7 @@ func TestTenantCreate_ForwardsIsolationAndAutoUnseal(t *testing.T) {
 		OutputFormat:  "text",
 		ClientFactory: func(c *Config) (client.Client, error) { return mock, nil },
 	}
-	tenantCreate(cfg, NewPrinter("text", new(bytes.Buffer)), "acme", "Acme", "volume", true)
+	tenantCreate(cfg, NewPrinter("text", new(bytes.Buffer)), &transport.CreateTenantRequest{ID: "acme", Name: "Acme", IsolationType: transport.TenantIsolationType("volume"), BarrierAutoUnseal: true})
 
 	if mock.gotCreateReq == nil {
 		t.Fatal("CreateTenant was not called")
@@ -187,7 +196,7 @@ func TestTenantCreate_Success(t *testing.T) {
 		},
 	}
 
-	tenantCreate(cfg, printer, "acme", "Acme Corporation", "", false)
+	tenantCreate(cfg, printer, &transport.CreateTenantRequest{ID: "acme", Name: "Acme Corporation", IsolationType: transport.TenantIsolationType(""), BarrierAutoUnseal: false})
 
 	output := buf.String()
 	if !strings.Contains(output, "Acme Corporation") {
@@ -220,7 +229,7 @@ func TestTenantCreate_ClientError(t *testing.T) {
 		},
 	}
 
-	tenantCreate(cfg, printer, "acme", "Acme Corporation", "", false)
+	tenantCreate(cfg, printer, &transport.CreateTenantRequest{ID: "acme", Name: "Acme Corporation", IsolationType: transport.TenantIsolationType(""), BarrierAutoUnseal: false})
 	// Should not panic; handleError is called internally
 }
 
@@ -243,7 +252,7 @@ func TestTenantCreate_APIError(t *testing.T) {
 		},
 	}
 
-	tenantCreate(cfg, printer, "acme", "Acme Corporation", "", false)
+	tenantCreate(cfg, printer, &transport.CreateTenantRequest{ID: "acme", Name: "Acme Corporation", IsolationType: transport.TenantIsolationType(""), BarrierAutoUnseal: false})
 	// handleError is called, no panic
 }
 
@@ -744,7 +753,7 @@ func TestTenantCreate_JSONFormat(t *testing.T) {
 		},
 	}
 
-	tenantCreate(cfg, printer, "test-tenant", "Test Tenant", "", false)
+	tenantCreate(cfg, printer, &transport.CreateTenantRequest{ID: "test-tenant", Name: "Test Tenant", IsolationType: transport.TenantIsolationType(""), BarrierAutoUnseal: false})
 
 	output := buf.String()
 	if !strings.Contains(output, `"id"`) {
@@ -835,7 +844,7 @@ func TestTenantCreate_CloseIsCalled(t *testing.T) {
 		},
 	}
 
-	tenantCreate(cfg, printer, "acme", "Acme", "", false)
+	tenantCreate(cfg, printer, &transport.CreateTenantRequest{ID: "acme", Name: "Acme", IsolationType: transport.TenantIsolationType(""), BarrierAutoUnseal: false})
 
 	if !mock.closeCalled {
 		t.Error("client.Close() should be called via deferred cleanup")

@@ -22,6 +22,14 @@ import (
 	"syscall"
 )
 
+// openSignerFile opens path read-only with O_NONBLOCK: opening a FIFO for
+// reading would otherwise wait for a writer before the caller can see from the
+// descriptor's mode that it is not a regular file. O_NONBLOCK changes nothing
+// for the regular file the caller then requires.
+func openSignerFile(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+}
+
 // checkSignerFileOwner refuses a reference signer file that its group or
 // others may write, or that a user other than this process's owns.
 func checkSignerFileOwner(info fs.FileInfo) error {

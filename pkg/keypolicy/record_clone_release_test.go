@@ -27,8 +27,11 @@ func TestRecordClone_ReleaseIsDeepCopied(t *testing.T) {
 	orig := &Record{Policy: &Policy{Release: &ReleaseCondition{
 		PlatformClasses:       []string{"sev-snp"},
 		ReferenceValues:       []string{"golden"},
-		LaunchMeasurements:    []LaunchMeasurement{{Name: "kernel", Digest: []byte{1, 2, 3}}},
+		LaunchMeasurements:    [][]byte{{1, 2, 3}},
+		MinTCB:                map[string]TCB{"sev-snp": {"snp": 22}},
 		MaxEvidenceAgeSeconds: 60,
+		MinRootClass:          "virtual",
+		VTPMBoundaries:        []string{"in-guest-svsm"},
 	}}}
 
 	c := orig.Clone()
@@ -38,13 +41,17 @@ func TestRecordClone_ReleaseIsDeepCopied(t *testing.T) {
 
 	c.Policy.Release.PlatformClasses[0] = "tdx"
 	c.Policy.Release.ReferenceValues[0] = "other"
-	c.Policy.Release.LaunchMeasurements[0].Name = "initrd"
-	c.Policy.Release.LaunchMeasurements[0].Digest[0] = 9
+	c.Policy.Release.LaunchMeasurements[0][0] = 9
+	c.Policy.Release.MinTCB["sev-snp"]["snp"] = 1
+	c.Policy.Release.MinTCB["tdx"] = TCB{"tee": 1}
 	c.Policy.Release.MaxEvidenceAgeSeconds = 5
+	c.Policy.Release.VTPMBoundaries[0] = "hypervisor"
 
 	r := orig.Policy.Release
 	assert.Equal(t, []string{"sev-snp"}, r.PlatformClasses)
 	assert.Equal(t, []string{"golden"}, r.ReferenceValues)
-	assert.Equal(t, []LaunchMeasurement{{Name: "kernel", Digest: []byte{1, 2, 3}}}, r.LaunchMeasurements)
+	assert.Equal(t, [][]byte{{1, 2, 3}}, r.LaunchMeasurements)
+	assert.Equal(t, map[string]TCB{"sev-snp": {"snp": 22}}, r.MinTCB)
 	assert.Equal(t, int64(60), r.MaxEvidenceAgeSeconds)
+	assert.Equal(t, []string{"in-guest-svsm"}, r.VTPMBoundaries)
 }

@@ -52,6 +52,9 @@ var blobExtensions = []string{
 	FSEXT_PLATFORM_POLICY,
 	FSEXT_TPM_POLICY,
 	FSEXT_LEGACY_PRIVATE_BLOB,
+	// Last: a delete that stops part way keeps the record that lets a
+	// retry finish it.
+	FSEXT_PERSISTENT_HANDLE,
 }
 
 var (

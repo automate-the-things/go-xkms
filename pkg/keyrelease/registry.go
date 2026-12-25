@@ -27,13 +27,40 @@ type EvidenceFormat string
 // condition names. The hardware classes are whatever formats are
 // registered, not a fixed list. A Registry is safe for concurrent use.
 type Registry struct {
-	mu      sync.RWMutex
-	classes map[EvidenceFormat]string
+	mu            sync.RWMutex
+	classes       map[EvidenceFormat]string
+	exceptionLogs map[LogFormat]struct{}
 }
+
+// LogFormat names a measurement log format, for example a TPM event log.
+type LogFormat string
 
 // NewRegistry returns an empty registry.
 func NewRegistry() *Registry {
-	return &Registry{classes: make(map[EvidenceFormat]string)}
+	return &Registry{classes: make(map[EvidenceFormat]string), exceptionLogs: make(map[LogFormat]struct{})}
+}
+
+// RegisterExceptionLog records that a measurement log in format records
+// every policy exception since boot, so a replayed log of it from boot
+// that holds none shows the platform had none (section 7, step 9). A blank
+// format returns ErrInvalidRegistration.
+func (r *Registry) RegisterExceptionLog(format LogFormat) error {
+	if strings.TrimSpace(string(format)) == "" {
+		return ErrInvalidRegistration
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.exceptionLogs[format] = struct{}{}
+	return nil
+}
+
+// RecordsExceptions reports whether format is registered as a measurement
+// log format that records policy exceptions.
+func (r *Registry) RecordsExceptions(format LogFormat) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.exceptionLogs[format]
+	return ok
 }
 
 // Register records that evidence in format belongs to class. Registering

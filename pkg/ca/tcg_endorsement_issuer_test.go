@@ -68,11 +68,11 @@ func defaultEndorsementTestConfig() *MultiIdentityCAConfig {
 // issueDefaultEK issues an EK certificate from testCA's own issuers.
 func issueDefaultEK(t *testing.T, testCA *CA) *x509.Certificate {
 	t.Helper()
-	ek, err := testCA.IssueEKCertificate(context.Background(), &CertificateRequest{
+	ek, err := issueEKActivated(t, testCA, context.Background(), withTestEKTPM(&CertificateRequest{
 		TenantID:        testTenant,
 		Subject:         Subject{CommonName: "ek-default"},
 		TPMManufacturer: softwareCSRManufacturer,
-	}, generateTestECDSAKey(t).Public())
+	}), generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
 	return ek
 }
@@ -122,7 +122,7 @@ func TestIssueEKCertificate_DefaultConfigChainsToEndorsementIntermediate(t *test
 func TestIssueEKCertificate_WithoutEndorsementIntermediateRefused(t *testing.T) {
 	// A root-only CA: the root is the TLS issuer, so no EK may be signed.
 	testCA := setupTestCA(t)
-	_, err := testCA.IssueEKCertificate(context.Background(), &CertificateRequest{
+	_, err := issueEKActivated(t, testCA, context.Background(), &CertificateRequest{
 		TenantID: testTenant,
 		Subject:  Subject{CommonName: "ek-refused"},
 	}, generateTestECDSAKey(t).Public())

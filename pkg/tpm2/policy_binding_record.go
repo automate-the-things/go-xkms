@@ -195,8 +195,11 @@ func (r *approvalReader) condition() (PolicyCondition, error) {
 
 // bindingApprovals returns the scope authority and the encoded approvals a
 // binding record for scope's policy name carries: none for a revoked policy.
-// Approvals signed by different authorities (a key created while the
-// scope's authority rotates) are also left out; finishing the rotation
+// A policy approved in part carries its approved branches' approvals
+// alone, each naming the branch it approves, so the record stays at
+// store.TPMPolicyBindingVersion, which every reader takes. Approvals signed
+// by different authorities (a key created while the scope's authority
+// rotates) are also left out; finishing the rotation
 // refreshes every record of the scope.
 func bindingApprovals(r PolicyBindingResolver, scope, name string) ([]byte, [][]byte, error) {
 	approvals, err := r.Approvals(scope, name)
@@ -360,7 +363,8 @@ func (r *StaticPolicyResolver) PolicyIndex(scope, name string) (PolicyIndexInfo,
 }
 
 // Approvals returns the approvals the binding record of scope's policy name
-// carries, or ErrPolicyRevoked when it carries none.
+// carries, one per approved branch (none for a revoked branch), or
+// ErrPolicyRevoked when it carries none.
 func (r *StaticPolicyResolver) Approvals(scope, name string) ([]*PolicyApproval, error) {
 	b, err := r.binding(scope, name)
 	if err != nil {
