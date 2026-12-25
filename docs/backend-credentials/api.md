@@ -34,8 +34,8 @@ Sources:
   (`pkg/api/transport/mcp/transport.go:1321`, `:1329`). The JSON-RPC methods
   `credentials.submit` and `credentials.strategy` exist in `pkg/api/mcp`
   (`server.go:441-442`), but xkmsd does not register them as tools.
-- **Embedded client:** `pkg/api/transport/embedded/transport.go:1424`,
-  `:1432`.
+- **Embedded client:** `pkg/api/transport/embedded/transport.go:1432`,
+  `:1440`.
 - **TS SDK:** `sdk/ts/src/clients/credentials.ts:24-36`.
 
 Listing has a REST route and nothing else. There is no gRPC RPC and no MCP
@@ -91,8 +91,8 @@ a go-qrdb node's own authorizer.
 Response: `{"status": "accepted"}`.
 
 `GET /api/v1/credentials/strategy`: `{"strategy": "manual", "auto_unseal": false}`,
-plus `backend_pin_strategy` (`tpm2` or `sealed`) when a PKCS#11 backend is
-enabled.
+plus `backend_pin_strategy` (`tpm2`, `sealed` or `manual`) when a PKCS#11
+backend is enabled.
 
 `GET /api/v1/credentials`: `{"names": ["pkcs11-user-pin"]}`. An empty store
 returns `[]`, never `null` (`pkg/api/rest/handlers_credentials.go:184-190`).

@@ -56,13 +56,13 @@ client against the wire types documented here.
 
 Permission: every REST route names the go-qrdb `qrdbsdk.PermissionKeys*`
 constant that matches its verb (`create`/`import`/`list`/`get`/`delete`/`sign`/`verify` —
-`pkg/api/rest/routes.go:300-308`), the same resource as every other key
+`pkg/api/rest/routes.go:308-316`), the same resource as every other key
 operation — there is no FROST-specific permission.
 
 ## REST (`pkg/api/rest/handlers_frost.go`)
 
-Base path: `/api/v1/frost` (the generic `perm(...)` route helper prefixes
-`/api/v1`, unlike SSH's `/xkms/v1/ssh` — see `pkg/api/rest/routes.go:174-182`).
+Base path: `/api/v1/frost` (the `permQRDB(...)` route helper prefixes
+`/api/v1`, unlike SSH's `/xkms/v1/ssh` — see `pkg/api/rest/routes.go:172-174`).
 
 | Method | Path |
 |---|---|
