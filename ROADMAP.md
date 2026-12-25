@@ -162,7 +162,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **ca-ek-anchors** — the CA's EK chain check reads its trust anchors from the trust store on every check; consumer go-quicbaas — [#3549](../../issues/3549), [docs/plans/3549.md](docs/plans/3549.md) — blocked: `trust-roots`
 - **acme-issuance** — one ACME client library, `pkg/acme/client`, behind two front ends: xkey `acme` and `cmd/acme-client` (GUI under the `gui` tag, headless without it) — [SPEC](docs/SPEC.md#features) — open
 - **acme** — the `xkey acme` namespace (account, enroll, endorse, renew, revoke) over `pkg/acme/client` through `sdk/go` — [#2085](../../issues/2085), [SPEC](docs/SPEC.md#xkey) — done
-- **ca** — standalone xkey CA, local or remote-only — [#729](../../issues/729) — blocked: decision pending
+- **ca** — standalone xkey CA, local or remote-only; the local CA is a user CA and keeps no transparency log — [#2627](../../issues/2627) — open
 - **device-configuration** — pre-defined device configurations downloaded over enroll-01 — [SPEC](docs/SPEC.md#features) — open
 - **device-endorsement** — endorse-01 by an admin's QR-code approval, TOFU for bootstrapped nodes — [SPEC](docs/SPEC.md#features) — open
 - **enrollment-ek-required** — the inherited go-qrdb setting that enroll-01 and endorse-01 require a TPM EK — [SPEC](docs/SPEC.md#features) — open
@@ -206,7 +206,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **state-key-provider** — OpenTofu state encryption with a key that stays in go-xkms — [SPEC](docs/SPEC.md#features) — open
 - **ca-continuity** — a re-created deployment keeps a CA chain its earlier clients trust — [SPEC](docs/SPEC.md#features) — open
 - **inspection-authority** — a tenant's inspection authority; one-hour signing certificates to attested callers, limited by name — [#3791](../../issues/3791), [docs/plans/3791.md](docs/plans/3791.md) — open
-- **service-principals** — the built-in name `xkms` on a seeded default role that is data; no grant in code — [#3796](../../issues/3796), [docs/plans/3796.md](docs/plans/3796.md) — open
+- **service-principals** — the built-in name `xkms` on a role that is data, created by the install step with the installer's permissions from the release's declaration; no grant in code — [#3796](../../issues/3796), [docs/plans/3796.md](docs/plans/3796.md) — open
 - **secrets-backends** — AWS, GCP and Azure secret-manager backends for go-qrdb's credential store with envelope custody — [#2821](../../issues/2821) — open
 - **backend-conformance** — one exported conformance suite for every key backend, live clouds on a schedule — [#3494](../../issues/3494) — open
 - **pq-capability-matrix** — every backend declares its post-quantum key shapes, probed — [#3507](../../issues/3507) — open
@@ -214,6 +214,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **pq-signer** — one signer for ML-DSA keys from any backend and for hybrid pairs — [#3509](../../issues/3509) — open
 - **pq-x509** — ML-DSA certificates on the single issuance path, alternative signatures verified only — [#3510](../../issues/3510) — open
 - **pq-tls-auth** — a post-quantum proof bound to the TLS session for every transport — [#3511](../../issues/3511) — open
+- **paired-device-link** — the phone link on TLS 1.3 with pinned keys in place of Noise; pairing bound to the TLS session; a hybrid proof by default — [#3941](../../issues/3941) — blocked: go-truststrap's two-sided pinned TLS (go-truststrap#137)
 - **pq-envelopes** — JOSE, COSE, DSSE, attestation results and manifest heads in ML-DSA and hybrid — [#3512](../../issues/3512) — open
 - **pq-kem-wrap** — ML-KEM and hybrid HPKE suites for key release and key wrapping — [#3513](../../issues/3513) — open
 - **pq-hash-based** — SLH-DSA and HSS/LMS, with stateful signing only where the state is safe — [#3514](../../issues/3514) — open
