@@ -60,17 +60,17 @@ func TestSignVerify_MLDSA_SignsMessage(t *testing.T) {
 
 	for _, hash := range []string{"", "NONE", "SHA-256"} {
 		t.Run("hash "+hash, func(t *testing.T) {
-			resp, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message, Hash: hash})
+			resp, err := e.svc.Sign(systemCtx(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message, Hash: hash})
 			require.NoError(t, err)
 			require.NoError(t, mldsa.Verify(pub, message, resp.Signature, nil), "the signature covers the message")
 			assert.Empty(t, resp.Hash, "ML-DSA hashes nothing first")
 
-			got, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{
+			got, err := e.svc.Verify(systemCtx(), &transport.VerifyRequest{
 				Backend: "quantum", KeyID: "pq", Data: message, Signature: resp.Signature, Hash: hash,
 			})
 			require.NoError(t, err)
 			assert.True(t, got.Valid)
-			got, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{
+			got, err = e.svc.Verify(systemCtx(), &transport.VerifyRequest{
 				Backend: "quantum", KeyID: "pq", Data: digest[:], Signature: resp.Signature, Hash: "NONE",
 			})
 			require.NoError(t, err)
@@ -85,12 +85,12 @@ func TestSignVerify_MLDSA_DigestRefused(t *testing.T) {
 	e, _ := peMLDSA(t)
 	digest := sha256.Sum256([]byte("a message hashed by the caller"))
 
-	_, err := e.svc.Sign(context.Background(), &transport.SignRequest{
+	_, err := e.svc.Sign(systemCtx(), &transport.SignRequest{
 		Backend: "quantum", KeyID: "pq", Data: digest[:], Hash: "SHA-256", DataIsDigest: true,
 	})
 	require.ErrorIs(t, err, ErrInvalidHashFunction)
 
-	_, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{
+	_, err = e.svc.Verify(systemCtx(), &transport.VerifyRequest{
 		Backend: "quantum", KeyID: "pq", Data: digest[:], Signature: []byte("signature"), Hash: "SHA-256", DataIsDigest: true,
 	})
 	require.ErrorIs(t, err, ErrInvalidHashFunction)
@@ -107,13 +107,13 @@ func TestVerify_MLDSA_OpaqueKeyTakesMessage(t *testing.T) {
 	require.NoError(t, err)
 	e.svc.backends["quantum"] = opaqueBackend{Backend: e.svc.backends["quantum"]}
 
-	resp, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Data: message, Signature: sig})
+	resp, err := e.svc.Verify(systemCtx(), &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Data: message, Signature: sig})
 	require.NoError(t, err)
 	assert.True(t, resp.Valid)
 
-	signed, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message})
+	signed, err := e.svc.Sign(systemCtx(), &transport.SignRequest{Backend: "quantum", KeyID: "pq", Data: message})
 	require.NoError(t, err)
-	resp, err = e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Data: message, Signature: signed.Signature})
+	resp, err = e.svc.Verify(systemCtx(), &transport.VerifyRequest{Backend: "quantum", KeyID: "pq", Data: message, Signature: signed.Signature})
 	require.NoError(t, err)
 	assert.True(t, resp.Valid)
 }
