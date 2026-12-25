@@ -134,6 +134,22 @@ func TestCreateTenantForm_CreatesTenantInAdminService(t *testing.T) {
 	assert.Equal(t, form["name"], got.Name)
 }
 
+// TestCreateTenantForm_IDAndNameAloneRefused posts the body the form sent
+// before it asked for the first admin: the create handler refuses it.
+func TestCreateTenantForm_IDAndNameAloneRefused(t *testing.T) {
+	routes := coreTenantRoutes(t)
+	_, form := readCreateTenantForm(t)
+	raw, err := json.Marshal(map[string]string{"id": form["id"], "name": form["name"]})
+	require.NoError(t, err)
+
+	rec := serveTenantRequest(t, routes, http.MethodPost, "/api/v1/tenants/", raw)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
+	assert.Contains(t, rec.Body.String(), "requires its first admin's username")
+
+	rec = serveTenantRequest(t, routes, http.MethodGet, "/api/v1/tenants/"+form["id"], nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+}
+
 // TestCreateTenantForm_RefusalNamesField checks that the reason the form
 // shows for a refused create names the field to correct, in the words of the
 // field's label, and that no tenant is left.
