@@ -9,6 +9,8 @@
 #   - an allowlist entry has passed its expiry date (UTC);
 #   - an allowlist entry is no longer reached (remove stale entries);
 #   - an allowlist line is malformed, or govulncheck itself fails.
+# For every reached finding, allowlisted or not, it prints each place that
+# reaches the vulnerable symbol: position, package and function.
 #
 # Allowlist (.govulncheck-allow at the repository root): one entry per line,
 #   <OSV id> <expiry YYYY-MM-DD> <tracking issue URL>
@@ -100,6 +102,25 @@ trap 'rm -f "$scan"' EXIT
 reached="$(jq -r 'select(.finding != null and (.finding.trace[0].function // "") != "") | .finding.osv' "$scan" | sort -u)" ||
 	die "cannot parse govulncheck JSON output"
 
+# Where each finding is reached, one "<OSV id> reached at ..." line per place.
+# A trace runs from the vulnerable symbol to an entry point of the scanned
+# module, so the place is the first frame that belongs to the entry point's
+# module: the scanned code nearest to the vulnerable symbol. These lines only
+# inform; the ids above decide the result.
+places="$(jq -r '
+	def symbol: (.package // "unknown package") + "."
+		+ (if (.receiver // "") != "" then "(\(.receiver))." else "" end)
+		+ (.function // "unknown function");
+	def place: if (.position.filename // "") != ""
+		then "\(.position.filename):\(.position.line // 0):\(.position.column // 0)"
+		else "an unknown position" end;
+	select(.finding != null and (.finding.trace[0].function // "") != "") | .finding
+	| .trace as $trace
+	| (first($trace[] | select(.module == $trace[-1].module))) as $at
+	| "\(.osv) reached at \($at | place) in \($at | symbol)"
+		+ (if $at == $trace[0] then "" else ", reaches \($trace[0] | symbol)" end)
+' "$scan" | sort -u)" || die "cannot read the traces in govulncheck JSON output"
+
 status=0
 declare -A seen=()
 for id in $reached; do
@@ -108,6 +129,11 @@ for id in $reached; do
 		echo "govulncheck-allow: $id is reached and not allowlisted (https://pkg.go.dev/vuln/$id)" >&2
 		status=1
 	fi
+	while IFS= read -r place; do
+		if [[ "$place" == "$id reached at "* ]]; then
+			echo "govulncheck-allow: $place" >&2
+		fi
+	done <<<"$places"
 done
 for id in $(printf '%s\n' "${!expiry[@]}" | sort); do
 	if [[ "$today" > "${expiry[$id]}" ]]; then
