@@ -984,7 +984,8 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	}
 
 	if len(signature) == 0 {
-		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature is empty"}
+		// An empty signature verifies under no key: a rejection, not a fault.
+		return backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature is empty"})
 	}
 
 	// Get the public key
@@ -1021,11 +1022,14 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 	switch pub := publicKey.(type) {
 	case *rsa.PublicKey:
 		// RSA verification
-		return rsa.VerifyPKCS1v15(pub, cryptoHash, digest, signature)
+		if err := rsa.VerifyPKCS1v15(pub, cryptoHash, digest, signature); err != nil {
+			return backend.RejectSignature(err)
+		}
+		return nil
 	case *ecdsa.PublicKey:
 		// ECDSA verification
 		if !ecdsa.VerifyASN1(pub, digest, signature) {
-			return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature verification failed"}
+			return backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature verification failed"})
 		}
 		return nil
 	default:

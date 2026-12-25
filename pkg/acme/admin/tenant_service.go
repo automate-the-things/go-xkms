@@ -46,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -130,6 +131,14 @@ type TenantAwareAdminService struct {
 	// ErrTenantServiceUnavailable when it is unset: qrdb is the single
 	// tenant authority, so there is no local-only path left to fall back to.
 	tenantSvc qrdbsdk.ServiceTenantServicer
+
+	// kmsService holds the tenant CA keys and certificates, read by tenant
+	// and key purpose, as ACME finalization reads them
+	// (handlers.RestService's kmsService). Nil, as in a server whose ACME
+	// listener has none, leaves a tenant with its own CA without a
+	// resolvable issuer (TenantIssuerCertificate), as finalization refuses
+	// its orders.
+	kmsService kms.KMSService
 
 	// clusterTrustDomain is the cluster's SPIFFE trust domain; CreateTenant
 	// and tenant CA creation refuse it as a tenant ID. Empty skips the check.
@@ -232,12 +241,17 @@ func (e *TenantDAOInitError) Unwrap() error {
 // support and could not deliver it, which is a real, actionable failure.
 // Construction is refused with a *TenantDAOInitError wrapping the cause,
 // rather than logging and continuing in the degraded mode above.
+//
+// kmsService is the KMS that holds the tenant CA keys and certificates,
+// the one ACME finalization signs with (client.WithKMSService); nil leaves
+// a tenant with its own CA without a resolvable issuer.
 func NewTenantAwareAdminService(
 	certificateAuthority ca.TCGCA,
 	storageFactory storage.Factory,
 	qrdbService QRDBClient,
 	logger *slog.Logger,
 	version string,
+	kmsService kms.KMSService,
 ) (*TenantAwareAdminService, error) {
 	// Get TenantDAO from the storage factory if it supports tenant-aware operations
 	var tenantDAO qrdbsdk.GenericDAO[*entities.Tenant]
@@ -255,6 +269,7 @@ func NewTenantAwareAdminService(
 		tenantDAO:    tenantDAO,
 		logger:       logger,
 		tenantCAs:    make(map[string]*tenantCAEntry),
+		kmsService:   kmsService,
 	}, nil
 }
 
@@ -693,12 +708,17 @@ func (s *TenantAwareAdminService) getTenantQRDB(ctx context.Context, tenantID st
 			info.UpdatedAt = qt.UpdatedAt
 		}
 	}
-	// The status is qrdb's: UpdateTenantStatus moves it there, never on the
-	// linkage row, whose status only marks a local soft delete (refused above).
-	if qt.Status != "" {
-		info.Status = string(qt.Status)
-	}
+	setTenantStatus(info, qt.Status)
 	return info, nil
+}
+
+// setTenantStatus reports go-qrdb's tenant status on info. The status is
+// qrdb's: UpdateTenantStatus moves it there, never on the linkage row, whose
+// status only marks a local soft delete.
+func setTenantStatus(info *TenantInfo, status qrdbsdk.TenantStatus) {
+	if status != "" {
+		info.Status = string(status)
+	}
 }
 
 // UpdateTenant updates tenant configuration, applying the name patch to qrdb
@@ -762,6 +782,7 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 			info.UpdatedAt = qt.UpdatedAt
 		}
 	}
+	setTenantStatus(info, qt.Status)
 
 	s.logger.Info("tenant updated", slog.String("id", tenantID))
 	return info, nil
@@ -949,6 +970,7 @@ func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListT
 				info.UpdatedAt = qt.UpdatedAt
 			}
 		}
+		setTenantStatus(info, qt.Status)
 		infos = append(infos, info)
 	}
 
@@ -2490,31 +2512,14 @@ func (s *TenantAwareAdminService) GetTenantSigningCA(ctx context.Context, tenant
 	missingCAs := exists && len(entry.missingCAs) > 0
 	s.mu.RUnlock()
 
-	if exists {
-		// Priority 1: Tenant's default intermediate CA
-		if entry.defaultIntCA != "" {
-			if intCA, ok := entry.intermediateCAs[entry.defaultIntCA]; ok && intCA.signer != nil {
-				return intCA.signer, intCA.cert, nil
-			}
-		}
+	if signer, cert := s.tenantCASigner(tenantID); signer != nil {
+		return signer, cert, nil
+	}
 
-		// Priority 2: First available intermediate CA
-		for _, intCA := range entry.intermediateCAs {
-			if intCA.signer != nil {
-				return intCA.signer, intCA.cert, nil
-			}
-		}
-
-		// Priority 3: Tenant's root CA (sign directly)
-		if entry.rootSigner != nil && entry.rootCA != nil {
-			return entry.rootSigner, entry.rootCA, nil
-		}
-
-		// A tenant whose CAs have no key in the key service has CAs of its
-		// own: it never signs under the global CA in their place.
-		if missingCAs {
-			return nil, nil, ErrTenantCAKeyMissing
-		}
+	// A tenant whose CAs have no key in the key service has CAs of its
+	// own: it never signs under the global CA in their place.
+	if missingCAs {
+		return nil, nil, ErrTenantCAKeyMissing
 	}
 
 	// Priority 4: Global default intermediate CA
@@ -2540,6 +2545,140 @@ func (s *TenantAwareAdminService) GetTenantSigningCA(ctx context.Context, tenant
 	}
 
 	return signer, intermediate, nil
+}
+
+// tenantCASigner selects the tenant's own signing CA from the in-memory
+// cache (default intermediate, another intermediate, else its root), or
+// nil when it has none. The selection reads entry fields that admin
+// operations write under the write lock, so it runs under the read lock.
+func (s *TenantAwareAdminService) tenantCASigner(tenantID string) (crypto.Signer, *x509.Certificate) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	entry, exists := s.tenantCAs[tenantID]
+	if !exists {
+		return nil, nil
+	}
+	// Priority 1: Tenant's default intermediate CA
+	if entry.defaultIntCA != "" {
+		if intCA, ok := entry.intermediateCAs[entry.defaultIntCA]; ok && intCA.signer != nil {
+			return intCA.signer, intCA.cert
+		}
+	}
+	// Priority 2: First available intermediate CA
+	for _, intCA := range entry.intermediateCAs {
+		if intCA.signer != nil {
+			return intCA.signer, intCA.cert
+		}
+	}
+	// Priority 3: Tenant's root CA (sign directly)
+	if entry.rootSigner != nil && entry.rootCA != nil {
+		return entry.rootSigner, entry.rootCA
+	}
+	return nil, nil
+}
+
+// TenantIssuerCertificate returns the certificate of the CA that signs the
+// tenant's certificates, resolved as ACME finalization resolves it
+// (handlers resolveTenantSigningCA, getTenantCASigner,
+// tenantIssuerCertificate): a tenant with no record, or an inactive one,
+// has no issuer (an error wrapping ErrNoSigningCAAvailable), as
+// finalization refuses its orders; an active record selects the CA with
+// the general purpose (entities.Tenant.GetSigningCA), whose certificate
+// is read from KMS by tenant and key purpose and must match the KMS
+// signer; only a record that selects the global default, or no tenant,
+// takes the global CA's intermediate or root. Only an issuer positively
+// absent (no record, an inactive record, or no global CA) is also an
+// xkms.ErrCertNotFound; a storage or KMS failure is not, so the crypto
+// policy lockout check refuses on it rather than skipping the tenant.
+// With no tenant records (ACME disabled, or a storage factory that keeps
+// none, as xkmsd's objstore), and for the system tenant with no record,
+// no record selects an issuer: the error wraps xkms.ErrNotConfigured, and
+// the caller's service-wide CA signs core issuance; ACME finalization
+// refuses a named tenant's orders over such storage on its own.
+// Algorithm discovery reads
+// the issuer's key from it, so neither the in-memory CA cache nor a
+// record's stale certificate decides the issuer.
+func (s *TenantAwareAdminService) TenantIssuerCertificate(ctx context.Context, tenantID string) (*x509.Certificate, error) {
+	if s == nil {
+		return nil, ErrNoSigningCAAvailable
+	}
+	if tenantID != "" {
+		if s.tenantDAO == nil {
+			// No tenant records: ACME is disabled, or its storage factory
+			// keeps none (objstore, which xkmsd uses), or the system tenant.
+			// No record selects a tenant issuer, so core issuance
+			// (SignCSR, IssueCertificate) keeps the caller's service-wide CA
+			// (xkms.ErrNotConfigured). ACME finalization refuses a named
+			// tenant's orders over such storage on its own
+			// (handlers ErrTenantStorageUnsupported); that refusal is no
+			// reason to refuse core issuance.
+			return nil, fmt.Errorf("%w: %w: no tenant records", ErrNoSigningCAAvailable, xkms.ErrNotConfigured)
+		}
+		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+		switch {
+		case err != nil && !isNotFoundError(err):
+			return nil, caerrors.StorageFailureError("admin: failed to load tenant record: %s", err)
+		case (err != nil || tenant == nil) && tenantID == qrdbsdk.SystemTenantID:
+			// The system tenant has no record of its own CA: the
+			// service-wide CA signs its certificates.
+			return nil, fmt.Errorf("%w: %w: the system tenant has no record", ErrNoSigningCAAvailable, xkms.ErrNotConfigured)
+		case err != nil || tenant == nil:
+			return nil, fmt.Errorf("%w: %w: %w: %s", ErrNoSigningCAAvailable, ErrTenantNotFound, xkms.ErrCertNotFound, tenantID)
+		case !tenant.IsActive():
+			return nil, fmt.Errorf("%w: %w: %w: %s", ErrNoSigningCAAvailable, ErrTenantSuspended, xkms.ErrCertNotFound, tenantID)
+		}
+		info := tenant.GetSigningCA(entities.CAPurposeGeneral)
+		if !info.UseGlobalDefault {
+			return s.tenantKMSIssuerCertificate(ctx, info)
+		}
+	}
+	if s.AdminService == nil || s.ca == nil {
+		return nil, fmt.Errorf("%w: %w: no global CA", ErrNoSigningCAAvailable, xkms.ErrCertNotFound)
+	}
+	if intermediate, err := s.ca.TrustedIntermediate(); err == nil && intermediate != nil {
+		return intermediate, nil
+	}
+	root, err := s.ca.TrustedRoot()
+	if err != nil || root == nil {
+		return nil, ErrNoSigningCAAvailable
+	}
+	return root, nil
+}
+
+// tenantKMSIssuerCertificate reads the certificate of the tenant CA info
+// selects from KMS by tenant and key purpose, and checks it against the
+// KMS signer of the same purpose, as ACME finalization pairs them; any
+// failure is an error wrapping ErrNoSigningCAAvailable.
+func (s *TenantAwareAdminService) tenantKMSIssuerCertificate(ctx context.Context, info *entities.SigningCAInfo) (*x509.Certificate, error) {
+	var purpose kms.KeyPurpose
+	switch info.Type {
+	case entities.SigningCATypeIntermediate:
+		purpose = kms.KeyPurposeTenantIntermediateCA
+	case entities.SigningCATypeRoot:
+		purpose = kms.KeyPurposeTenantRootCA
+	default:
+		return nil, fmt.Errorf("%w: tenant %q signing CA type %q", ErrNoSigningCAAvailable, info.TenantID, info.Type)
+	}
+	if s.kmsService == nil {
+		return nil, fmt.Errorf("%w: tenant %q: no KMS service holds the tenant CA", ErrNoSigningCAAvailable, info.TenantID)
+	}
+	signer, err := s.kmsService.GetSigningKey(ctx, info.TenantID, purpose)
+	if err != nil || signer == nil {
+		return nil, fmt.Errorf("%w: tenant %q CA signer: %v", ErrNoSigningCAAvailable, info.TenantID, err)
+	}
+	der, err := s.kmsService.GetCertificate(ctx, info.TenantID, purpose)
+	if err != nil || len(der) == 0 {
+		return nil, fmt.Errorf("%w: tenant %q CA certificate: %v", ErrNoSigningCAAvailable, info.TenantID, err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, fmt.Errorf("%w: tenant %q CA certificate: %w", ErrNoSigningCAAvailable, info.TenantID, err)
+	}
+	pub, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !pub.Equal(cert.PublicKey) {
+		return nil, fmt.Errorf("%w: tenant %q CA signer does not match its certificate", ErrNoSigningCAAvailable, info.TenantID)
+	}
+	return cert, nil
 }
 
 // getTenantEABDAO returns a tenant-scoped EAB DAO.

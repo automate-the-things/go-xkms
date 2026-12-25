@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
@@ -88,7 +89,7 @@ func fullDeps(t *testing.T, svc *xkms.XKMSService) Deps {
 	return Deps{
 		Service:            svc,
 		Storage:            memoryStorage(t),
-		DAOs:               testutil.NewMemoryDAOFactory(),
+		DAOs:               daotestutil.NewGuardedMemoryDAOFactory(t),
 		BarrierRegistry:    hostdeps.NewBarrierRegistry(t),
 		TenantStores:       testutil.NewTenantStores(),
 		PIN:                hostdeps.NewPINBackend(t, "so-pin-123456", "user-pin-654321"),
@@ -501,7 +502,7 @@ func TestBuildKeyPolicyStore(t *testing.T) {
 }
 
 func TestBuildTrustRootStore(t *testing.T) {
-	store, err := BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+	store, err := BuildTrustRootStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	require.NoError(t, err)
 	require.NotNil(t, store)
 

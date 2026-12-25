@@ -31,7 +31,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
+	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
 
 // CA attestation errors.
@@ -186,6 +188,9 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 	if err != nil {
 		return nil, err
 	}
+	if err := s.refuseOtherIssuer(ctx, ca, "sign csr", req.Profile); err != nil {
+		return nil, err
+	}
 
 	// Every issued certificate carries the caller's tenant (which a named
 	// tenant was bound to above) as the subject's first organizational unit.
@@ -226,6 +231,173 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 		ChainPEM:       chainPEM,
 		SerialNumber:   cert.SerialNumber.Text(16),
 	}, nil
+}
+
+// refuseOtherIssuer refuses to issue a certificate of the caller's tenant
+// under profile (op names the verb: SignCSR and IssueCertificate both call
+// it) unless ca, the one CA either verb signs with, is the tenant's issuer
+// and, for a unit or node certificate, its signature is one the policies
+// still allow. The issuer is the certificate tenantIssuer resolves, whose
+// algorithm discovery reports (tenantIssuerKey): a tenant whose
+// certificates another CA certificate issues, even one over the same key
+// (another subject, name constraints or chain), or whose issuer cannot be
+// resolved, gets no certificate from a CA discovery does not name. For a
+// unit or node certificate (issuerPolicyProfile) the issuer's key is then
+// rated under the operator policy and the tenant's for the
+// certificate-issuer use, so a signature either retires is out of new use
+// even when the issuer is the service-wide CA; other profiles are not
+// that use's (docs/crypto-agility/engineering.md §3). A policy store that
+// could not be opened refuses: only a deployment with no store at all has
+// no policy. Without tenant records, and with no policy restricting that
+// use, there is nothing to check: tenantIssuer is ca.
+func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op, profile string) error {
+	if err := s.tenantRecordsAwaited(); err != nil {
+		// The tenant issuers are not known yet: no certificate is signed
+		// by a CA the records may refuse for the tenant.
+		return fmt.Errorf("%w: %s: %w", ErrNotConfigured, op, err)
+	}
+	_, records := s.tenantRecords.load().(tenantIssuerCertificates)
+	var operator, tenantPolicy *cryptoagility.Policy
+	if issuerPolicyProfile(ca, profile) {
+		var err error
+		if operator, tenantPolicy, err = s.issuerPolicies(s.CryptoPolicies(ctx)); err != nil {
+			return err
+		}
+	}
+	restricted := restrictsIssuerSignature(operator) || restrictsIssuerSignature(tenantPolicy)
+	if !records && !restricted {
+		return nil
+	}
+	own, err := ca.CACertificate()
+	if err != nil {
+		return &ErrCAOperation{Operation: "get certificate", Err: err}
+	}
+	if own == nil {
+		return &ErrCAOperation{Operation: "get certificate", Err: ErrCertNotFound}
+	}
+	tenant := callerTenant(ctx)
+	issuer := own
+	if records {
+		issuer, err = s.tenantIssuer(ctx, tenant)
+		if err != nil {
+			return &ErrCAOperation{Operation: "resolve the tenant issuer", Err: err}
+		}
+		if issuer == nil {
+			return &ErrCAOperation{Operation: "resolve the tenant issuer", Err: ErrCertNotFound}
+		}
+		if !issuer.Equal(own) {
+			return fmt.Errorf("%w: %s: the certificates of tenant %q are issued by CA %q, not by this service's CA %q",
+				ErrNotConfigured, op, tenant, issuer.Subject.CommonName, own.Subject.CommonName)
+		}
+	}
+	if !restricted {
+		return nil
+	}
+	return issuerSignatureAllowed(op, tenant, issuer, operator, tenantPolicy)
+}
+
+// issuerPolicies passes on the crypto policies a read returned, except
+// that a service with no policy store wired, and no recorded store fault,
+// has no policy that retires anything; any other failure is no empty
+// policy and refuses.
+func (s *XKMSService) issuerPolicies(operator, tenant *cryptoagility.Policy, err error) (*cryptoagility.Policy, *cryptoagility.Policy, error) {
+	switch {
+	case err == nil:
+		return operator, tenant, nil
+	case s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil && errors.Is(err, ErrNotConfigured):
+		return nil, nil, nil
+	default:
+		return nil, nil, &ErrCAOperation{Operation: "read the crypto policies", Err: err}
+	}
+}
+
+// issuerSignatureAllowed refuses issuer, the CA that signs tenant's
+// certificate, when the operator and tenant policies allow no signature
+// of UseCertificateIssuerSignature under its key.
+func issuerSignatureAllowed(op, tenant string, issuer *x509.Certificate, operator, tenantPolicy *cryptoagility.Policy) error {
+	key, err := cryptoagility.KeyFromPublic(issuer.PublicKey)
+	if err != nil {
+		return fmt.Errorf("%w: %s: the key of issuer %q cannot be rated: %w", ErrNotConfigured, op, issuer.Subject.CommonName, err)
+	}
+	allowed, err := cryptoagility.Allowed(cryptoagility.UseCertificateIssuerSignature, issuerSignatures, operator, tenantPolicy, key)
+	if err != nil {
+		return &ErrCAOperation{Operation: "rate the issuer signature", Err: err}
+	}
+	if len(allowed) == 0 {
+		return fmt.Errorf("%w: %s: issuer %q of tenant %q (%s) signs with a signature use %s does not allow",
+			ErrNotConfigured, op, issuer.Subject.CommonName, tenant, issuer.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature)
+	}
+	return nil
+}
+
+// PermitIssuerSignature applies to issuer, the CA about to sign a
+// certificate of the named tenant outside the XKMS issuance verbs (ACME
+// finalization, which resolves its own signer), the check SignCSR and
+// IssueCertificate apply (refuseOtherIssuer): the operator policy and the
+// tenant's policy must allow a UseCertificateIssuerSignature signature
+// under the issuer's key. A store fault or failed read refuses; a service
+// with no policy store wired retires nothing.
+func (s *XKMSService) PermitIssuerSignature(ctx context.Context, tenant string, issuer *x509.Certificate) error {
+	const op = "sign an ACME certificate"
+	name := scope.TenantName(tenant)
+	var operator, tenantPolicy *cryptoagility.Policy
+	store, err := s.cryptoPolicyStore()
+	if err == nil {
+		operator, tenantPolicy, err = cryptoPoliciesOf(ctx, store, name)
+	}
+	if operator, tenantPolicy, err = s.issuerPolicies(operator, tenantPolicy, err); err != nil {
+		return err
+	}
+	if !restrictsIssuerSignature(operator) && !restrictsIssuerSignature(tenantPolicy) {
+		return nil
+	}
+	if issuer == nil {
+		return &ErrCAOperation{Operation: "rate the issuer signature", Err: ErrCertNotFound}
+	}
+	return issuerSignatureAllowed(op, name, issuer, operator, tenantPolicy)
+}
+
+// unitCertificateProfiles are the built-in CA profiles of unit and node
+// certificates, the TLS certificates a unit or node presents in a
+// handshake, whose issuer signature the certificate-issuer use governs
+// (docs/crypto-agility/engineering.md §3): the server, client and
+// tls-peer leaves, the ACME leaf and the x509-svid workload leaf
+// (docs/SPEC.md: a unit identity). The empty profile selects the CA's
+// default TLS leaf. A CA that resolves profiles (provider.ProfileUsageCA)
+// is classified by the profile it resolves instead.
+var unitCertificateProfiles = []string{"", "server", "client", "tls-peer", "acme-leaf", "x509-svid"}
+
+// issuerPolicyProfile reports whether a certificate ca issues under profile
+// is a unit or node certificate, the only one the certificate-issuer
+// policy applies to. A CA that resolves its profiles
+// (provider.ProfileUsageCA) is asked for the profile issuance really uses,
+// so a TLS profile registered under another name is classified by what it
+// issues: a certificate for TLS authentication (serverAuth, clientAuth or
+// any usage) is a unit certificate, and a name the CA cannot resolve is
+// treated as one, so the policy still applies. Any other CA is classified
+// by the built-in names (unitCertificateProfiles), matched
+// case-insensitively, as the CA's profile registry matches them.
+func issuerPolicyProfile(ca provider.CA, profile string) bool {
+	if resolver, ok := ca.(provider.ProfileUsageCA); ok {
+		usages, err := resolver.ProfileExtKeyUsage(profile)
+		if err != nil {
+			return true
+		}
+		for _, usage := range usages {
+			switch usage {
+			case x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageAny:
+				return true
+			}
+		}
+		return false
+	}
+	profile = strings.TrimSpace(profile)
+	for _, unit := range unitCertificateProfiles {
+		if strings.EqualFold(profile, unit) {
+			return true
+		}
+	}
+	return false
 }
 
 // loginProfiles are the CA profiles of TLS client (login) certificates: the
@@ -449,6 +621,9 @@ func (s *XKMSService) IssueCertificate(ctx context.Context, req *transport.Issue
 
 	ca, err := s.getCA()
 	if err != nil {
+		return nil, err
+	}
+	if err := s.refuseOtherIssuer(ctx, ca, "issue certificate", req.Profile); err != nil {
 		return nil, err
 	}
 

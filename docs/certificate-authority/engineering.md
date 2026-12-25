@@ -230,7 +230,7 @@ call in `pkg/ca` (`issuance.go:348`); `Issue` (`issuance.go:297`) is
 - Regression guard: `testutil.PolicyFingerprint`
   (`pkg/testutil/certpolicy.go:148`) reduces a certificate to its policy
   fields, and the `TestCertificatePolicy_*` suites
-  (`pkg/ca/certpolicy_test.go`, `pkg/acme/issuance/certpolicy_test.go`,
+  (`pkg/ca/certpolicy_test.go`,
   `pkg/acme/admin/certpolicy_test.go`) assert every issuance path and
   endpoint lands on the seam, that a profile change reaches each path, that
   a spec without a profile is refused, and that an incomplete `Issuer` is
@@ -241,7 +241,7 @@ call in `pkg/ca` (`issuance.go:348`); `Issue` (`issuance.go:297`) is
 `NewDefaultProfileRegistry` (`profiles.go:58`, filled by
 `registerBuiltinProfiles` at `profiles.go:70`) registers, keyed by lowercase
 name: `server`, `client`, `tls-peer` (`ProfileNameTLSPeer`,
-`profile_tlspeer.go:24`), `code-signing`, `email`, `ocsp-responder`,
+`profile_tlspeer.go:27`), `code-signing`, `email`, `ocsp-responder`,
 `timestamping`, `ca` (`ProfileNameCA`, `profiles.go:402`), `acme-leaf`
 (`ProfileNameACMELeaf`, `profiles.go:457`), the TCG set `tcg-ek`, `tcg-ak`,
 `tcg-iak`, `tcg-idevid`, `tcg-lak` (`profiles.go:510-514`),
@@ -262,15 +262,21 @@ A CA's registry is `(*CA).Profiles()` (`ca_extensions.go:340`).
 (`profiles.go:747`) with `WithKeyUsage`, `AsCA` and `Build` composes one.
 
 **TLS peer profile.** `tls-peer` (`NewTLSPeerProfile` at
-`profile_tlspeer.go:44`) issues one certificate for a peer that both serves
+`profile_tlspeer.go:62`) issues one certificate for a peer that both serves
 and dials mutual TLS, such as a go-quicbaas fleet agent: digitalSignature and
 keyEncipherment, EKU serverAuth and clientAuth, basic constraints present with
 cA false. Names and identity come from the request. It is never a CA: a CSR
 whose basic constraints assert cA or carry a path length (`ValidateCSR`), a
 certificate request with `IsCA` or a path length (`Apply`), and a finished
 template asserting cA or carrying its own basic constraints extension
-(`ValidateTemplate`) are refused with `ErrCARequestNotPermitted`. Its default
-validity is `client`'s, and the sign route treats it as a login profile
+(`ValidateTemplate`) are refused with `ErrCARequestNotPermitted`; a path
+length is refused whatever its value, a negative one included. A finished
+template carrying its own extended key usage extension, or missing serverAuth
+or clientAuth, is refused with `ErrExtKeyUsageNotPermitted`. Its default
+validity is `client`'s 365 days and it is a `LifetimeBoundedProfile` capped at
+398 days: CSR signing refuses a longer request, and `ValidateTemplate` refuses
+a longer template, so `Issuer.Issue` (and `xkmsctl cert issue`) cannot pass the
+cap either. The sign route treats it as a login profile
 (`issuesLoginCertificate`, `pkg/xkms/servicer_ca.go`), so it goes through
 `client`'s tenant checks and gets the same tenant SPIFFE SAN.
 
@@ -325,6 +331,12 @@ if errors.Is(err, xkms.ErrCABoundKeyMismatch) {
 ```
 
 ### TCG naming and defaults
+
+Hosts using `sdk/go/acme` (package `trustedca`) configure
+`CAConfig.TCGConfig` with `&trustedca.TCGConfig{TrustAnchors: &truststore.Config{...}}`,
+where `truststore` is `sdk/go/truststore`. The SDK re-exports the CA's
+`ErrTCGEKCertUntrusted` sentinel as `trustedca.ErrTCGEKCertUntrusted` for
+`errors.Is` checks on EK verification failures.
 
 - An IAK certificate's CN is `IAKCommonName(model, serial)` →
   `iak-<model>-<serial>` (`tcg.go:297`); `IAKCertificateReader`
