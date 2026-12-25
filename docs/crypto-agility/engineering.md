@@ -127,7 +127,7 @@ A hybrid pair in a one-signature format is carried under that format's composite
 
 A composite key in JOSE is of the key type `AKP`, as an ML-DSA key is. A TLS handshake has no composite scheme in the standard library; `pq-tls-auth` states what a channel carries until it has.
 
-An ML-DSA public key in COSE and JOSE is of the key type `AKP` (COSE `kty` 7, JOSE `kty` `"AKP"`) of the same draft; the table holds no key-type entry for it yet, and `pq-envelopes` adds it before a COSE or JOSE ML-DSA key is produced or accepted. A DSSE signature names the signer's key and key version in its `keyid`, and the signed payload names the algorithm or hybrid pair (step 5 above).
+An ML-DSA public key in COSE and JOSE is of the key type `AKP` (COSE `kty` 7, JOSE `kty` `"AKP"`) of the same draft; the table holds this key type for all three names, so the key's `alg`, not its `kty`, says which one it is. No COSE or JOSE ML-DSA key is produced or accepted yet. A DSSE signature names the signer's key and key version in its `keyid`, and the signed payload names the algorithm or hybrid pair (step 5 above).
 
 ## 6. Retiring an algorithm
 
