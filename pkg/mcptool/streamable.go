@@ -559,13 +559,25 @@ func (s *streamSession) initializeLegacy(ctx context.Context, preferred string) 
 	})
 }
 
-// CallTool implements Session.
+// CallTool implements Session. It returns a result only for a finished call:
+// one whose result type is "complete", or absent as servers of earlier
+// protocol versions send it. A server that answers "input_required" has not
+// run the call and asks the client for more input, which this client does not
+// supply; that answer, and any result type this client does not know, is an
+// error.
 func (s *streamSession) CallTool(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	raw, err := s.send(ctx, string(mcp.MethodToolsCall), request.Params)
 	if err != nil {
 		return nil, err
 	}
-	return mcp.ParseCallToolResult(raw)
+	result, err := mcp.ParseCallToolResult(raw)
+	if err != nil {
+		return nil, err
+	}
+	if !result.ResultType.IsComplete() {
+		return nil, fmt.Errorf("mcp tool %s: the call did not finish: result type %q", request.Params.Name, result.ResultType)
+	}
+	return result, nil
 }
 
 // Close implements Session.
