@@ -61,10 +61,18 @@ xkmsctl ssh keys delete --name laptop
 |---|---|---|
 | `--name` | — | Key name (required). |
 | `--data` | `xkmsctl-ssh-sign` | Data to sign (raw bytes of this string — no hashing applied by the CLI). |
+| `--algorithm` | — | Signature algorithm. When empty, the server uses its default for the key. |
 
 ```bash
 xkmsctl ssh keys sign --name laptop --data "prove it"
+xkmsctl ssh keys sign --name rsa-key --data "prove it" --algorithm rsa-sha2-256
 ```
+
+An RSA key takes `rsa-sha2-512` or `rsa-sha2-256`. Its default is `ssh-rsa`,
+which signs over SHA-1: a server refuses it unless `crypto.allow_weak_hashes`
+is true, so pass `--algorithm` when you sign with an RSA key. Any other key
+takes only its own type, for example `ssh-ed25519`. An algorithm that does not
+fit the key is refused, and the message names those that do.
 
 ### `import`
 
