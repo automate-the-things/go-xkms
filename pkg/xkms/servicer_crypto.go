@@ -676,6 +676,22 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
 	}
 
+	// ML-DSA signs the message itself under the empty context (FIPS 204); a
+	// hash the request names does not apply, as for Ed25519.
+	if isMLDSAKey(attrs, signer.Public()) {
+		if req.DataIsDigest {
+			return nil, errMLDSADigestInput()
+		}
+		sig, signErr := signer.Sign(rand.Reader, req.Data, crypto.Hash(0))
+		if signErr != nil {
+			return nil, wrapOperationError(ErrSigningFailed, "", signErr)
+		}
+		return &transport.SignResponse{
+			Signature: sig,
+			Algorithm: algorithmString(attrs),
+		}, nil
+	}
+
 	// For RSA and ECDSA, hash the data first. Hash(0) ("NONE" on the wire)
 	// means the caller already built the digest; it is used as-is.
 	h, err := ResolveHash(req.Hash)
@@ -996,6 +1012,15 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
 	}
 
+	// An ML-DSA signature covers the message itself. See the matching comment
+	// in Sign.
+	if isMLDSAKey(attrs, pubKey) {
+		if req.DataIsDigest {
+			return nil, errMLDSADigestInput()
+		}
+		return verifyMLDSA(b, attrs, pubKey, req)
+	}
+
 	// Hash the data for RSA/ECDSA verification. Hash(0) ("NONE" on the wire)
 	// means the caller already built the digest; it is used as-is.
 	h, err := ResolveHash(req.Hash)
@@ -1050,39 +1075,52 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 		valid := ecdsa.VerifyASN1(pub, digest, req.Signature)
 		return &transport.VerifyResponse{Valid: valid}, nil
 
-	case mldsaPublicKey:
-		// An ML-DSA signer (pkg/keyprovider/quantum) signs the digest Sign
-		// built as its message, with no context; verification takes the
-		// same message.
-		mpk, keyErr := pub.MLDSA()
-		if keyErr != nil {
-			return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: keyErr}
-		}
-		valid := mldsa.Verify(mpk, digest, req.Signature, nil) == nil
-		return &transport.VerifyResponse{Valid: valid}, nil
-
 	default:
-		// An opaque public key, such as a PKCS#11 token's ML-DSA object
-		// handle, is checked by the backend that holds it, against the same
-		// version's key.
-		// Only a check the backend completed and found wrong
-		// (backend.ErrSignatureInvalid) is a Valid=false verdict; a device,
-		// session or network fault is an error, so an outage is never
-		// reported as a checked signature.
-		if v, ok := b.KeyProvider().(backendVerifier); ok {
-			if verifyErr := v.Verify(attrs, digest, req.Signature); verifyErr != nil {
-				if errors.Is(verifyErr, backend.ErrSignatureInvalid) {
-					return &transport.VerifyResponse{Valid: false, Message: verifyErr.Error()}, nil
-				}
-				return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "backend verification did not complete", Err: verifyErr}
-			}
-			return &transport.VerifyResponse{Valid: true}, nil
+		return verifyInBackend(b, attrs, pubKey, digest, req.Signature)
+	}
+}
+
+// verifyMLDSA verifies req's signature over req's data, the message, under
+// the empty context.
+func verifyMLDSA(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, req *transport.VerifyRequest) (*transport.VerifyResponse, error) {
+	mpk, ok := pubKey.(*mldsa.PublicKey)
+	if !ok {
+		pub, exported := pubKey.(mldsaPublicKey)
+		if !exported {
+			return verifyInBackend(b, attrs, pubKey, req.Data, req.Signature)
 		}
+		var err error
+		if mpk, err = pub.MLDSA(); err != nil {
+			return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: err}
+		}
+	}
+	valid := mldsa.Verify(mpk, req.Data, req.Signature, nil) == nil
+	return &transport.VerifyResponse{Valid: valid}, nil
+}
+
+// verifyInBackend has b check signature over input (a digest, or an ML-DSA
+// message) for a key whose public half pubKey is opaque, such as a PKCS#11
+// token's ML-DSA object handle, against the same version's key.
+//
+// Only a check the backend completed and found wrong
+// (backend.ErrSignatureInvalid) is a Valid=false verdict; a device, session
+// or network fault is an error, so an outage is never reported as a checked
+// signature.
+func verifyInBackend(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, input, signature []byte) (*transport.VerifyResponse, error) {
+	v, ok := b.KeyProvider().(backendVerifier)
+	if !ok {
 		return nil, &ErrOperationWrap{
 			Sentinel: ErrVerificationFailed,
 			Detail:   fmt.Sprintf("unsupported public key type %T", pubKey),
 		}
 	}
+	if err := v.Verify(attrs, input, signature); err != nil {
+		if errors.Is(err, backend.ErrSignatureInvalid) {
+			return &transport.VerifyResponse{Valid: false, Message: err.Error()}, nil
+		}
+		return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "backend verification did not complete", Err: err}
+	}
+	return &transport.VerifyResponse{Valid: true}, nil
 }
 
 // backendVerifier is a backend that checks a signature with the key attrs
@@ -1098,6 +1136,26 @@ type backendVerifier interface {
 // (quantum.MLDSAPublicKey), as a crypto/mldsa key.
 type mldsaPublicKey interface {
 	MLDSA() (*mldsa.PublicKey, error)
+}
+
+// isMLDSAKey reports whether the key attrs describes, whose public key is
+// pub, is an ML-DSA key. The attributes answer for a key whose public half is
+// an opaque handle; the public key answers for attributes read from a key ID
+// string, which carry no quantum algorithm.
+func isMLDSAKey(attrs *types.KeyAttributes, pub crypto.PublicKey) bool {
+	if q := attrs.QuantumAttributes; q != nil && q.Algorithm.IsSignature() {
+		return true
+	}
+	switch pub.(type) {
+	case *mldsa.PublicKey, mldsaPublicKey:
+		return true
+	}
+	return false
+}
+
+// errMLDSADigestInput refuses a request that hands an ML-DSA key a digest.
+func errMLDSADigestInput() error {
+	return &ErrValidation{Sentinel: ErrInvalidHashFunction, Detail: "an ML-DSA key signs the message, not a digest of it: send the message"}
 }
 
 // Encrypt encrypts plaintext using the specified key.

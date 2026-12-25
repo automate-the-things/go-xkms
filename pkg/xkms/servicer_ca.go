@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -577,20 +578,26 @@ func (s *XKMSService) verifyCSRAttestation(req *transport.SignCSRRequest) error 
 	// VerifyChainAnchored performs structural validation (each certificate
 	// signed by the next, none expired) and X.509 path validation terminating
 	// at a configured anchor. It returns ErrNoTrustAnchors rather than passing
-	// when the verifier holds no anchors.
-	if err := verifier.VerifyChainAnchored(stmt, s.attestationVerifyOptions()); err != nil {
+	// when the verifier holds no anchors. DICE evidence is verified by
+	// dice.Verify there, against the request's nonce.
+	opts := s.attestationVerifyOptions()
+	opts.ExpectedNonce = req.AttestationNonce
+	if err := verifier.VerifyChainAnchored(stmt, opts); err != nil {
 		slog.Warn("attestation chain verification failed",
 			"format", stmt.Format,
 			"chain_length", len(certs),
 			"leaf_subject", certs[0].Subject,
 			"error", err)
-		return &errs.Detail{Err: ErrAttestationVerificationFailed, Detail: fmt.Sprintf("%v", err)}
+		if errors.Is(err, dice.ErrNonceMismatch) || errors.Is(err, dice.ErrNonceRequired) {
+			return &errs.Joined{Lead: ErrAttestationStale, Cause: err}
+		}
+		return &errs.Joined{Lead: ErrAttestationVerificationFailed, Cause: err}
 	}
 
-	// Chain anchoring establishes provenance and nothing more: that some
-	// hardware exists somewhere, not that it holds the key being certified,
-	// nor that the evidence was produced for this request. Those are the
-	// invariants, applied through each format's own mechanism.
+	// Chain verification does not establish that the hardware holds the key
+	// being certified, nor, outside DICE, that the evidence was produced for
+	// this request. Those are the invariants, applied through each format's
+	// own mechanism.
 	if err := s.enforceAttestationInvariants(stmt.Format, req, certs[0]); err != nil {
 		return err
 	}
