@@ -8,6 +8,9 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"errors"
+	"fmt"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // ErrOwnerOUMissing indicates a tenant certificate whose subject does not
@@ -85,16 +88,24 @@ func CheckOwnerOU(kind OwnerOUKind, tenantID string, subject pkix.Name) error {
 }
 
 // certificateSubject returns the subject the certificate signed from
-// template will carry: the decoded RawSubject when one is set, since
-// crypto/x509 writes it in place of Subject, or Subject otherwise. A raw
-// subject that is not a DER-encoded RDNSequence, or has trailing bytes, is
-// refused with ErrInvalidRawSubject.
+// template will carry, decoded from its encoding: RawSubject when one is
+// set, since crypto/x509 writes it in place of Subject, or else Subject
+// encoded as crypto/x509 encodes it. The encoding can name another first
+// organizational unit than Subject.OrganizationalUnit does: DER sorts the
+// values of a multi-valued OU, and an OU in ExtraNames replaces the field.
+// A subject that cannot be encoded is refused with ErrInvalidCertificate. A
+// raw subject that is not a DER-encoded RDNSequence, or has trailing bytes,
+// is refused with ErrInvalidRawSubject.
 func certificateSubject(template *x509.Certificate) (pkix.Name, error) {
-	if len(template.RawSubject) == 0 {
-		return template.Subject, nil
+	raw := template.RawSubject
+	if len(raw) == 0 {
+		var err error
+		if raw, err = asn1.Marshal(template.Subject.ToRDNSequence()); err != nil {
+			return pkix.Name{}, &errs.Detail{Err: ErrInvalidCertificate, Detail: fmt.Sprintf("encode subject: %v", err)}
+		}
 	}
 	var rdns pkix.RDNSequence
-	rest, err := asn1.Unmarshal(template.RawSubject, &rdns)
+	rest, err := asn1.Unmarshal(raw, &rdns)
 	if err != nil || len(rest) != 0 {
 		return pkix.Name{}, ErrInvalidRawSubject
 	}
