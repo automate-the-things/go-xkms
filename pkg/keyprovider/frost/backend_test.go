@@ -10,6 +10,7 @@ package frost
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -540,6 +541,52 @@ func TestFrostBackend_RotateKey_FailureKeepsOldKey(t *testing.T) {
 			require.NoError(t, err, "the old key must survive a failed rotation")
 			assert.Equal(t, old.GroupPublicKey, loaded.GroupPublicKey)
 			assert.Equal(t, old.VerificationShares, loaded.VerificationShares)
+			assert.Equal(t, old.SecretShare.Value, loaded.SecretShare.Value)
+		})
+	}
+}
+
+// TestFrostBackend_ParticipantIDOutOfRange proves a participant ID outside
+// 1..Total is refused before anything changes: by an import, which keeps the
+// key already stored under the name, and by a rotation of a key whose stored
+// metadata carries one.
+func TestFrostBackend_ParticipantIDOutOfRange(t *testing.T) {
+	for _, participantID := range []uint32{0, 4, 1<<32 - 1} {
+		t.Run(fmt.Sprintf("import %d", participantID), func(t *testing.T) {
+			ctx := context.Background()
+			backend := createTestBackend(t)
+			attrs := tenantKeyAttrs("tenant-a", "k1")
+			old := rotateTestPackage(t)
+			require.NoError(t, backend.ImportKeyPackage(ctx, attrs, old))
+
+			next := rotateTestPackage(t)
+			next.ParticipantID = participantID
+			err := backend.ImportKeyPackage(ctx, attrs, next)
+			assert.ErrorIs(t, err, ErrInvalidParticipant)
+			assert.ErrorIs(t, err, ErrInvalidAttributes)
+
+			public, _, err := backend.PublicKeyPackage(ctx, attrs)
+			require.NoError(t, err)
+			assert.Equal(t, old.GroupPublicKey, public.GroupPublicKey)
+		})
+		t.Run(fmt.Sprintf("rotate %d", participantID), func(t *testing.T) {
+			ctx := context.Background()
+			backend := createTestBackend(t)
+			attrs := tenantKeyAttrs("tenant-a", "k1")
+			keyID, err := storageKeyIDOf(attrs)
+			require.NoError(t, err)
+			old := rotateTestPackage(t)
+			require.NoError(t, backend.keystore.StoreKeyPackage(ctx, keyID, old, &KeyMetadata{
+				KeyID: "k1", TenantID: "tenant-a", Algorithm: old.Algorithm,
+				Threshold: 2, Total: 3, ParticipantID: participantID,
+			}))
+
+			require.NotPanics(t, func() { err = backend.RotateKey(ctx, attrs) })
+			assert.ErrorIs(t, err, ErrInvalidParticipant)
+
+			loaded, _, err := backend.keystore.LoadKeyPackage(ctx, keyID, 0)
+			require.NoError(t, err)
+			assert.Equal(t, old.GroupPublicKey, loaded.GroupPublicKey)
 			assert.Equal(t, old.SecretShare.Value, loaded.SecretShare.Value)
 		})
 	}
