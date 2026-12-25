@@ -357,12 +357,23 @@ func TestFinalize_HookURIOnAnOrdinaryOrder(t *testing.T) {
 		return nil
 	})
 
+	id := entities.ACMEIdentifier{Type: common.AuthzTypeDNS, Value: "example.com"}
+
+	// The private-PKI lint refuses a URI name outside an x509-svid order, so
+	// the hook's name reaches the CA but not a certificate.
 	resp := finalizeIdentifierThroughCA(t, elliptic.P256(), &Params{
-		// The private-PKI lint refuses a URI name outside an x509-svid order.
+		Lint:               linter.PrivatePKIConfig(),
+		OrderPreSignHooks:  hooks,
+		OrderFinalizeHooks: finalized,
+	}, id)
+	require.NotEqual(t, http.StatusOK, resp.Code)
+	require.Nil(t, issued)
+
+	resp = finalizeIdentifierThroughCA(t, elliptic.P256(), &Params{
 		Lint:               linter.PrivatePKIConfig().Admit(linter.Identifiers{SVID: true}),
 		OrderPreSignHooks:  hooks,
 		OrderFinalizeHooks: finalized,
-	}, entities.ACMEIdentifier{Type: common.AuthzTypeDNS, Value: "example.com"})
+	}, id)
 
 	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 	require.NotNil(t, issued)
