@@ -234,6 +234,48 @@ GH_RELEASED="v0.67.1-alpha" run "$R"
 has "released by its lower tag: summary names it" "released in v0.67.1-alpha" "$SUMMARY"
 hasnt "released by its lower tag: no dispatch command" "gh workflow run" "$SUMMARY$OUT"
 
+section "the dispatch command has per_push=true only for a tag the script made"
+
+# A hand-cut tag carries its own name as its message (scripts/release-tag.sh).
+R=$(mkfixture hand-cut-annotated)
+tagold "$R" v0.67.0-alpha
+git -C "$R" -c tag.gpgsign=false tag -a -m v0.68.0-alpha v0.68.0-alpha HEAD
+run "$R"
+eq "hand-cut annotated: exit 0" 0 "$RC"
+has "hand-cut annotated: the command, without the flag" \
+	"\`gh workflow run release.yml --ref main -f tag=v0.68.0-alpha\`" "$SUMMARY"
+hasnt "hand-cut annotated: no per_push" "per_push" "$SUMMARY$OUT"
+eq "hand-cut annotated: no dispatch" "" "$(cat "$GH_LOG")"
+
+# A lightweight tag has no message of its own: git shows the commit's, which
+# here reads like the script's annotation.
+R=$(mkfixture hand-cut-lightweight)
+tagold "$R" v0.67.0-alpha
+git -C "$R" -c commit.gpgsign=false commit -q --allow-empty -m "v0.68.0-alpha: green push to main"
+git -C "$R" push -q origin main
+git -C "$R" -c tag.gpgsign=false tag v0.68.0-alpha HEAD
+run "$R"
+eq "lightweight: exit 0" 0 "$RC"
+has "lightweight: the command, without the flag" \
+	"\`gh workflow run release.yml --ref main -f tag=v0.68.0-alpha\`" "$SUMMARY"
+hasnt "lightweight: no per_push" "per_push" "$SUMMARY$OUT"
+
+# The script's own tag, then a hand-cut one above it on the same commit: the
+# command names the higher tag, so that tag decides.
+R=$(mkfixture own-tag)
+tagold "$R" v0.67.0-alpha
+run "$R"
+run "$R"
+has "the script's own tag: the command, with the flag" \
+	"\`gh workflow run release.yml --ref main -f tag=v0.67.1-alpha -f per_push=true\`" "$SUMMARY"
+has "the script's own tag: the notice" \
+	"is already tagged (v0.67.1-alpha); it is not tagged twice" "$OUT"
+hasnt "the script's own tag: not called hand-cut" "hand-cut" "$OUT$SUMMARY"
+git -C "$R" -c tag.gpgsign=false tag -a -m v0.68.0 v0.68.0 HEAD
+run "$R"
+has "a hand-cut tag above the script's own: without the flag" \
+	"\`gh workflow run release.yml --ref main -f tag=v0.68.0\`" "$SUMMARY"
+
 section "a commit a v* tag already contains publishes nothing"
 
 R=$(mkfixture contained)

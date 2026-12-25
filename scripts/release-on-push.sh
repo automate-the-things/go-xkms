@@ -28,8 +28,10 @@
 #	   tagged twice. Notice, exit 0, no tag, no dispatch. GitHub is asked
 #	   (read-only) whether the tag has a release. When it has none, as after
 #	   a run that failed between the tag push and the dispatch, the summary
-#	   gives the command that dispatches it; when GitHub does not answer, the
-#	   summary says that this could not be checked and gives no such command.
+#	   gives the command that dispatches it, with per_push=true only when the
+#	   tag has this script's own annotation (5); any other tag is hand-cut
+#	   and release.yml must check it in full. When GitHub does not answer,
+#	   the summary says that this could not be checked and gives no command.
 #	2. A v* tag on $REMOTE/$DISPATCH_REF contains HEAD_SHA: CI runs finish
 #	   out of order, so a newer commit was tagged first and that tag already
 #	   has this commit. A higher version on it would publish older code.
@@ -67,9 +69,29 @@ summary() {
 	printf '%s\n\n' "$1" >>"$GITHUB_STEP_SUMMARY"
 }
 
+# tag_message prints the annotation this script gives tag $1.
+tag_message() {
+	printf '%s: green push to %s' "$1" "$DISPATCH_REF"
+}
+
+# made_here is true when this script made tag $1: an annotated tag with the
+# script's own annotation. For a lightweight tag git answers with the commit's
+# message, so the object type is compared too. A tag git cannot read is not
+# known to be the script's, and counts as hand-cut.
+made_here() {
+	local found
+	found=$($GIT for-each-ref --format='%(objecttype) %(contents:subject)' "refs/tags/$1") || return 1
+	[ "$found" = "tag $(tag_message "$1")" ]
+}
+
 # dispatch_command prints the command that dispatches the release of tag $1.
+# per_push=true is for the script's own tags only: with it release.yml does not
+# hold the tag to VERSION, CHANGELOG and the pins, as it must a hand-cut one.
 dispatch_command() {
-	printf 'gh workflow run release.yml --ref %s -f tag=%s -f per_push=true' "$DISPATCH_REF" "$1"
+	printf 'gh workflow run release.yml --ref %s -f tag=%s' "$DISPATCH_REF" "$1"
+	if made_here "$1"; then
+		printf ' -f per_push=true'
+	fi
 }
 
 # release_state prints "published" when GitHub has a published release for tag
@@ -126,7 +148,7 @@ $GIT merge-base --is-ancestor "$SHA" "$BRANCH_REF" ||
 POINTING=$($GIT -c versionsort.suffix=- tag --points-at "$SHA" --list 'v*' --sort=-v:refname) ||
 	die "could not list the tags on $SHA"
 if [ -n "$POINTING" ]; then
-	printf '::notice::release-on-push: %s is already tagged (%s); a hand-cut tag is not tagged twice\n' \
+	printf '::notice::release-on-push: %s is already tagged (%s); it is not tagged twice\n' \
 		"$SHA" "${POINTING//$'\n'/, }"
 	# One tag with a release is enough: the commit is released. Otherwise a tag
 	# GitHub did not answer for decides, because it may have one.
@@ -193,7 +215,7 @@ done
 
 TAGS=()
 for ns in "${TAG_NAMESPACES[@]}"; do
-	$GIT tag -a -m "${ns}${NEXT}: green push to ${DISPATCH_REF}" "${ns}${NEXT}" "$SHA" ||
+	$GIT tag -a -m "$(tag_message "${ns}${NEXT}")" "${ns}${NEXT}" "$SHA" ||
 		die "could not create tag ${ns}${NEXT}"
 	TAGS+=("refs/tags/${ns}${NEXT}:refs/tags/${ns}${NEXT}")
 done

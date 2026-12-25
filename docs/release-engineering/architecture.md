@@ -70,12 +70,24 @@ version is chosen above every `v*` tag, wherever it points.
 For a commit that is itself tagged, the script asks GitHub whether the tag has
 a published release, and the summary says which of three cases it is:
 
-- it has one: the commit is already released, and there is nothing to do;
+- it has one: the summary names it and the script does nothing further. It does
+  not check that the release has all its files and images;
 - it has none, for example because an earlier run pushed the tag but failed to
   dispatch the release: the script does not dispatch it either, and the summary
   gives the command to run by hand;
 - GitHub did not answer: the summary says that this could not be checked, and
   gives no dispatch command.
+
+The command carries `per_push=true` only when the script made the tag, which it
+tells by its own annotation (`<tag>: green push to main`). Every other tag,
+lightweight ones included, counts as hand-cut and gets the command without it:
+with `per_push=true`, `release.yml` skips the `VERSION` and `CHANGELOG.md`
+checks, only reports a wrong pin, and refuses a tag that is not
+`vX.Y.Z-alpha`.
+
+A release dispatched from `main` also moves the `latest` tag of the server and
+CLI images to the version it builds, even when a higher version is already
+published. Check that before running the command for an older tag.
 
 Not every green push gets a version of its own. The runs share one concurrency
 group: one runs at a time and is never cancelled by a newer one, but GitHub
