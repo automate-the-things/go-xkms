@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -260,6 +261,15 @@ func isLocalTarget(target string) bool {
 // hiddenText stands in an error for the part of a target that is not shown.
 const hiddenText = "(hidden)"
 
+// hiddenErrorText replaces the whole text of an error that may repeat a hidden
+// part too short to be told from a piece of another word.
+const hiddenErrorText = "the error is not shown, because a short part of the target that is hidden may be in it"
+
+// minHiddenLength is the number of characters from which a hidden part is
+// replaced where it stands. A shorter one, such as the user name "a", also
+// matches inside other words, and the mangled word would then reveal it.
+const minHiddenLength = 3
+
 // cutScheme splits target after "://". Without a valid scheme all of it is the
 // address.
 func cutScheme(target string) (scheme, address string) {
@@ -274,13 +284,15 @@ func cutScheme(target string) (scheme, address string) {
 
 // safeTarget returns target without its user information, query and fragment,
 // for an error, a log line or String. A Unix socket path has none of them and
-// is returned as it is. When it is not clear where the credentials end, for
-// example because a password holds a "/", only the scheme is returned.
+// is returned as it is; a target that starts with "//" is not one. When it is
+// not clear where the credentials end, for example because a password holds a
+// "/", only the scheme is returned.
 //
 // It does not use net/url, which refuses a target without a scheme and reads
 // the user information of dns:///user@host:port as part of the path.
 func safeTarget(target string) string {
-	if isLocalTarget(target) || strings.HasPrefix(target, "/") {
+	isPath := strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "//")
+	if isPath || isLocalTarget(target) {
 		return target
 	}
 	scheme, address := cutScheme(target)
@@ -341,7 +353,8 @@ func hideTarget(target string, err error) error {
 	}
 	_, safeAddress := cutScheme(safe)
 	safeAddress = strings.TrimLeft(safeAddress, "/")
-	if safeAddress == "" {
+	unclear := safeAddress == "" || safeAddress == hiddenText
+	if unclear {
 		safeAddress = hiddenText
 	}
 
@@ -362,7 +375,14 @@ func hideTarget(target string, err error) error {
 		if unescapeErr != nil {
 			plain = part
 		}
-		for _, form := range []string{part, plain, url.User(plain).String(), url.QueryEscape(plain)} {
+		forms := []string{part, plain, url.User(plain).String(), url.QueryEscape(plain)}
+		// net/url reports an invalid escape as the "%" and up to two more bytes.
+		for i := range len(part) {
+			if part[i] == '%' {
+				forms = append(forms, part[i:min(i+3, len(part))])
+			}
+		}
+		for _, form := range forms {
 			for _, text := range []string{form, quoted(form)} {
 				if _, known := hidden[text]; !known && text != "" {
 					hidden[text] = hiddenText
@@ -372,8 +392,14 @@ func hideTarget(target string, err error) error {
 	}
 	isSeparator := func(r rune) bool { return strings.ContainsRune(":@/?#&", r) }
 
-	user := strings.LastIndex(address, "@")
-	if user >= 0 {
+	// No part of an unclear address is shown, so none may stay in the text.
+	if unclear {
+		hide(address)
+		for _, part := range strings.FieldsFunc(address, isSeparator) {
+			hide(part)
+		}
+	}
+	if user := strings.LastIndex(address, "@"); user >= 0 {
 		info := address[:user]
 		hide(info)
 		_, password, _ := strings.Cut(info, ":")
@@ -382,8 +408,7 @@ func hideTarget(target string, err error) error {
 			hide(part)
 		}
 	}
-	query := strings.IndexAny(address, "?#")
-	if query >= 0 {
+	if query := strings.IndexAny(address, "?#"); query >= 0 {
 		hide(address[query+1:])
 		for _, part := range strings.FieldsFunc(address[query+1:], isSeparator) {
 			hide(part)
@@ -391,23 +416,34 @@ func hideTarget(target string, err error) error {
 			hide(value)
 		}
 	}
-	if user < 0 && query < 0 {
-		for _, part := range strings.FieldsFunc(address, isSeparator) {
-			hide(part)
-		}
-	}
 
-	// Longest first: strings.NewReplacer takes the first match in this order.
-	parts := slices.SortedFunc(maps.Keys(hidden), func(a, b string) int { return len(b) - len(a) })
-	pairs := make([]string, 0, 2*len(parts))
-	for _, part := range parts {
-		pairs = append(pairs, part, hidden[part])
-	}
-	text := strings.NewReplacer(pairs...).Replace(err.Error())
+	text := replaceHidden(err.Error(), hidden)
 	if text == err.Error() {
 		return err
 	}
 	return &hiddenTargetError{text: text, err: err}
+}
+
+// replaceHidden returns text with each key of hidden replaced by its value. When
+// a key shorter than minHiddenLength is left in the rest of text, it cannot be
+// told from a piece of another word, and hiddenErrorText is returned instead.
+func replaceHidden(text string, hidden map[string]string) string {
+	// Longest first: strings.NewReplacer takes the first match in this order.
+	parts := slices.SortedFunc(maps.Keys(hidden), func(a, b string) int { return len(b) - len(a) })
+	var short, pairs, cuts []string
+	for _, part := range parts {
+		if utf8.RuneCountInString(part) < minHiddenLength {
+			short = append(short, part)
+			continue
+		}
+		pairs = append(pairs, part, hidden[part])
+		cuts = append(cuts, part, "\x00") // keeps the text on both sides apart
+	}
+	rest := strings.NewReplacer(cuts...).Replace(text)
+	if slices.ContainsFunc(short, func(part string) bool { return strings.Contains(rest, part) }) {
+		return hiddenErrorText
+	}
+	return strings.NewReplacer(pairs...).Replace(text)
 }
 
 // hiddenTargetError is an error whose text no longer holds the credentials of

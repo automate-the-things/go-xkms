@@ -15,6 +15,7 @@ package module
 
 import (
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -937,6 +938,10 @@ func TestSafeTarget(t *testing.T) {
 		"alice:secret@host?u=http://x":        "host",
 		"mcp://alice:sec%zzret@host:9444":     "mcp://host:9444",
 
+		// Only a single leading "/" makes a target a socket path.
+		"//alice:secret@host:9444?key=x": "//host:9444",
+		"//alice@host:9444":              "//host:9444",
+
 		// Where the credentials end is not clear.
 		"mcp://alice:sec/ret@host:9444": "mcp://",
 		"mcp://alice:sec?ret@host:9444": "mcp://",
@@ -951,6 +956,16 @@ func TestSafeTarget(t *testing.T) {
 			t.Errorf("safeTarget(%q) = %q, want %q", target, got, want)
 		}
 	}
+}
+
+// parseFailure returns the text net/url gives when it refuses target.
+func parseFailure(t *testing.T, target string) string {
+	t.Helper()
+	_, err := url.Parse(target)
+	if err == nil {
+		t.Fatalf("url.Parse(%q) succeeded, want an error", target)
+	}
+	return err.Error()
 }
 
 func TestHideTarget(t *testing.T) {
@@ -974,6 +989,16 @@ func TestHideTarget(t *testing.T) {
 		{"query value, quoted target", `quic://host:9444?key=op"en\ed`, `parse "quic://host:9444?key=op\"en\\ed"`, `parse "quic://host:9444": refused`},
 		{"query value, quoted address", `quic://host:9444?key=op"en\ed`, `Get "https://host:9444?key=op\"en\\ed"`, `Get "https://host:9444": refused`},
 		{"query value, quoted alone", `quic://host:9444?key=op"en\ed`, `key "op\"en\\ed"`, `key "(hidden)": refused`},
+		{"unclear, port after a user name", "quic://alice@corp.example:secret", parseFailure(t, "quic://alice@corp.example:secret"), `parse "quic://": invalid port ":(hidden)" after host: refused`},
+		{"unclear, port before a query", "quic://alice:secret?x=1", parseFailure(t, "quic://alice:secret?x=1"), `parse "quic://": invalid port ":(hidden)" after host: refused`},
+		{"unclear, every part", "quic://alice@corp.example:secret", "lookup corp.example on port secret", "lookup (hidden) on port (hidden): refused"},
+		{"invalid escape", "quic://alice:sec%zzret@host:9444", parseFailure(t, "quic://alice:sec%zzret@host:9444"), `parse "quic://host:9444": invalid URL escape "(hidden)": refused`},
+		{"invalid escape in a query", "quic://host:9444?key=op%zzened", `invalid URL escape "%zz"`, `invalid URL escape "(hidden)": refused`},
+		{"invalid escape at the end", "quic://alice:secret%z@host:9444", parseFailure(t, "quic://alice:secret%z@host:9444"), hiddenErrorText},
+		{"one letter, inside a word", "quic://a@host:9444", "dial a@host:9444", hiddenErrorText},
+		{"one letter, alone", "quic://a:secret@host:9444", "user a, secret", hiddenErrorText},
+		{"one letter, not in the text", "quic://a@host:9444", "lookup host", "lookup host: refused"},
+		{"one letter, only in the address", "quic://a@host:9444", "lookup a@host:9444", "lookup host:9444: refused"},
 		{"query value, unescaped and quoted", `quic://host:9444?key=op%22en%5Ced`, `key "op\"en\\ed"`, `key "(hidden)": refused`},
 	}
 	for _, tt := range tests {
