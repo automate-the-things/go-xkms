@@ -112,6 +112,32 @@ for name in xkmsd xkmsctl; do
     [[ "$result" == *"linux/arm64 layer "*"usr/local/bin/$name contains builder string '/root/'"* ]]
 done
 
+# The linker packs Go strings without a separator, so any byte can stand
+# directly before a builder path.
+refuse_builder_path() {
+    local payload=$1 prefix=$2 result
+    pack_layer apt "$tmp/leaky.tar" both xkmsd "$payload" >/dev/null
+    if result=$(bash scripts/repro-compare-images.sh xkmsd "$tmp/leaky.tar" "$tmp/leaky.tar" 2>&1); then
+        echo "Accepted a binary with a builder path: $payload" >&2
+        exit 1
+    fi
+    [[ "$result" == *"linux/arm64 layer "*"usr/local/bin/xkmsd contains builder string '$prefix'"* ]]
+}
+refuse_builder_path '\x7fELFclean/build/cmd/leak.go' /build/
+refuse_builder_path '\x7fELFclean/root/go/leak.go' /root/
+
+# Each harmless text passes alone and hides no builder path next to it.
+for text in go/build/constraint /pki/root/sign-self-issued; do
+    pack_layer apt "$tmp/clean.tar" both xkmsd "\x7fELFclean$text" >/dev/null
+    bash scripts/repro-compare-images.sh xkmsd "$tmp/clean.tar" "$tmp/clean.tar"
+    refuse_builder_path "\x7fELF$text/build/cmd/leak.go" /build/
+    refuse_builder_path "\x7fELF$text/root/go/leak.go" /root/
+    refuse_builder_path "\x7fELF/build/cmd/leak$text" /build/
+done
+# Only the whole text is harmless, not its start.
+refuse_builder_path '\x7fELFgo/build/cmd/leak.go' /build/
+refuse_builder_path '\x7fELF/pki/root/go/leak.go' /root/
+
 pack_layer apt "$tmp/missing.tar" both xkmsd missing >/dev/null
 if result=$(bash scripts/repro-compare-images.sh xkmsd "$tmp/missing.tar" "$tmp/missing.tar" 2>&1); then
     echo "Accepted a platform without xkmsd" >&2
