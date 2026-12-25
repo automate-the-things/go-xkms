@@ -152,7 +152,7 @@ func TestInitializeSOPIN_KeysAreBornProtected(t *testing.T) {
 	require.NotNil(t, smk)
 
 	// AK unwraps under the SMK to the cached admin key.
-	ak, err := unwrapIntoProtected(smk, state.WrappedAK)
+	ak, err := unwrapWithPINRecord(smk, state.SOPINManager.derivation, state.WrappedAK)
 	require.NoError(t, err)
 	defer ak.Destroy()
 	require.Equal(t, bufferBytes(t, adminKey), bufferBytes(t, ak))
