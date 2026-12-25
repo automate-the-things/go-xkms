@@ -53,6 +53,12 @@ func (tpm *TPM2) CreateStorageKey(attrs *types.KeyAttributes, backend store.KeyB
 		return store.ErrInvalidParentAttributes
 	}
 
+	attrs, end, err := tpm.lockForKey(attrs)
+	if err != nil {
+		return err
+	}
+	defer end()
+
 	parentHandle := attrs.Parent.TPMAttributes.Handle
 	parentName, parentPub, err := tpm.ReadHandle(parentHandle)
 	if err != nil {
@@ -69,7 +75,7 @@ func (tpm *TPM2) CreateStorageKey(attrs *types.KeyAttributes, backend store.KeyB
 		keyAuth = attrs.Password.Bytes()
 	}
 
-	session, closer, err := tpm.CreateSession(attrs)
+	session, closer, err := tpm.createSessionLocked(attrs)
 	if err != nil {
 		return err
 	}

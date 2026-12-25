@@ -88,14 +88,18 @@ func (tpm *TPM2) CreateLAK(
 	// blobs are saved -- nothing in ordinary key creation needs it loaded
 	// afterward -- so the LAK must be reloaded before TPM2_EvictControl can
 	// make it persistent.
-	loadResp, err := tpm.LoadKeyPair(lakAttrs, nil, backend)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to reload LAK for persistence", Err: err}
-	}
-
 	var hierarchyAuthBytes []byte
 	if ownerAuth != nil {
 		hierarchyAuthBytes = ownerAuth.Bytes()
+	}
+	loadAttrs, end, err := tpm.lockForKey(lakAttrs)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to reload LAK for persistence", Err: err}
+	}
+	defer end()
+	loadResp, err := tpm.loadKeyPairLocked(loadAttrs, nil, backend)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to reload LAK for persistence", Err: err}
 	}
 
 	persistentHandle := tpm2.TPMHandle(tpm.config.LAK.Handle)
