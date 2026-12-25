@@ -151,6 +151,10 @@ binding is a direct comparison of the CSR's SubjectPublicKeyInfo against the
 alias certificate's — the check without which anyone holding a copy of the
 chain could present it beside a CSR for a software key.
 
+Before the gate, `SignCSR` verifies `dice` evidence with `dice.Verify`: the
+chain, the P-256 device keys, the nonce and the claims set. The gate then binds
+the CSR key to the alias.
+
 Both carriers reach it, and neither open-codes it: `SignCSR` through
 `enforceAttestationInvariants` in `pkg/xkms`, and ACME `device-attest-01`
 through `VerifiedAttestation.BindCSRKey`.
