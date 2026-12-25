@@ -223,7 +223,7 @@ The possession request's sentinels live beside it in
 `ErrPossessionSigningFailed`, `ErrPossessionKeyMismatch`,
 `ErrPossessionNonceMismatch`, `ErrPossessionIdentifierMismatch`. The finalize
 handler reports each as `badCSR` with the sentinel's text
-(`pkg/acme/server/handlers/device_attest.go:295-297`).
+(`pkg/acme/server/handlers/device_attest.go:304-306`).
 
 `pkg/ca` adds `ErrDICEEvidenceMissing` and `ErrDICEEvidenceInvalid`. The
 `dice-idevid` profile refuses a `DiceTcbInfo` with **no `fwids`** — reported as
@@ -279,7 +279,7 @@ builder's refusals, `TestParsePossessionCSRRefusesAnythingButTheTemplate`
 the parser's refusals, and `TestVerifyPossessionCSRSignature`, `...Key`,
 `...Nonce` and `...Identifiers` accept and refuse each finalize check. At the
 handler, `TestBindDeviceAttestationKey_DICERequiresThePossessionRequest`
-(`pkg/acme/server/handlers/device_attest_test.go:272`) refuses an ordinary
+(`pkg/acme/server/handlers/device_attest_test.go:280`) refuses an ordinary
 request for the attested key.
 
 ```

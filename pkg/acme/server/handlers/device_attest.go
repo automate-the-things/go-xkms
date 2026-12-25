@@ -93,16 +93,25 @@ func NewDeviceAttestVerifier(formats *format.Registry, verifier deviceattest01.A
 // NewDeviceAttestVerifier did not build. Finalization binds the certificate
 // request by the format registry and the trust policy such an entry carries,
 // so any other verifier could pass a challenge and never finalize its order.
-// No entry, or a nil one, leaves the challenge type unserved.
+// No entry, or a nil one, leaves the challenge type unserved; a nil pointer
+// inside the interface is an entry, and is refused.
 func checkDeviceAttestVerifier(verifiers map[string]common.AttestingVerifier) error {
 	verifier := verifiers[common.ChallengeTypeDeviceAttest01]
 	if verifier == nil {
 		return nil
 	}
-	if _, ok := verifier.(*deviceAttestVerifier); !ok {
+	if _, ok := asDeviceAttestVerifier(verifier); !ok {
 		return caerrors.MalformedError("handlers: AttestingVerifiers[\"device-attest-01\"] must be built with handlers.NewDeviceAttestVerifier")
 	}
 	return nil
+}
+
+// asDeviceAttestVerifier returns verifier as the one NewDeviceAttestVerifier
+// builds, and false for any other, a nil pointer of that type included: it
+// carries neither a format registry nor a trust policy.
+func asDeviceAttestVerifier(verifier common.AttestingVerifier) (*deviceAttestVerifier, bool) {
+	v, ok := verifier.(*deviceAttestVerifier)
+	return v, ok && v != nil
 }
 
 // deviceAttestVerifier is the device-attest-01 common.AttestingVerifier. It
@@ -147,7 +156,7 @@ func (v *deviceAttestVerifier) VerifyAttested(
 // the device-attest-01 challenge was verified with, or nil when none is
 // registered -- which refuses a "dice" record at finalization.
 func (s *RestService) deviceAttestationVerifier() deviceattest01.AttestationVerifier {
-	registered, ok := s.attestingVerifiers[common.ChallengeTypeDeviceAttest01].(*deviceAttestVerifier)
+	registered, ok := asDeviceAttestVerifier(s.attestingVerifiers[common.ChallengeTypeDeviceAttest01])
 	if !ok {
 		return nil
 	}
@@ -251,7 +260,7 @@ func (s *RestService) bindDeviceAttestationKey(ctx context.Context, rec *entitie
 	}
 	// The formats the server registers decide how the key binds, so a server
 	// that no longer registers device-attest-01 authorizes no record of it.
-	registered, ok := s.attestingVerifiers[common.ChallengeTypeDeviceAttest01].(*deviceAttestVerifier)
+	registered, ok := asDeviceAttestVerifier(s.attestingVerifiers[common.ChallengeTypeDeviceAttest01])
 	if !ok {
 		s.logger.Warn("Refusing finalization: device-attest-01 has no registered verifier", "orderID", order.ID)
 		return common.Unauthorized("device-attest-01: the server no longer verifies this attestation")

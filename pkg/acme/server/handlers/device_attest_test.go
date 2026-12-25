@@ -262,6 +262,14 @@ func TestBindDeviceAttestationKey_RegistryChangedRefused(t *testing.T) {
 
 		requireProblem(t, setup.bind(t, setup.rec, setup.key), common.ErrTypeUnauthorized)
 	})
+
+	t.Run("the verifier is a nil pointer", func(t *testing.T) {
+		setup := newDeviceBindSetup(t)
+		setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = (*deviceAttestVerifier)(nil)
+
+		requireProblem(t, setup.bind(t, setup.rec, setup.key), common.ErrTypeUnauthorized)
+		require.Nil(t, setup.service.deviceAttestationVerifier())
+	})
 }
 
 // TestBindDeviceAttestationKey_DICERequiresThePossessionRequest is
@@ -493,6 +501,8 @@ func TestNewRestService_DeviceAttestVerifierMustBeTheServersOwn(t *testing.T) {
 
 	err := build(common.ChallengeTypeDeviceAttest01, foreignAttestingVerifier{})
 	require.ErrorContains(t, err, "handlers.NewDeviceAttestVerifier")
+	err = build(common.ChallengeTypeDeviceAttest01, (*deviceAttestVerifier)(nil))
+	require.ErrorContains(t, err, "handlers.NewDeviceAttestVerifier", "a nil pointer carries no format registry")
 
 	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, NewDeviceAttestVerifier(deviceTestFormats(t), nil)))
 	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, nil))

@@ -687,13 +687,6 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 	return endorsement, nil
 }
 
-// validateEndorsement checks the kind against the shipped formats' root
-// purposes and that the anchor material parses.
-func validateEndorsement(req *PutEndorsementRequest) error {
-	_, _, err := canonicalEndorsement(req, shippedRootKinds)
-	return err
-}
-
 // rootKinds returns the endorsement kinds the registered formats declare as
 // their root purposes, sorted; the shipped ones without a format registry.
 func (a *Appraiser) rootKinds() []EndorsementKind {

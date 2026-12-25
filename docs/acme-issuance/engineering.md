@@ -866,7 +866,7 @@ critical `tcg-dice-UCCS-evidence` carrying the alias claims
 (`possession_test.go:141`). The ACME identifier type is `permanent-identifier`
 (`possession.go:89`).
 `bindDeviceAttestationKey` binds the request's key to the attested key first, for
-every format, with `BindCSRKeyIn` (`pkg/acme/server/handlers/device_attest.go:262`), and
+every format, with `BindCSRKeyIn` (`pkg/acme/server/handlers/device_attest.go:271`), and
 then runs `VerifyPossessionCSR` for every `dice` record (`:279-298`).
 `ParsePossessionCSR` (`possession.go:430`) refuses anything the template would
 not have written, then seven checks run, each its own `badCSR` cause:
@@ -884,10 +884,10 @@ not have written, then seven checks run, each its own `badCSR` cause:
 The reference is the provisioning record's `ApplicationReference`
 (`anchors.go:120`), 32 bytes when set; a record carrying any other length is
 `ErrProvisioningRecordInvalid` (`registry.go:246`). The handler reads the record
-once, before the checks (`RegistrySnapshot`, `registry.go:626`), and takes the
+once, before the checks (`RegistrySnapshot`, `registry.go:629`), and takes the
 reference from it (`VerifiedAttestation.ApplicationReferenceIn`,
-`registry.go:648`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
-`registry.go:258`; called at `handlers/device_attest.go:286`). The reference
+`registry.go:652`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
+`registry.go:258`; called at `handlers/device_attest.go:295`). The reference
 is mandatory: a device registered without one is refused at finalize as badCSR
 with `ErrPossessionApplicationEvidenceMismatch`, returned by
 `TrustAnchorVerifier.RegisteredApplicationReference` when the record carries no
@@ -904,8 +904,8 @@ request whose SubjectPublicKeyInfo is not byte-equal to it (`diceCSREvidence`,
 `binding.go:158`).
 
 A request that passes is then **re-confirmed against the device registry**
-(`ConfirmRegistration`, `registry.go:576`, called from
-`bindDeviceAttestationKey`, `handlers/device_attest.go:303`). The confirmation
+(`ConfirmRegistration`, `registry.go:577`, called from
+`bindDeviceAttestationKey`, `handlers/device_attest.go:312`). The confirmation
 goes through the injected verifier's `RegisteredDeviceVerifier`
 `ConfirmRegisteredDevice`, handed the provisioning record the finalization
 read once, so a verifier that overrides it to deny a device is honoured on the
@@ -1169,7 +1169,7 @@ refuses every attestation (`ErrNoAttestationVerifier`).
 `bindDeviceAttestationKey`, which reconstructs the `VerifiedAttestation`
 (`deviceattest01.FromRecord`), binds the submitted CSR's key by the same format
 registry with `BindCSRKeyIn`, and then checks a `dice` record's possession
-request with `VerifyPossessionCSR` (`device_attest.go:243-309`, called from
+request with `VerifyPossessionCSR` (`device_attest.go:252-318`, called from
 `order_finalize.go:974`). With no `device-attest-01` verifier registered it
 refuses the record as `unauthorized`. A permanent-identifier order reaching this point with no record is
 refused (`badCSR`) rather than signed as an ordinary certificate request — the

@@ -124,6 +124,7 @@ func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 		Verifier: attformat.VerifierFunc(func(context.Context, attformat.Evidence) (*attformat.Result, error) {
 			return nil, errors.New("the fixture appraises nothing")
 		}),
+		ReleaseTarget: true,
 	}))
 	require.NoError(t, reg.Register(attappraisal.LaunchLogEntry()))
 	audit := &auditLog{}

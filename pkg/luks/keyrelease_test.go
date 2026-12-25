@@ -121,6 +121,7 @@ func newKRService(t *testing.T) *krService {
 		Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
 			return nil, errors.New("the fixture appraises nothing")
 		}),
+		ReleaseTarget: true,
 	}))
 	require.NoError(t, reg.Register(format.Entry{
 		Name: krLogFormat, Class: krClass,

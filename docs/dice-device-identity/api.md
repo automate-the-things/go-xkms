@@ -97,7 +97,7 @@ measurements}`
 ([architecture.md](architecture.md#possession-at-finalize-the-device-signs-a-fixed-template)).
 The order's identifier is `permanent-identifier` / `hex(ueid)`. The ACME
 finalize handler runs `BindCSRKeyIn` and then `VerifyPossessionCSR` for a `dice`
-record (`pkg/acme/server/handlers/device_attest.go:262-298`); any other request
+record (`pkg/acme/server/handlers/device_attest.go:271-307`); any other request
 is `badCSR`, so a `dice` order names one device and nothing else. The UCCS
 extension and every other requested extension stay off the certificate: the
 handler issues with the attested `permanentIdentifier` alone
