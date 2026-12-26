@@ -40,6 +40,10 @@ type (
 	Backend = pkgregister.Backend
 	// Registry holds the registered backends by class.
 	Registry = pkgregister.Registry
+	// TPMDevice is the part of a TPM the tpm backend drives.
+	TPMDevice = pkgregister.TPMDevice
+	// TPMConfig configures the tpm backend.
+	TPMConfig = pkgregister.TPMConfig
 	// Error is a refusal or a failure that names the register class.
 	Error = pkgregister.Error
 )
@@ -76,3 +80,9 @@ var (
 // NewRegistry returns an empty registry: no class can be opened until its
 // backend is registered.
 var NewRegistry = pkgregister.NewRegistry
+
+// FormatTPM is the evidence format of the tpm backend: a TPM2_Quote.
+const FormatTPM = pkgregister.FormatTPM
+
+// NewTPMBackend returns the tpm backend over a TPM device; *xkms.TPM2 is one.
+var NewTPMBackend = pkgregister.NewTPMBackend
