@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import type {
   SealStoreDeleteResponse,
   SealStoreGetResponse,
@@ -30,19 +30,19 @@ export class PlatformClient {
 
   /** PUT /api/v1/platform/secrets/{key} */
   putSecret(key: string, req: SealStorePutRequest): Promise<SealStorePutResponse> {
-    return this.http.request('PUT', `${BASE}/secrets/${encodeURIComponent(key)}`, {
+    return this.http.request('PUT', `${BASE}/secrets/${encodePathSegment(key)}`, {
       body: req,
     });
   }
 
   /** GET /api/v1/platform/secrets/{key} */
   getSecret(key: string): Promise<SealStoreGetResponse> {
-    return this.http.request('GET', `${BASE}/secrets/${encodeURIComponent(key)}`);
+    return this.http.request('GET', `${BASE}/secrets/${encodePathSegment(key)}`);
   }
 
   /** DELETE /api/v1/platform/secrets/{key} */
   deleteSecret(key: string): Promise<SealStoreDeleteResponse> {
-    return this.http.request('DELETE', `${BASE}/secrets/${encodeURIComponent(key)}`);
+    return this.http.request('DELETE', `${BASE}/secrets/${encodePathSegment(key)}`);
   }
 
   /** GET /api/v1/platform/secrets */
@@ -52,7 +52,7 @@ export class PlatformClient {
 
   /** POST /api/v1/platform/secrets/{key}/reseal */
   resealSecret(key: string): Promise<SealStoreResealResponse> {
-    return this.http.request('POST', `${BASE}/secrets/${encodeURIComponent(key)}/reseal`);
+    return this.http.request('POST', `${BASE}/secrets/${encodePathSegment(key)}/reseal`);
   }
 
   /** GET /api/v1/platform/status */
