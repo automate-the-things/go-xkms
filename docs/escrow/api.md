@@ -56,6 +56,10 @@ records, err := client.ListEscrowed(ctx)
 err = client.RevokeEscrow(ctx, receipts[0].EscrowID)
 ```
 
+When only some agents fail, `EscrowKey` and `ListEscrowed` return the receipts
+or records of the others together with a non-nil error, which `errors.Is` can
+inspect for each agent that failed. Keep the result before handling the error.
+
 `transport.EscrowRequest`, `EscrowReceipt`, `RecoverRequest`,
 `RecoverResponse`, and `EscrowRecord` are aliases of the `pkg/escrow` domain
 types (`pkg/api/transport/types_escrow.go`), re-exported again under
