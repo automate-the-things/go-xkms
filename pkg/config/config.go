@@ -1600,6 +1600,13 @@ func (c *Config) Validate() error {
 		default:
 			return &errs.Message{Msg: fmt.Sprintf("invalid datastore.remote.transport: %s (must be rest or grpc)", c.Datastore.Remote.Transport)}
 		}
+		// The CA never issues without an entry in its transparency log
+		// (#2661), and that log is kept on the go-qrdb node this process
+		// hosts. A remote datastore hosts none, so the server would open its
+		// storage and then refuse to start.
+		if c.CA != nil {
+			return &errs.Message{Msg: "ca requires datastore.mode \"standalone\" (the CA's transparency log is kept on the embedded qrdb node); got datastore.mode \"remote\""}
+		}
 	}
 
 	seenDatabaseNames := make(map[string]struct{}, len(c.Datastore.Databases))

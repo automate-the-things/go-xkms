@@ -1,0 +1,1 @@
+- **Clean-up with no change in behaviour.** Stale comments in `cmd/xkmsd`, the build gates, `pkg/attestation/appraisal` and `scripts/secure-analyzer.sh` name what the code does, the supported PCR banks are listed in one table, and unused or repeated unexported helpers in `pkg/ca`, `pkg/server/loopback` and the build gates are gone (#3845).

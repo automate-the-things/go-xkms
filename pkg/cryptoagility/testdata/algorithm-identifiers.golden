@@ -71,6 +71,9 @@ registry JOSE key-algorithm RSA RSA
 registry JOSE key-algorithm ECDSA EC
 registry JOSE key-algorithm Ed25519 OKP
 registry JOSE key-algorithm AES oct
+registry JOSE key-algorithm ML-DSA-44 AKP
+registry JOSE key-algorithm ML-DSA-65 AKP
+registry JOSE key-algorithm ML-DSA-87 AKP
 registry JOSE curve P-256 P-256
 registry JOSE curve P-384 P-384
 registry JOSE curve P-521 P-521
@@ -103,6 +106,9 @@ registry COSE key-algorithm Ed25519 1
 registry COSE key-algorithm ECDSA 2
 registry COSE key-algorithm RSA 3
 registry COSE key-algorithm AES 4
+registry COSE key-algorithm ML-DSA-44 7
+registry COSE key-algorithm ML-DSA-65 7
+registry COSE key-algorithm ML-DSA-87 7
 registry COSE curve P-256 1
 registry COSE curve P-384 2
 registry COSE curve P-521 3

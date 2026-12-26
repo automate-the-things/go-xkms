@@ -487,8 +487,10 @@ func As[T error](err error) bool {
 // TPMPolicyTypedClasses classifies the typed errors of the TPM policy API.
 // A policy still assigned to objects, and a scope still holding objects or
 // policies, are refusals of the current state (their messages list the
-// objects), not faults in the request.
+// objects), not faults in the request. So is a stored record that is not in
+// its created form, listed first because it wraps the error a request with the same fault gets.
 var TPMPolicyTypedClasses = []TypedClass{
+	{As[*tpmpolicy.StoredPolicyError], ClassFailedPrecondition},
 	{As[*tpmpolicy.PolicyInUseError], ClassFailedPrecondition},
 	{As[*tpmpolicy.ScopeInUseError], ClassFailedPrecondition},
 	{As[*tpmpolicy.PCRBankUnavailableError], ClassFailedPrecondition},
@@ -505,6 +507,9 @@ var TPMPolicyTypedClasses = []TypedClass{
 	{As[*tpmpolicy.ReferenceValuesError], ClassInvalidArgument},
 	{As[*xkms.InvalidTPMObjectKindError], ClassInvalidArgument},
 	{As[*xkms.ErrKeyIDParse], ClassInvalidArgument},
+	{isTPMLockout, ClassFailedPrecondition},
+	{isUnsealPCRMismatch, ClassFailedPrecondition},
+	{isTPMNVExhausted, ClassResourceExhausted},
 }
 
 // TPMPolicyClassOf classifies an error of the TPM policy API: its typed

@@ -9,10 +9,13 @@ on:
   # prepares a pull request and pushes a `release/<version>` BRANCH (no `v*`
   # tag, so this workflow does not see it), and `scripts/release-tag.sh` /
   # `make release-tag` -- run only after that pull request has merged --
-  # creates and pushes the three lockstep tags this trigger matches. A direct
-  # push to `main` therefore can no longer produce a tag at all: nothing but
-  # release-tag.sh ever creates one, and it refuses to run against anything
-  # but a fetched, reviewed, merged main. See docs/release-engineering/.
+  # creates and pushes the lockstep tags, whose `v*` one this trigger matches.
+  # It refuses to run against anything but a fetched, reviewed, merged main.
+  # The one other thing that creates a `v*` tag is scripts/release-on-push.sh
+  # (release-on-push.yml, #3601), after CI passed for a push to `main`. It
+  # pushes with the workflow token, which starts no workflow, so this trigger
+  # does not see that tag: it dispatches this workflow with per_push=true
+  # instead (below). See docs/release-engineering/.
   #
   # RECOVERY PATH (go-xkms#44). A tag push is the normal trigger, but when the
   # pipeline itself is broken the tag is already published and CANNOT be moved
@@ -25,7 +28,18 @@ on:
   # used by a dispatch is the one AT THAT REF, and the stranded tags contain
   # the broken file with no workflow_dispatch trigger and no setup-go. So the
   # target tag arrives as an INPUT, dispatched from a branch that carries the
-  # fixed workflow, and every job checks out that tag explicitly.
+  # fixed workflow, and every job checks out that tag explicitly:
+  #
+  #   gh workflow run release.yml --ref main -f tag=vX.Y.Z-alpha
+  #
+  # with `-f per_push=true` added for a tag release-on-push.yml made. This
+  # also repairs a release that lacks a container image (the last step of
+  # verify-release-assets names it).
+  #
+  # A dispatch from main ALSO MOVES `latest` of both images to the tag it
+  # builds, however old that tag is: `latest` is enabled by
+  # is_default_branch, which looks at the ref dispatched from and not at the
+  # tag. After repairing an older release, dispatch the newest one again.
   workflow_dispatch:
     inputs:
       tag:
@@ -1513,6 +1527,8 @@ jobs:
       RELEASE_API: ${{ github.api_url }}
       RELEASE_REPO: ${{ github.repository }}
       RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      IMAGE_NAME_SERVER: ${{ needs.create-release.outputs.image_owner }}/xkms-server
+      IMAGE_NAME_CLI: ${{ needs.create-release.outputs.image_owner }}/xkms-cli
     steps:
       - name: Require the release object
         run: |
@@ -1560,3 +1576,23 @@ jobs:
       # .sha256 asset; a missing, malformed or mismatched one fails the run.
       - name: Verify the pinned assets against their .sha256
         run: .release-tools/scripts/release-assets.sh verify-hashes "${{ needs.create-release.outputs.version }}"
+
+      # The release is public before its images are built, and the checks
+      # above look at its files only, so without this step a release that
+      # lacks an image would pass (go-xkms#3601). This asks the registry,
+      # not needs.*.result: a job cancelled after its push has published its
+      # image. The condition is the one the images are pushed under, and
+      # always() so that a missing file above does not hide a missing image.
+      - name: Log in to GitHub Container Registry
+        if: always() && needs.create-release.result == 'success' && github.server_url == 'https://github.com'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify the container images are in the registry
+        if: always() && needs.create-release.result == 'success' && github.server_url == 'https://github.com'
+        run: |
+          .release-tools/scripts/release-assets.sh verify-images "${{ needs.create-release.outputs.version }}" \
+            "${REGISTRY}/${IMAGE_NAME_SERVER}" "${REGISTRY}/${IMAGE_NAME_CLI}"

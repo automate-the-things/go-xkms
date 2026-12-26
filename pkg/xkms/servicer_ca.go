@@ -302,14 +302,13 @@ func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op,
 // has no policy that retires anything; any other failure is no empty
 // policy and refuses.
 func (s *XKMSService) issuerPolicies(operator, tenant *cryptoagility.Policy, err error) (*cryptoagility.Policy, *cryptoagility.Policy, error) {
-	switch {
-	case err == nil:
+	if err == nil {
 		return operator, tenant, nil
-	case s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil && errors.Is(err, ErrNotConfigured):
-		return nil, nil, nil
-	default:
-		return nil, nil, &ErrCAOperation{Operation: "read the crypto policies", Err: err}
 	}
+	if store, fault := s.cryptoPolicyState(); fault == nil && store == nil && errors.Is(err, ErrNotConfigured) {
+		return nil, nil, nil
+	}
+	return nil, nil, &ErrCAOperation{Operation: "read the crypto policies", Err: err}
 }
 
 // issuerSignatureAllowed refuses issuer, the CA that signs tenant's
@@ -325,8 +324,11 @@ func issuerSignatureAllowed(op, tenant string, issuer *x509.Certificate, operato
 		return &ErrCAOperation{Operation: "rate the issuer signature", Err: err}
 	}
 	if len(allowed) == 0 {
-		return fmt.Errorf("%w: %s: issuer %q of tenant %q (%s) signs with a signature use %s does not allow",
-			ErrNotConfigured, op, issuer.Subject.CommonName, tenant, issuer.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature)
+		return &ErrValidation{
+			Sentinel: cryptoagility.ErrNoAllowedAlgorithm,
+			Detail: fmt.Sprintf("%s: issuer %q of tenant %q (%s) signs with a signature use %s does not allow",
+				op, issuer.Subject.CommonName, tenant, issuer.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature),
+		}
 	}
 	return nil
 }
