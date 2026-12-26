@@ -2359,15 +2359,14 @@ func TestGenerateKey_MLDSA_PKCS11(t *testing.T) {
 					},
 				}
 
-				// Will fail at PKCS#11 session level since library is fake,
-				// but should get past the mechanism support check
+				// Capabilities declares no ML-KEM, so the token's own support
+				// does not get the request past the refusal.
 				_, err = b.GenerateKey(context.Background(), attrs)
-				if err == nil {
-					t.Error("GenerateKey() should return error with fake library")
+				if !errors.Is(err, backend.ErrNotSupported) {
+					t.Errorf("GenerateKey(%s) error = %v, want %v", algo, err, backend.ErrNotSupported)
 				}
-				// Should NOT be ErrUnsupportedKeyAlgorithm since ML-KEM is supported
-				if errors.Is(err, ErrUnsupportedKeyAlgorithm) {
-					t.Errorf("GenerateKey(%s) should not return ErrUnsupportedKeyAlgorithm when ML-KEM is supported", algo)
+				if !errors.Is(err, ErrUnsupportedKeyAlgorithm) {
+					t.Errorf("GenerateKey(%s) error = %v, want %v", algo, err, ErrUnsupportedKeyAlgorithm)
 				}
 
 				// Clean up
