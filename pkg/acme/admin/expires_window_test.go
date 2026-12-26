@@ -16,7 +16,6 @@
 package admin
 
 import (
-	"context"
 	"math"
 	"sort"
 	"testing"
@@ -122,7 +121,7 @@ func TestAdminService_ListCertificates_ExpiresDaysOverflow(t *testing.T) {
 // A window longer than time.Duration can hold still ends: a certificate that
 // expires after it is neither listed nor counted (#3207).
 func TestAdminService_ListCertificates_ExpiresDaysBeyondDuration(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 

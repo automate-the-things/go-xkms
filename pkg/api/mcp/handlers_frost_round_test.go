@@ -16,7 +16,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/hex"
 	"testing"
 
@@ -78,7 +77,7 @@ func newFrostRoundServer(t *testing.T) *Server {
 // is the hiding and which the binding one. The service is one per process, so
 // both participants use one server, each with its package under its own key ID.
 func TestFrostMCP_FullRound(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	keyIDs := []string{"round-key", "round-key-second"}
 	server := newFrostRoundServer(t)
 
