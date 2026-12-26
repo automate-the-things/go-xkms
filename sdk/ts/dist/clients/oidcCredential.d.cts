@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.cjs';
+import { type HttpCore } from '../http.cjs';
 import type { OIDCAccessToken, OIDCCredential, OIDCCredentialCreateRequest, OIDCCredentialListResponse, OIDCCredentialRef, OIDCCredentialTokens } from '../types/oidcCredential.cjs';
 /** Why waitForDeviceLogin gave up on a device login that is still pending. */
 export type OIDCDeviceLoginFailure = 'expired' | 'not_started';
