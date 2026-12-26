@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"maps"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -150,6 +151,20 @@ func TestUEFI_FirstMeasurement(t *testing.T) {
 			t.Fatal("no claim on PCR 0")
 		}
 		assertUEFIClaims(t, "firmware", hash, events, got[:1], []wantClaim{{stage: UEFIStageFirstMeasurement, pcr: 0}})
+	})
+}
+
+// A NO_ACTION event extends no register: the StartupLocality event a PC logs
+// ahead of its first measurement takes no position and moves no claim.
+func TestUEFI_NoActionEventTakesNoPosition(t *testing.T) {
+	eachBank(t, func(t *testing.T, hash crypto.Hash) {
+		events, locality := appraisaltest.PCBoot(hash), uint8(3)
+		want := appraisePC(t, hash, events)
+		got := appraisePC(t, hash, append([]appraisaltest.LogEvent{{StartupLocality: &locality}}, events...))
+		assertVerifiedBoot(t, got)
+		if len(want.UEFIFirmware) == 0 || !reflect.DeepEqual(got.UEFIFirmware, want.UEFIFirmware) || !reflect.DeepEqual(got.UEFIBoot, want.UEFIBoot) {
+			t.Fatalf("claims %+v %+v, want %+v %+v", got.UEFIFirmware, got.UEFIBoot, want.UEFIFirmware, want.UEFIBoot)
+		}
 	})
 }
 
@@ -634,6 +649,25 @@ func TestUEFI_DataIsComparedInEveryBank(t *testing.T) {
 }
 
 // twoBankReplay is PCBoot's replay in SHA-256, with SHA-384 digests beside.
+// A digest in a bank this build cannot hash proves nothing: beside a matching
+// quoted bank it refuses no event, and beside a differing one it admits none.
+func TestUEFI_BankThatCannotBeHashedDecidesNothing(t *testing.T) {
+	replay := twoBankReplay()
+	variable := &replay.log.Events[at(t, appraisaltest.PCBoot(crypto.SHA256), 7, 0)]
+	variable.Digests = map[tpm2.TPMAlgID][]byte{
+		tpm2.TPMAlgSHA256: variable.Digests[tpm2.TPMAlgSHA256],
+		tpm2.TPMAlgSM3256: stageDigest(crypto.SHA256, 0xEE),
+	}
+	if firmware, boot, failures := appraiseUEFI(replay); len(failures) > 0 || firmware == nil || boot == nil {
+		t.Fatalf("a quoted bank that binds the data: claims %v %v, failures %v", firmware, boot, failures)
+	}
+	variable.Digests[tpm2.TPMAlgSHA256] = stageDigest(crypto.SHA256, 0xEE)
+	firmware, boot, failures := appraiseUEFI(replay)
+	if firmware != nil || boot != nil || !strings.Contains(joinStages(failures), place(7, 0)) {
+		t.Fatalf("claims %v %v, failures %v; want none and the event named", firmware, boot, failures)
+	}
+}
+
 func twoBankReplay() *bootReplay {
 	other := appraisaltest.PCBoot(crypto.SHA384)
 	replay := &bootReplay{log: &evidence.EventLog{}, bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{}}
