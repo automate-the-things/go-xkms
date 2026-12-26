@@ -374,14 +374,7 @@ func (s *suite) keyAgreement(t *testing.T) {
 		}
 	}
 	if s.caps.KeyAlgorithms.X25519 {
-		shapes = append(shapes, shape{name: "X25519", attrs: func(cn string, keyType types.KeyType) (*types.KeyAttributes, error) {
-			return &types.KeyAttributes{
-				CN:               cn,
-				KeyType:          keyType,
-				StoreType:        s.storeType,
-				X25519Attributes: &types.X25519Attributes{},
-			}, nil
-		}})
+		shapes = append(shapes, s.x25519KeyShape())
 	}
 	if len(shapes) == 0 {
 		t.Fatal("conformance: KeyAgreement is claimed but KeyAlgorithms declares neither an ECDSA curve nor X25519")
@@ -430,20 +423,8 @@ func peerSecret(pub crypto.PublicKey) (peer crypto.PublicKey, secret []byte, err
 			return nil, nil, fmt.Errorf("derive the peer's secret: %w", err)
 		}
 		return &own.PublicKey, secret, nil
-	case *x25519.PublicKeyStorage:
-		own, err := ecdh.X25519().GenerateKey(rand.Reader)
-		if err != nil {
-			return nil, nil, fmt.Errorf("generate the peer key: %w", err)
-		}
-		peer, err := x25519.NewPublicKeyStorage(own.PublicKey())
-		if err != nil {
-			return nil, nil, fmt.Errorf("encode the peer key: %w", err)
-		}
-		secret, err := own.ECDH(k.PublicKey())
-		if err != nil {
-			return nil, nil, fmt.Errorf("derive the peer's secret: %w", err)
-		}
-		return peer, secret, nil
+	case *x25519.PublicKeyStorage, *ecdh.PublicKey:
+		return x25519Peer(k)
 	}
 	return nil, nil, fmt.Errorf("no key agreement with a %T public key", pub)
 }

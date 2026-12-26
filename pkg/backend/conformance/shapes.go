@@ -18,7 +18,6 @@ import (
 	"context"
 	"crypto"
 	"crypto/mldsa"
-	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -56,25 +55,30 @@ func (s *suite) shapes() []shape {
 func (s *suite) quantumShapes(algs []types.QuantumAlgorithm) []shape {
 	var shapes []shape
 	for _, alg := range algs {
-		shapes = append(shapes, shape{
-			name:    string(alg),
-			quantum: alg,
-			attrs: func(cn string, keyType types.KeyType) (*types.KeyAttributes, error) {
-				if alg.IsKEM() {
-					// A backend that fixes a key's usage at creation takes no
-					// other type for an encapsulation key.
-					keyType = backend.KEY_TYPE_ENCRYPTION
-				}
-				return &types.KeyAttributes{
-					CN:                cn,
-					KeyType:           keyType,
-					StoreType:         s.storeType,
-					QuantumAttributes: &types.QuantumAttributes{Algorithm: alg},
-				}, nil
-			},
-		})
+		shapes = append(shapes, s.quantumShape(alg))
 	}
 	return shapes
+}
+
+// quantumShape is the ML-DSA or ML-KEM key of the parameter set alg.
+func (s *suite) quantumShape(alg types.QuantumAlgorithm) shape {
+	return shape{
+		name:    string(alg),
+		quantum: alg,
+		attrs: func(cn string, keyType types.KeyType) (*types.KeyAttributes, error) {
+			if alg.IsKEM() {
+				// A backend that fixes a key's usage at creation takes no
+				// other type for an encapsulation key.
+				keyType = backend.KEY_TYPE_ENCRYPTION
+			}
+			return &types.KeyAttributes{
+				CN:                cn,
+				KeyType:           keyType,
+				StoreType:         s.storeType,
+				QuantumAttributes: &types.QuantumAttributes{Algorithm: alg},
+			}, nil
+		},
+	}
 }
 
 // symmetricShapes lists the declared symmetric algorithms, or none when the
@@ -86,20 +90,25 @@ func (s *suite) symmetricShapes() []shape {
 	}
 	var shapes []shape
 	for _, alg := range s.caps.KeyAlgorithms.Symmetric {
-		shapes = append(shapes, shape{
-			name:      string(alg),
-			symmetric: alg,
-			attrs: func(cn string, _ types.KeyType) (*types.KeyAttributes, error) {
-				return &types.KeyAttributes{
-					CN:                 cn,
-					KeyType:            backend.KEY_TYPE_SECRET,
-					StoreType:          s.storeType,
-					SymmetricAlgorithm: alg,
-				}, nil
-			},
-		})
+		shapes = append(shapes, s.symmetricShape(alg))
 	}
 	return shapes
+}
+
+// symmetricShape is the symmetric key of algorithm alg.
+func (s *suite) symmetricShape(alg types.SymmetricAlgorithm) shape {
+	return shape{
+		name:      string(alg),
+		symmetric: alg,
+		attrs: func(cn string, _ types.KeyType) (*types.KeyAttributes, error) {
+			return &types.KeyAttributes{
+				CN:                 cn,
+				KeyType:            backend.KEY_TYPE_SECRET,
+				StoreType:          s.storeType,
+				SymmetricAlgorithm: alg,
+			}, nil
+		},
+	}
 }
 
 // anyShape returns the shape that drives a section which needs a key of
@@ -154,15 +163,6 @@ func (sh shape) identity(key any) (crypto.PublicKey, error) {
 	return id, nil
 }
 
-// publicHalf returns the public half of a private key the backend returned.
-func publicHalf(key any) (crypto.PublicKey, error) {
-	k, ok := key.(interface{ Public() crypto.PublicKey })
-	if !ok {
-		return nil, fmt.Errorf("a key of type %T has no public half", key)
-	}
-	return k.Public(), nil
-}
-
 // encapsulationKey identifies an ML-KEM key by its encoded public half.
 type encapsulationKey struct {
 	alg     types.QuantumAlgorithm
@@ -185,16 +185,7 @@ func mlkemPublicKey(alg types.QuantumAlgorithm, pub crypto.PublicKey) (crypto.Pu
 	if !ok {
 		return nil, fmt.Errorf("a %T public key does not encode itself", pub)
 	}
-	var err error
-	switch alg {
-	case types.QuantumAlgorithmMLKEM768:
-		_, err = mlkem.NewEncapsulationKey768(enc.Bytes())
-	case types.QuantumAlgorithmMLKEM1024:
-		_, err = mlkem.NewEncapsulationKey1024(enc.Bytes())
-	default:
-		err = fmt.Errorf("%q is not an ML-KEM parameter set the suite drives", alg)
-	}
-	if err != nil {
+	if _, _, err := mlkemEncapsulate(alg, pub); err != nil {
 		return nil, err
 	}
 	return encapsulationKey{alg: alg, encoded: string(enc.Bytes())}, nil
