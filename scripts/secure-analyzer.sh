@@ -96,13 +96,20 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) ||
 # the four modules -- and go vet reports that as a tool it could not start,
 # not as a clean sweep, which is at least loud. Still not worth relying on
 # the difference.
+#
+# The -X flag names no real variable. It puts the checkout's path into the
+# binary's build ID, and so into the key under which go vet caches a package's
+# diagnostics. That key does not hold the package's directory, but the cached
+# diagnostics hold its file paths: two checkouts that share a build cache
+# would otherwise be answered with each other's paths, which match no
+# allowlist entry.
 build_tool() {
 	[ -n "${1:-}" ] || die "secure-analyzer: --build needs an output path"
 	case "$1" in
 	/*) ;;
 	*) die "secure-analyzer: output path must be absolute, got [$1]" ;;
 	esac
-	(cd "$ROOT" && $GO build -o "$1" "$TOOL_PKG") ||
+	(cd "$ROOT" && $GO build -ldflags "-X 'main.checkout=$ROOT'" -o "$1" "$TOOL_PKG") ||
 		die "secure-analyzer: the analyzer itself does not build." \
 			"  Nothing downstream of this is a measurement of the tree."
 	[ -x "$1" ] || die "secure-analyzer: build reported success but produced no executable at $1"
