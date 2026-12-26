@@ -94,7 +94,7 @@ func TestCertificateManager_List_FilterByAccount(t *testing.T) {
 // TestCertificateManager_Show_NotFound verifies that Show returns
 // ErrCertSpecNotFound for an unmanaged certificate name.
 func TestCertificateManager_Show_NotFound(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 
 	cm := testCertificateManager(cfg)
@@ -174,7 +174,7 @@ func TestRequest_NilSpecKey_ReturnsTypedError(t *testing.T) {
 // certificate spec exists in the configuration but no certificate has been
 // issued for it yet.
 func TestRevoke_SpecWithoutIssuedCert_ReturnsNoIssuedCertificate(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 	cfg.Certificates["web"] = testCertSpec("test-ca")
 
@@ -195,7 +195,7 @@ func TestRevoke_SpecWithoutIssuedCert_ReturnsNoIssuedCertificate(t *testing.T) {
 // TestRevoke_MissingSpec_StillReturnsSpecNotFound verifies that Revoke still
 // returns ErrCertSpecNotFound when the spec name is absent from the config.
 func TestRevoke_MissingSpec_StillReturnsSpecNotFound(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 
 	cm := testCertificateManager(cfg)
@@ -212,7 +212,7 @@ func TestRevoke_MissingSpec_StillReturnsSpecNotFound(t *testing.T) {
 // Deploy returns ErrNoIssuedCertificate (not ErrCertSpecNotFound) when a
 // certificate spec exists but no certificate has been issued.
 func TestDeploy_SpecWithoutIssuedCert_ReturnsNoIssuedCertificate(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 	cfg.Certificates["web"] = testCertSpec("test-ca")
 
@@ -232,7 +232,7 @@ func TestDeploy_SpecWithoutIssuedCert_ReturnsNoIssuedCertificate(t *testing.T) {
 // TestDeploy_MissingSpec_StillReturnsSpecNotFound verifies that Deploy still
 // returns ErrCertSpecNotFound when the spec name is absent from the config.
 func TestDeploy_MissingSpec_StillReturnsSpecNotFound(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 
 	cm := testCertificateManager(cfg)
@@ -275,6 +275,8 @@ func certTestAccountAndSpec(directoryURL string) *Config {
 // newCertTestManager builds a CertificateManager whose sole account resolves
 // against directoryURL through an in-memory storage factory (no filesystem
 // or KMS dependency), mirroring device_manager_test.go's newDeviceTestManager.
+// The records of issued certificates lie in a directory of the test's own,
+// unless cfg names a store.
 //
 // It does not pre-register the ACME account: client.authorizeOrder (the one
 // place every order-creating call path registers an account, go-xkms#988)
@@ -283,6 +285,9 @@ func certTestAccountAndSpec(directoryURL string) *Config {
 func newCertTestManager(t *testing.T, cfg *Config) CertificateManager {
 	t.Helper()
 
+	if cfg.Storage.Backend == "" {
+		cfg.Storage = localState(t.TempDir())
+	}
 	logger := testLogger()
 	am := NewAccountManager(cfg, logger).(*accountManager)
 	am.factories.Store("acct", newMemoryFactory(t))
@@ -374,14 +379,12 @@ func TestCertificateManager_Revoke_Success(t *testing.T) {
 	err = cm.Revoke(context.Background(), "web", 0)
 	require.NoError(t, err)
 
-	// Show reports the spec as unmanaged post-revoke, mirroring the
-	// pre-issuance case: it does not distinguish "never issued" from
-	// "issued, then revoked" the way Revoke/Deploy do against
-	// cm.config.Certificates.
+	// The record is gone, so Show answers as it does before issuance: it does
+	// not distinguish "never issued" from "issued, then revoked".
 	_, err = cm.Show(context.Background(), "web")
 	require.Error(t, err)
-	var notFound ErrCertSpecNotFound
-	require.ErrorAs(t, err, &notFound)
+	var notIssued ErrNoIssuedCertificate
+	require.ErrorAs(t, err, &notIssued)
 }
 
 // TestCertificateManager_Request_RegistrationFailure_Propagates proves a

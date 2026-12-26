@@ -222,7 +222,7 @@ func TestRemove_WithCachedFactory(t *testing.T) {
 // TestDeploy_NilDeployConfig verifies that Deploy returns ErrDeployFailed
 // when the managed cert's spec has a nil Deploy field.
 func TestDeploy_NilDeployConfig(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 	spec := testCertSpec("test-ca")
 	spec.Deploy = nil
@@ -231,12 +231,7 @@ func TestDeploy_NilDeployConfig(t *testing.T) {
 	cm := testCertificateManager(cfg).(*certificateManager)
 	cert, _ := selfSignedCert(t, "test", time.Hour)
 
-	cm.managed.Store("web", &ManagedCertInfo{
-		Name:        "web",
-		Spec:        spec,
-		Certificate: cert,
-		CertPEM:     encodeCertPEM(cert),
-	})
+	seedIssued(t, cm, "web", nil, cert)
 
 	err := cm.Deploy(context.Background(), "web")
 	require.Error(t, err)
@@ -251,7 +246,7 @@ func TestDeploy_NilDeployConfig(t *testing.T) {
 // TestRevoke_WithManagedCert_ClientError verifies that Revoke returns an error
 // (propagated from Client()) when there is a managed cert but no usable ACME client.
 func TestRevoke_WithManagedCert_ClientError(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 	// Remove key config so Client() returns ErrMissingKeyConfig.
 	cfg.Accounts["test-ca"].Key = nil
@@ -262,14 +257,7 @@ func TestRevoke_WithManagedCert_ClientError(t *testing.T) {
 	cert, _ := selfSignedCert(t, "example.com", time.Hour)
 
 	cm := testCertificateManager(cfg).(*certificateManager)
-	cm.managed.Store("web", &ManagedCertInfo{
-		Name:        "web",
-		Spec:        spec,
-		Certificate: cert,
-		CertPEM:     encodeCertPEM(cert),
-		IssuedAt:    cert.NotBefore,
-		ExpiresAt:   cert.NotAfter,
-	})
+	seedIssued(t, cm, "web", nil, cert)
 
 	err := cm.Revoke(context.Background(), "web", 0)
 	require.Error(t, err)
@@ -280,7 +268,7 @@ func TestRevoke_WithManagedCert_ClientError(t *testing.T) {
 // TestRenewalOrchestrator_CheckAndRenew_ExpiringCert verifies that
 // CheckAndRenew attempts renewal when a managed cert is within the threshold.
 func TestRenewalOrchestrator_CheckAndRenew_ExpiringCert(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 	spec := &CertificateSpec{
 		Account:   "test-ca",
@@ -298,14 +286,7 @@ func TestRenewalOrchestrator_CheckAndRenew_ExpiringCert(t *testing.T) {
 
 	// Cert expiring in 1 day — within the 30-day threshold.
 	cert, _ := selfSignedCert(t, "expiring.example.com", 24*time.Hour)
-	cm.managed.Store("web", &ManagedCertInfo{
-		Name:        "web",
-		Spec:        spec,
-		Certificate: cert,
-		CertPEM:     encodeCertPEM(cert),
-		IssuedAt:    cert.NotBefore,
-		ExpiresAt:   cert.NotAfter,
-	})
+	seedIssued(t, cm, "web", nil, cert)
 
 	results := ro.CheckAndRenew(context.Background())
 	require.Len(t, results, 1)
@@ -318,7 +299,7 @@ func TestRenewalOrchestrator_CheckAndRenew_ExpiringCert(t *testing.T) {
 // TestRenewalOrchestrator_CheckAndRenew_NotExpiring verifies CheckAndRenew
 // does NOT attempt renewal when a managed cert is outside the threshold.
 func TestRenewalOrchestrator_CheckAndRenew_NotExpiring(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 	spec := &CertificateSpec{
 		Account:   "test-ca",
@@ -336,14 +317,7 @@ func TestRenewalOrchestrator_CheckAndRenew_NotExpiring(t *testing.T) {
 
 	// Cert expiring in 60 days — outside the 30-day threshold.
 	cert, _ := selfSignedCert(t, "fresh.example.com", 60*24*time.Hour)
-	cm.managed.Store("web", &ManagedCertInfo{
-		Name:        "web",
-		Spec:        spec,
-		Certificate: cert,
-		CertPEM:     encodeCertPEM(cert),
-		IssuedAt:    cert.NotBefore,
-		ExpiresAt:   cert.NotAfter,
-	})
+	seedIssued(t, cm, "web", nil, cert)
 
 	results := ro.CheckAndRenew(context.Background())
 	assert.Empty(t, results)
@@ -353,7 +327,7 @@ func TestRenewalOrchestrator_CheckAndRenew_NotExpiring(t *testing.T) {
 // managed cert with a valid DeployConfig is stored.
 func TestDeploy_DeployerSuccess(t *testing.T) {
 	dir := t.TempDir()
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 	spec := testCertSpec("test-ca")
 	spec.Deploy = &DeployConfig{
@@ -367,15 +341,7 @@ func TestDeploy_DeployerSuccess(t *testing.T) {
 	require.NoError(t, err)
 
 	cm := testCertificateManager(cfg).(*certificateManager)
-	cm.managed.Store("web", &ManagedCertInfo{
-		Name:        "web",
-		Spec:        spec,
-		Certificate: cert,
-		CertPEM:     encodeCertPEM(cert),
-		KeyPEM:      keyPEM,
-		IssuedAt:    cert.NotBefore,
-		ExpiresAt:   cert.NotAfter,
-	})
+	seedIssued(t, cm, "web", keyPEM, cert)
 
 	err = cm.Deploy(context.Background(), "web")
 	require.NoError(t, err)
@@ -395,7 +361,7 @@ func TestDeploy_DeployerFailure(t *testing.T) {
 	dir := t.TempDir()
 	notADir := filepath.Join(dir, "notadir")
 	require.NoError(t, os.WriteFile(notADir, []byte("x"), 0o600))
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 	spec := testCertSpec("test-ca")
 	spec.Deploy = &DeployConfig{
@@ -409,15 +375,7 @@ func TestDeploy_DeployerFailure(t *testing.T) {
 	require.NoError(t, err)
 
 	cm := testCertificateManager(cfg).(*certificateManager)
-	cm.managed.Store("web", &ManagedCertInfo{
-		Name:        "web",
-		Spec:        spec,
-		Certificate: cert,
-		CertPEM:     encodeCertPEM(cert),
-		KeyPEM:      keyPEM,
-		IssuedAt:    cert.NotBefore,
-		ExpiresAt:   cert.NotAfter,
-	})
+	seedIssued(t, cm, "web", keyPEM, cert)
 
 	err = cm.Deploy(context.Background(), "web")
 	require.Error(t, err)
@@ -763,6 +721,7 @@ func TestRequest_GenerateSignerError(t *testing.T) {
 		Subject: SubjectConfig{CN: "example.com"},
 		Key: &KeyConfig{
 			Algorithm: "UNSUPPORTED-XYZ",
+			Store:     "software",
 		},
 		Challenge: "http-01",
 	}
@@ -809,7 +768,7 @@ func TestRequest_BuildCSRError(t *testing.T) {
 // This covers the challengeType defaulting path (empty Challenge → "http-01"),
 // certReq construction, and the RequestCertificate call+error path.
 func TestRequest_ReachesACMEServer(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 	spec := &CertificateSpec{
 		Account: "test-ca",
