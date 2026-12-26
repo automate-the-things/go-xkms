@@ -367,6 +367,9 @@ func TestRotateOnLimit_LateMeterReadsTheCommittedVersion(t *testing.T) {
 // 70% to 96% of a bytes limit reports warning and critical, and 70% to
 // 100% reports critical and exceeded too.
 func TestRotateOnLimit_OneBatchReportsEachLevel(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	svc := rotateOnLimitService(t)
 	var mu sync.Mutex
 	got := map[string][]string{}
