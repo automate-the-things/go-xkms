@@ -20,8 +20,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	mcpclient "github.com/mark3labs/mcp-go/client"
-	mcptransport "github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -77,69 +75,55 @@ func TestConnect_InitializeFailureKeepsItsCause(t *testing.T) {
 	assert.False(t, c.connected)
 }
 
-// failingTransport is an MCP transport whose start, requests and close return
-// the configured errors.
-type failingTransport struct {
-	startErr, requestErr, closeErr error
+// failingSession is a session whose handshake and close return the configured
+// errors. It counts the closes.
+type failingSession struct {
+	initErr, closeErr error
+	closes            int
 }
 
-func (f *failingTransport) Start(context.Context) error { return f.startErr }
+func (f *failingSession) initialize(context.Context, string) error { return f.initErr }
 
-func (f *failingTransport) SendRequest(context.Context, mcptransport.JSONRPCRequest) (*mcptransport.JSONRPCResponse, error) {
-	return nil, f.requestErr
+func (f *failingSession) Close() error {
+	f.closes++
+	return f.closeErr
 }
 
-func (f *failingTransport) SendNotification(context.Context, mcp.JSONRPCNotification) error {
-	return nil
-}
-
-func (f *failingTransport) SetNotificationHandler(func(mcp.JSONRPCNotification)) {}
-
-func (f *failingTransport) Close() error { return f.closeErr }
-
-func (f *failingTransport) GetSessionId() string { return "" }
-
-// TestOpenSession_FailureKeepsItsCauses checks each failed step of Connect
-// after the TLS setup: the error matches ErrConnectionFailed and every cause,
-// and its text is the sentinel's text followed by the step's.
+// TestOpenSession_FailureKeepsItsCauses checks a failed handshake: the error
+// matches ErrConnectionFailed and every cause, its text is the sentinel's text
+// followed by the step's, and the session is closed.
 func TestOpenSession_FailureKeepsItsCauses(t *testing.T) {
-	errStart := errors.New("start refused")
 	errRequest := errors.New("request refused")
 	errClose := errors.New("close refused")
 
 	tests := []struct {
-		name      string
-		transport *failingTransport
-		causes    []error
-		text      string
+		name    string
+		session *failingSession
+		causes  []error
+		text    string
 	}{
 		{
-			name:      "start",
-			transport: &failingTransport{startErr: errStart},
-			causes:    []error{errStart},
-			text:      "mcptool: connection failed: start refused",
+			name:    "initialize",
+			session: &failingSession{initErr: errRequest},
+			causes:  []error{errRequest},
+			text:    "mcptool: connection failed: initialize failed: request refused",
 		},
 		{
-			name:      "initialize",
-			transport: &failingTransport{requestErr: errRequest},
-			causes:    []error{errRequest},
-			text:      "mcptool: connection failed: initialize failed: transport error: request refused",
-		},
-		{
-			name:      "initialize, then close",
-			transport: &failingTransport{requestErr: errRequest, closeErr: errClose},
-			causes:    []error{errRequest, errClose},
-			text:      "mcptool: connection failed: initialize failed: transport error: request refused (close error: close refused)",
+			name:    "initialize, then close",
+			session: &failingSession{initErr: errRequest, closeErr: errClose},
+			causes:  []error{errRequest, errClose},
+			text:    "mcptool: connection failed: initialize failed: request refused (close error: close refused)",
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := openSession(context.Background(), mcpclient.NewClient(tt.transport))
+			err := openSession(context.Background(), tt.session)
 			require.ErrorIs(t, err, ErrConnectionFailed)
 			assert.EqualError(t, err, tt.text)
 			for _, cause := range tt.causes {
 				assert.ErrorIs(t, err, cause)
 			}
+			assert.Equal(t, 1, tt.session.closes, "a failed handshake closes the session")
 		})
 	}
 }

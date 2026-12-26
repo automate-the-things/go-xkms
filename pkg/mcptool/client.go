@@ -56,7 +56,6 @@ import (
 	"os"
 	"strings"
 
-	mcpclient "github.com/mark3labs/mcp-go/client"
 	"github.com/mark3labs/mcp-go/mcp"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -210,13 +209,23 @@ func WithErrorClassifier(classify ErrorClassifier) ClientOption {
 }
 
 // Client is a session against the unified qrdb MCP server's Streamable HTTP
-// tool-call surface. It owns the underlying mcp-go client and connection
-// state; Call is the sole request path once Connect succeeds.
+// tool-call surface. It owns the underlying Session and the connection state;
+// Call and CallTool are the request paths once Connect succeeds.
 type Client struct {
 	config    *transport.Config
-	client    *mcpclient.Client
+	client    Session
 	connected bool
 	classify  ErrorClassifier
+}
+
+// Session is the MCP session a Client calls tools on. Connect builds one on
+// this package's own streamable HTTP transport; NewClientWithSession takes
+// one from the caller. A Client reads every result CallTool returns as the
+// outcome of a finished call, so the session Connect builds returns an error
+// for a result type that asks for more input or that it does not know.
+type Session interface {
+	CallTool(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error)
+	Close() error
 }
 
 // NewClient constructs a Client for cfg. cfg must be non-nil; callers apply
@@ -231,13 +240,13 @@ func NewClient(cfg *transport.Config, opts ...ClientOption) *Client {
 	return c
 }
 
-// NewClientWithSession wraps an already-started mcp-go client (one whose
-// Start/Initialize the caller has already run, e.g.
-// mcpclient.NewInProcessClient for an in-process test) as a Client in the
-// connected state, skipping Connect's HTTP dial and MCP handshake. This is a
-// deliberate escape hatch for exactly that scenario, not a general
-// constructor: production callers use NewClient and Connect.
-func NewClientWithSession(cfg *transport.Config, session *mcpclient.Client, opts ...ClientOption) *Client {
+// NewClientWithSession wraps session, whose MCP handshake the caller has
+// already run, as a Client in the connected state, skipping Connect's HTTP
+// dial and handshake. Any Session will do; an in-process test passes mcp-go's
+// in-process client, which satisfies the interface. Close closes the session.
+// This is a deliberate escape hatch for tests, not a general constructor:
+// production callers use NewClient and Connect.
+func NewClientWithSession(cfg *transport.Config, session Session, opts ...ClientOption) *Client {
 	c := NewClient(cfg, opts...)
 	c.client = session
 	c.connected = true
@@ -248,7 +257,9 @@ func NewClientWithSession(cfg *transport.Config, session *mcpclient.Client, opts
 // HTTP client, starts the Streamable HTTP transport, and negotiates the MCP
 // protocol version with Initialize. It does not perform an application-level
 // health check; callers that want one (e.g. Transport.Connect's "xkms_health"
-// tool call) issue it themselves once Connect returns successfully.
+// tool call) issue it themselves once Connect returns successfully. A failed
+// handshake matches both ErrConnectionFailed and its cause, for example
+// ErrRedirectRefused, with errors.Is.
 func (c *Client) Connect(ctx context.Context) error {
 	addr := c.config.Address
 	addr = strings.TrimPrefix(addr, "https://")
@@ -267,38 +278,36 @@ func (c *Client) Connect(ctx context.Context) error {
 	}
 	baseURL := scheme + addr + endpointPath
 
-	// Our own streamable HTTP transport, not mcp-go's: it never follows a
-	// redirect, so a Location header cannot send the request or the bearer
-	// token to another origin (GO-2026-6911).
+	// Our own streamable HTTP transport and session, not mcp-go's: the
+	// transport never follows a redirect, so a Location header cannot send
+	// the request or the bearer token to another origin, and no call goes
+	// through mcp-go's client.Client, whose transport interface can resolve
+	// to the vulnerable transport.StreamableHTTP (GO-2026-6911).
 	httpTransport := newStreamableHTTP(baseURL, &http.Transport{TLSClientConfig: tlsConfig}, c.requestHeaders())
-	mcpClient := mcpclient.NewClient(httpTransport)
+	session := newStreamSession(httpTransport, mcp.Implementation{Name: clientName, Version: clientVersion})
 
-	if err := openSession(ctx, mcpClient); err != nil {
+	if err := openSession(ctx, session); err != nil {
 		return err
 	}
 
-	c.client = mcpClient
+	c.client = session
 	c.connected = true
 	return nil
 }
 
-// openSession starts mcpClient's transport and negotiates the MCP protocol
-// version. Its error matches ErrConnectionFailed and the cause; a failed
-// negotiation closes mcpClient, and an error of that close is matched too.
-func openSession(ctx context.Context, mcpClient *mcpclient.Client) error {
-	if startErr := mcpClient.Start(ctx); startErr != nil {
-		return fmt.Errorf("%w: %w", ErrConnectionFailed, startErr)
-	}
+// handshaker is a session whose MCP handshake has not run yet. Connect passes
+// a *streamSession.
+type handshaker interface {
+	initialize(ctx context.Context, preferred string) error
+	Close() error
+}
 
-	initReq := mcp.InitializeRequest{
-		Params: mcp.InitializeParams{
-			ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
-			ClientInfo:      mcp.Implementation{Name: clientName, Version: clientVersion},
-			Capabilities:    mcp.ClientCapabilities{},
-		},
-	}
-	if _, initErr := mcpClient.Initialize(ctx, initReq); initErr != nil {
-		if closeErr := mcpClient.Close(); closeErr != nil {
+// openSession negotiates the MCP protocol version on session. Its error
+// matches ErrConnectionFailed and the cause; a failed negotiation closes
+// session, and an error of that close is matched too.
+func openSession(ctx context.Context, session handshaker) error {
+	if initErr := session.initialize(ctx, mcp.LATEST_PROTOCOL_VERSION); initErr != nil {
+		if closeErr := session.Close(); closeErr != nil {
 			return fmt.Errorf("%w: initialize failed: %w (close error: %w)", ErrConnectionFailed, initErr, closeErr)
 		}
 		return fmt.Errorf("%w: initialize failed: %w", ErrConnectionFailed, initErr)
@@ -372,8 +381,12 @@ func (c *Client) Close() error {
 	return nil
 }
 
-// Conn returns the underlying mcp-go client, or nil for a nil *Client.
-func (c *Client) Conn() interface{} {
+// Conn returns the Session the Client calls tools on: the one Connect built
+// on this package's streamable HTTP transport, or the one passed to
+// NewClientWithSession. It is nil for a nil or never-connected *Client. After
+// Close it still returns the closed Session; IsConnected reports whether the
+// Client can be used.
+func (c *Client) Conn() Session {
 	if c == nil {
 		return nil
 	}
