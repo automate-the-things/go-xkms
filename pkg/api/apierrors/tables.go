@@ -507,6 +507,9 @@ var TPMPolicyTypedClasses = []TypedClass{
 	{As[*tpmpolicy.ReferenceValuesError], ClassInvalidArgument},
 	{As[*xkms.InvalidTPMObjectKindError], ClassInvalidArgument},
 	{As[*xkms.ErrKeyIDParse], ClassInvalidArgument},
+	{isTPMLockout, ClassFailedPrecondition},
+	{isUnsealPCRMismatch, ClassFailedPrecondition},
+	{isTPMNVExhausted, ClassResourceExhausted},
 }
 
 // TPMPolicyClassOf classifies an error of the TPM policy API: its typed
