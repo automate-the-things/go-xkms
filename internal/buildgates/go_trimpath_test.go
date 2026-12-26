@@ -54,7 +54,9 @@ func TestMakefileCoverageKeepsGOFLAGS(t *testing.T) {
 // golangci-lint's cgocall analysis re-reads cgo files by the paths the build
 // records; under -trimpath they are module-relative and it stops with "can't
 // parse raw cgo file". The lint recipe must export GOFLAGS without -trimpath
-// before its first golangci-lint run (builds and tests keep it).
+// before the first command that can run golangci-lint (builds and tests keep
+// it): the scripts/run-passes.sh call that runs LINT_PASSES. `make lint` with
+// a stand-in golangci-lint then shows that every pass inherits that GOFLAGS.
 func TestLintRecipeStripsTrimpath(t *testing.T) {
 	mk := readMakefile(t)
 	start := regexp.MustCompile(`(?m)^lint:[^=\n]*$`).FindStringIndex(mk)
@@ -69,13 +71,29 @@ func TestLintRecipeStripsTrimpath(t *testing.T) {
 		recipe = append(recipe, line)
 	}
 	body := strings.Join(recipe, "\n")
-	run := strings.Index(body, "$$GOLANGCI_LINT_BIN run")
-	if run < 0 {
-		t.Fatal("lint recipe has no `$$GOLANGCI_LINT_BIN run`")
+	run := regexp.MustCompile(`scripts/run-passes\.sh [^;\n]*\$\(LINT_PASSES\)|\$\$GOLANGCI_LINT_BIN"? run`).FindStringIndex(body)
+	if run == nil {
+		t.Fatal("lint recipe has no golangci-lint run: neither scripts/run-passes.sh with $(LINT_PASSES) nor `$$GOLANGCI_LINT_BIN run`")
 	}
 	strip := strings.Index(body, `export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"`)
-	if strip < 0 || strip > run {
-		t.Fatal(`lint recipe must export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))" before golangci-lint runs (#2309)`)
+	if strip < 0 || strip > run[0] {
+		t.Error(`lint recipe must export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))" before golangci-lint runs (#2309)`)
+	}
+
+	want := slices.Sorted(slices.Values(mapPasses(expectedLintPasses(t))))
+	for _, jobs := range []string{"1", "3"} {
+		out, passes, _, goflags, err := runLint(t, jobs, "")
+		if err != nil {
+			t.Fatalf("make lint LINT_JOBS=%s with every pass passing: %v\n%s", jobs, err, out)
+		}
+		if got := slices.Sorted(slices.Values(mapPasses(passes))); !slices.Equal(got, want) {
+			t.Errorf("make lint LINT_JOBS=%s ran golangci-lint for %v, want every pass %v", jobs, got, want)
+		}
+		for i, flags := range goflags {
+			if strings.Contains(flags, "-trimpath") {
+				t.Errorf("make lint LINT_JOBS=%s: golangci-lint in %s got GOFLAGS=%q, want no -trimpath (#2309)", jobs, lintJobsPassKey(passes[i]), flags)
+			}
+		}
 	}
 }
 

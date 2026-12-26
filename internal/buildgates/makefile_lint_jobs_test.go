@@ -92,15 +92,15 @@ func TestLintDryRunNamesEveryPassAtEveryJobs(t *testing.T) {
 	}
 }
 
-// fakeGolangciLint puts a golangci-lint on PATH that records its directory
-// and arguments in the returned log and exits 1 when its arguments contain
+// fakeGolangciLint puts a golangci-lint on PATH that records its directory,
+// GOFLAGS and arguments in the returned log and exits 1 when its arguments contain
 // failOn (never when failOn is empty).
 func fakeGolangciLint(t *testing.T, failOn string) (pathEnv, logPath string) {
 	t.Helper()
 	bin := t.TempDir()
 	logPath = filepath.Join(t.TempDir(), "calls.log")
 	script := "#!/bin/sh\n" +
-		"printf '%s|%s\\n' \"$PWD\" \"$*\" >> \"$FAKE_LINT_LOG\"\n" +
+		"printf '%s|%s|%s\\n' \"$PWD\" \"${GOFLAGS-}\" \"$*\" >> \"$FAKE_LINT_LOG\"\n" +
 		"case \"$*\" in\n" +
 		"'') ;;\n" +
 		"*\"$FAKE_LINT_FAIL\"*) [ -n \"$FAKE_LINT_FAIL\" ] && { echo \"fake golangci-lint: failing $*\"; exit 1; } ;;\n" +
@@ -113,26 +113,31 @@ func fakeGolangciLint(t *testing.T, failOn string) (pathEnv, logPath string) {
 }
 
 // runLint runs `make lint` (actionlint taken as done) with the fake
-// golangci-lint and returns its output, the passes it ran, their arguments and make's error.
-func runLint(t *testing.T, jobs, failOn string) (string, []lintJobsPass, []string, error) {
+// golangci-lint and returns its output, the passes it ran, the arguments and
+// the GOFLAGS each pass was given, and make's error. No LINT_BASE scope
+// applies, whatever base file this clone's git directory holds.
+func runLint(t *testing.T, jobs, failOn string) (out string, passes []lintJobsPass, args, goflags []string, runErr error) {
 	t.Helper()
 	pathEnv, logPath := fakeGolangciLint(t, failOn)
-	cmd := exec.Command("make", "-o", "actionlint", "lint", "LINT_JOBS="+jobs, "LINT_CI=")
+	cmd := exec.Command("make", "-o", "actionlint", "lint", "LINT_JOBS="+jobs, "LINT_CI=",
+		"LINT_BASE=", "LINT_BASE_FILE=no-lint-base-in-this-test")
 	cmd.Dir = repoRoot
 	cmd.Env = lintJobsMakeEnv(pathEnv, "FAKE_LINT_LOG="+logPath, "FAKE_LINT_FAIL="+failOn)
-	out, runErr := cmd.CombinedOutput()
+	combined, runErr := cmd.CombinedOutput()
 	data, err := os.ReadFile(logPath)
 	if err != nil {
-		t.Fatalf("make lint LINT_JOBS=%s ran no golangci-lint: %v\n%s", jobs, err, out)
+		t.Fatalf("make lint LINT_JOBS=%s ran no golangci-lint: %v\n%s", jobs, err, combined)
 	}
 	absRoot, err := filepath.Abs(repoRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var passes []lintJobsPass
-	var args []string
 	for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
-		dir, a, _ := strings.Cut(line, "|")
+		call := strings.SplitN(line, "|", 3)
+		if len(call) != 3 {
+			t.Fatalf("make lint LINT_JOBS=%s: malformed golangci-lint record %q", jobs, line)
+		}
+		dir, a := call[0], call[2]
 		rel, err := filepath.Rel(absRoot, dir)
 		if err != nil {
 			t.Fatal(err)
@@ -144,8 +149,9 @@ func runLint(t *testing.T, jobs, failOn string) (string, []lintJobsPass, []strin
 		}
 		passes = append(passes, lintJobsPass{filepath.ToSlash(rel), tags})
 		args = append(args, a)
+		goflags = append(goflags, call[1])
 	}
-	return string(out), passes, args, runErr
+	return string(combined), passes, args, goflags, runErr
 }
 
 func lintJobsPassKey(p lintJobsPass) string { return p.dir + "|" + p.tags }
@@ -156,7 +162,7 @@ func lintJobsPassKey(p lintJobsPass) string { return p.dir + "|" + p.tags }
 func TestLintJobsRunsEveryPass(t *testing.T) {
 	want := expectedLintPasses(t)
 	for _, jobs := range []string{"1", "3"} {
-		out, got, args, runErr := runLint(t, jobs, "")
+		out, got, args, _, runErr := runLint(t, jobs, "")
 		if runErr != nil {
 			t.Fatalf("make lint LINT_JOBS=%s with every pass passing: %v\n%s", jobs, runErr, out)
 		}
@@ -195,7 +201,7 @@ func TestLintJobsFailingPassFailsTarget(t *testing.T) {
 	want := expectedLintPasses(t)
 	raft := want[len(want)-1].tags
 	for _, jobs := range []string{"1", "3"} {
-		out, got, _, runErr := runLint(t, jobs, raft)
+		out, got, _, _, runErr := runLint(t, jobs, raft)
 		if runErr == nil {
 			t.Fatalf("make lint LINT_JOBS=%s passed with the raft pass failing:\n%s", jobs, out)
 		}

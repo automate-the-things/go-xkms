@@ -4805,8 +4805,8 @@ vet_comma := ,
 # to $(GOVET) used to silently drop BUILD_TAGS (#1348).
 VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 
-# LINT_JOBS and VET_JOBS: how many of the five golangci-lint passes of `make
-# lint`, and of the five go vet passes of `make vet`, run at once
+# LINT_JOBS and VET_JOBS: how many of the four golangci-lint passes of `make
+# lint`, and of the four go vet passes of `make vet`, run at once
 # (scripts/run-passes.sh). The passes, their order, their tags and the
 # config are the same at every value; 1 runs them one after another as the
 # targets always did. At more than 1 each pass writes its own log, the logs
