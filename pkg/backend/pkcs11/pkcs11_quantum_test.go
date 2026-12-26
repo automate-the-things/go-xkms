@@ -280,6 +280,10 @@ func TestSoftHSM2_RefusesPostQuantumObjects(t *testing.T) {
 	require.False(t, b.supportsMLDSA, "SoftHSM2 advertises no ML-DSA generation mechanism")
 	require.False(t, b.supportsMLKEM, "SoftHSM2 advertises no ML-KEM generation mechanism")
 
+	caps := b.Capabilities()
+	assert.False(t, caps.QuantumSigning, "a token without ML-DSA must not claim post-quantum signing")
+	assert.Empty(t, caps.KeyAlgorithms.MLDSA, "a token without ML-DSA must declare no ML-DSA set")
+
 	for _, family := range quantumFamilies {
 		t.Run(family.name, func(t *testing.T) {
 			require.NoError(t, b.Pool().WithSession(func(session pkcs11.SessionHandle) error {
@@ -620,4 +624,52 @@ func TestBackend_Verify_ClassicalKeysStillDispatch(t *testing.T) {
 	forged[len(forged)-1] ^= 0xff
 	assert.Error(t, b.Verify(attrs, digest[:], forged),
 		"a tampered signature must not verify")
+}
+
+// TestCapabilities_MLDSAGenerationAloneDeclaresNothing proves the generation
+// mechanism on its own declares no ML-DSA set: without a size range that holds
+// one, the backend does not know which sets the token serves.
+func TestCapabilities_MLDSAGenerationAloneDeclaresNothing(t *testing.T) {
+	b := &Backend{config: &Config{}, supportsMLDSA: true}
+
+	caps := b.Capabilities()
+	assert.False(t, caps.QuantumSigning)
+	assert.Empty(t, caps.KeyAlgorithms.MLDSA)
+}
+
+// TestMLDSASetsInRange proves only the parameter sets whose public-key size in
+// bytes lies in the range the token reports are declared.
+func TestMLDSASetsInRange(t *testing.T) {
+	const (
+		set44 = types.QuantumAlgorithmMLDSA44
+		set65 = types.QuantumAlgorithmMLDSA65
+		set87 = types.QuantumAlgorithmMLDSA87
+	)
+	tests := []struct {
+		name     string
+		min, max uint
+		want     []types.QuantumAlgorithm
+	}{
+		{"one-set-smallest", 1312, 1312, []types.QuantumAlgorithm{set44}},
+		{"one-set-middle", 1313, 2591, []types.QuantumAlgorithm{set65}},
+		{"one-set-largest", 2592, 2592, []types.QuantumAlgorithm{set87}},
+		{"two-smaller-sets", 1312, 1952, []types.QuantumAlgorithm{set44, set65}},
+		{"two-larger-sets", 1952, 2592, []types.QuantumAlgorithm{set65, set87}},
+		{"all-three", 1312, 2592, []types.QuantumAlgorithm{set44, set65, set87}},
+		{"between-two-sets", 1313, 1951, nil},
+		{"parameter-set-numbers", 44, 87, nil},
+		{"unset", 0, 0, nil},
+		{"min-above-max", 2592, 1312, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := mldsaSetsInRange(tt.min, tt.max)
+			assert.Equal(t, tt.want, got)
+
+			caps := (&Backend{config: &Config{}, mldsaSets: got}).Capabilities()
+			assert.Equal(t, tt.want, caps.KeyAlgorithms.MLDSA)
+			assert.Equal(t, len(tt.want) > 0, caps.QuantumSigning,
+				"signing is claimed exactly when a set is declared")
+		})
+	}
 }

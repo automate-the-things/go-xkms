@@ -106,8 +106,12 @@ type Backend struct {
 	ownsP11ctx    bool // tracks if this backend owns the *pkcs11.Ctx object (should Destroy)
 	ownsP11Init   bool // tracks if this backend's own C_Initialize call succeeded (should Finalize)
 	tracker       types.AEADSafetyTracker
-	supportsMLDSA bool // dynamically detected ML-DSA mechanism support
+	supportsMLDSA bool // the token generates and signs with an ML-DSA set
 	supportsMLKEM bool // dynamically detected ML-KEM mechanism support
+
+	// mldsaSets holds the ML-DSA parameter sets the token reported it can
+	// generate and sign with; empty when the token reported none.
+	mldsaSets []types.QuantumAlgorithm
 
 	// supportsAESCBC, supportsAESCBCPad and supportsAESECB record whether the
 	// token advertised CKM_AES_CBC, CKM_AES_CBC_PAD and CKM_AES_ECB in its
@@ -212,12 +216,19 @@ func (b *Backend) SlotModel() pivcert.SlotModel {
 // Quantum capabilities (QuantumSigning and KeyEncapsulation) are dynamically
 // detected from the token's mechanism list during initialization.
 // SecurityLevel is High - keys are protected by local HSM hardware.
+//
+// It takes b.mu for reading, so the caller must not hold it, and the returned
+// ML-DSA sets are the caller's own copy.
 func (b *Backend) Capabilities() types.Capabilities {
+	b.mu.RLock()
+	mldsaSets := slices.Clone(b.mldsaSets)
+	b.mu.RUnlock()
+
 	caps := types.NewHardwareCapabilities()
 	caps.SymmetricEncryption = true
 	caps.Import = true // PKCS#11 supports key import
 	caps.Export = true // PKCS#11 supports key export (if CKA_EXTRACTABLE=true)
-	caps.QuantumSigning = b.supportsMLDSA
+	caps.QuantumSigning = len(mldsaSets) > 0
 
 	// KeyEncapsulation stays false even on a token that advertises ML-KEM.
 	//
@@ -247,37 +258,42 @@ func (b *Backend) Capabilities() types.Capabilities {
 		Ed25519:     true,
 		Symmetric:   []types.SymmetricAlgorithm{types.SymmetricAES128GCM, types.SymmetricAES192GCM, types.SymmetricAES256GCM},
 	}
-	// ML-DSA keys sign when the token has the mechanism; ML-KEM keys are
+	// Only the ML-DSA sets the token reported are declared; ML-KEM keys are
 	// not declared, for the reason KeyEncapsulation is false above.
-	if b.supportsMLDSA {
-		caps.KeyAlgorithms.MLDSA = []types.QuantumAlgorithm{
-			types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87,
-		}
-	}
+	caps.KeyAlgorithms.MLDSA = mldsaSets
 	return caps
 }
 
-// probeQuantumMechanisms queries the token's mechanism list to detect support
-// for PKCS#11 v3.2 post-quantum mechanisms (ML-DSA and ML-KEM), and for the
+// probeQuantumMechanisms queries the mechanism list of the token that holds
+// this backend's keys (see keySlotLocked) to detect support for PKCS#11 v3.2
+// post-quantum mechanisms (ML-DSA and ML-KEM), and for the
 // AES cipher-mode mechanisms (CKM_AES_CBC, CKM_AES_CBC_PAD, CKM_AES_ECB) the
 // symmetric encrypter's non-AEAD modes need. Results are stored in
 // supportsMLDSA, supportsMLKEM, supportsAESCBC, supportsAESCBCPad and
 // supportsAESECB. This method is safe to call when p11ctx is nil (no-op).
+//
+// mldsaSets receives the ML-DSA parameter sets the token both generates and
+// signs with: those inside the size ranges it reports for
+// CKM_ML_DSA_KEY_PAIR_GEN and for CKM_ML_DSA, when the first carries
+// CKF_GENERATE_KEY_PAIR and the second CKF_SIGN. It stays empty when a query
+// fails, and supportsMLDSA is true only when it is not empty.
+//
+// Every one of these fields is reset first, so nothing an earlier token
+// answered outlives it. The caller holds b.mu for writing.
 func (b *Backend) probeQuantumMechanisms() {
+	b.supportsMLDSA = false
+	b.supportsMLKEM = false
+	b.supportsAESCBC = false
+	b.supportsAESCBCPad = false
+	b.supportsAESECB = false
+	b.mldsaSets = nil
 	if b.p11ctx == nil {
 		return
 	}
 
-	slots, err := b.p11ctx.GetSlotList(true)
-	if err != nil || len(slots) == 0 {
+	slot, err := b.keySlotLocked()
+	if err != nil {
 		return
-	}
-
-	var slot uint
-	if b.config.Slot != nil {
-		slot = uint(*b.config.Slot)
-	} else {
-		slot = slots[0]
 	}
 
 	mechs, err := b.p11ctx.GetMechanismList(slot)
@@ -285,10 +301,13 @@ func (b *Backend) probeQuantumMechanisms() {
 		return
 	}
 
+	var generatesMLDSA, signsMLDSA bool
 	for _, mech := range mechs {
 		switch mech.Mechanism {
 		case CKM_ML_DSA_KEY_PAIR_GEN:
-			b.supportsMLDSA = true
+			generatesMLDSA = true
+		case CKM_ML_DSA:
+			signsMLDSA = true
 		case CKM_ML_KEM_KEY_PAIR_GEN:
 			b.supportsMLKEM = true
 		case pkcs11.CKM_AES_CBC:
@@ -299,6 +318,74 @@ func (b *Backend) probeQuantumMechanisms() {
 			b.supportsAESECB = true
 		}
 	}
+
+	if !generatesMLDSA || !signsMLDSA {
+		return
+	}
+	generate, ok := b.mechanismInfoWithFlag(slot, CKM_ML_DSA_KEY_PAIR_GEN, pkcs11.CKF_GENERATE_KEY_PAIR)
+	if !ok {
+		return
+	}
+	sign, ok := b.mechanismInfoWithFlag(slot, CKM_ML_DSA, pkcs11.CKF_SIGN)
+	if !ok {
+		return
+	}
+	b.mldsaSets = mldsaSetsInRange(
+		max(generate.MinKeySize, sign.MinKeySize),
+		min(generate.MaxKeySize, sign.MaxKeySize),
+	)
+	b.supportsMLDSA = len(b.mldsaSets) > 0
+}
+
+// mechanismInfoWithFlag returns what the slot's token reports about the
+// mechanism, and false when the query fails or the token does not set the flag.
+func (b *Backend) mechanismInfoWithFlag(slot, mechanism, flag uint) (pkcs11.MechanismInfo, bool) {
+	info, err := b.p11ctx.GetMechanismInfo(slot, []*pkcs11.Mechanism{pkcs11.NewMechanism(mechanism, nil)})
+	return info, err == nil && info.Flags&flag != 0
+}
+
+// keySlot is keySlotLocked for a caller that does not hold b.mu.
+func (b *Backend) keySlot() (uint, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return b.keySlotLocked()
+}
+
+// keySlotLocked returns the slot whose token holds this backend's keys: the
+// session pool's once there is a pool, whatever slot the configuration names,
+// and otherwise the slot the configuration resolves to. The mechanism probe
+// and the AES operations both use it, so a mode is run on the token that was
+// asked about it. The caller holds b.mu.
+func (b *Backend) keySlotLocked() (uint, error) {
+	if b.pool != nil {
+		return b.pool.slotID, nil
+	}
+	return b.resolveSlot()
+}
+
+// mldsaSetsInRange returns the ML-DSA parameter sets whose public-key size lies
+// between min and max, both included, smallest first.
+//
+// The unit is the public-key size in bytes: PKCS#11 v3.2 section 6.67 defines
+// ulMinKeySize and ulMaxKeySize of the ML-DSA mechanisms that way, and FIPS 204
+// fixes the sizes at 1312, 1952 and 2592 bytes. The numbers are compared as they
+// are: a token that reports another unit breaks the specification, and is not
+// detected here.
+func mldsaSetsInRange(min, max uint) []types.QuantumAlgorithm {
+	var sets []types.QuantumAlgorithm
+	for _, set := range []struct {
+		algorithm     types.QuantumAlgorithm
+		publicKeySize uint
+	}{
+		{types.QuantumAlgorithmMLDSA44, 1312},
+		{types.QuantumAlgorithmMLDSA65, 1952},
+		{types.QuantumAlgorithmMLDSA87, 2592},
+	} {
+		if min <= set.publicKeySize && set.publicKeySize <= max {
+			sets = append(sets, set.algorithm)
+		}
+	}
+	return sets
 }
 
 // Get reports that key material cannot be read out of a PKCS#11 token through
@@ -1185,8 +1272,9 @@ type quantumFamily struct {
 	// defined over it and a conforming token answers CKR_MECHANISM_INVALID.
 	signs bool
 
-	// supported reports whether the token advertised this family's generation
-	// mechanism when the backend probed it.
+	// supported reports whether the probe found that the token serves this
+	// family: an ML-DSA set it generates and signs with, or the ML-KEM
+	// generation mechanism.
 	supported func(b *Backend) bool
 }
 
@@ -1248,7 +1336,8 @@ func (f *quantumFamily) parameterSet(id []byte) string {
 // A parameter set Capabilities does not declare is refused before any call to the
 // token, with an error that is both ErrUnsupportedKeyAlgorithm and
 // backend.ErrNotSupported. That is every ML-KEM set, even on a token that lists the
-// mechanism, and ML-DSA on a token that does not.
+// mechanism, and every ML-DSA set the token does not report that it generates and
+// signs with.
 func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1268,11 +1357,16 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm), Cause: backend.ErrNotSupported}
 	}
 	if !family.supported(b) {
-		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", family.name), Cause: backend.ErrNotSupported}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", algorithm), Cause: backend.ErrNotSupported}
 	}
 	// Capabilities declares no key-encapsulation set, whatever the token lists.
 	if !family.signs {
 		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("%s keys are not declared by this backend", family.name), Cause: backend.ErrNotSupported}
+	}
+	// A key generated here is handed back as a signer, so only the sets the
+	// token also signs with, those Capabilities declares, are requested from it.
+	if family == quantumFamilyMLDSA && !slices.Contains(b.mldsaSets, attrs.QuantumAttributes.Algorithm) {
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not report support for %s", algorithm), Cause: backend.ErrNotSupported}
 	}
 
 	id := []byte(createQuantumKeyID(attrs))
