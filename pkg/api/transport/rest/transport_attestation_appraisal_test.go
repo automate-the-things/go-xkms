@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/appraisaltest"
 )
 
@@ -34,6 +35,17 @@ func TestAttestationAppraisal_RefusesANilRequest(t *testing.T) {
 	for name, call := range appraisaltest.NilRequestCalls(context.Background(), tr) {
 		t.Run(name, func(t *testing.T) { assert.ErrorIs(t, call(), wire.ErrNilRequest) })
 	}
+}
+
+// TestAttestationAppraisal_ListOverTheLimitIsNotSent refuses an IMA list over
+// the body limit before any round trip.
+func TestAttestationAppraisal_ListOverTheLimitIsNotSent(t *testing.T) {
+	srv := newFullMockServer(t)
+	defer srv.Close()
+	tr := connectFullMock(t, srv)
+	srv.Close()
+	_, err := tr.AppraiseAttestationQuote(t.Context(), &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, 3<<20)})
+	assert.ErrorContains(t, err, "the limit is 4194304 bytes")
 }
 
 // TestAttestationAppraisal_NotConnected proves every Verifier method refuses

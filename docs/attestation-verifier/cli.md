@@ -73,7 +73,7 @@ parse the quote or the certificate: xkmsd does.
 xkmsctl attestation appraise --reference-values <name> \
   --ak-cert <pem file> --quote <file> --signature <file> \
   --nonce <hex> --pcr <index>=<hex> [--pcr <index>=<hex> ...] \
-  [--event-log <file>]
+  [--event-log <file>] [--ima-log <file>]
 ```
 
 | Flag | Value |
@@ -85,13 +85,23 @@ xkmsctl attestation appraise --reference-values <name> \
 | `--nonce` | The qualifying data the quote carries, hex (required). |
 | `--pcr` | A quoted PCR value, `<index>=<hex>` (at least one required). |
 | `--event-log` | TCG crypto-agile event log file (optional). |
+| `--ima-log` | The Linux kernel's IMA measurement list file, binary form (optional). |
 
 - `--pcr` is repeatable and also takes a comma-separated list
   (`--pcr 0=<hex>,7=<hex>`). The index is 0-23 and each index is given
   once; the value is non-empty hex.
 - Every input is checked before any call: a missing flag, an unreadable or
   empty file, a nonce that is not hex or a malformed `--pcr` is refused with
-  `ErrInvalidAppraiseFlags` or `ErrReadDataFileFailed`.
+  `ErrInvalidAppraiseFlags` or `ErrReadDataFileFailed`. An empty `--ima-log`
+  file is the exception: it is sent as an empty list, which xkmsd judges as
+  malformed evidence. Leave the flag out to send no list.
+- `--ima-log` takes a copy of
+  `/sys/kernel/security/ima/binary_runtime_measurements`, or of the
+  `binary_runtime_measurements_sha256` file of a newer kernel. It works with
+  every protocol `xkmsctl` speaks; the largest list depends on the protocol,
+  see [`api.md`](api.md) §"The IMA list". What the list proves, and what the
+  kernel's policy must cover, is in [`user.md`](user.md) §"Appraising a
+  running Linux system".
 - Text output prints the verdict, the baseline (reference values, manifest
   ID, signer, baseline source, appraisal time) and one line per check with
   its outcome (`pass`, `forged`, `absent`, `skipped`) and reason; `-o json`
@@ -99,6 +109,12 @@ xkmsctl attestation appraise --reference-values <name> \
 - When the reference values are a stage table, text output also prints one
   line per firmware and boot stage (`measured`, `endorsed`, `absent` or
   `unlisted`); see [`stage-table.md`](stage-table.md).
+- When a list was sent, text output also prints lines that start with `IMA`:
+  the list's class (`measured`, or `declared` with "unanchored (no verified
+  quote proves it)"), the entry counts, the files matched and excused, the
+  boot aggregate, and one line for each file that is forged, unknown or not
+  compared. Paths are quoted, and `%` and each byte that is not valid UTF-8
+  are written `%XX`.
 - Exit rule: the command exits 0 only when the result is verified. Otherwise
   it prints the result, then exits non-zero with `ErrAttestationNotVerified`,
   adding "cryptographic failure: evidence present and wrong" when

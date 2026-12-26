@@ -92,7 +92,7 @@ The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
 are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
 `pkg/api/rest/routes.go:518-530`, handled in
 `pkg/api/rest/handlers_attestation_appraisal.go:73-128` and called through
-`pkg/api/rest/wire/attestation_appraisal.go:53-132`. Every sdk/go `Client` carries them
+`pkg/api/rest/wire/attestation_appraisal.go:53-178`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
 `sdk/go/attestation_appraisal.go:38`). A write sent to a follower is answered
 with the leader redirect before any other error.
@@ -100,7 +100,7 @@ QUIC rides the same REST wire client
 (`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
 routes the tools in `pkg/api/mcp/server.go:572-579`, handles them in
 `pkg/api/mcp/handlers_attestation_appraisal.go:36-113` and calls them from
-`pkg/api/transport/mcp/transport_attestation_appraisal.go:32-110`.
+`pkg/api/transport/mcp/transport_attestation_appraisal.go:45-91`.
 
 | Method and path | Verb | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -138,7 +138,7 @@ and classifies errors with the shared table below
 (`pkg/api/grpc/service_attestation_appraisal.go:64-76`). The Unix socket
 registers the same `Service` (`pkg/api/unix/grpc_server.go:337`). The gRPC and
 Unix transports call the RPCs through `pbconv.AttestationAppraisalClient`
-(`pkg/api/grpc/pbconv/attestation_appraisal.go:304`), from
+(`pkg/api/grpc/pbconv/attestation_appraisal.go:499`), from
 `pkg/api/transport/grpc/transport_attestation_appraisal.go:27-110` and
 `pkg/api/transport/unix/transport_attestation_appraisal.go:27-110`.
 
@@ -159,6 +159,50 @@ FailedPrecondition to `FailedPrecondition`; an error the table does not
 classify is `Internal`, and a caller without the permission gets
 `PermissionDenied`. A refused evidence error carries `EVIDENCE_REFUSED` in
 its `ErrorInfo`.
+
+### The IMA list
+
+`AppraiseAttestationQuote` takes the Linux kernel's IMA measurement list, in
+the kernel's binary form, in the optional request field `ima_log` (`IMALog`
+in Go). It adds the `ima-log` check to the result, and the claims
+`ima_measurements` and `ima_policy_exceptions`. A request without the field
+gets neither. A field that is set and empty is a list: it is judged as
+malformed evidence.
+
+| Transport | How the list travels | Limit |
+| --- | --- | --- |
+| REST, QUIC | `ima_log` in the JSON body, base64 | 4 MiB for the whole body; a list of about 3 MiB fills it |
+| gRPC, Unix | `optional bytes ima_log` in the protobuf request | 4 MiB for the whole message |
+| MCP | `ima_log` in the tool's arguments, base64 | 4 MiB for the whole JSON-RPC request; a list of about 3 MiB fills it |
+| Embedded | `IMALog` in the Go request | none of its own |
+| USB | not carried: every appraisal verb returns `ErrNotSupported` | - |
+
+The limit covers the whole request: the quote, the certificate and the event
+log count too. On every transport the Verifier reads at most 64 MiB and
+1,000,000 entries; a list over that is not judged and its check is `absent`.
+
+The Go clients measure the request first and send nothing that is over the
+limit. The error names the size and the limit:
+
+| Transport | The Go client's error | A larger request from another client |
+| --- | --- | --- |
+| REST, QUIC | "attestation evidence is over the request body limit of the REST and QUIC transports", with the size of the body and of the list before base64 | HTTP 413 |
+| gRPC, Unix | status `ResourceExhausted`, "attestation evidence is over the transport's message limit", with the size of the request and of the list | `ResourceExhausted` |
+| MCP | "attestation evidence is over the MCP request limit", with the least size the request can have | refused by the MCP listener before a tool runs |
+
+A list is never cut to fit: register 10 is replayed from the first entry. Send
+a larger list over gRPC or the Unix socket, or call the service embedded.
+
+The Go clients also refuse a verdict that did not judge the list they sent.
+`ErrIMALogIgnored` means the result has no `ima-log` check, or one that was
+skipped; a server older than the field answers this way.
+`ErrIMALogVerdictContradicted` means the result says verified while the
+`ima-log` check did not pass. sdk/go exports them as
+`ErrAttestationIMALogIgnored` and `ErrAttestationIMALogVerdictContradicted`.
+A client in another language must make the same check itself:
+an older server ignores a field it does not know.
+
+### Scope, status codes and errors
 
 Every call is scoped to the caller's tenant. A route is served only when the
 server is built with an `XKMSService`; a service without an Appraiser answers

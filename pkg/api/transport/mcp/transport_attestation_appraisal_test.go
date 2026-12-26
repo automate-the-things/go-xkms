@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -131,42 +133,80 @@ func TestAttestationAppraisal_NilQuoteRequestRefusedBeforeTheCall(t *testing.T) 
 	assert.True(t, appraised.Load())
 }
 
-// TestAttestationAppraisal_IMALogRefusedBeforeTheCall: the MCP tool is the
-// one go-qrdb derives from the KeystoreService RPC, whose request has no
-// field for an IMA measurement list, so a request carrying one, empty or
-// not, is refused before it is sent rather than judged without the list
-// (plan 3213: the gRPC request carries it from slice 4).
-func TestAttestationAppraisal_IMALogRefusedBeforeTheCall(t *testing.T) {
-	var appraised atomic.Bool
+// TestAttestationAppraisal_IMALogReachesTheTool: the tool call carries the
+// list, an absent list and an empty one stay distinct, and a verdict that
+// never judged the list is refused.
+func TestAttestationAppraisal_IMALogReachesTheTool(t *testing.T) {
+	var params atomic.Value
+	var result atomic.Value
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
 		if req.Method == "health" {
 			return jsonrpcResponse{Result: []byte(`{"status":"ok"}`)}
 		}
-		appraised.Store(true)
-		return jsonrpcResponse{Result: []byte(`{"verified":true}`)}
+		params.Store(string(req.Params))
+		return jsonrpcResponse{Result: []byte(result.Load().(string))}
 	})
 	defer cleanup()
 	tr := connectToMockServer(t, addr)
 	defer tr.Close()
 
-	for name, list := range map[string][]byte{"present": {1}, "empty": {}} {
+	for name, tc := range map[string]struct {
+		list []byte
+		want string
+	}{"present": {[]byte{1}, "AQ=="}, "empty": {[]byte{}, ""}} {
 		t.Run(name, func(t *testing.T) {
-			req := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden", IMALog: list}
+			req := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden", IMALog: tc.list}
+			result.Store(`{"verified":true}`)
 			res, err := tr.AppraiseAttestationQuote(context.Background(), req)
-			assert.ErrorIs(t, err, errors.ErrUnsupported)
-			assert.ErrorContains(t, err, "IMA measurement list")
-			assert.Nil(t, res, "no verdict is returned for a list that was never sent")
+			assert.ErrorIs(t, err, appraisal.ErrIMALogIgnored)
+			assert.Nil(t, res, "no verdict is returned for a list the server did not judge")
+
+			var sent map[string]any
+			require.NoError(t, json.Unmarshal([]byte(params.Load().(string)), &sent))
+			assert.Equal(t, tc.want, sent["imaLog"])
+
+			result.Store(`{"checks":[{"name":"ima-log","outcome":"absent"}],"ima_measurements":{"class":"declared","unanchored":true,"entries":"3"}}`)
+			res, err = tr.AppraiseAttestationQuote(context.Background(), req)
+			require.NoError(t, err)
+			assert.Equal(t, &appraisal.IMAMeasurements{Class: "declared", Unanchored: true, Entries: 3}, res.IMAMeasurements)
 		})
 	}
-	assert.False(t, appraised.Load(), "a request carrying an IMA list never reaches the server")
 
-	// Without the list the same request is sent and answered.
+	// Without a list the request names none and the verdict is returned.
+	result.Store(`{"verified":true}`)
 	res, err := tr.AppraiseAttestationQuote(context.Background(), &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden"})
-	assert.NoError(t, err)
-	if assert.NotNil(t, res) {
-		assert.True(t, res.Verified)
+	require.NoError(t, err)
+	assert.True(t, res.Verified)
+	assert.NotContains(t, params.Load().(string), "imaLog")
+}
+
+// TestAttestationAppraisal_ListOverTheLimitIsNotSent: a list that fits the
+// gRPC message limit but not the JSON-RPC request, which carries it in
+// base64, is refused before the call, with the limit named.
+func TestAttestationAppraisal_ListOverTheLimitIsNotSent(t *testing.T) {
+	var calls atomic.Int32
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		if req.Method == "health" {
+			return jsonrpcResponse{Result: []byte(`{"status":"ok"}`)}
+		}
+		calls.Add(1)
+		return jsonrpcResponse{Result: []byte(`{"checks":[{"name":"ima-log","outcome":"pass"}]}`)}
+	})
+	defer cleanup()
+	tr := connectToMockServer(t, addr)
+	defer tr.Close()
+
+	for name, size := range map[string]int{"over the JSON-RPC request": 3 << 20, "over any message": 4 << 20} {
+		t.Run(name, func(t *testing.T) {
+			_, err := tr.AppraiseAttestationQuote(t.Context(), &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, size)})
+			assert.ErrorContains(t, err, "the limit is 4194304 bytes")
+			assert.Zero(t, calls.Load(), "the list was sent")
+		})
 	}
-	assert.True(t, appraised.Load())
+
+	_, err := tr.AppraiseAttestationQuote(t.Context(), &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, 3<<20-3<<10)})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), calls.Load(), "a list within the limit is sent")
 }
 
 // Evidence the server refuses reaches the caller

@@ -15,7 +15,6 @@ package pbconv
 
 import (
 	"context"
-	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -78,9 +77,7 @@ func TestAttestationAppraisalConversions_RoundTrip(t *testing.T) {
 		AKCertificatePEM: []byte("ak"), Quote: []byte("q"), Signature: []byte("s"), Nonce: []byte("n"),
 		PCRs: map[uint32][]byte{0: {1}, 7: {2}}, EventLog: []byte("log"), ReferenceValues: "golden",
 	}
-	appraiseProto, err := AppraiseAttestationQuoteRequestToProto(appraise)
-	require.NoError(t, err)
-	assert.Equal(t, appraise, AppraiseAttestationQuoteRequestFromProto(appraiseProto))
+	assert.Equal(t, appraise, AppraiseAttestationQuoteRequestFromProto(AppraiseAttestationQuoteRequestToProto(appraise)))
 
 	result := &transport.AttestationResult{
 		Verified: false, CryptographicFailure: true,
@@ -132,14 +129,6 @@ func TestAttestationAppraisalClient_CarriesLaunchLog(t *testing.T) {
 				PCR: 16, Bank: "sha256", Measurement: []byte("measured"), RecordedAt: recorded, Chain: "bb"},
 		},
 	}
-	// Nor an IMA measurement list, empty or not.
-	for _, list := range [][]byte{{}, {0x0a, 0, 0, 0}} {
-		_, err := client.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{IMALog: list})
-		require.ErrorIs(t, err, errors.ErrUnsupported)
-		assert.ErrorContains(t, err, "IMA")
-	}
-	assert.Zero(t, server.calls.Load(), "a refused request must not reach the server")
-
 	for name, log := range logs {
 		t.Run(name, func(t *testing.T) {
 			sent := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "golden", PCRBank: "sha256", LaunchLog: log}
@@ -170,9 +159,7 @@ func TestAttestationAppraisalConversions_NilMessages(t *testing.T) {
 	assert.Nil(t, PutAttestationReferenceValuesRequestFromProto(nil))
 	assert.Nil(t, GetAttestationReferenceValuesRequestFromProto(nil))
 	assert.Nil(t, DeleteAttestationReferenceValuesRequestFromProto(nil))
-	nilAppraise, err := AppraiseAttestationQuoteRequestToProto(nil)
-	assert.Nil(t, nilAppraise)
-	assert.NoError(t, err)
+	assert.Nil(t, AppraiseAttestationQuoteRequestToProto(nil))
 	assert.Nil(t, AppraiseAttestationQuoteRequestFromProto(nil))
 	assert.Nil(t, AttestationResultToProto(nil))
 	assert.Nil(t, AttestationResultFromProto(nil))
@@ -359,9 +346,7 @@ func TestAppraiseAttestationQuoteRequest_RoundTripKeepsEKCertificate(t *testing.
 		EKCertificatePEM: []byte("ek-pem"),
 		Quote:            []byte("quote"),
 	}
-	p, err := AppraiseAttestationQuoteRequestToProto(r)
-	require.NoError(t, err)
-	assert.Equal(t, r, AppraiseAttestationQuoteRequestFromProto(p))
+	assert.Equal(t, r, AppraiseAttestationQuoteRequestFromProto(AppraiseAttestationQuoteRequestToProto(r)))
 }
 
 // The root class an appraisal reads from the AK crosses gRPC, so a gRPC
