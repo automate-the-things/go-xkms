@@ -1,6 +1,6 @@
 # OpenTofu state key provider
 
-> **Status: NORMATIVE** · Feature: `state-key-provider` · Repo: `go-xkms` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `state-key-provider` · Repo: `go-xkms` · Last verified: 2026-12-25
 
 SPEC row `state-key-provider`: OpenTofu encrypts and decrypts its state and
 plan files with a key that never leaves go-xkms, through OpenTofu's external
@@ -36,13 +36,58 @@ terraform {
 ```
 
 xkmsctl reaches go-xkms with its usual configuration: server, TLS
-credentials and token.
+credentials and token. The caller needs three permissions on `<key-id>`, also
+for the first state file: `keys:get`, `keys:encrypt` and `keys:decrypt`.
 
 The encryption method is OpenTofu's own `aes_gcm`; go-xkms supplies only its
 key. `--data-key` picks that key's algorithm: `AES-128-GCM`, `AES-192-GCM` or
-`AES-256-GCM`. The default is `AES-256-GCM`, per the
-[crypto-agility defaults](../crypto-agility/engineering.md). Names are matched
-exactly, and any other name is refused.
+`AES-256-GCM`. Names are matched exactly, and any other name is refused.
+Without the flag the crypto policy decides.
+
+### Algorithm policy
+
+The data key is the use `state-data-key` of the
+[crypto-agility contract](../crypto-agility/engineering.md). The operator's
+policy bounds every tenant, and the tenant's own policy can only narrow it. The
+program asks go-xkms on every run which names both allow this caller:
+
+- without `--data-key` it uses the strongest allowed name: `AES-256-GCM` when no
+  policy limits the use;
+- a `--data-key` outside the policy is refused, not replaced;
+- when the policy allows none of the three names, it is refused.
+
+A stored file whose algorithm is no longer allowed opens only while a policy
+retires that name with a `verify_until` date still ahead, and no policy excludes
+it otherwise. The next write moves the file to an allowed name. So retire a name
+that files still use, rather than only drop it from `allowed`:
+
+```json
+{"uses": [{"use": "state-data-key", "allowed": ["AES-256-GCM"],
+  "retired": [{"name": "AES-128-GCM", "verify_until": "2027-06-30T00:00:00Z"}]}]}
+```
+
+```sh
+xkmsctl crypto-policy set --scope tenant --revision 0 --file policy.json
+```
+
+To read that date the caller also needs the permission `crypto_policy:get`, in
+this case only. The date is judged by the clock of the machine that runs
+`xkmsctl`. The program applies the policy to the data key it hands to OpenTofu;
+go-xkms does not see that key's algorithm in the wrap call.
+
+### Which keys can wrap
+
+go-xkms must name the algorithm of `<key-id>`, and it must be an authenticated
+symmetric cipher such as AES-256-GCM. A key without a named algorithm is
+refused, whatever it can do. So the backend decides:
+
+| Backend | Wrapping key |
+|---|---|
+| software | yes |
+| Vault | yes, while go-xkms has the metadata it stored when it made the key; without it the key has no named algorithm |
+| Azure Key Vault | yes |
+| AWS KMS, GCP KMS, TPM 2.0 | refused: go-xkms names no algorithm for their symmetric keys |
+| PKCS#11 | refused: go-xkms does not find its symmetric keys by name |
 
 ## Protocol
 
@@ -70,31 +115,31 @@ The wrap's additional authenticated data binds the key id and the data key
 algorithm. Metadata that is relabelled, moved to another key or altered fails
 to unwrap.
 
-That holds only for a key that authenticates the additional data, so every new
-wrap is checked before its keys are written: go-xkms must refuse to decrypt it
-under other additional data, and must give the data key back under its own. The
-caller therefore needs permission to encrypt and to decrypt with `<key-id>`,
-also for the first state file. Only a failed decryption counts as the refusal;
-a missing permission, a timeout or any other error ends the program. REST, QUIC
-and MCP do not tell a failed decryption from another internal server error; the
-second decrypt, which must succeed, rules out only a fault that lasts.
+That holds only for a key that authenticates the additional data. So before
+each wrap the program reads the key's description (`GetKey`) and refuses a key
+whose named algorithm is not an authenticated symmetric cipher. Then it checks
+the new wrap before it writes the keys: go-xkms must refuse to decrypt it under
+other additional data, and must give the data key back under its own. Only a
+failed decryption counts as the refusal; a missing permission, a timeout or any
+other error ends the program. REST, QUIC and MCP do not tell a failed decryption
+from another internal server error.
 
 The check adds two decrypts to each answer in go-xkms' audit log; one of them
 shows as a failed decrypt in the metrics. OpenTofu can run the program several
 times in one command. Each run uses the key:
 
-| Run | Encrypts | Decrypts | Uses |
-|---|---|---|---|
-| first, without stored metadata | 1 | 2 | 3 |
-| with stored metadata | 1 | 3 | 4 |
+| Run | `GetKey` | Encrypts | Decrypts | Uses |
+|---|---|---|---|---|
+| first, without stored metadata | 1 | 1 | 2 | 3 |
+| with stored metadata | 1 | 1 | 3 | 4 |
 
 Every use, the failed decrypt included, counts toward the maximum usage count
-of the key's access policy. Only the encrypt counts toward its AEAD usage
-limits.
+of the key's access policy. `GetKey` is not a use and does not count. Only the
+encrypt counts toward the key's AEAD usage limits.
 
-An RSA key never gives OpenTofu a data key: go-xkms refuses its PKCS#1 v1.5
-padding unless `crypto.allow_legacy_key_wrap` is set, and with that option the
-check refuses it, because its encryption ignores the additional data.
+An RSA key never gives OpenTofu a data key: its algorithm is not an
+authenticated symmetric cipher, so it is refused before anything is encrypted,
+also when `crypto.allow_legacy_key_wrap` is set.
 
 ## Rotation
 
@@ -107,9 +152,18 @@ the rotation move to it.
 
 The program fails closed. On any refusal it writes no keys (at most the header),
 prints the cause to stderr and exits 1, so OpenTofu gets no key.
-These inputs are refused:
 
-- an unknown `--data-key`;
+The program reads its input first and connects to go-xkms only when it needs the
+server. So an input it can refuse by itself is reported as such also when the
+server cannot be reached.
+
+These are refused:
+
+- an unknown `--data-key`, or one outside the policy;
+- a policy that allows none of the data key algorithms, or that go-xkms does not
+  tell, as a server older than the policy does not;
+- a stored file whose algorithm the policy excludes, or retired with a date that
+  has passed;
 - stdin that is malformed, has unknown fields or trailing data, or is larger
   than 1 MiB;
 - metadata of an unknown version, or one that names another key;
@@ -120,11 +174,12 @@ These inputs are refused:
   not use it;
 - a wrap whose answer names no key version, as a server older than key
   versions gives;
-- a wrap under a key that does not authenticate the additional data, such as
-  an RSA key.
+- a key without a named algorithm, or one whose algorithm is not an
+  authenticated symmetric cipher, such as an RSA key;
+- a wrap that decrypts under other additional data.
 
-go-xkms authorizes each wrap and unwrap as the caller, like any other encrypt
-or decrypt.
+go-xkms authorizes each `GetKey`, wrap and unwrap as the caller, like any other
+call.
 
 ### Metadata without a key version
 
@@ -159,5 +214,6 @@ block above in their stacks. This repository ships the program, the
   plan. It checks that the state and plan files are encrypted, that the state
   moves to the new key version, and that a state without its key version opens
   once it is written back. The first run downloads the OpenTofu release from
-  GitHub into the user cache; each run of the test checks it against a pinned
+  GitHub into the user cache, or into the test's temporary directory when there
+  is none; each run of the test checks it against a pinned
   SHA-256 and fails, not skips, when it cannot be fetched or does not match.
