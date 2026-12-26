@@ -158,3 +158,87 @@ func TestClaimBinding_PendingClaimIsResumedByItsOwnKey(t *testing.T) {
 	_, _, err = svc.claimBinding(ctx, "crash-kid", otherID)
 	require.ErrorIs(t, err, errBindingAlreadyUsed)
 }
+
+// TestReturnClaim_ResumedClaimStaysUsed: a service claims a binding, and a
+// second service sharing the store resumes that pending claim and saves the
+// account. Neither the first service's failed account save nor a failed save
+// of the second gives the binding back: another key could then use it again.
+func TestReturnClaim_ResumedClaimStaysUsed(t *testing.T) {
+	ctx := context.Background()
+	shared := setupTestStorage(t)
+	saveActiveBinding(t, shared, "resume-kid")
+	const account, stranger = uint64(1001), uint64(2002)
+	first := &RestService{storageFactory: shared, logger: slog.New(slog.DiscardHandler)}
+	second := &RestService{storageFactory: shared, logger: slog.New(slog.DiscardHandler)}
+	accounts, err := shared.AccountDAO()
+	require.NoError(t, err)
+
+	firstClaim, unlock, err := first.claimBinding(ctx, "resume-kid", account)
+	require.NoError(t, err)
+	unlock()
+	secondClaim, unlock, err := second.claimBinding(ctx, "resume-kid", account)
+	require.NoError(t, err)
+	unlock()
+
+	first.returnClaim(ctx, firstClaim, accounts)
+	require.Equal(t, entities.EABStatusUsed, storedBinding(t, shared, "resume-kid").Status,
+		"the first claim was taken over and is no longer the first service's to undo")
+	second.returnClaim(ctx, secondClaim, accounts)
+	require.Equal(t, entities.EABStatusUsed, storedBinding(t, shared, "resume-kid").Status,
+		"the first request may have saved the account of a resumed claim")
+	_, _, err = second.claimBinding(ctx, "resume-kid", stranger)
+	require.ErrorIs(t, err, errBindingAlreadyUsed)
+}
+
+// TestReturnClaim_ReopensOnlyAnUnsavedClaim: a claim is undone when its
+// account was not saved, and kept when the failed save stored it after all.
+func TestReturnClaim_ReopensOnlyAnUnsavedClaim(t *testing.T) {
+	ctx := context.Background()
+	factory := setupTestStorage(t)
+	svc := &RestService{storageFactory: factory, logger: slog.New(slog.DiscardHandler)}
+	accounts, err := factory.AccountDAO()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		kid   string
+		saved bool
+		want  string
+	}{
+		{"unsaved-kid", false, entities.EABStatusActive},
+		{"saved-kid", true, entities.EABStatusUsed},
+	} {
+		saveActiveBinding(t, factory, tc.kid)
+		claim, unlock, err := svc.claimBinding(ctx, tc.kid, 77)
+		require.NoError(t, err)
+		unlock()
+		if tc.saved {
+			require.NoError(t, accounts.Save(ctx, &entities.ACMEAccount{ID: 77}))
+		}
+		svc.returnClaim(ctx, claim, accounts)
+		assert.Equal(t, tc.want, storedBinding(t, factory, tc.kid).Status, tc.kid)
+	}
+}
+
+// TestClaimBinding_ResumeLosingTheStoreIsRetryable: a pending claim that
+// changes while it is resumed is an error the client may retry, not a
+// binding another account used.
+func TestClaimBinding_ResumeLosingTheStoreIsRetryable(t *testing.T) {
+	ctx := context.Background()
+	shared := setupTestStorage(t)
+	saveActiveBinding(t, shared, "raced-kid")
+	const account = uint64(1001)
+	other := &RestService{storageFactory: shared, logger: slog.New(slog.DiscardHandler)}
+	_, unlock, err := other.claimBinding(ctx, "raced-kid", account)
+	require.NoError(t, err)
+	unlock()
+	racing := &interleavingFactory{Factory: shared, between: func() {
+		_, unlock, err := other.claimBinding(ctx, "raced-kid", account)
+		assert.NoError(t, err)
+		if unlock != nil {
+			unlock()
+		}
+	}}
+	svc := &RestService{storageFactory: racing, logger: slog.New(slog.DiscardHandler)}
+	_, _, err = svc.claimBinding(ctx, "raced-kid", account)
+	require.ErrorIs(t, err, errBindingClaimRaced)
+	require.NotErrorIs(t, err, errBindingAlreadyUsed)
+}
