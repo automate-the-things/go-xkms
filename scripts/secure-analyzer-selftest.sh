@@ -152,20 +152,15 @@ fi
 echo "secure-analyzer selftest: keying regression (go-xkms#607)"
 
 KEYWORK="$WORK/keying"
+mkdir -p "$KEYWORK"
+cat >"$KEYWORK/go.mod" <<-'EOF'
+	module secureanalyzerkeyingfixture
 
-# write_keyed_module names the module after its directory ($1). go vet caches
-# a package's diagnostics, file paths included, under a key that holds the
-# import path and not the directory. With one fixed module name, a warm build
-# cache answers with the diagnostics of an earlier run, whose paths point into
-# a scratch directory that no longer exists.
-write_keyed_module() {
-	mkdir -p "$1"
-	printf 'module secureanalyzerkeyingfixture%s\n\ngo 1.21\n' \
-		"$(printf '%s' "$1" | tr -c 'A-Za-z0-9' '_')" >"$1/go.mod"
-}
+	go 1.21
+	EOF
 
 write_keyed_baseline() {
-	cat >"$1/keyed.go" <<-'EOF'
+	cat >"$KEYWORK/keyed.go" <<-'EOF'
 		package keyed
 
 		// holder is go-xkms#607's own throwaway rule-3 fixture: it is built and
@@ -177,21 +172,31 @@ write_keyed_baseline() {
 		EOF
 }
 
-# The decoy is the same package in another directory, vetted first: it stands
-# for an earlier run that left its diagnostics in the build cache.
-DECOY="$WORK/decoy"
-write_keyed_module "$DECOY"
-write_keyed_baseline "$DECOY"
-(cd "$DECOY" && $GO vet -vettool="$TOOL" ./...) >"$WORK/decoy.out" 2>&1 || true
-if ! grep -q 'field "Password"' "$WORK/decoy.out"; then
-	fail "keying fixture: expected a rule-3 finding on the decoy, got:
-      $(cat "$WORK/decoy.out")"
-fi
+write_keyed_baseline
 
-write_keyed_module "$KEYWORK"
-write_keyed_baseline "$KEYWORK"
+# The same module in another directory is vetted first, with a tool built for
+# that directory, so the Go cache holds this finding at a path that is not
+# KEYWORK's. The run below must report its own path, not replay that one.
+OTHERWORK="$WORK/other-checkout"
+mkdir -p "$OTHERWORK"
+cp "$KEYWORK/go.mod" "$KEYWORK/keyed.go" "$OTHERWORK/"
+"$ROOT/scripts/secure-analyzer.sh" --build "$WORK/secure-analyzer-other" "$OTHERWORK"
+other_out="$WORK/other.out"
+(cd "$OTHERWORK" && $GO vet -vettool="$WORK/secure-analyzer-other" ./...) >"$other_out" 2>&1 || true
+
+TOOL="$WORK/secure-analyzer-keying"
+"$ROOT/scripts/secure-analyzer.sh" --build "$TOOL" "$KEYWORK"
 keyed_out="$WORK/keyed.out"
 (cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$keyed_out" 2>&1 || true
+if ! grep -q 'field "Password"' "$other_out"; then
+	fail "shared Go cache: the other directory's run reported no finding; this case proves nothing:
+      $(cat "$other_out")"
+elif grep -Eq '^(\./)?keyed\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out"; then
+	note "ok: a finding cached for another directory is not replayed with that directory's path"
+else
+	fail "shared Go cache: the finding does not name this directory's own file:
+      $(cat "$keyed_out")"
+fi
 diagline=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out" || true)
 if [ -z "$diagline" ]; then
 	fail "keying fixture: expected a rule-3 finding on the baseline fixture, got:
@@ -205,11 +210,6 @@ else
 	# diagline; its final EOF read empties it. Keep the baseline finding.
 	baseline_diag=$diagline
 	baseline_relfile=$relfile
-	if [ "${relfile#./}" = keyed.go ]; then
-		note "ok: the baseline finding names this run's own file, not one replayed from the build cache"
-	else
-		fail "keying fixture: the baseline finding names $relfile, which is not in this run's fixture; go vet replayed another directory's diagnostics from the build cache"
-	fi
 	rule=$(rule_for "$msg") || fail "keying fixture: baseline diagnostic did not classify as a known securecheck rule"
 	symbol=$(symbol_for "$rule" "$KEYWORK/$relfile" "$lineno" "$colno" "$msg" "$KEYWORK") || fail "keying fixture: could not derive a symbol for the baseline finding"
 
