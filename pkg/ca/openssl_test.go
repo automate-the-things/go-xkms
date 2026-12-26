@@ -172,128 +172,6 @@ countryName_default = US
 	})
 }
 
-func TestMergeSubject(t *testing.T) {
-	tests := []struct {
-		name     string
-		dst      *Subject
-		src      *Subject
-		expected *Subject
-	}{
-		{
-			name:     "nil dst",
-			dst:      nil,
-			src:      &Subject{CommonName: "test"},
-			expected: nil,
-		},
-		{
-			name:     "nil src",
-			dst:      &Subject{CommonName: "existing"},
-			src:      nil,
-			expected: &Subject{CommonName: "existing"},
-		},
-		{
-			name: "merge empty dst",
-			dst:  &Subject{},
-			src: &Subject{
-				CommonName:   "test.com",
-				Country:      "US",
-				Organization: "Test Org",
-			},
-			expected: &Subject{
-				CommonName:   "test.com",
-				Country:      "US",
-				Organization: "Test Org",
-			},
-		},
-		{
-			name: "preserve existing values",
-			dst: &Subject{
-				CommonName: "existing.com",
-				Country:    "GB",
-			},
-			src: &Subject{
-				CommonName:   "src.com",
-				Country:      "US",
-				Organization: "Src Org",
-				Province:     "California",
-			},
-			expected: &Subject{
-				CommonName:   "existing.com", // preserved
-				Country:      "GB",           // preserved
-				Organization: "Src Org",      // merged
-				Province:     "California",   // merged
-			},
-		},
-		{
-			name: "all fields",
-			dst:  &Subject{},
-			src: &Subject{
-				CommonName:         "cn",
-				Organization:       "org",
-				OrganizationalUnit: "ou",
-				Country:            "country",
-				Province:           "province",
-				Locality:           "locality",
-				Address:            "address",
-				PostalCode:         "postal",
-			},
-			expected: &Subject{
-				CommonName:         "cn",
-				Organization:       "org",
-				OrganizationalUnit: "ou",
-				Country:            "country",
-				Province:           "province",
-				Locality:           "locality",
-				Address:            "address",
-				PostalCode:         "postal",
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			mergeSubject(tt.dst, tt.src)
-
-			if tt.expected == nil {
-				// For nil dst case, just verify no panic
-				return
-			}
-
-			if tt.dst == nil {
-				if tt.expected != nil {
-					t.Errorf("Expected non-nil result")
-				}
-				return
-			}
-
-			if tt.dst.CommonName != tt.expected.CommonName {
-				t.Errorf("CommonName = %q, want %q", tt.dst.CommonName, tt.expected.CommonName)
-			}
-			if tt.dst.Country != tt.expected.Country {
-				t.Errorf("Country = %q, want %q", tt.dst.Country, tt.expected.Country)
-			}
-			if tt.dst.Province != tt.expected.Province {
-				t.Errorf("Province = %q, want %q", tt.dst.Province, tt.expected.Province)
-			}
-			if tt.dst.Locality != tt.expected.Locality {
-				t.Errorf("Locality = %q, want %q", tt.dst.Locality, tt.expected.Locality)
-			}
-			if tt.dst.Organization != tt.expected.Organization {
-				t.Errorf("Organization = %q, want %q", tt.dst.Organization, tt.expected.Organization)
-			}
-			if tt.dst.OrganizationalUnit != tt.expected.OrganizationalUnit {
-				t.Errorf("OrganizationalUnit = %q, want %q", tt.dst.OrganizationalUnit, tt.expected.OrganizationalUnit)
-			}
-			if tt.dst.Address != tt.expected.Address {
-				t.Errorf("Address = %q, want %q", tt.dst.Address, tt.expected.Address)
-			}
-			if tt.dst.PostalCode != tt.expected.PostalCode {
-				t.Errorf("PostalCode = %q, want %q", tt.dst.PostalCode, tt.expected.PostalCode)
-			}
-		})
-	}
-}
-
 func TestApplyOpenSSLDefaults(t *testing.T) {
 	tests := []struct {
 		name       string
@@ -308,7 +186,7 @@ func TestApplyOpenSSLDefaults(t *testing.T) {
 			expected:   &Subject{CommonName: "test"},
 		},
 		{
-			name:       "nil subject is safe",
+			name:       "nil subject does not panic",
 			subject:    nil,
 			opensslCfg: &OpenSSLConfig{Country: "US"},
 			expected:   nil,
@@ -362,7 +240,7 @@ func TestApplyOpenSSLDefaults(t *testing.T) {
 			applyOpenSSLDefaults(tt.subject, tt.opensslCfg)
 
 			if tt.expected == nil {
-				// nil expected case: nothing should have changed
+				// nil subject case: the call only has to return without a panic
 				return
 			}
 

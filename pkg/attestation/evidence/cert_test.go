@@ -261,6 +261,25 @@ func TestVerifyEKCertificate(t *testing.T) {
 	wantClass(t, VerifyEKCertificate(nil, nil, EKCertificateOptions{Roots: pool(root)}), ClassAbsent, CheckEKCertificate, "no endorsement key certificate")
 }
 
+// An issuing CA that carries the endorsement key usage and is itself an
+// anchor would verify as its own chain: it is refused as a device's
+// endorsement certificate, whether it is a root or an intermediate.
+func TestVerifyEKCertificate_RefusesCALeaf(t *testing.T) {
+	ekEKU := []asn1.ObjectIdentifier{OIDTCGKpEKCertificate}
+	root, rootKey := issue(t, certSpec{cn: "mfg root", isCA: true, unknownEKU: ekEKU})
+	inter, interKey := issue(t, certSpec{cn: "mfg inter", isCA: true, parent: root, parentKey: rootKey, unknownEKU: ekEKU})
+	opts := EKCertificateOptions{Roots: pool(root)}
+
+	wantClass(t, VerifyEKCertificate(root, nil, opts), ClassForged, CheckEKCertificate, "is a CA certificate")
+	wantClass(t, VerifyEKCertificate(inter, nil, opts), ClassForged, CheckEKCertificate, "is a CA certificate")
+
+	// The device certificate under the same CAs is accepted.
+	ek, _ := issue(t, certSpec{cn: "ek", parent: inter, parentKey: interKey, unknownEKU: ekEKU})
+	if err := VerifyEKCertificate(ek, []*x509.Certificate{inter}, opts); err != nil {
+		t.Fatalf("VerifyEKCertificate of the device certificate: %v", err)
+	}
+}
+
 func TestParseEKCertificateChain_Failures(t *testing.T) {
 	root, _ := issue(t, certSpec{cn: "root", isCA: true})
 	_, _, err := ParseEKCertificateChain(nil)

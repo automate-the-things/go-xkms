@@ -679,6 +679,80 @@ func TestResults_FirmwareLayerOnlyWithStages(t *testing.T) {
 	})
 }
 
+// A PC or UEFI log's claims need no stage table: its firmware claims make
+// one signed firmware result, its boot claims are in the boot result, and
+// an event the appraiser could not class keeps only its layer from
+// affirming. A log without such claims gives the same two results.
+func TestResults_UEFIFirmwareClaimsSignedWithoutStageTable(t *testing.T) {
+	iss, key := newIssuer(t)
+	issue := func(t *testing.T, ar *appraisal.AttestationResult) []*Result {
+		t.Helper()
+		tokens, err := iss.IssueResults("acme", ar)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []*Result
+		for _, token := range tokens {
+			r, err := Verify(token, key.Public(), es256, fixedAt.Add(time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, r)
+		}
+		return out
+	}
+	pc := func() *appraisal.AttestationResult {
+		ar := tpmAppraisal()
+		ar.Checks[2].Outcome = appraisal.AppraisalPass // the event log replayed
+		state := stageAt(appraisal.UEFIStageSecureBoot, appraisal.StageMeasured, 7, 0)
+		state.Contents = []byte{0}
+		ar.UEFIFirmware = appraisal.StageList{stageAt(appraisal.UEFIStageFirstMeasurement, appraisal.StageMeasured, 0, 0), state}
+		ar.UEFIBoot = appraisal.StageList{stageAt(appraisal.UEFIStageUnifiedKernelImage, appraisal.StageMeasured, 4, 1)}
+		return ar
+	}
+
+	rs := issue(t, pc())
+	if len(rs) != 3 || rs[0].Layer != LayerHardware || rs[1].Layer != LayerFirmware || rs[2].Layer != LayerBoot {
+		t.Fatalf("results = %+v, want hardware, firmware, boot", rs)
+	}
+	firmware, boot := rs[1], rs[2]
+	if len(firmware.Basis.UEFI) != 2 || firmware.Basis.UEFI[1].Stage != appraisal.UEFIStageSecureBoot ||
+		len(firmware.Basis.UEFI[1].Contents) != 1 || firmware.Basis.Stages != nil || firmware.Status != TierAffirming {
+		t.Fatalf("firmware = %+v (%s), want both firmware claims, no stage table's, affirming", firmware.Basis, firmware.Status)
+	}
+	if len(boot.Basis.UEFI) != 1 || boot.Basis.UEFI[0].Stage != appraisal.UEFIStageUnifiedKernelImage || boot.Status != TierAffirming {
+		t.Fatalf("boot = %+v (%s), want the unified kernel image, affirming", boot.Basis, boot.Status)
+	}
+
+	for _, tc := range []struct {
+		name           string
+		add            func(*appraisal.AttestationResult)
+		firmware, boot Value
+	}{
+		{"BootEvent", func(ar *appraisal.AttestationResult) {
+			ar.UEFIBoot = append(ar.UEFIBoot, stageAt("", appraisal.StageUnclassified, 4, 2))
+		}, ValueAffirming, ValueWarning},
+		{"FirmwareEvent", func(ar *appraisal.AttestationResult) {
+			ar.UEFIFirmware = append(ar.UEFIFirmware, stageAt("", appraisal.StageUnclassified, 1, 0))
+		}, ValueWarning, ValueAffirming},
+	} {
+		t.Run("Unclassified"+tc.name, func(t *testing.T) {
+			ar := pc()
+			tc.add(ar)
+			rs := issue(t, ar)
+			if len(rs) != 3 || rs[1].TrustVector.Executables != tc.firmware || rs[2].TrustVector.Executables != tc.boot {
+				t.Fatalf("results = %+v, want firmware executables %d and boot executables %d", rs, tc.firmware, tc.boot)
+			}
+		})
+	}
+	t.Run("NoSuchClaims", func(t *testing.T) {
+		rs := issue(t, tpmAppraisal())
+		if len(rs) != 2 || rs[0].Layer != LayerHardware || rs[1].Layer != LayerBoot || rs[1].Basis.UEFI != nil {
+			t.Fatalf("results = %+v, want the same two without PC claims", rs)
+		}
+	})
+}
+
 // An appraisal without stage claims gives the same two results as before:
 // hardware then boot, and a boot basis with no stages member.
 func TestResults_OldConsumersSeeTheSameTwo(t *testing.T) {

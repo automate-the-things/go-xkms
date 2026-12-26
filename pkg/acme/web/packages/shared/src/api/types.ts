@@ -222,6 +222,10 @@ export interface TenantCAStatusInfo {
 export interface CreateTenantRequest {
   id: string;
   name: string;
+  /** The tenant's first admin; the server refuses a create without one. */
+  admin_username: string;
+  /** Hex SHA-256 of the first admin's DER SubjectPublicKeyInfo. */
+  admin_key_fingerprint: string;
   settings?: TenantSettingsInfo;
 }
 
