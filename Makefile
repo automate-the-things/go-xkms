@@ -3830,6 +3830,13 @@ integration-test-clusterca:
 integration-test-trust-roots:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/trust-roots/... -timeout 10m,integration-test-trust-roots)
 
+.PHONY: integration-test-kubernetes-pki
+## integration-test-kubernetes-pki: Run only the Kubernetes PKI tests of pkg/ca, with -race, under the kubernetes build tag (docs/kubernetes-pki); test-unit and coverage run them too, since TEST_TAGS carries kubernetes
+# The suite starts no container (it signs with an in-process CA), so it runs
+# on the host like the unit tests; -race needs cgo, so it is pinned on.
+integration-test-kubernetes-pki:
+	CGO_ENABLED=1 $(GO) test -race -timeout $(UNIT_TEST_TIMEOUT) -tags='$(call go_tags,kubernetes $(TEST_TAGS))' -run 'Kubernetes' ./pkg/ca/
+
 .PHONY: integration-test-trust-root-list-sync
 ## integration-test-trust-root-list-sync: Run the signed trust-root list suite: newer list replaces roots, position held across a restart, stale/unsigned/foreign lists refused, appraisal reports the list position (runs in devcontainer)
 integration-test-trust-root-list-sync:

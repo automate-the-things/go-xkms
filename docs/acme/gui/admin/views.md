@@ -43,7 +43,18 @@ intermediate CAs (`POST /api/v1/tenants/{id}/intermediate-cas`).
 
 `Tenants.svelte` lists tenants (`GET /api/v1/tenants`), filtered on the
 go-qrdb status (`active`, `suspended`, `disabled`) when one is selected, and
-creates them with an ID and a name (`POST /api/v1/tenants`).
+creates them (`POST /api/v1/tenants/`). The Create Tenant form has four
+fields, all required:
+
+- **Tenant ID**: the tenant's unique identifier, for example `acme-corp`
+- **Display Name**: the name shown in the list
+- **First admin's username**: the user who administers the new tenant
+- **First admin's key fingerprint**: the SHA-256 of that user's key, taken
+  over its DER SubjectPublicKeyInfo, as 64 hex characters
+
+A field left empty is named in the dialog and nothing is sent. When the server
+refuses the create, the dialog stays open and shows the server's reason, which
+names the field.
 
 ## Tenant Detail
 
