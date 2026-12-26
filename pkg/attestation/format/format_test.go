@@ -86,6 +86,18 @@ func TestRegistry_RefusesSecondClassForAFormat(t *testing.T) {
 	class, ok := reg.Class("test/report")
 	require.True(t, ok)
 	assert.Equal(t, "sev-snp", class, "the first registration stands")
+	first, err := reg.Lookup("test/report")
+	require.NoError(t, err)
+	assert.False(t, first.ReleaseTarget, "a format is a release target only when its entry says so")
+
+	// A repeat that differs in what the registry cannot compare, or in the
+	// release-target declaration, changes nothing.
+	repeat := entry("test/report", "sev-snp", nil)
+	repeat.ReleaseTarget = true
+	requireNamed(t, reg.Register(repeat), format.ErrDuplicateFormat, "test/report")
+	first, err = reg.Lookup("test/report")
+	require.NoError(t, err)
+	assert.False(t, first.ReleaseTarget, "the first registration stands")
 }
 
 func TestRegistry_RefusesEntryWithoutClaimDeclarations(t *testing.T) {
@@ -106,6 +118,8 @@ func TestRegistry_RefusesInvalidEntry(t *testing.T) {
 		"unknown claim":     func(e *format.Entry) { e.Claims["no_such_claim"] = claims.ClassMeasured },
 		"class not allowed": func(e *format.Entry) { e.Claims["pcrs"] = claims.ClassEndorsed },
 		"blank purpose":     func(e *format.Entry) { e.RootPurposes = []string{""} },
+		"reference signer":  func(e *format.Entry) { e.RootPurposes = []string{"ak-root", "reference-signer"} },
+		"target unverified": func(e *format.Entry) { e.ReleaseTarget, e.Verifier = true, nil },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

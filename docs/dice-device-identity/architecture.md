@@ -89,7 +89,7 @@ Steps 1-4 and step 5 are one exchange for a CSR carrying its evidence, and TWO
 for ACME: device-attest-01 delivers the chain at the challenge and the CSR at
 finalization. There the leaf is carried across as a VerifiedAttestation, the
 CSR is the device's possession request (below), and step 5 is
-VerifyPossessionCSR and then BindCSRKey, both before issuance. The challenge
+BindCSRKeyIn and then VerifyPossessionCSR, both before issuance. The challenge
 verifier refuses to answer for the dice format on its own, so step 5 cannot be
 the step that gets skipped.
 ```
@@ -222,9 +222,9 @@ one the verifier trusts, so its declaration — a hardware root, say — is neve
 read. Without a trusted root, or when the chain did not verify to one, the
 root type is `RootTypeUnreported` whatever the certificates declare. That
 includes device-attest-01's raw-key records, whose leaf is authenticated by
-the provisioned DeviceID key rather than by a root (`registry.go:193`); its
-endorsed DeviceID path reports one (`registry.go:218`). `attestation.Verifier`
-anchors a `dice` statement through `dice.VerifyChain` (`verifier.go:317`),
+the provisioned DeviceID key rather than by a root (`registry.go:297`); its
+endorsed DeviceID path reports one (`registry.go:320`). `attestation.Verifier`
+anchors a `dice` statement through `dice.VerifyChain` (`verifier.go:477`),
 which handles the critical DiceTcbInfo that `crypto/x509` alone would refuse.
 `dice.Verify` puts the result on
 `Evidence.RootType`, and every path that hands a DICE result to a caller
@@ -254,7 +254,7 @@ fixed-template alias certificate has room for one DICE extension, so it uses
 the claim (`pkg/attestation/dice/uccs.go:60-66`). Every reader in
 this repo goes through `dice.DeviceUeid` (`extension.go:690`) — `dice.Verify`
 and the device-attest-01 identity gate
-(`pkg/acme/challenges/device-attest-01/identity.go:163`) — so no reader can
+(`pkg/acme/challenges/device-attest-01/identity.go:203`) — so no reader can
 miss a claim-only device. A certificate stating both must state the same value;
 a disagreement is `ErrUeidConflict`, because choosing one would make the
 device's identity depend on which placement a reader happened to consult.
@@ -280,55 +280,58 @@ ACME, where the order's `permanentIdentifier` is the hex UEID read by
 
 A template-minting device has no ASN.1 encoder, and its alias key is its static
 DeviceID key, so the leaf it presents at the challenge says nothing about which
-finalize it belongs to (`pkg/acme/challenges/device-attest-01/possession.go:40-47`).
+finalize it belongs to (`pkg/acme/challenges/device-attest-01/possession.go:42-50`).
 It proves possession at finalize instead, by signing a PKCS#10
 CertificationRequestInfo filled in from a fixed template. The template's inputs
 are the attested key, the claims set the alias certificate carries, and one
 host-supplied value, `b = SHA-256(keyAuthorization)`, the same `b` the
-challenge carried (`DICENonce`, `deviceattest01.go:440`). The host rebuilds the
+challenge carried (`DICENonce`, `deviceattest01.go:484`). The host rebuilds the
 CertificationRequestInfo and wraps the device's signature
-(`AssemblePossessionCSR`, `possession.go:268`); a device that can sign a
-digest through a Go `crypto.Signer` uses `SignPossessionCSR` (`:292`). The ACME
+(`AssemblePossessionCSR`, `possession.go:375`); a device that can sign a
+digest through a Go `crypto.Signer` uses `SignPossessionCSR` (`:404`). The ACME
 client reads the claims set from the alias certificate it presented at the
-challenge (`aliasClaims`, `pkg/acme/client/enrollment.go:1024`).
+challenge (`aliasClaims`, `pkg/acme/client/enrollment.go:1247`).
 
-The template, which `BuildPossessionCRI` (`:179`) writes and the package
-comment states byte for byte (`:51-63`). The ADR's 365-byte vector pins it
-(`TestPossessionVector`, `possession_test.go:126`):
+The template, which `BuildPossessionCRI` (`:258`) writes and the package
+comment states byte for byte (`:54-68`). The ADR's 365-byte vector pins it
+(`TestPossessionVector`, `possession_test.go:141`):
 
 | Field | Value |
 |-------|-------|
 | version | 0 |
 | subject | empty Name, `30 00` |
 | subjectPKInfo | id-ecPublicKey, prime256v1, uncompressed point |
-| attributes | one `extensionRequest` (1.2.840.113549.1.9.14, `:90`) |
-| extension 1 | `subjectAltName`, **critical** (RFC 5280 §4.2.1.6: the subject is empty), one otherName `id-on-permanentIdentifier` (RFC 4043), `identifierValue` = lower-case hex of the claims set's `ueid`, no assigner (`possessionExtensions`, `:248-263`) |
+| attributes | one `extensionRequest` (1.2.840.113549.1.9.14, `:94`) |
+| extension 1 | `subjectAltName`, **critical** (RFC 5280 §4.2.1.6: the subject is empty), one otherName `id-on-permanentIdentifier` (RFC 4043), `identifierValue` = lower-case hex of the claims set's `ueid`, no assigner (`possessionExtensions`, `:355-370`) |
 | extension 2 | `tcg-dice-UCCS-evidence` (2.23.133.5.4.6), **critical**, the alias claims set with `eat_nonce` = `b`: CBOR `{10: b, 256: ueid, 273: measurements}` in deterministic order |
 | signature | ecdsa-with-SHA256 |
 
 The request names its device as the ACME identifier type
-`permanent-identifier` (`PossessionIdentifierType`, `:85`) with value
-`hex(ueid)` (`Identifier`, `:138-139`), the form the challenge's identity
+`permanent-identifier` (`PossessionIdentifierType`, `:89`) with value
+`hex(ueid)` (`Identifier`, `:217-219`), the form the challenge's identity
 gate compares against the order. `BuildPossessionCRI` refuses a claims set
 with no `ueid` or no claim 273, or with any claim besides 10, 256 and 273
-(`possessionUeid`, `:228-243`): the template has no place for them.
+(`possessionSet`, `:311`): the template has no place for them.
 
-`VerifyPossessionCSR` (`:370`) is the finalize side. `ParsePossessionCSR`
-(`:318`) rebuilds the template from the claims set it parsed and first refuses any request that is not what the template writes for the
-values it carries (`ErrPossessionCSRMalformed`), then four checks run, each
+`VerifyPossessionCSR` (`:485`) is the finalize side. `ParsePossessionCSR`
+(`:430`) rebuilds the template from the claims set it parsed and first refuses any request that is not what the template writes for the
+values it carries (`ErrPossessionCSRMalformed`), then seven checks run, each
 with its own error:
 
 | Check | Error | Where |
 |-------|-------|-------|
-| the signature verifies under the request's own key | `ErrPossessionSignatureInvalid` | `possession.go:386` |
-| the SubjectPublicKeyInfo is byte-equal to the attested leaf's | `ErrPossessionKeyMismatch` | `possession.go:389` |
-| the UCCS nonce is SHA-256 of this order's key authorization, compared in constant time | `ErrPossessionNonceMismatch` | `possession.go:392` |
-| the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:395` |
+| the signature verifies under the request's own key | `ErrPossessionSignatureInvalid` | `possession.go:501` |
+| the SubjectPublicKeyInfo is byte-equal to the attested leaf's | `ErrPossessionKeyMismatch` | `possession.go:504` |
+| the UCCS nonce is SHA-256 of this order's key authorization, compared in constant time | `ErrPossessionNonceMismatch` | `possession.go:507` |
+| the application evidence equals the alias certificate's, compared in constant time | `errPossessionEvidenceMismatch` | `possession.go:510` |
+| `eat_profile` (265) and `submods` (266) equal the alias certificate's, or both sets lack them | `ErrPossessionClaimsMismatch` | `possession.go:513` |
+| the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:516` |
+| the 32-byte application evidence equals the device's registered reference, compared in constant time | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:525` |
 
-The ACME finalize handler runs it for every `dice` record and then still runs
-`BindCSRKey`, the gate every format shares
-(`pkg/acme/server/handlers/device_attest.go:228-235`, called from
-`order_finalize.go:605`). A refusal is `badCSR`.
+The ACME finalize handler first binds the request's key to the attested key with
+`BindCSRKeyIn`, the gate every format shares, and then runs `VerifyPossessionCSR`
+for every `dice` record (`pkg/acme/server/handlers/device_attest.go:271-307`,
+called from `order_finalize.go:974`). A refusal is `badCSR`.
 
 A consequence of the identifier check: a `dice` order names one device and
 nothing else. An order that also asks for a DNS name, or for a second device,
@@ -338,7 +341,7 @@ cannot be finalized by a possession request.
 evidence about this one request. The CA copies no requested extension: the CSR's
 extensions reach only a certificate profile (`pkg/ca/ca.go:1956`), and the
 finalize handler issues with the attested `permanentIdentifier` alone
-(`order_finalize.go:851`). `TestOrderFinalize_DeviceAttest01_CertificateAssertsTheAttestedIdentity`
+(`order_finalize.go:1254-1261`). `TestOrderFinalize_DeviceAttest01_CertificateAssertsTheAttestedIdentity`
 proves it at the handler, and the `pkg/ca` subtest "a DICE possession request's
 extensions are not copied" (`sign_othernames_test.go:96`) proves it at the CA.
 
@@ -346,15 +349,15 @@ extensions are not copied" (`sign_othernames_test.go:96`) proves it at the CA.
 
 PKCS#9 `challengePassword` is a string a CA compares, which no DICE verifier
 reads as a challenge. The UCCS `eat_nonce` is where the challenge already
-travels at the challenge, so the binding goes there too (`possession.go:65-66`).
+travels at the challenge, so the binding goes there too (`possession.go:70-71`).
 
 #### Rejected: a non-critical UCCS extension, or a nonce-only claims set
 
 The request carries the UCCS extension exactly as the alias certificate does:
 critical, written by `CreateUccsEvidenceExtension`, holding the alias's own
-claims with `eat_nonce` replaced by `b` (`possession.go:59-61`, `:68-71`). The
+claims with `eat_nonce` replaced by `b` (`possession.go:62-66`, `:73-76`). The
 identifierValue is the hex of that claims set's `ueid`, so the name the request
-asks for and the evidence it carries cannot disagree (`:67-68`). A device
+asks for and the evidence it carries cannot disagree (`:71-73`). A device
 writes these bytes from its template without an encoder, so the host has to
 produce the same bytes; the ADR's vector is the contract between them, and a
 request with a non-critical extension or a claims set of `{10: b}` alone is

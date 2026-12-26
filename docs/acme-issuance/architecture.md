@@ -81,8 +81,8 @@ the TCG-CSR and SignCSR carriers use. See
 [engineering.md](engineering.md#device-attest-01-key-binding). For the `dice`
 format the CSR is the device's possession request — a fixed template the
 device signs over `SHA-256(keyAuthorization)` — and finalize checks it with
-`VerifyPossessionCSR` before `BindCSRKey`
-(`pkg/acme/server/handlers/device_attest.go:228-235`).
+`VerifyPossessionCSR` once the request's key is bound to the attested key
+(`pkg/acme/server/handlers/device_attest.go:271-307`).
 
 The evidence being verifiable says nothing about which device produced it,
 since attestation evidence is not secret: without the identity check, a
@@ -203,7 +203,7 @@ through ACME against an existing node's directory.
   (RFC 8659, plus RFC 8657's `accounturi`/`validationmethods` parameters)
   before issuing, wired through `Params.CAAValidator` and
   constructed from the required `acme.caa_identities` config in both xkmsd
-  (`cmd/xkmsd/acme.go:245`, `order_finalize.go:523,539`) and the standalone
+  (`cmd/xkmsd/acme.go:358`, `order_finalize.go:523,539`) and the standalone
   `TrustedCA` (`pkg/acme/client/trustedca.go`); go-xkms#788. An ACME server
   cannot start enabled without naming the issuer identity a CAA record must
   list, and a DNS failure that leaves the CAA RRset undetermined denies

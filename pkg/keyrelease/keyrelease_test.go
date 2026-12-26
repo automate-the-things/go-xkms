@@ -128,9 +128,16 @@ func testRecord() *keypolicy.Record {
 	return rec
 }
 
-// evidenceEntry is a format registry entry for evidence of class.
+// fixtureVerifier stands for the format's verifier: the fake Appraisal is
+// already its result, so the Releaser never calls it.
+var fixtureVerifier = format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+	return nil, errors.New("the fixture appraises nothing")
+})
+
+// evidenceEntry is a format registry entry for a release target's evidence of
+// class.
 func evidenceEntry(name EvidenceFormat, class string) format.Entry {
-	return format.Entry{Name: name, Class: class, Claims: map[string]claims.Class{"key_origin": claims.ClassVerified}}
+	return format.Entry{Name: name, Class: class, Claims: map[string]claims.Class{"key_origin": claims.ClassVerified}, Verifier: fixtureVerifier, ReleaseTarget: true}
 }
 
 // logEntry is a format registry entry for a measurement log in class that
@@ -991,6 +998,58 @@ func TestReleaseKey_ErrReleaseClassUnsupported(t *testing.T) {
 	assertRefused(t, ErrReleaseClassUnsupported, func(_ *testing.T, _ *fixture, _ *Request, a *fakeAppraisal) {
 		a.format = "test/unknown"
 	})
+}
+
+// A format that is verified but not declared a release target is refused at
+// step 4, though the condition accepts its class; the same entry declared a
+// target releases.
+func TestReleaseKey_VerifiedFormatThatIsNoReleaseTarget(t *testing.T) {
+	const enrolOnly, classTrustZone = "dice", "trustzone"
+	accept := func(t *testing.T, f *fixture, req *Request, target bool) {
+		t.Helper()
+		entry := evidenceEntry(enrolOnly, classTrustZone)
+		entry.ReleaseTarget = target
+		require.NoError(t, f.r.registry.Register(entry))
+		req.Record.Policy.Release.PlatformClasses = []string{classTrustZone}
+		req.Record.Policy.Release.MinTCB = nil
+	}
+	assertRefused(t, ErrReleaseClassUnsupported, func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
+		accept(t, f, req, false)
+		a.format = enrolOnly
+	})
+
+	f := newFixture(t)
+	req, a := f.request(t)
+	accept(t, f, &req, true)
+	a.format = enrolOnly
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	require.NoError(t, err)
+	assert.NotNil(t, rel)
+}
+
+// A measurement log format is registered under the class of the registers it
+// replays to, so its class alone would pass a condition that accepts that
+// class. In the evidence field it is refused; in the log field it releases.
+func TestReleaseKey_LaunchLogIsALogNotEvidence(t *testing.T) {
+	const launchLog = "xkms-launch-log"
+	accept := func(t *testing.T, f *fixture, req *Request) {
+		t.Helper()
+		require.NoError(t, f.r.registry.Register(logEntry(launchLog, classTPM, format.Log{StartsAtBoot: true, RecordsExceptions: true})))
+		req.Record.Policy.Release.PlatformClasses = []string{classTPM}
+		req.Record.Policy.Release.MinTCB = nil
+	}
+	assertRefused(t, ErrReleaseClassUnsupported, func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
+		accept(t, f, req)
+		a.format = launchLog
+	})
+
+	f := newFixture(t)
+	req, a := f.request(t)
+	accept(t, f, &req)
+	a.format, a.logFormat = formatTPM, launchLog
+	rel, err := f.r.ReleaseKey(context.Background(), req)
+	require.NoError(t, err)
+	assert.NotNil(t, rel)
 }
 
 func TestReleaseKey_ErrEvidenceRefused(t *testing.T) {

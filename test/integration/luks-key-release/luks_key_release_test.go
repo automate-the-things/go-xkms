@@ -120,6 +120,11 @@ func newKeyService(t *testing.T, keyIDs ...string) *keyService {
 	require.NoError(t, reg.Register(attformat.Entry{
 		Name: format, Class: class,
 		Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+		// The test's appraisal is already the verified result.
+		Verifier: attformat.VerifierFunc(func(context.Context, attformat.Evidence) (*attformat.Result, error) {
+			return nil, errors.New("the fixture appraises nothing")
+		}),
+		ReleaseTarget: true,
 	}))
 	require.NoError(t, reg.Register(attappraisal.LaunchLogEntry()))
 	audit := &auditLog{}

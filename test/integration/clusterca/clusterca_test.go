@@ -235,7 +235,7 @@ func serveACME(t *testing.T, tcgCA ca.TCGCA, members map[uint64]string) string {
 		// Every node in this test is on loopback: the server dials the
 		// joiner's challenge listener at the address the request came from.
 		AllowLoopbackIdentifier: true,
-		AttestingVerifiers:      acmesdk.ACMEAttestingVerifiers(challengeClient, true, false, nil),
+		AttestingVerifiers:      acmesdk.ACMEAttestingVerifiers(challengeClient, true, false, nil, nil),
 		BaseRESTURI:             baseURL,
 		CA:                      tcgCA,
 		ChallengeMap:            map[string]acmesdk.ACMEChallengeVerifierFunc{},

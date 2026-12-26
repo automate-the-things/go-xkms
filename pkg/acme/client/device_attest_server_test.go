@@ -126,6 +126,9 @@ func startDeviceAttestServer(t *testing.T, issuerCert *x509.Certificate, issuerK
 	factory, err := objstore.NewFactoryFromKVStore(kv)
 	require.NoError(t, err)
 
+	formats, err := deviceattest01.NewFormats()
+	require.NoError(t, err)
+
 	issued := make(chan *x509.Certificate, 1)
 	mockCA := &mocks.MockCertificateAuthority{}
 	mockCA.On("Verify", mock.Anything, mock.Anything).Return([][]*x509.Certificate{}, nil)
@@ -145,7 +148,7 @@ func startDeviceAttestServer(t *testing.T, issuerCert *x509.Certificate, issuerK
 		Logger:         logger,
 		StorageFactory: factory,
 		AttestingVerifiers: map[string]common.AttestingVerifier{
-			common.ChallengeTypeDeviceAttest01: handlers.NewDeviceAttestVerifier(verifier),
+			common.ChallengeTypeDeviceAttest01: handlers.NewDeviceAttestVerifier(formats, verifier),
 		},
 	})
 	require.NoError(t, err)

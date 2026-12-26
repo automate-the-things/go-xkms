@@ -25,6 +25,8 @@ import (
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
 // device-attest-01: identity at the challenge, key at finalization
@@ -57,6 +59,11 @@ import (
 // NewDeviceAttestVerifier returns the device-attest-01 common.AttestingVerifier
 // (go-xkms#737, go-xkms#789, go-xkms#828).
 //
+// formats is the server's evidence format registry. It decides which formats
+// a challenge verifies, and it is asked again at finalization, so a record of
+// a format the server no longer registers binds no key. A nil registry holds
+// no format and refuses every attestation.
+//
 // verifier is the server's trust policy over the attestation: the anchors an
 // x5c chain must reach and any check on the attestation object. It is injected
 // rather than asserted from the CA handle because the CA that issues
@@ -78,15 +85,41 @@ import (
 // anchored in the device's provisioning record before the identity is
 // reported, and the same verifier is asked again at finalization
 // (bindDeviceAttestationKey).
-func NewDeviceAttestVerifier(verifier deviceattest01.AttestationVerifier) common.AttestingVerifier {
-	return &deviceAttestVerifier{verifier: verifier}
+func NewDeviceAttestVerifier(formats *format.Registry, verifier deviceattest01.AttestationVerifier) common.AttestingVerifier {
+	return &deviceAttestVerifier{formats: formats, verifier: verifier}
+}
+
+// checkDeviceAttestVerifier refuses a device-attest-01 entry of verifiers that
+// NewDeviceAttestVerifier did not build. Finalization binds the certificate
+// request by the format registry and the trust policy such an entry carries,
+// so any other verifier could pass a challenge and never finalize its order.
+// No entry, or a nil one, leaves the challenge type unserved; a nil pointer
+// inside the interface is an entry, and is refused.
+func checkDeviceAttestVerifier(verifiers map[string]common.AttestingVerifier) error {
+	verifier := verifiers[common.ChallengeTypeDeviceAttest01]
+	if verifier == nil {
+		return nil
+	}
+	if _, ok := asDeviceAttestVerifier(verifier); !ok {
+		return caerrors.MalformedError("handlers: AttestingVerifiers[\"device-attest-01\"] must be built with handlers.NewDeviceAttestVerifier")
+	}
+	return nil
+}
+
+// asDeviceAttestVerifier returns verifier as the one NewDeviceAttestVerifier
+// builds, and false for any other, a nil pointer of that type included: it
+// carries neither a format registry nor a trust policy.
+func asDeviceAttestVerifier(verifier common.AttestingVerifier) (*deviceAttestVerifier, bool) {
+	v, ok := verifier.(*deviceAttestVerifier)
+	return v, ok && v != nil
 }
 
 // deviceAttestVerifier is the device-attest-01 common.AttestingVerifier. It
-// keeps the deviceattest01.AttestationVerifier it was built with so
-// finalization re-confirms a "dice" device against the same registry the
-// challenge anchored it in.
+// keeps the format registry and the deviceattest01.AttestationVerifier it was
+// built with, so finalization binds by the same formats and re-confirms a
+// "dice" device against the same device registry the challenge anchored it in.
 type deviceAttestVerifier struct {
+	formats  *format.Registry
 	verifier deviceattest01.AttestationVerifier
 }
 
@@ -103,12 +136,12 @@ func (v *deviceAttestVerifier) VerifyAttested(
 		return nil, &ErrAttestationIdentifierType{Challenge: common.ChallengeTypeDeviceAttest01, Type: challenge.IdentifierType}
 	}
 
-	verified, err := deviceattest01.VerifyAttestation(context.Background(), v.verifier, challenge.Payload, challenge.KeyAuthorization)
+	verified, err := deviceattest01.VerifyAttestationIn(context.Background(), v.formats, v.verifier, challenge.Payload, challenge.KeyAuthorization)
 	if err != nil {
 		return nil, err
 	}
 
-	deviceIdentity, err := verified.DeviceIdentity()
+	deviceIdentity, err := verified.DeviceIdentity(v.formats)
 	if err != nil {
 		return nil, err
 	}
@@ -123,7 +156,7 @@ func (v *deviceAttestVerifier) VerifyAttested(
 // the device-attest-01 challenge was verified with, or nil when none is
 // registered -- which refuses a "dice" record at finalization.
 func (s *RestService) deviceAttestationVerifier() deviceattest01.AttestationVerifier {
-	registered, ok := s.attestingVerifiers[common.ChallengeTypeDeviceAttest01].(*deviceAttestVerifier)
+	registered, ok := asDeviceAttestVerifier(s.attestingVerifiers[common.ChallengeTypeDeviceAttest01])
 	if !ok {
 		return nil
 	}
@@ -213,7 +246,9 @@ func (s *RestService) findDeviceAttestation(
 // (go-xkms#1441): a device whose provisioning record was deleted, or whose
 // provisioned key changed, since the challenge is refused as unauthorized.
 // The CSR is judged first, so a request for the wrong key is badCSR whatever
-// the registry says.
+// the registry says. It is judged by the server's evidence format registry: a
+// record of a format the server no longer registers is badCSR too, with a
+// detail of its own, since the request's key was never compared.
 func (s *RestService) bindDeviceAttestationKey(ctx context.Context, rec *entities.DeviceAttestation, order *entities.ACMEOrder, csr *x509.CertificateRequest) *entities.Error {
 	if rec == nil {
 		return common.BadCSR((&ErrDeviceAttestationNotFound{OrderID: order.ID}).Error())
@@ -223,10 +258,23 @@ func (s *RestService) bindDeviceAttestationKey(ctx context.Context, rec *entitie
 	if err != nil {
 		return common.BadCSR("device-attest-01: " + err.Error())
 	}
-	// The CSR's key is checked before the registry is read, so a request for
-	// any key but the attested one is a bad request whatever the registry's
-	// state.
-	if err := verified.BindCSRKey(csr); err != nil {
+	// The formats the server registers decide how the key binds, so a server
+	// that no longer registers device-attest-01 authorizes no record of it.
+	registered, ok := asDeviceAttestVerifier(s.attestingVerifiers[common.ChallengeTypeDeviceAttest01])
+	if !ok {
+		s.logger.Warn("Refusing finalization: device-attest-01 has no registered verifier", "orderID", order.ID)
+		return common.Unauthorized("device-attest-01: the server no longer verifies this attestation")
+	}
+	// The CSR's key is checked before the device registry is read, so a
+	// request for any key but the attested one is a bad request whatever the
+	// device registry's state.
+	if err := verified.BindCSRKeyIn(registered.formats, csr); err != nil {
+		var unregistered *format.Error
+		if errors.As(err, &unregistered) {
+			s.logger.Warn("Refusing finalization: the attestation's format has no registered verifier",
+				"error", err, "orderID", order.ID)
+			return common.BadCSR("device-attest-01: the server no longer verifies the attestation's format: " + err.Error())
+		}
 		return common.BadCSR("device-attest-01: certificate request key does not match the attested key: " + err.Error())
 	}
 	// A DICE device mints its request from the possession template, so the

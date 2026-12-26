@@ -454,7 +454,7 @@ func TestTrustAnchorVerifierDrivesVerifyAttestation(t *testing.T) {
 	assert.Equal(t, leaf.RawSubjectPublicKeyInfo, verified.AttestedSPKI,
 		"the attested SPKI is the key of the alias the provisioned DeviceID certificate issued")
 
-	identity, err := verified.DeviceIdentity()
+	identity, err := verified.DeviceIdentity(shippedFormats(t))
 	require.NoError(t, err)
 	assert.Equal(t, hex.EncodeToString(diceUeid), identity)
 	require.NoError(t, verified.BindCSRKey(csrFor(t, fixture.key)), "the device's own key binds")

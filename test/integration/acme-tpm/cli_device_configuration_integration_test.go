@@ -100,7 +100,7 @@ func newCLIDeviceConfigSuite(t *testing.T, withStore bool) *cliDeviceConfigSuite
 	})
 	params := &handlers.Params{
 		AllowLoopbackIdentifier: true,
-		AttestingVerifiers:      acmesdk.ACMEAttestingVerifiers(challengeClient, true, true, nil),
+		AttestingVerifiers:      acmesdk.ACMEAttestingVerifiers(challengeClient, true, true, nil, nil),
 		BaseRESTURI:             baseURL,
 		CA:                      realCA,
 		CAAIdentities:           []string{"acme.test.example.com"},

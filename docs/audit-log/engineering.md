@@ -212,7 +212,7 @@ The sink is go-qrdb's, chosen by composition:
 
 The ACME server writes its own trail, separate from the go-qrdb sink above,
 through `pkg/acme/audit` (xkmsd opens it with `audit.NewFileAuditLogger`,
-`cmd/xkmsd/acme.go:198`). It is configured by `acme.audit`
+`cmd/xkmsd/acme.go:227`). It is configured by `acme.audit`
 (`ACMEAuditConfig`, `pkg/config/acme.go:317-356`):
 
 | Key | Default (`pkg/config/acme.go:284-306`) |

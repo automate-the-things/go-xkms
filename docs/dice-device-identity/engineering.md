@@ -86,15 +86,15 @@ way it does are in [architecture.md](architecture.md#possession-at-finalize-the-
 
 | Symbol | Contract |
 |--------|----------|
-| `PossessionNonceSize` | 32: the request carries `DICENonce(keyAuthorization)` (`possession.go:81`). |
-| `PossessionIdentifierType` | `permanent-identifier` (`possession.go:85`). |
-| `OIDExtensionRequest` | PKCS#9 extensionRequest, 1.2.840.113549.1.9.14 (`possession.go:90`). |
-| `PossessionRequest{Claims, DeviceID, ApplicationEvidence, PublicKey}` | What a request states: the claims set its UCCS evidence carries, whose `Nonce` is `b`, that set's ueid, and the 32 bytes of application evidence its measurements (273) carry (`possession.go:132`). `Identifier()` is `{permanent-identifier, hex(DeviceID)}` (`:151`). |
-| `BuildPossessionCRI(pub, claims, nonce) ([]byte, error)` | The DER CertificationRequestInfo the device signs (`possession.go:192`). `claims` is the alias certificate's claims set; `claims.Nonce` is replaced by `nonce`, and `Other` is carried verbatim. Refuses, with `ErrPossessionCSRMalformed`, a key that is not P-256, a nonce that is not 32 bytes, and a claims set that is not exactly ueid (256) and measurements (273) beside the nonce (`possessionSet`, `:239-259`); a 273 that is not the ruled shape is also `ErrPossessionMeasurementsShape`, wrapping `dice.ErrMeasurementsShape` (`dice.ApplicationEvidence`, called at `:254`). |
-| `AssemblePossessionCSR(cri, signature) ([]byte, error)` | Wraps a device's DER ECDSA signature with ecdsa-with-SHA256 (`possession.go:292`). Refuses a request info that is not one DER value (`ErrPossessionCSRMalformed`) and a signature that is not one DER ECDSA-Sig-Value (`ErrPossessionSignatureInvalid`). It does not verify the signature; finalize does. |
-| `SignPossessionCSR(signer, claims, nonce) ([]byte, error)` | Builds, signs and assembles in one call for a key behind a `crypto.Signer` (`possession.go:316`). A signer that fails is `ErrPossessionSigningFailed`. |
-| `ParsePossessionCSR(*x509.CertificateRequest) (*PossessionRequest, error)` | Reverses the template exactly (`possession.go:342`): reads the whole claims set out of the UCCS evidence, rebuilds the CertificationRequestInfo from it and refuses the request with `ErrPossessionCSRMalformed` unless the bytes are identical, so no extra attribute, extension, claim, subject, other identifier or criticality survives. Holds 273 to the ruled shape through the same parser as `BuildPossessionCRI` and returns its 32 bytes as `ApplicationEvidence`. Does not check the signature. |
-| `(*VerifiedAttestation).VerifyPossessionCSR(csr, orderIdentifiers) error` | The four finalize checks, in order: signature (`:386`), key (`:389`), nonce (`:392`), identifiers (`:395`). Refuses a non-`dice` record with `ErrKeyBindingUnavailable` and a nil record with `ErrNoVerifiedAttestation` (`possession.go:370`). |
+| `PossessionNonceSize` | 32: the request carries `DICENonce(keyAuthorization)` (`possession.go:85`). |
+| `PossessionIdentifierType` | `permanent-identifier` (`possession.go:89`). |
+| `OIDExtensionRequest` | PKCS#9 extensionRequest, 1.2.840.113549.1.9.14 (`possession.go:94`). |
+| `PossessionRequest{Claims, DeviceID, ApplicationEvidence, PublicKey}` | What a request states: the claims set its UCCS evidence carries, whose `Nonce` is `b`, that set's ueid, and the 32 bytes of application evidence its measurements (273) carry (`possession.go:198`). `Identifier()` is `{permanent-identifier, hex(DeviceID)}` (`:217`). |
+| `BuildPossessionCRI(pub, claims, nonce) ([]byte, error)` | The DER CertificationRequestInfo the device signs (`possession.go:258`). `claims` is the alias certificate's claims set; `claims.Nonce` is replaced by `nonce`, and `Other` is carried verbatim. Refuses, with `ErrPossessionCSRMalformed`, a key that is not P-256, a nonce that is not 32 bytes, and a claims set that is not exactly ueid (256) and measurements (273) beside the nonce (`possessionSet`, `:311`); a 273 that is not the ruled shape is also `ErrPossessionMeasurementsShape`, wrapping `dice.ErrMeasurementsShape` (`dice.ApplicationEvidence`, called at `:337`). |
+| `AssemblePossessionCSR(cri, signature) ([]byte, error)` | Wraps a device's DER ECDSA signature with ecdsa-with-SHA256 (`possession.go:375`). Refuses a request info that is not one DER value (`ErrPossessionCSRMalformed`) and a signature that is not one DER ECDSA-Sig-Value (`ErrPossessionSignatureInvalid`). It does not verify the signature; finalize does. |
+| `SignPossessionCSR(signer, claims, nonce) ([]byte, error)` | Builds, signs and assembles in one call for a key behind a `crypto.Signer` (`possession.go:404`). A signer that fails is `ErrPossessionSigningFailed`. |
+| `ParsePossessionCSR(*x509.CertificateRequest) (*PossessionRequest, error)` | Reverses the template exactly (`possession.go:430`): reads the whole claims set out of the UCCS evidence, rebuilds the CertificationRequestInfo from it and refuses the request with `ErrPossessionCSRMalformed` unless the bytes are identical, so no extra attribute, extension, claim, subject, other identifier or criticality survives. Holds 273 to the ruled shape through the same parser as `BuildPossessionCRI` and returns its 32 bytes as `ApplicationEvidence`. Does not check the signature. |
+| `(*VerifiedAttestation).VerifyPossessionCSR(csr, orderIdentifiers, applicationReference) error` | The finalize checks, in order: signature (`:501`), key (`:504`), nonce (`:507`), the alias certificate's evidence and claims (`:510`, `:513`), identifiers (`:516`), application evidence (`:525`). Refuses a non-`dice` record with `ErrKeyBindingUnavailable` and a nil record with `ErrNoVerifiedAttestation` (`possession.go:485`). |
 
 The measurements claim (273) has one ruled shape, read by
 `dice.ApplicationEvidence(measurements []byte) ([]byte, error)`
@@ -123,11 +123,11 @@ configuration and passes it to `dice.Verify`.
 
 device-attest-01 reads the reference from the device's registry record,
 `ProvisionedDevice.ApplicationReference`
-(`pkg/acme/challenges/device-attest-01/anchors.go:116`). The resolver refuses a
+(`pkg/acme/challenges/device-attest-01/anchors.go:120`). The resolver refuses a
 record whose reference is neither nil nor 32 bytes as
-`ErrProvisioningRecordInvalid`, and `verifyDICEClaims` (`registry.go:259`)
+`ErrProvisioningRecordInvalid`, and `verifyDICEClaims` (`registry.go:362`)
 passes it to `dice.Verify` on the raw-key and the endorsed path. At
-finalization `ConfirmRegisteredDevice` (`registry.go:144`) re-reads the record
+finalization `ConfirmRegisteredDevice` (`registry.go:174`) re-reads the record
 and holds the recorded alias certificate's 273 to the reference it carries
 now, through `dice.VerifyApplicationReference`, so a reference changed after
 the challenge refuses the order under `ErrDeviceNotAuthorized`. A record with
@@ -137,9 +137,9 @@ request (`RegisteredApplicationReference`,
 
 The ACME client mints the request for a `dice` device:
 `AttestedKey.Format` selects it (`pkg/acme/client/tpm.go`), and
-`attestedKeyCSR` (`pkg/acme/client/enrollment.go:1011`) calls
+`attestedKeyCSR` (`pkg/acme/client/enrollment.go:1234`) calls
 `SignPossessionCSR` with the claims set of the alias certificate in the key's
-attestation statement (`aliasClaims`, `:1024`) and
+attestation statement (`aliasClaims`, `:1247`) and
 `DICENonce(keyAuthorization)`. Every other format sends an ordinary request.
 
 ### VerifyOptions
@@ -218,12 +218,12 @@ re-exports `DeviceUeid` as `DICEDeviceUeid`, `ClaimUeid` as
 `DICERootTypeVendorInfo` and `DICERootTypeFromPaths`.
 
 The possession request's sentinels live beside it in
-`pkg/acme/challenges/device-attest-01/possession.go:92-120`:
+`pkg/acme/challenges/device-attest-01/possession.go:96-145`:
 `ErrPossessionCSRMalformed`, `ErrPossessionSignatureInvalid`,
 `ErrPossessionSigningFailed`, `ErrPossessionKeyMismatch`,
 `ErrPossessionNonceMismatch`, `ErrPossessionIdentifierMismatch`. The finalize
 handler reports each as `badCSR` with the sentinel's text
-(`pkg/acme/server/handlers/device_attest.go:228-230`).
+(`pkg/acme/server/handlers/device_attest.go:304-306`).
 
 `pkg/ca` adds `ErrDICEEvidenceMissing` and `ErrDICEEvidenceInvalid`. The
 `dice-idevid` profile refuses a `DiceTcbInfo` with **no `fwids`** — reported as
@@ -263,23 +263,23 @@ Nothing in the suite touches the host: certificate chains are generated in
 memory.
 
 The possession request has its own literal vector, the ADR's 365-byte
-CertificationRequestInfo and its SHA-256 (`possession_test.go:48-53`), the wire
+CertificationRequestInfo and its SHA-256 (`possession_test.go:50-51`), the wire
 contract with the device firmware. `TestPossessionVector`
-(`pkg/acme/challenges/device-attest-01/possession_test.go:126`) checks that
+(`pkg/acme/challenges/device-attest-01/possession_test.go:141`) checks that
 `BuildPossessionCRI` writes exactly those bytes for the vector's key, claims
 set (ueid `01a1b2c3…90` and a measurement) and `b` = `00..1f`, and that the
-parser reads them back. `TestPossessionSigningVector` (`:147`) signs the
+parser reads them back. `TestPossessionSigningVector` (`:163`) signs the
 template with a P-256 key derived at test time from a fixed seed (no private
 key is held in the source), deterministically per RFC 6979, and pins the signature
-and the assembled request (`:61-63`). A device implementation that mints the
+and the assembled request (`:74-75`). A device implementation that mints the
 template must reproduce the vector; never regenerate it.
-`TestPossessionExtensionCriticality` (`:189`) pins the criticality of both
+`TestPossessionExtensionCriticality` (`:207`) pins the criticality of both
 extensions, `TestBuildPossessionCRIRefusesWhatTheTemplateCannotCarry` the
 builder's refusals, `TestParsePossessionCSRRefusesAnythingButTheTemplate`
 the parser's refusals, and `TestVerifyPossessionCSRSignature`, `...Key`,
 `...Nonce` and `...Identifiers` accept and refuse each finalize check. At the
 handler, `TestBindDeviceAttestationKey_DICERequiresThePossessionRequest`
-(`pkg/acme/server/handlers/device_attest_test.go:184`) refuses an ordinary
+(`pkg/acme/server/handlers/device_attest_test.go:280`) refuses an ordinary
 request for the attested key.
 
 ```
