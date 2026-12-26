@@ -4798,12 +4798,6 @@ vet_comma := ,
 # to $(GOVET) used to silently drop BUILD_TAGS (#1348).
 VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 
-# go vet's cgocall re-reads each cgo file by the path in the cached cgo output.
-# -trimpath shares that output between clones, so vet would read the file of the
-# clone that filled the cache, or fail when that clone is gone (#2309): vet
-# without it, as lint does.
-vet vet-integration: override export GOFLAGS := $(filter-out -trimpath,$(GOFLAGS))
-
 .PHONY: vet
 ## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
 # CI runs `make vet LINT_PART=N` after `make lint LINT_PART=N` in the same

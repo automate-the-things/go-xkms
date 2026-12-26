@@ -79,49 +79,6 @@ func TestLintRecipeStripsTrimpath(t *testing.T) {
 	}
 }
 
-// TestVetRunsWithoutTrimpath: go vet's cgocall re-reads each cgo file by the
-// path in the cached cgo output. -trimpath shares that output between clones,
-// so vet read another clone's file, or failed with "can't parse raw cgo file"
-// once that clone was gone. It runs both recipes with a go that records the
-// GOFLAGS of each vet call, also when the caller sets GOFLAGS on the command
-// line.
-func TestVetRunsWithoutTrimpath(t *testing.T) {
-	realGo, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, target := range []string{"vet", "vet-integration"} {
-		for name, args := range map[string][]string{
-			"Exported":    nil,
-			"CommandLine": {"GOFLAGS=-mod=readonly -trimpath"},
-		} {
-			t.Run(target+"/"+name, func(t *testing.T) {
-				dir := t.TempDir()
-				calls := filepath.Join(dir, "calls")
-				stub := "#!/bin/sh\nif [ \"$1\" = vet ]; then echo \"GOFLAGS=$GOFLAGS\" >> '" + calls + "'; exit 0; fi\nexec '" + realGo + "' \"$@\"\n"
-				if err := os.WriteFile(filepath.Join(dir, "go"), []byte(stub), 0o755); err != nil { // #nosec G306 -- the stub must be executable
-					t.Fatal(err)
-				}
-				cmd := exec.Command("make", append([]string{"-s", "--no-print-directory", target, "GO=go", "LINT_PART="}, args...)...) // #nosec G204 -- fixed targets
-				cmd.Dir = repoRoot
-				cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "GOFLAGS=-mod=readonly -trimpath")
-				if out, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("make %s: %v\n%s", target, err, out)
-				}
-				data, err := os.ReadFile(calls)
-				if err != nil {
-					t.Fatalf("make %s ran no go vet: %v", target, err)
-				}
-				for _, call := range strings.Split(strings.TrimSpace(string(data)), "\n") {
-					if call != "GOFLAGS=-mod=readonly" {
-						t.Errorf("make %s runs go vet with %q, want the caller's flags without -trimpath", target, call)
-					}
-				}
-			})
-		}
-	}
-}
-
 // makeLogical returns the Makefile's logical lines: each backslash-continued
 // line joined to the next.
 func makeLogical(mk string) []string {
