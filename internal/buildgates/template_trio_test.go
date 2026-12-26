@@ -42,12 +42,13 @@ func TestTemplateTrioV170(t *testing.T) {
 			"run: python3 -I .github/workflows/testdata/code-review-v5211-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5212-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml\n",
+			"run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/hold-tests.py\n",
 		}},
 		{"automerge.yml", "# automerge v13.8: ", []string{
 			"\n  restart-held:\n",
 		}},
-		{"code-review.yml", "# code-review-template: v5.22.0 ", nil},
+		{"code-review.yml", "# code-review-template: v5.23.0 ", nil},
 	}
 	// automerge v13.7 removed the merge job, its schedule, and every secret
 	// and repository variable it read.
@@ -70,7 +71,7 @@ func TestTemplateTrioV170(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"code-review-v5144-tests.py", "code-review-v5145-tests.py", "code-review-v5147-tests.py", "code-review-v5152-tests.py", "code-review-v5160-tests.py", "code-review-v5161-tests.py", "hold-tests.py", "ci-docs-push-tests.py", "ci-download-timeout-tests.py"} {
+	for _, name := range []string{"code-review-v5144-tests.py", "code-review-v5145-tests.py", "code-review-v5147-tests.py", "code-review-v5152-tests.py", "code-review-v5160-tests.py", "code-review-v5161-tests.py", "code-review-v5230-tests.py", "hold-tests.py", "ci-docs-push-tests.py", "ci-download-timeout-tests.py"} {
 		st, err := os.Stat(dir + "testdata/" + name)
 		if err != nil {
 			t.Fatalf("stat testdata/%s: %v", name, err)
