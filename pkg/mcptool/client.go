@@ -61,7 +61,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 )
 
@@ -286,15 +285,33 @@ func (c *Client) Connect(ctx context.Context) error {
 	// to the vulnerable transport.StreamableHTTP (GO-2026-6911).
 	httpTransport := newStreamableHTTP(baseURL, &http.Transport{TLSClientConfig: tlsConfig}, c.requestHeaders())
 	session := newStreamSession(httpTransport, mcp.Implementation{Name: clientName, Version: clientVersion})
-	if initErr := session.initialize(ctx, mcp.LATEST_PROTOCOL_VERSION); initErr != nil {
-		if closeErr := session.Close(); closeErr != nil {
-			initErr = &errs.Affix{Err: initErr, Suffix: fmt.Sprintf(" (close error: %v)", closeErr)}
-		}
-		return &errs.Joined{Lead: ErrConnectionFailed, Detail: "initialize failed", Cause: initErr}
+
+	if err := openSession(ctx, session); err != nil {
+		return err
 	}
 
 	c.client = session
 	c.connected = true
+	return nil
+}
+
+// handshaker is a session whose MCP handshake has not run yet. Connect passes
+// a *streamSession.
+type handshaker interface {
+	initialize(ctx context.Context, preferred string) error
+	Close() error
+}
+
+// openSession negotiates the MCP protocol version on session. Its error
+// matches ErrConnectionFailed and the cause; a failed negotiation closes
+// session, and an error of that close is matched too.
+func openSession(ctx context.Context, session handshaker) error {
+	if initErr := session.initialize(ctx, mcp.LATEST_PROTOCOL_VERSION); initErr != nil {
+		if closeErr := session.Close(); closeErr != nil {
+			return fmt.Errorf("%w: initialize failed: %w (close error: %w)", ErrConnectionFailed, initErr, closeErr)
+		}
+		return fmt.Errorf("%w: initialize failed: %w", ErrConnectionFailed, initErr)
+	}
 	return nil
 }
 
