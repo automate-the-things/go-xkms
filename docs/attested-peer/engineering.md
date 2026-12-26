@@ -42,7 +42,7 @@
 | `DAOStoreConfig` | `DAOs *qrdbsdk.DAOFactory` (required, `DatabaseName` ensured), `MaxPeers` (zero: `DefaultMaxPeers`, 100 000), `Retention` (zero: `DefaultRetention`, 24 h). |
 | `Gate`, `NewGate(GateConfig, ...Option) (*Gate, error)` | Store, collector and verifier behind one go-qrdb gate: `PeerAttestationGate()`, `Collector()`, `Verifier()`, `Mode()`. |
 | `GateConfig` | `Policy GatePolicy`, `DAOs DAOResolver` (required, called on first use), `Store DAOStoreConfig` and `Challenges CollectorConfig` (sizes only). |
-| `GatePolicy` | `Mode`, `Quote peer.Policy`, `DeviceIdentity *peer.DevIDPolicy`, `Permissions` (required, no exempt permission), `MaxEvidenceAge` (required, positive). |
+| `GatePolicy` | `Mode`, `Quote peer.Policy`, `DeviceIdentity *peer.DevIDPolicy`, `Permissions` (required, no exempt permission), `MaxEvidenceAge` (required, positive; row `identity-standing` replaces it with the setting `freshness`, ten minutes by default). |
 | `Mode`, `ParseMode(string) (Mode, error)` | `ModeOff` (`""` parses to it), `ModeOptional`, `ModeRequired`; the value of `attestation.peer_gate`. `*ModeError` otherwise. |
 | `DAOResolver` | `func() (*qrdbsdk.DAOFactory, error)`: the evidence storage, resolved lazily. |
 | `ExemptPermissions() []qrdbsdk.Permission` | `peer_attestation:challenge` and `peer_attestation:submit`, which no gate may gate. |

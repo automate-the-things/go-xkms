@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.js';
+import { type HttpCore } from '../http.js';
 import type { SuccessResponse } from '../types/common.js';
 import type { GeneratePIVCSRRequest, GeneratePIVCSRResponse, GeneratePIVKeyRequest, GeneratePIVKeyResponse, GetPIVCertificateResponse, ListPIVSlotsResponse, StorePIVCertificateRequest } from '../types/piv.js';
 /** PIV smart-card slot operations. */

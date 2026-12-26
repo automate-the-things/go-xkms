@@ -793,9 +793,10 @@ func (c *Client) RevokeToken(ctx context.Context, token string, tokenTypeHint st
 			AccessToken: token,
 			Nonce:       nonce,
 		})
-		if proofErr == nil {
-			req.Header.Set("DPoP", proof)
+		if proofErr != nil {
+			return &errs.Joined{Lead: ErrHTTPRequest, Cause: proofErr}
 		}
+		req.Header.Set("DPoP", proof)
 	}
 
 	resp, err := httpClient.Do(req)

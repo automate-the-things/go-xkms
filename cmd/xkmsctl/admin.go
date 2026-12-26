@@ -70,8 +70,8 @@ Example (FIDO2):
 Example (mTLS with certificate file):
   xkmsctl admin create admin --method mtls --cert-file /path/to/client.pem
 
-Example (mTLS with PKCS#11 token):
-  xkmsctl admin create admin --method mtls --pkcs11-module /usr/lib/libxkey11.so`,
+Enrolling from a PKCS#11 token (--pkcs11-module) is not supported yet: the
+command refuses the flag. Export the certificate to PEM and use --cert-file.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		username := args[0]

@@ -128,6 +128,15 @@ unaudited (`pkg/ca/audit.go`'s `CA.emitAudit`; the attestation gate in
   `ChallengeHandler` already holds the account, challenge and `s.auditLog`
   the sibling `CHALLENGE_FAILED` gate uses. A successful `device-attest-01`
   challenge emits `DEVICE_ATTESTATION` the same way.
+- Endorsement approvals — `ENDORSEMENT_APPROVED` (an approval made with
+  `POST /api/v1/tenants/{id}/endorsements`, `TenantHandlers.auditApproval` in
+  `pkg/acme/admin/tenant_endorsement.go`), with the approver as the actor. The
+  record is written before the approval is stored; when it cannot be written
+  the route answers 500 and stores nothing. When the store then fails or
+  already holds an approval of the EK, a second record has the result
+  `failure` and the reason. When the store fails without telling whether it
+  wrote and the approval cannot be read back either, that second record's
+  reason says that it is unknown whether the approval was stored.
 - `pkg/fido2/authenticator` — `OpFIDO2CredentialCreated`
   (`storeCredentialWithPolicy`, the single persist path both `MakeCredential`
   call sites share) and `OpPINSeeded` (`establishPINLocked`, the single path
