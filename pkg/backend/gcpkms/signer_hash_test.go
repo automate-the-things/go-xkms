@@ -56,6 +56,7 @@ func TestSigner_RefusesHashOtherThanKeyVersion(t *testing.T) {
 		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 			return &kmspb.CryptoKey{
 				Name:    req.Name,
+				Labels:  ownerLabels(nil, ""),
 				Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
 				Primary: &kmspb.CryptoKeyVersion{
 					Name:      req.Name + "/cryptoKeyVersions/1",
@@ -147,6 +148,7 @@ func TestSigner_RefusesPaddingOtherThanKeyVersion(t *testing.T) {
 		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 			return &kmspb.CryptoKey{
 				Name:    req.Name,
+				Labels:  ownerLabels(nil, ""),
 				Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
 				Primary: &kmspb.CryptoKeyVersion{
 					Name:      req.Name + "/cryptoKeyVersions/1",

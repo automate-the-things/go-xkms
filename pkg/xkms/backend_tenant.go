@@ -229,19 +229,71 @@ func (t *TenantScopedBackend) GetTLSCertificate(ctx context.Context, keyID strin
 // Unified Key ID Methods
 // ========================================================================
 
-// GetKeyByID retrieves a key using the unified Key ID format.
+// parseKeyID parses a unified Key ID the way the base backend does and
+// applies this view's tenant, so a lookup by ID resolves in this tenant
+// only: never in the system tenant, and never in another tenant.
+func (t *TenantScopedBackend) parseKeyID(keyID string) (*types.KeyAttributes, error) {
+	attrs, err := ParseKeyIDToAttributes(keyID)
+	if err != nil {
+		return nil, &ErrKeyIDParse{Err: err}
+	}
+	expected := t.base.Type()
+	if attrs.StoreType == "" {
+		attrs.StoreType = expected
+	} else if attrs.StoreType != expected {
+		return nil, &ErrBackendLookup{
+			Sentinel: ErrBackendMismatch,
+			Name:     string(expected) + " (expected), " + string(attrs.StoreType) + " (got)",
+		}
+	}
+	return t.scopeAttrs(attrs), nil
+}
+
+// GetKeyByID retrieves a key of this tenant using the unified Key ID format.
+// Over a composite backend it shares the composite's by-ID lookup with this
+// tenant applied, so it returns the same key type as the composite's
+// GetKeyByID (a software key keeps its concrete private key).
 func (t *TenantScopedBackend) GetKeyByID(ctx context.Context, keyID string) (crypto.PrivateKey, error) {
-	return t.base.GetKeyByID(ctx, keyID)
+	if cb, ok := t.base.(*compositeBackend); ok {
+		return cb.getKeyByID(ctx, keyID, t.scopeAttrs)
+	}
+	attrs, err := t.parseKeyID(keyID)
+	if err != nil {
+		return nil, err
+	}
+	key, err := t.base.GetKey(ctx, attrs)
+	if err != nil {
+		return nil, &ErrKeyOperation{Operation: "retrieve", KeyID: keyID, Err: err}
+	}
+	return key, nil
 }
 
-// GetSignerByID retrieves a crypto.Signer using the unified Key ID format.
+// GetSignerByID retrieves a crypto.Signer for a key of this tenant using the
+// unified Key ID format.
 func (t *TenantScopedBackend) GetSignerByID(ctx context.Context, keyID string) (crypto.Signer, error) {
-	return t.base.GetSignerByID(ctx, keyID)
+	attrs, err := t.parseKeyID(keyID)
+	if err != nil {
+		return nil, err
+	}
+	signer, err := t.base.Signer(ctx, attrs)
+	if err != nil {
+		return nil, &ErrCryptoOperation{Operation: "signer", KeyID: keyID, Err: err}
+	}
+	return signer, nil
 }
 
-// GetDecrypterByID retrieves a crypto.Decrypter using the unified Key ID format.
+// GetDecrypterByID retrieves a crypto.Decrypter for a key of this tenant
+// using the unified Key ID format.
 func (t *TenantScopedBackend) GetDecrypterByID(ctx context.Context, keyID string) (crypto.Decrypter, error) {
-	return t.base.GetDecrypterByID(ctx, keyID)
+	attrs, err := t.parseKeyID(keyID)
+	if err != nil {
+		return nil, err
+	}
+	decrypter, err := t.base.Decrypter(ctx, attrs)
+	if err != nil {
+		return nil, &ErrCryptoOperation{Operation: "decrypter", KeyID: keyID, Err: err}
+	}
+	return decrypter, nil
 }
 
 // ========================================================================

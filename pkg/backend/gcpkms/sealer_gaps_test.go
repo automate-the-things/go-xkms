@@ -58,6 +58,7 @@ func newSealTestBackend(t *testing.T, cn string) (*Backend, *types.KeyAttributes
 	mockClient.GetCryptoKeyFunc = func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 		return &kmspb.CryptoKey{
 			Name:    req.Name,
+			Labels:  ownerLabels(nil, ""),
 			Purpose: kmspb.CryptoKey_ENCRYPT_DECRYPT,
 			Primary: &kmspb.CryptoKeyVersion{
 				Name:      req.Name + "/cryptoKeyVersions/1",

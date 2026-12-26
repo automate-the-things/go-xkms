@@ -142,7 +142,7 @@ func TestNewBackendWithClient(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() unexpected error = %v", err)
 	}
@@ -207,7 +207,7 @@ func TestCreateKey(t *testing.T) {
 				CertStorage: storage.New(),
 			}
 
-			b, err := NewBackendWithClient(config, mockClient)
+			b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 			if err != nil {
 				t.Fatalf("NewBackendWithClient() error = %v", err)
 			}
@@ -228,7 +228,7 @@ func TestCreateKey(t *testing.T) {
 			}
 
 			// Verify metadata was stored
-			exists, err := storage.KeyExists(context.Background(), config.KeyStorage, tt.attrs.CN)
+			exists, err := storage.KeyExists(context.Background(), config.KeyStorage, vaultName(tt.attrs))
 			if err != nil {
 				t.Fatalf("storage.KeyExists() error = %v", err)
 			}
@@ -239,7 +239,8 @@ func TestCreateKey(t *testing.T) {
 	}
 }
 
-// TestCreateKeyIdempotent tests that CreateKey is idempotent.
+// TestCreateKeyIdempotent tests that a second CreateKey of the same name is
+// refused with ErrKeyAlreadyExists and does not replace the first key.
 func TestCreateKeyIdempotent(t *testing.T) {
 	mockClient := NewMockKeyVaultClient()
 	config := &Config{
@@ -248,7 +249,7 @@ func TestCreateKeyIdempotent(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -266,14 +267,13 @@ func TestCreateKeyIdempotent(t *testing.T) {
 		t.Fatalf("CreateKey() first call error = %v", err)
 	}
 
-	// Create same key again (should be idempotent)
-	keyID2, err := b.CreateKey(attrs)
-	if err != nil {
-		t.Fatalf("CreateKey() second call error = %v", err)
+	// Create same key again: refused, the first key stays
+	if _, err := b.CreateKey(attrs); !errors.Is(err, backend.ErrKeyAlreadyExists) {
+		t.Fatalf("CreateKey() second call error = %v, want backend.ErrKeyAlreadyExists", err)
 	}
 
-	if keyID1 != keyID2 {
-		t.Errorf("CreateKey() not idempotent: got different key IDs %s and %s", keyID1, keyID2)
+	if _, exists := mockClient.keys[vaultName(attrs)]; !exists {
+		t.Errorf("refused CreateKey() removed the first key %s", keyID1)
 	}
 }
 
@@ -305,7 +305,7 @@ func TestSignAndVerify(t *testing.T) {
 				CertStorage: storage.New(),
 			}
 
-			b, err := NewBackendWithClient(config, mockClient)
+			b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 			if err != nil {
 				t.Fatalf("NewBackendWithClient() error = %v", err)
 			}
@@ -371,7 +371,7 @@ func TestGet(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -450,7 +450,7 @@ func TestSave(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -484,7 +484,7 @@ func TestSave(t *testing.T) {
 	}
 
 	// Verify data was updated
-	savedData, err := storage.GetKey(context.Background(), config.KeyStorage, attrs.CN)
+	savedData, err := storage.GetKey(context.Background(), config.KeyStorage, vaultName(attrs))
 	if err != nil {
 		t.Fatalf("storage.GetKey() error = %v", err)
 	}
@@ -503,9 +503,9 @@ func TestDelete(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
-		t.Fatalf("NewBackendWithClient() error = %v", err)
+		t.Fatalf("NewBackendWithClients() error = %v", err)
 	}
 
 	attrs := &types.KeyAttributes{
@@ -522,7 +522,7 @@ func TestDelete(t *testing.T) {
 	}
 
 	// Verify metadata exists
-	exists, err := storage.KeyExists(context.Background(), config.KeyStorage, attrs.CN)
+	exists, err := storage.KeyExists(context.Background(), config.KeyStorage, vaultName(attrs))
 	if err != nil {
 		t.Fatalf("storage.KeyExists() error = %v", err)
 	}
@@ -537,7 +537,7 @@ func TestDelete(t *testing.T) {
 	}
 
 	// Verify metadata was removed
-	exists, err = storage.KeyExists(context.Background(), config.KeyStorage, attrs.CN)
+	exists, err = storage.KeyExists(context.Background(), config.KeyStorage, vaultName(attrs))
 	if err != nil {
 		t.Fatalf("storage.KeyExists() error = %v", err)
 	}
@@ -561,7 +561,7 @@ func TestClose(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -610,7 +610,7 @@ func TestGetSigningAlgorithm(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -674,7 +674,7 @@ func TestConcurrentAccess(t *testing.T) {
 		CertStorage: storage.New(),
 	}
 
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}

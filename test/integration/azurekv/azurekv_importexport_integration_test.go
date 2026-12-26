@@ -32,6 +32,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/azurekv"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -95,7 +96,15 @@ func TestAzureKVImportExport(t *testing.T) {
 
 		// Wrap client to match KeyVaultClient interface
 		wrappedClient := &testKeyVaultClient{Client: client}
-		b, err = azurekv.NewBackendWithClient(cfg, wrappedClient)
+		// The secrets client lets the backend check the secrets namespace
+		// that shares each name with the Keys API: a keys-only backend
+		// refuses every create, import and metadata read (go-xkms#3292).
+		secretsClient, err := azsecrets.NewClient(endpoint, cred, &azsecrets.ClientOptions{
+			ClientOptions:                        clientOptions.ClientOptions,
+			DisableChallengeResourceVerification: true,
+		})
+		require.NoError(t, err, "Failed to create Azure Key Vault secrets client")
+		b, err = azurekv.NewBackendWithClients(cfg, wrappedClient, secretsClient)
 		require.NoError(t, err, "Failed to create backend with emulator")
 	} else {
 		// Use mock
@@ -112,7 +121,7 @@ func TestAzureKVImportExport(t *testing.T) {
 			CertStorage: certStorage,
 		}
 
-		b, err = azurekv.NewBackendWithClient(cfg, mockClient)
+		b, err = azurekv.NewBackendWithClients(cfg, mockClient, azurekv.NewMockSecretsClient())
 		require.NoError(t, err, "Failed to create backend with mock")
 	}
 

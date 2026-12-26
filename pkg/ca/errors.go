@@ -50,7 +50,10 @@ var (
 	// ErrIssuedCARefused is returned by ImportIssuedCA when the certificate
 	// is not one the CA waits for: another key, another root, not a CA, a
 	// path length longer than the identity's, or outside its validity. The
-	// accompanying detail names the reason. Nothing is stored.
+	// accompanying detail names the reason. Nothing is stored. Load returns
+	// it for a stored certificate of the offline root's child that fails the
+	// same checks, another key than the identity's included, and wraps it in
+	// ErrCAIncomplete for a CA below such a child.
 	ErrIssuedCARefused = errors.New("ca: issued CA certificate refused")
 
 	// ErrOfflineRootCertificate is returned by Init when the offline root's
@@ -315,7 +318,14 @@ var (
 	// ErrKeyNotFound indicates the private key was not found.
 	ErrKeyNotFound = errors.New("ca: private key not found")
 
-	// ErrKeyCertMismatch indicates the private key does not match the certificate.
+	// ErrKeyCertMismatch indicates the private key does not match the
+	// certificate. Load returns it when the root's or an intermediate's key
+	// on this node is not the one its stored certificate certifies, and,
+	// for every CA identity, when a cloud key without an owner is refused
+	// adoption for that reason. A key that has its owner fails with
+	// ErrEndorsementIssuerInvalid for the TPM endorsement intermediate and
+	// with ErrIssuedCARefused below an offline root. The TLS certificate
+	// checks and the key cleanup of a revocation return it as well.
 	ErrKeyCertMismatch = errors.New("ca: private key does not match certificate")
 
 	// ErrInvalidKeyAttributes indicates a caller passed nil or incomplete
@@ -454,7 +464,10 @@ var (
 
 	// ErrEndorsementIssuerInvalid indicates the TPM endorsement
 	// intermediate's certificate is not one the root issued for its key as
-	// an EK-only CA at path length 0: a replaced or altered record.
+	// an EK-only CA at path length 0: a replaced or altered record. Load
+	// returns it when the key has its owner; a cloud key without an owner
+	// that the certificate does not certify is ErrKeyCertMismatch. Under an
+	// offline root it is wrapped in ErrIssuedCARefused.
 	ErrEndorsementIssuerInvalid = errors.New("ca: the tpm endorsement intermediate certificate is invalid")
 
 	// ErrEndorsementIssuerPurpose indicates a signer supplied for EK

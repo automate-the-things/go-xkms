@@ -65,11 +65,11 @@ func TestBackend_ListKeys_SkipsUnreadableMetadata(t *testing.T) {
 	t.Run("metadata not JSON", func(t *testing.T) {
 		keyStorage := storage.New()
 		require.NoError(t, storage.SaveKey(ctx, keyStorage, "corrupt", []byte("not json")))
-		b, err := NewBackendWithClient(&Config{
+		b, err := NewBackendWithClients(&Config{
 			VaultURL:    "https://test-vault.vault.azure.net/",
 			KeyStorage:  keyStorage,
 			CertStorage: storage.New(),
-		}, NewMockKeyVaultClient())
+		}, NewMockKeyVaultClient(), NewMockSecretsClient())
 		require.NoError(t, err)
 
 		keys, err := b.ListKeys(ctx)
@@ -81,11 +81,11 @@ func TestBackend_ListKeys_SkipsUnreadableMetadata(t *testing.T) {
 		keyStorage := &failingStorage{Backend: storage.New()}
 		require.NoError(t, storage.SaveKey(ctx, keyStorage, "unreadable", []byte(`{"key_type":"signing"}`)))
 		keyStorage.getErr = errVaultUnavailable
-		b, err := NewBackendWithClient(&Config{
+		b, err := NewBackendWithClients(&Config{
 			VaultURL:    "https://test-vault.vault.azure.net/",
 			KeyStorage:  keyStorage,
 			CertStorage: storage.New(),
-		}, NewMockKeyVaultClient())
+		}, NewMockKeyVaultClient(), NewMockSecretsClient())
 		require.NoError(t, err)
 
 		keys, err := b.ListKeys(ctx)

@@ -53,6 +53,9 @@ func newGCPKMSFrostSecretBackend(t *testing.T) (*gcpkms.Backend, *types.KeyAttri
 			created = &kmspb.CryptoKey{
 				Name:    req.Parent + "/cryptoKeys/" + req.CryptoKeyId,
 				Purpose: req.CryptoKey.Purpose,
+				// Cloud KMS stores the labels of the create request; the
+				// key's owner is read back from them.
+				Labels: req.CryptoKey.Labels,
 				Primary: &kmspb.CryptoKeyVersion{
 					Name:      req.Parent + "/cryptoKeys/" + req.CryptoKeyId + "/cryptoKeyVersions/1",
 					State:     kmspb.CryptoKeyVersion_ENABLED,

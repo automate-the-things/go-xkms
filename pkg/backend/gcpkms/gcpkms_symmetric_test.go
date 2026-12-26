@@ -188,6 +188,7 @@ func TestBackend_GetSymmetricKey(t *testing.T) {
 				m.GetCryptoKeyFunc = func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 					return &kmspb.CryptoKey{
 						Name:    req.Name,
+						Labels:  ownerLabels(nil, ""),
 						Purpose: kmspb.CryptoKey_ENCRYPT_DECRYPT,
 						Primary: &kmspb.CryptoKeyVersion{
 							Name:      req.Name + "/cryptoKeyVersions/1",
@@ -243,6 +244,7 @@ func TestBackend_GetSymmetricKey(t *testing.T) {
 				m.GetCryptoKeyFunc = func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 					return &kmspb.CryptoKey{
 						Name:    req.Name,
+						Labels:  ownerLabels(nil, ""),
 						Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
 						Primary: &kmspb.CryptoKeyVersion{
 							Name:      req.Name + "/cryptoKeyVersions/1",
@@ -320,6 +322,7 @@ func TestBackend_SymmetricEncrypter(t *testing.T) {
 				m.GetCryptoKeyFunc = func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 					return &kmspb.CryptoKey{
 						Name:    req.Name,
+						Labels:  ownerLabels(nil, ""),
 						Purpose: kmspb.CryptoKey_ENCRYPT_DECRYPT,
 						Primary: &kmspb.CryptoKeyVersion{
 							Name:      req.Name + "/cryptoKeyVersions/1",
@@ -487,6 +490,7 @@ func TestSymmetricEncrypter_Encrypt(t *testing.T) {
 			mockClient.GetCryptoKeyFunc = func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 				return &kmspb.CryptoKey{
 					Name:    req.Name,
+					Labels:  ownerLabels(nil, ""),
 					Purpose: kmspb.CryptoKey_ENCRYPT_DECRYPT,
 					Primary: &kmspb.CryptoKeyVersion{
 						Name:      req.Name + "/cryptoKeyVersions/1",
@@ -688,6 +692,7 @@ func TestSymmetricEncrypter_Decrypt(t *testing.T) {
 			mockClient.GetCryptoKeyFunc = func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 				return &kmspb.CryptoKey{
 					Name:    req.Name,
+					Labels:  ownerLabels(nil, ""),
 					Purpose: kmspb.CryptoKey_ENCRYPT_DECRYPT,
 					Primary: &kmspb.CryptoKeyVersion{
 						Name:      req.Name + "/cryptoKeyVersions/1",
@@ -755,6 +760,7 @@ func TestSymmetricEncrypter_RoundTrip(t *testing.T) {
 	mockClient.GetCryptoKeyFunc = func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 		return &kmspb.CryptoKey{
 			Name:    req.Name,
+			Labels:  ownerLabels(nil, ""),
 			Purpose: kmspb.CryptoKey_ENCRYPT_DECRYPT,
 			Primary: &kmspb.CryptoKeyVersion{
 				Name:      req.Name + "/cryptoKeyVersions/1",
@@ -850,6 +856,7 @@ func TestGCPKMSBackend_BytesLimit(t *testing.T) {
 	mockClient.GetCryptoKeyFunc = func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 		return &kmspb.CryptoKey{
 			Name:    req.Name,
+			Labels:  ownerLabels(nil, ""),
 			Purpose: kmspb.CryptoKey_ENCRYPT_DECRYPT,
 			Primary: &kmspb.CryptoKeyVersion{
 				Name:      req.Name + "/cryptoKeyVersions/1",

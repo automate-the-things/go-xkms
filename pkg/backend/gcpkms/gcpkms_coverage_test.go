@@ -32,6 +32,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func newCoverageTestConfig() *Config {
@@ -63,6 +65,10 @@ func TestBackendGetKeyLifecycle(t *testing.T) {
 		KeyAlgorithm: x509.RSA,
 	}
 
+	// Before creation Cloud KMS has no CryptoKey of the name.
+	mockClient.GetCryptoKeyFunc = func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
+		return nil, status.Errorf(codes.NotFound, "CryptoKey %s not found", req.Name)
+	}
 	if _, err := b.GetKey(context.Background(), attrs); !errors.Is(err, backend.ErrKeyNotFound) {
 		t.Errorf("GetKey() before creation error = %v, want ErrKeyNotFound", err)
 	}
@@ -70,6 +76,7 @@ func TestBackendGetKeyLifecycle(t *testing.T) {
 		t.Errorf("GetKey(nil) error = %v, want ErrInvalidAttributes", err)
 	}
 
+	mockClient.GetCryptoKeyFunc = nil
 	if _, err := b.GenerateRSA(context.Background(), attrs); err != nil {
 		t.Fatalf("GenerateRSA() error = %v", err)
 	}

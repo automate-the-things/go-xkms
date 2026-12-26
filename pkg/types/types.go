@@ -2583,8 +2583,19 @@ func (m KeyCustodyMode) IsExternal() bool { return m == KeyCustodyModeExternal }
 // writes the record back; it never creates a key. It returns an error
 // matching ErrKeyNotFound when no such remote key exists, and an error
 // when the remote key is not the one attrs describe.
+//
+// expected, when not nil, is the public key the caller already trusts for
+// the key (a stored certificate's key, a configured pin). expected must have
+// an Equal(crypto.PublicKey) bool method, as every standard library public
+// key has; AdoptKey calls it with the public key of the exact remote version
+// it adopts before
+// it writes anything, owner tags or labels and record alike, and refuses a
+// mismatch, so a wrong key is never claimed. expected is nil only where the
+// caller holds no public key: a symmetric key, or a key whose record and
+// certificate are both lost (go-xkms#3292). A symmetric key has no public
+// key, so AdoptKey refuses a non-nil expected for one.
 type KeyAdopter interface {
-	AdoptKey(ctx context.Context, attrs *KeyAttributes) error
+	AdoptKey(ctx context.Context, attrs *KeyAttributes, expected crypto.PublicKey) error
 }
 
 // =============================================================================

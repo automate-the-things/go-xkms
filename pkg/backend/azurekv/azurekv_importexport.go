@@ -350,9 +350,26 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		KeyAttributes: &azkeys.KeyAttributes{
 			Enabled: ptrBool(true),
 		},
+		// The owner is written on the key in the call that imports it.
+		Tags: withOwnerTags(nil, attrs.TenantID),
 	}
 
-	if _, err := b.client.ImportKey(ctx, attrs.CN, params, nil); err != nil {
+	// Import is create-only, under the name with the owner hash
+	// (go-xkms#3292): Key Vault's ImportKey adds a version to an existing
+	// key, so the name is reserved in the metadata store, then checked in
+	// the vault.
+	release, err := b.reserveName(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if err := b.nameInVault(ctx, attrs); err != nil {
+		release()
+		return err
+	}
+
+	imported, err := b.client.ImportKey(ctx, vaultName(attrs), params, nil)
+	if err != nil {
+		release()
 		return &errs.Wrapped{Msg: "failed to import key into Azure Key Vault", Err: err}
 	}
 
@@ -365,13 +382,19 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		"import_time": time.Now().Unix(),
 		"kek_kid":     kek.kid,
 	}
+	// The version imported, as CreateKey records it: AdoptKey reads the
+	// owner from it to finish an interrupted rotation.
+	if imported.Key != nil && imported.Key.KID != nil {
+		metadata["key_id"] = *imported.Key.KID
+	}
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, vaultName(attrs), metadataBytes); err != nil {
 		return &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 

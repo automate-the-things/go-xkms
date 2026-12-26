@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"strings"
 	"testing"
@@ -63,6 +64,7 @@ func TestSign_GCPKMSMixedPermissionRingSignsTheReadableKey(t *testing.T) {
 	signingKey := func(id string) *kmspb.CryptoKey {
 		return &kmspb.CryptoKey{
 			Name: keyName(id), Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN,
+			Labels:          systemOwnerLabels(),
 			VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: kmspb.CryptoKeyVersion_EC_SIGN_P256_SHA256},
 		}
 	}
@@ -124,4 +126,12 @@ func TestSign_GCPKMSMixedPermissionRingSignsTheReadableKey(t *testing.T) {
 	resp, err := sign("denied", "")
 	require.ErrorIs(t, err, gcpkms.ErrKeyRetrievalFailed, "the denied key fails its own use with the read failure")
 	assert.Nil(t, resp)
+}
+
+// systemOwnerLabels returns the labels gcpkms puts on a CryptoKey the
+// system tenant owns (go-xkms#3292): a CryptoKey without them is refused
+// as not adopted.
+func systemOwnerLabels() map[string]string {
+	sum := sha256.Sum256([]byte("go-xkms-tenant\x00"))
+	return map[string]string{"xkms-owner": hex.EncodeToString(sum[:16]), "xkms-managed": "go-xkms"}
 }

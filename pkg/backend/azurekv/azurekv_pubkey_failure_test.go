@@ -44,15 +44,17 @@ func (c *publicKeyFaultClient) GetPublicKey(context.Context, string, string) ([]
 	return c.pubKey, c.err
 }
 
-// newPublicKeyFaultBackend returns a backend holding one EC P-256 key named
-// cn, whose GetPublicKey returns pubKey and err.
+// newPublicKeyFaultBackend returns a backend holding one operator-owned EC
+// P-256 key named cn, whose GetPublicKey returns pubKey and err.
 func newPublicKeyFaultBackend(t *testing.T, cn string, pubKey []byte, err error) *Backend {
 	t.Helper()
 
 	mockClient := NewMockKeyVaultClient()
 	kty := azkeys.KeyTypeEC
 	curve := azkeys.CurveNameP256
-	_, createErr := mockClient.CreateKey(context.Background(), cn, azkeys.CreateKeyParameters{Kty: &kty, Curve: &curve}, nil)
+	name := vaultName(&types.KeyAttributes{CN: cn})
+	params := azkeys.CreateKeyParameters{Kty: &kty, Curve: &curve, Tags: withOwnerTags(nil, "")}
+	_, createErr := mockClient.CreateKey(context.Background(), name, params, nil)
 	require.NoError(t, createErr)
 
 	config := &Config{
@@ -128,27 +130,27 @@ func TestBackend_CreateSecretKey_Failures(t *testing.T) {
 		keyStorage := storage.New()
 		mockClient := NewMockKeyVaultClient()
 		mockClient.SetCreateError(errCreateRejected)
-		b, err := NewBackendWithClient(&Config{
+		b, err := NewBackendWithClients(&Config{
 			VaultURL:    "https://test-vault.vault.azure.net/",
 			KeyStorage:  keyStorage,
 			CertStorage: storage.New(),
-		}, mockClient)
+		}, mockClient, NewMockSecretsClient())
 		require.NoError(t, err)
 
 		keyID, err := b.CreateSecretKey(attrs, 32)
 		require.ErrorIs(t, err, errCreateRejected)
 		assert.Empty(t, keyID)
 
-		_, err = storage.GetKey(context.Background(), keyStorage, attrs.CN)
-		assert.Error(t, err, "no metadata may be stored for a key Key Vault did not create")
+		_, err = storage.GetKey(context.Background(), keyStorage, vaultName(attrs))
+		assert.ErrorIs(t, err, storage.ErrNotFound, "no metadata may be stored for a key Key Vault did not create")
 	})
 
 	t.Run("metadata write fails", func(t *testing.T) {
-		b, err := NewBackendWithClient(&Config{
+		b, err := NewBackendWithClients(&Config{
 			VaultURL:    "https://test-vault.vault.azure.net/",
 			KeyStorage:  &failingStorage{Backend: storage.New(), putErr: errMetadataWrite},
 			CertStorage: storage.New(),
-		}, NewMockKeyVaultClient())
+		}, NewMockKeyVaultClient(), NewMockSecretsClient())
 		require.NoError(t, err)
 
 		keyID, err := b.CreateSecretKey(attrs, 32)
@@ -191,11 +193,11 @@ func TestBackend_Verify_Results(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			client := &verifyFaultClient{MockKeyVaultClient: NewMockKeyVaultClient(), valid: tt.valid, err: tt.err}
-			b, err := NewBackendWithClient(&Config{
+			b, err := NewBackendWithClients(&Config{
 				VaultURL:    "https://test-vault.vault.azure.net/",
 				KeyStorage:  storage.New(),
 				CertStorage: storage.New(),
-			}, client)
+			}, client, NewMockSecretsClient())
 			require.NoError(t, err)
 
 			attrs := &types.KeyAttributes{
@@ -204,6 +206,9 @@ func TestBackend_Verify_Results(t *testing.T) {
 				StoreType:    backend.STORE_AZUREKV,
 				KeyAlgorithm: x509.RSA,
 			}
+			_, err = b.CreateKey(attrs)
+			require.NoError(t, err)
+
 			err = b.Verify(attrs, make([]byte, 32), []byte("signature"))
 			if tt.wantErr == nil {
 				assert.NoError(t, err)
@@ -232,15 +237,17 @@ func TestBackend_Get_PublicKeyFetchFails(t *testing.T) {
 // returned and yields no signature.
 func TestBackend_Sign_ClientFails(t *testing.T) {
 	mockClient := NewMockKeyVaultClient()
-	mockClient.SetSignError(errVaultUnavailable)
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, mockClient)
+	}, mockClient, NewMockSecretsClient())
 	require.NoError(t, err)
 
 	attrs := &types.KeyAttributes{CN: "sign-fault", KeyType: backend.KEY_TYPE_SIGNING, StoreType: backend.STORE_AZUREKV, KeyAlgorithm: x509.RSA}
+	_, err = b.CreateKey(attrs)
+	require.NoError(t, err)
+	mockClient.SetSignError(errVaultUnavailable)
 	signature, err := b.Sign(attrs, make([]byte, 32))
 	require.ErrorIs(t, err, errVaultUnavailable)
 	assert.Nil(t, signature)

@@ -59,13 +59,13 @@ func TestListKeys_SigningKeyReadFailureRefused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			mockClient := &MockKMSClient{
 				ListCryptoKeysFunc: func(ctx context.Context, req *kmspb.ListCryptoKeysRequest, opts ...interface{}) ([]*kmspb.CryptoKey, error) {
-					return []*kmspb.CryptoKey{{Name: keyName, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN}}, nil
+					return []*kmspb.CryptoKey{{Name: keyName, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN, Labels: ownerLabels(nil, "")}}, nil
 				},
 				GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
 					if tc.getKeyErr != nil {
 						return nil, tc.getKeyErr
 					}
-					return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN}, nil
+					return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN, Labels: ownerLabels(nil, "")}, nil
 				},
 				ListCryptoKeyVersionsFunc: func(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error) {
 					return []*kmspb.CryptoKeyVersion{{Name: versionName, State: kmspb.CryptoKeyVersion_ENABLED, Algorithm: kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256}}, nil

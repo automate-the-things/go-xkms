@@ -37,9 +37,20 @@ import (
 //	key, err := backend.GetKeyByID(ctx, "my-key")
 //	key, err := backend.GetKeyByID(ctx, "pkcs11:signing:ecdsa-p256:my-key")
 func (c *compositeBackend) GetKeyByID(ctx context.Context, keyID string) (crypto.PrivateKey, error) {
+	return c.getKeyByID(ctx, keyID, nil)
+}
+
+// getKeyByID is the one by-ID key lookup. scope, when not nil, rewrites the
+// parsed attributes before the provider lookup (the tenant-scoped view sets
+// its tenant there), so every by-ID caller receives the provider's key as
+// the provider returns it, never wrapped.
+func (c *compositeBackend) getKeyByID(ctx context.Context, keyID string, scope func(*types.KeyAttributes) *types.KeyAttributes) (crypto.PrivateKey, error) {
 	attrs, err := c.parseAndValidateKeyID(keyID)
 	if err != nil {
 		return nil, err
+	}
+	if scope != nil {
+		attrs = scope(attrs)
 	}
 
 	// Retrieve the key from the key provider

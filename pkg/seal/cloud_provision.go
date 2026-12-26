@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -123,6 +124,29 @@ func (e *ErrOperatorSealKeyNotFound) Unwrap() error {
 	return e.Err
 }
 
+// ErrSealKeyNotAdopted indicates the seal key exists on the cloud backend
+// but carries no go-xkms owner, as a seal key made before owner tags and
+// labels does. EnsureSealKey never replaces it and provisions nothing; a
+// system administrator adopts the existing key with AdoptKey, which keeps
+// its name and material, so data sealed under it opens again.
+type ErrSealKeyNotAdopted struct {
+	Strategy string
+	CN       string
+	Err      error
+}
+
+// Error returns the error message.
+func (e *ErrSealKeyNotAdopted) Error() string {
+	return fmt.Sprintf("seal: %s seal key %q exists but is not adopted; a system administrator must adopt it with AdoptKey before the seal opens: %v",
+		e.Strategy, e.CN, e.Err)
+}
+
+// Unwrap returns the backend error, so errors.Is(err,
+// backend.ErrKeyNotAdopted) matches through this type.
+func (e *ErrSealKeyNotAdopted) Unwrap() error {
+	return e.Err
+}
+
 // IsCloudSealStrategy reports whether id is one of the cloud KMS strategies
 // BuildCloudKMSStrategy composes (StrategyAWSKMS, StrategyGCPKMS,
 // StrategyAzureKV, StrategyVault).
@@ -200,12 +224,19 @@ func EnsureSealKey(
 		}
 	}
 
-	if _, err := symProvider.GetSymmetricKey(ctx, keyAttrs); err == nil {
+	_, err := symProvider.GetSymmetricKey(ctx, keyAttrs)
+	switch {
+	case err == nil:
 		return nil
-	} else if !errors.Is(err, backend.ErrKeyNotFound) &&
-		!errors.Is(err, backend.ErrKeyAlreadyExists) {
+	case errors.Is(err, backend.ErrKeyNotAdopted):
+		// A seal key made before owner tags and labels exists without our
+		// owner. It is never replaced: data sealed under it must stay
+		// readable, so nothing is provisioned until it is adopted.
+		return &ErrSealKeyNotAdopted{Strategy: string(id), CN: keyAttrs.CN, Err: err}
+	case !errors.Is(err, backend.ErrKeyNotFound) &&
+		!errors.Is(err, backend.ErrKeyAlreadyExists):
 		return err
-	} else if operatorKeyID != "" && errors.Is(err, backend.ErrKeyNotFound) {
+	case operatorKeyID != "" && errors.Is(err, backend.ErrKeyNotFound):
 		// The operator named a specific, already-existing key. A not-found
 		// here means that key does not exist (never created, deleted, wrong
 		// account/region) -- not "first init" -- so it must fail closed
@@ -213,9 +244,50 @@ func EnsureSealKey(
 		return &ErrOperatorSealKeyNotFound{Strategy: string(id), KeyID: operatorKeyID, Err: err}
 	}
 
-	if _, err := symProvider.GenerateSymmetricKey(ctx, keyAttrs); err != nil &&
-		!errors.Is(err, backend.ErrKeyAlreadyExists) {
+	_, err = symProvider.GenerateSymmetricKey(ctx, keyAttrs)
+	switch {
+	case errors.Is(err, backend.ErrKeyNotAdopted):
+		return &ErrSealKeyNotAdopted{Strategy: string(id), CN: keyAttrs.CN, Err: err}
+	case errors.Is(err, backend.ErrKeyAlreadyExists):
+		// Something holds the name: a key another start-up made, or a
+		// reservation an interrupted create left, or an object of another
+		// kind. Only a usable symmetric key of the configured size is the
+		// seal key (go-xkms#3292).
+		return usableSealKey(ctx, id, symProvider, keyAttrs, err)
+	case err != nil:
 		return err
+	}
+	return nil
+}
+
+// errSealKeyUnresolved reports a seal key name that is taken by something
+// other than a usable symmetric key of the configured size. It matches
+// backend.ErrKeyAlreadyExists.
+type errSealKeyUnresolved struct {
+	strategy string
+	cn       string
+	reason   string
+	err      error
+}
+
+func (e *errSealKeyUnresolved) Error() string {
+	return fmt.Sprintf("seal: %s seal key %q exists but is not a usable seal key: %s: %v", e.strategy, e.cn, e.reason, e.err)
+}
+
+func (e *errSealKeyUnresolved) Unwrap() error { return e.err }
+
+// usableSealKey re-reads the seal key after a create found its name taken,
+// and succeeds only for a symmetric key of the configured size.
+func usableSealKey(ctx context.Context, id StrategyID, provider types.SymmetricKeyProvider, keyAttrs *types.KeyAttributes, exists error) error {
+	key, err := provider.GetSymmetricKey(ctx, keyAttrs)
+	if err != nil {
+		return &errSealKeyUnresolved{strategy: string(id), cn: keyAttrs.CN, reason: "it cannot be read as a symmetric key", err: errors.Join(exists, err)}
+	}
+	if key == nil {
+		return &errSealKeyUnresolved{strategy: string(id), cn: keyAttrs.CN, reason: "no key was returned", err: exists}
+	}
+	if want := keyAttrs.SymmetricAlgorithm.KeySize(); want != 0 && key.KeySize() != want {
+		return &errSealKeyUnresolved{strategy: string(id), cn: keyAttrs.CN, reason: fmt.Sprintf("it is %d bits, want %d", key.KeySize(), want), err: exists}
 	}
 	return nil
 }
@@ -260,6 +332,11 @@ func EnsurePrivateSealKey(
 // StrategyAWSKMS, StrategyGCPKMS, StrategyAzureKV, or StrategyVault; store is
 // the matching types.StoreType (types.StoreAWSKMS, etc.).
 //
+// A seal key made before cloud keys carried their owner (EnsureSealKey's
+// ErrSealKeyNotAdopted) is adopted here for the system tenant, because it is
+// the seal key this node's own configuration names, and the barrier opens
+// under it; EnsureSealKey itself never provisions over it (go-xkms#3292).
+//
 // Sharing this path keeps seal-key provisioning identical between xkmsd
 // (pkg/server/seal_strategies.go) and xkey (which has no backend/provider
 // registry of its own and constructs the backend directly from its own
@@ -281,8 +358,42 @@ func BuildCloudKMSStrategy(
 
 	keyAttrs := SealKeyAttributes(store)
 	if err := EnsureSealKey(ctx, id, provider, keyAttrs); err != nil {
-		return nil, err
+		var notAdopted *ErrSealKeyNotAdopted
+		if !errors.As(err, &notAdopted) {
+			return nil, err
+		}
+		if err := adoptNodeSealKey(ctx, provider, keyAttrs, notAdopted); err != nil {
+			return nil, err
+		}
 	}
 
 	return NewCloudKMSStrategy(id, sealer, keyAttrs, nil), nil
+}
+
+// adoptNodeSealKey answers EnsureSealKey's ErrSealKeyNotAdopted (notAdopted)
+// at start-up. A node upgraded from a release whose cloud keys carried no
+// owner holds its seal key that way, and the root key is sealed under it.
+// The seal key this node's own seal configuration names (keyAttrs, the
+// system tenant's SealKeyCN) is adopted through types.KeyAdopter, keeping its
+// name and material, and must then resolve; any other name, or a backend that
+// cannot adopt, keeps notAdopted. Nothing is provisioned (go-xkms#3292).
+func adoptNodeSealKey(ctx context.Context, provider types.KeyProvider, keyAttrs *types.KeyAttributes, notAdopted *ErrSealKeyNotAdopted) error {
+	if keyAttrs.TenantID != "" || keyAttrs.CN != SealKeyCN || notAdopted.CN != keyAttrs.CN {
+		return notAdopted
+	}
+	adopter, ok := provider.(types.KeyAdopter)
+	if !ok {
+		return notAdopted
+	}
+	if err := adopter.AdoptKey(ctx, keyAttrs, nil); err != nil {
+		return &errs.Joined{Lead: notAdopted, Detail: "adopting the node's seal key at start-up failed", Cause: err}
+	}
+	symProvider, ok := provider.(types.SymmetricKeyProvider)
+	if !ok {
+		return notAdopted
+	}
+	if _, err := symProvider.GetSymmetricKey(ctx, keyAttrs); err != nil {
+		return &errs.Joined{Lead: notAdopted, Detail: "the adopted seal key does not resolve", Cause: err}
+	}
+	return nil
 }

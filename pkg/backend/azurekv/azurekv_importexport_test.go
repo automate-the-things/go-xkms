@@ -344,13 +344,13 @@ func TestImportKey_RSA(t *testing.T) {
 		t.Fatalf("ImportKey() error = %v", err)
 	}
 
-	if _, exists := mockClient.keys[attrs.CN]; !exists {
+	if _, exists := mockClient.keys[vaultName(attrs)]; !exists {
 		t.Error("ImportKey() did not create key in mock vault")
 	}
 
 	importedName, importedParams := mockClient.LastImportKey()
-	if importedName != attrs.CN {
-		t.Errorf("ImportKey() imported under name %q, want %q", importedName, attrs.CN)
+	if importedName != vaultName(attrs) {
+		t.Errorf("ImportKey() imported under name %q, want %q", importedName, vaultName(attrs))
 	}
 	if importedParams.HSM == nil || !*importedParams.HSM {
 		t.Error("ImportKey() did not set HSM: true")
@@ -375,7 +375,7 @@ func TestImportKey_RSA(t *testing.T) {
 		t.Error("ImportKey() set a plaintext RSA key component on the JWK")
 	}
 
-	hasMetadata, err := storage.KeyExists(context.Background(), b.config.KeyStorage, attrs.CN)
+	hasMetadata, err := storage.KeyExists(context.Background(), b.config.KeyStorage, vaultName(attrs))
 	if err != nil {
 		t.Fatalf("storage.KeyExists() error = %v", err)
 	}
@@ -425,7 +425,7 @@ func TestImportKey_ECDSA(t *testing.T) {
 		t.Fatalf("ImportKey() error = %v", err)
 	}
 
-	if _, exists := mockClient.keys[attrs.CN]; !exists {
+	if _, exists := mockClient.keys[vaultName(attrs)]; !exists {
 		t.Error("ImportKey() did not create key in mock vault")
 	}
 

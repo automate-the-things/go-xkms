@@ -84,13 +84,13 @@ func TestSSHBackend_AzureKV(t *testing.T) {
 		t.Fatalf("NewMemoryBackend (certs): %v", err)
 	}
 
-	be, err := azurekv.NewBackendWithClient(&azurekv.Config{
+	be, err := azurekv.NewBackendWithClients(&azurekv.Config{
 		VaultURL:    "https://ssh-backend-test.vault.azure.net/",
 		KeyStorage:  keyStorage,
 		CertStorage: certStorage,
-	}, client)
+	}, client, azurekv.NewMockSecretsClient())
 	if err != nil {
-		t.Fatalf("azurekv.NewBackendWithClient: %v", err)
+		t.Fatalf("azurekv.NewBackendWithClients: %v", err)
 	}
 
 	runMatrix(t, resolverFor("azurekv", be), "azurekv", cloudAlgos, true)

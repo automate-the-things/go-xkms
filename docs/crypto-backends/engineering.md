@@ -4,7 +4,7 @@
 
 ## Exported surface
 
-### `xkms.Backend` — `pkg/xkms/keystore.go:36`
+### `xkms.Backend` — `pkg/xkms/keystore.go:39`
 
 The full method set is listed in [`architecture.md`](architecture.md). Implement
 all of it; a store that cannot do something reports so through its
@@ -18,7 +18,7 @@ discarding its tenant scope (#163). Every implementation in the tree —
 new `Backend` implementation must too, with a compile-time
 `var _ xkms.Backend = (*T)(nil)` check.
 
-`BackendConfig` (`pkg/xkms/keystore.go:187`) is the construction input.
+`BackendConfig` (`pkg/xkms/keystore.go:217`) is the construction input.
 `compositeBackend` (`:238`) is the internal fan-out used by the composite
 keystore; its `Type()` maps its composed key provider's `types.BackendType`
 through `backendTypeToStoreType` (`pkg/xkms/keyid.go`), so it reports the
@@ -44,7 +44,7 @@ full model and the fallback that resolves attributes with no `Backend` set
 through the unexported `resolveBackendFromAttrs`, so the two entry points —
 attribute-based and Key-ID-string-based — cannot drift on which field wins.
 
-### `types.Capabilities` — `pkg/types/types.go:1366`
+### `types.Capabilities` — `pkg/types/types.go:1664`
 
 Fields: `Keys`, `HardwareBacked`, `Signing`, `Decryption`, `KeyRotation`,
 `SymmetricEncryption`, `Sealing`, `Import`, `Export`, `KeyAgreement`, `ECIES`,
@@ -55,7 +55,7 @@ Helpers: `HasKeys()`, `IsHardwareBacked()`, `SupportsSymmetricEncryption()`,
 `SupportsQuantumSigning()`, `SupportsKeyEncapsulation()`.
 
 `SecurityLevel` values, from `pkg/types`: `0` Low (software), `1` Medium
-(cloud), `2` High (PKCS#11), `3` VeryHigh (TPM2) — `pkg/types/types.go:1589`.
+(cloud), `2` High (PKCS#11), `3` VeryHigh (TPM2) — `pkg/types/types.go:1607`.
 It is a sort key for UIs, not an authorization input. `SecurityLevel.String()`
 (`:1607`) and `.Description()` (`:1623`) give the label and one-line
 description; `Capabilities.GetSecurityLevel()` (`:1760`) reads it. Beyond
@@ -93,7 +93,7 @@ sentinels (`sdk/go/xkms_service.go:61`).
   reader sees the name valid without its factory. `IsRegisteredBackendType`
   (`:132`) is consulted by
   `xkms.BackendType.IsValid` (`pkg/xkms/registry.go:91`), `types.StoreType.IsValid`
-  (`pkg/types/types.go:332`), `types.ParseStoreType` (`:349`), and Key ID
+  (`pkg/types/types.go:334`), `types.ParseStoreType` (`:351`), and Key ID
   parsing: `validateBackend`, `keyIDToBackendType` and `backendTypeToStoreType`
   (`pkg/xkms/keyid.go:260`, `:374`, `:494`). The built-in switches are
   unchanged and checked first.
@@ -122,7 +122,7 @@ sentinels (`sdk/go/xkms_service.go:61`).
 
 Read from each backend's declared `Capabilities` and its provider semantics.
 `Sealing` uses the backend's native mechanism, documented in
-`pkg/types/types.go:1386` as: TPM2 → PCR-bound sealing; PKCS#11 → HSM-resident
+`pkg/types/types.go:1684` as: TPM2 → PCR-bound sealing; PKCS#11 → HSM-resident
 key encryption; cloud KMS → envelope encryption; PKCS#8 → HKDF + AES-GCM.
 
 | Backend | Tag | Hardware | Export | Attest | Sealing | Notes |
@@ -161,9 +161,9 @@ source of truth for both fields, as of the fix for #932.
 | software / pkcs8 / symmetric | Per-key metadata record (`keyMetadata.Exportable`/`.Sensitive`), written once at creation and never widened | Same record, `keyMetadata.Sensitive` | `pkg/keyprovider/symmetric/metadata.go:47` (`newKeyMetadata`), `pkg/backend/software/software.go:1014` (`SaveKeyMetadata` for the C_UnwrapKey path) |
 | pkcs11 | The token's own `CKA_EXTRACTABLE`, read per-key by `ListKeys` — never a parallel copy. A generated key pair is always `CKA_EXTRACTABLE=CK_FALSE` (`generatedKeyExtractable`), regardless of the caller's `Exportable` request; only `ImportKey`'s `buildImportKeyTemplate` honours the caller's policy, writing it straight to `CKA_EXTRACTABLE` | The token's own `CKA_SENSITIVE`, read the same way. Every private key this backend creates, generated or imported, is `CKA_SENSITIVE=CK_TRUE` | `pkg/backend/pkcs11/pkcs11.go` `ListKeys` (reads both via `readBoolAttribute`); `pkg/backend/pkcs11/signer_rsa.go:317` (`generatedKeySensitive`/`generatedKeyExtractable`); `pkg/backend/pkcs11/pkcs11_importexport.go:701` (`buildImportKeyTemplate` doc comment) |
 | tpm2 | Unconditionally `false` for every key `ListKeys` enumerates. `KeyTemplateSpec.Template` sets `FixedTPM=true`/`FixedParent=true` on every generated key (TCG TPM 2.0 Library Part 2 §12.2.3.5's "may never leave this TPM/parent"), and `ExportKey` refuses every key — generated or `ImportKey`'s duplicable sealed-keyedhash objects alike — unconditionally with `ErrExportNotSupported` | Unconditionally `true`: `ExportKeyMaterial` refuses every key unconditionally too, so plaintext is never released for any key this backend manages | `pkg/tpm2/template.go:165` (`FixedTPM`/`FixedParent` in `KeyTemplateSpec.Template`); `pkg/backend/tpm2/importexport.go:255` (`ExportKey` doc comment); `pkg/backend/tpm2/backend.go` `ListKeys` |
-| awskms | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally, and `ExportKey`/`ExportKeyMaterial` refuse every key regardless of policy — AWS KMS never releases key material outside the service boundary | Unconditionally `true`, for the same reason | `pkg/backend/awskms/awskms.go:563` (`Capabilities`), `:1198` (`ExportKey`), `:1246` (`ExportKeyMaterial`), `ListKeys` |
-| gcpkms | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally; GCP KMS exposes no API to release private key material for any protection level or import method | Unconditionally `true`, for the same reason | `pkg/backend/gcpkms/gcpkms.go:246` (`Capabilities`); `pkg/backend/gcpkms/gcpkms_importexport.go:264` (`ExportKey` doc comment), `:299` (`ExportKeyMaterial`); `ListKeys` |
-| azurekv | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally; Azure Key Vault exposes no API to release private key material | Unconditionally `true`, for the same reason | `pkg/backend/azurekv/azurekv.go:325` (`Capabilities`); `pkg/backend/azurekv/azurekv_importexport.go:480` (`ExportKey`), `:504` (`ExportKeyMaterial`); `ListKeys` |
+| awskms | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally, and `ExportKey`/`ExportKeyMaterial` refuse every key regardless of policy — AWS KMS never releases key material outside the service boundary | Unconditionally `true`, for the same reason | `pkg/backend/awskms/awskms.go:1325` (`Capabilities`), `:2046` (`ExportKey`), `:2082` (`ExportKeyMaterial`), `ListKeys` |
+| gcpkms | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally; GCP KMS exposes no API to release private key material for any protection level or import method | Unconditionally `true`, for the same reason | `pkg/backend/gcpkms/gcpkms.go:286` (`Capabilities`); `pkg/backend/gcpkms/gcpkms_importexport.go:273` (`ExportKey`), `:301` (`ExportKeyMaterial`); `ListKeys` |
+| azurekv | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally; Azure Key Vault exposes no API to release private key material | Unconditionally `true`, for the same reason | `pkg/backend/azurekv/azurekv.go:370` (`Capabilities`); `pkg/backend/azurekv/azurekv_importexport.go:490` (`ExportKey`), `:514` (`ExportKeyMaterial`); `ListKeys` |
 | vault | Per-key metadata record (`"exportable"`), written by `GenerateKey` (unconditionally `false` — H8, an asymmetric private key's public half is already available through the ordinary read-key endpoint), `GenerateSymmetricKey` and `ImportKey` (both carry the caller's `Exportable`). `ExportKeyMaterial` is genuine for a symmetric key created exportable, via Transit's own `transit/export` endpoint; `ExportKey` (the wrapped-for-a-third-party form) has no Vault-native equivalent and always refuses | Per-key metadata record (`"sensitive"`), mirroring the caller's own `Sensitive`, consulted by the service layer the same way every backend's is | `pkg/backend/vault/vault.go:192` (`GenerateKey`, H8), `ListKeys`; `pkg/backend/vault/vault_symmetric.go:99` (`GenerateSymmetricKey`); `pkg/backend/vault/vault_importexport.go:296` (`ExportKey` doc comment), `:333` (`ExportKeyMaterial`) |
 
 Two consequences follow directly from this table:
@@ -259,15 +259,16 @@ Two consequences follow directly from this table:
   import ceremony in place of simpler paste operations.
 - **An `ImportToken` is an opaque handle, never key material.** The
   unwrapping private key stays inside the backend that minted it
-  (`pkg/backend/backend_importexport.go`, `ImportParameters`). The software,
-  symmetric and Azure Key Vault backends generate a local RSA wrapping
-  keypair, seal the private half in an `importtoken.SealedRSAKey`, and return
-  a random handle naming it; `UnwrapKey`/`ImportKey` resolve the handle with a
-  single-use `importtoken.Store.Take` and refuse an unknown, expired or
-  replayed handle with `backend.ErrKeyNotFound`
-  (`pkg/backend/azurekv/azurekv_importexport.go:62`, `:199`). Azure Key Vault
-  unwraps locally and imports the result as a JWK; it does not use Key
-  Vault's native key-exchange-key BYOK flow.
+  (`pkg/backend/backend_importexport.go`, `ImportParameters`). The software
+  and symmetric backends generate a local RSA wrapping keypair, seal the
+  private half in an `importtoken.SealedRSAKey`, and return a random handle
+  naming it. Azure Key Vault uses its native key-exchange-key BYOK flow: the
+  private half never leaves the vault, and the handle names only the wrapping
+  key's identifier and algorithm
+  (`pkg/backend/azurekv/azurekv_importexport.go:74`). `ImportKey` resolves the
+  handle with a single-use `importtoken.Store.Take` (`:320`), and every backend
+  refuses an unknown, expired or replayed handle with
+  `backend.ErrKeyNotFound`.
 - **The RSA-OAEP / RSA-AES-KEY-WRAP unwrap step lives in one place,
   `importtoken.Unwrap`, and every token binds the algorithm it was issued
   for.** `importtoken.Entry{Key, Algorithm}` is the `Store` value type the
@@ -609,13 +610,13 @@ those references resolve is described in
 `AutoInitialize`.** The awskms, gcpkms, azurekv and vault `Config.Validate`
 methods all require `CertStorage`:
 
-- awskms: `pkg/backend/awskms/config.go:108`
+- awskms: `pkg/backend/awskms/config.go:146`
 - gcpkms: `pkg/backend/gcpkms/config.go:123`
 - azurekv: `pkg/backend/azurekv/config.go:118`
 - vault: `pkg/backend/vault/config.go:83`
 
-Each `NewBackend` calls `Validate` first: `awskms.go:78`, `gcpkms.go:171`,
-`azurekv.go:176`, `vault.go:75`. Neither caller sets `CertStorage`:
+Each `NewBackend` calls `Validate` first: `awskms.go:100`, `gcpkms.go:212`,
+`azurekv.go:214`, `vault.go:75`. Neither caller sets `CertStorage`:
 
 - the `xkmsd` initializers (`pkg/server/backend_awskms.go:43-50` and its
   gcpkms, azurekv and vault siblings);
@@ -703,24 +704,24 @@ session pool and PIN handling are in
 `key_id` names an existing CMK for the barrier seal key. It accepts a key ID,
 key ARN, alias name or alias ARN.
 
-`Validate` (`pkg/backend/awskms/config.go:83`) requires a well-formed `region`.
+`Validate` (`pkg/backend/awskms/config.go:121`) requires a well-formed `region`.
 The access-key pair must be set together or not at all.
 
 **Credentials.** When both access keys are set, they are used as static
 credentials, with `session_token` optional. Otherwise the AWS SDK default
 chain is used, through `awsconfig.LoadDefaultConfig`
-(`pkg/backend/awskms/awskms.go:138-153`).
+(`pkg/backend/awskms/awskms.go:167-181`).
 
-**Generation.** `asymmetricKeySpec` (`awskms.go:526-551`) maps the requested
+**Generation.** `asymmetricKeySpec` (`awskms.go:1242`) maps the requested
 RSA size to `RSA_2048`, `RSA_3072` or `RSA_4096` and the requested curve to
-`ECC_NIST_P256`, `ECC_NIST_P384` or `ECC_NIST_P521` (`awskms.go:493-505`),
+`ECC_NIST_P256`, `ECC_NIST_P384` or `ECC_NIST_P521` (`awskms.go:1209-1221`),
 defaulting to RSA-2048 and P-256. Any other size or curve is rejected with
 `ErrInvalidKeySpec`. Symmetric and HMAC keys use `SYMMETRIC_DEFAULT`.
 
 **Signing.** Supported schemes are RSASSA-PSS and PKCS#1 v1.5 with
-SHA-256/384/512, and ECDSA with SHA-256/384/512 (`awskms.go:983-1026`).
+SHA-256/384/512, and ECDSA with SHA-256/384/512 (`awskms.go:1762-1800`).
 
-**Import.** The wrapping key spec is RSA-2048 (`awskms.go:1102`).
+**Import.** The wrapping key spec is RSA-2048 (`awskms.go:1881`).
 
 #### gcpkms
 
@@ -735,7 +736,7 @@ SHA-256/384/512, and ECDSA with SHA-256/384/512 (`awskms.go:983-1026`).
 - `insecure` requires an `endpoint`;
 - a configured `credentials_file` must exist.
 
-**Credentials** (`pkg/backend/gcpkms/gcpkms.go:175-196`):
+**Credentials** (`pkg/backend/gcpkms/gcpkms.go:218-237`):
 
 - `CredentialsJSON` takes precedence over `CredentialsFile`.
 - With neither set, Application Default Credentials are used.
@@ -744,13 +745,13 @@ SHA-256/384/512, and ECDSA with SHA-256/384/512 (`awskms.go:983-1026`).
 `xkmsd` cannot set `endpoint`, `insecure` or `CredentialsJSON`.
 
 **Generation.** RSA keys are PKCS#1 SHA-256 at the requested 2048, 3072 or
-4096 bits (`gcpkms.go:1457-1461`). EC keys are P-256 with SHA-256 or P-384
-with SHA-384 on the requested curve (`gcpkms.go:1466-1469`). Both default to
+4096 bits (`gcpkms.go:2250-2254`). EC keys are P-256 with SHA-256 or P-384
+with SHA-384 on the requested curve (`gcpkms.go:2259-2262`). Both default to
 RSA-2048 and P-256. Cloud KMS defines no EC_SIGN algorithm on P-521, so P-521
 and any other curve are rejected with `ErrUnsupportedCurve`; other RSA sizes are
 rejected with `ErrUnsupportedKeySize`. Import (`mapKeyAttributesToAlgorithm`)
 uses the same mapping. Symmetric keys use `GOOGLE_SYMMETRIC_ENCRYPTION`
-(`gcpkms.go:622`).
+(`gcpkms.go:746`).
 
 **Import.** Import jobs use the `HSM` protection level
 (`gcpkms_importexport.go:66`).
@@ -767,26 +768,52 @@ uses the same mapping. Symmetric keys use `GOOGLE_SYMMETRIC_ENCRYPTION`
 at all.
 
 **Credentials.** A complete service principal uses `ClientSecretCredential`
-(`pkg/backend/azurekv/azurekv.go:248`). Otherwise `DefaultAzureCredential` is
-used (`azurekv.go:304`).
+(`pkg/backend/azurekv/azurekv.go:298`). Otherwise `DefaultAzureCredential` is
+used (`azurekv.go:349`).
 
-**Generation** (`azurekv.go:629-658`). Keys are always software-protected
-RSA-2048 or EC P-256, regardless of the requested size or curve (**defect**).
-Symmetric keys are `oct` keys. Imported keys are `RSA-HSM`/`EC-HSM`
-(`azurekv_importexport.go:189`, `:393`, `:398`), on P-256, P-384 or P-521
-(`:450-454`).
+**Generation** (`azurekv.go:873`). Keys are software-protected RSA at the
+requested 2048, 3072 or 4096 bits, or EC on the requested P-256, P-384 or
+P-521 curve, defaulting to RSA-2048 and P-256; any other size or curve is
+refused. `GenerateSymmetricKey` holds a symmetric key in a Key Vault secret
+(`azurekv_symmetric.go:42`); a symmetric key made through `GenerateKey` is an
+`oct` key (`azurekv.go:1019`). Imported keys are `RSA-HSM`/`EC-HSM`
+(`azurekv_importexport.go:416`, `:421`), on P-256, P-384 or P-521
+(`:473-477`).
 
-**Signing** (`azurekv.go:664-713`):
+**Signing** (`azurekv.go:925-976`):
 
 - PS256/384/512 when the signer opts are PSS;
 - otherwise RS256/384/512 by hash;
 - ES256/384/512 for EC keys.
 
-**Decryption** (`azurekv.go:1221-1263`) is RSA only:
+**Decryption** (`azurekv.go:1912-1954`) is RSA only:
 
 - RSA-OAEP-256 by default;
 - RSA-OAEP for OAEP with SHA-1;
 - RSA1_5 when the opts are nil.
+
+**A key and a secret of one name.** One tenant has one metadata record per
+CN, shared by a key and a secret. A vault from before the owner tags may hold
+an untagged key and an untagged secret of the same CN. `AdoptKey` takes the
+secret and refuses the key with `ErrKeyAlreadyExists`. Adopting both would
+give two objects one record: listing would show one of them, and deleting
+either would drop the record of the other. While the untagged key is there,
+a delete of the adopted secret is refused with `ErrKeyNotAdopted`. To bring
+the key under go-xkms:
+
+1. Adopt the secret, with symmetric attributes.
+2. Unseal the data sealed under it and seal it again under a new key with
+   another CN. Do not copy the secret to another name instead: sealed data
+   names its key, and unsealing it under another CN is refused.
+3. Delete the secret in Key Vault, outside go-xkms.
+4. Adopt the key. It takes over the record of the CN.
+
+**An interrupted rotation.** Key Vault may give a rotated key's new version no
+tags, so `RotateKey` writes the owner tags on it. When that write fails, the
+owner's next `RotateKey` finishes the same rotation. After a restart every use
+answers `ErrKeyNotAdopted`, and `AdoptKey` with the same CN and tenant writes
+the tags. It does so only when the version in the key's metadata record
+carries that tenant's owner tags.
 
 #### vault
 

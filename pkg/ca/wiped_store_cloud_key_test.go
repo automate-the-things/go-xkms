@@ -16,6 +16,9 @@ package ca
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"fmt"
 	"sync"
 	"testing"
@@ -31,11 +34,15 @@ import (
 )
 
 // cloudKeyModel is a cloud key store as the CA sees it: the key lives in the
-// cloud (remote) and survives a wipe, but the backend finds it only through a
-// metadata record in the data directory (records), which a wipe loses. It
-// adopts a key back by its name, as the AWS, GCP and Azure backends do.
+// cloud (remote) and survives a wipe of the data directory, which loses its
+// metadata record (records). It finds a key with no record, as the Azure and
+// GCP backends do: they read the owner from the cloud key itself. With
+// needsRecord it answers ErrKeyNotFound for a key with no record until
+// AdoptKey writes the record again, as the AWS backend does.
 type cloudKeyModel struct {
 	types.KeyProvider // the remote key store
+
+	needsRecord bool
 
 	mu        sync.Mutex
 	records   map[string]bool
@@ -50,6 +57,15 @@ func newCloudKeyModel(t *testing.T) *cloudKeyModel {
 	remote, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
 	require.NoError(t, err)
 	return &cloudKeyModel{KeyProvider: remote, records: map[string]bool{}}
+}
+
+// newRecordKeyModel is a cloudKeyModel that finds a key only through its
+// metadata record.
+func newRecordKeyModel(t *testing.T) *cloudKeyModel {
+	t.Helper()
+	m := newCloudKeyModel(t)
+	m.needsRecord = true
+	return m
 }
 
 func (m *cloudKeyModel) hasRecord(cn string) bool {
@@ -78,25 +94,35 @@ func (m *cloudKeyModel) GenerateKey(ctx context.Context, attrs *types.KeyAttribu
 }
 
 func (m *cloudKeyModel) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
-	if !m.hasRecord(attrs.CN) {
+	if m.needsRecord && !m.hasRecord(attrs.CN) {
 		return nil, fmt.Errorf("cloud: no metadata record for %q: %w", attrs.CN, backendpkg.ErrKeyNotFound)
 	}
 	return m.KeyProvider.GetKey(ctx, attrs)
 }
 
 func (m *cloudKeyModel) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
-	if !m.hasRecord(attrs.CN) {
+	if m.needsRecord && !m.hasRecord(attrs.CN) {
 		return nil, fmt.Errorf("cloud: no metadata record for %q: %w", attrs.CN, backendpkg.ErrKeyNotFound)
 	}
 	return m.KeyProvider.Signer(ctx, attrs)
 }
 
-func (m *cloudKeyModel) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
+func (m *cloudKeyModel) AdoptKey(ctx context.Context, attrs *types.KeyAttributes, expected crypto.PublicKey) error {
 	if m.hasRecord(attrs.CN) {
 		return nil
 	}
-	if _, err := m.KeyProvider.GetKey(ctx, attrs); err != nil {
+	key, err := m.KeyProvider.GetKey(ctx, attrs)
+	if err != nil {
 		return err
+	}
+	// As the cloud backends do, the expected key is checked before the
+	// record is written, so a refused key is never claimed.
+	if expected != nil {
+		signer, ok := key.(crypto.Signer)
+		want, comparable := expected.(interface{ Equal(crypto.PublicKey) bool })
+		if !ok || !comparable || !want.Equal(signer.Public()) {
+			return fmt.Errorf("cloud: %q is not the expected key", attrs.CN)
+		}
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -132,11 +158,13 @@ func newCloudRootCA(t *testing.T, model *cloudKeyModel, s *pinnedRootStores, pin
 }
 
 // TestInit_WipedStoreKeepsCloudKey: after a wipe that loses the key's record
-// and every certificate, Init adopts the root key the cloud still holds and
-// re-signs the same public key; with no remote key either, Init generates one.
+// and every certificate, Init over a backend that needs the record adopts the
+// root key the cloud still holds and re-signs the same public key; with no
+// remote key either, Init generates one. A backend that finds the key with no
+// record gives it back only under its pin.
 func TestInit_WipedStoreKeepsCloudKey(t *testing.T) {
 	t.Run("remote key adopted", func(t *testing.T) {
-		model := newCloudKeyModel(t)
+		model := newRecordKeyModel(t)
 		stores := newPinnedRootStores(t)
 		first := newCloudRootCA(t, model, stores, "")
 		require.NoError(t, first.Init(context.Background()))
@@ -157,7 +185,7 @@ func TestInit_WipedStoreKeepsCloudKey(t *testing.T) {
 	})
 
 	t.Run("remote key adopted under a pin", func(t *testing.T) {
-		model := newCloudKeyModel(t)
+		model := newRecordKeyModel(t)
 		stores := newPinnedRootStores(t)
 		first := newCloudRootCA(t, model, stores, "")
 		require.NoError(t, first.Init(context.Background()))
@@ -176,6 +204,65 @@ func TestInit_WipedStoreKeepsCloudKey(t *testing.T) {
 		assert.Equal(t, firstRoot.RawSubjectPublicKeyInfo, newRoot.RawSubjectPublicKeyInfo)
 		assert.Equal(t, 1, model.generated)
 		assert.Equal(t, 1, model.adopted)
+	})
+
+	// A pinned root whose record was lost is checked against the pin by the
+	// adopter before the record is written: a remote key that does not match
+	// the pin is refused and left unclaimed (go-xkms#3292 review round 7).
+	t.Run("remote key under another pin refused unclaimed", func(t *testing.T) {
+		model := newRecordKeyModel(t)
+		stores := newPinnedRootStores(t)
+		first := newCloudRootCA(t, model, stores, "")
+		require.NoError(t, first.Init(context.Background()))
+
+		other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		require.NoError(t, err)
+		otherPin, err := RootSPKIPin(other.Public())
+		require.NoError(t, err)
+
+		model.wipe()
+		stores.wipeCertificates(t)
+
+		pinned := newCloudRootCA(t, model, stores, otherPin)
+		require.Error(t, pinned.Init(context.Background()))
+		assert.Equal(t, 0, model.adopted, "a key that fails the pin was adopted")
+		assert.False(t, model.hasRecord("Cloud Root CA"), "a key that fails the pin got its record back")
+		assert.Equal(t, 1, model.generated, "no second root key may be created")
+	})
+
+	t.Run("key found with no record refused without a pin", func(t *testing.T) {
+		model := newCloudKeyModel(t)
+		stores := newPinnedRootStores(t)
+		require.NoError(t, newCloudRootCA(t, model, stores, "").Init(context.Background()))
+
+		model.wipe()
+		stores.wipeCertificates(t)
+
+		err := newCloudRootCA(t, model, stores, "").Init(context.Background())
+		require.ErrorIs(t, err, ErrCAStateExists)
+		assert.Equal(t, 1, model.generated, "no second root key may be created")
+		assert.Equal(t, 0, model.adopted)
+	})
+
+	t.Run("key found with no record used under its pin", func(t *testing.T) {
+		model := newCloudKeyModel(t)
+		stores := newPinnedRootStores(t)
+		first := newCloudRootCA(t, model, stores, "")
+		require.NoError(t, first.Init(context.Background()))
+		firstRoot, err := first.CACertificate()
+		require.NoError(t, err)
+		pin, err := RootSPKIPin(firstRoot.PublicKey)
+		require.NoError(t, err)
+
+		model.wipe()
+		stores.wipeCertificates(t)
+
+		pinned := newCloudRootCA(t, model, stores, pin)
+		require.NoError(t, pinned.Init(context.Background()))
+		newRoot, err := pinned.CACertificate()
+		require.NoError(t, err)
+		assert.Equal(t, firstRoot.RawSubjectPublicKeyInfo, newRoot.RawSubjectPublicKeyInfo)
+		assert.Equal(t, 1, model.generated)
 	})
 
 	t.Run("no remote key generates", func(t *testing.T) {

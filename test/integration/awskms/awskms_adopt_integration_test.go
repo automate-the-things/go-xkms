@@ -130,11 +130,11 @@ func TestAWSKMSFloci_AdoptKeyAfterMetadataLoss(t *testing.T) {
 	wrong := *attrs
 	wrong.KeyAlgorithm = x509.RSA
 	wrong.RSAAttributes = &types.RSAAttributes{KeySize: 2048}
-	require.ErrorIs(t, after.AdoptKey(ctx, &wrong), awskms.ErrAdoptedKeyMismatch)
+	require.ErrorIs(t, after.AdoptKey(ctx, &wrong, nil), awskms.ErrAdoptedKeyMismatch)
 	_, err = after.GetKey(ctx, attrs)
 	require.ErrorIs(t, err, backend.ErrKeyNotFound, "a refused adoption writes no record")
 
-	require.NoError(t, after.AdoptKey(ctx, attrs), "adopt the key by its alias")
+	require.NoError(t, after.AdoptKey(ctx, attrs, nil), "adopt the key by its alias")
 	adopted, err := after.Signer(ctx, attrs)
 	require.NoError(t, err, "signer after adoption")
 	pub, ok := original.Public().(*ecdsa.PublicKey)

@@ -119,11 +119,11 @@ func TestBackend_MetadataSurvivesNewBackendOverSameStorage(t *testing.T) {
 		KeyAlgorithm: x509.RSA,
 	}
 
-	b1, err := NewBackendWithClient(&Config{
+	b1, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://mock-vault.vault.azure.net",
 		KeyStorage:  keyStorage,
 		CertStorage: certStorage,
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -133,11 +133,11 @@ func TestBackend_MetadataSurvivesNewBackendOverSameStorage(t *testing.T) {
 
 	// "Restart": a brand-new Backend and a brand-new Key Vault client share
 	// only keyStorage/certStorage -- no other in-process state survives.
-	b2, err := NewBackendWithClient(&Config{
+	b2, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://mock-vault.vault.azure.net",
 		KeyStorage:  keyStorage,
 		CertStorage: certStorage,
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -183,11 +183,11 @@ func TestBackend_DeleteKey_RemovesMetadataAcrossRestart(t *testing.T) {
 		KeyAlgorithm: x509.RSA,
 	}
 
-	b1, err := NewBackendWithClient(&Config{
+	b1, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://mock-vault.vault.azure.net",
 		KeyStorage:  keyStorage,
 		CertStorage: certStorage,
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -198,11 +198,11 @@ func TestBackend_DeleteKey_RemovesMetadataAcrossRestart(t *testing.T) {
 		t.Fatalf("DeleteKey() error = %v", err)
 	}
 
-	b2, err := NewBackendWithClient(&Config{
+	b2, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://mock-vault.vault.azure.net",
 		KeyStorage:  keyStorage,
 		CertStorage: certStorage,
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() error = %v", err)
 	}
@@ -220,11 +220,11 @@ func TestCreateKey_StorageSaveError(t *testing.T) {
 	fs := newFailingStorage(t)
 	fs.putErr = errStorageUnavailable
 
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://mock-vault.vault.azure.net",
 		KeyStorage:  fs,
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() failed: %v", err)
 	}
@@ -278,11 +278,11 @@ func TestGetKey_StorageExistsCheckError(t *testing.T) {
 	fs := newFailingStorage(t)
 	fs.existsErr = errStorageUnavailable
 
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://mock-vault.vault.azure.net",
 		KeyStorage:  fs,
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() failed: %v", err)
 	}
@@ -306,11 +306,11 @@ func TestSave_StorageExistsCheckError(t *testing.T) {
 	fs := newFailingStorage(t)
 	fs.existsErr = errStorageUnavailable
 
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://mock-vault.vault.azure.net",
 		KeyStorage:  fs,
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() failed: %v", err)
 	}
@@ -328,11 +328,11 @@ func TestSave_StorageSaveError(t *testing.T) {
 	fs := newFailingStorage(t)
 	fs.putErr = errStorageUnavailable
 
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://mock-vault.vault.azure.net",
 		KeyStorage:  fs,
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() failed: %v", err)
 	}
@@ -351,11 +351,11 @@ func TestDelete_StorageDeleteError(t *testing.T) {
 	fs := newFailingStorage(t)
 	fs.deleteErr = errStorageUnavailable
 
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://mock-vault.vault.azure.net",
 		KeyStorage:  fs,
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() failed: %v", err)
 	}
@@ -373,11 +373,11 @@ func TestListKeys_StorageListError(t *testing.T) {
 	fs := newFailingStorage(t)
 	fs.listErr = errStorageUnavailable
 
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://mock-vault.vault.azure.net",
 		KeyStorage:  fs,
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() failed: %v", err)
 	}
@@ -395,11 +395,11 @@ func TestGet_StorageGetError(t *testing.T) {
 	fs := newFailingStorage(t)
 	fs.getErr = errStorageUnavailable
 
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://mock-vault.vault.azure.net",
 		KeyStorage:  fs,
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("NewBackendWithClient() failed: %v", err)
 	}

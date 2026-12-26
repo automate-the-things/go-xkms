@@ -17,6 +17,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
@@ -57,18 +58,25 @@ func TestInitializePlatformStore_GCPKMSNotConfiguredFailsClosed(t *testing.T) {
 // (which always dials Application Default Credentials via gcpkms.NewBackend
 // and has no seam for a test client).
 func TestBuildGCPKMSPlatformSealer_RoundTripViaMockClient(t *testing.T) {
-	mockClient := &gcpkms.MockKMSClient{
-		GetCryptoKeyFunc: func(_ context.Context, req *kmspb.GetCryptoKeyRequest, _ ...interface{}) (*kmspb.CryptoKey, error) {
-			return &kmspb.CryptoKey{
-				Name:    req.Name,
-				Purpose: kmspb.CryptoKey_ENCRYPT_DECRYPT,
-				Primary: &kmspb.CryptoKeyVersion{
-					Name:      req.Name + "/cryptoKeyVersions/1",
-					State:     kmspb.CryptoKeyVersion_ENABLED,
-					Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION,
-				},
-			}, nil
+	// The node seals its barrier with no cloud strategy; the platform store
+	// seals with GCP KMS under a seal key made before keys carried their
+	// owner label. Start-up adopts that configured system seal key
+	// (go-xkms#3292) and creates none.
+	mockClient := &gcpkms.MockKMSClient{}
+	keyName := "projects/test-project/locations/us-central1/keyRings/test-keyring/cryptoKeys/" + seal.SealKeyCN
+	mockClient.PutCryptoKey(&kmspb.CryptoKey{
+		Name:            keyName,
+		Purpose:         kmspb.CryptoKey_ENCRYPT_DECRYPT,
+		VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION},
+		Primary: &kmspb.CryptoKeyVersion{
+			Name:      keyName + "/cryptoKeyVersions/1",
+			State:     kmspb.CryptoKeyVersion_ENABLED,
+			Algorithm: kmspb.CryptoKeyVersion_GOOGLE_SYMMETRIC_ENCRYPTION,
 		},
+	})
+	mockClient.CreateCryptoKeyFunc = func(context.Context, *kmspb.CreateCryptoKeyRequest, ...interface{}) (*kmspb.CryptoKey, error) {
+		t.Error("start-up created a seal key over the pre-upgrade one")
+		return nil, errors.New("create refused")
 	}
 
 	backend, err := gcpkms.NewBackendWithClient(&gcpkms.Config{
@@ -82,7 +90,10 @@ func TestBuildGCPKMSPlatformSealer_RoundTripViaMockClient(t *testing.T) {
 
 	s := newMinimalServer(t, &config.Config{})
 	keyAttrs := sealKeyAttributesFor(types.StoreGCPKMS)
-	require.NoError(t, s.ensureSealKey(seal.StrategyGCPKMS, backend, keyAttrs))
+	require.NoError(t, s.ensureSealKey(seal.StrategyGCPKMS, backend, keyAttrs), "start-up adopts the configured seal key")
+	adopted, err := mockClient.GetCryptoKey(context.Background(), &kmspb.GetCryptoKeyRequest{Name: keyName})
+	require.NoError(t, err)
+	assert.NotEmpty(t, adopted.Labels, "the adopted key carries our owner")
 
 	sealer := &fixedKeyAttrsSealer{inner: backend, attrs: keyAttrs}
 	assert.True(t, sealer.CanSeal())

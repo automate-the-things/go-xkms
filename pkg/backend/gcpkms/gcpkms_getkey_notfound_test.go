@@ -105,10 +105,9 @@ func TestBackend_GetKey_RetrievalError(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrKeyRetrievalFailed), "expected errors.Is(err, ErrKeyRetrievalFailed), got %v", err)
 }
 
-// TestBackend_GetKey_MetadataRetrievalError verifies that a metadata-store
-// failure other than storage.ErrNotFound (an I/O error against
-// Config.KeyStorage) is also classified as ErrKeyRetrievalFailed rather
-// than ErrKeyNotFound.
+// TestBackend_GetKey_MetadataRetrievalError verifies that GetKey does not
+// read the metadata store: the owner is the CryptoKey's labels, so a
+// failing Config.KeyStorage neither refuses nor hides the key.
 func TestBackend_GetKey_MetadataRetrievalError(t *testing.T) {
 	mockClient := &MockKMSClient{}
 	config := &Config{
@@ -129,9 +128,7 @@ func TestBackend_GetKey_MetadataRetrievalError(t *testing.T) {
 	}
 
 	_, err = b.GetKey(context.Background(), attrs)
-	require.Error(t, err)
-	assert.False(t, errors.Is(err, backend.ErrKeyNotFound), "a metadata I/O failure must not satisfy errors.Is(err, backend.ErrKeyNotFound), got %v", err)
-	assert.True(t, errors.Is(err, ErrKeyRetrievalFailed), "expected errors.Is(err, ErrKeyRetrievalFailed), got %v", err)
+	require.NoError(t, err, "GetKey must not consult the metadata store")
 }
 
 // failingStorage is a storage.Backend whose Get always fails with a

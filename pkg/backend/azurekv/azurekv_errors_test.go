@@ -58,7 +58,7 @@ func TestGenerateKey(t *testing.T) {
 	if priv != nil {
 		t.Error("GenerateKey() should return nil private key for Azure Key Vault")
 	}
-	if _, exists := mockClient.keys[attrs.CN]; !exists {
+	if _, exists := mockClient.keys[vaultName(attrs)]; !exists {
 		t.Error("GenerateKey() did not create key in mock vault")
 	}
 
@@ -148,7 +148,7 @@ func TestDelete_ClientErrorStillClearsMetadata(t *testing.T) {
 		t.Errorf("Delete() unexpected error = %v", err)
 	}
 
-	exists, err := storage.KeyExists(context.Background(), b.config.KeyStorage, attrs.CN)
+	exists, err := storage.KeyExists(context.Background(), b.config.KeyStorage, vaultName(attrs))
 	if err != nil {
 		t.Fatalf("storage.KeyExists() error = %v", err)
 	}
@@ -173,7 +173,7 @@ func TestDelete_RemoteDeleteFailureKeepsMetadata(t *testing.T) {
 	if err := b.Delete(attrs); err == nil {
 		t.Fatal("Delete() returned nil for a denied Key Vault delete")
 	}
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, vaultName(attrs))
 	if err != nil {
 		t.Fatalf("storage.KeyExists() error = %v", err)
 	}
@@ -198,7 +198,7 @@ func TestDelete_RemoteDeleteFailureKeepsMetadata(t *testing.T) {
 	if err := b.Delete(attrs); err != nil {
 		t.Errorf("Delete() of a key Key Vault no longer has: error = %v", err)
 	}
-	exists, err = storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+	exists, err = storage.KeyExists(ctx, b.config.KeyStorage, vaultName(attrs))
 	if err != nil {
 		t.Fatalf("storage.KeyExists() error = %v", err)
 	}

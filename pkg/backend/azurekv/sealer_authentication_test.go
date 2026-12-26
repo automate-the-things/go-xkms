@@ -172,15 +172,18 @@ func TestUnseal_SealedDataAuthentication(t *testing.T) {
 // context are never reported as sealed-data authentication failures, even
 // when the sealed data handed in would itself fail authentication.
 func TestUnseal_EnvironmentFailuresAreNotAuthentication(t *testing.T) {
+	// want is the error Unseal must carry; nil means the fault itself. A
+	// missing secret is reported by the owner lookup as ErrKeyNotFound.
 	faults := []struct {
 		name  string
 		fault error
+		want  error
 	}{
-		{"vault unavailable", &azcore.ResponseError{StatusCode: http.StatusServiceUnavailable, ErrorCode: "ServiceUnavailable"}},
-		{"throttled", &azcore.ResponseError{StatusCode: http.StatusTooManyRequests, ErrorCode: "Throttled"}},
-		{"forbidden", &azcore.ResponseError{StatusCode: http.StatusForbidden, ErrorCode: "Forbidden"}},
-		{"secret not found", &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "SecretNotFound"}},
-		{"network", errors.New("dial tcp: connection refused")},
+		{"vault unavailable", &azcore.ResponseError{StatusCode: http.StatusServiceUnavailable, ErrorCode: "ServiceUnavailable"}, nil},
+		{"throttled", &azcore.ResponseError{StatusCode: http.StatusTooManyRequests, ErrorCode: "Throttled"}, nil},
+		{"forbidden", &azcore.ResponseError{StatusCode: http.StatusForbidden, ErrorCode: "Forbidden"}, nil},
+		{"secret not found", &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "SecretNotFound"}, backend.ErrKeyNotFound},
+		{"network", errors.New("dial tcp: connection refused"), nil},
 	}
 	for _, tc := range faults {
 		t.Run(tc.name, func(t *testing.T) {
@@ -196,8 +199,12 @@ func TestUnseal_EnvironmentFailuresAreNotAuthentication(t *testing.T) {
 			if errors.Is(err, types.ErrSealedDataAuthentication) {
 				t.Fatalf("environment failure %v reported as sealed-data authentication", err)
 			}
-			if !errors.Is(err, tc.fault) {
-				t.Fatalf("Unseal error %v lost the Key Vault cause", err)
+			want := tc.want
+			if want == nil {
+				want = tc.fault
+			}
+			if !errors.Is(err, want) {
+				t.Fatalf("Unseal error %v does not carry %v", err, want)
 			}
 		})
 	}
@@ -205,7 +212,7 @@ func TestUnseal_EnvironmentFailuresAreNotAuthentication(t *testing.T) {
 	t.Run("key material that is not an AES key", func(t *testing.T) {
 		f := newAzureSealAuthFixture(t)
 		short := base64.StdEncoding.EncodeToString([]byte("five!"))
-		f.secrets.SetSecretValue(f.keyA.CN, &short)
+		f.secrets.SetSecretValue(vaultName(f.keyA), &short)
 
 		_, err := f.backend.Unseal(context.Background(), f.sealed, &types.UnsealOptions{KeyAttributes: f.keyA, AAD: azureSealAuthAAD})
 		if err == nil {

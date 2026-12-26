@@ -71,8 +71,31 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Wrapped{Msg: "failed to generate random key", Err: err}
 	}
 
+	// Create is create-only (go-xkms#3292): a key or a secret already under
+	// the name is refused, whoever owns it. SetSecret has no create-only
+	// form, so the name is first reserved in the metadata store (one record
+	// for a key and a secret of the name), then checked in the vault.
+	if err := b.initClient(ctx); err != nil {
+		return nil, err
+	}
+	// The secret is written through the client that checked the name.
+	// A backend over an injected keys client alone has no secrets client
+	// to check with, so it never writes one.
+	if err := b.secretsCheckable(); err != nil {
+		return nil, err
+	}
+	release, err := b.reserveName(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	if err := b.nameInVault(ctx, attrs); err != nil {
+		release()
+		return nil, err
+	}
+
 	// Store the key as a secret in Azure Key Vault
-	if err := b.storeSymmetricKeySecret(ctx, attrs.CN, keyBytes, attrs); err != nil {
+	if err := b.storeSymmetricKeySecret(ctx, vaultName(attrs), keyBytes, attrs); err != nil {
+		release()
 		return nil, &errs.Wrapped{Msg: "failed to store symmetric key", Err: err}
 	}
 
@@ -83,13 +106,14 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"key_size":  keySize,
 		"symmetric": true,
 	}
+	bindTenant(metadata, attrs.TenantID)
 
 	metadataBytes, err := json.Marshal(metadata)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, vaultName(attrs), metadataBytes); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 
@@ -118,32 +142,144 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	}, nil
 }
 
-// GetSymmetricKey retrieves an existing symmetric key from Azure Key Vault.
+// secretsCheckable refuses a secret write on a backend built over an
+// injected keys client alone: nameInVault has no secrets client to check the
+// name with there, and a secrets client built later to write would append a
+// version to a secret nobody checked (go-xkms#3292).
+func (b *Backend) secretsCheckable() error {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.keysOnly && b.secretsClient == nil {
+		return &errs.Detail{Err: ErrUnsupportedOperation, Detail: "no secrets client checks the name before a secret is written"}
+	}
+	return nil
+}
+
+// nameInVault refuses with ErrKeyAlreadyExists a name the vault already
+// holds as a key or as a secret, whoever owns it, and with ErrKeyNotAdopted
+// one it holds without any go-xkms tag.
+// Only an HTTP 404 means it holds neither: any other failed lookup is
+// ErrKeyRetrievalFailed (go-xkms#3292).
+func (b *Backend) nameInVault(ctx context.Context, attrs *types.KeyAttributes) error {
+	if err := b.initClient(ctx); err != nil {
+		return err
+	}
+	if err := b.checkKeyFree(ctx, attrs); err != nil {
+		return err
+	}
+	// A key and a secret share one name: every create and import, of a
+	// key or a secret, checks both namespaces. A backend over an injected
+	// keys client alone cannot check the secrets namespace, so it refuses
+	// the write rather than take an unchecked name as free (go-xkms#3292).
+	if err := b.secretsCheckable(); err != nil {
+		return err
+	}
+	name, resp, found, err := b.findSecret(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if found {
+		return existsError("secret", name, resp.Tags, attrs)
+	}
+	return nil
+}
+
+// findSecret looks up the secret attrs names: the name with the caller's
+// owner hash, else the bare CN, the name of a secret made before names
+// carried the owner hash or of one AdoptKey tagged under its own name.
+// found is false when neither exists; only an HTTP 404 means a name is
+// absent.
+func (b *Backend) findSecret(ctx context.Context, attrs *types.KeyAttributes) (string, azsecrets.GetSecretResponse, bool, error) {
+	if err := b.initSecretsClient(ctx); err != nil {
+		return "", azsecrets.GetSecretResponse{}, false, err
+	}
+	for _, name := range []string{vaultName(attrs), attrs.CN} {
+		resp, err := b.secretsClient.GetSecret(ctx, name, "", nil)
+		if err == nil {
+			return name, resp, true, nil
+		}
+		if !isNotFound(err) {
+			return name, resp, false, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("failed to look up secret %q", name), Cause: err}
+		}
+	}
+	return "", azsecrets.GetSecretResponse{}, false, nil
+}
+
+// ownedSecret reads the secret attrs names and checks the owner on the
+// secret's own tags, as ownedKey does for a key. found is false when no
+// secret of the name exists.
+func (b *Backend) ownedSecret(ctx context.Context, attrs *types.KeyAttributes) (string, azsecrets.GetSecretResponse, bool, error) {
+	name, resp, found, err := b.findSecret(ctx, attrs)
+	if err != nil || !found {
+		return name, resp, found, err
+	}
+	return name, resp, true, checkOwnerTags("secret", name, resp.Tags, attrs)
+}
+
+// refuseSecretRotation answers a rotation of a symmetric key held by a
+// secret. It is refused before anything is written: Unseal reads the latest
+// secret version, so a new version would make data sealed under the old one
+// unreadable (go-xkms#3292). Only the owner's tenant is told the key exists;
+// a missing secret is ErrKeyNotFound.
+func (b *Backend) refuseSecretRotation(ctx context.Context, attrs *types.KeyAttributes) error {
+	name, _, found, err := b.ownedSecret(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+	}
+	return &errs.Detail{Err: ErrUnsupportedOperation, Detail: fmt.Sprintf("secret %q is not rotated: Unseal reads only the latest secret version, so the version that sealed earlier data could not be resolved", name)}
+}
+
+// noSecretHeld is the error for reading a symmetric key no secret holds:
+// ErrUnsupportedOperation when an oct key of the caller's holds it, the owner
+// check's error when that oct key is not the caller's, else ErrKeyNotFound.
+func (b *Backend) noSecretHeld(ctx context.Context, attrs *types.KeyAttributes) error {
+	if err := b.initClient(ctx); err != nil {
+		return err
+	}
+	name, resp, found, err := b.findKey(ctx, attrs)
+	if err != nil {
+		return err
+	}
+	if !found || !isOctKey(resp.Key) {
+		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+	}
+	if err := checkOwnerTags("key", name, resp.Tags, attrs); err != nil {
+		return err
+	}
+	return &errs.Detail{Err: ErrUnsupportedOperation, Detail: fmt.Sprintf("symmetric key %q is held as an oct key: its material does not leave the vault", name)}
+}
+
+// GetSymmetricKey reads a symmetric key held in a Key Vault secret. One held
+// as an oct key is ErrUnsupportedOperation: its material does not leave the
+// vault.
 func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
 	if attrs == nil {
 		return nil, &errs.Message{Msg: "attributes cannot be nil"}
 	}
 
-	// Check if metadata exists
-	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	// The owner is read from the secret that holds the key, never from a
+	// key or a record (go-xkms#3292).
+	_, resp, found, err := b.ownedSecret(ctx, attrs)
 	if err != nil {
-		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+		return nil, err
 	}
-
-	// Extract metadata
-	var metadata map[string]interface{}
-	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to unmarshal metadata", Err: err}
+	if !found {
+		return nil, b.noSecretHeld(ctx, attrs)
 	}
-
-	keySizeFloat, _ := metadata["key_size"].(float64)
-	keySize := int(keySizeFloat)
-
-	// Retrieve the key from Azure Key Vault secrets
-	keyBytes, err := b.retrieveSymmetricKeySecret(ctx, attrs.CN)
+	// A secret that exists but answered no value is not absent: reporting
+	// it as not found would let a get-or-create caller take the existing
+	// name as a provisioned key it cannot read (go-xkms#3292).
+	if resp.Value == nil {
+		return nil, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("secret %q answered no value", attrs.CN)}
+	}
+	keyBytes, err := base64.StdEncoding.DecodeString(*resp.Value)
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to retrieve symmetric key", Err: err}
+		return nil, &errs.Wrapped{Msg: "failed to decode secret", Err: err}
 	}
+	keySize := len(keyBytes) * 8
 
 	return &azureSymmetricKey{
 		algorithm: string(attrs.SymmetricAlgorithm),
@@ -183,11 +319,36 @@ type SecretsClient interface {
 	GetSecret(ctx context.Context, name string, version string, options *azsecrets.GetSecretOptions) (azsecrets.GetSecretResponse, error)
 }
 
+// secretDeleter is the optional part of a SecretsClient that deletes a
+// secret. Delete of a key held in a secret needs it; a client without it is
+// refused that delete with backend.ErrNotSupported before anything changes.
+type secretDeleter interface {
+	DeleteSecret(ctx context.Context, name string, options *azsecrets.DeleteSecretOptions) (azsecrets.DeleteSecretResponse, error)
+}
+
+// secretTagUpdater is the optional part of a SecretsClient that writes the
+// owner tags on a secret AdoptKey takes under go-xkms; it never changes the
+// secret's value. A client without it is refused that adoption with
+// backend.ErrNotSupported before anything changes.
+type secretTagUpdater interface {
+	UpdateSecretProperties(ctx context.Context, name string, version string, parameters azsecrets.UpdateSecretPropertiesParameters, options *azsecrets.UpdateSecretPropertiesOptions) (azsecrets.UpdateSecretPropertiesResponse, error)
+}
+
+// The secrets client go-xkms builds always deletes secrets and updates
+// their tags.
+var (
+	_ secretDeleter    = (*azsecrets.Client)(nil)
+	_ secretTagUpdater = (*azsecrets.Client)(nil)
+)
+
 // initSecretsClient initializes the Azure Key Vault secrets client if not
 // already initialized. Mirrors initClient's double-checked locking pattern
 // (azurekv.go) so a client injected through NewBackendWithClients is never
 // overwritten and concurrent first callers of
 // GenerateSymmetricKey/GetSymmetricKey converge on a single real client.
+// A backend over injected clients never gets a real one: with no injected
+// secrets client it refuses with ErrUnsupportedOperation, so no call reaches
+// a vault the caller did not name a client for (go-xkms#3292).
 func (b *Backend) initSecretsClient(ctx context.Context) error {
 	// Fast path: check if the secrets client is already initialized with a
 	// read lock.
@@ -204,6 +365,9 @@ func (b *Backend) initSecretsClient(ctx context.Context) error {
 
 	if b.secretsClient != nil {
 		return nil
+	}
+	if b.keysOnly {
+		return &errs.Detail{Err: ErrUnsupportedOperation, Detail: "the backend was built over an injected keys client and has no secrets client"}
 	}
 
 	var client *azsecrets.Client
@@ -241,6 +405,9 @@ func (b *Backend) initSecretsClient(ctx context.Context) error {
 
 // storeSymmetricKeySecret stores a symmetric key as an Azure Key Vault secret
 func (b *Backend) storeSymmetricKeySecret(ctx context.Context, name string, keyData []byte, attrs *types.KeyAttributes) error {
+	if err := b.secretsCheckable(); err != nil {
+		return err
+	}
 	if err := b.initSecretsClient(ctx); err != nil {
 		return err
 	}
@@ -254,11 +421,12 @@ func (b *Backend) storeSymmetricKeySecret(ctx context.Context, name string, keyD
 		SecretAttributes: &azsecrets.SecretAttributes{
 			Enabled: ptrBool(true),
 		},
-		Tags: map[string]*string{
+		// The owner is written on the secret in the call that creates it.
+		Tags: withOwnerTags(map[string]*string{
 			"type":      ptrString("symmetric-key"),
 			"algorithm": ptrString(string(attrs.SymmetricAlgorithm)),
 			"keySize":   ptrString(fmt.Sprintf("%d", attrs.SymmetricAlgorithm.KeySize())),
-		},
+		}, attrs.TenantID),
 	}
 
 	if _, err := b.secretsClient.SetSecret(ctx, name, params, nil); err != nil {
@@ -266,31 +434,6 @@ func (b *Backend) storeSymmetricKeySecret(ctx context.Context, name string, keyD
 	}
 
 	return nil
-}
-
-// retrieveSymmetricKeySecret retrieves a symmetric key from Azure Key Vault secrets
-func (b *Backend) retrieveSymmetricKeySecret(ctx context.Context, name string) ([]byte, error) {
-	if err := b.initSecretsClient(ctx); err != nil {
-		return nil, err
-	}
-
-	// Get the secret
-	resp, err := b.secretsClient.GetSecret(ctx, name, "", nil)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to get secret", Err: err}
-	}
-
-	if resp.Value == nil {
-		return nil, &errs.Message{Msg: "secret value is nil"}
-	}
-
-	// Decode base64
-	keyData, err := base64.StdEncoding.DecodeString(*resp.Value)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to decode secret", Err: err}
-	}
-
-	return keyData, nil
 }
 
 // azureSymmetricKey implements types.SymmetricKey and types.SymmetricEncrypter

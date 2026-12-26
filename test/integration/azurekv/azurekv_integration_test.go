@@ -18,6 +18,7 @@ package integration
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -27,6 +28,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
+	"math"
 	"math/big"
 	"net/http"
 	"os"
@@ -39,6 +41,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
+	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azsecrets"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/azurekv"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -127,32 +130,65 @@ func (t *testKeyVaultClient) GetPublicKey(ctx context.Context, name, version str
 		return nil, &errs.Message{Msg: "key type is nil"}
 	}
 
-	switch *resp.Key.Kty {
+	pub, err := jwkPublicKey(resp.Key)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("key %q version %q", name, version), Err: err}
+	}
+	pubKeyBytes, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to marshal public key", Err: err}
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: pubKeyBytes}), nil
+}
+
+// jwkPublicKey converts the public part of a Key Vault JSON Web Key (RFC
+// 7518 §6.2 for EC, §6.3 for RSA) to a crypto public key.
+func jwkPublicKey(jwk *azkeys.JSONWebKey) (crypto.PublicKey, error) {
+	if jwk == nil || jwk.Kty == nil {
+		return nil, &errs.Message{Msg: "key type is nil"}
+	}
+	switch *jwk.Kty {
 	case azkeys.KeyTypeRSA, azkeys.KeyTypeRSAHSM:
-		// Extract RSA public key from JWK
-		if resp.Key.N == nil || resp.Key.E == nil {
+		if len(jwk.N) == 0 || len(jwk.E) == 0 {
 			return nil, &errs.Message{Msg: "invalid RSA key: missing N or E"}
 		}
-
-		pubKey := &x509.Certificate{}
-		pubKeyBytes, err := x509.MarshalPKIXPublicKey(pubKey.PublicKey)
-		if err != nil {
-			return nil, &errs.Wrapped{Msg: "failed to marshal public key", Err: err}
+		e := new(big.Int).SetBytes(jwk.E)
+		if !e.IsInt64() || e.Int64() < 3 || e.Int64() > math.MaxInt32 {
+			return nil, &errs.Message{Msg: "invalid RSA key: exponent out of range"}
 		}
-
-		pemBlock := &pem.Block{
-			Type:  "PUBLIC KEY",
-			Bytes: pubKeyBytes,
-		}
-
-		return pem.EncodeToMemory(pemBlock), nil
+		return &rsa.PublicKey{N: new(big.Int).SetBytes(jwk.N), E: int(e.Int64())}, nil
 
 	case azkeys.KeyTypeEC, azkeys.KeyTypeECHSM:
-		// For ECDSA, similar approach
-		return nil, &errs.Message{Msg: "ECDSA public key extraction not yet implemented"}
+		if jwk.Crv == nil || len(jwk.X) == 0 || len(jwk.Y) == 0 {
+			return nil, &errs.Message{Msg: "invalid EC key: missing crv, x or y"}
+		}
+		var curve elliptic.Curve
+		switch *jwk.Crv {
+		case azkeys.CurveNameP256:
+			curve = elliptic.P256()
+		case azkeys.CurveNameP384:
+			curve = elliptic.P384()
+		case azkeys.CurveNameP521:
+			curve = elliptic.P521()
+		default:
+			return nil, &errs.Message{Msg: fmt.Sprintf("unsupported curve: %v", *jwk.Crv)}
+		}
+		size := (curve.Params().BitSize + 7) / 8
+		if len(jwk.X) > size || len(jwk.Y) > size {
+			return nil, &errs.Message{Msg: "invalid EC key: coordinate longer than the curve"}
+		}
+		point := make([]byte, 1+2*size)
+		point[0] = 4
+		copy(point[1+size-len(jwk.X):1+size], jwk.X)
+		copy(point[1+2*size-len(jwk.Y):], jwk.Y)
+		pub, err := ecdsa.ParseUncompressedPublicKey(curve, point)
+		if err != nil {
+			return nil, &errs.Wrapped{Msg: "invalid EC key", Err: err}
+		}
+		return pub, nil
 
 	default:
-		return nil, &errs.Message{Msg: fmt.Sprintf("unsupported key type: %v", *resp.Key.Kty)}
+		return nil, &errs.Message{Msg: fmt.Sprintf("unsupported key type: %v", *jwk.Kty)}
 	}
 }
 
@@ -237,7 +273,15 @@ func TestAzureKeyVault(t *testing.T) {
 
 		// Wrap client to match KeyVaultClient interface
 		wrappedClient := &testKeyVaultClient{Client: client}
-		b, err = azurekv.NewBackendWithClient(cfg, wrappedClient)
+		// The secrets client lets the backend check the secrets namespace
+		// that shares each name with the Keys API: a keys-only backend
+		// refuses every create, import and metadata read (go-xkms#3292).
+		secretsClient, err := azsecrets.NewClient(endpoint, cred, &azsecrets.ClientOptions{
+			ClientOptions:                        clientOptions.ClientOptions,
+			DisableChallengeResourceVerification: true,
+		})
+		require.NoError(t, err, "Failed to create Azure Key Vault secrets client")
+		b, err = azurekv.NewBackendWithClients(cfg, wrappedClient, secretsClient)
 		require.NoError(t, err, "Failed to create backend with emulator")
 	} else {
 		// Use mock
@@ -254,7 +298,7 @@ func TestAzureKeyVault(t *testing.T) {
 			CertStorage: certStorage,
 		}
 
-		b, err = azurekv.NewBackendWithClient(cfg, mockClient)
+		b, err = azurekv.NewBackendWithClients(cfg, mockClient, azurekv.NewMockSecretsClient())
 		require.NoError(t, err, "Failed to create backend with mock")
 	}
 
@@ -1228,18 +1272,8 @@ func TestAzureKeyVault(t *testing.T) {
 // testAzureKVSymmetricEncryption tests symmetric encryption and decryption operations for Azure Key Vault
 // Azure Key Vault only supports AES-256-GCM for symmetric encryption
 func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
-	// Skip symmetric encryption tests when using mock client
-	// The mock client only implements the Keys API, not the Secrets API required for symmetric operations
-	if os.Getenv("AZURE_KEYVAULT_URL") == "" {
-		t.Log("Mock client doesn't support Azure Secrets API (required for symmetric keys) - testing capability detection only")
-		// Verify capability correctly reports no symmetric encryption support for mock
-		caps := b.Capabilities()
-		if caps.SupportsSymmetricEncryption() {
-			t.Log("Backend reports symmetric encryption support - would test if Secrets API available")
-		}
-		t.Log("✓ Symmetric encryption test handled correctly for mock client")
-		return
-	}
+	// Symmetric keys live in the Secrets API; the backend is built with a
+	// secrets client on both the live and the mock path, so these run on both.
 
 	// Check if backend supports symmetric encryption
 	caps := b.Capabilities()
@@ -1257,7 +1291,6 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 
 	t.Run("AES-256-GCM-BasicEncryptDecrypt", func(t *testing.T) {
 		// Test basic AES-256-GCM encryption/decryption
-		// Azure Key Vault only supports AES-256-GCM, not AES-128 or AES-192
 		attrs := &types.KeyAttributes{
 			CN:                 "test-azurekv-aes256-gcm-basic",
 			SymmetricAlgorithm: types.SymmetricAES256GCM,
@@ -1276,10 +1309,10 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 		assert.Equal(t, 256, symmetricKey.KeySize())
 		t.Logf("✓ Generated AES-256-GCM symmetric key")
 
-		// Verify that Raw() returns nil (key is not extractable from Azure KV)
-		rawKey, _ := symmetricKey.Raw()
-		assert.Nil(t, rawKey, "Raw key should be nil for Azure Key Vault (keys are not extractable)")
-		t.Logf("✓ Verified key is not extractable (Azure KV security)")
+		// The AES key is held as a Key Vault secret; Raw returns its 32 bytes.
+		rawKey, err := symmetricKey.Raw()
+		require.NoError(t, err)
+		assert.Len(t, rawKey, 32, "Raw key should be the 256-bit AES key held in the Secrets API")
 
 		// Get encrypter
 		encrypter, err := symBackend.SymmetricEncrypter(context.Background(), attrs)
@@ -1459,7 +1492,7 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 
 			decrypted, err := encrypter.Decrypt(encrypted, nil)
 			require.NoError(t, err, "Should decrypt empty plaintext")
-			assert.Equal(t, plaintext, decrypted, "Empty plaintext should round-trip")
+			assert.Empty(t, decrypted, "Empty plaintext should round-trip")
 			t.Logf("✓ Empty plaintext handled correctly")
 		})
 
@@ -1533,8 +1566,8 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 	t.Run("ErrorHandling", func(t *testing.T) {
 		// Test error conditions
 
-		// Test 1: Invalid key size (Azure KV only supports AES-256)
-		t.Run("InvalidKeySize-AES128", func(t *testing.T) {
+		// Test 1: AES-128 and AES-192 keys are generated and used like AES-256
+		t.Run("KeySize-AES128", func(t *testing.T) {
 			attrs := &types.KeyAttributes{
 				CN:                 "test-azurekv-invalid-aes128",
 				SymmetricAlgorithm: types.SymmetricAES128GCM,
@@ -1542,12 +1575,21 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 				StoreType:          backend.STORE_AZUREKV,
 			}
 
-			_, err := symBackend.GenerateSymmetricKey(context.Background(), attrs)
-			assert.Error(t, err, "Should reject AES-128 (Azure KV only supports AES-256)")
-			t.Logf("✓ Correctly rejected unsupported AES-128 key size: %v", err)
+			_ = b.Delete(attrs)
+			key, err := symBackend.GenerateSymmetricKey(context.Background(), attrs)
+			require.NoError(t, err, "AES-128-GCM is a supported symmetric algorithm")
+			assert.Equal(t, 128, key.KeySize())
+			enc, err := symBackend.SymmetricEncrypter(context.Background(), attrs)
+			require.NoError(t, err)
+			sealed, err := enc.Encrypt([]byte("aes-128"), nil)
+			require.NoError(t, err)
+			got, err := enc.Decrypt(sealed, nil)
+			require.NoError(t, err)
+			assert.Equal(t, []byte("aes-128"), got)
+			require.NoError(t, b.Delete(attrs))
 		})
 
-		t.Run("InvalidKeySize-AES192", func(t *testing.T) {
+		t.Run("KeySize-AES192", func(t *testing.T) {
 			attrs := &types.KeyAttributes{
 				CN:                 "test-azurekv-invalid-aes192",
 				SymmetricAlgorithm: types.SymmetricAES192GCM,
@@ -1555,9 +1597,18 @@ func testAzureKVSymmetricEncryption(t *testing.T, b *azurekv.Backend) {
 				StoreType:          backend.STORE_AZUREKV,
 			}
 
-			_, err := symBackend.GenerateSymmetricKey(context.Background(), attrs)
-			assert.Error(t, err, "Should reject AES-192 (Azure KV only supports AES-256)")
-			t.Logf("✓ Correctly rejected unsupported AES-192 key size: %v", err)
+			_ = b.Delete(attrs)
+			key, err := symBackend.GenerateSymmetricKey(context.Background(), attrs)
+			require.NoError(t, err, "AES-192-GCM is a supported symmetric algorithm")
+			assert.Equal(t, 192, key.KeySize())
+			enc, err := symBackend.SymmetricEncrypter(context.Background(), attrs)
+			require.NoError(t, err)
+			sealed, err := enc.Encrypt([]byte("aes-192"), nil)
+			require.NoError(t, err)
+			got, err := enc.Decrypt(sealed, nil)
+			require.NoError(t, err)
+			assert.Equal(t, []byte("aes-192"), got)
+			require.NoError(t, b.Delete(attrs))
 		})
 
 		// Test 2: Get non-existent key

@@ -132,11 +132,11 @@ func TestGetKeyParameters_RejectsUnsupportedSizeAndCurve(t *testing.T) {
 // Key Vault client and checks the created key's public half, so a request for
 // RSA-3072 or P-384 yields exactly that key (go-xkms#1757).
 func TestCreateKey_HonorsRequestedSizeAndCurve(t *testing.T) {
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, NewMockKeyVaultClient())
+	}, NewMockKeyVaultClient(), NewMockSecretsClient())
 	require.NoError(t, err)
 
 	rsaAttrs := &types.KeyAttributes{
@@ -175,22 +175,38 @@ func TestCreateKey_HonorsRequestedSizeAndCurve(t *testing.T) {
 // place.
 func TestCreateKey_UnsupportedSizeNeverReachesKeyVault(t *testing.T) {
 	client := NewMockKeyVaultClient()
-	b, err := NewBackendWithClient(&Config{
+	b, err := NewBackendWithClients(&Config{
 		VaultURL:    "https://test-vault.vault.azure.net/",
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
-	}, client)
+	}, client, NewMockSecretsClient())
 	require.NoError(t, err)
 
-	_, err = b.CreateKey(&types.KeyAttributes{
+	attrs := &types.KeyAttributes{
 		CN:            "rsa-1024",
 		KeyType:       backend.KEY_TYPE_SIGNING,
 		StoreType:     backend.STORE_AZUREKV,
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 1024},
-	})
+	}
+	_, err = b.CreateKey(attrs)
 	require.ErrorIs(t, err, ErrInvalidKeySize)
-	assert.Zero(t, client.CreateKeyCallCount("rsa-1024"))
+	assert.Zero(t, client.CreateKeyCallCount(vaultName(attrs)), "no create under the key's vault name")
+	assert.Zero(t, client.TotalCreateKeyCalls(), "no create under any name")
+
+	// The counter sees a create under the vault name, so the zero above is
+	// not a count kept under a name CreateKey never uses.
+	ok := &types.KeyAttributes{
+		CN:            "rsa-2048",
+		KeyType:       backend.KEY_TYPE_SIGNING,
+		StoreType:     backend.STORE_AZUREKV,
+		KeyAlgorithm:  x509.RSA,
+		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
+	}
+	_, err = b.CreateKey(ok)
+	require.NoError(t, err)
+	assert.Equal(t, 1, client.CreateKeyCallCount(vaultName(ok)))
+	assert.Equal(t, 1, client.TotalCreateKeyCalls())
 }
 
 // TestCapabilities_MatchKeyParameterTables pins that Capabilities advertises

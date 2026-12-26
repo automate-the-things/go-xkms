@@ -2258,16 +2258,29 @@ func TestEnsureSealKey_LoginError(t *testing.T) {
 	assert.Contains(t, err.Error(), "PKCS11 login failed")
 }
 
-// genKeyAlreadyExistsProvider returns ErrKeyAlreadyExists from GenerateSymmetricKey
-// (idempotent case — should not be treated as an error).
+// genKeyAlreadyExistsProvider loses the create race: the key is not there
+// when first read, another start-up makes it before this one's create, and
+// from then on it reads as a usable seal key.
 type genKeyAlreadyExistsProvider struct {
 	nonSealerProvider
+	madeElsewhere bool
 }
 
-func (p *genKeyAlreadyExistsProvider) GetSymmetricKey(_ context.Context, _ *types.KeyAttributes) (types.SymmetricKey, error) {
-	return nil, backend.ErrKeyNotFound
+// racedSealKey is the seal key another start-up made.
+type racedSealKey struct{ bits int }
+
+func (k racedSealKey) Algorithm() string    { return "aes256-gcm" }
+func (k racedSealKey) KeySize() int         { return k.bits }
+func (k racedSealKey) Raw() ([]byte, error) { return nil, backend.ErrNotSupported }
+
+func (p *genKeyAlreadyExistsProvider) GetSymmetricKey(_ context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
+	if !p.madeElsewhere {
+		return nil, backend.ErrKeyNotFound
+	}
+	return racedSealKey{bits: attrs.SymmetricAlgorithm.KeySize()}, nil
 }
 func (p *genKeyAlreadyExistsProvider) GenerateSymmetricKey(_ context.Context, _ *types.KeyAttributes) (types.SymmetricKey, error) {
+	p.madeElsewhere = true
 	return nil, backend.ErrKeyAlreadyExists
 }
 func (p *genKeyAlreadyExistsProvider) SymmetricEncrypter(_ context.Context, _ *types.KeyAttributes) (types.SymmetricEncrypter, error) {
@@ -2277,7 +2290,8 @@ func (p *genKeyAlreadyExistsProvider) SymmetricEncrypter(_ context.Context, _ *t
 var _ types.SymmetricKeyProvider = (*genKeyAlreadyExistsProvider)(nil)
 
 // TestEnsureSealKey_GenerateKeyAlreadyExists verifies that ErrKeyAlreadyExists
-// from GenerateSymmetricKey is treated as success (idempotent provision).
+// from GenerateSymmetricKey is treated as success (idempotent provision) when
+// the key that holds the name reads as a usable seal key (go-xkms#3292).
 func TestEnsureSealKey_GenerateKeyAlreadyExists(t *testing.T) {
 	s := newMinimalServer(t, &config.Config{})
 	prov := &genKeyAlreadyExistsProvider{}

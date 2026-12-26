@@ -81,7 +81,7 @@ func newRotationBackend(t *testing.T, keyID string) (*Backend, *rotationFake) {
 	// rejected, and a new version starts in PENDING_GENERATION.
 	mockClient := &MockKMSClient{
 		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
-			return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN}, nil
+			return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN, Labels: ownerLabels(nil, "")}, nil
 		},
 		ListCryptoKeyVersionsFunc: func(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error) {
 			fake.mu.Lock()
@@ -211,7 +211,7 @@ func TestBackend_Delete_RetainedKeyClassification(t *testing.T) {
 			var calls int
 			client := &MockKMSClient{
 				GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
-					return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN}, nil
+					return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ASYMMETRIC_SIGN, Labels: ownerLabels(nil, "")}, nil
 				},
 				ListCryptoKeyVersionsFunc: func(ctx context.Context, req *kmspb.ListCryptoKeyVersionsRequest, opts ...interface{}) ([]*kmspb.CryptoKeyVersion, error) {
 					calls++
@@ -390,7 +390,7 @@ func TestBackend_ResolvePrimaryVersionName_NoPrimary(t *testing.T) {
 
 	mockClient := &MockKMSClient{
 		GetCryptoKeyFunc: func(ctx context.Context, req *kmspb.GetCryptoKeyRequest, opts ...interface{}) (*kmspb.CryptoKey, error) {
-			return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ENCRYPT_DECRYPT}, nil
+			return &kmspb.CryptoKey{Name: req.Name, Purpose: kmspb.CryptoKey_ENCRYPT_DECRYPT, Labels: ownerLabels(nil, "")}, nil
 		},
 	}
 

@@ -285,7 +285,7 @@ type adoptFailingBackend struct {
 	err    error
 }
 
-func (b *adoptFailingBackend) AdoptKey(context.Context, *types.KeyAttributes) error {
+func (b *adoptFailingBackend) AdoptKey(context.Context, *types.KeyAttributes, crypto.PublicKey) error {
 	if b.adopts {
 		return nil
 	}
@@ -319,13 +319,13 @@ func TestCA_Init_KeyAccessFailureWrapsItsCause(t *testing.T) {
 		"adoption": func(t *testing.T, f *partialFixture) error {
 			attrs := f.keyAttrs(t, partialRootCN)
 			attrs.Custody = types.KeyCustodyModeExternal
-			_, _, err := adoptExternalCAKey(ctx, &adoptFailingBackend{Backend: f.backend, err: cause}, attrs)
+			_, _, err := adoptExternalCAKey(ctx, &adoptFailingBackend{Backend: f.backend, err: cause}, attrs, nil)
 			return err
 		},
 		"adopted key": func(t *testing.T, f *partialFixture) error {
 			attrs := f.keyAttrs(t, partialRootCN)
 			attrs.Custody = types.KeyCustodyModeExternal
-			_, _, err := adoptExternalCAKey(ctx, &adoptFailingBackend{Backend: f.backend, adopts: true, err: cause}, attrs)
+			_, _, err := adoptExternalCAKey(ctx, &adoptFailingBackend{Backend: f.backend, adopts: true, err: cause}, attrs, nil)
 			return err
 		},
 	} {

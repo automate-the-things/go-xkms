@@ -17,7 +17,9 @@ package server
 
 import (
 	"context"
+	"errors"
 
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/frost"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -118,19 +120,19 @@ func (s *Server) ensureFrostSecretSealKey(name string, provider types.KeyProvide
 
 	case "awskms":
 		attrs := frost.SymmetricSecretSealKeyAttributes(types.StoreAWSKMS)
-		return attrs, seal.EnsureSealKey(ctx, seal.StrategyAWSKMS, provider, attrs)
+		return attrs, ensureFrostCloudSealKey(ctx, seal.StrategyAWSKMS, provider, attrs)
 
 	case "gcpkms":
 		attrs := frost.SymmetricSecretSealKeyAttributes(types.StoreGCPKMS)
-		return attrs, seal.EnsureSealKey(ctx, seal.StrategyGCPKMS, provider, attrs)
+		return attrs, ensureFrostCloudSealKey(ctx, seal.StrategyGCPKMS, provider, attrs)
 
 	case "azurekv":
 		attrs := frost.SymmetricSecretSealKeyAttributes(types.StoreAzureKV)
-		return attrs, seal.EnsureSealKey(ctx, seal.StrategyAzureKV, provider, attrs)
+		return attrs, ensureFrostCloudSealKey(ctx, seal.StrategyAzureKV, provider, attrs)
 
 	case "vault":
 		attrs := frost.SymmetricSecretSealKeyAttributes(types.StoreVault)
-		return attrs, seal.EnsureSealKey(ctx, seal.StrategyVault, provider, attrs)
+		return attrs, ensureFrostCloudSealKey(ctx, seal.StrategyVault, provider, attrs)
 
 	case "software":
 		attrs := frost.AsymmetricSecretSealKeyAttributes(types.StoreSoftware)
@@ -147,4 +149,46 @@ func (s *Server) ensureFrostSecretSealKey(name string, provider types.KeyProvide
 		// not an operator config mistake.
 		return nil, &ErrFrostSecretBackendUnavailable{Backend: name}
 	}
+}
+
+// ensureFrostCloudSealKey provisions the FROST wrapping key on a cloud KMS
+// secret backend through seal.EnsureSealKey. A FROST wrapping key made before
+// cloud keys carried their owner exists without one; it is the key this
+// node's own backends.frost.secret_backend names, and the secret shares are
+// sealed under it, so it is adopted at start-up for the system tenant,
+// keeping its name and material (go-xkms#3292). Any other key keeps
+// seal.ErrSealKeyNotAdopted, and nothing is provisioned over it.
+func ensureFrostCloudSealKey(ctx context.Context, id seal.StrategyID, provider types.KeyProvider, attrs *types.KeyAttributes) error {
+	err := seal.EnsureSealKey(ctx, id, provider, attrs)
+	var notAdopted *seal.ErrSealKeyNotAdopted
+	if !errors.As(err, &notAdopted) || !isFrostSealKey(id, attrs) || notAdopted.CN != attrs.CN {
+		return err
+	}
+	adopter, ok := provider.(types.KeyAdopter)
+	if !ok {
+		return err
+	}
+	if adoptErr := adopter.AdoptKey(ctx, attrs, nil); adoptErr != nil {
+		return &errs.Joined{Lead: notAdopted, Detail: "adopting the node's FROST wrapping key at start-up failed", Cause: adoptErr}
+	}
+	symProvider, ok := provider.(types.SymmetricKeyProvider)
+	if !ok {
+		return err
+	}
+	if _, getErr := symProvider.GetSymmetricKey(ctx, attrs); getErr != nil {
+		return &errs.Joined{Lead: notAdopted, Detail: "the adopted FROST wrapping key does not resolve", Cause: getErr}
+	}
+	return nil
+}
+
+// isFrostSealKey reports whether attrs names the system tenant's FROST
+// wrapping key of a cloud seal strategy, the only key
+// ensureFrostCloudSealKey adopts at start-up.
+func isFrostSealKey(id seal.StrategyID, attrs *types.KeyAttributes) bool {
+	if !seal.IsCloudSealStrategy(id) || attrs == nil {
+		return false
+	}
+	want := frost.SymmetricSecretSealKeyAttributes(attrs.StoreType)
+	return attrs.TenantID == "" && attrs.CN == want.CN &&
+		attrs.KeyType == want.KeyType && attrs.SymmetricAlgorithm == want.SymmetricAlgorithm
 }

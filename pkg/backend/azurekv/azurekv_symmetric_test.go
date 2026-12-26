@@ -38,7 +38,7 @@ func testBackend(t *testing.T) (*Backend, *MockKeyVaultClient) {
 		KeyStorage:  storage.New(),
 		CertStorage: storage.New(),
 	}
-	b, err := NewBackendWithClient(config, mockClient)
+	b, err := NewBackendWithClients(config, mockClient, NewMockSecretsClient())
 	if err != nil {
 		t.Fatalf("Failed to create backend: %v", err)
 	}
@@ -319,7 +319,7 @@ func TestGetSymmetricKey_SecretNotFoundInVault(t *testing.T) {
 		t.Fatalf("GenerateSymmetricKey failed: %v", err)
 	}
 
-	secretsClient.DeleteSecretValue(attrs.CN)
+	secretsClient.DeleteSecretValue(vaultName(attrs))
 
 	if _, err := b.GetSymmetricKey(context.Background(), attrs); err == nil {
 		t.Fatal("GetSymmetricKey must fail when the backing secret no longer exists in Key Vault")
@@ -357,7 +357,7 @@ func TestGetSymmetricKey_MalformedSecretData(t *testing.T) {
 				t.Fatalf("GenerateSymmetricKey failed: %v", err)
 			}
 
-			secretsClient.SetSecretValue(attrs.CN, tt.value)
+			secretsClient.SetSecretValue(vaultName(attrs), tt.value)
 
 			if _, err := b.GetSymmetricKey(context.Background(), attrs); err == nil {
 				t.Fatal("GetSymmetricKey must fail on malformed secret data")
