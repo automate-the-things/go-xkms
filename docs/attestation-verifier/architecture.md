@@ -396,9 +396,9 @@ v0.49.0-alpha, which predates the move).
   (`pkg/attestation/appraisal/container.go:74`) applies the same checks to a
   container launch's evidence. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
-  Planned (`docs/plans/2625.md`): the host appraisal, the approval of a
-  launch and the expected register values are served verbs, for a launching
-  node whose Verifier runs on another machine.
+  Planned (`docs/plans/2625.md`): the host appraisal, the registers a set
+  covers and whether a set admits a value on a register are served verbs, for
+  a node whose Verifier runs on another machine.
 - **Launch log.** A host's launch (measurement) log is judged by its own
   chain first: a broken sequence or hash chain is `forged` even when no quote
   verified or the quoted PCR set is refused. A sound log with no verified
@@ -408,9 +408,14 @@ v0.49.0-alpha, which predates the move).
   bank and index, the registers that were replayed and the logged registers
   no quote vouches for. A register in another bank is never reported as
   quoted, and a bank name no TPM holds is not repeated. Planned
-  (`docs/plans/2625.md`): each entry names the tenant that launched and the
-  reference-value set the launch was approved under, inside the measured
-  record, and is judged by that tenant's set.
+  (`docs/plans/2625.md`): the check is one of any log over a register. An
+  entry carries content go-xkms does not read and names the signed set it is
+  checked against, by owner and name. A log that does not replay to its
+  register fails the boot result. Each entry is reported as proven or not and
+  listed or not, with its measured bytes; an entry its set does not list
+  fails no layer of the node and counts in the result of layer `unit`, which
+  the composing host supplies. A composing host adds its own check of the
+  measured bytes to the format registry.
 - **Service layer.** `XKMSService` holds the Appraiser in a subsystem
   (`SetAttestationAppraiser`, `pkg/xkms/servicer_attestation.go:33`). Its
   verbs (`:52`–`:158`) take the tenant from the caller's identity
@@ -569,6 +574,9 @@ covered:
 | `hardware` | `ek-certificate`, `ak-certificate`, `android-key-attestation` | `hardware`, `instance-identity` |
 | `boot` | `quote`, `event-log`, `baseline`, `launch-log` | `instance-identity` (quote), `executables` (event log, baseline, launch log), `configuration` (baseline) |
 | `vm` | the six steps of [vTPM layer appraisal](#vtpm-layer-appraisal) | `hardware` (the host's result), `instance-identity` (steps 2 to 4), `executables` and `configuration` (step 5) |
+
+Planned (`docs/plans/2625.md`): the `boot` layer rests on the log replaying to
+its register, and not on the listing of the log's entries.
 
 Each result carries:
 
