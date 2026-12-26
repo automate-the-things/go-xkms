@@ -156,7 +156,7 @@ var canonicalCapabilities = map[string]capability{
 	"keys.copy":                 {GRPC: "CopyKey", MCP: "xkms.copyKey", REST: "POST /api/v1/keys/copy"},
 	"keys.decrypt":              {GRPC: "Decrypt", MCP: "xkms.decrypt", REST: "POST /api/v1/keys/{id}/decrypt"},
 	"keys.delete":               {GRPC: "DeleteKey", MCP: "xkms.deleteKey", REST: "DELETE /api/v1/keys/{id}"},
-	"keys.derive":               {GRPC: "DeriveKey", MCP: "xkms.deriveKey", REST: ""},
+	"keys.derive":               {GRPC: "DeriveKey", MCP: "xkms.deriveKey", REST: "POST /api/v1/keys/derive"},
 	"keys.deriveECDH":           {GRPC: "DeriveKeyECDH", MCP: "xkms.deriveKeyECDH", REST: "POST /api/v1/keys/derive-ecdh"},
 	"keys.encrypt":              {GRPC: "Encrypt", MCP: "xkms.encrypt", REST: "POST /api/v1/keys/{id}/encrypt"},
 	"keys.encryptAsym":          {GRPC: "EncryptAsym", MCP: "xkms.asymmetricEncrypt", REST: "POST /api/v1/keys/{id}/encrypt-asym"},

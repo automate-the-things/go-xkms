@@ -145,6 +145,7 @@ POST /api/v1/invites/{tenant_id}/{token}/fido2/finish auth=public
 POST /api/v1/invites/{tenant_id}/{token}/piv/activate auth=public
 POST /api/v1/keys auth=permission perm=keys:create
 POST /api/v1/keys/copy auth=permission perm=keys:create
+POST /api/v1/keys/derive auth=permission perm=keys:derive
 POST /api/v1/keys/derive-ecdh auth=permission perm=keys:derive
 POST /api/v1/keys/import auth=permission perm=keys:import
 POST /api/v1/keys/import-params auth=permission perm=keys:import
