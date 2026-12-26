@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"testing"
 
+	gotpm2 "github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
@@ -71,7 +72,14 @@ func TestTPMPolicyClassOf(t *testing.T) {
 		{"duplicate branch name", &tpmpolicy.InvalidBranchError{Branch: "next", Err: tpmpolicy.ErrDuplicateBranch}, ClassInvalidArgument},
 		{"branch without a pcr condition", &tpmpolicy.InvalidBranchError{Err: tpmpolicy.ErrNoPCRCondition}, ClassInvalidArgument},
 		{"refused reference values", &tpmpolicy.ReferenceValuesError{Op: "verify the signed CoRIM", Err: refvalue.ErrSignature}, ClassInvalidArgument},
+		{"stored policy not in its created form", &tpmpolicy.StoredPolicyError{Scope: "acme", Policy: "boot", Err: &tpmpolicy.InvalidBranchError{Branch: "next", Err: &tpmpolicy.DuplicateConditionError{Type: tpmpolicy.ConditionPCR}}}, ClassFailedPrecondition},
+		{"stored policy with two branches of one name", &tpmpolicy.StoredPolicyError{Scope: "acme", Policy: "boot", Err: tpmpolicy.ErrDuplicateBranch}, ClassFailedPrecondition},
 		{"no reference signer", tpmpolicy.ErrNoReferenceSigner, ClassFailedPrecondition},
+		{"lockout", fmt.Errorf("sign: %w", gotpm2.TPMRCLockout), ClassFailedPrecondition},
+		{"nv exhausted", fmt.Errorf("define: %w", pkgtpm2.ErrTPMNVExhausted), ClassResourceExhausted},
+		{"nv space response code", fmt.Errorf("define: %w", gotpm2.TPMRCNVSpace), ClassResourceExhausted},
+		{"unseal under a named policy", &xkms.ErrSealOperation{Operation: "unseal", Err: &pkgtpm2.PolicyBranchesRefusedError{Branches: []error{&pkgtpm2.PolicyPCRMismatchError{Err: gotpm2.TPMRCValue}}}}, ClassFailedPrecondition},
+		{"unseal under the platform policy", &xkms.ErrSealOperation{Operation: "unseal", Err: gotpm2.TPMRCPolicyFail}, ClassFailedPrecondition},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -89,6 +97,23 @@ func TestTPMPolicyClassOf_Unclassified(t *testing.T) {
 	assert.False(t, ok)
 	_, ok = TPMPolicyClassOf(errors.New("unrelated"))
 	assert.False(t, ok)
+}
+
+// TestTPMPolicyClassOf_NotATPMCondition proves a wrong password is not
+// classified as a lockout, nor a refused policy on another operation as a
+// PCR mismatch on unseal.
+func TestTPMPolicyClassOf_NotATPMCondition(t *testing.T) {
+	for name, err := range map[string]error{
+		"wrong password":                    &xkms.ErrSealOperation{Operation: "unseal", Err: gotpm2.TPMRCAuthFail},
+		"seal refused by the policy":        &xkms.ErrSealOperation{Operation: "seal", Err: gotpm2.TPMRCPolicyFail},
+		"key use refused by the policy":     fmt.Errorf("sign: %w", gotpm2.TPMRCPolicyFail),
+		"key use refused by the PCR values": fmt.Errorf("sign: %w", &pkgtpm2.PolicyPCRMismatchError{Err: gotpm2.TPMRCValue}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, ok := TPMPolicyClassOf(err)
+			assert.False(t, ok)
+		})
+	}
 }
 
 // TestAs reports whether an error chain holds a type.

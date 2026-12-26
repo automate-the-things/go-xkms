@@ -47,10 +47,44 @@ the endpoint is unauthenticated (see [`api.md`](api.md)).
   `xkms_certs_total`), refreshed on every create/delete and on the same
   30-second cycle as backend health, so a dashboard can alert on an
   unexpected count change.
-- **Active connections per protocol** (`xkms_active_connections`), covering
-  HTTP, gRPC, and the local Unix socket.
+- **Request totals and durations** for HTTP (`xkms_http_requests_total`,
+  `xkms_http_request_duration_seconds`) and gRPC (`xkms_grpc_requests_total`,
+  `xkms_grpc_request_duration_seconds`), and the **requests in progress**
+  (`xkms_active_connections`). See
+  [Requests and connections by transport](#requests-and-connections-by-transport)
+  for what is counted.
 - **Resource metrics** (goroutines, heap, GC pause, uptime) for basic
   capacity monitoring.
+
+## Requests and connections by transport
+
+The operation metrics (`xkms_operations_total`, `xkms_errors_total`) count an
+operation whichever transport it arrives on. The request metrics depend on the
+transport. On the unified server xkmsd runs:
+
+| Transport | Request total and duration | `xkms_active_connections` |
+|---|---|---|
+| REST, over TCP and HTTP/3: the API and admin routes, the web UIs, CORS preflight requests | yes, `xkms_http_*` | `protocol="http"`: requests in progress |
+| Network gRPC: `KeystoreService` and `AdminService` | yes, `xkms_grpc_*` | `protocol="grpc"`: calls in progress |
+| gRPC over the unix socket | no | no |
+| MCP | no | no |
+| QUIC | no | no |
+
+QUIC and MCP connections are not counted. HTTP/3 requests are counted as HTTP
+requests, not as QUIC connections. `protocol="unix"` counts the open
+connections of the standalone unix server (`pkg/api/unix`), which xkmsd does
+not run; the embeddable sign server (`sdk/go/signserver`) uses it.
+
+Not counted on the unified server either:
+
+- HTTP requests refused before they reach a go-xkms handler: a missing or
+  invalid credential (`401`), a missing permission (`403`), a rate limit, or an
+  unknown path. A rise in refused REST requests does not show in
+  `xkms_http_requests_total`. Refused gRPC calls to the two services above do
+  show, as `Unauthenticated` or `PermissionDenied`.
+- The server's own routes, such as `/health`, and its own gRPC services.
+- The REST form of a gRPC method, `POST /<service>/<method>`, for example
+  `/xkms.v1.KeystoreService/ListBackends`.
 
 ## Useful queries
 
@@ -74,7 +108,7 @@ xkms_backend_healthy == 0
 
 ## Disabling metrics
 
-Set `metrics.enabled: false`, or call `metrics.Disable()` if you are
-embedding xkms as a library (`sdk/go`) and want to silence collection at
-runtime without restarting. Every `Record*`/`Set*` call becomes a true no-op
+Set `metrics.enabled: false`: xkmsd then neither serves the endpoint nor
+collects. Call `metrics.Disable()` if you are embedding xkms as a library
+(`sdk/go`) and want to silence collection at runtime without restarting. Every `Record*`/`Set*` call becomes a true no-op
 while disabled — nothing is buffered and replayed when re-enabled.

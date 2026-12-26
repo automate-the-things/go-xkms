@@ -21,6 +21,13 @@ import (
 // The signing-key service is the default signer of a repository's images.
 var _ ImageRepositorySigners = (*pkgxkms.XKMSService)(nil)
 
+// discardImageLog accepts every image-signed entry and keeps none.
+type discardImageLog struct{}
+
+func (discardImageLog) Append(context.Context, string, []byte) error { return nil }
+
+var _ ImageLogAppender = discardImageLog{}
+
 func TestNewRepositoryImageSigner_RefusesWithoutSigner(t *testing.T) {
 	_, err := NewRepositoryImageSigner(context.Background(), nil, "acme/app", &ImageSignerConfig{})
 	require.ErrorIs(t, err, ErrImageSignerRequired)
@@ -97,14 +104,38 @@ func TestRepositoryImageSigner_SDKOnly(t *testing.T) {
 	require.NoError(t, err)
 	ctx := context.Background()
 
-	_, err = NewRepositoryImageSigner(ctx, signers, "acme/other", &ImageSignerConfig{Certificate: sdkCodeSigningCertificate(t, release.Public()), Registry: registry})
+	_, err = NewRepositoryImageSigner(ctx, signers, "acme/other", &ImageSignerConfig{Certificate: sdkCodeSigningCertificate(t, release.Public()), Registry: registry, Log: discardImageLog{}})
 	require.NoError(t, err, "an unbound repository signs with the release key")
-	_, err = NewRepositoryImageSigner(ctx, signers, "acme/app", &ImageSignerConfig{Certificate: sdkCodeSigningCertificate(t, app.Public()), Registry: registry})
+	_, err = NewRepositoryImageSigner(ctx, signers, "acme/app", &ImageSignerConfig{Certificate: sdkCodeSigningCertificate(t, app.Public()), Registry: registry, Log: discardImageLog{}})
 	require.NoError(t, err, "a named repository signs with its key")
-	_, err = NewRepositoryImageSigner(ctx, signers, "acme/app", &ImageSignerConfig{Certificate: sdkCodeSigningCertificate(t, release.Public()), Registry: registry})
+	_, err = NewRepositoryImageSigner(ctx, signers, "acme/app", &ImageSignerConfig{Certificate: sdkCodeSigningCertificate(t, release.Public()), Registry: registry, Log: discardImageLog{}})
 	require.ErrorIs(t, err, ErrImageKeyMismatch, "a named repository no longer signs with the release key")
 
 	software := sdkRepositorySigners{release: release}
-	_, err = NewRepositoryImageSigner(ctx, software, "acme/other", &ImageSignerConfig{Certificate: sdkCodeSigningCertificate(t, release.Public()), Registry: registry})
+	_, err = NewRepositoryImageSigner(ctx, software, "acme/other", &ImageSignerConfig{Certificate: sdkCodeSigningCertificate(t, release.Public()), Registry: registry, Log: discardImageLog{}})
 	require.ErrorIs(t, err, ErrImageSoftwareKey, "a repository key that is a software key is refused")
+}
+
+// TestNewImageSigner_RefusesMissingLog checks that both SDK constructors
+// refuse a configuration with no transparency log, so no image signature
+// is ever pushed without its image-signed entry.
+func TestNewImageSigner_RefusesMissingLog(t *testing.T) {
+	release, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	registry, err := NewImageRegistryClient(&ImageRegistryOptions{})
+	require.NoError(t, err)
+	certificate := sdkCodeSigningCertificate(t, release.Public())
+
+	signer, err := NewImageSigner(&ImageSignerConfig{Signer: sdkKMSKey{release}, Certificate: certificate, Registry: registry})
+	require.ErrorIs(t, err, ErrImageLogRequired)
+	require.Nil(t, signer)
+
+	signers := sdkRepositorySigners{release: sdkKMSKey{release}}
+	signer, err = NewRepositoryImageSigner(context.Background(), signers, "acme/app", &ImageSignerConfig{Certificate: certificate, Registry: registry})
+	require.ErrorIs(t, err, ErrImageLogRequired)
+	require.Nil(t, signer)
+
+	signer, err = NewImageSigner(&ImageSignerConfig{Signer: sdkKMSKey{release}, Certificate: certificate, Registry: registry, Log: discardImageLog{}})
+	require.NoError(t, err, "the same configuration with a log is accepted")
+	require.NotNil(t, signer)
 }

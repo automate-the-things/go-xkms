@@ -1256,6 +1256,11 @@ func TenantCommands() []CommandDefinition {
 	}
 }
 
+// baseCertThumbprint is the base64url form of 32 bytes of 0xab: the value
+// user bind-cert names, which perTransportNames replaces with a digest unique
+// to the protocol and run.
+const baseCertThumbprint = "Q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s"
+
 // UserCommands returns the user family (cmd/xkmsctl/user.go, user_invite.go).
 // The register -> get -> update -> disable -> enable -> delete chain is
 // per-transport named like the tenant chain (username and email), and each
@@ -1310,7 +1315,7 @@ func UserCommands() []CommandDefinition {
 			return def
 		}(),
 		chain("user-bind-cert", []string{"user", "bind-cert"}, "Bind a client certificate to a user",
-			ArgDefinition{Flag: "thumbprint", Value: "Q6urq6urq6urq6urq6urq6urq6urq6urq6urq6urq6s", Description: "SPKI SHA-256 thumbprint, base64url (32 bytes of 0xab)"},
+			ArgDefinition{Flag: "thumbprint", Value: baseCertThumbprint, Description: "SPKI SHA-256 thumbprint, base64url"},
 			ArgDefinition{Flag: "not-after", Value: "4102444800", Description: "Binding expiry"}),
 		chain("user-delete", []string{"user", "delete"}, "Delete a user"),
 		{
@@ -1528,6 +1533,24 @@ func CACommands() []CommandDefinition {
 				{Flag: "validity", Value: "365", Description: "Validity period in days"},
 				{Flag: "output", Value: "", Description: "Output file for signed certificate PEM"},
 			},
+		},
+		// Sign CSR with the tls-peer profile: one certificate for both ends of
+		// a TLS connection. The runner seeds the request.
+		{
+			Name:           "ca-sign-csr-tls-peer",
+			Category:       CategoryCA,
+			Command:        []string{"ca", "sign-csr"},
+			Description:    "Sign a Certificate Signing Request with the tls-peer profile",
+			RequiresServer: true,
+			RequiredArgs: []ArgDefinition{
+				{Flag: "csr", Value: MatrixWorkDir + "/" + matrixTLSPeerCSRFile, Description: "Path to CSR PEM file"},
+			},
+			OptionalArgs: []ArgDefinition{
+				{Flag: "profile", Value: "tls-peer", Description: "Certificate profile"},
+				{Flag: "validity", Value: "365", Description: "Validity period in days"},
+				{Flag: "output", Value: "", Description: "Output file for signed certificate PEM"},
+			},
+			VerifyStdout: verifyTLSPeerCertificate,
 		},
 		// Revoke - revoke a certificate
 		{

@@ -17,10 +17,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
 
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -171,14 +173,18 @@ func (k *KeyProtection) effectiveMode() KeyProtectionMode {
 }
 
 // resolveSealed loads the cached sealed password blob and unseals it, or on
-// first boot generates a random password, seals it, and caches the blob.
+// first boot generates a random password, seals it, and caches the blob. Only a
+// blob that does not exist means first boot: any other read error is returned
+// and the blob is left as it is, because a new password written over it would
+// make the existing CA keys unreadable.
 func (k *KeyProtection) resolveSealed(ctx context.Context) (types.Password, error) {
 	if k.Sealer == nil || !k.Sealer.CanSeal() {
 		return nil, &ErrSealerUnavailable{Mode: string(k.effectiveMode())}
 	}
 	blobPath := filepath.Join(k.DataDir, caKeySealFile)
 
-	if data, err := os.ReadFile(blobPath); err == nil {
+	data, err := os.ReadFile(blobPath)
+	if err == nil {
 		var sealed types.SealedData
 		if jsonErr := json.Unmarshal(data, &sealed); jsonErr != nil {
 			return nil, &ErrSealBlobCorrupt{Path: blobPath, Err: jsonErr}
@@ -188,6 +194,9 @@ func (k *KeyProtection) resolveSealed(ctx context.Context) (types.Password, erro
 			return nil, unsealErr
 		}
 		return types.NewPassword(plaintext)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, &errs.Wrapped{Msg: "clusterca: read sealed CA key password " + blobPath, Err: err}
 	}
 
 	// First boot: generate a random 32-byte keystore password and seal it.

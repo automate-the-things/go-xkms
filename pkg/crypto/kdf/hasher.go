@@ -18,6 +18,7 @@ import (
 	"crypto/fips140"
 	cryptorand "crypto/rand"
 	"errors"
+	"strconv"
 
 	"github.com/jeremyhahn/go-enclave"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -75,7 +76,8 @@ type PasswordHasher struct {
 
 // NewPasswordHasher creates a new PasswordHasher with the specified version.
 // Both the Argon2 and PBKDF2 adapters are initialised so that DeriveKey can
-// verify hashes produced by any version.
+// verify hashes produced by any version. A HashV1 hasher derives nothing in
+// FIPS mode: its derivations return ErrUnsupportedAlgorithm there.
 func NewPasswordHasher(version HashVersion) (*PasswordHasher, error) {
 	if version != HashV1 && version != HashV2 {
 		return nil, ErrHasherInvalidVersion
@@ -151,9 +153,25 @@ var hashProfiles = map[HashVersion]KDFParams{
 	},
 }
 
+// refusedInFIPSMode returns ErrUnsupportedAlgorithm, with a text that names the
+// record's algorithm and the mode, when this process runs in FIPS mode and
+// profile, which version pins, is not PBKDF2. The other algorithms are not
+// approved, so a record that names one stays as it is and is not derived.
+func refusedInFIPSMode(version HashVersion, profile *KDFParams) error {
+	if profile.Algorithm == AlgorithmPBKDF2 || !fips140.Enabled() {
+		return nil
+	}
+	return &errs.Wrapped{
+		Msg: "kdf: a version " + strconv.Itoa(int(version)) + " password record names " +
+			string(profile.Algorithm) + ", which is refused in FIPS mode",
+		Err: ErrUnsupportedAlgorithm,
+	}
+}
+
 // DeriveKey derives a key from the password and salt using the specified version.
 // This is used for verification: given a stored salt and version, derive the key
-// and compare with the stored hash.
+// and compare with the stored hash. In FIPS mode HashV1 returns
+// ErrUnsupportedAlgorithm and no Argon2 code runs.
 func (h *PasswordHasher) DeriveKey(password, salt []byte, version HashVersion) ([]byte, error) {
 	if len(password) == 0 {
 		return nil, ErrHasherInvalidPassword
@@ -165,6 +183,9 @@ func (h *PasswordHasher) DeriveKey(password, salt []byte, version HashVersion) (
 	profile, ok := hashProfiles[version]
 	if !ok {
 		return nil, ErrHasherInvalidVersion
+	}
+	if err := refusedInFIPSMode(version, &profile); err != nil {
+		return nil, err
 	}
 	profile.Salt = salt
 
@@ -265,6 +286,12 @@ func (h *PasswordHasher) NewKeyParams() (*PasswordKeyParams, error) {
 // when the recorded algorithm or costs differ from the ones the version pins,
 // ErrHasherInvalidVersion for an unknown version, and ErrHasherInvalidSalt
 // for a missing or short salt.
+//
+// In FIPS mode a record that names Argon2id returns ErrUnsupportedAlgorithm: no
+// Argon2 code runs and the record is not changed or converted. That is decided
+// before the password is looked at, so a caller that has no password yet learns
+// from an empty one whether the record can open in this mode at all. Outside
+// FIPS mode a record of either version is derived.
 func (h *PasswordHasher) DeriveKeyFromParams(password []byte, params *PasswordKeyParams) ([]byte, error) {
 	if params == nil {
 		return nil, ErrHasherParamsMismatch
@@ -275,6 +302,10 @@ func (h *PasswordHasher) DeriveKeyFromParams(password []byte, params *PasswordKe
 	}
 	if !pinned.sameDerivation(params) {
 		return nil, ErrHasherParamsMismatch
+	}
+	profile := hashProfiles[params.Version]
+	if err := refusedInFIPSMode(params.Version, &profile); err != nil {
+		return nil, err
 	}
 	return h.DeriveKey(password, params.Salt, params.Version)
 }
