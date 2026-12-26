@@ -323,9 +323,11 @@ func TestAttestationResult_RoundTripKeepsLaunchEntries(t *testing.T) {
 		PolicyExceptions: []appraisal.PolicyException{
 			{Kind: appraisal.PolicyExceptionAllowUnsigned, Grant: "grant-dev", ImageDigest: "sha256:dd"},
 		},
+		LaunchCoverage: appraisal.LaunchCoverageSinceReset,
 	}
 	pbr := AttestationResultToProto(r)
 	assert.Equal(t, "0a1b2c", pbr.GetId())
+	assert.Equal(t, appraisal.LaunchCoverageSinceReset, pbr.GetLaunchCoverage())
 	assert.Len(t, pbr.GetLaunchEntries(), 2)
 	assert.Equal(t, r, AttestationResultFromProto(pbr))
 }

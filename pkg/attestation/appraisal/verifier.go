@@ -411,8 +411,49 @@ type AttestationResult struct {
 
 	// PolicyExceptions are the launches among LaunchEntries the launch
 	// policy admitted only by an exception (an allow-unsigned grant). Like
-	// LaunchEntries they come only from a log that replays.
+	// LaunchEntries they come only from a log that replays. An empty list
+	// proves no exception since boot only when LaunchCoverage is
+	// LaunchCoverageSinceBoot: an empty list alone is not a clean history.
 	PolicyExceptions []PolicyException `json:"policy_exceptions,omitempty"`
+
+	// LaunchCoverage says how much launch history a submitted launch log
+	// proves: empty without a log, else LaunchCoverageUnproven,
+	// LaunchCoverageSinceReset or LaunchCoverageSinceBoot.
+	LaunchCoverage string `json:"launch_coverage,omitempty"`
+}
+
+const (
+	// LaunchCoverageUnproven is a launch log that proves no launch: no
+	// launch register is configured, the quote is not verified, or the
+	// replay did not cover every launch register. LaunchEntries and
+	// PolicyExceptions are unset and say nothing about the launches.
+	LaunchCoverageUnproven = "unproven"
+	// LaunchCoverageSinceReset is a log whose launches are proven on a
+	// register that can be reset during a boot (PCRs 16 to 23): the
+	// launches and exceptions are those since the register's last reset,
+	// and earlier ones may be missing.
+	LaunchCoverageSinceReset = "since-reset"
+	// LaunchCoverageSinceBoot is a log whose launches are proven on
+	// registers only a platform reset clears, replayed from their reset
+	// value: the launches and exceptions are every one since boot.
+	LaunchCoverageSinceBoot = "since-boot"
+)
+
+// lastBootLaunchPCR is the last register only a platform reset clears:
+// above it a process can reset PCRs 16 and 23, and a dynamic launch (DRTM)
+// PCRs 17 to 22, so a replay proves history only since the last reset.
+const lastBootLaunchPCR = 15
+
+// launchCoverage is the coverage of launches proven on registers: since
+// boot only when none can be reset during a boot. ReplayMeasurementLog has
+// already refused a log that does not start each at its reset value.
+func launchCoverage(registers []uint32) string {
+	for _, index := range registers {
+		if index > lastBootLaunchPCR {
+			return LaunchCoverageSinceReset
+		}
+	}
+	return LaunchCoverageSinceBoot
 }
 
 // ResultFormatVersion is the AttestationResult format this code writes.
@@ -561,8 +602,10 @@ func WithTenantEndorsementIntermediates(source TenantEndorsementIntermediates) O
 // launch. AppraiseQuote replays a submitted launch log to each of them: one
 // the log records nothing for, or the quote does not cover, leaves the
 // appraisal absent, so an omitted register never yields launches stated as
-// proven. Without it a submitted log is still replayed but proves no
-// launches (AttestationResult.LaunchEntries and PolicyExceptions stay unset).
+// proven. A register only the submitted log names is not a launch register:
+// the log never adds to this set, and a launch it records on another quoted
+// register leaves every launch unproven. Without this option a submitted log
+// is still replayed but proves no launches (AttestationResult.LaunchEntries and PolicyExceptions stay unset).
 func WithLaunchRegisters(indices ...uint32) Option {
 	return func(a *Appraiser) {
 		registers := slices.Clone(indices)
@@ -626,9 +669,10 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// WithResults records the result of every appraised quote that verified as
-// the latest of its attestation key in results. A result that cannot be
-// recorded fails the appraisal.
+// WithResults keeps every result in results by its identifier, and records
+// the result of an appraised quote that verified as the latest of its
+// attestation key. A result that cannot be kept or recorded fails the
+// appraisal. The store of results must be an AtomicResultStore.
 func WithResults(results *Results) Option {
 	return func(a *Appraiser) {
 		a.results = results
@@ -646,7 +690,10 @@ func WithFormats(formats *format.Registry) Option {
 	}
 }
 
-// NewAppraiser returns an Appraiser over store.
+// NewAppraiser returns an Appraiser over store. A results store without
+// conditional writes (WithResults) is a *ConfigError wrapping
+// ErrResultKeepNotAtomic. A nil format registry (WithFormats) is a
+// *ConfigError.
 func NewAppraiser(store *Store, opts ...Option) (*Appraiser, error) {
 	if store == nil {
 		return nil, &ConfigError{Field: "store", Reason: "is required"}
@@ -657,6 +704,11 @@ func NewAppraiser(store *Store, opts ...Option) (*Appraiser, error) {
 	}
 	if a.formatsSet && a.formats == nil {
 		return nil, &ConfigError{Field: "formats", Reason: "is nil"}
+	}
+	// Every appraisal keeps its result, so a store that cannot is refused
+	// here and not by each appraisal.
+	if a.results != nil && !a.results.keeps() {
+		return nil, &ConfigError{Field: "results", Reason: "store cannot keep a result", Cause: ErrResultKeepNotAtomic}
 	}
 	return a, nil
 }
@@ -1201,8 +1253,12 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 			}
 			result.Checks = append(result.Checks, baseline, replayIMA(req.IMALog, nil, nil).judge(manifest, result))
 		}
+		// A submitted launch log is answered too: a client reads a result
+		// without the launch-log check as one of a server that never read
+		// the log, and would discard this verdict.
 		if host != nil && host.LaunchLog != nil {
 			result.Checks = append(result.Checks, unquotedLaunchLogCheck(host.LaunchLog))
+			result.LaunchCoverage = LaunchCoverageUnproven
 		}
 		finishVerdict(result)
 		return result, nil, nil, nil, nil
@@ -1276,7 +1332,17 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 				launchCheck.Reason += "; no launch register is configured, so the log proves no launch"
 			} else if launchLogFullyReplayed(host, quote.Selected) {
 				result.LaunchEntries, result.PolicyExceptions = provenLaunches(host)
+				result.LaunchCoverage = launchCoverage(host.LaunchPCRs)
+				if result.LaunchCoverage == LaunchCoverageSinceReset {
+					launchCheck.Reason += "; a launch register is resettable, so launches before its last reset are unproven"
+				}
 			}
+		}
+		// A log that proves no launch says so in a field, not only in the
+		// reason: an empty exception list is then never read as a clean
+		// history.
+		if result.LaunchCoverage == "" {
+			result.LaunchCoverage = LaunchCoverageUnproven
 		}
 		result.Checks = append(result.Checks, launchCheck)
 	}
@@ -2347,7 +2413,7 @@ func unquotedLaunchLogCheck(log []MeasurementLogEntry) AppraisalCheck {
 	if err := VerifyMeasurementLog(log); err != nil {
 		return AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalForged, Reason: err.Error()}
 	}
-	return absentCheck(AppraisalCheckLaunchLog, "not evaluated: no verified quote")
+	return absentCheck(AppraisalCheckLaunchLog, reasonLaunchLogNoQuote)
 }
 
 // launchLogScope names the registers a passing launch-log replay proved,
@@ -2435,17 +2501,17 @@ func launchLogFullyReplayed(ev *HostEvidence, selected []int) bool {
 	return true
 }
 
-// withLaunchRegisters adds the Appraiser's launch registers to the ones ev
-// read off its log, so the replay judges each configured register whether
-// or not the submitted log records it. Without configured registers ev
-// keeps only what its log names, and proves no launch.
+// withLaunchRegisters replaces the registers ev read off its log with the
+// Appraiser's launch registers, so the replay judges exactly the configured
+// ones: one the log omits is still judged, and one only the log names is an
+// ordinary register, compared with its signed value and never read as
+// launches. Without configured registers ev keeps only what its log names,
+// and proves no launch.
 func (a *Appraiser) withLaunchRegisters(ev *HostEvidence) *HostEvidence {
 	if ev == nil || len(a.launchRegisters) == 0 {
 		return ev
 	}
-	registers := append(slices.Clone(ev.LaunchPCRs), a.launchRegisters...)
-	slices.Sort(registers)
-	ev.LaunchPCRs = slices.Compact(registers)
+	ev.LaunchPCRs = slices.Clone(a.launchRegisters)
 	ev.launchPCRsFromLog = false
 	return ev
 }
@@ -2504,6 +2570,10 @@ func comparePCRs(proven map[int][]byte, reference map[int][][]byte, provenFirst 
 	}
 	return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil
 }
+
+// reasonLaunchLogNoQuote is the launch-log check's reason when no quote
+// verified: its registers vouch for nothing the log could be replayed to.
+const reasonLaunchLogNoQuote = "not evaluated: no verified quote"
 
 // reasonNothingToCompare is the baseline's reason when the signed reference
 // values and the quote cover only register 10 and the IMA list judges it.

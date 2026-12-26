@@ -277,16 +277,40 @@ func chainDigest(prev []byte, e *MeasurementLogEntry) []byte {
 // must be the reset value (all zero), which is appended as an anchor ahead
 // of the launch. A register that is not at reset, with no log that replays
 // to it, refuses the launch with ErrMeasurementRegisterNotReset before any
-// extend.
+// extend. An entry its own replay would refuse is refused before readBase
+// or extend runs: an unknown bank with a *PCRBankUnavailableError, and a
+// non-canonical digest, a control character in the trust label, or a policy
+// digest or measurement its fields do not produce with a
+// *MeasurementLogError. So is a base that is not a digest of the bank,
+// before extend runs. An extend cannot be undone, and every later replay of
+// the register would fail on it.
 func (l *MeasurementLog) Record(entry MeasurementLogEntry, readBase func() ([]byte, error), extend func() error) (MeasurementLogEntry, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
+	newHash, err := pcrBankHash(entry.Bank)
+	if err != nil {
+		return MeasurementLogEntry{}, err
+	}
+	first := !l.usesRegister(entry.PCR, entry.Bank)
+	entry.Kind = MeasurementLogLaunch
+	entry.Measurement = append([]byte(nil), entry.Measurement...)
+	entry.Sequence = uint64(len(l.entries))
+	if first {
+		entry.Sequence++ // the anchor goes ahead of the launch
+	}
+	if err := checkLaunchEntry(&entry); err != nil {
+		return MeasurementLogEntry{}, err
+	}
+
 	var anchor *MeasurementLogEntry
-	if !l.usesRegister(entry.PCR, entry.Bank) {
+	if first {
 		base, err := readBase()
 		if err != nil {
 			return MeasurementLogEntry{}, err
+		}
+		if len(base) != newHash().Size() {
+			return MeasurementLogEntry{}, &MeasurementLogError{Sequence: entry.Sequence - 1, Reason: "anchor base is not a " + entry.Bank + " digest"}
 		}
 		if !isZeroDigest(base) {
 			return MeasurementLogEntry{}, ErrMeasurementRegisterNotReset
@@ -304,8 +328,6 @@ func (l *MeasurementLog) Record(entry MeasurementLogEntry, readBase func() ([]by
 	if anchor != nil {
 		l.appendLocked(*anchor)
 	}
-	entry.Kind = MeasurementLogLaunch
-	entry.Measurement = append([]byte(nil), entry.Measurement...)
 	return l.appendLocked(entry), nil
 }
 

@@ -1,6 +1,11 @@
 package appraisal
 
-import "testing"
+import (
+	"crypto/sha256"
+	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+)
 
 // newLaunchWorld is a host world whose Appraiser names PCR 16 as its launch
 // register, so a launch log replayed to it proves its launches.
@@ -72,4 +77,82 @@ func TestAppraiseQuote_OmittedLaunchRegisterProvesNoLaunch(t *testing.T) {
 				result.Verified, result.LaunchEntries, result.Checks)
 		}
 	})
+}
+
+// A register only the submitted log names never joins the configured ones:
+// a launch it records there, in a log that replays to the quote, proves no
+// launch, and the event-log replay and the baseline judge that register as
+// any other.
+func TestAppraiseQuote_LogAddsNoLaunchRegister(t *testing.T) {
+	launchOn := func(pcr int, digestByte string) MeasurementLogEntry {
+		e := workloadLaunch(digestByte, "added")
+		policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: pcr, MeasurementBank: "sha256"}
+		e.PCR, e.PolicyDigest = pcr, policy.Digest()
+		e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
+		return e
+	}
+	configured, added := launchOn(16, "01"), launchOn(17, "02")
+	log := chainedLog(t, []MeasurementLogEntry{
+		{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"}, configured,
+		{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 17, Bank: "sha256"}, added,
+	})
+	pcrs := map[uint32][]byte{}
+	for pcr, e := range map[uint32]MeasurementLogEntry{16: configured, 17: added} {
+		h := sha256.Sum256(e.Measurement)
+		pcrs[pcr] = appraisaltest.ExtendSHA256(make([]byte, sha256.Size), h[:])
+	}
+	appraise := func(t *testing.T, registers ...uint32) *AttestationResult {
+		t.Helper()
+		w := newHostWorld(t)
+		WithLaunchRegisters(registers...)(w.app)
+		w.putReferenceValues(t, "launched", pcrs)
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(w.hostEvidence(t, pcrs, "launched"), log))
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		return result
+	}
+
+	if got := appraise(t, 16); got.LaunchEntries != nil || got.PolicyExceptions != nil {
+		t.Fatalf("entries=%+v exceptions=%+v, want none: PCR 17 is not a configured launch register",
+			got.LaunchEntries, got.PolicyExceptions)
+	}
+	// The same evidence proves both launches once both are configured.
+	if got := appraise(t, 16, 17); len(got.LaunchEntries) != 2 {
+		t.Fatalf("entries=%+v, want both launches", got.LaunchEntries)
+	}
+}
+
+// A PCR set no quote can carry is a forged verdict that still answers the
+// submitted launch log: a client reads a result without that check as one
+// of a server that never read the log, and discards it.
+func TestAppraiseQuote_InvalidPCRSetAnswersTheLaunchLog(t *testing.T) {
+	log, _, cumulative := twoIdenticalLaunches(t)
+	w := newLaunchWorld(t)
+	ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative}, "launch-pair")
+	req := launchQuoteRequest(ev, log)
+	req.PCRs = map[uint32][]byte{16: cumulative, 24: cumulative}
+
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if !result.CryptographicFailure || result.Verified {
+		t.Fatalf("verified=%v cryptographic failure=%v, want a forged quote", result.Verified, result.CryptographicFailure)
+	}
+	if got := launchLogCheck(t, result.Checks); got.Outcome != AppraisalAbsent {
+		t.Fatalf("launch-log check %+v, want absent", got)
+	}
+
+	// Without a launch log there is nothing to answer.
+	req.LaunchLog = nil
+	result, err = w.app.AppraiseQuote(w.ctx, w.tenant, req)
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	for _, check := range result.Checks {
+		if check.Name == AppraisalCheckLaunchLog {
+			t.Fatalf("a request without a launch log was answered with %+v", check)
+		}
+	}
 }

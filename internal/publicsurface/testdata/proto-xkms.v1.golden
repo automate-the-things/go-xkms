@@ -113,6 +113,7 @@ field xkms.v1.AttestationResult 19 root_class json=rootClass singular string
 field xkms.v1.AttestationResult 2 cryptographic_failure json=cryptographicFailure singular bool
 field xkms.v1.AttestationResult 20 firmware_stages json=firmwareStages repeated xkms.v1.AttestationStageClaim
 field xkms.v1.AttestationResult 21 boot_stages json=bootStages repeated xkms.v1.AttestationStageClaim
+field xkms.v1.AttestationResult 22 launch_coverage json=launchCoverage singular string
 field xkms.v1.AttestationResult 3 checks json=checks repeated xkms.v1.AttestationAppraisalCheck
 field xkms.v1.AttestationResult 4 reference_values json=referenceValues singular string
 field xkms.v1.AttestationResult 5 manifest_id json=manifestId singular string

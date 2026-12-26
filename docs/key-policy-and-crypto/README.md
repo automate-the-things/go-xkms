@@ -54,7 +54,7 @@ defines their semantics.
 Declared at `xkms.proto:243`–`xkms.proto:346`; the domain is
 `pkg/xkms/servicer_keymgmt.go`. Policies, rotation policies, safety limits,
 status and metadata are one record per key in the `pkg/keypolicy` store, a
-go-qrdb DAO entity (`pkg/keypolicy/store.go:59`).
+go-qrdb DAO entity (`pkg/keypolicy/store.go:58`).
 
 | RPC | Permission | REST | What it does |
 | --- | --- | --- | --- |

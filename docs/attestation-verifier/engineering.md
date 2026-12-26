@@ -248,7 +248,7 @@ Tests:
 | `image.SigningKeyResolver`, `VerifierConfig.SigningKeys` | interface, field | `pkg/image/verifier.go:68`, `:62` |
 
 `sdk/go` re-exports these under an `Attestation` prefix
-(`sdk/go/attestation_appraisal.go:56`–`:170`, `:251`–`:276`), plus
+(`sdk/go/attestation_appraisal.go:56`–`:185`, `:291`–`:315`), plus
 `ImageSigningKeyResolver`, `NewRepositoryImageSigner` and
 `ErrImageSigningKeyMismatch` (`sdk/go/image.go:101`, `:124`, `:192`).
 
@@ -300,7 +300,7 @@ Tests:
 `HostEvidence.AKIntermediates` and `ContainerEvidence.AKIntermediates`
 (`pkg/attestation/appraisal/host.go:39`, `container.go:50`) carry the CA
 certificates between the AK certificate and the endorsed `ak-root`, issuer
-first, without the leaf. `akChainPEM` (`host.go:212`) forwards the leaf, then
+first, without the leaf. `akChainPEM` (`host.go:262`) forwards the leaf, then
 each intermediate, into `AppraiseQuoteRequest.AKCertificatePEM`, so an AK
 issued by an intermediate chains to a root-only endorsement. A nil entry is
 `ErrInvalidAKIntermediate` / `*AKIntermediateError` (`errors.go:91`, `:96`),

@@ -353,14 +353,14 @@ v0.49.0-alpha, which predates the move).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:665`, `:785`,
-  `:864`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:875`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:717`, `:837`,
+  `:916`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:927`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1033`,
-  `:1042`, `:1055`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1067`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1085`,
+  `:1094`, `:1107`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1119`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -379,9 +379,14 @@ v0.49.0-alpha, which predates the move).
   It names the launch entries of the launch log, and those a policy exception
   (an allow-unsigned grant) admitted, only when the log replays to every
   launch register a verified quote vouches for: an altered log yields none.
+  Its launch coverage says how much launch history the log proves:
+  `since-boot`, `since-reset` when a launch register is one of PCRs 16 to
+  23 (a process can reset 16 and 23 during a boot, a dynamic launch 17 to
+  22), or `unproven`; it is unset without a launch log. A log whose anchor
+  is not the register's reset value is `forged`, so it proves nothing.
   An Appraiser with a results store keeps every result under its identifier
   (`Results.Get`), besides the latest result of each attestation key.
-- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:189`)
+- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:193`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to
   `ErrPCRMismatch` when PCRs diverged. It also refuses PCR reads that do not
@@ -447,11 +452,11 @@ certificate chains to.
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
-  (`pkg/attestation/appraisal/verifier.go:176`, `:195`) verifies under that
+  (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:850`), again on
-  appraisal (`verifier.go:1879`, `host.go:162`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2140`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:942`), again on
+  appraisal (`verifier.go:1985`, `host.go:166`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2246`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -499,7 +504,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1027).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1119).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:274) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`

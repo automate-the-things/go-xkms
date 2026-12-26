@@ -292,6 +292,13 @@ func resultIDKey(tenant, id string) (string, error) {
 	return tenant + resultIDSegment + id, nil
 }
 
+// keeps reports whether Keep can keep a result: its store has the
+// conditional writes a kept result needs.
+func (r *Results) keeps() bool {
+	_, ok := r.store.(AtomicResultStore)
+	return ok
+}
+
 // Keep stores result under its own identifier, result.ID, for the tenant.
 // Unlike Record it keeps every result, not the latest per attestation key:
 // an audit record or a relying party reads back the exact result a decision

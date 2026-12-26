@@ -180,11 +180,15 @@ type AuditSink interface {
 }
 
 // Records stores keys' policy records: keypolicy.Store is one.
-// CompareAndPut stores next only while the stored record still equals
-// expected, as one guarded write, and reports swapped false when another
-// writer changed it first. A release is counted through it, so the usage
-// limit it checked and the use it counts are one step across every server
-// sharing the store, not only within one Releaser. Load reads the stored
+//
+// CompareAndPut must be an atomic compare-and-swap of the whole record: it
+// stores next only while every field of the stored record still equals
+// expected, with no other writer in between, and reports swapped false,
+// storing nothing, when another writer changed the record first. It alone
+// keeps a key's usage limit, for releases of one Releaser as for those of
+// every server sharing the store: no lock is held across a release, so with
+// a CompareAndPut that reads and then writes, or compares only part of the
+// record, concurrent releases go past MaxUsageCount. Load reads the stored
 // record, so a release whose audit fails gives its use back to a record
 // another writer changed meanwhile.
 type Records interface {
@@ -228,15 +232,17 @@ type Release struct {
 	Ciphertext []byte
 }
 
-// releaseLockStripes is the number of locks the release decisions of a
-// Releaser are spread over by tenant and key.
+// auditRecordVersion is the format version of an AuditEvent (section 9).
 const auditRecordVersion = 1
 
+// releaseLockStripes is the number of locks a Releaser spreads the policy
+// records of its callers over, by tenant and key.
 const releaseLockStripes = 64
 
-// Releaser decides releases. It is safe for concurrent use: the decisions
-// of one tenant's key are taken one at a time, so a key's usage limit is
-// checked and its use counted as one step.
+// Releaser decides releases. It is safe for concurrent use, also by calls
+// that share a Request.Record: each decides on its own copy of the record,
+// and the guarded write of its use, over the record it decided on, keeps a
+// key's usage limit whichever Releaser or server takes the other release.
 type Releaser struct {
 	registry *format.Registry
 	nonces   Nonces
@@ -247,11 +253,16 @@ type Releaser struct {
 	suites   cryptoagility.Set
 	hashes   cryptoagility.Set
 
+	// locks guard the callers' records, which releases of one key may
+	// share. A lock is held only to copy a record or to count a use on it,
+	// never across a call to the nonce store, the record store or the
+	// audit sink.
 	seed  maphash.Seed
 	locks [releaseLockStripes]sync.Mutex
 }
 
-// lock takes the lock of tenant's key keyID and returns its unlock.
+// lock takes the lock of the callers' records of tenant's key keyID and
+// returns its unlock.
 func (r *Releaser) lock(tenant, keyID string) (unlock func()) {
 	var h maphash.Hash
 	h.SetSeed(r.seed)
@@ -302,9 +313,11 @@ func WithAllowed(suites, hashes cryptoagility.Set) Option {
 
 // NewReleaser returns a Releaser judging formats by registry, consuming
 // nonces from nonces, counting each release through records and recording
-// every decision to audit. The allowed
-// sets default to the contract's defaults for the key release wrap and the
-// evidence binding digest.
+// every decision to audit. The CompareAndPut of records must be an atomic
+// compare-and-swap of the whole record, as Records states: the Releaser has
+// no other guard of a key's usage limit and cannot tell a store that breaks
+// this from one that keeps it. The allowed sets default to the contract's
+// defaults for the key release wrap and the evidence binding digest.
 func NewReleaser(registry *format.Registry, nonces Nonces, records Records, audit AuditSink, opts ...Option) (*Releaser, error) {
 	switch {
 	case registry == nil:
@@ -352,17 +365,17 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 	case len(req.Material) == 0:
 		return nil, ErrNoMaterial
 	}
-	// No other release of this key by this Releaser runs in between the
-	// usage limit checked at step 1 and the use counted; the guarded write
-	// of that use refuses a release whose record another server changed
-	// meanwhile. The lock is one of a fixed set of stripes shared by keys
-	// that hash alike, and the nonce store's Consume and the record
-	// store's CompareAndPut run while it is held, so a slow nonce or record
-	// store also delays the other keys of that stripe. The audit and a
-	// give-back run outside it, so a slow audit sink delays no other key.
-	unlock := r.lock(req.Tenant, req.Record.KeyID)
-	ev, rel, prior, next, err := r.decide(ctx, req)
+	// The decision is taken on a copy of the record as it is now, with no
+	// lock held, so a slow nonce or record store delays no other release.
+	// The nonce is consumed before the use is stored, and the use is stored
+	// before the key leaves; the guarded write that stores it refuses a
+	// release whose record another one, here or on another server, changed
+	// since the copy.
+	callers := req.Record
+	unlock := r.lock(req.Tenant, callers.KeyID)
+	req.Record = callers.Clone()
 	unlock()
+	ev, rel, next, err := r.decide(ctx, req)
 	if err != nil {
 		if aerr := r.audit.RecordRelease(ctx, ev); aerr != nil {
 			return nil, errors.Join(err, &AuditError{Err: aerr})
@@ -377,25 +390,23 @@ func (r *Releaser) ReleaseKey(ctx context.Context, req Request) (*Release, error
 		aerr := &AuditError{Err: err}
 		gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), giveBackTimeout)
 		defer cancel()
-		back := req
-		back.Record = prior
-		if rerr := r.giveBack(gctx, back, next); rerr != nil {
-			return nil, errors.Join(aerr, fmt.Errorf("keyrelease: restore use of key %q: %w", prior.KeyID, rerr))
+		if rerr := r.giveBack(gctx, req, next); rerr != nil {
+			return nil, errors.Join(aerr, fmt.Errorf("keyrelease: restore use of key %q: %w", req.Record.KeyID, rerr))
 		}
 		return nil, aerr
 	}
 	// The caller's record is now the one stored.
-	defer r.lock(req.Tenant, req.Record.KeyID)()
-	req.Record.UseMetered(keypolicy.OpReleaseKey, false, 0, ev.At)
+	defer r.lock(req.Tenant, callers.KeyID)()
+	callers.UseMetered(keypolicy.OpReleaseKey, false, 0, ev.At)
 	return rel, nil
 }
 
 // decide takes the decision of section 7 for req, wraps the release and
-// stores its use, under the lock of req's key. It returns the audit event
-// of the call, with its verdict, and on a release the Release, a copy of
-// the record read before (prior) and the record stored with the use
-// (next). A call that releases nothing returns its error.
-func (r *Releaser) decide(ctx context.Context, req Request) (ev AuditEvent, rel *Release, prior, next *keypolicy.Record, err error) {
+// stores its use. It returns the audit event of the call, with its verdict,
+// and on a release the Release and the record stored with the use (next).
+// req.Record is a copy of the caller's, which decide does not change. A
+// call that releases nothing returns its error.
+func (r *Releaser) decide(ctx context.Context, req Request) (ev AuditEvent, rel *Release, next *keypolicy.Record, err error) {
 	now := r.now()
 	a := req.Appraisal
 	class, _ := r.registry.Class(a.Format())
@@ -406,9 +417,9 @@ func (r *Releaser) decide(ctx context.Context, req Request) (ev AuditEvent, rel 
 		ResultID: a.ResultID(), Format: a.Format(), PlatformClass: class,
 		ReferenceValues: a.ReferenceValues(), At: now,
 	}
-	fail := func(verdict string, err error) (AuditEvent, *Release, *keypolicy.Record, *keypolicy.Record, error) {
+	fail := func(verdict string, err error) (AuditEvent, *Release, *keypolicy.Record, error) {
 		ev.Verdict = verdict
-		return ev, nil, nil, nil, err
+		return ev, nil, nil, err
 	}
 
 	d, err := r.judge(req, now)
@@ -431,7 +442,6 @@ func (r *Releaser) decide(ctx context.Context, req Request) (ev AuditEvent, rel 
 	// with a guarded write of the record the decision read before any key
 	// leaves: a record changed since (a concurrent release that spent the
 	// last use, a disable, a policy change) releases nothing.
-	prior = req.Record.Clone()
 	next = req.Record.Clone()
 	next.UseMetered(keypolicy.OpReleaseKey, false, 0, now)
 	swapped, err := r.records.CompareAndPut(ctx, req.Tenant, req.Record, next)
@@ -446,7 +456,7 @@ func (r *Releaser) decide(ctx context.Context, req Request) (ev AuditEvent, rel 
 		return fail(ErrorName(ErrReleaseNotPermitted), refusal)
 	}
 	ev.Verdict = VerdictReleased
-	return ev, rel, prior, next, nil
+	return ev, rel, next, nil
 }
 
 // giveBackTimeout bounds the give-back of a release whose audit failed.

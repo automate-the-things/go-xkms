@@ -65,4 +65,38 @@ func TestAttestationAppraisalClient_RefusesAResultThatIgnoredTheLaunchLog(t *tes
 	result, err = current.AppraiseAttestationQuote(ctx, withLog)
 	require.NoError(t, err)
 	assert.False(t, result.Verified)
+
+	// A current server's forged-quote verdict that ended before any
+	// launch-log check keeps its classification and its identifier.
+	forged := AttestationAppraisalClient{Client: answeringClient{resp: &pb.AttestationResult{
+		Id: "r1", FormatVersion: 1, CryptographicFailure: true,
+		Checks: []*pb.AttestationAppraisalCheck{{Name: appraisal.AppraisalCheckQuote, Outcome: string(appraisal.AppraisalForged)}},
+	}}}
+	result, err = forged.AppraiseAttestationQuote(ctx, withLog)
+	require.NoError(t, err)
+	assert.True(t, result.CryptographicFailure)
+	assert.Equal(t, "r1", result.ID)
+
+	// Only that verdict is exempt: a format version alone does not say the
+	// server read the log.
+	for name, resp := range map[string]*pb.AttestationResult{
+		"Verified":               {Id: "r1", FormatVersion: 1, Verified: true},
+		"VerifiedByALaterFormat": {Id: "r1", FormatVersion: 2, Verified: true},
+		"NotVerifiedNorForged":   {Id: "r1", FormatVersion: 1},
+		"VerifiedAndForged":      {Id: "r1", FormatVersion: 1, Verified: true, CryptographicFailure: true},
+		"ForgedWithoutAVersion":  {CryptographicFailure: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp.Checks = []*pb.AttestationAppraisalCheck{{Name: appraisal.AppraisalCheckQuote, Outcome: string(appraisal.AppraisalPass)}}
+			c := AttestationAppraisalClient{Client: answeringClient{resp: resp}}
+			result, err := c.AppraiseAttestationQuote(ctx, withLog)
+			require.ErrorIs(t, err, ErrLaunchLogNotAppraised)
+			assert.NotContains(t, err.Error(), "predates", "a current server's result can lack the check too")
+			assert.Nil(t, result)
+
+			result, err = c.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{})
+			require.NoError(t, err, "a quote sent without a log is not affected")
+			assert.Equal(t, resp.GetVerified(), result.Verified)
+		})
+	}
 }

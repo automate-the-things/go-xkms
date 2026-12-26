@@ -334,6 +334,7 @@ func AttestationResultToProto(r *transport.AttestationResult) *pb.AttestationRes
 			Kind: x.Kind, Grant: x.Grant, ImageDigest: x.ImageDigest,
 		})
 	}
+	out.LaunchCoverage = r.LaunchCoverage
 	for _, c := range r.Checks {
 		out.Checks = append(out.Checks, &pb.AttestationAppraisalCheck{
 			Name: c.Name, Outcome: string(c.Outcome), Reason: c.Reason,
@@ -418,6 +419,7 @@ func AttestationResultFromProto(r *pb.AttestationResult) *transport.AttestationR
 			Kind: x.GetKind(), Grant: x.GetGrant(), ImageDigest: x.GetImageDigest(),
 		})
 	}
+	out.LaunchCoverage = r.GetLaunchCoverage()
 	for _, c := range r.GetChecks() {
 		out.Checks = append(out.Checks, appraisal.AppraisalCheck{
 			Name: c.GetName(), Outcome: appraisal.AppraisalOutcome(c.GetOutcome()), Reason: c.GetReason(),
@@ -536,18 +538,32 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	if err != nil {
 		return nil, EvidenceRefusalFromStatus(err)
 	}
-	// A server that predates launch logs drops the field unread and
-	// answers as though none was sent; its result never judged the log.
-	if req.LaunchLog != nil && !judgedLaunchLog(resp) {
+	// A result without a launch-log check never judged the log. A server
+	// that predates launch logs answers so: it drops the field unread.
+	if req.LaunchLog != nil && !judgedLaunchLog(resp) && !forgedBeforeLaunchLog(resp) {
 		return nil, ErrLaunchLogNotAppraised
 	}
 	return AttestationResultFromProto(resp), nil
 }
 
 // ErrLaunchLogNotAppraised is returned when a quote was sent with a launch
-// log and the server's result carries no launch-log check: the server does
-// not read launch logs, so its result proves nothing about the launches.
-var ErrLaunchLogNotAppraised = errors.New("pbconv: the server did not appraise the launch log; it predates launch-log appraisal")
+// log and the server's result carries no launch-log check: such a result
+// proves nothing about the launches, whatever the server's version. Only a
+// forged-quote verdict is returned without that check.
+var ErrLaunchLogNotAppraised = errors.New("pbconv: the server's result carries no launch-log check")
+
+// launchLogResultFormatVersion is the first result format version, the one
+// launch-log appraisal shipped with: a server that writes none predates it.
+const launchLogResultFormatVersion = 1
+
+// forgedBeforeLaunchLog reports whether resp is the verdict on a forged
+// quote from a server that reads launch logs. The first of them ended a
+// forged quote's appraisal before its launch-log check; that verdict trusts
+// nothing, so it keeps its classification and its identifier. No other
+// result is exempt, whatever its format version.
+func forgedBeforeLaunchLog(resp *pb.AttestationResult) bool {
+	return resp.GetFormatVersion() >= launchLogResultFormatVersion && resp.GetCryptographicFailure() && !resp.GetVerified()
+}
 
 // judgedLaunchLog reports whether resp carries the launch-log check every
 // appraisal of a quote sent with a launch log reports.

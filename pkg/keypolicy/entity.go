@@ -13,6 +13,11 @@
 
 package keypolicy
 
+import (
+	"bytes"
+	"encoding/json"
+)
+
 // Entity is the DAO entity of one key's policy record. Name, the record's
 // "{tenant}/{backend}/{keyID}" triple, is its natural key: the entity ID is
 // derived from it, so a record is read and written by name.
@@ -27,5 +32,36 @@ func (e *Entity) EntityID() uint64 { return e.ID }
 
 // SetEntityID sets the entity's unique identifier.
 func (e *Entity) SetEntityID(id uint64) { e.ID = id }
+
+// UnmarshalJSON decodes a stored record. A release condition stored in
+// bytes this build would not write (an old form, another field order, a
+// field this build does not know) keeps them, and encodes back to them
+// while it is unchanged (ReleaseCondition.MarshalJSON).
+func (e *Entity) UnmarshalJSON(data []byte) error {
+	type plain Entity
+	if err := json.Unmarshal(data, (*plain)(e)); err != nil {
+		return err
+	}
+	if e.Policy == nil || e.Policy.Release == nil {
+		return nil
+	}
+	var doc struct {
+		Policy struct {
+			Release json.RawMessage `json:"release"`
+		} `json:"policy"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return err
+	}
+	e.Policy.Release.stored = nil
+	current, err := json.Marshal(e.Policy.Release)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current, doc.Policy.Release) {
+		e.Policy.Release.stored = doc.Policy.Release
+	}
+	return nil
+}
 
 func newEntity() *Entity { return &Entity{} }

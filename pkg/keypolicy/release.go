@@ -17,7 +17,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -74,24 +76,65 @@ type ReleaseCondition struct {
 	VTPMBoundaries []string `json:"vtpm_boundaries,omitempty"`
 
 	// legacyLaunch is the launch_measurements array as it was read when it
-	// was stored in the old {name, digest} form, nil otherwise. While
-	// LaunchMeasurements still holds what it decodes to, the condition
-	// encodes it back as read, so a stored record re-encodes to its stored
-	// bytes and a guarded write of it compares equal.
+	// was stored in the old {name, digest} form, nil otherwise.
 	legacyLaunch json.RawMessage
 
 	// legacyZeroAge reports that max_evidence_age_seconds was read as an
 	// explicit 0, as the store wrote it before the field had omitempty.
-	// While MaxEvidenceAgeSeconds is still 0, the condition encodes it back,
-	// so the stored record re-encodes to its stored bytes.
 	legacyZeroAge bool
+
+	// unknown holds the members the condition was read with that this build
+	// has no field for, by name, nil when there are none. Each may restrict
+	// the release in a way this build cannot check, so the condition
+	// releases nothing. They stay, and are encoded, when another field
+	// changes: only a new condition without them drops the restriction.
+	unknown map[string]json.RawMessage
+
+	// stored is the condition's JSON as it was read, for a condition in an
+	// old form or read from the store in bytes this build would not write,
+	// nil otherwise. While the condition still holds what it decodes to, it
+	// encodes back to this JSON, so a guarded write of a stored record
+	// compares equal to it. json.Marshal compacts the JSON and escapes <, >
+	// and & in it: a record stored with whitespace or with one of those
+	// raw does not compare equal, and a guarded write of it is refused.
+	stored json.RawMessage
+}
+
+// releaseConditionFields are the JSON names of the condition's fields.
+var releaseConditionFields = func() []string {
+	var names []string
+	for f := range reflect.TypeFor[ReleaseCondition]().Fields() {
+		if f.IsExported() {
+			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+			names = append(names, name)
+		}
+	}
+	return names
+}()
+
+// unknownMembers returns the members of the condition document data that
+// name none of its fields, comparing names as encoding/json does, without
+// regard to case. It returns nil when there are none.
+func unknownMembers(data []byte) (map[string]json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return nil, err
+	}
+	maps.DeleteFunc(members, func(name string, _ json.RawMessage) bool {
+		return slices.ContainsFunc(releaseConditionFields, func(f string) bool { return strings.EqualFold(f, name) })
+	})
+	if len(members) == 0 {
+		return nil, nil
+	}
+	return members, nil
 }
 
 // UnmarshalJSON decodes a condition with its launch measurements in either
 // stored form: the bare base64 digests written now, or the {name, digest}
 // objects written before, whose digests it keeps. A policy record stored in
 // the old form still loads. The old form required unique names, not unique
-// digests, so a digest it names twice is kept once.
+// digests, so a digest it names twice is kept once. A member this build has
+// no field for is kept too, and Validate refuses the condition for it.
 func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 	type plain ReleaseCondition
 	var doc struct {
@@ -112,48 +155,93 @@ func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 	if err != nil {
 		return err
 	}
-	c.LaunchMeasurements, c.legacyLaunch = digests, nil
+	unknown, err := unknownMembers(data)
+	if err != nil {
+		return err
+	}
+	c.LaunchMeasurements, c.legacyLaunch, c.unknown, c.stored = digests, nil, unknown, nil
 	if legacy {
 		c.legacyLaunch = slices.Clone(doc.LaunchMeasurements)
+	}
+	if legacy || c.legacyZeroAge {
+		c.stored = slices.Clone(data)
 	}
 	return nil
 }
 
-// MarshalJSON encodes the condition with its launch measurements as bare
-// base64 digests, except a condition read in the old form whose launch
-// measurements are unchanged: those are encoded as they were read. A
-// condition read with an explicit zero evidence age, still zero, encodes
-// it back.
+// MarshalJSON encodes a condition that keeps its stored bytes as those
+// bytes while it is unchanged, and any other in the current form, its
+// launch measurements as bare base64 digests. A changed condition that
+// still holds the launch measurements of the old form, the explicit zero
+// evidence age or members this build does not know encodes those as they
+// were read: each releases nothing, and must not read back as a condition
+// that does.
 func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
+	if c.unchanged() {
+		return slices.Clone(c.stored), nil
+	}
+	enc, err := c.marshalFields()
+	if err != nil || len(c.unknown) == 0 {
+		return enc, err
+	}
+	unknown, err := json.Marshal(c.unknown)
+	if err != nil {
+		return nil, err
+	}
+	return joinObjects(enc, unknown), nil
+}
+
+// joinObjects returns one JSON object with the members of a followed by
+// those of b, two objects json.Marshal encoded with no member in common.
+func joinObjects(a, b []byte) []byte {
+	members := [][]byte{a[1 : len(a)-1], b[1 : len(b)-1]}
+	members = slices.DeleteFunc(members, func(m []byte) bool { return len(m) == 0 })
+	return slices.Concat([]byte{'{'}, bytes.Join(members, []byte{','}), []byte{'}'})
+}
+
+// marshalFields encodes the condition's fields, without its unknown members.
+func (c ReleaseCondition) marshalFields() ([]byte, error) {
 	type plain ReleaseCondition
-	p := plain(c)
-	zeroAge := c.legacyZeroAge && c.MaxEvidenceAgeSeconds == 0
-	if zeroAge {
-		p.MaxEvidenceAgeSeconds = 1 // a placeholder the stored 0 replaces
+	oldLaunch, zeroAge := c.legacyLaunchUnchanged(), c.legacyZeroAge && c.MaxEvidenceAgeSeconds == 0
+	if !oldLaunch && !zeroAge {
+		return json.Marshal(plain(c))
 	}
-	enc, err := json.Marshal(p)
-	if err != nil {
-		return nil, err
+	doc := struct {
+		plain
+		LaunchMeasurements    any    `json:"launch_measurements,omitempty"`
+		MaxEvidenceAgeSeconds *int64 `json:"max_evidence_age_seconds,omitempty"`
+	}{plain: plain(c)}
+	if oldLaunch {
+		doc.LaunchMeasurements = c.legacyLaunch
+	} else if len(c.LaunchMeasurements) > 0 {
+		doc.LaunchMeasurements = c.LaunchMeasurements
 	}
-	if zeroAge {
-		// The field is the last that can hold this text: min_tcb, the only
-		// earlier object, precedes it, and later fields are strings.
-		key := []byte(`"max_evidence_age_seconds":1`)
-		if i := bytes.LastIndex(enc, key); i >= 0 {
-			enc[i+len(key)-1] = '0'
-		}
+	if zeroAge || c.MaxEvidenceAgeSeconds != 0 {
+		doc.MaxEvidenceAgeSeconds = &c.MaxEvidenceAgeSeconds
 	}
-	if !c.legacyLaunchUnchanged() {
-		// A list read in the current form, or changed since it was read
-		// in the old one, is written in the current form.
-		return enc, nil
+	return json.Marshal(doc)
+}
+
+// unchanged reports whether the condition has its stored bytes and still
+// holds what they decode to.
+func (c ReleaseCondition) unchanged() bool {
+	if c.stored == nil {
+		return false
 	}
-	current, err := json.Marshal(c.LaunchMeasurements)
-	if err != nil {
-		return nil, err
+	var read ReleaseCondition
+	return json.Unmarshal(c.stored, &read) == nil && c.equal(&read)
+}
+
+// equal reports whether c and o are the same condition, in the same stored
+// form of its launch measurements and evidence age and with the same
+// unknown members; the bytes either was read from do not count.
+func (c *ReleaseCondition) equal(o *ReleaseCondition) bool {
+	if c == nil || o == nil {
+		return c == o
 	}
-	key := `"launch_measurements":`
-	return bytes.Replace(enc, []byte(key+string(current)), []byte(key+string(c.legacyLaunch)), 1), nil
+	a, b := *c, *o
+	a.stored, b.stored = nil, nil
+	return reflect.DeepEqual(a, b)
 }
 
 // legacyLaunchUnchanged reports whether the condition was read with launch
@@ -271,7 +359,8 @@ func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
 }
 
 // Validate reports an *InvalidReleaseConditionError when the condition
-// could not admit any evidence safely: it is nil, names no platform class or
+// could not admit any evidence safely: it is nil, was read with a field this
+// build does not know and so cannot check, names no platform class or
 // reference values, has a negative maximum age, carries an empty or
 // repeated launch measurement, a TCB floor for a class it does not admit
 // or with an unnamed or no component, names an unknown root class or vTPM
@@ -281,6 +370,9 @@ func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
 func (c *ReleaseCondition) Validate() error {
 	if c == nil {
 		return &InvalidReleaseConditionError{Reason: "no release condition"}
+	}
+	if len(c.unknown) > 0 {
+		return &InvalidReleaseConditionError{Reason: fmt.Sprintf("unknown field %q", slices.Sorted(maps.Keys(c.unknown))[0])}
 	}
 	if reason := validNames("platform class", c.PlatformClasses); reason != "" {
 		return &InvalidReleaseConditionError{Reason: reason}
