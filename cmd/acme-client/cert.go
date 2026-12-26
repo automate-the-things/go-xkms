@@ -138,7 +138,7 @@ Examples:
 		}
 
 		name := args[0]
-		info, err := svc.Certificates().Show(name)
+		info, err := svc.Certificates().Show(cmd.Context(), name)
 		if err != nil {
 			// Fall back to showing the spec if the cert has not been issued yet.
 			specs := svc.Certificates().List("")

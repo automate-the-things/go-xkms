@@ -46,7 +46,7 @@ type DeviceManager interface {
 	List(accountFilter string) map[string]*DeviceSpec
 
 	// Show returns metadata about a managed device.
-	Show(name string) (*ManagedDeviceInfo, error)
+	Show(ctx context.Context, name string) (*ManagedDeviceInfo, error)
 }
 
 // DeviceEnrollResult holds the outcome of a device enrollment.
@@ -209,7 +209,7 @@ func (dm *deviceManager) List(accountFilter string) map[string]*DeviceSpec {
 }
 
 // Show returns metadata about a managed device.
-func (dm *deviceManager) Show(name string) (*ManagedDeviceInfo, error) {
+func (dm *deviceManager) Show(_ context.Context, name string) (*ManagedDeviceInfo, error) {
 	val, ok := dm.managed.Load(name)
 	if !ok {
 		if _, specExists := dm.config.Devices[name]; specExists {

@@ -53,7 +53,7 @@ type CertificateManager interface {
 	List(accountFilter string) map[string]*CertificateSpec
 
 	// Show returns metadata about a managed certificate.
-	Show(name string) (*ManagedCertInfo, error)
+	Show(ctx context.Context, name string) (*ManagedCertInfo, error)
 }
 
 // CertResult holds the outcome of a certificate request or renewal.
@@ -352,7 +352,7 @@ func (cm *certificateManager) List(accountFilter string) map[string]*Certificate
 }
 
 // Show returns metadata about a managed certificate.
-func (cm *certificateManager) Show(name string) (*ManagedCertInfo, error) {
+func (cm *certificateManager) Show(_ context.Context, name string) (*ManagedCertInfo, error) {
 	val, ok := cm.managed.Load(name)
 	if !ok {
 		return nil, ErrCertSpecNotFound{Name: name}

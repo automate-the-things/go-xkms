@@ -381,7 +381,7 @@ func TestDeploy_DeployerSuccess(t *testing.T) {
 	require.NoError(t, err)
 
 	// Deployed cert should have a DeployedAt timestamp.
-	info, err := cm.Show("web")
+	info, err := cm.Show(context.Background(), "web")
 	require.NoError(t, err)
 	assert.NotNil(t, info.DeployedAt)
 }

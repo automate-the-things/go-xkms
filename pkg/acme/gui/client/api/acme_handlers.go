@@ -314,7 +314,7 @@ type certInfoResponse struct {
 func (h *handlers) getCertificate(w http.ResponseWriter, r *http.Request) {
 	name := mux.Vars(r)["name"]
 
-	info, err := h.service.Certificates().Show(name)
+	info, err := h.service.Certificates().Show(r.Context(), name)
 	if err != nil {
 		// Fall back to returning the spec if the cert is not yet managed.
 		specs := h.service.Certificates().List("")

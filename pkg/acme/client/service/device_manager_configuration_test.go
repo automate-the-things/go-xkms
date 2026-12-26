@@ -96,7 +96,7 @@ func TestDeviceManager_Enroll_DownloadsTheDeviceConfiguration(t *testing.T) {
 	require.NotNil(t, result.IDevIDCertificate)
 	require.Equal(t, template, result.DeviceConfiguration)
 
-	info, err := dm.Show("dev1")
+	info, err := dm.Show(context.Background(), "dev1")
 	require.NoError(t, err)
 	require.Equal(t, template, info.Enrollment.DeviceConfiguration)
 }
@@ -118,7 +118,7 @@ func TestDeviceManager_Enroll_NoDeviceConfigurationIssuesNothing(t *testing.T) {
 	var noCfg *client.NoDeviceConfigurationError
 	require.True(t, errors.As(err, &noCfg), "want *client.NoDeviceConfigurationError, got %v", err)
 
-	_, err = dm.Show("dev1")
+	_, err = dm.Show(context.Background(), "dev1")
 	var notEnrolled ErrDeviceNotEnrolled
 	require.True(t, errors.As(err, &notEnrolled), "want ErrDeviceNotEnrolled, got %v", err)
 }
@@ -154,7 +154,7 @@ func TestDeviceManager_Enroll_DownloadFailureKeepsTheCertificates(t *testing.T) 
 	require.NotNil(t, result.IDevIDCertificate)
 	require.Nil(t, result.DeviceConfiguration)
 
-	info, err := dm.Show("dev1")
+	info, err := dm.Show(context.Background(), "dev1")
 	require.NoError(t, err)
 	require.NotNil(t, info.EnrolledAt)
 }

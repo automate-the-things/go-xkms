@@ -130,7 +130,7 @@ func (ro *RenewalOrchestrator) CheckAndRenew(ctx context.Context) []RenewalResul
 			continue
 		}
 
-		info, err := ro.certificates.Show(name)
+		info, err := ro.certificates.Show(ctx, name)
 		if err != nil {
 			// Certificate not yet managed; attempt initial request via renewal.
 			ro.logger.InfoContext(ctx, "certificate not yet managed, renewing",
