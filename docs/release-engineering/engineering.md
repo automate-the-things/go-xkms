@@ -24,12 +24,18 @@ lacks), `verify-complete VERSION` (go-xkms#1026: `verify` plus a required
 `checksums.txt` and a check for any asset the matrix does NOT expect —
 `create-checksums` runs plain `verify` because it runs *before*
 `checksums.txt` exists; the workflow's final `verify-release-assets` job runs
-`verify-complete` because by then it must exist too), `download DIR [GLOB]`,
+`verify-complete` because by then it must exist too), `verify-images VERSION
+IMAGE...` (go-xkms#3601: exit 1 naming each container image, or platform of
+linux/amd64 and linux/arm64, the registry lacks at that version; see
+[user.md](user.md)), `download DIR [GLOB]`,
 and `upload FILE...`, which is idempotent: an asset present with the same
 SHA-256 is left alone, one with a different digest is replaced, one that is
 absent is added. It reads `RELEASE_API`, `RELEASE_REPO`, `RELEASE_TAG` and
 `RELEASE_TOKEN` from the environment, and `DRY_RUN=1` makes `upload` print its
-decisions without changing anything. No other setting exists: the forge and
+decisions without changing anything. `verify-images` needs none of these; it
+runs `docker buildx imagetools inspect --raw` with the caller's registry login,
+and `PER_PUSH=true` only adds `per_push=true` to the repair command it prints.
+No other setting exists: the forge and
 the upload root are derived from `RELEASE_API` (the root
 `https://api.github.com` is GitHub, uploading to `https://uploads.github.com`;
 any other root is a Gitea, uploading under `RELEASE_API`).
@@ -363,7 +369,12 @@ script uses and asserts the whole decision table: `expected` is the matrix,
 requires `checksums.txt` and names any asset the matrix does not expect,
 `download` honours the glob, and `upload` skips an identical asset, replaces
 a differing one (DELETE then POST) and adds an absent one, with the requests
-the stub recorded as the evidence.
+the stub recorded as the evidence. `verify-images` runs against a stand-in
+`docker` first on `PATH`: both images present, an image missing, a platform
+missing, a registry error, a timeout, and answers that are not an image index.
+`internal/buildgates/release_images_test.go` requires the workflow step, that
+its job waits for both image builds and runs when one failed, and that both
+builds push exactly the platforms the script expects.
 
 `retry.test.sh` drives `scripts/retry.sh` against a fake command that fails a
 fixed number of times before succeeding (`--backoff 0` throughout, so the
