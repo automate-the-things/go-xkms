@@ -81,6 +81,13 @@ fi
 tar -xzf "${archive}" -C "${work}"
 src="${work}/SoftHSMv2-${SOFTHSM_VERSION}"
 cd "${src}"
+# Release image builds use a random staging directory. Map it out of compiled
+# source references so it cannot affect the stripped shared library.
+if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
+    CFLAGS="${CFLAGS:--g -O2} -ffile-prefix-map=${work}=/usr/src"
+    CXXFLAGS="${CXXFLAGS:--g -O2} -ffile-prefix-map=${work}=/usr/src"
+    export CFLAGS CXXFLAGS
+fi
 sh autogen.sh
 ./configure \
 	--prefix="${prefix}" \

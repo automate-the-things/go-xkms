@@ -7,8 +7,8 @@
 
 # Version management
 VERSION := $(shell cat VERSION 2>/dev/null || echo "0.0.1-alpha")
-GIT_COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null || echo "unknown")
-BUILD_DATE := $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
+GIT_COMMIT := $(shell git rev-parse HEAD 2>/dev/null || echo "unknown")
+BUILD_DATE := $(shell TZ=UTC git log -1 --format=%cd --date=format-local:"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || echo "unknown")
 LDFLAGS := -X main.Version=$(VERSION) \
            -X github.com/jeremyhahn/go-xkms/pkg/xkms.buildVersion=$(VERSION) \
            -X main.GitCommit=$(GIT_COMMIT) \
@@ -173,7 +173,7 @@ CLI_TAGS := $(filter-out pkcs11,$(BUILD_TAGS)) gms_pure_go
 GO_MOD_VERSION := $(shell awk '/^go [0-9]/{print $$2; exit}' go.mod)
 export GOTOOLCHAIN ?= go$(GO_MOD_VERSION)
 GO := go
-GOBUILD := $(GO) build -buildvcs=false $(TAG_FLAGS) -ldflags "$(LDFLAGS)"
+GOBUILD := $(GO) build -trimpath -buildvcs=false $(TAG_FLAGS) -ldflags "$(LDFLAGS)"
 GOCLEAN := $(GO) clean
 GOTEST := $(GO) test $(TAG_FLAGS)
 GOGET := $(GO) get
@@ -931,10 +931,26 @@ test:
 	@$(MAKE) --no-print-directory test-web
 	@echo "$(GREEN)$(BOLD)✓ All unit tests passed (shell + Go + web)!$(RESET)"
 
+.PHONY: test-release-sdk
+## test-release-sdk: Pack and compare the SDK using the pinned Node and npm
+test-release-sdk:
+	@bash scripts/release-sdk-pack_test.sh
+
+.PHONY: test-release-build
+## test-release-build: Build and compare the native FIPS release binaries
+test-release-build:
+	@bash scripts/release-build_test.sh
+
 .PHONY: test-release-module-sbom
 ## test-release-module-sbom: Test CycloneDX generation from a resolved Go module graph
 test-release-module-sbom:
 	@python3 test/scripts/release-module-sbom.test.py
+
+.PHONY: test-release-images
+## test-release-images: Compare OCI archives, check their embedded release binaries and scan each platform
+test-release-images:
+	@bash scripts/repro-compare-images_test.sh
+	@bash scripts/release-image-scan_test.sh
 
 .PHONY: test-release-image-sbom
 ## test-release-image-sbom: Test CycloneDX collection for published image manifests
@@ -954,6 +970,10 @@ test-scripts:
 	@bash test/scripts/release-tag.test.sh
 	@bash test/scripts/release-on-push.test.sh
 	@bash test/scripts/release-assets.test.sh
+	@bash scripts/repro-compare_test.sh
+	@bash scripts/repro-collect_test.sh
+	@bash scripts/release-apt-sources_test.sh
+	@$(MAKE) test-release-images
 	@$(MAKE) test-release-module-sbom
 	@$(MAKE) test-release-image-sbom
 	@bash test/scripts/changelog-assemble.test.sh

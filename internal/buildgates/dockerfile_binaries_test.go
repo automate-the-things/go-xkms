@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -267,5 +268,77 @@ CMD ["--port", "9443"]
 	}
 	if !strings.HasPrefix(problems[0], "Dockerfile.x:2:") {
 		t.Errorf("first problem not at the RUN line: %s", problems[0])
+	}
+}
+
+// snapshotFiles are the files that point apt at the commit-time snapshot.
+var snapshotFiles = []string{"/etc/apt/sources.list.d/release-snapshot.sources", "/etc/apt/apt.conf.d/99release-snapshot"}
+
+// snapshotSourceProblems reports each way the last stage of a Dockerfile would
+// leave the snapshot's package sources in the published image.
+func snapshotSourceProblems(df string) []string {
+	const script = "release-apt-sources.sh"
+	lines := logicalDockerLines(df)
+	stage := 0
+	for i, l := range lines {
+		if keyword, _ := instruction(l); keyword == "FROM" {
+			stage = i
+		}
+	}
+	var problems []string
+	uses := 0
+	for _, l := range lines[stage:] {
+		keyword, rest := instruction(l)
+		if !strings.Contains(rest, "release-snapshot") && !strings.Contains(rest, script) {
+			continue
+		}
+		if keyword != "RUN" {
+			problems = append(problems, fmt.Sprintf("line %d: %s puts %s in a layer", l.n, keyword, script))
+			continue
+		}
+		uses++
+		if !strings.Contains(rest, "--mount=type=bind,source=scripts/"+script+",target=/tmp/"+script+" ") {
+			problems = append(problems, fmt.Sprintf("line %d: %s is not a bind mount", l.n, script))
+		}
+		commands := strings.Split(rest, "&&")
+		last := strings.Fields(commands[len(commands)-1])
+		for _, file := range snapshotFiles {
+			if !strings.Contains(rest, "> "+file) {
+				problems = append(problems, fmt.Sprintf("line %d: does not write %s", l.n, file))
+			}
+			if len(last) == 0 || last[0] != "rm" || !slices.Contains(last, file) {
+				problems = append(problems, fmt.Sprintf("line %d: does not end by removing %s", l.n, file))
+			}
+		}
+	}
+	if uses != 1 {
+		problems = append(problems, fmt.Sprintf("%d RUN steps use the snapshot, want 1", uses))
+	}
+	return problems
+}
+
+// TestPublishedImagesKeepTheBaseImagesPackageSources: the snapshot selects the
+// packages of the build. In the published image it would hold back every later
+// security update.
+func TestPublishedImagesKeepTheBaseImagesPackageSources(t *testing.T) {
+	for _, rel := range []string{"Dockerfile.release", "Dockerfile.cli"} {
+		data, err := os.ReadFile(filepath.Join(repoRoot, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		df := string(data)
+		for _, p := range snapshotSourceProblems(df) {
+			t.Errorf("%s: %s", rel, p)
+		}
+		runtime := strings.LastIndex(df, "\nFROM ")
+		for name, broken := range map[string]string{
+			"a kept file":     df[:runtime] + strings.Replace(df[runtime:], " "+snapshotFiles[1]+"\n", "\n", 1),
+			"a copied script": df + "COPY scripts/release-apt-sources.sh /tmp/release-apt-sources.sh\n",
+			"a second step":   df + "RUN touch " + snapshotFiles[0] + "\n",
+		} {
+			if broken == df || len(snapshotSourceProblems(broken)) == 0 {
+				t.Errorf("%s: %s passes the check", rel, name)
+			}
+		}
 	}
 }

@@ -95,6 +95,7 @@ V=9.9.9-alpha
 section "expected"
 eq "the matrix is 24 assets (2 arch x 3 binaries x 2 variants x file+sha256)" "24" "$("$SCRIPT" expected "$V" | wc -l | tr -d ' ')"
 true_ "a FIPS xkmsd for arm64 is expected" grep -qx "xkmsd-$V-linux-arm64-fips.sha256" <<<"$("$SCRIPT" expected "$V")"
+true_ "a FIPS Kubernetes KMS for arm64 is expected" grep -qx "xkms-kubernetes-kms-$V-linux-arm64-fips.sha256" <<<"$("$SCRIPT" expected "$V")"
 eq "the Kubernetes KMS plugin is expected for every arch and variant, file+sha256" "xkms-kubernetes-kms-$V-linux-amd64
 xkms-kubernetes-kms-$V-linux-amd64-fips
 xkms-kubernetes-kms-$V-linux-amd64-fips.sha256
@@ -103,13 +104,14 @@ xkms-kubernetes-kms-$V-linux-arm64
 xkms-kubernetes-kms-$V-linux-arm64-fips
 xkms-kubernetes-kms-$V-linux-arm64-fips.sha256
 xkms-kubernetes-kms-$V-linux-arm64.sha256" "$("$SCRIPT" expected "$V" | grep "^xkms-kubernetes-kms-" | LC_ALL=C sort)"
-# release.yml's build-binaries names the binaries twice: the "for binary
-# in ..." loop of "Prepare release assets" renames them, and the files
-# array of "Upload release assets" is what it uploads. Each list is
-# compared with the expected set on its own, so a binary added to or
-# dropped from either one and not the expected set (or the other way
-# round) fails the release run at verify-complete, and fails here first.
-WF="$ROOT/.github/workflows/release.yml"
+# The release binaries are built and renamed by reproducible.yml's
+# reproducible-build legs (the "for binary in ..." loop of "Build release
+# binaries in an independent container"), and release.yml's create-checksums
+# uploads exactly the compared assets. The renamed list is compared with the
+# expected set, so a binary added to or dropped from the build and not the
+# expected set (or the other way round) fails the release run at
+# verify-complete, and fails here first.
+WF="$ROOT/.github/workflows/reproducible.yml"
 WF_BINARIES=$(python3 - "$WF" <<'PY'
 import re, sys
 names = set()
@@ -120,38 +122,29 @@ for line in open(sys.argv[1]):
 print("\n".join(sorted(names)))
 PY
 )
-# Every asset the upload step's files array names, rendered for both
-# arches and both variants with the version under test.
-WF_UPLOADS=$(python3 - "$WF" "$V" <<'PY'
-import re, shlex, sys
+# The upload step of create-checksums: the assets it sends must be the
+# expected set itself, not a hand-kept list beside it.
+REL_WF="$ROOT/.github/workflows/release.yml"
+WF_UPLOADS=$(python3 - "$REL_WF" <<'PY'
+import re, sys
 lines = open(sys.argv[1]).read().splitlines()
-version = sys.argv[2]
-step = [i for i, l in enumerate(lines) if re.match(r"\s*- name: Upload release assets\s*$", l)]
+step = [i for i, l in enumerate(lines) if re.match(r"\s*- name: Upload exactly the compared assets\s*$", l)]
 if len(step) != 1:
-    sys.exit(f"want one 'Upload release assets' step, got {len(step)}")
-start = next((i for i in range(step[0] + 1, len(lines)) if re.match(r"\s*files=\(\s*$", lines[i])), None)
-if start is None:
-    sys.exit("no files=( array in the upload step")
-entries = []
-for l in lines[start + 1:]:
-    if re.match(r"\s*\)\s*$", l):
+    sys.exit(f"want one 'Upload exactly the compared assets' step, got {len(step)}")
+body = []
+for l in lines[step[0] + 1:]:
+    if re.match(r"\s*- (name|uses):", l) or re.match(r"  [a-z-]+:\s*$", l):
         break
-    entries.extend(shlex.split(l))
-else:
-    sys.exit("files=( array is not closed")
-out = set()
-for arch in ("amd64", "arm64"):
-    for suffix in ("", "-fips"):
-        for e in entries:
-            out.add(e.replace("${V}", version).replace("${A}", arch).replace("${SUFFIX}", suffix))
-print("\n".join(sorted(out)))
+    body.append(l.strip())
+expected = any(re.fullmatch(r'mapfile -t binaries < <\("\$tool" expected "\$version"\)', l) for l in body)
+upload = any(l.startswith('"$tool" upload "${binaries[@]}"') for l in body)
+print("expected-set" if expected and upload else "")
 PY
 )
 EXPECTED_BINARIES=$("$SCRIPT" expected "$V" | grep -v "\.sha256$" | python3 -c 'import sys; v = "-" + sys.argv[1] + "-linux-"; print("\n".join(sorted({l.split(v)[0] for l in sys.stdin.read().split()})))' "$V")
-true_ "release.yml names its renamed binaries in a for-binary loop" test -n "$WF_BINARIES"
-eq "the expected set names exactly the binaries release.yml renames" "$WF_BINARIES" "$EXPECTED_BINARIES"
-true_ "release.yml's upload step names its assets in a files array" test -n "$WF_UPLOADS"
-eq "the expected set is exactly the assets release.yml's upload step sends" "$WF_UPLOADS" "$("$SCRIPT" expected "$V" | LC_ALL=C sort)"
+true_ "reproducible.yml names its renamed binaries in a for-binary loop" test -n "$WF_BINARIES"
+eq "the expected set names exactly the binaries reproducible.yml renames" "$WF_BINARIES" "$EXPECTED_BINARIES"
+eq "release.yml's upload step sends exactly the expected set" "expected-set" "$WF_UPLOADS"
 false_ "xkey is not a release asset here (it ships from go-xkey)" grep -q "^xkey-" <<<"$("$SCRIPT" expected "$V")"
 
 # --- verify: names what is missing, and only that ----------------------------

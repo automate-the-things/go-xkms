@@ -1,0 +1,417 @@
+# A byte-identical rebuild uses the same version and workflow revision.
+# The workflow revision fixes the build steps and the QEMU, Buildx and BuildKit
+# pins. Build scripts, Dockerfiles and language tool pins come from the target
+# or the fixed legacy tooling checkout. See docs/plans/3559.md.
+name: Reproducible release assets
+on:
+  workflow_call:
+    inputs:
+      ref:
+        required: true
+        type: string
+      runner:
+        description: JSON runner selector
+        required: true
+        type: string
+      version:
+        description: Version to build, without the leading v. Empty builds the VERSION file's.
+        type: string
+        default: ''
+      test-clock:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  reproducible-build:
+    name: Release binaries (${{ matrix.leg }}, ${{ matrix.arch }}, ${{ matrix.variant }})
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [a, b]
+        arch: [amd64, arm64]
+        variant: [standard, fips]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+          path: source-${{ matrix.leg }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # refs/pull/3631/head holds this commit, so it stays fetchable after
+          # the pull request is squashed and its branch deleted.
+          ref: 9fbdced73c630b0e9b8361d3fdf472e1b18f3543
+          path: .release-tools
+          sparse-checkout: scripts
+
+      - name: Mask runner credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+          bash .release-tools/scripts/ci-mask-lan.sh
+
+      - name: Build release binaries in an independent container
+        working-directory: source-${{ matrix.leg }}
+        env:
+          LEG: ${{ matrix.leg }}
+          ARCH: ${{ matrix.arch }}
+          VARIANT: ${{ matrix.variant }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # The capability marker identifies tooling that honors the release tag.
+          tools=$PWD
+          if [[ ! -f "$tools/scripts/release-build.sh" || ! -f "$tools/scripts/tool-pins.sh" ]] ||
+             ! grep -Fxq RELEASE_TOOLING_VERSION=1 "$tools/scripts/tool-pins.sh"; then
+            tools="$GITHUB_WORKSPACE/.release-tools"
+          fi
+          . "$tools/scripts/tool-pins.sh"
+          source_path="/repro-checkout-$LEG"
+          builder="xkms-repro-user-$LEG"
+          host="xkms-repro-host-$LEG"
+          if [[ "$LEG" == a ]]; then
+            zone=UTC
+            mask=022
+          else
+            zone=Pacific/Honolulu
+            mask=077
+          fi
+          handoff="$RUNNER_TEMP/repro-handoff"
+          mkdir -p "$handoff/assets"
+          printf '%s\n' "$source_path" "/home/$builder" "$builder" "$host" > "$handoff/builder.txt"
+
+          docker image inspect "$GO_IMAGE" >/dev/null 2>&1 || \
+            "$tools/scripts/retry.sh" --attempts 3 --backoff 15 -- docker pull "$GO_IMAGE"
+          CID=
+          cleanup() {
+            if [[ -n "$CID" ]]; then docker rm -f "$CID" >/dev/null 2>&1 || true; fi
+            CID=
+          }
+          trap cleanup EXIT
+          for attempt in 1 2 3; do
+            rm -rf "$RUNNER_TEMP/repro-dist"
+            mkdir -p "$RUNNER_TEMP/repro-dist"
+            if CID=$(docker create -w "$source_path" --hostname "$host" \
+                 -e REPRO_BUILD_USER="$builder" -e TZ="$zone" -e REPRO_UMASK="$mask" \
+                 -e RELEASE_VERSION="$RELEASE_VERSION" \
+                 -e GOPRIVATE="${GOPRIVATE:-}" \
+                 -e GIT_CONFIG_COUNT="${GIT_CONFIG_COUNT:-}" \
+                 -e GIT_CONFIG_KEY_0="${GIT_CONFIG_KEY_0:-}" \
+                 -e GIT_CONFIG_VALUE_0="${GIT_CONFIG_VALUE_0:-}" \
+                 "$GO_IMAGE" bash -c 'umask "$REPRO_UMASK"; exec bash /release-build.sh "$@"' \
+                 -- "$ARCH" "$VARIANT" /repro-dist --install-deps) \
+               && docker cp . "$CID:$source_path" \
+               && docker cp "$tools/scripts/release-build.sh" "$CID:/release-build.sh" \
+               && docker cp "$tools/scripts/release-apt-sources.sh" "$CID:/release-apt-sources.sh" \
+               && docker start -a "$CID" \
+               && docker cp "$CID:/repro-dist/." "$RUNNER_TEMP/repro-dist/"; then
+              cleanup
+              break
+            else
+              rc=$?
+              cleanup
+              if [[ "$attempt" == 3 ]]; then exit "$rc"; fi
+              sleep "$((attempt * 15))"
+            fi
+          done
+
+          version=${RELEASE_VERSION:-$(<VERSION)}
+          suffix=
+          [[ "$VARIANT" != fips ]] || suffix=-fips
+          for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
+            name="$binary-$version-linux-$ARCH$suffix"
+            cp "$RUNNER_TEMP/repro-dist/$binary" "$handoff/assets/$name"
+            (cd "$handoff/assets"; sha256sum "$name" > "$name.sha256")
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-leg-${{ matrix.leg }}-${{ matrix.arch }}-${{ matrix.variant }}
+          path: ${{ runner.temp }}/repro-handoff
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: error
+
+  reproducible-sdk:
+    name: Release SDK (${{ matrix.leg }})
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [a, b]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+          path: source-${{ matrix.leg }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 9fbdced73c630b0e9b8361d3fdf472e1b18f3543
+          path: .release-tools
+          sparse-checkout: scripts
+
+      - name: Install pinned Node and npm
+        working-directory: source-${{ matrix.leg }}
+        run: |
+          set -euo pipefail
+          # The capability marker identifies tooling that honors the release tag.
+          tools=$PWD
+          if [[ ! -f "$tools/scripts/release-build.sh" || ! -f "$tools/scripts/tool-pins.sh" ]] ||
+             ! grep -Fxq RELEASE_TOOLING_VERSION=1 "$tools/scripts/tool-pins.sh"; then
+            tools="$GITHUB_WORKSPACE/.release-tools"
+          fi
+          . "$tools/scripts/tool-pins.sh"
+          if [[ "$(uname -m)" != x86_64 ]]; then
+            echo "::error::The SDK uses the linux-x64 Node pin"
+            exit 1
+          fi
+          cd "$RUNNER_TEMP"
+          node_txz="node-${NODE_VERSION}-linux-x64.tar.xz"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "$node_txz" "https://nodejs.org/dist/${NODE_VERSION}/${node_txz}"
+          echo "${NODE_SHA256_LINUX_AMD64}  ${node_txz}" | sha256sum -c -
+          mkdir -p node && tar -xJf "$node_txz" -C node --strip-components=1
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 -o "npm-${NPM_VERSION}.tgz" "https://registry.npmjs.org/npm/-/npm-${NPM_VERSION}.tgz"
+          echo "${NPM_SHA256}  npm-${NPM_VERSION}.tgz" | sha256sum -c -
+          npm_config_cache="$RUNNER_TEMP/repro-npm-cache" PATH="$RUNNER_TEMP/node/bin:$PATH" npm install -g --no-fund --no-audit "./npm-${NPM_VERSION}.tgz"
+          rm -f "$node_txz" "npm-${NPM_VERSION}.tgz"
+          echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
+
+      - name: Build and pack SDK
+        working-directory: source-${{ matrix.leg }}
+        env:
+          LEG: ${{ matrix.leg }}
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
+          # The capability marker identifies tooling that honors the release tag.
+          tools=$PWD
+          if [[ ! -f "$tools/scripts/release-build.sh" || ! -f "$tools/scripts/tool-pins.sh" ]] ||
+             ! grep -Fxq RELEASE_TOOLING_VERSION=1 "$tools/scripts/tool-pins.sh"; then
+            tools="$GITHUB_WORKSPACE/.release-tools"
+          fi
+          export SOURCE_DATE_EPOCH npm_config_cache="$RUNNER_TEMP/repro-npm-cache"
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          version=${RELEASE_VERSION:-$(<VERSION)}
+          cd sdk/ts
+          bash "$tools/scripts/release-sdk-pack.sh" "$version" "$RUNNER_TEMP/repro-handoff/assets"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-leg-${{ matrix.leg }}-sdk
+          path: ${{ runner.temp }}/repro-handoff
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
+  reproducible-image:
+    name: Release image (${{ matrix.leg }}, ${{ matrix.image }})
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [a, b]
+        image: [server, cli]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+          path: source-${{ matrix.leg }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 9fbdced73c630b0e9b8361d3fdf472e1b18f3543
+          path: .release-tools
+          sparse-checkout: scripts
+
+      - name: Mask runner credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+          bash .release-tools/scripts/ci-mask-lan.sh
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          cache-image: false
+          platforms: arm64
+          image: tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          version: v0.39.1
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+
+      - name: Build multi-platform OCI layout
+        working-directory: source-${{ matrix.leg }}
+        env:
+          LEG: ${{ matrix.leg }}
+          IMAGE: ${{ matrix.image }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ "$LEG" == b ]]; then umask 077; export TZ=Pacific/Honolulu; else export TZ=UTC; fi
+          # The capability marker identifies tooling that honors the release tag.
+          tools=$PWD
+          if [[ ! -f "$tools/scripts/release-build.sh" || ! -f "$tools/scripts/tool-pins.sh" ]] ||
+             ! grep -Fxq RELEASE_TOOLING_VERSION=1 "$tools/scripts/tool-pins.sh"; then
+            tools="$GITHUB_WORKSPACE/.release-tools"
+          fi
+          . "$tools/scripts/tool-pins.sh"
+          epoch=$(git log -1 --format=%ct)
+          commit=$(git rev-parse HEAD)
+          date=$(date -u -d "@$epoch" +%Y-%m-%dT%H:%M:%SZ)
+          version=${RELEASE_VERSION:-$(<VERSION)}
+          if [[ "$IMAGE" == server ]]; then file=Dockerfile.release; else file=Dockerfile.cli; fi
+
+          # The Dockerfiles copy these two from the build context.
+          if [[ "$tools" != "$PWD" ]]; then
+            cp "$tools/scripts/release-apt-sources.sh" scripts/release-apt-sources.sh
+            cp "$tools/scripts/build-softhsm.sh" scripts/build-softhsm.sh
+          fi
+          chmod 755 scripts/release-apt-sources.sh scripts/build-softhsm.sh
+          auth="$RUNNER_TEMP/gomodauth.env"
+          trap 'rm -f "$auth"' EXIT
+          (umask 077; python3 - > "$auth" <<'PY'
+          import os
+          import shlex
+          for var in ("GOPRIVATE", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
+              if os.environ.get(var):
+                  print("export " + var + "=" + shlex.quote(os.environ[var]))
+          PY
+          )
+          owner=${REPOSITORY%%/*}
+          layout="$RUNNER_TEMP/repro-layout"
+          "$tools/scripts/retry.sh" --attempts 3 --backoff 20 -- \
+            docker buildx build --no-cache --file "$tools/$file" \
+              --platform linux/amd64,linux/arm64 \
+              --tag "ghcr.io/${owner,,}/xkms-${IMAGE}:$version" \
+              --build-arg GO_IMAGE="$GO_IMAGE" --build-arg RUNTIME_IMAGE="$RELEASE_RUNTIME_IMAGE" \
+              --build-arg SOURCE_DATE_EPOCH="$epoch" \
+              --build-arg VERSION="$version" --build-arg GIT_COMMIT="$commit" --build-arg DATE="$date" \
+              --label org.opencontainers.image.created="$date" \
+              --label org.opencontainers.image.version="$version" \
+              --label org.opencontainers.image.revision="$commit" \
+              --label org.opencontainers.image.source="https://github.com/$REPOSITORY" \
+              --secret id=gomodauth,src="$auth" --provenance=false --sbom=false \
+              --output "type=oci,dest=$layout,tar=false,rewrite-timestamp=true" .
+          mkdir -p "$RUNNER_TEMP/repro-image"
+          bash "$tools/scripts/repro-pack-image.sh" "$layout" "$epoch" "$RUNNER_TEMP/repro-image/$IMAGE.tar"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-image-${{ matrix.leg }}-${{ matrix.image }}
+          path: ${{ runner.temp }}/repro-image
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: error
+
+  reproducible-compare:
+    name: Compare complete release assets
+    needs: [reproducible-build, reproducible-sdk, reproducible-image]
+    # Use a hosted downloader on github.com. The comparisons read the OCI
+    # archives directly, so the forge's bigdisk runner needs no Docker daemon.
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: scripts
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: repro-leg-*
+          path: ${{ runner.temp }}/repro-download
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: repro-image-*
+          path: ${{ runner.temp }}/repro-images
+
+      - name: Compare every OCI archive
+        run: |
+          set -euo pipefail
+          bash .release-tools/scripts/repro-compare-images_test.sh
+          mkdir -p "$RUNNER_TEMP/repro-verified-images"
+          for image in server cli; do
+            first="$RUNNER_TEMP/repro-images/repro-image-a-$image/$image.tar"
+            second="$RUNNER_TEMP/repro-images/repro-image-b-$image/$image.tar"
+            if [[ "$image" == server ]]; then binary=xkmsd; else binary=xkmsctl; fi
+            bash .release-tools/scripts/repro-compare-images.sh "$binary" "$first" "$second"
+            cp "$first" "$RUNNER_TEMP/repro-verified-images/$image.tar"
+          done
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-verified-images
+          path: ${{ runner.temp }}/repro-verified-images
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: error
+
+      - name: Require byte-identical assets and checksums
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          version=${RELEASE_VERSION:-$(<VERSION)}
+          bash .release-tools/scripts/repro-compare_test.sh
+          bash .release-tools/scripts/repro-collect_test.sh
+          bash .release-tools/scripts/repro-collect.sh "$RUNNER_TEMP/repro-download" "$version" "$RUNNER_TEMP/repro-verified"
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        if: inputs.test-clock
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Reject clock-stamped release binaries
+        if: inputs.test-clock
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+          bash scripts/ci-mask-lan.sh
+          # The mutation test has its own cache, including on pooled runners.
+          GOCACHE="$RUNNER_TEMP/repro-clock-cache" GOMODCACHE="$RUNNER_TEMP/repro-clock-modules" \
+            GOFLAGS=-mod=readonly make test-release-build
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repro-verified
+          path: ${{ runner.temp }}/repro-verified
+          retention-days: 1
+          overwrite: true
+          compression-level: 0
+          if-no-files-found: error

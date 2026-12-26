@@ -224,13 +224,14 @@ func requireStampedTargetSet(t *testing.T, source string, got []string) {
 // with their own -ldflags rather than through the Makefile, with the
 // number of go build -ldflags definitions each must carry.
 var releaseBuildPaths = map[string]int{
-	".github/workflows/release.yml": 3,
-	"Dockerfile.cli":                1,
-	"Dockerfile.grpc":               1,
-	"Dockerfile.mcp":                1,
-	"Dockerfile.quic":               1,
-	"Dockerfile.rest":               1,
-	"Dockerfile.server":             1,
+	"scripts/release-build.sh": 1,
+	"Dockerfile.release":       1,
+	"Dockerfile.cli":           1,
+	"Dockerfile.grpc":          1,
+	"Dockerfile.mcp":           1,
+	"Dockerfile.quic":          1,
+	"Dockerfile.rest":          1,
+	"Dockerfile.server":        1,
 }
 
 // TestReleaseLDFlagsStampVersionTargets guards the release workflow and the
@@ -270,8 +271,8 @@ func TestReleaseLDFlagsStampVersionTargets(t *testing.T) {
 				continue
 			}
 			lines++
-			if rel == releaseWorkflow {
-				requireRecoveryTargetSet(t, fmt.Sprintf("%s:%d", rel, i+1), line)
+			if values, ok := releaseRecoveryPaths[rel]; ok {
+				requireRecoveryTargetSet(t, fmt.Sprintf("%s:%d", rel, i+1), line, values)
 				continue
 			}
 			requireStampedTargetSet(t, fmt.Sprintf("%s:%d", rel, i+1), targets)
@@ -283,10 +284,22 @@ func TestReleaseLDFlagsStampVersionTargets(t *testing.T) {
 	t.Run("older-tag recovery stamps legacy names", func(t *testing.T) {
 		for _, name := range legacyMainVars {
 			if _, ok := releaseRecoveryTargets["main."+name]; !ok {
-				t.Errorf("release.yml recovery targets lack main.%s, declared by tags cut before #2255", name)
+				t.Errorf("release recovery targets lack main.%s, declared by tags cut before #2255", name)
 			}
 		}
 	})
+}
+
+// releaseRecoveryPaths are the files the reproducible release builds its
+// binaries and images with. The release builds from RELEASE_TAG on a
+// workflow_dispatch repair with the current tools, so their main.* stamps
+// must cover the variable names of older tags too. Each maps the version,
+// commit and date fields to the shell or build-arg variable it stamps them
+// from.
+var releaseRecoveryPaths = map[string]map[string]string{
+	"scripts/release-build.sh": {"VERSION": "version", "COMMIT": "commit", "DATE": "build_date"},
+	"Dockerfile.release":       {"VERSION": "VERSION", "COMMIT": "GIT_COMMIT", "DATE": "DATE"},
+	"Dockerfile.cli":           {"VERSION": "VERSION", "COMMIT": "GIT_COMMIT", "DATE": "DATE"},
 }
 
 // TestDockerfilesStampLibraryVersion: a server or CLI image built by a
@@ -329,15 +342,12 @@ func TestDockerfilesStampLibraryVersion(t *testing.T) {
 	}
 }
 
-// releaseWorkflow builds from RELEASE_TAG on a workflow_dispatch repair, so
-// its main.* stamps must cover the variable names of older tags too.
-const releaseWorkflow = ".github/workflows/release.yml"
-
 // legacyMainVars are the pre-#2255 cmd/xkmsd variable names (tag v0.64.2-alpha).
 var legacyMainVars = []string{"version", "commit", "date"}
 
-// releaseRecoveryTargets maps each main.* target a release.yml build line
-// must stamp to its value variable: the current names and the legacy ones.
+// releaseRecoveryTargets maps each main.* target a release build line must
+// stamp to its field (a key of releaseRecoveryPaths' value maps): the current
+// names and the legacy ones.
 var releaseRecoveryTargets = map[string]string{
 	"main.Version":   "VERSION",
 	"main.GitCommit": "COMMIT",
@@ -351,17 +361,17 @@ var ldflagsXMainValue = regexp.MustCompile(`-X\s+(main\.[^=\s]+)=\$\{?(\w+)\}?`)
 
 // requireRecoveryTargetSet checks that line stamps exactly the
 // releaseRecoveryTargets, each once and with its value variable.
-func requireRecoveryTargetSet(t *testing.T, source, line string) {
+func requireRecoveryTargetSet(t *testing.T, source, line string, values map[string]string) {
 	t.Helper()
 	seen := map[string]bool{}
 	for _, m := range ldflagsXMainValue.FindAllStringSubmatch(line, -1) {
 		target, value := m[1], m[2]
-		want, ok := releaseRecoveryTargets[target]
+		field, ok := releaseRecoveryTargets[target]
 		if !ok {
 			t.Errorf("%s stamps %q, which is not one of the version targets", source, target)
 			continue
 		}
-		if value != want {
+		if want := values[field]; value != want {
 			t.Errorf("%s stamps %s from %s, want %s", source, target, value, want)
 		}
 		if seen[target] {

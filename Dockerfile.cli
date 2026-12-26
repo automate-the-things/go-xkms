@@ -3,9 +3,9 @@
 
 # Base images by digest (go-xkms#1332): the runners share one Docker daemon
 # with pull_request jobs, so a tag can be re-pointed at a poisoned image; a
-# digest names content. release.yml's env (GO_IMAGE_DIGEST,
-# DEBIAN_SLIM_DIGEST) is the source of truth and passes both as build args;
-# these defaults mirror it for ci.yml and local builds, so bump them in the
+# digest names content. scripts/tool-pins.sh is the source of truth for the reproducible
+# release workflow; these defaults mirror its GO_IMAGE and RELEASE_RUNTIME_IMAGE
+# for ci.yml and local builds, so bump them in the
 # same edit. Refresh with `docker buildx imagetools inspect <tag>` (the
 # multi-arch index digest).
 ARG GO_IMAGE=golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
@@ -15,6 +15,12 @@ ARG RUNTIME_IMAGE=debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e2791089
 FROM ${GO_IMAGE} AS builder
 
 ENV GOTOOLCHAIN=auto
+ARG SOURCE_DATE_EPOCH
+COPY scripts/release-apt-sources.sh /tmp/release-apt-sources.sh
+RUN if [ -n "$SOURCE_DATE_EPOCH" ]; then \
+      sh /tmp/release-apt-sources.sh "$SOURCE_DATE_EPOCH" > /etc/apt/sources.list.d/release-snapshot.sources && \
+      printf 'Dir::Etc::sourcelist "sources.list.d/release-snapshot.sources";\nDir::Etc::sourceparts "-";\n' > /etc/apt/apt.conf.d/99release-snapshot; \
+    fi
 
 # Install build dependencies. libicu-dev/libusb-1.0-0-dev are cgo build deps
 # of the module graph itself (dolthub/go-icu-regex, google/gousb via
@@ -72,13 +78,14 @@ COPY . .
 # Build the CLI with all backend tags enabled
 ARG VERSION
 ARG COMMIT
+ARG GIT_COMMIT
 ARG DATE
 ARG TARGETARCH
 
 RUN CGO_ENABLED=1 GOOS=linux go build \
-        -buildvcs=false \
+        -trimpath -buildvcs=false \
         -tags="pkcs8,tpm2,pkcs11,awskms,gcpkms,azurekv,vault" \
-        -ldflags="-X main.Version=${VERSION} -X github.com/jeremyhahn/go-xkms/pkg/xkms.buildVersion=${VERSION} -X main.GitCommit=${COMMIT} -X main.BuildDate=${DATE} -s -w" \
+        -ldflags="-X main.Version=${VERSION} -X github.com/jeremyhahn/go-xkms/pkg/xkms.buildVersion=${VERSION} -X main.GitCommit=${GIT_COMMIT:-$COMMIT} -X main.BuildDate=${DATE} -X main.version=${VERSION} -X main.commit=${GIT_COMMIT:-$COMMIT} -X main.date=${DATE} -s -w" \
         -o /build/xkmsctl \
         ./cmd/xkmsctl
 
@@ -87,6 +94,8 @@ RUN test -f /build/xkmsctl || (echo "ERROR: CLI binary not built" && exit 1)
 
 # Stage 2: Runtime
 FROM ${RUNTIME_IMAGE}
+ARG SOURCE_DATE_EPOCH
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
 LABEL maintainer="go-xkms"
 LABEL description="Production xkms CLI tool"
@@ -101,19 +110,30 @@ LABEL org.opencontainers.image.vendor="go-xkms"
 # not a patched one -- debian:bookworm-slim is rebuilt only periodically, so
 # without this the image ships whatever CVEs the base snapshot carried. This
 # is the image published as xkms-cli, so the gap reached a release artifact.
+#
+# The commit-time snapshot is the package source of this step alone: the image
+# keeps the base image's own sources, so the step mounts the script and removes
+# the two files it writes.
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
+    --mount=type=bind,source=scripts/release-apt-sources.sh,target=/tmp/release-apt-sources.sh \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
     aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
+    if [ -n "$SOURCE_DATE_EPOCH" ]; then \
+      sh /tmp/release-apt-sources.sh "$SOURCE_DATE_EPOCH" > /etc/apt/sources.list.d/release-snapshot.sources && \
+      printf 'Dir::Etc::sourcelist "sources.list.d/release-snapshot.sources";\nDir::Etc::sourceparts "-";\n' > /etc/apt/apt.conf.d/99release-snapshot; \
+    fi && \
     aptx update && aptx upgrade -y && \
     aptx install -y --no-install-recommends \
     ca-certificates \
     libssl3 \
     libtss2-esys-3.0.2-0 \
     libtss2-tcti-device0 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache \
+       /etc/apt/sources.list.d/release-snapshot.sources /etc/apt/apt.conf.d/99release-snapshot
 
 # Create non-root user
-RUN useradd -m -u 1000 xkms
+RUN useradd --no-log-init -m -u 1000 xkms && \
+    if [ -n "$SOURCE_DATE_EPOCH" ]; then chage -d "$((SOURCE_DATE_EPOCH / 86400))" xkms; fi
 
 # Create required directories
 RUN mkdir -p /etc/xkms /var/lib/xkms /var/lib/softhsm/tokens && \
