@@ -14,6 +14,8 @@ out. Run 10 is a failed merge group of #5 and #6, run 90 the nightly.
   S7 a selection step that recorded no ci-scope is an error
   S8 a miss opens one issue
   S9 no failure at all is green
+  S10 a failed package is reported from the job of every coverage part, in the
+     merge group and in the nightly
 """
 import copy
 import json
@@ -158,6 +160,20 @@ def green(data):
 
 rc, out = audit(green)
 check(rc == 0 and not missed(out) and "no failed test" in out, f"S9 a green day is green: {rc}")
+
+parts = [j["name"] for j in jobs(RECORDED, 10)["jobs"] if j["name"].startswith(FULL)]
+check(len(parts) > 1 and len(set(parts)) == len(parts), f"S10 the group lists each coverage part: {parts}")
+for part in parts:
+    def only_this(data, part=part):
+        for run in (10, 90):
+            for j in jobs(data, run)["jobs"]:
+                if j["name"].startswith(FULL):
+                    j["conclusion"] = "failure" if j["name"] == part else "success"
+            data[f"/repos/{R}/actions/jobs/{job(data, run, part)['id']}/logs"] = (
+                f"2026-12-23T21:05:03.1234567Z FAIL\t{MOD}/pkg/part{run}\t0.412s\n")
+    rc, out = audit(only_this)
+    want = {(MOD + "/pkg/part10", GROUP), (MOD + "/pkg/part90", NIGHT)}
+    check(rc == 0 and missed(out) == want, f"S10 a failed package of {part!r} is reported: {rc} {missed(out)}")
 
 print(f"{failures} failure(s)")
 sys.exit(1 if failures else 0)

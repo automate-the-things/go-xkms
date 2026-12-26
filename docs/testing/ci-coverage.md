@@ -1,6 +1,6 @@
 # CI coverage: which event runs which suite
 
-> **Status: REFERENCE** · Feature: `testing` · Repo: `go-xkms` · Last verified: 2026-12-24
+> **Status: REFERENCE** · Feature: `testing` · Repo: `go-xkms` · Last verified: 2026-12-26
 > Scope: the test jobs of `.github/workflows/ci.yml` by event, with the suites that `nightly.yml` and `scans.yml` add.
 
 A pull request gets a short answer. The merge queue runs every job and every
@@ -27,7 +27,7 @@ run passed it.
 | All backends and the ACME client GUI build | `build` | Yes | Yes | Yes | Yes | Yes |
 | `sdk/go` build | `nested-module-build` | Yes | Yes | Yes | Yes | Yes |
 | `sdk/go` tests | `image` on a short run, `nested-module-test` on the others | When `sdk/go`, a package it imports, or a build file changes | When `sdk/go` or a build file changes | Yes | Yes | Yes |
-| `sdk/ts` tests (`make test-web`) | `image` on a short run, `coverage` on the others | When `sdk/ts` changes | Yes | Yes | Yes | Yes |
+| `sdk/ts` and ACME admin GUI tests (`make test-web`) | `image` on a short run, `coverage` on the others | When `sdk/ts` changes | Yes | Yes | Yes | Yes |
 | Docker integration suites | `integration-images`, `integration` | No | Yes | Yes | Yes | Yes, in `ci.yml` and `nightly.yml` |
 | Raft tag builds and tests | `build-raft` | No | Yes | Yes | Yes | Yes |
 | HSM device node build, enclave provider tests with swtpm | `hsm-device` | No | Yes | Yes | Yes | Yes |
@@ -41,6 +41,9 @@ A pull request also skips the jobs its files cannot affect:
 
 - A docs-only change runs no unit test and no build.
 - A change to `sdk/ts` alone runs the `sdk/ts` tests and no Go test.
+- A change to the ACME admin GUI (`pkg/acme/web`) without one in `sdk/ts` does
+  not run the GUI tests of `make test-web` on a short run. The `coverage` job
+  of the merge group runs them.
 - A draft runs `preflight` alone. Without the merge queue, `CI Gate` also runs
   and fails, so that a draft cannot merge.
 
@@ -96,6 +99,11 @@ The job `affected-audit` looks for a failure that a short run should have found.
 - the packages that failed in the `coverage` job of the same nightly run,
   compared with the selections of the pull requests merged in the last 24 hours.
 
+Each part of the `coverage` matrix is a job of its own: four shards, the
+packages outside the shards, the core profile build, the backend stubs in four
+shards, the tag lanes, and the extras. The audit reads all of them by the start
+of the name they share.
+
 The `image` job of each pull request run records its selection. A run that
 tested every package covers every failure. A docs-only run covers none. The
 audit opens one issue, or adds a comment to it, for the packages that no
@@ -125,4 +133,6 @@ or joins the short run needs a change in its `if:` condition, in the
 `queue_runs` list of `CI Gate`, in that test and in the table above. The same
 test holds the parts of the `coverage` matrix and the make targets each part
 runs. `internal/buildgates/selection_audit_test.go` holds the job names that the
-audit looks for.
+audit looks for. A part of the `coverage` matrix that is added, split or renamed
+also needs its job name in `.github/workflows/testdata/ci-selection-audit.json`,
+the recorded answers the audit is tested on.
