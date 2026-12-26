@@ -43,10 +43,14 @@ var errURISANNotAbsolute = errors.New("acme: uri san is not an absolute uri")
 // node's SPIFFE identity, spiffe://<trustDomain>/node/<raftAddr>, as a
 // uniformResourceIdentifier SubjectAltName in the IDevID issued through the
 // TCG-CSR-IDEVID (enroll-01) path. Peers trust that URI to name a cluster
-// member, so it is granted only on two conditions:
+// member, so it is granted only on three conditions:
 //
-//   - the order's permanent-identifier is exactly one of the members' Raft
-//     addresses (host:port, as configured; a different port is a different
+//   - the order carries one identifier and one authorization, a
+//     permanent-identifier: the CSR may answer any enroll-01 activation of
+//     its order, so with a second device the address could be one device's
+//     and the certified key the other's. A joining node orders one,
+//   - that identifier is exactly one of the members' Raft addresses
+//     (host:port, as configured; a different port is a different
 //     identifier), and
 //   - enroll-01, and no other challenge, validated the order: the dial that
 //     proved a genuine TPM activated a credential reached the address the
@@ -72,6 +76,9 @@ func NewClusterNodeURISANHook(trustDomain string, members map[uint64]string) Ord
 		if ctx == nil || !ctx.IsTCGCSR || ctx.Order == nil || !validatedByEnroll01Only(ctx.ValidatedChallenges) {
 			return nil, nil
 		}
+		if !hasOneAuthorization(ctx.Order) {
+			return nil, nil
+		}
 		permanentID := orderPermanentIdentifier(ctx.Order)
 		if _, member := memberAddrs[permanentID]; !member {
 			return nil, nil
@@ -89,6 +96,13 @@ func NewClusterNodeURISANHook(trustDomain string, members map[uint64]string) Ord
 // challenge that validated the order.
 func validatedByEnroll01Only(validatedChallenges []string) bool {
 	return len(validatedChallenges) == 1 && validatedChallenges[0] == common.ChallengeTypeEnroll01
+}
+
+// hasOneAuthorization reports whether order carries one identifier and no more
+// than one authorization, so that what validated the order validated that
+// identifier.
+func hasOneAuthorization(order *entities.ACMEOrder) bool {
+	return len(order.Identifiers) == 1 && len(order.Authorizations) <= 1
 }
 
 // orderPermanentIdentifier returns the order's first permanent-identifier

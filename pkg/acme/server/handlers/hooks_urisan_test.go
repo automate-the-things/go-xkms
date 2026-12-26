@@ -162,6 +162,51 @@ func TestClusterNodeURISANHook_RefusesWithoutProof(t *testing.T) {
 	}
 }
 
+// TestClusterNodeURISANHook_RefusesASecondAuthorization pins that the address
+// and the certified key come from one authorization. The TCG-CSR-IDEVID may
+// match the enroll-01 activation of any device in the order, so with two
+// devices the address the hook reads may be the other one's.
+func TestClusterNodeURISANHook_RefusesASecondAuthorization(t *testing.T) {
+	member := entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: "10.0.0.1:8300"}
+	stranger := entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: "10.0.0.9:8300"}
+	secondMember := entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: "10.0.0.2:8300"}
+	const authz1, authz2 = "https://acme.test/authz/1", "https://acme.test/authz/2"
+
+	tests := []struct {
+		name           string
+		identifiers    []entities.ACMEIdentifier
+		authorizations []string
+		want           []string
+	}{
+		{"one device", []entities.ACMEIdentifier{member}, []string{authz1}, []string{"spiffe://xkms.cluster/node/10.0.0.1:8300"}},
+		{"member before another device", []entities.ACMEIdentifier{member, stranger}, []string{authz1, authz2}, nil},
+		{"another device before the member", []entities.ACMEIdentifier{stranger, member}, []string{authz1, authz2}, nil},
+		{"two members", []entities.ACMEIdentifier{member, secondMember}, []string{authz1, authz2}, nil},
+		{"member beside a dns name", []entities.ACMEIdentifier{
+			{Type: common.AuthzTypeDNS, Value: "node.example.com"}, member}, []string{authz1, authz2}, nil},
+		{"two identifiers, authorizations not listed", []entities.ACMEIdentifier{member, stranger}, nil, nil},
+		{"one identifier, two authorizations", []entities.ACMEIdentifier{member}, []string{authz1, authz2}, nil},
+	}
+
+	hook := NewClusterNodeURISANHook(testTrustDomain, testMembers)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hookCtx := tcgOrderContext(member.Value)
+			hookCtx.Order.Identifiers = tt.identifiers
+			hookCtx.Order.Authorizations = tt.authorizations
+
+			exts, err := hook(hookCtx)
+			require.NoError(t, err)
+			assert.Nil(t, exts)
+			var got []string
+			for _, uri := range hookCtx.URIs {
+				got = append(got, uri.String())
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestClusterNodeURISANHook_NilContextAndNoMembers(t *testing.T) {
 	exts, err := NewClusterNodeURISANHook(testTrustDomain, testMembers)(nil)
 	require.NoError(t, err)

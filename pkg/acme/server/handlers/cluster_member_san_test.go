@@ -23,7 +23,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
-	"encoding/pem"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -186,14 +185,21 @@ func signedTCGCSR(t *testing.T, ekCert *x509.Certificate) []byte {
 	return packed
 }
 
-// enrollThroughHookAndCA finalizes a TCG-CSR-IDEVID order for address through
-// hooks and a real pkg/ca CA, and returns the two issued certificates with
-// the otherNames the endorsement key certificate obliges both to carry.
-func enrollThroughHookAndCA(
-	t *testing.T, address string, validated []string, hooks ...OrderPreSignHook,
-) (iak, idevid *x509.Certificate, otherNames []ca.OtherName, err error) {
+// clusterEnrollment is a TCG-CSR-IDEVID order finalized through pre-sign
+// hooks and a real pkg/ca CA.
+type clusterEnrollment struct {
+	addresses   []string                        // the order's permanent-identifiers
+	validated   []string                        // the challenges that validated it
+	hooks       []OrderPreSignHook              // run before signing
+	configureCA func(*ca.MultiIdentityCAConfig) // changes the CA's configuration, when set
+	clusterCACN string                          // the identity that signs, when set
+}
+
+// finalize returns the delivered PEM chain and the endorsement key
+// certificate the CSR carried.
+func (e clusterEnrollment) finalize(t *testing.T) (chain []byte, ekCert *x509.Certificate, err error) {
 	t.Helper()
-	ekCert := enrollingEKCertificate(t)
+	ekCert = enrollingEKCertificate(t)
 	anchors := filepath.Join(t.TempDir(), "ek-roots.pem")
 	require.NoError(t, os.WriteFile(anchors, encodeCertificatePEM(ekCert.Raw), 0o600))
 
@@ -203,38 +209,51 @@ func enrollThroughHookAndCA(
 		config.TCGConfig = &ca.TCGConfig{
 			TrustAnchors: &truststore.Config{ExternalRootPaths: []string{anchors}},
 		}
+		if e.configureCA != nil {
+			e.configureCA(config)
+		}
 	}))
+	service.clusterCACN = e.clusterCACN
 	registry := NewOrderPreSignHookRegistry()
-	for _, hook := range hooks {
+	for _, hook := range e.hooks {
 		registry.Register(hook)
 	}
 	service.SetOrderPreSignHooks(registry)
 
 	account := createTestAccount(t, service, generateTestKey(t))
-	order := &entities.ACMEOrder{
-		ID:        3826,
-		AccountID: account.ID,
-		Status:    common.StatusReady,
-		Identifiers: []entities.ACMEIdentifier{
-			{Type: common.AuthzTypePermanentIdentifier, Value: address},
-		},
+	order := &entities.ACMEOrder{ID: 3826, AccountID: account.ID, Status: common.StatusReady}
+	for _, address := range e.addresses {
+		order.Identifiers = append(order.Identifiers,
+			entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: address})
 	}
 	req := httptest.NewRequest("POST", service.baseRESTURI+"/acme/order/3826/finalize", nil)
-	_, _, chain, _, err := service.finalizeTCGCSR(
-		"198.51.100.20:4444", signedTCGCSR(t, ekCert), req, account, order, validated)
+	_, _, chain, _, err = service.finalizeTCGCSR(
+		"198.51.100.20:4444", signedTCGCSR(t, ekCert), req, account, order, e.validated)
+	return chain, ekCert, err
+}
+
+// enrollThroughHookAndCA finalizes a TCG-CSR-IDEVID order for address through
+// hooks and a real pkg/ca CA, and returns the two issued certificates with
+// the otherNames the endorsement key certificate obliges both to carry.
+func enrollThroughHookAndCA(
+	t *testing.T, address string, validated []string, hooks ...OrderPreSignHook,
+) (iak, idevid *x509.Certificate, otherNames []ca.OtherName, err error) {
+	t.Helper()
+	return clusterEnrollment{addresses: []string{address}, validated: validated, hooks: hooks}.certificates(t)
+}
+
+// certificates finalizes e and returns the two issued certificates with the
+// otherNames both must carry.
+func (e clusterEnrollment) certificates(t *testing.T) (iak, idevid *x509.Certificate, otherNames []ca.OtherName, err error) {
+	t.Helper()
+	chain, ekCert, err := e.finalize(t)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
 	// The IAK certificate leads the delivered chain, the IDevID follows.
-	var certs [2]*x509.Certificate
-	for i := range certs {
-		var block *pem.Block
-		block, chain = pem.Decode(chain)
-		require.NotNil(t, block)
-		certs[i], err = x509.ParseCertificate(block.Bytes)
-		require.NoError(t, err)
-	}
+	certs := parsePEMChain(t, chain)
+	require.GreaterOrEqual(t, len(certs), 2)
 	identity, err := ca.TCGDeviceIdentityFromEKCertificate(ekCert, "")
 	require.NoError(t, err)
 	otherNames, err = identity.OtherNames()
@@ -307,6 +326,30 @@ func TestClusterMemberEnrollment_NoNodeURIWithoutProof(t *testing.T) {
 			assertOneSANWithOtherNames(t, idevid, otherNames)
 			assert.Empty(t, idevid.URIs)
 			assertOneSANWithOtherNames(t, iak, otherNames)
+			assert.Empty(t, iak.URIs)
+		})
+	}
+}
+
+// TestClusterMemberEnrollment_NoNodeURIForTwoDevices finalizes an order with
+// two devices, one of them a member: the CSR may be the other device's, so the
+// certificate names no node, whichever identifier comes first.
+func TestClusterMemberEnrollment_NoNodeURIForTwoDevices(t *testing.T) {
+	for name, addresses := range map[string][]string{
+		"member first": {"10.0.0.1:8300", "10.0.0.9:8300"},
+		"member last":  {"10.0.0.9:8300", "10.0.0.1:8300"},
+		"two members":  {"10.0.0.2:8300", "10.0.0.1:8300"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			iak, idevid, otherNames, err := clusterEnrollment{
+				addresses: addresses,
+				validated: []string{common.ChallengeTypeEnroll01},
+				hooks:     []OrderPreSignHook{NewClusterNodeURISANHook(testTrustDomain, testMembers)},
+			}.certificates(t)
+			require.NoError(t, err)
+
+			assertOneSANWithOtherNames(t, idevid, otherNames)
+			assert.Empty(t, idevid.URIs)
 			assert.Empty(t, iak.URIs)
 		})
 	}
