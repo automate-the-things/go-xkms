@@ -27,20 +27,12 @@ func (s *Server) initGCPKMSBackend() error {
 		return nil
 	}
 
-	// Create storage for GCP KMS metadata
-	storage, err := s.createStorage("gcpkms")
+	cfg, err := s.gcpKMSBackendConfig()
 	if err != nil {
-		return &ErrStorageCreate{Resource: "GCP KMS storage", Err: err}
+		return err
 	}
 
-	gcpBackend, err := gcpkms.NewBackend(context.Background(), &gcpkms.Config{
-		ProjectID:       s.config.Backends.GCPKMS.ProjectID,
-		LocationID:      s.config.Backends.GCPKMS.Location,
-		KeyRingID:       s.config.Backends.GCPKMS.KeyRing,
-		CredentialsFile: s.config.Backends.GCPKMS.Credentials,
-		KeyStorage:      storage,
-		CertStorage:     storage,
-	})
+	gcpBackend, err := gcpkms.NewBackend(context.Background(), cfg)
 	if err != nil {
 		return &ErrBackendCreate{Backend: "GCP KMS", Err: err}
 	}
@@ -48,4 +40,27 @@ func (s *Server) initGCPKMSBackend() error {
 	s.keyProviders["gcpkms"] = gcpBackend
 	s.logger.Info("GCP KMS backend initialized", "backend", "gcpkms", "project", s.config.Backends.GCPKMS.ProjectID)
 	return nil
+}
+
+// gcpKMSBackendConfig builds the GCP KMS backend's configuration from
+// backends.gcpkms and the server's shared storage.
+func (s *Server) gcpKMSBackendConfig() (*gcpkms.Config, error) {
+	// Create storage for GCP KMS metadata
+	storage, err := s.createStorage("gcpkms")
+	if err != nil {
+		return nil, &ErrStorageCreate{Resource: "GCP KMS storage", Err: err}
+	}
+	certStorage, err := s.createStorage("gcpkms-certs")
+	if err != nil {
+		return nil, &ErrStorageCreate{Resource: "GCP KMS certificate storage", Err: err}
+	}
+
+	return &gcpkms.Config{
+		ProjectID:       s.config.Backends.GCPKMS.ProjectID,
+		LocationID:      s.config.Backends.GCPKMS.Location,
+		KeyRingID:       s.config.Backends.GCPKMS.KeyRing,
+		CredentialsFile: s.config.Backends.GCPKMS.Credentials,
+		KeyStorage:      storage,
+		CertStorage:     certStorage,
+	}, nil
 }
