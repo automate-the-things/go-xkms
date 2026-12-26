@@ -635,11 +635,12 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		}
 	}
 
-	// v1.76: preflight on ubuntu-latest on every event; its diff step keeps
-	// integration_paths true off a pull request.
+	// v1.89.0: preflight on ubuntu-latest on every event but merge_group, the
+	// queue label set or not; its diff step keeps integration_paths true off
+	// a pull request.
 	pre := cw.Jobs["preflight"]
-	if pre.RunsOn.Value != "ubuntu-latest" {
-		problems = append(problems, "ci.yml: preflight runs-on is not ubuntu-latest")
+	if pre.RunsOn.Value != preflightRunsOn {
+		problems = append(problems, "ci.yml: preflight runs-on is not ubuntu-latest outside merge_group")
 	}
 	outputs := map[string]string{}
 	found := false
@@ -862,9 +863,9 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 			"&& github.event_name == 'pull_request' && !(vars.CI_MERGE_QUEUE == 'true'",
 			"CI Gate job"},
 		{"preflight placed by the pull request", "ci",
-			"    runs-on: ubuntu-latest   # v1.76\n",
+			"    runs-on: " + preflightRunsOn + "   # v1.89.0\n",
 			"    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'self-hosted' }}\n",
-			"preflight runs-on is not ubuntu-latest"},
+			"preflight runs-on is not ubuntu-latest outside merge_group"},
 	}
 	if got := pushEventProblems([]byte(ci), []byte(ti), []byte(script), t.TempDir()); len(got) != 0 {
 		t.Fatalf("unmutated workflows: %s", strings.Join(got, "; "))

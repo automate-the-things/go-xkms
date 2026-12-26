@@ -86,6 +86,14 @@ also fails a case whose curl command line carries the token.
      list, beside the pool label; a merge_group run, a fork, a hosted
      selection and the main-only lists never take it; unset, empty or
      invalid changes nothing.
+  M. ci-template v1.89.0 (Tenant Agent order 2026-12-26 06:46Z): under
+     balanced, a merge_group run with a valid CI_QUEUE_RUNNER_LABEL takes the
+     queue units first, whatever the hosted share, the caps and the other
+     events' self-hosted jobs say; hosted is the overflow, only when a job
+     that asks for the queue label has waited past OW and longer than the
+     oldest queued hosted job. No label, or another event: unchanged.
+     go-xkms: under the overflow runner_integration keeps the bigdisk-docker
+     queue list, as the integration image build does not fit a hosted disk.
 
   H. go-xkms (Tenant order 2026-11-27 17:18Z, #2434): the third output
      runner_integration is bigdisk-docker on a push to main, a
@@ -643,8 +651,8 @@ case("Q7 pull request, CI_QUEUE_RUNNER_LABEL set: never taken",
      ref="refs/pull/1/merge", ql="merge-queue")
 case("Q8 pull request, CI_QUEUE_RUNNER_LABEL unset: unchanged",
      pool(h=10, s1=0), SELF, SELF_D, [], [V68], event="pull_request", head="o/r", ref="refs/pull/1/merge")
-case("Q9 merge_group, label set, hosted below its share: hosted, no label, no notice",
-     pool(h=2, s1=5), HOSTED, HOSTED, [], [V68], event="merge_group", ref=QREF, ql="merge-queue")
+case("Q9 merge_group, label set, hosted below its share: the queue lists, not hosted (v1.89.0; hosted before it)",
+     pool(h=2, s1=5), QSELF, QSELF_D, ["merge queue units first (v1.89.0)", V82], [V68], event="merge_group", ref=QREF, ql="merge-queue")
 case("Q10 merge_group, label set, CI_RUNNER_POOL unset: preflight fails, no label (v1.86.1)",
      pool(h=9), None, None, ["::error::"], [V68, "merge-queue\""], calls=0, rc_want=1, pool=None, event="merge_group", ref=QREF,
      ql="merge-queue")
@@ -665,6 +673,34 @@ case("Q14 off github.com, label set: no selection, no label",
 case("Q15 merge_group with the main labels and the queue label: queue lists only, never the main-only label",
      pool(h=10, s1=0), QSELF, QSELF_D, ["queue runner label merge-queue"], ['"m1'], event="merge_group", ref=QREF,
      ml="m1", mld="m1-docker", ql="merge-queue")
+
+# M. v1.89.0 (Tenant Agent order 2026-12-26 06:46Z): the queue units first.
+# integ (go-xkms): the overflow keeps Integration on the queue units.
+MF, MO = "merge queue units first (v1.89.0)", "merge queue overflow (v1.89.0)"
+MQ = dict(event="merge_group", ref=QREF, ql="merge-queue")
+QB1 = ["self-hosted", "linux", "x64", "bigdisk", "merge-queue"]
+QB2 = ["self-hosted", "linux", "x64", "bigdisk-docker", "merge-queue"]
+case("M1 merge_group, nothing runs anywhere: the queue lists", pool(), QSELF, QSELF_D, [MF], [HF], integ=QSELF_D, **MQ)
+case("M2 merge_group, both self-hosted caps reached and jobs of other events queued there: still the queue lists",
+     pool(s1=10, s1q=3, s2=10, s2q=9), QSELF, QSELF_D, [MF], ["the self-hosted pool is full"], integ=QSELF_D, **MQ)
+case("M3 merge_group, a pool job without the queue label queued 900 s, public repository: still the queue lists",
+     pool(extra=[jobj(101, "queued", SH, 900)]), QSELF, QSELF_D, [MF], ["two-way overflow", MO], integ=QSELF_D, **MQ)
+case("M4 merge_group, a queue job queued 900 s, no hosted job queued: hosted, the overflow; Integration waits for a queue unit",
+     pool(extra=[jobj(101, "queued", QB2, 900)]), HOSTED, HOSTED, [MO, "Integration waits for a bigdisk-docker queue unit"], [MF], integ=QSELF_D, **MQ)
+case("M4b the same on the plain queue list", pool(extra=[jobj(101, "queued", QB1, 900)]), HOSTED, HOSTED, [MO], [MF], integ=QSELF_D, **MQ)
+case("M5 merge_group, a queue job queued 30 s: the queue lists",
+     pool(extra=[jobj(101, "queued", QB2, 30)]), QSELF, QSELF_D, [MF], [MO], integ=QSELF_D, **MQ)
+case("M6 merge_group, a queue job queued 900 s but a hosted job queued 7200 s: the queue lists, the shorter wait",
+     pool(extra=[jobj(101, "queued", QB2, 900), jobj(101, "queued", U, 7200)]), QSELF, QSELF_D, [MF], [MO], integ=QSELF_D, **MQ)
+case("M7 merge_group, an old queue job in progress is no wait: the queue lists",
+     pool(extra=[jobj(101, "in_progress", QB2, 9000)]), QSELF, QSELF_D, [MF], [MO], integ=QSELF_D, **MQ)
+case("M8 merge_group, the label unset, hosted below its share: hosted first, as before",
+     pool(h=2), HOSTED, HOSTED, [HF], [MF, MO], integ=HOSTED, event="merge_group", ref=QREF)
+case("M9 pull request, the queue label set, hosted below its share: hosted first, as before",
+     pool(h=2), HOSTED, HOSTED, [HF], [MF, MO], integ=HOSTED, event="pull_request", head="o/r", ref="refs/pull/1/merge", ql="merge-queue")
+case("M10 merge_group, CI_RUNNER_POOL=hosted: every job hosted, no count", pool(), HOSTED, HOSTED, [], [MF, MO], calls=0, integ=HOSTED, pool="hosted", **MQ)
+case("M11 merge_group, an invalid label, hosted below its share: hosted first, as before",
+     pool(h=2), HOSTED, HOSTED, [HF], [MF, MO], integ=HOSTED, event="merge_group", ref=QREF, ql='bad","x')
 
 # P. v1.88.0 (Tenant Agent order 2026-12-26 03:45Z): CI_PR_RUNNER_LABEL.
 V88 = "ci-template v1.88.0"
@@ -718,9 +754,10 @@ for who, ekw in (("a push to main", {}), ("a same-repository pull request", PR),
          pool(h=10), None, None, ["::error::", "CI_SELF_HOSTED_BIGDISK"], calls=0, rc_want=1, c1="", **ekw)
     case(f"H {who}, CI_RUNNER_POOL unset: preflight fails, no runner_integration",
          pool(h=10), None, None, ["::error::", "is not hosted, self-hosted or balanced"], calls=0, rc_want=1, pool=None, **ekw)
-case("H a merge_group run hosted by the balance: Integration hosted too, no queue label (hosted move)",
-     pool(h=2, s1=5), HOSTED, HOSTED, [], ['"merge-queue"'], integ=HOSTED,
-     ql="merge-queue", **MQ)
+case("H a merge_group run without the queue label, hosted by the balance: Integration hosted too (hosted move)",
+     pool(h=2, s1=5), HOSTED, HOSTED, [], ['"merge-queue"'], integ=HOSTED, **MQ)
+case("H the same with the queue label: Integration on the queue units with the others (v1.89.0)",
+     pool(h=2, s1=5), QSELF, QSELF_D, [], [], integ=QSELF_D, ql="merge-queue", **MQ)
 case("H a push to main with the main-only labels: Integration on the docker main-only list",
      pool(h=1), '["self-hosted","linux","x64","m1"]', '["self-hosted","linux","x64","m1-docker"]', ["ci-template v1.63"], calls=0,
      integ='["self-hosted","linux","x64","m1-docker"]', ml="m1", mld="m1-docker")
