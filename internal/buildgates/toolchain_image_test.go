@@ -572,6 +572,11 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		"github.server_url": "https://github.com",
 		"github.repository": "owner/repo",
 		"github.workflow":   "CI",
+		// v1.87.0: the diff step reads the push's two commits. This is a push
+		// without a readable previous commit, so every job runs.
+		"github.event.before": strings.Repeat("0", 40),
+		"github.sha":          strings.Repeat("1", 40),
+		"github.token":        "token",
 	}
 	with := func(kv ...any) map[string]any {
 		m := maps.Clone(base)
@@ -687,8 +692,12 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 	if outputs["integration_paths"] != "true" {
 		problems = append(problems, "ci.yml: preflight integration_paths is "+outputs["integration_paths"]+" on a push to main, want true")
 	}
+	if outputs["docs_push"] != "false" {
+		problems = append(problems, "ci.yml: preflight docs_push is "+outputs["docs_push"]+" on a push without a readable previous commit, want false")
+	}
 	needs := with(
 		"needs.preflight.result", "success",
+		"needs.preflight.outputs.docs_push", outputs["docs_push"],
 		"needs.preflight.outputs.verdict", "run",
 		"needs.preflight.outputs.hold", "",
 		"needs.preflight.outputs.docs_only", outputs["docs_only"],
@@ -819,8 +828,8 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 	script := read("../../scripts/ci-image-cache.sh")
 	cases := []struct{ name, file, old, new, want string }{
 		{"tcache gated on pull_request", "ci",
-			"        id: tcache\n        env:\n          GHCR_TOKEN: ",
-			"        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' && github.event_name == 'pull_request' }}\n        env:\n          GHCR_TOKEN: ",
+			"        if: ${{ needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0\n        id: tcache\n",
+			"        if: ${{ env.CI_PUBLISH == 'true' && github.event_name == 'pull_request' }}\n        id: tcache\n",
 			"step tcache if:"},
 		{"tcache keyed on head_ref", "ci",
 			"          GHCR_TOKEN: ${{ github.server_url",
@@ -829,7 +838,7 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 		{"toolchain-image job gated on pull_request", "ti",
 			"github.event_name == 'push' ||", "github.event_name == 'pull_request' ||",
 			"toolchain-image.yml job"},
-		{"toolchain-image not on push", "ti", "  push:\n    branches: [main]\n", "",
+		{"toolchain-image not on push", "ti", "  push:\n    branches: [main]\n", "  pull_request:\n    branches: [main]\n",
 			"toolchain-image.yml: on: push does not cover main"},
 		{"script keyed on GITHUB_HEAD_REF", "script", "  pull)\n", "  pull)\n    : \"${GITHUB_HEAD_REF:?}\"\n",
 			"ci-image-cache.sh reads the pull-request-only GITHUB_HEAD_REF"},
