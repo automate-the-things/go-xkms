@@ -270,6 +270,21 @@ func TestUEFI_UnifiedKernelImageSectionsAndPolicySigner(t *testing.T) {
 			}
 		}
 	})
+	t.Run("SectionNamesAloneMarkTheLog", func(t *testing.T) {
+		events := appraisaltest.SectionEvents(hash, ".linux", []byte("a kernel"))
+		result := appraisePC(t, hash, events)
+		if result.UEFIFirmware != nil {
+			t.Fatalf("firmware claims = %+v, want none", result.UEFIFirmware)
+		}
+		assertUEFIClaims(t, "boot", hash, events, result.UEFIBoot, []wantClaim{{stage: "uki.linux", pcr: 11, pos: 1}})
+	})
+	t.Run("AnImageBeforeTheSeparatorIsUnclassified", func(t *testing.T) {
+		early := appraisaltest.DescribedEvent(hash, 4, appraisaltest.EventEFIBootServicesDriver, []byte("an early image"), []byte("a path"))
+		events := append([]appraisaltest.LogEvent{early}, appraisaltest.PCBoot(hash)...)
+		assertUEFIClaims(t, "boot", hash, events, claimsOn(appraisePC(t, hash, events).UEFIBoot, 4), []wantClaim{
+			{pcr: 4, pos: 0}, {stage: UEFIStageUnifiedKernelImage, pcr: 4, pos: 3},
+		})
+	})
 	t.Run("AnUnknownEventIsUnclassified", func(t *testing.T) {
 		events := append(appraisaltest.PCBoot(hash), appraisaltest.DataEvent(hash, 11, appraisaltest.EventIPL, []byte("enter-initrd")))
 		got := claimsOn(appraisePC(t, hash, events).UEFIBoot, 11)
@@ -602,6 +617,20 @@ func TestUEFI_DataIsComparedInEveryBank(t *testing.T) {
 			}
 		})
 	}
+	t.Run("PolicySigner", func(t *testing.T) {
+		replay := twoBankReplay()
+		signer := &replay.log.Events[at(t, appraisaltest.PCBoot(crypto.SHA256), 11, 7)]
+		signer.Data = []byte("policy public key")
+		_, boot, failures := appraiseUEFI(replay)
+		if got := claimsOn(boot, 11); len(failures) > 0 || len(got) == 0 || !bytes.Equal(got[len(got)-1].Contents, signer.Data) {
+			t.Fatalf("a key both banks bind: claims %+v, failures %v", got, failures)
+		}
+		signer.Digests[tpm2.TPMAlgSHA384] = stageDigest(crypto.SHA384, 0xEE)
+		firmware, boot, failures := appraiseUEFI(replay)
+		if firmware != nil || boot != nil || !strings.Contains(joinStages(failures), place(11, 7)) {
+			t.Fatalf("claims %v %v, failures %v; want none and the event named", firmware, boot, failures)
+		}
+	})
 }
 
 // twoBankReplay is PCBoot's replay in SHA-256, with SHA-384 digests beside.
