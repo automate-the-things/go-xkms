@@ -161,7 +161,9 @@ func TestPlatformPolicySession_InvalidPCRBank(t *testing.T) {
 	tpm := &TPM2{config: &Config{PlatformPCRBank: "not-a-real-bank"}}
 	session, closer, err := tpm.platformPolicySession(nil, nil)
 	assert.Nil(t, session)
-	assert.Nil(t, closer)
+	if assert.NotNil(t, closer) {
+		assert.NoError(t, closer())
+	}
 	assert.ErrorIs(t, err, ErrPlatformPolicySession)
 }
 

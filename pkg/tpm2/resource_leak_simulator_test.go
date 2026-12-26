@@ -355,7 +355,9 @@ func TestPlatformPolicySession_InvalidPCRBank_ReturnsTypedError(t *testing.T) {
 	session, closer, err := h.TPM.PlatformPolicySession(nil)
 	require.Error(t, err, "an unknown PCR bank must be rejected")
 	assert.Nil(t, session)
-	assert.Nil(t, closer)
+	if assert.NotNil(t, closer) {
+		assert.NoError(t, closer())
+	}
 	assert.ErrorIs(t, err, ErrPlatformPolicySession)
 
 	after := countTPMResources(t, h)
