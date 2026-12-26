@@ -51,7 +51,7 @@ Static Analysis jobs only.
 go-qrdb's `pkg/secure/analyzer` (`pkg/secure/analyzer/analyzer.go`,
 a module dependency, not code in this repository) is a `go vet` plugin
 enforcing five rules on sensitive-material handling (`securecheck`, rules 1-3,
-and `securecopy`, rules 4-5, as pinned at go-qrdb v0.47.0-alpha). The
+and `securecopy`, rules 4-5, as pinned at go-qrdb v0.59.41-alpha). The
 numbers are this repository's: `rule_for` in `scripts/secure-analyzer-key.sh`
 (lines 45-54) maps each analyzer message to one, verbatim, and fails on any
 message it does not know.
