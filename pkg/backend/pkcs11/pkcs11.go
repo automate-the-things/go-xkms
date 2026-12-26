@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 
@@ -248,9 +249,7 @@ func (b *Backend) Capabilities() types.Capabilities {
 	// ML-DSA keys sign when the token has the mechanism; ML-KEM keys are
 	// not declared, for the reason KeyEncapsulation is false above.
 	if b.supportsMLDSA {
-		caps.KeyAlgorithms.MLDSA = []types.QuantumAlgorithm{
-			types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87,
-		}
+		caps.KeyAlgorithms.MLDSA = slices.Clone(quantumFamilyMLDSA.parameterSets)
 	}
 	return caps
 }
@@ -1124,6 +1123,11 @@ type quantumFamily struct {
 	// name is the parameter-set prefix, for example "ML-DSA".
 	name string
 
+	// parameterSets lists the sets of this family the backend generates.
+	// Capabilities declares this list and quantumFamilyForAlgorithm accepts
+	// nothing outside it. It is empty for ML-KEM, which declares no set.
+	parameterSets []types.QuantumAlgorithm
+
 	// keyType is the CKA_KEY_TYPE that objects of this family carry.
 	keyType uint
 
@@ -1145,7 +1149,10 @@ type quantumFamily struct {
 
 // quantumFamilyMLDSA is the ML-DSA (FIPS 204) signature family.
 var quantumFamilyMLDSA = &quantumFamily{
-	name:       "ML-DSA",
+	name: "ML-DSA",
+	parameterSets: []types.QuantumAlgorithm{
+		types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87,
+	},
 	keyType:    CKK_ML_DSA,
 	keyPairGen: CKM_ML_DSA_KEY_PAIR_GEN,
 	operation:  CKM_ML_DSA,
@@ -1168,9 +1175,19 @@ var quantumFamilies = []*quantumFamily{quantumFamilyMLDSA, quantumFamilyMLKEM}
 
 // quantumFamilyForAlgorithm returns the family that owns a parameter set such
 // as "ML-DSA-65", and reports whether one was found.
+//
+// A family that declares parameter sets owns exactly those names, so "ML-DSA"
+// or "ML-DSA-99" belongs to no family. A family that declares none is matched
+// by its name alone: generateQuantumKey refuses it whatever the set.
 func quantumFamilyForAlgorithm(algorithm string) (*quantumFamily, bool) {
 	for _, family := range quantumFamilies {
-		if strings.HasPrefix(algorithm, family.name) {
+		if len(family.parameterSets) == 0 {
+			if strings.HasPrefix(algorithm, family.name) {
+				return family, true
+			}
+			continue
+		}
+		if slices.Contains(family.parameterSets, types.QuantumAlgorithm(algorithm)) {
 			return family, true
 		}
 	}
@@ -1201,7 +1218,8 @@ func (f *quantumFamily) parameterSet(id []byte) string {
 // A parameter set Capabilities does not declare is refused before any call to the
 // token, with an error that is both ErrUnsupportedKeyAlgorithm and
 // backend.ErrNotSupported. That is every ML-KEM set, even on a token that lists the
-// mechanism, and ML-DSA on a token that does not.
+// mechanism, ML-DSA on a token that does not, and any name that is not exactly one of
+// the declared ML-DSA sets.
 func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
