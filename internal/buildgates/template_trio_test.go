@@ -14,7 +14,9 @@ import (
 // testdata file they ship with that runs inside this repository. The trio
 // now pins ci.yml v1.81.1 (handbook 8db2d4e) and code-review.yml v5.18.0
 // (handbook #236), whose v5.15.2 and v5.16.0 suites preflight runs;
-// automerge.yml stays v13.7.
+// automerge.yml stays v13.7. The v5.23.0 suite and ci.yml's v1.86.0 suite
+// import PyYAML, so template-harness runs them, with no step condition
+// (TestCITemplateHarnessJob).
 func TestTemplateTrioV170(t *testing.T) {
 	const dir = "../../.github/workflows/"
 	read := func(name string) string {
@@ -42,7 +44,8 @@ func TestTemplateTrioV170(t *testing.T) {
 			"run: python3 -I .github/workflows/testdata/code-review-v5211-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5212-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml\n",
-			"run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml\n",
+			"\n      - name: Code review workflow tests (v5.23.0)\n        run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml\n",
+			"\n      - name: Scoped pull request tests\n        run: python3 -I .github/workflows/testdata/ci-v186-tests.py\n",
 			"run: python3 -I .github/workflows/testdata/hold-tests.py\n",
 		}},
 		{"automerge.yml", "# automerge v13.8: ", []string{
