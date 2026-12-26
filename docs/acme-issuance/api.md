@@ -602,6 +602,28 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/roles`, `/roles/{roleID}` | CRUD | `roles:*` |
 | `/api/v1/tenants/{id}/users`, `/users/{userID}` | CRUD | `users:*` |
 
+`AdminService.ListTenants`, the RPC and MCP form of `GET /api/v1/tenants`, asks
+a tenant-scoped caller for `tenants:list` on every listener. For a system-tenant
+caller the listeners differ:
+
+| Listener | Permission of a system-tenant caller |
+|---|---|
+| the unified xkmsd REST API; the standalone ACME admin server's gRPC and MCP | `tenants:list:cross` |
+| the unified xkmsd gRPC (TCP and Unix socket) and MCP | `tenants:list` and `tenants:list:cross` |
+
+The standalone ACME admin server has no REST route that lists tenants.
+
+On the unified gRPC and MCP listeners, `AdminService.ListTenants` is
+authorized by the permission its protobuf method declares, `tenants:list`,
+before the service checks `tenants:list:cross`. A custom system-tenant role
+that calls `AdminService.ListTenants` on every listener therefore needs both
+permissions; one that holds only `tenants:list:cross` is refused
+`AdminService.ListTenants` on the unified gRPC and MCP listeners. For
+`AdminService.ListTenants` the difference is kept on purpose: the unified
+listeners only refuse more, and removing it would either weaken what
+`AdminService.ListTenants` declares or revoke access to it that such roles
+have on the standalone server.
+
 Resource names are `pkg/auth/permissions.go:52,122,124,136`.
 `acme_endorsements:approve` is the endorse permission: who may approve a
 device's endorsement request, or accept a bootstrapped node's EK TOFU, so
