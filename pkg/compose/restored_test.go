@@ -127,6 +127,7 @@ func TestBuild_NoDependenciesLeavesEveryFeatureOffWithTypedReasons(t *testing.T)
 		FeatureTrustRoots:           "DAO factory",
 		FeatureDevices:              "DAO factory",
 		FeatureAttestationAppraisal: "DAO factory",
+		FeatureAttestationVerdicts:  "DAO factory",
 		FeatureCryptoPolicies:       "DAO factory",
 	}, missing)
 
@@ -141,6 +142,7 @@ func TestBuild_NoDependenciesLeavesEveryFeatureOffWithTypedReasons(t *testing.T)
 	assert.Nil(t, st.Invite)
 	assert.Nil(t, st.TrustRoots)
 	assert.Nil(t, st.Devices)
+	assert.Nil(t, st.AttestationVerdicts)
 
 	// Wiring an empty composition leaves the service answering "not
 	// configured" for each feature.

@@ -289,6 +289,33 @@ func TestSSHServiceIsSelfScopedAndGranted(t *testing.T) {
 	}
 }
 
+// TestAttestationVerdictsListIsSelfScopedAndAdminOnly pins the permission of
+// the verdict listing (go-xkms#3652), which no route names: registered,
+// self-scoped, held by Admin and by no lesser built-in role.
+func TestAttestationVerdictsListIsSelfScopedAndAdminOnly(t *testing.T) {
+	RegisterRoleGrants()
+	const perm = qrdbsdk.Permission("attestation_verdicts:list")
+	resolver, err := testutil.NewPermissionScopeResolver()
+	if err != nil {
+		t.Fatalf("NewPermissionScopeResolver: %v", err)
+	}
+	scope, err := resolver.Scope(context.Background(), perm)
+	if err != nil {
+		t.Fatalf("Scope(%s): %v", perm, err)
+	}
+	if scope != qrdbsdk.PermissionScopeSelf {
+		t.Fatalf("%s scope = %v, want self", perm, scope)
+	}
+	if !qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, perm) {
+		t.Fatalf("Admin does not hold %s", perm)
+	}
+	for _, role := range []string{qrdbsdk.RoleNameSO, qrdbsdk.PermissionRoleOperator, qrdbsdk.PermissionRoleUser, qrdbsdk.PermissionRoleAuditor} {
+		if qrdbsdk.HasPermissionRoleGrant(role, perm) {
+			t.Fatalf("%s must not hold %s", role, perm)
+		}
+	}
+}
+
 // TestTrustWritePermissionsAreCrossScopedAndAdminOnly pins the trust write
 // verbs go-quicbaas gates (go-xkms#1674): no xkms route names them, yet they
 // must be registered, cross-scoped and governance duty, held by Admin like

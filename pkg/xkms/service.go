@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
@@ -181,6 +182,7 @@ type XKMSService struct {
 	devices        subsystem[*devicereg.Registry]
 	peerEvidence   subsystem[*peergate.Collector]
 	appraiser      subsystem[*appraisal.Appraiser]
+	verdicts       subsystem[*continuous.Store]
 	dekStatus      subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
 	// The relying party and tenant router are published by host builds
 	// while ceremonies may already read them.

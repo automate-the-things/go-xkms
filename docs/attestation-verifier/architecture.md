@@ -499,9 +499,9 @@ certificate chains to.
 A device appraised once, at enrollment, says nothing about the device an
 hour later. `pkg/attestation/continuous` re-attests enrolled devices and
 publishes each verdict (docs/SPEC.md:81). The composing product runs the
-engine in process; no transport serves a verdict verb. A remote re-attest
-verb is withheld pending a scope ruling, and reading stored verdicts back
-is a library call.
+engine in process. Stored verdicts are read back through
+`XKMSService.ListAttestationVerdicts`, which no transport serves yet; a
+remote re-attest verb is not served either (`docs/plans/3652.md`).
 
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
@@ -534,9 +534,27 @@ is a library call.
   `Store.ListVerdicts` (pkg/attestation/continuous/store.go:308) and
   `Store.LatestVerdict` (pkg/attestation/continuous/store.go:411) read one
   device of one tenant only; the latest is the newest appraisal by `At`,
-  not the last write. The composing product builds the store on its
-  own DAO factory (sdk/go `NewAttestationVerdictStore`); no go-xkms host
-  opens it.
+  not the last write. The composing product builds the engine's store on
+  its own DAO factory (sdk/go `NewAttestationVerdictStore`). xkmsd and the
+  module (`compose.BuildAttestationVerdictStore`) open the same database
+  to read it. No code in xkmsd runs the engine: only a host that calls
+  sdk/go `NewContinuousAttestationEngine` does, so xkmsd records no verdict
+  yet and its listing is empty. `NewEmbeddedService` opens no verdict store:
+  an embedded host builds one and sets it itself with
+  `XKMSService.SetAttestationVerdictStore`; until then the listing answers
+  `ErrNotConfigured`.
+- **Listed newest first, a page at a time.**
+  `XKMSService.ListAttestationVerdicts`
+  (`pkg/xkms/servicer_attestation_verdicts.go`) needs
+  `attestation_verdicts:list`, which Admin and Owner hold, and reads the
+  caller's own tenant: a device of another tenant answers like one that
+  does not exist, with an empty page. The order is the reverse of the save
+  order, not of `At`: a slow writer that saves an appraisal of 10:00 after
+  one of 10:05 puts the 10:00 verdict first, while `Store.LatestVerdict`
+  returns the one of 10:05. The cursor names a place in the stored history,
+  so a verdict saved between two pages neither repeats nor hides an older
+  one; a cursor past the end of the history is refused with an
+  `*InputError`. A page holds 100 verdicts by default and 500 at most.
 - **Published.** Every `Publisher` receives each stored verdict. What a
   consumer does with it (admit, quarantine, remediate, disconnect) is
   outside xkms; this package names no consumer.
