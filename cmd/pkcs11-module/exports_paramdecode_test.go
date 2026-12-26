@@ -63,7 +63,7 @@ func TestRejectSignMessageParam_NilIsAccepted(t *testing.T) {
 	}
 }
 
-func TestRejectSignMessageParam_NonNilIsRefused(t *testing.T) {
+func TestRejectSignMessageParam_ShortParameterIsRefused(t *testing.T) {
 	fn := reflect.ValueOf(rejectSignMessageParam)
 	ft := fn.Type()
 
@@ -75,7 +75,7 @@ func TestRejectSignMessageParam_NonNilIsRefused(t *testing.T) {
 	out := callCFn(rejectSignMessageParam, ptr, length)
 	if got := module.CK_RV(out[0].Uint()); got != module.CKR_MECHANISM_PARAM_INVALID {
 		t.Errorf("rejectSignMessageParam(non-NULL, %d) = %s, want CKR_MECHANISM_PARAM_INVALID: "+
-			"no signing mechanism this module implements takes a per-message parameter", len(buf), got)
+			"a buffer shorter than CK_SIGN_ADDITIONAL_CONTEXT is no per-message parameter", len(buf), got)
 	}
 }
 

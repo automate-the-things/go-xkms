@@ -231,6 +231,19 @@ type OperationState struct {
 	// message-based functions set without starting a multiple-part operation.
 	MultiPart bool
 
+	// lastPartLen is the length of the last part a multi-part signature took.
+	// The part itself is the end of the message the crypto operation buffers.
+	lastPartLen int
+
+	// messageActive reports that C_SignMessageBegin or C_VerifyMessageBegin
+	// started a message that is not finished. The message is active before it
+	// has a part (v3.2 §5.14.3, §5.16.3), which MultiPart does not say.
+	messageActive bool
+
+	// messageDigest identifies the message Result is the signature of, when a
+	// one-part C_SignMessage made it. It is nil for any other result.
+	messageDigest []byte
+
 	// AuthRevoked reports that C_Logout has revoked the authentication this
 	// operation was initialized under. PKCS#11 v3.2 §5.6.10 says logging out
 	// destroys the application's private session objects and invalidates its

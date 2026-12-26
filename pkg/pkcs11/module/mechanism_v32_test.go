@@ -203,6 +203,9 @@ func TestV32MechanismFlags(t *testing.T) {
 		require.NotNil(t, desc)
 		assert.True(t, desc.Flags&CKF_SIGN != 0, "%s should have CKF_SIGN flag", desc.Name)
 		assert.True(t, desc.Flags&CKF_VERIFY != 0, "%s should have CKF_VERIFY flag", desc.Name)
+		for _, flag := range []MechanismFlag{CKF_MESSAGE_SIGN, CKF_MESSAGE_VERIFY, CKF_MULTI_MESSAGE} {
+			assert.NotZero(t, desc.Flags&flag, "%s should have the message flag 0x%08X", desc.Name, uint32(flag))
+		}
 		assert.Contains(t, desc.Categories, CategorySign)
 		assert.Contains(t, desc.Categories, CategoryVerify)
 	})

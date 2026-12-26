@@ -76,7 +76,7 @@ func TestDilithium2Integration_SignatureWorkflow(t *testing.T) {
 				require.NoError(t, err)
 			}
 
-			signature, err := d.Sign(tc.message)
+			signature, err := d.Sign(tc.message, nil)
 			require.NoError(t, err)
 			assert.NotEmpty(t, signature)
 
@@ -85,7 +85,7 @@ func TestDilithium2Integration_SignatureWorkflow(t *testing.T) {
 				"Signature exceeds maximum length")
 
 			// Verify signature
-			valid, err := d.Verify(tc.message, signature, pubKey)
+			valid, err := d.Verify(tc.message, signature, pubKey, nil)
 			require.NoError(t, err)
 			assert.True(t, valid, "Signature should be valid")
 		})
@@ -108,20 +108,20 @@ func TestDilithium2Integration_MultipleSignatures(t *testing.T) {
 	// Generate and sign multiple messages
 	for i := 0; i < numSignatures; i++ {
 		messages[i] = []byte(fmt.Sprintf("Message %d for signing", i))
-		sig, err := d.Sign(messages[i])
+		sig, err := d.Sign(messages[i], nil)
 		require.NoError(t, err)
 		signatures[i] = sig
 	}
 
 	// Verify all signatures
 	for i := 0; i < numSignatures; i++ {
-		valid, err := d.Verify(messages[i], signatures[i], pubKey)
+		valid, err := d.Verify(messages[i], signatures[i], pubKey, nil)
 		require.NoError(t, err)
 		assert.True(t, valid, "Signature %d should be valid", i)
 	}
 
 	// Verify cross-signature failure (signature from message i shouldn't verify message j)
-	valid, err := d.Verify(messages[0], signatures[1], pubKey)
+	valid, err := d.Verify(messages[0], signatures[1], pubKey, nil)
 	require.NoError(t, err)
 	assert.False(t, valid, "Different message/signature pairs should not verify")
 }
@@ -143,19 +143,19 @@ func TestDilithium2Integration_KeyPersistence(t *testing.T) {
 
 	// Sign with original key
 	message := []byte("Persistence test message")
-	signature1, err := d1.Sign(message)
+	signature1, err := d1.Sign(message, nil)
 	require.NoError(t, err)
 
 	// Sign same message again to show consistency
-	signature2, err := d1.Sign(message)
+	signature2, err := d1.Sign(message, nil)
 	require.NoError(t, err)
 
 	// Both signatures should verify with public key
-	valid1, err := d1.Verify(message, signature1, pubKey)
+	valid1, err := d1.Verify(message, signature1, pubKey, nil)
 	require.NoError(t, err)
 	assert.True(t, valid1, "First signature should verify")
 
-	valid2, err := d1.Verify(message, signature2, pubKey)
+	valid2, err := d1.Verify(message, signature2, pubKey, nil)
 	require.NoError(t, err)
 	assert.True(t, valid2, "Second signature should verify")
 
@@ -178,12 +178,12 @@ func TestDilithium2Integration_InvalidSignatures(t *testing.T) {
 	require.NoError(t, err)
 
 	message := []byte("Original message")
-	signature, err := d.Sign(message)
+	signature, err := d.Sign(message, nil)
 	require.NoError(t, err)
 
 	// Test modified message
 	modifiedMessage := []byte("Modified message")
-	valid, err := d.Verify(modifiedMessage, signature, pubKey)
+	valid, err := d.Verify(modifiedMessage, signature, pubKey, nil)
 	if err == nil {
 		assert.False(t, valid, "Modified message should not verify")
 	}
@@ -195,7 +195,7 @@ func TestDilithium2Integration_InvalidSignatures(t *testing.T) {
 	corruptedSig[len(corruptedSig)/2] ^= 0xFF
 	corruptedSig[len(corruptedSig)-1] ^= 0xFF
 
-	valid, err = d.Verify(message, corruptedSig, pubKey)
+	valid, err = d.Verify(message, corruptedSig, pubKey, nil)
 	if err == nil {
 		assert.False(t, valid, "Corrupted signature should not verify")
 	}
@@ -208,7 +208,7 @@ func TestDilithium2Integration_InvalidSignatures(t *testing.T) {
 	wrongPubKey, err := d2.GenerateKeyPair()
 	require.NoError(t, err)
 
-	valid, err = d.Verify(message, signature, wrongPubKey)
+	valid, err = d.Verify(message, signature, wrongPubKey, nil)
 	if err == nil {
 		assert.False(t, valid, "Wrong public key should not verify")
 	}
@@ -242,13 +242,13 @@ func TestDilithium2Integration_ConcurrentOperations(t *testing.T) {
 
 			for j := 0; j < opsPerGoroutine; j++ {
 				message := []byte(fmt.Sprintf("Goroutine %d Message %d", id, j))
-				signature, err := d.Sign(message)
+				signature, err := d.Sign(message, nil)
 				if err != nil {
 					errors <- &errs.Wrapped{Msg: fmt.Sprintf("goroutine %d op %d: Sign() failed", id, j), Err: err}
 					continue
 				}
 
-				valid, err := d.Verify(message, signature, pubKey)
+				valid, err := d.Verify(message, signature, pubKey, nil)
 				if err != nil {
 					errors <- &errs.Wrapped{Msg: fmt.Sprintf("goroutine %d op %d: Verify() failed", id, j), Err: err}
 					continue
@@ -295,7 +295,7 @@ func TestDilithium2Integration_Performance(t *testing.T) {
 	start = time.Now()
 	var signatures [][]byte
 	for i := 0; i < numIterations; i++ {
-		sig, err := d.Sign(message)
+		sig, err := d.Sign(message, nil)
 		require.NoError(t, err)
 		signatures = append(signatures, sig)
 	}
@@ -305,7 +305,7 @@ func TestDilithium2Integration_Performance(t *testing.T) {
 	// Measure verification performance
 	start = time.Now()
 	for i := 0; i < numIterations; i++ {
-		_, err := d.Verify(message, signatures[i], pubKey)
+		_, err := d.Verify(message, signatures[i], pubKey, nil)
 		require.NoError(t, err)
 	}
 	verifyTime := time.Since(start)
@@ -376,7 +376,7 @@ func TestDilithium2Integration_DocumentSigning(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		signature, err := authority.Sign(doc.content)
+		signature, err := authority.Sign(doc.content, nil)
 		require.NoError(t, err)
 		signedDocs[doc.name] = signature
 
@@ -392,7 +392,7 @@ func TestDilithium2Integration_DocumentSigning(t *testing.T) {
 
 	// Verify all documents with recreated authority
 	for _, doc := range documents {
-		valid, err := authority2.Verify(doc.content, signedDocs[doc.name], authorityPubKey)
+		valid, err := authority2.Verify(doc.content, signedDocs[doc.name], authorityPubKey, nil)
 		require.NoError(t, err)
 		assert.True(t, valid, "Document %s should verify after authority restart", doc.name)
 	}
@@ -403,7 +403,7 @@ func TestDilithium2Integration_DocumentSigning(t *testing.T) {
 	defer verifier.Clean()
 
 	for _, doc := range documents {
-		valid, err := verifier.Verify(doc.content, signedDocs[doc.name], authorityPubKey)
+		valid, err := verifier.Verify(doc.content, signedDocs[doc.name], authorityPubKey, nil)
 		require.NoError(t, err)
 		assert.True(t, valid, "Third-party should verify document %s", doc.name)
 	}
@@ -433,7 +433,7 @@ func TestDilithium2Integration_MultipleKeyPairs(t *testing.T) {
 	signatures := make([][]byte, numPairs)
 
 	for i := 0; i < numPairs; i++ {
-		sig, err := signers[i].Sign(message)
+		sig, err := signers[i].Sign(message, nil)
 		require.NoError(t, err)
 		signatures[i] = sig
 	}
@@ -441,13 +441,12 @@ func TestDilithium2Integration_MultipleKeyPairs(t *testing.T) {
 	// Verify each signature only validates with its own public key
 	for i := 0; i < numPairs; i++ {
 		for j := 0; j < numPairs; j++ {
-			valid, err := signers[i].Verify(message, signatures[i], pubKeys[j])
-			if err == nil {
-				if i == j {
-					assert.True(t, valid, "Signer %d's signature should verify with own key", i)
-				} else {
-					assert.False(t, valid, "Signer %d's signature should NOT verify with signer %d's key", i, j)
-				}
+			valid, err := signers[i].Verify(message, signatures[i], pubKeys[j], nil)
+			require.NoError(t, err)
+			if i == j {
+				assert.True(t, valid, "Signer %d's signature should verify with own key", i)
+			} else {
+				assert.False(t, valid, "Signer %d's signature should NOT verify with signer %d's key", i, j)
 			}
 		}
 	}

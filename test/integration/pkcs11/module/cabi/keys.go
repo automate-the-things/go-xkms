@@ -164,6 +164,36 @@ func generateEd25519KeyPair(t *testing.T, f *Fixture) (uint, uint) {
 	return f.Track(pub), f.Track(priv)
 }
 
+// generateMLDSA65KeyPair creates a session ML-DSA-65 key pair.
+func generateMLDSA65KeyPair(t *testing.T, f *Fixture) (uint, uint) {
+	t.Helper()
+
+	label := UniqueLabel(t, "cabi-mldsa")
+	pubTemplate := []Attr{
+		AttrULong(CKA_CLASS, CKO_PUBLIC_KEY),
+		AttrULong(CKA_KEY_TYPE, CKK_ML_DSA),
+		AttrBool(CKA_TOKEN, false),
+		AttrBool(CKA_VERIFY, true),
+		AttrULong(CKA_PARAMETER_SET, CKP_ML_DSA_65),
+		AttrString(CKA_LABEL, label),
+	}
+	privTemplate := []Attr{
+		AttrULong(CKA_CLASS, CKO_PRIVATE_KEY),
+		AttrULong(CKA_KEY_TYPE, CKK_ML_DSA),
+		AttrBool(CKA_TOKEN, false),
+		AttrBool(CKA_PRIVATE, true),
+		AttrBool(CKA_SIGN, true),
+		AttrBool(CKA_SENSITIVE, true),
+		AttrString(CKA_LABEL, label),
+	}
+
+	pub, priv, err := f.Session.GenerateKeyPair(CKM_ML_DSA_KEY_PAIR_GEN, nil, pubTemplate, privTemplate)
+	if err != nil {
+		t.Fatalf("C_GenerateKeyPair for an ML-DSA-65 key: %v", err)
+	}
+	return f.Track(pub), f.Track(priv)
+}
+
 // ed25519CurveParams returns the DER-encoded edwards25519 curve name that
 // CKA_EC_PARAMS carries for Edwards keys (PKCS#11 v3.2 section 6.3.4 permits
 // the PrintableString curve name form).

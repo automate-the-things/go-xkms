@@ -53,11 +53,11 @@ func TestGenerateKeyPair_SucceedsUnderFIPS140Only(t *testing.T) {
 		}
 
 		message := []byte("fips140=only smoke message")
-		sig, err := m.Sign(message)
+		sig, err := m.Sign(message, nil)
 		if err != nil {
 			t.Fatalf("Sign() error = %v, want nil under GODEBUG=fips140=only", err)
 		}
-		valid, err := m.Verify(message, sig, pub)
+		valid, err := m.Verify(message, sig, pub, nil)
 		if err != nil || !valid {
 			t.Fatalf("Verify() = (%v, %v), want (true, nil)", valid, err)
 		}

@@ -316,7 +316,7 @@ func TestVerifySignature(t *testing.T) {
 		defer m.Finalize()
 
 		message := []byte("verify-signature single-part payload")
-		signature, err := signer.Sign(message)
+		signature, err := signer.Sign(message, nil)
 		require.NoError(t, err)
 
 		mechanism := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
@@ -338,7 +338,7 @@ func TestVerifySignature(t *testing.T) {
 		defer m.Finalize()
 
 		message := []byte("original message that will be tampered with")
-		signature, err := signer.Sign(message)
+		signature, err := signer.Sign(message, nil)
 		require.NoError(t, err)
 		tampered := append([]byte(nil), message...)
 		tampered[0] ^= 0xff
@@ -407,7 +407,7 @@ func TestVerifySignatureUpdate(t *testing.T) {
 		defer m.Finalize()
 
 		whole := []byte("chunk-1-chunk-2")
-		signature, err := signer.Sign(whole)
+		signature, err := signer.Sign(whole, nil)
 		require.NoError(t, err)
 
 		mechanism := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
@@ -489,7 +489,7 @@ func TestVerifySignatureFinal(t *testing.T) {
 		defer m.Finalize()
 
 		message := []byte("accumulated-data-from-updates")
-		signature, err := signer.Sign(message)
+		signature, err := signer.Sign(message, nil)
 		require.NoError(t, err)
 
 		mechanism := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}
@@ -624,7 +624,7 @@ func TestVerifySignatureMultiPartFlow(t *testing.T) {
 		m, sessionHandle, keyHandle, signer := createMLDSAVerifyFixture(t)
 		defer m.Finalize()
 
-		signature, err := signer.Sign([]byte("hello world"))
+		signature, err := signer.Sign([]byte("hello world"), nil)
 		require.NoError(t, err)
 
 		mechanism := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}

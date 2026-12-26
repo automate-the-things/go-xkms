@@ -14,6 +14,7 @@
 package dilithium2
 
 import (
+	"bytes"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -57,12 +58,12 @@ func TestSignAndVerify(t *testing.T) {
 	require.NoError(t, err)
 
 	message := []byte("This is a test message for ML-DSA-44 signature")
-	signature, err := d.Sign(message)
+	signature, err := d.Sign(message, nil)
 	require.NoError(t, err)
 	assert.NotEmpty(t, signature)
 	assert.Equal(t, SignatureSize, len(signature))
 
-	valid, err := d.Verify(message, signature, pubKey)
+	valid, err := d.Verify(message, signature, pubKey, nil)
 	require.NoError(t, err)
 	assert.True(t, valid)
 }
@@ -76,13 +77,13 @@ func TestVerifyInvalidSignature(t *testing.T) {
 	require.NoError(t, err)
 
 	message := []byte("Original message")
-	signature, err := d.Sign(message)
+	signature, err := d.Sign(message, nil)
 	require.NoError(t, err)
 
 	// Modify the signature to make it invalid
 	signature[0] ^= 0xFF
 
-	valid, err := d.Verify(message, signature, pubKey)
+	valid, err := d.Verify(message, signature, pubKey, nil)
 	require.NoError(t, err)
 	assert.False(t, valid, "Modified signature should not verify")
 }
@@ -96,13 +97,65 @@ func TestVerifyWrongMessage(t *testing.T) {
 	require.NoError(t, err)
 
 	message := []byte("Original message")
-	signature, err := d.Sign(message)
+	signature, err := d.Sign(message, nil)
 	require.NoError(t, err)
 
 	wrongMessage := []byte("Different message")
-	valid, err := d.Verify(wrongMessage, signature, pubKey)
+	valid, err := d.Verify(wrongMessage, signature, pubKey, nil)
 	require.NoError(t, err)
 	assert.False(t, valid, "Signature should not verify with wrong message")
+}
+
+func TestSignVerify_Context(t *testing.T) {
+	signer, err := New()
+	require.NoError(t, err)
+	defer signer.Clean()
+
+	pubKey, err := signer.GenerateKeyPair()
+	require.NoError(t, err)
+
+	message := []byte("message signed under a context")
+	longest := bytes.Repeat([]byte{0xA5}, 255)
+
+	tests := []struct {
+		name          string
+		signContext   []byte
+		verifyContext []byte
+		valid         bool
+	}{
+		{name: "same context", signContext: []byte("tls"), verifyContext: []byte("tls"), valid: true},
+		{name: "longest context", signContext: longest, verifyContext: longest, valid: true},
+		{name: "context with a zero byte", signContext: []byte{0, 1, 0}, verifyContext: []byte{0, 1, 0}, valid: true},
+		{name: "nil and empty are the same context", signContext: nil, verifyContext: []byte{}, valid: true},
+		{name: "other context", signContext: []byte("tls"), verifyContext: []byte("ssh")},
+		{name: "context left out on verify", signContext: []byte("tls"), verifyContext: nil},
+		{name: "context only on verify", signContext: nil, verifyContext: []byte("tls")},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			signature, err := signer.Sign(message, tt.signContext)
+			require.NoError(t, err)
+
+			valid, err := signer.Verify(message, signature, pubKey, tt.verifyContext)
+			require.NoError(t, err)
+			assert.Equal(t, tt.valid, valid)
+		})
+	}
+
+	t.Run("context over 255 bytes", func(t *testing.T) {
+		tooLong := append(bytes.Clone(longest), 0xA5)
+
+		signature, err := signer.Sign(message, tooLong)
+		require.ErrorIs(t, err, ErrSignatureFailed)
+		assert.Nil(t, signature)
+
+		signature, err = signer.Sign(message, nil)
+		require.NoError(t, err)
+		valid, err := signer.Verify(message, signature, pubKey, tooLong)
+		require.NoError(t, err)
+		assert.False(t, valid)
+	})
 }
 
 func TestCreateWithExistingKey(t *testing.T) {
@@ -126,11 +179,11 @@ func TestCreateWithExistingKey(t *testing.T) {
 
 	// Sign with the recreated key
 	message := []byte("Test message for key reconstruction")
-	signature, err := d2.Sign(message)
+	signature, err := d2.Sign(message, nil)
 	require.NoError(t, err)
 
 	// Verify with original public key
-	valid, err := d2.Verify(message, signature, pubKey)
+	valid, err := d2.Verify(message, signature, pubKey, nil)
 	require.NoError(t, err)
 	assert.True(t, valid, "Signature from reconstructed key should verify with original public key")
 
@@ -163,7 +216,7 @@ func TestSignNotInitialized(t *testing.T) {
 	require.NoError(t, err)
 
 	// Attempt to sign without generating keys
-	_, err = d.Sign([]byte("test"))
+	_, err = d.Sign([]byte("test"), nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
 
@@ -172,7 +225,7 @@ func TestVerifyNotInitialized(t *testing.T) {
 	require.NoError(t, err)
 
 	// Attempt to verify without any public key (no generation, no external key)
-	_, err = d.Verify([]byte("test"), make([]byte, SignatureSize), nil)
+	_, err = d.Verify([]byte("test"), make([]byte, SignatureSize), nil, nil)
 	assert.ErrorIs(t, err, ErrNotInitialized)
 }
 
@@ -182,7 +235,7 @@ func TestVerifyWithInvalidPublicKey(t *testing.T) {
 	defer d.Clean()
 
 	// Provide garbage public key bytes
-	_, err = d.Verify([]byte("test"), make([]byte, SignatureSize), []byte{0x01, 0x02})
+	_, err = d.Verify([]byte("test"), make([]byte, SignatureSize), []byte{0x01, 0x02}, nil)
 	assert.ErrorIs(t, err, ErrVerificationFailed)
 }
 
@@ -303,7 +356,7 @@ func TestCrossInstanceVerification(t *testing.T) {
 	require.NoError(t, err)
 
 	message := []byte("Cross-instance verification test")
-	signature, err := d1.Sign(message)
+	signature, err := d1.Sign(message, nil)
 	require.NoError(t, err)
 
 	// Verify using a fresh instance (no keys loaded) with external public key
@@ -311,7 +364,7 @@ func TestCrossInstanceVerification(t *testing.T) {
 	require.NoError(t, err)
 	defer d2.Clean()
 
-	valid, err := d2.Verify(message, signature, pubKey)
+	valid, err := d2.Verify(message, signature, pubKey, nil)
 	require.NoError(t, err)
 	assert.True(t, valid)
 }

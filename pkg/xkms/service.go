@@ -14,9 +14,11 @@
 package xkms
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -41,6 +43,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -2154,13 +2157,20 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 		var digest, sig []byte
 		// Ed25519 uses pure signing (no prehashing) by default, and ML-DSA
 		// has no other form. The signer expects the raw message and
-		// crypto.Hash(0) as SignerOpts; the digest persisted for BlobCN is
-		// the raw message itself in this case, matching how
-		// signing.SignerOpts.GetDigest treats a zero Hash.
-		if attrs.KeyAlgorithm == x509.Ed25519 || isMLDSAKey(attrs, signer.Public()) {
+		// crypto.Hash(0) as SignerOpts. The digest persisted for BlobCN is
+		// the raw message for Ed25519, matching how
+		// signing.SignerOpts.GetDigest treats a zero Hash, and a checksum of
+		// the message for ML-DSA.
+		switch {
+		case isMLDSAKey(attrs, signer.Public()):
+			if opts.BlobCN != "" {
+				digest = mldsaBlobChecksum(data)
+			}
+			sig, err = signer.Sign(nil, data, crypto.Hash(0))
+		case attrs.KeyAlgorithm == x509.Ed25519:
 			digest = data
 			sig, err = signer.Sign(nil, data, crypto.Hash(0))
-		} else {
+		default:
 			if opts.Hash == 0 {
 				opts.Hash = crypto.SHA256
 			}
@@ -2245,8 +2255,22 @@ func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes
 	// Ed25519 and ML-DSA use pure verification (no prehashing). Verify
 	// against the raw message, not a hash. A local copy carries BlobCN,
 	// IntegrityCheck and ChecksumProvider through without mutating the
-	// caller's opts.
-	if attrs.KeyAlgorithm == x509.Ed25519 || isMLDSAKey(attrs, pubKey) {
+	// caller's opts. The verifier compares the record with the bytes the
+	// signature covers, so ML-DSA, whose record is a checksum of the message,
+	// makes that comparison itself.
+	if isMLDSAKey(attrs, pubKey) {
+		pureOpts := *opts
+		pureOpts.Hash = crypto.Hash(0)
+		pureOpts.IntegrityCheck = false
+		if err := types.NewVerifier(&pureOpts).Verify(pubKey, data, signature); err != nil {
+			return err
+		}
+		if opts.IntegrityCheck {
+			return checkMLDSABlob(opts, data)
+		}
+		return nil
+	}
+	if attrs.KeyAlgorithm == x509.Ed25519 {
 		pureOpts := *opts
 		pureOpts.Hash = crypto.Hash(0)
 		verifier := types.NewVerifier(&pureOpts)
@@ -2263,6 +2287,30 @@ func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes
 
 	verifier := types.NewVerifier(opts)
 	return verifier.Verify(pubKey, digest, signature)
+}
+
+// mldsaBlobChecksum is the checksum recorded for a blob an ML-DSA key signs.
+// The signature covers the message itself, so this digest only identifies the
+// blob; it is SHA-256 whatever hash the caller's options name.
+func mldsaBlobChecksum(message []byte) []byte {
+	sum := sha256.Sum256(message)
+	return sum[:]
+}
+
+// checkMLDSABlob confirms that message is the blob recorded under opts.BlobCN
+// when an ML-DSA key signed it.
+func checkMLDSABlob(opts *types.VerifyOpts, message []byte) error {
+	if opts.BlobCN == "" {
+		return types.ErrBlobCNRequired
+	}
+	recorded, err := opts.ChecksumProvider.Checksum(opts)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(recorded, mldsaBlobChecksum(message)) {
+		return &errs.Detail{Err: types.ErrIntegrityCheckFailed, Detail: opts.BlobCN}
+	}
+	return nil
 }
 
 // ========================================================================

@@ -465,6 +465,32 @@ func (s *Session) SignMessageProbe(param []byte, data []byte) error {
 		C.CK_VOID_PTR(paramPtr), paramLen, C.CK_BYTE_PTR(in), inLen, nil, &outLen))
 }
 
+// SignMessage performs a complete two-call C_SignMessage. Both calls carry the
+// per-message parameter; nil passes NULL.
+func (s *Session) SignMessage(params MechParams, data []byte) ([]byte, error) {
+	a := &arena{}
+	defer a.free()
+
+	var param unsafe.Pointer
+	var paramLen C.CK_ULONG
+	if params != nil {
+		param, paramLen = params.build(a)
+	}
+	in, inLen := a.bytes(data)
+
+	var outLen C.CK_ULONG
+	if err := check("C_SignMessage", C.xk_SignMessage(s.mod.fl, s.handle,
+		C.CK_VOID_PTR(param), paramLen, C.CK_BYTE_PTR(in), inLen, nil, &outLen)); err != nil {
+		return nil, err
+	}
+	out := a.outputBuffer(uint(outLen))
+	if err := check("C_SignMessage", C.xk_SignMessage(s.mod.fl, s.handle,
+		C.CK_VOID_PTR(param), paramLen, C.CK_BYTE_PTR(in), inLen, C.CK_BYTE_PTR(out), &outLen)); err != nil {
+		return nil, err
+	}
+	return C.GoBytes(out, C.int(outLen)), nil
+}
+
 // MessageEncryptInit performs C_MessageEncryptInit.
 func (s *Session) MessageEncryptInit(mechType uint, params MechParams, key uint) error {
 	if !s.mod.hasV3 {
