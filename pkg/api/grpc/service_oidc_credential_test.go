@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
@@ -228,6 +229,35 @@ func TestOIDCCredentialRPCs_MapErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.code, status.Code(tt.call()))
+		})
+	}
+}
+
+// oidcTenantDirectory is a tenant directory holding the one tenant "shared",
+// which keeps its data on the system barrier.
+type oidcTenantDirectory struct {
+	qrdbsdk.ServiceTenantServicer
+}
+
+func (oidcTenantDirectory) GetTenant(_ context.Context, tenantID string) (*qrdbsdk.ServiceTenantInfo, error) {
+	if tenantID != "shared" {
+		return nil, qrdbsdk.ErrTenantMissing
+	}
+	return &qrdbsdk.ServiceTenantInfo{ID: tenantID, IsolationType: qrdbsdk.TenantIsolationPrefix, Status: qrdbsdk.TenantStatusActive}, nil
+}
+
+// TestOIDCCredentialRPCs_TenantWithoutABarrier proves every RPC answers
+// FailedPrecondition, naming the tenant, for a tenant that exists without a
+// barrier of its own, and NotFound for one the directory does not hold.
+func TestOIDCCredentialRPCs_TenantWithoutABarrier(t *testing.T) {
+	s, _ := newOIDCCredentialGRPC(t)
+	s.xkmsService.SetTenantService(oidcTenantDirectory{})
+	for rpc, call := range oidcCredentialRPCs(s) {
+		t.Run(rpc, func(t *testing.T) {
+			st := status.Convert(call(platformScopeCtx("shared")))
+			assert.Equal(t, codes.FailedPrecondition, st.Code())
+			assert.Contains(t, st.Message(), "tenant shared has no barrier of its own")
+			assert.Equal(t, codes.NotFound, status.Code(call(platformScopeCtx("ghost"))))
 		})
 	}
 }
