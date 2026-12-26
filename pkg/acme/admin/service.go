@@ -19,7 +19,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"log/slog"
-	"math"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -802,17 +801,22 @@ func expiresWithin(notAfter, now time.Time, days int) bool {
 	if !notAfter.After(now) {
 		return false
 	}
-	if days >= maxExpiresDays {
-		// days*24h would overflow time.Duration and wrap into the past;
-		// every still-valid certificate expires within such a window.
-		return true
+	// Whole seconds, then whole days: the interval does not have to fit a
+	// time.Duration (292 years), at which time.Time.Sub saturates and
+	// days*24h wraps.
+	secs := notAfter.Unix() - now.Unix()
+	nanos := notAfter.Nanosecond() - now.Nanosecond()
+	if nanos < 0 {
+		secs--
+		nanos += int(time.Second)
 	}
-	return notAfter.Sub(now) <= time.Duration(days)*24*time.Hour
+	const daySecs = 24 * 60 * 60
+	whole, window := secs/daySecs, int64(days)
+	if whole != window {
+		return whole < window
+	}
+	return secs%daySecs == 0 && nanos == 0
 }
-
-// maxExpiresDays is the first day count whose window overflows
-// time.Duration (106752 days).
-const maxExpiresDays = int(math.MaxInt64/int64(24*time.Hour)) + 1
 
 func parsePEMCertificate(pemData string) (*x509.Certificate, error) {
 	block, _ := pem.Decode([]byte(pemData))

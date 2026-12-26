@@ -29,6 +29,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/storage/hardware"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/internal/ecdhkdf"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/miekg/pkcs11"
 )
@@ -516,10 +517,7 @@ func parsePeerPublicKey(pubKeyBytes []byte) ([]byte, elliptic.Curve, error) {
 // Every backend derives through that one entry point, so the same parameters
 // yield the same bytes here as on the TPM 2.0, software, and phone backends.
 func applyKDF(sharedSecret []byte, params *types.KDFParams) ([]byte, error) {
-	if params == nil {
-		return nil, ErrInvalidKDFParams
-	}
-	return params.Derive(sharedSecret)
+	return ecdhkdf.Derive(sharedSecret, params, ErrInvalidKDFParams)
 }
 
 // GetPublicKeyBytes returns the DER-encoded public key for a key pair.

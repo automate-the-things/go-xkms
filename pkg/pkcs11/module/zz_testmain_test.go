@@ -15,27 +15,41 @@ package module
 
 import (
 	"bytes"
+	"crypto/fips140"
+	"crypto/pbkdf2"
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"testing"
 
-	"golang.org/x/crypto/argon2"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 )
 
-// testArgonMemoryKiB is the Argon2id memory cost the test binary uses.
+// cheapPINHasher writes the shipped hasher's records and derives their keys with
+// one hash.
 //
 // The suite performs roughly 1400 derivations and asserts nothing about their
 // COST -- only that verifiers round-trip, that two derivations of the same PIN
-// differ, and that the admission gate bounds concurrency. None of that depends
-// on the memory parameter, so paying the production 64 MiB per derivation buys
-// the suite nothing and costs the Race Detector job most of its runtime.
-//
-// 8 MiB rather than the minimum: it still exercises multi-lane Argon2id with a
-// real working set, so the code path under test stays representative. Measured
-// on a development workstation: 24.1 ms per derivation at 64 MiB, 3.7 ms at
-// 8 MiB -- 6.5x, before the race detector's own multiplier on memory-heavy
-// work.
-const testArgonMemoryKiB = 8 * 1024
+// differ, and that the admission gate bounds concurrency. Paying the production
+// 64 MiB per derivation buys the suite nothing and costs the Race Detector job
+// most of its runtime. The tests that do depend on the derivation restore it
+// with withProductionPINHashCost.
+type cheapPINHasher struct {
+	*kdf.PasswordHasher
+}
+
+// DeriveKeyFromParams refuses an empty PIN, as the shipped hasher does.
+func (cheapPINHasher) DeriveKeyFromParams(password []byte, params *kdf.PasswordKeyParams) ([]byte, error) {
+	if len(password) == 0 {
+		return nil, kdf.ErrHasherInvalidPassword
+	}
+	key := sha256.Sum256(append(bytes.Clone(params.Salt), password...))
+	return key[:], nil
+}
+
+// shippedPINHasher is the hasher a shipped binary uses: the value pinHasher has
+// before TestMain replaces it.
+var shippedPINHasher = pinHasher
 
 // TestMain lowers the cost once for the whole binary rather than per test.
 // Per-test opt-in would leave the default in place wherever someone forgot,
@@ -43,74 +57,74 @@ const testArgonMemoryKiB = 8 * 1024
 //
 // It checks the SHIPPED default first, because it is the only code here that
 // can: it runs before any test and is the thing that destroys the evidence.
-// Asserting the constant is not the same guarantee -- lowering the variable's
-// initializer while leaving the constant at 64 MiB would weaken every shipped
-// derivation, and no ordinary test could tell, because by the time one runs
-// this function has already overwritten the value.
 func TestMain(m *testing.M) {
-	if argonMemoryKiB != pinArgonMemory {
+	if _, ok := shippedPINHasher.(*kdf.PasswordHasher); !ok {
 		fmt.Fprintf(os.Stderr,
-			"argonMemoryKiB defaults to %d KiB, want %d (pinArgonMemory): a shipped "+
-				"binary would derive PIN verifiers at this cost, and lowering it "+
-				"silently weakens resistance to offline attack on a stolen verifier\n",
-			argonMemoryKiB, pinArgonMemory)
+			"pinHasher defaults to %T, want *kdf.PasswordHasher: a shipped binary "+
+				"would derive PIN verifiers with it\n", shippedPINHasher)
 		os.Exit(1)
 	}
 
-	argonMemoryKiB = testArgonMemoryKiB
+	pinHasher = cheapPINHasher{kdf.NewFIPSAwareHasher()}
 	os.Exit(m.Run())
 }
 
-// withProductionPINHashCost restores the shipped Argon2id cost for one test.
+// withProductionPINHashCost restores the shipped hasher for one test.
 //
-// The binary runs at the cheap cost throughout (see TestMain), which is the
-// point of #18 -- roughly 1400 derivations at 64 MiB is what made the Race
-// Detector the longest job in CI. But "most tests" is not "all tests": with
-// every derivation at 8 MiB, nothing executed the configuration a shipped
-// binary actually uses, so a break in the production wiring would have been
-// invisible. One test at the real cost costs ~24 ms and closes that.
+// The binary runs at the cheap cost throughout (see TestMain). But "most tests"
+// is not "all tests": without this, nothing would execute the derivation a
+// shipped binary uses, so a break in the production wiring would be invisible.
 func withProductionPINHashCost(t *testing.T) {
 	t.Helper()
 
-	original := argonMemoryKiB
-	t.Cleanup(func() { argonMemoryKiB = original })
-	argonMemoryKiB = pinArgonMemory
+	original := pinHasher
+	t.Cleanup(func() { pinHasher = original })
+	pinHasher = shippedPINHasher
 }
 
-// The shipped derivation path, executed at the shipped settings.
-//
-// The constant assertions below detect VALUE drift and nothing else: they
-// would still pass if derivePinKey stopped passing those constants to Argon2
-// at all. This runs the real function at the production cost and compares it
-// against argon2.IDKey called with the parameters written out as LITERALS --
-// not read back from the same constants, which would make the test agree with
-// whatever the code does.
-//
-// So it fails on two distinct breakages: the wiring changing (derivePinKey no
-// longer using the production parameters) and the parameters changing (the
-// constants being lowered), and it names which.
+// The shipped derivation path, executed at the shipped settings, compared with
+// a derivation whose parameters are written out as LITERALS -- not read back
+// from the record, which would make the test agree with whatever the code does.
 func TestPINDerivationUsesProductionParameters(t *testing.T) {
 	withProductionPINHashCost(t)
 
 	const pin = "1234"
-	salt := bytes.Repeat([]byte{0x42}, pinSaltLen)
+	params, err := pinHasher.NewKeyParams()
+	if err != nil {
+		t.Fatalf("NewKeyParams: %v", err)
+	}
 
-	// The specification, stated independently of the constants under test.
-	want := argon2.IDKey([]byte(pin), salt, 1, 64*1024, 4, 32)
+	// The specification, stated independently of the hasher under test.
+	var want []byte
+	if fips140.Enabled() {
+		want, err = pbkdf2.Key(sha256.New, pin, params.Salt, 600000, 32)
+	} else {
+		want, err = kdf.NewArgon2idAdapter().DeriveKey([]byte(pin), &kdf.KDFParams{
+			Algorithm: kdf.AlgorithmArgon2id,
+			Salt:      params.Salt,
+			Time:      3,
+			Memory:    64 * 1024,
+			Threads:   4,
+			KeyLength: 32,
+		})
+	}
+	if err != nil {
+		t.Fatalf("reference derivation: %v", err)
+	}
 
-	if got := derivePinKey(pin, salt); !bytes.Equal(got, want) {
-		t.Fatalf("derivePinKey does not produce the production derivation:\n"+
-			" got %x\nwant %x\n"+
-			"either the shipped Argon2 parameters changed (time=%d memory=%d lanes=%d keylen=%d) "+
-			"or derivePinKey stopped passing them",
-			got, want, pinArgonTime, pinArgonMemory, pinArgonLanes, pinKeyLen)
+	got, err := derivePinKey(pin, params)
+	if err != nil {
+		t.Fatalf("derivePinKey: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("derivePinKey does not produce the production derivation:\n got %x\nwant %x", got, want)
 	}
 }
 
 // And the round trip at the production cost: a verifier produced by the
-// shipped configuration must validate under it. hashPin and verifyPin read the
-// same mutable cost, so a cheap-cost round trip proves they agree with each
-// OTHER, not that either matches what ships.
+// shipped configuration must validate under it. hashPin and verifyPin use the
+// same variable, so a cheap-cost round trip proves they agree with each OTHER,
+// not that either matches what ships.
 func TestPINHashVerifyRoundTripAtProductionCost(t *testing.T) {
 	withProductionPINHashCost(t)
 
@@ -126,24 +140,34 @@ func TestPINHashVerifyRoundTripAtProductionCost(t *testing.T) {
 	}
 }
 
-// The PRODUCTION cost must not drift. TestMain overrides the variable, never
-// the constant, so this still fails if someone lowers what a shipped binary
-// uses -- which would silently weaken the control that makes a stolen PIN
-// verifier expensive to attack.
+// The PRODUCTION cost must not drift: it is what makes a stolen PIN verifier
+// expensive to attack. TestMain replaces the hasher only after it kept the
+// shipped one, so this fails if a shipped binary derives at any lower cost. The
+// lane count also sizes the admission gate, so the gate's constant must agree
+// with the record.
 func TestPINHashCostIsProductionByDefault(t *testing.T) {
-	if pinArgonMemory != 64*1024 {
-		t.Fatalf("production Argon2id memory cost = %d KiB, want 65536 (64 MiB): "+
-			"lowering this weakens PIN verifier resistance in shipped binaries",
-			pinArgonMemory)
+	if _, ok := pinHasher.(cheapPINHasher); !ok {
+		t.Fatalf("the suite derives with %T, not the cheap hasher: the override buys nothing", pinHasher)
 	}
-	if pinArgonTime != 1 {
-		t.Fatalf("production Argon2id time cost = %d, want 1", pinArgonTime)
+	withProductionPINHashCost(t)
+
+	params, err := pinHasher.NewKeyParams()
+	if err != nil {
+		t.Fatalf("NewKeyParams: %v", err)
 	}
-	if pinArgonLanes != 4 {
-		t.Fatalf("production Argon2id lanes = %d, want 4", pinArgonLanes)
+	if fips140.Enabled() {
+		if params.Iterations != 600000 {
+			t.Fatalf("production PBKDF2 iterations = %d, want 600000", params.Iterations)
+		}
+		return
 	}
-	if testArgonMemoryKiB >= pinArgonMemory {
-		t.Fatalf("the test cost (%d KiB) is not cheaper than production (%d KiB); "+
-			"the override buys nothing", testArgonMemoryKiB, pinArgonMemory)
+	if params.MemoryKiB != 64*1024 {
+		t.Fatalf("production Argon2id memory cost = %d KiB, want 65536 (64 MiB)", params.MemoryKiB)
+	}
+	if params.Time != 3 {
+		t.Fatalf("production Argon2id time cost = %d, want 3", params.Time)
+	}
+	if params.Threads != 4 || pinArgonLanes != 4 {
+		t.Fatalf("production Argon2id lanes = %d, gate sized for %d, want 4", params.Threads, pinArgonLanes)
 	}
 }
