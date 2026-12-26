@@ -398,7 +398,7 @@ func (s *PreCheckDNSSolver) Solve(ctx context.Context, domain string, challenge 
 				}
 				return precheckErr
 			}
-			// Log but continue if AllowFailure is true
+			// AllowFailure is true: the pre-check error is ignored.
 		}
 	}
 

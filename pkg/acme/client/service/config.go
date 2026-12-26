@@ -52,8 +52,7 @@ type AccountConfig struct {
 }
 
 // KeyConfig defines cryptographic key parameters for account or certificate keys.
-// It is independent of go-trusted-platform and maps directly to go-xkms KeyAttributes
-// via the ToKeyAttributes() conversion method.
+// It is independent of go-trusted-platform.
 type KeyConfig struct {
 	Algorithm string     `yaml:"algorithm" json:"algorithm" mapstructure:"algorithm"`
 	Store     string     `yaml:"store" json:"store" mapstructure:"store"`
