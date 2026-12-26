@@ -20,7 +20,7 @@ clients only ever hard-code the directory URL.
 | New nonce | `HEAD /acme/new-nonce` (also `GET`) | public |
 | New account | `POST /acme/new-account` | JWS, embedded JWK |
 | Account | `POST /acme/account/{id}` | JWS, account key |
-| Account orders | `POST /acme/account/{id}/orders` | JWS, account key |
+| Account orders | `POST /acme/orders/{id}` | JWS, account key |
 | Key change | `POST /acme/key-change` | JWS, both keys |
 | New order | `POST /acme/new-order` | JWS, account key |
 | Order | `POST /acme/order/{id}` | JWS, account key |
@@ -218,6 +218,36 @@ when the admin accepted the EK of a node it bootstraps trust-on-first-use
 sends the request from `EnrollmentConfig.EndorsementRequest`, after refusing
 (`malformed`, no order opened) one that does not parse or names another EK
 than the TPM's; without one it sends only the CSR.
+
+A host that embeds the tenant admin handlers can decide on each approval and
+hear of it (`endorsement.ApprovalHooks`, set with
+`TenantHandlers.WithEndorsementApprovalHooks`; `sdk/go/acme` exports it as
+`ACMEEndorsementApprovalHooks`):
+
+- `RegisterHook` adds a hook that is asked before the approval is stored, with
+  the request (its `EKPublic` is the device's EK), the approver and the basis.
+  `nil` allows. `endorsement.DenyApproval(reason)` denies: the approve route
+  answers 403 with the problem type
+  `urn:trusted-ca:error:endorsement-denied` and the reason. Any other error is
+  a failed hook and answers 500. Hooks are asked in registration order, and
+  the first that does not allow ends the approval with nothing stored.
+- `RegisterObserver` adds a function that is told of an approval after it is
+  stored: the approval (its `Principal` is the approver), the EK, and the
+  device configuration the tenant holds for the device, `nil` when it holds
+  none. `DeviceConfigurationErr` is set when the configuration could not be
+  read. Nothing is sent for an approval that was not stored. An observer that
+  panics is logged with its position, and the next one is told.
+
+Each approval is recorded in the ACME audit trail as `ENDORSEMENT_APPROVED`,
+with the approver as the actor, before it is stored. When the record cannot be
+written, the route answers 500 and stores nothing. When the approval then
+cannot be stored, or the EK already has one, a second record has the result
+`failure` and the reason. When the store fails without telling whether it wrote
+and the approval cannot be read back either, the route answers 500 and the
+reason of that second record says that it is unknown whether the approval was
+stored. The hooks are Go
+functions of the host's process: the standalone xkmsd registers none, and it
+keeps no device configurations yet (row `device-configuration`).
 
 | Condition | Problem |
 |---|---|
@@ -492,7 +522,7 @@ Query parameters, with defaults in parentheses:
 | `/api/v1/tenants/{id}/eab` | `page`, `per_page`, `status`, `purpose` | `tenant_handlers.go:753-756` |
 | `/api/v1/tenants/{id}/roles`, `/users` | `page`, `page_size` (20) | `parsePagination`, `tenant_handlers.go:1062-1076` |
 
-The service caps `per_page` at 100 (`pkg/acme/admin/service.go:68-71`,
+The service caps `per_page` at 100 (`pkg/acme/admin/service.go:93-95`,
 `tenant_service.go:521-524`). A tenant created without an `id` is given
 `tenant-<unixnano>` (`tenant_handlers.go:198`). `POST .../eab` returns the
 `mac_key` once (`CreateEABResponse`, `types.go:507-512`). Later reads never
@@ -518,7 +548,7 @@ reach.
 | `GET /api/v1/tenants` | `200`, its own tenant only | same | `pkg/acme/admin/tenant_service.go:547` |
 | `POST /api/v1/tenants` | `403`, detail `Creating a tenant requires a platform identity` | `PermissionDenied` | `qrdbsdk.IdentityIsSystemTenant`, `pkg/acme/admin/tenant_service.go:195`; `pkg/acme/admin/tenant_handlers.go:143-144` |
 | `GET /admin/audit` | `403`, the gate's own `Access denied: insufficient permissions` body | `PermissionDenied` | `qrdbsdk.IdentityIsSystemTenant`, `pkg/acme/admin/handlers.go:416` |
-| `/admin/certificates*`, `/admin/accounts*`, `/admin/orders*`, `/admin/stats` | only its tenant's accounts and the certificates their orders were issued; anything else is `404` on get/revoke/disable, absent from lists | `NotFound` / absent | `pkg/acme/admin/service.go:551-694` |
+| `/admin/certificates*`, `/admin/accounts*`, `/admin/orders*`, `/admin/stats` | only its tenant's accounts and the certificates their orders were issued; anything else is `404` on get/revoke/disable, absent from lists | `NotFound` / absent | `pkg/acme/admin/service.go:570-733` |
 
 gRPC maps these through `convertAdminErrorToGRPC`
 (`pkg/acme/api/server/grpc_service.go:563`): the refusals unwrap to
@@ -565,6 +595,28 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/device-configurations`, `/device-configurations/{configId}` | `POST` / `DELETE` | `acme_device_configurations:configure` |
 | `/api/v1/tenants/{id}/roles`, `/roles/{roleID}` | CRUD | `roles:*` |
 | `/api/v1/tenants/{id}/users`, `/users/{userID}` | CRUD | `users:*` |
+
+`AdminService.ListTenants`, the RPC and MCP form of `GET /api/v1/tenants`, asks
+a tenant-scoped caller for `tenants:list` on every listener. For a system-tenant
+caller the listeners differ:
+
+| Listener | Permission of a system-tenant caller |
+|---|---|
+| the unified xkmsd REST API; the standalone ACME admin server's gRPC and MCP | `tenants:list:cross` |
+| the unified xkmsd gRPC (TCP and Unix socket) and MCP | `tenants:list` and `tenants:list:cross` |
+
+The standalone ACME admin server has no REST route that lists tenants.
+
+On the unified gRPC and MCP listeners, `AdminService.ListTenants` is
+authorized by the permission its protobuf method declares, `tenants:list`,
+before the service checks `tenants:list:cross`. A custom system-tenant role
+that calls `AdminService.ListTenants` on every listener therefore needs both
+permissions; one that holds only `tenants:list:cross` is refused
+`AdminService.ListTenants` on the unified gRPC and MCP listeners. For
+`AdminService.ListTenants` the difference is kept on purpose: the unified
+listeners only refuse more, and removing it would either weaken what
+`AdminService.ListTenants` declares or revoke access to it that such roles
+have on the standalone server.
 
 Resource names are `pkg/auth/permissions.go:52,122,124,136`.
 `acme_endorsements:approve` is the endorse permission: who may approve a
@@ -637,7 +689,7 @@ read it will fail its next POST with `badNonce`.
 
 ## Pagination
 
-`POST /acme/account/{id}/orders` returns an orders list with RFC 8555 `Link:
+`POST /acme/orders/{id}` returns an orders list with RFC 8555 `Link:
 rel="next"` pagination. No ACME collection is returned unbounded. Admin-plane
 list pagination is under [Admin API routes](#admin-api-routes).
 

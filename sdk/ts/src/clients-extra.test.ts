@@ -271,6 +271,14 @@ describe('CaClient (issue/revoke/tcg endpoints)', () => {
     expect(fake.calls[0]?.body).toEqual({ csr_pem: 'Q1NS', tenant_id: 'tenant-a', spiffe_kind: 'svc' });
   });
 
+  it('sends the tls-peer profile unchanged in the sign-csr body', async () => {
+    const fake = newFakeFetch({ body: {} });
+    const c = make(fake);
+    await c.ca.signCSR({ csr_pem: 'Q1NS', profile: 'tls-peer', validity_days: 30 });
+    expect(fake.calls[0]?.url).toBe(`${BASE}/api/v1/ca/sign-csr`);
+    expect(fake.calls[0]?.body).toEqual({ csr_pem: 'Q1NS', profile: 'tls-peer', validity_days: 30 });
+  });
+
   it('routes certificate lookup and sign-csr/issue/revoke/crl', async () => {
     const fake = newFakeFetch({ body: {} });
     const c = make(fake);

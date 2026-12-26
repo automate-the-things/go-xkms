@@ -248,15 +248,22 @@ func printAppraisalResult(p *Printer, result any) {
 	}
 	lines = append(lines, stageLines("Firmware", res.FirmwareStages)...)
 	lines = append(lines, stageLines("Boot", res.BootStages)...)
+	lines = append(lines, stageLines("Firmware", res.UEFIFirmware)...)
+	lines = append(lines, stageLines("Boot", res.UEFIBoot)...)
 	lines = append(lines, imaLines(res)...)
 	if err := p.PrintMessage(strings.Join(lines, "\n")); err != nil {
 		handleError(err)
 	}
 }
 
+// maxPrintedContents is the longest measured contents the text output prints.
+const maxPrintedContents = 32
+
 // stageLines prints a layer's stage claims, one line each: a measured
 // stage with its register and event position, an endorsed stage with the
-// report that covers it, and an unlisted event by its place alone.
+// report that covers it, and an unlisted or unclassified event by its place
+// alone. Measured contents print in hex when short, such as the Secure Boot
+// state, and by their size otherwise; the JSON output holds them whole.
 func stageLines(layer string, stages client.AttestationStageList) []string {
 	var lines []string
 	for _, s := range stages {
@@ -287,6 +294,12 @@ func stageLines(layer string, stages client.AttestationStageList) []string {
 		}
 		if len(s.Digest) > 0 {
 			line += fmt.Sprintf(" (%s %x)", escapeControl(s.Algorithm), s.Digest)
+		}
+		switch n := len(s.Contents); {
+		case n > maxPrintedContents:
+			line += fmt.Sprintf(", contents of %d bytes", n)
+		case n > 0:
+			line += fmt.Sprintf(", contents %x", s.Contents)
 		}
 		lines = append(lines, line)
 	}

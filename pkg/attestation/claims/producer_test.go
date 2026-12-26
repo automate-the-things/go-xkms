@@ -58,6 +58,7 @@ type stageEntry struct {
 	Position  *uint32 `json:"position"`
 	Algorithm string  `json:"algorithm"`
 	Digest    []byte  `json:"digest"`
+	Contents  []byte  `json:"contents"`
 }
 
 // producerFields marshals a producer value and returns its JSON members.
@@ -205,6 +206,10 @@ func TestAttestationResultClaimsRegistered(t *testing.T) {
 		BootStages: appraisal.StageList{
 			{Stage: "kernel", Class: appraisal.StageMeasured, Register: &register, Position: &position, Algorithm: "sha256", Digest: bytes.Repeat([]byte{0x04}, 32)},
 		},
+		UEFIFirmware: appraisal.StageList{
+			{Stage: appraisal.UEFIStageSecureBoot, Class: appraisal.StageMeasured, Register: &register, Position: &position, Algorithm: "sha256", Digest: bytes.Repeat([]byte{0x07}, 32), Contents: []byte{1}},
+		},
+		UEFIBoot:  appraisal.StageList{{Class: appraisal.StageUnclassified, Register: &register, Position: &position}},
 		RootClass: claims.RootHardwareRooted,
 		IMAMeasurements: &appraisal.IMAMeasurements{
 			Class: "measured", Entries: 3, Proven: 3, Matched: 2,
@@ -299,6 +304,42 @@ func TestStageClaimsMeasuredOrEndorsed(t *testing.T) {
 	}
 	if _, emitted := fields["boot_stages"]; emitted {
 		t.Fatal("an empty stage list is emitted")
+	}
+}
+
+// TestUEFIClaimsMeasuredAtEventLogLevel: a PC log's claims sit in the
+// firmware and boot layers, are only ever measured, and are disclosed no
+// wider than the event log, whose contents (such as the command line) they
+// carry.
+func TestUEFIClaimsMeasuredAtEventLogLevel(t *testing.T) {
+	log, ok := claims.Lookup("event_log")
+	if !ok {
+		t.Fatal("event_log is not registered")
+	}
+	for name, layer := range map[string]claims.Layer{"uefi_firmware": claims.LayerFirmware, "uefi_boot": claims.LayerBoot} {
+		c, ok := claims.Lookup(name)
+		if !ok {
+			t.Fatalf("%s is not registered", name)
+		}
+		if c.Type != claims.TypeStageList || c.Layer != layer || c.Default != log.Default || c.Floor != log.Floor {
+			t.Fatalf("%s = %+v, want a stage list in layer %s at the event log's levels", name, c, layer)
+		}
+		if err := claims.Check(name, claims.ClassMeasured); err != nil {
+			t.Fatalf("Check(%s, measured) = %v, want nil", name, err)
+		}
+		for _, class := range []claims.Class{claims.ClassEndorsed, claims.ClassVerified, claims.ClassDeclared} {
+			if err := claims.Check(name, class); !errors.Is(err, claims.ErrClassNotAllowed) {
+				t.Fatalf("Check(%s, %s) = %v, want ErrClassNotAllowed", name, class, err)
+			}
+		}
+	}
+	fields := producerFields(t, appraisal.AttestationResult{UEFIFirmware: appraisal.StageList{{Stage: appraisal.UEFIStageSecureBoot, Contents: []byte{0}}}})
+	v, err := decodeAs(claims.TypeStageList, fields["uefi_firmware"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := *v.(*[]stageEntry); len(got) != 1 || !bytes.Equal(got[0].Contents, []byte{0}) {
+		t.Fatalf("uefi_firmware = %+v, want Secure Boot off with its contents", got)
 	}
 }
 

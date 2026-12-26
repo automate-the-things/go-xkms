@@ -42,6 +42,11 @@ const (
 	authorityCNPrefix = "tpm-policy-authority-"
 )
 
+// errModeChangeUnfinished refuses to open the TPM of a scope whose mode change
+// failed part way, or to assign an object to it: some of its TPM resources are
+// gone. SetMode finishes the change.
+var errModeChangeUnfinished = errors.New("tpmpolicy: the tenant's TPM mode change did not finish; set the TPM mode again")
+
 // ScopeTPM is where a scope's TPM objects live: the TPM, the storage parent
 // to create and load them under, and the key store holding their blobs. The
 // caller closes it when done, which flushes a shared tenant's storage key.
@@ -289,6 +294,11 @@ func (s *Service) requireTPM(ctx context.Context, tenant string) (string, error)
 //
 // Leaving vtpm mode stops the tenant's vTPM but keeps its state and state
 // key, so returning to vtpm mode resumes the same vTPM.
+//
+// A change that fails part way leaves a scope that refuses every operation
+// that opens its TPM, and new assignments; its recorded policies and
+// assignments can still be read. The next SetMode, to any mode, finishes
+// removing it and creates the new one.
 func (s *Service) SetMode(ctx context.Context, tenant string, mode Mode, ownerAuth []byte) error {
 	if _, ok := modes[mode]; !ok {
 		return &InvalidModeError{Mode: string(mode)}
@@ -311,10 +321,11 @@ func (s *Service) SetMode(ctx context.Context, tenant string, mode Mode, ownerAu
 	if found {
 		current = scope.Mode
 	}
+	unfinished := found && scope.removing
 	switch {
-	case found && current == mode:
+	case found && current == mode && !unfinished:
 		return nil
-	case current != mode:
+	case current != mode || unfinished:
 		// Objects may be recorded before the scope itself exists, so the
 		// check does not depend on finding a scope record.
 		if err := s.registry.refuseIfPopulated(ctx, st.name); err != nil {
@@ -372,15 +383,24 @@ func (s *Service) loadActive(ctx context.Context, st *scopeState, ownerAuth []by
 	return scope, nil
 }
 
-// open unseals an existing scope's secrets and opens its TPM. The caller
-// holds st.mu.
+// open unseals an existing scope's secrets and opens its TPM. It refuses a
+// scope whose mode change did not finish. The caller holds st.mu.
 func (s *Service) open(ctx context.Context, st *scopeState, scope *Scope) error {
+	if scope.removing {
+		return &TPMError{Scope: st.name, Op: "open", Err: errModeChangeUnfinished}
+	}
+	return s.openWith(ctx, st, scope, s.openTPM)
+}
+
+// openWith unseals an existing scope's secrets and opens its TPM with
+// openTPM. The caller holds st.mu.
+func (s *Service) openWith(ctx context.Context, st *scopeState, scope *Scope, openTPM func(context.Context, *scopeState, Mode) error) error {
 	secrets, err := s.unsealSecrets(ctx, st.name, scope.SealedSecrets)
 	if err != nil {
 		return err
 	}
 	st.secrets = secrets
-	if err := s.openTPM(ctx, st, scope.Mode); err != nil {
+	if err := openTPM(ctx, st, scope.Mode); err != nil {
 		st.secrets = nil
 		return err
 	}
@@ -390,6 +410,19 @@ func (s *Service) open(ctx context.Context, st *scopeState, scope *Scope) error 
 // openTPM sets st.tpm for a scope of mode whose secrets are set. A shared
 // tenant's storage key must already exist.
 func (s *Service) openTPM(ctx context.Context, st *scopeState, mode Mode) error {
+	if err := s.attachTPM(ctx, st, mode); err != nil {
+		return err
+	}
+	if err := s.loadParent(st); err != nil {
+		st.tpm = nil
+		return err
+	}
+	return nil
+}
+
+// attachTPM sets st.tpm like openTPM, but does not load a shared tenant's
+// storage key, which a mode change that failed may already have deleted.
+func (s *Service) attachTPM(ctx context.Context, st *scopeState, mode Mode) error {
 	switch {
 	case st.isSystem():
 		st.tpm = &ScopeTPM{Scope: st.name, TPM: s.tpm, Parent: s.platformSRK, Keys: s.keys}
@@ -402,10 +435,6 @@ func (s *Service) openTPM(ctx context.Context, st *scopeState, mode Mode) error 
 		return err
 	}
 	st.tpm = &ScopeTPM{Scope: st.name, TPM: s.tpm, Keys: keys}
-	if err := s.loadParent(st); err != nil {
-		st.tpm = nil
-		return err
-	}
 	return nil
 }
 
@@ -499,16 +528,38 @@ func (s *Service) create(ctx context.Context, st *scopeState, mode Mode, ownerAu
 // teardown removes an existing scope's TPM resources before its mode
 // changes: its counter, authorities, storage key and sealed secrets. A vTPM
 // is stopped. The caller holds st.mu and has checked the scope is empty.
-func (s *Service) teardown(ctx context.Context, st *scopeState, scope *Scope, ownerAuth []byte) error {
+//
+// The scope is recorded as being removed first, so a teardown that fails can
+// be repeated: a resource that is already gone counts as removed. A failure
+// releases the open scope, so its next use reads that record. The counter is
+// the first resource removed; when that fails nothing is lost, and the scope
+// stays in use.
+func (s *Service) teardown(ctx context.Context, st *scopeState, scope *Scope, ownerAuth []byte) (err error) {
 	if scope.Mode == ModeNone {
 		return nil
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, s.release(st))
+		}
+	}()
 	if st.tpm == nil {
-		if err := s.open(ctx, st, scope); err != nil {
+		if err := s.openWith(ctx, st, scope, s.attachTPM); err != nil {
 			return err
 		}
 	}
-	if err := s.undefineIndex(st, tpm2.TPMHandle(scope.Counter), ownerAuth); err != nil {
+	started := scope.removing
+	if !started {
+		scope.removing = true
+		if err := s.registry.PutScope(ctx, scope); err != nil {
+			return err
+		}
+	}
+	if err := s.removeCounter(st, scope, ownerAuth); err != nil {
+		if !started {
+			scope.removing = false
+			err = errors.Join(err, s.registry.PutScope(context.WithoutCancel(ctx), scope))
+		}
 		return err
 	}
 	authorities := []*Authority{&scope.Authority}
@@ -538,6 +589,39 @@ func (s *Service) teardown(ctx context.Context, st *scopeState, scope *Scope, ow
 	return s.deleteSealedSecrets(st.name)
 }
 
+// removeCounter deletes the scope's counter, unless an earlier teardown did.
+// A freed NV index is given to the next scope or policy that needs one, so
+// the index is deleted only once it is proven to be this scope's: only the
+// scope's own NV write auth, a random secret, can increment its counter. The
+// increment is harmless when the delete then fails, since reconcile accepts
+// a counter ahead of the scope's epoch.
+func (s *Service) removeCounter(st *scopeState, scope *Scope, ownerAuth []byte) error {
+	index := tpm2.TPMHandle(scope.Counter)
+	failed := func(err error) error {
+		return &TPMError{Scope: st.name, Op: fmt.Sprintf("read NV index 0x%08x", index), Err: err}
+	}
+	rsp, err := tpm2.NVReadPublic{NVIndex: index}.Execute(st.tpm.TPM.Transport())
+	if errors.Is(err, tpm2.TPMRCHandle) {
+		return nil
+	}
+	if err != nil {
+		return failed(err)
+	}
+	public, err := rsp.NVPublic.Contents()
+	if err != nil {
+		return failed(err)
+	}
+	if a := public.Attributes; a.NT != tpm2.TPMNTCounter || !a.AuthWrite || !a.NoDA {
+		return nil
+	}
+	if _, err := s.incrementCounter(st, scope); errors.Is(err, tpm2.TPMRCBadAuth) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	return s.undefineIndex(st, index, ownerAuth)
+}
+
 // release forgets st's open TPM and secrets: it flushes a shared tenant's
 // loaded storage key, or closes a vTPM connection. The caller holds st.mu.
 func (s *Service) release(st *scopeState) error {
@@ -551,9 +635,10 @@ func (s *Service) release(st *scopeState) error {
 	return err
 }
 
-// reconcile finishes what a crash interrupted when a scope is opened: an
-// authority rotation in progress, approvals signed at an epoch the counter
-// has moved past, and a revoke stopped before the counter moved.
+// reconcile finishes what a crash interrupted when a scope is opened:
+// approvals signed at an epoch the counter has moved past, a revoke stopped
+// before the counter moved, and an authority rotation in progress. The
+// rotation is last, since it re-signs only approvals at the scope's epoch.
 // Re-signing every branch at the counter's value is safe: the stored PCR
 // values are the ones already approved. A failure releases the open scope,
 // so its next use reconciles again. The caller holds st.mu.
@@ -563,11 +648,6 @@ func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (
 			err = errors.Join(err, s.release(st))
 		}
 	}()
-	if scope.Rotating != nil {
-		if err := s.finishRotation(ctx, st, scope); err != nil {
-			return err
-		}
-	}
 	counter, err := st.tpm.TPM.ReadCounter(tpm2.TPMHandle(scope.Counter))
 	if err != nil {
 		return &TPMError{Scope: st.name, Op: "read counter", Err: err}
@@ -580,10 +660,21 @@ func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (
 			slog.String("scope", st.name),
 			slog.Uint64("epoch", scope.Epoch),
 			slog.Uint64("counter", counter))
-		_, err := s.resignAll(ctx, st, scope, counter, nil, nil)
+		if _, err := s.resignAll(ctx, st, scope, counter, nil, nil); err != nil {
+			return err
+		}
+	}
+	if err := s.finishRevoke(ctx, st, scope, counter); err != nil {
 		return err
 	}
-	return s.finishRevoke(ctx, st, scope, counter)
+	if scope.Rotating == nil {
+		return nil
+	}
+	// A record may have been lost since the rotation started.
+	if err := s.endUnexplainedApprovals(ctx, st, scope); err != nil {
+		return err
+	}
+	return s.finishRotation(ctx, st, scope)
 }
 
 // finishRevoke finishes a revoke a crash stopped after the scope recorded it
@@ -617,7 +708,7 @@ func (s *Service) finishRevoke(ctx context.Context, st *scopeState, scope *Scope
 // when it is still approved. The caller holds st.mu.
 func (s *Service) storeRevoked(ctx context.Context, st *scopeState, scope *Scope) error {
 	p, err := s.registry.Policy(ctx, st.name, scope.revokePolicy)
-	if errors.Is(err, ErrPolicyNotFound) {
+	if notStored(err) {
 		return nil
 	}
 	if err != nil {

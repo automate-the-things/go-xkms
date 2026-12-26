@@ -5304,13 +5304,17 @@ message AttestationResult {
   // table names, one per stage, in the firmware and the boot layer.
   repeated AttestationStageClaim firmware_stages = 20;
   repeated AttestationStageClaim boot_stages = 21;
+  // uefi_firmware and uefi_boot are the claims a PC or UEFI platform's log
+  // makes without a stage table, in the firmware and the boot layer.
+  repeated AttestationStageClaim uefi_firmware = 22;
+  repeated AttestationStageClaim uefi_boot = 23;
   // ima_measurements is the os layer's claim of the same name: what the
   // appraisal of the request's ima_log found. Unset when it carried none.
-  AttestationIMAMeasurements ima_measurements = 22;
+  AttestationIMAMeasurements ima_measurements = 24;
   // ima_policy_exceptions is the os layer's claim of the same name: the
   // folders in which the signed reference values allow files they do not
   // list. Set only when a list was compared with them.
-  repeated string ima_policy_exceptions = 23;
+  repeated string ima_policy_exceptions = 25;
 }
 
 // AttestationIMAMeasurements is what an appraisal learned from a Linux IMA
@@ -5393,6 +5397,9 @@ message AttestationStageClaim {
   string algorithm = 5;
   bytes digest = 6;
   string report = 7;
+  // contents are the measured bytes of a PC or UEFI claim, returned only
+  // when they hash to the proven digest in every bank.
+  bytes contents = 8;
 }
 
 // TrustRootListPosition records which signed list a purpose's trust roots
