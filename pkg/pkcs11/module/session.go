@@ -721,7 +721,7 @@ type SessionManager struct {
 
 // AttemptLedger is the authoritative failed-attempt budget for one token's PINs.
 //
-// Every PIN verification spends an attempt BEFORE the Argon2id derivation runs
+// Every PIN verification spends an attempt BEFORE the PIN key derivation runs
 // and settles it afterwards: a wrong PIN leaves the attempt spent, a correct one
 // gives it back. Spending first is what makes the budget hold across processes.
 // A counter that is only read after a failure lets N processes each take the
@@ -1156,7 +1156,7 @@ func (m *SessionManager) Login(handle SessionHandle, userType UserType, pin []by
 	return nil
 }
 
-// finishPINVerification spends an attempt, runs the Argon2id derivation, and
+// finishPINVerification spends an attempt, runs the PIN key derivation, and
 // settles the attempt. It must be called WITHOUT m.mu held: that is the entire
 // point of the split, and the ledger may be a network round trip away.
 //
@@ -1214,7 +1214,7 @@ var contextAuthOperations = map[OperationType]bool{
 // pinVerificationPlan carries what the expensive half of PIN validation needs,
 // snapshotted while the lock is held.
 type pinVerificationPlan struct {
-	// verifier is a COPY of the stored Argon2id verifier, so the derivation can
+	// verifier is a COPY of the stored PIN verifier, so the derivation can
 	// run after the lock is released without racing a concurrent C_SetPIN.
 	verifier []byte
 
@@ -1399,7 +1399,7 @@ func (m *SessionManager) ResetPINAttempts(userType UserType) error {
 // there is nothing to guess, so an attempt reveals nothing and must not be able
 // to lock a token before its PIN has been provisioned.
 func (m *SessionManager) VerifyPINForChange(userType UserType, oldPin []byte) error {
-	// Snapshot the verifier under the lock, then run the Argon2id derivation
+	// Snapshot the verifier under the lock, then run the PIN key derivation
 	// with it released — the same split the login path uses. C_SetPIN is
 	// authenticated and infrequent, so this is not the DoS the login fix
 	// addressed, but there is no reason to hold the read lock across a

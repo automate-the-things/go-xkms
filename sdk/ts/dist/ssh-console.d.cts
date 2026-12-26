@@ -1,4 +1,5 @@
 import type { ITheme } from '@xterm/xterm';
+import { type ServerControl } from './protocol.cjs';
 /** Connection details for SSHConsoleClient.open. */
 export interface ConsoleConnection {
     /** Full WebSocket URL including any one-time token query, e.g.
@@ -22,12 +23,9 @@ export interface SSHConsoleOptions {
     theme?: ITheme;
 }
 /** A server-reported host key awaiting client confirmation or notification. */
-export interface HostKeyPrompt {
-    host: string;
-    key_type: string;
-    fingerprint: string;
-    known: boolean;
-    mode: 'confirm' | 'notify';
+export interface HostKeyPrompt extends Omit<Extract<ServerControl, {
+    type: 'hostkey';
+}>, 'type'> {
 }
 /**
  * SSHConsoleClient is a framework-agnostic embedded SSH terminal: it renders an

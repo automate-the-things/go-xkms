@@ -195,8 +195,9 @@ func isPublisherRefusal(err error) bool {
 
 // mapIssueCertificateError maps an IssueCertificate failure to its gRPC
 // status: generic issuance refusing an AK profile is a permanent policy
-// refusal, PermissionDenied (owner ruling 2026, #3140); anything else is the
-// CA failure it always was.
+// refusal, PermissionDenied (owner ruling 2026, #3140); a request the service
+// or the profile refuses, a crypto policy's refusal among them, is
+// InvalidArgument; anything else is the CA failure it always was.
 func mapIssueCertificateError(err error) error {
 	if errors.Is(err, ca.ErrAKProfileRefused) || isPublisherRefusal(err) {
 		return status.Error(codes.PermissionDenied, err.Error())
@@ -204,6 +205,10 @@ func mapIssueCertificateError(err error) error {
 	// A profile's refusal of the request is the caller's error (api.md).
 	if ca.IsProfileRefusal(err) {
 		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	var validation *xkms.ErrValidation
+	if errors.As(err, &validation) {
+		return status.Error(codes.InvalidArgument, validationMessage(validation))
 	}
 	return status.Errorf(codes.Internal, "failed to issue certificate: %v", err)
 }
