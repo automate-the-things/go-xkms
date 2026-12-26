@@ -148,7 +148,13 @@ func (a *Adapter) doRequest(ctx context.Context, method, path string, body inter
 func parseErrorBody(statusCode int, body []byte) error {
 	var problem problemDetail
 	if len(body) > 0 {
-		if err := json.Unmarshal(body, &problem); err == nil && problem.Detail != "" {
+		err := json.Unmarshal(body, &problem)
+		if err == nil {
+			if typed := admin.TenantStatusProblem(problem.Type, problem.Detail); typed != nil {
+				return typed
+			}
+		}
+		if err == nil && problem.Detail != "" {
 			return caerrors.ConnectionFailureError("%s: %s (status %d)", problem.Title, problem.Detail, statusCode)
 		}
 	}
@@ -276,9 +282,6 @@ func (a *Adapter) DeleteTenant(ctx context.Context, tenantID string) error {
 
 // ListTenants lists all tenants.
 func (a *Adapter) ListTenants(ctx context.Context, req *admin.ListTenantsRequest) ([]*admin.TenantInfo, *admin.Pagination, error) {
-	if req.Status != "" {
-		return nil, nil, admin.TenantStatusUnsupported()
-	}
 	resp, err := a.doRequest(ctx, http.MethodGet, api.TenantListPath(req), nil)
 	if err != nil {
 		return nil, nil, err
@@ -645,8 +648,15 @@ func (a *Adapter) GetOrder(_ context.Context, _ uint64, _ uint64) (*admin.OrderI
 // Tenant CA Operations
 
 // UpdateTenantStatus updates a tenant's status.
-func (a *Adapter) UpdateTenantStatus(_ context.Context, _ string, _ string) error {
-	return admin.TenantStatusUnsupported()
+func (a *Adapter) UpdateTenantStatus(ctx context.Context, tenantID string, status string) error {
+	body := &admin.UpdateTenantStatusRequest{Status: status}
+	resp, err := a.doRequest(ctx, http.MethodPut, api.TenantPath(tenantID)+"/status", body)
+	if err != nil {
+		return err
+	}
+	defer api.CloseResponseBody(resp)
+
+	return decodeResponse(resp, nil)
 }
 
 // CreateTenantRootCA creates a root CA for a tenant.

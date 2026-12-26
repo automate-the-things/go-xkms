@@ -85,8 +85,10 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	reason := revokeRequest.Reason
-	if reason < 0 || reason > 10 {
-		http.Error(w, "Invalid revocation reason", http.StatusBadRequest)
+	// RFC 5280 §5.3.1 leaves 7 and anything outside 0-10 unassigned; RFC
+	// 8555 §7.6 answers such a reason with badRevocationReason.
+	if !ca.IsValidRevocationReason(reason) {
+		writeError(w, common.BadRevocationReason("Invalid revocation reason: unassigned reason code"))
 		return
 	}
 

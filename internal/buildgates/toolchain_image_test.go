@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -145,7 +146,7 @@ func TestCIIntegrationPathsV176(t *testing.T) {
 	}
 	ci := string(data)
 	for _, want := range []string{
-		"\n  INTEGRATION_PATTERN: '.'\n",
+		"\n  INTEGRATION_PATTERN: '^(",
 		"      integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76\n",
 		"          docs_only=false lint_gates=true integration_paths=true\n",
 		"          if [ \"$EVENT\" = pull_request ] && [ \"$CI_FULL_TIER\" = true ]; then\n",
@@ -158,16 +159,86 @@ func TestCIIntegrationPathsV176(t *testing.T) {
 		"elif [ \"$3\" = full ] && [ \"${PULL}\" = true ] && [ \"${INTEGRATION_SEL}\" != true ]; then\n                  echo \"SKIP $1 (no changed file matches INTEGRATION_PATTERN)\"\n",
 		// v1.73: a draft's held PR run skips CI Gate under the merge queue.
 		"&& !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}\n",
-		// v1.77: ci-images pulls the toolchain image from the cache first.
-		"      - name: Pull the toolchain image from the registry cache\n        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' }}\n",
+		// v1.77, moved by v1.85 (ci-images retired): each consumer pulls the
+		// toolchain image from the cache first, with the hand-over refs.
+		"      - name: Pull the toolchain image from the registry cache\n        id: tcache\n        env:\n          GHCR_TOKEN: ",
 		"GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # v1.77: packages: read\n",
 	} {
 		if !strings.Contains(ci, want) {
 			t.Errorf("%s lacks %q", path, want)
 		}
 	}
-	if strings.Index(ci, "id: tcache") > strings.Index(ci, "      - name: Publish the CI images\n") {
-		t.Errorf("%s: the toolchain cache pull must come before Publish the CI images", path)
+	if i := strings.Index(ci, "id: tcache"); i < 0 || i > strings.Index(ci, "      - name: Build the toolchain image\n") {
+		t.Errorf("%s: the toolchain cache pull must come before the fallback Build the toolchain image", path)
+	}
+}
+
+// TestCIIntegrationPatternNarrowed pins issue #2700 (hosted CI cut 2): a
+// ci:full pull request runs Integration only when a changed file is one the
+// integration tests exercise. The diff step tests each changed path with
+// `grep -qE "$INTEGRATION_PATTERN"`; the pattern uses only ERE syntax that Go's
+// regexp reads the same way, so each case below is what grep decides.
+func TestCIIntegrationPatternNarrowed(t *testing.T) {
+	const path = "../../.github/workflows/ci.yml"
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	m := regexp.MustCompile(`\n  INTEGRATION_PATTERN: '([^'\n]*)'\n`).FindAllStringSubmatch(string(data), -1)
+	if len(m) != 1 {
+		t.Fatalf("%s: want exactly one INTEGRATION_PATTERN env line, found %d", path, len(m))
+	}
+	re, err := regexp.Compile(m[0][1])
+	if err != nil {
+		t.Fatalf("%s: INTEGRATION_PATTERN %q does not compile: %v", path, m[0][1], err)
+	}
+	for _, p := range []string{
+		"test/integration/acmeserver/acme_test.go",
+		"test/integration/compose.suite.yml",
+		"test/docker/swtpm/Dockerfile",
+		"test/mocks/ca_mock.go",
+		"pkg/ca/ca.go",
+		"internal/server/server.go",
+		"cmd/xkmsd/main.go",
+		"api/proto/xkms.proto",
+		"sdk/go/client.go",
+		"web/embed.go",
+		"configs/xkmsd-integration.yaml",
+		"build/docker/Dockerfile.integration",
+		"scripts/go-build-tags.mk",
+		"Makefile",
+		"Dockerfile.server",
+		"docker-compose.yml",
+		".dockerignore",
+		"go.mod",
+		"go.sum",
+		".github/workflows/ci.yml",
+	} {
+		if !re.MatchString(p) {
+			t.Errorf("INTEGRATION_PATTERN misses %s, which the integration tests exercise", p)
+		}
+	}
+	for _, p := range []string{
+		"README.md",
+		"CHANGELOG.md",
+		"ROADMAP.md",
+		"docs/SPEC.md",
+		"changelog.d/ci.md",
+		"examples/client/main.go",
+		"assets/logo.svg",
+		"deploy/systemd/xkmsd.service",
+		"sdk/ts/src/index.ts",
+		"test/e2e/run.sh",
+		"test/lint/lint_test.go",
+		"test/scripts/retry.test.sh",
+		".github/workflows/nightly.yml",
+		".github/workflows/testdata/ci-v184-tests.py",
+		".golangci.yml",
+		"VERSION",
+	} {
+		if re.MatchString(p) {
+			t.Errorf("INTEGRATION_PATTERN matches %s: a ci:full PR touching only it would run Integration", p)
+		}
 	}
 }
 
@@ -382,6 +453,13 @@ func (p *pushParser) call(name string, args []any) any {
 		return true
 	case "cancelled", "failure":
 		return false
+	case "fromJSON":
+		// v1.85: the hand-over prefix reads fromJSON('["success","skipped"]');
+		// the JSON text stands in for the array, which contains() then searches.
+		if len(args) != 1 {
+			return p.fail(fmt.Errorf("fromJSON takes 1 argument"))
+		}
+		return args[0]
 	case "contains", "startsWith", "endsWith":
 		if len(args) != 2 {
 			return p.fail(fmt.Errorf("%s takes 2 arguments", name))
@@ -616,14 +694,21 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		"needs.preflight.outputs.docs_only", outputs["docs_only"],
 		"needs.preflight.outputs.lint_gates", outputs["lint_gates"],
 		"needs.preflight.outputs.integration_paths", outputs["integration_paths"],
+		"needs.preflight.outputs.full_paths", outputs["full_paths"],
 		// v1.80: only a merge_group run sets mq_skip; on a push it is empty.
 		"needs.preflight.outputs.mq_skip", "",
+		// v1.85: the toolchain job skips on preflight's hit; the images job
+		// succeeded for a push run that reaches integration.
+		"needs.toolchain.result", "skipped",
+		"needs.integration-images.result", "success",
 	)
 
-	// v1.77: ci-images runs, and its toolchain cache pull runs, on the push
-	// and reads no pull-request-only field.
-	images := cw.Jobs["ci-images"]
-	holds("ci.yml job ci-images if:", images.If, needs)
+	// v1.77, moved by v1.85/v1.86 (ci-images retired): lint, the toolchain
+	// consumer that runs on every push, runs, and its toolchain cache pull
+	// runs, on the push and reads no pull-request-only field.
+	const consumer = "lint"
+	images := cw.Jobs[consumer]
+	holds("ci.yml job "+consumer+" if:", images.If, needs)
 	found = false
 	for _, s := range images.Steps {
 		if s.ID != "tcache" {
@@ -633,20 +718,24 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		ctx := maps.Clone(envCtx)
 		maps.Copy(ctx, needs)
 		ctx["secrets.GITHUB_TOKEN"] = "token"
-		holds("ci.yml step tcache if:", s.If, ctx)
+		if s.If != "" {
+			holds("ci.yml step tcache if:", s.If, ctx)
+		}
 		prOnly("ci.yml step tcache if:", s.If)
 		prOnly("ci.yml step tcache run", s.Run)
 		for k, v := range s.Env {
 			prOnly("ci.yml step tcache env "+k, v)
-			if r, err := pushEval(v, ctx); err != nil {
-				problems = append(problems, "ci.yml step tcache env "+k+": "+err.Error())
-			} else if pushString(r) == "" {
-				problems = append(problems, "ci.yml step tcache env "+k+" is empty on a push to main")
-			}
+		}
+		// The registry token is the one env value a push must fill; the
+		// hand-over refs come from preflight and toolchain outputs.
+		if r, err := pushEval(s.Env["GHCR_TOKEN"], ctx); err != nil {
+			problems = append(problems, "ci.yml step tcache env GHCR_TOKEN: "+err.Error())
+		} else if pushString(r) == "" {
+			problems = append(problems, "ci.yml step tcache env GHCR_TOKEN is empty on a push to main")
 		}
 	}
 	if !found {
-		problems = append(problems, "ci.yml: ci-images has no step id tcache")
+		problems = append(problems, "ci.yml: "+consumer+" has no step id tcache")
 	}
 
 	// v1.76 Integration and v1.73 CI Gate, found by their clauses.
@@ -730,8 +819,8 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 	script := read("../../scripts/ci-image-cache.sh")
 	cases := []struct{ name, file, old, new, want string }{
 		{"tcache gated on pull_request", "ci",
-			"        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' }}",
-			"        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' && github.event_name == 'pull_request' }}",
+			"        id: tcache\n        env:\n          GHCR_TOKEN: ",
+			"        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' && github.event_name == 'pull_request' }}\n        env:\n          GHCR_TOKEN: ",
 			"step tcache if:"},
 		{"tcache keyed on head_ref", "ci",
 			"          GHCR_TOKEN: ${{ github.server_url",
@@ -754,10 +843,11 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') }}",
 			"verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' && !contains(needs.preflight.outputs.mq_skip, ',integration,') && github.event_name == 'pull_request' }}",
 			"integration job"},
-		{"ci-images draft gate needs a PR payload", "ci",
-			"    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}\n    # v1.48: publishes",
-			"    if: ${{ github.event.pull_request.draft == 'false' && needs.preflight.outputs.verdict == 'run' }}\n    # v1.48: publishes",
-			"job ci-images if:"},
+		// v1.85: ci-images retired; lint is the consumer the push check reads.
+		{"lint draft gate needs a PR payload", "ci",
+			"needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' }}",
+			"needs.toolchain.result) && github.event.pull_request.draft == 'false' && needs.preflight.outputs.verdict == 'run' }}",
+			"job lint if:"},
 		{"CI Gate draft skip without the PR test", "ci",
 			"&& !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true'",
 			"&& github.event_name == 'pull_request' && !(vars.CI_MERGE_QUEUE == 'true'",

@@ -31,6 +31,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 )
 
 // FakeACMEDirectory is a minimal, in-process ACME v2 directory server used
@@ -94,6 +96,13 @@ type FakeACMEDirectory struct {
 	// a CSR whose DNS names differ (RFC 8555 §7.4). A request without any
 	// leaves defaultIdentifiers.
 	identifiers []FakeIdentifier
+
+	// deviceConfigMAC and deviceConfigTemplate, set with
+	// SetDeviceConfiguration, are the one device configuration the order's
+	// device-configuration resource answers for; with none set (or another
+	// MAC) it answers the noDeviceConfiguration problem.
+	deviceConfigMAC      string
+	deviceConfigTemplate []byte
 }
 
 // FakeIdentifier is an ACME identifier object (RFC 8555 §9.7.7).
@@ -166,6 +175,7 @@ func newFakeACMEDirectory(challengeTypes []string, certs [][]byte) *FakeACMEDire
 	mux.HandleFunc("/new-account", d.handleNewAccount)
 	mux.HandleFunc("/new-order", d.handleNewOrder)
 	mux.HandleFunc("/order/1", d.handleOrder)
+	mux.HandleFunc("/order/1/device-configuration", d.handleDeviceConfiguration)
 	mux.HandleFunc("/authz/1", d.handleAuthz)
 	mux.HandleFunc("/challenge/", d.handleChallenge)
 	mux.HandleFunc("/finalize/1", d.handleFinalize)
@@ -588,6 +598,71 @@ func (d *FakeACMEDirectory) handleFinalize(w http.ResponseWriter, r *http.Reques
 		"finalize":       d.URL + "/finalize/1",
 		"certificate":    d.URL + "/cert/1",
 	})
+}
+
+// SetDeviceConfiguration defines the configuration template of the device
+// with mac (any spelling deviceconfig.ParseMAC accepts): the order's
+// device-configuration resource answers that MAC 204 while the order is not
+// yet valid and the template once it is, the way go-xkms's
+// OrderDeviceConfigurationHandler does, and any other MAC the
+// noDeviceConfiguration problem.
+func (d *FakeACMEDirectory) SetDeviceConfiguration(mac string, template []byte) error {
+	hw, err := deviceconfig.ParseMAC(mac)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.deviceConfigMAC = hw.String()
+	d.deviceConfigTemplate = append([]byte(nil), template...)
+	return nil
+}
+
+func (d *FakeACMEDirectory) handleDeviceConfiguration(w http.ResponseWriter, r *http.Request) {
+	payload, err := parseACMEJWSPayload(r)
+	if err != nil {
+		d.problem(w, http.StatusBadRequest, "malformed", err)
+		return
+	}
+	var req struct {
+		MAC string `json:"mac"`
+	}
+	if err := json.Unmarshal(payload, &req); err != nil {
+		d.problem(w, http.StatusBadRequest, "malformed", err)
+		return
+	}
+	hw, err := deviceconfig.ParseMAC(req.MAC)
+	if err != nil {
+		d.problem(w, http.StatusBadRequest, "malformed", err)
+		return
+	}
+
+	d.mu.Lock()
+	status := d.orderStatus
+	configured := d.deviceConfigMAC
+	template := d.deviceConfigTemplate
+	d.mu.Unlock()
+
+	if configured == "" || configured != hw.String() {
+		w.Header().Set("Replay-Nonce", d.nextNonce())
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusNotFound)
+		d.encodeJSON(w, map[string]interface{}{
+			"type":   deviceconfig.ProblemTypeNoConfiguration,
+			"detail": "no device configuration: use endorse-01",
+		})
+		return
+	}
+	w.Header().Set("Replay-Nonce", d.nextNonce())
+	if status != "valid" {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(template); err != nil {
+		log.Printf("testutil: FakeACMEDirectory failed to write the device configuration: %v", err)
+	}
 }
 
 // problem writes an RFC 8555 §6.7 problem document of the given error type.

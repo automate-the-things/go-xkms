@@ -24,6 +24,13 @@ type CreateTenantResponse = pkgtransport.CreateTenantResponse
 type GetTenantResponse = pkgtransport.GetTenantResponse
 type ListTenantsResponse = pkgtransport.ListTenantsResponse
 
+// Device types (SPEC row device-share-policy).
+type PairDeviceRequest = pkgtransport.PairDeviceRequest
+type PairDeviceResponse = pkgtransport.PairDeviceResponse
+type DeviceShare = pkgtransport.DeviceShare
+type DeviceRecord = pkgtransport.DeviceRecord
+type SyncDevicesResponse = pkgtransport.SyncDevicesResponse
+
 // TenantIsolationType identifies a tenant's isolation mode (prefix / barrier /
 // volume / raft).
 type TenantIsolationType = pkgtransport.TenantIsolationType

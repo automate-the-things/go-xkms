@@ -538,12 +538,18 @@ What happens depends on the entry point:
   (`TestAutoInitialize_DefaultBackendFactoryFailureFails`,
   `TestAutoInitialize_DefaultBackendKeystoreFailureFails`,
   `TestAutoInitialize_NonDefaultKeystoreFailureIsSkippedAndClosed`).
-- **`xkmsd`** builds backends in `pkg/server`. For `pkcs11`, `awskms`,
-  `gcpkms`, `azurekv` and `vault`, an enabled config section in a binary
-  without the tag logs a warning and the server starts without that backend
-  (`pkg/server/backend_vault_stub.go:19-24` and its siblings). `frost` fails
-  closed with `*server.ErrNotCompiledIn`
-  (`pkg/server/backend_frost_stub.go:25-30`). A configured
+- **`xkmsd`** builds backends in `pkg/server`. For `awskms`, `gcpkms`,
+  `azurekv` and `vault`, an enabled config section in a binary without the
+  tag logs a warning and the server starts without that backend
+  (`pkg/server/backend_vault_stub.go:19-24` and its siblings). `pkcs11` and
+  `frost` fail closed with `*server.ErrNotCompiledIn`, which matches
+  `server.ErrBackendNotCompiled` with `errors.Is`
+  (`pkg/server/backend_pkcs11_stub.go`,
+  `pkg/server/backend_frost_stub.go:25-30`). The PKCS#11 refusal also
+  covers `rng.mode` or `rng.fallback_mode` `pkcs11` in any case, and comes
+  first in `server.New`, before node seal resolution and the backend-PIN
+  step, so the daemon exits without waiting for an unseal; a restart with
+  such a configuration leaves the daemon down. A configured
   `default_backend` that did not load stops startup with an error matching
   `xkms.ErrDefaultBackendNotFound` instead of resolving to software
   (`pkg/server/server.go:1245-1254`). Tests:

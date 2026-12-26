@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -141,6 +142,22 @@ func TestHandleRevokeCertificate(t *testing.T) {
 		_, err := server.handleRevokeCertificate(ctx, req)
 		_ = err
 	})
+
+	// RFC 5280 §5.3.1 leaves 7 and anything outside 0-10 unassigned: the
+	// shared service refuses them as the caller's error, which MCP reports
+	// as Invalid params, never an internal error.
+	for _, reason := range []int{7, 11, -1} {
+		t.Run(fmt.Sprintf("refuses unassigned reason %d as invalid params", reason), func(t *testing.T) {
+			paramsJSON, err := json.Marshal(map[string]any{"serial_number": "7b", "reason": reason})
+			require.NoError(t, err)
+			req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.revoke", Params: paramsJSON, ID: 1}
+			_, err = server.handleRevokeCertificate(ctx, req)
+			require.ErrorContains(t, err, "unassigned revocation reason")
+			var opErr *KeyOpError
+			require.ErrorAs(t, err, &opErr)
+			assert.Equal(t, ErrCodeInvalidParams, opErr.Code)
+		})
+	}
 }
 
 func TestHandleGenerateCRL(t *testing.T) {
@@ -206,24 +223,32 @@ func TestHandleIssueEKCertificate(t *testing.T) {
 	})
 }
 
+// TestHandleIssueAKCertificate pins owner ruling 2026 (#3013): the
+// standalone AK certificate method is disabled, so xkms.ca.tcg.issue-ak
+// answers method-not-found, as an unregistered method does, whatever its
+// params.
 func TestHandleIssueAKCertificate(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
 	ctx := context.Background()
 
-	t.Run("fails with invalid JSON params", func(t *testing.T) {
+	t.Run("invalid JSON params answer method not found", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.issue-ak", Params: json.RawMessage(`{bad`), ID: 1}
-		_, err := server.handleIssueAKCertificate(ctx, req)
-		require.Error(t, err)
+		resp := invokeRequest(server, ctx, req)
+		require.NotNil(t, resp)
+		require.NotNil(t, resp.Error)
+		assert.Equal(t, ErrCodeMethodNotFound, resp.Error.Code)
 	})
 
-	t.Run("propagates to xkms TCG service", func(t *testing.T) {
+	t.Run("well-formed params answer method not found", func(t *testing.T) {
 		params := map[string]string{"ak_public_key_pem": "test"}
 		paramsJSON, _ := json.Marshal(params)
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.issue-ak", Params: paramsJSON, ID: 1}
-		_, err := server.handleIssueAKCertificate(ctx, req)
-		_ = err
+		resp := invokeRequest(server, ctx, req)
+		require.NotNil(t, resp)
+		require.NotNil(t, resp.Error)
+		assert.Equal(t, ErrCodeMethodNotFound, resp.Error.Code)
 	})
 }
 

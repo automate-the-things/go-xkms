@@ -36,12 +36,14 @@ var TenantListQuery = []QueryParam{
 }
 
 // CertificateListQuery is how a certificate list request's page and
-// filters reach the admin certificate collection.
+// filters (status, subject and the days-to-expiry bound) reach the admin
+// certificate collection.
 var CertificateListQuery = []QueryParam{
 	{Field: "page", Key: "page"},
 	{Field: "per_page", Key: "per_page"},
 	{Field: "status", Key: "status"},
 	{Field: "subject", Key: "subject"},
+	{Field: "expires_days", Key: "expires_days"},
 }
 
 // AccountListQuery is how an account list request's page and status

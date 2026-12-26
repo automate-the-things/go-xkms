@@ -60,6 +60,9 @@ const (
 	// acmeDeployFails fails cert request after issuance: the client cannot
 	// write the deployed key.
 	acmeDeployFails
+	// acmeOtherTenant deploys a certificate whose first OU names a tenant
+	// other than system, though the scripted account has no binding.
+	acmeOtherTenant
 )
 
 // stubClient is the headless acme-client stand-in: account show succeeds;
@@ -152,7 +155,7 @@ func fakeACMEBoard(t *testing.T, mode acmeBoardMode) (string, []string) {
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
-	issuer, subject := boardCA, pkix.Name{CommonName: "e2e.example", OrganizationalUnit: []string{"tenant-a"}}
+	issuer, subject := boardCA, pkix.Name{CommonName: "e2e.example", OrganizationalUnit: []string{"system"}}
 	dnsNames := []string{"e2e.example"}
 	var extraEnv []string
 	var rawSubject []byte
@@ -166,14 +169,15 @@ func fakeACMEBoard(t *testing.T, mode acmeBoardMode) (string, []string) {
 		issuer = newTestCA(t, "rogue CA")
 		extraEnv = defaultCAEnv(t, issuer)
 	case acmeTenantNotFirst:
-		// One multi-valued RDN, DER-sorted: tenant-0 is OU[0].
-		subject.OrganizationalUnit = []string{"tenant-0", "tenant-a"}
+		// One multi-valued RDN, DER-sorted: alpha1 (as long as system,
+		// lower) is OU[0].
+		subject.OrganizationalUnit = []string{"alpha1", "system"}
 	case acmeNoSAN:
 		dnsNames = []string{"other.example"}
 	case acmeMixedRDN:
-		rawSubject = mixedRDN(t, "e2e", "tenant-a")
+		rawSubject = mixedRDN(t, "e2e", "system")
 	case acmeMixedRDNOtherTenant:
-		rawSubject = mixedRDN(t, "tenant-a", "tenant-bb")
+		rawSubject = mixedRDN(t, "system", "tenant-bb")
 	case acmeURISAN:
 		dnsNames = []string{"other.example"}
 		u, err := url.Parse("https://other.example/a,DNS:e2e.example")
@@ -183,10 +187,12 @@ func fakeACMEBoard(t *testing.T, mode acmeBoardMode) (string, []string) {
 		uris = []*url.URL{u}
 	case acmeControlOU:
 		marker := filepath.Join(t.TempDir(), "pwn")
-		subject.OrganizationalUnit = []string{"tenant-a\n    0:d=0  hl=2 l=   1 prim: INTEGER           :a[$(touch " + marker + ")]"}
+		subject.OrganizationalUnit = []string{"system\n    0:d=0  hl=2 l=   1 prim: INTEGER           :a[$(touch " + marker + ")]"}
 		extraEnv = append(extraEnv, "PWN_MARKER="+marker)
 	case acmeControlSAN:
 		dnsNames = []string{"other.example\ne2e.example"}
+	case acmeOtherTenant:
+		subject.OrganizationalUnit = []string{"tenant-a"}
 	}
 	key := newKey(t)
 	certKey := key
@@ -220,7 +226,7 @@ func fakeACMEBoard(t *testing.T, mode acmeBoardMode) (string, []string) {
 	env := []string{
 		"ACME_CLIENT=" + client, "ACME_IDENTIFIER=e2e.example", "HTTP01_PORT=18080",
 		"STUB_IDENT=e2e.example", "STUB_PORT=18080", "STUB_CERT=" + certFile, "STUB_KEY=" + keyFile, "STUB_FAIL=",
-		"BOARD_CA=" + writeCA(t, boardCA), "ACME_TENANT=tenant-a",
+		"BOARD_CA=" + writeCA(t, boardCA),
 	}
 	env = append(env, extraEnv...)
 	switch mode {
@@ -246,7 +252,7 @@ func TestEnrolmentScript_ACMEPathIssuesCertificate(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d, want 0\n%s", code, out)
 	}
-	for _, want := range []string{"OK step 2", "OK step 3", "OK step 4", "OK step 5", "tenant OU: tenant-a", "OK step 6", "BOUNDARY ca:"} {
+	for _, want := range []string{"OK step 2", "OK step 3", "OK step 4", "OK step 5", "tenant OU: system", "OK step 6", "BOUNDARY ca:"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q\n%s", want, out)
 		}
@@ -254,6 +260,24 @@ func TestEnrolmentScript_ACMEPathIssuesCertificate(t *testing.T) {
 	for _, bad := range []string{"FAIL ", "STOP ", "NOT REACHED step 3", "config lacks"} {
 		if strings.Contains(out, bad) {
 			t.Errorf("issuing run reports %q\n%s", bad, out)
+		}
+	}
+}
+
+// A plain-HTTP ACME_DIR is refused at step 1: no ACME request goes out
+// without the board's TLS.
+func TestEnrolmentScript_ACMEPathRefusesPlainHTTPDirectory(t *testing.T) {
+	board, env := fakeACMEBoard(t, acmeIssues)
+	out, code := runScript(t, board, append(env, "ACME_DIR=http://"+board+"/acme/directory")...)
+	if code != 0 {
+		t.Fatalf("exit %d, want 0\n%s", code, out)
+	}
+	if want := "STOP step 1: ACME_DIR http://" + board + "/acme/directory is not an https URL"; !strings.Contains(out, want) {
+		t.Errorf("output lacks %q\n%s", want, out)
+	}
+	for _, bad := range []string{"OK step 1", "OK step 3"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("a plain-HTTP directory run reports %q\n%s", bad, out)
 		}
 	}
 }
@@ -313,7 +337,7 @@ func TestEnrolmentScript_ACMEPathOrderTimeoutStops(t *testing.T) {
 	}
 }
 
-// Step 6 fails a certificate whose first OU is not ACME_TENANT (or that has
+// Step 6 fails a certificate whose first OU is not system (or that has
 // none), that does not name ACME_IDENTIFIER as a DNS SAN, that does not
 // chain to the board CA alone or that certifies another key; without an
 // authenticated board CA it reports no issuance.
@@ -324,19 +348,21 @@ func TestEnrolmentScript_ACMEPathBadCertificate(t *testing.T) {
 		code  int
 		want  string
 	}{
-		"no OU": {acmeNoOU, nil, 1, "FAIL step 6: the ACME certificate's subject carries no OU: no tenant, want tenant-a"},
-		"other tenant than the system default": {acmeIssues, []string{"ACME_TENANT="}, 1,
+		"no OU": {acmeNoOU, nil, 1, "FAIL step 6: the ACME certificate's subject carries no OU: no tenant, want system"},
+		"other tenant than system": {acmeOtherTenant, nil, 1,
+			"FAIL step 6: the ACME certificate's first OU is tenant-a, want tenant system"},
+		"other tenant than system with ACME_TENANT naming it": {acmeOtherTenant, []string{"ACME_TENANT=tenant-a"}, 1,
 			"FAIL step 6: the ACME certificate's first OU is tenant-a, want tenant system"},
 		"expected tenant not the first OU": {acmeTenantNotFirst, nil, 1,
-			"FAIL step 6: the ACME certificate's first OU is tenant-0, want tenant tenant-a"},
+			"FAIL step 6: the ACME certificate's first OU is alpha1, want tenant system"},
 		"identifier not a DNS SAN": {acmeNoSAN, nil, 1,
 			"FAIL step 6: the ACME certificate does not name e2e.example among its DNS SANs (DNS:other.example)"},
 		"identifier only as text inside a URI SAN": {acmeURISAN, nil, 1,
 			"FAIL step 6: the ACME certificate does not name e2e.example among its DNS SANs (DNS:other.example)"},
 		"common name before another tenant's OU in one RDN": {acmeMixedRDNOtherTenant, nil, 1,
-			"FAIL step 6: the ACME certificate's first OU is tenant-bb, want tenant tenant-a"},
+			"FAIL step 6: the ACME certificate's first OU is tenant-bb, want tenant system"},
 		"newline and an arithmetic payload in the OU": {acmeControlOU, nil, 1,
-			"FAIL step 6: the ACME certificate's subject does not decode to an OU of printable ASCII, want tenant tenant-a"},
+			"FAIL step 6: the ACME certificate's subject does not decode to an OU of printable ASCII, want tenant system"},
 		"newline before the identifier in a DNS SAN": {acmeControlSAN, nil, 1,
 			"FAIL step 6: the ACME certificate's subjectAltName does not decode to DNS names of printable ASCII"},
 		"rogue issuer in the default CA store": {acmeRogueIssuer, nil, 1, "FAIL step 6: the ACME certificate does not chain to the board CA"},
@@ -376,7 +402,7 @@ func TestEnrolmentScript_ACMEPathTenantInMixedRDN(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d, want 0\n%s", code, out)
 	}
-	for _, want := range []string{"tenant OU: tenant-a", "OK step 6"} {
+	for _, want := range []string{"tenant OU: system", "OK step 6"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q\n%s", want, out)
 		}

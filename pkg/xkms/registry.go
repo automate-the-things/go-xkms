@@ -75,6 +75,11 @@ const (
 	// BackendSymmetric represents the symmetric encryption backend.
 	// Always compiled in.
 	BackendSymmetric BackendType = "symmetric"
+
+	// BackendIMXEdgeLock represents the NXP EdgeLock Enclave backend of the
+	// i.MX 95.
+	// Requires build tag: imx_edgelock
+	BackendIMXEdgeLock BackendType = "imxedgelock"
 )
 
 // String returns the string representation of the backend type.
@@ -184,6 +189,16 @@ func RegisterBackendFactory(name BackendType, factory BackendFactory) {
 	storeCopyOnWrite(&backendFactories, name, factory)
 }
 
+// keyProvider returns a backend constructor's result as a types.KeyProvider.
+// On error it returns a nil interface rather than one holding the
+// constructor's nil pointer, which a caller's kp != nil check would accept.
+func keyProvider[T types.KeyProvider](kp T, err error) (types.KeyProvider, error) {
+	if err != nil {
+		return nil, err
+	}
+	return kp, nil
+}
+
 // GetBackendFactory returns the factory function for the specified backend type.
 // Returns the factory and true if found, or nil and false if no factory is
 // registered for the given backend type.
@@ -205,14 +220,15 @@ type featureBuild struct {
 // backendFeatures maps each backend that has a Makefile feature toggle to
 // that toggle and its build tag.
 var backendFeatures = map[BackendType]featureBuild{
-	BackendTPM2:    {toggle: "WITH_TPM2", tag: "tpm2"},
-	BackendPKCS11:  {toggle: "WITH_PKCS11", tag: "pkcs11"},
-	BackendPKCS8:   {toggle: "WITH_PKCS8", tag: "pkcs8"},
-	BackendAWSKMS:  {toggle: "WITH_AWS_KMS", tag: "awskms"},
-	BackendGCPKMS:  {toggle: "WITH_GCP_KMS", tag: "gcpkms"},
-	BackendAzureKV: {toggle: "WITH_AZURE_KV", tag: "azurekv"},
-	BackendVault:   {toggle: "WITH_VAULT", tag: "vault"},
-	BackendFROST:   {toggle: "WITH_FROST", tag: "frost"},
+	BackendTPM2:        {toggle: "WITH_TPM2", tag: "tpm2"},
+	BackendPKCS11:      {toggle: "WITH_PKCS11", tag: "pkcs11"},
+	BackendPKCS8:       {toggle: "WITH_PKCS8", tag: "pkcs8"},
+	BackendAWSKMS:      {toggle: "WITH_AWS_KMS", tag: "awskms"},
+	BackendGCPKMS:      {toggle: "WITH_GCP_KMS", tag: "gcpkms"},
+	BackendAzureKV:     {toggle: "WITH_AZURE_KV", tag: "azurekv"},
+	BackendVault:       {toggle: "WITH_VAULT", tag: "vault"},
+	BackendFROST:       {toggle: "WITH_FROST", tag: "frost"},
+	BackendIMXEdgeLock: {toggle: "WITH_IMX_EDGELOCK", tag: "imx_edgelock"},
 }
 
 // RequireBackend returns the backend's registered factory, or a

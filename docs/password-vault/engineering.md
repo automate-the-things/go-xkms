@@ -1,6 +1,6 @@
 # Password Vault — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 ## Exported surface — `pkg/staticpw`
 
@@ -353,9 +353,9 @@ pre-release, so old layouts are not carried forward).
   `pkg/xkms/servicer_password_test.go`.
 - **Cross-module** — xkey's autofill and extension suites exercise the same
   store through IPC.
-- **Integration** — `make integration-test-password-vault` (devcontainer, as
-  root for `/dev/uhid`) runs `go-xkey/test/integration/password`, the one
-  password suite: xkey's local store CLI and, against a real xkmsd started
+- **Integration** — `go-xkey/test/integration/password` (devcontainer, as
+  root for `/dev/uhid`; this repository's Makefile has no target for it) is
+  the one password suite: xkey's local store CLI and, against a real xkmsd started
   by `test/integration/xkmsdtest` (passphrase barrier initialized through
   the sealed window, REST over mTLS, relying party `localhost`), the real
   xkmsctl and xkey binaries on every vault factor's real token -- enroll,
