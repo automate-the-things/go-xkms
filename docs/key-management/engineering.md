@@ -354,7 +354,7 @@ the RPC service is not the only caller of any of these:
   is this project's minimum-strength policy, not a device-capability
   question, so it runs first and independently.
 - **Composite Backend.** `compositeBackend.GenerateRSA`
-  (`pkg/xkms/composite_keys.go:35`) is the one `xkms.Backend` implementation
+  (`pkg/xkms/composite_keys.go:41`) is the one `xkms.Backend` implementation
   every caller in this module reaches before a concrete backend ever sees a
   request, and the CA and PIV key-generation helpers (`pkg/ca/ca.go`,
   `pkg/xkms/piv_keygen_backend.go`) reach it the same way. It refuses an
