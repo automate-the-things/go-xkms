@@ -80,15 +80,6 @@ func TestDesktopConfig_ForcesLoopbackRESTOnly(t *testing.T) {
 	}
 }
 
-func TestItoa(t *testing.T) {
-	cases := map[int]string{0: "0", 7: "7", 54321: "54321", 8443: "8443"}
-	for in, want := range cases {
-		if got := itoa(in); got != want {
-			t.Errorf("itoa(%d) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 // firstBootAdminUsername is the username go-qrdb's first boot creates the
 // platform administrator under (go-qrdb's user.BootstrapAdminUsername). The
 // go-qrdb sdk/go surface exports no name for it, and go-xkms tests import

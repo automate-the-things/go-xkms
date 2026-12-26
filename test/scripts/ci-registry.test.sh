@@ -91,13 +91,24 @@ case "$1" in
   image)
     # handoff use's look-up by digest (--format): FAKE_PRESENT lists the
     # digest references this host holds; any other is absent.
+    # Once FAKE_TAG_GONE's marker exists, another job's release took every name
+    # away: only a pull brings the digest back.
     if [ "$3" = --format ] && [ "$4" = '{{.Id}}' ]; then
+      [ -z "${FAKE_TAG_GONE:-}" ] || [ ! -e "$FAKE_TAG_GONE" ] || FAKE_PRESENT=""
       case " ${FAKE_PRESENT:-} " in *" $5 "*) echo "$FAKE_IMAGE_ID"; exit 0 ;; esac
       echo "Error: No such image: $5" >&2
       exit 1
     fi
     case "$4" in
       *RepoDigests*)
+        # FAKE_DIGEST_GONE: a marker file; the first read after a push finds
+        # the digest reference removed (another job's release took it) and
+        # creates the marker; "always" makes every read find it removed.
+        if [ "${FAKE_DIGEST_GONE:-}" = always ]; then exit 0; fi
+        if [ -n "${FAKE_DIGEST_GONE:-}" ] && [ ! -e "$FAKE_DIGEST_GONE" ]; then
+          : >"$FAKE_DIGEST_GONE"
+          exit 0
+        fi
         case "${FAKE_REPO_DIGEST:-pushed}" in
           pushed)
             # FAKE_LAN_DIGEST: the digest an image pulled from FAKE_LAN reports.
@@ -145,7 +156,13 @@ case "$1" in
   # FAKE_IMAGES: one "<repository> <tag> <id> <created>" line per name.
   images) printf '%s\n' "${FAKE_IMAGES:-}" | cut -d' ' -f1-3 ;;
   ps) case " ${FAKE_IN_USE:-} " in *" ${4#ancestor=} "*) echo c0ffee000000 ;; esac ;;
+  # FAKE_RMI_GONE: the names this host no longer has. FAKE_RMI_SLEEP: a name
+  # whose removal never answers on its own. FAKE_RMI_DELAY: the seconds every
+  # removal takes before it answers.
   rmi)
+    [ -z "${FAKE_RMI_DELAY:-}" ] || sleep "$FAKE_RMI_DELAY"
+    case " ${FAKE_RMI_GONE:-} " in *" $2 "*) echo "Error response from daemon: No such image: $2" >&2; exit 1 ;; esac
+    [ "${FAKE_RMI_SLEEP:-}" != "$2" ] || exec sleep 30
     case " ${FAKE_RMI_FAIL:-} " in *" $2 "*) echo "Error response from daemon: conflict: unable to remove $2" >&2; exit 1 ;; esac
     echo "Untagged: $2"
     ;;
@@ -175,7 +192,8 @@ case "$1" in
     ;;
   # FAKE_TAG_GONE: a marker file; the first tag finds its source removed (a
   # concurrent consumer untagged it after this pull) and creates the marker;
-  # "always" makes every tag find its source removed.
+  # "always" makes every tag find its source removed. FAKE_TAG_GONE_AT: only
+  # the tag of this target finds it removed.
   tag)
     # FAKE_TAG_RACE: a target name a concurrent job tags first (the daemon
     # refuses this tag; the name then names the same image).
@@ -183,6 +201,7 @@ case "$1" in
       echo "Error response from daemon: failed to create an image $3: already exists" >&2
       exit 1
     fi
+    if [ -n "${FAKE_TAG_GONE_AT:-}" ] && [ "$3" != "$FAKE_TAG_GONE_AT" ]; then exit 0; fi
     if [ "${FAKE_TAG_GONE:-}" = always ] || { [ -n "${FAKE_TAG_GONE:-}" ] && [ ! -e "$FAKE_TAG_GONE" ]; }; then
       [ "$FAKE_TAG_GONE" = always ] || : >"$FAKE_TAG_GONE"
       echo "Error response from daemon: No such image: $2" >&2
@@ -1264,6 +1283,28 @@ run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=4
 stdout_lines_are 0
 stderr_has "the push of $HANDOFF_REPO:run-42-3-1 reported no digest"
 
+# pushes_are <n> <ref>: ref was pushed exactly n times.
+pushes_are() {
+  local n
+  n=$(grep -cxF "docker push $2" "$CALL_LOG")
+  if [ "$n" -eq "$1" ]; then pass "pushed $2 $1 time(s)"; else fail "pushed $2 $n time(s), want $1"; fi
+}
+
+# #3838: another job's release removes the digest reference between this
+# job's push and its read of the digest.
+start_case "handoff publish: a digest reference gone after the first push is pushed again"
+rm -f "$WORK_DIR/digest-gone"
+run_script 0 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" FAKE_DIGEST_GONE="$WORK_DIR/digest-gone"
+stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1"
+pushes_are 2 "$HANDOFF_T1"
+stderr_has "the push of $HANDOFF_T1 left no digest (attempt 1 of 3); retrying"
+
+start_case "handoff publish: a digest reference gone after every push fails"
+run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" FAKE_DIGEST_GONE=always
+stdout_lines_are 0
+pushes_are 3 "$HANDOFF_T1"
+stderr_has "the push of $HANDOFF_T1 reported no digest"
+
 start_case "handoff publish: refuses without GITHUB_RUN_ID"
 run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID= GITHUB_RUN_ATTEMPT=3
 stdout_lines_are 0
@@ -1340,6 +1381,182 @@ not_called "docker pull"
 start_case "handoff use: one failed pull of several fails the shard"
 run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF2" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" "INTEGRATION_PULL_IMAGES=go-xkms-ci-it go-xkms-ci-tpm" FAKE_TAG_GONE=always
 stderr_has "cannot pull and tag"
+
+# #3838: another job on the same daemon may hold the same digest, and its
+# release takes the shared names (the digest reference and the host tag) away
+# between this job's look-up and either of its tags. Each step then starts
+# over: the look-up misses and the image is pulled again.
+for at in go-xkms-ci-it:ci "$HANDOFF_KEEP"; do
+  start_case "handoff use: an image on this host is released by another job before the tag $at"
+  rm -f "$WORK_DIR/tag-gone"
+  run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_PRESENT="$HANDOFF_REF" FAKE_TAG_GONE="$WORK_DIR/tag-gone" FAKE_TAG_GONE_AT="$at"
+  if [ "$(grep -c "^docker pull --quiet $HANDOFF_REF\$" "$CALL_LOG")" -eq 1 ]; then
+    pass "pulled after the tag found no source"
+  else
+    fail "pulled $(grep -c "^docker pull" "$CALL_LOG") time(s), want 1"
+  fi
+  if [ "$(grep -E '^docker (pull|tag) ' "$CALL_LOG" | tail -n 3)" = "docker pull --quiet $HANDOFF_REF
+docker tag $HANDOFF_REF go-xkms-ci-it:ci
+docker tag $HANDOFF_REF $HANDOFF_KEEP" ]; then
+    pass "both tags were made after the pull"
+  else
+    fail "the pull was not followed by both tags"
+  fi
+done
+
+# #3838: handoff release, the job's last step, removes the shared names of
+# every image this job took, and nothing else.
+HANDOFF_KEEP2="go-xkms-ci-handoff:${HANDOFF_REF2##*@sha256:}"
+HANDOFF_RECORD="$WORK_DIR/tmp/go-xkms-ci-handoff-ci.refs"
+# removals_are <name>...: the docker rmi calls, in order, are exactly these
+# names; no other call removed or pruned anything.
+removals_are() {
+  local want="" name
+  for name in "$@"; do want+="docker rmi $name"$'\n'; done
+  if [ "$(grep -E '^docker (rmi|rm|image rm|image prune|system|builder) ?' "$CALL_LOG")" = "${want%$'\n'}" ]; then
+    pass "removed exactly $# name(s)"
+  else
+    fail "removals differ from the $# wanted name(s):"
+    grep -E '^docker (rmi|rm|image|system|builder) ' "$CALL_LOG" | sed 's/^/      /' >&2
+  fi
+}
+record_gone() {
+  if [ -e "$HANDOFF_RECORD" ]; then fail "the record is still there"; else pass "the record is gone"; fi
+}
+
+start_case "handoff release: removes the digest reference and the host tag of each image this job took"
+rm -f "$HANDOFF_RECORD"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF2" "go-xkms-ci-new=$HANDOFF_REPO@sha256:$(printf '%064d' 9)" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "INTEGRATION_PULL_IMAGES=go-xkms-ci-it go-xkms-ci-tpm"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP" "$HANDOFF_REF2" "$HANDOFF_KEEP2"
+warnings_are 0
+record_gone
+
+start_case "handoff release: two uses of one job, and images of one digest, are released once each"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP"
+warnings_are 0
+
+start_case "handoff release: another job's record on the same host stays"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=other "${RUN_TOKEN[@]}"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are
+run_script 0 handoff release -- XKMS_IMAGE_TAG=other
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP"
+
+start_case "handoff release: a reference is recorded before its pull, so a failed use is released too"
+run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_PULL_RC=1
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_GONE="$HANDOFF_REF $HANDOFF_KEEP"
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP"
+warnings_are 0
+
+start_case "handoff release: no record is nothing to do"
+rm -f "$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are
+warnings_are 0
+stderr_has "this job took no handed-over image"
+
+start_case "handoff release: an image already gone is no warning"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_GONE="$HANDOFF_REF $HANDOFF_KEEP"
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP" "$HANDOFF_REF2" "$HANDOFF_KEEP2"
+warnings_are 0
+
+start_case "handoff release: an image in use is a warning, and the others still go"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_FAIL="$HANDOFF_KEEP"
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP" "$HANDOFF_REF2" "$HANDOFF_KEEP2"
+warnings_are 1
+stderr_has "cannot remove $HANDOFF_KEEP"
+
+start_case "handoff release: the count holds only the references Docker removed"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_FAIL="$HANDOFF_KEEP" FAKE_RMI_GONE="$HANDOFF_REF2"
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP" "$HANDOFF_REF2" "$HANDOFF_KEEP2"
+stderr_has "released 2 reference(s); 1 refused, 1 already gone"
+printf '%s\n' "$HANDOFF_REF" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_FAIL="$HANDOFF_KEEP" FAKE_RMI_GONE="$HANDOFF_REF"
+stderr_has "released 0 reference(s); 1 refused, 1 already gone"
+
+start_case "handoff release: a bad line in the record reaches no docker call, and the others still go"
+printf '%s\n' "redis:7" "" "--force" "$HANDOFF_REPO@sha256:abc" "$HANDOFF_REF x" "$HANDOFF_REF" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP"
+warnings_are 5
+stderr_has "line 1 of this job's record is not a digest reference"
+
+start_case "handoff release: a record that is a link is not read"
+printf '%s\n' "$HANDOFF_REF" >"$WORK_DIR/elsewhere.refs"
+ln -s "$WORK_DIR/elsewhere.refs" "$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are
+warnings_are 1
+rm -f "$HANDOFF_RECORD"
+
+start_case "handoff release: a removal that does not answer ends at the time limit and leaves the rest"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+SECONDS=0
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci CI_IMAGE_TIMEOUT=1 FAKE_RMI_SLEEP="$HANDOFF_REF"
+if [ "$SECONDS" -lt 15 ]; then pass "ended in ${SECONDS}s"; else fail "took ${SECONDS}s: the removal was not bounded"; fi
+removals_are "$HANDOFF_REF"
+warnings_are 1
+
+# Each removal answers within its own limit, and together they take longer
+# than the budget. The first call (3 s) ends inside the 5 s, and the second is
+# cut to what is left, 2 s or less, so it cannot end: 3 of the 4 names are left.
+start_case "handoff release: slow removals use up the budget; the release stops, warns once and passes"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+SECONDS=0
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci HANDOFF_RELEASE_BUDGET=5 FAKE_RMI_DELAY=3
+if [ "$SECONDS" -lt 10 ]; then pass "ended in ${SECONDS}s"; else fail "took ${SECONDS}s: the release has no overall limit"; fi
+not_called "docker rmi $HANDOFF_REF2"
+warnings_are 1
+stderr_has "the 5 s budget is spent; 3 name(s) are left to the reaper"
+record_gone
+
+start_case "handoff release: a budget spent before the first call removes nothing"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci HANDOFF_RELEASE_BUDGET=0
+removals_are
+warnings_are 1
+stderr_has "the 0 s budget is spent; 4 name(s) are left to the reaper"
+record_gone
+
+start_case "handoff release: a budget that is no number of seconds is the default"
+for bad in 5s -1 08 ""; do
+  printf '%s\n' "$HANDOFF_REF" >"$HANDOFF_RECORD"
+  run_script 0 handoff release -- XKMS_IMAGE_TAG=ci HANDOFF_RELEASE_BUDGET="$bad"
+  removals_are "$HANDOFF_REF" "$HANDOFF_KEEP"
+  warnings_are 0
+done
+
+start_case "handoff release: refuses arguments, a missing job tag and a job tag that is a path"
+run_script 1 handoff release "$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci
+stderr_has "usage: handoff release"
+run_script 1 handoff release
+stderr_has "handoff release needs XKMS_IMAGE_TAG"
+run_script 1 handoff release -- XKMS_IMAGE_TAG=../ci
+stderr_has "is not an image tag"
+not_called "docker rmi"
+
+start_case "handoff use: parallel takes record every reference"
+rm -f "$HANDOFF_RECORD"
+many=() many_refs=""
+for n in $(seq 100 139); do
+  ref="$HANDOFF_REPO@sha256:$(printf '%064d' "$n")"
+  many+=("go-xkms-ci-n$n=$ref")
+  many_refs+="$ref"$'\n'
+done
+run_script 0 handoff use "${many[@]}" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" CI_REGISTRY_PULL_JOBS=40
+if [ "$(sort "$HANDOFF_RECORD")" = "${many_refs%$'\n'}" ]; then
+  pass "the record holds all 40 references, whole"
+else
+  fail "the record holds $(sort -u "$HANDOFF_RECORD" | wc -l) distinct line(s), want the 40 references"
+fi
+rm -f "$HANDOFF_RECORD"
 
 start_case "an unknown command"
 run_script 1 push toolchain
