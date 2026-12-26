@@ -629,8 +629,8 @@ type Server struct {
 	// certificates retries the TLS server certificate (#3405); zero is
 	// defaultCAAwaitRetryInterval.
 	caAwaitRetryInterval time.Duration
-	// revocationLogRetryInterval is how often revocation entries the
-	// transparency log did not take at start are retried; zero is
+	// revocationLogRetryInterval is the first wait before revocation entries
+	// the transparency log did not take at start are retried; zero is
 	// defaultRevocationLogRetryInterval.
 	revocationLogRetryInterval time.Duration
 	// ensureTLSCertFn and upgradeTLSCertFn, when a test sets them, replace
@@ -2885,12 +2885,21 @@ func (s *Server) initializeCA() error {
 	return nil
 }
 
-// defaultRevocationLogRetryInterval is the retry interval of
-// flushPendingRevocations.
-const defaultRevocationLogRetryInterval = time.Minute
+// flushPendingRevocations retries first after defaultRevocationLogRetryInterval
+// and then after twice the last wait, up to maxRevocationLogRetryInterval: each
+// try reads every revocation, and a corrupt record fails until it is repaired.
+const (
+	defaultRevocationLogRetryInterval = time.Minute
+	maxRevocationLogRetryInterval     = 15 * time.Minute
+)
+
+// nextRevocationLogRetry is the wait after a try that followed wait failed.
+func nextRevocationLogRetry(wait time.Duration) time.Duration {
+	return min(2*wait, maxRevocationLogRetryInterval)
+}
 
 // flushPendingRevocations logs the revocations an earlier run recorded and did
-// not log. What the log does not take now is retried on an interval until
+// not log. What the log does not take now is retried, ever less often, until
 // every entry is in it or the server shuts down: a claim a stopped run left
 // on a record lapses only minutes later, and the log may not be up yet.
 func (s *Server) flushPendingRevocations(trustedCA any) {
@@ -2910,19 +2919,21 @@ func (s *Server) flushPendingRevocations(trustedCA any) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
 		for {
 			select {
 			case <-s.ctx.Done():
 				return
-			case <-ticker.C:
+			case <-timer.C:
 			}
 			if err := flusher.FlushPendingRevocations(s.ctx); err != nil {
 				if s.ctx.Err() != nil {
 					return
 				}
-				s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "error", err)
+				interval = nextRevocationLogRetry(interval)
+				s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "in", interval, "error", err)
+				timer.Reset(interval)
 				continue
 			}
 			s.logger.Info("Transparency log: pending revocation entries appended")

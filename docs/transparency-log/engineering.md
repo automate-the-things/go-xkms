@@ -154,8 +154,9 @@ and nothing the log does changes that:
   revocation already logged answers `ErrAlreadyRevoked`.
 - When the node stops between the two writes, the next start appends the entry
   (`CA.FlushPendingRevocations`, called once the head signer is bound). What
-  cannot be appended then is retried every minute until it is in the log or the
-  node stops, and each failure is logged as a warning.
+  cannot be appended then is retried after one minute, then after twice the last
+  wait, up to 15 minutes, until it is in the log or the node stops. Each failure
+  is logged as a warning.
 - The flush goes through the pending records oldest first. It stops at the
   first append the log refuses. A record that is corrupt or that another node
   is completing is reported and does not hold back the others.
@@ -164,7 +165,8 @@ and nothing the log does changes that:
   get `ErrRevocationLogPending`.
 
 A failed append while the node runs is retried by the caller or at the next
-start, not in the background.
+start, not in the background. A CA whose key cannot sign a log head writes no
+`revoked` entry, and its revocations are not left pending (see the next section).
 
 ## An appender that must not skip
 
