@@ -199,7 +199,7 @@ func TestDataKeyAlgorithm(t *testing.T) {
 	}
 	stdout, stderr, err := runProvider(t, tr, id, nil, "--data-key", "aes-256-gcm")
 	assertRefused(t, "lower-case algorithm", stdout, stderr, err)
-	stdout, stderr, err = runProvider(t, tr, id, nil, "--data-key", "ChaCha20-Poly1305")
+	stdout, stderr, err = runProvider(t, tr, id, nil, "--data-key", "AES-512-GCM")
 	assertRefused(t, "unknown algorithm", stdout, stderr, err)
 }
 
