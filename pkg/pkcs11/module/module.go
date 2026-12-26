@@ -600,12 +600,12 @@ func (m *Module) Initialize(config *Config) CK_RV {
 		m.sessionManagers[slotID] = sm
 	}
 
-	// Load persisted state. Persistence failure shouldn't prevent operation,
-	// and the non-OK rv here is not silently discarded: loadPersistedState
-	// already records the underlying cause via logStorageError/
-	// LastStorageError on every path that can return non-CKR_OK, so there is
-	// nothing further to capture at this call site.
-	m.loadPersistedState()
+	// A token record that cannot be read refuses C_Initialize: a token without
+	// its PIN verifiers looks like one whose PINs were never set.
+	m.lastInitError.Store(nil)
+	if rv := m.loadPersistedState(); m.LastInitError() != nil {
+		return rv
+	}
 
 	// Initialize v3.0 interfaces
 	m.interfaces = []CK_INTERFACE{
@@ -798,7 +798,7 @@ func (m *Module) loadPersistedState() CK_RV {
 
 	// Load token state for each slot
 	for _, slotID := range m.slotManager.GetSlotList(false) {
-		state, err := m.storage.LoadTokenState(slotID)
+		state, err := loadTokenPINState(m.storage, slotID)
 		if err != nil {
 			// A genuinely-absent record is (nil, nil); an error here means the
 			// record exists but is unreadable or corrupt. That record holds the
@@ -807,7 +807,7 @@ func (m *Module) loadPersistedState() CK_RV {
 			// exactly what an attacker who could corrupt the file would want.
 			// Fail closed with CKR_DEVICE_ERROR (§5.1.6) instead.
 			m.logStorageError("load persisted token state", err)
-			return CKR_DEVICE_ERROR
+			return m.failInit(CKR_DEVICE_ERROR, "load persisted token state", err)
 		}
 		if state == nil {
 			continue // No persisted state for this slot

@@ -577,13 +577,6 @@ func hasParentComponent(path string) bool {
 	return false
 }
 
-// folderSet indexes the signed folders for excused, by the name the kernel
-// records for each (imaName). A recorded folder name with k underscores
-// stands for 2^k paths, each "_" a space or itself: the name excuses only
-// when every one of them is a signed folder, so a folder signed with an
-// underscore never excuses the files of a distinct space-named directory,
-// nor one signed with a space those of its underscore twin. A name of over
-// maxFolderUnderscores underscores never excuses.
 // maxFolderUnderscores bounds the underscores of a folder name folderSet
 // can see fully signed: 2^16 signed variants of one folder.
 const maxFolderUnderscores = 16
@@ -609,6 +602,13 @@ func filesByName(files map[string]refvalue.File) map[string][]refvalue.File {
 	return out
 }
 
+// folderSet indexes the signed folders for excused, by the name the kernel
+// records for each (imaName). A recorded folder name with k underscores
+// stands for 2^k paths, each "_" a space or itself: the name excuses only
+// when every one of them is a signed folder, so a folder signed with an
+// underscore never excuses the files of a distinct space-named directory,
+// nor one signed with a space those of its underscore twin. A name of over
+// maxFolderUnderscores underscores never excuses.
 func folderSet(folders []string) map[string]bool {
 	variants := make(map[string]int, len(folders))
 	for _, f := range slices.Compact(slices.Sorted(slices.Values(folders))) {

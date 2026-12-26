@@ -24,7 +24,7 @@ Defines all Prometheus metrics and provides helper functions for recording event
 - **ErrorsTotal**: Counter tracking errors by operation, backend, and error type
 - **HTTPRequestsTotal/Duration**: HTTP request metrics
 - **GRPCRequestsTotal/Duration**: gRPC request metrics
-- **ActiveConnections**: Gauge tracking concurrent connections by protocol
+- **ActiveConnections**: Gauge tracking HTTP requests and gRPC calls in progress, and open connections of the standalone unix server
 - **Goroutines**: Current number of goroutines
 - **MemoryAllocBytes**: Current allocated heap memory
 - **MemorySysBytes**: Total memory obtained from OS
@@ -36,7 +36,7 @@ Defines all Prometheus metrics and provides helper functions for recording event
 
 ### Middleware (`middleware.go`)
 
-Provides automatic instrumentation for HTTP and gRPC services:
+Records the request metrics of HTTP and gRPC services:
 
 - **HTTPMiddleware**: Chi router middleware for REST API
 - **GRPCUnaryServerInterceptor**: gRPC unary RPC interceptor
@@ -55,10 +55,10 @@ Periodically collects system resource metrics:
 
 ### Basic Setup
 
-The metrics package is automatically initialized when the server starts with metrics enabled:
+`xkmsd` initializes the package when it starts with metrics enabled, and disables collection otherwise:
 
 ```go
-// In internal/server/server.go
+// In pkg/server/server.go
 if s.config.Metrics.Enabled {
     if err := s.initializeMetrics(); err != nil {
         return err
@@ -89,7 +89,7 @@ if err != nil {
 
 ### HTTP Middleware
 
-The HTTP middleware is automatically applied in the REST server:
+The standalone REST server (`pkg/api/rest`) installs the middleware on its router:
 
 ```go
 import "github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -101,11 +101,11 @@ router.Use(metrics.HTTPMiddleware)
 This tracks:
 - Request duration
 - Status codes
-- Active connections
+- Requests in progress (`xkms_active_connections{protocol="http"}`)
 
 ### gRPC Interceptors
 
-The gRPC interceptors are automatically registered in the gRPC server:
+The standalone gRPC server (`pkg/api/grpc`) installs the interceptors in its chain:
 
 ```go
 import "github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -115,6 +115,26 @@ opts := []grpc.ServerOption{
     grpc.StreamInterceptor(metrics.GRPCStreamServerInterceptor()),
 }
 ```
+
+### Unified Server
+
+The unified server `xkmsd` runs is built by go-qrdb, which takes no middleware
+or interceptor from its host. The service modules (`pkg/apimodule`) put
+`HTTPMiddleware` and `GRPCUnaryServerInterceptor` around the routes and the
+gRPC methods they register, so a request is counted once. What is tracked:
+
+| Transport | Requests, durations | `xkms_active_connections` |
+|---|---|---|
+| REST over TCP and HTTP/3 (API, admin routes, web UIs) | yes | requests in progress |
+| Network gRPC (`KeystoreService`, `AdminService`) | yes | calls in progress |
+| gRPC over the unix socket | no | no |
+| MCP | no | no |
+| QUIC | no | no |
+
+QUIC and MCP connections are not counted. Neither are HTTP requests the server
+refuses before the handler (for example `401` and `403`), its own routes such
+as `/health`, and the REST routes it derives from the gRPC methods. See
+`docs/observability/user.md`.
 
 ### Resource Collection
 
@@ -131,9 +151,8 @@ collector := metrics.StartResourceCollector(ctx, 30*time.Second)
 
 ### Manual Connection Tracking
 
-For a listener with no per-request middleware -- the Unix domain socket is
-the shipped example, wired as a `grpc.StatsHandler`
-(`pkg/api/unix/grpc_server.go`):
+For a listener with no per-request middleware. The standalone unix server
+uses it through a `grpc.StatsHandler` (`pkg/api/unix/grpc_server.go`):
 
 ```go
 import "github.com/jeremyhahn/go-xkms/pkg/metrics"
@@ -190,6 +209,8 @@ xkms_server_uptime_seconds 3600
 
 ### Connection Metrics
 
+The `http` and `grpc` values are requests in progress, not open sockets.
+
 ```
 xkms_active_connections{protocol="http"} 5
 xkms_active_connections{protocol="grpc"} 2
@@ -236,7 +257,7 @@ operation-to-servicer-method mapping.
   `docs/observability/architecture.md`)
 - `ProtocolMCP`: MCP JSON-RPC (defined; not currently wired -- see
   `docs/observability/architecture.md`)
-- `ProtocolUnix`: Unix domain socket (local IPC)
+- `ProtocolUnix`: Unix domain socket (local IPC), standalone unix server only
 
 ## Label Constants
 
@@ -260,7 +281,8 @@ if metrics.IsEnabled() {
 }
 ```
 
-This is primarily useful for testing scenarios.
+`xkmsd` calls `Disable` when `metrics.enabled` is false. The switch belongs to
+the process, not to one server.
 
 ## Performance
 
