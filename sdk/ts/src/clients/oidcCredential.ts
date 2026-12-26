@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore, QueryParams } from '../http.js';
+import { encodePathSegment, type HttpCore, type QueryParams } from '../http.js';
 import type {
   OIDCAccessToken,
   OIDCCredential,
@@ -58,7 +58,7 @@ export interface WaitForDeviceLoginOptions {
 }
 
 function credentialPath(ref: OIDCCredentialRef, action?: string): string {
-  const path = `${BASE}/${encodeURIComponent(ref.scope)}/${encodeURIComponent(ref.name)}`;
+  const path = `${BASE}/${encodePathSegment(ref.scope)}/${encodePathSegment(ref.name)}`;
   return action ? `${path}/${action}` : path;
 }
 
