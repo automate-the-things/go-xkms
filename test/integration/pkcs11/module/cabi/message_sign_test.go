@@ -81,6 +81,14 @@ func TestMLDSASignAdditionalContext(t *testing.T) {
 		t.Fatalf("the module at %s returned a v2.40 function list, which has no message-based functions", f.Module.Path())
 	}
 
+	flags, err := f.Module.mechanismFlags(f.Slot, CKM_ML_DSA)
+	if err != nil {
+		t.Fatalf("C_GetMechanismInfo(CKM_ML_DSA): %v", err)
+	}
+	if want := ckfMessageSign | ckfMessageVerify | ckfMultiMessage; flags&want != want {
+		t.Fatalf("CKM_ML_DSA reports the flags 0x%08X, want all of 0x%08X: this test uses the message-based functions", flags, want)
+	}
+
 	pub, priv := generateMLDSA65KeyPair(t, f)
 	publicKey, err := f.Session.Attribute(pub, CKA_VALUE)
 	if err != nil {
