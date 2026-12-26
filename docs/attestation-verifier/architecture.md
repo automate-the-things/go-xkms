@@ -396,6 +396,9 @@ v0.49.0-alpha, which predates the move).
   (`pkg/attestation/appraisal/container.go:74`) applies the same checks to a
   container launch's evidence. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
+  Planned (`docs/plans/2625.md`): the host appraisal, the approval of a
+  launch and the expected register values are served verbs, for a launching
+  node whose Verifier runs on another machine.
 - **Launch log.** A host's launch (measurement) log is judged by its own
   chain first: a broken sequence or hash chain is `forged` even when no quote
   verified or the quoted PCR set is refused. A sound log with no verified
@@ -404,7 +407,10 @@ v0.49.0-alpha, which predates the move).
   register can contradict the log. The reason of a passing check names, by
   bank and index, the registers that were replayed and the logged registers
   no quote vouches for. A register in another bank is never reported as
-  quoted, and a bank name no TPM holds is not repeated.
+  quoted, and a bank name no TPM holds is not repeated. Planned
+  (`docs/plans/2625.md`): each entry names the tenant that launched and the
+  reference-value set the launch was approved under, inside the measured
+  record, and is judged by that tenant's set.
 - **Service layer.** `XKMSService` holds the Appraiser in a subsystem
   (`SetAttestationAppraiser`, `pkg/xkms/servicer_attestation.go:33`). Its
   verbs (`:52`–`:158`) take the tenant from the caller's identity
@@ -468,7 +474,10 @@ certificate chains to.
   `VerifyImage` resolves the repository's key (`verifier.go:152`) and refuses
   an attestation whose signing certificate carries another key with
   `image.ErrSigningKeyMismatch`. The certificate must still chain to the
-  configured roots.
+  configured roots. Image signers and manifest signers are no endorsement
+  kinds: a tenant's images, their provenance and its release list are
+  anchored on the tenant's release signing key, and go-quicbaas checks them
+  (its row `pq-image-admission`).
 - **Signing.** The same key is the default signer.
   `XKMSService.RepositorySigner` (`pkg/xkms/release_signing.go:85`) checks
   `attestation_signing_keys:sign`, resolves the caller tenant's key for the
@@ -540,6 +549,14 @@ is a library call.
 - **Published.** Every `Publisher` receives each stored verdict. What a
   consumer does with it (admit, quarantine, remediate, disconnect) is
   outside xkms; this package names no consumer.
+- **Which devices it is for.** The engine is the pull loop for a device that
+  runs nothing of this stack. A device that runs a daemon of it submits its
+  own rounds (SPEC row `attestation-keeper`). The composing product supplies
+  the device list and the way to each device; go-xkms holds no inventory and
+  carries no source.
+- **Planned** (`docs/plans/2088.md`): a quote fetched over a TLS connection
+  is bound to that connection, and the result says whether it was; one
+  collection per device at a time; a pass at start; an interval per tenant.
 
 ## Signed per-layer attestation results
 
@@ -838,4 +855,6 @@ it and hand out copies, so a caller cannot change what `Check` allows.
 - **It does not appraise hosts or containers over a transport.** The
   transports carry quote appraisal only. `AppraiseHost` and
   `AppraiseContainer` are called in-process by the embedder that admits the
-  host or launches the container.
+  host or launches the container. Serving the host appraisal is planned
+  (`docs/plans/2625.md`); a container's evidence stays with the node that
+  launched it.
