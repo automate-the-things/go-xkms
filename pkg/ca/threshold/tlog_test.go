@@ -36,8 +36,15 @@ func (a *tlogAppender) Append(_ context.Context, log string, entry []byte) error
 func (a *tlogAppender) last(t *testing.T) map[string]any {
 	t.Helper()
 	require.NotEmpty(t, a.entries)
+	return a.at(t, len(a.entries)-1)
+}
+
+// at decodes the i-th entry.
+func (a *tlogAppender) at(t *testing.T, i int) map[string]any {
+	t.Helper()
+	require.Greater(t, len(a.entries), i)
 	var m map[string]any
-	require.NoError(t, json.Unmarshal([]byte(a.entries[len(a.entries)-1]), &m))
+	require.NoError(t, json.Unmarshal([]byte(a.entries[i]), &m))
 	return m
 }
 
@@ -67,7 +74,8 @@ func TestTransparencyLog_RecordsCeremonies(t *testing.T) {
 	cert, err := a.IssueCertificate(ctx, tmpl, nil, pub, pick(shares, "alice", "carol"))
 	require.NoError(t, err)
 	sum := sha256.Sum256(cert.Raw)
-	m = rec.last(t)
+	require.Len(t, rec.entries, 3, "the ceremony and the certificate it issued")
+	m = rec.at(t, 1)
 	require.Equal(t, "issue", m["ceremony"])
 	require.Equal(t, hex.EncodeToString(sum[:]), m["sha256"])
 	require.Equal(t, "1f", m["serial"], "the serial is hex, in the form a cert-issued entry uses")
@@ -76,7 +84,7 @@ func TestTransparencyLog_RecordsCeremonies(t *testing.T) {
 	// check reads the last entry, the count-th of the log.
 	check := func(count int, ceremony string, threshold, holders, participants, removed int) map[string]any {
 		t.Helper()
-		require.Len(t, rec.entries, count, "one entry per ceremony")
+		require.Len(t, rec.entries, count, "one entry per ceremony, and one for the certificate")
 		m := rec.last(t)
 		require.Equal(t, "ca-ceremony", m["kind"])
 		require.Equal(t, ceremony, m["ceremony"])
@@ -90,22 +98,22 @@ func TestTransparencyLog_RecordsCeremonies(t *testing.T) {
 	msg := []byte("a message")
 	_, err = a.Sign(ctx, msg, pick(shares, "bob", "carol"))
 	require.NoError(t, err)
-	m = check(3, "sign", 2, 3, 2, 0)
+	m = check(4, "sign", 2, 3, 2, 0)
 	sum = sha256.Sum256(msg)
 	require.Equal(t, hex.EncodeToString(sum[:]), m["sha256"])
 
 	shares, err = a.Refresh(ctx, pick(shares, holders...))
 	require.NoError(t, err)
-	check(4, "refresh", 2, 3, 3, 0)
+	check(5, "refresh", 2, 3, 3, 0)
 
 	// carol leaves, dave and erin join, and the threshold rises.
 	next := CustodyRule{Threshold: 3, Holders: []string{"alice", "bob", "dave", "erin"}}
 	_, err = a.Reshare(ctx, next, pick(shares, "alice", "carol"))
 	require.NoError(t, err)
-	check(5, "reshare", 3, 4, 2, 1)
+	check(6, "reshare", 3, 4, 2, 1)
 
 	require.Equal(t, []string{
-		tlog.LogCeremony, tlog.LogCeremony, tlog.LogCeremony, tlog.LogCeremony, tlog.LogCeremony,
+		tlog.LogCeremony, tlog.LogCeremony, tlog.LogIssuance, tlog.LogCeremony, tlog.LogCeremony, tlog.LogCeremony,
 	}, rec.logs)
 	for _, e := range rec.entries {
 		for _, h := range append(holders, "dave", "erin") {
