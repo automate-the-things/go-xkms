@@ -90,7 +90,7 @@ The classes come from `apierrors.SigningKeySentinelClasses`
 
 The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
 are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
-`pkg/api/rest/routes.go:518-530`, handled in
+`pkg/api/rest/routes.go:519-531`, handled in
 `pkg/api/rest/handlers_attestation_appraisal.go:73-128` and called through
 `pkg/api/rest/wire/attestation_appraisal.go:53-132`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
