@@ -7,6 +7,7 @@ import (
 	"crypto/sha512"
 	"crypto/subtle"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -34,6 +35,9 @@ const (
 	// snpPolicyDebug is GUEST_POLICY bit 19: the hypervisor may debug the
 	// guest, so its memory is not confidential.
 	snpPolicyDebug = 1 << 19
+
+	// snpTCBReserved masks bytes 2 to 5 of a TCB_VERSION, which hold no SPL.
+	snpTCBReserved uint64 = 0x0000_FFFF_FFFF_0000
 )
 
 // SNPTCB is an SEV-SNP TCB version read as its security patch levels
@@ -88,7 +92,10 @@ type SNPReference struct {
 	// whose launch measurement matches must accept the rest of the report
 	// on its own: its instance (CHIP_ID), its HOST_DATA
 	// (refvalue.RegisterSNPHostData) and its TCB floor, never values taken
-	// from several triples.
+	// from several triples. That floor is the signed minimum its launch
+	// measurement states (MinSVN), honoured only in a triple whose model is
+	// SNPProductModel: a triple that states none, or states zero, accepts
+	// no report.
 	ReferenceValues string
 	// VMPL is the Virtual Machine Privilege Level the report must have
 	// been requested from: 0 for an SVSM, which runs below the guest OS.
@@ -98,10 +105,9 @@ type SNPReference struct {
 	// product whose ARK anchors the report's verified chain ("Milan" for
 	// ARK-Milan, "Genoa" for ARK-Genoa): patch levels are product-specific,
 	// so a report is held only to its own product's floor. A floor here
-	// tightens, SPL by SPL, the signed minimum of the matching triple (its
-	// launch measurement's MinSVN, honoured only in a triple whose model is
-	// SNPProductModel); a report with neither is refused. A floor with
-	// every SPL zero names no floor and refuses every report.
+	// only raises, SPL by SPL, the signed minimum of the matching triple; it
+	// never stands in for one. A floor with every SPL zero names no floor
+	// and refuses every report.
 	TCBFloors map[string]SNPTCB
 	// HostData, when not nil, is the 32-byte HOST_DATA the report must
 	// carry.
@@ -222,10 +228,13 @@ func bindingParams(hashName string, suites []string) ([]byte, error) {
 // ahead of appraisal: AppraiseSNP reads it and makes no network call.
 type SNPCollateral interface {
 	// AMDCRLs returns every DER certificate revocation list the tenant's
-	// cache holds for product ("Milan", "Genoa"): the one the product's ARK
-	// signs, which covers the ASK and ASVK, and the ones an ASK or ASVK
-	// signs, which cover the VCEKs and VLEKs it issued. Nil when none is
-	// cached.
+	// cache holds for product ("Milan", "Genoa"), nil when none is cached.
+	// The one the product's ARK signs, which covers the ASK and ASVK, is
+	// required. AMD publishes no list signed by an ASK or ASVK, so none
+	// covers a VCEK or VLEK. When the cache does hold one from the ASK or
+	// ASVK that issued the report's signing certificate, that issuer must
+	// carry the CRL Sign key usage. The published ones do not, so such a
+	// list refuses the report with ErrCollateral, whatever it lists.
 	AMDCRLs(ctx context.Context, product string) ([][]byte, error)
 	// ReferenceValues returns the signed CoRIM (COSE_Sign1) the tenant
 	// stores under name: nil when none is stored.
@@ -263,20 +272,22 @@ type SNPAppraisal struct {
 // set, and one triple of the tenant's reference values ref.ReferenceValues
 // must accept it whole: its launch measurement, then in that same triple
 // its instance, its HOST_DATA and its TCB floor (the triple's signed
-// minimum, tightened by the floor ref.TCBFloors names for the AMD product
-// whose ARK anchors its chain). The REPORT_DATA must equal
+// minimum, which it must state, raised by any floor ref.TCBFloors names for
+// the AMD product whose ARK anchors its chain). The REPORT_DATA must equal
 // binding.ReportData(): the key-release contract's binding digest of the
 // verifier's nonce, the negotiated algorithm parameters and the key
 // presented with the report, so the same report never passes for another
 // key or under other parameters.
 //
 // coll is the tenant's cached collateral; the appraisal makes no network
-// call. Every certificate of the chain below the ARK, the report-signing
-// VCEK or VLEK included, must be covered by a CRL coll holds for the
-// report's product, issued and signed by that certificate's issuer in the
-// chain and current at the time of the appraisal, that does not list it:
-// missing, stale or unauthenticated collateral is refused with
-// ErrCollateral, a revoked chain member with ErrRevoked.
+// call. The ASK or ASVK must be covered by a CRL coll holds for the
+// report's product, signed by the ARK and current at the time of the
+// appraisal, that does not list it: missing, stale, partial or
+// unauthenticated collateral is refused with ErrCollateral, a revoked chain member with
+// ErrRevoked. The report-signing VCEK or VLEK is held in the same way to a
+// CRL of the ASK or ASVK that issued it when coll holds one. AMD publishes
+// no such CRL; without one the appraisal goes on, and a revoked
+// report-signing certificate is not detected by a list.
 //
 // The Verifier must also hold the tenant's collateral view
 // (WithCollateral), so Verify has checked the chain against it: without
@@ -341,7 +352,8 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 }
 
 // checkSNPReference refuses a reference that would accept every report: no
-// reference values named, no TCB floor, or HOST_DATA of the wrong size.
+// reference values named, a TCB floor of zero, or HOST_DATA of the wrong
+// size.
 func checkSNPReference(ref SNPReference) error {
 	if ref.ReferenceValues == "" {
 		return fmt.Errorf("%w: no reference values named", ErrReference)
@@ -372,12 +384,17 @@ func snpProduct(chain []*x509.Certificate) (string, error) {
 	return product, nil
 }
 
-// checkSNPRevocation refuses a verified SEV-SNP chain unless every member
-// below its root (the report-signing VCEK or VLEK, and the ASK or ASVK that
-// issued it) is covered by a CRL coll holds for product: one issued and
-// signed by the member's issuer in the chain, current at now, that does not
-// list the member. A cached CRL naming a chain member's issuer that does
-// not authenticate, or is not current, is refused rather than skipped.
+// checkSNPRevocation refuses a verified SEV-SNP chain unless the member its
+// root issued (the ASK or ASVK) is covered by a CRL coll holds for product:
+// one signed by the root and current at now, that does not list the member.
+// The report-signing VCEK or VLEK is checked against a CRL of the ASK or
+// ASVK only when coll holds one: AMD publishes none, so a revoked
+// report-signing certificate is then not detected by a list. The ASK and
+// ASVK that AMD publishes lack the CRL Sign key usage, so a CRL signed by one
+// of them does not authenticate. A cached CRL
+// naming a chain member's issuer that does not authenticate, is not
+// current, or may leave a revoked certificate out (checkCompleteCRL) is
+// refused rather than skipped.
 func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string, chain []*x509.Certificate, now time.Time) error {
 	ders, err := coll.AMDCRLs(ctx, product)
 	if err != nil {
@@ -394,7 +411,8 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 		}
 		crls = append(crls, crl)
 	}
-	for i, cert := range chain[:len(chain)-1] {
+	rootIdx := len(chain) - 1
+	for i, cert := range chain[:rootIdx] {
 		issuer := chain[i+1]
 		covered := false
 		for _, crl := range crls {
@@ -403,6 +421,9 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 			}
 			if err := crl.CheckSignatureFrom(issuer); err != nil {
 				return fmt.Errorf("%w: %s CRL of %q: signature: %w", ErrCollateral, product, issuer.Subject.CommonName, err)
+			}
+			if err := checkCompleteCRL(crl); err != nil {
+				return fmt.Errorf("%w: %s CRL of %q: %w", ErrCollateral, product, issuer.Subject.CommonName, err)
 			}
 			if now.Before(crl.ThisUpdate) {
 				return fmt.Errorf("%w: %s CRL of %q not valid before %s", ErrCollateral, product, issuer.Subject.CommonName, crl.ThisUpdate.UTC().Format(time.RFC3339))
@@ -417,8 +438,36 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 			}
 			covered = true
 		}
-		if !covered {
+		if !covered && i+1 == rootIdx {
 			return fmt.Errorf("%w: no current %s CRL of %q covers %q", ErrCollateral, product, issuer.Subject.CommonName, cert.Subject.CommonName)
+		}
+	}
+	return nil
+}
+
+// The extensions that mark a CRL as partial: a delta CRL lists only the
+// changes since a base CRL, and an issuing distribution point states a scope
+// (RFC 5280 sections 5.2.4 and 5.2.5).
+var (
+	oidDeltaCRLIndicator        = asn1.ObjectIdentifier{2, 5, 29, 27}
+	oidIssuingDistributionPoint = asn1.ObjectIdentifier{2, 5, 29, 28}
+)
+
+// checkCompleteCRL refuses a CRL that may leave out a certificate its issuer
+// revoked: a delta CRL or one with an issuing distribution point, marked
+// critical or not, and one with any other critical extension, because the
+// appraisal evaluates no CRL extension. checkComplete in
+// pkg/attestation/collateral holds the same rule for the collateral cache,
+// so a change to one belongs in both.
+func checkCompleteCRL(crl *x509.RevocationList) error {
+	for _, ext := range crl.Extensions {
+		switch {
+		case ext.Id.Equal(oidDeltaCRLIndicator):
+			return errors.New("a delta CRL is not a complete list")
+		case ext.Id.Equal(oidIssuingDistributionPoint):
+			return errors.New("a CRL with an issuing distribution point is not a complete list")
+		case ext.Critical:
+			return fmt.Errorf("critical extension %s is not evaluated", ext.Id)
 		}
 	}
 	return nil
@@ -503,12 +552,19 @@ type snpTripleEvidence struct {
 // matchSNPTriples affirms ev when one SEV-SNP triple of the signed
 // reference values accepts it whole: its SHA-384 launch measurement, then,
 // in that same triple, its instance selector, its HOST_DATA and its TCB
-// floor. The floor is the triple's signed minimum, tightened SPL by SPL by
-// the caller's policy floor for the product; with neither the triple
+// floor. The floor is the triple's signed minimum, raised SPL by SPL by the
+// caller's policy floor for the product; without a signed minimum the triple
 // accepts nothing. A triple scoped by a selector the appraisal cannot
-// evaluate accepts nothing.
+// evaluate accepts nothing. The launch digests of every triple of the
+// product are read before any is matched, so a malformed one refuses the
+// reference values wherever it stands in them.
 func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripleEvidence, policyFloor *SNPTCB) error {
-	var firstErr error
+	type candidate struct {
+		rv      refvalue.ReferenceValue
+		one     *refvalue.Manifest
+		digests [][]byte
+	}
+	var candidates []candidate
 	launches := 0
 	for _, rv := range triples {
 		if rv.Environment.Model != SNPReferenceModel && rv.Environment.Model != SNPProductModel(ev.product) {
@@ -520,10 +576,14 @@ func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripl
 			return fmt.Errorf("%w: reference values %q: %w", ErrReference, name, err)
 		}
 		launches += len(digests)
-		if !oneOf(ev.measurement, digests) {
+		candidates = append(candidates, candidate{rv: rv, one: one, digests: digests})
+	}
+	var firstErr error
+	for _, c := range candidates {
+		if !oneOf(ev.measurement, c.digests) {
 			continue
 		}
-		err = checkSNPTriple(name, rv, one, ev, policyFloor)
+		err := checkSNPTriple(name, c.rv, c.one, ev, policyFloor)
 		if err == nil {
 			return nil
 		}
@@ -541,15 +601,21 @@ func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripl
 }
 
 // checkSNPTriple checks the rest of a triple whose launch measurement ev
-// matched: its selectors, its HOST_DATA and its TCB floor.
+// matched: its selectors, its HOST_DATA and its TCB floor. A masked CHIP_ID
+// (all zero, as a VLEK-signed report may carry) identifies no chip, so no
+// instance selector accepts it, not even one of zeros. A selector is present
+// when its type is set, whatever its value, so an empty one is evaluated too.
 func checkSNPTriple(name string, rv refvalue.ReferenceValue, one *refvalue.Manifest, ev snpTripleEvidence, policyFloor *SNPTCB) error {
 	env := rv.Environment
-	if env.Layer != nil || env.Index != nil || env.Group != "" {
+	if env.Layer != nil || env.Index != nil || env.GroupType != "" {
 		return fmt.Errorf("%w: reference values %q: a triple scoped by a selector the appraisal cannot evaluate", ErrReference, name)
 	}
-	if env.Instance != "" {
+	if env.InstanceType != "" {
 		if env.InstanceType != "bytes" {
 			return fmt.Errorf("%w: reference values %q: instance of type %q cannot be evaluated", ErrReference, name, env.InstanceType)
+		}
+		if bytes.Equal(ev.chipID, make([]byte, snpChipIDLen)) {
+			return fmt.Errorf("%w: reference values %q are for instance %x, the report's CHIP_ID is masked", ErrInstance, name, env.InstanceBytes)
 		}
 		if subtle.ConstantTimeCompare(env.InstanceBytes, ev.chipID) != 1 {
 			return fmt.Errorf("%w: reference values %q are for instance %x", ErrInstance, name, env.InstanceBytes)
@@ -587,25 +653,33 @@ func checkSNPTriple(name string, rv refvalue.ReferenceValue, one *refvalue.Manif
 // launch measurements state (MinSVN, a TCB_VERSION as the report packs it),
 // raised SPL by SPL to the policy floor, which can only tighten it. A
 // signed minimum is honoured only in a triple scoped to the product
-// (SNPProductModel); with no floor at all the triple accepts nothing.
+// (SNPProductModel). Every launch measurement of the triple must state one,
+// with its reserved bytes zero; a triple whose minimums have every SPL zero
+// accepts nothing, whatever the policy floor. An exact SVN is no minimum and
+// the appraisal does not evaluate one, so a launch measurement that states
+// it is refused rather than read without it.
 func snpTripleFloor(name string, env refvalue.Environment, launches []refvalue.Measurement, product string, policyFloor *SNPTCB) (SNPTCB, error) {
 	var floor SNPTCB
-	signed := false
 	for _, m := range launches {
+		if m.SVN != nil {
+			return floor, fmt.Errorf("%w: reference values %q: a launch measurement states an exact SVN, want a minimum", ErrReference, name)
+		}
 		if m.MinSVN == nil {
-			continue
+			return floor, fmt.Errorf("%w: reference values %q: a launch measurement signs no TCB minimum for AMD product %q, want one in a triple of model %q", ErrReference, name, product, SNPProductModel(product))
 		}
 		if env.Model != SNPProductModel(product) {
-			return floor, fmt.Errorf("%w: reference values %q: a TCB minimum in a triple that names no AMD product", ErrReference, name)
+			return floor, fmt.Errorf("%w: reference values %q: a TCB minimum in a triple that names no AMD product, want model %q", ErrReference, name, SNPProductModel(product))
+		}
+		if *m.MinSVN&snpTCBReserved != 0 {
+			return floor, fmt.Errorf("%w: reference values %q: TCB minimum %#016x sets reserved bytes", ErrReference, name, *m.MinSVN)
 		}
 		floor = floor.raise(snpTCBFromReported(*m.MinSVN))
-		signed = true
+	}
+	if floor == (SNPTCB{}) {
+		return floor, fmt.Errorf("%w: reference values %q: the triple signs a TCB minimum of zero for AMD product %q, want a non-zero one in a triple of model %q", ErrReference, name, product, SNPProductModel(product))
 	}
 	if policyFloor != nil {
 		floor = floor.raise(*policyFloor)
-	}
-	if !signed && policyFloor == nil {
-		return floor, fmt.Errorf("%w: no TCB floor for AMD product %q", ErrReference, product)
 	}
 	return floor, nil
 }

@@ -39,8 +39,8 @@ var (
 // one of these.
 var (
 	// ErrReference reports reference values that would accept every
-	// evidence (no reference values named, no TCB floor, a value of the
-	// wrong size), or stored reference values that name no launch
+	// evidence (no reference values named, no signed TCB minimum, a value of
+	// the wrong size), or stored reference values that name no launch
 	// measurement, cannot be read or are missing.
 	ErrReference = errors.New("vmevidence: reference values name nothing to appraise against")
 
@@ -65,8 +65,8 @@ var (
 	ErrReferenceSigner = errors.New("vmevidence: reference values not signed by a current reference signer")
 
 	// ErrCollateral reports revocation collateral the tenant's cache does
-	// not hold, cannot be read, does not parse, is not signed by the
-	// chain's root, or is stale.
+	// not hold, cannot be read, does not parse, is not signed by its
+	// issuer in the chain, is not current, or is not a complete list.
 	ErrCollateral = errors.New("vmevidence: revocation collateral missing, stale or unauthenticated")
 
 	// ErrRevoked reports a signing chain with a certificate on its
@@ -81,6 +81,7 @@ var (
 	ErrHostData = errors.New("vmevidence: host data does not match")
 
 	// ErrInstance means the only reference values stating the report's
-	// launch measurement are scoped to another instance (CHIP_ID).
+	// launch measurement are scoped to another instance (CHIP_ID), or to
+	// any instance when the report's CHIP_ID is masked.
 	ErrInstance = errors.New("vmevidence: reference values are for another instance")
 )
