@@ -90,11 +90,15 @@ type initFlags struct {
 	adminFactors    stringSlice
 	passkeyDevice   string
 	passkeyPINStdin bool
+
+	// flagSet is the set the flags were parsed with; it knows which of them
+	// were given on the command line.
+	flagSet *flag.FlagSet
 }
 
 // runInit implements the canonical "xkmsd init" subcommand: the single
-// administrator bootstrap. It resolves env-var fallbacks via the XKMS_* viper
-// namespace, validates the flag set, loads configuration, builds the CA the
+// administrator bootstrap. It fills the flags that were not given from their
+// XKMS_* environment variables, validates the flag set, loads configuration, builds the CA the
 // deployment trusts, persists its public artifacts (CA bundle and SPKI pin),
 // opens the durable qrdb node, runs first-boot against it, and enrolls the
 // administrator's login factors.
@@ -243,7 +247,7 @@ func closeFIDO2Handler(env *ceremonyEnv) {
 // parseInitFlags creates and parses the init subcommand FlagSet.
 func parseInitFlags(args []string) (*initFlags, error) {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	flags := &initFlags{}
+	flags := &initFlags{flagSet: fs}
 
 	// Help text documents the canonical XKMS_* env var bindings per
 	// docs/08-bootstrap-auth-architecture.md §6.
@@ -255,7 +259,7 @@ func parseInitFlags(args []string) (*initFlags, error) {
 		_, _ = fmt.Fprintln(fs.Output(), "login factors. Holder enrolment and Shamir custody are go-qrdb's own")
 		_, _ = fmt.Fprintln(fs.Output(), "ceremony, run against the node.")
 		_, _ = fmt.Fprintln(fs.Output(), "")
-		_, _ = fmt.Fprintln(fs.Output(), "Canonical environment variables (Viper-bound):")
+		_, _ = fmt.Fprintln(fs.Output(), "Canonical environment variables (a flag given on the command line wins):")
 		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_SO_PIN              equivalent to --so-pin")
 		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_BARRIER_STRATEGY    equivalent to --barrier-strategy")
 		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_HOSTNAME            equivalent to --hostname")
@@ -294,29 +298,28 @@ func parseInitFlags(args []string) (*initFlags, error) {
 	return flags, nil
 }
 
-// resolveInitEnvFallbacks applies XKMS_* environment variable values
-// for any canonical flag that was not explicitly set. Mirrors viper
-// AutomaticEnv semantics with the XKMS_ prefix.
-//
-// The flag-package signature does not expose "was set"; we treat
-// zero-values as "unset" for resolution, which is consistent with
-// the canonical CLI surface.
+// resolveInitEnvFallbacks applies the XKMS_* environment variables to the
+// flags that have one. A flag given on the command line wins over its
+// variable, also when the given value is empty or the flag's default; an
+// unset or empty variable leaves the flag's default in place.
 func resolveInitEnvFallbacks(f *initFlags) {
-	if f.soPin == "" {
-		f.soPin = os.Getenv("XKMS_SO_PIN")
+	fallbacks := []struct {
+		flagName string
+		envName  string
+		value    *string
+	}{
+		{"so-pin", "XKMS_SO_PIN", &f.soPin},
+		{"barrier-strategy", "XKMS_BARRIER_STRATEGY", &f.barrierStrategy},
+		{"hostname", "XKMS_HOSTNAME", &f.hostname},
+		{"sans", "XKMS_SANS", &f.sans},
 	}
-	if v := os.Getenv("XKMS_BARRIER_STRATEGY"); v != "" {
-		// Only override the default ("passphrase") with an explicit env value;
-		// never clobber an operator's explicit non-default --barrier-strategy.
-		if f.barrierStrategy == "passphrase" {
-			f.barrierStrategy = v
+	for _, fb := range fallbacks {
+		if flagWasSet(f.flagSet, fb.flagName) {
+			continue
 		}
-	}
-	if f.hostname == "" {
-		f.hostname = os.Getenv("XKMS_HOSTNAME")
-	}
-	if f.sans == "" {
-		f.sans = os.Getenv("XKMS_SANS")
+		if v := os.Getenv(fb.envName); v != "" {
+			*fb.value = v
+		}
 	}
 }
 
