@@ -94,9 +94,10 @@ func (s *suite) securityLevel(t *testing.T) {
 }
 
 // attestation proves the Attestation capability: a claimed backend attests a
-// key it generated with signed evidence that carries the caller's nonce and
-// names that key, and attests no key it does not hold. A denying backend
-// either has no AttestKey or refuses it with the typed unsupported error.
+// key of every declared shape that can sign, with signed evidence that carries
+// the caller's nonce and names that key, and reports a key it does not hold as
+// backend.ErrKeyNotFound. A denying backend either has no AttestKey or refuses
+// it with the typed unsupported error.
 func (s *suite) attestation(t *testing.T) {
 	attester, implements := s.kp.(types.AttestingKeyProvider)
 	if !implements {
@@ -122,41 +123,43 @@ func (s *suite) attestation(t *testing.T) {
 		return
 	}
 
-	sh, ok := s.firstShape()
-	if !ok {
-		// An ML-DSA key is the only other one whose identity is a public key
-		// a statement can name.
-		shapes := s.quantumShapes(s.caps.KeyAlgorithms.MLDSA)
-		if len(shapes) == 0 {
-			t.Fatal("conformance: Attestation is claimed but KeyAlgorithms declares no signing key to attest")
-		}
-		sh = shapes[0]
+	// The other keys have no public half a statement can name, or none that
+	// signs.
+	shapes := append(s.asymmetricShapes(), s.quantumShapes(s.caps.KeyAlgorithms.MLDSA)...)
+	if len(shapes) == 0 {
+		t.Fatal("conformance: Attestation is claimed but KeyAlgorithms declares no signing key to attest")
 	}
 
 	t.Run("MissingKey", func(t *testing.T) {
-		attrs, err := sh.attrs(uniqueCN(t, "attest-missing"), backend.KEY_TYPE_SIGNING)
+		attrs, err := shapes[0].attrs(uniqueCN(t, "attest-missing"), backend.KEY_TYPE_SIGNING)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := attester.AttestKey(s.ctx(t), attrs, nonce); err == nil {
+		_, err = attester.AttestKey(s.ctx(t), attrs, nonce)
+		if err == nil {
 			t.Fatal("conformance: AttestKey attested a key never created")
+		}
+		if !errors.Is(err, backend.ErrKeyNotFound) {
+			t.Fatalf("conformance: AttestKey of a key never created returned %v, want backend.ErrKeyNotFound", err)
 		}
 	})
 
-	t.Run(sh.name, func(t *testing.T) {
-		attrs, pub := s.generate(t, sh, "attest", backend.KEY_TYPE_SIGNING)
-		statement, err := attester.AttestKey(s.ctx(t), attrs, nonce)
-		if err != nil {
-			t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
-		}
-		check := s.checkAttestation
-		if check == nil {
-			check = CheckAttestationStatement
-		}
-		if err := check(statement, pub, nonce); err != nil {
-			t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
-		}
-	})
+	check := s.checkAttestation
+	if check == nil {
+		check = CheckAttestationStatement
+	}
+	for _, sh := range shapes {
+		t.Run(sh.name, func(t *testing.T) {
+			attrs, pub := s.generate(t, sh, "attest", backend.KEY_TYPE_SIGNING)
+			statement, err := attester.AttestKey(s.ctx(t), attrs, nonce)
+			if err != nil {
+				t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
+			}
+			if err := check(statement, pub, nonce); err != nil {
+				t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
+			}
+		})
+	}
 }
 
 // CheckAttestationStatement is the check the Attestation section makes when
@@ -203,8 +206,8 @@ func CheckAttestationStatement(statement any, key crypto.PublicKey, nonce []byte
 }
 
 // ecies proves the ECIES capability: for every declared ECDSA curve, what the
-// backend encrypts to a public key only the key named decrypts, and only
-// unaltered and under the same additional data. A denying backend either has
+// backend encrypts to a public key only the key named decrypts, and only under
+// the same additional data and with its first, middle and last byte unaltered. A denying backend either has
 // no ECIES methods or refuses each with the typed unsupported error.
 func (s *suite) ecies(t *testing.T) {
 	encrypter, encrypts := s.kp.(types.ECIESEncrypter)
@@ -268,10 +271,15 @@ func (s *suite) ecies(t *testing.T) {
 				t.Fatalf("conformance: DecryptECIES %s returned other plaintext", sh.name)
 			}
 
-			tampered := bytes.Clone(ciphertext)
-			tampered[len(tampered)-1] ^= 0x01
-			if _, err := decrypter.DecryptECIES(attrs, tampered, aad); err == nil {
-				t.Errorf("conformance: DecryptECIES %s accepted a tampered ciphertext", sh.name)
+			for _, damage := range []struct {
+				name string
+				at   int
+			}{{"first", 0}, {"middle", len(ciphertext) / 2}, {"last", len(ciphertext) - 1}} {
+				tampered := bytes.Clone(ciphertext)
+				tampered[damage.at] ^= 0x01
+				if _, err := decrypter.DecryptECIES(attrs, tampered, aad); err == nil {
+					t.Errorf("conformance: DecryptECIES %s accepted a tampered ciphertext: its %s byte was changed", sh.name, damage.name)
+				}
 			}
 			if _, err := decrypter.DecryptECIES(attrs, ciphertext, []byte("other aad")); err == nil {
 				t.Errorf("conformance: DecryptECIES %s accepted other additional data", sh.name)

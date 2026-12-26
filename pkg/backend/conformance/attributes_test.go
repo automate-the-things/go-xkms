@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend/conformance"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/ecies"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -44,22 +46,32 @@ const attributeSections = "/^(ECIES|Attestation|HardwareBacked|SecurityLevel)$"
 var attributeLies = map[string][]string{
 	"attest-denied-but-works": {"Attestation is denied but AttestKey returned <nil>"},
 	"attest-missing-key":      {"AttestKey attested a key never created"},
-	"attest-nil":              {"a nil statement and no error"},
-	"attest-other-type":       {"the statement is a string, which needs a Target.CheckAttestation"},
-	"attest-other-key":        {"the statement reports a key other than the requested one"},
-	"attest-self-signed":      {"the attested key signed its own statement"},
-	"attest-bad-signature":    {"the statement's signature"},
-	"attest-stale-nonce":      {"the signed data does not hold the nonce"},
-	"attest-unnamed-key":      {"the signed data does not hold the attested public key"},
-	"attest-no-data":          {"the statement carries no signed data"},
-	"ecies-denied-but-works":  {"ECIES is denied but EncryptECIES returned <nil>"},
-	"ecies-denied-decrypts":   {"ECIES is denied but DecryptECIES returned"},
-	"ecies-plaintext":         {"EncryptECIES ECDSA-P-256 left the plaintext in the clear"},
+	"attest-missing-wrong-error": {
+		"AttestKey of a key never created returned the device is busy, want backend.ErrKeyNotFound",
+	},
+	"attest-first-shape-only": {
+		"AttestKey RSA-2048: the statement reports a key other than the requested one",
+		"AttestKey ML-DSA-65: the statement reports a key other than the requested one",
+	},
+	"attest-nil":             {"a nil statement and no error"},
+	"attest-other-type":      {"the statement is a string, which needs a Target.CheckAttestation"},
+	"attest-other-key":       {"the statement reports a key other than the requested one"},
+	"attest-self-signed":     {"the attested key signed its own statement"},
+	"attest-bad-signature":   {"the statement's signature"},
+	"attest-stale-nonce":     {"the signed data does not hold the nonce"},
+	"attest-unnamed-key":     {"the signed data does not hold the attested public key"},
+	"attest-no-data":         {"the statement carries no signed data"},
+	"ecies-denied-but-works": {"ECIES is denied but EncryptECIES returned <nil>"},
+	"ecies-denied-decrypts":  {"ECIES is denied but DecryptECIES returned"},
+	"ecies-plaintext":        {"EncryptECIES ECDSA-P-256 left the plaintext in the clear"},
 	"ecies-unauthenticated": {
 		"DecryptECIES ECDSA-P-256 accepted a tampered ciphertext",
 		"DecryptECIES ECDSA-P-256 accepted other additional data",
 		"DecryptECIES ECDSA-P-256 decrypted under a key the data was not encrypted to",
 	},
+	"ecies-ignores-first":         {"DecryptECIES ECDSA-P-256 accepted a tampered ciphertext: its first byte was changed"},
+	"ecies-ignores-middle":        {"DecryptECIES ECDSA-P-256 accepted a tampered ciphertext: its middle byte was changed"},
+	"ecies-ignores-last":          {"DecryptECIES ECDSA-P-256 accepted a tampered ciphertext: its last byte was changed"},
 	"hardware-releases-generated": {"GenerateKey ECDSA-P-256 released the private key"},
 	"hardware-releases-stored":    {"GetKey ECDSA-P-256 released the private key"},
 	"hardware-level-low":          {"HardwareBacked is claimed but SecurityLevel is Low"},
@@ -140,8 +152,11 @@ func (b *attributeBackend) AttestKey(ctx context.Context, attrs *types.KeyAttrib
 	}
 	signer, err := b.Signer(ctx, attrs)
 	if err != nil {
-		if b.mode == "attest-missing-key" {
+		switch b.mode {
+		case "attest-missing-key":
 			return &attestation.AttestationStatement{}, nil
+		case "attest-missing-wrong-error":
+			return nil, errors.New("the device is busy")
 		}
 		return nil, err
 	}
@@ -152,12 +167,22 @@ func (b *attributeBackend) AttestKey(ctx context.Context, attrs *types.KeyAttrib
 	switch b.mode {
 	case "attest-other-key":
 		attested = b.device.Public()
+	case "attest-first-shape-only":
+		if attrs.KeyAlgorithm != x509.ECDSA {
+			attested = b.device.Public()
+		}
 	case "attest-self-signed":
 		attesting = signer
 	case "attest-stale-nonce":
 		nonce = make([]byte, len(nonce))
 	}
-	spki, err := x509.MarshalPKIXPublicKey(attested)
+	encodable := attested
+	if k, ok := attested.(*quantum.MLDSAPublicKey); ok {
+		if encodable, err = k.MLDSA(); err != nil {
+			return nil, err
+		}
+	}
+	spki, err := x509.MarshalPKIXPublicKey(encodable)
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +229,28 @@ func (b *attributeBackend) EncryptECIES(pub crypto.PublicKey, plaintext, aad []b
 	if !ok {
 		return nil, fmt.Errorf("ECIES to a %T", pub)
 	}
-	return ecies.Encrypt(rand.Reader, key, plaintext, aad)
+	sealed, err := ecies.Encrypt(rand.Reader, key, plaintext, aad)
+	if err != nil {
+		return nil, err
+	}
+	if at := b.unread(len(sealed) + 1); at >= 0 {
+		sealed = slices.Insert(sealed, at, 0)
+	}
+	return sealed, nil
+}
+
+// unread returns the index of the byte DecryptECIES drops without looking at
+// it, in a ciphertext of size bytes, or -1 when the mode drops none.
+func (b *attributeBackend) unread(size int) int {
+	switch b.mode {
+	case "ecies-ignores-first":
+		return 0
+	case "ecies-ignores-middle":
+		return size / 2
+	case "ecies-ignores-last":
+		return size - 1
+	}
+	return -1
 }
 
 func (b *attributeBackend) DecryptECIES(attrs *types.KeyAttributes, ciphertext, aad []byte) ([]byte, error) {
@@ -221,6 +267,9 @@ func (b *attributeBackend) DecryptECIES(attrs *types.KeyAttributes, ciphertext, 
 	private, ok := key.(*ecdsa.PrivateKey)
 	if !ok {
 		return nil, fmt.Errorf("ECIES with a %T", key)
+	}
+	if at := b.unread(len(ciphertext)); at >= 0 {
+		ciphertext = slices.Delete(slices.Clone(ciphertext), at, at+1)
 	}
 	return ecies.Decrypt(private, ciphertext, aad)
 }
