@@ -17,12 +17,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -535,11 +536,13 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 			overrides["Signature"] = capturedSignature
 		}
 
-		// Skip server-required commands if testing version, etc.
+		// A command that needs no server (version, fido2 list-devices, ...)
+		// runs in the parent test, not a subtest.
 		if !cmd.RequiresServer {
-			result := r.RunCommandTest(t, protocol, cmd, overrides)
-			results = append(results, result)
-			passed[cmd.Name] = result.Passed
+			if result := r.runNoServerCommand(t, protocol, cmd, overrides); result != nil {
+				results = append(results, result)
+				passed[cmd.Name] = result.Passed
+			}
 			continue
 		}
 
@@ -584,15 +587,39 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 				}
 			}
 
-			if !result.Passed {
-				t.Logf("Command %s failed: %s", cmd.Name, result.Message)
-				t.Logf("Stdout: %s", redactOutput(result.Stdout))
-				t.Logf("Stderr: %s", redactOutput(result.Stderr))
-			}
+			logFailedCommand(t, result)
 		})
 	}
 
 	return results
+}
+
+// runNoServerCommand runs a command that needs no server. A failure whose
+// output names something this host lacks (unsupportedOnBackend) is logged as
+// a named skip and returns nil: the cell has no result. Any other failure
+// keeps its result and logs its message and output.
+func (r *TestRunner) runNoServerCommand(t *testing.T, protocol ProtocolType, cmd CommandDefinition, overrides map[string]string) *TestResult {
+	t.Helper()
+
+	result := r.RunCommandTest(t, protocol, cmd, overrides)
+	if reason, skip := unsupportedOnBackend(cmd, result); skip {
+		t.Logf("Skipping (%s, %s) %s: %s", cmd.Category, protocol, cmd.Name, reason)
+		return nil
+	}
+	logFailedCommand(t, result)
+	return result
+}
+
+// logFailedCommand logs the message and redacted output of a failed command.
+func logFailedCommand(t *testing.T, result *TestResult) {
+	t.Helper()
+
+	if result.Passed {
+		return
+	}
+	t.Logf("Command %s failed: %s", result.Command.Name, result.Message)
+	t.Logf("Stdout: %s", redactOutput(result.Stdout))
+	t.Logf("Stderr: %s", redactOutput(result.Stderr))
 }
 
 // commandOverrides builds the per-cell argument overrides for cmd: unique
@@ -706,12 +733,23 @@ func (r *TestRunner) runPrepare(cmd CommandDefinition, captured map[string]strin
 // Helper functions
 
 func getProjectRoot() string {
-	_, filename, _, ok := runtime.Caller(0)
-	if !ok {
+	// Walk up from the working directory (go test runs in the package
+	// directory) to the module root. runtime.Caller is not used: under
+	// -trimpath (#2309) it yields the module path, not a disk path.
+	dir, err := os.Getwd()
+	if err != nil {
 		return ""
 	}
-	// This file is in test/integration/api/commands/, so go up 4 levels
-	return filepath.Join(filepath.Dir(filename), "..", "..", "..", "..")
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 func getEnv(key, defaultValue string) string {
@@ -767,9 +805,13 @@ func uniqueKeyIDs(runID int64) map[string]string {
 // perTransportNames maps each literal create-chain identifier (tenant,
 // user, OIDC credential, backend credential) to a name unique to the
 // protocol and run, so the chains of two transports never collide on the
-// shared server. The email keeps its domain.
+// shared server. The email keeps its domain. The client-certificate thumbprint,
+// which belongs to one user of a tenant, becomes a SHA-256 digest of the
+// protocol and run.
 func perTransportNames(protocol ProtocolType, runID int64) map[string]string {
+	thumbprint := sha256.Sum256(fmt.Appendf(nil, "it-cert-%s-%d", protocol, runID))
 	names := map[string]string{
+		baseCertThumbprint:    base64.RawURLEncoding.EncodeToString(thumbprint[:]),
 		"it-user@example.com": fmt.Sprintf("it-user-%s-%d@example.com", protocol, runID),
 	}
 	for _, base := range []string{"it-tenant", "it-user", "it-oidc", "it-credential", "it-admin", "it-tenant-admin"} {

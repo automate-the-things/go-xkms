@@ -25,7 +25,6 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/gcpkms"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -43,10 +42,33 @@ func init() {
 //   - "credentials_file" (string): Path to service account JSON key file (optional)
 //   - "endpoint" (string): Custom KMS API endpoint (optional)
 //   - "insecure" (bool): Plaintext, unauthenticated connection for local emulators (optional, requires "endpoint")
+//   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
+//     checks that it is there; the keystore saves certificates elsewhere, see
+//     AutoConfig.BackendConfigs (optional, in memory if absent)
+//
+// A "key_storage" or "cert_storage" that is present but nil or of another type
+// fails with ErrInvalidBackendConfigValue.
 func newGCPKMSKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	gcpConfig := &gcpkms.Config{
-		KeyStorage: storage.New(),
+	cfg, err := gcpKMSFactoryConfig(config)
+	if err != nil {
+		return nil, err
 	}
+	return keyProvider(gcpkms.NewBackend(context.Background(), cfg))
+}
+
+// gcpKMSFactoryConfig builds the GCP KMS backend's configuration from the
+// settings map newGCPKMSKeyProvider receives.
+func gcpKMSFactoryConfig(config map[string]interface{}) (*gcpkms.Config, error) {
+	keyStorage, err := cloudStorage(config, BackendGCPKMS, "key_storage")
+	if err != nil {
+		return nil, err
+	}
+	certStorage, err := cloudStorage(config, BackendGCPKMS, "cert_storage")
+	if err != nil {
+		return nil, err
+	}
+	gcpConfig := &gcpkms.Config{KeyStorage: keyStorage, CertStorage: certStorage}
 
 	if projectID, ok := config["project_id"].(string); ok {
 		gcpConfig.ProjectID = projectID
@@ -67,5 +89,5 @@ func newGCPKMSKeyProvider(config map[string]interface{}) (types.KeyProvider, err
 		gcpConfig.Insecure = insecureConn
 	}
 
-	return keyProvider(gcpkms.NewBackend(context.Background(), gcpConfig))
+	return gcpConfig, nil
 }

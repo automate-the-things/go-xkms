@@ -90,10 +90,6 @@ func runProcess() int {
 	return run()
 }
 
-// run resolves flags and configuration, and either dispatches a subcommand
-// or starts and serves the daemon until shutdown. It performs no process-wide
-// teardown of its own -- that is runProcess's job -- so it is safe for tests
-// to call directly, including more than once in the same test binary.
 // liveReloaders counts the config-reload goroutines that are running. run
 // starts one and must stop it before returning; its lifecycle test reads the
 // count to prove the goroutine does not outlive run.
@@ -115,6 +111,10 @@ func startHostNode(cfg *config.Config, opts ...server.Option) (*server.Server, e
 	return hn.Server, nil
 }
 
+// run resolves flags and configuration, and either dispatches a subcommand
+// or starts and serves the daemon until shutdown. It performs no process-wide
+// teardown of its own -- that is runProcess's job -- so it is safe for tests
+// to call directly, including more than once in the same test binary.
 func run() int {
 	// Check for subcommands before parsing global flags.
 	if len(os.Args) > 1 {
@@ -134,6 +134,12 @@ func run() int {
 	showVersion := fs.Bool("version", false, "Show version information")
 	srvFlags := registerServerFlags(fs)
 	if err := fs.Parse(os.Args[1:]); err != nil {
+		return 2
+	}
+	// Parsing stops at the first argument that is no flag, so every flag after
+	// it would be ignored and the daemon would start on the defaults.
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(fs.Output(), "xkmsd: unexpected argument %q: the daemon takes flags only\n", fs.Arg(0))
 		return 2
 	}
 
@@ -184,7 +190,8 @@ func run() int {
 	logger.Info("Configuration loaded successfully",
 		slog.Any("backends", cfg.GetEnabledBackends()),
 		slog.String("default_backend", string(cfg.Default)),
-		slog.String("host", cfg.Server.Host))
+		slog.String("host", cfg.Server.Host),
+		slog.Bool("rest_http3", cfg.REST.HTTP3Enabled()))
 
 	// Secure-by-default gate: refuse to serve a non-compliant configuration
 	// (no encryption-at-rest / TLS / authentication / CA). There is no

@@ -184,16 +184,6 @@ type FrostVerifyResponse struct {
 	Message string `json:"message"`
 }
 
-// frostService returns the injected xkms service, or writes the
-// not-initialized refusal and returns nil.
-func (h *HandlerContext) frostService(w http.ResponseWriter) *xkms.XKMSService {
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
-		return nil
-	}
-	return h.xkmsService
-}
-
 // frostKeyInfo renders a service key description for the wire.
 func frostKeyInfo(info *xkms.FrostKeyInfo) FrostKeyInfo {
 	return FrostKeyInfo{
@@ -202,7 +192,7 @@ func frostKeyInfo(info *xkms.FrostKeyInfo) FrostKeyInfo {
 		Threshold:      info.Threshold,
 		Total:          info.Total,
 		ParticipantID:  info.ParticipantID,
-		GroupPublicKey: hexEncode(info.GroupPublicKey),
+		GroupPublicKey: hex.EncodeToString(info.GroupPublicKey),
 		Participants:   info.Participants,
 		CreatedAt:      info.CreatedAt,
 	}
@@ -240,12 +230,11 @@ func (h *HandlerContext) FrostGenerateKeyHandler(w http.ResponseWriter, r *http.
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
 	}
-	svc := h.frostService(w)
-	if svc == nil {
+	if !h.serviceReady(w) {
 		return
 	}
 
-	gen, err := svc.FrostGenerateKey(r.Context(), &xkms.FrostGenerateKeyRequest{
+	gen, err := h.xkmsService.FrostGenerateKey(r.Context(), &xkms.FrostGenerateKeyRequest{
 		KeyID:         req.KeyID,
 		Algorithm:     req.Algorithm,
 		Threshold:     req.Threshold,
@@ -263,7 +252,7 @@ func (h *HandlerContext) FrostGenerateKeyHandler(w http.ResponseWriter, r *http.
 	for _, pkg := range gen.Packages {
 		shares := make(map[uint32]string, len(pkg.VerificationShares))
 		for id, share := range pkg.VerificationShares {
-			shares[id] = hexEncode(share)
+			shares[id] = hex.EncodeToString(share)
 		}
 		packages = append(packages, FrostKeyPackage{
 			KeyID:              gen.KeyID,
@@ -272,8 +261,8 @@ func (h *HandlerContext) FrostGenerateKeyHandler(w http.ResponseWriter, r *http.
 			Total:              gen.Total,
 			ParticipantID:      pkg.ParticipantID,
 			ParticipantName:    pkg.ParticipantName,
-			SecretShare:        hexEncode(pkg.SecretShare),
-			GroupPublicKey:     hexEncode(pkg.GroupPublicKey),
+			SecretShare:        hex.EncodeToString(pkg.SecretShare),
+			GroupPublicKey:     hex.EncodeToString(pkg.GroupPublicKey),
 			VerificationShares: shares,
 		})
 	}
@@ -283,7 +272,7 @@ func (h *HandlerContext) FrostGenerateKeyHandler(w http.ResponseWriter, r *http.
 		Algorithm:      gen.Algorithm,
 		Threshold:      gen.Threshold,
 		Total:          gen.Total,
-		GroupPublicKey: hexEncode(gen.GroupPublicKey),
+		GroupPublicKey: hex.EncodeToString(gen.GroupPublicKey),
 		ParticipantID:  gen.ParticipantID,
 		Packages:       packages,
 		CreatedAt:      gen.CreatedAt,
@@ -324,11 +313,10 @@ func (h *HandlerContext) FrostImportKeyHandler(w http.ResponseWriter, r *http.Re
 		shares[id] = share
 	}
 
-	svc := h.frostService(w)
-	if svc == nil {
+	if !h.serviceReady(w) {
 		return
 	}
-	if err := svc.FrostImportKey(r.Context(), &xkms.FrostImportKeyRequest{
+	if err := h.xkmsService.FrostImportKey(r.Context(), &xkms.FrostImportKeyRequest{
 		KeyID:              pkg.KeyID,
 		Algorithm:          pkg.Algorithm,
 		Threshold:          pkg.Threshold,
@@ -359,12 +347,11 @@ func (h *HandlerContext) FrostListKeysHandler(w http.ResponseWriter, r *http.Req
 		writeError(w, err, http.StatusBadRequest)
 		return
 	}
-	svc := h.frostService(w)
-	if svc == nil {
+	if !h.serviceReady(w) {
 		return
 	}
 
-	keys, err := svc.FrostListKeys(r.Context())
+	keys, err := h.xkmsService.FrostListKeys(r.Context())
 	if err != nil {
 		mapKeyOpError(w, err)
 		return
@@ -389,12 +376,11 @@ func (h *HandlerContext) FrostGetKeyHandler(w http.ResponseWriter, r *http.Reque
 		writeError(w, ErrMissingKeyID, http.StatusBadRequest)
 		return
 	}
-	svc := h.frostService(w)
-	if svc == nil {
+	if !h.serviceReady(w) {
 		return
 	}
 
-	info, err := svc.FrostGetKey(r.Context(), keyID)
+	info, err := h.xkmsService.FrostGetKey(r.Context(), keyID)
 	if err != nil {
 		mapKeyOpError(w, err)
 		return
@@ -409,12 +395,11 @@ func (h *HandlerContext) FrostDeleteKeyHandler(w http.ResponseWriter, r *http.Re
 		writeError(w, ErrMissingKeyID, http.StatusBadRequest)
 		return
 	}
-	svc := h.frostService(w)
-	if svc == nil {
+	if !h.serviceReady(w) {
 		return
 	}
 
-	if err := svc.FrostDeleteKey(r.Context(), keyID); err != nil {
+	if err := h.xkmsService.FrostDeleteKey(r.Context(), keyID); err != nil {
 		mapKeyOpError(w, err)
 		return
 	}
@@ -432,12 +417,11 @@ func (h *HandlerContext) FrostGenerateNoncesHandler(w http.ResponseWriter, r *ht
 		writeError(w, ErrMissingKeyID, http.StatusBadRequest)
 		return
 	}
-	svc := h.frostService(w)
-	if svc == nil {
+	if !h.serviceReady(w) {
 		return
 	}
 
-	nonces, err := svc.FrostGenerateNonces(r.Context(), keyID)
+	nonces, err := h.xkmsService.FrostGenerateNonces(r.Context(), keyID)
 	if err != nil {
 		mapKeyOpError(w, err)
 		return
@@ -445,10 +429,10 @@ func (h *HandlerContext) FrostGenerateNoncesHandler(w http.ResponseWriter, r *ht
 	writeJSON(w, FrostGenerateNoncesResponse{
 		ParticipantID:     nonces.ParticipantID,
 		SessionID:         nonces.SessionID,
-		HidingNonce:       hexEncode(nonces.Nonces.HidingNonce),
-		BindingNonce:      hexEncode(nonces.Nonces.BindingNonce),
-		HidingCommitment:  hexEncode(nonces.Commitments.HidingCommitment),
-		BindingCommitment: hexEncode(nonces.Commitments.BindingCommitment),
+		HidingNonce:       hex.EncodeToString(nonces.Nonces.HidingNonce),
+		BindingNonce:      hex.EncodeToString(nonces.Nonces.BindingNonce),
+		HidingCommitment:  hex.EncodeToString(nonces.Commitments.HidingCommitment),
+		BindingCommitment: hex.EncodeToString(nonces.Commitments.BindingCommitment),
 	}, http.StatusOK)
 }
 
@@ -490,11 +474,10 @@ func (h *HandlerContext) FrostSignRoundHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	svc := h.frostService(w)
-	if svc == nil {
+	if !h.serviceReady(w) {
 		return
 	}
-	share, err := svc.FrostSignRound(r.Context(), &xkms.FrostSignRoundRequest{
+	share, err := h.xkmsService.FrostSignRound(r.Context(), &xkms.FrostSignRoundRequest{
 		KeyID:             keyID,
 		Message:           decoded["message"],
 		SessionID:         req.SessionID,
@@ -511,7 +494,7 @@ func (h *HandlerContext) FrostSignRoundHandler(w http.ResponseWriter, r *http.Re
 	writeJSON(w, FrostSignRoundResponse{
 		ParticipantID:  share.ParticipantID,
 		SessionID:      share.SessionID,
-		SignatureShare: hexEncode(share.Share),
+		SignatureShare: hex.EncodeToString(share.Share),
 	}, http.StatusOK)
 }
 
@@ -551,11 +534,10 @@ func (h *HandlerContext) FrostAggregateHandler(w http.ResponseWriter, r *http.Re
 		}
 	}
 
-	svc := h.frostService(w)
-	if svc == nil {
+	if !h.serviceReady(w) {
 		return
 	}
-	agg, err := svc.FrostAggregate(r.Context(), &xkms.FrostAggregateRequest{
+	agg, err := h.xkmsService.FrostAggregate(r.Context(), &xkms.FrostAggregateRequest{
 		KeyID:       req.KeyID,
 		Message:     message,
 		Commitments: commitments,
@@ -567,7 +549,7 @@ func (h *HandlerContext) FrostAggregateHandler(w http.ResponseWriter, r *http.Re
 		return
 	}
 	writeJSON(w, FrostAggregateResponse{
-		Signature: hexEncode(agg.Signature),
+		Signature: hex.EncodeToString(agg.Signature),
 		Verified:  agg.Verified,
 	}, http.StatusOK)
 }
@@ -595,11 +577,10 @@ func (h *HandlerContext) FrostVerifyHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	svc := h.frostService(w)
-	if svc == nil {
+	if !h.serviceReady(w) {
 		return
 	}
-	result, err := svc.FrostVerify(r.Context(), req.KeyID, message, signature)
+	result, err := h.xkmsService.FrostVerify(r.Context(), req.KeyID, message, signature)
 	if err != nil {
 		mapKeyOpError(w, err)
 		return
@@ -612,11 +593,6 @@ func (h *HandlerContext) FrostVerifyHandler(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, FrostVerifyResponse{Valid: true, Message: "signature is valid"}, http.StatusOK)
-}
-
-// hexEncode encodes bytes to hex string
-func hexEncode(data []byte) string {
-	return hex.EncodeToString(data)
 }
 
 // hexDecode decodes hex string to bytes

@@ -16,6 +16,7 @@ package phone
 import (
 	"context"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend/internal/ecdhkdf"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -114,8 +115,5 @@ func (b *Backend) DeriveKeyECDH(
 // yield the same bytes here as on the TPM 2.0, software, and PKCS#11
 // backends.
 func applyKDF(sharedSecret []byte, params *types.KDFParams) ([]byte, error) {
-	if params == nil {
-		return nil, ErrInvalidKDFParams
-	}
-	return params.Derive(sharedSecret)
+	return ecdhkdf.Derive(sharedSecret, params, ErrInvalidKDFParams)
 }

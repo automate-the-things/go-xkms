@@ -135,6 +135,16 @@ change prints every feature and no `ALL`, that a docs-only change prints
 nothing, that every feature resolves to an `integration-test-<feature>`
 target, and that every `INTEGRATION_FEATURES_NEED_DEVICE` name is a feature.
 
+`virtual-tpm-appraisal` (the vTPM layer appraisal) reads recorded evidence, so
+it needs no device, no service and no Docker:
+`make integration-test-virtual-tpm-appraisal` runs `go test` itself, on the
+worker or a workstation. It never uses the devcontainer, which is privileged
+and cannot start on a worker. With `SUITE_BUILD=` empty (the CI shards and
+`make integration-test`) the same command runs in the unprivileged suite image
+instead, through `test/integration/virtual-tpm-appraisal/docker-compose.yml`,
+because those runners need no Go of their own.
+`internal/buildgates/virtual_tpm_suite_direct_test.go` holds both forms.
+
 ## Testing Guides
 
 - [Docker Testing](#docker-integration-testing-guide) - Using Docker for isolated integration tests
@@ -208,12 +218,11 @@ to `integration && !grpc`), and unioning every tag would compile both
 halves of a pair together and fail on a conflict no real build
 configuration ever produces. `scripts/vet-integration.sh` has the full
 discovery algorithm and is called by both `make vet-integration` and CI's
-Static Analysis job, which splits the combinations into two halves
-(`make vet-integration VET_SHARD=<n> VET_SHARDS=2`, `.github/workflows/ci.yml`).
+Static Analysis job, which splits the combinations into four parts
+(`make vet-integration VET_SHARD=<n> VET_SHARDS=4`, `.github/workflows/ci.yml`).
 
 This gate is compile-only: it never runs a test body, dials hardware, or
-touches the host. The suites themselves still run only in the devcontainer
-via `make integration-test-*`.
+touches the host. The suites themselves run via `make integration-test-*`.
 
 ### Test Structure
 
@@ -646,6 +655,7 @@ Backends covered here:
 | gcpkms | `floci-gcp` (Floci GCP emulator) plus a mock client | `integration-test-gcpkms` (`Makefile:2859`) |
 | azurekv | none; mock client | `integration-test-azurekv` (`Makefile:2868`) |
 | vault | `vault` (HashiCorp Vault, dev mode) | `integration-test-vault` (`Makefile:2877`) |
+| virtual-tpm-appraisal | none; recorded evidence, runs `go test` directly unless `SUITE_BUILD` is empty | `integration-test-virtual-tpm-appraisal` (`Makefile:3727`) |
 
 ### Quick Start
 
@@ -655,8 +665,8 @@ Backends covered here:
 make integration-test
 ```
 
-`integration-test` (`Makefile:2062`) runs a much longer list than the seven
-backends above: bootstrap, pkcs8, the PKCS#11 barrier and module suites, ACME
+`integration-test` (`Makefile:2062`) runs a much longer list than the
+suites above: bootstrap, pkcs8, the PKCS#11 barrier and module suites, ACME
 challenges, storage, quantum, FROST, WebAuthn, FIDO2, the CLI and SDK
 suites, and more. Read the target's prerequisites for the current list.
 
@@ -703,6 +713,41 @@ covers `scripts/ci-registry.sh`. The gates
 `internal/buildgates/ci_image_digest_test.go` (a Go job that runs a
 toolchain stage without taking the hand-over fails the build) and
 `internal/buildgates/pool_toolchain_image_test.go` check the image plumbing.
+
+#### Version list of the hand-over images
+
+`.github/workflows/handoff-package-list.yml` lists the versions of the private
+package `go-xkms-ci-handoff`, which holds the integration images of the section
+above. It is scheduled hourly (a run may start hours late or be skipped) and
+runs on `workflow_dispatch`, on `main` only. It reads the package with the job
+token (`packages: read`) and changes nothing. A reader takes the artifact
+`go-xkms-ci-handoff-versions` (kept 3 days) of a run on `main`, the newest
+successful one, through the Actions API. It holds
+`go-xkms-ci-handoff-versions.json`:
+
+| Field | Meaning |
+|---|---|
+| `package` | `go-xkms-ci-handoff` |
+| `listed_at` | When the listing began, UTC, RFC 3339 |
+| `count` | The number of entries in `versions` |
+| `versions` | One entry per version, by `created_at`, then `id`: `id`, `digest` (`sha256:…`), `tags`, `created_at`, `updated_at` |
+
+**Treat a digest that is not in the list as in use.** A version created after
+`listed_at` is not in it, and a version removed while the pages are read can
+hide another. A run that cannot read the list to its end fails and publishes no
+artifact.
+
+A reader also follows these rules:
+
+- **Refuse an old list.** Set an age for yourself and refuse a list whose
+  `listed_at` is older. This check also shows that runs fail: the workflow opens
+  no failure issue.
+- **Do not go by age alone.** The dates are of the push, not of the last use. A
+  version tagged `*-main`, `queue-*` or `gocache-*` serves later runs whatever
+  its age, so also keep what is in use on your own host.
+
+`internal/buildgates/handoff_package_list_test.go` checks the workflow
+and runs its listing step against a fake `curl`.
 
 #### Run Individual Backend Tests
 
