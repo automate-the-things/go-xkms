@@ -59,7 +59,7 @@ OWASP Password Storage Cheat Sheet's first Argon2id recommendation
 audit this raised the previous floor of 8 MiB at t=1, which sat below every
 OWASP-listed option. Every built-in caller already ran well above the new
 floor and needed no change: `kdf.DefaultParams` and the password hasher's
-`defaultArgon2*` constants (`pkg/crypto/kdf/hasher.go:42-44`) both use 64
+`defaultArgon2*` constants (`pkg/crypto/kdf/hasher.go:43-45`) both use 64
 MiB / t=3 / p=4. The floor governs the API surface — a `DeriveKey` request
 or backend caller supplying its own parameters — not either built-in
 default.

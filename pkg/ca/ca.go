@@ -3291,7 +3291,6 @@ func (ca *CA) issueSignedSpec(
 	// extensions would be issuing to itself. The FIDO2 attestation profile is
 	// the one profile that opts in, for id-fido-gen-ce-aaguid.
 	spec.Request.CSRExtensions = csr.Extensions
-
 	tenantID := ""
 	precertificate := false
 	fleetAgent := false
@@ -3304,6 +3303,18 @@ func (ca *CA) issueSignedSpec(
 		fleetAgent = opts.FleetAgent
 		linter = opts.Linter
 	}
+	// The identity that signs, recorded on the request copy for the profile:
+	// a caller-supplied Signer and IssuerCert on SignOptions, or the CA's own
+	// key (nil for both). A request's own Signer and IssuerCert never count.
+	ownKey := opts == nil || opts.Signer == nil
+	spec.Request.issuingCA = ca
+	spec.Request.issuingTenant = tenantID
+	spec.Request.issuingSigner, spec.Request.issuingCert = nil, nil
+	if !ownKey {
+		spec.Request.issuingSigner, spec.Request.issuingCert = sc.signer, sc.issuingCert
+	}
+	// A Kubernetes CA issues only the Kubernetes profiles: Issuer.Template,
+	// below, refuses any other profile under one (docs/kubernetes-pki).
 	// The fleet agent claim comes only from the issuing call's FleetAgent.
 	extensions, err := stampFleetAgentClaim(spec.ExtraExtensions, fleetAgent)
 	if err != nil {
@@ -3329,7 +3340,7 @@ func (ca *CA) issueSignedSpec(
 	// path carries no identity and keeps whatever the caller or its profile
 	// supplied.
 	issuer := &Issuer{Signer: sc.signer, Certificate: sc.issuingCert, Linter: linter}
-	if opts == nil || opts.Signer == nil {
+	if ownKey {
 		issuer.Identity = ca.config.IssuingIdentity()
 	}
 
@@ -3376,7 +3387,10 @@ func (ca *CA) issueSignedSpec(
 	// certificate with none cannot be stored there. Only a caller-named
 	// profile issues such a certificate — an X.509-SVID needs no subject —
 	// and it stays revocable: RevokeCert takes the certificate itself, and
-	// its tenant is recorded below by serial.
+	// its tenant is recorded below by serial. A Kubernetes certificate's
+	// common name is a user or node name scoped to its cluster, which another
+	// tenant's cluster may share, so it is never stored by name either: one
+	// tenant's certificate would replace another's.
 	//
 	// The record of the keystore key the certificate certifies is written
 	// before the certificate becomes visible under its name, and both under
@@ -3391,7 +3405,7 @@ func (ca *CA) issueSignedSpec(
 			keyRecord = opts.BoundKey
 		}
 	}
-	publish := cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile)
+	publish := (cert.Subject.CommonName != "" || !isCallerSANProfile(spec.Profile)) && !isClusterScopedNameProfile(spec.Profile)
 	if publish {
 		// Publication under the name waits for a revocation cleanup of the
 		// same name; an issuance that already holds the name lock goes on.
@@ -3616,6 +3630,11 @@ func (ca *CA) IssueCertificateWithProfile(ctx context.Context, request *Certific
 	// signing applies: no key is generated for a profile that is refused.
 	resolvedProfile, err := ca.resolveIssuanceProfile(profile)
 	if err != nil {
+		return nil, err
+	}
+	// A Kubernetes profile issues only under a tenant's Kubernetes CA, which
+	// this path never signs with: refused before any key is generated.
+	if err := refuseKubernetesKeypairIssuance(resolvedProfile); err != nil {
 		return nil, err
 	}
 

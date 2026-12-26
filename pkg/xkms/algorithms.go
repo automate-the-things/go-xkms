@@ -35,11 +35,11 @@ type CapabilitiesProvider func(name string) (types.Capabilities, error)
 // algorithm along with the backends that offer it.
 //
 // Each backend contributes the signing and key-encapsulation algorithms its
-// Capabilities.KeyAlgorithms declares, the same declaration
-// GetSupportedAlgorithms reads, so the two never disagree. The function
-// deduplicates algorithms by name: when multiple backends support the same
-// algorithm, their identifiers, curves and key sizes are merged into a single
-// AlgorithmInfo entry.
+// Capabilities.KeyAlgorithms declares. GetSupportedAlgorithms reads the same
+// declaration but lists no ML-DSA or ML-KEM set, so a backend's post-quantum
+// keys appear only here. The function deduplicates algorithms by name: when
+// multiple backends support the same algorithm, their identifiers, curves and
+// key sizes are merged into a single AlgorithmInfo entry.
 func BuildAlgorithmsResponse(
 	backends []BackendType,
 	getCapabilities CapabilitiesProvider,
