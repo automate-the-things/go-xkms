@@ -4859,6 +4859,9 @@ jobs:
     # PKCS#11 module suite (4, 5 and 6) builds libxkms_pkcs11.so once, about
     # 190 s. Estimated minutes with both: 1 8.8, 2 9.1, 3 9.2, 4 9.1, 5 9.1,
     # 6 9.0, 7 (challenges alone) 5.3, 8 8.9, 9 (cli alone) 9.2; none over 10.
+    # vtpm-instances (#2888) joined group 8 after that run and is not in its
+    # estimate: its tests take about 3 s, plus one test binary build in the
+    # devcontainer that initceremony has started there.
     strategy:
       fail-fast: false
       matrix:
@@ -4878,7 +4881,7 @@ jobs:
           - shard: 7
             suites: integration-test-challenges
           - shard: 8
-            suites: integration-test-awskms integration-test-frost integration-test-initceremony
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances
           - shard: 9
             suites: integration-test-cli
           - shard: 10

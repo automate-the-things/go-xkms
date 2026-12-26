@@ -11,6 +11,7 @@
 #
 # Callers must set, before use:
 #
+#   TOOL       absolute path to the built analyzer (securecheck_vet).
 #   SYMTOOL    absolute path to a built scripts/secure-analyzer-symbol
 #              binary (symbol_for, for rule 2 and rule 3 findings).
 #   ALLOWLIST  absolute path to a tab-separated allowlist file
@@ -22,6 +23,28 @@
 # here that finds a problem increments it rather than exiting, so a caller
 # can keep sweeping after one bad finding and report a full tally at the
 # end -- the same behavior scripts/secure-analyzer.sh's own sweep has.
+
+# securecheck_vet runs the analyzer (TOOL, an absolute path) as go vet's
+# vettool in the current directory; the arguments are go vet's own.
+#
+# Never with -trimpath, which the Makefile exports in GOFLAGS: it leaves the
+# package directory out of the build cache key, so go vet replays a finding
+# with the path of whichever checkout or scratch directory produced it first,
+# and symbol_for cannot open that file.
+securecheck_vet() {
+	(
+		flags=
+		for flag in ${GOFLAGS:-}; do
+			case "$flag" in
+			-trimpath | -trimpath=* | --trimpath | --trimpath=*) ;;
+			*) flags="${flags:+$flags }$flag" ;;
+			esac
+		done
+		GOFLAGS="$flags"
+		export GOFLAGS
+		${GO:-go} vet -vettool="$TOOL" "$@"
+	)
+}
 
 # rule_for classifies MSG ($1, a diagnostic's text after "file:line:col: ")
 # as a securecheck rule number, matching the Reportf messages of the pinned

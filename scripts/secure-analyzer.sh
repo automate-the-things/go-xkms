@@ -80,7 +80,7 @@ RUNGS="${SECURE_ANALYZER_RUNGS:-}"
 
 die() { printf '%s\n' "$@" >&2; exit 1; }
 
-# rule_for, symbol_for, allowed_reason, process_diagnostics and check_stale
+# securecheck_vet, rule_for, symbol_for, allowed_reason, process_diagnostics and check_stale
 # live in secure-analyzer-key.sh, shared with secure-analyzer-selftest.sh so
 # the selftest's keying regression case exercises this exact matching logic
 # rather than a second copy of it (go-xkms#607).
@@ -183,9 +183,9 @@ run_rung() {
 
 	out="$WORK/rung.out"
 	if [ "$tags" = "-" ]; then
-		(cd "$ROOT/$module" && $GO vet -vettool="$TOOL" ./...) >"$out" 2>&1 || true
+		(cd "$ROOT/$module" && securecheck_vet ./...) >"$out" 2>&1 || true
 	else
-		(cd "$ROOT/$module" && $GO vet -vettool="$TOOL" -tags "$tags" ./...) >"$out" 2>&1 || true
+		(cd "$ROOT/$module" && securecheck_vet -tags "$tags" ./...) >"$out" 2>&1 || true
 	fi
 
 	rungs_run=$((rungs_run + 1))
