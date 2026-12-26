@@ -131,11 +131,17 @@ unaudited (`pkg/ca/audit.go`'s `CA.emitAudit`; the attestation gate in
 - Endorsement approvals — `ENDORSEMENT_APPROVED` (an approval made with
   `POST /api/v1/tenants/{id}/endorsements`, `TenantHandlers.auditApproval` in
   `pkg/acme/admin/tenant_endorsement.go`), with the approver as the actor. The
-  record is written before the approval is stored; when it cannot be written
-  the route answers 500 and stores nothing. When the store then fails or
-  already holds an approval of the EK, a second record has the result
+  record is on disk before the approval is stored (`FileAuditLogger.Flush`, see
+  [ACME audit trail](#acme-audit-trail));
+  when it cannot be written the route answers 500 and stores nothing. The success
+  record may still reach the disk then, so the route adds a second record with
+  the result `failure` and the reason, if the trail takes one. `Flush`
+  also returns the error of a queued event that failed to be written before the
+  call, or of a failed sync, and keeps returning it: after one lost event no
+  approval is stored until the process restarts. When the store then refuses the
+  approval, or already holds one of the EK, a second record has the result
   `failure` and the reason. When the store fails without telling whether it
-  wrote and the approval cannot be read back either, that second record's
+  wrote and the approval is not found on reading it back, that second record's
   reason says that it is unknown whether the approval was stored.
 - `pkg/fido2/authenticator` — `OpFIDO2CredentialCreated`
   (`storeCredentialWithPolicy`, the single persist path both `MakeCredential`
@@ -212,7 +218,7 @@ The sink is go-qrdb's, chosen by composition:
 
 The ACME server writes its own trail, separate from the go-qrdb sink above,
 through `pkg/acme/audit` (xkmsd opens it with `audit.NewFileAuditLogger`,
-`cmd/xkmsd/acme.go:198`). It is configured by `acme.audit`
+`cmd/xkmsd/acme.go:226`). It is configured by `acme.audit`
 (`ACMEAuditConfig`, `pkg/config/acme.go:317-356`):
 
 | Key | Default (`pkg/config/acme.go:284-306`) |
@@ -226,6 +232,12 @@ through `pkg/acme/audit` (xkmsd opens it with `audit.NewFileAuditLogger`,
 | `flush_interval_seconds` | 5 |
 | `compress` | off |
 | `format` | `json`, the only accepted value (`ErrACMEAuditUnsupportedFormat`, `:59`) |
+
+`FileAuditLogger.Flush` syncs the current log file. A file that the next write
+does not fit in is synced before it is rotated out, so its events are on disk
+too when `Flush` returns; a sync that fails there fails every later `Flush`. Two
+things are not synced: the directory, and with `compress` the compressed copy
+that replaces a rotated file.
 
 Turning the trail off while ACME is enabled is a compliance gap
 (`pkg/config/config.go:1426-1429`): xkmsd refuses to start

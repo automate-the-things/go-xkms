@@ -3,16 +3,22 @@
 package admin
 
 import (
+	"bytes"
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/mux"
@@ -34,13 +40,16 @@ type auditRecord struct {
 }
 
 // recordingAudit is an audit trail that keeps what it is given. It fails the
-// writes of a result that has an error in errs, and those of a caller that
-// hung up.
+// writes of a result that has an error in errs, those of a caller that hung up,
+// and with flushErr every flush.
 type recordingAudit struct {
 	audit.NoOpLogger
-	records []auditRecord
-	errs    map[audit.Result]error
+	records  []auditRecord
+	errs     map[audit.Result]error
+	flushErr error
 }
+
+func (l *recordingAudit) Flush() error { return l.flushErr }
 
 func (l *recordingAudit) LogWithContext(ctx context.Context, event audit.EventType, actor, resource, action string, result audit.Result, details map[string]interface{}) error {
 	if err := errors.Join(ctx.Err(), l.errs[result]); err != nil {
@@ -227,20 +236,26 @@ func approveWithContext(ctx context.Context, h *TenantHandlers, body string) *ht
 // meanwhile. The answer is the store's, whether or not the second record could
 // be written.
 func TestApproveTenantEndorsement_NotStored(t *testing.T) {
+	const unknown = "It is unknown whether the endorsement approval was stored"
 	down := errors.New("qrdb unavailable")
 	cases := []struct {
-		name       string
-		putErr     error
+		name   string
+		putErr error
+		// reason is the second record's.
+		reason     error
 		failureErr error
 		status     int
 		problem    string
 		detail     string
 	}{
-		{"put fails", down, nil, http.StatusInternalServerError, problemInternal, "Failed to store the endorsement approval"},
-		{"approval exists", endorsement.ErrApprovalExists, nil, http.StatusConflict, problemConflict,
+		{"put fails", down, approvalUnknown(down, endorsement.ErrNoApproval), nil,
+			http.StatusInternalServerError, problemInternal, unknown},
+		{"put not applied", qrdbsdk.ErrKVNotApplied, qrdbsdk.ErrKVNotApplied, nil,
+			http.StatusInternalServerError, problemInternal, "Failed to store the endorsement approval"},
+		{"approval exists", endorsement.ErrApprovalExists, endorsement.ErrApprovalExists, nil, http.StatusConflict, problemConflict,
 			"This EK already has an approval waiting for its endorse-01 order"},
-		{"failure not audited", down, errors.New("audit disk full"), http.StatusInternalServerError, problemInternal,
-			"Failed to store the endorsement approval"},
+		{"failure not audited", down, nil, errors.New("audit disk full"),
+			http.StatusInternalServerError, problemInternal, unknown},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -249,7 +264,7 @@ func TestApproveTenantEndorsement_NotStored(t *testing.T) {
 			success := approvalRecord(shown, endorsement.BasisEndorsed, nil)
 			want := []auditRecord{success}
 			if tc.failureErr == nil {
-				want = append(want, approvalRecord(shown, endorsement.BasisEndorsed, tc.putErr))
+				want = append(want, approvalRecord(shown, endorsement.BasisEndorsed, tc.reason))
 			}
 			host.trail.errs = map[audit.Result]error{audit.ResultFailure: tc.failureErr}
 			host.store.err = tc.putErr
@@ -295,12 +310,12 @@ func TestApproveTenantEndorsement_CallerHangsUp(t *testing.T) {
 type putOnlyApprovals struct{ EndorsementApprovalStore }
 
 // When the store fails without telling whether it wrote, the approval is read
-// back: the answer, the second record and the event follow what is stored, and
-// where that cannot be read, the record and the answer say that it is unknown.
+// back. Found, it is a success. Everything else, also another approval of the
+// EK or none, leaves it unknown whether it was stored, and the second record
+// and the answer say so: an order may have consumed it before the read.
 func TestApproveTenantEndorsement_StoreAnswerLost(t *testing.T) {
 	const (
 		failed  = "Failed to store the endorsement approval"
-		exists  = "This EK already has an approval waiting for its endorse-01 order"
 		unknown = "It is unknown whether the endorsement approval was stored"
 	)
 	lost := &endorsement.StoreError{Op: "put", Key: "ek", Err: context.Canceled}
@@ -312,11 +327,12 @@ func TestApproveTenantEndorsement_StoreAnswerLost(t *testing.T) {
 			return []endorsement.Approval{own}
 		}
 	}
-	alreadyApproved := fmt.Errorf("%w (the store failed: %w)", endorsement.ErrApprovalExists, lost)
+	gone, replaced := approvalUnknown(lost, endorsement.ErrNoApproval), approvalUnknown(lost, errAnotherApproval)
 	cases := []struct {
 		name    string
 		putErr  error
 		commits bool
+		taken   bool
 		readErr error
 		putOnly bool
 		// held is what the store holds before, given the approval made.
@@ -328,22 +344,24 @@ func TestApproveTenantEndorsement_StoreAnswerLost(t *testing.T) {
 		reads  int
 	}{
 		{name: "committed", putErr: lost, commits: true, status: http.StatusCreated, reads: 1},
-		{name: "not committed", putErr: lost, reason: lost, status: http.StatusInternalServerError, detail: failed, reads: 1},
+		{name: "not committed", putErr: lost, reason: gone, status: http.StatusInternalServerError, detail: unknown, reads: 1},
+		{name: "committed and consumed", putErr: lost, commits: true, taken: true,
+			reason: gone, status: http.StatusInternalServerError, detail: unknown, reads: 1},
 		{name: "not applied", putErr: refused, readErr: unreadable, reason: refused, status: http.StatusInternalServerError, detail: failed},
 		{name: "read fails", putErr: lost, commits: true, readErr: unreadable,
 			reason: approvalUnknown(lost, unreadable), status: http.StatusInternalServerError, detail: unknown, reads: 1},
 		{name: "store without a read", putErr: lost, commits: true, putOnly: true,
 			reason: approvalUnknown(lost, errNoApprovalRead), status: http.StatusInternalServerError, detail: unknown},
 		{name: "another admin's approval", putErr: lost, held: another(func(a *endorsement.Approval) { a.Principal = "admin-user-2" }),
-			reason: alreadyApproved, status: http.StatusConflict, detail: exists, reads: 1},
+			reason: replaced, status: http.StatusInternalServerError, detail: unknown, reads: 1},
 		{name: "an earlier approval", putErr: lost, held: another(func(a *endorsement.Approval) { a.ApprovedAt = a.ApprovedAt.Add(-time.Second) }),
-			reason: alreadyApproved, status: http.StatusConflict, detail: exists, reads: 1},
+			reason: replaced, status: http.StatusInternalServerError, detail: unknown, reads: 1},
 		{name: "another request's approval", putErr: lost, held: another(func(a *endorsement.Approval) { a.Nonce = []byte("another nonce") }),
-			reason: alreadyApproved, status: http.StatusConflict, detail: exists, reads: 1},
+			reason: replaced, status: http.StatusInternalServerError, detail: unknown, reads: 1},
 		{name: "an approval with another basis", putErr: lost, held: another(func(a *endorsement.Approval) { a.Basis = endorsement.BasisTOFU }),
-			reason: alreadyApproved, status: http.StatusConflict, detail: exists, reads: 1},
+			reason: replaced, status: http.StatusInternalServerError, detail: unknown, reads: 1},
 		{name: "another device's approval", putErr: lost, held: another(func(a *endorsement.Approval) { a.MAC = []byte{2, 0, 0, 0, 0, 1} }),
-			reason: alreadyApproved, status: http.StatusConflict, detail: exists, reads: 1},
+			reason: replaced, status: http.StatusInternalServerError, detail: unknown, reads: 1},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -355,6 +373,7 @@ func TestApproveTenantEndorsement_StoreAnswerLost(t *testing.T) {
 				host.store.puts = tc.held(own)
 			}
 			host.store.err, host.store.commits, host.store.readErr = tc.putErr, tc.commits, tc.readErr
+			host.store.taken = tc.taken
 			h := host.handlers(t)
 			if tc.putOnly {
 				h.WithEndorsementApprovals(putOnlyApprovals{host.store})
@@ -370,11 +389,7 @@ func TestApproveTenantEndorsement_StoreAnswerLost(t *testing.T) {
 				assert.Equal(t, []endorsement.ApprovalEvent{{Approval: own, EKPublic: shown.EKPublic}}, host.told)
 				return
 			}
-			problem := problemInternal
-			if tc.status == http.StatusConflict {
-				problem = problemConflict
-			}
-			requireProblem(t, w, tc.status, problem, tc.detail)
+			requireProblem(t, w, tc.status, problemInternal, tc.detail)
 			assert.Equal(t, append(want, approvalRecord(shown, endorsement.BasisEndorsed, tc.reason)), host.trail.records)
 			assert.Empty(t, host.told)
 		})
@@ -447,16 +462,158 @@ func TestApproveTenantEndorsement_EventReportsAnUnreadableConfiguration(t *testi
 // An approval that cannot be audited is never given to the store, nor told.
 func TestApproveTenantEndorsement_UnauditedApprovalIsNotStored(t *testing.T) {
 	host := newApprovalHost()
-	host.trail.errs = map[audit.Result]error{audit.ResultSuccess: errors.New("audit disk full")}
+	full := errors.New("audit disk full")
+	host.trail.errs = map[audit.Result]error{audit.ResultSuccess: full, audit.ResultFailure: full}
 	host.store.onPut = func() { t.Error("an unaudited approval reached the store") }
 	_, encoded := shownEndorsementRequest(t)
+	h := host.handlers(t)
+	var logged bytes.Buffer
+	h.logger = slog.New(slog.NewTextHandler(&logged, nil))
 
-	w := approveEndorsement(host.handlers(t), "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
+	w := approveEndorsement(h, "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
 
 	requireProblem(t, w, http.StatusInternalServerError, problemInternal, "Failed to audit the endorsement approval")
 	assert.Empty(t, host.store.puts)
 	assert.Empty(t, host.trail.records)
 	assert.Empty(t, host.told)
+	assert.Contains(t, logged.String(), "the failure record of an endorsement approval may be missing")
+}
+
+// A success record that is taken but not flushed may still reach the disk, so
+// a failure record follows it: the approval was not stored.
+func TestApproveTenantEndorsement_UnflushedApprovalIsRecordedAsFailed(t *testing.T) {
+	host := newApprovalHost()
+	host.trail.flushErr = errors.New("audit disk full")
+	host.store.onPut = func() { t.Error("an unaudited approval reached the store") }
+	shown, encoded := shownEndorsementRequest(t)
+
+	w := approveEndorsement(host.handlers(t), "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
+
+	requireProblem(t, w, http.StatusInternalServerError, problemInternal, "Failed to audit the endorsement approval")
+	assert.Empty(t, host.store.puts)
+	assert.Empty(t, host.told)
+	reason := audit.HandleWriteFailure(nil, audit.EventEndorsementApproved, host.trail.flushErr)
+	assert.Equal(t, []auditRecord{
+		approvalRecord(shown, endorsement.BasisEndorsed, nil),
+		approvalRecord(shown, endorsement.BasisEndorsed, reason),
+	}, host.trail.records)
+	assert.ErrorContains(t, reason, "audit disk full")
+}
+
+// fileAudit is the audit trail xkmsd sets, which queues what it is given, and
+// the path of its file.
+func fileAudit(t *testing.T) (audit.AuditLogger, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "audit.log")
+	trail, err := audit.NewFileAuditLogger(&audit.Config{
+		Enabled: true, LogPath: path, MaxSizeMB: 1, Format: "json", BufferSize: 10, FlushIntervalSeconds: 3600,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, trail.Close()) })
+	return trail, path
+}
+
+// The record is in the audit file when the store is given the approval.
+func TestApproveTenantEndorsement_RecordIsWrittenBeforeTheStore(t *testing.T) {
+	host := newApprovalHost()
+	trail, path := fileAudit(t)
+	var written []byte
+	host.store.onPut = func() {
+		var err error
+		written, err = os.ReadFile(path)
+		assert.NoError(t, err)
+	}
+	_, encoded := shownEndorsementRequest(t)
+
+	w := approveEndorsement(host.handlers(t).WithAuditLogger(trail), "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
+
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	assert.Contains(t, string(written), string(audit.EventEndorsementApproved))
+}
+
+// A record that is queued and then cannot be written refuses the approval as
+// one the audit trail did not take.
+func TestApproveTenantEndorsement_LostRecordIsNotStored(t *testing.T) {
+	host := newApprovalHost()
+	trail, _ := fileAudit(t)
+	host.store.onPut = func() { t.Error("an unaudited approval reached the store") }
+	_, encoded := shownEndorsementRequest(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tenants/tenant-1/endorsements", strings.NewReader(approveBody(t, encoded)))
+	// The file takes no write above its size limit, 1 MB.
+	req.Header.Set("User-Agent", strings.Repeat("a", 2<<20))
+	req = addUserToRequest(mux.SetURLVars(req, map[string]string{"id": "tenant-1"}), createAdminUser("tenant-1"))
+	w := httptest.NewRecorder()
+
+	host.handlers(t).WithAuditLogger(trail).ApproveTenantEndorsement(w, req)
+
+	requireProblem(t, w, http.StatusInternalServerError, problemInternal, "Failed to audit the endorsement approval")
+	assert.Empty(t, host.store.puts)
+	assert.Empty(t, host.told)
+}
+
+// A hook that panics is a failed hook: nothing is stored, audited or told.
+func TestApproveTenantEndorsement_HookPanics(t *testing.T) {
+	for name, value := range map[string]any{"text": "host bug", "abort handler": http.ErrAbortHandler} {
+		t.Run(name, func(t *testing.T) {
+			store, trail := &recordingApprovals{}, &recordingAudit{}
+			hooks := endorsement.NewApprovalHooks()
+			require.NoError(t, hooks.RegisterHook(func(context.Context, endorsement.ApprovalHookRequest) error { panic(value) }))
+			require.NoError(t, hooks.RegisterObserver(func(context.Context, endorsement.ApprovalEvent) {
+				t.Error("an observer was told of a refused approval")
+			}))
+			_, encoded := shownEndorsementRequest(t)
+			h := endorsementHandlers(store).WithAuditLogger(trail).WithEndorsementApprovalHooks(hooks)
+
+			w := approveEndorsement(h, "tenant-1", approveBody(t, encoded), createAdminUser("tenant-1"))
+
+			requireProblem(t, w, http.StatusInternalServerError, problemInternal, "The host could not decide on the endorsement approval")
+			assert.Empty(t, store.puts)
+			assert.Empty(t, trail.records)
+		})
+	}
+}
+
+// hangingDeviceConfigurations is a DeviceConfigurationStore whose Lookup
+// answers only when its context ends.
+type hangingDeviceConfigurations struct{ DeviceConfigurationStore }
+
+func (hangingDeviceConfigurations) Lookup(ctx context.Context, _ string, _ crypto.PublicKey, _ net.HardwareAddr) (*deviceconfig.DeviceConfiguration, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// Once the approval is stored the host cannot keep the route from answering: a
+// configuration lookup that hangs, an observer that waits for the end of its
+// context and one that ignores it each use up their time, and the next observer
+// is still told.
+func TestApproveTenantEndorsement_SlowHostDoesNotHoldTheAnswer(t *testing.T) {
+	_, encoded := shownEndorsementRequest(t)
+	body := approveBody(t, encoded)
+	synctest.Test(t, func(t *testing.T) {
+		store := &recordingApprovals{}
+		release := make(chan struct{})
+		var told []endorsement.ApprovalEvent
+		hooks := endorsement.NewApprovalHooks()
+		for _, observer := range []endorsement.ApprovalObserver{
+			func(ctx context.Context, _ endorsement.ApprovalEvent) { <-ctx.Done() },
+			func(context.Context, endorsement.ApprovalEvent) { <-release },
+			func(_ context.Context, event endorsement.ApprovalEvent) { told = append(told, event) },
+		} {
+			require.NoError(t, hooks.RegisterObserver(observer))
+		}
+		h := endorsementHandlers(store).WithEndorsementApprovalHooks(hooks).WithDeviceConfigurations(hangingDeviceConfigurations{})
+
+		began := time.Now()
+		w := approveEndorsement(h, "tenant-1", body, createAdminUser("tenant-1"))
+
+		assert.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+		assert.LessOrEqual(t, time.Since(began), time.Minute)
+		assert.Len(t, store.puts, 1)
+		if assert.Len(t, told, 1) {
+			assert.ErrorIs(t, told[0].DeviceConfigurationErr, context.DeadlineExceeded)
+		}
+		close(release)
+	})
 }
 
 // An observer that panics does not change the answer of the stored approval.

@@ -100,17 +100,21 @@ type FileAuditLogger struct {
 	buffer      chan *AuditEvent
 	flushTicker *time.Ticker
 	flushChan   chan chan error // Channel to request flush operations
-	// procDone is closed by processEvents on exit. Flush selects on it so a
-	// flush requested after the processor has stopped drains directly,
-	// while a flush during normal operation always goes THROUGH the
-	// processor. Draining concurrently with a live processor would let two
-	// goroutines pull from buffer and write in nondeterministic order,
-	// breaking the append-order guarantee the query layer depends on for
-	// non-overlapping pages.
+	// procDone is closed by processEvents on exit, which it does only when
+	// buffer is closed and empty: a Flush that finds it closed has nothing
+	// to drain. Every other Flush goes THROUGH the processor. Draining
+	// concurrently with a live processor would let two goroutines pull from
+	// buffer and write in nondeterministic order, breaking the append-order
+	// guarantee the query layer depends on for non-overlapping pages.
 	procDone chan struct{}
-	closed   atomic.Bool
-	wg       sync.WaitGroup
-	mu       sync.Mutex
+	// lostErr is the first failure to put a queued event on disk, after Log
+	// had already returned nil for it. mu guards it. It is never cleared:
+	// the event stays missing, and nobody can tell which Flush is the one
+	// that still has to hear of it.
+	lostErr error
+	closed  atomic.Bool
+	wg      sync.WaitGroup
+	mu      sync.Mutex
 	// closeMu guards the closed-check-then-send critical section in Log
 	// against a concurrent Close. Log holds the read lock across the
 	// closed check and the send to buffer (including the synchronous
@@ -120,6 +124,8 @@ type FileAuditLogger struct {
 	closeMu sync.RWMutex
 	enabled bool
 	logPath string // Store path for potential direct file operations
+	// syncFile is (*os.File).Sync; mu guards it.
+	syncFile func(*os.File) error
 }
 
 // NewFileAuditLogger creates a new file-based audit logger
@@ -178,6 +184,7 @@ func NewFileAuditLogger(config *Config) (AuditLogger, error) {
 		procDone:    make(chan struct{}),
 		enabled:     true,
 		logPath:     config.LogPath,
+		syncFile:    (*os.File).Sync,
 	}
 
 	// Start background writer goroutine
@@ -254,18 +261,20 @@ func (l *FileAuditLogger) LogWithContext(
 	return l.Log(ctx, event)
 }
 
-// Flush ensures all buffered events are written to disk
+// Flush waits until every event queued before the call is on disk, in the
+// current log file or in one that has been rotated out, which is synced before
+// its rotation. Neither the directory is synced, nor with Config.Compress the
+// compressed copy that replaces a rotated file. The error is also that of a
+// write that failed before the call: once an event is lost, every later Flush
+// fails, so no caller takes the failure from another.
 func (l *FileAuditLogger) Flush() error {
 	if l.closed.Load() {
 		return ErrLoggerClosed
 	}
 
 	// Send the flush request to the processor and wait for completion. We
-	// deliberately do NOT fall back to draining directly while the
-	// processor is alive: that raced the processor for buffer entries and
-	// could persist records out of order (see procDone). If the processor
-	// has already exited there is no concurrent reader, so a direct drain
-	// is both safe and necessary to avoid blocking forever.
+	// never drain here: that would race the processor for buffer entries
+	// and could persist records out of order (see procDone).
 	doneChan := make(chan error, 1)
 	select {
 	case l.flushChan <- doneChan:
@@ -273,16 +282,14 @@ func (l *FileAuditLogger) Flush() error {
 			return err
 		}
 	case <-l.procDone:
-		if err := l.drainBufferSync(); err != nil {
-			return err
-		}
 	}
 
 	// Acquire write mutex to ensure any in-progress write has completed
-	// This is critical for the race where processEvents picked up an event
-	// but hasn't finished writing it yet
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.lostErr != nil {
+		return l.lostErr
+	}
 
 	// Now sync the writer to disk
 	return l.syncWriterLocked()
@@ -310,24 +317,21 @@ func (l *FileAuditLogger) syncWriterLocked() (err error) {
 		}
 	}()
 
-	if syncErr := f.Sync(); syncErr != nil {
+	if syncErr := l.syncFile(f); syncErr != nil {
 		err = caerrors.StorageFailureError("failed to sync audit log file: %v", syncErr)
+		// The system reports a failed sync once: the next one can succeed
+		// without the data this one lost.
+		l.keepLostLocked(err)
 	}
 
 	return err
 }
 
-// drainBufferSync drains the buffer synchronously (used as fallback)
-func (l *FileAuditLogger) drainBufferSync() error {
-	for {
-		select {
-		case event := <-l.buffer:
-			if err := l.writeEvent(event); err != nil {
-				return err
-			}
-		default:
-			return nil
-		}
+// keepLostLocked keeps err for every later Flush, unless an earlier failure is
+// already kept (caller must hold mutex)
+func (l *FileAuditLogger) keepLostLocked(err error) {
+	if l.lostErr == nil {
+		l.lostErr = err
 	}
 }
 
@@ -371,8 +375,8 @@ func (l *FileAuditLogger) Enabled() bool {
 // processEvents runs in a background goroutine to process buffered events
 func (l *FileAuditLogger) processEvents() {
 	defer l.wg.Done()
-	// Signal Flush that no concurrent buffer reader remains, so a late
-	// flush drains directly instead of blocking on a dead processor.
+	// Signal Flush that the buffer is closed and empty, so a late flush goes
+	// on to the sync instead of blocking on a dead processor.
 	defer close(l.procDone)
 
 	for {
@@ -382,10 +386,7 @@ func (l *FileAuditLogger) processEvents() {
 				// Channel closed, exit
 				return
 			}
-			if err := l.writeEvent(event); err != nil {
-				// Log error but continue processing
-				fmt.Fprintf(os.Stderr, "audit: failed to write event: %v\n", err)
-			}
+			l.writeQueued(event)
 
 		case doneChan := <-l.flushChan:
 			// Flush request received - drain buffer and signal completion
@@ -410,30 +411,30 @@ func (l *FileAuditLogger) drainBuffer() {
 				// Channel closed
 				return
 			}
-			if err := l.writeEvent(event); err != nil {
-				fmt.Fprintf(os.Stderr, "audit: failed to write event during drain: %v\n", err)
-			}
+			l.writeQueued(event)
 		default:
 			return
 		}
 	}
 }
 
-// drainBufferInternal drains the buffer and returns any error
+// drainBufferInternal drains the buffer and returns the error of the first
+// queued event that was lost, in this drain or before it
 func (l *FileAuditLogger) drainBufferInternal() error {
-	for {
-		select {
-		case event, ok := <-l.buffer:
-			if !ok {
-				// Channel closed
-				return nil
-			}
-			if err := l.writeEvent(event); err != nil {
-				return err
-			}
-		default:
-			return nil
-		}
+	l.drainBuffer()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lostErr
+}
+
+// writeQueued writes an event taken from the buffer. Its Log has returned, so
+// a failure is kept for Flush, and the next event is still written.
+func (l *FileAuditLogger) writeQueued(event *AuditEvent) {
+	if err := l.writeEvent(event); err != nil {
+		fmt.Fprintf(os.Stderr, "audit: failed to write event: %v\n", err)
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		l.keepLostLocked(err)
 	}
 }
 
@@ -448,14 +449,36 @@ func (l *FileAuditLogger) writeEvent(event *AuditEvent) error {
 	}
 
 	// Write data with newline for JSON-lines format (each event on its own line)
-	if _, err := l.writer.Write(data); err != nil {
+	if err := l.writeLocked(data); err != nil {
 		return caerrors.StorageFailureError("audit: failed to write event data: %v", err)
 	}
-	if _, err := l.writer.Write([]byte("\n")); err != nil {
+	if err := l.writeLocked([]byte("\n")); err != nil {
 		return caerrors.StorageFailureError("audit: failed to write event newline: %v", err)
 	}
 
 	return nil
+}
+
+// writeLocked gives p to the writer (caller must hold mutex). When p does not
+// fit in the log file, the writer closes that file unsynced and renames it, out
+// of reach of the sync of a later Flush, so the file is synced first. A sync
+// that fails is kept for Flush, and p is still written.
+func (l *FileAuditLogger) writeLocked(p []byte) error {
+	if l.logPath != "" && !l.fitsLocked(len(p)) {
+		if err := l.syncWriterLocked(); err != nil {
+			fmt.Fprintf(os.Stderr, "audit: failed to sync the log file before its rotation: %v\n", err)
+			l.keepLostLocked(err)
+		}
+	}
+	_, err := l.writer.Write(p)
+	return err
+}
+
+// fitsLocked reports whether the writer adds n bytes to the log file without a
+// rotation. It is false when that cannot be told (caller must hold mutex).
+func (l *FileAuditLogger) fitsLocked(n int) bool {
+	info, err := os.Stat(l.logPath)
+	return err == nil && info.Size()+int64(n) < int64(l.config.MaxSizeMB)<<20
 }
 
 // Context key types for extracting values from context.Context
