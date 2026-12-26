@@ -88,8 +88,9 @@ admit()
    - **A host of the xkms module:** pass `WithAttestedCallerGate(policy)` and
      `WithServiceModuleQRDBClient` to `NewServiceModule`, then
      `module.PeerAttestationGate()` to `node.WithPeerAttestationGate`.
-4. On each peer, on a schedule shorter than the maximum evidence age, over
-   mTLS on one connection: call Challenge
+4. On each peer, either on a schedule of a third of the maximum evidence age
+   (active) or when a gated call is refused because the evidence is too old
+   (passive), over mTLS on one connection: call Challenge
    (`POST /api/v1/peer-attestation/challenge`, gRPC
    `PeerAttestationChallenge`, MCP `peer.attestation.challenge`), call
    `PeerQuoteEvidence` with the client side of **that same connection**, and
@@ -126,7 +127,7 @@ verdict, err := verifier.Verify(ctx, cached.Evidence, peer.Policy{
     Anchors:        roots,
     Baseline:       baseline,
     RequiredPCRs:   []int{10},
-    MaxEvidenceAge: 15 * time.Minute,
+    MaxEvidenceAge: 10 * time.Minute,
 })
 ```
 

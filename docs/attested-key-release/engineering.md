@@ -133,7 +133,7 @@ In this order; the first failure ends the call with the error named in section 1
 9. The log holds no policy-exception entry since boot. This is part of every release condition and no field of the condition turns it off. The absence of such entries counts only when the log replays to the register values in the evidence, starts at boot, and its format's entry in the format registry (`pkg/attestation/format`) declares a log that starts at boot and records policy exceptions; an absent log, a log that does not replay or start at boot, or a format not so declared is refused, never read as exception-free.
 10. The result is stored with its identifier, the key is wrapped (section 8), and a release record is written.
 
-A stored result is affirming for later relying-party decisions until the earliest of: the maximum result age configured for the tenant, a newer result for the same node that is not affirming, or the revocation of the node's identity. A relying party that needs fresher state asks for new Evidence.
+A stored result is affirming for later relying-party decisions until the earliest of: the end of the tenant's freshness window (`freshness`, row `identity-standing`), counted from the time of the evidence, a newer result for the same node that is not affirming, or the revocation of the node's identity. A relying party that needs fresher state asks for new Evidence.
 
 ## 8. The wrapped key
 

@@ -301,8 +301,10 @@ that issued it. `Delete` is how a host withdraws a peer's evidence.
 behind the go-qrdb `PeerAttestationGate` a node installs with
 `node.WithPeerAttestationGate`. Its `GatePolicy` is the embedder's: the quote
 policy (anchors and the PCR baseline), an optional device-identity policy, the
-gated permissions and the maximum evidence age. go-xkms ships no reference
-values. The mode is `optional` or `required`:
+gated permissions and the maximum evidence age. Row `identity-standing`
+replaces that age with one setting, `freshness`, ten minutes by default, which
+holds in every mode. go-xkms ships no reference values. The mode is `optional`
+or `required`:
 
 - `required` refuses a gated request unless the peer's evidence is on record,
   fresh and passing.
