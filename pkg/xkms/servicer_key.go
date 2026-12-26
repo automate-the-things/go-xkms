@@ -305,14 +305,12 @@ type keyGroup struct {
 // appendPagedKeys appends every key in keys, as listed from b under name, to
 // listed -- once per key, however many versions it has. A version's backend
 // key ("K--v2") is folded into its key K and never listed on its own, and the
-// key is described by its current version.
+// key is described by its current version. A secret key whose name a key pair
+// has is not listed (see keyNameHolders).
 func (s *XKMSService) appendPagedKeys(ctx context.Context, listed []pagedKey, b Backend, name string, keys []*types.KeyAttributes) ([]pagedKey, error) {
 	var order []keyGroup
 	groups := make(map[keyGroup]map[uint32]*types.KeyAttributes)
-	for _, attrs := range keys {
-		if attrs == nil {
-			continue
-		}
+	for _, attrs := range keyNameHolders(keys) {
 		keyID, n, ok := keyversion.Parse(attrs.CN)
 		if !ok {
 			keyID, n = attrs.CN, 1
@@ -673,7 +671,7 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 // backends reports a default size or curve. With no policy store wired
 // there is nothing to judge and the key is not read.
 func (s *XKMSService) permitKeyRotation(ctx context.Context, b Backend, backendName, keyID string) error {
-	if s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil {
+	if store, err := s.cryptoPolicyState(); err == nil && store == nil {
 		return nil
 	}
 	k, err := s.resolveKey(ctx, b, backendName, keyID)
