@@ -8,9 +8,11 @@
 # with it set, a merge_group run under `balanced` takes the merge queue runners
 # first and goes hosted only as overflow: when a job that asks for the label
 # waited past OW and longer than the oldest queued hosted job. lint and image
-# follow that pick in merge_group; preflight, gitleaks and queue-sweep take a
-# queue runner when the label is `merge-queue`, with no hosted overflow. Unset,
-# or any other event, changes nothing. runner-select-tests.py part M.
+# follow that pick in merge_group. Unset, or any other event, changes nothing.
+# runner-select-tests.py part M.
+# ci-template v1.89.1, taken ahead of the full catch-up: preflight, gitleaks and
+# queue-sweep are hosted in every event, whatever the label holds: they have no
+# overflow, and every job waits for preflight.
 # The two suites that import PyYAML, which the queue runners do not have, run
 # in the always-hosted job template-harness.
 # v1.87.0 (owner order 2026-12-26): a push to main whose diff from the
@@ -928,9 +930,9 @@ jobs:
     # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
     # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
-    # v1.89.0: a merge_group run with CI_QUEUE_RUNNER_LABEL `merge-queue` starts
-    # on a merge queue unit; every job of the group waits for this one.
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0
+    # v1.89.1: so too in a merge_group run; v1.89.0's merge queue unit is
+    # withdrawn (no overflow, and every job of the group waits for this one).
+    runs-on: ubuntu-latest   # v1.76
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
@@ -6711,13 +6713,13 @@ jobs:
   # a mismatch fails the job. Any finding fails it, with the secret redacted
   # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
   # root are read; a change to either is reviewed like code. Hosted on
-  # github.com (a merge queue unit in merge_group, v1.89.0), `batch` off it, with a read-only token and no credentials
+  # github.com, `batch` off it, with a read-only token and no credentials
   # persisted. CI Gate checks it as `diff`: required on pull_request and
   # merge_group, skipped on every other event.
   gitleaks:
     name: Gitleaks [pull request diff]
     needs: [preflight]
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.89.0: a queue unit in merge_group; v1.80: else hosted
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.80: hosted, as template-harness
     if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',gitleaks,') }}
     timeout-minutes: 10
     permissions:
@@ -7000,7 +7002,7 @@ jobs:
   # nothing out and runs no repository code. Not in CI Gate's needs.
   queue-sweep:
     name: Queue sweep [merge_group, v1.86.0]
-    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0: a queue unit; API calls only
+    runs-on: ubuntu-latest   # v1.86.0: hosted, API calls only
     if: ${{ github.event_name == 'merge_group' && github.server_url == 'https://github.com' }}
     timeout-minutes: 5
     permissions:
