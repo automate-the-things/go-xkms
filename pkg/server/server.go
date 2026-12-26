@@ -1157,7 +1157,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		}
 		if s.passwordStore != nil && s.qrdbClient != nil {
 			svc.SetUserClients(s.qrdbClient.Users(), s.qrdbClient.Roles())
-			svc.SetCeremonyUsers(s.ceremonyUsers)
+			svc.SetCeremonyUsers(s.ceremonyUsers())
 		}
 		if s.pkcs11StateStore != nil {
 			svc.SetPKCS11StateStore(s.pkcs11StateStore)
@@ -1822,7 +1822,7 @@ func (s *Server) initializeWebAuthnService() error {
 			}
 			return x.WebAuthnTenantExists(ctx, tenantID)
 		},
-		TenantUsers:       s.ceremonyUsers,
+		TenantUsers:       s.ceremonyUsers(),
 		TenantCredentials: s.tenantCredentialFactory,
 	})
 	if err != nil {
@@ -1995,20 +1995,33 @@ func (n nodeCertUsers) UserByCertThumbprint(ctx context.Context, thumbprint stri
 	return users.UserByCertThumbprint(ctx, thumbprint)
 }
 
-// ceremonyUsers returns the tenant-confined user client the login and
-// invitation ceremonies of tenantID use; nil without an embedded node.
-func (s *Server) ceremonyUsers(tenantID string) qrdbtransport.UserClient {
-	if s.qrdbNode == nil || s.qrdbClient == nil {
+// ceremonyUsers returns the function giving the tenant-confined user
+// client the login and invitation ceremonies of a tenant use; nil without
+// an embedded node. The node and client are captured here, when the
+// callback is wired, as the storage-context binder captures its node:
+// the callback runs while requests are served, and stopQRDBNode clears
+// s.qrdbNode and s.qrdbClient before the node drains its listener, so
+// reading those fields per call would race with shutdown.
+func (s *Server) ceremonyUsers() func(tenantID string) qrdbtransport.UserClient {
+	node, client := s.qrdbNode, s.qrdbClient
+	if node == nil || client == nil {
 		return nil
 	}
-	node := s.qrdbNode
-	return auth.NewCeremonyUsers(tenantID, func() auth.CeremonyUserService {
-		users := node.UserService()
-		if users == nil {
-			return nil
-		}
-		return users
-	}, s.qrdbClient.Users())
+	return ceremonyUsersOf(node, client.Users())
+}
+
+// ceremonyUsersOf builds the ceremony user clients over a captured node
+// and fallback user client.
+func ceremonyUsersOf(node *qrdbnode.Node, fallback qrdbtransport.UserClient) func(tenantID string) qrdbtransport.UserClient {
+	return func(tenantID string) qrdbtransport.UserClient {
+		return auth.NewCeremonyUsers(tenantID, func() auth.CeremonyUserService {
+			users := node.UserService()
+			if users == nil {
+				return nil
+			}
+			return users
+		}, fallback)
+	}
 }
 
 // initializeKeyVersionStore builds the key-version record store through

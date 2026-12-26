@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -128,7 +129,8 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 	if cfg == nil || cfg.Signer == nil {
 		return nil, ErrSignerRequired
 	}
-	if err := checkKMSSigner(cfg.Signer); err != nil {
+	signer, err := checkKMSSigner(cfg.Signer)
+	if err != nil {
 		return nil, err
 	}
 	if cfg.Certificate == nil {
@@ -137,7 +139,7 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 	if cfg.Registry == nil {
 		return nil, ErrRegistryRequired
 	}
-	if err := checkCodeSigning(cfg.Certificate, cfg.Signer.Public(), time.Now()); err != nil {
+	if err := checkCodeSigning(cfg.Certificate, signer.Public(), time.Now()); err != nil {
 		return nil, err
 	}
 
@@ -153,7 +155,7 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 		}
 	}
 	return &Signer{
-		signer:         cfg.Signer,
+		signer:         signer,
 		certificate:    cfg.Certificate,
 		certificatePEM: certificatePEM,
 		chainPEM:       chainPEM,
@@ -264,7 +266,8 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 	if signer == nil {
 		return nil, ErrSignerRequired
 	}
-	if err := checkKMSSigner(signer); err != nil {
+	signer, err := checkKMSSigner(signer)
+	if err != nil {
 		return nil, err
 	}
 	if strings.TrimSpace(tenantID) == "" {
@@ -292,19 +295,24 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 	return certificate, nil
 }
 
-// KMSSigner is a crypto.Signer that names the key store holding its private
-// key. It is the boundary through which a backend vouches for where its key
-// lives: the signers of the TPM, PKCS#11, AWS KMS, GCP KMS and Azure Key
-// Vault backends name their own store, sdk/go's XKMSSigner and
-// XKMSService.RepositorySigner's signers report the store type of the
-// registered backend that holds the key, and a caller's own KMS signer
-// implements KeyStore to name its store. pkg/image signs only with a
-// KMSSigner whose store is a KMS (IsKMSStore): a signer that names no store, which is what an in-memory
-// private key or a wrapper of one is, is refused like a software key.
+// KMSSigner is a crypto.Signer whose backend vouches for the key store
+// holding its private key. The proof is a kmsprovenance.Key, which only
+// go-xkms's own backends mint: the signers of the TPM, PKCS#11, AWS KMS, GCP
+// KMS and Azure Key Vault backends, XKMSService.RepositorySigner's signers
+// and sdk/go's XKMSSigner. XKMSSigner names a KMS store only when its client
+// is one of the SDK's own transports to an xkms server, which refuses a Sign
+// whose store changed; over any caller-written client its Key names no
+// store. A Key binds the store type to the backend's
+// own signer, and pkg/image signs through that signer, never through the
+// value it was handed: a caller cannot label an in-memory private key as a
+// KMS key, and a wrapper that embeds a backend signer still signs with the
+// backend. pkg/image signs only with a KMSSigner whose store is a KMS
+// (IsKMSStore); any other signer is refused like a software key.
 type KMSSigner interface {
 	crypto.Signer
-	// KeyStore returns the store type of the backend that holds the key.
-	KeyStore() types.StoreType
+	// KMSKey returns the backend's proof of the store that holds the key,
+	// and the backend's signer.
+	KMSKey() kmsprovenance.Key
 }
 
 // IsKMSStore reports whether store keeps its private keys out of the
@@ -320,19 +328,24 @@ func IsKMSStore(store types.StoreType) bool {
 }
 
 // checkKMSSigner refuses a signer whose key is not held by a KMS: one that
-// is not a KMSSigner (an in-memory private key, or any wrapper that does not
-// name its store) or whose backend names a store IsKMSStore refuses, the
-// software backend's included. Provenance comes from the backend through
-// KMSSigner, never from the signer's concrete type.
-func checkKMSSigner(signer crypto.Signer) error {
+// is not a KMSSigner (an in-memory private key, or a wrapper of one) or
+// whose backend reports a store IsKMSStore refuses, the software backend's
+// included. It returns the backend's own signer, which is the one pkg/image
+// signs with: provenance and the signing operation come from the same
+// backend, never from the caller's value.
+func checkKMSSigner(signer crypto.Signer) (crypto.Signer, error) {
 	kms, ok := signer.(KMSSigner)
 	if !ok {
-		return &errs.Detail{Err: ErrSoftwareKey, Detail: fmt.Sprintf("%T names no key store", signer)}
+		return nil, &errs.Detail{Err: ErrSoftwareKey, Detail: fmt.Sprintf("%T has no backend provenance", signer)}
 	}
-	if store := kms.KeyStore(); !IsKMSStore(store) {
-		return &errs.Detail{Err: ErrSoftwareKey, Detail: fmt.Sprintf("key store %q is not a KMS", store)}
+	key := kms.KMSKey()
+	if store := key.Store(); !IsKMSStore(store) {
+		return nil, &errs.Detail{Err: ErrSoftwareKey, Detail: fmt.Sprintf("key store %q is not a KMS", store)}
 	}
-	return nil
+	if key.Signer() == nil {
+		return nil, &errs.Detail{Err: ErrSoftwareKey, Detail: "the backend names no signer"}
+	}
+	return key.Signer(), nil
 }
 
 // checkCodeSigning returns nil when certificate certifies publicKey, a

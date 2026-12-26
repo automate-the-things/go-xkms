@@ -443,6 +443,17 @@ var (
 	// certificate that does not identify the TPM it claims to.
 	ErrTCGEKManufacturerUnknown = errors.New("ca: tcg tpm manufacturer code unknown")
 
+	// ErrTCGEKTPMIdentityRequired indicates an EK certificate request that
+	// does not name the TPM's manufacturer, model and firmware version, which
+	// TCG EK Credential Profile v2.6 §3.2.9 makes mandatory in the EK
+	// certificate's subjectAltName.
+	ErrTCGEKTPMIdentityRequired = errors.New("ca: tcg ek certificate requires the tpm manufacturer, model and firmware version")
+
+	// ErrTCGEKTPMSpecificationRequired indicates an EK certificate request
+	// without the TPM specification (family, level, revision) the TPM
+	// implements. The CA records the request's value and never defaults it.
+	ErrTCGEKTPMSpecificationRequired = errors.New("ca: tcg ek certificate requires the tpm specification")
+
 	// ErrTCGInvalidManufacturerCode indicates a TCG TPM manufacturer code is
 	// not in the form tcg-at-tpmManufacturer carries: "id:" followed by the
 	// 32-bit TPM_PT_MANUFACTURER value as eight uppercase hexadecimal digits.

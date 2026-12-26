@@ -299,11 +299,11 @@ func TestEndorsementKeyCertificate_EKOIDFound_B17(t *testing.T) {
 	require.NoError(t, err)
 
 	const cn = "ek-oid-found-b17"
-	req := &CertificateRequest{
+	req := withTestEKTPM(&CertificateRequest{
 		TenantID: testTenant,
 		Subject:  Subject{CommonName: cn},
 		Valid:    1,
-	}
+	})
 
 	issuedCert, err := ca.IssueEKCertificate(context.Background(), req, &ekKey.PublicKey)
 	require.NoError(t, err)

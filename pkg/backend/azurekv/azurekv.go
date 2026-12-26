@@ -35,6 +35,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -1033,6 +1034,12 @@ type azurekvSigner struct {
 // (image.KMSSigner) accepts this signer as a KMS key.
 func (s *azurekvSigner) KeyStore() types.StoreType {
 	return types.StoreAzureKV
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (s *azurekvSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(s.KeyStore(), s)
 }
 
 // azurekvDecrypter implements crypto.Decrypter using Azure Key Vault. It

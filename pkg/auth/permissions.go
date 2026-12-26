@@ -380,3 +380,20 @@ const (
 	// verbatim.
 	ActionRestore = "restore"
 )
+
+const (
+	// ResourceACMEDeviceConfigurations is the device configurations a tenant
+	// pre-defines for enroll-01 (pkg/acme/deviceconfig, go-xkms#2615): the
+	// device's MAC, its EK (public key or SHA-256) and the template it
+	// downloads once enroll-01 has matched its EK and MAC. Who may define or
+	// delete one is the configure-devices permission,
+	// acme_device_configurations:configure (ActionConfigure). go-qrdb
+	// (v0.58.7-alpha) has no such permission, so xkms owns the name, registers
+	// it in go-qrdb's registry and declares its tenancy scope
+	// (pkg/apimodule/module_scopes.go); qrdbsdk.Authorizer checks it.
+	ResourceACMEDeviceConfigurations = "acme_device_configurations"
+
+	// ActionConfigure defines or deletes a device's configuration
+	// (acme_device_configurations:configure).
+	ActionConfigure = "configure"
+)

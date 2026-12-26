@@ -68,11 +68,11 @@ func defaultEndorsementTestConfig() *MultiIdentityCAConfig {
 // issueDefaultEK issues an EK certificate from testCA's own issuers.
 func issueDefaultEK(t *testing.T, testCA *CA) *x509.Certificate {
 	t.Helper()
-	ek, err := testCA.IssueEKCertificate(context.Background(), &CertificateRequest{
+	ek, err := testCA.IssueEKCertificate(context.Background(), withTestEKTPM(&CertificateRequest{
 		TenantID:        testTenant,
 		Subject:         Subject{CommonName: "ek-default"},
 		TPMManufacturer: softwareCSRManufacturer,
-	}, generateTestECDSAKey(t).Public())
+	}), generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
 	return ek
 }

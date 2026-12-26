@@ -294,11 +294,13 @@ func TestXKMSSigner_Sign_Error(t *testing.T) {
 	}
 }
 
-// TestXKMSSigner_KeyStore proves an XKMSSigner names the store the server
-// reports for the backend that holds its key, so an ImageSigner signs with an
+// TestXKMSSigner_KeyStore proves an XKMSSigner's KMSKey().Store() is the
+// store the server reports for the backend that holds its key (the mock
+// client stands in for an SDK network transport), so an ImageSigner signs with an
 // XKMS key a TPM, PKCS#11 or cloud KMS backend holds and refuses one the
 // software backend holds, or whose backend the server does not report.
 func TestXKMSSigner_KeyStore(t *testing.T) {
+	trustMockClients(t)
 	pubPEM, _ := generateTestPublicKeyPEM(t)
 	cases := []struct {
 		name     string
@@ -334,8 +336,8 @@ func TestXKMSSigner_KeyStore(t *testing.T) {
 				t.Fatalf("NewXKMSSigner() error: %v", err)
 			}
 			var held ImageKMSSigner = signer
-			if got := held.KeyStore(); got != tc.want {
-				t.Fatalf("KeyStore() = %q, want %q", got, tc.want)
+			if got := held.KMSKey().Store(); got != tc.want {
+				t.Fatalf("KMSKey().Store() = %q, want %q", got, tc.want)
 			}
 
 			_, err = NewImageSigner(&ImageSignerConfig{Signer: signer})

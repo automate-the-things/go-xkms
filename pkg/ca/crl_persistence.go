@@ -32,6 +32,7 @@ package ca
 
 import (
 	"context"
+	"crypto"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/hex"
@@ -52,6 +53,17 @@ import (
 // state live under "crl/<issuer-ski-hex>". Both go through ca.revocationStore,
 // so the artifact replicates the same way the state that produced it does.
 const crlKeyPrefix = "crl/"
+
+// maxCRLNumberAttempts bounds how many times generateAndPersistCRL re-reads
+// the stored CRL number and re-signs after losing the guarded write to
+// another instance (#2579). Each loss means a peer published a newer CRL,
+// so the bound is reached only under sustained contention; the caller then
+// gets an error, never an unguarded overwrite.
+const maxCRLNumberAttempts = 16
+
+// errCRLNumberContended reports that every guarded CRL write lost to a
+// concurrent writer within maxCRLNumberAttempts.
+var errCRLNumberContended = errors.New("ca: crl number contended by concurrent writers")
 
 // crlKey returns the storage key for the CRL published by the issuing
 // certificate identified by ski (its SubjectKeyId). Keying by SKI rather
@@ -88,71 +100,115 @@ func (ca *CA) now() time.Time {
 }
 
 // putCRLBlob persists a signed CRL artifact to the datastore-backed
-// revocation store, the sole persistence medium for the CRL artifact.
-func (ca *CA) putCRLBlob(ctx context.Context, ski []byte, rec *persistedCRL) error {
+// revocation store, the sole persistence medium for the CRL artifact, with a
+// guarded write (#2579): prev is the stored artifact bytes the record's
+// number was derived from, or nil when no artifact existed.
+//
+//   - prev == nil: PutIfAbsent, so a first CRL never replaces one a peer
+//     published after this instance read "not found".
+//   - prev != nil: CompareAndSwap against prev, so the artifact is replaced
+//     only when no peer published a CRL since it was read.
+//
+// stored is false when a concurrent writer won: the caller re-reads the
+// stored number and regenerates; it never overwrites. A store without
+// storage.CompareAndSwapper cannot guard a replacement and is refused with
+// storage.ErrCompareAndSwapUnsupported rather than falling back to Put.
+func (ca *CA) putCRLBlob(ctx context.Context, ski []byte, rec *persistedCRL, prev []byte) (bool, error) {
 	buf, err := json.Marshal(rec)
 	if err != nil {
-		return &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal crl: %v", err)}
+		return false, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal crl: %v", err)}
 	}
-	if err := ca.revocationStore.Put(ctx, crlKey(ski), buf); err != nil {
-		return &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("persist crl: %v", err)}
+	key := crlKey(ski)
+	if prev == nil {
+		stored, err := ca.revocationStore.PutIfAbsent(ctx, key, buf)
+		if err != nil {
+			return false, &errs.Joined{Lead: ErrStorageError, Detail: "persist crl " + key, Cause: err}
+		}
+		return stored, nil
 	}
-	return nil
+	cas, ok := ca.revocationStore.(storage.CompareAndSwapper)
+	if !ok {
+		return false, &errs.Joined{Lead: ErrStorageError, Detail: "replace crl " + key, Cause: storage.ErrCompareAndSwapUnsupported}
+	}
+	swapped, _, err := cas.CompareAndSwap(ctx, key, prev, buf)
+	if err != nil {
+		return false, &errs.Joined{Lead: ErrStorageError, Detail: "replace crl " + key, Cause: err}
+	}
+	return swapped, nil
 }
 
 // getCRLBlob reads the persisted CRL artifact for the issuer identified by
 // ski from the datastore-backed revocation store. Returns ErrCRLNotFound
 // when no artifact has been published yet for that issuer.
 func (ca *CA) getCRLBlob(ctx context.Context, ski []byte) (*persistedCRL, error) {
+	rec, _, err := ca.readCRLBlob(ctx, ski)
+	return rec, err
+}
+
+// readCRLBlob is getCRLBlob that also returns the stored bytes, the guard a
+// later putCRLBlob compares against.
+func (ca *CA) readCRLBlob(ctx context.Context, ski []byte) (*persistedCRL, []byte, error) {
 	data, err := ca.revocationStore.Get(ctx, crlKey(ski))
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return nil, ErrCRLNotFound
+			return nil, nil, ErrCRLNotFound
 		}
-		return nil, &errs.Joined{Lead: ErrStorageError, Detail: "get crl", Cause: err}
+		return nil, nil, &errs.Joined{Lead: ErrStorageError, Detail: "get crl", Cause: err}
 	}
 
 	var rec persistedCRL
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("unmarshal crl: %v", err)}
+		return nil, nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("unmarshal crl: %v", err)}
 	}
-	return &rec, nil
+	return &rec, data, nil
 }
 
 // nextCRLNumber returns the next monotonically increasing CRL number for
-// the issuer identified by ski, per RFC 5280 Section 5.2.3. It is derived
-// from the previously persisted artifact's Number rather than wall-clock
-// time, so it strictly increases even when refresh-on-revoke regenerates a
-// CRL more than once inside the same clock tick (or under an injected test
-// clock that does not advance between calls).
+// the issuer identified by ski, per RFC 5280 Section 5.2.3, and the stored
+// artifact bytes it was derived from (nil when none exists), which
+// putCRLBlob uses as the guard of its write. It is derived from the
+// previously persisted artifact's Number rather than wall-clock time, so it
+// strictly increases even when refresh-on-revoke regenerates a CRL more
+// than once inside the same clock tick (or under an injected test clock
+// that does not advance between calls). Uniqueness across instances
+// sharing the store comes from the guarded write, not from this read.
 //
 // Only a definite "no artifact yet" (ErrCRLNotFound) starts the sequence at
 // 1. A store fault or an unreadable previous number fails with
 // ErrStorageError: restarting at 1 would publish a CRL whose number goes
 // backwards, which relying parties that track CRL numbers reject or, worse,
 // treat as older than the CRL it replaces.
-func (ca *CA) nextCRLNumber(ctx context.Context, ski []byte) (*big.Int, error) {
-	prev, err := ca.getCRLBlob(ctx, ski)
+func (ca *CA) nextCRLNumber(ctx context.Context, ski []byte) (*big.Int, []byte, error) {
+	prev, raw, err := ca.readCRLBlob(ctx, ski)
 	if err != nil {
 		if errors.Is(err, ErrCRLNotFound) {
-			return big.NewInt(1), nil
+			return big.NewInt(1), nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	n, ok := new(big.Int).SetString(prev.Number, 10)
 	if !ok || n.Sign() < 0 {
-		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("persisted crl %s has invalid number %q", crlKey(ski), prev.Number)}
+		return nil, nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("persisted crl %s has invalid number %q", crlKey(ski), prev.Number)}
 	}
-	return n.Add(n, big.NewInt(1)), nil
+	return n.Add(n, big.NewInt(1)), raw, nil
 }
 
 // generateAndPersistCRL builds a fresh CRL from the full revocation set in
 // the replicated revocation store (merged into the in-memory map first, so
-// revocations recorded by other cluster instances are included), signs it, persists the DER as the replicated artifact, warms certStore's
-// in-memory cache, and returns the DER. It is the shared implementation
-// behind GenerateCRL (the explicit, always-regenerate force-refresh verb),
-// CRL (regenerates only when the persisted artifact is missing or stale),
-// and the refresh-on-revoke hook in recordRevocation.
+// revocations recorded by other cluster instances are included), signs it,
+// persists the DER as the replicated artifact, warms certStore's in-memory
+// cache, and returns the DER. It is the shared implementation behind
+// GenerateCRL (the explicit, always-regenerate force-refresh verb), CRL
+// (regenerates only when the persisted artifact is missing or stale), and
+// the refresh-on-revoke hook in recordRevocation.
+//
+// CRL numbers stay unique and increasing across every instance sharing the
+// store (#2579, RFC 5280 section 5.2.3): the artifact is written with a
+// guarded write (putCRLBlob) against the artifact the number was derived
+// from. An instance that loses the write to a peer re-reads the stored
+// number and the revocation set and signs again; it never overwrites. After
+// maxCRLNumberAttempts losses it fails with errCRLNumberContended. The
+// signing key stays in its backend: only the number allocation is guarded.
 //
 // Callers are responsible for the ErrNotInitialized guard; this method
 // assumes the CA is initialized and an issuing certificate is available.
@@ -173,6 +229,48 @@ func (ca *CA) generateAndPersistCRL(ctx context.Context) ([]byte, error) {
 		return nil, &errs.Detail{Err: ErrCRLGenerationFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
+	for attempt := 0; attempt < maxCRLNumberAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, &errs.Joined{Lead: ErrCRLGenerationFailed, Cause: err}
+		}
+		crlDER, stored, err := ca.signAndPersistCRL(ctx, issuingCert, signer)
+		if err != nil {
+			return nil, err
+		}
+		if !stored {
+			continue
+		}
+
+		// Warm the in-memory cache so subsequent reads on this instance are
+		// fast; best-effort, since the artifact persisted above is
+		// authoritative and a warm-cache failure does not affect correctness.
+		if crl, parseErr := x509.ParseRevocationList(crlDER); parseErr == nil {
+			if err := ca.certStore.StoreCRL(crl); err != nil {
+				slog.Warn("ca: failed to warm crl cache", "err", err)
+			}
+		}
+		return crlDER, nil
+	}
+	return nil, &errs.Joined{
+		Lead:   ErrCRLGenerationFailed,
+		Detail: fmt.Sprintf("%s after %d attempts", crlKey(issuingCert.SubjectKeyId), maxCRLNumberAttempts),
+		Cause:  errCRLNumberContended,
+	}
+}
+
+// signAndPersistCRL is one attempt of generateAndPersistCRL: it reads the
+// stored CRL number and the revocation set, signs the next CRL, and writes
+// it guarded by the artifact it read. stored is false, with no error, when
+// a concurrent writer published first; the caller then tries again.
+func (ca *CA) signAndPersistCRL(ctx context.Context, issuingCert *x509.Certificate, signer crypto.Signer) ([]byte, bool, error) {
+	// Read the previous number BEFORE the revocation set: a peer that
+	// publishes in between changes the stored artifact, so this attempt's
+	// guarded write loses and the next attempt reads its revocations too.
+	number, prev, err := ca.nextCRLNumber(ctx, issuingCert.SubjectKeyId)
+	if err != nil {
+		return nil, false, &errs.Joined{Lead: ErrCRLGenerationFailed, Cause: err}
+	}
+
 	// Merge the store's full revocation list into the in-memory map before
 	// building. The persisted CRL artifact is shared by every instance, so
 	// a CRL built from this instance's map alone would drop revocations
@@ -180,7 +278,7 @@ func (ca *CA) generateAndPersistCRL(ctx context.Context) ([]byte, error) {
 	// them. A listing error or corrupt record aborts generation: an
 	// incomplete CRL must never be published.
 	if err := ca.loadPersistedRevocations(ctx); err != nil {
-		return nil, &errs.Joined{Lead: ErrCRLGenerationFailed, Cause: err}
+		return nil, false, &errs.Joined{Lead: ErrCRLGenerationFailed, Cause: err}
 	}
 
 	// Build revoked certificates list.
@@ -201,10 +299,6 @@ func (ca *CA) generateAndPersistCRL(ctx context.Context) ([]byte, error) {
 		crlValidityDays = issuingIdentity.GetCRLValidityDays()
 	}
 
-	number, err := ca.nextCRLNumber(ctx, issuingCert.SubjectKeyId)
-	if err != nil {
-		return nil, &errs.Joined{Lead: ErrCRLGenerationFailed, Cause: err}
-	}
 	generatedAt := ca.now()
 	template := &x509.RevocationList{
 		Number:                    number,
@@ -216,7 +310,7 @@ func (ca *CA) generateAndPersistCRL(ctx context.Context) ([]byte, error) {
 
 	crlDER, err := x509.CreateRevocationList(rand.Reader, template, issuingCert, signer)
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrCRLGenerationFailed, Detail: fmt.Sprintf("%v", err)}
+		return nil, false, &errs.Detail{Err: ErrCRLGenerationFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
 	rec := &persistedCRL{
@@ -230,23 +324,14 @@ func (ca *CA) generateAndPersistCRL(ctx context.Context) ([]byte, error) {
 	// the audit record is written before the CRL artifact is persisted, so a
 	// failed write refuses the refresh rather than publish an unaudited CRL.
 	if auditErr := ca.emitAudit(ctx, auditActionCACRLGenerate, auditResourceCRL, issuingCert.Subject.CommonName); auditErr != nil {
-		return nil, auditErr
+		return nil, false, auditErr
 	}
 
-	if err := ca.putCRLBlob(ctx, issuingCert.SubjectKeyId, rec); err != nil {
-		return nil, err
+	stored, err := ca.putCRLBlob(ctx, issuingCert.SubjectKeyId, rec, prev)
+	if err != nil {
+		return nil, false, &errs.Joined{Lead: ErrCRLGenerationFailed, Cause: err}
 	}
-
-	// Warm the in-memory cache so subsequent reads on this instance are
-	// fast; best-effort, since the artifact persisted above is
-	// authoritative and a warm-cache failure does not affect correctness.
-	if crl, parseErr := x509.ParseRevocationList(crlDER); parseErr == nil {
-		if err := ca.certStore.StoreCRL(crl); err != nil {
-			slog.Warn("ca: failed to warm crl cache", "err", err)
-		}
-	}
-
-	return crlDER, nil
+	return crlDER, stored, nil
 }
 
 // CRL returns the current CRL DER for the CA's issuing certificate. It

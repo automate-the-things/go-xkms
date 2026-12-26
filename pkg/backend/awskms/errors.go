@@ -33,6 +33,18 @@ var (
 	// recognizes it without any wrapping, matching every other backend.
 	ErrKeyNotFound = backend.ErrKeyNotFound
 
+	// ErrUnassignedLegacyKey is returned to a tenant whose key name has a
+	// metadata record stored under its bare CN before keys were bound to
+	// their tenant (go-xkms#2636) that Config.LegacyTenantKeys does not
+	// assign to any tenant. It must not satisfy
+	// errors.Is(err, backend.ErrKeyNotFound): a get-or-create caller would
+	// otherwise create a new key that hides the old one. The operator
+	// clears it by assigning the CN to the tenant that created it
+	// (legacy_tenant_keys) or, when the key is the operator's own, by
+	// listing it in operator_keys. Never assign an operator key to a
+	// tenant: that tenant would get full use of it, delete included.
+	ErrUnassignedLegacyKey = errors.New("awskms: key stored before tenant binding is not assigned to a tenant (legacy_tenant_keys)")
+
 	// ErrKeyRetrievalFailed is returned when DescribeKey fails for a reason
 	// other than the key genuinely not existing -- throttling, a network
 	// fault, or an IAM/authorization failure. It must not satisfy

@@ -175,7 +175,7 @@
 # seconds (default 300) have passed. A container it cannot inspect in time
 # is kept; it always exits 0. No workflow change: copy the reaper.
 # go-xkms (v1.84.0 port): CODE_PATTERN is narrowed (see its CUSTOMIZE
-# note); INTEGRATION_PATTERN stays `.` (internal/buildgates pins it); the
+# note); INTEGRATION_PATTERN is narrowed (#2700; internal/buildgates pins it); the
 # integration job reads the code scope through integration_paths, which the
 # diff step sets false on a PR that misses CODE_PATTERN, so its pinned `if:`
 # is unchanged, and CI Gate's INTEGRATION_PATTERN skip line keeps its
@@ -1303,11 +1303,15 @@ env:
   LINT_GATES_PATTERN: '.'
   # v1.76 (Tenant Agent order 17:34Z, item 412): a ci:full pull request runs
   # the Integration job only when a changed file matches this extended
-  # regex. CUSTOMIZE: narrow it to the paths the integration tests exercise
-  # (the packages they import, their compose files, the image inputs). The
-  # default matches every file, so every ci:full PR runs Integration. The
-  # merge_group run and main never read it: they are always the full tier.
-  INTEGRATION_PATTERN: '.'
+  # regex. The merge_group run and main never read it: they are always the
+  # full tier. go-xkms (issue #2700, hosted CI cut 2): narrowed to what the
+  # integration tests exercise: the suites and their fixtures
+  # (test/integration, test/docker, test/mocks), the packages and commands
+  # they build (api, cmd, internal, pkg, sdk/go, web), their configs, the
+  # image and compose inputs (build, Dockerfile*, docker-compose*,
+  # .dockerignore, scripts, Makefile, go.mod, go.sum) and this workflow.
+  # internal/buildgates pins the cases.
+  INTEGRATION_PATTERN: '^(\.dockerignore$|\.github/workflows/ci\.yml$|Dockerfile[^/]*$|docker-compose[^/]*$|Makefile$|go\.(mod|sum)$|api/|build/|cmd/|configs/|internal/|pkg/|scripts/|sdk/go/|test/(docker|integration|mocks)/|web/)'
   # v1.84.0 (Tenant Agent order, ruling 1894: pull requests held hosted slots
   # for diffs no code job reads): under the merge queue (CI_MERGE_QUEUE
   # `true`) a pull request runs the `code` jobs (image, coverage,

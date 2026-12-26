@@ -527,6 +527,7 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/eab` | `GET` / `POST` | `acme_eab:list` / `acme_eab:create` |
 | `/api/v1/tenants/{id}/eab/{kid}` | `GET` / `DELETE` | `acme_eab:read` / `acme_eab:delete` |
 | `/api/v1/tenants/{id}/endorsements` | `POST` | `acme_endorsements:approve` |
+| `/api/v1/tenants/{id}/device-configurations`, `/device-configurations/{configId}` | `POST` / `DELETE` | `acme_device_configurations:configure` |
 | `/api/v1/tenants/{id}/roles`, `/roles/{roleID}` | CRUD | `roles:*` |
 | `/api/v1/tenants/{id}/users`, `/users/{userID}` | CRUD | `users:*` |
 
@@ -540,6 +541,15 @@ through registration and no other built-in role does. A deployment that wants
 an endorse-only principal creates a qrdb role holding just that permission.
 `acme_eab:create` mints account bindings and does not reach the approve
 route.
+`acme_device_configurations:configure` is the configure-devices permission
+(#2615): who may define (`POST`, body `mac`, `ek_public_key` (base64 PKIX DER)
+or `ek_sha256` (hex), and `template` (base64, at most 4 MiB)) or delete a
+device configuration, the template a device downloads over enroll-01 once
+its EK and MAC match. go-qrdb has no configure-devices permission, so xkms
+registers this one the same way (`pkg/apimodule`
+`deviceConfigurationPermissions`), self-scoped, granted to Admin; Owner holds
+it through registration and no other built-in role does. A configuration of
+another tenant is not found; a host with no configuration store answers 501.
 
 Request bodies (`pkg/acme/admin/types.go`):
 

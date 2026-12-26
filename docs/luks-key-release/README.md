@@ -10,3 +10,16 @@ A volume on a node is opened as LUKS2 with a keyslot credential that go-xkms rel
 ## Acceptance
 
 `pkg/luks` opens a volume with a credential obtained from `attested-key-release`: a go-luks2 `KeyProvider` whose passphrase is a `ReleaseKey` call and whose LUKS2 token records the key identifier and the release policy. Enrolling writes a keyslot for it, rotating the credential is a keyslot change with no data re-encryption, and the credential goes from the release response into a go-enclave handle and the kernel keyring only. A node whose evidence is refused opens nothing. The cipher, key-derivation function and integrity mode are parameters recorded in the LUKS2 header. Algorithms are negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)); default: `aes-xts-plain64`. The volume is confidential to the storage it sits on; a change of the volume key and block integrity are go-luks2's `online-key-rotation` and `integrity`, and this row claims neither. Seams: consumes go-luks2 (`KeyProvider`, `Enroll`, `UnlockWithProvider`); provides go-quicbaas and go-trusted-platform `volume`.
+
+## Implementation
+
+`pkg/luks/keyrelease.go`:
+
+- `ReleaseProvider` is the go-luks2 `KeyProvider`. `Passphrase` calls the node's `ReleaseFunc` (the `ReleaseKey` call that presents the node's evidence) and opens the release with a `Recipient` into a go-enclave handle. `HPKERecipient` opens it with the P-256 key the evidence binds. It refuses a release for another key, under another suite or with other HPKE info. `Token` writes a `go-xkms-key-release` token with the members `key_id`, `release_policy` and `integrity`.
+- `FormatWithRelease` formats the container with a one-use random credential. It then enrolls the released credential and removes the one-use keyslot. A refused release erases the container.
+- `Enroll` adds the keyslot and token to a volume under a volume key the caller has already recovered.
+- `RotateRelease` enrolls the next credential and then removes the old keyslot and token. The volume key and the data are not touched. If it fails before the removal, the old credential still opens the volume.
+- `UnlockWithRelease` returns the volume key. `ActivateWithRelease` maps the volume, and dm-crypt takes the volume key through the kernel keyring. Both refuse a node whose evidence is refused (`ErrReleaseRefused`, which wraps the `*keyrelease.RefusalError`).
+- `VolumeParams.Negotiate` fills in the defaults: cipher `aes-xts-plain64`, go-luks2's KDF for the running mode, and integrity mode `none`. It refuses a cipher or KDF that is outside a `VolumePolicy` or that the build lacks, and refuses any integrity mode other than `none`.
+
+Tests: `pkg/luks/keyrelease_test.go`, and `make integration-test-luks-key-release` (`test/integration/luks-key-release/`).
