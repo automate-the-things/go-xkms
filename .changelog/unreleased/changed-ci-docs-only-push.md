@@ -1,0 +1,1 @@
+- **A documentation-only push to main runs only the documentation checks.** CI builds no toolchain image and runs no build, test or integration job for it; CodeQL, the signature gate and the toolchain image publish start no run. A push whose previous commit or diff cannot be read runs everything, as before. An artifact download that fails or stalls is now retried once.
