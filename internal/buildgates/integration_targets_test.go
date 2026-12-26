@@ -219,7 +219,7 @@ func featureDirsNotRun(mk string, dirs, suites []string, delegated map[string]st
 		text := expandMakeVars(mk, integrationRuleText(mk, target, map[string]bool{}))
 		run := false
 		for _, s := range runs {
-			if goTestCovers(text, s) || (strings.Contains(text, "compose") && goTestCovers(delegated[d], s)) {
+			if goTestCovers(text, s) || (strings.Contains(text, "compose") && goTestCovers(delegated[d], s)) || rootSuiteCovers(mk, target, text, s) {
 				run = true
 				break
 			}
@@ -231,11 +231,28 @@ func featureDirsNotRun(mk string, dirs, suites []string, delegated map[string]st
 	return missing
 }
 
+// rootSuiteCovers reports whether target compiles the suite dir in its own
+// <target>-build rule (go test -c -o <binary>) and runs that same binary
+// through scripts/run-root-suite.sh. The build alone runs nothing, so it does
+// not count, nor does a run of some other binary. text is target's expanded
+// recipe.
+func rootSuiteCovers(mk, target, text, dir string) bool {
+	run := regexp.MustCompile(`\bbash scripts/run-root-suite\.sh ` + regexp.QuoteMeta(target) + ` ([^\s,]+)`).FindStringSubmatch(text)
+	startsBuild := regexp.MustCompile(`\$\(MAKE\)[^\n;&|]*\s` + regexp.QuoteMeta(target+"-build") + `\s`).MatchString(text)
+	if run == nil || !startsBuild {
+		return false
+	}
+	recipe, _ := makeRecipe(mk, target+"-build")
+	build := expandMakeVars(mk, recipe)
+	return strings.Contains(build, " -o "+run[1]+" ") && goTestCovers(build, dir)
+}
+
 // TestFeatureDirGateNeedsARunningCommand proves a directory mention alone
 // (an echo, a cd into it without go test after, or a go test on a similarly
 // prefixed directory) does not satisfy the explicit-target gate, while a go
 // test on the suite (from the root or after a cd into it), or Compose files
-// that run it, do.
+// that run it, do. A suite compiled in a -build rule counts only when the
+// target starts that build and runs its binary as root.
 func TestFeatureDirGateNeedsARunningCommand(t *testing.T) {
 	mk := "integration-test-%:\n" +
 		"\tgo test -tags \"integration $*\" ./test/integration/$*\n" +
@@ -274,17 +291,34 @@ func TestFeatureDirGateNeedsARunningCommand(t *testing.T) {
 		"\tcd test/integration/cdrun && go test -tags integration ./...\n" +
 		"\n" +
 		"integration-test-cddot:\n" +
-		"\tcd test/integration/cddot && go test -tags integration .\n"
+		"\tcd test/integration/cddot && go test -tags integration .\n" +
+		"\n" +
+		rootSuiteRules("rooted", "bash scripts/run-root-suite.sh integration-test-rooted bin/rooted.test", "$(MAKE) integration-test-rooted-build || exit 1") +
+		rootSuiteRules("rootbuilt", "true", "$(MAKE) integration-test-rootbuilt-build || exit 1") +
+		rootSuiteRules("rootother", "bash scripts/run-root-suite.sh integration-test-rootother bin/else.test", "$(MAKE) integration-test-rootother-build || exit 1") +
+		rootSuiteRules("rootstale", "bash scripts/run-root-suite.sh integration-test-rootstale bin/rootstale.test", "true")
 	delegated := map[string]string{
 		"composed": "      go test -tags integration ./test/integration/composed",
 		"echoed":   "",
 	}
-	dirs := []string{"signing", "sign", "runs", "composed", "echoed", "nested", "patterned", "cdonly", "cdtrue", "cdvet", "cdprefixed", "cdrun", "cddot"}
+	dirs := []string{"signing", "sign", "runs", "composed", "echoed", "nested", "patterned", "cdonly", "cdtrue", "cdvet", "cdprefixed", "cdrun", "cddot", "rooted", "rootbuilt", "rootother", "rootstale"}
 	got := featureDirsNotRun(mk, dirs, []string{"nested/inner"}, delegated)
-	want := []string{"signing", "sign", "echoed", "cdonly", "cdtrue", "cdvet", "cdprefixed"}
+	want := []string{"signing", "sign", "echoed", "cdonly", "cdtrue", "cdvet", "cdprefixed", "rootbuilt", "rootother", "rootstale"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("feature dirs not run = %q, want %q", got, want)
 	}
+}
+
+// rootSuiteRules is a Makefile fragment: a -build rule that compiles the suite
+// name to bin/<name>.test, and its target, which runs step, then run.
+func rootSuiteRules(name, run, step string) string {
+	target := "integration-test-" + name
+	return target + "-build:\n" +
+		"\tgo test -c -o bin/" + name + ".test ./test/integration/" + name + "\n" +
+		"\n" +
+		target + ":\n" +
+		"\t" + step + "; " + run + "\n" +
+		"\n"
 }
 
 // nestedIntegrationSuites returns the directories below a feature directory

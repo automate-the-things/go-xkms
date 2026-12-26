@@ -3822,6 +3822,27 @@ integration-test-kms-key-state:
 integration-test-luks-key-release:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/luks-key-release/... -timeout 10m,integration-test-luks-key-release)
 
+# A named vTPM instance runs as its own user, which only root can switch to, so
+# this suite runs as root. The normal user compiles the test binary and root runs
+# only that binary: a go command run as root would leave files in the shared Go
+# caches and the checkout that later runs of the normal user cannot write.
+VTPM_INSTANCES_TEST_BIN := $(BIN_DIR)/vtpm-instances.test
+
+.PHONY: integration-test-vtpm-instances-build
+## integration-test-vtpm-instances-build: Compile the named vTPM instance suite as the normal user (runs in devcontainer)
+integration-test-vtpm-instances-build:
+	$(call run_in_devcontainer,mkdir -p $(BIN_DIR) && $(GO) test -c -tags='$(call go_tags,integration $(BUILD_TAGS))' -o $(VTPM_INSTANCES_TEST_BIN) ./test/integration/vtpm-instances,integration-test-vtpm-instances-build)
+
+# The run_in_devcontainer step of integration-test-vtpm-instances: the build in
+# the devcontainer as its normal user, then root for the command.
+vtpm_instances_root = $(MAKE) --no-print-directory integration-test-vtpm-instances-build || exit 1; exec_user=0:0
+
+.PHONY: integration-test-vtpm-instances
+## integration-test-vtpm-instances: Run the named vTPM instance suite as root: encrypted state, QEMU control mode, refusal on another host boot and of a swapped older state; a skipped test fails it (runs in devcontainer)
+integration-test-vtpm-instances:
+	@echo "$(CYAN)$(BOLD)→ Running named vTPM instance integration tests as root...$(RESET)"
+	$(call run_in_devcontainer,bash scripts/run-root-suite.sh integration-test-vtpm-instances $(VTPM_INSTANCES_TEST_BIN),integration-test-vtpm-instances,$(vtpm_instances_root))
+
 .PHONY: integration-test-virtual-tpm-appraisal
 ## integration-test-virtual-tpm-appraisal: Run the vTPM layer appraisal suite: recorded host and VM evidence affirms, another host's or a missing binding quote is refused (runs directly; in the suite image when SUITE_BUILD is empty)
 integration-test-virtual-tpm-appraisal:
