@@ -1,0 +1,1 @@
+- **`make secure-analyzer` and its self-test pass on a Go cache another directory has used.** `go vet` replayed findings cached for another checkout with that checkout's paths, so the self-test failed on its second run. The analyzer is now built for the directory it vets, and a cached finding is reused only there.
