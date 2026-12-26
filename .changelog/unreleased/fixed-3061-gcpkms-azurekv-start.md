@@ -1,1 +1,0 @@
-- **`xkmsd` starts with the GCP KMS and the Azure Key Vault backend (#3061).** The server gave both backends no certificate storage, which they refuse, so a build with either one stopped at start-up. It now passes the storage it passes to AWS KMS.
