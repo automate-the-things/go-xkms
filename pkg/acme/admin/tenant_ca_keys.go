@@ -86,8 +86,9 @@ func (s *TenantAwareAdminService) discardCAKey(ctx context.Context, tenantID, ca
 }
 
 // tenantCAKeyInventory names every CA of tenantID whose key the backend may
-// hold: the root, and each intermediate its record or the cache names. It is
-// read before the tenant's deletion, while its record still exists.
+// hold: the root, each intermediate its record or the cache names, and its
+// inspection authority. It is read before the tenant's deletion, while its
+// record still exists.
 func (s *TenantAwareAdminService) tenantCAKeyInventory(ctx context.Context, tenantID string) []string {
 	caIDs := map[string]struct{}{kms.TenantRootCAID: {}}
 	s.mu.RLock()
@@ -112,6 +113,9 @@ func (s *TenantAwareAdminService) tenantCAKeyInventory(ctx context.Context, tena
 				if ica != nil && ica.ID != "" {
 					caIDs[ica.ID] = struct{}{}
 				}
+			}
+			if ica := tenant.InspectionCA; ica != nil && ica.ID != "" {
+				caIDs[ica.ID] = struct{}{}
 			}
 		}
 	}

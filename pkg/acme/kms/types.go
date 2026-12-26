@@ -29,6 +29,10 @@ const (
 	// KeyPurposeTenantIntermediateCA is for tenant intermediate CA signing keys.
 	KeyPurposeTenantIntermediateCA KeyPurpose = "tenant-intermediate-ca"
 
+	// KeyPurposeTenantInspectionCA is for the signing key of a tenant's
+	// inspection authority.
+	KeyPurposeTenantInspectionCA KeyPurpose = "tenant-inspection-ca"
+
 	// KeyPurposeOCSP is for OCSP response signing.
 	KeyPurposeOCSP KeyPurpose = "ocsp"
 
@@ -41,6 +45,10 @@ const (
 // intermediate CAs are addressed by their own IDs.
 const TenantRootCAID = "root"
 
+// TenantInspectionCAIDPrefix begins the CA identifier of every tenant
+// inspection authority, and of no other tenant CA.
+const TenantInspectionCAIDPrefix = "inspection-"
+
 // TenantCAKeys holds tenant CA signing keys and certificates in a key backend,
 // addressed by tenant and CA identifier, so a tenant may hold one root and
 // any number of intermediates, each with its own key. No tenant CA key lives
@@ -48,6 +56,13 @@ const TenantRootCAID = "root"
 type TenantCAKeys interface {
 	// CreateCAKey generates the signing key of a tenant CA in the backend.
 	CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error)
+
+	// CreateNonExportableCAKey generates the signing key of a tenant CA in
+	// the backend, for a CA whose key must never leave it. algorithm names
+	// the key algorithm with its size or curve; empty means ECDSA on P-256.
+	// A backend that can release the key, or that cannot say it does not, is
+	// refused with an error wrapping ErrKeyExportable, and no key is kept.
+	CreateNonExportableCAKey(ctx context.Context, tenantID, caID, algorithm string) (crypto.Signer, error)
 
 	// CASigner returns the signer of an existing tenant CA key.
 	CASigner(ctx context.Context, tenantID, caID string) (crypto.Signer, error)
