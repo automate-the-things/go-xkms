@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +30,39 @@ func TestRun_UndefinedFlagReturnsTwo(t *testing.T) {
 
 	if code := run(); code != 2 {
 		t.Fatalf("run() with an undefined flag = %d, want 2", code)
+	}
+}
+
+// TestRun_LeftoverArgumentsRefused proves the daemon refuses an argument that
+// is neither a flag nor a subcommand and names the first one. Flag parsing
+// stops at such an argument, so every flag after it would be ignored and the
+// daemon would start on the default configuration path.
+func TestRun_LeftoverArgumentsRefused(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.yaml")
+	tests := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"before the flags", []string{"run", "--config", missing}, `"run"`},
+		{"after the flags", []string{"--config", missing, "serve", "now"}, `"serve"`},
+		{"after a boolean flag", []string{"--config", missing, "--daemon", "true"}, `"true"`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			restoreFlags := swapFlagCommandLine(t)
+			defer restoreFlags()
+			var output bytes.Buffer
+			flag.CommandLine.SetOutput(&output)
+			setRunArgs(t, tt.args...)
+
+			if code := run(); code != 2 {
+				t.Errorf("run() with args %v = %d, want 2", tt.args, code)
+			}
+			if !strings.Contains(output.String(), "unexpected argument "+tt.want) {
+				t.Errorf("run() with args %v printed %q, want it to name %s", tt.args, output.String(), tt.want)
+			}
+		})
 	}
 }
 

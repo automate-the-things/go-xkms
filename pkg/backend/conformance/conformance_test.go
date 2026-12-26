@@ -20,6 +20,7 @@ import (
 	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
@@ -33,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/conformance"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/quantum/mlkem512"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -61,8 +63,15 @@ type lyingBackend struct {
 	mode string
 }
 
+// withoutExchange denies the capabilities whose methods a wrapper embedding
+// types.SymmetricKeyProvider neither promotes nor forwards.
+func withoutExchange(caps types.Capabilities) types.Capabilities {
+	caps.Import, caps.Export = false, false
+	return caps
+}
+
 func (l *lyingBackend) Capabilities() types.Capabilities {
-	caps := l.SymmetricKeyProvider.Capabilities()
+	caps := withoutExchange(l.SymmetricKeyProvider.Capabilities())
 	switch l.mode {
 	case "signing-denied-but-works":
 		caps.Signing = false
@@ -74,6 +83,7 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.Keys = false
 	case "quantum-signing-denied-but-works":
 		caps.QuantumSigning = false
+		caps.KeyAlgorithms.MLDSA = nil
 	case "kem-denied-but-declared":
 		caps.KeyEncapsulation = false
 		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}
@@ -83,6 +93,16 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.Sealing = false
 	case "mldsa-wrong-set":
 		caps.KeyAlgorithms.MLDSA = []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44}
+	case "mldsa-undeclared-but-works":
+		caps.KeyAlgorithms.MLDSA = []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65}
+	case "mlkem-undeclared-but-works":
+		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}
+	case "ecdsa-undeclared-but-works":
+		caps.KeyAlgorithms.ECDSACurves = []string{"P-256", "P-384"}
+	case "quantum-signing-claimed-no-set":
+		caps.KeyAlgorithms.MLDSA = nil
+	case "kem-claimed-no-set":
+		caps.KeyAlgorithms.MLKEM = nil
 	}
 	return caps
 }
@@ -100,6 +120,10 @@ func (l *lyingBackend) remap(attrs *types.KeyAttributes) *types.KeyAttributes {
 }
 
 func (l *lyingBackend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if l.mode == "mlkem512-undeclared-but-works" && attrs.QuantumAttributes != nil &&
+		attrs.QuantumAttributes.Algorithm == types.QuantumAlgorithmMLKEM512 {
+		return newMLKEM512Key()
+	}
 	key, err := l.SymmetricKeyProvider.GenerateKey(ctx, l.remap(attrs))
 	if l.mode == "generate-nil-key" && err == nil {
 		return nil, nil
@@ -133,7 +157,31 @@ func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (
 		}
 		return &reportsOther{Signer: other, public: own.Public()}, nil
 	}
-	return l.SymmetricKeyProvider.Signer(ctx, l.remap(attrs))
+	signer, err := l.SymmetricKeyProvider.Signer(ctx, l.remap(attrs))
+	if err != nil || (l.mode != "mldsa-context-dropped" && l.mode != "mldsa-hash-accepted") {
+		return signer, err
+	}
+	return &dropsOptions{Signer: signer, mode: l.mode}, nil
+}
+
+// dropsOptions signs with the backend's key but drops what the options of an
+// ML-DSA signature say: the context, or that the input is a digest.
+type dropsOptions struct {
+	crypto.Signer
+	mode string
+}
+
+func (d *dropsOptions) Sign(r io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if _, ok := d.Public().(interface {
+		MLDSA() (*mldsa.PublicKey, error)
+	}); !ok {
+		return d.Signer.Sign(r, message, opts)
+	}
+	_, hasContext := opts.(*mldsa.Options)
+	if hasContext == (d.mode == "mldsa-context-dropped") {
+		return d.Signer.Sign(r, message, nil)
+	}
+	return d.Signer.Sign(r, message, opts)
 }
 
 // reportsOther signs with one key and reports another's public key.
@@ -172,6 +220,59 @@ func (l *lyingBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (
 	return l.SymmetricKeyProvider.GetKey(ctx, l.remap(attrs))
 }
 
+// DeriveSharedSecret is the software backend's, or in the x25519-constant
+// mode a fixed secret that agrees with itself in both directions.
+func (l *lyingBackend) DeriveSharedSecret(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey) ([]byte, error) {
+	if l.mode == "x25519-constant" {
+		return make([]byte, 32), nil
+	}
+	return l.SymmetricKeyProvider.(types.KeyAgreement).DeriveSharedSecret(ctx, attrs, pub)
+}
+
+// mlkem512Key is a working ML-KEM-512 key, a set the software backend
+// refuses.
+type mlkem512Key struct {
+	*mlkem512.MLKEM512
+	pub mlkem512Public
+}
+
+type mlkem512Public []byte
+
+func (p mlkem512Public) Bytes() []byte { return p }
+
+func (k *mlkem512Key) Public() crypto.PublicKey { return k.pub }
+
+func newMLKEM512Key() (crypto.PrivateKey, error) {
+	kem, err := mlkem512.New()
+	if err != nil {
+		return nil, err
+	}
+	pub, err := kem.GenerateKeyPair()
+	if err != nil {
+		return nil, err
+	}
+	return &mlkem512Key{MLKEM512: kem, pub: pub}, nil
+}
+
+// noExchange is the software backend with its import, export and
+// key-agreement methods hidden. In the exchange-claimed-not-implemented mode
+// it still claims the three capabilities; in the x25519-declared-no-agreement
+// mode it denies them and only the declared X25519 key is wrong.
+type noExchange struct {
+	types.SymmetricKeyProvider
+	types.Sealer
+	mode string
+}
+
+func (n *noExchange) Capabilities() types.Capabilities {
+	caps := n.SymmetricKeyProvider.Capabilities()
+	if n.mode == "x25519-declared-no-agreement" {
+		caps = withoutExchange(caps)
+		caps.KeyAgreement = false
+	}
+	return caps
+}
+
 func (l *lyingBackend) sealer() types.Sealer { return l.SymmetricKeyProvider.(types.Sealer) }
 
 func (l *lyingBackend) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
@@ -199,10 +300,23 @@ func TestConformance_LyingHelper(t *testing.T) {
 	if mode == "" {
 		return
 	}
+	if _, ok := exchangeLies[mode]; ok {
+		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
+			return newExchange(t, mode)
+		}})
+		return
+	}
 	if mode == "signing-denied-other-error" {
 		// Deny Signing too, so the suite drives the denial path.
 		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
 			return &deniedSigning{lyingBackend{SymmetricKeyProvider: newSoftware(t), mode: mode}}
+		}})
+		return
+	}
+	if mode == "x25519-declared-no-agreement" || mode == "exchange-claimed-not-implemented" {
+		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
+			sw := newSoftware(t)
+			return &noExchange{SymmetricKeyProvider: sw, Sealer: sw.(types.Sealer), mode: mode}
 		}})
 		return
 	}
@@ -250,24 +364,69 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 		{"decrypter-wrong-key", []string{"reports a public key other than the requested key's"}},
 		{"sealing-denied-but-works", []string{"Sealing is denied but Seal returned <nil> (sealed true)"}},
 		{"mldsa-wrong-set", []string{"ML-DSA-44 public key: the key is ML-DSA-65, not the declared ML-DSA-44"}},
+		{"mldsa-undeclared-but-works", []string{"ML-DSA-87 generates and round-trips but KeyAlgorithms.MLDSA does not declare it"}},
+		{"mlkem-undeclared-but-works", []string{"ML-KEM-1024 generates and round-trips but KeyAlgorithms.MLKEM does not declare it"}},
+		{"mlkem512-undeclared-but-works", []string{"ML-KEM-512 generates and round-trips but KeyAlgorithms.MLKEM does not declare it"}},
+		{"ecdsa-undeclared-but-works", []string{"ECDSA-P-521 generates and round-trips but KeyAlgorithms.ECDSACurves does not declare it"}},
+		{"quantum-signing-claimed-no-set", []string{"QuantumSigning is claimed but KeyAlgorithms.MLDSA declares none of [ML-DSA-44 ML-DSA-65 ML-DSA-87]"}},
+		{"kem-claimed-no-set", []string{"KeyEncapsulation is claimed but KeyAlgorithms.MLKEM declares none of [ML-KEM-512 ML-KEM-768 ML-KEM-1024]"}},
+		{"x25519-declared-no-agreement", []string{"KeyAlgorithms.X25519 declares X25519 but its round trip fails", "does not implement types.KeyAgreement"}},
+		{"x25519-constant", []string{"DeriveSharedSecret X25519 derives a secret other than the outside peer's"}},
+		{"mldsa-hash-accepted", []string{"the ML-DSA-65 signer signs a SHA-256 digest"}},
+		{"exchange-claimed-not-implemented", []string{
+			"does not implement backend.ImportBackend",
+			"does not implement backend.ExportBackend",
+			"does not implement types.KeyAgreement",
+		}},
 	}
+	for mode, want := range exchangeLies {
+		cases = append(cases, struct {
+			mode string
+			want []string
+		}{mode, want})
+	}
+	// Each case is a process of its own that generates RSA keys, so run a few
+	// at a time.
+	slots := make(chan struct{}, 6)
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.mode, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestConformance_LyingHelper$", "-test.count=1")
-			cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, tc.mode))
-			out, err := cmd.CombinedOutput()
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
-				t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", tc.mode, err, out)
+			t.Parallel()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			run := "^TestConformance_LyingHelper$"
+			if _, ok := exchangeLies[tc.mode]; ok {
+				// Only these sections see the lie; the others generate RSA keys.
+				run += "/^(Import|Export|KeyAgreement)$"
 			}
-			for _, want := range tc.want {
-				if !strings.Contains(string(out), want) {
-					t.Fatalf("suite against the %s backend: output lacks %q:\n%s", tc.mode, want, out)
-				}
-			}
+			requireSuiteFails(t, run, tc.mode, tc.want...)
 		})
 	}
+}
+
+// requireSuiteFails runs the suite, limited to the tests the -test.run filter
+// run matches, against the lying backend of mode in a child process and
+// requires that it fails with each of want in its output.
+func requireSuiteFails(t *testing.T, run, mode string, want ...string) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1")
+	cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, mode))
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", mode, err, out)
+	}
+	for _, w := range want {
+		if !strings.Contains(string(out), w) {
+			t.Fatalf("suite against the %s backend: output lacks %q:\n%s", mode, w, out)
+		}
+	}
+}
+
+// TestConformance_FailsContextDroppingBackend proves the suite fails a
+// backend whose ML-DSA signer ignores the context its options carry.
+func TestConformance_FailsContextDroppingBackend(t *testing.T) {
+	requireSuiteFails(t, "^TestConformance_LyingHelper$", "mldsa-context-dropped", "the ML-DSA-65 signature does not verify under its context")
 }
 
 // strictBackend wraps the software backend with the stricter rules other
@@ -373,6 +532,14 @@ func (b *strictBackend) Unseal(ctx context.Context, sealed *types.SealedData, op
 }
 
 func (b *strictBackend) CanSeal() bool { return true }
+
+func (b *strictBackend) DeriveSharedSecret(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey) ([]byte, error) {
+	return b.SymmetricKeyProvider.(types.KeyAgreement).DeriveSharedSecret(ctx, attrs, pub)
+}
+
+func (b *strictBackend) Capabilities() types.Capabilities {
+	return withoutExchange(b.SymmetricKeyProvider.Capabilities())
+}
 
 // TestConformance_StrictBackends proves the suite passes a conforming
 // backend that keeps a stricter rule than the software backend: a key used

@@ -89,6 +89,55 @@ implements `ca.IssuanceLog` over go-qrdb's `VlogClient`:
   the node exists (the init ceremony, cluster ACME first-node provisioning)
   keep the internal `UnloggedIssuance` opt-out and log a warning.
 
+## Entry kinds of the layers above
+
+`pkg/ca/tlog` (`entry_caller.go`) defines the kinds the layers above go-xkms
+append, each under the caller's SPIFFE ID. Every entry carries the hex
+SHA-256 of its document, never the document:
+
+| Kind | Log | Fields after `kind` |
+|---|---|---|
+| `external` | `external` | `event`, `sha256`, `spiffe_id` |
+| `manifest-head` | `manifest` | `sha256`, `spiffe_id` |
+| `manifest-head-revoked` | `manifest` | `sha256`, `reason`, `spiffe_id` |
+| `manifest-declaration` | `manifest` | `sha256`, `spiffe_id` |
+| `manifest-declaration-revoked` | `manifest` | `sha256`, `reason`, `spiffe_id` |
+| `validation-registry-revision` | `validation-registry` | `sha256`, `spiffe_id` |
+
+An entry is encoded only when every field passes its check, and a refused
+entry is never appended: `sha256` is 64 lower-case hex characters,
+`spiffe_id` parses with `spiffe.ParseWorkloadID` and is in canonical form,
+`reason` is not blank, and `event` (such as go-quicbaas's `admission`,
+`deployment` or `policy-change`) is 1 to 64 lower-case letters, digits and
+`-`. A refusal is an `*InvalidEntryError` naming the kind and the field,
+wrapping `ErrDigestInvalid`, `ErrSPIFFEIDInvalid`, `ErrReasonEmpty` or
+`ErrEventInvalid`; `AppendEntry` returns it inside an `*AppendError`. The
+verbs that append these kinds, each behind its own permission, come with
+the row's verbs.
+
+## Ceremony entries
+
+`threshold.NewTransparencyLog` is the `threshold.CeremonyLog` over a
+`tlog.Appender`: each ceremony of a CA key held by a quorum (SPEC row
+`threshold-ca`) appends one `ca-ceremony` entry to the `ceremony` log. Its
+fields after `kind` are `ceremony` (`keygen`, `sign`, `issue`, `refresh` or
+`reshare`), `key_id`, `suite` for a threshold key or `algorithm` for a whole
+key, `epoch`, `threshold`, `holders`, `participants`, `removed`, `sha256` and
+`serial` (hex, as in the `cert-issued` entry) when there are any, and `time`.
+`holders`, `participants` and `removed` are counts: an entry can never be
+removed, so it does not name the share holders.
+
+A ceremony whose entry is not written fails with `threshold.ErrCeremonyLog`
+and hands nothing out. No server or command builds a threshold authority yet.
+
+## An appender that must not skip
+
+go-qrdb signs log heads with Ed25519 and ECDSA P-256 only. For any other CA
+key `NodeAppender.Append` writes nothing and returns nil, so that the CA goes
+on issuing. `tlog.Required` returns an appender that fails with the
+`*UnsupportedKeyError` instead. Image signing and ceremonies append through
+it, so neither hands out anything that is not in the log.
+
 ## Checkpoint body
 
 tlog-checkpoint §Note text. `ParseCheckpoint` (`checkpoint.go:69`) is strict:

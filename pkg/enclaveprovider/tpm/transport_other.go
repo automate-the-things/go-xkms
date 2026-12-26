@@ -9,7 +9,8 @@ func openDevice(string, allocator) (device, error) {
 	return nil, &PlatformError{GOOS: runtime.GOOS}
 }
 
-// heapAllocator serves the tests off Linux; Open never gets this far.
+// heapAllocator allocates on the Go heap. Off Linux, Open makes one before
+// openDevice refuses the platform; only the tests allocate from it.
 type heapAllocator struct{}
 
 func newAllocator() allocator { return heapAllocator{} }
