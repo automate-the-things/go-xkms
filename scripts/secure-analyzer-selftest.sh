@@ -49,13 +49,15 @@ trap 'rm -rf "$WORK"' EXIT INT TERM
 
 TOOL="$WORK/secure-analyzer"
 "$ROOT/scripts/secure-analyzer.sh" --build "$TOOL"
+# shellcheck source=scripts/secure-analyzer-key.sh
+. "$ROOT/scripts/secure-analyzer-key.sh"
 
 sweep() {
 	# $1 = fixture dir, $2 = output file. Exact import path, never a `...`
 	# pattern -- the leading underscore excludes it from any pattern, not
 	# from an exact path.
 	set +e
-	(cd "$ROOT" && $GO vet -vettool="$TOOL" "./test/lint/secure/_fixtures/$1") >"$2" 2>&1
+	(cd "$ROOT" && vet_tree "./test/lint/secure/_fixtures/$1") >"$2" 2>&1
 	echo $?
 	set -e
 }
@@ -107,8 +109,6 @@ expect_hit 'copies protected bytes into ordinary memory that is never wiped' \
 #     allowed. Uses the real process_diagnostics against an empty allowlist.
 SYMTOOL="$WORK/secure-analyzer-symbol"
 "$ROOT/scripts/secure-analyzer.sh" --build-symtool "$SYMTOOL"
-# shellcheck source=scripts/secure-analyzer-key.sh
-. "$ROOT/scripts/secure-analyzer-key.sh"
 ALLOWLIST="$WORK/empty-allowlist.txt"
 : >"$ALLOWLIST"
 : >"$WORK/hits"
@@ -147,6 +147,24 @@ else
 	note "ok: clean fixture produced no diagnostics"
 fi
 
+# --- A second checkout sharing the build cache must see its OWN paths, not
+#     those of the checkout that filled the cache. GOFLAGS carries -trimpath
+#     here whatever the caller set, since that is what makes the two share a
+#     result. -------------------------------------------------------------
+for checkout in first second; do
+	mkdir -p "$WORK/$checkout"
+	printf 'module secureanalyzercheckoutfixture\n\ngo 1.21\n' >"$WORK/$checkout/go.mod"
+	printf 'package checkout\n\ntype holder struct {\n\tPassword string\n}\n' >"$WORK/$checkout/checkout.go"
+	checkout_out="$WORK/$checkout.out"
+	(cd "$WORK/$checkout" && export GOFLAGS="${GOFLAGS:-} -trimpath" && vet_tree ./...) >"$checkout_out" 2>&1 || true
+	if grep -q '^checkout\.go:4:2: field "Password"' "$checkout_out"; then
+		note "ok: the $checkout checkout on one build cache reports its own path"
+	else
+		fail "shared cache: the $checkout checkout did not report checkout.go by its own relative path:
+      $(cat "$checkout_out")"
+	fi
+done
+
 # --- KEYING regression (go-xkms#607): a line shift must not invalidate an
 #     allowlist entry, and a genuinely removed finding must still go stale. -
 echo "secure-analyzer selftest: keying regression (go-xkms#607)"
@@ -174,7 +192,7 @@ write_keyed_baseline() {
 
 write_keyed_baseline
 keyed_out="$WORK/keyed.out"
-(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$keyed_out" 2>&1 || true
+(cd "$KEYWORK" && vet_tree ./...) >"$keyed_out" 2>&1 || true
 diagline=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out" || true)
 if [ -z "$diagline" ]; then
 	fail "keying fixture: expected a rule-3 finding on the baseline fixture, got:
@@ -261,7 +279,7 @@ else
 		}
 		EOF
 	shifted_out="$WORK/keyed-shifted.out"
-	(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$shifted_out" 2>&1 || true
+	(cd "$KEYWORK" && vet_tree ./...) >"$shifted_out" 2>&1 || true
 	shifted_diag=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$shifted_out" || true)
 	if [ -z "$shifted_diag" ]; then
 		fail "keying fixture: expected a rule-3 finding after shifting the field, got:
@@ -296,7 +314,7 @@ else
 		}
 		EOF
 	removed_out="$WORK/keyed-removed.out"
-	(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$removed_out" 2>&1 || true
+	(cd "$KEYWORK" && vet_tree ./...) >"$removed_out" 2>&1 || true
 	if grep -q 'field "Password"' "$removed_out"; then
 		fail "keying fixture: the Password finding is still present after removing the field; this case proves nothing"
 	else
