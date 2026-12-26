@@ -750,15 +750,38 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// The certificate stored under the common name is deleted only while it
 	// is the revoked one, byte for byte: a replacement issued under the same
 	// name since, or another issuer's certificate that happens to share the
-	// serial, stays.
+	// serial, stays. The delete itself compares and deletes in one store step, so
+	// a certificate stored under the name by any other path between the
+	// read and the delete stays too.
 	if stored != nil && bytes.Equal(stored.Raw, cert.Raw) {
-		if err := ca.certStore.DeleteCertificate(name); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
+		if err := ca.deleteStoredCertificate(cert); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
 		}
 	}
 
 	if len(cleanupErrs) > 0 {
 		return errors.Join(cleanupErrs...)
+	}
+	return nil
+}
+
+// deleteStoredCertificate removes cert from the certificate store, which
+// keeps one certificate per CertificateKey (the common name, or the SPKI
+// thumbprint of a certificate with none), only when the certificate stored
+// under that key is cert itself, compared and deleted in one store step
+// (DeleteCertificateIfStored). A certificate the store never held (a
+// Kubernetes certificate, whose name is scoped to its cluster) leaves the
+// store as it is, and so does another certificate stored under the key,
+// before or during the revocation: revoking one certificate never deletes
+// another.
+func (ca *CA) deleteStoredCertificate(cert *x509.Certificate) error {
+	deleted, err := ca.certStore.DeleteCertificateIfStored(cert)
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err}
+	}
+	if !deleted {
+		slog.Info("ca: revoke delete-keys: the certificate store does not hold this certificate under its key; leaving the store as it is",
+			"serial", cert.SerialNumber.Text(10), "key", certstore.CertificateKey(cert))
 	}
 	return nil
 }
