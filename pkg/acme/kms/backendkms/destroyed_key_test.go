@@ -15,6 +15,7 @@ package backendkms
 import (
 	"context"
 	"crypto"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"sync"
@@ -41,6 +42,22 @@ type destroyingKeyProvider struct {
 	mu        sync.Mutex
 	destroyed map[string]bool
 	rotations int
+	// listNoSize lists the keys without their curve or modulus size.
+	listNoSize bool
+}
+
+func (p *destroyingKeyProvider) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	keys, err := p.KeyProvider.ListKeys(ctx)
+	if err != nil || !p.listNoSize {
+		return keys, err
+	}
+	out := make([]*types.KeyAttributes, 0, len(keys))
+	for _, k := range keys {
+		c := *k
+		c.ECCAttributes, c.RSAAttributes = nil, nil
+		out = append(out, &c)
+	}
+	return out, nil
 }
 
 func (p *destroyingKeyProvider) isDestroyed(cn string) bool {
@@ -69,7 +86,19 @@ func (p *destroyingKeyProvider) GenerateKey(ctx context.Context, attrs *types.Ke
 	return p.KeyProvider.GenerateKey(ctx, attrs)
 }
 
+// sized gives a listed key without its curve the curve the resource has,
+// which a cloud KMS knows and the software provider asks for.
+func (p *destroyingKeyProvider) sized(attrs *types.KeyAttributes) *types.KeyAttributes {
+	if !p.listNoSize || attrs.KeyAlgorithm != x509.ECDSA || attrs.ECCAttributes != nil {
+		return attrs
+	}
+	c := *attrs
+	c.ECCAttributes = &types.ECCAttributes{Curve: elliptic.P256()}
+	return &c
+}
+
 func (p *destroyingKeyProvider) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	attrs = p.sized(attrs)
 	if err := p.KeyProvider.RotateKey(ctx, attrs); err != nil {
 		return err
 	}
@@ -84,14 +113,14 @@ func (p *destroyingKeyProvider) GetKey(ctx context.Context, attrs *types.KeyAttr
 	if p.isDestroyed(attrs.CN) {
 		return nil, backenderr.ErrKeyDestroyed
 	}
-	return p.KeyProvider.GetKey(ctx, attrs)
+	return p.KeyProvider.GetKey(ctx, p.sized(attrs))
 }
 
 func (p *destroyingKeyProvider) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
 	if p.isDestroyed(attrs.CN) {
 		return nil, backenderr.ErrKeyDestroyed
 	}
-	return p.KeyProvider.Signer(ctx, attrs)
+	return p.KeyProvider.Signer(ctx, p.sized(attrs))
 }
 
 // TestCreateCAKey_DestroyedRetainedKeyIsRenewed: on a backend that keeps a
