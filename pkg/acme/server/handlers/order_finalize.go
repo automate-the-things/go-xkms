@@ -2251,6 +2251,15 @@ func (s *RestService) appendTenantIssuingChain(ctx context.Context, pem []byte, 
 			"error", err, "tenant_id", signingCAInfo.TenantID)
 		return pem
 	}
+	// The root is read as it is now: a tenant root replaced since the
+	// issuer was signed is not the issuer's parent, and a chain that names
+	// it builds no path (RFC 8555 section 7.4.2: each certificate certifies
+	// the one before it).
+	if err := issuer.CheckSignatureFrom(root); err != nil {
+		s.logger.Warn("ACME: serving a tenant certificate without its tenant root; the current root did not sign its issuer",
+			"error", err, "tenant_id", signingCAInfo.TenantID)
+		return pem
+	}
 	return append(pem, encodeCertificatePEM(root.Raw)...)
 }
 

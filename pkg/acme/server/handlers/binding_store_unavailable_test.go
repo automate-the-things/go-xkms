@@ -39,6 +39,36 @@ func (unavailableTenantStores) ForTenant(string) (storage.Factory, error) {
 	return nil, &dao.DatabaseUnavailableError{}
 }
 
+// unavailableBindingStore cannot open its binding store at all.
+type unavailableBindingStore struct {
+	storage.Factory
+}
+
+func (unavailableBindingStore) ExternalAccountBindingDAO() (qrdbsdk.GenericDAO[*entities.ExternalAccountBinding], error) {
+	return nil, &dao.DatabaseUnavailableError{}
+}
+
+// A supplied binding is never dropped because the binding store does not
+// open, even where a binding is optional: no unbound account is saved.
+func TestNewAccount_UnopenedBindingStoreSavesNoAccount(t *testing.T) {
+	for _, required := range []bool{true, false} {
+		f := newTenantScopeFixture(t)
+		f.service.externalAccountRequired = required
+		f.service.storageFactory = unavailableBindingStore{f.factory}
+		kid := entities.TenantBindingKeyID("tenant-a", "unopened")
+		_, macKey := newScopeBinding(t, kid, "tenant-a")
+
+		resp := f.newAccountWithBinding(t, kid, macKey)
+		assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+
+		accounts, err := f.factory.AccountDAO()
+		require.NoError(t, err)
+		n, err := accounts.Count(context.Background())
+		require.NoError(t, err)
+		require.Zero(t, n, "required=%v: an account was saved without its binding checked", required)
+	}
+}
+
 // A tenant binding whose store cannot be opened is never read as a binding
 // that is not there: new-account fails with a server error the client may
 // retry, and no account is saved, whether the binding is required or only

@@ -180,28 +180,30 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 	} else if req.ExternalAccountBinding != nil {
 		// External account binding provided but not required
 		// Per RFC 8555, we still try to verify it if provided
-		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err == nil {
+		var verifyErr error
+		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err != nil {
+			verifyErr = caerrors.StorageFailureError("external account binding store: %v", err)
+		} else {
 			newAccountURL := fmt.Sprintf("%s/acme/new-account", s.baseRESTURI)
 			verifier := newBindingVerifier(newBindingLookup(s.storageFactory), newAccountURL)
-			var verifyErr error
 			verifiedBinding, verifyErr = verifier.Verify(ctx, req.ExternalAccountBinding, jwk)
-			if caerrors.IsType(verifyErr, caerrors.StorageFailure) {
-				// A binding that was supplied but cannot be checked is
-				// not dropped: the account would be saved unbound, and a
-				// retry would return it without checking the binding.
-				// The client retries once the store is back.
-				s.logger.Error("external account binding could not be checked", "error", verifyErr.Error())
-				writeError(w, common.ServerInternal("External account binding could not be checked"))
-				return
-			}
-			if verifyErr != nil {
-				// The binding is optional here, so verification failure
-				// does not fail the request, but it's still reported: an
-				// operator needs visibility into malformed or invalid
-				// optional EAB submissions.
-				s.logger.Warn("optional external account binding failed verification",
-					"error", verifyErr.Error())
-			}
+		}
+		if caerrors.IsType(verifyErr, caerrors.StorageFailure) {
+			// A binding that was supplied but cannot be checked is
+			// not dropped: the account would be saved unbound, and a
+			// retry would return it without checking the binding.
+			// The client retries once the store is back.
+			s.logger.Error("external account binding could not be checked", "error", verifyErr.Error())
+			writeError(w, common.ServerInternal("External account binding could not be checked"))
+			return
+		}
+		if verifyErr != nil {
+			// The binding is optional here, so verification failure
+			// does not fail the request, but it's still reported: an
+			// operator needs visibility into malformed or invalid
+			// optional EAB submissions.
+			s.logger.Warn("optional external account binding failed verification",
+				"error", verifyErr.Error())
 		}
 	}
 
@@ -227,6 +229,7 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 	// again under the claim lock, refused if another request has used it,
 	// and marked used in the store the key ID names. Its account is saved
 	// only once the claim is stored.
+	var claim *bindingClaim
 	var release func()
 	if verifiedBinding != nil {
 		claimed, unlock, err := s.claimBinding(ctx, verifiedBinding.ID, accountID)
@@ -239,14 +242,14 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 			}
 			return
 		}
-		verifiedBinding, release = claimed, unlock
+		claim, release = claimed, unlock
 	}
 
 	// Save account
 	if err := accountDAO.Save(ctx, newAccount); err != nil {
 		s.logger.Error("Failed to save account", "error", err, "account_id", accountID)
-		if verifiedBinding != nil {
-			s.unclaimBinding(ctx, verifiedBinding)
+		if claim != nil {
+			s.returnClaim(ctx, claim, accountDAO)
 			release()
 		}
 		writeError(w, common.ServerInternal("Failed to save account"))
@@ -274,11 +277,25 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 // errBindingAlreadyUsed reports a binding another account has claimed.
 var errBindingAlreadyUsed = errors.New("external account binding already used")
 
+// errBindingClaimRaced reports a pending claim that changed while it was
+// resumed: another request of the same account key holds it now. The client
+// may retry; the retry finds the account or resumes the claim.
+var errBindingClaimRaced = errors.New("external account binding claim changed while it was resumed")
+
+// bindingClaim is a binding as this request's claim stored it.
+type bindingClaim struct {
+	*entities.ExternalAccountBinding
+	// resumed is true when an earlier request of the same account key had
+	// claimed the binding already. That request may still save the account,
+	// so a resumed claim is never undone.
+	resumed bool
+}
+
 // claimBinding reads the binding kid names under the claim lock, refuses it
 // unless it can still be used, and stores it marked used by accountID. On
 // success the lock is still held: the caller calls unlock once the account
-// is saved, or after unclaimBinding when it is not.
-func (s *RestService) claimBinding(ctx context.Context, kid string, accountID uint64) (*entities.ExternalAccountBinding, func(), error) {
+// is saved, or after returnClaim when it is not.
+func (s *RestService) claimBinding(ctx context.Context, kid string, accountID uint64) (*bindingClaim, func(), error) {
 	s.bindingClaimMu.Lock()
 	lookup := newBindingLookup(s.storageFactory)
 	current, err := lookup.get(ctx, kid)
@@ -286,12 +303,12 @@ func (s *RestService) claimBinding(ctx context.Context, kid string, accountID ui
 		s.bindingClaimMu.Unlock()
 		return nil, nil, err
 	}
-	if current != nil && current.IsPendingClaimOf(accountID) {
-		// A claim this account key made whose account was never saved
-		// (the process stopped in between): the account is saved now.
-		return current, s.bindingClaimMu.Unlock, nil
-	}
-	if current == nil || !current.CanBeUsed() {
+	// A claim this account key made whose account was not saved when this
+	// request looked: the process stopped in between, or a service sharing
+	// the store is saving it now. The claim is taken over by storing it
+	// anew, so the earlier claim can no longer be undone under this one.
+	resumed := current != nil && isPendingClaimOf(current, accountID)
+	if current == nil || (!resumed && !current.CanBeUsed()) {
 		s.bindingClaimMu.Unlock()
 		return nil, nil, errBindingAlreadyUsed
 	}
@@ -306,9 +323,27 @@ func (s *RestService) claimBinding(ctx context.Context, kid string, accountID ui
 	}
 	if !swapped {
 		s.bindingClaimMu.Unlock()
+		if resumed {
+			return nil, nil, errBindingClaimRaced
+		}
 		return nil, nil, errBindingAlreadyUsed
 	}
-	return &next, s.bindingClaimMu.Unlock, nil
+	return &bindingClaim{ExternalAccountBinding: &next, resumed: resumed}, s.bindingClaimMu.Unlock, nil
+}
+
+// returnClaim undoes a claim whose account save failed, so the binding can
+// be used again. A claim stays when its account may exist: a resumed claim,
+// whose first request may have saved it, and a save that failed after it
+// was stored. A claim that stays is still resumed by its own account key.
+func (s *RestService) returnClaim(ctx context.Context, claim *bindingClaim, accounts qrdbsdk.GenericDAO[*entities.ACMEAccount]) {
+	if claim.resumed {
+		return
+	}
+	if _, err := accounts.Get(ctx, claim.AccountID); !qrdbsdk.IsDAONotFound(err) {
+		s.logger.Warn("External account binding stays claimed; its account may be saved", "kid", claim.ID, "error", err)
+		return
+	}
+	s.unclaimBinding(ctx, claim.ExternalAccountBinding)
 }
 
 // unclaimBinding returns a claimed binding to use when its account could not
