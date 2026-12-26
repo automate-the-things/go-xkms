@@ -376,6 +376,8 @@ export XKMS_IMAGE_TAG
 # reference=` patterns. clean-run-images removes a reference only when its
 # repository is on this list: a tag is something any build on the host may
 # carry, so it is not on its own proof of ownership.
+# scripts/reap-stale-ci-stacks.sh reads this line for the images of a killed
+# job (#3838): keep it one `:=` line of quoted patterns.
 XKMS_IMAGE_REPOS := 'go-xkms-*' 'go-xkms/*' 'go-quicbaas-server'
 
 # The effective tag for images this Makefile builds directly (as opposed to
@@ -2216,7 +2218,9 @@ check-run-images:
 # harness builds (XKMS_IMAGE_REPOS) and the tag must be this run's. Either
 # bound alone is not ownership -- an unrelated repository on the host can hold
 # any tag, including a numeric run id that matches ours, and can build an
-# image name that matches one of ours under a different tag.
+# image name that matches one of ours under a different tag. A job killed
+# before this runs leaves its images to scripts/reap-stale-ci-stacks.sh, which
+# selects by the same list and the CI prefix of the tag (#3838).
 #
 # Off CI, XKMS_IMAGE_TAG is empty and the images carry the shared local tags
 # (:latest, :dev). Removing those would throw away a developer's build cache,
@@ -3537,7 +3541,9 @@ IT_PULL_IMAGES = $(if $(and $(IT_PULL_SUITES),$(if $(IT_PULL_UNDECLARED),,1)),$(
 
 # A shard loads the images the integration-images CI job handed over: each
 # <image>=<digest ref> of INTEGRATION_IMAGE_REFS whose image is on
-# IT_PULL_IMAGES is pulled and tagged with this run's XKMS_IMAGE_TAG. With
+# IT_PULL_IMAGES is pulled and tagged with this run's XKMS_IMAGE_TAG; the
+# job's last step takes them off its host again (scripts/ci-registry.sh
+# handoff release, #3838). With
 # none (a local run, or a run that could not publish), it builds them itself,
 # as integration-test does.
 INTEGRATION_IMAGE_REFS ?=
