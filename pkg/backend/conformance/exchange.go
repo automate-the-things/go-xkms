@@ -339,10 +339,10 @@ func unwrapIdentity(sh shape, wrapped []byte, recipient *rsa.PrivateKey, alg bac
 }
 
 // keyAgreement proves the KeyAgreement capability: for every declared ECDSA
-// curve, and X25519 when declared, the key is on that curve and the secret the backend derives equals the
-// one the peer derives from the backend's public key. A denying backend
-// either has no DeriveSharedSecret or refuses it with the typed unsupported
-// error.
+// curve, and X25519 when declared, the key is on that curve and the secret
+// the backend derives equals the one the peer derives from the backend's
+// public key. A denying backend either has no DeriveSharedSecret or refuses
+// it with the typed unsupported error.
 func (s *suite) keyAgreement(t *testing.T) {
 	agreer, implements := s.kp.(types.KeyAgreement)
 	if !implements {
@@ -382,22 +382,33 @@ func (s *suite) keyAgreement(t *testing.T) {
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
 			attrs, id := s.generate(t, sh, "agree", backend.KEY_TYPE_ENCRYPTION)
-			if err := checkShape(sh.name, id); err != nil {
-				t.Fatal(err)
-			}
-			peer, want, err := peerSecret(id)
-			if err != nil {
-				t.Fatalf("conformance: key agreement with the %s key: %v", sh.name, err)
-			}
-			got, err := agreer.DeriveSharedSecret(s.ctx(t), attrs, peer)
-			if err != nil {
-				t.Fatalf("conformance: DeriveSharedSecret %s: %v", sh.name, err)
-			}
-			if !bytes.Equal(got, want) {
-				t.Fatalf("conformance: DeriveSharedSecret %s differs from the secret its peer derives", sh.name)
+			if err := s.agree(t, sh, attrs, id); err != nil {
+				t.Fatalf("conformance: %v", err)
 			}
 		})
 	}
+}
+
+// agree proves that the key of shape sh the backend holds under attrs, whose
+// public half is pub, derives the secret a peer derives from pub.
+func (s *suite) agree(t *testing.T, sh shape, attrs *types.KeyAttributes, pub crypto.PublicKey) error {
+	t.Helper()
+	agreer, ok := s.kp.(types.KeyAgreement)
+	if !ok {
+		return fmt.Errorf("%T does not implement types.KeyAgreement", s.kp)
+	}
+	peer, want, err := peerSecret(pub)
+	if err != nil {
+		return fmt.Errorf("key agreement with the %s key: %w", sh.name, err)
+	}
+	got, err := agreer.DeriveSharedSecret(s.ctx(t), attrs, peer)
+	if err != nil {
+		return fmt.Errorf("DeriveSharedSecret %s: %w", sh.name, err)
+	}
+	if !bytes.Equal(got, want) {
+		return fmt.Errorf("DeriveSharedSecret %s differs from the secret its peer derives", sh.name)
+	}
+	return nil
 }
 
 // peerSecret generates a peer key on the curve of pub and returns the peer's

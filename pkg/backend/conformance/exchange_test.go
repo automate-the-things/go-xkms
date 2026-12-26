@@ -204,7 +204,8 @@ func (b *exchangeBackend) DeriveSharedSecret(ctx context.Context, attrs *types.K
 
 // TestConformance_Exchange passes a backend that denies import, export and
 // key agreement with the typed errors, one whose export only it can unwrap,
-// one that denies export with ExportKeyTo's own typed error, and one wrapping under a Target.WrapAlgorithm of its own.
+// one that denies export with ExportKeyTo's own typed error, and one wrapping
+// under a Target.WrapAlgorithm of its own.
 func TestConformance_Exchange(t *testing.T) {
 	for _, tc := range []struct {
 		mode string
