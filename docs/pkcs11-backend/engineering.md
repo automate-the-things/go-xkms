@@ -272,6 +272,15 @@ config or path changed. Builds whose context cannot reach `scripts/`
 context `softhsm-pin` from their compose file. The module is stripped and
 built with the file object store only, the one every token here uses.
 
+The images built from the repository root compile it in a stage named
+`softhsm` and copy `/build/softhsm-install/` from it. The stage is the same in
+each of those Dockerfiles, instruction for instruction, so BuildKit compiles
+SoftHSM once per builder and reuses the layer for the next image
+(`internal/buildgates/softhsm_stage_test.go` fails when one differs). The
+toolchain image (`build/docker/devcontainer/Dockerfile`), the sidecars on
+another base image and `release.yml`'s generated Dockerfile build it in a stage
+of their own.
+
 **Why 2.7.0 is the minimum.** On an AES-GCM tag mismatch SoftHSM 2.6.1's
 `C_Decrypt` returns `CKR_GENERAL_ERROR`, the code PKCS#11 reserves for an
 unrecoverable token error; 2.7.0 returns `CKR_ENCRYPTED_DATA_INVALID`. This

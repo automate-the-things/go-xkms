@@ -50,7 +50,11 @@ RUN mkdir -p /build/lib && \
 # (scripts/build-softhsm.sh) instead of Debian's 2.6.1, which answers an AES-GCM
 # tag mismatch with the ambiguous CKR_GENERAL_ERROR so PKCS#11 tamper could not
 # be classified as types.ErrSealedDataAuthentication (go-xkms#1418).
+# The softhsm stage is the same in every Dockerfile that has it, instruction for
+# instruction, so BuildKit compiles SoftHSM once per builder and reuses it for
+# the other images (go-xkms#3947; internal/buildgates/softhsm_stage_test.go).
 FROM golang:1.27.5-bookworm AS softhsm
+RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     p=${APT_PROXY:+-o Acquire::http::Proxy=$APT_PROXY -o Acquire::http::Timeout=30 -o Acquire::Retries=3 -o Dir::Log::History=/dev/null}; \
     aptx() { aptx1() { if [ "$1" = update ]; then timeout 300 apt-get $p "$@"; else timeout 300 apt-get $p -d "$@" && apt-get $p "$@"; fi; }; aptx1 "$@" && return 0; rc=$?; [ -n "$p" ] || return $rc; echo 'apt: the proxy failed, retrying upstream' >&2; p=; [ "$1" = update ] || aptx1 update || return; aptx1 "$@"; }; \
