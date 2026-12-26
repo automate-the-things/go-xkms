@@ -266,14 +266,20 @@ var OIDCCredentialSentinelClasses = []SentinelClass{
 	{oidc.ErrDeviceAuthorizationFailed, ClassUnavailable},
 	{seal.ErrSealed, ClassUnavailable},
 	// The tenant has no barrier registered: the target reads as not found.
+	// The barrier registry reports it with its own sentinel, which does not
+	// match the tenant directory's. A tenant known to exist is a
+	// *credential.TenantBarrierError instead.
+	{seal.ErrTenantNotFound, ClassNotFound},
 	{qrdbsdk.ErrTenantMissing, ClassNotFound},
 }
 
 // OIDCCredentialTypedClasses classifies the typed errors of the OIDC
 // credential API. A refresh the provider failed for a reason a retry may
 // overcome is the upstream being unavailable; a configuration or a path
-// segment the service refused is the request's fault.
+// segment the service refused is the request's fault; a tenant without a
+// barrier of its own is the tenant's state.
 var OIDCCredentialTypedClasses = []TypedClass{
+	{As[*credential.TenantBarrierError], ClassFailedPrecondition},
 	{As[*credential.ConfigError], ClassInvalidArgument},
 	{As[*scope.InvalidSegmentError], ClassInvalidArgument},
 	{As[*scope.InvalidScopeError], ClassInvalidArgument},
