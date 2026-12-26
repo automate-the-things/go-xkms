@@ -849,6 +849,9 @@ func (b *Backend) ExportKey(ctx context.Context, attrs *types.KeyAttributes, alg
 		pkcs11.NewAttribute(pkcs11.CKA_LABEL, keyID),
 		pkcs11.NewAttribute(pkcs11.CKA_ID, keyID),
 	}
+	if keyClass == pkcs11.CKO_SECRET_KEY {
+		keyTemplate = secretKeyTemplate(attrs)
+	}
 
 	keyHandle, err := b.findOneObject(session, keyTemplate)
 	if err != nil {
@@ -1123,13 +1126,7 @@ func (b *Backend) ExportKeyMaterial(ctx context.Context, attrs *types.KeyAttribu
 	}
 
 	// Find the secret key
-	keyLabel := createKeyID(attrs)
-	template := []*pkcs11.Attribute{
-		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
-		pkcs11.NewAttribute(pkcs11.CKA_LABEL, keyLabel),
-	}
-
-	keyHandle, err := b.findOneObject(session, template)
+	keyHandle, err := b.findOneObject(session, secretKeyTemplate(attrs))
 	if err != nil {
 		return nil, err
 	}

@@ -103,9 +103,11 @@ func (t *TenantScopedBackend) DeleteKey(ctx context.Context, attrs *types.KeyAtt
 // ListKeys returns all keys managed by the underlying backend.
 // Filtering by tenant is left to the underlying key provider via TenantID on KeyAttributes;
 // here we return the full list as the provider itself handles namespace isolation.
+// The tenant's keys among those a failed listing returned are passed on with
+// its error.
 func (t *TenantScopedBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
 	all, err := t.base.ListKeys(ctx)
-	if err != nil {
+	if err != nil && len(all) == 0 {
 		return nil, err
 	}
 
@@ -119,7 +121,7 @@ func (t *TenantScopedBackend) ListKeys(ctx context.Context) ([]*types.KeyAttribu
 			scoped = append(scoped, attr)
 		}
 	}
-	return scoped, nil
+	return scoped, err
 }
 
 // RotateKey replaces an existing key scoped to this tenant.
