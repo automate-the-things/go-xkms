@@ -659,9 +659,9 @@ ChaCha20-Poly1305 and XChaCha20-Poly1305
 | SDK | `key_storage`, `allow_plaintext_keys` |
 
 - **Password protection.** When `KeyAttributes.Password` is set, the key is
-  stored as an encrypted PKCS#8 blob (`pkg/keyprovider/pkcs8/pkcs8.go:539`,
-  `:673`) via `github.com/youmark/pkcs8` (`:1264`, `:1304`).
-- **Key agreement.** `DeriveSharedSecret` (`pkcs8.go:1421`) supports X25519 and
+  stored as an encrypted PKCS#8 blob (`pkg/keyprovider/pkcs8/pkcs8.go:567`,
+  `:701`) via `github.com/youmark/pkcs8` (`:1292`, `:1332`).
+- **Key agreement.** `DeriveSharedSecret` (`pkcs8.go:1449`) supports X25519 and
   the NIST curves; `Capabilities` reports `KeyAgreement` and
   `Sealing: true`, and `Import`, `Export`, `SymmetricEncryption` and
   `ECIES: false`. A post-quantum `GenerateKey` is refused with
