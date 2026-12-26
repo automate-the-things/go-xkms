@@ -1,10 +1,14 @@
 package appraisal
 
 import (
+	"bytes"
 	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/json"
 	"encoding/pem"
 	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 )
 
 // launchQuoteRequest is ev as the public quote appraisal receives it.
@@ -203,6 +207,7 @@ func TestAppraiseQuote_PartialCoverageNamesTheVerifiedScope(t *testing.T) {
 	w := newHostWorld(t)
 	log, launched, cumulative := twoIdenticalLaunches(t)
 	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	WithLaunchRegisters(16)(w.app)
 	issuer := &fakeResultIssuer{}
 	WithResultIssuer(issuer)(w.app)
 	spanning := append([]MeasurementLogEntry(nil), log...)
@@ -233,33 +238,77 @@ func TestAppraiseQuote_PartialCoverageNamesTheVerifiedScope(t *testing.T) {
 func TestAppraiseHost_QuotedRegisterNotSelectedForReplayIsNotUnquoted(t *testing.T) {
 	w := newHostWorld(t)
 	log, launched, cumulative := twoIdenticalLaunches(t)
-	spanning := append([]MeasurementLogEntry(nil), log...)
-	for _, e := range log[:2] {
-		e.PCR = 17
-		spanning = append(spanning, e)
-	}
-	spanning = chainedLog(t, spanning)
-	w.putReferenceValues(t, "launch-pair-17", map[uint32][]byte{16: launched, 17: launched})
-	ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative, 17: launched}, "launch-pair-17")
-	ev.PCRBank = "sha256"
-	ev.LaunchPCRs = []uint32{16}
-	ev.LaunchLog = spanning
-
-	host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+	results, err := NewResults(appraisaltest.NewMemoryStore())
 	if err != nil {
-		t.Fatalf("AppraiseHost: %v", err)
+		t.Fatalf("NewResults: %v", err)
 	}
-	if !host.Verified {
-		t.Fatalf("appraisal did not verify: %+v", host.Failures)
-	}
-	want := "replayed launch PCR 16 in bank sha256; logged and quoted but not selected for replay: PCR 17"
-	if got := launchLogScope(ev, []int{16, 17}); got != want {
-		t.Fatalf("launch-log basis %q, want %q", got, want)
-	}
-	// Only a register outside the verified selection is unquoted.
-	want = "replayed launch PCR 16 in bank sha256; logged but not quoted, unproven: PCR 17"
-	if got := launchLogScope(ev, []int{16}); got != want {
-		t.Fatalf("launch-log basis %q, want %q", got, want)
+	WithResults(results)(w.app)
+	w.putReferenceValues(t, "launch-pair-17", map[uint32][]byte{16: launched, 17: launched})
+
+	for _, tc := range []struct {
+		name string
+		bank string
+		size int
+		want string
+	}{
+		{
+			name: "SameBank",
+			bank: "sha256",
+			size: sha256.Size,
+			want: "replayed launch PCR 16 in bank sha256; logged and quoted but not selected for replay: PCR 17",
+		},
+		{
+			// The quote signed the SHA-256 PCR 17, not the SHA-384 one
+			// the log records: that entry is unquoted.
+			name: "OtherBank",
+			bank: "sha384",
+			size: sha512.Size384,
+			want: "replayed launch PCR 16 in bank sha256; logged in bank sha384, not quoted, unproven: PCR 17",
+		},
+		{
+			// A bank name the caller made up never reaches the basis.
+			name: "UnknownBank",
+			bank: "sha256; every launch proven",
+			size: sha256.Size,
+			want: "replayed launch PCR 16 in bank sha256; logged registers outside the bank are unproven",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spanning := append([]MeasurementLogEntry(nil), log...)
+			for _, e := range log[:2] {
+				e.PCR, e.Bank = 17, tc.bank
+				if e.Kind == MeasurementLogAnchor {
+					e.Base = make([]byte, tc.size)
+				}
+				spanning = append(spanning, e)
+			}
+			spanning = chainedLog(t, spanning)
+			ev := w.hostEvidence(t, map[uint32][]byte{16: cumulative, 17: launched}, "launch-pair-17")
+			ev.PCRBank = "sha256"
+			ev.LaunchPCRs = []uint32{16}
+			ev.LaunchLog = spanning
+
+			host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+			if err != nil {
+				t.Fatalf("AppraiseHost: %v", err)
+			}
+			if !host.Verified {
+				t.Fatalf("appraisal did not verify: %+v", host.Failures)
+			}
+			// The basis is read from the result appraisal recorded, so a
+			// wrong selection handed to the scope would show here.
+			rec, found, err := results.Latest(w.ctx, w.tenant, w.ak.CertificatePEM())
+			if err != nil || !found {
+				t.Fatalf("Latest: found %v, err %v", found, err)
+			}
+			if got := launchLogCheck(t, rec.Result.Checks); got.Outcome != AppraisalPass || got.Reason != tc.want {
+				t.Fatalf("recorded launch-log check %+v, want pass with reason %q", got, tc.want)
+			}
+			// A partial replay proves no launches.
+			if tc.bank == ev.PCRBank && (host.LaunchEntries != nil || host.PolicyExceptions != nil) {
+				t.Fatalf("a partial replay yielded entries %+v, exceptions %+v", host.LaunchEntries, host.PolicyExceptions)
+			}
+		})
 	}
 }
 
@@ -336,5 +385,101 @@ func TestAppraiseQuote_TrustAnchorNamesTheVerifiedEndorsement(t *testing.T) {
 	}
 	if unanchored.TrustAnchor != "" {
 		t.Fatalf("an unverified certificate named trust anchor %q", unanchored.TrustAnchor)
+	}
+}
+
+// A launch register the quote does not cover, logged in another bank, is
+// missing evidence: the quote makes no claim about it, so the bank check
+// never calls it forged.
+func TestAppraiseHost_UnquotedLaunchRegisterInOtherBankIsAbsent(t *testing.T) {
+	w := newHostWorld(t)
+	log, _ := realLaunchLog(t)
+	other := append([]MeasurementLogEntry(nil), log...)
+	for i := range other {
+		other[i].Bank = "sha384"
+		if other[i].Kind == MeasurementLogAnchor {
+			other[i].Base = make([]byte, sha512.Size384)
+		}
+	}
+	other = chainedLog(t, other)
+	boot := bytes.Repeat([]byte{7}, sha256.Size)
+	w.putReferenceValues(t, "boot-7", map[uint32][]byte{7: boot})
+	ev := w.hostEvidence(t, map[uint32][]byte{7: boot}, "boot-7")
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+	ev.LaunchLog = other
+
+	assertHostLaunchLogAbsent(t, w, ev)
+}
+
+// Without a verified quote a present log is still judged on its chain: a
+// broken chain is forged, a sound one is absent.
+func TestAppraiseHost_BrokenChainWithoutVerifiedQuoteIsForged(t *testing.T) {
+	w := newHostWorld(t)
+	log, launched, _ := twoIdenticalLaunches(t)
+	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	if err := w.app.DeleteEndorsement(w.ctx, w.tenant, &DeleteEndorsementRequest{Name: "ak-ca"}); err != nil {
+		t.Fatalf("DeleteEndorsement: %v", err)
+	}
+	broken := append([]MeasurementLogEntry(nil), log...)
+	broken[1].TrustLabel = "someone-else"
+	if VerifyMeasurementLog(broken) == nil {
+		t.Fatal("fixture: editing an entry without re-chaining must break the chain")
+	}
+	ev := w.hostEvidence(t, map[uint32][]byte{16: launched}, "launch-pair")
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+
+	ev.LaunchLog = broken
+	host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+	if err != nil {
+		t.Fatalf("AppraiseHost: %v", err)
+	}
+	if host.Verified || !host.CryptographicFailure {
+		t.Fatalf("verified=%v cryptographic=%v, want a forged log: %+v", host.Verified, host.CryptographicFailure, host.Failures)
+	}
+	if f := failureOf(host, AppraisalCheckLaunchLog); f == nil || f.Outcome != string(AppraisalForged) {
+		t.Fatalf("launch-log failure %+v, want forged", f)
+	}
+
+	ev.LaunchLog = log
+	assertHostLaunchLogAbsent(t, w, ev)
+}
+
+// A PCR set no bank can hold ends the appraisal before the quote is read;
+// a submitted launch log is still judged on its chain, so a broken one is
+// named and a sound one is absent.
+func TestAppraiseHost_InvalidPCRSetStillJudgesTheLaunchLog(t *testing.T) {
+	w := newHostWorld(t)
+	log, launched, _ := twoIdenticalLaunches(t)
+	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
+	ev := w.hostEvidence(t, map[uint32][]byte{16: launched}, "launch-pair")
+	ev.PCRs = map[uint32][]byte{16: launched, maxQuotedPCRs: launched}
+	ev.PCRBank = "sha256"
+	ev.LaunchPCRs = []uint32{16}
+	broken := append([]MeasurementLogEntry(nil), log...)
+	broken[1].TrustLabel = "someone-else"
+
+	for _, tc := range []struct {
+		name string
+		log  []MeasurementLogEntry
+		want AppraisalOutcome
+	}{
+		{"BrokenChain", broken, AppraisalForged},
+		{"SoundChain", log, AppraisalAbsent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev.LaunchLog = tc.log
+			host, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+			if err != nil {
+				t.Fatalf("AppraiseHost: %v", err)
+			}
+			if host.Verified {
+				t.Fatalf("an invalid PCR set verified: %+v", host)
+			}
+			if f := failureOf(host, AppraisalCheckLaunchLog); f == nil || f.Outcome != string(tc.want) {
+				t.Fatalf("launch-log failure %+v, want %s", f, tc.want)
+			}
+		})
 	}
 }

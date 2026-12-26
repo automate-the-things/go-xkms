@@ -54,6 +54,7 @@ type XKMSServicer interface {
 	TPMPolicyServicer
 	SigningKeyServicer
 	TrustRootServicer
+	CryptoPolicyServicer
 	OIDCCredentialServicer
 	TenantServicer
 	CredentialManagementServicer
@@ -251,6 +252,16 @@ type CAServicer interface {
 	RevokeCertificate(ctx context.Context, req *RevokeCertificateRequest) (*RevokeCertificateResponse, error)
 	GenerateCRL(ctx context.Context, req *GenerateCRLRequest) (*GenerateCRLResponse, error)
 	IsRevoked(ctx context.Context, req *IsRevokedRequest) (*IsRevokedResponse, error)
+
+	// OfflineSigningRequests returns the signing requests of the children
+	// of an offline root still waiting for their certificate (SPEC row
+	// ca-continuity), gated on certs:read.
+	OfflineSigningRequests(ctx context.Context, req *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error)
+
+	// ImportIssuedCA stores one CA certificate the offline root signed for
+	// a waiting child, gated on certs:issue. The last import makes the CA
+	// work.
+	ImportIssuedCA(ctx context.Context, req *ImportIssuedCARequest) (*ImportIssuedCAResponse, error)
 }
 
 // TCGCAServicer handles TCG-specific Certificate Authority operations.
@@ -332,6 +343,13 @@ type TPMPolicyServicer interface {
 // is TrustRootService's: every transport calls through it unchanged.
 type TrustRootServicer interface {
 	TrustRootService
+}
+
+// CryptoPolicyServicer reads and writes the operator and tenant crypto
+// policies. Its method set is CryptoPolicyService's: every transport calls
+// through it unchanged.
+type CryptoPolicyServicer interface {
+	CryptoPolicyService
 }
 
 // EscrowServicer provides external key-escrow operations (pkg/escrow):

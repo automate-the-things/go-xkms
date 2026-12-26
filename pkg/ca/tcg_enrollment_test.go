@@ -50,7 +50,8 @@ var placeholderSignature = []byte{0xDE, 0xAD, 0xBE, 0xEF}
 func enrollmentTestCA(t *testing.T) *CA {
 	t.Helper()
 	ca := &CA{
-		revocations: make(map[string]*RevocationInfo),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	ca.initialized.Store(true)
 	return ca
@@ -60,7 +61,8 @@ func enrollmentTestCA(t *testing.T) *CA {
 func uninitializedEnrollmentTestCA(t *testing.T) *CA {
 	t.Helper()
 	ca := &CA{
-		revocations: make(map[string]*RevocationInfo),
+		unloggedIssuance: true,
+		revocations:      make(map[string]*RevocationInfo),
 	}
 	return ca
 }

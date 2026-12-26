@@ -96,19 +96,26 @@ type EndorseEABAuthorization struct {
 
 // EndorseEABValidator validates EAB authorization for endorse-01 challenges.
 type EndorseEABValidator struct {
-	eabDAO          qrdbsdk.GenericDAO[*entities.ExternalAccountBinding]
+	bindings        *bindingLookup
 	deviceIDMetaKey string
 	requireEAB      bool
 }
 
-// NewEndorseEABValidator creates a new validator for endorse-01 EAB authorization.
+// NewEndorseEABValidator creates a new validator for endorse-01 EAB
+// authorization over the shared binding store alone: a tenant key identifier
+// is not found.
 func NewEndorseEABValidator(
 	eabDAO qrdbsdk.GenericDAO[*entities.ExternalAccountBinding],
 	requireEAB bool,
 	deviceIDMetaKey string,
 ) *EndorseEABValidator {
+	return newEndorseValidator(sharedBindingLookup(eabDAO), requireEAB, deviceIDMetaKey)
+}
+
+// newEndorseValidator creates a validator that reads bindings through lookup.
+func newEndorseValidator(lookup *bindingLookup, requireEAB bool, deviceIDMetaKey string) *EndorseEABValidator {
 	return &EndorseEABValidator{
-		eabDAO:          eabDAO,
+		bindings:        lookup,
 		deviceIDMetaKey: deviceIDMetaKey,
 		requireEAB:      requireEAB,
 	}
@@ -171,9 +178,9 @@ func (v *EndorseEABValidator) ValidateEndorseAuthorization(
 	}
 
 	// Look up the full EAB binding by key identifier
-	binding, err := v.eabDAO.Get(ctx, entities.StringToEntityID(eabKID))
+	binding, err := v.bindings.get(ctx, eabKID)
 	if err != nil {
-		if qrdbsdk.IsDAONotFound(err) {
+		if errors.Is(err, errBindingNotFound) {
 			return nil, ErrEndorseEABNotFound
 		}
 		return nil, caerrors.StorageFailureError("failed to retrieve EAB binding: %v", err)
@@ -288,9 +295,9 @@ func (v *EndorseEABValidator) BoundTPMManufacturer(
 		return "", nil
 	}
 
-	binding, err := v.eabDAO.Get(ctx, entities.StringToEntityID(eabKID))
+	binding, err := v.bindings.get(ctx, eabKID)
 	if err != nil {
-		if qrdbsdk.IsDAONotFound(err) {
+		if errors.Is(err, errBindingNotFound) {
 			return "", ErrEndorseEABNotFound
 		}
 		return "", caerrors.StorageFailureError("failed to retrieve EAB binding: %v", err)
@@ -388,35 +395,45 @@ func deviceIDMatches(actual, expected string) bool {
 // NewEndorseVerifier returns the endorse-01 common.AttestingVerifier
 // (go-xkms#828, go-xkms#1392).
 //
-// endorse-01 attests nothing about the device. An EK is decrypt-only, the server
-// holds no proof that the account holds the key it asks to have certified, and
-// no exchange with the device takes place. What authorizes the request is the
-// account's External Account Binding, which ChallengeHandler validates before
-// this verifier runs and hands over as AttestationChallenge.AuthorizedIdentity.
-// The identity reported is that: the EK the EAB policy authorized, not the
-// identifier of the order being checked. ChallengeHandler then compares it with
-// the order's identifier, so an account bound to one EK cannot obtain a
+// The account's External Account Binding authorizes the request:
+// ChallengeHandler validates it before this verifier runs and hands over the
+// EK it is bound to as AttestationChallenge.AuthorizedIdentity. The device
+// then proves it holds that EK by EK credential activation (#2875): the
+// verifier refuses unless the payload carries the challengeId and the
+// activated secret of a challenge the CA built against that EK for the
+// account's tenant (beginEndorseActivation), and records the single-use token
+// the CA minted on the challenge for finalization to spend. The identity
+// reported is the authorized EK; ChallengeHandler then compares it with the
+// order's identifier, so an account bound to one EK cannot obtain a
 // certificate for another.
 //
 // With no authorized identity -- the verifier run by something other than
 // ChallengeHandler -- there is nothing to report and the challenge is refused
 // (ErrEndorseNoAuthorizedIdentity), never answered with the order's own
-// identifier.
-//
-// A MakeCredential proof of possession is not added: it needs the server to
-// reach the device (the order's identifier is an EK, not an address, so there
-// is nothing to dial; see go-xkms#828) or a second request on the challenge,
-// and either changes the protocol.
+// identifier. Without a completed activation it is refused
+// (ErrEndorseActivationRequired).
 func NewEndorseVerifier() common.AttestingVerifier {
 	return common.AttestingVerifierFunc(func(
 		_ *net.Resolver,
-		_ common.CertificateAuthority,
+		caHandle common.CertificateAuthority,
 		challenge common.AttestationChallenge,
 	) (*common.AttestedIdentity, error) {
 		if challenge.AuthorizedIdentity == "" {
 			return nil, ErrEndorseNoAuthorizedIdentity
 		}
-		return &common.AttestedIdentity{Identifier: challenge.AuthorizedIdentity}, nil
+		token, err := completeEndorseActivation(caHandle, challenge)
+		if err != nil {
+			return nil, err
+		}
+		return &common.AttestedIdentity{
+			Identifier: challenge.AuthorizedIdentity,
+			Attestation: &entities.DeviceAttestation{
+				Format:              common.ChallengeTypeEndorse01,
+				DeviceIdentityType:  challenge.IdentifierType,
+				DeviceIdentityValue: challenge.AuthorizedIdentity,
+				EKActivation:        token,
+			},
+		}, nil
 	})
 }
 

@@ -125,7 +125,8 @@ func NewHPKERecipient(priv *ecdh.PrivateKey) (*HPKERecipient, error) {
 
 // OpenRelease checks that rel is a release of keyID under the suite this
 // package opens and returns its key material in an enclave. The HPKE info
-// is recomputed from keyID, never taken from the response.
+// is recomputed from the suite, the attestation result and keyID, never
+// taken from the response.
 func (r *HPKERecipient) OpenRelease(keyID string, rel *keyrelease.Release) (enclave.ByteAccess, error) {
 	switch {
 	case rel == nil:
@@ -134,8 +135,13 @@ func (r *HPKERecipient) OpenRelease(keyID string, rel *keyrelease.Release) (encl
 		return nil, fmt.Errorf("%w: release of key %q, want %q", ErrInvalidRelease, rel.KeyID, keyID)
 	case rel.Suite != keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM:
 		return nil, fmt.Errorf("%w: suite %q", ErrInvalidRelease, rel.Suite)
+	case rel.ResultID == "":
+		return nil, fmt.Errorf("%w: release of key %q names no attestation result", ErrInvalidRelease, keyID)
 	}
-	info := keyrelease.Info(keyID)
+	info, err := keyrelease.Info(rel.Suite, rel.ResultID, keyID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidRelease, err)
+	}
 	if !bytes.Equal(rel.Info, info) {
 		return nil, fmt.Errorf("%w: info does not name key %q", ErrInvalidRelease, keyID)
 	}

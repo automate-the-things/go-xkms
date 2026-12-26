@@ -122,6 +122,9 @@ func compareInEnclave(
 	sealed *types.SealedData,
 	expected []byte,
 ) (bool, error) {
+	if enc == nil {
+		return false, &errs.Joined{Lead: ErrGuardEnclaveFailed, Cause: enclave.ErrEnclaveDestroyed}
+	}
 	matched := false
 
 	// Captured separately so the two failure classes stay distinguishable after
