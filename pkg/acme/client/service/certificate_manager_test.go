@@ -98,7 +98,7 @@ func TestCertificateManager_Show_NotFound(t *testing.T) {
 	cfg.Accounts["test-ca"] = validAccountConfig()
 
 	cm := testCertificateManager(cfg)
-	info, err := cm.Show("nonexistent")
+	info, err := cm.Show(context.Background(), "nonexistent")
 
 	assert.Nil(t, info)
 	require.Error(t, err)
@@ -334,7 +334,7 @@ func TestCertificateManager_Request_Success(t *testing.T) {
 	assert.NotEmpty(t, result.CertPEM)
 	assert.NotEmpty(t, result.KeyPEM)
 
-	info, err := cm.Show("web")
+	info, err := cm.Show(context.Background(), "web")
 	require.NoError(t, err)
 	assert.Equal(t, result.Certificate, info.Certificate)
 	assert.Nil(t, info.DeployedAt, "no Deploy config on the spec means Request must not deploy")
@@ -378,7 +378,7 @@ func TestCertificateManager_Revoke_Success(t *testing.T) {
 	// pre-issuance case: it does not distinguish "never issued" from
 	// "issued, then revoked" the way Revoke/Deploy do against
 	// cm.config.Certificates.
-	_, err = cm.Show("web")
+	_, err = cm.Show(context.Background(), "web")
 	require.Error(t, err)
 	var notFound ErrCertSpecNotFound
 	require.ErrorAs(t, err, &notFound)
