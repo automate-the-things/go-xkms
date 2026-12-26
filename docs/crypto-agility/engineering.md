@@ -45,6 +45,7 @@ A default is what is used when neither side states a preference and policy allow
 | Evidence binding digest | hash | `ReleaseChallengeResponse.BindingHash`; the digest input names it | `SHA-512` |
 | Measurement log digests | hash | each log entry and the log header | `SHA-384`, or the bank the launch register provides |
 | Image layer key wrap (`image-key-wrap`) | key wrap, or a key-encapsulation suite | the ocicrypt key-provider annotation | `AES_256_KWP` under the tenant image key |
+| OpenTofu state and plan data key (`state-key-provider`) | data key algorithm | the key provider's metadata (`data_key`) | `AES-256-GCM`, wrapped under the tenant state key |
 | Image layer cipher | AEAD or the ocicrypt layer cipher | the layer's ocicrypt annotation | the ocicrypt default cipher, with an AEAD of the registry where the format allows one |
 | Signed documents: descriptors, policy documents, seeds, capability and usage records, reference values, release statements | signature algorithm (or a hybrid pair) | inside the signed payload and on each signature (section 5) | `ECDSA-SHA384` on `P-384` |
 | Unit and node certificates | key algorithm and curve; the issuer's signature algorithm | the certificate | subject key `ECDSA` on `P-256`; issuer signature as the tenant CA's key gives |
