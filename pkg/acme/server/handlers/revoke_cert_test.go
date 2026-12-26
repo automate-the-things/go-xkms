@@ -17,20 +17,36 @@ package handlers
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/json"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+	"github.com/gorilla/mux"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/server"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/server/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -917,6 +933,436 @@ func TestRevokeCertHandler_HashCollisionRefuses(t *testing.T) {
 	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
 	assert.False(t, mockCA.revokeCertCalled, "CA RevokeCert must never be called on a storage row collision")
 	assert.NotEqual(t, common.StatusRevoked, otherCert.Status, "the other certificate must never be revoked either")
+}
+
+// revocationJWS describes one request to /revoke-cert for the tests of the
+// certificate-key path (RFC 8555 Section 7.6), which must be able to send
+// header combinations and key types createJWSRequest cannot.
+type revocationJWS struct {
+	algorithm jose.SignatureAlgorithm
+	key       crypto.Signer
+	noJWK     bool   // leave the "jwk" header out
+	headerJWK any    // sent as "jwk" in place of the signing key's public part
+	kid       string // sent as "kid" when not empty
+	url       string // the "url" header; the request always goes to /revoke-cert
+	nonce     string // a fresh one when empty
+	payload   RevokeCertRequest
+}
+
+// request signs the described JWS and wraps it in a POST to /revoke-cert.
+func (j revocationJWS) request(t *testing.T, service *RestService) *http.Request {
+	t.Helper()
+
+	target := service.baseRESTURI + "/acme/revoke-cert"
+	if j.url == "" {
+		j.url = target
+	}
+	if j.nonce == "" {
+		nonce, err := service.GetNonceService().Generate()
+		require.NoError(t, err)
+		j.nonce = nonce
+	}
+
+	opts := &jose.SignerOptions{
+		NonceSource:  &staticNonceSource{nonce: j.nonce},
+		EmbedJWK:     !j.noJWK && j.headerJWK == nil,
+		ExtraHeaders: map[jose.HeaderKey]any{"url": j.url},
+	}
+	if j.headerJWK != nil {
+		opts.ExtraHeaders["jwk"] = j.headerJWK
+	}
+	if j.kid != "" {
+		opts.ExtraHeaders["kid"] = j.kid
+	}
+	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: j.algorithm, Key: j.key}, opts)
+	require.NoError(t, err)
+
+	payload, err := json.Marshal(j.payload)
+	require.NoError(t, err)
+	jws, err := signer.Sign(payload)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, target, strings.NewReader(jws.FullSerialize()))
+	req.Header.Set("Content-Type", "application/jose+json")
+	return req
+}
+
+// selfSignedCertificate creates a certificate for key that names no
+// identifier, so no account could ever be authorized to revoke it.
+func selfSignedCertificate(t *testing.T, key crypto.Signer, serial *big.Int) *x509.Certificate {
+	t.Helper()
+
+	template := &x509.Certificate{
+		SerialNumber:          serial,
+		NotBefore:             time.Now(),
+		NotAfter:              time.Now().Add(24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
+
+// storeCertificateForKey saves the record of a certificate issued for key.
+func storeCertificateForKey(t *testing.T, service *RestService, key crypto.Signer) (*entities.ACMECertificate, *x509.Certificate) {
+	t.Helper()
+
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	require.NoError(t, err)
+	cert := selfSignedCertificate(t, key, serial)
+
+	certificateDAO, err := service.storageFactory.CertificateDAO()
+	require.NoError(t, err)
+	record := &entities.ACMECertificate{
+		Serial:    serial.Text(16),
+		PEM:       string(encodeCertificatePEM(cert.Raw)),
+		IssuedAt:  time.Now(),
+		Status:    common.StatusValid,
+		ExpiresAt: cert.NotAfter,
+	}
+	require.NoError(t, certificateDAO.Save(context.Background(), record))
+	return record, cert
+}
+
+// revokePayload asks for the revocation of cert with a reason that is not the
+// zero value, so a lost reason shows.
+func revokePayload(cert *x509.Certificate) RevokeCertRequest {
+	return RevokeCertRequest{
+		Certificate: base64.RawURLEncoding.EncodeToString(cert.Raw),
+		Reason:      RevocationReasonSuperseded,
+	}
+}
+
+// requireCertificateStatus checks the status stored for record.
+func requireCertificateStatus(t *testing.T, service *RestService, record *entities.ACMECertificate, want string) {
+	t.Helper()
+
+	certificateDAO, err := service.storageFactory.CertificateDAO()
+	require.NoError(t, err)
+	stored, err := certificateDAO.Get(context.Background(), record.EntityID())
+	require.NoError(t, err)
+	require.Equal(t, want, stored.Status)
+}
+
+// TestRevokeCertHandler_CertificateKey proves RFC 8555 Section 7.6: a request
+// signed by the certificate's own key, carrying it as "jwk", revokes the
+// certificate without an account and without authorizations.
+func TestRevokeCertHandler_CertificateKey(t *testing.T) {
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	_, ed25519Key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name      string
+		algorithm jose.SignatureAlgorithm
+		key       crypto.Signer
+	}{
+		{"ECDSA", jose.ES256, ecdsaKey},
+		{"RSA", jose.RS256, rsaKey},
+		{"Ed25519", jose.EdDSA, ed25519Key},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service, _, cleanup := setupTestService(t)
+			defer cleanup()
+			mockCA := &mockRevokeCA{}
+			service.ca = mockCA
+			record, cert := storeCertificateForKey(t, service, tt.key)
+			before := testutil.ToFloat64(metrics.GetCertificatesRevokedTotal())
+
+			req := revocationJWS{algorithm: tt.algorithm, key: tt.key, payload: revokePayload(cert)}.request(t, service)
+			resp := httptest.NewRecorder()
+			service.RevokeCertHandler(resp, req)
+
+			require.Equal(t, http.StatusOK, resp.Code, "body: %s", resp.Body.String())
+			require.True(t, mockCA.revokeCertCalled)
+			assert.Equal(t, cert.Raw, mockCA.revokeCertCert.Raw)
+			assert.Equal(t, RevocationReasonSuperseded, mockCA.revokeCertOpts.Reason)
+			requireCertificateStatus(t, service, record, common.StatusRevoked)
+			assert.Equal(t, before+1, testutil.ToFloat64(metrics.GetCertificatesRevokedTotal()))
+		})
+	}
+}
+
+// TestRevokeCertHandler_CertificateKeyThroughRouter sends the request through
+// the middleware the ACME listeners mount in front of the handler: the tenant
+// middleware must leave the body and the nonce of a kid-less request alone.
+func TestRevokeCertHandler_CertificateKeyThroughRouter(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	router := mux.NewRouter()
+	acmeRouter := router.PathPrefix("/acme").Subrouter()
+	metrics.Mount(acmeRouter)
+	acmeRouter.Use(server.RequestBodyMiddleware)
+	acmeRouter.Use(service.TenantAuthMiddleware)
+	acmeRouter.HandleFunc("/revoke-cert", service.RevokeCertHandler).Methods(http.MethodPost)
+
+	key := generateTestKey(t)
+	record, cert := storeCertificateForKey(t, service, key.PrivateKey)
+
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, revocationJWS{
+		algorithm: jose.ES256, key: key.PrivateKey, payload: revokePayload(cert),
+	}.request(t, service))
+
+	require.Equal(t, http.StatusOK, resp.Code, "body: %s", resp.Body.String())
+	requireCertificateStatus(t, service, record, common.StatusRevoked)
+}
+
+// TestRevokeCertHandler_CertificateKeyRefusals covers every request on the
+// certificate-key path that must not revoke anything.
+func TestRevokeCertHandler_CertificateKeyRefusals(t *testing.T) {
+	certKey := generateTestKey(t).PrivateKey
+	otherKey := generateTestKey(t).PrivateKey
+
+	tests := []struct {
+		name       string
+		build      func(t *testing.T, service *RestService, cert *x509.Certificate) revocationJWS
+		wantType   string
+		wantStatus int
+	}{
+		{
+			name: "account key sent as jwk",
+			build: func(t *testing.T, service *RestService, cert *x509.Certificate) revocationJWS {
+				accountKey := generateTestKey(t)
+				createTestAccount(t, service, accountKey)
+				return revocationJWS{key: accountKey.PrivateKey, payload: revokePayload(cert)}
+			},
+			wantType:   common.ErrTypeUnauthorized,
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name: "forged certificate signed with its own key",
+			build: func(t *testing.T, _ *RestService, cert *x509.Certificate) revocationJWS {
+				forged := selfSignedCertificate(t, otherKey, cert.SerialNumber)
+				return revocationJWS{key: otherKey, payload: revokePayload(forged)}
+			},
+			wantType:   common.ErrTypeUnauthorized,
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name: "forged certificate signed with the stored certificate's key",
+			build: func(t *testing.T, _ *RestService, cert *x509.Certificate) revocationJWS {
+				forged := selfSignedCertificate(t, otherKey, cert.SerialNumber)
+				return revocationJWS{key: certKey, payload: revokePayload(forged)}
+			},
+			wantType:   common.ErrTypeUnauthorized,
+			wantStatus: http.StatusUnauthorized,
+		},
+		{
+			name: "signature by another key than the jwk",
+			build: func(_ *testing.T, _ *RestService, cert *x509.Certificate) revocationJWS {
+				return revocationJWS{
+					key:       otherKey,
+					headerJWK: jose.JSONWebKey{Key: certKey.Public()},
+					payload:   revokePayload(cert),
+				}
+			},
+			wantType:   common.ErrTypeMalformedError,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "private jwk",
+			build: func(_ *testing.T, _ *RestService, cert *x509.Certificate) revocationJWS {
+				return revocationJWS{
+					key:       certKey,
+					headerJWK: jose.JSONWebKey{Key: certKey},
+					payload:   revokePayload(cert),
+				}
+			},
+			wantType:   common.ErrTypeMalformedError,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "symmetric jwk",
+			build: func(_ *testing.T, _ *RestService, cert *x509.Certificate) revocationJWS {
+				return revocationJWS{
+					key:       certKey,
+					headerJWK: jose.JSONWebKey{Key: []byte("shared secret")},
+					payload:   revokePayload(cert),
+				}
+			},
+			wantType:   common.ErrTypeMalformedError,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "used nonce",
+			build: func(t *testing.T, service *RestService, cert *x509.Certificate) revocationJWS {
+				nonce, err := service.GetNonceService().Generate()
+				require.NoError(t, err)
+				require.NoError(t, service.redeemNonce(nonce))
+				return revocationJWS{key: certKey, nonce: nonce, payload: revokePayload(cert)}
+			},
+			wantType:   common.ErrTypeBadNonce,
+			wantStatus: http.StatusBadRequest,
+		},
+		{
+			name: "url of another endpoint",
+			build: func(_ *testing.T, service *RestService, cert *x509.Certificate) revocationJWS {
+				return revocationJWS{
+					key:     certKey,
+					url:     service.baseRESTURI + "/acme/new-account",
+					payload: revokePayload(cert),
+				}
+			},
+			wantType:   common.ErrTypeMalformedError,
+			wantStatus: http.StatusBadRequest,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service, _, cleanup := setupTestService(t)
+			defer cleanup()
+			mockCA := &mockRevokeCA{}
+			service.ca = mockCA
+			record, cert := storeCertificateForKey(t, service, certKey)
+
+			jws := tt.build(t, service, cert)
+			jws.algorithm = jose.ES256
+			resp := httptest.NewRecorder()
+			service.RevokeCertHandler(resp, jws.request(t, service))
+
+			assertErrorType(t, resp, tt.wantType, tt.wantStatus)
+			assert.False(t, mockCA.revokeCertCalled, "a refused request must not reach the CA")
+			requireCertificateStatus(t, service, record, common.StatusValid)
+		})
+	}
+}
+
+// TestRevokeCertHandler_AmbiguousKeyHeader proves that a request naming its
+// key twice, or not at all, is refused before its nonce is taken.
+func TestRevokeCertHandler_AmbiguousKeyHeader(t *testing.T) {
+	for _, both := range []bool{true, false} {
+		t.Run(fmt.Sprintf("both=%t", both), func(t *testing.T) {
+			service, _, cleanup := setupTestService(t)
+			defer cleanup()
+			key := generateTestKey(t)
+			account := createTestAccount(t, service, key)
+			record, cert := storeCertificateForKey(t, service, key.PrivateKey)
+			nonce, err := service.GetNonceService().Generate()
+			require.NoError(t, err)
+
+			jws := revocationJWS{
+				algorithm: jose.ES256, key: key.PrivateKey, noJWK: !both, nonce: nonce, payload: revokePayload(cert),
+			}
+			if both {
+				jws.kid = account.URL
+			}
+			resp := httptest.NewRecorder()
+			service.RevokeCertHandler(resp, jws.request(t, service))
+
+			assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+			requireCertificateStatus(t, service, record, common.StatusValid)
+			assert.NoError(t, service.redeemNonce(nonce), "the refused request must not take the nonce")
+		})
+	}
+}
+
+// TestRevokeCertHandler_CertificateKeyAudit proves that the trail tells a
+// revocation by the certificate's key from one by an account, and records a
+// refused key.
+func TestRevokeCertHandler_CertificateKeyAudit(t *testing.T) {
+	trail := newAuditTrail(t, config.ACMEAuditConfig{})
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+	service.SetAuditLogger(trail.logger)
+
+	key := generateTestKey(t)
+	otherKey := generateTestKey(t)
+	_, cert := storeCertificateForKey(t, service, key.PrivateKey)
+
+	resp := httptest.NewRecorder()
+	service.RevokeCertHandler(resp, revocationJWS{
+		algorithm: jose.ES256, key: otherKey.PrivateKey, payload: revokePayload(cert),
+	}.request(t, service))
+	require.Equal(t, http.StatusUnauthorized, resp.Code)
+
+	refusals := trail.expectEvents(t, "event_type="+string(audit.EventAuthorizationFailed), 1)
+	require.Len(t, refusals.Items, 1)
+	refused := refusals.Items[0]
+	assert.Equal(t, "jwk:"+auditKeyFingerprint(otherKey.PublicKey), refused.Actor)
+	assert.Equal(t, "certificate:"+cert.SerialNumber.String(), refused.Resource)
+	assert.Equal(t, "revoke", refused.Action)
+	assert.Equal(t, audit.ResultFailure, refused.Result)
+	assert.Equal(t, cert.SerialNumber.String(), refused.Details["serial_number"])
+	assert.Equal(t, "request key is not the certificate's key", refused.Details["unauthorized_kind"])
+	trail.expectEvents(t, "event_type="+string(audit.EventCertificateRevoked), 0)
+
+	resp = httptest.NewRecorder()
+	service.RevokeCertHandler(resp, revocationJWS{
+		algorithm: jose.ES256, key: key.PrivateKey, payload: revokePayload(cert),
+	}.request(t, service))
+	require.Equal(t, http.StatusOK, resp.Code, "body: %s", resp.Body.String())
+
+	revocations := trail.expectEvents(t, "event_type="+string(audit.EventCertificateRevoked), 1)
+	require.Len(t, revocations.Items, 1)
+	revoked := revocations.Items[0]
+	assert.Equal(t, "jwk:"+auditKeyFingerprint(key.PublicKey), revoked.Actor)
+	assert.Equal(t, "certificate:"+cert.SerialNumber.String(), revoked.Resource)
+	assert.Equal(t, "revoke", revoked.Action)
+	assert.Equal(t, audit.ResultSuccess, revoked.Result)
+	assert.Equal(t, cert.SerialNumber.String(), revoked.Details["serial_number"])
+	assert.EqualValues(t, RevocationReasonSuperseded, revoked.Details["reason_code"])
+	assert.Equal(t, "certificate key", revoked.Details["signed_by"])
+
+	// No account took part, so the trail must not name one.
+	written, err := os.ReadFile(trail.logPath)
+	require.NoError(t, err)
+	assert.NotContains(t, string(written), "account:")
+}
+
+// TestRevokeCertHandler_CertificateKeyAuditFailure proves that a refusal on
+// the certificate-key path is not answered as an ordinary one when its audit
+// record cannot be written.
+func TestRevokeCertHandler_CertificateKeyAuditFailure(t *testing.T) {
+	trail := newAuditTrail(t, config.ACMEAuditConfig{})
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+	service.SetAuditLogger(trail.logger)
+	require.NoError(t, trail.logger.Close())
+
+	key := generateTestKey(t)
+	record, cert := storeCertificateForKey(t, service, key.PrivateKey)
+	usedNonce, err := service.GetNonceService().Generate()
+	require.NoError(t, err)
+	require.NoError(t, service.redeemNonce(usedNonce))
+
+	for name, jws := range map[string]revocationJWS{
+		"another key": {key: generateTestKey(t).PrivateKey},
+		"used nonce":  {key: key.PrivateKey, nonce: usedNonce},
+	} {
+		t.Run(name, func(t *testing.T) {
+			jws.algorithm = jose.ES256
+			jws.payload = revokePayload(cert)
+			resp := httptest.NewRecorder()
+			service.RevokeCertHandler(resp, jws.request(t, service))
+
+			assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+			requireCertificateStatus(t, service, record, common.StatusValid)
+		})
+	}
+}
+
+// TestIsCertificateKey covers the key types go-jose already refuses in a
+// protected header, so the comparison does not depend on that refusal.
+func TestIsCertificateKey(t *testing.T) {
+	key := generateTestKey(t)
+	cert := &x509.Certificate{PublicKey: key.PublicKey}
+
+	assert.True(t, isCertificateKey(&jose.JSONWebKey{Key: key.PublicKey}, cert))
+	assert.False(t, isCertificateKey(&jose.JSONWebKey{Key: generateTestKey(t).PublicKey}, cert), "another key")
+	assert.False(t, isCertificateKey(&jose.JSONWebKey{Key: key.PrivateKey}, cert), "private key")
+	assert.False(t, isCertificateKey(&jose.JSONWebKey{Key: []byte("shared secret")}, cert), "symmetric key")
+	assert.False(t, isCertificateKey(&jose.JSONWebKey{}, cert), "no key")
+	assert.False(t, isCertificateKey(&jose.JSONWebKey{Key: key.PublicKey}, &x509.Certificate{PublicKey: struct{}{}}),
+		"certificate key without Equal")
 }
 
 // Helper function to convert reason code to string for test names
