@@ -1,4 +1,4 @@
-// Run: node --test packages/admin/test/ (npm -w packages/admin test).
+// Run: npm test in packages/admin, node --test test/*.test.ts (make test-web).
 //
 // A failed or superseded detail lookup never shows another order (#3137).
 import { test } from 'node:test';
