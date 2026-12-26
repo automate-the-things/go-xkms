@@ -32,6 +32,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -308,11 +309,16 @@ func assertNoEABKey(t *testing.T, text, configured string, key []byte) {
 	if len(key) == 0 {
 		return
 	}
+	// A []byte logged with %v or slog.Any prints as decimal numbers.
+	decimal := make([]string, len(key))
+	for i, b := range key {
+		decimal[i] = strconv.Itoa(int(b))
+	}
 	for form, value := range map[string]string{
 		"raw":     string(key),
 		"hex":     hex.EncodeToString(key),
 		"base64":  base64.RawStdEncoding.EncodeToString(key),
-		"decimal": strings.Trim(fmt.Sprint(key), "[]"),
+		"decimal": strings.Join(decimal, " "),
 	} {
 		if strings.Contains(text, value) {
 			t.Fatalf("the output holds the decoded key (%s)", form)
