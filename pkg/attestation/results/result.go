@@ -14,6 +14,7 @@
 package results
 
 import (
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -68,6 +69,9 @@ type Basis struct {
 	IMAPolicyExceptions []string                   `json:"ima_policy_exceptions,omitempty"`
 	// Stages are the layer's stage claims, when a stage table named any.
 	Stages appraisal.StageList `json:"stages,omitempty"`
+	// UEFI are the layer's claims of a PC or UEFI platform's log, which
+	// need no stage table.
+	UEFI appraisal.StageList `json:"uefi,omitempty"`
 	// HostAppraisal is the identifier of the host's appraisal a vm layer
 	// result rests on.
 	HostAppraisal string `json:"host-appraisal,omitempty"`
@@ -162,7 +166,7 @@ func checkLayer(name string) Layer {
 func judge(checks []appraisal.AppraisalCheck, names ...string) Value {
 	worst := ValueNoClaim
 	for _, c := range checks {
-		if !contains(names, c.Name) {
+		if !slices.Contains(names, c.Name) {
 			continue
 		}
 		v, ok := outcomeValues[c.Outcome]
@@ -174,15 +178,6 @@ func judge(checks []appraisal.AppraisalCheck, names ...string) Value {
 		}
 	}
 	return worst
-}
-
-func contains(names []string, name string) bool {
-	for _, n := range names {
-		if n == name {
-			return true
-		}
-	}
-	return false
 }
 
 func classOf(ar *appraisal.AttestationResult) string {
@@ -223,14 +218,16 @@ func layerResults(ar *appraisal.AttestationResult) []Result {
 	if checks := layerChecks(ar, LayerBoot); len(checks) > 0 {
 		// The firmware stages rest on the boot layer's evidence, so they
 		// have a result of their own only when the appraisal made them:
-		// an appraisal without stage claims keeps its two results. Their
+		// an appraisal without firmware claims keeps its two results. Their
 		// basis is the quote, the event log and the baseline: a container
 		// launch log judges what ran after the firmware, so its failure
 		// stays in the boot result.
-		if len(ar.FirmwareStages) > 0 {
-			out = append(out, measuredResult(ar, LayerFirmware, class, firmwareChecks(checks), ar.FirmwareStages))
+		// The claims of a PC or UEFI log are firmware claims too, with or
+		// without a stage table.
+		if len(ar.FirmwareStages) > 0 || len(ar.UEFIFirmware) > 0 {
+			out = append(out, measuredResult(ar, LayerFirmware, class, firmwareChecks(checks), ar.FirmwareStages, ar.UEFIFirmware))
 		}
-		out = append(out, measuredResult(ar, LayerBoot, class, checks, ar.BootStages))
+		out = append(out, measuredResult(ar, LayerBoot, class, checks, ar.BootStages, ar.UEFIBoot))
 	}
 	if ar.IMAMeasurements != nil {
 		// A list was supplied: its os result is issued whatever the list
@@ -271,9 +268,10 @@ func firmwareChecks(checks []appraisal.AppraisalCheck) []appraisal.AppraisalChec
 }
 
 // measuredResult is the result of a measured layer: the quote, the event
-// log and the baseline, with the layer's stage claims. A stage that is
-// unlisted or absent keeps the layer's executables from affirming.
-func measuredResult(ar *appraisal.AttestationResult, layer Layer, class string, checks []appraisal.AppraisalCheck, stages appraisal.StageList) Result {
+// log and the baseline, with the layer's stage claims and its PC and UEFI
+// claims. A stage that is unlisted or absent, or an event that is
+// unclassified, keeps the layer's executables from affirming.
+func measuredResult(ar *appraisal.AttestationResult, layer Layer, class string, checks []appraisal.AppraisalCheck, stages, uefi appraisal.StageList) Result {
 	judged := layerBaseline(ar, checks, stages)
 	v := TrustVector{
 		InstanceIdentity: judge(judged, appraisal.AppraisalCheckQuote),
@@ -282,14 +280,14 @@ func measuredResult(ar *appraisal.AttestationResult, layer Layer, class string, 
 			appraisal.AppraisalCheckIMALog),
 		Configuration: judge(judged, appraisal.AppraisalCheckBaseline),
 	}
-	if !stages.Affirms() && v.Executables == ValueAffirming {
+	if (!stages.Affirms() || !uefi.Affirms()) && v.Executables == ValueAffirming {
 		v.Executables = ValueWarning
 	}
 	return Result{
 		Layer: layer, Class: class, TrustVector: v, Status: v.Status(), RootClass: ar.RootClass,
 		Basis: Basis{
 			Checks: checks, ReferenceValues: ar.ReferenceValues, ManifestID: ar.ManifestID,
-			Signer: ar.Signer, BaselineSource: ar.BaselineSource, Stages: stages,
+			Signer: ar.Signer, BaselineSource: ar.BaselineSource, Stages: stages, UEFI: uefi,
 		},
 	}
 }

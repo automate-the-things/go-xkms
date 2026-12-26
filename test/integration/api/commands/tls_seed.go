@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -20,6 +22,10 @@ const (
 	// its issuing CA the runner seeds for the TLS cells.
 	matrixTLSLeafFile = "tls-leaf.pem"
 	matrixTLSCAFile   = "tls-ca.pem"
+
+	// matrixTLSPeerCSRFile is the certificate request the runner seeds for
+	// the ca sign-csr cell of the tls-peer profile.
+	matrixTLSPeerCSRFile = "tls-peer.csr"
 
 	// matrixTLSKey is the key ID the TLS cells store the seeded certificate
 	// and chain under; uniqueKeyIDs gives every run its own.
@@ -150,6 +156,75 @@ func VerifyTLSGetOutput(workDir, stdout string) error {
 		if !strings.Contains(stdout, strings.TrimSpace(string(want))) {
 			return fmt.Errorf("tls get output lacks the seeded %s", f)
 		}
+	}
+	return nil
+}
+
+// seedTLSPeerCSR writes a certificate request on a fresh P-256 key into
+// workDir, as PEM. Its common name is random: the CA refuses to issue the
+// same name twice, and every transport signs its own request.
+func seedTLSPeerCSR(workDir string) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return fmt.Errorf("tls-peer key: %w", err)
+	}
+	suffix := make([]byte, 8)
+	if _, err := rand.Read(suffix); err != nil {
+		return err
+	}
+	name := fmt.Sprintf("it-matrix-peer-%x.example", suffix)
+	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{
+		Subject:  pkix.Name{CommonName: name},
+		DNSNames: []string{name},
+	}, key)
+	if err != nil {
+		return fmt.Errorf("tls-peer request: %w", err)
+	}
+	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der})
+	if err := os.WriteFile(filepath.Join(workDir, matrixTLSPeerCSRFile), data, 0o600); err != nil {
+		return fmt.Errorf("write %s: %w", matrixTLSPeerCSRFile, err)
+	}
+	return nil
+}
+
+// verifyTLSPeerCertificate checks that ca sign-csr printed a certificate for
+// the seeded request's key, issued under the tls-peer profile: exactly server
+// and client authentication, and no CA. The default profile issues the same
+// two extended usages; on an EC key only tls-peer adds key encipherment.
+func verifyTLSPeerCertificate(workDir, stdout string) error {
+	data, err := os.ReadFile(filepath.Join(workDir, matrixTLSPeerCSRFile))
+	if err != nil {
+		return fmt.Errorf("read seeded %s: %w", matrixTLSPeerCSRFile, err)
+	}
+	csrBlock, _ := pem.Decode(data)
+	if csrBlock == nil {
+		return fmt.Errorf("seeded %s is not PEM", matrixTLSPeerCSRFile)
+	}
+	csr, err := x509.ParseCertificateRequest(csrBlock.Bytes)
+	if err != nil {
+		return fmt.Errorf("parse seeded %s: %w", matrixTLSPeerCSRFile, err)
+	}
+	block, _ := pem.Decode([]byte(stdout))
+	if block == nil || block.Type != "CERTIFICATE" {
+		return fmt.Errorf("sign-csr output carries no PEM certificate")
+	}
+	cert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return fmt.Errorf("parse signed certificate: %w", err)
+	}
+	if !bytes.Equal(cert.RawSubjectPublicKeyInfo, csr.RawSubjectPublicKeyInfo) {
+		return fmt.Errorf("the certificate is not for the seeded request's key")
+	}
+	if len(cert.ExtKeyUsage) != 2 || len(cert.UnknownExtKeyUsage) != 0 ||
+		!slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageServerAuth) ||
+		!slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageClientAuth) {
+		return fmt.Errorf("extended key usage %v %v, want exactly server and client authentication", cert.ExtKeyUsage, cert.UnknownExtKeyUsage)
+	}
+	if want := x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment; cert.KeyUsage != want {
+		return fmt.Errorf("key usage %b, want the tls-peer profile's %b", cert.KeyUsage, want)
+	}
+	if !cert.BasicConstraintsValid || cert.IsCA {
+		return fmt.Errorf("basic constraints present %t with CA %t, want present and no CA", cert.BasicConstraintsValid, cert.IsCA)
 	}
 	return nil
 }

@@ -24,6 +24,7 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-enclave"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
@@ -59,30 +60,17 @@ var (
 	ErrKeyManagerUserPINNotSet = errors.New("authenticator: user PIN not set")
 )
 
-// UMK derivation constants for Argon2id.
-// These parameters provide strong security for deriving UMK from user PIN hash.
-const (
-	// umkDerivedKeySize is the size of the User Master Key (32 bytes for AES-256).
-	umkDerivedKeySize = 32
-
-	// umkIterations is the Argon2id time parameter for UMK derivation.
-	umkIterations = 3
-
-	// umkMemory is the Argon2id memory parameter in KiB (64 MiB).
-	umkMemory = 64 * 1024
-
-	// umkParallelism is the Argon2id parallelism parameter.
-	umkParallelism = 4
-
-	// umkSaltSize is the size of the UMK derivation salt.
-	umkSaltSize = 32
-)
+// umkSaltSize is the size of the salt GetUMKSalt derives when no salt is stored.
+const umkSaltSize = 32
 
 // KeyManager provides centralized key management for the authenticator.
 // It handles the full key hierarchy:
 //
-//	SO PIN -> Argon2id -> SMK -> Unwraps AK -> Unwraps AttestKey, CMK
-//	User PIN -> Argon2id -> UMK -> Unwraps CMK -> Unwraps CredentialKeys
+//	SO PIN -> password hash -> SMK -> Unwraps AK -> Unwraps AttestKey, CMK
+//	User PIN -> password hash -> UMK -> Unwraps CMK -> Unwraps CredentialKeys
+//
+// The password hash is Argon2id outside FIPS mode and PBKDF2 inside it. The
+// state stores a record of each derivation that names the one that was used.
 //
 // The CMK (Credential Master Key) is dual-wrapped:
 //   - Once by UMK (for user access to credentials)
@@ -129,7 +117,7 @@ type KeyManager struct {
 	// unlockSource tracks how the manager was unlocked
 	unlockSource unlockSource
 
-	// umkSalt is the salt used for UMK derivation from PIN hash
+	// umkSalt is the salt SetUMKSalt chose for the next UMK record
 	umkSalt []byte
 }
 
@@ -255,17 +243,35 @@ func adoptProtected(dst **secure.Buffer, buf *secure.Buffer) {
 // key is nil, ErrKeyManagerProtectedMemory (wrapped) when the protected
 // allocation fails, and the KeyWrapper errors otherwise.
 func unwrapIntoProtected(key *secure.Buffer, wrapped []byte) (*secure.Buffer, error) {
+	wrapper, err := keyWrapperFor(key)
+	if err != nil {
+		return nil, err
+	}
+	return unwrapWith(wrapper, wrapped)
+}
+
+// unwrapWithPINRecord is unwrapIntoProtected for data wrapped under a key that
+// was derived from a PIN as params names it.
+func unwrapWithPINRecord(key *secure.Buffer, params *kdf.PasswordKeyParams, wrapped []byte) (*secure.Buffer, error) {
+	var wrapper *AESGCMKeyWrapper
+	if err := withKeyBytes(key, func(b []byte) (err error) {
+		wrapper, err = newPINKeyWrapper(b, params)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	return unwrapWith(wrapper, wrapped)
+}
+
+// unwrapWith decrypts wrapped with wrapper into a protected buffer of its own.
+// The caller must hold no borrow.
+func unwrapWith(wrapper *AESGCMKeyWrapper, wrapped []byte) (*secure.Buffer, error) {
 	plainLen, err := aesGCMUnwrappedLen(wrapped)
 	if err != nil {
 		return nil, err
 	}
 	if plainLen == 0 {
 		return nil, ErrInvalidWrappedData
-	}
-
-	wrapper, err := keyWrapperFor(key)
-	if err != nil {
-		return nil, err
 	}
 
 	dst, err := secure.NewBuffer(plainLen)
@@ -416,7 +422,7 @@ func (km *KeyManager) UnlockWithSOPIN(pin string) error {
 
 	// Unwrap AK using SMK, directly into protected memory: the plaintext
 	// never touches the ordinary Go heap (go-xkms#291).
-	akBuf, unwrapErr := unwrapIntoProtected(km.smk, km.state.WrappedAK)
+	akBuf, unwrapErr := unwrapWithPINRecord(km.smk, manager.derivation, km.state.WrappedAK)
 	if unwrapErr != nil {
 		km.clearKeyMaterial()
 		if errors.Is(unwrapErr, ErrKeyManagerProtectedMemory) {
@@ -480,26 +486,38 @@ func (km *KeyManager) UnlockWithSOPIN(pin string) error {
 }
 
 // UnlockWithUserPIN unlocks the key manager using the User PIN hash.
-// This derives UMK from the PIN hash using Argon2id, then uses UMK to unwrap
-// the user copy of CMK.
+// This derives UMK from the PIN hash as the stored record of the user PIN names
+// it, then uses UMK to unwrap the user copy of CMK.
 //
 // The pinHash parameter should be the CTAP2-style PIN hash (left 16 bytes of SHA-256(PIN)).
 //
 // Returns ErrKeyManagerUserPINNotSet if user PIN is not configured.
+// Returns an error of its own if a wrapped CMK is stored and the record of the
+// user PIN is missing or refused.
 // Returns an error if key unwrapping fails.
 func (km *KeyManager) UnlockWithUserPIN(pinHash []byte) error {
 	if km.state == nil || !km.state.PINSet {
 		return ErrKeyManagerUserPINNotSet
 	}
 
-	// Derive UMK from PIN hash using Argon2id
-	umk := km.deriveUMK(pinHash)
-	if umk == nil {
-		return ErrKeyManagerInvalidKey
-	}
-
 	km.mu.Lock()
 	defer km.mu.Unlock()
+
+	params := km.state.userPINDerivation
+	if params == nil && len(km.state.WrappedCMKUser) == 0 {
+		// Nothing is wrapped under the user PIN yet, so there is no record.
+		fresh, err := pinHasher.NewKeyParams()
+		if err != nil {
+			return &SentinelCauseError{Sentinel: ErrCryptoError, Cause: err}
+		}
+		fresh.Salt = copyBytes(km.getUMKSalt())
+		params = fresh
+	}
+
+	umk, err := derivePINKey(userPINName, pinHash, params)
+	if err != nil {
+		return err
+	}
 
 	// Store UMK
 	if err := adoptKeyMaterial(&km.umk, umk); err != nil {
@@ -512,7 +530,7 @@ func (km *KeyManager) UnlockWithUserPIN(pinHash []byte) error {
 	// protected copy, and the plaintext CMK never touches the ordinary Go
 	// heap (go-xkms#291).
 	if len(km.state.WrappedCMKUser) > 0 {
-		cmkBuf, cmkErr := unwrapIntoProtected(km.umk, km.state.WrappedCMKUser)
+		cmkBuf, cmkErr := unwrapWithPINRecord(km.umk, params, km.state.WrappedCMKUser)
 		if cmkErr != nil {
 			km.clearKeyMaterial()
 			return cmkErr
@@ -524,30 +542,15 @@ func (km *KeyManager) UnlockWithUserPIN(pinHash []byte) error {
 	return nil
 }
 
-// deriveUMK derives the User Master Key from the PIN hash using Argon2id.
-// Returns nil if the salt is not available.
-func (km *KeyManager) deriveUMK(pinHash []byte) []byte {
-	// Use a deterministic salt derived from state if not stored
-	salt := km.getUMKSalt()
-	if salt == nil {
-		return nil
-	}
-
-	return argon2Derive(
-		pinHash,
-		salt,
-		umkIterations,
-		umkMemory,
-		umkParallelism,
-		umkDerivedKeySize,
-	)
-}
-
-// getUMKSalt returns the salt for UMK derivation.
-// If no salt is stored, it creates a deterministic salt from the SO PIN salt.
+// getUMKSalt returns the salt for UMK derivation: the one SetUMKSalt chose, or
+// the one in the stored record of the user PIN. With neither, it creates a
+// deterministic salt from the SO PIN salt or the AAGUID.
 func (km *KeyManager) getUMKSalt() []byte {
 	if km.umkSalt != nil {
 		return km.umkSalt
+	}
+	if km.state.userPINDerivation != nil {
+		return km.state.userPINDerivation.Salt
 	}
 
 	// Use SO PIN salt as base for UMK salt if available
@@ -628,7 +631,7 @@ func (km *KeyManager) InitializeSOPIN(soPin string) error {
 
 	// Wrap AK with SMK. smk is the heap slice SOPINManager derived, so no
 	// borrow is held here and WrapFrom's own borrow on akBuf does not nest.
-	akWrapper, err := NewAESGCMKeyWrapper(smk)
+	akWrapper, err := newPINKeyWrapper(smk, km.state.SOPINManager.derivation)
 	if err != nil {
 		return err
 	}
@@ -725,17 +728,32 @@ func (km *KeyManager) initializeUserPINLocked(pinHash []byte) error {
 		return ErrKeyManagerNoCMK
 	}
 
-	// Derive UMK from PIN hash
-	umk := km.deriveUMK(pinHash)
-	if umk == nil {
-		return ErrKeyManagerInvalidKey
+	return km.wrapCMKForUser(pinHash)
+}
+
+// wrapCMKForUser derives a UMK from pinHash under a new record and stores the
+// CMK wrapped with it, together with the record. On error the state keeps the
+// wrapped CMK and the record it had.
+//
+// The caller must hold km.mu for writing, and km.cmk must be set.
+func (km *KeyManager) wrapCMKForUser(pinHash []byte) error {
+	params, err := pinHasher.NewKeyParams()
+	if err != nil {
+		return &SentinelCauseError{Sentinel: ErrCryptoError, Cause: err}
+	}
+	if km.umkSalt != nil {
+		params.Salt = copyBytes(km.umkSalt)
+	}
+	umk, err := derivePINKey(userPINName, pinHash, params)
+	if err != nil {
+		return err
 	}
 
 	// Wrap CMK with UMK (user copy). umk is a heap slice until the wrap
 	// succeeds, so no borrow is held here and WrapFrom's own borrow on the
 	// protected CMK does not nest; umk moves into protected memory only after
 	// the wrap succeeds.
-	cmkWrapper, err := NewAESGCMKeyWrapper(umk)
+	cmkWrapper, err := newPINKeyWrapper(umk, params)
 	if err != nil {
 		secure.Wipe(umk)
 		return err
@@ -749,11 +767,10 @@ func (km *KeyManager) initializeUserPINLocked(pinHash []byte) error {
 
 	// Store wrapped CMK for user
 	km.state.WrappedCMKUser = wrappedCMKUser
-	if err := adoptKeyMaterial(&km.umk, umk); err != nil {
-		return err
-	}
+	km.state.userPINDerivation = params
 
-	return nil
+	// Cache the UMK. adoptKeyMaterial destroys the previous buffer.
+	return adoptKeyMaterial(&km.umk, umk)
 }
 
 // WrapCredentialKey wraps a credential private key (PKCS#8 encoded, held in
@@ -1059,7 +1076,7 @@ func (km *KeyManager) ChangeSOPIN(currentSMK []byte, newPIN string) error {
 	// PIN, is correct. Nothing may be mutated before this succeeds: rotating
 	// the salt on an unproven PIN would destroy the only key that can derive
 	// the real SMK and brick the token.
-	oldWrapper, err := NewAESGCMKeyWrapper(currentSMK)
+	oldWrapper, err := newPINKeyWrapper(currentSMK, km.state.SOPINManager.derivation)
 	if err != nil {
 		return err
 	}
@@ -1090,7 +1107,7 @@ func (km *KeyManager) ChangeSOPIN(currentSMK []byte, newPIN string) error {
 	}
 
 	// Re-wrap AK with new SMK
-	newWrapper, err := NewAESGCMKeyWrapper(newSMK)
+	newWrapper, err := newPINKeyWrapper(newSMK, km.state.SOPINManager.derivation)
 	if err != nil {
 		akBuf.Destroy()
 		enclave.Wipe(newSMK)
@@ -1148,36 +1165,7 @@ func (km *KeyManager) resetUserPINLocked(newPINHash []byte) error {
 		return ErrKeyManagerNoCMK
 	}
 
-	// Derive new UMK from new PIN hash
-	newUMK := km.deriveUMK(newPINHash)
-	if newUMK == nil {
-		return ErrKeyManagerInvalidKey
-	}
-
-	// Re-wrap CMK with new UMK
-	cmkWrapper, err := NewAESGCMKeyWrapper(newUMK)
-	if err != nil {
-		secure.Wipe(newUMK)
-		return err
-	}
-
-	// newUMK is a heap slice until the wrap succeeds, so no borrow is held
-	// here and WrapFrom's own borrow on the protected CMK does not nest.
-	newWrappedCMKUser, err := cmkWrapper.WrapFrom(km.cmk)
-	if err != nil {
-		secure.Wipe(newUMK)
-		return err
-	}
-
-	// Update state
-	km.state.WrappedCMKUser = newWrappedCMKUser
-
-	// Update cached UMK. adoptKeyMaterial destroys the previous buffer.
-	if err := adoptKeyMaterial(&km.umk, newUMK); err != nil {
-		return err
-	}
-
-	return nil
+	return km.wrapCMKForUser(newPINHash)
 }
 
 // GetCMK returns a copy of the Credential Master Key.
@@ -1214,8 +1202,9 @@ func (km *KeyManager) GetCMK() ([]byte, error) {
 	return cmkCopy, nil
 }
 
-// SetUMKSalt sets the salt used for UMK derivation.
-// This should be called during state initialization if a custom salt is stored.
+// SetUMKSalt sets the salt the next user PIN is derived with, in place of a
+// random one. A user PIN that is already set keeps the salt its stored record
+// names.
 func (km *KeyManager) SetUMKSalt(salt []byte) {
 	km.mu.Lock()
 	defer km.mu.Unlock()

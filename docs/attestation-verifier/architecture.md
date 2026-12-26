@@ -305,12 +305,19 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
 values a platform will measure after an update, from a signed CoRIM, for
 [tpm-policies](../tpm-policies/architecture.md#branch-update-from-signed-reference-values)
 branch updates. The CoRIM is verified first with `VerifySigned`
-(`pkg/attestation/refvalue/refvalue.go:530`); the prediction trusts only a
+(`pkg/attestation/refvalue/refvalue.go:541`); the prediction trusts only a
 manifest that verification returned.
+
+The crypto policy governs signed reference values under its
+`signed-document` use: `refvalue.Sign` signs only with an algorithm the
+policies it is given allow, and `VerifySigned` checks the manifest's
+algorithm against `VerifyOptions.OperatorPolicy` and `TenantPolicy` before it
+verifies, accepting a retired one until its verify-until date. Without a
+policy nothing is limited.
 
 - **Final values.** A reference value without an environment class index is
   a final PCR value (`Manifest.PCRDigests`,
-  `pkg/attestation/refvalue/refvalue.go:204`) and replaces the PCR as stated.
+  `pkg/attestation/refvalue/refvalue.go:215`) and replaces the PCR as stated.
 - **Components.** A reference value whose environment class carries an index
   is a `Component` (`refvalue.go:351`; `Manifest.ComponentDigests`,
   `refvalue.go:466`): its measurement key is the PCR and its index the event's
@@ -353,14 +360,14 @@ v0.49.0-alpha, which predates the move).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:665`, `:785`,
-  `:864`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:875`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:676`, `:796`,
+  `:875`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:886`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1033`,
-  `:1042`, `:1055`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1067`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1044`,
+  `:1053`, `:1066`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1078`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -389,6 +396,9 @@ v0.49.0-alpha, which predates the move).
   (`pkg/attestation/appraisal/container.go:74`) applies the same checks to a
   container launch's evidence. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
+  Planned (`docs/plans/2625.md`): the host appraisal, the registers a set
+  covers and whether a set admits a value on a register are served verbs, for
+  a node whose Verifier runs on another machine.
 - **Launch log.** A host's launch (measurement) log is judged by its own
   chain first: a broken sequence or hash chain is `forged` even when no quote
   verified or the quoted PCR set is refused. A sound log with no verified
@@ -397,7 +407,15 @@ v0.49.0-alpha, which predates the move).
   register can contradict the log. The reason of a passing check names, by
   bank and index, the registers that were replayed and the logged registers
   no quote vouches for. A register in another bank is never reported as
-  quoted, and a bank name no TPM holds is not repeated.
+  quoted, and a bank name no TPM holds is not repeated. Planned
+  (`docs/plans/2625.md`): the check is one of any log over a register. An
+  entry carries content go-xkms does not read and names the signed set it is
+  checked against, by owner and name. A log that does not replay to its
+  register fails the boot result. Each entry is reported as proven or not and
+  listed or not, with its measured bytes; an entry its set does not list
+  fails no layer of the node and counts in the result of layer `unit`, which
+  the composing host supplies. A composing host adds its own check of the
+  measured bytes to the format registry.
 - **Service layer.** `XKMSService` holds the Appraiser in a subsystem
   (`SetAttestationAppraiser`, `pkg/xkms/servicer_attestation.go:33`). Its
   verbs (`:52`–`:158`) take the tenant from the caller's identity
@@ -449,9 +467,9 @@ certificate chains to.
 - **CoRIM.** A reference-values record that names a `Repository`
   (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:890`), again on
-  appraisal (`verifier.go:1919`, `host.go:162`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2180`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:901`), again on
+  appraisal (`verifier.go:1931`, `host.go:162`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2179`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -461,14 +479,17 @@ certificate chains to.
   `VerifyImage` resolves the repository's key (`verifier.go:152`) and refuses
   an attestation whose signing certificate carries another key with
   `image.ErrSigningKeyMismatch`. The certificate must still chain to the
-  configured roots.
+  configured roots. Image signers and manifest signers are no endorsement
+  kinds: a tenant's images, their provenance and its release list are
+  anchored on the tenant's release signing key, and go-quicbaas checks them
+  (its row `pq-image-admission`).
 - **Signing.** The same key is the default signer.
   `XKMSService.RepositorySigner` (`pkg/xkms/release_signing.go:85`) checks
   `attestation_signing_keys:sign`, resolves the caller tenant's key for the
   repository and returns the tenant-scoped backend's `crypto.Signer`, so the
   private key never leaves the backend. `SignReleaseCoRIM` (`:52`) signs an
   unsigned CoRIM with it through `refvalue.Sign`
-  (`pkg/attestation/refvalue/sign.go:51`, COSE_Sign1 with the CoRIM meta
+  (`pkg/attestation/refvalue/sign.go:58`, COSE_Sign1 with the CoRIM meta
   header). `image.NewRepositorySigner`
   (`pkg/image/repository_signer.go:21`) builds an image signer over it when
   the config names no `Signer`. `sdk/go` re-exports both as
@@ -499,7 +520,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1027).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1078).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:274) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
@@ -533,6 +554,14 @@ is a library call.
 - **Published.** Every `Publisher` receives each stored verdict. What a
   consumer does with it (admit, quarantine, remediate, disconnect) is
   outside xkms; this package names no consumer.
+- **Which devices it is for.** The engine is the pull loop for a device that
+  runs nothing of this stack. A device that runs a daemon of it submits its
+  own rounds (SPEC row `attestation-keeper`). The composing product supplies
+  the device list and the way to each device; go-xkms holds no inventory and
+  carries no source.
+- **Planned** (`docs/plans/2088.md`): a quote fetched over a TLS connection
+  is bound to that connection, and the result says whether it was; one
+  collection per device at a time; a pass at start; an interval per tenant.
 
 ## Signed per-layer attestation results
 
@@ -545,6 +574,9 @@ covered:
 | `hardware` | `ek-certificate`, `ak-certificate`, `android-key-attestation` | `hardware`, `instance-identity` |
 | `boot` | `quote`, `event-log`, `baseline`, `launch-log` | `instance-identity` (quote), `executables` (event log, baseline, launch log), `configuration` (baseline) |
 | `vm` | the six steps of [vTPM layer appraisal](#vtpm-layer-appraisal) | `hardware` (the host's result), `instance-identity` (steps 2 to 4), `executables` and `configuration` (step 5) |
+
+Planned (`docs/plans/2625.md`): the `boot` layer rests on the log replaying to
+its register, and not on the listing of the log's entries.
 
 Each result carries:
 
@@ -620,6 +652,16 @@ policy at startup also stops startup (fail closed), with the key's
 refusal (for a disabled key, its `keypolicy.KeyUnavailableError`) in the
 error. Without the section the Verifier appraises as
 before and issues no results.
+
+The crypto policy governs `signature_algorithm`, under the use
+`signed-document`, when the caller of `AttestationConfig.ResultIssuer`
+(`pkg/config/attestation_results.go`) passes the operator's and the
+tenant's policy. An algorithm outside a policy, or one a policy has retired
+for new use, is refused with `ErrNoAllowedAlgorithm` before the probe, so
+the key signs nothing. An invalid policy is refused with `ErrInvalidPolicy`.
+Both errors are wrapped in `ErrAttestationResults`. The policy is asked when
+the issuer is built, not for each result it signs. xkmsd passes none yet, so
+its algorithm is checked against the key only.
 
 ## vTPM layer appraisal
 
@@ -802,6 +844,30 @@ disclosure levels and whether it is mandatory.
 The loaded registry is not exported: `Lookup`, `ByLayer` and `Check` read
 it and hand out copies, so a caller cannot change what `Check` allows.
 
+## Where the Verifier runs
+
+The Verifier runs in four ways, over one record of each device (SPEC row
+`attestation-verifier-nodes`). None of them needs a cluster.
+
+| Way | What runs | Where the record is |
+|---|---|---|
+| Embedded | the library, in a host process | the host's go-qrdb node |
+| Standalone | an xkmsd | that xkmsd's node |
+| Clustered | every member of a Raft cluster | the replicated store; every member reads and writes it |
+| Beside any of the three | `xkms-verifierd`, one process, on a machine or in a container of its own | the control plane's store, used as a client |
+
+`xkms-verifierd` is planned (`docs/plans/4106.md`). It serves attestation and
+nothing else, keeps nothing on its own disk, and signs results with a key of
+its own under a certificate of the deployment's CA.
+
+In every way a device's Challenge and Submit travel on one TLS 1.3 connection
+that ends in the Verifier's process, because the quote is bound to that
+connection. A load balancer or a Kubernetes service in front of a Verifier
+passes TCP through; an ingress or a proxy that ends TLS does not work.
+
+A machine with no control plane that is to be a Verifier is a standalone
+xkmsd.
+
 ## What this feature deliberately does not do
 
 - **It does not generate attestations.** `AttestKey` and
@@ -821,4 +887,6 @@ it and hand out copies, so a caller cannot change what `Check` allows.
 - **It does not appraise hosts or containers over a transport.** The
   transports carry quote appraisal only. `AppraiseHost` and
   `AppraiseContainer` are called in-process by the embedder that admits the
-  host or launches the container.
+  host or launches the container. Serving the host appraisal is planned
+  (`docs/plans/2625.md`); a container's evidence stays with the node that
+  launched it.
