@@ -41,9 +41,39 @@ for the first state file: `keys:get`, `keys:encrypt` and `keys:decrypt`.
 
 The encryption method is OpenTofu's own `aes_gcm`; go-xkms supplies only its
 key. `--data-key` picks that key's algorithm: `AES-128-GCM`, `AES-192-GCM` or
-`AES-256-GCM`. The default is `AES-256-GCM`, per the
-[crypto-agility defaults](../crypto-agility/engineering.md). Names are matched
-exactly, and any other name is refused.
+`AES-256-GCM`. Names are matched exactly, and any other name is refused.
+Without the flag the crypto policy decides.
+
+### Algorithm policy
+
+The data key is the use `state-data-key` of the
+[crypto-agility contract](../crypto-agility/engineering.md). The operator's
+policy bounds every tenant, and the tenant's own policy can only narrow it. The
+program asks go-xkms on every run which names both allow this caller:
+
+- without `--data-key` it uses the strongest allowed name: `AES-256-GCM` when no
+  policy limits the use;
+- a `--data-key` outside the policy is refused, not replaced;
+- when the policy allows none of the three names, it is refused.
+
+A stored file whose algorithm is no longer allowed opens only while a policy
+retires that name with a `verify_until` date still ahead, and no policy excludes
+it otherwise. The next write moves the file to an allowed name. So retire a name
+that files still use, rather than only drop it from `allowed`:
+
+```json
+{"uses": [{"use": "state-data-key", "allowed": ["AES-256-GCM"],
+  "retired": [{"name": "AES-128-GCM", "verify_until": "2027-06-30T00:00:00Z"}]}]}
+```
+
+```sh
+xkmsctl crypto-policy set --scope tenant --revision 0 --file policy.json
+```
+
+To read that date the caller also needs the permission `crypto_policy:get`, in
+this case only. The date is judged by the clock of the machine that runs
+`xkmsctl`. The program applies the policy to the data key it hands to OpenTofu;
+go-xkms does not see that key's algorithm in the wrap call.
 
 ### Which keys can wrap
 
@@ -122,11 +152,15 @@ the rotation move to it.
 
 The program fails closed. On any refusal it writes no keys (at most the header),
 prints the cause to stderr and exits 1, so OpenTofu gets no key. It connects to
-go-xkms only for the first key operation, so an input it can refuse by itself is
+go-xkms only for the policy, after it has read its input, so an input it can refuse by itself is
 reported as such also when the server cannot be reached.
 These are refused:
 
-- an unknown `--data-key`;
+- an unknown `--data-key`, or one outside the policy;
+- a policy that allows none of the data key algorithms, or that go-xkms does not
+  tell, as a server older than the policy does not;
+- a stored file whose algorithm the policy excludes, or retired with a date that
+  has passed;
 - stdin that is malformed, has unknown fields or trailing data, or is larger
   than 1 MiB;
 - metadata of an unknown version, or one that names another key;
