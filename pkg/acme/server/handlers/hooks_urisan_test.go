@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"math/big"
 	"testing"
 	"time"
@@ -37,6 +38,20 @@ const testTrustDomain = "xkms.cluster"
 var testMembers = map[uint64]string{
 	1: "10.0.0.1:8300",
 	2: "10.0.0.2:8300",
+}
+
+// subjectAltNameOID is the subjectAltName extension (RFC 5280 section 4.2.1.6).
+var subjectAltNameOID = asn1.ObjectIdentifier{2, 5, 29, 17}
+
+// subjectAltNames returns every subjectAltName extension of cert.
+func subjectAltNames(cert *x509.Certificate) []pkix.Extension {
+	var found []pkix.Extension
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(subjectAltNameOID) {
+			found = append(found, ext)
+		}
+	}
+	return found
 }
 
 // tcgOrderContext builds a TCG-CSR-IDEVID pre-sign hook context whose order
