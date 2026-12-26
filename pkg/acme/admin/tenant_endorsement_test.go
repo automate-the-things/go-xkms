@@ -214,6 +214,8 @@ func TestApproveTenantEndorsement_RefusesWithoutStoring(t *testing.T) {
 		{"no request", "tenant-1", approveBody(t, ""), createAdminUser("tenant-1"), http.StatusBadRequest},
 		{"malformed request", "tenant-1", approveBody(t, encoded[:len(encoded)-4]), createAdminUser("tenant-1"), http.StatusBadRequest},
 		{"unknown basis", "tenant-1", approveBodyBasis(t, encoded, "trusted"), createAdminUser("tenant-1"), http.StatusBadRequest},
+		{"basis in another case", "tenant-1", approveBodyBasis(t, encoded, "TOFU"), createAdminUser("tenant-1"), http.StatusBadRequest},
+		{"basis with whitespace", "tenant-1", approveBodyBasis(t, encoded, " tofu "), createAdminUser("tenant-1"), http.StatusBadRequest},
 		{"caller without principal", "tenant-1", approveBody(t, encoded), &AuthenticatedUser{TenantID: "tenant-1"}, http.StatusUnauthorized},
 	}
 	for _, tc := range cases {
