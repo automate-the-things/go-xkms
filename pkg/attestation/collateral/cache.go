@@ -156,6 +156,9 @@ func parseBundle(b Bundle) (*parsed, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%w: revocation list %d: %w", ErrMalformed, i, err)
 		}
+		if err := completeList(crl); err != nil {
+			return nil, fmt.Errorf("%w: revocation list %d: %w", ErrMalformed, i, err)
+		}
 		p.crls = append(p.crls, crl)
 	}
 	for i, s := range b.TCBInfo {

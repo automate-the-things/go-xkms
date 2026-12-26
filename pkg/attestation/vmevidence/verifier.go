@@ -58,7 +58,8 @@ func NewVerifier(roots truststore.PurposeLister, opts ...Option) (*Verifier, err
 // WithCollateral reads no AMD or Intel revocation list and no TCB info, so
 // a revoked VCEK, VLEK or PCK still yields a Result whose
 // CollateralChecked is false: no caller may trust one before it is
-// appraised (AppraiseSNP for an SEV-SNP report, which refuses it).
+// appraised (AppraiseSNP for an SEV-SNP report, AppraiseTDX for a TDX
+// quote; both refuse it).
 type Result struct {
 	// Format is the evidence format, one of confidentialvm's Format
 	// constants.

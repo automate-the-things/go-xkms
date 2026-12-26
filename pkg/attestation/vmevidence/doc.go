@@ -35,7 +35,15 @@
 // measurement under the named register snp-measurement, then in that same
 // triple its instance, its HOST_DATA and its TCB floor (the triple's signed
 // minimum, tightened by the floor for the product whose ARK anchors the
-// chain). Appraising TDX quotes (RTMR and CCEL
-// replay) and SVSM vTPM service attestation is the rest of the
-// confidential-vm-appraisal row's work (#2892).
+// chain).
+//
+// AppraiseTDX appraises a TDX quote the same way, against the same binding
+// digest and signed reference values: the TD must not be under debug, its
+// TEE_TCB_SVN must be at or above the floor in every component and the
+// Quoting Enclave's ISVSVN at or above its own, and one triple must accept
+// the MRTD (register tdx-mrtd) together with every RTMR it names (tdx-rtmr0
+// to tdx-rtmr3). It does not replay the CCEL event log, so it proves the
+// registers' values and not the events behind them. CCEL replay and SVSM
+// vTPM service attestation are the rest of the confidential-vm-appraisal
+// row's work (#2892).
 package vmevidence

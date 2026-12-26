@@ -227,6 +227,12 @@ type SNPCollateral interface {
 	// signs, which cover the VCEKs and VLEKs it issued. Nil when none is
 	// cached.
 	AMDCRLs(ctx context.Context, product string) ([][]byte, error)
+	ReferenceStore
+}
+
+// ReferenceStore is a tenant's stored reference values and the signers it
+// currently accepts them from.
+type ReferenceStore interface {
 	// ReferenceValues returns the signed CoRIM (COSE_Sign1) the tenant
 	// stores under name: nil when none is stored.
 	ReferenceValues(ctx context.Context, name string) ([]byte, error)
@@ -424,20 +430,35 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 	return nil
 }
 
-// snpMeasurements reads the signed CoRIM coll stores under name, verifies it
-// now against the tenant's current reference signers (the CA certificates
-// as x5chain anchors, then each pinned key), and returns its SEV-SNP
-// reference-value triples: vendor SNPReferenceVendor, model
+// snpMeasurements returns the SEV-SNP reference-value triples of the signed
+// CoRIM coll stores under name: vendor SNPReferenceVendor, model
 // SNPReferenceModel or an SNPProductModel.
 func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name string) ([]refvalue.ReferenceValue, error) {
-	signed, err := coll.ReferenceValues(ctx, name)
+	manifest, err := v.verifiedReferenceValues(ctx, coll, name)
+	if err != nil {
+		return nil, err
+	}
+	var out []refvalue.ReferenceValue
+	for _, rv := range manifest.ReferenceValues {
+		if rv.Environment.Vendor == SNPReferenceVendor && (rv.Environment.Model == SNPReferenceModel || strings.HasPrefix(rv.Environment.Model, SNPReferenceModel+"/")) {
+			out = append(out, rv)
+		}
+	}
+	return out, nil
+}
+
+// verifiedReferenceValues reads the signed CoRIM store holds under name and
+// verifies it now against the tenant's current reference signers: the CA
+// certificates as x5chain anchors, then each pinned key.
+func (v *Verifier) verifiedReferenceValues(ctx context.Context, store ReferenceStore, name string) (*refvalue.Manifest, error) {
+	signed, err := store.ReferenceValues(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read reference values %q: %w", ErrReference, name, err)
 	}
 	if len(signed) == 0 {
 		return nil, fmt.Errorf("%w: no reference values %q are stored", ErrReference, name)
 	}
-	roots, keys, err := coll.ReferenceSigners(ctx)
+	roots, keys, err := store.ReferenceSigners(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read reference signers: %w", ErrReferenceSigner, err)
 	}
@@ -475,13 +496,7 @@ func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name
 		}
 		return nil, fmt.Errorf("%w: reference values %q: %w", ErrReferenceSigner, name, joined)
 	}
-	var out []refvalue.ReferenceValue
-	for _, rv := range manifest.ReferenceValues {
-		if rv.Environment.Vendor == SNPReferenceVendor && (rv.Environment.Model == SNPReferenceModel || strings.HasPrefix(rv.Environment.Model, SNPReferenceModel+"/")) {
-			out = append(out, rv)
-		}
-	}
-	return out, nil
+	return manifest, nil
 }
 
 // SNPProductModel is the environment model of a reference-value triple
