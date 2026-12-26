@@ -12,8 +12,9 @@ set a conforming device sends, so it may be named in `eat_profile`.
 `pkg/attestation/dice` reads and appraises claims sets of this profile
 (`VerifyClaimsSetTrustedFirmware`, `AppraiseModelLayers`) and appraises a
 device's hardware against the tier endorsements the caller gives it
-(`AppraiseHardware`, §4.4); reading the endorsement from a CoRIM is a later
-slice of the same row. ACME's device-attest-01
+(`AppraiseHardware`, §4.4), and `pkg/attestation/results` signs the
+appraisal as an EAR (`IssueDICE`, §4.4); reading the endorsement from a
+CoRIM is a later slice of the same row. ACME's device-attest-01
 does not accept this profile yet (see [Migration](#migration)).
 
 ## 1. Identifier
@@ -284,6 +285,49 @@ every trusted-firmware claims set, binding the device to the model of
 and returns the result in `Evidence.Hardware`; `sdk/go` re-exports it
 (`DICEAppraiseHardware`, `DICETierEndorsement`, `DICEHardwareAppraisal`).
 
+`results.Issuer.IssueDICE` (`pkg/attestation/results/ear.go`) signs the
+EAR of that evidence for a tenant: a JWT of type `eat+jwt`, signed with the
+Verifier's results key like a layer result. It follows
+draft-ietf-rats-ear-00, with the `eat_profile`
+`tag:github.com,2023:veraison/ear`. Its one submodule, `dice`, carries:
+
+- `eat_nonce` and `ueid`: the challenge the evidence answered and the UEID
+  it states (type byte included), each as unpadded base64url;
+- `ear.status` and `ear.trustworthiness-vector`;
+- `go-xkms.crypto-tier`, when an endorsement covered the model: the endorsed
+  tier as its §4.1 number (tier 0 is carried, not omitted).
+
+The vector makes three claims and no other, so the operational flags a
+caller permits stay its own policy:
+
+| Claim | Value |
+|-------|-------|
+| `executables` | 3, only approved executables were loaded during boot: every layer matched the model's references. Not 2, which also covers what ran after boot. |
+| `instance-identity` | 2 when the `ueid` the leaf states equals the expected one (`VerifyOptions.ExpectedUeid`) under a chain the caller anchored (`Evidence.UeidMatched`), and it means exactly that; omitted when no `ueid` was expected. |
+| `hardware` | `Evidence.Hardware`'s. It is present exactly when `go-xkms.crypto-tier` is; one without the other is `results.ErrInvalidResult`, on issue and on verification. |
+
+`ear.verifier-id` names the go-xkms version: the one given with
+`results.WithVerifierVersion`, else the go-xkms module's in the program's
+build info, as main module or as dependency, never the version of a host
+program. Only a trusted-firmware claims set has an EAR: evidence of a
+version-1 or version-2 set is `results.ErrNoDICEAppraisal`.
+
+`results.VerifyEAR` checks an EAR under the one of the Verifier's keys its
+`kid` names (an EAR without a `kid` is refused), its type, profile, validity
+(both `iat` and `exp` are required, and `exp` must be after `iat`) and
+verifier id, and compares it with what the relying party expects
+(`results.EARExpected`): the issuer and the tenant, both required, and the
+nonce it sent, the device's UEID, or both. At least one of the two is
+required. The `dice` submodule must be present, and every submodule must
+match the nonce and the UEID expected. When the relying party expects a UEID,
+every submodule must also affirm `instance-identity`, so an EAR issued
+without `VerifyOptions.ExpectedUeid` is refused; when it expects only the
+nonce, that claim is not required. Every submodule's status must be its
+vector's worst claim and its tier one the Verifier knows. A status other than
+the worst claim is refused, a lower one too, which is stricter than the
+draft. A layer result (`ar+jwt`) is not an EAR, and an EAR is not a layer
+result.
+
 ## 5. Profile checklist (RFC 9711 §6.3)
 
 | Item | This profile |
@@ -495,9 +539,9 @@ through ACME keeps sending version 1 or 2 until then.
   trusted-firmware's, and an owner question there.
 - **Verifier** — the appraisal of §4.4 ships (`AppraiseHardware`). Still to
   come: the reader that takes the tier endorsement out of a CoRIM verified
-  under the endorser trusted for the model, the EAR that carries the
-  `hardware` claim and the tier, and the provisioning record's (`oemid`,
-  `hwmodel`) field. The reader waits on a format question: the CoRIM library
+  under the endorser trusted for the model, the provisioning record's
+  (`oemid`, `hwmodel`) field, and a caller that issues the EAR
+  (`IssueDICE`) to a relying party. The reader waits on a format question: the CoRIM library
   go-xkms uses (veraison/corim v1.1.2) drops key -1 from a
   `measurement-values-map` and then refuses the endorsed triple as carrying
   no value, and refuses a `profile` written as a tagged OID (§4.3), so

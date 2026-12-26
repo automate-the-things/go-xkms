@@ -184,6 +184,11 @@ type Evidence struct {
 	// the leaf stated none and the options did not require one.
 	Ueid []byte
 
+	// UeidMatched is true when VerifyOptions.ExpectedUeid was set and Ueid,
+	// the ueid the leaf states, equals it, under a chain the caller anchored.
+	// When it is false, Ueid was compared with nothing.
+	UeidMatched bool
+
 	// Flags are the operational states the leaf declared. An absent flags
 	// field decodes to all four inactive, which is what the specification
 	// says an omitted field means.
@@ -395,7 +400,7 @@ func Verify(chain []*x509.Certificate, opts *VerifyOptions) (*Evidence, error) {
 		return nil, err
 	}
 
-	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, Flags: flags, RootType: rootType, ClaimsV2: claimsV2, ClaimsTrustedFirmware: claimsTFW, Hardware: hardware}, nil
+	return &Evidence{TcbInfo: info, Claims: claims, Ueid: ueid, UeidMatched: len(opts.ExpectedUeid) > 0, Flags: flags, RootType: rootType, ClaimsV2: claimsV2, ClaimsTrustedFirmware: claimsTFW, Hardware: hardware}, nil
 }
 
 // VerifyApplicationReference holds a leaf's measurements claim to the

@@ -588,6 +588,18 @@ checks `Verify` runs; a result without a `kid`, issued before results
 carried one, is tried against each key. `results.Verify` with one public
 key still works and ignores the `kid`.
 
+The same issuer signs the EAT Attestation Result (EAR,
+draft-ietf-rats-ear) of a DICE device's trusted-firmware evidence:
+`Issuer.IssueDICE(tenant, evidence)` returns a JWT of type `eat+jwt` with
+the EAR profile and one submodule, `dice`. `results.VerifyEAR` checks it
+under the key its `kid` names, refuses an EAR without a `kid`, and compares
+it with the issuer and tenant the relying party expects, and with the
+expected nonce, UEID or both (`results.EARExpected`). The two token types do
+not cross: a
+layer result is refused as an EAR and an EAR as a layer result. What the
+submodule claims is [dice-device-identity/eat-profile.md](../dice-device-identity/eat-profile.md)
+§4.4.
+
 An `Appraiser` built `WithResultIssuer(issuer)` issues the results after
 each `AppraiseQuote` and returns them in `AttestationResult.Results`,
 hardware first. A result it cannot sign fails the appraisal call rather
