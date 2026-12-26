@@ -51,31 +51,51 @@ func TestMakefileCoverageKeepsGOFLAGS(t *testing.T) {
 	}
 }
 
+// stripTrimpath is the shell command by which a recipe takes -trimpath out of
+// the GOFLAGS the Makefile exports.
+const stripTrimpath = `export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"`
+
 // golangci-lint's cgocall analysis re-reads cgo files by the paths the build
 // records; under -trimpath they are module-relative and it stops with "can't
 // parse raw cgo file". The lint recipe must export GOFLAGS without -trimpath
 // before its first golangci-lint run (builds and tests keep it).
 func TestLintRecipeStripsTrimpath(t *testing.T) {
 	mk := readMakefile(t)
-	start := regexp.MustCompile(`(?m)^lint:[^=\n]*$`).FindStringIndex(mk)
-	if start == nil {
-		t.Fatal("Makefile has no lint: rule")
-	}
-	var recipe []string
-	for _, line := range strings.Split(mk[start[1]:], "\n")[1:] {
-		if !strings.HasPrefix(line, "\t") {
-			break
-		}
-		recipe = append(recipe, line)
-	}
-	body := strings.Join(recipe, "\n")
+	body := mustMakeRecipe(t, mk, "lint")
 	run := strings.Index(body, "$$GOLANGCI_LINT_BIN run")
 	if run < 0 {
 		t.Fatal("lint recipe has no `$$GOLANGCI_LINT_BIN run`")
 	}
-	strip := strings.Index(body, `export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"`)
+	strip := strings.Index(body, stripTrimpath)
 	if strip < 0 || strip > run {
 		t.Fatal(`lint recipe must export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))" before golangci-lint runs (#2309)`)
+	}
+}
+
+// go vet re-reads cgo files as golangci-lint does (#4038): under -trimpath it
+// takes the cgo output another clone cached and opens that clone's source.
+// make runs each logical recipe line in a shell of its own, so every line that
+// vets must strip the flag before its first run.
+func TestVetRecipesStripTrimpath(t *testing.T) {
+	mk := readMakefile(t)
+	for target, run := range map[string]string{
+		"vet":             "$(GO) vet ",
+		"vet-integration": "scripts/vet-integration.sh",
+	} {
+		runs := 0
+		for _, line := range strings.Split(mustMakeRecipe(t, mk, target), "\n") {
+			at := strings.Index(line, run)
+			if at < 0 || strings.HasPrefix(line, "@#") {
+				continue
+			}
+			runs++
+			if strip := strings.Index(line, stripTrimpath); strip < 0 || strip > at {
+				t.Errorf("%s recipe must run `%s` before %q in the same shell (#4038): %s", target, stripTrimpath, run, line)
+			}
+		}
+		if runs == 0 {
+			t.Errorf("%s recipe has no %q", target, run)
+		}
 	}
 }
 
