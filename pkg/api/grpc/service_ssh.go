@@ -172,6 +172,9 @@ func (s *Service) SSHSign(ctx context.Context, req *pb.SSHSignRequest) (*pb.SSHS
 	if s.sshClient == nil {
 		return nil, s.sshUnavailable()
 	}
+	if len(req.GetDigest()) == 0 {
+		return nil, status.Error(codes.InvalidArgument, "digest is required")
+	}
 	ref := req.GetKey()
 	signer, err := s.sshClient.Keys().Signer(ctx, sdkssh.GetKeyRequest{
 		Scope: ref.GetScope(),

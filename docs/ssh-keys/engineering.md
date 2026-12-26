@@ -243,7 +243,7 @@ The JSON-RPC codes are constants in `mcp_status.go:37-56`. gRPC alone maps
 `*BackendUnavailableError` to `FailedPrecondition` before classifying
 (`grpc_status.go:48-51`). The gRPC service never echoes an unclassified
 error: it answers the fixed message `"ssh: internal error"`
-(`pkg/api/grpc/service_ssh.go:364`).
+(`pkg/api/grpc/service_ssh.go:375`).
 
 ## Testing
 
