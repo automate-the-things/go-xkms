@@ -239,9 +239,10 @@ func (a *Authority) Sign(ctx context.Context, msg []byte, shares []*Share) ([]by
 
 // IssueCertificate runs an issuance ceremony: it signs template with the
 // given shares (x509.CreateCertificate semantics; parent nil issues a
-// self-signed certificate) and records the certificate. It refuses as
-// Sign does, and refuses a suite with no X.509 signature algorithm.
-func (a *Authority) IssueCertificate(ctx context.Context, template, parent *x509.Certificate, pub crypto.PublicKey, shares []*Share) (*x509.Certificate, error) {
+// self-signed certificate) and records the certificate with the labels opts
+// give it. It refuses as Sign does, and refuses a suite with no X.509
+// signature algorithm.
+func (a *Authority) IssueCertificate(ctx context.Context, template, parent *x509.Certificate, pub crypto.PublicKey, shares []*Share, opts ...IssueOption) (*x509.Certificate, error) {
 	if template == nil {
 		return nil, fmt.Errorf("threshold: issue with key %s: nil template", a.keyID)
 	}
@@ -267,7 +268,11 @@ func (a *Authority) IssueCertificate(ctx context.Context, template, parent *x509
 		return nil, fmt.Errorf("threshold: parse issued certificate %q: %w", template.Subject.CommonName, err)
 	}
 	digest := sha256.Sum256(der)
-	rec := Record{Kind: CeremonyIssue, Participants: parts, Digest: digest[:], Serial: cert.SerialNumber.String()}
+	labels := labelsFor(template, opts)
+	rec := Record{
+		Kind: CeremonyIssue, Participants: parts, Digest: digest[:], Serial: cert.SerialNumber.String(),
+		Profile: labels.profile, Tenant: labels.tenant,
+	}
 	if err := a.appendLocked(ctx, rec); err != nil {
 		return nil, err
 	}

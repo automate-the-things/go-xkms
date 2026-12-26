@@ -39,7 +39,7 @@ import (
 
 // approvalDomain separates approval signatures from every other use of a
 // holder's key.
-const approvalDomain = "go-xkms threshold-ca approval v1\x00"
+const approvalDomain = "go-xkms threshold-ca approval v2\x00"
 
 // minRSABits is the smallest RSA holder key a whole-key rule accepts.
 const minRSABits = 2048
@@ -47,11 +47,15 @@ const minRSABits = 2048
 // Proposal is what a quorum of holders approves before a whole-key
 // authority acts: the ceremony, the authority's key and epoch, and the
 // SHA-256 digest of what the CA key will sign or of the new custody rule.
+// Profile and Tenant are the labels an issued certificate is logged with, so
+// the quorum approves them too; a reshare has neither.
 type Proposal struct {
-	Kind   CeremonyKind
-	KeyID  string
-	Epoch  uint64
-	Digest []byte
+	Kind    CeremonyKind
+	KeyID   string
+	Epoch   uint64
+	Digest  []byte
+	Profile string
+	Tenant  string
 }
 
 // Message returns the bytes a holder signs to approve p.
@@ -60,7 +64,9 @@ func (p Proposal) Message() []byte {
 	b = appendField(b, []byte(p.Kind))
 	b = appendField(b, []byte(p.KeyID))
 	b = binary.BigEndian.AppendUint64(b, p.Epoch)
-	return appendField(b, p.Digest)
+	b = appendField(b, p.Digest)
+	b = appendField(b, []byte(p.Profile))
+	return appendField(b, []byte(p.Tenant))
 }
 
 // Approve signs p with a holder's whole key: Ed25519 over the message,
@@ -182,21 +188,22 @@ func (a *WholeKeyAuthority) Rule() CustodyRule {
 // means self-signed, and pub must then be the CA key (ErrSubjectKey
 // otherwise): a different key is certified under an explicit issuer
 // certificate. template.SerialNumber must be set, so the signed
-// certificate is the one approved.
-func (a *WholeKeyAuthority) ProposeIssue(template, parent *x509.Certificate, pub crypto.PublicKey) (Proposal, error) {
+// certificate is the one approved. The proposal carries the labels opts
+// give, so an approval covers only an issuance with the same labels.
+func (a *WholeKeyAuthority) ProposeIssue(template, parent *x509.Certificate, pub crypto.PublicKey, opts ...IssueOption) (Proposal, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.proposeIssueLocked(template, parent, pub)
+	return a.proposeIssueLocked(template, parent, pub, opts)
 }
 
 // IssueCertificate signs the certificate with the CA key once approvals
-// from a quorum of distinct current holders cover its proposal, then logs
-// the ceremony. It refuses any approval that is not valid, and discards
-// the certificate when the ceremony is not logged.
-func (a *WholeKeyAuthority) IssueCertificate(ctx context.Context, template, parent *x509.Certificate, pub crypto.PublicKey, approvals []Approval) (*x509.Certificate, error) {
+// from a quorum of distinct current holders cover its proposal, labels
+// included, then logs the ceremony. It refuses any approval that is not
+// valid, and discards the certificate when the ceremony is not logged.
+func (a *WholeKeyAuthority) IssueCertificate(ctx context.Context, template, parent *x509.Certificate, pub crypto.PublicKey, approvals []Approval, opts ...IssueOption) (*x509.Certificate, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	p, err := a.proposeIssueLocked(template, parent, pub)
+	p, err := a.proposeIssueLocked(template, parent, pub, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +224,10 @@ func (a *WholeKeyAuthority) IssueCertificate(ctx context.Context, template, pare
 		return nil, fmt.Errorf("threshold: parse issued certificate %q: %w", template.Subject.CommonName, err)
 	}
 	digest := sha256.Sum256(der)
-	rec := Record{Kind: CeremonyIssue, Participants: parts, Digest: digest[:], Serial: cert.SerialNumber.String()}
+	rec := Record{
+		Kind: CeremonyIssue, Participants: parts, Digest: digest[:], Serial: cert.SerialNumber.String(),
+		Profile: p.Profile, Tenant: p.Tenant,
+	}
 	if err := a.appendLocked(ctx, rec); err != nil {
 		return nil, err
 	}
@@ -273,7 +283,7 @@ func (a *WholeKeyAuthority) Reshare(ctx context.Context, rule CustodyRule, keys 
 	return nil
 }
 
-func (a *WholeKeyAuthority) proposeIssueLocked(template, parent *x509.Certificate, pub crypto.PublicKey) (Proposal, error) {
+func (a *WholeKeyAuthority) proposeIssueLocked(template, parent *x509.Certificate, pub crypto.PublicKey, opts []IssueOption) (Proposal, error) {
 	if template == nil {
 		return Proposal{}, fmt.Errorf("threshold: issue with whole key %s: nil template", a.keyID)
 	}
@@ -298,7 +308,11 @@ func (a *WholeKeyAuthority) proposeIssueLocked(template, parent *x509.Certificat
 		}
 		return Proposal{}, fmt.Errorf("threshold: propose certificate %q with whole key %s: %w", template.Subject.CommonName, a.keyID, err)
 	}
-	return Proposal{Kind: CeremonyIssue, KeyID: a.keyID, Epoch: a.epoch, Digest: c.digest}, nil
+	labels := labelsFor(template, opts)
+	return Proposal{
+		Kind: CeremonyIssue, KeyID: a.keyID, Epoch: a.epoch, Digest: c.digest,
+		Profile: labels.profile, Tenant: labels.tenant,
+	}, nil
 }
 
 // createCertificate builds the certificate and has signer sign it: through

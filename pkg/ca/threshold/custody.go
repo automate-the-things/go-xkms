@@ -15,11 +15,13 @@ package threshold
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"time"
 	"unicode"
 
+	pkica "github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -145,7 +147,43 @@ type Record struct {
 	Digest []byte
 	// Serial is the issued certificate's serial number, decimal.
 	Serial string
-	Time   time.Time
+	// Profile and Tenant label an issued certificate in its cert-issued
+	// log entry (WithProfile, WithTenant).
+	Profile string
+	Tenant  string
+	Time    time.Time
+}
+
+// IssueOption labels the certificate an issuance ceremony makes. A label is
+// recorded with the certificate and changes nothing in it.
+type IssueOption func(*issueLabels)
+
+type issueLabels struct{ profile, tenant string }
+
+// WithProfile names the profile the certificate is issued under. Without
+// it a CA certificate is recorded under pkica.ProfileNameCA and any other
+// certificate with no profile.
+func WithProfile(name string) IssueOption {
+	return func(l *issueLabels) { l.profile = name }
+}
+
+// WithTenant names the tenant the certificate is issued to.
+func WithTenant(id string) IssueOption {
+	return func(l *issueLabels) { l.tenant = id }
+}
+
+// labelsFor resolves the labels opts give the certificate template makes.
+func labelsFor(template *x509.Certificate, opts []IssueOption) issueLabels {
+	var l issueLabels
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&l)
+		}
+	}
+	if l.profile == "" && template.BasicConstraintsValid && template.IsCA {
+		l.profile = pkica.ProfileNameCA
+	}
+	return l
 }
 
 // CeremonyLog is the transparency log ceremonies are recorded in. Append
