@@ -6,7 +6,8 @@
 # module. Called by `make secure-analyzer`; `make secure-analyzer-selftest`
 # uses --build and --build-symtool directly (see secure-analyzer-selftest.sh).
 #
-#   secure-analyzer.sh --build <abs-out> [<scope>] build the analyzer at <abs-out>
+#   secure-analyzer.sh --build <abs-out> [<dir>]   build the analyzer at <abs-out>, to vet
+#                                                  <dir> (default: the checkout; see build_tool)
 #   secure-analyzer.sh --build-symtool <abs-out>   build the symbol helper at <abs-out>
 #   secure-analyzer.sh --sweep                     build both + sweep + report
 #
@@ -98,26 +99,23 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) ||
 # could not start, not as a clean sweep, which is at least loud. Still not
 # worth relying on the difference.
 #
-# $2 is the directory the tool will sweep (default: ROOT), stamped into the
-# binary at link time. go vet caches a package's diagnostics with ABSOLUTE
-# file paths, and under the Makefile's -trimpath (#2309) the cache key names
-# no directory: a second checkout sharing the Go build cache is handed the
-# first one's paths, which symbol_for cannot open, and a clean tree fails.
-# The key does cover the vettool binary, so one binary per directory keeps
-# the diagnostics apart while the compiled packages stay shared. The linker
-# ignores -X for a variable the program does not declare; the flag still
-# changes the binary's build ID, which is all this needs.
+# $2 is the directory the tool will vet, the checkout by default. go vet
+# caches a package's findings with the path they were first reported at, and
+# its cache key names the source and the tool but not the directory. On a Go
+# cache another checkout or an earlier scratch directory has used, it replays
+# that directory's absolute paths, which match no allowlist entry and cannot
+# be opened. The build tag below names the directory; Go records it in the
+# binary, go vet keys on the binary's hash, and so findings are replayed only
+# for the directory they were found in.
 build_tool() {
 	[ -n "${1:-}" ] || die "secure-analyzer: --build needs an output path"
-	scope="${2:-$ROOT}"
-	case "$scope" in
-	*[\'\"]*) die "secure-analyzer: the swept directory must not contain a quote, got [$scope]" ;;
-	esac
 	case "$1" in
 	/*) ;;
 	*) die "secure-analyzer: output path must be absolute, got [$1]" ;;
 	esac
-	(cd "$ROOT" && $GO build -ldflags "-X 'main.sweptDirectory=$scope'" -o "$1" "$TOOL_PKG") ||
+	vetkey=$(printf '%s' "${2:-$ROOT}" | cksum | tr ' ' '_') && [ -n "$vetkey" ] ||
+		die "secure-analyzer: could not derive the tool's key from ${2:-$ROOT}"
+	(cd "$ROOT" && $GO build -tags "securecheck_dir_$vetkey" -o "$1" "$TOOL_PKG") ||
 		die "secure-analyzer: the analyzer itself does not build." \
 			"  Nothing downstream of this is a measurement of the tree."
 	[ -x "$1" ] || die "secure-analyzer: build reported success but produced no executable at $1"
@@ -150,7 +148,7 @@ case "${1:---sweep}" in
 --sweep)
 	;;
 *)
-	die "usage: secure-analyzer.sh [--build <abs-out> [<scope>] | --build-symtool <abs-out> | --sweep]" ;;
+	die "usage: secure-analyzer.sh [--build <abs-out> | --build-symtool <abs-out> | --sweep]" ;;
 esac
 
 [ -n "$RUNGS" ] || die "secure-analyzer: SECURE_ANALYZER_RUNGS is empty; make must pass it"

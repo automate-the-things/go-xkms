@@ -47,10 +47,8 @@ fail() {
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
-# Scoped to this run's scratch directory: the keying fixture below is vetted
-# there, under a new path every run (see build_tool).
 TOOL="$WORK/secure-analyzer"
-"$ROOT/scripts/secure-analyzer.sh" --build "$TOOL" "$WORK"
+"$ROOT/scripts/secure-analyzer.sh" --build "$TOOL"
 
 sweep() {
 	# $1 = fixture dir, $2 = output file. Exact import path, never a `...`
@@ -175,8 +173,30 @@ write_keyed_baseline() {
 }
 
 write_keyed_baseline
+
+# The same module in another directory is vetted first, with a tool built for
+# that directory, so the Go cache holds this finding at a path that is not
+# KEYWORK's. The run below must report its own path, not replay that one.
+OTHERWORK="$WORK/other-checkout"
+mkdir -p "$OTHERWORK"
+cp "$KEYWORK/go.mod" "$KEYWORK/keyed.go" "$OTHERWORK/"
+"$ROOT/scripts/secure-analyzer.sh" --build "$WORK/secure-analyzer-other" "$OTHERWORK"
+other_out="$WORK/other.out"
+(cd "$OTHERWORK" && $GO vet -vettool="$WORK/secure-analyzer-other" ./...) >"$other_out" 2>&1 || true
+
+TOOL="$WORK/secure-analyzer-keying"
+"$ROOT/scripts/secure-analyzer.sh" --build "$TOOL" "$KEYWORK"
 keyed_out="$WORK/keyed.out"
 (cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$keyed_out" 2>&1 || true
+if ! grep -q 'field "Password"' "$other_out"; then
+	fail "shared Go cache: the other directory's run reported no finding; this case proves nothing:
+      $(cat "$other_out")"
+elif grep -Eq '^(\./)?keyed\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out"; then
+	note "ok: a finding cached for another directory is not replayed with that directory's path"
+else
+	fail "shared Go cache: the finding does not name this directory's own file:
+      $(cat "$keyed_out")"
+fi
 diagline=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out" || true)
 if [ -z "$diagline" ]; then
 	fail "keying fixture: expected a rule-3 finding on the baseline fixture, got:
@@ -317,44 +337,6 @@ else
 		fi
 	fi
 fi
-
-# --- SHARED CACHE: two checkouts of the same source on one Go build cache must
-#     each get diagnostics naming their OWN files. -trimpath is set here, not
-#     inherited, because without it the cache key already names the directory
-#     and the case would prove nothing. ---------------------------------------
-echo "secure-analyzer selftest: two checkouts sharing one build cache"
-for checkout in first second; do
-	dir="$WORK/checkout-$checkout"
-	mkdir -p "$dir"
-	cp "$KEYWORK/go.mod" "$dir/go.mod"
-	printf 'package keyed\n\ntype holder struct {\n\tPassword string\n}\n' >"$dir/keyed.go"
-	"$ROOT/scripts/secure-analyzer.sh" --build "$dir/tool" "$dir"
-	(cd "$dir" && GOFLAGS="${GOFLAGS:-} -trimpath" $GO vet -vettool="$dir/tool" ./...) >"$dir/out" 2>&1 || true
-	if grep -Eq '^(\./)?keyed\.go:4:2: field "Password"' "$dir/out"; then
-		note "ok: the $checkout checkout's finding names its own file"
-	else
-		fail "shared cache: the $checkout checkout's finding does not name its own file:
-      $(cat "$dir/out")"
-	fi
-done
-
-# --- QUOTED PATH: the swept directory is quoted inside -ldflags, so a path
-#     holding a quote must be refused by name before anything is built. ------
-echo "secure-analyzer selftest: a swept directory whose path holds a quote"
-for quoted in "$WORK/it's" "$WORK/a\"b"; do
-	quoted_out="$WORK/quoted.out"
-	rm -f "$WORK/quoted-tool"
-	if "$ROOT/scripts/secure-analyzer.sh" --build "$WORK/quoted-tool" "$quoted" >"$quoted_out" 2>&1; then
-		fail "quoted path: --build accepted [$quoted]"
-	elif ! grep -qF "the swept directory must not contain a quote, got [$quoted]" "$quoted_out"; then
-		fail "quoted path: --build failed on [$quoted] without naming the refusal:
-      $(cat "$quoted_out")"
-	elif [ -e "$WORK/quoted-tool" ]; then
-		fail "quoted path: --build refused [$quoted] but left a binary behind"
-	else
-		note "ok: [$quoted] is refused by name and nothing is built"
-	fi
-done
 
 if [ "$fails" -ne 0 ]; then
 	printf '\nsecure-analyzer selftest: %d assertion(s) failed\n' "$fails" >&2
