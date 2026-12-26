@@ -22,8 +22,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/asn1"
-	"os/exec"
-	"path/filepath"
 	"testing"
 
 	"github.com/miekg/pkcs11"
@@ -153,12 +151,7 @@ func newHWFlagBackend(t *testing.T, label string) *Backend {
 	t.Helper()
 
 	token := softhsmtest.Provision(t, label)
-	module := filepath.Join(t.TempDir(), "libhwflag.so")
-	cmd := exec.Command("cc", "-shared", "-fPIC", "-o", module,
-		"-I", filepath.Join("..", "..", "..", "cmd", "pkcs11-module", "include"),
-		filepath.Join("testdata", "hwflag_module.c"), "-ldl")
-	out, err := cmd.CombinedOutput()
-	require.NoError(t, err, "building the CKF_HW module fixture: %s", out)
+	module := buildModuleFixture(t, "hwflag_module.c")
 	t.Setenv("XKMS_HWFLAG_TARGET", token.Library)
 
 	config := testConfig(module, token.Label)
