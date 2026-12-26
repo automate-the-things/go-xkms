@@ -58,6 +58,7 @@ var unshardedSuites = map[string]string{
 	"integration-test-gpu-evidence":            notYet,
 	"integration-test-hw-storage-pkcs11":       device,
 	"integration-test-hw-storage-tpm2":         device,
+	"integration-test-kubernetes-pki":          "test-go and coverage run the same tests, since TEST_TAGS carries kubernetes",
 	"integration-test-local-api":               apiSubset,
 	"integration-test-logins":                  notYet,
 	"integration-test-logins-quicbaas":         notYet,
