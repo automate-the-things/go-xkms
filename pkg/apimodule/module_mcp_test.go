@@ -58,6 +58,17 @@ func newMCPBackend(t *testing.T) *xkmsmcp.Server {
 	return srv
 }
 
+// initializedService resolves the service an MCP backend fixture
+// initialized, nil before it did: the module serves no MCP call until it can
+// compose that service's stores.
+func initializedService() *xkms.XKMSService {
+	svc, err := xkms.Get()
+	if err != nil {
+		return nil
+	}
+	return svc
+}
+
 // toolCallRequest builds a CallToolRequest carrying the given params_json.
 func toolCallRequest(paramsJSON string) mcpgo.CallToolRequest {
 	req := mcpgo.CallToolRequest{}
@@ -179,7 +190,7 @@ func moduleMethodSpec(method string) (xkmsmcp.MethodSpec, bool) {
 // rejects invalid params JSON.
 func TestMCPToolHandler_LazyAndDispatch(t *testing.T) {
 	var backend *xkmsmcp.Server
-	m, err := NewModule(func() *xkms.XKMSService { return nil },
+	m, err := NewModule(initializedService,
 		WithMCPServer(func() *xkmsmcp.Server { return backend }))
 	require.NoError(t, err)
 
@@ -215,7 +226,7 @@ func TestMCPToolHandler_LazyAndDispatch(t *testing.T) {
 // unconfigured).
 func TestMCPToolHandler_GapMethods_RoundTrip(t *testing.T) {
 	backend := newMCPBackend(t)
-	m, err := NewModule(func() *xkms.XKMSService { return nil },
+	m, err := NewModule(initializedService,
 		WithMCPServer(func() *xkmsmcp.Server { return backend }))
 	require.NoError(t, err)
 

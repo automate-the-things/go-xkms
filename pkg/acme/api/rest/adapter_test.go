@@ -1390,6 +1390,58 @@ func TestDeleteTenantRole(t *testing.T) {
 }
 
 // TestListTenantRoles tests the ListTenantRoles method.
+// TestListTenantRolesAndUsers_SendPaging verifies both lists send the page and
+// page_size parameters the server reads.
+func TestListTenantRolesAndUsers_SendPaging(t *testing.T) {
+	tests := []struct {
+		name     string
+		wantPath string
+		list     func(*Adapter) error
+	}{
+		{
+			name:     "roles",
+			wantPath: "/api/v1/tenants/tenant-1/roles",
+			list: func(a *Adapter) error {
+				_, err := a.ListTenantRoles(context.Background(), "tenant-1", &db.ListRolesRequest{Page: 3, PageSize: 25})
+				return err
+			},
+		},
+		{
+			name:     "users",
+			wantPath: "/api/v1/tenants/tenant-1/users",
+			list: func(a *Adapter) error {
+				_, err := a.ListTenantUsers(context.Background(), "tenant-1", &db.ListUsersRequest{Page: 3, PageSize: 25})
+				return err
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotPath, gotQuery string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotPath, gotQuery = r.URL.Path, r.URL.RawQuery
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer server.Close()
+
+			adapter, err := NewAdapter(&api.AdapterConfig{BaseURL: server.URL})
+			if err != nil {
+				t.Fatalf("unexpected error creating adapter: %v", err)
+			}
+			if err := tt.list(adapter); err != nil {
+				t.Fatalf("list: %v", err)
+			}
+			if gotPath != tt.wantPath {
+				t.Errorf("path = %q, want %q", gotPath, tt.wantPath)
+			}
+			if want := "page=3&page_size=25"; gotQuery != want {
+				t.Errorf("query = %q, want %q", gotQuery, want)
+			}
+		})
+	}
+}
+
 func TestListTenantRoles(t *testing.T) {
 	tests := []struct {
 		name       string
