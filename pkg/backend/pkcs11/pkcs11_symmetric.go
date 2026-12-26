@@ -420,13 +420,7 @@ func (e *pkcs11SymmetricEncrypter) Encrypt(plaintext []byte, opts *types.Encrypt
 
 	// Find the key handle in THIS session (handles are session-specific)
 	// We must find the key in the same session where we'll use it
-	// (label already defined above for tracking)
-	template := []*pkcs11.Attribute{
-		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
-		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
-	}
-
-	handle, err := e.backend.findOneObject(session, template)
+	handle, err := e.backend.findOneObject(session, secretKeyTemplate(e.attrs))
 	if err != nil {
 		return nil, err
 	}
@@ -557,13 +551,7 @@ func (e *pkcs11SymmetricEncrypter) Decrypt(data *types.EncryptedData, opts *type
 
 	// Find the key handle in THIS session (handles are session-specific)
 	// We must find the key in the same session where we'll use it
-	label := createKeyID(e.attrs)
-	template := []*pkcs11.Attribute{
-		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
-		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
-	}
-
-	handle, err := e.backend.findOneObject(session, template)
+	handle, err := e.backend.findOneObject(session, secretKeyTemplate(e.attrs))
 	if err != nil {
 		return nil, err
 	}
@@ -623,13 +611,7 @@ func (e *pkcs11SymmetricEncrypter) withKeySession(fn func(session pkcs11.Session
 		}
 	}
 
-	label := createKeyID(e.attrs)
-	template := []*pkcs11.Attribute{
-		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
-		pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
-	}
-
-	handle, err := e.backend.findOneObject(session, template)
+	handle, err := e.backend.findOneObject(session, secretKeyTemplate(e.attrs))
 	if err != nil {
 		return err
 	}

@@ -172,7 +172,7 @@ func mapKeyOpError(w http.ResponseWriter, err error) {
 	// the package table does not know.
 	status := mapErrorToStatusCode(err)
 	if class, ok := apierrors.TPMPolicyClassOf(err); ok && status == http.StatusInternalServerError {
-		status = classToHTTPStatus[class]
+		status = classifiedStatus(err, class)
 	}
 	writeError(w, err, status)
 }

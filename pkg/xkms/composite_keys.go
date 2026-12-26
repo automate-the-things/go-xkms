@@ -16,6 +16,9 @@ package xkms
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/x509"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -231,12 +234,13 @@ func (c *compositeBackend) DeleteKey(ctx context.Context, attrs *types.KeyAttrib
 }
 
 // ListKeys returns attributes for all keys managed by this xkms.
-// Returns an empty slice if no keys exist.
+// Returns an empty slice if no keys exist. A key provider that could not read
+// every key may return the ones it read beside its error; both are passed on.
 func (c *compositeBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
 	// Get keys from key provider
 	keys, err := c.backend.ListKeys(ctx)
 	if err != nil {
-		return nil, &ErrKeyOperation{Operation: "list keys", Err: err}
+		return keys, &ErrKeyOperation{Operation: "list keys", Err: err}
 	}
 
 	return keys, nil
@@ -292,10 +296,15 @@ func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttrib
 // Helper Functions
 // ========================================================================
 
-// publicKey extracts the public key from a private key
+// publicKey extracts the public key from a private key. A provider that keeps
+// the private key to itself may return the bare public key in its place, as
+// Vault does; that is its own public half.
 func publicKey(priv crypto.PrivateKey) crypto.PublicKey {
-	if priv == nil {
+	switch pub := priv.(type) {
+	case nil:
 		return nil
+	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey:
+		return pub
 	}
 
 	type publicKeyer interface {
