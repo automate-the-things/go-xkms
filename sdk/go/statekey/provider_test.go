@@ -39,6 +39,7 @@ var errDecryptFailed = errors.New("rpc error: code = Internal desc = keystore: d
 
 // fakeKeys is a key service holding one versioned AES-256-GCM key per name.
 type fakeKeys struct {
+	fakePolicy
 	keys       map[string][][]byte
 	algorithm  string // the algorithm GetKey names
 	gets       int
@@ -79,7 +80,9 @@ func gcm(key []byte) cipher.AEAD {
 }
 
 // calls is the number of calls the key service got.
-func (f *fakeKeys) calls() int { return f.gets + f.encrypts + f.decrypts }
+func (f *fakeKeys) calls() int {
+	return f.gets + f.encrypts + f.decrypts + f.discoveries + f.policyReads
+}
 
 func (f *fakeKeys) GetKey(_ context.Context, backend, keyID string) (*transport.GetKeyResponse, error) {
 	f.gets++
@@ -299,7 +302,7 @@ func TestRun_KeyMismatchNeverCallsTheKeyService(t *testing.T) {
 	svc := newFakeKeys(t, "state", "other")
 	good, _, err := call(t, svc, Config{KeyID: "other"}, "null")
 	require.NoError(t, err)
-	svc.gets, svc.encrypts, svc.decrypts = 0, 0, 0
+	svc.gets, svc.encrypts, svc.decrypts, svc.discoveries = 0, 0, 0, 0
 	_, _, err = call(t, svc, Config{KeyID: "state"}, metaInput(t, good.Meta.ExternalData))
 	require.ErrorIs(t, err, ErrKeyMismatch)
 	assert.Zero(t, svc.calls())
@@ -311,7 +314,7 @@ func TestRun_MetadataWithoutKeyVersionNeverCallsTheKeyService(t *testing.T) {
 	require.NoError(t, err)
 	versioned := metaInput(t, good.Meta.ExternalData)
 	require.Contains(t, versioned, `"key_version":1,`)
-	svc.gets, svc.encrypts, svc.decrypts = 0, 0, 0
+	svc.gets, svc.encrypts, svc.decrypts, svc.discoveries = 0, 0, 0, 0
 	for name, in := range map[string]string{
 		"absent": strings.Replace(versioned, `"key_version":1,`, "", 1),
 		"zero":   strings.Replace(versioned, `"key_version":1,`, `"key_version":0,`, 1),
@@ -339,6 +342,7 @@ func TestRun_AnswerWithoutKeyVersionRefused(t *testing.T) {
 // rsaKeys is a key service over one RSA key: like xkmsd's Encrypt with an RSA
 // key, it drops the additional data without a word.
 type rsaKeys struct {
+	fakePolicy
 	key          *rsa.PrivateKey
 	algorithm    string // the algorithm GetKey names
 	firstDecrypt error  // when set, the first Decrypt answers it

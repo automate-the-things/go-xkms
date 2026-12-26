@@ -51,7 +51,11 @@ count toward the key's usage limit. An RSA key, and stored metadata or a wrap
 without a key version, are refused. Any refusal writes no keys and exits 1.
 
 --data-key names the data key OpenTofu's aes_gcm method uses: AES-128-GCM,
-AES-192-GCM or AES-256-GCM (the default).
+AES-192-GCM or AES-256-GCM. The operator's and the tenant's crypto policy for
+the use state-data-key must allow it. Without the flag it is the strongest one
+they allow, AES-256-GCM if they set no limit. Stored metadata whose algorithm a
+policy has retired opens until its verify-until date; reading that date also
+takes the permission crypto_policy:get.
 
 Example OpenTofu configuration:
   key_provider "external" "xkms" {
@@ -127,6 +131,22 @@ func (s *lazyKeyService) connected(ctx context.Context) (client.Client, error) {
 	return s.cl, nil
 }
 
+func (s *lazyKeyService) Algorithms(ctx context.Context) (*client.AlgorithmsResponse, error) {
+	cl, err := s.connected(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return cl.Algorithms(ctx)
+}
+
+func (s *lazyKeyService) CryptoPolicyGet(ctx context.Context, req *client.CryptoPolicyRequest) (*client.CryptoPolicy, error) {
+	cl, err := s.connected(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return cl.CryptoPolicyGet(ctx, req)
+}
+
 func (s *lazyKeyService) GetKey(ctx context.Context, backend, keyID string) (*client.GetKeyResponse, error) {
 	cl, err := s.connected(ctx)
 	if err != nil {
@@ -161,5 +181,5 @@ func (s *lazyKeyService) Close() error {
 
 func init() {
 	keyCmd.AddCommand(keyStateProviderCmd)
-	keyStateProviderCmd.Flags().String("data-key", statekey.DefaultDataKey, "Data key algorithm: AES-128-GCM, AES-192-GCM or AES-256-GCM")
+	keyStateProviderCmd.Flags().String("data-key", "", "Data key algorithm: AES-128-GCM, AES-192-GCM or AES-256-GCM (default: the strongest one the crypto policy allows)")
 }
