@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import type { PageQuery, SuccessResponse } from '../types/common.js';
 import type {
   GetCertChainResponse,
@@ -25,7 +25,7 @@ import type {
 const BASE = '/api/v1/certs';
 
 function certPath(id: string, suffix = ''): string {
-  return `${BASE}/${encodeURIComponent(id)}${suffix}`;
+  return `${BASE}/${encodePathSegment(id)}${suffix}`;
 }
 
 /** Certificate storage attached to backend keys. */
@@ -83,7 +83,7 @@ export class CertsClient {
 
   /** GET /api/v1/tls/{id}?backend= — private key + cert + chain bundle. */
   tlsBundle(id: string, backend?: string): Promise<GetTLSCertificateResponse> {
-    return this.http.request('GET', `/api/v1/tls/${encodeURIComponent(id)}`, {
+    return this.http.request('GET', `/api/v1/tls/${encodePathSegment(id)}`, {
       query: { backend },
     });
   }
