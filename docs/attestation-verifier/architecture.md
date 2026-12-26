@@ -85,7 +85,7 @@ This matters for reading the code correctly: `Verify()` (and the
 — the shape `AttestKey` produces, with a `Signature` over `AttestationData`
 proving the hardware itself signed the statement. The CSR-attestation gate
 (below) does **not** build one of those. `verifyCSRAttestation`
-(`pkg/xkms/servicer_ca.go:525`) constructs a statement carrying only `Format`
+(`pkg/xkms/servicer_ca.go:528`) constructs a statement carrying only `Format`
 and `CertificateChain`, and calls `VerifyChainAnchored` — never `Verify` or
 `VerifySignature`. Proof of possession there comes from elsewhere: the CSR's
 own self-signature (`csr.CheckSignature()`,
@@ -192,7 +192,7 @@ fingerprint and the transcript signature. Those stay in xkey because
 | Per-format trust-anchor config | `pkg/config/attestation.go` (`AttestationConfig`) | this feature |
 | CSR-attestation gate (consumer, generic `SignCSR`) | `pkg/xkms/servicer_ca.go`, `servicer_ca_attestpolicy.go` | `pkg/xkms` |
 | CSR-attestation gate (consumer, TCG-CSR-IDEVID `SignTCGCSR`) | `pkg/ca/tcg.go:579-590` | `pkg/ca`, see [`certificate-authority`](../certificate-authority/) |
-| Server startup wiring (consumer) | `pkg/server/server.go:1313-1342` | `pkg/server` |
+| Server startup wiring (consumer) | `pkg/server/server.go:1322-1351` | `pkg/server` |
 | Attestation *generation* (`AttestKey`) | `pkg/backend/tpm2/attestation.go`, `pkg/backend/pkcs11/attestation.go`, `types.AttestingKeyProvider` | [`key-management`](../key-management/), [`tpm2`](../tpm2/), [`pkcs11-backend`](../pkcs11-backend/) |
 | Attested-peer (quote → verdict, TLS binding) | `pkg/attestation/peer` | [`attested-peer`](../attested-peer/) |
 | Android extension parsing | `pkg/attestation/android` | referenced here for `androidChallenge`; otherwise xkey's phone documentation |
@@ -296,7 +296,7 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
   (`ErrBindingUnavailable`) and is logged every time.
 - **A single verifier shared across every format.** Rejected: a Yubico
   anchor must never validate a TPM chain, or vice versa
-  (`servicer_ca.go:522-524`). Verifiers are per-format, keyed and checked
+  (`servicer_ca.go:525-527`). Verifiers are per-format, keyed and checked
   independently.
 
 ## Reference-value replay
@@ -319,8 +319,8 @@ policy nothing is limited.
   a final PCR value (`Manifest.PCRDigests`,
   `pkg/attestation/refvalue/refvalue.go:215`) and replaces the PCR as stated.
 - **Components.** A reference value whose environment class carries an index
-  is a `Component` (`refvalue.go:351`; `Manifest.ComponentDigests`,
-  `refvalue.go:466`): its measurement key is the PCR and its index the event's
+  is a `Component` (`refvalue.go:362`; `Manifest.ComponentDigests`,
+  `refvalue.go:477`): its measurement key is the PCR and its index the event's
   ordinal within that PCR, counted from 0 without `EV_NO_ACTION` events.
   The node's boot event log is checked against the live PCRs with
   `VerifyEventLog` (`pkg/attestation/evidence/eventlog.go:435`), then replayed
@@ -474,9 +474,9 @@ certificate chains to.
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
 - **Images.** `image.VerifierConfig.SigningKeys`
-  (`pkg/image/verifier.go:62`) takes a `SigningKeyResolver`;
+  (`pkg/image/verifier.go:63`) takes a `SigningKeyResolver`;
   `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:248`) is one.
-  `VerifyImage` resolves the repository's key (`verifier.go:152`) and refuses
+  `VerifyImage` resolves the repository's key (`verifier.go:169`) and refuses
   an attestation whose signing certificate carries another key with
   `image.ErrSigningKeyMismatch`. The certificate must still chain to the
   configured roots. Image signers and manifest signers are no endorsement
@@ -484,14 +484,14 @@ certificate chains to.
   anchored on the tenant's release signing key, and go-quicbaas checks them
   (its row `pq-image-admission`).
 - **Signing.** The same key is the default signer.
-  `XKMSService.RepositorySigner` (`pkg/xkms/release_signing.go:85`) checks
+  `XKMSService.RepositorySigner` (`pkg/xkms/release_signing.go:86`) checks
   `attestation_signing_keys:sign`, resolves the caller tenant's key for the
   repository and returns the tenant-scoped backend's `crypto.Signer`, so the
-  private key never leaves the backend. `SignReleaseCoRIM` (`:52`) signs an
+  private key never leaves the backend. `SignReleaseCoRIM` (`:53`) signs an
   unsigned CoRIM with it through `refvalue.Sign`
-  (`pkg/attestation/refvalue/sign.go:58`, COSE_Sign1 with the CoRIM meta
+  (`pkg/attestation/refvalue/sign.go:59`, COSE_Sign1 with the CoRIM meta
   header). `image.NewRepositorySigner`
-  (`pkg/image/repository_signer.go:21`) builds an image signer over it when
+  (`pkg/image/repository_signer.go:22`) builds an image signer over it when
   the config names no `Signer`. `sdk/go` re-exports both as
   `SignReleaseCoRIMRequest` and `NewRepositoryImageSigner`.
 - **Service and transports.** `XKMSService` serves six verbs (set, get,
