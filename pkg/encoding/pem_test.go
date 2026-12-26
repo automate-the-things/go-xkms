@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 )
@@ -85,7 +86,7 @@ func TestEncodePrivateKeyPEM_RSA(t *testing.T) {
 		}
 
 		// Verify PEM contains RSA PRIVATE KEY block type
-		if !contains(string(pemData), PEMTypeRSAPrivateKey) {
+		if !strings.Contains(string(pemData), PEMTypeRSAPrivateKey) {
 			t.Fatalf("Expected PEM type %s, got: %s", PEMTypeRSAPrivateKey, string(pemData))
 		}
 
@@ -117,7 +118,7 @@ func TestEncodePrivateKeyPEM_RSA(t *testing.T) {
 		}
 
 		// Verify PEM contains ENCRYPTED PRIVATE KEY block type
-		if !contains(string(pemData), PEMTypeEncryptedPrivateKey) {
+		if !strings.Contains(string(pemData), PEMTypeEncryptedPrivateKey) {
 			t.Fatalf("Expected PEM type %s, got: %s", PEMTypeEncryptedPrivateKey, string(pemData))
 		}
 
@@ -155,7 +156,7 @@ func TestEncodePrivateKeyPEM_ECDSA(t *testing.T) {
 		}
 
 		// Verify PEM contains EC PRIVATE KEY block type
-		if !contains(string(pemData), PEMTypeECPrivateKey) {
+		if !strings.Contains(string(pemData), PEMTypeECPrivateKey) {
 			t.Fatalf("Expected PEM type %s", PEMTypeECPrivateKey)
 		}
 
@@ -184,7 +185,7 @@ func TestEncodePrivateKeyPEM_ECDSA(t *testing.T) {
 		}
 
 		// Verify PEM contains ENCRYPTED PRIVATE KEY block type
-		if !contains(string(pemData), PEMTypeEncryptedPrivateKey) {
+		if !strings.Contains(string(pemData), PEMTypeEncryptedPrivateKey) {
 			t.Fatalf("Expected PEM type %s", PEMTypeEncryptedPrivateKey)
 		}
 
@@ -222,7 +223,7 @@ func TestEncodePrivateKeyPEM_Ed25519(t *testing.T) {
 		}
 
 		// Verify PEM contains PRIVATE KEY block type (Ed25519 uses generic type)
-		if !contains(string(pemData), PEMTypePrivateKey) {
+		if !strings.Contains(string(pemData), PEMTypePrivateKey) {
 			t.Fatalf("Expected PEM type %s", PEMTypePrivateKey)
 		}
 
@@ -251,7 +252,7 @@ func TestEncodePrivateKeyPEM_Ed25519(t *testing.T) {
 		}
 
 		// Verify PEM contains ENCRYPTED PRIVATE KEY block type
-		if !contains(string(pemData), PEMTypeEncryptedPrivateKey) {
+		if !strings.Contains(string(pemData), PEMTypeEncryptedPrivateKey) {
 			t.Fatalf("Expected PEM type %s", PEMTypeEncryptedPrivateKey)
 		}
 
@@ -340,7 +341,7 @@ func TestEncodePublicKeyPEM(t *testing.T) {
 		}
 
 		// Verify PEM contains PUBLIC KEY block type
-		if !contains(string(pemData), PEMTypePublicKey) {
+		if !strings.Contains(string(pemData), PEMTypePublicKey) {
 			t.Fatalf("Expected PEM type %s", PEMTypePublicKey)
 		}
 
@@ -466,7 +467,7 @@ func TestEncodeCertificatePEM(t *testing.T) {
 		}
 
 		// Verify PEM contains CERTIFICATE block type
-		if !contains(string(pemData), PEMTypeCertificate) {
+		if !strings.Contains(string(pemData), PEMTypeCertificate) {
 			t.Fatalf("Expected PEM type %s", PEMTypeCertificate)
 		}
 
@@ -781,59 +782,4 @@ func TestGetPEMBlockType(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestContainsHelper(t *testing.T) {
-	t.Run("ContainsSubstring", func(t *testing.T) {
-		if !contains("hello world", "world") {
-			t.Fatal("Expected to find 'world' in 'hello world'")
-		}
-		if !contains("hello world", "hello") {
-			t.Fatal("Expected to find 'hello' in 'hello world'")
-		}
-		if !contains("test", "test") {
-			t.Fatal("Expected to find 'test' in 'test'")
-		}
-	})
-
-	t.Run("DoesNotContainSubstring", func(t *testing.T) {
-		if contains("hello world", "goodbye") {
-			t.Fatal("Should not find 'goodbye' in 'hello world'")
-		}
-		if contains("test", "testing") {
-			t.Fatal("Should not find 'testing' in 'test'")
-		}
-	})
-
-	t.Run("EmptyStrings", func(t *testing.T) {
-		if contains("", "test") {
-			t.Fatal("Empty string should not contain 'test'")
-		}
-		if !contains("test", "") {
-			t.Fatal("Any string contains empty substring")
-		}
-	})
-}
-
-func TestIndexOfHelper(t *testing.T) {
-	t.Run("FindSubstring", func(t *testing.T) {
-		if indexOf("hello world", "world") != 6 {
-			t.Fatal("Expected index 6 for 'world' in 'hello world'")
-		}
-		if indexOf("hello world", "hello") != 0 {
-			t.Fatal("Expected index 0 for 'hello' in 'hello world'")
-		}
-	})
-
-	t.Run("SubstringNotFound", func(t *testing.T) {
-		if indexOf("hello world", "goodbye") != -1 {
-			t.Fatal("Expected -1 when substring not found")
-		}
-	})
-
-	t.Run("EmptySubstring", func(t *testing.T) {
-		if indexOf("hello", "") != 0 {
-			t.Fatal("Expected 0 for empty substring")
-		}
-	})
 }
