@@ -15,14 +15,19 @@ package attestation
 
 import (
 	"bufio"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math/big"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/android"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
@@ -157,6 +162,85 @@ func TestVerifyAndroidDeviceKey_Refuses(t *testing.T) {
 		_, err := VerifyAndroidDeviceKey(nil, &AndroidDeviceTrust{Roots: googleRoots(t), Applications: packageMatcher(captureApplication), Revocation: noRevocations(t)})
 		require.ErrorIs(t, err, ErrEmptyCertificateChain)
 	})
+}
+
+// Each hardware claim the device policy needs is refused on its own when it
+// is wrong, beside the same attestation with every claim right.
+func TestVerifyAndroidDeviceKey_RefusesOneBadClaim(t *testing.T) {
+	ca := generateTestCA(t, "Device Attestation Root")
+	trust := &AndroidDeviceTrust{Roots: ca.pool(), Applications: packageMatcher(captureApplication), Revocation: noRevocations(t)}
+
+	type claims struct {
+		level   android.SecurityLevel
+		origin  int
+		purpose []int
+		locked  bool
+	}
+	cases := []struct {
+		name    string
+		change  func(*claims)
+		wantErr error
+	}{
+		{name: "every claim right", change: func(*claims) {}},
+		{"imported key", func(c *claims) { c.origin = android.OriginImported }, android.ErrKeyOriginNotGenerated},
+		{"no sign purpose", func(c *claims) { c.purpose = []int{android.PurposeVerify} }, android.ErrKeyPurposeNotSign},
+		{"software security level", func(c *claims) { c.level = android.SecurityLevelSoftware }, android.ErrInsufficientSecurityLevel},
+		{"unlocked bootloader", func(c *claims) { c.locked = false }, android.ErrBootloaderUnlocked},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := claims{
+				level:   android.SecurityLevelTrustedEnvironment,
+				origin:  android.OriginGenerated,
+				purpose: []int{android.PurposeSign},
+				locked:  true,
+			}
+			tc.change(&c)
+			extension, err := android.BuildAttestationExtensionWithOptions(
+				androidTestAttestationVersion, c.level, androidTestKeymasterVersion, c.level, []byte("genesis"), nil,
+				&android.AttestationExtensionOptions{
+					RootOfTrust: &android.RootOfTrust{
+						VerifiedBootKey:   []byte("boot-key"),
+						DeviceLocked:      c.locked,
+						VerifiedBootState: android.VerifiedBootVerified,
+						VerifiedBootHash:  []byte("boot-hash"),
+					},
+					Origin: c.origin, HasOrigin: true,
+					Purpose:       c.purpose,
+					ApplicationID: &android.AttestationApplicationID{Packages: []android.AttestationPackageInfo{{Name: captureApplication}}},
+				})
+			require.NoError(t, err)
+
+			key, err := VerifyAndroidDeviceKey([][]byte{deviceLeaf(t, ca, extension), ca.cert.Raw}, trust)
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				assert.Nil(t, key)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, ca.cert.Raw, key.TrustAnchor.Raw)
+			assert.True(t, key.RootOfTrust.DeviceLocked)
+		})
+	}
+}
+
+// deviceLeaf issues the DER of a device key certificate that carries the given
+// key attestation extension.
+func deviceLeaf(t *testing.T, ca *testCA, extension []byte) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber:    big.NewInt(2),
+		Subject:         pkix.Name{CommonName: "Android Keystore Key"},
+		NotBefore:       time.Now().Add(-time.Hour),
+		NotAfter:        time.Now().Add(time.Hour),
+		KeyUsage:        x509.KeyUsageDigitalSignature,
+		ExtraExtensions: []pkix.Extension{{Id: androidKeyAttestationOID, Value: extension}},
+	}, ca.cert, &key.PublicKey, ca.key)
+	require.NoError(t, err)
+	return der
 }
 
 // noRevocations is a status list that lists no certificate.

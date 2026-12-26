@@ -15,8 +15,6 @@
 #              binary (symbol_for, for rule 2 and rule 3 findings).
 #   ALLOWLIST  absolute path to a tab-separated allowlist file
 #              (allowed_reason, check_stale).
-#   GO, TOOL   the go command, and the absolute path to the built analyzer
-#              (vet_with_tool).
 #   WORK       a scratch directory; process_diagnostics appends allowed
 #              hits to "$WORK/hits" and check_stale reads that file back.
 #
@@ -24,18 +22,6 @@
 # here that finds a problem increments it rather than exiting, so a caller
 # can keep sweeping after one bad finding and report a full tally at the
 # end -- the same behavior scripts/secure-analyzer.sh's own sweep has.
-
-# vet_with_tool runs `go vet` with the analyzer in the current directory;
-# "$@" is the rest of its command line (tags and packages).
-#
-# -trimpath=false overrides the -trimpath the Makefile exports in GOFLAGS.
-# With it, cmd/go leaves the package directory out of its cache key, so a
-# checkout that shares a build cache with another one is handed the findings
-# cached there, under a path outside this module or one that is gone, and
-# neither symbol_for nor the allowlist can match them.
-vet_with_tool() {
-	$GO vet -trimpath=false -vettool="$TOOL" "$@"
-}
 
 # rule_for classifies MSG ($1, a diagnostic's text after "file:line:col: ")
 # as a securecheck rule number, matching the Reportf messages of the pinned
