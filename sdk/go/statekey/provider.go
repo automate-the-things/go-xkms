@@ -39,7 +39,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // Magic is the protocol header's magic value.
