@@ -685,6 +685,10 @@ schedule or `workflow_dispatch`, and on a pull request labelled `ci:full`;
 on a pull request it also needs a changed file that matches the integration
 paths.
 
+Every `integration-test-*` target runs in a shard or is listed, with the reason,
+in `unshardedSuites` (`internal/buildgates/unsharded_suites_test.go`); a new
+target in neither fails that test.
+
 #### CI images
 
 The Go jobs of `ci.yml` run in the toolchain image built from

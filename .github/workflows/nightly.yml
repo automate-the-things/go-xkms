@@ -282,6 +282,8 @@ jobs:
             suites: integration-test-cli
           - shard: 10
             suites: integration-test-kubernetes
+          - shard: 11
+            suites: integration-test-pkcs11-android-signing integration-test-public-surface-stability integration-test-sdk-go-remote
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
       IT_PROJECT: ${{ github.event.repository.name }}-ci-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}

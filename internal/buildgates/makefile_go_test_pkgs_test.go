@@ -187,8 +187,7 @@ func TestGoTestPkgsKubernetesUnitTestsRun(t *testing.T) {
 	if !slices.Contains(strings.Fields(makefileAssignment(t, "TEST_TAGS")), "kubernetes") {
 		t.Fatal("Makefile TEST_TAGS has no kubernetes tag: the unit lanes skip the KMS v2 plugin's unit tests")
 	}
-	// make -n test-go would run the suite (its recipe names $(MAKE)): print
-	// the list command test-go runs instead.
+	// Print the list command test-go runs, without the rest of its recipe.
 	const target = "print-unit-test-pkg-list"
 	line := runGoTestPkgsMake(t, "--eval", target+": ; @echo '$(unit_test_pkg_list)'", target)
 	// The list runs go list -e, directly or through scripts/unit-test-pkgs.sh,

@@ -804,7 +804,7 @@ env:
   # it_shards, a JSON list: every shard on a full run, the selected ones on
   # a scoped run, ["all"] when no shard is declared. A repository's
   # integration matrix reads it: `shard: ${{ fromJSON(needs.integration-image.outputs.it_shards || '["all"]') }}`.
-  # CUSTOMIZE (go-xkms): empty. The fifteen Integration groups are lists of
+  # CUSTOMIZE (go-xkms): empty. The Integration groups are lists of
   # make suites (test/integration compose stacks per backend and transport),
   # not per-service package directories, and the matrix is an include list;
   # every PR with ci:full and every merge_group run runs every group.
@@ -2216,7 +2216,7 @@ jobs:
     name: Devcontainer lint [${{ matrix.part }}]   # CUSTOMIZE (go-xkms): not an MQ proof key (#2801): a pull_request lint is scoped
     # >>> CUSTOMIZE (go-xkms): three parts in parallel, where one job ran them
     # in series for 23 to 32 min, the pull request run's longest path
-    # (make lint 15 to 21, the checks 7 to 10): make lint's six golangci-lint
+    # (make lint 15 to 21, the checks 7 to 10): make lint's five golangci-lint
     # passes in two halves (LINT_PART, Makefile) and the go-xkms checks.
     # Together the parts run every command the one job ran, once.
     strategy:
@@ -2509,8 +2509,8 @@ jobs:
       # golangci-lint passes warmed its build cache, never on a cold cache in
       # checks. LINT_PART splits make vet's module and tag passes as it splits
       # lint's (Makefile): part 1 the root module and its backends pass, part
-      # 2 sdk/go, web/desktop and the root raft pass; the two parts run
-      # every pass once, with the commands and tags the one make vet ran.
+      # 2 sdk/go and the root raft, swtpm and TAGGED_PKGS passes; the two parts
+      # run every pass once, with the commands and tags the one make vet ran.
       - name: make vet
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part != 'checks' }}
         env:
@@ -4518,9 +4518,9 @@ jobs:
     # runs them as integration-test-shard-<n> does: clean-test-containers and
     # integration-images-pull first, then the suites in one make, with
     # XKMS_SERVER_UP_BUILD and SUITE_BUILD empty so every suite starts the
-    # images integration-images built (#2266). Together the nine groups run
+    # images integration-images built (#2266). Together the groups run
     # every suite of `make integration-test`, each once, and are the
-    # Makefile's integration-test-shard-1 to -9 and nightly.yml's groups,
+    # Makefile's integration-test-shard-<n> and nightly.yml's groups,
     # suite for suite (#2961, #3012): bootstrap stays first in its group
     # (ruling 981); pkcs11-compat-all and pkcs11-openssl-all are split into
     # their suites, which both name integration-test-pkcs11-openssl: group 4
@@ -4543,6 +4543,7 @@ jobs:
     # PKCS#11 module suite (4, 5 and 6) builds libxkms_pkcs11.so once, about
     # 190 s. Estimated minutes with both: 1 8.8, 2 9.1, 3 9.2, 4 9.1, 5 9.1,
     # 6 9.0, 7 (challenges alone) 5.3, 8 8.9, 9 (cli alone) 9.2; none over 10.
+    # Group 11 (#3987) holds three suites with no measured time yet.
     strategy:
       fail-fast: false
       matrix:
@@ -4567,6 +4568,8 @@ jobs:
             suites: integration-test-cli
           - shard: 10
             suites: integration-test-kubernetes
+          - shard: 11
+            suites: integration-test-pkcs11-android-signing integration-test-public-surface-stability integration-test-sdk-go-remote
     # <<< CUSTOMIZE
     # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
     # only on the schedule guard's `run`.
@@ -6431,8 +6434,9 @@ jobs:
 
   # CUSTOMIZE (go-xkms #2961): one job for the two device test steps that
   # the enclaveprovider-swtpm and hsm-device jobs ran apart, both unchanged:
-  # - pkg/enclaveprovider/tpm conformance tests against swtpm
-  #   (`make test-enclaveprovider-swtpm`, #2775): in the run's one toolchain
+  # - pkg/enclaveprovider/tpm conformance tests and the FIDO2 key backend
+  #   tests against swtpm (`make test-enclaveprovider-swtpm`, #2775, and
+  #   `make test-keybackend-swtpm`, #3987): in the run's one toolchain
   #   image (v1.85.0) on a hosted runner, natively on the bigdisk pool.
   # - SPEC row hsm-device-protocol (#1573): the HSM device node is the
   #   headless xkmsd for linux/arm64 (NXP FRDM-IMX95-PRO). `make
@@ -6612,9 +6616,9 @@ jobs:
             ${{ steps.gocache.outputs.prefix }}
             ${{ steps.gocache.outputs.class }}
 
-      - name: pkg/enclaveprovider/tpm on swtpm (toolchain image)
+      - name: pkg/enclaveprovider/tpm and the FIDO2 key backend on swtpm (toolchain image)
         if: runner.environment == 'github-hosted'
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-swtpm
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-swtpm test-keybackend-swtpm
 
       # The bigdisk pool (m2475): the same command natively, as in the other pool jobs.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -6623,14 +6627,14 @@ jobs:
           cache: ${{ runner.environment != 'self-hosted' }}
           go-version: ${{ env.GO_VERSION }}
 
-      - name: pkg/enclaveprovider/tpm on swtpm (native)
+      - name: pkg/enclaveprovider/tpm and the FIDO2 key backend on swtpm (native)
         if: ${{ runner.environment == 'self-hosted' }}
         env:
           GOTOOLCHAIN: local
           XKMS_NATIVE_BUILD: '1'
         run: |
           scripts/ci-go-integrity.sh
-          make test-enclaveprovider-swtpm
+          make test-enclaveprovider-swtpm test-keybackend-swtpm
 
       # The HSM device node steps, as the hsm-device job ran them.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
