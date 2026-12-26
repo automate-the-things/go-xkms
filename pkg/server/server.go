@@ -643,7 +643,9 @@ type Server struct {
 	noiseDeferred   bool
 	// keyRotationEvery, when a test sets it, replaces keyRotationInterval.
 	keyRotationEvery time.Duration
-	shutdownCh       chan struct{}
+	// keyPurgeEvery, when a test sets it, replaces keyPurgeInterval.
+	keyPurgeEvery time.Duration
+	shutdownCh    chan struct{}
 }
 
 // SetUIAssets installs the compiled web UI filesystem (rooted at the vite
@@ -3405,12 +3407,17 @@ func (s *Server) startWebAuthnSessionSweeper() {
 const keyPurgeInterval = time.Hour
 
 // startKeyPurge purges keys past their deletion date every keyPurgeInterval
-// until Shutdown; each node purges and a purge is idempotent.
+// (keyPurgeEvery when a test sets it) until Shutdown; each node purges and a
+// purge is idempotent.
 func (s *Server) startKeyPurge() {
 	if s.xkmsService == nil {
 		return
 	}
-	ticker := time.NewTicker(keyPurgeInterval)
+	every := s.keyPurgeEvery
+	if every <= 0 {
+		every = keyPurgeInterval
+	}
+	ticker := time.NewTicker(every)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -4489,11 +4496,7 @@ func (s *Server) shutdown() error {
 
 	// Close the audit sink this server opened; the node's own sink is closed
 	// with the node.
-	if s.ownedAuditLogger != nil {
-		if err := s.ownedAuditLogger.Close(); err != nil {
-			s.logger.Error("Failed to close audit logger", slog.Any("error", err))
-		}
-	}
+	s.closeOwnedAuditLogger()
 
 	// Close escrow agents
 	if s.escrowRegistry != nil {
@@ -4543,8 +4546,9 @@ func (s *Server) shutdown() error {
 	return nil
 }
 
-// closeBackends closes all key provider connections and, when in use, the
-// shared qrdb storage backend. closeQRDBStorage is idempotent, so callers may
+// closeBackends closes all key provider connections, the audit file this
+// server opened and, when in use, the shared qrdb storage backend.
+// closeQRDBStorage and closeOwnedAuditLogger are idempotent, so callers may
 // invoke closeBackends on any error path without double-close concerns.
 func (s *Server) closeBackends() {
 	s.closeOIDCCredentials()
@@ -4573,6 +4577,23 @@ func (s *Server) closeBackends() {
 		xkms.Release(s.initializedService)
 		s.initializedService = nil
 	}
+	// Last, so whatever closes above can still audit. Shutdown has closed it
+	// by now; a failed New has not.
+	s.closeOwnedAuditLogger()
+}
+
+// closeOwnedAuditLogger closes the audit file this server opened itself (see
+// initializeAuditLogger), which releases go-qrdb's exclusive lock on it: a
+// later New in this process can open the same trail. It leaves the hosted
+// node's sink and a host's logger alone, and is idempotent.
+func (s *Server) closeOwnedAuditLogger() {
+	if s.ownedAuditLogger == nil {
+		return
+	}
+	if err := s.ownedAuditLogger.Close(); err != nil {
+		s.logger.Error("Failed to close audit logger", slog.Any("error", err))
+	}
+	s.ownedAuditLogger = nil
 }
 
 // closePlatformStoreTPM releases a TPM open made standalone for the platform
