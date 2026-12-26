@@ -31,7 +31,7 @@ expired) and, when trust anchors are configured, against those anchors.
 `VerifyChainAnchored` is the fail-closed form: called with zero anchors it
 returns `ErrNoTrustAnchors` rather than falling back to structural-only
 validation, because a self-consistent chain the caller minted must never
-satisfy an attestation gate (`verifier.go:307`). `Verify` additionally checks
+satisfy an attestation gate (`verifier.go:350`). `Verify` additionally checks
 a cryptographic signature over attestation data and, optionally, freshness
 (timestamp/nonce) and TPM PCR values — the full flow for a self-contained
 `AttestationStatement` produced by `AttestKey`.
@@ -48,12 +48,12 @@ Freshness is likewise per-format: only formats that carry a challenge
 mechanism (Android's attestation extension) are checked for one; PIV
 attestation is deliberately never demanded a nonce, because a PIV slot
 attestation certificate is minted once at key generation and is static
-thereafter (`invariants.go:131-140`) — replay there is defeated by binding,
+thereafter (`invariants.go:156-162`) — replay there is defeated by binding,
 not freshness. TPM2 is the same: the TCG-CSR-IDEVID carrier supplies no
 challenge either, because that certification is produced when the IDevID is
 created, long before a CA picks one — freshness for *that* ceremony comes
 from credential activation and the quote, both bound to values chosen
-in-session (`pkg/ca/tcg.go:375-378`).
+in-session (`pkg/ca/tcg.go:575-578`).
 
 **One gate, two carriers.** `VerifyInvariants` is called from two places
 because the evidence formats it checks are externally defined standards
@@ -61,15 +61,15 @@ delivered two different ways, not because the check itself differs:
 `pkg/xkms.enforceAttestationInvariants` (`servicer_ca_attestpolicy.go:76`)
 adapts a generic `SignCSR` request (PKCS#10 CSR plus a format-tagged
 certificate chain) into `Evidence`; `pkg/ca`'s TCG-CSR-IDEVID path
-(`tcg.go:379-390`) adapts the TCG-CSR-IDEVID packed structure (TPM public
+(`tcg.go:579-590`) adapts the TCG-CSR-IDEVID packed structure (TPM public
 areas and a `TPM2_Certify` structure, no PKCS#10 at all) into the same
 `Evidence` shape, for `FormatTPM2` only. The code comment at the second call
 site says this outright: before this gate existed, "each route reached its
 own conclusion by its own route, and they had already drifted apart"
-(`tcg.go:367-373`).
+(`tcg.go:567-573`).
 
 **These are invariants, not policy.** The package comment is explicit: "there
-is no configuration that disables them" (`invariants.go:31`). The one
+is no configuration that disables them" (`invariants.go:32-34`). The one
 deliberate, logged escape hatch is narrower than that: a server can call
 `XKMSService.AllowUnboundAttestationFormats(true)` to accept a format whose
 binding mechanism the evidence *cannot express* (`ErrBindingUnavailable`) —
@@ -85,7 +85,7 @@ This matters for reading the code correctly: `Verify()` (and the
 — the shape `AttestKey` produces, with a `Signature` over `AttestationData`
 proving the hardware itself signed the statement. The CSR-attestation gate
 (below) does **not** build one of those. `verifyCSRAttestation`
-(`pkg/xkms/servicer_ca.go:306`) constructs a statement carrying only `Format`
+(`pkg/xkms/servicer_ca.go:525`) constructs a statement carrying only `Format`
 and `CertificateChain`, and calls `VerifyChainAnchored` — never `Verify` or
 `VerifySignature`. Proof of possession there comes from elsewhere: the CSR's
 own self-signature (`csr.CheckSignature()`,
@@ -108,7 +108,7 @@ go-xkms#1548 that was a second `Verifier` in `go-xkey/pkg/attestation`. It now
 lives in `pkg/attestation/purpose.go` as methods on the one `Verifier`:
 
 - `WithTrustStore(store, embeddedLoader)` (`purpose.go:84`) is a
-  `NewVerifier` option (`verifier.go:79`). It backs the purpose-pooled checks
+  `NewVerifier` option (`verifier.go:81`). It backs the purpose-pooled checks
   with a `truststore.TrustStore` plus an optional loader of compiled-in roots.
 - `WithRevocation(source)` (`purpose.go:96`) sets the Android attestation
   certificate revocation status list (ruling 180). `VerifyAndroidAttestation`
@@ -191,8 +191,8 @@ fingerprint and the transcript signature. Those stay in xkey because
 | Format-agnostic key-binding gate | `pkg/attestation/invariants.go` | this feature |
 | Per-format trust-anchor config | `pkg/config/attestation.go` (`AttestationConfig`) | this feature |
 | CSR-attestation gate (consumer, generic `SignCSR`) | `pkg/xkms/servicer_ca.go`, `servicer_ca_attestpolicy.go` | `pkg/xkms` |
-| CSR-attestation gate (consumer, TCG-CSR-IDEVID `SignTCGCSR`) | `pkg/ca/tcg.go:379-390` | `pkg/ca`, see [`certificate-authority`](../certificate-authority/) |
-| Server startup wiring (consumer) | `pkg/server/server.go:913-926` | `pkg/server` |
+| CSR-attestation gate (consumer, TCG-CSR-IDEVID `SignTCGCSR`) | `pkg/ca/tcg.go:579-590` | `pkg/ca`, see [`certificate-authority`](../certificate-authority/) |
+| Server startup wiring (consumer) | `pkg/server/server.go:1313-1342` | `pkg/server` |
 | Attestation *generation* (`AttestKey`) | `pkg/backend/tpm2/attestation.go`, `pkg/backend/pkcs11/attestation.go`, `types.AttestingKeyProvider` | [`key-management`](../key-management/), [`tpm2`](../tpm2/), [`pkcs11-backend`](../pkcs11-backend/) |
 | Attested-peer (quote → verdict, TLS binding) | `pkg/attestation/peer` | [`attested-peer`](../attested-peer/) |
 | Android extension parsing | `pkg/attestation/android` | referenced here for `androidChallenge`; otherwise xkey's phone documentation |
@@ -265,7 +265,7 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
 - **A structurally valid chain is not, by itself, provenance.** `VerifyChain`
   says so explicitly in its own doc comment: with no anchors it validates
   structure only, "which proves nothing about hardware provenance because
-  the whole chain is caller-supplied" (`verifier.go:248-252`).
+  the whole chain is caller-supplied" (`verifier.go:283-285`).
   `VerifyChainAnchored` is the form that fails closed.
 - **Binding is the check that matters most.** Anchoring establishes that
   *some* configured-vendor hardware exists; binding establishes that *this*
@@ -273,7 +273,7 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
   replayable attestation chain would otherwise open.
 - **Freshness is per-format, not universal.** A format with no challenge
   mechanism that is asked to carry one is refused (`ErrStaleEvidence`,
-  `invariants.go:200-204`) — silently ignoring a caller-supplied challenge
+  `invariants.go:240-248`) — silently ignoring a caller-supplied challenge
   the format cannot check would let the caller believe freshness was
   verified when it was not.
 - **The one policy knob is opt-in, narrow, and loud.**
@@ -296,7 +296,7 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
   (`ErrBindingUnavailable`) and is logged every time.
 - **A single verifier shared across every format.** Rejected: a Yubico
   anchor must never validate a TPM chain, or vice versa
-  (`servicer_ca.go:303`). Verifiers are per-format, keyed and checked
+  (`servicer_ca.go:522-524`). Verifiers are per-format, keyed and checked
   independently.
 
 ## Reference-value replay
@@ -305,15 +305,15 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
 values a platform will measure after an update, from a signed CoRIM, for
 [tpm-policies](../tpm-policies/architecture.md#branch-update-from-signed-reference-values)
 branch updates. The CoRIM is verified first with `VerifySigned`
-(`pkg/attestation/refvalue/refvalue.go:287`); the prediction trusts only a
+(`pkg/attestation/refvalue/refvalue.go:530`); the prediction trusts only a
 manifest that verification returned.
 
 - **Final values.** A reference value without an environment class index is
   a final PCR value (`Manifest.PCRDigests`,
-  `pkg/attestation/refvalue/refvalue.go:177`) and replaces the PCR as stated.
+  `pkg/attestation/refvalue/refvalue.go:204`) and replaces the PCR as stated.
 - **Components.** A reference value whose environment class carries an index
-  is a `Component` (`refvalue.go:215`; `Manifest.ComponentDigests`,
-  `refvalue.go:225`): its measurement key is the PCR and its index the event's
+  is a `Component` (`refvalue.go:351`; `Manifest.ComponentDigests`,
+  `refvalue.go:466`): its measurement key is the PCR and its index the event's
   ordinal within that PCR, counted from 0 without `EV_NO_ACTION` events.
   The node's boot event log is checked against the live PCRs with
   `VerifyEventLog` (`pkg/attestation/evidence/eventlog.go:435`), then replayed
@@ -447,11 +447,11 @@ certificate chains to.
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
-  (`pkg/attestation/appraisal/verifier.go:176`, `:195`) verifies under that
+  (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:850`), again on
-  appraisal (`verifier.go:1879`, `host.go:162`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2140`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:890`), again on
+  appraisal (`verifier.go:1919`, `host.go:162`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2180`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.

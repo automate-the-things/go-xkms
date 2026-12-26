@@ -24,7 +24,7 @@ Some routes are registered only when their subsystem is configured, such as
 the CA, invites, WebAuthn or SSH.
 
 Errors are JSON `{"error": "...", "message": "...", "code": <int>}`
-(`ErrorResponse`, `pkg/api/rest/types.go:157`).
+(`ErrorResponse`, `pkg/api/rest/types.go:160`).
 
 ### Public routes
 
@@ -237,7 +237,7 @@ Prefix: `routes.go:657`.
 
 ### HTTP/3
 
-QUIC is HTTP/3 served on the REST port (`pkg/server/server.go:3252`),
+QUIC is HTTP/3 served on the REST port (`pkg/server/server.go:3314`),
 so every REST route above is also reachable over HTTP/3.
 
 ## gRPC API
@@ -246,7 +246,7 @@ so every REST route above is also reachable over HTTP/3.
 
 Defined in `pkg/api/grpc/proto/xkmsv1/xkms.proto:15`. Registered on the
 embedded qrdb node's gRPC server, behind the tenant gate, by
-`(*apimodule.Module).RegisterGRPC` (`pkg/apimodule/module.go:546`).
+`(*apimodule.Module).RegisterGRPC` (`pkg/apimodule/module.go:555`).
 Regenerate the stubs with `make proto`.
 
 | Area | RPCs |
@@ -305,7 +305,7 @@ Defined in `api/proto/admin.proto:29` and served by the ACME server
 ## MCP
 
 MCP is served by the embedded qrdb node on `server.mcp_port`
-(`pkg/server/qrdb_node.go:96`). The node derives one MCP tool per
+(`pkg/server/qrdb_node.go:105`). The node derives one MCP tool per
 `KeystoreService` RPC, named after the full method with every `.` and `/`
 turned into `_`, for example `xkms_v1_KeystoreService_GetKey`
 (`pkg/api/transport/mcp/toolconn.go:29-33`).
