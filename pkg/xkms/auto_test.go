@@ -14,6 +14,7 @@
 package xkms
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -415,6 +416,70 @@ func TestResolveBackendConfig_UserOverrideTakesPrecedence(t *testing.T) {
 	result, err := resolveBackendConfig(config, BackendSoftware)
 	require.NoError(t, err)
 	assert.Same(t, custom, result["key_storage"])
+}
+
+// TestResolveBackendConfig_SetsCertStorage proves every backend is handed a
+// certificate storage under its own "<type>-certs/" prefix of the Datastore,
+// unless the caller gave one, and none without a Datastore.
+func TestResolveBackendConfig_SetsCertStorage(t *testing.T) {
+	ctx := context.Background()
+	ds := storage.New()
+	result, err := resolveBackendConfig(&AutoConfig{Datastore: ds}, BackendAWSKMS)
+	require.NoError(t, err)
+	cs, ok := result["cert_storage"].(storage.Backend)
+	require.True(t, ok, "cert_storage must be a storage.Backend, got %T", result["cert_storage"])
+	require.NoError(t, cs.Put(ctx, "id", []byte("cert")))
+	got, err := ds.Get(ctx, "awskms-certs/id")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("cert"), got)
+
+	custom := storage.New()
+	result, err = resolveBackendConfig(&AutoConfig{
+		Datastore: ds,
+		BackendConfigs: map[BackendType]map[string]interface{}{
+			BackendAWSKMS: {"cert_storage": custom},
+		},
+	}, BackendAWSKMS)
+	require.NoError(t, err)
+	assert.Same(t, custom, result["cert_storage"])
+
+	result, err = resolveBackendConfig(&AutoConfig{}, BackendAWSKMS)
+	require.NoError(t, err)
+	assert.NotContains(t, result, "cert_storage")
+}
+
+// requireCertInSharedStore initializes the service with bt as its default
+// backend, saves a certificate through bt's keystore, and requires datastore
+// to hold it below "certs/" and nothing below bt's own "<type>-certs/".
+func requireCertInSharedStore(t *testing.T, bt BackendType, datastore storage.Backend, settings map[string]interface{}) {
+	t.Helper()
+	ctx := context.Background()
+	Reset()
+	t.Cleanup(Reset)
+	require.NoError(t, AutoInitialize(&AutoConfig{
+		Datastore:      datastore,
+		DefaultBackend: string(bt),
+		BackendConfigs: map[BackendType]map[string]interface{}{bt: settings},
+	}))
+	keystore, err := GetBackend(string(bt))
+	require.NoError(t, err)
+	cert, _ := makeSelfSignedECDSA(t, "cert-location")
+	require.NoError(t, keystore.SaveCert(ctx, "cert-location", cert))
+
+	shared, err := datastore.List(ctx, "certs/")
+	require.NoError(t, err)
+	require.Len(t, shared, 1)
+	assert.Contains(t, shared[0], "cert-location")
+	own, err := datastore.List(ctx, string(bt)+"-certs/")
+	require.NoError(t, err)
+	assert.Empty(t, own, "the backend's own certificate prefix must stay empty")
+}
+
+// TestAutoInitialize_SavesCertInSharedStore proves a certificate saved through
+// a keystore lands in the Datastore's shared "certs/" view, not in the
+// certificate storage its backend was handed.
+func TestAutoInitialize_SavesCertInSharedStore(t *testing.T) {
+	requireCertInSharedStore(t, BackendSoftware, storage.New(), nil)
 }
 
 func TestResolveBackendConfig_MergesUserConfigKeys(t *testing.T) {

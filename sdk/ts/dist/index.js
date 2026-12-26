@@ -249,10 +249,8 @@ var AuthClient = class {
   }
   /** POST {authPaths.refresh} — rotate a refresh token into a new pair. */
   refresh(refreshToken) {
-    return this.http.request("POST", this.paths.refresh, {
-      auth: false,
-      body: { refresh_token: refreshToken }
-    });
+    const body = { refresh_token: refreshToken };
+    return this.http.request("POST", this.paths.refresh, { auth: false, body });
   }
   /** GET {authPaths.me} — identity, effective UI permissions, capability flags. */
   me() {
@@ -264,10 +262,8 @@ var AuthClient = class {
   }
   /** POST {authPaths.logout} — revoke the refresh-token family (204). */
   async logout(refreshToken) {
-    await this.http.request("POST", this.paths.logout, {
-      body: { refresh_token: refreshToken ?? "" },
-      parse: "void"
-    });
+    const body = { refresh_token: refreshToken ?? "" };
+    await this.http.request("POST", this.paths.logout, { body, parse: "void" });
   }
   // -------------------------------------------------------------------
   // WebAuthn browser ceremonies (pkg/webauthn/http mounted at
@@ -383,7 +379,7 @@ var BackendsClient = class {
   }
   /** GET /api/v1/backends/{id} */
   get(id) {
-    return this.http.request("GET", `/api/v1/backends/${encodeURIComponent(id)}`);
+    return this.http.request("GET", `/api/v1/backends/${encodePathSegment(id)}`);
   }
 };
 
@@ -421,7 +417,7 @@ var CaClient = class {
   }
   /** GET /api/v1/ca/revoked/{serial} */
   isRevoked(serial) {
-    return this.http.request("GET", `${BASE}/revoked/${encodeURIComponent(serial)}`);
+    return this.http.request("GET", `${BASE}/revoked/${encodePathSegment(serial)}`);
   }
   /** POST /api/v1/ca/tcg/ek */
   issueEK(req) {
@@ -455,7 +451,7 @@ var CapabilitiesClient = class {
     __publicField(this, "http", http);
     __publicField(this, "paths", paths);
   }
-  /** GET {authPaths.capabilities} -> { "<capability>": boolean, ... } */
+  /** GET {authPaths.capabilities} — server version and login-page flags. */
   get() {
     return this.http.request("GET", this.paths.capabilities);
   }
@@ -464,7 +460,7 @@ var CapabilitiesClient = class {
 // src/clients/certs.ts
 var BASE2 = "/api/v1/certs";
 function certPath(id, suffix = "") {
-  return `${BASE2}/${encodeURIComponent(id)}${suffix}`;
+  return `${BASE2}/${encodePathSegment(id)}${suffix}`;
 }
 var CertsClient = class {
   constructor(http) {
@@ -514,7 +510,7 @@ var CertsClient = class {
   }
   /** GET /api/v1/tls/{id}?backend= — private key + cert + chain bundle. */
   tlsBundle(id, backend) {
-    return this.http.request("GET", `/api/v1/tls/${encodeURIComponent(id)}`, {
+    return this.http.request("GET", `/api/v1/tls/${encodePathSegment(id)}`, {
       query: { backend }
     });
   }
@@ -556,19 +552,19 @@ var FrostClient = class {
   }
   /** GET /api/v1/frost/keys/{id} */
   getKey(id) {
-    return this.http.request("GET", `${BASE4}/keys/${encodeURIComponent(id)}`);
+    return this.http.request("GET", `${BASE4}/keys/${encodePathSegment(id)}`);
   }
   /** DELETE /api/v1/frost/keys/{id} */
   deleteKey(id) {
-    return this.http.request("DELETE", `${BASE4}/keys/${encodeURIComponent(id)}`);
+    return this.http.request("DELETE", `${BASE4}/keys/${encodePathSegment(id)}`);
   }
   /** POST /api/v1/frost/keys/{id}/nonces */
   generateNonces(id) {
-    return this.http.request("POST", `${BASE4}/keys/${encodeURIComponent(id)}/nonces`);
+    return this.http.request("POST", `${BASE4}/keys/${encodePathSegment(id)}/nonces`);
   }
   /** POST /api/v1/frost/keys/{id}/sign */
   signRound(id, req) {
-    return this.http.request("POST", `${BASE4}/keys/${encodeURIComponent(id)}/sign`, {
+    return this.http.request("POST", `${BASE4}/keys/${encodePathSegment(id)}/sign`, {
       body: req
     });
   }
@@ -612,7 +608,7 @@ var HealthClient = class {
 // src/clients/keyVersions.ts
 var BASE5 = "/api/v1/keys";
 function versionsPath(id, suffix = "") {
-  return `${BASE5}/${encodeURIComponent(id)}/versions${suffix}`;
+  return `${BASE5}/${encodePathSegment(id)}/versions${suffix}`;
 }
 var KeyVersionsClient = class {
   constructor(http) {
@@ -653,7 +649,7 @@ var KeyVersionsClient = class {
 // src/clients/keys.ts
 var BASE6 = "/api/v1/keys";
 function keyPath(id, suffix = "") {
-  return `${BASE6}/${encodeURIComponent(id)}${suffix}`;
+  return `${BASE6}/${encodePathSegment(id)}${suffix}`;
 }
 var KeysClient = class {
   constructor(http) {
@@ -781,7 +777,7 @@ var OIDCDeviceLoginError = class extends Error {
   }
 };
 function credentialPath(ref, action) {
-  const path = `${BASE7}/${encodeURIComponent(ref.scope)}/${encodeURIComponent(ref.name)}`;
+  const path = `${BASE7}/${encodePathSegment(ref.scope)}/${encodePathSegment(ref.name)}`;
   return action ? `${path}/${action}` : path;
 }
 function refQuery(ref) {
@@ -947,15 +943,15 @@ var PasswordsClient = class {
   }
   /** GET /api/v1/passwords/{id} */
   get(id) {
-    return this.http.request("GET", `${BASE9}/${encodeURIComponent(id)}`);
+    return this.http.request("GET", `${BASE9}/${encodePathSegment(id)}`);
   }
   /** PUT /api/v1/passwords/{id} */
   update(id, req) {
-    return this.http.request("PUT", `${BASE9}/${encodeURIComponent(id)}`, { body: req });
+    return this.http.request("PUT", `${BASE9}/${encodePathSegment(id)}`, { body: req });
   }
   /** DELETE /api/v1/passwords/{id} */
   delete(id) {
-    return this.http.request("DELETE", `${BASE9}/${encodeURIComponent(id)}`);
+    return this.http.request("DELETE", `${BASE9}/${encodePathSegment(id)}`);
   }
   /** POST /api/v1/password-vault/unlock -- opens the caller's session with one of their vault factors. */
   unlock(req) {
@@ -974,11 +970,11 @@ var PasswordsClient = class {
   }
   /** PUT /api/v1/password-vault/factors/{id} */
   vaultRotate(factorId, req) {
-    return this.http.request("PUT", `${VAULT}/factors/${encodeURIComponent(factorId)}`, { body: req });
+    return this.http.request("PUT", `${VAULT}/factors/${encodePathSegment(factorId)}`, { body: req });
   }
   /** DELETE /api/v1/password-vault/factors/{id} (204 No Content) */
   async vaultRemoveFactor(factorId) {
-    await this.http.request("DELETE", `${VAULT}/factors/${encodeURIComponent(factorId)}`);
+    await this.http.request("DELETE", `${VAULT}/factors/${encodePathSegment(factorId)}`);
   }
   /** POST /api/v1/password-vault/recover -- returns the replacement recovery code. */
   vaultRecover(req) {
@@ -1045,7 +1041,7 @@ var PinClient = class {
 // src/clients/piv.ts
 var BASE11 = "/api/v1/piv";
 function slotPath(slot, suffix) {
-  return `${BASE11}/slots/${encodeURIComponent(slot)}${suffix}`;
+  return `${BASE11}/slots/${encodePathSegment(slot)}${suffix}`;
 }
 var PivClient = class {
   constructor(http) {
@@ -1099,17 +1095,17 @@ var PlatformClient = class {
   }
   /** PUT /api/v1/platform/secrets/{key} */
   putSecret(key, req) {
-    return this.http.request("PUT", `${BASE12}/secrets/${encodeURIComponent(key)}`, {
+    return this.http.request("PUT", `${BASE12}/secrets/${encodePathSegment(key)}`, {
       body: req
     });
   }
   /** GET /api/v1/platform/secrets/{key} */
   getSecret(key) {
-    return this.http.request("GET", `${BASE12}/secrets/${encodeURIComponent(key)}`);
+    return this.http.request("GET", `${BASE12}/secrets/${encodePathSegment(key)}`);
   }
   /** DELETE /api/v1/platform/secrets/{key} */
   deleteSecret(key) {
-    return this.http.request("DELETE", `${BASE12}/secrets/${encodeURIComponent(key)}`);
+    return this.http.request("DELETE", `${BASE12}/secrets/${encodePathSegment(key)}`);
   }
   /** GET /api/v1/platform/secrets */
   listSecrets() {
@@ -1117,7 +1113,7 @@ var PlatformClient = class {
   }
   /** POST /api/v1/platform/secrets/{key}/reseal */
   resealSecret(key) {
-    return this.http.request("POST", `${BASE12}/secrets/${encodeURIComponent(key)}/reseal`);
+    return this.http.request("POST", `${BASE12}/secrets/${encodePathSegment(key)}/reseal`);
   }
   /** GET /api/v1/platform/status */
   status() {
@@ -1271,7 +1267,7 @@ var SshClient = class {
 // src/clients/tenants.ts
 var BASE14 = "/api/v1/tenants";
 function tenantPath(id, suffix = "") {
-  return `${BASE14}/${encodeURIComponent(id)}${suffix}`;
+  return `${BASE14}/${encodePathSegment(id)}${suffix}`;
 }
 var TenantsClient = class {
   constructor(http) {
@@ -1335,7 +1331,7 @@ function pcrBranch(bank, pcrs) {
   return { conditions: [{ type: "pcr", bank, pcrs }] };
 }
 function policyPath(name, action) {
-  const path = `${BASE15}/${encodeURIComponent(name)}`;
+  const path = `${BASE15}/${encodePathSegment(name)}`;
   return action ? `${path}/${action}` : path;
 }
 var TpmPolicyClient = class {
@@ -1415,7 +1411,7 @@ var TpmPolicyClient = class {
   }
   /** GET /api/v1/keys/{id}/tpm-policy?tenant_id=&kind= — the policy an object was created under. */
   keyPolicy(keyId, opts = {}) {
-    return this.http.request("GET", `/api/v1/keys/${encodeURIComponent(keyId)}/tpm-policy`, {
+    return this.http.request("GET", `/api/v1/keys/${encodePathSegment(keyId)}/tpm-policy`, {
       query: { tenant_id: opts.tenantId, kind: opts.kind }
     });
   }
@@ -1430,7 +1426,7 @@ var TpmPolicyClient = class {
 // src/clients/users.ts
 var BASE16 = "/api/v1/users";
 function userPath(username, suffix = "") {
-  return `${BASE16}/${encodeURIComponent(username)}${suffix}`;
+  return `${BASE16}/${encodePathSegment(username)}${suffix}`;
 }
 var UsersClient = class {
   constructor(http) {

@@ -33,6 +33,13 @@ const (
 	routerTestHostB   = "b.example.com"
 )
 
+// cachedTenants returns how many non-system tenant services are cached.
+func (r *TenantRouter) cachedTenants() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.tenants)
+}
+
 type routerFixture struct {
 	router *TenantRouter
 	system *Service

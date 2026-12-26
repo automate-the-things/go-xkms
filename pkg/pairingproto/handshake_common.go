@@ -28,9 +28,9 @@ import (
 // HandshakeEnvelope defines message envelope constants for Android compatibility.
 // Android may wrap Noise handshake messages in an envelope with a header.
 const (
-	// EnvelopeHeaderSize is the size of the optional message envelope header.
-	// Set to 0 to disable envelope handling (raw Noise messages).
-	// Android app may add a 12-byte header to handshake messages.
+	// EnvelopeHeaderSize is the zero value of HandshakeConfig.EnvelopeHeaderSize,
+	// which PerformHandshake replaces with 12, the Android header size. It does
+	// not disable stripping: only HandshakeConfig.StripEnvelopeHeader enables it.
 	EnvelopeHeaderSize = 0
 
 	// Expected Noise XX message sizes (with empty payload encryption per spec).
