@@ -186,18 +186,19 @@ func (m *AdminModule) Name() string { return AdminModuleName }
 // it, and, when WithAdminWebUI configured one, the public admin SPA under its
 // own prefix.
 func (m *AdminModule) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
+	metered := meteredRegistrar{r}
 	h := m.lazyAPIHandler()
 	for _, rt := range m.routes {
-		r.Handle(rt.Method, rt.Path, rt.mountPermission(), h)
+		metered.handle(rt.Method, rt.Path, rt.mountPermission(), h)
 	}
 
 	if m.uiPrefix != "" && m.uiAssets != nil {
 		ui := http.StripPrefix(m.uiPrefix, http.FileServer(http.FS(m.uiAssets)))
-		r.HandlePublic(http.MethodGet, m.uiPrefix, ui.ServeHTTP)
-		r.HandlePublic(http.MethodGet, m.uiPrefix+"/*", ui.ServeHTTP)
+		metered.handlePublic(http.MethodGet, m.uiPrefix, ui.ServeHTTP)
+		metered.handlePublic(http.MethodGet, m.uiPrefix+"/*", ui.ServeHTTP)
 		if m.uiRedirectRoot {
 			prefix := m.uiPrefix
-			r.HandlePublic(http.MethodGet, "/", func(w http.ResponseWriter, req *http.Request) {
+			metered.handlePublic(http.MethodGet, "/", func(w http.ResponseWriter, req *http.Request) {
 				http.Redirect(w, req, prefix, http.StatusFound)
 			})
 		}
@@ -232,7 +233,8 @@ func (m *AdminModule) RegisterGRPC(reg grpc.ServiceRegistrar) {
 	if m.resolveGRPC == nil {
 		return
 	}
-	reg.RegisterService(lazyServiceDesc(&adminv1.AdminService_ServiceDesc, m.adminService), nil)
+	reg.RegisterService(meteredServiceDesc(
+		lazyServiceDesc(&adminv1.AdminService_ServiceDesc, m.adminService)), nil)
 }
 
 // adminService resolves the AdminService implementation for one call.
