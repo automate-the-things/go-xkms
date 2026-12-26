@@ -65,7 +65,7 @@ that tenant (`pkg/xkms/servicer_seal.go:157`, `:237`).
   tenant-scoped caller is therefore refused on a TPM 2.0 backend, with or
   without a `key_id` (`sealBound`, `pkg/xkms/backend_tenant.go:227`;
   `ErrBackendUnsupported` carrying `ErrSealingNotSupported` and
-  `ErrSealNotTenantBound`, `pkg/xkms/errors.go:318`): `400` on REST,
+  `ErrSealNotTenantBound`, `pkg/xkms/errors.go:318`): `501` on REST,
   `Unimplemented` on gRPC, Method not found on MCP. Platform-scoped TPM
   sealing is unchanged.
 
@@ -139,6 +139,7 @@ There is no "list shares" operation and there will not be one.
 | barrier sealed (reported by `status`) | 200 | `OK` | `result` |
 | operation requires an unsealed barrier | 409 | `FailedPrecondition` | error object |
 | already initialized | 409 | `AlreadyExists` | error object |
+| backend cannot seal (`xkms.ErrSealingNotSupported`) | 501 | `Unimplemented` | Method not found |
 | wrong credential / insufficient shares | 401 | `Unauthenticated` | error object |
 | strategy hardware or provider unreachable | 503 | `Unavailable` | error object |
 | sealed-blob format version unknown | 500 | `Internal` | error object |

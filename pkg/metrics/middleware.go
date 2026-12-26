@@ -17,6 +17,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -48,9 +49,8 @@ func HTTPMiddleware(next http.Handler) http.Handler {
 
 		start := time.Now()
 
-		// Increment active connections
-		IncrementActiveConnections(ProtocolHTTP)
-		defer DecrementActiveConnections(ProtocolHTTP)
+		// Count the request as an active connection until it returns
+		defer NewConnectionTracker(ProtocolHTTP).Close()
 
 		// Create a response writer wrapper to capture status code
 		wrapper := &responseWriter{
@@ -113,9 +113,8 @@ func GRPCUnaryServerInterceptor() grpc.UnaryServerInterceptor {
 
 		start := time.Now()
 
-		// Increment active connections
-		IncrementActiveConnections(ProtocolGRPC)
-		defer DecrementActiveConnections(ProtocolGRPC)
+		// Count the request as an active connection until it returns
+		defer NewConnectionTracker(ProtocolGRPC).Close()
 
 		// Call the handler
 		resp, err := handler(ctx, req)
@@ -150,9 +149,8 @@ func GRPCStreamServerInterceptor() grpc.StreamServerInterceptor {
 
 		start := time.Now()
 
-		// Increment active connections
-		IncrementActiveConnections(ProtocolGRPC)
-		defer DecrementActiveConnections(ProtocolGRPC)
+		// Count the request as an active connection until it returns
+		defer NewConnectionTracker(ProtocolGRPC).Close()
 
 		// Call the handler
 		err := handler(srv, ss)
@@ -171,30 +169,37 @@ func GRPCStreamServerInterceptor() grpc.StreamServerInterceptor {
 type ConnectionTracker struct {
 	protocol string
 	started  time.Time
+	// counted is true while this connection is part of the gauge.
+	counted atomic.Bool
 }
 
 // NewConnectionTracker creates a new connection tracker for the specified protocol.
-// It automatically increments the active connections counter.
+// It increments the active connections gauge, unless metrics are disabled.
 //
 // Usage:
 //
 //	tracker := metrics.NewConnectionTracker(metrics.ProtocolQUIC)
 //	defer tracker.Close()
 func NewConnectionTracker(protocol string) *ConnectionTracker {
-	if IsEnabled() {
-		IncrementActiveConnections(protocol)
-	}
-	return &ConnectionTracker{
+	ct := &ConnectionTracker{
 		protocol: protocol,
 		started:  time.Now(),
 	}
+	if IsEnabled() {
+		ActiveConnections.WithLabelValues(protocol).Inc()
+		ct.counted.Store(true)
+	}
+	return ct
 }
 
-// Close decrements the active connections counter for this protocol.
-// It should be called when the connection is closed, typically via defer.
+// Close takes the connection out of the active connections gauge if
+// NewConnectionTracker counted it. Disabling or enabling metrics in between
+// does not matter: a counted connection is always taken out, an uncounted one
+// never. It should be called when the connection is closed, typically via
+// defer; further calls do nothing.
 func (ct *ConnectionTracker) Close() {
-	if IsEnabled() {
-		DecrementActiveConnections(ct.protocol)
+	if ct.counted.CompareAndSwap(true, false) {
+		ActiveConnections.WithLabelValues(ct.protocol).Dec()
 	}
 }
 

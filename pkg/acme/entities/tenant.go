@@ -232,15 +232,21 @@ func ResolveComplianceConfig(global *GlobalComplianceConfig, tenant *TenantSetti
 	return &global.ComplianceConfig
 }
 
-// Tenant status constants
+// Tenant record states. They are the CA record's own marker, not the tenant's
+// status: go-qrdb owns that (active, suspended, disabled) and
+// UpdateTenantStatus moves it there. A record is written active. Deleting a
+// tenant removes it from go-qrdb and removes its record, so "deleted" has no
+// go-qrdb status; a tenant to be stopped and kept is disabled.
 const (
-	// TenantStatusActive indicates the tenant is active and operational.
+	// TenantStatusActive is the state every record is written with.
 	TenantStatusActive = "active"
 
-	// TenantStatusSuspended indicates the tenant is suspended and cannot issue certificates.
+	// TenantStatusSuspended is read from a record kept by an earlier
+	// release: its tenant issues no certificates. Nothing writes it.
 	TenantStatusSuspended = "suspended"
 
-	// TenantStatusDeleted indicates the tenant has been soft-deleted.
+	// TenantStatusDeleted is read from a record an earlier release
+	// soft-deleted: its tenant answers as deleted. Nothing writes it.
 	TenantStatusDeleted = "deleted"
 )
 
@@ -297,7 +303,8 @@ func (t *Tenant) SetEntityID(id uint64) {
 	t.NumericID = id
 }
 
-// IsActive returns true if the tenant is active.
+// IsActive returns true if the tenant's CA record is active. The tenant's
+// status is go-qrdb's, which the callers that gate issuance read too.
 func (t *Tenant) IsActive() bool {
 	return t.Status == TenantStatusActive
 }
@@ -322,15 +329,16 @@ func (t *Tenant) GetDefaultIntermediateCA() *TenantIntermediateCA {
 	// If a default is specified, find it
 	if t.DefaultIntermediateCAID != "" {
 		for _, ca := range t.IntermediateCAs {
-			if ca.ID == t.DefaultIntermediateCAID && ca.Status == CAStatusActive {
+			if ca.ID == t.DefaultIntermediateCAID && ca.Status == CAStatusActive && ca.Purpose != CAPurposeTPMEndorsement {
 				return ca
 			}
 		}
 	}
 
-	// Otherwise, return the first active CA
+	// Otherwise, return the first active CA. A tpm-endorsement CA signs EK
+	// certificates only and is never the general issuer.
 	for _, ca := range t.IntermediateCAs {
-		if ca.Status == CAStatusActive {
+		if ca.Status == CAStatusActive && ca.Purpose != CAPurposeTPMEndorsement {
 			return ca
 		}
 	}
@@ -433,6 +441,17 @@ func (t *Tenant) GetSigningCA(purpose string) *SigningCAInfo {
 				IntermediateCA: purposeCAs[0],
 				TenantID:       t.ID,
 			}
+		}
+	}
+
+	// An EK certificate is issued only by a tpm-endorsement intermediate,
+	// never by the tenant's general (TLS) issuer: without a tenant one, it
+	// goes to the global TPM endorsement intermediate.
+	if purpose == CAPurposeTPMEndorsement {
+		return &SigningCAInfo{
+			Type:             SigningCATypeGlobal,
+			UseGlobalDefault: true,
+			TenantID:         t.ID,
 		}
 	}
 

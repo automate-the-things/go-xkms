@@ -1,6 +1,6 @@
 # Password Vault — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 ## Exported surface — `pkg/staticpw`
 
@@ -52,19 +52,16 @@ LockUser(tenant, subject) error
 ```
 
 Constants: `MinPassphraseLength` 8 (NIST SP 800-63B), `PasskeySecretLength`
-32, `PRFSaltLength` 32. Passphrase KEK: Argon2id at `kdf.DefaultParams`
-(64 MiB, t=3, p=4) by default, the cost recorded on each factor so changing
-it only affects new wraps. `NewTenantPasswordStoreManager` takes functional
-`Option`s; `WithPassphraseKDFParams(func() *kdf.KDFParams)` overrides the
-default. Production callers never need it. Tests across every package that
-builds a manager do: `pkg/testutil/kdftest.CheapPassphraseParams` is a cost
-cheap enough that enrolling and unlocking a passphrase factor many times, in
-parallel, does not dominate a suite's runtime or memory while still
-exercising the production wrap/unwrap path. `kdftest` imports only
-`pkg/crypto/kdf`, not `pkg/staticpw`, so that a fixture package the
-transports' tests use (`pkg/testutil/vaulttest`) does not pull `staticpw`'s
-dependency chain back into a transport's own test package and form an
-import cycle. Passkey and recovery KEKs: HKDF-SHA256 with a per-factor salt
+32, `PRFSaltLength` 32. Passphrase KEK: the password hasher of `pkg/crypto/kdf`,
+Argon2id (64 MiB, t=3, p=4) or PBKDF2-SHA-256 (600000 iterations) in FIPS mode.
+The factor stores the hasher's record as `derivation`, which is also additional
+data of the wrapped DEK. A record whose algorithm or costs differ from the ones
+its version pins is refused, and so is a passphrase factor with no `derivation`.
+In FIPS mode a factor whose record names Argon2id is refused with
+`kdf.ErrUnsupportedAlgorithm` and is not changed; the user's other factors open.
+`NewTenantPasswordStoreManager` takes functional `Option`s;
+`WithPassphraseKDFParams(func() *kdf.KDFParams)` has no effect, since the hasher
+pins the costs. Passkey and recovery KEKs: HKDF-SHA256 with a per-factor salt
 and a domain-separated info string.
 Every wrap and every personal entry is AES-256-GCM with associated data
 binding it to its tenant, user and factor (wraps) or storage key (entries).
@@ -353,9 +350,9 @@ pre-release, so old layouts are not carried forward).
   `pkg/xkms/servicer_password_test.go`.
 - **Cross-module** — xkey's autofill and extension suites exercise the same
   store through IPC.
-- **Integration** — `make integration-test-password-vault` (devcontainer, as
-  root for `/dev/uhid`) runs `go-xkey/test/integration/password`, the one
-  password suite: xkey's local store CLI and, against a real xkmsd started
+- **Integration** — `go-xkey/test/integration/password` (devcontainer, as
+  root for `/dev/uhid`; this repository's Makefile has no target for it) is
+  the one password suite: xkey's local store CLI and, against a real xkmsd started
   by `test/integration/xkmsdtest` (passphrase barrier initialized through
   the sealed window, REST over mTLS, relying party `localhost`), the real
   xkmsctl and xkey binaries on every vault factor's real token -- enroll,

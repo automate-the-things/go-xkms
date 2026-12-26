@@ -12,274 +12,83 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 /*
-Package metrics provides an adapter pattern for metrics and telemetry collection in go-xkms.
+Package metrics records what go-xkms does as Prometheus metrics.
 
 # Overview
 
-The metrics adapter pattern allows applications to implement custom metrics collection
-strategies while maintaining a consistent interface throughout go-xkms. This enables
-integration with various telemetry systems without creating hard dependencies on specific
-monitoring platforms.
+The metrics are package variables, such as OperationsTotal and
+HTTPRequestsTotal. They are registered with the default Prometheus registry
+when the package is loaded, under the namespace "xkms", so the handler of
+promhttp serves them without further setup. Code records through the
+functions of this package rather than through the variables: the functions
+do nothing while the collection is off.
 
-This follows the same design principles as the auth and logger adapters.
+# Operations
 
-# Architecture
+RecordOperation counts a finished operation and observes its duration.
+RecordError counts a failure by its kind. The operation names are the Op
+constants, the results StatusSuccess and StatusError:
 
-The metrics system consists of:
+	start := time.Now()
+	err := sign()
+	duration := time.Since(start).Seconds()
+	if err != nil {
+		metrics.RecordOperation(metrics.OpSign, "software", metrics.StatusError, duration)
+		metrics.RecordError(metrics.OpSign, "software", fmt.Sprintf("%T", err))
+		return
+	}
+	metrics.RecordOperation(metrics.OpSign, "software", metrics.StatusSuccess, duration)
 
-1. MetricsAdapter Interface - Defines the contract for metrics implementations
-2. Standard Metric Names - Predefined constants for common operations
-3. Context Integration - Support for passing metrics through context
-4. Convenience Functions - Helper functions for common metrics operations
+The servicer methods of pkg/xkms record this way themselves, so an operation
+counts once whichever transport carried it. A caller of those methods records
+nothing of its own.
 
-# Metric Types
+# Requests and connections
 
-Four core metric types are supported:
+HTTPMiddleware, GRPCUnaryServerInterceptor and GRPCStreamServerInterceptor
+record the requests of a server they are attached to: the count, the duration
+and, while a request runs, the active connections of its protocol. They
+record nothing until a server attaches them:
 
-1. Counter - Monotonically increasing values (operations count)
-2. Gauge - Point-in-time values (active keys, memory usage)
-3. Histogram - Distribution of values (key sizes, message lengths)
-4. Timer - Duration measurements (operation latencies)
-
-# Standard Metric Names
-
-The package provides standard metric names for consistency across implementations:
-
-Key Management:
-  - xkms.key.generate - Key generation operations
-  - xkms.key.import - Key import operations
-  - xkms.key.export - Key export operations
-  - xkms.key.rotate - Key rotation operations
-  - xkms.key.delete - Key deletion operations
-  - xkms.key.list - Key listing operations
-  - xkms.key.get - Key retrieval operations
-  - xkms.key.store.count - Total keys stored
-  - xkms.key.active.count - Currently active keys
-
-Cryptographic Operations:
-  - xkms.crypto.sign - Signing operations
-  - xkms.crypto.verify - Verification operations
-  - xkms.crypto.encrypt - Encryption operations
-  - xkms.crypto.decrypt - Decryption operations
-  - xkms.crypto.encrypt.bytes - Bytes encrypted
-  - xkms.crypto.decrypt.bytes - Bytes decrypted
-
-Certificate Operations:
-  - xkms.cert.create - Certificate creation
-  - xkms.cert.sign - Certificate signing
-  - xkms.cert.verify - Certificate verification
-  - xkms.cert.revoke - Certificate revocation
-  - xkms.cert.renew - Certificate renewal
-  - xkms.cert.import - Certificate import
-  - xkms.cert.export - Certificate export
-  - xkms.cert.delete - Certificate deletion
-  - xkms.cert.count - Total certificates
-
-Error Metrics:
-  - xkms.error.total - Total errors
-  - xkms.error.key.not_found - Key not found errors
-  - xkms.error.cert.not_found - Certificate not found errors
-  - xkms.error.invalid_input - Invalid input errors
-  - xkms.error.unauthorized - Unauthorized errors
-  - xkms.error.backend_failure - Backend errors
-
-Latency Metrics:
-  - xkms.latency.* - Duration of operations
-
-Backend Metrics:
-  - xkms.backend.operations - Backend operation count
-  - xkms.backend.errors - Backend error count
-  - xkms.backend.latency - Backend operation duration
-  - xkms.backend.connections - Active connections
-  - xkms.backend.health_checks - Health check count
-
-# Implementations
-
-# NoOpMetrics
-
-The package includes a no-op implementation suitable for:
-
-  - Development and testing
-  - Scenarios where metrics collection is disabled
-  - Applications not yet integrated with telemetry
-
-The no-op implementation does nothing but allows consistent code paths
-without conditional logic throughout the application.
-
-# Custom Implementations
-
-Applications can implement the MetricsAdapter interface to provide:
-
-  - Prometheus metrics
-  - StatsD/Grafana integration
-  - DataDog metrics
-  - OpenTelemetry integration
-  - Custom in-memory metrics
-  - Cloud provider metrics (CloudWatch, Stackdriver, etc.)
-
-# Usage Examples
-
-Basic Usage:
-
-	import (
-		"context"
-		"github.com/jeremyhahn/go-xkms/pkg/metrics"
+	handler := metrics.HTTPMiddleware(http.NewServeMux())
+	server := grpc.NewServer(
+		grpc.UnaryInterceptor(metrics.GRPCUnaryServerInterceptor()),
+		grpc.StreamInterceptor(metrics.GRPCStreamServerInterceptor()),
 	)
 
-	// Create a metrics adapter (or use your custom implementation)
-	adapter := metrics.NewNoOpMetrics()
+A listener that has neither counts its connections with a ConnectionTracker:
 
-	// Add to context
-	ctx := metrics.WithMetrics(context.Background(), adapter)
+	tracker := metrics.NewConnectionTracker(metrics.ProtocolUnix)
+	defer tracker.Close()
 
-	// Record a counter
-	metrics.RecordCounter(ctx, metrics.MetricKeyGenerate, map[string]string{
-		"algorithm": "RSA",
-		"bits":      "2048",
-	})
+A tracker takes back only what it added, so the active connections stay right
+when the collection is switched while a connection is open.
 
-Recording Different Metric Types:
+# Backends and resources
 
-	// Counter - increment by 1
-	metrics.RecordCounter(ctx, "operations.total", nil)
+SetBackendHealth, SetKeysTotal and SetCertsTotal publish the state of a
+backend. IncrementKeysTotal, DecrementKeysTotal, IncrementCertsTotal and
+DecrementCertsTotal move a count between two such reports.
+StartResourceCollector publishes the goroutines and the memory of the process
+at an interval, until Stop is called or its context ends:
 
-	// Counter with value - increment by specific amount
-	metrics.RecordCounterWithValue(ctx, "keys.imported", 5, nil)
+	metrics.SetBackendHealth("software", true)
+	metrics.SetKeysTotal("software", 42)
 
-	// Gauge - set point value
-	metrics.RecordGauge(ctx, "active.keys", float64(42), nil)
+	collector := metrics.StartResourceCollector(context.Background(), 15*time.Second)
+	defer collector.Stop()
 
-	// Histogram - record value for distribution analysis
-	metrics.RecordHistogram(ctx, "key.size.bytes", 2048.0, nil)
+# Switching the collection
 
-	// Timer - record duration
-	duration := time.Since(start)
-	metrics.RecordTimer(ctx, metrics.MetricLatencySign, duration, nil)
+The collection is on when the package is loaded. Disable switches it off for
+the whole process, Enable switches it on again and IsEnabled reports which.
+Values recorded before Disable stay in the registry.
 
-Automatic Timing:
+# Labels
 
-	// WithTimer automatically measures and records operation duration
-	err := metrics.WithTimer(ctx, metrics.MetricLatencyKeyGenerate,
-		map[string]string{"algorithm": "RSA"},
-		func() error {
-			// Generate key here
-			return nil
-		})
-
-Tags and Labels:
-
-	// Use tags for additional metadata
-	tags := map[string]string{
-		"backend":   "pkcs11",
-		"algorithm": "ECDSA",
-		"status":    "success",
-	}
-
-	metrics.RecordCounter(ctx, "operations.total", tags)
-
-# Custom Implementation Example
-
-	type PrometheusMetrics struct {
-		// Your implementation fields
-	}
-
-	func (m *PrometheusMetrics) RecordCounter(ctx context.Context,
-		name string, tags map[string]string) error {
-		// Implement counter recording
-		return nil
-	}
-
-	func (m *PrometheusMetrics) RecordGauge(ctx context.Context,
-		name string, value float64, tags map[string]string) error {
-		// Implement gauge recording
-		return nil
-	}
-
-	// Implement other required methods...
-
-	func (m *PrometheusMetrics) Name() string {
-		return "prometheus"
-	}
-
-	// Use in application
-	metrics := &PrometheusMetrics{}
-	ctx := metrics.WithMetrics(context.Background(), metrics)
-
-# Context Integration
-
-The package provides context-based integration:
-
-	// Store metrics in context
-	ctx = metrics.WithMetrics(ctx, adapter)
-
-	// Retrieve metrics from context
-	retrieved := metrics.GetMetrics(ctx)
-
-	// Convenience functions use context automatically
-	metrics.RecordCounter(ctx, "my.metric", nil)
-
-If metrics are not in context, the convenience functions silently do nothing,
-allowing safe usage without explicit nil checks.
-
-# Error Handling
-
-Metrics operations should not block critical paths:
-
-	// Errors from metrics recording are separate from operation errors
-	if err := metrics.RecordCounter(ctx, "operation.count", nil); err != nil {
-		log.Printf("Warning: failed to record metric: %v", err)
-		// Operation continues despite metrics error
-	}
-
-	// WithTimer returns operation error, metrics errors are internal
-	err := metrics.WithTimer(ctx, "operation.duration", nil, func() error {
-		// Do work
-		return nil
-	})
-	// err is the operation result, not metrics recording result
-
-# Tags and Labeling
-
-Most metrics support tags for dimensional analysis:
-
-	tags := map[string]string{
-		"environment": "production",
-		"service":     "xkms",
-		"version":     "1.0",
-	}
-
-	metrics.RecordCounter(ctx, "requests.total", tags)
-
-# Performance Considerations
-
-The metrics adapter pattern is designed for minimal overhead:
-
-1. No-op implementation has nearly zero cost
-2. Recording operations are typically fire-and-forget
-3. No synchronous blocking in critical paths
-4. Custom implementations should be async-safe
-5. Context operations have minimal overhead
-
-# Best Practices
-
-1. Use consistent metric names from the package constants
-2. Include relevant tags for filtering and grouping
-3. Separate success/failure metrics for clear analysis
-4. Record both operation count and latency
-5. Use meaningful tag values for analysis
-6. Avoid high-cardinality labels (user IDs, request IDs)
-7. Implement custom adapters asynchronously
-8. Monitor the metrics system itself
-
-# Thread Safety
-
-All MetricsAdapter implementations must be thread-safe and support
-concurrent access from multiple goroutines.
-
-# Integration
-
-The metrics adapter integrates with go-xkms's middleware and
-backend operations to automatically collect metrics throughout
-the system.
+Every distinct label value is a time series of its own. A label therefore
+carries a value from a small fixed set: an operation, a backend, a result, the
+type name of an error. A key ID, a common name, a tenant or the text of an
+error never goes into a label.
 */
 package metrics

@@ -25,8 +25,18 @@
 // golang-jwt/jwt for JWT: security-critical crypto should rely on established,
 // well-tested libraries that have undergone extensive review.
 //
+// One exception: ECDH-ES and ECDH-ES+A128KW/A192KW/A256KW with A128GCM,
+// A192GCM or A256GCM content encryption (ecdhes.go). go-jose seals AES-GCM
+// with a nonce it draws itself, which GODEBUG=fips140=only refuses, so this
+// package builds those tokens itself: it parses and writes the protected
+// header, runs the ECDH key agreement (crypto/ecdh) and seals and opens the
+// content with crypto/cipher.NewGCMWithRandomNonce. It still delegates the
+// Concat KDF, AES Key Wrap and JWK encoding of the ephemeral key to go-jose.
+// The tokens are the same as the ones go-jose writes and reads. Every other
+// alg/enc combination goes through go-jose.
+//
 // Supported Key Management Algorithms (alg):
-//   - RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512
+//   - RSA-OAEP, RSA-OAEP-256
 //   - ECDH-ES (Elliptic Curve Diffie-Hellman Ephemeral Static)
 //   - ECDH-ES+A128KW, ECDH-ES+A192KW, ECDH-ES+A256KW
 //   - A128KW, A192KW, A256KW (AES Key Wrap)
@@ -36,20 +46,13 @@
 // Supported Content Encryption Algorithms (enc):
 //   - A128GCM, A192GCM, A256GCM (AES-GCM)
 //   - A128CBC-HS256, A192CBC-HS384, A256CBC-HS512 (AES-CBC-HMAC)
-//   - "" (empty string) - Auto-detects optimal AEAD algorithm based on CPU features
+//   - "" (empty string) - the automatic choice, A256GCM
 //
 // # Auto-Detection Mode
 //
 // When the content encryption algorithm is an empty string (""), the package
-// automatically selects the optimal AEAD algorithm based on CPU features:
-//
-//   - On systems with AES-NI CPU instruction support, A256GCM is selected for
-//     optimal performance (uses hardware-accelerated AES-GCM encryption)
-//   - On systems without AES-NI, A256CBC-HS512 is selected as a secure fallback
-//
-// Auto-detection is useful when you want the best performance on any platform
-// without manually selecting algorithms. This is particularly beneficial in
-// distributed systems with heterogeneous hardware.
+// selects A256GCM on every host, with or without AES instructions.
+// A256CBC-HS512 is used only when named.
 //
 // Example usage:
 //
@@ -57,9 +60,9 @@
 //	encrypter, _ := jwe.NewEncrypter("RSA-OAEP", "A256GCM", publicKey)
 //	jweString, _ := encrypter.Encrypt(plaintext)
 //
-//	// Auto-detect optimal AEAD algorithm based on CPU features
+//	// Leave the content encryption algorithm to the package
 //	encrypter, _ := jwe.NewEncrypter("RSA-OAEP", "", publicKey)
-//	jweString, _ := encrypter.Encrypt(plaintext)  // Uses A256GCM or A256CBC-HS512
+//	jweString, _ := encrypter.Encrypt(plaintext)  // Uses A256GCM
 //
 //	// Decrypt (automatically handles any supported algorithm)
 //	decrypter := jwe.NewDecrypter()
@@ -70,32 +73,29 @@
 //
 // Auto-Detection Examples:
 //
-// The package automatically selects optimal algorithms when an empty string is
-// provided for the encryption algorithm parameter. This is useful for distributed
-// systems with heterogeneous hardware:
+// The package selects A256GCM when an empty string is provided for the
+// encryption algorithm parameter:
 //
 //	// Example 1: Simple auto-detection with RSA
 //	encrypter, _ := jwe.NewEncrypter("RSA-OAEP-256", "", publicKey)
-//	// Automatically uses A256GCM on AES-NI systems, A256CBC-HS512 otherwise
+//	// Uses A256GCM
 //
 //	// Example 2: Auto-detection with ECDH key management
 //	encrypter, _ := jwe.NewEncrypter("ECDH-ES+A256KW", "", ecdsaKey)
-//	// Selects optimal AEAD algorithm for current CPU
+//	// Uses A256GCM
 //
 //	// Example 3: Override auto-detection with explicit algorithm
 //	encrypter, _ := jwe.NewEncrypter("RSA-OAEP-256", "A128CBC-HS256", publicKey)
-//	// Uses explicitly specified algorithm regardless of CPU capabilities
+//	// Uses the explicitly specified algorithm
 //
 // # Performance Characteristics
 //
-// When using auto-detection with AES-NI support:
+// A256GCM on a host with AES instructions:
 //   - A256GCM: ~2-3x faster than software implementation
 //   - Uses x86_64 AES-NI instruction set (when available)
 //   - ARM64 systems benefit from ARM AES instructions
 //
-// When AES-NI is not available:
-//   - A256CBC-HS512: Secure software-based HMAC-SHA-512 with AES-CBC
-//   - Maintains strong security without hardware acceleration
+// Without AES instructions A256GCM runs in software and is slower.
 //
 // For benchmarking your system, use:
 //   - BenchmarkRSAEncryption for RSA-based key management
@@ -129,7 +129,7 @@ type Encrypter struct {
 // Parameters:
 //   - keyEncAlg: Key management algorithm (e.g., "RSA-OAEP", "RSA-OAEP-256", "ECDH-ES", "ECDH-ES+A256KW")
 //   - encAlg: Content encryption algorithm (e.g., "A256GCM", "A192GCM", "A128GCM").
-//     An empty string ("") enables auto-detection of the optimal AEAD algorithm based on CPU features.
+//     An empty string ("") selects A256GCM.
 //   - recipientKey: The recipient's public key (RSA or ECDSA) or symmetric key ([]byte)
 //
 // Returns an error if the algorithm combination is not supported or key type is invalid.
@@ -139,9 +139,8 @@ type Encrypter struct {
 // Explicit Selection: Use specific algorithm names like "A256GCM" for deterministic behavior
 // across all platforms. This is recommended when you need guaranteed interoperability.
 //
-// Auto-Detection: Use an empty string ("") to automatically select the optimal algorithm:
-//   - On systems with AES-NI: A256GCM (hardware-accelerated)
-//   - On systems without AES-NI: A256CBC-HS512 (software-based, CPU-optimized)
+// Auto-Detection: An empty string ("") selects A256GCM on every host, with or
+// without AES instructions.
 //
 // Example:
 //
@@ -231,6 +230,10 @@ func (e *Encrypter) Encrypt(plaintext []byte) (string, error) {
 		return "", &errs.Message{Msg: "plaintext cannot be nil"}
 	}
 
+	if pub, ok := e.recipientKey.(*ecdsa.PublicKey); ok && isECDHESGCM(e.keyAlg, e.contentAlg) {
+		return encryptECDHES(pub, e.keyAlg, e.contentAlg, nil, plaintext)
+	}
+
 	// Encrypt using go-jose
 	jwe, err := e.encrypter.Encrypt(plaintext)
 	if err != nil {
@@ -268,6 +271,19 @@ func (e *Encrypter) EncryptWithHeader(plaintext []byte, header map[string]interf
 	}
 	if len(header) == 0 {
 		return e.Encrypt(plaintext)
+	}
+	if pub, ok := e.recipientKey.(*ecdsa.PublicKey); ok && isECDHESGCM(e.keyAlg, e.contentAlg) {
+		// Same header handling as the go-jose path: kid only as a string,
+		// every other member as given. A "zip" member is kept and the
+		// plaintext sealed as given: the caller has compressed it.
+		extra := make(map[string]interface{}, len(header))
+		for k, v := range header {
+			if _, isString := v.(string); k == "kid" && !isString {
+				continue
+			}
+			extra[k] = v
+		}
+		return encryptECDHES(pub, e.keyAlg, e.contentAlg, extra, plaintext)
 	}
 
 	// Build extra headers map
@@ -369,7 +385,20 @@ func (d *Decrypter) Decrypt(jweString string, privateKey interface{}) ([]byte, e
 		return nil, &errs.Message{Msg: "private key cannot be nil"}
 	}
 
-	// Parse the compact JWE with all supported algorithms
+	if _, members, ok := protectedMembers(jweString); ok {
+		// Header member names are case-sensitive (RFC 7515 §4); go-jose
+		// would also take differently cased alg and enc members.
+		if _, hasAlg := stringMember(members, "alg"); !hasAlg {
+			return nil, &errs.Message{Msg: "failed to parse JWE: protected header has no alg member"}
+		}
+		if _, hasEnc := stringMember(members, "enc"); !hasEnc {
+			return nil, &errs.Message{Msg: "failed to parse JWE: protected header has no enc member"}
+		}
+	}
+
+	// Parse the compact JWE with all supported algorithms. Parsing validates
+	// the registered protected header members (kid, nonce, jwk, x5c) on
+	// every path, the ECDH-ES AES-GCM one below too.
 	jwe, err := jose.ParseEncryptedCompact(jweString, []jose.KeyAlgorithm{
 		jose.RSA_OAEP,
 		jose.RSA_OAEP_256,
@@ -394,6 +423,19 @@ func (d *Decrypter) Decrypt(jweString string, privateKey interface{}) ([]byte, e
 	})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse JWE", Err: err}
+	}
+
+	// ECDH-ES with AES-GCM content decrypts without go-jose (see ecdhes.go).
+	if parts, members, ok := protectedMembers(jweString); ok {
+		if header, isECDHES := ecdhesGCMHeader(members); isECDHES {
+			key := privateKey
+			if wrapper, isWrapper := privateKey.(interface{ GetPrivateKey() *ecdsa.PrivateKey }); isWrapper {
+				key = wrapper.GetPrivateKey()
+			}
+			if priv, isECDSA := key.(*ecdsa.PrivateKey); isECDSA && priv != nil {
+				return decryptECDHES(parts, header, priv)
+			}
+		}
 	}
 
 	// Handle ECDSA wrapper (unwrap for go-jose)
@@ -493,16 +535,16 @@ func parseKeyAlgorithm(alg string) (jose.KeyAlgorithm, error) {
 
 // parseContentEncryption parses a content encryption algorithm string to jose.ContentEncryption.
 //
-// If an empty string is provided, auto-detection is performed:
-//   - Returns A256GCM on systems with AES-NI CPU support
-//   - Returns A256CBC-HS512 on systems without AES-NI support
+// An empty string returns A256GCM on every host: the AEAD selection answers
+// A256GCM or, without AES instructions, ChaCha20-Poly1305, and the ChaCha20
+// names map to A256GCM because RFC 7518 defines no ChaCha20 algorithm.
 //
 // Supported algorithms:
 //   - A128GCM, A192GCM, A256GCM (AES-GCM)
 //   - A128CBC-HS256, A192CBC-HS384, A256CBC-HS512 (AES-CBC-HMAC)
-//   - "" (empty string) for auto-detection based on CPU features
+//   - "" (empty string) for the automatic choice, A256GCM
 func parseContentEncryption(enc string) (jose.ContentEncryption, error) {
-	// Auto-detection mode: empty string means select algorithm based on CPU features
+	// An empty string leaves the choice to the AEAD package
 	if enc == "" {
 		// Use AEAD package to select optimal algorithm
 		// For JWE, we assume non-hardware-backed keys (software keys)

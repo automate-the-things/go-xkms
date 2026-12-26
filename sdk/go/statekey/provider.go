@@ -1,0 +1,469 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+// Package statekey is the go-xkms side of OpenTofu's external key-provider
+// hook (SPEC row state-key-provider, docs/state-key-provider/README.md).
+//
+// OpenTofu runs the provider program for every state or plan file it
+// encrypts or decrypts. The program writes the protocol header, reads the
+// metadata OpenTofu stored with the file (JSON null when there is none) and
+// answers with the keys and the metadata to store with the next file. The
+// encryption method (aes_gcm) is OpenTofu's: it encrypts with the key the
+// program returns.
+//
+// Run answers with envelope keys: each answer carries a fresh random data
+// key, wrapped by the key service under a named go-xkms key that never
+// leaves go-xkms. The wrapped data key, the key name and the key version
+// that wrapped it are the metadata OpenTofu stores. To decrypt, Run unwraps
+// the stored data key under the stored key version, so rotating the go-xkms
+// key changes nothing in the stack: new files wrap under the new version and
+// old files still unwrap under theirs while that version is enabled.
+//
+// Metadata always names a key version, and Run answers with a wrap only
+// after go-xkms has shown that the wrapping key authenticates the additional
+// data the wrap is bound to.
+package statekey
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
+)
+
+// Magic is the protocol header's magic value.
+const Magic = "OpenTofu-External-Key-Provider"
+
+// ProtocolVersion is the version of OpenTofu's external key-provider
+// protocol this package speaks.
+const ProtocolVersion = 1
+
+// MetadataVersion is the version of the metadata layout Run writes.
+const MetadataVersion = 1
+
+// DefaultDataKey is the data key algorithm when none is named: the AEAD
+// default for stored secrets in docs/crypto-agility/engineering.md.
+const DefaultDataKey = "AES-256-GCM"
+
+// MaxInput bounds the metadata Run reads from OpenTofu.
+const MaxInput = 1 << 20
+
+// aadPrefix starts the additional data each wrapped data key is bound to.
+const aadPrefix = "go-xkms state-key-provider v1"
+
+// dataKeySizes maps each data key algorithm Run offers, named per
+// docs/crypto-agility/engineering.md section 1, to its key length in bytes.
+// They are the key lengths OpenTofu's aes_gcm method accepts.
+var dataKeySizes = map[string]int{
+	"AES-128-GCM": 16,
+	"AES-192-GCM": 24,
+	"AES-256-GCM": 32,
+}
+
+// Errors.
+var (
+	// ErrKeyIDRequired reports a configuration without a go-xkms key name.
+	ErrKeyIDRequired = errors.New("statekey: a go-xkms key name is required")
+
+	// ErrUnknownDataKey reports a data key algorithm Run does not offer.
+	ErrUnknownDataKey = errors.New("statekey: unknown data key algorithm")
+
+	// ErrInputTooLarge reports metadata larger than MaxInput.
+	ErrInputTooLarge = errors.New("statekey: input exceeds the size limit")
+
+	// ErrMalformedInput reports input that is not JSON null or a metadata
+	// object.
+	ErrMalformedInput = errors.New("statekey: malformed input")
+
+	// ErrUnknownMetadataVersion reports stored metadata of a layout this
+	// build does not read.
+	ErrUnknownMetadataVersion = errors.New("statekey: unknown metadata version")
+
+	// ErrKeyMismatch reports stored metadata that names another go-xkms key
+	// than the one the provider is configured with.
+	ErrKeyMismatch = errors.New("statekey: the stored data key was wrapped under another go-xkms key")
+
+	// ErrWrapFailed reports a failed wrap of a new data key.
+	ErrWrapFailed = errors.New("statekey: wrap of the data key failed")
+
+	// ErrUnwrapFailed reports a failed unwrap of a stored data key.
+	ErrUnwrapFailed = errors.New("statekey: unwrap of the stored data key failed")
+
+	// ErrDataKeySize reports an unwrapped data key whose length is not its
+	// algorithm's.
+	ErrDataKeySize = errors.New("statekey: the unwrapped data key has the wrong length")
+)
+
+// decryptFailedText is in every error whose text go-xkms shows the client of a
+// failed decryption: the Unix, gRPC and embedded transports.
+const decryptFailedText = "keystore: decryption failed"
+
+// withheldTexts end the errors of the transports that show the client no
+// cause: REST and QUIC, and MCP. go-xkms answers a failed decryption with
+// them, and every other fault of its own; a refused permission, a missing key
+// and a used-up limit each have another text.
+var withheldTexts = []string{
+	"server error: internal server error",
+	"xkms: internal error",
+}
+
+// KeyService encrypts and decrypts under a named go-xkms key. The go-xkms
+// client (sdk/go Client) is one.
+type KeyService interface {
+	Encrypt(ctx context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error)
+	Decrypt(ctx context.Context, req *transport.DecryptRequest) (*transport.DecryptResponse, error)
+}
+
+// Config is one provider: the go-xkms key that wraps the data keys and the
+// data key algorithm.
+type Config struct {
+	// Backend is the key's backend; empty selects the server's default.
+	Backend string
+
+	// KeyID names the go-xkms key that wraps the data keys.
+	KeyID string
+
+	// DataKey is the data key algorithm; empty selects DefaultDataKey.
+	DataKey string
+
+	// Rand is the source of data keys; nil selects crypto/rand.
+	Rand io.Reader
+}
+
+// Metadata is what OpenTofu stores with each encrypted file, as the
+// external_data of the provider's metadata.
+type Metadata struct {
+	Version      int    `json:"version"`
+	KeyID        string `json:"key_id"`
+	KeyVersion   uint32 `json:"key_version,omitempty"`
+	DataKey      string `json:"data_key"`
+	Ciphertext   []byte `json:"ciphertext"`
+	Nonce        []byte `json:"nonce,omitempty"`
+	Tag          []byte `json:"tag,omitempty"`
+	GCMNonceMode string `json:"gcm_nonce_mode,omitempty"`
+}
+
+// Header is the protocol header the program writes first.
+type Header struct {
+	Magic   string `json:"magic"`
+	Version int    `json:"version"`
+}
+
+// Keys are the keys of an answer. DecryptionKey is set only when the input
+// carried metadata.
+type Keys struct {
+	EncryptionKey []byte `json:"encryption_key"`
+	DecryptionKey []byte `json:"decryption_key,omitempty"`
+}
+
+// Meta wraps the metadata as OpenTofu stores it.
+type Meta struct {
+	ExternalData *Metadata `json:"external_data"`
+}
+
+// Output is the program's answer.
+type Output struct {
+	Keys Keys `json:"keys"`
+	Meta Meta `json:"meta"`
+}
+
+// input is the metadata OpenTofu passes in.
+type input struct {
+	ExternalData json.RawMessage `json:"external_data"`
+}
+
+// Run answers one OpenTofu key-provider call: it writes the header to out,
+// reads the stored metadata from in, unwraps its data key when there is one,
+// wraps a new data key, and writes the keys and the new metadata to out. Any
+// failure returns an error and writes no keys.
+func Run(ctx context.Context, svc KeyService, cfg Config, in io.Reader, out io.Writer) error {
+	size, err := cfg.dataKeySize()
+	if err != nil {
+		return err
+	}
+	header, err := json.Marshal(Header{Magic: Magic, Version: ProtocolVersion})
+	if err != nil {
+		return fmt.Errorf("statekey: encode the header: %w", err)
+	}
+	if _, err := out.Write(append(header, '\n')); err != nil {
+		return fmt.Errorf("statekey: write the header: %w", err)
+	}
+
+	stored, err := readInput(in)
+	if err != nil {
+		return err
+	}
+
+	var answer Output
+	defer answer.Keys.wipe()
+	if stored != nil {
+		answer.Keys.DecryptionKey, err = unwrap(ctx, svc, cfg, stored)
+		if err != nil {
+			return err
+		}
+	}
+
+	answer.Keys.EncryptionKey = make([]byte, size)
+	if _, err := io.ReadFull(cfg.random(), answer.Keys.EncryptionKey); err != nil {
+		return fmt.Errorf("statekey: generate a %s data key: %w", cfg.dataKey(), err)
+	}
+	answer.Meta.ExternalData, err = wrap(ctx, svc, cfg, answer.Keys.EncryptionKey)
+	if err != nil {
+		return err
+	}
+
+	body, err := json.Marshal(answer)
+	if err != nil {
+		return fmt.Errorf("statekey: encode the answer: %w", err)
+	}
+	defer clear(body)
+	if _, err := out.Write(append(body, '\n')); err != nil {
+		return fmt.Errorf("statekey: write the answer: %w", err)
+	}
+	return nil
+}
+
+// readInput reads the input and returns its metadata, or nil for JSON null.
+func readInput(in io.Reader) (*Metadata, error) {
+	raw, err := io.ReadAll(io.LimitReader(in, MaxInput+1))
+	if err != nil {
+		return nil, fmt.Errorf("statekey: read the input: %w", err)
+	}
+	if len(raw) > MaxInput {
+		return nil, ErrInputTooLarge
+	}
+	raw = bytes.TrimSpace(raw)
+	if bytes.Equal(raw, []byte("null")) {
+		return nil, nil
+	}
+	var meta input
+	if err := decodeStrict(raw, &meta); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrMalformedInput, err)
+	}
+	if len(meta.ExternalData) == 0 || bytes.Equal(meta.ExternalData, []byte("null")) {
+		return nil, fmt.Errorf("%w: the metadata has no external_data", ErrMalformedInput)
+	}
+	var stored Metadata
+	if err := decodeStrict(meta.ExternalData, &stored); err != nil {
+		return nil, fmt.Errorf("%w: external_data: %w", ErrMalformedInput, err)
+	}
+	if stored.Version != MetadataVersion {
+		return nil, fmt.Errorf("%w: %d", ErrUnknownMetadataVersion, stored.Version)
+	}
+	if len(stored.Ciphertext) == 0 {
+		return nil, fmt.Errorf("%w: external_data has no ciphertext", ErrMalformedInput)
+	}
+	// Decrypt reads version zero as "try every enabled version".
+	if stored.KeyVersion == 0 {
+		return nil, fmt.Errorf("%w: external_data has no key version", ErrMalformedInput)
+	}
+	return &stored, nil
+}
+
+// decodeStrict decodes one JSON value and refuses unknown fields and
+// trailing data.
+func decodeStrict(raw []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		return err
+	}
+	// More reports false before a closing bracket or brace, so a stray
+	// one would pass it: only io.EOF on a second decode proves the value
+	// was all there was.
+	var rest json.RawMessage
+	if err := dec.Decode(&rest); !errors.Is(err, io.EOF) {
+		return errors.New("trailing data after the JSON value")
+	}
+	return nil
+}
+
+// unwrap returns the data key stored is the wrap of.
+func unwrap(ctx context.Context, svc KeyService, cfg Config, stored *Metadata) ([]byte, error) {
+	if stored.KeyID != cfg.KeyID {
+		return nil, fmt.Errorf("%w: stored %q, configured %q", ErrKeyMismatch, stored.KeyID, cfg.KeyID)
+	}
+	size, ok := dataKeySizes[stored.DataKey]
+	if !ok {
+		return nil, fmt.Errorf("%w: stored %q", ErrUnknownDataKey, stored.DataKey)
+	}
+	resp, err := svc.Decrypt(ctx, &transport.DecryptRequest{
+		Backend:        cfg.Backend,
+		KeyID:          stored.KeyID,
+		Ciphertext:     stored.Ciphertext,
+		Nonce:          stored.Nonce,
+		Tag:            stored.Tag,
+		GCMNonceMode:   stored.GCMNonceMode,
+		AdditionalData: additionalData(stored.KeyID, stored.DataKey),
+		KeyVersion:     stored.KeyVersion,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: key %q version %d: %w", ErrUnwrapFailed, stored.KeyID, stored.KeyVersion, err)
+	}
+	if resp == nil {
+		return nil, fmt.Errorf("%w: key %q version %d: empty response", ErrUnwrapFailed, stored.KeyID, stored.KeyVersion)
+	}
+	if len(resp.Plaintext) != size {
+		clear(resp.Plaintext)
+		return nil, fmt.Errorf("%w: %d bytes, %s takes %d", ErrDataKeySize, len(resp.Plaintext), stored.DataKey, size)
+	}
+	return resp.Plaintext, nil
+}
+
+// wrap wraps dataKey under the configured go-xkms key.
+func wrap(ctx context.Context, svc KeyService, cfg Config, dataKey []byte) (*Metadata, error) {
+	name := cfg.dataKey()
+	resp, err := svc.Encrypt(ctx, &transport.EncryptRequest{
+		Backend:        cfg.Backend,
+		KeyID:          cfg.KeyID,
+		Plaintext:      dataKey,
+		AdditionalData: additionalData(cfg.KeyID, name),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%w: key %q: %w", ErrWrapFailed, cfg.KeyID, err)
+	}
+	if resp == nil || len(resp.Ciphertext) == 0 {
+		return nil, fmt.Errorf("%w: key %q: empty ciphertext", ErrWrapFailed, cfg.KeyID)
+	}
+	if resp.KeyVersion == 0 {
+		return nil, fmt.Errorf("%w: key %q: the answer has no key version", ErrWrapFailed, cfg.KeyID)
+	}
+	wrapped := &Metadata{
+		Version:      MetadataVersion,
+		KeyID:        cfg.KeyID,
+		KeyVersion:   resp.KeyVersion,
+		DataKey:      name,
+		Ciphertext:   resp.Ciphertext,
+		Nonce:        resp.Nonce,
+		Tag:          resp.Tag,
+		GCMNonceMode: resp.GCMNonceMode,
+	}
+	if err := checkBinding(ctx, svc, cfg, wrapped, dataKey); err != nil {
+		return nil, err
+	}
+	return wrapped, nil
+}
+
+// checkBinding proves that the key that made wrapped authenticates the
+// additional data: wrapped must not decrypt under other additional data, and
+// must give dataKey back under its own. The answer to Encrypt cannot tell: an
+// RSA PKCS#1 v1.5 answer, which drops the additional data, is a bare
+// ciphertext, and so is that of an AEAD key in a cloud KMS or Vault. The
+// first decrypt proves it only with the error of a failed decryption
+// (isDecryptFailure); any other error is returned. The second decrypt shows
+// that the key, its version and the server work, so that a lasting server
+// fault does not pass as proof on a transport that withholds the cause.
+func checkBinding(ctx context.Context, svc KeyService, cfg Config, wrapped *Metadata, dataKey []byte) error {
+	aad := additionalData(wrapped.KeyID, wrapped.DataKey)
+	req := transport.DecryptRequest{
+		Backend:        cfg.Backend,
+		KeyID:          wrapped.KeyID,
+		Ciphertext:     wrapped.Ciphertext,
+		Nonce:          wrapped.Nonce,
+		Tag:            wrapped.Tag,
+		GCMNonceMode:   wrapped.GCMNonceMode,
+		AdditionalData: append(bytes.Clone(aad), "\x00binding check"...),
+		KeyVersion:     wrapped.KeyVersion,
+	}
+	other := req
+	resp, err := svc.Decrypt(ctx, &other)
+	if err == nil {
+		if resp != nil {
+			clear(resp.Plaintext)
+		}
+		return fmt.Errorf("%w: key %q does not authenticate the additional data", ErrWrapFailed, wrapped.KeyID)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("%w: key %q: check of the additional data: %w", ErrWrapFailed, wrapped.KeyID, errors.Join(ctxErr, err))
+	}
+	if !isDecryptFailure(err) {
+		return fmt.Errorf("%w: key %q: check of the additional data: %w", ErrWrapFailed, wrapped.KeyID, err)
+	}
+	req.AdditionalData = aad
+	resp, err = svc.Decrypt(ctx, &req)
+	if err != nil {
+		return fmt.Errorf("%w: key %q: check of the new wrap: %w", ErrWrapFailed, wrapped.KeyID, err)
+	}
+	if resp == nil {
+		return fmt.Errorf("%w: key %q: check of the new wrap: empty response", ErrWrapFailed, wrapped.KeyID)
+	}
+	defer clear(resp.Plaintext)
+	if subtle.ConstantTimeCompare(resp.Plaintext, dataKey) != 1 {
+		return fmt.Errorf("%w: key %q: the new wrap does not give the data key back", ErrWrapFailed, wrapped.KeyID)
+	}
+	return nil
+}
+
+// isDecryptFailure reports whether err is the error with which go-xkms says
+// that a decryption failed. No transport gives that error a code of its own,
+// so its text decides.
+func isDecryptFailure(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	text := err.Error()
+	if strings.Contains(text, decryptFailedText) {
+		return true
+	}
+	for _, withheld := range withheldTexts {
+		if strings.HasSuffix(text, withheld) {
+			return true
+		}
+	}
+	return false
+}
+
+// additionalData binds a wrapped data key to this use, its go-xkms key and
+// its algorithm.
+func additionalData(keyID, dataKey string) []byte {
+	return []byte(aadPrefix + "\x00" + keyID + "\x00" + dataKey)
+}
+
+// dataKeySize validates cfg and returns the data key length.
+func (cfg Config) dataKeySize() (int, error) {
+	if cfg.KeyID == "" {
+		return 0, ErrKeyIDRequired
+	}
+	size, ok := dataKeySizes[cfg.dataKey()]
+	if !ok {
+		return 0, fmt.Errorf("%w: %q", ErrUnknownDataKey, cfg.DataKey)
+	}
+	return size, nil
+}
+
+func (cfg Config) dataKey() string {
+	if cfg.DataKey == "" {
+		return DefaultDataKey
+	}
+	return cfg.DataKey
+}
+
+func (cfg Config) random() io.Reader {
+	if cfg.Rand == nil {
+		return rand.Reader
+	}
+	return cfg.Rand
+}
+
+// wipe zeroes the keys.
+func (k *Keys) wipe() {
+	clear(k.EncryptionKey)
+	clear(k.DecryptionKey)
+}

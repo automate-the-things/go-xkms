@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -556,4 +557,142 @@ func TestTokenResponse_DPoPKeyRoundTrip(t *testing.T) {
 		assert.ErrorIs(t, err, ErrDPoPInvalidProof,
 			"GetDPoPKey with invalid PEM must return ErrDPoPInvalidProof")
 	})
+}
+
+// exchangeWithKey runs an authorization-code exchange against client.
+func exchangeWithKey(t *testing.T, client *Client) (*TokenResponse, error) {
+	t.Helper()
+	pkce, err := GeneratePKCEParams()
+	require.NoError(t, err)
+	state, err := GenerateState()
+	require.NoError(t, err)
+	return client.Exchange(context.Background(), "signer-code", &AuthCodeOptions{
+		State:        state,
+		CodeVerifier: pkce.CodeVerifier,
+	})
+}
+
+func TestClient_DPoPSignerTokenExchange(t *testing.T) {
+	var verified atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proof := r.Header.Get("DPoP")
+		if assert.NotEmpty(t, proof, "DPoP header must be present") {
+			verifyDPoPProof(t, proof)
+			verified.Add(1)
+		}
+		writeTokenResponse(t, w, "signer-access-token", "DPoP", "signer-refresh-token")
+	}))
+	defer server.Close()
+
+	client := NewClient(newTestProvider(server.URL), newTestConfig(server.URL))
+	signer := newFakeSigner(t, false)
+	key, err := NewDPoPKeyFromSigner(signer)
+	require.NoError(t, err)
+	client.SetDPoPKey(key)
+
+	tokens, err := exchangeWithKey(t, client)
+	require.NoError(t, err)
+	assert.Equal(t, "signer-access-token", tokens.AccessToken)
+	assert.Equal(t, int32(1), verified.Load(), "the server must verify the signer's proof")
+	msgs, _ := signer.calls()
+	assert.Len(t, msgs, 1)
+}
+
+func TestClient_DPoPSignerNonceRetry(t *testing.T) {
+	var requestCount atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count := requestCount.Add(1)
+		proof := r.Header.Get("DPoP")
+		if !assert.NotEmpty(t, proof, "DPoP header must be present") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		verifyDPoPProof(t, proof)
+		if count == 1 {
+			w.Header().Set(DPoPNonceHeader, "signer-nonce")
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "use_dpop_nonce"})
+			return
+		}
+		_, payload := parseDPoPHeader(t, proof)
+		assert.Equal(t, "signer-nonce", payload["nonce"], "second proof must carry the nonce")
+		writeTokenResponse(t, w, "nonce-access-token", "DPoP", "nonce-refresh-token")
+	}))
+	defer server.Close()
+
+	client := NewClient(newTestProvider(server.URL), newTestConfig(server.URL))
+	signer := newFakeSigner(t, true)
+	key, err := NewDPoPKeyFromSigner(signer)
+	require.NoError(t, err)
+	client.SetDPoPKey(key)
+
+	tokens, err := exchangeWithKey(t, client)
+	require.NoError(t, err)
+	assert.Equal(t, "nonce-access-token", tokens.AccessToken)
+	assert.Equal(t, int32(2), requestCount.Load())
+	msgs, _ := signer.calls()
+	assert.Len(t, msgs, 2, "each attempt asks the signer to sign again")
+}
+
+func TestClient_DPoPSignerErrorVisible(t *testing.T) {
+	errHardware := errors.New("hardware refused")
+	newClient := func(t *testing.T) (*Client, *atomic.Int32) {
+		var requests atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		t.Cleanup(server.Close)
+		client := NewClient(newTestProvider(server.URL), newTestConfig(server.URL))
+		signer := newFakeSigner(t, false)
+		signer.signFn = func([]byte) ([]byte, error) { return nil, errHardware }
+		key, err := NewDPoPKeyFromSigner(signer)
+		require.NoError(t, err)
+		client.SetDPoPKey(key)
+		return client, &requests
+	}
+
+	t.Run("exchange", func(t *testing.T) {
+		client, requests := newClient(t)
+		tokens, err := exchangeWithKey(t, client)
+		assert.Nil(t, tokens)
+		require.ErrorIs(t, err, ErrDPoPInvalidProof)
+		require.ErrorIs(t, err, errHardware)
+		assert.Equal(t, int32(0), requests.Load(), "no request may reach the server")
+	})
+
+	t.Run("userinfo", func(t *testing.T) {
+		client, requests := newClient(t)
+		info, err := client.UserInfo(context.Background(), "access-token")
+		assert.Nil(t, info)
+		require.ErrorIs(t, err, ErrUserInfoFailed)
+		require.ErrorIs(t, err, errHardware)
+		assert.Equal(t, int32(0), requests.Load(), "no request may reach the server")
+	})
+}
+
+// TestRevokeToken_ProofError proves that a DPoP key that cannot sign stops the
+// revocation: the caller sees the signer's error and no request is sent
+// without a proof.
+func TestRevokeToken_ProofError(t *testing.T) {
+	errHardware := errors.New("hardware refused")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := NewClient(newTestProvider(server.URL), newTestConfig(server.URL))
+	signer := newFakeSigner(t, false)
+	signer.signFn = func([]byte) ([]byte, error) { return nil, errHardware }
+	key, err := NewDPoPKeyFromSigner(signer)
+	require.NoError(t, err)
+	client.SetDPoPKey(key)
+
+	err = client.RevokeToken(context.Background(), "access-token", "access_token")
+	assert.ErrorIs(t, err, ErrHTTPRequest)
+	assert.ErrorIs(t, err, errHardware)
+	assert.Equal(t, int32(0), requests.Load(), "no request may reach the server")
 }

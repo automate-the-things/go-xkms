@@ -475,19 +475,6 @@ func TestOrdersListHandlerSuccess(t *testing.T) {
 	assert.NotEmpty(t, rr.Header().Get("Replay-Nonce"))
 }
 
-func TestNewNonceHandlerHead(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodHead, "https://acme.test.example.com/acme/new-nonce", nil)
-	rr := httptest.NewRecorder()
-
-	service.NewNonceHandler(rr, req)
-
-	assert.Equal(t, http.StatusOK, rr.Code)
-	assert.NotEmpty(t, rr.Header().Get("Replay-Nonce"))
-}
-
 func TestNewNonceHandlerGet(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()

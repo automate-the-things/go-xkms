@@ -199,3 +199,18 @@ func TestKindAndClassStrings(t *testing.T) {
 		}
 	}
 }
+
+func TestParseClass_RoundTripsString(t *testing.T) {
+	for _, c := range []Class{ClassNone, ClassClassical, ClassPostQuantum, ClassHybrid} {
+		got, err := ParseClass(c.String())
+		if err != nil || got != c {
+			t.Errorf("ParseClass(%q) = %v, %v; want %v", c.String(), got, err, c)
+		}
+	}
+	if got, err := ParseClass(""); err != nil || got != ClassNone {
+		t.Errorf("ParseClass(\"\") = %v, %v; want none", got, err)
+	}
+	if _, err := ParseClass("quantum-ish"); !errors.Is(err, ErrInvalidPolicy) {
+		t.Errorf("ParseClass(quantum-ish) err = %v; want ErrInvalidPolicy", err)
+	}
+}

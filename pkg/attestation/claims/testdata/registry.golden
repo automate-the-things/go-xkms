@@ -1,18 +1,24 @@
 version 1
 layer hardware
   ek_certificate type=bytes classes=[endorsed verified] default=customer floor=member mandatory=false
-  ak_certificate type=bytes classes=[endorsed verified] default=customer floor=member mandatory=true
+  ek_certificate_pem type=bytes classes=[endorsed verified] default=customer floor=member mandatory=false
+  ak_certificate_pem type=bytes classes=[endorsed verified] default=customer floor=member mandatory=true
   key_origin type=string classes=[verified] default=member floor=public mandatory=false
+  root_class type=string classes=[verified] default=member floor=public mandatory=false
 layer firmware
   quote type=bytes classes=[measured verified] default=customer floor=member mandatory=true
   pcrs type=indexed_digest classes=[measured] default=customer floor=member mandatory=true
+  security_events type=bytes classes=[measured] default=party floor=party mandatory=false
+  firmware_stages type=stage_list classes=[measured endorsed] default=customer floor=member mandatory=false
 layer boot
   event_log type=bytes classes=[measured] default=party floor=party mandatory=false
   boot_state type=string classes=[measured verified] default=member floor=public mandatory=false
+  boot_stages type=stage_list classes=[measured endorsed] default=customer floor=member mandatory=false
 layer os
-  security_events type=bytes classes=[measured] default=party floor=party mandatory=false
+  ima_measurements type=object classes=[measured declared] default=party floor=party mandatory=false
+  ima_policy_exceptions type=string_list classes=[endorsed] default=party floor=party mandatory=false
 layer node
-  nonce type=bytes classes=[measured] default=customer floor=member mandatory=true
+  nonce type=bytes classes=[verified] default=customer floor=member mandatory=true
   verified type=bool classes=[verified] default=public floor=public mandatory=true
   cryptographic_failure type=bool classes=[verified] default=member floor=public mandatory=true
   appraised_at type=time classes=[verified] default=member floor=public mandatory=true
@@ -20,8 +26,16 @@ layer node
   reference_values type=string classes=[declared] default=customer floor=member mandatory=false
   manifest_id type=string classes=[endorsed] default=customer floor=member mandatory=false
   signer type=string classes=[endorsed] default=member floor=public mandatory=false
+  profile type=string classes=[endorsed] default=member floor=public mandatory=false
+  not_before type=time classes=[endorsed] default=member floor=public mandatory=false
+  not_after type=time classes=[endorsed] default=member floor=public mandatory=false
   baseline_source type=string classes=[verified] default=member floor=public mandatory=false
 layer vm
+  root.class type=string classes=[verified] default=member floor=public mandatory=false
+  vtpm.boundary type=string classes=[verified] default=member floor=public mandatory=false
+  vtpm.generation type=int classes=[verified] default=member floor=public mandatory=false
+  host.class type=string classes=[verified] default=member floor=public mandatory=false
+  host.result type=string classes=[verified] default=member floor=public mandatory=false
 layer unit
 layer application
 layer properties

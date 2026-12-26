@@ -59,9 +59,25 @@ func (k *awsKMSSymmetricKey) Raw() ([]byte, error) {
 
 // awsKMSSymmetricEncrypter implements types.SymmetricEncrypter using AWS KMS.
 type awsKMSSymmetricEncrypter struct {
-	backend *Backend
-	keyID   string
-	attrs   *types.KeyAttributes
+	backend    *Backend
+	keyID      string
+	trackingID string // the key's ID in the AEAD safety tracker
+	attrs      *types.KeyAttributes
+}
+
+// trackingKeyID returns the ID the AEAD safety tracker counts the key of
+// attrs under. KeyAttributes.ID names the algorithm, so it is built with the
+// algorithm the key's record stores: a key created under another name than
+// aes256-gcm, which ListKeys no longer reports, keeps the count it has
+// (go-xkms#3266).
+func trackingKeyID(attrs *types.KeyAttributes, metadata map[string]interface{}) string {
+	stored, ok := metadata["algorithm"].(string)
+	if !ok || stored == "" || !attrs.IsSymmetric() {
+		return attrs.ID()
+	}
+	tracked := *attrs
+	tracked.SymmetricAlgorithm = types.SymmetricAlgorithm(stored)
+	return tracked.ID()
 }
 
 // GenerateSymmetricKey generates a new symmetric key in AWS KMS.
@@ -70,12 +86,26 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	if err := b.initClient(ctx); err != nil {
 		return nil, err
 	}
-	if attrs != nil {
-		lease, err := b.lockLifecycle(ctx, attrs.CN)
+	// Bind the key to its tenant (the CN is unique within the tenant only)
+	// and refuse an invalid name before any lock is taken.
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return nil, err
+	}
+	lease, err := b.lockLifecycle(ctx, ref.id())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lease.Unlock(ctx) }()
+	// A key created before tenant binding and assigned to this tenant is
+	// checked below: hold its bare-CN lock too (scoped ID first, as Delete
+	// and CreateKey take them).
+	if legacy, ok := b.legacyRef(ref); ok {
+		legacyLease, err := b.lockLifecycle(ctx, legacy.id())
 		if err != nil {
 			return nil, err
 		}
-		defer func() { _ = lease.Unlock(ctx) }()
+		defer func() { _ = legacyLease.Unlock(ctx) }()
 	}
 
 	if err := attrs.Validate(); err != nil {
@@ -86,18 +116,24 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Detail{Err: backend.ErrInvalidKeyType, Detail: fmt.Sprintf("attributes specify asymmetric algorithm: %s", attrs.KeyAlgorithm)}
 	}
 
-	// AWS KMS only supports 256-bit symmetric keys (AES-256-GCM)
-	if attrs.SymmetricAlgorithm.KeySize() != 256 {
-		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("AWS KMS only supports AES-256 symmetric keys, got: %d bits", attrs.SymmetricAlgorithm.KeySize())}
+	// A SYMMETRIC_DEFAULT key is AES-256-GCM. Any other algorithm, of 256
+	// bits or not, is refused: the key created would be AES-256-GCM under
+	// another name, and the AES-GCM invocation limit would not be applied to
+	// it (go-xkms#3266).
+	if attrs.SymmetricAlgorithm != types.SymmetricAES256GCM {
+		return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("AWS KMS only supports AES-256-GCM symmetric keys, got: %s", attrs.SymmetricAlgorithm)}
 	}
 
-	// Check if key already exists
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+	// Check if key already exists in the tenant, including a key created
+	// before tenant binding that Config.LegacyTenantKeys assigns to it,
+	// which must not be hidden behind a new one; readRecord refuses one it
+	// assigns to no tenant with ErrUnassignedLegacyKey.
+	_, _, _, exists, err := b.readRecord(ctx, ref)
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to check key existence", Err: err}
+		return nil, err
 	}
 	if exists {
-		return nil, &errs.Detail{Err: backend.ErrKeyAlreadyExists, Detail: attrs.CN}
+		return nil, &errs.Detail{Err: backend.ErrKeyAlreadyExists, Detail: ref.String()}
 	}
 
 	// Create the KMS key with SYMMETRIC_DEFAULT spec (AES-256-GCM)
@@ -105,12 +141,8 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		KeySpec:  awstypes.KeySpecSymmetricDefault, // AES-256-GCM
 		KeyUsage: awstypes.KeyUsageTypeEncryptDecrypt,
 		Description: aws.String(fmt.Sprintf("Symmetric encryption key for %s (%s)",
-			attrs.CN, attrs.KeyType)),
-		Tags: []awstypes.Tag{
-			{
-				TagKey:   aws.String("CN"),
-				TagValue: aws.String(attrs.CN),
-			},
+			ref, attrs.KeyType)),
+		Tags: append(ref.tags(), []awstypes.Tag{
 			{
 				TagKey:   aws.String("KeyType"),
 				TagValue: aws.String(string(attrs.KeyType)),
@@ -119,7 +151,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 				TagKey:   aws.String("Algorithm"),
 				TagValue: aws.String(string(attrs.SymmetricAlgorithm)),
 			},
-		},
+		}...),
 	}
 
 	output, err := b.client.CreateKey(ctx, input)
@@ -133,7 +165,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 	keyID := aws.ToString(output.KeyMetadata.KeyId)
 
 	// Create an alias for easier reference
-	aliasName := fmt.Sprintf("alias/%s", attrs.CN)
+	aliasName := ref.alias()
 	if _, err := b.client.CreateAlias(ctx, &kms.CreateAliasInput{
 		AliasName:   aws.String(aliasName),
 		TargetKeyId: aws.String(keyID),
@@ -155,6 +187,11 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		"algorithm": string(attrs.SymmetricAlgorithm),
 		"cn":        attrs.CN,
 		"key_type":  attrs.KeyType.String(),
+
+		tenantBoundField: true,
+	}
+	if ref.tenant != "" {
+		metadata["tenant_id"] = ref.tenant
 	}
 
 	metadataBytes, err := json.Marshal(metadata)
@@ -162,7 +199,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		return nil, &errs.Wrapped{Msg: "failed to marshal metadata", Err: err}
 	}
 
-	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, metadataBytes); err != nil {
+	if err := storage.SaveKey(ctx, b.config.KeyStorage, ref.id(), metadataBytes); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to store metadata", Err: err}
 	}
 
@@ -206,18 +243,16 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	// must not be conflated with "no key yet" (go-xkms#1119) -- callers such
 	// as seal.EnsureSealKey rely on that distinction to decide whether
 	// generating a replacement key is safe.
-	metadataBytes, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
+	ref, err := newKeyRef(attrs)
 	if err != nil {
-		if errors.Is(err, storage.ErrNotFound) {
-			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
-		}
-		return nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: fmt.Sprintf("failed to read key metadata for %s", attrs.CN), Cause: err}
+		return nil, err
 	}
-
-	// Extract key ID from metadata
-	var metadata map[string]interface{}
-	if err := json.Unmarshal(metadataBytes, &metadata); err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to unmarshal metadata", Err: err}
+	_, _, metadata, found, err := b.readRecord(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	if !found {
+		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: ref.String()}
 	}
 
 	keyID, ok := metadata["key_id"].(string)
@@ -264,24 +299,29 @@ func (b *Backend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttrib
 	}
 
 	// Get the key ID
-	keyID, err := b.getKeyID(ctx, attrs.CN)
+	keyID, err := b.getKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
 
-	// Verify key exists
-	exists, err := storage.KeyExists(ctx, b.config.KeyStorage, attrs.CN)
+	// Verify key exists in its tenant
+	ref, err := newKeyRef(attrs)
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to check key existence", Err: err}
+		return nil, err
+	}
+	_, _, metadata, exists, err := b.readRecord(ctx, ref)
+	if err != nil {
+		return nil, err
 	}
 	if !exists {
-		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: attrs.CN}
+		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: ref.String()}
 	}
 
 	return &awsKMSSymmetricEncrypter{
-		backend: b,
-		keyID:   keyID,
-		attrs:   attrs,
+		backend:    b,
+		keyID:      keyID,
+		trackingID: trackingKeyID(attrs, metadata),
+		attrs:      attrs,
 	}, nil
 }
 
@@ -318,12 +358,9 @@ func (e *awsKMSSymmetricEncrypter) Encrypt(plaintext []byte, opts *types.Encrypt
 		return nil, err
 	}
 
-	// Get key ID for tracking
-	keyID := e.attrs.ID()
-
 	// STEP 1: Check bytes limit before encryption
 	if e.backend.tracker != nil {
-		if err := e.backend.tracker.IncrementBytes(keyID, int64(len(plaintext))); err != nil {
+		if err := e.backend.tracker.IncrementBytes(e.trackingID, int64(len(plaintext))); err != nil {
 			return nil, &errs.Affix{Prefix: "AEAD safety check failed: ", Err: err, Suffix: " (consider rotating this key)"}
 		}
 	}

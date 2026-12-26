@@ -33,6 +33,13 @@ const (
 	routerTestHostB   = "b.example.com"
 )
 
+// cachedTenants returns how many non-system tenant services are cached.
+func (r *TenantRouter) cachedTenants() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.tenants)
+}
+
 type routerFixture struct {
 	router *TenantRouter
 	system *Service
@@ -88,6 +95,36 @@ func TestTenantRouter_SystemAndEmptyTenantUseSystemService(t *testing.T) {
 	}
 	require.Zero(t, f.builds.Load())
 	require.Zero(t, f.router.cachedTenants())
+}
+
+// A configured default login tenant that is an ordinary tenant
+// (AdmitSystem) is admitted on every call: once suspended, both its name
+// and the empty tenant get the decoy, never the system relying party.
+func TestTenantRouter_AdmitSystemRefusesSuspendedDefaultTenant(t *testing.T) {
+	f := newRouterFixture(t)
+	var suspended atomic.Bool
+	router, err := NewTenantRouter(TenantRouterParams{
+		SystemTenant: routerTestSystem,
+		System:       f.system,
+		AdmitSystem:  true,
+		TenantExists: func(_ context.Context, tenantID string) (bool, error) {
+			return tenantID == routerTestSystem && !suspended.Load(), nil
+		},
+		Build: func(string) (*Service, error) { return nil, errors.New("not built") },
+	})
+	require.NoError(t, err)
+	ctx := context.Background()
+	for _, tenant := range []string{"", routerTestSystem} {
+		svc, err := router.For(ctx, tenant)
+		require.NoError(t, err)
+		require.Same(t, f.system, svc)
+	}
+	suspended.Store(true)
+	for _, tenant := range []string{"", routerTestSystem} {
+		svc, err := router.For(ctx, tenant)
+		require.NoError(t, err)
+		require.NotSame(t, f.system, svc, "suspended default tenant %q still served", tenant)
+	}
 }
 
 func TestTenantRouter_BuildsKnownTenantOnce(t *testing.T) {

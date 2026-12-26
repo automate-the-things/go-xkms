@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/x25519"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -157,6 +158,7 @@ func admissionService(t *testing.T) *XKMSService {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
+	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 	return svc
 }
 
@@ -169,8 +171,8 @@ func setPolicy(t *testing.T, svc *XKMSService, keyID string, usages ...transport
 }
 
 // TestKeyUse_AdmittedThroughTheKeyPolicy proves every key-use path refuses
-// a revoked or disabled key and one whose policy does not allow the
-// operation, so revocation is terminal and no path bypasses the policy.
+// a revoked or disabled key, one pending deletion and one whose policy does
+// not allow the operation, so revocation is terminal and no path bypasses the policy.
 func TestKeyUse_AdmittedThroughTheKeyPolicy(t *testing.T) {
 	for _, tc := range admissionCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -196,6 +198,14 @@ func TestKeyUse_AdmittedThroughTheKeyPolicy(t *testing.T) {
 				var unavailable *keypolicy.KeyUnavailableError
 				require.ErrorAs(t, call(), &unavailable)
 				assert.Equal(t, keypolicy.StatusDisabled, unavailable.Status)
+			})
+			t.Run("pending deletion", func(t *testing.T) {
+				svc := admissionService(t)
+				call := tc.prepare(t, svc)
+				require.NoError(t, svc.DeleteKey(context.Background(), "software", tc.keyID))
+				var unavailable *keypolicy.KeyUnavailableError
+				require.ErrorAs(t, call(), &unavailable)
+				assert.Equal(t, keypolicy.StatusPendingDeletion, unavailable.Status)
 			})
 			t.Run("operation not allowed", func(t *testing.T) {
 				svc := admissionService(t)
@@ -345,7 +355,7 @@ func nonExtractableService(t *testing.T, wrapper *nonExtractableBackend) *XKMSSe
 	b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
 	require.NoError(t, err)
 	wrapper.Backend = b
-	require.NoError(t, Initialize(&ServiceConfig{Backends: map[string]Backend{"software": wrapper}, DefaultBackend: "software"}))
+	require.NoError(t, Initialize(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": wrapper}, DefaultBackend: "software"}))
 	svc, err := Get()
 	require.NoError(t, err)
 	wireKeyVersionStore(t)

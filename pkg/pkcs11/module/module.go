@@ -225,6 +225,41 @@ type Module struct {
 	// invisible to the operator, so it is recorded the same way
 	// lastStorageError is.
 	lastInitWarning atomic.Value
+
+	// lastInitError holds the failure that made the most recent Initialize
+	// refuse, or nil when it succeeded. C_Initialize answers with a bare CK_RV,
+	// so without this the operator cannot tell a sealed server from a wrong
+	// certificate.
+	lastInitError atomic.Pointer[InitError]
+}
+
+// InitError is the failure that made Initialize refuse to bring the module up.
+type InitError struct {
+	// Operation is the step that failed.
+	Operation string
+	// Err is the step's failure.
+	Err error
+}
+
+// Error implements the error interface.
+func (e *InitError) Error() string { return e.Operation + ": " + e.Err.Error() }
+
+// Unwrap exposes the underlying error for errors.Is and errors.As.
+func (e *InitError) Unwrap() error { return e.Err }
+
+// LastInitError returns the failure that made the most recent Initialize
+// refuse, or nil when it succeeded.
+func (m *Module) LastInitError() error {
+	if failure := m.lastInitError.Load(); failure != nil {
+		return failure
+	}
+	return nil
+}
+
+// failInit records why Initialize refuses and returns rv, the code it answers.
+func (m *Module) failInit(rv CK_RV, operation string, err error) CK_RV {
+	m.lastInitError.Store(&InitError{Operation: operation, Err: err})
+	return rv
 }
 
 // initWarning describes a best-effort Initialize step that failed and the
@@ -496,7 +531,7 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	} else if m.config == nil {
 		loaded, err := Load()
 		if err != nil {
-			return CKR_GENERAL_ERROR
+			return m.failInit(CKR_GENERAL_ERROR, "load the module configuration", err)
 		}
 		m.config = loaded
 	}
@@ -506,13 +541,13 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	// filled in first rather than failing validation on fields it never set.
 	m.config.SetDefaults()
 	if err := m.config.Validate(); err != nil {
-		return CKR_GENERAL_ERROR
+		return m.failInit(CKR_GENERAL_ERROR, "validate the module configuration", err)
 	}
 
 	// Initialize transport client if not already set
 	if m.client == nil {
 		if err := m.initializeClient(); err != nil {
-			return CKR_DEVICE_ERROR
+			return m.failInit(CKR_DEVICE_ERROR, "create the client for "+m.config.Target, err)
 		}
 	}
 
@@ -521,7 +556,10 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	defer cancel()
 
 	if err := m.client.Connect(ctx); err != nil {
-		return CKR_DEVICE_ERROR
+		// A sealed xkmsd serves only its sealed window, so to this client it
+		// looks the same as one that is down: name both.
+		return m.failInit(CKR_DEVICE_ERROR,
+			"connect to xkmsd at "+m.config.Target+" (is it running, and is its barrier unsealed?)", err)
 	}
 
 	// Determine the default backend from config
@@ -533,7 +571,7 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	// Initialize storage if not already set
 	if m.storage == nil {
 		if err := m.initializeStorage(); err != nil {
-			return CKR_DEVICE_ERROR
+			return m.failInit(CKR_DEVICE_ERROR, "open the token storage", err)
 		}
 	}
 
@@ -562,12 +600,12 @@ func (m *Module) Initialize(config *Config) CK_RV {
 		m.sessionManagers[slotID] = sm
 	}
 
-	// Load persisted state. Persistence failure shouldn't prevent operation,
-	// and the non-OK rv here is not silently discarded: loadPersistedState
-	// already records the underlying cause via logStorageError/
-	// LastStorageError on every path that can return non-CKR_OK, so there is
-	// nothing further to capture at this call site.
-	m.loadPersistedState()
+	// A token record that cannot be read refuses C_Initialize: a token without
+	// its PIN verifiers looks like one whose PINs were never set.
+	m.lastInitError.Store(nil)
+	if rv := m.loadPersistedState(); m.LastInitError() != nil {
+		return rv
+	}
 
 	// Initialize v3.0 interfaces
 	m.interfaces = []CK_INTERFACE{
@@ -582,6 +620,7 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	m.quantumCrypto = getQuantumCryptoManager()
 
 	m.initialized.Store(true)
+	m.lastInitError.Store(nil)
 
 	// Perform auto-initialization if configured
 	if m.config.AutoInitToken && m.config.SOPIN != "" {
@@ -759,7 +798,7 @@ func (m *Module) loadPersistedState() CK_RV {
 
 	// Load token state for each slot
 	for _, slotID := range m.slotManager.GetSlotList(false) {
-		state, err := m.storage.LoadTokenState(slotID)
+		state, err := loadTokenPINState(m.storage, slotID)
 		if err != nil {
 			// A genuinely-absent record is (nil, nil); an error here means the
 			// record exists but is unreadable or corrupt. That record holds the
@@ -768,7 +807,7 @@ func (m *Module) loadPersistedState() CK_RV {
 			// exactly what an attacker who could corrupt the file would want.
 			// Fail closed with CKR_DEVICE_ERROR (§5.1.6) instead.
 			m.logStorageError("load persisted token state", err)
-			return CKR_DEVICE_ERROR
+			return m.failInit(CKR_DEVICE_ERROR, "load persisted token state", err)
 		}
 		if state == nil {
 			continue // No persisted state for this slot

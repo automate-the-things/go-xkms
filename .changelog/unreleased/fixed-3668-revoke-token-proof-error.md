@@ -1,0 +1,1 @@
+- **Revoking an OIDC token reports a DPoP key that cannot sign (#3668).** `RevokeToken` in `pkg/oidc` returns the error of a failed DPoP proof and sends nothing. Before, it dropped the error and sent the revocation request without a proof, which hid the real cause. The error matches `ErrHTTPRequest` and the signer's own error.

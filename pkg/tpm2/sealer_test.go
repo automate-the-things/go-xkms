@@ -9,8 +9,10 @@ package tpm2
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -438,4 +440,136 @@ func TestSeal_Unseal_OptsPassword_RoundTrip(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, data, got)
+}
+
+// TestResolveSealAuth_UnreadablePlatformPasswordFails checks that a TPM-backed
+// password whose secret cannot be unsealed fails the seal with
+// ErrPlatformPasswordUnavailable and leaves the caller's password in place,
+// instead of standing in an empty credential for it.
+func TestResolveSealAuth_UnreadablePlatformPasswordFails(t *testing.T) {
+	platformPassword := func(data []byte, unsealErr error) *PlatformPassword {
+		return NewPlatformPassword(slog.Default(),
+			&mockTPMForPassword{unsealData: data, unsealErr: unsealErr},
+			&types.KeyAttributes{CN: "platform-password", KeyType: types.KeyTypeHMAC},
+			&mockKeyBackendForPassword{}).(*PlatformPassword)
+	}
+	unreadable := func() *PlatformPassword {
+		return platformPassword(nil, errors.New("unseal failed"))
+	}
+
+	t.Run("key password unreadable", func(t *testing.T) {
+		pw := unreadable()
+		keyAttrs := &types.KeyAttributes{CN: "key", Password: pw}
+		attrs, release, err := resolveSealAuth(keyAttrs)
+		require.ErrorIs(t, err, ErrPlatformPasswordUnavailable)
+		assert.Same(t, keyAttrs, attrs)
+		assert.Same(t, pw, keyAttrs.Password, "the original password must stay in place")
+		release()
+		assert.Same(t, pw, keyAttrs.Password)
+	})
+
+	t.Run("parent password unreadable", func(t *testing.T) {
+		pw := unreadable()
+		parent := &types.KeyAttributes{CN: "parent", Password: pw}
+		keyPw := platformPassword([]byte("key-secret"), nil)
+		keyAttrs := &types.KeyAttributes{CN: "key", Password: keyPw, Parent: parent}
+		_, release, err := resolveSealAuth(keyAttrs)
+		require.ErrorIs(t, err, ErrPlatformPasswordUnavailable)
+		assert.Same(t, keyPw, keyAttrs.Password, "the key password must stay in place")
+		assert.Same(t, parent, keyAttrs.Parent, "the parent must stay in place")
+		assert.Same(t, pw, keyAttrs.Parent.Password, "the parent password must stay in place")
+		release()
+		assert.Same(t, keyPw, keyAttrs.Password)
+		assert.Same(t, parent, keyAttrs.Parent)
+	})
+
+	t.Run("readable password resolves on a copy", func(t *testing.T) {
+		pw := platformPassword([]byte("platform-secret"), nil)
+		parentPw := platformPassword([]byte("parent-secret"), nil)
+		parent := &types.KeyAttributes{CN: "parent", Password: parentPw}
+		keyAttrs := &types.KeyAttributes{CN: "key", Password: pw, Parent: parent}
+		attrs, release, err := resolveSealAuth(keyAttrs)
+		require.NoError(t, err)
+		require.NotSame(t, keyAttrs, attrs)
+
+		_, stillPlatform := attrs.Password.(*PlatformPassword)
+		assert.False(t, stillPlatform, "the resolved password must replace the TPM-backed one")
+		assert.Equal(t, []byte("platform-secret"), passwordBytes(t, attrs.Password))
+		assert.Equal(t, []byte("parent-secret"), passwordBytes(t, attrs.Parent.Password))
+		assert.Same(t, pw, keyAttrs.Password, "the caller's password never changes")
+		assert.Same(t, parent, keyAttrs.Parent, "the caller's parent never changes")
+		assert.Same(t, parentPw, parent.Password)
+
+		release()
+		assert.Same(t, pw, keyAttrs.Password)
+		assert.Same(t, parent, keyAttrs.Parent)
+	})
+}
+
+func passwordBytes(t *testing.T, pw types.Password) []byte {
+	t.Helper()
+	var got []byte
+	require.NoError(t, pw.WithBytes(func(b []byte) error {
+		got = append([]byte(nil), b...)
+		return nil
+	}))
+	return got
+}
+
+// TestResolveSealAuth_SharedAttributesKeepEachOperationsPassword checks that
+// two operations sharing one KeyAttributes each resolve their own password:
+// the first ending, and wiping its stand-in, never empties the password the
+// second is still using.
+// freshUnsealTPM returns a new copy of the secret on each unseal, as a TPM
+// does; the plain mock hands out one slice, which the first wipe zeroes.
+type freshUnsealTPM struct{ *mockTPMForPassword }
+
+func (m *freshUnsealTPM) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
+	b, err := m.mockTPMForPassword.Unseal(ctx, sealed, opts)
+	return append([]byte(nil), b...), err
+}
+
+func (m *freshUnsealTPM) UnsealKey(keyAttrs *types.KeyAttributes, backend store.KeyBackend) ([]byte, error) {
+	b, err := m.mockTPMForPassword.UnsealKey(keyAttrs, backend)
+	return append([]byte(nil), b...), err
+}
+
+func TestResolveSealAuth_SharedAttributesKeepEachOperationsPassword(t *testing.T) {
+	pw := NewPlatformPassword(slog.Default(),
+		&freshUnsealTPM{&mockTPMForPassword{unsealData: []byte("platform-secret")}},
+		&types.KeyAttributes{CN: "platform-password", KeyType: types.KeyTypeHMAC},
+		&mockKeyBackendForPassword{}).(*PlatformPassword)
+	shared := &types.KeyAttributes{CN: "key", Password: pw}
+
+	first, releaseFirst, err := resolveSealAuth(shared)
+	require.NoError(t, err)
+	assert.Same(t, pw, shared.Password, "the second operation must still see the TPM-backed password")
+	second, releaseSecond, err := resolveSealAuth(shared)
+	require.NoError(t, err)
+	require.NotSame(t, first.Password, second.Password)
+
+	releaseFirst()
+	assert.Equal(t, []byte("platform-secret"), passwordBytes(t, second.Password))
+	releaseSecond()
+}
+
+// TestCopySealOutputs checks that what a seal operation fills in on its
+// resolved copy reaches the caller's attributes, and nothing else does.
+func TestCopySealOutputs(t *testing.T) {
+	pw, err := store.NewPassword([]byte("caller"))
+	require.NoError(t, err)
+	standIn, err := store.NewPassword([]byte("stand-in"))
+	require.NoError(t, err)
+	caller := &types.KeyAttributes{CN: "key", Password: pw}
+	resolved := *caller
+	resolved.Password = standIn
+	resolved.TPMAttributes = &types.TPMAttributes{}
+	resolved.SealData = types.NewSealData([]byte("secret"))
+
+	copySealOutputs(caller, &resolved)
+	assert.Same(t, resolved.TPMAttributes, caller.TPMAttributes)
+	assert.Equal(t, resolved.SealData, caller.SealData)
+	assert.Same(t, pw, caller.Password)
+	copySealOutputs(caller, caller)
+	copySealOutputs(nil, &resolved)
 }

@@ -15,8 +15,12 @@ package client
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -27,6 +31,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 )
 
 // enrollWithDeviceConfigEndpoint drives enroll-01 against the endpoint's mock
@@ -80,11 +85,12 @@ func TestEnrollDevice_DownloadsTheDeviceConfiguration(t *testing.T) {
 // configuration: it exists, and the template waits for finalize.
 func noContentAnswer(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 
-// TestEnrollDevice_NoDeviceConfigurationEndsEnrollment pins the behaviour
-// until the device-endorsement row hands such a device to endorse-01: the
-// enrollment ends, nothing is issued, and the caller gets a typed
-// *NoDeviceConfigurationError naming the device's MAC and the order, so it
-// can tell this outcome from any other failure. No endorsement is started.
+// TestEnrollDevice_NoDeviceConfigurationEndsEnrollment: a device with no
+// configuration is issued nothing by enroll-01 and is handed to endorse-01:
+// the caller gets a typed *NoDeviceConfigurationError naming the device's
+// MAC and the order and carrying the device's endorsement request (its EK,
+// its MAC and a fresh nonce) for an admin to approve. No endorse-01 order is
+// opened: that waits for the admin's approval.
 func TestEnrollDevice_NoDeviceConfigurationEndsEnrollment(t *testing.T) {
 	e := newDeviceConfigEndpoint(t)
 	e.answers = []http.HandlerFunc{e.problemAnswer(http.StatusNotFound, deviceconfig.ProblemTypeNoConfiguration,
@@ -101,7 +107,69 @@ func TestEnrollDevice_NoDeviceConfigurationEndsEnrollment(t *testing.T) {
 	assert.Nil(t, result, "enroll-01 issues nothing to a device without a configuration")
 	assert.Zero(t, e.server.finalizeCount, "the order is not finalized")
 	assert.Nil(t, tpm.provisionedIAKCert, "no IAK certificate is installed")
-	assert.Len(t, e.seen(), 1, "only the probe: no endorsement request is started")
+	assert.Len(t, e.seen(), 1, "only the probe asks for the device configuration")
+	assert.Equal(t, 1, e.server.orderCount, "the enroll-01 order is the only order: no endorse-01 order is opened before approval")
+	assertHandsToEndorse01(t, noConfig, tpm, mac)
+}
+
+// assertHandsToEndorse01 checks that noConfig carries the endorse-01
+// endorsement request for tpm's EK and mac.
+func assertHandsToEndorse01(t *testing.T, noConfig *NoDeviceConfigurationError, tpm *mockTPMForEnrollment, mac net.HardwareAddr) {
+	t.Helper()
+	require.NotEmpty(t, noConfig.EndorsementRequest, "the error hands the device to endorse-01: %v", noConfig)
+	req, err := endorsement.ParseRequest(noConfig.EndorsementRequest)
+	require.NoError(t, err)
+	ekDER, err := x509.MarshalPKIXPublicKey(tpm.EK())
+	require.NoError(t, err)
+	assert.Equal(t, ekDER, req.EKPublic, "the request names the TPM's EK")
+	assert.Equal(t, mac, req.MAC, "the request names the device's MAC")
+	assert.Len(t, req.Nonce, endorsement.NonceSize)
+	assert.NotContains(t, noConfig.Error(), noConfig.EndorsementRequest, "the error text never carries the request: it reaches logs and HTTP answers")
+	assert.Contains(t, noConfig.Error(), "endorse-01")
+}
+
+// Each enrollment ended for no configuration carries a fresh nonce, so an
+// approval of one request is never an approval of the next.
+func TestNoDeviceConfiguration_FreshNonceEachTime(t *testing.T) {
+	tpm := newMockTPMForEnrollment(t)
+	config := &EnrollmentConfig{TPMModule: tpm, MAC: "02-00-5E-10-00-01"}
+	a := noDeviceConfiguration(config, "https://ca/order/1", ErrNoDeviceConfiguration, rand.Reader)
+	b := noDeviceConfiguration(config, "https://ca/order/1", ErrNoDeviceConfiguration, rand.Reader)
+	assert.Equal(t, "02:00:5e:10:00:01", a.MAC, "the MAC is canonical")
+	require.NotEmpty(t, a.EndorsementRequest)
+	require.NotEmpty(t, b.EndorsementRequest)
+	assert.NotEqual(t, a.EndorsementRequest, b.EndorsementRequest)
+}
+
+// failingNonceReader fails every read with err.
+type failingNonceReader struct{ err error }
+
+func (r failingNonceReader) Read([]byte) (int, error) { return 0, r.err }
+
+// A request that cannot be built still ends the enrollment with the typed
+// error: EndorsementRequest is empty, and Err keeps both the server's answer
+// and why the request was not built.
+func TestNoDeviceConfiguration_RequestNotBuilt(t *testing.T) {
+	nonceErr := errors.New("entropy exhausted")
+	tests := []struct {
+		name   string
+		config *EnrollmentConfig
+		rnd    io.Reader
+		target error
+	}{
+		{name: "no TPM", config: &EnrollmentConfig{MAC: "02:00:5e:10:00:01"}, rnd: rand.Reader, target: ErrMissingTPMModule},
+		{name: "MAC not EUI-48", config: &EnrollmentConfig{TPMModule: newMockTPMForEnrollment(t), MAC: "not-a-mac"}, rnd: rand.Reader, target: ErrInvalidMACAddress},
+		{name: "nonce unreadable", config: &EnrollmentConfig{TPMModule: newMockTPMForEnrollment(t), MAC: "02:00:5e:10:00:01"}, rnd: failingNonceReader{nonceErr}, target: nonceErr},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := noDeviceConfiguration(tt.config, "https://ca/order/1", ErrNoDeviceConfiguration, tt.rnd)
+			assert.Empty(t, got.EndorsementRequest)
+			assert.ErrorIs(t, got, ErrNoDeviceConfiguration)
+			assert.ErrorIs(t, got, tt.target)
+			assert.Contains(t, got.Error(), "no endorse-01 endorsement request was built")
+		})
+	}
 }
 
 // answerFinalize makes the endpoint's mock server answer every finalize with
@@ -126,7 +194,7 @@ func TestEnrollDevice_FinalizeNoDeviceConfigurationIsTyped(t *testing.T) {
 		"the device configuration was removed"))
 
 	mac := testMAC(t)
-	result, _, err := enrollWithDeviceConfigEndpoint(t, e, mac.String())
+	result, tpm, err := enrollWithDeviceConfigEndpoint(t, e, mac.String())
 	require.Error(t, err)
 	var noConfig *NoDeviceConfigurationError
 	require.True(t, errors.As(err, &noConfig), "err = %T %v, want *NoDeviceConfigurationError", err, err)
@@ -134,6 +202,8 @@ func TestEnrollDevice_FinalizeNoDeviceConfigurationIsTyped(t *testing.T) {
 	assert.NotEmpty(t, noConfig.OrderURL)
 	assert.True(t, errors.Is(err, ErrNoDeviceConfiguration), "err = %v", err)
 	assert.Nil(t, result)
+	assert.Equal(t, 1, e.server.orderCount, "the enroll-01 order is the only order: no endorse-01 order is opened before approval")
+	assertHandsToEndorse01(t, noConfig, tpm, mac)
 }
 
 // Any other finalize refusal is kept as the error's cause.

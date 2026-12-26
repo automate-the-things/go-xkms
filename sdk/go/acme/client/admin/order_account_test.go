@@ -16,7 +16,10 @@ package admin
 import (
 	"context"
 	"encoding/json"
+	stderrors "errors"
 	"testing"
+
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
 )
 
 // The server looks an order up under its account, so the account ID the
@@ -36,7 +39,7 @@ func TestOrderClient_GetForAccount_SendsAccountID(t *testing.T) {
 		},
 	}
 
-	order, err := newOrderClient(mt).GetForAccount(context.Background(), 7, 42)
+	order, err := GetOrderForAccount(context.Background(), newOrderClient(mt), 7, 42)
 	if err != nil {
 		t.Fatalf("GetForAccount: %v", err)
 	}
@@ -50,10 +53,62 @@ func TestOrderClient_GetForAccount_SendsAccountID(t *testing.T) {
 
 func TestOrderClient_GetForAccount_RefusesZeroIDs(t *testing.T) {
 	c := newOrderClient(&mockTransport{})
-	if _, err := c.GetForAccount(context.Background(), 7, 0); err == nil {
+	if _, err := GetOrderForAccount(context.Background(), c, 7, 0); err == nil {
 		t.Fatal("GetForAccount with account ID 0 succeeded, want an error")
 	}
-	if _, err := c.GetForAccount(context.Background(), 0, 42); err == nil {
+	if _, err := GetOrderForAccount(context.Background(), c, 0, 42); err == nil {
 		t.Fatal("GetForAccount with order ID 0 succeeded, want an error")
+	}
+}
+
+// listGetOrderClient is an OrderClient written against the interface as
+// published before the account lookup: List and Get only.
+type listGetOrderClient struct{}
+
+func (listGetOrderClient) List(context.Context, *ListOrdersRequest) (*ListOrdersResponse, error) {
+	return &ListOrdersResponse{}, nil
+}
+
+func (listGetOrderClient) Get(context.Context, uint64) (*OrderInfo, error) {
+	return &OrderInfo{}, nil
+}
+
+// An OrderClient implementation with only List and Get still satisfies
+// OrderClient (this file does not compile otherwise), and the account
+// lookup through it reports Unimplemented rather than panicking.
+func TestOrderClient_ListGetImplementationStillSatisfies(t *testing.T) {
+	var c OrderClient = listGetOrderClient{}
+	_, err := GetOrderForAccount(context.Background(), c, 7, 42)
+	if errors.Code(err) != errors.CodeUnimplemented {
+		t.Fatalf("GetOrderForAccount on a List/Get client = %v, want Unimplemented", err)
+	}
+	if _, ok := newOrderClient(&mockTransport{}).(OrderAccountClient); !ok {
+		t.Fatal("the SDK order client does not implement OrderAccountClient")
+	}
+}
+
+// A transport's not-found answer to an order lookup is an
+// OrderNotFoundError, which still reports IsNotFound.
+func TestOrderClient_GetForAccount_NotFoundIsTyped(t *testing.T) {
+	mt := &mockTransport{
+		requestFunc: func(context.Context, string, string, interface{}) (interface{}, error) {
+			return nil, errors.NewNotFound("rest.Request", "404 Not Found")
+		},
+	}
+	_, err := GetOrderForAccount(context.Background(), newOrderClient(mt), 7, 42)
+	var notFound *OrderNotFoundError
+	if !stderrors.As(err, &notFound) {
+		t.Fatalf("err = %v (%T), want *OrderNotFoundError", err, err)
+	}
+	if !errors.IsNotFound(err) {
+		t.Fatalf("IsNotFound(%v) = false", err)
+	}
+
+	mt.requestFunc = func(context.Context, string, string, interface{}) (interface{}, error) {
+		return nil, errors.NewInternal("rest.Request", "500")
+	}
+	_, err = GetOrderForAccount(context.Background(), newOrderClient(mt), 7, 42)
+	if stderrors.As(err, &notFound) {
+		t.Fatalf("an internal error became %T", notFound)
 	}
 }

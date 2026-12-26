@@ -104,7 +104,11 @@ func (l *Locker) Lock(ctx context.Context, name string) (*Held, error) {
 		return h, nil
 	}
 	h.lease = lease
-	go h.renew(l.ttl)
+	// The renewal outlives ctx, which may end with the request that took the
+	// lock, but keeps its values; Unlock cancels it, an in-flight renewal too.
+	renewCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	h.cancelRenew = cancel
+	go h.renew(renewCtx, l.ttl)
 	return h, nil
 }
 
@@ -268,6 +272,8 @@ type Held struct {
 	stop     chan struct{}
 	stopOnce sync.Once
 	done     chan struct{}
+	// cancelRenew cancels the renewer's context; nil when there is no lease.
+	cancelRenew context.CancelFunc
 	// ttl is the lease's TTL; a renewal call gets ttl/3 to complete.
 	ttl time.Duration
 	// renewSem serialises renewals, the renewer's and Confirm's, with the
@@ -278,19 +284,22 @@ type Held struct {
 
 func (h *Held) markLost() { h.lostOnce.Do(func() { close(h.lost) }) }
 
-func (h *Held) renew(ttl time.Duration) {
+func (h *Held) renew(ctx context.Context, ttl time.Duration) {
 	defer close(h.done)
+	defer h.cancelRenew()
 	ticker := time.NewTicker(ttl / 3)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-h.stop:
 			return
+		case <-ctx.Done():
+			return
 		case <-h.lease.Done():
 			h.markLost()
 			return
 		case <-ticker.C:
-			if h.renewOnce(context.Background()) != nil {
+			if h.renewOnce(ctx) != nil {
 				return
 			}
 		}
@@ -402,6 +411,9 @@ func (h *Held) Unlock(ctx context.Context) error {
 	var err error
 	h.stopOnce.Do(func() {
 		close(h.stop)
+		if h.cancelRenew != nil {
+			h.cancelRenew()
+		}
 		<-h.done
 		defer h.release()
 		if h.lease == nil || h.Check() != nil {

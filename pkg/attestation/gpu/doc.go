@@ -19,17 +19,25 @@
 // GPU's signed MEASUREMENTS response, and the GPU's certificate chain.
 // [Verify] verifies the chain to the GPU vendor roots the caller holds, the
 // response signature by the GPU's leaf key, and the report's binding to the
-// confidential VM's report: the VM report's report data begins with the
-// 32-byte requester nonce of the GPU request, the value a guest asks both
-// its GPU and its platform to attest over (pkg/enclaveprovider/confidentialvm
-// Attest zero-pads a 32-byte nonce to the 64-byte report data). A verified,
+// confidential VM's report: the VM report's 64-byte report data is
+// the 32-byte requester nonce of the GPU request, the value a guest asks
+// both its GPU and its platform to attest over, followed by the evidence
+// digest of this GPU report: SHA-256 over the domain label
+// "go-xkms gpu-evidence report-data v1" and a zero byte, then the request,
+// the signed response and each certificate of the chain, leaf first, each
+// preceded by its length as a big-endian uint64, the certificates preceded
+// by their count as a big-endian uint64. So the VM report commits to the one
+// GPU report, its measurements and its device key, and another GPU report
+// answering the same nonce is refused. A verified,
 // bound report yields [ProfileGPUMeasured] claims, each signed measurement
 // block of class [ClassMeasured]; an unbound report is refused with
 // [ErrUnbound].
 //
-// The VM side is unverified: no SNP or TDX report verifier exists yet, so the
-// VM report is unverified bytes that anyone can build around the nonce. The
-// claims therefore carry VMReportVerified false and never the
-// [ClaimsProfile] (gpu-confidential) profile until a VM report verifier
-// checks the VM report.
+// This package verifies no VM report itself. The caller's VM report verifier,
+// [Options.VerifyVMReport], checks the SNP report or TD quote; a bound report
+// whose VM report it verifies yields [ClaimsProfile] (gpu-confidential)
+// claims with VMReportVerified true, and one it refuses is refused with
+// [ErrVMReport]. Without a VM report verifier the VM report is unverified
+// bytes that anyone can build around the nonce, so the claims carry
+// VMReportVerified false and the [ProfileGPUMeasured] profile.
 package gpu

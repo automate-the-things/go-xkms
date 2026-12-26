@@ -38,6 +38,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/client/internal/chainreq"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
@@ -334,8 +335,13 @@ func (c *Client) fetchCABundle(directoryURL string) ([]*x509.Certificate, error)
 			MinVersion: tls.VersionTLS13,
 		},
 	}
+	var rt http.RoundTripper = transport
+	if c.config.RequireHTTPS {
+		// The bundle fetch and its redirects stay on https as well.
+		rt = httpsOnlyTransport{next: transport}
+	}
 	httpClient := &http.Client{
-		Transport: transport,
+		Transport: rt,
 		Timeout:   30 * time.Second,
 	}
 
@@ -382,6 +388,8 @@ func (c *Client) fetchCABundle(directoryURL string) ([]*x509.Certificate, error)
 
 // AccountSigner returns the ACME account signer
 func (c *Client) AccountSigner() crypto.Signer {
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
 	return c.accountSigner
 }
 
@@ -915,17 +923,26 @@ func (c *Client) GetAuthorization(ctx context.Context, authzURL string) (*acme.A
 // RequestCertificate requests a new certificate from the ACME server and
 // returns the leaf of the chain it issues.
 func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest) (*x509.Certificate, error) {
-	chain, err := c.RequestCertificateChain(ctx, req)
+	chain, err := c.requestCertificateChain(ctx, req)
 	if err != nil {
 		return nil, err
 	}
 	return chain[0], nil
 }
 
-// RequestCertificateChain requests a new certificate from the ACME server
+// The client service deploys the intermediates with the leaf; it reaches
+// the chain through the internal chainreq package, so the public client
+// API keeps RequestCertificate only.
+func init() {
+	chainreq.Register(func(ctx context.Context, c *Client, req *CertificateRequest) ([]*x509.Certificate, error) {
+		return c.requestCertificateChain(ctx, req)
+	})
+}
+
+// requestCertificateChain requests a new certificate from the ACME server
 // and returns every certificate the server sent, leaf first, followed by
 // the intermediates that chain it to the issuing root (RFC 8555 §7.4.2).
-func (c *Client) RequestCertificateChain(ctx context.Context, req *CertificateRequest) ([]*x509.Certificate, error) {
+func (c *Client) requestCertificateChain(ctx context.Context, req *CertificateRequest) ([]*x509.Certificate, error) {
 	if err := req.Validate(); err != nil {
 		return nil, caerrors.MalformedError("invalid certificate request: %v", err)
 	}

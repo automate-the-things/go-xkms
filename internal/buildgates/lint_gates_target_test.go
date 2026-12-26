@@ -121,3 +121,26 @@ func TestLintGatesAndLintDoNotOverlap(t *testing.T) {
 		}
 	}
 }
+
+// TestLintGatesRunsTheDocCitationCheck pins go-xkms#2976: a documentation-only
+// pull request skips the unit tests, so the architecture document's citation
+// check runs as a lint-gates prerequisite, which runs on every pull request.
+func TestLintGatesRunsTheDocCitationCheck(t *testing.T) {
+	makefile := readMakefile(t)
+	gates, ok := makePrerequisites(makefile, "lint-gates")
+	if !ok {
+		t.Fatal("the Makefile has no lint-gates rule")
+	}
+	if !slices.Contains(gates, "check-doc-citations") {
+		t.Errorf("lint-gates lists %q, want check-doc-citations among them", gates)
+	}
+	recipe := regexp.MustCompile(`(?m)^check-doc-citations:[^\n]*\n\t([^\n]*)`).FindStringSubmatch(makefile)
+	if recipe == nil {
+		t.Fatal("the Makefile has no check-doc-citations rule with a recipe")
+	}
+	for _, want := range []string{"TestArchitectureAppraisalCitationsResolve", "TestCitationProblems_", "./pkg/attestation/appraisal/"} {
+		if !strings.Contains(recipe[1], want) {
+			t.Errorf("check-doc-citations recipe %q does not name %s", recipe[1], want)
+		}
+	}
+}

@@ -18,7 +18,9 @@ import (
 	"io"
 	"log/slog"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
@@ -54,10 +56,19 @@ type AutoConfig struct {
 	// Common configuration keys supported by most backends:
 	//   - "key_storage" (storage.Backend): pre-built key storage, overriding
 	//     the Datastore-derived default for that one backend.
+	//   - "cert_storage" (storage.Backend): passed to that one backend in
+	//     place of the Datastore-derived default. The cloud backends require
+	//     one but write no certificate to it: keystores save certificates in
+	//     the Datastore's "certs/" view, or in memory without a Datastore.
 	//
 	// Backend-specific keys are documented on each registration file's
 	// factory function.
 	BackendConfigs map[BackendType]map[string]interface{}
+
+	// KeyUseAudit is the go-qrdb audit sink every key-use decision is
+	// written to. When nil, none is installed and every key use fails closed
+	// with ErrKeyUseAuditNotConfigured; a key use never runs unaudited.
+	KeyUseAudit qrdbsdk.NodeAuditLogger
 
 	// Authorizer is the qrdb-backed authorizer the service decides with,
 	// the same one the transports use. Nil leaves RBAC off, as
@@ -215,7 +226,12 @@ func AutoInitialize(config *AutoConfig) (err error) {
 		Backends:       backends,
 		KeyProviders:   keyProviders,
 		DefaultBackend: defaultBackend,
-		Authorizer:     config.Authorizer,
+		// The host's sink is installed as given, in the one-time
+		// construction: a repeated call cannot redirect it. None is never
+		// replaced with a private sink the host cannot read: with none,
+		// every key use fails closed with ErrKeyUseAuditNotConfigured.
+		KeyUseAudit: config.KeyUseAudit,
+		Authorizer:  config.Authorizer,
 	})
 }
 
@@ -236,8 +252,9 @@ var newAutoKeystore = New
 // resolveBackendConfig returns the configuration map for a given backend
 // type: a key-prefixed "key_storage" view over config.Datastore (its own
 // subdirectory per backend, matching the former key_dir convention -- key
-// providers such as pkcs8/symmetric share the "software/" prefix) plus any
-// user-provided overrides.
+// providers such as pkcs8/symmetric share the "software/" prefix), a
+// "cert_storage" view prefixed "<type>-certs/" over the same Datastore, plus
+// any user-provided overrides.
 func resolveBackendConfig(config *AutoConfig, bt BackendType) (map[string]interface{}, error) {
 	backendConfig := make(map[string]interface{})
 
@@ -265,6 +282,13 @@ func resolveBackendConfig(config *AutoConfig, bt BackendType) (map[string]interf
 				return nil, err
 			}
 			backendConfig["key_storage"] = ns
+		}
+		if _, ok := backendConfig["cert_storage"]; !ok {
+			cs, err := storage.NewPrefixBackend(config.Datastore, string(bt)+"-certs/")
+			if err != nil {
+				return nil, err
+			}
+			backendConfig["cert_storage"] = cs
 		}
 	}
 

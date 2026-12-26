@@ -100,8 +100,9 @@ sentinels (`sdk/go/xkms_service.go:61`).
 - **Construction.** `GetBackendFactory`, `IsBackendSupported` and
   `SupportedBackends` read the external factory from that same registry
   (`types.RegisteredBackendFactory`), beside the compiled-in ones. `AutoInitialize` calls it with `AutoConfig.BackendConfigs[Type]`,
-  plus a `key_storage` backend prefixed `<type>/` when `AutoConfig.Datastore`
-  is set.
+  plus a `key_storage` backend prefixed `<type>/` and a `cert_storage` backend
+  prefixed `<type>-certs/` when `AutoConfig.Datastore` is set. A value the
+  caller puts under either key is kept.
 - **Timing.** As with `phone.RegisterPlatform`, registration is accepted at any
   time and lasts for the life of the process. A backend registered after
   `AutoInitialize` is constructed by the next `AutoInitialize`.
@@ -489,13 +490,18 @@ The release targets build with the fixed lists `CLI_BUILD_TAGS` and
 `SERVER_BUILD_TAGS` (`Makefile:74-76`, used at `Makefile:948-977`), not with
 the toggles.
 
-The remaining toggles gate no key backend. `WITH_AWS_S3`, `WITH_MINIO`,
+The remaining toggles gate no key backend. `WITH_AWS_S3`,
 `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_GLACIER` and `WITH_AZURE_ARCHIVE`
-(`Makefile:31-36`) add the go-objstore tags `awss3`, `minio`, `gcpstorage`,
-`azureblob`, `glacier` and `azurearchive` (`Makefile:108-125`) for the
+(`Makefile:42-46`) add the go-objstore tags `awss3`, `gcpstorage`,
+`azureblob`, `glacier` and `azurearchive` (`Makefile:125-139`) for the
 embedded qrdb datastore's object-store and backup targets; `WITH_AWS` also
 sets `WITH_AWS_S3` and `WITH_GLACIER`, `WITH_GCP` sets `WITH_GCP_STORAGE`, and
-`WITH_AZURE` sets `WITH_AZURE_BLOB` and `WITH_AZURE_ARCHIVE` (`Makefile:56-69`).
+`WITH_AZURE` sets `WITH_AZURE_BLOB` and `WITH_AZURE_ARCHIVE` (`Makefile:63-79`).
+An S3-compatible server has no toggle or tag of its own: it is reached through
+go-objstore's `s3` provider (`WITH_AWS_S3`) with the provider's `endpoint`
+setting naming the server's URL, and `forcePathStyle` set to `"true"` when the
+server needs path-style addressing.
+
 The codec tags `codec_cbor codec_json codec_msgpack` are not toggles: they
 seed `BUILD_TAGS` (`Makefile:82`) because the qrdb DAO layer needs them. The
 toggles do not reach `TEST_TAGS` (`Makefile:408`), and a plain `go build`
@@ -503,7 +509,7 @@ outside `make` passes no tags at all. `make show-backends` (`Makefile:4701`)
 prints the key-backend toggles and the resulting `BUILD_TAGS`.
 
 `go-xkey/Makefile` has its own, smaller set: `WITH_PKCS11` (`go-xkey/Makefile:35`)
-and the same six object-store toggles (`go-xkey/Makefile:44-49`), listed in its
+and its own object-store toggles (`go-xkey/Makefile:44-49`), listed in its
 `FEATURE_TOGGLES` (`go-xkey/Makefile:50`), the same three umbrellas over the
 object-store family only (`go-xkey/Makefile:53-57`), and its own `build-full` /
 `build-minimal` (`go-xkey/Makefile:237`, `:242`).
@@ -514,11 +520,11 @@ What happens depends on the entry point:
 
 - **`xkms.AutoInitialize`** (SDK embedders, xkey) fails closed. A
   `BackendConfigs` key or `DefaultBackend` naming an unregistered backend
-  returns `*xkms.FeatureNotCompiledError` (`pkg/xkms/auto.go:85-97`), whose
+  returns `*xkms.FeatureNotCompiledError` (`pkg/xkms/auto.go:102-115`), whose
   `Feature`, `Toggle` and `Tag` fields name the backend, its `WITH_*` toggle
   and its build tag (`pkg/xkms/errors_auto.go:35-49`); it matches
   `xkms.ErrFeatureNotCompiled` with `errors.Is`. `xkms.RequireBackend`
-  (`pkg/xkms/registry.go:223`) applies the same check to a direct factory
+  (`pkg/xkms/registry.go:239`) applies the same check to a direct factory
   lookup. The check covers any name with no registered factory: a
   misspelled `BackendConfigs` key, and a name registered with
   `xkms.RegisterBackend` but no factory (its `FeatureNotCompiledError` has
@@ -528,8 +534,8 @@ What happens depends on the entry point:
   does when the device is absent) fails closed too: `AutoInitialize`
   returns an error matching `xkms.ErrDefaultBackendNotFound` that wraps the
   backend's error and closes every provider it opened
-  (`pkg/xkms/auto.go:144-182`), and a default that is not among the loaded
-  backends is refused the same way (`pkg/xkms/auto.go:196-202`). It never
+  (`pkg/xkms/auto.go:161-194`), and a default that is not among the loaded
+  backends is refused the same way (`pkg/xkms/auto.go:213-220`). It never
   falls back to software: `ResolveDefaultBackend` runs only when no default
   is configured. A backend that is not the default and fails is skipped
   with a warning, and its provider closed if its factory succeeded. Tests:
@@ -538,12 +544,18 @@ What happens depends on the entry point:
   (`TestAutoInitialize_DefaultBackendFactoryFailureFails`,
   `TestAutoInitialize_DefaultBackendKeystoreFailureFails`,
   `TestAutoInitialize_NonDefaultKeystoreFailureIsSkippedAndClosed`).
-- **`xkmsd`** builds backends in `pkg/server`. For `pkcs11`, `awskms`,
-  `gcpkms`, `azurekv` and `vault`, an enabled config section in a binary
-  without the tag logs a warning and the server starts without that backend
-  (`pkg/server/backend_vault_stub.go:19-24` and its siblings). `frost` fails
-  closed with `*server.ErrNotCompiledIn`
-  (`pkg/server/backend_frost_stub.go:25-30`). A configured
+- **`xkmsd`** builds backends in `pkg/server`. For `awskms`, `gcpkms`,
+  `azurekv` and `vault`, an enabled config section in a binary without the
+  tag logs a warning and the server starts without that backend
+  (`pkg/server/backend_vault_stub.go:19-24` and its siblings). `pkcs11` and
+  `frost` fail closed with `*server.ErrNotCompiledIn`, which matches
+  `server.ErrBackendNotCompiled` with `errors.Is`
+  (`pkg/server/backend_pkcs11_stub.go`,
+  `pkg/server/backend_frost_stub.go:25-30`). The PKCS#11 refusal also
+  covers `rng.mode` or `rng.fallback_mode` `pkcs11` in any case, and comes
+  first in `server.New`, before node seal resolution and the backend-PIN
+  step, so the daemon exits without waiting for an unseal; a restart with
+  such a configuration leaves the daemon down. A configured
   `default_backend` that did not load stops startup with an error matching
   `xkms.ErrDefaultBackendNotFound` instead of resolving to software
   (`pkg/server/server.go:1245-1254`). Tests:
@@ -574,13 +586,13 @@ path. `pkg/xkms.AutoInitialize` instead derives `KeyStorage` from
 caller that leaves `Datastore` nil and wants the tpm2 backend must set
 `key_storage` explicitly in `BackendConfigs`, or the backend factory returns
 an error. `AutoInitialize` skips it (logged, not fatal, like every other
-backend that fails to initialize at run time, `pkg/xkms/auto.go:150-158`)
+backend that fails to initialize at run time, `pkg/xkms/auto.go:167-176`)
 unless tpm2 is the configured `DefaultBackend`, in which case startup fails
 closed with `xkms.ErrDefaultBackendNotFound` as described above.
 
 `AutoInitialize` does **not** skip a backend whose key storage it cannot
 derive: when `storage.NewPrefixBackend` over `Datastore` fails, it returns
-`*xkms.BackendStorageError` (`pkg/xkms/auto.go:112-115`), which names the
+`*xkms.BackendStorageError` (`pkg/xkms/auto.go:156-159`), which names the
 backend and wraps the cause, and matches `xkms.ErrBackendStorageUnresolved`
 as well as the cause with `errors.Is` (`pkg/xkms/errors_auto.go:58-72`).
 
@@ -599,26 +611,22 @@ those references resolve is described in
 [`../backend-credentials/`](../backend-credentials/engineering.md) and
 [`../xkmsd-configuration/engineering.md`](../xkmsd-configuration/engineering.md).
 
-**Defect: cloud backends cannot be constructed through `xkmsd` or
-`AutoInitialize`.** The awskms, gcpkms, azurekv and vault `Config.Validate`
-methods all require `CertStorage`:
+**Key and certificate storage.** The awskms, gcpkms, azurekv and vault
+`Config.Validate` methods require both `KeyStorage` (key metadata) and
+`CertStorage`. The backend only checks that `CertStorage` is there and writes
+no certificate to it; the keystore saves certificates elsewhere, see
+[Persistence](#persistence). Neither is a configuration key an operator sets:
 
-- awskms: `pkg/backend/awskms/config.go:108`
-- gcpkms: `pkg/backend/gcpkms/config.go:123`
-- azurekv: `pkg/backend/azurekv/config.go:118`
-- vault: `pkg/backend/vault/config.go:83`
-
-Each `NewBackend` calls `Validate` first: `awskms.go:78`, `gcpkms.go:171`,
-`azurekv.go:176`, `vault.go:75`. Neither caller sets `CertStorage`:
-
-- the `xkmsd` initializers (`pkg/server/backend_awskms.go:43-50` and its
-  gcpkms, azurekv and vault siblings);
-- the SDK factories (`pkg/xkms/register_awskms.go:46`, `register_gcpkms.go:48`,
-  `register_azurekv.go:53`, `register_vault.go:52`).
-
-All four therefore fail with `cert storage is required`. The SDK factories
-also set `KeyStorage: storage.New()` (in memory), so they ignore the
-`key_storage` that `AutoInitialize` derives from `Datastore`.
+- `xkmsd` builds both over the server's shared storage, prefixed `<name>/`
+  and `<name>-certs/` (`awsKMSBackendConfig` in
+  `pkg/server/backend_awskms.go`, and its gcpkms, azurekv and vault siblings).
+- The SDK factories (`pkg/xkms/register_<name>.go`) read `key_storage` and
+  `cert_storage`, each a `storage.Backend`. `AutoInitialize` derives both from
+  `AutoConfig.Datastore` unless the caller gave them. With neither a
+  `Datastore` nor a value, the factory uses in-memory storage, so key metadata
+  lasts only as long as the process. A value that is `nil` or not a
+  `storage.Backend` fails with `ErrInvalidBackendConfigValue` (`cloudStorage`
+  in `pkg/xkms/register_cloud.go`).
 
 #### software
 
@@ -692,7 +700,7 @@ session pool and PIN handling are in
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `region`, `access_key`, `secret_key`, `endpoint`, `key_id` (`pkg/config/config.go:1204`) |
-| SDK | `region`, `access_key_id`, `secret_access_key`, `session_token`, `endpoint`, `key_id` (`pkg/xkms/register_awskms.go:49-64`) |
+| SDK | `region`, `access_key_id`, `secret_access_key`, `session_token`, `endpoint`, `key_id`, `key_storage`, `cert_storage` (`pkg/xkms/register_awskms.go`) |
 
 `key_id` names an existing CMK for the barrier seal key. It accepts a key ID,
 key ARN, alias name or alias ARN.
@@ -721,7 +729,7 @@ SHA-256/384/512, and ECDSA with SHA-256/384/512 (`awskms.go:983-1026`).
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `project_id`, `location`, `key_ring`, `credentials_file` (`pkg/config/config.go:1224`) |
-| SDK | `project_id`, `location_id`, `key_ring_id`, `credentials_file`, `endpoint`, `insecure` (`pkg/xkms/register_gcpkms.go:51-66`) |
+| SDK | `project_id`, `location_id`, `key_ring_id`, `credentials_file`, `endpoint`, `insecure`, `key_storage`, `cert_storage` (`pkg/xkms/register_gcpkms.go`) |
 
 `Validate` (`pkg/backend/gcpkms/config.go:87`) checks the following:
 
@@ -754,7 +762,7 @@ uses the same mapping. Symmetric keys use `GOOGLE_SYMMETRIC_ENCRYPTION`
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `vault_url`, `tenant_id`, `client_id`, `client_secret`, `allow_local_vault_url` (`pkg/config/config.go:1233`) |
-| SDK | `vault_url`, `tenant_id`, `client_id`, `client_secret`, `allow_local_vault_url` (`pkg/xkms/register_azurekv.go:56-72`) |
+| SDK | `vault_url`, `tenant_id`, `client_id`, `client_secret`, `allow_local_vault_url`, `key_storage`, `cert_storage` (`pkg/xkms/register_azurekv.go`) |
 
 `Validate` (`pkg/backend/azurekv/config.go:81`) requires a well-formed
 `vault_url`. Tenant, client ID and client secret must be set together or not
@@ -787,7 +795,7 @@ Symmetric keys are `oct` keys. Imported keys are `RSA-HSM`/`EC-HSM`
 | Surface | Keys |
 |---|---|
 | `xkmsd` | `enabled`, `address`, `token`, `namespace`, `mount_path` (default `transit`) (`pkg/config/config.go:1253`) |
-| SDK | `address`, `token`, `transit_path`, `namespace`, `tls_ca_file`, `tls_ca_path`, `tls_cert_file`, `tls_key_file` (`pkg/xkms/register_vault.go:55-76`) |
+| SDK | `address`, `token`, `transit_path`, `namespace`, `tls_ca_file`, `tls_ca_path`, `tls_cert_file`, `tls_key_file`, `key_storage`, `cert_storage` (`pkg/xkms/register_vault.go`) |
 
 `Validate` (`pkg/backend/vault/config.go:70`) requires `address` and `token`.
 A TLS client certificate and its key must be set together.
@@ -808,7 +816,13 @@ Backends persist through their own store: a device, a provider, or — for
 software and PKCS#8 — files under the configured key directory, held under the
 barrier. Certificate blobs go through
 `certstore.CertificateStorageAdapter` (`Backend.CertStorage()`), backed by a
-go-qrdb `storage.Backend` (`pkg/storage/certadapter.go:35`).
+go-qrdb `storage.Backend` (`pkg/storage/certadapter.go:35`). All keystores
+share that one store, whichever backend holds the key: `xkmsd` uses `certs/` in
+its shared storage (`initializeKeyStore` in `pkg/server/server.go`), and
+`AutoInitialize` uses a `certs/` view of `AutoConfig.Datastore`
+(`createCertStorage` in `pkg/xkms/auto.go`). Without a `Datastore`,
+`AutoInitialize` keeps certificates in memory, even when the caller gave a
+backend a durable `cert_storage`.
 
 ## Test strategy
 

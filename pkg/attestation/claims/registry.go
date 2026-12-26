@@ -64,6 +64,16 @@ const (
 	// TypeIndexedDigest is a set of digests keyed by register index, such
 	// as the PCR values a quote covers.
 	TypeIndexedDigest Type = "indexed_digest"
+	// TypeObject is a JSON object of named members, such as the counts and
+	// paths of an IMA list appraisal (ima_measurements).
+	TypeObject Type = "object"
+	// TypeStringList is a list of strings, such as the folders the signed
+	// reference values excuse (ima_policy_exceptions).
+	TypeStringList Type = "string_list"
+	// TypeStageList is a list of boot stages, each with its stage name, the
+	// register and position of its event (none for a stage the hardware
+	// root vouches for), and the digest with its algorithm.
+	TypeStageList Type = "stage_list"
 )
 
 var (
@@ -71,8 +81,12 @@ var (
 	layers  = []Layer{LayerHardware, LayerFirmware, LayerBoot, LayerOS, LayerNode,
 		LayerVM, LayerUnit, LayerApplication, LayerProperties, LayerDeclarations}
 	levels = []Level{LevelPublic, LevelMember, LevelCustomer, LevelParty}
-	types  = []Type{TypeString, TypeInt, TypeBool, TypeDigest, TypeBytes, TypeTime, TypeIndexedDigest}
+	types  = []Type{TypeString, TypeInt, TypeBool, TypeDigest, TypeBytes, TypeTime, TypeIndexedDigest, TypeObject, TypeStringList, TypeStageList}
 )
+
+// declaredNamespace begins the name of every signed declaration, stored under
+// "declared.<schema>/". No registry claim may be named under it.
+const declaredNamespace = "declared."
 
 // rank orders a level: a lower rank is a wider audience.
 func (l Level) rank() int { return slices.Index(levels, l) }
@@ -123,14 +137,23 @@ type registry struct {
 }
 
 type registryFile struct {
-	Version int      `json:"version"`
-	Layers  []Layer  `json:"layers"`
-	Claims  *[]Claim `json:"claims"`
+	Version int           `json:"version"`
+	Layers  []Layer       `json:"layers"`
+	Claims  *[]claimEntry `json:"claims"`
+}
+
+// claimEntry is a claim as the registry file writes it. Mandatory is a
+// pointer so that an omitted or null member is told apart from an explicit
+// false: decoding into a bool would make a required claim silently optional.
+type claimEntry struct {
+	Claim
+	Mandatory *bool `json:"mandatory"`
 }
 
 // load parses and validates a registry file. It refuses a missing version,
 // a layer list that is not the known layers in order, a duplicate claim name,
-// an unknown layer, class, level or type, and a floor above the default.
+// a claim name under the reserved prefix "declared.", an unknown layer, class, level or type, a claim without an explicit
+// mandatory boolean, and a floor above the default.
 func load(data []byte) (*registry, error) {
 	if err := rejectDuplicateKeys(json.NewDecoder(bytes.NewReader(data))); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidRegistry, err)
@@ -160,7 +183,12 @@ func load(data []byte) (*registry, error) {
 		byName:  make(map[string]int, len(list)),
 		byLayer: make(map[Layer][]int),
 	}
-	for _, c := range list {
+	for _, e := range list {
+		c := e.Claim
+		if e.Mandatory == nil {
+			return nil, &ClaimError{Name: c.Name, Err: fmt.Errorf("%w: mandatory is not an explicit boolean", ErrInvalidRegistry)}
+		}
+		c.Mandatory = *e.Mandatory
 		if err := validate(c); err != nil {
 			return nil, &ClaimError{Name: c.Name, Err: err}
 		}
@@ -221,6 +249,9 @@ func validate(c Claim) error {
 	if c.Name == "" {
 		return fmt.Errorf("%w: empty claim name", ErrInvalidRegistry)
 	}
+	if strings.HasPrefix(c.Name, declaredNamespace) {
+		return fmt.Errorf("%w: prefix %q is reserved for signed declarations", ErrInvalidRegistry, declaredNamespace)
+	}
 	if !slices.Contains(types, c.Type) {
 		return fmt.Errorf("%w %q", ErrUnknownType, c.Type)
 	}
@@ -272,10 +303,12 @@ func (r *registry) ByLayer(layer Layer) []Claim {
 	return out
 }
 
-// Check accepts a claim named name carrying class. A registered claim must
-// list the class among its allowed classes (else ErrClassNotAllowed); an
-// unregistered name is accepted only with ClassDeclared (else
-// ErrUnregistered). An unknown class is refused with ErrUnknownClass.
+// Check accepts a claim named name carrying class. The claim must be
+// registered (else ErrUnregistered) and list the class among its allowed
+// classes (else ErrClassNotAllowed). A name under the reserved prefix
+// "declared." is a signed declaration, never a registry claim, and is refused
+// for every class with ErrUnregistered. An unknown class is refused with
+// ErrUnknownClass.
 func (r *registry) Check(name string, class Class) error {
 	if !slices.Contains(classes, class) {
 		return &ClaimError{Name: name, Err: fmt.Errorf("%w %q", ErrUnknownClass, class)}
@@ -283,11 +316,11 @@ func (r *registry) Check(name string, class Class) error {
 	if name == "" {
 		return &ClaimError{Name: name, Err: fmt.Errorf("%w: empty claim name", ErrUnregistered)}
 	}
+	if strings.HasPrefix(name, declaredNamespace) {
+		return &ClaimError{Name: name, Err: fmt.Errorf("%w: prefix %q is reserved for signed declarations", ErrUnregistered, declaredNamespace)}
+	}
 	c, ok := r.Lookup(name)
 	if !ok {
-		if class == ClassDeclared {
-			return nil
-		}
 		return &ClaimError{Name: name, Err: ErrUnregistered}
 	}
 	if !c.Allows(class) {

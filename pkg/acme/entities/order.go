@@ -35,6 +35,12 @@ type ACMEOrder struct {
 	// (draft-aaron-acme-profiles); empty is no profile.
 	Profile string `yaml:"profile" json:"profile,omitempty"`
 
+	// Replaces is the RFC 9773 Section 5 certificate identifier of the
+	// certificate this order replaces, as common.CertID.String encodes it;
+	// empty is no predecessor. The predecessor counts as replaced once this
+	// order is processing or valid.
+	Replaces string `yaml:"replaces" json:"replaces,omitempty"`
+
 	// DeviceConfiguration is the device the ready-order device
 	// configuration check matched for an enroll-01 order. When the server
 	// holds device configurations, finalize signs an enroll-01 order only
