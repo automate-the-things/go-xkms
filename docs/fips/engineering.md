@@ -552,6 +552,28 @@ substitute for either:
   ok/error," so a genuinely unexpected panic elsewhere in the same package
   still crashes the process as it should.
 
+## go-tpm under `fips140=only`
+
+Upstream `github.com/google/go-tpm` v0.9.8 panics under `fips140=only` in its
+session parameter encryption (AES-CFB) and in HMAC sessions with a short key.
+Every module of this repository that requires it therefore replaces it with
+the `github.com/jeremyhahn/go-tpm` fork; `internal/buildgates`
+(`TestGoTPMForkPinned`) fails when a `go.mod` drops the `replace`, adds
+another `replace` of go-tpm, or names a different fork version than the other
+module. The gate compares the two modules' versions with each other; it does
+not know which version is the right one, so moving both to the same wrong
+version passes it.
+
+`make test-tpm2-simulator-fips` runs, under `GODEBUG=fips140=only`, the
+simulator suites of `pkg/tpm2` and `pkg/backend/tpm2`, all of `pkg/ca` (EK, AK,
+IDevID, LAK and device enrollment issuance included) and the
+`pkg/acme/server/handlers` tests named for TCG, EK, AK, IDevID, endorse-01 or
+enrollment. CI runs it in the coverage job's lanes part
+(`make coverage-lanes`), and `internal/buildgates`
+(`TestTPM2FIPSSuiteIsWired`) checks that wiring. The target does not run
+`pkg/xkms`, so CI does not cover that package's TPM simulator tests in
+FIPS-only mode.
+
 ## Known blockers outside this repository's control
 
 The dispositions above (error-returning replacement, or a local
@@ -559,29 +581,12 @@ The dispositions above (error-returning replacement, or a local
 Two dependencies panic on FIPS-refused input from *inside* their own code,
 with no call site of ours to wrap:
 
-- **`github.com/google/go-tpm` v0.9.8** panics rather than returning an error
-  when its own session-encryption internals hit a refused primitive:
-  `deriveAndEncrypt`/`(*hmacSession).Encrypt` call `crypto/cipher.NewCFBEncrypter`
-  for TPM command/response parameter encryption on every simulator-backed
-  operation, and TPM2 credential-activation HMAC sessions can select a key
-  under the 112-bit FIPS floor for `crypto/hmac.New`. Both panic unconditionally
-  under `fips140=only`, with no error return to recover at a boundary this
-  repository controls -- the panic originates inside go-tpm's own call stack,
-  not at a point where go-xkms invokes go-tpm and can wrap the result. This
-  reaches every package that exercises the TPM 2.0 simulator under the
-  `tpm_simulator` build tag: `pkg/xkms` (`TestNewTPM2KeyProvider_ExtractsAllConfigKeys`,
-  which provisions a simulator EK/SRK), `pkg/tpm2` (`CreateSRK`, `Random`/PCR
-  quoting, credential activation), and `pkg/backend/tpm2` (`WrapKey`/`CreateDuplicate`).
-  Because Go's `testing` package cannot recover a panic that happens in a
-  goroutine it did not spawn defensively for that purpose, one such test
-  crashes the whole package's test binary, not just that test: run
-  `GODEBUG=fips140=only go test -tags tpm_simulator ./pkg/xkms/...` and the
-  process aborts partway through, silently skipping every test alphabetically
-  after the first TPM-simulator test rather than reporting them as failed.
-  This is an upstream go-tpm defect (no FIPS-aware code path
-  exists in v0.9.8), tracked as a blocker, not fixed here; a fix requires
-  either an upstream go-tpm release or vendoring a patched session-encryption
-  path, both out of scope here.
+- **`github.com/zmap/zcrypto`** computes MD5 and SHA-1 fingerprints of every
+  certificate it parses (`x509.parseCertificate`), so ACME's pre-signing lint
+  (`pkg/acme/linter`) panics under `fips140=only` before a certificate is
+  signed. ACME order finalization that runs the lint, a device identity
+  certificate included, does not work in that mode yet. The CA's own TCG
+  issuance and endorse-01's EK certificate do not run it.
 - **`github.com/gorilla/websocket`** computes the RFC 6455 §4.2.2
   `Sec-WebSocket-Accept` key with SHA-1 (`computeAcceptKey`) after it has
   hijacked the connection, so the `crypto/sha1` `Sum` panic can be neither

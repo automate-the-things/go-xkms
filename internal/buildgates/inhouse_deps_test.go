@@ -139,6 +139,66 @@ func goEnclaveReplaceProblems(rel string, f *modfile.File) []string {
 	return problems
 }
 
+const (
+	goTPMModule = "github.com/google/go-tpm"
+	goTPMFork   = "github.com/jeremyhahn/go-tpm"
+)
+
+// TestGoTPMForkPinned fails when a module that requires go-tpm does not
+// replace it with the fork that encrypts session parameters under
+// GODEBUG=fips140=only, or when two modules pin different versions of it. A
+// replace applies only in the main module, so each go.mod carries its own
+// (docs/SPEC.md, row tpm2; #2875).
+func TestGoTPMForkPinned(t *testing.T) {
+	files := make(map[string]*modfile.File, len(inhouseModFiles))
+	for _, rel := range inhouseModFiles {
+		files[rel] = parseModFile(t, rel)
+	}
+	for _, problem := range goTPMForkProblems(inhouseModFiles, files) {
+		t.Error(problem)
+	}
+}
+
+// goTPMForkProblems lists every file, in the order of rels, that requires
+// go-tpm without replacing every version of it with goTPMFork at the version
+// the first such file pins, and every other replace of go-tpm in those files:
+// Go prefers a replace of one version to the replace of every version. It
+// compares the files with each other; it does not know which version is right.
+func goTPMForkProblems(rels []string, files map[string]*modfile.File) []string {
+	var problems []string
+	pinned, pinnedIn := "", ""
+	for _, rel := range rels {
+		f := files[rel]
+		required := false
+		for _, r := range f.Require {
+			required = required || r.Mod.Path == goTPMModule
+		}
+		if !required {
+			continue
+		}
+		version := ""
+		for _, r := range f.Replace {
+			switch {
+			case r.Old.Path != goTPMModule:
+			case r.Old.Version == "" && r.New.Path == goTPMFork:
+				version = r.New.Version
+			default:
+				problems = append(problems, fmt.Sprintf("%s: replace %s %s => %s %s: only a replace of every version by %s is allowed",
+					rel, r.Old.Path, r.Old.Version, r.New.Path, r.New.Version, goTPMFork))
+			}
+		}
+		switch {
+		case version == "":
+			problems = append(problems, fmt.Sprintf("%s: requires %s without a replace of every version by %s", rel, goTPMModule, goTPMFork))
+		case pinned == "":
+			pinned, pinnedIn = version, rel
+		case version != pinned:
+			problems = append(problems, fmt.Sprintf("%s: replaces %s with %s %s, but %s pins %s", rel, goTPMModule, goTPMFork, version, pinnedIn, pinned))
+		}
+	}
+	return problems
+}
+
 // TestInhouseReplacesDated fails when a replace of a github.com/jeremyhahn/
 // module to a non-local target has no comment carrying a date and a reason.
 func TestInhouseReplacesDated(t *testing.T) {
