@@ -3868,11 +3868,15 @@ func TestSyncExistingTLSCert_StoreCertFails(t *testing.T) {
 type mockCAWithAlreadyExists struct {
 	mockTrustedCA
 	storeCert *x509.Certificate
+	backend   *minimalBackend
 }
 
 func (m *mockCAWithAlreadyExists) TLSCertificate(_ context.Context, _ *types.KeyAttributes) (tls.Certificate, error) {
-	// First call: cert not found → trigger issue attempt.
-	return tls.Certificate{}, errors.New("key not found")
+	if m.backend.savedKeyID == "" {
+		// The backend lacks the cert until the sync → trigger issue attempt.
+		return tls.Certificate{}, errors.New("certificate not found")
+	}
+	return m.tlsCert, nil
 }
 
 func (m *mockCAWithAlreadyExists) IssueCertificateWithProfile(_ context.Context, _ *ca.CertificateRequest, _ string) (*ca.IssuedCertificate, error) {
@@ -3919,9 +3923,11 @@ func TestEnsureTLSServerCert_AlreadyExistsCallsSync(t *testing.T) {
 	// The certStore copy is synced only because it presents the configured
 	// SANs; a stale one is retired and reissued instead (see below).
 	dns, ips := s.serverCertSANs("test-cn", false)
+	pair := selfSignedTLSCertWithSANs(t, "test-cn", dns, ips)
 	mock := &mockCAWithAlreadyExists{
-		mockTrustedCA: mockTrustedCA{initialized: true, caCert: caCert},
-		storeCert:     selfSignedTLSCertWithSANs(t, "test-cn", dns, ips).Leaf,
+		mockTrustedCA: mockTrustedCA{initialized: true, tlsCert: pair, caCert: caCert},
+		storeCert:     pair.Leaf,
+		backend:       b,
 	}
 
 	err := s.ensureTLSServerCert(mock, types.StoreSoftware)

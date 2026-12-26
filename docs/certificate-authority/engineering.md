@@ -1226,6 +1226,37 @@ not be checked where the hardware's writes serialize. A test pins this
   `ca-certificate`, `ca-crl`, `ca-issue`, `ca-revoke`, `ca-sign-csr`,
   `ca-status`, `cert-info`, `cert-list`, `tls-cert`.
 
+### CA continuity across a wipe
+
+`test/integration/cacontinuity` proves the `ca-continuity` row. Each case
+starts a real `xkmsd`, keeps its trust file, issues a leaf, deletes the data
+directory and starts `xkmsd` again from the same configuration, now with
+`ca.expected-root-spki` set to the first root (`proveContinuity`). The case
+passes when:
+
+- a client with the old trust file accepts the new REST and gRPC certificates;
+- the old leaf verifies against the root the new server publishes;
+- the root key is the same. With the offline root, every intermediate key is
+  also new, so the wipe really happened.
+
+| Test | Root key held in |
+|---|---|
+| `TestSoftHSMRootSurvivesWipe` | a SoftHSM token (`pkcs11`) |
+| `TestTPMRootSurvivesWipe` | a persistent handle of an swtpm (`tpm2`) |
+| `TestAWSKMSRootSurvivesWipe` | an AWS KMS emulator (`awskms`, `custody: external`) |
+| `TestOfflineRootSurvivesWipe` | the test process; `xkmsd` has the certificate only |
+| `TestPinnedSoftwareRootRefusesToStart` | the data directory: the pinned server must refuse to start |
+
+Run it with `make integration-test-ca-continuity`; CI runs it in integration
+shard 8. A case whose service is missing fails and names the variable it needs.
+
+The cluster CA has its own custody choice (`pkg/trust/clusterca`,
+`clusterStrategyDeps` in `pkg/server/cluster_ca_strategy.go`), and this suite
+does not cover it. The `hsm` strategy signs through the configured `pkcs11`
+backend, and `tpm-kek` wraps the replicated key under a seed sealed to each
+node's TPM, not at a persistent handle. No cluster strategy reaches AWS KMS or
+an offline root; the default, `barrier`, keeps the key in the replicated store.
+
 ### Overlay profile tests
 
 `pkg/ca/profile_ipsec_svid_test.go`, `name_constraints_test.go` and

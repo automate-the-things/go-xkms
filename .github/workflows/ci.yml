@@ -4562,7 +4562,7 @@ jobs:
           - shard: 7
             suites: integration-test-challenges
           - shard: 8
-            suites: integration-test-awskms integration-test-frost integration-test-initceremony
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-ca-continuity
           - shard: 9
             suites: integration-test-cli
           - shard: 10

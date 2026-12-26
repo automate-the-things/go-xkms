@@ -30,6 +30,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,6 +137,93 @@ func newAdmin(t *testing.T) *issuedCert {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}, nil)
+}
+
+// restOnlyConfig is the configuration every suite that names no option runs
+// on, for REST port 8443 over data directory /srv/data.
+const restOnlyConfig = `server:
+  host: "localhost"
+  rest_port: 8443
+protocols:
+  unix: false
+  rest: true
+  grpc: false
+  quic: false
+  mcp: false
+tls:
+  enabled: true
+  server_cn: localhost
+  min_version: TLS1.3
+  client_auth: verify
+  client_cas:
+    - /srv/data/ca-bundle.pem
+auth:
+  enabled: true
+  type: composite
+  piv_login:
+    enabled: true
+    allow_unattested: true
+  # A suite onboards many users from one address in seconds; the login
+  # limiter's production default (10/min) would throttle the invitations.
+  session:
+    login_rate_per_min: 6000
+webauthn:
+  enabled: true
+  rp_id: "localhost"
+  rp_origins:
+    - "https://localhost:8443"
+  rp_display_name: "xkmsdtest"
+  attestation_preference: "none"
+  resident_key: "preferred"
+  user_verification: "preferred"
+ca:
+  enabled: true
+  identity:
+    - subject:
+        cn: "xkmsdtest Root CA"
+        organization: "XKMS Tests"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc-curve: "P-256"
+          key_type: "CA"
+      keystore-type: "software"
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365
+logging:
+  level: info
+  format: json
+datastore:
+  engine: file
+  path: /srv/data
+default_backend: software
+backends:
+  software:
+    enabled: true
+    path: /srv/data/software
+barrier:
+  enabled: true
+  strategy: passphrase
+`
+
+func TestServerConfig_DefaultUnchanged(t *testing.T) {
+	require.Equal(t, restOnlyConfig, serverConfig(listeners{rest: 8443}, "/srv/data", options{}))
+}
+
+func TestServerConfig_SectionsReplaced(t *testing.T) {
+	var o options
+	for _, opt := range []Option{
+		WithCA("ca:\n  enabled: false\n"),
+		WithBackends("backends:\n  software:\n    enabled: true\n"),
+	} {
+		opt(&o)
+	}
+	head, tail, found := strings.Cut(restOnlyConfig, defaultCA)
+	require.True(t, found)
+	want := head + "ca:\n  enabled: false\n" +
+		strings.Replace(tail, "    path: /srv/data/software\n", "", 1)
+	require.Equal(t, want, serverConfig(listeners{rest: 8443}, "/srv/data", o))
 }
 
 func TestAdminClient_ReadsBarrierStateOfUnsealedNode(t *testing.T) {
