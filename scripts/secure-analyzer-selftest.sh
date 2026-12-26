@@ -172,21 +172,55 @@ write_keyed_baseline() {
 		EOF
 }
 
-# vet_keyed vets the throwaway module in directory $1. The Makefile exports
-# GOFLAGS=-trimpath, and under it the build cache's key for a vet result does
-# not name the directory: a cached finding is printed again with the path of
-# the directory that produced it first. This module has the same content in a
-# new scratch directory on every run, so a warm cache would name the scratch
-# directory of an earlier run, which no longer exists. -trimpath=false puts
-# the directory back into the key.
-vet_keyed() {
-	(cd "$1" && $GO vet -trimpath=false -vettool="$TOOL" ./...)
+# names_own_file succeeds if the rule-3 finding $1 names keyed.go of the
+# module directory $2, in either form `go vet` prints: relative to that
+# directory, or absolute. A finding replayed from another directory does not.
+names_own_file() {
+	own_file=$(module_relative_file "${1%%:*}" "$2")
+	[ "${own_file#./}" = keyed.go ]
 }
 
 write_keyed_baseline
+
+# The same module in another directory is vetted first, with a tool built for
+# that directory, so the Go cache holds this finding at a path that is not
+# KEYWORK's. The run below must report its own path, not replay that one.
+OTHERWORK="$WORK/other-checkout"
+mkdir -p "$OTHERWORK"
+cp "$KEYWORK/go.mod" "$KEYWORK/keyed.go" "$OTHERWORK/"
+"$ROOT/scripts/secure-analyzer.sh" --build "$WORK/secure-analyzer-other" "$OTHERWORK"
+other_out="$WORK/other.out"
+(cd "$OTHERWORK" && $GO vet -vettool="$WORK/secure-analyzer-other" ./...) >"$other_out" 2>&1 || true
+
+TOOL="$WORK/secure-analyzer-keying"
+"$ROOT/scripts/secure-analyzer.sh" --build "$TOOL" "$KEYWORK"
 keyed_out="$WORK/keyed.out"
-vet_keyed "$KEYWORK" >"$keyed_out" 2>&1 || true
+(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$keyed_out" 2>&1 || true
 diagline=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out" || true)
+if ! grep -q 'field "Password"' "$other_out"; then
+	fail "shared Go cache: the other directory's run reported no finding; this case proves nothing:
+      $(cat "$other_out")"
+elif names_own_file "$diagline" "$KEYWORK"; then
+	note "ok: a finding cached for another directory is not replayed with that directory's path"
+else
+	fail "shared Go cache: the finding does not name this directory's own file:
+      $(cat "$keyed_out")"
+fi
+# The check above, on every form: it must not depend on what this runner prints.
+for own in keyed.go ./keyed.go "$KEYWORK/keyed.go"; do
+	if names_own_file "$own:7:1: field" "$KEYWORK"; then
+		note "ok: this directory's own file is accepted: $own"
+	else
+		fail "shared Go cache: this directory's own file was refused: $own"
+	fi
+done
+for other in ../other-checkout/keyed.go "$OTHERWORK/keyed.go"; do
+	if names_own_file "$other:7:1: field" "$KEYWORK"; then
+		fail "shared Go cache: the other directory's file was accepted: $other"
+	else
+		note "ok: the other directory's file is refused: $other"
+	fi
+done
 if [ -z "$diagline" ]; then
 	fail "keying fixture: expected a rule-3 finding on the baseline fixture, got:
       $(cat "$keyed_out")"
@@ -265,21 +299,6 @@ else
       $(cat "$WORK/keyed-form.classify")"
 	fi
 
-	# The same module in a second directory: its finding must name a file in
-	# that directory, not the first one's, whose result is now in the cache.
-	SECOND="$WORK/keying-second"
-	mkdir -p "$SECOND"
-	cp "$KEYWORK/go.mod" "$KEYWORK/keyed.go" "$SECOND/"
-	vet_keyed "$SECOND" >"$form_out" 2>&1 || true
-	second_diag=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$form_out" || true)
-	second_file=$(module_relative_file "${second_diag%%:*}" "$SECOND")
-	if [ "$second_file" = "$baseline_relfile" ]; then
-		note "ok: a cached finding is not printed with another directory's path"
-	else
-		fail "path form: the module in a second directory did not report its own file:
-      $(cat "$form_out")"
-	fi
-
 	# The module directory is a literal string, never a pattern.
 	if [ "$(module_relative_file '/m/abc/x.go' '/m/a*')" = '/m/abc/x.go' ] &&
 		[ "$(module_relative_file '/m/a*/x.go' '/m/a*')" = 'x.go' ]; then
@@ -346,7 +365,7 @@ else
 		}
 		EOF
 	shifted_out="$WORK/keyed-shifted.out"
-	vet_keyed "$KEYWORK" >"$shifted_out" 2>&1 || true
+	(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$shifted_out" 2>&1 || true
 	shifted_diag=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$shifted_out" || true)
 	if [ -z "$shifted_diag" ]; then
 		fail "keying fixture: expected a rule-3 finding after shifting the field, got:
@@ -381,7 +400,7 @@ else
 		}
 		EOF
 	removed_out="$WORK/keyed-removed.out"
-	vet_keyed "$KEYWORK" >"$removed_out" 2>&1 || true
+	(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$removed_out" 2>&1 || true
 	if grep -q 'field "Password"' "$removed_out"; then
 		fail "keying fixture: the Password finding is still present after removing the field; this case proves nothing"
 	else

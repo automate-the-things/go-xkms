@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.js';
+import { type HttpCore } from '../http.js';
 import type { PasswordAddRequest, PasswordAddResponse, PasswordDeleteResponse, PasswordDetailResponse, PasswordGenerateRequest, PasswordGenerateResponse, PasswordListResponse, PasswordStoreAccessModeRequest, PasswordStoreAccessModeResponse, PasswordStoreStatusResponse, PasswordStoreUnlockRequest, PasswordUpdateRequest, PasswordUpdateResponse, PasswordVaultEnrollRequest, PasswordVaultEnrollResponse, PasswordVaultRecoverRequest, PasswordVaultRotateRequest, PasswordVaultStatusResponse } from '../types/passwords.js';
 /** Password store management. */
 export declare class PasswordsClient {

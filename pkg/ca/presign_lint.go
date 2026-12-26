@@ -76,7 +76,7 @@ func (iss *Issuer) lintAndSign(randReader io.Reader, template *x509.Certificate,
 	lintParent := *parent
 	lintParent.PublicKey = lintKey.Public()
 	lintIssuer := &Issuer{Signer: lintKey, Certificate: &lintParent}
-	lintDER, err := lintIssuer.Sign(randReader, template, publicKey)
+	lintDER, err := lintIssuer.sign(randReader, template, publicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +84,7 @@ func (iss *Issuer) lintAndSign(randReader io.Reader, template *x509.Certificate,
 		return nil, &errs.Joined{Lead: ErrLintFailed, Cause: err}
 	}
 
-	der, err := iss.Sign(randReader, template, publicKey)
+	der, err := iss.sign(randReader, template, publicKey)
 	if err != nil {
 		return nil, err
 	}

@@ -157,10 +157,9 @@ type tenantView struct {
 // ordinary tenant. The systemStore serves only requests that carry no
 // identity (internal callers, authentication disabled).
 type TenantPasswordStoreManager struct {
-	stores              qrdbsdk.TenantStoreResolver
-	systemStore         Store
-	tenants             sync.Map // tenant scope name -> *tenantPasswordState
-	passphraseKDFParams func() *kdf.KDFParams
+	stores      qrdbsdk.TenantStoreResolver
+	systemStore Store
+	tenants     sync.Map // tenant scope name -> *tenantPasswordState
 
 	// passkeyRP is the WebAuthn relying party ID passkey factors are
 	// created for; empty disables passkey enrollment.
@@ -170,17 +169,11 @@ type TenantPasswordStoreManager struct {
 // Option configures a TenantPasswordStoreManager.
 type Option func(*TenantPasswordStoreManager)
 
-// WithPassphraseKDFParams overrides the Argon2id cost new passphrase vault
-// factors are wrapped with (defaultPassphraseKDFParams, the repository
-// default, otherwise). Production callers never need it: it exists so every
-// package that builds a TenantPasswordStoreManager in tests can enroll and
-// unlock passphrase factors, many times over, at a cost cheap enough not to
-// dominate a suite's runtime and memory when many such tests run in
-// parallel, while still exercising the production wrap/unwrap code path.
-func WithPassphraseKDFParams(params func() *kdf.KDFParams) Option {
-	return func(m *TenantPasswordStoreManager) {
-		m.passphraseKDFParams = params
-	}
+// WithPassphraseKDFParams has no effect. A passphrase factor's key is derived
+// by the password hasher (pkg/crypto/kdf), which pins the algorithm and its
+// costs and refuses any other, so params is never called.
+func WithPassphraseKDFParams(_ func() *kdf.KDFParams) Option {
+	return func(*TenantPasswordStoreManager) {}
 }
 
 // WithPasskeyRelyingParty sets the WebAuthn relying party ID -- the domain
@@ -203,9 +196,8 @@ func NewTenantPasswordStoreManager(stores qrdbsdk.TenantStoreResolver, systemSto
 		return nil, ErrNilStore
 	}
 	m := &TenantPasswordStoreManager{
-		stores:              stores,
-		systemStore:         systemStore,
-		passphraseKDFParams: defaultPassphraseKDFParams,
+		stores:      stores,
+		systemStore: systemStore,
 	}
 	for _, opt := range opts {
 		opt(m)
@@ -343,7 +335,7 @@ func (m *TenantPasswordStoreManager) VaultStatus(ctx context.Context, tenantID, 
 
 // factors returns userID's stored factors.
 func (m *TenantPasswordStoreManager) factors(ctx context.Context, state *tenantView, userID string) ([]*vaultFactor, error) {
-	keyring, err := newVaultKeyring(state.daos, state.tenantID, userID, m.passphraseKDFParams)
+	keyring, err := newVaultKeyring(state.daos, state.tenantID, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +384,7 @@ func (m *TenantPasswordStoreManager) UnlockUser(ctx context.Context, tenantID, u
 
 // keyring returns userID's keyring and its factors.
 func (m *TenantPasswordStoreManager) keyring(ctx context.Context, state *tenantView, userID string) (*vaultKeyring, []*vaultFactor, error) {
-	keyring, err := newVaultKeyring(state.daos, state.tenantID, userID, m.passphraseKDFParams)
+	keyring, err := newVaultKeyring(state.daos, state.tenantID, userID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -403,8 +395,11 @@ func (m *TenantPasswordStoreManager) keyring(ctx context.Context, state *tenantV
 	return keyring, factors, nil
 }
 
-// unwrapWith returns the DEK the first factor matching cred unwraps.
+// unwrapWith returns the DEK the first factor matching cred unwraps. A
+// passphrase factor that names no key derivation, or one this mode refuses, is
+// passed over, and is the reason returned when no other factor opens.
 func unwrapWith(ctx context.Context, keyring *vaultKeyring, factors []*vaultFactor, cred VaultCredential) ([]byte, error) {
+	refused := ErrVaultCredentialRejected
 	for _, f := range factors {
 		if f.Type != cred.Type {
 			continue
@@ -419,9 +414,13 @@ func unwrapWith(ctx context.Context, keyring *vaultKeyring, factors []*vaultFact
 		if errors.Is(err, ErrVaultCredentialRejected) {
 			continue
 		}
+		if errors.Is(err, errVaultNoKeyDerivation) || errors.Is(err, kdf.ErrUnsupportedAlgorithm) {
+			refused = err
+			continue
+		}
 		return dek, err
 	}
-	return nil, ErrVaultCredentialRejected
+	return nil, refused
 }
 
 // openSession records userID's open session over dek, which it takes

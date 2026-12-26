@@ -123,6 +123,9 @@ unix:
 tls:
   enabled: true
   server_cn: localhost
+  # The administrator xkmsd init creates signs in with a client certificate, so
+  # the listener must ask for one. A client that presents none still connects.
+  client_auth: verify
 
 auth:
   enabled: true
