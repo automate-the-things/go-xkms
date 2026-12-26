@@ -514,6 +514,33 @@ func TestCA_TLSConfigWithOptions_InvalidOptions(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidTLSOptions)
 }
 
+// Without options both constructors give TLS 1.3 as minimum and maximum.
+func TestCA_TLSConfigWithOptions_DefaultVersions(t *testing.T) {
+	ca := setupTLSTestCA(t)
+	issueCertAndSaveToKeyStore(t, ca, "defaults.example.com")
+	attrs := softwareKeyAttrs("defaults.example.com")
+
+	configs := map[string]func() (*tls.Config, error){
+		"TLSConfig": func() (*tls.Config, error) {
+			return ca.TLSConfig(context.Background(), attrs)
+		},
+		"nil options": func() (*tls.Config, error) {
+			return ca.TLSConfigWithOptions(context.Background(), attrs, nil)
+		},
+		"empty options": func() (*tls.Config, error) {
+			return ca.TLSConfigWithOptions(context.Background(), attrs, &TLSConfigOptions{})
+		},
+	}
+	for name, build := range configs {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := build()
+			require.NoError(t, err)
+			assert.Equal(t, uint16(tls.VersionTLS13), cfg.MinVersion)
+			assert.Equal(t, uint16(tls.VersionTLS13), cfg.MaxVersion)
+		})
+	}
+}
+
 func TestCA_ServerTLSConfig_NotInitialized(t *testing.T) {
 	ca := &CA{unloggedIssuance: true}
 	_, err := ca.ServerTLSConfig(context.Background(), &types.KeyAttributes{CN: "test"}, false)

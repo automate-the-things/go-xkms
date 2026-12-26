@@ -49,7 +49,7 @@ A host-driven quote of a guest's software TPM is not Evidence of the guest: the 
 
 ## 3. Freshness and key binding
 
-- `ReleaseChallenge` returns a 32-byte random nonce. It is single use: the first `ReleaseKey` that presents it consumes it, whatever the outcome. An unused nonce expires after the configured challenge lifetime.
+- `ReleaseChallenge` returns a 32-byte random nonce. It is single use: a `ReleaseKey` that reaches step 3 of section 7 consumes it, whatever the outcome; a refusal at step 1 or 2 leaves it unused. An unused nonce expires after the configured challenge lifetime.
 - TPM: the nonce is the quote's qualifying data, as `AppraiseQuoteRequest.Nonce` requires today.
 - Confidential VM: the report data is the binding digest `H("xkms-key-release-v1" ‖ P ‖ nonce ‖ SPKI)`, where `H` is the binding hash, `P` is the canonical encoding of the call's algorithm parameters (the binding hash name, the caller's suite offer in order) and `SPKI` is the DER SubjectPublicKeyInfo of the recipient key. A digest shorter than the 64-byte field is right-padded with zeros. The domain strings are ASCII with no terminator.
 - vTPM binding: there is one vTPM binding digest, `keyrelease.VTPMBindingDigest`: `H("xkms-vtpm-binding-v1" ‖ P ‖ nonce ‖ SPKI of the vTPM attestation key)`, right-padded with zeros to 64 bytes. The padded 64 bytes are its only form. It has two carriers: SNP and TDX report data carry the 64 bytes (the confidential-VM path); a host's TPM binding quote carries, as qualifying data, the hash of the 64 bytes with the hash of the register bank the quote selects (`keyrelease.VTPMQuoteQualifyingData`), because a TPM bounds qualifying data by its largest digest and the 64 bytes may not fit. A SHA-1 bank is refused.
@@ -107,7 +107,7 @@ Served on every transport like the other `XKMSService` verbs, and re-exported by
 | `KeyID`, `KeyVersion` | request | The key; version 0 means current |
 | `Nonce` | request | From `ReleaseChallenge` |
 | `Evidence` | request | The envelope of section 2 |
-| `Suites` | request | The caller's ordered offer of key-encapsulation suites; absent means the default (`DHKEM-P-256/HKDF-SHA-256/AES-256-GCM` when allowed, otherwise the strongest allowed suite) |
+| `Suites` | request | The caller's ordered offer of key-encapsulation suites; absent means the default (section 8: the hybrid suite; until `pq-kem-wrap` ships, the strongest allowed suite) |
 | `RecipientPublicKey` | request | DER SubjectPublicKeyInfo, of the type the offered suites need |
 | `Suite` | response | The suite chosen: the first offered name in the allowed set |
 | `WrappedKey` | response | Section 8 |
