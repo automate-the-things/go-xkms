@@ -671,3 +671,28 @@ func TestClient_DPoPSignerErrorVisible(t *testing.T) {
 		assert.Equal(t, int32(0), requests.Load(), "no request may reach the server")
 	})
 }
+
+// TestRevokeToken_ProofError proves that a DPoP key that cannot sign stops the
+// revocation: the caller sees the signer's error and no request is sent
+// without a proof.
+func TestRevokeToken_ProofError(t *testing.T) {
+	errHardware := errors.New("hardware refused")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := NewClient(newTestProvider(server.URL), newTestConfig(server.URL))
+	signer := newFakeSigner(t, false)
+	signer.signFn = func([]byte) ([]byte, error) { return nil, errHardware }
+	key, err := NewDPoPKeyFromSigner(signer)
+	require.NoError(t, err)
+	client.SetDPoPKey(key)
+
+	err = client.RevokeToken(context.Background(), "access-token", "access_token")
+	assert.ErrorIs(t, err, ErrHTTPRequest)
+	assert.ErrorIs(t, err, errHardware)
+	assert.Equal(t, int32(0), requests.Load(), "no request may reach the server")
+}

@@ -235,12 +235,13 @@ func (c *compositeBackend) DeleteKey(ctx context.Context, attrs *types.KeyAttrib
 }
 
 // ListKeys returns attributes for all keys managed by this xkms.
-// Returns an empty slice if no keys exist.
+// Returns an empty slice if no keys exist. A key provider that could not read
+// every key may return the ones it read beside its error; both are passed on.
 func (c *compositeBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
 	// Get keys from key provider
 	keys, err := c.backend.ListKeys(ctx)
 	if err != nil {
-		return nil, &ErrKeyOperation{Operation: "list keys", Err: err}
+		return keys, &ErrKeyOperation{Operation: "list keys", Err: err}
 	}
 
 	return keys, nil

@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -169,7 +170,7 @@ func withURLParam(r *http.Request, key, val string) *http.Request {
 func TestFrostHexHelpers(t *testing.T) {
 	t.Run("encode/decode round trip", func(t *testing.T) {
 		data := []byte{0xde, 0xad, 0xbe, 0xef}
-		enc := hexEncode(data)
+		enc := hex.EncodeToString(data)
 		assert.Equal(t, "deadbeef", enc)
 		dec, err := hexDecode(enc)
 		require.NoError(t, err)

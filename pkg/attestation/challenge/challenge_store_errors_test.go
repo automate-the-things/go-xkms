@@ -37,11 +37,20 @@ type faultyStore struct {
 	// duringCAS runs before the swap is applied, as a store that stalls
 	// in the write.
 	duringCAS func()
+	// beforeDelete runs before the delete is applied, as another node that
+	// writes between the sweep's read and its delete.
+	beforeDelete func(key string)
+	// honorContext refuses a read or swap whose context is done, as a
+	// networked store does.
+	honorContext bool
 }
 
 func (f *faultyStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	if f.getErr != nil {
 		return nil, false, f.getErr
+	}
+	if f.honorContext && ctx.Err() != nil {
+		return nil, false, ctx.Err()
 	}
 	return f.memStore.Get(ctx, key)
 }
@@ -63,6 +72,9 @@ func (f *faultyStore) CompareAndSwap(ctx context.Context, key string, expected, 
 	if f.duringCAS != nil {
 		f.duringCAS()
 	}
+	if f.honorContext && ctx.Err() != nil {
+		return false, ctx.Err()
+	}
 	return f.memStore.CompareAndSwap(ctx, key, expected, next)
 }
 
@@ -76,6 +88,9 @@ func (f *faultyStore) List(ctx context.Context, prefix string) ([]string, error)
 func (f *faultyStore) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
 	if f.delErr != nil {
 		return false, f.delErr
+	}
+	if f.beforeDelete != nil {
+		f.beforeDelete(key)
 	}
 	return f.memStore.CompareAndDelete(ctx, key, expected)
 }
@@ -355,5 +370,91 @@ func TestNonce_SweepStoreFaults(t *testing.T) {
 	}
 	if n := store.len(); n != 2 {
 		t.Fatalf("%d records remain, want the live one and the undecodable one", n)
+	}
+}
+
+// A record that changed between the sweep's read and its delete stays, and
+// the sweep does not count it.
+func TestNonce_SweepLosesRace(t *testing.T) {
+	ctx := context.Background()
+	clk := &clock{now: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)}
+	store := &faultyStore{memStore: newMemStore()}
+	issuer := newIssuer(t, store, WithClock(clk.Now))
+	nonce, err := issuer.Issue(ctx, "tenant-a", Binding{Caller: "node-1"})
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	clk.Advance(DefaultLifetime)
+
+	changed := []byte(`{"changed":true}`)
+	raced := 0
+	store.beforeDelete = func(key string) {
+		raced++
+		data, _, err := store.Get(ctx, key)
+		if err != nil {
+			t.Errorf("Get: %v", err)
+		}
+		if swapped, err := store.CompareAndSwap(ctx, key, data, changed); err != nil || !swapped {
+			t.Errorf("CompareAndSwap = (%v, %v), want (true, nil)", swapped, err)
+		}
+	}
+	if removed, err := issuer.Sweep(ctx, "tenant-a"); err != nil || removed != 0 {
+		t.Fatalf("Sweep that lost the race = (%d, %v), want (0, nil)", removed, err)
+	}
+	if raced != 1 {
+		t.Fatalf("the sweep tried %d deletes, want 1", raced)
+	}
+	data, found, err := store.Get(ctx, nonceKey("tenant-a", nonce.Value))
+	if err != nil || !found || !bytes.Equal(data, changed) {
+		t.Fatalf("record after the sweep = (%s, %v, %v), want the changed one", data, found, err)
+	}
+}
+
+// A use whose context is cancelled, before the read or before the swap, does
+// not spend the nonce.
+func TestNonce_ContextCancelled(t *testing.T) {
+	caller := Binding{Caller: "node-1"}
+	for name, inSwap := range map[string]bool{"before the read": false, "before the swap": true} {
+		t.Run(name, func(t *testing.T) {
+			store := &faultyStore{memStore: newMemStore(), honorContext: true}
+			issuer := newIssuer(t, store)
+			nonce, err := issuer.Issue(context.Background(), "tenant-a", caller)
+			if err != nil {
+				t.Fatalf("Issue: %v", err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if inSwap {
+				store.duringCAS = cancel
+			} else {
+				cancel()
+			}
+			if got, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, context.Canceled) || got != nil {
+				t.Fatalf("Use with a cancelled context = (%v, %v), want context.Canceled", got, err)
+			}
+			store.duringCAS = nil
+			if _, err := issuer.Use(context.Background(), "tenant-a", caller, nonce.Value); err != nil {
+				t.Fatalf("Use after the cancelled one: %v", err)
+			}
+		})
+	}
+}
+
+// A listing that fails while Issue reclaims expired records does not cost the
+// caller its nonce: it is returned, stored and usable.
+func TestNonce_IssueWithFailingList(t *testing.T) {
+	ctx := context.Background()
+	store := &faultyStore{memStore: newMemStore(), listErr: errStore}
+	issuer := newIssuer(t, store)
+	caller := Binding{Caller: "node-1"}
+	nonce, err := issuer.Issue(ctx, "tenant-a", caller)
+	if err != nil || nonce == nil {
+		t.Fatalf("Issue while the list fails = (%v, %v), want a nonce", nonce, err)
+	}
+	if _, found, err := store.Get(ctx, nonceKey("tenant-a", nonce.Value)); err != nil || !found {
+		t.Fatalf("stored record: found = %v, err = %v", found, err)
+	}
+	if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); err != nil {
+		t.Fatalf("Use of the nonce: %v", err)
 	}
 }

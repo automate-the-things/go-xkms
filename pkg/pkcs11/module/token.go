@@ -22,8 +22,12 @@
 package module
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
-	"crypto/subtle"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
 	"io"
 	"runtime"
 	"sort"
@@ -31,7 +35,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-enclave"
-	"golang.org/x/crypto/argon2"
+
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 )
 
 // entropySource is the reader hashPin and generateSerialNumber draw randomness
@@ -784,29 +789,50 @@ func (sm *SlotManager) GetSlot(slotID SlotID) (*Slot, error) {
 	return slot, nil
 }
 
-// PIN hashing parameters. PKCS#11 PINs are short and drawn from a small
-// alphabet, so the stored form must be salted — otherwise one precomputed table
-// breaks every token — and memory-hard, so that an attacker who obtains the
-// stored hashes cannot test candidates at hardware speed.
+// Stored PIN verifiers. PKCS#11 PINs are short and drawn from a small alphabet,
+// so the stored form must be salted and slow to compute: an attacker who
+// obtains it must not test candidates at hardware speed. The derivation and its
+// costs are the password hasher's: Argon2id, or PBKDF2 in FIPS mode.
 const (
-	// pinHashVersion identifies the encoding of a stored PIN hash, so the
-	// parameters below can be strengthened later without invalidating tokens
-	// that were provisioned under the old ones.
-	pinHashVersion = 0x01
+	// pinHashVersion identifies the layout of a stored PIN verifier: version,
+	// 2-byte record length, derivation record, tag.
+	pinHashVersion = 0x02
 
-	pinSaltLen     = 16
-	pinKeyLen      = 32
-	pinArgonTime   = 1
-	pinArgonMemory = 64 * 1024 // KiB
-	pinArgonLanes  = 4
+	// pinHashVersionNoDerivation is the earlier layout: a salt and a key, with
+	// no derivation named. It is not read.
+	pinHashVersionNoDerivation = 0x01
+
+	pinHeaderLen = 3
+
+	// pinArgonLanes is the number of lanes of the hasher's Argon2id derivation.
+	pinArgonLanes = 4
 )
 
-// pinHashSlots admits a bounded number of Argon2id derivations at a time.
+// errPINNoKeyDerivation refuses a stored PIN verifier of the earlier layout.
+var errPINNoKeyDerivation = errors.New("pkcs11/module: the stored PIN verifier names no key derivation: its layout is not supported, remove the stored token state and initialize the token again")
+
+// errPINVerifierUnreadable refuses a stored PIN verifier that is missing where
+// the token says it has a PIN, or whose layout does not read back.
+var errPINVerifierUnreadable = errors.New("pkcs11/module: the stored PIN verifier cannot be read")
+
+// pinKeyDeriver is the part of the password hasher a PIN verifier needs.
+type pinKeyDeriver interface {
+	NewKeyParams() (*kdf.PasswordKeyParams, error)
+	DeriveKeyFromParams(password []byte, params *kdf.PasswordKeyParams) ([]byte, error)
+}
+
+// pinHasher derives every PIN key. It is a variable ONLY so the test binary can
+// lower the cost of the roughly 1400 derivations its suite performs. Nothing
+// outside a test may write it: the cost is what makes a stolen PIN verifier
+// expensive to attack.
+var pinHasher pinKeyDeriver = kdf.NewFIPSAwareHasher()
+
+// pinHashSlots admits a bounded number of PIN key derivations at a time.
 //
-// Memory hardness is the whole point of pinArgonMemory, so the parameter must
-// not be weakened; what has to be bounded instead is how many derivations run
-// concurrently. Each one allocates its own pinArgonMemory KiB scratch buffer,
-// so without admission control N simultaneous C_Login calls cost N times that —
+// Memory hardness is the whole point of Argon2id, so its memory cost must not
+// be weakened; what has to be bounded instead is how many derivations run
+// concurrently. Each one allocates its own 64 MiB scratch buffer, so without
+// admission control N simultaneous C_Login calls cost N times that —
 // an unauthenticated caller could exhaust the host's memory simply by opening
 // sessions and guessing PINs. Callers queue on this channel instead, which caps
 // the token's PIN-hashing footprint at maxPinHashConcurrency scratch buffers no
@@ -817,7 +843,7 @@ const (
 // primitive needed and a channel send/receive is the lock-free form of it.
 var pinHashSlots = make(chan struct{}, maxPinHashConcurrency())
 
-// maxPinHashConcurrency returns the number of Argon2id derivations permitted to
+// maxPinHashConcurrency returns the number of PIN key derivations permitted to
 // run at once on this machine.
 func maxPinHashConcurrency() int {
 	return pinHashConcurrencyFor(runtime.NumCPU())
@@ -840,19 +866,20 @@ func pinHashConcurrencyFor(numCPU int) int {
 	return limit
 }
 
-// derivePinKey runs one Argon2id derivation under the admission gate.
+// derivePinKey runs one PIN key derivation, as params describe it, under the
+// admission gate.
 //
-// The gate is released with defer so a derivation that panics — hashPin panics
-// when the system entropy source fails — still returns its slot rather than
-// permanently shrinking the token's login capacity. Nothing inside the gated
-// region acquires a token or slot lock, so a caller that already holds one
-// while waiting here cannot deadlock against the goroutine ahead of it.
-func derivePinKey(pin string, salt []byte) []byte {
+// The gate is released with defer so a derivation that panics still returns its
+// slot rather than permanently shrinking the token's login capacity. Nothing
+// inside the gated region acquires a token or slot lock, so a caller that
+// already holds one while waiting here cannot deadlock against the goroutine
+// ahead of it.
+func derivePinKey(pin string, params *kdf.PasswordKeyParams) ([]byte, error) {
 	pinHashSlots <- struct{}{}
 	defer func() { <-pinHashSlots }()
 
 	pinDerivationBegan()
-	return argon2.IDKey([]byte(pin), salt, pinArgonTime, argonMemoryKiB, pinArgonLanes, pinKeyLen)
+	return pinHasher.DeriveKeyFromParams([]byte(pin), params)
 }
 
 // pinDerivationBegan is called once a derivation has been admitted through the
@@ -867,69 +894,111 @@ func derivePinKey(pin string, salt []byte) []byte {
 // itself is the only thing that orders the two.
 var pinDerivationBegan = func() {}
 
-// argonMemoryKiB is the Argon2id memory cost actually used, defaulting to the
-// production constant.
+// hashPin makes a verifier for a PIN with a fresh random salt.
 //
-// It is a variable ONLY so the test binary can lower it. At the production
-// cost one derivation takes ~24 ms on a development workstation, the suite
-// performs roughly 1400 of them, and the race detector -- the only job that
-// compiles this package, because `pkcs11` appears in no other job's tag list
-// -- multiplies memory-heavy work several times over. That is what makes the
-// Race Detector the longest job in CI at 29m33s (measured, run 4384), and why
-// it needed `-timeout 30m` to stop going falsely red.
-//
-// Nothing outside a test may write it. The value is the security parameter
-// that makes a stolen PIN verifier expensive to attack, so lowering it in a
-// shipped binary would be a silent downgrade of exactly the control this
-// derivation exists to provide. TestPINHashCostIsProductionByDefault asserts
-// the constant, which no test overrides, so a change to the PRODUCTION cost
-// still has to be deliberate.
-var argonMemoryKiB uint32 = pinArgonMemory
-
-// hashPin derives a verifier for a PIN using Argon2id with a fresh random salt.
-//
-// The result is self-describing — version, salt length, salt, derived key — so
-// verifyPin can recover the salt without a second stored field. Because the
+// The result names its own derivation: version, record length, derivation
+// record, and a tag over all of them under the key the PIN derives. Because the
 // salt is random, two calls with the same PIN return different bytes; compare
 // with verifyPin, never by comparing two hashPin results.
 func hashPin(pin string) ([]byte, error) {
-	salt := make([]byte, pinSaltLen)
-	if _, err := io.ReadFull(entropySource, salt); err != nil {
+	params, err := pinHasher.NewKeyParams()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.ReadFull(entropySource, params.Salt); err != nil {
 		// The only way crypto/rand fails is a broken system entropy source, at
 		// which point no security property of this module holds. It is returned
 		// rather than panicked so an embedded Go caller gets a clean error.
 		return nil, ErrEntropyUnavailable
 	}
-	return encodePinHash(salt, derivePinKey(pin, salt)), nil
+	record, err := json.Marshal(params)
+	if err != nil {
+		return nil, err
+	}
+	key, err := derivePinKey(pin, params)
+	if err != nil {
+		return nil, err
+	}
+	header := make([]byte, pinHeaderLen, pinHeaderLen+len(record)+sha256.Size)
+	header[0] = pinHashVersion
+	binary.BigEndian.PutUint16(header[1:], uint16(len(record)))
+	header = append(header, record...)
+	return append(header, pinTag(key, header)...), nil
 }
 
-// encodePinHash packs a salt and derived key into the stored representation.
-func encodePinHash(salt, key []byte) []byte {
-	out := make([]byte, 0, 2+len(salt)+len(key))
-	out = append(out, pinHashVersion, byte(len(salt)))
-	out = append(out, salt...)
-	return append(out, key...)
+// pinTag authenticates a verifier's header under the key its PIN derives.
+func pinTag(key, header []byte) []byte {
+	mac := hmac.New(sha256.New, key)
+	mac.Write(header)
+	return mac.Sum(nil)
+}
+
+// parsePinVerifier splits a stored verifier into what its tag covers, the tag
+// and the derivation record.
+func parsePinVerifier(stored []byte) (header, tag []byte, params *kdf.PasswordKeyParams, err error) {
+	if len(stored) > 0 && stored[0] == pinHashVersionNoDerivation {
+		return nil, nil, nil, errPINNoKeyDerivation
+	}
+	if len(stored) < pinHeaderLen || stored[0] != pinHashVersion {
+		return nil, nil, nil, errPINVerifierUnreadable
+	}
+	end := pinHeaderLen + int(binary.BigEndian.Uint16(stored[1:pinHeaderLen]))
+	if len(stored) != end+sha256.Size {
+		return nil, nil, nil, errPINVerifierUnreadable
+	}
+	params = &kdf.PasswordKeyParams{}
+	if json.Unmarshal(stored[pinHeaderLen:end], params) != nil {
+		return nil, nil, nil, errPINVerifierUnreadable
+	}
+	return stored[:end], stored[end:], params, nil
 }
 
 // verifyPin reports whether pin matches a stored verifier produced by hashPin.
 // The comparison is constant time, and an unparsable or empty stored value
 // simply fails to verify rather than erroring, so a caller cannot distinguish
-// "no PIN set" from "wrong PIN" by timing or by return type.
+// "no PIN set" from "wrong PIN" by return type. A derivation record the hasher
+// refuses fails the same way.
 func verifyPin(stored []byte, pin string) bool {
-	if len(stored) < 2 || stored[0] != pinHashVersion {
+	header, tag, params, err := parsePinVerifier(stored)
+	if err != nil {
 		return false
 	}
-
-	saltLen := int(stored[1])
-	if saltLen == 0 || len(stored) != 2+saltLen+pinKeyLen {
+	key, err := derivePinKey(pin, params)
+	if err != nil {
 		return false
 	}
+	return hmac.Equal(pinTag(key, header), tag)
+}
 
-	salt := stored[2 : 2+saltLen]
-	expected := stored[2+saltLen:]
-	candidate := derivePinKey(pin, salt)
-
-	return subtle.ConstantTimeCompare(candidate, expected) == 1
+// loadTokenPINState loads a slot's token record and refuses one whose PIN
+// verifiers do not read back, so that a damaged verifier is never taken for a
+// PIN that was not set. It refuses one whose derivation this mode refuses too:
+// a login could only answer that as a wrong PIN.
+func loadTokenPINState(storage *ModuleStorage, slotID SlotID) (*PersistentTokenState, error) {
+	state, err := storage.LoadTokenState(slotID)
+	if err != nil || state == nil {
+		return state, err
+	}
+	for _, pin := range []struct {
+		verifier []byte
+		set      bool
+	}{
+		{state.SOPinHash, state.Initialized},
+		{state.UserPinHash, state.Flags&CKF_USER_PIN_INITIALIZED != 0},
+	} {
+		if len(pin.verifier) == 0 && !pin.set {
+			continue
+		}
+		_, _, params, err := parsePinVerifier(pin.verifier)
+		if err != nil {
+			return nil, err
+		}
+		// With no PIN the hasher derives nothing and only answers for the record.
+		if _, err := pinHasher.DeriveKeyFromParams(nil, params); errors.Is(err, kdf.ErrUnsupportedAlgorithm) {
+			return nil, err
+		}
+	}
+	return state, nil
 }
 
 // serialNumberHexDigits is the alphabet generateSerialNumber renders into.
