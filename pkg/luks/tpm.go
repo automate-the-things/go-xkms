@@ -317,7 +317,24 @@ func (s *TPMSealer) buildResult(passphrase []byte, token *luks2.Token, sealed *t
 // shaped for the other. Calling this on a TPMSealer configured for
 // SealParentSSRK always returns ErrTPMSSRKUnsealUnsupported — see that
 // error's doc comment for why.
-func (s *TPMSealer) UnsealPassphrase(ctx context.Context, token *luks2.Token) ([]byte, error) {
+//
+// UnsealPassphrase never panics. A panic raised beneath the unseal -- go-tpm's
+// session crypto under GODEBUG=fips140=only is the known source (#3195):
+// upstream github.com/google/go-tpm encrypts session parameters with AES-CFB
+// and may compute a command HMAC under an empty key, both of which FIPS
+// 140-only mode refuses by panicking -- is returned as ErrTPMUnsealFailed
+// carrying the panic value, and no passphrase is returned. go-xkms itself
+// resolves go-tpm to the jeremyhahn/go-tpm fork and authorizes through a
+// salted policy session, so it unseals under fips140=only; a module that
+// imports this package resolves its own go-tpm and must carry the same
+// replace to unseal there.
+func (s *TPMSealer) UnsealPassphrase(ctx context.Context, token *luks2.Token) (passphrase []byte, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			passphrase = nil
+			err = &errs.Detail{Err: ErrTPMUnsealFailed, Detail: fmt.Sprintf("unseal panicked: %v", r)}
+		}
+	}()
 	if token == nil {
 		return nil, &errs.Detail{Err: ErrTPMInvalidToken, Detail: "nil token"}
 	}

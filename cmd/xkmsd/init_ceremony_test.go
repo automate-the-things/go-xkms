@@ -38,8 +38,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
-// testNodeConfig returns the *config.Config executeCeremony's single-admin
-// path opens the durable qrdb node with: qrdb-backed storage rooted at
+// testNodeConfig returns the *config.Config bootstrapDurableAdmin opens the
+// durable qrdb node with: qrdb-backed storage rooted at
 // dataDir, and the node's own barrier engaged with the "none" strategy so
 // the node auto-unseals unattended and the test needs no SO-pin credential
 // plumbing.

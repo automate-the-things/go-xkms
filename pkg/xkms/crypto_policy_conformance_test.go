@@ -153,20 +153,20 @@ var policyFaults = map[string]policyFault{
 		svc.SetCryptoPolicyStoreFailed(err)
 	},
 	"a read of the store fails": func(t testing.TB, svc *XKMSService, err error) {
-		store, openErr := policystore.New(dao.NewStoreFactory(unreadableKV{qrdbsdk.NewMemoryKVStore(), err}))
+		store, openErr := policystore.New(dao.NewStoreFactory(failingReadKV{qrdbsdk.NewMemoryKVStore(), err}))
 		require.NoError(t, openErr)
 		svc.SetCryptoPolicyStore(store)
 	},
 }
 
-// unreadableKV opens like any store, and fails every read with err.
-type unreadableKV struct {
+// failingReadKV opens like any store, and fails every read with err.
+type failingReadKV struct {
 	qrdbsdk.KVStore
 	err error
 }
 
-func (kv unreadableKV) Get(context.Context, string) ([]byte, error)  { return nil, kv.err }
-func (kv unreadableKV) Exists(context.Context, string) (bool, error) { return false, kv.err }
+func (kv failingReadKV) Get(context.Context, string) ([]byte, error)  { return nil, kv.err }
+func (kv failingReadKV) Exists(context.Context, string) (bool, error) { return false, kv.err }
 
 // enforce puts the policies in force on the service, in a store of their
 // own. The tenant's is written first: the operator then narrows it, which is
