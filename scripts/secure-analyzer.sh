@@ -6,7 +6,7 @@
 # module. Called by `make secure-analyzer`; `make secure-analyzer-selftest`
 # uses --build and --build-symtool directly (see secure-analyzer-selftest.sh).
 #
-#   secure-analyzer.sh --build <abs-out>           build the analyzer at <abs-out>
+#   secure-analyzer.sh --build <abs-out> [<scope>] build the analyzer at <abs-out>
 #   secure-analyzer.sh --build-symtool <abs-out>   build the symbol helper at <abs-out>
 #   secure-analyzer.sh --sweep                     build both + sweep + report
 #
@@ -96,13 +96,27 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) ||
 # the four modules -- and go vet reports that as a tool it could not start,
 # not as a clean sweep, which is at least loud. Still not worth relying on
 # the difference.
+#
+# $2 is the directory the tool will sweep (default: ROOT), stamped into the
+# binary at link time. go vet caches a package's diagnostics with ABSOLUTE
+# file paths, and under the Makefile's -trimpath (#2309) the cache key names
+# no directory: a second checkout sharing the Go build cache is handed the
+# first one's paths, which symbol_for cannot open, and a clean tree fails.
+# The key does cover the vettool binary, so one binary per directory keeps
+# the diagnostics apart while the compiled packages stay shared. The linker
+# ignores -X for a variable the program does not declare; the flag still
+# changes the binary's build ID, which is all this needs.
 build_tool() {
 	[ -n "${1:-}" ] || die "secure-analyzer: --build needs an output path"
+	scope="${2:-$ROOT}"
+	case "$scope" in
+	*[\'\"]*) die "secure-analyzer: the swept directory must not contain a quote, got [$scope]" ;;
+	esac
 	case "$1" in
 	/*) ;;
 	*) die "secure-analyzer: output path must be absolute, got [$1]" ;;
 	esac
-	(cd "$ROOT" && $GO build -o "$1" "$TOOL_PKG") ||
+	(cd "$ROOT" && $GO build -ldflags "-X 'main.sweptDirectory=$scope'" -o "$1" "$TOOL_PKG") ||
 		die "secure-analyzer: the analyzer itself does not build." \
 			"  Nothing downstream of this is a measurement of the tree."
 	[ -x "$1" ] || die "secure-analyzer: build reported success but produced no executable at $1"
@@ -125,7 +139,7 @@ build_symtool() {
 
 case "${1:---sweep}" in
 --build)
-	build_tool "${2:-}"
+	build_tool "${2:-}" "${3:-}"
 	exit 0
 	;;
 --build-symtool)
@@ -135,7 +149,7 @@ case "${1:---sweep}" in
 --sweep)
 	;;
 *)
-	die "usage: secure-analyzer.sh [--build <abs-out> | --build-symtool <abs-out> | --sweep]" ;;
+	die "usage: secure-analyzer.sh [--build <abs-out> [<scope>] | --build-symtool <abs-out> | --sweep]" ;;
 esac
 
 [ -n "$RUNGS" ] || die "secure-analyzer: SECURE_ANALYZER_RUNGS is empty; make must pass it"
