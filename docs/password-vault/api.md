@@ -120,30 +120,32 @@ matching the servicer verbatim (`PasswordAdd`, `PasswordGet`, ...). The tenth,
 `PasswordStoreSetAccessMode`, still returns `ErrNotSupported` — access-mode
 changes are scoped separately (go-xkms#691).
 
-## USB transport: vault verbs (planned)
+<a id="usb-transport-vault-verbs-planned"></a>
+## USB transport: vault verbs
 
 SPEC row `password-vault-usb`. The design that answers the seven questions of
 xkey-android #15 (who calls it, what the phone's vault is, whose vault it is,
 the factors, PRF and the recovery code) is in
 [architecture.md](architecture.md#design-decisions-15-the-vault-over-usb).
 
-The USB transport has no vault methods today: its password method names stop
-at `PasswordGenerate` (`pkg/api/transport/usb/transport.go:87`-`95`). The five
-verbs are declared on `transport.Client`
-(`pkg/api/transport/client.go:490`-`506`) and every other transport serves
-them. The USB transport adds them with the same envelope as
-`PasswordStoreUnlock` (`pkg/api/transport/usb/transport.go:649`-`651`). The
-method name is the servicer verb verbatim, the params are the `transport`
-request type, and the result decodes into the `transport` response type
-(`pkg/api/transport/types.go`):
+The USB transport carries the five vault verbs that `transport.Client`
+declares (`pkg/api/transport/client.go:512`-`528`), as every other transport
+does (`pkg/api/transport/usb/transport_password_vault.go:31`-`72`). They use
+the same envelope as `PasswordStoreUnlock`
+(`pkg/api/transport/usb/transport.go:740`-`742`). The method name is the
+servicer verb verbatim, the params are the `transport` request type, and the
+result decodes into the `transport` response type
+(`pkg/api/transport/types.go`), as the table shows. This is the desktop side
+only. The phone side is separate work (xkey-android #55), and a phone that
+does not serve a verb refuses it with an error.
 
 | Verb | JSON-RPC method | Params | Result |
 |---|---|---|---|
-| Vault status | `PasswordVaultStatus` | none (`client.go:490`) | `PasswordVaultStatusResponse` (`types.go:2054`) |
-| Enroll factor | `PasswordVaultEnroll` | `PasswordVaultEnrollRequest` (`types.go:2067`) | `PasswordVaultEnrollResponse` (`types.go:2073`) |
-| Rotate factor | `PasswordVaultRotate` | `PasswordVaultRotateRequest` (`types.go:2080`) | `PasswordVaultEnrollResponse` |
-| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2086`) | none (`client.go:502`) |
-| Recover | `PasswordVaultRecover` | `PasswordVaultRecoverRequest` (`types.go:2092`) | `PasswordVaultEnrollResponse` |
+| Vault status | `PasswordVaultStatus` | none (`client.go:512`) | `PasswordVaultStatusResponse` (`types.go:2073`) |
+| Enroll factor | `PasswordVaultEnroll` | `PasswordVaultEnrollRequest` (`types.go:2086`) | `PasswordVaultEnrollResponse` (`types.go:2092`) |
+| Rotate factor | `PasswordVaultRotate` | `PasswordVaultRotateRequest` (`types.go:2099`) | `PasswordVaultEnrollResponse` |
+| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2105`) | none (`client.go:524`) |
+| Recover | `PasswordVaultRecover` | `PasswordVaultRecoverRequest` (`types.go:2111`) | `PasswordVaultEnrollResponse` |
 
 The params are the JSON shapes above: a `PasswordVaultCredential` embedded
 flat, with `factor_id` on rotate and remove and `recovery_code` on recover.
@@ -158,8 +160,8 @@ sentinel and `ErrRequestFailed`. A phone-only code (-32055 to -32065) or a
 `local.verifyUser` code the phone reuses (-32041 to -32043) matches its
 `pairingproto` sentinel and `ErrRequestFailed`. Any other code reaches the
 caller as `ErrRequestFailed`, carrying the phone's code and message, as it
-does for every other USB password method. The phone side is xkey-android #55. The method names and
-params must stay wire-compatible with `go-xkey/pkg/pairing`.
+does for every other USB password method. The method names and params must
+stay wire-compatible with `go-xkey/pkg/pairing`.
 
 The shared interop vectors for these verbs are
 `pkg/pairingproto/testdata/usb_vault_vectors.json` (#2730). For each verb it
