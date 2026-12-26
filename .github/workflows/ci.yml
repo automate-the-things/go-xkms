@@ -4809,6 +4809,22 @@ jobs:
           fi
           exit "$rc"
       # <<< CUSTOMIZE
+
+      # >>> CUSTOMIZE (go-xkms): #3838, the images this job was handed go with
+      # it: handoff release removes the names handoff use recorded, after
+      # every step that uses the images. On a hosted runner the host goes
+      # with the job. A failed checkout left no script and took no image.
+      # The release ends by itself (HANDOFF_RELEASE_BUDGET, 200 s) before the
+      # step's timeout-minutes would fail the job. What it leaves, and every
+      # name a killed job leaves (its own <image>:$IT_PROJECT tags included),
+      # is scripts/reap-stale-ci-stacks.sh's, by age.
+      - name: Remove the handed-over images
+        timeout-minutes: 5
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: |
+          [ -f scripts/ci-registry.sh ] || { echo "no checkout: this job took no handed-over image"; exit 0; }
+          XKMS_IMAGE_TAG="$IT_PROJECT" bash scripts/ci-registry.sh handoff release
+      # <<< CUSTOMIZE
   # <<< CUSTOMIZE
 
   integration:
@@ -5138,6 +5154,22 @@ jobs:
             esac
           fi
           exit "$rc"
+      # <<< CUSTOMIZE
+
+      # >>> CUSTOMIZE (go-xkms): #3838, the images this job was handed go with
+      # it: handoff release removes the names handoff use recorded, after
+      # every step that uses the images. On a hosted runner the host goes
+      # with the job. A failed checkout left no script and took no image.
+      # The release ends by itself (HANDOFF_RELEASE_BUDGET, 200 s) before the
+      # step's timeout-minutes would fail the job. What it leaves, and every
+      # name a killed job leaves (its own <image>:$IT_PROJECT tags included),
+      # is scripts/reap-stale-ci-stacks.sh's, by age.
+      - name: Remove the handed-over images
+        timeout-minutes: 5
+        if: ${{ always() && runner.environment == 'self-hosted' }}
+        run: |
+          [ -f scripts/ci-registry.sh ] || { echo "no checkout: this job took no handed-over image"; exit 0; }
+          XKMS_IMAGE_TAG="$IT_PROJECT" bash scripts/ci-registry.sh handoff release
       # <<< CUSTOMIZE
 
   # Soak (v1.23, owner item 101): the integration suite looped in the
