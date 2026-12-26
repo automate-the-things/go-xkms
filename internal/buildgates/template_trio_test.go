@@ -30,7 +30,9 @@ func TestTemplateTrioV170(t *testing.T) {
 		prefix string
 		wants  []string
 	}{
-		{"ci.yml", "# ci-template: v1.86.1 ", []string{
+		{"ci.yml", "# ci-template: v1.87.0 ", []string{
+			"run: python3 -I .github/workflows/testdata/ci-docs-push-tests.py\n",
+			"run: python3 -I .github/workflows/testdata/ci-download-timeout-tests.py\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml\n",
@@ -68,7 +70,7 @@ func TestTemplateTrioV170(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"code-review-v5144-tests.py", "code-review-v5145-tests.py", "code-review-v5147-tests.py", "code-review-v5152-tests.py", "code-review-v5160-tests.py", "code-review-v5161-tests.py", "hold-tests.py"} {
+	for _, name := range []string{"code-review-v5144-tests.py", "code-review-v5145-tests.py", "code-review-v5147-tests.py", "code-review-v5152-tests.py", "code-review-v5160-tests.py", "code-review-v5161-tests.py", "hold-tests.py", "ci-docs-push-tests.py", "ci-download-timeout-tests.py"} {
 		st, err := os.Stat(dir + "testdata/" + name)
 		if err != nil {
 			t.Fatalf("stat testdata/%s: %v", name, err)
