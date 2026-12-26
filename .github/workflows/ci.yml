@@ -3112,7 +3112,7 @@ jobs:
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' && (needs.preflight.outputs.go_paths != 'false' || contains(needs.preflight.outputs.components, ',sdkts,')) && !contains(needs.preflight.outputs.mq_skip, ',image,') }}
     # CUSTOMIZE (#3841): 320, was 90. A short pull request run also runs the
     # unit tests of the touched packages here, and a full selection is every
-    # package in one job: what coverage splits over five parts of at most 150
+    # package in one job: what coverage splits over six parts of at most 150
     # minutes each. The sdk/ts tests of a short run add 20. It stays under the
     # hosted runners' limit of 360. The build step keeps the 90 as its own
     # limit in every run.
