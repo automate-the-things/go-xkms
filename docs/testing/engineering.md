@@ -219,8 +219,8 @@ to `integration && !grpc`), and unioning every tag would compile both
 halves of a pair together and fail on a conflict no real build
 configuration ever produces. `scripts/vet-integration.sh` has the full
 discovery algorithm and is called by both `make vet-integration` and CI's
-Static Analysis job, which splits the combinations into two halves
-(`make vet-integration VET_SHARD=<n> VET_SHARDS=2`, `.github/workflows/ci.yml`).
+Static Analysis job, which splits the combinations into four parts
+(`make vet-integration VET_SHARD=<n> VET_SHARDS=4`, `.github/workflows/ci.yml`).
 
 This gate is compile-only: it never runs a test body, dials hardware, or
 touches the host. The suites themselves run via `make integration-test-*`.
