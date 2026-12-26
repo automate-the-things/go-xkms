@@ -183,9 +183,9 @@ run_rung() {
 
 	out="$WORK/rung.out"
 	if [ "$tags" = "-" ]; then
-		(cd "$ROOT/$module" && $GO vet -vettool="$TOOL" ./...) >"$out" 2>&1 || true
+		(cd "$ROOT/$module" && vet_with_tool ./...) >"$out" 2>&1 || true
 	else
-		(cd "$ROOT/$module" && $GO vet -vettool="$TOOL" -tags "$tags" ./...) >"$out" 2>&1 || true
+		(cd "$ROOT/$module" && vet_with_tool -tags "$tags" ./...) >"$out" 2>&1 || true
 	fi
 
 	rungs_run=$((rungs_run + 1))
