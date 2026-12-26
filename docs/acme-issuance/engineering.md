@@ -2272,6 +2272,30 @@ availability, not correctness.
 Migration: the ACME object model is RFC-defined on the wire and internal in
 storage. Changing the storage layout requires a data migration step.
 
+**The client keeps one record for each certificate spec.**
+`pkg/acme/client/service` writes it after each issuance, through an unexported
+DAO over the store the client's `storage` block names. Its entity type is
+`acme:issued-certificates`, or `acme/tenants/<tenant>/issued-certificates` for
+a client with a `tenant_id`. The record holds the spec's name, the name of the
+account it was issued under, the certificate, the chain as the server sent it,
+when it was issued and when it was last deployed. A field for a reference to
+the key is there and stays empty for now. The spec's name is the natural key.
+
+- The record is the truth. The certificate manager opens the store for each
+  use, reads the record and keeps no copy, so a command and the renewal service
+  each see what the other wrote.
+- A renewal replaces the record in one write. The deploy time is set, and the
+  record of a revoked certificate deleted, only while the record is still the
+  one that was read.
+- The record never holds a private key, since the store may be an object store
+  in a cloud. The key is not kept: it stays in the process that requested the
+  certificate, and `Deploy` in any other process fails with `ErrDeployFailed`
+  before it writes a file.
+- `CertificateManager.Show` returns `ErrNoIssuedCertificate` for a spec with no
+  record and `ErrCertSpecNotFound` for a name with neither. Any other error
+  means that the state could not be read. No caller takes it for a certificate
+  that was not issued.
+
 **The client's `cert deploy` is a filesystem write by design, not a storage
 gap.** `pkg/acme/client/service.Deployer.Deploy` writes the issued
 certificate and private key PEM to the operator-configured `CertPath`/

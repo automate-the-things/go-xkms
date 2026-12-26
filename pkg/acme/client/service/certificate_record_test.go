@@ -1,0 +1,711 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package service
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/pem"
+	"io/fs"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
+)
+
+// localState is the storage block of a client that keeps its state in dir.
+func localState(dir string) StorageConfig {
+	return StorageConfig{
+		Backend: "filesystem",
+		Options: map[string]interface{}{"path": dir},
+	}
+}
+
+// stateConfig is DefaultConfig with its state in a directory of the test's
+// own, so no test reads or writes the machine's client state.
+func stateConfig(t *testing.T) *Config {
+	t.Helper()
+	cfg := DefaultConfig()
+	cfg.Storage = localState(t.TempDir())
+	return cfg
+}
+
+// seedIssued records chain, the issued certificate first, as the certificate of
+// the spec name, and has cm hold keyPEM as its key when there is one. It stands
+// for a request the test does not make.
+func seedIssued(t *testing.T, cm *certificateManager, name string, keyPEM []byte, chain ...*x509.Certificate) {
+	t.Helper()
+	records, err := openIssuedCertificates(cm.config)
+	require.NoError(t, err)
+	account := cm.config.Certificates[name].Account
+	require.NoError(t, records.save(context.Background(), newIssuedCertificateRecord(name, account, chain)))
+	require.NoError(t, records.close())
+	if keyPEM != nil {
+		cm.keys.Store(name, heldKey{certificate: sha256.Sum256(chain[0].Raw), pem: keyPEM})
+	}
+}
+
+// unusableState is a storage block whose directory lies below a regular file,
+// so the store cannot be opened, whoever runs the test.
+func unusableState(t *testing.T) StorageConfig {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
+	return localState(filepath.Join(file, "state"))
+}
+
+// testAuthority is the in-process ACME server, issuing a certificate with a
+// serial number of its own for the key of each request.
+type testAuthority struct {
+	*testutil.FakeACMEDirectory
+	issued atomic.Int64
+	certs  func(csr []byte) ([][]byte, error)
+}
+
+// newTestAuthority starts a testAuthority. Its first certificate has the
+// serial number 0xa1, the next 0xa2. Each is valid for the given time and is
+// served with one intermediate certificate.
+func newTestAuthority(t *testing.T, valid time.Duration) *testAuthority {
+	t.Helper()
+	inter, interKey := selfSignedCert(t, "intermediate.example", 24*time.Hour)
+	a := &testAuthority{
+		FakeACMEDirectory: testutil.NewFakeACMEDirectory(t, []string{"http-01"}, nil),
+	}
+	a.certs = func(der []byte) ([][]byte, error) {
+		csr, err := x509.ParseCertificateRequest(der)
+		if err != nil {
+			return nil, err
+		}
+		leaf, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+			SerialNumber: big.NewInt(0xa0 + a.issued.Add(1)),
+			Subject:      csr.Subject,
+			DNSNames:     csr.DNSNames,
+			NotBefore:    time.Now().Add(-time.Minute),
+			NotAfter:     time.Now().Add(valid),
+		}, inter, csr.PublicKey, interKey)
+		if err != nil {
+			return nil, err
+		}
+		return [][]byte{leaf, inter.Raw}, nil
+	}
+	a.SetCertsFromCSR(a.certs)
+	return a
+}
+
+// ordered reports whether a client has ordered a certificate for a DNS name.
+func (a *testAuthority) ordered() bool {
+	for _, id := range a.OrderedIdentifiers() {
+		if id.Type == "dns" {
+			return true
+		}
+	}
+	return false
+}
+
+// commandConfig is the configuration a command reads: the account "acct" at
+// the authority, the specification "web", and the state in dir. Each command
+// gets its own, as each process does.
+func commandConfig(a *testAuthority, dir string) *Config {
+	cfg := certTestAccountAndSpec(a.DirectoryURL())
+	cfg.Storage = localState(dir)
+	return cfg
+}
+
+// newCommand returns the service of one trusted-acme-client command.
+func newCommand(t *testing.T, cfg *Config) *Service {
+	t.Helper()
+	svc, err := NewService(cfg, testLogger())
+	require.NoError(t, err)
+	return svc
+}
+
+// stateRecords returns every value in the store of cfg by its key, read below
+// the client's own code.
+func stateRecords(t *testing.T, cfg StorageConfig) map[string][]byte {
+	t.Helper()
+	backend, err := createStateBackend(cfg)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, backend.Close()) }()
+	kv, err := kvadapter.New(backend)
+	require.NoError(t, err)
+	keys, err := kv.List(context.Background(), "")
+	require.NoError(t, err)
+	values := make(map[string][]byte, len(keys))
+	for _, key := range keys {
+		values[key], err = kv.Get(context.Background(), key)
+		require.NoError(t, err)
+	}
+	return values
+}
+
+// TestCertificateManager_SecondServiceShowsIssuedCertificate: a certificate
+// one command issued is shown, chain and times included, by the next.
+func TestCertificateManager_SecondServiceShowsIssuedCertificate(t *testing.T) {
+	ctx := context.Background()
+	authority := newTestAuthority(t, 24*time.Hour)
+	dir := t.TempDir()
+
+	issued, err := newCommand(t, commandConfig(authority, dir)).Certificates().Request(ctx, "web")
+	require.NoError(t, err)
+
+	info, err := newCommand(t, commandConfig(authority, dir)).Certificates().Show(ctx, "web")
+	require.NoError(t, err)
+	assert.Equal(t, "web", info.Name)
+	assert.Equal(t, "acct", info.Spec.Account)
+	assert.Equal(t, "example.com", info.Spec.Subject.CN)
+	assert.Equal(t, issued.Certificate.Raw, info.Certificate.Raw)
+	assert.Equal(t, issued.CertPEM, info.CertPEM, "the chain is kept as the server sent it")
+	assert.True(t, info.IssuedAt.Equal(issued.Certificate.NotBefore))
+	assert.True(t, info.ExpiresAt.Equal(issued.Certificate.NotAfter))
+	assert.Nil(t, info.DeployedAt)
+	assert.Empty(t, info.KeyPEM, "the key stays in the process that made it")
+}
+
+// TestCertificateManager_ShowNotIssued: a specification with no record is
+// "not issued", and a name in neither place is "not found".
+func TestCertificateManager_ShowNotIssued(t *testing.T) {
+	ctx := context.Background()
+	authority := newTestAuthority(t, 24*time.Hour)
+	certs := newCommand(t, commandConfig(authority, t.TempDir())).Certificates()
+
+	_, err := certs.Show(ctx, "web")
+	var notIssued ErrNoIssuedCertificate
+	require.ErrorAs(t, err, &notIssued)
+	assert.Equal(t, "web", notIssued.Name)
+
+	_, err = certs.Show(ctx, "unknown")
+	var notFound ErrCertSpecNotFound
+	require.ErrorAs(t, err, &notFound)
+	assert.Equal(t, "unknown", notFound.Name)
+}
+
+// requireStoreError fails unless err is an error that says neither "not
+// issued" nor "not found".
+func requireStoreError(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	var notIssued ErrNoIssuedCertificate
+	require.NotErrorAs(t, err, &notIssued)
+	var notFound ErrCertSpecNotFound
+	require.NotErrorAs(t, err, &notFound)
+}
+
+// TestCertificateManager_ShowUnreadableStoreIsAnError: a store that does not
+// open, and a record that does not decode, are errors of their own for a name
+// with a specification and for one without.
+func TestCertificateManager_ShowUnreadableStoreIsAnError(t *testing.T) {
+	ctx := context.Background()
+	authority := newTestAuthority(t, 24*time.Hour)
+
+	t.Run("store does not open", func(t *testing.T) {
+		cfg := commandConfig(authority, "")
+		cfg.Storage = unusableState(t)
+		certs := newCommand(t, cfg).Certificates()
+		for _, name := range []string{"web", "unknown"} {
+			_, err := certs.Show(ctx, name)
+			requireStoreError(t, err)
+			requireStoreError(t, certs.Deploy(ctx, name))
+			requireStoreError(t, certs.Revoke(ctx, name, 0))
+		}
+	})
+
+	t.Run("record does not decode", func(t *testing.T) {
+		dir := t.TempDir()
+		_, err := newCommand(t, commandConfig(authority, dir)).Certificates().Request(ctx, "web")
+		require.NoError(t, err)
+
+		backend, err := createStateBackend(localState(dir))
+		require.NoError(t, err)
+		damaged := 0
+		for key := range stateRecords(t, localState(dir)) {
+			if strings.Contains(key, "issued-certificates") {
+				require.NoError(t, backend.Put(ctx, key, []byte("damaged")))
+				damaged++
+			}
+		}
+		require.NoError(t, backend.Close())
+		require.Equal(t, 1, damaged, "one record for the one specification")
+
+		_, err = newCommand(t, commandConfig(authority, dir)).Certificates().Show(ctx, "web")
+		requireStoreError(t, err)
+	})
+}
+
+// TestCertificateManager_RenewalReplacesTheRecord: a renewal in a later
+// command leaves one record, the new certificate's, and its deploy time is
+// not the old one's.
+func TestCertificateManager_RenewalReplacesTheRecord(t *testing.T) {
+	ctx := context.Background()
+	authority := newTestAuthority(t, 24*time.Hour)
+	dir, out := t.TempDir(), t.TempDir()
+
+	deployed := commandConfig(authority, dir)
+	deployed.Certificates["web"].Deploy = &DeployConfig{
+		CertPath: filepath.Join(out, "cert.pem"),
+		KeyPath:  filepath.Join(out, "key.pem"),
+	}
+	first, err := newCommand(t, deployed).Certificates().Request(ctx, "web")
+	require.NoError(t, err)
+	info, err := newCommand(t, commandConfig(authority, dir)).Certificates().Show(ctx, "web")
+	require.NoError(t, err)
+	require.Equal(t, first.Certificate.Raw, info.Certificate.Raw)
+	require.NotNil(t, info.DeployedAt, "a deployment is recorded")
+	records := len(stateRecords(t, localState(dir)))
+
+	second, err := newCommand(t, commandConfig(authority, dir)).Certificates().Renew(ctx, "web")
+	require.NoError(t, err)
+	require.NotEqual(t, first.Certificate.SerialNumber, second.Certificate.SerialNumber)
+
+	info, err = newCommand(t, commandConfig(authority, dir)).Certificates().Show(ctx, "web")
+	require.NoError(t, err)
+	assert.Equal(t, second.Certificate.Raw, info.Certificate.Raw)
+	assert.Nil(t, info.DeployedAt, "the new certificate was not deployed")
+
+	issued := 0
+	for key := range stateRecords(t, localState(dir)) {
+		if strings.Contains(key, "issued-certificates") {
+			issued++
+		}
+	}
+	assert.Equal(t, 1, issued, "the renewal replaces the record")
+	assert.Greater(t, records, 0)
+}
+
+// TestCertificateManager_RecordsOfTwoTenantsAreSeparate: two tenants and the
+// client without one keep a record each for the same name in one directory,
+// a tenant's below its own prefix.
+func TestCertificateManager_RecordsOfTwoTenantsAreSeparate(t *testing.T) {
+	ctx := context.Background()
+	authority := newTestAuthority(t, 24*time.Hour)
+	dir := t.TempDir()
+	command := func(tenant string) CertificateManager {
+		cfg := commandConfig(authority, dir)
+		cfg.TenantID = tenant
+		return newCommand(t, cfg).Certificates()
+	}
+
+	serials := map[string]*big.Int{}
+	for _, tenant := range []string{"", "alpha"} {
+		result, err := command(tenant).Request(ctx, "web")
+		require.NoError(t, err)
+		serials[tenant] = result.Certificate.SerialNumber
+
+		_, err = command("beta").Show(ctx, "web")
+		var notIssued ErrNoIssuedCertificate
+		require.ErrorAs(t, err, &notIssued, "beta has issued nothing")
+	}
+	result, err := command("beta").Request(ctx, "web")
+	require.NoError(t, err)
+	serials["beta"] = result.Certificate.SerialNumber
+
+	for tenant, serial := range serials {
+		info, err := command(tenant).Show(ctx, "web")
+		require.NoError(t, err)
+		assert.Equal(t, serial, info.Certificate.SerialNumber, "tenant %q", tenant)
+	}
+
+	below := map[string]int{}
+	for key := range stateRecords(t, localState(dir)) {
+		if !strings.Contains(key, "issued-certificates") {
+			continue
+		}
+		for _, tenant := range []string{"alpha", "beta"} {
+			if strings.HasPrefix(key, "acme/tenants/"+tenant+"/") {
+				below[tenant]++
+			}
+		}
+	}
+	assert.Equal(t, map[string]int{"alpha": 1, "beta": 1}, below)
+}
+
+// TestCertificateManager_RecordHoldsNoPrivateKey: neither a file of the state
+// directory nor a value in the store holds the certificate's private key, in
+// DER, PEM, base64 or hexadecimal, nor the private number alone.
+func TestCertificateManager_RecordHoldsNoPrivateKey(t *testing.T) {
+	ctx := context.Background()
+	authority := newTestAuthority(t, 24*time.Hour)
+	dir := t.TempDir()
+
+	result, err := newCommand(t, commandConfig(authority, dir)).Certificates().Request(ctx, "web")
+	require.NoError(t, err)
+	block, _ := pem.Decode(result.KeyPEM)
+	require.NotNil(t, block)
+	key, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	require.NoError(t, err)
+	private, err := key.(*ecdsa.PrivateKey).Bytes()
+	require.NoError(t, err)
+
+	var secrets [][]byte
+	for _, secret := range [][]byte{block.Bytes, private} {
+		secrets = append(secrets, secret,
+			[]byte(base64.StdEncoding.EncodeToString(secret)),
+			[]byte(base64.RawURLEncoding.EncodeToString(secret)),
+			[]byte(hex.EncodeToString(secret)))
+	}
+	secrets = append(secrets, []byte("PRIVATE KEY"),
+		[]byte(base64.StdEncoding.EncodeToString(result.KeyPEM)))
+
+	held := stateRecords(t, localState(dir))
+	records := 0
+	for name := range held {
+		if strings.Contains(name, "issued-certificates") {
+			records++
+		}
+	}
+	require.Equal(t, 1, records, "the record that is checked is there")
+	require.NoError(t, filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		held["file "+path], err = os.ReadFile(path)
+		return err
+	}))
+	for name, value := range held {
+		for _, secret := range secrets {
+			assert.False(t, bytes.Contains(value, secret), "%s holds the private key", name)
+		}
+	}
+}
+
+// TestCertificateManager_RefusesAKeyStoreItCannotUse: a key store the client
+// has no backend for, or none at all, is refused before anything is ordered.
+func TestCertificateManager_RefusesAKeyStoreItCannotUse(t *testing.T) {
+	authority := newTestAuthority(t, 24*time.Hour)
+	for _, store := range []string{"tpm2", "pkcs11", "awskms", "", "no-such-store"} {
+		t.Run("store "+store, func(t *testing.T) {
+			cfg := commandConfig(authority, t.TempDir())
+			cfg.Certificates["web"].Key.Store = store
+
+			_, err := newCommand(t, cfg).Certificates().Request(context.Background(), "web")
+			var invalid ErrInvalidCertSpec
+			require.ErrorAs(t, err, &invalid)
+			assert.Equal(t, "web", invalid.Name)
+			assert.Contains(t, invalid.Reason, "key store")
+			assert.False(t, authority.ordered(), "nothing is ordered")
+		})
+	}
+}
+
+// renewed sets the specification "web" of cfg to be renewed daysBefore days
+// before its certificate expires.
+func renewed(cfg *Config, daysBefore int) *Config {
+	cfg.Certificates["web"].Renewal = &CertRenewalConfig{Auto: true, DaysBefore: daysBefore}
+	return cfg
+}
+
+// TestRenewalOrchestrator_SecondServiceDoesNotReorder: the renewal service of
+// a new process finds the certificate an earlier one issued and orders
+// nothing until the certificate is due.
+func TestRenewalOrchestrator_SecondServiceDoesNotReorder(t *testing.T) {
+	ctx := context.Background()
+	authority := newTestAuthority(t, 60*24*time.Hour)
+	dir := t.TempDir()
+	check := func(daysBefore int) []RenewalResult {
+		svc := newCommand(t, renewed(commandConfig(authority, dir), daysBefore))
+		return NewRenewalOrchestrator(svc.config, svc.Certificates(), testLogger()).CheckAndRenew(ctx)
+	}
+
+	first := check(30)
+	require.Len(t, first, 1)
+	require.NoError(t, first[0].Error)
+	require.True(t, first[0].Renewed)
+
+	assert.Empty(t, check(30), "the certificate is not due")
+	assert.Equal(t, int64(1), authority.issued.Load())
+
+	due := check(90)
+	require.Len(t, due, 1)
+	require.NoError(t, due[0].Error)
+	assert.Equal(t, int64(2), authority.issued.Load(), "a due certificate is renewed")
+}
+
+// TestRenewalOrchestrator_UnreadableStoreOrdersNothing: when the record cannot
+// be read, the renewal service reports that and spends no order. The account
+// has a store of its own here, so only the record stands in the way.
+func TestRenewalOrchestrator_UnreadableStoreOrdersNothing(t *testing.T) {
+	authority := newTestAuthority(t, 24*time.Hour)
+	cfg := renewed(commandConfig(authority, ""), 30)
+	cfg.Storage = unusableState(t)
+	ro := NewRenewalOrchestrator(cfg, newCertTestManager(t, cfg), testLogger())
+
+	results := ro.CheckAndRenew(context.Background())
+	assert.False(t, authority.ordered(), "nothing is ordered")
+	require.Len(t, results, 1)
+	assert.Equal(t, "web", results[0].Name)
+	assert.False(t, results[0].Renewed)
+	requireStoreError(t, results[0].Error)
+}
+
+// TestCertificateManager_DeployInALaterServiceWritesNothing: the key ended
+// with the process that made it, so a later deployment fails and leaves the
+// target files as they are.
+func TestCertificateManager_DeployInALaterServiceWritesNothing(t *testing.T) {
+	ctx := context.Background()
+	authority := newTestAuthority(t, 24*time.Hour)
+	dir, out := t.TempDir(), t.TempDir()
+	_, err := newCommand(t, commandConfig(authority, dir)).Certificates().Request(ctx, "web")
+	require.NoError(t, err)
+
+	cfg := commandConfig(authority, dir)
+	cfg.Certificates["web"].Deploy = &DeployConfig{
+		CertPath: filepath.Join(out, "cert.pem"),
+		KeyPath:  filepath.Join(out, "key.pem"),
+	}
+	certs := newCommand(t, cfg).Certificates()
+	err = certs.Deploy(ctx, "web")
+	var failed ErrDeployFailed
+	require.ErrorAs(t, err, &failed)
+	assert.Equal(t, "web", failed.CertName)
+	assert.Contains(t, err.Error(), "key")
+
+	entries, err := os.ReadDir(out)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "nothing is written")
+	info, err := certs.Show(ctx, "web")
+	require.NoError(t, err)
+	assert.Nil(t, info.DeployedAt)
+}
+
+// TestCertificateManager_ShowsARecordWithoutItsSpecification: a certificate
+// stays visible after its specification was removed or given to another
+// account.
+func TestCertificateManager_ShowsARecordWithoutItsSpecification(t *testing.T) {
+	ctx := context.Background()
+	authority := newTestAuthority(t, 24*time.Hour)
+	dir := t.TempDir()
+	issuing := commandConfig(authority, dir)
+	issuing.Certificates["web"].SANs.DNS = []string{"example.com"}
+	issued, err := newCommand(t, issuing).Certificates().Request(ctx, "web")
+	require.NoError(t, err)
+
+	removed := commandConfig(authority, dir)
+	delete(removed.Certificates, "web")
+	info, err := newCommand(t, removed).Certificates().Show(ctx, "web")
+	require.NoError(t, err)
+	assert.Equal(t, issued.Certificate.Raw, info.Certificate.Raw)
+	require.NotNil(t, info.Spec)
+	assert.Equal(t, "acct", info.Spec.Account)
+	assert.Equal(t, "example.com", info.Spec.Subject.CN)
+	assert.Equal(t, []string{"example.com"}, info.Spec.SANs.DNS)
+
+	moved := commandConfig(authority, dir)
+	moved.Certificates["web"].Account = "other"
+	info, err = newCommand(t, moved).Certificates().Show(ctx, "web")
+	require.NoError(t, err)
+	assert.Equal(t, "acct", info.Spec.Account, "the account the certificate was issued under")
+	assert.Equal(t, "other", moved.Certificates["web"].Account, "the configuration is not changed")
+}
+
+// otherKey returns a key that belongs to no certificate of the test.
+func otherKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	return key
+}
+
+// certWithSerial returns a self-signed certificate for cn with the serial
+// number.
+func certWithSerial(t *testing.T, cn string, serial int64) *x509.Certificate {
+	t.Helper()
+	key := otherKey(t)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(serial),
+		Subject:      pkix.Name{CommonName: cn},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	cert, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return cert
+}
+
+// openRecords opens the records of cfg for the length of the test.
+func openRecords(t *testing.T, cfg *Config) *issuedCertificateStore {
+	t.Helper()
+	records, err := openIssuedCertificates(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, records.close()) })
+	return records
+}
+
+// TestCertificateManager_UnrecordedCertificateNamesItsSerial verifies that a
+// store that breaks between the order and the record fails the request, and
+// that the error gives the serial number of the certificate the server issued.
+func TestCertificateManager_UnrecordedCertificateNamesItsSerial(t *testing.T) {
+	a := newTestAuthority(t, 24*time.Hour)
+	dir := filepath.Join(t.TempDir(), "state")
+	cfg := certTestAccountAndSpec(a.DirectoryURL())
+	cfg.Storage = localState(dir)
+
+	issue := a.certs
+	a.SetCertsFromCSR(func(csr []byte) ([][]byte, error) {
+		// A regular file in the directory's place refuses every write, also
+		// those of root.
+		if err := os.RemoveAll(dir); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(dir, []byte("x"), 0o600); err != nil {
+			return nil, err
+		}
+		return issue(csr)
+	})
+
+	cm := newCertTestManager(t, cfg)
+	result, err := cm.Request(context.Background(), "web")
+	require.Nil(t, result)
+	requireStoreError(t, err)
+	assert.ErrorContains(t, err, "serial number a1,")
+	assert.ErrorContains(t, err, `"web"`)
+	assert.Equal(t, int64(1), a.issued.Load())
+}
+
+// TestIssuedCertificates_NaturalKeyIsChecked verifies that a record is neither
+// written over the record of another name nor read from it.
+func TestIssuedCertificates_NaturalKeyIsChecked(t *testing.T) {
+	ctx := context.Background()
+	cfg := stateConfig(t)
+	records := openRecords(t, cfg)
+	web := newIssuedCertificateRecord("web", "acct", []*x509.Certificate{certWithSerial(t, "web.example", 1)})
+	mail := newIssuedCertificateRecord("mail", "acct", []*x509.Certificate{certWithSerial(t, "mail.example", 2)})
+	require.NoError(t, records.save(ctx, web))
+	require.NoError(t, records.save(ctx, mail))
+	require.NotEqual(t, web.ID, mail.ID)
+
+	misplaced := *mail
+	misplaced.ID = web.ID
+	require.NoError(t, records.save(ctx, &misplaced))
+	assert.Equal(t, mail.ID, misplaced.ID)
+	stored, err := records.load(ctx, "web")
+	require.NoError(t, err)
+	assert.Equal(t, web.Certificate, stored.Certificate)
+
+	// Another program puts mail's record in the place of web's.
+	backend, err := createStateBackend(cfg.Storage)
+	require.NoError(t, err)
+	kv, err := kvadapter.New(backend)
+	require.NoError(t, err)
+	key := func(rec *issuedCertificateRecord) string {
+		return issuedCertificatesEntity + "/" + strconv.FormatUint(rec.ID, 10)
+	}
+	value, err := kv.Get(ctx, key(mail))
+	require.NoError(t, err)
+	require.NoError(t, kv.Put(ctx, key(web), value))
+	require.NoError(t, backend.Close())
+
+	var mismatch qrdbsdk.NaturalKeyMismatchError
+	_, err = records.load(ctx, "web")
+	require.ErrorAs(t, err, &mismatch)
+	require.ErrorContains(t, records.save(ctx, web), "already in use by a different entity")
+	cfg.Certificates["web"] = testCertSpec("acct")
+	_, err = testCertificateManager(cfg).Show(ctx, "web")
+	requireStoreError(t, err)
+}
+
+// TestIssuedCertificates_LeaveAReplacedRecord verifies that neither the deploy
+// time nor the deletion of a record that was read reaches the record another
+// process has written in its place.
+func TestIssuedCertificates_LeaveAReplacedRecord(t *testing.T) {
+	ctx := context.Background()
+	records := openRecords(t, stateConfig(t))
+	first := []*x509.Certificate{certWithSerial(t, "web.example", 1)}
+	second := []*x509.Certificate{certWithSerial(t, "web.example", 2)}
+
+	require.NoError(t, records.save(ctx, newIssuedCertificateRecord("web", "acct", first)))
+	read, err := records.load(ctx, "web")
+	require.NoError(t, err)
+	require.NoError(t, records.save(ctx, newIssuedCertificateRecord("web", "acct", second)))
+
+	marked, err := records.markDeployed(ctx, read, time.Now())
+	require.NoError(t, err)
+	assert.False(t, marked)
+	require.NoError(t, records.remove(ctx, read))
+
+	stored, err := records.load(ctx, "web")
+	require.NoError(t, err)
+	require.NotNil(t, stored)
+	assert.Equal(t, second[0].Raw, stored.Certificate)
+	assert.Nil(t, stored.DeployedAt)
+
+	marked, err = records.markDeployed(ctx, stored, time.Now())
+	require.NoError(t, err)
+	assert.True(t, marked)
+	stored, err = records.load(ctx, "web")
+	require.NoError(t, err)
+	require.NotNil(t, stored.DeployedAt)
+	require.NoError(t, records.remove(ctx, stored))
+	stored, err = records.load(ctx, "web")
+	require.NoError(t, err)
+	assert.Nil(t, stored)
+}
+
+// TestIssuedCertificates_RecordThatDoesNotDecode verifies that a record without
+// a readable certificate is an error and not a certificate that was not issued.
+func TestIssuedCertificates_RecordThatDoesNotDecode(t *testing.T) {
+	for name, der := range map[string][]byte{"none": nil, "damaged": []byte("x")} {
+		t.Run(name, func(t *testing.T) {
+			cfg := stateConfig(t)
+			cfg.Certificates["web"] = testCertSpec("acct")
+			records := openRecords(t, cfg)
+			require.NoError(t, records.save(context.Background(), &issuedCertificateRecord{Name: "web", Certificate: der}))
+
+			_, err := testCertificateManager(cfg).Show(context.Background(), "web")
+			requireStoreError(t, err)
+		})
+	}
+}
+
+// TestCertificateManager_UnreadableStoreCostsNoCertificate verifies that a
+// request does not reach the server when its certificate could not be recorded.
+func TestCertificateManager_UnreadableStoreCostsNoCertificate(t *testing.T) {
+	a := newTestAuthority(t, 24*time.Hour)
+	cfg := certTestAccountAndSpec(a.DirectoryURL())
+	cfg.Storage = unusableState(t)
+
+	_, err := newCertTestManager(t, cfg).Request(context.Background(), "web")
+	requireStoreError(t, err)
+	assert.Zero(t, a.issued.Load())
+}
+
+// TestCertificateManager_InvalidTenantIsAnError verifies that a tenant ID that
+// would leave the tenant's prefix opens no records.
+func TestCertificateManager_InvalidTenantIsAnError(t *testing.T) {
+	cfg := stateConfig(t)
+	cfg.TenantID = "../other"
+	cfg.Certificates["web"] = testCertSpec("acct")
+
+	_, err := testCertificateManager(cfg).Show(context.Background(), "web")
+	requireStoreError(t, err)
+}

@@ -158,7 +158,7 @@ func TestRenewalOrchestrator_CheckAndRenew_AutoFalse(t *testing.T) {
 // CheckAndRenew attempts renewal for auto-renew certs that aren't yet managed.
 // The renewal will fail (no ACME server) but we verify it attempts the operation.
 func TestRenewalOrchestrator_CheckAndRenew_AutoTrue_NotManaged(t *testing.T) {
-	cfg := DefaultConfig()
+	cfg := stateConfig(t)
 	cfg.Accounts["test-ca"] = validAccountConfig()
 	cfg.Certificates["web"] = &CertificateSpec{
 		Account: "test-ca",

@@ -521,6 +521,50 @@ func (e ErrNoIssuedCertificate) Error() string {
 	return fmt.Sprintf("acme-client-service: no issued certificate for spec %q — call Request first", e.Name)
 }
 
+// certificateRecordError reports the record of an issued certificate that the
+// client could not read or write. It is never an answer to whether a
+// certificate was issued.
+type certificateRecordError struct {
+	Op   string
+	Name string
+	Err  error
+}
+
+func (e certificateRecordError) Error() string {
+	return fmt.Sprintf("acme-client-service: cannot %s the record of certificate %q: %s", e.Op, e.Name, e.Err.Error())
+}
+
+func (e certificateRecordError) Unwrap() error {
+	return e.Err
+}
+
+// unrecordedCertificateError reports a certificate that the server issued and
+// the client could not record. The serial number, in hexadecimal, is what the
+// operator has left to find the certificate by.
+type unrecordedCertificateError struct {
+	Name   string
+	Serial string
+	Err    error
+}
+
+func (e unrecordedCertificateError) Error() string {
+	return fmt.Sprintf("acme-client-service: the server issued certificate %q with serial number %s, but it was not recorded: %s", e.Name, e.Serial, e.Err.Error())
+}
+
+func (e unrecordedCertificateError) Unwrap() error {
+	return e.Err
+}
+
+// keyNotKeptError reports an issued certificate whose private key ended with
+// the process that requested it.
+type keyNotKeptError struct {
+	Name string
+}
+
+func (e keyNotKeptError) Error() string {
+	return fmt.Sprintf("acme-client-service: the private key of certificate %q was not kept after the command that requested it", e.Name)
+}
+
 // ErrDeviceSpecNotFound indicates the device spec name was not found.
 type ErrDeviceSpecNotFound struct {
 	Name string

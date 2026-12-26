@@ -15,6 +15,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -314,15 +315,23 @@ type certInfoResponse struct {
 func (h *handlers) getCertificate(w http.ResponseWriter, r *http.Request) {
 	name := mux.Vars(r)["name"]
 
-	info, err := h.service.Certificates().Show(name)
-	if err != nil {
-		// Fall back to returning the spec if the cert is not yet managed.
-		specs := h.service.Certificates().List("")
-		if spec, ok := specs[name]; ok {
+	info, err := h.service.Certificates().Show(r.Context(), name)
+	var notIssued svc.ErrNoIssuedCertificate
+	if errors.As(err, &notIssued) {
+		if spec, ok := h.service.Certificates().List("")[name]; ok {
 			writeJSON(w, http.StatusOK, spec)
 			return
 		}
-		writeError(w, http.StatusNotFound, (&ErrServiceCall{Operation: "show certificate", Detail: err.Error()}).Error())
+	}
+	if err != nil {
+		status := http.StatusInternalServerError
+		var notFound svc.ErrCertSpecNotFound
+		if errors.As(err, &notFound) {
+			status = http.StatusNotFound
+		} else {
+			h.logger.Error("show certificate failed", "error", err.Error(), "name", name)
+		}
+		writeError(w, status, (&ErrServiceCall{Operation: "show certificate", Detail: err.Error()}).Error())
 		return
 	}
 
