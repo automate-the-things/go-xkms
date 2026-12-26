@@ -1,6 +1,6 @@
 # Init Ceremony — User Guide
 
-> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-10-04
+> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-12-26
 
 ## Bootstrap a new server
 
@@ -48,7 +48,7 @@
 
    ```bash
    xkmsd init --config xkmsd.yaml --data-dir /var/lib/xkms \
-     --hostname kms.example.com --so-pin "$XKMS_SO_PIN" --admin-factor mtls
+     --so-pin "$XKMS_SO_PIN" --admin-factor mtls
    ```
 
 3. Keep `/var/lib/xkms/ca-bundle.pem` (the bundle init writes under
@@ -89,7 +89,12 @@
 
 ## Adding a security key
 
-Pass `--admin-factor fido2` (and `--passkey-pin-stdin` if the key has a PIN).
+Set `webauthn.rp_id` in `xkmsd.yaml` to the host name the console is opened at,
+then pass `--admin-factor fido2` (and `--passkey-pin-stdin` if the key has a
+PIN). The passkey works only for that name. With `webauthn.rp_id` empty init
+uses `tls.server_cn` when it is a host name; set `webauthn.rp_id` to the same
+name before you start the server, which reads only that setting. With neither,
+init refuses before anything is changed.
 With several keys attached, select one with `--passkey-device`. A missing key
 fails before anything is changed, so retrying is safe.
 

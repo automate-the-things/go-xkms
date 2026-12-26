@@ -24,8 +24,6 @@ import (
 func TestCanonicalSurface_InitEnvFallback(t *testing.T) {
 	t.Setenv("XKMS_SO_PIN", "envso")
 	t.Setenv("XKMS_BARRIER_STRATEGY", "tpm2")
-	t.Setenv("XKMS_HOSTNAME", "env.example.com")
-	t.Setenv("XKMS_SANS", "env.example.com")
 
 	f, err := parseInitFlags([]string{})
 	if err != nil {
@@ -38,9 +36,6 @@ func TestCanonicalSurface_InitEnvFallback(t *testing.T) {
 	if f.barrierStrategy != "tpm2" {
 		t.Fatalf("env strategy fallback failed: %+v", f)
 	}
-	if f.hostname != "env.example.com" {
-		t.Fatalf("env hostname fallback failed: %+v", f)
-	}
 }
 
 // TestCanonicalSurface_InitFlagWinsOverEnv verifies the precedence for every
@@ -51,8 +46,6 @@ func TestCanonicalSurface_InitFlagWinsOverEnv(t *testing.T) {
 	env := map[string]string{
 		"XKMS_SO_PIN":           "envso",
 		"XKMS_BARRIER_STRATEGY": "tpm2",
-		"XKMS_HOSTNAME":         "env.example.com",
-		"XKMS_SANS":             "env-san.example.com",
 	}
 	tests := []struct {
 		name string
@@ -62,21 +55,21 @@ func TestCanonicalSurface_InitFlagWinsOverEnv(t *testing.T) {
 		{
 			name: "barrier strategy given as its default",
 			args: []string{"--barrier-strategy", "passphrase"},
-			want: initFlags{soPin: "envso", barrierStrategy: "passphrase", hostname: "env.example.com", sans: "env-san.example.com"},
+			want: initFlags{soPin: "envso", barrierStrategy: "passphrase"},
 		},
 		{
 			name: "barrier strategy given as another value",
 			args: []string{"--barrier-strategy", "vault"},
-			want: initFlags{soPin: "envso", barrierStrategy: "vault", hostname: "env.example.com", sans: "env-san.example.com"},
+			want: initFlags{soPin: "envso", barrierStrategy: "vault"},
 		},
 		{
-			name: "so-pin, hostname and sans given",
-			args: []string{"--so-pin", "flagso", "--hostname", "flag.example.com", "--sans", "flag-san.example.com"},
-			want: initFlags{soPin: "flagso", barrierStrategy: "tpm2", hostname: "flag.example.com", sans: "flag-san.example.com"},
+			name: "so-pin given",
+			args: []string{"--so-pin", "flagso"},
+			want: initFlags{soPin: "flagso", barrierStrategy: "tpm2"},
 		},
 		{
-			name: "so-pin, hostname and sans given empty",
-			args: []string{"--so-pin=", "--hostname=", "--sans="},
+			name: "so-pin given empty",
+			args: []string{"--so-pin="},
 			want: initFlags{barrierStrategy: "tpm2"},
 		},
 	}
@@ -91,10 +84,10 @@ func TestCanonicalSurface_InitFlagWinsOverEnv(t *testing.T) {
 			}
 			resolveInitEnvFallbacks(f)
 			got := map[string]string{
-				"so-pin": f.soPin, "barrier-strategy": f.barrierStrategy, "hostname": f.hostname, "sans": f.sans,
+				"so-pin": f.soPin, "barrier-strategy": f.barrierStrategy,
 			}
 			want := map[string]string{
-				"so-pin": tt.want.soPin, "barrier-strategy": tt.want.barrierStrategy, "hostname": tt.want.hostname, "sans": tt.want.sans,
+				"so-pin": tt.want.soPin, "barrier-strategy": tt.want.barrierStrategy,
 			}
 			for name := range want {
 				if got[name] != want[name] {
@@ -108,7 +101,7 @@ func TestCanonicalSurface_InitFlagWinsOverEnv(t *testing.T) {
 // TestCanonicalSurface_InitEnvUnsetKeepsDefaults verifies that with neither a
 // flag nor a variable the flag defaults stand.
 func TestCanonicalSurface_InitEnvUnsetKeepsDefaults(t *testing.T) {
-	for _, k := range []string{"XKMS_SO_PIN", "XKMS_BARRIER_STRATEGY", "XKMS_HOSTNAME", "XKMS_SANS"} {
+	for _, k := range []string{"XKMS_SO_PIN", "XKMS_BARRIER_STRATEGY"} {
 		t.Setenv(k, "")
 	}
 	f, err := parseInitFlags(nil)
@@ -116,7 +109,7 @@ func TestCanonicalSurface_InitEnvUnsetKeepsDefaults(t *testing.T) {
 		t.Fatalf("parse: %v", err)
 	}
 	resolveInitEnvFallbacks(f)
-	if f.barrierStrategy != "passphrase" || f.soPin != "" || f.hostname != "" || f.sans != "" {
+	if f.barrierStrategy != "passphrase" || f.soPin != "" {
 		t.Fatalf("defaults changed without a flag or a variable: %+v", f)
 	}
 }
@@ -143,11 +136,19 @@ func TestCanonicalSurface_InitHelpMentionsCanonicalFlags(t *testing.T) {
 	help := string(buf[:n])
 
 	for _, flag := range []string{
-		"--so-pin", "--barrier-strategy", "--hostname", "--sans",
+		"--so-pin", "--barrier-strategy", "--admin-factor",
 	} {
 		// PrintDefaults uses single dash for go flag; we accept either.
 		if !strings.Contains(help, flag) && !strings.Contains(help, strings.TrimPrefix(flag, "-")) {
 			t.Errorf("help text missing canonical flag %s; help:\n%s", flag, help)
+		}
+	}
+	if !strings.Contains(help, "(mtls|fido2)") {
+		t.Errorf("help text does not list exactly the factors init can enroll; help:\n%s", help)
+	}
+	for _, gone := range []string{"hostname", "sans", "XKMS_HOSTNAME", "XKMS_SANS", "piv"} {
+		if strings.Contains(help, gone) {
+			t.Errorf("help text still mentions %s; help:\n%s", gone, help)
 		}
 	}
 }
