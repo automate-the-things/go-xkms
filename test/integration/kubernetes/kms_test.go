@@ -68,7 +68,7 @@ const kmsCheckFailed = "[-]kms-provider"
 // server restart, a key rotation and a move to a second key, and with the
 // plugin stopped the API server does not become ready.
 func TestKMSPlugin_APIServerAcceptance(t *testing.T) {
-	bin := buildPlugin(t)
+	bin := buildPlugin(t, "xkms-kubernetes-kms")
 	x := startAcceptanceXkmsd(t)
 	admin := x.client(t)
 
@@ -159,21 +159,26 @@ func TestKMSPlugin_APIServerAcceptance(t *testing.T) {
 	}
 }
 
-// buildPlugin builds cmd/xkms-kubernetes-kms with the kubernetes tag.
-func buildPlugin(t *testing.T) string {
+// buildPlugin builds the command cmd/<name> with the kubernetes tag.
+func buildPlugin(t *testing.T, name string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), name)
+	cmd := exec.Command("go", "build", "-tags", "kubernetes", "-o", bin, "./cmd/"+name)
+	cmd.Dir = moduleRoot(t)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build %s: %v\n%s", name, err, out)
+	}
+	return bin
+}
+
+// moduleRoot is the directory of this module's go.mod.
+func moduleRoot(t *testing.T) string {
 	t.Helper()
 	out, err := exec.Command("go", "env", "GOMOD").Output()
 	if err != nil {
 		t.Fatalf("go env GOMOD: %v", err)
 	}
-	root := filepath.Dir(strings.TrimSpace(string(out)))
-	bin := filepath.Join(t.TempDir(), "xkms-kubernetes-kms")
-	cmd := exec.Command("go", "build", "-tags", "kubernetes", "-o", bin, "./cmd/xkms-kubernetes-kms")
-	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build xkms-kubernetes-kms: %v\n%s", err, out)
-	}
-	return bin
+	return filepath.Dir(strings.TrimSpace(string(out)))
 }
 
 // socketDir is a directory the API server container sees at the same path:
@@ -327,7 +332,7 @@ func (x *acceptanceXkmsd) newKey(t *testing.T, c sdk.Client, name string) {
 	}
 }
 
-// pluginProcess is one running xkms-kubernetes-kms.
+// pluginProcess is one running plugin binary.
 type pluginProcess struct {
 	cmd     *exec.Cmd
 	logs    string
@@ -350,9 +355,19 @@ func (x *acceptanceXkmsd) startPlugin(t *testing.T, bin, socket, encryptKey stri
 		}
 	}
 	fmt.Fprintf(&b, "socket: %q\n", socket)
+	return runPlugin(t, bin, b.String(), socket, func(ctx context.Context) bool {
+		st, err := pluginStatus(ctx, socket)
+		return err == nil && st.Healthz == kmsplugin.Healthy
+	})
+}
+
+// runPlugin runs the plugin binary bin with one configuration file holding
+// settings and waits until its socket exists and healthy reports true.
+func runPlugin(t *testing.T, bin, settings, socket string, healthy func(context.Context) bool) *pluginProcess {
+	t.Helper()
 	dir := t.TempDir()
-	config := filepath.Join(dir, "xkms-kubernetes-kms.yaml")
-	if err := os.WriteFile(config, []byte(b.String()), 0o600); err != nil {
+	config := filepath.Join(dir, "plugin.yaml")
+	if err := os.WriteFile(config, []byte(settings), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	logs := filepath.Join(dir, "plugin.log")
@@ -388,9 +403,9 @@ func (x *acceptanceXkmsd) startPlugin(t *testing.T, bin, socket, encryptKey stri
 		}
 		if _, err := os.Stat(socket); err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			st, err := pluginStatus(ctx, socket)
+			ok := healthy(ctx)
 			cancel()
-			if err == nil && st.Healthz == kmsplugin.Healthy {
+			if ok {
 				return p
 			}
 		}
