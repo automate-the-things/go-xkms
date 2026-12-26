@@ -39,6 +39,9 @@ func (e ErrURISANNotIA5) Error() string {
 // errURISANNotAbsolute is wrapped when a pre-sign hook URI has no scheme.
 var errURISANNotAbsolute = errors.New("acme: uri san is not an absolute uri")
 
+// errURISANNil is returned when a pre-sign hook grants a nil URI.
+var errURISANNil = errors.New("acme: uri san is nil")
+
 // NewClusterNodeURISANHook returns an OrderPreSignHook that stamps a cluster
 // node's SPIFFE identity, spiffe://<trustDomain>/node/<raftAddr>, as a
 // uniformResourceIdentifier SubjectAltName in the IDevID issued through the
@@ -136,16 +139,27 @@ func parseURISAN(uri string) (*url.URL, error) {
 }
 
 // withURISANs returns sans with the names the pre-sign hooks granted added,
-// allocating it when it is nil and there is a name to add.
-func withURISANs(sans *ca.SubjectAlternativeNames, uris []*url.URL) *ca.SubjectAlternativeNames {
+// allocating it when it is nil and there is a name to add. It returns an error,
+// and leaves sans as it was, when a granted URI is nil or parseURISAN refuses
+// it: the CA would issue the certificate without that name.
+func withURISANs(sans *ca.SubjectAlternativeNames, uris []*url.URL) (*ca.SubjectAlternativeNames, error) {
+	if len(uris) == 0 {
+		return sans, nil
+	}
+	names := make([]string, 0, len(uris))
 	for _, uri := range uris {
 		if uri == nil {
-			continue
+			return nil, errURISANNil
 		}
-		if sans == nil {
-			sans = &ca.SubjectAlternativeNames{}
+		name := uri.String()
+		if _, err := parseURISAN(name); err != nil {
+			return nil, err
 		}
-		sans.URIs = append(sans.URIs, uri.String())
+		names = append(names, name)
 	}
-	return sans
+	if sans == nil {
+		sans = &ca.SubjectAlternativeNames{}
+	}
+	sans.URIs = append(sans.URIs, names...)
+	return sans, nil
 }

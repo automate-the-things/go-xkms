@@ -360,7 +360,9 @@ type OrderPreSignHookContext struct {
 	// names it grants, and the CA encodes them in the certificate's one
 	// subjectAltName extension beside the certificate's other names. On the
 	// TCG-CSR-IDEVID path the IDevID certificate carries them and the IAK
-	// certificate does not. It is empty when the first hook runs.
+	// certificate does not. It is empty when the first hook runs. A URI that
+	// is nil, not absolute or not an IA5String aborts finalization, as an
+	// error from the hook does.
 	URIs []*url.URL
 }
 
@@ -371,8 +373,9 @@ type OrderPreSignHookContext struct {
 // Returning a nil slice with a nil error is valid and adds no extension. A
 // hook adds a name through OrderPreSignHookContext.URIs, never as a
 // subjectAltName extension: a certificate that has otherNames, as every
-// TCG-CSR-IDEVID certificate does, is refused with a second one. All non-nil extension slices from registered hooks are appended
-// to the certificate's ExtraExtensions in registration order.
+// TCG-CSR-IDEVID certificate does, is refused with a second one. All non-nil
+// extension slices from registered hooks are appended to the certificate's
+// ExtraExtensions in registration order.
 //
 // A non-nil error causes the finalization request to fail with a server-error
 // ACME response; the order remains in the processing state and the certificate

@@ -476,6 +476,69 @@ func TestClusterMemberEnrollment_RefusesPreEncodedSAN(t *testing.T) {
 	require.Error(t, err)
 }
 
+// finalizeOrdinaryOrder finalizes a dns order whose lint admits URI names
+// through hook, and returns the response and the certificate, if one is issued.
+func finalizeOrdinaryOrder(t *testing.T, hook OrderPreSignHook) (*httptest.ResponseRecorder, *x509.Certificate) {
+	t.Helper()
+	hooks := NewOrderPreSignHookRegistry()
+	hooks.Register(hook)
+	var issued *x509.Certificate
+	finalized := NewOrderFinalizeHookRegistry()
+	finalized.Register(func(ctx *OrderFinalizeHookContext) error {
+		issued = ctx.Certificate
+		return nil
+	})
+	resp := finalizeIdentifierThroughCA(t, elliptic.P256(), &Params{
+		Lint:               linter.PrivatePKIConfig().Admit(linter.Identifiers{SVID: true}),
+		OrderPreSignHooks:  hooks,
+		OrderFinalizeHooks: finalized,
+	}, entities.ACMEIdentifier{Type: common.AuthzTypeDNS, Value: "example.com"})
+	return resp, issued
+}
+
+// assertRefusedBeforeSigning finalizes a member's TCG-CSR-IDEVID order and an
+// ordinary order through hook, and asserts that both stop at the hook's result.
+func assertRefusedBeforeSigning(t *testing.T, hook OrderPreSignHook, reason string) {
+	t.Helper()
+	_, _, _, err := enrollThroughHookAndCA(t, "10.0.0.1:8300", []string{common.ChallengeTypeEnroll01}, hook)
+	var problem *entities.Error
+	if assert.ErrorAs(t, err, &problem, "TCG-CSR-IDEVID order") {
+		assert.Contains(t, problem.Detail, "Pre-sign hook failed")
+		assert.Contains(t, problem.Detail, reason)
+	}
+
+	resp, issued := finalizeOrdinaryOrder(t, hook)
+	assert.Equal(t, http.StatusInternalServerError, resp.Code, "ordinary order")
+	assert.Contains(t, resp.Body.String(), "Pre-sign hook failed")
+	assert.Contains(t, resp.Body.String(), reason)
+	assert.Nil(t, issued)
+}
+
+// TestFinalize_RefusesAnUnusableHookURI verifies on both signing paths that a
+// URI no certificate can carry stops the order, even beside a usable one: the
+// CA would leave it out of the certificate without a word.
+func TestFinalize_RefusesAnUnusableHookURI(t *testing.T) {
+	usable := &url.URL{Scheme: "spiffe", Host: "xkms.cluster", Path: "/svc/example"}
+	for name, tt := range map[string]struct {
+		uri    *url.URL
+		reason string
+	}{
+		"nil":                 {nil, "nil"},
+		"empty":               {&url.URL{}, "absolute"},
+		"no scheme":           {&url.URL{Host: "xkms.cluster", Path: "/svc/example"}, "absolute"},
+		"query is not IA5":    {&url.URL{Scheme: "spiffe", Host: "xkms.cluster", RawQuery: "name=\u00fc"}, "IA5"},
+		"opaque is not IA5":   {&url.URL{Scheme: "urn", Opaque: "node:\u00fc"}, "IA5"},
+		"scheme is not a URI": {&url.URL{Scheme: "1x", Opaque: "node"}, "parse"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assertRefusedBeforeSigning(t, func(ctx *OrderPreSignHookContext) ([]pkix.Extension, error) {
+				ctx.URIs = append(ctx.URIs, usable, tt.uri)
+				return nil, nil
+			}, tt.reason)
+		})
+	}
+}
+
 // TestFinalize_HookURIOnAnOrdinaryOrder issues an ordinary order through a
 // hook that grants a URI: the certificate has it beside the CSR's own name in
 // one subjectAltName extension.

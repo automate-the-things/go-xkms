@@ -1288,6 +1288,9 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 				ValidatedChallenges: validated.types(),
 			}
 			extraExts, hookErr := s.preSignHooks.Execute(preSignCtx)
+			if hookErr == nil {
+				signOpts.SANS, hookErr = withURISANs(signOpts.SANS, preSignCtx.URIs)
+			}
 			if hookErr != nil {
 				s.logger.Warn("Pre-sign hook failed, aborting certificate issuance",
 					"error", hookErr,
@@ -1298,7 +1301,6 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			signOpts.ExtraExtensions = append(signOpts.ExtraExtensions, extraExts...)
-			signOpts.SANS = withURISANs(signOpts.SANS, preSignCtx.URIs)
 		}
 
 		// RFC 8555 §7.4: the Issuer checks the key with goodkey, reserves the
@@ -2055,11 +2057,13 @@ func (s *RestService) finalizeTCGCSR(
 			},
 		}
 		extraExts, hookErr := s.preSignHooks.Execute(preSignCtx)
+		if hookErr == nil {
+			tcgCSRRequest.SANS, hookErr = withURISANs(tcgCSRRequest.SANS, preSignCtx.URIs)
+		}
 		if hookErr != nil {
 			return "", time.Time{}, nil, nil, common.ServerInternal(fmt.Sprintf("Pre-sign hook failed: %v", hookErr))
 		}
 		tcgCSRRequest.ExtraExtensions = append(tcgCSRRequest.ExtraExtensions, extraExts...)
-		tcgCSRRequest.SANS = withURISANs(tcgCSRRequest.SANS, preSignCtx.URIs)
 	}
 
 	// Route issuance through the dedicated cluster intermediate when configured,
