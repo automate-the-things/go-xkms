@@ -11,6 +11,8 @@
 #
 # Callers must set, before use:
 #
+#   GO         the go command (vet_tree).
+#   TOOL       absolute path to the built analyzer (vet_tree).
 #   SYMTOOL    absolute path to a built scripts/secure-analyzer-symbol
 #              binary (symbol_for, for rule 2 and rule 3 findings).
 #   ALLOWLIST  absolute path to a tab-separated allowlist file
@@ -22,6 +24,19 @@
 # here that finds a problem increments it rather than exiting, so a caller
 # can keep sweeping after one bad finding and report a full tally at the
 # end -- the same behavior scripts/secure-analyzer.sh's own sweep has.
+
+# vet_tree runs the analyzer over the packages named by its arguments, in the
+# current directory.
+#
+# -trimpath=false overrides the Makefile's exported GOFLAGS (#2309). Under
+# -trimpath cmd/go leaves the package directory out of a result's cache key
+# but keeps the paths in the result, so a warm cache replays the diagnostics
+# with the paths of whichever checkout filled it: no allowlist entry matches
+# them, and symbol_for refuses to read them. The analyzer itself is still
+# built with -trimpath, so its binary, part of the same key, is shared.
+vet_tree() {
+	$GO vet -trimpath=false -vettool="$TOOL" "$@"
+}
 
 # rule_for classifies MSG ($1, a diagnostic's text after "file:line:col: ")
 # as a securecheck rule number, matching the Reportf messages of the pinned
