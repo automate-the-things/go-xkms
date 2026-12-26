@@ -73,10 +73,12 @@ func keyUseDecision(err error) (outcome, reason string, decided bool) {
 		// version it selects, as one naming an unusable version is.
 		return audit.OutcomeDeny, KeyUseReasonVersionUnavailable, true
 	case errors.As(err, &denied), errors.Is(err, ErrKeySensitive), errors.Is(err, backend.ErrKeyNotExportable),
-		errors.Is(err, backend.ErrAsymmetricKeyExportNotAllowed), errors.As(err, new(*rsaKeySizeRefusal)):
+		errors.Is(err, backend.ErrAsymmetricKeyExportNotAllowed), errors.As(err, new(*rsaKeySizeRefusal)),
+		isPolicyRefusal(err):
 		// A sensitive or non-exportable key's export, a plaintext export
-		// of an asymmetric key's private material, and a copy of an RSA
-		// key below the size floor, are refused by policy.
+		// of an asymmetric key's private material, a copy of an RSA key
+		// below the size floor, and a use the crypto policy refuses for
+		// its algorithm, are refused by policy.
 		return audit.OutcomeDeny, KeyUseReasonPolicyDenied, true
 	case errors.As(err, &limit):
 		return audit.OutcomeDeny, KeyUseReasonSafetyLimit, true
@@ -103,6 +105,15 @@ func (s *XKMSService) auditKeyUse(ctx context.Context, k *versionedKey, op keypo
 		// carries no identity and no local-caller mark is recorded under
 		// the unauthenticated subject, never with an empty actor.
 		actor = KeyUseUnauthenticatedSubject
+	}
+	// The event is stored under the key's tenant. audit.Emit takes the
+	// tenant of the context's identity, which is another one when a caller
+	// uses a system-owned key (a PIV slot's), so the event is emitted under
+	// a copy of the identity in the key's tenant. The caller stays its actor.
+	if id := auth.GetIdentity(ctx); id != nil {
+		owner := *id
+		owner.TenantID = tenant
+		ctx = auth.WithIdentity(ctx, &owner)
 	}
 	return audit.Emit(ctx, sink, &audit.Event{
 		Timestamp:  time.Now().UTC(),

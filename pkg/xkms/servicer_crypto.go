@@ -335,7 +335,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	}
 	judged, err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0})
 	if err != nil {
-		return nil, err
+		return nil, s.refuseSign(ctx, k, err)
 	}
 	if judged.hash != "" {
 		chosen := *req
@@ -348,7 +348,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	// before its use is counted), and once more after: the version that
 	// signs is the one checked last.
 	if err := checkSignPins(req, k); err != nil {
-		return nil, err
+		return nil, s.refuseSign(ctx, k, err)
 	}
 	// A pinned scheme is checked on the signer that will sign, before the
 	// use is counted: a backend that resolves its key again for the signer
@@ -366,7 +366,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	} else if req.SignatureAlgorithm != "" {
 		cur, err := k.current()
 		if err != nil {
-			return nil, err
+			return nil, s.refuseSign(ctx, k, err)
 		}
 		if signer, err = pinnedSigner(ctx, k.backend, cur.attrs, req); err != nil {
 			return nil, err
@@ -403,6 +403,22 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	}
 	resp.KeyVersion = cur.number
 	return resp, nil
+}
+
+// refuseSign returns the error a Sign call refused before admission fails
+// with. A missing or unusable version is a key-use denial: the refusal goes
+// through admission, which audits it, with a check that returns cause, so
+// the use is refused even when a rotation has made a version usable since.
+// Admission may refuse the use for a reason of its own, which it audits and
+// this returns. Any other cause is returned as it is, with no event.
+func (s *XKMSService) refuseSign(ctx context.Context, k *versionedKey, cause error) error {
+	if _, reason, _ := keyUseDecision(cause); reason != KeyUseReasonVersionUnavailable {
+		return cause
+	}
+	if err := s.admitKeyChecked(ctx, k, keypolicy.OpSign, func(*versionedKey) error { return cause }); err != nil {
+		return err
+	}
+	return cause
 }
 
 // testHookSignBeforeAdmit, when set by a test, runs in Sign between the
@@ -858,14 +874,18 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 		return nil, err
 	}
 	// The audit event names the version that verified the signature; a
-	// signature no version verifies records every version tried.
+	// signature no version verifies records every version tried. A named
+	// version is judged again inside the decision, so one the policies
+	// refuse by then is an audited denial that charges no use.
 	var refused error
-	err = s.admitKeyRun(ctx, k, keypolicy.OpVerify, keyUse{requested: req.KeyVersion, trial: true}, func() (string, error) {
+	use := keyUse{requested: req.KeyVersion, trial: true, check: func(keyVersion) error { return s.verifyRefusal(ctx, k, req) }}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpVerify, use, func() (string, error) {
 		versions, err := k.trialVersions(req.KeyVersion)
 		if err != nil {
 			return "", err
 		}
 		var first *transport.VerifyResponse
+		var checked []uint32
 		for _, v := range versions {
 			// Each version is judged by the public key it verifies with. A
 			// version the policies refuse is not tried, so a signature by a
@@ -873,22 +893,23 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 			// refusal only when no version is permitted.
 			pubKey, err := verificationKey(ctx, k.backend, v.attrs)
 			if err != nil {
-				return "", err
+				return keyVersionList(checked...), err
 			}
 			for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
 				tried := withVerifyHash(req, hash)
 				if err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
 					if !isPolicyRefusal(err) {
-						return "", err
+						return keyVersionList(checked...), err
 					}
 					if refused == nil {
 						refused = err
 					}
 					continue
 				}
+				checked = append(checked, v.number)
 				result, err := verifyWith(k.backend, v.attrs, pubKey, tried)
 				if err != nil {
-					return "", err
+					return keyVersionList(checked...), err
 				}
 				if result.Valid {
 					result.KeyVersion = v.number
@@ -904,8 +925,12 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 				}
 			}
 		}
+		if len(checked) == 0 && refused != nil {
+			// The policies refused every version: nothing was tried.
+			return "", refused
+		}
 		resp = first
-		return "", nil
+		return keyVersionList(checked...), nil
 	})
 	if err != nil {
 		return nil, err
@@ -1429,8 +1454,12 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 	// enabled version; that version is resolved inside the decision, so a
 	// key with several enabled versions is an audited denial.
 	authenticated := decryptionAuthenticated(k.representative(), req)
-	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: authenticated, single: !authenticated}, func() (string, error) {
-		opened, err := decryptVersioned(ctx, k, req, s.permitDecryptVersion(ctx, req.Mode))
+	// The one version of a call that is no trial is judged inside the
+	// decision: a refused one is an audited denial that charges no use.
+	permit := s.permitDecryptVersion(ctx, req.Mode)
+	use := keyUse{requested: req.KeyVersion, trial: authenticated, single: !authenticated, check: permit}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, use, func() (string, error) {
+		opened, err := decryptVersioned(ctx, k, req, permit)
 		if err != nil {
 			return "", err
 		}

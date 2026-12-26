@@ -180,7 +180,7 @@ drive is a separate, already-covered surface (`OpSOPINChanged` etc. in
 
 Every key-use decision in `pkg/xkms`, allow or deny, including keys with no
 policy record, writes one event through `auditKeyUse`
-(`pkg/xkms/key_use_audit.go:89`), under the key's tenant:
+(`pkg/xkms/key_use_audit.go:93`), under the key's tenant:
 
 - `Action` `key_use`, `Resource` `keys`, `ResourceID` the key ID, `Subject`
   the authenticated principal (the local-service subject for an in-process
