@@ -274,7 +274,7 @@ func setupServiceWithTenantFactory(t *testing.T, tenantDAO *mockTenantDAOSimple)
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
 
-	factory, err := objstore.NewFactoryFromKVStore(kv)
+	factory, err := objstore.NewFactoryFromKVStore(kv, withTestBindingKeys(t))
 	require.NoError(t, err)
 
 	tenantAwareFactory := &mockTenantAwareFactorySimple{
@@ -629,7 +629,7 @@ func TestNewAccountHandler_DAOErrorSimple(t *testing.T) {
 
 	kv, _ := kvadapter.New(xkmsstorage.NewMemory())
 
-	factory, _ := objstore.NewFactoryFromKVStore(kv)
+	factory, _ := objstore.NewFactoryFromKVStore(kv, withTestBindingKeys(t))
 	failingFactory := &failingAccountDAOFactorySimple{Factory: factory}
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))

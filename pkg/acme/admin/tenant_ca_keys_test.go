@@ -52,7 +52,7 @@ func newTenantCARestartFixture(t *testing.T) *tenantCARestartFixture {
 	t.Helper()
 	kv, err := kvadapter.New(storage.NewMemory())
 	require.NoError(t, err)
-	factory, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv)
+	factory, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv, withTestBindingKeys(t))
 	require.NoError(t, err)
 	return &tenantCARestartFixture{
 		keyStorage:  storage.New(),

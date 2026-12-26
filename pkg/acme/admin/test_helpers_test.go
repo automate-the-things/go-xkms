@@ -322,7 +322,7 @@ func newFirstBootTenantAwareTestService(t *testing.T) (*TenantAwareAdminService,
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
 
-	factory, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv)
+	factory, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv, withTestBindingKeys(t))
 	require.NoError(t, err)
 
 	node, err := testutil.NewFirstBootNode(t)
@@ -339,7 +339,7 @@ func newTenantAwareTestService(t *testing.T) *TenantAwareAdminService {
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
 
-	factory, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv)
+	factory, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv, withTestBindingKeys(t))
 	require.NoError(t, err)
 
 	logger := slog.Default()

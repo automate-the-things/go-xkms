@@ -45,7 +45,7 @@ func setupTestServiceWithFailedValidationLimiter(t *testing.T, limiter *server.T
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
 
-	factory, err := objstore.NewFactoryFromKVStore(kv)
+	factory, err := objstore.NewFactoryFromKVStore(kv, withTestBindingKeys(t))
 	require.NoError(t, err)
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError}))

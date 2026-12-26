@@ -39,21 +39,21 @@ type TenantAwareFactory struct {
 
 // NewTenantAwareFactory creates a TenantAwareFactory over daos, typically the
 // server datastore's DAOFactory (pkg/datastore).
-func NewTenantAwareFactory(daos *qrdbsdk.DAOFactory) (*TenantAwareFactory, error) {
+func NewTenantAwareFactory(daos *qrdbsdk.DAOFactory, opts ...Option) (*TenantAwareFactory, error) {
 	if daos == nil {
 		return nil, errNilDAOFactory()
 	}
-	return &TenantAwareFactory{Factory: Factory{daos: daos}}, nil
+	return &TenantAwareFactory{Factory: newFactory(daos, opts)}, nil
 }
 
 // NewTenantAwareFactoryFromKVStore creates a TenantAwareFactory over a DAO
 // factory serving kv as its default database, for a caller that holds a bare
 // go-qrdb KVStore rather than a datastore.
-func NewTenantAwareFactoryFromKVStore(kv qrdbsdk.KVStore) (*TenantAwareFactory, error) {
+func NewTenantAwareFactoryFromKVStore(kv qrdbsdk.KVStore, opts ...Option) (*TenantAwareFactory, error) {
 	if kv == nil {
 		return nil, errNilKVStore()
 	}
-	return NewTenantAwareFactory(daoFactoryOver(kv))
+	return NewTenantAwareFactory(daoFactoryOver(kv), opts...)
 }
 
 // TenantDAO returns a GenericDAO for managing tenants.
@@ -86,6 +86,8 @@ func (f *TenantAwareFactory) ForTenant(tenantID string) (storage.Factory, error)
 	return &tenantScopedFactory{
 		daos:     daoFactoryOver(newPrefixedKVStore(base, prefix)),
 		tenantID: tenantID,
+
+		bindingKeys: f.bindingKeys,
 	}, nil
 }
 
@@ -98,6 +100,8 @@ func (f *TenantAwareFactory) GetTenantID() string {
 type tenantScopedFactory struct {
 	daos     *qrdbsdk.DAOFactory
 	tenantID string
+
+	bindingKeys BindingKeySealer
 }
 
 // AccountDAO returns a tenant-scoped GenericDAO for ACME accounts.
@@ -156,8 +160,7 @@ func (f *tenantScopedFactory) NonceDAO() (qrdbsdk.GenericDAO[*entities.ACMENonce
 
 // ExternalAccountBindingDAO returns a tenant-scoped GenericDAO for external account bindings.
 func (f *tenantScopedFactory) ExternalAccountBindingDAO() (qrdbsdk.GenericDAO[*entities.ExternalAccountBinding], error) {
-	return dao.New(f.daos, "", "eab",
-		func() *entities.ExternalAccountBinding { return &entities.ExternalAccountBinding{} })
+	return newBindingDAO(f.daos, "eab", f.bindingKeys)
 }
 
 // prefixedKVStore wraps a KVStore and prefixes all keys with a namespace.

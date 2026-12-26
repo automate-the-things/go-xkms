@@ -181,7 +181,7 @@ func newServiceWith(t *testing.T, tweak func(*Params)) *RestService {
 	t.Helper()
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
-	factory, err := objstore.NewFactoryFromKVStore(kv)
+	factory, err := objstore.NewFactoryFromKVStore(kv, withTestBindingKeys(t))
 	require.NoError(t, err)
 	params := &Params{
 		BaseRESTURI:    "https://acme.test.example.com",

@@ -181,7 +181,7 @@ func setupTestService90(t *testing.T) (*RestService, string, func()) {
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
 
-	factory, err := objstore.NewFactoryFromKVStore(kv)
+	factory, err := objstore.NewFactoryFromKVStore(kv, withTestBindingKeys(t))
 	require.NoError(t, err)
 
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{

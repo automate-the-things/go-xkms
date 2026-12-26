@@ -44,6 +44,13 @@ type Factory interface {
 	ExternalAccountBindingDAO() (qrdbsdk.GenericDAO[*entities.ExternalAccountBinding], error)
 }
 
+// BindingKeyOpener is implemented by an external account binding DAO whose
+// records hold the MAC key encrypted. OpenMACKey returns the base64url MAC key
+// of a binding the DAO read; only the check of a binding's MAC calls it.
+type BindingKeyOpener interface {
+	OpenMACKey(binding *entities.ExternalAccountBinding) (string, error)
+}
+
 // TenantAwareFactory extends Factory with tenant-scoped DAO creation.
 // In multi-tenant deployments, DAOs created by this factory operate within
 // a specific tenant's data namespace.
