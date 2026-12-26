@@ -26,12 +26,22 @@ import (
 	"encoding/asn1"
 	"encoding/pem"
 	"errors"
+	"fmt"
+	"log"
+	"log/slog"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/quic"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/unix"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // Note: mockClient and newMockClient are defined in crypto_test.go
@@ -213,42 +223,269 @@ func TestInitialize(t *testing.T) {
 		assert.Equal(t, CKR_OK, rv)
 		assert.True(t, m.IsInitialized())
 		assert.Equal(t, cfg.Target, m.config.Target)
-		require.NoError(t, m.LastInitError())
 
 		m.Finalize()
 	})
 
-	t.Run("records why it refused, and clears it on success", func(t *testing.T) {
+	t.Run("logs why it refused, and nothing on success", func(t *testing.T) {
 		// Nothing listens on the socket, which is how a sealed or stopped
 		// xkmsd looks to the module.
 		cfg := DefaultConfig()
 		cfg.Target = "unix://" + filepath.Join(t.TempDir(), "xkms.sock")
 		cfg.Timeout = 2 * time.Second
+
+		captured := captureRefusals(t)
 		m, err := New()
 		require.NoError(t, err)
-
 		require.Equal(t, CKR_DEVICE_ERROR, m.Initialize(cfg))
 		assert.False(t, m.IsInitialized())
-		var initErr *InitError
-		require.ErrorAs(t, m.LastInitError(), &initErr)
-		assert.Contains(t, initErr.Error(), cfg.Target)
-		assert.Contains(t, initErr.Error(), "is its barrier unsealed?")
-		require.Error(t, errors.Unwrap(initErr))
+		require.Len(t, captured.refusals, 1)
+		refusal := captured.refusals[0]
+		assert.Contains(t, refusal.Error(), "pkcs11: cannot initialize the module: connect to xkmsd at "+cfg.Target)
+		assert.Contains(t, refusal.Error(), "is its barrier unsealed?")
+		require.ErrorIs(t, refusal, unix.ErrConnectionFailed)
 
 		m.client = createTestModule(t).client
 		require.Equal(t, CKR_OK, m.Initialize(cfg))
-		require.NoError(t, m.LastInitError())
+		require.Equal(t, CKR_CRYPTOKI_ALREADY_INITIALIZED, m.Initialize(cfg))
+		assert.Len(t, captured.refusals, 1, "a success and a repeated call are not refusals")
 		m.Finalize()
 	})
 
-	t.Run("records an invalid configuration", func(t *testing.T) {
-		m, err := New()
-		require.NoError(t, err)
+	t.Run("logs an invalid configuration", func(t *testing.T) {
 		cfg := DefaultConfig()
 		cfg.Target = "xkms.example.com:9443" // no TLS
+		require.ErrorIs(t, initRefusal(t, cfg, CKR_GENERAL_ERROR).refusals[0], ErrInsecureRemoteTarget)
+	})
+}
 
-		require.Equal(t, CKR_GENERAL_ERROR, m.Initialize(cfg))
-		require.ErrorIs(t, m.LastInitError(), ErrInsecureRemoteTarget)
+// refusalLog is a slog.Handler that keeps every record as the error it
+// reports: "<operation>: <cause>". It is also the log package's output, so what
+// other packages write there is captured without counting as a refusal.
+type refusalLog struct {
+	mu       sync.Mutex
+	refusals []error
+	others   []error
+}
+
+func (l *refusalLog) Enabled(context.Context, slog.Level) bool { return true }
+func (l *refusalLog) WithAttrs([]slog.Attr) slog.Handler       { return l }
+func (l *refusalLog) WithGroup(string) slog.Handler            { return l }
+
+func (l *refusalLog) Handle(_ context.Context, record slog.Record) error {
+	refusal := &errs.Wrapped{Msg: record.Message, Err: errors.New("no error logged")}
+	record.Attrs(func(attr slog.Attr) bool {
+		switch attr.Key {
+		case "operation":
+			refusal.Msg += ": " + attr.Value.String()
+		case "error":
+			if cause, ok := attr.Value.Any().(error); ok {
+				refusal.Err = cause
+			}
+		}
+		return true
+	})
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.refusals = append(l.refusals, refusal)
+	return nil
+}
+
+// Write keeps a line of the log package.
+func (l *refusalLog) Write(line []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.others = append(l.others, errors.New(string(line)))
+	return len(line), nil
+}
+
+// text returns all that was captured, the lines of the log package included.
+func (l *refusalLog) text() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return fmt.Sprint(l.refusals, l.others)
+}
+
+// captureRefusals makes a refusalLog the default logger, and the output of the
+// log package, until the test ends.
+// The default logger is shared, so the test must not run in parallel.
+func captureRefusals(t *testing.T) *refusalLog {
+	t.Helper()
+	captured := &refusalLog{}
+	logger, out, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(captured))
+	// slog.SetDefault makes the log package write slog records, which would
+	// count as refusals.
+	log.SetOutput(captured)
+	t.Cleanup(func() {
+		slog.SetDefault(logger)
+		log.SetOutput(out)
+		log.SetFlags(flags)
+	})
+	return captured
+}
+
+// initRefusal initializes a new module with cfg, requires that it refuses with
+// want and logs that once, and returns what was logged meanwhile.
+func initRefusal(t *testing.T, cfg *Config, want CK_RV) *refusalLog {
+	t.Helper()
+	captured := captureRefusals(t)
+	m, err := New()
+	require.NoError(t, err)
+	require.Equal(t, want, m.Initialize(cfg))
+	assert.False(t, m.IsInitialized())
+	require.Len(t, captured.refusals, 1)
+	require.Contains(t, captured.refusals[0].Error(), "pkcs11: cannot initialize the module: ")
+	require.Equal(t, 1, strings.Count(captured.text(), "pkcs11: cannot initialize the module"))
+	return captured
+}
+
+// TestCaptureRefusals_KeepsLogPackageLinesApart: a line another package writes
+// through the log package is captured, and is not one of the refusals.
+func TestCaptureRefusals_KeepsLogPackageLinesApart(t *testing.T) {
+	const line = "another package dialed alice@kms.example"
+	cfg := DefaultConfig()
+	cfg.Target = "kms.example:9443" // no TLS
+	m, err := New()
+	require.NoError(t, err)
+
+	captured := captureRefusals(t)
+	log.Print(line)
+	require.Equal(t, CKR_GENERAL_ERROR, m.Initialize(cfg))
+	require.Len(t, captured.refusals, 1)
+	require.ErrorIs(t, captured.refusals[0], ErrInsecureRemoteTarget)
+	assert.Contains(t, captured.text(), line)
+	assert.Contains(t, captured.text(), captured.refusals[0].Error())
+
+	require.Equal(t, CKR_GENERAL_ERROR, m.Initialize(cfg))
+	assert.Len(t, captured.refusals, 2, "a refusal that is logged again is counted again")
+}
+
+// TestInitialize_ConcurrentRefusalsLogTheirOwnCause: calls that race on one
+// module and are refused for two different reasons log one line each, with the
+// operation and the cause of that call.
+func TestInitialize_ConcurrentRefusalsLogTheirOwnCause(t *testing.T) {
+	const callsPerCause = 8
+	captured := captureRefusals(t)
+	m, err := New()
+	require.NoError(t, err)
+
+	type call struct {
+		cfg       *Config
+		rv        CK_RV
+		cause     error
+		operation string
+	}
+	// Each call has a host of its own, by which its line is found.
+	calls := make([]call, 0, 2*callsPerCause)
+	for i := range callsPerCause {
+		insecure := DefaultConfig()
+		insecure.Target = fmt.Sprintf("insecure-%d.example:9443", i) // no TLS
+		calls = append(calls, call{insecure, CKR_GENERAL_ERROR, ErrInsecureRemoteTarget, "validate the module configuration"})
+
+		uninjected := DefaultConfig()
+		uninjected.Target = fmt.Sprintf("rest://uninjected-%d.example:9443", i)
+		uninjected.TLS.Enabled = true
+		calls = append(calls, call{uninjected, CKR_DEVICE_ERROR, ErrRESTClientMustBeInjected, "create the client for " + uninjected.Target})
+	}
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, c := range calls {
+		wg.Go(func() {
+			<-start
+			assert.Equal(t, c.rv, m.Initialize(c.cfg))
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	require.Len(t, captured.refusals, len(calls))
+	for _, c := range calls {
+		var own []error
+		for _, refusal := range captured.refusals {
+			if strings.Contains(refusal.Error(), c.cfg.Target) {
+				own = append(own, refusal)
+			}
+		}
+		require.Len(t, own, 1, "lines that name %s", c.cfg.Target)
+		require.ErrorIs(t, own[0], c.cause)
+		assert.Contains(t, own[0].Error(), c.operation)
+	}
+}
+
+// TestInitialize_RefusalHidesTargetCredentials: the refusal goes to the log, so
+// it names the host of the target and none of its credentials.
+func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
+	tests := []struct {
+		name          string
+		target        string
+		tls           bool
+		allowInsecure bool
+		rv            CK_RV
+		cause         error
+		host          string
+	}{
+		{
+			name: "mcp", target: "mcp://alice:secret@kms.example:9444?key=opened",
+			rv: CKR_GENERAL_ERROR, cause: ErrMCPTargetNotSupported, host: "kms.example:9444",
+		},
+		{
+			name: "rest without TLS", target: "rest://alice@kms.example:9444?key=opened",
+			rv: CKR_GENERAL_ERROR, cause: ErrInsecureRemoteTarget, host: "kms.example:9444",
+		},
+		{
+			name: "rest without an injected client", target: "rest://alice@kms.example:9444?key=opened", tls: true,
+			rv: CKR_DEVICE_ERROR, cause: ErrRESTClientMustBeInjected, host: "kms.example:9444",
+		},
+		{
+			name: "dns without TLS", target: "dns:///alice:secret@kms.example:9444?key=opened",
+			rv: CKR_GENERAL_ERROR, cause: ErrInsecureRemoteTarget, host: "kms.example:9444",
+		},
+		{
+			name: "dns, connect", target: "dns:///alice:secret@127.0.0.1:1?key=opened", allowInsecure: true,
+			rv: CKR_DEVICE_ERROR, cause: grpc.ErrConnectionFailed, host: "127.0.0.1:1",
+		},
+		{
+			name: "no scheme, without TLS", target: "alice@kms.example:9444",
+			rv: CKR_GENERAL_ERROR, cause: ErrInsecureRemoteTarget, host: "kms.example:9444",
+		},
+		{
+			name: "no scheme, connect", target: "alice@127.0.0.1:1", allowInsecure: true,
+			rv: CKR_DEVICE_ERROR, cause: grpc.ErrConnectionFailed, host: "127.0.0.1:1",
+		},
+		{
+			name: "quic, nothing listens", target: "quic://alice@127.0.0.1:1?key=opened", tls: true,
+			rv: CKR_DEVICE_ERROR, cause: quic.ErrConnectionFailed, host: "127.0.0.1:1",
+		},
+		{
+			name: "quic, unclear where the credentials end", target: "quic://alice@corp.example:secret", tls: true,
+			rv: CKR_DEVICE_ERROR, cause: quic.ErrConnectionFailed, host: "connect to xkmsd at quic:// (",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := DefaultConfig()
+			cfg.Target = tt.target
+			cfg.TLS.Enabled = tt.tls
+			cfg.AllowInsecureTransport = tt.allowInsecure
+			cfg.Timeout = time.Second
+
+			captured := initRefusal(t, cfg, tt.rv)
+			require.ErrorIs(t, captured.refusals[0], tt.cause)
+			assert.Contains(t, captured.refusals[0].Error(), tt.host)
+			for _, hidden := range []string{"alice", "secret", "opened", "corp.example"} {
+				assert.NotContains(t, captured.text(), hidden)
+			}
+			assert.Equal(t, tt.target, cfg.Target, "the module dials the target as configured")
+		})
+	}
+
+	t.Run("a unix target keeps its path", func(t *testing.T) {
+		cfg := DefaultConfig()
+		cfg.Target = "unix://" + filepath.Join(t.TempDir(), "a@b?c#d.sock")
+		cfg.Timeout = time.Second
+		assert.Contains(t, initRefusal(t, cfg, CKR_DEVICE_ERROR).refusals[0].Error(), cfg.Target)
 	})
 }
 
