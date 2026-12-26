@@ -601,9 +601,6 @@ func requireCorePKCS11Refusal(t *testing.T, bin, cfg, dir, what string) {
 	}
 }
 
-// TestCoreProfile_ChildEnvDropsXKMS proves the init and daemon child
-// processes inherit no XKMS_* variable that could redirect the datastore or
-// the config away from the test's temporary directory.
 // TestCoreProfile_LimitToldFromFailure proves that a wait which reached its
 // limit says so with its length, and that a process which failed by itself,
 // also by a signal, is never reported as a reached limit (#4100).
@@ -688,6 +685,9 @@ func TestCoreProfile_LimitToldFromFailure(t *testing.T) {
 	})
 }
 
+// TestCoreProfile_ChildEnvDropsXKMS proves the init and daemon child
+// processes inherit no XKMS_* variable that could redirect the datastore or
+// the config away from the test's temporary directory.
 func TestCoreProfile_ChildEnvDropsXKMS(t *testing.T) {
 	outside := t.TempDir()
 	t.Setenv("XKMS_DATASTORE_PATH", outside)
