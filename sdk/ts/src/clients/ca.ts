@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import type {
   EnrollDeviceRequest,
   EnrollDeviceResponse,
@@ -72,7 +72,7 @@ export class CaClient {
 
   /** GET /api/v1/ca/revoked/{serial} */
   isRevoked(serial: string): Promise<IsRevokedResponse> {
-    return this.http.request('GET', `${BASE}/revoked/${encodeURIComponent(serial)}`);
+    return this.http.request('GET', `${BASE}/revoked/${encodePathSegment(serial)}`);
   }
 
   /** POST /api/v1/ca/tcg/ak */

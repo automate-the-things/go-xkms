@@ -188,7 +188,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	// Connect to the server
 	conn, err := grpc.NewClient(t.config.Address, opts...)
 	if err != nil {
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
 	t.conn = conn
@@ -200,7 +200,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 		if closeErr := t.conn.Close(); closeErr != nil {
 			log.Printf("failed to close gRPC connection after health check failure: %v", closeErr)
 		}
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
 	t.connected = true

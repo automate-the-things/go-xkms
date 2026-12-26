@@ -48,7 +48,6 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	grpctransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
-	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
 
@@ -352,9 +351,9 @@ func (t *Transport) Connect(ctx context.Context) error {
 
 	if _, healthErr := t.Health(ctx); healthErr != nil {
 		if closeErr := t.core.Close(); closeErr != nil {
-			return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("health check failed: %v (close error: %v)", healthErr, closeErr)}
+			return fmt.Errorf("%w: health check failed: %w (close error: %w)", ErrConnectionFailed, healthErr, closeErr)
 		}
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("health check failed: %v", healthErr)}
+		return fmt.Errorf("%w: health check failed: %w", ErrConnectionFailed, healthErr)
 	}
 	return nil
 }
