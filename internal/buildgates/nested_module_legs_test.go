@@ -45,6 +45,8 @@ type nestedModuleJobSpec struct {
 		} `yaml:"matrix"`
 	} `yaml:"strategy"`
 	Steps []struct {
+		ID              string            `yaml:"id"`
+		Uses            string            `yaml:"uses"`
 		If              string            `yaml:"if"`
 		Env             map[string]string `yaml:"env"`
 		Run             string            `yaml:"run"`
@@ -295,7 +297,11 @@ func TestNestedModuleLegsAreEachRequired(t *testing.T) {
 		t.Errorf("%s sets continue-on-error, so a failing leg would not fail the gate", nestedModuleJob)
 	}
 	for _, step := range spec.Steps {
-		if step.ContinueOnError != nil {
+		// v1.86.3: the two tries of the toolchain image download may fail (the
+		// job then pulls the image from the registry); they run no suite.
+		download := strings.HasPrefix(step.Uses, "actions/download-artifact@") && step.Run == "" &&
+			(step.ID == "dl_toolchain" || step.ID == "dl_toolchain_retry")
+		if step.ContinueOnError != nil && !download {
 			t.Errorf("a %s step sets continue-on-error: %q", nestedModuleJob, step.Run)
 		}
 	}
