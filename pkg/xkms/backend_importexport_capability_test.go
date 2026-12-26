@@ -393,7 +393,7 @@ func setupExportOnlyService(t *testing.T) *XKMSService {
 // import) against the named service and returns ImportKey's error.
 func runImportOnlyCeremony(t *testing.T, svc *XKMSService, keyID string, material []byte) error {
 	t.Helper()
-	ctx := context.Background()
+	ctx := systemCtx()
 	const wrapAlg = "RSAES_OAEP_SHA_256"
 
 	params, err := svc.GetImportParameters(ctx, &transport.GetImportParametersRequest{
@@ -435,7 +435,7 @@ func runImportOnlyCeremony(t *testing.T, svc *XKMSService, keyID string, materia
 // "import/export" refusal.
 func TestXKMSService_ImportOnlyBackend_ImportsThroughTheService(t *testing.T) {
 	svc, _ := setupImportOnlyService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	material := make([]byte, 32)
 	_, err := rand.Read(material)
@@ -463,7 +463,7 @@ func TestXKMSService_ImportOnlyBackend_ImportsThroughTheService(t *testing.T) {
 // mirror of TestXKMSService_ImportOnlyBackend_ImportsThroughTheService.
 func TestXKMSService_ExportOnlyBackend_ExportsThroughTheService(t *testing.T) {
 	svc := setupExportOnlyService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.ExportKey(ctx, &transport.ExportKeyRequest{
 		Backend:   "export-only",
@@ -498,7 +498,7 @@ func TestXKMSService_ExportOnlyBackend_ExportsThroughTheService(t *testing.T) {
 // XKMSService methods.
 func TestXKMSService_EmbeddedAPI_ImportOnlyBackend(t *testing.T) {
 	setupImportOnlyService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	attrs := &types.KeyAttributes{CN: "embedded-key", StoreType: types.StoreAWSKMS, SymmetricAlgorithm: types.SymmetricAES256GCM}
 	params, err := GetImportParameters(ctx, "import-only", attrs, backend.WrappingAlgorithmRSAES_OAEP_SHA_256)
@@ -522,7 +522,7 @@ func TestXKMSService_EmbeddedAPI_ImportOnlyBackend(t *testing.T) {
 // mirror.
 func TestXKMSService_EmbeddedAPI_ExportOnlyBackend(t *testing.T) {
 	setupExportOnlyService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	wrapped, err := ExportKey(ctx, "export-me", backend.WrappingAlgorithmRSAES_OAEP_SHA_256)
 	require.NoError(t, err)
@@ -543,7 +543,7 @@ func TestXKMSService_EmbeddedAPI_ExportOnlyBackend(t *testing.T) {
 // never will implement Export* -- would have had its working import half
 // blocked too.
 func TestTenantScopedBackend_PreservesImportOnlyHalf(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	provider := newImportOnlyKeyProvider(t)
 	ks := newProviderBackedKeyStore(provider, types.StoreAWSKMS)
 	scoped := NewTenantScopedBackend(ks, "acme")
@@ -578,7 +578,7 @@ func TestTenantScopedBackend_PreservesImportOnlyHalf(t *testing.T) {
 // TestTenantScopedBackend_PreservesExportOnlyHalf is the export mirror of
 // TestTenantScopedBackend_PreservesImportOnlyHalf.
 func TestTenantScopedBackend_PreservesExportOnlyHalf(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	ks := newProviderBackedKeyStore(newExportOnlyKeyProvider(), types.StoreSoftware)
 	scoped := NewTenantScopedBackend(ks, "acme")
 
@@ -598,7 +598,7 @@ func TestTenantScopedBackend_PreservesExportOnlyHalf(t *testing.T) {
 // import-only backend, where the pre-fix union-based resolution would have
 // refused it because the backend cannot export.
 func TestBackendPIVKeyGenerator_ImportPIVKey_ImportOnlyBackendSucceeds(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	provider := newImportOnlyKeyProvider(t)
 	ks := newProviderBackedKeyStore(provider, types.StoreAWSKMS)
 

@@ -15,7 +15,6 @@ package mcp
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,7 +77,7 @@ var listKeysParams = json.RawMessage(`{"backend":"mock"}`)
 // log carries the marker with the method, tool and request ID.
 func TestInvokeMethod_InternalErrorWithheldAndLogged(t *testing.T) {
 	server, logs := newScrubMCPServer(t, errScrubMarker)
-	ctx := correlation.WithCorrelationID(context.Background(), "req-1118")
+	ctx := correlation.WithCorrelationID(systemCallerCtx(), "req-1118")
 
 	_, err := server.InvokeMethod(ctx, "xkms.listKeys", listKeysParams)
 	require.Error(t, err)
@@ -103,7 +102,7 @@ func TestInvokeMethod_InternalErrorWithheldAndLogged(t *testing.T) {
 func TestInvokeMethod_ClientFaultKeepsMessage(t *testing.T) {
 	server, logs := newScrubMCPServer(t, fmt.Errorf("key signing-key: %w", xkms.ErrKeyNotFound))
 
-	_, err := server.InvokeMethod(context.Background(), "xkms.listKeys", listKeysParams)
+	_, err := server.InvokeMethod(systemCallerCtx(), "xkms.listKeys", listKeysParams)
 	require.Error(t, err)
 
 	code, message := ClientError(err)
@@ -203,7 +202,7 @@ func TestLogWithheldError_NilLoggerUsesDefault(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
-	(&Server{}).logWithheldError(context.Background(), "xkms.listKeys", errScrubMarker)
+	(&Server{}).logWithheldError(systemCallerCtx(), "xkms.listKeys", errScrubMarker)
 
 	assert.Contains(t, logs.String(), scrubMarker)
 	assert.Contains(t, logs.String(), "method=xkms.listKeys")

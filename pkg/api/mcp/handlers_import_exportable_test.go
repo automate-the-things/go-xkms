@@ -4,7 +4,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -18,7 +17,7 @@ func mcpExportMaterial(t *testing.T, server *Server, keyID string) (*transport.E
 	t.Helper()
 	paramsJSON, err := json.Marshal(&transport.ExportKeyMaterialRequest{KeyID: keyID, Backend: "software"})
 	require.NoError(t, err)
-	result, err := server.handleExportKeyMaterial(context.Background(),
+	result, err := server.handleExportKeyMaterial(systemCallerCtx(),
 		&JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.exportKeyMaterial", Params: paramsJSON, ID: 1})
 	if err != nil {
 		return nil, err

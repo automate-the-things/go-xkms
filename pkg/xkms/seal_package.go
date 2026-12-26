@@ -68,6 +68,14 @@ func packageSealTenant(ctx context.Context, attrs *types.KeyAttributes) (string,
 		}
 		requested = attrs.TenantID
 	}
+	if auth.GetIdentity(ctx) == nil {
+		// A package-level call with no identity is the in-process system
+		// tenant's; the service verbs refuse it.
+		if !scope.IsSystem(requested) {
+			return "", refuseTenant(ctx, "Seal", requested)
+		}
+		return "", nil
+	}
 	return ownTenant(ctx, "Seal", requested)
 }
 

@@ -80,6 +80,9 @@ func pageBounds(page, perPage, total int) (start, end int) {
 // ListCertificates retrieves a paginated list of the certificates visible to
 // the caller (see visibleCertificates).
 func (s *AdminService) ListCertificates(ctx context.Context, req ListCertificatesRequest) ([]*CertificateInfo, *Pagination, error) {
+	if err := requireIdentity(ctx, "list certificates"); err != nil {
+		return nil, nil, err
+	}
 	if s.storageFactory == nil {
 		return nil, nil, ErrStorageNotConfigured
 	}
@@ -170,6 +173,9 @@ func (s *AdminService) ListCertificates(ctx context.Context, req ListCertificate
 // caller may not see is ErrCertificateNotFound, exactly like one that does
 // not exist.
 func (s *AdminService) GetCertificate(ctx context.Context, serial string) (*CertificateInfo, error) {
+	if err := requireIdentity(ctx, "get certificate"); err != nil {
+		return nil, err
+	}
 	if s.storageFactory == nil {
 		return nil, ErrStorageNotConfigured
 	}
@@ -185,6 +191,9 @@ func (s *AdminService) GetCertificate(ctx context.Context, serial string) (*Cert
 // caller may revoke only its own tenant's certificates; any other serial is
 // ErrCertificateNotFound, exactly like one that does not exist.
 func (s *AdminService) RevokeCertificate(ctx context.Context, serial string, reason string) error {
+	if err := requireIdentity(ctx, "revoke certificate"); err != nil {
+		return err
+	}
 	if s.storageFactory == nil {
 		return ErrStorageNotConfigured
 	}
@@ -222,6 +231,9 @@ func (s *AdminService) RevokeCertificate(ctx context.Context, serial string, rea
 
 // ListExpiringCertificates retrieves certificates expiring within specified days
 func (s *AdminService) ListExpiringCertificates(ctx context.Context, days int, page, perPage int) ([]*CertificateInfo, *Pagination, error) {
+	if err := requireIdentity(ctx, "list expiring certificates"); err != nil {
+		return nil, nil, err
+	}
 	req := ListCertificatesRequest{
 		Page:        page,
 		PerPage:     perPage,
@@ -233,6 +245,9 @@ func (s *AdminService) ListExpiringCertificates(ctx context.Context, days int, p
 // ListAccounts retrieves a paginated list of the ACME accounts visible to
 // the caller (see visibleAccounts).
 func (s *AdminService) ListAccounts(ctx context.Context, req ListAccountsRequest) ([]*AccountInfo, *Pagination, error) {
+	if err := requireIdentity(ctx, "list accounts"); err != nil {
+		return nil, nil, err
+	}
 	if s.storageFactory == nil {
 		return nil, nil, ErrStorageNotConfigured
 	}
@@ -301,6 +316,9 @@ func (s *AdminService) ListAccounts(ctx context.Context, req ListAccountsRequest
 // GetAccount retrieves an account by ID. An account the caller may not see is
 // ErrAccountNotFound, exactly like one that does not exist.
 func (s *AdminService) GetAccount(ctx context.Context, accountID uint64) (*AccountInfo, error) {
+	if err := requireIdentity(ctx, "get account"); err != nil {
+		return nil, err
+	}
 	if s.storageFactory == nil {
 		return nil, ErrStorageNotConfigured
 	}
@@ -316,6 +334,9 @@ func (s *AdminService) GetAccount(ctx context.Context, accountID uint64) (*Accou
 // DisableAccount disables an ACME account. A tenant-scoped caller may disable
 // only its own tenant's accounts; any other ID is ErrAccountNotFound.
 func (s *AdminService) DisableAccount(ctx context.Context, accountID uint64) error {
+	if err := requireIdentity(ctx, "disable account"); err != nil {
+		return err
+	}
 	if s.storageFactory == nil {
 		return ErrStorageNotConfigured
 	}
@@ -344,6 +365,9 @@ func (s *AdminService) DisableAccount(ctx context.Context, accountID uint64) err
 // account the caller may not see yields an empty page, exactly as filtering
 // by an account that does not exist does.
 func (s *AdminService) ListOrders(ctx context.Context, req ListOrdersRequest) ([]*OrderInfo, *Pagination, error) {
+	if err := requireIdentity(ctx, "list orders"); err != nil {
+		return nil, nil, err
+	}
 	if s.storageFactory == nil {
 		return nil, nil, ErrStorageNotConfigured
 	}
@@ -431,6 +455,9 @@ func (s *AdminService) ListOrders(ctx context.Context, req ListOrdersRequest) ([
 // GetOrder retrieves an order by ID. An order of an account the caller may
 // not see is ErrOrderNotFound, exactly like an order that does not exist.
 func (s *AdminService) GetOrder(ctx context.Context, orderID uint64, accountID uint64) (*OrderInfo, error) {
+	if err := requireIdentity(ctx, "get order"); err != nil {
+		return nil, err
+	}
 	if s.storageFactory == nil {
 		return nil, ErrStorageNotConfigured
 	}
@@ -461,6 +488,9 @@ func (s *AdminService) GetOrder(ctx context.Context, orderID uint64, accountID u
 
 // GetStatus retrieves CA status information
 func (s *AdminService) GetStatus(ctx context.Context) (*CAStatus, error) {
+	if err := requireIdentity(ctx, "get status"); err != nil {
+		return nil, err
+	}
 	if s.ca == nil {
 		return nil, ErrCANotConfigured
 	}
@@ -508,6 +538,9 @@ func (s *AdminService) GetStatus(ctx context.Context) (*CAStatus, error) {
 // visible to the caller: a tenant-scoped caller's statistics count only its
 // own tenant.
 func (s *AdminService) GetStats(ctx context.Context) (*CAStats, error) {
+	if err := requireIdentity(ctx, "get stats"); err != nil {
+		return nil, err
+	}
 	if s.storageFactory == nil {
 		return nil, ErrStorageNotConfigured
 	}
@@ -578,7 +611,10 @@ func (s *AdminService) visibleAccounts(ctx context.Context) ([]*entities.ACMEAcc
 		return nil, caerrors.StorageFailureError("failed to get account DAO: %s", err)
 	}
 
-	caller, confined := callerTenant(ctx)
+	caller, confined, err := callerTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var accounts []*entities.ACMEAccount
 	err = accountDAO.ForEachPage(ctx, qrdbsdk.PageQuery{PageSize: 1000}, func(page qrdbsdk.PageResult[*entities.ACMEAccount]) error {
 		for _, account := range page.Entities {
@@ -598,6 +634,12 @@ func (s *AdminService) visibleAccounts(ctx context.Context) ([]*entities.ACMEAcc
 // An account that does not exist and one the caller may not see are the same
 // ErrAccountNotFound.
 func (s *AdminService) visibleAccount(ctx context.Context, accountID uint64) (*entities.ACMEAccount, error) {
+	// The caller is checked before the account is read: a caller with no
+	// identity learns nothing about which accounts exist.
+	caller, confined, err := callerTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
 	accountDAO, err := s.storageFactory.AccountDAO()
 	if err != nil {
 		return nil, caerrors.StorageFailureError("failed to get account DAO: %s", err)
@@ -610,7 +652,7 @@ func (s *AdminService) visibleAccount(ctx context.Context, accountID uint64) (*e
 		}
 		return nil, caerrors.StorageFailureError("failed to get account: %s", err)
 	}
-	if caller, confined := callerTenant(ctx); confined && account.TenantID != caller {
+	if confined && account.TenantID != caller {
 		return nil, ErrAccountNotFound
 	}
 	return account, nil
@@ -621,7 +663,11 @@ func (s *AdminService) visibleAccount(ctx context.Context, accountID uint64) (*e
 // account lookup is made for it; for a tenant-scoped caller an account that
 // does not exist is simply not visible.
 func (s *AdminService) accountVisibleByID(ctx context.Context, accountID uint64) (bool, error) {
-	if _, confined := callerTenant(ctx); !confined {
+	_, confined, err := callerTenant(ctx)
+	if err != nil {
+		return false, err
+	}
+	if !confined {
 		return true, nil
 	}
 	if _, err := s.visibleAccount(ctx, accountID); err != nil {
@@ -663,7 +709,11 @@ func (s *AdminService) visibleCertificates(ctx context.Context) ([]*entities.ACM
 	}
 
 	var owned map[string]struct{}
-	if _, confined := callerTenant(ctx); confined {
+	_, confined, err := callerTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if confined {
 		owned, err = s.ownedCertificateURLs(ctx)
 		if err != nil {
 			return nil, err

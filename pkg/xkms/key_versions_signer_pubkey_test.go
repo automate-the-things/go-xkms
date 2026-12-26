@@ -68,7 +68,7 @@ func TestListKeyVersions_PublicKeyFromSigner(t *testing.T) {
 			rotate(t, svc, "", "kms-signer")
 			wrapped.hide = true
 
-			resp, err := svc.ListKeyVersions(context.Background(), &transport.ListKeyVersionsRequest{
+			resp, err := svc.ListKeyVersions(systemCtx(), &transport.ListKeyVersionsRequest{
 				Backend: "software", KeyID: "kms-signer",
 			})
 			require.NoError(t, err)
@@ -116,7 +116,7 @@ func TestListKeyVersions_CarriesTheSignatureScheme(t *testing.T) {
 
 	list := func() transport.KeyVersionInfo {
 		t.Helper()
-		resp, err := svc.ListKeyVersions(context.Background(), &transport.ListKeyVersionsRequest{
+		resp, err := svc.ListKeyVersions(systemCtx(), &transport.ListKeyVersionsRequest{
 			Backend: "software", KeyID: "rsa-signer",
 		})
 		require.NoError(t, err)

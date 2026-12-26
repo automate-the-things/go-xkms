@@ -413,6 +413,9 @@ func (h *HandlerContext) GeneratePIVCSRHandler(w http.ResponseWriter, r *http.Re
 
 // handlePIVError maps PIV-specific errors to HTTP status codes and writes the response.
 func handlePIVError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, xkms.ErrPIVNotInitialized):
 		writeError(w, err, http.StatusServiceUnavailable)

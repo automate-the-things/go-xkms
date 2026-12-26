@@ -43,8 +43,10 @@ const scrubMarker = "SCRUB-MARKER-/var/lib/xkms/secret-path-1118"
 
 // newScrubMCPClientTool registers the module's MCP tools over a single mock
 // backend named "mock" whose ListKeys returns listErr, returning a caller
-// for the xkms_listKeys tool and the MCP surface's log buffer.
-func newScrubMCPClientTool(t *testing.T, listErr error) (func() *mcpgo.CallToolResult, *bytes.Buffer) {
+// for the xkms_listKeys tool (made with the given context, which carries the
+// caller identity the host transport authenticated) and the MCP surface's
+// log buffer.
+func newScrubMCPClientTool(t *testing.T, listErr error) (func(ctx context.Context) *mcpgo.CallToolResult, *bytes.Buffer) {
 	t.Helper()
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
@@ -74,8 +76,8 @@ func newScrubMCPClientTool(t *testing.T, listErr error) (func() *mcpgo.CallToolR
 	registerAllMCPTools(m, srv)
 	client := newInProcessMCPClient(t, srv)
 
-	return func() *mcpgo.CallToolResult {
-		return callXKMSTool(t, client, context.Background(), "xkms_listKeys", map[string]any{"backend": "mock"})
+	return func(ctx context.Context) *mcpgo.CallToolResult {
+		return callXKMSTool(t, client, ctx, "xkms_listKeys", map[string]any{"backend": "mock"})
 	}, &logs
 }
 
@@ -101,7 +103,7 @@ func toolResultText(t *testing.T, res *mcpgo.CallToolResult) string {
 func TestMCPToolHandler_InternalErrorWithheld(t *testing.T) {
 	call, logs := newScrubMCPClientTool(t, errors.New("storage backend failed at "+scrubMarker))
 
-	res := call()
+	res := call(systemCallerCtx())
 	payload := decodeToolErrorCode(t, res)
 	assert.Equal(t, qrdbsdk.MCPCodeInternal, payload.Code)
 	assert.Equal(t, xkmsmcp.ErrInternal.Error(), payload.Message)
@@ -117,10 +119,21 @@ func TestMCPToolHandler_ClientFaultKeepsMessage(t *testing.T) {
 	notFound := fmt.Errorf("key signing-key: %w", xkms.ErrKeyNotFound)
 	call, logs := newScrubMCPClientTool(t, notFound)
 
-	res := call()
+	res := call(systemCallerCtx())
 	payload := decodeToolErrorCode(t, res)
 	assert.Equal(t, qrdbsdk.MCPCodeNotFound, payload.Code)
 	assert.Contains(t, payload.Message, xkms.ErrKeyNotFound.Error())
 	assert.Contains(t, payload.Message, "signing-key")
 	assert.NotContains(t, logs.String(), "internal error withheld")
+}
+
+// TestMCPToolHandler_IdentityFreeCallRefused verifies a tool call that
+// carries no caller identity is refused as unauthenticated.
+func TestMCPToolHandler_IdentityFreeCallRefused(t *testing.T) {
+	call, _ := newScrubMCPClientTool(t, nil)
+
+	res := call(context.Background())
+	payload := decodeToolErrorCode(t, res)
+	assert.Equal(t, qrdbsdk.MCPCodeUnauthenticated, payload.Code)
+	assert.Contains(t, payload.Message, auth.ErrUnauthenticated.Error())
 }

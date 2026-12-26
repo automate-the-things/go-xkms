@@ -25,8 +25,10 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -39,6 +41,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 const (
@@ -46,19 +49,6 @@ const (
 	boundTenantB = "tenant-b"
 )
 
-// callerCtx returns a context carrying a tenant-scoped Admin of tenantID, as
-// the authentication middleware publishes it.
-func callerCtx(tenantID string) context.Context {
-	return withUser(context.Background(), &AuthenticatedUser{
-		UserID:   "admin@" + tenantID,
-		Username: "admin@" + tenantID,
-		TenantID: tenantID,
-		Roles:    []string{qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameAdmin)},
-	})
-}
-
-// platformCtx returns a context carrying an administrator of the reserved
-// system tenant: the platform scope that may address every tenant.
 // officerCtx is the tenant's security officer, the role that may create roles in it.
 func officerCtx(tenantID string) context.Context {
 	return withUser(context.Background(), &AuthenticatedUser{
@@ -67,10 +57,6 @@ func officerCtx(tenantID string) context.Context {
 		TenantID: tenantID,
 		Roles:    []string{qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameSO)},
 	})
-}
-
-func platformCtx() context.Context {
-	return callerCtx(qrdbsdk.SystemTenantID)
 }
 
 // requireTenantRefusal asserts err is the binding's refusal and that it is
@@ -245,8 +231,9 @@ func TestTenantBinding_ForeignTenantRefusedAsNotFound(t *testing.T) {
 	}
 }
 
-// requireSelfScopeDenied asserts go-qrdb refused a platform caller's
-// cross-tenant role or user operation: roles:* and users:* are self-scope.
+// requireSelfScopeDenied asserts go-qrdb refused a role or user operation on a
+// tenant that is not the caller's own, for a tenant-scoped caller and for the
+// platform alike: roles:* and users:* are self-scope.
 func requireSelfScopeDenied(t *testing.T, err error, op string) {
 	t.Helper()
 	var denied *qrdbsdk.PermissionDeniedError
@@ -789,16 +776,17 @@ func TestWithUser_BindsQRDBTenant(t *testing.T) {
 }
 
 // TestBindTenantTarget covers the binding predicate: cross-tenant callers
-// (system tenant, no tenant, no identity) reach any tenant; a tenant-scoped
-// caller reaches only its own and is refused with the diagnostic fields set.
+// (system tenant, no tenant) reach any tenant; a context with no identity is
+// refused with auth.ErrUnauthenticated; a tenant-scoped caller reaches only
+// its own and is refused with the diagnostic fields set.
 func TestBindTenantTarget(t *testing.T) {
 	for name, ctx := range map[string]context.Context{
 		"system tenant": platformCtx(),
 		"no tenant":     withUser(context.Background(), &AuthenticatedUser{UserID: "u"}),
-		"no identity":   context.Background(),
 	} {
 		assert.NoError(t, admitTenant(ctx, "op", boundTenantB), name)
 	}
+	require.ErrorIs(t, admitTenant(context.Background(), "op", boundTenantB), auth.ErrUnauthenticated, "no identity")
 
 	ctx := callerCtx(boundTenantA)
 	require.NoError(t, admitTenant(ctx, "op", boundTenantA))
@@ -812,7 +800,7 @@ func TestBindTenantTarget(t *testing.T) {
 	requireTenantRefusal(t, admitTenant(ctx, "op", ""), "empty target is the system scope")
 }
 
-// TestBindTenantIAM proves an admitted IAM call is scoped to the tenant the
+// TestBindTenantIAM proves an IAM call is scoped to the tenant the
 // request addressed, so a platform caller's user or role lookup resolves in
 // that tenant rather than its own.
 func TestBindTenantIAM(t *testing.T) {
@@ -922,4 +910,35 @@ func TestWriteIdentityError_PermissionDenied(t *testing.T) {
 	rec = httptest.NewRecorder()
 	writeIdentityError(rec, ErrUserNotFound, "Failed to update user")
 	assert.Equal(t, http.StatusNotFound, rec.Code, "a miss is still not-found")
+}
+
+// TestTenantIAM_AnotherTenantRefused proves every tenant role and user method
+// refuses a tenant-scoped caller naming another tenant, and that the refusal
+// is go-qrdb's own: go-xkms makes no tenant decision there.
+func TestTenantIAM_AnotherTenantRefused(t *testing.T) {
+	ctx := callerCtx(boundTenantA)
+	svc := reflect.ValueOf(newBindingFixture(t).svc)
+	for _, name := range []string{
+		"CreateTenantRole", "GetTenantRole", "ListTenantRoles", "UpdateTenantRole", "DeleteTenantRole",
+		"CreateTenantUser", "GetTenantUser", "ListTenantUsers", "UpdateTenantUser", "DeleteTenantUser",
+	} {
+		fn := svc.MethodByName(name)
+		ft := fn.Type()
+		args := []reflect.Value{reflect.ValueOf(ctx), reflect.ValueOf(boundTenantB)}
+		for i := 2; i < ft.NumIn(); i++ {
+			if ft.In(i).Kind() == reflect.Pointer {
+				args = append(args, reflect.New(ft.In(i).Elem()))
+			} else {
+				// A role or user ID. It parses as either, so the call
+				// reaches go-qrdb.
+				args = append(args, reflect.ValueOf("1"))
+			}
+		}
+		outs := fn.Call(args)
+		err, _ := outs[len(outs)-1].Interface().(error)
+		var denied *qrdbsdk.PermissionDeniedError
+		if !errors.As(err, &denied) {
+			t.Errorf("%s served tenant-b to a tenant-a caller: err = %v", name, err)
+		}
+	}
 }

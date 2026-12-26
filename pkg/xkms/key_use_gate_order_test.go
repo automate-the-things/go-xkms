@@ -36,7 +36,7 @@ import (
 // configured or while the sink fails, and a use of a known version runs
 // only after its event is written and its charge is persisted.
 func TestKeyUseGate_NoBackendCallBeforeTheUseIsRecorded(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := admissionService(t)
 	storeSymmetricKey(t, svc, "gate-order")
 	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "gate-order", MaxOperations: 1})
@@ -110,7 +110,7 @@ func TestKeyUseHelpers_DeniedVersionIsTheOneRequested(t *testing.T) {
 	sig, err := Sign(ctx, "software:::helper-old", []byte("data"), nil)
 	require.NoError(t, err)
 	rotate(t, svc, "", "helper-old")
-	_, err = svc.DisableKeyVersion(ctx, &transport.KeyVersionRequest{Backend: "software", KeyID: "helper-old", Version: 2})
+	_, err = svc.DisableKeyVersion(systemCtx(), &transport.KeyVersionRequest{Backend: "software", KeyID: "helper-old", Version: 2})
 	require.NoError(t, err)
 	rec := &audittest.Recorder{}
 	svc.SetKeyUseAuditLogger(rec)
@@ -135,7 +135,7 @@ func TestKeyUseHelpers_ExportAndVersionRefusalsAreDenials(t *testing.T) {
 	require.NoError(t, err)
 	rotate(t, svc, "", "refuse-cbc")
 	for _, keyID := range []string{"refuse-export", "refuse-cbc"} {
-		_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: keyID, MaxOperations: 1})
+		_, err := svc.SetKeySafety(systemCtx(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: keyID, MaxOperations: 1})
 		require.NoError(t, err)
 	}
 	rec := &audittest.Recorder{}
@@ -152,7 +152,7 @@ func TestKeyUseHelpers_ExportAndVersionRefusalsAreDenials(t *testing.T) {
 		require.Len(t, events, 1, keyID)
 		assert.Equal(t, audit.OutcomeDeny, events[0].Outcome, keyID)
 		assert.Equal(t, reason, events[0].Details["reason"], keyID)
-		k, err := svc.resolveKeyIn(ctx, "software", keyID)
+		k, err := svc.resolveKeyIn(systemCtx(), "software", keyID)
 		require.NoError(t, err)
 		stored, _, err := svc.keyPolicies.load().Load(ctx, k.tenant, k.backendName, k.keyID)
 		require.NoError(t, err)

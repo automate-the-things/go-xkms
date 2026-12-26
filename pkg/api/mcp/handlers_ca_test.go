@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"testing"
@@ -22,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -31,7 +31,7 @@ func TestHandleGetCABundle(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.bundle", Params: json.RawMessage(`{bad`), ID: 1}
@@ -52,7 +52,7 @@ func TestHandleGetCACertificate(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.certificate", Params: json.RawMessage(`{bad`), ID: 1}
@@ -73,7 +73,7 @@ func TestHandleSignCSR(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.sign-csr", Params: json.RawMessage(`{bad`), ID: 1}
@@ -106,7 +106,7 @@ func TestHandleIssueCertificate(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.issue", Params: json.RawMessage(`{bad`), ID: 1}
@@ -127,7 +127,7 @@ func TestHandleRevokeCertificate(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.revoke", Params: json.RawMessage(`{bad`), ID: 1}
@@ -164,7 +164,7 @@ func TestHandleGenerateCRL(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.crl", Params: json.RawMessage(`{bad`), ID: 1}
@@ -185,7 +185,7 @@ func TestHandleIsRevoked(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.is-revoked", Params: json.RawMessage(`{bad`), ID: 1}
@@ -206,7 +206,7 @@ func TestHandleIssueEKCertificate(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.issue-ek", Params: json.RawMessage(`{bad`), ID: 1}
@@ -231,7 +231,7 @@ func TestHandleIssueAKCertificate(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("invalid JSON params answer method not found", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.issue-ak", Params: json.RawMessage(`{bad`), ID: 1}
@@ -256,7 +256,7 @@ func TestHandleSignTCGCSR(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.sign-csr", Params: json.RawMessage(`{bad`), ID: 1}
@@ -277,7 +277,7 @@ func TestHandleEnrollDevice(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.enroll", Params: json.RawMessage(`{bad`), ID: 1}
@@ -298,7 +298,7 @@ func TestHandleCompleteDeviceEnrollment(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with invalid JSON params", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.enroll-complete", Params: json.RawMessage(`{bad`), ID: 1}
@@ -345,11 +345,23 @@ func TestMapCAError_TCGEnrollment(t *testing.T) {
 	}
 }
 
+// TestMapCAError_NoCallerIdentityIsUnauthorized proves the CA servicer's
+// refusal of a call with no caller identity (SignCSR, TCG issuance and
+// device enrollment) is answered with the unauthorized code, never as an
+// internal fault.
+func TestMapCAError_NoCallerIdentityIsUnauthorized(t *testing.T) {
+	for _, op := range []string{"sign csr", "sign tcg csr", "enroll device", "complete device enrollment"} {
+		var opErr *KeyOpError
+		require.ErrorAs(t, mapCAError(fmt.Errorf("%s: %w", op, auth.ErrUnauthenticated)), &opErr, op)
+		assert.Equal(t, ErrCodeUnauthorized, opErr.Code, op)
+	}
+}
+
 func TestHandleUnseal_AdditionalPaths(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("fails with empty ciphertext", func(t *testing.T) {
 		params := UnsealParams{
@@ -407,7 +419,7 @@ func TestHandleUnseal_AdditionalPaths(t *testing.T) {
 		}
 		genParamsJSON, _ := json.Marshal(genParams)
 		genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-		_, err := server.handleGenerateKey(context.Background(), genReq)
+		_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 		require.NoError(t, err)
 
 		// Seal data
@@ -454,7 +466,7 @@ func TestHandleUnseal_AdditionalPaths(t *testing.T) {
 		}
 		genParamsJSON, _ := json.Marshal(genParams)
 		genReq := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genParamsJSON, ID: 1}
-		_, err := server.handleGenerateKey(context.Background(), genReq)
+		_, err := server.handleGenerateKey(systemCallerCtx(), genReq)
 		require.NoError(t, err)
 
 		sealParams := SealParams{

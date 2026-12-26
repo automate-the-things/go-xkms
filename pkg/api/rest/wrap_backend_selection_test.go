@@ -92,14 +92,14 @@ func unwrapRequestBody(t *testing.T, backendName, wrappingKeyPEM, wrappedB64 str
 }
 
 func doWrap(ctx *HandlerContext, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/wrap", strings.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/wrap", strings.NewReader(body))
 	w := httptest.NewRecorder()
 	ctx.WrapKeyHandler(w, req)
 	return w
 }
 
 func doUnwrap(ctx *HandlerContext, body string) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/unwrap", strings.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/unwrap", strings.NewReader(body))
 	w := httptest.NewRecorder()
 	ctx.UnwrapKeyHandler(w, req)
 	return w

@@ -46,7 +46,7 @@ import (
 // keeps retain versions and whose next rotation is at next.
 func setRetainedRotation(t *testing.T, svc *XKMSService, keyID string, retain int32, next time.Time) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := systemCtx()
 	k, err := svc.resolveKeyIn(ctx, "software", keyID)
 	require.NoError(t, err)
 	_, err = svc.updatePolicyRecord(ctx, k, func(rec *keypolicy.Record, _ time.Time) error {
@@ -82,7 +82,7 @@ func TestRetainVersions_DisablesAndNeverDeletes(t *testing.T) {
 		for _, keyID := range []string{"aead", "keepall"} {
 			setRetainedRotation(t, svc, keyID, 0, time.Now().Add(-time.Minute))
 		}
-		_, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+		_, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 		require.NoError(t, err)
 	}
 	require.Equal(t, uint32(3), currentVersion(t, svc, "aead"))
@@ -90,7 +90,7 @@ func TestRetainVersions_DisablesAndNeverDeletes(t *testing.T) {
 	setRetainedRotation(t, svc, "keepall", 0, time.Now().Add(-time.Minute))
 	now := time.Now()
 
-	rotated, err := svc.RotateDueKeys(context.Background(), "", now)
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", now)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"aead", "keepall"}, rotated)
 	assert.Equal(t, map[uint32]keyversion.State{
@@ -100,7 +100,7 @@ func TestRetainVersions_DisablesAndNeverDeletes(t *testing.T) {
 		1: keyversion.StateEnabled, 2: keyversion.StateEnabled, 3: keyversion.StateEnabled, 4: keyversion.StateEnabled,
 	}, statesOf(t, svc, "keepall"), "retain_versions 0 keeps every version")
 
-	k, err := svc.resolveKeyIn(context.Background(), "software", "aead")
+	k, err := svc.resolveKeyIn(systemCtx(), "software", "aead")
 	require.NoError(t, err)
 	for n := uint32(1); n <= 4; n++ {
 		assert.Contains(t, k.present, n, "version %d keeps its backend key", n)
@@ -108,7 +108,7 @@ func TestRetainVersions_DisablesAndNeverDeletes(t *testing.T) {
 
 	_, err = svc.EnableKeyVersion(ctxFor(""), &transport.KeyVersionRequest{Backend: "software", KeyID: "aead", Version: 1})
 	require.NoError(t, err)
-	rotated, err = svc.RotateDueKeys(context.Background(), "", now)
+	rotated, err = svc.RotateDueKeys(systemCtx(), "", now)
 	require.NoError(t, err)
 	assert.Empty(t, rotated)
 	assert.Equal(t, keyversion.StateEnabled, statesOf(t, svc, "aead")[1], "a tick with no rotation disables nothing")
@@ -137,7 +137,7 @@ func TestRetainVersions_RetainedVersionsStillDecrypt(t *testing.T) {
 	}
 	tick := func() {
 		setRetainedRotation(t, svc, "aead", 2, time.Now().Add(-time.Minute))
-		rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+		rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 		require.NoError(t, err)
 		require.Equal(t, []string{"aead"}, rotated)
 	}
@@ -171,7 +171,7 @@ func TestRetainVersions_RetainedVersionsStillDecrypt(t *testing.T) {
 // newest and stays enabled (#3370).
 func TestRetainVersions_CountsEntriesAfterAClaimTakeover(t *testing.T) {
 	svc, _ := policyKVService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	store, err := svc.requireVersionStore()
 	require.NoError(t, err)
 	read, found, err := store.Load(ctx, "", "software", "aead")
@@ -239,7 +239,7 @@ func TestRetainVersions_BoundToTheScheduledVersion(t *testing.T) {
 		return nil
 	}})
 
-	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 	require.NoError(t, err)
 	require.NoError(t, <-manual)
 	assert.Equal(t, []string{"aead"}, rotated)
@@ -267,7 +267,7 @@ func TestRetainVersions_NotCommittedWhenTheAuditFails(t *testing.T) {
 
 	rec := &audittest.Recorder{}
 	svc.SetAuditLogger(rec)
-	rotated, err = svc.RotateDueKeys(context.Background(), "", time.Now())
+	rotated, err = svc.RotateDueKeys(systemCtx(), "", time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"aead"}, rotated)
 	assert.Equal(t, map[uint32]keyversion.State{
@@ -292,7 +292,7 @@ func TestRetainVersions_AFailedRetentionAuditAbortsTheRotation(t *testing.T) {
 		return nil
 	}})
 
-	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 	require.ErrorContains(t, err, "injected retention audit failure")
 	assert.Empty(t, rotated)
 	assert.Equal(t, map[uint32]keyversion.State{1: keyversion.StateEnabled}, statesOf(t, svc, "aead"))
@@ -329,7 +329,7 @@ func TestRotation_AuditsTheScheduler(t *testing.T) {
 	rec := &audittest.Recorder{}
 	svc.SetAuditLogger(rec)
 
-	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 	require.Error(t, err)
 	assert.Equal(t, []string{"good"}, rotated)
 
@@ -371,7 +371,7 @@ func TestRotation_AuditsUnderTheKeysTenant(t *testing.T) {
 	rec := &audittest.Recorder{}
 	svc.SetAuditLogger(rec)
 
-	rotated, err := svc.RotateDueKeys(context.Background(), "acme", time.Now())
+	rotated, err := svc.RotateDueKeys(systemCtx(), "acme", time.Now())
 	require.NoError(t, err)
 	require.Equal(t, []string{"tk"}, rotated)
 	var scheduled []qrdbsdk.NodeAuditEvent
@@ -418,7 +418,7 @@ func TestRotateDueKeys_SkipsPinnedAndCertifiedKeys(t *testing.T) {
 		assert.Equal(t, reason, ev.Details["reason"])
 	}
 
-	rotated, err = svc.RotateDueKeys(context.Background(), "", now)
+	rotated, err = svc.RotateDueKeys(systemCtx(), "", now)
 	require.NoError(t, err)
 	assert.Empty(t, rotated)
 	assert.Len(t, schedulerEvents(rec), 4, "the next tick judges no skipped key again")
@@ -426,13 +426,13 @@ func TestRotateDueKeys_SkipsPinnedAndCertifiedKeys(t *testing.T) {
 	// Once the skip's interval has passed the key is judged again, and a
 	// rotation clears the skip.
 	later := now.Add(2 * time.Hour)
-	_, err = svc.RotateDueKeys(context.Background(), "", later)
+	_, err = svc.RotateDueKeys(systemCtx(), "", later)
 	require.NoError(t, err)
 	assert.Greater(t, rotationOf(t, svc, "tls").SkippedUntil, later.Unix(), "the certified key is skipped again")
 	b, err := svc.LookupBackend("software")
 	require.NoError(t, err)
 	require.NoError(t, b.DeleteCert(context.Background(), "tls"))
-	rotated, err = svc.RotateDueKeys(context.Background(), "", later.Add(2*time.Hour))
+	rotated, err = svc.RotateDueKeys(systemCtx(), "", later.Add(2*time.Hour))
 	require.NoError(t, err)
 	assert.Contains(t, rotated, "tls", "a key no longer certified is rotated")
 	assert.Zero(t, rotationOf(t, svc, "tls").SkippedUntil)

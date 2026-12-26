@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -47,7 +46,7 @@ func TestInvokeMethod_ImportExportDomainSentinel(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, dispatchErr := server.InvokeMethod(context.Background(), "xkms.unwrapKey", params)
+	_, dispatchErr := server.InvokeMethod(systemCallerCtx(), "xkms.unwrapKey", params)
 	require.Error(t, dispatchErr)
 
 	var keyErr *KeyOpError
@@ -68,7 +67,7 @@ func TestInvokeMethod_PIVDomainSentinel(t *testing.T) {
 	defer cleanupXKMS()
 
 	params := json.RawMessage(`{"backend": "software"}`)
-	_, err := server.InvokeMethod(context.Background(), "xkms.listPIVSlots", params)
+	_, err := server.InvokeMethod(systemCallerCtx(), "xkms.listPIVSlots", params)
 	require.Error(t, err)
 
 	var keyErr *KeyOpError
@@ -86,7 +85,7 @@ func TestInvokeMethod_CADomainSentinel(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	_, err := server.InvokeMethod(context.Background(), "xkms.ca.bundle", json.RawMessage(`{}`))
+	_, err := server.InvokeMethod(systemCallerCtx(), "xkms.ca.bundle", json.RawMessage(`{}`))
 	require.Error(t, err)
 
 	var keyErr *KeyOpError
@@ -106,7 +105,7 @@ func TestInvokeMethod_CertDomainSentinel(t *testing.T) {
 	params, err := json.Marshal(GetCertParams{KeyID: "does-not-exist"})
 	require.NoError(t, err)
 
-	_, dispatchErr := server.InvokeMethod(context.Background(), "xkms.getCert", params)
+	_, dispatchErr := server.InvokeMethod(systemCallerCtx(), "xkms.getCert", params)
 	require.Error(t, dispatchErr)
 
 	var keyErr *KeyOpError
@@ -122,7 +121,7 @@ func TestInvokeMethod_CertDomainSentinel(t *testing.T) {
 func TestInvokeMethod_PasswordUnlock_SystemTenant(t *testing.T) {
 	s := newPasswordServer(t)
 	s.authorizer = auth.NewAuthorizer(nil)
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "webauthn-user", TenantID: "system"})
+	ctx := auth.WithIdentity(systemCallerCtx(), &auth.Identity{Subject: "webauthn-user", TenantID: "system"})
 	s.unlock(t, ctx)
 	s.lock(t, ctx)
 	passkey, err := json.Marshal(ctxPasskey(ctx))

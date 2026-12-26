@@ -53,7 +53,7 @@ func TestSealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend","data":"dGVzdC1kYXRh"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -93,7 +93,7 @@ func TestSealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend","data":"dGVzdA==","key_id":"my-seal-key"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -120,7 +120,7 @@ func TestSealHandler(t *testing.T) {
 		ctx := newTestHandlerContext()
 		// AAD is base64 encoded: "context-data" = "Y29udGV4dC1kYXRh"
 		reqBody := `{"backend":"test-backend","data":"dGVzdA==","aad":"Y29udGV4dC1kYXRh"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -136,7 +136,7 @@ func TestSealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":123, invalid json}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -155,7 +155,7 @@ func TestSealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"data":"dGVzdA=="}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -174,7 +174,7 @@ func TestSealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"","data":"dGVzdA=="}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -193,7 +193,7 @@ func TestSealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"invalid_BACKEND!","data":"dGVzdA=="}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -212,7 +212,7 @@ func TestSealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -231,7 +231,7 @@ func TestSealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend","data":""}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -251,7 +251,7 @@ func TestSealHandler(t *testing.T) {
 		ctx := newTestHandlerContext()
 		// key_id with path traversal attempt
 		reqBody := `{"backend":"test-backend","data":"dGVzdA==","key_id":"../../../etc/passwd"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -274,7 +274,7 @@ func TestSealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend","data":"dGVzdA=="}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -303,7 +303,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend","ciphertext":"ZW5jcnlwdGVkLWRhdGE=","nonce":"dGVzdC1ub25jZQ==","tag":"dGVzdC10YWc="}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -338,7 +338,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend","ciphertext":"ZW5jcnlwdGVk","key_id":"my-seal-key"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -363,7 +363,7 @@ func TestUnsealHandler(t *testing.T) {
 		ctx := newTestHandlerContext()
 		// AAD is base64 encoded: "context-data" = "Y29udGV4dC1kYXRh"
 		reqBody := `{"backend":"test-backend","ciphertext":"ZW5jcnlwdGVk","aad":"Y29udGV4dC1kYXRh"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -386,7 +386,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend","ciphertext":"ZW5jcnlwdGVk","metadata":{"tpm:handle":"aGFuZGxl"}}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -403,7 +403,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{invalid json`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -422,7 +422,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"ciphertext":"ZW5jcnlwdGVk"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -441,7 +441,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"","ciphertext":"ZW5jcnlwdGVk"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -460,7 +460,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"INVALID$BACKEND","ciphertext":"ZW5jcnlwdGVk"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -479,7 +479,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -498,7 +498,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend","ciphertext":""}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -517,7 +517,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend","ciphertext":"ZW5jcnlwdGVk","key_id":"../../secret"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -536,7 +536,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"nonexistent-backend","ciphertext":"ZW5jcnlwdGVk"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -560,7 +560,7 @@ func TestUnsealHandler(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"test-backend","ciphertext":"ZW5jcnlwdGVk"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -586,7 +586,7 @@ func TestCanSealHandler(t *testing.T) {
 		}
 
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability?backend=test-backend", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability?backend=test-backend", nil).WithContext(systemCallerCtx())
 		w := httptest.NewRecorder()
 
 		ctx.CanSealHandler(w, req)
@@ -610,7 +610,7 @@ func TestCanSealHandler(t *testing.T) {
 		}
 
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability?backend=test-backend", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability?backend=test-backend", nil).WithContext(systemCallerCtx())
 		w := httptest.NewRecorder()
 
 		ctx.CanSealHandler(w, req)
@@ -632,7 +632,7 @@ func TestCanSealHandler(t *testing.T) {
 		}
 
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability", nil).WithContext(systemCallerCtx())
 		w := httptest.NewRecorder()
 
 		ctx.CanSealHandler(w, req)
@@ -656,7 +656,7 @@ func TestCanSealHandler(t *testing.T) {
 		}
 
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability?backend=", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability?backend=", nil).WithContext(systemCallerCtx())
 		w := httptest.NewRecorder()
 
 		ctx.CanSealHandler(w, req)
@@ -674,7 +674,7 @@ func TestCanSealHandler(t *testing.T) {
 		setupTestService(t, "test-backend")
 
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability?backend=INVALID_Backend!", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability?backend=INVALID_Backend!", nil).WithContext(systemCallerCtx())
 		w := httptest.NewRecorder()
 
 		ctx.CanSealHandler(w, req)
@@ -691,7 +691,7 @@ func TestCanSealHandler(t *testing.T) {
 		setupTestService(t, "test-backend")
 
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability?backend=nonexistent", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability?backend=nonexistent", nil).WithContext(systemCallerCtx())
 		w := httptest.NewRecorder()
 
 		ctx.CanSealHandler(w, req)
@@ -711,7 +711,7 @@ func TestCanSealHandler(t *testing.T) {
 		xkms.Reset()
 
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability", nil)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/seal/capability", nil).WithContext(systemCallerCtx())
 		w := httptest.NewRecorder()
 
 		ctx.CanSealHandler(w, req)
@@ -757,7 +757,7 @@ func TestSealUnsealIntegration(t *testing.T) {
 
 		// First, seal the data
 		sealReqBody := `{"backend":"test-backend","data":"c2VjcmV0LWRhdGEtdG8tc2VhbA=="}`
-		sealReq := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(sealReqBody))
+		sealReq := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(sealReqBody)).WithContext(systemCallerCtx())
 		sealReq.Header.Set("Content-Type", "application/json")
 		sealW := httptest.NewRecorder()
 
@@ -770,7 +770,7 @@ func TestSealUnsealIntegration(t *testing.T) {
 
 		// Now unseal using the sealed response
 		unsealReqBody := `{"backend":"test-backend","ciphertext":"ZW5jcnlwdGVkLXNlY3JldC1kYXRhLXRvLXNlYWw=","nonce":"bm9uY2U=","tag":"dGFn"}`
-		unsealReq := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(unsealReqBody))
+		unsealReq := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(unsealReqBody)).WithContext(systemCallerCtx())
 		unsealReq.Header.Set("Content-Type", "application/json")
 		unsealW := httptest.NewRecorder()
 
@@ -800,7 +800,7 @@ func TestSealHandlerEdgeCases(t *testing.T) {
 		// Large data (1KB base64 encoded)
 		largeData := strings.Repeat("A", 1000)
 		reqBody := `{"backend":"test-backend","data":"` + largeData + `"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -829,7 +829,7 @@ func TestSealHandlerEdgeCases(t *testing.T) {
 		ctx := newTestHandlerContext()
 		// Valid key_id with allowed special characters (alphanumeric, hyphens, underscores)
 		reqBody := `{"backend":"test-backend","data":"dGVzdA==","key_id":"my-key_v1-0"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -850,7 +850,7 @@ func TestSealHandlerEdgeCases(t *testing.T) {
 
 		ctx := newTestHandlerContext()
 		reqBody := `{"backend":"my-tpm2-backend","data":"dGVzdA=="}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/seal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -891,7 +891,7 @@ func TestUnsealHandlerEdgeCases(t *testing.T) {
 			"aad":"YWFk",
 			"metadata":{"custom":"dmFsdWU="}
 		}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 
@@ -922,7 +922,7 @@ func TestUnsealHandlerEdgeCases(t *testing.T) {
 		ctx := newTestHandlerContext()
 		// Minimal required fields only
 		reqBody := `{"backend":"test-backend","ciphertext":"Y2lwaGVy"}`
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/unseal", strings.NewReader(reqBody)).WithContext(systemCallerCtx())
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 

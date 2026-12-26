@@ -394,12 +394,20 @@ func (k *policyBarrierKV) CompareAndSwap(ctx context.Context, key string, expect
 	return k.MemoryKVStore.CompareAndSwap(ctx, key, expected, next)
 }
 
+// scopedTenantOf returns the tenant scope of ctx's caller.
+func scopedTenantOf(t *testing.T, ctx context.Context) string {
+	t.Helper()
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	return tenantID
+}
+
 // plantKey creates the Ed25519 key name in the caller's tenant's view of
 // the default backend directly, as a key the policy service did not
 // provision.
 func plantKey(t *testing.T, svc *XKMSService, ctx context.Context, name string) (Backend, *types.KeyAttributes) {
 	t.Helper()
-	b, backendName, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	b, backendName, err := svc.resolveTenantBackendWithName("", scopedTenantOf(t, ctx))
 	require.NoError(t, err)
 	attrs, err := buildKeyAttributes(&transport.GenerateKeyRequest{KeyID: name, KeyType: "signing", Algorithm: "ed25519"}, backendName, b.Type())
 	require.NoError(t, err)
@@ -445,7 +453,9 @@ func TestDeviceSharePolicy_UnexplainedKeyIsRefused(t *testing.T) {
 // exported.
 func TestDeviceSharePolicy_ExportableRecordedKeyIsRefused(t *testing.T) {
 	svc, ctx := policyAuthzService(t, permDeviceShare)
-	b, backendName, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	b, backendName, err := svc.resolveTenantBackendWithName("", tenantID)
 	require.NoError(t, err)
 	attrs, err := buildKeyAttributes(&transport.GenerateKeyRequest{KeyID: deviceSharePolicyKeyID, KeyType: "signing", Algorithm: "ed25519"}, backendName, b.Type())
 	require.NoError(t, err)
@@ -472,7 +482,9 @@ func TestDeviceSharePolicy_ExportableRecordedKeyIsRefused(t *testing.T) {
 // used to sign, even when that key exists with the recorded public key.
 func TestDeviceSharePolicy_RecordNamingAnotherKeyIsRefused(t *testing.T) {
 	svc, ctx := policyAuthzService(t, permDeviceShare)
-	b, backendName, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	b, backendName, err := svc.resolveTenantBackendWithName("", tenantID)
 	require.NoError(t, err)
 	attrs, err := buildKeyAttributes(&transport.GenerateKeyRequest{KeyID: "user-signing-key", KeyType: "signing", Algorithm: "ed25519"}, backendName, b.Type())
 	require.NoError(t, err)
@@ -496,7 +508,7 @@ func TestDeviceSharePolicy_RecordedKeyGoneFailsClosed(t *testing.T) {
 	require.NoError(t, err)
 	pin := policyKeyOf(t, svc, ctx)
 
-	b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	b, _, err := svc.resolveTenantBackendWithName("", scopedTenantOf(t, ctx))
 	require.NoError(t, err)
 	attrs, err := findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
 	require.NoError(t, err)
@@ -761,7 +773,9 @@ func TestDeviceSharePolicy_OperatorAlgorithmRefusal(t *testing.T) {
 	deny := []string{string(types.SigECDSAWithSHA256)}
 	e.operator(t, cryptoagility.UseSignedDocument, deny)
 
-	b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	b, _, err := svc.resolveTenantBackendWithName("", tenantID)
 	require.NoError(t, err)
 	_, err = svc.SetDeviceSharePolicy(ctx, setPolicyRequest("first"))
 	assert.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
@@ -800,7 +814,9 @@ func TestDeviceSharePolicy_RefusedWriteDeliversPendingCommit(t *testing.T) {
 		},
 		"key gone": {
 			refuse: func(t *testing.T, svc *XKMSService, ctx context.Context) {
-				b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+				tenantID, err := scopedTenantIDFromContext(ctx)
+				require.NoError(t, err)
+				b, _, err := svc.resolveTenantBackendWithName("", tenantID)
 				require.NoError(t, err)
 				attrs, err := findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
 				require.NoError(t, err)

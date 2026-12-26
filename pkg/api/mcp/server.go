@@ -107,8 +107,8 @@ type Server struct {
 	// gRPC, and QUIC transports. It is never nil: when RBAC is disabled it is
 	// a disabled Authorizer (no RBAC client) that allows every request.
 	authorizer *auth.Authorizer
-	// rbacEnabled mirrors Config.EnableRBAC. When false, authorizeMethod is a
-	// no-op, matching the REST server's un-decorated routes and the QUIC
+	// rbacEnabled mirrors Config.EnableRBAC. When false, authorizeMethod only
+	// refuses a request with no identity, matching the REST server's un-decorated routes and the QUIC
 	// server's default (RBAC-client-less) authorizer.
 	rbacEnabled bool
 	logger      *slog.Logger

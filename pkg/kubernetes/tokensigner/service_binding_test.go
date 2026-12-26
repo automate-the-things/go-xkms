@@ -78,7 +78,7 @@ func TestSign_ReplacedKeyRefused(t *testing.T) {
 			verifyWithFetchedKeys(t, svc, signToken(t, svc, payload), payload)
 
 			client.to = "replacement"
-			resp, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: payload})
+			resp, err := svc.Sign(systemCallerCtx(), &externaljwtv1.SignJWTRequest{Claims: payload})
 			if !errors.Is(err, tokensigner.ErrSignatureMismatch) || status.Code(err) != codes.FailedPrecondition {
 				t.Fatalf("Sign by a replaced key: %v (code %v), want ErrSignatureMismatch FailedPrecondition", err, status.Code(err))
 			}
@@ -115,7 +115,7 @@ func (c *replacingClient) Sign(ctx context.Context, req *transport.SignRequest) 
 // names the version and scheme it checked, and the key service refuses
 // another before it signs, so the denied algorithm is never used.
 func TestSign_ReplacementWithADeniedAlgorithmSignsNothing(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	es256, err := cryptoagility.FromRegistry(cryptoagility.RegistryJOSE, cryptoagility.KindSignature, "ES256")
 	if err != nil {
 		t.Fatal(err)
@@ -195,7 +195,7 @@ func TestNew_SignsNothing(t *testing.T) {
 // A key the service will not sign with, or one whose signature does not
 // verify as the published algorithm, signs no token.
 func TestSign_KeyThatCannotSignRefused(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	inner := newKeyService(t)
 	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
 	payload := claims(t)
@@ -216,7 +216,7 @@ func TestSign_KeyThatCannotSignRefused(t *testing.T) {
 // RS256 tokens with: New refuses it as current, and FetchKeys and Sign
 // refuse a key set that lists one.
 func TestRSAModulusUnder2048Refused(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	inner := newKeyService(t)
 	generateKey(t, inner, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
 	client := &editLister{Client: inner}
@@ -280,7 +280,7 @@ func TestSign_EveryVersionKeyTypeChecked(t *testing.T) {
 		inner := newKeyService(t)
 		generateECDSA(t, inner, "sa-signer", "P-256")
 		rotateKey(t, inner, "sa-signer")
-		_, err := tokensigner.New(context.Background(), &tokensigner.Config{
+		_, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 			Client: &editLister{Client: inner, edit: edVersion1}, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: time.Hour,
 		})
 		if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) || status.Code(err) != codes.FailedPrecondition {
@@ -298,7 +298,7 @@ func TestSign_EveryVersionKeyTypeChecked(t *testing.T) {
 		counting.signs.Store(0)
 
 		client.edit = edVersion1
-		_, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
+		_, err := svc.Sign(systemCallerCtx(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
 		if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) || status.Code(err) != codes.FailedPrecondition {
 			t.Fatalf("Sign with an Ed25519 version: %v (code %v), want ErrAlgorithmUnsupported FailedPrecondition", err, status.Code(err))
 		}
@@ -326,7 +326,7 @@ func TestFetchKeys_RetiredAlgorithmVerifyUntil(t *testing.T) {
 		t.Helper()
 		client := newKeyService(t)
 		generateKey(t, client, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
-		svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+		svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 			Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
 			OperatorPolicy: operator, TenantPolicy: tenant,
 		})
@@ -343,7 +343,7 @@ func TestFetchKeys_RetiredAlgorithmVerifyUntil(t *testing.T) {
 		if got := fetchedKeyIDs(t, svc); strings.Join(got, ",") != "rsa/1" {
 			t.Fatalf("before the deadline FetchKeys %v, want rsa/1", got)
 		}
-		if _, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)}); !errors.Is(err, tokensigner.ErrAlgorithmNotAllowed) {
+		if _, err := svc.Sign(systemCallerCtx(), &externaljwtv1.SignJWTRequest{Claims: claims(t)}); !errors.Is(err, tokensigner.ErrAlgorithmNotAllowed) {
 			t.Fatalf("Sign with a retired algorithm in its grace period: %v, want ErrAlgorithmNotAllowed", err)
 		}
 		now = deadline
@@ -404,7 +404,7 @@ func TestFetchKeys_RetiredOutsideAllowListKeptInGrace(t *testing.T) {
 	}}}
 	client := newKeyService(t)
 	generateKey(t, client, &transport.GenerateKeyRequest{KeyID: "rsa", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
-	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+	svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour, OperatorPolicy: policy,
 	})
 	if err != nil {
@@ -439,7 +439,7 @@ func TestFetchKeys_RSAVersionNotPublishedWhenRS256Denied(t *testing.T) {
 			}
 		}
 	}}
-	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+	svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
 		TenantPolicy: &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
 			Use: cryptoagility.UseServiceAccountToken, Retired: []cryptoagility.Retirement{{Name: rs256}},
@@ -473,7 +473,7 @@ func TestFetchKeys_RSAVersionWithdrawnWhenRecordedPSSRetired(t *testing.T) {
 			}
 		}
 	}}
-	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+	svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
 		OperatorPolicy: &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
 			Use: cryptoagility.UseServiceAccountToken, Retired: []cryptoagility.Retirement{{Name: ps256, VerifyUntil: deadline}},
@@ -512,7 +512,7 @@ func TestFetchKeys_RSAVersionWithheldWhenRecordedPSSOffAllowList(t *testing.T) {
 			}
 		}
 	}}
-	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+	svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
 		OperatorPolicy: &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
 			Use: cryptoagility.UseServiceAccountToken, Allowed: []cryptoagility.Name{rs256},
@@ -551,7 +551,7 @@ func TestFetchKeys_RS256GraceDoesNotPublishRecordedPSSBelowMinimum(t *testing.T)
 			}
 		}
 	}}
-	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+	svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
 		OperatorPolicy: &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
 			Use: cryptoagility.UseServiceAccountToken, MinHashOutput: 384,
@@ -597,7 +597,7 @@ func TestFetchKeys_StoredTenantAllowListKeepsRecordedPSSVersion(t *testing.T) {
 			}
 		}
 	}}
-	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+	svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 		Client: client, Backend: "software", KeyID: "rsa", MaxTokenLifetime: time.Hour,
 		OperatorPolicy: operator, TenantPolicy: tenant,
 	})

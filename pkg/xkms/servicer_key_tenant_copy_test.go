@@ -125,7 +125,7 @@ func TestCopyKeyUntenantedUnchanged(t *testing.T) {
 	svc := setupDeriveService(t)
 	source := storeExportableRSAKey(t, svc, "", "shared-kek")
 
-	_, err := svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err := svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceBackend: "software",
 		SourceKeyID:   "shared-kek",
 		DestBackend:   "software",
@@ -218,7 +218,7 @@ func TestCopyKeyAcrossDistinctSoftwareBackends(t *testing.T) {
 	}))
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	priv, err := srcBackend.GenerateRSA(ctx, &types.KeyAttributes{
 		CN:            "cross-instance-kek",
@@ -285,7 +285,7 @@ func TestCopyKeyExportToUnsupportedLeavesDestinationUntouched(t *testing.T) {
 	}))
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	boostGenIEKey(t, srcStore, srcKP, &types.KeyAttributes{
 		CN:           "hw-key",
@@ -338,7 +338,7 @@ func TestCopyKeyRefusesSubFloorRSASource(t *testing.T) {
 	}))
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	boostGenIEKey(t, srcStore, srcKP, &types.KeyAttributes{
 		CN:            "weak-rsa-key",

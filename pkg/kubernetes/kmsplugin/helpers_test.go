@@ -16,7 +16,6 @@
 package kmsplugin
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -56,7 +55,7 @@ func newKeyService(t *testing.T) *keyService {
 // newKey creates a symmetric key with the given algorithm.
 func (k *keyService) newKey(t *testing.T, name, algorithm string) {
 	t.Helper()
-	_, err := k.client.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err := k.client.GenerateKey(systemCallerCtx(), &transport.GenerateKeyRequest{
 		KeyID:     name,
 		KeyType:   "symmetric",
 		Algorithm: algorithm,
@@ -70,7 +69,7 @@ func (k *keyService) newKey(t *testing.T, name, algorithm string) {
 // rotate adds a version to a key and returns it.
 func (k *keyService) rotate(t *testing.T, name string) uint32 {
 	t.Helper()
-	resp, err := k.client.RotateKey(context.Background(), &transport.RotateKeyRequest{KeyID: name})
+	resp, err := k.client.RotateKey(systemCallerCtx(), &transport.RotateKeyRequest{KeyID: name})
 	if err != nil {
 		t.Fatalf("rotate %s: %v", name, err)
 	}

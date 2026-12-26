@@ -62,7 +62,7 @@ func TestServer_StoresARepositorySignedCoRIM(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
 	svc := srv.XKMSService()
 	require.NotNil(t, svc)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Before the tenant has its release key, a repository-signed CoRIM is a
 	// stable failed-precondition answer, not an internal error.
@@ -123,7 +123,7 @@ func TestServer_RemovedPlatformRootAnchorsNoAK(t *testing.T) {
 	svc := srv.XKMSService()
 	require.NotNil(t, svc)
 	require.NotNil(t, srv.trustRoots)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	akCA, err := appraisaltest.NewAuthority("platform ak-root")
 	require.NoError(t, err)
@@ -175,7 +175,7 @@ func TestServer_ResultKeyResolvesInTheKeyStore(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
 	svc := srv.XKMSService()
 	require.NotNil(t, svc)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	resp, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		KeyID: "verifier-results", Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
@@ -235,7 +235,7 @@ func resultKeyIssuer(t *testing.T) (*xkms.XKMSService, appraisal.ResultIssuer) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
 	svc := srv.XKMSService()
 	require.NotNil(t, svc)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		KeyID: "verifier-results", Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
 	})
@@ -248,6 +248,28 @@ func resultKeyIssuer(t *testing.T) (*xkms.XKMSService, appraisal.ResultIssuer) {
 	require.NoError(t, err)
 	require.NotNil(t, iss)
 	return svc, iss
+}
+
+// TestServer_ResultKeyResolverNeedsNoCaller (#2664): the server builds the
+// results issuer from a context with no identity (attestation_appraiser.go),
+// so the resolver and every result signature must work without a caller: the
+// system key is resolved by tenant, never through an identity-gated verb.
+func TestServer_ResultKeyResolverNeedsNoCaller(t *testing.T) {
+	svc, _ := resultKeyIssuer(t)
+	att := &config.AttestationConfig{Results: &config.AttestationResultsConfig{
+		Issuer: "xkms-verifier", Backend: "software", KeyID: "verifier-results",
+		SignatureAlgorithm: string(types.SigECDSAWithSHA256),
+	}}
+	iss, err := att.ResultIssuer(resultKeyResolver(context.Background(), svc))
+	require.NoError(t, err)
+	tokens, err := issueOneResult(iss)
+	require.NoError(t, err)
+	require.Len(t, tokens, 1)
+
+	signer, err := resultKeyResolver(context.Background(), svc)("software", "verifier-results")
+	require.NoError(t, err)
+	_, err = results.Verify(tokens[0], signer.Public(), cryptoagility.Name(types.SigECDSAWithSHA256), time.Now())
+	require.NoError(t, err, "the result is signed by the system results key")
 }
 
 // issueOneResult signs one attestation result through iss.
@@ -265,13 +287,13 @@ func TestServer_ResultKeyStateAdmitsEverySignature(t *testing.T) {
 		status keypolicy.Status
 	}{
 		"disabled": {func(svc *xkms.XKMSService) error {
-			_, err := svc.UpdateKeyStatus(context.Background(), &transport.UpdateKeyStatusRequest{
+			_, err := svc.UpdateKeyStatus(systemCallerCtx(), &transport.UpdateKeyStatusRequest{
 				Backend: "software", KeyID: "verifier-results", Status: transport.KeyStatusDisabled,
 			})
 			return err
 		}, keypolicy.StatusDisabled},
 		"revoked": {func(svc *xkms.XKMSService) error {
-			_, err := svc.RevokeKey(context.Background(), &transport.RevokeKeyRequest{
+			_, err := svc.RevokeKey(systemCallerCtx(), &transport.RevokeKeyRequest{
 				Backend: "software", KeyID: "verifier-results", Reason: "compromised",
 			})
 			return err
@@ -297,7 +319,7 @@ func TestServer_ResultKeyStateAdmitsEverySignature(t *testing.T) {
 // signing refuses the result signature.
 func TestServer_ResultKeyPolicyAdmitsEverySignature(t *testing.T) {
 	svc, iss := resultKeyIssuer(t)
-	_, err := svc.SetKeyPolicy(context.Background(), &transport.SetKeyPolicyRequest{
+	_, err := svc.SetKeyPolicy(systemCallerCtx(), &transport.SetKeyPolicyRequest{
 		Backend: "software", KeyID: "verifier-results",
 		Policy: &transport.KeyPolicy{AllowedOperations: []transport.KeyUsage{transport.KeyUsageVerify}},
 	})
@@ -314,7 +336,7 @@ func TestServer_ResultKeyPolicyAdmitsEverySignature(t *testing.T) {
 // relying party holding both versions' public keys verifies both.
 func TestServer_ResultKeyRotationKeepsResultsVerifiable(t *testing.T) {
 	svc, iss := resultKeyIssuer(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	signer, err := resultKeyResolver(ctx, svc)("software", "verifier-results")
 	require.NoError(t, err)
 	oldPub := signer.Public()
@@ -354,7 +376,7 @@ func TestServer_ResultKeyDisabledBeforeStartupFailsClosed(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, srv.Shutdown()) })
 	svc := srv.XKMSService()
 	require.NotNil(t, svc)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		KeyID: "verifier-results", Backend: "software", KeyType: "signing", Algorithm: "ecdsa", Curve: "P-256",
 	})

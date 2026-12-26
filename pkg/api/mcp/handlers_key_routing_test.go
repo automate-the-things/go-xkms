@@ -94,7 +94,7 @@ func keyIDsIn(t *testing.T, backendName string) []string {
 	require.NoError(t, err)
 	ks, err := svc.LookupBackend(backendName)
 	require.NoError(t, err)
-	attrs, err := ks.ListKeys(context.Background())
+	attrs, err := ks.ListKeys(systemCallerCtx())
 	require.NoError(t, err)
 
 	names := make([]string, 0, len(attrs))
@@ -126,13 +126,13 @@ func publicKeyIn(t *testing.T, backendName, keyID string) *rsa.PublicKey {
 	ks, err := svc.LookupBackend(backendName)
 	require.NoError(t, err)
 
-	attrs, err := ks.ListKeys(context.Background())
+	attrs, err := ks.ListKeys(systemCallerCtx())
 	require.NoError(t, err)
 	for _, a := range attrs {
 		if a.CN != keyID {
 			continue
 		}
-		key, keyErr := ks.GetKey(context.Background(), a)
+		key, keyErr := ks.GetKey(systemCallerCtx(), a)
 		require.NoError(t, keyErr)
 		signer, ok := key.(crypto.Signer)
 		require.True(t, ok)
@@ -269,7 +269,7 @@ func holdsKey(t *testing.T, backendName, cn string) bool {
 	require.NoError(t, err)
 	ks, err := svc.LookupBackend(backendName)
 	require.NoError(t, err)
-	attrs, err := ks.ListKeys(context.Background())
+	attrs, err := ks.ListKeys(systemCallerCtx())
 	require.NoError(t, err)
 	for _, a := range attrs {
 		if a.CN == cn {
@@ -338,7 +338,7 @@ func TestHandler_GenerateKey_StoreTypeMatchesBackend(t *testing.T) {
 	require.NoError(t, err)
 	ks, err := svc.LookupBackend("tpm2")
 	require.NoError(t, err)
-	attrs, err := ks.ListKeys(context.Background())
+	attrs, err := ks.ListKeys(systemCallerCtx())
 	require.NoError(t, err)
 
 	var found *types.KeyAttributes
@@ -548,10 +548,10 @@ func TestHandler_GenerateKey_TenantIDForwarded(t *testing.T) {
 	require.NoError(t, err)
 	req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: raw, ID: 1}
 
-	_, err = server.handleGenerateKey(context.Background(), req)
+	_, err = server.handleGenerateKey(systemCallerCtx(), req)
 	require.NoError(t, err)
 
-	tenantCtx := auth.WithIdentity(context.Background(),
+	tenantCtx := auth.WithIdentity(systemCallerCtx(),
 		&auth.Identity{Subject: "svc", TenantID: "tenant-a"})
 	_, err = server.handleGenerateKey(tenantCtx, req)
 	require.NoError(t, err)

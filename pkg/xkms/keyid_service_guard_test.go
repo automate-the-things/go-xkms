@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -154,7 +153,7 @@ func TestXKMSServiceGenerateKey_RefusesSeparatorInKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "a:b",
 		KeyType:   "tls",
 		Algorithm: "rsa",

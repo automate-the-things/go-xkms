@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto/fips140"
 	"errors"
 	"sync"
@@ -105,7 +104,7 @@ func TestEncryptGeneratedNonceRoundTripsThroughDecryptWithPersistence(t *testing
 	require.NoError(t, err)
 	require.NotEmpty(t, enc.Nonce, "the provider must generate and return a nonce")
 
-	dec, err := svc.Decrypt(context.Background(), &transport.DecryptRequest{
+	dec, err := svc.Decrypt(systemCtx(), &transport.DecryptRequest{
 		Backend:      store.name,
 		KeyID:        attrs.CN,
 		Ciphertext:   enc.Ciphertext,

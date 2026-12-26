@@ -22,12 +22,12 @@ import (
 )
 
 // TestAuthorizeCaller_Unauthenticated proves an enabled authorizer refuses a
-// request with no identity, and a service with RBAC disabled allows it, as
-// the transport gate does.
+// request with no identity, and a service with RBAC disabled allows a system
+// identity, as the transport gate does.
 func TestAuthorizeCaller_Unauthenticated(t *testing.T) {
 	svc := serviceWithRBAC(t, &recordingRBAC{grant: "ssh:service"})
 	require.ErrorIs(t, svc.AuthorizeCaller(context.Background(), "ssh", "service"), auth.ErrUnauthenticated)
 
 	disabled := &XKMSService{}
-	require.NoError(t, disabled.AuthorizeCaller(context.Background(), "ssh", "service"))
+	require.NoError(t, disabled.AuthorizeCaller(systemCtx(), "ssh", "service"))
 }

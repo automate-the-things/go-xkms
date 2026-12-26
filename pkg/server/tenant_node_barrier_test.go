@@ -14,7 +14,6 @@
 package server
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -51,7 +50,7 @@ func TestNodeBarrier_TenantCreateGetList(t *testing.T) {
 	require.True(t, server.nodeSealEnabled, "node-seal flip must engage")
 	require.NotNil(t, server.xkmsService)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	const tenantID = "repro-tenant-1"
 
 	createResp, err := server.xkmsService.CreateTenant(ctx, &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),

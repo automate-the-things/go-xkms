@@ -115,7 +115,7 @@ func TestTenantAwareAdminService_CreateTenant_EmptyID(t *testing.T) {
 		Name: "Test Tenant",
 	}
 
-	_, err := service.CreateTenant(context.Background(), req)
+	_, err := service.CreateTenant(platformCtx(), req)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 }
@@ -131,7 +131,7 @@ func TestTenantAwareAdminService_CreateTenant_EmptyName(t *testing.T) {
 		Name: "",
 	}
 
-	_, err := service.CreateTenant(context.Background(), req)
+	_, err := service.CreateTenant(platformCtx(), req)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant name is required")
 }
@@ -146,7 +146,7 @@ func TestTenantAwareAdminService_GetTenant_EmptyID(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.GetTenant(context.Background(), "")
+	_, err := service.GetTenant(platformCtx(), "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 }
@@ -155,14 +155,14 @@ func TestTenantAwareAdminService_GetTenant_Success(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create a tenant first
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
+	_, err := service.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-get-test",
 		Name: "Get Test Tenant",
 	})
 	require.NoError(t, err)
 
 	// Now get the tenant
-	tenant, err := service.GetTenant(context.Background(), "tenant-get-test")
+	tenant, err := service.GetTenant(platformCtx(), "tenant-get-test")
 	require.NoError(t, err)
 	require.NotNil(t, tenant)
 	assert.Equal(t, "tenant-get-test", tenant.ID)
@@ -179,7 +179,7 @@ func TestTenantAwareAdminService_UpdateTenant_EmptyID(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.UpdateTenant(context.Background(), "", UpdateTenantRequest{Name: "New Name"})
+	_, err := service.UpdateTenant(platformCtx(), "", UpdateTenantRequest{Name: "New Name"})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 }
@@ -187,7 +187,7 @@ func TestTenantAwareAdminService_UpdateTenant_EmptyID(t *testing.T) {
 func TestTenantAwareAdminService_UpdateTenant_NotFound(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
-	_, err := service.UpdateTenant(context.Background(), "nonexistent", UpdateTenantRequest{Name: "New Name"})
+	_, err := service.UpdateTenant(platformCtx(), "nonexistent", UpdateTenantRequest{Name: "New Name"})
 	require.Error(t, err)
 	assert.Equal(t, ErrTenantNotFound, err)
 }
@@ -196,7 +196,7 @@ func TestTenantAwareAdminService_UpdateTenant_Success(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create tenant first
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
+	_, err := service.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-update-test",
 		Name: "Original Name",
 	})
@@ -207,7 +207,7 @@ func TestTenantAwareAdminService_UpdateTenant_Success(t *testing.T) {
 		MaxCertificates: 1000,
 		RequireEAB:      true,
 	}
-	updated, err := service.UpdateTenant(context.Background(), "tenant-update-test", UpdateTenantRequest{
+	updated, err := service.UpdateTenant(platformCtx(), "tenant-update-test", UpdateTenantRequest{
 		Name:     "Updated Name",
 		Settings: newSettings,
 	})
@@ -224,14 +224,14 @@ func TestTenantAwareAdminService_UpdateTenant_PartialUpdate(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
 	// Create tenant first
-	_, err := service.CreateTenant(context.Background(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
+	_, err := service.CreateTenant(platformCtx(), CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-partial-update",
 		Name: "Original Name",
 	})
 	require.NoError(t, err)
 
 	// Update only name
-	updated, err := service.UpdateTenant(context.Background(), "tenant-partial-update", UpdateTenantRequest{
+	updated, err := service.UpdateTenant(platformCtx(), "tenant-partial-update", UpdateTenantRequest{
 		Name: "New Name Only",
 	})
 
@@ -249,7 +249,7 @@ func TestTenantAwareAdminService_DeleteTenant_EmptyID(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	err := service.DeleteTenant(context.Background(), "")
+	err := service.DeleteTenant(platformCtx(), "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 }
@@ -257,7 +257,7 @@ func TestTenantAwareAdminService_DeleteTenant_EmptyID(t *testing.T) {
 func TestTenantAwareAdminService_DeleteTenant_NotFound(t *testing.T) {
 	service := newTenantAwareTestService(t)
 
-	err := service.DeleteTenant(context.Background(), "nonexistent-tenant")
+	err := service.DeleteTenant(platformCtx(), "nonexistent-tenant")
 	require.Error(t, err)
 	assert.Equal(t, ErrTenantNotFound, err)
 }
@@ -269,7 +269,7 @@ func TestTenantAwareAdminService_DeleteTenant_NotFound(t *testing.T) {
 func TestTenantAwareAdminService_UpdateTenantStatus_Validation(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, newTestQRDB(t), slog.Default(), "1.0.0")
 
-	err := service.UpdateTenantStatus(context.Background(), "", "active")
+	err := service.UpdateTenantStatus(platformCtx(), "", "active")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 
@@ -277,11 +277,11 @@ func TestTenantAwareAdminService_UpdateTenantStatus_Validation(t *testing.T) {
 	// the tenant service (not wired here) is consulted. go-qrdb has no
 	// "deleted": deleting a tenant removes it.
 	for _, status := range []string{"", "unknown", entities.TenantStatusDeleted, "Active"} {
-		assertTenantStatusInvalid(t, service.UpdateTenantStatus(context.Background(), "tenant-123", status), status)
+		assertTenantStatusInvalid(t, service.UpdateTenantStatus(platformCtx(), "tenant-123", status), status)
 	}
 
 	// A known status with no tenant service fails closed.
-	err = service.UpdateTenantStatus(context.Background(), "tenant-123", string(qrdbsdk.TenantStatusSuspended))
+	err = service.UpdateTenantStatus(platformCtx(), "tenant-123", string(qrdbsdk.TenantStatusSuspended))
 	require.ErrorIs(t, err, ErrTenantServiceUnavailable)
 }
 
@@ -301,7 +301,7 @@ func assertTenantStatusInvalid(t *testing.T, err error, value string) {
 // tenant DAO: no caller-facing path writes a tenant status (SPEC.md:129).
 func markTenantDeleted(t *testing.T, service *TenantAwareAdminService, tenantID string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := platformCtx()
 	tenant, err := service.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
 	require.NoError(t, err)
 	tenant.Status = entities.TenantStatusDeleted
@@ -310,7 +310,7 @@ func markTenantDeleted(t *testing.T, service *TenantAwareAdminService, tenantID 
 
 func TestValidTenantStatuses(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-123", Name: "Tenant 123"})
 	require.NoError(t, err)
 
@@ -355,7 +355,7 @@ func TestTenantAwareAdminService_StoreKeyAndCert_NoCA(t *testing.T) {
 	cert, _ := x509.ParseCertificate(certDER)
 
 	// This should not panic even without a real CA
-	err := service.storeKeyAndCert(context.Background(), "tenant-123", "root", privKey, cert)
+	err := service.storeKeyAndCert(platformCtx(), "tenant-123", "root", privKey, cert)
 	require.NoError(t, err)
 }
 
@@ -378,7 +378,7 @@ func TestTenantAwareAdminService_StoreKeyAndCert_NoKV(t *testing.T) {
 	cert, _ := x509.ParseCertificate(certDER)
 
 	// Should still succeed (logs warning but doesn't fail)
-	err := service.storeKeyAndCert(context.Background(), "tenant-123", "root", privKey, cert)
+	err := service.storeKeyAndCert(platformCtx(), "tenant-123", "root", privKey, cert)
 	require.NoError(t, err)
 }
 
@@ -400,13 +400,13 @@ func TestTenantAwareAdminService_GetTenantSigningCA_WithIntermediateCA(t *testin
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create root and intermediate
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-signing-int", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-signing-int", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
-	_, err = service.CreateTenantIntermediateCA(context.Background(), "tenant-signing-int", CreateTenantIntermediateCARequest{
+	_, err = service.CreateTenantIntermediateCA(platformCtx(), "tenant-signing-int", CreateTenantIntermediateCARequest{
 		CommonName:   "Int CA",
 		ParentType:   "tenant",
 		KeyAlgorithm: "RSA",
@@ -414,7 +414,7 @@ func TestTenantAwareAdminService_GetTenantSigningCA_WithIntermediateCA(t *testin
 	require.NoError(t, err)
 
 	// Get signing CA - should return intermediate
-	signer, cert, err := service.GetTenantSigningCA(context.Background(), "tenant-signing-int")
+	signer, cert, err := service.GetTenantSigningCA(platformCtx(), "tenant-signing-int")
 	require.NoError(t, err)
 	require.NotNil(t, signer)
 	require.NotNil(t, cert)
@@ -428,14 +428,14 @@ func TestTenantAwareAdminService_GetTenantSigningCA_FallbackToRootCA(t *testing.
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create only root CA
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-signing-root", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-signing-root", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
 	// Get signing CA - should return root
-	signer, cert, err := service.GetTenantSigningCA(context.Background(), "tenant-signing-root")
+	signer, cert, err := service.GetTenantSigningCA(platformCtx(), "tenant-signing-root")
 	require.NoError(t, err)
 	require.NotNil(t, signer)
 	require.NotNil(t, cert)
@@ -449,7 +449,7 @@ func TestTenantAwareAdminService_GetTenantSigningCA_NoCAConfigured(t *testing.T)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// No CA configured and no global CA
-	_, _, err := service.GetTenantSigningCA(context.Background(), "tenant-no-ca")
+	_, _, err := service.GetTenantSigningCA(platformCtx(), "tenant-no-ca")
 	require.Error(t, err)
 	assert.Equal(t, ErrNoSigningCAAvailable, err)
 }
@@ -461,14 +461,14 @@ func TestTenantAwareAdminService_GetTenantSigningCA_DefaultIntermediateCA(t *tes
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create root and two intermediates
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-default-int-ca", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-default-int-ca", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "ECDSA",
 	})
 	require.NoError(t, err)
 
 	// Create first intermediate (not default)
-	intCA1, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-default-int-ca", CreateTenantIntermediateCARequest{
+	intCA1, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-default-int-ca", CreateTenantIntermediateCARequest{
 		CommonName:   "Int CA 1",
 		ParentType:   "tenant",
 		KeyAlgorithm: "ECDSA",
@@ -476,7 +476,7 @@ func TestTenantAwareAdminService_GetTenantSigningCA_DefaultIntermediateCA(t *tes
 	require.NoError(t, err)
 
 	// Create second intermediate and set as default
-	intCA2, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-default-int-ca", CreateTenantIntermediateCARequest{
+	intCA2, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-default-int-ca", CreateTenantIntermediateCARequest{
 		CommonName:   "Int CA 2 (Default)",
 		ParentType:   "tenant",
 		KeyAlgorithm: "ECDSA",
@@ -485,16 +485,16 @@ func TestTenantAwareAdminService_GetTenantSigningCA_DefaultIntermediateCA(t *tes
 	require.NoError(t, err)
 
 	// Get signing CA - should return default (Int CA 2)
-	_, cert, err := service.GetTenantSigningCA(context.Background(), "tenant-default-int-ca")
+	_, cert, err := service.GetTenantSigningCA(platformCtx(), "tenant-default-int-ca")
 	require.NoError(t, err)
 	assert.Equal(t, intCA2.CommonName, cert.Subject.CommonName)
 
 	// Change default to first intermediate
-	err = service.SetTenantDefaultIntermediateCA(context.Background(), "tenant-default-int-ca", intCA1.ID)
+	err = service.SetTenantDefaultIntermediateCA(platformCtx(), "tenant-default-int-ca", intCA1.ID)
 	require.NoError(t, err)
 
 	// Now should return Int CA 1
-	_, cert, err = service.GetTenantSigningCA(context.Background(), "tenant-default-int-ca")
+	_, cert, err = service.GetTenantSigningCA(platformCtx(), "tenant-default-int-ca")
 	require.NoError(t, err)
 	assert.Equal(t, intCA1.CommonName, cert.Subject.CommonName)
 }
@@ -506,13 +506,13 @@ func TestTenantAwareAdminService_GetTenantSigningCA_SuspendedIntermediateCA(t *t
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create root and intermediate
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-suspended-int", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-suspended-int", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
-	intCA, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-suspended-int", CreateTenantIntermediateCARequest{
+	intCA, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-suspended-int", CreateTenantIntermediateCARequest{
 		CommonName:   "Int CA",
 		ParentType:   "tenant",
 		KeyAlgorithm: "RSA",
@@ -520,11 +520,11 @@ func TestTenantAwareAdminService_GetTenantSigningCA_SuspendedIntermediateCA(t *t
 	require.NoError(t, err)
 
 	// Suspend the intermediate CA
-	err = service.UpdateTenantIntermediateCAStatus(context.Background(), "tenant-suspended-int", intCA.ID, "suspended")
+	err = service.UpdateTenantIntermediateCAStatus(platformCtx(), "tenant-suspended-int", intCA.ID, "suspended")
 	require.NoError(t, err)
 
 	// Get signing CA - should fall back to root CA since intermediate is suspended
-	_, cert, err := service.GetTenantSigningCA(context.Background(), "tenant-suspended-int")
+	_, cert, err := service.GetTenantSigningCA(platformCtx(), "tenant-suspended-int")
 	require.NoError(t, err)
 	assert.Equal(t, "Test Root CA", cert.Subject.CommonName)
 }
@@ -539,7 +539,7 @@ func TestTenantAwareAdminService_CreateTenantRootCA_EmptyID(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.CreateTenantRootCA(context.Background(), "", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "", CreateTenantRootCARequest{
 		CommonName: "Test Root CA",
 	})
 	assert.Error(t, err)
@@ -553,7 +553,7 @@ func TestTenantAwareAdminService_CreateTenantRootCA_Success(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create root CA with RSA
-	caInfo, err := service.CreateTenantRootCA(context.Background(), "tenant-123", CreateTenantRootCARequest{
+	caInfo, err := service.CreateTenantRootCA(platformCtx(), "tenant-123", CreateTenantRootCARequest{
 		CommonName:    "Test Tenant Root CA",
 		KeyAlgorithm:  "RSA",
 		ValidityYears: 10,
@@ -575,7 +575,7 @@ func TestTenantAwareAdminService_CreateTenantRootCA_ECDSA(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	caInfo, err := service.CreateTenantRootCA(context.Background(), "tenant-ecdsa", CreateTenantRootCARequest{
+	caInfo, err := service.CreateTenantRootCA(platformCtx(), "tenant-ecdsa", CreateTenantRootCARequest{
 		CommonName:    "Test ECDSA Root CA",
 		KeyAlgorithm:  "ECDSA",
 		ValidityYears: 5,
@@ -593,7 +593,7 @@ func TestTenantAwareAdminService_CreateTenantRootCA_Ed25519(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	caInfo, err := service.CreateTenantRootCA(context.Background(), "tenant-ed25519", CreateTenantRootCARequest{
+	caInfo, err := service.CreateTenantRootCA(platformCtx(), "tenant-ed25519", CreateTenantRootCARequest{
 		CommonName:    "Test Ed25519 Root CA",
 		KeyAlgorithm:  "Ed25519",
 		ValidityYears: 5,
@@ -611,7 +611,7 @@ func TestTenantAwareAdminService_CreateTenantRootCA_MissingCommonName(t *testing
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-123", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-123", CreateTenantRootCARequest{
 		CommonName:   "", // Missing
 		KeyAlgorithm: "RSA",
 	})
@@ -626,7 +626,7 @@ func TestTenantAwareAdminService_CreateTenantRootCA_InvalidAlgorithm(t *testing.
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-123", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-123", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "INVALID",
 	})
@@ -642,14 +642,14 @@ func TestTenantAwareAdminService_CreateTenantRootCA_AlreadyExists(t *testing.T) 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create first root CA
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-duplicate", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-duplicate", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
 	// Try to create second root CA - should fail
-	_, err = service.CreateTenantRootCA(context.Background(), "tenant-duplicate", CreateTenantRootCARequest{
+	_, err = service.CreateTenantRootCA(platformCtx(), "tenant-duplicate", CreateTenantRootCARequest{
 		CommonName:   "Another Root CA",
 		KeyAlgorithm: "RSA",
 	})
@@ -663,7 +663,7 @@ func TestTenantAwareAdminService_CreateTenantIntermediateCA_EmptyID(t *testing.T
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.CreateTenantIntermediateCA(context.Background(), "", CreateTenantIntermediateCARequest{
+	_, err := service.CreateTenantIntermediateCA(platformCtx(), "", CreateTenantIntermediateCARequest{
 		CommonName: "Test Int CA",
 	})
 	assert.Error(t, err)
@@ -677,14 +677,14 @@ func TestTenantAwareAdminService_CreateTenantIntermediateCA_WithTenantParent(t *
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// First create a root CA for the tenant
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-int", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-int", CreateTenantRootCARequest{
 		CommonName:   "Test Tenant Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
 	// Create intermediate CA with tenant parent
-	intCA, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-int", CreateTenantIntermediateCARequest{
+	intCA, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-int", CreateTenantIntermediateCARequest{
 		CommonName:    "Test Intermediate CA",
 		ParentType:    "tenant",
 		KeyAlgorithm:  "RSA",
@@ -706,7 +706,7 @@ func TestTenantAwareAdminService_CreateTenantIntermediateCA_NoTenantRoot(t *test
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Try to create intermediate CA with tenant parent when no root exists
-	_, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-no-root", CreateTenantIntermediateCARequest{
+	_, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-no-root", CreateTenantIntermediateCARequest{
 		CommonName:   "Test Intermediate CA",
 		ParentType:   "tenant",
 		KeyAlgorithm: "RSA",
@@ -726,7 +726,7 @@ func TestTenantAwareAdminService_CreateTenantIntermediateCA_GlobalParentSuccess(
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, testCA, nil, qrdbSvc, logger, "1.0.0")
 
-	intCA, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-global-parent", CreateTenantIntermediateCARequest{
+	intCA, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-global-parent", CreateTenantIntermediateCARequest{
 		CommonName:    "Global Parent Intermediate CA",
 		KeyAlgorithm:  "RSA",
 		ValidityYears: 3,
@@ -751,7 +751,7 @@ func TestTenantAwareAdminService_CreateTenantIntermediateCA_GlobalParentTrustedR
 	uninitializedCA := &ca.CA{}
 	service := mustTenantAwareAdminService(t, uninitializedCA, nil, qrdbSvc, logger, "1.0.0")
 
-	intCA, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-global-parent-fail", CreateTenantIntermediateCARequest{
+	intCA, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-global-parent-fail", CreateTenantIntermediateCARequest{
 		CommonName:   "Global Parent Intermediate CA",
 		KeyAlgorithm: "RSA",
 	})
@@ -773,7 +773,7 @@ func TestTenantAwareAdminService_CreateTenantIntermediateCA_NilCANotConfigured(t
 	qrdbSvc := newTestQRDB(t)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	intCA, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-nil-ca", CreateTenantIntermediateCARequest{
+	intCA, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-nil-ca", CreateTenantIntermediateCARequest{
 		CommonName:   "Global Parent Intermediate CA",
 		KeyAlgorithm: "RSA",
 	})
@@ -788,7 +788,7 @@ func TestTenantAwareAdminService_CreateTenantIntermediateCA_MissingCommonName(t 
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-123", CreateTenantIntermediateCARequest{
+	_, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-123", CreateTenantIntermediateCARequest{
 		CommonName:   "", // Missing
 		KeyAlgorithm: "RSA",
 	})
@@ -804,14 +804,14 @@ func TestTenantAwareAdminService_CreateTenantIntermediateCA_SetAsDefault(t *test
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// First create a root CA
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-default-int", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-default-int", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
 	// Create intermediate CA with SetAsDefault
-	intCA, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-default-int", CreateTenantIntermediateCARequest{
+	intCA, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-default-int", CreateTenantIntermediateCARequest{
 		CommonName:    "Default Int CA",
 		ParentType:    "tenant",
 		KeyAlgorithm:  "RSA",
@@ -821,7 +821,7 @@ func TestTenantAwareAdminService_CreateTenantIntermediateCA_SetAsDefault(t *test
 	require.NoError(t, err)
 
 	// Check CA status shows this as default
-	status, err := service.GetTenantCAStatus(context.Background(), "tenant-default-int")
+	status, err := service.GetTenantCAStatus(platformCtx(), "tenant-default-int")
 	require.NoError(t, err)
 	assert.Equal(t, intCA.ID, status.DefaultIntermediateCAID)
 }
@@ -833,12 +833,12 @@ func TestTenantAwareAdminService_GetTenantIntermediateCA_Validation(t *testing.T
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Empty tenant ID
-	_, err := service.GetTenantIntermediateCA(context.Background(), "", "ca-123")
+	_, err := service.GetTenantIntermediateCA(platformCtx(), "", "ca-123")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 
 	// Empty CA ID
-	_, err = service.GetTenantIntermediateCA(context.Background(), "tenant-123", "")
+	_, err = service.GetTenantIntermediateCA(platformCtx(), "tenant-123", "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "CA ID is required")
 }
@@ -850,13 +850,13 @@ func TestTenantAwareAdminService_GetTenantIntermediateCA_Success(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create root and intermediate
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-get-int", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-get-int", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
-	created, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-get-int", CreateTenantIntermediateCARequest{
+	created, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-get-int", CreateTenantIntermediateCARequest{
 		CommonName:   "Test Int CA",
 		ParentType:   "tenant",
 		KeyAlgorithm: "RSA",
@@ -864,7 +864,7 @@ func TestTenantAwareAdminService_GetTenantIntermediateCA_Success(t *testing.T) {
 	require.NoError(t, err)
 
 	// Get the intermediate CA
-	retrieved, err := service.GetTenantIntermediateCA(context.Background(), "tenant-get-int", created.ID)
+	retrieved, err := service.GetTenantIntermediateCA(platformCtx(), "tenant-get-int", created.ID)
 	require.NoError(t, err)
 	require.NotNil(t, retrieved)
 	assert.Equal(t, created.ID, retrieved.ID)
@@ -878,7 +878,7 @@ func TestTenantAwareAdminService_GetTenantIntermediateCA_NotFound(t *testing.T) 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Try to get non-existent CA
-	_, err := service.GetTenantIntermediateCA(context.Background(), "tenant-123", "non-existent-id")
+	_, err := service.GetTenantIntermediateCA(platformCtx(), "tenant-123", "non-existent-id")
 	require.Error(t, err)
 	assert.Equal(t, ErrTenantCANotConfigured, err)
 }
@@ -889,7 +889,7 @@ func TestTenantAwareAdminService_ListTenantIntermediateCAs_EmptyID(t *testing.T)
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.ListTenantIntermediateCAs(context.Background(), "")
+	_, err := service.ListTenantIntermediateCAs(platformCtx(), "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 }
@@ -901,20 +901,20 @@ func TestTenantAwareAdminService_ListTenantIntermediateCAs_Success(t *testing.T)
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create root and multiple intermediates
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-list-int", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-list-int", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
-	_, err = service.CreateTenantIntermediateCA(context.Background(), "tenant-list-int", CreateTenantIntermediateCARequest{
+	_, err = service.CreateTenantIntermediateCA(platformCtx(), "tenant-list-int", CreateTenantIntermediateCARequest{
 		CommonName:   "Int CA 1",
 		ParentType:   "tenant",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
-	_, err = service.CreateTenantIntermediateCA(context.Background(), "tenant-list-int", CreateTenantIntermediateCARequest{
+	_, err = service.CreateTenantIntermediateCA(platformCtx(), "tenant-list-int", CreateTenantIntermediateCARequest{
 		CommonName:   "Int CA 2",
 		ParentType:   "tenant",
 		KeyAlgorithm: "ECDSA",
@@ -922,7 +922,7 @@ func TestTenantAwareAdminService_ListTenantIntermediateCAs_Success(t *testing.T)
 	require.NoError(t, err)
 
 	// List all
-	list, err := service.ListTenantIntermediateCAs(context.Background(), "tenant-list-int")
+	list, err := service.ListTenantIntermediateCAs(platformCtx(), "tenant-list-int")
 	require.NoError(t, err)
 	assert.Len(t, list, 2)
 }
@@ -934,7 +934,7 @@ func TestTenantAwareAdminService_ListTenantIntermediateCAs_Empty(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// No CAs configured
-	list, err := service.ListTenantIntermediateCAs(context.Background(), "tenant-empty")
+	list, err := service.ListTenantIntermediateCAs(platformCtx(), "tenant-empty")
 	require.NoError(t, err)
 	assert.Empty(t, list)
 }
@@ -946,12 +946,12 @@ func TestTenantAwareAdminService_UpdateTenantIntermediateCAStatus_Validation(t *
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Empty tenant ID
-	err := service.UpdateTenantIntermediateCAStatus(context.Background(), "", "ca-123", "active")
+	err := service.UpdateTenantIntermediateCAStatus(platformCtx(), "", "ca-123", "active")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 
 	// Empty CA ID
-	err = service.UpdateTenantIntermediateCAStatus(context.Background(), "tenant-123", "", "active")
+	err = service.UpdateTenantIntermediateCAStatus(platformCtx(), "tenant-123", "", "active")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "CA ID is required")
 }
@@ -963,13 +963,13 @@ func TestTenantAwareAdminService_UpdateTenantIntermediateCAStatus_Suspend(t *tes
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create root and intermediate
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-suspend", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-suspend", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
-	intCA, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-suspend", CreateTenantIntermediateCARequest{
+	intCA, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-suspend", CreateTenantIntermediateCARequest{
 		CommonName:   "Test Int CA",
 		ParentType:   "tenant",
 		KeyAlgorithm: "RSA",
@@ -977,7 +977,7 @@ func TestTenantAwareAdminService_UpdateTenantIntermediateCAStatus_Suspend(t *tes
 	require.NoError(t, err)
 
 	// Suspend the CA
-	err = service.UpdateTenantIntermediateCAStatus(context.Background(), "tenant-suspend", intCA.ID, "suspended")
+	err = service.UpdateTenantIntermediateCAStatus(platformCtx(), "tenant-suspend", intCA.ID, "suspended")
 	require.NoError(t, err)
 }
 
@@ -987,7 +987,7 @@ func TestTenantAwareAdminService_UpdateTenantIntermediateCAStatus_InvalidStatus(
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	err := service.UpdateTenantIntermediateCAStatus(context.Background(), "tenant-123", "ca-id", "invalid")
+	err := service.UpdateTenantIntermediateCAStatus(platformCtx(), "tenant-123", "ca-id", "invalid")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "invalid status")
 }
@@ -999,12 +999,12 @@ func TestTenantAwareAdminService_SetTenantDefaultIntermediateCA_Validation(t *te
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Empty tenant ID
-	err := service.SetTenantDefaultIntermediateCA(context.Background(), "", "ca-123")
+	err := service.SetTenantDefaultIntermediateCA(platformCtx(), "", "ca-123")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 
 	// Empty CA ID
-	err = service.SetTenantDefaultIntermediateCA(context.Background(), "tenant-123", "")
+	err = service.SetTenantDefaultIntermediateCA(platformCtx(), "tenant-123", "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "CA ID is required")
 }
@@ -1016,20 +1016,20 @@ func TestTenantAwareAdminService_SetTenantDefaultIntermediateCA_Success(t *testi
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create root and intermediates
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-set-default", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-set-default", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
-	intCA1, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-set-default", CreateTenantIntermediateCARequest{
+	intCA1, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-set-default", CreateTenantIntermediateCARequest{
 		CommonName:   "Int CA 1",
 		ParentType:   "tenant",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
-	intCA2, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-set-default", CreateTenantIntermediateCARequest{
+	intCA2, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-set-default", CreateTenantIntermediateCARequest{
 		CommonName:   "Int CA 2",
 		ParentType:   "tenant",
 		KeyAlgorithm: "RSA",
@@ -1037,19 +1037,19 @@ func TestTenantAwareAdminService_SetTenantDefaultIntermediateCA_Success(t *testi
 	require.NoError(t, err)
 
 	// Set second as default
-	err = service.SetTenantDefaultIntermediateCA(context.Background(), "tenant-set-default", intCA2.ID)
+	err = service.SetTenantDefaultIntermediateCA(platformCtx(), "tenant-set-default", intCA2.ID)
 	require.NoError(t, err)
 
 	// Verify default was set
-	status, err := service.GetTenantCAStatus(context.Background(), "tenant-set-default")
+	status, err := service.GetTenantCAStatus(platformCtx(), "tenant-set-default")
 	require.NoError(t, err)
 	assert.Equal(t, intCA2.ID, status.DefaultIntermediateCAID)
 
 	// Can also set first as default
-	err = service.SetTenantDefaultIntermediateCA(context.Background(), "tenant-set-default", intCA1.ID)
+	err = service.SetTenantDefaultIntermediateCA(platformCtx(), "tenant-set-default", intCA1.ID)
 	require.NoError(t, err)
 
-	status, err = service.GetTenantCAStatus(context.Background(), "tenant-set-default")
+	status, err = service.GetTenantCAStatus(platformCtx(), "tenant-set-default")
 	require.NoError(t, err)
 	assert.Equal(t, intCA1.ID, status.DefaultIntermediateCAID)
 }
@@ -1060,7 +1060,7 @@ func TestTenantAwareAdminService_SetTenantDefaultIntermediateCA_NotFound(t *test
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	err := service.SetTenantDefaultIntermediateCA(context.Background(), "tenant-nonexistent", "ca-id")
+	err := service.SetTenantDefaultIntermediateCA(platformCtx(), "tenant-nonexistent", "ca-id")
 	require.Error(t, err)
 	assert.Equal(t, ErrTenantCANotConfigured, err)
 }
@@ -1071,7 +1071,7 @@ func TestTenantAwareAdminService_GetTenantCAStatus_EmptyID(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.GetTenantCAStatus(context.Background(), "")
+	_, err := service.GetTenantCAStatus(platformCtx(), "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 }
@@ -1082,7 +1082,7 @@ func TestTenantAwareAdminService_GetTenantCAStatus_Default(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	status, err := service.GetTenantCAStatus(context.Background(), "tenant-123")
+	status, err := service.GetTenantCAStatus(platformCtx(), "tenant-123")
 	assert.NoError(t, err)
 	assert.NotNil(t, status)
 	assert.Equal(t, "tenant-123", status.TenantID)
@@ -1097,13 +1097,13 @@ func TestTenantAwareAdminService_GetTenantCAStatus_WithRootCA(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create root CA only
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-status-root", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-status-root", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
-	status, err := service.GetTenantCAStatus(context.Background(), "tenant-status-root")
+	status, err := service.GetTenantCAStatus(platformCtx(), "tenant-status-root")
 	require.NoError(t, err)
 	require.NotNil(t, status.RootCA)
 	assert.Equal(t, "Test Root CA", status.RootCA.CommonName)
@@ -1119,20 +1119,20 @@ func TestTenantAwareAdminService_GetTenantCAStatus_FullHierarchy(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create root and intermediates
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-full-status", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-full-status", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
-	intCA, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-full-status", CreateTenantIntermediateCARequest{
+	intCA, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-full-status", CreateTenantIntermediateCARequest{
 		CommonName:   "Int CA",
 		ParentType:   "tenant",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
-	status, err := service.GetTenantCAStatus(context.Background(), "tenant-full-status")
+	status, err := service.GetTenantCAStatus(platformCtx(), "tenant-full-status")
 	require.NoError(t, err)
 	require.NotNil(t, status.RootCA)
 	require.Len(t, status.IntermediateCAs, 1)
@@ -1647,7 +1647,7 @@ func TestTenantAwareAdminService_CreateTenantEAB_EmptyID(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, err := service.CreateTenantEAB(context.Background(), "", CreateEABRequest{
+	_, err := service.CreateTenantEAB(platformCtx(), "", CreateEABRequest{
 		Purpose: "account-binding",
 	})
 	assert.Error(t, err)
@@ -1687,7 +1687,7 @@ func TestTenantAwareAdminService_CreateTenantEAB_WithDeviceInfo(t *testing.T) {
 		Metadata: map[string]string{"custom": "value"},
 	}
 
-	resp, err := service.CreateTenantEAB(context.Background(), "tenant-1", req)
+	resp, err := service.CreateTenantEAB(platformCtx(), "tenant-1", req)
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 	assert.NotEmpty(t, resp.ID)
@@ -1711,7 +1711,7 @@ func TestTenantAwareAdminService_CreateTenantEAB_InvalidPurpose(t *testing.T) {
 		tenantCAs:    make(map[string]*tenantCAEntry),
 	}
 
-	_, err := service.CreateTenantEAB(context.Background(), "tenant-1", CreateEABRequest{
+	_, err := service.CreateTenantEAB(platformCtx(), "tenant-1", CreateEABRequest{
 		Purpose: "invalid-purpose",
 	})
 
@@ -1738,7 +1738,7 @@ func TestTenantAwareAdminService_CreateTenantEAB_StorageError(t *testing.T) {
 	dao, _ := factory.TenantExternalAccountBindingDAO("tenant-err")
 	dao.saveErr = errors.New("storage write failed")
 
-	_, err := service.CreateTenantEAB(context.Background(), "tenant-err", CreateEABRequest{
+	_, err := service.CreateTenantEAB(platformCtx(), "tenant-err", CreateEABRequest{
 		Purpose: entities.EABPurposeAccountBinding,
 	})
 
@@ -1753,12 +1753,12 @@ func TestTenantAwareAdminService_GetTenantEAB_Validation(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Empty tenant ID
-	_, err := service.GetTenantEAB(context.Background(), "", "eab-123")
+	_, err := service.GetTenantEAB(platformCtx(), "", "eab-123")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 
 	// Empty KID
-	_, err = service.GetTenantEAB(context.Background(), "tenant-123", "")
+	_, err = service.GetTenantEAB(platformCtx(), "tenant-123", "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "key ID is required")
 }
@@ -1779,13 +1779,13 @@ func TestTenantAwareAdminService_GetTenantEAB_Success(t *testing.T) {
 	}
 
 	// Create an EAB first
-	resp, err := service.CreateTenantEAB(context.Background(), "tenant-1", CreateEABRequest{
+	resp, err := service.CreateTenantEAB(platformCtx(), "tenant-1", CreateEABRequest{
 		Purpose: entities.EABPurposeAccountBinding,
 	})
 	require.NoError(t, err)
 
 	// Get the EAB
-	info, err := service.GetTenantEAB(context.Background(), "tenant-1", resp.ID)
+	info, err := service.GetTenantEAB(platformCtx(), "tenant-1", resp.ID)
 	require.NoError(t, err)
 	assert.Equal(t, resp.ID, info.ID)
 	assert.Equal(t, "tenant-1", info.TenantID)
@@ -1807,7 +1807,7 @@ func TestTenantAwareAdminService_GetTenantEAB_NotFound(t *testing.T) {
 		tenantCAs:    make(map[string]*tenantCAEntry),
 	}
 
-	_, err := service.GetTenantEAB(context.Background(), "tenant-1", "nonexistent")
+	_, err := service.GetTenantEAB(platformCtx(), "tenant-1", "nonexistent")
 	assert.Error(t, err)
 	assert.Equal(t, ErrEABNotFound, err)
 }
@@ -1828,13 +1828,13 @@ func TestTenantAwareAdminService_GetTenantEAB_CrossTenantDenied(t *testing.T) {
 	}
 
 	// Create EAB for tenant-1
-	resp, err := service.CreateTenantEAB(context.Background(), "tenant-1", CreateEABRequest{
+	resp, err := service.CreateTenantEAB(platformCtx(), "tenant-1", CreateEABRequest{
 		Purpose: entities.EABPurposeAccountBinding,
 	})
 	require.NoError(t, err)
 
 	// Try to get it as tenant-2 (should fail due to cross-tenant check)
-	_, err = service.GetTenantEAB(context.Background(), "tenant-2", resp.ID)
+	_, err = service.GetTenantEAB(platformCtx(), "tenant-2", resp.ID)
 	assert.Error(t, err)
 	assert.Equal(t, ErrEABNotFound, err)
 }
@@ -1858,7 +1858,7 @@ func TestTenantAwareAdminService_GetTenantEAB_StorageError(t *testing.T) {
 	dao, _ := factory.TenantExternalAccountBindingDAO("tenant-get-err")
 	dao.getErr = errors.New("database read failed")
 
-	_, err := service.GetTenantEAB(context.Background(), "tenant-get-err", "some-id")
+	_, err := service.GetTenantEAB(platformCtx(), "tenant-get-err", "some-id")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to retrieve EAB")
 }
@@ -1870,12 +1870,12 @@ func TestTenantAwareAdminService_DeleteTenantEAB_Validation(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Empty tenant ID
-	err := service.DeleteTenantEAB(context.Background(), "", "eab-123")
+	err := service.DeleteTenantEAB(platformCtx(), "", "eab-123")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 
 	// Empty KID
-	err = service.DeleteTenantEAB(context.Background(), "tenant-123", "")
+	err = service.DeleteTenantEAB(platformCtx(), "tenant-123", "")
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "key ID is required")
 }
@@ -1896,17 +1896,17 @@ func TestTenantAwareAdminService_DeleteTenantEAB_Success(t *testing.T) {
 	}
 
 	// Create an EAB first
-	resp, err := service.CreateTenantEAB(context.Background(), "tenant-1", CreateEABRequest{
+	resp, err := service.CreateTenantEAB(platformCtx(), "tenant-1", CreateEABRequest{
 		Purpose: entities.EABPurposeAccountBinding,
 	})
 	require.NoError(t, err)
 
 	// Delete it
-	err = service.DeleteTenantEAB(context.Background(), "tenant-1", resp.ID)
+	err = service.DeleteTenantEAB(platformCtx(), "tenant-1", resp.ID)
 	require.NoError(t, err)
 
 	// Verify it's gone
-	_, err = service.GetTenantEAB(context.Background(), "tenant-1", resp.ID)
+	_, err = service.GetTenantEAB(platformCtx(), "tenant-1", resp.ID)
 	assert.Equal(t, ErrEABNotFound, err)
 }
 
@@ -1925,7 +1925,7 @@ func TestTenantAwareAdminService_DeleteTenantEAB_NotFound(t *testing.T) {
 		tenantCAs:    make(map[string]*tenantCAEntry),
 	}
 
-	err := service.DeleteTenantEAB(context.Background(), "tenant-1", "nonexistent")
+	err := service.DeleteTenantEAB(platformCtx(), "tenant-1", "nonexistent")
 	assert.Equal(t, ErrEABNotFound, err)
 }
 
@@ -1945,13 +1945,13 @@ func TestTenantAwareAdminService_DeleteTenantEAB_CrossTenantDenied(t *testing.T)
 	}
 
 	// Create EAB for tenant-1
-	resp, err := service.CreateTenantEAB(context.Background(), "tenant-1", CreateEABRequest{
+	resp, err := service.CreateTenantEAB(platformCtx(), "tenant-1", CreateEABRequest{
 		Purpose: entities.EABPurposeAccountBinding,
 	})
 	require.NoError(t, err)
 
 	// Try to delete it as tenant-2
-	err = service.DeleteTenantEAB(context.Background(), "tenant-2", resp.ID)
+	err = service.DeleteTenantEAB(platformCtx(), "tenant-2", resp.ID)
 	assert.Equal(t, ErrEABNotFound, err)
 }
 
@@ -1971,7 +1971,7 @@ func TestTenantAwareAdminService_DeleteTenantEAB_StorageError(t *testing.T) {
 	}
 
 	// Create EAB first
-	resp, err := service.CreateTenantEAB(context.Background(), "tenant-del-err", CreateEABRequest{
+	resp, err := service.CreateTenantEAB(platformCtx(), "tenant-del-err", CreateEABRequest{
 		Purpose: entities.EABPurposeAccountBinding,
 	})
 	require.NoError(t, err)
@@ -1980,7 +1980,7 @@ func TestTenantAwareAdminService_DeleteTenantEAB_StorageError(t *testing.T) {
 	dao, _ := factory.TenantExternalAccountBindingDAO("tenant-del-err")
 	dao.deleteErr = errors.New("delete failed")
 
-	err = service.DeleteTenantEAB(context.Background(), "tenant-del-err", resp.ID)
+	err = service.DeleteTenantEAB(platformCtx(), "tenant-del-err", resp.ID)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to delete EAB")
 }
@@ -1991,7 +1991,7 @@ func TestTenantAwareAdminService_ListTenantEABs_EmptyID(t *testing.T) {
 
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
-	_, _, err := service.ListTenantEABs(context.Background(), "", ListEABRequest{})
+	_, _, err := service.ListTenantEABs(platformCtx(), "", ListEABRequest{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "tenant ID is required")
 }
@@ -2003,7 +2003,7 @@ func TestTenantAwareAdminService_ListTenantEABs_NoStorageFactory(t *testing.T) {
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Should error when no storage factory is available
-	_, _, err := service.ListTenantEABs(context.Background(), "tenant-123", ListEABRequest{})
+	_, _, err := service.ListTenantEABs(platformCtx(), "tenant-123", ListEABRequest{})
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "storage factory not available")
 }
@@ -2025,14 +2025,14 @@ func TestTenantAwareAdminService_ListTenantEABs_Success(t *testing.T) {
 
 	// Create multiple EABs
 	for i := 0; i < 3; i++ {
-		_, err := service.CreateTenantEAB(context.Background(), "tenant-1", CreateEABRequest{
+		_, err := service.CreateTenantEAB(platformCtx(), "tenant-1", CreateEABRequest{
 			Purpose: entities.EABPurposeAccountBinding,
 		})
 		require.NoError(t, err)
 	}
 
 	// List them
-	list, pagination, err := service.ListTenantEABs(context.Background(), "tenant-1", ListEABRequest{})
+	list, pagination, err := service.ListTenantEABs(platformCtx(), "tenant-1", ListEABRequest{})
 	require.NoError(t, err)
 	assert.Len(t, list, 3)
 	assert.Equal(t, 3, pagination.Total)
@@ -2054,25 +2054,25 @@ func TestTenantAwareAdminService_ListTenantEABs_FilterByStatus(t *testing.T) {
 	}
 
 	// Create EABs
-	_, err := service.CreateTenantEAB(context.Background(), "tenant-1", CreateEABRequest{
+	_, err := service.CreateTenantEAB(platformCtx(), "tenant-1", CreateEABRequest{
 		Purpose: entities.EABPurposeAccountBinding,
 	})
 	require.NoError(t, err)
 
-	_, err = service.CreateTenantEAB(context.Background(), "tenant-1", CreateEABRequest{
+	_, err = service.CreateTenantEAB(platformCtx(), "tenant-1", CreateEABRequest{
 		Purpose: entities.EABPurposeEndorse01,
 	})
 	require.NoError(t, err)
 
 	// Filter by status
-	list, _, err := service.ListTenantEABs(context.Background(), "tenant-1", ListEABRequest{
+	list, _, err := service.ListTenantEABs(platformCtx(), "tenant-1", ListEABRequest{
 		Status: entities.EABStatusActive,
 	})
 	require.NoError(t, err)
 	assert.Len(t, list, 2) // Both are active
 
 	// Filter by purpose
-	list, _, err = service.ListTenantEABs(context.Background(), "tenant-1", ListEABRequest{
+	list, _, err = service.ListTenantEABs(platformCtx(), "tenant-1", ListEABRequest{
 		Purpose: entities.EABPurposeEndorse01,
 	})
 	require.NoError(t, err)
@@ -2096,14 +2096,14 @@ func TestTenantAwareAdminService_ListTenantEABs_Pagination(t *testing.T) {
 
 	// Create 5 EABs
 	for i := 0; i < 5; i++ {
-		_, err := service.CreateTenantEAB(context.Background(), "tenant-1", CreateEABRequest{
+		_, err := service.CreateTenantEAB(platformCtx(), "tenant-1", CreateEABRequest{
 			Purpose: entities.EABPurposeAccountBinding,
 		})
 		require.NoError(t, err)
 	}
 
 	// List with pagination
-	list, pagination, err := service.ListTenantEABs(context.Background(), "tenant-1", ListEABRequest{
+	list, pagination, err := service.ListTenantEABs(platformCtx(), "tenant-1", ListEABRequest{
 		Page:    1,
 		PerPage: 2,
 	})
@@ -2114,7 +2114,7 @@ func TestTenantAwareAdminService_ListTenantEABs_Pagination(t *testing.T) {
 	assert.Equal(t, 2, pagination.PerPage)
 
 	// Second page
-	list, _, err = service.ListTenantEABs(context.Background(), "tenant-1", ListEABRequest{
+	list, _, err = service.ListTenantEABs(platformCtx(), "tenant-1", ListEABRequest{
 		Page:    2,
 		PerPage: 2,
 	})
@@ -2141,7 +2141,7 @@ func TestTenantAwareAdminService_ListTenantEABs_StorageError(t *testing.T) {
 	dao, _ := factory.TenantExternalAccountBindingDAO("tenant-list-err")
 	dao.listErr = errors.New("list operation failed")
 
-	_, _, err := service.ListTenantEABs(context.Background(), "tenant-list-err", ListEABRequest{})
+	_, _, err := service.ListTenantEABs(platformCtx(), "tenant-list-err", ListEABRequest{})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to list EABs")
 }
@@ -2206,14 +2206,14 @@ func TestTenantAwareAdminService_CreateTenantIntermediateCA_Purpose(t *testing.T
 	service := mustTenantAwareAdminService(t, nil, nil, qrdbSvc, logger, "1.0.0")
 
 	// Create root
-	_, err := service.CreateTenantRootCA(context.Background(), "tenant-purpose", CreateTenantRootCARequest{
+	_, err := service.CreateTenantRootCA(platformCtx(), "tenant-purpose", CreateTenantRootCARequest{
 		CommonName:   "Test Root CA",
 		KeyAlgorithm: "RSA",
 	})
 	require.NoError(t, err)
 
 	// Create intermediate with purpose
-	intCA, err := service.CreateTenantIntermediateCA(context.Background(), "tenant-purpose", CreateTenantIntermediateCARequest{
+	intCA, err := service.CreateTenantIntermediateCA(platformCtx(), "tenant-purpose", CreateTenantIntermediateCARequest{
 		CommonName:   "Server Auth Int CA",
 		ParentType:   "tenant",
 		KeyAlgorithm: "RSA",
@@ -2230,7 +2230,7 @@ func TestTenantAwareAdminService_CreateTenantIntermediateCA_Purpose(t *testing.T
 
 func TestTenantAwareAdminService_ListTenants_WithTenantDAO(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	// Create multiple tenants
 	for i := 0; i < 5; i++ {
@@ -2258,16 +2258,16 @@ func TestTenantAwareAdminService_ListTenants_StatusFilterInvalidWithoutTenantSer
 
 	// An unknown status filter is refused before the tenant service is
 	// consulted; a known one reaches it and fails closed.
-	_, _, err := service.ListTenants(context.Background(), ListTenantsRequest{Status: entities.TenantStatusDeleted})
+	_, _, err := service.ListTenants(platformCtx(), ListTenantsRequest{Status: entities.TenantStatusDeleted})
 	assertTenantStatusInvalid(t, err, entities.TenantStatusDeleted)
 
-	_, _, err = service.ListTenants(context.Background(), ListTenantsRequest{Status: string(qrdbsdk.TenantStatusActive)})
+	_, _, err = service.ListTenants(platformCtx(), ListTenantsRequest{Status: string(qrdbsdk.TenantStatusActive)})
 	require.ErrorIs(t, err, ErrTenantServiceUnavailable)
 }
 
 func TestTenantAwareAdminService_ListTenants_EmptyResult(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	// List when no tenants exist
 	tenants, pagination, err := service.ListTenants(ctx, ListTenantsRequest{
@@ -2281,7 +2281,7 @@ func TestTenantAwareAdminService_ListTenants_EmptyResult(t *testing.T) {
 
 func TestTenantAwareAdminService_ListTenants_Pagination(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	// Create 5 tenants
 	for i := 0; i < 5; i++ {
@@ -2330,7 +2330,7 @@ func TestTenantAwareAdminService_ListTenants_Pagination(t *testing.T) {
 
 func TestTenantAwareAdminService_GetTenant_DeletedTenantReturnsNotFound(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	// Create and then soft-delete a tenant
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
@@ -2348,7 +2348,7 @@ func TestTenantAwareAdminService_GetTenant_DeletedTenantReturnsNotFound(t *testi
 
 func TestTenantAwareAdminService_GetTenant_SuccessWithDAO(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-dao-get",
@@ -2365,7 +2365,7 @@ func TestTenantAwareAdminService_GetTenant_SuccessWithDAO(t *testing.T) {
 
 func TestTenantAwareAdminService_DeleteTenant_SuccessWithDAO(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	// Create tenant
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
@@ -2390,7 +2390,7 @@ func TestTenantAwareAdminService_DeleteTenant_SuccessWithDAO(t *testing.T) {
 
 func TestTenantAwareAdminService_DeleteTenant_NotFoundWithDAO(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	err := service.DeleteTenant(ctx, "nonexistent-dao-tenant")
 	require.Error(t, err)
@@ -2400,7 +2400,7 @@ func TestTenantAwareAdminService_DeleteTenant_NotFoundWithDAO(t *testing.T) {
 func TestTenantAwareAdminService_UpdateTenantStatus_MovesGoQRDBStatus(t *testing.T) {
 	service := newTenantAwareTestService(t)
 	fake := service.tenantSvc.(*fakeTenantServicer)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-status-update",
@@ -2431,7 +2431,7 @@ func TestTenantAwareAdminService_UpdateTenantStatus_MovesGoQRDBStatus(t *testing
 func TestTenantAwareAdminService_UpdateTenantStatus_TenantScopedCallerRefused(t *testing.T) {
 	service := newTenantAwareTestService(t)
 	fake := service.tenantSvc.(*fakeTenantServicer)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-self", Name: "Self"})
 	require.NoError(t, err)
@@ -2463,7 +2463,7 @@ func TestTenantAwareAdminService_UpdateTenantStatus_TransitionRefused(t *testing
 			refused++
 			service := newTenantAwareTestService(t)
 			fake := service.tenantSvc.(*fakeTenantServicer)
-			ctx := context.Background()
+			ctx := platformCtx()
 			_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-move", Name: "Move"})
 			require.NoError(t, err)
 			fake.tenants["tenant-move"].Status = from
@@ -2485,7 +2485,7 @@ func TestTenantAwareAdminService_UpdateTenantStatus_TransitionRefused(t *testing
 
 func TestTenantAwareAdminService_UpdateTenantStatus_UnknownTenant(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	err := service.UpdateTenantStatus(ctx, "nonexistent-for-status", string(qrdbsdk.TenantStatusActive))
 	require.ErrorIs(t, err, ErrTenantNotFound)
@@ -2499,7 +2499,7 @@ func TestTenantAwareAdminService_UpdateTenantStatus_UnknownTenant(t *testing.T) 
 
 func TestTenantAwareAdminService_ListTenants_StatusFilter(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	for _, id := range []string{"tenant-a", "tenant-b", "tenant-c"} {
 		_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: id, Name: id})
@@ -2528,7 +2528,7 @@ func TestTenantAwareAdminService_ListTenants_StatusFilter(t *testing.T) {
 // with the CA record's own status (go-xkms#2624).
 func TestTenantAwareAdminService_TenantStatusReadsGoQRDB(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-read", Name: "Read"})
 	require.NoError(t, err)
@@ -2590,7 +2590,7 @@ func TestTenantAwareAdminService_GetTenantEABDAO_RefusesNonTenantAwareFactory(t 
 
 func TestTenantAwareAdminService_DeleteTenant_WithRBACAndKVCleanup(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	// Create tenant (which also creates default RBAC roles)
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
@@ -2640,7 +2640,7 @@ func TestTenantAwareAdminService_DeleteTenant_WithRBACAndKVCleanup(t *testing.T)
 
 func TestTenantAwareAdminService_ListTenants_StatusFilterInvalid(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
 		ID:   "tenant-filter-invalid",
@@ -2663,7 +2663,7 @@ func TestTenantAwareAdminService_ListTenants_StatusFilterInvalid(t *testing.T) {
 
 func TestTenantAwareAdminService_UpdateIntermediateCAStatus_WithTenantDAO(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	// Create tenant
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),
@@ -2699,7 +2699,7 @@ func TestTenantAwareAdminService_UpdateIntermediateCAStatus_WithTenantDAO(t *tes
 
 func TestTenantAwareAdminService_SetDefaultIntermediateCA_WithTenantDAO(t *testing.T) {
 	service := newTenantAwareTestService(t)
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	// Create tenant
 	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(),

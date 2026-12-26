@@ -51,6 +51,9 @@ type (
 // crypto.Signer, so the private key never leaves the backend. The caller
 // needs attestation_signing_keys:sign.
 func (s *XKMSService) SignReleaseCoRIM(ctx context.Context, req *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
+	if err := requireIdentity(ctx, "sign release co rim"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, appraisal.ErrNilRequest
 	}

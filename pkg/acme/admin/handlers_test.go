@@ -700,7 +700,7 @@ func TestHandlers_RevokeCertificate_AdminAllowed(t *testing.T) {
 }
 
 func setupTestService(t *testing.T) (*AdminService, context.Context, func()) {
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	// Create test service with mock CA and storage
 	mockCA, mockStorage, cleanup := createTestInfrastructure(t)

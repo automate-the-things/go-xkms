@@ -91,7 +91,7 @@ func TestCreateTenant_DelegatesToTenantService(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(fake)
 
-	resp, err := svc.CreateTenant(context.Background(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
+	resp, err := svc.CreateTenant(systemCtx(), &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID:                "acme",
 		Name:              "Acme Corp",
 		IsolationType:     transport.TenantIsolationType(qrdbsdk.TenantIsolationBarrier),
@@ -119,7 +119,7 @@ func TestGetTenant_DelegatesAndMapsQuotasEntitlements(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(fake)
 
-	resp, err := svc.GetTenant(context.Background(), "acme")
+	resp, err := svc.GetTenant(systemCtx(), "acme")
 	require.NoError(t, err)
 	require.NotNil(t, resp.Tenant.Quotas)
 	assert.Equal(t, int64(5), resp.Tenant.Quotas.MaxDatabases)
@@ -138,7 +138,7 @@ func TestListTenants_DelegatesAndMaps(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(fake)
 
-	resp, err := svc.ListTenants(context.Background())
+	resp, err := svc.ListTenants(systemCtx())
 	require.NoError(t, err)
 	require.Len(t, resp.Tenants, 2)
 	assert.Equal(t, "a", resp.Tenants[0].ID)
@@ -154,7 +154,7 @@ func TestGetTenant_CarriesGoQRDBStatus(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(fake)
 
-	resp, err := svc.GetTenant(context.Background(), "t1")
+	resp, err := svc.GetTenant(systemCtx(), "t1")
 	require.NoError(t, err)
 	assert.Equal(t, "suspended", string(resp.Tenant.Status))
 }
@@ -185,7 +185,7 @@ func TestListTenantDetails_FiltersOnGoQRDBStatus(t *testing.T) {
 		{"disabled", []string{"c"}},
 	} {
 		t.Run("status="+tc.status, func(t *testing.T) {
-			details, err := svc.ListTenantDetails(context.Background(), tc.status)
+			details, err := svc.ListTenantDetails(systemCtx(), tc.status)
 			require.NoError(t, err)
 			ids := make([]string, 0, len(details))
 			for i := range details {
@@ -202,7 +202,7 @@ func TestDeleteTenant_Delegates(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(fake)
 
-	require.NoError(t, svc.DeleteTenant(context.Background(), "acme"))
+	require.NoError(t, svc.DeleteTenant(systemCtx(), "acme"))
 	assert.Equal(t, "acme", fake.deletedID)
 }
 
@@ -236,7 +236,7 @@ func TestDeleteTenant_ReleasesOnlyAfterCommit(t *testing.T) {
 	svc.SetTenantRecords(records)
 	svc.SetTenantService(failingDeleteTenants{fakeTenantServicer: &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}, err: failure})
 
-	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), failure)
+	require.ErrorIs(t, svc.DeleteTenant(systemCtx(), "acme"), failure)
 	assert.True(t, records.prepared, "the inventory must be read before the deletion")
 	assert.False(t, records.released, "a failed delete released the tenant's CA data")
 
@@ -244,7 +244,7 @@ func TestDeleteTenant_ReleasesOnlyAfterCommit(t *testing.T) {
 	svc.SetTenantRecords(records)
 	fake := &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}
 	svc.SetTenantService(fake)
-	require.NoError(t, svc.DeleteTenant(context.Background(), "acme"))
+	require.NoError(t, svc.DeleteTenant(systemCtx(), "acme"))
 	assert.Equal(t, "acme", fake.deletedID)
 	assert.True(t, records.released, "a committed delete must release the tenant's CA data")
 }
@@ -253,7 +253,7 @@ func TestUpdateTenantEntitlements_Delegates(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(&fakeTenantServicer{})
 
-	resp, err := svc.UpdateTenantEntitlements(context.Background(), &transport.UpdateTenantEntitlementsRequest{
+	resp, err := svc.UpdateTenantEntitlements(systemCtx(), &transport.UpdateTenantEntitlementsRequest{
 		TenantID: "acme",
 		Entitlements: transport.TenantEntitlements{
 			AllowedIsolationModes: []string{"prefix", "volume"},
@@ -270,7 +270,7 @@ func TestUpdateTenantQuotas_Delegates(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(&fakeTenantServicer{})
 
-	resp, err := svc.UpdateTenantQuotas(context.Background(), &transport.UpdateTenantQuotasRequest{
+	resp, err := svc.UpdateTenantQuotas(systemCtx(), &transport.UpdateTenantQuotasRequest{
 		TenantID: "acme",
 		Quotas:   transport.TenantQuotas{MaxDatabases: 7, MaxKeys: 500},
 	})
@@ -282,6 +282,6 @@ func TestUpdateTenantQuotas_Delegates(t *testing.T) {
 
 func TestUpdateTenantEntitlements_RequiresTenantService(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.UpdateTenantEntitlements(context.Background(), &transport.UpdateTenantEntitlementsRequest{TenantID: "acme"})
+	_, err := svc.UpdateTenantEntitlements(systemCtx(), &transport.UpdateTenantEntitlementsRequest{TenantID: "acme"})
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
 }

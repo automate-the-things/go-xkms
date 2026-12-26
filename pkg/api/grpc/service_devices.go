@@ -32,6 +32,9 @@ import (
 // apierrors.DeviceClassOf class, which the REST and MCP handlers read too.
 // Anything it does not classify is an internal fault.
 func mapDeviceError(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if translated, ok := notLeaderStatus(ctx, xkmsService, err); ok {
 		return translated
 	}

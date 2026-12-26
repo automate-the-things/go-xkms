@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/sha512"
@@ -32,7 +31,7 @@ import (
 // Go 1.27's ecdsa.PrivateKey.Sign refuses crypto.Hash(0), so the service has
 // to name the hash the digest length implies.
 func TestSign_ECDSAUnderNONE_SignsTheSuppliedDigest(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc, err := NewService(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": newRealSoftwareBackend(t)}})
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +72,7 @@ func TestSign_ECDSAUnderNONE_SignsTheSuppliedDigest(t *testing.T) {
 }
 
 func TestSign_ECDSAUnderNONE_RefusesUnnamedDigestLength(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc, err := NewService(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": newRealSoftwareBackend(t)}})
 	if err != nil {
 		t.Fatal(err)

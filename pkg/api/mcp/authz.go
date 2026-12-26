@@ -83,46 +83,52 @@ func handlePublic(handler rpcHandler) rpcMethod {
 
 // authorizeMethod gates a JSON-RPC method against the qrdb-backed authorizer.
 //
-// When RBAC is disabled the gate is a no-op: every authenticated caller may
+// Every dispatchable method that is not public refuses a request with no
+// identity, RBAC enabled or not: the error is ErrCodeUnauthorized and the
+// handler, and so the service, is never reached.
+//
+// When RBAC is disabled the gate stops there: every authenticated caller may
 // invoke every method. That matches the REST server (which registers its
 // routes without the RBAC decorator when EnableRBAC is false) and the QUIC
 // server (whose default authorizer has no RBAC client and therefore allows
-// all). Authentication is still mandatory on every transport, RBAC or not.
+// all).
 //
 // When RBAC is enabled the method's registered permission is enforced through
-// the qrdbsdk.Authorizer contract: a missing identity is reported as
-// ErrCodeUnauthorized and a denied grant as ErrCodeForbidden. A public or
-// unknown method passes, the latter so the dispatcher answers it with "Method
-// not found"; a dispatchable method without a permission cannot exist, since
-// rpcMethods is built only from handle and handlePublic. Failures are returned as
-// *KeyOpError so InvokeMethod's existing errors.As unwrapping selects the
-// wire-level code.
+// the qrdbsdk.Authorizer contract: a denied grant is ErrCodeForbidden. A
+// public or unknown method passes, the latter so the dispatcher answers it
+// with "Method not found"; a dispatchable method without a permission cannot
+// exist, since rpcMethods is built only from handle and handlePublic.
+// Failures are returned as *KeyOpError so InvokeMethod's existing errors.As
+// unwrapping selects the wire-level code.
 func (s *Server) authorizeMethod(ctx context.Context, method string) error {
-	if !s.rbacEnabled {
-		return nil
-	}
-
 	entry, dispatchable := rpcMethods[method]
 	if !dispatchable || entry.public() {
 		return nil
 	}
 	resource := qrdbsdk.PermissionResource(entry.perm)
 	action := qrdbsdk.PermissionAction(entry.perm)
+	logger := s.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 
 	identity := auth.GetIdentity(ctx)
 	if identity == nil {
-		s.logger.WarnContext(ctx, "MCP authorization failed: no identity on request",
+		logger.WarnContext(ctx, "MCP authorization failed: no identity on request",
 			slog.String("method", method),
 			slog.String("resource", resource),
 			slog.String("action", action))
 		return &KeyOpError{Code: ErrCodeUnauthorized, Err: auth.ErrUnauthenticated}
+	}
+	if !s.rbacEnabled {
+		return nil
 	}
 
 	if err := s.authorizer.Authorize(ctx, identity, resource, action); err != nil {
 		if errors.Is(err, auth.ErrUnauthenticated) {
 			return &KeyOpError{Code: ErrCodeUnauthorized, Err: err}
 		}
-		s.logger.WarnContext(ctx, "MCP authorization denied",
+		logger.WarnContext(ctx, "MCP authorization denied",
 			slog.String("method", method),
 			slog.String("subject", identity.Subject),
 			slog.String("resource", resource),
@@ -131,7 +137,7 @@ func (s *Server) authorizeMethod(ctx context.Context, method string) error {
 		return &KeyOpError{Code: ErrCodeForbidden, Err: ErrPermissionDenied}
 	}
 
-	s.logger.DebugContext(ctx, "MCP authorization granted",
+	logger.DebugContext(ctx, "MCP authorization granted",
 		slog.String("method", method),
 		slog.String("subject", identity.Subject),
 		slog.String("resource", resource),

@@ -22,7 +22,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 )
 
@@ -95,6 +94,9 @@ func (s *XKMSService) TenantEndorsementIntermediates(ctx context.Context, tenant
 // ErrTenantServiceNotConfigured otherwise. There is no fallback to
 // direct barrier-registry operations.
 func (s *XKMSService) CreateTenant(ctx context.Context, req *transport.CreateTenantRequest) (*transport.CreateTenantResponse, error) {
+	if err := requireIdentity(ctx, "create tenant"); err != nil {
+		return nil, err
+	}
 	detail, err := s.CreateTenantDetail(ctx, req, nil)
 	if err != nil {
 		return nil, err
@@ -114,6 +116,9 @@ func (s *XKMSService) CreateTenant(ctx context.Context, req *transport.CreateTen
 // Settings without a wired record keeper are refused with
 // ErrTenantRecordsNotConfigured rather than dropped.
 func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.CreateTenantRequest, settings *transport.TenantSettingsInfo) (*transport.TenantDetail, error) {
+	if err := requireIdentity(ctx, "create tenant detail"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -130,6 +135,9 @@ func (s *XKMSService) CreateTenantDetail(ctx context.Context, req *transport.Cre
 // go-qrdb runs the admin's binding inside the create and undoes the create when
 // the binding fails.
 func (s *XKMSService) CreateTenantWithAdmin(ctx context.Context, req *transport.CreateTenantRequest, admin TenantFirstAdmin, settings *transport.TenantSettingsInfo) (*transport.TenantDetail, error) {
+	if err := requireIdentity(ctx, "create tenant"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -148,8 +156,8 @@ func (s *XKMSService) CreateTenantWithAdmin(ctx context.Context, req *transport.
 	if td := s.SPIFFETrustDomain(); td != "" && tenantID == td {
 		return nil, fmt.Errorf("%w %q: %w", ErrInvalidTenantID, tenantID, spiffe.ErrTenantIsClusterTrustDomain)
 	}
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
-		return nil, refuseTenant(ctx, "create tenant", tenantID)
+	if err := requirePlatformScope(ctx, "create tenant", tenantID); err != nil {
+		return nil, err
 	}
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured
@@ -194,6 +202,9 @@ func (s *XKMSService) CreateTenantWithAdmin(ctx context.Context, req *transport.
 
 // GetTenant retrieves a tenant by its ID, as GetTenantDetail does.
 func (s *XKMSService) GetTenant(ctx context.Context, tenantID string) (*transport.GetTenantResponse, error) {
+	if err := requireIdentity(ctx, "get tenant"); err != nil {
+		return nil, err
+	}
 	detail, err := s.GetTenantDetail(ctx, tenantID)
 	if err != nil {
 		return nil, err
@@ -211,6 +222,9 @@ func (s *XKMSService) GetTenant(ctx context.Context, tenantID string) (*transpor
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
 func (s *XKMSService) GetTenantDetail(ctx context.Context, tenantID string) (*transport.TenantDetail, error) {
+	if err := requireIdentity(ctx, "get tenant detail"); err != nil {
+		return nil, err
+	}
 	if tenantID == "" {
 		return nil, ErrTenantIDRequired
 	}
@@ -231,6 +245,9 @@ func (s *XKMSService) GetTenantDetail(ctx context.Context, tenantID string) (*tr
 // ListTenants returns the registered tenants the caller may see, as
 // ListTenantDetails does with no status filter.
 func (s *XKMSService) ListTenants(ctx context.Context) (*transport.ListTenantsResponse, error) {
+	if err := requireIdentity(ctx, "list tenants"); err != nil {
+		return nil, err
+	}
 	details, err := s.ListTenantDetails(ctx, "")
 	if err != nil {
 		return nil, err
@@ -255,6 +272,11 @@ func (s *XKMSService) ListTenants(ctx context.Context) (*transport.ListTenantsRe
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
 func (s *XKMSService) ListTenantDetails(ctx context.Context, status string) ([]transport.TenantDetail, error) {
+	// A context with no identity is refused outright (#2664), never answered
+	// with an empty list.
+	if err := requireIdentity(ctx, "list tenant details"); err != nil {
+		return nil, err
+	}
 	want := qrdbsdk.TenantStatus(status)
 	if status != "" && !want.Valid() {
 		return nil, &TenantInvalidStatusError{Value: status}
@@ -262,7 +284,6 @@ func (s *XKMSService) ListTenantDetails(ctx context.Context, status string) ([]t
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured
 	}
-
 	infos, err := s.tenantService.ListTenants(ctx)
 	if err != nil {
 		return nil, err
@@ -320,6 +341,9 @@ func tenantDetail(ctx context.Context, records TenantRecords, tenant transport.T
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
 func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
+	if err := requireIdentity(ctx, "delete tenant"); err != nil {
+		return err
+	}
 	if tenantID == "" {
 		return ErrTenantIDRequired
 	}
@@ -369,14 +393,17 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
 func (s *XKMSService) UpdateTenantEntitlements(ctx context.Context, req *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
+	if err := requireIdentity(ctx, "update tenant entitlements"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
 	if req.TenantID == "" {
 		return nil, ErrTenantIDRequired
 	}
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
-		return nil, refuseTenant(ctx, "update tenant entitlements", req.TenantID)
+	if err := requirePlatformScope(ctx, "update tenant entitlements", req.TenantID); err != nil {
+		return nil, err
 	}
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured
@@ -396,14 +423,17 @@ func (s *XKMSService) UpdateTenantEntitlements(ctx context.Context, req *transpo
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
 func (s *XKMSService) UpdateTenantQuotas(ctx context.Context, req *transport.UpdateTenantQuotasRequest) (*transport.UpdateTenantQuotasResponse, error) {
+	if err := requireIdentity(ctx, "update tenant quotas"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
 	if req.TenantID == "" {
 		return nil, ErrTenantIDRequired
 	}
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
-		return nil, refuseTenant(ctx, "update tenant quotas", req.TenantID)
+	if err := requirePlatformScope(ctx, "update tenant quotas", req.TenantID); err != nil {
+		return nil, err
 	}
 	if s.tenantService == nil {
 		return nil, ErrTenantServiceNotConfigured

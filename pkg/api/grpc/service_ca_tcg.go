@@ -86,7 +86,7 @@ func (s *Service) IssueEKCertificate(ctx context.Context, req *pb.IssueEKCertifi
 		EKPublicKey:  req.GetEkPublicKey(),
 	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to issue EK certificate: %v", err)
+		return nil, status.Errorf(caCode(err, codes.Internal), "failed to issue EK certificate: %v", err)
 	}
 
 	return &pb.IssueEKCertificateResponse{
@@ -172,7 +172,7 @@ func (s *Service) SignTCGCSR(ctx context.Context, req *pb.SignTCGCSRRequest) (*p
 		TCGCSR:       req.GetTcgCsr(),
 	})
 	if err != nil {
-		return nil, wrapWriteError(ctx, s.xkmsService, err, codes.Internal, "failed to sign TCG CSR: %v", err)
+		return nil, wrapWriteError(ctx, s.xkmsService, err, caCode(err, codes.Internal), "failed to sign TCG CSR: %v", err)
 	}
 
 	return &pb.SignTCGCSRResponse{
@@ -211,7 +211,7 @@ func (s *Service) EnrollDevice(ctx context.Context, req *pb.EnrollDeviceRequest)
 		PackedCSR:    req.GetPackedCsr(),
 	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to enroll device: %v", err)
+		return nil, status.Errorf(caCode(err, codes.Internal), "failed to enroll device: %v", err)
 	}
 
 	return &pb.EnrollDeviceResponse{
@@ -272,7 +272,7 @@ func completeEnrollmentCode(err error) codes.Code {
 	case errors.Is(err, xkmsca.ErrTCGActivationSecretRequired):
 		return codes.InvalidArgument
 	default:
-		return codes.Internal
+		return caCode(err, codes.Internal)
 	}
 }
 
@@ -321,7 +321,7 @@ func (s *Service) IssueLAKCertificate(ctx context.Context, req *pb.IssueLAKCerti
 		Nonce:              req.GetNonce(),
 	})
 	if err != nil {
-		return nil, status.Errorf(codes.Internal, "failed to issue LAK certificate: %v", err)
+		return nil, status.Errorf(caCode(err, codes.Internal), "failed to issue LAK certificate: %v", err)
 	}
 
 	return &pb.IssueLAKCertificateResponse{

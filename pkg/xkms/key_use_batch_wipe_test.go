@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"errors"
 	"testing"
 
@@ -43,7 +42,7 @@ func TestDecryptBatch_FailedBatchWipesOpenedPlaintexts(t *testing.T) {
 
 	first := []byte("enc:first-plaintext")
 	second := []byte("enc:second-plaintext")
-	resp, err := svc.DecryptBatch(context.Background(), &transport.DecryptBatchRequest{
+	resp, err := svc.DecryptBatch(systemCtx(), &transport.DecryptBatchRequest{
 		Backend: "sym-backend",
 		KeyID:   "batch-wipe",
 		Items:   []transport.DecryptBatchItem{{Ciphertext: first}, {Ciphertext: second}},
@@ -73,7 +72,7 @@ func TestDecryptBatch_VersionedItemsAreRecordedBeforeTheyRun(t *testing.T) {
 
 	first := []byte("enc:first-plaintext")
 	second := []byte("enc:second-plaintext")
-	resp, err := svc.DecryptBatch(context.Background(), &transport.DecryptBatchRequest{
+	resp, err := svc.DecryptBatch(systemCtx(), &transport.DecryptBatchRequest{
 		Backend: "sym-backend",
 		KeyID:   "batch-versioned",
 		Items:   []transport.DecryptBatchItem{{Ciphertext: first, KeyVersion: 1}, {Ciphertext: second, KeyVersion: 1}},

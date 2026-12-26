@@ -23,7 +23,7 @@ func TestPasswordAdd_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.PasswordAdd(context.Background(), &transport.PasswordAddRequest{})
+	_, err = svc.PasswordAdd(systemCtx(), &transport.PasswordAddRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -33,7 +33,7 @@ func TestPasswordGet_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.PasswordGet(context.Background(), &transport.PasswordGetRequest{})
+	_, err = svc.PasswordGet(systemCtx(), &transport.PasswordGetRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -43,7 +43,7 @@ func TestPasswordList_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.PasswordList(context.Background(), &transport.PasswordListRequest{})
+	_, err = svc.PasswordList(systemCtx(), &transport.PasswordListRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -53,7 +53,7 @@ func TestPasswordUpdate_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.PasswordUpdate(context.Background(), &transport.PasswordUpdateRequest{})
+	_, err = svc.PasswordUpdate(systemCtx(), &transport.PasswordUpdateRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -63,7 +63,7 @@ func TestPasswordDelete_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.PasswordDelete(context.Background(), &transport.PasswordDeleteRequest{})
+	err = svc.PasswordDelete(systemCtx(), &transport.PasswordDeleteRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -73,7 +73,7 @@ func TestPasswordStoreUnlock_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.PasswordStoreUnlock(context.Background(), &transport.PasswordStoreUnlockRequest{})
+	err = svc.PasswordStoreUnlock(systemCtx(), &transport.PasswordStoreUnlockRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -83,7 +83,7 @@ func TestPasswordStoreLock_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.PasswordStoreLock(context.Background())
+	err = svc.PasswordStoreLock(systemCtx())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -93,7 +93,7 @@ func TestPasswordStoreStatus_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.PasswordStoreStatus(context.Background())
+	_, err = svc.PasswordStoreStatus(systemCtx())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -103,7 +103,7 @@ func TestPasswordStoreSetAccessMode_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.PasswordStoreSetAccessMode(context.Background(), &transport.PasswordStoreSetAccessModeRequest{})
+	err = svc.PasswordStoreSetAccessMode(systemCtx(), &transport.PasswordStoreSetAccessModeRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -113,7 +113,7 @@ func TestPasswordGenerate_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.PasswordGenerate(context.Background(), &transport.PasswordGenerateRequest{})
+	_, err = svc.PasswordGenerate(systemCtx(), &transport.PasswordGenerateRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -132,7 +132,7 @@ func setupServiceWithPasswordStore(t *testing.T) *XKMSService {
 func TestPasswordAdd_NilRequest(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	_, err := svc.PasswordAdd(context.Background(), nil)
+	_, err := svc.PasswordAdd(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -140,7 +140,7 @@ func TestPasswordAdd_NilRequest(t *testing.T) {
 func TestPasswordGet_NilRequest(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	_, err := svc.PasswordGet(context.Background(), nil)
+	_, err := svc.PasswordGet(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -148,7 +148,7 @@ func TestPasswordGet_NilRequest(t *testing.T) {
 func TestPasswordList_NilRequest(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	_, err := svc.PasswordList(context.Background(), nil)
+	_, err := svc.PasswordList(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -156,7 +156,7 @@ func TestPasswordList_NilRequest(t *testing.T) {
 func TestPasswordUpdate_NilRequest(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	_, err := svc.PasswordUpdate(context.Background(), nil)
+	_, err := svc.PasswordUpdate(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -164,7 +164,7 @@ func TestPasswordUpdate_NilRequest(t *testing.T) {
 func TestPasswordDelete_NilRequest(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	err := svc.PasswordDelete(context.Background(), nil)
+	err := svc.PasswordDelete(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -172,7 +172,7 @@ func TestPasswordDelete_NilRequest(t *testing.T) {
 func TestPasswordGenerate_NilRequest(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	_, err := svc.PasswordGenerate(context.Background(), nil)
+	_, err := svc.PasswordGenerate(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -182,7 +182,7 @@ func TestPasswordGenerate_NilRequest(t *testing.T) {
 func TestPasswordAdd_Success(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	resp, err := svc.PasswordAdd(context.Background(), &transport.PasswordAddRequest{
+	resp, err := svc.PasswordAdd(systemCtx(), &transport.PasswordAddRequest{
 		Name:     "My Email",
 		Username: "user@example.com",
 		Password: "s3cr3t!",
@@ -197,7 +197,7 @@ func TestPasswordAdd_Success(t *testing.T) {
 
 func TestPasswordGet_Success(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	addResp, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
 		Name:     "Lookup Test",
@@ -216,13 +216,13 @@ func TestPasswordGet_Success(t *testing.T) {
 func TestPasswordGet_NotFound(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	_, err := svc.PasswordGet(context.Background(), &transport.PasswordGetRequest{ID: "nonexistent"})
+	_, err := svc.PasswordGet(systemCtx(), &transport.PasswordGetRequest{ID: "nonexistent"})
 	require.Error(t, err)
 }
 
 func TestPasswordList_Success(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
 		Name: "PW-1", Username: "u1", Password: "p1",
@@ -242,7 +242,7 @@ func TestPasswordList_Success(t *testing.T) {
 func TestPasswordList_Empty(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	resp, err := svc.PasswordList(context.Background(), &transport.PasswordListRequest{})
+	resp, err := svc.PasswordList(systemCtx(), &transport.PasswordListRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, 0, resp.Total)
 	assert.Empty(t, resp.Passwords)
@@ -250,7 +250,7 @@ func TestPasswordList_Empty(t *testing.T) {
 
 func TestPasswordList_ByFolder(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
 		Name: "In Folder", Username: "u1", Password: "p1", FolderPath: "work",
@@ -268,7 +268,7 @@ func TestPasswordList_ByFolder(t *testing.T) {
 
 func TestPasswordUpdate_Success(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	addResp, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
 		Name: "Original", Username: "user", Password: "old-pass",
@@ -300,7 +300,7 @@ func TestPasswordUpdate_NotFound(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
 	newName := "x"
-	_, err := svc.PasswordUpdate(context.Background(), &transport.PasswordUpdateRequest{
+	_, err := svc.PasswordUpdate(systemCtx(), &transport.PasswordUpdateRequest{
 		ID:   "ghost",
 		Name: &newName,
 	})
@@ -309,7 +309,7 @@ func TestPasswordUpdate_NotFound(t *testing.T) {
 
 func TestPasswordDelete_Success(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	addResp, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
 		Name: "Delete Me", Username: "user", Password: "pass",
@@ -326,7 +326,7 @@ func TestPasswordDelete_Success(t *testing.T) {
 func TestPasswordStoreUnlock_ReturnsNotSupported(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	err := svc.PasswordStoreUnlock(context.Background(), &transport.PasswordStoreUnlockRequest{})
+	err := svc.PasswordStoreUnlock(systemCtx(), &transport.PasswordStoreUnlockRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrOperationNotSupported))
 }
@@ -334,7 +334,7 @@ func TestPasswordStoreUnlock_ReturnsNotSupported(t *testing.T) {
 func TestPasswordStoreLock_ReturnsNotSupported(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	err := svc.PasswordStoreLock(context.Background())
+	err := svc.PasswordStoreLock(systemCtx())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrOperationNotSupported))
 }
@@ -345,7 +345,7 @@ func TestPasswordStoreSetAccessMode_SystemStoreReportsBoundary(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
 	for _, mode := range []staticpw.AccessMode{staticpw.AccessSessionBased, staticpw.AccessPINPerOperation} {
-		err := svc.PasswordStoreSetAccessMode(context.Background(), &transport.PasswordStoreSetAccessModeRequest{
+		err := svc.PasswordStoreSetAccessMode(systemCtx(), &transport.PasswordStoreSetAccessModeRequest{
 			Mode: string(mode),
 		})
 		require.Error(t, err)
@@ -356,7 +356,7 @@ func TestPasswordStoreSetAccessMode_SystemStoreReportsBoundary(t *testing.T) {
 func TestPasswordStoreSetAccessMode_NilRequest(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	err := svc.PasswordStoreSetAccessMode(context.Background(), nil)
+	err := svc.PasswordStoreSetAccessMode(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -365,7 +365,7 @@ func TestPasswordStoreSetAccessMode_InvalidMode(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
 	for _, mode := range []string{"", "session-based", "PIN_PER_OPERATION", "direct"} {
-		err := svc.PasswordStoreSetAccessMode(context.Background(), &transport.PasswordStoreSetAccessModeRequest{
+		err := svc.PasswordStoreSetAccessMode(systemCtx(), &transport.PasswordStoreSetAccessModeRequest{
 			Mode: mode,
 		})
 		require.Error(t, err, "mode %q", mode)
@@ -398,7 +398,11 @@ func TestPasswordAccessMode_ReportsEffectiveStrategy(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, staticpw.AccessSessionBased, tenantMode)
 
-	systemMode, err := svc.PasswordAccessMode(context.Background())
+	_, err = svc.PasswordAccessMode(context.Background())
+	require.ErrorIs(t, err, auth.ErrUnauthenticated, "no identity is never served the system store")
+
+	// With no tenant manager configured, an identity reaches the system store.
+	systemMode, err := setupServiceWithPasswordStore(t).PasswordAccessMode(systemCtx())
 	require.NoError(t, err)
 	assert.Equal(t, staticpw.AccessMode(""), systemMode)
 }
@@ -408,14 +412,14 @@ func TestPasswordAccessMode_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.PasswordAccessMode(context.Background())
+	_, err = svc.PasswordAccessMode(systemCtx())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
 
 func TestPasswordStoreStatus_Success(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
 		Name: "Status Test", Username: "u", Password: "p",
@@ -433,7 +437,7 @@ func TestPasswordStoreStatus_Success(t *testing.T) {
 func TestPasswordGenerate_Success(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	resp, err := svc.PasswordGenerate(context.Background(), &transport.PasswordGenerateRequest{
+	resp, err := svc.PasswordGenerate(systemCtx(), &transport.PasswordGenerateRequest{
 		Length: 32,
 	})
 	require.NoError(t, err)
@@ -443,7 +447,7 @@ func TestPasswordGenerate_Success(t *testing.T) {
 func TestPasswordGenerate_WithFlags(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	resp, err := svc.PasswordGenerate(context.Background(), &transport.PasswordGenerateRequest{
+	resp, err := svc.PasswordGenerate(systemCtx(), &transport.PasswordGenerateRequest{
 		Length: 16,
 		Upper:  true,
 		Lower:  true,
@@ -458,25 +462,25 @@ func TestPasswordGenerate_WithFlags(t *testing.T) {
 func TestPasswordGenerate_Charset(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	resp, err := svc.PasswordGenerate(context.Background(), &transport.PasswordGenerateRequest{Length: 64, Charset: "alphanumeric"})
+	resp, err := svc.PasswordGenerate(systemCtx(), &transport.PasswordGenerateRequest{Length: 64, Charset: "alphanumeric"})
 	require.NoError(t, err)
 	assert.Len(t, resp.Password, 64)
 	for _, c := range resp.Password {
 		assert.Contains(t, staticpw.CharsetAlphanumeric, string(c))
 	}
 
-	resp, err = svc.PasswordGenerate(context.Background(), &transport.PasswordGenerateRequest{Length: 12, Charset: "ab"})
+	resp, err = svc.PasswordGenerate(systemCtx(), &transport.PasswordGenerateRequest{Length: 12, Charset: "ab"})
 	require.NoError(t, err)
 	assert.Regexp(t, `^[ab]{12}$`, resp.Password)
 
-	_, err = svc.PasswordGenerate(context.Background(), &transport.PasswordGenerateRequest{Length: 12, Charset: "ab", Digits: true})
+	_, err = svc.PasswordGenerate(systemCtx(), &transport.PasswordGenerateRequest{Length: 12, Charset: "ab", Digits: true})
 	assert.ErrorIs(t, err, staticpw.ErrInvalidCharset)
 }
 
 func TestPasswordAdd_WithExpiration(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	resp, err := svc.PasswordAdd(context.Background(), &transport.PasswordAddRequest{
+	resp, err := svc.PasswordAdd(systemCtx(), &transport.PasswordAddRequest{
 		Name:      "Expiring",
 		Username:  "user",
 		Password:  "pass",
@@ -489,7 +493,7 @@ func TestPasswordAdd_WithExpiration(t *testing.T) {
 func TestPasswordAdd_InvalidExpiration(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	_, err := svc.PasswordAdd(context.Background(), &transport.PasswordAddRequest{
+	_, err := svc.PasswordAdd(systemCtx(), &transport.PasswordAddRequest{
 		Name:      "Bad Expiry",
 		Username:  "user",
 		Password:  "pass",
@@ -503,7 +507,7 @@ func TestPasswordAdd_InvalidExpiration(t *testing.T) {
 
 func TestPasswordUpdate_AllFields(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	addResp, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
 		Name:     "update-all",
@@ -542,7 +546,7 @@ func TestPasswordUpdate_AllFields(t *testing.T) {
 
 func TestPasswordUpdate_WithExpiration(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	addResp, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
 		Name:     "expire-update",
@@ -561,7 +565,7 @@ func TestPasswordUpdate_WithExpiration(t *testing.T) {
 
 func TestPasswordUpdate_ClearExpiration(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	addResp, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
 		Name:      "clear-expire",
@@ -581,7 +585,7 @@ func TestPasswordUpdate_ClearExpiration(t *testing.T) {
 
 func TestPasswordUpdate_InvalidExpiration(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	addResp, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
 		Name:     "bad-expire",
@@ -647,7 +651,7 @@ func setupServiceWithPasswordManager(t *testing.T) (*XKMSService, *testutil.Tena
 // contextWithTenant returns a context with an auth identity containing the given tenant ID.
 func contextWithTenant(tenantID string) context.Context {
 	identity := &auth.Identity{Subject: "test-user", TenantID: tenantID}
-	return auth.WithIdentity(context.Background(), identity)
+	return auth.WithIdentity(systemCtx(), identity)
 }
 
 func TestPasswordStoreLock_WithManager(t *testing.T) {
@@ -671,7 +675,7 @@ func TestPasswordStoreLock_NoManager(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
 	// No manager, no tenant context. Returns ErrOperationNotSupported.
-	err := svc.PasswordStoreLock(context.Background())
+	err := svc.PasswordStoreLock(systemCtx())
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrOperationNotSupported)
 }
@@ -679,11 +683,10 @@ func TestPasswordStoreLock_NoManager(t *testing.T) {
 func TestPasswordStoreLock_NoTenantID(t *testing.T) {
 	svc, _ := setupServiceWithPasswordManager(t)
 
-	// Manager is configured but context has no tenant ID.
-	// Falls through to system store path which returns ErrOperationNotSupported.
+	// Manager is configured but the context has no identity: refused, never
+	// taken for the system store.
 	err := svc.PasswordStoreLock(context.Background())
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrOperationNotSupported)
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
 
 func TestPasswordStoreUnlock_WithManager(t *testing.T) {
@@ -697,11 +700,10 @@ func TestPasswordStoreUnlock_WithManager(t *testing.T) {
 func TestPasswordStoreUnlock_NoTenantID(t *testing.T) {
 	svc, _ := setupServiceWithPasswordManager(t)
 
-	// Manager is configured but no tenant ID in context. Falls through to
-	// system store path which returns ErrOperationNotSupported.
+	// Manager is configured but the context has no identity: refused, never
+	// taken for the system store.
 	err := openPersonalVault(svc, context.Background())
-	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrOperationNotSupported)
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
 }
 
 func TestPasswordStoreUnlock_TenantSealed(t *testing.T) {
@@ -727,11 +729,20 @@ func TestPasswordStoreStatus_WithManager(t *testing.T) {
 	assert.False(t, resp.BarrierSealed)
 }
 
-func TestPasswordStoreStatus_SystemFallback(t *testing.T) {
+func TestPasswordStoreStatus_NoIdentityRefused(t *testing.T) {
 	svc, _ := setupServiceWithPasswordManager(t)
 
-	// No tenant in context. Falls through to system store.
-	resp, err := svc.PasswordStoreStatus(context.Background())
+	// No identity on the context: refused, never the system store's status.
+	_, err := svc.PasswordStoreStatus(context.Background())
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+}
+
+// With no tenant manager configured, an identity is answered with the system
+// store's status.
+func TestPasswordStoreStatus_SystemFallback(t *testing.T) {
+	svc := setupServiceWithPasswordStore(t)
+
+	resp, err := svc.PasswordStoreStatus(systemCtx())
 	require.NoError(t, err)
 	assert.Equal(t, "direct", resp.AccessMode)
 	assert.False(t, resp.IsLocked)
@@ -771,15 +782,30 @@ func TestResolvePasswordStore_TenantStore(t *testing.T) {
 	assert.NotEmpty(t, resp.ID)
 
 	// Verify the system store does not have it (isolation).
-	sysCtx := context.Background() // no tenant
+	sysCtx := systemCtx() // no tenant
 	sysResp, err := svc.PasswordList(sysCtx, &transport.PasswordListRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, 0, sysResp.Total)
 }
 
-func TestResolvePasswordStore_SystemStore(t *testing.T) {
+func TestResolvePasswordStore_NoIdentityRefused(t *testing.T) {
 	svc, _ := setupServiceWithPasswordManager(t)
-	ctx := context.Background() // no tenant ID
+
+	// No identity: the system store is never the fallback.
+	_, err := svc.resolvePasswordStore(context.Background())
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	_, err = svc.PasswordAdd(context.Background(), &transport.PasswordAddRequest{
+		Name:     "System Entry",
+		Username: "user",
+		Password: "pass",
+	})
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+}
+
+// With no tenant manager configured, an identity is served the system store.
+func TestResolvePasswordStore_SystemStore(t *testing.T) {
+	svc := setupServiceWithPasswordStore(t)
+	ctx := systemCtx()
 
 	// Add via system store.
 	resp, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
@@ -851,18 +877,23 @@ func TestBuildCharset_AllFlags(t *testing.T) {
 
 func TestScopedTenantIDFromContext_WithTenant(t *testing.T) {
 	ctx := contextWithTenant("my-tenant")
-	assert.Equal(t, "my-tenant", scopedTenantIDFromContext(ctx))
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "my-tenant", tenantID)
 }
 
-func TestScopedTenantIDFromContext_NoIdentity(t *testing.T) {
-	ctx := context.Background()
-	assert.Equal(t, "", scopedTenantIDFromContext(ctx))
+func TestScopedTenantIDFromContext_NoIdentityRefused(t *testing.T) {
+	tenantID, err := scopedTenantIDFromContext(context.Background())
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	assert.Empty(t, tenantID)
 }
 
 func TestScopedTenantIDFromContext_EmptyTenantID(t *testing.T) {
 	identity := &auth.Identity{Subject: "user", TenantID: ""}
-	ctx := auth.WithIdentity(context.Background(), identity)
-	assert.Equal(t, "", scopedTenantIDFromContext(ctx))
+	ctx := auth.WithIdentity(systemCtx(), identity)
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "", tenantID)
 }
 
 // A caller in the reserved system tenant is platform-scoped, so it resolves to
@@ -871,8 +902,10 @@ func TestScopedTenantIDFromContext_EmptyTenantID(t *testing.T) {
 // system-tenant identities outright.
 func TestScopedTenantIDFromContext_SystemTenantIsPlatformScoped(t *testing.T) {
 	identity := &auth.Identity{Subject: "admin", TenantID: qrdbsdk.SystemTenantID}
-	ctx := auth.WithIdentity(context.Background(), identity)
-	assert.Equal(t, "", scopedTenantIDFromContext(ctx))
+	ctx := auth.WithIdentity(systemCtx(), identity)
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "", tenantID)
 }
 
 // A tenant whose name merely resembles the reserved one is an ordinary tenant
@@ -880,8 +913,10 @@ func TestScopedTenantIDFromContext_SystemTenantIsPlatformScoped(t *testing.T) {
 func TestScopedTenantIDFromContext_SystemLookalikeStaysScoped(t *testing.T) {
 	for _, id := range []string{"system-2", "System", "systems"} {
 		identity := &auth.Identity{Subject: "user", TenantID: id}
-		ctx := auth.WithIdentity(context.Background(), identity)
-		assert.Equal(t, id, scopedTenantIDFromContext(ctx), "tenant %q must remain scoped", id)
+		ctx := auth.WithIdentity(systemCtx(), identity)
+		tenantID, err := scopedTenantIDFromContext(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, id, tenantID, "tenant %q must remain scoped", id)
 	}
 }
 
@@ -985,7 +1020,7 @@ func TestPasswordList_InvalidScope(t *testing.T) {
 
 func TestPasswordList_ScopeFallbackNonScopedStore(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	// Add two entries via the non-scoped system store.
 	_, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
@@ -1033,11 +1068,11 @@ func TestPasswordGet_ReturnsOwnerAndShared(t *testing.T) {
 func TestPasswordAdd_SharedPersonalIsolation(t *testing.T) {
 	svc, _ := setupServiceWithPasswordManager(t)
 
-	aliceCtx := auth.WithIdentity(context.Background(), &auth.Identity{
+	aliceCtx := auth.WithIdentity(systemCtx(), &auth.Identity{
 		Subject:  "alice",
 		TenantID: "tenant-1",
 	})
-	bobCtx := auth.WithIdentity(context.Background(), &auth.Identity{
+	bobCtx := auth.WithIdentity(systemCtx(), &auth.Identity{
 		Subject:  "bob",
 		TenantID: "tenant-1",
 	})
@@ -1123,7 +1158,7 @@ func TestPasswordStoreSessions_ArePerUser(t *testing.T) {
 // the system tenant's own store, isolated from every tenant's.
 func TestPasswordStore_SystemTenantHasItsOwnStore(t *testing.T) {
 	svc, _ := setupServiceWithPasswordManager(t)
-	rootCtx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "root", TenantID: qrdbsdk.SystemTenantID})
+	rootCtx := auth.WithIdentity(systemCtx(), &auth.Identity{Subject: "root", TenantID: qrdbsdk.SystemTenantID})
 	tenantCtx := sharedPasswordCtx("alice")
 
 	require.NoError(t, openPersonalVault(svc, rootCtx))
@@ -1140,11 +1175,10 @@ func TestPasswordStore_SystemTenantHasItsOwnStore(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, listed.Total, "a tenant must not see the system tenant's entries")
 
-	// The unscoped store serving requests without an identity is separate.
-	flat, err := svc.PasswordList(context.Background(), &transport.PasswordListRequest{})
-	require.NoError(t, err)
-	assert.Equal(t, 0, flat.Total)
-	assert.ErrorIs(t, openPersonalVault(svc, context.Background()), ErrOperationNotSupported)
+	// A request without an identity is refused, never served the unscoped store.
+	_, err = svc.PasswordList(context.Background(), &transport.PasswordListRequest{})
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	require.ErrorIs(t, openPersonalVault(svc, context.Background()), auth.ErrUnauthenticated)
 }
 
 // --- checkSharedPasswordOwnership tests ---
@@ -1156,7 +1190,7 @@ const sharedPasswordTenant = "tenant-1"
 // sharedPasswordCtx returns a context whose identity is subject in
 // sharedPasswordTenant holding exactly roles.
 func sharedPasswordCtx(subject string, roles ...string) context.Context {
-	return auth.WithIdentity(context.Background(), &auth.Identity{
+	return auth.WithIdentity(systemCtx(), &auth.Identity{
 		Subject:  subject,
 		TenantID: sharedPasswordTenant,
 		Roles:    roles,
@@ -1196,10 +1230,10 @@ func TestCheckSharedPasswordOwnership_PersonalSkipped(t *testing.T) {
 	assert.NoError(t, svc.checkSharedPasswordOwnership(sharedPasswordCtx("bob"), pw))
 }
 
-func TestCheckSharedPasswordOwnership_NilIdentity(t *testing.T) {
-	// No identity in context means the caller cannot modify a shared password.
+func TestCheckSharedPasswordOwnership_SystemIdentity(t *testing.T) {
+	// A system identity that does not own a shared password cannot modify it.
 	svc := setupServiceWithPasswordStore(t)
-	err := svc.checkSharedPasswordOwnership(context.Background(), alicesSharedPassword())
+	err := svc.checkSharedPasswordOwnership(systemCtx(), alicesSharedPassword())
 	assert.ErrorIs(t, err, staticpw.ErrNotOwner)
 }
 
@@ -1346,7 +1380,7 @@ func TestPasswordDelete_SharedOwnershipDenied(t *testing.T) {
 func TestPasswordGenerate_InvalidLength(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
 
-	_, err := svc.PasswordGenerate(context.Background(), &transport.PasswordGenerateRequest{
+	_, err := svc.PasswordGenerate(systemCtx(), &transport.PasswordGenerateRequest{
 		Length: 1, // Below MinLength (8), triggers ErrInvalidLength
 	})
 	require.Error(t, err)
@@ -1356,7 +1390,7 @@ func TestPasswordGenerate_InvalidLength(t *testing.T) {
 
 func TestPasswordGet_WithExpiresAt(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	// Add a password with a future expiration date.
 	addResp, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
@@ -1452,7 +1486,7 @@ func TestPasswordStoreUnlock_NilRequest(t *testing.T) {
 // per-request decryption step.
 func TestPasswordGet_UnlockedSessionReturnsEntry(t *testing.T) {
 	svc := setupServiceWithPasswordStore(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	addResp, err := svc.PasswordAdd(ctx, &transport.PasswordAddRequest{
 		Name: "Plain Get", Username: "user", Password: "pass",

@@ -331,6 +331,9 @@ func (h *HandlerContext) ResetLockoutHandler(w http.ResponseWriter, r *http.Requ
 
 // handlePINError maps PIN-specific errors to HTTP status codes.
 func handlePINError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, qrdbsdk.ErrPINNotSet):
 		writeError(w, err, http.StatusBadRequest)

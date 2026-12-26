@@ -58,7 +58,7 @@ func mcpCall(
 	t.Helper()
 	raw, err := json.Marshal(params)
 	require.NoError(t, err)
-	return handler(context.Background(), &JSONRPCRequest{
+	return handler(systemCallerCtx(), &JSONRPCRequest{
 		JSONRPC: "2.0", Method: method, Params: raw, ID: 1,
 	})
 }
@@ -320,7 +320,7 @@ func twoBackendServer(t *testing.T, keyID string) (*Server, *rsa.PublicKey, *rsa
 		ks, err := xkms.New(&xkms.BackendConfig{Backend: be, CertStorage: storage.New()})
 		require.NoError(t, err)
 
-		key, err := ks.GenerateRSA(context.Background(), &types.KeyAttributes{
+		key, err := ks.GenerateRSA(systemCallerCtx(), &types.KeyAttributes{
 			CN:            keyID,
 			StoreType:     storeType,
 			KeyType:       types.KeyTypeSigning,
@@ -864,7 +864,7 @@ func TestCallerTenantID(t *testing.T) {
 }
 
 // mcpCallAs invokes a handler with an authenticated identity belonging to
-// tenantID. An empty tenantID sends no identity at all.
+// tenantID. An empty tenantID sends the system identity.
 func mcpCallAs(
 	t *testing.T,
 	handler func(context.Context, *JSONRPCRequest) (interface{}, error),
@@ -875,7 +875,7 @@ func mcpCallAs(
 	t.Helper()
 	raw, err := json.Marshal(params)
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	if tenantID != "" {
 		ctx = auth.WithIdentity(ctx, &auth.Identity{Subject: "svc", TenantID: tenantID})
 	}
@@ -1022,7 +1022,7 @@ func TestDecodeSignature(t *testing.T) {
 // the condition this test exists to pin.
 func TestHandleVerify_MalformedSignature_WireCodeThroughInvokeMethod(t *testing.T) {
 	server := createTestServer(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	genParamsJSON, err := json.Marshal(GenerateKeyParams{
 		KeyID: "verify-malformed-sig-key", Backend: "software",

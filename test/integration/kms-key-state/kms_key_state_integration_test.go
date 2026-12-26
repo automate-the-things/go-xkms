@@ -32,8 +32,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -43,6 +46,14 @@ import (
 )
 
 const backendName = "software"
+
+// systemCtx carries the system tenant's operator: the service refuses a
+// request with no identity.
+func systemCtx() context.Context {
+	return auth.WithIdentity(context.Background(), &auth.Identity{
+		Subject: "so@example.com", TenantID: qrdbsdk.SystemTenantID,
+	})
+}
 
 // fixture is a real service, the embedded client that drives it, and the
 // ciphertext and wrapped key the refusal checks replay.
@@ -77,12 +88,13 @@ func newFixture(t *testing.T) *fixture {
 	versions, err := keyversion.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyVersionStore(versions)
+	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 
 	client, err := embedded.New(svc)
 	require.NoError(t, err)
 	f := &fixture{svc: svc, client: client}
 
-	ctx := context.Background()
+	ctx := systemCtx()
 	f.generate(t, "signer", "signing", "ecdsa")
 	f.generate(t, "aead", "encryption", "aes-256-gcm")
 	f.generate(t, "kek", "encryption", "aes-256-gcm")
@@ -97,7 +109,7 @@ func newFixture(t *testing.T) *fixture {
 
 func (f *fixture) generate(t *testing.T, keyID, keyType, algorithm string) {
 	t.Helper()
-	_, err := f.client.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err := f.client.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		Backend: backendName, KeyID: keyID, KeyType: keyType, Algorithm: algorithm, Exportable: true,
 	})
 	require.NoError(t, err, "generate %s", keyID)
@@ -158,7 +170,7 @@ func (f *fixture) privateUses(ctx context.Context) map[string]struct {
 // with the typed KeyUnavailableError naming that state.
 func requireRefused(t *testing.T, f *fixture, want keypolicy.Status) {
 	t.Helper()
-	for name, use := range f.privateUses(context.Background()) {
+	for name, use := range f.privateUses(systemCtx()) {
 		var unavailable *keypolicy.KeyUnavailableError
 		err := use.call()
 		require.ErrorAs(t, err, &unavailable, "%s on a %s key: err = %v", name, want, err)
@@ -169,7 +181,7 @@ func requireRefused(t *testing.T, f *fixture, want keypolicy.Status) {
 
 func requireAllowed(t *testing.T, f *fixture) {
 	t.Helper()
-	for name, use := range f.privateUses(context.Background()) {
+	for name, use := range f.privateUses(systemCtx()) {
 		require.NoError(t, use.call(), "%s on an enabled key", name)
 	}
 }
@@ -177,7 +189,7 @@ func requireAllowed(t *testing.T, f *fixture) {
 func setStatus(t *testing.T, f *fixture, status transport.KeyStatus) {
 	t.Helper()
 	for _, keyID := range []string{"signer", "aead", "kek"} {
-		_, err := f.client.UpdateKeyStatus(context.Background(), &transport.UpdateKeyStatusRequest{
+		_, err := f.client.UpdateKeyStatus(systemCtx(), &transport.UpdateKeyStatusRequest{
 			Backend: backendName, KeyID: keyID, Status: status,
 		})
 		require.NoError(t, err, "%s -> %s", keyID, status)
@@ -186,7 +198,7 @@ func setStatus(t *testing.T, f *fixture, status transport.KeyStatus) {
 
 func metadata(t *testing.T, f *fixture, keyID string) *transport.KeyMetadata {
 	t.Helper()
-	resp, err := f.client.GetKeyMetadata(context.Background(), &transport.KeyManagementRequest{Backend: backendName, KeyID: keyID})
+	resp, err := f.client.GetKeyMetadata(systemCtx(), &transport.KeyManagementRequest{Backend: backendName, KeyID: keyID})
 	require.NoError(t, err)
 	require.NotNil(t, resp.Metadata)
 	return resp.Metadata
@@ -211,7 +223,7 @@ func TestKMSKeyState_DisabledKeyRefusedThenReEnabled(t *testing.T) {
 func TestKMSKeyState_RevokedKeyRefused(t *testing.T) {
 	f := newFixture(t)
 	for _, keyID := range []string{"signer", "aead", "kek"} {
-		_, err := f.client.RevokeKey(context.Background(), &transport.RevokeKeyRequest{Backend: backendName, KeyID: keyID, Reason: "compromised"})
+		_, err := f.client.RevokeKey(systemCtx(), &transport.RevokeKeyRequest{Backend: backendName, KeyID: keyID, Reason: "compromised"})
 		require.NoError(t, err)
 	}
 	requireRefused(t, f, keypolicy.StatusRevoked)
@@ -219,7 +231,7 @@ func TestKMSKeyState_RevokedKeyRefused(t *testing.T) {
 
 func TestKMSKeyState_DeleteSchedulesTheDefaultWindow(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	deletedAt := time.Now()
 	for _, keyID := range []string{"signer", "aead", "kek"} {
@@ -248,7 +260,7 @@ func TestKMSKeyState_WindowUnderTheMinimumRefused(t *testing.T) {
 	assert.Equal(t, 7*24*time.Hour, keypolicy.MinDeletionWindow)
 
 	short := int64((keypolicy.MinDeletionWindow - time.Second) / time.Second)
-	_, err := f.client.ScheduleKeyDeletion(context.Background(), &transport.ScheduleKeyDeletionRequest{
+	_, err := f.client.ScheduleKeyDeletion(systemCtx(), &transport.ScheduleKeyDeletionRequest{
 		Backend: backendName, KeyID: "signer", WindowSeconds: short,
 	})
 	require.True(t, errors.Is(err, keypolicy.ErrDeletionWindowTooShort), "err = %v", err)
@@ -257,7 +269,7 @@ func TestKMSKeyState_WindowUnderTheMinimumRefused(t *testing.T) {
 
 func TestKMSKeyState_CancelRestoresTheKey(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	for _, keyID := range []string{"signer", "aead", "kek"} {
 		_, err := f.client.DeleteKey(ctx, backendName, keyID)
 		require.NoError(t, err)
@@ -280,7 +292,7 @@ func TestKMSKeyState_CancelRestoresTheKey(t *testing.T) {
 
 func TestKMSKeyState_HostTickPurgesAfterTheWindow(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	minimum := int64(keypolicy.MinDeletionWindow / time.Second)
 	scheduled, err := f.client.ScheduleKeyDeletion(ctx, &transport.ScheduleKeyDeletionRequest{

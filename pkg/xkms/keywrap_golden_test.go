@@ -175,7 +175,7 @@ var (
 func importGoldenWrapKey(t *testing.T, keyMaterial []byte) *KeyWrapProvider {
 	t.Helper()
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	b, err := svc.resolveTenantBackend("software", "")
 	require.NoError(t, err)
@@ -219,7 +219,7 @@ func TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedBlob(t *testing.T) {
 		return
 	}
 	p := importGoldenWrapKey(t, keyBlobSoftwareWrapKey)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	if *updateKeyBlobGolden {
 		blob, err := p.Wrap(ctx, keyBlobSoftwareKeyRef, keyBlobSoftwareDEK)
@@ -249,7 +249,7 @@ func TestKeyBlobGolden_SoftwareBlobNeedsItsWrappingKey(t *testing.T) {
 	p := importGoldenWrapKey(t, bytes.Repeat([]byte{0x43}, 32))
 	golden := readStoredFormatGolden(t, keyBlobSoftwareGoldenPath)
 
-	_, err := p.Unwrap(context.Background(), keyBlobSoftwareKeyRef, golden)
+	_, err := p.Unwrap(systemCtx(), keyBlobSoftwareKeyRef, golden)
 	var failed *KeyWrapUnwrapFailedError
 	require.ErrorAs(t, err, &failed)
 }
@@ -272,7 +272,7 @@ func TestKeyBlobGolden_SoftwareBackendUnwrapsTheCommittedFIPSBlob(t *testing.T) 
 	}
 	require.True(t, fips140.Enforced(), "GODEBUG=fips140=only was not honored")
 	p := importGoldenWrapKey(t, keyBlobSoftwareWrapKey)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	written, err := p.Wrap(ctx, keyBlobSoftwareKeyRef, keyBlobSoftwareDEK)
 	require.NoError(t, err, "Wrap under fips140=only")
@@ -311,7 +311,7 @@ func TestKeyBlobGolden_SoftwareBackendUnwrapsTheFIPSBlobWithFIPSOff(t *testing.T
 // different key under the same reference refuses it.
 func assertFIPSKeyBlobUnwraps(t *testing.T, p *KeyWrapProvider) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := systemCtx()
 	golden := readStoredFormatGolden(t, keyBlobSoftwareFIPSGoldenPath)
 
 	var env keyWrapEnvelope
@@ -344,7 +344,7 @@ func TestKeyBlobGolden_ExplicitBlobRefusedUnderFIPSOnly(t *testing.T) {
 	require.Empty(t, env.GCMNonceMode, "the explicit-nonce fixture omits m")
 
 	p := importGoldenWrapKey(t, keyBlobSoftwareWrapKey)
-	_, err := p.Unwrap(context.Background(), keyBlobSoftwareKeyRef, golden)
+	_, err := p.Unwrap(systemCtx(), keyBlobSoftwareKeyRef, golden)
 	require.Error(t, err, "fips140=only must refuse an explicit-nonce key blob")
 }
 

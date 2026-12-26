@@ -47,7 +47,7 @@ func newPKCS11StateHandlersForTest(t *testing.T, kv qrdbsdk.KVStore) (*PKCS11Sta
 
 func postPKCS11StateCAD(t *testing.T, h *PKCS11StateHandlers, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/pkcs11state/compare-and-delete", bytes.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/pkcs11state/compare-and-delete", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	h.CADHandler(rec, req)
 	return rec
@@ -55,7 +55,7 @@ func postPKCS11StateCAD(t *testing.T, h *PKCS11StateHandlers, body []byte) *http
 
 func TestPKCS11StateCADHandler_ReleasesOnlyTheObservedValue(t *testing.T) {
 	h, svc := newPKCS11StateHandlersForTest(t, qrdbsdk.NewMemoryKVStore())
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err := svc.PKCS11StatePut(ctx, &transport.PKCS11StatePutRequest{
 		Token: "tok0", Key: "pkcs11/markers/claim", Value: []byte("holder-A"),
 	})
@@ -119,7 +119,7 @@ func (failingDeleteKV) CompareAndDelete(context.Context, string, []byte) (bool, 
 
 func TestPKCS11StateCADHandler_StoreFaultIsAnError(t *testing.T) {
 	h, svc := newPKCS11StateHandlersForTest(t, failingDeleteKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()})
-	_, err := svc.PKCS11StatePut(context.Background(), &transport.PKCS11StatePutRequest{
+	_, err := svc.PKCS11StatePut(systemCallerCtx(), &transport.PKCS11StatePutRequest{
 		Token: "tok0", Key: "pkcs11/markers/claim", Value: []byte("holder-A"),
 	})
 	require.NoError(t, err)

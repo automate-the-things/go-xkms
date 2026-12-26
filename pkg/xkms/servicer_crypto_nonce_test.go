@@ -93,7 +93,7 @@ func newSymmetricStore(t *testing.T, name, cn string, alg types.SymmetricAlgorit
 
 // encryptWithNonce drives the Encrypt RPC with a caller-supplied nonce.
 func encryptWithNonce(svc *XKMSService, store, keyID string, plaintext, nonce []byte) (*transport.EncryptResponse, error) {
-	return svc.Encrypt(context.Background(), &transport.EncryptRequest{
+	return svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 		Backend:   store,
 		KeyID:     keyID,
 		Plaintext: plaintext,
@@ -251,7 +251,7 @@ func TestEncryptGuardsAKeyCreatedBeforeTheProcessStarted(t *testing.T) {
 	// involved, still refuses a repeated nonce.
 	symProvider, ok := store.KeyProvider().(types.SymmetricKeyProvider)
 	require.True(t, ok)
-	encrypter, err := symProvider.SymmetricEncrypter(context.Background(), attrs)
+	encrypter, err := symProvider.SymmetricEncrypter(systemCtx(), attrs)
 	require.NoError(t, err)
 	directNonce := uniqueNonce(t, chacha20poly1305.NonceSize)
 	_, err = encrypter.Encrypt([]byte("first"), &types.EncryptOptions{Nonce: directNonce})
@@ -322,7 +322,7 @@ func TestEncryptAndWrapShareOneGuard(t *testing.T) {
 	svc := serviceWith(t, store)
 	iv := uniqueNonce(t, aesGCMNonceSize)
 
-	_, err := wrapKeyMaterial(context.Background(), store, attrs, string(types.WrapAESGCM), gcmParams(iv),
+	_, err := wrapKeyMaterial(systemCtx(), store, attrs, string(types.WrapAESGCM), gcmParams(iv),
 		[]byte("shared-guard-target-32-bytes-key"))
 	require.NoError(t, err)
 
@@ -340,7 +340,7 @@ func TestEncryptDoesNotClaimTheIVOfANonAEADMode(t *testing.T) {
 	iv := uniqueNonce(t, 16)
 
 	for range 2 {
-		_, err := svc.Encrypt(context.Background(), &transport.EncryptRequest{
+		_, err := svc.Encrypt(systemCtx(), &transport.EncryptRequest{
 			Backend:   store.name,
 			KeyID:     attrs.CN,
 			Plaintext: []byte("0123456789ABCDEF"),
@@ -403,13 +403,13 @@ func TestPKCS11EncryptWithACallerIVEncryptsOnceThroughTheService(t *testing.T) {
 	plaintext := []byte("pkcs11 plaintext")
 	op, err := cm.EncryptInit(mechanism(), 1, attrs.CN, store.name)
 	require.NoError(t, err)
-	ciphertext, err := cm.Encrypt(context.Background(), op, plaintext)
+	ciphertext, err := cm.Encrypt(systemCtx(), op, plaintext)
 	require.NoError(t, err, "the module's claim and the service's claim must not collide")
 	assert.Equal(t, gcmSealOracle(t, key, iv, plaintext, nil), ciphertext)
 
 	op, err = cm.EncryptInit(mechanism(), 1, attrs.CN, store.name)
 	require.NoError(t, err)
-	_, err = cm.Encrypt(context.Background(), op, []byte("second plaintext"))
+	_, err = cm.Encrypt(systemCtx(), op, []byte("second plaintext"))
 	require.Error(t, err, "a reused C_EncryptInit IV is refused")
 	var p11Err *module.PKCS11Error
 	require.True(t, errors.As(err, &p11Err), "got %T: %v", err, err)

@@ -17,9 +17,7 @@ import (
 	"context"
 	"encoding/base64"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // SubmitCredential submits a credential for manual mode.
@@ -27,13 +25,13 @@ import (
 //
 // Submitted credentials are the platform's backend credentials (a PKCS#11
 // PIN, a cloud KMS secret), sealed into the platform store, so only a
-// system-tenant caller may submit one (qrdbsdk.IdentityIsSystemTenant, go-xkms#1226):
+// system-tenant caller may submit one (auth.IsPlatformScoped, go-xkms#1226):
 // a tenant-scoped caller is refused with a *TenantBindingError that reads as
 // not-found.
 func (s *XKMSService) SubmitCredential(ctx context.Context, req *transport.CredentialSubmitRequest) (*transport.CredentialSubmitResponse, error) {
 	credentialService := s.credentialService.load()
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
-		return nil, refuseTenant(ctx, "submit credential", "")
+	if err := requirePlatformScope(ctx, "submit credential", ""); err != nil {
+		return nil, err
 	}
 	if credentialService == nil {
 		return nil, ErrNotConfigured
@@ -57,16 +55,17 @@ func (s *XKMSService) SubmitCredential(ctx context.Context, req *transport.Crede
 }
 
 // GetCredentialStrategy returns the configured credential strategy.
-// Returns ErrNotConfigured if the credential service is not wired.
+// Returns ErrNotConfigured if the credential service is not wired. A ctx
+// with no caller identity is refused with auth.ErrUnauthenticated.
 //
 // The seal and credential strategy is platform-global state, so like
 // SubmitCredential it is platform-scoped (#3387): a tenant-scoped caller is
 // refused with a *TenantBindingError that reads as not-found.
 func (s *XKMSService) GetCredentialStrategy(ctx context.Context) (*transport.CredentialStrategyResponse, error) {
-	credentialService := s.credentialService.load()
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
-		return nil, refuseTenant(ctx, "get credential strategy", "")
+	if err := requirePlatformScope(ctx, "get credential strategy", ""); err != nil {
+		return nil, err
 	}
+	credentialService := s.credentialService.load()
 	if credentialService == nil {
 		return nil, ErrNotConfigured
 	}
@@ -94,8 +93,8 @@ func (s *XKMSService) SetBackendPINStrategy(source func() string) {
 // platform-scoped: the names describe the platform's own backends.
 func (s *XKMSService) ListCredentials(ctx context.Context) ([]string, error) {
 	credentialService := s.credentialService.load()
-	if !qrdbsdk.IdentityIsSystemTenant(auth.GetIdentity(ctx)) {
-		return nil, refuseTenant(ctx, "list credentials", "")
+	if err := requirePlatformScope(ctx, "list credentials", ""); err != nil {
+		return nil, err
 	}
 	if credentialService == nil {
 		return nil, ErrNotConfigured

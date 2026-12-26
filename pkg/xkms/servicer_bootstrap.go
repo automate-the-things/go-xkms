@@ -59,6 +59,9 @@ func (s *XKMSService) ClearBootstrapListenerKeys() {
 // keys: either none is configured for this server, or startup has not yet
 // reached publication.
 func (s *XKMSService) BootstrapListenerKeys(ctx context.Context) (*transport.BootstrapListenerKeysResponse, error) {
+	if err := requireIdentity(ctx, "bootstrap listener keys"); err != nil {
+		return nil, err
+	}
 	s.bootstrapListenerKeys.mu.RLock()
 	defer s.bootstrapListenerKeys.mu.RUnlock()
 	if s.bootstrapListenerKeys.keys == nil {

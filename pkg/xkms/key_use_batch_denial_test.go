@@ -13,7 +13,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,7 +27,7 @@ import (
 // refusal of a whole batch (the key's usage forbids the operation) is
 // recorded as one deny event per refused item, each naming its version.
 func TestKeyUseAudit_BatchWidePolicyDenialIsOneDenialPerItem(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	rec := &audittest.Recorder{}
 	svc := admissionService(t)
 	svc.SetKeyUseAuditLogger(rec)

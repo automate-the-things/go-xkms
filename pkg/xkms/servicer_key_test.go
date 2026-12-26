@@ -1,7 +1,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto/elliptic"
 	"crypto/fips140"
 	"crypto/rand"
@@ -24,7 +23,7 @@ func TestGenerateKey_ECDSA_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "ecdsa-key",
 		Algorithm: "ecdsa",
 		Backend:   "software",
@@ -40,7 +39,7 @@ func TestGenerateKey_RSA_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "rsa-key",
 		Algorithm: "rsa",
 		Backend:   "software",
@@ -60,7 +59,7 @@ func TestGenerateKey_RSA_RefusesUndersizedModulus(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "undersized-rsa-key",
 		Algorithm: "rsa",
 		Backend:   "software",
@@ -84,7 +83,7 @@ func TestGenerateKey_RSA_RefusesOversizedModulus(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "oversized-rsa-key",
 		Algorithm: "rsa",
 		Backend:   "software",
@@ -106,7 +105,7 @@ func TestGenerateKey_RSA_AcceptsDocumentedSizes(t *testing.T) {
 			svc, err := Get()
 			require.NoError(t, err)
 
-			resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+			resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 				KeyID:     fmt.Sprintf("rsa-%d-key", keySize),
 				Algorithm: "rsa",
 				Backend:   "software",
@@ -126,7 +125,7 @@ func TestGenerateKey_MissingAlgorithm(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:   "default-key",
 		Backend: "software",
 	})
@@ -139,7 +138,7 @@ func TestGenerateKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), nil)
+	_, err = svc.GenerateKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -149,7 +148,7 @@ func TestGenerateKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		Algorithm: "ecdsa",
 	})
 	require.Error(t, err)
@@ -161,7 +160,7 @@ func TestGenerateKey_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "test",
 		Algorithm: "ecdsa",
 		Backend:   "nonexistent",
@@ -174,7 +173,7 @@ func TestServicerGenerateKey_UnsupportedAlgorithm(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "test",
 		Algorithm: "quantum-lattice",
 		Backend:   "software",
@@ -189,7 +188,7 @@ func TestGenerateKey_DefaultBackend(t *testing.T) {
 	require.NoError(t, err)
 
 	// Empty backend uses default ("software")
-	resp, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID:     "default-backend-key",
 		Algorithm: "ecdsa",
 	})
@@ -205,12 +204,12 @@ func TestServicerListKeys_AllBackends(t *testing.T) {
 	require.NoError(t, err)
 
 	// Generate keys in both backends
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{CN: "sw-key", KeyAlgorithm: x509.ECDSA})
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{CN: "sw-key", KeyAlgorithm: x509.ECDSA})
 	require.NoError(t, err)
-	_, err = pkcs11.GenerateECDSA(context.Background(), &types.KeyAttributes{CN: "p11-key", KeyAlgorithm: x509.ECDSA})
+	_, err = pkcs11.GenerateECDSA(systemCtx(), &types.KeyAttributes{CN: "p11-key", KeyAlgorithm: x509.ECDSA})
 	require.NoError(t, err)
 
-	resp, err := svc.ListKeys(context.Background(), "")
+	resp, err := svc.ListKeys(systemCtx(), "")
 	require.NoError(t, err)
 	assert.GreaterOrEqual(t, len(resp.Keys), 2)
 }
@@ -220,12 +219,12 @@ func TestServicerListKeys_SpecificBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{CN: "sw-only", KeyAlgorithm: x509.ECDSA})
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{CN: "sw-only", KeyAlgorithm: x509.ECDSA})
 	require.NoError(t, err)
-	_, err = pkcs11.GenerateECDSA(context.Background(), &types.KeyAttributes{CN: "p11-only", KeyAlgorithm: x509.ECDSA})
+	_, err = pkcs11.GenerateECDSA(systemCtx(), &types.KeyAttributes{CN: "p11-only", KeyAlgorithm: x509.ECDSA})
 	require.NoError(t, err)
 
-	resp, err := svc.ListKeys(context.Background(), "software")
+	resp, err := svc.ListKeys(systemCtx(), "software")
 	require.NoError(t, err)
 	for _, k := range resp.Keys {
 		assert.Equal(t, "software", k.Backend)
@@ -237,7 +236,7 @@ func TestListKeys_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ListKeys(context.Background(), "nonexistent")
+	_, err = svc.ListKeys(systemCtx(), "nonexistent")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrBackendNotFound))
 }
@@ -247,7 +246,7 @@ func TestListKeys_EmptyResult(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.ListKeys(context.Background(), "software")
+	resp, err := svc.ListKeys(systemCtx(), "software")
 	require.NoError(t, err)
 	assert.Empty(t, resp.Keys)
 }
@@ -259,7 +258,7 @@ func TestGetKey_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{
 		CN:           "get-me",
 		KeyAlgorithm: x509.ECDSA,
 		ECCAttributes: &types.ECCAttributes{
@@ -268,7 +267,7 @@ func TestGetKey_Success(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GetKey(context.Background(), "software", "get-me")
+	resp, err := svc.GetKey(systemCtx(), "software", "get-me")
 	require.NoError(t, err)
 	assert.Equal(t, "get-me", resp.KeyID)
 	assert.Equal(t, "software", resp.Backend)
@@ -280,7 +279,7 @@ func TestGetKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetKey(context.Background(), "software", "")
+	_, err = svc.GetKey(systemCtx(), "software", "")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyID))
 }
@@ -290,7 +289,7 @@ func TestGetKey_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetKey(context.Background(), "software", "does-not-exist")
+	_, err = svc.GetKey(systemCtx(), "software", "does-not-exist")
 	require.Error(t, err)
 }
 
@@ -301,16 +300,16 @@ func TestDeleteKey_Success(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{CN: "delete-me", KeyAlgorithm: x509.ECDSA})
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{CN: "delete-me", KeyAlgorithm: x509.ECDSA})
 	require.NoError(t, err)
 
 	withKeyPolicyStore(t, svc)
-	err = svc.DeleteKey(context.Background(), "software", "delete-me")
+	err = svc.DeleteKey(systemCtx(), "software", "delete-me")
 	require.NoError(t, err)
 	purgeDeletedKeys(t, svc)
 
 	// Verify it's gone
-	_, err = software.GetKey(context.Background(), &types.KeyAttributes{CN: "delete-me"})
+	_, err = software.GetKey(systemCtx(), &types.KeyAttributes{CN: "delete-me"})
 	require.Error(t, err)
 }
 
@@ -319,7 +318,7 @@ func TestDeleteKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.DeleteKey(context.Background(), "software", "")
+	err = svc.DeleteKey(systemCtx(), "software", "")
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyID))
 }
@@ -329,7 +328,7 @@ func TestDeleteKey_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.DeleteKey(context.Background(), "software", "ghost-key")
+	err = svc.DeleteKey(systemCtx(), "software", "ghost-key")
 	require.Error(t, err)
 }
 
@@ -340,7 +339,7 @@ func TestRotateKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.RotateKey(context.Background(), nil)
+	_, err = svc.RotateKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -350,7 +349,7 @@ func TestRotateKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{})
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyID))
 }
@@ -360,7 +359,7 @@ func TestExportKeyMaterial_BackendWithoutImportExport(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{
+	_, err = svc.ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{
 		KeyID:   "some-key",
 		Backend: "software",
 	})
@@ -375,7 +374,7 @@ func TestWrapKeyByID_BackendWithoutImportExport(t *testing.T) {
 
 	// The target-backend capability check runs before the wrapping key is
 	// even resolved, so this fails immediately regardless of Algorithm.
-	_, err = svc.WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+	_, err = svc.WrapKeyByID(systemCtx(), &transport.WrapKeyByIDRequest{
 		WrappingKeyID:      "kek",
 		WrappingKeyBackend: "software",
 		TargetKeyID:        "target",
@@ -399,7 +398,7 @@ func TestUnwrapKeyByID_BackendWithoutImportExport(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	privKey, err := software.GenerateRSA(context.Background(), &types.KeyAttributes{
+	privKey, err := software.GenerateRSA(systemCtx(), &types.KeyAttributes{
 		CN:            "kek",
 		KeyAlgorithm:  x509.RSA,
 		RSAAttributes: &types.RSAAttributes{KeySize: 2048},
@@ -418,7 +417,7 @@ func TestUnwrapKeyByID_BackendWithoutImportExport(t *testing.T) {
 	}
 	require.NoError(t, err)
 
-	_, err = svc.UnwrapKeyByID(context.Background(), &transport.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCtx(), &transport.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapped,
 		UnwrappingKeyID:      "kek",
 		UnwrappingKeyBackend: "software",
@@ -439,7 +438,7 @@ func TestImportKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), nil)
+	_, err = svc.ImportKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -449,7 +448,7 @@ func TestImportKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), &transport.ImportKeyRequest{})
+	_, err = svc.ImportKey(systemCtx(), &transport.ImportKeyRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyID))
 }
@@ -459,7 +458,7 @@ func TestExportKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportKey(context.Background(), nil)
+	_, err = svc.ExportKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -469,7 +468,7 @@ func TestExportKey_EmptyKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportKey(context.Background(), &transport.ExportKeyRequest{})
+	_, err = svc.ExportKey(systemCtx(), &transport.ExportKeyRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrInvalidKeyID))
 }
@@ -479,7 +478,7 @@ func TestCopyKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), nil)
+	_, err = svc.CopyKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -489,7 +488,7 @@ func TestCopyKey_EmptySourceKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		DestKeyID: "dest",
 	})
 	require.Error(t, err)
@@ -501,7 +500,7 @@ func TestGetImportParameters_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetImportParameters(context.Background(), nil)
+	_, err = svc.GetImportParameters(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -511,7 +510,7 @@ func TestWrapKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.WrapKey(context.Background(), nil)
+	_, err = svc.WrapKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -521,7 +520,7 @@ func TestUnwrapKey_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.UnwrapKey(context.Background(), nil)
+	_, err = svc.UnwrapKey(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilConfig))
 }
@@ -533,7 +532,7 @@ func TestImportKey_BackendNotSupported(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), &transport.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCtx(), &transport.ImportKeyRequest{
 		KeyID:   "import-key",
 		Backend: "software",
 	})
@@ -546,7 +545,7 @@ func TestImportKey_DefaultBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), &transport.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCtx(), &transport.ImportKeyRequest{
 		KeyID: "import-key",
 	})
 	require.Error(t, err)
@@ -558,7 +557,7 @@ func TestExportKey_BackendNotSupported(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportKey(context.Background(), &transport.ExportKeyRequest{
+	_, err = svc.ExportKey(systemCtx(), &transport.ExportKeyRequest{
 		KeyID:   "export-key",
 		Backend: "software",
 	})
@@ -571,7 +570,7 @@ func TestExportKey_DefaultBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportKey(context.Background(), &transport.ExportKeyRequest{
+	_, err = svc.ExportKey(systemCtx(), &transport.ExportKeyRequest{
 		KeyID: "export-key",
 	})
 	require.Error(t, err)
@@ -583,7 +582,7 @@ func TestExportKey_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportKey(context.Background(), &transport.ExportKeyRequest{
+	_, err = svc.ExportKey(systemCtx(), &transport.ExportKeyRequest{
 		KeyID:   "key",
 		Backend: "nonexistent",
 	})
@@ -598,14 +597,14 @@ func TestServicerRotateKey_RequiresVersionStore(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{
+	_, err = software.GenerateECDSA(systemCtx(), &types.KeyAttributes{
 		CN:            "rotate-me",
 		KeyAlgorithm:  x509.ECDSA,
 		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.RotateKey(context.Background(), &transport.RotateKeyRequest{
+	resp, err := svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{
 		KeyID:   "rotate-me",
 		Backend: "software",
 	})
@@ -619,7 +618,7 @@ func TestRotateKey_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{
 		KeyID:   "key",
 		Backend: "nonexistent",
 	})
@@ -631,7 +630,7 @@ func TestServicerRotateKey_KeyNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{
 		KeyID:   "ghost-key",
 		Backend: "software",
 	})
@@ -643,7 +642,7 @@ func TestRotateKey_DefaultBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.RotateKey(context.Background(), &transport.RotateKeyRequest{
+	_, err = svc.RotateKey(systemCtx(), &transport.RotateKeyRequest{
 		KeyID: "ghost-key",
 	})
 	require.Error(t, err) // key not found
@@ -654,7 +653,7 @@ func TestGetImportParameters_BackendNotSupported(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetImportParameters(context.Background(), &transport.GetImportParametersRequest{
+	_, err = svc.GetImportParameters(systemCtx(), &transport.GetImportParametersRequest{
 		Backend: "software",
 	})
 	require.Error(t, err)
@@ -666,7 +665,7 @@ func TestGetImportParameters_DefaultBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetImportParameters(context.Background(), &transport.GetImportParametersRequest{})
+	_, err = svc.GetImportParameters(systemCtx(), &transport.GetImportParametersRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrOperationNotSupported))
 }
@@ -676,7 +675,7 @@ func TestWrapKey_BackendNotSupported(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.WrapKey(context.Background(), &transport.WrapKeyRequest{
+	_, err = svc.WrapKey(systemCtx(), &transport.WrapKeyRequest{
 		Backend: "software",
 	})
 	require.Error(t, err)
@@ -688,7 +687,7 @@ func TestUnwrapKey_BackendNotSupported(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	_, err = svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend: "software",
 	})
 	require.Error(t, err)
@@ -700,7 +699,7 @@ func TestCopyKey_EmptyDestKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID: "src",
 	})
 	require.Error(t, err)
@@ -712,7 +711,7 @@ func TestCopyKey_BackendNotSupported(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID:   "src",
 		DestKeyID:     "dst",
 		SourceBackend: "software",
@@ -727,7 +726,7 @@ func TestCopyKey_NonExistentSourceBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID:   "src",
 		DestKeyID:     "dst",
 		SourceBackend: "nonexistent",
@@ -740,7 +739,7 @@ func TestCopyKey_NonExistentDestBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceKeyID: "src",
 		DestKeyID:   "dst",
 		DestBackend: "nonexistent",

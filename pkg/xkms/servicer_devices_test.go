@@ -47,7 +47,7 @@ func deviceAuthzService(t *testing.T, perms ...string) (*XKMSService, *devicereg
 	reg, err := devicereg.NewRegistry(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetDeviceRegistry(reg)
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "admin", TenantID: "tenant-1"})
+	ctx := auth.WithIdentity(systemCtx(), &auth.Identity{Subject: "admin", TenantID: "tenant-1"})
 	return svc, reg, ctx
 }
 
@@ -193,7 +193,7 @@ func TestDevicePairRevoke_RefusedWithoutEnabledAuthorizer(t *testing.T) {
 			seedDevice(t, reg, "tenant-1", "phone-1")
 			seedDevice(t, reg, qrdbsdk.SystemTenantID, "phone-1")
 
-			for _, c := range []context.Context{ctx, context.Background()} {
+			for _, c := range []context.Context{ctx, systemCtx()} {
 				requireDenied(t, svc.DevicePair(c, testDevice("phone-2")))
 				requireDenied(t, svc.DeviceRevoke(c, "phone-1"))
 				_, err := svc.PairDevice(c, &transport.PairDeviceRequest{ID: "phone-3", IdentityKey: []byte{0x30}})

@@ -18,7 +18,7 @@ func TestSealStorePut_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SealStorePut(context.Background(), &transport.SealStorePutRequest{})
+	err = svc.SealStorePut(systemCtx(), &transport.SealStorePutRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -28,7 +28,7 @@ func TestSealStoreGet_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.SealStoreGet(context.Background(), &transport.SealStoreGetRequest{})
+	_, err = svc.SealStoreGet(systemCtx(), &transport.SealStoreGetRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -38,7 +38,7 @@ func TestSealStoreDelete_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SealStoreDelete(context.Background(), &transport.SealStoreDeleteRequest{})
+	err = svc.SealStoreDelete(systemCtx(), &transport.SealStoreDeleteRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -48,7 +48,7 @@ func TestSealStoreList_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.SealStoreList(context.Background())
+	_, err = svc.SealStoreList(systemCtx())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -58,7 +58,7 @@ func TestSealStoreReseal_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	err = svc.SealStoreReseal(context.Background(), &transport.SealStoreResealRequest{})
+	err = svc.SealStoreReseal(systemCtx(), &transport.SealStoreResealRequest{})
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -68,7 +68,7 @@ func TestSealStoreStatus_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.SealStoreStatus(context.Background())
+	_, err = svc.SealStoreStatus(systemCtx())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -78,7 +78,7 @@ func TestSealStoreStatus_NotConfigured(t *testing.T) {
 func TestSealStorePut_NilRequest(t *testing.T) {
 	svc, _ := setupServiceWithPlatformStore(t)
 
-	err := svc.SealStorePut(context.Background(), nil)
+	err := svc.SealStorePut(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -86,7 +86,7 @@ func TestSealStorePut_NilRequest(t *testing.T) {
 func TestSealStoreGet_NilRequest(t *testing.T) {
 	svc, _ := setupServiceWithPlatformStore(t)
 
-	_, err := svc.SealStoreGet(context.Background(), nil)
+	_, err := svc.SealStoreGet(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -94,7 +94,7 @@ func TestSealStoreGet_NilRequest(t *testing.T) {
 func TestSealStoreDelete_NilRequest(t *testing.T) {
 	svc, _ := setupServiceWithPlatformStore(t)
 
-	err := svc.SealStoreDelete(context.Background(), nil)
+	err := svc.SealStoreDelete(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -102,7 +102,7 @@ func TestSealStoreDelete_NilRequest(t *testing.T) {
 func TestSealStoreReseal_NilRequest(t *testing.T) {
 	svc, _ := setupServiceWithPlatformStore(t)
 
-	err := svc.SealStoreReseal(context.Background(), nil)
+	err := svc.SealStoreReseal(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -120,7 +120,7 @@ func setupServiceWithPlatformStore(t *testing.T) (*XKMSService, *mockPlatformSto
 func TestSealStorePut_Success(t *testing.T) {
 	svc, store := setupServiceWithPlatformStore(t)
 
-	err := svc.SealStorePut(context.Background(), &transport.SealStorePutRequest{
+	err := svc.SealStorePut(systemCtx(), &transport.SealStorePutRequest{
 		Name:   "my-secret",
 		Secret: []byte("super-secret-value"),
 	})
@@ -132,7 +132,7 @@ func TestSealStoreGet_Success(t *testing.T) {
 	svc, store := setupServiceWithPlatformStore(t)
 	store.secrets["test-key"] = []byte("test-value")
 
-	resp, err := svc.SealStoreGet(context.Background(), &transport.SealStoreGetRequest{
+	resp, err := svc.SealStoreGet(systemCtx(), &transport.SealStoreGetRequest{
 		Name: "test-key",
 	})
 	require.NoError(t, err)
@@ -153,7 +153,7 @@ func TestSealStoreDelete_Success(t *testing.T) {
 	svc, store := setupServiceWithPlatformStore(t)
 	store.secrets["del-me"] = []byte("value")
 
-	err := svc.SealStoreDelete(context.Background(), &transport.SealStoreDeleteRequest{
+	err := svc.SealStoreDelete(systemCtx(), &transport.SealStoreDeleteRequest{
 		Name: "del-me",
 	})
 	require.NoError(t, err)
@@ -166,7 +166,7 @@ func TestSealStoreList_Success(t *testing.T) {
 	store.secrets["secret-a"] = []byte("a")
 	store.secrets["secret-b"] = []byte("b")
 
-	resp, err := svc.SealStoreList(context.Background())
+	resp, err := svc.SealStoreList(systemCtx())
 	require.NoError(t, err)
 	assert.Len(t, resp.Names, 2)
 }
@@ -174,7 +174,7 @@ func TestSealStoreList_Success(t *testing.T) {
 func TestSealStoreList_Empty(t *testing.T) {
 	svc, _ := setupServiceWithPlatformStore(t)
 
-	resp, err := svc.SealStoreList(context.Background())
+	resp, err := svc.SealStoreList(systemCtx())
 	require.NoError(t, err)
 	assert.Empty(t, resp.Names)
 }
@@ -182,7 +182,7 @@ func TestSealStoreList_Empty(t *testing.T) {
 func TestSealStoreReseal_Success(t *testing.T) {
 	svc, _ := setupServiceWithPlatformStore(t)
 
-	err := svc.SealStoreReseal(context.Background(), &transport.SealStoreResealRequest{
+	err := svc.SealStoreReseal(systemCtx(), &transport.SealStoreResealRequest{
 		Name: "any-secret",
 	})
 	require.NoError(t, err)
@@ -193,7 +193,7 @@ func TestSealStoreStatus_Success(t *testing.T) {
 	store.secrets["s1"] = []byte("v1")
 	store.secrets["s2"] = []byte("v2")
 
-	resp, err := svc.SealStoreStatus(context.Background())
+	resp, err := svc.SealStoreStatus(systemCtx())
 	require.NoError(t, err)
 	assert.True(t, resp.Available)
 	assert.Equal(t, 2, resp.SecretCount)
@@ -203,7 +203,7 @@ func TestSealStoreStatus_Success(t *testing.T) {
 func TestSealStoreStatus_Empty(t *testing.T) {
 	svc, _ := setupServiceWithPlatformStore(t)
 
-	resp, err := svc.SealStoreStatus(context.Background())
+	resp, err := svc.SealStoreStatus(systemCtx())
 	require.NoError(t, err)
 	assert.True(t, resp.Available)
 	assert.Equal(t, 0, resp.SecretCount)
@@ -215,7 +215,7 @@ func TestSealStoreList_ListError(t *testing.T) {
 	svc, store := setupServiceWithPlatformStore(t)
 	store.err = errors.New("list failed")
 
-	_, err := svc.SealStoreList(context.Background())
+	_, err := svc.SealStoreList(systemCtx())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "list failed")
 }
@@ -224,7 +224,7 @@ func TestSealStoreStatus_ListError(t *testing.T) {
 	svc, store := setupServiceWithPlatformStore(t)
 	store.err = errors.New("status list failed")
 
-	_, err := svc.SealStoreStatus(context.Background())
+	_, err := svc.SealStoreStatus(systemCtx())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "status list failed")
 }
@@ -246,7 +246,7 @@ func setupServiceWithCredential(t *testing.T) (*XKMSService, *mockPlatformStore)
 
 func TestSealStore_CredentialNamespaceRefused(t *testing.T) {
 	svc, store := setupServiceWithCredential(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	for _, name := range []string{"credentials/db-password", "x/../credentials/db-password", "/credentials/db-password"} {
 		t.Run(name, func(t *testing.T) {
@@ -263,14 +263,14 @@ func TestSealStore_CredentialNamespaceRefused(t *testing.T) {
 func TestSealStore_PlatformSecretStillReadable(t *testing.T) {
 	svc, _ := setupServiceWithCredential(t)
 
-	got, err := svc.SealStoreGet(context.Background(), &transport.SealStoreGetRequest{Name: "vault-token"})
+	got, err := svc.SealStoreGet(systemCtx(), &transport.SealStoreGetRequest{Name: "vault-token"})
 	require.NoError(t, err)
 	assert.Equal(t, []byte("token"), got.Secret)
 }
 
 func TestSealStore_ListAndStatusOmitCredentials(t *testing.T) {
 	svc, _ := setupServiceWithCredential(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	list, err := svc.SealStoreList(ctx)
 	require.NoError(t, err)

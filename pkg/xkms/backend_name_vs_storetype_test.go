@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -214,7 +213,7 @@ func LookupBackendForTest(name string) (Backend, error) {
 // storage, not just the in-memory attrs from the call that created it.
 func TestGenerateKey_NonKeywordBackendName_StoreTypeSurvivesPersistence(t *testing.T) {
 	svc := setupTokenABackendService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		KeyID:     "token-a-key",
@@ -248,7 +247,7 @@ func TestGenerateKey_NonKeywordBackendName_StoreTypeSurvivesPersistence(t *testi
 // imported key's StoreType reports the backend's real kind.
 func TestImportKey_NonKeywordBackendName(t *testing.T) {
 	svc := setupTokenABackendService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	const wrapAlgorithm = string(backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256)
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -342,7 +341,7 @@ func TestCopyKey_ToNonKeywordBackendName(t *testing.T) {
 	}))
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	boostGenIEKey(t, srcStore, srcKP, &types.KeyAttributes{
 		CN:           "copy-source-key",

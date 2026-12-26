@@ -16,6 +16,7 @@ package xkms
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -55,25 +56,20 @@ func (e *TenantBindingError) Unwrap() error {
 	return qrdbsdk.ErrTenantMissing
 }
 
-// refuseTenant returns the binding refusal of op on target for the caller on
-// ctx.
-// callerTenant returns the scope name of the tenant the caller on ctx is bound
-// to. A context with no identity is an in-process caller holding the service
-// directly; like go-qrdb (qrdbsdk.IdentityIsSystemTenant) it is the system
-// tenant, and like every other system-tenant caller it is confined to that
-// tenant.
-func callerTenant(ctx context.Context) string {
-	// A nil context carries no identity.
-	if ctx == nil {
-		return scope.SystemTenant
+// callerTenant returns the scope name of the tenant the caller on ctx is
+// bound to. A context with no identity is refused with
+// auth.ErrUnauthenticated (#2664): it is never taken for the system tenant.
+// An internal pipeline that acts for the platform binds an explicit
+// system-tenant identity.
+func callerTenant(ctx context.Context, op string) (string, error) {
+	if err := requireIdentity(ctx, op); err != nil {
+		return "", err
 	}
-	identity := auth.GetIdentity(ctx)
-	if identity == nil {
-		return scope.SystemTenant
-	}
-	return scope.TenantName(identity.TenantID)
+	return scope.TenantName(auth.GetIdentity(ctx).TenantID), nil
 }
 
+// refuseTenant returns the binding refusal of op on target for the caller on
+// ctx.
 func refuseTenant(ctx context.Context, op, target string) error {
 	refusal := &TenantBindingError{Op: op, TargetTenantID: target}
 	if ctx == nil {
@@ -96,6 +92,33 @@ func tenantRefusal(ctx context.Context, op, target string, err error) error {
 	return err
 }
 
+// requireIdentity refuses op for a context that carries no identity with
+// auth.ErrUnauthenticated (#2664). A request that reaches the service with no
+// identity is a wiring bug -- a transport or embedding host that forgot to
+// bind one -- and fails loudly instead of being taken for the system tenant.
+// Internal pipelines that need system scope bind an explicit system-tenant
+// identity.
+func requireIdentity(ctx context.Context, op string) error {
+	if ctx == nil || auth.GetIdentity(ctx) == nil {
+		return fmt.Errorf("%s: %w", op, auth.ErrUnauthenticated)
+	}
+	return nil
+}
+
+// requirePlatformScope admits op on target only for a caller holding
+// platform scope: a non-nil identity in the reserved system tenant
+// (auth.IsPlatformScoped). A context with no identity is refused with
+// auth.ErrUnauthenticated; any other caller with the binding's refusal.
+func requirePlatformScope(ctx context.Context, op, target string) error {
+	if err := requireIdentity(ctx, op); err != nil {
+		return err
+	}
+	if !auth.IsPlatformScoped(auth.GetIdentity(ctx)) {
+		return refuseTenant(ctx, op, target)
+	}
+	return nil
+}
+
 // ownTenant resolves the tenant op acts on through auth.OwnTenant -- the
 // caller's own, which requested may name or leave empty -- and returns it in
 // the store's form, "" for the system tenant. The transports' RBAC gate cannot
@@ -104,7 +127,11 @@ func tenantRefusal(ctx context.Context, op, target string, err error) error {
 // which tenant the request names. Naming another tenant is refused to every
 // caller, the system tenant's included, with *TenantBindingError; a caller
 // whose "" names the system tenant passes qrdbsdk.NormalizeTenantID(target).
+// A context with no identity is refused with auth.ErrUnauthenticated (#2664).
 func ownTenant(ctx context.Context, op, requested string) (string, error) {
+	if err := requireIdentity(ctx, op); err != nil {
+		return "", err
+	}
 	tenant, err := auth.OwnTenant(ctx, op, requested)
 	if err != nil {
 		return "", tenantRefusal(ctx, op, requested, err)
@@ -131,8 +158,12 @@ func RefuseLegacyTenant(ctx context.Context, op, requested string) error {
 // admitTenantRecord admits op on target's tenant-registry record -- reading,
 // listing or deleting the tenant itself -- through auth.AdmitTenant. The
 // registry is the system tenant's, so a system caller may address any
-// tenant's record; any other caller only its own.
+// tenant's record; any other caller only its own. A context with no identity
+// is refused with auth.ErrUnauthenticated (#2664).
 func admitTenantRecord(ctx context.Context, op, target string) error {
+	if err := requireIdentity(ctx, op); err != nil {
+		return err
+	}
 	if err := auth.AdmitTenant(ctx, op, target); err != nil {
 		return tenantRefusal(ctx, op, target, err)
 	}

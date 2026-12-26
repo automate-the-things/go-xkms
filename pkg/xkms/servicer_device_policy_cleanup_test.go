@@ -87,7 +87,7 @@ func TestDeviceSharePolicy_CleanupDeletesOnlyCreatedKey(t *testing.T) {
 	_, err := svc.SetDeviceSharePolicy(ctx, setPolicyRequest("a"))
 	require.ErrorIs(t, err, devicereg.ErrPolicyKeyMismatch)
 
-	b, _, err := svc.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	b, _, err := svc.resolveTenantBackendWithName("", scopedTenantOf(t, ctx))
 	require.NoError(t, err)
 	_, err = findKeyAttrs(ctx, b, deviceSharePolicyKeyID)
 	assert.NoError(t, err, "a key this attempt cannot prove it created is not deleted")

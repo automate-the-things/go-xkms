@@ -593,6 +593,9 @@ func (e *SSHBadBodyError) Unwrap() error { return e.Err }
 // scrubbed by clientErrorText exactly as writeError scrubs its own: an
 // internal status carries ErrInternalError and err is logged server-side.
 func writeSSHError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	status := classifySSHError(err)
 	env := sshErrorEnvelope{
 		Error:    clientErrorText(w, err, status),

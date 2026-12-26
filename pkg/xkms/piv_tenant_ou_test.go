@@ -34,35 +34,43 @@ func pivTenantContext() context.Context {
 }
 
 // A PIV self-signed certificate names the caller's tenant as OU[0], the
-// only organizational unit it carries.
+// only organizational unit it carries. Generating a slot key replaces the
+// slot's key material, so only a platform-scoped caller may do it.
 func TestGeneratePIVKey_SelfSigned_StampsCallerTenant(t *testing.T) {
-	cases := []struct {
-		name string
-		ctx  context.Context
-		want string
-	}{
-		{"tenant caller", pivTenantContext(), pivTenantOUTenant},
-		{"no identity", context.Background(), qrdbsdk.SystemTenantID},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			store, _ := setupPIVWithMockResolver(t)
-			_, err := GeneratePIVKey(tc.ctx, &transport.GeneratePIVKeyRequest{
-				Slot:         "9a",
-				Algorithm:    "ecdsap256",
-				Backend:      "software",
-				Subject:      "PIV Tenant",
-				Organization: "Example Org",
-			})
-			require.NoError(t, err)
-			slot, err := pivcert.ParseSlot("9a")
-			require.NoError(t, err)
-			stored, ok := store.certs[slot]
-			require.True(t, ok)
-			require.Equal(t, []string{tc.want}, stored.Subject.OrganizationalUnit)
-			require.Equal(t, "PIV Tenant", stored.Subject.CommonName)
-		})
-	}
+	store, _ := setupPIVWithMockResolver(t)
+	_, err := GeneratePIVKey(systemCtx(), &transport.GeneratePIVKeyRequest{
+		Slot:         "9a",
+		Algorithm:    "ecdsap256",
+		Backend:      "software",
+		Subject:      "PIV Tenant",
+		Organization: "Example Org",
+	})
+	require.NoError(t, err)
+	slot, err := pivcert.ParseSlot("9a")
+	require.NoError(t, err)
+	stored, ok := store.certs[slot]
+	require.True(t, ok)
+	require.Equal(t, []string{qrdbsdk.SystemTenantID}, stored.Subject.OrganizationalUnit)
+	require.Equal(t, "PIV Tenant", stored.Subject.CommonName)
+}
+
+// A tenant caller cannot replace a PIV slot key, and a call with no
+// identity is refused as unauthenticated; neither touches the slot.
+func TestGeneratePIVKey_RequiresPlatformScope(t *testing.T) {
+	req := &transport.GeneratePIVKeyRequest{Slot: "9a", Algorithm: "ecdsap256", Backend: "software"}
+	store, _ := setupPIVWithMockResolver(t)
+	slot, err := pivcert.ParseSlot("9a")
+	require.NoError(t, err)
+
+	_, err = GeneratePIVKey(pivTenantContext(), req)
+	var refusal *TenantBindingError
+	require.ErrorAs(t, err, &refusal)
+
+	_, err = GeneratePIVKey(context.Background(), req)
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+
+	_, ok := store.certs[slot]
+	require.False(t, ok)
 }
 
 // SelfSignExistingPIVKey stamps the caller's tenant the same way.
@@ -73,7 +81,7 @@ func TestSelfSignExistingPIVKey_StampsCallerTenant(t *testing.T) {
 		want string
 	}{
 		{"tenant caller", pivTenantContext(), pivTenantOUTenant},
-		{"no identity", context.Background(), qrdbsdk.SystemTenantID},
+		{"system identity", systemCtx(), qrdbsdk.SystemTenantID},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

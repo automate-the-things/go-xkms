@@ -32,7 +32,7 @@ func TestKeyUseHelpers_FullKIDSelectsTheNamedKey(t *testing.T) {
 	ctx := context.Background()
 	svc := admissionService(t)
 	const cn = "shared-name"
-	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		Backend: "software", KeyID: cn, KeyType: "signing", Algorithm: "ecdsa",
 	})
 	require.NoError(t, err)

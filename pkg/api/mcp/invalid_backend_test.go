@@ -35,7 +35,7 @@ func invalidBackendHandlers(t *testing.T, server *Server) map[string]func(contex
 	genParams := GenerateKeyParams{KeyID: "invalid-backend-rsa", Algorithm: "RSA", KeySize: 2048}
 	genJSON, err := json.Marshal(genParams)
 	require.NoError(t, err)
-	_, err = server.handleGenerateKey(context.Background(), &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genJSON, ID: 1})
+	_, err = server.handleGenerateKey(systemCallerCtx(), &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.generateKey", Params: genJSON, ID: 1})
 	require.NoError(t, err)
 
 	return map[string]func(context.Context, *JSONRPCRequest) (interface{}, error){
@@ -70,7 +70,7 @@ func TestInvalidBackendRefusal_IsClassifiableAtEverySite(t *testing.T) {
 	server := createTestServer(t)
 	for method, handler := range invalidBackendHandlers(t, server) {
 		t.Run(method, func(t *testing.T) {
-			_, err := handler(context.Background(), backendRequest(t, method, "nonexistent-backend-xyz"))
+			_, err := handler(systemCallerCtx(), backendRequest(t, method, "nonexistent-backend-xyz"))
 			require.Error(t, err)
 			assert.True(t, errors.Is(err, ErrInvalidBackend), "%s: %v is not ErrInvalidBackend", method, err)
 			assert.True(t, errors.Is(err, xkms.ErrBackendNotFound), "%s: the service's reason must be reachable: %v", method, err)
@@ -90,7 +90,7 @@ func TestInvalidBackendRefusal_ANameThatFailsValidationIsAlsoClassifiable(t *tes
 	server := createTestServer(t)
 	for method, handler := range invalidBackendHandlers(t, server) {
 		t.Run(method, func(t *testing.T) {
-			_, err := handler(context.Background(), backendRequest(t, method, "SOFTWARE"))
+			_, err := handler(systemCallerCtx(), backendRequest(t, method, "SOFTWARE"))
 			require.Error(t, err)
 			assert.True(t, errors.Is(err, ErrInvalidBackend), "%s: %v", method, err)
 			var validation *xkms.ErrBackendNameValidation
@@ -108,7 +108,7 @@ func TestInvalidBackendRefusal_ARegisteredNameThatIsNotAStoreTypeIsAccepted(t *t
 	server := createTestServer(t)
 	for method, handler := range invalidBackendHandlers(t, server) {
 		t.Run(method, func(t *testing.T) {
-			_, err := handler(context.Background(), backendRequest(t, method, "symmetric"))
+			_, err := handler(systemCallerCtx(), backendRequest(t, method, "symmetric"))
 			if err != nil {
 				assert.False(t, errors.Is(err, ErrInvalidBackend), "%s refused a registered backend: %v", method, err)
 				assert.False(t, errors.Is(err, xkms.ErrBackendNotFound), "%s did not resolve a registered backend: %v", method, err)
@@ -123,7 +123,7 @@ func TestInvalidBackendRefusal_KnownBackendIsNotRefused(t *testing.T) {
 	server := createTestServer(t)
 	for method, handler := range invalidBackendHandlers(t, server) {
 		t.Run(method, func(t *testing.T) {
-			_, err := handler(context.Background(), backendRequest(t, method, "software"))
+			_, err := handler(systemCallerCtx(), backendRequest(t, method, "software"))
 			if err != nil {
 				assert.False(t, errors.Is(err, ErrInvalidBackend), "%s refused a known backend: %v", method, err)
 			}

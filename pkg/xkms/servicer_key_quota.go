@@ -79,7 +79,11 @@ func (q *keyQuota) release(tenantID string, slot *tenantSlot) {
 // quota; the caller runs done when the creation has finished or failed.
 func (s *XKMSService) reserveKey(ctx context.Context) (done func(), err error) {
 	// The quota check uses the caller's tenant from the ctx identity.
-	tenantID := recordTenant(callerTenant(ctx))
+	tenant, err := callerTenant(ctx, "reserve key")
+	if err != nil {
+		return nil, err
+	}
+	tenantID := recordTenant(tenant)
 	limit, err := s.tenantKeyLimit(ctx, tenantID)
 	if err != nil {
 		return nil, err

@@ -4,7 +4,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,7 +25,7 @@ func TestGenerateKey_RSAFloor(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "rsa-1024",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -48,7 +47,7 @@ func TestImportKey_RSAFloor(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err := svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:      "rsa-1024-import",
 		Backend:    "software",
 		WrappedKey: []byte("wrapped-key-data"),
@@ -70,7 +69,7 @@ func TestGetImportParameters_RSAFloor(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	_, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "rsa-1024-params",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -91,7 +90,7 @@ func TestGenerateKey_UnknownBackendRefusal(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "gen-key",
 		Backend: "nonexistent",
 		KeyType: "rsa", Algorithm: "rsa",

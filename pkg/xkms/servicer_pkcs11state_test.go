@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -35,7 +34,7 @@ func newPKCS11StateService(t *testing.T) *XKMSService {
 
 func TestServicer_PKCS11State_RoundTrip(t *testing.T) {
 	svc := newPKCS11StateService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.PKCS11StatePut(ctx, &transport.PKCS11StatePutRequest{
 		Token: "tok0", Key: "pkcs11/tokens/0", Value: []byte("state"),
@@ -57,7 +56,7 @@ func TestServicer_PKCS11State_RoundTrip(t *testing.T) {
 
 func TestServicer_PKCS11State_PutIfAbsentAndList(t *testing.T) {
 	svc := newPKCS11StateService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	r1, err := svc.PKCS11StatePutIfAbsent(ctx, &transport.PKCS11StatePutIfAbsentRequest{Token: "tok0", Key: "m", Value: []byte("1")})
 	require.NoError(t, err)
@@ -76,7 +75,7 @@ func TestServicer_PKCS11State_PutIfAbsentAndList(t *testing.T) {
 
 func TestServicer_PKCS11State_Validation(t *testing.T) {
 	svc := newPKCS11StateService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.PKCS11StateGet(ctx, nil)
 	assert.ErrorIs(t, err, ErrNilRequest)
@@ -88,13 +87,13 @@ func TestServicer_PKCS11State_Validation(t *testing.T) {
 func TestServicer_PKCS11State_StoreUnavailable(t *testing.T) {
 	// A service without the store wired must refuse the RPC rather than panic.
 	svc := &XKMSService{}
-	_, err := svc.PKCS11StateGet(context.Background(), &transport.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
+	_, err := svc.PKCS11StateGet(systemCtx(), &transport.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
 	assert.ErrorIs(t, err, ErrPKCS11StateStoreUnavailable)
 }
 
 func TestServicer_PKCS11State_CAD_ReleasesOnlyTheObservedValue(t *testing.T) {
 	svc := newPKCS11StateService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.PKCS11StatePut(ctx, &transport.PKCS11StatePutRequest{
 		Token: "tok0", Key: "pkcs11/markers/claim", Value: []byte("holder-A"),
@@ -120,7 +119,7 @@ func TestServicer_PKCS11State_CAD_ReleasesOnlyTheObservedValue(t *testing.T) {
 
 func TestServicer_PKCS11State_CAD_Validation(t *testing.T) {
 	svc := newPKCS11StateService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.PKCS11StateCAD(ctx, nil)
 	require.ErrorIs(t, err, ErrNilRequest)

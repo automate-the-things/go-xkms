@@ -20,8 +20,12 @@ import (
 	"errors"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	pkgembed "github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	pkgxkms "github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -98,9 +102,15 @@ func (b relabelledBackend) KeyProvider() types.KeyProvider {
 // signed in software by a signer admitted as a KMS.
 func TestXKMSSigner_RetainedSignerRefusesAReplacedStore(t *testing.T) {
 	defer Reset()
-	client, err := NewEmbeddedClient(EmbeddedServiceConfig{KeyDir: t.TempDir(), BackendName: "hsm", KeyUseAudit: audittest.Discard{}})
+	service, err := NewEmbeddedService(EmbeddedServiceConfig{KeyDir: t.TempDir(), BackendName: "hsm", KeyUseAudit: audittest.Discard{}})
 	if err != nil {
-		t.Fatalf("NewEmbeddedClient() error: %v", err)
+		t.Fatalf("NewEmbeddedService() error: %v", err)
+	}
+	// The embedder runs as the platform: NewXKMSSigner reads the key with no
+	// request context, so the in-process client binds the caller.
+	client, err := pkgembed.NewAs(service, &auth.Identity{Subject: "system@test", TenantID: qrdbsdk.SystemTenantID})
+	if err != nil {
+		t.Fatalf("NewAs() error: %v", err)
 	}
 	ctx := context.Background()
 	software, err := pkgxkms.GetBackend("hsm")

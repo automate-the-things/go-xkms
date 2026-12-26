@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -31,7 +30,7 @@ func TestPasswordUpdate_AllOptionalFields(t *testing.T) {
 	service := setupTestWithPasswordStore(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Create a password entry to update
 	addResp, err := service.PasswordAdd(ctx, &pb.PasswordAddRequest{
@@ -72,7 +71,7 @@ func TestPasswordUpdate_AllOptionalFields(t *testing.T) {
 // TestPasswordUpdate_NilRequest exercises the nil request validation.
 func TestPasswordUpdate_NilRequest(t *testing.T) {
 	service := NewService(nil, nil, nil)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := service.PasswordUpdate(ctx, nil)
 	st, ok := status.FromError(err)
@@ -86,7 +85,7 @@ func TestPasswordList_WithEntries(t *testing.T) {
 	service := setupTestWithPasswordStore(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Add multiple entries to exercise the listing path
 	_, err := service.PasswordAdd(ctx, &pb.PasswordAddRequest{
@@ -110,7 +109,7 @@ func TestPasswordUpdate_EmptyID(t *testing.T) {
 	service := setupTestWithPasswordStore(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := service.PasswordUpdate(ctx, &pb.PasswordUpdateRequest{
 		Id: "",
@@ -125,7 +124,7 @@ func TestPasswordDelete_NonExistentEntry(t *testing.T) {
 	service := setupTestWithPasswordStore(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := service.PasswordDelete(ctx, &pb.PasswordDeleteRequest{
 		Id: "non-existent-id",

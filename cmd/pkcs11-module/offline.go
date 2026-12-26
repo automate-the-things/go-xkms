@@ -20,6 +20,8 @@ import (
 	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/localseal"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	filestorage "github.com/jeremyhahn/go-xkms/pkg/storage/file"
@@ -161,6 +163,10 @@ func needsOfflineModule() bool {
 	return current == ownedOffline && !current.IsInitialized()
 }
 
+// offlineCallerSubject names the offline module when it calls its in-process
+// key service as the platform.
+const offlineCallerSubject = "pkcs11-module"
+
 // buildOfflineModule constructs the embedded in-process xkms service and a
 // module wired to it, so the cgo C_Initialize path uses the offline client with
 // no network. Installing the module is initializeOffline's job.
@@ -203,7 +209,13 @@ func buildOfflineModule() (*module.Module, error) {
 		moduleOpts = append(moduleOpts, module.WithSealController(controller))
 	}
 
-	client, err := xkmssdk.NewEmbeddedClient(embeddedCfg)
+	svc, err := xkmssdk.NewEmbeddedService(embeddedCfg)
+	if err != nil {
+		return nil, err
+	}
+	// The offline module owns its in-process service and acts for the
+	// platform: its calls run as an explicit system-tenant identity.
+	client, err := platformcaller.NewEmbedded(svc, offlineCallerSubject)
 	if err != nil {
 		return nil, err
 	}

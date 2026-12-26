@@ -116,6 +116,38 @@ func TestCryptoPolicyREST_RoundTrip(t *testing.T) {
 	assert.Equal(t, []string{"SHA-384", "SHA-512"}, got.Policy.Uses[0].Allowed)
 }
 
+// TestCryptoPolicyREST_NoIdentityIs401 proves both handlers answer a request
+// with no caller identity 401 when no RBAC middleware runs, and that the
+// table every transport shares classifies the service's refusal.
+func TestCryptoPolicyREST_NoIdentityIs401(t *testing.T) {
+	svc := newCryptoPolicyRESTService(t)
+	h := NewCryptoPolicyHandlers(svc)
+	get := httptest.NewRequest(http.MethodGet, "/api/v1/crypto-policy?scope=operator", nil)
+	set := httptest.NewRequest(http.MethodPut, "/api/v1/crypto-policy",
+		strings.NewReader(cryptoPolicyBody(t, transport.CryptoPolicyScopeOperator, 0, "SHA-384")))
+	_, getErr := svc.CryptoPolicyGet(get.Context(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+	_, setErr := svc.CryptoPolicySet(set.Context(), &transport.CryptoPolicySetRequest{Scope: transport.CryptoPolicyScopeOperator})
+
+	for name, tt := range map[string]struct {
+		refusal error
+		handler http.HandlerFunc
+		req     *http.Request
+	}{
+		"get": {getErr, h.GetHandler, get},
+		"set": {setErr, h.SetHandler, set},
+	} {
+		t.Run(name, func(t *testing.T) {
+			class, ok := cryptoPolicyClassOf(tt.refusal)
+			assert.True(t, ok, "%v", tt.refusal)
+			assert.Equal(t, http.StatusUnauthorized, classToHTTPStatus[class])
+
+			w := httptest.NewRecorder()
+			tt.handler(w, tt.req)
+			assert.Equal(t, http.StatusUnauthorized, w.Code, w.Body.String())
+		})
+	}
+}
+
 // TestCryptoPolicyREST_RefusesUnknownFields proves a misspelled field is
 // refused before the stored revision changes, not dropped into an empty,
 // unrestricted allow-list.

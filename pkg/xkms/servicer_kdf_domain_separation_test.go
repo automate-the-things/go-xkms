@@ -84,7 +84,7 @@ func TestDeriveKeyECDH_LabelReachesTheKDF(t *testing.T) {
 	req := ecdhRequest()
 	req.KDFLabel = []byte("tls-exporter")
 
-	resp, err := svc.DeriveKeyECDH(context.Background(), req)
+	resp, err := svc.DeriveKeyECDH(systemCtx(), req)
 	require.NoError(t, err)
 	require.NotNil(t, resp)
 
@@ -112,7 +112,7 @@ func TestDeriveKeyECDH_LabelReachesTheKDF(t *testing.T) {
 // to prevent.
 func TestDeriveKeyECDH_LabelProvidesDomainSeparation(t *testing.T) {
 	svc, _ := setupECDHService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	for _, algorithm := range []string{"SP800-108-COUNTER", "SP800-108-FEEDBACK"} {
 		t.Run(algorithm, func(t *testing.T) {
@@ -150,7 +150,7 @@ func TestDeriveKeyECDH_LabelProvidesDomainSeparation(t *testing.T) {
 // edit to the parameter assembly cannot move these bytes without failing here.
 func TestDeriveKeyECDH_AbsentLabelIsUnchanged(t *testing.T) {
 	svc, provider := setupECDHService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	golden := map[string]string{
 		"HKDF":               "ab3c520a3c2af6be3bca6197200e084c62f0ab310b3cb499b88b8f405196a135",
@@ -202,7 +202,7 @@ func TestDeriveKeyECDH_AbsentLabelIsUnchanged(t *testing.T) {
 // domain separation when it had none.
 func TestDeriveKeyECDH_LabelRejectedWhereItHasNoInput(t *testing.T) {
 	svc, _ := setupECDHService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	for _, algorithm := range []string{"HKDF", "X963", "SP800-56A"} {
 		t.Run(algorithm, func(t *testing.T) {
@@ -224,7 +224,7 @@ func TestDeriveKeyECDH_LabelRejectedWhereItHasNoInput(t *testing.T) {
 // keying material and a success response.
 func TestDeriveKeyECDH_UnknownKDFAlgorithmIsRefused(t *testing.T) {
 	svc, provider := setupECDHService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	for _, algorithm := range []string{"SP800-108-COUNTR", "HKDF2", "not-a-kdf"} {
 		t.Run(algorithm, func(t *testing.T) {

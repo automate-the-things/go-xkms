@@ -21,7 +21,6 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -182,8 +181,6 @@ func TestOwnTenant_DecisionTable(t *testing.T) {
 		allowed  bool
 		want     string
 	}{
-		{"no identity is the system tenant", nil, "", true, ""},
-		{"no identity is confined to the system tenant", nil, "tenant-a", false, ""},
 		{"empty tenant is confined to the system tenant", &auth.Identity{Subject: "so"}, "tenant-a", false, ""},
 		{"system tenant cannot reach another tenant", &auth.Identity{TenantID: qrdbsdk.SystemTenantID}, "tenant-a", false, ""},
 		{"system tenant reaches its own scope", &auth.Identity{TenantID: qrdbsdk.SystemTenantID}, "", true, ""},
@@ -223,7 +220,8 @@ func TestOwnTenant_DecisionTable(t *testing.T) {
 // registry, so the system manages them, while a tenant sees only its own.
 func TestAdmitTenantRecord_SystemOwnsTheRegistry(t *testing.T) {
 	assert.NoError(t, admitTenantRecord(systemCtx(), "op", "tenant-a"))
-	assert.NoError(t, admitTenantRecord(context.Background(), "op", "tenant-a"))
+	assert.ErrorIs(t, admitTenantRecord(context.Background(), "op", "tenant-a"), auth.ErrUnauthenticated,
+		"a context with no identity is refused, never taken for the system (#2664)")
 	assert.NoError(t, admitTenantRecord(tenantCtx("tenant-a"), "op", "tenant-a"))
 
 	err := admitTenantRecord(tenantCtx("tenant-a"), "op", "tenant-b")
@@ -246,7 +244,7 @@ func TestOwnTenant_ConfinesEveryCaller(t *testing.T) {
 	assert.Empty(t, got, "the system tenant resolves to the unscoped system view")
 
 	for name, ctx := range map[string]context.Context{
-		"system": systemCtx(), "no identity": context.Background(), "tenant": tenantCtx("tenant-b"),
+		"system": systemCtx(), "tenant": tenantCtx("tenant-b"),
 	} {
 		_, err := ownTenant(ctx, "op", "tenant-a")
 		var bindErr *TenantBindingError
@@ -444,13 +442,6 @@ func TestTenantBinding_SystemIdentityReachesEveryTenant(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, id, got.Tenant.ID)
 	}
-}
-
-func TestCallerTenant_NilContextIsSystem(t *testing.T) {
-	var ctx context.Context
-	require.NotPanics(t, func() {
-		assert.Equal(t, scope.SystemTenant, callerTenant(ctx))
-	})
 }
 
 func TestRefuseTenant_NilContextHasNoCaller(t *testing.T) {

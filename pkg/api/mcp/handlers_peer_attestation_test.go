@@ -89,7 +89,7 @@ func mutualTLSState(t *testing.T) *tls.ConnectionState {
 // into out.
 func invokePeerAttestation(t *testing.T, s *Server, state *tls.ConnectionState, method string, params json.RawMessage, out any) error {
 	t.Helper()
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "peer", TenantID: "acme", Roles: []string{"admin"}})
+	ctx := auth.WithIdentity(systemCallerCtx(), &auth.Identity{Subject: "peer", TenantID: "acme", Roles: []string{"admin"}})
 	if state != nil {
 		ctx = auth.WithTLSState(ctx, state)
 	}
@@ -142,8 +142,8 @@ func TestPeerAttestationTools_MapsErrors(t *testing.T) {
 		params       json.RawMessage
 		code         int
 	}{
-		{"challenge without a client certificate", "peer.attestation.challenge", nil, ErrCodeInvalidParams},
-		{"submit without a client certificate", "peer.attestation.submit", json.RawMessage(`{"nonce":"AA=="}`), ErrCodeInvalidParams},
+		{"challenge without a client certificate", "peer.attestation.challenge", nil, ErrCodeUnauthorized},
+		{"submit without a client certificate", "peer.attestation.submit", json.RawMessage(`{"nonce":"AA=="}`), ErrCodeUnauthorized},
 		{"malformed submit", "peer.attestation.submit", json.RawMessage(`"evidence"`), ErrCodeInvalidParams},
 	}
 	for _, tt := range tests {

@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	transport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
@@ -431,6 +432,7 @@ func TestMapCAError_AllCases(t *testing.T) {
 		{"FleetAgentClaimRequested", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrFleetAgentClaimRequested}, http.StatusBadRequest},
 		{"CertificateAlreadyExists", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrCertificateAlreadyExists}, http.StatusConflict},
 		{"SPIFFEKindForbidden", &xkms.SPIFFEKindPermissionError{Kind: "svc", Permission: "certs:issue_service", Err: errors.New("denied")}, http.StatusForbidden},
+		{"NoCallerIdentity", auth.ErrUnauthenticated, http.StatusUnauthorized},
 		{"AKProfileRefused", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, http.StatusForbidden},
 		{"PublisherProfileRefused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherProfileRefused}, http.StatusForbidden},
 		{"Unknown", errors.New("unknown"), http.StatusInternalServerError},

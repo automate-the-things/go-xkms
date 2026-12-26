@@ -13,7 +13,6 @@
 package admin
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"log/slog"
@@ -48,7 +47,7 @@ func TestCreateTenant_RefusesWithoutFirstAdmin(t *testing.T) {
 			svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
 			fake := newFakeTenantServicer()
 			svc.SetTenantService(fake)
-			_, err := svc.CreateTenant(context.Background(), tc.req)
+			_, err := svc.CreateTenant(platformCtx(), tc.req)
 			var faErr *FirstAdminRequiredError
 			require.ErrorAs(t, err, &faErr)
 			assert.Equal(t, tc.field, faErr.Field)

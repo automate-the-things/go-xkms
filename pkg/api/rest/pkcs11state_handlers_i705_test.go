@@ -15,7 +15,6 @@ package rest
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -34,7 +33,7 @@ import (
 
 func postPKCS11State(t *testing.T, h *PKCS11StateHandlers, handlerFn http.HandlerFunc, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/pkcs11state/x", bytes.NewReader(body))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/pkcs11state/x", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	handlerFn(rec, req)
 	return rec
@@ -48,7 +47,7 @@ func TestPKCS11StatePutHandler_Success(t *testing.T) {
 	rec := postPKCS11State(t, h, h.PutHandler, body)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 
-	got, err := svc.PKCS11StateGet(context.Background(), &transport.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
+	got, err := svc.PKCS11StateGet(systemCallerCtx(), &transport.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
 	require.NoError(t, err)
 	assert.True(t, got.Found)
 	assert.Equal(t, []byte("v"), got.Value)
@@ -91,7 +90,7 @@ func TestPKCS11StatePutIfAbsentHandler_BadInput(t *testing.T) {
 
 func TestPKCS11StateCASHandler_SwapsOnlyOnMatch(t *testing.T) {
 	h, svc := newPKCS11StateHandlersForTest(t, qrdbsdk.NewMemoryKVStore())
-	_, err := svc.PKCS11StatePut(context.Background(), &transport.PKCS11StatePutRequest{Token: "tok0", Key: "k", Value: []byte("old")})
+	_, err := svc.PKCS11StatePut(systemCallerCtx(), &transport.PKCS11StatePutRequest{Token: "tok0", Key: "k", Value: []byte("old")})
 	require.NoError(t, err)
 
 	body, err := json.Marshal(transport.PKCS11StateCASRequest{Token: "tok0", Key: "k", Expected: []byte("wrong"), New: []byte("new")})
@@ -135,7 +134,7 @@ func TestPKCS11StateGetHandler_BadInput(t *testing.T) {
 
 func TestPKCS11StateDeleteHandler_Success(t *testing.T) {
 	h, svc := newPKCS11StateHandlersForTest(t, qrdbsdk.NewMemoryKVStore())
-	_, err := svc.PKCS11StatePut(context.Background(), &transport.PKCS11StatePutRequest{Token: "tok0", Key: "k", Value: []byte("v")})
+	_, err := svc.PKCS11StatePut(systemCallerCtx(), &transport.PKCS11StatePutRequest{Token: "tok0", Key: "k", Value: []byte("v")})
 	require.NoError(t, err)
 
 	body, err := json.Marshal(transport.PKCS11StateDeleteRequest{Token: "tok0", Key: "k"})
@@ -143,7 +142,7 @@ func TestPKCS11StateDeleteHandler_Success(t *testing.T) {
 	rec := postPKCS11State(t, h, h.DeleteHandler, body)
 	require.Equal(t, http.StatusOK, rec.Code)
 
-	got, err := svc.PKCS11StateGet(context.Background(), &transport.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
+	got, err := svc.PKCS11StateGet(systemCallerCtx(), &transport.PKCS11StateGetRequest{Token: "tok0", Key: "k"})
 	require.NoError(t, err)
 	assert.False(t, got.Found)
 }
@@ -157,7 +156,7 @@ func TestPKCS11StateDeleteHandler_BadInput(t *testing.T) {
 func TestPKCS11StateListHandler_FiltersByPrefix(t *testing.T) {
 	h, svc := newPKCS11StateHandlersForTest(t, qrdbsdk.NewMemoryKVStore())
 	for _, key := range []string{"ns/a", "ns/b", "other/c"} {
-		_, err := svc.PKCS11StatePut(context.Background(), &transport.PKCS11StatePutRequest{Token: "tok0", Key: key, Value: []byte("v")})
+		_, err := svc.PKCS11StatePut(systemCallerCtx(), &transport.PKCS11StatePutRequest{Token: "tok0", Key: key, Value: []byte("v")})
 		require.NoError(t, err)
 	}
 

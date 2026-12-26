@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -72,7 +71,7 @@ func TestAttestKey_BackendDoesNotSupportAttestation(t *testing.T) {
 	service := setupExtendedTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err := service.AttestKey(ctx, &pb.AttestKeyRequest{
 		Backend: "software",
 		KeyId:   "nonexistent",
@@ -89,7 +88,7 @@ func TestSealUnseal_WithBackend(t *testing.T) {
 	service := setupExtendedTest(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := service.GenerateKey(ctx, &pb.GenerateKeyRequest{
 		KeyId: "seal-key", Backend: "software", KeyType: "tls", Algorithm: "rsa", KeySize: 2048,
@@ -120,13 +119,13 @@ func TestSeal_WithoutKeyID_AutoProvisionsSealingKey(t *testing.T) {
 	// auto-provisioning it on first use (see pkg/xkms/servicer_seal.go's
 	// sealingKey/ensureSealingKey), and the data round-trips through Unseal.
 	plaintext := []byte("backend-only seal")
-	sealResp, err := service.Seal(context.Background(), &pb.SealRequest{
+	sealResp, err := service.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "software", Data: plaintext,
 	})
 	require.NoError(t, err)
 	assert.NotEmpty(t, sealResp.Ciphertext)
 
-	unsealResp, err := service.Unseal(context.Background(), &pb.UnsealRequest{
+	unsealResp, err := service.Unseal(systemCallerCtx(), &pb.UnsealRequest{
 		Backend: sealResp.Backend, Ciphertext: sealResp.Ciphertext,
 		Nonce: sealResp.Nonce, Tag: sealResp.Tag,
 	})
@@ -138,7 +137,7 @@ func TestSeal_KeyNotFound(t *testing.T) {
 	service := setupExtendedTest(t)
 	defer xkms.Reset()
 
-	_, err := service.Seal(context.Background(), &pb.SealRequest{
+	_, err := service.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "software", Data: []byte("test"), KeyId: "nonexistent-key",
 	})
 	st, ok := status.FromError(err)
@@ -152,7 +151,7 @@ func TestWrapKeyByID_NonExistentBackend(t *testing.T) {
 	service := setupExtendedTest(t)
 	defer xkms.Reset()
 
-	_, err := service.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	_, err := service.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId: "k1", WrappingKeyBackend: "nonexistent",
 		TargetKeyId: "k2", TargetKeyBackend: "software", Algorithm: "AES-KW",
 	})
@@ -165,7 +164,7 @@ func TestUnwrapKeyByID_NonExistentBackend(t *testing.T) {
 	service := setupExtendedTest(t)
 	defer xkms.Reset()
 
-	_, err := service.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err := service.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey: []byte("wrapped"), UnwrappingKeyId: "k1",
 		UnwrappingKeyBackend: "nonexistent", Algorithm: "AES-KW",
 		TargetKeyId: "k2", TargetKeyBackend: "software",
@@ -181,7 +180,7 @@ func TestPasswordAdd_WithPasswordStore(t *testing.T) {
 	service := setupTestWithPasswordStore(t)
 	defer xkms.Reset()
 
-	resp, err := service.PasswordAdd(context.Background(), &pb.PasswordAddRequest{
+	resp, err := service.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{
 		Name: "My Account", Username: "user@example.com", Password: "s3cr3t!",
 		Url: "https://example.com", Notes: "Test notes",
 	})
@@ -194,7 +193,7 @@ func TestPasswordGet_WithPasswordStore(t *testing.T) {
 	service := setupTestWithPasswordStore(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	addResp, err := service.PasswordAdd(ctx, &pb.PasswordAddRequest{
 		Name: "Get Test", Username: "test", Password: "pass123",
@@ -214,7 +213,7 @@ func TestPasswordList_WithPasswordStore(t *testing.T) {
 	service := setupTestWithPasswordStore(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := service.PasswordAdd(ctx, &pb.PasswordAddRequest{Name: "L1", Username: "u1", Password: "p1"})
 	require.NoError(t, err)
@@ -230,7 +229,7 @@ func TestPasswordUpdate_WithPasswordStore(t *testing.T) {
 	service := setupTestWithPasswordStore(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	addResp, err := service.PasswordAdd(ctx, &pb.PasswordAddRequest{
 		Name: "Update Test", Username: "orig", Password: "origpass",
@@ -247,7 +246,7 @@ func TestPasswordDelete_WithPasswordStore(t *testing.T) {
 	service := setupTestWithPasswordStore(t)
 	defer xkms.Reset()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	addResp, err := service.PasswordAdd(ctx, &pb.PasswordAddRequest{
 		Name: "Del Test", Username: "del", Password: "delpass",
@@ -263,7 +262,7 @@ func TestPasswordGenerate_WithPasswordStore(t *testing.T) {
 	service := setupTestWithPasswordStore(t)
 	defer xkms.Reset()
 
-	resp, err := service.PasswordGenerate(context.Background(), &pb.PasswordGenerateRequest{
+	resp, err := service.PasswordGenerate(systemCallerCtx(), &pb.PasswordGenerateRequest{
 		Length: 24, Upper: true, Lower: true, Digits: true, Symbols: true,
 	})
 	require.NoError(t, err)
@@ -275,7 +274,7 @@ func TestPasswordStoreStatus_WithPasswordStore(t *testing.T) {
 	service := setupTestWithPasswordStore(t)
 	defer xkms.Reset()
 
-	resp, err := service.PasswordStoreStatus(context.Background(), &pb.PasswordStoreStatusRequest{})
+	resp, err := service.PasswordStoreStatus(systemCallerCtx(), &pb.PasswordStoreStatusRequest{})
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 }
@@ -286,7 +285,7 @@ func TestListPIVSlots_NonPIVBackend(t *testing.T) {
 	service := setupExtendedTest(t)
 	defer xkms.Reset()
 
-	_, err := service.ListPIVSlots(context.Background(), &pb.ListPIVSlotsRequest{Backend: "software"})
+	_, err := service.ListPIVSlots(systemCallerCtx(), &pb.ListPIVSlotsRequest{Backend: "software"})
 	st, ok := status.FromError(err)
 	require.True(t, ok)
 	assert.NotEqual(t, codes.OK, st.Code())
@@ -314,7 +313,7 @@ func TestDeriveKeyECDH_NonExistentBackend(t *testing.T) {
 	service := setupExtendedTest(t)
 	defer xkms.Reset()
 
-	_, err := service.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err := service.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId: "k1", Backend: "nonexistent", PeerPublicKey: []byte("key"),
 	})
 	st, ok := status.FromError(err)
@@ -358,7 +357,7 @@ func TestPasswordEntryToProto_AllFields(t *testing.T) {
 func TestPasswordOps_XKMSNotInitialized(t *testing.T) {
 	xkms.Reset()
 	svc := NewService(nil, nil, nil)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := svc.PasswordAdd(ctx, &pb.PasswordAddRequest{Name: "t", Password: "p"})
 	st, _ := status.FromError(err)

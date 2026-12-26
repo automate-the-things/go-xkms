@@ -42,8 +42,10 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/unix"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11state"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -157,7 +159,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	service.SetPKCS11StateStore(state)
 	service.SetKeyUseAuditLogger(cfg.KeyUseAudit)
 
-	client, err := embedded.New(service)
+	client, err := platformcaller.NewEmbedded(service, platformCallerSubject)
 	if err != nil {
 		return nil, &Error{Op: "open in-process transport", Err: err}
 	}
@@ -231,6 +233,67 @@ func peerAdmission(cfg Config) qrdbsdk.Authorizer {
 		return cfg.PeerAdmission
 	}
 	return unix.NewExclusivePeerCredentialPolicy(cfg.AllowedUIDs, cfg.AllowedGIDs)
+}
+
+// platformCallerSubject names the sign server when it calls its in-process
+// key service on its own account.
+const platformCallerSubject = "signserver"
+
+// platformCaller is the identity the sign server's own in-process client
+// calls the key service as: Refresh and CreateKey provision and list the
+// slots' keys for the platform, so they run in the system tenant. The key
+// service refuses a context with no identity (#2664); peers reaching the
+// socket carry the identity the listener's peer admission binds. It is
+// built by internal/platformcaller, the one constructor of platform
+// identities that xkmsctl's embedded transport and the offline PKCS#11
+// module use too.
+func platformCaller() *auth.Identity {
+	return platformcaller.Identity(platformCallerSubject)
+}
+
+// platformState is the sign server's token-state client: it calls the key
+// service's token-state store as the platform caller, the account Refresh and
+// CreateKey read and write the slots' token records on. The storage layer
+// reads records without a request context, so the identity is bound here
+// when the context carries none; an identity already on the context is
+// kept, as the embedded client does.
+type platformState struct {
+	service *xkms.XKMSService
+}
+
+func (p platformState) bind(ctx context.Context) context.Context {
+	if auth.GetIdentity(ctx) != nil {
+		return ctx
+	}
+	return auth.WithIdentity(ctx, platformCaller())
+}
+
+func (p platformState) PKCS11StatePut(ctx context.Context, req *transport.PKCS11StatePutRequest) (*transport.PKCS11StatePutResponse, error) {
+	return p.service.PKCS11StatePut(p.bind(ctx), req)
+}
+
+func (p platformState) PKCS11StatePutIfAbsent(ctx context.Context, req *transport.PKCS11StatePutIfAbsentRequest) (*transport.PKCS11StatePutIfAbsentResponse, error) {
+	return p.service.PKCS11StatePutIfAbsent(p.bind(ctx), req)
+}
+
+func (p platformState) PKCS11StateCAS(ctx context.Context, req *transport.PKCS11StateCASRequest) (*transport.PKCS11StateCASResponse, error) {
+	return p.service.PKCS11StateCAS(p.bind(ctx), req)
+}
+
+func (p platformState) PKCS11StateCAD(ctx context.Context, req *transport.PKCS11StateCADRequest) (*transport.PKCS11StateCADResponse, error) {
+	return p.service.PKCS11StateCAD(p.bind(ctx), req)
+}
+
+func (p platformState) PKCS11StateGet(ctx context.Context, req *transport.PKCS11StateGetRequest) (*transport.PKCS11StateGetResponse, error) {
+	return p.service.PKCS11StateGet(p.bind(ctx), req)
+}
+
+func (p platformState) PKCS11StateDelete(ctx context.Context, req *transport.PKCS11StateDeleteRequest) (*transport.PKCS11StateDeleteResponse, error) {
+	return p.service.PKCS11StateDelete(p.bind(ctx), req)
+}
+
+func (p platformState) PKCS11StateList(ctx context.Context, req *transport.PKCS11StateListRequest) (*transport.PKCS11StateListResponse, error) {
+	return p.service.PKCS11StateList(p.bind(ctx), req)
 }
 
 // validateSlot refuses a slot that cannot be served.
@@ -308,7 +371,7 @@ func (s *Server) CreateKey(ctx context.Context, req KeyRequest) (*Key, error) {
 	s.createMu.Lock()
 	defer s.createMu.Unlock()
 
-	store, err := module.NewRemoteStorage(s.service, "", req.Token)
+	store, err := module.NewRemoteStorage(platformState{s.service}, "", req.Token)
 	if err != nil {
 		return nil, &Error{Op: "create key", Err: err}
 	}
@@ -343,7 +406,7 @@ func (s *Server) CreateKey(ctx context.Context, req KeyRequest) (*Key, error) {
 func (s *Server) Refresh(ctx context.Context) error {
 	next := &keySet{allowed: make(map[keyRef]struct{})}
 	for token, labels := range s.slots {
-		store, err := module.NewRemoteStorage(s.service, "", token)
+		store, err := module.NewRemoteStorage(platformState{s.service}, "", token)
 		if err != nil {
 			return &Error{Op: "refresh", Err: err}
 		}

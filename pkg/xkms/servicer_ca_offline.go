@@ -51,6 +51,9 @@ func (s *XKMSService) getOfflineRootCA(ctx context.Context, op string) (provider
 // still waiting. A CA whose root key is on this node returns
 // ca.ErrNotOfflineRoot.
 func (s *XKMSService) OfflineSigningRequests(ctx context.Context, req *transport.OfflineSigningRequestsRequest) (resp *transport.OfflineSigningRequestsResponse, err error) {
+	if err := requireIdentity(ctx, "offline signing requests"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpList, caMetricsBackend, start, err) }()
 
@@ -86,6 +89,9 @@ func (s *XKMSService) OfflineSigningRequests(ctx context.Context, req *transport
 // refused with ca.ErrIssuedCARefused and nothing is stored; the last import
 // makes the CA work.
 func (s *XKMSService) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (resp *transport.ImportIssuedCAResponse, err error) {
+	if err := requireIdentity(ctx, "import issued ca"); err != nil {
+		return nil, err
+	}
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpImport, caMetricsBackend, start, err) }()
 

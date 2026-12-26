@@ -492,6 +492,9 @@ func (h *PasswordHandlers) SetAccessModeHandler(w http.ResponseWriter, r *http.R
 // status codes. An unsupported (but well formed) mode is a capability
 // boundary of the wired store, not a malformed request, so it maps to 501.
 func passwordHandleAccessModeError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, xkms.ErrInvalidAccessMode):
 		passwordWriteJSONError(w, "Invalid access mode (allowed: pin_per_operation, session_based)", http.StatusBadRequest)
@@ -570,6 +573,9 @@ var passwordServiceErrorMappings = []passwordErrorMapping{
 // the password servicer, falling back to 500 with fallback as the message for
 // an error no mapping names.
 func passwordWriteServiceError(w http.ResponseWriter, err error, fallback string) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	for _, m := range passwordServiceErrorMappings {
 		if errors.Is(err, m.target) {
 			passwordWriteJSONError(w, m.message, m.status)
@@ -606,6 +612,9 @@ var passwordVaultErrorMappings = []passwordErrorMapping{
 // personal-vault operation: the vault mappings first, then the store
 // mappings, falling back to 500 with fallback as the message.
 func passwordWriteVaultError(w http.ResponseWriter, err error, fallback string) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	for _, m := range passwordVaultErrorMappings {
 		if errors.Is(err, m.target) {
 			passwordWriteJSONError(w, m.message, m.status)
@@ -619,6 +628,9 @@ func passwordWriteVaultError(w http.ResponseWriter, err error, fallback string) 
 // XKMSService.PasswordStoreUnlock onto HTTP statuses: an already open session
 // is a 409, everything else is a vault error.
 func passwordWriteUnlockError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	if errors.Is(err, staticpw.ErrStoreNotLocked) {
 		passwordWriteJSONError(w, "Store is already unlocked", http.StatusConflict)
 		return
@@ -629,6 +641,9 @@ func passwordWriteUnlockError(w http.ResponseWriter, err error) {
 // passwordWriteLockError maps the errors returned by
 // XKMSService.PasswordStoreLock onto HTTP statuses.
 func passwordWriteLockError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, staticpw.ErrStoreAlreadyLocked):
 		passwordWriteJSONError(w, "Store is already locked", http.StatusConflict)

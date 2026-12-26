@@ -22,7 +22,6 @@
 package server
 
 import (
-	"context"
 	"encoding/hex"
 	"testing"
 	"time"
@@ -57,7 +56,7 @@ func TestStartNoiseBootstrap_PublishesAndWithdrawsListenerKeys(t *testing.T) {
 
 	srv.grpcCABundler = &mockCABundlerForNoise{cert: selfSignedCert(t)}
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	// Before the listener starts, the service must report "not enabled".
 	_, err = srv.xkmsService.BootstrapListenerKeys(ctx)

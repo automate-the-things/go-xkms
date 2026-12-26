@@ -352,6 +352,9 @@ func (h *TenantHandlers) UpdateTenantQuotasHandler(w http.ResponseWriter, r *htt
 // handleTenantError maps seal package errors to HTTP status codes and writes
 // the appropriate error response.
 func handleTenantError(w http.ResponseWriter, err error) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	var firstAdminErr *xkms.FirstAdminRequiredError
 	switch {
 	case errors.As(err, &firstAdminErr),

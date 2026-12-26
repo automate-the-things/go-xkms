@@ -72,6 +72,9 @@ func (s *XKMSService) enforcedDeviceRegistry(ctx context.Context, action string)
 // registry refuses a device with no identity key, a revoked one and an ID the
 // tenant already holds.
 func (s *XKMSService) DevicePair(ctx context.Context, device *devicereg.Device) error {
+	if err := requireIdentity(ctx, "device pair"); err != nil {
+		return err
+	}
 	reg, err := s.enforcedDeviceRegistry(ctx, auth.ActionPair)
 	if err != nil {
 		return err
@@ -85,17 +88,28 @@ func (s *XKMSService) DevicePair(ctx context.Context, device *devicereg.Device) 
 	if identity := auth.GetIdentity(ctx); identity != nil {
 		record.PairedBy = identity.Subject
 	}
-	return reg.Pair(ctx, callerTenant(ctx), &record)
+	tenant, err := callerTenant(ctx, "device pair")
+	if err != nil {
+		return err
+	}
+	return reg.Pair(ctx, tenant, &record)
 }
 
 // DeviceRevoke revokes the caller's tenant's device id now, gated on
 // device:revoke. A device already revoked keeps its first revocation time.
 func (s *XKMSService) DeviceRevoke(ctx context.Context, id string) error {
+	if err := requireIdentity(ctx, "device revoke"); err != nil {
+		return err
+	}
 	reg, err := s.enforcedDeviceRegistry(ctx, auth.ActionRevoke)
 	if err != nil {
 		return err
 	}
-	return reg.Revoke(ctx, callerTenant(ctx), id, time.Now().UTC())
+	tenant, err := callerTenant(ctx, "device revoke")
+	if err != nil {
+		return err
+	}
+	return reg.Revoke(ctx, tenant, id, time.Now().UTC())
 }
 
 // DeviceShare grants subject use of the caller's tenant's device id now,
@@ -103,6 +117,9 @@ func (s *XKMSService) DeviceRevoke(ctx context.Context, id string) error {
 // the caller's subject; the registry refuses an invalid subject and a
 // revoked device, and keeps the first share of a subject shared twice.
 func (s *XKMSService) DeviceShare(ctx context.Context, id, subject string) error {
+	if err := requireIdentity(ctx, "device share"); err != nil {
+		return err
+	}
 	reg, err := s.enforcedDeviceRegistry(ctx, auth.ActionShare)
 	if err != nil {
 		return err
@@ -111,35 +128,56 @@ func (s *XKMSService) DeviceShare(ctx context.Context, id, subject string) error
 	if identity := auth.GetIdentity(ctx); identity != nil {
 		share.SharedBy = identity.Subject
 	}
-	return reg.Share(ctx, callerTenant(ctx), id, share)
+	tenant, err := callerTenant(ctx, "device share")
+	if err != nil {
+		return err
+	}
+	return reg.Share(ctx, tenant, id, share)
 }
 
 // DeviceUnshare withdraws subject's use of the caller's tenant's device id,
 // gated on device:share: the permission that grants a share also withdraws
 // it. A subject the device is not shared with is a success.
 func (s *XKMSService) DeviceUnshare(ctx context.Context, id, subject string) error {
+	if err := requireIdentity(ctx, "device unshare"); err != nil {
+		return err
+	}
 	reg, err := s.enforcedDeviceRegistry(ctx, auth.ActionShare)
 	if err != nil {
 		return err
 	}
-	return reg.Unshare(ctx, callerTenant(ctx), id, subject)
+	tenant, err := callerTenant(ctx, "device unshare")
+	if err != nil {
+		return err
+	}
+	return reg.Unshare(ctx, tenant, id, subject)
 }
 
 // DeviceSync returns the caller's tenant's device records, active and
 // revoked, with their shares, ordered by ID, gated on device:sync: the read
 // a host syncs its paired devices from.
 func (s *XKMSService) DeviceSync(ctx context.Context) ([]*devicereg.Device, error) {
+	if err := requireIdentity(ctx, "device sync"); err != nil {
+		return nil, err
+	}
 	reg, err := s.enforcedDeviceRegistry(ctx, auth.ActionSync)
 	if err != nil {
 		return nil, err
 	}
-	return reg.List(ctx, callerTenant(ctx))
+	tenant, err := callerTenant(ctx, "device list")
+	if err != nil {
+		return nil, err
+	}
+	return reg.List(ctx, tenant)
 }
 
 // PairDevice is DevicePair on the transport wire shape: it pairs req's
 // device into the caller's tenant, gated on device:pair. Implements
 // transport.DeviceServicer.
 func (s *XKMSService) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
+	if err := requireIdentity(ctx, "pair device"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		// DevicePair decides device:pair before it refuses the nil device.
 		return nil, s.DevicePair(ctx, nil)
@@ -159,6 +197,9 @@ func (s *XKMSService) PairDevice(ctx context.Context, req *transport.PairDeviceR
 // RevokeDevice is DeviceRevoke: it revokes the caller's tenant's device
 // deviceID, gated on device:revoke. Implements transport.DeviceServicer.
 func (s *XKMSService) RevokeDevice(ctx context.Context, deviceID string) error {
+	if err := requireIdentity(ctx, "revoke device"); err != nil {
+		return err
+	}
 	return s.DeviceRevoke(ctx, deviceID)
 }
 
@@ -166,6 +207,9 @@ func (s *XKMSService) RevokeDevice(ctx context.Context, deviceID string) error {
 // device deviceID, gated on device:share. Implements
 // transport.DeviceServicer.
 func (s *XKMSService) ShareDevice(ctx context.Context, deviceID, subject string) error {
+	if err := requireIdentity(ctx, "share device"); err != nil {
+		return err
+	}
 	return s.DeviceShare(ctx, deviceID, subject)
 }
 
@@ -173,6 +217,9 @@ func (s *XKMSService) ShareDevice(ctx context.Context, deviceID, subject string)
 // tenant's device deviceID, gated on device:share. Implements
 // transport.DeviceServicer.
 func (s *XKMSService) UnshareDevice(ctx context.Context, deviceID, subject string) error {
+	if err := requireIdentity(ctx, "unshare device"); err != nil {
+		return err
+	}
 	return s.DeviceUnshare(ctx, deviceID, subject)
 }
 
@@ -180,6 +227,9 @@ func (s *XKMSService) UnshareDevice(ctx context.Context, deviceID, subject strin
 // tenant's device records with their shares, gated on device:sync, an empty
 // list for none. Implements transport.DeviceServicer.
 func (s *XKMSService) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
+	if err := requireIdentity(ctx, "sync devices"); err != nil {
+		return nil, err
+	}
 	devices, err := s.DeviceSync(ctx)
 	if err != nil {
 		return nil, err

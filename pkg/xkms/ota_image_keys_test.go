@@ -68,7 +68,7 @@ func TestOTAImageKeyID(t *testing.T) {
 
 func TestCreateOTAImageKey_ES256(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	resp, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
 	require.NoError(t, err)
@@ -88,7 +88,7 @@ func TestCreateOTAImageKey_ES256(t *testing.T) {
 
 func TestCreateOTAImageKey_OneKeyPerBoard(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
 	require.NoError(t, err)
@@ -103,7 +103,7 @@ func TestCreateOTAImageKey_OneKeyPerBoard(t *testing.T) {
 
 func TestCreateOTAImageKey_Errors(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.CreateOTAImageKey(ctx, nil)
 	assert.ErrorIs(t, err, ErrNilConfig)
@@ -125,7 +125,7 @@ func TestCreateOTAImageKey_Errors(t *testing.T) {
 
 func TestRotateOTAImageKey_OldVersionStillVerifies(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	image := []byte("firmware image")
 
 	_, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
@@ -159,7 +159,7 @@ func TestRotateOTAImageKey_OldVersionStillVerifies(t *testing.T) {
 
 func TestRotateOTAImageKey_Errors(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.RotateOTAImageKey(ctx, nil)
 	assert.ErrorIs(t, err, ErrNilConfig)
@@ -176,7 +176,7 @@ func TestRotateOTAImageKey_Errors(t *testing.T) {
 
 func TestRotateOTAImageKey_RefusesANonES256Key(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	keyID, err := OTAImageKeyID("cm4")
 	require.NoError(t, err)
 	genKey(t, svc, "", keyID, "rsa", 2048)
@@ -236,7 +236,7 @@ func setupWrappedProviderService(t *testing.T, wrap func(types.KeyProvider) type
 
 func TestOTAImageKey_NonExtractableBackend(t *testing.T) {
 	svc := setupNonExtractableService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
 	require.NoError(t, err)
 
@@ -259,7 +259,7 @@ func TestOTAImageKey_NonExtractableBackend(t *testing.T) {
 
 func TestOTAImageKey_NonExtractableBackendRefusesANonES256Key(t *testing.T) {
 	svc := setupNonExtractableService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	keyID, err := OTAImageKeyID("cm4")
 	require.NoError(t, err)
 	genKey(t, svc, "", keyID, "rsa", 2048)
@@ -273,7 +273,7 @@ func TestOTAImageKey_NonExtractableBackendRefusesANonES256Key(t *testing.T) {
 
 func TestBackendPublicKey(t *testing.T) {
 	svc := setupNonExtractableService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
 	require.NoError(t, err)
 	keyID, err := OTAImageKeyID("cm4")
@@ -295,7 +295,7 @@ func TestBackendPublicKey(t *testing.T) {
 
 func TestSignOTAImage_Digest(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	created, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
 	require.NoError(t, err)
 
@@ -315,7 +315,7 @@ func TestSignOTAImage_Digest(t *testing.T) {
 
 func TestSignOTAImage_Errors(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.SignOTAImage(ctx, nil)
 	assert.ErrorIs(t, err, ErrNilConfig)
@@ -359,7 +359,7 @@ func otaSignatureToDER(t *testing.T, sig []byte) []byte {
 
 func TestSignOTAImage_FixedWidthRSAndGenericSignStaysDER(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	created, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
 	require.NoError(t, err)
 	block, _ := pem.Decode([]byte(created.PublicKeyPEM))
@@ -391,7 +391,7 @@ func TestSignOTAImage_RefusesAMalformedSignerSignature(t *testing.T) {
 	svc := setupWrappedProviderService(t, func(p types.KeyProvider) types.KeyProvider {
 		return malformedSignatureProvider{p}
 	})
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
 	require.NoError(t, err)
 
@@ -516,7 +516,7 @@ func assertOTAPublicExport(t *testing.T, resp *transport.OTAImagePublicKeyRespon
 
 func TestOTAImageKeys_ExportPublicKey(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	keyID, err := OTAImageKeyID("cm4")
 	require.NoError(t, err)
 

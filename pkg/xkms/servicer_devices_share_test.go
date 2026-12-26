@@ -33,19 +33,19 @@ var (
 // seedDevice pairs tenant's device id straight into reg, past the service.
 func seedDevice(t *testing.T, reg *devicereg.Registry, tenant, id string) {
 	t.Helper()
-	require.NoError(t, reg.Pair(context.Background(), tenant, testDevice(id)))
+	require.NoError(t, reg.Pair(systemCtx(), tenant, testDevice(id)))
 }
 
 // seedShare shares tenant's device id with subject straight in reg.
 func seedShare(t *testing.T, reg *devicereg.Registry, tenant, id, subject string) {
 	t.Helper()
-	require.NoError(t, reg.Share(context.Background(), tenant, id, devicereg.Share{Subject: subject, SharedAt: time.Now().UTC()}))
+	require.NoError(t, reg.Share(systemCtx(), tenant, id, devicereg.Share{Subject: subject, SharedAt: time.Now().UTC()}))
 }
 
 // sharesOf returns the subjects tenant's device id is shared with.
 func sharesOf(t *testing.T, reg *devicereg.Registry, tenant, id string) []string {
 	t.Helper()
-	device, err := reg.Get(context.Background(), tenant, id)
+	device, err := reg.Get(systemCtx(), tenant, id)
 	require.NoError(t, err)
 	out := []string{}
 	for _, share := range device.Shares {
@@ -181,8 +181,8 @@ func TestDeviceShareSync_NoRegistry(t *testing.T) {
 
 // TestDeviceShareSync_RefusedWithoutEnabledAuthorizer holds that share,
 // unshare and sync fail closed: with a registry wired but no Authorizer, or
-// one with RBAC disabled, each is denied, with or without an identity on the
-// context, and the registry is left as it was.
+// one with RBAC disabled, each is denied, to a tenant caller and to a
+// system identity, and the registry is left as it was.
 func TestDeviceShareSync_RefusedWithoutEnabledAuthorizer(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -198,7 +198,7 @@ func TestDeviceShareSync_RefusedWithoutEnabledAuthorizer(t *testing.T) {
 			seedShare(t, reg, "tenant-1", "phone-1", "carol")
 			seedDevice(t, reg, qrdbsdk.SystemTenantID, "phone-1")
 
-			for _, c := range []context.Context{ctx, context.Background()} {
+			for _, c := range []context.Context{ctx, systemCtx()} {
 				requireDenied(t, svc.DeviceShare(c, "phone-1", "bob"))
 				requireDenied(t, svc.DeviceUnshare(c, "phone-1", "carol"))
 				devices, err := svc.DeviceSync(c)

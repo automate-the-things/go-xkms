@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,7 +27,7 @@ import (
 // the token's namespace.
 func TestServicer_PKCS11State_RefusesPathsAStoreWouldResolve(t *testing.T) {
 	svc := newPKCS11StateService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	for _, token := range []string{".", ".."} {
 		_, err := svc.PKCS11StateGet(ctx, &transport.PKCS11StateGetRequest{Token: token, Key: "k"})

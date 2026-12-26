@@ -27,12 +27,21 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	xkmssvc "github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
+
+// systemCallerCtx carries the platform's identity: the service refuses a
+// call that carries none.
+func systemCallerCtx() context.Context {
+	return auth.WithIdentity(context.Background(), platformcaller.Identity("sdk-integration-test"))
+}
 
 // createOTAServiceClient returns an embedded SDK client over the production
 // XKMSService (software backend in memory, key-version store wired), so the
@@ -58,6 +67,7 @@ func createOTAServiceClient(t *testing.T) xkms.Client {
 	if err := xkmssvc.Initialize(&xkmssvc.ServiceConfig{
 		Backends:       map[string]xkmssvc.Backend{"software": backend},
 		DefaultBackend: "software",
+		KeyUseAudit:    audittest.Discard{},
 	}); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
@@ -91,7 +101,7 @@ func createOTAServiceClient(t *testing.T) xkms.Client {
 func TestSDK_Embedded_ExportOTAImagePublicKey(t *testing.T) {
 	client := createOTAServiceClient(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(systemCallerCtx(), 10*time.Second)
 	defer cancel()
 
 	req := &xkms.OTAImageKeyRequest{Backend: "software", BoardID: "cm4"}
@@ -157,7 +167,7 @@ func TestSDK_Embedded_ExportOTAImagePublicKey(t *testing.T) {
 func TestSDK_Embedded_ExportOTAImagePublicKey_NotFound(t *testing.T) {
 	client := createOTAServiceClient(t)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(systemCallerCtx(), 10*time.Second)
 	defer cancel()
 
 	if _, err := client.ExportOTAImagePublicKey(ctx, &xkms.OTAImageKeyRequest{Backend: "software", BoardID: "no-key"}); err == nil {

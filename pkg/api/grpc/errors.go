@@ -24,6 +24,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -103,6 +104,16 @@ func notLeaderStatus(ctx context.Context, xkmsService *xkms.XKMSService, err err
 	return st.Err(), true
 }
 
+// unauthenticatedStatus is the one place this transport answers a call the
+// service refused for carrying no caller identity: codes.Unauthenticated,
+// whichever group's mapper sees it. It returns nil for any other error.
+func unauthenticatedStatus(err error) error {
+	if errors.Is(err, auth.ErrUnauthenticated) {
+		return status.Error(codes.Unauthenticated, ErrAuthenticationRequired.Error())
+	}
+	return nil
+}
+
 // wrapWriteError translates an error returned from a write that touches the
 // embedded qrdb client. A clustered not-leader condition becomes a
 // FailedPrecondition status carrying the leader coordinates; every other error
@@ -114,6 +125,9 @@ func notLeaderStatus(ctx context.Context, xkmsService *xkms.XKMSService, err err
 // leader's dialable gRPC endpoint; it may be nil, in which case the redirect
 // carries only the Raft coordinates.
 func wrapWriteError(ctx context.Context, xkmsService *xkms.XKMSService, err error, fallbackCode codes.Code, format string, args ...interface{}) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if translated, ok := notLeaderStatus(ctx, xkmsService, err); ok {
 		return translated
 	}

@@ -13,7 +13,6 @@
 package admin
 
 import (
-	"context"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -27,7 +26,7 @@ import (
 // inherits none of its ACME accounts or external account binding records.
 // Another tenant's accounts and bindings stay.
 func TestDeleteTenant_RecreatedTenantInheritsNoAccounts(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const gone, other = "tenant-reused", "tenant-other"
 

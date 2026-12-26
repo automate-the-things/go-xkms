@@ -34,23 +34,20 @@ package embedded
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
-
-// localCaller marks a call through this transport as a trusted in-process
-// one, so a key use it makes is audited under auth.LocalServiceSubject when
-// the caller bound no identity of its own.
-func localCaller(ctx context.Context) context.Context {
-	return auth.WithLocalCaller(ctx)
-}
 
 var (
 	// ErrNilService is returned when a nil service is provided.
 	ErrNilService = errors.New("xkms service is required")
 	// ErrNotConnected is returned when the client is not connected.
 	ErrNotConnected = errors.New("client not connected")
+	// ErrNilCaller is returned when NewAs is given no caller identity.
+	ErrNilCaller = errors.New("caller identity is required")
 )
 
 // Transport implements the transport.Client interface using direct in-process calls.
@@ -59,6 +56,9 @@ type Transport struct {
 	config    *transport.Config
 	service   XKMSServicer
 	connected bool
+	// caller is the identity a call runs as when its context carries
+	// none. Nil leaves the context as the caller gave it.
+	caller *auth.Identity
 }
 
 // New creates a new embedded transport with the given service.
@@ -77,6 +77,50 @@ func New(service XKMSServicer, opts ...transport.Option) (*Transport, error) {
 		service:   service,
 		connected: true,
 	}, nil
+}
+
+// NewAs creates an embedded transport whose calls run as caller when the
+// context a call is given carries no identity. An identity already on the
+// context is kept. A host that owns the in-process service, such as a local
+// operator CLI, names here who it calls as; the service refuses a call that
+// reaches it with no identity. The transport keeps its own copy of caller, so
+// a later change to it does not change who the transport calls as.
+func NewAs(service XKMSServicer, caller *auth.Identity, opts ...transport.Option) (*Transport, error) {
+	if caller == nil {
+		return nil, ErrNilCaller
+	}
+	t, err := New(service, opts...)
+	if err != nil {
+		return nil, err
+	}
+	t.caller = copyIdentity(caller)
+	return t, nil
+}
+
+// copyIdentity returns a copy of id that shares no slice or map with it. The
+// delegation go-qrdb keeps unexported is shared: only go-qrdb can set it, and
+// auth.DelegationOf hands out a copy.
+func copyIdentity(id *auth.Identity) *auth.Identity {
+	c := *id
+	c.Roles = slices.Clone(id.Roles)
+	c.Groups = slices.Clone(id.Groups)
+	c.RoleBindings = slices.Clone(id.RoleBindings)
+	c.ScopePermissions = slices.Clone(id.ScopePermissions)
+	c.Metadata = maps.Clone(id.Metadata)
+	c.Attributes = maps.Clone(id.Attributes)
+	return &c
+}
+
+// callContext marks ctx as a trusted in-process call, so a key use is audited
+// under auth.LocalServiceSubject when no identity is bound, and binds the
+// transport's caller when ctx carries no identity of its own. The mark grants
+// nothing: the service refuses a call that reaches it with no identity.
+func (t *Transport) callContext(ctx context.Context) context.Context {
+	ctx = auth.WithLocalCaller(ctx)
+	if t.caller == nil || auth.GetIdentity(ctx) != nil {
+		return ctx
+	}
+	return auth.WithIdentity(ctx, t.caller)
 }
 
 // NewWithConfig creates a new embedded transport with the given configuration.
@@ -138,7 +182,7 @@ func (t *Transport) Health(ctx context.Context) (*transport.HealthResponse, erro
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	status, version, err := t.service.Health(localCaller(ctx))
+	status, version, err := t.service.Health(t.callContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +197,7 @@ func (t *Transport) ListBackends(ctx context.Context, opts ...transport.ListOpti
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	backends, err := t.service.ListBackends(localCaller(ctx), opts...)
+	backends, err := t.service.ListBackends(t.callContext(ctx), opts...)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +211,7 @@ func (t *Transport) GetBackend(ctx context.Context, backendID string) (*transpor
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetBackend(localCaller(ctx), backendID)
+	return t.service.GetBackend(t.callContext(ctx), backendID)
 }
 
 // Algorithms reports the algorithms this build supports.
@@ -175,7 +219,7 @@ func (t *Transport) Algorithms(ctx context.Context) (*transport.AlgorithmsRespon
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.Algorithms(localCaller(ctx))
+	return t.service.Algorithms(t.callContext(ctx))
 }
 
 // GenerateKey generates a new key.
@@ -183,7 +227,7 @@ func (t *Transport) GenerateKey(ctx context.Context, req *transport.GenerateKeyR
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GenerateKey(localCaller(ctx), req)
+	return t.service.GenerateKey(t.callContext(ctx), req)
 }
 
 // ListKeys returns a list of keys in the specified backend.
@@ -191,7 +235,7 @@ func (t *Transport) ListKeys(ctx context.Context, backend string, opts ...transp
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ListKeys(localCaller(ctx), backend, opts...)
+	return t.service.ListKeys(t.callContext(ctx), backend, opts...)
 }
 
 // GetKey returns information about a specific key.
@@ -199,7 +243,7 @@ func (t *Transport) GetKey(ctx context.Context, backend, keyID string) (*transpo
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetKey(localCaller(ctx), backend, keyID)
+	return t.service.GetKey(t.callContext(ctx), backend, keyID)
 }
 
 // DeleteKey deletes a key.
@@ -207,7 +251,7 @@ func (t *Transport) DeleteKey(ctx context.Context, backend, keyID string) (*tran
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	err := t.service.DeleteKey(localCaller(ctx), backend, keyID)
+	err := t.service.DeleteKey(t.callContext(ctx), backend, keyID)
 	if err != nil {
 		return nil, err
 	}
@@ -222,7 +266,7 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.Sign(localCaller(ctx), req)
+	return t.service.Sign(t.callContext(ctx), req)
 }
 
 // Verify verifies a signature.
@@ -230,7 +274,7 @@ func (t *Transport) Verify(ctx context.Context, req *transport.VerifyRequest) (*
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.Verify(localCaller(ctx), req)
+	return t.service.Verify(t.callContext(ctx), req)
 }
 
 // Encrypt encrypts data with the specified key.
@@ -238,7 +282,7 @@ func (t *Transport) Encrypt(ctx context.Context, req *transport.EncryptRequest) 
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.Encrypt(localCaller(ctx), req)
+	return t.service.Encrypt(t.callContext(ctx), req)
 }
 
 // Decrypt decrypts data with the specified key.
@@ -246,7 +290,7 @@ func (t *Transport) Decrypt(ctx context.Context, req *transport.DecryptRequest) 
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.Decrypt(localCaller(ctx), req)
+	return t.service.Decrypt(t.callContext(ctx), req)
 }
 
 // EncryptAsym encrypts data with RSA public key (asymmetric encryption).
@@ -254,7 +298,7 @@ func (t *Transport) EncryptAsym(ctx context.Context, req *transport.EncryptAsymR
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.EncryptAsym(localCaller(ctx), req)
+	return t.service.EncryptAsym(t.callContext(ctx), req)
 }
 
 // DeriveKey derives a key using the specified algorithm and parameters.
@@ -262,7 +306,7 @@ func (t *Transport) DeriveKey(ctx context.Context, req *transport.DeriveKeyReque
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.DeriveKey(localCaller(ctx), req)
+	return t.service.DeriveKey(t.callContext(ctx), req)
 }
 
 // GetCertificate returns the certificate for a key.
@@ -270,7 +314,7 @@ func (t *Transport) GetCertificate(ctx context.Context, backend, keyID string) (
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetCertificate(localCaller(ctx), backend, keyID)
+	return t.service.GetCertificate(t.callContext(ctx), backend, keyID)
 }
 
 // SaveCertificate saves a certificate for a key.
@@ -278,7 +322,7 @@ func (t *Transport) SaveCertificate(ctx context.Context, req *transport.SaveCert
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.SaveCertificate(localCaller(ctx), req)
+	return t.service.SaveCertificate(t.callContext(ctx), req)
 }
 
 // DeleteCertificate deletes a certificate.
@@ -286,7 +330,7 @@ func (t *Transport) DeleteCertificate(ctx context.Context, backend, keyID string
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.DeleteCertificate(localCaller(ctx), backend, keyID)
+	return t.service.DeleteCertificate(t.callContext(ctx), backend, keyID)
 }
 
 // CertificateExists checks if a certificate exists for a key.
@@ -294,7 +338,7 @@ func (t *Transport) CertificateExists(ctx context.Context, backend, keyID string
 	if !t.connected {
 		return false, ErrNotConnected
 	}
-	return t.service.CertificateExists(localCaller(ctx), backend, keyID)
+	return t.service.CertificateExists(t.callContext(ctx), backend, keyID)
 }
 
 // ImportKey imports a key.
@@ -302,7 +346,7 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ImportKey(localCaller(ctx), req)
+	return t.service.ImportKey(t.callContext(ctx), req)
 }
 
 // ExportKey exports a key.
@@ -310,7 +354,7 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ExportKey(localCaller(ctx), req)
+	return t.service.ExportKey(t.callContext(ctx), req)
 }
 
 // RotateKey rotates a key.
@@ -318,7 +362,7 @@ func (t *Transport) RotateKey(ctx context.Context, req *transport.RotateKeyReque
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.RotateKey(localCaller(ctx), req)
+	return t.service.RotateKey(t.callContext(ctx), req)
 }
 
 // CreateOTAImageKey creates the ES256 OTA image-signing key of one
@@ -327,7 +371,7 @@ func (t *Transport) CreateOTAImageKey(ctx context.Context, req *transport.OTAIma
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.CreateOTAImageKey(localCaller(ctx), req)
+	return t.service.CreateOTAImageKey(t.callContext(ctx), req)
 }
 
 // RotateOTAImageKey creates the next version of a board's OTA image-signing
@@ -336,7 +380,7 @@ func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAIma
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.RotateOTAImageKey(localCaller(ctx), req)
+	return t.service.RotateOTAImageKey(t.callContext(ctx), req)
 }
 
 // ExportOTAImagePublicKey returns the public half of a board's current OTA
@@ -345,7 +389,7 @@ func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ExportOTAImagePublicKey(localCaller(ctx), req)
+	return t.service.ExportOTAImagePublicKey(t.callContext(ctx), req)
 }
 
 // SignOTAImage signs an OTA image with the current version of its board's
@@ -354,7 +398,7 @@ func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSig
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.SignOTAImage(localCaller(ctx), req)
+	return t.service.SignOTAImage(t.callContext(ctx), req)
 }
 
 // GetImportParameters gets the parameters needed to import a key.
@@ -362,7 +406,7 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetImportParameters(localCaller(ctx), req)
+	return t.service.GetImportParameters(t.callContext(ctx), req)
 }
 
 // WrapKey wraps key material for secure transport.
@@ -370,7 +414,7 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.WrapKey(localCaller(ctx), req)
+	return t.service.WrapKey(t.callContext(ctx), req)
 }
 
 // UnwrapKey unwraps key material.
@@ -378,7 +422,7 @@ func (t *Transport) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReque
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.UnwrapKey(localCaller(ctx), req)
+	return t.service.UnwrapKey(t.callContext(ctx), req)
 }
 
 // CopyKey copies a key from one backend to another.
@@ -386,7 +430,7 @@ func (t *Transport) CopyKey(ctx context.Context, req *transport.CopyKeyRequest) 
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.CopyKey(localCaller(ctx), req)
+	return t.service.CopyKey(t.callContext(ctx), req)
 }
 
 // ListCertificates lists all certificates in the specified backend.
@@ -394,7 +438,7 @@ func (t *Transport) ListCertificates(ctx context.Context, backend string, opts .
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ListCertificates(localCaller(ctx), backend, opts...)
+	return t.service.ListCertificates(t.callContext(ctx), backend, opts...)
 }
 
 // SaveCertificateChain saves a certificate chain for a key.
@@ -402,7 +446,7 @@ func (t *Transport) SaveCertificateChain(ctx context.Context, req *transport.Sav
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.SaveCertificateChain(localCaller(ctx), req)
+	return t.service.SaveCertificateChain(t.callContext(ctx), req)
 }
 
 // GetCertificateChain returns the certificate chain for a key.
@@ -410,7 +454,7 @@ func (t *Transport) GetCertificateChain(ctx context.Context, backend, keyID stri
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetCertificateChain(localCaller(ctx), backend, keyID)
+	return t.service.GetCertificateChain(t.callContext(ctx), backend, keyID)
 }
 
 // GetTLSCertificate returns the TLS certificate bundle for a key.
@@ -418,7 +462,7 @@ func (t *Transport) GetTLSCertificate(ctx context.Context, backend, keyID string
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetTLSCertificate(localCaller(ctx), backend, keyID)
+	return t.service.GetTLSCertificate(t.callContext(ctx), backend, keyID)
 }
 
 // Seal seals data using the backend's sealing mechanism.
@@ -426,7 +470,7 @@ func (t *Transport) Seal(ctx context.Context, req *transport.SealRequest) (*tran
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.Seal(localCaller(ctx), req)
+	return t.service.Seal(t.callContext(ctx), req)
 }
 
 // Unseal unseals previously sealed data.
@@ -434,7 +478,7 @@ func (t *Transport) Unseal(ctx context.Context, req *transport.UnsealRequest) (*
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.Unseal(localCaller(ctx), req)
+	return t.service.Unseal(t.callContext(ctx), req)
 }
 
 // CanSeal checks if the backend supports sealing operations.
@@ -442,7 +486,7 @@ func (t *Transport) CanSeal(ctx context.Context, backend string) (*transport.Can
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.CanSeal(localCaller(ctx), backend)
+	return t.service.CanSeal(t.callContext(ctx), backend)
 }
 
 // AttestKey requests key attestation from a backend, proving the key
@@ -451,7 +495,7 @@ func (t *Transport) AttestKey(ctx context.Context, req *transport.AttestKeyReque
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.AttestKey(localCaller(ctx), req)
+	return t.service.AttestKey(t.callContext(ctx), req)
 }
 
 // BeginRegistration begins a WebAuthn registration flow.
@@ -459,7 +503,7 @@ func (t *Transport) BeginRegistration(ctx context.Context, req *transport.BeginR
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.BeginRegistration(localCaller(ctx), req)
+	return t.service.BeginRegistration(t.callContext(ctx), req)
 }
 
 // FinishRegistration completes a WebAuthn registration flow.
@@ -467,7 +511,7 @@ func (t *Transport) FinishRegistration(ctx context.Context, req *transport.Finis
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.FinishRegistration(localCaller(ctx), req)
+	return t.service.FinishRegistration(t.callContext(ctx), req)
 }
 
 // BeginAuthentication begins a WebAuthn authentication flow.
@@ -475,7 +519,7 @@ func (t *Transport) BeginAuthentication(ctx context.Context, req *transport.Begi
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.BeginAuthentication(localCaller(ctx), req)
+	return t.service.BeginAuthentication(t.callContext(ctx), req)
 }
 
 // FinishAuthentication completes a WebAuthn authentication flow.
@@ -483,7 +527,7 @@ func (t *Transport) FinishAuthentication(ctx context.Context, req *transport.Fin
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.FinishAuthentication(localCaller(ctx), req)
+	return t.service.FinishAuthentication(t.callContext(ctx), req)
 }
 
 // Invitation redemption (go-xkms#1294 part B): how an account CreateUser
@@ -496,7 +540,7 @@ func (t *Transport) GetInvite(ctx context.Context, req *transport.GetInviteReque
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetInvite(localCaller(ctx), req)
+	return t.service.GetInvite(t.callContext(ctx), req)
 }
 
 // BeginInviteRegistration opens the invite-authorized WebAuthn registration ceremony.
@@ -504,7 +548,7 @@ func (t *Transport) BeginInviteRegistration(ctx context.Context, req *transport.
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.BeginInviteRegistration(localCaller(ctx), req)
+	return t.service.BeginInviteRegistration(t.callContext(ctx), req)
 }
 
 // FinishInviteRegistration completes the invite-authorized WebAuthn registration ceremony.
@@ -512,7 +556,7 @@ func (t *Transport) FinishInviteRegistration(ctx context.Context, req *transport
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.FinishInviteRegistration(localCaller(ctx), req)
+	return t.service.FinishInviteRegistration(t.callContext(ctx), req)
 }
 
 // ActivateInvitePIV activates the account by verifying a presented PIV certificate.
@@ -520,7 +564,7 @@ func (t *Transport) ActivateInvitePIV(ctx context.Context, req *transport.Activa
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ActivateInvitePIV(localCaller(ctx), req)
+	return t.service.ActivateInvitePIV(t.callContext(ctx), req)
 }
 
 // ExportKeyMaterial exports raw symmetric key bytes for extractable keys.
@@ -528,7 +572,7 @@ func (t *Transport) ExportKeyMaterial(ctx context.Context, req *transport.Export
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ExportKeyMaterial(localCaller(ctx), req)
+	return t.service.ExportKeyMaterial(t.callContext(ctx), req)
 }
 
 // WrapKeyByID wraps a target key using a wrapping key, both identified by key IDs.
@@ -536,7 +580,7 @@ func (t *Transport) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByIDR
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.WrapKeyByID(localCaller(ctx), req)
+	return t.service.WrapKeyByID(t.callContext(ctx), req)
 }
 
 // UnwrapKeyByID unwraps key material and imports it as a new key.
@@ -544,7 +588,7 @@ func (t *Transport) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKeyB
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.UnwrapKeyByID(localCaller(ctx), req)
+	return t.service.UnwrapKeyByID(t.callContext(ctx), req)
 }
 
 // DeriveKeyECDH performs ECDH key agreement and derives a symmetric key.
@@ -552,7 +596,7 @@ func (t *Transport) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKeyE
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.DeriveKeyECDH(localCaller(ctx), req)
+	return t.service.DeriveKeyECDH(t.callContext(ctx), req)
 }
 
 // GetCABundle retrieves the CA certificate bundle.
@@ -560,7 +604,7 @@ func (t *Transport) GetCABundle(ctx context.Context, req *transport.GetCABundleR
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetCABundle(localCaller(ctx), req)
+	return t.service.GetCABundle(t.callContext(ctx), req)
 }
 
 // GetCACertificate retrieves the CA certificate.
@@ -568,7 +612,7 @@ func (t *Transport) GetCACertificate(ctx context.Context, req *transport.GetCACe
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetCACertificate(localCaller(ctx), req)
+	return t.service.GetCACertificate(t.callContext(ctx), req)
 }
 
 // SignCSR signs a certificate signing request.
@@ -576,7 +620,7 @@ func (t *Transport) SignCSR(ctx context.Context, req *transport.SignCSRRequest) 
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.SignCSR(localCaller(ctx), req)
+	return t.service.SignCSR(t.callContext(ctx), req)
 }
 
 // IssueCertificate issues a new certificate.
@@ -584,7 +628,7 @@ func (t *Transport) IssueCertificate(ctx context.Context, req *transport.IssueCe
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.IssueCertificate(localCaller(ctx), req)
+	return t.service.IssueCertificate(t.callContext(ctx), req)
 }
 
 // RevokeCertificate revokes a certificate.
@@ -592,7 +636,7 @@ func (t *Transport) RevokeCertificate(ctx context.Context, req *transport.Revoke
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.RevokeCertificate(localCaller(ctx), req)
+	return t.service.RevokeCertificate(t.callContext(ctx), req)
 }
 
 // GenerateCRL generates a certificate revocation list.
@@ -600,7 +644,7 @@ func (t *Transport) GenerateCRL(ctx context.Context, req *transport.GenerateCRLR
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GenerateCRL(localCaller(ctx), req)
+	return t.service.GenerateCRL(t.callContext(ctx), req)
 }
 
 // OfflineSigningRequests lists the signing requests of the children of an
@@ -610,7 +654,7 @@ func (t *Transport) OfflineSigningRequests(ctx context.Context, req *transport.O
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.OfflineSigningRequests(ctx, req)
+	return t.service.OfflineSigningRequests(t.callContext(ctx), req)
 }
 
 // ImportIssuedCA imports one CA certificate the offline root signed,
@@ -622,7 +666,7 @@ func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIss
 	if req == nil {
 		return nil, transport.ErrInvalidRequest
 	}
-	return t.service.ImportIssuedCA(ctx, req)
+	return t.service.ImportIssuedCA(t.callContext(ctx), req)
 }
 
 // IsRevoked checks if a certificate is revoked.
@@ -630,7 +674,7 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.IsRevoked(localCaller(ctx), req)
+	return t.service.IsRevoked(t.callContext(ctx), req)
 }
 
 // TCG CA Operations
@@ -640,7 +684,7 @@ func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.Issue
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.IssueEKCertificate(localCaller(ctx), req)
+	return t.service.IssueEKCertificate(t.callContext(ctx), req)
 }
 
 // IssueAKCertificate is disabled by owner ruling 2026 (#3013): the standalone
@@ -657,7 +701,7 @@ func (t *Transport) SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRReq
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.SignTCGCSR(localCaller(ctx), req)
+	return t.service.SignTCGCSR(t.callContext(ctx), req)
 }
 
 // EnrollDevice performs complete TCG device enrollment.
@@ -665,7 +709,7 @@ func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDevic
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.EnrollDevice(localCaller(ctx), req)
+	return t.service.EnrollDevice(t.callContext(ctx), req)
 }
 
 // CompleteDeviceEnrollment presents the activated secret for a pending
@@ -674,7 +718,7 @@ func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.CompleteDeviceEnrollment(ctx, req)
+	return t.service.CompleteDeviceEnrollment(t.callContext(ctx), req)
 }
 
 // IssueLAKCertificate issues a Local Attestation Key certificate in the
@@ -683,7 +727,7 @@ func (t *Transport) IssueLAKCertificate(ctx context.Context, req *transport.Issu
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.IssueLAKCertificate(localCaller(ctx), req)
+	return t.service.IssueLAKCertificate(t.callContext(ctx), req)
 }
 
 // ListPIVSlots returns the status of all PIV slots in the specified backend.
@@ -691,7 +735,7 @@ func (t *Transport) ListPIVSlots(ctx context.Context, req *transport.ListPIVSlot
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ListPIVSlots(localCaller(ctx), req)
+	return t.service.ListPIVSlots(t.callContext(ctx), req)
 }
 
 // GetPIVCertificate retrieves the certificate from a PIV slot.
@@ -699,7 +743,7 @@ func (t *Transport) GetPIVCertificate(ctx context.Context, req *transport.GetPIV
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetPIVCertificate(localCaller(ctx), req)
+	return t.service.GetPIVCertificate(t.callContext(ctx), req)
 }
 
 // StorePIVCertificate stores a certificate in a PIV slot.
@@ -707,7 +751,7 @@ func (t *Transport) StorePIVCertificate(ctx context.Context, req *transport.Stor
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.StorePIVCertificate(localCaller(ctx), req)
+	return t.service.StorePIVCertificate(t.callContext(ctx), req)
 }
 
 // DeletePIVCertificate removes the certificate from a PIV slot.
@@ -715,7 +759,7 @@ func (t *Transport) DeletePIVCertificate(ctx context.Context, req *transport.Del
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.DeletePIVCertificate(localCaller(ctx), req)
+	return t.service.DeletePIVCertificate(t.callContext(ctx), req)
 }
 
 // GeneratePIVKey generates a new key pair in a PIV slot with a self-signed certificate.
@@ -723,7 +767,7 @@ func (t *Transport) GeneratePIVKey(ctx context.Context, req *transport.GenerateP
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GeneratePIVKey(localCaller(ctx), req)
+	return t.service.GeneratePIVKey(t.callContext(ctx), req)
 }
 
 // ImportPIVCertificate imports a certificate into a PIV slot.
@@ -731,7 +775,7 @@ func (t *Transport) ImportPIVCertificate(ctx context.Context, req *transport.Sto
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.ImportPIVCertificate(localCaller(ctx), req)
+	return t.service.ImportPIVCertificate(t.callContext(ctx), req)
 }
 
 // ExportPIVCertificate exports the certificate from a PIV slot.
@@ -739,7 +783,7 @@ func (t *Transport) ExportPIVCertificate(ctx context.Context, req *transport.Get
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ExportPIVCertificate(localCaller(ctx), req)
+	return t.service.ExportPIVCertificate(t.callContext(ctx), req)
 }
 
 // GeneratePIVCSR generates a certificate signing request for a PIV slot key.
@@ -747,7 +791,7 @@ func (t *Transport) GeneratePIVCSR(ctx context.Context, req *transport.GenerateP
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GeneratePIVCSR(localCaller(ctx), req)
+	return t.service.GeneratePIVCSR(t.callContext(ctx), req)
 }
 
 // BootstrapListenerKeys returns the running trust-bootstrap listener's
@@ -756,7 +800,7 @@ func (t *Transport) BootstrapListenerKeys(ctx context.Context) (*transport.Boots
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.BootstrapListenerKeys(localCaller(ctx))
+	return t.service.BootstrapListenerKeys(t.callContext(ctx))
 }
 
 // SetSOPIN sets the Security Officer PIN.
@@ -764,7 +808,7 @@ func (t *Transport) SetSOPIN(ctx context.Context, req *transport.SetSOPINRequest
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.SetSOPIN(localCaller(ctx), req)
+	return t.service.SetSOPIN(t.callContext(ctx), req)
 }
 
 // SetUserPIN sets the user PIN.
@@ -772,7 +816,7 @@ func (t *Transport) SetUserPIN(ctx context.Context, req *transport.SetUserPINReq
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.SetUserPIN(localCaller(ctx), req)
+	return t.service.SetUserPIN(t.callContext(ctx), req)
 }
 
 // ChangeSOPIN changes the SO PIN.
@@ -780,7 +824,7 @@ func (t *Transport) ChangeSOPIN(ctx context.Context, req *transport.ChangeSOPINR
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.ChangeSOPIN(localCaller(ctx), req)
+	return t.service.ChangeSOPIN(t.callContext(ctx), req)
 }
 
 // ChangeUserPIN changes the user PIN.
@@ -788,7 +832,7 @@ func (t *Transport) ChangeUserPIN(ctx context.Context, req *transport.ChangeUser
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.ChangeUserPIN(localCaller(ctx), req)
+	return t.service.ChangeUserPIN(t.callContext(ctx), req)
 }
 
 // VerifySOPIN verifies the SO PIN.
@@ -796,7 +840,7 @@ func (t *Transport) VerifySOPIN(ctx context.Context, req *transport.VerifySOPINR
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.VerifySOPIN(localCaller(ctx), req)
+	return t.service.VerifySOPIN(t.callContext(ctx), req)
 }
 
 // VerifyUserPIN verifies the user PIN.
@@ -804,7 +848,7 @@ func (t *Transport) VerifyUserPIN(ctx context.Context, req *transport.VerifyUser
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.VerifyUserPIN(localCaller(ctx), req)
+	return t.service.VerifyUserPIN(t.callContext(ctx), req)
 }
 
 // GetLockoutStatus returns the current PIN lockout status.
@@ -812,7 +856,7 @@ func (t *Transport) GetLockoutStatus(ctx context.Context) (*transport.LockoutSta
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetLockoutStatus(localCaller(ctx))
+	return t.service.GetLockoutStatus(t.callContext(ctx))
 }
 
 // ResetLockout resets the PIN lockout counter.
@@ -820,7 +864,7 @@ func (t *Transport) ResetLockout(ctx context.Context, req *transport.ResetLockou
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.ResetLockout(localCaller(ctx), req)
+	return t.service.ResetLockout(t.callContext(ctx), req)
 }
 
 // PasswordAdd adds a new static password.
@@ -828,7 +872,7 @@ func (t *Transport) PasswordAdd(ctx context.Context, req *transport.PasswordAddR
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.PasswordAdd(localCaller(ctx), req)
+	return t.service.PasswordAdd(t.callContext(ctx), req)
 }
 
 // PasswordGet retrieves a password entry.
@@ -836,7 +880,7 @@ func (t *Transport) PasswordGet(ctx context.Context, req *transport.PasswordGetR
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.PasswordGet(localCaller(ctx), req)
+	return t.service.PasswordGet(t.callContext(ctx), req)
 }
 
 // PasswordList lists password entries.
@@ -844,7 +888,7 @@ func (t *Transport) PasswordList(ctx context.Context, req *transport.PasswordLis
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.PasswordList(localCaller(ctx), req)
+	return t.service.PasswordList(t.callContext(ctx), req)
 }
 
 // PasswordUpdate updates a password entry.
@@ -852,7 +896,7 @@ func (t *Transport) PasswordUpdate(ctx context.Context, req *transport.PasswordU
 	if !t.connected {
 		return ErrNotConnected
 	}
-	_, err := t.service.PasswordUpdate(localCaller(ctx), req)
+	_, err := t.service.PasswordUpdate(t.callContext(ctx), req)
 	return err
 }
 
@@ -861,7 +905,7 @@ func (t *Transport) PasswordDelete(ctx context.Context, req *transport.PasswordD
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.PasswordDelete(localCaller(ctx), req)
+	return t.service.PasswordDelete(t.callContext(ctx), req)
 }
 
 // PasswordStoreUnlock unlocks the password store.
@@ -869,7 +913,7 @@ func (t *Transport) PasswordStoreUnlock(ctx context.Context, req *transport.Pass
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.PasswordStoreUnlock(localCaller(ctx), req)
+	return t.service.PasswordStoreUnlock(t.callContext(ctx), req)
 }
 
 // PasswordStoreLock locks the password store.
@@ -877,7 +921,7 @@ func (t *Transport) PasswordStoreLock(ctx context.Context) error {
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.PasswordStoreLock(localCaller(ctx))
+	return t.service.PasswordStoreLock(t.callContext(ctx))
 }
 
 // PasswordStoreStatus returns the password store status.
@@ -885,7 +929,7 @@ func (t *Transport) PasswordStoreStatus(ctx context.Context) (*transport.Passwor
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.PasswordStoreStatus(localCaller(ctx))
+	return t.service.PasswordStoreStatus(t.callContext(ctx))
 }
 
 // PasswordStoreSetAccessMode sets the password store access mode.
@@ -893,7 +937,7 @@ func (t *Transport) PasswordStoreSetAccessMode(ctx context.Context, req *transpo
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.PasswordStoreSetAccessMode(localCaller(ctx), req)
+	return t.service.PasswordStoreSetAccessMode(t.callContext(ctx), req)
 }
 
 // PasswordGenerate generates a random password.
@@ -901,7 +945,7 @@ func (t *Transport) PasswordGenerate(ctx context.Context, req *transport.Passwor
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.PasswordGenerate(localCaller(ctx), req)
+	return t.service.PasswordGenerate(t.callContext(ctx), req)
 }
 
 // PasswordVaultStatus describes the caller's personal vault.
@@ -909,7 +953,7 @@ func (t *Transport) PasswordVaultStatus(ctx context.Context) (*transport.Passwor
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.PasswordVaultStatus(localCaller(ctx))
+	return t.service.PasswordVaultStatus(t.callContext(ctx))
 }
 
 // PasswordVaultEnroll enrolls a passphrase or passkey on the caller's vault.
@@ -917,7 +961,7 @@ func (t *Transport) PasswordVaultEnroll(ctx context.Context, req *transport.Pass
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.PasswordVaultEnroll(localCaller(ctx), req)
+	return t.service.PasswordVaultEnroll(t.callContext(ctx), req)
 }
 
 // PasswordVaultRotate replaces the secret of one of the caller's factors.
@@ -925,7 +969,7 @@ func (t *Transport) PasswordVaultRotate(ctx context.Context, req *transport.Pass
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.PasswordVaultRotate(localCaller(ctx), req)
+	return t.service.PasswordVaultRotate(t.callContext(ctx), req)
 }
 
 // PasswordVaultRemoveFactor removes one of the caller's factors.
@@ -933,7 +977,7 @@ func (t *Transport) PasswordVaultRemoveFactor(ctx context.Context, req *transpor
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.PasswordVaultRemoveFactor(localCaller(ctx), req)
+	return t.service.PasswordVaultRemoveFactor(t.callContext(ctx), req)
 }
 
 // PasswordVaultRecover uses the caller's recovery code to enroll a new factor.
@@ -941,7 +985,7 @@ func (t *Transport) PasswordVaultRecover(ctx context.Context, req *transport.Pas
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.PasswordVaultRecover(localCaller(ctx), req)
+	return t.service.PasswordVaultRecover(t.callContext(ctx), req)
 }
 
 // SealStorePut stores a secret in the platform store.
@@ -949,7 +993,7 @@ func (t *Transport) SealStorePut(ctx context.Context, req *transport.SealStorePu
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.SealStorePut(localCaller(ctx), req)
+	return t.service.SealStorePut(t.callContext(ctx), req)
 }
 
 // SealStoreGet retrieves a secret from the platform store.
@@ -957,7 +1001,7 @@ func (t *Transport) SealStoreGet(ctx context.Context, req *transport.SealStoreGe
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.SealStoreGet(localCaller(ctx), req)
+	return t.service.SealStoreGet(t.callContext(ctx), req)
 }
 
 // SealStoreDelete deletes a secret from the platform store.
@@ -965,7 +1009,7 @@ func (t *Transport) SealStoreDelete(ctx context.Context, req *transport.SealStor
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.SealStoreDelete(localCaller(ctx), req)
+	return t.service.SealStoreDelete(t.callContext(ctx), req)
 }
 
 // SealStoreList lists all stored secret names.
@@ -973,7 +1017,7 @@ func (t *Transport) SealStoreList(ctx context.Context) (*transport.SealStoreList
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.SealStoreList(localCaller(ctx))
+	return t.service.SealStoreList(t.callContext(ctx))
 }
 
 // SealStoreReseal reseals a secret with the current sealing key.
@@ -981,7 +1025,7 @@ func (t *Transport) SealStoreReseal(ctx context.Context, req *transport.SealStor
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.SealStoreReseal(localCaller(ctx), req)
+	return t.service.SealStoreReseal(t.callContext(ctx), req)
 }
 
 // SealStoreStatus returns the platform store status.
@@ -989,7 +1033,7 @@ func (t *Transport) SealStoreStatus(ctx context.Context) (*transport.SealStoreSt
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.SealStoreStatus(localCaller(ctx))
+	return t.service.SealStoreStatus(t.callContext(ctx))
 }
 
 // EscrowKey sends wrapped key material to every configured escrow agent.
@@ -997,7 +1041,7 @@ func (t *Transport) EscrowKey(ctx context.Context, req *transport.EscrowRequest)
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.EscrowKey(localCaller(ctx), req)
+	return t.service.EscrowKey(t.callContext(ctx), req)
 }
 
 // RecoverKey retrieves wrapped key material from the first escrow agent that has it.
@@ -1005,7 +1049,7 @@ func (t *Transport) RecoverKey(ctx context.Context, req *transport.RecoverReques
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.RecoverKey(localCaller(ctx), req)
+	return t.service.RecoverKey(t.callContext(ctx), req)
 }
 
 // ListEscrowed returns the aggregated escrow records across every configured escrow agent.
@@ -1013,7 +1057,7 @@ func (t *Transport) ListEscrowed(ctx context.Context) ([]transport.EscrowRecord,
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ListEscrowed(localCaller(ctx))
+	return t.service.ListEscrowed(t.callContext(ctx))
 }
 
 // RevokeEscrow removes an escrowed key from every configured escrow agent.
@@ -1021,7 +1065,7 @@ func (t *Transport) RevokeEscrow(ctx context.Context, escrowID string) error {
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.RevokeEscrow(localCaller(ctx), escrowID)
+	return t.service.RevokeEscrow(t.callContext(ctx), escrowID)
 }
 
 // Key Version Operations
@@ -1031,7 +1075,7 @@ func (t *Transport) ListKeyVersions(ctx context.Context, req *transport.ListKeyV
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ListKeyVersions(localCaller(ctx), req)
+	return t.service.ListKeyVersions(t.callContext(ctx), req)
 }
 
 // EnableKeyVersion enables a version of a key.
@@ -1039,7 +1083,7 @@ func (t *Transport) EnableKeyVersion(ctx context.Context, req *transport.KeyVers
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.EnableKeyVersion(localCaller(ctx), req)
+	return t.service.EnableKeyVersion(t.callContext(ctx), req)
 }
 
 // DisableKeyVersion disables a version of a key.
@@ -1047,7 +1091,7 @@ func (t *Transport) DisableKeyVersion(ctx context.Context, req *transport.KeyVer
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.DisableKeyVersion(localCaller(ctx), req)
+	return t.service.DisableKeyVersion(t.callContext(ctx), req)
 }
 
 // RetireKeyVersion retires a version of a key.
@@ -1055,7 +1099,7 @@ func (t *Transport) RetireKeyVersion(ctx context.Context, req *transport.KeyVers
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.RetireKeyVersion(localCaller(ctx), req)
+	return t.service.RetireKeyVersion(t.callContext(ctx), req)
 }
 
 // EnableAllKeyVersions enables every disabled version of a key.
@@ -1063,7 +1107,7 @@ func (t *Transport) EnableAllKeyVersions(ctx context.Context, req *transport.All
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.EnableAllKeyVersions(localCaller(ctx), req)
+	return t.service.EnableAllKeyVersions(t.callContext(ctx), req)
 }
 
 // DisableAllKeyVersions disables every non-current version of a key.
@@ -1071,7 +1115,7 @@ func (t *Transport) DisableAllKeyVersions(ctx context.Context, req *transport.Al
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.DisableAllKeyVersions(localCaller(ctx), req)
+	return t.service.DisableAllKeyVersions(t.callContext(ctx), req)
 }
 
 // RotateScopeKeys rotates every key of a tenant.
@@ -1079,7 +1123,7 @@ func (t *Transport) RotateScopeKeys(ctx context.Context, req *transport.RotateSc
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.RotateScopeKeys(localCaller(ctx), req)
+	return t.service.RotateScopeKeys(t.callContext(ctx), req)
 }
 
 // TPM Policy Operations
@@ -1089,7 +1133,7 @@ func (t *Transport) TPMPolicyCreate(ctx context.Context, req *transport.TPMPolic
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TPMPolicyCreate(localCaller(ctx), req)
+	return t.service.TPMPolicyCreate(t.callContext(ctx), req)
 }
 
 // TPMPolicyGet returns a named TPM policy.
@@ -1097,7 +1141,7 @@ func (t *Transport) TPMPolicyGet(ctx context.Context, req *transport.TPMPolicyRe
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TPMPolicyGet(localCaller(ctx), req)
+	return t.service.TPMPolicyGet(t.callContext(ctx), req)
 }
 
 // TPMPolicyList returns a tenant's TPM policies.
@@ -1105,7 +1149,7 @@ func (t *Transport) TPMPolicyList(ctx context.Context, req *transport.TPMPolicyL
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TPMPolicyList(localCaller(ctx), req)
+	return t.service.TPMPolicyList(t.callContext(ctx), req)
 }
 
 // TPMPolicyUpdate re-captures a TPM policy, or updates one branch from
@@ -1114,7 +1158,7 @@ func (t *Transport) TPMPolicyUpdate(ctx context.Context, req *transport.TPMPolic
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TPMPolicyUpdate(localCaller(ctx), req)
+	return t.service.TPMPolicyUpdate(t.callContext(ctx), req)
 }
 
 // TPMPolicyRevoke withdraws a TPM policy's approval.
@@ -1122,7 +1166,7 @@ func (t *Transport) TPMPolicyRevoke(ctx context.Context, req *transport.TPMPolic
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TPMPolicyRevoke(localCaller(ctx), req)
+	return t.service.TPMPolicyRevoke(t.callContext(ctx), req)
 }
 
 // TPMPolicyVerify compares a TPM policy's PCR values with the live ones.
@@ -1130,7 +1174,7 @@ func (t *Transport) TPMPolicyVerify(ctx context.Context, req *transport.TPMPolic
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TPMPolicyVerify(localCaller(ctx), req)
+	return t.service.TPMPolicyVerify(t.callContext(ctx), req)
 }
 
 // TPMPolicyDelete deletes a TPM policy no object is assigned to.
@@ -1138,7 +1182,7 @@ func (t *Transport) TPMPolicyDelete(ctx context.Context, req *transport.TPMPolic
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.TPMPolicyDelete(localCaller(ctx), req)
+	return t.service.TPMPolicyDelete(t.callContext(ctx), req)
 }
 
 // TPMPolicyObjects lists the objects assigned to a TPM policy.
@@ -1146,7 +1190,7 @@ func (t *Transport) TPMPolicyObjects(ctx context.Context, req *transport.TPMPoli
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TPMPolicyObjects(localCaller(ctx), req)
+	return t.service.TPMPolicyObjects(t.callContext(ctx), req)
 }
 
 // TPMPolicySetAutoUnseal sets or clears a TPM policy's auto-unseal mark.
@@ -1154,7 +1198,7 @@ func (t *Transport) TPMPolicySetAutoUnseal(ctx context.Context, req *transport.T
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TPMPolicySetAutoUnseal(localCaller(ctx), req)
+	return t.service.TPMPolicySetAutoUnseal(t.callContext(ctx), req)
 }
 
 // TPMPolicySetDescription replaces a TPM policy's description.
@@ -1162,7 +1206,7 @@ func (t *Transport) TPMPolicySetDescription(ctx context.Context, req *transport.
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TPMPolicySetDescription(localCaller(ctx), req)
+	return t.service.TPMPolicySetDescription(t.callContext(ctx), req)
 }
 
 // TPMObjectPolicy returns the TPM policy a key or sealed object was created under.
@@ -1170,7 +1214,7 @@ func (t *Transport) TPMObjectPolicy(ctx context.Context, req *transport.TPMObjec
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TPMObjectPolicy(localCaller(ctx), req)
+	return t.service.TPMObjectPolicy(t.callContext(ctx), req)
 }
 
 // TPMPolicyRotateAuthority rotates a tenant's TPM policy authority.
@@ -1178,7 +1222,7 @@ func (t *Transport) TPMPolicyRotateAuthority(ctx context.Context, req *transport
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TPMPolicyRotateAuthority(localCaller(ctx), req)
+	return t.service.TPMPolicyRotateAuthority(t.callContext(ctx), req)
 }
 
 // GetTenantTPMMode returns a tenant's TPM mode.
@@ -1186,7 +1230,7 @@ func (t *Transport) GetTenantTPMMode(ctx context.Context, tenantID string) (*tra
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetTenantTPMMode(localCaller(ctx), tenantID)
+	return t.service.GetTenantTPMMode(t.callContext(ctx), tenantID)
 }
 
 // SetTenantTPMMode changes a tenant's TPM mode.
@@ -1194,7 +1238,7 @@ func (t *Transport) SetTenantTPMMode(ctx context.Context, req *transport.SetTena
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.SetTenantTPMMode(localCaller(ctx), req)
+	return t.service.SetTenantTPMMode(t.callContext(ctx), req)
 }
 
 // TenantVTPMStatus reports a tenant's virtual TPM.
@@ -1202,7 +1246,7 @@ func (t *Transport) TenantVTPMStatus(ctx context.Context, tenantID string) (*tra
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TenantVTPMStatus(localCaller(ctx), tenantID)
+	return t.service.TenantVTPMStatus(t.callContext(ctx), tenantID)
 }
 
 // TenantVTPMStart starts a tenant's virtual TPM.
@@ -1210,7 +1254,7 @@ func (t *Transport) TenantVTPMStart(ctx context.Context, tenantID string) (*tran
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TenantVTPMStart(localCaller(ctx), tenantID)
+	return t.service.TenantVTPMStart(t.callContext(ctx), tenantID)
 }
 
 // TenantVTPMStop stops a tenant's virtual TPM.
@@ -1218,7 +1262,7 @@ func (t *Transport) TenantVTPMStop(ctx context.Context, tenantID string) (*trans
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TenantVTPMStop(localCaller(ctx), tenantID)
+	return t.service.TenantVTPMStop(t.callContext(ctx), tenantID)
 }
 
 // TrustRootList lists the platform trust roots, optionally of one purpose.
@@ -1226,7 +1270,7 @@ func (t *Transport) TrustRootList(ctx context.Context, req *transport.TrustRootL
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TrustRootList(localCaller(ctx), req)
+	return t.service.TrustRootList(t.callContext(ctx), req)
 }
 
 // TrustRootGet returns one platform trust root, its PEM included.
@@ -1234,7 +1278,7 @@ func (t *Transport) TrustRootGet(ctx context.Context, req *transport.TrustRootRe
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TrustRootGet(localCaller(ctx), req)
+	return t.service.TrustRootGet(t.callContext(ctx), req)
 }
 
 // TrustRootImport adds the certificates of a PEM bundle to the trust roots.
@@ -1242,7 +1286,7 @@ func (t *Transport) TrustRootImport(ctx context.Context, req *transport.TrustRoo
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TrustRootImport(localCaller(ctx), req)
+	return t.service.TrustRootImport(t.callContext(ctx), req)
 }
 
 // TrustRootQuarantine reclassifies a platform trust root as synced.
@@ -1250,7 +1294,7 @@ func (t *Transport) TrustRootQuarantine(ctx context.Context, req *transport.Trus
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.TrustRootQuarantine(localCaller(ctx), req)
+	return t.service.TrustRootQuarantine(t.callContext(ctx), req)
 }
 
 // TrustRootRemove deletes a platform trust root.
@@ -1258,7 +1302,7 @@ func (t *Transport) TrustRootRemove(ctx context.Context, req *transport.TrustRoo
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.TrustRootRemove(localCaller(ctx), req)
+	return t.service.TrustRootRemove(t.callContext(ctx), req)
 }
 
 // OIDC Credential Operations
@@ -1268,7 +1312,7 @@ func (t *Transport) OIDCCredentialCreate(ctx context.Context, req *transport.OID
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.OIDCCredentialCreate(localCaller(ctx), req)
+	return t.service.OIDCCredentialCreate(t.callContext(ctx), req)
 }
 
 // OIDCCredentialImport imports tokens into an OIDC credential.
@@ -1276,7 +1320,7 @@ func (t *Transport) OIDCCredentialImport(ctx context.Context, req *transport.OID
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.OIDCCredentialImport(localCaller(ctx), req)
+	return t.service.OIDCCredentialImport(t.callContext(ctx), req)
 }
 
 // OIDCCredentialGet returns an OIDC credential's public view.
@@ -1284,7 +1328,7 @@ func (t *Transport) OIDCCredentialGet(ctx context.Context, req *transport.OIDCCr
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.OIDCCredentialGet(localCaller(ctx), req)
+	return t.service.OIDCCredentialGet(t.callContext(ctx), req)
 }
 
 // OIDCCredentialList returns the OIDC credentials of a tenant the caller can see.
@@ -1292,7 +1336,7 @@ func (t *Transport) OIDCCredentialList(ctx context.Context, req *transport.OIDCC
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.OIDCCredentialList(localCaller(ctx), req)
+	return t.service.OIDCCredentialList(t.callContext(ctx), req)
 }
 
 // OIDCCredentialDelete deletes an OIDC credential.
@@ -1300,7 +1344,7 @@ func (t *Transport) OIDCCredentialDelete(ctx context.Context, req *transport.OID
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.OIDCCredentialDelete(localCaller(ctx), req)
+	return t.service.OIDCCredentialDelete(t.callContext(ctx), req)
 }
 
 // OIDCCredentialRefresh refreshes an OIDC credential now.
@@ -1308,7 +1352,7 @@ func (t *Transport) OIDCCredentialRefresh(ctx context.Context, req *transport.OI
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.OIDCCredentialRefresh(localCaller(ctx), req)
+	return t.service.OIDCCredentialRefresh(t.callContext(ctx), req)
 }
 
 // OIDCCredentialGetAccessToken returns a current access token of an OIDC credential.
@@ -1316,7 +1360,7 @@ func (t *Transport) OIDCCredentialGetAccessToken(ctx context.Context, req *trans
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.OIDCCredentialGetAccessToken(localCaller(ctx), req)
+	return t.service.OIDCCredentialGetAccessToken(t.callContext(ctx), req)
 }
 
 // OIDCCredentialDeviceStart starts a device login for an OIDC credential.
@@ -1324,7 +1368,7 @@ func (t *Transport) OIDCCredentialDeviceStart(ctx context.Context, req *transpor
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.OIDCCredentialDeviceStart(localCaller(ctx), req)
+	return t.service.OIDCCredentialDeviceStart(t.callContext(ctx), req)
 }
 
 // OIDCCredentialDevicePoll polls an OIDC credential's device login once.
@@ -1332,7 +1376,7 @@ func (t *Transport) OIDCCredentialDevicePoll(ctx context.Context, req *transport
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.OIDCCredentialDevicePoll(localCaller(ctx), req)
+	return t.service.OIDCCredentialDevicePoll(t.callContext(ctx), req)
 }
 
 // CreateTenant creates a new tenant.
@@ -1340,7 +1384,7 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.CreateTenant(localCaller(ctx), req)
+	return t.service.CreateTenant(t.callContext(ctx), req)
 }
 
 // GetTenant retrieves a tenant by ID.
@@ -1348,7 +1392,7 @@ func (t *Transport) GetTenant(ctx context.Context, tenantID string) (*transport.
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetTenant(localCaller(ctx), tenantID)
+	return t.service.GetTenant(t.callContext(ctx), tenantID)
 }
 
 // ListTenants lists all tenants.
@@ -1356,7 +1400,7 @@ func (t *Transport) ListTenants(ctx context.Context) (*transport.ListTenantsResp
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ListTenants(localCaller(ctx))
+	return t.service.ListTenants(t.callContext(ctx))
 }
 
 // DeleteTenant deletes a tenant.
@@ -1364,7 +1408,7 @@ func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.DeleteTenant(localCaller(ctx), tenantID)
+	return t.service.DeleteTenant(t.callContext(ctx), tenantID)
 }
 
 // PairDevice pairs req's device into the caller's tenant device registry
@@ -1373,7 +1417,7 @@ func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceReq
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.PairDevice(ctx, req)
+	return t.service.PairDevice(t.callContext(ctx), req)
 }
 
 // RevokeDevice revokes the caller's tenant's device deviceID through the
@@ -1382,7 +1426,7 @@ func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.RevokeDevice(ctx, deviceID)
+	return t.service.RevokeDevice(t.callContext(ctx), deviceID)
 }
 
 // ShareDevice grants subject use of the caller's tenant's device deviceID
@@ -1391,7 +1435,7 @@ func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) e
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.ShareDevice(ctx, deviceID, subject)
+	return t.service.ShareDevice(t.callContext(ctx), deviceID, subject)
 }
 
 // UnshareDevice withdraws subject's use of the caller's tenant's device
@@ -1400,7 +1444,7 @@ func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string)
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.UnshareDevice(ctx, deviceID, subject)
+	return t.service.UnshareDevice(t.callContext(ctx), deviceID, subject)
 }
 
 // SyncDevices returns the caller's tenant's device records with their shares
@@ -1409,7 +1453,7 @@ func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResp
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.SyncDevices(ctx)
+	return t.service.SyncDevices(t.callContext(ctx))
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
@@ -1417,7 +1461,7 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.UpdateTenantEntitlements(localCaller(ctx), req)
+	return t.service.UpdateTenantEntitlements(t.callContext(ctx), req)
 }
 
 // UpdateTenantQuotas updates a tenant's resource quotas.
@@ -1425,7 +1469,7 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.UpdateTenantQuotas(localCaller(ctx), req)
+	return t.service.UpdateTenantQuotas(t.callContext(ctx), req)
 }
 
 // SubmitCredential submits a credential for manual mode.
@@ -1433,7 +1477,7 @@ func (t *Transport) SubmitCredential(ctx context.Context, req *transport.Credent
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.SubmitCredential(localCaller(ctx), req)
+	return t.service.SubmitCredential(t.callContext(ctx), req)
 }
 
 // GetCredentialStrategy returns the configured credential strategy.
@@ -1441,7 +1485,7 @@ func (t *Transport) GetCredentialStrategy(ctx context.Context) (*transport.Crede
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetCredentialStrategy(localCaller(ctx))
+	return t.service.GetCredentialStrategy(t.callContext(ctx))
 }
 
 // ==================== User Operations ====================
@@ -1454,7 +1498,7 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.CreateUser(localCaller(ctx), req)
+	return t.service.CreateUser(t.callContext(ctx), req)
 }
 
 // ListUsers lists xkms users.
@@ -1462,7 +1506,7 @@ func (t *Transport) ListUsers(ctx context.Context, opts ...transport.ListOption)
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ListUsers(localCaller(ctx), opts...)
+	return t.service.ListUsers(t.callContext(ctx), opts...)
 }
 
 // GetUser retrieves a single xkms user by username.
@@ -1470,7 +1514,7 @@ func (t *Transport) GetUser(ctx context.Context, username string) (*transport.Ge
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetUser(localCaller(ctx), username)
+	return t.service.GetUser(t.callContext(ctx), username)
 }
 
 // DeleteUser removes an xkms user by username.
@@ -1478,7 +1522,7 @@ func (t *Transport) DeleteUser(ctx context.Context, username string) error {
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.DeleteUser(localCaller(ctx), username)
+	return t.service.DeleteUser(t.callContext(ctx), username)
 }
 
 // EnableUser enables an xkms user by username.
@@ -1486,7 +1530,7 @@ func (t *Transport) EnableUser(ctx context.Context, username string) error {
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.EnableUser(localCaller(ctx), username)
+	return t.service.EnableUser(t.callContext(ctx), username)
 }
 
 // DisableUser disables an xkms user by username.
@@ -1494,7 +1538,7 @@ func (t *Transport) DisableUser(ctx context.Context, username string) error {
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.DisableUser(localCaller(ctx), username)
+	return t.service.DisableUser(t.callContext(ctx), username)
 }
 
 // BindUserCert binds an mTLS certificate SPKI thumbprint to an xkms user.
@@ -1502,7 +1546,7 @@ func (t *Transport) BindUserCert(ctx context.Context, username, thumbprint strin
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.BindUserCert(localCaller(ctx), username, thumbprint, notAfterUnix)
+	return t.service.BindUserCert(t.callContext(ctx), username, thumbprint, notAfterUnix)
 }
 
 // ListUserCredentials lists the credentials registered to an xkms user.
@@ -1510,7 +1554,7 @@ func (t *Transport) ListUserCredentials(ctx context.Context, username string) (*
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ListUserCredentials(localCaller(ctx), username)
+	return t.service.ListUserCredentials(t.callContext(ctx), username)
 }
 
 // Compile-time check that the embedded transport serves the whole client

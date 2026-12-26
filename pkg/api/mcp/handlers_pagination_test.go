@@ -39,7 +39,7 @@ func TestListHandlers_MalformedPaginationParamsRejected(t *testing.T) {
 
 	for method, handler := range handlers {
 		t.Run(method, func(t *testing.T) {
-			_, err := handler(context.Background(), &JSONRPCRequest{
+			_, err := handler(systemCallerCtx(), &JSONRPCRequest{
 				JSONRPC: "2.0",
 				Method:  method,
 				Params:  json.RawMessage(`{"page_size": "not-a-number"}`),
@@ -69,7 +69,7 @@ func TestListHandlers_OmittedPaginationParamsStillWork(t *testing.T) {
 
 	for method, handler := range handlers {
 		t.Run(method, func(t *testing.T) {
-			_, err := handler(context.Background(), &JSONRPCRequest{
+			_, err := handler(systemCallerCtx(), &JSONRPCRequest{
 				JSONRPC: "2.0",
 				Method:  method,
 				ID:      1,
@@ -107,7 +107,7 @@ func TestListHandlers_NegativePaginationParamsRejected(t *testing.T) {
 	} {
 		for method, handler := range handlers {
 			t.Run(method+"/"+tc.name, func(t *testing.T) {
-				_, err := handler(context.Background(), &JSONRPCRequest{
+				_, err := handler(systemCallerCtx(), &JSONRPCRequest{
 					JSONRPC: "2.0",
 					Method:  method,
 					Params:  json.RawMessage(tc.params),
@@ -140,7 +140,7 @@ func TestListHandlers_HugePaginationParamsDoNotPanic(t *testing.T) {
 
 	for method, handler := range handlers {
 		t.Run(method, func(t *testing.T) {
-			_, err := handler(context.Background(), &JSONRPCRequest{
+			_, err := handler(systemCallerCtx(), &JSONRPCRequest{
 				JSONRPC: "2.0",
 				Method:  method,
 				Params:  json.RawMessage(`{"page": 9223372036854775807, "page_size": 9223372036854775807}`),

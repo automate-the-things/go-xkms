@@ -105,7 +105,10 @@ func (s *XKMSService) pkcs11StateScope(ctx context.Context, suppliedTenant, toke
 	if s.pkcs11StateStore == nil {
 		return "", ErrPKCS11StateStoreUnavailable
 	}
-	tenantID := scopedTenantIDFromContext(ctx)
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return "", err
+	}
 	if suppliedTenant == "" {
 		return tenantID, nil
 	}
@@ -121,6 +124,9 @@ func (s *XKMSService) pkcs11StateScope(ctx context.Context, suppliedTenant, toke
 
 // PKCS11StatePut stores a record.
 func (s *XKMSService) PKCS11StatePut(ctx context.Context, req *transport.PKCS11StatePutRequest) (*transport.PKCS11StatePutResponse, error) {
+	if err := requireIdentity(ctx, "pkcs11 state put"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -136,6 +142,9 @@ func (s *XKMSService) PKCS11StatePut(ctx context.Context, req *transport.PKCS11S
 
 // PKCS11StatePutIfAbsent atomically stores a record only if the key is absent.
 func (s *XKMSService) PKCS11StatePutIfAbsent(ctx context.Context, req *transport.PKCS11StatePutIfAbsentRequest) (*transport.PKCS11StatePutIfAbsentResponse, error) {
+	if err := requireIdentity(ctx, "pkcs11 state put if absent"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -155,6 +164,9 @@ func (s *XKMSService) PKCS11StatePutIfAbsent(ctx context.Context, req *transport
 // value-CAS. The create-if-absent precondition is served by the dedicated
 // PKCS11StatePutIfAbsent RPC.
 func (s *XKMSService) PKCS11StateCAS(ctx context.Context, req *transport.PKCS11StateCASRequest) (*transport.PKCS11StateCASResponse, error) {
+	if err := requireIdentity(ctx, "pkcs11 state cas"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -173,6 +185,9 @@ func (s *XKMSService) PKCS11StateCAS(ctx context.Context, req *transport.PKCS11S
 // Expected. It backs the guarded release over the remote backend; an absent key
 // or a different value is reported as Deleted=false without an error.
 func (s *XKMSService) PKCS11StateCAD(ctx context.Context, req *transport.PKCS11StateCADRequest) (*transport.PKCS11StateCADResponse, error) {
+	if err := requireIdentity(ctx, "pkcs11 state cad"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -189,6 +204,9 @@ func (s *XKMSService) PKCS11StateCAD(ctx context.Context, req *transport.PKCS11S
 
 // PKCS11StateGet retrieves a record.
 func (s *XKMSService) PKCS11StateGet(ctx context.Context, req *transport.PKCS11StateGetRequest) (*transport.PKCS11StateGetResponse, error) {
+	if err := requireIdentity(ctx, "pkcs11 state get"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -205,6 +223,9 @@ func (s *XKMSService) PKCS11StateGet(ctx context.Context, req *transport.PKCS11S
 
 // PKCS11StateDelete removes a record.
 func (s *XKMSService) PKCS11StateDelete(ctx context.Context, req *transport.PKCS11StateDeleteRequest) (*transport.PKCS11StateDeleteResponse, error) {
+	if err := requireIdentity(ctx, "pkcs11 state delete"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -220,6 +241,9 @@ func (s *XKMSService) PKCS11StateDelete(ctx context.Context, req *transport.PKCS
 
 // PKCS11StateList lists namespace-relative keys under a prefix.
 func (s *XKMSService) PKCS11StateList(ctx context.Context, req *transport.PKCS11StateListRequest) (*transport.PKCS11StateListResponse, error) {
+	if err := requireIdentity(ctx, "pkcs11 state list"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}

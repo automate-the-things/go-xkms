@@ -79,7 +79,7 @@ func TestListPIVSlots_Success(t *testing.T) {
 	defer cleanup()
 
 	svc := newPIVTestService()
-	resp, err := svc.ListPIVSlots(context.Background(), &pb.ListPIVSlotsRequest{
+	resp, err := svc.ListPIVSlots(systemCallerCtx(), &pb.ListPIVSlotsRequest{
 		Backend: "software",
 	})
 	if err != nil {
@@ -116,7 +116,7 @@ func TestListPIVSlots_BackendNotFound(t *testing.T) {
 	defer cleanup()
 
 	svc := newPIVTestService()
-	_, err := svc.ListPIVSlots(context.Background(), &pb.ListPIVSlotsRequest{
+	_, err := svc.ListPIVSlots(systemCallerCtx(), &pb.ListPIVSlotsRequest{
 		Backend: "nonexistent",
 	})
 	if err == nil {
@@ -292,7 +292,7 @@ func TestGeneratePIVKey_Success(t *testing.T) {
 	defer cleanup()
 
 	svc := newPIVTestService()
-	resp, err := svc.GeneratePIVKey(context.Background(), &pb.GeneratePIVKeyRequest{
+	resp, err := svc.GeneratePIVKey(systemCallerCtx(), &pb.GeneratePIVKeyRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Subject: "Test Key",
@@ -351,7 +351,7 @@ func TestGeneratePIVKey_InvalidSlot(t *testing.T) {
 	defer cleanup()
 
 	svc := newPIVTestService()
-	_, err := svc.GeneratePIVKey(context.Background(), &pb.GeneratePIVKeyRequest{
+	_, err := svc.GeneratePIVKey(systemCallerCtx(), &pb.GeneratePIVKeyRequest{
 		Backend: "software",
 		Slot:    "invalid-slot",
 	})
@@ -494,7 +494,7 @@ func TestGeneratePIVCSR_Success(t *testing.T) {
 	svc := newPIVTestService()
 
 	// A key must exist in the slot before a CSR can be generated.
-	_, err := svc.GeneratePIVKey(context.Background(), &pb.GeneratePIVKeyRequest{
+	_, err := svc.GeneratePIVKey(systemCallerCtx(), &pb.GeneratePIVKeyRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Subject: "CSR Key",
@@ -503,7 +503,7 @@ func TestGeneratePIVCSR_Success(t *testing.T) {
 		t.Fatalf("GeneratePIVKey prerequisite failed: %v", err)
 	}
 
-	resp, err := svc.GeneratePIVCSR(context.Background(), &pb.GeneratePIVCSRRequest{
+	resp, err := svc.GeneratePIVCSR(systemCallerCtx(), &pb.GeneratePIVCSRRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Subject: "Test CSR Subject",
@@ -559,7 +559,7 @@ func TestGeneratePIVCSR_BackendNotFound(t *testing.T) {
 	defer cleanup()
 
 	svc := newPIVTestService()
-	_, err := svc.GeneratePIVCSR(context.Background(), &pb.GeneratePIVCSRRequest{
+	_, err := svc.GeneratePIVCSR(systemCallerCtx(), &pb.GeneratePIVCSRRequest{
 		Backend: "nonexistent",
 		Slot:    "9a",
 	})
@@ -580,7 +580,7 @@ func TestGeneratePIVKey_GenerateAndExport(t *testing.T) {
 	svc := newPIVTestService()
 
 	// Generate a key in slot 9a
-	genResp, err := svc.GeneratePIVKey(context.Background(), &pb.GeneratePIVKeyRequest{
+	genResp, err := svc.GeneratePIVKey(systemCallerCtx(), &pb.GeneratePIVKeyRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Subject: "Integration Test Key",
@@ -593,7 +593,7 @@ func TestGeneratePIVKey_GenerateAndExport(t *testing.T) {
 	}
 
 	// Export the certificate from the same slot
-	exportResp, err := svc.ExportPIVCertificate(context.Background(), &pb.GetPIVCertificateRequest{
+	exportResp, err := svc.ExportPIVCertificate(systemCallerCtx(), &pb.GetPIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Format:  "pem",
@@ -616,7 +616,7 @@ func TestDeletePIVCertificate_Success(t *testing.T) {
 	svc := newPIVTestService()
 
 	// Generate a key first
-	_, err := svc.GeneratePIVKey(context.Background(), &pb.GeneratePIVKeyRequest{
+	_, err := svc.GeneratePIVKey(systemCallerCtx(), &pb.GeneratePIVKeyRequest{
 		Backend: "software",
 		Slot:    "9a",
 		Subject: "Delete Test Key",
@@ -626,7 +626,7 @@ func TestDeletePIVCertificate_Success(t *testing.T) {
 	}
 
 	// Delete the certificate
-	_, err = svc.DeletePIVCertificate(context.Background(), &pb.DeletePIVCertificateRequest{
+	_, err = svc.DeletePIVCertificate(systemCallerCtx(), &pb.DeletePIVCertificateRequest{
 		Backend: "software",
 		Slot:    "9a",
 	})
@@ -737,7 +737,7 @@ func TestPIVNotInitialized(t *testing.T) {
 
 	svc := newPIVTestService()
 
-	_, err := svc.ListPIVSlots(context.Background(), &pb.ListPIVSlotsRequest{
+	_, err := svc.ListPIVSlots(systemCallerCtx(), &pb.ListPIVSlotsRequest{
 		Backend: "software",
 	})
 	if err == nil {

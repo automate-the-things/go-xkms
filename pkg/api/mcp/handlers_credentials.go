@@ -20,6 +20,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -54,6 +55,8 @@ var credentialSentinelCodes = []struct {
 	{xkms.ErrNilRequest, ErrCodeInvalidParams},
 	{xkms.ErrInvalidEncoding, ErrCodeInvalidParams},
 	{xkms.ErrNotConfigured, ErrCodeServiceUnavailable},
+	// A context with no identity is refused (go-xkms#2664).
+	{auth.ErrUnauthenticated, ErrCodeUnauthorized},
 }
 
 // mapCredentialError converts an error returned by the credential submission

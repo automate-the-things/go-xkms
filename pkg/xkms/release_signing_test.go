@@ -56,7 +56,7 @@ func releaseSigningService(t *testing.T, grants ...string) (*XKMSService, *appra
 	}
 	svc.SetAttestationAppraiser(appraiser)
 	svc.SetAuthorizer(auth.NewAuthorizer(granted))
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "release-pipeline", TenantID: "tenant-a"})
+	ctx := auth.WithIdentity(systemCtx(), &auth.Identity{Subject: "release-pipeline", TenantID: "tenant-a"})
 	return svc, appraiser, ctx
 }
 
@@ -173,7 +173,7 @@ func TestSignReleaseCoRIM_Refusals(t *testing.T) {
 
 func TestSignReleaseCoRIM_NotConfigured(t *testing.T) {
 	svc := &XKMSService{}
-	_, err := svc.SignReleaseCoRIM(context.Background(), &SignReleaseCoRIMRequest{Repository: "acme/app"})
+	_, err := svc.SignReleaseCoRIM(systemCtx(), &SignReleaseCoRIMRequest{Repository: "acme/app"})
 	require.Error(t, err)
 }
 

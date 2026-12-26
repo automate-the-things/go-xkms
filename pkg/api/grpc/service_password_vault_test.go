@@ -245,21 +245,22 @@ func TestPasswordVault_UsersAreIsolated(t *testing.T) {
 	require.NoError(t, unlockVault(svc, alice, testPasskey("test-user")))
 }
 
-// A request without an identity has no personal vault.
-func TestPasswordVault_NoIdentityIsUnimplemented(t *testing.T) {
+// A request without an identity is refused as unauthenticated before any
+// vault is resolved.
+func TestPasswordVault_NoIdentityIsUnauthenticated(t *testing.T) {
 	svc, _ := newTenantPasswordGRPCService(t)
 	ctx := context.Background()
 
 	_, err := svc.PasswordVaultStatus(ctx, &pb.PasswordVaultStatusRequest{})
-	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	assert.Equal(t, codes.Unauthenticated, status.Code(err))
 	_, err = svc.PasswordVaultEnroll(ctx, &pb.PasswordVaultEnrollRequest{Credential: testPasskey("x")})
-	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	assert.Equal(t, codes.Unauthenticated, status.Code(err))
 	_, err = svc.PasswordVaultRotate(ctx, &pb.PasswordVaultRotateRequest{FactorId: "f", Credential: testPasskey("x")})
-	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	assert.Equal(t, codes.Unauthenticated, status.Code(err))
 	_, err = svc.PasswordVaultRemoveFactor(ctx, &pb.PasswordVaultRemoveFactorRequest{FactorId: "f"})
-	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	assert.Equal(t, codes.Unauthenticated, status.Code(err))
 	_, err = svc.PasswordVaultRecover(ctx, &pb.PasswordVaultRecoverRequest{RecoveryCode: "c", Credential: testPasskey("x")})
-	assert.Equal(t, codes.Unimplemented, status.Code(err))
+	assert.Equal(t, codes.Unauthenticated, status.Code(err))
 }
 
 func TestPasswordVault_NotConfiguredIsUnavailable(t *testing.T) {

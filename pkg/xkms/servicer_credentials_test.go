@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -20,7 +21,7 @@ func TestSubmitCredential_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{
+	_, err = svc.SubmitCredential(systemCtx(), &transport.CredentialSubmitRequest{
 		Name:  "db-password",
 		Value: base64.StdEncoding.EncodeToString([]byte("secret")),
 	})
@@ -33,7 +34,7 @@ func TestGetCredentialStrategy_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.GetCredentialStrategy(context.Background())
+	_, err = svc.GetCredentialStrategy(systemCtx())
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNotConfigured))
 }
@@ -61,7 +62,7 @@ func setupServiceWithCredentials(t *testing.T) *XKMSService {
 func TestSubmitCredential_NilRequest(t *testing.T) {
 	svc := setupServiceWithCredentials(t)
 
-	_, err := svc.SubmitCredential(context.Background(), nil)
+	_, err := svc.SubmitCredential(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -71,7 +72,7 @@ func TestSubmitCredential_NilRequest(t *testing.T) {
 func TestSubmitCredential_InvalidEncoding(t *testing.T) {
 	svc := setupServiceWithCredentials(t)
 
-	_, err := svc.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{
+	_, err := svc.SubmitCredential(systemCtx(), &transport.CredentialSubmitRequest{
 		Name:  "db-password",
 		Value: "%%%not-valid-base64%%%",
 	})
@@ -84,10 +85,18 @@ func TestSubmitCredential_InvalidEncoding(t *testing.T) {
 func TestGetCredentialStrategy_Success(t *testing.T) {
 	svc := setupServiceWithCredentials(t)
 
-	resp, err := svc.GetCredentialStrategy(context.Background())
+	resp, err := svc.GetCredentialStrategy(systemCtx())
 	require.NoError(t, err)
 	assert.Equal(t, "manual", resp.Strategy)
 	assert.False(t, resp.AutoUnseal)
+}
+
+func TestGetCredentialStrategy_NoIdentityRefused(t *testing.T) {
+	svc := setupServiceWithCredentials(t)
+
+	resp, err := svc.GetCredentialStrategy(context.Background())
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	assert.Nil(t, resp)
 }
 
 // The credential strategy status carries the backend PIN strategy from the
@@ -95,12 +104,12 @@ func TestGetCredentialStrategy_Success(t *testing.T) {
 func TestGetCredentialStrategy_BackendPINStrategy(t *testing.T) {
 	svc := setupServiceWithCredentials(t)
 
-	resp, err := svc.GetCredentialStrategy(context.Background())
+	resp, err := svc.GetCredentialStrategy(systemCtx())
 	require.NoError(t, err)
 	assert.Empty(t, resp.BackendPINStrategy)
 
 	svc.SetBackendPINStrategy(func() string { return "sealed" })
-	resp, err = svc.GetCredentialStrategy(context.Background())
+	resp, err = svc.GetCredentialStrategy(systemCtx())
 	require.NoError(t, err)
 	assert.Equal(t, "sealed", resp.BackendPINStrategy)
 }
@@ -109,7 +118,7 @@ func TestSubmitCredential_Success(t *testing.T) {
 	svc := setupServiceWithCredentials(t)
 
 	encoded := base64.StdEncoding.EncodeToString([]byte("my-secret-password"))
-	resp, err := svc.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{
+	resp, err := svc.SubmitCredential(systemCtx(), &transport.CredentialSubmitRequest{
 		Name:  "db-password",
 		Value: encoded,
 	})
@@ -123,14 +132,14 @@ func TestSubmitCredential_AlreadySubmitted(t *testing.T) {
 	svc := setupServiceWithCredentials(t)
 
 	encoded := base64.StdEncoding.EncodeToString([]byte("my-secret"))
-	_, err := svc.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{
+	_, err := svc.SubmitCredential(systemCtx(), &transport.CredentialSubmitRequest{
 		Name:  "db-password",
 		Value: encoded,
 	})
 	require.NoError(t, err)
 
 	// Submitting the same credential name again should fail.
-	_, err = svc.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{
+	_, err = svc.SubmitCredential(systemCtx(), &transport.CredentialSubmitRequest{
 		Name:  "db-password",
 		Value: encoded,
 	})
@@ -144,7 +153,7 @@ func TestSubmitCredential_EmptyName(t *testing.T) {
 	svc := setupServiceWithCredentials(t)
 
 	encoded := base64.StdEncoding.EncodeToString([]byte("my-secret"))
-	_, err := svc.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{
+	_, err := svc.SubmitCredential(systemCtx(), &transport.CredentialSubmitRequest{
 		Name:  "",
 		Value: encoded,
 	})
@@ -161,7 +170,7 @@ func TestSubmitCredential_EmptyValue(t *testing.T) {
 
 	// base64 encoding of an empty byte slice is an empty string, which will
 	// decode to an empty []byte.
-	_, err := svc.SubmitCredential(context.Background(), &transport.CredentialSubmitRequest{
+	_, err := svc.SubmitCredential(systemCtx(), &transport.CredentialSubmitRequest{
 		Name:  "db-password",
 		Value: "",
 	})

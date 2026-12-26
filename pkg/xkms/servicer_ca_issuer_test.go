@@ -49,8 +49,8 @@ func TestSignCSR_IssuerIsTheOneDiscoveryReports(t *testing.T) {
 		bundlePEM:   pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caCert.Raw}),
 	}
 	svc := setupServiceWithCA(t, ca)
-	ctx := context.Background()
-	tenant := callerTenant(ctx)
+	ctx := systemCtx()
+	tenant := qrdbsdk.SystemTenantID
 	req := &transport.SignCSRRequest{
 		CSRPEM:       []byte("-----BEGIN CERTIFICATE REQUEST-----\ntest\n-----END CERTIFICATE REQUEST-----"),
 		Profile:      "server",
@@ -150,13 +150,13 @@ func retireIssuerSignature(name types.SignatureAlgorithmName) *transport.CryptoP
 func TestCAIssuance_RecordsThatSelectNoIssuerLeaveTheServiceCA(t *testing.T) {
 	svc, caCert := newIssuanceService(t)
 	notConfigured := fmt.Errorf("no tenant records: %w", ErrNotConfigured)
-	system := context.Background()
+	system := systemCtx()
 	svc.SetTenantRecords(&issuerRecordsFake{errs: map[string]error{
-		callerTenant(system): notConfigured, "tenant-a": notConfigured,
+		qrdbsdk.SystemTenantID: notConfigured, "tenant-a": notConfigured,
 	}})
 	want, err := cryptoagility.KeyFromPublic(caCert.PublicKey)
 	require.NoError(t, err)
-	assert.Equal(t, want, svc.tenantIssuerKey(system, callerTenant(system)))
+	assert.Equal(t, want, svc.tenantIssuerKey(system, qrdbsdk.SystemTenantID))
 	assert.Equal(t, want, svc.tenantIssuerKey(system, "tenant-a"))
 	for name, issue := range issuanceVerbs(svc) {
 		assert.NoError(t, issue(system), name)
@@ -261,7 +261,7 @@ func TestCAIssuance_TenantRetirementOfTheIssuerSignatureRefuses(t *testing.T) {
 // round 16).
 func TestPermitIssuerSignature_ACMEFinalizationAppliesTheIssuerPolicy(t *testing.T) {
 	svc, caCert := newIssuanceService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	require.NoError(t, svc.PermitIssuerSignature(ctx, "tenant-a", caCert), "no policy retires the issuer")
 
 	_, err := setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0, retireIssuerSignature(types.SigECDSAWithSHA256))

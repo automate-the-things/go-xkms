@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -38,7 +37,7 @@ import (
 // value could be read.
 func TestGenerateKeyHonoursExportableForSymmetricKeys(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	t.Run("exportable is honoured", func(t *testing.T) {
 		const keyID = "exportable-secret"

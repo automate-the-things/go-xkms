@@ -32,7 +32,7 @@ func TestPIV_InvalidParams(t *testing.T) {
 	server, err := NewServer(&Config{XKMSService: svc, Authenticator: auth.NewNoOpAuthenticator()})
 	require.NoError(t, err)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	badReq := &JSONRPCRequest{JSONRPC: "2.0", Params: json.RawMessage(`{bad`), ID: 1}
 
 	handlers := []struct {
@@ -62,7 +62,7 @@ func TestHandlers_CopyKey_MissingFields(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	tests := []struct {
 		name   string
@@ -113,7 +113,7 @@ func TestHandlers_ImportKeyMaterial_Validation(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("invalid JSON", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Params: json.RawMessage(`{bad`), ID: 1}
@@ -145,7 +145,7 @@ func TestHandlers_ExportKeyMaterial_Validation(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("invalid JSON", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Params: json.RawMessage(`{bad`), ID: 1}
@@ -176,7 +176,7 @@ func TestHandlers_HandleDecrypt_Validation(t *testing.T) {
 	server := createTestServer(t)
 	defer cleanupXKMS()
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	t.Run("invalid JSON", func(t *testing.T) {
 		req := &JSONRPCRequest{JSONRPC: "2.0", Params: json.RawMessage(`{bad`), ID: 1}
@@ -219,7 +219,7 @@ func TestHandlers_HandleListCerts_EmptyStore(t *testing.T) {
 	paramsJSON, _ := json.Marshal(params)
 	req := &JSONRPCRequest{JSONRPC: "2.0", Params: paramsJSON, ID: 1}
 
-	result, err := server.handleListCerts(context.Background(), req)
+	result, err := server.handleListCerts(systemCallerCtx(), req)
 	require.NoError(t, err)
 
 	listResult, ok := result.(ListCertsResult)

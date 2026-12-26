@@ -15,6 +15,7 @@ package apimodule
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -78,7 +79,12 @@ func startSSHRoundTripMCPServer(t *testing.T) string {
 	srv := mcpserver.NewMCPServer("xkms-ssh-roundtrip-test", "0.0.0")
 	registerServedMCPTools(m, srv)
 
-	httpServer := mcpserver.NewStreamableHTTPServer(srv, mcpserver.WithEndpointPath("/mcp"))
+	// The context hook stands in for the host's authentication layer: every
+	// call arrives as a system-tenant caller.
+	httpServer := mcpserver.NewStreamableHTTPServer(srv, mcpserver.WithEndpointPath("/mcp"),
+		mcpserver.WithHTTPContextFunc(func(ctx context.Context, _ *http.Request) context.Context {
+			return withSystemCaller(ctx)
+		}))
 	testServer := httptest.NewServer(httpServer)
 	t.Cleanup(testServer.Close)
 

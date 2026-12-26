@@ -4,7 +4,6 @@
 package mcp
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 
@@ -16,7 +15,7 @@ func callGetImportParameters(t *testing.T, server *Server, params GetImportParam
 	t.Helper()
 	paramsJSON, err := json.Marshal(params)
 	require.NoError(t, err)
-	result, err := server.handleGetImportParameters(context.Background(),
+	result, err := server.handleGetImportParameters(systemCallerCtx(),
 		&JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.getImportParameters", Params: paramsJSON, ID: 1})
 	if err != nil {
 		return GetImportParametersResult{}, err

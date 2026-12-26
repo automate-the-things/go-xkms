@@ -38,7 +38,7 @@ import (
 )
 
 func TestAdminService_ListCertificates(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -64,7 +64,7 @@ func TestAdminService_ListCertificates(t *testing.T) {
 }
 
 func TestAdminService_ListCertificates_WithFilters(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -88,7 +88,7 @@ func TestAdminService_ListCertificates_WithFilters(t *testing.T) {
 }
 
 func TestAdminService_ListCertificates_Pagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -119,7 +119,7 @@ func TestAdminService_ListCertificates_Pagination(t *testing.T) {
 }
 
 func TestAdminService_GetCertificate(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -140,7 +140,7 @@ func TestAdminService_GetCertificate(t *testing.T) {
 }
 
 func TestAdminService_GetCertificate_NotFound(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -149,7 +149,7 @@ func TestAdminService_GetCertificate_NotFound(t *testing.T) {
 }
 
 func TestAdminService_ListAccounts(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -183,7 +183,7 @@ func TestAdminService_ListAccounts(t *testing.T) {
 }
 
 func TestAdminService_GetAccount(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -207,7 +207,7 @@ func TestAdminService_GetAccount(t *testing.T) {
 }
 
 func TestAdminService_DisableAccount(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -234,7 +234,7 @@ func TestAdminService_DisableAccount(t *testing.T) {
 }
 
 func TestAdminService_GetStatus(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -285,7 +285,7 @@ func (f *intermediateFaultCA) TrustedIntermediate() (*x509.Certificate, error) {
 // configured") is reported by GetStatus instead of being discarded and
 // read back to the caller as "this CA has no intermediate" (#701).
 func TestAdminService_GetStatus_IntermediateLookupError(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -301,7 +301,7 @@ func TestAdminService_GetStatus_IntermediateLookupError(t *testing.T) {
 // ca.ErrIntermediateNotFound -- the expected outcome for a pure-root CA --
 // still leaves GetStatus and its IntermediateCA field unaffected.
 func TestAdminService_GetStatus_NoIntermediateStillWorks(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -313,7 +313,7 @@ func TestAdminService_GetStatus_NoIntermediateStillWorks(t *testing.T) {
 }
 
 func TestAdminService_GetStatus_KeyDetails(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -347,7 +347,7 @@ func TestAdminService_GetStatus_KeyDetails(t *testing.T) {
 }
 
 func TestAdminService_GetStats(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -394,7 +394,7 @@ func (f *faultyOrderFactory) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*ent
 // list one account's orders fails GetStats instead of being discarded and
 // read back to the caller as that account having zero orders (#701).
 func TestAdminService_GetStats_OrderListErrorPropagates(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -416,7 +416,7 @@ func TestAdminService_GetStats_OrderListErrorPropagates(t *testing.T) {
 }
 
 func TestAdminService_ListExpiringCertificates(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -443,7 +443,7 @@ func TestAdminService_ListExpiringCertificates(t *testing.T) {
 // Helper functions
 
 func TestAdminService_RevokeCertificate(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -470,7 +470,7 @@ func TestAdminService_RevokeCertificate(t *testing.T) {
 }
 
 func TestAdminService_RevokeCertificate_NotFound(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -479,7 +479,7 @@ func TestAdminService_RevokeCertificate_NotFound(t *testing.T) {
 }
 
 func TestAdminService_ListOrders(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -530,7 +530,7 @@ func TestAdminService_ListOrders(t *testing.T) {
 }
 
 func TestAdminService_ListOrders_WithAccountID(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -578,7 +578,7 @@ func TestAdminService_ListOrders_WithAccountID(t *testing.T) {
 }
 
 func TestAdminService_ListOrders_WithStatus(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -619,7 +619,7 @@ func TestAdminService_ListOrders_WithStatus(t *testing.T) {
 }
 
 func TestAdminService_GetOrder(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -649,7 +649,7 @@ func TestAdminService_GetOrder(t *testing.T) {
 }
 
 func TestAdminService_GetOrder_NotFound(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -665,7 +665,7 @@ func TestAdminService_GetOrder_NotFound(t *testing.T) {
 }
 
 func TestAdminService_ListAccounts_WithStatus(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -698,7 +698,7 @@ func TestAdminService_ListAccounts_WithStatus(t *testing.T) {
 }
 
 func TestAdminService_GetAccount_NotFound(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -708,7 +708,7 @@ func TestAdminService_GetAccount_NotFound(t *testing.T) {
 }
 
 func TestAdminService_DisableAccount_NotFound(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -718,7 +718,7 @@ func TestAdminService_DisableAccount_NotFound(t *testing.T) {
 }
 
 func TestAdminService_ListCertificates_DefaultPagination(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -732,7 +732,7 @@ func TestAdminService_ListCertificates_DefaultPagination(t *testing.T) {
 }
 
 func TestAdminService_ListCertificates_MaxPerPage(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 
@@ -745,7 +745,7 @@ func TestAdminService_ListCertificates_MaxPerPage(t *testing.T) {
 }
 
 func TestAdminService_GetStats_WithData(t *testing.T) {
-	ctx := context.Background()
+	ctx := platformCtx()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
 

@@ -79,7 +79,9 @@ func newKeyVersionRESTFixtureWith(t *testing.T, more ...string) *keyVersionRESTF
 	f.router.Use(func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if f.tenant == "" {
-				next.ServeHTTP(w, req)
+				// The platform: the service refuses a request with no
+				// identity (#2664), as the auth middleware never sends one.
+				next.ServeHTTP(w, req.WithContext(auth.WithIdentity(req.Context(), auth.GetIdentity(systemCallerCtx()))))
 				return
 			}
 			identity := &auth.Identity{Subject: "admin@" + f.tenant, TenantID: f.tenant, Roles: []string{"admin"}}

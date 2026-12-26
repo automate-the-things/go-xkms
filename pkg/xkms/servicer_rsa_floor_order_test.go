@@ -43,7 +43,7 @@ func TestCopyKeyAppliesExportPolicyBeforeMeasuringSource(t *testing.T) {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{
 		Backend: "pkcs11", KeyID: "rsa-key",
 		Policy: &transport.KeyPolicy{AllowedOperations: []transport.KeyUsage{transport.KeyUsageSign}},
@@ -88,7 +88,7 @@ func TestWrapKeyByIDRSASizeRefusalChargesNoUse(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
 
-	ctx := context.Background()
+	ctx := systemCtx()
 	target := storeSymmetricKey(t, svc, "target")
 	kek := storeSymmetricKey(t, svc, "kek")
 	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: target, Policy: &transport.KeyPolicy{MaxUsageCount: 1}})
@@ -137,7 +137,7 @@ func TestImportKeyReportsMalformedTPMDuplicateAsValidation(t *testing.T) {
 	svc, dstKP := copyRSASource(t, publicOnlySigner{pub: rsaPublicOfBits(2048)}, 0)
 	dstKP.importErr = fmt.Errorf("%w: duplicated RSA object declares 2048 bits but its modulus is 3072 bits", tpm2backend.ErrInvalidKeyAttributes)
 
-	_, err := svc.ImportKey(context.Background(), &transport.ImportKeyRequest{
+	_, err := svc.ImportKey(systemCtx(), &transport.ImportKeyRequest{
 		Backend:            "software",
 		KeyID:              "imported",
 		KeyType:            "aes",
@@ -191,7 +191,7 @@ func TestWrapKeyByIDAppliesWrapPolicyBeforeReadingWrappingKey(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
 
-	ctx := context.Background()
+	ctx := systemCtx()
 	target := storeSymmetricKey(t, svc, "target")
 	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{
 		Backend: "pkcs11", KeyID: weakAttrs.CN,
@@ -217,7 +217,7 @@ func TestCopyKeySizeRefusalChargesNoSourceUse(t *testing.T) {
 	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{
 		Backend: "pkcs11", KeyID: "rsa-key", Policy: &transport.KeyPolicy{MaxUsageCount: 1},
 	})
@@ -274,7 +274,7 @@ func TestWrapKeyByIDFollowsWrappingKeyRotation(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
 
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		Backend: "kekstore", KeyID: "kek", KeyType: "encryption", Algorithm: "rsa", KeySize: types.RSAKeySize2048,
 	})
@@ -328,7 +328,7 @@ func TestWrapKeyByIDExportsTargetVersionAdmitted(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
 
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		Backend: "kekstore", KeyID: "kek", KeyType: "encryption", Algorithm: "rsa", KeySize: types.RSAKeySize2048,
 	})
@@ -384,7 +384,7 @@ func TestWrapKeyByIDPrecheckJudgesRotatedWrappingKey(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(store)
 
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		Backend: "software", KeyID: "kek", KeyType: "encryption", Algorithm: "rsa", KeySize: types.RSAKeySize2048,
 	})
@@ -422,7 +422,7 @@ func TestUnwrapKeyReportsMalformedTPMDuplicateAsValidation(t *testing.T) {
 	svc, dstKP := copyRSASource(t, publicOnlySigner{pub: rsaPublicOfBits(2048)}, 0)
 	dstKP.unwrapErr = fmt.Errorf("%w: duplicated RSA object declares 2048 bits but its modulus is 3072 bits", tpm2backend.ErrInvalidKeyAttributes)
 
-	_, err := svc.UnwrapKey(context.Background(), &transport.UnwrapKeyRequest{
+	_, err := svc.UnwrapKey(systemCtx(), &transport.UnwrapKeyRequest{
 		Backend:            "software",
 		WrappedKeyMaterial: []byte{0x01},
 		Algorithm:          string(types.WrapRSAAESKWSHA256),

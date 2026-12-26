@@ -16,7 +16,6 @@
 package grpc
 
 import (
-	"context"
 	"crypto/fips140"
 	"crypto/rand"
 	"crypto/rsa"
@@ -45,7 +44,7 @@ func TestImportKey_EdDSABranch(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err := svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:      "test-ed-key",
 		Backend:    "software",
 		WrappedKey: []byte("wrapped-key-data"),
@@ -62,7 +61,7 @@ func TestImportKey_AES128Branch(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err := svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:      "test-aes128-key",
 		Backend:    "software",
 		WrappedKey: []byte("wrapped-key-data"),
@@ -80,7 +79,7 @@ func TestImportKey_AES192Branch(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err := svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:      "test-aes192-key",
 		Backend:    "software",
 		WrappedKey: []byte("wrapped-key-data"),
@@ -98,7 +97,7 @@ func TestImportKey_AESInvalidKeySize(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err := svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:      "test-aes-bad",
 		Backend:    "software",
 		WrappedKey: []byte("wrapped-key-data"),
@@ -113,7 +112,7 @@ func TestImportKey_UnsupportedKeyType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err := svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:      "test-unknown",
 		Backend:    "software",
 		WrappedKey: []byte("wrapped-key-data"),
@@ -127,7 +126,7 @@ func TestImportKey_ECDSAWithInvalidCurve(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err := svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:      "test-ecdsa-bad-curve",
 		Backend:    "software",
 		WrappedKey: []byte("wrapped-key-data"),
@@ -168,7 +167,7 @@ func TestSaveCert_InvalidPEM(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := svc.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "test-key",
 		CertPem: "not-a-valid-pem",
 	})
@@ -184,7 +183,7 @@ func TestSaveCert_SuccessPath(t *testing.T) {
 	defer xkms.Reset()
 
 	certPEM := testCertPEM(t)
-	resp, err := svc.SaveCert(context.Background(), &pb.SaveCertRequest{
+	resp, err := svc.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "test-cert-key",
 		CertPem: certPEM,
 	})
@@ -197,13 +196,13 @@ func TestGetCert_SuccessPath(t *testing.T) {
 	defer xkms.Reset()
 
 	certPEM := testCertPEM(t)
-	_, err := svc.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := svc.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "cert-get-key",
 		CertPem: certPEM,
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GetCert(context.Background(), &pb.GetCertRequest{
+	resp, err := svc.GetCert(systemCallerCtx(), &pb.GetCertRequest{
 		KeyId: "cert-get-key",
 	})
 	require.NoError(t, err)
@@ -214,7 +213,7 @@ func TestGetCert_NotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GetCert(context.Background(), &pb.GetCertRequest{
+	_, err := svc.GetCert(systemCallerCtx(), &pb.GetCertRequest{
 		KeyId: "nonexistent-cert",
 	})
 	require.Error(t, err)
@@ -228,13 +227,13 @@ func TestDeleteCert_SuccessPath(t *testing.T) {
 	defer xkms.Reset()
 
 	certPEM := testCertPEM(t)
-	_, err := svc.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := svc.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "cert-del-key",
 		CertPem: certPEM,
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.DeleteCert(context.Background(), &pb.DeleteCertRequest{
+	resp, err := svc.DeleteCert(systemCallerCtx(), &pb.DeleteCertRequest{
 		KeyId: "cert-del-key",
 	})
 	require.NoError(t, err)
@@ -245,7 +244,7 @@ func TestDeleteCert_NotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.DeleteCert(context.Background(), &pb.DeleteCertRequest{
+	_, err := svc.DeleteCert(systemCallerCtx(), &pb.DeleteCertRequest{
 		KeyId: "nonexistent-cert-del",
 	})
 	require.Error(t, err)
@@ -259,13 +258,13 @@ func TestCertExists_FoundPath(t *testing.T) {
 	defer xkms.Reset()
 
 	certPEM := testCertPEM(t)
-	_, err := svc.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := svc.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "cert-exists-key",
 		CertPem: certPEM,
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.CertExists(context.Background(), &pb.CertExistsRequest{
+	resp, err := svc.CertExists(systemCallerCtx(), &pb.CertExistsRequest{
 		KeyId: "cert-exists-key",
 	})
 	require.NoError(t, err)
@@ -276,7 +275,7 @@ func TestCertExists_NotFoundPath(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	resp, err := svc.CertExists(context.Background(), &pb.CertExistsRequest{
+	resp, err := svc.CertExists(systemCallerCtx(), &pb.CertExistsRequest{
 		KeyId: "nonexistent-cert-exists",
 	})
 	require.NoError(t, err)
@@ -288,7 +287,7 @@ func TestSaveCertChain_SuccessPath(t *testing.T) {
 	defer xkms.Reset()
 
 	certPEM := testCertPEM(t)
-	resp, err := svc.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+	resp, err := svc.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 		KeyId:        "cert-chain-key",
 		CertChainPem: []string{certPEM},
 	})
@@ -300,7 +299,7 @@ func TestSaveCertChain_InvalidPEMInChain(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+	_, err := svc.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 		KeyId:        "cert-chain-bad",
 		CertChainPem: []string{"not-valid-pem"},
 	})
@@ -315,13 +314,13 @@ func TestGetCertChain_SuccessPath(t *testing.T) {
 	defer xkms.Reset()
 
 	certPEM := testCertPEM(t)
-	_, err := svc.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+	_, err := svc.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 		KeyId:        "cert-chain-get-key",
 		CertChainPem: []string{certPEM},
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GetCertChain(context.Background(), &pb.GetCertChainRequest{
+	resp, err := svc.GetCertChain(systemCallerCtx(), &pb.GetCertChainRequest{
 		KeyId: "cert-chain-get-key",
 	})
 	require.NoError(t, err)
@@ -333,7 +332,7 @@ func TestGetCertChain_NotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GetCertChain(context.Background(), &pb.GetCertChainRequest{
+	_, err := svc.GetCertChain(systemCallerCtx(), &pb.GetCertChainRequest{
 		KeyId: "nonexistent-chain",
 	})
 	require.Error(t, err)
@@ -348,7 +347,7 @@ func TestGetTLSCertificate_BackendNotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GetTLSCertificate(context.Background(), &pb.GetTLSCertificateRequest{
+	_, err := svc.GetTLSCertificate(systemCallerCtx(), &pb.GetTLSCertificateRequest{
 		KeyId:   "some-key",
 		Backend: "nonexistent",
 	})
@@ -364,7 +363,7 @@ func TestGetImportParameters_BackendNotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	_, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "key",
 		Backend:           "nonexistent",
 		WrappingAlgorithm: "AES-WRAP",
@@ -380,7 +379,7 @@ func TestGetImportParameters_SoftwareBackendKeyNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	_, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "nonexistent-import-key",
 		Backend:           "software",
 		WrappingAlgorithm: "AES-WRAP",
@@ -399,7 +398,7 @@ func TestExportKeyMaterial_KeyNotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{
+	_, err := svc.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{
 		KeyId:   "nonexistent-export-key",
 		Backend: "software",
 	})
@@ -415,7 +414,7 @@ func TestWrapKeyByID_TargetBackendNoImportExport(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "wrap-target-key",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -423,7 +422,7 @@ func TestWrapKeyByID_TargetBackendNoImportExport(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	_, err = svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "wrap-target-key",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "wrap-target-key",
@@ -444,7 +443,7 @@ func TestUnwrapKeyByID_UnwrappingBackendNoImportExport(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err := svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           []byte("some-data"),
 		UnwrappingKeyId:      "k",
 		UnwrappingKeyBackend: "software",
@@ -464,7 +463,7 @@ func TestDeriveKeyECDH_KeyNotECDSA(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "rsa-for-ecdh",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -472,7 +471,7 @@ func TestDeriveKeyECDH_KeyNotECDSA(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err = svc.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId:         "rsa-for-ecdh",
 		Backend:       "software",
 		PeerPublicKey: []byte("fake-peer-key"),
@@ -488,7 +487,7 @@ func TestDeriveKeyECDH_KeyNotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err := svc.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId:         "nonexistent-ecdh-key",
 		Backend:       "software",
 		PeerPublicKey: []byte("fake-peer-key"),
@@ -503,7 +502,7 @@ func TestDeriveKeyECDH_BackendNoKeyAgreement(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ecdsa-for-ecdh-unimpl",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -511,7 +510,7 @@ func TestDeriveKeyECDH_BackendNoKeyAgreement(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err = svc.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId:         "ecdsa-for-ecdh-unimpl",
 		Backend:       "software",
 		PeerPublicKey: []byte("fake-peer-key"),
@@ -540,7 +539,7 @@ func TestDecrypt_AsymmetricRSA_ErrorPath(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "rsa-decrypt-key",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -550,7 +549,7 @@ func TestDecrypt_AsymmetricRSA_ErrorPath(t *testing.T) {
 
 	// Provide invalid ciphertext to exercise the asymmetric decrypt path.
 	// The Decrypt method calls decrypter.Decrypt which uses PKCS1v15 by default.
-	_, err = svc.Decrypt(context.Background(), &pb.DecryptRequest{
+	_, err = svc.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 		KeyId:      "rsa-decrypt-key",
 		Backend:    "software",
 		Ciphertext: []byte("invalid-ciphertext-data-for-rsa-decrypt"),
@@ -577,7 +576,7 @@ func TestDecrypt_PKCS1v15RefusedByDefault(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "rsa-decrypt-refused",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -586,7 +585,7 @@ func TestDecrypt_PKCS1v15RefusedByDefault(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, padding := range []string{"", "pkcs1v15"} {
-		_, err = svc.Decrypt(context.Background(), &pb.DecryptRequest{
+		_, err = svc.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 			KeyId:      "rsa-decrypt-refused",
 			Backend:    "software",
 			Ciphertext: []byte("irrelevant"),
@@ -604,7 +603,7 @@ func TestDecrypt_KeyNotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Decrypt(context.Background(), &pb.DecryptRequest{
+	_, err := svc.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 		KeyId:      "nonexistent-dec-key",
 		Backend:    "software",
 		Ciphertext: []byte("ciphertext"),
@@ -621,7 +620,7 @@ func TestVerify_Ed25519_SuccessPath(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ed25519-verify-key",
 		Backend: "software",
 		KeyType: "ed25519", Algorithm: "ed25519",
@@ -629,14 +628,14 @@ func TestVerify_Ed25519_SuccessPath(t *testing.T) {
 	require.NoError(t, err)
 
 	data := []byte("test data for ed25519")
-	signResp, err := svc.Sign(context.Background(), &pb.SignRequest{
+	signResp, err := svc.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "ed25519-verify-key",
 		Backend: "software",
 		Data:    data,
 	})
 	require.NoError(t, err)
 
-	verifyResp, err := svc.Verify(context.Background(), &pb.VerifyRequest{
+	verifyResp, err := svc.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "ed25519-verify-key",
 		Backend:   "software",
 		Signature: signResp.Signature,
@@ -651,14 +650,14 @@ func TestVerify_Ed25519_InvalidSignature(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ed25519-verify-inv",
 		Backend: "software",
 		KeyType: "ed25519", Algorithm: "ed25519",
 	})
 	require.NoError(t, err)
 
-	verifyResp, err := svc.Verify(context.Background(), &pb.VerifyRequest{
+	verifyResp, err := svc.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "ed25519-verify-inv",
 		Backend:   "software",
 		Signature: []byte("invalid-signature-data-that-is-64-bytes-long-for-ed25519-verify!"),
@@ -673,7 +672,7 @@ func TestVerify_ECDSA_SuccessPath(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ecdsa-verify-key",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -682,14 +681,14 @@ func TestVerify_ECDSA_SuccessPath(t *testing.T) {
 	require.NoError(t, err)
 
 	data := []byte("test data for ecdsa")
-	signResp, err := svc.Sign(context.Background(), &pb.SignRequest{
+	signResp, err := svc.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "ecdsa-verify-key",
 		Backend: "software",
 		Data:    data,
 	})
 	require.NoError(t, err)
 
-	verifyResp, err := svc.Verify(context.Background(), &pb.VerifyRequest{
+	verifyResp, err := svc.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "ecdsa-verify-key",
 		Backend:   "software",
 		Signature: signResp.Signature,
@@ -703,7 +702,7 @@ func TestVerify_MissingData_NonEd25519Key(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ecdsa-verify-nodata",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -711,7 +710,7 @@ func TestVerify_MissingData_NonEd25519Key(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.Verify(context.Background(), &pb.VerifyRequest{
+	_, err = svc.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "ecdsa-verify-nodata",
 		Backend:   "software",
 		Signature: []byte("sig"),
@@ -729,7 +728,7 @@ func TestEncrypt_KeyNotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Encrypt(context.Background(), &pb.EncryptRequest{
+	_, err := svc.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 		KeyId:     "nonexistent-enc-key",
 		Backend:   "software",
 		Plaintext: []byte("data"),
@@ -746,7 +745,7 @@ func TestEncryptAsym_NonRSAKeyError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ecdsa-for-encrypt",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -754,7 +753,7 @@ func TestEncryptAsym_NonRSAKeyError(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+	_, err = svc.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 		KeyId:     "ecdsa-for-encrypt",
 		Backend:   "software",
 		Plaintext: []byte("data"),
@@ -776,7 +775,7 @@ func TestRotateKey_KeyNotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.RotateKey(context.Background(), &pb.RotateKeyRequest{
+	_, err := svc.RotateKey(systemCallerCtx(), &pb.RotateKeyRequest{
 		KeyId:   "nonexistent-rotate",
 		Backend: "software",
 	})
@@ -790,7 +789,7 @@ func TestRotateKey_SuccessPath(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "rotate-test-key",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -798,7 +797,7 @@ func TestRotateKey_SuccessPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.RotateKey(context.Background(), &pb.RotateKeyRequest{
+	resp, err := svc.RotateKey(systemCallerCtx(), &pb.RotateKeyRequest{
 		KeyId:   "rotate-test-key",
 		Backend: "software",
 	})
@@ -811,7 +810,7 @@ func TestRotateKey_SuccessPath(t *testing.T) {
 func TestGetLockoutStatus_NilFromBackend(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	resp, err := svc.GetLockoutStatus(ctx, &emptypb.Empty{})
 	require.NoError(t, err)
@@ -825,7 +824,7 @@ func TestGetLockoutStatus_NilFromBackend(t *testing.T) {
 func TestSetUserPIN_PINManagerErrorPath(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := svc.SetSOPIN(ctx, &pb.SetSOPINRequest{
 		CurrentSoPin: "",
@@ -843,7 +842,7 @@ func TestSetUserPIN_PINManagerErrorPath(t *testing.T) {
 func TestChangeUserPIN_ErrorPath(t *testing.T) {
 	setupPINManager(t)
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := svc.ChangeUserPIN(ctx, &pb.ChangeUserPINRequest{
 		CurrentUserPin: "wrong-old-pin",
@@ -854,7 +853,7 @@ func TestChangeUserPIN_ErrorPath(t *testing.T) {
 
 func TestResetLockout_NotConfiguredPath(t *testing.T) {
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	_, err := svc.ResetLockout(ctx, &pb.ResetLockoutRequest{
 		SoPin: "some-pin",
@@ -897,7 +896,7 @@ func TestGetLockoutStatus_WithActiveLockout(t *testing.T) {
 	useTestPINManager(t, mock)
 
 	svc := newPlatformTestService()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	resp, err := svc.GetLockoutStatus(ctx, &emptypb.Empty{})
 	require.NoError(t, err)
@@ -914,7 +913,7 @@ func TestGenerateKey_Ed25519Type(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	resp, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ed25519-gen-test",
 		Backend: "software",
 		KeyType: "ed25519", Algorithm: "ed25519",
@@ -928,7 +927,7 @@ func TestGenerateKey_SymmetricAES256Type(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	resp, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "aes256-gen-test",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -942,7 +941,7 @@ func TestGenerateKey_SymmetricAES128Type(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	resp, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "aes128-gen-test",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -956,7 +955,7 @@ func TestGenerateKey_SymmetricAES192Type(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	resp, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	resp, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "aes192-gen-test",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -972,7 +971,7 @@ func TestSeal_WithKeyID_KeyNotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Seal(context.Background(), &pb.SealRequest{
+	_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "software",
 		Data:    []byte("data"),
 		KeyId:   "nonexistent-seal-key",
@@ -989,7 +988,7 @@ func TestGetKey_SuccessPath(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "get-key-test",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -997,7 +996,7 @@ func TestGetKey_SuccessPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GetKey(context.Background(), &pb.GetKeyRequest{
+	resp, err := svc.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 		KeyId:   "get-key-test",
 		Backend: "software",
 	})
@@ -1010,7 +1009,7 @@ func TestGetKey_NotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GetKey(context.Background(), &pb.GetKeyRequest{
+	_, err := svc.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 		KeyId:   "nonexistent-get-key",
 		Backend: "software",
 	})
@@ -1026,7 +1025,7 @@ func TestListKeys_WithGeneratedKeys(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "list-keys-test",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -1034,7 +1033,7 @@ func TestListKeys_WithGeneratedKeys(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.ListKeys(context.Background(), &pb.ListKeysRequest{
+	resp, err := svc.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{
 		Backend: "software",
 	})
 	require.NoError(t, err)
@@ -1054,7 +1053,7 @@ func TestDeleteKey_SuccessPath(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "delete-key-test",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -1063,7 +1062,7 @@ func TestDeleteKey_SuccessPath(t *testing.T) {
 	require.NoError(t, err)
 	withKeyPolicyStore(t)
 
-	resp, err := svc.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
+	resp, err := svc.DeleteKey(systemCallerCtx(), &pb.DeleteKeyRequest{
 		KeyId:   "delete-key-test",
 		Backend: "software",
 	})
@@ -1075,7 +1074,7 @@ func TestDeleteKey_NotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
+	_, err := svc.DeleteKey(systemCallerCtx(), &pb.DeleteKeyRequest{
 		KeyId:   "nonexistent-del",
 		Backend: "software",
 	})
@@ -1091,7 +1090,7 @@ func TestCanSeal_WithBackendParam(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	resp, err := svc.CanSeal(context.Background(), &pb.CanSealRequest{
+	resp, err := svc.CanSeal(systemCallerCtx(), &pb.CanSealRequest{
 		Backend: "software",
 	})
 	require.NoError(t, err)
@@ -1102,7 +1101,7 @@ func TestCanSeal_WithoutBackendParam(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	resp, err := svc.CanSeal(context.Background(), &pb.CanSealRequest{})
+	resp, err := svc.CanSeal(systemCallerCtx(), &pb.CanSealRequest{})
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 }
@@ -1113,7 +1112,7 @@ func TestSeal_WithRSAKey_SuccessPath(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "seal-rsa-key",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1122,7 +1121,7 @@ func TestSeal_WithRSAKey_SuccessPath(t *testing.T) {
 	require.NoError(t, err)
 
 	plaintext := []byte("sensitive data to seal")
-	sealResp, err := svc.Seal(context.Background(), &pb.SealRequest{
+	sealResp, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "software",
 		Data:    plaintext,
 		KeyId:   "seal-rsa-key",
@@ -1136,7 +1135,7 @@ func TestUnseal_InvalidCiphertext(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unseal-key",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1144,7 +1143,7 @@ func TestUnseal_InvalidCiphertext(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), &pb.UnsealRequest{
+	_, err = svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("invalid-ciphertext-data"),
 		KeyId:      "unseal-key",
@@ -1161,7 +1160,7 @@ func TestSign_RSAKey(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "rsa-sign-test",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1169,7 +1168,7 @@ func TestSign_RSAKey(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.Sign(context.Background(), &pb.SignRequest{
+	resp, err := svc.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "rsa-sign-test",
 		Backend: "software",
 		Data:    []byte("data to sign"),
@@ -1182,7 +1181,7 @@ func TestSign_KeyNotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Sign(context.Background(), &pb.SignRequest{
+	_, err := svc.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "nonexistent-sign-key",
 		Backend: "software",
 		Data:    []byte("data"),
@@ -1227,7 +1226,7 @@ func TestVerify_RSA_InvalidSignature(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "rsa-verify-invalid",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1235,7 +1234,7 @@ func TestVerify_RSA_InvalidSignature(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	verifyResp, err := svc.Verify(context.Background(), &pb.VerifyRequest{
+	verifyResp, err := svc.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "rsa-verify-invalid",
 		Backend:   "software",
 		Signature: []byte("invalid-signature"),
@@ -1252,7 +1251,7 @@ func TestListBackends_DescriptionField(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	resp, err := svc.ListBackends(context.Background(), &pb.ListBackendsRequest{})
+	resp, err := svc.ListBackends(systemCallerCtx(), &pb.ListBackendsRequest{})
 	require.NoError(t, err)
 	require.True(t, resp.Count >= 1)
 
@@ -1269,14 +1268,14 @@ func TestSign_Ed25519Key(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ed25519-sign-test",
 		Backend: "software",
 		KeyType: "ed25519", Algorithm: "ed25519",
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.Sign(context.Background(), &pb.SignRequest{
+	resp, err := svc.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "ed25519-sign-test",
 		Backend: "software",
 		Data:    []byte("data to sign"),
@@ -1292,7 +1291,7 @@ func TestGetImportParameters_RSAKeySuccessPath(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate an exportable RSA key for import parameters
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-params-rsa",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1301,7 +1300,7 @@ func TestGetImportParameters_RSAKeySuccessPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	resp, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "import-params-rsa",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -1317,7 +1316,7 @@ func TestExportKey_SymmetricKeySuccessPath(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "export-sym-key-wrap",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1326,7 +1325,7 @@ func TestExportKey_SymmetricKeySuccessPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	resp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "export-sym-key-wrap",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -1340,7 +1339,7 @@ func TestExportKeyMaterial_SymmetricSuccessPath(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "export-sym-key",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1349,7 +1348,7 @@ func TestExportKeyMaterial_SymmetricSuccessPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{
+	resp, err := svc.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{
 		KeyId:   "export-sym-key",
 		Backend: "software",
 	})
@@ -1363,7 +1362,7 @@ func TestWrapKeyByID_FullPath(t *testing.T) {
 	defer xkms.Reset()
 
 	// Create a wrapping RSA key
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "wrapping-key-byid",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1373,7 +1372,7 @@ func TestWrapKeyByID_FullPath(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create an exportable symmetric key to wrap
-	_, err = svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "target-sym-key-byid",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1382,7 +1381,7 @@ func TestWrapKeyByID_FullPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	resp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "wrapping-key-byid",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "target-sym-key-byid",
@@ -1399,7 +1398,7 @@ func TestUnwrapKeyByID_FullPath(t *testing.T) {
 	defer xkms.Reset()
 
 	// Create an RSA key for wrapping
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unwrap-rsa-key",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1409,7 +1408,7 @@ func TestUnwrapKeyByID_FullPath(t *testing.T) {
 	require.NoError(t, err)
 
 	// Create an exportable symmetric key
-	_, err = svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "source-sym-key",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1419,7 +1418,7 @@ func TestUnwrapKeyByID_FullPath(t *testing.T) {
 	require.NoError(t, err)
 
 	// Wrap it first
-	wrapResp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	wrapResp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "unwrap-rsa-key",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "source-sym-key",
@@ -1431,7 +1430,7 @@ func TestUnwrapKeyByID_FullPath(t *testing.T) {
 	// Unwrap into a new key. A wrap immediately followed by an unwrap of the
 	// same blob is the round trip the import ceremony is built on, so it must
 	// succeed and land a usable key under the target id.
-	_, err = svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapResp.WrappedKey,
 		UnwrappingKeyId:      "unwrap-rsa-key",
 		UnwrappingKeyBackend: "software",
@@ -1443,7 +1442,7 @@ func TestUnwrapKeyByID_FullPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GetKey(context.Background(), &pb.GetKeyRequest{
+	_, err = svc.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 		KeyId:   "imported-sym-key",
 		Backend: "software",
 	})
@@ -1454,7 +1453,7 @@ func TestUnwrapKeyByID_RSATargetType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unwrap-rsa-key2",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1463,7 +1462,7 @@ func TestUnwrapKeyByID_RSATargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "source-sym2",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1472,7 +1471,7 @@ func TestUnwrapKeyByID_RSATargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	wrapResp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	wrapResp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "unwrap-rsa-key2",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "source-sym2",
@@ -1482,7 +1481,7 @@ func TestUnwrapKeyByID_RSATargetType(t *testing.T) {
 	require.NoError(t, err)
 
 	// Try to unwrap as RSA key type (exercises the RSA branch in UnwrapKeyByID)
-	_, err = svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapResp.WrappedKey,
 		UnwrappingKeyId:      "unwrap-rsa-key2",
 		UnwrappingKeyBackend: "software",
@@ -1501,7 +1500,7 @@ func TestUnwrapKeyByID_ECDSATargetType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unwrap-rsa-key3",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1510,7 +1509,7 @@ func TestUnwrapKeyByID_ECDSATargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "source-sym3",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1519,7 +1518,7 @@ func TestUnwrapKeyByID_ECDSATargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	wrapResp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	wrapResp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "unwrap-rsa-key3",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "source-sym3",
@@ -1529,7 +1528,7 @@ func TestUnwrapKeyByID_ECDSATargetType(t *testing.T) {
 	require.NoError(t, err)
 
 	// Exercise the ECDSA branch
-	_, err = svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapResp.WrappedKey,
 		UnwrappingKeyId:      "unwrap-rsa-key3",
 		UnwrappingKeyBackend: "software",
@@ -1546,7 +1545,7 @@ func TestUnwrapKeyByID_Ed25519TargetType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unwrap-rsa-key4",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1555,7 +1554,7 @@ func TestUnwrapKeyByID_Ed25519TargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "source-sym4",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1564,7 +1563,7 @@ func TestUnwrapKeyByID_Ed25519TargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	wrapResp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	wrapResp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "unwrap-rsa-key4",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "source-sym4",
@@ -1574,7 +1573,7 @@ func TestUnwrapKeyByID_Ed25519TargetType(t *testing.T) {
 	require.NoError(t, err)
 
 	// Exercise the Ed25519 branch
-	_, err = svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapResp.WrappedKey,
 		UnwrappingKeyId:      "unwrap-rsa-key4",
 		UnwrappingKeyBackend: "software",
@@ -1590,7 +1589,7 @@ func TestUnwrapKeyByID_AES128TargetType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unwrap-rsa-key5",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1599,7 +1598,7 @@ func TestUnwrapKeyByID_AES128TargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "source-sym5",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1608,7 +1607,7 @@ func TestUnwrapKeyByID_AES128TargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	wrapResp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	wrapResp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "unwrap-rsa-key5",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "source-sym5",
@@ -1619,7 +1618,7 @@ func TestUnwrapKeyByID_AES128TargetType(t *testing.T) {
 
 	// Unwrap as an AES-128 symmetric key — the 128 branch of the target-size
 	// switch must produce a real key, not merely be reached.
-	_, err = svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapResp.WrappedKey,
 		UnwrappingKeyId:      "unwrap-rsa-key5",
 		UnwrappingKeyBackend: "software",
@@ -1631,7 +1630,7 @@ func TestUnwrapKeyByID_AES128TargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GetKey(context.Background(), &pb.GetKeyRequest{
+	_, err = svc.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 		KeyId:   "imported-aes128-key",
 		Backend: "software",
 	})
@@ -1642,7 +1641,7 @@ func TestUnwrapKeyByID_AES192TargetType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unwrap-rsa-key6",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1651,7 +1650,7 @@ func TestUnwrapKeyByID_AES192TargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "source-sym6",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1660,7 +1659,7 @@ func TestUnwrapKeyByID_AES192TargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	wrapResp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	wrapResp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "unwrap-rsa-key6",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "source-sym6",
@@ -1670,7 +1669,7 @@ func TestUnwrapKeyByID_AES192TargetType(t *testing.T) {
 	require.NoError(t, err)
 
 	// The 192 branch of the target-size switch must produce a real key.
-	_, err = svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapResp.WrappedKey,
 		UnwrappingKeyId:      "unwrap-rsa-key6",
 		UnwrappingKeyBackend: "software",
@@ -1682,7 +1681,7 @@ func TestUnwrapKeyByID_AES192TargetType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GetKey(context.Background(), &pb.GetKeyRequest{
+	_, err = svc.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 		KeyId:   "imported-aes192-key",
 		Backend: "software",
 	})
@@ -1693,7 +1692,7 @@ func TestUnwrapKeyByID_InvalidTargetKeyType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unwrap-rsa-key7",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1702,7 +1701,7 @@ func TestUnwrapKeyByID_InvalidTargetKeyType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "source-sym7",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1711,7 +1710,7 @@ func TestUnwrapKeyByID_InvalidTargetKeyType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	wrapResp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	wrapResp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "unwrap-rsa-key7",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "source-sym7",
@@ -1721,7 +1720,7 @@ func TestUnwrapKeyByID_InvalidTargetKeyType(t *testing.T) {
 	require.NoError(t, err)
 
 	// Unsupported key type - exercises the unwrap flow
-	_, err = svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapResp.WrappedKey,
 		UnwrappingKeyId:      "unwrap-rsa-key7",
 		UnwrappingKeyBackend: "software",
@@ -1737,7 +1736,7 @@ func TestUnwrapKeyByID_InvalidSymmetricKeySize(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unwrap-rsa-key8",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1746,7 +1745,7 @@ func TestUnwrapKeyByID_InvalidSymmetricKeySize(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "source-sym8",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1755,7 +1754,7 @@ func TestUnwrapKeyByID_InvalidSymmetricKeySize(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	wrapResp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	wrapResp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "unwrap-rsa-key8",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "source-sym8",
@@ -1765,7 +1764,7 @@ func TestUnwrapKeyByID_InvalidSymmetricKeySize(t *testing.T) {
 	require.NoError(t, err)
 
 	// Invalid key size for symmetric - exercises the unwrap flow
-	_, err = svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapResp.WrappedKey,
 		UnwrappingKeyId:      "unwrap-rsa-key8",
 		UnwrappingKeyBackend: "software",
@@ -1782,7 +1781,7 @@ func TestUnwrapKeyByID_NoKeyTypeWithNoKeySize(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unwrap-rsa-key9",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1791,7 +1790,7 @@ func TestUnwrapKeyByID_NoKeyTypeWithNoKeySize(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "source-sym9",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1800,7 +1799,7 @@ func TestUnwrapKeyByID_NoKeyTypeWithNoKeySize(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	wrapResp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	wrapResp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "unwrap-rsa-key9",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "source-sym9",
@@ -1810,7 +1809,7 @@ func TestUnwrapKeyByID_NoKeyTypeWithNoKeySize(t *testing.T) {
 	require.NoError(t, err)
 
 	// No key type and no key size - exercises the unwrap flow
-	_, err = svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapResp.WrappedKey,
 		UnwrappingKeyId:      "unwrap-rsa-key9",
 		UnwrappingKeyBackend: "software",
@@ -1825,7 +1824,7 @@ func TestUnwrapKeyByID_InvalidECDSACurve(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unwrap-rsa-key10",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -1834,7 +1833,7 @@ func TestUnwrapKeyByID_InvalidECDSACurve(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err = svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "source-sym10",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1843,7 +1842,7 @@ func TestUnwrapKeyByID_InvalidECDSACurve(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	wrapResp, err := svc.WrapKeyByID(context.Background(), &pb.WrapKeyByIDRequest{
+	wrapResp, err := svc.WrapKeyByID(systemCallerCtx(), &pb.WrapKeyByIDRequest{
 		WrappingKeyId:      "unwrap-rsa-key10",
 		WrappingKeyBackend: "software",
 		TargetKeyId:        "source-sym10",
@@ -1853,7 +1852,7 @@ func TestUnwrapKeyByID_InvalidECDSACurve(t *testing.T) {
 	require.NoError(t, err)
 
 	// Invalid curve for ECDSA target - exercises the unwrap flow
-	_, err = svc.UnwrapKeyByID(context.Background(), &pb.UnwrapKeyByIDRequest{
+	_, err = svc.UnwrapKeyByID(systemCallerCtx(), &pb.UnwrapKeyByIDRequest{
 		WrappedKey:           wrapResp.WrappedKey,
 		UnwrappingKeyId:      "unwrap-rsa-key10",
 		UnwrappingKeyBackend: "software",
@@ -1871,7 +1870,7 @@ func TestCopyKey_SuccessPath(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate an exportable symmetric key (small enough for RSA wrapping)
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "copy-source-key",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1880,7 +1879,7 @@ func TestCopyKey_SuccessPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.CopyKey(context.Background(), &pb.CopyKeyRequest{
+	resp, err := svc.CopyKey(systemCallerCtx(), &pb.CopyKeyRequest{
 		SourceBackend:     "software",
 		SourceKeyId:       "copy-source-key",
 		DestBackend:       "software",
@@ -1897,7 +1896,7 @@ func TestImportKey_SymmetricWithSoftwareBackend(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate an exportable symmetric key, export it, then import it back
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-sym-src",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1906,14 +1905,14 @@ func TestImportKey_SymmetricWithSoftwareBackend(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	exportResp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exportResp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "import-sym-src",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
 	})
 	require.NoError(t, err)
 
-	importResp, err := svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	importResp, err := svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:       "import-sym-dst",
 		Backend:     "software",
 		WrappedKey:  exportResp.WrappedKey,
@@ -1932,7 +1931,7 @@ func TestGetImportParameters_ECDSAKeyType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-params-ecdsa",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -1941,7 +1940,7 @@ func TestGetImportParameters_ECDSAKeyType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	resp, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "import-params-ecdsa",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -1956,7 +1955,7 @@ func TestGetImportParameters_Ed25519KeyType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-params-ed25519",
 		Backend: "software",
 		KeyType: "ed25519", Algorithm: "ed25519",
@@ -1964,7 +1963,7 @@ func TestGetImportParameters_Ed25519KeyType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	resp, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "import-params-ed25519",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -1978,7 +1977,7 @@ func TestGetImportParameters_SymmetricKeyType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-params-sym",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -1987,7 +1986,7 @@ func TestGetImportParameters_SymmetricKeyType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	resp, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "import-params-sym",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -2002,7 +2001,7 @@ func TestGetImportParameters_SymmetricAES128(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-params-sym128",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -2011,7 +2010,7 @@ func TestGetImportParameters_SymmetricAES128(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	resp, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "import-params-sym128",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -2026,7 +2025,7 @@ func TestGetImportParameters_SymmetricAES192(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-params-sym192",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -2035,7 +2034,7 @@ func TestGetImportParameters_SymmetricAES192(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	resp, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "import-params-sym192",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -2050,7 +2049,7 @@ func TestGetImportParameters_UnsupportedKeyType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-params-dummy",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -2059,7 +2058,7 @@ func TestGetImportParameters_UnsupportedKeyType(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	_, err = svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "import-params-dummy",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -2075,7 +2074,7 @@ func TestGetImportParameters_InvalidSymmetricKeySize(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-params-sym-bad",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -2084,7 +2083,7 @@ func TestGetImportParameters_InvalidSymmetricKeySize(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	_, err = svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "import-params-sym-bad",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -2101,7 +2100,7 @@ func TestGetImportParameters_ECDSAInvalidCurve(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-params-ecdsa-bad",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -2110,7 +2109,7 @@ func TestGetImportParameters_ECDSAInvalidCurve(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	_, err = svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "import-params-ecdsa-bad",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -2130,7 +2129,7 @@ func TestImportKey_ECDSATypeBranch(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate exportable ECDSA, export, re-import
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-ecdsa-src",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -2139,7 +2138,7 @@ func TestImportKey_ECDSATypeBranch(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	exportResp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exportResp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "import-ecdsa-src",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -2147,7 +2146,7 @@ func TestImportKey_ECDSATypeBranch(t *testing.T) {
 	require.NoError(t, err)
 
 	// Import as ECDSA type to exercise the ECDSA branch
-	_, err = svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:       "import-ecdsa-dst",
 		Backend:     "software",
 		WrappedKey:  exportResp.WrappedKey,
@@ -2164,7 +2163,7 @@ func TestImportKey_Ed25519TypeBranch(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-ed-src",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -2173,14 +2172,14 @@ func TestImportKey_Ed25519TypeBranch(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	exportResp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exportResp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "import-ed-src",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
 	})
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:       "import-ed-dst",
 		Backend:     "software",
 		WrappedKey:  exportResp.WrappedKey,
@@ -2195,7 +2194,7 @@ func TestImportKey_UnsupportedTypeBranch(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-unsup-src",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -2204,14 +2203,14 @@ func TestImportKey_UnsupportedTypeBranch(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	exportResp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exportResp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "import-unsup-src",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
 	})
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:       "import-unsup-dst",
 		Backend:     "software",
 		WrappedKey:  exportResp.WrappedKey,
@@ -2229,7 +2228,7 @@ func TestImportKey_AESInvalidKeySizeWithBackend(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-aes-bad-src",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -2238,14 +2237,14 @@ func TestImportKey_AESInvalidKeySizeWithBackend(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	exportResp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exportResp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "import-aes-bad-src",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
 	})
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:       "import-aes-bad-dst",
 		Backend:     "software",
 		WrappedKey:  exportResp.WrappedKey,
@@ -2264,7 +2263,7 @@ func TestImportKey_ECDSAInvalidCurveWithBackend(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-ecdsa-bad-src",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -2273,14 +2272,14 @@ func TestImportKey_ECDSAInvalidCurveWithBackend(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	exportResp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exportResp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "import-ecdsa-bad-src",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
 	})
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:       "import-ecdsa-bad-dst",
 		Backend:     "software",
 		WrappedKey:  exportResp.WrappedKey,
@@ -2302,7 +2301,7 @@ func TestGetTLSCertificate_SuccessPath(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate an RSA key
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "tls-cert-key",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -2312,7 +2311,7 @@ func TestGetTLSCertificate_SuccessPath(t *testing.T) {
 
 	// Create a self-signed cert for this key
 	certPEM := testCertPEM(t)
-	_, err = svc.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err = svc.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "tls-cert-key",
 		CertPem: certPEM,
 	})
@@ -2320,7 +2319,7 @@ func TestGetTLSCertificate_SuccessPath(t *testing.T) {
 
 	// Try to get TLS certificate. The software backend may need the cert
 	// and key to match, but even if it fails, it exercises the code path.
-	resp, err := svc.GetTLSCertificate(context.Background(), &pb.GetTLSCertificateRequest{
+	resp, err := svc.GetTLSCertificate(systemCallerCtx(), &pb.GetTLSCertificateRequest{
 		KeyId:   "tls-cert-key",
 		Backend: "software",
 	})
@@ -2336,7 +2335,7 @@ func TestDecrypt_ECDSAKey_NoDecrypter(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ecdsa-decrypt-key",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -2344,7 +2343,7 @@ func TestDecrypt_ECDSAKey_NoDecrypter(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.Decrypt(context.Background(), &pb.DecryptRequest{
+	_, err = svc.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 		KeyId:      "ecdsa-decrypt-key",
 		Backend:    "software",
 		Ciphertext: []byte("some-ciphertext"),
@@ -2361,7 +2360,7 @@ func TestCopyKey_NonExportableKey(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "copy-noexport",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -2369,7 +2368,7 @@ func TestCopyKey_NonExportableKey(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.CopyKey(context.Background(), &pb.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCallerCtx(), &pb.CopyKeyRequest{
 		SourceBackend:     "software",
 		SourceKeyId:       "copy-noexport",
 		DestBackend:       "software",
@@ -2385,7 +2384,7 @@ func TestGenerateKey_InvalidCurve(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "gen-bad-curve",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -2401,7 +2400,7 @@ func TestGenerateKey_UnsupportedKeyType(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "gen-unsupported",
 		Backend: "software",
 		KeyType: "chacha20", Algorithm: "chacha20",
@@ -2416,7 +2415,7 @@ func TestGenerateKey_InvalidSymmetricSize(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "gen-bad-sym-size",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -2432,7 +2431,7 @@ func TestGenerateKey_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "gen-no-backend",
 		Backend: "nonexistent",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -2449,7 +2448,7 @@ func TestSign_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Sign(context.Background(), &pb.SignRequest{
+	_, err := svc.Sign(systemCallerCtx(), &pb.SignRequest{
 		KeyId:   "key",
 		Backend: "nonexistent",
 		Data:    []byte("data"),
@@ -2464,7 +2463,7 @@ func TestVerify_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Verify(context.Background(), &pb.VerifyRequest{
+	_, err := svc.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "key",
 		Backend:   "nonexistent",
 		Signature: []byte("sig"),
@@ -2479,7 +2478,7 @@ func TestVerify_KeyNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Verify(context.Background(), &pb.VerifyRequest{
+	_, err := svc.Verify(systemCallerCtx(), &pb.VerifyRequest{
 		KeyId:     "nonexistent-verify",
 		Backend:   "software",
 		Signature: []byte("sig"),
@@ -2496,7 +2495,7 @@ func TestEncrypt_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Encrypt(context.Background(), &pb.EncryptRequest{
+	_, err := svc.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 		KeyId:     "key",
 		Backend:   "nonexistent",
 		Plaintext: []byte("data"),
@@ -2511,7 +2510,7 @@ func TestDecrypt_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Decrypt(context.Background(), &pb.DecryptRequest{
+	_, err := svc.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 		KeyId:      "key",
 		Backend:    "nonexistent",
 		Ciphertext: []byte("data"),
@@ -2528,7 +2527,7 @@ func TestEncryptAsym_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+	_, err := svc.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 		KeyId:     "key",
 		Backend:   "nonexistent",
 		Plaintext: []byte("data"),
@@ -2543,7 +2542,7 @@ func TestEncryptAsym_KeyNotFoundError(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+	_, err := svc.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 		KeyId:     "nonexistent",
 		Backend:   "software",
 		Plaintext: []byte("data"),
@@ -2560,7 +2559,7 @@ func TestWrapKey_InvalidPublicKey(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.WrapKey(context.Background(), &pb.WrapKeyRequest{
+	_, err := svc.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 		KeyMaterial:       []byte("key-material"),
 		WrappingPublicKey: []byte("invalid-public-key"),
 		Algorithm:         "RSAES_OAEP_SHA_256",
@@ -2580,7 +2579,7 @@ func TestWrapKey_BackendRequired(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.WrapKey(context.Background(), &pb.WrapKeyRequest{
+	_, err := svc.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 		KeyMaterial:       []byte("key-material"),
 		WrappingPublicKey: []byte("invalid-public-key"),
 		Algorithm:         "RSAES_OAEP_SHA_256",
@@ -2596,7 +2595,7 @@ func TestUnwrapKey_InvalidPublicKey(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.UnwrapKey(context.Background(), &pb.UnwrapKeyRequest{
+	_, err := svc.UnwrapKey(systemCallerCtx(), &pb.UnwrapKeyRequest{
 		WrappedKey:        []byte("data"),
 		Algorithm:         "RSAES_OAEP_SHA_256",
 		WrappingPublicKey: []byte("invalid-pubkey"),
@@ -2613,7 +2612,7 @@ func TestExportKey_KeyNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	_, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "nonexistent",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -2630,7 +2629,7 @@ func TestSeal_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Seal(context.Background(), &pb.SealRequest{
+	_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "nonexistent",
 		Data:    []byte("data"),
 	})
@@ -2641,7 +2640,7 @@ func TestUnseal_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.Unseal(context.Background(), &pb.UnsealRequest{
+	_, err := svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{
 		Backend:    "nonexistent",
 		Ciphertext: []byte("data"),
 	})
@@ -2654,7 +2653,7 @@ func TestDeriveKey_MissingInputKeyMaterial(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+	_, err := svc.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 		Algorithm: "hkdf",
 	})
 	require.Error(t, err)
@@ -2667,7 +2666,7 @@ func TestDeriveKey_UnsupportedAlgorithm(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+	_, err := svc.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 		Algorithm:        "unsupported-kdf",
 		InputKeyMaterial: []byte("input"),
 	})
@@ -2684,7 +2683,7 @@ func TestFindKeyAttributes_EmptyKeyList(t *testing.T) {
 	defer xkms.Reset()
 
 	// GetKey with nonexistent key exercises findKeyAttributes
-	_, err := svc.GetKey(context.Background(), &pb.GetKeyRequest{
+	_, err := svc.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 		KeyId:   "no-such-key",
 		Backend: "software",
 	})
@@ -2701,7 +2700,7 @@ func TestWrapKey_SuccessPath(t *testing.T) {
 	defer xkms.Reset()
 
 	// Generate an RSA key for wrapping
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "wrap-rsa-key",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -2711,7 +2710,7 @@ func TestWrapKey_SuccessPath(t *testing.T) {
 	require.NoError(t, err)
 
 	// Get import parameters to get the wrapping public key
-	importParams, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	importParams, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "wrap-rsa-key",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -2721,7 +2720,7 @@ func TestWrapKey_SuccessPath(t *testing.T) {
 	require.NoError(t, err)
 
 	// Wrap some key material
-	resp, err := svc.WrapKey(context.Background(), &pb.WrapKeyRequest{
+	resp, err := svc.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 		KeyMaterial:       []byte("0123456789abcdef"), // 16 bytes AES key
 		WrappingPublicKey: importParams.WrappingPublicKey,
 		Algorithm:         "RSAES_OAEP_SHA_256",
@@ -2738,7 +2737,7 @@ func TestUnwrapKey_SuccessPath(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "unwrap-rsa-key-full",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -2748,7 +2747,7 @@ func TestUnwrapKey_SuccessPath(t *testing.T) {
 	require.NoError(t, err)
 
 	// Get import parameters
-	importParams, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	importParams, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "unwrap-rsa-key-full",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -2758,7 +2757,7 @@ func TestUnwrapKey_SuccessPath(t *testing.T) {
 	require.NoError(t, err)
 
 	// Wrap key material
-	wrapResp, err := svc.WrapKey(context.Background(), &pb.WrapKeyRequest{
+	wrapResp, err := svc.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 		KeyMaterial:       []byte("0123456789abcdef"),
 		WrappingPublicKey: importParams.WrappingPublicKey,
 		Algorithm:         "RSAES_OAEP_SHA_256",
@@ -2768,7 +2767,7 @@ func TestUnwrapKey_SuccessPath(t *testing.T) {
 	require.NoError(t, err)
 
 	// Unwrap it back
-	unwrapResp, err := svc.UnwrapKey(context.Background(), &pb.UnwrapKeyRequest{
+	unwrapResp, err := svc.UnwrapKey(systemCallerCtx(), &pb.UnwrapKeyRequest{
 		WrappedKey:        wrapResp.WrappedKey,
 		Algorithm:         "RSAES_OAEP_SHA_256",
 		WrappingPublicKey: importParams.WrappingPublicKey,
@@ -2789,7 +2788,7 @@ func TestGetBackendInfo_Success(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	resp, err := svc.GetBackendInfo(context.Background(), &pb.GetBackendInfoRequest{
+	resp, err := svc.GetBackendInfo(systemCallerCtx(), &pb.GetBackendInfoRequest{
 		Name: "software",
 	})
 	require.NoError(t, err)
@@ -2801,7 +2800,7 @@ func TestGetBackendInfo_NotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GetBackendInfo(context.Background(), &pb.GetBackendInfoRequest{
+	_, err := svc.GetBackendInfo(systemCallerCtx(), &pb.GetBackendInfoRequest{
 		Name: "nonexistent",
 	})
 	require.Error(t, err)
@@ -2816,7 +2815,7 @@ func TestDeleteKey_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.DeleteKey(context.Background(), &pb.DeleteKeyRequest{
+	_, err := svc.DeleteKey(systemCallerCtx(), &pb.DeleteKeyRequest{
 		KeyId:   "key",
 		Backend: "nonexistent",
 	})
@@ -2832,7 +2831,7 @@ func TestRotateKey_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.RotateKey(context.Background(), &pb.RotateKeyRequest{
+	_, err := svc.RotateKey(systemCallerCtx(), &pb.RotateKeyRequest{
 		KeyId:   "key",
 		Backend: "nonexistent",
 	})
@@ -2848,7 +2847,7 @@ func TestListKeys_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.ListKeys(context.Background(), &pb.ListKeysRequest{
+	_, err := svc.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{
 		Backend: "nonexistent",
 	})
 	require.Error(t, err)
@@ -2863,7 +2862,7 @@ func TestGetKey_BackendNotFound(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GetKey(context.Background(), &pb.GetKeyRequest{
+	_, err := svc.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 		KeyId:   "key",
 		Backend: "nonexistent",
 	})
@@ -2883,7 +2882,7 @@ func TestSaveCert_ServiceNotInitialized(t *testing.T) {
 	svc := NewService(nil, nil, nil)
 
 	certPEM := testCertPEM(t)
-	_, err := svc.SaveCert(context.Background(), &pb.SaveCertRequest{
+	_, err := svc.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{
 		KeyId:   "key",
 		CertPem: certPEM,
 	})
@@ -2898,7 +2897,7 @@ func TestGetCert_ServiceNotInitialized(t *testing.T) {
 	xkms.Reset()
 	svc := NewService(nil, nil, nil)
 
-	_, err := svc.GetCert(context.Background(), &pb.GetCertRequest{
+	_, err := svc.GetCert(systemCallerCtx(), &pb.GetCertRequest{
 		KeyId: "key",
 	})
 	require.Error(t, err)
@@ -2911,7 +2910,7 @@ func TestDeleteCert_ServiceNotInitialized(t *testing.T) {
 	xkms.Reset()
 	svc := NewService(nil, nil, nil)
 
-	_, err := svc.DeleteCert(context.Background(), &pb.DeleteCertRequest{
+	_, err := svc.DeleteCert(systemCallerCtx(), &pb.DeleteCertRequest{
 		KeyId: "key",
 	})
 	require.Error(t, err)
@@ -2924,7 +2923,7 @@ func TestListCerts_ServiceNotInitialized(t *testing.T) {
 	xkms.Reset()
 	svc := NewService(nil, nil, nil)
 
-	_, err := svc.ListCerts(context.Background(), &pb.ListCertsRequest{})
+	_, err := svc.ListCerts(systemCallerCtx(), &pb.ListCertsRequest{})
 	require.Error(t, err)
 	st, ok := status.FromError(err)
 	require.True(t, ok)
@@ -2935,7 +2934,7 @@ func TestCertExists_ServiceNotInitialized(t *testing.T) {
 	xkms.Reset()
 	svc := NewService(nil, nil, nil)
 
-	_, err := svc.CertExists(context.Background(), &pb.CertExistsRequest{
+	_, err := svc.CertExists(systemCallerCtx(), &pb.CertExistsRequest{
 		KeyId: "key",
 	})
 	require.Error(t, err)
@@ -2949,7 +2948,7 @@ func TestSaveCertChain_ServiceNotInitialized(t *testing.T) {
 	svc := NewService(nil, nil, nil)
 
 	certPEM := testCertPEM(t)
-	_, err := svc.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{
+	_, err := svc.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{
 		KeyId:        "key",
 		CertChainPem: []string{certPEM},
 	})
@@ -2963,7 +2962,7 @@ func TestGetCertChain_ServiceNotInitialized(t *testing.T) {
 	xkms.Reset()
 	svc := NewService(nil, nil, nil)
 
-	_, err := svc.GetCertChain(context.Background(), &pb.GetCertChainRequest{
+	_, err := svc.GetCertChain(systemCallerCtx(), &pb.GetCertChainRequest{
 		KeyId: "key",
 	})
 	require.Error(t, err)
@@ -2986,7 +2985,7 @@ func TestWrapKey_NoBackendsAvailable(t *testing.T) {
 	// test — no backends configured — rather than for a missing field. An
 	// unresolvable backend is NotFound: the caller named something that does
 	// not exist, which is not a server fault.
-	_, err = svc.WrapKey(context.Background(), &pb.WrapKeyRequest{
+	_, err = svc.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 		KeyMaterial:       []byte("data"),
 		WrappingPublicKey: pubKeyDER,
 		Algorithm:         "RSAES_OAEP_SHA_256",
@@ -3011,7 +3010,7 @@ func TestUnwrapKey_NoBackendsAvailable(t *testing.T) {
 	// test — no backends configured — rather than for a missing field. An
 	// unresolvable backend is NotFound: the caller named something that does
 	// not exist, which is not a server fault.
-	_, err = svc.UnwrapKey(context.Background(), &pb.UnwrapKeyRequest{
+	_, err = svc.UnwrapKey(systemCallerCtx(), &pb.UnwrapKeyRequest{
 		WrappedKey:        []byte("data"),
 		Algorithm:         "RSAES_OAEP_SHA_256",
 		WrappingPublicKey: pubKeyDER,
@@ -3027,7 +3026,7 @@ func TestListBackends_NoBackendsAvailable(t *testing.T) {
 	xkms.Reset()
 	svc := NewService(nil, nil, nil)
 
-	resp, err := svc.ListBackends(context.Background(), &pb.ListBackendsRequest{})
+	resp, err := svc.ListBackends(systemCallerCtx(), &pb.ListBackendsRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, int32(0), resp.Count)
 }
@@ -3036,7 +3035,7 @@ func TestSeal_NoBackendsAvailable(t *testing.T) {
 	xkms.Reset()
 	svc := NewService(nil, nil, nil)
 
-	_, err := svc.Seal(context.Background(), &pb.SealRequest{
+	_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{
 		Backend: "software",
 		Data:    []byte("data"),
 	})
@@ -3047,7 +3046,7 @@ func TestUnseal_NoBackendsAvailable(t *testing.T) {
 	xkms.Reset()
 	svc := NewService(nil, nil, nil)
 
-	_, err := svc.Unseal(context.Background(), &pb.UnsealRequest{
+	_, err := svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("data"),
 	})
@@ -3105,7 +3104,7 @@ func TestEncrypt_WithAsymmetricKey(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "rsa-for-sym-encrypt",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -3113,7 +3112,7 @@ func TestEncrypt_WithAsymmetricKey(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := svc.Encrypt(context.Background(), &pb.EncryptRequest{
+	resp, err := svc.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 		KeyId:     "rsa-for-sym-encrypt",
 		Backend:   "software",
 		Plaintext: []byte("data"),
@@ -3141,7 +3140,7 @@ func TestDecrypt_SymmetricKey(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "aes-for-decrypt",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -3151,7 +3150,7 @@ func TestDecrypt_SymmetricKey(t *testing.T) {
 	require.NoError(t, err)
 
 	// Encrypt first
-	encResp, err := svc.Encrypt(context.Background(), &pb.EncryptRequest{
+	encResp, err := svc.Encrypt(systemCallerCtx(), &pb.EncryptRequest{
 		KeyId:     "aes-for-decrypt",
 		Backend:   "software",
 		Plaintext: []byte("hello symmetric world"),
@@ -3163,7 +3162,7 @@ func TestDecrypt_SymmetricKey(t *testing.T) {
 	// produces a types.GCMNonceModeRandom ciphertext (pkg/crypto/aead.
 	// NewGCMForFreshEncrypt), and Decrypt needs that mode to reconstruct
 	// the matching AEAD (go-xkms#23).
-	decResp, err := svc.Decrypt(context.Background(), &pb.DecryptRequest{
+	decResp, err := svc.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 		KeyId:        "aes-for-decrypt",
 		Backend:      "software",
 		Ciphertext:   encResp.Ciphertext,
@@ -3181,7 +3180,7 @@ func TestDecrypt_SymmetricKeyInvalidCiphertext(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "aes-for-decrypt-bad",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -3189,7 +3188,7 @@ func TestDecrypt_SymmetricKeyInvalidCiphertext(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.Decrypt(context.Background(), &pb.DecryptRequest{
+	_, err = svc.Decrypt(systemCallerCtx(), &pb.DecryptRequest{
 		KeyId:      "aes-for-decrypt-bad",
 		Backend:    "software",
 		Ciphertext: []byte("invalid-ciphertext"),
@@ -3214,7 +3213,7 @@ func TestExportKey_NonExportableKey(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "non-export-key",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -3222,7 +3221,7 @@ func TestExportKey_NonExportableKey(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	_, err = svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "non-export-key",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -3236,7 +3235,7 @@ func TestExportKeyMaterial_NonSymmetricKey(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ecdsa-export-mat",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -3245,7 +3244,7 @@ func TestExportKeyMaterial_NonSymmetricKey(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, err = svc.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{
+	_, err = svc.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{
 		KeyId:   "ecdsa-export-mat",
 		Backend: "software",
 	})
@@ -3266,7 +3265,7 @@ func TestWrapKey_WrappingFailure(t *testing.T) {
 
 	// Wrapping with a standalone public key succeeds since RSA-OAEP
 	// only needs the public key, not an import token for wrapping.
-	resp, err := svc.WrapKey(context.Background(), &pb.WrapKeyRequest{
+	resp, err := svc.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 		KeyMaterial:       []byte("0123456789abcdef"),
 		WrappingPublicKey: pubKeyDER,
 		Algorithm:         "RSAES_OAEP_SHA_256",
@@ -3282,7 +3281,7 @@ func TestGetBackendInfo_EmptyName(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GetBackendInfo(context.Background(), &pb.GetBackendInfoRequest{})
+	_, err := svc.GetBackendInfo(systemCallerCtx(), &pb.GetBackendInfoRequest{})
 	require.Error(t, err)
 	st, ok := status.FromError(err)
 	require.True(t, ok)
@@ -3293,7 +3292,7 @@ func TestHealth_Success(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	resp, err := svc.Health(context.Background(), &pb.HealthRequest{})
+	resp, err := svc.Health(systemCallerCtx(), &pb.HealthRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, "healthy", resp.Status)
 	assert.NotEmpty(t, resp.Version)
@@ -3306,7 +3305,7 @@ func TestImportKey_RSATypeBranch(t *testing.T) {
 	defer xkms.Reset()
 
 	// Export a symmetric key, then try to import it as RSA
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-rsa-branch-src",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -3315,7 +3314,7 @@ func TestImportKey_RSATypeBranch(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	exportResp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exportResp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "import-rsa-branch-src",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -3323,7 +3322,7 @@ func TestImportKey_RSATypeBranch(t *testing.T) {
 	require.NoError(t, err)
 
 	// Import as RSA - exercises the RSA branch (will fail on import since material is sym)
-	_, err = svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:       "import-rsa-branch-dst",
 		Backend:     "software",
 		WrappedKey:  exportResp.WrappedKey,
@@ -3342,7 +3341,7 @@ func TestImportKey_AES128BranchWithExport(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-aes128-src",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -3351,14 +3350,14 @@ func TestImportKey_AES128BranchWithExport(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	exportResp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exportResp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "import-aes128-src",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
 	})
 	require.NoError(t, err)
 
-	importResp, err := svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	importResp, err := svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:       "import-aes128-dst",
 		Backend:     "software",
 		WrappedKey:  exportResp.WrappedKey,
@@ -3375,7 +3374,7 @@ func TestImportKey_AES192BranchWithExport(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "import-aes192-src",
 		Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric",
@@ -3384,14 +3383,14 @@ func TestImportKey_AES192BranchWithExport(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	exportResp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exportResp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId:             "import-aes192-src",
 		Backend:           "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
 	})
 	require.NoError(t, err)
 
-	importResp, err := svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	importResp, err := svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId:       "import-aes192-dst",
 		Backend:     "software",
 		WrappedKey:  exportResp.WrappedKey,
@@ -3411,18 +3410,18 @@ func TestImportKey_ECDSAInvalidCurveWithRealBackend(t *testing.T) {
 	defer xkms.Reset()
 
 	// Export sym key
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId: "imp-ecdsa-curve-src", Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric", KeySize: 256, Exportable: true,
 	})
 	require.NoError(t, err)
-	exp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId: "imp-ecdsa-curve-src", Backend: "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
 	})
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId: "imp-ecdsa-curve-dst", Backend: "software",
 		WrappedKey: exp.WrappedKey, Algorithm: exp.Algorithm,
 		KeyType: "ecdsa", Curve: "INVALID",
@@ -3438,18 +3437,18 @@ func TestImportKey_AESInvalidSizeWithRealBackend(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId: "imp-aes-bad-src", Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric", KeySize: 256, Exportable: true,
 	})
 	require.NoError(t, err)
-	exp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId: "imp-aes-bad-src", Backend: "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
 	})
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId: "imp-aes-bad-dst", Backend: "software",
 		WrappedKey: exp.WrappedKey, Algorithm: exp.Algorithm,
 		KeyType: "symmetric", KeySize: 512,
@@ -3465,18 +3464,18 @@ func TestImportKey_UnsupportedTypeWithRealBackend(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId: "imp-unsup-src", Backend: "software",
 		KeyType: "symmetric", Algorithm: "symmetric", KeySize: 256, Exportable: true,
 	})
 	require.NoError(t, err)
-	exp, err := svc.ExportKey(context.Background(), &pb.ExportKeyRequest{
+	exp, err := svc.ExportKey(systemCallerCtx(), &pb.ExportKeyRequest{
 		KeyId: "imp-unsup-src", Backend: "software",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
 	})
 	require.NoError(t, err)
 
-	_, err = svc.ImportKey(context.Background(), &pb.ImportKeyRequest{
+	_, err = svc.ImportKey(systemCallerCtx(), &pb.ImportKeyRequest{
 		KeyId: "imp-unsup-dst", Backend: "software",
 		WrappedKey: exp.WrappedKey, Algorithm: exp.Algorithm,
 		KeyType:     "chacha20",
@@ -3496,7 +3495,7 @@ func TestDeriveKeyECDH_InvalidPeerKey(t *testing.T) {
 	svc := setupServiceTest(t)
 	defer xkms.Reset()
 
-	_, err := svc.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "ecdsa-ecdh-bad-peer",
 		Backend: "software",
 		KeyType: "ecdsa", Algorithm: "ecdsa",
@@ -3505,7 +3504,7 @@ func TestDeriveKeyECDH_InvalidPeerKey(t *testing.T) {
 	require.NoError(t, err)
 
 	// Try ECDH with invalid peer key data
-	_, err = svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+	_, err = svc.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 		KeyId:         "ecdsa-ecdh-bad-peer",
 		Backend:       "software",
 		PeerPublicKey: []byte("invalid-peer-key-data"),

@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -27,7 +26,7 @@ import (
 
 func TestScheduleKeyDeletionKeepsTheKey(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	rec, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", 0)
 	require.NoError(t, err)
@@ -43,7 +42,7 @@ func TestScheduleKeyDeletionKeepsTheKey(t *testing.T) {
 
 func TestCancelKeyDeletion(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.CancelKeyDeletionFor(ctx, "software", "signer")
 	assert.ErrorIs(t, err, keypolicy.ErrNotPendingDeletion)
@@ -58,7 +57,7 @@ func TestCancelKeyDeletion(t *testing.T) {
 
 func TestUpdateKeyStatusRefusesPendingDeletion(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", 0)
 	require.NoError(t, err)
@@ -70,7 +69,7 @@ func TestUpdateKeyStatusRefusesPendingDeletion(t *testing.T) {
 
 func TestPurgeDueKeys(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", keypolicy.MinDeletionWindow)
 	require.NoError(t, err)

@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -31,7 +30,7 @@ import (
 // deletion date in KeyMetadata, still refuses its use, and a cancel through
 // it restores the key enabled.
 func TestKeyState_SurvivesAPolicyStoreRestart(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	daos := testutil.NewMemoryDAOFactory()
 	svc := setupDeriveService(t)
 	before, err := keypolicy.NewStore(daos)

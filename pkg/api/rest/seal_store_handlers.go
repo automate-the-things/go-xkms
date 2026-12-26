@@ -266,6 +266,9 @@ var platformStoreErrorResponses = []struct {
 // the platform-store service. Anything unclassified is a 500 carrying
 // fallback, never the error's own text.
 func platformStoreWriteServiceError(w http.ResponseWriter, err error, fallback string) {
+	if writeUnauthenticated(w, err) {
+		return
+	}
 	if errors.Is(err, qrdbsdk.ErrTenantMissing) {
 		platformStoreWriteJSONError(w, err.Error(), http.StatusNotFound)
 		return

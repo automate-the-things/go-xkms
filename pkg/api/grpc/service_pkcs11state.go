@@ -34,6 +34,9 @@ import (
 // gRPC status: a fault in the request (xkms.IsPKCS11StateRequestError, which
 // includes naming another tenant) is InvalidArgument, anything else Internal.
 func mapPKCS11StateError(err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if xkms.IsPKCS11StateRequestError(err) {
 		return status.Error(codes.InvalidArgument, err.Error())
 	}

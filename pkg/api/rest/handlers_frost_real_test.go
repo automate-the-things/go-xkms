@@ -155,7 +155,7 @@ func frostRequest(t *testing.T, method, target string, body interface{}) *http.R
 	} else {
 		rdr = bytes.NewReader(nil)
 	}
-	return httptest.NewRequest(method, target, rdr)
+	return systemCallerRequest(method, target, rdr)
 }
 
 // withURLParam attaches a chi route param to the request context.
@@ -199,7 +199,7 @@ func TestFrostHandlers_NotConfigured(t *testing.T) {
 	ctx := newTestHandlerContext()
 
 	w := httptest.NewRecorder()
-	ctx.FrostListKeysHandler(w, httptest.NewRequest(http.MethodGet, "/frost/keys", nil))
+	ctx.FrostListKeysHandler(w, systemCallerRequest(http.MethodGet, "/frost/keys", nil))
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
@@ -207,7 +207,7 @@ func TestFrostHandlers_NotConfigured(t *testing.T) {
 func TestFrostGenerateKeyHandler_Validation(t *testing.T) {
 	t.Run("bad json body", func(t *testing.T) {
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodPost, "/frost/keys", strings.NewReader("{bad"))
+		req := systemCallerRequest(http.MethodPost, "/frost/keys", strings.NewReader("{bad"))
 		w := httptest.NewRecorder()
 		ctx.FrostGenerateKeyHandler(w, req)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -283,7 +283,7 @@ func TestFrostListKeysHandler_InvalidPageParam(t *testing.T) {
 	ctx := newTestHandlerContext()
 
 	w := httptest.NewRecorder()
-	ctx.FrostListKeysHandler(w, httptest.NewRequest(http.MethodGet, "/frost/keys?page=notanumber", nil))
+	ctx.FrostListKeysHandler(w, systemCallerRequest(http.MethodGet, "/frost/keys?page=notanumber", nil))
 	require.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -324,14 +324,14 @@ func TestFrostFullLifecycle(t *testing.T) {
 
 	// 3. List keys.
 	listW := httptest.NewRecorder()
-	ctx.FrostListKeysHandler(listW, httptest.NewRequest(http.MethodGet, "/frost/keys", nil))
+	ctx.FrostListKeysHandler(listW, systemCallerRequest(http.MethodGet, "/frost/keys", nil))
 	require.Equal(t, http.StatusOK, listW.Code)
 	var listResp FrostListKeysResponse
 	require.NoError(t, json.NewDecoder(listW.Body).Decode(&listResp))
 	assert.GreaterOrEqual(t, listResp.Total, 1)
 
 	// 4. Get the key.
-	getReq := withURLParam(httptest.NewRequest(http.MethodGet, "/frost/keys/lifecycle-key", nil), "id", "lifecycle-key")
+	getReq := withURLParam(systemCallerRequest(http.MethodGet, "/frost/keys/lifecycle-key", nil), "id", "lifecycle-key")
 	getW := httptest.NewRecorder()
 	ctx.FrostGetKeyHandler(getW, getReq)
 	require.Equal(t, http.StatusOK, getW.Code, getW.Body.String())
@@ -341,7 +341,7 @@ func TestFrostFullLifecycle(t *testing.T) {
 	assert.NotEmpty(t, getResp.GroupPublicKey)
 
 	// 5. Generate nonces.
-	nonceReq := withURLParam(httptest.NewRequest(http.MethodPost, "/frost/keys/lifecycle-key/nonces", nil), "id", "lifecycle-key")
+	nonceReq := withURLParam(systemCallerRequest(http.MethodPost, "/frost/keys/lifecycle-key/nonces", nil), "id", "lifecycle-key")
 	nonceW := httptest.NewRecorder()
 	ctx.FrostGenerateNoncesHandler(nonceW, nonceReq)
 	require.Equal(t, http.StatusOK, nonceW.Code, nonceW.Body.String())
@@ -355,7 +355,7 @@ func TestFrostFullLifecycle(t *testing.T) {
 func TestFrostImportKeyHandler_Errors(t *testing.T) {
 	t.Run("bad json", func(t *testing.T) {
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodPost, "/frost/keys/import", strings.NewReader("{bad"))
+		req := systemCallerRequest(http.MethodPost, "/frost/keys/import", strings.NewReader("{bad"))
 		w := httptest.NewRecorder()
 		ctx.FrostImportKeyHandler(w, req)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -412,7 +412,7 @@ func TestFrostImportKeyHandler_Errors(t *testing.T) {
 func TestFrostGetKeyHandler_Errors(t *testing.T) {
 	t.Run("missing id", func(t *testing.T) {
 		ctx := newTestHandlerContext()
-		req := withURLParam(httptest.NewRequest(http.MethodGet, "/frost/keys/", nil), "id", "")
+		req := withURLParam(systemCallerRequest(http.MethodGet, "/frost/keys/", nil), "id", "")
 		w := httptest.NewRecorder()
 		ctx.FrostGetKeyHandler(w, req)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -421,7 +421,7 @@ func TestFrostGetKeyHandler_Errors(t *testing.T) {
 	t.Run("key not found", func(t *testing.T) {
 		setupFrostService(t)
 		ctx := newTestHandlerContext()
-		req := withURLParam(httptest.NewRequest(http.MethodGet, "/frost/keys/nope", nil), "id", "nope")
+		req := withURLParam(systemCallerRequest(http.MethodGet, "/frost/keys/nope", nil), "id", "nope")
 		w := httptest.NewRecorder()
 		ctx.FrostGetKeyHandler(w, req)
 		assert.Equal(t, http.StatusNotFound, w.Code)
@@ -432,7 +432,7 @@ func TestFrostGetKeyHandler_Errors(t *testing.T) {
 func TestFrostDeleteKeyHandler(t *testing.T) {
 	t.Run("missing id", func(t *testing.T) {
 		ctx := newTestHandlerContext()
-		req := withURLParam(httptest.NewRequest(http.MethodDelete, "/frost/keys/", nil), "id", "")
+		req := withURLParam(systemCallerRequest(http.MethodDelete, "/frost/keys/", nil), "id", "")
 		w := httptest.NewRecorder()
 		ctx.FrostDeleteKeyHandler(w, req)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -457,7 +457,7 @@ func TestFrostDeleteKeyHandler(t *testing.T) {
 		ctx.FrostImportKeyHandler(impW, impReq)
 		require.Equal(t, http.StatusCreated, impW.Code)
 
-		delReq := withURLParam(httptest.NewRequest(http.MethodDelete, "/frost/keys/del-key", nil), "id", "del-key")
+		delReq := withURLParam(systemCallerRequest(http.MethodDelete, "/frost/keys/del-key", nil), "id", "del-key")
 		delW := httptest.NewRecorder()
 		ctx.FrostDeleteKeyHandler(delW, delReq)
 		require.Equal(t, http.StatusOK, delW.Code, delW.Body.String())
@@ -471,7 +471,7 @@ func TestFrostDeleteKeyHandler(t *testing.T) {
 func TestFrostGenerateNoncesHandler_Errors(t *testing.T) {
 	t.Run("missing id", func(t *testing.T) {
 		ctx := newTestHandlerContext()
-		req := withURLParam(httptest.NewRequest(http.MethodPost, "/frost/keys//nonces", nil), "id", "")
+		req := withURLParam(systemCallerRequest(http.MethodPost, "/frost/keys//nonces", nil), "id", "")
 		w := httptest.NewRecorder()
 		ctx.FrostGenerateNoncesHandler(w, req)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -480,7 +480,7 @@ func TestFrostGenerateNoncesHandler_Errors(t *testing.T) {
 	t.Run("unknown key", func(t *testing.T) {
 		setupFrostService(t)
 		ctx := newTestHandlerContext()
-		req := withURLParam(httptest.NewRequest(http.MethodPost, "/frost/keys/missing/nonces", nil), "id", "missing")
+		req := withURLParam(systemCallerRequest(http.MethodPost, "/frost/keys/missing/nonces", nil), "id", "missing")
 		w := httptest.NewRecorder()
 		ctx.FrostGenerateNoncesHandler(w, req)
 		assert.Equal(t, http.StatusNotFound, w.Code)
@@ -499,7 +499,7 @@ func TestFrostSignRoundHandler_Errors(t *testing.T) {
 
 	t.Run("bad json", func(t *testing.T) {
 		ctx := newTestHandlerContext()
-		req := withURLParam(httptest.NewRequest(http.MethodPost, "/frost/keys/k/sign", strings.NewReader("{bad")), "id", "k")
+		req := withURLParam(systemCallerRequest(http.MethodPost, "/frost/keys/k/sign", strings.NewReader("{bad")), "id", "k")
 		w := httptest.NewRecorder()
 		ctx.FrostSignRoundHandler(w, req)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -607,7 +607,7 @@ func seedFrostKey(t *testing.T, ctx *HandlerContext, _ *frost.FrostBackend) {
 func TestFrostAggregateHandler_Errors(t *testing.T) {
 	t.Run("bad json", func(t *testing.T) {
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodPost, "/frost/aggregate", strings.NewReader("{bad"))
+		req := systemCallerRequest(http.MethodPost, "/frost/aggregate", strings.NewReader("{bad"))
 		w := httptest.NewRecorder()
 		ctx.FrostAggregateHandler(w, req)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -683,7 +683,7 @@ func TestFrostAggregateHandler_Errors(t *testing.T) {
 func TestFrostVerifyHandler_Errors(t *testing.T) {
 	t.Run("bad json", func(t *testing.T) {
 		ctx := newTestHandlerContext()
-		req := httptest.NewRequest(http.MethodPost, "/frost/verify", strings.NewReader("{bad"))
+		req := systemCallerRequest(http.MethodPost, "/frost/verify", strings.NewReader("{bad"))
 		w := httptest.NewRecorder()
 		ctx.FrostVerifyHandler(w, req)
 		assert.Equal(t, http.StatusBadRequest, w.Code)

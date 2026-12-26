@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -30,7 +29,7 @@ import (
 // deletion with a deletion date one default window away.
 func TestDeleteKey_SchedulesDeletion(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
 
@@ -48,7 +47,7 @@ func TestDeleteKey_SchedulesDeletion(t *testing.T) {
 
 func TestDeleteKey_WithoutPolicyStoreRefusesAndKeepsTheKey(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	genKey(t, svc, "", "signer", "ecdsa", 0)
 
 	assert.ErrorIs(t, svc.DeleteKey(ctx, "software", "signer"), ErrKeyPoliciesNotConfigured)
@@ -70,7 +69,7 @@ func withKeyPolicyStore(t *testing.T, svc *XKMSService) {
 // purgeDeletedKeys purges every key whose default deletion window has run out.
 func purgeDeletedKeys(t *testing.T, svc *XKMSService) {
 	t.Helper()
-	_, err := svc.PurgeAllDueKeys(context.Background(), time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
+	_, err := svc.PurgeAllDueKeys(systemCtx(), time.Now().Add(keypolicy.DefaultDeletionWindow+time.Minute))
 	require.NoError(t, err)
 }
 
@@ -78,7 +77,7 @@ func purgeDeletedKeys(t *testing.T, svc *XKMSService) {
 // past its deletion date.
 func TestDeleteKey_GoneOnlyAfterPurge(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
 
@@ -99,7 +98,7 @@ func TestDeleteKey_GoneOnlyAfterPurge(t *testing.T) {
 // keeps the key, disabled, with no deletion date.
 func TestDeleteKey_CancelRestoresTheKey(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
 	rec, err := svc.CancelKeyDeletionFor(ctx, "software", "signer")
@@ -118,7 +117,7 @@ func TestDeleteKey_CancelRestoresTheKey(t *testing.T) {
 // verifies signatures while Sign, Encrypt and Decrypt stay refused.
 func TestDisabledKey_VerifyAllowedPrivateUseRefused(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	data := []byte("payload")
 
 	signed, err := svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: data})
@@ -166,7 +165,7 @@ func TestDisabledKey_VerifyAllowedPrivateUseRefused(t *testing.T) {
 // refused Verify as well as every private-key use.
 func TestPendingDeletionKey_VerifyRefused(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	data := []byte("payload")
 
 	signed, err := svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: data})
@@ -185,7 +184,7 @@ func TestPendingDeletionKey_VerifyRefused(t *testing.T) {
 
 func TestPendingDeletionKey_RotateRefused(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
 
 	_, err := svc.RotateKey(ctx, &transport.RotateKeyRequest{Backend: "software", KeyID: "signer"})
@@ -201,7 +200,7 @@ func TestPendingDeletionKey_RotateRefused(t *testing.T) {
 // key under that name is a typed conflict, never an internal error.
 func TestPendingDeletionKey_GenerateSameNameIsConflict(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
 
 	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "signer", Algorithm: "ecdsa"})
@@ -224,17 +223,17 @@ func TestKeyState_DeleteThenCancelRestoresState(t *testing.T) {
 	}{
 		{"enabled", func(*testing.T, *XKMSService) {}, keypolicy.StatusEnabled},
 		{"disabled", func(t *testing.T, svc *XKMSService) {
-			_, err := svc.UpdateKeyStatus(context.Background(), &transport.UpdateKeyStatusRequest{Backend: "software", KeyID: "signer", Status: transport.KeyStatusDisabled})
+			_, err := svc.UpdateKeyStatus(systemCtx(), &transport.UpdateKeyStatusRequest{Backend: "software", KeyID: "signer", Status: transport.KeyStatusDisabled})
 			require.NoError(t, err)
 		}, keypolicy.StatusDisabled},
 		{"revoked", func(t *testing.T, svc *XKMSService) {
-			_, err := svc.RevokeKey(context.Background(), &transport.RevokeKeyRequest{Backend: "software", KeyID: "signer", Reason: "test"})
+			_, err := svc.RevokeKey(systemCtx(), &transport.RevokeKeyRequest{Backend: "software", KeyID: "signer", Reason: "test"})
 			require.NoError(t, err)
 		}, keypolicy.StatusRevoked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := keyManagementService(t)
-			ctx := context.Background()
+			ctx := systemCtx()
 			tc.set(t, svc)
 
 			require.NoError(t, svc.DeleteKey(ctx, "software", "signer"))
@@ -260,7 +259,7 @@ func TestKeyState_DeleteThenCancelRestoresState(t *testing.T) {
 // revoked key is refused or leaves it revoked.
 func TestRevokedKey_NoPathLeavesRevoked(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err := svc.RevokeKey(ctx, &transport.RevokeKeyRequest{Backend: "software", KeyID: "signer", Reason: "test"})
 	require.NoError(t, err)
 
@@ -301,7 +300,7 @@ func TestRevokedKey_NoPathLeavesRevoked(t *testing.T) {
 // still destroys it once the window has passed.
 func TestPendingDeletionKey_RevokeKeepsDeletion(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", 0)
 	require.NoError(t, err)
@@ -326,7 +325,7 @@ func TestPendingDeletionKey_RevokeKeepsDeletion(t *testing.T) {
 // revoked.
 func TestPendingDeletionKey_RevokeThenCancelLeavesRevoked(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.ScheduleKeyDeletionFor(ctx, "software", "signer", 0)
 	require.NoError(t, err)
@@ -346,7 +345,7 @@ func TestPendingDeletionKey_RevokeThenCancelLeavesRevoked(t *testing.T) {
 // seconds in nanoseconds wraps to zero, the default window.
 func TestScheduleKeyDeletion_WindowOverflowRefused(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.ScheduleKeyDeletion(ctx, &transport.ScheduleKeyDeletionRequest{Backend: "software", KeyID: "signer", WindowSeconds: int64(1) << 62})
 	var policyErr *InvalidKeyPolicyError

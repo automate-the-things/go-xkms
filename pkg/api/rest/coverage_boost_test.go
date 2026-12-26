@@ -45,7 +45,7 @@ import (
 
 func TestSignHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys//sign?backend=test", strings.NewReader(`{"data":"dGVzdA=="}`))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys//sign?backend=test", strings.NewReader(`{"data":"dGVzdA=="}`))
 	w := httptest.NewRecorder()
 	ctx.SignHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -54,7 +54,7 @@ func TestSignHandler_MissingKeyID(t *testing.T) {
 func TestSignHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/sign", ctx.SignHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/test/sign", strings.NewReader(`{"data":"dGVzdA=="}`))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/test/sign", strings.NewReader(`{"data":"dGVzdA=="}`))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -64,7 +64,7 @@ func TestSignHandler_InvalidJSON(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/sign", ctx.SignHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/sign?backend=test-backend", strings.NewReader("{bad"))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/sign?backend=test-backend", strings.NewReader("{bad"))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -75,7 +75,7 @@ func TestSignHandler_BackendNotFound(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/sign", ctx.SignHandler)
 	body, _ := json.Marshal(SignRequest{Data: []byte("test")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/sign?backend=nonexistent", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/sign?backend=nonexistent", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -86,7 +86,7 @@ func TestSignHandler_KeyNotFound(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/sign", ctx.SignHandler)
 	body, _ := json.Marshal(SignRequest{Data: []byte("test")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/nonexistent/sign?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/nonexistent/sign?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -110,7 +110,7 @@ func TestSignHandler_Ed25519Success(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/sign", ctx.SignHandler)
 	body, _ := json.Marshal(SignRequest{Data: []byte("message to sign")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/ed-key/sign?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/ed-key/sign?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -129,7 +129,7 @@ func TestSignHandler_CustomHashAlgorithm(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/sign", ctx.SignHandler)
 	body, _ := json.Marshal(SignRequest{Data: []byte("data"), Hash: "SHA-384"})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/hash-key/sign?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/hash-key/sign?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -155,7 +155,7 @@ func TestSignHandler_UnknownHash(t *testing.T) {
 			ctx := newTestHandlerContext()
 			router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/sign", ctx.SignHandler)
 			body, _ := json.Marshal(SignRequest{Data: []byte("data"), Hash: hash})
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/hash-key2/sign?backend=test-backend", strings.NewReader(string(body)))
+			req := systemCallerRequest(http.MethodPost, "/api/v1/keys/hash-key2/sign?backend=test-backend", strings.NewReader(string(body)))
 			w := httptest.NewRecorder()
 			router.ServeHTTP(w, req)
 
@@ -179,7 +179,7 @@ func TestSignHandler_ListKeysError(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/sign", ctx.SignHandler)
 	body, _ := json.Marshal(SignRequest{Data: []byte("data")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/sign?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/sign?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -197,7 +197,7 @@ func TestSignHandler_SignerError(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/sign", ctx.SignHandler)
 	body, _ := json.Marshal(SignRequest{Data: []byte("data")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/signer-err-key/sign?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/signer-err-key/sign?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -209,7 +209,7 @@ func TestSignHandler_SignerError(t *testing.T) {
 
 func TestVerifyHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys//verify?backend=test", strings.NewReader(`{"data":"dGVzdA==","signature":"dGVzdA=="}`))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys//verify?backend=test", strings.NewReader(`{"data":"dGVzdA==","signature":"dGVzdA=="}`))
 	w := httptest.NewRecorder()
 	ctx.VerifyHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -218,7 +218,7 @@ func TestVerifyHandler_MissingKeyID(t *testing.T) {
 func TestVerifyHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/verify", ctx.VerifyHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/test/verify", strings.NewReader(`{"data":"dGVzdA==","signature":"dGVzdA=="}`))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/test/verify", strings.NewReader(`{"data":"dGVzdA==","signature":"dGVzdA=="}`))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -228,7 +228,7 @@ func TestVerifyHandler_InvalidJSON(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/verify", ctx.VerifyHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/verify?backend=test-backend", strings.NewReader("{bad"))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/verify?backend=test-backend", strings.NewReader("{bad"))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -239,7 +239,7 @@ func TestVerifyHandler_BackendNotFound(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/verify", ctx.VerifyHandler)
 	body, _ := json.Marshal(VerifyRequest{Data: []byte("data"), Signature: []byte("sig")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/verify?backend=nonexistent", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/verify?backend=nonexistent", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -250,7 +250,7 @@ func TestVerifyHandler_KeyNotFound(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/verify", ctx.VerifyHandler)
 	body, _ := json.Marshal(VerifyRequest{Data: []byte("data"), Signature: []byte("sig")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/nonexistent/verify?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/nonexistent/verify?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -265,7 +265,7 @@ func TestVerifyHandler_InvalidSignature(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/verify", ctx.VerifyHandler)
 	body, _ := json.Marshal(VerifyRequest{Data: []byte("data"), Signature: []byte("invalid-sig")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/verify-invalid/verify?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/verify-invalid/verify?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -297,7 +297,7 @@ func TestVerifyHandler_Ed25519(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/verify", ctx.VerifyHandler)
 	body, _ := json.Marshal(VerifyRequest{Data: message, Signature: sig})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/ed-verify/verify?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/ed-verify/verify?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -316,7 +316,7 @@ func TestVerifyHandler_ListKeysError(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/verify", ctx.VerifyHandler)
 	body, _ := json.Marshal(VerifyRequest{Data: []byte("data"), Signature: []byte("sig")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/verify?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/verify?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -334,7 +334,7 @@ func TestVerifyHandler_GetKeyError(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/verify", ctx.VerifyHandler)
 	body, _ := json.Marshal(VerifyRequest{Data: []byte("data"), Signature: []byte("sig")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/get-key-err/verify?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/get-key-err/verify?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -346,7 +346,7 @@ func TestVerifyHandler_GetKeyError(t *testing.T) {
 
 func TestDecryptHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys//decrypt?backend=test", strings.NewReader(`{"ciphertext":"dGVzdA=="}`))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys//decrypt?backend=test", strings.NewReader(`{"ciphertext":"dGVzdA=="}`))
 	w := httptest.NewRecorder()
 	ctx.DecryptHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -355,7 +355,7 @@ func TestDecryptHandler_MissingKeyID(t *testing.T) {
 func TestDecryptHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/decrypt", ctx.DecryptHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/test/decrypt", strings.NewReader(`{"ciphertext":"dGVzdA=="}`))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/test/decrypt", strings.NewReader(`{"ciphertext":"dGVzdA=="}`))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -365,7 +365,7 @@ func TestDecryptHandler_InvalidJSON(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/decrypt", ctx.DecryptHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/decrypt?backend=test-backend", strings.NewReader("{bad"))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/decrypt?backend=test-backend", strings.NewReader("{bad"))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -376,7 +376,7 @@ func TestDecryptHandler_BackendNotFound(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/decrypt", ctx.DecryptHandler)
 	body, _ := json.Marshal(DecryptRequest{Ciphertext: []byte("ct")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/decrypt?backend=nonexistent", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/decrypt?backend=nonexistent", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -387,7 +387,7 @@ func TestDecryptHandler_KeyNotFound(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/decrypt", ctx.DecryptHandler)
 	body, _ := json.Marshal(DecryptRequest{Ciphertext: []byte("ct")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/nonexistent/decrypt?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/nonexistent/decrypt?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -402,7 +402,7 @@ func TestDecryptHandler_ListKeysError(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/decrypt", ctx.DecryptHandler)
 	body, _ := json.Marshal(DecryptRequest{Ciphertext: []byte("ct")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/decrypt?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/decrypt?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -420,7 +420,7 @@ func TestDecryptHandler_DecrypterError(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/decrypt", ctx.DecryptHandler)
 	body, _ := json.Marshal(DecryptRequest{Ciphertext: []byte("ct")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/dec-err/decrypt?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/dec-err/decrypt?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -432,7 +432,7 @@ func TestDecryptHandler_DecrypterError(t *testing.T) {
 
 func TestDeleteKeyHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/keys/?backend=test", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/keys/?backend=test", nil)
 	w := httptest.NewRecorder()
 	ctx.DeleteKeyHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -441,7 +441,7 @@ func TestDeleteKeyHandler_MissingKeyID(t *testing.T) {
 func TestDeleteKeyHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/keys/{id}", ctx.DeleteKeyHandler)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/keys/key1", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/keys/key1", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -451,7 +451,7 @@ func TestDeleteKeyHandler_BackendNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/keys/{id}", ctx.DeleteKeyHandler)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/keys/key1?backend=nonexistent", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/keys/key1?backend=nonexistent", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -465,7 +465,7 @@ func TestDeleteKeyHandler_ListKeysError(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/keys/{id}", ctx.DeleteKeyHandler)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/keys/key1?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/keys/key1?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -484,7 +484,7 @@ func TestDeleteKeyHandler_DeleteError(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/keys/{id}", ctx.DeleteKeyHandler)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/keys/del-err-key?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/keys/del-err-key?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusOK, w.Code, "DELETE schedules the deletion")
@@ -503,7 +503,7 @@ func TestRotateKeyHandler_Success(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/rotate", ctx.RotateKeyHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/rotate-key/rotate?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/rotate-key/rotate?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -516,7 +516,7 @@ func TestRotateKeyHandler_Success(t *testing.T) {
 
 func TestRotateKeyHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys//rotate?backend=test", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys//rotate?backend=test", nil)
 	w := httptest.NewRecorder()
 	ctx.RotateKeyHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -525,7 +525,7 @@ func TestRotateKeyHandler_MissingKeyID(t *testing.T) {
 func TestRotateKeyHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/rotate", ctx.RotateKeyHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/rotate", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/rotate", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -535,7 +535,7 @@ func TestRotateKeyHandler_BackendNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/rotate", ctx.RotateKeyHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/rotate?backend=nonexistent", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/rotate?backend=nonexistent", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -545,7 +545,7 @@ func TestRotateKeyHandler_KeyNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/rotate", ctx.RotateKeyHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/nonexistent/rotate?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/nonexistent/rotate?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -564,7 +564,7 @@ func TestRotateKeyHandler_RotateError(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/rotate", ctx.RotateKeyHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/rotate-err/rotate?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/rotate-err/rotate?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -578,7 +578,7 @@ func TestRotateKeyHandler_ListKeysError(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/rotate", ctx.RotateKeyHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/rotate?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/rotate?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -596,7 +596,7 @@ func TestGetKeyHandler_Success(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}", ctx.GetKeyHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/get-key?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/get-key?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -609,7 +609,7 @@ func TestGetKeyHandler_Success(t *testing.T) {
 
 func TestGetKeyHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/?backend=test", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/?backend=test", nil)
 	w := httptest.NewRecorder()
 	ctx.GetKeyHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -619,7 +619,7 @@ func TestGetKeyHandler_BackendNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}", ctx.GetKeyHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/key1?backend=nonexistent", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/key1?backend=nonexistent", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -629,7 +629,7 @@ func TestGetKeyHandler_KeyNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}", ctx.GetKeyHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/nonexistent?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/nonexistent?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -651,7 +651,7 @@ func TestGetKeyHandler_GetKeyError(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}", ctx.GetKeyHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/key-err?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/key-err?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -670,7 +670,7 @@ func TestGetKeyHandler_ListKeysError(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}", ctx.GetKeyHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/key1?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/key1?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -690,7 +690,7 @@ func TestGetTLSCertificateHandler_Success(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/tls-cert", ctx.GetTLSCertificateHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/tls-key/tls-cert?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/tls-key/tls-cert?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -714,7 +714,7 @@ func TestGetTLSCertificateHandler_WithChain(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/tls-cert", ctx.GetTLSCertificateHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/chain-tls/tls-cert?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/chain-tls/tls-cert?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -736,7 +736,7 @@ func TestGetTLSCertificateHandler_GetTLSCertError(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/tls-cert", ctx.GetTLSCertificateHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/tls-err/tls-cert?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/tls-err/tls-cert?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.NotEqual(t, http.StatusOK, w.Code)
@@ -750,7 +750,7 @@ func TestGetTLSCertificateHandler_CertStoreError(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/tls-cert", ctx.GetTLSCertificateHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/key1/tls-cert?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/key1/tls-cert?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -762,7 +762,7 @@ func TestGetTLSCertificateHandler_CertStoreError(t *testing.T) {
 
 func TestEncryptAsymHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys//encrypt-asym?backend=test", strings.NewReader(`{"plaintext":"dGVzdA=="}`))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys//encrypt-asym?backend=test", strings.NewReader(`{"plaintext":"dGVzdA=="}`))
 	w := httptest.NewRecorder()
 	ctx.EncryptAsymHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -771,7 +771,7 @@ func TestEncryptAsymHandler_MissingKeyID(t *testing.T) {
 func TestEncryptAsymHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt-asym", ctx.EncryptAsymHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/test/encrypt-asym", strings.NewReader(`{"plaintext":"dGVzdA=="}`))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/test/encrypt-asym", strings.NewReader(`{"plaintext":"dGVzdA=="}`))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -781,7 +781,7 @@ func TestEncryptAsymHandler_InvalidJSON(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt-asym", ctx.EncryptAsymHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/encrypt-asym?backend=test-backend", strings.NewReader("{bad"))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/encrypt-asym?backend=test-backend", strings.NewReader("{bad"))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -792,7 +792,7 @@ func TestEncryptAsymHandler_BackendNotFound(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt-asym", ctx.EncryptAsymHandler)
 	body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/encrypt-asym?backend=nonexistent", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/encrypt-asym?backend=nonexistent", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -803,7 +803,7 @@ func TestEncryptAsymHandler_KeyNotFound(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt-asym", ctx.EncryptAsymHandler)
 	body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/nonexistent/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/nonexistent/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -821,7 +821,7 @@ func TestEncryptAsymHandler_GetKeyError(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt-asym", ctx.EncryptAsymHandler)
 	body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/asym-err/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/asym-err/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -836,7 +836,7 @@ func TestEncryptAsymHandler_UnsupportedHash(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt-asym", ctx.EncryptAsymHandler)
 	body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data"), Hash: "md5"})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/hash-unsup/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/hash-unsup/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -851,7 +851,7 @@ func TestEncryptAsymHandler_SHA384(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt-asym", ctx.EncryptAsymHandler)
 	body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data"), Hash: "sha384"})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/rsa-384/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/rsa-384/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusOK, w.Code)
@@ -866,7 +866,7 @@ func TestEncryptAsymHandler_SHA512(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt-asym", ctx.EncryptAsymHandler)
 	body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data"), Hash: "sha512"})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/rsa-512/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/rsa-512/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusOK, w.Code)
@@ -893,7 +893,7 @@ func TestEncryptAsymHandler_SHA1Rejected(t *testing.T) {
 
 	for _, spelling := range []string{"sha1", "SHA-1", "1"} {
 		body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data"), Hash: spelling})
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/rsa-sha1/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/rsa-sha1/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
@@ -917,7 +917,7 @@ func TestEncryptAsymHandler_StrongHashAccepted(t *testing.T) {
 
 	for _, spelling := range []string{"", "sha256", "SHA-256", "384", "SHA-512"} {
 		body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data"), Hash: spelling})
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/rsa-strong/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
+		req := systemCallerRequest(http.MethodPost, "/api/v1/keys/rsa-strong/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
 
@@ -934,7 +934,7 @@ func TestEncryptAsymHandler_ListKeysError(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt-asym", ctx.EncryptAsymHandler)
 	body, _ := json.Marshal(EncryptAsymRequest{Plaintext: []byte("data")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/encrypt-asym?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -960,7 +960,7 @@ func TestDecryptHandler_AsymmetricRoundTrip(t *testing.T) {
 	// which is what this API's own asymmetric Encrypt produces -- so an OAEP
 	// ciphertext must say so, exactly as it must on QUIC and gRPC.
 	body, _ := json.Marshal(DecryptRequest{Ciphertext: ciphertext, Padding: "oaep", Hash: "SHA-256"})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/rsa-roundtrip/decrypt?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/rsa-roundtrip/decrypt?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -984,7 +984,7 @@ func TestGetCertChainHandler_Success(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/cert-chain", ctx.GetCertChainHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/chain-get/cert-chain?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/chain-get/cert-chain?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 
@@ -999,7 +999,7 @@ func TestGetCertChainHandler_KeyNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/keys/{id}/cert-chain", ctx.GetCertChainHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys/nonexistent/cert-chain?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys/nonexistent/cert-chain?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.NotEqual(t, http.StatusOK, w.Code)
@@ -1018,7 +1018,7 @@ func TestDeleteCertHandler_Success(t *testing.T) {
 
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/certs/{id}", ctx.DeleteCertHandler)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/certs/del-cert?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/certs/del-cert?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusOK, w.Code)
@@ -1026,7 +1026,7 @@ func TestDeleteCertHandler_Success(t *testing.T) {
 
 func TestDeleteCertHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/certs/?backend=test", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/certs/?backend=test", nil)
 	w := httptest.NewRecorder()
 	ctx.DeleteCertHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -1035,7 +1035,7 @@ func TestDeleteCertHandler_MissingKeyID(t *testing.T) {
 func TestDeleteCertHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/certs/{id}", ctx.DeleteCertHandler)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/certs/test", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/certs/test", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -1045,7 +1045,7 @@ func TestDeleteCertHandler_BackendNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/certs/{id}", ctx.DeleteCertHandler)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/certs/test?backend=nonexistent", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/certs/test?backend=nonexistent", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -1055,7 +1055,7 @@ func TestDeleteCertHandler_CertNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodDelete, "/api/v1/certs/{id}", ctx.DeleteCertHandler)
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/certs/nonexistent?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/certs/nonexistent?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.NotEqual(t, http.StatusOK, w.Code)
@@ -1067,7 +1067,7 @@ func TestDeleteCertHandler_CertNotFound(t *testing.T) {
 
 func TestListCertsHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/certs", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/certs", nil)
 	w := httptest.NewRecorder()
 	ctx.ListCertsHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -1076,7 +1076,7 @@ func TestListCertsHandler_MissingBackend(t *testing.T) {
 func TestListCertsHandler_BackendNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/certs?backend=nonexistent", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/certs?backend=nonexistent", nil)
 	w := httptest.NewRecorder()
 	ctx.ListCertsHandler(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -1089,7 +1089,7 @@ func TestListCertsHandler_BackendNotFound(t *testing.T) {
 func TestGenerateKeyHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
 	body, _ := json.Marshal(GenerateKeyRequest{Backend: "test", KeyType: "rsa", Algorithm: "rsa"})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	ctx.GenerateKeyHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -1099,7 +1099,7 @@ func TestGenerateKeyHandler_MissingKeyType(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	body, _ := json.Marshal(GenerateKeyRequest{KeyID: "test-key", Backend: "test-backend"})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	ctx.GenerateKeyHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -1107,7 +1107,7 @@ func TestGenerateKeyHandler_MissingKeyType(t *testing.T) {
 
 func TestGenerateKeyHandler_InvalidJSON(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader("{bad"))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader("{bad"))
 	w := httptest.NewRecorder()
 	ctx.GenerateKeyHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -1115,7 +1115,7 @@ func TestGenerateKeyHandler_InvalidJSON(t *testing.T) {
 
 func TestGenerateKeyHandler_GetBackendHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/backends/", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/backends/", nil)
 	w := httptest.NewRecorder()
 	ctx.GetBackendHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -1127,7 +1127,7 @@ func TestGenerateKeyHandler_GetBackendHandler_MissingBackend(t *testing.T) {
 
 func TestEncryptHandler_MissingKeyID(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys//encrypt?backend=test", strings.NewReader(`{"plaintext":"dGVzdA=="}`))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys//encrypt?backend=test", strings.NewReader(`{"plaintext":"dGVzdA=="}`))
 	w := httptest.NewRecorder()
 	ctx.EncryptHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -1136,7 +1136,7 @@ func TestEncryptHandler_MissingKeyID(t *testing.T) {
 func TestEncryptHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt", ctx.EncryptHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/encrypt", strings.NewReader(`{"plaintext":"dGVzdA=="}`))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/encrypt", strings.NewReader(`{"plaintext":"dGVzdA=="}`))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -1146,7 +1146,7 @@ func TestEncryptHandler_InvalidJSON(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt", ctx.EncryptHandler)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/encrypt?backend=test-backend", strings.NewReader("{bad"))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/encrypt?backend=test-backend", strings.NewReader("{bad"))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -1157,7 +1157,7 @@ func TestEncryptHandler_BackendNotFound(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt", ctx.EncryptHandler)
 	body, _ := json.Marshal(EncryptRequest{Plaintext: []byte("data")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/encrypt?backend=nonexistent", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/encrypt?backend=nonexistent", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -1168,7 +1168,7 @@ func TestEncryptHandler_KeyNotFound(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt", ctx.EncryptHandler)
 	body, _ := json.Marshal(EncryptRequest{Plaintext: []byte("data")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/nonexistent/encrypt?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/nonexistent/encrypt?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -1183,7 +1183,7 @@ func TestEncryptHandler_ListKeysError(t *testing.T) {
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodPost, "/api/v1/keys/{id}/encrypt", ctx.EncryptHandler)
 	body, _ := json.Marshal(EncryptRequest{Plaintext: []byte("data")})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/key1/encrypt?backend=test-backend", strings.NewReader(string(body)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/key1/encrypt?backend=test-backend", strings.NewReader(string(body)))
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
@@ -1202,7 +1202,7 @@ func TestPIV_ListSlots_ServiceCallError(t *testing.T) {
 	r := chi.NewRouter()
 	r.Get("/api/v1/piv/slots", h.ListPIVSlotsHandler)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/piv/slots?backend=test", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/piv/slots?backend=test", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	assert.NotEqual(t, http.StatusOK, w.Code)
@@ -1216,7 +1216,7 @@ func TestPIV_GetCertificate_ServiceCallError(t *testing.T) {
 	r := chi.NewRouter()
 	r.Get("/api/v1/piv/slots/{slot}/certificate", h.GetPIVCertificateHandler)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/piv/slots/9a/certificate?backend=test&format=der", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/piv/slots/9a/certificate?backend=test&format=der", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	assert.NotEqual(t, http.StatusOK, w.Code)
@@ -1230,7 +1230,7 @@ func TestPIV_StoreCertificate_ServiceCallError(t *testing.T) {
 	r := chi.NewRouter()
 	r.Post("/api/v1/piv/slots/{slot}/certificate", h.StorePIVCertificateHandler)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/piv/slots/9a/certificate",
+	req := systemCallerRequest(http.MethodPost, "/api/v1/piv/slots/9a/certificate",
 		strings.NewReader(`{"backend":"test","certificate":"data","format":"pem"}`))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -1245,7 +1245,7 @@ func TestPIV_DeleteCertificate_ServiceCallError(t *testing.T) {
 	r := chi.NewRouter()
 	r.Delete("/api/v1/piv/slots/{slot}/certificate", h.DeletePIVCertificateHandler)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/piv/slots/9a/certificate?backend=test", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/piv/slots/9a/certificate?backend=test", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	assert.NotEqual(t, http.StatusOK, w.Code)
@@ -1259,7 +1259,7 @@ func TestPIV_GenerateKey_ServiceCallError(t *testing.T) {
 	r := chi.NewRouter()
 	r.Post("/api/v1/piv/slots/{slot}/generate", h.GeneratePIVKeyHandler)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/piv/slots/9a/generate",
+	req := systemCallerRequest(http.MethodPost, "/api/v1/piv/slots/9a/generate",
 		strings.NewReader(`{"backend":"test","algorithm":"ECCP256"}`))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -1274,7 +1274,7 @@ func TestPIV_ImportCertificate_ServiceCallError(t *testing.T) {
 	r := chi.NewRouter()
 	r.Post("/api/v1/piv/slots/{slot}/import", h.ImportPIVCertificateHandler)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/piv/slots/9a/import",
+	req := systemCallerRequest(http.MethodPost, "/api/v1/piv/slots/9a/import",
 		strings.NewReader(`{"backend":"test","certificate":"data"}`))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -1289,7 +1289,7 @@ func TestPIV_ExportCertificate_ServiceCallError(t *testing.T) {
 	r := chi.NewRouter()
 	r.Get("/api/v1/piv/slots/{slot}/export", h.ExportPIVCertificateHandler)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/piv/slots/9a/export?backend=test&format=pem", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/piv/slots/9a/export?backend=test&format=pem", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	assert.NotEqual(t, http.StatusOK, w.Code)
@@ -1303,7 +1303,7 @@ func TestPIV_GenerateCSR_ServiceCallError(t *testing.T) {
 	r := chi.NewRouter()
 	r.Post("/api/v1/piv/slots/{slot}/csr", h.GeneratePIVCSRHandler)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/piv/slots/9a/csr",
+	req := systemCallerRequest(http.MethodPost, "/api/v1/piv/slots/9a/csr",
 		strings.NewReader(`{"backend":"test","subject":"CN=test"}`))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -1318,7 +1318,7 @@ func TestGetBackendHandler_BackendNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
 	router := createRouterWithHandler(http.MethodGet, "/api/v1/backends/{id}", ctx.GetBackendHandler)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/backends/nonexistent", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/backends/nonexistent", nil)
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -1334,7 +1334,7 @@ func TestGetBackendHandler_BackendNotFound(t *testing.T) {
 
 func TestListKeysHandler_MissingBackend(t *testing.T) {
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys", nil)
 	w := httptest.NewRecorder()
 	ctx.ListKeysHandler(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
@@ -1343,7 +1343,7 @@ func TestListKeysHandler_MissingBackend(t *testing.T) {
 func TestListKeysHandler_BackendNotFound(t *testing.T) {
 	setupTestService(t, "test-backend")
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys?backend=nonexistent", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys?backend=nonexistent", nil)
 	w := httptest.NewRecorder()
 	ctx.ListKeysHandler(w, req)
 	assert.Equal(t, http.StatusNotFound, w.Code)
@@ -1356,7 +1356,7 @@ func TestListKeysHandler_ListKeysError(t *testing.T) {
 	}
 
 	ctx := newTestHandlerContext()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/keys?backend=test-backend", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/keys?backend=test-backend", nil)
 	w := httptest.NewRecorder()
 	ctx.ListKeysHandler(w, req)
 	assert.Equal(t, http.StatusInternalServerError, w.Code)

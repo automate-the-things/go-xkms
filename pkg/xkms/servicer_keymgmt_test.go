@@ -31,6 +31,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
@@ -449,6 +450,36 @@ func TestSafetyReport_RejectsUnknownFormat(t *testing.T) {
 	var validation *ErrValidation
 	_, err = svc.SafetyCheck(ctxFor(""), nil)
 	require.ErrorAs(t, err, &validation)
+}
+
+// TestReportVerbs_NoIdentityRefusedBeforeValidation proves the verbs that
+// only read look at the caller's identity before the request: a call with no
+// identity is unauthenticated even when its request is nil or names an
+// unknown report format.
+func TestReportVerbs_NoIdentityRefusedBeforeValidation(t *testing.T) {
+	svc := keyManagementService(t)
+	for name, call := range map[string]func(context.Context) error{
+		"SafetyCheck, nil request":  func(ctx context.Context) error { _, err := svc.SafetyCheck(ctx, nil); return err },
+		"SafetyReport, nil request": func(ctx context.Context) error { _, err := svc.SafetyReport(ctx, nil); return err },
+		"SafetyReport, unknown format": func(ctx context.Context) error {
+			_, err := svc.SafetyReport(ctx, &transport.SafetyReportRequest{Format: "xml"})
+			return err
+		},
+		"GetSupportedAlgorithms, nil request": func(ctx context.Context) error {
+			_, err := svc.GetSupportedAlgorithms(ctx, nil)
+			return err
+		},
+		"BackendStatus, nil request": func(ctx context.Context) error { _, err := svc.BackendStatus(ctx, nil); return err },
+		"BackendTest, nil request":   func(ctx context.Context) error { _, err := svc.BackendTest(ctx, nil); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireUnauthenticated(t, call(context.Background()), name)
+
+			err := call(systemCtx())
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, auth.ErrUnauthenticated)
+		})
+	}
 }
 
 // go-qrdb's DEK client satisfies the seam with no adapter.

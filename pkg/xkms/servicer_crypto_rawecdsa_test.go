@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -35,7 +34,7 @@ func TestSign_RawECDSA_ThroughService(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	key, err := software.GenerateECDSA(ctx, &types.KeyAttributes{
 		CN:            "raw-ecdsa",

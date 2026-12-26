@@ -35,7 +35,7 @@ func TestImportKeyHandler_PartitionAndMetadataReachTheBackend(t *testing.T) {
 	}
 	body := `{"backend":"test-backend","key_id":"k","key_type":"symmetric","aes_key_size":256,"wrapped_key":"` + base64.StdEncoding.EncodeToString([]byte("wrapped")) + `","algorithm":"RSAES_OAEP_SHA_256","partition":"p1","metadata":{"origin":"test"}}`
 	w := httptest.NewRecorder()
-	newTestHandlerContext().ImportKeyHandler(w, httptest.NewRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body)))
+	newTestHandlerContext().ImportKeyHandler(w, systemCallerRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(body)))
 	require.NotNil(t, attrs, "status %d: %s", w.Code, w.Body.String())
 	assert.Equal(t, types.Partition("p1"), attrs.Partition)
 	assert.Equal(t, map[string]string{"origin": "test"}, wrapped.Metadata)
@@ -57,7 +57,7 @@ func TestWrapKeyHandler_KeySpecReachesTheBackend(t *testing.T) {
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)
 	w := httptest.NewRecorder()
-	newTestHandlerContext().WrapKeyHandler(w, httptest.NewRequest(http.MethodPost, "/api/v1/keys/wrap", strings.NewReader(string(raw))))
+	newTestHandlerContext().WrapKeyHandler(w, systemCallerRequest(http.MethodPost, "/api/v1/keys/wrap", strings.NewReader(string(raw))))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.NotNil(t, params)
 	assert.Equal(t, "RSA_2048", params.KeySpec)
@@ -72,7 +72,7 @@ func TestGetImportParametersHandler_ReportsTheKeySpec(t *testing.T) {
 	setupImportExportTestService(t, "test-backend")
 	body := `{"backend": "test-backend", "key_id": "k", "key_type": "rsa", "algorithm": "RSAES_OAEP_SHA_256"}`
 	w := httptest.NewRecorder()
-	newTestHandlerContext().GetImportParametersHandler(w, httptest.NewRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(body)))
+	newTestHandlerContext().GetImportParametersHandler(w, systemCallerRequest(http.MethodPost, "/api/v1/keys/import-params", strings.NewReader(body)))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	var resp GetImportParametersResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
@@ -91,7 +91,7 @@ func TestGenerateKeyHandler_PartitionReachesTheBackend(t *testing.T) {
 	}
 	body := `{"backend":"test-backend","key_id":"k","key_type":"rsa","algorithm":"rsa","partition":"p1"}`
 	w := httptest.NewRecorder()
-	newTestHandlerContext().GenerateKeyHandler(w, httptest.NewRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body)))
+	newTestHandlerContext().GenerateKeyHandler(w, systemCallerRequest(http.MethodPost, "/api/v1/keys", strings.NewReader(body)))
 	require.Less(t, w.Code, 300, w.Body.String())
 	assert.Equal(t, types.Partition("p1"), partition)
 }

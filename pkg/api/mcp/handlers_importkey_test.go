@@ -14,7 +14,6 @@
 package mcp
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -53,7 +52,7 @@ func mcpImportCeremony(t *testing.T, server *Server, keyID string, material []by
 	})
 	require.NoError(t, err)
 
-	result, err := server.handleGetImportParameters(context.Background(),
+	result, err := server.handleGetImportParameters(systemCallerCtx(),
 		&JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.getImportParameters", Params: paramsJSON, ID: 1})
 	require.NoError(t, err)
 
@@ -90,7 +89,7 @@ func callImportKey(t *testing.T, server *Server, params ImportKeyParams) (interf
 	paramsJSON, err := json.Marshal(params)
 	require.NoError(t, err)
 
-	return server.handleImportKeyMaterial(context.Background(),
+	return server.handleImportKeyMaterial(systemCallerCtx(),
 		&JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.importKey", Params: paramsJSON, ID: 1})
 }
 
@@ -141,7 +140,7 @@ func TestImportKeyMaterial_ImportsAsymmetricMaterial(t *testing.T) {
 
 			// The key is resolvable afterwards, which is the property an import
 			// reporting success is claiming.
-			resp, err := server.xkmsService.GetKey(context.Background(), "software", tc.keyID)
+			resp, err := server.xkmsService.GetKey(systemCallerCtx(), "software", tc.keyID)
 			require.NoError(t, err)
 			assert.Equal(t, tc.keyID, resp.KeyID)
 			assert.NotEmpty(t, resp.PublicKeyPEM)
@@ -214,7 +213,7 @@ func TestImportKeyMaterial_CarriesTheDeclaredKeySize(t *testing.T) {
 	_, err = callImportKey(t, server, params)
 	require.NoError(t, err)
 
-	resp, err := server.xkmsService.GetKey(context.Background(), "software", "mcp-import-rsa-3072")
+	resp, err := server.xkmsService.GetKey(systemCallerCtx(), "software", "mcp-import-rsa-3072")
 	require.NoError(t, err)
 	assert.NotEmpty(t, resp.PublicKeyPEM)
 }

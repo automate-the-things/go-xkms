@@ -69,6 +69,10 @@ func isDeviceSharePolicyKeyName(name string) bool {
 // on the next write, also when that write is then refused for its algorithm
 // or key. A write needs a configured audit sink.
 func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.SetDeviceSharePolicyRequest) (*transport.SignedDeviceSharePolicy, error) {
+	tenant, err := callerTenant(ctx, "set device-share policy")
+	if err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilConfig
 	}
@@ -87,7 +91,6 @@ func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.S
 	permit := func() error {
 		return s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, cryptoagility.Name(types.SigEd25519))
 	}
-	tenant := callerTenant(ctx)
 	var signer crypto.Signer
 	provisioned, err := reg.ProvisionedPolicyKey(ctx, tenant)
 	switch {
@@ -183,14 +186,15 @@ func deviceSharePolicyEvent(ctx context.Context, st *devicereg.Statement, statem
 // of the tenant; another tenant's caller reads its own tenant's only. A
 // tenant with no policy answers devicereg.ErrPolicyNotFound.
 func (s *XKMSService) FetchDeviceSharePolicy(ctx context.Context) (*transport.SignedDeviceSharePolicy, error) {
-	if auth.GetIdentity(ctx) == nil {
-		return nil, auth.ErrUnauthenticated
+	tenant, err := callerTenant(ctx, "fetch device-share policy")
+	if err != nil {
+		return nil, err
 	}
 	reg := s.devices.load()
 	if reg == nil {
 		return nil, ErrNotConfigured
 	}
-	signed, err := reg.CurrentPolicy(ctx, callerTenant(ctx))
+	signed, err := reg.CurrentPolicy(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -202,14 +206,15 @@ func (s *XKMSService) FetchDeviceSharePolicy(ctx context.Context) (*transport.Si
 // of the tenant. The key is read from the committed policy: a tenant whose
 // first policy has not committed answers devicereg.ErrPolicyNotFound.
 func (s *XKMSService) DeviceSharePolicyKey(ctx context.Context) (*transport.DeviceSharePolicyKeyResponse, error) {
-	if auth.GetIdentity(ctx) == nil {
-		return nil, auth.ErrUnauthenticated
+	tenant, err := callerTenant(ctx, "read device-share policy key")
+	if err != nil {
+		return nil, err
 	}
 	reg := s.devices.load()
 	if reg == nil {
 		return nil, ErrNotConfigured
 	}
-	der, err := reg.CurrentPolicyKey(ctx, callerTenant(ctx))
+	der, err := reg.CurrentPolicyKey(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -234,10 +239,14 @@ func (s *XKMSService) deviceSharePolicySigner(ctx context.Context, reg *devicere
 // It fails closed with devicereg.ErrPolicyKeyMismatch when that key is gone
 // or its public key is not the one recorded; no other key is used.
 func (s *XKMSService) recordedDeviceSharePolicySigner(ctx context.Context, rec *devicereg.PolicyKey) (crypto.Signer, error) {
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if !isDeviceSharePolicyKeyName(rec.KeyID) {
 		return nil, fmt.Errorf("%w: the recorded key %q is not the reserved policy key", devicereg.ErrPolicyKeyMismatch, rec.KeyID)
 	}
-	b, _, err := s.resolveTenantBackendWithName(rec.Backend, scopedTenantIDFromContext(ctx))
+	b, _, err := s.resolveTenantBackendWithName(rec.Backend, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +274,11 @@ func (s *XKMSService) recordedDeviceSharePolicySigner(ctx context.Context, rec *
 // adopted. A key created but not recorded is deleted again, and only when
 // the key read back is the very key this call created.
 func (s *XKMSService) provisionDeviceSharePolicyKey(ctx context.Context, reg *devicereg.Registry, tenant string) (crypto.Signer, error) {
-	b, backendName, err := s.resolveTenantBackendWithName("", scopedTenantIDFromContext(ctx))
+	tenantID, err := scopedTenantIDFromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	b, backendName, err := s.resolveTenantBackendWithName("", tenantID)
 	if err != nil {
 		return nil, err
 	}

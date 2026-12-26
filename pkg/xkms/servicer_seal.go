@@ -201,6 +201,9 @@ func tpmSealedObject(keyID, tpmPolicy string) (*types.KeyAttributes, error) {
 //
 // Implements the SealServicer interface.
 func (s *XKMSService) Seal(ctx context.Context, req *transport.SealRequest) (*transport.SealResponse, error) {
+	if err := requireIdentity(ctx, "seal"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -292,6 +295,9 @@ func (s *XKMSService) Seal(ctx context.Context, req *transport.SealRequest) (*tr
 //
 // Implements the SealServicer interface.
 func (s *XKMSService) Unseal(ctx context.Context, req *transport.UnsealRequest) (*transport.UnsealResponse, error) {
+	if err := requireIdentity(ctx, "unseal"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -389,6 +395,9 @@ func (s *XKMSService) Unseal(ctx context.Context, req *transport.UnsealRequest) 
 // If backendName is empty, the default backend is checked.
 // Implements the SealServicer interface.
 func (s *XKMSService) CanSeal(ctx context.Context, backendName string) (*transport.CanSealResponse, error) {
+	if err := requireIdentity(ctx, "can seal"); err != nil {
+		return nil, err
+	}
 	b, err := s.resolveBackend(backendName)
 	if err != nil {
 		return nil, err

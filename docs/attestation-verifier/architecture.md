@@ -400,7 +400,7 @@ v0.49.0-alpha, which predates the move).
   quoted, and a bank name no TPM holds is not repeated.
 - **Service layer.** `XKMSService` holds the Appraiser in a subsystem
   (`SetAttestationAppraiser`, `pkg/xkms/servicer_attestation.go:33`). Its
-  verbs (`:52`–`:158`) take the tenant from the caller's identity
+  verbs (`:56`–`:183`) take the tenant from the caller's identity
   (`callerTenant`), so one tenant cannot read or appraise against another's
   records. Each verb names its permission: `attestation_endorsements`,
   `attestation_reference_values` and `attestation_verifier`
@@ -412,10 +412,10 @@ v0.49.0-alpha, which predates the move).
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
   transport `Client` (`pkg/api/transport/client.go:751`). The server routes
   are REST (`pkg/api/rest/routes.go:530`), gRPC
-  (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
+  (`pkg/api/grpc/service_attestation_appraisal.go:90`) and MCP
   (`pkg/api/mcp/server.go:572`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
-  (`pkg/api/apierrors/tables.go:425`). A server with no
+  (`pkg/api/apierrors/tables.go:451`). A server with no
   Appraiser answers unavailable. The client transports carry the verbs over
   unix, REST, QUIC, gRPC, MCP and embedded; USB answers `ErrNotSupported`. The
   eight permissions are self-scoped (`pkg/apimodule/module_scopes.go`), like

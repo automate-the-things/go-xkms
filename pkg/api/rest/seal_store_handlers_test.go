@@ -53,7 +53,7 @@ func sealStoreHandlersOver(store seal.PlatformStore) *SealStoreHandlers {
 // store answers 503.
 func TestSealStore_NotConfiguredIsUnavailable(t *testing.T) {
 	h := NewSealStoreHandlers(&xkms.XKMSService{})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform-store", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/platform-store", nil)
 	w := httptest.NewRecorder()
 	h.ListSecretsHandler(w, req)
 	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
@@ -79,7 +79,7 @@ func TestSealStore_PutSecret_Success(t *testing.T) {
 	secret := base64.StdEncoding.EncodeToString([]byte("my-secret"))
 	body := `{"name":"db-pass","secret":"` + secret + `"}`
 
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/platform-store/db-pass",
+	req := systemCallerRequest(http.MethodPut, "/api/v1/platform-store/db-pass",
 		strings.NewReader(body))
 	w := httptest.NewRecorder()
 
@@ -150,13 +150,13 @@ func TestSealStore_GetSecret_Success(t *testing.T) {
 	secret := base64.StdEncoding.EncodeToString([]byte("my-secret"))
 	body := `{"name":"api-key","secret":"` + secret + `"}`
 
-	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/platform-store/api-key",
+	putReq := systemCallerRequest(http.MethodPut, "/api/v1/platform-store/api-key",
 		strings.NewReader(body))
 	putW := httptest.NewRecorder()
 	r.ServeHTTP(putW, putReq)
 	require.Equal(t, http.StatusOK, putW.Code)
 
-	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/platform-store/api-key", nil)
+	getReq := systemCallerRequest(http.MethodGet, "/api/v1/platform-store/api-key", nil)
 	getW := httptest.NewRecorder()
 	r.ServeHTTP(getW, getReq)
 
@@ -174,7 +174,7 @@ func TestSealStore_GetSecret_NotFound(t *testing.T) {
 	h := newTestSealStoreHandlers(t)
 	r := sealStoreRouter(h)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform-store/nonexistent", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/platform-store/nonexistent", nil)
 	w := httptest.NewRecorder()
 
 	r.ServeHTTP(w, req)
@@ -200,13 +200,13 @@ func TestSealStore_DeleteSecret_Success(t *testing.T) {
 	r := sealStoreRouter(h)
 
 	secret := base64.StdEncoding.EncodeToString([]byte("delete-me"))
-	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/platform-store/temp",
+	putReq := systemCallerRequest(http.MethodPut, "/api/v1/platform-store/temp",
 		strings.NewReader(`{"name":"temp","secret":"`+secret+`"}`))
 	putW := httptest.NewRecorder()
 	r.ServeHTTP(putW, putReq)
 	require.Equal(t, http.StatusOK, putW.Code)
 
-	delReq := httptest.NewRequest(http.MethodDelete, "/api/v1/platform-store/temp", nil)
+	delReq := systemCallerRequest(http.MethodDelete, "/api/v1/platform-store/temp", nil)
 	delW := httptest.NewRecorder()
 	r.ServeHTTP(delW, delReq)
 
@@ -217,7 +217,7 @@ func TestSealStore_DeleteSecret_NotFound(t *testing.T) {
 	h := newTestSealStoreHandlers(t)
 	r := sealStoreRouter(h)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform-store/ghost", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/platform-store/ghost", nil)
 	w := httptest.NewRecorder()
 
 	r.ServeHTTP(w, req)
@@ -242,7 +242,7 @@ func TestSealStore_ListSecrets_Empty(t *testing.T) {
 	h := newTestSealStoreHandlers(t)
 	r := sealStoreRouter(h)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform-store", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/platform-store", nil)
 	w := httptest.NewRecorder()
 
 	r.ServeHTTP(w, req)
@@ -260,14 +260,14 @@ func TestSealStore_ListSecrets_WithEntries(t *testing.T) {
 
 	for _, name := range []string{"key1", "key2"} {
 		secret := base64.StdEncoding.EncodeToString([]byte("val"))
-		putReq := httptest.NewRequest(http.MethodPut, "/api/v1/platform-store/"+name,
+		putReq := systemCallerRequest(http.MethodPut, "/api/v1/platform-store/"+name,
 			strings.NewReader(`{"name":"`+name+`","secret":"`+secret+`"}`))
 		putW := httptest.NewRecorder()
 		r.ServeHTTP(putW, putReq)
 		require.Equal(t, http.StatusOK, putW.Code)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform-store", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/platform-store", nil)
 	w := httptest.NewRecorder()
 
 	r.ServeHTTP(w, req)
@@ -285,13 +285,13 @@ func TestSealStore_ResealSecret_Success(t *testing.T) {
 	r := sealStoreRouter(h)
 
 	secret := base64.StdEncoding.EncodeToString([]byte("reseal-me"))
-	putReq := httptest.NewRequest(http.MethodPut, "/api/v1/platform-store/resealable",
+	putReq := systemCallerRequest(http.MethodPut, "/api/v1/platform-store/resealable",
 		strings.NewReader(`{"name":"resealable","secret":"`+secret+`"}`))
 	putW := httptest.NewRecorder()
 	r.ServeHTTP(putW, putReq)
 	require.Equal(t, http.StatusOK, putW.Code)
 
-	resealReq := httptest.NewRequest(http.MethodPost, "/api/v1/platform-store/resealable/reseal", nil)
+	resealReq := systemCallerRequest(http.MethodPost, "/api/v1/platform-store/resealable/reseal", nil)
 	resealW := httptest.NewRecorder()
 	r.ServeHTTP(resealW, resealReq)
 
@@ -305,7 +305,7 @@ func TestSealStore_ResealSecret_NotFound(t *testing.T) {
 	h := newTestSealStoreHandlers(t)
 	r := sealStoreRouter(h)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform-store/ghost/reseal", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/platform-store/ghost/reseal", nil)
 	w := httptest.NewRecorder()
 
 	r.ServeHTTP(w, req)
@@ -330,7 +330,7 @@ func TestSealStore_Status_Success(t *testing.T) {
 	h := newTestSealStoreHandlers(t)
 	r := sealStoreRouter(h)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform-store/status", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/platform-store/status", nil)
 	w := httptest.NewRecorder()
 
 	r.ServeHTTP(w, req)
@@ -385,7 +385,7 @@ func TestSealStore_PutSecret_InvalidSecretName(t *testing.T) {
 	r.Put("/api/v1/platform-store/{name}", h.PutSecretHandler)
 
 	secret := base64.StdEncoding.EncodeToString([]byte("val"))
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/platform-store/test",
+	req := systemCallerRequest(http.MethodPut, "/api/v1/platform-store/test",
 		strings.NewReader(`{"name":"test","secret":"`+secret+`"}`))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -399,7 +399,7 @@ func TestSealStore_PutSecret_InternalError(t *testing.T) {
 	r.Put("/api/v1/platform-store/{name}", h.PutSecretHandler)
 
 	secret := base64.StdEncoding.EncodeToString([]byte("val"))
-	req := httptest.NewRequest(http.MethodPut, "/api/v1/platform-store/test",
+	req := systemCallerRequest(http.MethodPut, "/api/v1/platform-store/test",
 		strings.NewReader(`{"name":"test","secret":"`+secret+`"}`))
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -412,7 +412,7 @@ func TestSealStore_GetSecret_InvalidSecretName(t *testing.T) {
 	r := chi.NewRouter()
 	r.Get("/api/v1/platform-store/{name}", h.GetSecretHandler)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform-store/bad", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/platform-store/bad", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
@@ -424,7 +424,7 @@ func TestSealStore_GetSecret_InternalError(t *testing.T) {
 	r := chi.NewRouter()
 	r.Get("/api/v1/platform-store/{name}", h.GetSecretHandler)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform-store/test", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/platform-store/test", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
@@ -436,7 +436,7 @@ func TestSealStore_DeleteSecret_InvalidSecretName(t *testing.T) {
 	r := chi.NewRouter()
 	r.Delete("/api/v1/platform-store/{name}", h.DeleteSecretHandler)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform-store/bad", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/platform-store/bad", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
@@ -448,7 +448,7 @@ func TestSealStore_DeleteSecret_InternalError(t *testing.T) {
 	r := chi.NewRouter()
 	r.Delete("/api/v1/platform-store/{name}", h.DeleteSecretHandler)
 
-	req := httptest.NewRequest(http.MethodDelete, "/api/v1/platform-store/test", nil)
+	req := systemCallerRequest(http.MethodDelete, "/api/v1/platform-store/test", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
@@ -458,7 +458,7 @@ func TestSealStore_DeleteSecret_InternalError(t *testing.T) {
 func TestSealStore_ListSecrets_Error(t *testing.T) {
 	h := sealStoreHandlersOver(&mockPlatformStore{listErr: errors.New("internal")})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform-store", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/platform-store", nil)
 	w := httptest.NewRecorder()
 	h.ListSecretsHandler(w, req)
 
@@ -470,7 +470,7 @@ func TestSealStore_ResealSecret_ResealFailed(t *testing.T) {
 	r := chi.NewRouter()
 	r.Post("/api/v1/platform-store/{name}/reseal", h.ResealSecretHandler)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform-store/test/reseal", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/platform-store/test/reseal", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
@@ -482,7 +482,7 @@ func TestSealStore_ResealSecret_InternalError(t *testing.T) {
 	r := chi.NewRouter()
 	r.Post("/api/v1/platform-store/{name}/reseal", h.ResealSecretHandler)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/platform-store/test/reseal", nil)
+	req := systemCallerRequest(http.MethodPost, "/api/v1/platform-store/test/reseal", nil)
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 
@@ -492,7 +492,7 @@ func TestSealStore_ResealSecret_InternalError(t *testing.T) {
 func TestSealStore_Status_Error(t *testing.T) {
 	h := sealStoreHandlersOver(&mockPlatformStore{listErr: errors.New("internal")})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform-store/status", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/platform-store/status", nil)
 	w := httptest.NewRecorder()
 	h.StatusHandler(w, req)
 
@@ -517,7 +517,7 @@ func credentialSealStoreHandlers(t *testing.T) *SealStoreHandlers {
 func getSecretNamed(h *SealStoreHandlers, name string) *httptest.ResponseRecorder {
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("name", name)
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/platform/secrets/x", nil)
+	req := systemCallerRequest(http.MethodGet, "/api/v1/platform/secrets/x", nil)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 	w := httptest.NewRecorder()
 	h.GetSecretHandler(w, req)
@@ -548,7 +548,7 @@ func TestSealStore_ListSecrets_OmitsCredentials(t *testing.T) {
 	r := sealStoreRouter(credentialSealStoreHandlers(t))
 
 	w := httptest.NewRecorder()
-	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/platform-store", nil))
+	r.ServeHTTP(w, systemCallerRequest(http.MethodGet, "/api/v1/platform-store", nil))
 
 	require.Equal(t, http.StatusOK, w.Code)
 	var resp SealStoreListResponse

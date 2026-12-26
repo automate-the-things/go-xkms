@@ -34,10 +34,10 @@ import (
 // ===========================================================================
 
 // tenantContext returns a context carrying an authenticated identity that
-// belongs to tenantID. An empty tenantID returns a context with no identity.
+// belongs to tenantID. An empty tenantID returns a context with the system identity.
 func tenantContext(tenantID string) context.Context {
 	if tenantID == "" {
-		return context.Background()
+		return systemCallerCtx()
 	}
 	return auth.WithIdentity(context.Background(),
 		&auth.Identity{Subject: "svc", TenantID: tenantID})

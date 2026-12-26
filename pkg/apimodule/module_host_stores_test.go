@@ -309,7 +309,7 @@ func TestModule_HostMount_MissingDependenciesAreTypedAndOff(t *testing.T) {
 
 	// The host's datastore failed to open, which is not a storeless
 	// embedding: the key verbs refuse instead of running unrestricted.
-	_, _, err = h.svc.CryptoPolicies(context.Background())
+	_, _, err = h.svc.CryptoPolicies(systemCallerCtx())
 	require.ErrorIs(t, err, xkms.ErrNotConfigured)
 	assert.ErrorContains(t, err, "crypto policy store failed to open")
 
@@ -345,7 +345,7 @@ func TestModule_HostMount_NoQRDBClientLeavesStoresOff(t *testing.T) {
 	// No datastore was configured at all: a storeless embedding. Its key
 	// verbs no crypto policy limits, and the policy read records no build
 	// fault: it refuses with the bare ErrNotConfigured, as with no store.
-	_, _, err = svc.CryptoPolicies(context.Background())
+	_, _, err = svc.CryptoPolicies(systemCallerCtx())
 	assert.Equal(t, xkms.ErrNotConfigured, err, "a storeless embedding is not a build fault")
 }
 
@@ -372,7 +372,7 @@ func TestModule_HostMount_StartingDatastoreIsNotStoreless(t *testing.T) {
 	assert.Equal(t, codes.Unavailable, status.Code(err), "%v", err)
 	assert.Nil(t, m.HostStores())
 	sign := &transport.GenerateKeyRequest{Backend: "software", KeyID: "early", KeyType: "signing", Algorithm: "ed25519"}
-	_, err = svc.GenerateKey(ctx, sign)
+	_, err = svc.GenerateKey(systemCallerCtx(), sign)
 	require.ErrorIs(t, err, xkms.ErrNotConfigured)
 	assert.ErrorContains(t, err, "not yet available")
 

@@ -712,6 +712,8 @@ func convertAdminErrorToGRPC(err error) error {
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, admin.ErrTenantStatusTransition):
 		return status.Error(codes.Aborted, err.Error())
+	case errors.Is(err, auth.ErrUnauthenticated):
+		return status.Error(codes.Unauthenticated, err.Error())
 	case admin.IsUnauthorizedError(err):
 		return status.Error(codes.PermissionDenied, err.Error())
 	default:

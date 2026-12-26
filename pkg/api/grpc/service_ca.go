@@ -21,6 +21,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -115,6 +116,9 @@ func (s *Service) GetCACertificate(ctx context.Context, req *pb.GetCACertificate
 
 	resp, err := certGetter.GetCACertificate(ctx, &transport.GetCACertificateRequest{})
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		return nil, status.Errorf(codes.Internal, "failed to get CA certificate: %v", err)
 	}
 
@@ -173,6 +177,9 @@ func (s *Service) SignCSR(ctx context.Context, req *pb.SignCSRRequest) (*pb.Sign
 // issue or an AK profile (owner ruling 2026, #3140) is PermissionDenied, a foreign tenant reads as NotFound, and anything
 // else is the CA failure it always was.
 func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	var validation *xkms.ErrValidation
 	switch {
 	case errors.As(err, &validation):
@@ -187,6 +194,16 @@ func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err err
 	return wrapWriteError(ctx, xkmsService, err, codes.Internal, "failed to sign CSR: %v", err)
 }
 
+// caCode is the gRPC code of a CA servicer error: Unauthenticated for a call
+// with no caller identity, which the servicer refuses before any issuance,
+// and code otherwise.
+func caCode(err error, code codes.Code) codes.Code {
+	if errors.Is(err, auth.ErrUnauthenticated) {
+		return codes.Unauthenticated
+	}
+	return code
+}
+
 // isPublisherRefusal reports whether err is the CA refusing the publisher
 // profile on a generic issuance path, a permanent policy refusal.
 func isPublisherRefusal(err error) bool {
@@ -198,6 +215,9 @@ func isPublisherRefusal(err error) bool {
 // refusal, PermissionDenied (owner ruling 2026, #3140); anything else is the
 // CA failure it always was.
 func mapIssueCertificateError(err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if errors.Is(err, ca.ErrAKProfileRefused) || isPublisherRefusal(err) {
 		return status.Error(codes.PermissionDenied, err.Error())
 	}
@@ -288,6 +308,9 @@ func (s *Service) RevokeCertificate(ctx context.Context, req *pb.RevokeCertifica
 		Reason:       int(req.GetReason()),
 	})
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		return nil, status.Errorf(codes.Internal, "failed to revoke certificate: %v", err)
 	}
 
@@ -315,6 +338,9 @@ func (s *Service) GenerateCRL(ctx context.Context, req *pb.GenerateCRLRequest) (
 
 	resp, err := generator.GenerateCRL(ctx, &transport.GenerateCRLRequest{})
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		return nil, status.Errorf(codes.Internal, "failed to generate CRL: %v", err)
 	}
 
@@ -351,6 +377,9 @@ func (s *Service) IsRevoked(ctx context.Context, req *pb.IsRevokedRequest) (*pb.
 		SerialNumber: req.GetSerialNumber(),
 	})
 	if err != nil {
+		if st := unauthenticatedStatus(err); st != nil {
+			return nil, st
+		}
 		return nil, status.Errorf(codes.Internal, "failed to check revocation status: %v", err)
 	}
 

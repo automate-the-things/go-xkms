@@ -44,7 +44,7 @@ func newSealStoreGRPCService(t *testing.T) *Service {
 
 func TestServiceSealStorePut_Success(t *testing.T) {
 	svc := newSealStoreGRPCService(t)
-	resp, err := svc.SealStorePut(context.Background(), &pb.SealStorePutRequest{Name: "db-password", Secret: []byte("hunter2")})
+	resp, err := svc.SealStorePut(systemCallerCtx(), &pb.SealStorePutRequest{Name: "db-password", Secret: []byte("hunter2")})
 	require.NoError(t, err)
 	assert.Equal(t, "db-password", resp.Name)
 }
@@ -63,17 +63,17 @@ func TestServiceSealStorePut_Unavailable(t *testing.T) {
 
 func TestServiceSealStoreGet_Success(t *testing.T) {
 	svc := newSealStoreGRPCService(t)
-	_, err := svc.SealStorePut(context.Background(), &pb.SealStorePutRequest{Name: "db-password", Secret: []byte("hunter2")})
+	_, err := svc.SealStorePut(systemCallerCtx(), &pb.SealStorePutRequest{Name: "db-password", Secret: []byte("hunter2")})
 	require.NoError(t, err)
 
-	resp, err := svc.SealStoreGet(context.Background(), &pb.SealStoreGetRequest{Name: "db-password"})
+	resp, err := svc.SealStoreGet(systemCallerCtx(), &pb.SealStoreGetRequest{Name: "db-password"})
 	require.NoError(t, err)
 	assert.Equal(t, []byte("hunter2"), resp.Secret)
 }
 
 func TestServiceSealStoreGet_NotFound(t *testing.T) {
 	svc := newSealStoreGRPCService(t)
-	_, err := svc.SealStoreGet(context.Background(), &pb.SealStoreGetRequest{Name: "missing"})
+	_, err := svc.SealStoreGet(systemCallerCtx(), &pb.SealStoreGetRequest{Name: "missing"})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
@@ -91,13 +91,13 @@ func TestServiceSealStoreGet_Unavailable(t *testing.T) {
 
 func TestServiceSealStoreDelete_Success(t *testing.T) {
 	svc := newSealStoreGRPCService(t)
-	_, err := svc.SealStorePut(context.Background(), &pb.SealStorePutRequest{Name: "db-password", Secret: []byte("hunter2")})
+	_, err := svc.SealStorePut(systemCallerCtx(), &pb.SealStorePutRequest{Name: "db-password", Secret: []byte("hunter2")})
 	require.NoError(t, err)
 
-	_, err = svc.SealStoreDelete(context.Background(), &pb.SealStoreDeleteRequest{Name: "db-password"})
+	_, err = svc.SealStoreDelete(systemCallerCtx(), &pb.SealStoreDeleteRequest{Name: "db-password"})
 	require.NoError(t, err)
 
-	_, err = svc.SealStoreGet(context.Background(), &pb.SealStoreGetRequest{Name: "db-password"})
+	_, err = svc.SealStoreGet(systemCallerCtx(), &pb.SealStoreGetRequest{Name: "db-password"})
 	assert.Equal(t, codes.NotFound, status.Code(err), "a deleted secret is gone, not silently retrievable")
 }
 
@@ -115,12 +115,12 @@ func TestServiceSealStoreDelete_Unavailable(t *testing.T) {
 
 func TestServiceSealStoreList_Success(t *testing.T) {
 	svc := newSealStoreGRPCService(t)
-	_, err := svc.SealStorePut(context.Background(), &pb.SealStorePutRequest{Name: "a", Secret: []byte("1")})
+	_, err := svc.SealStorePut(systemCallerCtx(), &pb.SealStorePutRequest{Name: "a", Secret: []byte("1")})
 	require.NoError(t, err)
-	_, err = svc.SealStorePut(context.Background(), &pb.SealStorePutRequest{Name: "b", Secret: []byte("2")})
+	_, err = svc.SealStorePut(systemCallerCtx(), &pb.SealStorePutRequest{Name: "b", Secret: []byte("2")})
 	require.NoError(t, err)
 
-	resp, err := svc.SealStoreList(context.Background(), &pb.SealStoreListRequest{})
+	resp, err := svc.SealStoreList(systemCallerCtx(), &pb.SealStoreListRequest{})
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []string{"a", "b"}, resp.Names)
 }
@@ -133,14 +133,14 @@ func TestServiceSealStoreList_Unavailable(t *testing.T) {
 
 func TestServiceSealStoreReseal_Success(t *testing.T) {
 	svc := newSealStoreGRPCService(t)
-	_, err := svc.SealStorePut(context.Background(), &pb.SealStorePutRequest{Name: "db-password", Secret: []byte("hunter2")})
+	_, err := svc.SealStorePut(systemCallerCtx(), &pb.SealStorePutRequest{Name: "db-password", Secret: []byte("hunter2")})
 	require.NoError(t, err)
 
-	resp, err := svc.SealStoreReseal(context.Background(), &pb.SealStoreResealRequest{Name: "db-password"})
+	resp, err := svc.SealStoreReseal(systemCallerCtx(), &pb.SealStoreResealRequest{Name: "db-password"})
 	require.NoError(t, err)
 	assert.Equal(t, "db-password", resp.Name)
 
-	got, err := svc.SealStoreGet(context.Background(), &pb.SealStoreGetRequest{Name: "db-password"})
+	got, err := svc.SealStoreGet(systemCallerCtx(), &pb.SealStoreGetRequest{Name: "db-password"})
 	require.NoError(t, err)
 	assert.Equal(t, []byte("hunter2"), got.Secret, "resealing never changes the plaintext")
 }
@@ -159,10 +159,10 @@ func TestServiceSealStoreReseal_Unavailable(t *testing.T) {
 
 func TestServiceSealStoreStatus_Success(t *testing.T) {
 	svc := newSealStoreGRPCService(t)
-	_, err := svc.SealStorePut(context.Background(), &pb.SealStorePutRequest{Name: "db-password", Secret: []byte("hunter2")})
+	_, err := svc.SealStorePut(systemCallerCtx(), &pb.SealStorePutRequest{Name: "db-password", Secret: []byte("hunter2")})
 	require.NoError(t, err)
 
-	resp, err := svc.SealStoreStatus(context.Background(), &pb.SealStoreStatusRequest{})
+	resp, err := svc.SealStoreStatus(systemCallerCtx(), &pb.SealStoreStatusRequest{})
 	require.NoError(t, err)
 	assert.True(t, resp.Available)
 	assert.Equal(t, int32(1), resp.SecretCount)
@@ -191,21 +191,21 @@ func newCredentialSealStoreGRPCService(t *testing.T) *Service {
 
 func TestServiceSealStoreGet_CredentialNamespaceDenied(t *testing.T) {
 	svc := newCredentialSealStoreGRPCService(t)
-	resp, err := svc.SealStoreGet(context.Background(), &pb.SealStoreGetRequest{Name: "credentials/db-password"})
+	resp, err := svc.SealStoreGet(systemCallerCtx(), &pb.SealStoreGetRequest{Name: "credentials/db-password"})
 	assert.Nil(t, resp)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))
 }
 
 func TestServiceSealStoreGet_PlatformSecretBesideCredential(t *testing.T) {
 	svc := newCredentialSealStoreGRPCService(t)
-	resp, err := svc.SealStoreGet(context.Background(), &pb.SealStoreGetRequest{Name: "vault-token"})
+	resp, err := svc.SealStoreGet(systemCallerCtx(), &pb.SealStoreGetRequest{Name: "vault-token"})
 	require.NoError(t, err)
 	assert.Equal(t, []byte("token"), resp.Secret)
 }
 
 func TestServiceSealStoreList_OmitsCredentials(t *testing.T) {
 	svc := newCredentialSealStoreGRPCService(t)
-	resp, err := svc.SealStoreList(context.Background(), &pb.SealStoreListRequest{})
+	resp, err := svc.SealStoreList(systemCallerCtx(), &pb.SealStoreListRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"vault-token"}, resp.Names)
 }

@@ -45,7 +45,7 @@ import (
 // next version; A then resumes. A must fail with a version conflict and
 // leave B's recorded key in place, so what B's key signs still verifies.
 func TestRotateKey_ExpiredClaimHolderNeverDeletesTheNewHoldersKey(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	here, elsewhere, shared := twoProcesses(t)
 	genKey(t, here, "", "k", "ed25519", 0)
 	// An interrupted rotation left version 2's backend key unrecorded.
@@ -168,7 +168,7 @@ func TestRotateKey_TakeoverReclaimsTheCrashedRotatorsVersion(t *testing.T) {
 // orphan (Codex round 4, #2225). Recording the orphan's version as current
 // must fail, or the orphan's key material must survive the rotation.
 func TestRotateKey_PutDuringClaimNeverLosesRecordedMaterial(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	here, elsewhere, shared := twoProcesses(t)
 	genKey(t, here, "", "k", "ed25519", 0)
 	orphan, err := shared.GenerateEd25519(ctx, &types.KeyAttributes{CN: "k--v2", KeyType: types.KeyTypeSigning, StoreType: types.StoreSoftware})
@@ -204,7 +204,7 @@ func TestRotateKey_PutDuringClaimNeverLosesRecordedMaterial(t *testing.T) {
 // rotated the key must not write the stale record back over the newer
 // version (Codex round 4, #2225).
 func TestUpdateVersions_StaleReadDoesNotDropANewerVersion(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	kv := &writeAfterReadKV{AtomicKVStore: qrdbsdk.NewMemoryKVStore()}
 	inner, err := setupDeriveService(t).LookupBackend("software")
 	require.NoError(t, err)
@@ -275,7 +275,7 @@ func TestRetireKeyVersion_ConcurrentChangeNeverStrandsAnAdvertisedVersion(t *tes
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := systemCtx()
 			kv := qrdbsdk.NewMemoryKVStore()
 			base := setupDeriveService(t)
 			shared, err := base.LookupBackend("software")
@@ -341,7 +341,7 @@ func (b *failDeleteBackend) DeleteKey(ctx context.Context, attrs *types.KeyAttri
 // a record no signer or verifier uses; retrying the retirement finishes the
 // delete.
 func TestRetireKeyVersion_RetryFinishesAnInterruptedDelete(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	inner, err := setupDeriveService(t).LookupBackend("software")
 	require.NoError(t, err)
 	fb := &failDeleteBackend{Backend: inner}

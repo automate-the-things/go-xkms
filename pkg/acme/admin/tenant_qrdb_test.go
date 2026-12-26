@@ -105,7 +105,7 @@ var _ qrdbsdk.ServiceTenantServicer = (*fakeTenantServicer)(nil)
 func TestTenantAwareAdminService_TenantLifecycle_NoQRDBFailsClosed(t *testing.T) {
 	svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.Default(), "1.0.0")
 	// No SetTenantService call.
-	ctx := context.Background()
+	ctx := platformCtx()
 
 	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "local-only", Name: "Local Only"})
 	assert.ErrorIs(t, err, ErrTenantServiceUnavailable)
