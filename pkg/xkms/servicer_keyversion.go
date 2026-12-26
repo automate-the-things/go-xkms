@@ -467,7 +467,7 @@ type certChainLister interface {
 func tenantKeyIDs(keys []*types.KeyAttributes, tenant string) []string {
 	seen := make(map[string]struct{})
 	for _, attrs := range keys {
-		if attrs == nil || recordTenant(attrs.TenantID) != tenant {
+		if attrs == nil || !isServiceKey(attrs) || recordTenant(attrs.TenantID) != tenant {
 			continue
 		}
 		seen[keyversion.BaseKeyID(attrs.CN)] = struct{}{}
