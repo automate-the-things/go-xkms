@@ -20,9 +20,11 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+	gotpm2 "github.com/google/go-tpm/tpm2"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/apierrors"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
 
 // TPMPolicyHandlers serves the TPM policy API (pkg/tpmpolicy) over REST:
@@ -62,6 +64,22 @@ var classToHTTPStatus = map[apierrors.Class]int{
 	apierrors.ClassResourceExhausted:  http.StatusTooManyRequests,
 }
 
+// classifiedStatus is the HTTP status of err, classified as class. A TPM in
+// dictionary-attack lockout is 423 and one with no NV space left 507; their
+// classes are shared with conditions of another status.
+func classifiedStatus(err error, class apierrors.Class) int {
+	switch {
+	case errors.Is(err, gotpm2.TPMRCLockout):
+		return http.StatusLocked
+	case errors.Is(err, tpm2.ErrTPMNVExhausted), errors.Is(err, gotpm2.TPMRCNVSpace):
+		return http.StatusInsufficientStorage
+	}
+	if status, known := classToHTTPStatus[class]; known {
+		return status
+	}
+	return http.StatusInternalServerError
+}
+
 // classifier classifies an error of one API: an apierrors *ClassOf
 // function, the classification every transport of that API reads.
 type classifier func(error) (apierrors.Class, bool)
@@ -74,9 +92,7 @@ func writeClassifiedError(w http.ResponseWriter, err error, classOf classifier) 
 	}
 	status := http.StatusInternalServerError
 	if class, ok := classOf(err); ok {
-		if mapped, known := classToHTTPStatus[class]; known {
-			status = mapped
-		}
+		status = classifiedStatus(err, class)
 	}
 	writeError(w, err, status)
 }

@@ -70,7 +70,7 @@ type Backend interface {
 	//   - objstore: does NOT copy -- it wraps the slice in a bytes.Reader
 	//     (objstore/objstore.go) and hands it to the go-objstore backend. Safe
 	//     only because every backend there (local, memory, s3, gcs, azure,
-	//     minio, glacier) drains the reader synchronously inside Put. This is
+	//     glacier) drains the reader synchronously inside Put. This is
 	//     the implementation to re-check first when a backend is added, since
 	//     it is the one that aliases rather than copies.
 	//   - namespace / partition / prefix: pass the slice straight through to

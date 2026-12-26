@@ -36,7 +36,7 @@
 // alg/enc combination goes through go-jose.
 //
 // Supported Key Management Algorithms (alg):
-//   - RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512
+//   - RSA-OAEP, RSA-OAEP-256
 //   - ECDH-ES (Elliptic Curve Diffie-Hellman Ephemeral Static)
 //   - ECDH-ES+A128KW, ECDH-ES+A192KW, ECDH-ES+A256KW
 //   - A128KW, A192KW, A256KW (AES Key Wrap)
@@ -46,20 +46,13 @@
 // Supported Content Encryption Algorithms (enc):
 //   - A128GCM, A192GCM, A256GCM (AES-GCM)
 //   - A128CBC-HS256, A192CBC-HS384, A256CBC-HS512 (AES-CBC-HMAC)
-//   - "" (empty string) - Auto-detects optimal AEAD algorithm based on CPU features
+//   - "" (empty string) - the automatic choice, A256GCM
 //
 // # Auto-Detection Mode
 //
 // When the content encryption algorithm is an empty string (""), the package
-// automatically selects the optimal AEAD algorithm based on CPU features:
-//
-//   - On systems with AES-NI CPU instruction support, A256GCM is selected for
-//     optimal performance (uses hardware-accelerated AES-GCM encryption)
-//   - On systems without AES-NI, A256CBC-HS512 is selected as a secure fallback
-//
-// Auto-detection is useful when you want the best performance on any platform
-// without manually selecting algorithms. This is particularly beneficial in
-// distributed systems with heterogeneous hardware.
+// selects A256GCM on every host, with or without AES instructions.
+// A256CBC-HS512 is used only when named.
 //
 // Example usage:
 //
@@ -67,9 +60,9 @@
 //	encrypter, _ := jwe.NewEncrypter("RSA-OAEP", "A256GCM", publicKey)
 //	jweString, _ := encrypter.Encrypt(plaintext)
 //
-//	// Auto-detect optimal AEAD algorithm based on CPU features
+//	// Leave the content encryption algorithm to the package
 //	encrypter, _ := jwe.NewEncrypter("RSA-OAEP", "", publicKey)
-//	jweString, _ := encrypter.Encrypt(plaintext)  // Uses A256GCM or A256CBC-HS512
+//	jweString, _ := encrypter.Encrypt(plaintext)  // Uses A256GCM
 //
 //	// Decrypt (automatically handles any supported algorithm)
 //	decrypter := jwe.NewDecrypter()
@@ -80,32 +73,29 @@
 //
 // Auto-Detection Examples:
 //
-// The package automatically selects optimal algorithms when an empty string is
-// provided for the encryption algorithm parameter. This is useful for distributed
-// systems with heterogeneous hardware:
+// The package selects A256GCM when an empty string is provided for the
+// encryption algorithm parameter:
 //
 //	// Example 1: Simple auto-detection with RSA
 //	encrypter, _ := jwe.NewEncrypter("RSA-OAEP-256", "", publicKey)
-//	// Automatically uses A256GCM on AES-NI systems, A256CBC-HS512 otherwise
+//	// Uses A256GCM
 //
 //	// Example 2: Auto-detection with ECDH key management
 //	encrypter, _ := jwe.NewEncrypter("ECDH-ES+A256KW", "", ecdsaKey)
-//	// Selects optimal AEAD algorithm for current CPU
+//	// Uses A256GCM
 //
 //	// Example 3: Override auto-detection with explicit algorithm
 //	encrypter, _ := jwe.NewEncrypter("RSA-OAEP-256", "A128CBC-HS256", publicKey)
-//	// Uses explicitly specified algorithm regardless of CPU capabilities
+//	// Uses the explicitly specified algorithm
 //
 // # Performance Characteristics
 //
-// When using auto-detection with AES-NI support:
+// A256GCM on a host with AES instructions:
 //   - A256GCM: ~2-3x faster than software implementation
 //   - Uses x86_64 AES-NI instruction set (when available)
 //   - ARM64 systems benefit from ARM AES instructions
 //
-// When AES-NI is not available:
-//   - A256CBC-HS512: Secure software-based HMAC-SHA-512 with AES-CBC
-//   - Maintains strong security without hardware acceleration
+// Without AES instructions A256GCM runs in software and is slower.
 //
 // For benchmarking your system, use:
 //   - BenchmarkRSAEncryption for RSA-based key management
@@ -139,7 +129,7 @@ type Encrypter struct {
 // Parameters:
 //   - keyEncAlg: Key management algorithm (e.g., "RSA-OAEP", "RSA-OAEP-256", "ECDH-ES", "ECDH-ES+A256KW")
 //   - encAlg: Content encryption algorithm (e.g., "A256GCM", "A192GCM", "A128GCM").
-//     An empty string ("") enables auto-detection of the optimal AEAD algorithm based on CPU features.
+//     An empty string ("") selects A256GCM.
 //   - recipientKey: The recipient's public key (RSA or ECDSA) or symmetric key ([]byte)
 //
 // Returns an error if the algorithm combination is not supported or key type is invalid.
@@ -149,9 +139,8 @@ type Encrypter struct {
 // Explicit Selection: Use specific algorithm names like "A256GCM" for deterministic behavior
 // across all platforms. This is recommended when you need guaranteed interoperability.
 //
-// Auto-Detection: Use an empty string ("") to automatically select the optimal algorithm:
-//   - On systems with AES-NI: A256GCM (hardware-accelerated)
-//   - On systems without AES-NI: A256CBC-HS512 (software-based, CPU-optimized)
+// Auto-Detection: An empty string ("") selects A256GCM on every host, with or
+// without AES instructions.
 //
 // Example:
 //
@@ -546,16 +535,16 @@ func parseKeyAlgorithm(alg string) (jose.KeyAlgorithm, error) {
 
 // parseContentEncryption parses a content encryption algorithm string to jose.ContentEncryption.
 //
-// If an empty string is provided, auto-detection is performed:
-//   - Returns A256GCM on systems with AES-NI CPU support
-//   - Returns A256CBC-HS512 on systems without AES-NI support
+// An empty string returns A256GCM on every host: the AEAD selection answers
+// A256GCM or, without AES instructions, ChaCha20-Poly1305, and the ChaCha20
+// names map to A256GCM because RFC 7518 defines no ChaCha20 algorithm.
 //
 // Supported algorithms:
 //   - A128GCM, A192GCM, A256GCM (AES-GCM)
 //   - A128CBC-HS256, A192CBC-HS384, A256CBC-HS512 (AES-CBC-HMAC)
-//   - "" (empty string) for auto-detection based on CPU features
+//   - "" (empty string) for the automatic choice, A256GCM
 func parseContentEncryption(enc string) (jose.ContentEncryption, error) {
-	// Auto-detection mode: empty string means select algorithm based on CPU features
+	// An empty string leaves the choice to the AEAD package
 	if enc == "" {
 		// Use AEAD package to select optimal algorithm
 		// For JWE, we assume non-hardware-backed keys (software keys)

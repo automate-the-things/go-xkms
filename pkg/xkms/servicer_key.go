@@ -315,14 +315,12 @@ type keyGroup struct {
 // appendPagedKeys appends every key in keys, as listed from b under name, to
 // listed -- once per key, however many versions it has. A version's backend
 // key ("K--v2") is folded into its key K and never listed on its own, and the
-// key is described by its current version.
+// key is described by its current version. A secret key whose name a key pair
+// has is not listed (see keyNameHolders).
 func (s *XKMSService) appendPagedKeys(ctx context.Context, listed []pagedKey, b Backend, name string, keys []*types.KeyAttributes) ([]pagedKey, error) {
 	var order []keyGroup
 	groups := make(map[keyGroup]map[uint32]*types.KeyAttributes)
-	for _, attrs := range keys {
-		if attrs == nil {
-			continue
-		}
+	for _, attrs := range keyNameHolders(keys) {
 		keyID, n, ok := keyversion.Parse(attrs.CN)
 		if !ok {
 			keyID, n = attrs.CN, 1

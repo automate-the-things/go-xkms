@@ -411,5 +411,11 @@ func mapCAError(err error) int {
 			return status
 		}
 	}
+	// So is a request the service refuses, a crypto policy's refusal among
+	// them, unless its sentinel has a status of its own above.
+	var validation *xkms.ErrValidation
+	if errors.As(err, &validation) {
+		return http.StatusBadRequest
+	}
 	return http.StatusInternalServerError
 }

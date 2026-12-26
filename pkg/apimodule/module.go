@@ -551,11 +551,12 @@ func (m *Module) Name() string { return ModuleName }
 //
 // Every method runs the xkms tenant gate against the WithBarrierRegistry
 // registry (tenantGatedServiceDesc), on gRPC and on the MCP tools go-qrdb
-// derives from these methods alike.
+// derives from these methods alike. A network gRPC call is counted in the
+// request metrics (meteredServiceDesc).
 func (m *Module) RegisterGRPC(reg grpc.ServiceRegistrar) {
-	reg.RegisterService(tenantGatedServiceDesc(
+	reg.RegisterService(meteredServiceDesc(tenantGatedServiceDesc(
 		lazyServiceDesc(keystoredesc.ServiceDesc(), m.keystore),
-		m.resolveBarrierRegistry, slog.Default()), nil)
+		m.resolveBarrierRegistry, slog.Default())), nil)
 }
 
 // PublicGRPCMethods declares the KeystoreService RPCs reachable without
