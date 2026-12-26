@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -32,6 +33,11 @@ const (
 
 	// stateKey is the key suffix for authenticator state storage.
 	stateKey = "state"
+
+	// indexRetryInterval is the shortest time between a failed index build and
+	// the next one, so that requests arriving while storage stays broken do not
+	// each start a scan of it.
+	indexRetryInterval = time.Second
 )
 
 // credentialMeta holds non-sensitive lookup metadata for a single credential.
@@ -79,6 +85,8 @@ func (p indexedCredProtect) level() uint8 {
 // checks and O(k) targeted loads (where k = credentials for the target RP).
 // The index is built asynchronously in a goroutine so construction does not
 // block on storage I/O. Methods fall back to full scans until the index is ready.
+// A build that meets a storage error leaves the index not ready, and a later
+// lookup starts another one.
 //
 // Thread-safe using a read-write mutex.
 type BackendStorage struct {
@@ -86,9 +94,21 @@ type BackendStorage struct {
 	prefix     string // key prefix, e.g., "fido2/authenticator/"
 	rpIndex    map[string][]credentialMeta
 	indexReady atomic.Bool
-	indexDone  chan struct{} // closed when buildIndexAsync completes
-	mu         sync.RWMutex
-	closed     bool
+	indexDone  chan struct{} // closed when the first index build completes
+
+	// indexBuilding is held by the one index build that may run at a time.
+	// indexFailedAt is when the last build failed, zero if none has, and is
+	// accessed only by the holder of indexBuilding.
+	indexBuilding atomic.Bool
+	indexFailedAt time.Time
+
+	// indexChanged holds the storage keys stored or deleted since the running
+	// index build began, nil while none runs. For these the rpIndex is newer
+	// than what the build read. Guarded by mu.
+	indexChanged map[string]struct{}
+
+	mu     sync.RWMutex
+	closed bool
 }
 
 // NewBackendStorage creates a new BackendStorage using the given storage backend.
@@ -123,7 +143,11 @@ func NewBackendStorage(backend xkms.StorageBackend, prefix string) (*BackendStor
 	// Build the in-memory RP index asynchronously so construction
 	// does not block on storage I/O. Methods fall back to full scans
 	// until indexReady is set.
-	go bs.buildIndexAsync()
+	bs.indexBuilding.Store(true)
+	go func() {
+		defer close(bs.indexDone)
+		bs.buildIndexAsync()
+	}()
 
 	return bs, nil
 }
@@ -159,6 +183,7 @@ func (b *BackendStorage) Store(credential *StoredCredential) error {
 	}
 
 	// Update the RP index
+	b.indexMarkChanged(key)
 	b.indexUpsert(credential)
 
 	return nil
@@ -243,6 +268,7 @@ func (b *BackendStorage) LoadByRPID(rpID string) ([]*StoredCredential, error) {
 	}
 
 	// Fallback: full scan when index is not yet ready.
+	b.retryIndexBuild()
 	return b.loadByRPIDFullScan(rpID)
 }
 
@@ -312,6 +338,7 @@ func (b *BackendStorage) Delete(credentialID []byte) error {
 	}
 
 	// Remove from RP index
+	b.indexMarkChanged(key)
 	if rpID != "" {
 		b.indexRemove(rpID, credentialID)
 	}
@@ -465,6 +492,8 @@ func (b *BackendStorage) Close() error {
 
 // Clear removes all stored credentials from the backend storage.
 // This implements the ClearableStorage interface for efficient reset operations.
+// A failed deletion does not stop the others; the errors are returned together,
+// and the credentials that are left stay in the index.
 // Returns ErrStorageClosed if the storage has been closed.
 func (b *BackendStorage) Clear() error {
 	b.mu.Lock()
@@ -482,19 +511,32 @@ func (b *BackendStorage) Clear() error {
 		return wrapStorageError(err)
 	}
 
-	// Delete each credential
+	// Delete each credential, continuing after a failure to ensure maximum
+	// cleanup. One that is already gone needs no deletion.
+	var deleteErrs []error
+	left := make(map[string]struct{})
 	for _, key := range keys {
-		if err := b.backend.Delete(context.Background(), key); err != nil {
-			// Continue deleting even if individual deletions fail
-			// to ensure maximum cleanup
+		err := b.backend.Delete(context.Background(), key)
+		if err != nil && !errors.Is(err, xkms.ErrStorageNotFound) {
+			deleteErrs = append(deleteErrs, err)
+			left[key] = struct{}{}
 			continue
 		}
+		b.indexMarkChanged(key)
 	}
 
-	// Reset the RP index
-	b.rpIndex = make(map[string][]credentialMeta)
+	// Reset the RP index to the credentials that could not be deleted
+	rpIndex := make(map[string][]credentialMeta)
+	for rpID, metas := range b.rpIndex {
+		for _, meta := range metas {
+			if _, ok := left[b.credentialKey(meta.credentialID)]; ok {
+				rpIndex[rpID] = append(rpIndex[rpID], meta)
+			}
+		}
+	}
+	b.rpIndex = rpIndex
 
-	return nil
+	return wrapStorageError(errors.Join(deleteErrs...))
 }
 
 // ListAll returns all credential IDs in storage.
@@ -543,12 +585,14 @@ func (b *BackendStorage) credentialKey(credentialID []byte) string {
 	return b.prefix + defaultCredentialPrefix + hex.EncodeToString(credentialID)
 }
 
-// IndexReady returns true when the background index build has completed.
+// IndexReady returns true when a background index build has read all stored
+// credentials. It stays false after a build that met a storage error.
 func (b *BackendStorage) IndexReady() bool {
 	return b.indexReady.Load()
 }
 
-// WaitForIndex blocks until the background index build has completed.
+// WaitForIndex blocks until the first background index build has ended. The
+// index is not ready afterwards if that build met a storage error.
 func (b *BackendStorage) WaitForIndex() {
 	<-b.indexDone
 }
@@ -558,6 +602,7 @@ func (b *BackendStorage) WaitForIndex() {
 // Returns false if the index is not yet ready.
 func (b *BackendStorage) HasCredentialsForRP(rpID string) bool {
 	if !b.indexReady.Load() {
+		b.retryIndexBuild()
 		return false
 	}
 	b.mu.RLock()
@@ -573,6 +618,7 @@ func (b *BackendStorage) HasCredentialsForRP(rpID string) bool {
 // Returns false if the index is not yet ready.
 func (b *BackendStorage) HasDiscoverableForRP(rpID string, uvPerformed bool) bool {
 	if !b.indexReady.Load() {
+		b.retryIndexBuild()
 		return false
 	}
 	b.mu.RLock()
@@ -585,29 +631,84 @@ func (b *BackendStorage) HasDiscoverableForRP(rpID string, uvPerformed bool) boo
 	return false
 }
 
+// retryIndexBuild starts another index build after one that failed. It does
+// nothing while a build runs or until indexRetryInterval has passed since the
+// failure. It takes no lock, so it may be called with b.mu held.
+func (b *BackendStorage) retryIndexBuild() {
+	if !b.indexBuilding.CompareAndSwap(false, true) {
+		return
+	}
+	if b.indexReady.Load() || b.indexFailedAt.IsZero() || time.Since(b.indexFailedAt) < indexRetryInterval {
+		b.indexBuilding.Store(false)
+		return
+	}
+	go b.buildIndexAsync()
+}
+
 // buildIndexAsync scans all existing credentials and populates the rpIndex.
-// Runs in a goroutine launched by NewBackendStorage. Storage I/O is performed
-// without holding locks, then the results are merged under the write lock
-// (preserving any Store/Delete updates that arrived concurrently).
+// Runs in a goroutine whose starter has set indexBuilding. Storage I/O is
+// performed without holding locks, then the results are merged under the write
+// lock (preserving any Store/Delete/Clear that arrived concurrently). On a
+// storage error the index stays not ready, so lookups keep scanning storage
+// instead of missing credentials that could not be read.
 func (b *BackendStorage) buildIndexAsync() {
-	defer close(b.indexDone)
+	defer b.indexBuilding.Store(false)
 
-	credPrefix := b.prefix + defaultCredentialPrefix
+	scanned, err := b.scanIndexEntries()
 
-	keys, err := b.backend.List(context.Background(), credPrefix)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	changed := b.indexChanged
+	b.indexChanged = nil
+
 	if err != nil {
-		// Empty storage or transient error — mark index ready with whatever
-		// Store/Delete have accumulated so far.
-		b.indexReady.Store(true)
+		b.indexFailedAt = time.Now()
 		return
 	}
 
-	// Build the index entries without holding any lock.
+	// Merge scanned entries into rpIndex under the write lock. A credential
+	// stored or deleted since the scan began is left as the rpIndex has it, and
+	// an entry that an earlier Store added is not added twice.
+	for rpID, metas := range scanned {
+		for _, meta := range metas {
+			if _, ok := changed[b.credentialKey(meta.credentialID)]; ok {
+				continue
+			}
+			if !b.indexHasCredential(rpID, meta.credentialID) {
+				b.rpIndex[rpID] = append(b.rpIndex[rpID], meta)
+			}
+		}
+	}
+
+	b.indexReady.Store(true)
+}
+
+// scanIndexEntries reads all stored credentials and returns their index
+// entries by RPID. A record that does not parse, or that was deleted after it
+// was listed, is skipped; any other storage error ends the scan. Must be called
+// without b.mu held. Changes made from here on are recorded in indexChanged.
+func (b *BackendStorage) scanIndexEntries() (map[string][]credentialMeta, error) {
+	b.mu.Lock()
+	closed := b.closed
+	b.indexChanged = make(map[string]struct{})
+	b.mu.Unlock()
+	if closed {
+		return nil, ErrStorageClosed
+	}
+
+	keys, err := b.backend.List(context.Background(), b.prefix+defaultCredentialPrefix)
+	if err != nil {
+		return nil, wrapStorageError(err)
+	}
+
 	scanned := make(map[string][]credentialMeta, len(keys))
 	for _, key := range keys {
 		data, err := b.backend.Get(context.Background(), key)
-		if err != nil {
+		if errors.Is(err, xkms.ErrStorageNotFound) {
 			continue
+		}
+		if err != nil {
+			return nil, wrapStorageError(err)
 		}
 
 		var cred StoredCredential
@@ -626,20 +727,16 @@ func (b *BackendStorage) buildIndexAsync() {
 		})
 	}
 
-	// Merge scanned entries into rpIndex under the write lock.
-	// Concurrent Store/Delete calls may have already added entries, so
-	// we only insert entries that are not yet present.
-	b.mu.Lock()
-	for rpID, metas := range scanned {
-		for _, meta := range metas {
-			if !b.indexHasCredential(rpID, meta.credentialID) {
-				b.rpIndex[rpID] = append(b.rpIndex[rpID], meta)
-			}
-		}
-	}
-	b.mu.Unlock()
+	return scanned, nil
+}
 
-	b.indexReady.Store(true)
+// indexMarkChanged records that the credential under the given storage key was
+// stored or deleted, for the index build that is running, if any. Must be
+// called with the write lock held, after the backend has made the change.
+func (b *BackendStorage) indexMarkChanged(key string) {
+	if b.indexChanged != nil {
+		b.indexChanged[key] = struct{}{}
+	}
 }
 
 // indexHasCredential checks if a credential ID already exists in the rpIndex

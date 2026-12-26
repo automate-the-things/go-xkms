@@ -24,7 +24,9 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -1262,9 +1264,10 @@ func TestBackendStorage_Clear(t *testing.T) {
 		s.WaitForIndex()
 		defer func() { _ = s.Close() }()
 
-		// Clear should not return error even when deletes fail
+		// Clear must report that credentials are left
 		err = s.Clear()
-		require.NoError(t, err)
+		require.ErrorIs(t, err, ErrStorageError)
+		require.ErrorIs(t, err, mockBackend.deleteErr)
 	})
 }
 
@@ -1889,4 +1892,179 @@ func TestBackendStorageRPIndex_ConcurrentAccess(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 20, totalCount)
 	require.Equal(t, 20, len(exampleCreds)+len(otherCreds))
+}
+
+// hookBackend is a mockBackend whose List and Get first run a hook. An error
+// from the hook is returned in place of the backend's answer. The hooks are
+// set before the backend is used and are never changed afterwards.
+type hookBackend struct {
+	*mockBackend
+	onList func() error
+	onGet  func(key string) error
+}
+
+func (h *hookBackend) List(ctx context.Context, prefix string) ([]string, error) {
+	if h.onList != nil {
+		if err := h.onList(); err != nil {
+			return nil, err
+		}
+	}
+	return h.mockBackend.List(ctx, prefix)
+}
+
+func (h *hookBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	if h.onGet != nil {
+		if err := h.onGet(key); err != nil {
+			return nil, err
+		}
+	}
+	return h.mockBackend.Get(ctx, key)
+}
+
+// putStoredCredential writes a credential straight to a backend, as an earlier
+// process would have left it, and returns its storage key.
+func putStoredCredential(t *testing.T, backend *mockBackend, cred *StoredCredential) string {
+	t.Helper()
+	data, err := json.Marshal(cred)
+	require.NoError(t, err)
+	key := (&BackendStorage{prefix: "test/"}).credentialKey(cred.CredentialID)
+	require.NoError(t, backend.Put(context.Background(), key, data))
+	return key
+}
+
+// TestBackendStorage_IndexNotReadyAfterListError proves a storage error while
+// the index is built does not hide stored credentials: the index stays not
+// ready, lookups scan storage, and a later use builds the index again.
+func TestBackendStorage_IndexNotReadyAfterListError(t *testing.T) {
+	t.Parallel()
+
+	requireRecovers := func(t *testing.T, s *BackendStorage, credentialID []byte) {
+		t.Helper()
+		creds, err := s.LoadByRPID("example.com")
+		require.NoError(t, err)
+		require.Len(t, creds, 1, "a stored credential must be found once storage is readable")
+		require.Equal(t, credentialID, creds[0].CredentialID)
+
+		require.Eventually(t, func() bool { return s.HasDiscoverableForRP("example.com", false) },
+			30*time.Second, 10*time.Millisecond, "the index must be built again on a later use")
+		require.True(t, s.HasCredentialsForRP("example.com"))
+		require.True(t, s.IndexReady())
+	}
+
+	t.Run("list fails", func(t *testing.T) {
+		t.Parallel()
+		var broken atomic.Bool
+		broken.Store(true)
+		backend := &hookBackend{mockBackend: newMockBackend(), onList: func() error {
+			if broken.Load() {
+				return errors.New("volume locked")
+			}
+			return nil
+		}}
+		putStoredCredential(t, backend.mockBackend, createTestCredential(t, []byte{1}, "example.com", true))
+
+		s, err := NewBackendStorage(backend, "test/")
+		require.NoError(t, err)
+		defer func() { _ = s.Close() }()
+		s.WaitForIndex()
+
+		_, err = s.LoadByRPID("example.com")
+		require.ErrorIs(t, err, ErrStorageError, "the caller must see that storage cannot be listed")
+		require.False(t, s.IndexReady())
+
+		broken.Store(false)
+		requireRecovers(t, s, []byte{1})
+	})
+
+	t.Run("get fails once", func(t *testing.T) {
+		t.Parallel()
+		var failed atomic.Bool
+		backend := &hookBackend{mockBackend: newMockBackend(), onGet: func(string) error {
+			if failed.CompareAndSwap(false, true) {
+				return errors.New("read failure")
+			}
+			return nil
+		}}
+		putStoredCredential(t, backend.mockBackend, createTestCredential(t, []byte{1}, "example.com", true))
+
+		s, err := NewBackendStorage(backend, "test/")
+		require.NoError(t, err)
+		defer func() { _ = s.Close() }()
+		s.WaitForIndex()
+
+		requireRecovers(t, s, []byte{1})
+	})
+}
+
+// TestBackendStorage_IndexSkipsUnusableRecords proves a record that does not
+// parse, or that is gone by the time it is read, does not keep the index from
+// becoming ready.
+func TestBackendStorage_IndexSkipsUnusableRecords(t *testing.T) {
+	t.Parallel()
+	backend := newMockBackend()
+	key := putStoredCredential(t, backend, createTestCredential(t, []byte{1}, "example.com", true))
+	backend.data["test/credentials/02"] = []byte("not json")
+	backend.keys = []string{"test/credentials/02", "test/credentials/03", key}
+
+	s, err := NewBackendStorage(backend, "test/")
+	require.NoError(t, err)
+	defer func() { _ = s.Close() }()
+	s.WaitForIndex()
+
+	require.True(t, s.IndexReady())
+	require.True(t, s.HasDiscoverableForRP("example.com", false))
+}
+
+// TestBackendStorage_IndexRebuildIsLimited proves requests that arrive while
+// storage stays broken do not each start a rebuild, and that no two rebuilds
+// run at once.
+func TestBackendStorage_IndexRebuildIsLimited(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var lists, running, maxRunning atomic.Int32
+		var slow atomic.Bool
+		backend := &hookBackend{mockBackend: newMockBackend(), onList: func() error {
+			lists.Add(1)
+			maxRunning.Store(max(maxRunning.Load(), running.Add(1)))
+			defer running.Add(-1)
+			if slow.Load() {
+				time.Sleep(time.Hour)
+			}
+			return errors.New("volume locked")
+		}}
+
+		s, err := NewBackendStorage(backend, "test/")
+		require.NoError(t, err)
+		s.WaitForIndex()
+		require.Equal(t, int32(1), lists.Load())
+
+		burst := func() {
+			for range 100 {
+				require.False(t, s.HasDiscoverableForRP("example.com", false))
+				require.False(t, s.HasCredentialsForRP("example.com"))
+				synctest.Wait()
+			}
+		}
+
+		burst()
+		require.Equal(t, int32(1), lists.Load(), "no rebuild right after a failed one")
+
+		time.Sleep(time.Minute)
+		burst()
+		require.Equal(t, int32(2), lists.Load(), "one rebuild for a burst of requests")
+
+		slow.Store(true)
+		for range 30 {
+			time.Sleep(time.Minute)
+			burst()
+		}
+		require.Equal(t, int32(3), lists.Load(), "no rebuild while one is running")
+		require.Equal(t, int32(1), maxRunning.Load())
+
+		// A closed storage starts no further rebuild.
+		require.NoError(t, s.Close())
+		time.Sleep(2 * time.Hour)
+		burst()
+		require.Equal(t, int32(3), lists.Load())
+	})
 }
