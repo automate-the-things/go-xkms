@@ -24,6 +24,7 @@ package keypolicy
 
 import (
 	"maps"
+	"math/bits"
 	"slices"
 	"time"
 )
@@ -208,10 +209,7 @@ type Safety struct {
 // RotateThreshold is the usage percentage at which s marks its key due for
 // rotation: RotateAtPercent, or CriticalPercent when it is 0.
 func (s *Safety) RotateThreshold() float64 {
-	if s.RotateAtPercent > 0 {
-		return float64(s.RotateAtPercent)
-	}
-	return CriticalPercent
+	return float64(s.rotatePercent())
 }
 
 // Usage counts a key's uses since its record began tracking them. Uses
@@ -565,62 +563,102 @@ func (r *Record) Level() string {
 	if r.Safety == nil {
 		return ""
 	}
-	return r.levelAt(r.UsagePercent())
+	return levels[r.levelOf(r.Usage)]
 }
 
-// levelAt is the safety level of r's key at percent of its usage limits.
-func (r *Record) levelAt(percent float64) string {
-	warning := float64(r.Safety.WarningPercent)
-	if warning == 0 {
-		warning = DefaultWarningPercent
-	}
+// levels names the safety levels by rank: none, warning, critical, exceeded.
+var levels = [...]string{"", LevelWarning, LevelCritical, LevelExceeded}
+
+// levelOf is the rank in levels of r's key with usage u.
+func (r *Record) levelOf(u Usage) int {
 	switch {
-	case percent >= 100:
-		return LevelExceeded
-	case percent >= CriticalPercent:
-		return LevelCritical
-	case percent >= warning:
-		return LevelWarning
+	case r.reached(u, 100):
+		return 3
+	case r.reached(u, CriticalPercent):
+		return 2
+	case r.reached(u, r.Safety.warningPercent()):
+		return 1
 	}
-	return ""
+	return 0
 }
 
-// levelRank orders the safety levels: none, warning, critical, exceeded.
-var levelRank = map[string]int{"": 0, LevelWarning: 1, LevelCritical: 2, LevelExceeded: 3}
+// reached reports whether usage u has reached percent of any of r's usage
+// limits. It compares counts exactly, used*100 >= limit*percent in 128 bits,
+// so a key reaches a whole percentage at the use that reaches it, which a
+// floating-point ratio can miss by one use.
+func (r *Record) reached(u Usage, percent uint64) bool {
+	return reachedPercent(u.SafetyOperations(), r.Safety.MaxOperations, percent) ||
+		reachedPercent(u.SafetyBytes(), r.Safety.MaxBytes, percent)
+}
+
+// reachedPercent reports whether used has reached percent of limit; a zero
+// limit is off and is never reached.
+func reachedPercent(used, limit, percent uint64) bool {
+	if limit == 0 {
+		return false
+	}
+	uh, ul := bits.Mul64(used, 100)
+	lh, ll := bits.Mul64(limit, percent)
+	return uh > lh || (uh == lh && ul >= ll)
+}
+
+// warningPercent is the usage percentage of s's warning level:
+// WarningPercent, or DefaultWarningPercent when it is 0.
+func (s *Safety) warningPercent() uint64 {
+	if s.WarningPercent > 0 {
+		return uint64(s.WarningPercent)
+	}
+	return DefaultWarningPercent
+}
+
+// rotatePercent is the usage percentage at which s marks its key due for
+// rotation: RotateAtPercent, or CriticalPercent when it is 0.
+func (s *Safety) rotatePercent() uint64 {
+	if s.RotateAtPercent > 0 {
+		return uint64(s.RotateAtPercent)
+	}
+	return CriticalPercent
+}
 
 // SafetyCrossing is what the counted uses of one guarded write did to a
 // key's safety level and rotation schedule (Record.Crossed).
 type SafetyCrossing struct {
-	// Level is the level the uses raised the key to, "" when they raised
-	// none.
-	Level string
+	// Level lists each safety level the uses raised the key to, in rising
+	// order, empty when they raised none: one batch of uses may pass more
+	// than one.
+	Level []string
 
 	// RotationDue reports that the uses crossed the key's rotate-on-limit
 	// threshold and marked it due.
 	RotationDue bool
 }
 
-// Crossed judges the counted uses that moved r's usage from before percent
-// (UsagePercent read before them) to where it is now, at now. When they
-// cross the rotate-on-limit threshold of a key the rotation scheduler
-// rotates, it marks the key due: NextRotation is now, and the schedule's
-// own deadline is kept for rotation_required (Rotation.Deadline). A key
-// already due is left as it is, and only the use that crosses the
-// threshold marks it, so a key is marked once. It also reports the safety
-// level the uses raised the key to. The caller writes r in the same
+// Crossed judges the counted uses that moved r's usage from before (Usage
+// read before them) to where it is now, at now. When they cross the
+// rotate-on-limit threshold of a key the rotation scheduler rotates, it
+// marks the key due: NextRotation is now, and the schedule's own deadline
+// is kept for rotation_required (Rotation.Deadline). A key already due is
+// left as it is, and only the use that crosses the threshold marks it, so a
+// key is marked once. It also reports every safety level the uses raised
+// the key to, a warning only once its own threshold is reached. Both compare
+// counts exactly. The caller writes r in the same
 // guarded write that counts the uses.
-func (r *Record) Crossed(before float64, now time.Time) SafetyCrossing {
+func (r *Record) Crossed(before Usage, now time.Time) SafetyCrossing {
 	var c SafetyCrossing
 	if r.Safety == nil {
 		return c
 	}
-	after := r.UsagePercent()
-	if level := r.levelAt(after); levelRank[level] > levelRank[r.levelAt(before)] {
-		c.Level = level
+	for rank := r.levelOf(before) + 1; rank <= r.levelOf(r.Usage); rank++ {
+		// A warning threshold may lie above the critical one, so a use can
+		// pass the warning rank without reaching its percentage.
+		if levels[rank] == LevelWarning && !r.reached(r.Usage, r.Safety.warningPercent()) {
+			continue
+		}
+		c.Level = append(c.Level, levels[rank])
 	}
 	rot := r.Rotation
-	threshold := r.Safety.RotateThreshold()
-	if rot == nil || !rot.Enabled || !rot.AutoRotate || before >= threshold || after < threshold {
+	threshold := r.Safety.rotatePercent()
+	if rot == nil || !rot.Enabled || !rot.AutoRotate || r.reached(before, threshold) || !r.reached(r.Usage, threshold) {
 		return c
 	}
 	if rot.NextRotation > 0 && rot.NextRotation <= now.Unix() {
