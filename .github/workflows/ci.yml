@@ -1692,6 +1692,10 @@ jobs:
       - name: Code review workflow tests (v5.22.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
+      # CODEX_REVIEW=off makes no codex job (code-review v5.23.0).
+      - name: Code review workflow tests (v5.23.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml
       - name: Code review Claude workflow tests (v1.1.1)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
