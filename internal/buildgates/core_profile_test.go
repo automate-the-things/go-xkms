@@ -21,8 +21,67 @@ import (
 	"time"
 )
 
-// coreHealthWait bounds the wait for a core xkmsd to answer /health.
-const coreHealthWait = 60 * time.Second
+// coreWaitMax bounds one wait on a core xkmsd process. init syncs its storage
+// about 140 times and a start a few hundred times, one after the other, so a
+// disk that takes seconds for a sync needs minutes for either. The bound only
+// keeps one hung process from using up the package's time.
+const coreWaitMax = 10 * time.Minute
+
+// coreWaitReserve is the time a wait leaves before the test binary's own
+// deadline, for the failure text and the cleanup.
+const coreWaitReserve = time.Minute
+
+// coreWait is the limit of one wait on a core xkmsd process.
+type coreWait struct {
+	ctx   context.Context
+	limit time.Duration
+}
+
+// newCoreWait starts a wait that ends after coreWaitMax, or coreWaitReserve
+// before the test binary's deadline when that comes first.
+func newCoreWait(t *testing.T) *coreWait {
+	t.Helper()
+	limit := coreWaitMax
+	if deadline, ok := t.Deadline(); ok {
+		limit = coreWaitLimit(time.Until(deadline))
+	}
+	return newCoreWaitFor(t, limit)
+}
+
+// newCoreWaitFor starts a wait that ends after limit.
+func newCoreWaitFor(t *testing.T, limit time.Duration) *coreWait {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	t.Cleanup(cancel)
+	return &coreWait{ctx: ctx, limit: limit}
+}
+
+// coreWaitLimit is the limit of a wait that starts with remaining left before
+// the test binary's deadline.
+func coreWaitLimit(remaining time.Duration) time.Duration {
+	return max(0, min(coreWaitMax, remaining-coreWaitReserve))
+}
+
+// coreLimitError reports a wait that reached its limit while the process
+// still ran, as opposed to a process that failed.
+type coreLimitError struct {
+	limit time.Duration
+}
+
+func (e *coreLimitError) Error() string {
+	return fmt.Sprintf("reached the limit of %s while the process still ran", e.limit.Round(time.Millisecond))
+}
+
+// coreExitError reports a daemon that exited by itself during a wait.
+type coreExitError struct {
+	err error
+}
+
+func (e *coreExitError) Error() string {
+	return fmt.Sprintf("the process exited: %v", e.err)
+}
+
+func (e *coreExitError) Unwrap() error { return e.err }
 
 // coreSOPin is the throwaway passphrase the test initialises and unseals its
 // temp-dir node with.
@@ -171,7 +230,9 @@ backends:
 barrier:
   enabled: true
   strategy: "passphrase"
-  sealed_window_timeout: "2m"
+  # No window timeout: it also bounds the boot after the unseal, and the
+  # test's own waits end a daemon that hangs.
+  sealed_window_timeout: "0"
 
 # The backend PIN is stored under the barrier, so a PKCS#11 backend's
 # PIN strategy (auto -> sealed) matches its storage.
@@ -263,15 +324,20 @@ func coreChildEnv() []string {
 	return env
 }
 
+// runCoreCommand runs cmd to its end and returns its output. The context of
+// cmd is w's, so a process that reaches the limit is killed.
+func runCoreCommand(w *coreWait, cmd *exec.Cmd) ([]byte, error) {
+	return cmd.CombinedOutput()
+}
+
 func initCoreNode(t *testing.T, bin, cfg, dir string) {
 	t.Helper()
-	initCtx, initCancel := context.WithTimeout(context.Background(), coreHealthWait)
-	defer initCancel()
-	initCmd := exec.CommandContext(initCtx, bin, "init", "-config", cfg,
+	w := newCoreWait(t)
+	initCmd := exec.CommandContext(w.ctx, bin, "init", "-config", cfg,
 		"-so-pin", coreSOPin, "-data-dir", filepath.Join(dir, "data"), "-hostname", "localhost")
 	initCmd.Dir = dir
 	initCmd.Env = coreChildEnv()
-	if out, err := initCmd.CombinedOutput(); err != nil {
+	if out, err := runCoreCommand(w, initCmd); err != nil {
 		t.Fatalf("core xkmsd init: %v\n%s", err, out)
 	}
 }
@@ -288,6 +354,34 @@ type coreDaemon struct {
 func (d *coreDaemon) logText() string {
 	data, _ := os.ReadFile(d.logPath)
 	return string(data)
+}
+
+// pause waits for interval, or until the daemon exits when interval is zero.
+// It returns a *coreExitError as soon as the daemon exits by itself and a
+// *coreLimitError when w ends first.
+func (d *coreDaemon) pause(w *coreWait, interval time.Duration) error {
+	var next <-chan time.Time
+	if interval > 0 {
+		next = time.After(interval)
+	}
+	select {
+	case d.exitErr = <-d.exited:
+		d.stopped = true
+		return &coreExitError{err: d.exitErr}
+	case <-w.ctx.Done():
+	case <-next:
+		if w.ctx.Err() == nil {
+			return nil
+		}
+	}
+	// The limit is reached; an exit that came with it is still an exit.
+	select {
+	case d.exitErr = <-d.exited:
+		d.stopped = true
+		return &coreExitError{err: d.exitErr}
+	default:
+		return &coreLimitError{limit: w.limit}
+	}
 }
 
 // startCoreDaemon starts bin on cfg with its output in dir/xkmsd.log.
@@ -317,30 +411,34 @@ func startCoreDaemon(t *testing.T, bin, cfg, dir string) *coreDaemon {
 }
 
 // unsealCoreDaemon sends the passphrase to the sealed-window listener until it
-// answers 204. It reports false when the daemon exits first.
-func unsealCoreDaemon(t *testing.T, d *coreDaemon, storage string, port int) bool {
+// answers 204. It returns an error when the daemon exits or the wait reaches
+// its limit first.
+func unsealCoreDaemon(t *testing.T, d *coreDaemon, storage string, port int) error {
 	t.Helper()
 	body, err := json.Marshal(map[string][]byte{"secret": []byte(coreSOPin)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	url := fmt.Sprintf("https://127.0.0.1:%d/v1/barrier/unseal", port)
-	deadline := time.Now().Add(coreHealthWait)
+	w := newCoreWait(t)
 	for {
-		if time.Now().After(deadline) {
-			t.Fatalf("core xkmsd did not take the unseal within %s\n%s", coreHealthWait, d.logText())
-		}
-		select {
-		case d.exitErr = <-d.exited:
-			d.stopped = true
-			return false
-		case <-time.After(250 * time.Millisecond):
+		if err := d.pause(w, 250*time.Millisecond); err != nil {
+			return err
 		}
 		client, err := coreDaemonClient(storage)
 		if err != nil {
 			continue
 		}
-		resp, err := client.Post(url, "application/json", bytes.NewReader(body))
+		// The window closes once it took the unseal, so an answer that a slow
+		// disk delays must not be given up and asked for again: only the
+		// wait's own limit, or the daemon's exit, ends the request.
+		client.Timeout = 0
+		req, err := http.NewRequestWithContext(w.ctx, http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
 		if err != nil {
 			continue
 		}
@@ -349,7 +447,7 @@ func unsealCoreDaemon(t *testing.T, d *coreDaemon, storage string, port int) boo
 		if resp.StatusCode != http.StatusNoContent {
 			t.Fatalf("sealed-window unseal answered %d %s, want 204\n%s", resp.StatusCode, raw, d.logText())
 		}
-		return true
+		return nil
 	}
 }
 
@@ -370,38 +468,26 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		d := startCoreDaemon(t, bin, cfg, dir)
 		storage := filepath.Join(dir, "storage")
 
-		if !unsealCoreDaemon(t, d, storage, port) {
-			t.Fatalf("core xkmsd exited before taking the unseal: %v\n%s", d.exitErr, d.logText())
+		if err := unsealCoreDaemon(t, d, storage, port); err != nil {
+			t.Fatalf("core xkmsd did not take the unseal: %v\n%s", err, d.logText())
 		}
 
 		// The unsealed node finishes Server.New (software backend included),
 		// starts its servers and serves /health 200 from the running daemon.
 		// /health can answer before Server.New returns, so the daemon's own
 		// started line comes first, and only a request sent after it counts.
-		deadline := time.Now().Add(coreHealthWait)
+		w := newCoreWait(t)
 		for !strings.Contains(d.logText(), coreStartedLine) {
-			if time.Now().After(deadline) {
-				t.Fatalf("core xkmsd did not log %q within %s of the unseal\n%s", coreStartedLine, coreHealthWait, d.logText())
-			}
-			select {
-			case d.exitErr = <-d.exited:
-				d.stopped = true
-				t.Fatalf("core xkmsd exited after the unseal: %v\n%s", d.exitErr, d.logText())
-			case <-time.After(500 * time.Millisecond):
+			if err := d.pause(w, 500*time.Millisecond); err != nil {
+				t.Fatalf("core xkmsd did not log %q after the unseal: %v\n%s", coreStartedLine, err, d.logText())
 			}
 		}
 		url := fmt.Sprintf("https://127.0.0.1:%d/health", port)
 		var status int
 		var last string
 		for status != http.StatusOK {
-			if time.Now().After(deadline) {
-				t.Fatalf("running core xkmsd did not answer %s 200 within %s of the unseal (last: %s)\n%s", url, coreHealthWait, last, d.logText())
-			}
-			select {
-			case d.exitErr = <-d.exited:
-				d.stopped = true
-				t.Fatalf("core xkmsd exited after the unseal: %v\n%s", d.exitErr, d.logText())
-			case <-time.After(500 * time.Millisecond):
+			if err := d.pause(w, 500*time.Millisecond); err != nil {
+				t.Fatalf("running core xkmsd did not answer %s 200 after the unseal: %v (last answer: %s)\n%s", url, err, last, d.logText())
 			}
 			// Every attempt starts from no status: a failed handshake or GET
 			// never leaves an earlier 200 standing.
@@ -424,17 +510,14 @@ func TestCoreProfile_StartsAndRefusesOptional(t *testing.T) {
 		if err := d.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 			t.Fatalf("signal xkmsd: %v", err)
 		}
-		select {
-		case err := <-d.exited:
-			d.stopped = true
-			if err != nil {
-				t.Fatalf("core xkmsd exit after SIGTERM: %v\n%s", err, d.logText())
-			}
-			if out := d.logText(); !strings.Contains(out, "Server stopped successfully") {
-				t.Fatalf("core xkmsd did not stop the running server cleanly\n%s", out)
-			}
-		case <-time.After(30 * time.Second):
-			t.Fatalf("core xkmsd did not stop within 30s of SIGTERM\n%s", d.logText())
+		if err := d.pause(newCoreWait(t), 0); !d.stopped {
+			t.Fatalf("core xkmsd did not stop after SIGTERM: %v\n%s", err, d.logText())
+		}
+		if d.exitErr != nil {
+			t.Fatalf("core xkmsd exit after SIGTERM: %v\n%s", d.exitErr, d.logText())
+		}
+		if out := d.logText(); !strings.Contains(out, "Server stopped successfully") {
+			t.Fatalf("core xkmsd did not stop the running server cleanly\n%s", out)
 		}
 	})
 
@@ -478,11 +561,8 @@ func requireCorePKCS11Refusal(t *testing.T, bin, cfg, dir, what string) {
 	// No unseal is sent: the refusal needs only the configuration and
 	// the build tags, so an unattended restart reports it at once
 	// instead of waiting on the sealed window.
-	select {
-	case d.exitErr = <-d.exited:
-		d.stopped = true
-	case <-time.After(coreHealthWait):
-		t.Fatalf("core xkmsd naming %s did not exit within %s without an unseal\n%s", what, coreHealthWait, d.logText())
+	if err := d.pause(newCoreWait(t), 0); !d.stopped {
+		t.Fatalf("core xkmsd naming %s did not exit without an unseal: %v\n%s", what, err, d.logText())
 	}
 
 	out := d.logText()
