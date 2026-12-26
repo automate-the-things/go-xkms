@@ -4435,7 +4435,6 @@ func (s *Server) shutdown() error {
 	if s.xkmsService != nil {
 		s.xkmsService.ClearBootstrapListenerKeys()
 	}
-	raftAdv := s.raftClusterAdvertiser
 	metricsSrv := s.metricsServer
 	s.mu.Unlock()
 
@@ -4485,10 +4484,7 @@ func (s *Server) shutdown() error {
 	}
 
 	// Shutdown the Raft cluster-TLS Noise advertiser (first node only)
-	if raftAdv != nil {
-		s.logger.Info("Stopping Raft cluster-TLS advertiser...")
-		raftAdv.Stop()
-	}
+	s.stopRaftClusterAdvertiser()
 
 	// Wait for all goroutines to finish
 	done := make(chan struct{})

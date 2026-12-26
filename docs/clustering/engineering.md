@@ -77,8 +77,12 @@ A multi-member cluster resolves its Raft mTLS material through
 `ErrNilRaftMTLSResolver` (`pkg/embeddednode/node_errors.go`), because there is
 no built-in path that would write a cluster CA key to disk. NewNode passes
 the material to go-qrdb with `qrdbnode.WithRaftMTLS`; `NodeResult.Advertiser`
-hands that advertiser's lifecycle to the caller. `OpenEmbeddedNode` layers the
-deployment's seal posture and storage config over `NewNode`. The SDK
+hands that advertiser's lifecycle to the caller, and a build that fails stops
+the advertiser itself. `pkg/server` stops it with the node, after a failed
+boot as well as on `Shutdown`. `OpenEmbeddedNode` layers the
+deployment's seal posture and storage config over `NewNode`; it always opens a
+standalone node, and appends the caller's `ExtraServerOptions` and
+`ExtraNodeOptions` last, so they override the options it derives. The SDK
 re-exports the builder as `NewDaemonNode` / `DaemonOptions` /
 `DaemonNodeResult` (`sdk/go/daemon.go`).
 

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -54,4 +55,38 @@ func TestStopQRDBNode_ConcurrentWithNodeGoroutines(t *testing.T) {
 		require.Nil(t, s.qrdbClient)
 		require.Nil(t, s.qrdbAuditSink)
 	}
+}
+
+// countingAdvertiser counts how often the server stops it.
+type countingAdvertiser struct{ stops atomic.Int32 }
+
+func (a *countingAdvertiser) Stop() { a.stops.Add(1) }
+
+// TestCloseQRDBStorage_StopsTheClusterAdvertiserOnce covers the clean-up of a
+// failed boot, which never reaches Shutdown: closing the storage stops the
+// cluster TLS advertiser with the node, and only once.
+func TestCloseQRDBStorage_StopsTheClusterAdvertiserOnce(t *testing.T) {
+	s := newQRDBTestServer(t)
+	require.NotNil(t, s.qrdbNode)
+	adv := &countingAdvertiser{}
+	s.raftClusterAdvertiser = adv
+
+	require.NoError(t, s.closeQRDBStorage())
+	require.Equal(t, int32(1), adv.stops.Load(), "the advertiser must stop with the node")
+
+	require.NoError(t, s.closeQRDBStorage())
+	require.Equal(t, int32(1), adv.stops.Load(), "a second close must not stop it again")
+}
+
+// TestCloseQRDBStorage_StopsTheClusterAdvertiserWithNoNode checks that the
+// advertiser is stopped even when no node is left to close.
+func TestCloseQRDBStorage_StopsTheClusterAdvertiserWithNoNode(t *testing.T) {
+	adv := &countingAdvertiser{}
+	s := &Server{
+		logger:                slog.New(slog.NewTextHandler(io.Discard, nil)),
+		raftClusterAdvertiser: adv,
+	}
+
+	require.NoError(t, s.closeQRDBStorage())
+	require.Equal(t, int32(1), adv.stops.Load())
 }
