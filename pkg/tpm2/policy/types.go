@@ -271,6 +271,19 @@ type Policy struct {
 	// approvals could not be trusted: approvals of it may have been
 	// exported, so a revoke of it moves the counter. Never stored.
 	indeterminate bool
+
+	// definition is the policy authority's signature of the branches the
+	// policy was created with. It survives a revoke, which clears every
+	// approval, so a revoked branch is approved again only as it was
+	// created. Nil for a record written before definitions were signed.
+	definition *definitionSignature
+}
+
+// definitionSignature is a policy authority's signature of a policy's
+// definition (see definitionDigest).
+type definitionSignature struct {
+	AuthorityGeneration uint64 `json:"authority_generation"`
+	Signature           []byte `json:"signature"`
 }
 
 // branchIndex returns the position of p's branch named name, or -1 when p

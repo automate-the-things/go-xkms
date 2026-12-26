@@ -28,12 +28,12 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// This file opens the SAME durable qrdb node `xkmsd run` will later reopen
+// This file opens the SAME durable qrdb node `xkmsd` will later reopen
 // from the same data directory, so that admin login factors enrolled during
 // `xkmsd init` are written to the store the running server authenticates
 // against, not to a throwaway one. Node construction itself goes through
 // pkg/embeddednode.OpenEmbeddedNode -- the single shared, Server-independent
-// entry point xkmsd run's (*server.Server).initEmbeddedQRDBNode also builds
+// entry point xkmsd's (*server.Server).initEmbeddedQRDBNode also builds
 // on -- so the two opens of one Pebble directory can never disagree about
 // the database engine or the barrier/seal/encryption-at-rest configuration.
 
@@ -76,7 +76,7 @@ var (
 // the resolved data directory, and barrier.enabled / barrier.strategy fall back to
 // --barrier-strategy so a bare `xkmsd init --barrier-strategy passphrase` run
 // with no config file still resolves a seal posture. Values already present
-// in a loaded config always win: the config file is the same one `xkmsd run`
+// in a loaded config always win: the config file is the same one `xkmsd`
 // will load, so agreeing with it is what keeps the two opens of one Pebble
 // directory in sync.
 func resolveInitNodeConfig(cfg *config.Config, flags *initFlags, dataDir string) *config.Config {
@@ -189,7 +189,7 @@ func openDurableInitNode(ctx context.Context, nodeCfg *config.Config, logger *sl
 // the operator-present ceremony -- the operator supplied --so-pin to run it
 // at all -- so it completes the unseal directly with that credential rather
 // than opening a remote sealed-window listener for itself to call back into
-// (which is what `xkmsd run` does, because at run time there may be no
+// (which is what `xkmsd` does, because at run time there may be no
 // operator attached to the process).
 //
 // strategy is the resolved config.BarrierConfig.SealStrategy() value.

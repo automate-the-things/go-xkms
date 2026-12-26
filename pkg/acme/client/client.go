@@ -388,6 +388,8 @@ func (c *Client) fetchCABundle(directoryURL string) ([]*x509.Certificate, error)
 
 // AccountSigner returns the ACME account signer
 func (c *Client) AccountSigner() crypto.Signer {
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
 	return c.accountSigner
 }
 
