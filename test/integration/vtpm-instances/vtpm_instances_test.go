@@ -21,10 +21,11 @@
 // outside the policy fails the start with a typed error, and a swapped older
 // state file is refused.
 //
-// A named instance runs as its own user, which only root can switch to: run
-// the suite as root to exercise the starts. Without root only the state key's
-// seal and its refusal on another host boot are proven, and the tests that
-// start an instance are skipped.
+// A named instance runs as its own user, which only root can switch to:
+// `make integration-test-vtpm-instances` runs the suite as root in the
+// devcontainer and fails if a test is skipped. Run without root, only the
+// state key's seal and its refusal on another host boot are proven, and the
+// tests that start an instance are skipped.
 package vtpminstances
 
 import (
@@ -127,7 +128,7 @@ func newNode(t *testing.T) *node {
 	// An instance's user reaches its socket by path, so it must be able to
 	// search the run directory.
 	stateDir, runDir := t.TempDir(), shortDir(t)
-	require.NoError(t, os.Chmod(runDir, 0o711)) // #nosec G302 -- search only, for the instances' users
+	require.NoError(t, os.Chmod(runDir, 0o711))
 	manager, err := vtpm.NewManager(vtpm.Config{StateDir: stateDir, RunDir: runDir, Logger: quiet}, svc)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, manager.Close()) })
