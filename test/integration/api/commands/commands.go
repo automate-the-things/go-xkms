@@ -74,8 +74,10 @@ const (
 	// the disposable tenant tenant-create makes.
 	ReasonRotateAllNeedsTenantPrincipal = "rotates every key of the caller's tenant; the fixture has no principal in a disposable tenant, and the system tenant is shared"
 
-	// fixtureNoHidrawMarker is the pkg/fido2 enumeration error text.
-	fixtureNoHidrawMarker = "failed to read hidraw devices"
+	// fixtureNoHidrawMarker is the pkg/fido2 enumeration error text for a
+	// missing hidraw class directory. It carries the cause, so a directory
+	// that exists but cannot be read (permission denied) fails the cell.
+	fixtureNoHidrawMarker = "failed to read hidraw devices: open /sys/class/hidraw: no such file or directory"
 
 	// ReasonFixtureNoShard names the cluster and rebalance skip on a node
 	// that hosts no Raft shard: the compose fixture runs xkmsd standalone

@@ -1291,6 +1291,9 @@ func getBackendForKID(kid string) (Backend, *types.KeyAttributes, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := refuseWrappingKey(attrs); err != nil {
+		return nil, nil, err
+	}
 
 	b, err := resolveBackendFromAttrs(attrs)
 	if err != nil {
@@ -1672,7 +1675,8 @@ func DeleteKeyByID(ctx context.Context, kid string) error {
 	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
-// ListKeys lists all keys across all backends or from a specific backend
+// ListKeys lists all keys across all backends or from a specific backend. A
+// secret key that is not the service's is left out (see isServiceKey).
 func ListKeys(ctx context.Context, backendName ...string) ([]*types.KeyAttributes, error) {
 	if !IsInitialized() {
 		return nil, ErrNotInitialized
@@ -1704,6 +1708,7 @@ func ListKeys(ctx context.Context, backendName ...string) ([]*types.KeyAttribute
 		if err != nil {
 			return nil, err
 		}
+		keys = serviceKeys(keys)
 		stampBackendName(keys, backendName[0])
 		return keys, nil
 	}
@@ -1715,6 +1720,7 @@ func ListKeys(ctx context.Context, backendName ...string) ([]*types.KeyAttribute
 			// Log error but continue with other backends
 			continue
 		}
+		keys = serviceKeys(keys)
 		stampBackendName(keys, name)
 		allKeys = append(allKeys, keys...)
 	}

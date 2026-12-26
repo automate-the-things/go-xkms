@@ -16,6 +16,8 @@ package appraisal
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -108,6 +110,76 @@ func newTestStore(t testing.TB) *Store {
 		t.Fatalf("NewStore: %v", err)
 	}
 	return store
+}
+
+// A tenant with more records than one page holds lists every one of them,
+// ordered by name, and no record of another tenant.
+func TestStore_ListReadsEveryPage(t *testing.T) {
+	const own, other = "tenant-a", "tenant-b"
+	ctx := context.Background()
+	store := newTestStore(t)
+
+	want := make([]string, 0, listPageSize+1)
+	for i := range listPageSize + 1 {
+		want = append(want, fmt.Sprintf("record-%05d", i))
+	}
+	put := func(tenant, name string) {
+		t.Helper()
+		if err := store.PutEndorsement(ctx, tenant, &Endorsement{Name: name}); err != nil {
+			t.Fatalf("PutEndorsement(%s, %s): %v", tenant, name, err)
+		}
+		if err := store.PutReferenceValues(ctx, tenant, &ReferenceValues{Name: name}); err != nil {
+			t.Fatalf("PutReferenceValues(%s, %s): %v", tenant, name, err)
+		}
+		if err := store.PutSigningKeyBinding(ctx, tenant, &SigningKeyBinding{Repository: name}); err != nil {
+			t.Fatalf("PutSigningKeyBinding(%s, %s): %v", tenant, name, err)
+		}
+	}
+	for _, name := range want {
+		put(own, name)
+	}
+	put(other, "of-the-other-tenant")
+
+	for kind, list := range map[string]func(tenant string) ([]string, error){
+		"endorsements": func(tenant string) ([]string, error) {
+			records, err := store.ListEndorsements(ctx, tenant)
+			return recordNames(records, func(e *Endorsement) string { return e.Name }), err
+		},
+		"reference values": func(tenant string) ([]string, error) {
+			records, err := store.ListReferenceValues(ctx, tenant)
+			return recordNames(records, func(rv *ReferenceValues) string { return rv.Name }), err
+		},
+		"signing keys": func(tenant string) ([]string, error) {
+			records, err := store.ListSigningKeyBindings(ctx, tenant)
+			return recordNames(records, func(b *SigningKeyBinding) string { return b.Repository }), err
+		},
+	} {
+		t.Run(kind, func(t *testing.T) {
+			got, err := list(own)
+			if err != nil {
+				t.Fatalf("list of %s: %v", own, err)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("list of %s returned %d records, want its own %d in order", own, len(got), len(want))
+			}
+			got, err = list(other)
+			if err != nil {
+				t.Fatalf("list of %s: %v", other, err)
+			}
+			if !slices.Equal(got, []string{"of-the-other-tenant"}) {
+				t.Errorf("list of %s returned %d records, want its own one", other, len(got))
+			}
+		})
+	}
+}
+
+// recordNames returns the name of every record, in order.
+func recordNames[T any](records []*T, name func(*T) string) []string {
+	names := make([]string, 0, len(records))
+	for _, r := range records {
+		names = append(names, name(r))
+	}
+	return names
 }
 
 func TestNewStore(t *testing.T) {
