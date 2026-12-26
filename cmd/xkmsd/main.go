@@ -90,10 +90,6 @@ func runProcess() int {
 	return run()
 }
 
-// run resolves flags and configuration, and either dispatches a subcommand
-// or starts and serves the daemon until shutdown. It performs no process-wide
-// teardown of its own -- that is runProcess's job -- so it is safe for tests
-// to call directly, including more than once in the same test binary.
 // liveReloaders counts the config-reload goroutines that are running. run
 // starts one and must stop it before returning; its lifecycle test reads the
 // count to prove the goroutine does not outlive run.
@@ -115,6 +111,10 @@ func startHostNode(cfg *config.Config, opts ...server.Option) (*server.Server, e
 	return hn.Server, nil
 }
 
+// run resolves flags and configuration, and either dispatches a subcommand
+// or starts and serves the daemon until shutdown. It performs no process-wide
+// teardown of its own -- that is runProcess's job -- so it is safe for tests
+// to call directly, including more than once in the same test binary.
 func run() int {
 	// Check for subcommands before parsing global flags.
 	if len(os.Args) > 1 {

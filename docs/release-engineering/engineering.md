@@ -213,8 +213,8 @@ exportsurface --old DIR --new DIR --module PATH [--module PATH ...]
 ```
 
 `DIR` is a module's directory relative to both `--old` and `--new`; repeat
-`--module` once per published module (`release-alpha.sh` passes `.`, `sdk/go`
-and `xkey`). For each, `exportsurface` walks every package directory reachable
+`--module` once per published module (`release-alpha.sh` passes `.` and
+`sdk/go`). For each, `exportsurface` walks every package directory reachable
 under it — except one beginning another Go module (has its own `go.mod`),
 named or nested under `internal`, `testdata` or `vendor`, or whose package
 clause is `main` — and parses its non-test `.go` files with `go/parser`
@@ -223,11 +223,65 @@ module graph, which is neither fast nor offline-safe as a release
 precondition). It records every exported top-level function, type, const and
 var, plus — for a struct or interface — every exported field or method,
 labelled `<module>:<pkg-relative-dir>.<Name>` (a method labelled
-`<module>:<pkg>.<Type>.<Method>`). It prints one `+ <symbol>` line per symbol
-present only in `--new` and one `- <symbol>` line per symbol present only in
-`--old`, and exits non-zero only on a usage or parse error — growth is not a
+`<module>:<pkg>.<Type>.<Method>`), each with the written form of its
+declaration. It prints, in this order and each group sorted:
+
+```
++ <symbol>                              present only in --new
+- <symbol>                              present only in --old
+~ <symbol>: <old form> -> <new form>    declared differently
+```
+
+It exits non-zero only on a usage or parse error — a difference is not a
 failure here; refusing a release over it is `release-alpha.sh`'s policy, read
 from the tool's stdout, not the tool's own exit code.
+
+### The written form
+
+The form holds what a caller depends on and the source states:
+
+| Declaration | Form |
+|---|---|
+| function | type parameter constraints, parameter types, result types |
+| method | the same, and whether the receiver is a pointer |
+| struct | `struct`; each exported field is a symbol of its own, with its type |
+| interface | the sorted set of methods, embedded interfaces and type terms, unexported methods too; each exported method is also a symbol of its own |
+| other type | the underlying type as written; `=` marks an alias |
+| variable | the stated type, or the one a literal, `make` or a type assertion states |
+| constant | type and value, evaluated where only literals, `iota`, conversions, arithmetic and constants of the same package are involved; else the expression as written |
+
+Names of parameters, results and type parameters, the grouping of parameters,
+comments, formatting, the file a declaration is in and the name a file gives
+an import do not count: a type parameter is written by its position (`$1`), an
+imported name by its import path. `byte` and `uint8`, `rune` and `int32`,
+`interface{}` and `any` are one form each. A changed interface method gives
+two lines, one for the method and one for the interface. A name that files
+under different build constraints declare differently has all of its forms,
+joined with `or`.
+
+### What a source reader cannot see
+
+The tool evaluates no build constraint and resolves no type, so it does not
+report:
+
+- the type of a variable inferred from a function call or from another name; it
+  is written `var (inferred type)`;
+- the value of a constant that depends on another package, on a division, on a
+  unary `^`, on a built-in function or on a constant with several declarations; the expression
+  is compared as written, so a rewrite that keeps the value is reported and a
+  new value behind the same expression is not;
+- a change inside an unexported type, or inside another package's type, that an
+  exported name leads to: fields and methods promoted from an embedded
+  unexported type, an embedded unexported interface, the target of an alias;
+- a struct's unexported fields, field order and tags, which decide whether it
+  can be compared, converted or written as an unkeyed literal;
+- an embedded field of a generic type (`Base[T]`), which is not recorded;
+- the length of a `[...]T` array;
+- a name that moved to a file under another build constraint.
+
+It can also report a difference that breaks no caller: a type moved to another
+package behind an alias, `[]T` replaced by a named type of the same shape, or
+an import whose package name its path does not show, renamed in the file.
 
 **`--old`/`--new`/`--module` are validated against path traversal in two
 independent layers** (gosec G703, CWE-22). `resolveRoot` makes `--old`/`--new`
@@ -251,8 +305,11 @@ its configured `os.Stat`/`filepath.WalkDir` sink list at all.
 only when the previous release's root tag (`$CURRENT`) exists locally (it does
 not for a repository's first release, and the gate is a no-op then). `--old`
 is that tag materialized via `git archive`; `--new` is the fetched tip already
-materialized as `READROOT` for every other precondition. Any `+` line fails
-the run, naming every added symbol.
+materialized as `READROOT` for every other precondition. Any line fails
+the run, and the refusal names every added, removed and changed symbol. A minor
+or major bump builds and runs nothing; to list its changes for the release
+notes, materialize both revisions with `git archive` and run
+`go run ./scripts/exportsurface --old DIR --new DIR --module . --module sdk/go`.
 
 ## Invariants
 
@@ -405,7 +462,8 @@ validates against what was JUST FETCHED, not a stale local checkout, even when
 the local checkout has never seen the remote's real state; a duplicate release
 branch (local or remote) is refused; the exported-API growth gate refuses an
 implied or explicit PATCH that grew the API and allows the identical growth
-under MINOR; and a real cut lands the release commit on a new branch, leaves
+under MINOR; it refuses a PATCH that removed or changed an exported name, with
+the names, and allows a MINOR that did both; and a real cut lands the release commit on a new branch, leaves
 `main` (local and remote) untouched, pushes only the branch, opens the pull
 request on the forge its http remote names, titled exactly
 `chore(release): <version>` from the release branch into `main`, prints the
