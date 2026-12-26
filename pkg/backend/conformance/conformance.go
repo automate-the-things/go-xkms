@@ -146,6 +146,11 @@ type suite struct {
 
 // Run runs every section of the suite against target as subtests of t. Each
 // section is named after the Capabilities field it proves.
+//
+// The Import section registers the deletion of a key before it calls
+// ImportKey, so that a key an import stored before it failed is deleted too.
+// DeleteKey of a key that was never stored must therefore return nil or
+// backend.ErrKeyNotFound; any other error fails the run.
 func Run(t *testing.T, target Target) {
 	t.Helper()
 	if target.New == nil {
@@ -276,14 +281,15 @@ func (s *suite) ed25519KeyShape() shape {
 	}
 }
 
-// x25519KeyShape is the X25519 key-agreement key.
+// x25519KeyShape is the X25519 key. Its only use is key agreement, so its key
+// type is always the encryption one.
 func (s *suite) x25519KeyShape() shape {
 	return shape{
 		name: "X25519",
-		attrs: func(cn string, keyType types.KeyType) (*types.KeyAttributes, error) {
+		attrs: func(cn string, _ types.KeyType) (*types.KeyAttributes, error) {
 			return &types.KeyAttributes{
 				CN:               cn,
-				KeyType:          keyType,
+				KeyType:          backend.KEY_TYPE_ENCRYPTION,
 				StoreType:        s.storeType,
 				X25519Attributes: &types.X25519Attributes{},
 			}, nil
@@ -400,13 +406,28 @@ func publicHalf(key crypto.PrivateKey) (crypto.PublicKey, error) {
 
 // samePublicKey reports whether two key identities are equal.
 func samePublicKey(a, b crypto.PublicKey) bool {
+	if k, ok := a.(*x25519.PublicKeyStorage); ok {
+		// The wrapper has no Equal of its own.
+		other, ok := b.(*x25519.PublicKeyStorage)
+		return ok && k.PublicKey().Equal(other.PublicKey())
+	}
+	if k, ok := b.(interface {
+		MLDSA() (*mldsa.PublicKey, error)
+	}); ok {
+		// A backend's own ML-DSA type, as mldsaPublicKey accepts it.
+		key, err := k.MLDSA()
+		if err != nil || key == nil {
+			return false
+		}
+		b = key
+	}
 	eq, ok := a.(interface{ Equal(crypto.PublicKey) bool })
 	return ok && eq.Equal(b)
 }
 
 // keys proves the Keys capability: every backend generates, reads, lists
-// and deletes a key of each declared shape, asymmetric, post-quantum or
-// symmetric, and reports a missing key with backend.ErrKeyNotFound. The key
+// and deletes a key of each declared shape, asymmetric, post-quantum,
+// symmetric or X25519, and reports a missing key with backend.ErrKeyNotFound. The key
 // read must be the key generated: by its identity, or by use when it is a
 // symmetric key that does not show its bytes.
 func (s *suite) keys(t *testing.T) {
@@ -739,11 +760,14 @@ func (s *suite) rotate(t *testing.T, sh shape) {
 // symmetricEncryption proves the SymmetricEncryption capability: a claimed
 // backend implements types.SymmetricKeyProvider and round-trips every
 // declared symmetric algorithm, refusing a tampered ciphertext; a denying
-// backend that implements the interface refuses GenerateSymmetricKey with
-// the typed unsupported error.
+// backend declares no symmetric algorithm and, when it implements the
+// interface, refuses GenerateSymmetricKey with the typed unsupported error.
 func (s *suite) symmetricEncryption(t *testing.T) {
 	_, implements := s.kp.(types.SymmetricKeyProvider)
 	if !s.caps.SymmetricEncryption {
+		if algs := s.caps.KeyAlgorithms.Symmetric; len(algs) > 0 {
+			t.Fatalf("conformance: SymmetricEncryption is denied but KeyAlgorithms declares symmetric %v", algs)
+		}
 		if !implements {
 			return
 		}

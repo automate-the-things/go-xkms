@@ -43,12 +43,17 @@ type shape struct {
 }
 
 // shapes lists every key shape the backend declares and the suite drives:
-// the asymmetric ones, the ML-DSA and ML-KEM sets, then the symmetric
-// algorithms of a backend that claims SymmetricEncryption.
+// the asymmetric ones, the ML-DSA and ML-KEM sets, the symmetric algorithms
+// of a backend that claims SymmetricEncryption, then X25519, whether or not
+// the backend claims KeyAgreement.
 func (s *suite) shapes() []shape {
 	shapes := append(s.asymmetricShapes(), s.quantumShapes(s.caps.KeyAlgorithms.MLDSA)...)
 	shapes = append(shapes, s.quantumShapes(s.caps.KeyAlgorithms.MLKEM)...)
-	return append(shapes, s.symmetricShapes()...)
+	shapes = append(shapes, s.symmetricShapes()...)
+	if s.caps.KeyAlgorithms.X25519 {
+		shapes = append(shapes, s.x25519KeyShape())
+	}
+	return shapes
 }
 
 // quantumShapes returns the shapes of the declared parameter sets algs.
@@ -83,7 +88,7 @@ func (s *suite) quantumShape(alg types.QuantumAlgorithm) shape {
 
 // symmetricShapes lists the declared symmetric algorithms, or none when the
 // backend denies SymmetricEncryption or cannot generate a symmetric key; the
-// SymmetricEncryption section reports the latter.
+// SymmetricEncryption section reports either.
 func (s *suite) symmetricShapes() []shape {
 	if _, ok := s.kp.(types.SymmetricKeyProvider); !ok || !s.caps.SymmetricEncryption {
 		return nil
@@ -113,7 +118,7 @@ func (s *suite) symmetricShape(alg types.SymmetricAlgorithm) shape {
 
 // anyShape returns the shape that drives a section which needs a key of
 // whichever kind the backend holds: the cheapest asymmetric shape, else the
-// first ML-DSA, ML-KEM or symmetric one.
+// first ML-DSA, ML-KEM, symmetric or X25519 one.
 func (s *suite) anyShape() (shape, bool) {
 	if sh, ok := s.firstShape(); ok {
 		return sh, true
@@ -276,7 +281,8 @@ func (s *suite) read(ctx context.Context, sh shape, attrs *types.KeyAttributes) 
 
 // use proves the key named attrs, whose identity is want, does the work its
 // shape is for: a symmetric key encrypts and decrypts, an ML-KEM key of a
-// backend that claims KeyEncapsulation decapsulates, and a signing key of a
+// backend that claims KeyEncapsulation decapsulates, an X25519 key of one
+// that claims KeyAgreement derives its peer's secret, and a signing key of a
 // backend that claims signing signs, an ML-DSA one as its options say. Other
 // keys pass unused.
 func (s *suite) use(t *testing.T, sh shape, attrs *types.KeyAttributes, want crypto.PublicKey) error {
@@ -289,6 +295,11 @@ func (s *suite) use(t *testing.T, sh shape, attrs *types.KeyAttributes, want cry
 			return nil
 		}
 		return s.decapsulate(t, sh, attrs, want)
+	case attrs.X25519Attributes != nil:
+		if !s.caps.KeyAgreement {
+			return nil
+		}
+		return s.agree(t, sh, attrs, want)
 	case sh.quantum == "" && !s.caps.Signing:
 		return nil
 	case sh.quantum.IsSignature() && !s.caps.QuantumSigning && !s.caps.Signing:
