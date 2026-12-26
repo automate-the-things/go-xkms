@@ -2453,6 +2453,7 @@ func TestTenantAwareAdminService_UpdateTenantStatus_TransitionRefused(t *testing
 		qrdbsdk.TenantStatusActive,
 		qrdbsdk.TenantStatusSuspended,
 		qrdbsdk.TenantStatusDisabled,
+		qrdbsdk.TenantStatusProvisioning,
 	}
 	refused := 0
 	for _, from := range statuses {
@@ -2478,9 +2479,9 @@ func TestTenantAwareAdminService_UpdateTenantStatus_TransitionRefused(t *testing
 			assert.Zero(t, fake.statusPatches)
 		}
 	}
-	if refused == 0 {
-		t.Skip("go-qrdb allows every move between known statuses")
-	}
+	// Only go-qrdb's CreateTenant enters or leaves provisioning, so at least
+	// the moves between it and each other status are refused.
+	assert.GreaterOrEqual(t, refused, 2*(len(statuses)-1))
 }
 
 func TestTenantAwareAdminService_UpdateTenantStatus_UnknownTenant(t *testing.T) {
@@ -2521,6 +2522,11 @@ func TestTenantAwareAdminService_ListTenants_StatusFilter(t *testing.T) {
 	assert.ElementsMatch(t, []string{"tenant-b"}, ids(qrdbsdk.TenantStatusSuspended))
 	assert.Empty(t, ids(qrdbsdk.TenantStatusDisabled))
 	assert.Len(t, ids(""), 3)
+
+	// A tenant whose creation has not finished is found by its own status.
+	service.tenantSvc.(*fakeTenantServicer).tenants["tenant-c"].Status = qrdbsdk.TenantStatusProvisioning
+	assert.Equal(t, []string{"tenant-c"}, ids(qrdbsdk.TenantStatusProvisioning))
+	assert.Equal(t, []string{"tenant-a"}, ids(qrdbsdk.TenantStatusActive))
 }
 
 // TestTenantAwareAdminService_TenantStatusReadsGoQRDB: a list, filtered or
@@ -2545,6 +2551,38 @@ func TestTenantAwareAdminService_TenantStatusReadsGoQRDB(t *testing.T) {
 	updated, err := service.UpdateTenant(ctx, "tenant-read", UpdateTenantRequest{Name: "Renamed"})
 	require.NoError(t, err)
 	assert.Equal(t, suspended, updated.Status)
+}
+
+// A tenant created before go-qrdb stored a status has none, and is refused
+// login and issuance. Every read says so: neither the CA record's own
+// "active" nor a default stands in for it.
+func TestTenantAwareAdminService_UnsetStatusNeverReadsActive(t *testing.T) {
+	service := newTenantAwareTestService(t)
+	fake := service.tenantSvc.(*fakeTenantServicer)
+	ctx := context.Background()
+
+	_, err := service.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: "tenant-record", Name: "Record"})
+	require.NoError(t, err)
+	fake.tenants["tenant-record"].Status = ""
+	// A tenant with no CA record beside it reads the same.
+	fake.tenants["tenant-bare"] = &qrdbsdk.ServiceTenantInfo{ID: "tenant-bare", Name: "Bare"}
+
+	for _, id := range []string{"tenant-record", "tenant-bare"} {
+		got, err := service.GetTenant(ctx, id)
+		require.NoError(t, err)
+		assert.Empty(t, got.Status, "get %s", id)
+
+		updated, err := service.UpdateTenant(ctx, id, UpdateTenantRequest{Name: "Renamed"})
+		require.NoError(t, err)
+		assert.Empty(t, updated.Status, "update %s", id)
+	}
+
+	listed, _, err := service.ListTenants(ctx, ListTenantsRequest{Page: 1, PerPage: 10})
+	require.NoError(t, err)
+	require.Len(t, listed, 2)
+	for _, tenant := range listed {
+		assert.Empty(t, tenant.Status, "list %s", tenant.ID)
+	}
 }
 
 func TestTenantAwareAdminService_GetTenantEABDAO_NoStorageFactory(t *testing.T) {

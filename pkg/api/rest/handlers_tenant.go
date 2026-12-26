@@ -67,9 +67,9 @@ type tenantInfoResponse struct {
 	CreatedAt     string `json:"created_at,omitempty"`
 	UpdatedAt     string `json:"updated_at,omitempty"`
 
-	// Status is go-qrdb's tenant status (active, suspended, disabled), the
-	// one the list's status query filters on. It takes the place of the CA
-	// record's own status below, which no status change moves.
+	// Status is go-qrdb's tenant status (active, suspended, disabled,
+	// provisioning), the one the list's status query filters on. It replaces
+	// the CA record's own status below, which no status change moves.
 	Status string `json:"status,omitempty"`
 
 	// The CA record kept beside the tenant (CA hierarchy, issuance

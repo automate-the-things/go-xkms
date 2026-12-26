@@ -689,7 +689,6 @@ func (s *TenantAwareAdminService) getTenantQRDB(ctx context.Context, tenantID st
 	info := &TenantInfo{
 		ID:        qt.ID,
 		Name:      qt.Name,
-		Status:    entities.TenantStatusActive,
 		CreatedAt: qt.CreatedAt,
 		UpdatedAt: qt.UpdatedAt,
 	}
@@ -714,11 +713,11 @@ func (s *TenantAwareAdminService) getTenantQRDB(ctx context.Context, tenantID st
 
 // setTenantStatus reports go-qrdb's tenant status on info. The status is
 // qrdb's: UpdateTenantStatus moves it there, never on the linkage row, whose
-// status only marks a local soft delete.
+// status only marks a local soft delete. A tenant created before qrdb stored
+// a status has none and is refused login and issuance, so it reads empty,
+// never as the row's "active".
 func setTenantStatus(info *TenantInfo, status qrdbsdk.TenantStatus) {
-	if status != "" {
-		info.Status = string(status)
-	}
+	info.Status = string(status)
 }
 
 // UpdateTenant updates tenant configuration, applying the name patch to qrdb
@@ -751,7 +750,6 @@ func (s *TenantAwareAdminService) updateTenantQRDB(ctx context.Context, tenantID
 	info := &TenantInfo{
 		ID:        qt.ID,
 		Name:      qt.Name,
-		Status:    entities.TenantStatusActive,
 		CreatedAt: qt.CreatedAt,
 		UpdatedAt: qt.UpdatedAt,
 	}
@@ -956,7 +954,6 @@ func (s *TenantAwareAdminService) listTenantsQRDB(ctx context.Context, req ListT
 		info := &TenantInfo{
 			ID:        qt.ID,
 			Name:      qt.Name,
-			Status:    entities.TenantStatusActive,
 			CreatedAt: qt.CreatedAt,
 			UpdatedAt: qt.UpdatedAt,
 		}

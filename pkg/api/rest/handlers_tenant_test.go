@@ -307,6 +307,8 @@ func TestListTenantsHandler_StatusFilter(t *testing.T) {
 	// New tenants start active.
 	assert.Equal(t, []string{"alpha-org", "beta-org"}, listIDs(t, "active"))
 	assert.Empty(t, listIDs(t, "suspended"))
+	// A known status, so the filter takes it: only CreateTenant sets it.
+	assert.Empty(t, listIDs(t, "provisioning"))
 
 	req := httptest.NewRequest(http.MethodGet, "/tenants/?status=deleted", nil)
 	rec := httptest.NewRecorder()
@@ -398,6 +400,63 @@ func TestTenantHandlers_BodyStatusIsQRDBStatus(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A tenant created before go-qrdb stored a status has none in its record. The
+// get and list bodies then leave the status key out: the CA record's own
+// "active" does not stand in for it.
+func TestTenantHandlers_BodyOmitsUnsetStatus(t *testing.T) {
+	handlers, router := setupTenantTestHandlers(t)
+	handlers.xkmsService.SetTenantRecords(activeTenantRecords{})
+	for _, id := range []string{"alpha-org", "beta-org"} {
+		created := createTenantViaAPI(t, router, id, "Organization")
+		require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
+	}
+
+	// Rewrite beta-org's stored record the way it read before the field existed.
+	const key = "__sys:tenants/beta-org"
+	store := handlers.registry.SystemBarrier()
+	raw, err := store.Get(t.Context(), key)
+	require.NoError(t, err)
+	var stored map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &stored))
+	require.Contains(t, stored, "status")
+	delete(stored, "status")
+	raw, err = json.Marshal(stored)
+	require.NoError(t, err)
+	require.NoError(t, store.Put(t.Context(), key, raw))
+	info, err := handlers.xkmsService.TenantService().GetTenant(t.Context(), "beta-org")
+	require.NoError(t, err)
+	require.Empty(t, info.Status)
+
+	get := func(path string, into any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), into))
+	}
+	assertUnset := func(tenant map[string]any) {
+		t.Helper()
+		assert.Equal(t, "beta-org", tenant["id"])
+		assert.NotContains(t, tenant, "status")
+		assert.Equal(t, "record", tenant["created_by"], "the rest of the CA record stays inlined")
+	}
+
+	var one struct {
+		Tenant map[string]any `json:"tenant"`
+	}
+	get("/tenants/beta-org", &one)
+	assertUnset(one.Tenant)
+
+	var list struct {
+		Tenants []map[string]any `json:"tenants"`
+	}
+	get("/tenants/", &list)
+	require.Len(t, list.Tenants, 2)
+	assert.Equal(t, "alpha-org", list.Tenants[0]["id"])
+	assert.Equal(t, "active", list.Tenants[0]["status"])
+	assertUnset(list.Tenants[1])
 }
 
 func TestListTenantsHandler_WithTenants(t *testing.T) {
