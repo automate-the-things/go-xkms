@@ -21,7 +21,7 @@ documented in [`../certificate-authority/api.md`](../certificate-authority/api.m
 
 ## The fields this feature reads on that request
 
-`transport.SignCSRRequest` (`pkg/api/transport/types.go:1327-1333`) carries
+`transport.SignCSRRequest` (`pkg/api/transport/types.go:1502-1509`) carries
 four optional fields, present on every transport that reaches `SignCSR`
 because they live on the shared request struct, not a REST-only body:
 
@@ -39,7 +39,7 @@ format with no configured verifier is `ErrAttestationFormatNotConfigured` if
 *some* formats are configured, or `ErrAttestationNotConfigured` if *none*
 are — the distinction exists so an operator can tell "this deployment has no
 attestation anchors at all" from "this deployment has anchors, but not for
-what you sent" (`servicer_ca.go:306-318`).
+what you sent" (`servicer_ca.go:526-537`).
 
 `AttestationData`/`AttestationSig` are accepted on the wire but not consumed
 by `verifyCSRAttestation`/`enforceAttestationInvariants` — those two fields
@@ -67,8 +67,8 @@ Appraiser wired, each returns `ErrNotConfigured`.
 USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
 parameter (`pkg/api/rest/wire/signing_key.go:16`–`:30`). The gRPC methods
-are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1020`–`:1047`. MCP routes them in
-`pkg/api/mcp/server.go:556`–`:561`. The TypeScript SDK serves them as
+are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1102`–`:1129`. MCP routes them in
+`pkg/api/mcp/server.go:563`–`:568`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
 Fields (JSON): a binding is `repository`, `key_id`, `backend` (omitted when
@@ -84,15 +84,15 @@ the release key `release-signing`.
 | get or delete of an unbound repository | `ErrRecordNotFound` | not found (404) |
 
 The classes come from `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:335`).
+(`pkg/api/apierrors/tables.go:350`).
 
 ## Endorsements, reference values and quote appraisal
 
 The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
 are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
-`pkg/api/rest/routes.go:518-530`, handled in
-`pkg/api/rest/handlers_attestation_appraisal.go:73-128` and called through
-`pkg/api/rest/wire/attestation_appraisal.go:53-132`. Every sdk/go `Client` carries them
+`pkg/api/rest/routes.go:530-539`, handled in
+`pkg/api/rest/handlers_attestation_appraisal.go:160-246` and called through
+`pkg/api/rest/wire/attestation_appraisal.go:55-148`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
 `sdk/go/attestation_appraisal.go:38`). A write sent to a follower is answered
 with the leader redirect before any other error.
@@ -100,7 +100,7 @@ QUIC rides the same REST wire client
 (`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
 routes the tools in `pkg/api/mcp/server.go:572-579`, handles them in
 `pkg/api/mcp/handlers_attestation_appraisal.go:36-113` and calls them from
-`pkg/api/transport/mcp/transport_attestation_appraisal.go:32-110`.
+`pkg/api/transport/mcp/transport_attestation_appraisal.go:36-91`.
 
 | Method and path | Verb | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -131,14 +131,14 @@ which requires an allow-listed application).
 
 ### gRPC and the Unix socket
 
-The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1049-1089`,
+The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1138-1177`,
 each with a `qrdb.v1.permission` option equal to the Auth column above. The
 `Service` serves them at `pkg/api/grpc/service_attestation_appraisal.go:83-197`
 and classifies errors with the shared table below
 (`pkg/api/grpc/service_attestation_appraisal.go:64-76`). The Unix socket
-registers the same `Service` (`pkg/api/unix/grpc_server.go:337`). The gRPC and
+registers the same `Service` (`pkg/api/unix/grpc_server.go:342`). The gRPC and
 Unix transports call the RPCs through `pbconv.AttestationAppraisalClient`
-(`pkg/api/grpc/pbconv/attestation_appraisal.go:304`), from
+(`pkg/api/grpc/pbconv/attestation_appraisal.go:443`), from
 `pkg/api/transport/grpc/transport_attestation_appraisal.go:27-110` and
 `pkg/api/transport/unix/transport_attestation_appraisal.go:27-110`.
 
@@ -176,11 +176,11 @@ server is built with an `XKMSService`; a service without an Appraiser answers
 | `qrdbsdk.PermissionDeniedError` (the service's own authorization check) | PermissionDenied | 403, under a fixed message without the authorizer's reason |
 
 The table is `apierrors.AttestationAppraisalSentinelClasses`
-(`pkg/api/apierrors/tables.go:383-406`); REST, MCP and gRPC all classify
-through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:411`).
+(`pkg/api/apierrors/tables.go:398-421`); REST, MCP and gRPC all classify
+through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:425`).
 A store failure is shown as the bare `ErrStoreUnavailable` and a signer
 refusal without the bound key ID (`apierrors.AttestationAppraisalClientError`,
-`pkg/api/apierrors/tables.go:420`).
+`pkg/api/apierrors/tables.go:435`).
 
 ## Host and container evidence (embedded)
 
@@ -219,10 +219,10 @@ repeat that row.
 `POST /api/v1/ca/tcg/sign-csr` (`SignTCGCSR`,
 [`../certificate-authority/api.md`](../certificate-authority/api.md)) calls
 `attestation.VerifyInvariants` too, for the TPM2 format specifically
-(`pkg/ca/tcg.go:379-390`) — the TCG-CSR-IDEVID carrier and the generic
+(`pkg/ca/tcg.go:579-590`) — the TCG-CSR-IDEVID carrier and the generic
 `SignCSR` carrier above both answer to the same gate, by design (see
 [`architecture.md`](architecture.md)). Failures there surface as
-`ca.ErrTCGCSRVerificationFailed` (`pkg/ca/errors.go:289`), not the
+`ca.ErrTCGCSRVerificationFailed` (`pkg/ca/errors.go:410`), not the
 `ca:`-prefixed `pkg/xkms` sentinels in the table above — same underlying
 `pkg/attestation` cause (`ErrKeyNotBound`/`ErrStaleEvidence`/
 `ErrUnknownFormat`/`ErrBindingUnavailable`), different wrapper, because the
@@ -230,7 +230,7 @@ two routes live in different packages (`pkg/ca` vs `pkg/xkms`). This TCG
 carrier supplies no `ExpectedChallenge` — its certification is produced when
 the IDevID is created, before a CA picks a challenge; freshness there comes
 from credential activation and the quote instead
-(`pkg/ca/tcg.go:375-378`).
+(`pkg/ca/tcg.go:575-578`).
 
 ## Versioning
 

@@ -140,6 +140,7 @@ var goldenRESTPermissions = map[string]string{
 	"POST /api/v1/frost/verify":                                "keys:verify",
 	"POST /api/v1/keys":                                        "keys:create",
 	"POST /api/v1/keys/copy":                                   "keys:create",
+	"POST /api/v1/keys/derive":                                 "keys:derive",
 	"POST /api/v1/keys/derive-ecdh":                            "keys:derive",
 	"POST /api/v1/keys/import":                                 "keys:import",
 	"POST /api/v1/keys/import-params":                          "keys:import",

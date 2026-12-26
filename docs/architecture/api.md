@@ -24,7 +24,7 @@ Some routes are registered only when their subsystem is configured, such as
 the CA, invites, WebAuthn or SSH.
 
 Errors are JSON `{"error": "...", "message": "...", "code": <int>}`
-(`ErrorResponse`, `pkg/api/rest/types.go:157`).
+(`ErrorResponse`, `pkg/api/rest/types.go:160`).
 
 ### Public routes
 
@@ -54,7 +54,7 @@ The route helpers prepend `/api/v1` (`routes.go:167`).
 | POST | `/keys/{id}/versions/{version}/enable`, `/disable`, `/retire` |
 | POST | `/keys/rotate-all`, `/keys/import-params`, `/keys/import`, `/keys/copy` |
 | POST | `/keys/wrap`, `/keys/unwrap`, `/keys/wrap-by-id`, `/keys/unwrap-by-id` |
-| POST | `/keys/derive-ecdh`, `/attest` |
+| POST | `/keys/derive`, `/keys/derive-ecdh`, `/attest` |
 | GET | `/keys/{id}/public-key`, `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy` |
 | PUT | `/keys/{id}/metadata`, `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety` |
 | DELETE | `/keys/{id}/policy`, `/keys/{id}/rotation-policy`, `/keys/{id}/safety`, `/keys/{id}/deletion` |
@@ -99,9 +99,9 @@ The route helpers prepend `/api/v1` (`routes.go:167`).
 | POST | `/ca/offline/import` |
 | POST | `/ca/tcg/ek`, `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
 
-The standalone AK certificate route is disabled (`routes.go:375`). Without a
+The standalone AK certificate route is disabled (`routes.go:376`). Without a
 configured CA, `/ca/bundle` falls back to the generic bundle handler
-(`routes.go:363`, `:380`).
+(`routes.go:364`, `:381`).
 
 ### `/api/v1` — PIN, PIV, bootstrap, credentials
 
@@ -171,11 +171,11 @@ configured CA, `/ca/bundle` falls back to the generic bundle handler
 | POST | `/peer-attestation/challenge`, `/peer-attestation/evidence` |
 
 The peer-attestation routes answer only over mutual TLS, and only when the
-attested-caller gate is configured (`routes.go:559-567`).
+attested-caller gate is configured (`routes.go:560-568`).
 
 ### `/api/v1/auth`
 
-Registered when a token issuer is configured (`routes.go:589-593`).
+Registered when a token issuer is configured (`routes.go:590-594`).
 
 | Method | Path | Auth |
 |---|---|---|
@@ -185,8 +185,8 @@ Registered when a token issuer is configured (`routes.go:589-593`).
 
 ### `/api/v1/webauthn`
 
-Prefix: `routes.go:603`. The ceremony routes are public; adding a credential
-to an existing account (`POST /credentials/begin`, `routes.go:613`) needs a
+Prefix: `routes.go:604`. The ceremony routes are public; adding a credential
+to an existing account (`POST /credentials/begin`, `routes.go:614`) needs a
 session.
 
 | Method | Path |
@@ -197,7 +197,7 @@ session.
 
 ### `/api/v1/invites` (public)
 
-Prefix: `routes.go:622`.
+Prefix: `routes.go:623`.
 
 | Method | Path |
 |---|---|
@@ -206,7 +206,7 @@ Prefix: `routes.go:622`.
 
 ### `/api/v1/users`
 
-Prefix: `routes.go:634`.
+Prefix: `routes.go:635`.
 
 | Method | Path |
 |---|---|
@@ -217,7 +217,7 @@ Prefix: `routes.go:634`.
 
 ### `/xkms/v1/ssh`
 
-Prefix: `routes.go:656`.
+Prefix: `routes.go:657`.
 
 | Method | Path |
 |---|---|
@@ -237,7 +237,7 @@ Prefix: `routes.go:656`.
 
 ### HTTP/3
 
-QUIC is HTTP/3 served on the REST port (`pkg/server/server.go:3252`),
+QUIC is HTTP/3 served on the REST port (`pkg/server/server.go:3314`),
 so every REST route above is also reachable over HTTP/3.
 
 ## gRPC API
@@ -246,7 +246,7 @@ so every REST route above is also reachable over HTTP/3.
 
 Defined in `pkg/api/grpc/proto/xkmsv1/xkms.proto:15`. Registered on the
 embedded qrdb node's gRPC server, behind the tenant gate, by
-`(*apimodule.Module).RegisterGRPC` (`pkg/apimodule/module.go:546`).
+`(*apimodule.Module).RegisterGRPC` (`pkg/apimodule/module.go:555`).
 Regenerate the stubs with `make proto`.
 
 | Area | RPCs |
@@ -305,7 +305,7 @@ Defined in `api/proto/admin.proto:29` and served by the ACME server
 ## MCP
 
 MCP is served by the embedded qrdb node on `server.mcp_port`
-(`pkg/server/qrdb_node.go:96`). The node derives one MCP tool per
+(`pkg/server/qrdb_node.go:105`). The node derives one MCP tool per
 `KeystoreService` RPC, named after the full method with every `.` and `/`
 turned into `_`, for example `xkms_v1_KeystoreService_GetKey`
 (`pkg/api/transport/mcp/toolconn.go:29-33`).
