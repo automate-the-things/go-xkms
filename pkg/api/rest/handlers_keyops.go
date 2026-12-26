@@ -14,8 +14,8 @@
 package rest
 
 // This file implements the hardware-capability key operation handlers:
-// AttestKeyHandler, DeriveKeyECDHHandler, ExportKeyMaterialHandler,
-// WrapKeyByIDHandler, and UnwrapKeyByIDHandler. They are thin transport
+// AttestKeyHandler, DeriveKeyECDHHandler, DeriveKeyHandler,
+// ExportKeyMaterialHandler, WrapKeyByIDHandler, and UnwrapKeyByIDHandler. They are thin transport
 // adapters: they decode the request, validate only what the route shape
 // requires (path parameters and query strings the servicer never sees), and
 // delegate to *xkms.XKMSService for every business decision. Field-level
@@ -111,6 +111,44 @@ func (h *HandlerContext) DeriveKeyECDHHandler(w http.ResponseWriter, r *http.Req
 	req := body.DeriveKeyECDHRequest
 
 	resp, err := h.xkmsService.DeriveKeyECDH(r.Context(), &req)
+	if err != nil {
+		mapKeyOpError(w, err)
+		return
+	}
+
+	writeJSON(w, resp, http.StatusOK)
+}
+
+// DeriveKeyHandler handles POST /api/v1/keys/derive requests. It derives a key
+// with a key derivation function from caller-supplied key material or from a
+// stored key, under the same checks as the gRPC DeriveKey. The backend is the
+// ?backend= query parameter, or the body's when the query names none.
+func (h *HandlerContext) DeriveKeyHandler(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		transport.DeriveKeyRequest
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return
+	}
+
+	if rejectBodyTenant(w, body.TenantID) {
+		return
+	}
+	req := body.DeriveKeyRequest
+	if req.Algorithm == "" {
+		writeError(w, xkms.ErrMissingAlgorithm, http.StatusBadRequest)
+		return
+	}
+	req.Backend = backendFromRequest(r, req.Backend)
+
+	if h.xkmsService == nil {
+		writeError(w, xkms.ErrNotInitialized, http.StatusServiceUnavailable)
+		return
+	}
+
+	resp, err := h.xkmsService.DeriveKey(r.Context(), &req)
 	if err != nil {
 		mapKeyOpError(w, err)
 		return

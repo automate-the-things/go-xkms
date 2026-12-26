@@ -1,0 +1,1 @@
+- **`DeriveKey` is served over REST and QUIC (#3712).** The server routes `POST /api/v1/keys/derive`, the path the REST and QUIC clients already call, instead of answering 405. The route needs the `keys:derive` permission, takes the backend from the `backend` query parameter or the body, and makes the same checks and returns the same key as the gRPC `DeriveKey`.
