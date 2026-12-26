@@ -355,6 +355,113 @@ func TestClusterMemberEnrollment_NoNodeURIForTwoDevices(t *testing.T) {
 	}
 }
 
+// clusterIssuerCN is the dedicated cluster intermediate of the chain tests.
+const clusterIssuerCN = "Finalize Issuance Cluster CA"
+
+// intermediateCA returns the configuration of an intermediate under parent.
+func intermediateCA(cn, parent string, leafOnly bool) ca.Identity {
+	keys := ca.DefaultKeyConfig()
+	keys[0].KeyType = "CA"
+	identity := ca.Identity{
+		Subject:  ca.Subject{CommonName: cn, Organization: "Organization", Country: "US"},
+		Valid:    ca.DefaultIntermediateValidityYears,
+		Keys:     keys,
+		ParentCA: parent,
+	}
+	if leafOnly {
+		identity.MaxPathLengthZero = true
+	} else {
+		identity.MaxPathLength = 1
+	}
+	return identity
+}
+
+// TestClusterMemberEnrollment_DeliversTheSigningIssuersChain issues a member's
+// certificates from the configured cluster issuer and builds the path with
+// nothing but the delivered chain and the root.
+func TestClusterMemberEnrollment_DeliversTheSigningIssuersChain(t *testing.T) {
+	const (
+		rootCN    = "Finalize Issuance Test CA"
+		defaultCN = "Finalize Issuance Default CA"
+		groupCN   = "Finalize Issuance Group CA"
+	)
+	tests := []struct {
+		name          string
+		intermediates []ca.Identity
+		clusterCACN   string
+		wantChain     []string // the subjects after the two device certificates
+	}{
+		{
+			name:          "sibling of the default issuer",
+			intermediates: []ca.Identity{intermediateCA(defaultCN, rootCN, true), intermediateCA(clusterIssuerCN, rootCN, true)},
+			clusterCACN:   clusterIssuerCN,
+			wantChain:     []string{clusterIssuerCN, rootCN},
+		},
+		{
+			name: "under an intermediate the CA bundle does not list",
+			intermediates: []ca.Identity{
+				intermediateCA(defaultCN, rootCN, true),
+				intermediateCA(groupCN, rootCN, false),
+				intermediateCA(clusterIssuerCN, groupCN, true),
+			},
+			clusterCACN: clusterIssuerCN,
+			wantChain:   []string{clusterIssuerCN, groupCN, rootCN},
+		},
+		{
+			name:          "the default issuer itself",
+			intermediates: []ca.Identity{intermediateCA(defaultCN, rootCN, true)},
+			clusterCACN:   defaultCN,
+			wantChain:     []string{defaultCN, rootCN},
+		},
+		{
+			name:          "no cluster issuer configured",
+			intermediates: []ca.Identity{intermediateCA(defaultCN, rootCN, true), intermediateCA(clusterIssuerCN, rootCN, true)},
+			wantChain:     []string{defaultCN, rootCN},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			chain, _, err := clusterEnrollment{
+				addresses: []string{"10.0.0.1:8300"},
+				validated: []string{common.ChallengeTypeEnroll01},
+				hooks:     []OrderPreSignHook{NewClusterNodeURISANHook(testTrustDomain, testMembers)},
+				configureCA: func(config *ca.MultiIdentityCAConfig) {
+					config.Identity[0].MaxPathLength = 2
+					config.Identity = append(config.Identity, tt.intermediates...)
+					// The TPM endorsement intermediate of the default
+					// hierarchy, which pkg/ca keeps whole.
+					endorsement := intermediateCA("Finalize Issuance Endorsement CA", rootCN, true)
+					endorsement.Purpose = ca.IdentityPurposeTPMEndorsement
+					config.Identity = append(config.Identity, endorsement)
+					config.SelectedCA = 1
+				},
+				clusterCACN: tt.clusterCACN,
+			}.finalize(t)
+			require.NoError(t, err)
+
+			certs := parsePEMChain(t, chain)
+			require.Greater(t, len(certs), 2)
+			var subjects []string
+			for _, issuer := range certs[2:] {
+				subjects = append(subjects, issuer.Subject.CommonName)
+			}
+			assert.Equal(t, tt.wantChain, subjects)
+
+			roots, intermediates := x509.NewCertPool(), x509.NewCertPool()
+			roots.AddCert(certs[len(certs)-1])
+			for _, issuer := range certs[2 : len(certs)-1] {
+				intermediates.AddCert(issuer)
+			}
+			for _, leaf := range certs[:2] {
+				_, err = leaf.Verify(x509.VerifyOptions{
+					Roots: roots, Intermediates: intermediates, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+				})
+				assert.NoError(t, err, "%s has no path to the root", leaf.Subject.CommonName)
+			}
+		})
+	}
+}
+
 // TestClusterMemberEnrollment_RefusesPreEncodedSAN pins the CA's refusal of a
 // hook that returns a finished subjectAltName extension: beside the two
 // otherNames it would be a second one.

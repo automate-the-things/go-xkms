@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -45,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -2106,7 +2108,11 @@ func (s *RestService) finalizeTCGCSR(
 	// chain: enroll-01 delivers two end-entity certificates, and RFC 8555
 	// §7.4.2 puts the chain after them.
 	pem = append(pem, idevidPEM...)
-	pem = s.appendIssuingChain(pem)
+	if clusterIssuerCert != nil {
+		pem = s.appendIssuerPath(ctx, pem, clusterIssuerCert)
+	} else {
+		pem = s.appendIssuingChain(pem)
+	}
 
 	// Parse EK certificate for hook context
 	ekcert, err := x509.ParseCertificate(tcgCSR.CsrContents.EkCert)
@@ -2228,6 +2234,53 @@ func (s *RestService) appendIssuingChain(pem []byte) []byte {
 		return pem
 	}
 	return append(pem, bundle...)
+}
+
+// appendIssuerPath appends the chain of a CA identity that signed in place of
+// the default issuer: issuer, then its parents up to the root. CABundle is the
+// default issuer's chain, so it lists neither a sibling of that issuer nor the
+// sibling's own parents. A parent that cannot be read is logged and left out,
+// as appendIssuingChain does: the certificate is already signed.
+func (s *RestService) appendIssuerPath(ctx context.Context, pemBytes []byte, issuer *x509.Certificate) []byte {
+	var bundled []*x509.Certificate
+	bundle, err := s.ca.CABundle()
+	if err == nil {
+		bundled, err = ca.ParsePEMCertificateChain(bundle)
+	}
+	if err != nil {
+		s.logger.Warn("ACME: the CA bundle is unavailable; reading the issuer's parents one by one", "error", err)
+	}
+
+	path := []*x509.Certificate{issuer}
+	pemBytes = append(pemBytes, encodeCertificatePEM(issuer.Raw)...)
+	for cur := issuer; !bytes.Equal(cur.RawSubject, cur.RawIssuer); {
+		parent := s.parentCertificate(ctx, cur, bundled)
+		if parent == nil || slices.ContainsFunc(path, parent.Equal) {
+			s.logger.Warn("ACME: serving a certificate without its whole issuing chain; a parent is unavailable",
+				"certificate", cur.Subject.CommonName, "issuer", cur.Issuer.CommonName)
+			return pemBytes
+		}
+		path = append(path, parent)
+		pemBytes = append(pemBytes, encodeCertificatePEM(parent.Raw)...)
+		cur = parent
+	}
+	return pemBytes
+}
+
+// parentCertificate returns the certificate whose key signed cert, from
+// bundled or else from the CA's stored certificates, or nil when there is none.
+func (s *RestService) parentCertificate(ctx context.Context, cert *x509.Certificate, bundled []*x509.Certificate) *x509.Certificate {
+	signed := func(candidate *x509.Certificate) bool {
+		return bytes.Equal(candidate.RawSubject, cert.RawIssuer) && cert.CheckSignatureFrom(candidate) == nil
+	}
+	if i := slices.IndexFunc(bundled, signed); i >= 0 {
+		return bundled[i]
+	}
+	stored, err := s.ca.Certificate(ctx, &types.KeyAttributes{CN: cert.Issuer.CommonName})
+	if err != nil || stored == nil || !signed(stored) {
+		return nil
+	}
+	return stored
 }
 
 // appendTenantIssuingChain appends the chain of the tenant CA that signed
