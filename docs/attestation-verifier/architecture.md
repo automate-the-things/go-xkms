@@ -305,12 +305,19 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
 values a platform will measure after an update, from a signed CoRIM, for
 [tpm-policies](../tpm-policies/architecture.md#branch-update-from-signed-reference-values)
 branch updates. The CoRIM is verified first with `VerifySigned`
-(`pkg/attestation/refvalue/refvalue.go:287`); the prediction trusts only a
+(`pkg/attestation/refvalue/refvalue.go:540`); the prediction trusts only a
 manifest that verification returned.
+
+The crypto policy governs signed reference values under its
+`signed-document` use: `refvalue.Sign` signs only with an algorithm the
+policies it is given allow, and `VerifySigned` checks the manifest's
+algorithm against `VerifyOptions.OperatorPolicy` and `TenantPolicy` before it
+verifies, accepting a retired one until its verify-until date. Without a
+policy nothing is limited.
 
 - **Final values.** A reference value without an environment class index is
   a final PCR value (`Manifest.PCRDigests`,
-  `pkg/attestation/refvalue/refvalue.go:177`) and replaces the PCR as stated.
+  `pkg/attestation/refvalue/refvalue.go:214`) and replaces the PCR as stated.
 - **Components.** A reference value whose environment class carries an index
   is a `Component` (`refvalue.go:215`; `Manifest.ComponentDigests`,
   `refvalue.go:225`): its measurement key is the PCR and its index the event's
@@ -468,7 +475,7 @@ certificate chains to.
   repository and returns the tenant-scoped backend's `crypto.Signer`, so the
   private key never leaves the backend. `SignReleaseCoRIM` (`:52`) signs an
   unsigned CoRIM with it through `refvalue.Sign`
-  (`pkg/attestation/refvalue/sign.go:51`, COSE_Sign1 with the CoRIM meta
+  (`pkg/attestation/refvalue/sign.go:58`, COSE_Sign1 with the CoRIM meta
   header). `image.NewRepositorySigner`
   (`pkg/image/repository_signer.go:21`) builds an image signer over it when
   the config names no `Signer`. `sdk/go` re-exports both as
@@ -620,6 +627,16 @@ policy at startup also stops startup (fail closed), with the key's
 refusal (for a disabled key, its `keypolicy.KeyUnavailableError`) in the
 error. Without the section the Verifier appraises as
 before and issues no results.
+
+The crypto policy governs `signature_algorithm`, under the use
+`signed-document`, when the caller of `AttestationConfig.ResultIssuer`
+(`pkg/config/attestation_results.go`) passes the operator's and the
+tenant's policy. An algorithm outside a policy, or one a policy has retired
+for new use, is refused with `ErrNoAllowedAlgorithm` before the probe, so
+the key signs nothing. An invalid policy is refused with `ErrInvalidPolicy`.
+Both errors are wrapped in `ErrAttestationResults`. The policy is asked when
+the issuer is built, not for each result it signs. xkmsd passes none yet, so
+its algorithm is checked against the key only.
 
 ## vTPM layer appraisal
 
