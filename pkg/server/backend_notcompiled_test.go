@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -119,11 +120,17 @@ func TestConfiguredBackendNames(t *testing.T) {
 
 // TestNew_RefusedConfigurationKeepsCryptoPolicy checks a configuration New
 // refuses for a backend that is not compiled in leaves the process-wide
-// weak-hash and legacy key-wrap policies as they were, whichever of the two
-// refusals stops it: a service already running in the process keeps its own.
+// weak-hash and legacy key-wrap policies and the metrics switch as they were,
+// whichever of the two refusals stops it: a service already running in the
+// process keeps its own.
 func TestNew_RefusedConfigurationKeepsCryptoPolicy(t *testing.T) {
-	weakHashes, legacyKeyWrap := types.AllowWeakHashes(), types.AllowLegacyKeyWrap()
+	weakHashes, legacyKeyWrap, collecting := types.AllowWeakHashes(), types.AllowLegacyKeyWrap(), metrics.IsEnabled()
 	t.Cleanup(func() {
+		if collecting {
+			metrics.Enable()
+		} else {
+			metrics.Disable()
+		}
 		types.SetAllowWeakHashes(weakHashes)
 		types.SetAllowLegacyKeyWrap(legacyKeyWrap)
 	})
@@ -152,16 +159,20 @@ func TestNew_RefusedConfigurationKeepsCryptoPolicy(t *testing.T) {
 				want := allow && !types.FIPSMode()
 				require.Equal(t, want, types.AllowWeakHashes())
 				require.Equal(t, want, types.AllowLegacyKeyWrap())
+				// New only ever turns the switch off, so it is on before.
+				metrics.Enable()
 
 				cfg := createMinimalConfig(t)
 				tc.set(cfg)
 				cfg.Crypto.AllowWeakHashes = !allow
 				cfg.Crypto.AllowLegacyKeyWrap = !allow
+				cfg.Metrics.Enabled = false
 
 				_, err := newServerWithCleanup(t, cfg)
 				require.ErrorIs(t, err, tc.want)
 				assert.Equal(t, want, types.AllowWeakHashes(), "weak-hash policy")
 				assert.Equal(t, want, types.AllowLegacyKeyWrap(), "legacy key-wrap policy")
+				assert.True(t, metrics.IsEnabled(), "metrics switch")
 			})
 		}
 	}
