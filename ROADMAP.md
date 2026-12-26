@@ -108,7 +108,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Now
 
-- **confidential-vm-provider** — go-enclave's confidential-VM Attester (SEV-SNP and TDX over configfs-tsm) and SEV-SNP derived-key KeyProtector as `pkg/enclaveprovider/confidentialvm`, moved with history; open: the hardware round trip on an SNP guest and the move to `enclave.Evidence` when the go-enclave hold lifts — [#2380](../../issues/2380), ruling 1234 — open
+- **confidential-vm-provider** — go-enclave's confidential-VM Attester (SEV-SNP and TDX over configfs-tsm) and SEV-SNP derived-key KeyProtector as `pkg/enclaveprovider/confidentialvm`, moved with history; open: the hardware round trip on an SNP guest — [#2380](../../issues/2380), ruling 1234 — open
 - **attestation-verifier** — event-log replay against signed CoRIM reference values — [#1443](../../issues/1443) — open
 - **boot-evidence** — boot event log replayed into firmware- and boot-layer claims per stage — [#3212](../../issues/3212) — open
 - **ima-evidence** — Linux IMA measurement list appraised as os-layer evidence against reference values — [#3213](../../issues/3213) — open
