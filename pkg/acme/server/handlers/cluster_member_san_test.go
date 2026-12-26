@@ -1,3 +1,5 @@
+//go:build codec_json
+
 // Copyright (c) 2025 Jeremy Hahn
 // Copyright (c) 2025 Automate The Things, LLC
 //
@@ -20,7 +22,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
 	"encoding/binary"
 	"encoding/pem"
 	"math/big"
@@ -44,9 +45,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
-
-// subjectAltNameOID is the subjectAltName extension (RFC 5280 section 4.2.1.6).
-var subjectAltNameOID = asn1.ObjectIdentifier{2, 5, 29, 17}
 
 // enrollingEKCertificate returns a self-signed endorsement key certificate
 // from which the CA can derive the two otherNames of TCG DevID v1 r12 section
@@ -243,17 +241,6 @@ func enrollThroughHookAndCA(
 	require.NoError(t, err)
 	require.Len(t, otherNames, 2)
 	return certs[0], certs[1], otherNames, nil
-}
-
-// subjectAltNames returns every subjectAltName extension of cert.
-func subjectAltNames(cert *x509.Certificate) []pkix.Extension {
-	var found []pkix.Extension
-	for _, ext := range cert.Extensions {
-		if ext.Id.Equal(subjectAltNameOID) {
-			found = append(found, ext)
-		}
-	}
-	return found
 }
 
 // assertOneSANWithOtherNames asserts that cert carries one non-critical
