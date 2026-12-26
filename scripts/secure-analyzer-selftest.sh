@@ -205,7 +205,7 @@ else
 	# diagline; its final EOF read empties it. Keep the baseline finding.
 	baseline_diag=$diagline
 	baseline_relfile=$relfile
-	if [ -f "$KEYWORK/$relfile" ]; then
+	if [ "${relfile#./}" = keyed.go ]; then
 		note "ok: the baseline finding names this run's own file, not one replayed from the build cache"
 	else
 		fail "keying fixture: the baseline finding names $relfile, which is not in this run's fixture; go vet replayed another directory's diagnostics from the build cache"
