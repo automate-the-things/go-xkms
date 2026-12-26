@@ -168,6 +168,17 @@ and arm64, standard and FIPS), each uploading its own binaries and per-asset
 `.sha256` files; `Create Master Checksums` then verifies the release carries
 every asset the matrix produces and uploads `checksums.txt`.
 
+### The FIPS artifacts (go-xkms#3956)
+
+The binaries whose names end in `-fips` carry one claim:
+Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+
+A `build-binaries` leg that fails at **Check the FIPS module each binary
+records** uploaded nothing. A `-fips` binary did not record
+`GOFIPS140=v1.26.0`, or a standard binary recorded a module; the step names the
+binary and what it records. Fix the build. See
+[FIPS release artifacts](../fips/engineering.md#fips-release-artifacts).
+
 ### Infrastructure resilience (go-xkms#1026)
 
 Three of seven tags in one measured window shipped an incomplete release
