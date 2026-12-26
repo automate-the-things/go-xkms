@@ -324,10 +324,26 @@ func coreChildEnv() []string {
 	return env
 }
 
+// coreCommandError tells a command that w's limit ended from one that failed:
+// err is the result of a command run under w's context. A command that exited
+// with a status of its own failed, also when the limit passed meanwhile; one
+// that was killed, or never started, once the limit had passed reached it.
+func coreCommandError(w *coreWait, err error) error {
+	if err == nil || w.ctx.Err() == nil {
+		return err
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.Exited() {
+		return err
+	}
+	return &coreLimitError{limit: w.limit}
+}
+
 // runCoreCommand runs cmd to its end and returns its output. The context of
 // cmd is w's, so a process that reaches the limit is killed.
 func runCoreCommand(w *coreWait, cmd *exec.Cmd) ([]byte, error) {
-	return cmd.CombinedOutput()
+	out, err := cmd.CombinedOutput()
+	return out, coreCommandError(w, err)
 }
 
 func initCoreNode(t *testing.T, bin, cfg, dir string) {
@@ -588,6 +604,90 @@ func requireCorePKCS11Refusal(t *testing.T, bin, cfg, dir, what string) {
 // TestCoreProfile_ChildEnvDropsXKMS proves the init and daemon child
 // processes inherit no XKMS_* variable that could redirect the datastore or
 // the config away from the test's temporary directory.
+// TestCoreProfile_LimitToldFromFailure proves that a wait which reached its
+// limit says so with its length, and that a process which failed by itself,
+// also by a signal, is never reported as a reached limit (#4100).
+func TestCoreProfile_LimitToldFromFailure(t *testing.T) {
+	const short, long = 100 * time.Millisecond, time.Minute
+	requireLimit := func(t *testing.T, err error, reached bool) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("got no error")
+		}
+		var limitErr *coreLimitError
+		if got := errors.As(err, &limitErr); got != reached {
+			t.Fatalf("error %q reports a reached limit: %v, want %v", err, got, reached)
+		}
+		if got := strings.Contains(err.Error(), "reached the limit of "+short.String()); got != reached {
+			t.Fatalf("error %q names the limit of %s: %v, want %v", err, short, got, reached)
+		}
+	}
+
+	for _, tc := range []struct {
+		name    string
+		script  string
+		limit   time.Duration
+		reached bool
+		want    string
+	}{
+		{"command killed at the limit", "echo working; exec sleep 60", short, true, ""},
+		{"command with an exit error", "echo working; exit 3", long, false, "exit status 3"},
+		{"command killed by another", "echo working; kill -KILL $$", long, false, "signal: killed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newCoreWaitFor(t, tc.limit)
+			out, err := runCoreCommand(w, exec.CommandContext(w.ctx, "sh", "-c", tc.script))
+			requireLimit(t, err, tc.reached)
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error %q lacks %q", err, tc.want)
+			}
+			if !tc.reached && string(out) != "working\n" {
+				t.Fatalf("output %q, want the command's own", out)
+			}
+		})
+	}
+
+	t.Run("command with an exit error at the limit", func(t *testing.T) {
+		w := newCoreWaitFor(t, 0)
+		requireLimit(t, coreCommandError(w, exec.Command("sh", "-c", "exit 3").Run()), false)
+	})
+
+	t.Run("daemon still running at the limit", func(t *testing.T) {
+		d := &coreDaemon{exited: make(chan error, 1)}
+		requireLimit(t, d.pause(newCoreWaitFor(t, short), 0), true)
+		if d.stopped {
+			t.Fatal("a running daemon is marked stopped")
+		}
+	})
+
+	t.Run("daemon that exited ends every wait", func(t *testing.T) {
+		for _, interval := range []time.Duration{0, long} {
+			// With no time left the exit is still told from the limit.
+			for _, limit := range []time.Duration{0, long} {
+				d := &coreDaemon{exited: make(chan error, 1)}
+				d.exited <- errors.New("exit status 1")
+				requireLimit(t, d.pause(newCoreWaitFor(t, limit), interval), false)
+				if !d.stopped || d.exitErr == nil {
+					t.Fatalf("exit not recorded: stopped %v, error %v", d.stopped, d.exitErr)
+				}
+			}
+		}
+	})
+
+	t.Run("limit stays inside the test deadline", func(t *testing.T) {
+		for _, tc := range []struct{ remaining, want time.Duration }{
+			{75 * time.Minute, coreWaitMax},
+			{5 * time.Minute, 5*time.Minute - coreWaitReserve},
+			{coreWaitReserve / 2, 0},
+			{-time.Second, 0},
+		} {
+			if got := coreWaitLimit(tc.remaining); got != tc.want {
+				t.Errorf("limit with %s left is %s, want %s", tc.remaining, got, tc.want)
+			}
+		}
+	})
+}
+
 func TestCoreProfile_ChildEnvDropsXKMS(t *testing.T) {
 	outside := t.TempDir()
 	t.Setenv("XKMS_DATASTORE_PATH", outside)
