@@ -4829,8 +4829,8 @@ swtpm_lint_pkgs = $(if $(lint_pkgs),$(foreach p,$(SWTPM_PKGS),$(if $(filter ./..
 
 # LINT_CI=1 is set by the CI Lint job only (go-xkms#1553); `make lint` for a
 # developer is unchanged. The job runs in a container whose writable layer
-# holds GOMODCACHE, GOCACHE and golangci-lint's analysis cache, and the six
-# passes below wrote 15-16 GB into it. With LINT_CI set, every pass is
+# holds GOMODCACHE, GOCACHE and golangci-lint's analysis cache, and the
+# six passes there were then wrote 15-16 GB into it. With LINT_CI set, every pass is
 # followed by .github/scripts/disk-usage.sh, and golangci-lint's cache is
 # cleaned before any pass whose tag set differs from the previous pass's:
 # that cache is keyed by build tags, so a different tag set reuses none of
@@ -4851,11 +4851,12 @@ vet_comma := ,
 VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 
 .PHONY: vet
-## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
+## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend, raft, swtpm and TAGGED_PKGS tag sets (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
 # CI runs `make vet LINT_PART=N` after `make lint LINT_PART=N` in the same
 # lint leg, on the build cache golangci-lint warmed (#2961): part 1 vets the
 # root module and its backends pass, part 2 the other modules and the root
-# module's raft, swtpm and TAGGED_PKGS passes. Each pass's command and tags are those of the full run.
+# module's raft, swtpm and TAGGED_PKGS passes. Each pass's command and tags
+# are those of the full run.
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
 	@for m in $(LINT_PART_MODULES); do \
@@ -4993,12 +4994,12 @@ LINT_BASE_FILE := ci-lint-base
 GO_LINT_PKGS ?= $(GO_TEST_PKGS)
 lint_pkgs = $(strip $(GO_LINT_PKGS))
 
-# LINT_PART splits lint's six golangci-lint passes in two, which CI runs as
+# LINT_PART splits lint's five golangci-lint passes in two, which CI runs as
 # parallel jobs (in series, the six passes there were then took 15 to 21 min,
-# xkey's included): 1 is actionlint and the
-# root module under its own and its backend tags, 2 is sdk/go
-# and the root module under its raft tags and, for SWTPM_PKGS, its swtpm tags. Empty, the default,
-# runs all of them; the two parts together run each pass once.
+# xkey's included): 1 is actionlint and the root module under its own and its
+# backend tags, 2 is sdk/go and the root module under its raft tags and, for
+# SWTPM_PKGS, its swtpm tags. Empty, the default, runs all of them; the two
+# parts together run each pass once.
 LINT_PART ?=
 ifeq ($(LINT_PART),)
 LINT_PART_MODULES := $(LINT_MODULES)

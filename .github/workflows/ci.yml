@@ -2216,7 +2216,7 @@ jobs:
     name: Devcontainer lint [${{ matrix.part }}]   # CUSTOMIZE (go-xkms): not an MQ proof key (#2801): a pull_request lint is scoped
     # >>> CUSTOMIZE (go-xkms): three parts in parallel, where one job ran them
     # in series for 23 to 32 min, the pull request run's longest path
-    # (make lint 15 to 21, the checks 7 to 10): make lint's six golangci-lint
+    # (make lint 15 to 21, the checks 7 to 10): make lint's five golangci-lint
     # passes in two halves (LINT_PART, Makefile) and the go-xkms checks.
     # Together the parts run every command the one job ran, once.
     strategy:
@@ -2509,8 +2509,8 @@ jobs:
       # golangci-lint passes warmed its build cache, never on a cold cache in
       # checks. LINT_PART splits make vet's module and tag passes as it splits
       # lint's (Makefile): part 1 the root module and its backends pass, part
-      # 2 sdk/go, web/desktop and the root raft pass; the two parts run
-      # every pass once, with the commands and tags the one make vet ran.
+      # 2 sdk/go and the root raft, swtpm and TAGGED_PKGS passes; the two parts
+      # run every pass once, with the commands and tags the one make vet ran.
       - name: make vet
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part != 'checks' }}
         env:
