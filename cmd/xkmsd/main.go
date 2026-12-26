@@ -136,6 +136,12 @@ func run() int {
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		return 2
 	}
+	// Parsing stops at the first argument that is no flag, so every flag after
+	// it would be ignored and the daemon would start on the defaults.
+	if fs.NArg() > 0 {
+		_, _ = fmt.Fprintf(fs.Output(), "xkmsd: unexpected argument %q: the daemon takes flags only\n", fs.Arg(0))
+		return 2
+	}
 
 	// Handle short flag aliases
 	if *configShort != "" {
