@@ -52,6 +52,9 @@ type CAIAKCertificateReader = pkgca.IAKCertificateReader
 // pkg/ca.MultiIdentityCAConfig.
 type CAConfig = pkgca.MultiIdentityCAConfig
 
+// TCGConfig configures the CA's TPM manufacturer trust anchors for EK verification.
+type TCGConfig = pkgca.TCGConfig
+
 // CAIdentity represents a CA identity configuration (root or intermediate),
 // including its subject, validity period, key configurations, and
 // extensions. Aliased to pkg/ca.Identity.
@@ -163,6 +166,12 @@ var (
 	// CAErrCertificateNotFound indicates a certificate lookup missed.
 	CAErrCertificateNotFound = pkgca.ErrCertificateNotFound
 
+	// CAErrCAIncomplete indicates Load found only part of the CA stored.
+	CAErrCAIncomplete = pkgca.ErrCAIncomplete
+
+	// CAErrCAStateExists indicates Init found CA state already stored.
+	CAErrCAStateExists = pkgca.ErrCAStateExists
+
 	// CAErrInvalidSignature indicates the signature failed verification.
 	CAErrInvalidSignature = pkgca.ErrInvalidSignature
 
@@ -216,6 +225,10 @@ var (
 
 	// CAErrTPMNotConfigured indicates the CA has no TPM backend set.
 	CAErrTPMNotConfigured = pkgca.ErrTPMNotConfigured
+
+	// ErrTCGEKCertUntrusted indicates an endorsement key certificate could not
+	// be chained to a trusted TPM manufacturer root.
+	ErrTCGEKCertUntrusted = pkgca.ErrTCGEKCertUntrusted
 
 	// CAErrTenantIDEmpty indicates a tenant-scoped operation received an
 	// empty tenant id. Aliased to pkg/ca.ErrTCGTenantIDEmpty.

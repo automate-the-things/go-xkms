@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/pkg/dmcrypt"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 )
 
@@ -125,7 +126,8 @@ func NewHPKERecipient(priv *ecdh.PrivateKey) (*HPKERecipient, error) {
 
 // OpenRelease checks that rel is a release of keyID under the suite this
 // package opens and returns its key material in an enclave. The HPKE info
-// is recomputed from keyID, never taken from the response.
+// is recomputed from the suite, the attestation result and keyID, never
+// taken from the response.
 func (r *HPKERecipient) OpenRelease(keyID string, rel *keyrelease.Release) (enclave.ByteAccess, error) {
 	switch {
 	case rel == nil:
@@ -134,8 +136,13 @@ func (r *HPKERecipient) OpenRelease(keyID string, rel *keyrelease.Release) (encl
 		return nil, fmt.Errorf("%w: release of key %q, want %q", ErrInvalidRelease, rel.KeyID, keyID)
 	case rel.Suite != keyrelease.SuiteDHKEMP256HKDFSHA256AES256GCM:
 		return nil, fmt.Errorf("%w: suite %q", ErrInvalidRelease, rel.Suite)
+	case rel.ResultID == "":
+		return nil, fmt.Errorf("%w: release of key %q names no attestation result", ErrInvalidRelease, keyID)
 	}
-	info := keyrelease.Info(keyID)
+	info, err := keyrelease.Info(rel.Suite, rel.ResultID, keyID)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidRelease, err)
+	}
 	if !bytes.Equal(rel.Info, info) {
 		return nil, fmt.Errorf("%w: info does not name key %q", ErrInvalidRelease, keyID)
 	}
@@ -283,15 +290,31 @@ type VolumeParams struct {
 }
 
 // VolumePolicy is the allowed set an operator or tenant policy narrows the
-// volume algorithms to. An empty list allows what the build supports.
+// volume algorithms to.
 type VolumePolicy struct {
+	// OperatorPolicy and TenantPolicy are the crypto policy over the uses
+	// luks2-cipher, luks2-key-size, luks2-kdf and luks2-integrity
+	// (docs/crypto-agility/engineering.md section 4). A nil policy limits
+	// nothing; an invalid one is an error.
+	OperatorPolicy *cryptoagility.Policy
+	TenantPolicy   *cryptoagility.Policy
+
+	// Ciphers and KDFs narrow the set further for one call. An empty list
+	// narrows nothing.
 	Ciphers []string
 	KDFs    []luks2.KDFType
 }
 
 // Negotiate resolves p's defaults and refuses any parameter outside
-// policy or unsupported by the build.
+// policy or unsupported by the build. A parameter p leaves open takes its
+// default, or another value when the crypto policy does not allow the
+// default; a value it does not allow, or none left to take, is
+// cryptoagility.ErrNoAllowedAlgorithm.
 func (p VolumeParams) Negotiate(policy VolumePolicy) (VolumeParams, error) {
+	p, err := p.choose([]*cryptoagility.Policy{policy.OperatorPolicy, policy.TenantPolicy})
+	if err != nil {
+		return VolumeParams{}, err
+	}
 	if p.Cipher == "" {
 		p.Cipher = DefaultVolumeCipher
 	}
@@ -377,10 +400,20 @@ func bootstrapCredential() (enclave.ByteAccess, error) {
 }
 
 // Enroll adds a keyslot for p's released credential under key, the
-// caller's already-recovered volume key, with p's token beside it.
-func Enroll(ctx context.Context, v *luks2.Volume, key *luks2.Key, p *ReleaseProvider, kdf luks2.KDFParams) (luks2.Enrollment, error) {
+// caller's already-recovered volume key, with p's token beside it. Each
+// policy given, the operator's and the tenant's, limits the keyslot's KDF:
+// one outside a policy is refused with cryptoagility.ErrNoAllowedAlgorithm
+// before the release is called.
+func Enroll(ctx context.Context, v *luks2.Volume, key *luks2.Key, p *ReleaseProvider, kdf luks2.KDFParams, policies ...*cryptoagility.Policy) (luks2.Enrollment, error) {
 	if v == nil || key == nil || p == nil {
 		return luks2.Enrollment{}, fmt.Errorf("%w: nil volume, key or provider", ErrInvalidConfig)
+	}
+	if err := validatePolicies(policies); err != nil {
+		return luks2.Enrollment{}, err
+	}
+	kdf, err := chooseKDF(kdf, policies)
+	if err != nil {
+		return luks2.Enrollment{}, err
 	}
 	enr, err := v.Enroll(ctx, key, p, luks2.KeyslotParams{KDF: kdf})
 	if err != nil {
@@ -395,10 +428,11 @@ type releaseToken struct {
 	token luks2.Token
 }
 
-func releaseTokens(ctx context.Context, v *luks2.Volume) ([]releaseToken, error) {
+// releaseTokens returns v's header and its key-release tokens in id order.
+func releaseTokens(ctx context.Context, v *luks2.Volume) (*luks2.Header, []releaseToken, error) {
 	h, err := v.Header(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("luks: read header of %s: %w", v.Path(), err)
+		return nil, nil, fmt.Errorf("luks: read header of %s: %w", v.Path(), err)
 	}
 	var out []releaseToken
 	for id, t := range h.Tokens() {
@@ -407,17 +441,22 @@ func releaseTokens(ctx context.Context, v *luks2.Volume) ([]releaseToken, error)
 		}
 	}
 	if len(out) == 0 {
-		return nil, fmt.Errorf("%w: %s", ErrNoReleaseToken, v.Path())
+		return nil, nil, fmt.Errorf("%w: %s", ErrNoReleaseToken, v.Path())
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].id < out[j].id })
-	return out, nil
+	return h, out, nil
 }
 
 // unlockByToken tries each key-release token of v in id order and returns
 // the volume key with the token that opened it. Every failure, a refused
-// release included, is returned when none opens.
-func unlockByToken(ctx context.Context, v *luks2.Volume, release ReleaseFunc, recipient Recipient) (*luks2.Key, releaseToken, error) {
-	tokens, err := releaseTokens(ctx, v)
+// release included, is returned when none opens. A keyslot whose header
+// values a policy does not permit is not tried, and a token left with none
+// calls no release.
+func unlockByToken(ctx context.Context, v *luks2.Volume, release ReleaseFunc, recipient Recipient, policies []*cryptoagility.Policy) (*luks2.Key, releaseToken, error) {
+	if err := validatePolicies(policies); err != nil {
+		return nil, releaseToken{}, err
+	}
+	h, tokens, err := releaseTokens(ctx, v)
 	if err != nil {
 		return nil, releaseToken{}, err
 	}
@@ -426,6 +465,10 @@ func unlockByToken(ctx context.Context, v *luks2.Volume, release ReleaseFunc, re
 		p, err := ProviderFromToken(rt.token, release, recipient)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("token %d: %w", rt.id, err))
+			continue
+		}
+		if p.keyslots, err = permitKeyslots(h, p.keyslots, p.integrity, policies); err != nil {
+			errs = append(errs, fmt.Errorf("token %d (key %q): %w", rt.id, p.keyID, err))
 			continue
 		}
 		key, err := v.UnlockWithProvider(ctx, p)
@@ -441,25 +484,30 @@ func unlockByToken(ctx context.Context, v *luks2.Volume, release ReleaseFunc, re
 // UnlockWithRelease recovers v's volume key with the credential its
 // key-release token names. A node whose evidence is refused gets no key.
 // The caller destroys the key.
-func UnlockWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFunc, recipient Recipient) (*luks2.Key, error) {
+//
+// Each policy given, the operator's and the tenant's, is checked against the
+// volume's header before the release is called. Opening a volume is not a
+// new use: a value a policy retired opens it until its VerifyUntil, then the
+// volume is refused with cryptoagility.ErrAlgorithmRetired.
+func UnlockWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFunc, recipient Recipient, policies ...*cryptoagility.Policy) (*luks2.Key, error) {
 	if v == nil || release == nil || recipient == nil {
 		return nil, fmt.Errorf("%w: nil volume, release function or recipient", ErrInvalidConfig)
 	}
-	key, _, err := unlockByToken(ctx, v, release, recipient)
+	key, _, err := unlockByToken(ctx, v, release, recipient, policies)
 	return key, err
 }
 
 // ActivateWithRelease unlocks v with its released credential and maps it
 // as name; the volume key goes to dm-crypt through the kernel keyring and
-// is destroyed here.
-func ActivateWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFunc, recipient Recipient, name string) (*dmcrypt.Mapping, error) {
+// is destroyed here. The policies limit it as they limit UnlockWithRelease.
+func ActivateWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFunc, recipient Recipient, name string, policies ...*cryptoagility.Policy) (*dmcrypt.Mapping, error) {
 	if err := dmcrypt.ValidateName(name); err != nil {
 		return nil, fmt.Errorf("luks: mapping name %q: %w", name, err)
 	}
 	if err := ensureKeyringAvailable(ctx); err != nil {
 		return nil, err
 	}
-	key, err := UnlockWithRelease(ctx, v, release, recipient)
+	key, err := UnlockWithRelease(ctx, v, release, recipient, policies...)
 	if err != nil {
 		return nil, err
 	}
@@ -475,12 +523,21 @@ func ActivateWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFu
 // it opens v with the current key-release token, enrolls next's keyslot
 // and token under the recovered volume key, then removes the old keyslot
 // and token. The volume key and the data are untouched. A failure before
-// the old keyslot is removed leaves the old credential working.
-func RotateRelease(ctx context.Context, v *luks2.Volume, next *ReleaseProvider, kdf luks2.KDFParams) (luks2.Enrollment, error) {
+// the old keyslot is removed leaves the old credential working. The
+// policies limit the new keyslot as they limit Enroll, before any release is
+// called, and the opening of the volume as they limit UnlockWithRelease.
+func RotateRelease(ctx context.Context, v *luks2.Volume, next *ReleaseProvider, kdf luks2.KDFParams, policies ...*cryptoagility.Policy) (luks2.Enrollment, error) {
 	if v == nil || next == nil {
 		return luks2.Enrollment{}, fmt.Errorf("%w: nil volume or provider", ErrInvalidConfig)
 	}
-	key, old, err := unlockByToken(ctx, v, next.release, next.recipient)
+	if err := validatePolicies(policies); err != nil {
+		return luks2.Enrollment{}, err
+	}
+	kdf, err := chooseKDF(kdf, policies)
+	if err != nil {
+		return luks2.Enrollment{}, err
+	}
+	key, old, err := unlockByToken(ctx, v, next.release, next.recipient, policies)
 	if err != nil {
 		return luks2.Enrollment{}, err
 	}

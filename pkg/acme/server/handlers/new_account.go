@@ -14,6 +14,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -119,17 +120,18 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 
-		// Verify the external account binding JWS
-		eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-		if err != nil {
+		// Verify the external account binding JWS. The shared binding store
+		// must be reachable; the lookup reads the store the key ID names.
+		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err != nil {
 			s.logger.Error("Failed to create external account binding DAO", "error", err)
 			writeError(w, common.ServerInternal("Failed to verify external account binding"))
 			return
 		}
 
 		newAccountURL := fmt.Sprintf("%s/acme/new-account", s.baseRESTURI)
-		verifier := NewExternalAccountBindingVerifier(eabDAO, newAccountURL)
+		verifier := newBindingVerifier(newBindingLookup(s.storageFactory), newAccountURL)
 
+		var err error
 		verifiedBinding, err = verifier.Verify(ctx, req.ExternalAccountBinding, jwk)
 		if err != nil {
 			s.logger.Error("External account binding verification failed", "error", err)
@@ -162,6 +164,10 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 				writeError(w, common.MalformedError("Invalid external account binding format", nil))
 			case caerrors.IsType(err, caerrors.Unauthorized):
 				writeError(w, common.Unauthorized(err.Error()))
+			case caerrors.IsType(err, caerrors.StorageFailure):
+				// The binding store could not be read: the client may
+				// retry once it is back.
+				writeError(w, common.ServerInternal("External account binding could not be checked"))
 			default:
 				writeError(w, common.Unauthorized("Invalid external account binding"))
 			}
@@ -174,12 +180,20 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 	} else if req.ExternalAccountBinding != nil {
 		// External account binding provided but not required
 		// Per RFC 8555, we still try to verify it if provided
-		eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-		if err == nil {
+		if _, err := s.storageFactory.ExternalAccountBindingDAO(); err == nil {
 			newAccountURL := fmt.Sprintf("%s/acme/new-account", s.baseRESTURI)
-			verifier := NewExternalAccountBindingVerifier(eabDAO, newAccountURL)
+			verifier := newBindingVerifier(newBindingLookup(s.storageFactory), newAccountURL)
 			var verifyErr error
 			verifiedBinding, verifyErr = verifier.Verify(ctx, req.ExternalAccountBinding, jwk)
+			if caerrors.IsType(verifyErr, caerrors.StorageFailure) {
+				// A binding that was supplied but cannot be checked is
+				// not dropped: the account would be saved unbound, and a
+				// retry would return it without checking the binding.
+				// The client retries once the store is back.
+				s.logger.Error("external account binding could not be checked", "error", verifyErr.Error())
+				writeError(w, common.ServerInternal("External account binding could not be checked"))
+				return
+			}
 			if verifyErr != nil {
 				// The binding is optional here, so verification failure
 				// does not fail the request, but it's still reported: an
@@ -198,7 +212,7 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 		Contact:                req.Contact,
 		TermsOfServiceAgreed:   req.TermsOfServiceAgreed,
 		ExternalAccountBinding: req.ExternalAccountBinding,
-		Orders:                 fmt.Sprintf("%s/acme/account/%d/orders", s.baseRESTURI, accountID),
+		Orders:                 s.ordersURL(accountID),
 		Key:                    string(serializedKey),
 		CreatedAt:              time.Now(),
 	}
@@ -209,26 +223,39 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 		newAccount.TenantID = verifiedBinding.TenantID
 	}
 
+	// A verified binding is claimed before the account is saved: it is read
+	// again under the claim lock, refused if another request has used it,
+	// and marked used in the store the key ID names. Its account is saved
+	// only once the claim is stored.
+	var release func()
+	if verifiedBinding != nil {
+		claimed, unlock, err := s.claimBinding(ctx, verifiedBinding.ID, accountID)
+		if err != nil {
+			s.logger.Error("Failed to claim external account binding", "error", err, "kid", verifiedBinding.ID)
+			if errors.Is(err, errBindingAlreadyUsed) {
+				writeError(w, common.Unauthorized("External account binding has already been used"))
+			} else {
+				writeError(w, common.ServerInternal("Failed to claim external account binding"))
+			}
+			return
+		}
+		verifiedBinding, release = claimed, unlock
+	}
+
 	// Save account
 	if err := accountDAO.Save(ctx, newAccount); err != nil {
 		s.logger.Error("Failed to save account", "error", err, "account_id", accountID)
+		if verifiedBinding != nil {
+			s.unclaimBinding(ctx, verifiedBinding)
+			release()
+		}
 		writeError(w, common.ServerInternal("Failed to save account"))
 		return
 	}
-	s.logger.Info("ACMEAccount persisted via DAO", "account_id", accountID, "key_pem_len", len(newAccount.Key))
-
-	// Mark the external account binding as used if verification succeeded
-	if verifiedBinding != nil {
-		eabDAO, err := s.storageFactory.ExternalAccountBindingDAO()
-		if err == nil {
-			verifiedBinding.MarkUsed(accountID)
-			if err := eabDAO.Save(ctx, verifiedBinding); err != nil {
-				s.logger.Error("Failed to update external account binding",
-					"error", err, "kid", verifiedBinding.ID)
-				// Don't fail the request - the account was created successfully
-			}
-		}
+	if release != nil {
+		release()
 	}
+	s.logger.Info("ACMEAccount persisted via DAO", "account_id", accountID, "key_pem_len", len(newAccount.Key))
 
 	s.logger.Info("Account created", "id", accountID, "contacts", req.Contact,
 		"external_account_bound", verifiedBinding != nil, "tenant_id", newAccount.TenantID)
@@ -242,4 +269,60 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 		metrics.IncTenantActiveAccounts(newAccount.TenantID)
 	}
 	s.respondWithAccount(w, newAccount, http.StatusCreated)
+}
+
+// errBindingAlreadyUsed reports a binding another account has claimed.
+var errBindingAlreadyUsed = errors.New("external account binding already used")
+
+// claimBinding reads the binding kid names under the claim lock, refuses it
+// unless it can still be used, and stores it marked used by accountID. On
+// success the lock is still held: the caller calls unlock once the account
+// is saved, or after unclaimBinding when it is not.
+func (s *RestService) claimBinding(ctx context.Context, kid string, accountID uint64) (*entities.ExternalAccountBinding, func(), error) {
+	s.bindingClaimMu.Lock()
+	lookup := newBindingLookup(s.storageFactory)
+	current, err := lookup.get(ctx, kid)
+	if err != nil {
+		s.bindingClaimMu.Unlock()
+		return nil, nil, err
+	}
+	if current != nil && current.IsPendingClaimOf(accountID) {
+		// A claim this account key made whose account was never saved
+		// (the process stopped in between): the account is saved now.
+		return current, s.bindingClaimMu.Unlock, nil
+	}
+	if current == nil || !current.CanBeUsed() {
+		s.bindingClaimMu.Unlock()
+		return nil, nil, errBindingAlreadyUsed
+	}
+	// The active-to-used move is conditional in the store: of two
+	// services sharing it, only one moves the binding.
+	next := *current
+	next.MarkUsed(accountID)
+	swapped, err := lookup.compareAndSwap(ctx, current, &next)
+	if err != nil {
+		s.bindingClaimMu.Unlock()
+		return nil, nil, err
+	}
+	if !swapped {
+		s.bindingClaimMu.Unlock()
+		return nil, nil, errBindingAlreadyUsed
+	}
+	return &next, s.bindingClaimMu.Unlock, nil
+}
+
+// unclaimBinding returns a claimed binding to use when its account could not
+// be saved.
+func (s *RestService) unclaimBinding(ctx context.Context, binding *entities.ExternalAccountBinding) {
+	next := *binding
+	next.Status = entities.EABStatusActive
+	next.AccountID = 0
+	next.UsedAt = nil
+	// Only this claim is undone: a binding the store no longer holds as
+	// claimed by it is left as it is.
+	if swapped, err := newBindingLookup(s.storageFactory).compareAndSwap(ctx, binding, &next); err != nil {
+		s.logger.Error("Failed to return an unused external account binding", "error", err, "kid", binding.ID)
+	} else if !swapped {
+		s.logger.Warn("External account binding changed since its claim; not returned", "kid", binding.ID)
+	}
 }

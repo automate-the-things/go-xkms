@@ -225,13 +225,17 @@ func (b *SoftwareBackend) Capabilities() types.Capabilities {
 	}
 }
 
-// keyAlgorithms joins the asymmetric keys of the PKCS#8 provider and the
-// symmetric keys of the symmetric provider.
+// keyAlgorithms joins the asymmetric keys of the PKCS#8 provider, the
+// symmetric keys of the symmetric provider and the ML-DSA and ML-KEM
+// parameter sets of the quantum provider.
 func (b *SoftwareBackend) keyAlgorithms() types.KeyAlgorithms {
 	algorithms := b.pkcs8Backend.Capabilities().KeyAlgorithms
 	symmetricKeys := b.symmetricBackend.Capabilities().KeyAlgorithms
 	algorithms.Symmetric = symmetricKeys.Symmetric
 	algorithms.HMAC = symmetricKeys.HMAC
+	quantumKeys := b.quantumBackend.Capabilities().KeyAlgorithms
+	algorithms.MLDSA = quantumKeys.MLDSA
+	algorithms.MLKEM = quantumKeys.MLKEM
 	return algorithms
 }
 

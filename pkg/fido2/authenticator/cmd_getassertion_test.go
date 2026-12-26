@@ -1579,6 +1579,21 @@ func TestMapKeyBackendError(t *testing.T) {
 			errMsg:   "KEY NOT FOUND",
 			expected: ErrNoCredentials,
 		},
+		{
+			name:     "mixed case timed out",
+			errMsg:   "Request Timed Out",
+			expected: ErrOperationDenied,
+		},
+		{
+			name:     "pattern beside non-ASCII text",
+			errMsg:   "Gerät: Biometric \xff",
+			expected: ErrOperationDenied,
+		},
+		{
+			name:     "non-ASCII letter is not folded to ASCII",
+			errMsg:   "T\u0130MEOUT",
+			expected: ErrCryptoError,
+		},
 	}
 
 	for _, tt := range tests {

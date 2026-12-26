@@ -230,6 +230,14 @@ func (s *stubClient) RevokeCertificate(context.Context, *RevokeCertificateReques
 func (s *stubClient) GenerateCRL(context.Context, *GenerateCRLRequest) (*GenerateCRLResponse, error) {
 	panic("stub")
 }
+
+func (s *stubClient) OfflineSigningRequests(_ context.Context, _ *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error) {
+	return &OfflineSigningRequestsResponse{}, nil
+}
+
+func (s *stubClient) ImportIssuedCA(_ context.Context, _ *ImportIssuedCARequest) (*ImportIssuedCAResponse, error) {
+	return &ImportIssuedCAResponse{}, nil
+}
 func (s *stubClient) IsRevoked(context.Context, *IsRevokedRequest) (*IsRevokedResponse, error) {
 	panic("stub")
 }
@@ -396,6 +404,12 @@ func (*stubClient) OIDCCredentialGet(context.Context, *OIDCCredentialRef) (*OIDC
 	panic("stub")
 }
 func (*stubClient) OIDCCredentialList(context.Context, *OIDCCredentialListRequest) (*OIDCCredentialListResponse, error) {
+	panic("stub")
+}
+func (*stubClient) CryptoPolicyGet(context.Context, *CryptoPolicyRequest) (*CryptoPolicy, error) {
+	panic("stub")
+}
+func (*stubClient) CryptoPolicySet(context.Context, *CryptoPolicySetRequest) (*CryptoPolicy, error) {
 	panic("stub")
 }
 func (*stubClient) TrustRootList(context.Context, *TrustRootListRequest) (*TrustRootListResponse, error) {

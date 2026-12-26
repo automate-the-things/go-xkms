@@ -16,6 +16,7 @@ package kms
 import (
 	"context"
 	"crypto"
+	"crypto/x509"
 )
 
 // KeyPurpose identifies the purpose of a cryptographic key.
@@ -36,6 +37,31 @@ const (
 )
 
 // KeyMetadata describes a managed key.
+// TenantRootCAID is the CA identifier of a tenant's root CA. A tenant's
+// intermediate CAs are addressed by their own IDs.
+const TenantRootCAID = "root"
+
+// TenantCAKeys holds tenant CA signing keys and certificates in a key backend,
+// addressed by tenant and CA identifier, so a tenant may hold one root and
+// any number of intermediates, each with its own key. No tenant CA key lives
+// outside the backend: the signers it returns sign inside it.
+type TenantCAKeys interface {
+	// CreateCAKey generates the signing key of a tenant CA in the backend.
+	CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error)
+
+	// CASigner returns the signer of an existing tenant CA key.
+	CASigner(ctx context.Context, tenantID, caID string) (crypto.Signer, error)
+
+	// StoreCACertificate saves a tenant CA's certificate beside its key.
+	StoreCACertificate(ctx context.Context, tenantID, caID string, cert *x509.Certificate) error
+
+	// CACertificate returns a tenant CA's certificate.
+	CACertificate(ctx context.Context, tenantID, caID string) (*x509.Certificate, error)
+
+	// DeleteCA removes a tenant CA's key and certificate.
+	DeleteCA(ctx context.Context, tenantID, caID string) error
+}
+
 type KeyMetadata struct {
 	// KeyID is the unique identifier for the key.
 	KeyID string `json:"key_id"`

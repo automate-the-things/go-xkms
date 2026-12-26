@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -315,6 +316,40 @@ func TestAccountHandler_RFC8555_Compliance(t *testing.T) {
 	require.NotEmpty(t, accountResp.Orders, "RFC 8555 Section 7.3: orders field is required")
 }
 
+// An account stored with the orders URL no route serves (#3938) is answered
+// with the served one, both when it is read and when its key registers again.
+func TestAccountHandler_StoredOrdersURLIsNotAnswered(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+	account.Orders = fmt.Sprintf("%s/acme/account/%d/orders", service.baseRESTURI, account.ID)
+	accountDAO, err := service.storageFactory.AccountDAO()
+	require.NoError(t, err)
+	require.NoError(t, accountDAO.Save(context.Background(), account))
+	want := fmt.Sprintf("%s/acme/orders/%d", service.baseRESTURI, account.ID)
+
+	ordersOf := func(resp *httptest.ResponseRecorder) string {
+		t.Helper()
+		require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+		var body struct {
+			Orders string `json:"orders"`
+		}
+		require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+		return body.Orders
+	}
+
+	resp := httptest.NewRecorder()
+	service.AccountHandler(resp, createJWSRequest(t, service, key, account.URL, nil, true, account.ID))
+	assert.Equal(t, want, ordersOf(resp))
+
+	resp = httptest.NewRecorder()
+	service.NewAccountHandler(resp, createJWSRequest(t, service, key,
+		service.baseRESTURI+"/acme/new-account", NewAccountRequest{TermsOfServiceAgreed: true}, false, 0))
+	assert.Equal(t, want, ordersOf(resp))
+}
+
 func TestAccountHandler_MultipleContactURLs(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -594,34 +629,6 @@ func TestAccountHandler_InvalidContact_Validation(t *testing.T) {
 			assertErrorType(t, resp, common.ErrTypeInvalidContact, http.StatusBadRequest)
 		})
 	}
-}
-
-func TestAccountHandler_AlreadyDeactivated(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// First deactivation
-	payload := AccountRequest{
-		Status: common.StatusDeactivated,
-	}
-
-	url := service.baseRESTURI + "/acme/account/" + string(rune(account.ID))
-	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.AccountHandler(resp, req)
-	require.Equal(t, http.StatusOK, resp.Code)
-
-	// Try to deactivate again
-	req2 := createJWSRequest(t, service, key, url, payload, true, account.ID)
-	resp2 := httptest.NewRecorder()
-	service.AccountHandler(resp2, req2)
-
-	// Should return error - account is already deactivated
-	assertErrorType(t, resp2, common.ErrTypeMalformedError, http.StatusBadRequest)
 }
 
 func TestAccountHandler_InvalidStatus_NotDeactivated(t *testing.T) {

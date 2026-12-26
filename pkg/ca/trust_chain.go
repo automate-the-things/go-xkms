@@ -70,7 +70,7 @@ func (ca *CA) TrustedIntermediateCertPool(cert *x509.Certificate) (*x509.CertPoo
 
 	ca.mu.RLock()
 	rootCert := ca.rootCert
-	intermediateCert := ca.intermediateCert
+	chain := ca.issuerChain()
 	ca.mu.RUnlock()
 
 	// If the leaf is issued by the root, there are no intermediates to add.
@@ -78,16 +78,14 @@ func (ca *CA) TrustedIntermediateCertPool(cert *x509.Certificate) (*x509.CertPoo
 		return pool, nil
 	}
 
-	if intermediateCert == nil {
-		return pool, nil
-	}
-
-	pemBytes := pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: intermediateCert.Raw,
-	})
-	if !pool.AppendCertsFromPEM(pemBytes) {
-		return nil, &errs.Detail{Err: ErrInvalidCertificateChain, Detail: "failed to append intermediate certificate to pool"}
+	for _, intermediateCert := range chain {
+		pemBytes := pem.EncodeToMemory(&pem.Block{
+			Type:  "CERTIFICATE",
+			Bytes: intermediateCert.Raw,
+		})
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return nil, &errs.Detail{Err: ErrInvalidCertificateChain, Detail: "failed to append intermediate certificate to pool"}
+		}
 	}
 
 	return pool, nil
