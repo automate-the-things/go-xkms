@@ -18,13 +18,12 @@ import (
 )
 
 // BarrierBackend adapts a go-qrdb *Barrier (StorageBarrier) to the
-// storage.Backend interface. The barrier natively implements every Backend
-// method — including the PutIfAbsent compare-and-set, which the upstream
-// StorageBarrier delegates to its base backend's consistency domain — so this
-// type is pure embedding with no local logic. It is retained (rather than
-// returning the barrier directly) only to preserve the established
-// NewBarrierBackend constructor API across xkey, the SDK re-exports, and
-// downstream consumers.
+// storage.Backend interface. The embedded barrier natively implements every
+// Backend method — including the PutIfAbsent compare-and-set, which the
+// upstream StorageBarrier delegates to its base backend's consistency domain.
+// Three optional methods are overridden here: CompareAndDelete and
+// CompareAndSwap add logic of their own (see each method), and
+// PutAllIfAllUnchanged only forwards to the barrier.
 type BarrierBackend struct {
 	*Barrier
 }
@@ -36,14 +35,10 @@ var _ storage.Backend = (*BarrierBackend)(nil)
 // delegates the decision to its base.
 var _ storage.FencedCreator = (*BarrierBackend)(nil)
 
-// And the optional guarded-delete capability, which it inherits from the
-// embedded barrier rather than implementing here. Asserted because
-// storage.CompareAndDeleter's documentation names this type: if a future
-// go-qrdb dropped the method, the claim would otherwise go stale silently, and
-// a caller's type assertion would start failing at runtime instead of the build
-// failing here. The promoted implementation is overridden in
-// barrier_compareanddelete.go so the absent-key clause holds; this type is run
-// through the shared conformance suite like every other claimant.
+// And the optional guarded-delete capability. barrier_compareanddelete.go
+// overrides the embedded barrier's method so the absent-key clause holds.
+// Asserted because storage.CompareAndDeleter's documentation names this type;
+// it is run through the shared conformance suite like every other claimant.
 var _ storage.CompareAndDeleter = (*BarrierBackend)(nil)
 
 // NewBarrierBackend wraps a barrier so it satisfies storage.Backend. A nil

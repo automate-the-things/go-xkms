@@ -91,13 +91,24 @@ case "$1" in
   image)
     # handoff use's look-up by digest (--format): FAKE_PRESENT lists the
     # digest references this host holds; any other is absent.
+    # Once FAKE_TAG_GONE's marker exists, another job's release took every name
+    # away: only a pull brings the digest back.
     if [ "$3" = --format ] && [ "$4" = '{{.Id}}' ]; then
+      [ -z "${FAKE_TAG_GONE:-}" ] || [ ! -e "$FAKE_TAG_GONE" ] || FAKE_PRESENT=""
       case " ${FAKE_PRESENT:-} " in *" $5 "*) echo "$FAKE_IMAGE_ID"; exit 0 ;; esac
       echo "Error: No such image: $5" >&2
       exit 1
     fi
     case "$4" in
       *RepoDigests*)
+        # FAKE_DIGEST_GONE: a marker file; the first read after a push finds
+        # the digest reference removed (another job's release took it) and
+        # creates the marker; "always" makes every read find it removed.
+        if [ "${FAKE_DIGEST_GONE:-}" = always ]; then exit 0; fi
+        if [ -n "${FAKE_DIGEST_GONE:-}" ] && [ ! -e "$FAKE_DIGEST_GONE" ]; then
+          : >"$FAKE_DIGEST_GONE"
+          exit 0
+        fi
         case "${FAKE_REPO_DIGEST:-pushed}" in
           pushed)
             # FAKE_LAN_DIGEST: the digest an image pulled from FAKE_LAN reports.
@@ -114,6 +125,16 @@ case "$1" in
             ;;
           elsewhere) echo "elsewhere.invalid/jeremyhahn/go-xkms-ci-toolchain@$FAKE_DIGEST" ;;
           short) echo "${5%:*}@sha256:abc" ;;
+        esac
+        ;;
+      '{{.Id}}')
+        case " ${FAKE_INSPECT_FAIL:-} " in *" $5 "*) exit 1 ;; esac
+        for pair in ${FAKE_IMAGE_IDS:-}; do
+          if [ "${pair%%=*}" = "$5" ]; then echo "${pair#*=}"; exit 0; fi
+        done
+        case "$5" in
+          *@sha256:*) echo "$FAKE_IMAGE_ID" ;;
+          *) echo "${FAKE_RETAG_ID:-$FAKE_IMAGE_ID}" ;;
         esac
         ;;
       *Created*)
@@ -135,7 +156,13 @@ case "$1" in
   # FAKE_IMAGES: one "<repository> <tag> <id> <created>" line per name.
   images) printf '%s\n' "${FAKE_IMAGES:-}" | cut -d' ' -f1-3 ;;
   ps) case " ${FAKE_IN_USE:-} " in *" ${4#ancestor=} "*) echo c0ffee000000 ;; esac ;;
+  # FAKE_RMI_GONE: the names this host no longer has. FAKE_RMI_SLEEP: a name
+  # whose removal never answers on its own. FAKE_RMI_DELAY: the seconds every
+  # removal takes before it answers.
   rmi)
+    [ -z "${FAKE_RMI_DELAY:-}" ] || sleep "$FAKE_RMI_DELAY"
+    case " ${FAKE_RMI_GONE:-} " in *" $2 "*) echo "Error response from daemon: No such image: $2" >&2; exit 1 ;; esac
+    [ "${FAKE_RMI_SLEEP:-}" != "$2" ] || exec sleep 30
     case " ${FAKE_RMI_FAIL:-} " in *" $2 "*) echo "Error response from daemon: conflict: unable to remove $2" >&2; exit 1 ;; esac
     echo "Untagged: $2"
     ;;
@@ -165,7 +192,8 @@ case "$1" in
     ;;
   # FAKE_TAG_GONE: a marker file; the first tag finds its source removed (a
   # concurrent consumer untagged it after this pull) and creates the marker;
-  # "always" makes every tag find its source removed.
+  # "always" makes every tag find its source removed. FAKE_TAG_GONE_AT: only
+  # the tag of this target finds it removed.
   tag)
     # FAKE_TAG_RACE: a target name a concurrent job tags first (the daemon
     # refuses this tag; the name then names the same image).
@@ -173,6 +201,7 @@ case "$1" in
       echo "Error response from daemon: failed to create an image $3: already exists" >&2
       exit 1
     fi
+    if [ -n "${FAKE_TAG_GONE_AT:-}" ] && [ "$3" != "$FAKE_TAG_GONE_AT" ]; then exit 0; fi
     if [ "${FAKE_TAG_GONE:-}" = always ] || { [ -n "${FAKE_TAG_GONE:-}" ] && [ ! -e "$FAKE_TAG_GONE" ]; }; then
       [ "$FAKE_TAG_GONE" = always ] || : >"$FAKE_TAG_GONE"
       echo "Error response from daemon: No such image: $2" >&2
@@ -225,8 +254,13 @@ fi
 #   FAKE_DCD       the found manifest's Docker-Content-Digest: its digest
 #                  (default), none, or this value
 #   FAKE_DOWN      "<manifest|token> <curl exit code>": that endpoint gives no answer
+#   FAKE_TAGS      the tag list's tags (#3189), space-separated
+#   FAKE_TAGS_PAGE2  a second page of tags, which the first links to (Link: rel="next")
+#   FAKE_TAG_LIST  the tag list endpoint: ok (default), forbidden, error
+#   FAKE_PUT       a manifest PUT (#3189 queue-cache): ok (default, 201), forbidden, error
+# A PUT logs its Content-Type and body (curl-put-type, curl-put-body).
 # The Authorization header comes from a curl config on stdin (-K -) alone.
-out="" dump="" write="" url="" header="" query="" accept="" method=GET
+out="" dump="" write="" url="" header="" query="" accept="" method=GET ptype="" pbody=""
 while [ $# -gt 0 ]; do
   case $1 in
     -sS | --get) ;;
@@ -246,9 +280,18 @@ while [ $# -gt 0 ]; do
     -D) dump=$2; shift ;;
     -w) write=$2; shift ;;
     --data-urlencode) query+="&$2"; shift ;;
+    -X) method=$2; shift ;;
+    --data-binary)
+      case $2 in
+        @*) pbody=$(<"${2#@}") ;;
+        *) echo "curl: --data-binary '$2' is not a file" >&2; exit 2 ;;
+      esac
+      shift
+      ;;
     -H)
       case $2 in
         Accept:*) accept=${2#Accept: } ;;
+        Content-Type:*) ptype=${2#Content-Type: } ;;
         *) echo "curl: header '$2' outside the pipe" >&2; exit 2 ;;
       esac
       shift
@@ -281,6 +324,10 @@ case $header in
 esac
 echo "curl $method $url${query:+?${query#&}} auth=$who" >>"$FAKE_LOG"
 [ -z "$accept" ] || echo "curl-accept $accept" >>"$FAKE_LOG"
+if [ "$method" = PUT ]; then
+  echo "curl-put-type $ptype" >>"$FAKE_LOG"
+  echo "curl-put-body $pbody" >>"$FAKE_LOG"
+fi
 
 # respond <status> <content-type> <body> [header...]
 respond() {
@@ -341,6 +388,7 @@ fi
 
 name=${path#/v2/}
 name=${name%/manifests/*}
+name=${name%/tags/list*}
 case ${FAKE_AUTH:-bearer} in
   bearer)
     if [ "$who" != bearer ]; then
@@ -359,6 +407,29 @@ case ${FAKE_AUTH:-bearer} in
     esac
     ;;
 esac
+case $path in
+  */tags/list*)
+    case ${FAKE_TAG_LIST:-ok} in
+      forbidden) respond 403 application/json '{"errors":[{"code":"DENIED"}]}' ;;
+      error) respond 500 text/plain "internal error" ;;
+    esac
+    page=${FAKE_TAGS:-} link=()
+    case $path in
+      *last=*) page=${FAKE_TAGS_PAGE2:-} ;;
+      *) [ -z "${FAKE_TAGS_PAGE2:-}" ] || link=("Link: </v2/$name/tags/list?n=1000&last=p1>; rel=\"next\"") ;;
+    esac
+    list=""
+    for t in $page; do list+="${list:+,}\"$t\""; done
+    respond 200 application/json "{\"name\":\"$name\",\"tags\":[$list]}" "${link[@]}"
+    ;;
+esac
+if [ "$method" = PUT ]; then
+  case ${FAKE_PUT:-ok} in
+    forbidden) respond 403 application/json '{"errors":[{"code":"DENIED"}]}' ;;
+    error) respond 500 text/plain "internal error" ;;
+  esac
+  respond 201 "" ""
+fi
 case ${FAKE_MANIFEST:-found} in
   missing) respond 404 application/json '{"errors":[{"code":"MANIFEST_UNKNOWN"}]}' ;;
   denied) respond 401 application/json '{"errors":[{"code":"UNAUTHORIZED"}]}' ;;
@@ -1119,6 +1190,9 @@ HANDOFF_REPO="$FORGE/example-ci-images/go-xkms-ci-handoff"
 HANDOFF_T1="$HANDOFF_REPO:run-42-3-1"
 HANDOFF_T2="$HANDOFF_REPO:run-42-3-2"
 HANDOFF_D1="sha256:$(printf '%064d' 1)"
+# #3189: a merge_group run keys its images mq-<id>-<attempt>-<tree>-<image>.
+TREE=$(git -C "$REPO_ROOT" rev-parse 'HEAD^{tree}')
+OTHER_TREE=$(printf '%040d' 7)
 HANDOFF_D2="sha256:$(printf '%064d' 2)"
 HANDOFF_DIGESTS=(FAKE_TARGET_DIGESTS="$HANDOFF_T1=$HANDOFF_D1 $HANDOFF_T2=$HANDOFF_D2")
 
@@ -1141,6 +1215,44 @@ called "docker tag go-xkms-ci-it:ci $HANDOFF_T1"
 called "docker tag go-xkms-ci-tpm:ci $HANDOFF_T2"
 called "docker push $HANDOFF_T1"
 called "docker push $HANDOFF_T2"
+
+start_case "handoff publish: server aliases are handed over at the one checked server digest"
+run_script 0 handoff publish go-xkms-integration-test:ci go-xkms-server:ci go-xkms-bootstrap-zone-generator:ci -- "${RELEASE[@]}" GITHUB_EVENT_NAME=merge_group INTEGRATION_SERVER_ALIASES="go-xkms-integration-test go-xkms-bootstrap-zone-generator"
+stdout_is "go-xkms-integration-test=$HANDOFF_REPO@$DIGEST
+go-xkms-server=$HANDOFF_REPO@$DIGEST
+go-xkms-bootstrap-zone-generator=$HANDOFF_REPO@$DIGEST"
+called "docker push $HANDOFF_REPO:mq-42-1-$TREE-server"
+not_called "docker push $HANDOFF_REPO:mq-42-1-$TREE-integration-test"
+not_called "docker push $HANDOFF_REPO:mq-42-1-$TREE-bootstrap-zone-generator"
+
+start_case "handoff publish: a different image ID cannot be handed over as a server alias"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test FAKE_IMAGE_IDS="go-xkms-integration-test:ci=$DIGEST"
+not_called "docker push"
+stdout_lines_are 0
+
+start_case "handoff publish: missing or unreadable server aliases fail before any push"
+run_script 1 handoff publish go-xkms-server:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test
+not_called "docker push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test FAKE_INSPECT_FAIL=go-xkms-integration-test:ci
+not_called "docker push"
+run_script 1 handoff publish go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test
+not_called "docker push"
+
+start_case "handoff publish: malformed or ambiguous alias inputs fail before any push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES='go-xkms-integration-test:ci'
+not_called "docker push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-softhsm:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-softhsm
+not_called "docker push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-server:other go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test
+not_called "docker push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-integration-test:ci go-xkms-integration-test:other -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test
+not_called "docker push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test FAKE_IMAGE_IDS=go-xkms-server:ci=malformed
+not_called "docker push"
+
+start_case "handoff publish: failed canonical push returns no alias digest"
+run_script 1 handoff publish go-xkms-integration-test:ci go-xkms-server:ci -- "${RELEASE[@]}" GITHUB_EVENT_NAME=merge_group INTEGRATION_SERVER_ALIASES=go-xkms-integration-test FAKE_PUSH_FAIL="$HANDOFF_REPO:mq-42-1-$TREE-server"
+stdout_lines_are 0
 
 start_case "handoff publish: a refused later push fails after the first image only"
 run_script 1 handoff publish go-xkms-ci-it:ci go-xkms-ci-tpm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" FAKE_PUSH_FAIL="$HANDOFF_T2"
@@ -1170,6 +1282,28 @@ start_case "handoff publish: no RepoDigests entry in the handoff repository"
 run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 FAKE_REPO_DIGEST=elsewhere
 stdout_lines_are 0
 stderr_has "the push of $HANDOFF_REPO:run-42-3-1 reported no digest"
+
+# pushes_are <n> <ref>: ref was pushed exactly n times.
+pushes_are() {
+  local n
+  n=$(grep -cxF "docker push $2" "$CALL_LOG")
+  if [ "$n" -eq "$1" ]; then pass "pushed $2 $1 time(s)"; else fail "pushed $2 $n time(s), want $1"; fi
+}
+
+# #3838: another job's release removes the digest reference between this
+# job's push and its read of the digest.
+start_case "handoff publish: a digest reference gone after the first push is pushed again"
+rm -f "$WORK_DIR/digest-gone"
+run_script 0 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" FAKE_DIGEST_GONE="$WORK_DIR/digest-gone"
+stdout_is "go-xkms-ci-it=$HANDOFF_REPO@$HANDOFF_D1"
+pushes_are 2 "$HANDOFF_T1"
+stderr_has "the push of $HANDOFF_T1 left no digest (attempt 1 of 3); retrying"
+
+start_case "handoff publish: a digest reference gone after every push fails"
+run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" FAKE_DIGEST_GONE=always
+stdout_lines_are 0
+pushes_are 3 "$HANDOFF_T1"
+stderr_has "the push of $HANDOFF_T1 reported no digest"
 
 start_case "handoff publish: refuses without GITHUB_RUN_ID"
 run_script 1 handoff publish go-xkms-ci-it:ci -- "${RELEASE[@]}" GITHUB_RUN_ID= GITHUB_RUN_ATTEMPT=3
@@ -1247,6 +1381,182 @@ not_called "docker pull"
 start_case "handoff use: one failed pull of several fails the shard"
 run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF2" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "$HANDOFF_NAMES" "INTEGRATION_PULL_IMAGES=go-xkms-ci-it go-xkms-ci-tpm" FAKE_TAG_GONE=always
 stderr_has "cannot pull and tag"
+
+# #3838: another job on the same daemon may hold the same digest, and its
+# release takes the shared names (the digest reference and the host tag) away
+# between this job's look-up and either of its tags. Each step then starts
+# over: the look-up misses and the image is pulled again.
+for at in go-xkms-ci-it:ci "$HANDOFF_KEEP"; do
+  start_case "handoff use: an image on this host is released by another job before the tag $at"
+  rm -f "$WORK_DIR/tag-gone"
+  run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_PRESENT="$HANDOFF_REF" FAKE_TAG_GONE="$WORK_DIR/tag-gone" FAKE_TAG_GONE_AT="$at"
+  if [ "$(grep -c "^docker pull --quiet $HANDOFF_REF\$" "$CALL_LOG")" -eq 1 ]; then
+    pass "pulled after the tag found no source"
+  else
+    fail "pulled $(grep -c "^docker pull" "$CALL_LOG") time(s), want 1"
+  fi
+  if [ "$(grep -E '^docker (pull|tag) ' "$CALL_LOG" | tail -n 3)" = "docker pull --quiet $HANDOFF_REF
+docker tag $HANDOFF_REF go-xkms-ci-it:ci
+docker tag $HANDOFF_REF $HANDOFF_KEEP" ]; then
+    pass "both tags were made after the pull"
+  else
+    fail "the pull was not followed by both tags"
+  fi
+done
+
+# #3838: handoff release, the job's last step, removes the shared names of
+# every image this job took, and nothing else.
+HANDOFF_KEEP2="go-xkms-ci-handoff:${HANDOFF_REF2##*@sha256:}"
+HANDOFF_RECORD="$WORK_DIR/tmp/go-xkms-ci-handoff-ci.refs"
+# removals_are <name>...: the docker rmi calls, in order, are exactly these
+# names; no other call removed or pruned anything.
+removals_are() {
+  local want="" name
+  for name in "$@"; do want+="docker rmi $name"$'\n'; done
+  if [ "$(grep -E '^docker (rmi|rm|image rm|image prune|system|builder) ?' "$CALL_LOG")" = "${want%$'\n'}" ]; then
+    pass "removed exactly $# name(s)"
+  else
+    fail "removals differ from the $# wanted name(s):"
+    grep -E '^docker (rmi|rm|image|system|builder) ' "$CALL_LOG" | sed 's/^/      /' >&2
+  fi
+}
+record_gone() {
+  if [ -e "$HANDOFF_RECORD" ]; then fail "the record is still there"; else pass "the record is gone"; fi
+}
+
+start_case "handoff release: removes the digest reference and the host tag of each image this job took"
+rm -f "$HANDOFF_RECORD"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF2" "go-xkms-ci-new=$HANDOFF_REPO@sha256:$(printf '%064d' 9)" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" "INTEGRATION_PULL_IMAGES=go-xkms-ci-it go-xkms-ci-tpm"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP" "$HANDOFF_REF2" "$HANDOFF_KEEP2"
+warnings_are 0
+record_gone
+
+start_case "handoff release: two uses of one job, and images of one digest, are released once each"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" "go-xkms-ci-tpm=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP"
+warnings_are 0
+
+start_case "handoff release: another job's record on the same host stays"
+run_script 0 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=other "${RUN_TOKEN[@]}"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are
+run_script 0 handoff release -- XKMS_IMAGE_TAG=other
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP"
+
+start_case "handoff release: a reference is recorded before its pull, so a failed use is released too"
+run_script 1 handoff use "go-xkms-ci-it=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" FAKE_PULL_RC=1
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_GONE="$HANDOFF_REF $HANDOFF_KEEP"
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP"
+warnings_are 0
+
+start_case "handoff release: no record is nothing to do"
+rm -f "$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are
+warnings_are 0
+stderr_has "this job took no handed-over image"
+
+start_case "handoff release: an image already gone is no warning"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_GONE="$HANDOFF_REF $HANDOFF_KEEP"
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP" "$HANDOFF_REF2" "$HANDOFF_KEEP2"
+warnings_are 0
+
+start_case "handoff release: an image in use is a warning, and the others still go"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_FAIL="$HANDOFF_KEEP"
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP" "$HANDOFF_REF2" "$HANDOFF_KEEP2"
+warnings_are 1
+stderr_has "cannot remove $HANDOFF_KEEP"
+
+start_case "handoff release: the count holds only the references Docker removed"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_FAIL="$HANDOFF_KEEP" FAKE_RMI_GONE="$HANDOFF_REF2"
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP" "$HANDOFF_REF2" "$HANDOFF_KEEP2"
+stderr_has "released 2 reference(s); 1 refused, 1 already gone"
+printf '%s\n' "$HANDOFF_REF" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci FAKE_RMI_FAIL="$HANDOFF_KEEP" FAKE_RMI_GONE="$HANDOFF_REF"
+stderr_has "released 0 reference(s); 1 refused, 1 already gone"
+
+start_case "handoff release: a bad line in the record reaches no docker call, and the others still go"
+printf '%s\n' "redis:7" "" "--force" "$HANDOFF_REPO@sha256:abc" "$HANDOFF_REF x" "$HANDOFF_REF" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are "$HANDOFF_REF" "$HANDOFF_KEEP"
+warnings_are 5
+stderr_has "line 1 of this job's record is not a digest reference"
+
+start_case "handoff release: a record that is a link is not read"
+printf '%s\n' "$HANDOFF_REF" >"$WORK_DIR/elsewhere.refs"
+ln -s "$WORK_DIR/elsewhere.refs" "$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci
+removals_are
+warnings_are 1
+rm -f "$HANDOFF_RECORD"
+
+start_case "handoff release: a removal that does not answer ends at the time limit and leaves the rest"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+SECONDS=0
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci CI_IMAGE_TIMEOUT=1 FAKE_RMI_SLEEP="$HANDOFF_REF"
+if [ "$SECONDS" -lt 15 ]; then pass "ended in ${SECONDS}s"; else fail "took ${SECONDS}s: the removal was not bounded"; fi
+removals_are "$HANDOFF_REF"
+warnings_are 1
+
+# Each removal answers within its own limit, and together they take longer
+# than the budget. The first call (3 s) ends inside the 5 s, and the second is
+# cut to what is left, 2 s or less, so it cannot end: 3 of the 4 names are left.
+start_case "handoff release: slow removals use up the budget; the release stops, warns once and passes"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+SECONDS=0
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci HANDOFF_RELEASE_BUDGET=5 FAKE_RMI_DELAY=3
+if [ "$SECONDS" -lt 10 ]; then pass "ended in ${SECONDS}s"; else fail "took ${SECONDS}s: the release has no overall limit"; fi
+not_called "docker rmi $HANDOFF_REF2"
+warnings_are 1
+stderr_has "the 5 s budget is spent; 3 name(s) are left to the reaper"
+record_gone
+
+start_case "handoff release: a budget spent before the first call removes nothing"
+printf '%s\n' "$HANDOFF_REF" "$HANDOFF_REF2" >"$HANDOFF_RECORD"
+run_script 0 handoff release -- XKMS_IMAGE_TAG=ci HANDOFF_RELEASE_BUDGET=0
+removals_are
+warnings_are 1
+stderr_has "the 0 s budget is spent; 4 name(s) are left to the reaper"
+record_gone
+
+start_case "handoff release: a budget that is no number of seconds is the default"
+for bad in 5s -1 08 ""; do
+  printf '%s\n' "$HANDOFF_REF" >"$HANDOFF_RECORD"
+  run_script 0 handoff release -- XKMS_IMAGE_TAG=ci HANDOFF_RELEASE_BUDGET="$bad"
+  removals_are "$HANDOFF_REF" "$HANDOFF_KEEP"
+  warnings_are 0
+done
+
+start_case "handoff release: refuses arguments, a missing job tag and a job tag that is a path"
+run_script 1 handoff release "$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci
+stderr_has "usage: handoff release"
+run_script 1 handoff release
+stderr_has "handoff release needs XKMS_IMAGE_TAG"
+run_script 1 handoff release -- XKMS_IMAGE_TAG=../ci
+stderr_has "is not an image tag"
+not_called "docker rmi"
+
+start_case "handoff use: parallel takes record every reference"
+rm -f "$HANDOFF_RECORD"
+many=() many_refs=""
+for n in $(seq 100 139); do
+  ref="$HANDOFF_REPO@sha256:$(printf '%064d' "$n")"
+  many+=("go-xkms-ci-n$n=$ref")
+  many_refs+="$ref"$'\n'
+done
+run_script 0 handoff use "${many[@]}" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" CI_REGISTRY_PULL_JOBS=40
+if [ "$(sort "$HANDOFF_RECORD")" = "${many_refs%$'\n'}" ]; then
+  pass "the record holds all 40 references, whole"
+else
+  fail "the record holds $(sort -u "$HANDOFF_RECORD" | wc -l) distinct line(s), want the 40 references"
+fi
+rm -f "$HANDOFF_RECORD"
 
 start_case "an unknown command"
 run_script 1 push toolchain
@@ -1588,7 +1898,8 @@ if grep -qx "go-xkms-softhsm=$HANDOFF_REF" "$WORK_DIR/stdout"; then
 else
   fail "printed '$(cat "$WORK_DIR/stdout")', want go-xkms-softhsm=$HANDOFF_REF"
 fi
-called "docker push $HANDOFF_REPO:run-42-3-1"
+called "docker push $HANDOFF_REPO:mq-42-3-$TREE-swtpm"
+not_called "$HANDOFF_REPO:mq-42-3-$TREE-softhsm"
 
 start_case "handoff publish: refuses a content tag of no known family"
 run_script 1 handoff publish go-xkms-softhsm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="go-xkms-ci-server:0123456789abcdef"
@@ -1603,6 +1914,179 @@ not_called "docker push"
 start_case "handoff use: a content-named image keeps its content tag on the host"
 run_script 0 handoff use "go-xkms-softhsm=$HANDOFF_REF" -- XKMS_IMAGE_TAG=ci "${RUN_TOKEN[@]}" INTEGRATION_CONTENT_TAGS="$SOFTHSM_TAG"
 called "docker tag go-xkms-softhsm:ci $SOFTHSM_TAG"
+
+# #3189: a merge_group run hands its images over keyed to its run and the
+# tree it built (mq-<id>-<attempt>-<tree>-<image>) and moves no tag; only the
+# queue-cache step of a push to main points the queue-<tag> tags a queue run
+# reads as a cache source (test/integration/cache/*.cache-from.yml,
+# IT_CACHE_HANDOFF), and only at the images of the tree main now holds.
+start_case "handoff publish: a merge_group run hands over mq-<run>-<tree>-<image>, moves no tag"
+run_script 0 handoff publish go-xkms-dev:ci go-xkms-server:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="$DEV_TAG" GITHUB_EVENT_NAME=merge_group GITHUB_REF=refs/heads/gh-readonly-queue/main/pr-1
+called "docker push $HANDOFF_REPO:mq-42-3-$TREE-dev"
+called "docker push $HANDOFF_REPO:mq-42-3-$TREE-server"
+not_called "$HANDOFF_REPO:queue-"
+not_called "$HANDOFF_REPO:run-42-3-"
+not_called "go-xkms-ci-buildcache"
+not_called "docker push $HANDOFF_REPO:dev-"
+not_called "docker buildx"
+stdout_lines_are 2
+
+for ev in pull_request push schedule; do
+  start_case "handoff publish: a $ev run hands over run-<id>-<n>, moves no tag"
+  run_script 0 handoff publish go-xkms-dev:ci go-xkms-server:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="$DEV_TAG" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main
+  called "docker push $HANDOFF_REPO:run-42-3-1"
+  called "docker push $HANDOFF_REPO:run-42-3-2"
+  not_called "$HANDOFF_REPO:queue-"
+  not_called "$HANDOFF_REPO:mq-"
+  not_called "docker buildx"
+done
+
+# queue-cache: the tag list of a main push whose tree run 41 and run 42 (two
+# attempts) built; run 40 built another tree.
+MQ_TAGS="run-42-3-1 mq-40-1-$OTHER_TREE-server mq-41-1-$TREE-dev mq-41-1-$TREE-server mq-42-1-$TREE-server mq-42-2-$TREE-dev mq-42-2-$TREE-server mq-42-2-$TREE-softhsm mq-42-2-$TREE-swtpm mq-42-2-$TREE-integration-suite mq-42-2-$TREE-integration-suite-softhsm"
+MAIN_PUSH=(GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main)
+
+# retagged <repo> <queue tag> <source tag>: queue-cache read the source tag's
+# manifest and PUT the same bytes, with the Content-Type the registry served,
+# under the queue tag, with the bearer token the registry issued for pull and
+# push: a registry retag by the API alone (no docker, no buildx imagetools).
+retagged() {
+  local host=${1%%/*} name=${1#*/}
+  if grep -qE "^curl GET https?://$host/v2/$name/manifests/$3 auth=bearer\$" "$CALL_LOG" &&
+    grep -qE "^curl PUT https?://$host/v2/$name/manifests/$2 auth=bearer\$" "$CALL_LOG"; then
+    pass "retagged $1:$2 to $1:$3"
+  else
+    fail "did not retag $1:$2 to $1:$3"
+  fi
+}
+
+for ev in merge_group pull_request schedule; do
+  start_case "queue-cache: a $ev run moves no tag"
+  run_script 0 queue-cache -- "${RELEASE[@]}" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main FAKE_TAGS="$MQ_TAGS"
+  stderr_has "only a push to main moves the queue cache tags; this $ev run moves none"
+  not_called "docker"
+  not_called "curl"
+done
+
+start_case "queue-cache: a push to another branch moves no tag"
+run_script 0 queue-cache -- "${RELEASE[@]}" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/release FAKE_TAGS="$MQ_TAGS"
+not_called "docker"
+not_called "curl"
+
+start_case "queue-cache: a main push of the tree a merge group run built retags its images"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS"
+called "/v2/example-ci-images/go-xkms-ci-handoff/tags/list"
+stderr_has "merge group run 42 (attempt 2) built this tree ($TREE)"
+for pair in dev:dev server:server softhsm:softhsm swtpm:swtpm suite:integration-suite suite-softhsm:integration-suite-softhsm; do
+  retagged "$HANDOFF_REPO" "queue-${pair%%:*}" "mq-42-2-$TREE-${pair#*:}"
+done
+called "repository:example-ci-images/go-xkms-ci-handoff:pull,push"
+called "curl-put-type application/vnd.oci.image.index.v1+json"
+called "curl-put-body ${MANIFEST%$'\n'}"
+not_called "mq-41-"
+not_called "mq-42-1-"
+not_called "mq-40-"
+not_called "docker buildx"
+not_called "docker push"
+not_called "docker login"
+stderr_has "6 queue cache tags point at merge group run 42"
+warnings_are 0
+if grep -q "$SECRET" "$WORK_DIR/stdout" "$WORK_DIR/stderr"; then
+  fail "queue-cache printed the secret"
+else
+  pass "queue-cache prints no secret"
+fi
+
+start_case "queue-cache: the run's own token on GHCR lists and retags"
+run_script 0 queue-cache -- "${RUN_TOKEN[@]}" "${GHCR[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS"
+retagged ghcr.io/jeremyhahn/go-xkms-ci-handoff queue-server "mq-42-2-$TREE-server"
+called "auth=basic runner"
+warnings_are 0
+
+start_case "queue-cache: follows the tag list's next page"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="mq-41-1-$TREE-server" FAKE_TAGS_PAGE2="mq-43-1-$TREE-server"
+called "last=p1"
+retagged "$HANDOFF_REPO" queue-server "mq-43-1-$TREE-server"
+not_called "mq-41-1-"
+
+start_case "queue-cache: an image the run did not hand over keeps its tag"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="mq-42-2-$TREE-server"
+retagged "$HANDOFF_REPO" queue-server "mq-42-2-$TREE-server"
+not_called "manifests/queue-dev"
+stderr_has "run 42 handed over no go-xkms-dev under its run"
+stderr_has "1 queue cache tags point at merge group run 42"
+warnings_are 0
+
+start_case "queue-cache: a main push of a tree no merge group run built moves nothing and warns"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="run-42-3-1 mq-40-1-$OTHER_TREE-server mq-40-1-$OTHER_TREE-dev"
+stderr_has "::warning::ci-registry: queue-cache: no merge group run handed over images of this tree ($TREE); the queue cache tags stay as they were"
+not_called "docker"
+warnings_are 1
+
+start_case "queue-cache: a main push with no hand-off images at all moves nothing and warns"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}"
+stderr_has "no merge group run handed over images of this tree"
+not_called "docker"
+warnings_are 1
+
+start_case "queue-cache: a refused tag list warns; the push run goes on"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_TAG_LIST=forbidden
+stderr_has "::warning::ci-registry: queue-cache: cannot list the tags of $HANDOFF_REPO (HTTP 403); the queue cache tags stay as they were"
+not_called "docker"
+
+start_case "queue-cache: a failed tag list warns; the push run goes on"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_TAG_LIST=error
+stderr_has "cannot list the tags of $HANDOFF_REPO (HTTP 500)"
+not_called "docker"
+
+start_case "queue-cache: a refused retag warns; the push run goes on"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_PUT=forbidden
+stderr_has "::warning::ci-registry: queue-cache: cannot point $HANDOFF_REPO:queue-server at $HANDOFF_REPO:mq-42-2-$TREE-server (HTTP 403 for the PUT of queue-server); it stays as it was"
+stderr_has "0 queue cache tags point at merge group run 42"
+warnings_are 6
+
+start_case "queue-cache: a failed retag warns; the push run goes on"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_PUT=error
+stderr_has "(HTTP 500 for the PUT of queue-server); it stays as it was"
+stderr_has "0 queue cache tags point at merge group run 42"
+
+start_case "queue-cache: a source manifest the registry no longer has moves no tag"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_MANIFEST=missing
+stderr_has "(HTTP 404 for mq-42-2-$TREE-server); it stays as it was"
+not_called "curl PUT"
+stderr_has "0 queue cache tags point at merge group run 42"
+
+start_case "queue-cache: a source reply that is no manifest moves no tag"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_MANIFEST=html
+stderr_has "is no manifest (Content-Type 'text/html')"
+not_called "curl PUT"
+
+start_case "queue-cache: a token service that refuses warns; the push run goes on"
+run_script 0 queue-cache -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" FAKE_TAGS="$MQ_TAGS" FAKE_TOKEN=forbidden
+stderr_has "cannot list the tags of $HANDOFF_REPO"
+not_called "curl PUT"
+
+start_case "queue-cache: refuses arguments"
+run_script 1 queue-cache extra -- "${RELEASE[@]}" "${MAIN_PUSH[@]}"
+stderr_has "usage: queue-cache"
+
+start_case "cache-handoff: prints the handoff repository, logs in to nothing, writes nothing"
+run_script 0 cache-handoff -- "${RELEASE[@]}"
+stdout_is "$HANDOFF_REPO"
+not_called "docker"
+run_script 0 cache-handoff -- "${RUN_TOKEN[@]}" "${GHCR[@]}"
+stdout_is "ghcr.io/jeremyhahn/go-xkms-ci-handoff"
+
+# The layer cache's write side: only a push to main saves it, so a queue run
+# that read the last queue handoff above leaves the cache repository as it was.
+mkdir -p "$WORK_DIR/job-cfg"
+for ev in merge_group pull_request; do
+  start_case "cache-save: a $ev run writes no layer cache"
+  run_script 1 cache-save go-xkms-server:ci -- "${RELEASE[@]}" DOCKER_CONFIG="$WORK_DIR/job-cfg" GITHUB_EVENT_NAME=$ev GITHUB_REF=refs/heads/main
+  stderr_has "cache-save: only a push to main writes the layer cache, not this $ev run"
+  not_called "docker push"
+  not_called "docker login"
+done
 
 # --------------------------------------------------------------------------
 # buildcache: the xkms-server image's Go build cache, gocache-<key> in the

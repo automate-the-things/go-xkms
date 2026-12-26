@@ -16,6 +16,7 @@ package xkms
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/pinselect"
 	"github.com/jeremyhahn/go-xkms/pkg/pintpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
 )
 
 // PIN-backend selection surface re-exported so the xkey GUI/CLI choose and
@@ -111,3 +112,27 @@ type PINTPMAcquireFunc = pinselect.TPMAcquireFunc
 
 // NewPINTPMProvider adapts a TPM module accessor to a PINTPMProvider.
 var NewPINTPMProvider = pinselect.NewTPMProvider
+
+// PINPolicy selects the allowed and required character classes for GeneratePIN.
+type PINPolicy = staticpw.PINPolicy
+
+const (
+	// PINPolicyUppercase selects ASCII uppercase letters.
+	PINPolicyUppercase = staticpw.PINPolicyUppercase
+	// PINPolicyLowercase selects ASCII lowercase letters.
+	PINPolicyLowercase = staticpw.PINPolicyLowercase
+	// PINPolicyDigits selects ASCII decimal digits.
+	PINPolicyDigits = staticpw.PINPolicyDigits
+	// PINPolicySymbols selects safe special characters.
+	PINPolicySymbols = staticpw.PINPolicySymbols
+	// PINPolicyAll selects all four classes.
+	PINPolicyAll = staticpw.PINPolicyAll
+)
+
+// GeneratePIN returns a cryptographically random PIN of the requested length,
+// uniformly distributed among PINs satisfying policy. Every selected class
+// must be represented, and at least one known class must be selected.
+// Length must be at least the number of selected classes and at most 128.
+func GeneratePIN(length int, policy PINPolicy) (string, error) {
+	return staticpw.GeneratePIN(length, policy)
+}

@@ -43,7 +43,7 @@ type Fragment struct {
 	Payload  []byte // Fragment payload data
 }
 
-// Fragmenter handles message fragmentation and reassembly.
+// Fragmenter handles message fragmentation.
 type Fragmenter struct {
 	mu  sync.Mutex
 	mtu int // Maximum Transmission Unit (payload size per BLE packet)

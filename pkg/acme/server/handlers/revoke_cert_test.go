@@ -391,7 +391,7 @@ func TestRevokeCertHandler_CertificateNotFound(t *testing.T) {
 }
 
 func TestRevokeCertHandler_InvalidRevocationReason(t *testing.T) {
-	invalidReasons := []int{-1, 11, 100, -100}
+	invalidReasons := []int{-1, 7, 11, 100, -100}
 
 	for _, reason := range invalidReasons {
 		t.Run(reasonToString(reason), func(t *testing.T) {
@@ -421,9 +421,8 @@ func TestRevokeCertHandler_InvalidRevocationReason(t *testing.T) {
 			resp := httptest.NewRecorder()
 			service.RevokeCertHandler(resp, req)
 
-			// Should return 400 Bad Request
-			require.Equal(t, http.StatusBadRequest, resp.Code)
-			assert.Contains(t, resp.Body.String(), "Invalid revocation reason")
+			// RFC 8555 §7.6: badRevocationReason, 400 Bad Request
+			assertErrorType(t, resp, common.ErrTypeBadRevocationReason, http.StatusBadRequest)
 		})
 	}
 }

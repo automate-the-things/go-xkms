@@ -19,7 +19,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"strconv"
-	"sync"
 
 	enclave "github.com/jeremyhahn/go-enclave"
 
@@ -180,10 +179,33 @@ func ProvisionRoot(ctx context.Context, sealer types.Sealer, attrs *types.KeyAtt
 type sealBox struct {
 	sealer types.Sealer
 	attrs  types.KeyAttributes
-	// mu serialises calls into sealer: types.Sealer makes no concurrency
+	// slot serialises calls into sealer: types.Sealer makes no concurrency
 	// promise, and the TPM sealer shares session state across calls, while
-	// enclave providers must be safe for concurrent use.
-	mu *sync.Mutex
+	// enclave providers must be safe for concurrent use. It is a one-slot
+	// semaphore rather than a mutex so a caller queued behind a slow backend
+	// call gives up when its context ends.
+	slot chan struct{}
+}
+
+// acquire takes the sealer slot, or returns ctx.Err() when ctx ends first.
+// On success the caller must call release.
+func (b sealBox) acquire(ctx context.Context) error {
+	select {
+	case b.slot <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	// Both cases may have been ready; never call the sealer on an ended ctx.
+	if err := ctx.Err(); err != nil {
+		b.release()
+		return err
+	}
+	return nil
+}
+
+// release frees the sealer slot acquire took.
+func (b sealBox) release() {
+	<-b.slot
 }
 
 // newSealBox validates sealer and attrs and copies attrs.
@@ -194,7 +216,7 @@ func newSealBox(sealer types.Sealer, attrs *types.KeyAttributes) (sealBox, error
 	if attrs == nil {
 		return sealBox{}, ErrNilKeyAttributes
 	}
-	return sealBox{sealer: sealer, attrs: *copyKeyAttributes(attrs), mu: new(sync.Mutex)}, nil
+	return sealBox{sealer: sealer, attrs: *copyKeyAttributes(attrs), slot: make(chan struct{}, 1)}, nil
 }
 
 // keyAttributes returns a copy of the sealing key's attributes for one call.
@@ -227,9 +249,11 @@ func (b sealBox) seal(ctx context.Context, p purpose, key []byte, lead error) ([
 	if err := ctx.Err(); err != nil {
 		return nil, &errs.Joined{Lead: lead, Cause: err}
 	}
-	b.mu.Lock()
+	if err := b.acquire(ctx); err != nil {
+		return nil, &errs.Joined{Lead: lead, Cause: err}
+	}
 	sealed, err := b.sealer.Seal(ctx, key, &types.SealOptions{KeyAttributes: b.keyAttributes(), AAD: p.aad()})
-	b.mu.Unlock()
+	b.release()
 	if err != nil {
 		return nil, &errs.Joined{Lead: lead, Cause: err}
 	}
@@ -256,9 +280,11 @@ func (b sealBox) open(ctx context.Context, p purpose, blob, dst []byte, lead err
 	if err != nil {
 		return err
 	}
-	b.mu.Lock()
+	if err := b.acquire(ctx); err != nil {
+		return &errs.Joined{Lead: lead, Cause: err}
+	}
 	plaintext, err := b.sealer.Unseal(ctx, env.sealed, &types.UnsealOptions{KeyAttributes: b.keyAttributes(), AAD: p.aad()})
-	b.mu.Unlock()
+	b.release()
 	defer enclave.Wipe(plaintext)
 	if err != nil {
 		if errors.Is(err, types.ErrSealedDataAuthentication) {

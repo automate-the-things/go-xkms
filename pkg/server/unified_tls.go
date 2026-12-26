@@ -14,6 +14,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -254,10 +255,64 @@ func (s *Server) unifiedClientCAPool(bundle caBundleSource) (*x509.CertPool, err
 	if err != nil {
 		return nil, &ErrTLSCertOp{Operation: "load CA bundle for the unified client-CA pool", Err: err}
 	}
-	if len(bundlePEM) > 0 && !pool.AppendCertsFromPEM(bundlePEM) {
-		return nil, &ErrCertParse{}
+	// Only an offline hierarchy narrows the pool to the bundle's roots
+	// (#3413), as CA.buildCAPool does: an online-root deployment keeps its
+	// intermediates as anchors, so a client already deployed that sends only
+	// its leaf (the first-boot admin credential among them) still verifies
+	// after an upgrade.
+	if !s.offlineRootCA() {
+		if len(bytes.TrimSpace(bundlePEM)) > 0 && !pool.AppendCertsFromPEM(bundlePEM) {
+			return nil, &ErrCertParse{}
+		}
+		return pool, nil
+	}
+	if err := addBundleRoots(pool, bundlePEM); err != nil {
+		return nil, err
 	}
 	return pool, nil
+}
+
+// offlineRootCA reports whether the configured CA hierarchy has an offline
+// root.
+func (s *Server) offlineRootCA() bool {
+	if s.config == nil || s.config.CA == nil {
+		return false
+	}
+	root := s.config.CA.RootIdentity()
+	return root != nil && root.IsOfflineRoot()
+}
+
+// addBundleRoots adds the self-signed roots of the CA bundle to pool. The
+// bundle's intermediates are not trust anchors (#3061): an intermediate in
+// the pool would let a client chain end at it and skip the constraints the
+// root puts on it; a client presents its intermediates in its chain.
+func addBundleRoots(pool *x509.CertPool, bundlePEM []byte) error {
+	added := 0
+	for rest := bundlePEM; len(rest) > 0; {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		if bytes.Equal(cert.RawIssuer, cert.RawSubject) && cert.CheckSignatureFrom(cert) == nil {
+			pool.AddCert(cert)
+			added++
+		}
+	}
+	// A nonempty bundle that yields no root is refused, so the caller keeps
+	// the pool it has instead of swapping in one that trusts no CA client
+	// (#3405).
+	if len(bytes.TrimSpace(bundlePEM)) > 0 && added == 0 {
+		return &ErrCertParse{}
+	}
+	return nil
 }
 
 // ensureBootstrapCert loads the persisted node-local bootstrap keypair or

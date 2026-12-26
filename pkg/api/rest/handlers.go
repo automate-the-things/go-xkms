@@ -15,8 +15,6 @@ package rest
 
 import (
 	"context"
-	"crypto"
-	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -70,6 +68,16 @@ func (h *HandlerContext) SetHealthChecker(checker HealthChecker) {
 // SetXKMSService sets the injected XKMS service on the handler context.
 func (h *HandlerContext) SetXKMSService(svc *xkms.XKMSService) {
 	h.xkmsService = svc
+}
+
+// serviceReady reports whether the service has been wired, writing the
+// not-initialized refusal when it has not.
+func (h *HandlerContext) serviceReady(w http.ResponseWriter) bool {
+	if h.xkmsService == nil {
+		mapKeyOpError(w, xkms.ErrNotInitialized)
+		return false
+	}
+	return true
 }
 
 // lookupBackend returns the named backend from the injected service.
@@ -143,6 +151,18 @@ func (h *HandlerContext) HealthHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp, http.StatusOK)
 }
 
+// backendInfo describes the backend registered under id.
+func backendInfo(id string, ks xkms.Backend) BackendInfo {
+	provider := ks.KeyProvider()
+	caps := provider.Capabilities()
+	return BackendInfo{
+		ID:             id,
+		Type:           string(provider.Type()),
+		HardwareBacked: caps.HardwareBacked,
+		Capabilities:   caps,
+	}
+}
+
 // ListBackendsHandler handles GET /api/v1/backends requests.
 func (h *HandlerContext) ListBackendsHandler(w http.ResponseWriter, r *http.Request) {
 	backendNames := h.backendNames()
@@ -154,15 +174,7 @@ func (h *HandlerContext) ListBackendsHandler(w http.ResponseWriter, r *http.Requ
 			continue // Skip backends that can't be retrieved
 		}
 
-		backend := ks.KeyProvider()
-		caps := backend.Capabilities()
-
-		backends = append(backends, BackendInfo{
-			ID:             name,
-			Type:           string(backend.Type()),
-			HardwareBacked: caps.HardwareBacked,
-			Capabilities:   caps,
-		})
+		backends = append(backends, backendInfo(name, ks))
 	}
 
 	pageReq, err := transport.PageRequestFromQuery(r)
@@ -193,17 +205,7 @@ func (h *HandlerContext) GetBackendHandler(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	backend := ks.KeyProvider()
-	caps := backend.Capabilities()
-
-	info := BackendInfo{
-		ID:             backendID,
-		Type:           string(backend.Type()),
-		HardwareBacked: caps.HardwareBacked,
-		Capabilities:   caps,
-	}
-
-	writeJSON(w, info, http.StatusOK)
+	writeJSON(w, backendInfo(backendID, ks), http.StatusOK)
 }
 
 // GenerateKeyHandler handles POST /api/v1/keys requests.
@@ -302,8 +304,7 @@ func (h *HandlerContext) ListKeysHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 
@@ -344,8 +345,7 @@ func (h *HandlerContext) GetKeyHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 
@@ -373,7 +373,6 @@ func keyInfoFromTransport(key transport.KeyInfo) KeyInfo {
 	}
 }
 
-// SignHandler handles POST /api/v1/keys/{id}/sign requests.
 // backendFromRequest resolves the target backend for a crypto request from
 // either the "backend" URL query parameter or the decoded request body's
 // backend field. The query parameter wins when both are present. Every crypto
@@ -387,6 +386,7 @@ func backendFromRequest(r *http.Request, bodyBackend string) string {
 	return bodyBackend
 }
 
+// SignHandler handles POST /api/v1/keys/{id}/sign requests.
 func (h *HandlerContext) SignHandler(w http.ResponseWriter, r *http.Request) {
 	keyID := chi.URLParam(r, "id")
 	if keyID == "" {
@@ -412,14 +412,16 @@ func (h *HandlerContext) SignHandler(w http.ResponseWriter, r *http.Request) {
 	// ECDSA. Reimplementing any of that here would let the transports drift
 	// apart from each other and from the PKCS#11 module.
 	resp, err := h.xkmsService.Sign(r.Context(), &transport.SignRequest{
-		Backend:      backendID,
-		KeyID:        keyID,
-		Data:         req.Data,
-		Hash:         req.Hash,
-		Padding:      req.Padding,
-		SaltLength:   req.SaltLength,
-		DataIsDigest: req.DataIsDigest,
-		KeyStore:     req.KeyStore,
+		Backend:            backendID,
+		KeyID:              keyID,
+		Data:               req.Data,
+		Hash:               req.Hash,
+		Padding:            req.Padding,
+		SaltLength:         req.SaltLength,
+		DataIsDigest:       req.DataIsDigest,
+		KeyStore:           req.KeyStore,
+		KeyVersion:         req.KeyVersion,
+		SignatureAlgorithm: req.SignatureAlgorithm,
 	})
 	if err != nil {
 		mapKeyOpError(w, err)
@@ -430,6 +432,7 @@ func (h *HandlerContext) SignHandler(w http.ResponseWriter, r *http.Request) {
 		Signature:  resp.Signature,
 		Algorithm:  resp.Algorithm,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, http.StatusOK)
 }
 
@@ -499,8 +502,7 @@ func (h *HandlerContext) DeleteKeyHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 
@@ -534,8 +536,7 @@ func (h *HandlerContext) RotateKeyHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 
@@ -773,8 +774,7 @@ func (h *HandlerContext) SaveCertHandler(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 
@@ -811,8 +811,7 @@ func (h *HandlerContext) certRequestTarget(w http.ResponseWriter, r *http.Reques
 		return "", "", false
 	}
 
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return "", "", false
 	}
 	return keyID, backendID, true
@@ -870,8 +869,7 @@ func (h *HandlerContext) ListCertsHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 
@@ -1329,8 +1327,7 @@ func (h *HandlerContext) ExportKeyHandler(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 
@@ -1349,6 +1346,7 @@ func (h *HandlerContext) ExportKeyHandler(w http.ResponseWriter, r *http.Request
 		WrappedKey:  resp.WrappedKeyMaterial,
 		Algorithm:   resp.Algorithm,
 		ImportToken: resp.ImportToken,
+		Metadata:    resp.Metadata,
 	}, http.StatusOK)
 }
 
@@ -1389,8 +1387,7 @@ func (h *HandlerContext) CopyKeyHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 
@@ -1440,8 +1437,7 @@ func (h *HandlerContext) SealHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 
@@ -1501,8 +1497,7 @@ func (h *HandlerContext) UnsealHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 
@@ -1561,86 +1556,6 @@ func (h *HandlerContext) CanSealHandler(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, resp, http.StatusOK)
 }
 
-// buildKeyAttributes is a helper function to build key attributes from REST request parameters.
-//
-// The hash name is resolved by xkms.ResolveHash, so an unresolvable name is an
-// error the caller sees rather than a silent SHA-256 substitution.
-func buildKeyAttributes(keyID, keyType string, keySize int, curve, hash string, aesKeySize int) (*types.KeyAttributes, error) {
-	attrs := &types.KeyAttributes{
-		CN:        keyID,
-		KeyType:   types.KeyTypeSigning,
-		StoreType: types.StoreSoftware,
-		Hash:      crypto.SHA256,
-	}
-
-	// Parse key type and set appropriate attributes
-	switch {
-	case types.AlgorithmRSA.Equals(keyType):
-		attrs.KeyAlgorithm = x509.RSA
-		if keySize == 0 {
-			keySize = types.RSAKeySize2048
-		}
-		attrs.RSAAttributes = &types.RSAAttributes{
-			KeySize: keySize,
-		}
-	case types.AlgorithmECDSA.Equals(keyType):
-		attrs.KeyAlgorithm = x509.ECDSA
-		if curve == "" {
-			curve = string(types.CurveP256)
-		}
-		// This function already returns an error; dropping ParseCurve's meant an
-		// unrecognised curve surfaced later as the backend's "curve is
-		// required" (go-xkms#153).
-		parsedCurve, curveErr := types.ParseCurve(curve)
-		if curveErr != nil {
-			return nil, curveErr
-		}
-		attrs.ECCAttributes = &types.ECCAttributes{
-			Curve: parsedCurve,
-		}
-	case types.AlgorithmEd25519.Equals(keyType):
-		attrs.KeyAlgorithm = x509.Ed25519
-	case types.AlgorithmSymmetric.Equals(keyType):
-		attrs.KeyType = types.KeyTypeSecret // Symmetric keys use KeyTypeSecret
-		if aesKeySize == 0 {
-			aesKeySize = 256
-		}
-		var symAlg types.SymmetricAlgorithm
-		switch aesKeySize {
-		case 128:
-			symAlg = types.SymmetricAES128GCM
-		case 192:
-			symAlg = types.SymmetricAES192GCM
-		case 256:
-			symAlg = types.SymmetricAES256GCM
-		default:
-			symAlg = types.SymmetricAES256GCM
-		}
-		attrs.SymmetricAlgorithm = symAlg
-	}
-
-	// Set hash algorithm if provided
-	if hash != "" {
-		h, err := resolveHashForHandler(hash)
-		if err != nil {
-			return nil, err
-		}
-		attrs.Hash = h
-	}
-
-	return attrs, nil
-}
-
-// getPublicKey extracts the public key from a private key.
-func getPublicKey(privKey crypto.PrivateKey) crypto.PublicKey {
-	switch k := privKey.(type) {
-	case interface{ Public() crypto.PublicKey }:
-		return k.Public()
-	default:
-		return nil
-	}
-}
-
 // callerTenantID returns the tenant the authenticated caller belongs to, or the
 // empty string for a system-level or unauthenticated request.
 //
@@ -1653,21 +1568,4 @@ func callerTenantID(ctx context.Context) string {
 		return identity.TenantID
 	}
 	return ""
-}
-
-// resolveHashForHandler resolves a caller-supplied hash name for a REST handler.
-//
-// It rejects the "NONE" sentinel that xkms.ResolveHash maps to crypto.Hash(0).
-// That value means "the caller supplied a pre-built digest; do not hash", which
-// the handlers in this file never do — and crypto.Hash(0).New() panics, so the
-// sentinel must fail closed here rather than reaching a hasher.
-func resolveHashForHandler(hash string) (crypto.Hash, error) {
-	h, err := xkms.ResolveHash(hash)
-	if err != nil {
-		return 0, err
-	}
-	if h == 0 {
-		return 0, xkms.ErrInvalidHashFunction
-	}
-	return h, nil
 }

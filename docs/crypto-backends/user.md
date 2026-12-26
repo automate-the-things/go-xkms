@@ -1,6 +1,6 @@
 # Crypto Backends — User Guide
 
-> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 ## Which backend should I use?
 
@@ -22,7 +22,7 @@ Ask the server what it actually has, and what that backend can actually do:
 
 ```
 xkmsctl backends list
-xkmsctl backends get tpm2 -o json
+xkmsctl backends info tpm2 -o json
 ```
 
 The second command is the one that matters. Two deployments can both offer
@@ -55,8 +55,7 @@ The capabilities you will care about most:
 
   Secret fields in `xkmsd` config are `credential://` references. Each
   backend's keys are listed in
-  [`engineering.md`](engineering.md#per-backend-configuration). Read its
-  **defect** note before enabling a cloud backend.
+  [`engineering.md`](engineering.md#per-backend-configuration).
 - **phone** — a paired xkey-android device.
 
 ## "That backend is not compiled in"

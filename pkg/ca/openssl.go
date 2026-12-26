@@ -120,39 +120,6 @@ func LoadOpenSSLConfig() (*OpenSSLConfig, error) {
 	}, nil
 }
 
-// mergeSubject merges source Subject values into destination where
-// destination fields are empty.
-func mergeSubject(dst, src *Subject) {
-	if dst == nil || src == nil {
-		return
-	}
-
-	if dst.CommonName == "" {
-		dst.CommonName = src.CommonName
-	}
-	if dst.Organization == "" {
-		dst.Organization = src.Organization
-	}
-	if dst.OrganizationalUnit == "" {
-		dst.OrganizationalUnit = src.OrganizationalUnit
-	}
-	if dst.Country == "" {
-		dst.Country = src.Country
-	}
-	if dst.Province == "" {
-		dst.Province = src.Province
-	}
-	if dst.Locality == "" {
-		dst.Locality = src.Locality
-	}
-	if dst.Address == "" {
-		dst.Address = src.Address
-	}
-	if dst.PostalCode == "" {
-		dst.PostalCode = src.PostalCode
-	}
-}
-
 // applyOpenSSLDefaults applies OpenSSL configuration defaults to a Subject.
 //
 // This function applies default values from the OpenSSL configuration

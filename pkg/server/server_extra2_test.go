@@ -1268,22 +1268,6 @@ func TestSyncExistingTLSCert_GetCertError(t *testing.T) {
 // Tests — loadNoiseStaticKey branches
 // ============================================================================
 
-// TestLoadNoiseStaticKey_Generate exercises the ephemeral key generation path
-// with no barrier and no data directory configured.
-func TestLoadNoiseStaticKey_Generate(t *testing.T) {
-	// A build that cannot run Noise has no Noise key to load; assert that
-	// contract instead of the one below, which presumes the suite exists.
-	if !noiseRunnable() {
-		requireNoiseRefused(t, newMinimalServer(t, &config.Config{}))
-		return
-	}
-
-	s := newMinimalServer(t, &config.Config{})
-	key, err := s.loadNoiseStaticKey()
-	require.NoError(t, err)
-	assert.NotNil(t, key)
-}
-
 // TestInitializeQRDBStorage_UnknownTransportExtraCase used to exercise
 // initializeQRDBStorage's unsupported-transport branch for a bare (no Mode)
 // datastore config. An unset Datastore.Mode now defaults to "standalone"

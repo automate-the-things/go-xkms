@@ -19,10 +19,17 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	acmestorage "github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -66,7 +73,46 @@ func mustTenantAwareAdminService(
 	version string,
 ) *TenantAwareAdminService {
 	t.Helper()
-	svc, err := NewTenantAwareAdminService(certificateAuthority, storageFactory, qrdbService, logger, version)
+	svc, err := NewTenantAwareAdminService(certificateAuthority, storageFactory, qrdbService, logger, version, nil)
 	require.NoError(t, err)
+	svc.SetTenantCAKeys(newSoftwareTenantCAKeys(t))
+	withTenantRecordStore(t, svc)
 	return svc
+}
+
+// withTenantRecordStore gives svc an in-memory tenant record store if it has
+// none: a tenant CA is made only where a record store keeps it.
+func withTenantRecordStore(t testing.TB, svc *TenantAwareAdminService) {
+	t.Helper()
+	if svc.tenantDAO != nil {
+		return
+	}
+	kv, err := kvadapter.New(storage.NewMemory())
+	require.NoError(t, err)
+	records, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv)
+	require.NoError(t, err)
+	svc.tenantDAO, err = records.TenantDAO()
+	require.NoError(t, err)
+}
+
+// saveTenantRecordWithIntermediates writes the tenant record a cached
+// tenant CA entry stands for, naming the given intermediates.
+func saveTenantRecordWithIntermediates(t testing.TB, svc *TenantAwareAdminService, tenantID string, caIDs ...string) {
+	t.Helper()
+	record := newTenantEntity(tenantID, tenantID, nil)
+	for _, id := range caIDs {
+		record.IntermediateCAs = append(record.IntermediateCAs, &entities.TenantIntermediateCA{ID: id, Status: entities.CAStatusActive})
+	}
+	require.NoError(t, svc.tenantDAO.Save(context.Background(), record))
+}
+
+// newSoftwareTenantCAKeys returns the production tenant CA key service over
+// an in-memory software backend.
+func newSoftwareTenantCAKeys(t testing.TB) *backendkms.Service {
+	t.Helper()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+	require.NoError(t, err)
+	base, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	return backendkms.NewForBackend(base)
 }

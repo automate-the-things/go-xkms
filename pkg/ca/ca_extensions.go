@@ -21,7 +21,10 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -31,7 +34,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/backenderr"
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/pkcs8"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -49,8 +57,10 @@ import (
 //
 // Thread-safe: Yes
 func (ca *CA) Signer(ctx context.Context) (crypto.Signer, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	// A waiting replica adopts a hierarchy another node completed
+	// (#3403, #3405): the cluster signer is ready at its first request.
+	if err := ca.resumeAwaiting(ctx, true); err != nil {
+		return nil, err
 	}
 	return ca.getSigner(ctx)
 }
@@ -223,6 +233,11 @@ func (ca *CA) ImportCertificate(ctx context.Context, cert *x509.Certificate) err
 	if cn == "" {
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: "certificate has empty common name"}
 	}
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	var keyStoreErr error
 	if ca.keyStore != nil {
@@ -255,6 +270,11 @@ func (ca *CA) ImportCertificatePEM(ctx context.Context, cn string, pemBytes []by
 	if err != nil {
 		return &errs.Detail{Err: ErrInvalidCertificate, Detail: fmt.Sprintf("%v", err)}
 	}
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	if err != nil {
+		return err
+	}
+	defer unlock()
 
 	var keyStoreErr error
 	if ca.keyStore != nil {
@@ -507,8 +527,9 @@ var _ IdentityIssuer = (*CA)(nil)
 //
 // Thread-safe: Yes
 func (ca *CA) IssuerForIdentity(ctx context.Context, cn string) (crypto.Signer, *x509.Certificate, error) {
-	if !ca.initialized.Load() {
-		return nil, nil, ErrNotInitialized
+	// The named issuer's own chain decides its expiry (#3413).
+	if err := ca.resumeAwaitingFor(ctx, true, cn); err != nil {
+		return nil, nil, err
 	}
 
 	var identity *Identity
@@ -565,7 +586,7 @@ func (ca *CA) CABundleFiltered(storeType types.StoreType, keyAlgorithm x509.Publ
 
 	ca.mu.RLock()
 	rootCert := ca.rootCert
-	intermediateCert := ca.intermediateCert
+	chain := ca.issuerChain()
 	ca.mu.RUnlock()
 
 	var buf bytes.Buffer
@@ -602,7 +623,9 @@ func (ca *CA) CABundleFiltered(storeType types.StoreType, keyAlgorithm x509.Publ
 		}
 	}
 
-	appendFiltered(intermediateCert)
+	for _, cert := range chain {
+		appendFiltered(cert)
+	}
 	appendFiltered(rootCert)
 	if encodeErr != nil {
 		return nil, &errs.Detail{Err: ErrCertificateEncoding, Detail: fmt.Sprintf("%v", encodeErr)}
@@ -632,6 +655,11 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	if !ca.initialized.Load() {
 		return ErrNotInitialized
 	}
+	// An unassigned reason is refused before the first storage operation,
+	// so a refused request leaves no revocation or cleanup state behind.
+	if !IsValidRevocationReason(opts.Reason) {
+		return &errs.Detail{Err: ErrInvalidRequest, Detail: fmt.Sprintf("unassigned revocation reason %d", opts.Reason)}
+	}
 
 	if err := ca.recordRevocation(ctx, cert.SerialNumber, opts.Reason, opts.DeleteKeys); err != nil {
 		return err
@@ -658,18 +686,54 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// issued before this recording existed -- has no such record: the CA
 	// never held that key, so deletion is correctly a no-op rather than a
 	// failure.
-	attrs, err := ca.resolveIssuedKeyAttributes(ctx, cert.SerialNumber)
+	//
+	// Hold the name and the key across the whole cleanup, the locks issuance
+	// and import take: an issuance under the same name or key either
+	// finishes (published and recorded) before the cleanup looks, or waits
+	// until it is done.
+	// The certificate store indexes a certificate under its CertificateKey:
+	// the common name, or the SPKI thumbprint of one without.
+	name := certstore.CertificateKey(cert)
+	ctx, rec, unlock, recErr, err := ca.lockRevokedCertificate(ctx, cert.SerialNumber, name)
+	if err != nil {
+		// No lock is held: nothing may be read for or deleted by the
+		// cleanup.
+		return err
+	}
+	defer unlock()
+
+	// The certificate currently stored under the revoked certificate's
+	// common name decides what the cleanup may touch: it may be a
+	// replacement issued under the same name after the revoked one. When the
+	// store cannot be read, nothing tells the cleanup whether a replacement
+	// uses the key, so it deletes neither key nor certificate.
+	stored, err := ca.storedCertificate(name)
+	if err != nil {
+		return err
+	}
+
 	switch {
-	case err != nil:
-		cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: err})
-	case attrs == nil:
+	case recErr != nil:
+		cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: recErr})
+	case rec == nil:
 		slog.Info("ca: revoke delete-keys: no CA-held key recorded for certificate; skipping key deletion",
 			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+	case rec.CallerManaged:
+		// A bound CSR's key is the caller's: the revoked certificate
+		// stops being a user of it, and the key stays.
+		slog.Info("ca: revoke delete-keys: the certificate certifies a caller-managed key; keeping it",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+		if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
+			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
+		}
+	case ca.keyStore == nil:
+		cleanupErrs = append(cleanupErrs, ErrKeyStoreRequired)
 	default:
-		if ca.keyStore == nil {
-			cleanupErrs = append(cleanupErrs, ErrKeyStoreRequired)
-		} else if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err})
+		attrs, err := rec.keyAttributes()
+		if err != nil {
+			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: resolve issued key attributes failed", Err: err})
+		} else if err := ca.deleteRevokedKey(ctx, cert, attrs); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
 		} else if err := ca.deleteIssuedKeyRecord(ctx, cert.SerialNumber); err != nil {
 			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: delete issued key record failed", Err: err})
 		}
@@ -682,9 +746,16 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// for issued certificates -- only ImportCertificate/ImportCertificatePEM
 	// call keyStore.SaveCert, and only best-effort -- so there is no
 	// keyStore certificate copy to delete here.
-	if ca.certStore != nil {
-		if err := ca.certStore.DeleteCertificate(cert.Subject.CommonName); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
+	//
+	// The certificate stored under the common name is deleted only while it
+	// is the revoked one, byte for byte: a replacement issued under the same
+	// name since, or another issuer's certificate that happens to share the
+	// serial, stays. The delete itself compares and deletes in one store step, so
+	// a certificate stored under the name by any other path between the
+	// read and the delete stays too.
+	if stored != nil && bytes.Equal(stored.Raw, cert.Raw) {
+		if err := ca.deleteStoredCertificate(cert); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
 		}
 	}
 
@@ -692,6 +763,323 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 		return errors.Join(cleanupErrs...)
 	}
 	return nil
+}
+
+// deleteStoredCertificate removes cert from the certificate store, which
+// keeps one certificate per CertificateKey (the common name, or the SPKI
+// thumbprint of a certificate with none), only when the certificate stored
+// under that key is cert itself, compared and deleted in one store step
+// (DeleteCertificateIfStored). A certificate the store never held (a
+// Kubernetes certificate, whose name is scoped to its cluster) leaves the
+// store as it is, and so does another certificate stored under the key,
+// before or during the revocation: revoking one certificate never deletes
+// another.
+func (ca *CA) deleteStoredCertificate(cert *x509.Certificate) error {
+	deleted, err := ca.certStore.DeleteCertificateIfStored(cert)
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err}
+	}
+	if !deleted {
+		slog.Info("ca: revoke delete-keys: the certificate store does not hold this certificate under its key; leaving the store as it is",
+			"serial", cert.SerialNumber.Text(10), "key", certstore.CertificateKey(cert))
+	}
+	return nil
+}
+
+// lockRevokedCertificate takes the issuance locks of the certificate-store
+// name name and of the key the issued-key record of serial names, and reads
+// that record under them. The record is written by the issuance that holds
+// the name until it is written, so it is read again once the locks are
+// held; when it then names a key whose lock is not held, the locks are
+// released and taken again with that key's, keeping the fixed lock order.
+// It returns the locked context, the record (nil when there is none), the
+// release function, the error reading the record and, last, the error
+// taking the locks, when none is held and the release function does
+// nothing. The record is returned whole, so whether its key is
+// caller-managed and which key it names come from one read: a record
+// removed since by another cleanup is never read as a CA-held key.
+func (ca *CA) lockRevokedCertificate(ctx context.Context, serial *big.Int, name string) (context.Context, *persistedIssuedKey, func(), error, error) {
+	// The read before the locks only picks the key lock to take first; its
+	// error is not reported, since the read under the locks decides.
+	rec, _ := ca.readIssuedKeyRecord(ctx, serial)
+	for {
+		lockedCN := ""
+		if rec != nil {
+			lockedCN = rec.CN
+		}
+		lockedCtx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(name), keyLockKey(lockedCN))
+		if err != nil {
+			return ctx, nil, func() {}, nil, err
+		}
+		var recErr error
+		rec, recErr = ca.readIssuedKeyRecord(lockedCtx, serial)
+		if recErr != nil || rec == nil || rec.CN == lockedCN {
+			return lockedCtx, rec, unlock, recErr, nil
+		}
+		unlock()
+	}
+}
+
+// storeCertificateLocked publishes cert in the certificate store under the
+// issuance lock of the name it is stored under, so a revocation of an older
+// certificate with that name never runs between the publication and its own
+// cleanup.
+func (ca *CA) storeCertificateLocked(ctx context.Context, cert *x509.Certificate) error {
+	_, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(certstore.CertificateKey(cert)))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return ca.certStore.StoreCertificate(cert)
+}
+
+// storedCertificate returns the certificate the certificate store holds
+// under name (a certstore.CertificateKey), or nil when it holds none (or
+// there is no certificate store).
+func (ca *CA) storedCertificate(name string) (*x509.Certificate, error) {
+	if ca.certStore == nil {
+		return nil, nil
+	}
+	stored, err := ca.certStore.GetCertificate(name)
+	if err != nil {
+		if errors.Is(err, certstore.ErrCertNotFound) {
+			return nil, nil
+		}
+		return nil, &errs.Wrapped{Msg: "ca: certstore read certificate failed", Err: err}
+	}
+	return stored, nil
+}
+
+// deleteRevokedKey deletes the key stored under attrs unless another
+// certificate uses the key: any other unrevoked certificate the issued-key
+// records or the certificate store name with the same key. A replacement
+// under the revoked certificate's name that certifies another key is no
+// user of this one. A key generated since under the same attributes was issued a
+// certificate of its own, which those records name, so it is kept too.
+//
+// The key stored under attrs is deleted only while it is provably the key
+// the revoked certificate certifies: its public key is read and compared
+// with the certificate's. A key replaced under the same attributes since
+// (rotated before any certificate for the new key exists), or a key of a
+// backend with versions whose current version is not the one the
+// certificate certifies, cannot be shown to be the certificate's: it is
+// kept and reported (ErrKeyCertMismatch), and the record that names it
+// stays. So is a key that cannot be opened to read its public
+// key (a password-protected one, whose password the issued-key record does
+// not keep): cleanup never deletes a key it cannot show is the revoked
+// certificate's. Such a key is reported (ErrKeyRetrievalFailed) and the
+// record that names it stays. A key already gone,
+// or confirmed destroyed by its backend, is not an error; any other failure
+// to read the key is returned, and the key is kept.
+func (ca *CA) deleteRevokedKey(ctx context.Context, cert *x509.Certificate, attrs *types.KeyAttributes) error {
+	used, err := ca.keyUsedByLiveCertificate(ctx, attrs, cert)
+	if err != nil {
+		return err
+	}
+	if used {
+		slog.Info("ca: revoke delete-keys: another unrevoked certificate uses the key; keeping it",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+		return nil
+	}
+	signer, err := ca.keyStore.Signer(ctx, attrs)
+	if err != nil {
+		// A key already gone, or confirmed destroyed by its backend, is
+		// cleaned up. Vault reports a key not found when only its local
+		// metadata is missing, before Transit is asked, so that is no proof
+		// the remote key is gone: the key's record stays.
+		if errors.Is(err, backendpkg.ErrKeyNotFound) && attrs.StoreType == types.StoreVault {
+			return &errs.Wrapped{Msg: "ca: keystore read key failed: Vault cannot confirm the key is gone", Err: err}
+		}
+		if errors.Is(err, backendpkg.ErrKeyNotFound) || errors.Is(err, backenderr.ErrKeyDestroyed) {
+			return nil
+		}
+		if errors.Is(err, pkcs8.ErrKeyDecodingFailed) || errors.Is(err, pkcs8.ErrInvalidPassword) {
+			// The key is kept, since it cannot be shown to be the
+			// certificate's; the cleanup is not done, and the record
+			// that names the key stays.
+			slog.Info("ca: revoke delete-keys: the stored key cannot be opened to match it to the certificate; keeping it",
+				"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName, "err", err)
+			return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("the key of serial %s cannot be opened to match it to the certificate; it is kept: %v", cert.SerialNumber.Text(10), err)}
+		}
+		// The key service failed: the cleanup reports it rather than
+		// finishing with the key still stored.
+		return &errs.Wrapped{Msg: "ca: keystore read key failed", Err: err}
+	}
+	if !samePublicKey(signer.Public(), cert.PublicKey) {
+		// The key, or the version a backend resolves, is not the one the
+		// certificate certifies; nothing shows the certificate's key is
+		// gone, so the cleanup is not done and the record stays.
+		slog.Info("ca: revoke delete-keys: the stored key is not the certificate's key; keeping it",
+			"serial", cert.SerialNumber.Text(10), "cn", cert.Subject.CommonName)
+		return &errs.Detail{Err: ErrKeyCertMismatch, Detail: fmt.Sprintf("the key stored for serial %s is not the key the certificate certifies; it is kept", cert.SerialNumber.Text(10))}
+	}
+	if err := ca.keyStore.DeleteKey(ctx, attrs); err != nil {
+		if errors.Is(err, backendpkg.ErrKeyNotFound) || errors.Is(err, backenderr.ErrKeyDestroyed) {
+			return nil
+		}
+		return &errs.Wrapped{Msg: "ca: keystore delete key failed", Err: err}
+	}
+	return nil
+}
+
+// keyUsedByLiveCertificate reports whether a certificate other than cert is
+// recorded as issued with the key attrs names, for the public key cert
+// certifies, and is not revoked. Certificates of different subjects share a key when issued with
+// the same explicit KeyAttributes, so the certificate stored under one name
+// does not show every user of a key; the issued-key records, written for
+// every certificate whose key the CA holds, do, and the stored certificates
+// show a user issued without a record. Keys are matched by their
+// common name (keyLockKey), which never misses a user of the key.
+func (ca *CA) keyUsedByLiveCertificate(ctx context.Context, attrs *types.KeyAttributes, cert *x509.Certificate) (bool, error) {
+	serial := cert.SerialNumber
+	publicKey := spkiFingerprint(cert.RawSubjectPublicKeyInfo)
+	var users []*big.Int
+	pending := map[string]bool{}
+	err := ca.revocationStore.Scan(ctx, issuedKeyPrefix, func(_ string, value []byte) error {
+		var rec persistedIssuedKey
+		if err := json.Unmarshal(value, &rec); err != nil {
+			return &errs.Wrapped{Msg: "ca: unmarshal issued key", Err: err}
+		}
+		if rec.CN != attrs.CN {
+			return nil
+		}
+		// One common name may name several keys (another partition,
+		// algorithm, key type or backend): only a record of this same key
+		// is a user of it.
+		recAttrs, err := rec.keyAttributes()
+		if err != nil {
+			return err
+		}
+		if !sameBackendKey(recAttrs, attrs) {
+			return nil
+		}
+		// A software key is one generation: a certificate of another
+		// public key certifies a key rotated since, no user of this one.
+		// Any other backend deletes the logical key with every version
+		// (GCP KMS destroys them all), so a certificate of any version of
+		// it is a user.
+		software := recAttrs.StoreType == types.StoreSoftware && attrs.StoreType == types.StoreSoftware
+		if software && rec.PublicKey != "" && rec.PublicKey != publicKey {
+			return nil
+		}
+		other, ok := new(big.Int).SetString(rec.Serial, 10)
+		if !ok {
+			return &errs.Message{Msg: "ca: issued key record has an invalid serial"}
+		}
+		if other.Cmp(serial) == 0 {
+			return nil
+		}
+		if rec.Pending {
+			pending[other.String()] = true
+			return nil
+		}
+		users = append(users, other)
+		return nil
+	})
+	if err != nil {
+		return false, &errs.Wrapped{Msg: "ca: list issued keys failed", Err: err}
+	}
+	published, err := ca.storedSerials(pending)
+	if err != nil {
+		return false, err
+	}
+	users = append(users, published...)
+	for _, other := range users {
+		revoked, err := ca.lookupRevocation(ctx, other)
+		if err != nil {
+			return false, &errs.Wrapped{Msg: "ca: read revocation failed", Err: err}
+		}
+		if revoked == nil {
+			return true, nil
+		}
+	}
+	return ca.storedCertificateUsesKey(ctx, cert)
+}
+
+// storedSerials returns the serials of pending that name a certificate in
+// the certificate store: the publication of a pending record that reached
+// the store, though the record was never cleared.
+func (ca *CA) storedSerials(pending map[string]bool) ([]*big.Int, error) {
+	if len(pending) == 0 || ca.certStore == nil {
+		return nil, nil
+	}
+	stored, err := ca.certStore.ListCertificates()
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "ca: certstore list certificates failed", Err: err}
+	}
+	var serials []*big.Int
+	for _, other := range stored {
+		if pending[other.SerialNumber.String()] {
+			serials = append(serials, other.SerialNumber)
+		}
+	}
+	return serials, nil
+}
+
+// storedCertificateUsesKey reports whether the certificate store holds an
+// unrevoked certificate other than cert that certifies cert's public key.
+// A certificate issued without an issued-key record (a bound CSR signed
+// before those records were written, or a CSR whose public key is the
+// keystore key's) uses the key without any record naming it; the stored
+// certificates show it.
+func (ca *CA) storedCertificateUsesKey(ctx context.Context, cert *x509.Certificate) (bool, error) {
+	if ca.certStore == nil {
+		return false, nil
+	}
+	stored, err := ca.certStore.ListCertificates()
+	if err != nil {
+		return false, &errs.Wrapped{Msg: "ca: certstore list certificates failed", Err: err}
+	}
+	for _, other := range stored {
+		if bytes.Equal(other.Raw, cert.Raw) || !bytes.Equal(other.RawSubjectPublicKeyInfo, cert.RawSubjectPublicKeyInfo) {
+			continue
+		}
+		// This CA's revocation store holds the revocations of the
+		// certificates it issued, as the revoked one was: it says nothing
+		// about a certificate of another issuer, whose serial may be one
+		// revoked here, so that certificate is a live user of the key.
+		if !bytes.Equal(other.RawIssuer, cert.RawIssuer) || !bytes.Equal(other.AuthorityKeyId, cert.AuthorityKeyId) {
+			return true, nil
+		}
+		revoked, err := ca.lookupRevocation(ctx, other.SerialNumber)
+		if err != nil {
+			return false, &errs.Wrapped{Msg: "ca: read revocation failed", Err: err}
+		}
+		if revoked == nil {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// samePublicKey reports whether a and b are the same public key.
+func samePublicKey(a, b crypto.PublicKey) bool {
+	eq, ok := a.(interface{ Equal(crypto.PublicKey) bool })
+	return ok && eq.Equal(b)
+}
+
+// sameBackendKey reports whether a and b may name one keystore key, by the
+// identity the backend addresses the key with. The software store addresses
+// a key by its full key identifier (tenant, partition, store type, key type,
+// common name and algorithm), which leaves out the backend name: attributes
+// that leave the backend empty and attributes that name it open one key, so
+// two software keys differ only when that identifier does. Every other backend
+// but AWS KMS (tenant and common name) is taken to address a key by its
+// common name alone, as the GCP KMS backend
+// does within its key ring (Signer, Delete and RotateKey all resolve
+// attrs.CN): two such records with one common name are the same key, whatever
+// their partition, key type or algorithm. A record pair of different stores
+// is compared the same way, so a user of the key is never missed.
+func sameBackendKey(a, b *types.KeyAttributes) bool {
+	if a.StoreType == types.StoreSoftware && b.StoreType == types.StoreSoftware {
+		return a.ID() == b.ID()
+	}
+	// AWS KMS addresses a key by its tenant and common name: one common
+	// name in two tenants names two keys.
+	if a.StoreType == types.StoreAWSKMS && b.StoreType == types.StoreAWSKMS && a.TenantID != b.TenantID {
+		return false
+	}
+	return a.CN == b.CN
 }
 
 // =============================================================================
@@ -710,6 +1098,12 @@ type persistedRevocation struct {
 	Reason      int       `json:"reason"`
 	RevokedAt   time.Time `json:"revoked_at"`
 	DeletedKeys bool      `json:"deleted_keys"`
+	// LogPending marks a revocation whose transparency-log append has not completed.
+	LogPending bool `json:"log_pending,omitempty"`
+	// LogClaim names the completer that holds the pending log append until LogClaimUntil.
+	LogClaim string `json:"log_claim,omitempty"`
+	// LogClaimUntil is when LogClaim lapses and another completer may take the append over.
+	LogClaimUntil time.Time `json:"log_claim_until,omitzero"`
 }
 
 // revocationKey returns the object-store key for a given serial number.
@@ -752,6 +1146,12 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 	if serial == nil {
 		return ErrInvalidCertificate
 	}
+	// RFC 5280 §5.3.1 leaves 7 and anything outside 0-10 unassigned: refuse
+	// such a reason before anything is read or written, so a corrected retry
+	// can still revoke.
+	if !IsValidRevocationReason(reason) {
+		return &errs.Detail{Err: ErrInvalidRequest, Detail: fmt.Sprintf("unassigned revocation reason %d", reason)}
+	}
 
 	key := serial.Text(10)
 
@@ -762,6 +1162,18 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 		return err
 	}
 	if existing != nil {
+		// A revocation whose log append failed earlier is appended now.
+		if ca.transparencyLog != nil {
+			completed, err := ca.completeRevocationLog(ctx, serial)
+			if err != nil {
+				return err
+			}
+			// Completing the earlier revocation's log entry answers a retry of
+			// that revocation only: a different reason is not what was stored.
+			if completed && existing.Reason == reason {
+				return nil
+			}
+		}
 		return alreadyRevokedError(existing)
 	}
 
@@ -771,6 +1183,7 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 		Reason:      reason,
 		RevokedAt:   now,
 		DeletedKeys: deletedKeys,
+		LogPending:  ca.transparencyLog != nil,
 	}
 	buf, err := json.Marshal(payload)
 	if err != nil {
@@ -810,7 +1223,251 @@ func (ca *CA) recordRevocation(ctx context.Context, serial *big.Int, reason int,
 		slog.Warn("ca: failed to refresh crl after revocation", "serial", key, "err", err)
 	}
 
-	return nil
+	// Every revocation is appended to the revocation transparency log
+	// (docs/SPEC.md, transparency-log) once it is durable; an
+	// already-revoked serial returned above and appends nothing. The record
+	// stays LogPending until the append succeeds, so a retry completes it.
+	if ca.transparencyLog == nil {
+		return nil
+	}
+	_, err = ca.completeRevocationLog(ctx, serial)
+	return err
+}
+
+// completeRevocationLog appends the revoked entry of a LogPending revocation
+// record and clears the flag; completed is false when nothing was pending.
+//
+// A completer first claims the record with a compare-and-swap, so of several
+// completers (on one node or many) only the claimer appends. The claim is a
+// lease: a live claim held by another completer is left alone, a lapsed one is
+// taken over and appended again, and a failed append releases it. A claim this
+// CA already appended under is only cleared, so a retry after a failed clear
+// appends nothing a second time.
+func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (completed bool, err error) {
+	ca.revocationLogMu.Lock()
+	defer ca.revocationLogMu.Unlock()
+
+	data, err := ca.getRevocationBlob(ctx, serial)
+	if err != nil {
+		return false, err
+	}
+	rec, err := decodeRevocation(serial, data)
+	if err != nil {
+		return false, err
+	}
+	if !rec.LogPending {
+		return false, nil
+	}
+	now := ca.now()
+	if rec.LogClaim != "" {
+		if _, appended := ca.revocationLogAppended[rec.LogClaim]; appended {
+			// This CA appended under the claim; only clearing the flags is left.
+			if err := ca.clearRevocationLogPending(ctx, serial, data, rec); err != nil {
+				return false, err
+			}
+			delete(ca.revocationLogAppended, rec.LogClaim)
+			return true, nil
+		}
+		if now.Before(rec.LogClaimUntil) {
+			// A live claim belongs to a completer that is still appending.
+			return false, &errs.Detail{Err: ErrRevocationLogPending, Detail: "serial " + serial.Text(10) + " claimed by another completer"}
+		}
+	}
+
+	claimID, err := newRevocationLogClaimID()
+	if err != nil {
+		return false, err
+	}
+	claimed := rec
+	claimed.LogClaim, claimed.LogClaimUntil = claimID, now.Add(revocationLogClaimLease)
+	claimedData, err := json.Marshal(claimed)
+	if err != nil {
+		return false, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
+	}
+	swapped, err := ca.swapRevocation(ctx, serial, data, claimedData)
+	if err != nil {
+		return false, err
+	}
+	if !swapped {
+		// Another completer changed the record first; only a cleared flag is a completed append.
+		return ca.revocationLogSettled(ctx, serial)
+	}
+
+	// The claim is renewed while the append runs, so a slow append keeps it
+	// and no other completer takes it over and appends the entry again.
+	renewal := ca.renewRevocationLogClaim(ctx, serial, claimed, claimedData)
+	appendErr := tlog.AppendEntry(renewal.ctx, ca.transparencyLog, tlog.Revoked{
+		Serial: serial.Text(16),
+		Reason: RevocationReasonName(rec.Reason),
+	})
+	claimed, claimedData, lost := renewal.stop()
+	if lost && appendErr != nil {
+		// Another completer holds the record now; it appends the entry.
+		return false, errors.Join(appendErr, &errs.Detail{Err: ErrRevocationLogPending, Detail: "serial " + serial.Text(10) + " claim lost while appending"})
+	}
+	if err := appendErr; err != nil {
+		// Release the claim so a retry appends at once; an unreleased claim lapses at LogClaimUntil.
+		released := rec
+		released.LogClaim, released.LogClaimUntil = "", time.Time{}
+		releasedData, marshalErr := json.Marshal(released)
+		if marshalErr != nil {
+			return false, errors.Join(err, marshalErr)
+		}
+		if _, releaseErr := ca.swapRevocation(ctx, serial, claimedData, releasedData); releaseErr != nil {
+			return false, errors.Join(err, releaseErr)
+		}
+		return false, err
+	}
+	if ca.revocationLogAppended == nil {
+		ca.revocationLogAppended = make(map[string]struct{})
+	}
+	ca.revocationLogAppended[claimID] = struct{}{}
+	if err := ca.clearRevocationLogPending(ctx, serial, claimedData, claimed); err != nil {
+		return false, err
+	}
+	delete(ca.revocationLogAppended, claimID)
+	return true, nil
+}
+
+// revocationLogSettled reports completed when the stored record's log append is
+// durably done, else ErrRevocationLogPending so the caller retries.
+func (ca *CA) revocationLogSettled(ctx context.Context, serial *big.Int) (bool, error) {
+	data, err := ca.getRevocationBlob(ctx, serial)
+	if err != nil {
+		return false, err
+	}
+	rec, err := decodeRevocation(serial, data)
+	if err != nil {
+		return false, err
+	}
+	if rec.LogPending {
+		return false, &errs.Detail{Err: ErrRevocationLogPending, Detail: "serial " + serial.Text(10) + " changed by another completer"}
+	}
+	return true, nil
+}
+
+// revocationLogClaimLease bounds how long a claimed revocation-log append
+// blocks other completers once its claimer stops renewing it; a var so tests
+// can shorten it.
+var revocationLogClaimLease = 5 * time.Minute
+
+// revocationLogClaimRenewal renews a revocation-log claim while its append
+// runs. ctx ends when the claim is lost, so the append stops.
+type revocationLogClaimRenewal struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	done   chan struct{}
+	mu     sync.Mutex
+	rec    persistedRevocation
+	data   []byte
+	lost   bool
+}
+
+// renewRevocationLogClaim extends the claim in rec (stored as data) by a
+// lease every third of a lease until stop is called. A renewal that finds
+// the record changed by someone else marks the claim lost and ends ctx; a
+// renewal that cannot reach the store is retried at the next tick.
+func (ca *CA) renewRevocationLogClaim(ctx context.Context, serial *big.Int, rec persistedRevocation, data []byte) *revocationLogClaimRenewal {
+	r := &revocationLogClaimRenewal{rec: rec, data: data, done: make(chan struct{})}
+	r.ctx, r.cancel = context.WithCancel(ctx)
+	go func() {
+		defer close(r.done)
+		ticker := time.NewTicker(revocationLogClaimLease / 3)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+			r.mu.Lock()
+			next := r.rec
+			next.LogClaimUntil = ca.now().Add(revocationLogClaimLease)
+			nextData, err := json.Marshal(next)
+			if err == nil {
+				var swapped bool
+				swapped, err = ca.swapRevocation(r.ctx, serial, r.data, nextData)
+				switch {
+				case err == nil && swapped:
+					r.rec, r.data = next, nextData
+				case err == nil:
+					r.lost = true
+				}
+			}
+			lost := r.lost
+			r.mu.Unlock()
+			if lost {
+				r.cancel()
+				return
+			}
+		}
+	}()
+	return r
+}
+
+// stop ends the renewals and returns the claimed record as last stored and
+// whether the claim was lost.
+func (r *revocationLogClaimRenewal) stop() (persistedRevocation, []byte, bool) {
+	r.cancel()
+	<-r.done
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.rec, r.data, r.lost
+}
+
+// newRevocationLogClaimID returns a random identifier for one revocation-log claim.
+func newRevocationLogClaimID() (string, error) {
+	buf := make([]byte, 16)
+	if _, err := rand.Read(buf); err != nil {
+		return "", &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("revocation-log claim id: %v", err)}
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+// decodeRevocation parses a stored revocation record.
+func decodeRevocation(serial *big.Int, data []byte) (persistedRevocation, error) {
+	var rec persistedRevocation
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return rec, &errs.Detail{Err: ErrRevocationRecordCorrupt, Detail: fmt.Sprintf("serial %s: %v", serial.Text(10), err)}
+	}
+	return rec, nil
+}
+
+// clearRevocationLogPending swaps the stored record data for rec with its log
+// flags cleared; a record another completer already changed is left as it is.
+func (ca *CA) clearRevocationLogPending(ctx context.Context, serial *big.Int, data []byte, rec persistedRevocation) error {
+	rec.LogPending, rec.LogClaim, rec.LogClaimUntil = false, "", time.Time{}
+	buf, err := json.Marshal(rec)
+	if err != nil {
+		return &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("marshal revocation: %v", err)}
+	}
+	_, err = ca.swapRevocation(ctx, serial, data, buf)
+	return err
+}
+
+// swapRevocation replaces the serial's stored record with next only when it
+// still holds expected: a guarded write when the store offers one, else a
+// read-compare-write under revocationLogMu.
+func (ca *CA) swapRevocation(ctx context.Context, serial *big.Int, expected, next []byte) (bool, error) {
+	key := revocationKey(serial) + ".json"
+	if cas, ok := ca.revocationStore.(storage.CompareAndSwapper); ok {
+		swapped, _, err := cas.CompareAndSwap(ctx, key, expected, next)
+		if err != nil {
+			return false, &errs.Joined{Lead: ErrStorageError, Detail: "swap revocation", Cause: err}
+		}
+		return swapped, nil
+	}
+	current, err := ca.getRevocationBlob(ctx, serial)
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(current, expected) {
+		return false, nil
+	}
+	if err := ca.revocationStore.Put(ctx, key, next); err != nil {
+		return false, &errs.Joined{Lead: ErrStorageError, Detail: "swap revocation", Cause: err}
+	}
+	return true, nil
 }
 
 // alreadyRevokedError renders ErrAlreadyRevoked carrying info's original
@@ -997,6 +1654,22 @@ type persistedIssuedKey struct {
 	KeyAlgorithm x509.PublicKeyAlgorithm `json:"key_algorithm"`
 	ECCCurve     string                  `json:"ecc_curve,omitempty"`
 	RSAKeySize   int                     `json:"rsa_key_size,omitempty"`
+	// CallerManaged marks the key of a certificate signed for a bound CSR
+	// (SignOptions.BoundKey): the certificate is a user of the key, which
+	// keeps the key from another certificate's cleanup, but the key is the
+	// caller's, so revoking the certificate never deletes it.
+	CallerManaged bool `json:"caller_managed,omitempty"`
+	// PublicKey is the hex SHA-256 of the SubjectPublicKeyInfo the
+	// certificate certifies, telling apart the generations of a key rotated
+	// under the same attributes. A record written without it is taken to
+	// certify every generation.
+	PublicKey string `json:"public_key,omitempty"`
+	// Pending marks a record written before its certificate is stored
+	// under its name; the publication clears it once the certificate is
+	// stored. A pending record counts as a user of the key only while its
+	// certificate is in the certificate store, so a publication that was
+	// interrupted or failed leaves no user of the key behind.
+	Pending bool `json:"pending,omitempty"`
 }
 
 // issuedKeyStorageKey returns the object-store key for a given serial
@@ -1017,19 +1690,33 @@ func issuedKeyStorageKey(serial *big.Int) string {
 // attrs must be non-nil; a nil attrs is a caller error and returns
 // ErrInvalidKeyAttributes rather than silently doing nothing.
 func (ca *CA) recordIssuedKey(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes) error {
+	return ca.writeIssuedKeyRecord(ctx, serial, attrs, false, false, nil)
+}
+
+// writeIssuedKeyRecord persists the issued-key record of serial for attrs,
+// marked caller-managed when callerManaged is set (the caller-managed
+// keystore key a bound CSR certifies, which revocation never deletes), with
+// the fingerprint of spki, the SubjectPublicKeyInfo the certificate
+// certifies, when spki is set.
+func (ca *CA) writeIssuedKeyRecord(ctx context.Context, serial *big.Int, attrs *types.KeyAttributes, callerManaged, pending bool, spki []byte) error {
 	if attrs == nil {
 		return ErrInvalidKeyAttributes
 	}
 
 	rec := persistedIssuedKey{
-		Serial:       serial.Text(10),
-		CN:           attrs.CN,
-		TenantID:     attrs.TenantID,
-		Partition:    string(attrs.Partition),
-		Backend:      attrs.Backend,
-		StoreType:    string(attrs.StoreType),
-		KeyType:      attrs.KeyType,
-		KeyAlgorithm: attrs.KeyAlgorithm,
+		Serial:        serial.Text(10),
+		CN:            attrs.CN,
+		TenantID:      attrs.TenantID,
+		Partition:     string(attrs.Partition),
+		Backend:       attrs.Backend,
+		StoreType:     string(attrs.StoreType),
+		KeyType:       attrs.KeyType,
+		KeyAlgorithm:  attrs.KeyAlgorithm,
+		CallerManaged: callerManaged,
+		Pending:       pending,
+	}
+	if spki != nil {
+		rec.PublicKey = spkiFingerprint(spki)
 	}
 	if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil {
 		rec.ECCCurve = types.CurveName(attrs.ECCAttributes.Curve)
@@ -1057,6 +1744,16 @@ func (ca *CA) recordIssuedKey(ctx context.Context, serial *big.Int, attrs *types
 // where the CA never held the requester's key, and RevokeCert's DeleteKeys
 // must treat it as a no-op rather than a failure.
 func (ca *CA) resolveIssuedKeyAttributes(ctx context.Context, serial *big.Int) (*types.KeyAttributes, error) {
+	rec, err := ca.readIssuedKeyRecord(ctx, serial)
+	if err != nil || rec == nil {
+		return nil, err
+	}
+	return rec.keyAttributes()
+}
+
+// readIssuedKeyRecord reads serial's issued-key record, nil when there is
+// none.
+func (ca *CA) readIssuedKeyRecord(ctx context.Context, serial *big.Int) (*persistedIssuedKey, error) {
 	data, err := ca.revocationStore.Get(ctx, issuedKeyStorageKey(serial))
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
@@ -1069,7 +1766,11 @@ func (ca *CA) resolveIssuedKeyAttributes(ctx context.Context, serial *big.Int) (
 	if err := json.Unmarshal(data, &rec); err != nil {
 		return nil, &errs.Wrapped{Msg: "ca: unmarshal issued key", Err: err}
 	}
+	return &rec, nil
+}
 
+// keyAttributes rebuilds the KeyAttributes the record was written from.
+func (rec *persistedIssuedKey) keyAttributes() (*types.KeyAttributes, error) {
 	attrs := &types.KeyAttributes{
 		CN:           rec.CN,
 		TenantID:     rec.TenantID,
@@ -1104,6 +1805,12 @@ func (ca *CA) deleteIssuedKeyRecord(ctx context.Context, serial *big.Int) error 
 		return &errs.Wrapped{Msg: "ca: delete issued key record", Err: err}
 	}
 	return nil
+}
+
+// spkiFingerprint is the hex SHA-256 of spki, a DER SubjectPublicKeyInfo.
+func spkiFingerprint(spki []byte) string {
+	sum := sha256.Sum256(spki)
+	return hex.EncodeToString(sum[:])
 }
 
 // =============================================================================
@@ -1162,6 +1869,16 @@ func (ca *CA) recordCertTenant(ctx context.Context, serial *big.Int, tenantID st
 	}
 	if err := ca.revocationStore.Put(ctx, certTenantStorageKey(serial), buf); err != nil {
 		return &errs.Wrapped{Msg: "ca: persist cert tenant", Err: err}
+	}
+	return nil
+}
+
+// deleteCertTenant removes the issuing-tenant record of serial, written by
+// an issuance whose publication then failed. A record already absent is not
+// an error.
+func (ca *CA) deleteCertTenant(ctx context.Context, serial *big.Int) error {
+	if err := ca.revocationStore.Delete(ctx, certTenantStorageKey(serial)); err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Wrapped{Msg: "ca: delete cert tenant", Err: err}
 	}
 	return nil
 }
