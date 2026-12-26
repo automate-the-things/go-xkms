@@ -127,6 +127,11 @@ type TrustedCA struct {
 	mu          sync.RWMutex
 	initialized bool
 	started     bool
+	// shutdownGen counts Shutdown calls. Serve records it when it starts and
+	// publishes each start-up field only while it is unchanged (see
+	// publish), so a Shutdown that runs during Serve's setup is never
+	// followed by Serve storing, or starting, something nobody will close.
+	shutdownGen uint64
 }
 
 // New creates a new TrustedCA instance with the provided options.
@@ -298,6 +303,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 		return ErrAlreadyStarted
 	}
 	tca.started = true
+	gen := tca.shutdownGen
 	tca.mu.Unlock()
 
 	// Determine HTTPS listen address
@@ -345,16 +351,33 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	if err != nil {
 		return caerrors.InternalServerError("failed to open audit trail: %v", err)
 	}
-	tca.auditLog = auditLog
 
 	// The admin API reads back the same trail. A disabled trail has no querier,
 	// so GET /admin/audit reports that none is configured.
+	var querier audit.Querier
 	if auditLog.Enabled() {
-		querier, err := audit.NewFileQuerier(&tca.config.Audit)
+		fileQuerier, err := audit.NewFileQuerier(&tca.config.Audit)
 		if err != nil {
+			// Nothing has published auditLog yet, so Shutdown cannot close
+			// it: close it here rather than leak the open trail.
+			_ = auditLog.Close()
 			return caerrors.InternalServerError("failed to open audit trail for querying: %v", err)
 		}
+		querier = fileQuerier
+	}
+
+	// Publish both under tca.mu: Shutdown reads and clears auditLog under the
+	// same lock. If Shutdown already ran, it will never see this logger, so
+	// close it here and stop: from then on Shutdown owns every field Serve
+	// published, and Serve closes only what it did not publish.
+	if !tca.publish(gen, func() {
+		tca.auditLog = auditLog
 		tca.auditQuerier = querier
+	}) {
+		_ = auditLog.Close()
+		return nil
+	}
+	if querier != nil {
 		tca.logger.Info("audit trail enabled", slog.String("log_path", tca.config.Audit.LogPath))
 	} else {
 		tca.logger.Warn("audit trail disabled: certificate issuance and revocation will not be recorded")
@@ -425,9 +448,10 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	if err != nil {
 		return caerrors.InternalServerError("failed to initialize ACME service: %v", err)
 	}
-	tca.mu.Lock()
-	tca.restService = restService
-	tca.mu.Unlock()
+	// Shutdown has already closed the published audit trail if it ran.
+	if !tca.publish(gen, func() { tca.restService = restService }) {
+		return nil
+	}
 
 	// Set up rate limiter. server.NewClientRateLimiterMiddleware is the single
 	// construction path shared with xkmsd's embedded ACME listener
@@ -484,9 +508,11 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 		// it before the ACME listener goroutine even starts), and an
 		// unsynchronized write here raced Shutdown's locked read of the same
 		// field.
-		tca.mu.Lock()
-		tca.tenantRateLimiter = tenantRateLimiter
-		tca.mu.Unlock()
+		if !tca.publish(gen, func() { tca.tenantRateLimiter = tenantRateLimiter }) {
+			// Shutdown never saw this limiter: stop its sweeper here.
+			tenantRateLimiter.Stop()
+			return nil
+		}
 		acmeRouter.Use(tenantRateLimiter.Middleware())
 		tca.logger.Info("ACME tenant rate limiting enabled",
 			slog.Int("max_requests", tca.tenantRateLimitRequests),
@@ -538,10 +564,13 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 		IdleTimeout:  120 * time.Second,
 	}
 
-	// Store server reference under lock to avoid race with Shutdown()
-	tca.mu.Lock()
-	tca.acmeServer = acmeServer
-	tca.mu.Unlock()
+	// Store server reference under lock to avoid race with Shutdown(). A
+	// server Shutdown never saw has not been started, so there is nothing to
+	// close; a server it did see makes ListenAndServeTLS return
+	// http.ErrServerClosed at once.
+	if !tca.publish(gen, func() { tca.acmeServer = acmeServer }) {
+		return nil
+	}
 
 	// Start servers in goroutines
 	errCh := make(chan error, 2)
@@ -606,10 +635,13 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 				IdleTimeout:  120 * time.Second,
 			}
 
-			// Store server reference under lock to avoid race with Shutdown()
-			tca.mu.Lock()
-			tca.adminServer = adminServer
-			tca.mu.Unlock()
+			// Store server reference under lock to avoid race with
+			// Shutdown(). If Shutdown already ran it will never stop this
+			// server, so do not start it.
+			if !tca.publish(gen, func() { tca.adminServer = adminServer }) {
+				errCh <- nil
+				return
+			}
 
 			tca.logger.Info("starting admin HTTPS server",
 				slog.String("addr", adminListenAddr),
@@ -633,6 +665,22 @@ func (tca *TrustedCA) Serve(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// publish runs store under tca.mu if no Shutdown has run since the Serve
+// that read gen started, and reports whether it did. Serve builds every
+// start-up value outside the lock (opening files, listening) and calls
+// publish only to store it, so Shutdown, which reads those fields under
+// tca.mu, never races the store. When publish reports false the caller owns
+// the unpublished value and must release it itself.
+func (tca *TrustedCA) publish(gen uint64, store func()) bool {
+	tca.mu.Lock()
+	defer tca.mu.Unlock()
+	if tca.shutdownGen != gen {
+		return false
+	}
+	store()
+	return true
 }
 
 // Shutdown gracefully shuts down the servers.
@@ -669,6 +717,7 @@ func (tca *TrustedCA) Shutdown(ctx context.Context) error {
 	}
 
 	tca.started = false
+	tca.shutdownGen++
 
 	if len(errs) > 0 {
 		return errors.Join(errs...)
