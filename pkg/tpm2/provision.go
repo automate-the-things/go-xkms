@@ -31,6 +31,7 @@ import (
 // A successful clear drops the cached hierarchy attributes (see
 // dropHierarchyCache); a refused one leaves them, since the TPM is unchanged.
 func (tpm *TPM2) Clear(lockoutAuth []byte) error {
+	defer tpm.lockSessions()()
 	err := tpm.withHierarchyAuth(tpm2.TPMRHLockout, lockoutAuth, encryptNone, func(authHandle tpm2.AuthHandle) error {
 		_, err := tpm2.Clear{AuthHandle: authHandle}.Execute(tpm.transport)
 		return err
@@ -292,6 +293,7 @@ func (tpm *TPM2) factoryResetInternal(ownerAuth []byte, attemptClear bool) error
 		}
 	}
 
+	defer tpm.lockSessions()()
 	var firstErr error
 
 	// Manufacturer-provisioned EKs must be preserved: they are the persistent
@@ -845,6 +847,7 @@ func (tpm *TPM2) ProvisionEKCert(hierarchyAuth, ekCertDER []byte) error {
 	if err != nil {
 		return err
 	}
+	defer tpm.lockSessions()()
 	return tpm.writeEKCertToNV(nvIndex, hierarchyAuth, ekCertDER)
 }
 
@@ -1032,6 +1035,7 @@ func (tpm *TPM2) ReplaceEKCert(hierarchyAuth, ekCertDER []byte) error {
 	if err != nil {
 		return err
 	}
+	defer tpm.lockSessions()()
 	stored, err := tpm.readEKCertIndex(nvIndex)
 	if err != nil {
 		return err
@@ -1254,6 +1258,7 @@ func pcrSetFromSelection(sel tpm2.TPMLPCRSelection, bank tpm2.TPMAlgID) PCRSet {
 // digest over the platform PCR set as it reads now and caches it as the
 // platform policy digest.
 func (tpm *TPM2) CreatePlatformPolicy() error {
+	defer tpm.lockSessions()()
 
 	hashAlgID, err := ParsePCRBankAlgID(tpm.config.PlatformPCRBank)
 	if err != nil {

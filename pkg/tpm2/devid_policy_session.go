@@ -53,6 +53,17 @@ func (tpm *TPM2) DevIDAdminSession(
 	nameAlg tpm2.TPMAlgID,
 	command tpm2.TPMCC,
 	endorsementAuth []byte) (tpm2.Session, func() error, error) {
+	defer tpm.lockSessions()()
+	return tpm.devidAdminSessionLocked(kind, nameAlg, command, endorsementAuth)
+}
+
+// devidAdminSessionLocked is DevIDAdminSession for a caller that holds the operation
+// lock.
+func (tpm *TPM2) devidAdminSessionLocked(
+	kind DevIDKeyKind,
+	nameAlg tpm2.TPMAlgID,
+	command tpm2.TPMCC,
+	endorsementAuth []byte) (tpm2.Session, func() error, error) {
 
 	switch command {
 	case tpm2.TPMCCCertify, tpm2.TPMCCActivateCredential:

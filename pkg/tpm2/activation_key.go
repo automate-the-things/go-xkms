@@ -142,6 +142,14 @@ func (tpm *TPM2) AnswerCredentialChallenge(
 		return nil, err
 	}
 
+	ekAttrs, releaseEK, err := resolveHierarchyAuth(ekAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseEK()
+
+	defer tpm.lockSessions()()
+
 	_, _, err = tpm.ReadHandle(ekAttrs.TPMAttributes.Handle)
 	if err != nil {
 		if !isAbsentHandle(err) {

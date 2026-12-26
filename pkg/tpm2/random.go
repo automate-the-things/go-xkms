@@ -42,6 +42,12 @@ func (tpm *TPM2) RandomSource() io.Reader {
 // return fewer bytes than requested (typically 48-64 bytes max per call).
 // It loops to collect random bytes in chunks until the requested size is fulfilled.
 func (tpm *TPM2) Read(data []byte) (n int, err error) {
+	defer tpm.lockSessions()()
+	return tpm.readLocked(data)
+}
+
+// readLocked is Read for a caller that holds the operation lock.
+func (tpm *TPM2) readLocked(data []byte) (int, error) {
 
 	totalRequested := len(data)
 	totalRead := 0
@@ -66,6 +72,16 @@ func (tpm *TPM2) Read(data []byte) (n int, err error) {
 	}
 
 	return totalRead, nil
+}
+
+// readRandomLocked fills data from the configured random source (see
+// RandomSource) for a caller that holds the operation lock: with "entropy"
+// enabled the source is this TPM, whose Read takes that lock.
+func (tpm *TPM2) readRandomLocked(data []byte) (int, error) {
+	if source, ok := tpm.random.(*TPM2); ok && source == tpm {
+		return tpm.readLocked(data)
+	}
+	return tpm.random.Read(data)
 }
 
 // readChunk reads a single chunk of random bytes from the TPM.

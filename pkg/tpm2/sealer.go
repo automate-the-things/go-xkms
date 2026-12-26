@@ -127,8 +127,8 @@ func (tpm *TPM2) applySealedPCRSelection(keyAttrs *types.KeyAttributes, sealed *
 // then returns the data only for the same AAD. It costs 48 of the sealed
 // object's 128 bytes, so at most 80 bytes of data seal with AAD.
 //
-// Seal and Unseal on one TPM2 run their TPM command sequences one at a
-// time (sealMu), taken after a TPM-backed password is resolved.
+// The operations of one TPM2 run their TPM command sequences one at a time
+// (see operationLock); a TPM-backed password is resolved before that.
 //
 // Returns SealedData containing the TPM public/private areas, or error.
 func (tpm *TPM2) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
@@ -386,15 +386,12 @@ func (tpm *TPM2) Unseal(ctx context.Context, sealed *types.SealedData, opts *typ
 			return nil, types.SealedDataAuthenticationError("", err)
 		}
 		tpm.logger.Debug("unseal: using provided TPMPublic/TPMPrivate blobs directly")
-		attrs, release, err := resolveSealAuth(keyAttrs)
+		attrs, end, err := tpm.lockForKey(keyAttrs)
 		if err != nil {
 			return nil, err
 		}
-		tpm.sealMu.Lock()
 		secret, err := tpm.unsealFromBlobs(ctx, attrs, backend, sealed.TPMPublic, sealed.TPMPrivate)
-		copySealOutputs(keyAttrs, attrs)
-		tpm.sealMu.Unlock()
-		release()
+		end()
 		if err != nil {
 			return nil, err
 		}
@@ -447,17 +444,14 @@ func (tpm *TPM2) sealKey(
 
 	// Resolve first: an unreadable TPM-backed password reports
 	// ErrPlatformPasswordUnavailable, not a seal without protection.
-	attrs, release, err := resolveSealAuth(keyAttrs)
+	attrs, end, err := tpm.lockForKey(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	defer end()
 	if err := requireSealProtection(attrs); err != nil {
 		return nil, err
 	}
-	tpm.sealMu.Lock()
-	defer tpm.sealMu.Unlock()
-	defer copySealOutputs(keyAttrs, attrs)
 	return tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
 }
 
@@ -468,21 +462,19 @@ func (tpm *TPM2) UnsealKey(
 	keyAttrs *types.KeyAttributes,
 	backend KeyBackend) ([]byte, error) {
 
-	attrs, release, err := resolveSealAuth(keyAttrs)
+	attrs, end, err := tpm.lockForKey(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
-	tpm.sealMu.Lock()
-	defer tpm.sealMu.Unlock()
-	defer copySealOutputs(keyAttrs, attrs)
+	defer end()
 	return tpm.unsealKeyInternal(attrs, backend)
 }
 
 // resolveSealAuth resolves a TPM-backed password on keyAttrs and on its
-// parent before a seal operation takes sealMu. A PlatformPassword resolves
-// its bytes by unsealing through this TPM, which takes sealMu again: read
-// inside the serialized operation it would wait on itself forever. It
+// parent before an operation takes the operation lock (see lockForKey). A
+// PlatformPassword resolves its bytes by unsealing through this TPM, which
+// takes that lock again: read inside the operation it would wait on itself
+// forever. It
 // returns the attributes the operation runs with: keyAttrs itself when no
 // password needs the TPM, else a copy holding the resolved bytes, so the
 // caller's attributes never change; the returned release wipes them.
@@ -537,8 +529,14 @@ func copySealOutputs(dst, src *types.KeyAttributes) {
 	if dst == nil || src == nil || dst == src {
 		return
 	}
-	dst.TPMAttributes = src.TPMAttributes
-	dst.SealData = src.SealData
+	// Nothing is written when the operation filled nothing in: operations
+	// that only use a key may share its attributes.
+	if dst.TPMAttributes != src.TPMAttributes {
+		dst.TPMAttributes = src.TPMAttributes
+	}
+	if dst.SealData != nil || src.SealData != nil {
+		dst.SealData = src.SealData
+	}
 }
 
 // resolvedPassword returns the resolved bytes of a TPM-backed password as a

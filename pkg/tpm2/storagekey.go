@@ -37,10 +37,12 @@ var storageKeyTemplates = map[tpm2.TPMAlgID]tpm2.TPMTPublic{
 //
 // This is a tenant's storage key in "shared" TPM mode: a child of the
 // Platform SRK whose authValue is the tenant's secret, so one tenant cannot
-// load another's objects. The key is not left loaded. To create keys beneath
-// it, load it with LoadKeyPair, set the returned handle and Name on its
-// TPMAttributes, and name it as their Parent; CreateSession then authorizes
-// it with its password.
+// load another's objects. The key is not left loaded. To use keys beneath it,
+// name it as their Parent with its blobs on its TPMAttributes (BPublic and
+// PrivateKeyBlob) and no Handle: each operation loads it, authorizes it with
+// its password, and flushes it before it returns. A caller that loads it
+// itself with LoadKeyPair sets the returned handle and Name instead, and
+// holds one of the TPM's few object slots until it flushes the key.
 //
 // The key is NoDA, like the templates it is built from: its authValue is a
 // random secret, so dictionary-attack protection would only let one tenant's
@@ -52,6 +54,12 @@ func (tpm *TPM2) CreateStorageKey(attrs *types.KeyAttributes, backend store.KeyB
 	if attrs.Parent == nil || attrs.Parent.TPMAttributes == nil {
 		return store.ErrInvalidParentAttributes
 	}
+
+	attrs, end, err := tpm.lockForKey(attrs)
+	if err != nil {
+		return err
+	}
+	defer end()
 
 	parentHandle := attrs.Parent.TPMAttributes.Handle
 	parentName, parentPub, err := tpm.ReadHandle(parentHandle)
@@ -69,7 +77,7 @@ func (tpm *TPM2) CreateStorageKey(attrs *types.KeyAttributes, backend store.KeyB
 		keyAuth = attrs.Password.Bytes()
 	}
 
-	session, closer, err := tpm.CreateSession(attrs)
+	session, closer, err := tpm.createSessionLocked(attrs)
 	if err != nil {
 		return err
 	}
