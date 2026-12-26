@@ -156,6 +156,9 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#3608](../../issues/3608) — planned
 - **docs-match-main** — the SPEC statuses, every `docs/<feature>/` folder, the README, the API and SDK reference and the operator guides describe what main does today — [#3658](../../issues/3658) — planned
 - **second-factor** — the second factor for the stack: TOTP and recovery codes checked by go-xkms after the first proof, one `pkg/oath` moved from go-xkey, a per-tenant setting `off`, `optional` or `required` in the assurance policy — [#3543](../../issues/3543) — blocked: `unified-login`, go-qrdb #2760 (`second-factor-ceremony`)
+- **console-sign-in-proofs** — `@go-xkms/svelte-auth` as the passkey and PIV proofs on top of go-qrdb's sign-in package; its browser-storage token store goes; released as a signed artifact (company ruling 2229) — [#4053](../../issues/4053) — blocked: go-qrdb `browser-sign-in`, `unified-login`
+- **typescript-sdk-composition** — `@go-xkms/sdk` uses `@qrdb/sdk`, passes its clients on and models nothing again; consumer go-quicbaas — [#4054](../../issues/4054) — open
+- **client-desktop-app** — the desktop app of `xkmsctl`: the program moves here from xkms-console, with its own frame on the console's released screens, one bridge call and a local engine in process, for Linux; the loopback engine and its bearer token go — [#4055](../../issues/4055) — blocked: go-qrdb `sdk-raw-request`, `embedded-client`
 - **host-node** — one `sdk/go` entry point starts a go-qrdb node with go-xkms at every seam, for xkmsd and for every host; consumer go-quicbaas `composition` — [#3547](../../issues/3547), [docs/plans/3547.md](docs/plans/3547.md) — open
 - **embedded-client** — one embedded client carries every key backend, one datastore, the permission check, the trust roots, TPM policies, SSH and the CA (company ruling 2235); consumer go-xkey — [#4059](../../issues/4059) — open
 - **sdk-client-value** — the `sdk/go` client is a value; no process-wide service and no global call; consumers go-xkey, go-quicbaas, go-trusted-platform — [#4060](../../issues/4060) — open
@@ -173,7 +176,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **device-share-policy** — device sharing under the `device:*` permissions of tenant Admin and Owner — [SPEC](docs/SPEC.md#features) — blocked: go-qrdb gap
 - **device-policy-source** — xkey applies the stricter of its SO-sealed and the go-xkms device policy — [SPEC](docs/SPEC.md#features) — open
 - **verifier-appraisal-seam** — the go-quicbaas appraisal code and reference-values store moved into go-xkms `pkg/attestation` with history, re-exported by go-quicbaas — [SPEC](docs/SPEC.md#features) — open
-- **password-vault-usb** — the five per-user vault verbs over the USB transport to the paired phone's `pkg/staticpw` vault, called by the xkey CLI over `usb://`, consumed by xkey-android #15 and #55 (owner ruling 130) — sequenced after the go-trusted-platform needs (ruling 130, item 148 (a)) — [SPEC](docs/SPEC.md#features) — open
+- **password-vault-usb** — the five per-user vault verbs over the USB transport to the paired phone's `pkg/staticpw` vault, called by the xkey CLI over `usb://`, consumed by xkey-android #15 and #55 — [SPEC](docs/SPEC.md#features) — open
 - **pairingproto-usb-export** — `sdk/go/pairingproto` re-exports the raw USB accessory transport behind the `usb` tag — open
 - **dpop-signer** — DPoP proofs signed through a hardware-capable signer interface — open
 - **authz-claim-roles** — roles from go-qrdb, not IdP or token claims — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
@@ -204,7 +207,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **kubernetes-kms-plugin** — KMS v2 plugin that encrypts Kubernetes data at rest with a tenant key — [docs/kubernetes-kms-plugin/](docs/kubernetes-kms-plugin/) — open
 - **kubernetes-pod-certificates** — sign Kubernetes pod certificates as the unit's x509-SVID — [docs/kubernetes-pod-certificates/](docs/kubernetes-pod-certificates/) — open
 - **attested-cluster-join** — issue a clustered node's certificate and unseal its barrier only on appraised evidence — [docs/attested-cluster-join/](docs/attested-cluster-join/) — open
-- **luks-key-release** — open a LUKS2 volume with a keyslot credential released on evidence — [docs/luks-key-release/](docs/luks-key-release/) — open
+- **luks-key-release** — open a LUKS2 volume with a keyslot credential released on evidence; accept the integrity modes go-luks2 offers ([#4064](../../issues/4064)) — [docs/luks-key-release/](docs/luks-key-release/) — open
 - **image-key-wrap** — the ocicrypt key-provider wrap and release of image layer keys under a tenant image key — [docs/image-key-wrap/](docs/image-key-wrap/) — open
 - **state-key-provider** — OpenTofu state encryption with a key that stays in go-xkms — [SPEC](docs/SPEC.md#features) — open
 - **ca-continuity** — a re-created deployment keeps a CA chain its earlier clients trust — [SPEC](docs/SPEC.md#features) — open
