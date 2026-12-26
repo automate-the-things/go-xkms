@@ -49,13 +49,15 @@ trap 'rm -rf "$WORK"' EXIT INT TERM
 
 TOOL="$WORK/secure-analyzer"
 "$ROOT/scripts/secure-analyzer.sh" --build "$TOOL"
+# shellcheck source=scripts/secure-analyzer-key.sh
+. "$ROOT/scripts/secure-analyzer-key.sh"
 
 sweep() {
 	# $1 = fixture dir, $2 = output file. Exact import path, never a `...`
 	# pattern -- the leading underscore excludes it from any pattern, not
 	# from an exact path.
 	set +e
-	(cd "$ROOT" && $GO vet -vettool="$TOOL" "./test/lint/secure/_fixtures/$1") >"$2" 2>&1
+	(cd "$ROOT" && vet_with_tool "./test/lint/secure/_fixtures/$1") >"$2" 2>&1
 	echo $?
 	set -e
 }
@@ -107,8 +109,6 @@ expect_hit 'copies protected bytes into ordinary memory that is never wiped' \
 #     allowed. Uses the real process_diagnostics against an empty allowlist.
 SYMTOOL="$WORK/secure-analyzer-symbol"
 "$ROOT/scripts/secure-analyzer.sh" --build-symtool "$SYMTOOL"
-# shellcheck source=scripts/secure-analyzer-key.sh
-. "$ROOT/scripts/secure-analyzer-key.sh"
 ALLOWLIST="$WORK/empty-allowlist.txt"
 : >"$ALLOWLIST"
 : >"$WORK/hits"
@@ -174,7 +174,7 @@ write_keyed_baseline() {
 
 write_keyed_baseline
 keyed_out="$WORK/keyed.out"
-(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$keyed_out" 2>&1 || true
+(cd "$KEYWORK" && vet_with_tool ./...) >"$keyed_out" 2>&1 || true
 diagline=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out" || true)
 if [ -z "$diagline" ]; then
 	fail "keying fixture: expected a rule-3 finding on the baseline fixture, got:
@@ -201,6 +201,29 @@ else
 		note "ok: the baseline finding matches its freshly derived allowlist entry ($relfile [$rule] $symbol)"
 	else
 		fail "keying fixture: the baseline finding did not match its own freshly derived allowlist entry"
+	fi
+
+	# The Makefile exports -trimpath, which takes the package directory out
+	# of cmd/go's cache key: a second checkout with the same content is then
+	# handed the first one's cached findings, under the first one's path.
+	# The same module in a second directory must still report its own file.
+	mkdir -p "$WORK/keying-copy"
+	cp "$KEYWORK/go.mod" "$KEYWORK/keyed.go" "$WORK/keying-copy/"
+	copy_out="$WORK/keyed-copy.out"
+	(
+		export GOFLAGS="${GOFLAGS:-} -trimpath"
+		cd "$KEYWORK" && vet_with_tool ./... >/dev/null 2>&1 || true
+		cd "$WORK/keying-copy" && vet_with_tool ./... >"$copy_out" 2>&1 || true
+	)
+	: >"$WORK/hits"
+	before=$fails
+	process_diagnostics "$copy_out" "" "$WORK/keying-copy" >"$WORK/keyed-copy.classify" 2>&1
+	if [ "$fails" -eq "$before" ] && [ -s "$WORK/hits" ]; then
+		note "ok: the same module in a second directory reports its own path under -trimpath"
+	else
+		fails=$before
+		fail "second checkout: the finding was not reported under its own path:
+      $(cat "$WORK/keyed-copy.classify")"
 	fi
 
 	# A cold module cache makes `go vet` print `go: downloading <module>
@@ -261,7 +284,7 @@ else
 		}
 		EOF
 	shifted_out="$WORK/keyed-shifted.out"
-	(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$shifted_out" 2>&1 || true
+	(cd "$KEYWORK" && vet_with_tool ./...) >"$shifted_out" 2>&1 || true
 	shifted_diag=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$shifted_out" || true)
 	if [ -z "$shifted_diag" ]; then
 		fail "keying fixture: expected a rule-3 finding after shifting the field, got:
@@ -296,7 +319,7 @@ else
 		}
 		EOF
 	removed_out="$WORK/keyed-removed.out"
-	(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$removed_out" 2>&1 || true
+	(cd "$KEYWORK" && vet_with_tool ./...) >"$removed_out" 2>&1 || true
 	if grep -q 'field "Password"' "$removed_out"; then
 		fail "keying fixture: the Password finding is still present after removing the field; this case proves nothing"
 	else
