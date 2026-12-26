@@ -6820,10 +6820,15 @@ jobs:
 
       - name: Install the arm64 cross compiler and qemu
         if: runner.environment == 'github-hosted'
-        timeout-minutes: 10
+        # #3831: 70 MB in one download, so 90s a call, not the default 40s; a
+        # retry goes on with what apt already fetched. Worst case, every call
+        # at its limit: (2 + 3 + 3) calls x (90s + 10s kill grace) + (2s + 4s)
+        # of pauses = 806s, under the 900s of timeout-minutes. sudo drops the
+        # step's env, so the knobs go on its command line.
+        timeout-minutes: 15
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+          sudo env APT_DEPS_NO_INSTALL_RECOMMENDS=1 APT_DEPS_ATTEMPTS=3 APT_DEPS_ATTEMPT_SECONDS=90 \
+            .github/scripts/apt-deps.sh gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
 
       - name: Build the HSM device node (make build-hsm-device)
         run: make build-hsm-device
