@@ -62,8 +62,9 @@ type SignerConfig struct {
 
 	// Log receives an image-signed entry for every pushed signature
 	// (docs/SPEC.md, transparency-log) before the push. It is required:
-	// NewSigner refuses a nil Log with ErrLogRequired, so no signature is
-	// ever published without its log entry.
+	// NewSigner refuses a nil Log with ErrLogRequired, and SignImage fails
+	// when the CA key cannot sign the log's heads (tlog.Required), so no
+	// signature is ever published without its log entry.
 	Log tlog.Appender
 
 	// TransparencyLog, when set, receives every signed attestation before
@@ -191,7 +192,7 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 		chainPEM:       chainPEM,
 		registry:       cfg.Registry,
 		timestamper:    cfg.Timestamper,
-		nodeLog:        cfg.Log,
+		nodeLog:        tlog.Required(cfg.Log),
 		signerID:       hex.EncodeToString(signerSum[:]),
 		log:            cfg.TransparencyLog,
 		policies:       policies,
