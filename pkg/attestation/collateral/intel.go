@@ -62,7 +62,7 @@ func parseSigned[T any](s Signed, field string, parseBody func([]byte) (T, time.
 	}
 	issuers := make([]*x509.Certificate, 0, len(s.IssuerChain))
 	for i, der := range s.IssuerChain {
-		cert, err := x509.ParseCertificate(der)
+		cert, err := x509.ParseCertificate(bytes.Clone(der))
 		if err != nil {
 			return nil, fmt.Errorf("signer certificate %d: %w", i, err)
 		}

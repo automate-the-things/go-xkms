@@ -1,0 +1,1 @@
+- **Tests: the local test server starts again without the compose server** — `scripts/start-test-xkmsd.sh` wrote a configuration without `tls.client_auth`, which `xkmsd init` refuses when the auth chain accepts mTLS administrators. It now sets `tls.client_auth: verify`, and a test loads the configuration the script writes (#3798).
