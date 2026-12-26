@@ -66,6 +66,13 @@ func buildModuleFixture(t *testing.T, source string) string {
 	return module
 }
 
+// NewProvisionedBackend is newProvisionedBackend for the package's external
+// tests, which drive the backend through the service.
+func NewProvisionedBackend(t *testing.T, label string) *Backend {
+	t.Helper()
+	return newProvisionedBackend(t, label)
+}
+
 // openIntrospectionSession opens a read-only session on the backend's own
 // PKCS#11 context so a test can read raw object attributes, and closes it when
 // the test ends.
