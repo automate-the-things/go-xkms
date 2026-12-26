@@ -279,7 +279,7 @@ configuration shape, configured independently
   `Config.ToTPMConfig` (`pkg/backend/tpm2/config.go:207-209`) hardcoded
   `PlatformPolicy: false` into the `PlatformSRKConfig` it built, so a Platform
   SRK created by that backend's simulator first-boot recipe
-  (`provisionSimulatorEKSRK`, `pkg/backend/tpm2/backend.go:264-299`) carried
+  (`provisionSimulatorEKSRK`, since removed) carried
   no `AuthPolicy` in its template at all, while `pkg/tpm2.DefaultConfig` and
   every enrollment path already set it. `pkg/server/platform_store.go`'s
   `buildTPM2PlatformSealer` then directly violated the "configuration is the

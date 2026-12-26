@@ -195,7 +195,7 @@ the known_hosts store no longer accepts or trusts a fingerprint-only pin"
  "options": ["no-pty"], "comment": ""}
 ```
 
-## gRPC (`pkg/api/grpc/service_ssh.go`, `proto/xkmsv1/xkms.proto`)
+## gRPC (`pkg/api/grpc/service_ssh.go`, `pkg/api/grpc/proto/xkmsv1/xkms.proto`)
 
 13 RPCs on `KeystoreService`: `SSHGenerateKey`, `SSHImportKey`,
 `SSHListKeys`, `SSHGetKey`, `SSHDeleteKey`, `SSHExportPublic`, `SSHSign`,

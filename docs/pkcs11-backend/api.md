@@ -20,8 +20,8 @@ Backend selection is a request field, not a route:
 - Requests without a meaningful body, or where the body is pure payload
   (list, get, delete, sign, verify, rotate, encrypt/decrypt, export), take
   `?backend=` as a REST query parameter
-  (`pkg/api/rest/handlers_key.go:429,492,564,670,725,978,984,1026,1069,1097`
-  read `r.URL.Query().Get("backend")`). gRPC/QUIC/MCP carry the equivalent
+  (the handlers in `pkg/api/rest/handlers.go`, `handlers_key_version.go`
+  and `handlers_keyops.go` read `r.URL.Query().Get("backend")`). gRPC/QUIC/MCP carry the equivalent
   `Backend` field on their own request messages.
 
 ```bash

@@ -151,9 +151,10 @@ skipped and left in place. The full contract is in
   alias for `pkg/ssh/console.Console` (`console.go:27`).
 - `Client.Session() SessionClient`, with `SessionClient.Dial(ctx,
   SessionDialRequest) (Session, error)` implemented per transport
-  (`embedded.go:544`, `rest.go:581`, `grpc.go:412`, `mcp.go:613`) —
-  `restSessionClient.Dial` and `grpcSessionClient.Dial`/`mcpSessionClient.Dial`
-  all funnel through the shared `dialNetworkSession` helper, composing
+  (`embedded.go:533`, `rest.go:622`, `grpc.go:470`; the MCP client's
+  `Session()` returns the same `grpcSessionClient`, `mcp.go:159`) —
+  `restSessionClient.Dial` and `grpcSessionClient.Dial` both go through the
+  shared `dialNetworkSession` helper (`session_dial.go:90`), composing
   the transport's own `KeysClient`/`KnownHostsClient` rather than adding
   a new route.
 - `StartConnect(ctx, ConnectOptions) (*ConnectSession, error)`

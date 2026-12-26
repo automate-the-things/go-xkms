@@ -4,7 +4,7 @@
 
 ## The problem
 
-Shamir-style share custody (`docs/share-custody/`) reconstructs the private
+Shamir-style share custody (go-qrdb's barrier custodians) reconstructs the private
 key at signing time, even if only in an enclave: every signature has one
 moment where the whole key exists. FROST (RFC 9591, "Flexible Round-Optimized
 Schnorr Threshold Signatures") removes that moment. M-of-N participants each
@@ -88,9 +88,9 @@ by bare key ID, so every key it writes is an untenanted (platform) key — see
 
 ### The network API path goes through the service layer
 
-REST (`pkg/api/rest/routes.go:174-182`), gRPC
+REST (`pkg/api/rest/routes.go:308-316`), gRPC
 (`pkg/api/grpc/service_frost.go`, nine RPCs) and MCP (nine `frost.*` methods,
-`pkg/api/mcp/handlers_frost.go:575`) are thin adapters: each decodes its wire
+`pkg/api/mcp/server.go:615-623`) are thin adapters: each decodes its wire
 format, authorizes, and calls the matching `XKMSService` method
 (`FrostGenerateKey`, `FrostImportKey`, `FrostListKeys`, `FrostGetKey`,
 `FrostDeleteKey`, `FrostGenerateNonces`, `FrostSignRound`, `FrostAggregate`,
@@ -160,9 +160,8 @@ indistinguishable from a miss.
 
 ## Key storage split: public vs. secret
 
-`frost.Config` (`pkg/keyprovider/frost/config.go:25`) takes two storage
-handles, matching the pattern used by `pkg/share-custody` and the sealing
-strategies:
+`frost.Config` (`pkg/keyprovider/frost/config.go:25`) takes two
+handles, one for storage and one for sealing:
 
 - `DAOs *qrdbsdk.DAOFactory` — the go-qrdb DAO factory that opens the
   `frost` database (`pkg/keyprovider/frost/entity.go`). It holds four
@@ -268,11 +267,11 @@ section used to describe as session expiry.
 
 ## Rejected alternative: reusing the Shamir share-custody plane
 
-`docs/share-custody/` already has an M-of-N custodian/share model. FROST does
+go-qrdb already has an M-of-N custodian/share model. FROST does
 not build on it, because the two protocols solve different problems: Shamir
 custody protects a key that is periodically *reconstructed*; FROST exists
 specifically so the key is *never* reconstructed. Sharing the storage layer
 would have coupled a "the key is whole, briefly" data model to a "the key is
 never whole" one for no code reuse that mattered — `frost.Config` deliberately
 takes its own `DAOs`/`SecretBackend` pair instead of a
-`custodian.Group`.
+custodian group.

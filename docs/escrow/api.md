@@ -64,8 +64,8 @@ types (`pkg/api/transport/types_escrow.go`), re-exported again under
 
 The embedded transport carries **no permission check** — it is a same-process
 call into whichever `*xkms.XKMSService` the embedding program constructed,
-which is also true of every other embedded-only capability (`SealStore*`,
-`CustodianGroup*`, …). This is why embedded reachability does not require
+which is also true of every other embedded-only capability (for
+example `SealStore*`). This is why embedded reachability does not require
 resolving the open question below: the embedding process is already the
 trust boundary.
 
@@ -89,7 +89,7 @@ edit: add the four `EscrowKey`/`RecoverKey`/`ListEscrowed`/`RevokeEscrow`
 methods to that transport's `Transport` type (delegating to the wire call,
 exactly as every other implemented capability does), four `perm(...)` entries
 to `pkg/api/rest/routes.go` calling `s.escrowHandlers.*Handler` (a new
-`EscrowHandlers` type following `pkg/api/rest/handlers_custodian.go`), and the
+`EscrowHandlers` type following `pkg/api/rest/handlers_credentials.go`), and the
 equivalent gRPC/QUIC/Unix/MCP dispatch entries — the servicer, request/response
 types, and error handling underneath are already in place and tested. Adding
 those four methods back to a transport is also what makes it implement
