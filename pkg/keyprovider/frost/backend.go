@@ -375,8 +375,22 @@ func (b *FrostBackend) Decrypter(ctx context.Context, attrs *types.KeyAttributes
 	return nil, ErrDecryptionNotSupported
 }
 
+// checkParticipantID refuses a participant ID outside 1..total. The error
+// matches both ErrInvalidAttributes and ErrInvalidParticipant.
+func checkParticipantID(participantID uint32, total int) error {
+	if participantID < 1 || int64(participantID) > int64(total) {
+		return &errs.Joined{
+			Lead:  ErrInvalidAttributes,
+			Cause: &errs.Detail{Err: ErrInvalidParticipant, Detail: fmt.Sprintf("ID %d is not in 1..%d", participantID, total)},
+		}
+	}
+	return nil
+}
+
 // RotateKey rotates a FROST key by generating new key shares.
-// This preserves the key ID but generates new key material.
+// This preserves the key ID but generates new key material. The new key is
+// generated and sealed before the stored one is touched, and a failure while
+// it is saved puts the old key back, so a failed rotation keeps the old key.
 func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	b.mu.RLock()
 	if b.closed {
@@ -396,11 +410,6 @@ func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes
 		return err
 	}
 
-	// Delete existing key
-	if err := b.keystore.DeleteKey(ctx, keyID); err != nil {
-		return &errs.Wrapped{Msg: "failed to delete old key", Err: err}
-	}
-
 	// Generate new key with same parameters
 	genConfig := FrostConfig{
 		Threshold:     metadata.Threshold,
@@ -409,12 +418,22 @@ func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes
 		Participants:  metadata.Participants,
 		ParticipantID: metadata.ParticipantID,
 	}
+	if err := genConfig.Validate(); err != nil {
+		return &errs.Wrapped{Msg: "key cannot be rotated", Err: err}
+	}
+	if err := checkParticipantID(metadata.ParticipantID, metadata.Total); err != nil {
+		return &errs.Wrapped{Msg: "key cannot be rotated", Err: err}
+	}
 
 	packages, _, err := b.keyGenerator.Generate(genConfig)
 	if err != nil {
 		return &errs.Wrapped{Msg: "key generation failed", Err: err}
 	}
 
+	// A custom generator may return fewer packages than participants
+	if err := checkParticipantID(metadata.ParticipantID, len(packages)); err != nil {
+		return &errs.Wrapped{Msg: "key generation returned no package for this participant", Err: err}
+	}
 	pkg := packages[metadata.ParticipantID-1]
 
 	// Update metadata timestamp
@@ -430,8 +449,8 @@ func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes
 		SecretBackendType: b.config.SecretBackend.Type(),
 	}
 
-	// Store new key package
-	if err := b.keystore.StoreKeyPackage(ctx, keyID, pkg, newMetadata); err != nil {
+	// Replace the stored key only now that the new one is ready
+	if err := b.keystore.replaceKeyPackage(ctx, keyID, pkg, newMetadata); err != nil {
 		return &errs.Wrapped{Msg: "failed to store rotated key", Err: err}
 	}
 
@@ -463,7 +482,9 @@ func (b *FrostBackend) PublicKeyPackage(ctx context.Context, attrs *types.KeyAtt
 // the key and attrs.TenantID the tenant that owns it, so an import can only
 // ever write inside its own tenant; attrs.FrostAttributes, when set,
 // contributes the participant names. The threshold, participant count,
-// participant ID and ciphersuite are taken from pkg itself.
+// participant ID and ciphersuite are taken from pkg itself; a participant ID
+// outside 1..MaxSigners is refused with ErrInvalidParticipant before anything
+// is stored.
 func (b *FrostBackend) ImportKeyPackage(ctx context.Context, attrs *types.KeyAttributes, pkg *KeyPackage) error {
 	b.mu.RLock()
 	if b.closed {
@@ -478,6 +499,9 @@ func (b *FrostBackend) ImportKeyPackage(ctx context.Context, attrs *types.KeyAtt
 	}
 	if pkg == nil || pkg.SecretShare == nil {
 		return ErrInvalidAttributes
+	}
+	if err := checkParticipantID(pkg.ParticipantID, int(pkg.MaxSigners)); err != nil {
+		return err
 	}
 
 	var participants []string
