@@ -102,10 +102,10 @@ name.
 |---|---|---|---|
 | `cert request <name>` | spec name | — | Request a new certificate for the spec |
 | `cert list` | — | `--account <name>` (filter) | List certificates |
-| `cert show <name>` | spec name | — | Certificate detail |
+| `cert show <name>` | spec name | — | Certificate detail, also of one an earlier command issued |
 | `cert renew <name>` | spec name | — | Renew |
 | `cert revoke <name>` | spec name | `--reason <int>` (default `0`) | Revoke — `0` unspecified, `1` keyCompromise, `4` superseded |
-| `cert deploy <name>` | spec name | — | Deploy the issued certificate per the spec |
+| `cert deploy <name>` | spec name | — | Deploy the issued certificate per the spec. Fails while the key is not kept, see below |
 
 ```
 trusted-acme-client cert request web-prod
@@ -114,6 +114,28 @@ trusted-acme-client cert renew web-prod
 trusted-acme-client cert revoke web-prod --reason 1
 trusted-acme-client cert deploy web-prod
 ```
+
+**What is kept between commands.** `cert request` and `cert renew` write one
+record for each spec to the store the `storage` block names: the certificate,
+its chain, the account, and when it was issued and deployed. `cert show`, the
+REST API and the renewal service read that record, so they see what another
+command issued. A renewal replaces it. The record outlives its spec: `cert
+show` still shows the certificate of a spec that was removed from the
+configuration.
+
+**The private key is not kept.** It ends with the command that requested the
+certificate. Give the spec a `deploy` section, and `cert request` and `cert
+renew` write the certificate and its key to the configured paths before they
+end. Without one, both commands say that the key was not kept. A later `cert
+deploy` fails with `ErrDeployFailed` and writes nothing.
+
+| Case | Result |
+|---|---|
+| The spec has no issued certificate | `cert show` prints the spec as `not yet issued` |
+| The state cannot be read | `cert show` fails. The renewal service reports the error and orders nothing. `GET /api/v1/certificates/{name}` answers 500 |
+| `key.store` is not `software` or `file` | `cert request` and `cert renew` fail before an order is made. An empty value is refused too |
+| The state cannot be read before the order | `cert request` and `cert renew` fail before an order is made |
+| The certificate was issued but could not be recorded | The command fails, and the error gives the certificate's serial number in hexadecimal |
 
 ## `trusted-acme-client device`
 
