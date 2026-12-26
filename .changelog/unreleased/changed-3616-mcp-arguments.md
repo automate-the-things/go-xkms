@@ -1,0 +1,1 @@
+- **Derived MCP tools refuse arguments they used to take (#3616):** this breaks existing MCP clients. An explicit `null` argument is refused as invalid, so leave the argument out instead. A 64-bit integer is taken only as a base-10 string, `"42"` and not `42`, also inside nested messages. Change the clients before the upgrade.
