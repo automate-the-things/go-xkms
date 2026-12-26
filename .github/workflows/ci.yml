@@ -4,6 +4,13 @@
 # request or of a push to main asks for that label beside its pool label, so
 # it cannot take a merge queue runner. Unset changes nothing; a merge_group
 # run never takes it. testdata/runner-select-tests.py parts P and H.
+# CI_QUEUE_RUNNER_LABEL (ci-template v1.89.0, taken ahead of the full catch-up):
+# with it set, a merge_group run under `balanced` takes the merge queue runners
+# first and goes hosted only as overflow: when a job that asks for the label
+# waited past OW and longer than the oldest queued hosted job. lint and image
+# follow that pick in merge_group; preflight, gitleaks and queue-sweep take a
+# queue runner when the label is `merge-queue`, with no hosted overflow. Unset,
+# or any other event, changes nothing. runner-select-tests.py part M.
 # v1.87.0 (owner order 2026-12-26): a push to main whose diff from the
 # previous main commit (github.event.before) is documentation only, by
 # DOCS_ONLY_PATTERN and the same file list a pull request uses, runs only the
@@ -919,7 +926,9 @@ jobs:
     # v1.76 (Tenant Agent order 17:34Z, item 412): ubuntu-latest on every
     # event. The v1.65/v1.66 CI_RUNNER_POOL=balanced placement and the
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
-    runs-on: ubuntu-latest   # v1.76
+    # v1.89.0: a merge_group run with CI_QUEUE_RUNNER_LABEL `merge-queue` starts
+    # on a merge queue unit; every job of the group waits for this one.
+    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
@@ -1519,12 +1528,14 @@ jobs:
           # queued bigdisk and bigdisk-docker job has waited (0 for none,
           # v1.62). A job of this run is not counted.
           # v1.79: HW, the seconds the oldest queued hosted job has waited.
-          read -r H S1 S2 HQ SQ W1 W2 HW < <(jq -rs --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
+          # v1.89.0: QW, the same for a job that asks for the queue label.
+          read -r H S1 S2 HQ SQ W1 W2 HW QW < <(jq -rs --arg ql "$QEXTRA" --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
                    | {q: (.status == "queued"),
                       w: ((try (.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) catch $now) as $c
                           | if $now > $c then ($now - $c | floor) else 0 end),
+                      m: ($ql != "" and ($l | any(. == "self-hosted")) and ($l | any(. == $ql))),
                       p: (if ($l | any(. == "self-hosted")) then
                             (if ($l | any(. == "bigdisk-docker")) then "s2"
                              elif ($l | any(. == "bigdisk")) then "s1" else "x" end)
@@ -1535,9 +1546,10 @@ jobs:
                n((.p == "s1" or .p == "s2") and .q),
                ([$j[] | select(.p == "s1" and .q) | .w] | max // 0),
                ([$j[] | select(.p == "s2" and .q) | .w] | max // 0),
-               ([$j[] | select(.p == "h" and .q) | .w] | max // 0)]
+               ([$j[] | select(.p == "h" and .q) | .w] | max // 0),
+               ([$j[] | select(.m and .q) | .w] | max // 0)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
-          [ -n "${HW:-}" ] || hosted "the job list could not be counted"
+          [ -n "${QW:-}" ] || hosted "the job list could not be counted"
           echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
           # v1.59: a short listing is a lower bound; still choose.
           [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
@@ -1551,7 +1563,18 @@ jobs:
           hback=0 sback=0
           [ "$HW" -gt "$OW" ] && [ "$hfull" = 1 ] && hback=1
           { [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1
-          if [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
+          # v1.89.0: a merge_group run with the queue label: the queue units
+          # first, whatever the counts of the other events' jobs say.
+          mqover=0
+          if [ "$EVENT" = merge_group ] && [ -n "$QEXTRA" ]; then
+            if [ "$QW" -gt "$OW" ] && [ "$HW" -lt "$QW" ]; then
+              mqover=1
+              why="merge queue overflow (v1.89.0): the oldest queued job that asks for $QEXTRA waited ${QW}s, past ${OW}s, and the oldest queued hosted job ${HW}s"
+            else
+              pick=self
+              why="merge queue units first (v1.89.0): the oldest queued job that asks for $QEXTRA waited ${QW}s (overflow past ${OW}s when hosted waits less), the oldest queued hosted job ${HW}s"
+            fi
+          elif [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
             why="two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past ${OW}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and no hosted job waits past it (oldest ${HW}s; hosted $H, CI_HOSTED_SHARE $HS)"
           elif [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ] && [ "$sfull" = 0 ]; then
             # v1.86.1 (owner order 12-11): overflow both ways. A hosted
@@ -1573,6 +1596,12 @@ jobs:
           if [ "$pick" = self ]; then
             echo "::notice::runner selection: $why; this run's jobs run on the Dells (bigdisk, bigdisk-docker) (ci-template v1.54, ruling 1137)"
             emit "$(selfhosted bigdisk)" "$(selfhosted bigdisk-docker)" "$(selfhosted bigdisk-docker)"
+          elif [ "$mqover" = 1 ]; then
+            # CUSTOMIZE (go-xkms): the overflow moves every job but
+            # Integration, whose image build does not fit a hosted disk: it
+            # waits for a bigdisk-docker queue unit.
+            echo "::notice::runner selection: $why; this run's jobs take the GitHub-hosted default, ubuntu-latest, but Integration waits for a bigdisk-docker queue unit (ci-template v1.89.0)"
+            emit "$HOSTED" "$HOSTED" "$(selfhosted bigdisk-docker)"
           else
             echo "::notice::runner selection: $why; this run's jobs take the GitHub-hosted default, ubuntu-latest, but Integration keeps bigdisk-docker (Tenant order 2026-11-27 17:18Z) (ci-template v1.54, ruling 1137)"
             emit "$HOSTED" "$HOSTED" "$HOSTED"
@@ -2108,7 +2137,7 @@ jobs:
     # CUSTOMIZE (go-xkms): the consumers are the template's lint, image and
     # lint-gates and this repository's Go jobs below; no integration-image.
     if: ${{ github.server_url == 'https://github.com' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.toolchain_hit == 'false' && needs.preflight.outputs.docs_push != 'true' && !contains(needs.preflight.outputs.runner_docker, 'self-hosted') && !(contains(needs.preflight.outputs.mq_skip, ',lint,') && contains(needs.preflight.outputs.mq_skip, ',image,') && contains(needs.preflight.outputs.mq_skip, ',lint-gates,') && contains(needs.preflight.outputs.mq_skip, ',coverage,') && contains(needs.preflight.outputs.mq_skip, ',coverage-total,') && contains(needs.preflight.outputs.mq_skip, ',static-analysis,') && contains(needs.preflight.outputs.mq_skip, ',build,') && contains(needs.preflight.outputs.mq_skip, ',nested-module-build,') && contains(needs.preflight.outputs.mq_skip, ',nested-module-test,') && contains(needs.preflight.outputs.mq_skip, ',build-raft,') && contains(needs.preflight.outputs.mq_skip, ',hsm-device,')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-latest   # hosted in merge_group too: skipped on a pool pick (if: above), it builds only the artifact hosted jobs download
     timeout-minutes: 60       # CUSTOMIZE: ceil(1.5 x a cold toolchain build's p95)
     permissions:
       contents: read
@@ -2181,7 +2210,8 @@ jobs:
   # where the image job ran them in one 240-minute job that held one runner
   # for the whole run although only coverage needs the 24 GB container
   # (#2063). lint and image (image-build before v1.86.0) are hosted on
-  # github.com; coverage keeps the v1.48 runner_docker routing and, since
+  # github.com except in merge_group, where they too take runner_docker;
+  # coverage keeps the v1.48 runner_docker routing and, since
   # v1.86.0, starts beside image rather than after it (no data dependency).
   # Pinned by internal/buildgates/ci_sched_devcontainer_test.go.
   lint:
@@ -2196,9 +2226,11 @@ jobs:
       matrix:
         part: [lint-1, lint-2, checks]
     # <<< CUSTOMIZE
-    # Hosted on github.com: lint needs no 24 GB container, so it never
-    # takes a self-hosted runner, a fork's pull request included.
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+    # Hosted on github.com on every event but merge_group: lint needs no
+    # 24 GB container, so a pull request, a fork's included, never takes a
+    # self-hosted runner. A merge_group run (this repository's own ref) takes
+    # preflight's runner_docker: a merge queue unit first, hosted as overflow.
+    runs-on: ${{ github.server_url == 'https://github.com' && (github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest') || 'bigdisk' }}
     needs: [preflight, toolchain] # v1.24 (CA m749, m751 (a)); v1.29.3; v1.34; v1.85.0
     # v1.29.3: on a schedule run, only on the schedule guard's `run`.
     # v1.30: only on the guard's `run` (not `refused`, not `proven`). It is
@@ -2574,9 +2606,10 @@ jobs:
 
   image:
     name: Devcontainer build [build tags, make build]
-    # Hosted on github.com, as lint (#2261). The template's image job; its
-    # key was image-build before ci-template v1.86.0, its name is unchanged.
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+    # Routed as lint: hosted on github.com (#2261), and preflight's
+    # runner_docker in merge_group. The template's image job; its key was
+    # image-build before ci-template v1.86.0, its name is unchanged.
+    runs-on: ${{ github.server_url == 'https://github.com' && (github.event_name == 'merge_group' && fromJSON(needs.preflight.outputs.runner_docker) || 'ubuntu-latest') || 'bigdisk' }}
     needs: [preflight, toolchain] # v1.85.0
     # The guard's `run`, and not on a docs-only PR (a `code` job in CI Gate).
     # v1.80: a merge_group run skips it when a green PR run of the same tree proved it.
@@ -3348,7 +3381,7 @@ jobs:
   # (COVERAGE_LANE_PROFILES=given): coverage-total runs no test.
   coverage-total:
     name: Devcontainer coverage total [merge, threshold]
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}   # hosted in merge_group too: downloads the shard profiles as artifacts, which a pool job may not
     # #2690: no image-build: this job reads no output or artifact of it (only
     # the coverage-shard-* artifacts), and coverage, which it needs, still
     # skips after a failed build.
@@ -6420,7 +6453,7 @@ jobs:
   # did, so neither step group runs on fewer events.
   hsm-device:
     name: HSM device node (linux/arm64) and Enclave Provider TPM Tests (swtpm)
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}   # hosted in merge_group too: apt-get installs the arm64 toolchain; go and make run without the pool's module integrity check
     if: ${{ !cancelled() && needs.preflight.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.toolchain.result) && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_push != 'true' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && !contains(needs.preflight.outputs.mq_skip, ',hsm-device,') }}
     needs: [preflight, toolchain]
     permissions:
@@ -6648,13 +6681,13 @@ jobs:
   # a mismatch fails the job. Any finding fails it, with the secret redacted
   # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
   # root are read; a change to either is reviewed like code. Hosted on
-  # github.com, `batch` off it, with a read-only token and no credentials
+  # github.com (a merge queue unit in merge_group, v1.89.0), `batch` off it, with a read-only token and no credentials
   # persisted. CI Gate checks it as `diff`: required on pull_request and
   # merge_group, skipped on every other event.
   gitleaks:
     name: Gitleaks [pull request diff]
     needs: [preflight]
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.80: hosted, as template-harness
+    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.89.0: a queue unit in merge_group; v1.80: else hosted
     if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',gitleaks,') }}
     timeout-minutes: 10
     permissions:
@@ -6936,7 +6969,7 @@ jobs:
   # nothing out and runs no repository code. Not in CI Gate's needs.
   queue-sweep:
     name: Queue sweep [merge_group, v1.86.0]
-    runs-on: ubuntu-latest   # v1.86.0: hosted, API calls only
+    runs-on: ${{ github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('["self-hosted","linux","x64","bigdisk","merge-queue"]') || 'ubuntu-latest' }}   # v1.89.0: a queue unit; API calls only
     if: ${{ github.event_name == 'merge_group' && github.server_url == 'https://github.com' }}
     timeout-minutes: 5
     permissions:
