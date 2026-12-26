@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -173,6 +175,34 @@ func TestOIDCCredentialREST_MapsErrors(t *testing.T) {
 			assert.Equal(t, tt.status, w.Code, w.Body.String())
 		})
 	}
+}
+
+// oidcTenantDirectory is a tenant directory holding the one tenant "shared",
+// which keeps its data on the system barrier.
+type oidcTenantDirectory struct {
+	qrdbsdk.ServiceTenantServicer
+}
+
+func (oidcTenantDirectory) GetTenant(_ context.Context, tenantID string) (*qrdbsdk.ServiceTenantInfo, error) {
+	if tenantID != "shared" {
+		return nil, qrdbsdk.ErrTenantMissing
+	}
+	return &qrdbsdk.ServiceTenantInfo{ID: tenantID, IsolationType: qrdbsdk.TenantIsolationPrefix, Status: qrdbsdk.TenantStatusActive}, nil
+}
+
+// TestOIDCCredentialREST_TenantWithoutABarrier proves a tenant that exists
+// without a barrier of its own is a conflict that names it, and a tenant the
+// directory does not hold is not found.
+func TestOIDCCredentialREST_TenantWithoutABarrier(t *testing.T) {
+	f := newOIDCCredentialRESTFixture(t)
+	f.svc.SetTenantService(oidcTenantDirectory{})
+
+	w := f.serve("shared", "alice", http.MethodGet, "/api/v1/oidc/credentials/tenant/ci", "")
+	assert.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "shared")
+
+	w = f.serve("ghost", "alice", http.MethodGet, "/api/v1/oidc/credentials/tenant/ci", "")
+	assert.Equal(t, http.StatusNotFound, w.Code, w.Body.String())
 }
 
 // TestOIDCCredentialREST_WithoutTheService proves every route answers 503
