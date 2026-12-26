@@ -68,7 +68,7 @@ USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
 parameter (`pkg/api/rest/wire/signing_key.go:16`–`:30`). The gRPC methods
 are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1020`–`:1047`. MCP routes them in
-`pkg/api/mcp/server.go:556`–`:561`. The TypeScript SDK serves them as
+`pkg/api/mcp/server.go:562`–`:567`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
 Fields (JSON): a binding is `repository`, `key_id`, `backend` (omitted when
@@ -90,7 +90,7 @@ The classes come from `apierrors.SigningKeySentinelClasses`
 
 The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
 are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
-`pkg/api/rest/routes.go:518-530`, handled in
+`pkg/api/rest/routes.go:517-529`, handled in
 `pkg/api/rest/handlers_attestation_appraisal.go:73-128` and called through
 `pkg/api/rest/wire/attestation_appraisal.go:53-132`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
@@ -98,7 +98,7 @@ are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transpor
 with the leader redirect before any other error.
 QUIC rides the same REST wire client
 (`pkg/api/transport/quic/transport_attestation_appraisal.go:26-32`). MCP
-routes the tools in `pkg/api/mcp/server.go:572-579`, handles them in
+routes the tools in `pkg/api/mcp/server.go:571-578`, handles them in
 `pkg/api/mcp/handlers_attestation_appraisal.go:36-113` and calls them from
 `pkg/api/transport/mcp/transport_attestation_appraisal.go:32-110`.
 

@@ -1577,22 +1577,6 @@ type IsRevokedResponse struct {
 
 // TCG CA Operations
 
-// IssueEKCertificateRequest contains parameters for issuing an EK certificate.
-type IssueEKCertificateRequest struct {
-	CommonName   string `json:"common_name"`
-	Organization string `json:"organization,omitempty"`
-	EKPublicKey  []byte `json:"ek_public_key"` // DER-encoded public key
-	// TenantID optionally scopes this operation to a specific tenant.
-	TenantID string `json:"tenant_id,omitempty"`
-}
-
-// IssueEKCertificateResponse contains the issued EK certificate.
-type IssueEKCertificateResponse struct {
-	CertificateDER []byte `json:"certificate_der"`
-	CertificatePEM []byte `json:"certificate_pem"`
-	SerialNumber   string `json:"serial_number"`
-}
-
 // IssueAKCertificateRequest contains parameters for issuing an AK certificate.
 type IssueAKCertificateRequest struct {
 	CommonName   string `json:"common_name"`

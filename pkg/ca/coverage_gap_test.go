@@ -1334,29 +1334,8 @@ func TestVerifyOCSPResponse_InvalidBytes(t *testing.T) {
 }
 
 // =============================================================================
-// service_adapter.go — IssueEKCertificateRaw / IssueAKCertificateRaw (0%)
+// service_adapter.go — IssueAKCertificateRaw
 // =============================================================================
-
-func TestIssueEKCertificateRaw_InvalidDER(t *testing.T) {
-	ca := setupTestCA(t)
-	_, err := ca.IssueEKCertificateRaw(context.Background(), "ek-raw", "Test Org", []byte("garbage"), testTenant)
-	assert.Error(t, err)
-}
-
-// TestIssueEKCertificateRaw_RSARefusedWithoutTPMIdentity: the raw API names
-// no TPM, so even a valid RSA EK is refused (TCG EK Credential Profile v2.6
-// §3.2.9).
-func TestIssueEKCertificateRaw_RSARefusedWithoutTPMIdentity(t *testing.T) {
-	ca := setupTestCAWithEndorsement(t)
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	require.NoError(t, err)
-
-	certDER, err := ca.IssueEKCertificateRaw(context.Background(), "ek-raw-ok", "Test Org", pubDER, testTenant)
-	require.ErrorIs(t, err, ErrTCGEKActivationRequired)
-	assert.Empty(t, certDER)
-}
 
 // IssueAKCertificateRaw is refused (go-xkms#2859, owner ruling 2026 #3013):
 // it answers ErrTCGAKResidencyRequired whatever the key.

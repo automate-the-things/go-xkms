@@ -1778,28 +1778,6 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 
 // TCG CA Operations
 
-// IssueEKCertificate issues an Endorsement Key certificate.
-func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	if !t.connected {
-		return nil, ErrNotConnected
-	}
-
-	resp, err := t.client.IssueEKCertificate(ctx, &pb.IssueEKCertificateRequest{
-		CommonName:   req.CommonName,
-		Organization: req.Organization,
-		EkPublicKey:  req.EKPublicKey,
-	})
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "issue EK certificate failed", Err: err}
-	}
-
-	return &transport.IssueEKCertificateResponse{
-		CertificateDER: resp.GetCertificateDer(),
-		CertificatePEM: resp.GetCertificatePem(),
-		SerialNumber:   resp.GetSerialNumber(),
-	}, nil
-}
-
 // IssueAKCertificate issues an Attestation Key certificate.
 func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	if !t.connected {

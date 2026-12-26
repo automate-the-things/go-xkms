@@ -17,7 +17,8 @@ the backend or strategy:
 | manage the TPM-backed PIN | `xkmsctl pin …` | [`../pin-management/cli.md`](../pin-management/cli.md) |
 | store PIV certificates in NV | `xkmsctl piv …` (server configured `tpm2`) | [`../piv-smartcard/cli.md`](../piv-smartcard/cli.md) |
 | enroll a device by its TPM | `trusted-acme-client device enroll` | [`../acme-issuance/cli.md`](../acme-issuance/cli.md) |
-| issue EK/AK certificates | the `ca tcg` API surface | [`../certificate-authority/api.md`](../certificate-authority/api.md) |
+| issue an EK certificate | the ACME challenge `endorse-01`; no `ca tcg` call issues one | [`../acme-issuance/cli.md`](../acme-issuance/cli.md) |
+| issue the IAK, IDevID and LAK certificates | the `ca tcg` API surface; there is no standalone AK certificate | [`../certificate-authority/api.md`](../certificate-authority/api.md) |
 
 The desktop companion does have a group — `xkey tpm` — covering PCR policies
 and TPM state from the client side. See the xkey documentation.

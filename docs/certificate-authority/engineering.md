@@ -521,7 +521,8 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:182`, `:262`, `:465`, `:498`)
     take `CertificateRequest.TenantID`;
   - the xkms servicers pass the authenticated caller's tenant (`callerTenant`,
-    `pkg/xkms/servicer_ca_tcg.go:55`, `:86`, `:117`, `pkg/xkms/servicer_piv.go:127`,
+    `pkg/xkms/servicer_ca_tcg.go:96`, `:127`, `:159`, `:202`,
+    `pkg/xkms/servicer_piv.go:135`,
     and `SignCSR`'s `SignCSRWithSPIFFE` call in `pkg/xkms/servicer_ca.go`);
   - the init ceremony passes go-qrdb's `SignCSROptions.TenantID`
     (`pkg/init/ca_adapter.go:93`) or the system tenant (`:126`), first-boot
@@ -757,8 +758,8 @@ same auxiliary-wiring pattern `SetSSHClient` already used. Before this fix,
 `SetCA`/`SetCABundler` were package-level functions writing a single
 process-wide global that no production composition root ever called, so
 every CA RPC (`GetCACertificate`, `SignCSR`, `IssueCertificate`,
-`RevokeCertificate`, `GenerateCRL`, `IsRevoked`, and the TCG EK/AK/enroll
-variants) answered `codes.Unavailable` over `unix://`, `grpc://` and
+`RevokeCertificate`, `GenerateCRL`, `IsRevoked`, and the TCG CSR and
+enrollment calls) answered `codes.Unavailable` over `unix://`, `grpc://` and
 `grpcs://` regardless of whether a CA was configured. REST was unaffected —
 `pkg/api/rest`'s `Config.CA` was always per-`Server`.
 

@@ -97,11 +97,11 @@ The route helpers prepend `/api/v1` (`routes.go:167`).
 | POST | `/ca/sign-csr`, `/ca/issue`, `/ca/revoke`, `/ca/crl` |
 | GET | `/ca/offline/requests` |
 | POST | `/ca/offline/import` |
-| POST | `/ca/tcg/ek`, `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
+| POST | `/ca/tcg/sign-csr`, `/ca/tcg/enroll`, `/ca/tcg/enroll/complete`, `/ca/tcg/lak` |
 
-The standalone AK certificate route is disabled (`routes.go:375`). Without a
+The standalone AK certificate route is disabled (`routes.go:374`). Without a
 configured CA, `/ca/bundle` falls back to the generic bundle handler
-(`routes.go:363`, `:380`).
+(`routes.go:363`, `:379`).
 
 ### `/api/v1` — PIN, PIV, bootstrap, credentials
 
@@ -269,7 +269,7 @@ Regenerate the stubs with `make proto`.
 | Sealing | `Seal`, `Unseal`, `CanSeal` |
 | FROST | `FrostGenerateKey`, `FrostImportKey`, `FrostListKeys`, `FrostGetKey`, `FrostDeleteKey`, `FrostGenerateNonces`, `FrostSignRound`, `FrostAggregate`, `FrostVerify` |
 | CA | `GetCABundle`, `GetCACertificate`, `SignCSR`, `IssueCertificate`, `RevokeCertificate`, `GenerateCRL`, `IsRevoked`, `OfflineSigningRequests`, `ImportIssuedCA` |
-| TCG CA | `IssueEKCertificate`, `IssueAKCertificate` (disabled), `SignTCGCSR`, `EnrollDevice`, `CompleteDeviceEnrollment`, `IssueLAKCertificate` |
+| TCG CA | `IssueAKCertificate` (disabled), `SignTCGCSR`, `EnrollDevice`, `CompleteDeviceEnrollment`, `IssueLAKCertificate` |
 | Bootstrap | `BootstrapListenerKeys` |
 | Credentials | `GetCredentialStrategy` |
 | PIN | `SetSOPIN`, `SetUserPIN`, `ChangeSOPIN`, `ChangeUserPIN`, `VerifySOPIN`, `VerifyUserPIN`, `GetLockoutStatus`, `ResetLockout` |
@@ -335,7 +335,7 @@ also declares each method's permission:
 | Certificates | `xkms.saveCert`, `xkms.getCert`, `xkms.deleteCert`, `xkms.listCerts`, `xkms.certExists`, `xkms.saveCertChain`, `xkms.getCertChain`, `xkms.getTLSCertificate` |
 | Sealing | `xkms.seal`, `xkms.unseal`, `xkms.canSeal` |
 | PIV | `xkms.listPIVSlots`, `xkms.getPIVCertificate`, `xkms.storePIVCertificate`, `xkms.deletePIVCertificate`, `xkms.generatePIVKey`, `xkms.importPIVCertificate`, `xkms.exportPIVCertificate`, `xkms.generatePIVCSR` |
-| CA | `xkms.ca.bundle`, `xkms.ca.certificate`, `xkms.ca.sign-csr`, `xkms.ca.issue`, `xkms.ca.revoke`, `xkms.ca.crl`, `xkms.ca.is-revoked`, `xkms.ca.offline-requests`, `xkms.ca.offline-import`, `xkms.ca.tcg.issue-ek`, `xkms.ca.tcg.sign-csr`, `xkms.ca.tcg.enroll`, `xkms.ca.tcg.enroll-complete`, `xkms.ca.tcg.issue-lak` |
+| CA | `xkms.ca.bundle`, `xkms.ca.certificate`, `xkms.ca.sign-csr`, `xkms.ca.issue`, `xkms.ca.revoke`, `xkms.ca.crl`, `xkms.ca.is-revoked`, `xkms.ca.offline-requests`, `xkms.ca.offline-import`, `xkms.ca.tcg.sign-csr`, `xkms.ca.tcg.enroll`, `xkms.ca.tcg.enroll-complete`, `xkms.ca.tcg.issue-lak` |
 | Bootstrap | `bootstrap.showKeys` |
 | PIN | `xkms.setSOPIN`, `xkms.setUserPIN`, `xkms.changeSOPIN`, `xkms.changeUserPIN`, `xkms.verifySOPIN`, `xkms.verifyUserPIN`, `xkms.getLockoutStatus`, `xkms.resetLockout` |
 | Tenants | `xkms.createTenant`, `xkms.getTenant`, `xkms.listTenants`, `xkms.deleteTenant`, `xkms.updateTenantEntitlements`, `xkms.updateTenantQuotas`, `xkms.getTenantTPMMode`, `xkms.setTenantTPMMode`, `xkms.tenantVTPMStatus`, `xkms.tenantVTPMStart`, `xkms.tenantVTPMStop` |

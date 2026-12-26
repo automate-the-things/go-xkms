@@ -115,7 +115,7 @@ because they are the trust chain:
 
 1. **`POST /api/v1/attest`** (`AttestKey`, `xkms.attestKey`) — evidence that a
    key was generated inside this TPM.
-2. **`POST /api/v1/ca/tcg/{ek,ak,sign-csr,enroll}`** — the CA verifying a TCG
+2. **`POST /api/v1/ca/tcg/{sign-csr,enroll}`** — the CA verifying a TCG
    CSR carrying an IDevID and issuing against it. `VerifyTCG_CSR_IDevIDBytes`
    returns `(blob, secret, plain)`; the blob is a `TPM2_MakeCredential` payload
    only the real TPM can activate.

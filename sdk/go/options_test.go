@@ -258,10 +258,6 @@ func (m *mockService) IsRevoked(ctx context.Context, req *IsRevokedRequest) (*Is
 	return nil, nil
 }
 
-func (m *mockService) IssueEKCertificate(ctx context.Context, req *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error) {
-	return nil, nil
-}
-
 func (m *mockService) IssueAKCertificate(ctx context.Context, req *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error) {
 	return nil, nil
 }

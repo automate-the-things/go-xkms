@@ -580,6 +580,11 @@ var (
 	// only through device enrollment, which proves the key is TPM-resident
 	// (owner ruling 2026, #3013).
 	ErrAKProfileRefused = errors.New("ca: attestation key profiles are issued only through device enrollment")
+	// ErrEKProfileRefused is returned when generic issuance names the tcg-ek
+	// profile, by its name or by a registry key resolving to it: no generic
+	// path takes the credential activation an EK certificate needs (TCG EK
+	// Credential Profile v2.6 §2.2), so the refusal is permanent (#2876).
+	ErrEKProfileRefused = errors.New("ca: the endorsement key profile is not issued through generic issuance; use ACME endorse-01")
 	// ErrPublisherProfileRefused is returned when issuance names the
 	// publisher profile, by its name or by a registry key resolving to it: a
 	// publisher certificate is issued only for a DNS name a validated ACME

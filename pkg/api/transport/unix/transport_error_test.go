@@ -201,9 +201,6 @@ func (s *errServer) GenerateCRL(context.Context, *pb.GenerateCRLRequest) (*pb.Ge
 func (s *errServer) IsRevoked(context.Context, *pb.IsRevokedRequest) (*pb.IsRevokedResponse, error) {
 	return nil, status.Error(codes.Internal, "fail")
 }
-func (s *errServer) IssueEKCertificate(context.Context, *pb.IssueEKCertificateRequest) (*pb.IssueEKCertificateResponse, error) {
-	return nil, status.Error(codes.Internal, "fail")
-}
 func (s *errServer) IssueAKCertificate(context.Context, *pb.IssueAKCertificateRequest) (*pb.IssueAKCertificateResponse, error) {
 	return nil, status.Error(codes.Internal, "fail")
 }
@@ -671,13 +668,6 @@ func TestAttestKey_ServerErr(t *testing.T) {
 	tr, cleanup := newErrTransport(t)
 	defer cleanup()
 	_, err := tr.AttestKey(context.Background(), &transport.AttestKeyRequest{})
-	require.Error(t, err)
-}
-
-func TestIssueEKCertificate_ServerErr(t *testing.T) {
-	tr, cleanup := newErrTransport(t)
-	defer cleanup()
-	_, err := tr.IssueEKCertificate(context.Background(), &transport.IssueEKCertificateRequest{})
 	require.Error(t, err)
 }
 

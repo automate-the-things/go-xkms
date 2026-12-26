@@ -321,10 +321,6 @@ func (s *mockKeystoreServer) IsRevoked(_ context.Context, _ *pb.IsRevokedRequest
 	return &pb.IsRevokedResponse{Revoked: false}, nil
 }
 
-func (s *mockKeystoreServer) IssueEKCertificate(_ context.Context, _ *pb.IssueEKCertificateRequest) (*pb.IssueEKCertificateResponse, error) {
-	return &pb.IssueEKCertificateResponse{CertificatePem: []byte("-----BEGIN CERTIFICATE-----\nek\n-----END CERTIFICATE-----"), SerialNumber: "EK1234"}, nil
-}
-
 func (s *mockKeystoreServer) IssueAKCertificate(_ context.Context, _ *pb.IssueAKCertificateRequest) (*pb.IssueAKCertificateResponse, error) {
 	return &pb.IssueAKCertificateResponse{CertificatePem: []byte("-----BEGIN CERTIFICATE-----\nak\n-----END CERTIFICATE-----"), SerialNumber: "AK1234"}, nil
 }

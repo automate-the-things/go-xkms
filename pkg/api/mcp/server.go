@@ -398,7 +398,6 @@ var rpcMethods = map[string]rpcMethod{
 	"xkms.ca.is-revoked":       handlePermission(qrdbsdk.PermissionCertsRead, (*Server).handleIsRevoked),
 
 	// TCG certificate authority -- pkg/api/grpc/service_ca_tcg.go.
-	"xkms.ca.tcg.issue-ek": handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueEKCertificate),
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// "xkms.ca.tcg.issue-ak":        handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleIssueAKCertificate),
 	"xkms.ca.tcg.sign-csr":        handlePermission(qrdbsdk.PermissionCertsIssue, (*Server).handleSignTCGCSR),

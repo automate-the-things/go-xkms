@@ -476,11 +476,6 @@ func (m *mockBackendsClient) IsRevoked(ctx context.Context, req *transport.IsRev
 	return nil, nil
 }
 
-// TCG CA operations stub implementations
-func (m *mockBackendsClient) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	return nil, nil
-}
-
 func (m *mockBackendsClient) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, nil
 }

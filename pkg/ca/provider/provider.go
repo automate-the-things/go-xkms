@@ -145,9 +145,9 @@ type CA interface {
 type TCGCA interface {
 	CA
 
-	// IssueEKCertificateRaw issues an Endorsement Key certificate.
-	// ekPubDER is DER-encoded public key bytes.
-	IssueEKCertificateRaw(ctx context.Context, commonName, organization string, ekPubDER []byte, tenantID string) (certDER []byte, err error)
+	// No EK issuance: the API servicer never issues an EK certificate
+	// (go-xkms#2876). EK certificates come only from ACME endorse-01 and the
+	// platform's in-process CA.IssueEKCertificate path.
 
 	// IssueAKCertificateRaw is the direct AK certificate route. It refuses
 	// with ca.ErrTCGAKResidencyRequired and signs nothing: a DER public key

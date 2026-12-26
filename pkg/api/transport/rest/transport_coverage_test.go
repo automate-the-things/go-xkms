@@ -209,8 +209,6 @@ func newFullMockServer(t *testing.T) *httptest.Server {
 			json.NewEncoder(w).Encode(map[string]bool{"revoked": false})
 
 		// --- TCG CA ---
-		case path == "/api/v1/ca/tcg/ek":
-			json.NewEncoder(w).Encode(map[string]string{"certificate_pem": "ZWs="})
 		case path == "/api/v1/ca/tcg/ak":
 			json.NewEncoder(w).Encode(map[string]string{"certificate_pem": "YWs="})
 		case path == "/api/v1/ca/tcg/sign-csr":
@@ -871,17 +869,6 @@ func TestIsRevoked_Connected(t *testing.T) {
 }
 
 // --- TCG CA ---
-
-func TestIssueEKCertificate_Connected(t *testing.T) {
-	srv := newFullMockServer(t)
-	defer srv.Close()
-	tr := connectFullMock(t, srv)
-	defer tr.Close()
-
-	resp, err := tr.IssueEKCertificate(context.Background(), &transport.IssueEKCertificateRequest{})
-	require.NoError(t, err)
-	assert.NotNil(t, resp)
-}
 
 func TestIssueAKCertificate_Connected(t *testing.T) {
 	srv := newFullMockServer(t)

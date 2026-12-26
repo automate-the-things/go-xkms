@@ -203,33 +203,6 @@ func TestTLSConfigWithOptions_ServerMode_NoClientCert(t *testing.T) {
 }
 
 // =============================================================================
-// service_adapter.go — IssueEKCertificateRaw
-// =============================================================================
-
-// TestIssueEKCertificateRaw_RefusedWithoutTPMIdentity_B2: the raw API carries
-// no TPM manufacturer, model or firmware version, which TCG EK Credential
-// Profile v2.6 §3.2.9 requires in every EK certificate, so it is refused.
-func TestIssueEKCertificateRaw_RefusedWithoutTPMIdentity_B2(t *testing.T) {
-	// setupTestCAWithEndorsement provides a fully initialized CA with real
-	// config+keystore and the TPM endorsement intermediate EKs require.
-	ca := setupTestCAWithEndorsement(t)
-
-	ekKey := generateTestECDSAKey(t)
-	ekPubDER, err := x509.MarshalPKIXPublicKey(&ekKey.PublicKey)
-	require.NoError(t, err)
-
-	certDER, err := ca.IssueEKCertificateRaw(context.Background(), "test-ek-raw", "Test Org", ekPubDER, testTenant)
-	require.ErrorIs(t, err, ErrTCGEKActivationRequired)
-	assert.Empty(t, certDER)
-}
-
-func TestIssueEKCertificateRaw_InvalidDER_B2(t *testing.T) {
-	ca := createTestCAForTCG(t)
-	_, err := ca.IssueEKCertificateRaw(context.Background(), "test-ek", "Test Org", []byte("not-valid-der"), testTenant)
-	assert.Error(t, err)
-}
-
-// =============================================================================
 // service_adapter.go — IssueAKCertificateRaw refuses a bare public key
 // =============================================================================
 

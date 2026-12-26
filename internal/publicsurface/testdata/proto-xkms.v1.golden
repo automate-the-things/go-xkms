@@ -733,12 +733,6 @@ field xkms.v1.IssueCertificateResponse 1 certificate_pem json=certificatePem sin
 field xkms.v1.IssueCertificateResponse 2 chain_pem json=chainPem singular bytes
 field xkms.v1.IssueCertificateResponse 3 private_key_pem json=privateKeyPem singular bytes
 field xkms.v1.IssueCertificateResponse 4 serial_number json=serialNumber singular string
-field xkms.v1.IssueEKCertificateRequest 1 common_name json=commonName singular string
-field xkms.v1.IssueEKCertificateRequest 2 organization json=organization singular string
-field xkms.v1.IssueEKCertificateRequest 3 ek_public_key json=ekPublicKey singular bytes
-field xkms.v1.IssueEKCertificateResponse 1 certificate_der json=certificateDer singular bytes
-field xkms.v1.IssueEKCertificateResponse 2 certificate_pem json=certificatePem singular bytes
-field xkms.v1.IssueEKCertificateResponse 3 serial_number json=serialNumber singular string
 field xkms.v1.IssueLAKCertificateRequest 1 tpm_manufacturer json=tpmManufacturer singular string
 field xkms.v1.IssueLAKCertificateRequest 2 tpm_model json=tpmModel singular string
 field xkms.v1.IssueLAKCertificateRequest 3 tpm_firmware_version json=tpmFirmwareVersion singular string
@@ -1814,8 +1808,6 @@ message xkms.v1.IssueAKCertificateRequest
 message xkms.v1.IssueAKCertificateResponse
 message xkms.v1.IssueCertificateRequest
 message xkms.v1.IssueCertificateResponse
-message xkms.v1.IssueEKCertificateRequest
-message xkms.v1.IssueEKCertificateResponse
 message xkms.v1.IssueLAKCertificateRequest
 message xkms.v1.IssueLAKCertificateResponse
 message xkms.v1.KeyDeletionResponse
@@ -2214,7 +2206,6 @@ rpc xkms.v1.KeystoreService.ImportPIVCertificate(xkms.v1.StorePIVCertificateRequ
 rpc xkms.v1.KeystoreService.IsRevoked(xkms.v1.IsRevokedRequest) returns (xkms.v1.IsRevokedResponse)
 rpc xkms.v1.KeystoreService.IssueAKCertificate(xkms.v1.IssueAKCertificateRequest) returns (xkms.v1.IssueAKCertificateResponse)
 rpc xkms.v1.KeystoreService.IssueCertificate(xkms.v1.IssueCertificateRequest) returns (xkms.v1.IssueCertificateResponse)
-rpc xkms.v1.KeystoreService.IssueEKCertificate(xkms.v1.IssueEKCertificateRequest) returns (xkms.v1.IssueEKCertificateResponse)
 rpc xkms.v1.KeystoreService.IssueLAKCertificate(xkms.v1.IssueLAKCertificateRequest) returns (xkms.v1.IssueLAKCertificateResponse)
 rpc xkms.v1.KeystoreService.ListAttestationEndorsements(xkms.v1.ListAttestationEndorsementsRequest) returns (xkms.v1.ListAttestationEndorsementsResponse)
 rpc xkms.v1.KeystoreService.ListAttestationReferenceValues(xkms.v1.ListAttestationReferenceValuesRequest) returns (xkms.v1.ListAttestationReferenceValuesResponse)

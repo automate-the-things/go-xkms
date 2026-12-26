@@ -608,10 +608,13 @@ service KeystoreService {
 
   // ==================== TCG Certificate Operations ====================
 
-  // IssueEKCertificate issues an Endorsement Key certificate for a TPM.
-  rpc IssueEKCertificate(IssueEKCertificateRequest) returns (IssueEKCertificateResponse) {
-    option (qrdb.v1.permission) = "certs:issue";
-  }
+  // IssueEKCertificate was removed (go-xkms#2876): an EK
+  // certificate is never issued on certs:issue alone. EK issuance goes only
+  // through ACME endorse-01 and the platform's own in-process path. Removing
+  // the RPC is a deliberate breaking change under buf's RPC_NO_DELETE (FILE
+  // and PACKAGE categories) and wire-compatible under WIRE/WIRE_JSON: an old
+  // client calling /xkms.v1.KeystoreService/IssueEKCertificate gets Unimplemented.
+  // Do not reuse the name.
 
   // IssueAKCertificate issues an Attestation Key certificate for a TPM.
   rpc IssueAKCertificate(IssueAKCertificateRequest) returns (IssueAKCertificateResponse) {
@@ -3738,20 +3741,6 @@ message ImportIssuedCAResponse {
 }
 
 // ==================== TCG Certificate Messages ====================
-
-// IssueEKCertificateRequest requests issuance of an Endorsement Key certificate.
-message IssueEKCertificateRequest {
-  string common_name = 1;
-  string organization = 2;
-  bytes ek_public_key = 3;
-}
-
-// IssueEKCertificateResponse contains the issued EK certificate.
-message IssueEKCertificateResponse {
-  bytes certificate_der = 1;
-  bytes certificate_pem = 2;
-  string serial_number = 3;
-}
 
 // IssueAKCertificateRequest requests issuance of an Attestation Key certificate.
 message IssueAKCertificateRequest {

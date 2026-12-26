@@ -111,10 +111,12 @@ called `web-tls` without affecting each other. A key ID cannot contain `/`.
 ## Enrolling a device with a TPM
 
 For hardware whose identity is a TPM endorsement key, the flow is EK
-certificate → AK certificate → device enrollment, all under `ca tcg` on the
-API side. The evidence is stored with the CA and can be verified later. Details
-and the attestation semantics are in
-[`../tpm2/user.md`](../tpm2/user.md).
+certificate → device enrollment. The EK certificate comes from the TPM
+manufacturer or from the ACME challenge `endorse-01`; enrollment (`ca tcg
+enroll`, then `ca tcg enroll-complete`) issues the IAK and IDevID certificates.
+`ca tcg` issues no EK certificate and no standalone AK certificate. The evidence is
+stored with the CA and can be verified later. Details and the attestation
+semantics are in [`../tpm2/user.md`](../tpm2/user.md).
 
 Before any device can enroll an IAK/IDevID (`ca tcg enroll`), the CA needs at
 least one TPM-manufacturer trust anchor configured under

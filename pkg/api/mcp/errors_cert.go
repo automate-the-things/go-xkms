@@ -78,9 +78,11 @@ func mapCAError(err error) error {
 	// TCG device enrollment: certificates only after the activated
 	// secret matches; the direct TCG CSR route is refused.
 	// An AK certificate needs TPM residency proof (go-xkms#2859), and
-	// generic issuance refuses the AK profiles (owner ruling 2026, #3140).
+	// generic issuance refuses the AK profiles (owner ruling 2026, #3140)
+	// and the EK profile (go-xkms#2876).
 	if errors.Is(err, ca.ErrTCGActivationSecretMismatch) || errors.Is(err, ca.ErrTCGActivationRequired) ||
 		errors.Is(err, ca.ErrTCGAKResidencyRequired) || errors.Is(err, ca.ErrAKProfileRefused) ||
+		errors.Is(err, ca.ErrEKProfileRefused) ||
 		errors.Is(err, ca.ErrPublisherProfileRefused) {
 		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
 	}

@@ -126,7 +126,6 @@ const (
 	KeystoreService_IsRevoked_FullMethodName                        = "/xkms.v1.KeystoreService/IsRevoked"
 	KeystoreService_OfflineSigningRequests_FullMethodName           = "/xkms.v1.KeystoreService/OfflineSigningRequests"
 	KeystoreService_ImportIssuedCA_FullMethodName                   = "/xkms.v1.KeystoreService/ImportIssuedCA"
-	KeystoreService_IssueEKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueEKCertificate"
 	KeystoreService_IssueAKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueAKCertificate"
 	KeystoreService_SignTCGCSR_FullMethodName                       = "/xkms.v1.KeystoreService/SignTCGCSR"
 	KeystoreService_EnrollDevice_FullMethodName                     = "/xkms.v1.KeystoreService/EnrollDevice"
@@ -536,8 +535,6 @@ type KeystoreServiceClient interface {
 	OfflineSigningRequests(ctx context.Context, in *OfflineSigningRequestsRequest, opts ...grpc.CallOption) (*OfflineSigningRequestsResponse, error)
 	// ImportIssuedCA imports one CA certificate the offline root signed.
 	ImportIssuedCA(ctx context.Context, in *ImportIssuedCARequest, opts ...grpc.CallOption) (*ImportIssuedCAResponse, error)
-	// IssueEKCertificate issues an Endorsement Key certificate for a TPM.
-	IssueEKCertificate(ctx context.Context, in *IssueEKCertificateRequest, opts ...grpc.CallOption) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
 	IssueAKCertificate(ctx context.Context, in *IssueAKCertificateRequest, opts ...grpc.CallOption) (*IssueAKCertificateResponse, error)
 	// SignTCGCSR is refused: IAK and IDevID certificates are issued only after
@@ -1883,16 +1880,6 @@ func (c *keystoreServiceClient) ImportIssuedCA(ctx context.Context, in *ImportIs
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ImportIssuedCAResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_ImportIssuedCA_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *keystoreServiceClient) IssueEKCertificate(ctx context.Context, in *IssueEKCertificateRequest, opts ...grpc.CallOption) (*IssueEKCertificateResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(IssueEKCertificateResponse)
-	err := c.cc.Invoke(ctx, KeystoreService_IssueEKCertificate_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3530,8 +3517,6 @@ type KeystoreServiceServer interface {
 	OfflineSigningRequests(context.Context, *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error)
 	// ImportIssuedCA imports one CA certificate the offline root signed.
 	ImportIssuedCA(context.Context, *ImportIssuedCARequest) (*ImportIssuedCAResponse, error)
-	// IssueEKCertificate issues an Endorsement Key certificate for a TPM.
-	IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
 	IssueAKCertificate(context.Context, *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error)
 	// SignTCGCSR is refused: IAK and IDevID certificates are issued only after
@@ -4161,9 +4146,6 @@ func (UnimplementedKeystoreServiceServer) OfflineSigningRequests(context.Context
 }
 func (UnimplementedKeystoreServiceServer) ImportIssuedCA(context.Context, *ImportIssuedCARequest) (*ImportIssuedCAResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ImportIssuedCA not implemented")
-}
-func (UnimplementedKeystoreServiceServer) IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method IssueEKCertificate not implemented")
 }
 func (UnimplementedKeystoreServiceServer) IssueAKCertificate(context.Context, *IssueAKCertificateRequest) (*IssueAKCertificateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IssueAKCertificate not implemented")
@@ -6444,24 +6426,6 @@ func _KeystoreService_ImportIssuedCA_Handler(srv interface{}, ctx context.Contex
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).ImportIssuedCA(ctx, req.(*ImportIssuedCARequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _KeystoreService_IssueEKCertificate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(IssueEKCertificateRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(KeystoreServiceServer).IssueEKCertificate(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: KeystoreService_IssueEKCertificate_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(KeystoreServiceServer).IssueEKCertificate(ctx, req.(*IssueEKCertificateRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -9332,10 +9296,6 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ImportIssuedCA",
 			Handler:    _KeystoreService_ImportIssuedCA_Handler,
-		},
-		{
-			MethodName: "IssueEKCertificate",
-			Handler:    _KeystoreService_IssueEKCertificate_Handler,
 		},
 		{
 			MethodName: "IssueAKCertificate",

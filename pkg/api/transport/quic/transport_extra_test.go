@@ -31,8 +31,6 @@ func fullMockHandler() http.Handler {
 
 		switch {
 		// TCG CA
-		case strings.Contains(path, "/ca/tcg/ek"):
-			respond(transport.IssueEKCertificateResponse{CertificatePEM: []byte("ek-cert"), SerialNumber: "EK1234"})
 		case strings.Contains(path, "/ca/tcg/ak"):
 			respond(transport.IssueAKCertificateResponse{CertificatePEM: []byte("ak-cert"), SerialNumber: "AK1234"})
 		case strings.Contains(path, "/ca/tcg/sign-csr"):
@@ -250,14 +248,6 @@ func newFullMockTransport(t *testing.T) (*Transport, func()) {
 }
 
 // --- TCG CA tests ---
-
-func TestIssueEKCertificate_Connected(t *testing.T) {
-	tr, cleanup := newFullMockTransport(t)
-	defer cleanup()
-	resp, err := tr.IssueEKCertificate(context.Background(), &transport.IssueEKCertificateRequest{CommonName: "test", Organization: "org", EKPublicKey: []byte("ek")})
-	require.NoError(t, err)
-	assert.Equal(t, "EK1234", resp.SerialNumber)
-}
 
 func TestIssueAKCertificate_Connected(t *testing.T) {
 	tr, cleanup := newFullMockTransport(t)
