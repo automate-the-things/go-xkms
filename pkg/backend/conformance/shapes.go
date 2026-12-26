@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/mldsa"
 	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
@@ -285,7 +286,8 @@ func (s *suite) read(ctx context.Context, sh shape, attrs *types.KeyAttributes) 
 // use proves the key named attrs, whose identity is want, does the work its
 // shape is for: a symmetric key encrypts and decrypts, an ML-KEM key of a
 // backend that claims KeyEncapsulation decapsulates, and a signing key of a
-// backend that claims signing signs. Other keys pass unused.
+// backend that claims signing signs, an ML-DSA one as its options say. Other
+// keys pass unused.
 func (s *suite) use(t *testing.T, sh shape, attrs *types.KeyAttributes, want crypto.PublicKey) error {
 	t.Helper()
 	switch {
@@ -305,7 +307,13 @@ func (s *suite) use(t *testing.T, sh shape, attrs *types.KeyAttributes, want cry
 	if err != nil {
 		return fmt.Errorf("get the %s signer: %w", sh.name, err)
 	}
-	return signAndVerify(sh, signer, want)
+	if err := signAndVerify(sh, signer, want); err != nil {
+		return err
+	}
+	if pub, ok := want.(*mldsa.PublicKey); ok {
+		checkMLDSAOptions(t, sh.quantum, signer, pub)
+	}
+	return nil
 }
 
 // decapsulate proves the ML-KEM key the backend holds under attrs recovers

@@ -887,8 +887,10 @@ func (s *suite) generateQuantum(t *testing.T, attrs *types.KeyAttributes) (crypt
 // quantumSigning proves the QuantumSigning capability: a claimed backend
 // generates an ML-DSA key of each declared set (DefaultMLDSA when none is
 // declared), and its Signer's signature verifies under FIPS 204 and fails
-// for another message; a denying backend declares no ML-DSA set and refuses
-// to generate an ML-DSA key with the typed unsupported error.
+// for another message. The Signer signs under the context *mldsa.Options
+// carries and refuses options that name a hash (see checkMLDSAOptions). A
+// denying backend declares no ML-DSA set and refuses to generate an ML-DSA
+// key with the typed unsupported error.
 func (s *suite) quantumSigning(t *testing.T) {
 	algs := s.caps.KeyAlgorithms.MLDSA
 	if !s.caps.QuantumSigning {
@@ -925,6 +927,33 @@ func mldsaParameters(alg types.QuantumAlgorithm) (mldsa.Parameters, error) {
 		return mldsa.MLDSA87(), nil
 	}
 	return mldsa.Parameters{}, fmt.Errorf("conformance: %q is not an ML-DSA parameter set", alg)
+}
+
+// checkMLDSAOptions proves signer, of an ML-DSA key of the set alg whose
+// public half is pub, honours its options: it signs under the context
+// *mldsa.Options carries, so that the signature verifies under no other, and
+// it refuses a digest with options that name a hash.
+func checkMLDSAOptions(t *testing.T, alg types.QuantumAlgorithm, signer crypto.Signer, pub *mldsa.PublicKey) {
+	t.Helper()
+	msg := []byte("go-xkms backend conformance")
+	inContext := &mldsa.Options{Context: "go-xkms conformance"}
+	sig, err := signer.Sign(rand.Reader, msg, inContext)
+	if err != nil {
+		t.Fatalf("conformance: Sign %s with a context: %v", alg, err)
+	}
+	if err := mldsa.Verify(pub, msg, sig, inContext); err != nil {
+		t.Fatalf("conformance: the %s signature does not verify under its context: %v", alg, err)
+	}
+	for _, other := range []*mldsa.Options{nil, {Context: "another context"}} {
+		if err := mldsa.Verify(pub, msg, sig, other); err == nil {
+			t.Fatalf("conformance: the %s signature verifies under a context other than its own", alg)
+		}
+	}
+
+	digest := sha256.Sum256(msg)
+	if _, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256); err == nil {
+		t.Fatalf("conformance: the %s signer signs a SHA-256 digest, want a refusal: ML-DSA signs the message", alg)
+	}
 }
 
 // mldsaPublicKey returns the FIPS 204 public key of pub: a *mldsa.PublicKey,
