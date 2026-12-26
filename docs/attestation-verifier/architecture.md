@@ -836,6 +836,30 @@ disclosure levels and whether it is mandatory.
 The loaded registry is not exported: `Lookup`, `ByLayer` and `Check` read
 it and hand out copies, so a caller cannot change what `Check` allows.
 
+## Where the Verifier runs
+
+The Verifier runs in four ways, over one record of each device (SPEC row
+`attestation-verifier-nodes`). None of them needs a cluster.
+
+| Way | What runs | Where the record is |
+|---|---|---|
+| Embedded | the library, in a host process | the host's go-qrdb node |
+| Standalone | an xkmsd | that xkmsd's node |
+| Clustered | every member of a Raft cluster | the replicated store; every member reads and writes it |
+| Beside any of the three | `xkms-verifierd`, one process, on a machine or in a container of its own | the control plane's store, used as a client |
+
+`xkms-verifierd` is planned (`docs/plans/4106.md`). It serves attestation and
+nothing else, keeps nothing on its own disk, and signs results with a key of
+its own under a certificate of the deployment's CA.
+
+In every way a device's Challenge and Submit travel on one TLS 1.3 connection
+that ends in the Verifier's process, because the quote is bound to that
+connection. A load balancer or a Kubernetes service in front of a Verifier
+passes TCP through; an ingress or a proxy that ends TLS does not work.
+
+A machine with no control plane that is to be a Verifier is a standalone
+xkmsd.
+
 ## What this feature deliberately does not do
 
 - **It does not generate attestations.** `AttestKey` and
