@@ -1,0 +1,1 @@
+- **A merge queue run keeps the queue runners when the Actions API gives no complete count.** With a valid queue runner label set, a run list or job list that could not be read sent the run to GitHub-hosted runners, as if the queue runners were overloaded. Such a run now takes the queue runners, Integration included, and prints a warning that names the reason.
