@@ -1,0 +1,239 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build integration
+
+package statekeyprovider
+
+import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/statekey"
+)
+
+// transports are the transports xkmsctl reaches xkmsd over.
+var transports = []string{"unix", "rest", "grpc", "quic", "mcp"}
+
+// headerLine is the protocol header every run writes first.
+const headerLine = `{"magic":"OpenTofu-External-Key-Provider","version":1}`
+
+// generateKey makes an AES-256-GCM key-encryption key in go-xkms.
+func generateKey(t *testing.T, transport, id string) {
+	t.Helper()
+	stdout, stderr, err := xkmsctl(transport, nil, "key", "generate", id, "--backend", "software",
+		"--key-type", "aes", "--algorithm", "aes-256-gcm", "--key-size", "256")
+	if err != nil {
+		t.Fatalf("key generate %s: %v\nstdout: %s\nstderr: %s", id, err, stdout, stderr)
+	}
+}
+
+// provide runs the key provider for key id the way OpenTofu does and
+// returns its answer; it fails the test on a refusal.
+func provide(t *testing.T, transport, id string, meta *statekey.Metadata, extra ...string) statekey.Output {
+	t.Helper()
+	stdout, stderr, err := runProvider(t, transport, id, meta, extra...)
+	if err != nil {
+		t.Fatalf("state-provider %s: %v\nstdout: %s\nstderr: %s", id, err, stdout, stderr)
+	}
+	header, body, ok := strings.Cut(stdout, "\n")
+	if !ok || header != headerLine {
+		t.Fatalf("header = %q, want %q", header, headerLine)
+	}
+	var out statekey.Output
+	dec := json.NewDecoder(strings.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
+		t.Fatalf("decode the answer %q: %v", body, err)
+	}
+	if out.Meta.ExternalData == nil || out.Meta.ExternalData.KeyID != id {
+		t.Fatalf("metadata %+v does not name key %s", out.Meta.ExternalData, id)
+	}
+	return out
+}
+
+// runProvider runs the key provider with null or meta on stdin.
+func runProvider(t *testing.T, transport, id string, meta *statekey.Metadata, extra ...string) (string, string, error) {
+	t.Helper()
+	stdin := []byte("null")
+	if meta != nil {
+		var err error
+		stdin, err = json.Marshal(statekey.Meta{ExternalData: meta})
+		if err != nil {
+			t.Fatalf("encode the metadata: %v", err)
+		}
+	}
+	return xkmsctl(transport, stdin, append([]string{"key", "state-provider", id, "--backend", "software"}, extra...)...)
+}
+
+// assertRefused checks a run that must exit nonzero and write no keys.
+func assertRefused(t *testing.T, what, stdout, stderr string, err error) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s: the provider answered: %s", what, stdout)
+	}
+	if strings.Contains(stdout, "encryption_key") || strings.Contains(stdout, "decryption_key") {
+		t.Fatalf("%s: a refusal wrote keys: %s", what, stdout)
+	}
+	if !strings.Contains(stderr, "state key provider") {
+		t.Fatalf("%s: stderr does not name the refusal: %s", what, stderr)
+	}
+}
+
+// seal and open stand in for OpenTofu's aes_gcm method over the data keys.
+func seal(t *testing.T, key, plaintext []byte) []byte {
+	t.Helper()
+	aead := newGCM(t, key)
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	return aead.Seal(nonce, nonce, plaintext, nil)
+}
+
+func open(t *testing.T, key, sealed []byte) []byte {
+	t.Helper()
+	aead := newGCM(t, key)
+	plaintext, err := aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], nil)
+	if err != nil {
+		t.Fatalf("open the state: %v", err)
+	}
+	return plaintext
+}
+
+func newGCM(t *testing.T, key []byte) cipher.AEAD {
+	t.Helper()
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return aead
+}
+
+// TestStateRoundTripAndRotation encrypts a state with the first answer's
+// key, decrypts it with the key the stored metadata gives back, rotates the
+// go-xkms key without touching the stack and decrypts it again.
+func TestStateRoundTripAndRotation(t *testing.T) {
+	for _, tr := range transports {
+		t.Run(tr, func(t *testing.T) {
+			id := fmt.Sprintf("tofu-state-%s-%d", tr, time.Now().UnixNano())
+			generateKey(t, tr, id)
+
+			first := provide(t, tr, id, nil)
+			if len(first.Keys.EncryptionKey) != 32 || first.Keys.DecryptionKey != nil {
+				t.Fatalf("first answer keys: %d-byte encryption key, decryption key %v", len(first.Keys.EncryptionKey), first.Keys.DecryptionKey)
+			}
+			stored := first.Meta.ExternalData
+			if stored.DataKey != statekey.DefaultDataKey || stored.KeyVersion == 0 {
+				t.Fatalf("metadata = %+v, want %s under a versioned key", stored, statekey.DefaultDataKey)
+			}
+			state := []byte(`{"version":4,"resources":[]}`)
+			sealed := seal(t, first.Keys.EncryptionKey, state)
+
+			second := provide(t, tr, id, stored)
+			if !bytes.Equal(second.Keys.DecryptionKey, first.Keys.EncryptionKey) {
+				t.Fatal("the stored metadata did not give back the data key")
+			}
+			if bytes.Equal(second.Keys.EncryptionKey, first.Keys.EncryptionKey) {
+				t.Fatal("the provider reused a data key")
+			}
+			if got := open(t, second.Keys.DecryptionKey, sealed); !bytes.Equal(got, state) {
+				t.Fatalf("state = %q, want %q", got, state)
+			}
+
+			if stdout, stderr, err := xkmsctl(tr, nil, "key", "rotate", id, "--backend", "software", "--key-type", "aes"); err != nil {
+				t.Fatalf("key rotate %s: %v\nstdout: %s\nstderr: %s", id, err, stdout, stderr)
+			}
+			// The same command, unchanged, after the rotation.
+			third := provide(t, tr, id, stored)
+			if got := open(t, third.Keys.DecryptionKey, sealed); !bytes.Equal(got, state) {
+				t.Fatalf("after rotation state = %q, want %q", got, state)
+			}
+			if third.Meta.ExternalData.KeyVersion <= stored.KeyVersion {
+				t.Fatalf("new metadata key version %d, want above %d after rotation", third.Meta.ExternalData.KeyVersion, stored.KeyVersion)
+			}
+			fourth := provide(t, tr, id, third.Meta.ExternalData)
+			if !bytes.Equal(fourth.Keys.DecryptionKey, third.Keys.EncryptionKey) {
+				t.Fatal("metadata wrapped under the rotated version did not give back its data key")
+			}
+		})
+	}
+}
+
+// TestDataKeyAlgorithm checks --data-key picks the data key size and an
+// unknown algorithm is refused before go-xkms is asked.
+func TestDataKeyAlgorithm(t *testing.T) {
+	const tr = "rest"
+	id := fmt.Sprintf("tofu-state-alg-%d", time.Now().UnixNano())
+	generateKey(t, tr, id)
+	for alg, size := range map[string]int{"AES-128-GCM": 16, "AES-192-GCM": 24, "AES-256-GCM": 32} {
+		out := provide(t, tr, id, nil, "--data-key", alg)
+		if len(out.Keys.EncryptionKey) != size || out.Meta.ExternalData.DataKey != alg {
+			t.Fatalf("%s: %d-byte key, metadata %s", alg, len(out.Keys.EncryptionKey), out.Meta.ExternalData.DataKey)
+		}
+		back := provide(t, tr, id, out.Meta.ExternalData, "--data-key", alg)
+		if !bytes.Equal(back.Keys.DecryptionKey, out.Keys.EncryptionKey) {
+			t.Fatalf("%s: the stored metadata did not give back the data key", alg)
+		}
+	}
+	stdout, stderr, err := runProvider(t, tr, id, nil, "--data-key", "aes-256-gcm")
+	assertRefused(t, "lower-case algorithm", stdout, stderr, err)
+	stdout, stderr, err = runProvider(t, tr, id, nil, "--data-key", "ChaCha20-Poly1305")
+	assertRefused(t, "unknown algorithm", stdout, stderr, err)
+}
+
+// TestRefusals checks that every refusal exits nonzero and writes no keys.
+func TestRefusals(t *testing.T) {
+	const tr = "grpc"
+	id := fmt.Sprintf("tofu-state-ref-%d", time.Now().UnixNano())
+	other := id + "-other"
+	generateKey(t, tr, id)
+	generateKey(t, tr, other)
+	stored := provide(t, tr, id, nil).Meta.ExternalData
+
+	tampered := *stored
+	tampered.Ciphertext = append([]byte(nil), stored.Ciphertext...)
+	tampered.Ciphertext[0] ^= 0x01
+	stdout, stderr, err := runProvider(t, tr, id, &tampered)
+	assertRefused(t, "tampered ciphertext", stdout, stderr, err)
+
+	relabelled := *stored
+	relabelled.DataKey = "AES-128-GCM"
+	stdout, stderr, err = runProvider(t, tr, id, &relabelled)
+	assertRefused(t, "relabelled data key", stdout, stderr, err)
+
+	stdout, stderr, err = runProvider(t, tr, other, stored)
+	assertRefused(t, "metadata of another key", stdout, stderr, err)
+
+	moved := *stored
+	moved.KeyID = other
+	stdout, stderr, err = runProvider(t, tr, other, &moved)
+	assertRefused(t, "metadata moved to another key", stdout, stderr, err)
+
+	stdout, stderr, err = runProvider(t, tr, id+"-missing", nil)
+	assertRefused(t, "missing key", stdout, stderr, err)
+
+	stdout, stderr, err = xkmsctl(tr, []byte(`{"external_data":`), "key", "state-provider", id, "--backend", "software")
+	assertRefused(t, "malformed input", stdout, stderr, err)
+}
