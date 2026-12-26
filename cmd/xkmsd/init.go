@@ -149,6 +149,12 @@ func runInit(args []string) int {
 	// Resolve hostname: flag overrides config server host.
 	hostname := resolveHostname(flags, cfg)
 
+	nodeCfg := resolveInitNodeConfig(cfg, flags, dataDir)
+	if err := refuseBackendsNotCompiledIn(nodeCfg); err != nil {
+		logger.Error("configuration refused", slog.Any("error", err))
+		return 1
+	}
+
 	printInitSummary(hostname, dataDir, flags)
 
 	logger.Info("initialization configuration validated successfully",
@@ -181,7 +187,7 @@ func runInit(args []string) int {
 		passkeyPIN:       passkeyPIN,
 		relyingPartyID:   rpID,
 		relyingPartyName: rpName,
-		nodeCfg:          resolveInitNodeConfig(cfg, flags, dataDir),
+		nodeCfg:          nodeCfg,
 		soPin:            []byte(flags.soPin),
 	}
 

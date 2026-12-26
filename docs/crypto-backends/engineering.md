@@ -193,8 +193,8 @@ Two consequences follow directly from this table:
   key's `exportable` attribute says. Hardware wins.
 - **A compiled-out backend never degrades to software.** Through
   `AutoInitialize` it fails closed with `*FeatureNotCompiledError`; in
-  `xkmsd` its `_stub.go` logs a warning and leaves the backend absent (FROST's
-  stub fails start-up). See §Configuration.
+  `xkmsd` `server.New` refuses the configuration with the same error before
+  anything starts. See §Configuration.
 - **`Close()` releases device state.** PKCS#11 sessions and TPM contexts are
   finite; leaking them exhausts the device, not memory.
 - **A local Azure Key Vault URL requires an explicit opt-in.** `azurekv.Config.VaultURL`
@@ -222,9 +222,8 @@ Two consequences follow directly from this table:
   Callers reach it differently on purpose. `xkms.Initialize` fails closed when
   `DefaultBackend` names a backend that is not loaded
   (`ErrDefaultBackendNotFound`) and consults the rule only when none was
-  configured. The server (`initializeKeyStore`) resolves through the rule in
-  both cases so a `default_backend` naming a backend absent from the build is
-  not fatal, and logs a warning naming the configured and resolved backends.
+  configured. The server (`initializeKeyStore`) does the same: a configured
+  `default_backend` that is not loaded stops start.
 
 - **A listing never renames a key's algorithm.** `PKCS8Backend.ListKeys`
   reconstructs attributes from the storage identifier: an `x25519` key is
@@ -544,21 +543,37 @@ What happens depends on the entry point:
   (`TestAutoInitialize_DefaultBackendFactoryFailureFails`,
   `TestAutoInitialize_DefaultBackendKeystoreFailureFails`,
   `TestAutoInitialize_NonDefaultKeystoreFailureIsSkippedAndClosed`).
-- **`xkmsd`** builds backends in `pkg/server`. For `awskms`, `gcpkms`,
-  `azurekv` and `vault`, an enabled config section in a binary without the
-  tag logs a warning and the server starts without that backend
-  (`pkg/server/backend_vault_stub.go:19-24` and its siblings). `pkcs11` and
-  `frost` fail closed with `*server.ErrNotCompiledIn`, which matches
-  `server.ErrBackendNotCompiled` with `errors.Is`
-  (`pkg/server/backend_pkcs11_stub.go`,
-  `pkg/server/backend_frost_stub.go:25-30`). The PKCS#11 refusal also
-  covers `rng.mode` or `rng.fallback_mode` `pkcs11` in any case, and comes
-  first in `server.New`, before node seal resolution and the backend-PIN
-  step, so the daemon exits without waiting for an unseal; a restart with
-  such a configuration leaves the daemon down. A configured
+- **`xkmsd`** builds backends in `pkg/server` and fails closed too.
+  `server.New` calls `refuseBackendsNotCompiledIn`
+  (`pkg/server/backend_notcompiled.go`) before node seal resolution and the
+  storage: it runs `xkms.RequireBackend` on every enabled `backends.<name>`
+  block except `phone` (which no build tag gates), and on the backend named by
+  `default_backend`, `backends.frost.secret_backend`, `barrier.strategy` and
+  `credentials.seal_strategy`, and returns the
+  `*xkms.FeatureNotCompiledError` naming the backend, its toggle and its tag.
+  A setting that is not in use stops nothing: a disabled block, the
+  `secret_backend` of a disabled `frost` block, or `barrier.strategy` with the
+  barrier disabled or a remote datastore. A name no build tag compiles in (a
+  misspelled `default_backend`, the `passphrase` strategy) is left to the step
+  that reads the setting. The `awskms`, `gcpkms`, `azurekv` and `vault` stubs
+  return the same error. `pkcs11` is checked just before, by
+  `refusePKCS11NotCompiledIn` (`pkg/server/backend_pkcs11_stub.go`): an
+  enabled block, or `rng.mode` or `rng.fallback_mode` `pkcs11` in any case,
+  returns `*server.ErrNotCompiledIn`, which matches
+  `server.ErrBackendNotCompiled` with `errors.Is`. Either way the daemon exits
+  without waiting for an unseal or a backend PIN, and a restart with such a
+  configuration leaves it down. `xkmsd init` refuses the same configurations
+  before it writes anything (`refuseBackendsNotCompiledIn` in
+  `cmd/xkmsd/init_node.go`), always with a `*xkms.FeatureNotCompiledError`; a
+  setting added to one of the two checks belongs in the other. Tests:
+  `pkg/server/backend_stubs_warn_test.go`
+  `TestNew_ConfiguredBackendNotCompiledStopsStart`,
+  `TestBackendStubs_EnabledButNotCompiledStopsStart`,
+  `pkg/server/backend_notcompiled_test.go` `TestConfiguredBackendNames`,
+  `cmd/xkmsd/runinit_test.go` `TestRunInit_BackendNotCompiledIn`. A configured
   `default_backend` that did not load stops startup with an error matching
   `xkms.ErrDefaultBackendNotFound` instead of resolving to software
-  (`pkg/server/server.go:1245-1254`). Tests:
+  (`initializeKeyStore` in `pkg/server/server.go`). Tests:
   `pkg/server/server_extra2_test.go`
   `TestInitializeKeyStore_UnloadedConfiguredDefaultFailsClosed`,
   `pkg/server/server_test.go`

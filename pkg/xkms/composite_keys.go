@@ -114,9 +114,10 @@ func (c *compositeBackend) GenerateECDSA(ctx context.Context, attrs *types.KeyAt
 }
 
 // generatedPublicKey returns the public half of a key the provider has just
-// generated or returned from GetKey. The AWS KMS, Azure Key Vault and GCP KMS providers create the
-// remote key and return none, so the public key is read back through the
-// provider's signer for that key.
+// generated or returned from GetKey. The Vault provider returns the public key
+// itself (see publicKey). The AWS KMS, Azure Key Vault and GCP KMS providers
+// create the remote key and return none, so the public key is read back
+// through the provider's signer for that key.
 func (c *compositeBackend) generatedPublicKey(ctx context.Context, attrs *types.KeyAttributes, key crypto.PrivateKey) crypto.PublicKey {
 	if pub := publicKey(key); pub != nil {
 		return pub
@@ -296,24 +297,26 @@ func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttrib
 // Helper Functions
 // ========================================================================
 
-// publicKey extracts the public key from a private key. A provider that keeps
-// the private key to itself may return the bare public key in its place, as
-// Vault does; that is its own public half.
-func publicKey(priv crypto.PrivateKey) crypto.PublicKey {
-	switch pub := priv.(type) {
-	case nil:
-		return nil
-	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey:
-		return pub
+// publicKey returns the public half of what a provider returned for a key: a
+// key with a Public method, or the bare public key itself, which the Vault
+// provider returns because the private half never leaves Vault. Any other
+// value, a nil or empty public key included, has none.
+func publicKey(key crypto.PrivateKey) crypto.PublicKey {
+	switch k := key.(type) {
+	case interface{ Public() crypto.PublicKey }:
+		return k.Public()
+	case *rsa.PublicKey:
+		if k != nil {
+			return k
+		}
+	case *ecdsa.PublicKey:
+		if k != nil {
+			return k
+		}
+	case ed25519.PublicKey:
+		if len(k) == ed25519.PublicKeySize {
+			return k
+		}
 	}
-
-	type publicKeyer interface {
-		Public() crypto.PublicKey
-	}
-
-	if pk, ok := priv.(publicKeyer); ok {
-		return pk.Public()
-	}
-
 	return nil
 }

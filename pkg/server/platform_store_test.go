@@ -174,7 +174,9 @@ func TestServerNew_UnavailableStrategyAbortsStartup(t *testing.T) {
 	defer xkms.Reset()
 
 	cfg := createMinimalConfig(t)
-	cfg.Credentials = config.CredentialsConfig{SealStrategy: "pkcs11"}
+	// "passphrase" reaches the platform store in every build: a strategy that
+	// names a backend not compiled in is refused before it.
+	cfg.Credentials = config.CredentialsConfig{SealStrategy: "passphrase"}
 
 	s, err := newServerWithCleanup(t, cfg)
 	require.Error(t, err)

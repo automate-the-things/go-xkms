@@ -830,7 +830,66 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// Setup logging
 	logger := setupLogger(cfg.Logging)
 
-	// Apply the configured weak-hash policy to pkg/types. This is the
+	// Create context with cancellation
+	ctx, cancel := context.WithCancel(context.Background())
+
+	s := &Server{
+		config:       cfg,
+		keyProviders: make(map[string]types.KeyProvider),
+		backends:     make(map[string]xkms.Backend),
+		logger:       logger,
+		ctx:          ctx,
+		cancel:       cancel,
+		shutdownCh:   make(chan struct{}),
+	}
+
+	// Apply construction options before any subsystem initializes.
+	for _, opt := range opts {
+		opt(s)
+	}
+
+	// The host's modules, whichever option brought them, are checked before
+	// anything is started.
+	if err := checkHostModules(s.extraModules); err != nil {
+		cancel()
+		return nil, err
+	}
+
+	// A boot context cancelled during construction cancels s.ctx, which
+	// ends the sealed-window wait; the watch stops when New returns.
+	if s.bootCtx != nil {
+		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
+		defer stopBootWatch()
+	}
+
+	// From here a failed step's cancel also waits for the goroutines
+	// construction started (the waits for an offline CA's certificates), so
+	// none uses the storage or the audit logger after New has returned.
+	cancelCtx := cancel
+	cancel = func() {
+		cancelCtx()
+		s.wg.Wait()
+	}
+
+	// A PKCS#11 backend this binary was built without is refused first: the
+	// refusal needs only the validated configuration and the build tags, so
+	// it comes before node seal resolution and storage initialization (which
+	// can wait on an operator's unseal) and before the backend-PIN step
+	// (which would ask for a PIN it could not use).
+	if err := s.refusePKCS11NotCompiledIn(); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+	// So is any other backend the configuration uses that is not compiled in,
+	// whichever key names it.
+	if err := refuseBackendsNotCompiledIn(cfg); err != nil {
+		cancel()
+		return nil, &ErrServiceInit{Service: "backends", Err: err}
+	}
+
+	// Apply the configured weak-hash policy to pkg/types, after the refusals
+	// above: the policy is process-wide, so a refused configuration must not
+	// change it for a service already running in this process. This is the
 	// composition root: pkg/types refuses the collision-broken digests until
 	// something applies a configuration, so a deployment that needs SHA-1/MD5
 	// for legacy interop or PKCS#11 conformance gets them only by setting
@@ -882,57 +941,6 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 			"blob under these mechanisms, so an unwrap success is not evidence the blob came from "+
 			"this service",
 			slog.Any("admitted_key_wrap", types.LegacyKeyWrapNames()))
-	}
-
-	// Create context with cancellation
-	ctx, cancel := context.WithCancel(context.Background())
-
-	s := &Server{
-		config:       cfg,
-		keyProviders: make(map[string]types.KeyProvider),
-		backends:     make(map[string]xkms.Backend),
-		logger:       logger,
-		ctx:          ctx,
-		cancel:       cancel,
-		shutdownCh:   make(chan struct{}),
-	}
-
-	// Apply construction options before any subsystem initializes.
-	for _, opt := range opts {
-		opt(s)
-	}
-
-	// The host's modules, whichever option brought them, are checked before
-	// anything is started.
-	if err := checkHostModules(s.extraModules); err != nil {
-		cancel()
-		return nil, err
-	}
-
-	// A boot context cancelled during construction cancels s.ctx, which
-	// ends the sealed-window wait; the watch stops when New returns.
-	if s.bootCtx != nil {
-		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
-		defer stopBootWatch()
-	}
-
-	// From here a failed step's cancel also waits for the goroutines
-	// construction started (the waits for an offline CA's certificates), so
-	// none uses the storage or the audit logger after New has returned.
-	cancelCtx := cancel
-	cancel = func() {
-		cancelCtx()
-		s.wg.Wait()
-	}
-
-	// A PKCS#11 backend this binary was built without is refused first: the
-	// refusal needs only the validated configuration and the build tags, so
-	// it comes before node seal resolution and storage initialization (which
-	// can wait on an operator's unseal) and before the backend-PIN step
-	// (which would ask for a PIN it could not use).
-	if err := s.refusePKCS11NotCompiledIn(); err != nil {
-		cancel()
-		return nil, &ErrServiceInit{Service: "backends", Err: err}
 	}
 
 	// Decide whether the qrdb node's own barrier encrypts the data plane (the

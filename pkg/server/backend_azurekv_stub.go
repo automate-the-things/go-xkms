@@ -15,10 +15,15 @@
 
 package server
 
-// initAzureKVBackend is a stub when Azure Key Vault support is not compiled in
+import "github.com/jeremyhahn/go-xkms/pkg/xkms"
+
+// initAzureKVBackend refuses an enabled Azure Key Vault backend with
+// *xkms.FeatureNotCompiledError: Azure Key Vault support is not compiled in, and a
+// node does not start without a backend it is configured for.
 func (s *Server) initAzureKVBackend() error {
-	if s.config.Backends.AzureKV != nil && s.config.Backends.AzureKV.Enabled {
-		s.logger.Warn("Azure Key Vault backend enabled in config but not compiled in (use -tags azurekv)")
+	if s.config.Backends.AzureKV == nil || !s.config.Backends.AzureKV.Enabled {
+		return nil
 	}
-	return nil
+	_, err := xkms.RequireBackend(xkms.BackendAzureKV)
+	return err
 }

@@ -52,16 +52,24 @@ put them in shell history and process listings.
 
 ## A backend that was not compiled in
 
-`xkmsctl backends list` shows only what the server actually loaded. An
-`awskms`, `gcpkms`, `azurekv` or `vault` section enabled in an `xkmsd` built
-without that backend's tag is logged as a warning at start-up and the backend
-is absent (`pkg/server/backend_vault_stub.go:19-24`). An enabled `pkcs11`
-section, or an RNG with `rng.mode` or `rng.fallback_mode` set to `pkcs11`,
-stops the server with `server: backend not compiled in: PKCS#11 (use -tags
-pkcs11)` before it waits for an unseal (`pkg/server/backend_pkcs11_stub.go`),
-and an enabled `frost` section stops it with the same "not compiled in"
-error naming FROST (`pkg/server/backend_frost_stub.go:25-30`). Either way a
-restart with that configuration leaves the daemon down. Rebuild with the toggle on rather
+`xkmsctl backends list` shows only what the server actually loaded. An `xkmsd`
+configured for a backend it was built without refuses to start, before it
+waits for an unseal. This covers an enabled `awskms`, `gcpkms`, `azurekv`,
+`vault` or `frost` section, and such a backend named by `default_backend`,
+`backends.frost.secret_backend`, `barrier.strategy` or
+`credentials.seal_strategy`. The error names the backend and its toggle
+(`refuseBackendsNotCompiledIn` in `pkg/server/backend_notcompiled.go`):
+
+```
+xkms: backend "vault" is not compiled into this binary; build with WITH_VAULT=1 (build tag "vault")
+```
+
+An enabled `pkcs11` section, or an RNG with `rng.mode` or `rng.fallback_mode`
+set to `pkcs11`, is refused with `server: backend not compiled in: PKCS#11
+(use -tags pkcs11)` (`refusePKCS11NotCompiledIn` in
+`pkg/server/backend_pkcs11_stub.go`). `xkmsd init` refuses the same
+configurations before it writes anything. Either way a restart with that
+configuration leaves the daemon down. Rebuild with the toggle on rather
 than working around it; see [`engineering.md`](engineering.md)
 §Configuration.
 
