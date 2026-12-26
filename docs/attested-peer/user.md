@@ -88,9 +88,8 @@ admit()
    - **A host of the xkms module:** pass `WithAttestedCallerGate(policy)` and
      `WithServiceModuleQRDBClient` to `NewServiceModule`, then
      `module.PeerAttestationGate()` to `node.WithPeerAttestationGate`.
-4. On each peer, either on a schedule of a third of the maximum evidence age
-   (active) or when a gated call is refused because the evidence is too old
-   (passive), over mTLS on one connection: call Challenge
+4. On each peer, on a schedule of a third of the maximum evidence age, over
+   mTLS on one connection: call Challenge
    (`POST /api/v1/peer-attestation/challenge`, gRPC
    `PeerAttestationChallenge`, MCP `peer.attestation.challenge`), call
    `PeerQuoteEvidence` with the client side of **that same connection**, and
@@ -100,6 +99,13 @@ admit()
    field is the state to quote with. The peer needs `peer_attestation:challenge`
    and `peer_attestation:submit`, which the User and Operator roles hold.
    In a cluster, answer a challenge on the node that issued it.
+
+   Planned (rows `identity-standing` and `attestation-keeper`): a peer in
+   passive mode keeps no schedule; its client makes this round when a gated
+   call is refused because the evidence is too old, and sends the call again.
+   The gate names that refusal today: `403` or `PERMISSION_DENIED` with the
+   reason `evidence-stale` in the message, apart from `no-evidence` and
+   `state-rejected`. The client's part is not built.
 
 What the peer then sees on a gated call:
 
