@@ -49,7 +49,7 @@ type Ceremony struct {
 	Removed      int `json:"removed"`
 	// SHA256 is the hex SHA-256 of the signed message or the issued
 	// certificate's DER, and Serial that certificate's lower-case hex
-	// serial, as in its cert-issued entry.
+	// serial, in the form a cert-issued entry uses.
 	SHA256 string    `json:"sha256,omitempty"`
 	Serial string    `json:"serial,omitempty"`
 	Time   time.Time `json:"time"`
