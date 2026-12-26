@@ -2010,7 +2010,9 @@ func TestBackend_DeleteKeyInSession_DestroyFailureIsReported(t *testing.T) {
 	_, err := b.GenerateKey(context.Background(), attrs)
 	require.NoError(t, err)
 
-	err = b.deleteKeyInSession(readOnly, []byte(createKeyID(attrs)), attrs.CN)
+	searches, err := b.keyObjectSearches(attrs)
+	require.NoError(t, err)
+	err = b.deleteKeyInSession(readOnly, searches, attrs.CN)
 	require.Error(t, err)
 
 	var wrapped *errs.Wrapped
