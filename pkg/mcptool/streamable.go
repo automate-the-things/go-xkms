@@ -661,7 +661,12 @@ func (s *streamSession) withMeta(version string, params any) (map[string]json.Ra
 	}
 	meta := map[string]any{}
 	if raw, ok := fields["_meta"]; ok {
-		_ = json.Unmarshal(raw, &meta)
+		if err := json.Unmarshal(raw, &meta); err != nil {
+			return nil, fmt.Errorf("mcp: params _meta is not a JSON object: %w", err)
+		}
+		if meta == nil { // _meta was null
+			meta = map[string]any{}
+		}
 	}
 	meta[mcp.MetaKeyProtocolVersion] = version
 	meta[mcp.MetaKeyClientCapabilities] = mcp.ClientCapabilities{}
