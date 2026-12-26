@@ -16,6 +16,7 @@ package mcptool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -321,4 +322,39 @@ func TestCall_ToolsCallAfterNegotiationDecodesResult(t *testing.T) {
 	require.NoError(t, json.Unmarshal(call.params, &params))
 	assert.Equal(t, ToolName("keys.list"), params.Name)
 	assert.JSONEq(t, `{"filter":"rsa"}`, params.Arguments["params_json"])
+}
+
+// TestWithMeta_CallerMeta checks what withMeta does with the _meta the params
+// already carry: fields are kept, null counts as none, and a value that is
+// not an object is refused instead of being dropped.
+func TestWithMeta_CallerMeta(t *testing.T) {
+	session := newStreamSession(nil, mcp.Implementation{})
+	metaOf := func(raw string) (map[string]any, error) {
+		params, err := session.withMeta(mcp.LATEST_PROTOCOL_VERSION,
+			map[string]json.RawMessage{"_meta": json.RawMessage(raw)})
+		if err != nil {
+			return nil, err
+		}
+		var meta map[string]any
+		err = json.Unmarshal(params["_meta"], &meta)
+		return meta, err
+	}
+
+	for raw, wantTrace := range map[string]any{`{"trace":"t1"}`: "t1", `null`: nil} {
+		meta, err := metaOf(raw)
+		if err != nil {
+			t.Fatalf("withMeta(_meta %s): %v", raw, err)
+		}
+		if meta["trace"] != wantTrace {
+			t.Errorf("withMeta(_meta %s): trace = %v, want %v", raw, meta["trace"], wantTrace)
+		}
+		if got := meta[mcp.MetaKeyProtocolVersion]; got != mcp.LATEST_PROTOCOL_VERSION {
+			t.Errorf("withMeta(_meta %s): protocol version = %v, want %s", raw, got, mcp.LATEST_PROTOCOL_VERSION)
+		}
+	}
+
+	var typeErr *json.UnmarshalTypeError
+	if _, err := metaOf(`"text"`); !errors.As(err, &typeErr) {
+		t.Errorf("withMeta(_meta string): error = %v, want a JSON type error", err)
+	}
 }
