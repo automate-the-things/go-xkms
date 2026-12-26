@@ -106,14 +106,38 @@ func (h gatedKeyHandle) versionAttrs(attrs *types.KeyAttributes) *types.KeyAttri
 	return withCallerPassword(attrs, h.attrs)
 }
 
-// gatedSigner is the crypto.Signer the package Signer helpers return.
+// gatedSigner is the crypto.Signer the package Signer helpers return. It is
+// a crypto.MessageSigner too, so that crypto/x509 hands it the message to
+// sign: a phone key signs nothing else.
 type gatedSigner struct{ gatedKeyHandle }
 
-// Sign signs digest as one gated use of the handle's key. The backend
-// signer is opened and checked against the pinned public key inside the
-// decision, before the use is charged: a handle whose key changed spends
-// none of the replacement key's allowance.
+var _ crypto.MessageSigner = gatedSigner{}
+
+// Sign signs digest as one gated use of the handle's key.
 func (s gatedSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.use(len(digest), func(signer crypto.Signer) ([]byte, error) {
+		return signer.Sign(rand, digest, opts)
+	})
+}
+
+// SignMessage signs msg as one gated use of the handle's key, charged as
+// Sign charges the digest of msg. A backend signer that takes no message is
+// given the digest of msg under the hash opts names.
+func (s gatedSigner) SignMessage(rand io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	size := len(msg)
+	if h := opts.HashFunc(); h != 0 {
+		size = h.Size()
+	}
+	return s.use(size, func(signer crypto.Signer) ([]byte, error) {
+		return crypto.SignMessage(signer, rand, msg, opts)
+	})
+}
+
+// use runs sign as one gated use of the handle's key over size bytes. The
+// backend signer is opened and checked against the pinned public key inside
+// the decision, before the use is charged: a handle whose key changed spends
+// none of the replacement key's allowance.
+func (s gatedSigner) use(size int, sign func(crypto.Signer) ([]byte, error)) ([]byte, error) {
 	var (
 		checked crypto.Signer
 		sig     []byte
@@ -134,9 +158,9 @@ func (s gatedSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 			return errKeyHandleKeyChanged
 		}
 		var err error
-		sig, err = checked.Sign(rand, digest, opts)
+		sig, err = sign(checked)
 		return err
-	}, uint64(len(digest)))
+	}, uint64(size))
 	if err != nil {
 		return nil, err
 	}

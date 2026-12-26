@@ -36,7 +36,7 @@ var phoneAlgorithmHashes = map[string]crypto.Hash{
 	"ES256": crypto.SHA256, "ES384": crypto.SHA384, "ES512": crypto.SHA512,
 }
 
-// checkHash refuses, with backend.ErrInvalidAlgorithm, a digest whose hash
+// checkHash refuses, with backend.ErrInvalidAlgorithm, a request whose hash
 // (opts) differs from the hash of the key's algorithm, or an RSA request
 // whose padding differs from the key's, rather than letting the phone sign
 // it as its own algorithm.
@@ -64,7 +64,15 @@ func (s *phoneSigner) checkHash(opts crypto.SignerOpts) error {
 	return nil
 }
 
-// phoneSigner implements crypto.Signer by proxying sign operations to the phone.
+// refusal is the error for a request the key's algorithm does not cover. It
+// matches backend.ErrInvalidAlgorithm.
+func (s *phoneSigner) refusal(reason string) error {
+	return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("phone key algorithm %s %s", s.algorithm, reason)}
+}
+
+// phoneSigner implements crypto.MessageSigner by proxying sign operations to
+// the phone. The phone hashes the bytes it receives before it signs them, so
+// it is sent the message and never a digest of it.
 // The private key never leaves the phone's secure hardware (TEE/StrongBox).
 type phoneSigner struct {
 	backend   *Backend
@@ -74,7 +82,7 @@ type phoneSigner struct {
 }
 
 // Compile-time interface assertion.
-var _ crypto.Signer = (*phoneSigner)(nil)
+var _ crypto.MessageSigner = (*phoneSigner)(nil)
 
 // newPhoneSigner creates a new phoneSigner that proxies signing operations to
 // the Android phone via the Backend's Noise-encrypted JSON-RPC channel.
@@ -93,17 +101,49 @@ func (s *phoneSigner) Public() crypto.PublicKey {
 	return s.pubKey
 }
 
-// Sign sends a local.sign JSON-RPC request to the phone and returns the
-// resulting signature. The rand and opts parameters are unused because the
-// phone's secure hardware controls the signing process. The digest is the
-// pre-hashed data to sign.
+// SignMessage signs msg on the phone, which hashes it with the hash of the
+// key's algorithm. opts must name that hash, and for an RSA key its padding;
+// any other request is refused with backend.ErrInvalidAlgorithm before
+// anything is sent. An Ed25519 key takes crypto.Hash(0). The rand parameter is
+// unused because the phone's secure hardware controls the signing process.
+func (s *phoneSigner) SignMessage(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if err := s.checkHash(opts); err != nil {
+		return nil, err
+	}
+	_, hashes := phoneAlgorithmHashes[s.algorithm]
+	named := opts != nil && opts.HashFunc() != 0
+	if hashes && !named {
+		return nil, s.refusal("needs the hash of the signature named")
+	}
+	if !hashes && named {
+		return nil, s.refusal("does not sign with " + opts.HashFunc().String())
+	}
+	return s.signOnPhone(msg)
+}
+
+// Sign refuses a digest with backend.ErrInvalidAlgorithm before anything is
+// sent: the phone would hash it again, and no verifier accepts that
+// signature. The same holds for a key whose algorithm hashes when opts names
+// no hash, since its input is then a digest the caller built. Only an
+// Ed25519 key, which signs the message itself under crypto.Hash(0), is signed
+// with here; every other caller uses SignMessage.
 func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if err := s.checkHash(opts); err != nil {
 		return nil, err
 	}
+	_, hashes := phoneAlgorithmHashes[s.algorithm]
+	if hashes || (opts != nil && opts.HashFunc() != 0) {
+		return nil, s.refusal("signs a message, not a digest")
+	}
+	return s.signOnPhone(digest)
+}
+
+// signOnPhone sends data to the phone in a local.sign JSON-RPC request and
+// returns the resulting signature.
+func (s *phoneSigner) signOnPhone(data []byte) ([]byte, error) {
 	params := pairingproto.LocalSignParams{
 		KeyID:     s.keyID,
-		Data:      digest,
+		Data:      data,
 		Algorithm: s.algorithm,
 	}
 

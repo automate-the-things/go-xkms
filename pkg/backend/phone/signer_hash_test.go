@@ -14,10 +14,12 @@
 package phone
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -29,9 +31,10 @@ import (
 )
 
 // TestPhoneSigner_RefusesOtherHash checks that a phone key bound to one
-// signature algorithm (RS256) signs a digest of its own hash and refuses a
-// digest of another hash with backend.ErrInvalidAlgorithm before any request
-// reaches the phone, through the SSH signer bridge as well.
+// signature algorithm (RS256) signs a message under its own hash and refuses
+// another hash with backend.ErrInvalidAlgorithm before any request reaches
+// the phone. A digest is refused the same way, of its own hash as well, and
+// so is every request of the SSH signer bridge, which hashes the data itself.
 func TestPhoneSigner_RefusesOtherHash(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -49,7 +52,9 @@ func TestPhoneSigner_RefusesOtherHash(t *testing.T) {
 				return nil, err
 			}
 			sent = append(sent, params.Algorithm)
-			sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, params.Data)
+			// The phone (SHA256withRSA) hashes the bytes it receives.
+			digest := sha256.Sum256(params.Data)
+			sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
 			if err != nil {
 				return nil, err
 			}
@@ -59,9 +64,14 @@ func TestPhoneSigner_RefusesOtherHash(t *testing.T) {
 	b := newTestBackend(t, sender)
 	signer := newPhoneSigner(b, "test-key", "RS256", &key.PublicKey)
 
-	digest := make([]byte, 32)
-	if _, err := signer.Sign(rand.Reader, digest, crypto.SHA256); err != nil {
-		t.Fatalf("SHA-256 digest: %v", err)
+	data := []byte("ssh session data")
+	digest := sha256.Sum256(data)
+	sig, err := signer.SignMessage(rand.Reader, data, crypto.SHA256)
+	if err != nil {
+		t.Fatalf("SHA-256 message: %v", err)
+	}
+	if err := rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], sig); err != nil {
+		t.Fatalf("SHA-256 signature does not verify: %v", err)
 	}
 	if len(sent) != 1 || sent[0] != "RS256" {
 		t.Fatalf("sent algorithms = %v, want [RS256]", sent)
@@ -71,25 +81,91 @@ func TestPhoneSigner_RefusesOtherHash(t *testing.T) {
 	if _, err := signer.Sign(rand.Reader, make([]byte, 64), crypto.SHA512); !errors.Is(err, backend.ErrInvalidAlgorithm) {
 		t.Fatalf("SHA-512 digest: err = %v, want backend.ErrInvalidAlgorithm", err)
 	}
+	if _, err := signer.SignMessage(rand.Reader, data, crypto.SHA512); !errors.Is(err, backend.ErrInvalidAlgorithm) {
+		t.Fatalf("SHA-512 message: err = %v, want backend.ErrInvalidAlgorithm", err)
+	}
+	if _, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256); !errors.Is(err, backend.ErrInvalidAlgorithm) {
+		t.Fatalf("SHA-256 digest: err = %v, want backend.ErrInvalidAlgorithm", err)
+	}
 
 	sshSigner, err := gossh.NewSignerFromSigner(signer)
 	if err != nil {
 		t.Fatalf("NewSignerFromSigner: %v", err)
 	}
 	as := sshSigner.(gossh.AlgorithmSigner)
-	data := []byte("ssh session data")
 	if _, err := as.SignWithAlgorithm(rand.Reader, data, gossh.KeyAlgoRSASHA512); !errors.Is(err, backend.ErrInvalidAlgorithm) {
 		t.Fatalf("rsa-sha2-512: err = %v, want backend.ErrInvalidAlgorithm", err)
+	}
+	if _, err := as.SignWithAlgorithm(rand.Reader, data, gossh.KeyAlgoRSASHA256); !errors.Is(err, backend.ErrInvalidAlgorithm) {
+		t.Fatalf("rsa-sha2-256: err = %v, want backend.ErrInvalidAlgorithm", err)
 	}
 	if len(sent) != 0 {
 		t.Fatalf("a refused hash reached the phone: %v", sent)
 	}
-	sig, err := as.SignWithAlgorithm(rand.Reader, data, gossh.KeyAlgoRSASHA256)
-	if err != nil {
-		t.Fatalf("rsa-sha2-256: %v", err)
-	}
-	if err := sshSigner.PublicKey().Verify(data, sig); err != nil {
+	// The signature the phone made over the message is a valid SSH signature.
+	if err := sshSigner.PublicKey().Verify(data, &gossh.Signature{Format: gossh.KeyAlgoRSASHA256, Blob: sig}); err != nil {
 		t.Fatalf("rsa-sha2-256 signature does not verify: %v", err)
+	}
+}
+
+// TestPhoneSigner_RefusesUnfitInput checks each request SignMessage and Sign
+// cannot pass on as the phone would sign it: a hashing key needs its hash
+// named, an Ed25519 key takes none, and neither signs a digest. Nothing is
+// sent for a refused request.
+func TestPhoneSigner_RefusesUnfitInput(t *testing.T) {
+	var sent [][]byte
+	b := newTestBackend(t, &mockSender{
+		sendFunc: func(_ context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+			params := req.Params.(pairingproto.LocalSignParams)
+			sent = append(sent, params.Data)
+			return mockSuccessResponse(pairingproto.LocalSignResult{Signature: []byte("sig"), Algorithm: params.Algorithm}), nil
+		},
+	})
+	input := make([]byte, 32)
+	message := func(s *phoneSigner, opts crypto.SignerOpts) error {
+		_, err := s.SignMessage(rand.Reader, input, opts)
+		return err
+	}
+	digest := func(s *phoneSigner, opts crypto.SignerOpts) error {
+		_, err := s.Sign(rand.Reader, input, opts)
+		return err
+	}
+
+	cases := []struct {
+		name      string
+		algorithm string
+		sign      func(*phoneSigner, crypto.SignerOpts) error
+		opts      crypto.SignerOpts
+		refused   bool
+	}{
+		{"ES256 message, no hash", "ES256", message, crypto.Hash(0), true},
+		{"ES256 message, nil options", "ES256", message, nil, true},
+		{"Ed25519 message, SHA-512", "EdDSA", message, crypto.SHA512, true},
+		{"Ed25519 message", "EdDSA", message, crypto.Hash(0), false},
+		{"ES256 digest", "ES256", digest, crypto.SHA256, true},
+		{"RS256 digest", "RS256", digest, crypto.SHA256, true},
+		{"RS256 digest, no hash", "RS256", digest, crypto.Hash(0), true},
+		{"PS256 digest", "PS256", digest, &rsa.PSSOptions{Hash: crypto.SHA256}, true},
+		{"Ed25519 digest", "EdDSA", digest, crypto.SHA512, true},
+		{"Ed25519 message through Sign", "EdDSA", digest, crypto.Hash(0), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sent = nil
+			err := tc.sign(newPhoneSigner(b, "test-key", tc.algorithm, nil), tc.opts)
+			if !tc.refused {
+				if err != nil || len(sent) != 1 || !bytes.Equal(sent[0], input) {
+					t.Fatalf("err = %v, sent = %x, want the message sent once", err, sent)
+				}
+				return
+			}
+			if !errors.Is(err, backend.ErrInvalidAlgorithm) {
+				t.Fatalf("err = %v, want backend.ErrInvalidAlgorithm", err)
+			}
+			if len(sent) != 0 {
+				t.Fatalf("a refused request reached the phone: %x", sent)
+			}
+		})
 	}
 }
 
@@ -119,7 +195,7 @@ func TestPhoneSigner_RefusesOtherPadding(t *testing.T) {
 		},
 	}
 	b := newTestBackend(t, sender)
-	digest := make([]byte, 32)
+	message := []byte("message")
 	pss := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
 
 	cases := []struct {
@@ -137,7 +213,7 @@ func TestPhoneSigner_RefusesOtherPadding(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sent = nil
 			signer := newPhoneSigner(b, "test-key", tc.algorithm, &key.PublicKey)
-			_, err := signer.Sign(rand.Reader, digest, tc.opts)
+			_, err := signer.SignMessage(rand.Reader, message, tc.opts)
 			if !tc.refused {
 				if err != nil {
 					t.Fatalf("matching padding: %v", err)
