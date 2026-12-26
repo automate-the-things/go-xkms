@@ -11,6 +11,8 @@
 # follow that pick in merge_group; preflight, gitleaks and queue-sweep take a
 # queue runner when the label is `merge-queue`, with no hosted overflow. Unset,
 # or any other event, changes nothing. runner-select-tests.py part M.
+# The two suites that import PyYAML, which the queue runners do not have, run
+# in the always-hosted job template-harness.
 # v1.87.0 (owner order 2026-12-26): a push to main whose diff from the
 # previous main commit (github.event.before) is documentation only, by
 # DOCS_ONLY_PATTERN and the same file list a pull request uses, runs only the
@@ -1692,10 +1694,6 @@ jobs:
       - name: Code review workflow tests (v5.22.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
-      # CODEX_REVIEW=off makes no codex job (code-review v5.23.0).
-      - name: Code review workflow tests (v5.23.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml
       - name: Code review Claude workflow tests (v1.1.1)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
@@ -1716,10 +1714,6 @@ jobs:
       - name: Image once and cache class tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v185-tests.py
-      # Scoped pull requests: selection, components, queue sweep, free disk (ci-template v1.86.0).
-      - name: Scoped pull request tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
-        run: python3 -I .github/workflows/testdata/ci-v186-tests.py
       # The docs-only push to main, and the artifact downloads' retry (ci-template v1.87.0, v1.86.3).
       - name: Docs-only push tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -6679,6 +6673,33 @@ jobs:
   # exists to prevent: callers first, gate second.
   # <<< CUSTOMIZE
 
+  # The two suites that import PyYAML. The merge queue runners have python3 but
+  # no PyYAML, so preflight, which takes one in merge_group, cannot run them.
+  # The job runs in every merge group and on every pull request that is not a
+  # draft, a documentation-only one too, and no pull request run proves it for
+  # the queue. CI Gate checks it as `sweep`: only a docs-only push skips it.
+  template-harness:
+    name: Template Harness [hosted, python3]
+    needs: [preflight]
+    # Hosted on every event: the suites import PyYAML, which the merge queue
+    # runners do not have.
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}
+    if: ${{ needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # CODEX_REVIEW=off makes no codex job (code-review v5.23.0).
+      - name: Code review workflow tests (v5.23.0)
+        run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml
+      # Scoped pull requests: selection, components, queue sweep, free disk (ci-template v1.86.0).
+      - name: Scoped pull request tests
+        run: python3 -I .github/workflows/testdata/ci-v186-tests.py
+
   # v1.80 (Tenant Agent order 2026-12-03 15:33Z): secret scanning stays on
   # the pull request, on its diff only. A leaked secret cannot be taken back
   # once it is public, and the scan takes seconds. On a pull_request run it
@@ -6792,7 +6813,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, gitleaks] # v1.80 gitleaks; #2525: integration-images; v1.85.0 toolchain (ci-images retired); #1573: hsm-device; #2961: enclaveprovider-swtpm folded into hsm-device, tpm2-simulator gone
+    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, template-harness, gitleaks] # v1.80 gitleaks; #2525: integration-images; v1.85.0 toolchain (ci-images retired); #1573: hsm-device; #2961: enclaveprovider-swtpm folded into hsm-device, tpm2-simulator gone
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6953,6 +6974,7 @@ jobs:
           check integration "${{ needs.integration.result }}" full
           check integration-images "${{ needs.integration-images.result }}" full
           check soak        "${{ needs.soak.result }}" nightly
+          check template-harness "${{ needs.template-harness.result }}" sweep
           check gitleaks    "${{ needs.gitleaks.result }}" diff   # v1.80
           # >>> CUSTOMIZE (go-xkms)
           check static-analysis    "${{ needs.static-analysis.result }}" sweep   # v1.87.0: pr, but a docs-only push to main skips it
@@ -7088,7 +7110,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #1573: hsm-device; #2961: tpm2-simulator gone, enclaveprovider-swtpm folded into hsm-device
+    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, template-harness, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #1573: hsm-device; #2961: tpm2-simulator gone, enclaveprovider-swtpm folded into hsm-device
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write
