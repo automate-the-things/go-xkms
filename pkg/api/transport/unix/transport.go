@@ -150,7 +150,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 
 	conn, err := grpc.NewClient("unix://"+t.config.Address, opts...)
 	if err != nil {
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
 	t.conn = conn
@@ -164,7 +164,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 		}
 		t.conn = nil
 		t.client = nil
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
 	t.connected = true

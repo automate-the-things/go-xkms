@@ -129,13 +129,21 @@ func TestClassNotAllowedRefused(t *testing.T) {
 	}
 }
 
-func TestUnregisteredOnlyDeclared(t *testing.T) {
+// TestCheck_RefusesUnregisteredNameAsDeclared: a name the registry does not
+// know is not a claim in any class. A declared value outside the registry is
+// a signed declaration, never a claim Check passes.
+func TestCheck_RefusesUnregisteredNameAsDeclared(t *testing.T) {
 	const name = "vendor_note"
 	if _, ok := Lookup(name); ok {
 		t.Fatalf("%s is registered", name)
 	}
-	if err := Check(name, ClassDeclared); err != nil {
-		t.Fatalf("Check(%s, declared) = %v, want nil", name, err)
+	err := Check(name, ClassDeclared)
+	if !errors.Is(err, ErrUnregistered) {
+		t.Fatalf("Check(%s, declared) = %v, want ErrUnregistered", name, err)
+	}
+	var ce *ClaimError
+	if !errors.As(err, &ce) || ce.Name != name {
+		t.Fatalf("Check(%s, declared) = %v, want a ClaimError naming it", name, err)
 	}
 	for _, class := range []Class{ClassMeasured, ClassVerified, ClassEndorsed} {
 		if err := Check(name, class); !errors.Is(err, ErrUnregistered) {
@@ -147,6 +155,61 @@ func TestUnregisteredOnlyDeclared(t *testing.T) {
 	}
 	if err := Check("", ClassDeclared); !errors.Is(err, ErrUnregistered) {
 		t.Fatalf("Check(\"\", declared) = %v, want ErrUnregistered", err)
+	}
+}
+
+// TestCheck_RefusesDeclaredNamespaceForEveryClass: a name under "declared."
+// belongs to a signed declaration, so no class makes it a registry claim.
+func TestCheck_RefusesDeclaredNamespaceForEveryClass(t *testing.T) {
+	for _, name := range []string{"declared.", "declared.x", "declared.x/y"} {
+		for _, class := range classes {
+			err := Check(name, class)
+			if !errors.Is(err, ErrUnregistered) {
+				t.Errorf("Check(%s, %s) = %v, want ErrUnregistered", name, class, err)
+				continue
+			}
+			if !strings.Contains(err.Error(), "reserved") {
+				t.Errorf("Check(%s, %s) = %v, want the error to say the name is reserved", name, class, err)
+			}
+		}
+	}
+}
+
+// TestLoad_RefusesDeclaredNamespaceName: a registry document cannot register
+// a name under "declared.", whatever class it allows. A name that only starts
+// with the word is not under it.
+func TestLoad_RefusesDeclaredNamespaceName(t *testing.T) {
+	for _, name := range []string{"declared.", "declared.x", "declared.x/y"} {
+		for _, class := range classes {
+			r, err := load(registryWith(claimJSON(name, "string", "vm", fmt.Sprintf("[%q]", class), "customer", "member")))
+			if !errors.Is(err, ErrInvalidRegistry) {
+				t.Errorf("load(%s, %s) = %v, want ErrInvalidRegistry", name, class, err)
+				continue
+			}
+			var ce *ClaimError
+			if !errors.As(err, &ce) || ce.Name != name {
+				t.Errorf("load(%s, %s) = %v, want a ClaimError naming it", name, class, err)
+			}
+			if r != nil {
+				t.Errorf("load(%s, %s) returned a registry with its error", name, class)
+			}
+		}
+	}
+	if _, err := load(registryWith(claimJSON("declared_by", "string", "vm", `["declared"]`, "customer", "member"))); err != nil {
+		t.Errorf("load(declared_by) = %v, want nil", err)
+	}
+}
+
+// TestEmbeddedRegistry_NoDeclaredNamespaceName: the shipped registry holds no
+// name under "declared.".
+func TestEmbeddedRegistry_NoDeclaredNamespaceName(t *testing.T) {
+	if len(embedded.claims) == 0 {
+		t.Fatal("the embedded registry holds no claim")
+	}
+	for _, c := range embedded.claims {
+		if strings.HasPrefix(c.Name, "declared.") {
+			t.Errorf("the embedded registry registers %s", c.Name)
+		}
 	}
 }
 
