@@ -10,8 +10,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +26,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/vmevidence"
+	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // SEV-SNP report fields the appraisal reads, written out independently of
@@ -60,9 +64,22 @@ func mustP256() *ecdsa.PrivateKey {
 	return k
 }
 
-// testBinding binds testNonce, a protocol and recipientKey.
+// bindingNonce and otherBindingNonce are 32-byte verifier nonces.
+var bindingNonce, otherBindingNonce = bytes.Repeat([]byte{0x4e}, 32), bytes.Repeat([]byte{0x6f}, 32)
+
+// testSuite is the default key-encapsulation suite of the key-release
+// contract.
+const testSuite = "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"
+
+// testBinding binds bindingNonce, the default parameters with one suite
+// offered, and recipientKey.
 func testBinding() vmevidence.SNPBinding {
-	return vmevidence.SNPBinding{Challenge: testNonce, Protocol: "ek-issuance/v1", RecipientKey: &recipientKey.PublicKey}
+	return vmevidence.SNPBinding{
+		Domain:       vmevidence.BindingDomainKeyRelease,
+		Suites:       []string{testSuite},
+		Challenge:    bindingNonce,
+		RecipientKey: &recipientKey.PublicKey,
+	}
 }
 
 // boundData is the REPORT_DATA testBinding names.
@@ -73,6 +90,70 @@ func boundData(t *testing.T) []byte {
 		t.Fatalf("ReportData: %v", err)
 	}
 	return rd[:]
+}
+
+// vectorSPKI is a fixed P-256 SubjectPublicKeyInfo, made with openssl.
+const vectorSPKI = "3059301306072a8648ce3d020106082a8648ce3d0301070342000466fbab1b4be7ff853c86b015ad3f3bdd3808545ab459a4046d9288dd5a10d2d6097aa38bd6f8471b69ae4e30728bfe748f8da194f215ff9ac8343c8b87e4efda"
+
+// ReportData follows the key-release contract byte for byte: the expected
+// values were computed outside this code (Python hashlib) as
+// H(domain || P || nonce || SPKI), right-padded to 64 bytes, with P the
+// uint16-length-prefixed hash name, the uint16 suite count and each
+// uint16-length-prefixed suite, and the nonce the bytes 0x00 to 0x1f. The
+// key-release package's own digests must agree.
+func TestSNPBinding_ReportDataMatchesTheContractVectors(t *testing.T) {
+	der, err := hex.DecodeString(vectorSPKI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		t.Fatalf("parse SPKI: %v", err)
+	}
+	nonce := make([]byte, 32)
+	for i := range nonce {
+		nonce[i] = byte(i)
+	}
+	cases := []struct {
+		domain string
+		hash   types.HashName
+		suites []string
+		want   string
+	}{
+		{vmevidence.BindingDomainKeyRelease, types.HashSHA384, []string{testSuite},
+			"a68d5a01936e428c7261bb13db5624f7e2f70f042c4a99dbb21c800738f1400b58faa3c97ec924da6e322d751ad94a1f00000000000000000000000000000000"},
+		// No hash named is the default, SHA-512, written into P by name.
+		{vmevidence.BindingDomainVTPM, "", nil,
+			"9618755e4701a3510de87fd420b32180a75e986e6aca2852c84c143d444e62402f9d47e6033eef58217b5b86406002e0415e044a4c1a6bb1ee1969fdb17a147b"},
+	}
+	for _, tc := range cases {
+		got, err := vmevidence.SNPBinding{Domain: tc.domain, Hash: tc.hash, Suites: tc.suites, Challenge: nonce, RecipientKey: key}.ReportData()
+		if err != nil {
+			t.Fatalf("%s %s: %v", tc.domain, tc.hash, err)
+		}
+		if hex.EncodeToString(got[:]) != tc.want {
+			t.Errorf("%s %s %v: REPORT_DATA = %x, want %s", tc.domain, tc.hash, tc.suites, got, tc.want)
+		}
+		name := string(tc.hash)
+		if name == "" {
+			name = keyrelease.DefaultBindingHash
+		}
+		params := keyrelease.Params{BindingHash: name}
+		for _, s := range tc.suites {
+			params.Suites = append(params.Suites, keyrelease.Suite(s))
+		}
+		digest := keyrelease.BindingDigest
+		if tc.domain == vmevidence.BindingDomainVTPM {
+			digest = keyrelease.VTPMBindingDigest
+		}
+		krd, err := digest(params, nonce, der)
+		if err != nil {
+			t.Fatalf("keyrelease %s: %v", tc.domain, err)
+		}
+		if !bytes.Equal(krd, got[:]) {
+			t.Errorf("%s %s: REPORT_DATA %x, keyrelease computes %x", tc.domain, tc.hash, got, krd)
+		}
+	}
 }
 
 // crlSpec shapes a test CRL.
@@ -113,17 +194,24 @@ func arkCRL(t *testing.T, f *snpFixture, spec crlSpec) []byte {
 	return signCRL(t, spec, f.ark, ark)
 }
 
-// fakeCollateral is a tenant's collateral cache: a CRL per product, signed
+// askCRL is spec issued by f's ASK, covering the VCEKs it issued.
+func askCRL(t *testing.T, f *snpFixture, spec crlSpec) []byte {
+	t.Helper()
+	_, ask := amdKeys(t)
+	return signCRL(t, spec, f.ask, ask)
+}
+
+// fakeCollateral is a tenant's collateral cache: CRLs per product, signed
 // CoRIMs by name and the reference signers' pinned keys.
 type fakeCollateral struct {
-	crls    map[string][]byte
+	crls    map[string][][]byte
 	err     error
 	corims  map[string][]byte
 	signers []crypto.PublicKey
 	refErr  error
 }
 
-func (c fakeCollateral) AMDCRL(_ context.Context, product string) ([]byte, error) {
+func (c fakeCollateral) AMDCRLs(_ context.Context, product string) ([][]byte, error) {
 	return c.crls[product], c.err
 }
 
@@ -193,18 +281,18 @@ func signedSNPCoRIM(t *testing.T, key *ecdsa.PrivateKey, rvs ...comid.ReferenceV
 	return signed
 }
 
-// collateralFor caches a current, empty CRL from each fixture's ARK under
-// the product its ARK names, and reference values "snp-guest" naming the
+// collateralFor caches a current, empty CRL from each fixture's ARK and one
+// from its ASK under the product its ARK names, and reference values "snp-guest" naming the
 // fixture's measurement and another, signed by refSignerKey.
 func collateralFor(t *testing.T, fs ...*snpFixture) fakeCollateral {
 	t.Helper()
 	c := fakeCollateral{
-		crls:    map[string][]byte{},
+		crls:    map[string][][]byte{},
 		corims:  map[string][]byte{"snp-guest": signedSNPCoRIM(t, refSignerKey, snpLaunch(swid.Sha384, bytes.Repeat([]byte{0x01}, 48)), snpLaunch(swid.Sha384, measurement()))},
 		signers: []crypto.PublicKey{&refSignerKey.PublicKey},
 	}
 	for _, f := range fs {
-		c.crls[strings.TrimPrefix(f.ark.Subject.CommonName, "ARK-")] = arkCRL(t, f, currentCRL())
+		c.crls[strings.TrimPrefix(f.ark.Subject.CommonName, "ARK-")] = [][]byte{arkCRL(t, f, currentCRL()), askCRL(t, f, currentCRL())}
 	}
 	return c
 }
@@ -214,12 +302,18 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 	genoa := newSNPFixture(t, genoaLeaf())
 	v := snpVerifier(t, f)
 	report := snpReportWith(t, f, boundData(t), withHostData)
-	_, askKey := amdKeys(t)
+	arkKey, askKey := amdKeys(t)
 	now := time.Now()
-	milan := func(der []byte) fakeCollateral {
+	milan := func(ders ...[]byte) fakeCollateral {
 		c := collateralFor(t, f)
-		c.crls = map[string][]byte{"Milan": der}
+		c.crls = map[string][][]byte{"Milan": ders}
 		return c
+	}
+	current := func() []byte { return askCRL(t, f, currentCRL()) }
+	stale := crlSpec{thisUpdate: now.Add(-48 * time.Hour), nextUpdate: now.Add(-time.Minute)}
+	early := crlSpec{thisUpdate: now.Add(time.Hour), nextUpdate: now.Add(48 * time.Hour)}
+	revoking := func(serial *big.Int) crlSpec {
+		return crlSpec{revoked: []*big.Int{big.NewInt(7), serial}, thisUpdate: now.Add(-time.Hour), nextUpdate: now.Add(time.Hour)}
 	}
 
 	cases := []struct {
@@ -229,14 +323,21 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 	}{
 		{name: "no collateral", coll: nil, want: vmevidence.ErrCollateral},
 		{name: "no CRL cached", coll: fakeCollateral{}, want: vmevidence.ErrCollateral},
-		{name: "only another product's CRL", coll: fakeCollateral{crls: map[string][]byte{"Genoa": arkCRL(t, genoa, currentCRL())}}, want: vmevidence.ErrCollateral},
+		{name: "only another product's CRL", coll: fakeCollateral{crls: map[string][][]byte{"Genoa": {arkCRL(t, genoa, currentCRL())}}}, want: vmevidence.ErrCollateral},
 		{name: "cache error", coll: fakeCollateral{err: errors.New("cache down")}, want: vmevidence.ErrCollateral},
-		{name: "malformed CRL", coll: milan([]byte{0x30, 0x03, 0x02, 0x01, 0x01}), want: vmevidence.ErrCollateral},
-		{name: "stale CRL", coll: milan(arkCRL(t, f, crlSpec{thisUpdate: now.Add(-48 * time.Hour), nextUpdate: now.Add(-time.Minute)})), want: vmevidence.ErrCollateral},
-		{name: "CRL not yet valid", coll: milan(arkCRL(t, f, crlSpec{thisUpdate: now.Add(time.Hour), nextUpdate: now.Add(48 * time.Hour)})), want: vmevidence.ErrCollateral},
-		{name: "CRL from another issuer", coll: milan(signCRL(t, currentCRL(), f.ask, askKey)), want: vmevidence.ErrCollateral},
-		{name: "CRL forged under the ARK's name", coll: milan(signCRL(t, currentCRL(), f.ark, askKey)), want: vmevidence.ErrCollateral},
-		{name: "ASK revoked", coll: milan(arkCRL(t, f, crlSpec{revoked: []*big.Int{big.NewInt(7), f.ask.SerialNumber}, thisUpdate: now.Add(-time.Hour), nextUpdate: now.Add(time.Hour)})), want: vmevidence.ErrRevoked},
+		{name: "malformed CRL", coll: milan([]byte{0x30, 0x03, 0x02, 0x01, 0x01}, current()), want: vmevidence.ErrCollateral},
+		{name: "stale CRL", coll: milan(arkCRL(t, f, stale), current()), want: vmevidence.ErrCollateral},
+		{name: "CRL not yet valid", coll: milan(arkCRL(t, f, early), current()), want: vmevidence.ErrCollateral},
+		{name: "only the ASK's CRL", coll: milan(current()), want: vmevidence.ErrCollateral},
+		{name: "CRL forged under the ARK's name", coll: milan(signCRL(t, currentCRL(), f.ark, askKey), current()), want: vmevidence.ErrCollateral},
+		{name: "ASK revoked", coll: milan(arkCRL(t, f, revoking(f.ask.SerialNumber)), current()), want: vmevidence.ErrRevoked},
+		// The report-signing VCEK needs its own coverage: the ARK's CRL
+		// covers only the ASK.
+		{name: "only the ARK's CRL", coll: milan(arkCRL(t, f, currentCRL())), want: vmevidence.ErrCollateral},
+		{name: "ASK's CRL stale", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, stale)), want: vmevidence.ErrCollateral},
+		{name: "ASK's CRL not yet valid", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, early)), want: vmevidence.ErrCollateral},
+		{name: "CRL forged under the ASK's name", coll: milan(arkCRL(t, f, currentCRL()), signCRL(t, currentCRL(), f.ask, arkKey)), want: vmevidence.ErrCollateral},
+		{name: "ASK current, signing key revoked", coll: milan(arkCRL(t, f, currentCRL()), askCRL(t, f, revoking(f.leaf.SerialNumber))), want: vmevidence.ErrRevoked},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -250,8 +351,8 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 		})
 	}
 
-	// A CRL revoking only serials of no chain member affirms.
-	coll := milan(arkCRL(t, f, crlSpec{revoked: []*big.Int{big.NewInt(7)}, thisUpdate: now.Add(-time.Hour), nextUpdate: now.Add(time.Hour)}))
+	// CRLs revoking only serials of no chain member affirm.
+	coll := milan(arkCRL(t, f, revoking(big.NewInt(8))), askCRL(t, f, revoking(big.NewInt(9))))
 	if _, err := v.AppraiseSNP(context.Background(), coll, report, f.chain(), testBinding(), snpReference()); err != nil {
 		t.Fatalf("AppraiseSNP with an unrelated revocation: %v", err)
 	}
@@ -389,6 +490,173 @@ func TestAppraiseSNP_AffirmsATCBAboveTheFloor(t *testing.T) {
 	}
 }
 
+// tripleSpec shapes one SEV-SNP reference-value triple: its model, launch
+// measurement and, when set, its HOST_DATA, signed TCB minimum and
+// instance (CHIP_ID).
+type tripleSpec struct {
+	model    string
+	digest   []byte
+	hostData []byte
+	minSVN   *uint64
+	instance []byte
+}
+
+func snpTriple(t *testing.T, spec tripleSpec) comid.ReferenceValue {
+	t.Helper()
+	class := comid.NewClassOID("1.3.6.1.4.1.3704")
+	class.SetVendor(vmevidence.SNPReferenceVendor).SetModel(spec.model)
+	env := comid.Environment{Class: class}
+	if spec.instance != nil {
+		inst, err := comid.NewBytesInstance(spec.instance)
+		if err != nil {
+			t.Fatalf("instance: %v", err)
+		}
+		env.Instance = inst
+	}
+	launch, err := refvalue.NewRegisterMeasurement(refvalue.RegisterSNPMeasurement)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch.AddDigest(swid.Sha384, spec.digest)
+	if spec.minSVN != nil {
+		launch.SetMinSVN(*spec.minSVN)
+	}
+	ms := comid.NewMeasurements().AddMeasurement(launch)
+	if spec.hostData != nil {
+		hd, err := refvalue.NewRegisterMeasurement(refvalue.RegisterSNPHostData)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hd.SetRawValueBytes(spec.hostData, nil)
+		ms.AddMeasurement(hd)
+	}
+	return comid.ReferenceValue{Environment: env, Measurements: *ms}
+}
+
+// Host data, TCB floor and instance come from the one signed triple whose
+// launch measurement the report states, never from another triple.
+func TestAppraiseSNP_HoldsAReportToOneSignedTriple(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	v := snpVerifier(t, f)
+	report := snpReportWith(t, f, boundData(t), withHostData)
+	other := bytes.Repeat([]byte{0x01}, 48)
+	milanModel := vmevidence.SNPProductModel("Milan")
+	u := func(n uint64) *uint64 { return &n }
+	above := testTCB() + 1 // the bootloader SPL one above the report's
+	otherChip := bytes.Repeat([]byte{0x77}, 64)
+	noPolicy := func(ref *vmevidence.SNPReference) { ref.HostData, ref.TCBFloors = nil, nil }
+	lowPolicy := func(ref *vmevidence.SNPReference) {
+		ref.HostData = nil
+		ref.TCBFloors = map[string]vmevidence.SNPTCB{"Milan": {Bootloader: 1}}
+	}
+
+	cases := []struct {
+		name    string
+		triples []tripleSpec
+		ref     func(ref *vmevidence.SNPReference)
+		want    error // nil: affirmed
+	}{
+		{name: "host data of the matching triple", ref: lowPolicy, triples: []tripleSpec{
+			{model: vmevidence.SNPReferenceModel, digest: measurement(), hostData: hostData()},
+		}},
+		// The report's HOST_DATA is in the CoRIM, but only in a triple of
+		// another launch measurement.
+		{name: "host data only in another triple", ref: lowPolicy, want: vmevidence.ErrHostData, triples: []tripleSpec{
+			{model: vmevidence.SNPReferenceModel, digest: measurement(), hostData: bytes.Repeat([]byte{0x5A}, 32)},
+			{model: vmevidence.SNPReferenceModel, digest: other, hostData: hostData()},
+		}},
+		{name: "signed TCB minimum alone is a floor", ref: noPolicy, triples: []tripleSpec{
+			{model: milanModel, digest: measurement(), minSVN: u(testTCB())},
+		}},
+		{name: "signed TCB minimum above the report", ref: lowPolicy, want: vmevidence.ErrTCBBelowFloor, triples: []tripleSpec{
+			{model: milanModel, digest: measurement(), minSVN: u(above)},
+		}},
+		// A lower minimum in another triple does not lower the floor of
+		// the triple that matches.
+		{name: "a lower minimum in another triple", ref: lowPolicy, want: vmevidence.ErrTCBBelowFloor, triples: []tripleSpec{
+			{model: milanModel, digest: measurement(), minSVN: u(above)},
+			{model: milanModel, digest: other, minSVN: u(1)},
+		}},
+		// A floor stated in another triple does not floor this one.
+		{name: "floor only in another triple", ref: noPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: milanModel, digest: measurement()},
+			{model: milanModel, digest: other, minSVN: u(testTCB())},
+		}},
+		{name: "signed TCB minimum in a triple naming no product", ref: noPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: vmevidence.SNPReferenceModel, digest: measurement(), minSVN: u(testTCB())},
+		}},
+		{name: "another product's triple", ref: lowPolicy, want: vmevidence.ErrReference, triples: []tripleSpec{
+			{model: vmevidence.SNPProductModel("Genoa"), digest: measurement()},
+		}},
+		{name: "the report's own instance", ref: lowPolicy, triples: []tripleSpec{
+			{model: vmevidence.SNPReferenceModel, digest: measurement(), instance: f.chipID[:]},
+		}},
+		{name: "another instance", ref: lowPolicy, want: vmevidence.ErrInstance, triples: []tripleSpec{
+			{model: vmevidence.SNPReferenceModel, digest: measurement(), instance: otherChip},
+		}},
+		// An unscoped triple of another measurement does not lift the
+		// instance scope of the one that matches.
+		{name: "another instance beside an unscoped triple", ref: lowPolicy, want: vmevidence.ErrInstance, triples: []tripleSpec{
+			{model: vmevidence.SNPReferenceModel, digest: measurement(), instance: otherChip},
+			{model: vmevidence.SNPReferenceModel, digest: other},
+		}},
+		// Of two triples stating the measurement, one accepting the report
+		// whole affirms it.
+		{name: "one of two triples accepts", ref: lowPolicy, triples: []tripleSpec{
+			{model: vmevidence.SNPReferenceModel, digest: measurement(), instance: otherChip},
+			{model: vmevidence.SNPReferenceModel, digest: measurement(), hostData: hostData()},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := collateralFor(t, f)
+			var rvs []comid.ReferenceValue
+			for _, spec := range tc.triples {
+				rvs = append(rvs, snpTriple(t, spec))
+			}
+			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, rvs...)
+			ref := snpReference()
+			tc.ref(&ref)
+			got, err := v.AppraiseSNP(context.Background(), c, report, f.chain(), testBinding(), ref)
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("AppraiseSNP: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) || got != nil {
+				t.Fatalf("AppraiseSNP = %+v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// The result never hands a caller the trust store's root: the verified
+// chain stays private to the appraisal, and the one certificate it exposes
+// is the evidence's signing leaf.
+func TestResult_ExposesNoTrustStoreCertificate(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	v := snpVerifier(t, f)
+	got, err := v.AppraiseSNP(context.Background(), collateralFor(t, f), snpReportWith(t, f, boundData(t), withHostData), f.chain(), testBinding(), snpReference())
+	if err != nil {
+		t.Fatalf("AppraiseSNP: %v", err)
+	}
+	certType := reflect.TypeOf((*x509.Certificate)(nil))
+	rt := reflect.TypeOf(*got.Result)
+	for i := range rt.NumField() {
+		field := rt.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		if field.Type.Kind() == reflect.Slice && field.Type.Elem() == certType {
+			t.Errorf("Result.%s exposes a certificate chain", field.Name)
+		}
+	}
+	if got.Result.Leaf == nil || got.Result.Leaf.Equal(f.ark) || got.Result.Leaf.Equal(f.ask) {
+		t.Errorf("Result.Leaf is not the report's signing leaf")
+	}
+}
+
 func TestAppraiseSNP_Refuses(t *testing.T) {
 	f := newSNPFixture(t, defaultLeaf())
 	v := snpVerifier(t, f)
@@ -435,10 +703,16 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			b.RecipientKey = &otherRecipientKey.PublicKey
 		}, want: vmevidence.ErrNonceMismatch},
 		{name: "another challenge", binding: func(b *vmevidence.SNPBinding) {
-			b.Challenge = otherNonce
+			b.Challenge = otherBindingNonce
 		}, want: vmevidence.ErrNonceMismatch},
-		{name: "another protocol", binding: func(b *vmevidence.SNPBinding) {
-			b.Protocol = "other/v1"
+		{name: "another domain", binding: func(b *vmevidence.SNPBinding) {
+			b.Domain = vmevidence.BindingDomainVTPM
+		}, want: vmevidence.ErrNonceMismatch},
+		{name: "another binding hash", binding: func(b *vmevidence.SNPBinding) {
+			b.Hash = types.HashSHA384
+		}, want: vmevidence.ErrNonceMismatch},
+		{name: "another suite offer", binding: func(b *vmevidence.SNPBinding) {
+			b.Suites = append(b.Suites, "X25519")
 		}, want: vmevidence.ErrNonceMismatch},
 		// A nonce-only REPORT_DATA, as Verify accepts, binds no key.
 		{name: "nonce-only REPORT_DATA", nonce: testNonce, want: vmevidence.ErrNonceMismatch},
@@ -446,10 +720,19 @@ func TestAppraiseSNP_Refuses(t *testing.T) {
 			b.RecipientKey = nil
 		}, want: vmevidence.ErrUnbound},
 		{name: "short challenge", binding: func(b *vmevidence.SNPBinding) {
-			b.Challenge = testNonce[:15]
+			b.Challenge = bindingNonce[:31]
 		}, want: vmevidence.ErrUnbound},
-		{name: "no protocol", binding: func(b *vmevidence.SNPBinding) {
-			b.Protocol = ""
+		{name: "no domain", binding: func(b *vmevidence.SNPBinding) {
+			b.Domain = ""
+		}, want: vmevidence.ErrUnbound},
+		{name: "unknown binding hash", binding: func(b *vmevidence.SNPBinding) {
+			b.Hash = "SHA-1"
+		}, want: vmevidence.ErrUnbound},
+		{name: "SHA-256 binding hash", binding: func(b *vmevidence.SNPBinding) {
+			b.Hash = types.HashSHA256
+		}, want: vmevidence.ErrUnbound},
+		{name: "empty suite name", binding: func(b *vmevidence.SNPBinding) {
+			b.Suites = []string{""}
 		}, want: vmevidence.ErrUnbound},
 		{name: "unknown measurement", coll: func(c *fakeCollateral) {
 			c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpLaunch(swid.Sha384, bytes.Repeat([]byte{0x02}, 48)))

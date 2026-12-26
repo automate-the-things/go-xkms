@@ -389,6 +389,9 @@ var (
 	// ErrExportKeyFailed is the sentinel error "failed to export key".
 	ErrExportKeyFailed = errors.New("failed to export key")
 
+	// ErrEmptyExportedKey is the sentinel error "export returned no wrapped key material".
+	ErrEmptyExportedKey = errors.New("export returned no wrapped key material")
+
 	// ErrExportPIVCertificateFailed is the sentinel error "failed to export PIV certificate".
 	ErrExportPIVCertificateFailed = errors.New("failed to export PIV certificate")
 

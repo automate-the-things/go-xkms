@@ -142,7 +142,7 @@ func issueAllCAPaths(t *testing.T) []caPolicyCase {
 	// TCG endorsement and attestation key certificates.
 	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	ekCert, err := testCA.IssueEKCertificate(ctx, withTestEKTPM(&CertificateRequest{
+	ekCert, err := issueEKActivated(t, testCA, ctx, withTestEKTPM(&CertificateRequest{
 		TenantID:    testTenant,
 		Subject:     Subject{CommonName: "tpm-ek", Organization: "Test Organization"},
 		ProdModel:   "model-1",
@@ -270,7 +270,7 @@ func TestCertificatePolicy_EndpointsReachEveryPath(t *testing.T) {
 
 	ekKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
-	ekCert, err := testCA.IssueEKCertificate(ctx, withTestEKTPM(&CertificateRequest{
+	ekCert, err := issueEKActivated(t, testCA, ctx, withTestEKTPM(&CertificateRequest{
 		TenantID: testTenant,
 		Subject:  Subject{CommonName: "reach-ek"},
 	}), &ekKey.PublicKey)

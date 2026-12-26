@@ -26,16 +26,22 @@ import (
 
 // Tenant CRUD
 
-// listTenants handles GET /api/v1/tenants.
+// listTenants handles GET /api/v1/tenants. The status query filters on the
+// go-qrdb tenant status; the server refuses an unknown value.
 func (h *handlers) listTenants(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	req := &adminsdk.ListTenantsRequest{
 		Page:    parseInt(query.Get("page"), 1),
 		PerPage: parseInt(query.Get("per_page"), 20),
+		Status:  query.Get("status"),
 	}
 
 	resp, err := h.client.Admin().Tenant().List(r.Context(), req)
 	if err != nil {
+		if req.Status != "" && sdkerrors.IsInvalidInput(err) {
+			writeErrorResponse(w, http.StatusBadRequest, "INVALID_TENANT_STATUS", "tenant status must be active, suspended or disabled")
+			return
+		}
 		h.logger.Error("failed to list tenants", slog.String("error", err.Error()))
 		writeErrorResponse(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to list tenants")
 		return

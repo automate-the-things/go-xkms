@@ -128,6 +128,15 @@ unaudited (`pkg/ca/audit.go`'s `CA.emitAudit`; the attestation gate in
   `ChallengeHandler` already holds the account, challenge and `s.auditLog`
   the sibling `CHALLENGE_FAILED` gate uses. A successful `device-attest-01`
   challenge emits `DEVICE_ATTESTATION` the same way.
+- Endorsement approvals — `ENDORSEMENT_APPROVED` (an approval made with
+  `POST /api/v1/tenants/{id}/endorsements`, `TenantHandlers.auditApproval` in
+  `pkg/acme/admin/tenant_endorsement.go`), with the approver as the actor. The
+  record is written before the approval is stored; when it cannot be written
+  the route answers 500 and stores nothing. When the store then fails or
+  already holds an approval of the EK, a second record has the result
+  `failure` and the reason. When the store fails without telling whether it
+  wrote and the approval cannot be read back either, that second record's
+  reason says that it is unknown whether the approval was stored.
 - `pkg/fido2/authenticator` — `OpFIDO2CredentialCreated`
   (`storeCredentialWithPolicy`, the single persist path both `MakeCredential`
   call sites share) and `OpPINSeeded` (`establishPINLocked`, the single path
@@ -166,6 +175,25 @@ reach `establishPINLocked` or `storeCredentialWithPolicy` — so they carry no
 audit wiring for these two events; the Security Officer PIN lifecycle they
 drive is a separate, already-covered surface (`OpSOPINChanged` etc. in
 `pkg/gui/services/pin_service.go`).
+
+## Key-use audit event
+
+Every key-use decision in `pkg/xkms`, allow or deny, including keys with no
+policy record, writes one event through `auditKeyUse`
+(`pkg/xkms/key_use_audit.go:89`), under the key's tenant:
+
+- `Action` `key_use`, `Resource` `keys`, `ResourceID` the key ID, `Subject`
+  the authenticated principal (the local-service subject for an in-process
+  caller), `Outcome` allow or deny, `TenantID` the key's tenant.
+- `Details` exactly `tenant`, `backend`, `key_id`, `version` (the version
+  actually used), `operation` and `reason` (`allowed`, `policy_denied`,
+  `safety_limit`, `key_unavailable`, `version_unavailable`). No other
+  attribute is written, so no key material or plaintext reaches the event.
+- A batch writes one event per admitted or denied item.
+
+Fail closed: with no sink the use fails with `ErrKeyUseAuditNotConfigured`
+(`pkg/xkms/key_use_audit.go:46`); a failed write fails the use, unlike the
+best-effort write-failure policy above.
 
 ## Configuration
 

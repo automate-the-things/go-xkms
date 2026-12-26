@@ -208,7 +208,9 @@ repeat that row.
 | empty attestation chain | `ErrAttestationVerificationFailed` | 400-class |
 | chain fails to parse, or fails structural/anchoring validation | `ErrAttestationVerificationFailed` (wrapping `VerifyChainAnchored`'s cause, e.g. `ErrNoTrustAnchors`/`ErrChainNotAnchored`) | 400-class |
 | evidence does not bind to the CSR's key | `ErrAttestationKeyNotBound` (wraps `attestation.ErrKeyNotBound`) | 400-class |
-| challenge does not match / format cannot carry one but got one | `ErrAttestationStale` (wraps `attestation.ErrStaleEvidence`) | 400-class |
+| challenge does not match / format cannot carry one but got one (formats other than `dice`) | `ErrAttestationStale` (wraps `attestation.ErrStaleEvidence`) | 400-class |
+| `dice`: the nonce does not match, or the request carries none | `ErrAttestationStale` (wraps `dice.ErrNonceMismatch` or `dice.ErrNonceRequired`) | 400-class |
+| `dice`: the leaf carries no claims set | `ErrAttestationVerificationFailed` (wraps `dice.ErrUccsEvidenceNotFound`); `AllowUnboundAttestationFormats(true)` does not cover it | 400-class |
 | format's binding mechanism cannot be checked with the evidence given | `ErrAttestationUnbindableFormat` (wraps `attestation.ErrBindingUnavailable`, unless `AllowUnboundAttestationFormats(true)` is set) | 400-class |
 | a verifier registered with no trust anchors | `ErrAttestationVerifierInvalid` — refused at `SetAttestationVerifiers`, before any request can hit it | fatal at server startup, not a request-time error |
 

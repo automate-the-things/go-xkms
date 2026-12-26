@@ -81,7 +81,7 @@ func TestGetImportParameters_KeyTypeReachesTheHandlerAndTheKeyComesBack(t *testi
 	assert.Equal(t, der, resp.WrappingPublicKey, "the DER wrapping key must come back unchanged")
 	assert.Equal(t, []byte("tok"), resp.ImportToken)
 	assert.Equal(t, "ECC_NIST_P256", resp.KeySpec)
-	assert.Equal(t, expires.String(), resp.ExpiresAt)
+	assert.Equal(t, expires.Format(time.RFC3339Nano), resp.ExpiresAt, "the expiry comes back in RFC 3339, the form the CLI parses")
 }
 
 // TestGetImportParameters_NilRequestRefusedBeforeTheCall proves a nil request

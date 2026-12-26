@@ -15,6 +15,7 @@ package authenticator
 
 import (
 	"bytes"
+	"crypto/fips140"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 )
 
 // Test PINs for use in tests.
@@ -239,7 +242,7 @@ func TestSOPINManager_DeriveKey(t *testing.T) {
 }
 
 // TestSOPINManager_ConcurrentDeriveKeySerialized counts the derivations in
-// flight through an injected Argon2id implementation, so it fails when
+// flight through an injected hasher, so it fails when
 // concurrent DeriveKey calls each hold a Memory-sized buffer at once.
 // It must not call t.Parallel: it replaces the package's derivation seam.
 func TestSOPINManager_ConcurrentDeriveKeySerialized(t *testing.T) {
@@ -249,25 +252,9 @@ func TestSOPINManager_ConcurrentDeriveKeySerialized(t *testing.T) {
 	_, err := mgr.Initialize(testValidPIN)
 	require.NoError(t, err)
 
-	var inFlight, maxInFlight, calls atomic.Int32
-	var memories sync.Map
-	derive := argon2Derive
-	argon2Derive = func(password, salt []byte, iterations, memory uint32, threads uint8, keyLen uint32) []byte {
-		calls.Add(1)
-		memories.Store(memory, struct{}{})
-		n := inFlight.Add(1)
-		for {
-			cur := maxInFlight.Load()
-			if n <= cur || maxInFlight.CompareAndSwap(cur, n) {
-				break
-			}
-		}
-		// Hold the derivation long enough for unserialized callers to overlap.
-		time.Sleep(20 * time.Millisecond)
-		defer inFlight.Add(-1)
-		return derive(password, salt, iterations, memory, threads, keyLen)
-	}
-	t.Cleanup(func() { argon2Derive = derive })
+	counting := &countingPINHasher{pinKeyDeriver: pinHasher}
+	pinHasher = counting
+	t.Cleanup(func() { pinHasher = counting.pinKeyDeriver })
 
 	var wg sync.WaitGroup
 	start := make(chan struct{})
@@ -287,11 +274,38 @@ func TestSOPINManager_ConcurrentDeriveKeySerialized(t *testing.T) {
 		require.Len(t, key, SOPINDerivedKeySize)
 		require.Equal(t, keys[0], key)
 	}
-	require.Equal(t, int32(derivations), calls.Load())
-	_, production := memories.Load(uint32(SOPINDefaultMemory))
-	require.True(t, production, "DeriveKey must request the production Argon2id memory cost")
-	require.Equal(t, int32(1), maxInFlight.Load(),
+	require.Equal(t, int32(derivations), counting.calls.Load())
+	_, production := counting.memories.Load(mgr.Memory)
+	require.True(t, production, "DeriveKey must request the memory cost of the record")
+	if !fips140.Enabled() {
+		require.Equal(t, uint32(SOPINDefaultMemory), mgr.Memory, "the record must name the production Argon2id memory cost")
+	}
+	require.Equal(t, int32(1), counting.maxInFlight.Load(),
 		"concurrent SO PIN derivations must run one at a time")
+}
+
+// countingPINHasher counts the derivations in flight and records the memory
+// cost each one asks for.
+type countingPINHasher struct {
+	pinKeyDeriver
+	inFlight, maxInFlight, calls atomic.Int32
+	memories                     sync.Map
+}
+
+func (h *countingPINHasher) DeriveKeyFromParams(password []byte, params *kdf.PasswordKeyParams) ([]byte, error) {
+	h.calls.Add(1)
+	h.memories.Store(params.MemoryKiB, struct{}{})
+	n := h.inFlight.Add(1)
+	defer h.inFlight.Add(-1)
+	for {
+		cur := h.maxInFlight.Load()
+		if n <= cur || h.maxInFlight.CompareAndSwap(cur, n) {
+			break
+		}
+	}
+	// Hold the derivation long enough for unserialized callers to overlap.
+	time.Sleep(20 * time.Millisecond)
+	return h.pinKeyDeriver.DeriveKeyFromParams(password, params)
 }
 
 func TestSOPINManager_BeginVerify(t *testing.T) {
@@ -673,19 +687,9 @@ func TestSOPINManager_Retries(t *testing.T) {
 		_, err := mgr.Initialize(testValidPIN)
 		require.NoError(t, err)
 
-		// Argon2id at the production parameters is memory-hard by design: 64
-		// MiB of scratch per derivation. This subtest deliberately runs 100
-		// derivations at once, so at the defaults it holds ~6.4 GiB live --
-		// and under -race, which is how CI runs this package, it peaked at
-		// 41.7 GB and the runner's OOM killer took the process ("signal:
-		// killed", job 44178). The assertion here is about the atomic budget
-		// accounting, not about the KDF's cost, so the manager is dialled down
-		// to Argon2's floor (memory >= 8*parallelism). Every other subtest in
-		// this file exercises the derivation at the shipped parameters.
-		mgr.Iterations = 1
-		mgr.Memory = 8
-		mgr.Parallelism = 1
-
+		// This subtest runs 100 verifications at once and asserts the atomic
+		// budget accounting, not the KDF's cost. The suite's cheap hasher
+		// (TestMain) keeps it from paying 64 MiB for each one.
 		mgr.SetRetries(1000)
 
 		var wg sync.WaitGroup

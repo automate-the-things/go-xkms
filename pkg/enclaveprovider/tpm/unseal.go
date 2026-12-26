@@ -125,11 +125,7 @@ func (d *tpmDevice) execute(ctx context.Context, cc tpm2.TPMCC, h object, s sess
 	binary.BigEndian.PutUint32(cmd[2:], uint32(size))
 	binary.BigEndian.PutUint32(cmd[6:], uint32(cc))
 	binary.BigEndian.PutUint32(cmd[10:], uint32(h.handle))
-	areaSize := len(area)
-	if areaSize > maxResponseBytes {
-		return nil, fmt.Errorf("a %d-byte authorization area exceeds the %d-byte limit", areaSize, maxResponseBytes)
-	}
-	binary.BigEndian.PutUint32(cmd[14:], uint32(areaSize))
+	binary.BigEndian.PutUint32(cmd[14:], uint32(len(area)))
 	copy(cmd[18:], area)
 	copy(cmd[18+len(area):], params)
 	rsp, err := d.t.send(ctx, cmd) // send wipes cmd.

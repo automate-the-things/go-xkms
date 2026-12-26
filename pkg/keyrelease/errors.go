@@ -34,13 +34,6 @@ var (
 	// store.
 	ErrNilRecords = errors.New("keyrelease: nil policy record store")
 
-	// ErrInvalidRegistration is returned for a blank format or class.
-	ErrInvalidRegistration = errors.New("keyrelease: evidence format and platform class must be named")
-
-	// ErrFormatConflict is returned when a format is registered under a
-	// second class.
-	ErrFormatConflict = errors.New("keyrelease: evidence format already registered")
-
 	// ErrNilRecord is returned for a request without a key policy record.
 	ErrNilRecord = errors.New("keyrelease: nil key policy record")
 

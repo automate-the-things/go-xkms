@@ -90,3 +90,11 @@ func (s *RestService) OrdersListHandler(w http.ResponseWriter, r *http.Request) 
 		writeError(w, common.MalformedError("Method not allowed", nil))
 	}
 }
+
+// ordersURL returns the URL of an account's orders list (RFC 8555 section
+// 7.1.2.1), the path OrdersListHandler is served at. An account object is
+// answered with this URL and not the stored one: accounts stored before
+// #3938 hold a URL no route serves.
+func (s *RestService) ordersURL(accountID uint64) string {
+	return fmt.Sprintf("%s/acme/orders/%d", s.baseRESTURI, accountID)
+}
