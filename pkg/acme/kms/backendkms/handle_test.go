@@ -16,9 +16,9 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
-	"math/big"
 	"testing"
 	"time"
 
@@ -54,8 +54,10 @@ func TestHandle_PublicKeyIsACopy(t *testing.T) {
 	// one signer must be apart from that signer.
 	handle, err := svc.newHandle("t-pub", kms.TenantRootCAID, inner.Public())
 	require.NoError(t, err)
-	handle.Public().(*ecdsa.PublicKey).X = big.NewInt(1)
-	assert.NotEqual(t, big.NewInt(1), want.X, "a handle's public key must not alias the backend's key")
+	other, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	*handle.Public().(*ecdsa.PublicKey) = other.PublicKey
+	assert.False(t, want.Equal(&other.PublicKey), "a handle's public key must not alias the backend's key")
 }
 
 // stalledListBackend never answers a listing once stalled, until the

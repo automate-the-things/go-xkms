@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -156,6 +157,28 @@ func TestClaimBinding_PendingClaimIsResumedByItsOwnKey(t *testing.T) {
 	_, err = verifier.Verify(ctx, createCoverageEABJWS(t, macKey, "crash-kid", url, otherJWK), otherJWK)
 	require.ErrorIs(t, err, storage.ErrExternalAccountBindingUsed, "another key cannot take the claim")
 	_, _, err = svc.claimBinding(ctx, "crash-kid", otherID)
+	require.ErrorIs(t, err, errBindingAlreadyUsed)
+}
+
+// TestClaimBinding_ExpiredPendingClaimIsNotResumed: once the binding has
+// expired, not even the account key that claimed it can resume the claim.
+func TestClaimBinding_ExpiredPendingClaimIsNotResumed(t *testing.T) {
+	ctx := context.Background()
+	factory := setupTestStorage(t)
+	saveActiveBinding(t, factory, "expired-kid")
+	svc := &RestService{storageFactory: factory, logger: slog.New(slog.DiscardHandler)}
+	const account = uint64(1001)
+	_, unlock, err := svc.claimBinding(ctx, "expired-kid", account)
+	require.NoError(t, err)
+	unlock()
+
+	stored := storedBinding(t, factory, "expired-kid")
+	past := time.Now().Add(-time.Hour)
+	stored.ExpiresAt = &past
+	bindings, err := factory.ExternalAccountBindingDAO()
+	require.NoError(t, err)
+	require.NoError(t, bindings.Save(ctx, stored))
+	_, _, err = svc.claimBinding(ctx, "expired-kid", account)
 	require.ErrorIs(t, err, errBindingAlreadyUsed)
 }
 
