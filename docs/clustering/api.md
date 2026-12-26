@@ -30,6 +30,9 @@ The hook stamps `spiffe://<trustDomain>/node/<host:port>` onto a TCG-CSR-IDEVID
 order whose only validated challenge is `enroll-01` and whose
 `permanent-identifier` is a member address. It adds nothing to any other order
 (`sdk/go/acme/acme_server.go`, `pkg/acme/server/handlers/hooks_urisan.go`).
+The hook appends the URI to `OrderPreSignHookContext.URIs` and returns no
+extension. A hook of your own that adds a URI name does the same: the CA
+encodes the certificate's one `subjectAltName` extension.
 It replaces `NewACMEPermanentIdentifierURISANHook`, which stamped any
 identifier.
 

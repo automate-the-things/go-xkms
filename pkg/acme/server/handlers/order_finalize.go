@@ -1274,7 +1274,8 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			signOpts.SANS = &ca.SubjectAlternativeNames{URIs: []string{svid.String()}}
 		}
 
-		// Execute pre-sign extension hooks and append returned extensions to signOpts.
+		// Execute pre-sign extension hooks and append returned extensions and
+		// the names the hooks granted to signOpts.
 		if s.preSignHooks != nil && s.preSignHooks.Count() > 0 {
 			preSignCtx := &OrderPreSignHookContext{
 				Context:             ctx,
@@ -1295,6 +1296,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 				return
 			}
 			signOpts.ExtraExtensions = append(signOpts.ExtraExtensions, extraExts...)
+			signOpts.SANS = withURISANs(signOpts.SANS, preSignCtx.URIs)
 		}
 
 		// RFC 8555 §7.4: the Issuer checks the key with goodkey, reserves the
@@ -2035,7 +2037,8 @@ func (s *RestService) finalizeTCGCSR(
 	}
 
 	// Execute pre-sign extension hooks and append returned extensions to the IDevID request.
-	// The TCGCSRRequest.ExtraExtensions field is honored by SignTCGCSRIDevID for the IDevID cert.
+	// SignTCGCSRIDevID puts the request's ExtraExtensions and SANS in the IDevID certificate
+	// only, and encodes the SANS in one extension with the otherNames both certificates carry.
 	if s.preSignHooks != nil && s.preSignHooks.Count() > 0 {
 		preSignCtx := &OrderPreSignHookContext{
 			Context:             ctx,
@@ -2054,6 +2057,7 @@ func (s *RestService) finalizeTCGCSR(
 			return "", time.Time{}, nil, nil, common.ServerInternal(fmt.Sprintf("Pre-sign hook failed: %v", hookErr))
 		}
 		tcgCSRRequest.ExtraExtensions = append(tcgCSRRequest.ExtraExtensions, extraExts...)
+		tcgCSRRequest.SANS = withURISANs(tcgCSRRequest.SANS, preSignCtx.URIs)
 	}
 
 	// Route issuance through the dedicated cluster intermediate when configured,

@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"math/big"
 	"testing"
 	"time"
@@ -37,6 +38,20 @@ const testTrustDomain = "xkms.cluster"
 var testMembers = map[uint64]string{
 	1: "10.0.0.1:8300",
 	2: "10.0.0.2:8300",
+}
+
+// subjectAltNameOID is the subjectAltName extension (RFC 5280 section 4.2.1.6).
+var subjectAltNameOID = asn1.ObjectIdentifier{2, 5, 29, 17}
+
+// subjectAltNames returns every subjectAltName extension of cert.
+func subjectAltNames(cert *x509.Certificate) []pkix.Extension {
+	var found []pkix.Extension
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(subjectAltNameOID) {
+			found = append(found, ext)
+		}
+	}
+	return found
 }
 
 // tcgOrderContext builds a TCG-CSR-IDEVID pre-sign hook context whose order
@@ -63,27 +78,32 @@ func tcgOrderContext(permanentID string) *OrderPreSignHookContext {
 func TestClusterNodeURISANHook_StampsEnrolledMember(t *testing.T) {
 	hook := NewClusterNodeURISANHook(testTrustDomain, testMembers)
 
-	exts, err := hook(tcgOrderContext("10.0.0.2:8300"))
+	// The hook hands over a name; the CA encodes it in the one subjectAltName
+	// extension (TestClusterMemberEnrollment_NodeURIInTheOneSAN).
+	hookCtx := tcgOrderContext("10.0.0.2:8300")
+	exts, err := hook(hookCtx)
 	require.NoError(t, err)
-	require.Len(t, exts, 1)
-	assert.Equal(t, oidExtensionSubjectAltName, exts[0].Id)
-	assert.False(t, exts[0].Critical)
+	assert.Nil(t, exts, "the hook returns no pre-encoded subjectAltName extension")
+	require.Len(t, hookCtx.URIs, 1)
 
 	// End-to-end DER validation: issue a self-signed certificate carrying the
-	// extension and confirm Go's parser recovers the URI SAN.
+	// name and confirm Go's parser recovers the URI SAN.
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	template := &x509.Certificate{
-		SerialNumber:    big.NewInt(1),
-		Subject:         pkix.Name{CommonName: "model-serial"},
-		NotBefore:       time.Now().Add(-time.Minute),
-		NotAfter:        time.Now().Add(time.Hour),
-		ExtraExtensions: exts,
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "model-serial"},
+		NotBefore:    time.Now().Add(-time.Minute),
+		NotAfter:     time.Now().Add(time.Hour),
+		URIs:         hookCtx.URIs,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
+	sans := subjectAltNames(cert)
+	require.Len(t, sans, 1)
+	assert.False(t, sans[0].Critical)
 	require.Len(t, cert.URIs, 1)
 	assert.Equal(t, "spiffe://xkms.cluster/node/10.0.0.2:8300", cert.URIs[0].String())
 }
@@ -137,6 +157,7 @@ func TestClusterNodeURISANHook_RefusesWithoutProof(t *testing.T) {
 			exts, err := hook(hookCtx)
 			require.NoError(t, err)
 			assert.Nil(t, exts)
+			assert.Empty(t, hookCtx.URIs)
 		})
 	}
 }
@@ -153,6 +174,7 @@ func TestClusterNodeURISANHook_NilContextAndNoMembers(t *testing.T) {
 	exts, err = hook(hookCtx)
 	require.NoError(t, err)
 	assert.Nil(t, exts)
+	assert.Empty(t, hookCtx.URIs)
 }
 
 func TestClusterNodeURISANHook_CopiesMembers(t *testing.T) {
@@ -160,9 +182,11 @@ func TestClusterNodeURISANHook_CopiesMembers(t *testing.T) {
 	hook := NewClusterNodeURISANHook(testTrustDomain, members)
 	members[2] = "10.0.0.2:8300"
 
-	exts, err := hook(tcgOrderContext("10.0.0.2:8300"))
+	hookCtx := tcgOrderContext("10.0.0.2:8300")
+	exts, err := hook(hookCtx)
 	require.NoError(t, err)
 	assert.Nil(t, exts, "a member added after construction must not be stamped")
+	assert.Empty(t, hookCtx.URIs, "a member added after construction must not be stamped")
 }
 
 func TestValidatedByEnroll01Only(t *testing.T) {
@@ -172,16 +196,33 @@ func TestValidatedByEnroll01Only(t *testing.T) {
 	assert.False(t, validatedByEnroll01Only([]string{common.ChallengeTypeEndorse01, common.ChallengeTypeEnroll01}))
 }
 
-func TestBuildURISANExtension_ValidAndInvalid(t *testing.T) {
-	ext, err := buildURISANExtension("spiffe://td/node/a")
+func TestParseURISAN_ValidAndInvalid(t *testing.T) {
+	uri, err := parseURISAN("spiffe://td/node/a")
 	require.NoError(t, err)
-	assert.Equal(t, oidExtensionSubjectAltName, ext.Id)
-	assert.NotEmpty(t, ext.Value)
+	assert.Equal(t, "spiffe://td/node/a", uri.String())
 
-	_, err = buildURISANExtension("spiffe://td/node/ü")
+	_, err = parseURISAN("spiffe://td/node/ü")
 	var ia5Err ErrURISANNotIA5
 	require.ErrorAs(t, err, &ia5Err)
 	assert.Contains(t, ia5Err.Error(), "not an IA5")
+
+	_, err = parseURISAN("spiffe://td/node/%zz")
+	require.Error(t, err, "a string that is no URI is not a name")
+
+	for _, relative := range []string{"", "node/a"} {
+		_, err = parseURISAN(relative)
+		require.ErrorIs(t, err, errURISANNotAbsolute)
+	}
+}
+
+// TestClusterNodeURISANHook_NoTrustDomain verifies that a member whose name
+// cannot be built is refused, not issued a certificate without it.
+func TestClusterNodeURISANHook_NoTrustDomain(t *testing.T) {
+	hookCtx := tcgOrderContext("10.0.0.2:8300")
+	exts, err := NewClusterNodeURISANHook("", testMembers)(hookCtx)
+	require.ErrorIs(t, err, errURISANNotAbsolute)
+	assert.Nil(t, exts)
+	assert.Empty(t, hookCtx.URIs)
 }
 
 func TestOrderPermanentIdentifier(t *testing.T) {
