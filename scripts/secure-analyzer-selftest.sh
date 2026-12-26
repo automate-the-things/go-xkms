@@ -47,8 +47,10 @@ fail() {
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM
 
+# Scoped to this run's scratch directory: the keying fixture below is vetted
+# there, under a new path every run (see build_tool).
 TOOL="$WORK/secure-analyzer"
-"$ROOT/scripts/secure-analyzer.sh" --build "$TOOL"
+"$ROOT/scripts/secure-analyzer.sh" --build "$TOOL" "$WORK"
 
 sweep() {
 	# $1 = fixture dir, $2 = output file. Exact import path, never a `...`
@@ -315,6 +317,26 @@ else
 		fi
 	fi
 fi
+
+# --- SHARED CACHE: two checkouts of the same source on one Go build cache must
+#     each get diagnostics naming their OWN files. -trimpath is set here, not
+#     inherited, because without it the cache key already names the directory
+#     and the case would prove nothing. ---------------------------------------
+echo "secure-analyzer selftest: two checkouts sharing one build cache"
+for checkout in first second; do
+	dir="$WORK/checkout-$checkout"
+	mkdir -p "$dir"
+	cp "$KEYWORK/go.mod" "$dir/go.mod"
+	printf 'package keyed\n\ntype holder struct {\n\tPassword string\n}\n' >"$dir/keyed.go"
+	"$ROOT/scripts/secure-analyzer.sh" --build "$dir/tool" "$dir"
+	(cd "$dir" && GOFLAGS="${GOFLAGS:-} -trimpath" $GO vet -vettool="$dir/tool" ./...) >"$dir/out" 2>&1 || true
+	if grep -Eq '^(\./)?keyed\.go:4:2: field "Password"' "$dir/out"; then
+		note "ok: the $checkout checkout's finding names its own file"
+	else
+		fail "shared cache: the $checkout checkout's finding does not name its own file:
+      $(cat "$dir/out")"
+	fi
+done
 
 if [ "$fails" -ne 0 ]; then
 	printf '\nsecure-analyzer selftest: %d assertion(s) failed\n' "$fails" >&2
