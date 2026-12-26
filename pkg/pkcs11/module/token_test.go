@@ -948,7 +948,8 @@ func TestVerifyPin_MalformedStored(t *testing.T) {
 		{"nil", nil},
 		{"empty", []byte{}},
 		{"too short", []byte{0x01}},
-		{"wrong version byte", append([]byte{0x02}, valid[1:]...)},
+		{"wrong version byte", append([]byte{0x03}, valid[1:]...)},
+		{"earlier version byte", append([]byte{0x01}, valid[1:]...)},
 		{"zero salt length", []byte{0x01, 0x00, 1, 2, 3, 4}},
 		{"truncated after salt length claim", []byte{0x01, 16, 1, 2, 3}},
 	}

@@ -1,0 +1,1 @@
+- **The ACME admin gRPC server stops cleanly (#3940).** Stopping it just before its TCP or Unix socket listener begins to serve is no longer reported as a listener error, and after any stop its start routine ends once both listeners have ended, so `Shutdown` no longer waits for it forever. Any other listener error is still reported at once.

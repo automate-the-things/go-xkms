@@ -16,13 +16,13 @@
 // automatic or explicit algorithm selection.
 //
 // This package wraps the production-tested go-jose library, offering a
-// simplified interface with additional features like auto-detection of
-// optimal AEAD algorithms based on CPU capabilities.
+// simplified interface with additional features like an automatic choice of
+// the content encryption algorithm.
 //
 // # Supported Algorithms
 //
 // Key Management Algorithms:
-//   - RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512
+//   - RSA-OAEP, RSA-OAEP-256
 //   - ECDH-ES (Elliptic Curve Diffie-Hellman Ephemeral Static)
 //   - ECDH-ES+A128KW, ECDH-ES+A192KW, ECDH-ES+A256KW
 //   - A128KW, A192KW, A256KW (AES Key Wrap)
@@ -32,18 +32,15 @@
 // Content Encryption Algorithms:
 //   - A128GCM, A192GCM, A256GCM (AES-GCM)
 //   - A128CBC-HS256, A192CBC-HS384, A256CBC-HS512 (AES-CBC-HMAC)
-//   - "" (empty string) for auto-detection based on CPU features
+//   - "" (empty string) for the automatic choice, A256GCM
 //
 // # Auto-Detection Feature
 //
-// The package supports automatic selection of the optimal AEAD algorithm
-// based on CPU capabilities. This eliminates the need to choose algorithms
-// explicitly while ensuring optimal performance across diverse hardware.
-//
 // When you provide an empty string ("") as the content encryption algorithm,
-// the package automatically selects:
-//   - A256GCM on systems with AES-NI support (2-3x faster)
-//   - A256CBC-HS512 on systems without AES-NI (secure fallback)
+// the package selects A256GCM on every host, with or without AES
+// instructions. The AEAD selection it asks prefers ChaCha20-Poly1305 on a
+// host without them, but RFC 7518 defines no ChaCha20 content encryption, so
+// that choice maps to A256GCM too. A256CBC-HS512 is used only when named.
 //
 // # Basic Usage
 //
@@ -61,7 +58,7 @@
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
-//	jweString, err := encrypter.Encrypt(plaintext)  // Uses A256GCM or A256CBC-HS512
+//	jweString, err := encrypter.Encrypt(plaintext)  // Uses A256GCM
 //
 // Decryption (works with any supported algorithm):
 //
@@ -71,16 +68,13 @@
 // # Algorithm Selection Guide
 //
 // Use auto-detection ("") when:
-//   - You want optimal performance across heterogeneous hardware
-//   - You're deploying to environments with unknown CPU capabilities
-//   - You need the best security/performance balance automatically
-//   - You're building cloud-native or containerized applications
+//   - A256GCM suits you and you do not need to name it
 //
 // Use explicit selection when:
 //   - You need guaranteed cross-platform interoperability
 //   - You must comply with specific algorithm requirements
 //   - You're working with legacy systems with limited algorithm support
-//   - You want predictable behavior across different hardware
+//   - You need AES-CBC-HMAC, or AES-GCM with a shorter key
 //
 // # Key Management
 //
@@ -118,7 +112,7 @@
 //
 // # Performance Characteristics
 //
-// Auto-Detection Performance:
+// A256GCM Performance:
 //
 //   - x86_64 with AES-NI: ~2-3x faster than software AES
 //   - ARM64 with AES instructions: ~1.5-2x faster
@@ -129,15 +123,6 @@
 //   - A256CBC-HS512: ~150-300µs per operation
 //   - RSA-OAEP key wrapping: ~5-20ms per operation
 //   - ECDH key agreement: ~10-30ms per operation
-//
-// # CPU Feature Detection
-//
-// The package automatically detects:
-//   - x86_64 AES-NI instruction set
-//   - ARM64 AES instructions
-//   - Other hardware acceleration capabilities
-//
-// Detection is performed once and cached for optimal performance.
 //
 // # Thread Safety
 //
@@ -158,7 +143,7 @@
 //
 //   - Always use at least 2048-bit RSA keys
 //   - Prefer ECDH with P-256 or P-384 curves over RSA
-//   - Auto-detection uses secure algorithms (A256* variants)
+//   - Auto-detection uses A256GCM
 //   - Never use weak symmetric keys (less than 128 bits)
 //   - Validate all ciphertexts with authentication tags
 //

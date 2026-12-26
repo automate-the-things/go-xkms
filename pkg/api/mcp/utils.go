@@ -15,18 +15,11 @@ package mcp
 
 import (
 	"context"
-	"crypto"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
-
-	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // decodeParams decodes req.Params into dst, reporting a decode failure as a
@@ -94,63 +87,5 @@ func decodeSignature(signature interface{}) ([]byte, error) {
 			return nil, &KeyOpError{Code: ErrCodeInvalidParams, Err: &errs.Wrapped{Msg: "unsupported signature encoding", Err: err}}
 		}
 		return out, nil
-	}
-}
-
-// extractPublicKey extracts the public key from a private key
-func extractPublicKey(privKey interface{}) (crypto.PublicKey, error) {
-	switch key := privKey.(type) {
-	case *rsa.PrivateKey:
-		return &key.PublicKey, nil
-	case *ecdsa.PrivateKey:
-		return &key.PublicKey, nil
-	case ed25519.PrivateKey:
-		return key.Public(), nil
-	case crypto.Signer:
-		return key.Public(), nil
-	default:
-		return nil, &errs.Message{Msg: fmt.Sprintf("unsupported key type: %T", privKey)}
-	}
-}
-
-// getPublicKey returns the public key from a private key using the
-// standard crypto.Signer interface. Returns nil if the key does not
-// implement Public().
-func getPublicKey(privKey crypto.PrivateKey) crypto.PublicKey {
-	switch k := privKey.(type) {
-	case interface{ Public() crypto.PublicKey }:
-		return k.Public()
-	default:
-		return nil
-	}
-}
-
-// parseHashAlgorithm resolves a caller-supplied hash algorithm name for this
-// transport. It delegates to xkms.ResolveHash so every transport shares one
-// hash vocabulary, one default, and one refusal.
-//
-// It used to carry its own table, which admitted SHA-1 and SHA-224 whatever the
-// process-wide weak-hash policy said. A caller could therefore obtain a SHA-1
-// signature here that REST and gRPC refuse, which is both a policy bypass and a
-// cross-transport divergence in what "sign this" means.
-func parseHashAlgorithm(hashStr string) (crypto.Hash, error) {
-	return xkms.ResolveHash(hashStr)
-}
-
-// verifySignature verifies a signature using the public key
-func verifySignature(pubKey crypto.PublicKey, digest, signature []byte, hash crypto.Hash) (bool, error) {
-	switch key := pubKey.(type) {
-	case *rsa.PublicKey:
-		err := rsa.VerifyPKCS1v15(key, hash, digest, signature)
-		return err == nil, nil
-
-	case *ecdsa.PublicKey:
-		return ecdsa.VerifyASN1(key, digest, signature), nil
-
-	case ed25519.PublicKey:
-		return ed25519.Verify(key, digest, signature), nil
-
-	default:
-		return false, &errs.Message{Msg: fmt.Sprintf("unsupported public key type: %T", pubKey)}
 	}
 }
