@@ -84,6 +84,10 @@ func (m *mockCertStoreForTCG) GetCertificate(cn string) (*x509.Certificate, erro
 
 func (m *mockCertStoreForTCG) DeleteCertificate(string) error { return nil }
 
+func (m *mockCertStoreForTCG) DeleteCertificateIfStored(*x509.Certificate) (bool, error) {
+	return false, nil
+}
+
 func (m *mockCertStoreForTCG) ListCertificates() ([]*x509.Certificate, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

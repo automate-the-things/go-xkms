@@ -16,9 +16,12 @@ package commands
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -548,6 +551,32 @@ func TestMatrix_UserCredentialCells(t *testing.T) {
 	}
 }
 
+// TestMatrix_UserBindCertThumbprintPerRun: a thumbprint binds one user, and
+// go test runs the protocol packages side by side against one server, so
+// every transport and every run binds a digest of its own.
+func TestMatrix_UserBindCertThumbprintPerRun(t *testing.T) {
+	cmd := matrixCommand(t, "user-bind-cert")
+	holder := map[string]string{}
+	for _, p := range serverCellTransports {
+		for _, runID := range []int64{1, 2} {
+			cell := fmt.Sprintf("%s run %d", p, runID)
+			argv := (&TestRunner{}).BuildCommandArgs(cmd, commandOverrides(cmd, p, runID, uniqueKeyIDs(runID), t.TempDir(), nil))
+			i := slices.Index(argv, "--thumbprint")
+			if i < 0 || i+1 >= len(argv) {
+				t.Fatalf("%s: argv %q passes no --thumbprint", cell, argv)
+			}
+			thumb := argv[i+1]
+			if raw, err := base64.RawURLEncoding.DecodeString(thumb); err != nil || len(raw) != sha256.Size {
+				t.Errorf("%s: --thumbprint %q is not a base64url SHA-256 digest (err=%v, %d bytes)", cell, thumb, err, len(raw))
+			}
+			if other, taken := holder[thumb]; taken {
+				t.Errorf("%s binds the thumbprint %s binds: %q", cell, other, thumb)
+			}
+			holder[thumb] = cell
+		}
+	}
+}
+
 func TestMatrix_CryptoPolicyFamily(t *testing.T) {
 	if !slices.Contains(CommandFamilies(), CategoryCryptoPolicy) {
 		t.Fatalf("family %s is not in CommandFamilies", CategoryCryptoPolicy)
@@ -816,9 +845,13 @@ func TestMatrix_FIDO2ListNoHidrawIsNamedSkip(t *testing.T) {
 	if r, skip := unsupportedOnBackend(def, noClass); !skip || r != ReasonFixtureNoHidraw {
 		t.Errorf("no hidraw class: skip=%v reason=%q, want %q", skip, r, ReasonFixtureNoHidraw)
 	}
-	other := &TestResult{Stderr: "Error: failed to open HID device"}
-	if r, skip := unsupportedOnBackend(def, other); skip {
-		t.Errorf("other failure skipped with %q", r)
+	for _, stderr := range []string{
+		"Error: failed to open HID device",
+		"Error: failed to read hidraw devices: open /sys/class/hidraw: permission denied",
+	} {
+		if r, skip := unsupportedOnBackend(def, &TestResult{Stderr: stderr}); skip {
+			t.Errorf("%q skipped with %q, want a failure", stderr, r)
+		}
 	}
 }
 
@@ -860,6 +893,113 @@ func TestMatrix_FIDO2ListNoHidrawSkipsWithoutServer(t *testing.T) {
 			}
 			if result.Passed {
 				t.Error("other failure passed, want Passed false")
+			}
+		})
+	}
+}
+
+// embeddedLoopStubEnv names the stub CLI for TestMatrix_EmbeddedLoopHelper,
+// and embeddedLoopWantEnv the number of fido2-list-devices results it wants.
+const (
+	embeddedLoopStubEnv = "XKMS_TEST_EMBEDDED_LOOP_STUB"
+	embeddedLoopWantEnv = "XKMS_TEST_EMBEDDED_LOOP_WANT"
+)
+
+// TestMatrix_EmbeddedLoopHelper is the child process of
+// TestMatrix_EmbeddedLoopFIDO2List: it runs the whole embedded matrix loop
+// against the stub CLI and checks the recorded fido2-list-devices results.
+func TestMatrix_EmbeddedLoopHelper(t *testing.T) {
+	stub := os.Getenv(embeddedLoopStubEnv)
+	if stub == "" {
+		t.Skip("child process of TestMatrix_EmbeddedLoopFIDO2List")
+	}
+	r := NewTestRunner().WithKeyDir(t.TempDir())
+	r.CLIBinPath = stub
+
+	recorded := 0
+	for _, result := range r.RunAllCommandsForProtocol(t, ProtocolEmbedded, []string{"integration", "fido2"}) {
+		if result.Command.Name != "fido2-list-devices" {
+			continue
+		}
+		recorded++
+		if result.Passed {
+			t.Error("fido2-list-devices passed, want a failed result")
+		}
+	}
+	if got, want := strconv.Itoa(recorded), os.Getenv(embeddedLoopWantEnv); got != want {
+		t.Errorf("fido2-list-devices results = %s, want %s", got, want)
+	}
+}
+
+// TestMatrix_EmbeddedLoopFIDO2List drives RunAllCommandsForProtocol on the
+// embedded protocol with a stub CLI (#3726). A missing hidraw class directory
+// records no fido2-list-devices result and logs the reason; any other error,
+// permission denied on that directory included, records one failed result and
+// logs its message, stdout and stderr. The loop runs in a child process, whose
+// verbose output is the test log checked here.
+func TestMatrix_EmbeddedLoopFIDO2List(t *testing.T) {
+	const (
+		stubStdout  = "stub fido2 stdout"
+		skipLine    = "fido2-list-devices: " + ReasonFixtureNoHidraw
+		failureLine = "Command fido2-list-devices failed: Command failed: "
+	)
+	for _, tc := range []struct {
+		name       string
+		stderr     string
+		wantResult string
+		wantLog    []string
+		notLog     []string
+	}{
+		{
+			name:       "missing directory",
+			stderr:     "Error: failed to list FIDO2 devices: failed to read hidraw devices: open /sys/class/hidraw: no such file or directory",
+			wantResult: "0",
+			wantLog:    []string{skipLine},
+			notLog:     []string{failureLine},
+		},
+		{
+			name:       "permission denied",
+			stderr:     "Error: failed to list FIDO2 devices: failed to read hidraw devices: open /sys/class/hidraw: permission denied",
+			wantResult: "1",
+			wantLog:    []string{failureLine, "Stdout: " + stubStdout},
+			notLog:     []string{skipLine},
+		},
+		{
+			name:       "other error",
+			stderr:     "Error: failed to open HID device",
+			wantResult: "1",
+			wantLog:    []string{failureLine, "Stdout: " + stubStdout},
+			notLog:     []string{skipLine},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := filepath.Join(t.TempDir(), "xkmsctl")
+			script := "#!/bin/sh\ncase \"$*\" in\n*'fido2 list-devices'*)\n" +
+				"echo '" + stubStdout + "'\necho '" + tc.stderr + "' >&2\n;;\nesac\nexit 1\n"
+			if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
+				t.Fatalf("write stub CLI: %v", err)
+			}
+
+			child := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestMatrix_EmbeddedLoopHelper$", "-test.v")
+			child.Env = append(os.Environ(), embeddedLoopStubEnv+"="+stub, embeddedLoopWantEnv+"="+tc.wantResult)
+			out, err := child.CombinedOutput()
+			log := string(out)
+			if err != nil {
+				t.Fatalf("embedded matrix loop: %v\n%s", err, log)
+			}
+			wantLog := tc.wantLog
+			if tc.wantResult != "0" {
+				wantLog = append(wantLog, "Stderr: "+tc.stderr)
+			}
+			for _, want := range wantLog {
+				if !strings.Contains(log, want) {
+					t.Errorf("test log lacks %q:\n%s", want, log)
+				}
+			}
+			for _, unwanted := range tc.notLog {
+				if strings.Contains(log, unwanted) {
+					t.Errorf("test log has %q:\n%s", unwanted, log)
+				}
 			}
 		})
 	}

@@ -14,6 +14,7 @@
 package symmetric
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/aes"
@@ -21,8 +22,11 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/subtle"
+	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -30,12 +34,12 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/google/uuid"
-	"golang.org/x/crypto/argon2"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	chacha20poly1305pkg "github.com/jeremyhahn/go-xkms/pkg/crypto/chacha20poly1305"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	cryptorand "github.com/jeremyhahn/go-xkms/pkg/crypto/rand"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/wrapping"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -53,7 +57,7 @@ import (
 //
 // Key storage format:
 //   - Unencrypted: Raw key bytes (16, 24, or 32 bytes)
-//   - Password-protected: [salt(32)][nonce(12)][ciphertext+tag]
+//   - Password-protected: [magic][length(2)][derivation record][nonce(12)][ciphertext+tag]
 //
 // File naming convention: [partition:]sw:secret:cn:algorithm
 //
@@ -374,7 +378,8 @@ func (b *Backend) Close() error {
 }
 
 // GenerateSymmetricKey generates a new symmetric key with the given attributes.
-// The key is stored encrypted with Argon2id-derived key if a password is provided.
+// If a password is provided, the key is stored encrypted under a key derived
+// from it by the password hasher (Argon2id, or PBKDF2 in FIPS mode).
 //
 // AEAD Safety Tracking:
 //   - If attrs.AEADOptions is nil, default safety options are applied (tracking enabled)
@@ -1207,8 +1212,7 @@ func unpadPKCS7(data []byte, blockSize int) ([]byte, error) {
 }
 
 // storeSymmetricKey stores a symmetric key, optionally encrypted with a password.
-// Uses Argon2id for password-based key derivation with parameters:
-// - time=1, memory=64MB, threads=4, keyLen=32
+// The key-encryption key is derived by the password hasher (encryptWithPassword).
 func (b *Backend) storeSymmetricKey(ctx context.Context, keyID string, keyData []byte, password types.Password) error {
 	var storedData []byte
 
@@ -1253,98 +1257,103 @@ func (b *Backend) decodeSymmetricKey(storedData []byte, password types.Password)
 	return storedData, nil
 }
 
-// encryptWithPassword encrypts key data using a password-derived key.
-// Uses Argon2id for key derivation with the following parameters:
-// - Time cost: 1 iteration
-// - Memory: 64 MB (64*1024 KB)
-// - Threads: 4
-// - Key length: 32 bytes (256 bits) for AES-256
+// passwordRecordMagic opens every password-protected key, so a stored key that
+// names no key derivation is told apart from one that does.
+const passwordRecordMagic = "xkms-pw1"
+
+// passwordRecordMinSize is the least a password-protected key can hold beside
+// its derivation record: a 32-byte salt, the 12-byte nonce and the 16-byte tag.
+const passwordRecordMinSize = kdf.SaltLength + 12 + 16
+
+// encryptWithPassword encrypts key data under a key derived from password by
+// the password hasher: Argon2id, or PBKDF2 in FIPS mode.
 //
-// Format: [salt][nonce][ciphertext+tag]
-// - Salt: 32 bytes
-// - Nonce: 12 bytes (GCM standard)
-// - Ciphertext+Tag: variable (tag is 16 bytes)
+// Format: [magic][length(2)][derivation record][nonce][ciphertext+tag]
+//   - Derivation record: kdf.PasswordKeyParams as JSON, length bytes long
+//   - Nonce: 12 bytes (GCM standard)
+//   - Ciphertext+Tag: variable (tag is 16 bytes)
+//
+// Everything before the nonce is the additional authenticated data.
 func encryptWithPassword(keyData, password []byte) ([]byte, error) {
-	// Generate salt
-	salt := make([]byte, 32)
-	if _, err := rand.Read(salt); err != nil {
+	hasher := kdf.NewFIPSAwareHasher()
+	params, err := hasher.NewKeyParams()
+	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to generate salt", Err: err}
 	}
-
-	// Derive encryption key using Argon2id
-	// Parameters: time=1, memory=64MB, threads=4, keyLen=32
-	derivedKey := argon2.IDKey(password, salt, 1, 64*1024, 4, 32)
-
-	// Create AES-GCM cipher
-	block, err := aes.NewCipher(derivedKey)
+	record, err := json.Marshal(params)
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to create cipher", Err: err}
+		return nil, &errs.Wrapped{Msg: "failed to encode key derivation record", Err: err}
+	}
+	if len(record) > math.MaxUint16 {
+		return nil, &errs.Message{Msg: "key derivation record too long"}
+	}
+	header := binary.BigEndian.AppendUint16([]byte(passwordRecordMagic), uint16(len(record)))
+	header = append(header, record...)
+
+	gcm, err := passwordGCM(hasher, password, params)
+	if err != nil {
+		return nil, err
 	}
 
-	// NewGCMWithRandomNonce, not NewGCM: FIPS 140-3 (SP 800-38D, CMVP IG C.H)
-	// requires the GCM IV be generated inside the module boundary, and
-	// GODEBUG=fips140=only rejects an externally supplied one. Seal prepends
-	// the same 96-bit nonce this code prepended by hand and Open strips it, so
-	// the stored [salt][nonce][ciphertext+tag] layout is byte-for-byte what it
-	// was and blobs written by earlier builds still decrypt.
-	gcm, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to create GCM", Err: err}
-	}
-
-	// Encrypt with salt as additional authenticated data. Seal emits
-	// nonce || ciphertext+tag, so prefixing the salt reproduces the existing
-	// [salt][nonce][ciphertext+tag] format exactly.
-	sealed := gcm.Seal(nil, nil, keyData, salt)
-
-	result := make([]byte, 0, len(salt)+len(sealed))
-	result = append(result, salt...)
-	result = append(result, sealed...)
-
-	return result, nil
+	// Seal emits nonce || ciphertext+tag, appended here to the header.
+	return gcm.Seal(slices.Clone(header), nil, keyData, header), nil
 }
 
-// decryptWithPassword decrypts key data using a password-derived key.
-// Expected format: [salt][nonce][ciphertext+tag]
+// decryptWithPassword decrypts key data that encryptWithPassword encrypted.
+// The derivation is the one the stored record names.
 func decryptWithPassword(encryptedData, password []byte) ([]byte, error) {
-	// Minimum size: 32 (salt) + 12 (nonce) + 16 (tag) = 60 bytes
-	if len(encryptedData) < 60 {
-		return nil, &errs.Message{Msg: fmt.Sprintf("encrypted data too short: %d bytes (minimum 60)", len(encryptedData))}
+	if len(encryptedData) < passwordRecordMinSize {
+		return nil, &errs.Message{Msg: fmt.Sprintf("encrypted data too short: %d bytes (minimum %d)", len(encryptedData), passwordRecordMinSize)}
 	}
+	rest, ok := bytes.CutPrefix(encryptedData, []byte(passwordRecordMagic))
+	if !ok {
+		return nil, errNoKeyDerivation
+	}
+	recordLen := int(binary.BigEndian.Uint16(rest))
+	rest = rest[2:]
+	if len(rest) < recordLen {
+		return nil, &errs.Message{Msg: "key derivation record truncated"}
+	}
+	var params kdf.PasswordKeyParams
+	if err := json.Unmarshal(rest[:recordLen], &params); err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to decode key derivation record", Err: err}
+	}
+	sealed := rest[recordLen:]
+	header := encryptedData[:len(encryptedData)-len(sealed)]
 
-	// Extract components. The nonce stays where it always was, at offset 32;
-	// Open reads it from the front of the blob handed to it rather than from a
-	// separate argument.
-	salt := encryptedData[0:32]
-	nonceAndCiphertext := encryptedData[32:]
-
-	// Derive encryption key using same parameters as encryption
-	derivedKey := argon2.IDKey(password, salt, 1, 64*1024, 4, 32)
-
-	// Create AES-GCM cipher
-	block, err := aes.NewCipher(derivedKey)
+	gcm, err := passwordGCM(kdf.NewFIPSAwareHasher(), password, &params)
 	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to create cipher", Err: err}
+		return nil, err
 	}
-
-	// NewGCMWithRandomNonce, not NewGCM: FIPS 140-3 (SP 800-38D, CMVP IG C.H)
-	// requires the GCM IV be generated inside the module boundary, and
-	// GODEBUG=fips140=only rejects an externally supplied one. Seal prepends
-	// the same 96-bit nonce this code prepended by hand and Open strips it, so
-	// the stored [salt][nonce][ciphertext+tag] layout is byte-for-byte what it
-	// was and blobs written by earlier builds still decrypt.
-	gcm, err := cipher.NewGCMWithRandomNonce(block)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to create GCM", Err: err}
-	}
-
-	// Decrypt with salt as additional authenticated data
-	plaintext, err := gcm.Open(nil, nil, nonceAndCiphertext, salt)
+	plaintext, err := gcm.Open(nil, nil, sealed, header)
 	if err != nil {
 		return nil, ErrInvalidPassword
 	}
 
 	return plaintext, nil
+}
+
+// passwordGCM returns the AES-256-GCM cipher under the key params derives from
+// password.
+func passwordGCM(hasher *kdf.PasswordHasher, password []byte, params *kdf.PasswordKeyParams) (cipher.AEAD, error) {
+	derivedKey, err := hasher.DeriveKeyFromParams(password, params)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to derive key from password", Err: err}
+	}
+	block, err := aes.NewCipher(derivedKey)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to create cipher", Err: err}
+	}
+
+	// NewGCMWithRandomNonce, not NewGCM: FIPS 140-3 (SP 800-38D, CMVP IG C.H)
+	// requires the GCM IV be generated inside the module boundary, and
+	// GODEBUG=fips140=only rejects an externally supplied one. Seal prepends
+	// the 96-bit nonce and Open strips it.
+	gcm, err := cipher.NewGCMWithRandomNonce(block)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to create GCM", Err: err}
+	}
+	return gcm, nil
 }
 
 // GetImportParameters generates RSA wrapping key pair for importing symmetric keys.
