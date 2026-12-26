@@ -1,6 +1,6 @@
 # Init Ceremony — CLI
 
-> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-10-04
+> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-12-26
 
 Binary: `xkmsd`. Command: `xkmsd init`. Source: `cmd/xkmsd/init.go`.
 
@@ -13,16 +13,20 @@ holder/quorum ceremony is go-qrdb's own surface, served by the node.
 | `--so-pin` | Security Officer PIN (required; `XKMS_SO_PIN`) |
 | `--barrier-strategy` | `passphrase`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv`, `vault` (default `passphrase`) |
 | `--data-dir` | Directory for the public artifacts |
-| `--hostname` | FQDN written into the administrator/server certificate |
-| `--sans` | Comma-separated additional DNS/IP SANs |
-| `--admin-factor` | Login factor to enroll; repeatable or comma-separated (`mtls`, `piv`, `pkcs11`, `fido2`; default `mtls`) |
+| `--admin-factor` | Login factor to enroll; repeatable or comma-separated (`mtls`, `fido2`; default `mtls`). Any other value is refused while the flag is parsed. |
 | `--passkey-device` | Pick one FIDO2 authenticator when several are attached |
 | `--passkey-pin-stdin` | Read the authenticator PIN from standard input |
 
 ```bash
 xkmsd init --config /etc/xkms/xkmsd.yaml --data-dir /var/lib/xkms \
-  --hostname kms.example.com --so-pin "$XKMS_SO_PIN" --admin-factor mtls
+  --so-pin "$XKMS_SO_PIN" --admin-factor mtls
 ```
 
 Outputs in `--data-dir`: `ca-bundle.pem`, `spki-pin.txt`, `admin-cert.pem`,
-`admin-key.pem`. Exit code 0 on success, 1 on any failure.
+`admin-key.pem`. The bundle and the pin are those of the CA that signed the
+administrator's client certificate: they serve client authentication only and
+do not verify the server. Exit code 0 on success, 1 on any failure.
+
+`--admin-factor fido2` scopes the passkey to the relying party ID in
+`webauthn.rp_id`. When that is empty, `tls.server_cn` is used if it is a host
+name. With neither, init refuses before it writes anything.

@@ -15,43 +15,14 @@ package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/base64"
-	"encoding/pem"
 	"errors"
-	"math/big"
 	"strings"
 	"testing"
-	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
-
-// selfSignedPIVCertPEM builds a throwaway self-signed certificate PEM, the
-// same shape pkg/factor/piv's Enroll produces as AuthFactorEnrollment.PublicKey.
-func selfSignedPIVCertPEM(t *testing.T) []byte {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "PIV 9a"},
-		NotBefore:    time.Now().Add(-time.Minute),
-		NotAfter:     time.Now().Add(time.Hour),
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatalf("create certificate: %v", err)
-	}
-	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-}
 
 // =============================================================================
 // enrollmentToAuthFactor
@@ -108,72 +79,6 @@ func TestEnrollmentToAuthFactor_MTLS_MissingThumbprint(t *testing.T) {
 	}
 }
 
-func TestEnrollmentToAuthFactor_PIV(t *testing.T) {
-	certPEM := selfSignedPIVCertPEM(t)
-	enrollment := &qrdbsdk.AuthFactorEnrollment{
-		FactorName: "piv",
-		PublicKey:  certPEM,
-		Metadata:   map[string]string{"slot": "9a", "algorithm": "ecdsap256"},
-	}
-
-	req, err := enrollmentToAuthFactor(7, qrdbsdk.FactorPIV, enrollment)
-	if err != nil {
-		t.Fatalf("enrollmentToAuthFactor: %v", err)
-	}
-	if req.Type != "piv" {
-		t.Errorf("Type: want piv, got %s", req.Type)
-	}
-	if len(req.Credential) != 32 {
-		t.Errorf("Credential: want 32-byte SHA-256 digest, got %d bytes", len(req.Credential))
-	}
-	if len(req.SPKICredential) != 32 {
-		t.Errorf("SPKICredential: want 32-byte SHA-256 digest, got %d bytes", len(req.SPKICredential))
-	}
-
-	// Re-derive independently and confirm the conversion used the SAME
-	// canonical algorithms rather than inventing its own.
-	block, _ := pem.Decode(certPEM)
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		t.Fatalf("parse cert: %v", err)
-	}
-	wantCredential := qrdbsdk.CredentialKey(cert.Raw)
-	if string(req.Credential) != string(wantCredential) {
-		t.Errorf("Credential mismatch: want %x, got %x", wantCredential, req.Credential)
-	}
-	wantSPKI, err := base64.RawURLEncoding.DecodeString(qrdbsdk.ComputeSPKIThumbprint(cert))
-	if err != nil {
-		t.Fatalf("decode SPKI thumbprint: %v", err)
-	}
-	if string(req.SPKICredential) != string(wantSPKI) {
-		t.Errorf("SPKICredential mismatch: want %x, got %x", wantSPKI, req.SPKICredential)
-	}
-}
-
-func TestEnrollmentToAuthFactor_PIV_InvalidCertificate(t *testing.T) {
-	enrollment := &qrdbsdk.AuthFactorEnrollment{
-		FactorName: "piv",
-		PublicKey:  []byte("not a PEM certificate"),
-	}
-
-	_, err := enrollmentToAuthFactor(1, qrdbsdk.FactorPIV, enrollment)
-	var convErr *FactorConversionError
-	if !errors.As(err, &convErr) {
-		t.Fatalf("expected *FactorConversionError, got %T: %v", err, err)
-	}
-	// This failure DOES carry an underlying cause (x509.ParseCertificate's
-	// own error), which must both unwrap and appear in the message -- an
-	// operator debugging a bad enrollment needs the parser's reason, not
-	// just "parsing enrolled certificate".
-	if convErr.Unwrap() == nil {
-		t.Fatal("Unwrap() = nil, want the underlying x509 parse error")
-	}
-	if got := convErr.Error(); !strings.Contains(got, "piv") || !strings.Contains(got, convErr.Unwrap().Error()) {
-		t.Errorf("FactorConversionError.Error() = %q, want it to name the factor and the underlying cause %q",
-			got, convErr.Unwrap().Error())
-	}
-}
-
 func TestEnrollmentToAuthFactor_FIDO2(t *testing.T) {
 	credentialID := []byte{0x01, 0x02, 0x03, 0x04, 0x05}
 	enrollment := &qrdbsdk.AuthFactorEnrollment{
@@ -214,6 +119,31 @@ func TestEnrollmentToAuthFactor_FIDO2_MissingCredentialID(t *testing.T) {
 	}
 }
 
+func TestEnrollmentToAuthFactor_FIDO2_InvalidCredentialID(t *testing.T) {
+	enrollment := &qrdbsdk.AuthFactorEnrollment{
+		FactorName: "fido2",
+		PublicKey:  []byte("cose-public-key"),
+		Metadata:   map[string]string{"credential_id": "not base64url!"},
+	}
+
+	_, err := enrollmentToAuthFactor(1, qrdbsdk.FactorFIDO2, enrollment)
+	var convErr *FactorConversionError
+	if !errors.As(err, &convErr) {
+		t.Fatalf("expected *FactorConversionError, got %T: %v", err, err)
+	}
+	// This failure DOES carry an underlying cause (the decoder's own error),
+	// which must both unwrap and appear in the message -- an operator
+	// debugging a bad enrollment needs the decoder's reason, not just
+	// "decoding credential_id".
+	if convErr.Unwrap() == nil {
+		t.Fatal("Unwrap() = nil, want the underlying decode error")
+	}
+	if got := convErr.Error(); !strings.Contains(got, "fido2") || !strings.Contains(got, convErr.Unwrap().Error()) {
+		t.Errorf("FactorConversionError.Error() = %q, want it to name the factor and the underlying cause %q",
+			got, convErr.Unwrap().Error())
+	}
+}
+
 func TestEnrollmentToAuthFactor_NilEnrollment(t *testing.T) {
 	_, err := enrollmentToAuthFactor(1, qrdbsdk.FactorMTLS, nil)
 	var convErr *FactorConversionError
@@ -223,14 +153,16 @@ func TestEnrollmentToAuthFactor_NilEnrollment(t *testing.T) {
 }
 
 func TestEnrollmentToAuthFactor_UnsupportedFactor(t *testing.T) {
-	enrollment := &qrdbsdk.AuthFactorEnrollment{FactorName: "pkcs11"}
-	_, err := enrollmentToAuthFactor(1, qrdbsdk.AdminFactor("pkcs11"), enrollment)
-	var unsupportedErr *UnsupportedPersistFactorError
-	if !errors.As(err, &unsupportedErr) {
-		t.Fatalf("expected *UnsupportedPersistFactorError, got %T: %v", err, err)
-	}
-	if got := unsupportedErr.Error(); !strings.Contains(got, "pkcs11") {
-		t.Errorf("UnsupportedPersistFactorError.Error() = %q, want it to name the unsupported factor %q", got, "pkcs11")
+	for _, factor := range []string{"pkcs11", "piv"} {
+		enrollment := &qrdbsdk.AuthFactorEnrollment{FactorName: factor}
+		_, err := enrollmentToAuthFactor(1, qrdbsdk.AdminFactor(factor), enrollment)
+		var unsupportedErr *UnsupportedPersistFactorError
+		if !errors.As(err, &unsupportedErr) {
+			t.Fatalf("%s: expected *UnsupportedPersistFactorError, got %T: %v", factor, err, err)
+		}
+		if got := unsupportedErr.Error(); !strings.Contains(got, factor) {
+			t.Errorf("UnsupportedPersistFactorError.Error() = %q, want it to name the unsupported factor %q", got, factor)
+		}
 	}
 }
 

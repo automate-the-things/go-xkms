@@ -161,7 +161,7 @@ has "the datastore is the storage dir" "datastore:
 has "the sealed window listens on the loopback port" 'host: "localhost"
   rest_port: 18999' "$config"
 has "init writes into the storage dir with the PIN in its environment" \
-	"init init --config $WORK/fallback/data/xkmsd.yaml --data-dir $WORK/fallback/data/storage --hostname localhost --admin-factor mtls pin=$PIN" "$calls"
+	"init init --config $WORK/fallback/data/xkmsd.yaml --data-dir $WORK/fallback/data/storage --admin-factor mtls pin=$PIN" "$calls"
 has "the opener unseals the loopback window with the PIN" \
 	"curl POST https://localhost:18999/v1/barrier/unseal {\"secret\":\"$PIN_B64\"}" "$calls"
 eq "the daemon runs without the PIN" "serve -config $WORK/fallback/data/xkmsd.yaml pin=unset" "$(served "$WORK/fallback")"

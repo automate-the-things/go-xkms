@@ -1,6 +1,6 @@
 # Init Ceremony — Engineering
 
-> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-12-26
 
 ## Exported surface (`pkg/init`)
 
@@ -22,9 +22,15 @@
   `*AdminFactorUnavailableError`. This covers a planned `fido2` factor with
   no `FIDO2Handler` (reason `fido2.NoHandlerReason`): the init ceremony has
   no browser, so the registry always wires the local CTAP2 ceremony, never
-  the browser-path factor that reports itself available. A planned `piv`
-  factor with no generator and no `AllowSoftwarePIV` fails the same way
-  (`piv.NoGeneratorReason`).
+  the browser-path factor that reports itself available.
+- `xkmsd init --admin-factor` accepts only the factors init can enroll, `mtls`
+  and `fido2`. Any other value is refused while the flag is parsed.
+- A planned `fido2` factor needs a relying party ID: `webauthn.rp_id`, or
+  `tls.server_cn` when that is empty and `tls.server_cn` is a host name. With
+  neither, init refuses before any state changes.
+- `ca-bundle.pem` and `spki-pin.txt` belong to the CA that signed the
+  administrator's client certificate. They serve client authentication only:
+  the server's own certificate comes from the server's own CA.
 - First boot is idempotent: `xkmsd run`'s own first boot is a no-op afterwards.
 - The node is always closed before `xkmsd init` returns.
 - Holder certificates carry the registered subject only, no SAN, never the
@@ -43,8 +49,8 @@ re-exported from go-qrdb. The driver wraps its failures in
 ## Configuration
 
 `xkmsd init` reads the daemon config (`--config`) for storage, seal and
-relying-party settings, and `XKMS_SO_PIN`, `XKMS_BARRIER_STRATEGY`,
-`XKMS_HOSTNAME`, `XKMS_SANS`, `XKMS_PASSKEY_PIN`. See [cli.md](cli.md).
+relying-party settings (`webauthn.rp_id`, `tls.server_cn`), and `XKMS_SO_PIN`,
+`XKMS_BARRIER_STRATEGY` and `XKMS_PASSKEY_PIN`. See [cli.md](cli.md).
 
 ## Tests
 

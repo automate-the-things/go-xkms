@@ -387,21 +387,23 @@ Security Officer PIN is required:
 
 ```bash
 xkmsd init --config xkmsd.yaml \
-  --so-pin "$SO_PIN" \
-  --hostname localhost
+  --so-pin "$SO_PIN"
 ```
 
-It reports the SPKI pin of the server certificate, which is what clients use to
-pin their first connection. The default `--barrier-strategy` is `passphrase`;
+It reports the CA bundle and SPKI pin of the CA that signed the administrator's
+client certificate. They serve client authentication only and do not verify the
+server; [the user guide](docs/init-ceremony/user.md) shows how clients get the
+server's own pin. The default `--barrier-strategy` is `passphrase`;
 `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` and `vault` are also
 available. Holder enrolment and Shamir custody are go-qrdb's own ceremony, run
 against the node. The default login factor for the administrator is `mtls` —
-pass `--admin-factor` to enroll something else, such as a FIDO2 security key
-(`--passkey-device` and `--passkey-pin-stdin` select and unlock it).
+pass `--admin-factor fido2` to enroll a FIDO2 security key
+(`--passkey-device` and `--passkey-pin-stdin` select and unlock it). A security
+key needs `webauthn.rp_id` in the configuration, or a host name in
+`tls.server_cn`.
 
 The canonical `XKMS_*` environment variables (`XKMS_SO_PIN`,
-`XKMS_BARRIER_STRATEGY`, `XKMS_HOSTNAME`, `XKMS_SANS`) are equivalent to the
-flags. Run `xkmsd init --help` for the full list.
+`XKMS_BARRIER_STRATEGY`) are equivalent to the flags. Run `xkmsd init --help` for the full list.
 
 ### 3. Start the Server
 
