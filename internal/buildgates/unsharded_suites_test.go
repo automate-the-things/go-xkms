@@ -15,6 +15,9 @@ package buildgates
 
 import (
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,12 +25,18 @@ import (
 )
 
 // unshardedSuites names every integration-test-* target no CI shard runs, with
-// the reason (#3987). A new suite goes into a shard; it comes here only when it
-// cannot run there. notYet marks the gaps left: no obstacle is known, and
-// nobody has measured the suite against a shard's time.
+// the reason (#3987): the Makefile's own rules, and the feature directories
+// that only the pattern rule integration-test-% serves. A new suite goes into
+// a shard; it comes here only when it cannot run there. notYet marks the gaps
+// left: no obstacle is known, and nobody has measured the suite against a
+// shard's time.
 var unshardedSuites = map[string]string{
+	"integration-test-acme-admin":              notYet,
+	"integration-test-acme-multiprotocol":      needsServer,
 	"integration-test-acme-tpm":                notYet,
 	"integration-test-acmeadmin":               notYet,
+	"integration-test-acmeclient":              needsServer,
+	"integration-test-acmeserver":              needsServer,
 	"integration-test-api":                     apiSubset,
 	"integration-test-api-all":                 apiSubset,
 	"integration-test-api-down":                helper,
@@ -41,7 +50,9 @@ var unshardedSuites = map[string]string{
 	"integration-test-api-rest":                apiSubset,
 	"integration-test-api-unix":                apiSubset,
 	"integration-test-api-up":                  helper,
+	"integration-test-backend":                 needsTPM,
 	"integration-test-cca-evidence":            notYet,
+	"integration-test-certstore":               notYet,
 	"integration-test-cli-local":               apiSubset,
 	"integration-test-cloud-all":               realCloud,
 	"integration-test-cloud-aws":               realCloud,
@@ -49,7 +60,11 @@ var unshardedSuites = map[string]string{
 	"integration-test-cloud-gcp":               realCloud,
 	"integration-test-cluster":                 notYet,
 	"integration-test-clusterca":               notYet,
+	"integration-test-common":                  notYet,
+	"integration-test-correlation":             notYet,
+	"integration-test-crypto":                  "integration-test-crypto-rand and -crypto-wrapping run part of the package in shard 1; the rest is in no shard yet, its time is not measured",
 	"integration-test-dispersal-key-provider":  notYet,
+	"integration-test-encoding":                notYet,
 	"integration-test-feature":                 "runs the suite of FEATURE, not one of its own",
 	"integration-test-fido2-cli":               fido2Subset,
 	"integration-test-fido2-hardware":          device,
@@ -58,14 +73,17 @@ var unshardedSuites = map[string]string{
 	"integration-test-gpu-evidence":            notYet,
 	"integration-test-hw-storage-pkcs11":       device,
 	"integration-test-hw-storage-tpm2":         device,
+	"integration-test-kms-key-state":           failsOnMain,
 	"integration-test-kubernetes-pki":          "test-go and coverage run the same tests, since TEST_TAGS carries kubernetes",
 	"integration-test-local-api":               apiSubset,
 	"integration-test-logins":                  notYet,
 	"integration-test-logins-quicbaas":         notYet,
-	"integration-test-kms-key-state":           failsOnMain,
+	"integration-test-luks":                    "needs root, a loop device and dm-crypt",
 	"integration-test-luks-key-release":        notYet,
 	"integration-test-nitrokey-all":            device,
 	"integration-test-oidc-credentials":        notYet,
+	"integration-test-oidccredentials":         "the package of integration-test-oidc-credentials, which is in no shard yet",
+	"integration-test-peercred":                notYet,
 	"integration-test-peergate":                notYet,
 	"integration-test-pkcs11-fips":             notYet,
 	"integration-test-pkcs11-fips-enforcement": notYet,
@@ -74,14 +92,21 @@ var unshardedSuites = map[string]string{
 	"integration-test-pkcs11-module-unix":      moduleSubset,
 	"integration-test-pkcs11-nitrokey":         device,
 	"integration-test-pkcs11-openssl4":         notYet,
+	"integration-test-publicsurface":           "integration-test-public-surface-stability runs it, under the tag publicsurface that the pattern rule does not set",
 	"integration-test-rand-all":                notYet,
 	"integration-test-rand-hardware":           notYet,
+	"integration-test-rfc8555":                 notYet,
+	"integration-test-sdk":                     "integration-test-sdk-go and -sdk-go-remote run part of the package in shards 2 and 11; the rest is in no shard yet, its time is not measured",
 	"integration-test-ssh-backends":            notYet,
 	"integration-test-ssh-backends-cloud-real": realCloud,
+	"integration-test-sshbackend":              "the package of integration-test-ssh-backends, which is in no shard yet",
+	"integration-test-state-key-provider":      notYet,
 	"integration-test-symmetric":               notYet,
 	"integration-test-threshold-ca":            notYet,
 	"integration-test-trust-root-list-sync":    notYet,
 	"integration-test-trust-roots":             notYet,
+	"integration-test-xkms":                    needsTPM,
+	"integration-test-xkmsdtest":               notYet,
 	"integration-test-yubikey":                 device,
 }
 
@@ -94,15 +119,53 @@ const (
 	device       = "needs a physical device"
 	realCloud    = "needs a real cloud account, and costs money"
 	failsOnMain  = "fails on main until PR #3818 is merged, then goes in shard 11"
+	needsServer  = "needs a running ACME server or CA, which its rule does not start"
+	needsTPM     = "needs a TPM or a TPM simulator, which its rule does not start"
 	notYet       = "in no shard yet, its time and images are not measured"
 )
 
 var integrationSuiteRule = regexp.MustCompile(`(?m)^(integration-test-[A-Za-z0-9_-]+)[ \t]*:(?:[^=\n][^\n]*)?$`)
 
-// unshardedSuiteProblems reports each integration-test-* target of mk that no
-// shard runs and exempt does not explain, and each entry of exempt that is
-// stale. An aggregate whose suites all run in a shard is covered by them.
-func unshardedSuiteProblems(mk string, exempt map[string]string) []string {
+// featureDirName is the FEATURE name the Makefile's integration_feature_known
+// accepts.
+var featureDirName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// integrationFeatures returns the directories of root that
+// integration-test-feature accepts as FEATURE: a name integration_feature_known
+// allows, with a _test.go file at any depth.
+func integrationFeatures(root string) ([]string, error) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	var features []string
+	for _, e := range entries {
+		if !e.IsDir() || e.Name() == "feature" || !featureDirName.MatchString(e.Name()) {
+			continue
+		}
+		found := false
+		err := filepath.WalkDir(filepath.Join(root, e.Name()), func(p string, _ fs.DirEntry, err error) error {
+			if err == nil && strings.HasSuffix(p, "_test.go") {
+				found = true
+				return filepath.SkipAll
+			}
+			return err
+		})
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			features = append(features, e.Name())
+		}
+	}
+	return features, nil
+}
+
+// unshardedSuiteProblems reports each integration-test-* target of mk, and of
+// the pattern rule for features, that no shard runs and exempt does not
+// explain, and each entry of exempt that is stale. An aggregate whose suites
+// all run in a shard is covered by them.
+func unshardedSuiteProblems(mk string, features []string, exempt map[string]string) []string {
 	memo := map[string][]string{}
 	suites := func(s string) []string {
 		if _, ok := memo[s]; !ok {
@@ -135,8 +198,14 @@ func unshardedSuiteProblems(mk string, exempt map[string]string) []string {
 
 	var problems []string
 	declared := map[string]bool{}
+	var targets []string
 	for _, m := range integrationSuiteRule.FindAllStringSubmatch(mk, -1) {
-		s := m[1]
+		targets = append(targets, m[1])
+	}
+	for _, f := range features {
+		targets = append(targets, "integration-test-"+f)
+	}
+	for _, s := range targets {
 		if declared[s] {
 			continue
 		}
@@ -153,7 +222,7 @@ func unshardedSuiteProblems(mk string, exempt map[string]string) []string {
 	}
 	for s := range exempt {
 		if !declared[s] {
-			problems = append(problems, fmt.Sprintf("%s: in unshardedSuites but not a Makefile target", s))
+			problems = append(problems, fmt.Sprintf("%s: in unshardedSuites but neither a Makefile target nor a feature directory", s))
 		}
 	}
 	slices.Sort(problems)
@@ -161,13 +230,20 @@ func unshardedSuiteProblems(mk string, exempt map[string]string) []string {
 }
 
 func TestEveryIntegrationSuiteIsShardedOrExplained(t *testing.T) {
-	for _, p := range unshardedSuiteProblems(readMakefile(t), unshardedSuites) {
+	features, err := integrationFeatures(filepath.Join(repoRoot, "test", "integration"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(features, "peercred") {
+		t.Fatalf("features = %q, want peercred among them: the walk is broken", features)
+	}
+	for _, p := range unshardedSuiteProblems(readMakefile(t), features, unshardedSuites) {
 		t.Error(p)
 	}
 }
 
 func TestUnshardedSuiteProblems(t *testing.T) {
-	const mk = `integration-test-shard-1: integration-test-a integration-test-group
+	const mk = `integration-test-shard-1: integration-test-a integration-test-group integration-test-d
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-a:
 integration-test-b:
@@ -177,22 +253,52 @@ integration-test-ac: integration-test-a integration-test-c
 integration-test-ab: integration-test-a integration-test-b
 `
 	const add = ": in no integration-test-shard-<n>; add it to one, or to unshardedSuites with the reason"
+	both := map[string]string{"integration-test-ab": "r", "integration-test-b": "r"}
 	for _, tt := range []struct {
-		name   string
-		exempt map[string]string
-		want   []string
+		name     string
+		features []string
+		exempt   map[string]string
+		want     []string
 	}{
-		{"unlisted", nil, []string{"integration-test-ab" + add, "integration-test-b" + add}},
-		{"explained", map[string]string{"integration-test-ab": "r", "integration-test-b": "r"}, nil},
-		{"no reason", map[string]string{"integration-test-ab": "r", "integration-test-b": " "},
+		{"unlisted", nil, nil, []string{"integration-test-ab" + add, "integration-test-b" + add}},
+		{"explained", nil, map[string]string{"integration-test-ab": "r", "integration-test-b": "r"}, nil},
+		{"no reason", nil, map[string]string{"integration-test-ab": "r", "integration-test-b": " "},
 			[]string{"integration-test-b: unshardedSuites gives no reason"}},
-		{"stale", map[string]string{"integration-test-ab": "r", "integration-test-b": "r", "integration-test-c": "r", "integration-test-gone": "r"},
-			[]string{"integration-test-c: runs in a shard, drop it from unshardedSuites", "integration-test-gone: in unshardedSuites but not a Makefile target"}},
+		{"stale", nil, map[string]string{"integration-test-ab": "r", "integration-test-b": "r", "integration-test-c": "r", "integration-test-gone": "r"},
+			[]string{"integration-test-c: runs in a shard, drop it from unshardedSuites", "integration-test-gone: in unshardedSuites but neither a Makefile target nor a feature directory"}},
+		{"feature of a sharded rule", []string{"a", "c"}, both, nil},
+		{"feature of the pattern rule", []string{"a", "peer"}, both, []string{"integration-test-peer" + add}},
+		{"pattern feature in a shard", []string{"d"}, both, nil},
+		{"pattern feature explained", []string{"peer"},
+			map[string]string{"integration-test-ab": "r", "integration-test-b": "r", "integration-test-peer": "r"}, nil},
+		{"pattern feature gone", nil,
+			map[string]string{"integration-test-ab": "r", "integration-test-b": "r", "integration-test-peer": "r"},
+			[]string{"integration-test-peer: in unshardedSuites but neither a Makefile target nor a feature directory"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := unshardedSuiteProblems(mk, tt.exempt); !slices.Equal(got, tt.want) {
+			if got := unshardedSuiteProblems(mk, tt.features, tt.exempt); !slices.Equal(got, tt.want) {
 				t.Errorf("problems = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestIntegrationFeatures(t *testing.T) {
+	root := t.TempDir()
+	for _, file := range []string{"a/x_test.go", "deep-1/sub/x_test.go", "none/x.go", "Upper/x_test.go", "feature/x_test.go", "top_test.go"} {
+		p := filepath.Join(root, file)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := integrationFeatures(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a", "deep-1"}; !slices.Equal(got, want) {
+		t.Errorf("features = %q, want %q", got, want)
 	}
 }
