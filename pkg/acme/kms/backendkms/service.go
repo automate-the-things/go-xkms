@@ -20,7 +20,10 @@ package backendkms
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/rsa"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -28,6 +31,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
@@ -61,7 +65,15 @@ type Service struct {
 	// creating serialises CreateCAKey per key name, so concurrent creations
 	// of one CA cannot both pass the existing-key check and generate.
 	creating nameLocks
+	// lookupTimeout bounds the key lookup of a handle's signature. Zero
+	// means defaultLookupTimeout.
+	lookupTimeout time.Duration
 }
+
+// defaultLookupTimeout bounds the key lookup of a signature whose caller
+// cannot: crypto.Signer takes no context, so without it a backend that never
+// answers the lookup would hold the caller for good.
+const defaultLookupTimeout = 30 * time.Second
 
 // nameLocks is a mutex per key name, held only while a name is in use.
 type nameLocks struct {
@@ -206,6 +218,49 @@ type keySpec struct {
 	curve   elliptic.Curve
 }
 
+// size is the spec's RSA modulus or curve size in bits, with the defaults
+// applied; 0 for an algorithm of one size.
+func (k keySpec) size() int {
+	switch k.alg {
+	case x509.ECDSA:
+		if k.curve == nil {
+			return elliptic.P256().Params().BitSize
+		}
+		return k.curve.Params().BitSize
+	case x509.RSA:
+		if k.rsaBits == 0 {
+			return 2048
+		}
+		return k.rsaBits
+	}
+	return 0
+}
+
+// fits reports whether pub is a key of the spec's algorithm and size.
+func (k keySpec) fits(pub crypto.PublicKey) bool {
+	switch p := pub.(type) {
+	case *ecdsa.PublicKey:
+		return k.alg == x509.ECDSA && p.Curve.Params().BitSize == k.size()
+	case *rsa.PublicKey:
+		return k.alg == x509.RSA && p.N.BitLen() == k.size()
+	case ed25519.PublicKey:
+		return k.alg == x509.Ed25519
+	}
+	return false
+}
+
+// listedSize is the RSA modulus or curve size a listed key names, or 0 when
+// the listing does not say.
+func listedSize(attrs *types.KeyAttributes) int {
+	switch {
+	case attrs.KeyAlgorithm == x509.ECDSA && attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve != nil:
+		return attrs.ECCAttributes.Curve.Params().BitSize
+	case attrs.KeyAlgorithm == x509.RSA && attrs.RSAAttributes != nil:
+		return attrs.RSAAttributes.KeySize
+	}
+	return 0
+}
+
 // CreateCAKey generates a tenant CA's signing key in the backend. A key that
 // already exists under the name is refused, never replaced.
 func (s *Service) CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error) {
@@ -254,7 +309,7 @@ func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec key
 		}
 		return nil, err
 	}
-	return opaqueSigner{svc: s, tenantID: tenantID, caID: caID, pub: signer.Public()}, nil
+	return s.newHandle(tenantID, caID, signer.Public())
 }
 
 // renewDestroyedKey answers a create for a CA whose key name is already
@@ -275,6 +330,9 @@ func (s *Service) renewDestroyedKey(ctx context.Context, b *tenantView, tenantID
 	if existing.KeyAlgorithm != spec.alg {
 		return nil, fmt.Errorf("%w: tenant %s CA %s: the destroyed key's resource is %s, not %s", kms.ErrInvalidInput, tenantID, caID, existing.KeyAlgorithm, spec.alg)
 	}
+	if have, want := listedSize(existing), spec.size(); have != 0 && have != want {
+		return nil, fmt.Errorf("%w: tenant %s CA %s: the destroyed key's resource is %s-%d, not %s-%d", kms.ErrInvalidInput, tenantID, caID, existing.KeyAlgorithm, have, spec.alg, want)
+	}
 	if err := b.base.KeyProvider().RotateKey(ctx, existing); err != nil {
 		return nil, fmt.Errorf("backendkms: new version of destroyed tenant %s CA %s key: %w", tenantID, caID, err)
 	}
@@ -282,7 +340,32 @@ func (s *Service) renewDestroyedKey(ctx context.Context, b *tenantView, tenantID
 	if err != nil {
 		return nil, fmt.Errorf("backendkms: tenant %s CA %s signer: %w", tenantID, caID, err)
 	}
-	return opaqueSigner{svc: s, tenantID: tenantID, caID: caID, pub: signer.Public()}, nil
+	// A listing need not name the size or curve, so the new key itself is
+	// checked too; one that does not fit is destroyed again.
+	if !spec.fits(signer.Public()) {
+		err := fmt.Errorf("%w: tenant %s CA %s: the renewed key is not %s-%d", kms.ErrInvalidInput, tenantID, caID, spec.alg, spec.size())
+		if delErr := b.DeleteKey(ctx, existing); delErr != nil {
+			err = errors.Join(err, fmt.Errorf("backendkms: delete tenant %s CA %s key: %w", tenantID, caID, delErr))
+		}
+		return nil, err
+	}
+	return s.newHandle(tenantID, caID, signer.Public())
+}
+
+// newHandle returns a handle on the tenant CA key whose public key is pub.
+// The handle holds its own copy: a software key's Public points into the
+// private key, so handing it out would let a caller change the key itself
+// and would keep the key in memory after DeleteCA.
+func (s *Service) newHandle(tenantID, caID string, pub crypto.PublicKey) (crypto.Signer, error) {
+	der, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		return nil, fmt.Errorf("backendkms: tenant %s CA %s public key: %w", tenantID, caID, err)
+	}
+	own, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		return nil, fmt.Errorf("backendkms: tenant %s CA %s public key: %w", tenantID, caID, err)
+	}
+	return opaqueSigner{svc: s, tenantID: tenantID, caID: caID, pub: own}, nil
 }
 
 // opaqueSigner is a handle on a tenant CA key: its public key and the
@@ -304,8 +387,20 @@ func (o opaqueSigner) Public() crypto.PublicKey { return o.pub }
 // Sign signs digest with the CA key the backend holds now under the CA's
 // name, refusing when the key is gone or is no longer the one this handle
 // was made for.
+//
+// The service's lookup timeout bounds the lookup only: listing the backend's
+// keys and opening the key's signer, on a backend that honours the context
+// it is given. It does not bound the signing request that follows, because
+// crypto.Signer takes no context and the cloud and Vault signers start that
+// request without a deadline: it ends when the backend's own client ends it.
 func (o opaqueSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	signer, err := o.svc.backendSigner(context.Background(), o.tenantID, o.caID)
+	timeout := o.svc.lookupTimeout
+	if timeout <= 0 {
+		timeout = defaultLookupTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	signer, err := o.svc.backendSigner(ctx, o.tenantID, o.caID)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +438,7 @@ func (s *Service) CASigner(ctx context.Context, tenantID, caID string) (crypto.S
 	if err != nil {
 		return nil, err
 	}
-	return opaqueSigner{svc: s, tenantID: tenantID, caID: caID, pub: signer.Public()}, nil
+	return s.newHandle(tenantID, caID, signer.Public())
 }
 
 // backendSigner returns the backend's signer of an existing tenant CA key.
