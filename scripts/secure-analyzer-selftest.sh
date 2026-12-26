@@ -27,7 +27,7 @@
 # itself (go-xkms#607): that an entry survives an edit that only shifts the
 # exempted finding's line number, and that the stale check still catches an
 # entry whose finding is genuinely gone. It sources
-# scripts/secure-analyzer-key.sh -- the same rule_for/symbol_for/
+# scripts/secure-analyzer-key.sh -- the same securecheck_vet/rule_for/symbol_for/
 # allowed_reason/process_diagnostics/check_stale functions
 # scripts/secure-analyzer.sh's real sweep uses -- against a throwaway
 # module and a throwaway allowlist built at run time, never against
@@ -49,13 +49,15 @@ trap 'rm -rf "$WORK"' EXIT INT TERM
 
 TOOL="$WORK/secure-analyzer"
 "$ROOT/scripts/secure-analyzer.sh" --build "$TOOL"
+# shellcheck source=scripts/secure-analyzer-key.sh
+. "$ROOT/scripts/secure-analyzer-key.sh"
 
 sweep() {
 	# $1 = fixture dir, $2 = output file. Exact import path, never a `...`
 	# pattern -- the leading underscore excludes it from any pattern, not
 	# from an exact path.
 	set +e
-	(cd "$ROOT" && $GO vet -vettool="$TOOL" "./test/lint/secure/_fixtures/$1") >"$2" 2>&1
+	(cd "$ROOT" && securecheck_vet "./test/lint/secure/_fixtures/$1") >"$2" 2>&1
 	echo $?
 	set -e
 }
@@ -107,8 +109,6 @@ expect_hit 'copies protected bytes into ordinary memory that is never wiped' \
 #     allowed. Uses the real process_diagnostics against an empty allowlist.
 SYMTOOL="$WORK/secure-analyzer-symbol"
 "$ROOT/scripts/secure-analyzer.sh" --build-symtool "$SYMTOOL"
-# shellcheck source=scripts/secure-analyzer-key.sh
-. "$ROOT/scripts/secure-analyzer-key.sh"
 ALLOWLIST="$WORK/empty-allowlist.txt"
 : >"$ALLOWLIST"
 : >"$WORK/hits"
@@ -174,7 +174,23 @@ write_keyed_baseline() {
 
 write_keyed_baseline
 keyed_out="$WORK/keyed.out"
-(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$keyed_out" 2>&1 || true
+(cd "$KEYWORK" && securecheck_vet ./...) >"$keyed_out" 2>&1 || true
+
+# The same source in a second directory shares the build cache with the first.
+# Its finding must name its own file, not replay the first directory's path:
+# CI runners and checkouts share one cache, and a replayed path has no symbol.
+MOVEDWORK="$WORK/moved"
+mkdir -p "$MOVEDWORK"
+cp "$KEYWORK/go.mod" "$KEYWORK/keyed.go" "$MOVEDWORK/"
+moved_out="$WORK/moved.out"
+(cd "$MOVEDWORK" && securecheck_vet ./...) >"$moved_out" 2>&1 || true
+if grep -Eq '^(\./)?keyed\.go:[0-9]+:[0-9]+: field "Password"' "$moved_out"; then
+	note "ok: the same finding in a second directory names its own file"
+else
+	fail "cached finding: vet in a second directory did not name its own file:
+      $(cat "$moved_out")"
+fi
+
 diagline=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out" || true)
 if [ -z "$diagline" ]; then
 	fail "keying fixture: expected a rule-3 finding on the baseline fixture, got:
@@ -261,7 +277,7 @@ else
 		}
 		EOF
 	shifted_out="$WORK/keyed-shifted.out"
-	(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$shifted_out" 2>&1 || true
+	(cd "$KEYWORK" && securecheck_vet ./...) >"$shifted_out" 2>&1 || true
 	shifted_diag=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$shifted_out" || true)
 	if [ -z "$shifted_diag" ]; then
 		fail "keying fixture: expected a rule-3 finding after shifting the field, got:
@@ -296,7 +312,7 @@ else
 		}
 		EOF
 	removed_out="$WORK/keyed-removed.out"
-	(cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$removed_out" 2>&1 || true
+	(cd "$KEYWORK" && securecheck_vet ./...) >"$removed_out" 2>&1 || true
 	if grep -q 'field "Password"' "$removed_out"; then
 		fail "keying fixture: the Password finding is still present after removing the field; this case proves nothing"
 	else
