@@ -113,3 +113,17 @@ func (e *RefreshError) Unwrap() []error {
 	}
 	return []error{e.Err}
 }
+
+// TenantBarrierError is returned for a tenant that exists but has no barrier
+// of its own to seal credentials on: it shares the system barrier, which has
+// no key namespace per tenant.
+type TenantBarrierError struct {
+	// TenantID is the tenant.
+	TenantID string
+}
+
+// Error implements error.
+func (e *TenantBarrierError) Error() string {
+	return "oidc credential: tenant " + e.TenantID + " has no barrier of its own on this server: " +
+		"only a tenant with barrier, volume or raft isolation has one"
+}
