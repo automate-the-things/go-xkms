@@ -36,7 +36,14 @@
 //   - NIST FIPS 204 (ML-DSA)
 package module
 
-import "bytes"
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+)
+
+// mldsaHedgeRequired is CKH_HEDGE_REQUIRED (v3.2 §6.67.5).
+const mldsaHedgeRequired = 1
 
 // mldsaSignatureVendorMechanism maps a resolved ML-DSA security level to the
 // per-level vendor mechanism the QuantumCryptoManager dispatches signing and
@@ -161,14 +168,26 @@ func mldsaMechanismContext(mechanism *Mechanism) ([]byte, CK_RV) {
 	return copyBytes(context), CKR_OK
 }
 
+// requiresHedgedMLDSA reports whether an ML-DSA mechanism asks for
+// CKH_HEDGE_REQUIRED, which obliges the token to "produce a hedged signature or
+// fail" (v3.2 §6.67.5). The variant is the first field of
+// CK_SIGN_ADDITIONAL_CONTEXT, whose bytes the C ABI keeps in Parameter beside
+// the decoded context.
+func requiresHedgedMLDSA(mechanism *Mechanism) bool {
+	return len(mechanism.Parameter) >= ckULongSize &&
+		binary.NativeEndian.Uint64(mechanism.Parameter) == mldsaHedgeRequired
+}
+
 // claimQuantumSignature decides how an ML-DSA mechanism is handled on a key,
 // for quantumSignInit and quantumVerifyInit alike. It returns the context the
 // operation runs under when claimed is true and the answer is CKR_OK.
 //
 // A key that names a backend key is left to the transport, whose request has no
-// field for a context. A context on such a key is refused here, because passing
-// it on would drop it.
-func claimQuantumSignature(mechanism *Mechanism, keyObj *Object) (context []byte, claimed bool, rv CK_RV) {
+// field for a context or a hedge variant. A context on such a key is refused
+// here, because passing it on would drop it, and so is a signature that has to
+// be hedged, because no answer of the backend says that it is. A verification
+// ignores the variant.
+func claimQuantumSignature(mechanism *Mechanism, keyObj *Object, signing bool) (context []byte, claimed bool, rv CK_RV) {
 	if mechanism == nil || keyObj == nil || !IsMLDSAMechanism(mechanism.Type) {
 		return nil, false, CKR_OK
 	}
@@ -177,7 +196,7 @@ func claimQuantumSignature(mechanism *Mechanism, keyObj *Object) (context []byte
 		return nil, true, rv
 	}
 	if !holdsOwnQuantumSignatureMaterial(mechanism, keyObj) {
-		if len(context) != 0 {
+		if len(context) != 0 || (signing && requiresHedgedMLDSA(mechanism)) {
 			return nil, true, CKR_MECHANISM_PARAM_INVALID
 		}
 		return nil, false, CKR_OK
@@ -219,39 +238,82 @@ func readQuantumMessageContext(opState *OperationState, parameter func() ([]byte
 	return copyBytes(named), CKR_OK
 }
 
-// setQuantumMessageContext sets the context of a message that starts (v3.2
+// startingMessageContext returns the context of a message that starts (v3.2
 // §5.14, §5.16). A nil parameter means the message named none and runs under the
 // context of the init call.
 //
-// No message starts while another one has parts or a signature over them: a call
-// that names another context is refused with CKR_ARGUMENTS_BAD, and any other
-// with CKR_OPERATION_ACTIVE. This holds for every signature mechanism.
-func setQuantumMessageContext(session *Session, opState *OperationState, parameter func() ([]byte, bool)) CK_RV {
+// No message starts while another one is active, which it is from its Begin call
+// on, with or without a part: a call that names another context is refused with
+// CKR_ARGUMENTS_BAD, and any other with CKR_OPERATION_ACTIVE. The active message
+// is left as it was. This holds for every signature mechanism.
+func startingMessageContext(opState *OperationState, parameter func() ([]byte, bool)) ([]byte, CK_RV) {
 	current, context := quantumMessageContexts(opState)
 	if parameter != nil {
 		var rv CK_RV
 		if context, rv = readQuantumMessageContext(opState, parameter); rv != CKR_OK {
-			return rv
+			return nil, rv
 		}
 	}
-	if opState.MultiPart {
+	if opState.messageActive || opState.MultiPart {
 		if parameter != nil && !bytes.Equal(*current, context) {
-			return CKR_ARGUMENTS_BAD
+			return nil, CKR_ARGUMENTS_BAD
 		}
-		return CKR_OPERATION_ACTIVE
+		return nil, CKR_OPERATION_ACTIVE
 	}
-	if current == nil {
-		return CKR_OK
+	return context, CKR_OK
+}
+
+// beginMessage makes a message that comes in parts the active one, under the
+// context its Begin call names. The signature a length query of a one-part
+// message left behind belongs to that message, so it is dropped.
+func beginMessage(session *Session, opState *OperationState, parameter func() ([]byte, bool)) CK_RV {
+	context, rv := startingMessageContext(opState, parameter)
+	if rv != CKR_OK {
+		return rv
 	}
-	// The length query of a one-part message leaves its signature cached for the
-	// call that collects it. That signature is over the context of the query, so
-	// a call that names another one must not receive it. A one-part message has
-	// no buffered part, and the call gives the whole message again.
-	if opState.ResultReady && !bytes.Equal(*current, context) {
+	if opState.ResultReady {
+		releaseResult(session, opState.Type)
+		opState.Result, opState.ResultReady, opState.messageDigest = nil, false, nil
+	}
+	if current, _ := quantumMessageContexts(opState); current != nil {
+		*current = context
+	}
+	opState.messageActive = true
+	session.SetOperationByType(opState.Type, opState)
+	return CKR_OK
+}
+
+// startOnePartMessage prepares the operation for a message given in one call.
+//
+// The length query of such a message leaves its signature cached for the call
+// that collects it, which gives the whole message again. That signature is over
+// the message and the context of the query, so a call that differs in either one
+// must not receive it.
+func startOnePartMessage(session *Session, opState *OperationState, message []byte, messageContext []func() ([]byte, bool)) CK_RV {
+	var parameter func() ([]byte, bool)
+	if len(messageContext) != 0 {
+		parameter = messageContext[0]
+	}
+	context, rv := startingMessageContext(opState, parameter)
+	if rv != CKR_OK {
+		return rv
+	}
+	current, _ := quantumMessageContexts(opState)
+	if opState.ResultReady &&
+		((current != nil && !bytes.Equal(*current, context)) ||
+			!bytes.Equal(opState.messageDigest, onePartMessageDigest(message))) {
 		releaseResult(session, opState.Type)
 	}
-	*current = context
+	if current != nil {
+		*current = context
+	}
 	return CKR_OK
+}
+
+// onePartMessageDigest identifies the message a cached signature covers.
+func onePartMessageDigest(message []byte) []byte {
+	digest := sha256.Sum256(message)
+	return digest[:]
 }
 
 // continueQuantumMessage applies the context a call names while it continues a
@@ -298,7 +360,7 @@ func (m *Module) quantumCryptoManager() (*QuantumCryptoManager, bool) {
 // answer here must finalize it, exactly as it does for a transport-path
 // failure.
 func (m *Module) quantumSignInit(session *Session, mechanism *Mechanism, keyHandle ObjectHandle, keyObj *Object) (bool, CK_RV) {
-	context, claimed, rv := claimQuantumSignature(mechanism, keyObj)
+	context, claimed, rv := claimQuantumSignature(mechanism, keyObj, true)
 	if !claimed || rv != CKR_OK {
 		return claimed, rv
 	}
@@ -419,7 +481,7 @@ func (m *Module) quantumSignFinal(session *Session, opState *OperationState) ([]
 // quantumVerifyInit completes C_VerifyInit for a public key that holds its own
 // ML-DSA material, and is the exact counterpart of quantumSignInit.
 func (m *Module) quantumVerifyInit(session *Session, mechanism *Mechanism, keyHandle ObjectHandle, keyObj *Object) (bool, CK_RV) {
-	context, claimed, rv := claimQuantumSignature(mechanism, keyObj)
+	context, claimed, rv := claimQuantumSignature(mechanism, keyObj, false)
 	if !claimed || rv != CKR_OK {
 		return claimed, rv
 	}

@@ -102,6 +102,8 @@ func (q *QuantumSignOperation) SecurityLevel() int {
 
 // newQuantumSignOperation creates a new quantum signing operation.
 func newQuantumSignOperation(mech *Mechanism, keyHandle ObjectHandle, keyID, backend string, secretKey, context []byte) *QuantumSignOperation {
+	// The caller may reuse its buffer while the operation is active.
+	context = copyBytes(context)
 	return &QuantumSignOperation{
 		baseOperation: baseOperation{mechanism: mech},
 		keyHandle:     keyHandle,
@@ -167,6 +169,8 @@ func (q *QuantumVerifyOperation) SecurityLevel() int {
 
 // newQuantumVerifyOperation creates a new quantum verification operation.
 func newQuantumVerifyOperation(mech *Mechanism, keyHandle ObjectHandle, keyID, backend string, publicKey, context []byte) *QuantumVerifyOperation {
+	// The caller may reuse its buffer while the operation is active.
+	context = copyBytes(context)
 	return &QuantumVerifyOperation{
 		baseOperation: baseOperation{mechanism: mech},
 		keyHandle:     keyHandle,

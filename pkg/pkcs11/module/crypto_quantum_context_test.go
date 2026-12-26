@@ -15,6 +15,7 @@ package module
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 
 	"github.com/cloudflare/circl/sign/mldsa/mldsa65"
@@ -35,6 +36,15 @@ func circlVerifyMLDSA65Context(t *testing.T, publicKey, message, context, signat
 // of CK_SIGN_ADDITIONAL_CONTEXT.
 func mldsaContextMechanism(context []byte) *Mechanism {
 	return &Mechanism{Type: CKM_ML_DSA, TypedParameter: context}
+}
+
+// hedgedMechanism is mldsaContextMechanism with the raw structure the C ABI keeps
+// beside the decoded context, asking for CKH_HEDGE_REQUIRED.
+func hedgedMechanism(context []byte) *Mechanism {
+	mech := mldsaContextMechanism(context)
+	mech.Parameter = make([]byte, 3*ckULongSize)
+	binary.NativeEndian.PutUint64(mech.Parameter, mldsaHedgeRequired)
+	return mech
 }
 
 // givenContext is the per-message parameter of a well-formed structure.
@@ -99,8 +109,7 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 	t.Run("a context named by one message ends with it", func(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageSignInit(session, mldsaContextMechanism(context), priv))
 
-		require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext("one message")))
-		signature, rv := m.SignMessage(session, message)
+		signature, rv := m.SignMessage(session, message, givenContext("one message"))
 		require.Equal(t, CKR_OK, rv)
 		assertContext(t, signature, []byte("one message"))
 		startNextMessage(t, m, session, OperationSign)
@@ -120,8 +129,7 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 	t.Run("a kept signature is not given out under another context", func(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageSignInit(session, &Mechanism{Type: CKM_ML_DSA}, priv))
 		sign := func(name string) []byte {
-			require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext(name)))
-			signature, rv := m.SignMessage(session, message)
+			signature, rv := m.SignMessage(session, message, givenContext(name))
 			require.Equal(t, CKR_OK, rv)
 			assertContext(t, signature, []byte(name))
 			return signature
@@ -131,6 +139,56 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 		assert.Equal(t, kept, sign("first"))
 		sign("second")
 		startNextMessage(t, m, session, OperationSign)
+		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
+	})
+
+	t.Run("a kept signature is not given out for another message", func(t *testing.T) {
+		require.Equal(t, CKR_OK, m.MessageSignInit(session, mldsaContextMechanism(context), priv))
+		other := []byte("a message changed after the length query")
+		kept, rv := m.SignMessage(session, message)
+		require.Equal(t, CKR_OK, rv)
+		assertContext(t, kept, context)
+
+		signature, rv := m.SignMessage(session, other)
+		require.Equal(t, CKR_OK, rv)
+		assert.True(t, circlVerifyMLDSA65Context(t, publicKey, other, context, signature), "one-part call")
+
+		// A message in parts is another message too, with a Begin call or not.
+		for name, begin := range map[string]bool{"after Begin": true, "without Begin": false} {
+			want := context
+			_, rv = m.SignMessage(session, message)
+			require.Equal(t, CKR_OK, rv, name)
+			if begin {
+				want = []byte("parts")
+				require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext("parts")), name)
+			}
+			signature, rv = m.SignMessageNext(session, other, true)
+			require.Equal(t, CKR_OK, rv, name)
+			assert.True(t, circlVerifyMLDSA65Context(t, publicKey, other, want, signature), name)
+			startNextMessage(t, m, session, OperationSign)
+		}
+		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
+	})
+
+	t.Run("a message is active from its Begin call", func(t *testing.T) {
+		require.Equal(t, CKR_OK, m.MessageSignInit(session, mldsaContextMechanism(context), priv))
+		require.Equal(t, CKR_OK, m.SignMessageBegin(session, givenContext("message")))
+
+		assert.Equal(t, CKR_OPERATION_ACTIVE, m.SignMessageBegin(session, nil))
+		assert.Equal(t, CKR_OPERATION_ACTIVE, m.SignMessageBegin(session, givenContext("message")))
+		assert.Equal(t, CKR_ARGUMENTS_BAD, m.SignMessageBegin(session, givenContext("other")))
+		_, rv := m.SignMessage(session, []byte("nested"))
+		assert.Equal(t, CKR_OPERATION_ACTIVE, rv)
+		_, rv = m.SignMessage(session, []byte("nested"), givenContext("other"))
+		assert.Equal(t, CKR_ARGUMENTS_BAD, rv)
+
+		// The active message goes on under its own context.
+		signature, rv := m.SignMessageNext(session, message, true)
+		require.Equal(t, CKR_OK, rv)
+		assertContext(t, signature, []byte("message"))
+		startNextMessage(t, m, session, OperationSign)
+
+		require.Equal(t, CKR_OK, m.SignMessageBegin(session, nil), "the next message starts")
 		require.Equal(t, CKR_OK, m.MessageSignFinal(session))
 	})
 
@@ -175,16 +233,58 @@ func TestQuantumSign_AdditionalContext(t *testing.T) {
 
 		handled, _ = m.quantumSignInit(sess, mldsaContextMechanism(nil), priv, remote)
 		assert.False(t, handled)
+
+		// The transport cannot ask the backend for a hedged signature.
+		for name, named := range map[string][]byte{"empty context": nil, "context": context} {
+			handled, rv = m.quantumSignInit(sess, hedgedMechanism(named), priv, remote)
+			assert.True(t, handled, name)
+			assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, rv, name)
+		}
+		preferred := hedgedMechanism(nil)
+		preferred.Parameter[0] = 0
+		handled, _ = m.quantumSignInit(sess, preferred, priv, remote)
+		assert.False(t, handled, "a preference is no requirement")
+		handled, _ = m.quantumVerifyInit(sess, hedgedMechanism(nil), pub, remote)
+		assert.False(t, handled, "a verification ignores the variant")
+	})
+
+	t.Run("hedged signature with the key held here", func(t *testing.T) {
+		require.Equal(t, CKR_OK, m.SignInit(session, hedgedMechanism(context), priv))
+		signature, rv := m.Sign(session, message)
+		require.Equal(t, CKR_OK, rv)
+		assertContext(t, signature, context)
+		require.Equal(t, CKR_OK, m.FinishOperation(session, OperationSign))
+	})
+
+	t.Run("the caller's context buffer is copied", func(t *testing.T) {
+		qcm, ok := m.quantumCryptoManager()
+		require.True(t, ok)
+		vendor := &Mechanism{Type: CKM_VENDOR_ML_DSA_65}
+		buffer := bytes.Clone(context)
+
+		signOp, err := qcm.QuantumSignInit(vendor, priv, "", "", objectAttribute(t, m, priv, CKA_VALUE), buffer)
+		require.NoError(t, err)
+		verifyOp, err := qcm.QuantumVerifyInit(vendor, pub, "", "", publicKey, buffer)
+		require.NoError(t, err)
+		copy(buffer, "XXXXX")
+
+		signature, err := qcm.QuantumSign(signOp, message)
+		require.NoError(t, err)
+		assertContext(t, signature, context)
+		require.NoError(t, qcm.QuantumVerify(verifyOp, message, signature))
 	})
 
 	t.Run("other mechanism refuses the parameter unread", func(t *testing.T) {
 		rsaState := &OperationState{Type: OperationSign, Mechanism: CKM_RSA_PKCS, CryptoOp: &SignOperation{}}
 		sess := mustSession(t, m, session)
-		assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, setQuantumMessageContext(sess, rsaState, func() ([]byte, bool) {
+		assert.Equal(t, CKR_MECHANISM_PARAM_INVALID, beginMessage(sess, rsaState, func() ([]byte, bool) {
 			t.Error("the parameter was read")
 			return nil, true
 		}))
-		assert.Equal(t, CKR_OK, setQuantumMessageContext(sess, rsaState, nil))
+		assert.Equal(t, CKR_OK, beginMessage(sess, rsaState, nil))
+		assert.Equal(t, CKR_OPERATION_ACTIVE, beginMessage(sess, rsaState, nil), "its message is active too")
+		assert.Equal(t, CKR_OPERATION_ACTIVE, startOnePartMessage(sess, rsaState, message, nil))
+		sess.ClearOperationType(OperationSign)
 	})
 
 	assert.False(t, client.signCalled, "no ML-DSA signature may come from the transport")
@@ -234,9 +334,23 @@ func TestQuantumVerify_AdditionalContext(t *testing.T) {
 
 	t.Run("a context named by one message ends with it", func(t *testing.T) {
 		require.Equal(t, CKR_OK, m.MessageVerifyInit(session, &Mechanism{Type: CKM_ML_DSA}, pub))
-		require.Equal(t, CKR_OK, m.VerifyMessageBegin(session, givenContext(string(context))))
-		assert.Equal(t, CKR_OK, m.VerifyMessage(session, message, signature))
+		assert.Equal(t, CKR_OK, m.VerifyMessage(session, message, signature, givenContext(string(context))))
 		assert.Equal(t, CKR_SIGNATURE_INVALID, m.VerifyMessage(session, message, signature))
+		require.Equal(t, CKR_OK, m.MessageVerifyFinal(session))
+	})
+
+	t.Run("a message is active from its Begin call", func(t *testing.T) {
+		require.Equal(t, CKR_OK, m.MessageVerifyInit(session, &Mechanism{Type: CKM_ML_DSA}, pub))
+		require.Equal(t, CKR_OK, m.VerifyMessageBegin(session, givenContext(string(context))))
+
+		assert.Equal(t, CKR_OPERATION_ACTIVE, m.VerifyMessageBegin(session, nil))
+		assert.Equal(t, CKR_ARGUMENTS_BAD, m.VerifyMessageBegin(session, givenContext("other")))
+		assert.Equal(t, CKR_OPERATION_ACTIVE, m.VerifyMessage(session, message, signature))
+		assert.Equal(t, CKR_ARGUMENTS_BAD, m.VerifyMessage(session, message, signature, givenContext("other")))
+
+		// The active message goes on under its own context.
+		assert.Equal(t, CKR_OK, m.VerifyMessageNext(session, message, signature, true))
+		require.Equal(t, CKR_OK, m.VerifyMessageBegin(session, nil), "the next message starts")
 		require.Equal(t, CKR_OK, m.MessageVerifyFinal(session))
 	})
 
