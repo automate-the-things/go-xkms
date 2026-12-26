@@ -103,6 +103,8 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.KeyAlgorithms.MLDSA = nil
 	case "kem-claimed-no-set":
 		caps.KeyAlgorithms.MLKEM = nil
+	case "symmetric-denied-but-declared":
+		caps.SymmetricEncryption = false
 	}
 	return caps
 }
@@ -129,6 +131,15 @@ func (l *lyingBackend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 		return nil, nil
 	}
 	return key, err
+}
+
+// GenerateSymmetricKey refuses, in the symmetric-denied-but-declared mode,
+// with the error a denied capability calls for: only the declaration is wrong.
+func (l *lyingBackend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
+	if l.mode == "symmetric-denied-but-declared" {
+		return nil, backend.ErrOperationNotSupported
+	}
+	return l.SymmetricKeyProvider.GenerateSymmetricKey(ctx, attrs)
 }
 
 func (l *lyingBackend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
@@ -256,8 +267,9 @@ func newMLKEM512Key() (crypto.PrivateKey, error) {
 
 // noExchange is the software backend with its import, export and
 // key-agreement methods hidden. In the exchange-claimed-not-implemented mode
-// it still claims the three capabilities; in the x25519-declared-no-agreement
-// mode it denies them and only the declared X25519 key is wrong.
+// it still claims the three capabilities; in the two x25519 modes it denies
+// them and only the declared X25519 key is wrong: it has no use, and in the
+// x25519-no-agreement-wrong-key mode it is an ECDSA P-256 key.
 type noExchange struct {
 	types.SymmetricKeyProvider
 	types.Sealer
@@ -266,11 +278,19 @@ type noExchange struct {
 
 func (n *noExchange) Capabilities() types.Capabilities {
 	caps := n.SymmetricKeyProvider.Capabilities()
-	if n.mode == "x25519-declared-no-agreement" {
+	switch n.mode {
+	case "x25519-declared-no-agreement", "x25519-no-agreement-wrong-key":
 		caps = withoutExchange(caps)
 		caps.KeyAgreement = false
 	}
 	return caps
+}
+
+func (n *noExchange) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if n.mode == "x25519-no-agreement-wrong-key" && attrs.X25519Attributes != nil {
+		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	}
+	return n.SymmetricKeyProvider.GenerateKey(ctx, attrs)
 }
 
 func (l *lyingBackend) sealer() types.Sealer { return l.SymmetricKeyProvider.(types.Sealer) }
@@ -306,6 +326,10 @@ func TestConformance_LyingHelper(t *testing.T) {
 		}})
 		return
 	}
+	if _, ok := shapeLies[mode]; ok {
+		runShapeLiar(t, mode)
+		return
+	}
 	if mode == "signing-denied-other-error" {
 		// Deny Signing too, so the suite drives the denial path.
 		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
@@ -313,7 +337,8 @@ func TestConformance_LyingHelper(t *testing.T) {
 		}})
 		return
 	}
-	if mode == "x25519-declared-no-agreement" || mode == "exchange-claimed-not-implemented" {
+	switch mode {
+	case "x25519-declared-no-agreement", "x25519-no-agreement-wrong-key", "exchange-claimed-not-implemented":
 		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
 			sw := newSoftware(t)
 			return &noExchange{SymmetricKeyProvider: sw, Sealer: sw.(types.Sealer), mode: mode}
@@ -371,6 +396,8 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 		{"quantum-signing-claimed-no-set", []string{"QuantumSigning is claimed but KeyAlgorithms.MLDSA declares none of [ML-DSA-44 ML-DSA-65 ML-DSA-87]"}},
 		{"kem-claimed-no-set", []string{"KeyEncapsulation is claimed but KeyAlgorithms.MLKEM declares none of [ML-KEM-512 ML-KEM-768 ML-KEM-1024]"}},
 		{"x25519-declared-no-agreement", []string{"KeyAlgorithms.X25519 declares X25519 but its round trip fails", "does not implement types.KeyAgreement"}},
+		{"x25519-no-agreement-wrong-key", []string{"Keys/X25519", "GenerateKey X25519: generated ECDSA-P-256, want X25519"}},
+		{"symmetric-denied-but-declared", []string{"SymmetricEncryption is denied but KeyAlgorithms declares symmetric [aes128-gcm"}},
 		{"x25519-constant", []string{"DeriveSharedSecret X25519 derives a secret other than the outside peer's"}},
 		{"mldsa-hash-accepted", []string{"the ML-DSA-65 signer signs a SHA-256 digest"}},
 		{"exchange-claimed-not-implemented", []string{
@@ -379,11 +406,13 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 			"does not implement types.KeyAgreement",
 		}},
 	}
-	for mode, want := range exchangeLies {
-		cases = append(cases, struct {
-			mode string
-			want []string
-		}{mode, want})
+	for _, lies := range []map[string][]string{exchangeLies, shapeLies} {
+		for mode, want := range lies {
+			cases = append(cases, struct {
+				mode string
+				want []string
+			}{mode, want})
+		}
 	}
 	// Each case is a process of its own that generates RSA keys, so run a few
 	// at a time.
