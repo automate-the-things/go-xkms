@@ -338,6 +338,24 @@ for checkout in first second; do
 	fi
 done
 
+# --- QUOTED PATH: the swept directory is quoted inside -ldflags, so a path
+#     holding a quote must be refused by name before anything is built. ------
+echo "secure-analyzer selftest: a swept directory whose path holds a quote"
+for quoted in "$WORK/it's" "$WORK/a\"b"; do
+	quoted_out="$WORK/quoted.out"
+	rm -f "$WORK/quoted-tool"
+	if "$ROOT/scripts/secure-analyzer.sh" --build "$WORK/quoted-tool" "$quoted" >"$quoted_out" 2>&1; then
+		fail "quoted path: --build accepted [$quoted]"
+	elif ! grep -qF "the swept directory must not contain a quote, got [$quoted]" "$quoted_out"; then
+		fail "quoted path: --build failed on [$quoted] without naming the refusal:
+      $(cat "$quoted_out")"
+	elif [ -e "$WORK/quoted-tool" ]; then
+		fail "quoted path: --build refused [$quoted] but left a binary behind"
+	else
+		note "ok: [$quoted] is refused by name and nothing is built"
+	fi
+done
+
 if [ "$fails" -ne 0 ]; then
 	printf '\nsecure-analyzer selftest: %d assertion(s) failed\n' "$fails" >&2
 	exit 1
