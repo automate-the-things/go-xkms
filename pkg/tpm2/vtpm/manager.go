@@ -70,6 +70,10 @@ const (
 	// stopTimeout is how long Stop waits after SIGTERM before SIGKILL.
 	stopTimeout = 5 * time.Second
 
+	// killTimeout is how long the Manager waits for a process to end after
+	// SIGKILL. A process that outlives it stays tracked.
+	killTimeout = 5 * time.Second
+
 	// minBackoff and maxBackoff bound the delay before restarting a vTPM
 	// that exited on its own.
 	minBackoff = 100 * time.Millisecond
@@ -112,6 +116,13 @@ type Status struct {
 	Restarts int64
 }
 
+// limits are the bounds of the Manager's waits for one process.
+type limits struct {
+	ready time.Duration // readyTimeout
+	stop  time.Duration // stopTimeout
+	kill  time.Duration // killTimeout
+}
+
 // Manager starts, stops and supervises per-tenant vTPMs.
 type Manager struct {
 	cfg         Config
@@ -122,6 +133,11 @@ type Manager struct {
 	// ownUserAllowed lets a named instance run as the Manager's own user.
 	// Only this package's tests set it: they cannot switch users.
 	ownUserAllowed bool
+
+	// limits bound the Manager's waits for a process, and sendSignal
+	// delivers a signal to one. Only this package's tests change them.
+	limits     limits
+	sendSignal func(*os.Process, os.Signal) error
 
 	mu        sync.Mutex
 	instances map[string]*instance
@@ -153,32 +169,59 @@ type instance struct {
 	ctrl     string
 
 	// stopErr is the failure to record the generation at the final exit,
-	// set by supervise before it closes stopped.
+	// set by supervise before it closes stopped; read only after that.
 	stopErr error
 
-	// stopping is set, under Manager.mu, once stop has claimed the
-	// instance; its ID stays reserved until released closes.
-	stopping bool
+	// ending is set, under Manager.mu, once stop is closed: the instance is
+	// never restarted, and its ID stays reserved until its process is known
+	// to have ended (stopped is closed).
+	ending bool
 
-	// stopResult is what the stop that claimed the instance returned, set
-	// before released closes: Close, finding a stop already in flight,
-	// reports it.
-	stopResult error
+	// attempt is the stop in flight, nil when there is none; under
+	// Manager.mu. A stop that did not end the process leaves the instance
+	// ending with no attempt, for a later stop to claim.
+	attempt *stopAttempt
 
 	// locks are the Manager's instancesLocks, which a named instance's
 	// every process inherits; set by start, under Manager.mu.
 	locks []*os.File
 
 	stop     chan struct{} // closed to end supervision
-	stopped  chan struct{} // closed when the supervisor has returned
-	released chan struct{} // closed when the ID is free for a new start
+	stopped  chan struct{} // closed when the supervisor has returned: no process runs
 	pid      atomic.Int64
 	running  atomic.Bool
 	restarts atomic.Int64
 
+	sendSignal func(*os.Process, os.Signal) error // the Manager's
+
 	procMu  sync.Mutex
 	proc    *os.Process
 	lastErr error // why the last restart did not become ready; nil once one did
+}
+
+// stopAttempt is one stop of an instance. done is closed when it returns,
+// after err holds its result, for a start or a Close waiting for it.
+type stopAttempt struct {
+	done chan struct{}
+	err  error
+}
+
+// endSupervision ends the instance's supervision, once: its process is not
+// replaced after it exits. The caller holds Manager.mu.
+func (i *instance) endSupervision() {
+	if !i.ending {
+		i.ending = true
+		close(i.stop)
+	}
+}
+
+// claim makes the caller the one stopping the instance, which has no stop in
+// flight. The caller holds Manager.mu, and finishes the attempt (finishStop)
+// after releasing it.
+func (i *instance) claim() *stopAttempt {
+	i.endSupervision()
+	i.attempt = &stopAttempt{done: make(chan struct{})}
+	return i.attempt
 }
 
 // failure returns why inst's last restart did not become ready.
@@ -231,6 +274,8 @@ func NewManager(cfg Config, keys StateKeyProvider) (*Manager, error) {
 		logger:      logger,
 		generations: &fileGenerations{dir: filepath.Join(cfg.StateDir, generationsDir)},
 		instances:   make(map[string]*instance),
+		limits:      limits{ready: readyTimeout, stop: stopTimeout, kill: killTimeout},
+		sendSignal:  (*os.Process).Signal,
 	}, nil
 }
 
@@ -303,12 +348,12 @@ func (m *Manager) Start(ctx context.Context, tenant string) error {
 // newInstance returns the instance of the vTPM id, in mode.
 func (m *Manager) newInstance(id string, mode Mode) *instance {
 	return &instance{
-		tenant:   id,
-		mode:     mode,
-		stateDir: filepath.Join(m.cfg.StateDir, id),
-		stop:     make(chan struct{}),
-		stopped:  make(chan struct{}),
-		released: make(chan struct{}),
+		tenant:     id,
+		mode:       mode,
+		stateDir:   filepath.Join(m.cfg.StateDir, id),
+		sendSignal: m.sendSignal,
+		stop:       make(chan struct{}),
+		stopped:    make(chan struct{}),
 	}
 }
 
@@ -331,7 +376,7 @@ func (m *Manager) start(ctx context.Context, inst *instance) (err error) {
 		if !ok {
 			break
 		}
-		if !running.stopping {
+		if !running.ending {
 			if running.mode != inst.mode {
 				return &StartError{Tenant: inst.tenant, Err: ErrModeConflict}
 			}
@@ -346,13 +391,26 @@ func (m *Manager) start(ctx context.Context, inst *instance) (err error) {
 			return nil
 		}
 		// The ID stays reserved until the stopping process's last exit is
-		// recorded; the start waits for it.
+		// recorded. The start waits for a stop in flight; if none is, an
+		// earlier one, or a failed start, left a process behind that may
+		// still run, and the start is refused until it has ended.
+		attempt := running.attempt
+		if attempt == nil {
+			if !closedWithin(running.stopped, 0) {
+				return &StartError{Tenant: inst.tenant, Err: errProcessNotEnded}
+			}
+			if running.stopErr != nil {
+				m.logger.Error("vTPM exit not recorded", slog.String("tenant", inst.tenant), slog.Any("error", running.stopErr))
+			}
+			delete(m.instances, inst.tenant)
+			break
+		}
 		m.mu.Unlock()
 		select {
 		case <-ctx.Done():
 			m.mu.Lock()
 			return &StartError{Tenant: inst.tenant, Err: ctx.Err()}
-		case <-running.released:
+		case <-attempt.done:
 		}
 		m.mu.Lock()
 		if m.closed.Load() {
@@ -365,11 +423,11 @@ func (m *Manager) start(ctx context.Context, inst *instance) (err error) {
 		// creates its state directory. If it fails before any state is
 		// written, the reservation is undone: a start refused, for example
 		// for want of its state key, must not keep the name bound to a
-		// user it never ran as.
+		// user it never ran as. A process that may still run keeps it.
 		_, statErr := os.Lstat(inst.stateDir)
 		if errors.Is(statErr, fs.ErrNotExist) {
 			defer func() {
-				if err != nil {
+				if err != nil && m.instances[inst.tenant] != inst {
 					if undoErr := m.unreserve(inst); undoErr != nil {
 						err = errors.Join(err, undoErr)
 					}
@@ -395,10 +453,17 @@ func (m *Manager) start(ctx context.Context, inst *instance) (err error) {
 
 	proc, err := m.spawn(inst)
 	if err != nil {
+		if proc != nil {
+			m.trackEnding(inst, proc)
+		}
 		return err
 	}
 	if err := m.awaitReady(ctx, inst, proc); err != nil {
-		return errors.Join(err, m.kill(inst, proc), proc.recordErr)
+		if killErr := m.kill(inst, proc); killErr != nil {
+			m.trackEnding(inst, proc)
+			return errors.Join(err, killErr)
+		}
+		return errors.Join(err, proc.recordErr)
 	}
 	inst.running.Store(true)
 
@@ -409,10 +474,38 @@ func (m *Manager) start(ctx context.Context, inst *instance) (err error) {
 	return nil
 }
 
+// trackEnding registers inst, whose start failed and left proc possibly
+// running, as a vTPM that is ending: its ID stays reserved until proc has
+// ended, and Stop tries again to end it. The caller holds mu.
+func (m *Manager) trackEnding(inst *instance, proc *process) {
+	inst.endSupervision()
+	m.instances[inst.tenant] = inst
+	go m.supervise(inst, proc)
+}
+
 // Stop stops the tenant's vTPM and ends its supervision. swtpm saves its
-// state on SIGTERM; a process that has not exited after stopTimeout is
-// killed. For a named instance the generation and digest of the state it
-// left are recorded; a failure to record them is a *StopError.
+// state on SIGTERM; a process that has not exited after 5 seconds is killed,
+// and given 5 more to end, so Stop takes about 10 seconds at most, counted
+// from the moment a start in progress is over. A start of any vTPM holds the
+// Manager while it unseals the state key, waits for the vTPM to answer and,
+// if it never does, ends its process. Stop waits for such a start before it
+// signals the process, and for one that began meanwhile before it returns;
+// Status waits the same way.
+//
+// Stop returns a *StopError if a signal could not be sent, if the process is
+// not known to have ended in that time, or if the last exit of a named
+// instance, whose generation and state digest are recorded, could not be
+// recorded. The error alone does not say whether the process ended:
+//   - If it did, also by SIGKILL after SIGTERM could not be sent, the vTPM is
+//     no longer tracked and its ID is free: Status reports PID 0, and a
+//     second Stop returns ErrNotRunning.
+//   - If it may still run, the Manager keeps the vTPM: Status reports its
+//     PID, it is not restarted, a start of the same ID is refused until its
+//     process has ended, and a second Stop tries again to end it, also after
+//     Close.
+//
+// Stop also returns ErrNotRunning for a vTPM that another Stop or Close is
+// stopping; Status reports its PID until that is done.
 func (m *Manager) Stop(tenant string) error {
 	if err := validateTenant(tenant); err != nil {
 		return err
@@ -421,54 +514,72 @@ func (m *Manager) Stop(tenant string) error {
 }
 
 // stop stops the vTPM id.
-func (m *Manager) stop(id string) (err error) {
+func (m *Manager) stop(id string) error {
 	m.mu.Lock()
 	inst, ok := m.instances[id]
-	if ok && inst.stopping {
-		ok = false
-	}
-	if ok {
-		inst.stopping = true
-	}
-	m.mu.Unlock()
-	if !ok {
+	if !ok || inst.attempt != nil {
+		m.mu.Unlock()
 		return ErrNotRunning
+	}
+	attempt := inst.claim()
+	m.mu.Unlock()
+	return m.finishStop(inst, attempt)
+}
+
+// finishStop ends inst's process for attempt, which claimed it, and returns
+// the attempt's result.
+func (m *Manager) finishStop(inst *instance, attempt *stopAttempt) error {
+	ended, err := m.end(inst)
+	if err != nil {
+		err = &StopError{Tenant: inst.tenant, Err: err}
 	}
 	// The ID is released only once the supervisor has recorded the last
 	// exit, so no start runs over state that is still being written.
-	defer func() {
-		m.mu.Lock()
-		if m.instances[id] == inst {
-			delete(m.instances, id)
-		}
-		m.mu.Unlock()
-		inst.stopResult = err
-		close(inst.released)
-	}()
-
-	close(inst.stop)
-	if err := inst.signal(syscall.SIGTERM); err != nil {
-		killErr := inst.signal(syscall.SIGKILL)
-		<-inst.stopped
-		return &StopError{Tenant: id, Err: errors.Join(err, killErr, inst.stopErr)}
+	m.mu.Lock()
+	inst.attempt = nil
+	if ended && m.instances[inst.tenant] == inst {
+		delete(m.instances, inst.tenant)
 	}
+	m.mu.Unlock()
+	attempt.err = err
+	close(attempt.done)
+	if err == nil {
+		m.logger.Info("vTPM stopped", slog.String("tenant", inst.tenant))
+	}
+	return err
+}
 
-	timer := time.NewTimer(stopTimeout)
+// end sends inst's process SIGTERM, then SIGKILL if it cannot be sent or the
+// process outlives limits.stop, and waits up to limits.kill more. ended
+// reports whether the process is known to have ended, its exit recorded; if
+// not, err says why.
+func (m *Manager) end(inst *instance) (ended bool, err error) {
+	termErr := inst.signal(syscall.SIGTERM)
+	if termErr == nil && closedWithin(inst.stopped, m.limits.stop) {
+		return true, inst.stopErr
+	}
+	killErr := inst.signal(syscall.SIGKILL)
+	if !closedWithin(inst.stopped, m.limits.kill) {
+		return false, errors.Join(termErr, killErr, errProcessNotEnded, context.DeadlineExceeded)
+	}
+	return true, errors.Join(termErr, killErr, inst.stopErr)
+}
+
+// closedWithin reports whether done closes within d.
+func closedWithin(done <-chan struct{}, d time.Duration) bool {
+	select {
+	case <-done:
+		return true
+	default:
+	}
+	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
-	case <-inst.stopped:
+	case <-done:
+		return true
 	case <-timer.C:
-		if err := inst.signal(syscall.SIGKILL); err != nil {
-			<-inst.stopped
-			return &StopError{Tenant: id, Err: errors.Join(err, inst.stopErr)}
-		}
-		<-inst.stopped
+		return false
 	}
-	if inst.stopErr != nil {
-		return &StopError{Tenant: id, Err: inst.stopErr}
-	}
-	m.logger.Info("vTPM stopped", slog.String("tenant", id))
-	return nil
 }
 
 // Status reports the tenant's vTPM. A tenant with no vTPM reports
@@ -535,34 +646,48 @@ func (m *Manager) transport(id string) (transport.TPMCloser, error) {
 
 // Close stops every vTPM, waits for every stop already in flight to finish,
 // and releases the Manager's named-instance lock. The Manager cannot be
-// used afterwards.
+// used afterwards, except to stop a vTPM whose process is not known to have
+// ended: Close reports each with a *StopError and keeps it, and a later Stop,
+// or a later Close, tries again to end it. A later Close reports those that
+// still remain, and returns nil once none does.
+//
+// Close stops one vTPM after another, each in about 10 seconds at most, as
+// Stop does, counted from the moment a start in progress when Close was
+// called is over; no start begins after that. It takes them all at once, so
+// a Stop of one that still waits its turn returns ErrNotRunning although its
+// process runs; Status reports its PID until Close has stopped it.
 func (m *Manager) Close() error {
-	if !m.closed.CompareAndSwap(false, true) {
-		return nil
+	m.closed.Store(true)
+	// The map holds tenants and named instances alike: each is stopped by
+	// its internal ID, never through the tenant-validating Stop. One a
+	// concurrent Stop is already stopping is waited for all the same, and
+	// its result is Close's: Close reports every process that is not known
+	// to have ended and every failure to record a last exit. All are claimed
+	// at once, so no Stop ends one between this list and its turn.
+	type ending struct {
+		inst    *instance
+		attempt *stopAttempt
+		claimed bool
 	}
 	m.mu.Lock()
-	insts := make([]*instance, 0, len(m.instances))
+	all := make([]ending, 0, len(m.instances))
 	for _, inst := range m.instances {
-		insts = append(insts, inst)
+		e := ending{inst: inst, attempt: inst.attempt}
+		if e.attempt == nil {
+			e.attempt, e.claimed = inst.claim(), true
+		}
+		all = append(all, e)
 	}
 	m.mu.Unlock()
 
-	// The map holds tenants and named instances alike: each is stopped by
-	// its internal ID, never through the tenant-validating Stop. One a
-	// concurrent Stop is already stopping (ErrNotRunning here) is waited
-	// for all the same, and its result is Close's: Close returns only once
-	// every process has exited and every named instance's last exit is
-	// recorded, and reports every failure to record one.
 	var errs []error
-	for _, inst := range insts {
-		err := m.stop(inst.tenant)
-		<-inst.released
-		if errors.Is(err, ErrNotRunning) {
-			err = inst.stopResult
+	for _, e := range all {
+		if e.claimed {
+			errs = append(errs, m.finishStop(e.inst, e.attempt))
+			continue
 		}
-		if err != nil {
-			errs = append(errs, err)
-		}
+		<-e.attempt.done
+		errs = append(errs, e.attempt.err)
 	}
 	m.mu.Lock()
 	for _, f := range m.instancesLocks {
@@ -615,6 +740,9 @@ func childEnv() []string {
 // Status and Transport) to mean "ready for a command", not just "the
 // process exists", must call awaitReady on the result and set inst.running
 // itself once that succeeds -- as Start and supervise's restart both do.
+//
+// A process returned with an error was killed but is not known to have
+// ended: the caller keeps track of it and starts no other for inst.
 func (m *Manager) spawn(inst *instance) (*process, error) {
 	// The key is unsealed before a named instance's state is checked: the
 	// unseal is slow, and the Manager does nothing between the check and
@@ -636,7 +764,15 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	if len(key) != StateKeySize {
 		return nil, &StateKeySizeError{Tenant: inst.tenant, Size: len(key)}
 	}
+	// recKey is cleared here unless a process runs, whose reaper needs it
+	// to record the exit and clears it then.
 	var recKey []byte
+	reaping := false
+	defer func() {
+		if !reaping {
+			clear(recKey)
+		}
+	}()
 	if inst.name != "" {
 		recKey = recordKey(key, inst.tenant)
 		if err := m.checkGeneration(inst, recKey); err != nil {
@@ -709,44 +845,57 @@ func (m *Manager) spawn(inst *instance) (*process, error) {
 	}
 	// The child holds its own copy of the read end; the key is written and
 	// the write end closed so swtpm reads exactly the key and then EOF.
+	reaping = true
 	_, writeErr := keyWrite.Write(key)
 	if err := errors.Join(writeErr, keyWrite.Close(), keyRead.Close()); err != nil {
-		err = errors.Join(err, cmd.Process.Kill(), waitIgnoringKill(cmd))
-		if inst.name != "" {
-			err = errors.Join(err, m.endRun(inst, recKey))
-		}
-		return nil, &StartError{Tenant: inst.tenant, Err: err}
+		return m.abandon(inst, cmd, recKey, err)
 	}
+	return m.reap(inst, cmd.Process, cmd.Wait, recKey), nil
+}
 
+// abandon ends the process cmd started for inst, which cannot serve because
+// of err, and returns the *StartError. The process is returned with it only
+// if it may still run.
+func (m *Manager) abandon(inst *instance, cmd *exec.Cmd, recKey []byte, err error) (*process, error) {
+	proc := m.reap(inst, cmd.Process, func() error { return waitIgnoringKill(cmd) }, recKey)
+	if killErr := m.kill(inst, proc); killErr != nil {
+		return proc, &StartError{Tenant: inst.tenant, Err: errors.Join(err, killErr)}
+	}
+	return nil, &StartError{Tenant: inst.tenant, Err: errors.Join(err, proc.err, proc.recordErr)}
+}
+
+// reap makes p inst's current process and waits for its exit with wait, on
+// a goroutine that ends with the process. It owns recKey, and clears it
+// after the exit is recorded.
+func (m *Manager) reap(inst *instance, p *os.Process, wait func() error, recKey []byte) *process {
 	inst.procMu.Lock()
-	inst.proc = cmd.Process
+	inst.proc = p
 	inst.procMu.Unlock()
-	inst.pid.Store(int64(cmd.Process.Pid))
+	inst.pid.Store(int64(p.Pid))
 
 	proc := &process{done: make(chan struct{})}
 	go func() {
-		proc.err = cmd.Wait()
+		defer close(proc.done)
+		defer clear(recKey)
+		proc.err = wait()
 		inst.running.Store(false)
 		// Every exit of a named instance, a stop or a crash, parks its state
 		// directory and records the generation and the digest of the state
 		// the process left, before anyone can start the next process over
 		// it.
-		if inst.name == "" {
-			close(proc.done)
-			return
+		if inst.name != "" {
+			proc.recordErr = m.endRun(inst, recKey)
 		}
-		defer clear(recKey)
-		proc.recordErr = m.endRun(inst, recKey)
-		close(proc.done)
 	}()
-	return proc, nil
+	return proc
 }
 
 // awaitReady waits until inst's vTPM answers a command (see probeReady), the
-// process exits, the context ends, or readyTimeout passes.
+// process exits, the context ends, or limits.ready passes. A probe under way
+// at that moment is the last one.
 func (m *Manager) awaitReady(ctx context.Context, inst *instance, proc *process) error {
-	deadline := time.NewTimer(readyTimeout)
-	defer deadline.Stop()
+	ctx, cancel := context.WithTimeout(ctx, m.limits.ready)
+	defer cancel()
 	poll := time.NewTicker(readyPoll)
 	defer poll.Stop()
 
@@ -756,9 +905,12 @@ func (m *Manager) awaitReady(ctx context.Context, inst *instance, proc *process)
 			return &StartError{Tenant: inst.tenant, Err: ctx.Err()}
 		case <-proc.done:
 			return &StartError{Tenant: inst.tenant, Err: errors.Join(ErrNotRunning, proc.err)}
-		case <-deadline.C:
-			return &StartError{Tenant: inst.tenant, Err: context.DeadlineExceeded}
 		case <-poll.C:
+			// A tick waits after every slow probe, and select picks any
+			// ready case: the end of ctx is checked on its own.
+			if err := ctx.Err(); err != nil {
+				return &StartError{Tenant: inst.tenant, Err: err}
+			}
 			if inst.probe() == nil {
 				return nil
 			}
@@ -802,13 +954,15 @@ func probeReadyOn(conn net.Conn, err error) error {
 	return conn.Close()
 }
 
-// kill terminates a process that failed to become ready and waits for it.
+// kill terminates inst's current process proc, which failed to become ready,
+// and waits up to limits.kill for its exit to be recorded. An error means
+// proc may still run, and the caller keeps track of it.
 func (m *Manager) kill(inst *instance, proc *process) error {
-	if err := inst.signal(syscall.SIGKILL); err != nil {
-		return err
+	err := inst.signal(syscall.SIGKILL)
+	if closedWithin(proc.done, m.limits.kill) {
+		return nil
 	}
-	<-proc.done
-	return nil
+	return errors.Join(err, errProcessNotEnded, context.DeadlineExceeded)
 }
 
 // supervise waits for inst's process to exit and restarts it with backoff
@@ -851,11 +1005,12 @@ func (m *Manager) supervise(inst *instance, proc *process) {
 
 		next, err := m.spawn(inst)
 		if err != nil {
-			// No process is running; the next loop iteration waits out the
-			// backoff (exitOf(nil) is already closed) and tries again.
+			// If no process is running, next is nil: the next loop iteration
+			// waits out the backoff (exitOf(nil) is already closed) and tries
+			// again. One that may still run is waited for first.
 			m.logger.Error("vTPM restart failed", slog.String("tenant", inst.tenant), slog.Any("error", err))
 			inst.setFailure(err)
-			proc = nil
+			proc = next
 			continue
 		}
 
@@ -874,11 +1029,14 @@ func (m *Manager) supervise(inst *instance, proc *process) {
 				slog.String("tenant", inst.tenant), slog.Any("error", readyErr))
 			inst.setFailure(readyErr)
 			if killErr := m.kill(inst, next); killErr != nil {
+				// next may still run: it is supervised as if it had become
+				// ready, so nothing replaces it before it has ended.
 				m.logger.Error("vTPM restart cleanup failed", slog.String("tenant", inst.tenant), slog.Any("error", killErr))
-			} else {
-				// kill waited for the exit, so its recording is done.
-				recordErr = next.recordErr
+				proc = next
+				continue
 			}
+			// kill waited for the exit, so its recording is done.
+			recordErr = next.recordErr
 			select {
 			case <-inst.stop:
 				inst.stopErr = recordErr
@@ -948,7 +1106,7 @@ func (i *instance) signal(sig os.Signal) error {
 	if proc == nil {
 		return nil
 	}
-	if err := proc.Signal(sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
+	if err := i.sendSignal(proc, sig); err != nil && !errors.Is(err, os.ErrProcessDone) {
 		return err
 	}
 	return nil
