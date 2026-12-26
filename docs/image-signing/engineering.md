@@ -93,7 +93,9 @@ RFC 3161 timestamp when a `Timestamper` is set. It then appends an
 signing certificate) to `SignerConfig.Log`'s `image-signing` log, before
 anything is pushed. A failed append fails the call with a
 `*tlog.AppendError` and nothing reaches the registry: no blob, manifest,
-cosign tag or referrer. After that, when
+cosign tag or referrer. A node log whose CA key cannot sign the log's heads
+(any key but Ed25519 and ECDSA P-256) fails the append the same way, with a
+`*tlog.UnsupportedKeyError` as the cause (`tlog.Required`). After that, when
 `SignerConfig.TransparencyLog` is set, `SignImage` calls its `Append` once with the
 resolved digest and the finished `Attestation`, before the push. An `Append`
 error stops `SignImage` with `ErrTransparencyLogFailed`, joined with the

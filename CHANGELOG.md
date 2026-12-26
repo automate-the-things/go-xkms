@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking: image signing requires a transparency log.** `image.NewSigner`, `image.NewRepositorySigner` and the SDK's `NewImageSigner` and `NewRepositoryImageSigner` refuse a configuration whose `Log` is nil with `ErrLogRequired` (SDK `ErrImageLogRequired`), and the `image-signed` entry is appended before anything reaches the registry. A log whose CA key cannot sign the log's heads (any key but Ed25519 and ECDSA P-256) now fails the signature; before, the entry was skipped without an error. An SDK caller supplies its own `ImageLogAppender`. (#1601)
+
 ### Added
 
+- **Threshold-CA ceremonies can be recorded in the transparency log.** `threshold.NewTransparencyLog` is a `CeremonyLog` that appends one `ca-ceremony` entry per ceremony. The entry counts the share holders and never names them, and a ceremony whose entry is not written fails. (#1601)
 - **A key with AEAD usage limits rotates because of use, not only because of time.** `SetKeySafety` takes `rotate_at_percent` (0 is the critical level, 95) on every transport. When an encryption or wrap crosses it, a key whose rotation policy sets `auto_rotate` is marked due (`next_rotation` now) once, in the write that counts the use; the scheduler rotates it on its next tick and the counters restart at the new version. Until then the key encrypts up to its limit and decrypt keeps working; `rotation_required` still enforces the schedule's own deadline. A host may set `XKMSService.SetOnSafetyLevel` to hear each rise of a key's safety level (warning, critical, exceeded). AES-GCM and ChaCha20-Poly1305 (RFC 8439 §4) keys are covered. (#2420)
 
 ## [0.70.0-alpha] - 2026-12-22
