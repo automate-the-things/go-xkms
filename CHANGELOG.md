@@ -9,7 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **One measurement register interface, with a `tpm` backend.** `sdk/go/register` opens a register by class from a registry of backends, extends it, reads it and gives evidence over a nonce. The backend states the register's class and boundary and a caller cannot set either; an unknown class is refused with `ErrUnknownClass` and nothing falls back. The `tpm` backend keeps one PCR (0 to 15) in the bank the attestation key quotes, and returns values only when they hash to the digest the TPM signed. The `svsm-vtpm`, `report-bound` and `tdx-rtmr` backends are not in this version. (#3797)
 - **A key with AEAD usage limits rotates because of use, not only because of time.** `SetKeySafety` takes `rotate_at_percent` (0 is the critical level, 95) on every transport. When an encryption or wrap crosses it, a key whose rotation policy sets `auto_rotate` is marked due (`next_rotation` now) once, in the write that counts the use; the scheduler rotates it on its next tick and the counters restart at the new version. Until then the key encrypts up to its limit and decrypt keeps working; `rotation_required` still enforces the schedule's own deadline. A host may set `XKMSService.SetOnSafetyLevel` to hear each rise of a key's safety level (warning, critical, exceeded). AES-GCM and ChaCha20-Poly1305 (RFC 8439 §4) keys are covered. (#2420)
 
 ## [0.70.0-alpha] - 2026-12-22
