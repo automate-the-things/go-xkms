@@ -29,9 +29,9 @@
 // key changes nothing in the stack: new files wrap under the new version and
 // old files still unwrap under theirs while that version is enabled.
 //
-// Metadata always names a key version, and Run answers with a wrap only
-// after go-xkms has shown that the wrapping key authenticates the additional
-// data the wrap is bound to.
+// Metadata always names a key version. Run wraps only under a key whose
+// algorithm go-xkms names as an authenticated symmetric cipher, and answers
+// with the wrap only after go-xkms has refused it under other additional data.
 package statekey
 
 import (
@@ -45,6 +45,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -124,9 +125,10 @@ var withheldTexts = []string{
 	"xkms: internal error",
 }
 
-// KeyService encrypts and decrypts under a named go-xkms key. The go-xkms
-// client (sdk/go Client) is one.
+// KeyService describes a named go-xkms key, and encrypts and decrypts under
+// it. The go-xkms client (sdk/go Client) is one.
 type KeyService interface {
+	GetKey(ctx context.Context, backend, keyID string) (*transport.GetKeyResponse, error)
 	Encrypt(ctx context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error)
 	Decrypt(ctx context.Context, req *transport.DecryptRequest) (*transport.DecryptResponse, error)
 }
@@ -327,8 +329,30 @@ func unwrap(ctx context.Context, svc KeyService, cfg Config, stored *Metadata) (
 	return resp.Plaintext, nil
 }
 
+// checkAlgorithm refuses the configured go-xkms key unless go-xkms names its
+// algorithm as an authenticated symmetric cipher. A key go-xkms names no
+// algorithm for is refused too: nothing shows that it authenticates the
+// additional data.
+func checkAlgorithm(ctx context.Context, svc KeyService, cfg Config) error {
+	key, err := svc.GetKey(ctx, cfg.Backend, cfg.KeyID)
+	if err != nil {
+		return fmt.Errorf("%w: key %q: read its algorithm: %w", ErrWrapFailed, cfg.KeyID, err)
+	}
+	if key == nil || key.Algorithm == "" {
+		return fmt.Errorf("%w: key %q: go-xkms does not name its algorithm", ErrWrapFailed, cfg.KeyID)
+	}
+	if types.ParseAEADAlgorithm(key.Algorithm) == "" {
+		return fmt.Errorf("%w: key %q does not authenticate the additional data: %q is not an authenticated symmetric cipher",
+			ErrWrapFailed, cfg.KeyID, key.Algorithm)
+	}
+	return nil
+}
+
 // wrap wraps dataKey under the configured go-xkms key.
 func wrap(ctx context.Context, svc KeyService, cfg Config, dataKey []byte) (*Metadata, error) {
+	if err := checkAlgorithm(ctx, svc, cfg); err != nil {
+		return nil, err
+	}
 	name := cfg.dataKey()
 	resp, err := svc.Encrypt(ctx, &transport.EncryptRequest{
 		Backend:        cfg.Backend,
@@ -361,15 +385,14 @@ func wrap(ctx context.Context, svc KeyService, cfg Config, dataKey []byte) (*Met
 	return wrapped, nil
 }
 
-// checkBinding proves that the key that made wrapped authenticates the
-// additional data: wrapped must not decrypt under other additional data, and
-// must give dataKey back under its own. The answer to Encrypt cannot tell: an
-// RSA PKCS#1 v1.5 answer, which drops the additional data, is a bare
-// ciphertext, and so is that of an AEAD key in a cloud KMS or Vault. The
-// first decrypt proves it only with the error of a failed decryption
-// (isDecryptFailure); any other error is returned. The second decrypt shows
-// that the key, its version and the server work, so that a lasting server
-// fault does not pass as proof on a transport that withholds the cause.
+// checkBinding is the second line of defence behind checkAlgorithm, against a
+// backend that has an authenticated cipher and drops the additional data:
+// wrapped must not decrypt under other additional data, and must give dataKey
+// back under its own. The first decrypt counts only with the error of a failed
+// decryption (isDecryptFailure); any other error is returned. A transport that
+// withholds the cause gives a server fault that same error, so this check
+// alone is no proof. The second decrypt shows that the key, its version and
+// the server work.
 func checkBinding(ctx context.Context, svc KeyService, cfg Config, wrapped *Metadata, dataKey []byte) error {
 	aad := additionalData(wrapped.KeyID, wrapped.DataKey)
 	req := transport.DecryptRequest{
