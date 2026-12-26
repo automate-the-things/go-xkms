@@ -13,13 +13,16 @@
 #	scripts/release-assets.sh download        DIR [GLOB]
 #	scripts/release-assets.sh upload          FILE...
 #
-# Environment (all required except DRY_RUN; nothing else is read):
+# Environment (all required except DRY_RUN and RELEASE_SOURCE; nothing else is read):
 #	RELEASE_API   API root (github.api_url): https://api.github.com on GitHub,
 #	              e.g. http://forge.example.invalid/api/v1 on Gitea
 #	RELEASE_REPO  owner/repo (github.repository)
 #	RELEASE_TAG   the tag whose release is addressed, e.g. v0.11.0-alpha
 #	RELEASE_TOKEN a token allowed to read and write that release's assets
 #	DRY_RUN       when 1, upload prints its decisions and changes nothing
+#	RELEASE_SOURCE a checkout of RELEASE_TAG: xkms-kubernetes-signer is not
+#	              expected when its cmd/ lacks that binary's directory (a tag
+#	              cut before it existed); unset, every binary is expected
 # The forge and the upload root are derived from RELEASE_API: the root
 # https://api.github.com is GitHub (uploads to https://uploads.github.com),
 # every other root is a Gitea (uploads under RELEASE_API).
@@ -39,7 +42,7 @@
 # through the API, never against what this run happens to have built.
 set -euo pipefail
 
-usage() { sed -n '3,25p' "$0" >&2; exit 2; }
+usage() { sed -n '3,28p' "$0" >&2; exit 2; }
 
 need_env() {
 	local v
@@ -100,15 +103,33 @@ release_id() {
 	release_json | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'
 }
 
+# signer_absent — true when RELEASE_SOURCE is a source tree without the
+# signer's directory. A RELEASE_SOURCE without cmd/ is no source tree and
+# excuses nothing: the signer stays expected.
+signer_absent() {
+	[ -n "${RELEASE_SOURCE:-}" ] && [ -d "$RELEASE_SOURCE/cmd" ] &&
+		[ ! -d "$RELEASE_SOURCE/cmd/xkms-kubernetes-signer" ]
+}
+
+# note_signer_absent prints a line when the expected set leaves the signer out.
+note_signer_absent() {
+	if signer_absent; then
+		echo "not expecting xkms-kubernetes-signer: ${RELEASE_TAG} has no cmd/xkms-kubernetes-signer"
+	fi
+}
+
 # expected VERSION — the asset names the build matrix produces. This is the
 # one statement of the matrix outside the workflow; keep it in step with the
 # `include:` list of build-binaries in .github/workflows/release.yml and with
 # the binaries its "for binary in" loop renames and uploads (every matrix leg
-# builds all three). test/scripts/release-assets.test.sh checks the binaries.
+# builds all four). test/scripts/release-assets.test.sh checks the binaries.
 cmd_expected() {
 	local version="$1" arch binary variant
 	for arch in amd64 arm64; do
-		for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
+		for binary in xkmsctl xkmsd xkms-kubernetes-kms xkms-kubernetes-signer; do
+			if [ "$binary" = xkms-kubernetes-signer ] && signer_absent; then
+				continue
+			fi
 			for variant in "" "-fips"; do
 				echo "${binary}-${version}-linux-${arch}${variant}"
 				echo "${binary}-${version}-linux-${arch}${variant}.sha256"
@@ -149,6 +170,7 @@ cmd_list() {
 # lacks; each NAME is expected on top of the build matrix.
 cmd_verify() {
 	need_env
+	note_signer_absent
 	local missing=0 name
 	local present
 	present="$(release_assets | cut -f2)"
@@ -183,6 +205,7 @@ expected_with() {
 # NAME after VERSION is expected too (release.yml passes the `sdk` pair).
 cmd_verify_complete() {
 	need_env
+	note_signer_absent
 	local name rc=0
 	local present expected
 	present="$(release_assets | cut -f2 | sort)"

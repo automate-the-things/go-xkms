@@ -173,11 +173,13 @@ func TestGoTestPkgsUnsetListsEveryUnitPackage(t *testing.T) {
 	}
 }
 
-// kubernetesOnlyPkgs are the KMS v2 plugin's packages, whose files all carry
-// the kubernetes build tag.
+// kubernetesOnlyPkgs are the packages of the KMS v2 plugin and of the
+// service-account token signer binary, whose files all carry the kubernetes
+// build tag.
 var kubernetesOnlyPkgs = []string{
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/kmsplugin",
 	"github.com/jeremyhahn/go-xkms/cmd/xkms-kubernetes-kms",
+	"github.com/jeremyhahn/go-xkms/cmd/xkms-kubernetes-signer",
 }
 
 // TestGoTestPkgsKubernetesUnitTestsRun asserts test-go, and through it the

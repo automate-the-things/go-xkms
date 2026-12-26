@@ -856,7 +856,8 @@ go-xkms/
 │   ├── xkmsctl/           # CLI
 │   ├── pkcs11-module/     # Cryptoki provider presenting xkms as a token
 │   ├── acme-client/       # ACME client
-│   └── xkms-kubernetes-kms/ # Kubernetes KMS plugin
+│   ├── xkms-kubernetes-kms/ # Kubernetes KMS plugin
+│   └── xkms-kubernetes-signer/ # Kubernetes service-account token signer
 │
 ├── pkg/
 │   ├── storage/           # Storage interfaces, in-memory storage

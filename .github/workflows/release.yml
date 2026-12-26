@@ -584,6 +584,17 @@ jobs:
             -o /src/dist/xkms-kubernetes-kms \
             ./cmd/xkms-kubernetes-kms
 
+          # A workflow_dispatch repair may build a tag cut before the signer
+          # existed (#3073); a tag that has its directory must build it.
+          if [ -d ./cmd/xkms-kubernetes-signer ]; then
+            echo "Building xkms-kubernetes-signer..."
+            CGO_ENABLED=0 go build -buildvcs=false -ldflags="${LDFLAGS% -linkmode external*}" -tags=kubernetes \
+              -o /src/dist/xkms-kubernetes-signer \
+              ./cmd/xkms-kubernetes-signer
+          else
+            echo "Leaving out xkms-kubernetes-signer: this tag has no cmd/xkms-kubernetes-signer"
+          fi
+
           # Verify binaries are statically linked
           echo ""
           echo "Verifying static builds..."
@@ -720,7 +731,7 @@ jobs:
           # Create renamed binaries with platform/variant info
           cd dist
 
-          for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
+          for binary in xkmsctl xkmsd xkms-kubernetes-kms xkms-kubernetes-signer; do
             if [ -f "$binary" ]; then
               # Create binary with full name including platform/arch/variant
               NEW_NAME="${binary}-${VERSION}-linux-${ARCH}${VARIANT_SUFFIX}"
@@ -737,6 +748,11 @@ jobs:
 
           echo "Created release assets:"
           ls -lh xkmsctl-* xkmsd-* xkms-kubernetes-kms-*
+          if [ -d cmd/xkms-kubernetes-signer ]; then
+            ls -lh xkms-kubernetes-signer-*
+          else
+            echo "Left out xkms-kubernetes-signer: this tag has no cmd/xkms-kubernetes-signer"
+          fi
 
       # Idempotent on purpose (#447). The generic release action deleted an
       # existing asset and re-uploaded it, which Gitea answers with 404, so a
@@ -759,7 +775,18 @@ jobs:
             "xkmsctl-${V}-linux-${A}${SUFFIX}" "xkmsctl-${V}-linux-${A}${SUFFIX}.sha256"
             "xkmsd-${V}-linux-${A}${SUFFIX}"   "xkmsd-${V}-linux-${A}${SUFFIX}.sha256"
             "xkms-kubernetes-kms-${V}-linux-${A}${SUFFIX}" "xkms-kubernetes-kms-${V}-linux-${A}${SUFFIX}.sha256"
+            "xkms-kubernetes-signer-${V}-linux-${A}${SUFFIX}" "xkms-kubernetes-signer-${V}-linux-${A}${SUFFIX}.sha256"
           )
+          # A tag cut before the signer existed has none to upload. With its
+          # directory at the tag, a missing file fails the upload.
+          if [ ! -d cmd/xkms-kubernetes-signer ]; then
+            echo "Not uploading xkms-kubernetes-signer: this tag has no cmd/xkms-kubernetes-signer"
+            kept=()
+            for f in "${files[@]}"; do
+              [[ $f == xkms-kubernetes-signer-* ]] || kept+=("$f")
+            done
+            files=("${kept[@]}")
+          fi
           .release-tools/scripts/release-assets.sh upload "${files[@]}"
 
   build-docker:
@@ -1349,6 +1376,9 @@ jobs:
       RELEASE_API: ${{ github.api_url }}
       RELEASE_REPO: ${{ github.repository }}
       RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The checkout of the tag, where every step runs: decides which
+      # binaries it can have.
+      RELEASE_SOURCE: "."
     steps:
       - name: Require the release object
         run: |
@@ -1513,6 +1543,9 @@ jobs:
       RELEASE_API: ${{ github.api_url }}
       RELEASE_REPO: ${{ github.repository }}
       RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # The checkout of the tag, where every step runs: decides which
+      # binaries it can have.
+      RELEASE_SOURCE: "."
     steps:
       - name: Require the release object
         run: |
