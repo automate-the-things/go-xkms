@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -69,6 +70,14 @@ type SignerConfig struct {
 	// it is pushed; nil means no append. No appender ships yet: it waits
 	// for SPEC row transparency-log (#1601) and go-qrdb's pkg/vlog.
 	TransparencyLog TransparencyLog
+
+	// OperatorPolicy and TenantPolicy, when set, are the crypto policies
+	// the envelope signature must be allowed by under their
+	// signed-document use (docs/crypto-agility/engineering.md section 4).
+	// SignImage refuses a key whose signature is outside either before the
+	// key is used, and NewSigner refuses an invalid policy. Nil limits
+	// nothing.
+	OperatorPolicy, TenantPolicy *cryptoagility.Policy
 }
 
 // TransparencyLog appends a signed image attestation to a transparency
@@ -95,6 +104,7 @@ type Signer struct {
 	nodeLog        tlog.Appender
 	signerID       string
 	log            TransparencyLog
+	policies       []*cryptoagility.Policy
 	// repository, when set, is the only repository whose images this
 	// signer signs and pushes attestations for (NewRepositorySigner).
 	repository string
@@ -135,7 +145,8 @@ type CertificateIssuer interface {
 }
 
 // NewSigner returns a Signer for cfg. The certificate must certify the
-// signer's key for code signing and be valid now, and cfg.Log must be set.
+// signer's key for code signing and be valid now, cfg.Log must be set, and a
+// crypto policy cfg names must be valid.
 func NewSigner(cfg *SignerConfig) (*Signer, error) {
 	if cfg == nil || cfg.Signer == nil {
 		return nil, ErrSignerRequired
@@ -152,6 +163,10 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 	}
 	if cfg.Log == nil {
 		return nil, ErrLogRequired
+	}
+	policies := []*cryptoagility.Policy{cfg.OperatorPolicy, cfg.TenantPolicy}
+	if err := validatePolicies(policies...); err != nil {
+		return nil, err
 	}
 	if err := checkCodeSigning(cfg.Certificate, signer.Public(), time.Now()); err != nil {
 		return nil, err
@@ -179,13 +194,16 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 		nodeLog:        cfg.Log,
 		signerID:       hex.EncodeToString(signerSum[:]),
 		log:            cfg.TransparencyLog,
+		policies:       policies,
 	}, nil
 }
 
 // SignImage resolves ref to its manifest digest, signs an in-toto
 // statement with that digest as subject into a DSSE envelope, timestamps
 // the envelope when the Signer has a Timestamper, and pushes it as an OCI
-// 1.1 referrer and to the image's cosign ".att" tag. opts may be nil.
+// 1.1 referrer and to the image's cosign ".att" tag. A signature outside the
+// Signer's crypto policies is refused with cryptoagility.ErrNoAllowedAlgorithm
+// before the key is used. opts may be nil.
 func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (*SignResult, error) {
 	reference, err := ParseReference(ref)
 	if err != nil {
@@ -199,6 +217,13 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 		return nil, err
 	}
 	if err := checkValidity(s.certificate, time.Now()); err != nil {
+		return nil, err
+	}
+	_, hash, err := signatureInput(s.signer.Public(), nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := permitSignature(signatureName(s.signer.Public(), hash), s.signer.Public(), time.Time{}, s.policies...); err != nil {
 		return nil, err
 	}
 
