@@ -45,9 +45,8 @@ WITH_PKCS11 ?= 1
 
 # Object-storage (go-objstore) backends used by the embedded qrdb datastore for
 # object-store KV and backup/restore targets. The tag names match go-objstore
-# exactly (awss3/minio/gcpstorage/azureblob/glacier/azurearchive).
+# exactly (awss3/gcpstorage/azureblob/glacier/azurearchive).
 WITH_AWS_S3 ?= 1
-WITH_MINIO ?= 1
 WITH_GCP_STORAGE ?= 1
 WITH_AZURE_BLOB ?= 1
 WITH_GLACIER ?= 1
@@ -62,7 +61,7 @@ WITH_FROST ?= 1
 # Every per-feature toggle, in one list: build-full sets each to 1 and
 # build-minimal each to 0.
 FEATURE_TOGGLES := WITH_PKCS8 WITH_TPM2 WITH_AWS_KMS WITH_GCP_KMS WITH_AZURE_KV \
-	WITH_VAULT WITH_PKCS11 WITH_FROST WITH_AWS_S3 WITH_MINIO WITH_GCP_STORAGE \
+	WITH_VAULT WITH_PKCS11 WITH_FROST WITH_AWS_S3 WITH_GCP_STORAGE \
 	WITH_AZURE_BLOB WITH_GLACIER WITH_AZURE_ARCHIVE
 
 # Provider umbrellas: unset by default. WITH_AWS=0 (or 1) sets the provider's
@@ -91,9 +90,9 @@ endif
 # CLI doesn't include pkcs11 (requires CGO) for easier distribution
 CLI_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault frost codec_cbor codec_json codec_msgpack gms_pure_go
 # Server includes all tags including pkcs11 and the object-storage cloud backends
-SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
+SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 # All tags for integration testing (includes all possible build tags)
-ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
+ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 
 # The core tag set: what build-minimal compiles (every WITH_* off), that is
 # only the codec tags the go-qrdb DAO layer always needs, and qrdb_vlog, which
@@ -132,9 +131,6 @@ endif
 # Object-storage (go-objstore) cloud backends.
 ifeq ($(WITH_AWS_S3),1)
 	BUILD_TAGS += awss3
-endif
-ifeq ($(WITH_MINIO),1)
-	BUILD_TAGS += minio
 endif
 ifeq ($(WITH_GCP_STORAGE),1)
 	BUILD_TAGS += gcpstorage
@@ -376,6 +372,8 @@ export XKMS_IMAGE_TAG
 # reference=` patterns. clean-run-images removes a reference only when its
 # repository is on this list: a tag is something any build on the host may
 # carry, so it is not on its own proof of ownership.
+# scripts/reap-stale-ci-stacks.sh reads this line for the images of a killed
+# job (#3838): keep it one `:=` line of quoted patterns.
 XKMS_IMAGE_REPOS := 'go-xkms-*' 'go-xkms/*' 'go-quicbaas-server'
 
 # The effective tag for images this Makefile builds directly (as opposed to
@@ -698,7 +696,7 @@ else
 endif
 
 .PHONY: test-web
-## test-web: Type-check and unit-test the SDK and svelte-auth
+## test-web: Type-check and unit-test the SDK, svelte-auth and the ACME admin GUI
 ## Runs under coverage so the 90% thresholds in each vitest config gate the
 ## build — a plain `vitest run` reports no coverage and enforces nothing.
 test-web:
@@ -709,6 +707,8 @@ else
 	@cd $(SDK_TS_DIR) && npm ci --silent && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Testing @go-xkms/svelte-auth...$(RESET)"
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
+	@echo "$(CYAN)$(BOLD)→ Testing the ACME admin GUI...$(RESET)"
+	@cd pkg/acme/web/packages/admin && npm test
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
 endif
 
@@ -2238,7 +2238,9 @@ check-run-images:
 # harness builds (XKMS_IMAGE_REPOS) and the tag must be this run's. Either
 # bound alone is not ownership -- an unrelated repository on the host can hold
 # any tag, including a numeric run id that matches ours, and can build an
-# image name that matches one of ours under a different tag.
+# image name that matches one of ours under a different tag. A job killed
+# before this runs leaves its images to scripts/reap-stale-ci-stacks.sh, which
+# selects by the same list and the CI prefix of the tag (#3838).
 #
 # Off CI, XKMS_IMAGE_TAG is empty and the images carry the shared local tags
 # (:latest, :dev). Removing those would throw away a developer's build cache,
@@ -2575,7 +2577,7 @@ integration-test-logins:
 # /v1/ca/bootstrap route, and runs the same suite as integration-test-logins
 # with QUICBAAS_REST_URL set so targets() adds the quicbaasd rows.
 integration-test-logins-quicbaas:
-	@echo "$(CYAN)$(BOLD)→ Starting quicbaas-server fixture...$(RESET)"
+	$(need_host_gotmpdir)@echo "$(CYAN)$(BOLD)→ Starting quicbaas-server fixture...$(RESET)"
 	@$(MAKE) --no-print-directory stage-gomodauth
 	$(DOCKER_COMPOSE) --profile quicbaas up -d --build --wait quicbaas-server
 	@echo "$(CYAN)$(BOLD)→ Publishing quicbaasd admin credential to build/quicbaas-fixture...$(RESET)"
@@ -3055,6 +3057,17 @@ COMPOSE_PROJECT := $(COMPOSE_NS)-devcontainer
 # that changes.
 ifneq ($(COMPOSE_RUN_ID),local)
 DOCKER_COMPOSE := $(call compose,devcontainer) -f build/docker/devcontainer/compose.yaml -f build/docker/devcontainer/compose.ci.yaml
+# A self-hosted runner gives each job RUNNER_HOST_GOTMPDIR, a directory on its
+# work disk; compose.gotmpdir.yaml makes it the devcontainer's GOTMPDIR, which
+# is otherwise on the Docker data disk (#3789). GitHub-hosted runners set none.
+ifneq ($(strip $(RUNNER_HOST_GOTMPDIR)),)
+DOCKER_COMPOSE += -f build/docker/devcontainer/compose.gotmpdir.yaml
+else ifeq ($(RUNNER_ENVIRONMENT),self-hosted)
+# Expanded only by the recipes that start the stack, before their first line
+# runs: every other target, devcontainer-clean first, works without the
+# variable. Inside the devcontainer a suite starts no stack.
+need_host_gotmpdir = $(if $(XKMS_DEVCONTAINER),,$(error RUNNER_HOST_GOTMPDIR is empty on a self-hosted runner: the devcontainer needs it for GOTMPDIR, on the runner's work disk))
+endif
 else
 DOCKER_COMPOSE := $(call compose,devcontainer) -f build/docker/devcontainer/compose.yaml
 endif
@@ -3102,7 +3115,7 @@ devcontainer_goflags = export GOFLAGS=\"\$${GOFLAGS:+\$$GOFLAGS }\$$XKMS_CALLER_
 # command; it may set exec_user, the --user the command is exec'd as, and
 # exits the recipe when it fails.
 define run_in_devcontainer
-	@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
+	$(need_host_gotmpdir)@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
 		$(1); \
 	else \
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
@@ -3135,7 +3148,7 @@ XKMS_GOCACHE_VOLUME ?= go-xkms-gocache-$(IMAGE_TAG)
 export XKMS_GOCACHE_VOLUME
 
 define compose_up_xkms_server
-	@$(MAKE) --no-print-directory stage-gomodauth
+	$(need_host_gotmpdir)@$(MAKE) --no-print-directory stage-gomodauth
 	@case "$(XKMS_COMPOSE_SERVER)" in \
 		0|no|off) \
 			echo "$(YELLOW)xkms-server disabled (XKMS_COMPOSE_SERVER=0); the devcontainer serves the socket.$(RESET)" ;; \
@@ -3186,7 +3199,7 @@ export PKCS11_LIB_ONCE_ID
 # server's CA is then published for the suites (ensure-server-ca.sh); a
 # server whose CA cannot be fetched from it, verified, stops the target too.
 define run_with_server
-	@if [ -z "$$XKMS_DEVCONTAINER" ]; then \
+	$(need_host_gotmpdir)@if [ -z "$$XKMS_DEVCONTAINER" ]; then \
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
 		$(MAKE) --no-print-directory stage-gomodauth && \
 		{ $(DOCKER_COMPOSE) up -d devcontainer --wait 2>/dev/null || $(DOCKER_COMPOSE) up -d devcontainer; } && \
@@ -3228,7 +3241,7 @@ devcontainer-module-env:
 .PHONY: devcontainer-up
 ## devcontainer-up: Build and start go-xkms's own devcontainer stack (devcontainer + swtpm + softhsm)
 devcontainer-up: stage-gomodauth
-	@echo "$(CYAN)$(BOLD)→ Bringing up the go-xkms devcontainer stack...$(RESET)"
+	$(need_host_gotmpdir)@echo "$(CYAN)$(BOLD)→ Bringing up the go-xkms devcontainer stack...$(RESET)"
 	$(DOCKER_COMPOSE) up -d --build devcontainer
 	@echo "$(GREEN)✓ devcontainer is up (compose project $(COMPOSE_PROJECT))$(RESET)"
 
@@ -3260,13 +3273,13 @@ devcontainer-clean:
 .PHONY: devcontainer-shell
 ## devcontainer-shell: Open an interactive shell in go-xkms's devcontainer
 devcontainer-shell: stage-gomodauth
-	@$(DOCKER_COMPOSE) up -d devcontainer >/dev/null 2>&1 || true
+	$(need_host_gotmpdir)@$(DOCKER_COMPOSE) up -d devcontainer >/dev/null 2>&1 || true
 	@$(DOCKER_COMPOSE) exec devcontainer bash
 
 .PHONY: devcontainer-verify
 ## devcontainer-verify: Print the toolchain versions the integration suites depend on
 devcontainer-verify: stage-gomodauth
-	@$(DOCKER_COMPOSE) up -d devcontainer --wait >/dev/null 2>&1 || $(DOCKER_COMPOSE) up -d devcontainer
+	$(need_host_gotmpdir)@$(DOCKER_COMPOSE) up -d devcontainer --wait >/dev/null 2>&1 || $(DOCKER_COMPOSE) up -d devcontainer
 	@$(DOCKER_COMPOSE) exec -T devcontainer bash -c '\
 		set -e; \
 		echo "repo:        $$(ls -d $(DEVCONTAINER_REPO)/go.mod)"; \
@@ -3554,7 +3567,9 @@ IT_PULL_IMAGES = $(if $(and $(IT_PULL_SUITES),$(if $(IT_PULL_UNDECLARED),,1)),$(
 
 # A shard loads the images the integration-images CI job handed over: each
 # <image>=<digest ref> of INTEGRATION_IMAGE_REFS whose image is on
-# IT_PULL_IMAGES is pulled and tagged with this run's XKMS_IMAGE_TAG. With
+# IT_PULL_IMAGES is pulled and tagged with this run's XKMS_IMAGE_TAG; the
+# job's last step takes them off its host again (scripts/ci-registry.sh
+# handoff release, #3838). With
 # none (a local run, or a run that could not publish), it builds them itself,
 # as integration-test does.
 INTEGRATION_IMAGE_REFS ?=
@@ -3597,7 +3612,7 @@ SUITE_COMPOSE := $(call compose,suite) -f $(CURDIR)/test/integration/compose.sui
 # of the tree - tens of GB of layers and build cache. Rebuild explicitly with
 # `make devcontainer-server-build` when the server binary needs to be refreshed.
 devcontainer-server-up:
-	$(DOCKER_COMPOSE) up -d xkms-server
+	$(need_host_gotmpdir)$(DOCKER_COMPOSE) up -d xkms-server
 	@$(MAKE) --no-print-directory devcontainer-server-wait
 
 .PHONY: devcontainer-server-wait
@@ -4828,7 +4843,7 @@ LINT_CI ?=
 vet_empty :=
 vet_space := $(vet_empty) $(vet_empty)
 vet_comma := ,
-# BUILD_TAGS (codecs plus the go-objstore backends: awss3, minio, gcpstorage,
+# BUILD_TAGS (codecs plus the go-objstore backends: awss3, gcpstorage,
 # azureblob, glacier, azurearchive) as a comma list. go vet takes one -tags
 # flag and keeps only the last one, so the root passes below pass a single
 # -tags that is the lint tag set unioned with these; appending a second -tags
@@ -5478,7 +5493,6 @@ help:
 	@echo "  $(GREEN)WITH_VAULT=1/0$(RESET)          HashiCorp Vault keys (default: $(WITH_VAULT))"
 	@echo "  $(GREEN)WITH_FROST=1/0$(RESET)          FROST threshold signatures (default: $(WITH_FROST))"
 	@echo "  $(GREEN)WITH_AWS_S3=1/0$(RESET)         S3 object storage (default: $(WITH_AWS_S3))"
-	@echo "  $(GREEN)WITH_MINIO=1/0$(RESET)          MinIO object storage (default: $(WITH_MINIO))"
 	@echo "  $(GREEN)WITH_GCP_STORAGE=1/0$(RESET)    GCS object storage (default: $(WITH_GCP_STORAGE))"
 	@echo "  $(GREEN)WITH_AZURE_BLOB=1/0$(RESET)     Azure Blob object storage (default: $(WITH_AZURE_BLOB))"
 	@echo "  $(GREEN)WITH_GLACIER=1/0$(RESET)        Glacier archive storage (default: $(WITH_GLACIER))"

@@ -173,8 +173,30 @@ write_keyed_baseline() {
 }
 
 write_keyed_baseline
+
+# The same module in another directory is vetted first, with a tool built for
+# that directory, so the Go cache holds this finding at a path that is not
+# KEYWORK's. The run below must report its own path, not replay that one.
+OTHERWORK="$WORK/other-checkout"
+mkdir -p "$OTHERWORK"
+cp "$KEYWORK/go.mod" "$KEYWORK/keyed.go" "$OTHERWORK/"
+"$ROOT/scripts/secure-analyzer.sh" --build "$WORK/secure-analyzer-other" "$OTHERWORK"
+other_out="$WORK/other.out"
+(cd "$OTHERWORK" && $GO vet -vettool="$WORK/secure-analyzer-other" ./...) >"$other_out" 2>&1 || true
+
+TOOL="$WORK/secure-analyzer-keying"
+"$ROOT/scripts/secure-analyzer.sh" --build "$TOOL" "$KEYWORK"
 keyed_out="$WORK/keyed.out"
 (cd "$KEYWORK" && $GO vet -vettool="$TOOL" ./...) >"$keyed_out" 2>&1 || true
+if ! grep -q 'field "Password"' "$other_out"; then
+	fail "shared Go cache: the other directory's run reported no finding; this case proves nothing:
+      $(cat "$other_out")"
+elif grep -Eq '^(\./)?keyed\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out"; then
+	note "ok: a finding cached for another directory is not replayed with that directory's path"
+else
+	fail "shared Go cache: the finding does not name this directory's own file:
+      $(cat "$keyed_out")"
+fi
 diagline=$(grep -E '^[^:]+\.go:[0-9]+:[0-9]+: field "Password"' "$keyed_out" || true)
 if [ -z "$diagline" ]; then
 	fail "keying fixture: expected a rule-3 finding on the baseline fixture, got:

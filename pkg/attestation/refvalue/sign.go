@@ -19,11 +19,13 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/veraison/corim/corim"
 	"github.com/veraison/go-cose"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -48,7 +50,13 @@ var (
 // The signer is only a crypto.Signer, so a hardware or backend key signs
 // without its private part leaving the backend. The result verifies with
 // VerifySigned under the signer's public key.
-func Sign(ctx context.Context, unsigned []byte, signer crypto.Signer, alg cose.Algorithm, signerName string) ([]byte, error) {
+//
+// policies are the cryptographic agility policies the caller signs under,
+// the operator's and the tenant's. Each must allow alg with the signer's key
+// for a new signed document, or Sign fails with
+// cryptoagility.ErrNoAllowedAlgorithm before it uses the key; an invalid
+// policy is an error. No policy, or a nil one, limits nothing.
+func Sign(ctx context.Context, unsigned []byte, signer crypto.Signer, alg cose.Algorithm, signerName string, policies ...*cryptoagility.Policy) ([]byte, error) {
 	if signer == nil {
 		return nil, ErrNilSigner
 	}
@@ -72,6 +80,9 @@ func Sign(ctx context.Context, unsigned []byte, signer crypto.Signer, alg cose.A
 	coseSigner, err := cose.NewSigner(alg, signer)
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrUnsupportedKey, Cause: err}
+	}
+	if err := permitSignature(alg, signer.Public(), time.Time{}, policies...); err != nil {
+		return nil, err
 	}
 
 	// The whole input must be one well-formed CBOR item with bounded
