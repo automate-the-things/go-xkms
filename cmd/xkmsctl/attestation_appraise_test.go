@@ -266,6 +266,19 @@ func TestAttestationAppraiseCmd_SendsIMALog(t *testing.T) {
 	assert.Zero(t, mock.calls, "nothing is sent when the list cannot be read")
 }
 
+// An empty --ima-log value, as an unset script variable gives, is refused: it
+// must not read as a flag left out, which returns a result without the list.
+func TestAttestationAppraiseCmd_RefusesEmptyIMALogValue(t *testing.T) {
+	flags := appraiseFlags(writeAppraiseEvidence(t))
+	flags["ima-log"] = ""
+	mock := &mockAppraiseClient{}
+	_, stderr, code := runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, flags)
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, ErrInvalidAppraiseFlags.Error())
+	assert.Contains(t, stderr, "--ima-log")
+	assert.Zero(t, mock.calls, "nothing is sent")
+}
+
 // The os claims are printed, and no text of the measured machine breaks a
 // line or reaches the terminal unquoted.
 func TestAttestationAppraiseCmd_PrintsOSClaims(t *testing.T) {

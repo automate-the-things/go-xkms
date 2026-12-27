@@ -65,10 +65,10 @@ parse the quote or the certificate; xkmsd does.
 a comma-separated list.
 
 --ima-log is the kernel's binary IMA measurement list
-(/sys/kernel/security/ima/binary_runtime_measurements, or the
-binary_runtime_measurements_sha256 file of a newer kernel). An empty file is
-sent as an empty list, which xkmsd judges as malformed evidence; leave the
-flag out to send no list. The result then prints the os claims. File names in
+(/sys/kernel/security/ima/binary_runtime_measurements). The
+binary_runtime_measurements_sha256 file of a newer kernel is not read. An
+empty file is sent as an empty list, which xkmsd judges as malformed evidence;
+an empty flag value is refused; leave the flag out to send no list. The result then prints the os claims. File names in
 them come from the measured machine: they are printed quoted, with '%' and
 each byte that is not valid UTF-8 written %XX.
 
@@ -88,6 +88,7 @@ Example:
 			nonce:           fr.String("nonce"),
 			eventLog:        fr.String("event-log"),
 			imaLog:          fr.String("ima-log"),
+			imaLogGiven:     cmd.Flags().Changed("ima-log"),
 		}
 		if err := fr.Err(); err != nil {
 			handleError(err)
@@ -114,6 +115,8 @@ Example:
 // appraisePaths are the appraise verb's string flags.
 type appraisePaths struct {
 	referenceValues, akCert, quote, signature, nonce, eventLog, imaLog string
+	// imaLogGiven keeps --ima-log with an empty value apart from no flag.
+	imaLogGiven bool
 }
 
 // appraiseRequest checks every input and builds the request; nothing is sent
@@ -138,7 +141,10 @@ func appraiseRequest(in appraisePaths, pcrs []string) (*client.AppraiseAttestati
 			return nil, err
 		}
 	}
-	if in.imaLog != "" {
+	if in.imaLogGiven {
+		if in.imaLog == "" {
+			return nil, fmt.Errorf("%w: --ima-log names no file; leave the flag out to send no list", ErrInvalidAppraiseFlags)
+		}
 		// An empty list is evidence too: it is sent, and xkmsd judges it.
 		if req.IMALog, err = readAppraiseEvidence(in.imaLog); err != nil {
 			return nil, err

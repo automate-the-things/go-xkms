@@ -94,14 +94,16 @@ xkmsctl attestation appraise --reference-values <name> \
   empty file, a nonce that is not hex or a malformed `--pcr` is refused with
   `ErrInvalidAppraiseFlags` or `ErrReadDataFileFailed`. An empty `--ima-log`
   file is the exception: it is sent as an empty list, which xkmsd judges as
-  malformed evidence. Leave the flag out to send no list.
+  malformed evidence. An empty value (`--ima-log ""`, as an unset script
+  variable gives) names no file and is refused with `ErrInvalidAppraiseFlags`.
+  Leave the flag out to send no list.
 - `--ima-log` takes a copy of
-  `/sys/kernel/security/ima/binary_runtime_measurements`, or of the
-  `binary_runtime_measurements_sha256` file of a newer kernel. It works with
-  every protocol `xkmsctl` speaks; the largest list depends on the protocol,
-  see [`api.md`](api.md) §"The IMA list". What the list proves, and what the
-  kernel's policy must cover, is in [`user.md`](user.md) §"Appraising a
-  running Linux system".
+  `/sys/kernel/security/ima/binary_runtime_measurements`. The
+  `binary_runtime_measurements_sha256` file of a newer kernel is not read. The
+  flag works with every protocol `xkmsctl` speaks; the largest list depends on
+  the protocol, see [`api.md`](api.md) §"The IMA list". What the list proves,
+  and what the kernel's policy must cover, is in [`user.md`](user.md)
+  §"Appraising a running Linux system".
 - Text output prints the verdict, the baseline (reference values, manifest
   ID, signer, baseline source, appraisal time) and one line per check with
   its outcome (`pass`, `forged`, `absent`, `skipped`) and reason; `-o json`
