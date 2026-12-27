@@ -69,7 +69,7 @@ auth:
   type: "mtls"  # noop, mtls, jwt, adaptive, composite
   mtls: true
   # Role-based authorization for every transport (REST, gRPC, HTTP/3, MCP).
-  # Requires storage.backend "qrdb" -- see the note there.
+  # Roles and permissions live in the go-qrdb node xkmsd embeds.
   enable_rbac: true
 
   # Required for type "jwt" and for type "adaptive": the PEM public key used to
@@ -86,13 +86,8 @@ auth:
   #   methods: ["jwt", "mtls"]
 
 # Metadata storage for keys, certificates and service state.
-# backend: pebble (durable embedded default), file (one plain file per key),
-# qrdb (shared hosted node) or memory (tests only).
-#
-# "qrdb" is required by auth.enable_rbac above: roles and permissions live in
-# the qrdb identity plane, and it is the only backend that provides one. With
-# any other backend the authorizer cannot be built and every transport would
-# authorize every request, so the daemon refuses to start in that combination.
+# engine: pebble (durable embedded default), file (one plain file per key) or
+# memory (tests only).
 datastore:
   engine: pebble
   path: "/var/lib/xkms/storage"
