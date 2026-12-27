@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -1482,42 +1483,68 @@ func TestPresentCreateRecordError(t *testing.T) {
 	assert.Contains(t, err.Error(), "create record")
 }
 
-func TestFindNearestZoneAPIError(t *testing.T) {
-	ctx := context.Background()
+// TestFindNearestZone_RequestErrorIsReturned: a zone lookup that failed is
+// neither "zone not found" nor a reason to ask for the parent, which could be
+// another zone than the name's own.
+func TestFindNearestZone_RequestErrorIsReturned(t *testing.T) {
+	errTransport := errors.New("connection reset")
 
-	mockClient := &mockHTTPClient{
-		doFunc: func(req *http.Request) (*http.Response, error) {
-			query := req.URL.RawQuery
-
-			// Return error for first few lookups, then success
-			if strings.Contains(query, "name=_acme-challenge.example.com") {
-				return mockResponse(200, apiResponse{
-					Success: false,
-					Errors:  []apiError{{Message: "API error"}},
+	tests := []struct {
+		name    string
+		answer  func() (*http.Response, error)
+		wantErr string
+		wantIs  error
+	}{
+		{
+			name:    "transport error",
+			answer:  func() (*http.Response, error) { return nil, errTransport },
+			wantErr: "connection reset",
+			wantIs:  errTransport,
+		},
+		{
+			name: "refusal by the API",
+			answer: func() (*http.Response, error) {
+				return mockResponse(http.StatusForbidden, apiResponse{
+					Errors: []apiError{{Code: 9109, Message: "Unauthorized to access requested resource"}},
 				}), nil
-			}
-			if strings.Contains(query, "name=example.com") {
-				return mockResponse(200, apiResponse{
-					Success: true,
-					Result:  json.RawMessage(`[{"id": "zone123", "name": "example.com"}]`),
-				}), nil
-			}
-			return mockResponse(200, apiResponse{
-				Success: true,
-				Result:  json.RawMessage(`[]`),
-			}), nil
+			},
+			wantErr: "Unauthorized to access requested resource",
 		},
 	}
 
-	provider, err := New(ctx, Config{
-		APIToken:   "valid-token",
-		HTTPClient: mockClient,
-	})
-	require.NoError(t, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var asked []string
+			provider, err := New(context.Background(), Config{
+				APIToken: "valid-token",
+				HTTPClient: &mockHTTPClient{doFunc: func(req *http.Request) (*http.Response, error) {
+					name := req.URL.Query().Get("name")
+					asked = append(asked, name)
+					if name == "example.com" {
+						return mockResponse(http.StatusOK, apiResponse{
+							Success: true,
+							Result:  json.RawMessage(`[{"id": "parent", "name": "example.com"}]`),
+						}), nil
+					}
+					return tt.answer()
+				}},
+			})
+			require.NoError(t, err)
 
-	zone, err := provider.findNearestZone(ctx, "_acme-challenge.example.com.")
-	require.NoError(t, err)
-	assert.Equal(t, "zone123", zone.ID)
+			_, err = provider.findNearestZone(context.Background(), "_acme-challenge.example.com.")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+			assert.NotErrorIs(t, err, providers.ErrZoneNotFound)
+			if tt.wantIs != nil {
+				require.ErrorIs(t, err, tt.wantIs)
+			}
+			assert.Equal(t, []string{"_acme-challenge.example.com"}, asked)
+
+			err = provider.Present(context.Background(), "example.com", "_acme-challenge.example.com.", "token")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
 }
 
 func TestFindNearestZoneJSONUnmarshalError(t *testing.T) {
