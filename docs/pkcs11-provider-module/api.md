@@ -25,13 +25,13 @@ operations, backed by `pkg/pkcs11state.Store`:
 
 | Capability | REST | gRPC / Unix (`KeystoreService.`) | QUIC (HTTP/3) | MCP | Embedded | Auth |
 |---|---|---|---|---|---|---|
-| Put state | `pkg/api/rest/pkcs11state_handlers.go` | `PKCS11StatePut` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| Put if absent | same handler set | `PKCS11StatePutIfAbsent` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| Compare-and-swap | same handler set | `PKCS11StateCAS` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| Compare-and-delete | same handler set | `PKCS11StateCAD` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| Get state | same handler set | `PKCS11StateGet` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| Delete state | same handler set | `PKCS11StateDelete` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
-| List state | same handler set | `PKCS11StateList` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | session |
+| Put state | `pkg/api/rest/pkcs11state_handlers.go` | `PKCS11StatePut` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:create` |
+| Put if absent | same handler set | `PKCS11StatePutIfAbsent` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:create` |
+| Compare-and-swap | same handler set | `PKCS11StateCAS` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:update` |
+| Compare-and-delete | same handler set | `PKCS11StateCAD` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:delete` |
+| Get state | same handler set | `PKCS11StateGet` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:get` |
+| Delete state | same handler set | `PKCS11StateDelete` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:delete` |
+| List state | same handler set | `PKCS11StateList` | same as REST | **MISSING — docs/13** | `pkcs11state.Store` | `keys:list` |
 
 The REST client side asserts its own narrower interface —
 `var _ pkcs11StateClient = (*Transport)(nil)`
@@ -128,7 +128,7 @@ between it and Go errors in both directions.
 | state conflict (CAS lost) | mapped as a general failure | retry the operation |
 
 The distinction `CKR_FUNCTION_NOT_SUPPORTED` carries is deliberate and
-documented at `crypto.go:3351`: a caller must be able to tell "this token will
+documented at `crypto.go:3518`: a caller must be able to tell "this token will
 never do that" from "that failed". Collapsing it loses information consumers act
 on.
 

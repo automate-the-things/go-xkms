@@ -164,7 +164,7 @@ existing remote tokens are re-provisioned.
   Environment variables are visible to anything that can read the process
   environment — scope them accordingly.
 - **`CKR_FUNCTION_NOT_SUPPORTED` is a deliberate, distinguishable answer.**
-  `crypto.go:3327` documents the intent: the caller can tell "this token will
+  `crypto.go:3518` documents the intent: the caller can tell "this token will
   never do that" from "that failed".
 
 ### Rejected: taking the tenant from the request body
@@ -177,7 +177,7 @@ always resolved against the caller's own tenant, so it could not catch this.
 
 We also considered accepting only an empty `tenant_id`, the rule the key-op
 transports apply (`tenantForRequest`). It was rejected because the module sends
-its configured `tenant_id` on every call (`pkg/pkcs11/module/module.go:722`).
+its configured `tenant_id` on every call (`pkg/pkcs11/module/module.go:781`).
 Refusing a correct statement of the caller's own tenant would break every
 module that sets one.
 
