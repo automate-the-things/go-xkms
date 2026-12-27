@@ -77,8 +77,13 @@ A multi-member cluster resolves its Raft mTLS material through
 `ErrNilRaftMTLSResolver` (`pkg/embeddednode/node_errors.go`), because there is
 no built-in path that would write a cluster CA key to disk. NewNode passes
 the material to go-qrdb with `qrdbnode.WithRaftMTLS`; `NodeResult.Advertiser`
-hands that advertiser's lifecycle to the caller. `OpenEmbeddedNode` layers the
-deployment's seal posture and storage config over `NewNode`. The SDK
+hands that advertiser's lifecycle to the caller, and a build that fails stops
+the advertiser itself, also when the resolver returned it with an error.
+`pkg/server` stops it with the node, after a failed boot as well as on
+`Shutdown`. `OpenEmbeddedNode` layers the
+deployment's seal posture and storage config over `NewNode`; it always opens a
+standalone node, and appends the caller's `ExtraServerOptions` and
+`ExtraNodeOptions` last, so they override the options it derives. The SDK
 re-exports the builder as `NewDaemonNode` / `DaemonOptions` /
 `DaemonNodeResult` (`sdk/go/daemon.go`).
 
@@ -261,10 +266,36 @@ pre-sign hook `handlers.NewClusterNodeURISANHook(trustDomain, members)`
 hold, and otherwise adds nothing:
 
 - the order is a TCG-CSR-IDEVID order;
+- the order carries one identifier and one authorization. The CSR may answer
+  any `enroll-01` activation of its order, so with two devices the address
+  could be one device's and the certified key the other's. A joiner orders one;
 - `enroll-01` is the order's only validated challenge
   (`OrderPreSignHookContext.ValidatedChallenges`), so a TPM proved the key;
 - the order's `permanent-identifier` is exactly one of the configured member
   addresses — host **and** port.
+
+The hook grants the URI as a name, in `OrderPreSignHookContext.URIs`, and
+returns no extension. The CA encodes it in the IDevID's one `subjectAltName`
+extension, beside the two otherNames of TCG DevID v1 r12 §8.1; the IAK
+certificate does not carry it. A hook that returns a finished `subjectAltName`
+extension instead gets no certificate: the CA refuses it beside otherNames
+(`pkg/ca/issuance.go`).
+
+A name that a hook granted is in the certificate, or there is no certificate.
+`withURISANs` (`hooks_urisan.go`) hands the names to the CA for a
+TCG-CSR-IDEVID order and for an ordinary order. It aborts finalization before
+anything is signed in two cases:
+
+- a granted URI is nil, not absolute (as with an empty trust domain) or not an
+  IA5String;
+- a URI was granted and any hook returned a `subjectAltName` extension, which
+  would take the place of the names.
+
+The delivered chain is the IAK certificate, the IDevID certificate, then the
+issuer that signed them and its parents up to the root. With
+`raft_enrollment.acme.cluster_ca_cn` set that issuer may be a sibling of the
+CA's default issuer, so the server follows its own path (`appendIssuerPath`,
+`order_finalize.go`) and not the CA bundle, which is the default issuer's chain.
 
 `cmd/xkmsd` registers the hook only when `cluster.enabled` and
 `raft_enrollment.acme.enabled` are both set, with `members` taken from
@@ -278,6 +309,12 @@ leaf without that URI fails the join with `*clusterca.ErrSPIFFEMismatch`
 `enroll-01` dials the identifier's **host** on the challenge port (default
 `8080`, `raft_enrollment.acme.challenge_port`), never the Raft port; the
 identity it compares and records stays the full `host:port`.
+
+The joiner takes intermediates from the bootstrapped anchor and from the
+delivered chain (`adoptEnrollment`), and caches and presents its leaf with the
+ones on its path. The roots of the bootstrapped anchor stay the only trust
+anchors: a chain that ends at another root fails with
+`*clusterca.ErrAnchorMismatch`, whatever root was delivered with it.
 
 A joiner's `key_backend: tpm2` resolves through `NewNodeLocalBackends` to a
 backend that exposes the shared TPM (`tpmNodeBackend`,
@@ -376,9 +413,13 @@ mode writes a `ca-key.pem`.
   restart/rejoin catch-up, standalone lifecycle)".
 - **Node identity from enroll-01** — unit:
   `pkg/acme/server/handlers/hooks_urisan_test.go` (member, non-member,
-  other challenge, port mismatch), `challenge_dial_host_test.go` (enroll-01
-  dials the identifier's host), `cmd/xkmsd/acme_test.go` (hook registration),
-  `pkg/trust/clusterca/acme_tpm_sim_test.go`
+  other challenge, port mismatch, second authorization),
+  `cluster_member_san_test.go` (certificates issued through the hook and a CA
+  together: one `subjectAltName`, two devices, the signing issuer's chain, and
+  the hook results that abort finalization), `challenge_dial_host_test.go`
+  (enroll-01 dials the identifier's host), `cmd/xkmsd/acme_test.go` (hook registration),
+  `pkg/trust/clusterca/enrolled_chain_test.go` (a sibling cluster issuer,
+  another root, another key), `pkg/trust/clusterca/acme_tpm_sim_test.go`
   (`TestNodeLocalBackends_ReusesSharedTPMForHardwareKeys`, `tpm_simulator`
   tag). Integration: `test/integration/clusterca/` — a first node advertises
   the anchor, and a joiner with a simulated TPM enrolls over enroll-01 against
