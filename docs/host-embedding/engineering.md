@@ -67,58 +67,61 @@ The per-identity tenant-barrier gate (`pkg/api/tenantgate`) is not exported:
 tenant barriers are go-qrdb's, and that gate belongs in qrdb's middleware.
 
 **Correlation IDs.** A generated ID is a random UUID
-(`pkg/correlation/correlation.go:65`). xkmsd installs the HTTP middleware
-ahead of request logging (`pkg/api/rest/server.go:489`) and the gRPC
+(`pkg/correlation/correlation.go:66`). xkmsd installs the HTTP middleware
+ahead of request logging (`pkg/api/rest/server.go:527`) and the gRPC
 interceptors first in the chain, ahead of rate limiting and authentication
-(`pkg/api/grpc/server.go:111`). A gRPC metadata key present with an empty
+(`pkg/api/grpc/server.go:118`). A gRPC metadata key present with an empty
 value counts as absent (`pkg/correlation/middleware.go:74`); a failure to set
 the response header is logged as a warning and does not fail the call
-(`middleware.go:51`). The MCP tool path carries no correlation field of its
+(`middleware.go:53`). The MCP tool path carries no correlation field of its
 own; when its context holds an ID, a withheld internal error is logged with it
-as `request_id` (`pkg/api/mcp/module_support.go:162`).
+as `request_id` (`pkg/api/mcp/module_support.go:141`).
 
 ### Unified-server registration
 
 xkmsd registers the same module on its own embedded node
-(`qrdbsdk.WithModule`, `pkg/server/qrdb_node.go:229`). Each surface late-binds,
+(`qrdbsdk.WithModule`, `pkg/server/qrdb_node.go:269`). Each surface late-binds,
 so registration can run before the XKMSService exists:
 
 - **gRPC.** `RegisterGRPC` attaches the whole `KeystoreService`
   (`pkg/apimodule/module.go:556`). Every RPC answers `codes.Unavailable` until
-  the resolver yields a service (`module.go:589`) and, on a module that
+  the resolver yields a service (`module.go:590`) and, on a module that
   composes its own stores, until the `WithQRDBClient` resolver yields the
-  qrdb client (`module.go:595`). Per-RPC authorization is qrdb's interceptor
+  qrdb client (`module.go:596`). Per-RPC authorization is qrdb's interceptor
   enforcing each RPC's `(qrdb.v1.permission)` option. Every RPC carries one,
-  so `PublicGRPCMethods` admits none (`module.go:569`).
+  so `PublicGRPCMethods` admits none (`module.go:570`).
 - **HTTP.** `RegisterHTTP` registers the `rest.Routes()` table
-  (`pkg/apimodule/module_http.go:79`), except the host's own `/health`. Public
+  (`pkg/apimodule/module_http.go:89`), except the host's own `/health`. Public
   routes use `HandlePublic`, session routes use the identity-gated sentinel
-  (`qrdbsdk.PermissionIdentityGated`, `:27`), and every other route uses its
-  `resource:action` permission (`:99-106`). Until the REST wiring composes,
+  (`qrdbsdk.PermissionIdentityGated`, `:29`), and every other route uses its
+  `resource:action` permission (`:134-142`). Until the REST wiring composes,
   every route answers 503; a route whose subsystem is not configured answers
-  501 (`:70-74`). The embedded web UI registers as public prefix routes
-  (`:112-115`).
-- **MCP.** `RegisterMCP` turns each JSON-RPC method into a tool
-  (`pkg/apimodule/module_mcp.go:53`) that takes one optional `params_json`
-  argument, the method's params verbatim (`:62`). A tool's name is `xkms_`
-  plus the method with dots as underscores (`pkg/mcptool/client.go:88`). A
-  call before the MCP wiring composes is a tool error (`module_mcp.go:47`).
+  501 (`:75-79`). The embedded web UI registers as public prefix routes
+  (`:147-150`).
+- **MCP.** go-qrdb derives one tool from each gRPC method, named
+  `xkms_v1_KeystoreService_<Rpc>` and authorized by the RPC's permission.
+  `RegisterMCP` adds a tool for each public JSON-RPC method only, health and
+  algorithm discovery (`pkg/apimodule/module_mcp.go:55`), and none for
+  invitation redemption. Such a tool takes one optional `params_json`
+  argument, the method's params verbatim. Its name is `xkms_` plus the method
+  with dots as underscores (`pkg/mcptool/client.go:85`). A call before the
+  MCP wiring composes is a tool error.
 
 On xkmsd the unified server's TLS certificate is the operator's
 `cert_file`/`key_file` or, without them, a bootstrap certificate that
 `upgradeUnifiedTLSCert` replaces once the CA composes
-(`pkg/server/unified_tls.go:159`). The upgrade also widens the mTLS client-CA
+(`pkg/server/unified_tls.go:176`). The upgrade also widens the mTLS client-CA
 pool to the configured `tls.ca_file`/`tls.client_cas` and the `xkmsd init`
 ceremony root (`configuredClientCAs`, `pkg/server/tls_pool.go:86`) plus the
-CA's own bundle (`unifiedClientCAPool`, `unified_tls.go:198`), so a client
+CA's own bundle (`unifiedClientCAPool`, `unified_tls.go:241`), so a client
 anchored by either stays accepted (go-xkms#794).
 
 ### Self-built REST surface audit (`pkg/api/rest`)
 
-`HostConfig.AuditLogger` (`qrdbsdk.NodeAuditLogger`, `host.go:675`) is the
+`HostConfig.AuditLogger` (`qrdbsdk.NodeAuditLogger`, `host.go:925`) is the
 audit sink of the surface `NewHostServer` builds. It goes into the server's
-`Config.AuditLogger` (`host.go:723`) and the WebAuthn relying party
-(`host.go:810`), as xkmsd wires its own. Each login, allowed or refused, then
+`Config.AuditLogger` (`host.go:973`) and the WebAuthn relying party
+(`host.go:1074`), as xkmsd wires its own. Each login, allowed or refused, then
 records one `audit.Event`: a refused PIV login carries action
 `auth.login.piv`, outcome `deny` and `Details["reason"]`, for example
 `method not permitted`. Nil records nothing, as before (go-xkms#1618).
@@ -160,10 +163,10 @@ The PKCS#11 state store and the escrow registry are not built here. Only
   key, as the TPM and cloud sealers xkmsd builds do).
 - TPM policies persist through the registry in `pkg/tpm2/policy`, over the
   host's DAO factory.
-- Transports never call `xkms.Get()`. Only two composition roots resolve the
-  singleton: xkmsd's server (`pkg/server/server.go:862`), which injects it
-  into every transport it starts, and the SDK's embedded transport
-  (`sdk/go/embedded.go:89`).
+- Transports never call `xkms.Get()`. xkmsd's server builds its own
+  service (`pkg/server/server.go:1647`) and injects it into every transport it
+  starts. The SDK's embedded transport resolves the singleton
+  (`sdk/go/embedded.go:144`).
 - xkmsd behavior is unchanged: its stores are built at the same start-up
   points, from the same configuration, now through the `Build*` functions.
 
