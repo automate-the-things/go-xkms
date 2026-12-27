@@ -143,13 +143,13 @@ implementation work does not depend on the publisher's site staying up.
   https://www.rfc-editor.org/rfc/rfc8949.txt; one verified technical erratum
   (EID 8589, section 5.6.1). The deterministic encoding of section 4.2.1 is the
   form of the self-defence payloads (SPEC row `hsm-self-defence`,
-  [plan 2655](../plans/2655.md) slice 5). Not yet implemented.
+  [plan 2655](../plans/2655.md) slice 1). Not yet implemented.
 - `rfc-8610.txt`, `rfc-9682.txt` — IETF RFC 8610, "Concise Data Definition
   Language (CDDL)", June 2019, and RFC 9682, "Updates to the Concise Data
   Definition Language (CDDL) Grammar", November 2024, which updates it, copied
   verbatim from https://www.rfc-editor.org/rfc/rfc8610.txt and
   https://www.rfc-editor.org/rfc/rfc9682.txt. The notation of the self-defence
-  payload schema ([plan 2655](../plans/2655.md) slice 5). Not yet implemented.
+  payload schema ([plan 2655](../plans/2655.md) slice 1). Not yet implemented.
 - `rfc-9053.txt` — IETF RFC 9053, "CBOR Object Signing and Encryption (COSE):
   Initial Algorithms", copied verbatim from
   https://www.rfc-editor.org/rfc/rfc9053.txt. §2.1 fixes the ECDSA signature

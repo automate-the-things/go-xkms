@@ -13,11 +13,11 @@ revision below; compliance means this revision until the RFC is published.
   2026. The envelope, the authentication wrapper (section 8.3), the sequence
   number, the class id and the integrated payload of a tamper policy, a script
   and an unlock statement (SPEC row `hsm-self-defence`,
-  [plan 2655](../../plans/2655.md) slice 5). Not yet implemented.
+  [plan 2655](../../plans/2655.md) slice 1). Not yet implemented.
 - `draft-ietf-suit-mti-23.txt` — IETF draft-ietf-suit-mti, revision 23,
   "Cryptographic Algorithms for Internet of Things (IoT) Devices", 22 July
-  2025. The algorithm profiles of a manifest and their COSE identifiers: ES256,
-  and HSS/LMS in section 3.6. The same slice. Not yet implemented.
+  2025. The algorithm profiles of a manifest and their COSE identifiers: ESP256
+  (`-9`) in section 3.2 and HSS/LMS (`-46`) in section 3.6. The same slice. Not yet implemented.
 
 The other SUIT documents are not used here and not kept: RFC 9019 (the
 architecture) and RFC 9124 (the information model), both Informational, and the
