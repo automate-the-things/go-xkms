@@ -1,6 +1,7 @@
 package buildgates
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -105,6 +106,71 @@ func TestSelectionAuditNamesTheJobs(t *testing.T) {
 	for _, want := range []string{"go.mod", affectedScript, auditScript} {
 		if !slices.Contains(files, want) {
 			t.Errorf("the audit job does not check out %s: %v", want, files)
+		}
+	}
+}
+
+// partFormat matches a format() call of the coverage job's name.
+var partFormat = regexp.MustCompile(`format\('([^']*)', matrix\.part\)`)
+
+// TestSelectionAuditRecordsTheCoverageParts compares the coverage jobs of the
+// recorded API answers with the parts ci.yml has: a full run lists one job for
+// each part under its name, a run that skips the job one under the bare
+// expression. A part that is split or renamed fails here until the answers,
+// which the audit's own tests go through part by part, have it too.
+func TestSelectionAuditRecordsTheCoverageParts(t *testing.T) {
+	data, err := os.ReadFile(ciWorkflow)
+	if err != nil {
+		t.Fatalf("read %s: %v", ciWorkflow, err)
+	}
+	var names ciNames
+	if err := yaml.Unmarshal(data, &names); err != nil {
+		t.Fatalf("parse %s: %v", ciWorkflow, err)
+	}
+	expr := names.Jobs["coverage"].Name
+	var parts []string
+	for part := range coverageParts {
+		name := partFormat.ReplaceAllStringFunc(expr, func(call string) string {
+			return "'" + strings.ReplaceAll(partFormat.FindStringSubmatch(call)[1], "{0}", part) + "'"
+		})
+		parts = append(parts, renderExprs(t, name, map[string]any{"matrix.part": part}))
+	}
+
+	const recorded = "../../.github/workflows/testdata/ci-selection-audit.json"
+	if data, err = os.ReadFile(recorded); err != nil {
+		t.Fatalf("read %s: %v", recorded, err)
+	}
+	var answers map[string]json.RawMessage
+	if err := json.Unmarshal(data, &answers); err != nil {
+		t.Fatalf("parse %s: %v", recorded, err)
+	}
+	_, _, env := stepWithScript(t, readCI(t), "affected-audit", "python3 -I "+auditScript)
+	for _, tc := range []struct {
+		run  string
+		want []string
+	}{
+		{"10", parts}, {"90", parts}, {"50", []string{expr}}, {"60", []string{expr}},
+	} {
+		var list struct {
+			Total int `json:"total_count"`
+			Jobs  []struct {
+				Name string `json:"name"`
+			} `json:"jobs"`
+		}
+		if err := json.Unmarshal(answers["/repos/o/m/actions/runs/"+tc.run+"/jobs?per_page=100"], &list); err != nil {
+			t.Fatalf("the jobs of run %s: %v", tc.run, err)
+		}
+		if list.Total != len(list.Jobs) {
+			t.Errorf("run %s: total_count %d for %d jobs", tc.run, list.Total, len(list.Jobs))
+		}
+		var got []string
+		for _, j := range list.Jobs {
+			if strings.HasPrefix(j.Name, env["FULL_JOB"]) {
+				got = append(got, j.Name)
+			}
+		}
+		if !slices.Equal(sorted(got), sorted(tc.want)) {
+			t.Errorf("run %s records the coverage jobs\n%q\nwant\n%q", tc.run, sorted(got), sorted(tc.want))
 		}
 	}
 }

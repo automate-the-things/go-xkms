@@ -10,7 +10,7 @@
   ]
  },
  "/repos/o/m/actions/runs/10/jobs?per_page=100": {
-  "total_count": 7,
+  "total_count": 16,
   "jobs": [
    {
     "id": 100,
@@ -62,9 +62,72 @@
    },
    {
     "id": 105,
-    "name": "Devcontainer coverage [race, backend stubs]",
+    "name": "Devcontainer coverage [race, backend stubs-1 of 4]",
     "status": "completed",
     "conclusion": "failure",
+    "steps": []
+   },
+   {
+    "id": 110,
+    "name": "Devcontainer coverage [unit tests, race, shard 3/4]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 111,
+    "name": "Devcontainer coverage [unit tests, race, shard 4/4]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 112,
+    "name": "Devcontainer coverage [shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 113,
+    "name": "Devcontainer coverage [tpm2 simulator, pkcs11-tagged profiles]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 114,
+    "name": "Devcontainer coverage [race, packages outside the shards]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 115,
+    "name": "Devcontainer coverage [race, core profile build]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 116,
+    "name": "Devcontainer coverage [race, backend stubs-2 of 4]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 117,
+    "name": "Devcontainer coverage [race, backend stubs-3 of 4]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 118,
+    "name": "Devcontainer coverage [race, backend stubs-4 of 4]",
+    "status": "completed",
+    "conclusion": "success",
     "steps": []
    },
    {
@@ -77,7 +140,7 @@
   ]
  },
  "/repos/o/m/actions/jobs/103/logs": "2026-12-23T21:05:03.1234567Z ok  \texample.com/m/pkg/fine\t1.204s\tcoverage: 91.2% of statements\n2026-12-23T21:05:03.1234567Z --- FAIL: TestX (0.00s)\n2026-12-23T21:05:03.1234567Z FAIL\n2026-12-23T21:05:03.1234567Z FAIL\texample.com/m/pkg/missed\t0.412s\n2026-12-23T21:05:03.1234567Z --- FAIL: TestX (0.00s)\n2026-12-23T21:05:03.1234567Z FAIL\n2026-12-23T21:05:03.1234567Z FAIL\texample.com/m/pkg/chosen\t3.100s\n2026-12-23T21:05:03.1234567Z FAIL\n2026-12-23T21:05:03.1234567Z make: *** [Makefile:1: coverage-unit-shard] Error 1\n2026-12-23T21:05:03.1234567Z ##[error]Process completed with exit code 2.\n",
- "/repos/o/m/actions/jobs/105/logs": "2026-12-23T21:05:03.1234567Z ok  \texample.com/m/pkg/fine\t1.204s\tcoverage: 91.2% of statements\n2026-12-23T21:05:03.1234567Z --- FAIL: TestX (0.00s)\n2026-12-23T21:05:03.1234567Z FAIL\n2026-12-23T21:05:03.1234567Z FAIL\texample.com/m/pkg/other\t[build failed]\n2026-12-23T21:05:03.1234567Z FAIL\n2026-12-23T21:05:03.1234567Z make: *** [Makefile:1: coverage-unit-shard] Error 1\n2026-12-23T21:05:03.1234567Z ##[error]Process completed with exit code 2.\n",
+ "/repos/o/m/actions/jobs/105/logs": "2026-12-23T21:05:03.1234567Z ok  \texample.com/m/pkg/fine\t1.204s\tcoverage: 91.2% of statements\n2026-12-23T21:05:03.1234567Z --- FAIL: TestX (0.00s)\n2026-12-23T21:05:03.1234567Z FAIL\n2026-12-23T21:05:03.1234567Z FAIL\texample.com/m/pkg/other\t[build failed]\n2026-12-23T21:05:03.1234567Z FAIL\n2026-12-23T21:05:03.1234567Z make: *** [Makefile:1: test-backend-stubs] Error 1\n2026-12-23T21:05:03.1234567Z ##[error]Process completed with exit code 2.\n",
  "/repos/o/m/compare/main...g1": {
   "commits": [
    {
@@ -173,7 +236,7 @@
    },
    {
     "id": 503,
-    "name": "Devcontainer coverage [${{ matrix.part == 'extras' && 'shell' || format('unit tests, race, shard {0}/4', matrix.part) }}]",
+    "name": "Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || matrix.part == 'lanes' && 'tpm2 simulator, pkcs11-tagged profiles' || matrix.part == 'race-rest' && 'race, packages outside the shards' || matrix.part == 'race-core' && 'race, core profile build' || startsWith(matrix.part, 'stubs-') && format('race, backend {0} of 4', matrix.part) || format('unit tests, race, shard {0}/4', matrix.part) }}]",
     "status": "completed",
     "conclusion": "skipped",
     "steps": []
@@ -238,7 +301,7 @@
    },
    {
     "id": 603,
-    "name": "Devcontainer coverage [${{ matrix.part == 'extras' && 'shell' || format('unit tests, race, shard {0}/4', matrix.part) }}]",
+    "name": "Devcontainer coverage [${{ matrix.part == 'extras' && 'shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs' || matrix.part == 'lanes' && 'tpm2 simulator, pkcs11-tagged profiles' || matrix.part == 'race-rest' && 'race, packages outside the shards' || matrix.part == 'race-core' && 'race, core profile build' || startsWith(matrix.part, 'stubs-') && format('race, backend {0} of 4', matrix.part) || format('unit tests, race, shard {0}/4', matrix.part) }}]",
     "status": "completed",
     "conclusion": "skipped",
     "steps": []
@@ -272,7 +335,7 @@
   }
  ],
  "/repos/o/m/actions/runs/90/jobs?per_page=100": {
-  "total_count": 7,
+  "total_count": 16,
   "jobs": [
    {
     "id": 900,
@@ -324,7 +387,70 @@
    },
    {
     "id": 905,
-    "name": "Devcontainer coverage [race, backend stubs]",
+    "name": "Devcontainer coverage [race, backend stubs-1 of 4]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 910,
+    "name": "Devcontainer coverage [unit tests, race, shard 3/4]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 911,
+    "name": "Devcontainer coverage [unit tests, race, shard 4/4]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 912,
+    "name": "Devcontainer coverage [shell, !frost, noui, runtimesecret, pkcs11, web, wailsjs]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 913,
+    "name": "Devcontainer coverage [tpm2 simulator, pkcs11-tagged profiles]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 914,
+    "name": "Devcontainer coverage [race, packages outside the shards]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 915,
+    "name": "Devcontainer coverage [race, core profile build]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 916,
+    "name": "Devcontainer coverage [race, backend stubs-2 of 4]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 917,
+    "name": "Devcontainer coverage [race, backend stubs-3 of 4]",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": []
+   },
+   {
+    "id": 918,
+    "name": "Devcontainer coverage [race, backend stubs-4 of 4]",
     "status": "completed",
     "conclusion": "success",
     "steps": []
