@@ -1,6 +1,6 @@
 # Auth Factors — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `auth-factors` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `auth-factors` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/factor`
 
@@ -22,7 +22,7 @@ func NewNodeRegistry(cfg Config) (*qrdbsdk.AuthFactorRegistry, error)
 `DefaultFactors` (`pkg/factor/registry.go:68`) returns, in order: `piv.New`,
 `pkcs11.New`, `fido2.New`, `mtls.New`. It is the **single authoritative
 definition** of the four factors. `NewDefaultRegistry` (`:93`),
-`NewNodeRegistry` (`:114`) and every downstream composer call it rather than
+`NewNodeRegistry` (`:106`) and every downstream composer call it rather than
 building their own slice.
 
 `NewDefaultRegistry` registers all four. It is the administrator-enrolment
@@ -31,7 +31,7 @@ its `cert_spki_thumbprint` (`qrdbsdk.ComputeSPKIThumbprint`).
 
 `NewNodeRegistry` registers every factor except `mtls`. An embedded go-qrdb
 node is built with it (`server.NewNodeFactorRegistry`,
-`pkg/server/server.go:1778`). The node's quorum ceremony enrols an mTLS share
+`pkg/server/server.go:2473`). The node's quorum ceremony enrols an mTLS share
 holder by its certificate's public key, binds it by `qrdbsdk.CertThumbprint`,
 and has it answer with `qrdbsdk.SignQuorumChallenge`. go-qrdb's own `mtls`
 factor verifies exactly that whenever the registry does not override it. The
@@ -44,7 +44,7 @@ Per-factor constructors and configs:
 
 | Factor | Package | Config fields |
 |---|---|---|
-| `piv` | `pkg/factor/piv` | `Generator xkms.PIVKeyGenerator`, `RequireGenerator bool`, `ChallengeTTLSeconds int` |
+| `piv` | `pkg/factor/piv` | `Generator xkms.PIVKeyGenerator`, `RequireGenerator bool`, `DefaultSlot pivcert.PIVSlot`, `DefaultAlgorithm string`, `ChallengeTTLSeconds int` |
 | `pkcs11` | `pkg/factor/pkcs11` | `DefaultMechanism string`, `ChallengeTTLSeconds int` |
 | `fido2` | `pkg/factor/fido2` | `RPID string`, `ChallengeTTLSeconds int` |
 | `mtls` | `pkg/factor/mtls` | `ChallengeTTLSeconds int` |
@@ -55,7 +55,7 @@ Enrollment and verification helpers used by the API layer are `pkg/auth_factors`
 The `fido2` factor `Credential` is the raw credential ID bytes (the
 credential's raw ID from WebAuthn), never a base64url or other text form:
 `WebAuthnFactorVerifier.Verify` compares the verified credential ID with it
-byte for byte, with no decoding fallback (`pkg/auth_factors/webauthn.go:137`,
+byte for byte, with no decoding fallback (`pkg/auth_factors/webauthn.go:147,192`,
 pinned by `pkg/auth_factors/webauthn_encoding_test.go`). An embedder that
 stores its factors elsewhere converts to raw bytes when it enrols the factor.
 
@@ -107,7 +107,7 @@ Errors (`pkg/factor/internal/decoy`):
 
 ## SessionStore interface (`pkg/webauthn/interfaces.go`)
 
-The `SessionStore` interface (`pkg/webauthn/interfaces.go:47`) has a critical
+The `SessionStore` interface (`pkg/webauthn/interfaces.go:58`) has a critical
 `Take` method that implements atomic session claiming:
 
 ```go
@@ -116,6 +116,10 @@ The `SessionStore` interface (`pkg/webauthn/interfaces.go:47`) has a critical
 // observe a given session.
 Take(ctx context.Context, sessionID string) (*webauthn.SessionData, error)
 ```
+
+The store must also implement `ScopedSessionStore` (`interfaces.go:101`), whose
+`SaveScoped` ties a registration session to its purpose. A service whose store
+is not scoped refuses every registration ceremony.
 
 **Implementors must make this atomic.** A WebAuthn ceremony session is
 single-use, and the finish handler must call `Take` BEFORE validating the
@@ -223,7 +227,7 @@ not.
 ## Configuration
 
 Injected in-process at composition time, not by config file — this is a tier-2
-capability. The four knobs are `factor.Config` above. What to set in practice:
+capability. The knobs are `factor.Config` above. What to set in practice:
 
 - **`PIVGenerator`** — inject a PKCS#11- or TPM2-backed generator for hardware
   PIV. Leaving it nil in production means the "PIV factor" proves possession of
@@ -321,15 +325,23 @@ and on the audit event.
 ### The client side of the `mtls` factor
 
 `xkmsctl` presents a client certificate from PEM files (`--tls-cert`,
-`--tls-key`, with `--tls-ca` for the server's CA; `cmd/xkmsctl/root.go:141-146`)
-or from a PKCS#11 token (`--pkcs11-module`, `--pkcs11-slot`, `--pkcs11-pin`;
-`root.go:161-166`). The token path goes through `NewPKCS11TLSConfig`
-(`pkg/auth/pkcs11_tls.go:236`, re-exported at `sdk/go/tls.go:47`;
-used at `cmd/xkmsctl/config.go:232`), which logs in as the user, finds the
-certificate, then the private key with the same `CKA_ID`, and signs the
-handshake on the token, so the key never leaves it. Its sentinels are
+`--tls-key`, with `--tls-ca` for the server's CA; `cmd/xkmsctl/root.go:141-146`).
+
+Presenting a certificate from a PKCS#11 token (`--pkcs11-module`,
+`--pkcs11-slot`, `--pkcs11-pin`; `root.go:161-166`) is not supported yet: the
+shared object the option names cannot be loaded, so `xkmsctl` refuses it. The
+error is a `PKCS11TLSError` that names the path and has the code
+`CKR_FUNCTION_NOT_SUPPORTED`.
+
+A Go program that has an initialized `pkg/pkcs11/module` instance can use its
+token: it passes the instance as `PKCS11TLSConfig.Module` to
+`NewPKCS11TLSConfig` (`pkg/auth/pkcs11_tls.go:324`, re-exported at
+`sdk/go/tls.go:78`; `xkmsctl` calls it at `cmd/xkmsctl/config.go:397`). That
+logs in as the user, finds the certificate, then the private key with the same
+`CKA_ID`, and signs the handshake on the token, so the key never leaves it. An
+RSA key signs with RSA-PSS over SHA-256, SHA-384 or SHA-512. The sentinels are
 `ErrPKCS11ModulePathRequired`, `ErrPKCS11PINRequired`, `ErrPKCS11Login`,
-`ErrPKCS11NoCertFound` and `ErrPKCS11NoKeyFound` (`pkcs11_tls.go:36-41`).
+`ErrPKCS11NoCertFound` and `ErrPKCS11NoKeyFound` (`pkcs11_tls.go:41-46`).
 
 ## Persistence
 
@@ -343,7 +355,7 @@ local cert-binding scheme, by ownership rule.
   wiring test is the one that matters: it asserts that the registry actually
   contains the four factors `DefaultFactors` names, which is what catches a
   composer that stopped calling it. `TestNewNodeRegistry_LeavesMTLSToQRDB`
-  (`registry_test.go:47`) pins the node set, and
+  (`registry_test.go:48`) pins the node set, and
   `pkg/init/mofn_unseal_hw_factor_test.go` unseals a 2-of-3 barrier on it
   with PIV, mTLS and PKCS#11 share holders.
 - **Per factor** — suites under `pkg/factor/{piv,pkcs11,fido2,mtls}`.

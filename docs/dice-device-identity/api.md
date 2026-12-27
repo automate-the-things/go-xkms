@@ -1,6 +1,6 @@
 # DICE Device Identity — API
 
-> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Last verified: 2026-10-17
+> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Transports
 
@@ -40,8 +40,9 @@ chain and POSTs. `deviceattest01.EncodeAttestationRequest` builds the payload
 (`ACMEEncodeDeviceAttestRequest` in `sdk/go/acme`).
 
 The server anchors the alias certificate in the **device's provisioning
-record**, never in a root pool alone: a DICE alias is signed by the key it
-carries, so on its own it vouches for nothing. The embedder that owns
+record**, never in a root pool alone: a DICE alias is signed by the
+device's DeviceID key, which is the key it carries or the key that certified it,
+so on its own it vouches for nothing. The embedder that owns
 enrollment injects a `deviceattest01.DeviceResolver` through
 `TrustAnchors.Devices` (`ACMEDeviceResolver` in `sdk/go/acme`).
 `TrustAnchorVerifier` looks the alias's UEID up in it — 34 lowercase hex digits,
@@ -81,7 +82,7 @@ Verification is therefore two phases:
 | Call | When | Establishes |
 |------|------|-------------|
 | `VerifyAttestation(...) (*VerifiedAttestation, error)` | challenge | Format, registry anchoring, freshness. Returns the **verified leaf**, the **attested SPKI** (the key the provisioning record vouched for) and the **root type** the chain declares. |
-| `(*VerifiedAttestation).VerifyPossessionCSR(csr, orderIdentifiers)` | finalization, `dice` only | The CSR is the device's possession request: the fixed template, signed by the alias key, over `DICENonce(keyAuthorization)`, naming exactly the order's identifiers (`possession.go:370`). |
+| `(*VerifiedAttestation).VerifyPossessionCSR(csr, orderIdentifiers, applicationReference)` | finalization, `dice` only | The CSR is the device's possession request: the fixed template, signed by the alias key, over `DICENonce(keyAuthorization)`, with the alias certificate's own claims, naming exactly the order's identifiers, its application evidence equal to the device's registered reference (`possession.go:485`). A nil reference is refused. |
 | `(*VerifiedAttestation).BindCSRKey(csr)` | finalization | The record carries an attested SPKI and the CSR's SubjectPublicKeyInfo is byte-equal to it; the CSR self-signature verifies; the alias certificate carries the same key, through `attestation.VerifyInvariants`. |
 | `(*VerifiedAttestation).ConfirmRegistration(ctx, verifier, record)` | finalization | The device registry still holds the device's record, and it still vouches for the attested SPKI, the alias certificate's key: on a `DeviceIDKey` record the current DeviceID key verifies the alias certificate's signature (the alias carries that key or an alias key it certified), on a `DeviceIDCertificate` record that certificate still issued the alias. The CSR's key must be that alias SPKI. A refusal is `unauthorized`. |
 
@@ -89,19 +90,21 @@ Verification is therefore two phases:
 CertificationRequestInfo built from a fixed template whose inputs are the
 attested key, the alias certificate's claims set and `b =
 DICENonce(keyAuthorization)`, and the host wraps the signature
-(`AssemblePossessionCSR`, `possession.go:268`). Its shape is an empty subject,
+(`AssemblePossessionCSR`, `possession.go:375`). Its shape is an empty subject,
 a P-256 key and one `extensionRequest` holding a critical `subjectAltName` with
 the `permanentIdentifier` otherName `hex(ueid)` and a critical
 `tcg-dice-UCCS-evidence` carrying the alias claims `{10: b, 256: ueid, 273:
-measurements}`
+measurements}`, or, for a version-2 alias, those three with `265: eat_profile`
+and `266: submods`
 ([architecture.md](architecture.md#possession-at-finalize-the-device-signs-a-fixed-template)).
 The order's identifier is `permanent-identifier` / `hex(ueid)`. The ACME
-finalize handler runs `VerifyPossessionCSR` and then `BindCSRKey` for a `dice`
-record (`pkg/acme/server/handlers/device_attest.go:228-235`); any other request
+finalize handler runs `BindCSRKey` and then `VerifyPossessionCSR` for a `dice`
+record (`pkg/acme/server/handlers/device_attest.go:229-258`), with the application
+reference read from the device's registry record in between; any other request
 is `badCSR`, so a `dice` order names one device and nothing else. The UCCS
 extension and every other requested extension stay off the certificate: the
 handler issues with the attested `permanentIdentifier` alone
-(`order_finalize.go:851`).
+(`order_finalize.go:1263`).
 
 `Verify` — the one-shot `ChallengeVerifierFunc` shape — **refuses** `dice`
 with `ErrKeyBindingRequired`, and `tpm` too: its evidence certifies `pubArea`,
@@ -124,7 +127,7 @@ a `dice` record without one was never anchored in a registry and its finalize is
 DiceTcbInfo — hardware, software, or unreported
 ([architecture.md](architecture.md#the-root-of-trust-is-hardware-or-software-and-the-chain-says-which)) —
 and is persisted with it too (`entities.DeviceAttestation.RootType`, stored as
-its number: 0 unreported, 1 hardware, 2 software). Under CA m452 it is read
+its number: 0 unreported, 1 hardware, 2 software). It is read
 only from the certificates on the path that verified to a configured trusted
 root, so a raw DeviceIDKey record, whose leaf no root authenticates, reports
 unreported; only the DeviceIDCertificate path reports hardware or software. A
@@ -135,8 +138,8 @@ permit. Certificates off the verified path are never read.
 same `*VerifiedAttestation`, so an injected verifier reports the root type the
 same way.
 
-`ValidateAttestationFormat` and the verification dispatch table are the same
-map, so a format the server reports as supported is always one it can actually
+`ValidateAttestationFormat` and the verification dispatch read the same format
+registry (`deviceattest01.go:485`), so a format the server reports as supported is always one it can actually
 dispatch.
 
 `Setup` still supports `tpm` alone. It builds evidence with a local TPM, and a
@@ -150,6 +153,10 @@ construct.
 binding is a direct comparison of the CSR's SubjectPublicKeyInfo against the
 alias certificate's — the check without which anyone holding a copy of the
 chain could present it beside a CSR for a software key.
+
+Before the gate, `SignCSR` verifies `dice` evidence with `dice.Verify`: the
+chain, the P-256 device keys, the nonce and the claims set. The gate then binds
+the CSR key to the alias.
 
 Both carriers reach it, and neither open-codes it: `SignCSR` through
 `enforceAttestationInvariants` in `pkg/xkms`, and ACME `device-attest-01`

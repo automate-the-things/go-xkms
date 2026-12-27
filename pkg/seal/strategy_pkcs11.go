@@ -35,8 +35,8 @@ var _ SealingStrategy = (*PKCS11Strategy)(nil)
 //
 // When an optional types.SymmetricEncrypter is provided, barrier data
 // operations use hardware-backed symmetric encryption where keys never
-// leave the HSM. Without it, a software DEK is derived from the root key
-// as fallback.
+// leave the HSM. Without it, BarrierEncryptor returns (nil, nil) and the
+// barrier derives its own DEK.
 type PKCS11Strategy struct {
 	sealer    types.Sealer
 	keyAttrs  *types.KeyAttributes
@@ -53,8 +53,8 @@ type PKCS11Strategy struct {
 // SealRootKey and UnsealRootKey return ErrNoSealingKey rather than delegating
 // to a backend that would reject the request.
 //
-// The encryptor may be nil; in that case, BarrierEncryptor falls back to
-// software-derived DEK encryption.
+// The encryptor may be nil; in that case, BarrierEncryptor returns
+// (nil, nil) and the barrier derives its own DEK.
 func NewPKCS11Strategy(
 	sealer types.Sealer,
 	keyAttrs *types.KeyAttributes,

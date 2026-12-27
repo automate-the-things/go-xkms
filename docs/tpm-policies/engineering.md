@@ -1,6 +1,6 @@
 # TPM Policies — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-10-09 (registry, key versions and tenant blobs on go-qrdb DAO entities)
+> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Design: [`architecture.md`](architecture.md). Surface: [`api.md`](api.md).
 
@@ -52,7 +52,7 @@ Design: [`architecture.md`](architecture.md). Surface: [`api.md`](api.md).
   service's error, such as `tpmpolicy.ErrTPMModeNone`.
 - `Unseal` of in-memory blobs reads a named policy's binding record from the
   key store in `UnsealOptions.Backend`. The backend passes the scope's store.
-- `SetPolicyBindingResolver` (`pkg/tpm2/tpm.go:203`) replaces the resolver a
+- `SetPolicyBindingResolver` (`pkg/tpm2/tpm.go:205`) replaces the resolver a
   named policy is authorized through; a `tpm2.StaticPolicyResolver` built
   from binding records authorizes with no database (architecture.md,
   "Offline authorization").
@@ -63,10 +63,10 @@ Design: [`architecture.md`](architecture.md). Surface: [`api.md`](api.md).
 ## Composition
 
 `compose.BuildTPMPolicyService(TPMPolicyParams{Backend, DAOs, NodeID, VTPM,
-Logger})`:
+ReferenceSigner, Logger})`:
 
 - registry (`tpmpolicy.NewRegistry(DAOs, NodeID)`,
-  `pkg/compose/builders.go:350`) over the DAO factory serving the
+  `pkg/compose/builders.go:625`) over the DAO factory serving the
   `tpmpolicy.DatabaseName` database; tenant object blobs as `TPMBlob`
   entities (`tpmstore.NewBlobStore(DAOs)`, one `Tenant` store per scope) in
   the `tpmstore.DatabaseName` (`tpm2`) database. A factory that does not
@@ -97,7 +97,7 @@ signatures, over `svc` for a fixed tenant (`""` is the system scope). It
 ignores every request's `TenantID`: authorizing the tenant is the caller's
 job. A nil `svc` is `ErrNotConfigured`.
 
-- `XKMSService` binds the caller's tenant (`ownTenant`, `pkg/xkms/tenant_binding.go:86`) and delegates.
+- `XKMSService` binds the caller's tenant (`ownTenant`, `pkg/xkms/tenant_binding.go:107`) and delegates.
 - A client's local mode (`pkg/localtpm`, re-exported as `sdk/go/localtpm`)
   delegates every `TPMPolicy*` method for the system scope, holding the
   caller's TPM lock around each call, so local and connected answers are the
@@ -115,7 +115,8 @@ descriptions".
   Approvals}`: an OR of `Branch`es, each an AND of `Condition`s --
   `pcr` (`Bank`, `PCRs`; `PCRValues`/`PCRDigest` captured, never supplied),
   `auth_value` (no operand) and `locality` (`Localities` 0-4). `Approvals` is
-  index-aligned with `Branches`; they are signed and revoked together.
+  index-aligned with `Branches`. An entry can be missing: a branch updated from
+  signed reference values is approved without approving a revoked one.
   `PCRBranch(bank, pcrs...)` builds the one-branch policy over a PCR
   selection.
 - **Validation** (`conditions.go`, one `conditionSpec` per type in a map):
@@ -144,8 +145,9 @@ descriptions".
   `tpm2.ErrPolicyAuthValueRequired` (invalid argument). Such an object has no
   outer `PolicyAuthValue` branch, so the password never bypasses the policy.
 - **Binding record** (`pkg/tpm2/store/tpm_policy_binding.go`): `XTPB`
-  version 2 adds flag bit 1, "the policy has an `auth_value` condition".
-  Version 1 records still decode, as bindings without one.
+  version 3 (`TPMPolicyBindingVersion`). Flag bit 1 says "the policy has an
+  `auth_value` condition". A record of any other version is refused with
+  `*TPMPolicyBindingVersionError`.
 - **Descriptions** are stored on the policy; `Service.SetDescription`
   replaces one without touching approvals or the counter.
 - **API mapping** (`pkg/xkms/tenant_tpm_policies.go`): `tpmPolicyToTransport`
@@ -173,10 +175,9 @@ Design: [`architecture.md`](architecture.md), "Key versions".
 - **Record layout.** One `key_versions` DAO entity (`keyversion.Entity`) per
   rotated key in the `keyversion` database, its natural key
   `{tenant}/<backend>/<keyID>` and its ID that key's hash
-  (`CryptoFieldHashGenerator("Name")`), so it needs no secondary index. The
+  (`qrdbsdk.NewCryptoFieldHashGenerator("Name")`), so it needs no secondary index. The
   system tenant is `system`. The tenant is the key's own
-  (`KeyAttributes.TenantID`), the backend its registered name. Records
-  written under the former `key-versions` storage are not read.
+  (`KeyAttributes.TenantID`), the backend its registered name.
 - **Store calls.** `Load`, `Put` and `Delete` validate the key's segments
   (`*keyversion.InvalidRecordKeyError`) and report any DAO failure as
   `*keyversion.StoreError` naming the operation, never as an absent record.
@@ -226,7 +227,7 @@ Design: [`architecture.md`](architecture.md), "Key versions".
   in the same tenant scope. The record is stored last; if that fails the new
   key is deleted. Numbers are never reused (`Record.Next`). X25519 and
   post-quantum keys are refused (`*xkms.KeyRotationUnsupportedError`). The
-  backends' in-place `RotateKey` is no longer called by the service layer;
+  service layer does not call the backends' in-place `RotateKey`;
   the package-level `xkms.RotateKey(kid)` rotates through the same path.
 - **Rotating a scope** (`RotateScopeKeys`). Every key of the tenant, in
   every backend, once. Each result has a `state`: `rotated`, `failed` (with
@@ -279,6 +280,9 @@ backends:
       state_dir: /var/lib/xkms/vtpm       # default <datastore.path>/vtpm
       run_dir: /run/xkms-vtpm             # default <datastore.path>/vtpm-run (socket paths <= 107 bytes)
       binary: /usr/bin/swtpm              # default swtpm from PATH
+    reference_signer:                     # unset: signed branch updates answer ErrNoReferenceSigner
+      public_key: /etc/xkms/reference-signer.pem  # a public key or certificate that pins the signer
+      # roots: /etc/xkms/reference-roots.pem      # or CA certificates; set exactly one of the two
 ```
 
 `vtpm.NewManager` resolves and validates `binary` once, at construction: a
@@ -292,13 +296,13 @@ resolved path is fixed for the `Manager`'s lifetime (gosec G204).
 `Manager.Status(tenant).Running` and `Manager.Transport(tenant)` both key off
 the tenant's `instance.running` flag, which only becomes true once the
 vTPM answers a command -- never the instant the `swtpm`
-process merely starts, which `exec.Cmd.Start` can report before swtpm has
-created the socket file. `Start` and a supervisor restart both enforce this
+process merely starts, which `exec.Cmd.Start` can report before swtpm
+serves commands. `Start` and a supervisor restart both enforce this
 the same way: `spawn` starts the process and returns without touching
 `running`; the caller then calls `awaitReady` (poll with a one-byte
 TPM2_GetRandom round trip, `probeReady`, capped at `readyTimeout`) and only
-sets `running` once it succeeds. A bare socket connect is not enough: swtpm
-binds its socket before it decrypts and loads its state, so under load a
+sets `running` once it succeeds. A bare socket connect is not enough: the
+socket accepts connects before swtpm decrypts and loads its state, so under load a
 vTPM started over state encrypted under another key accepted the connect and
 only then exited, and `Start` reported success. Before this was
 true of restarts too, a `Transport.Send` racing a restart's socket creation
@@ -332,6 +336,11 @@ documented `ErrConnectionLost` retry-once contract (`transport.go`).
   OR of branches, PCR and password, locality, descriptions, per-branch
   verification. `pkg/api/transport/tpm_policy_branch_test.go`: the branch
   spec grammar.
+- `pkg/tpm2/policy/stored_simulator_test.go` (simulator): the
+  stored-form and signed-definition checks of update, re-approval, re-sign,
+  rotation and reopen; an exported approval ends on revoke and rotation
+  whatever the policy's record holds; no operation writes or undefines
+  another policy's NV index.
 - `pkg/xkms/servicer_tpm_policy_test.go`, `pkg/xkms/tenant_tpm_policies_test.go`, `pkg/api/{grpc,rest,mcp}/*tpm_policy*_test.go`,
   `pkg/api/grpc/pbconv`, `pkg/api/rest/wire`: binding, system scope, error
   mapping and wire mapping over a TPM-less service

@@ -4,14 +4,14 @@ Comprehensive integration tests for the `pkg/certstore` package, which provides 
 
 ## Overview
 
-The certstore package builds on the storage layer by adding:
+The certstore package builds on the DAO layer (`pkg/dao`) by adding:
 - Certificate validation and verification
 - Certificate chain management
 - Certificate Revocation List (CRL) handling
 - Certificate expiration checking
 - Thread-safe operations
 
-These integration tests verify all aspects of the certstore functionality using in-memory storage.
+These integration tests verify all aspects of the certstore functionality using a datastore with the in-memory engine.
 
 ## Test Coverage
 
@@ -76,7 +76,7 @@ These integration tests verify all aspects of the certstore functionality using 
 
 ### Error Handling and Edge Cases
 - ✓ Nil certificate handling
-- ✓ Empty Common Name handling
+- ✓ Empty Common Name handling (the certificate is keyed by its SPKI SHA-256 thumbprint)
 - ✓ Empty certificate chain handling
 - ✓ Nil certificates in chain
 - ✓ Nil CRL handling
@@ -89,9 +89,8 @@ These integration tests verify all aspects of the certstore functionality using 
 - ✓ Thread-safety verification
 
 ### Performance Tests
-- ✓ Large number of certificates (100+)
-- ✓ Large certificate chains
-- ✓ Performance benchmarking
+- ✓ Large number of certificates (100), with the store and list times logged
+- ✓ Chain storage for a leaf below five levels of intermediate CAs
 
 ## Running the Tests
 
@@ -109,7 +108,7 @@ Run the tests in a containerized environment:
 
 ```bash
 cd test/integration/certstore
-docker-compose up --build
+docker compose up --build
 ```
 
 ### Using Go Test
@@ -132,7 +131,7 @@ go tool cover -html=coverage.out -o coverage.html
 ## Test Structure
 
 Each test follows the pattern:
-1. Create in-memory storage backend
+1. Open a datastore with the `memory` engine and take its DAO factory
 2. Create certstore instance
 3. Perform operations
 4. Verify expected behavior
@@ -144,7 +143,7 @@ Each test follows the pattern:
 - X.509 certificate storage and retrieval
 - Certificate metadata extraction
 - Certificate validation before storage
-- Common Name (CN) based indexing
+- Indexing by Common Name (CN), or by SPKI SHA-256 thumbprint when the CN is empty
 
 ### Chain Management
 - Multi-tier certificate chains (leaf -> intermediate -> root)
@@ -174,7 +173,8 @@ Each test follows the pattern:
 
 - `github.com/stretchr/testify` - Test assertions and requirements
 - `crypto/x509` - X.509 certificate handling
-- `pkg/storage/memory` - In-memory storage backend
+- `pkg/datastore` - Datastore opened with the `memory` engine
+- `pkg/dao` - Data access objects
 - `pkg/certstore` - Certificate store implementation
 
 ## Coverage Goals
@@ -189,11 +189,10 @@ These tests aim for 90%+ code coverage of the certstore package, including:
 ## Notes
 
 ### In-Memory Storage
-All tests use in-memory storage, which means:
-- No disk I/O required
+All tests use the `memory` datastore engine, which means:
 - Fast test execution
 - Clean state for each test
-- No cleanup of filesystem artifacts
+- No cleanup of filesystem artifacts by hand (each node gets a temporary directory of its test)
 
 ### Thread Safety
 The certstore implementation uses read-write mutexes for thread safety. Concurrent tests verify:
@@ -209,9 +208,9 @@ Test certificates are generated with:
 - Realistic certificate hierarchies
 
 ### Performance Tests
-Performance tests are skipped when running with `-short` flag:
+No test checks the `-short` flag. To leave the performance tests out, use `-skip`:
 ```bash
-go test -v -tags=integration -short ./test/integration/certstore/...
+go test -v -tags=integration -skip 'TestCertStore_Performance' ./test/integration/certstore/...
 ```
 
 ## Integration with CI/CD
@@ -229,13 +228,13 @@ These tests can be integrated into CI/CD pipelines:
 
 ### Test Failures
 If tests fail, check:
-1. Go version (1.21+ required)
+1. Go version (`go.mod` names the required version)
 2. Dependencies are properly installed (`go mod download`)
 3. Build tags are included (`-tags=integration`)
 
 ### Performance Issues
 If tests are slow:
-1. Skip performance tests with `-short` flag
+1. Leave out the performance tests with `-skip 'TestCertStore_Performance'`
 2. Reduce number of goroutines in concurrent tests
 3. Check system resources
 

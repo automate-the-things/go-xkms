@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
@@ -338,6 +339,48 @@ func TestTPMSealer_UnsealPassphrase_PSRK_UnsealError(t *testing.T) {
 	_, err = s.UnsealPassphrase(context.Background(), token)
 	if !errors.Is(err, ErrTPMUnsealFailed) {
 		t.Fatalf("expected ErrTPMUnsealFailed, got %v", err)
+	}
+}
+
+// TestTPMSealer_UnsealPassphrase_PSRK_UnsealPanicIsTypedError drives an
+// unseal whose TPM stack panics the way upstream go-tpm's session crypto
+// does under GODEBUG=fips140=only (#3195). UnsealPassphrase must return
+// ErrTPMUnsealFailed carrying the panic, and no passphrase, rather than
+// panic.
+func TestTPMSealer_UnsealPassphrase_PSRK_UnsealPanicIsTypedError(t *testing.T) {
+	const panicMsg = "crypto/hmac: use of keys shorter than 112 bits is not allowed in FIPS 140-only mode"
+	tpm := &fakeTPM{
+		platformAttrs: fakeParentAttrs(0x81000002),
+		unsealFn: func(context.Context, *types.SealedData, *types.UnsealOptions) ([]byte, error) {
+			panic(panicMsg)
+		},
+	}
+	s, err := NewTPMSealer(tpm, TPMSealerConfig{Parent: SealParentPSRK})
+	if err != nil {
+		t.Fatalf("construct sealer: %v", err)
+	}
+	token := mustNewTPMToken(t, tpmTokenMembers{Type: XKMSTPMTokenType, Blob: EncodeTPMSealBlobs([]byte{1}, []byte{2})})
+
+	var passphrase []byte
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("UnsealPassphrase panicked: %v", r)
+			}
+		}()
+		passphrase, err = s.UnsealPassphrase(context.Background(), token)
+	}()
+	if !tpm.unsealCalled {
+		t.Fatal("the unseal was never driven")
+	}
+	if !errors.Is(err, ErrTPMUnsealFailed) {
+		t.Fatalf("expected ErrTPMUnsealFailed, got %v", err)
+	}
+	if !strings.Contains(err.Error(), panicMsg) {
+		t.Fatalf("error %q does not carry the panic value", err)
+	}
+	if passphrase != nil {
+		t.Fatalf("expected no passphrase on a panicked unseal, got %x", passphrase)
 	}
 }
 

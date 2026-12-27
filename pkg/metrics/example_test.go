@@ -14,9 +14,47 @@
 package metrics
 
 import (
+	"context"
 	"fmt"
+	"net/http"
 	"time"
+
+	"google.golang.org/grpc"
 )
+
+// Example is the code of the package documentation.
+func Example() {
+	sign := func() error { return nil }
+
+	handler := HTTPMiddleware(http.NewServeMux())
+	server := grpc.NewServer(
+		grpc.UnaryInterceptor(GRPCUnaryServerInterceptor()),
+		grpc.StreamInterceptor(GRPCStreamServerInterceptor()),
+	)
+	defer server.Stop()
+
+	tracker := NewConnectionTracker(ProtocolUnix)
+	defer tracker.Close()
+
+	SetBackendHealth("software", true)
+	SetKeysTotal("software", 42)
+
+	collector := StartResourceCollector(context.Background(), 15*time.Second)
+	defer collector.Stop()
+
+	start := time.Now()
+	err := sign()
+	duration := time.Since(start).Seconds()
+	if err != nil {
+		RecordOperation(OpSign, "software", StatusError, duration)
+		RecordError(OpSign, "software", fmt.Sprintf("%T", err))
+		return
+	}
+	RecordOperation(OpSign, "software", StatusSuccess, duration)
+
+	fmt.Println(handler != nil, IsEnabled())
+	// Output: true true
+}
 
 // Example_recordOperation demonstrates recording a service-boundary
 // operation's outcome and duration. pkg/xkms's servicer methods call this

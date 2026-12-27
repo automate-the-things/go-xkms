@@ -1,6 +1,7 @@
 package collateral_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -429,5 +430,86 @@ func TestPutRefusesMalformedCollateral(t *testing.T) {
 				t.Fatalf("appraise after a refused Put: %v", err)
 			}
 		})
+	}
+}
+
+// TestPutKeepsItsOwnBytes proves the cache does not share memory with the
+// bundle: a caller that reuses its buffers after Put changes nothing.
+func TestPutKeepsItsOwnBytes(t *testing.T) {
+	p := newPKI(t)
+	signed := func(docs []collateral.Signed) [][]byte {
+		var bufs [][]byte
+		for _, d := range docs {
+			bufs = append(append(bufs, d.Document), d.IssuerChain...)
+		}
+		return bufs
+	}
+	cases := map[string]func(b collateral.Bundle) [][]byte{
+		"certificates":     func(b collateral.Bundle) [][]byte { return b.Certificates },
+		"revocation lists": func(b collateral.Bundle) [][]byte { return b.RevocationLists },
+		"TCB info":         func(b collateral.Bundle) [][]byte { return signed(b.TCBInfo) },
+		"QE identity":      func(b collateral.Bundle) [][]byte { return signed(b.QEIdentity) },
+	}
+	for name, buffers := range cases {
+		t.Run(name, func(t *testing.T) {
+			b := p.bundle(t)
+			// The bundle's certificates are the PKI's own bytes, which the
+			// checks below compare with.
+			cloneAll(b.Certificates)
+			for _, docs := range [][]collateral.Signed{b.TCBInfo, b.QEIdentity} {
+				for _, d := range docs {
+					cloneAll(d.IssuerChain)
+				}
+			}
+			c := newCache(t, p, tenantA, b)
+			for _, buf := range buffers(b) {
+				clear(buf)
+			}
+			if err := p.appraise(c.Tenant(tenantA), p.now); err != nil {
+				t.Errorf("appraise after the caller cleared its buffers: %v", err)
+			}
+			wantAMDCertificates(t, p, c)
+		})
+	}
+}
+
+// TestCertificatesReturnsCopies proves a caller that changes a returned
+// certificate, its bytes or its parsed key, does not change the cache.
+func TestCertificatesReturnsCopies(t *testing.T) {
+	p := newPKI(t)
+	b := p.bundle(t)
+	cloneAll(b.Certificates)
+	c := newCache(t, p, tenantA, b)
+
+	for _, cert := range c.Tenant(tenantA).Certificates() {
+		cert.PublicKey.(*ecdsa.PublicKey).Curve = nil
+		clear(cert.Raw)
+		cert.Subject.CommonName = "changed"
+	}
+	wantAMDCertificates(t, p, c)
+}
+
+func cloneAll(bufs [][]byte) {
+	for i := range bufs {
+		bufs[i] = bytes.Clone(bufs[i])
+	}
+}
+
+// wantAMDCertificates checks tenant A's view returns the ASK and ARK as put.
+func wantAMDCertificates(t *testing.T, p *pki, c *collateral.Cache) {
+	t.Helper()
+	got := c.Tenant(tenantA).Certificates()
+	want := []*x509.Certificate{p.ask, p.ark}
+	if len(got) != len(want) {
+		t.Fatalf("Certificates: %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if !got[i].Equal(want[i]) || got[i].Subject.CommonName != want[i].Subject.CommonName {
+			t.Errorf("certificate %d (%s) is not the one put", i, want[i].Subject.CommonName)
+			continue
+		}
+		if !want[i].PublicKey.(*ecdsa.PublicKey).Equal(got[i].PublicKey) {
+			t.Errorf("certificate %d (%s) has another public key", i, want[i].Subject.CommonName)
+		}
 	}
 }

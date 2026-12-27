@@ -1,0 +1,1 @@
+- **The admin app's Create Tenant form can create a tenant (#3943).** The form asks for the first admin's username and key fingerprint, which the server requires, and shows the server's reason in the dialog when a create is refused.

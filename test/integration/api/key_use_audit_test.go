@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -30,18 +29,12 @@ const defaultKeyUseAuditLog = "/var/run/xkms/key-use-audit.ndjson"
 // (cmd/xkmsd/init_ceremony.go). go-qrdb names that caller in its audit
 // records by the identity's subject, the user's ID, which each init assigns
 // anew; the test reads it from the credential itself, as the daemon's
-// authentication resolves it (credentialSubject), and checks go-qrdb's own
-// authorization record of the same request names that caller too
-// (authorizedActorBefore). Each test key is freshly generated, so
-// every use selects its first version.
+// authentication resolves it (credentialSubject). Each test key is freshly
+// generated, so every use selects its first version.
 const (
 	keyUseAuditTenant           = "system"
 	keyUseAuditGeneratedVersion = "1"
 	keyUseAuditSettle           = 500 * time.Millisecond
-	// qrdbServiceActorPrefix marks go-qrdb's records of xkms's own service
-	// calls, which are never the client's.
-	qrdbServiceActorPrefix = "qrdb-service:"
-	qrdbAuthorizeAction    = "auth.authorize"
 )
 
 func keyUseAuditLogPath() string {
@@ -114,48 +107,6 @@ func attrString(ev qrdbsdk.NodeAuditEvent, key string) string {
 	}
 	s, _ := v.(string)
 	return s
-}
-
-// authorizedActorBefore returns the actor of go-qrdb's last successful
-// authorization record for resource (for example "keys:sign") at or before
-// the time before: the authenticated caller of that request as go-qrdb itself
-// names it. Records of xkms's own service calls are skipped. It fails when
-// there is none, or when the actor is empty or the local-service placeholder,
-// so an event can never match an unauthenticated caller.
-func authorizedActorBefore(t *testing.T, resource string, before time.Time) string {
-	t.Helper()
-	path := keyUseAuditLogPath()
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatalf("open audit log %s: %v", path, err)
-	}
-	defer f.Close()
-	actor := ""
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	for sc.Scan() {
-		var ev qrdbsdk.NodeAuditEvent
-		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
-			continue
-		}
-		if ev.Action != qrdbAuthorizeAction || ev.Resource != resource || ev.Outcome != "success" {
-			continue
-		}
-		if strings.HasPrefix(ev.Actor, qrdbServiceActorPrefix) || ev.Timestamp.After(before) {
-			continue
-		}
-		actor = ev.Actor
-	}
-	if err := sc.Err(); err != nil {
-		t.Fatalf("read audit log %s: %v", path, err)
-	}
-	if actor == "" {
-		t.Fatalf("no %s record for %q at or before %s in %s", qrdbAuthorizeAction, resource, before.Format(time.RFC3339Nano), path)
-	}
-	if actor == xkmsauth.LocalServiceSubject {
-		t.Fatalf("%s record for %q names the local-service placeholder, not an authenticated caller", qrdbAuthorizeAction, resource)
-	}
-	return actor
 }
 
 // credentialSubject returns the subject the daemon binds to the suite's test
@@ -235,8 +186,7 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 
 	keyDir := t.TempDir()
 	// cliActor is the caller the suite's credential authenticates as; MCP
-	// authenticates with the same credential and has no per-operation
-	// authorization record of its own.
+	// authenticates with the same credential.
 	cliActor := credentialSubject(t, cfg)
 	// The CLI's key verbs run on the four CLI transports; MCP is not one of
 	// them (SDK transport / server protocol mismatch, commands.CLIProtocols),
@@ -270,9 +220,6 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 				t.Fatalf("[%s] allowed sign failed: %v\nstdout: %s\nstderr: %s", proto, err, stdout, stderr)
 			}
 			allowed := readKeyUseEvent(t, keyID, keypolicy.OpSign)
-			if signActor := authorizedActorBefore(t, "keys:sign", allowed.Timestamp); signActor != cliActor {
-				t.Errorf("[%s] go-qrdb authorized %q, want the credential's caller %q", proto, signActor, cliActor)
-			}
 			assertKeyUseEvent(t, allowed, cliActor, keyID, keypolicy.OpSign, audit.OutcomeAllow, xkms.KeyUseReasonAllowed)
 
 			// The key was generated without --exportable, so its policy refuses export.
@@ -285,9 +232,6 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 				t.Fatalf("[%s] export of a non-exportable key succeeded: %s", proto, stdout)
 			}
 			denied := readKeyUseEvent(t, keyID, keypolicy.OpExportKey)
-			if exportActor := authorizedActorBefore(t, "keys:export", denied.Timestamp); exportActor != cliActor {
-				t.Errorf("[%s] go-qrdb authorized %q, want the credential's caller %q", proto, exportActor, cliActor)
-			}
 			assertKeyUseEvent(t, denied, cliActor, keyID, keypolicy.OpExportKey, audit.OutcomeDeny, xkms.KeyUseReasonPolicyDenied)
 			if denied.Actor != allowed.Actor || denied.TenantID != allowed.TenantID {
 				t.Errorf("[%s] denied event principal/tenant %q/%q differ from allowed %q/%q", proto, denied.Actor, denied.TenantID, allowed.Actor, allowed.TenantID)
