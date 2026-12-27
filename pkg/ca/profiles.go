@@ -49,6 +49,7 @@ type defaultProfileRegistry struct {
 //   - client: TLS client authentication
 //   - tls-peer: TLS server and client authentication in one certificate, never a CA
 //   - code-signing: Code signing operations
+//   - document-signing: Document signing (RFC 9336)
 //   - email: S/MIME email protection
 //   - ocsp-responder: OCSP response signing
 //   - timestamping: Timestamp authority
@@ -77,6 +78,7 @@ func (r *defaultProfileRegistry) registerBuiltinProfiles() {
 		NewClientProfile(),
 		NewTLSPeerProfile(),
 		NewCodeSigningProfile(),
+		NewDocumentSigningProfile(),
 		NewPublisherProfile(),
 		NewEmailProfile(),
 		NewOCSPResponderProfile(),
