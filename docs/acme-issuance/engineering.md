@@ -338,17 +338,18 @@ NewAccount: baseRESTURI + "/acme/new-account"
 NewOrder:   baseRESTURI + "/acme/new-order"
 RevokeCert: baseRESTURI + "/acme/revoke-cert"
 KeyChange:  baseRESTURI + "/acme/key-change"
+RenewalInfo: baseRESTURI + "/acme/renewal-info"
 ```
 
 `baseRESTURI` is configured, not derived from the request, and
-`pkg/acme/server/handlers/service.go:1335` documents the trap it prevents: a
-mis-set base produces doubled prefixes such as `https://host/acme/acme/new-account`. `xkmsd` takes it
+`pkg/acme/server/handlers/service.go:1331-1336` documents the trap it prevents: a
+mis-set base produces doubled prefixes such as `https://host/api/v1/api/v1/acme/new-account`. `xkmsd` takes it
 from `acme.external_url`: set that once, to the externally visible scheme, host
 and port, without the ACME path.
 
 `meta.profiles` lists the order profiles a newOrder may name, with their
-descriptions (draft-aaron-acme-profiles; `directory.go:54`, from
-`orderProfiles`, `order_svid.go:41`). Today that is `x509-svid` only.
+descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:54`, from
+`orderProfiles`, `pkg/acme/server/handlers/order_svid.go:41`). Today that is `x509-svid` only.
 
 ## Invariants
 
@@ -374,9 +375,10 @@ descriptions (draft-aaron-acme-profiles; `directory.go:54`, from
   (`compliance_attestation.go:151-161`).
 
 - **The admin plane resolves every mTLS caller's tenant from its certificate,
-  then its qrdb user within that tenant (go-xkms#1240).** The admin routes
-  are identity-gated module routes (`pkg/apimodule/admin_module.go:188`), so
-  qrdb's authentication chain refuses an anonymous caller before the admin
+  then its qrdb user within that tenant (go-xkms#1240).** Each admin route is
+  a qrdb module route mounted with its own permission; a tenant lifecycle
+  route is mounted identity-gated and authorized by the admin router
+  (`pkg/apimodule/admin_module.go:58`, `:188`). So qrdb's authentication chain refuses an anonymous caller before the admin
   package runs (go-xkms#1380). The admin package still resolves the caller
   itself rather than trusting the module boundary.
   `MTLSAuthHandler` (`pkg/acme/admin/auth_mtls.go:86-157`) applies qrdb's
@@ -418,7 +420,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:54`, from
   allow-all authorizer (go-xkms#1075).** `finalizeAdminModule` always
   constructs the admin service, even with ACME disabled: `acme.CA()` and
   `acme.StorageFactory()` are nil for a nil `*acmeServer`
-  (`cmd/xkmsd/admin.go:170-176`). Every `AdminService` method that reads
+  (`cmd/xkmsd/admin.go:173-176`). Every `AdminService` method that reads
   the CA or storage factory — certificate, account, and order
   listing/lookup, revoke, and `GetStatus`/`GetStats`
   (`pkg/acme/admin/service.go`) — guards its dependency and returns the
@@ -431,7 +433,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:54`, from
   reachable only if the admin surface is composed without the embedded
   qrdb node it always ships with) is not a degrade-and-continue case:
   `finalizeAdminModule` refuses construction with the typed
-  `ErrAdminQRDBClientRequired` (`cmd/xkmsd/admin.go:79,161-167`) rather
+  `ErrAdminQRDBClientRequired` (`cmd/xkmsd/admin.go:39,165-171`) rather
   than building `auth.NewAuthorizer(nil)`, which is legitimate
   "RBAC disabled: allow all" elsewhere in the stack but has no such
   meaning on a plane whose `PermissionGate` has no optional-authorization
@@ -472,24 +474,22 @@ descriptions (draft-aaron-acme-profiles; `directory.go:54`, from
     and must belong to the tenant the path names — for the platform as for a
     tenant caller (`tenantRole`, `tenant_service.go:2274`; `tenantUser`,
     `:2371`). A foreign one and a missing one are the same
-    `ErrRoleNotFound` / `ErrUserNotFound` (`types.go:620`, `:620`). qrdb's
+    `ErrRoleNotFound` / `ErrUserNotFound` (`pkg/acme/admin/types.go:615`, `:620`). qrdb's
     two role-miss shapes (the embedded role service's and the wire
     transports') are both recognized (`isRoleNotFound`,
     `tenant_binding.go:135`).
   - `/admin/*` certificates, accounts, orders and stats are scoped by the
     caller's tenant. An account belongs to the tenant its `TenantID` names
     (set from the EAB at registration); a tenant-less account is
-    platform-owned (`visibleAccounts`, `service.go:574`; `visibleAccount`,
+    platform-owned (`visibleAccounts`, `pkg/acme/admin/service.go:574`; `visibleAccount`,
     `:599`). A certificate row records no owner, so a tenant caller sees the
     certificates its accounts' orders were issued (`order.Certificate`,
-    `ownedCertificateURLs`, `service.go:692`; `visibleCertificates`, `:653`).
+    `ownedCertificateURLs`, `pkg/acme/admin/service.go:692`; `visibleCertificates`, `:658`).
     Get, revoke and disable of anything outside that set are
     `ErrCertificateNotFound` / `ErrAccountNotFound` / `ErrOrderNotFound`,
-    as for a missing one (`visibleCertificate`, `service.go:717`).
+    as for a missing one (`visibleCertificate`, `pkg/acme/admin/service.go:717`).
   - The authentication boundary binds the caller's tenant as the context's
-    qrdb tenant (`withUser`, `auth.go:97-102`), because the admin routes are
-    public qrdb module routes and qrdb's middleware binds none
-    (`cmd/xkmsd/admin.go:109`). qrdb's `EffectiveTenant` enforcement then
+    qrdb tenant (`withUser`, `pkg/acme/admin/auth.go:97-102`). qrdb's `EffectiveTenant` enforcement then
     confines every role and user call the service makes through the
     embedded client as well.
 - **`PermissionGate.Authorize` (`pkg/acme/admin/authz.go:96`) is the one place
@@ -570,7 +570,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:54`, from
   (go-xkms#1171).** `server.RequestBodyMiddleware`
   (`pkg/acme/server/request_body.go:142`) is the first middleware after
   metrics instrumentation on both compositions
-  (`cmd/xkmsd/acme.go:785`, `pkg/acme/client/trustedca.go:507`). It reads
+  (`cmd/xkmsd/acme.go:793`, `pkg/acme/client/trustedca.go:513`). It reads
   the body through `http.MaxBytesReader` at `server.MaxRequestBodySize`
   (256 KiB, `request_body.go:38`) and replaces `r.Body` with a buffered
   copy; every later consumer — `TenantAuthMiddleware`
@@ -599,7 +599,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:54`, from
 - **A per-account bucket is keyed on a verified account only.**
   `server.ClientID` (`rate_limiter.go:426`) returns the decimal account ID
   that `TenantAuthMiddleware` published with `server.WithVerifiedAccountID`
-  (`handlers/tenant_auth.go:131`) after `parseKID` verified the JWS, and the
+  (`pkg/acme/server/handlers/tenant_auth.go:129`) after `parseKID` verified the JWS, and the
   client IP otherwise. It never reads the body and never parses a `kid`
   itself.
 - **The limiter's lock covers only the bucket arithmetic.**
@@ -639,9 +639,10 @@ descriptions (draft-aaron-acme-profiles; `directory.go:54`, from
   tenant must have its own signing CA. Its authorization is created valid and
   the order `ready` (`authorizeSVIDOrder`, `order_svid.go:117`). Finalize
   re-checks that and signs the SVID under the tenant CA
-  (`order_finalize.go:580`, `:783`), through its own issuer, whose linter
-  admits the URI SAN of a tenant trust domain (`order_finalize.go:956`;
-  `linter.Identifiers.SVID`, `pkg/acme/linter/linter.go:105`). A `spiffe` identifier without the profile
+  (`pkg/acme/server/handlers/order_finalize.go:854`, `:1112`), through its own
+  issuer, whose linter admits the URI SAN of a tenant trust domain
+  (`order_finalize.go:1319`; `linter.Identifiers.SVID`,
+  `pkg/acme/linter/linter.go:98`). A `spiffe` identifier without the profile
   is `unsupportedIdentifier`. The refusal table is in
   [`workload-identity/engineering.md`](../workload-identity/engineering.md#acme-issuance).
 - **A tenant-signed certificate is verified against the tenant CA.**
@@ -815,7 +816,8 @@ device with no network address enrolls through any gateway that can POST. A
 client that accepts the challenge with `{}`, as for every other type, gets an
 `invalid` challenge, not a pending one.
 
-**`tpm` at the challenge** — `verifyTPMEvidence` (`tpm.go:65`) applies WebAuthn
+**`tpm` at the challenge** — `verifyTPMEvidence`
+(`pkg/acme/challenges/device-attest-01/tpm.go:65`) applies WebAuthn
 Level 2 §8.3, after `VerifyAttestation` has asked the `AttestationVerifier` to check the object
 (`VerifyAttestationObject`) and to anchor every `x5c` entry
 (`VerifyAKCertificateChain`; an entry that is not a byte string refuses the
@@ -823,7 +825,7 @@ chain rather than being dropped):
 
 | Check | Where |
 |---|---|
-| `ver` is `"2.0"`; `x5c` present; `x5c[0]` parses | `tpm.go:65` |
+| `ver` is `"2.0"`; `x5c` present; `x5c[0]` parses | `verifyTPMEvidence`, `pkg/acme/challenges/device-attest-01/tpm.go:65` |
 | `x5c[0]` meets §8.3.1: version 3, empty subject, TCG SAN naming manufacturer/model/version (EK Credential Profile §3.2.9), not a CA | `checkAIKCertificate`, `tpm.go:155` |
 | `x5c[0]` carries EKU `tcg-kp-AIKCertificate` (2.23.133.8.3) — the certificate-side stand-in for "restricted signing key" | `certifiesAttestationKey`, `pkg/tpm2/certify_verify.go:238` |
 | `sig` verifies over `certInfo` under `x5c[0]` with `alg` (WebAuthn L2 §6.5.6 encoding: DER for ECDSA) | `VerifyCertifyByCertificate`, `pkg/tpm2/certify_verify.go:199` |
@@ -868,13 +870,16 @@ critical `tcg-dice-UCCS-evidence` carrying the alias claims
 and then `VerifyPossessionCSR` for every `dice` record
 (`pkg/acme/server/handlers/device_attest.go:229-259`).
 `ParsePossessionCSR` (`possession.go:430`) refuses anything the template would
-not have written, then five checks run, each its own `badCSR` cause:
+not have written, then seven checks run in this order, each its own `badCSR`
+cause:
 
 | Check | Error | Where |
 |---|---|---|
 | the signature verifies under the request's key | `ErrPossessionSignatureInvalid` | `possession.go:502` |
 | the SubjectPublicKeyInfo is byte-equal to the attested leaf's | `ErrPossessionKeyMismatch` | `possession.go:505` |
 | the UCCS nonce is SHA-256 of this order's key authorization | `ErrPossessionNonceMismatch` | `possession.go:508` |
+| the request's application evidence equals the verified alias certificate's (constant-time) | `errPossessionEvidenceMismatch` | `matchAliasEvidence`, `possession.go:155` |
+| the request's `eat_profile` (265) and `submods` (266) claims equal the alias certificate's, or both omit them | `ErrPossessionClaimsMismatch` | `matchAliasClaims`, `possession.go:178` |
 | the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:518` |
 | the 32-byte application evidence equals the device's registered reference (constant-time) | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:526` |
 
@@ -898,8 +903,9 @@ request whose SubjectPublicKeyInfo is not byte-equal to it (`diceCSREvidence`,
 `binding.go:158`).
 
 A request that passes is then **re-confirmed against the device registry**
-(`ConfirmRegistration`, `registry.go:389`, called from
-`bindDeviceAttestationKey`, `handlers/device_attest.go:264`). The confirmation
+(`ConfirmRegistration`,
+`pkg/acme/challenges/device-attest-01/registry.go:576`, called from
+`bindDeviceAttestationKey`, `pkg/acme/server/handlers/device_attest.go:264`). The confirmation
 goes through the injected verifier's `RegisteredDeviceVerifier`
 `ConfirmRegisteredDevice`, handed the provisioning record the finalization
 read once, so a verifier that overrides it to deny a device is honoured on the
@@ -912,8 +918,9 @@ state, so the client gets a fixed detail and the cause is logged.
 
 So a `dice` order names one device and nothing else. No requested extension
 reaches the certificate: the handler issues with the attested
-`permanentIdentifier` alone (`order_finalize.go:851`), and the CA hands a CSR's
-extensions only to a certificate profile (`pkg/ca/ca.go:1956`). The profile and
+`permanentIdentifier` alone
+(`pkg/acme/server/handlers/order_finalize.go:1254`), and the CA hands a CSR's
+extensions only to a certificate profile (`pkg/ca/ca.go:3293`). The profile and
 the rejected alternatives are in
 [dice-device-identity/architecture.md](../dice-device-identity/architecture.md#possession-at-finalize-the-device-signs-a-fixed-template).
 
@@ -1176,8 +1183,8 @@ EK request past the key binding exactly when state is incomplete.
 certify the certificate key with `pkg/tpm2`'s `CertifyKey` over
 `TPMExtraData(alg, keyAuthorization)`. `alg` is the IAK's own signature
 algorithm (`coseAlgorithms`, `setup.go:82`), and `x5c` is `IAKCertificate()`.
-In `pkg/acme/client`, `TPMModule.CreateAttestedKey` (`tpm.go:593`) is the one
-entry point. The adapter (`tpm.go:477`) keeps the certificate key under the
+In `pkg/acme/client`, `TPMModule.CreateAttestedKey` (`pkg/acme/client/tpm.go:593`)
+is the one entry point. The adapter keeps the certificate key under the
 Platform SRK, named by the common name, and reuses it on later attestations.
 `DeviceAttest` signs the finalize CSR with that key and names the order's
 permanent identifier in the RFC 4043 otherName (`deviceAttestCSR`,
@@ -1204,17 +1211,17 @@ configured also needs somewhere for `ProvisionIAKCert` to persist to:
 
 ## Challenge validation client
 
-Every verifier that contacts a target the ACME client named -- `http-01`,
-`enroll-01` (both its GET of the TCG-CSR-IDEVID and its POST of the
-credential challenge), and `device-attest-01` -- does so through one
+Every verifier that contacts a target the ACME client named -- `http-01`
+and `enroll-01` (both its GET of the TCG-CSR-IDEVID and its POST of the
+credential challenge) -- does so through one
 `*validation.Client` (`pkg/acme/challenges/validation/client.go:94`). The
 target is attacker-chosen: a `permanent-identifier` is an opaque string, and
 before go-xkms#1172 `enroll-01` spliced it into
 `fmt.Sprintf("http://%s:%s%s%s", ...)`, so a value like
 `169.254.169.254/latest/meta-data/#` chose the host, path and port of a
 server-side GET and POST, and the challenge's `error.detail` echoed back the
-status or dial error. `endorse-01` makes no request and does not use the
-client.
+status or dial error. `endorse-01` and `device-attest-01` make no request
+and do not use the client.
 
 What the client guarantees:
 
