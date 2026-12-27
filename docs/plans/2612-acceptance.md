@@ -127,21 +127,15 @@ admin service alone:
   (pkg/xkms/tenant_binding_test.go:223) admits a context with no identity
   to another tenant's record, while `authorizeTenant` refuses a named
   foreign tenant to a context with no identity (`auth.ErrUnauthenticated`).
-  The registry keeps its rule, not `CreateUser`'s: a context with no
-  identity is the daemon's own in-process composition and is admitted
-  without asking go-qrdb, because there is no identity to ask about; the
-  test stays as it is. That is safe only if no transport reaches the
-  registry without an identity, so the follow-up adds one test per
-  transport (REST, gRPC, MCP) that an unauthenticated request for
-  tenant-b's record is refused before the servicer runs. A context with an
+  The registry takes `CreateUser`'s rule (company ruling 2042): a call with
+  no identity is refused, an in-process caller carries an explicit system
+  identity, and the test's no-identity line becomes a refusal. One test for
+  each transport (REST, gRPC, MCP) shows an unauthenticated request for
+  tenant-b's record refused before the servicer runs. A context with an
   identity, the system tenant's included, is always go-qrdb's decision.
-  If the owner prefers `CreateUser`'s rule instead, in-process callers
-  carry an explicit system identity and the test's no-identity line
-  becomes a refusal.
 
-Both change the xkmsd and module composition; they are outside this row's
-file map and no SPEC row names them. They wait on an owner decision: a row
-for them, or a ruling that this row carries them.
+Both change the xkmsd and module composition. This row carries them, as
+slice 4 of docs/plans/2612.md.
 
 The SPEC row text (docs/SPEC.md:79) still names "`bindTenantIAM`'s local
 admission becomes a go-qrdb target-tenant decision" as the next slice and
