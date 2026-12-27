@@ -25,7 +25,9 @@ The one contract worth naming is what a release **produces**, which consumers do
 depend on:
 
 - three annotated, signed tags at one commit — `v<V>`, `sdk/go/v<V>`,
-  `xkey/v<V>` — published atomically;
+  `xkey/v<V>` — published atomically. A per-push release makes two annotated
+  tags, `v<V>` and `sdk/go/v<V>`, and moves no pin, `VERSION` or `CHANGELOG.md`,
+  so the next two points hold for a hand-cut release only;
 - a commit whose `VERSION` file holds `<V>` and whose two `go.mod` files (`go.mod` and
   `sdk/go/go.mod`) pin each other at `v<V>`;
 - a `CHANGELOG.md` carrying `## [<V>]` at the start of a line, which
