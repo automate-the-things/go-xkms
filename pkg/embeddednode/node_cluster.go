@@ -96,6 +96,10 @@ func NewNode(ctx context.Context, opts *NodeOptions) (*NodeResult, error) {
 
 	node, err := newClusteredNode(ctx, opts.QRDB, members, opts.ServerOptions, nodeOpts...)
 	if err != nil {
+		// The caller gets no result to stop the advertiser through.
+		if result.Advertiser != nil {
+			result.Advertiser.Stop()
+		}
 		return nil, err
 	}
 	result.Node = node
