@@ -182,6 +182,23 @@ func TestVerify_UnrestrictedCertificateIsRefused(t *testing.T) {
 	}
 }
 
+// A virtual TPM's quote proves nothing without its host's, which this
+// verifier never sees; no policy waives the refusal.
+func TestVerify_VirtualTPMAttestationKeyRefused(t *testing.T) {
+	f := newFixture(t)
+	ev := f.evidence(t)
+	ev.AKCertificatePEM = f.ca.issueAK(t, &f.key.PublicKey, akCertOptions{virtual: true})
+	for _, waived := range []bool{false, true} {
+		pol := f.policy()
+		pol.AllowUnrestrictedAK = waived
+		v := verify(t, f, ev, pol)
+		expectFailure(t, v, FailureCryptographic, "virtual TPM", func(c Checks) bool { return c.AKCertificate })
+		if v.Checks.Signature {
+			t.Errorf("AllowUnrestrictedAK %v: the quote of a refused key counts as signed", waived)
+		}
+	}
+}
+
 func TestVerify_CertificateFromForeignCAIsCryptographic(t *testing.T) {
 	f := newFixture(t)
 	other := newTestCA(t)
