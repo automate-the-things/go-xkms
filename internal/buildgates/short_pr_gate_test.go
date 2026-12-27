@@ -33,7 +33,8 @@ var fullTierJobs = []string{"build-raft", "hsm-device", "integration", "integrat
 
 // shortPRJobs are the jobs of a short pull request run.
 var shortPRJobs = []string{
-	"build", "ci-gate", "gitleaks", "image", "lint", "nested-module-build", "preflight", "toolchain",
+	"build", "ci-gate", "gitleaks", "image", "lint", "nested-module-build", "preflight", "template-harness",
+	"toolchain",
 }
 
 // ciEvent is one kind of run of ci.yml: its context and the jobs it runs.
@@ -45,11 +46,11 @@ type ciEvent struct {
 	held bool
 }
 
-// ciEvents returns the kinds of run #3841 tells apart. Each finds no
+// gateEvents returns the kinds of run #3841 tells apart. Each finds no
 // toolchain image to pull and has every job it runs succeed. The changes are
 // Go code that every path scope selects, unless the name says otherwise. The
 // tests use the first four by index: add new ones at the end.
-func ciEvents() []ciEvent {
+func gateEvents() []ciEvent {
 	base := map[string]any{
 		"github.server_url":                         "https://github.com",
 		"github.ref":                                "refs/heads/x",
@@ -57,6 +58,7 @@ func ciEvents() []ciEvent {
 		"needs.preflight.outputs.verdict":           "run",
 		"needs.preflight.outputs.hold":              "",
 		"needs.preflight.outputs.docs_only":         "false",
+		"needs.preflight.outputs.docs_push":         "false",
 		"needs.preflight.outputs.code_paths":        "true",
 		"needs.preflight.outputs.go_paths":          "true",
 		"needs.preflight.outputs.components":        ",go,",
@@ -112,23 +114,30 @@ func ciEvents() []ciEvent {
 			"needs.preflight.outputs.go_paths":          "false",
 			"needs.preflight.outputs.components":        ",",
 			"needs.preflight.outputs.integration_paths": "false",
-		}), []string{"ci-gate", "gitleaks", "lint", "preflight", "toolchain"}, false},
+		}), []string{"ci-gate", "gitleaks", "lint", "preflight", "template-harness", "toolchain"}, false},
 		{"sdk/ts pull request", withContext(withContext(base, pr), map[string]any{
 			"needs.preflight.outputs.go_paths":          "false",
 			"needs.preflight.outputs.components":        ",sdkts,",
 			"needs.preflight.outputs.integration_paths": "false",
-		}), []string{"ci-gate", "gitleaks", "image", "lint", "preflight", "toolchain"}, false},
+		}), []string{"ci-gate", "gitleaks", "image", "lint", "preflight", "template-harness", "toolchain"}, false},
 		{"draft pull request", withContext(withContext(base, pr), draft), []string{"preflight"}, true},
 		{"draft pull request without the merge queue", withContext(withContext(withContext(base, pr), draft), map[string]any{
 			"vars.CI_MERGE_QUEUE": "",
 		}), []string{"ci-gate", "preflight"}, true},
+		{"docs-only push to main", withContext(noPR, map[string]any{
+			"github.event_name":                         "push",
+			"needs.preflight.outputs.docs_push":         "true",
+			"needs.preflight.outputs.docs_only":         "true",
+			"needs.preflight.outputs.lint_gates":        "false",
+			"needs.preflight.outputs.integration_paths": "false",
+		}), []string{"ci-gate", "lint", "preflight"}, false},
 	}
 }
 
-// eventNamed returns the event of ciEvents with this name.
+// eventNamed returns the event of gateEvents with this name.
 func eventNamed(t *testing.T, name string) ciEvent {
 	t.Helper()
-	for _, ev := range ciEvents() {
+	for _, ev := range gateEvents() {
 		if ev.name == name {
 			return ev
 		}
@@ -208,7 +217,7 @@ func jobsWith(results map[string]string, want string) []string {
 // TestCIJobsOfEachEvent pins the exact jobs of each kind of run (#3841).
 func TestCIJobsOfEachEvent(t *testing.T) {
 	wf := readCI(t)
-	for _, ev := range ciEvents() {
+	for _, ev := range gateEvents() {
 		t.Run(ev.name, func(t *testing.T) {
 			if got := jobsWith(jobResults(t, wf, ev.ctx), "success"); !slices.Equal(got, ev.jobs) {
 				t.Errorf("jobs run:\n got %v\nwant %v", got, ev.jobs)
@@ -290,7 +299,7 @@ func runStep(t *testing.T, dir, script string, env map[string]string) (string, e
 // gives when every job it starts succeeds.
 func TestCIGatePassesEachEvent(t *testing.T) {
 	wf := readCI(t)
-	for _, ev := range ciEvents() {
+	for _, ev := range gateEvents() {
 		if ev.held {
 			continue // TestCIGateOfADraft
 		}
@@ -325,7 +334,7 @@ func TestCIGateOfADraft(t *testing.T) {
 // TestCIGateJudgesEachSkip changes one job's result at a time.
 func TestCIGateJudgesEachSkip(t *testing.T) {
 	wf := readCI(t)
-	events := ciEvents()
+	events := gateEvents()
 	short, labelled, unqueued, group := events[0], events[1], events[2], events[3]
 	listed := slices.Concat(ownQueueTermJobs, fullTierJobs)
 
@@ -379,7 +388,7 @@ func TestCIGateJudgesEachSkip(t *testing.T) {
 // TestCIGateShortPRUnset runs the gate with no SHORT_PR variable at all.
 func TestCIGateShortPRUnset(t *testing.T) {
 	wf := readCI(t)
-	short := ciEvents()[0]
+	short := gateEvents()[0]
 	env, _ := gateStep(t, wf)
 	if got, want := condition(env["SHORT_PR"]), shortPR; got != want {
 		t.Errorf("CI Gate SHORT_PR is %q, want %q", got, want)
@@ -412,7 +421,7 @@ func gateQueueRuns(gate job) []string {
 // merge group in, by their conditions alone.
 func TestCIGateQueueRunsNamesTheQueueOnlyJobs(t *testing.T) {
 	wf := readCI(t)
-	events := ciEvents()
+	events := gateEvents()
 	short, labelled, group := jobResults(t, wf, events[0].ctx), jobResults(t, wf, events[1].ctx), jobResults(t, wf, events[3].ctx)
 	var want, own []string
 	for name, j := range wf.Jobs {
@@ -452,11 +461,11 @@ func stepWithScript(t *testing.T, wf workflow, jobName, marker string) (cond, ru
 // the run. It names the events that have each.
 func TestShortPRStepsRunOnAShortRunOnly(t *testing.T) {
 	wf := readCI(t)
-	short := ciEvents()[0]
+	short := gateEvents()[0]
 	mixed, unsure := short, short
 	mixed.name, mixed.ctx = "sdk/ts and Go", withContext(short.ctx, map[string]any{"needs.preflight.outputs.components": ",sdkts,go,"})
 	unsure.name, unsure.ctx = "components unknown", withContext(short.ctx, map[string]any{"needs.preflight.outputs.components": ",all,"})
-	labelled := ciEvents()[1]
+	labelled := gateEvents()[1]
 	labelled.name = "sdk/ts and Go with ci:full"
 	labelled.ctx = withContext(labelled.ctx, map[string]any{"needs.preflight.outputs.components": ",sdkts,go,"})
 	for _, tc := range []struct {
@@ -468,7 +477,7 @@ func TestShortPRStepsRunOnAShortRunOnly(t *testing.T) {
 		{"lint", "make fmt-check", []string{short.name, "docs-only pull request", "sdk/ts pull request", mixed.name, unsure.name}},
 	} {
 		cond, _, _ := stepWithScript(t, wf, tc.job, tc.marker)
-		for _, ev := range append(ciEvents(), mixed, unsure, labelled) {
+		for _, ev := range append(gateEvents(), mixed, unsure, labelled) {
 			got, err := evalCondition(cond, withContext(ev.ctx, map[string]any{"matrix.part": "checks"}))
 			if err != nil {
 				t.Fatal(err)
@@ -558,7 +567,7 @@ func TestCoveragePartsRunEveryTestLane(t *testing.T) {
 
 	cond, run, _ := stepWithScript(t, wf, "coverage", "make coverage-race-rest")
 	for part, call := range coverageParts {
-		if ok, err := evalCondition(cond, withContext(ciEvents()[3].ctx, map[string]any{"matrix.part": part})); err != nil || !ok {
+		if ok, err := evalCondition(cond, withContext(gateEvents()[3].ctx, map[string]any{"matrix.part": part})); err != nil || !ok {
 			t.Errorf("part %s: the test step runs %v (%v) in a merge group, want true", part, ok, err)
 		}
 		dir := t.TempDir()
@@ -782,7 +791,7 @@ func TestShortPRKnowsEveryNestedModule(t *testing.T) {
 func TestMergeQueueProofReadsNothing(t *testing.T) {
 	wf := readCI(t)
 	_, run, stepEnv := stepWithScript(t, wf, scheduleGuardJob, "mq_skip=$SKIP")
-	group := ciEvents()[3].ctx
+	group := gateEvents()[3].ctx
 	dir, bin := t.TempDir(), t.TempDir()
 	gitIn(t, dir, "init", "-q")
 	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")

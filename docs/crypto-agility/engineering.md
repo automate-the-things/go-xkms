@@ -134,7 +134,7 @@ An ML-DSA public key in COSE and JOSE is of the key type `AKP` (COSE `kty` 7, JO
 1. The operator or tenant removes the name from policy for new use, and may keep it for verification for a stated grace period; with no grace stated, verification stops with use.
 2. Existing material moves through the rotation paths that already exist: a new key version by key rotation (`key-management`, `key-version-cas`); named data keys rewrapped (`kms-dek-lifecycle`); certificates reissued at renewal (`acme-issuance`, with the unit lifetimes of `attested-workload-identity`); image layer keys rewrapped without re-encrypting layers (`image-key-wrap`); a volume's keyslot credential changed (`luks-key-release`); images re-signed (`image-signing`); reference values and release statements re-signed by the tenant's signing key (`release-signing-key`).
 3. A report (**new**) lists, per tenant, the keys, certificates, wrapped keys and signed documents that still depend on a retired name, so retirement has an end.
-4. After the grace period a document or ciphertext under the retired name is refused with `ErrAlgorithmRetired` (**new**).
+4. After the grace period a document or ciphertext under the retired name is refused with `ErrAlgorithmRetired` (**new**). An image signature is judged at the time of the check, not at the time it was made.
 
 ## 7. Conformance
 

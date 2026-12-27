@@ -384,6 +384,17 @@ type AttestationResult struct {
 	FirmwareStages StageList `json:"firmware_stages,omitempty"`
 	BootStages     StageList `json:"boot_stages,omitempty"`
 
+	// UEFIFirmware and UEFIBoot are the claims a PC or UEFI platform's log
+	// makes without a stage table: the first measurement, firmware, option
+	// ROMs and Secure Boot state in the firmware layer; the unified kernel
+	// image, kernel, command line and initrd in the boot layer. They are
+	// made only when the quote and the replay pass and the baseline is not
+	// forged. An event the log does not place is StageUnclassified; it
+	// keeps its layer's signed result from affirming and leaves the
+	// baseline's outcome as it is.
+	UEFIFirmware StageList `json:"uefi_firmware,omitempty"`
+	UEFIBoot     StageList `json:"uefi_boot,omitempty"`
+
 	// AppraisedAt is when the appraisal ran.
 	AppraisedAt time.Time `json:"appraised_at"`
 
@@ -960,7 +971,7 @@ func (a *Appraiser) verifyCoRIM(ctx context.Context, tenant string, signed []byt
 
 // referenceBanks are the PCR banks reference values may cover. SHA-1 is not
 // one: a SHA-1 bank is never appraised.
-var referenceBanks = []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}
+var referenceBanks = pcrBankHashes()
 
 // referenceValuesRecord builds the stored record of a verified CoRIM.
 func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manifest, storedAt time.Time) (*ReferenceValues, error) {
@@ -1248,6 +1259,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	baseline = judgeUEFI(replay, baseline, result)
 	result.Checks = append(result.Checks, baseline)
 	if ima != nil {
 		result.Checks = append(result.Checks, ima.judge(manifest, result))

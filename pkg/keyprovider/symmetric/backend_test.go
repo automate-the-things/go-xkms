@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -1845,10 +1846,8 @@ func TestDecryptWithPassword_CorruptedData(t *testing.T) {
 		t.Fatalf("encryptWithPassword() failed: %v", err)
 	}
 
-	// Corrupt the nonce part (bytes 32-44)
-	if len(encrypted) > 40 {
-		encrypted[40] ^= 0xFF
-	}
+	// Corrupt the nonce: the 12 bytes before the ciphertext and its 16-byte tag
+	encrypted[len(encrypted)-16-len(plaintext)-1] ^= 0xFF
 
 	// Try to decrypt with corrupted data
 	_, err = decryptWithPassword(encrypted, password)
@@ -2399,24 +2398,18 @@ func TestGetRNG(t *testing.T) {
 	}
 }
 
-// TestEncryptWithPassword_EmptyPassword tests password encryption with empty password
+// TestEncryptWithPassword_EmptyPassword tests that an empty password is refused
 func TestEncryptWithPassword_EmptyPassword(t *testing.T) {
 	plaintext := []byte("test data")
 	emptyPassword := []byte("")
 
-	// Should still work with empty password
+	// The password hasher derives nothing from an empty password.
 	encrypted, err := encryptWithPassword(plaintext, emptyPassword)
-	if err != nil {
-		t.Fatalf("encryptWithPassword() with empty password failed: %v", err)
+	if !errors.Is(err, kdf.ErrHasherInvalidPassword) {
+		t.Fatalf("encryptWithPassword() with empty password: err = %v, want ErrHasherInvalidPassword", err)
 	}
-
-	decrypted, err := decryptWithPassword(encrypted, emptyPassword)
-	if err != nil {
-		t.Fatalf("decryptWithPassword() with empty password failed: %v", err)
-	}
-
-	if !bytes.Equal(decrypted, plaintext) {
-		t.Error("Round-trip with empty password failed")
+	if encrypted != nil {
+		t.Error("encryptWithPassword() with empty password returned data")
 	}
 }
 
@@ -4228,8 +4221,8 @@ func TestEncryptWithPassword_SaltGeneration(t *testing.T) {
 		t.Fatalf("Second encryptWithPassword failed: %v", err)
 	}
 
-	// Salts should be different (first 32 bytes)
-	if bytes.Equal(encrypted1[:32], encrypted2[:32]) {
+	// Salts should be different
+	if bytes.Equal(storedDerivation(t, encrypted1).Salt, storedDerivation(t, encrypted2).Salt) {
 		t.Error("Salts are identical - random generation may not be working")
 	}
 
@@ -4261,7 +4254,7 @@ func TestEncryptWithPassword_NonceGeneration(t *testing.T) {
 			t.Fatalf("Iteration %d: encryptWithPassword failed: %v", i, err)
 		}
 
-		// Verify structure: salt(32) + nonce(12) + ciphertext+tag
+		// Verify structure: derivation record, nonce(12), ciphertext+tag
 		if len(encrypted) < 60 {
 			t.Errorf("Iteration %d: encrypted data too short: %d", i, len(encrypted))
 		}
