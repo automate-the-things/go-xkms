@@ -64,14 +64,15 @@ func TestAttestationAppraisal_ReachesTheServer(t *testing.T) {
 }
 
 // TestAttestationAppraisal_ListOverTheLimitIsRefused proves an IMA list over
-// the message limit is refused with the limit named.
+// the server's message limit is refused with the limit and both sizes named.
 func TestAttestationAppraisal_ListOverTheLimitIsRefused(t *testing.T) {
 	tr, cleanup := newBufconnTransport(t)
 	defer cleanup()
 	_, err := tr.AppraiseAttestationQuote(t.Context(), &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, 4<<20)})
 	require.Error(t, err)
 	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
-	assert.ErrorContains(t, err, "the limit is 4194304 bytes")
+	assert.ErrorContains(t, err, "4194304)", "the server's text names its limit")
+	assert.ErrorContains(t, err, "the attestation request is 4194309 bytes (IMA list 4194304 bytes)")
 }
 
 // TestAttestationAppraisal_NilRequests proves a connected transport refuses

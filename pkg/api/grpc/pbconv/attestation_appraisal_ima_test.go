@@ -15,11 +15,14 @@ package pbconv
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -176,33 +179,85 @@ func TestAttestationAppraisalClient_RequiresIMALogAcknowledged(t *testing.T) {
 }
 
 // TestAttestationAppraisalClient_RefusesEvidenceOverTheMessageLimit: a
-// message that fills the limit reaches the server; one byte more is refused
-// before it is sent, with the limit named, and the server refuses it with the
-// same code from a client that does send it.
+// message that fills the default limit arrives; one byte more is refused by a
+// server with that limit, and the error keeps the server's code and text and
+// adds both sizes; a server with a larger limit answers the same request.
 func TestAttestationAppraisalClient_RefusesEvidenceOverTheMessageLimit(t *testing.T) {
-	server := &imaServer{result: &transport.AttestationResult{
+	result := &transport.AttestationResult{
 		Checks: []appraisal.AppraisalCheck{{Name: appraisal.AppraisalCheckIMALog, Outcome: appraisal.AppraisalPass}},
-	}}
+	}
+	server := &imaServer{result: result}
 	raw := serveOIDC(t, server).Client
 	client := AttestationAppraisalClient{Client: raw}
 
-	req := &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, maxAppraiseMessageBytes-1<<10)}
+	req := &transport.AppraiseAttestationQuoteRequest{IMALog: make([]byte, defaultMessageLimitBytes-1<<10)}
 	overhead := proto.Size(AppraiseAttestationQuoteRequestToProto(req)) - len(req.IMALog)
-	req.IMALog = make([]byte, maxAppraiseMessageBytes-overhead)
+	req.IMALog = make([]byte, defaultMessageLimitBytes-overhead)
 	_, err := client.AppraiseAttestationQuote(t.Context(), req)
-	require.NoError(t, err, "a message of exactly the limit is sent")
+	require.NoError(t, err, "a message of exactly the limit is accepted")
 	require.Len(t, server.received, len(req.IMALog))
 
 	server.received = nil
 	req.IMALog = append(req.IMALog, 0)
+	_, refusal := raw.AppraiseAttestationQuote(t.Context(), AppraiseAttestationQuoteRequestToProto(req))
+	require.Error(t, refusal)
+	assert.Equal(t, codes.ResourceExhausted, status.Code(refusal))
+	assert.ErrorContains(t, refusal, "4194304")
+
 	_, err = client.AppraiseAttestationQuote(t.Context(), req)
 	require.Error(t, err)
 	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
-	assert.ErrorContains(t, err, "the limit is 4194304 bytes")
-
-	_, err = raw.AppraiseAttestationQuote(t.Context(), AppraiseAttestationQuoteRequestToProto(req))
-	require.Error(t, err)
-	assert.Equal(t, codes.ResourceExhausted, status.Code(err))
-	assert.ErrorContains(t, err, "4194304")
+	assert.ErrorContains(t, err, status.Convert(refusal).Message(), "the server's text, with its limit, is kept")
+	assert.ErrorContains(t, err, fmt.Sprintf("the attestation request is %d bytes (IMA list %d bytes)", defaultMessageLimitBytes+1, len(req.IMALog)))
 	assert.Nil(t, server.received, "no message over the limit reaches the service")
+
+	larger := &imaServer{result: result}
+	client = AttestationAppraisalClient{Client: serveOIDC(t, larger, grpc.MaxRecvMsgSize(2*defaultMessageLimitBytes)).Client}
+	_, err = client.AppraiseAttestationQuote(t.Context(), req)
+	require.NoError(t, err, "a server with a larger limit accepts the request")
+	assert.Len(t, larger.received, len(req.IMALog))
+}
+
+// refusingServer refuses every appraisal with a fixed error.
+type refusingServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	err error
+}
+
+func (s *refusingServer) AppraiseAttestationQuote(context.Context, *pb.AppraiseAttestationQuoteRequest) (*pb.AttestationResult, error) {
+	return nil, s.err
+}
+
+// TestAttestationAppraisalClient_AddsSizesOnlyToALargeExhaustedRequest: a
+// rate limit answers with the code of the message limit, so a request within
+// the default limit gets the server's error as it is; a larger one keeps the
+// status details, and an error with another code is never changed.
+func TestAttestationAppraisalClient_AddsSizesOnlyToALargeExhaustedRequest(t *testing.T) {
+	limited, err := status.New(codes.ResourceExhausted, "rate limit exceeded").WithDetails(&errdetails.ErrorInfo{Reason: "RATE_LIMITED"})
+	require.NoError(t, err)
+	small, large := []byte{0x0a}, make([]byte, defaultMessageLimitBytes)
+	for name, tc := range map[string]struct {
+		answer    error
+		list      []byte
+		wantSizes bool
+	}{
+		"rate limit, small request": {limited.Err(), small, false},
+		"rate limit, large request": {limited.Err(), large, true},
+		"other code, large request": {status.Error(codes.PermissionDenied, "denied"), large, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := AttestationAppraisalClient{Client: serveOIDC(t, &refusingServer{err: tc.answer}, grpc.MaxRecvMsgSize(2*defaultMessageLimitBytes)).Client}
+			_, err := client.AppraiseAttestationQuote(t.Context(), &transport.AppraiseAttestationQuoteRequest{IMALog: tc.list})
+			require.Error(t, err)
+			want, got := status.Convert(tc.answer), status.Convert(err)
+			assert.Equal(t, want.Code(), got.Code())
+			assert.Len(t, got.Details(), len(want.Details()))
+			if !tc.wantSizes {
+				assert.Equal(t, want.Message(), got.Message())
+				return
+			}
+			assert.Contains(t, got.Message(), want.Message())
+			assert.Contains(t, got.Message(), "(IMA list 4194304 bytes)")
+		})
+	}
 }

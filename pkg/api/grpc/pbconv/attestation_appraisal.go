@@ -16,6 +16,7 @@ package pbconv
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -582,35 +583,41 @@ func (c AttestationAppraisalClient) DeleteAttestationReferenceValues(ctx context
 	return err
 }
 
-// maxAppraiseMessageBytes is the message size the gRPC and Unix socket
-// servers receive.
-const maxAppraiseMessageBytes = 4 << 20
+// defaultMessageLimitBytes is the largest message a gRPC or Unix socket
+// server receives unless it is configured with another limit.
+const defaultMessageLimitBytes = 4 << 20
 
-// checkAppraiseMessageSize refuses a request over the message limit with the
-// status code the server gives one.
-func checkAppraiseMessageSize(msg *pb.AppraiseAttestationQuoteRequest) error {
-	if size := proto.Size(msg); size > maxAppraiseMessageBytes {
-		return status.Errorf(codes.ResourceExhausted,
-			"attestation evidence is over the transport's message limit: the request is %d bytes (IMA list %d bytes), the limit is %d bytes",
-			size, len(msg.GetImaLog()), maxAppraiseMessageBytes)
+// addAppraiseRequestSize adds the size of msg and of its IMA list to the
+// ResourceExhausted a server answered it with, when msg is over the default
+// message limit. The status keeps its code, the server's text, which names
+// the limit that server has, and its details. Any other error is returned
+// unchanged: a rate limit answers a smaller request with the same code.
+func addAppraiseRequestSize(err error, msg *pb.AppraiseAttestationQuoteRequest) error {
+	st, ok := status.FromError(err)
+	if !ok || st.Code() != codes.ResourceExhausted {
+		return err
 	}
-	return nil
+	size := proto.Size(msg)
+	if size <= defaultMessageLimitBytes {
+		return err
+	}
+	sized := st.Proto()
+	sized.Message = fmt.Sprintf("%s: the attestation request is %d bytes (IMA list %d bytes)",
+		st.Message(), size, len(msg.GetImaLog()))
+	return status.ErrorProto(sized)
 }
 
 // AppraiseAttestationQuote appraises a TPM quote and returns the
-// attestation result. Evidence over the message limit is refused before it
-// is sent.
+// attestation result. The server refuses evidence over its message limit;
+// the error then names the size of the request and of the IMA list.
 func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
 	if req == nil {
 		return nil, ErrNilRequest
 	}
 	msg := AppraiseAttestationQuoteRequestToProto(req)
-	if err := checkAppraiseMessageSize(msg); err != nil {
-		return nil, err
-	}
 	resp, err := c.Client.AppraiseAttestationQuote(ctx, msg)
 	if err != nil {
-		return nil, EvidenceRefusalFromStatus(err)
+		return nil, EvidenceRefusalFromStatus(addAppraiseRequestSize(err, msg))
 	}
 	// A server that predates launch logs drops the field unread and
 	// answers as though none was sent; its result never judged the log.
