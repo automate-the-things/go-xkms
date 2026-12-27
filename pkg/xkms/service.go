@@ -2180,7 +2180,12 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 				signerOpts = opts.PSSOptions
 			}
 
-			sig, err = signer.Sign(nil, digest, signerOpts)
+			if ms, ok := signer.(crypto.MessageSigner); ok {
+				// The signer hashes the message itself (a phone key).
+				sig, err = ms.SignMessage(nil, data, signerOpts)
+			} else {
+				sig, err = signer.Sign(nil, digest, signerOpts)
+			}
 		}
 		if err != nil {
 			return err
