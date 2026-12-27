@@ -245,7 +245,9 @@ hear of it (`endorsement.ApprovalHooks`, set with
   panics is logged with its position, and the next one is told.
 
 Each approval is recorded in the ACME audit trail as `ENDORSEMENT_APPROVED`,
-with the approver as the actor, before it is stored. When the record cannot be
+with the approver as the actor, before it is stored. xkmsd hands the handlers
+its ACME audit trail; a host that embeds them sets one with
+`TenantHandlers.WithAuditLogger`. When the record cannot be
 written, the route answers 500 and stores nothing. When the approval then
 cannot be stored, or the EK already has one, a second record has the result
 `failure` and the reason. When the store fails without telling whether it wrote
@@ -297,7 +299,7 @@ this identifier.
 | the CSR carries an email or URI SAN | `malformed` (400) |
 | (device-attest-01 only) no validated `device-attest-01` challenge left an attestation record to bind against | `badCSR` (400) |
 | (device-attest-01 only) the CSR's key is not the attested key | `badCSR` (400) |
-| (device-attest-01 `dice` only) the CSR is not the device's possession request: not the template, a signature that does not verify, another key, another order's nonce, or identifiers other than exactly the order's | `badCSR` (400) |
+| (device-attest-01 `dice` only) the CSR is not the device's possession request: not the template, a signature that does not verify, another key, another order's nonce, identifiers other than exactly the order's, claims or measurements other than the alias certificate's, or measurements other than the reference registered for the device | `badCSR` (400) |
 | (device-attest-01 `dice` only) the attestation record carries no attested SPKI, or the CSR's SubjectPublicKeyInfo is not byte-equal to it | `badCSR` (400) |
 | (device-attest-01 `dice` only) the device registry, queried again, no longer holds the device's record, or holds another key | `unauthorized` (401) |
 | an authorization the order references is missing from storage | `serverInternal` (500) |
@@ -323,8 +325,9 @@ For `dice` the CSR must also be the device's **possession request**: the
 fixed template (empty subject, P-256 key, one `extensionRequest` with a
 critical `subjectAltName` naming `permanentIdentifier` = `hex(ueid)` and a
 critical `tcg-dice-UCCS-evidence` carrying the alias certificate's claims
-`{10: SHA-256(keyAuthorization), 256: ueid, 273: measurements}`), signed by
-the attested key (`pkg/acme/challenges/device-attest-01/possession.go:40-77`,
+`{10: SHA-256(keyAuthorization), 256: ueid, 273: measurements}`, and also
+`265` (eat_profile) and `266` (submods) when the alias certificate carries
+them), signed by the attested key (`pkg/acme/challenges/device-attest-01/possession.go:40-77`,
 checked by `VerifyPossessionCSR` at `possession.go:485`). A `dice` order therefore names
 exactly one `permanent-identifier` and nothing else. The UCCS extension is
 never copied onto the certificate. The request's key must also be the key the device
@@ -338,8 +341,10 @@ signs SHA-256 of them as a DER ECDSA signature, and
 `SignPossessionCSR(signer, claims, nonce)` does all three for a device
 reachable as a `crypto.Signer`, and `DICENonce(keyAuthorization)` is the
 nonce. Each is the `deviceattest01` value itself, as are `ParsePossessionCSR`,
-`PossessionRequest` and the `ErrPossession*` sentinels, so `errors.Is` matches
-across the SDK (`sdk/go/acme/possession.go:29` `AssemblePossessionCSR`, `:32`
+`PossessionRequest` and the four sentinels the SDK exports
+(`ErrPossessionCSRMalformed`, `ErrPossessionSignatureInvalid`,
+`ErrPossessionSigningFailed`, `ErrPossessionMeasurementsShape`), so `errors.Is`
+matches across the SDK (`sdk/go/acme/possession.go:29` `AssemblePossessionCSR`, `:32`
 `BuildPossessionCRI`, `:35` `SignPossessionCSR`, `:38` `DICENonce`, `:41`
 `PossessionRequest`, `:44` `ParsePossessionCSR`, `:47-56` the sentinels).
 
@@ -681,8 +686,10 @@ malformed (`pkg/acme/admin/tenant_service.go:2399-2410`).
 `sdk/go/acme` is the client; its README is
 [`sdk/go/acme/README.md`](../../sdk/go/acme/README.md). `trustedca.NewClient`
 returns one client per ACME resource, so most callers never import the
-per-resource packages. `NewClient` refuses gRPC, because ACME is HTTP with JWS;
-gRPC serves the Admin API only.
+per-resource packages. An `http://` or `https://` address selects REST; any
+other address needs a transport option (`WithREST`, `WithQUIC`, `WithUnix`,
+`WithMCP` or `WithEmbedded`), because the default is gRPC and `NewClient`
+refuses gRPC: ACME is HTTP with JWS, and gRPC serves the Admin API only.
 
 | Package | Purpose | Constructors and main types |
 |---|---|---|
@@ -724,8 +731,10 @@ answered `badNonce`.
 
 ## Pagination
 
-`POST /acme/orders/{id}` returns an orders list with RFC 8555 `Link:
-rel="next"` pagination. No ACME collection is returned unbounded. Admin-plane
+`POST /acme/orders/{id}` answers with the URLs of all orders of the account
+that signed the request, in one `orders` array. It is not paginated: the
+answer carries no `Link: rel="next"` (`OrdersListHandler`,
+`pkg/acme/server/handlers/orders_list.go:27`). Admin-plane
 list pagination is under [Admin API routes](#admin-api-routes).
 
 ## Versioning and deprecation
