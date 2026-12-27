@@ -712,6 +712,5 @@ func TestOrdersListHandlerUnsupportedMethod(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.OrdersListHandler(rr, req)
 
-	// Should return bad request for unsupported method
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
 }

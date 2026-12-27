@@ -133,7 +133,7 @@ func TestChallengeHandler_MethodNotAllowed(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.ChallengeHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusMethodNotAllowed)
 }
 
 func TestChallengeHandler_InvalidChallengeID(t *testing.T) {

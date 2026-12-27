@@ -136,7 +136,7 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
 	if r.Method != http.MethodPost {
-		writeError(w, common.MalformedError("Method not allowed", nil))
+		s.writeProblemWithNonce(w, methodNotAllowed())
 		return
 	}
 
