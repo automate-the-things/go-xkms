@@ -149,12 +149,12 @@ func NewVerifier[P ~string](cfg *VerifierConfig[P]) (*Verifier, error)
 func (v *Verifier) VerifyImage(ctx context.Context, ref string) (*VerificationResult, error)
 ```
 
-`RootStore` is at `:31`, `RevocationSource` at `:41`, `VerifierConfig` at `:46`,
-`NewVerifier` at `:129` and `VerifyImage` at `:184`. `RootStore` is generic
+`RootStore` is at `:32`, `RevocationSource` at `:42`, `VerifierConfig` at `:47`,
+`NewVerifier` at `:131` and `VerifyImage` at `:196`. `RootStore` is generic
 over the purpose type, so a trust-roots store whose purpose is a named string
 type fits without an adapter. In the SDK, `NewImageVerifier` is a generic function
 (`sdk/go/image.go:183`) because a generic function cannot be assigned to a
-`var`. `VerificationResult` (`:114`) carries the digest, the statement, the
+`var`. `VerificationResult` (`:116`) carries the digest, the statement, the
 signing certificate and the verified timestamp, if any.
 
 `(*ca.CA).RevokedAt` (`pkg/ca/ca_extensions.go`) answers for the certificates
@@ -195,9 +195,11 @@ func NewRFC3161Client(tsaURL string, httpClient *http.Client) (*RFC3161Client, e
 func VerifyTimestamp(response, data []byte, roots *x509.CertPool) (*TimestampInfo, error)
 ```
 
-`Timestamper` is at `:109`, `NewRFC3161Client` at `:231` and `VerifyTimestamp`
-at `:313`. The request imprint is SHA-256 with a 64-bit nonce. The response
-must cover the data and echo the nonce (`:248`).
+`Timestamper` is at `:118`, `NewRFC3161Client` at `:286` and `VerifyTimestamp`
+at `:368`. The request imprint is SHA-256 with a 64-bit nonce. The response
+must cover the data and echo the nonce (`:303`). A token whose accuracy is
+negative, or has millis or micros outside 1 to 999, is refused with
+`ErrInvalidTimestamp`.
 
 ### References and attestations
 
@@ -249,27 +251,29 @@ the context is empty. Both run through `types.SimpleVerifier`. The SDK name is `
   tag entry, though both referrers remain.
 - **Verification fails closed.** Every attestation is checked in full; the
   first that passes is returned. When none passes, `ErrNoValidAttestation`
-  joins every failure (`pkg/image/verifier.go:184`). A layer whose timestamp
+  joins every failure (`pkg/image/verifier.go:196`). A layer whose timestamp
   annotation does not decode fails alone: `Attestations` returns it with
   `Attestation.Invalid` naming the layer, and the verifier refuses it and
   goes on to the next (`attestationFromLayer`, `pkg/image/oci.go`). The check order is the
   certificate, its key against `SigningKeys`, the envelope signature, the
   statement subject, the predicate type, the timestamp, the chain at `genTime`,
   or at the current time when no timestamp verifies, and then the revocation of
-  the signing certificate (`pkg/image/verifier.go:241`).
+  the signing certificate (`pkg/image/verifier.go:253`).
 - **A revoked signer signs nothing after its revocation.** `NewVerifier`
-  refuses a configuration with no `Revocations`. An attestation whose signing
+  refuses a configuration with no `Revocations`, or with a nil pointer there. An attestation whose signing
   certificate is revoked is refused with `*SignerRevokedError` unless its
   verified timestamp is from before the revocation. Without a verified
   timestamp nothing proves when it was signed, so it is refused. A `genTime`
   usually has whole seconds, so a timestamp from the second of the revocation
-  is refused too. A source that cannot be read refuses the attestation; it is
+  is refused too. A token that states an accuracy allows a signature as late as
+  `genTime` plus that accuracy, and this latest time is the one that must be
+  before the second of the revocation. A source that cannot be read refuses the attestation; it is
   never taken as "not revoked" (`checkRevocation`,
-  `pkg/image/verifier.go:306`). Only the signing certificate is looked up, not
+  `pkg/image/verifier.go:320`). Only the signing certificate is looked up, not
   the intermediates above it.
 - **The chain annotation grants no trust.** It only supplies intermediates.
   Roots come from `RootStore` alone, fetched on each `VerifyImage`
-  (`pkg/image/verifier.go:163`).
+  (`pkg/image/verifier.go:175`).
 - **Credentials stay with the registry host.** A blob upload redirected to
   another host is sent without credentials, and a non-HTTPS upload location
   is refused (`pkg/image/registry.go:595`, `:641`). Every registry and
@@ -357,7 +361,7 @@ field (`pkg/image/registry.go:39`):
 | `Auth` | No credentials; a Bearer challenge is still followed anonymously |
 
 `NewRFC3161Client` uses a 30 s HTTP timeout when it is given no client
-(`pkg/image/timestamp.go:39`). Manifests are capped at 4 MiB and blobs at
+(`pkg/image/timestamp.go:40`). Manifests are capped at 4 MiB and blobs at
 32 MiB.
 
 ## Persistence

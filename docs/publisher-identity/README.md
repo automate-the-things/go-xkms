@@ -32,7 +32,7 @@ The newOrder profile `publisher` (draft-aaron-acme-profiles) is defined but not 
 An image verifier (`image.NewVerifier`, SDK `NewImageVerifier`) needs a revocation source and refuses to be built without one (`ErrRevocationsRequired`). Once a signing certificate is revoked, every package it signs is refused with `ErrSignerRevoked`, and the refusal (`*image.SignerRevokedError`) carries the revocation time in `RevokedAt`.
 
 - **Only a verified RFC 3161 timestamp from before the revocation** keeps an earlier package valid. A package with no verified timestamp is refused, because nothing proves when it was signed.
-- **The second of the revocation counts as revoked**, because a timestamp usually has whole seconds.
+- **The second of the revocation counts as revoked**, because a timestamp usually has whole seconds. When the timestamp states an accuracy, its time plus that accuracy must be before that second.
 - **A source that cannot be read refuses the package.** It is never taken as "not revoked".
 - **`(*ca.CA).RevokedAt` is such a source** for the certificates that CA issued. It returns the time `Revoke` recorded on any node of the cluster. It looks certificates up by serial and reports one of another CA as not revoked, so the verifier's roots must be that CA's.
 
