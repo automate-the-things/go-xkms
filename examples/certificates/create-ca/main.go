@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -46,9 +47,12 @@ func main() {
 		log.Fatalf("Failed to create storage: %v", err)
 	}
 
-	// Create PKCS#8 backend
+	// Create PKCS#8 backend. The backend refuses to store a key without a
+	// password unless it is told to; this example's keys are for demonstration
+	// only. Give each key a password (KeyAttributes.Password) in production.
 	pkcs8Backend, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage: storage,
+		KeyStorage:         storage,
+		AllowPlaintextKeys: true,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
@@ -183,12 +187,16 @@ func main() {
 		log.Fatalf("Failed to retrieve CA certificate: %v", err)
 	}
 
-	if retrievedCert.Subject.CommonName != caCert.Subject.CommonName {
-		log.Fatal("Retrieved certificate CN doesn't match")
+	if !retrievedCert.Equal(caCert) {
+		log.Fatal("Retrieved certificate is not the one that was stored")
 	}
 
 	if !retrievedCert.IsCA {
 		log.Fatal("Retrieved certificate is not marked as CA")
+	}
+
+	if err := retrievedCert.CheckSignatureFrom(caCert); err != nil {
+		log.Fatalf("Self-signature verification failed: %v", err)
 	}
 
 	fmt.Println("   Certificate details:")
@@ -209,9 +217,9 @@ func main() {
 
 	// Example 8: Display CA fingerprint
 	fmt.Println("8. CA certificate fingerprint:")
-	fmt.Printf("   SHA-256: %x\n", caCert.RawSubjectPublicKeyInfo)
+	fmt.Printf("   SHA-256: %x\n", sha256.Sum256(caCert.Raw))
 
 	fmt.Println("\n✓ Certificate Authority created successfully!")
-	fmt.Printf("\nCA files stored in: %s\n", tmpDir)
-	fmt.Println("\nYou can now use this CA to issue certificates for servers and clients.")
+	fmt.Printf("\nThe CA files were stored in %s, which this example removes when it ends\n", tmpDir)
+	fmt.Println("\nThe issue-cert example uses a CA like this one to issue server and client certificates.")
 }
