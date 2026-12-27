@@ -61,6 +61,11 @@ func contractNames() map[Kind][]string {
 			string(types.WrapRSAOAEPSHA512), string(types.WrapRSAAESKWSHA256),
 			string(types.WrapAESKWP), string(types.WrapAES256KWP), string(types.WrapAESGCM),
 		},
+		KindKeyExchangeGroup: {
+			"X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM1024",
+			string(types.CurveX25519), string(types.CurveP256), string(types.CurveP384),
+			string(types.CurveP521),
+		},
 	}
 }
 
@@ -140,6 +145,14 @@ func TestClasses(t *testing.T) {
 		{KindHash, string(types.HashSHA256), ClassNone},
 		{KindAEAD, string(types.AEADAES256GCM), ClassNone},
 		{KindCurve, string(types.CurveP384), ClassNone},
+		{KindKeyExchangeGroup, "X25519MLKEM768", ClassHybrid},
+		{KindKeyExchangeGroup, "SecP256r1MLKEM768", ClassHybrid},
+		{KindKeyExchangeGroup, "SecP384r1MLKEM1024", ClassHybrid},
+		{KindKeyExchangeGroup, "MLKEM1024", ClassPostQuantum},
+		{KindKeyExchangeGroup, string(types.CurveX25519), ClassClassical},
+		{KindKeyExchangeGroup, string(types.CurveP256), ClassClassical},
+		{KindKeyExchangeGroup, string(types.CurveP384), ClassClassical},
+		{KindKeyExchangeGroup, string(types.CurveP521), ClassClassical},
 	} {
 		got, err := ClassOf(tc.kind, Name(tc.name))
 		if err != nil {
@@ -157,10 +170,12 @@ func TestClasses(t *testing.T) {
 
 func TestFIPS_OutsideModule(t *testing.T) {
 	// §2 and §4: ML-KEM-512 is implemented outside the Go Cryptographic
-	// Module and refuses in FIPS mode itself; nothing else is listed,
-	// because go-xkms keeps no approved list of its own.
+	// Module and refuses in FIPS mode itself, and crypto/tls does not offer
+	// the group X25519 there; nothing else is listed, because go-xkms keeps
+	// no approved list of its own.
 	for _, id := range Identifiers() {
-		want := id.Name == Name(types.QuantumAlgorithmMLKEM512)
+		want := id.Name == Name(types.QuantumAlgorithmMLKEM512) ||
+			(id.Kind == KindKeyExchangeGroup && id.Name == Name(types.CurveX25519))
 		if id.OutsideFIPSModule != want {
 			t.Errorf("%s %q OutsideFIPSModule = %v, want %v", id.Kind, id.Name, id.OutsideFIPSModule, want)
 		}
@@ -182,7 +197,7 @@ func TestFIPS_OutsideModule(t *testing.T) {
 }
 
 func TestKindAndClassStrings(t *testing.T) {
-	for k := KindKeyAlgorithm; k <= KindSuite; k++ {
+	for k := KindKeyAlgorithm; k <= KindKeyExchangeGroup; k++ {
 		if s := k.String(); s == "" || strings.HasPrefix(s, "Kind(") {
 			t.Errorf("Kind(%d).String() = %q", int(k), s)
 		}
