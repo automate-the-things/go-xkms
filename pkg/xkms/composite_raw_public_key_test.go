@@ -36,9 +36,18 @@ import (
 
 // rawPublicKeyBackend behaves as the Vault provider does: the private key
 // never leaves the service, so GenerateKey and GetKey return the parsed public
-// key itself, and only the provider's signer signs.
+// key itself, only the provider's signer signs, and the provider rotates a key
+// itself.
 type rawPublicKeyBackend struct {
 	*backmocks.MockBackend
+}
+
+func (b *rawPublicKeyBackend) Type() types.BackendType { return types.BackendTypeVault }
+
+// RotateKey puts a new key under the name of the old one.
+func (b *rawPublicKeyBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	_, err := b.MockBackend.GenerateKey(ctx, attrs)
+	return err
 }
 
 func (b *rawPublicKeyBackend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
@@ -118,10 +127,12 @@ func TestComposite_ProviderReturnsRawPublicKey(t *testing.T) {
 		// in the provider unless generates is set.
 		run       func(xkms.Backend, context.Context, *types.KeyAttributes) (crypto.PrivateKey, error)
 		generates bool
+		// rotates is set when the key returned must be a new one.
+		rotates bool
 	}{
 		{name: "generate", generates: true},
 		{name: "get", run: xkms.Backend.GetKey},
-		{name: "rotate", run: xkms.Backend.RotateKey},
+		{name: "rotate", run: xkms.Backend.RotateKey, rotates: true},
 	}
 
 	for _, tc := range tests {
@@ -138,10 +149,11 @@ func TestComposite_ProviderReturnsRawPublicKey(t *testing.T) {
 				attrs.StoreType = backend.STORE_SW
 
 				run := op.run
+				var old crypto.PrivateKey
 				if op.generates {
 					run = tc.generate
 				} else {
-					_, err = provider.GenerateKey(ctx, &attrs)
+					old, err = provider.GenerateKey(ctx, &attrs)
 					require.NoError(t, err)
 				}
 				key, err := run(ks, ctx, &attrs)
@@ -152,6 +164,9 @@ func TestComposite_ProviderReturnsRawPublicKey(t *testing.T) {
 				held, err := provider.Signer(ctx, &attrs)
 				require.NoError(t, err)
 				require.Equal(t, held.Public(), opaqueKey.Public(), "the public half is the provider's")
+				if op.rotates {
+					require.NotEqual(t, old, opaqueKey.Public(), "the key is a new one")
+				}
 
 				signed := len(provider.SignerCalls)
 				sig, err := opaqueKey.Sign(rand.Reader, tc.input, tc.hash)
