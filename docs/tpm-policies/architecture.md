@@ -313,8 +313,10 @@ encrypt response.
 - The first write sets `TPMA_NV_WRITTEN`, which changes the index's Name. An
   object is bound to the Name read after that write, and creating an object
   against an unwritten index is refused.
-- Physical-TPM indices come from the owner range `0x01500000–0x015FFFFF` and
-  are allocated per scope. A vTPM uses a fixed index in its own TPM.
+- Every index comes from the owner range `0x01500000–0x015FFFFF`: the service
+  takes the lowest free one on the scope's TPM (`defineIndex`,
+  `pkg/tpm2/policy/scope.go`). A vTPM scope allocates the same way, in its own
+  TPM.
 - **Update of `P`:**
   1. For a branch with a pcr condition, verify the signed CoRIM and predict
      the branch's PCR values from it (see
@@ -433,8 +435,10 @@ system administrator can set it:
 
 ### vTPM mode: swtpm management
 
-`swtpm` (0.7.3, libtpms) is installed on the host and in the CI and
-devcontainer images (`Dockerfile.ci`). The node runs it as a **managed child
+`swtpm` (on libtpms) must be installed on the host. The CI image
+(`Dockerfile.ci`) and the devcontainer image
+(`build/docker/devcontainer/Dockerfile`) install the distribution's package,
+without a pinned version. The node runs it as a **managed child
 process** rather than a sidecar container, because:
 
 - xkmsd already owns the TPM lifecycle, and a process needs no container
