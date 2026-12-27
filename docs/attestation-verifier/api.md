@@ -17,7 +17,7 @@ documented in [`../certificate-authority/api.md`](../certificate-authority/api.m
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth |
 |---|---|---|---|---|---|---|
-| Sign CSR | `POST /api/v1/ca/sign-csr` | `SignCSR` | same as REST | **MISSING — docs/13** | `SignCSR` | `certs:generate` |
+| Sign CSR | `POST /api/v1/ca/sign-csr` | `SignCSR` | same as REST | `xkms.ca.sign-csr` | `SignCSR` | `certs:generate` |
 
 ## The fields this feature reads on that request
 
@@ -67,8 +67,8 @@ Appraiser wired, each returns `ErrNotConfigured`.
 USB returns `ErrNotSupported`. A repository path contains slashes
 (`"org/app"`), so the REST routes take it as the `repository` query
 parameter (`pkg/api/rest/wire/signing_key.go:16`–`:30`). The gRPC methods
-are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1020`–`:1047`. MCP routes them in
-`pkg/api/mcp/server.go:556`–`:561`. The TypeScript SDK serves them as
+are `pkg/api/grpc/proto/xkmsv1/xkms.proto:1102`–`:1131`. MCP routes them in
+`pkg/api/mcp/server.go:563`–`:568`. The TypeScript SDK serves them as
 `client.signingKeys` (`sdk/ts/src/clients/signingKey.ts`).
 
 Fields (JSON): a binding is `repository`, `key_id`, `backend` (omitted when
@@ -131,7 +131,7 @@ which requires an allow-listed application).
 
 ### gRPC and the Unix socket
 
-The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1049-1089`,
+The gRPC RPCs are declared at `pkg/api/grpc/proto/xkmsv1/xkms.proto:1138-1177`,
 each with a `qrdb.v1.permission` option equal to the Auth column above. The
 `Service` serves them at `pkg/api/grpc/service_attestation_appraisal.go:83-197`
 and classifies errors with the shared table below
@@ -198,6 +198,14 @@ entry in `AKIntermediates` is refused with `ErrInvalidAKIntermediate`.
 `AttestKey` — documented in
 [`../key-management/api.md`](../key-management/api.md). This folder does not
 repeat that row.
+
+## Go SDK packages
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/attestation/appraisal` | Appraises evidence in process; links no client transport or server package | `NewAppraiser`, `NewStore`, `NewMeasurementLog`, `NewResults`, `NewDAOResultStore`, `Appraiser`, `AppraisalCheck`, `AppraisalOutcome`, `AppraiseQuoteRequest`, `ContainerEvidence`, `AttestationResult`, `Endorsement`, `EvidenceRefusedError` |
+| `sdk/go/attestation/android` | Android key attestation | `SecurityLevel`, `SecurityLevelSoftware`, `SecurityLevelTrustedEnvironment`, `SecurityLevelStrongBox`, `StatusList`, `ErrNonceMismatch` |
+| `sdk/go/userverify` | One-time local user verification: a challenge is answered once and expires | `NewChallenge`, `Challenge`, `Verify`, `ChallengeLifetime`, `ErrChallengeAnswered`, `ErrChallengeExpired`, `ErrNonceFailed`, `ErrVerificationFailed`, `ErrIncomplete` |
 
 ## Error mapping
 
