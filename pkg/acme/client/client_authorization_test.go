@@ -32,10 +32,6 @@ import (
 	"golang.org/x/crypto/acme"
 )
 
-// =============================================================================
-// Client Operations Tests (client.go) - ListOrders, GetOrder, etc.
-// =============================================================================
-
 func TestClient_DeactivateAuthorization_Client90(t *testing.T) {
 	t.Run("empty authorization URL", func(t *testing.T) {
 		client := &Client{

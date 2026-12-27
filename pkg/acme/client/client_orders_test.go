@@ -81,10 +81,6 @@ func TestFetchOrdersList_ContextCancelled(t *testing.T) {
 	require.Error(t, err)
 }
 
-// =============================================================================
-// Client Operations Tests (client.go) - ListOrders, GetOrder, etc.
-// =============================================================================
-
 func TestClient_ListOrders_Client90(t *testing.T) {
 	// Create a mock server that simulates an ACME server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

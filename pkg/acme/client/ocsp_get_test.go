@@ -37,10 +37,6 @@ import (
 	"golang.org/x/crypto/ocsp"
 )
 
-// =============================================================================
-// OCSP Tests (ocsp.go)
-// =============================================================================
-
 func TestGetOCSPErrors_Coverage90(t *testing.T) {
 	t.Run("nil certificate", func(t *testing.T) {
 		_, err := GetOCSP(context.Background(), nil, nil, "", nil)
@@ -165,10 +161,6 @@ func TestGetOCSP_HTTPMock_Client90(t *testing.T) {
 		}
 	})
 }
-
-// =============================================================================
-// OCSP Tests
-// =============================================================================
 
 func TestCoveragePush_GetOCSP_HTTPError(t *testing.T) {
 	// Create certificate with OCSP server

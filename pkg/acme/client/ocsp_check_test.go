@@ -324,10 +324,6 @@ func TestCheckOCSP_ServerError(t *testing.T) {
 	assert.Equal(t, caerrors.ConnectionFailure, caErr.Type)
 }
 
-// =============================================================================
-// OCSP Tests (ocsp.go)
-// =============================================================================
-
 func TestCheckOCSP_Client90(t *testing.T) {
 	t.Run("nil certificate", func(t *testing.T) {
 		err := CheckOCSP(context.Background(), nil, nil)
@@ -394,10 +390,6 @@ func TestCheckOCSP_UnknownStatus91(t *testing.T) {
 	// Should return error due to invalid OCSP response
 	assert.Error(t, err)
 }
-
-// =============================================================================
-// OCSP Tests
-// =============================================================================
 
 func TestCoveragePush_CheckOCSP_NilCert(t *testing.T) {
 	err := CheckOCSP(context.Background(), nil, nil)

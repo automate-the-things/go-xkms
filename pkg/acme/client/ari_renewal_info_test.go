@@ -171,10 +171,6 @@ func TestGetRenewalInfo_InvalidStartTimeCoverage90(t *testing.T) {
 	}
 }
 
-// =============================================================================
-// ARI Tests (ari.go)
-// =============================================================================
-
 func TestRenewalInfo_ShouldRenewNow_Coverage90(t *testing.T) {
 	t.Run("nil RenewalInfo", func(t *testing.T) {
 		var ri *RenewalInfo

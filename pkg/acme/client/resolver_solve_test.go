@@ -76,10 +76,6 @@ func (m *mockSolverCoverage90) Cleanup(ctx context.Context, domain string, chall
 	return nil
 }
 
-// =============================================================================
-// Resolver Tests (resolver.go)
-// =============================================================================
-
 func TestChallengeResolver_SolveWithCleanup_Coverage90(t *testing.T) {
 	t.Run("returns error when solve fails", func(t *testing.T) {
 		resolver := NewChallengeResolver()

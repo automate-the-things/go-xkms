@@ -87,10 +87,6 @@ func createTestCertificateCoverage90() *x509.Certificate {
 	return cert
 }
 
-// =============================================================================
-// ARI Tests (ari.go)
-// =============================================================================
-
 func TestComputeRenewalTime_Client90(t *testing.T) {
 	t.Run("nil certificate", func(t *testing.T) {
 		result := ComputeRenewalTime(nil, 0.3)
@@ -217,10 +213,6 @@ func TestShouldRenewAt_CertBasedFallback91(t *testing.T) {
 	assert.NoError(t, err)
 	assert.False(t, renewTime.IsZero())
 }
-
-// =============================================================================
-// ARI Function Tests
-// =============================================================================
 
 func TestComputeRenewalTime_Coverage91(t *testing.T) {
 	t.Run("nil certificate", func(t *testing.T) {

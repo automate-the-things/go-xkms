@@ -661,10 +661,6 @@ func TestCheckOCSP_Coverage(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// OCSP Tests (ocsp.go)
-// =============================================================================
-
 func TestOCSPResponse_Methods_Coverage90(t *testing.T) {
 	t.Run("IsGood", func(t *testing.T) {
 		resp := &OCSPResponse{
@@ -807,10 +803,6 @@ func TestHasMustStaple_Coverage91(t *testing.T) {
 		}
 	})
 }
-
-// =============================================================================
-// OCSP Tests
-// =============================================================================
 
 func TestCoveragePush_OCSPResponse_Methods(t *testing.T) {
 	now := time.Now()

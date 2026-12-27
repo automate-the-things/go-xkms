@@ -30,10 +30,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// =============================================================================
-// ARI Tests (ari.go)
-// =============================================================================
-
 func TestParseCertificateID_Coverage90(t *testing.T) {
 	t.Run("empty ID", func(t *testing.T) {
 		_, _, err := ParseCertificateID("")

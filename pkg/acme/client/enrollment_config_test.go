@@ -71,10 +71,6 @@ func TestExpandEnvVars_MultipleVars_Coverage(t *testing.T) {
 	assert.Equal(t, "192.168.1.1:8080", result)
 }
 
-// =============================================================================
-// Enrollment Tests
-// =============================================================================
-
 func TestCoveragePush_EnrollmentConfig_Validate(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)

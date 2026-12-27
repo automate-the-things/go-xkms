@@ -846,10 +846,6 @@ func TestResolverConcurrentAccess(t *testing.T) {
 	}
 }
 
-// =============================================================================
-// Resolver Tests (resolver.go)
-// =============================================================================
-
 func TestChallengeResolver_SetPreferencesWhenClosed_Coverage90(t *testing.T) {
 	resolver := NewChallengeResolver()
 	_ = resolver.Close()
@@ -863,10 +859,6 @@ func TestChallengeResolver_SetPreferencesWhenClosed_Coverage90(t *testing.T) {
 		t.Error("expected empty preferences after setting when closed")
 	}
 }
-
-// =============================================================================
-// Resolver Tests
-// =============================================================================
 
 func TestChallengeResolver_AdditionalCoverage91(t *testing.T) {
 	t.Run("RegisterSolver nil", func(t *testing.T) {
