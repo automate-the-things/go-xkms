@@ -322,11 +322,7 @@ one.
    entry (`go-xkey/cmd/xkey/cmd/xkmsd_client.go:141`-`150`), so the row adds a
    `usb://` scheme that routes `xkey password` commands to
    `sdk/go/transport/usb`. Without that scheme the methods would have no
-   caller, which is the gap #15 reported. USB vault traffic stays out of
-   the product until the go-trusted-platform needs are met (owner item
-   148 (a), ruling 130): nothing here is dev-complete before
-   go-trusted-platform, and this decision is the design that ships after
-   that.
+   caller, which is the gap #15 reported.
 3. **A real vault on the phone, not a gate.** The USB transport proxies to
    the phone's embedded xkmsd (`pkg/api/transport/usb/transport.go:80`).
    That xkmsd runs `pkg/staticpw`'s personal vault unchanged: a random
