@@ -18,7 +18,10 @@ import (
 	"crypto/fips140"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"os"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +30,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
 )
 
 const (
@@ -352,6 +356,149 @@ func TestEnrollRefusesProviderOfAnotherIntegrity(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidReleaseToken)
 	assert.Equal(t, calls, svc.callCount())
 	assert.Equal(t, before, kriHeaders(t, v))
+}
+
+// A new keyslot is a new use of the volume's integrity mode: Enroll and
+// RotateRelease refuse a mode a policy does not allow, or only still opens,
+// before a release is called and write nothing. A mode every policy allows
+// enrolls, rotates and opens.
+func TestIntegrityPolicyLimitsNewKeyslot(t *testing.T) {
+	for _, mode := range append([]string{IntegrityNone}, kriModes()...) {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			svc := newKRService(t)
+			for _, id := range []string{"vol-key-1", "vol-key-2", "vol-key-3"} {
+				svc.addKey(id)
+			}
+			node := newKRNode(t, true)
+			release := svc.releaseFor(node.appraisal)
+			v := kriVolume(t, krProvider(t, svc, node, "vol-key-1"), mode)
+			key, err := UnlockWithRelease(ctx, v, release, node.recipient)
+			require.NoError(t, err)
+			defer key.Destroy()
+			before, calls := kriHeaders(t, v), svc.callCount()
+
+			other := cryptoagility.Name(IntegrityHMACSHA512)
+			if mode == IntegrityHMACSHA512 {
+				other = IntegrityHMACSHA256
+			}
+			allowed := krAllow(cryptoagility.UseLUKS2Integrity, other, cryptoagility.Name(mode))
+			inGrace := krRetired(cryptoagility.UseLUKS2Integrity, other, cryptoagility.Name(mode), time.Now().Add(time.Hour))
+			next := krProvider(t, svc, node, "vol-key-2")
+			for name, policies := range map[string][]*cryptoagility.Policy{
+				"outside the operator's policy": {krAllow(cryptoagility.UseLUKS2Integrity, other)},
+				"outside the tenant's policy":   {allowed, krAllow(cryptoagility.UseLUKS2Integrity, other)},
+				"retired, in its grace period":  {inGrace},
+			} {
+				_, err = Enroll(ctx, v, key, next, krKDF(), policies...)
+				require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, name)
+				assert.Equal(t, calls, svc.callCount(), "Enroll, %s: no release is called", name)
+				assert.Equal(t, before, kriHeaders(t, v), "Enroll, %s: nothing is written", name)
+
+				_, err = RotateRelease(ctx, v, next, krKDF(), policies...)
+				require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm, name)
+				assert.Equal(t, calls, svc.callCount(), "RotateRelease, %s: no release is called", name)
+				assert.Equal(t, before, kriHeaders(t, v), "RotateRelease, %s: nothing is written", name)
+			}
+			old, err := UnlockWithRelease(ctx, v, release, node.recipient, inGrace)
+			require.NoError(t, err, "the old keyslot still opens")
+			old.Destroy()
+
+			_, err = Enroll(ctx, v, key, next, krKDF(), allowed)
+			require.NoError(t, err)
+			_, err = RotateRelease(ctx, v, krProvider(t, svc, node, "vol-key-3"), krKDF(), allowed)
+			require.NoError(t, err)
+			assert.Equal(t, []string{mode, mode}, kriTokenModes(t, v))
+			opened, err := UnlockWithRelease(ctx, v, release, node.recipient, allowed)
+			require.NoError(t, err)
+			opened.Destroy()
+		})
+	}
+}
+
+// One token that records another integrity mode than the header refuses the
+// volume, whatever its place among the tokens and whether or not it could
+// open a keyslot. A token whose mode cannot be read, or that names no key,
+// opens nothing and leaves the volume to the other.
+func TestIntegrityEveryTokenIsCompared(t *testing.T) {
+	mode := func(name string) func(map[string]any) {
+		return func(token map[string]any) { token["integrity"] = name }
+	}
+	tests := []struct {
+		name    string
+		edit    func(token map[string]any)
+		refused bool
+	}{
+		{name: "none", edit: mode(IntegrityNone), refused: true},
+		{name: "another mode", edit: mode(IntegrityHMACSHA512), refused: true},
+		{name: "a mode the build does not know", edit: mode("hmac-sha256"), refused: true},
+		{name: "none and no key", edit: func(token map[string]any) {
+			token["integrity"] = IntegrityNone
+			delete(token, "key_id")
+		}, refused: true},
+		{name: "no mode", edit: func(token map[string]any) { delete(token, "integrity") }},
+		{name: "a mode that is no string", edit: func(token map[string]any) { token["integrity"] = 7 }},
+		{name: "no key", edit: func(token map[string]any) { delete(token, "key_id") }},
+	}
+	ctx := context.Background()
+	svc := newKRService(t)
+	for _, id := range []string{"vol-key-1", "vol-key-2", "vol-key-3"} {
+		svc.addKey(id)
+	}
+	node := newKRNode(t, true)
+	release := svc.releaseFor(node.appraisal)
+	v := kriVolume(t, krProvider(t, svc, node, "vol-key-1"), IntegrityHMACSHA256)
+	key, err := UnlockWithRelease(ctx, v, release, node.recipient)
+	require.NoError(t, err)
+	defer key.Destroy()
+	_, err = Enroll(ctx, v, key, krProvider(t, svc, node, "vol-key-2"), krKDF())
+	require.NoError(t, err)
+	_, tokens, err := releaseTokens(ctx, v)
+	require.NoError(t, err)
+	require.Len(t, tokens, 2)
+	headers := kriHeaders(t, v)
+	image, err := os.ReadFile(v.Path())
+	require.NoError(t, err)
+
+	for _, tt := range tests {
+		for place, rt := range tokens {
+			t.Run(fmt.Sprintf("%s in token %d of 2", tt.name, place+1), func(t *testing.T) {
+				t.Parallel()
+				v := krVolume(t)
+				require.NoError(t, os.WriteFile(v.Path(), image, 0o600))
+				var calls atomic.Int64
+				counted := func(ctx context.Context, req KeyReleaseRequest) (*keyrelease.Release, error) {
+					calls.Add(1)
+					return release(ctx, req)
+				}
+				edited := krEditHeader(t, headers, func(m map[string]any) {
+					all, ok := m["tokens"].(map[string]any)
+					require.True(t, ok)
+					token, ok := all[strconv.Itoa(rt.id)].(map[string]any)
+					require.True(t, ok)
+					tt.edit(token)
+				})
+				kriWriteHeaders(t, v, edited)
+
+				got, err := UnlockWithRelease(ctx, v, counted, node.recipient)
+				if !tt.refused {
+					require.NoError(t, err)
+					assert.Equal(t, int64(1), calls.Load(), "only the readable token calls a release")
+					got.Destroy()
+					return
+				}
+				require.ErrorIs(t, err, ErrInvalidReleaseToken)
+				assert.Nil(t, got)
+				next, err := NewReleaseProvider("vol-key-3", krPolicy, counted, node.recipient)
+				require.NoError(t, err)
+				_, err = RotateRelease(ctx, v, next, krKDF())
+				require.ErrorIs(t, err, ErrInvalidReleaseToken)
+				assert.Zero(t, calls.Load(), "no release is called")
+				assert.Equal(t, edited, kriHeaders(t, v), "nothing is written")
+			})
+		}
+	}
 }
 
 // FIPS 140-3 mode refuses "aead" for a new volume and for one that exists,
