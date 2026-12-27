@@ -1,9 +1,10 @@
 # PKCS#11 Provider Module — CLI
 
-> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-10-10
+> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-12-27
 
-The module itself has **no CLI**: it is a `.so` that other programs load. Its
-entire configuration surface is environment variables
+The module itself has **no CLI**: it is a `.so` that other programs load. It
+reads its configuration from environment variables and, in remote mode, from
+`/etc/xkms/pkcs11.conf`
 ([`engineering.md`](engineering.md) §Configuration).
 
 Two CLIs are adjacent to it.
@@ -81,8 +82,9 @@ token will never do that operation, as opposed to the operation having failed.
 In remote mode a refused `C_Initialize`, and in every mode a refused `C_Login`,
 writes the reason to standard error on a line that contains `pkcs11:`.
 
-A `C_Initialize` failure naming a backend usually means the module was built
-without that backend's build tag, not that the environment is wrong
+A `C_Initialize` failure that says `backend name is empty` means
+`XKMS_PKCS11_DEFAULT_BACKEND` or an entry of `XKMS_PKCS11_PIV_BACKENDS` is
+blank. A backend the server does not serve is refused when a key uses it
 ([`engineering.md`](engineering.md) §Configuration).
 
 ## Parity coverage
@@ -92,5 +94,7 @@ and the parity runner does not drive `.so` consumers. Coverage is
 `cmd/pkcs11-module/*_test.go` — including the two-call idiom suite — plus
 `test/integration/pkcs11`.
 
-**Defect:** the `xkmsctl pkcs11` verbs have no `CommandDefinition` in
-`test/integration/api/commands/commands.go`.
+`xkmsctl pkcs11 probe`, `list-modules` and `list-tokens` have a
+`CommandDefinition` in `test/integration/api/commands/commands_ssh_pkcs11.go`.
+They run on the embedded cell only. `register`, `init-token`, `connect` and
+`disconnect` have none: they change a real token.

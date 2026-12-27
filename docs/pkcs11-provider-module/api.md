@@ -1,6 +1,6 @@
 # PKCS#11 Provider Module — API
 
-> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes for the rest of the repo:
 [`../key-management/api.md`](../key-management/api.md).
@@ -20,7 +20,8 @@ below.
 
 ## The `PKCS11State*` RPCs — remote-mode token state
 
-In remote mode the module keeps token and object state server-side. Seven
+In remote mode with `XKMS_PKCS11_STORAGE_TYPE=remote` the module keeps token and
+object state server-side. Seven
 operations, backed by `pkg/pkcs11state.Store`:
 
 | Capability | REST | gRPC / Unix (`KeystoreService.`) | QUIC (HTTP/3) | MCP | Embedded | Auth |
@@ -54,7 +55,7 @@ Types: `pkg/api/transport/types_pkcs11state.go`.
 present, it must name the authenticated caller's own tenant. The reserved
 `system` tenant and an empty value are the same namespace. A different tenant is
 refused, and so is a `token` containing `/`. The service decides this once
-(`pkg/xkms/servicer_pkcs11state.go:79`), and every transport answers the same
+(`pkg/xkms/servicer_pkcs11state.go:92`), and every transport answers the same
 way:
 
 | Fault | REST / QUIC | gRPC / Unix | Error |
@@ -66,8 +67,8 @@ way:
 | state store failure | 500 | `Internal` | `*pkcs11state.StoreError`; its cause is logged, never returned |
 
 The mapping is `xkms.IsPKCS11StateRequestError`
-(`pkg/xkms/servicer_pkcs11state.go:53`), consulted by
-`pkg/api/rest/pkcs11state_handlers.go:71` and `mapPKCS11StateError`
+(`pkg/xkms/servicer_pkcs11state.go:64`), consulted by
+`pkg/api/rest/pkcs11state_handlers.go:76` and `mapPKCS11StateError`
 (`pkg/api/grpc/service_pkcs11state.go:36`).
 
 **`PKCS11StateCAS` and `PKCS11StatePutIfAbsent` are not conveniences.** Two
