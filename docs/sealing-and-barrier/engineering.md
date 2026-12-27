@@ -57,7 +57,7 @@ func (r *AutodetectResult) Close() error
 ### Cloud KMS strategy composition (`cloud_provision.go`, go-xkms#757)
 
 The ONE function `xkmsd` (`pkg/embeddednode/node_seal_cloud.go`, for the
-node seal) and `xkey` (`go-xkms/xkey`, which has no backend/provider
+node seal) and `xkey` (the go-xkey repository, which has no backend/provider
 registry of its own) both call to turn an already-constructed cloud KMS
 backend into a `CloudKMSStrategy`:
 
@@ -403,7 +403,7 @@ exists, and treats any error as fatal (print, exit 1): `xkmsd`
 (`go-xkey/cmd/xkey/main.go:42`) and `e2eprobe` (`go-xkey/cmd/e2eprobe/main.go:93`).
 
 The PKCS#11 module has no `main`. It hardens the host application once, on
-its first `C_Initialize` (`cmd/pkcs11-module/exports.go:216`,
+its first `C_Initialize` (`cmd/pkcs11-module/exports.go:218`,
 `cmd/pkcs11-module/harden.go:38`), which returns `CKR_GENERAL_ERROR` on
 failure (`harden.go:41`). `C_Initialize` is the call the standard requires
 before any PIN or key reaches the module; a library constructor would run
@@ -550,8 +550,8 @@ nil options.
 ## Configuration
 
 Strategy is chosen at initialization and recorded with the sealed root key. The
-CLI's `--barrier-strategy` defaults to `passphrase`
-(`cmd/xkmsctl/barrier.go:1236`) — note that this is the *CLI's* default for an
+`--barrier-strategy` flag of `xkmsd init` defaults to `passphrase`
+(`cmd/xkmsd/init.go:272`) — this is the *command's* default for an
 interactive init, not an implicit library preference order.
 
 Per-strategy credentials:
@@ -565,7 +565,7 @@ Per-strategy credentials:
 | `shamir` | M-of-N shares |
 | `none` | none — encryption disabled |
 
-A TPM2 sealed object is bound to a named TPM policy (`pkg/tpm2/policy`, [`../tpm-policies/`](../tpm-policies/)) through `SealRequest.TPMPolicy`; the old PCR-selection seal fields were removed because they bound nothing.
+A TPM2 sealed object is bound to a named TPM policy (`pkg/tpm2/policy`, [`../tpm-policies/`](../tpm-policies/)) through `SealRequest.TPMPolicy`.
 
 **PKCS#11 node seal and the pre-barrier store (go-xkms#677).** With
 `barrier.strategy: pkcs11`, `embeddednode.ResolveNodeSeal`
@@ -630,7 +630,7 @@ Tests:
 **TPM2 key directory.** The node-barrier flip's `tpm2` strategy
 (`pkg/server/node_seal.go`'s `resolveNodeSeal`) and the platform store's
 `tpm2` credential strategy (`pkg/server/platform_store.go`) persist their key
-blobs under `<Storage.Path>/tpm2-keys`, resolved by
+blobs under `<datastore.path>/tpm2-keys`, resolved by
 `embeddednode.ResolveTPM2KeyDir` (`Server.resolveTPM2KeyDir` delegates to
 it): those keys must exist before the datastore they
 unseal. The general TPM2 backend (`pkg/server/backend_tpm2.go`), when it opens
@@ -639,8 +639,8 @@ its own TPM, keeps its key blobs as `TPMBlob` entities in the datastore's
 directory is never resolved relative
 to the process's working directory: a caller that constructs `*config.Config`
 programmatically — an embedded/library use of `pkg/server` that never runs
-`config.Config.Validate` — gets a typed `*ErrConfigRequired{Field:
-"storage.path", Backend: "tpm2"}` (wrapped in `*NodeSealError` from
+`config.Config.Validate` — gets a typed `*ErrDatastorePathRequired{Reason:
+"the TPM2 seal key directory"}` (wrapped in `*NodeSealError` from
 `resolveNodeSeal`) instead of a
 cwd-relative `tpm2-keys` directory (go-xkms#609).
 
@@ -662,7 +662,7 @@ used). Before go-xkms#795,
 `NewBackendWithTPM` failed closed with a typed `*ErrInvalidConfig` ("KeyBackend
 is nil") wrapped in `*ErrBackendCreate`, and a deployment enabling both
 settings could never start; that error is now reachable only from a genuinely
-missing or invalid key-storage configuration (e.g. `storage.path` unset),
+missing or invalid key-storage configuration (e.g. `datastore.path` unset),
 checked by `resolveTPM2KeyDir` before either code path touches the shared
 backend.
 
@@ -747,8 +747,8 @@ so this is the one compatibility rule in the repo with no workaround.
 - **Concurrency** — `mock_putifabsent_test.go` covers the CAS init path.
 - **Tenant isolation** — `tenant_volume_isolation_test.go`,
   `tenant_metadata_store_test.go`.
-- **Transport** — `pkg/api/rest/handlers_barrier_shamir.go` and
-  `handlers_seal_test.go`; `pkg/api/grpc/service_barrier_shamir.go`.
+- **Transport** — `pkg/api/rest/handlers_seal_test.go` and
+  `pkg/api/mcp/handlers_seal_test.go`.
 - **M-of-N unseal with hardware-factor holders** —
   `pkg/init/mofn_unseal_hw_factor_test.go` (go-xkms#1355). It sets up a
   2-of-3 Shamir system barrier whose share holders are enrolled through

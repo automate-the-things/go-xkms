@@ -69,11 +69,9 @@ that tenant (`pkg/xkms/servicer_seal.go:157`, `:237`).
   `Unimplemented` on gRPC, Method not found on MCP. Platform-scoped TPM
   sealing is unchanged.
 
-Wire changes: REST, gRPC and MCP now seal and unseal without a `key_id` on a
-key-based backend (they used to fail, because no transport generated the
-default key); an unknown backend is `404` / `NotFound`; a `key_id` of another
-tenant's key is `keystore: key not found` on every transport (MCP used to say
-`key not found: <id>`); an unparseable `key_id` is `invalid key ID: ...`.
+REST, gRPC and MCP seal and unseal without a `key_id` on a
+key-based backend; an unknown backend is `404` / `NotFound`; a `key_id` of another
+tenant's key is `keystore: key not found` on every transport; an unparseable `key_id` is `invalid key ID: ...`.
 Verified by `pkg/api/rest/handlers_certseal_crosstenant_test.go`,
 `pkg/api/grpc/service_certseal_crosstenant_test.go`,
 `pkg/api/mcp/handlers_certseal_crosstenant_test.go`,
