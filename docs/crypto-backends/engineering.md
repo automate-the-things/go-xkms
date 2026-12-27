@@ -60,7 +60,7 @@ It is a sort key for UIs, not an authorization input. `SecurityLevel.String()`
 (`:1607`) and `.Description()` (`:1623`) give the label and one-line
 description; `Capabilities.GetSecurityLevel()` (`:1760`) reads it. Beyond
 PKCS#11 and TPM2, the phone backend declares High
-(`pkg/backend/phone/backend.go:204`) and Vault declares Medium alongside the
+(`pkg/backend/phone/backend.go:241`) and Vault declares Medium alongside the
 cloud KMS backends (`pkg/backend/vault/vault.go:175`).
 
 ### Registration
@@ -139,11 +139,36 @@ key encryption; cloud KMS → envelope encryption; PKCS#8 → HKDF + AES-GCM.
 | azurekv | `azurekv` | provider HSM | **no** | provider | envelope | supports `Import`, deliberately not `Export` |
 | vault | `vault` | no | policy | no | transit | HashiCorp Vault transit engine |
 | frost | `frost` | n/a | n/a | no | — | threshold signing; see `../frost-threshold/` |
-| phone | — | **yes** (TEE/StrongBox) | no | yes | — | xkey-android as HSM; see `go-xkey/docs/phone-hsm/` |
+| phone | — | **yes** (TEE/StrongBox) | no | yes | — | xkey-android as HSM; RSA, ECDSA, Ed25519 and, where the phone has it, ML-DSA-44/65/87, see [below](#ml-dsa-keys-on-the-phone); see `go-xkey/docs/phone-hsm/` |
 
 Never assume a capability from this table at a call site — read
 `Capabilities` from the backend, because a deployment's token or provider policy
 can be stricter than the backend's ceiling.
+
+### ML-DSA keys on the phone
+
+The phone backend makes, lists and uses ML-DSA-44, ML-DSA-65 and ML-DSA-87
+signing keys. `KeyAttributes.AttestLevel` says where a key is held:
+
+- `GenerateKey` asks the phone for a hardware-held key, unless the attributes
+  carry `AttestLevel` `software`. When the phone cannot make the key in
+  hardware the call fails with `phone.ErrHardwareBackingUnavailable`; the
+  backend does not ask for a software key in its place. An answer that does not
+  report the backing asked for, or carries another key type or parameter set,
+  is an error.
+- `Backend.HardwareMLDSA` reads which of the three sets the phone makes in
+  hardware. A phone may name an algorithm or give its COSE number (-48, -49,
+  -50).
+- `ListKeys` sets `AttestLevel` from the security level the phone reports.
+- `GetKey` and `Signer` refuse an ML-DSA key that is in neither the TEE nor
+  StrongBox, unless its attributes say `software`.
+
+`Capabilities.HardwareBacked` describes the backend, not each of its keys: read
+`AttestLevel` for a key made in software on request. A phone's ML-DSA key is
+judged by the crypto policy like any other ML-DSA key.
+
+The service's own `GenerateKey` names no ML-DSA algorithm, so these keys are
+made through the backend; the service then signs and verifies with them.
 
 ### `Exportable`/`Sensitive` round-tripping (go-xkms#932)
 
