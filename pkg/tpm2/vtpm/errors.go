@@ -124,6 +124,11 @@ var (
 	// errNotDirectory refuses a named instance's state directory that is not
 	// a directory (a link put in its place).
 	errNotDirectory = errors.New("not a directory")
+
+	// errProcessNotEnded is the cause of a stop or a start that found a
+	// vTPM's process not known to have ended: it may still run, or its exit
+	// is not recorded yet. The Manager keeps the ID until it has ended.
+	errProcessNotEnded = errors.New("the vTPM's process is not known to have ended")
 )
 
 // BinaryError reports that Config.Binary could not be resolved to a regular,

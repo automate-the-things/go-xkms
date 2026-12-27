@@ -36,13 +36,27 @@ import (
 
 // bootStage is one event of a test boot: the stage it is, the layer the
 // stage table puts it in, the register it extends and the byte its digest
-// repeats. text is the text the event carries, when it is not the default.
+// repeats. text is the text the event carries, when it is not the default,
+// and eventType its event type, when it is not. bound makes the event's
+// digest the digest of its text, as firmware measures a variable.
 type bootStage struct {
-	name  string
-	layer uint64
-	pcr   uint32
-	fill  byte
-	text  string
+	name      string
+	layer     uint64
+	pcr       uint32
+	fill      byte
+	text      string
+	eventType uint32
+	bound     bool
+}
+
+// digest is the digest of hash the stage's event carries.
+func (s bootStage) digest(hash crypto.Hash) []byte {
+	if !s.bound {
+		return stageDigest(hash, s.fill)
+	}
+	h := hash.New()
+	h.Write([]byte(s.text))
+	return h.Sum(nil)
 }
 
 // genuineBoot is the boot the stage tables describe, in the order the
@@ -64,7 +78,7 @@ func stageDigest(hash crypto.Hash, fill byte) []byte {
 func bootLog(hash crypto.Hash, stages []bootStage) ([]byte, map[uint32][]byte) {
 	events := make([]appraisaltest.LogEvent, len(stages))
 	for i, stage := range stages {
-		events[i] = appraisaltest.LogEvent{PCR: stage.pcr, Digest: stageDigest(hash, stage.fill), Data: []byte(stage.text)}
+		events[i] = appraisaltest.LogEvent{PCR: stage.pcr, Digest: stage.digest(hash), Data: []byte(stage.text), Type: stage.eventType}
 	}
 	return appraisaltest.BootEventLogBank(hash, events)
 }
@@ -78,7 +92,7 @@ func stageEntries(banks []crypto.Hash, stages []bootStage) []appraisaltest.Stage
 		pcr := stage.pcr
 		digests := map[crypto.Hash][]byte{}
 		for _, hash := range banks {
-			digests[hash] = stageDigest(hash, stage.fill)
+			digests[hash] = stage.digest(hash)
 		}
 		entries[i] = appraisaltest.StageEntry{Stage: stage.name, Layer: stage.layer, PCR: &pcr, Ordinal: ordinals[pcr], Digests: digests}
 		ordinals[pcr]++
@@ -386,7 +400,7 @@ func TestComponents_EntryItCannotPlaceIsNotSkipped(t *testing.T) {
 func TestComponents_StoredTableWithMalformedDigestInAnotherBank(t *testing.T) {
 	whole := variableData(10, []byte{1})
 	sum := sha256.Sum256(whole)
-	replay := func() *bootReplay { return variableReplay(evEFIVariableDriverConfig, sum[:], whole) }
+	replay := func() *bootReplay { return variableReplay(7, evEFIVariableDriverConfig, sum[:], whole) }
 	valid := []refvalue.ReferenceValue{stageEntry("secure-boot", 7, 0, sum[:])}
 	if got := judgeComponents(&refvalue.Manifest{ReferenceValues: valid}, crypto.SHA256, replay()); got.Outcome != AppraisalPass {
 		t.Fatalf("judgeComponents of the well-formed table = %+v, want pass", got)
@@ -487,7 +501,7 @@ func u32(v uint32) *uint32 { return &v }
 func measuredStage(hash crypto.Hash, stage bootStage, position uint32) StageClaim {
 	return StageClaim{
 		Stage: stage.name, Class: StageMeasured, Register: u32(stage.pcr), Position: u32(position),
-		Algorithm: stageAlgorithm(hash), Digest: stageDigest(hash, stage.fill),
+		Algorithm: stageAlgorithm(hash), Digest: stage.digest(hash),
 	}
 }
 
@@ -663,6 +677,85 @@ func TestStages_TextOfTheEventIsIgnored(t *testing.T) {
 		assertStages(t, "firmware", result.FirmwareStages, append(want,
 			StageClaim{Class: StageUnlisted, Register: u32(7), Position: u32(1), Algorithm: "sha256", Digest: stageDigest(crypto.SHA256, impostor.fill)}))
 	})
+}
+
+// The quote and the replay do not prove an event's type: a stage is placed
+// by its register and position alone, so relabelling an event changes no
+// stage claim. A type the event cannot carry (a variable type on data that
+// is no variable, or EV_NO_ACTION on an extended event) is refused with no
+// claim at all, never with the event's claim changed or moved.
+func TestStages_EventTypeIsNeverRead(t *testing.T) {
+	const (
+		evSeparator       uint32 = 0x00000004
+		evSCRTMVersion    uint32 = 0x00000008
+		evIPL             uint32 = 0x0000000D
+		evBootApplication uint32 = 0x80000003
+		evBootDriver      uint32 = 0x80000004
+		evFirmwareBlob    uint32 = 0x80000008
+		evUnknown         uint32 = 0x12345678
+	)
+	both := []crypto.Hash{crypto.SHA256, crypto.SHA384}
+	plainTypes := []uint32{evSeparator, evSCRTMVersion, evIPL, evBootApplication, evBootDriver, evFirmwareBlob, evUnknown}
+	variableTypes := []uint32{evEFIVariableDriverConfig, evEFIVariableBoot, evEFIVariableBoot2, evEFIVariableAuthority}
+
+	// The Secure Boot policy is a variable whose digest covers its data, and
+	// the last event of PCR 4 is one the stage table does not name.
+	boot := append([]bootStage{}, genuineBoot...)
+	const variable = 2
+	boot[variable].text, boot[variable].bound = string(globalVariableData("SecureBoot", []byte{1})), true
+	listed := boot
+	boot = append(append([]bootStage{}, boot...), bootStage{pcr: 4, fill: 0x44})
+
+	w := newHostWorld(t)
+	w.putStageTableOf(t, "stages", both, boot, stageEntries(both, listed))
+	relabelled := func(i int, eventType uint32) []bootStage {
+		out := append([]bootStage{}, boot...)
+		out[i].eventType = eventType
+		return out
+	}
+
+	for _, hash := range both {
+		t.Run(hash.String(), func(t *testing.T) {
+			firmware := StageList{measuredStage(hash, boot[0], 0), measuredStage(hash, boot[1], 1), measuredStage(hash, boot[variable], 0)}
+			unlisted := measuredStage(hash, boot[4], 1)
+			unlisted.Class = StageUnlisted
+			bootLayer := StageList{measuredStage(hash, boot[3], 0), unlisted}
+
+			for i := range boot {
+				types := plainTypes
+				if i == variable {
+					types = append(append([]uint32{}, plainTypes...), variableTypes...)
+				}
+				for _, eventType := range types {
+					result := w.appraiseBoot(t, hash, relabelled(i, eventType), "stages")
+					assertUnaffirmedBoot(t, result, "PCR 4 event 1 is unlisted")
+					assertStages(t, "firmware", result.FirmwareStages, firmware)
+					assertStages(t, "boot", result.BootStages, bootLayer)
+				}
+			}
+			for i := range boot {
+				if i == variable {
+					continue
+				}
+				for _, eventType := range variableTypes {
+					result := w.appraiseBoot(t, hash, relabelled(i, eventType), "stages")
+					assertStageRefused(t, result, "does not parse")
+					if result.FirmwareStages != nil || result.BootStages != nil {
+						t.Fatalf("event %d as type %#x made stage claims: %+v %+v", i, eventType, result.FirmwareStages, result.BootStages)
+					}
+				}
+			}
+			for i := range boot {
+				result := w.appraiseBoot(t, hash, relabelled(i, evidence.EventNoAction), "stages")
+				if check := checkOf(t, result, AppraisalCheckEventLog); result.Verified || check.Outcome != AppraisalForged {
+					t.Fatalf("event %d as EV_NO_ACTION: event log = %+v, want forged", i, check)
+				}
+				if result.FirmwareStages != nil || result.BootStages != nil {
+					t.Fatalf("event %d as EV_NO_ACTION made stage claims: %+v %+v", i, result.FirmwareStages, result.BootStages)
+				}
+			}
+		})
+	}
 }
 
 // A register the quote lacks leaves the final values absent, but a register
@@ -892,7 +985,7 @@ func TestComponents_MalformedVariableEventMakesNoClaim(t *testing.T) {
 	digest := sum[:]
 	components := []refvalue.Component{{PCR: 7, Ordinal: 0, Digest: digest, Stage: "secure-boot"}}
 	replayOf := func(data []byte) *bootReplay {
-		return variableReplay(evEFIVariableDriverConfig, digest, data)
+		return variableReplay(7, evEFIVariableDriverConfig, digest, data)
 	}
 	if got := compareComponents(components, replayOf(whole)); got.Outcome != AppraisalPass {
 		t.Fatalf("compareComponents of a well-formed variable = %+v, want pass", got)
@@ -913,12 +1006,12 @@ func TestComponents_MalformedVariableEventMakesNoClaim(t *testing.T) {
 }
 
 // variableReplay is a replay of one EFI variable event of eventType on
-// PCR 7, recorded with digest.
-func variableReplay(eventType uint32, digest, data []byte) *bootReplay {
+// register pcr, recorded with digest.
+func variableReplay(pcr int, eventType uint32, digest, data []byte) *bootReplay {
 	log := &evidence.EventLog{Events: []evidence.Event{{
-		PCR: 7, Type: eventType, Digests: map[tpm2.TPMAlgID][]byte{tpm2.TPMAlgSHA256: digest}, Data: data,
+		PCR: pcr, Type: eventType, Digests: map[tpm2.TPMAlgID][]byte{tpm2.TPMAlgSHA256: digest}, Data: data,
 	}}}
-	return &bootReplay{log: log, bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{7: {}}}
+	return &bootReplay{log: log, bank: tpm2.TPMAlgSHA256, registers: map[int][]byte{pcr: {}}}
 }
 
 // A well-formed variable event whose data its recorded digest does not
@@ -947,7 +1040,7 @@ func TestComponents_VariableDataMustMatchItsDigest(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			components := []refvalue.Component{{PCR: 7, Ordinal: 0, Digest: tc.digest, Stage: "secure-boot"}}
-			got := compareComponents(components, variableReplay(tc.eventType, tc.digest, whole))
+			got := compareComponents(components, variableReplay(7, tc.eventType, tc.digest, whole))
 			if tc.pass {
 				if got.Outcome != AppraisalPass {
 					t.Fatalf("compareComponents = %+v, want pass", got)
@@ -976,40 +1069,46 @@ func globalVariableData(name string, data []byte) []byte {
 // from the variable, never from the event type the caller submitted: the
 // replay authenticates the digest, not the type. A variable sent as another
 // type is still bound to its digest, and only BootOrder or Boot#### of the
-// EFI global variable GUID may bind its data alone, whatever its type.
+// EFI global variable GUID, in PCR 1, may bind its data alone, whatever its
+// type.
 func TestComponents_VariableCheckKeysOnTheVariable(t *testing.T) {
 	const evIPL uint32 = 0x0000000D
 	payload := []byte{1, 2, 3}
 	dataSum := sha256.Sum256(payload)
 	plain := variableData(10, payload)
 	plainSum := sha256.Sum256(plain)
+	optionSum := sha256.Sum256(globalVariableData("Boot0001", payload))
 	other := sha256.Sum256(variableData(10, []byte{9}))
 	for name, tc := range map[string]struct {
+		pcr       int
 		eventType uint32
 		data      []byte
 		digest    []byte
 		pass      bool
 	}{
-		"RelabelledVariableBound":       {evIPL, plain, plainSum[:], true},
-		"RelabelledVariableUnbound":     {evIPL, plain, other[:], false},
-		"RelabelledVariableDataOnly":    {evIPL, plain, dataSum[:], false},
-		"BootOptionDataOnly":            {evEFIVariableBoot, globalVariableData("Boot0001", payload), dataSum[:], true},
-		"BootOrderDataOnly":             {evEFIVariableBoot, globalVariableData("BootOrder", payload), dataSum[:], true},
-		"RelabelledBootOptionDataOnly":  {evIPL, globalVariableData("Boot000A", payload), dataSum[:], true},
-		"BootTypeOtherVariableDataOnly": {evEFIVariableBoot, globalVariableData("SecureBoot", payload), dataSum[:], false},
-		"BootNameOtherGUIDDataOnly":     {evEFIVariableBoot, variableData(8, payload), dataSum[:], false},
-		"LowerCaseBootOptionDataOnly":   {evEFIVariableBoot, globalVariableData("Boot000a", payload), dataSum[:], false},
+		"RelabelledVariableBound":       {1, evIPL, plain, plainSum[:], true},
+		"RelabelledVariableUnbound":     {1, evIPL, plain, other[:], false},
+		"RelabelledVariableDataOnly":    {1, evIPL, plain, dataSum[:], false},
+		"BootOptionDataOnly":            {1, evEFIVariableBoot, globalVariableData("Boot0001", payload), dataSum[:], true},
+		"BootOrderDataOnly":             {1, evEFIVariableBoot, globalVariableData("BootOrder", payload), dataSum[:], true},
+		"RelabelledBootOptionDataOnly":  {1, evIPL, globalVariableData("Boot000A", payload), dataSum[:], true},
+		"BootTypeOtherVariableDataOnly": {1, evEFIVariableBoot, globalVariableData("SecureBoot", payload), dataSum[:], false},
+		"BootNameOtherGUIDDataOnly":     {1, evEFIVariableBoot, variableData(8, payload), dataSum[:], false},
+		"LowerCaseBootOptionDataOnly":   {1, evEFIVariableBoot, globalVariableData("Boot000a", payload), dataSum[:], false},
+		"BootOptionDataOnlyInPCR7":      {7, evEFIVariableBoot, globalVariableData("Boot0001", payload), dataSum[:], false},
+		"BootOptionWholeInPCR7":         {7, evEFIVariableBoot, globalVariableData("Boot0001", payload), optionSum[:], true},
+		"BootOrderDataOnlyInPCR5":       {5, evEFIVariableBoot, globalVariableData("BootOrder", payload), dataSum[:], false},
 	} {
 		t.Run(name, func(t *testing.T) {
-			components := []refvalue.Component{{PCR: 7, Ordinal: 0, Digest: tc.digest, Stage: "secure-boot"}}
-			got := compareComponents(components, variableReplay(tc.eventType, tc.digest, tc.data))
+			components := []refvalue.Component{{PCR: tc.pcr, Ordinal: 0, Digest: tc.digest, Stage: "secure-boot"}}
+			got := compareComponents(components, variableReplay(tc.pcr, tc.eventType, tc.digest, tc.data))
 			if tc.pass {
 				if got.Outcome != AppraisalPass {
 					t.Fatalf("compareComponents = %+v, want pass", got)
 				}
 				return
 			}
-			if got.Outcome != AppraisalForged || !strings.Contains(got.Reason, "PCR 7 event 0 does not match its recorded digest") {
+			if got.Outcome != AppraisalForged || !strings.Contains(got.Reason, "PCR "+strconv.Itoa(tc.pcr)+" event 0 does not match its recorded digest") {
 				t.Fatalf("compareComponents = %+v, want forged naming the variable event", got)
 			}
 		})
