@@ -335,6 +335,9 @@ func selects(sel, attrs *types.KeyAttributes) bool {
 	if sel.SymmetricAlgorithm != "" && attrs.SymmetricAlgorithm != "" && attrs.SymmetricAlgorithm != sel.SymmetricAlgorithm {
 		return false
 	}
+	if !selectsParameterSet(sel, attrs) {
+		return false
+	}
 	// A key the listing reports as the other family is never selected: a
 	// symmetric selector refuses an asymmetric key of the same name, and an
 	// asymmetric selector a symmetric one.
@@ -345,6 +348,28 @@ func selects(sel, attrs *types.KeyAttributes) bool {
 		return false
 	}
 	return true
+}
+
+// selectsParameterSet reports whether the parameter set attrs lists, if any,
+// is one sel names. A backend may list a quantum key by its set alone, with
+// no KeyAlgorithm: a selector of another set or of an algorithm that is not
+// a quantum one does not select it, one that names no algorithm does.
+func selectsParameterSet(sel, attrs *types.KeyAttributes) bool {
+	listed := attrs.QuantumAttributes
+	if listed == nil || listed.Algorithm == "" {
+		return true
+	}
+	if named := sel.QuantumAttributes; named != nil && named.Algorithm != "" {
+		return named.Algorithm == listed.Algorithm
+	}
+	switch sel.KeyAlgorithm {
+	case x509.UnknownPublicKeyAlgorithm:
+		return sel.SymmetricAlgorithm == ""
+	case x509.MLDSA:
+		return true
+	}
+	// A listing that also names the classical algorithm was compared by it.
+	return attrs.KeyAlgorithm != x509.UnknownPublicKeyAlgorithm
 }
 
 // FindKeyAttributes returns the attributes of a backend key of keyID in b,
