@@ -64,7 +64,7 @@ The sidebar (titled "Trusted CA") has these entries:
 | CA Manager | Root CA status, each tenant's CA status, create tenant intermediate CAs |
 | Orders | Order list, filter by status and account ID; open one for order detail |
 | Tenants | Tenant list, filtered by status (`active`, `suspended`, `disabled`) when you select one; create a tenant; open tenant detail |
-| Audit Log | Paginated audit list with filters |
+| Audit Log | Made for a paginated audit list with filters; neither host serves its data today, so it shows an error |
 | Connection | Read-only: the API base URL. The "Connected" text is fixed and the Test Connection button does nothing |
 | Settings | Theme: Light, Dark or System |
 
@@ -200,7 +200,8 @@ Both apps keep the chosen theme in browser local storage (key
 | Blank desktop window | The embedded client bundle is missing or stale | Rebuild the SPAs (`npm run build:client`), then the binary |
 | 404 at `/admin-ui` on `xkmsd` | Wrong path or a stale build | The path is `/admin-ui/`; rebuild with `npm run build:admin` and `make build-servers` |
 | 403 `gui/guard: forbidden origin` from `trusted-acme-client serve` | The request's `Origin` host differs from `Host` | Open the app from the same host name and port the server answers on |
-| Audit Log or "set default intermediate" fails in the desktop admin app | The desktop admin router serves neither `/admin/audit` nor `.../default-intermediate-ca` | Use the `/admin-ui` host on `xkmsd` for these |
+| Audit Log fails | The desktop admin router does not serve `/admin/audit` (404). `xkmsd` has the route but configures no audit source for it (501) | Neither host shows this list today |
+| "Set default intermediate" fails in the desktop admin app | The desktop admin router does not serve `.../default-intermediate-ca` | Use the `/admin-ui` host on `xkmsd` |
 | Device Enroll or Device Attest fails with `missing required field: name` | The views send TPM fields, the API expects a device `name` | Use `trusted-acme-client device enroll <name>` / `device attest <name>`, or call the API with `{"name": ...}` (see [api.md](api.md#client-api)) |
 | Theme toggle has no visible effect | Dark styles follow the OS setting | Change the OS colour scheme; see [engineering.md](engineering.md#theming) |
 

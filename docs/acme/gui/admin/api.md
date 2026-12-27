@@ -20,7 +20,8 @@ route is not an ACME admin API route.
 Two calls of that client are not served, because the SDK (`trustedca.Client`) has no
 operation for them: `GET /admin/audit` (Audit Log view) and
 `PUT /api/v1/tenants/{id}/default-intermediate-ca`. On the desktop they answer
-404; xkmsd serves both. The shared `setup.ts` and `barrier.ts` clients call
+404. xkmsd serves the second; it has the audit route, but configures no audit
+source for it, so the route answers 501. The shared `setup.ts` and `barrier.ts` clients call
 `/admin/setup/*`, `/admin/barrier/*` and `/admin/algorithms`. This router
 serves none of them, and xkmsd serves only `/admin/algorithms`.
 
@@ -164,7 +165,9 @@ The `guard` middleware (`pkg/acme/gui/guard/guard.go:101`) works as follows:
 
 - It rejects a request whose `Origin` host differs from the request `Host`.
 - In the in-process (Wails) transport it answers with `Access-Control-Allow-Origin: *`.
-- It answers `OPTIONS` with 204.
+- It answers `OPTIONS` with 204 on a route that accepts the method. This router
+  registers no `OPTIONS` route, so an `OPTIONS` request does not reach the guard
+  and gets no 204.
 - It allows methods `GET, POST, PUT, DELETE, OPTIONS` and headers
   `Content-Type, Authorization` (`guard.go:42`, `:45`).
 

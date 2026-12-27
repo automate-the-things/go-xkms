@@ -16,7 +16,7 @@ Code: `pkg/attestation/peergate`; wiring in `pkg/server/peer_gate.go` and
 | Value | Effect |
 |---|---|
 | `off` (default, also when empty) | No gate |
-| `optional` | A caller that never submitted evidence is admitted; a caller whose evidence fails is refused |
+| `optional` | The gate checks the caller's current evidence record. A caller with no record is admitted; a caller whose record does not pass is refused. Use `required` to enforce proof |
 | `required` | Every caller needs evidence that passes |
 
 Any other value is a `*ModeError`. The gate works only with `datastore.mode`

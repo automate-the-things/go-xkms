@@ -34,11 +34,18 @@ A healthy TPM, a simulator standing in for one, and a TPM sitting in lockout all
 behave identically until an operation fails.
 
 ```
-xkmsctl backends info tpm2 -o json  # configured? HardwareBacked? Attestation?
+xkmsctl backends info tpm2 -o json  # configured? hardware backed?
 xkmsctl pin lockout -o json         # in dictionary-attack lockout?
 ```
 
-and, in the server's startup log, which device or simulator it actually opened.
+`backends info` does not show whether the backend can attest. Read
+`Attestation` in the `capabilities` block of the REST answer:
+
+```
+curl -H "Authorization: Bearer $TOKEN" https://xkms.example.com/api/v1/backends/tpm2
+```
+
+The third is in the server's startup log: which device or simulator it actually opened.
 
 ## Sealing: choosing what to bind to
 

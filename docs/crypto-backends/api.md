@@ -29,9 +29,9 @@ the first `Seal` creates that key (`pkg/xkms/servicer_keymgmt.go:962`).
 
 ## Response schema
 
-REST, QUIC and MCP answer with the backend's own `types.Capabilities`
-(`pkg/types/types.go:1664`) as the `capabilities` block — the same struct the
-server uses internally:
+REST, QUIC and the MCP tool `xkms.listBackends` answer with the backend's own
+`types.Capabilities` (`pkg/types/types.go:1664`) as the `capabilities` block —
+the same struct the server uses internally:
 
 ```
 Keys, HardwareBacked, Signing, Decryption, KeyRotation, SymmetricEncryption,
@@ -39,10 +39,15 @@ Sealing, Import, Export, KeyAgreement, ECIES, Attestation, QuantumSigning,
 KeyEncapsulation, SecurityLevel, KeyAlgorithms
 ```
 
+The MCP tool `xkms.getBackend` answers with `transport.BackendCapabilities`
+(`pkg/xkms/servicer_backend.go:85`): the same block without `SecurityLevel` and
+`KeyAlgorithms`.
+
 gRPC and the Unix socket carry less: `GetBackendInfo` returns the name, type,
 description, `hardware_backed`, `supports_signing`, `supports_decryption` and
 `supports_rotation` (`pkg/api/grpc/service.go:341-369`). Use REST or MCP to
-read the other capabilities.
+read the other capabilities; for `SecurityLevel` and `KeyAlgorithms`, use REST
+or `xkms.listBackends`.
 
 The Go client decodes every answer into `transport.BackendInfo`, whose
 capability block is `transport.BackendCapabilities`

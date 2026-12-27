@@ -65,8 +65,10 @@ xkmsctl key generate web-tls --key-algorithm ecdsa --curve P-384 --backend tpm2
 ### `key list` / `key get <key-id>` / `key delete <key-id>`
 
 `get` and `delete` take `--key-type` (default `tls`). `delete` schedules the
-deletion: the key can no longer be used, and its material is destroyed when
-the default window of 30 days ends. There is no verb to cancel a deletion; use
+deletion: the key can no longer be used, and its material can be destroyed once
+the default window of 30 days has ended. The server purges due keys once an
+hour; a key with deletion protection, or one whose purge fails, keeps its
+material until a later run succeeds. There is no verb to cancel a deletion; use
 the API ([`../key-policy-and-crypto/engineering.md`](../key-policy-and-crypto/engineering.md#scheduled-deletion)).
 
 ```

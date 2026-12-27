@@ -56,9 +56,15 @@ An authenticator PIN is read from `--pin-stdin`, then `XKMS_FIDO2_PIN`, then
 `--pin`. Prefer `--pin-stdin`: `--pin` is visible in the process list.
 
 ```
-export XKMS_TOKEN=$(printf '%s' "$PIN" | xkmsctl user login admin@example.com --pin-stdin)
-xkmsctl user bind-cert alice --cert-file alice.pem
+TOKEN=$(printf '%s' "$PIN" | xkmsctl --server https://kms.example.com:8443 -o json \
+  user login admin@example.com --pin-stdin | jq -r .token)
+xkmsctl --server https://kms.example.com:8443 --token "$TOKEN" \
+  user bind-cert alice --cert-file alice.pem
 ```
+
+The text output of `user login` holds more than the token, so take it from the
+JSON output. `xkmsctl` reads the token from `--token` only, not from an
+environment variable.
 
 ## No role-reassignment verb
 
