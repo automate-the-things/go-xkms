@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"errors"
+	"reflect"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
@@ -55,10 +56,11 @@ type VerifierConfig[P ~string] struct {
 
 	// Revocations reports the revocation of a signing certificate that
 	// chains to Roots, so it must know the revocations of every CA under
-	// them. It is required. Once a certificate is revoked, only an
-	// attestation whose verified timestamp is from before the revocation
-	// still verifies: without TimestampRoots there is no such timestamp, and
-	// every attestation of the certificate is refused with ErrSignerRevoked.
+	// them. It is required, and a nil pointer in it counts as none. Once a
+	// certificate is revoked, only an attestation whose verified timestamp,
+	// its accuracy included, is from before the revocation still verifies:
+	// without TimestampRoots there is no such timestamp, and every
+	// attestation of the certificate is refused with ErrSignerRevoked.
 	Revocations RevocationSource
 
 	// PredicateType, when set, is the predicate type an attestation must
@@ -143,7 +145,7 @@ func NewVerifier[P ~string](cfg *VerifierConfig[P]) (*Verifier, error) {
 	if err := validatePolicies(policies...); err != nil {
 		return nil, err
 	}
-	if cfg.Revocations == nil {
+	if isNilSource(cfg.Revocations) {
 		return nil, ErrRevocationsRequired
 	}
 	store, purpose := cfg.Roots, cfg.Purpose
@@ -157,6 +159,16 @@ func NewVerifier[P ~string](cfg *VerifierConfig[P]) (*Verifier, error) {
 		signingKeys:      cfg.SigningKeys,
 		policies:         policies,
 	}, nil
+}
+
+// isNilSource reports whether source is nil or holds a nil pointer, such as
+// a (*ca.CA)(nil), which compares unequal to nil and panics when asked.
+func isNilSource(source RevocationSource) bool {
+	if source == nil {
+		return true
+	}
+	value := reflect.ValueOf(source)
+	return value.Kind() == reflect.Pointer && value.IsNil()
 }
 
 // rootPool returns the roots store holds for purpose.
@@ -302,13 +314,15 @@ func (v *Verifier) verifyAttestation(ctx context.Context, attestation *Attestati
 //
 // An RFC 3161 genTime usually has whole seconds, truncated from the time of
 // signing, so a timestamp from the second of the revocation is refused: it
-// does not tell which of the two came first.
+// does not tell which of the two came first. A token that states an accuracy
+// allows a signature as late as genTime plus that accuracy, so that latest
+// time is the one compared.
 func (v *Verifier) checkRevocation(ctx context.Context, certificate *x509.Certificate, timestamp *TimestampInfo) error {
 	revokedAt, revoked, err := v.revocations.RevokedAt(ctx, certificate)
 	if err != nil {
 		return &errs.Wrapped{Msg: "image: reading the revocation of signing certificate " + certificate.Subject.String(), Err: err}
 	}
-	if !revoked || (timestamp != nil && timestamp.Time.Before(revokedAt.Truncate(time.Second))) {
+	if !revoked || (timestamp != nil && timestamp.before(revokedAt.Truncate(time.Second))) {
 		return nil
 	}
 	return &SignerRevokedError{RevokedAt: revokedAt, Subject: certificate.Subject.String()}

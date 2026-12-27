@@ -18,6 +18,8 @@ import (
 	"crypto"
 	"crypto/x509"
 	"errors"
+	"math"
+	"math/big"
 	"testing"
 	"time"
 
@@ -154,6 +156,55 @@ func TestNewVerifier_RequiresRevocations(t *testing.T) {
 	assert.NotNil(t, verifier)
 }
 
+// TestNewVerifier_RefusesNilPointerRevocations: a nil pointer in the
+// interface is not a nil interface, but it is no revocation source either.
+func TestNewVerifier_RefusesNilPointerRevocations(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	for name, source := range map[string]RevocationSource{
+		"nil CA":        (*ca.CA)(nil),
+		"nil test type": (*testRevocations)(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			verifier, err := NewVerifier(&VerifierConfig[purpose]{
+				Registry:    f.client,
+				Roots:       f.pki.roots(),
+				Purpose:     testPurpose,
+				Revocations: source,
+			})
+			require.ErrorIs(t, err, ErrRevocationsRequired)
+			assert.Nil(t, verifier)
+		})
+	}
+}
+
+// valueRevocations is a RevocationSource that is not a pointer.
+type valueRevocations struct{}
+
+func (valueRevocations) RevokedAt(context.Context, *x509.Certificate) (time.Time, bool, error) {
+	return time.Time{}, false, nil
+}
+
+func TestNewVerifier_AcceptsNonNilRevocations(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	issuer, _ := newSignerCA(t)
+	for name, source := range map[string]RevocationSource{
+		"CA":      issuer,
+		"pointer": &testRevocations{},
+		"value":   valueRevocations{},
+	} {
+		t.Run(name, func(t *testing.T) {
+			verifier, err := NewVerifier(&VerifierConfig[purpose]{
+				Registry:    f.client,
+				Roots:       f.pki.roots(),
+				Purpose:     testPurpose,
+				Revocations: source,
+			})
+			require.NoError(t, err)
+			assert.NotNil(t, verifier)
+		})
+	}
+}
+
 func TestVerifier_RefusesSignerRevokedBeforeSigningTime(t *testing.T) {
 	f := newCASignerFixture(t)
 	f.revoke(t)
@@ -257,6 +308,54 @@ func TestVerifier_RevocationTimeAgainstTimestamp(t *testing.T) {
 			require.ErrorAs(t, err, &refusal)
 			assert.True(t, tt.revokedAt.Equal(refusal.RevokedAt))
 			assert.Nil(t, result)
+		})
+	}
+}
+
+// TestVerifier_RevocationTimeAgainstTimestampAccuracy pins that the latest
+// time a token allows, its genTime plus its accuracy, is what must lie before
+// the second of the revocation.
+func TestVerifier_RevocationTimeAgainstTimestampAccuracy(t *testing.T) {
+	stamped := time.Now().Add(-10 * time.Minute).UTC().Truncate(time.Second)
+
+	tests := map[string]struct {
+		accuracy  accuracy
+		revokedAt time.Time
+		refused   bool
+	}{
+		"none":                               {revokedAt: stamped.Add(time.Second)},
+		"seconds end before the revocation":  {accuracy: accuracy{Seconds: 2}, revokedAt: stamped.Add(3 * time.Second)},
+		"seconds end on the revocation":      {accuracy: accuracy{Seconds: 3}, revokedAt: stamped.Add(3 * time.Second), refused: true},
+		"seconds cross the revocation":       {accuracy: accuracy{Seconds: 4}, revokedAt: stamped.Add(3 * time.Second), refused: true},
+		"seconds end in its second":          {accuracy: accuracy{Seconds: 3}, revokedAt: stamped.Add(3900 * time.Millisecond), refused: true},
+		"millis end before the revocation":   {accuracy: accuracy{Millis: big.NewInt(999)}, revokedAt: stamped.Add(time.Second)},
+		"micros end before the revocation":   {accuracy: accuracy{Micros: big.NewInt(999)}, revokedAt: stamped.Add(time.Second)},
+		"all three end before":               {accuracy: accuracy{Seconds: 1, Millis: big.NewInt(999), Micros: big.NewInt(999)}, revokedAt: stamped.Add(2 * time.Second)},
+		"more seconds than a duration holds": {accuracy: accuracy{Seconds: math.MaxInt64}, revokedAt: stamped.Add(time.Hour), refused: true},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newSignerFixture(t, registryConfig{referrers: true})
+			attestation := f.validAttestation(t)
+			key := newECDSAKey(t)
+			info := newTSTInfo(attestation.Envelope, stamped)
+			info.Accuracy = tt.accuracy
+			timestamp, err := timestampResponse(key, f.pki.timestamping(t, key.Public()), info, &tokenOptions{})
+			require.NoError(t, err)
+			attestation.Timestamp = timestamp
+			f.pushAttestation(t, attestation)
+
+			result, err := f.verifier(t, VerifierConfig[purpose]{
+				TimestampRoots: f.pki.pool,
+				Revocations:    &testRevocations{revokedAt: tt.revokedAt, revoked: true},
+			}).VerifyImage(t.Context(), f.ref)
+			if tt.refused {
+				require.ErrorIs(t, err, ErrSignerRevoked)
+				assert.Nil(t, result)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, stamped.Equal(result.Timestamp.Time), "Time stays the token's genTime")
 		})
 	}
 }
