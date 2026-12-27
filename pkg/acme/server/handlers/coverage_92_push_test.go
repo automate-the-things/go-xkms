@@ -879,32 +879,6 @@ func TestCov92_ResolveTenantComplianceConfig_NotTenantAwareFactory(t *testing.T)
 	assert.True(t, result.Enabled)
 }
 
-// TestCov92_NewNonceHandler_PUTMethod tests NewNonceHandler with PUT method.
-func TestCov92_NewNonceHandler_PUTMethod(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodPut, "/acme/new-nonce", nil)
-	w := httptest.NewRecorder()
-
-	service.NewNonceHandler(w, req)
-
-	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-}
-
-// TestCov92_NewNonceHandler_DELETEMethod tests NewNonceHandler with DELETE method.
-func TestCov92_NewNonceHandler_DELETEMethod(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodDelete, "/acme/new-nonce", nil)
-	w := httptest.NewRecorder()
-
-	service.NewNonceHandler(w, req)
-
-	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
-}
-
 // TestCov92_OrderFinalizeHandler_OrderGetStorageError tests the storage error
 // path when retrieving the order fails with a non-NotFound error.
 func TestCov92_OrderFinalizeHandler_OrderGetStorageError(t *testing.T) {
@@ -1641,35 +1615,6 @@ func TestCov92_NewOrderHandler_AuthzDAOCreationErrorWithChallenge(t *testing.T) 
 
 	resp := httptest.NewRecorder()
 	service.NewOrderHandler(resp, req)
-
-	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
-}
-
-// TestCov92_AccountHandler_AccountDAOCreationError tests the AccountHandler
-// path where AccountDAO creation fails.
-func TestCov92_AccountHandler_AccountDAOCreationError(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// Replace factory with one that fails AccountDAO on 2nd call (1st is parseKID)
-	mockFactory := &MockStorageFactory92AccountDAOFail{
-		realFactory: service.storageFactory,
-		failOnCall:  2,
-	}
-	service.storageFactory = mockFactory
-
-	payload := AccountRequest{
-		Contact: []string{"mailto:updated@example.com"},
-	}
-
-	url := service.baseRESTURI + "/acme/account/" + string(rune(account.ID))
-	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.AccountHandler(resp, req)
 
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }

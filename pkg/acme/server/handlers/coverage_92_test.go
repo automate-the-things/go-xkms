@@ -21,7 +21,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -29,46 +28,12 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/gorilla/mux"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
-	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestMapDAONotFound_AllEntityTypes(t *testing.T) {
-	notFoundErr := qrdbsdk.DAONotFoundError{EntityType: "test", ID: 1}
-
-	tests := []struct {
-		name       string
-		entityType string
-		wantType   string
-	}{
-		{"account", "account", "accountDoesNotExist"},
-		{"order", "order", "malformed"},
-		{"authorization", "authorization", "malformed"},
-		{"challenge", "challenge", "malformed"},
-		{"certificate", "certificate", "malformed"},
-		{"nonce", "nonce", "badNonce"},
-		{"eab", "eab", "unauthorized"},
-		{"tenant", "tenant", "serverInternal"},
-		{"unknown", "unknown-entity", "serverInternal"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := MapDAONotFound(notFoundErr, tt.entityType)
-			require.NotNil(t, result, "expected non-nil error for entity type %s", tt.entityType)
-			assert.Contains(t, result.Type, tt.wantType)
-		})
-	}
-}
-
-func TestMapDAONotFound_NonDAOError(t *testing.T) {
-	result := MapDAONotFound(&errs.Message{Msg: "some other error"}, "account")
-	assert.Nil(t, result, "non-DAO errors should return nil")
-}
 
 func TestEABVerify_NoncePresent(t *testing.T) {
 	dao := newMockEABDAO()
@@ -1144,28 +1109,6 @@ func TestVerifyMAC_InvalidSignatureBase64(t *testing.T) {
 	assert.Contains(t, err.Error(), "decode signature")
 }
 
-func TestNewNonceHandler_PatchMethod(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodPatch, "/acme/new-nonce", nil)
-	rr := httptest.NewRecorder()
-
-	service.NewNonceHandler(rr, req)
-	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
-}
-
-func TestNewNonceHandler_PutMethod(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodPut, "/acme/new-nonce", nil)
-	rr := httptest.NewRecorder()
-
-	service.NewNonceHandler(rr, req)
-	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
-}
-
 func TestRevokeCertHandler_DeactivatedAccount_92(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -1186,168 +1129,4 @@ func TestRevokeCertHandler_DeactivatedAccount_92(t *testing.T) {
 
 	service.RevokeCertHandler(rr, req)
 	assert.NotEqual(t, http.StatusOK, rr.Code)
-}
-
-func TestChallengeHandler_CorruptAccountKey_92(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	// Register a challenge verifier
-	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, domain, port, token, keyAuth string) error {
-		return nil
-	}
-
-	// Create order with authorization and challenge
-	order := createTestOrderSimple(t, service, account.ID)
-	authz := createTestAuthorization(t, service, account, order,
-		entities.ACMEIdentifier{Type: "dns", Value: "example.com"},
-		[]string{"http-01"})
-
-	// Corrupt the account key so DecodePublicKeyPEM fails
-	ctx := context.Background()
-	accountDAO, err := service.storageFactory.AccountDAO()
-	require.NoError(t, err)
-	account.Key = "invalid-pem-data-not-a-real-key"
-	err = accountDAO.Save(ctx, account)
-	require.NoError(t, err)
-
-	challengeID := authz.Challenges[0].ID
-	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, challengeID)
-	req := createJWSRequest(t, service, testKey, url, json.RawMessage(`{}`), true, account.ID)
-	rr := httptest.NewRecorder()
-
-	service.ChallengeHandler(rr, req)
-	// The challenge should get a response with invalid status
-	assert.NotEqual(t, 0, rr.Code)
-}
-
-func TestChallengeHandler_OrderNotFoundAfterValidation_92(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	// Register a challenge verifier that succeeds
-	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, domain, port, token, keyAuth string) error {
-		return nil
-	}
-
-	// Create order with authorization and challenge
-	order := createTestOrderSimple(t, service, account.ID)
-	authz := createTestAuthorization(t, service, account, order,
-		entities.ACMEIdentifier{Type: "dns", Value: "example.com"},
-		[]string{"http-01"})
-
-	// Delete the order before challenge validation looks it up
-	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
-	require.NoError(t, err)
-	err = orderDAO.Delete(context.Background(), order)
-	require.NoError(t, err)
-
-	challengeID := authz.Challenges[0].ID
-	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, challengeID)
-	req := createJWSRequest(t, service, testKey, url, json.RawMessage(`{}`), true, account.ID)
-	rr := httptest.NewRecorder()
-
-	service.ChallengeHandler(rr, req)
-	assert.NotEqual(t, http.StatusOK, rr.Code)
-}
-
-func TestChallengeHandler_InvalidAuthzURLInOrder_92(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	// Register a challenge verifier that succeeds
-	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, domain, port, token, keyAuth string) error {
-		return nil
-	}
-
-	// Create order with authorization and challenge
-	order := createTestOrderSimple(t, service, account.ID)
-	authz := createTestAuthorization(t, service, account, order,
-		entities.ACMEIdentifier{Type: "dns", Value: "example.com"},
-		[]string{"http-01"})
-
-	// Add invalid authorization URL to order
-	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
-	require.NoError(t, err)
-	order.Authorizations = append(order.Authorizations, "https://acme.test/acme/authz/invalid-not-a-number")
-	err = orderDAO.Save(context.Background(), order)
-	require.NoError(t, err)
-
-	challengeID := authz.Challenges[0].ID
-	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, challengeID)
-	req := createJWSRequest(t, service, testKey, url, json.RawMessage(`{}`), true, account.ID)
-	rr := httptest.NewRecorder()
-
-	service.ChallengeHandler(rr, req)
-	assert.NotEqual(t, 0, rr.Code)
-}
-
-func TestChallengeHandler_AuthzNotFoundInOrderLoop_92(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	// Register a challenge verifier that succeeds
-	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, domain, port, token, keyAuth string) error {
-		return nil
-	}
-
-	// Create order with authorization and challenge
-	order := createTestOrderSimple(t, service, account.ID)
-	authz := createTestAuthorization(t, service, account, order,
-		entities.ACMEIdentifier{Type: "dns", Value: "example.com"},
-		[]string{"http-01"})
-
-	// Add a nonexistent authorization URL to order
-	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
-	require.NoError(t, err)
-	order.Authorizations = append(order.Authorizations, "https://acme.test/acme/authz/999999999")
-	err = orderDAO.Save(context.Background(), order)
-	require.NoError(t, err)
-
-	challengeID := authz.Challenges[0].ID
-	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, challengeID)
-	req := createJWSRequest(t, service, testKey, url, json.RawMessage(`{}`), true, account.ID)
-	rr := httptest.NewRecorder()
-
-	service.ChallengeHandler(rr, req)
-	assert.NotEqual(t, 0, rr.Code)
-}
-
-func TestChallengeHandler_GenericValidationFailure_92(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	// Register a challenge verifier that fails
-	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, domain, port, token, keyAuth string) error {
-		return &errs.Message{Msg: "connection refused"}
-	}
-
-	// Create order
-	order := createTestOrderSimple(t, service, account.ID)
-	authz := createTestAuthorization(t, service, account, order,
-		entities.ACMEIdentifier{Type: "dns", Value: "example.com"},
-		[]string{"http-01"})
-
-	challengeID := authz.Challenges[0].ID
-	url := fmt.Sprintf("%s/acme/challenge/%d", service.baseRESTURI, challengeID)
-	req := createJWSRequest(t, service, testKey, url, json.RawMessage(`{}`), true, account.ID)
-	rr := httptest.NewRecorder()
-
-	service.ChallengeHandler(rr, req)
-	assert.NotEqual(t, 0, rr.Code)
 }

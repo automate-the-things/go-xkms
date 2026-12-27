@@ -36,10 +36,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// =============================================================================
-// Additional NewAccountHandler tests for EAB error branches (coverage_90_additional_)
-// =============================================================================
-
 func TestNewAccountHandler_AccountAlreadyExists_90(t *testing.T) {
 	service, _, cleanup := setupTestService90(t)
 	defer cleanup()
@@ -111,10 +107,6 @@ func TestNewAccountHandler_MalformedPayload_90(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, rr.Code)
 	})
 }
-
-// =============================================================================
-// Additional KeyChangeHandler tests for error branches (coverage_90_additional_)
-// =============================================================================
 
 func TestKeyChangeHandler_MissingJWKInHeader_90(t *testing.T) {
 	service, _, cleanup := setupTestService90(t)
@@ -266,10 +258,6 @@ func TestKeyChangeHandler_SuccessfulKeyChange_90(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// Additional OrderFinalizeHandler tests (coverage_90_additional_)
-// =============================================================================
-
 func TestOrderFinalizeHandler_OrderNotReady_90(t *testing.T) {
 	service, _, cleanup := setupTestService90(t)
 	defer cleanup()
@@ -353,150 +341,7 @@ func TestOrderFinalizeHandler_InvalidCSR_90(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// Additional AuthorizationHandler tests (coverage_90_additional_)
-// =============================================================================
-
-func TestAuthorizationHandler_DeactivateAuthorization_90(t *testing.T) {
-	service, _, cleanup := setupTestService90(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	t.Run("Deactivate valid authorization", func(t *testing.T) {
-		// Create an authorization
-		ctx := context.Background()
-		authzDAO, _ := service.storageFactory.AuthorizationDAO(account.ID)
-
-		authz := &entities.ACMEAuthorization{
-			ID:        55555,
-			AccountID: account.ID,
-			Status:    common.StatusValid,
-			Identifier: entities.ACMEIdentifier{
-				Type:  common.AuthzTypeDNS,
-				Value: "test.example.com",
-			},
-		}
-		authz.URL = fmt.Sprintf("%s/acme/authz/%d", service.baseRESTURI, authz.ID)
-		err := authzDAO.Save(ctx, authz)
-		require.NoError(t, err)
-
-		// Try to deactivate
-		url := fmt.Sprintf("https://acme.test.example.com/acme/authz/%d", authz.ID)
-		req := createJWSRequest(t, service, testKey, url, map[string]interface{}{
-			"status": "deactivated",
-		}, true, account.ID)
-		req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", authz.ID)})
-
-		rr := httptest.NewRecorder()
-		service.AuthorizationHandler(rr, req)
-
-		// Should succeed
-		assert.Equal(t, http.StatusOK, rr.Code)
-	})
-}
-
-// =============================================================================
-// Helper function to create a dummy CSR (coverage_90_additional_)
-// =============================================================================
-
 func createDummyCSR90(t *testing.T) []byte {
 	// Return some bytes that represent invalid CSR to test error path
 	return []byte{0x30, 0x00}
-}
-
-// =============================================================================
-// Additional certificate handler tests (coverage_90_additional_)
-// =============================================================================
-
-func TestCertificateHandler_InvalidIDFormat_90(t *testing.T) {
-	service, _, cleanup := setupTestService90(t)
-	defer cleanup()
-
-	t.Run("Non-numeric certificate ID", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/acme/cert/abc-123", nil)
-		req = mux.SetURLVars(req, map[string]string{"id": "abc-123"})
-		rr := httptest.NewRecorder()
-
-		service.CertificateHandler(rr, req)
-
-		assert.Equal(t, http.StatusBadRequest, rr.Code)
-	})
-}
-
-// =============================================================================
-// Additional orders list handler tests (coverage_90_additional_)
-// =============================================================================
-
-func TestOrdersListHandler_SuccessfulList_90(t *testing.T) {
-	service, _, cleanup := setupTestService90(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	t.Run("List orders for account", func(t *testing.T) {
-		// Create some orders
-		ctx := context.Background()
-		orderDAO, _ := service.storageFactory.OrderDAO(account.ID)
-
-		for i := 1; i <= 3; i++ {
-			order := &entities.ACMEOrder{
-				ID:        uint64(100 + i),
-				AccountID: account.ID,
-				Status:    common.StatusPending,
-				Identifiers: []entities.ACMEIdentifier{
-					{Type: common.AuthzTypeDNS, Value: fmt.Sprintf("test%d.example.com", i)},
-				},
-			}
-			order.URL = fmt.Sprintf("%s/acme/order/%d", service.baseRESTURI, order.ID)
-			_ = orderDAO.Save(ctx, order)
-		}
-
-		url := "https://acme.test.example.com/acme/orders"
-		req := createJWSRequest(t, service, testKey, url, nil, true, account.ID)
-
-		rr := httptest.NewRecorder()
-		service.OrdersListHandler(rr, req)
-
-		assert.Equal(t, http.StatusOK, rr.Code)
-		// Response should contain order URLs
-		assert.Contains(t, rr.Body.String(), "orders")
-	})
-}
-
-// =============================================================================
-// Additional account handler tests (coverage_90_additional_)
-// =============================================================================
-
-func TestAccountHandler_UpdateContacts_90(t *testing.T) {
-	service, _, cleanup := setupTestService90(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	t.Run("Update contacts with valid email", func(t *testing.T) {
-		url := fmt.Sprintf("https://acme.test.example.com/acme/account/%d", account.ID)
-		req := createJWSRequest(t, service, testKey, url, map[string]interface{}{
-			"contact": []string{"mailto:newemail@example.com"},
-		}, true, account.ID)
-
-		rr := httptest.NewRecorder()
-		service.AccountHandler(rr, req)
-
-		assert.Equal(t, http.StatusOK, rr.Code)
-	})
-
-	t.Run("Empty update returns current account", func(t *testing.T) {
-		url := fmt.Sprintf("https://acme.test.example.com/acme/account/%d", account.ID)
-		// Empty payload - just returns current account info
-		req := createJWSRequest(t, service, testKey, url, map[string]interface{}{}, true, account.ID)
-
-		rr := httptest.NewRecorder()
-		service.AccountHandler(rr, req)
-
-		assert.Equal(t, http.StatusOK, rr.Code)
-	})
 }

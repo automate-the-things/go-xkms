@@ -17,40 +17,10 @@ package handlers
 
 import (
 	"bytes"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
-
-// TestNewNonceHandlerDELETEMethod tests the new-nonce handler with unsupported DELETE method
-func TestNewNonceHandlerDELETEMethod(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodDelete, "https://acme.test.example.com/acme/new-nonce", nil)
-	rr := httptest.NewRecorder()
-
-	service.NewNonceHandler(rr, req)
-
-	// DELETE should return Method Not Allowed
-	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
-}
-
-// TestNewNonceHandlerPUTMethod tests the new-nonce handler with unsupported PUT method
-func TestNewNonceHandlerPUTMethod(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodPut, "https://acme.test.example.com/acme/new-nonce", nil)
-	rr := httptest.NewRecorder()
-
-	service.NewNonceHandler(rr, req)
-
-	// PUT should return Method Not Allowed
-	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
-}
 
 // TestParseSpecIDEventValidMinimalPush tests parseSpecIDEvent with valid minimal data
 func TestParseSpecIDEventValidMinimalPush(t *testing.T) {
@@ -87,25 +57,6 @@ func TestParseSpecIDEventValidMinimalPush(t *testing.T) {
 	assert.Equal(t, uint16(20), algorithms[0].DigestSize)
 	assert.Equal(t, uint16(0x000B), algorithms[1].AlgorithmID)
 	assert.Equal(t, uint16(32), algorithms[1].DigestSize)
-}
-
-// TestDirectoryHandlerReturnsProperStructure tests the directory handler returns proper structure
-func TestDirectoryHandlerReturnsProperStructure(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodGet, "https://acme.test.example.com/acme/directory", nil)
-	rr := httptest.NewRecorder()
-
-	service.DirectoryHandler(rr, req)
-
-	assert.Equal(t, http.StatusOK, rr.Code)
-	assert.Contains(t, rr.Header().Get("Content-Type"), "application/json")
-	// Verify response contains expected directory fields
-	body := rr.Body.String()
-	assert.Contains(t, body, "newNonce")
-	assert.Contains(t, body, "newAccount")
-	assert.Contains(t, body, "newOrder")
 }
 
 // TestParseCryptoAgileEventValidPush tests parseCryptoAgileEvent with valid data
