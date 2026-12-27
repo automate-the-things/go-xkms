@@ -142,8 +142,9 @@ detail.
 Every optional feature is compiled in by default. Pass `WITH_<X>=0` to drop
 it (Makefile lines 31-66): `WITH_PKCS8`, `WITH_TPM2`, `WITH_AWS_KMS`,
 `WITH_GCP_KMS`, `WITH_AZURE_KV`, `WITH_VAULT`, `WITH_PKCS11`, `WITH_FROST`,
-and the object-storage toggles `WITH_AWS_S3`, `WITH_MINIO`,
-`WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_GLACIER`, `WITH_AZURE_ARCHIVE`.
+and the object-storage toggles `WITH_AWS_S3`, `WITH_GCP_STORAGE`,
+`WITH_AZURE_BLOB`, `WITH_GLACIER`, `WITH_AZURE_ARCHIVE`. An S3-compatible
+server is reached through the `s3` backend with its `endpoint` setting.
 The umbrellas `WITH_AWS`, `WITH_GCP` and `WITH_AZURE` set a provider's KMS and
 storage toggles together. A binary built without a feature fails closed when
 the configuration names it. See

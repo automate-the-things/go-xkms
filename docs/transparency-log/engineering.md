@@ -115,6 +115,29 @@ wrapping `ErrDigestInvalid`, `ErrSPIFFEIDInvalid`, `ErrReasonEmpty` or
 verbs that append these kinds, each behind its own permission, come with
 the row's verbs.
 
+## Ceremony entries
+
+`threshold.NewTransparencyLog` is the `threshold.CeremonyLog` over a
+`tlog.Appender`: each ceremony of a CA key held by a quorum (SPEC row
+`threshold-ca`) appends one `ca-ceremony` entry to the `ceremony` log. Its
+fields after `kind` are `ceremony` (`keygen`, `sign`, `issue`, `refresh` or
+`reshare`), `key_id`, `suite` for a threshold key or `algorithm` for a whole
+key, `epoch`, `threshold`, `holders`, `participants`, `removed`, `sha256` and
+`serial` (hex, as in the `cert-issued` entry) when there are any, and `time`.
+`holders`, `participants` and `removed` are counts: an entry can never be
+removed, so it does not name the share holders.
+
+A ceremony whose entry is not written fails with `threshold.ErrCeremonyLog`
+and hands nothing out. No server or command builds a threshold authority yet.
+
+## An appender that must not skip
+
+go-qrdb signs log heads with Ed25519 and ECDSA P-256 only. For any other CA
+key `NodeAppender.Append` writes nothing and returns nil, so that the CA goes
+on issuing. `tlog.Required` returns an appender that fails with the
+`*UnsupportedKeyError` instead. Image signing and ceremonies append through
+it, so neither hands out anything that is not in the log.
+
 ## Checkpoint body
 
 tlog-checkpoint §Note text. `ParseCheckpoint` (`checkpoint.go:69`) is strict:

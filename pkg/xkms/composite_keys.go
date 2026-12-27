@@ -16,6 +16,9 @@ package xkms
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rsa"
 	"crypto/x509"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -292,10 +295,15 @@ func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttrib
 // Helper Functions
 // ========================================================================
 
-// publicKey extracts the public key from a private key
+// publicKey extracts the public key from a private key. A provider that keeps
+// the private key to itself may return the bare public key in its place, as
+// Vault does; that is its own public half.
 func publicKey(priv crypto.PrivateKey) crypto.PublicKey {
-	if priv == nil {
+	switch pub := priv.(type) {
+	case nil:
 		return nil
+	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey:
+		return pub
 	}
 
 	type publicKeyer interface {

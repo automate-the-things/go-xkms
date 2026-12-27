@@ -12,8 +12,8 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package xkms provides a unified interface for secure cryptographic key management
-// across multiple backend implementations including software (PKCS#8), hardware security
-// modules (PKCS#11), and Trusted Platform Modules (TPM 2.0).
+// across multiple backend implementations including software, hardware security modules
+// (PKCS#11), Trusted Platform Modules (TPM 2.0), and cloud key services.
 //
 // # Overview
 //
@@ -37,25 +37,44 @@
 //
 // # Supported Backends
 //
-// PKCS#8: Software keys stored as encrypted files in the filesystem. Suitable for
+// software: Keys held in the configured storage backend. Suitable for
 // development and scenarios where hardware security isn't required.
 //
-// PKCS#11: Hardware-backed keys in HSMs, smart cards, or USB tokens. Provides
+// pkcs11: Hardware-backed keys in HSMs, smart cards, or USB tokens. Provides
 // hardware-level security with the private key never leaving the device.
 //
-// TPM 2.0: Keys stored in a Trusted Platform Module. Provides hardware-based
-// security and attestation capabilities.
+// tpm2: Keys stored in a Trusted Platform Module (TPM 2.0). Provides
+// hardware-based security and attestation capabilities.
+//
+// awskms, azurekv, gcpkms, vault: Keys held by AWS KMS, Azure Key Vault, Google
+// Cloud KMS, or HashiCorp Vault.
+//
+// phone: Keys held in the hardware-backed keystore of a paired phone.
+//
+// imxedgelock: Keys held in the EdgeLock secure enclave of an i.MX processor.
 //
 // # Basic Usage
 //
 // Create a xkms backend and generate a key:
 //
-//	cfg := &xkms.BackendConfig{
-//	    StoreType: xkms.StorePKCS8,
-//	    RootDir:   "/var/lib/keystore",
+//	keyStorage, err := file.New("/var/lib/keystore/keys")
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	certStorage, err := file.New("/var/lib/keystore/certs")
+//	if err != nil {
+//	    log.Fatal(err)
 //	}
 //
-//	store, err := pkcs8.NewKeyStore(cfg)
+//	provider, err := software.NewBackend(&software.Config{KeyStorage: keyStorage})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//
+//	store, err := xkms.New(&xkms.BackendConfig{
+//	    Backend:     provider,
+//	    CertStorage: certStorage,
+//	})
 //	if err != nil {
 //	    log.Fatal(err)
 //	}
@@ -66,13 +85,12 @@
 //	    KeyAlgorithm:       x509.RSA,
 //	    SignatureAlgorithm: x509.SHA256WithRSA,
 //	    RSAAttributes:      &types.RSAAttributes{KeySize: 2048},
-//	    KeyType:            xkms.KeyTypeSigning,
-//	    StoreType:          xkms.StorePKCS8,
+//	    KeyType:            types.KeyTypeSigning,
+//	    StoreType:          types.StoreSoftware,
 //	    Hash:               crypto.SHA256,
 //	}
 //
-//	key, err := store.GenerateRSA(ctx, attrs)
-//	if err != nil {
+//	if _, err := store.GenerateRSA(ctx, attrs); err != nil {
 //	    log.Fatal(err)
 //	}
 //
@@ -92,8 +110,8 @@
 //
 // Verify a signature:
 //
-//	verifier := store.Verifier(attrs)
-//	err = verifier.Verify(key.Public(), crypto.SHA256, hashed[:], signature, nil)
+//	pub := signer.Public().(*rsa.PublicKey)
+//	err = rsa.VerifyPKCS1v15(pub, crypto.SHA256, hashed[:], signature)
 //	if err != nil {
 //	    log.Fatal("signature verification failed:", err)
 //	}
@@ -105,11 +123,11 @@
 //
 // Key Rotation: Regularly rotate keys to minimize exposure from potential compromise.
 //
-// Hardware Backing: Use PKCS#11 or TPM backends for production systems requiring
+// Hardware Backing: Use the pkcs11 or tpm2 backend for production systems requiring
 // higher security assurances.
 //
-// Access Control: Implement appropriate file system permissions for PKCS#8 stores
-// and use PIN policies for PKCS#11/TPM stores.
+// Access Control: Implement appropriate file system permissions for the storage of
+// the software backend and use PIN policies for the pkcs11 and tpm2 backends.
 //
 // # Thread Safety
 //
@@ -130,12 +148,12 @@
 //
 // Performance varies significantly by backend:
 //
-// PKCS#8: Fast for generation and signing. Limited by filesystem I/O.
+// software: Fast for generation and signing. Limited by storage I/O.
 //
-// PKCS#11: Slower than software but provides hardware security. Speed depends
+// pkcs11: Slower than software but provides hardware security. Speed depends
 // on the HSM/token implementation.
 //
-// TPM 2.0: Generally slower than software but provides attestation and platform
+// tpm2: Generally slower than software but provides attestation and platform
 // binding. Speed varies by TPM version and implementation.
 //
 // For high-throughput scenarios, consider:
@@ -145,16 +163,12 @@
 //
 // # Testing
 //
-// For testing, use the PKCS#8 backend with a temporary directory:
+// For testing, use the software backend with in-memory storage:
 //
-//	tempDir, _ := os.MkdirTemp("", "keystore-test")
-//	defer os.RemoveAll(tempDir)
-//
-//	cfg := &xkms.BackendConfig{
-//	    StoreType: xkms.StorePKCS8,
-//	    RootDir:   tempDir,
-//	}
-//
-//	store, _ := pkcs8.NewKeyStore(cfg)
+//	provider, _ := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+//	store, _ := xkms.New(&xkms.BackendConfig{
+//	    Backend:     provider,
+//	    CertStorage: storage.NewMemory(),
+//	})
 //	defer store.Close()
 package xkms

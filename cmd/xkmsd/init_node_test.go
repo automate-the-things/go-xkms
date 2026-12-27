@@ -83,7 +83,7 @@ func TestOpenDurableInitNode_NilConfig(t *testing.T) {
 // operator-present ceremony, so a "passphrase" node barrier that comes up
 // sealed after construction is completed directly with the operator's
 // --so-pin rather than waiting on a remote sealed-window listener (that is
-// what `xkmsd run` does instead; see the function's doc comment).
+// what `xkmsd` does instead; see the function's doc comment).
 func TestUnsealDurableInitNode_PassphraseStrategyCompletesTheUnseal(t *testing.T) {
 	dataDir := t.TempDir()
 	nodeCfg := &config.Config{
@@ -127,5 +127,5 @@ func TestUnsealDurableInitNode_RefusesShamir(t *testing.T) {
 }
 
 // =============================================================================
-// executeCeremony (single-admin) — admin factors survive a node reopen
+// bootstrapDurableAdmin — admin factors survive a node reopen
 // =============================================================================
