@@ -23,7 +23,7 @@ what a client uses to negotiate.
 ## Response schema
 
 `GetBackend` returns `transport.BackendInfo`, whose capability block is
-`types.Capabilities` (`pkg/types/types.go:1366`) — the same struct the server
+`types.Capabilities` (`pkg/types/types.go:1664`) — the same struct the server
 uses internally, so what a client sees is what the server will enforce:
 
 ```

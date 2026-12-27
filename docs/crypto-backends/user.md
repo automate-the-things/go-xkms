@@ -69,7 +69,8 @@ of the PKCS#11 provider module.
 If you configure a backend the binary does not have:
 
 - **`xkmsd`** logs `… backend enabled in config but not compiled in` and
-  starts without it. A configured `pkcs11` or `frost` backend, or an RNG
+  starts without it. If that backend is also `default_backend`, the server
+  does not start. A configured `pkcs11` or `frost` backend, or an RNG
   whose `rng.mode` or `rng.fallback_mode` is `pkcs11`, stops the server
   instead with `server: backend not compiled in: … (use -tags …)`: a restart
   with that configuration leaves the daemon down until you rebuild or change
