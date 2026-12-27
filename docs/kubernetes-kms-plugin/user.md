@@ -158,12 +158,12 @@ Each stage changes only the `secrets` entry. Keep every other entry of the confi
 
 5. Only when the scan prints `scan complete`, remove the old providers and restart every API server again.
 
-An API server is not ready until the plugin answers, and the plugin answers only when go-xkms does: run go-xkms as a cluster. `Status` is healthy only while go-xkms would let the plugin encrypt under the encryption key. Otherwise its health text names the cause:
+An API server is not ready until the plugin answers, and the plugin answers only when go-xkms does: run go-xkms as a cluster. `Status` is healthy only while go-xkms would let the plugin encrypt under the encryption key. It is unhealthy when the key itself is disabled, when its current version is not enabled, and for the other causes below; its health text names the cause:
 
 | Cause | What to do |
 |---|---|
 | go-xkms cannot be reached, or the key is not found | Check go-xkms, the client certificate's tenant and `encrypt_key`. |
-| The key, or its current version, is not enabled | Enable it, or [move to another key](#move-to-another-key). |
+| The key or its current version is not enabled | Enable it, or [move to another key](#move-to-another-key). |
 | The key's algorithm is not an AEAD | Move to an AEAD key. |
 | The operator's or the tenant's crypto policy does not allow the algorithm for `stored-secret` | Move to a key of an allowed algorithm, or change the policy. |
 | go-xkms reports no allowed algorithms | Check that go-xkms knows the client certificate and has its crypto policy store; its log names the cause. |
