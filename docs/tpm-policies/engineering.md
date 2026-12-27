@@ -175,8 +175,7 @@ Design: [`architecture.md`](architecture.md), "Key versions".
   `{tenant}/<backend>/<keyID>` and its ID that key's hash
   (`CryptoFieldHashGenerator("Name")`), so it needs no secondary index. The
   system tenant is `system`. The tenant is the key's own
-  (`KeyAttributes.TenantID`), the backend its registered name. Records
-  written under the former `key-versions` storage are not read.
+  (`KeyAttributes.TenantID`), the backend its registered name.
 - **Store calls.** `Load`, `Put` and `Delete` validate the key's segments
   (`*keyversion.InvalidRecordKeyError`) and report any DAO failure as
   `*keyversion.StoreError` naming the operation, never as an absent record.
@@ -226,7 +225,7 @@ Design: [`architecture.md`](architecture.md), "Key versions".
   in the same tenant scope. The record is stored last; if that fails the new
   key is deleted. Numbers are never reused (`Record.Next`). X25519 and
   post-quantum keys are refused (`*xkms.KeyRotationUnsupportedError`). The
-  backends' in-place `RotateKey` is no longer called by the service layer;
+  service layer does not call the backends' in-place `RotateKey`;
   the package-level `xkms.RotateKey(kid)` rotates through the same path.
 - **Rotating a scope** (`RotateScopeKeys`). Every key of the tenant, in
   every backend, once. Each result has a `state`: `rotated`, `failed` (with

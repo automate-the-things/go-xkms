@@ -1,9 +1,11 @@
 # Key ring namespaces
 
-> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-19
+> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
+
+This feature is not built. No code in this repository reserves the `ext/<plugin id>/` prefix, binds it to a plugin identity or destroys a ring on uninstall. The text below is the contract the feature must meet.
 
 A plugin's keys live in the enabling tenant under a prefix reserved for that plugin. Use is by the plugin's workload identity only, and uninstall destroys the whole ring, which makes any remaining ciphertext unreadable.
 
