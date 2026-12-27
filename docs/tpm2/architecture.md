@@ -1,6 +1,6 @@
 # TPM 2.0 — Architecture
 
-> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -21,18 +21,22 @@ sealed unlock — need the rest:
 
 | Concern | Files |
 |---|---|
-| Device, sessions, auth | `tpm.go`, `session.go`, `auth.go`, `password.go`, `lockout.go` |
-| Keys and templates | `key.go`, `template.go`, `secretkey.go`, `sigscheme.go` |
+| Device, sessions, auth | `tpm.go`, `config.go`, `types.go`, `session.go`, `auth.go`, `password.go`, `lockout.go`, `serial_transport.go`, `transport_socket.go` |
+| Keys and templates | `key.go`, `template.go`, `secretkey.go`, `sigscheme.go`, `storagekey.go`, `persistent_key.go`, `eccpub.go`, `encoding.go` |
 | Crypto | `rsa.go`, `ecdsa.go`, `ecdh.go`, `symmetric.go`, `kdf.go`, `random.go` |
-| Sealing | `seal.go`, `sealer.go`, `policy.go`, `pcr.go` |
+| Sealing | `seal.go`, `sealer.go`, `sealed_data_authentication.go`, `policy.go`, `pcr.go`, `object_policy.go` |
+| Named, authorized policies | `authorized_policy.go`, `authorized_policy_conditions.go`, `authorized_policy_session.go`, `policy_authority.go`, `policy_binding_record.go`, `policy_nv.go`; the service is `pkg/tpm2/policy` |
 | NV storage | `nvram.go`, `nv_extend.go` |
-| Attestation | `attestation.go`, `certify_verify.go`, `eventlog.go` |
+| Attestation | `attestation.go`, `certify_verify.go`, `eventlog.go`, `local_attestation_key.go`, `prodcadata.go` |
 | IDevID / TCG enrollment | `cert_idevid.go`, `idevid_csr.go`, `tcg_csr_serverside.go`, `cert_convert.go` |
 | IDevID / IAK key policy and delegation | `devid_policy.go`, `devid_policy_session.go`, `devid_delegation.go` |
-| Platform provisioning | `platform.go`, `platform_keystore.go`, `platform_types.go`, `provision.go` |
+| Platform provisioning | `platform.go`, `platform_keystore.go`, `platform_types.go`, `provision.go`, `provision_fresh.go` |
 | Provisioning state, reprovisioning, EK credential challenge | `provisioning_state.go`, `credential_challenge.go`, `activation_key.go` |
 | Capabilities | `capabilities.go`, `capability_device.go`, `version.go` |
 | Simulator | `tpm_simulator.go`, `tpm_simulator_stub.go` |
+| Key blob storage | `pkg/tpm2/store` |
+| Opening a TPM device node | `pkg/tpm2/tpmdev` |
+| Per-tenant virtual TPM (`swtpm`) | `pkg/tpm2/vtpm` |
 
 `pkg/attestation` sits above it with the verification half: `verifier.go`,
 `invariants.go`, `truststore/`, and an `android/` path for the phone-as-HSM
@@ -66,7 +70,7 @@ Rejected alternatives:
 | TPM2 PIN backend | `pkg/pintpm2` | go-xkms — [`../pin-management/`](../pin-management/architecture.md) |
 | TPM2 keystore backend | `pkg/backend/tpm2` | go-xkms — [`../crypto-backends/`](../crypto-backends/architecture.md) |
 | TPM2 PIV storage (NV) | `pkg/pivcert/tpm2` | go-xkms — [`../piv-smartcard/`](../piv-smartcard/architecture.md) |
-| TCG EK/AK certificate issuance | `pkg/ca` `CATCGEnrollment` | go-xkms — [`../certificate-authority/`](../certificate-authority/architecture.md) |
+| TCG device enrollment and EK certificate issuance | `pkg/ca` `CATCGEnrollment` | go-xkms — [`../certificate-authority/`](../certificate-authority/architecture.md) |
 | `enroll-01` ACME challenge | `pkg/acme/challenges/enroll-01` | go-xkms — [`../acme-issuance/`](../acme-issuance/architecture.md) |
 | LUKS TPM unlock | `pkg/luks` | go-xkms |
 
@@ -250,9 +254,9 @@ configuration shape, configured independently
   `TPM2.PlatformSRKAttributes` has two paths to the same answer: when a
   `PlatformKeyStore` is attached (`TPM2.SetPlatformKeyStore`) it syncs
   `PlatformPolicy` from the key store's own attrs; when none is attached —
-  the state an unattended daemon boot is in, since nothing in `pkg/server` or
-  `pkg/seal` calls `SetPlatformKeyStore` (only the interactive `xkey` GUI
-  does) — it calls `PlatformSRKAttributesFromConfig` itself, the same
+  the state an unattended daemon boot is in, since `xkmsd` attaches one only
+  for the TPM2 PIN strategy (`AttachPlatformKeyStore`, called by
+  `acquirePINTPM` in `pkg/server/pin_manager.go`) — it calls `PlatformSRKAttributesFromConfig` itself, the same
   function `PlatformKeyStore` uses, rather than leaving `PlatformPolicy` at
   the Go zero value the way a bare `TPM2.KeyAttributes` read would (that read
   has no configuration in scope, and deliberately does not infer the policy
