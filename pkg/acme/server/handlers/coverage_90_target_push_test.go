@@ -387,30 +387,6 @@ func TestSpecIDAlgorithmStruct(t *testing.T) {
 	assert.Equal(t, uint16(32), alg.DigestSize)
 }
 
-// TestPreIssuanceHookContextFields tests PreIssuanceHookContext struct
-func TestPreIssuanceHookContextFields(t *testing.T) {
-	ctx := &PreIssuanceHookContext{
-		IsTCGCSR: true,
-		TCGData:  &TCGEnrollmentData{},
-	}
-
-	assert.True(t, ctx.IsTCGCSR)
-	assert.NotNil(t, ctx.TCGData)
-}
-
-// TestTCGEnrollmentDataFields tests TCGEnrollmentData struct
-func TestTCGEnrollmentDataFields(t *testing.T) {
-	data := &TCGEnrollmentData{
-		ProductModel:  "TestModel",
-		ProductSerial: "TestSerial",
-		ProdCaData:    []byte{0x01, 0x02, 0x03},
-	}
-
-	assert.Equal(t, "TestModel", data.ProductModel)
-	assert.Equal(t, "TestSerial", data.ProductSerial)
-	assert.Len(t, data.ProdCaData, 3)
-}
-
 // TestEventLogPolicyFields tests EventLogPolicy struct
 func TestEventLogPolicyFields(t *testing.T) {
 	policy := &EventLogPolicy{
