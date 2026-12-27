@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -140,6 +141,30 @@ func TestOIDCCredentialTools_MapErrors(t *testing.T) {
 			assert.Equal(t, tt.code, keyErr.Code, "%v", err)
 		})
 	}
+}
+
+// TestOIDCCredentialTools_TenantWithoutABarrier proves a tenant that exists
+// without a barrier of its own is a failed precondition that names it, and a
+// tenant the directory does not hold is not found.
+func TestOIDCCredentialTools_TenantWithoutABarrier(t *testing.T) {
+	s := newOIDCCredentialMCP(t)
+	s.xkmsService.SetTenantService(&fakeTenantServicer{tenants: map[string]*qrdbsdk.ServiceTenantInfo{
+		"shared": {ID: "shared", IsolationType: qrdbsdk.TenantIsolationPrefix, Status: qrdbsdk.TenantStatusActive},
+	}})
+	t.Cleanup(func() { s.xkmsService.SetTenantService(nil) })
+
+	var out map[string]any
+	var keyErr *KeyOpError
+	err := invokeOIDC(t, s, "shared", "alice", "oidc.credential.get", tenantRef("ci"), &out)
+	require.ErrorAs(t, err, &keyErr)
+	// A failed precondition is ErrCodeInternalError on this transport, with
+	// the message (wireExpectationForClass).
+	assert.Equal(t, ErrCodeInternalError, keyErr.Code)
+	assert.Contains(t, err.Error(), "tenant shared has no barrier of its own")
+
+	err = invokeOIDC(t, s, "ghost", "alice", "oidc.credential.get", tenantRef("ci"), &out)
+	require.ErrorAs(t, err, &keyErr)
+	assert.Equal(t, sdkssh.JSONRPCCodeNotFound, keyErr.Code)
 }
 
 // TestOIDCCredentialTools_WithoutTheService proves every tool answers "not

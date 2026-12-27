@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/stretchr/testify/require"
 )
@@ -174,6 +176,42 @@ func TestSignImage_AppendFailurePublishesNothing(t *testing.T) {
 	_, err := signer.SignImage(t.Context(), f.ref, nil)
 	var ae *tlog.AppendError
 	require.ErrorAs(t, err, &ae)
+
+	f.registry.mu.Lock()
+	defer f.registry.mu.Unlock()
+	require.Equal(t, manifests, len(f.registry.manifests), "no attestation manifest or cosign tag is published")
+	require.Equal(t, uploads, f.registry.uploads, "no attestation blob is uploaded")
+	require.Zero(t, len(f.registry.referring), "no referrer is published")
+}
+
+type unsupportedLogKey struct{}
+
+func (unsupportedLogKey) KeyType(context.Context) (qrdbsdk.HeadSignatureType, error) {
+	var none qrdbsdk.HeadSignatureType
+	return none, &tlog.UnsupportedKeyError{CA: "log-ca", Key: "RSA-2048"}
+}
+
+type noVlog struct{}
+
+func (noVlog) Vlog() transport.VlogClient { return nil }
+
+// TestSignImage_UnsupportedLogKeyPublishesNothing checks that a signature is
+// not published when the CA key cannot sign the log's heads, for which the
+// node appender skips an entry.
+func TestSignImage_UnsupportedLogKeyPublishesNothing(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	signer, _ := tlogSigner(t, f, tlog.NewNodeAppender(noVlog{}, tlog.NodeAppenderConfig{
+		Tenant: "system", Keys: unsupportedLogKey{},
+	}))
+	f.registry.mu.Lock()
+	manifests, uploads := len(f.registry.manifests), f.registry.uploads
+	f.registry.mu.Unlock()
+
+	result, err := signer.SignImage(t.Context(), f.ref, nil)
+	var ae *tlog.AppendError
+	require.ErrorAs(t, err, &ae)
+	require.True(t, tlog.IsUnsupportedKey(err), "the error names the key: %v", err)
+	require.Nil(t, result)
 
 	f.registry.mu.Lock()
 	defer f.registry.mu.Unlock()

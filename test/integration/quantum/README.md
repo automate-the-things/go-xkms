@@ -6,7 +6,7 @@ This directory contains comprehensive integration tests for quantum-safe cryptog
 
 These tests verify the correct operation of post-quantum cryptographic algorithms using pure-Go implementations:
 
-- **ML-DSA-44** (Dilithium2) - Digital signature scheme (FIPS 204) via cloudflare/circl
+- **ML-DSA-44** (Dilithium2) - Digital signature scheme (FIPS 204) via Go stdlib crypto/mldsa
 - **ML-KEM-768** (Kyber768) - Key Encapsulation Mechanism (FIPS 203) via Go stdlib crypto/mlkem
 
 No CGO or external libraries required.
@@ -14,8 +14,10 @@ No CGO or external libraries required.
 ## Prerequisites
 
 No system-level dependencies needed. The quantum cryptography implementations are pure Go:
-- ML-DSA: `github.com/cloudflare/circl/sign/mldsa/mldsa44`
-- ML-KEM: `crypto/mlkem` (Go 1.24+ stdlib)
+- ML-DSA: `crypto/mldsa` (Go stdlib)
+- ML-KEM: `crypto/mlkem` (Go stdlib)
+
+The Go version is the one that `go.mod` names.
 
 ## Test Coverage
 
@@ -23,10 +25,10 @@ No system-level dependencies needed. The quantum cryptography implementations ar
 
 - **Key Generation** - Verifies correct key sizes (1312 bytes public, 32 bytes seed)
 - **Signature Workflow** - Tests signing and verification with various message sizes
-- **Multiple Signatures** - Signs 100+ messages with single key
+- **Multiple Signatures** - Signs 100 messages with single key
 - **Key Persistence** - Export/import via seed-based serialization
 - **Invalid Signatures** - Rejects modified messages, corrupted signatures, wrong keys
-- **Concurrent Operations** - Thread safety with 50+ goroutines
+- **Concurrent Operations** - Thread safety with 50 goroutines
 - **Performance** - Key generation <100ms, signing/verification <10ms
 - **Algorithm Details** - Verifies NIST FIPS 204 parameters
 - **Document Signing** - Real-world signing authority simulation
@@ -36,11 +38,11 @@ No system-level dependencies needed. The quantum cryptography implementations ar
 
 - **Key Generation** - Verifies correct key sizes (1184 bytes public, 64 bytes seed)
 - **Encapsulation Workflow** - Complete encap/decap with shared secret verification
-- **Multiple Encapsulations** - 100+ encapsulations for single recipient
+- **Multiple Encapsulations** - 100 encapsulations for single recipient
 - **Key Persistence** - Export/import via seed-based serialization
 - **Invalid Ciphertexts** - Rejects empty, truncated, oversized ciphertexts
 - **Wrong Key Decapsulation** - Implicit rejection produces different secret
-- **Concurrent Operations** - Thread safety with 50+ goroutines
+- **Concurrent Operations** - Thread safety with 50 goroutines
 - **Performance** - Key generation <100ms, encap/decap <10ms
 - **Algorithm Details** - Verifies NIST FIPS 203 parameters (32-byte shared secret)
 - **Key Exchange Scenarios** - Server/client session establishment
@@ -56,6 +58,17 @@ No system-level dependencies needed. The quantum cryptography implementations ar
 - **Key Rotation** - Old key certifies new quantum key
 - **Algorithm Comparison** - Size differences classical vs. quantum
 
+### Quantum Backend Tests (`backend_integration_test.go`)
+
+These tests exercise the key provider in `pkg/keyprovider/quantum`:
+
+- **Interface Compliance** - The backend implements the backend interface
+- **ML-DSA and ML-KEM Key Lifecycle** - One lifecycle test per algorithm family
+- **Multiple Keys** - Several keys in one backend
+- **Crypto Signer Interface** - ML-DSA key used as a `crypto.Signer`
+- **Key Persistence** - Keys are read back from storage
+- **Error Handling** - Error cases of the backend
+
 ## Running the Tests
 
 ### Docker (Recommended)
@@ -65,11 +78,12 @@ No system-level dependencies needed. The quantum cryptography implementations ar
 make integration-test-quantum
 
 # This will:
-# 1. Build a lightweight Docker image (no external deps needed)
+# 1. Build the shared suite image (test/integration/Dockerfile.suite)
 # 2. Run all ML-DSA-44 tests
 # 3. Run all ML-KEM-768 tests
 # 4. Run all hybrid tests
-# 5. Clean up containers
+# 5. Run the quantum backend tests
+# 6. Clean up containers
 ```
 
 ### Local Execution
@@ -89,9 +103,9 @@ Expected output includes:
 Example:
 ```
 === RUN   TestDilithium2Integration_Performance
-    dilithium2_integration_test.go:278: Key generation time: 2.1ms
-    dilithium2_integration_test.go:292: Signing: 89.7ms total, 897us per operation
-    dilithium2_integration_test.go:301: Verification: 94.2ms total, 942us per operation
+    dilithium2_integration_test.go:287: Key generation time: 2.1ms
+    dilithium2_integration_test.go:303: Signing: 89.7ms total, 897us per operation
+    dilithium2_integration_test.go:312: Verification: 94.2ms total, 942us per operation
 --- PASS: TestDilithium2Integration_Performance (0.19s)
 ```
 
@@ -105,7 +119,7 @@ Quantum cryptography is always compiled (no build tag required).
 ## Docker Configuration
 
 The test environment uses:
-- **Base Image**: `golang:bookworm`
+- **Image**: the shared `test/integration/Dockerfile.suite`, based on `golang:1.27.5-bookworm`
 - **Dependencies**: None beyond Go stdlib and module dependencies
 - **CGO**: Not required for quantum operations
 
@@ -128,6 +142,6 @@ These algorithms are:
 - `dilithium2_integration_test.go` - ML-DSA-44 signature tests
 - `kyber768_integration_test.go` - ML-KEM-768 KEM tests
 - `hybrid_integration_test.go` - Hybrid classical+quantum tests
+- `backend_integration_test.go` - Quantum backend tests
 - `docker-compose.yml` - Docker Compose configuration
-- `Dockerfile` - Lightweight test container
 - `README.md` - This documentation
