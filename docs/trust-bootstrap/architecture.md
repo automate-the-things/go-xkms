@@ -1,6 +1,6 @@
 # Trust Bootstrap — Architecture
 
-> **Status: NORMATIVE** · Feature: `trust-bootstrap` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `trust-bootstrap` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -39,7 +39,8 @@ accessor name so the three never drift):
 | `tofu` | the first connection seen | nothing — and that is the problem |
 | `auto` | tries the configured modes in order | whichever of the above are configured |
 
-`ModeAuto` runs `DefaultMethodOrder` and returns the first success. A mode whose
+`ModeAuto` runs `DefaultMethodOrder`, or the modes listed in `Config.MethodOrder`,
+and returns the first success. A mode whose
 sub-config is nil means "not configured": `ModeAuto` skips it silently, while a
 single-mode `Fetch` returns `ErrModeNotConfigured`. That asymmetry is
 deliberate — auto is a best-effort chain, an explicit mode is an assertion.
@@ -145,8 +146,8 @@ The bootstrap listener speaks two handshake suites (see
 [`api.md`](api.md) §Two handshake suites on one port). Which ones a given binary
 *can* run is a property of the build, so it is resolved while the listener is
 being configured rather than at key generation inside the accept loop. An
-operator whose build can serve nothing learns it once, at startup, with a typed
-error naming both suites — not from every client that later fails to connect.
+operator whose build can serve nothing learns it once, from a typed error naming
+both suites that the server logs at startup — not from every client that later fails to connect.
 
 **Availability is asked of the library, not of a FIPS predicate.** The obvious
 `if fips140.Enabled()` is wrong for the reason already recorded on the certstore
