@@ -96,8 +96,8 @@ make test-tpm2-encryption-local
 
 ### Manual Test Execution
 
-The `test` service needs an external Go cache volume (`make integration-gocache`) and
-the file that `make stage-gomodauth` writes. The make targets above prepare what they need.
+The `test` service needs the external Go cache volume `go-xkms-gocache-latest`
+(`docker volume create go-xkms-gocache-latest`) and the file that `make stage-gomodauth` writes. The make targets above prepare what they need.
 
 ```bash
 # Start simulator
