@@ -1,6 +1,6 @@
 # xkmsd Configuration — Architecture
 
-> **Status: NORMATIVE** · Feature: `xkmsd-configuration` · Repo: `go-xkms` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `xkmsd-configuration` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -28,8 +28,8 @@ flags  >  environment  >  file  >  defaults
 |---|---|---|
 | defaults | `config.Defaults()` (`pkg/config/load.go`) | rendered to a key map and registered with viper, so every key is known |
 | file | the YAML at `--config` / `XKMS_CONFIG` | `viper.MergeConfig`, decoded with the struct's `yaml` tags |
-| environment | `XKMS_<SECTION>_<KEY>` | `SetEnvPrefix("XKMS")` + `SetEnvKeyReplacer(".", "_")` + `AutomaticEnv`; no alias table — see "Environment names" below |
-| flags | `xkmsd --host …` | applied only when the flag was set (`flag.Visit`, the standard-library form of `Changed()`) |
+| environment | `XKMS_<SECTION>_<KEY>` | `SetEnvPrefix("XKMS")` + `SetEnvKeyReplacer` (`.` and `-` become `_`) + `AutomaticEnv`, and one `BindEnv` per leaf key; no alias table — see "Environment names" below |
+| flags | `xkmsd --host …`, `--rest-http3=…` | applied only when the flag was set (`flag.Visit`, the standard-library form of `Changed()`) |
 
 The first three layers resolve inside `config.Load`; the daemon applies the
 flag layer on top of what `Load` returned. A flag's own default is never
@@ -39,10 +39,10 @@ flag from clobbering the environment.
 
 ### Why the defaults layer is a Config, not scattered constants
 
-Registering `Defaults()` with viper is what makes the environment resolve a
-key the file omits: viper only consults the environment for keys it knows.
-One rendering of one struct keeps the defaults, the file keys and the
-environment names from drifting apart.
+viper only consults the environment for keys it knows. `Defaults()` registers
+the keys of the plain sections, and `registerEnvKeys` binds every leaf key of
+the `Config` struct, the optional sections included. Both walk one struct, so
+the defaults, the file keys and the environment names cannot drift apart.
 
 ### Why `server.host` defaults to empty
 
@@ -57,7 +57,7 @@ places a wildcard must never appear.
 ```
 xkmsd.yaml ─┐
 XKMS_* ─────┼─► config.Load ─► *config.Config ─► serverFlags.apply ─► Server
-Defaults() ─┘                                        (--host)          │
+Defaults() ─┘                                        (--host, --rest-http3) │
                                                                        ├─► buildRESTConfig ─► rest.Config.Host ─► net.JoinHostPort
                                                                        ├─► qrdb_node.go    ─► qcfg.Server.Host (unified API server)
                                                                        └─► metrics / MCP / Noise listeners
@@ -85,6 +85,5 @@ contest to resolve.
 - **`BindPFlag`.** A bound flag's zero value is indistinguishable from unset,
   so `--host ""` could not be expressed. `Changed()` semantics can.
 - **Defaulting the host to `0.0.0.0`.** See above.
-- **Converting all 66 legacy environment names in this slice.** Out of the
-  cluster's scope and would exceed the reviewable diff budget; the table
-  exists so each cluster converts its own.
+- **An alias table for the old environment names.** Two names for one key need
+  a precedence rule of their own; the old names were removed instead.

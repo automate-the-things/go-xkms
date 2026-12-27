@@ -260,11 +260,14 @@ func TestCoverageTotalMergesEveryProfile(t *testing.T) {
 // TestCoverageTotalRefusesABadShardCount: with a count that is not a positive
 // number a merge loop runs over nothing, so the target must stop before it
 // reads or writes a profile. The message is matched whole: a later check
-// names the variable too.
+// names the variable too. MARKER is a file the value's own command would
+// create: the count is data, so no shell may run it.
 func TestCoverageTotalRefusesABadShardCount(t *testing.T) {
 	for _, name := range []string{"COVERAGE_SHARDS", "BACKEND_STUB_SHARDS"} {
-		for _, value := range []string{"0", "x", "1x", "-1", ""} {
+		for _, value := range []string{"0", "x", "1x", "-1", "", "2'; touch MARKER; '", "2\"`touch MARKER`\""} {
 			t.Run(name+"="+value, func(t *testing.T) {
+				marker := filepath.Join(t.TempDir(), "marker")
+				value := strings.ReplaceAll(value, "MARKER", marker)
 				out, merged, err := runCoverageTotal(t, name+"="+value)
 				if err == nil {
 					t.Errorf("make coverage-total %s=%q succeeded:\n%s", name, value, out)
@@ -274,6 +277,9 @@ func TestCoverageTotalRefusesABadShardCount(t *testing.T) {
 				}
 				if merged != "" {
 					t.Errorf("make coverage-total %s=%q wrote a merged profile:\n%s", name, value, merged)
+				}
+				if _, err := os.Stat(marker); !os.IsNotExist(err) {
+					t.Errorf("make coverage-total %s=%q ran the command in the value (stat of its marker file: %v)", name, value, err)
 				}
 			})
 		}
