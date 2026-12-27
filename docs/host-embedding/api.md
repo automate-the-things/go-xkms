@@ -47,6 +47,18 @@ module, err := xkmssdk.NewServiceModule(resolveXKMSService,
 serverOpts = append(serverOpts, qrdbsdk.WithModule(module))
 ```
 
+### SDK packages for a host
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/api/rest` | The REST server | `NewServer`, `Config` |
+| `sdk/go/api/grpc` | The gRPC service and its tenant interceptors | `NewService`, `TenantUnaryInterceptor`, `TenantStreamInterceptor`, `WithLocalTrust` |
+| `sdk/go/transport/embedded` | A client over an in-process service | `New`, `NewWithConfig`, `NewWithService`, `Transport` |
+| `sdk/go/transport/{grpc,quic,rest,unix}` | A client over one transport | `New`, `NewWithConfig`, `Transport` |
+| `sdk/go/backend/software` | The software key backend | `NewBackend`, `Config` |
+| `sdk/go/fsutil` | Writes secret files: keeps the mode, follows no symlink, leaves no partial file | `WriteFileAtomic`, `CreateExclusive` |
+| `sdk/go/urlsafety` | Checks a URL before it goes to a browser or the system opener | `ValidateLaunchURL` |
+
 ### Consumer re-exports
 
 A host imports go-xkms through `sdk/go` only. The symbols go-quicbaas

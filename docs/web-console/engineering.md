@@ -84,9 +84,9 @@ The Wails shell ([`web/desktop`](https://github.com/automate-the-things/xkms-con
   coarse so an anonymous scanner cannot fingerprint the deployment further.
 - `GET /api/v1/auth/me` (authenticated) — identity, `roles`, a `permissions`
   map of every resource:action the caller holds, from qrdb's
-  `RBACClient.ListPermissions` (`auth.Authorizer.ListPermissions`, which drops
-  cross-tenant permissions for a tenant identity and tenant-only ones for the
-  system tenant; RBAC-disabled deployments return every registered
+  `RBACClient.ListOwnPermissions` (`auth.Authorizer.ListPermissions`, which
+  returns the names go-qrdb lists for the caller in its tenant and refuses a
+  client that does not answer for the caller; RBAC-disabled deployments return every registered
   permission), and a
   `capabilities` map from `capabilityFlags()` (`webauthn`, `piv_login`,
   `rbac`, `ca`, `tenants`, `passwords`, `platform`,
