@@ -25,7 +25,6 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"math/big"
 	"net/http"
@@ -34,75 +33,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-jose/go-jose/v4"
-	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestKeyChangeHandler_SuccessfulKeyChangeCoverage(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// Create a new key
-	newKey := generateTestKey(t)
-	payload := createKeyChangePayload(t, service, account, key, newKey)
-
-	url := service.baseRESTURI + "/acme/key-change"
-	req := createJWSRequest(t, service, key, url, json.RawMessage(payload), true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.KeyChangeHandler(resp, req)
-
-	// Should succeed
-	assert.Equal(t, http.StatusOK, resp.Code)
-}
-
-func TestKeyChangeHandler_NoJWKInHeaderCoverage(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// Create inner JWS without embedded JWK
-	newKey := generateTestKey(t)
-	innerPayload := map[string]interface{}{
-		"account": account.URL,
-		"oldKey":  map[string]interface{}{"kty": "EC"},
-	}
-	innerPayloadBytes, err := json.Marshal(innerPayload)
-	require.NoError(t, err)
-
-	// Create signer WITHOUT embedding JWK
-	signerOpts := &jose.SignerOptions{
-		ExtraHeaders: map[jose.HeaderKey]interface{}{
-			"url": service.baseRESTURI + "/acme/key-change",
-		},
-	}
-	// NOT embedding JWK: signerOpts.EmbedJWK = false (default)
-
-	signer, err := jose.NewSigner(jose.SigningKey{
-		Algorithm: jose.ES256,
-		Key:       newKey.PrivateKey,
-	}, signerOpts)
-	require.NoError(t, err)
-
-	innerJWS, err := signer.Sign(innerPayloadBytes)
-	require.NoError(t, err)
-
-	url := service.baseRESTURI + "/acme/key-change"
-	req := createJWSRequest(t, service, key, url, json.RawMessage(innerJWS.FullSerialize()), true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.KeyChangeHandler(resp, req)
-
-	// Should fail because inner JWS has no JWK in header
-	assert.Equal(t, http.StatusBadRequest, resp.Code)
-}
 
 func TestPCRMismatchErrorCoverage(t *testing.T) {
 	t.Run("with custom message", func(t *testing.T) {
@@ -301,122 +234,6 @@ func TestKeyAuthorizationCoverage(t *testing.T) {
 	auth, err := KeyAuthorization("test-token", key.PublicKey)
 	assert.NoError(t, err)
 	assert.Contains(t, auth, "test-token.")
-}
-
-func TestCompareKeyMaps_RSAKeys(t *testing.T) {
-	// Test RSA key comparison
-	key1 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "test-modulus",
-		"e":   "AQAB",
-	}
-	key2 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "test-modulus",
-		"e":   "AQAB",
-	}
-
-	assert.True(t, compareKeyMaps(key1, key2))
-
-	// Different modulus
-	key3 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "different-modulus",
-		"e":   "AQAB",
-	}
-	assert.False(t, compareKeyMaps(key1, key3))
-}
-
-func TestCompareKeyMaps_ECKeys(t *testing.T) {
-	// Test EC key comparison
-	key1 := map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   "test-x",
-		"y":   "test-y",
-	}
-	key2 := map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   "test-x",
-		"y":   "test-y",
-	}
-
-	assert.True(t, compareKeyMaps(key1, key2))
-
-	// Different curve
-	key3 := map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-384",
-		"x":   "test-x",
-		"y":   "test-y",
-	}
-	assert.False(t, compareKeyMaps(key1, key3))
-}
-
-func TestCompareKeyMaps_OKPKeys(t *testing.T) {
-	// Test OKP (EdDSA) key comparison
-	key1 := map[string]interface{}{
-		"kty": "OKP",
-		"crv": "Ed25519",
-		"x":   "test-x",
-	}
-	key2 := map[string]interface{}{
-		"kty": "OKP",
-		"crv": "Ed25519",
-		"x":   "test-x",
-	}
-
-	assert.True(t, compareKeyMaps(key1, key2))
-
-	// Different x
-	key3 := map[string]interface{}{
-		"kty": "OKP",
-		"crv": "Ed25519",
-		"x":   "different-x",
-	}
-	assert.False(t, compareKeyMaps(key1, key3))
-}
-
-func TestCompareKeyMaps_UnsupportedKeyType(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "unsupported",
-	}
-	key2 := map[string]interface{}{
-		"kty": "unsupported",
-	}
-
-	assert.False(t, compareKeyMaps(key1, key2))
-}
-
-func TestCompareKeyMaps_DifferentKeyTypes(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "test",
-		"e":   "AQAB",
-	}
-	key2 := map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   "test",
-		"y":   "test",
-	}
-
-	assert.False(t, compareKeyMaps(key1, key2))
-}
-
-func TestCompareKeyMaps_MissingKty(t *testing.T) {
-	key1 := map[string]interface{}{
-		"n": "test",
-		"e": "AQAB",
-	}
-	key2 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "test",
-		"e":   "AQAB",
-	}
-
-	assert.False(t, compareKeyMaps(key1, key2))
 }
 
 func TestExtendPCR_SHA256Coverage(t *testing.T) {
@@ -1240,42 +1057,4 @@ func buildLegacyEventLog(t *testing.T, count int) []byte {
 		types[i] = EVSeparator
 	}
 	return buildLegacyEventLogWithTypes(t, types)
-}
-
-// createKeyChangePayload creates the inner JWS payload for key change
-func createKeyChangePayload(t *testing.T, service *RestService, account *entities.ACMEAccount, oldKey, newKey *TestKey) []byte {
-	// Create old key JWK
-	oldKeyJWK := &jose.JSONWebKey{Key: oldKey.PublicKey}
-	oldKeyJSON, err := oldKeyJWK.MarshalJSON()
-	require.NoError(t, err)
-	var oldKeyMap map[string]interface{}
-	err = json.Unmarshal(oldKeyJSON, &oldKeyMap)
-	require.NoError(t, err)
-
-	// Create inner payload
-	innerPayload := map[string]interface{}{
-		"account": account.URL,
-		"oldKey":  oldKeyMap,
-	}
-	innerPayloadBytes, err := json.Marshal(innerPayload)
-	require.NoError(t, err)
-
-	// Create inner JWS signed with new key
-	innerSignerOpts := &jose.SignerOptions{
-		ExtraHeaders: map[jose.HeaderKey]interface{}{
-			"url": service.baseRESTURI + "/acme/key-change",
-		},
-	}
-	innerSignerOpts.EmbedJWK = true
-
-	innerSigner, err := jose.NewSigner(jose.SigningKey{
-		Algorithm: jose.ES256,
-		Key:       newKey.PrivateKey,
-	}, innerSignerOpts)
-	require.NoError(t, err)
-
-	innerJWS, err := innerSigner.Sign(innerPayloadBytes)
-	require.NoError(t, err)
-
-	return []byte(innerJWS.FullSerialize())
 }

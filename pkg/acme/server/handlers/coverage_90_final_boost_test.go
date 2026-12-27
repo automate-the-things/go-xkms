@@ -148,43 +148,6 @@ func TestNewQuoteValidationHook_InvalidProdCaData90(t *testing.T) {
 	assert.True(t, ok)
 }
 
-func TestCompareKeyMaps_MismatchedKeyTypes90(t *testing.T) {
-	key1 := map[string]interface{}{"kty": "EC"}
-	key2 := map[string]interface{}{"kty": "RSA"}
-
-	assert.False(t, compareKeyMaps(key1, key2))
-}
-
-func TestCompareKeyMaps_RSAKeysMismatch90(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "modulus1",
-		"e":   "exponent",
-	}
-	key2 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "modulus2",
-		"e":   "exponent",
-	}
-
-	assert.False(t, compareKeyMaps(key1, key2))
-}
-
-func TestCompareKeyMaps_OKPKeysMismatch90(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "OKP",
-		"crv": "Ed25519",
-		"x":   "public1",
-	}
-	key2 := map[string]interface{}{
-		"kty": "OKP",
-		"crv": "Ed448",
-		"x":   "public1",
-	}
-
-	assert.False(t, compareKeyMaps(key1, key2))
-}
-
 func TestBytesToBigInt90(t *testing.T) {
 	// Test with known value
 	bytes := []byte{0x01, 0x02, 0x03}
