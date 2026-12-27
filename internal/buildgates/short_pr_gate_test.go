@@ -522,8 +522,12 @@ var coverageParts = map[string]string{
 	"4":         "go|coverage-unit-shard COVERAGE_SHARD=4 COVERAGE_SHARDS=4",
 	"extras":    "node|coverage-extras",
 	"lanes":     "go|coverage-lanes",
-	"race-rest": "go|coverage-race-rest",
-	"stubs":     "go|test-backend-stubs",
+	"race-rest": "go|coverage-race-rest RACE_REST_PART=rest",
+	"race-core": "go|coverage-race-rest RACE_REST_PART=core-profile",
+	"stubs-1":   "go|test-backend-stubs BACKEND_STUB_SHARD=1 BACKEND_STUB_SHARDS=4",
+	"stubs-2":   "go|test-backend-stubs BACKEND_STUB_SHARD=2 BACKEND_STUB_SHARDS=4",
+	"stubs-3":   "go|test-backend-stubs BACKEND_STUB_SHARD=3 BACKEND_STUB_SHARDS=4",
+	"stubs-4":   "go|test-backend-stubs BACKEND_STUB_SHARD=4 BACKEND_STUB_SHARDS=4",
 }
 
 // makeCall matches the make command of a stage's script.
