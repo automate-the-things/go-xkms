@@ -22,7 +22,9 @@ The plugin's client certificate decides the tenant: the key must be in that tena
 xkmsctl key generate cluster-kek --key-type symmetric --algorithm aes256-gcm
 ```
 
-Set no usage limit on this key. The API server asks for a new seed at every start and every rotation, and a key that has reached its limit stops the API server.
+The operator's and the tenant's crypto policy must both allow the key's algorithm for the use `stored-secret`, and xkmsd must have its crypto policy store: without the store `Status` stays unhealthy.
+
+Set no usage limit on this key. The API server asks for a new seed at every start and every rotation, the plugin's own check of a new key version (see [`Status`](#a-cluster-with-existing-secrets)) uses the key as well, and a key that has reached its limit stops the API server.
 
 ## Configure the plugin
 
@@ -45,7 +47,11 @@ timeout: "10s"                          # one call of the API server; empty is 1
 xkms-kubernetes-kms -config /etc/xkms-kms/config.yaml
 ```
 
-The socket is created with mode 0600. A stale socket left by a stopped plugin is removed; a socket another process still serves is refused. The plugin stops on SIGTERM or SIGINT, once the calls in flight have ended, at the latest a second after `timeout`.
+The plugin refuses to start on a field it does not know, on a second YAML document in the file, on a `timeout` that is not above zero, and on an empty `backend` when the server has several.
+
+The socket is created with mode 0600, and the plugin needs read and write access to its directory. A socket already at the path is stale, and is removed, only when a connection to it is refused. If another process answers on it, or the connection fails in any other way, the plugin does not start and leaves the file.
+
+The plugin stops on SIGTERM or SIGINT, once the calls in flight have ended. It waits for them at most `timeout` and one second more, so give the process manager a stop limit longer than that.
 
 The plugin reaches only its own tenant's keys: a key of another tenant answers as if it did not exist.
 
@@ -169,7 +175,7 @@ An API server is not ready until the plugin answers, and the plugin answers only
 | go-xkms reports no allowed algorithms | Check that go-xkms knows the client certificate and has its crypto policy store; its log names the cause. |
 | The key cannot seal or open | Read the cause in the text. A key whose backend returns no nonce and tag cannot serve the plugin: move to another key. |
 
-The first `Status` under each key version seals and opens one random value, which counts as a use of the key. A failure is tried again at the next `Status`; a success is not repeated for that version, so a usage limit reached later does not show in `Status`.
+The first `Status` under each key version seals and opens one random value. A failure is tried again at the next `Status`; a success is not repeated for that version, so a usage limit reached later does not show in `Status`.
 
 Of the key's versions only the current one is checked: a disabled older version, or a disabled key in `decrypt_keys`, leaves `Status` healthy, and the Secrets it sealed fail to decrypt (see [Retire an old version or key](#retire-an-old-version-or-key)).
 
@@ -203,7 +209,7 @@ A key's versions share one algorithm, so a new algorithm needs a new key. Each A
      - "cluster-kek"
    ```
 
-A key in neither field is refused on decrypt.
+A key in neither field is refused on decrypt, and so is a key in `decrypt_keys` that is not an AEAD key.
 
 ## Retire an old version or key
 
