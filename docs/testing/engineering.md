@@ -681,10 +681,10 @@ job built for the run. Compose projects are named under the
 `<repository>-ci-` prefix (`CI_STACK_PREFIX`). Each job first runs
 `scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"`, which removes stacks a
 dead runner left behind, and ends with `make clean-test-containers` under
-`if: always()`. The job runs on a push to `main`, a merge-queue run, a
-schedule or `workflow_dispatch`, and on a pull request labelled `ci:full`;
-on a pull request it also needs a changed file that matches the integration
-paths. [CI coverage](ci-coverage.md) lists every suite by event.
+`if: always()`. The job runs on a merge-queue run, a schedule or
+`workflow_dispatch`, on a push to `main` that changes more than documentation,
+and on a pull request labelled `ci:full`; on a pull request it also needs a
+changed file that matches the integration paths. [CI coverage](ci-coverage.md) lists every suite by event.
 
 #### CI images
 
