@@ -1,6 +1,6 @@
 # HSM Device Protocol — Architecture
 
-> **Status: NORMATIVE** · Feature: `hsm-device-protocol` · Repo: `go-xkms` · Last verified: 2026-12-09
+> **Status: NORMATIVE** · Feature: `hsm-device-protocol` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The contract is the SPEC row `hsm-device-protocol` ([SPEC.md](../SPEC.md)),
 issue #1573. The build plan is
@@ -23,10 +23,10 @@ Nothing device-specific. The device node is an ordinary xkmsd:
 
 - The TLS listener and its client certificate mode come from the `tls`
   section of the xkmsd configuration: `client_auth` and `client_cas`
-  (`pkg/config/config.go:406-407`). `require_and_verify` (and its alias
+  (`pkg/config/config.go:428-429`). `require_and_verify` (and its alias
   `require`) sets `tls.RequireAndVerifyClientCert` on the listener
-  (`buildTLSConfig`, `pkg/server/server.go:3614-3615`;
-  `parseClientAuthMode`, `pkg/server/unified_tls.go:144-147`).
+  (`buildTLSConfig`, `pkg/server/server.go:4381-4382`;
+  `parseClientAuthMode`, `pkg/server/unified_tls.go:145-148`).
 - The client CAs the listener trusts are `tls.ca_file`, `tls.client_cas`
   and the init ceremony root bundle (`configuredClientCAs`,
   `pkg/server/tls_pool.go:86`).
