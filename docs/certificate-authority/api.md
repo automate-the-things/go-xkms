@@ -104,9 +104,24 @@ were removed with no backward compatibility: the route answers 404, the RPC
 refused every call (go-xkms#2875), because the request carried no completed
 credential activation, which the CA requires before it issues an EK
 certificate (TCG EK Credential Profile v2.6 §2.2). EK certificates come only from
-ACME `endorse-01` (see [`acme-issuance`](../acme-issuance/engineering.md))
-and the platform's own in-process `CA.IssueEKCertificate` path for its local
-TPM and vTPM.
+ACME `endorse-01` (see [`acme-issuance`](../acme-issuance/engineering.md)) and
+from two in-process Go paths, one for a TPM and one for a vTPM:
+
+- **A TPM: `CA.IssueEKCertificate`.** It takes the single-use token
+  `CA.CompleteEKActivation` returns once the device has answered the
+  credential challenge of `CA.BeginEKActivation` with
+  TPM2_ActivateCredential. A token that is missing, spent or expired is
+  refused with `ca.ErrTCGEKActivationRequired`, and one minted for another EK
+  or tenant with `ca.ErrTCGEKActivationMismatch`. ACME `endorse-01` issues
+  through this same call.
+- **A vTPM: `CA.NewVTPMEKIssuer`, then `Begin` and `Complete`.** `Begin`
+  requires a fresh, affirming boot-layer attestation result for the vTPM's
+  host in the request's tenant, and returns two credential challenges, one to
+  the vTPM EK and one to the host TPM's EK. `Complete` requires the secrets
+  both TPMs recovered with TPM2_ActivateCredential and checks the host's
+  result again before it issues. The certificate always carries the virtual
+  TPM policy (`evidence.OIDVirtualTPMPolicy`), so it cannot pass for a
+  platform TPM's.
 
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth / permission |
 |---|---|---|---|---|---|---|

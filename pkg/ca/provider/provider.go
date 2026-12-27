@@ -63,7 +63,8 @@ type ProfileUsageCA interface {
 	// certificate issued under name gets: the registered profile's, and
 	// for the empty name the CA's default TLS leaf's (serverAuth and
 	// clientAuth). A name that resolves to no profile issuance would use
-	// is an error.
+	// is an error; one naming a profile the CA refuses to issue this way
+	// matches fs.ErrPermission.
 	ProfileExtKeyUsage(name string) ([]x509.ExtKeyUsage, error)
 }
 
