@@ -1019,7 +1019,7 @@ func TestCoveragePush_ChallengeHandler_InvalidMethod(t *testing.T) {
 
 	service.ChallengeHandler(w, req)
 
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 }
 
 func TestCoveragePush_ChallengeHandler_EmptyChallengeID(t *testing.T) {

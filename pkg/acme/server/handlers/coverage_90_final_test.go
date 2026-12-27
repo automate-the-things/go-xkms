@@ -438,7 +438,7 @@ func TestChallengeHandler_ErrorPaths(t *testing.T) {
 
 		service.ChallengeHandler(rr, req)
 
-		assert.Equal(t, http.StatusBadRequest, rr.Code)
+		assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
 	})
 
 	t.Run("Invalid challenge ID", func(t *testing.T) {
@@ -669,7 +669,7 @@ func TestOrdersListHandler_ErrorPaths(t *testing.T) {
 		rr := httptest.NewRecorder()
 		service.OrdersListHandler(rr, req)
 
-		assert.Equal(t, http.StatusBadRequest, rr.Code)
+		assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
 	})
 }
 

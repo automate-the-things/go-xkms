@@ -499,7 +499,7 @@ func TestOrdersListHandler_MethodNotAllowed90(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.OrdersListHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusMethodNotAllowed)
 }
 
 // ========================================

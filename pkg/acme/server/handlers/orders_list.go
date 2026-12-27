@@ -88,7 +88,7 @@ func (s *RestService) OrdersListHandler(w http.ResponseWriter, r *http.Request) 
 		s.encodeJSON(w, response)
 
 	} else {
-		writeError(w, common.MalformedError("Method not allowed", nil))
+		s.writeProblemWithNonce(w, methodNotAllowed())
 	}
 }
 
