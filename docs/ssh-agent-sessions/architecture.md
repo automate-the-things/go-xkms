@@ -1,6 +1,6 @@
 # SSH Agent Sessions — Architecture
 
-> **Status: NORMATIVE** · Feature: `ssh-agent-sessions` · Repo: `go-xkms` · Last verified: 2026-09-06
+> **Status: NORMATIVE** · Feature: `ssh-agent-sessions` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -92,8 +92,9 @@ serves.
 
 The session ends at the first of `Stop` or cancellation of the context passed
 to `StartSession`. Either way the socket file is removed, and a work directory
-the session created goes with it. `Stop` reports what it had to abandon;
-`Done()` reports it for a caller that cancelled the context instead.
+the session created goes with it. `Stop` reports what it had to abandon.
+A caller that cancelled the context instead waits on `Done()` and then reads
+`Err()`, which returns the errors of serving and teardown.
 
 An agent socket is a signing oracle for anyone who can connect to it. A socket
 whose owner has moved on is exactly the failure this contract exists to
@@ -114,8 +115,8 @@ A handler stuck inside an uninterruptible `Signer.Sign` — a TPM awaiting touch
 a stalled KMS — cannot be woken by closing its connection. Waiting on it forever
 hands control of the caller's shutdown to a wedged device; giving up silently
 re-introduces, as an undocumented surprise, the very thing the drain was built
-to prevent. So `Stop` takes a context and returns a `ShutdownReport` counting
-what it abandoned.
+to prevent. So `Stop` takes a context and returns a `ShutdownReport`: how many
+signatures it abandoned, and whether every handler finished.
 
 The residual, stated so a caller decides rather than discovers: an abandoned
 handler may still deliver a signature to the client that asked for it, **if that

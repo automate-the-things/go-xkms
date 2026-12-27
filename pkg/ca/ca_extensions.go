@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"sort"
 	"sync"
 	"time"
 
@@ -750,15 +751,38 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// The certificate stored under the common name is deleted only while it
 	// is the revoked one, byte for byte: a replacement issued under the same
 	// name since, or another issuer's certificate that happens to share the
-	// serial, stays.
+	// serial, stays. The delete itself compares and deletes in one store step, so
+	// a certificate stored under the name by any other path between the
+	// read and the delete stays too.
 	if stored != nil && bytes.Equal(stored.Raw, cert.Raw) {
-		if err := ca.certStore.DeleteCertificate(name); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
+		if err := ca.deleteStoredCertificate(cert); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
 		}
 	}
 
 	if len(cleanupErrs) > 0 {
 		return errors.Join(cleanupErrs...)
+	}
+	return nil
+}
+
+// deleteStoredCertificate removes cert from the certificate store, which
+// keeps one certificate per CertificateKey (the common name, or the SPKI
+// thumbprint of a certificate with none), only when the certificate stored
+// under that key is cert itself, compared and deleted in one store step
+// (DeleteCertificateIfStored). A certificate the store never held (a
+// Kubernetes certificate, whose name is scoped to its cluster) leaves the
+// store as it is, and so does another certificate stored under the key,
+// before or during the revocation: revoking one certificate never deletes
+// another.
+func (ca *CA) deleteStoredCertificate(cert *x509.Certificate) error {
+	deleted, err := ca.certStore.DeleteCertificateIfStored(cert)
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err}
+	}
+	if !deleted {
+		slog.Info("ca: revoke delete-keys: the certificate store does not hold this certificate under its key; leaving the store as it is",
+			"serial", cert.SerialNumber.Text(10), "key", certstore.CertificateKey(cert))
 	}
 	return nil
 }
@@ -1304,6 +1328,61 @@ func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (compl
 	}
 	delete(ca.revocationLogAppended, claimID)
 	return true, nil
+}
+
+// FlushPendingRevocations appends the revoked entry of every stored revocation
+// whose entry is not in the log yet, oldest first, so a revocation recorded
+// just before a stop or while the log was down is logged without waiting for
+// a second Revoke. Any error means entries may be left: call it again. It
+// goes on past a record it cannot complete, one another completer holds
+// (ErrRevocationLogPending) included, and stops at the first entry the log
+// refuses, because the log would refuse the rest too.
+func (ca *CA) FlushPendingRevocations(ctx context.Context) error {
+	if ca.transparencyLog == nil || ca.revocationStore == nil {
+		return nil
+	}
+	blobs, err := ca.listRevocationBlobs(ctx)
+	if err != nil {
+		return &errs.Joined{Lead: ErrStorageError, Detail: "list revocations", Cause: err}
+	}
+	var failed []error
+	var pending []*RevocationInfo
+	for key, data := range blobs {
+		info, err := decodeRevocationRecord(key, data)
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		rec, err := decodeRevocation(info.SerialNumber, data)
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		if rec.LogPending {
+			pending = append(pending, info)
+		}
+	}
+	sort.Slice(pending, func(i, j int) bool {
+		a, b := pending[i], pending[j]
+		if !a.RevocationTime.Equal(b.RevocationTime) {
+			return a.RevocationTime.Before(b.RevocationTime)
+		}
+		return a.SerialNumber.Cmp(b.SerialNumber) < 0
+	})
+	for _, info := range pending {
+		if err := ctx.Err(); err != nil {
+			failed = append(failed, err)
+			break
+		}
+		if _, err := ca.completeRevocationLog(ctx, info.SerialNumber); err != nil {
+			failed = append(failed, err)
+			var refused *tlog.AppendError
+			if errors.As(err, &refused) {
+				break
+			}
+		}
+	}
+	return errors.Join(failed...)
 }
 
 // revocationLogSettled reports completed when the stored record's log append is

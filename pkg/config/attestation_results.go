@@ -61,7 +61,14 @@ type ResultKeyResolver func(backend, keyID string) (crypto.Signer, error)
 // signing through the backend key resolve returns; nil, nil when the section
 // is absent. A section that names no usable key is an error, so a bad
 // configuration stops startup rather than failing every appraisal.
-func (a *AttestationConfig) ResultIssuer(resolve ResultKeyResolver) (*results.Issuer, error) {
+//
+// Each policy given, the operator's and the tenant's, limits the
+// configured signature algorithm (use signed-document,
+// docs/crypto-agility/engineering.md section 4): one outside a policy is
+// refused with cryptoagility.ErrNoAllowedAlgorithm before the key signs
+// anything. With none given, or a nil one, every algorithm the build
+// supports is accepted; an invalid policy is an error.
+func (a *AttestationConfig) ResultIssuer(resolve ResultKeyResolver, policies ...*cryptoagility.Policy) (*results.Issuer, error) {
 	if a == nil || a.Results == nil {
 		return nil, nil
 	}
@@ -82,9 +89,43 @@ func (a *AttestationConfig) ResultIssuer(resolve ResultKeyResolver) (*results.Is
 	if key == nil {
 		return nil, fmt.Errorf("%w: key_id %q resolved to no signer", ErrAttestationResults, r.KeyID)
 	}
-	iss, err := results.NewIssuer(r.Issuer, key, cryptoagility.Name(r.SignatureAlgorithm), results.WithLifetime(r.Lifetime))
+	name := cryptoagility.Name(r.SignatureAlgorithm)
+	if err := permitResultSignature(name, key.Public(), policies); err != nil {
+		return nil, fmt.Errorf("%w: signature_algorithm: %w", ErrAttestationResults, err)
+	}
+	iss, err := results.NewIssuer(r.Issuer, key, name, results.WithLifetime(r.Lifetime))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrAttestationResults, err)
 	}
 	return iss, nil
+}
+
+// permitResultSignature refuses new signatures under name with publicKey
+// that a policy listing signed documents does not allow. Every policy is
+// validated first, so an invalid one never counts as no policy.
+func permitResultSignature(name cryptoagility.Name, publicKey crypto.PublicKey, policies []*cryptoagility.Policy) error {
+	for _, p := range policies {
+		if err := p.Validate(); err != nil {
+			return err
+		}
+	}
+	const use = cryptoagility.UseSignedDocument
+	for _, p := range policies {
+		if !cryptoagility.ListsUse(use, p, nil) {
+			continue
+		}
+		// The minimums judge the key itself, not only the name.
+		key, err := cryptoagility.KeyFromPublic(publicKey)
+		if err != nil {
+			return fmt.Errorf("%w: %w", cryptoagility.ErrNoAllowedAlgorithm, err)
+		}
+		allowed, err := cryptoagility.Allowed(use, cryptoagility.NewSet(name), p, nil, key)
+		if err != nil {
+			return fmt.Errorf("%w: %w", cryptoagility.ErrNoAllowedAlgorithm, err)
+		}
+		if !allowed.Contains(name) {
+			return fmt.Errorf("%w: %s %q with the configured key", cryptoagility.ErrNoAllowedAlgorithm, use, name)
+		}
+	}
+	return nil
 }

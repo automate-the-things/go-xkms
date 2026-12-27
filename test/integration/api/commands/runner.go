@@ -490,6 +490,9 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 	if err := SeedTLSCertificates(workDir); err != nil {
 		t.Fatalf("seed TLS certificates: %v", err)
 	}
+	if err := seedTLSPeerCSR(workDir); err != nil {
+		t.Fatalf("seed tls-peer request: %v", err)
+	}
 	if err := SeedAdminCertificate(workDir); err != nil {
 		t.Fatalf("seed admin certificate: %v", err)
 	}

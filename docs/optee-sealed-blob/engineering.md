@@ -1,6 +1,6 @@
 # OP-TEE TA sealed blob — engineering contract
 
-> **Status: NORMATIVE** · Feature: `optee-sealed-blob` · Repo: `go-xkms` · Last verified: 2026-10-30
+> **Status: NORMATIVE** · Feature: `optee-sealed-blob` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The format is [README.md](README.md). This is the contract of its codec, `pkg/enclaveprovider/opteeblob`.
 
@@ -34,6 +34,8 @@ All are sentinels in `errors.go`, matched with `errors.Is`; a wrapped cause stay
 - `TestVectors` recomputes every field of `testdata/vectors.json` (info, key, AAD, blob) and unseals each blob, and checks the key against an HMAC-only RFC 5869 §2.2–§2.3 implementation independent of `crypto/hkdf`.
 - `TestFixedEncodings` checks the hand-written protected header and `Enc_structure` bytes against the CBOR library's deterministic encoding.
 - `TestUnsealErrors` has a case for every error of README §5, including a single flipped byte in the tag, the ciphertext, the nonce and the external AAD.
+- `TestUnsealEncodingErrors` covers header bytes and CBOR heads that are not in deterministic encoding; `TestUnsealErrorOrder` checks that a blob that breaks two rules gets the error of the rule README §5 lists first.
+- `TestUnsealDerivedKeyMismatch` checks that a key derived from another TA unique key, for another TA or under another label does not unseal the blob.
 - `TestSealRoundTrip`, `TestKeyLengthErrors` and `TestDeriveKeyBindsTheTA` cover the random nonce, the key and TA unique key lengths, and per-TA keys.
 
 Run: `GOWORK=off go test -race -tags 'codec_cbor codec_json codec_msgpack' ./pkg/enclaveprovider/...`.
