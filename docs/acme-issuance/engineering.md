@@ -103,13 +103,13 @@
 #### `pkg/acme/client.Client`
 
 `NewClient(*Params)` (`pkg/acme/client/client.go:114`) takes `Params`
-(`:95-111`) and a `Config` (`config.go:28-56`); `DefaultConfig` (`config.go:59-70`)
+(`:95-111`) and a `Config` (`config.go:28-60`); `DefaultConfig` (`config.go:63-74`)
 sets a 60 s timeout and 3 retries with 1 s → 30 s backoff. The client wraps
 `golang.org/x/crypto/acme`.
 
 | Group | Methods (`client.go`) |
 |---|---|
-| Account | `RegisterAccount` (`:495`), `Account` (`:341`), `AccountSigner` (`:390`), `UpdateAccount` (`:612`), `DeactivateAccount` (`:691`), `AccountKeyRollover` (`:1236`) |
+| Account | `RegisterAccount` (`:495`), `Account` (`:397`), `AccountSigner` (`:390`), `UpdateAccount` (`:612`), `DeactivateAccount` (`:691`), `AccountKeyRollover` (`:1236`) |
 | Orders | `RequestCertificate` (`:925`), `RenewCertificate` (`:1120`), `ListOrders` (`:740`), `GetOrder` (`:833`) |
 | Authorizations | `GetAuthorization` (`:900`), `DeactivateAuthorization` (`:873`) |
 | Certificates | `FetchCertificate` (`:1217`), `RevokeCertificate` (`:1204`) |
@@ -157,11 +157,13 @@ proceed. The client's `CreateOrderWithReplaces` (`:195`) does **not** send
 the `replaces` field yet: it logs a warning and opens an ordinary order
 (`:260-287`).
 
-Without ARI, the local helpers decide renewal: `ShouldRenewAt(cert, threshold)`
-(`:543`) returns `NotAfter − validity × threshold`, where `threshold` is the
-fraction of validity left and falls back to 0.3 outside (0, 1);
-`ComputeRenewalTime` (`:584`), `NeedsRenewal` (`:606`), `DaysUntilExpiry`
-(`:616`), `IsExpired` (`:628`), `IsNotYetValid` (`:636`).
+`Client.ShouldRenewAt(ctx, cert, threshold)` (`ari.go:518`) asks the server
+first and returns a random time inside its window. When that request fails it
+falls back to `ComputeRenewalTime(cert, threshold)` (`:559`), which returns
+`NotAfter − validity × threshold`: `threshold` is the fraction of validity
+left and falls back to 0.3 outside (0, 1). The other local helpers never ask
+the server: `NeedsRenewal` (`:581`), `DaysUntilExpiry` (`:591`), `IsExpired`
+(`:603`), `IsNotYetValid` (`:611`).
 
 **Pre-authorization** (`preauth.go`): `SupportsPreAuthorization` (`:44`)
 reports whether the directory advertises `newAuthz`; `PreAuthorize` (`:68`),
@@ -172,7 +174,7 @@ reports whether the directory advertises `newAuthz`; `PreAuthorize` (`:68`),
 `GetOCSP` (`:173`) / `CheckOCSP` (`:276`) fetch a response;
 `HasMustStaple` (`:301`) reports the OCSP Must-Staple extension. The result
 answers `IsGood`, `IsRevoked`, `IsUnknown`, `IsStale` and `ShouldRefresh`
-(`:117-124`).
+(`:93-124`).
 
 **Alternate chains** (`chain.go`): `FetchCertificateWithChain` (`:93`) takes
 a `ChainOption` (`:43`; `PreferredChain` names a root, `AllowFallback`
@@ -217,11 +219,11 @@ effect: `Provider.Present` takes no TTL, so each provider applies its own.
 `NewChallengeResolver` and `DNSSolver` have no caller outside tests.
 
 **Client service DNS-01 configuration.** `pkg/acme/client/service` reads a
-`challenge.dns01` block (`config.go:259,274-278`): `provider`, `credentials`
-(a string map) and `ttl` (default 300, `config.go:404-406`).
+`challenge.dns01` block (`config.go:277-298`): `provider`, `credentials`
+(a string map) and `ttl` (default 300, `config.go:425`).
 `SetupDNS01Challenge(ctx, config, logger, domain, token, keyAuth)`
 (`challenge.go:762`) prints the TXT record to create by hand and returns a nil
-challenge when `provider` is empty (`:279-293`); otherwise it builds the named
+challenge when `provider` is empty (`:766-787`); otherwise it builds the named
 provider through `dns01.GetProvider` and presents the record
 (`dns01_provider.go:59,80`), and `DNS01Challenge.Cleanup` (`:43`) removes it.
 Credential keys per provider (`dns01_provider.go:96-153`; `ambient` is parsed
@@ -262,15 +264,15 @@ timeout, 4 s polling interval and 30 s HTTP timeout.
 
 | Provider | Config | Environment (`NewFromEnv`) | TTL | Behaviour |
 |---|---|---|---|---|
-| `cloudflare` (`cloudflare.go:110-159`) | `APIToken`, or `Email` + `APIKey` (mutually exclusive); optional `ZoneAPIToken` for zone listing, `ZoneID`, `BaseURL`, `HTTPClient`, `Nameservers` | `CLOUDFLARE_DNS_API_TOKEN`, `CLOUDFLARE_ZONE_API_TOKEN`, `CLOUDFLARE_EMAIL`, `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ZONE_ID`, `CLOUDFLARE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL,HTTP_TIMEOUT}`, each also as `CF_*` (`:74-93`); no `_FILE` | 120 | |
-| `route53` (`route53.go:99-152`) | `AccessKeyID` + `SecretAccessKey`, or `Ambient`; `Region`, `HostedZoneID`, `Role` (STS assume-role), `WebIdentityToken` (requires `Role`), `ZoneFinder`, `Nameservers` | `AWS_ACCESS_KEY_ID`†, `AWS_SECRET_ACCESS_KEY`†, `AWS_REGION`, `AWS_HOSTED_ZONE_ID`, `AWS_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}`, overridden by `ROUTE53_*` (`:73-82`); no key pair → `Ambient` | 10 | waits for the change to reach `INSYNC`; zone discovery skips private zones |
-| `azure` (`azure.go:105-164`) | `ClientID` + `ClientSecret` + `TenantID`, or `Ambient` (optionally `ManagedIdentityClientID` / `ManagedIdentityResourceID`); `SubscriptionID`, `ResourceGroupName` (required), `ZoneName`, `Environment`, `Nameservers` | `AZURE_CLIENT_ID`†, `AZURE_CLIENT_SECRET`†, `AZURE_TENANT_ID`†, `AZURE_SUBSCRIPTION_ID`†, `AZURE_RESOURCE_GROUP`†, `AZURE_ZONE_NAME`†, `AZURE_ENVIRONMENT`, `AZURE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}` (`:79-88`); missing client credentials → `Ambient` | 60 | record-set updates are ETag-conditioned (`IfMatch`) |
-| `clouddns` (`clouddns.go:94-134`) | `Project` (required), `ServiceAccountJSON` or `Ambient`, `HostedZoneName`, `ZoneFinder`, `Nameservers` | `GCE_PROJECT`†, `GCE_SERVICE_ACCOUNT_FILE`† (falls back to `GOOGLE_APPLICATION_CREDENTIALS`; neither → `Ambient`), `GCE_ZONE_NAME`, `GCE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}` (`:71-77`) | 120 | zone discovery prefers public zones |
+| `cloudflare` (`cloudflare.go:118-168`) | `APIToken`, or `Email` + `APIKey` (mutually exclusive); optional `ZoneAPIToken` for zone listing, `ZoneID`, `BaseURL`, `HTTPClient`, `Nameservers` | `CLOUDFLARE_DNS_API_TOKEN`, `CLOUDFLARE_ZONE_API_TOKEN`, `CLOUDFLARE_EMAIL`, `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ZONE_ID`, `CLOUDFLARE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL,HTTP_TIMEOUT}`, each also as `CF_*` (`:74-93`); no `_FILE` | 120 | |
+| `route53` (`route53.go:107-161`) | `AccessKeyID` + `SecretAccessKey`, or `Ambient`; `Region`, `HostedZoneID`, `Role` (STS assume-role), `WebIdentityToken` (requires `Role`), `ZoneFinder`, `Nameservers` | `AWS_ACCESS_KEY_ID`†, `AWS_SECRET_ACCESS_KEY`†, `AWS_REGION`, `AWS_HOSTED_ZONE_ID`, `AWS_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}`, overridden by `ROUTE53_*` (`:73-82`); no key pair → `Ambient` | 10 | waits for the change to reach `INSYNC`; zone discovery skips private zones |
+| `azure` (`azure.go:113-173`) | `ClientID` + `ClientSecret` + `TenantID`, or `Ambient` (optionally `ManagedIdentityClientID` / `ManagedIdentityResourceID`); `SubscriptionID`, `ResourceGroupName` (required), `ZoneName`, `Environment`, `Nameservers` | `AZURE_CLIENT_ID`†, `AZURE_CLIENT_SECRET`†, `AZURE_TENANT_ID`†, `AZURE_SUBSCRIPTION_ID`†, `AZURE_RESOURCE_GROUP`†, `AZURE_ZONE_NAME`†, `AZURE_ENVIRONMENT`, `AZURE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}` (`:79-88`); missing client credentials → `Ambient` | 60 | record-set updates are ETag-conditioned (`IfMatch`) |
+| `clouddns` (`clouddns.go:102-143`) | `Project` (required), `ServiceAccountJSON` or `Ambient`, `HostedZoneName`, `ZoneFinder`, `Nameservers` | `GCE_PROJECT`†, `GCE_SERVICE_ACCOUNT_FILE`† (falls back to `GOOGLE_APPLICATION_CREDENTIALS`; neither → `Ambient`), `GCE_ZONE_NAME`, `GCE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}` (`:71-77`) | 120 | zone discovery prefers public zones |
 
 `AZURE_ENVIRONMENT` is case-insensitive: `AzureCloud`, `AzurePublicCloud` or
 empty select the public cloud, `AzureUSGovernment` /
 `AzureUSGovernmentCloud` the US Government cloud, `AzureChinaCloud` the China
-cloud; anything else is a `ConfigError` (`getCloudConfig`, `azure.go:528`).
+cloud; anything else is a `ConfigError` (`getCloudConfig`, `azure.go:535`).
 Provider errors are `ProviderError`, `ConfigError` and `APIError`
 (`errors.go`).
 
@@ -281,14 +283,14 @@ registered in `init()`; its row goes in the table above.
 #### `pkg/acme/challenges/dns-01` helpers
 
 `dns01.SetupWithProvider(ctx, provider, domain, challengeToken)` /
-`CleanupWithProvider` (`dns01.go:296`) place the
+`CleanupWithProvider` (`dns01.go:274,296`) place the
 `_acme-challenge.<domain>` record through a `Provider`; `ComputeChallengeValue`,
 `GetProvider` and `ListProviders` wrap the registry. `SetDNSService`
 (`:103`) and `Setup(challengeToken, authzValue)` (`:220`) instead write the
 TXT record (TTL 300) into an in-process `DNSServiceInterface` zone (`:69`).
 Errors: `ErrChallengeFailed`, `ErrDNSServiceNotInitialized`,
 `ErrProviderNotConfigured`. Outside tests only `GetProvider` is called, by the
-client service's DNS-01 setup below (`pkg/acme/client/service/dns01_provider.go:86`).
+client service's DNS-01 setup above (`pkg/acme/client/service/dns01_provider.go:86`).
 
 #### http-01 responder
 
@@ -313,16 +315,16 @@ its own; the SDK re-exports it as `acme.NewHTTP01Responder`,
 #### enroll-01 client endpoints
 
 `enroll01.Setup(listenAddr, keyAuth, tpm)` (`pkg/acme/challenges/enroll-01/enroll01.go:340`)
-is the device side of enroll-01: it serves `/.well-known/acme-activation/`
-(`:83`), answering the server's `GET` with the challenge material and its
-`POST` with the credential activation. `endorse01.Setup(challengeToken,
+is the device side of enroll-01. It answers the server's `GET` on
+`/.well-known/acme-challenge/` with the packed CSR and its `POST` on
+`/.well-known/acme-activation/` (`:83`) with the credential activation. `endorse01.Setup(challengeToken,
 certAuthority, tpm, serializer)` (`endorse01.go:169`) is the endorse-01
 counterpart.
 
 The TCG-CSR-IDEVID `enroll-01` finalizes carries `TCG_IDEVID_CONTENT`
-(`pkg/tpm2/types.go:853`); finalize reads `ProdModel`, `ProdSerial`,
+(`pkg/tpm2/types.go:922`); finalize reads `ProdModel`, `ProdSerial`,
 `EkCert`, `AttestPub`, `SigningPub`, `BootEvntLog` and `ProdCaData`
-(`order_finalize.go:1638-1647`). See [`api.md`](api.md#enroll-01-finalize)
+(`order_finalize.go:1991-2005`). See [`api.md`](api.md#enroll-01-finalize)
 for what it returns.
 
 ### Directory document
