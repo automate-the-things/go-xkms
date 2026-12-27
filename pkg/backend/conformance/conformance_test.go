@@ -179,14 +179,20 @@ func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (
 		return &reportsOther{Signer: other, public: own.Public()}, nil
 	}
 	signer, err := l.SymmetricKeyProvider.Signer(ctx, l.remap(attrs))
-	if err != nil || (l.mode != "mldsa-context-dropped" && l.mode != "mldsa-hash-accepted") {
-		return signer, err
+	if err != nil {
+		return nil, err
 	}
-	return &dropsOptions{Signer: signer, mode: l.mode}, nil
+	switch l.mode {
+	case "mldsa-context-dropped", "mldsa-hash-accepted", "mldsa-context-replaced":
+		return &dropsOptions{Signer: signer, mode: l.mode}, nil
+	}
+	return signer, nil
 }
 
 // dropsOptions signs with the backend's key but drops what the options of an
-// ML-DSA signature say: the context, or that the input is a digest.
+// ML-DSA signature say: the context, or that the input is a digest. In the
+// mldsa-context-replaced mode it writes another context into the options it is
+// given and signs under that one.
 type dropsOptions struct {
 	crypto.Signer
 	mode string
@@ -198,7 +204,13 @@ func (d *dropsOptions) Sign(r io.Reader, message []byte, opts crypto.SignerOpts)
 	}); !ok {
 		return d.Signer.Sign(r, message, opts)
 	}
-	_, hasContext := opts.(*mldsa.Options)
+	inContext, hasContext := opts.(*mldsa.Options)
+	if d.mode == "mldsa-context-replaced" {
+		if hasContext {
+			inContext.Context = "replaced context"
+		}
+		return d.Signer.Sign(r, message, opts)
+	}
 	if hasContext == (d.mode == "mldsa-context-dropped") {
 		return d.Signer.Sign(r, message, nil)
 	}
@@ -389,6 +401,10 @@ var sectionLies = map[string]sectionLie{
 	"curve-agrees-but-does-not-sign": {
 		run:  "/^KeyAlgorithms$/^ECDSACurves$",
 		want: []string{"KeyAlgorithms.ECDSACurves declares ECDSA-P-384 but its round trip fails: signer ECDSA-P-384"},
+	},
+	"mldsa-context-replaced": {
+		run:  "/^QuantumSigning$",
+		want: []string{"the ML-DSA-65 signature does not verify under its context"},
 	},
 	"rsa-decrypts-smallest-only": {
 		run: "/^KeyAlgorithms$/^RSAKeySizes$",
