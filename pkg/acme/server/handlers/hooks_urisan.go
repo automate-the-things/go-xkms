@@ -15,6 +15,7 @@ package handlers
 
 import (
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"net/url"
 
@@ -41,6 +42,14 @@ var errURISANNotAbsolute = errors.New("acme: uri san is not an absolute uri")
 
 // errURISANNil is returned when a pre-sign hook grants a nil URI.
 var errURISANNil = errors.New("acme: uri san is nil")
+
+// errURISANBesideExtension is returned when the pre-sign hooks both grant a URI
+// and return a finished subjectAltName extension.
+var errURISANBesideExtension = errors.New(
+	"acme: uri san granted beside a finished subjectAltName extension")
+
+// subjectAltNameOID is the subjectAltName extension (RFC 5280 section 4.2.1.6).
+var subjectAltNameOID = asn1.ObjectIdentifier{2, 5, 29, 17}
 
 // NewClusterNodeURISANHook returns an OrderPreSignHook that stamps a cluster
 // node's SPIFFE identity, spiffe://<trustDomain>/node/<raftAddr>, as a
@@ -140,11 +149,20 @@ func parseURISAN(uri string) (*url.URL, error) {
 
 // withURISANs returns sans with the names the pre-sign hooks granted added,
 // allocating it when it is nil and there is a name to add. It returns an error,
-// and leaves sans as it was, when a granted URI is nil or parseURISAN refuses
-// it: the CA would issue the certificate without that name.
-func withURISANs(sans *ca.SubjectAlternativeNames, uris []*url.URL) (*ca.SubjectAlternativeNames, error) {
+// and leaves sans as it was, when the CA would issue the certificate without a
+// granted name: when a URI is nil or parseURISAN refuses it, or when hookExts,
+// the extensions the hooks returned, hold a subjectAltName, which takes the
+// place of every name in sans.
+func withURISANs(
+	sans *ca.SubjectAlternativeNames, uris []*url.URL, hookExts []pkix.Extension,
+) (*ca.SubjectAlternativeNames, error) {
 	if len(uris) == 0 {
 		return sans, nil
+	}
+	for _, ext := range hookExts {
+		if ext.Id.Equal(subjectAltNameOID) {
+			return nil, errURISANBesideExtension
+		}
 	}
 	names := make([]string, 0, len(uris))
 	for _, uri := range uris {

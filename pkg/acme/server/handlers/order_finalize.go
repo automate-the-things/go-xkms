@@ -1289,7 +1289,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 			}
 			extraExts, hookErr := s.preSignHooks.Execute(preSignCtx)
 			if hookErr == nil {
-				signOpts.SANS, hookErr = withURISANs(signOpts.SANS, preSignCtx.URIs)
+				signOpts.SANS, hookErr = withURISANs(signOpts.SANS, preSignCtx.URIs, extraExts)
 			}
 			if hookErr != nil {
 				s.logger.Warn("Pre-sign hook failed, aborting certificate issuance",
@@ -2058,7 +2058,7 @@ func (s *RestService) finalizeTCGCSR(
 		}
 		extraExts, hookErr := s.preSignHooks.Execute(preSignCtx)
 		if hookErr == nil {
-			tcgCSRRequest.SANS, hookErr = withURISANs(tcgCSRRequest.SANS, preSignCtx.URIs)
+			tcgCSRRequest.SANS, hookErr = withURISANs(tcgCSRRequest.SANS, preSignCtx.URIs, extraExts)
 		}
 		if hookErr != nil {
 			return "", time.Time{}, nil, nil, common.ServerInternal(fmt.Sprintf("Pre-sign hook failed: %v", hookErr))

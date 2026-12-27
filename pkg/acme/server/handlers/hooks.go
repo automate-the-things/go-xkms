@@ -362,7 +362,8 @@ type OrderPreSignHookContext struct {
 	// TCG-CSR-IDEVID path the IDevID certificate carries them and the IAK
 	// certificate does not. It is empty when the first hook runs. A URI that
 	// is nil, not absolute or not an IA5String aborts finalization, as an
-	// error from the hook does.
+	// error from the hook does. So does a URI beside a subjectAltName
+	// extension returned by any hook, which would take its place.
 	URIs []*url.URL
 }
 

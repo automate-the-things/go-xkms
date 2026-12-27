@@ -539,6 +539,36 @@ func TestFinalize_RefusesAnUnusableHookURI(t *testing.T) {
 	}
 }
 
+// TestFinalize_RefusesAHookSANBesideAHookURI verifies on both signing paths
+// that a subjectAltName extension from one hook stops the order when another
+// grants a URI, whichever runs first: the extension would take the place of the
+// names, and the URI with them.
+func TestFinalize_RefusesAHookSANBesideAHookURI(t *testing.T) {
+	san, err := ca.BuildSubjectAltName(
+		pkix.Name{CommonName: "example.com"}, []string{"example.com"}, nil, nil, nil, nil, nil)
+	require.NoError(t, err)
+	require.True(t, san.Id.Equal(subjectAltNameOID))
+	grantURI := func(ctx *OrderPreSignHookContext) ([]pkix.Extension, error) {
+		ctx.URIs = append(ctx.URIs, &url.URL{Scheme: "spiffe", Host: "xkms.cluster", Path: "/svc/example"})
+		return nil, nil
+	}
+	encodeSAN := func(*OrderPreSignHookContext) ([]pkix.Extension, error) {
+		return []pkix.Extension{{Id: []int{1, 3, 6, 1, 4, 1, 99999, 1}, Value: []byte{5, 0}}, san}, nil
+	}
+	for name, order := range map[string][]OrderPreSignHook{
+		"extension first": {encodeSAN, grantURI},
+		"URI first":       {grantURI, encodeSAN},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hooks := NewOrderPreSignHookRegistry()
+			for _, hook := range order {
+				hooks.Register(hook)
+			}
+			assertRefusedBeforeSigning(t, hooks.Execute, "subjectAltName extension")
+		})
+	}
+}
+
 // TestFinalize_HookURIOnAnOrdinaryOrder issues an ordinary order through a
 // hook that grants a URI: the certificate has it beside the CSR's own name in
 // one subjectAltName extension.
