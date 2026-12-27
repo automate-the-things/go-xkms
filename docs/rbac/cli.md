@@ -41,7 +41,7 @@ other flags. The last administrator cannot be deleted.
 | Verb | Flags | Purpose |
 |---|---|---|
 | `user register <username>` | `--email` (**required**), `--display-name`, `--role` | Create a pending account and print its one-time invitation |
-| `user invite redeem <link-or-token>` | `--tenant-id` (required with a bare token), `--method` (`fido2`, the default, or `piv`), `--piv-cert-file` (for `piv`), `--device`, `--user-verification`, `--timeout` (`30s`), `--pin-stdin`, `--pin` | Enroll the first credential and activate the account |
+| `user invite redeem <link-or-token>` | `--tenant-id` (required with a bare token), `--method` (`fido2`, the default, or `piv`), `--piv-cert-file` (for `piv`), `--device`, `--user-verification`, `--timeout` (`30s`), `--origin`, `--pin-stdin`, `--pin` | Enroll the first credential and activate the account |
 | `user login <email>` | `--tenant` (empty: the system tenant), `--device`, `--user-verification`, `--timeout` (`30s`), `--origin`, `--pin-stdin`, `--pin` | Sign in with a FIDO2 key and print a token |
 | `user credentials <username>` | | List the user's FIDO2 credentials |
 | `user update <username>` | exactly one of `--enable`, `--disable` | Enable or disable the account |

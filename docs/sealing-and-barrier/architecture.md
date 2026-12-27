@@ -89,7 +89,7 @@ Rejected alternatives:
 | Hardware and cloud strategies | `pkg/seal/strategy_{tpm2,pkcs11,cloud,software}.go` | go-xkms |
 | Cloud KMS strategy composition (shared by `xkmsd` and `xkey`, go-xkms#757) | `pkg/seal/cloud_provision.go` | go-xkms |
 | PKCS#11 strategy composition from a sealed PIN (shared by `xkmsd` and `xkey`, go-xkms#677) | `pkg/pkcs11strategy` | go-xkms |
-| Pre-barrier secret store (the PKCS#11 PIN) | `pkg/preseal` | go-xkms |
+| Pre-barrier secret store (the PKCS#11 PIN, the Vault token) | `pkg/preseal` | go-xkms |
 | Node seal resolution and injection | `pkg/embeddednode` (`ResolveNodeSeal`, `NodeSealOptions`, `node_seal_*.go`) | go-xkms |
 | Barrier type aliases, xkms-storage guard, CAS put | `pkg/seal/barrier_adapter.go`, `barrier_putifabsent.go`, `barrier_compareandswap.go`, `barrier_compareanddelete.go`, `barrier_guardedbatch.go` | go-xkms |
 | Hardware encryptor | `pkg/seal/hardware_encryptor.go` | go-xkms |
@@ -144,7 +144,7 @@ embeddednode.NodeSealOptions(resolved)
   → node.WithSealStrategy(strategy)        the node barrier seals its root key with it
   → node.WithTenantIsolation()
   → node.WithDefaultTenantEntitlements(…)  every isolation mode, system-managed auto-unseal
-  → sdk.WithStrategyRegistry(registry)     per-tenant barriers resolve the same strategy by ID
+  → qrdbserver.WithStrategyRegistry(…)     per-tenant barriers resolve the same strategy by ID
 node.NewStandaloneNode(…)                  a hardware or cloud strategy auto-unseals here
 xkmsd adopts:
   node.BarrierRegistry()                   s.barrierRegistry (go-qrdb's type, unwrapped)
@@ -161,8 +161,9 @@ The cloud node seals keep their KMS key metadata in
 metadata names the key that opens it. Each is compiled in only under its
 provider's build tag; a binary without the tag refuses the strategy at boot.
 
-`barrier_putifabsent.go` is the compare-and-swap path: initializing a barrier
-twice concurrently must not produce two root keys.
+`BarrierBackend` (`barrier_putifabsent.go`) is the barrier as an xkms
+`storage.Backend`. Its `PutIfAbsent` is the barrier's own, decided by the store
+under the barrier, so two concurrent creates of one key cannot both succeed.
 
 ### Pre-barrier secrets (go-xkms#677)
 

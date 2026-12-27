@@ -121,17 +121,19 @@ context tenant at its authentication boundary (`pkg/acme/admin/auth.go:100`).
 The full contract is in
 [`../acme-issuance/engineering.md`](../acme-issuance/engineering.md#invariants).
 
-
 ### `pkg/auth/rolemembership.go` — role membership
 
+```go
 var ErrRoleNotResolved error
 
 type RoleResolutionError struct {
 	TenantID string
 	Role     string
 	Err      error
+}
 
 func NewRoleNameResolver(roles qrdbtransport.RoleClient) qrdbsdk.RoleNameResolver
+```
 
 Role membership is go-qrdb's decision: `qrdbsdk.HoldsSystemRole(ctx, svc,
 tenantID, roleIDs, roleName)` reports whether the role identifiers hold the
@@ -584,7 +586,8 @@ behind.
 
 There is exactly one entry point: `xkmsctl user register <username> --role
 <name>` (`cmd/xkmsctl/user.go`), or the admin-enrollment commands
-(`cmd/xkmsctl/admin.go`), which always assign `RoleAdmin`. Server-side,
+(`cmd/xkmsctl/admin.go`), which always assign
+`qrdbsdk.RoleNameAdmin`. Server-side,
 `XKMSService.CreateUser` (`pkg/xkms/servicer_user.go`) resolves the role
 name to a qrdb role ID: a built-in name through `qrdbsdk.SystemRoleID`, any
 other name through `RoleClient.GetRoleByName` in the user's tenant. The role

@@ -147,7 +147,29 @@ grant back. The
 snapshot reports the positions of the quarantine and `tpm-manufacturer` lists
 only, the lists its withdrawals are judged by.
 
-The snapshot reads the lists again after the individual records and repeats
+`WithPlatformRoots` also takes a store of another type. The appraiser
+(`withdrawnPlatformRoots`, `pkg/attestation/appraisal/verifier.go:1681`) reads
+it by what it offers:
+
+- A store with a `PlatformRootSnapshot(ctx)` method is read by that one call.
+  It returns the quarantined fingerprints, the removed fingerprints and the
+  list positions, all from one state of the store. The store the compose
+  package wires has this method.
+- A store without it that has `RootListPositions`
+  (`truststore.RootListPositioner`, for example an adapter that embeds a
+  `*DAOStore`) is read with `CertificatesByPurpose(synced)` and
+  `RemovedFingerprints`, and its positions are read before and after. The read
+  is repeated until both positions are the same. Positions that differ in all
+  of five reads fail the appraisal.
+- Any other `PlatformRootLister` is read with the same two methods, the
+  quarantine once before and once after the removals. The result then names no
+  list position.
+
+An error of any of these reads fails the appraisal with a `*StoreError`. A
+store that holds signed lists, or whose roots change while it serves, should
+have the snapshot method.
+
+The snapshot of a `DAOStore` reads the lists again after the individual records and repeats
 the whole read when a list was applied or a root record changed in between, so
 an older list is never paired with a newer removal. A store that keeps
 changing through five reads is a storage-read error. A held list one of whose roots no longer parses

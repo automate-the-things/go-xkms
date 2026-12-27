@@ -229,7 +229,7 @@ type ResolvedNodeSeal struct {
 }
 
 func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error)
-func NodeSealOptions(res ResolvedNodeSeal) ([]qrdbnode.NodeOption, []qrdbsdk.ServerOption, error)
+func NodeSealOptions(res ResolvedNodeSeal) ([]qrdbnode.NodeOption, []qrdbserver.ServerOption, error)
 const CloudNodeSealSubdir = "node-seal"
 ```
 
@@ -247,7 +247,7 @@ enabled seal it returns `node.WithTenantIsolation`,
 `node.WithDefaultTenantEntitlements` (every isolation mode, dedicated Raft,
 volume storage, dedicated WAL and system-managed auto-unseal) and, with a
 strategy, `node.WithSealStrategy` plus the server option
-`sdk.WithStrategyRegistry` holding the same strategy, so a per-tenant
+`qrdbserver.WithStrategyRegistry` holding the same strategy, so a per-tenant
 barrier can be sealed by it. A registry failure is a `*NodeSealError`;
 nothing is logged and skipped. `OpenEmbeddedNode` and `pkg/server` both
 call it.
@@ -419,7 +419,7 @@ rejects is a `ProcessInspectionOptOutError` rather than either answer
 
 ### Other components
 
-`barrier_putifabsent.go` (CAS init),
+`barrier_putifabsent.go` (`BarrierBackend`, the barrier as a `storage.Backend`),
 `hardware_encryptor.go`, `platform_sealer.go`, `platform_store.go`,
 `platform_store_tenant.go`, `secret_sealer.go`, `audit.go`, `config.go`,
 `errors.go`.
@@ -434,8 +434,9 @@ rejects is a `ProcessInspectionOptOutError` rather than either answer
   downgrade is the failure mode this rule exists to prevent.
 - **Autodetection is a caller's request, not a default.** `ProbeStrategies` and
   `BuildBestStrategy` are called deliberately.
-- **Barrier initialization is compare-and-swap.** `barrier_putifabsent.go`
-  ensures two concurrent inits cannot produce two root keys.
+- **A conditional write through the barrier is decided by the store under it.**
+  `BarrierBackend` (`barrier_putifabsent.go`) passes `PutIfAbsent` to the
+  barrier, which encrypts the value and leaves the decision to its base store.
 - **Sealed blobs are versioned.** `sealedRootKeyVersion` governs the format;
   changing the layout without bumping it makes old blobs unreadable with no
   diagnosis.
@@ -448,7 +449,7 @@ rejects is a `ProcessInspectionOptOutError` rather than either answer
   the platform barrier.
 - **Data-level sealing stays inside the caller's tenant** (go-xkms#1228).
   `XKMSService.Seal` / `Unseal` resolve the backend with
-  `resolveTenantBackend` (`pkg/xkms/servicer_seal.go:203`, `:294`) and find
+  `resolveTenantBackendWithName` (`pkg/xkms/servicer_seal.go:219`, `:312`) and find
   a named key among that tenant's keys (`sealingKey`, `:103`). The tenant
   view stamps its tenant on the sealing key's attributes
   (`pkg/xkms/backend_tenant.go:303`, `:323`), so the default sealing key is
@@ -574,8 +575,8 @@ A TPM2 sealed object is bound to a named TPM policy (`pkg/tpm2/policy`, [`../tpm
 **PKCS#11 node seal and the pre-barrier store (go-xkms#677).** With
 `barrier.strategy: pkcs11`, `embeddednode.ResolveNodeSeal`
 (`pkg/embeddednode/embedded_node.go`) calls `resolvePKCS11NodeSeal`
-(`pkg/embeddednode/node_seal_pkcs11.go`) and returns a PKCS#11 node seal. It
-never falls back to the "not yet wired" warning path. The steps are:
+(`pkg/embeddednode/node_seal_pkcs11.go`) and returns a PKCS#11 node seal. The
+steps are:
 
 1. `embeddednode.OpenPreseal` opens the TPM that `backends.tpm2` configures,
    and the store in `<datastore.path>/preseal` (`PresealSubdir`).
@@ -591,7 +592,7 @@ xkey's barrier takes the same path through
 `sdk/go.BuildPKCS11StrategyWithSealedPIN`, with key CN `xkey-barrier-pkcs11`.
 
 `pkg/preseal` surface: `Open(tpm, dir, logger)`, `New(tpm, records, logger)`,
-`(*Store).Put/Get/Close`, and `PKCS11PIN`. `TPM` is `types.Sealer` plus
+`(*Store).Put/Get/Close`, and the secret names `PKCS11PIN` and `VaultToken`. `TPM` is `types.Sealer` plus
 `PlatformSRKAttributes()`. `New` refuses a TPM with no enrolled Platform SRK
 (`*PlatformSRKError`), because go-xkms seals under no other parent.
 
@@ -739,7 +740,6 @@ so this is the one compatibility rule in the repo with no workaround.
   record that fails to parse and one that parses but lacks `key_id`.
 - **Composition** — `hardware_compose_test.go` covers registration into qrdb's
   registry.
-- **Concurrency** — `mock_putifabsent_test.go` covers the CAS init path.
 - **Tenant isolation** — `tenant_volume_isolation_test.go`,
   `tenant_metadata_store_test.go`.
 - **Transport** — `pkg/api/rest/handlers_seal_test.go` and
