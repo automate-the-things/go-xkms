@@ -19,6 +19,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -116,6 +117,18 @@ func TestAttestationAppraiseCmd_SendsEvidence(t *testing.T) {
 	assert.Nil(t, mock.last.EventLog)
 }
 
+// The appraise verb's flags are the approved CLI contract of #3089: no
+// --ek-cert, which no approved row names, and no EK certificate is sent.
+func TestAttestationAppraiseCmd_NoEKCertificateFlag(t *testing.T) {
+	assert.Nil(t, attestationAppraiseCmd.Flags().Lookup("ek-cert"))
+	ev := writeAppraiseEvidence(t)
+	mock := &mockAppraiseClient{}
+	_, _, code := runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	require.Equal(t, 1, mock.calls)
+	assert.Nil(t, mock.last.EKCertificatePEM)
+}
+
 func TestAttestationAppraiseCmd_Verified(t *testing.T) {
 	ev := writeAppraiseEvidence(t)
 	result := &client.AttestationAppraisalResult{
@@ -150,6 +163,90 @@ func TestAttestationAppraiseCmd_Verified(t *testing.T) {
 	assert.True(t, got.Verified)
 	assert.Equal(t, "manifest-42", got.ManifestID)
 	assert.Len(t, got.Checks, 2)
+}
+
+func TestAttestationAppraiseCmd_UEFIClaims(t *testing.T) {
+	ev := writeAppraiseEvidence(t)
+	result := client.AttestationAppraisalResult{Verified: true}
+	four, seven, eight, twelve, one := uint32(4), uint32(7), uint32(8), uint32(12), uint32(1)
+	result.UEFIFirmware = client.AttestationStageList{
+		{Stage: "secure-boot", Class: "measured", Register: &seven, Position: &one, Algorithm: "sha256", Digest: []byte{7}, Contents: []byte{0}},
+	}
+	result.UEFIBoot = client.AttestationStageList{
+		{Class: "unclassified", Register: &four, Position: &one, Algorithm: "sha256", Digest: []byte{4}},
+		{Class: "unclassified", Register: &eight},
+		{Stage: "command-line", Class: "measured", Register: &twelve, Position: &one, Algorithm: "sha256", Digest: []byte{12}, Contents: make([]byte, 33)},
+	}
+	out, _, code := runEndorsementCmd(t, &mockAppraiseClient{result: &result}, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	assert.Contains(t, out, "Firmware stage secure-boot: measured at PCR 7 event 1 (sha256 07), contents 00\n")
+	assert.Contains(t, out, "Boot event at PCR 4 event 1: unclassified (sha256 04)\n")
+	assert.Contains(t, out, "Boot events at PCR 8: unclassified\n")
+	assert.Contains(t, out, "Boot stage command-line: measured at PCR 12 event 1 (sha256 0c), contents of 33 bytes")
+
+	out, _, code = runEndorsementCmd(t, &mockAppraiseClient{result: &result}, attestationAppraiseCmd, "json", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	var got client.AttestationAppraisalResult
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Equal(t, result.UEFIFirmware, got.UEFIFirmware)
+	assert.Equal(t, result.UEFIBoot, got.UEFIBoot)
+}
+
+func TestAttestationAppraiseCmd_Stages(t *testing.T) {
+	ev := writeAppraiseEvidence(t)
+	var result client.AttestationAppraisalResult
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"verified": true,
+		"reference_values": "rv1",
+		"firmware_stages": [
+			{"stage": "boot-rom", "class": "endorsed", "algorithm": "sha256", "digest": "sLCw", "report": "ak-certificate"},
+			{"stage": "trusted-firmware", "class": "measured", "register": 0, "position": 1, "algorithm": "sha256", "digest": "AgIC"},
+			{"class": "unlisted", "register": 0, "position": 2, "algorithm": "sha256", "digest": "Dg4O"},
+			{"class": "unlisted", "register": 7}
+		],
+		"boot_stages": [
+			{"stage": "kernel", "class": "measured", "register": 4, "position": 0, "algorithm": "sha256", "digest": "BAQE"}
+		]
+	}`), &result))
+
+	mock := &mockAppraiseClient{result: &result}
+	out, _, code := runEndorsementCmd(t, mock, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	assert.Contains(t, out, "Firmware stage boot-rom: endorsed by ak-certificate (sha256 b0b0b0)")
+	assert.Contains(t, out, "Firmware stage trusted-firmware: measured at PCR 0 event 1 (sha256 020202)")
+	assert.Contains(t, out, "Firmware event at PCR 0 event 2: unlisted (sha256 0e0e0e)")
+	// A claim by register alone still names its register.
+	assert.Contains(t, out, "Firmware events at PCR 7: unlisted")
+	assert.Contains(t, out, "Boot stage kernel: measured at PCR 4 event 0 (sha256 040404)")
+
+	mock = &mockAppraiseClient{result: &result}
+	out, _, code = runEndorsementCmd(t, mock, attestationAppraiseCmd, "json", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	var got client.AttestationAppraisalResult
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Len(t, got.FirmwareStages, 4)
+	assert.Len(t, got.BootStages, 1)
+}
+
+// A stage name with a control character prints escaped, on one line, and
+// travels unchanged in JSON.
+func TestAttestationAppraiseCmd_StageNameControlCharacters(t *testing.T) {
+	ev := writeAppraiseEvidence(t)
+	name := "loader\nFirmware stage forged: measured\x1b[2K"
+	result := client.AttestationAppraisalResult{Verified: true, ReferenceValues: "rv1", FirmwareStages: client.AttestationStageList{{Stage: name, Class: "absent"}}}
+
+	out, _, code := runEndorsementCmd(t, &mockAppraiseClient{result: &result}, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	assert.Contains(t, out, "Firmware stage "+strconv.Quote(name)+": absent")
+	assert.NotContains(t, out, "\nFirmware stage forged")
+	assert.NotContains(t, out, "\x1b")
+
+	out, _, code = runEndorsementCmd(t, &mockAppraiseClient{result: &result}, attestationAppraiseCmd, "json", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	var got client.AttestationAppraisalResult
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	require.Len(t, got.FirmwareStages, 1)
+	assert.Equal(t, name, got.FirmwareStages[0].Stage)
 }
 
 func TestAttestationAppraiseCmd_NotVerified(t *testing.T) {

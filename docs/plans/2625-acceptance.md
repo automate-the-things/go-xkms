@@ -18,7 +18,7 @@ appraisal symbol, item 8).
 | # | Item (row clause) | Status | Evidence (code) | Evidence (test) |
 |---|---|---|---|---|
 | 1 | The go-quicbaas appraisal code and reference-values store live in go-xkms `pkg/attestation/appraisal`, moved with their history: the lineage enters at merge `9a146f6d7`. | MET | `pkg/attestation/appraisal/verifier.go:334`, `store.go:87`; `docs/attestation-verifier/architecture.md:333-342` (this branch; at `3c0845996`, `:333-337` names no lineage commit). `9a146f6d70` is a two-parent merge on main's history; each moved file's start commit is an ancestor of its second parent and of `HEAD` (`git merge-base --is-ancestor`): `verifier.go` `3a7666548`, `container.go` `ff9f87846`, `host.go` `39847dfeb`; `store.go` was written here for the move (`e0953c105`). | `TestArchitectureAppraisalCitationsResolve` checks the merge and each file's start commit as `architecture.md` states them; items 2-7 |
-| 1b | The row text's "oldest carried-over appraisal commit `3a7666548`". | UNRESOLVED | The claim holds for `verifier.go` only: `ff9f87846`, where `container.go`'s carried-over history starts, is an ancestor of `3a7666548` (`git merge-base --is-ancestor ff9f87846 3a7666548`), so the oldest carried-over appraisal commit is `ff9f87846`. The row text is the owner's; this branch does not edit it. | none: the clause conflicts with the history, and the owner reconciles the row text (name `ff9f87846`, or name each file's start commit) |
+| 1b | The row text's "oldest carried-over appraisal commit `3a7666548`". | UNRESOLVED | Verified per file, and only per file: `verifier.go`'s carried-over history starts at `3a7666548`, `container.go`'s at `ff9f87846`, `host.go`'s at `39847dfeb` (each an ancestor of `9a146f6d7`'s second parent, `git merge-base --is-ancestor`); `store.go` was written here for the move (`e0953c105`). This document names no oldest carried-over commit: the row text is the owner's, and this branch neither edits it nor declares a commit other than the one it names. | none: whether the row keeps `3a7666548` or names each file's start commit is the owner's to decide |
 | 2 | `Appraiser` type with `NewAppraiser` and `PutReferenceValues`. | MET | `pkg/attestation/appraisal/verifier.go:334`, `:392`, `:589` | `TestVerifier_AppraisesGenuineEvidenceAgainstSignedReferenceValues` `verifier_test.go:125`; `TestVerifier_RefusesTrustOnFirstUse` `verifier_test.go:233`; `TestVerifier_RecordsListGetDeleteAndTenancy` `verifier_test.go:580` |
 | 3 | `AppraiseQuote`. | MET | `verifier.go:767` | `TestVerifier_AppraiseQuoteBoundsPCRSet` `verifier_test.go:520`; `TestVerifier_WrongNonceIsForged` `verifier_test.go:269` |
 | 4 | `AppraiseHost`. | MET | `host.go:155` | `TestAppraiser_AppraiseHost` `host_test.go:170` |
@@ -33,8 +33,9 @@ appraisal symbol, item 8).
 
 Items 1-9 are MET on main; this branch adds no product code. Item 1b is
 UNRESOLVED: the row text names `3a7666548` as the oldest carried-over
-appraisal commit, but `container.go`'s carried-over history starts at the
-older `ff9f87846`; the owner reconciles the row text. Item 10 is a release of
+appraisal commit; this document records only the verified start commit of
+each moved file (`verifier.go` `3a7666548`, `container.go` `ff9f87846`,
+`host.go` `39847dfeb`) and leaves the row's wording to the owner. Item 10 is a release of
 the go-quicbaas repository, which cannot be made from this repository. The
 row stays `in progress`.
 
@@ -47,9 +48,9 @@ row stays `in progress`.
 - `architecture.md:319` / `:320` no longer describe the move; the paragraph
   is now `docs/attestation-verifier/architecture.md:333-342`, and names the
   lineage commits.
-- "oldest carried-over appraisal commit `3a7666548`" holds for the Appraiser
-  (`verifier.go`); `container.go`'s carried-over history starts earlier, at
-  `ff9f87846`, and `host.go`'s at `39847dfeb`. `store.go` was written in
+- "oldest carried-over appraisal commit `3a7666548`" is the start commit
+  of the Appraiser's (`verifier.go`) carried-over history; `container.go`'s
+  starts at `ff9f87846` and `host.go`'s at `39847dfeb`. `store.go` was written in
   go-xkms for the move (`e0953c105`), not carried over.
 
 ## Architecture document

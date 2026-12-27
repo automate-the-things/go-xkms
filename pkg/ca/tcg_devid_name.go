@@ -277,6 +277,82 @@ func TCGTPMManufacturerSubjectAltName(subject pkix.Name, code string) (pkix.Exte
 	return BuildSubjectAltName(subject, nil, nil, nil, nil, nil, []pkix.Name{tpmManufacturerDirectoryName(code)})
 }
 
+// TCGTPMIdentitySubjectAltName builds the subjectAltName extension an
+// endorse-01 certificate request carries to name its TPM the way TCG EK
+// Credential Profile v2.6 §3.2.9 requires the EK certificate to: one
+// directoryName holding tcg-at-tpmManufacturer, tcg-at-tpmModel and
+// tcg-at-tpmVersion. subject is the request's subject, needed for the
+// extension's criticality. Refuses a manufacturer not in the
+// tcg-at-tpmManufacturer form and an empty model or firmware version
+// (ErrTCGEKTPMIdentityRequired).
+func TCGTPMIdentitySubjectAltName(subject pkix.Name, manufacturer, model, firmwareVersion string) (pkix.Extension, error) {
+	if err := validateEKTPMIdentity(&CertificateRequest{
+		TPMManufacturer:    manufacturer,
+		TPMModel:           model,
+		TPMFirmwareVersion: firmwareVersion,
+	}); err != nil {
+		return pkix.Extension{}, err
+	}
+	return BuildSubjectAltName(subject, nil, nil, nil, nil, nil,
+		[]pkix.Name{tpmDeviceDirectoryName(manufacturer, model, firmwareVersion)})
+}
+
+// TCGTPMModelFromCSR returns the TPM model (tcg-at-tpmModel) and firmware
+// version (tcg-at-tpmVersion) a certificate request names in a
+// subjectAltName directoryName. Refuses a request that lacks either with
+// ErrTCGEKTPMIdentityRequired (TCG EK Credential Profile v2.6 §3.2.9).
+func TCGTPMModelFromCSR(csr *x509.CertificateRequest) (model, firmwareVersion string, err error) {
+	if csr == nil {
+		return "", "", &errs.Detail{Err: ErrInvalidCSR, Detail: "no certificate request to read the TPM model from"}
+	}
+	for _, ext := range csr.Extensions {
+		if !ext.Id.Equal(oidSubjectAltNameExt) {
+			continue
+		}
+		if model == "" {
+			model = subjectAltNameAttribute(ext.Value, OIDTCGAttributeTPMModel)
+		}
+		if firmwareVersion == "" {
+			firmwareVersion = subjectAltNameAttribute(ext.Value, OIDTCGAttributeTPMVersion)
+		}
+	}
+	if strings.TrimSpace(model) == "" || strings.TrimSpace(firmwareVersion) == "" {
+		return "", "", &errs.Detail{
+			Err:    ErrTCGEKTPMIdentityRequired,
+			Detail: "the certificate request carries no tcg-at-tpmModel (2.23.133.2.2) or tcg-at-tpmVersion (2.23.133.2.3) attribute",
+		}
+	}
+	return model, firmwareVersion, nil
+}
+
+// TCGTPMSpecificationFromCSR returns the TPM specification a certificate
+// request carries as a tcg-at-tpmSpecification (2.23.133.2.16) extension,
+// encoded as CreateTPMSpecificationExtension writes it. Refuses a request
+// without one, or with one that does not decode or names no family, with
+// ErrTCGEKTPMSpecificationRequired: the CA never defaults it.
+func TCGTPMSpecificationFromCSR(csr *x509.CertificateRequest) (*TCGTPMSpecification, error) {
+	if csr == nil {
+		return nil, &errs.Detail{Err: ErrInvalidCSR, Detail: "no certificate request to read the TPM specification from"}
+	}
+	for _, ext := range csr.Extensions {
+		if !ext.Id.Equal(OIDTCGAttributeTPMSpecification) {
+			continue
+		}
+		spec, err := ParseTPMSpecificationExtension(ext.Value)
+		if err != nil {
+			return nil, &errs.Joined{Lead: ErrTCGEKTPMSpecificationRequired, Detail: "tcg-at-tpmSpecification", Cause: err}
+		}
+		if err := validateEKTPMSpecification(&spec); err != nil {
+			return nil, err
+		}
+		return &spec, nil
+	}
+	return nil, &errs.Detail{
+		Err:    ErrTCGEKTPMSpecificationRequired,
+		Detail: "the certificate request carries no tcg-at-tpmSpecification (2.23.133.2.16) extension",
+	}
+}
+
 // tpmManufacturerDirectoryName is the subjectAltName directoryName the TCG EK
 // Credential Profile uses to carry tcg-at-tpmManufacturer.
 func tpmManufacturerDirectoryName(code string) pkix.Name {
@@ -343,6 +419,12 @@ func manufacturerFromDirectoryAttributes(value []byte) string {
 // directoryName GeneralName inside an encoded subjectAltName extension, where
 // the TCG EK Credential Profile usually places it.
 func manufacturerFromSubjectAltName(value []byte) string {
+	return subjectAltNameAttribute(value, OIDTCGAttributeTPMManufacturer)
+}
+
+// subjectAltNameAttribute returns the first value of the attribute oid in any
+// directoryName of the DER subjectAltName value, or "" when none carries it.
+func subjectAltNameAttribute(value []byte, oid asn1.ObjectIdentifier) string {
 	var names asn1.RawValue
 	if _, err := asn1.Unmarshal(value, &names); err != nil {
 		return ""
@@ -367,7 +449,7 @@ func manufacturerFromSubjectAltName(value []byte) string {
 		}
 		var subject pkix.Name
 		subject.FillFromRDNSequence(&rdns)
-		if found := attributeValue(subject.Names, OIDTCGAttributeTPMManufacturer); found != "" {
+		if found := attributeValue(subject.Names, oid); found != "" {
 			return found
 		}
 	}

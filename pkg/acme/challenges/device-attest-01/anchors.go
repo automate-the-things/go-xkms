@@ -49,8 +49,8 @@ import (
 //     (VerifyRegisteredDevice, go-xkms#1441), and only then must satisfy the
 //     configured DICE policy (dice.Verify), including the eat_nonce that makes
 //     the answer this challenge's. A DICE root alone anchors nothing: the alias
-//     certificate is self-signed by the key it carries, so it vouches only for
-//     itself.
+//     certificate is signed by the device's own DeviceID key, which is the key
+//     it carries or the key that certified it, so it vouches only for itself.
 //
 // The two root sets are separate on purpose. A root that vouches for TPM
 // AIKs has no say over DICE certificates and the reverse, and a format
@@ -84,7 +84,7 @@ type TrustAnchors struct {
 // injects it through TrustAnchors.Devices, so the dependency points from the
 // enrolment layer to go-xkms and never back. The record is written at
 // provisioning, outside any field host, and that is what makes it an anchor:
-// a self-signed alias certificate vouches only for itself.
+// an alias certificate vouches only for itself.
 type DeviceResolver interface {
 	// ResolveDevice returns the provisioning record of the device whose UEID
 	// is ueid: the lowercase hex of the complete RFC 9711 UEID, 0x01 followed

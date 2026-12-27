@@ -14,9 +14,12 @@
 package gpu
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -26,8 +29,8 @@ import (
 const FormatSPDMMeasurements = "gpu-spdm-measurements"
 
 // ClaimsProfile names the claims a verified GPU report bound to a verified
-// confidential VM report yields. [Verify] does not emit it until a VM report
-// verifier exists: the VM report it binds to is unverified bytes.
+// confidential VM report yields. [Verify] emits it only when
+// [Options.VerifyVMReport] is set and verifies the VM report.
 const ClaimsProfile = "gpu-confidential"
 
 // ProfileGPUMeasured names the claims of a verified GPU report whose VM
@@ -77,6 +80,14 @@ type Options struct {
 	// Nonce is the verifier's own fresh challenge, the nonce the GPU request
 	// must carry. A zero (empty) nonce refuses every report.
 	Nonce [NonceSize]byte
+	// VerifyVMReport verifies the VM report's signature and platform: an
+	// SNP report to the AMD root, a TD quote to the Intel root, under the
+	// caller's policy. It returns nil only for a report it verified. When it
+	// is set and returns nil, a bound GPU report yields [ClaimsProfile]; when
+	// it returns an error, [Verify] refuses with [ErrVMReport]. When it is
+	// nil, the VM report stays unverified bytes and a bound GPU report yields
+	// [ProfileGPUMeasured].
+	VerifyVMReport func(VMReport) error
 }
 
 // Measurement is one signed SPDM measurement block.
@@ -96,9 +107,9 @@ type Claims struct {
 	// Profile is [ClaimsProfile] when VMReportVerified, else
 	// [ProfileGPUMeasured].
 	Profile string
-	// VMReportVerified reports whether the VM report's signature and
-	// platform were verified. It is false from [Verify]: no VM report
-	// verifier exists yet, so the VM report is unverified bytes.
+	// VMReportVerified reports whether [Options.VerifyVMReport] verified
+	// the VM report's signature and platform. It is false when no VM report
+	// verifier was given: the VM report is then unverified bytes.
 	VMReportVerified bool
 	// Nonce is the requester nonce, the value bound to the VM report.
 	Nonce [NonceSize]byte
@@ -130,13 +141,17 @@ var (
 // curve, does not verify ([ErrSignature]); a request nonce that is not
 // opts.Nonce, or an empty opts.Nonce ([ErrNonce]); a VM report that is not an SNP
 // report or a version-4 TD quote ([ErrVMReport]); and a VM report whose
-// report data is not the requester nonce followed by 32 zero bytes
-// ([ErrUnbound]).
+// report data is not the requester nonce followed by the evidence digest of
+// ev the package documentation defines ([ErrUnbound]), so a VM report binds
+// only the one GPU report it was asked for, never another GPU report under
+// the same challenge; and, when opts.VerifyVMReport is set, a VM report it does
+// not verify ([ErrVMReport], wrapping its error).
 //
-// The VM side is unverified: nothing here checks the VM report's signature
-// or platform, and no VM report verifier exists yet, so anyone can build VM
-// report bytes that carry the nonce. Verify therefore returns
-// [ProfileGPUMeasured] with VMReportVerified false, never [ClaimsProfile].
+// Verify checks no VM report signature or platform itself. Without
+// opts.VerifyVMReport anyone can build VM report bytes that carry the
+// nonce, so Verify returns [ProfileGPUMeasured] with VMReportVerified
+// false; only a VM report opts.VerifyVMReport verified yields
+// [ClaimsProfile] with VMReportVerified true.
 func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 	ex, err := parseExchange(ev.Request, ev.Response)
 	if err != nil {
@@ -163,16 +178,67 @@ func Verify(ev Evidence, vm VMReport, opts Options) (*Claims, error) {
 	if subtle.ConstantTimeCompare(reportData[:NonceSize], ex.nonce[:]) != 1 {
 		return nil, ErrUnbound
 	}
-	var zero [NonceSize]byte
-	if subtle.ConstantTimeCompare(reportData[NonceSize:], zero[:]) != 1 {
+	digest := evidenceDigest(ev)
+	if subtle.ConstantTimeCompare(reportData[NonceSize:], digest[:]) != 1 {
 		return nil, ErrUnbound
 	}
-	// The VM report is unverified bytes: never the confidential profile.
+	profile, verified := ProfileGPUMeasured, false
+	if opts.VerifyVMReport != nil {
+		if err := opts.VerifyVMReport(vm); err != nil {
+			return nil, fmt.Errorf("%w: %s report not verified: %w", ErrVMReport, vm.Format, err)
+		}
+		profile, verified = ClaimsProfile, true
+	}
 	return &Claims{
-		Profile:      ProfileGPUMeasured,
-		Nonce:        ex.nonce,
-		Measurements: ex.measurements,
-		OpaqueData:   ex.opaque,
-		Device:       leaf,
+		Profile:          profile,
+		VMReportVerified: verified,
+		Nonce:            ex.nonce,
+		Measurements:     ex.measurements,
+		OpaqueData:       ex.opaque,
+		Device:           leaf,
 	}, nil
+}
+
+// evidenceDigestLabel separates [evidenceDigest] from every other use of
+// SHA-256 over the same bytes.
+const evidenceDigestLabel = "go-xkms gpu-evidence report-data v1\x00"
+
+// evidenceDigest is the SHA-256 commitment to ev a VM report carries: over a
+// domain label, then the request, the signed response and each certificate
+// of the chain, leaf first, each preceded by its length as a big-endian
+// uint64, the certificates preceded by their count. It commits to the
+// measurements, the nonce, the signature and the device key, so two GPU
+// reports that differ in any of them have different digests.
+func evidenceDigest(ev Evidence) [sha256.Size]byte {
+	h := sha256.New()
+	h.Write([]byte(evidenceDigestLabel))
+	var n [8]byte
+	put := func(b []byte) {
+		binary.BigEndian.PutUint64(n[:], uint64(len(b)))
+		h.Write(n[:])
+		h.Write(b)
+	}
+	put(ev.Request)
+	put(ev.Response)
+	binary.BigEndian.PutUint64(n[:], uint64(len(ev.CertChain)))
+	h.Write(n[:])
+	for _, der := range ev.CertChain {
+		put(der)
+	}
+	var out [sha256.Size]byte
+	h.Sum(out[:0])
+	return out
+}
+
+// boundReportData is the 64-byte report data a confidential VM asks its platform
+// to attest over to bind ev, the GPU report it requested with nonce: the
+// nonce followed by [evidenceDigest] of ev. A guest gets ev from its GPU
+// first, then requests its SNP report or TD quote over boundReportData; a VM
+// report verifier checks the VM report over the same bytes.
+func boundReportData(nonce [NonceSize]byte, ev Evidence) [2 * NonceSize]byte {
+	var out [2 * NonceSize]byte
+	copy(out[:NonceSize], nonce[:])
+	d := evidenceDigest(ev)
+	copy(out[NonceSize:], d[:])
+	return out
 }

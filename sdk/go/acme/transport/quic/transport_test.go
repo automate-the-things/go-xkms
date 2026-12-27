@@ -1276,6 +1276,8 @@ func TestHTTPStatusToError(t *testing.T) {
 		{http.StatusConflict, errors.CodeConflict},
 		{http.StatusTooManyRequests, errors.CodeRateLimited},
 		{http.StatusInternalServerError, errors.CodeInternal},
+		{http.StatusNotImplemented, errors.CodeUnimplemented},
+		{http.StatusBadGateway, errors.CodeUnavailable},
 		{http.StatusServiceUnavailable, errors.CodeUnavailable},
 		{http.StatusGatewayTimeout, errors.CodeTimeout},
 		{599, errors.CodeInternal},
@@ -1473,8 +1475,9 @@ func TestParseACMEError(t *testing.T) {
 			t.Fatal("expected error")
 		}
 
-		if errors.Code(err) != errors.CodeUnknown {
-			t.Errorf("expected CodeUnknown for unknown type, got: %v", errors.Code(err))
+		// An unrecognized type falls back to the HTTP status (#3137).
+		if errors.Code(err) != errors.CodeInvalidInput {
+			t.Errorf("expected CodeInvalidInput (status 400) for unknown type, got: %v", errors.Code(err))
 		}
 	})
 }

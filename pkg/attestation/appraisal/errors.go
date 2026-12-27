@@ -220,9 +220,14 @@ type NameError struct {
 	Name string
 }
 
-// Error returns a human-readable description.
+// Error returns a human-readable description. It quotes at most the first
+// maxNameLen bytes of the name: a refused name is caller input of any size.
 func (e *NameError) Error() string {
-	return "attestation: name " + strconv.Quote(e.Name) + " must be 1-" +
+	name := e.Name
+	if len(name) > maxNameLen {
+		name = name[:maxNameLen] + "..."
+	}
+	return "attestation: name " + strconv.Quote(name) + " must be 1-" +
 		strconv.Itoa(maxNameLen) + " bytes without '/' or control characters"
 }
 

@@ -54,6 +54,15 @@ const Name = "xkms"
 //     before serving (Server.waitForClusterLeader); the leader query is a
 //     shard-state read.
 //   - users:create, users:read, users:update -- the WebAuthn relying party's ceremonies read, create and update accounts.
+//   - vlog:list, vlog:create, vlog:append -- the CA writes each issued
+//     certificate's cert-issued entry, naming its tenant, to the system
+//     tenant's issuance log (pkg/ca/tlog.IssuanceLog), creating the log on
+//     first use.
+//   - vlog:get -- the node reads the issuance log's entries back (the CA's
+//     audit of what it logged).
+//   - vlog:create, vlog:append -- the CA transparency log
+//     (tlog.NodeAppender) also creates its log when missing and appends
+//     each entry.
 var grant = []qrdbsdk.Permission{
 	"kv:get",
 	"kv:put",
@@ -72,6 +81,10 @@ var grant = []qrdbsdk.Permission{
 	"users:create",
 	"users:read",
 	"users:update",
+	"vlog:list",
+	"vlog:create",
+	"vlog:append",
+	"vlog:get",
 }
 
 var registerOnce sync.Once

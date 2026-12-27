@@ -76,3 +76,30 @@ func TestClient_RequireHTTPS_RefusesPlainHTTP(t *testing.T) {
 		t.Fatalf("plain-HTTP server reached %d times", n)
 	}
 }
+
+// TestClient_RequireHTTPS_CABundleRedirectRefused proves the CA-bundle fetch
+// of a RequireHTTPS client does not follow a redirect to plain HTTP.
+func TestClient_RequireHTTPS_CABundleRedirectRefused(t *testing.T) {
+	var plainHits int64
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt64(&plainHits, 1)
+	}))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/ca-bundle", http.StatusFound)
+	}))
+	defer secure.Close()
+	rootPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: secure.Certificate().Raw}))
+
+	cfg := DefaultConfig()
+	cfg.RequireHTTPS = true
+	cfg.RequestServerBundle = true
+	cfg.TrustedRoots = []string{rootPEM}
+	c := &Client{config: cfg, logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if _, err := c.createHTTPClient(secure.URL + "/acme/directory"); err == nil {
+		t.Fatal("CA bundle fetch followed a redirect to plain HTTP with RequireHTTPS")
+	}
+	if n := atomic.LoadInt64(&plainHits); n != 0 {
+		t.Fatalf("plain-HTTP server reached %d times", n)
+	}
+}

@@ -304,9 +304,12 @@ func appraisalCitations(t *testing.T) []string {
 // range, as in `verifier.go:767`, `:742` or `errors.go:117-125`.
 var lineCitation = regexp.MustCompile("`[^`\\s]*:[0-9][^`]*`")
 
-// bareGoCitation matches a Go file-and-line reference written without
-// backticks, such as (verifier.go:12).
-var bareGoCitation = regexp.MustCompile(`[\w./-]*\.go:[0-9]+`)
+// bareFileCitation matches a file-and-line reference written without
+// backticks, for a file of any type, with or without an extension, such as
+// (verifier.go:12), (docs/SPEC.md:153) or (Makefile:1), so a bare citation is
+// caught as a backticked one is. The name must carry a letter: a time of day
+// such as 12:30 does not match.
+var bareFileCitation = regexp.MustCompile(`[\w./-]*[A-Za-z][\w./-]*:[0-9]+`)
 
 // bareShorthandCitation matches a shorthand line number written without
 // backticks: a colon and a line number at the start of the text or after a
@@ -314,6 +317,11 @@ var bareGoCitation = regexp.MustCompile(`[\w./-]*\.go:[0-9]+`)
 // "`verifier.go` at :12" or "`verifier.go`:12". A time of day such as
 // 12:30 does not match: its colon follows a digit.
 var bareShorthandCitation = regexp.MustCompile("(?:^|[\\s(\\[,;`]):[0-9]+")
+
+// urlReference matches a URL with a scheme, as in a Markdown link to
+// https://kms.example.com:8443: its authority may carry a port, which is not
+// a line citation, so URLs are removed before citations are matched.
+var urlReference = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s()<>\[\]` + "`" + `]*`)
 
 // citationProblems returns one problem for each citation in want that the
 // folded section does not carry, and one for each line citation the section
@@ -329,14 +337,15 @@ func citationProblems(section string, want []string) []string {
 		}
 		rest = strings.Replace(rest, w, "", 1)
 	}
+	rest = urlReference.ReplaceAllString(rest, "")
 	for _, c := range lineCitation.FindAllString(rest, -1) {
 		problems = append(problems, "carries the unchecked citation "+c)
 	}
 	unquoted := lineCitation.ReplaceAllString(rest, "")
-	for _, c := range bareGoCitation.FindAllString(unquoted, -1) {
+	for _, c := range bareFileCitation.FindAllString(unquoted, -1) {
 		problems = append(problems, "carries the unchecked citation "+c)
 	}
-	for _, c := range bareShorthandCitation.FindAllString(bareGoCitation.ReplaceAllString(unquoted, ""), -1) {
+	for _, c := range bareShorthandCitation.FindAllString(bareFileCitation.ReplaceAllString(unquoted, ""), -1) {
 		problems = append(problems, "carries the unchecked citation "+strings.TrimLeft(c, " \t\n([,;`"))
 	}
 	return problems
@@ -398,6 +407,9 @@ func TestCitationProblems_UnmatchedCitation(t *testing.T) {
 		"range":                     " See `verifier.go:1-2`.",
 		"bare path":                 " An extra `AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1).",
 		"bare file":                 " Also (verifier.go:1).",
+		"bare non-Go file":          " Also (docs/SPEC.md:1).",
+		"bare non-Go file name":     " Also (architecture.md:1).",
+		"bare extensionless file":   " Also (Makefile:1).",
 		"bare shorthand":            " See also `verifier.go` at :1.",
 		"bare shorthand after code": " See also `verifier.go`:1.",
 	} {
@@ -406,5 +418,30 @@ func TestCitationProblems_UnmatchedCitation(t *testing.T) {
 				t.Errorf("citationProblems found no problem with the extra citation %q", extra)
 			}
 		})
+	}
+}
+
+// TestCitationProblems_URLWithPort proves a URL whose authority carries an
+// explicit port is not read as a file-and-line citation, while a citation
+// beside it is still caught.
+func TestCitationProblems_URLWithPort(t *testing.T) {
+	section := appraisalSection(t)
+	want := appraisalCitations(t)
+	for name, extra := range map[string]string{
+		"markdown link":  " See [the KMS](https://kms.example.com:8443).",
+		"link with path": " See [the KMS](https://kms.example.com:8443/v1/keys).",
+		"autolink":       " See <https://kms.example.com:8443>.",
+		"bare url":       " See https://kms.example.com:8443 for the endpoint.",
+		"code span url":  " See `https://kms.example.com:8443`.",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if problems := citationProblems(section+extra, want); len(problems) != 0 {
+				t.Errorf("citationProblems(%q) = %q, want none", extra, problems)
+			}
+		})
+	}
+	const extra = " See [the KMS](https://kms.example.com:8443) and (Makefile:1)."
+	if problems := citationProblems(section+extra, want); len(problems) != 1 {
+		t.Errorf("citationProblems(%q) = %q, want one problem for (Makefile:1)", extra, problems)
 	}
 }

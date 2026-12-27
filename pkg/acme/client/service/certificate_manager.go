@@ -29,6 +29,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/client/internal/chainreq"
 )
 
 // Compile-time interface check.
@@ -141,7 +142,7 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		cm.serveHTTP01(certReq)
 	}
 
-	chain, err := acmeClient.RequestCertificateChain(ctx, certReq)
+	chain, err := chainreq.Request(ctx, acmeClient, certReq)
 	if err != nil {
 		return nil, err
 	}
@@ -198,20 +199,41 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 func (cm *certificateManager) serveHTTP01(req *client.CertificateRequest) {
 	h := cm.config.Challenge.HTTP01
 	if h.WebRoot != "" {
-		// token is set only once this request has created the file, so
-		// cleanup never removes a file the request did not write.
-		var token string
-		req.ChallengeSetup = func(_, tok, keyAuth string) error {
-			if err := WriteHTTP01TokenFile(h.WebRoot, tok, keyAuth, cm.logger); err != nil {
-				return err
+		// Setup goes through the same webroot resolution and webroot/token
+		// reservation as WriteHTTP01TokenFile, so two requests (or a
+		// request and the public write) never own one pair at once. tf is
+		// the registration this request's own setup returned, and cleanup
+		// acts on that registration only, never on another request's (or
+		// the public write's) registration of the same pair. A removal that
+		// cannot finish stays registered as pending: this request's next
+		// cleanup, a later setup of the same pair, or a retry a later
+		// cleanup starts off its own path retries it.
+		var (
+			mu sync.Mutex
+			tf *http01TokenFile
+		)
+		cleanup := func() {
+			if tf != nil && tf.cleanup(cm.logger) {
+				tf = nil
 			}
-			token = tok
-			return nil
+		}
+		req.ChallengeSetup = func(_, tok, keyAuth string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			cleanup()
+			t, err := writeHTTP01TokenFile(h.WebRoot, tok, keyAuth, true, cm.logger)
+			tf = t
+			return err
 		}
 		req.ChallengeCleanup = func(string) {
-			if token != "" {
-				CleanupHTTP01TokenFile(h.WebRoot, token, cm.logger)
+			mu.Lock()
+			defer mu.Unlock()
+			if tf == nil {
+				return
 			}
+			own := tf
+			cleanup()
+			retryPendingHTTP01TokenFiles(own.key.webroot, own, cm.logger)
 		}
 		return
 	}

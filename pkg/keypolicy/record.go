@@ -24,6 +24,7 @@ package keypolicy
 
 import (
 	"maps"
+	"math/bits"
 	"slices"
 	"time"
 )
@@ -152,6 +153,39 @@ type Rotation struct {
 	NextRotation    int64 `json:"next_rotation"`
 	RetainVersions  int32 `json:"retain_versions,omitempty"`
 	AutoRotate      bool  `json:"auto_rotate,omitempty"`
+
+	// SkippedUntil is when the rotation scheduler judges again a due key
+	// it skipped (pinned or certified), 0 when it skipped none. It only
+	// delays the scheduler's retry: NextRotation, the deadline that
+	// rotation_required enforces, stays where it was, so a skipped key
+	// that must be rotated stays refused until it is. A rotation clears it.
+	SkippedUntil int64 `json:"skipped_until,omitempty"`
+
+	// Deadline is the next rotation time the schedule had set when a use
+	// crossed the key's rotate-on-limit threshold and marked it due
+	// (NextRotation now), 0 when no use did. It stays the deadline that
+	// rotation_required enforces, so a key marked due by use is not refused,
+	// decrypt included, before the scheduler's next tick. A rotation clears
+	// it.
+	Deadline int64 `json:"deadline,omitempty"`
+
+	// ScheduledVersion is the key version NextRotation was set for: the
+	// current version when the policy was installed, or the version whose
+	// rotation last moved it on. A rotation's reconciliation moves the
+	// schedule on only for a version past it, so a policy installed after
+	// a rotation whose bookkeeping had nothing to do keeps its own first
+	// due date. 0 (a record stored before it) lets any reconciliation move
+	// it on.
+	ScheduledVersion uint32 `json:"scheduled_version,omitempty"`
+}
+
+// RequiredBy is the time after which rotation_required refuses the key:
+// the schedule's deadline, not the earlier time a use marked it due.
+func (r *Rotation) RequiredBy() int64 {
+	if r.Deadline > 0 {
+		return r.Deadline
+	}
+	return r.NextRotation
 }
 
 // Safety is a key's AEAD usage limits. Each limit is off at zero; at least
@@ -165,6 +199,17 @@ type Safety struct {
 	MaxOperations  uint64 `json:"max_operations,omitempty"`
 	MaxBytes       uint64 `json:"max_bytes,omitempty"`
 	WarningPercent int32  `json:"warning_percent"`
+
+	// RotateAtPercent is the usage percentage at which a key the rotation
+	// scheduler rotates (Rotation.AutoRotate) is marked due, so it rotates
+	// because of use and not only because of time; 0 is CriticalPercent.
+	RotateAtPercent int32 `json:"rotate_at_percent,omitempty"`
+}
+
+// RotateThreshold is the usage percentage at which s marks its key due for
+// rotation: RotateAtPercent, or CriticalPercent when it is 0.
+func (s *Safety) RotateThreshold() float64 {
+	return float64(s.rotatePercent())
 }
 
 // Usage counts a key's uses since its record began tracking them. Uses
@@ -350,10 +395,18 @@ func cloneRelease(rc *ReleaseCondition) *ReleaseCondition {
 	c := *rc
 	c.PlatformClasses = slices.Clone(rc.PlatformClasses)
 	c.ReferenceValues = slices.Clone(rc.ReferenceValues)
+	c.VTPMBoundaries = slices.Clone(rc.VTPMBoundaries)
+	c.legacyLaunch = slices.Clone(rc.legacyLaunch)
 	if rc.LaunchMeasurements != nil {
-		c.LaunchMeasurements = make([]LaunchMeasurement, len(rc.LaunchMeasurements))
-		for i, m := range rc.LaunchMeasurements {
-			c.LaunchMeasurements[i] = LaunchMeasurement{Name: m.Name, Digest: slices.Clone(m.Digest)}
+		c.LaunchMeasurements = make([][]byte, len(rc.LaunchMeasurements))
+		for i, d := range rc.LaunchMeasurements {
+			c.LaunchMeasurements[i] = slices.Clone(d)
+		}
+	}
+	if rc.MinTCB != nil {
+		c.MinTCB = make(map[string]TCB, len(rc.MinTCB))
+		for class, floor := range rc.MinTCB {
+			c.MinTCB[class] = maps.Clone(floor)
 		}
 	}
 	return &c
@@ -437,7 +490,7 @@ func (r *Record) policyRefusal(principal string, op Operation, now time.Time) st
 		return "the operation is not allowed"
 	case p.MaxUsageCount > 0 && r.Usage.Uses-min(p.UsesBase, r.Usage.Uses) >= p.MaxUsageCount:
 		return "the usage count is exhausted"
-	case p.RotationRequired && r.Rotation != nil && r.Rotation.NextRotation > 0 && now.Unix() >= r.Rotation.NextRotation:
+	case p.RotationRequired && r.Rotation != nil && r.Rotation.RequiredBy() > 0 && now.Unix() >= r.Rotation.RequiredBy():
 		return "the key is overdue for rotation"
 	}
 	return ""
@@ -510,18 +563,111 @@ func (r *Record) Level() string {
 	if r.Safety == nil {
 		return ""
 	}
-	percent := r.UsagePercent()
-	warning := float64(r.Safety.WarningPercent)
-	if warning == 0 {
-		warning = DefaultWarningPercent
-	}
+	return levels[r.levelOf(r.Usage)]
+}
+
+// levels names the safety levels by rank: none, warning, critical, exceeded.
+var levels = [...]string{"", LevelWarning, LevelCritical, LevelExceeded}
+
+// levelOf is the rank in levels of r's key with usage u.
+func (r *Record) levelOf(u Usage) int {
 	switch {
-	case percent >= 100:
-		return LevelExceeded
-	case percent >= CriticalPercent:
-		return LevelCritical
-	case percent >= warning:
-		return LevelWarning
+	case r.reached(u, 100):
+		return 3
+	case r.reached(u, CriticalPercent):
+		return 2
+	case r.reached(u, r.Safety.warningPercent()):
+		return 1
 	}
-	return ""
+	return 0
+}
+
+// reached reports whether usage u has reached percent of any of r's usage
+// limits. It compares counts exactly, used*100 >= limit*percent in 128 bits,
+// so a key reaches a whole percentage at the use that reaches it, which a
+// floating-point ratio can miss by one use.
+func (r *Record) reached(u Usage, percent uint64) bool {
+	return reachedPercent(u.SafetyOperations(), r.Safety.MaxOperations, percent) ||
+		reachedPercent(u.SafetyBytes(), r.Safety.MaxBytes, percent)
+}
+
+// reachedPercent reports whether used has reached percent of limit; a zero
+// limit is off and is never reached.
+func reachedPercent(used, limit, percent uint64) bool {
+	if limit == 0 {
+		return false
+	}
+	uh, ul := bits.Mul64(used, 100)
+	lh, ll := bits.Mul64(limit, percent)
+	return uh > lh || (uh == lh && ul >= ll)
+}
+
+// warningPercent is the usage percentage of s's warning level:
+// WarningPercent, or DefaultWarningPercent when it is 0.
+func (s *Safety) warningPercent() uint64 {
+	if s.WarningPercent > 0 {
+		return uint64(s.WarningPercent)
+	}
+	return DefaultWarningPercent
+}
+
+// rotatePercent is the usage percentage at which s marks its key due for
+// rotation: RotateAtPercent, or CriticalPercent when it is 0.
+func (s *Safety) rotatePercent() uint64 {
+	if s.RotateAtPercent > 0 {
+		return uint64(s.RotateAtPercent)
+	}
+	return CriticalPercent
+}
+
+// SafetyCrossing is what the counted uses of one guarded write did to a
+// key's safety level and rotation schedule (Record.Crossed).
+type SafetyCrossing struct {
+	// Level lists each safety level the uses raised the key to, in rising
+	// order, empty when they raised none: one batch of uses may pass more
+	// than one.
+	Level []string
+
+	// RotationDue reports that the uses crossed the key's rotate-on-limit
+	// threshold and marked it due.
+	RotationDue bool
+}
+
+// Crossed judges the counted uses that moved r's usage from before (Usage
+// read before them) to where it is now, at now. When they cross the
+// rotate-on-limit threshold of a key the rotation scheduler rotates, it
+// marks the key due: NextRotation is now, and the schedule's own deadline
+// is kept for rotation_required (Rotation.Deadline). A key already due is
+// left as it is, and only the use that crosses the threshold marks it, so a
+// key is marked once. It also reports every safety level the uses raised
+// the key to, a warning only once its own threshold is reached. Both compare
+// counts exactly. The caller writes r in the same
+// guarded write that counts the uses.
+func (r *Record) Crossed(before Usage, now time.Time) SafetyCrossing {
+	var c SafetyCrossing
+	if r.Safety == nil {
+		return c
+	}
+	for rank := r.levelOf(before) + 1; rank <= r.levelOf(r.Usage); rank++ {
+		// A warning threshold may lie above the critical one, so a use can
+		// pass the warning rank without reaching its percentage.
+		if levels[rank] == LevelWarning && !r.reached(r.Usage, r.Safety.warningPercent()) {
+			continue
+		}
+		c.Level = append(c.Level, levels[rank])
+	}
+	rot := r.Rotation
+	threshold := r.Safety.rotatePercent()
+	if rot == nil || !rot.Enabled || !rot.AutoRotate || r.reached(before, threshold) || !r.reached(r.Usage, threshold) {
+		return c
+	}
+	if rot.NextRotation > 0 && rot.NextRotation <= now.Unix() {
+		return c
+	}
+	if rot.Deadline == 0 {
+		rot.Deadline = rot.NextRotation
+	}
+	rot.NextRotation = now.Unix()
+	c.RotationDue = true
+	return c
 }

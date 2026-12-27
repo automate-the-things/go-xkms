@@ -96,6 +96,9 @@ xkmsctl attestation appraise --reference-values <name> \
   ID, signer, baseline source, appraisal time) and one line per check with
   its outcome (`pass`, `forged`, `absent`, `skipped`) and reason; `-o json`
   prints the result as JSON.
+- When the reference values are a stage table, text output also prints one
+  line per firmware and boot stage (`measured`, `endorsed`, `absent` or
+  `unlisted`); see [`stage-table.md`](stage-table.md).
 - Exit rule: the command exits 0 only when the result is verified. Otherwise
   it prints the result, then exits non-zero with `ErrAttestationNotVerified`,
   adding "cryptographic failure: evidence present and wrong" when

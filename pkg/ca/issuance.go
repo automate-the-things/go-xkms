@@ -21,6 +21,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"fmt"
 	"io"
 	"math/big"
@@ -186,6 +187,12 @@ func (iss *Issuer) Template(spec *CertificateSpec) (*x509.Certificate, error) {
 	if spec.Profile == nil {
 		return nil, &errs.Detail{Err: ErrInvalidProfile, Detail: "certificate profile required"}
 	}
+	// A Kubernetes CA issues only the Kubernetes profiles, whatever profile
+	// the caller names and whichever path builds the certificate
+	// (docs/kubernetes-pki).
+	if err := checkKubernetesCARoleUse(spec.Profile, iss.Certificate); err != nil {
+		return nil, err
+	}
 
 	template := &x509.Certificate{
 		SerialNumber:       spec.Serial,
@@ -322,7 +329,9 @@ func (iss *Issuer) Issue(randReader io.Reader, spec *CertificateSpec) (*x509.Cer
 		return nil, err
 	}
 
-	sign := iss.Sign
+	// Template has checked the profile against the issuer, so the
+	// certificate is signed without Sign's refusal of a Kubernetes CA.
+	sign := iss.sign
 	if iss.Linter != nil {
 		sign = iss.lintAndSign
 	}
@@ -354,12 +363,31 @@ func (iss *Issuer) Issue(randReader io.Reader, spec *CertificateSpec) (*x509.Cer
 // Returns ErrInvalidIssuer when the issuer has no signer, ErrInvalidCertificate
 // when template is nil, and an error wrapping ErrSigningFailed when the
 // signature cannot be produced.
+//
+// Sign takes no profile, so it refuses an issuer that is a Kubernetes CA
+// (checkKubernetesCARoleUse with no profile): such a CA issues only through Issue, whose Template
+// checks the profile (docs/kubernetes-pki).
 func (iss *Issuer) Sign(randReader io.Reader, template *x509.Certificate, publicKey crypto.PublicKey) ([]byte, error) {
+	if iss != nil {
+		if err := checkKubernetesCARoleUse(nil, iss.Certificate); err != nil {
+			return nil, err
+		}
+	}
+	return iss.sign(randReader, template, publicKey)
+}
+
+// sign is Sign without the Kubernetes CA refusal, for Issue, whose Template
+// has already checked the profile against the issuer.
+func (iss *Issuer) sign(randReader io.Reader, template *x509.Certificate, publicKey crypto.PublicKey) ([]byte, error) {
 	if iss == nil || iss.Signer == nil {
 		return nil, ErrInvalidIssuer
 	}
 	if template == nil {
 		return nil, &errs.Detail{Err: ErrInvalidCertificate, Detail: "certificate template required"}
+	}
+
+	if err := refuseNonEKUnderEndorsementIssuer(iss.Certificate, template); err != nil {
+		return nil, err
 	}
 
 	// A self-signed certificate is its own parent and certifies its own key.
@@ -376,6 +404,58 @@ func (iss *Issuer) Sign(randReader io.Reader, template *x509.Certificate, public
 		return nil, &errs.Detail{Err: ErrSigningFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 	return der, nil
+}
+
+// isEndorsementIssuer reports whether cert is an EK-only issuing CA: a CA
+// certificate carrying tcg-kp-EKCertificate in its extended key usage (TCG
+// EK Credential Profile v2.6 §3.2.16).
+func isEndorsementIssuer(cert *x509.Certificate) bool {
+	return cert != nil && cert.IsCA && hasUnknownEKU(cert.UnknownExtKeyUsage, OIDTCGKpEKCertificate)
+}
+
+func hasUnknownEKU(ekus []asn1.ObjectIdentifier, oid asn1.ObjectIdentifier) bool {
+	for _, eku := range ekus {
+		if eku.Equal(oid) {
+			return true
+		}
+	}
+	return false
+}
+
+// refuseNonEKUnderEndorsementIssuer refuses, with ErrEndorsementIssuerEKOnly,
+// every certificate an EK-only issuing CA would sign that is not an EK
+// certificate: a CA certificate, or one without tcg-kp-EKCertificate in its
+// extended key usage (TLS, AK, IAK, IDevID, code signing).
+func refuseNonEKUnderEndorsementIssuer(issuer, template *x509.Certificate) error {
+	if !isEndorsementIssuer(issuer) {
+		return nil
+	}
+	if template.IsCA {
+		return &errs.Detail{Err: ErrEndorsementIssuerEKOnly, Detail: "refused a CA certificate"}
+	}
+	if !hasUnknownEKU(template.UnknownExtKeyUsage, OIDTCGKpEKCertificate) {
+		return &errs.Detail{Err: ErrEndorsementIssuerEKOnly, Detail: "refused a certificate without the tcg-kp-EKCertificate extended key usage"}
+	}
+	// The encoder writes ExtraExtensions in place of the fields checked
+	// above, so an extra basic constraints, key usage or extended key usage
+	// extension would sign constraints this check never saw.
+	for _, ext := range template.ExtraExtensions {
+		for _, owned := range profileOwnedExtensions {
+			if ext.Id.Equal(owned) {
+				return &errs.Detail{Err: ErrProfileExtensionOverride, Detail: fmt.Sprintf("extension %s", ext.Id)}
+			}
+		}
+	}
+	return nil
+}
+
+// profileOwnedExtensions are the extensions Issuer.Sign derives from the
+// template's IsCA, KeyUsage and ExtKeyUsage fields (RFC 5280 §4.2.1.9,
+// §4.2.1.3, §4.2.1.12).
+var profileOwnedExtensions = []asn1.ObjectIdentifier{
+	{2, 5, 29, 19}, // basicConstraints
+	{2, 5, 29, 15}, // keyUsage
+	{2, 5, 29, 37}, // extKeyUsage
 }
 
 // =============================================================================
@@ -494,6 +574,7 @@ func certificateRequestFromTemplate(template *x509.Certificate, opts *SignOption
 		request.IssuerCert = opts.IssuerCert
 		request.SPIFFETrustDomain = opts.SPIFFETrustDomain
 		request.TenantID = opts.TenantID
+		request.KubernetesReservedIdentity = opts.KubernetesReservedIdentity
 		request.SPIFFEKind = opts.SPIFFEKind
 		request.SPIFFEName = opts.SPIFFEName
 		request.ExtraExtensions = opts.ExtraExtensions
@@ -539,6 +620,7 @@ func certificateRequestFromSpec(
 		request.IssuerCert = opts.IssuerCert
 		request.SPIFFETrustDomain = opts.SPIFFETrustDomain
 		request.TenantID = opts.TenantID
+		request.KubernetesReservedIdentity = opts.KubernetesReservedIdentity
 		request.SPIFFEKind = opts.SPIFFEKind
 		request.SPIFFEName = opts.SPIFFEName
 		request.ExtraExtensions = opts.ExtraExtensions

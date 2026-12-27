@@ -136,26 +136,30 @@ func mapListResponse(raw interface{}, itemsKey string, items interface{}, pagina
 		}
 	}
 
-	// Extract pagination from a nested "pagination" object.
+	// Extract pagination from a nested "pagination" object or, as xkmsd's
+	// HTTP list routes answer ({items, total, page, per_page}), from the
+	// response's top level.
 	if pagination != nil {
-		if pagMap, ok := data["pagination"].(map[string]interface{}); ok {
-			p := &Pagination{}
-			if n, ok := jsonInt(pagMap["total"]); ok {
-				p.Total = n
-			}
-			if n, ok := jsonInt(pagMap["page"]); ok {
-				p.Page = n
-			}
-			if n, ok := jsonInt(pagMap["per_page"]); ok {
-				p.PerPage = n
-			}
-			// The core xkms collections (/api/v1/tenants/) name it page_size.
-			if n, ok := jsonInt(pagMap["page_size"]); ok {
-				p.PerPage = n
-			}
-			if p.Total > 0 || p.Page > 0 {
-				*pagination = p
-			}
+		pagMap, nested := data["pagination"].(map[string]interface{})
+		if !nested {
+			pagMap = data
+		}
+		p := &Pagination{}
+		if n, ok := jsonInt(pagMap["total"]); ok {
+			p.Total = n
+		}
+		if n, ok := jsonInt(pagMap["page"]); ok {
+			p.Page = n
+		}
+		if n, ok := jsonInt(pagMap["per_page"]); ok {
+			p.PerPage = n
+		}
+		// The core xkms collections (/api/v1/tenants/) name it page_size.
+		if n, ok := jsonInt(pagMap["page_size"]); ok {
+			p.PerPage = n
+		}
+		if p.Total > 0 || p.Page > 0 {
+			*pagination = p
 		}
 	}
 

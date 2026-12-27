@@ -108,6 +108,9 @@ events, 16 algorithms.
 SPEC row `device-security-event-evidence` (#1817, from #1765). An HSM device's
 tamper-response record (trusted-firmware#50, A6) is RFC 9334 Evidence about
 its Attesting Environment (§8.1). go-xkms owns the format and its check.
+The claim registry (`pkg/attestation/claims`) files the record as the
+`security_events` claim of the firmware layer: it is evidence about the
+device's firmware, which the adapter reads from the HSM, not about the host OS.
 
 **Encoding.** The record is one CBOR Claims-Set and is carried as an EAT
 submodule (RFC 9711 §4.2.18). EAT registers no claim for it, so its claim key

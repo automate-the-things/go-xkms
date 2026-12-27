@@ -21,9 +21,10 @@ package main
 // certificate. The board run differs only in its listener, its files and
 // its network.
 //
-// The http-01 verifier always dials port 80 of the identifier
-// (pkg/acme/server/handlers/challenge.go), so the test binds :80 and skips
-// when the host refuses it. The identifier is a lab name under the board's
+// The http-01 verifier dials port 80 of the identifier
+// (pkg/acme/server/handlers/challenge.go); the test redirects that dial to
+// an ephemeral loopback listener (http01DialPort), so it needs no port 80
+// and never skips. The identifier is a lab name under the board's
 // policy (default blocklist, public-suffix rule on): an in-test DNS server
 // answers its A query with 127.0.0.1 and its CAA query with no records or,
 // for the restrictive case, an issue record for another CA, as
@@ -114,12 +115,14 @@ func labDNS(t *testing.T, name, caaIssuer string) string {
 	return pc.LocalAddr().String()
 }
 
-// http01Responder binds :80 on every address and serves one key authorization at its well-known path.
+// http01Responder serves one key authorization at its well-known path on
+// an ephemeral loopback port and points the board's http-01 verifier at it,
+// so the test never needs port 80 and never skips.
 func http01Responder(t *testing.T, path, body string) {
 	t.Helper()
-	ln, err := net.Listen("tcp", ":80")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Skipf("http-01 needs port 80 (the verifier dials it): %v", err)
+		t.Fatalf("listen http-01 responder: %v", err)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc(path, func(w http.ResponseWriter, _ *http.Request) {
@@ -128,6 +131,16 @@ func http01Responder(t *testing.T, path, body string) {
 	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = hs.Serve(ln) }()
 	t.Cleanup(func() { _ = hs.Close() })
+	setHTTP01DialPort(t, strconv.Itoa(ln.Addr().(*net.TCPAddr).Port))
+}
+
+// setHTTP01DialPort points the board's http-01 verifier at port for the
+// length of the test.
+func setHTTP01DialPort(t *testing.T, port string) {
+	t.Helper()
+	saved := http01DialPort
+	http01DialPort = port
+	t.Cleanup(func() { http01DialPort = saved })
 }
 
 func TestStartACMEServer_IssuesCertificateOverHTTP01(t *testing.T) {

@@ -81,7 +81,6 @@ func IsValidationError(err error) bool {
 		errors.Is(err, ErrInvalidTenantID) ||
 		errors.Is(err, ErrInvalidEABPurpose) ||
 		errors.Is(err, ErrInvalidKeyAlgorithm) ||
-		errors.Is(err, ErrTenantStatusUnsupported) ||
 		errors.Is(err, ErrTenantStatusInvalid)
 }
 
@@ -369,6 +368,11 @@ type CreateTenantRequest struct {
 	ID       string              `json:"id"`
 	Name     string              `json:"name"`
 	Settings *TenantSettingsInfo `json:"settings,omitempty"`
+	// AdminUsername and AdminKeyFingerprint name the tenant's first admin
+	// (required): the key fingerprint is the lowercase hex SHA-256 of the
+	// admin key's DER SubjectPublicKeyInfo.
+	AdminUsername       string `json:"admin_username"`
+	AdminKeyFingerprint string `json:"admin_key_fingerprint"`
 }
 
 // UpdateTenantRequest represents a request to update a tenant
@@ -404,43 +408,6 @@ type ListTenantsRequest struct {
 	Page    int    `json:"page,omitempty"`
 	PerPage int    `json:"per_page,omitempty"`
 	Status  string `json:"status,omitempty"`
-}
-
-// tenantStatusUnsupportedReason is why an admin client adapter (gRPC, MCP,
-// QUIC, REST) refuses a tenant status: the adapter does not carry the status
-// to the server yet. The admin service itself moves the status through
-// go-qrdb, which owns it (SPEC row tenant-status, #2624).
-const tenantStatusUnsupportedReason = "this admin client does not carry a tenant status yet"
-
-// ProblemTypeTenantStatusUnsupported is the stable problem type an admin
-// client adapter maps back to *UnsupportedFieldError.
-const ProblemTypeTenantStatusUnsupported = "urn:trusted-ca:error:tenant-status-unsupported"
-
-// ErrTenantStatusUnsupported matches (errors.Is) the UnsupportedFieldError
-// an admin client adapter returns for a tenant status, set or used as a list
-// filter, until the adapter carries it.
-var ErrTenantStatusUnsupported = errors.New("admin: tenant status is not supported")
-
-// UnsupportedFieldError refuses a request field go-xkms cannot honour.
-type UnsupportedFieldError struct {
-	Field  string
-	Reason string
-}
-
-// Error names the field and the reason it is refused.
-func (e *UnsupportedFieldError) Error() string {
-	return fmt.Sprintf("admin: unsupported field %q: %s", e.Field, e.Reason)
-}
-
-// Is matches ErrTenantStatusUnsupported for the status field.
-func (e *UnsupportedFieldError) Is(target error) bool {
-	return target == ErrTenantStatusUnsupported && e.Field == "status"
-}
-
-// TenantStatusUnsupported is the refusal for a tenant status, set or used as
-// a filter.
-func TenantStatusUnsupported() *UnsupportedFieldError {
-	return &UnsupportedFieldError{Field: "status", Reason: tenantStatusUnsupportedReason}
 }
 
 // ProblemTypeTenantStatusInvalid is the stable problem type the admin REST
@@ -487,6 +454,58 @@ type TenantStatusTransitionError struct {
 // Error names the tenant and the refused move.
 func (e *TenantStatusTransitionError) Error() string {
 	return fmt.Sprintf("admin: tenant %q cannot move from status %q to %q", e.TenantID, e.From, e.To)
+}
+
+// TenantStatusProblem returns the typed tenant status refusal an RFC 7807
+// problem of problemType and detail carries, or nil when the problem is not a
+// tenant status refusal. A detail that does not name the refused values still
+// types the refusal, with the values left empty.
+func TenantStatusProblem(problemType, detail string) error {
+	switch problemType {
+	case ProblemTypeTenantStatusInvalid:
+		if e := invalidTenantStatusFromMessage(detail); e != nil {
+			return e
+		}
+		return &InvalidTenantStatusError{}
+	case ProblemTypeTenantStatusTransition:
+		if e := tenantStatusTransitionFromMessage(detail); e != nil {
+			return e
+		}
+		return &TenantStatusTransitionError{}
+	}
+	return nil
+}
+
+// TenantStatusErrorFromMessage returns the typed tenant status refusal whose
+// Error text is msg, as a gRPC status message or MCP error data carries it,
+// or nil when msg is not a tenant status refusal.
+func TenantStatusErrorFromMessage(msg string) error {
+	if e := invalidTenantStatusFromMessage(msg); e != nil {
+		return e
+	}
+	if e := tenantStatusTransitionFromMessage(msg); e != nil {
+		return e
+	}
+	return nil
+}
+
+// invalidTenantStatusFromMessage parses InvalidTenantStatusError.Error text.
+func invalidTenantStatusFromMessage(msg string) *InvalidTenantStatusError {
+	var value string
+	if _, err := fmt.Sscanf(msg, "admin: invalid tenant status %q", &value); err != nil {
+		return nil
+	}
+	return &InvalidTenantStatusError{Value: value}
+}
+
+// tenantStatusTransitionFromMessage parses TenantStatusTransitionError.Error
+// text.
+func tenantStatusTransitionFromMessage(msg string) *TenantStatusTransitionError {
+	var tenantID, from, to string
+	if _, err := fmt.Sscanf(msg, "admin: tenant %q cannot move from status %q to %q", &tenantID, &from, &to); err != nil {
+		return nil
+	}
+	return &TenantStatusTransitionError{TenantID: tenantID, From: from, To: to}
 }
 
 // Unwrap returns ErrTenantStatusTransition.

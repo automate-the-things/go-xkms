@@ -72,12 +72,12 @@ Tenant paths below are relative to `/api/v1`.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/tenants` | List tenants |
+| GET | `/tenants` | List tenants; `status` filters on the go-qrdb status (`active`, `suspended`, `disabled`), 400 `INVALID_TENANT_STATUS` for an unknown status |
 | POST | `/tenants` | Create a tenant |
 | GET | `/tenants/{id}` | Get tenant by ID |
 | PUT | `/tenants/{id}` | Update a tenant |
 | DELETE | `/tenants/{id}` | Delete a tenant |
-| PUT | `/tenants/{id}/status` | Change tenant status; answers 400 `TENANT_STATUS_UNSUPPORTED` until go-qrdb carries tenant status |
+| PUT | `/tenants/{id}/status` | Move the tenant to a go-qrdb status (`active`, `suspended`, `disabled`); 400 `INVALID_TENANT_STATUS` for an unknown status, 403 `FORBIDDEN` for a tenant-scoped caller, 409 `TENANT_STATUS_TRANSITION` for a move go-qrdb does not allow, 404 `NOT_FOUND` |
 
 **Create tenant request** (`CreateTenantRequest`,
 `sdk/go/acme/client/admin/types.go:113`; settings fields from

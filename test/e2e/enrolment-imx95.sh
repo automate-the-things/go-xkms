@@ -25,8 +25,6 @@
 #                reports no issuance (step 6 and step ca stop)
 #   ORDER_TIMEOUT  seconds the whole ACME order may take (default 300):
 #                past it the ACME path stops at step 3
-#   ACME_TENANT  tenant the ACME certificate names in its first subject OU
-#                (default system: the scripted account has no tenant binding)
 #   WORK         scratch directory (default: a new mktemp -d): each run
 #                writes into a new private subdirectory of it
 #   STRICT=1     treat the first step that does not work as a failure:
@@ -39,7 +37,7 @@
 # the certificate-authority path (SignCSR) runs next. With ACME_CLIENT and
 # ACME_IDENTIFIER the ACME path ends at "OK step 6" once the certificate the
 # client deploys chains to the authenticated board CA alone, certifies the
-# deployed key, names ACME_IDENTIFIER as a DNS SAN and ACME_TENANT as its
+# deployed key, names ACME_IDENTIFIER as a DNS SAN and system as its
 # first OU; with ADMIN_CERT and ADMIN_KEY it ends at "OK step ca" once the
 # board issues a certificate that chains to its CA, certifies the CSR's key
 # and names the admin's tenant as its first OU. The script ends at the
@@ -63,7 +61,11 @@ mkdir -m 700 "$CAPATH"
 FAILS=0
 LAST_OK=none
 CA_TRUSTED=0
-ACME_TENANT="${ACME_TENANT:-system}"
+# The scripted ACME account is new and has no external account binding, so
+# the board issues for the system tenant (docs/SPEC.md: tenant in OU[0]).
+# Fixed, not taken from the environment: an override would let step 6 accept
+# a certificate scoped to another tenant.
+ACME_TENANT=system
 
 ok() {
 	echo "OK step $1"
@@ -94,7 +96,7 @@ fail() {
 # back to -k.
 curl_board() {
 	if [[ -s "$CA_PEM" && -d "$CAPATH" ]]; then
-		curl -q -s --max-time 15 --cacert "$CA_PEM" --capath "$CAPATH" "$@"
+		curl -q -s --max-time 15 --proto =https --proto-redir =https --cacert "$CA_PEM" --capath "$CAPATH" "$@"
 	elif ((CA_TRUSTED == 1)); then
 		echo "the board CA ${CA_PEM} is gone: no call goes out without it" >&2
 		return 1
@@ -382,6 +384,13 @@ verify_board_ca() {
 step1_directory() {
 	echo "== step 1: ACME directory"
 	local code
+	# The client sends the enrolment wherever the directory points; only
+	# https authenticates the board, so a plain-HTTP directory is refused
+	# here, and the client itself refuses any non-https request or redirect.
+	if [[ "$ACME_DIR" != https://* ]]; then
+		stop 1 "ACME_DIR ${ACME_DIR} is not an https URL: the enrolment would go unauthenticated"
+		return 1
+	fi
 	code=$(curl_board -o "$RUN/directory.json" -w '%{http_code}' "$ACME_DIR" || true)
 	echo "GET ${ACME_DIR#https://"$BOARD"}: HTTP ${code}"
 	json_keys "$RUN/directory.json"
@@ -531,8 +540,8 @@ step3_order() {
 
 # Step 6: the deployed certificate (the leaf, then any intermediates the
 # board issued it with) chains to the board CA authenticated in step 0, certifies the deployed key, names ACME_IDENTIFIER among its DNS
-# SANs and carries ACME_TENANT (default system: the scripted account has no
-# tenant binding) as its first subject OU (docs/SPEC.md: tenant in OU[0]).
+# SANs and carries system (the scripted account has no external account
+# binding) as its first subject OU (docs/SPEC.md: tenant in OU[0]).
 step6_certificate() {
 	echo "== step 6: certificate chain + tenant OU"
 	local deployed="$RUN/client/e2e.crt" crt="$RUN/acme-leaf.pem" chain="$RUN/acme-chain.pem"
@@ -587,9 +596,13 @@ step6_certificate() {
 
 # CSR request body of POST /api/v1/ca/sign-csr: transport.SignCSRRequest
 # carries the PEM CSR as bytes, so JSON sends it base64-encoded in csr_pem.
+# The CSR asks for CSR_OU, an OU that names no tenant: the board must stamp
+# the authenticated admin's tenant instead, so a signer that copies the CSR
+# subject fails step ca for every admin, the system admin included.
+CSR_OU=e2e-csr-not-a-tenant
 signcsr_body() {
 	openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
-		-keyout "$RUN/csr.key" -subj "/O=go-xkms/OU=system/CN=e2e-enrolment" \
+		-keyout "$RUN/csr.key" -subj "/O=go-xkms/OU=${CSR_OU}/CN=e2e-enrolment" \
 		-out "$RUN/e2e.csr" 2>/dev/null
 	printf '{"csr_pem":"%s"}' "$(base64 <"$RUN/e2e.csr" | tr -d '\n')" >"$RUN/signcsr.json"
 }
@@ -626,6 +639,41 @@ step_ca_signcsr() {
 	step_ca_issue
 }
 
+# decode_signcsr reads the SignCSR answer $1 the way a Go client decoding
+# transport.SignCSRResponse does: one JSON object whose certificate_pem is
+# base64 and whose optional chain_pem, when present and not null, is base64
+# too. It writes the decoded certificate to $2 and the chain to $3 (empty
+# when absent). Any JSON or base64 decoding error fails step ca and returns
+# 1, so a valid PEM followed by bytes the decoder refuses is never checked
+# as if the answer were good.
+decode_signcsr() {
+	local json=$1 crt=$2 chain=$3 field
+	: >"$crt"
+	: >"$chain"
+	if ! jq -se 'length == 1 and (.[0] | type) == "object"' "$json" >/dev/null 2>&1; then
+		fail ca "SignCSR -> HTTP 200 with an answer that is not one JSON object: $(body "$json")"
+		return 1
+	fi
+	if ! field=$(jq -er '.certificate_pem | strings' "$json" 2>/dev/null); then
+		fail ca "SignCSR -> HTTP 200 without a certificate in certificate_pem"
+		return 1
+	fi
+	if ! printf '%s' "$field" | base64 -d >"$crt" 2>/dev/null; then
+		fail ca "SignCSR -> HTTP 200 with certificate_pem that is not valid base64"
+		return 1
+	fi
+	if ! jq -e '.chain_pem == null or (.chain_pem | type) == "string"' "$json" >/dev/null 2>&1; then
+		fail ca "SignCSR -> HTTP 200 with a chain_pem that is not a base64 string"
+		return 1
+	fi
+	field=$(jq -r '.chain_pem // empty' "$json")
+	if [[ -n "$field" ]] && ! printf '%s' "$field" | base64 -d >"$chain" 2>/dev/null; then
+		fail ca "SignCSR -> HTTP 200 with chain_pem that is not valid base64"
+		return 1
+	fi
+	return 0
+}
+
 # step_ca_issue sends the CSR with the admin client certificate and checks
 # the certificate the board issues: xkmsd stamps the authenticated caller's
 # tenant as its first OU, so that OU must be the admin's tenant (ADMIN_TENANT,
@@ -640,6 +688,10 @@ step_ca_issue() {
 		stop ca "ADMIN_CERT names no tenant in a first OU of printable ASCII and ADMIN_TENANT is unset: the issued certificate's tenant cannot be checked"
 		return 0
 	fi
+	if [[ "$tenant" == "$CSR_OU" ]]; then
+		stop ca "the admin's tenant is the CSR's OU ${CSR_OU}: a signer that copies the CSR subject cannot be told apart"
+		return 0
+	fi
 	if ! command -v jq >/dev/null 2>&1; then
 		stop ca "jq not installed: the SignCSR answer cannot be read"
 		return 0
@@ -652,8 +704,9 @@ step_ca_issue() {
 		stop ca "POST /api/v1/ca/sign-csr with ADMIN_CERT -> HTTP ${code} $(body "$RUN/issued.json")"
 		return 0
 	fi
-	jq -r '.certificate_pem // empty' "$RUN/issued.json" | base64 -d >"$RUN/issued.pem" 2>/dev/null || true
-	jq -r '.chain_pem // empty' "$RUN/issued.json" | base64 -d >"$RUN/issued-chain.pem" 2>/dev/null || true
+	if ! decode_signcsr "$RUN/issued.json" "$RUN/issued.pem" "$RUN/issued-chain.pem"; then
+		return 0
+	fi
 	if ! openssl x509 -in "$RUN/issued.pem" -noout 2>/dev/null; then
 		fail ca "SignCSR -> HTTP 200 without a certificate in certificate_pem"
 		return 0

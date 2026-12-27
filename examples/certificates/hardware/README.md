@@ -294,10 +294,10 @@ tpm2_nvundefine 0x01800000
 
 ## See Also
 
-- [Certificate Management Guide](../../../docs/certificate-management.md)
+- [Certificate Authority User Guide](../../../docs/certificate-authority/user.md)
 - [PKCS#11 Backend Documentation](../../../docs/pkcs11-backend/user.md)
 - [TPM2 Backend Documentation](../../../docs/tpm2/user.md)
-- [Storage Abstraction](../../../docs/storage-abstraction.md)
+- [Datastore User Guide](../../../docs/datastore/user.md)
 
 ## License
 

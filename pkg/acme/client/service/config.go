@@ -151,6 +151,14 @@ type DeviceSpec struct {
 	// ${ENV_VAR} references are expanded at enrollment/attestation time.
 	Identifier string `yaml:"identifier" json:"identifier" mapstructure:"identifier"`
 
+	// MAC is the device's EUI-48 MAC address. With it, enroll-01 asks the
+	// server before finalize for the configuration its tenant pre-defined
+	// for the device (matched by its EK and this MAC) and downloads it after
+	// (DeviceEnrollResult.DeviceConfiguration); a device the server holds no
+	// configuration for is issued nothing (endorse-01). Empty asks and
+	// downloads nothing.
+	MAC string `yaml:"mac,omitempty" json:"mac,omitempty" mapstructure:"mac"`
+
 	// TPM selects and configures the TPM 2.0 device, or the in-process
 	// simulator, this spec enrolls and attests. Nil selects go-xkms's own
 	// TPM2 defaults (the in-process simulator) — development and testing
@@ -238,6 +246,18 @@ type DeviceChallengeConfig struct {
 type StorageConfig struct {
 	Backend string                 `yaml:"backend" json:"backend" mapstructure:"backend"`
 	Options map[string]interface{} `yaml:"options" json:"options" mapstructure:"options"`
+	// CredentialFiles names the files holding an explicit object-store
+	// credential. go-qrdb refuses credentials inline in Options; without
+	// files the provider's default credential chain (environment, instance
+	// role) applies.
+	CredentialFiles StorageCredentialFiles `yaml:"credential_files,omitempty" json:"credential_files,omitempty" mapstructure:"credential_files"`
+}
+
+// StorageCredentialFiles names the files holding an object-store provider's
+// credential: KeyFile the access key, SecretFile the secret.
+type StorageCredentialFiles struct {
+	KeyFile    string `yaml:"key_file,omitempty" json:"key_file,omitempty" mapstructure:"key_file"`
+	SecretFile string `yaml:"secret_file,omitempty" json:"secret_file,omitempty" mapstructure:"secret_file"`
 }
 
 // XKMSConfig defines the backend used for cryptographic key management.

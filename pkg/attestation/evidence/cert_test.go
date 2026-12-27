@@ -26,6 +26,8 @@ import (
 	"math/big"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 )
 
 type certSpec struct {
@@ -152,17 +154,18 @@ func TestVerifyAKCertificate(t *testing.T) {
 	wantClass(t, err, ClassForged, CheckAKCertificate, "unsupported public key")
 }
 
-// VerifyAKCertificateChain returns the root that ends the verified path, so
-// a caller names the anchor without validating the chain again.
-func TestVerifyAKCertificateChain_ReturnsVerifiedRoot(t *testing.T) {
+// The chain-returning verification, shared with the appraisal through
+// internal/akchain, returns the root that ends the verified path, so a caller
+// names the anchor without validating the chain again.
+func TestAKChainVerify_ReturnsVerifiedRoot(t *testing.T) {
 	root, rootKey := issue(t, certSpec{cn: "root", isCA: true})
 	other, _ := issue(t, certSpec{cn: "other", isCA: true})
 	inter, interKey := issue(t, certSpec{cn: "inter", isCA: true, parent: root, parentKey: rootKey})
 	ak, akKey := issue(t, certSpec{cn: "ak", parent: inter, parentKey: interKey, policies: []x509.OID{OIDTCGVerifiedTPMRestrictedPolicy}})
 
-	key, anchor, err := VerifyAKCertificateChain(ak, []*x509.Certificate{inter}, AKCertificateOptions{Roots: pool(other, root)})
+	key, anchor, err := akchain.Verify(ak, []*x509.Certificate{inter}, akchain.Options{Roots: pool(other, root)})
 	if err != nil {
-		t.Fatalf("VerifyAKCertificateChain: %v", err)
+		t.Fatalf("akchain.Verify: %v", err)
 	}
 	if !key.(*ecdsa.PublicKey).Equal(akKey.Public()) {
 		t.Fatal("returned key is not the AK")
@@ -170,9 +173,12 @@ func TestVerifyAKCertificateChain_ReturnsVerifiedRoot(t *testing.T) {
 	if anchor == nil || !anchor.Equal(root) {
 		t.Fatalf("anchor %v, want the root the chain ends at", anchor)
 	}
-	if _, anchor, err := VerifyAKCertificateChain(ak, []*x509.Certificate{inter}, AKCertificateOptions{Roots: pool(other)}); err == nil || anchor != nil {
+	if _, anchor, err := akchain.Verify(ak, []*x509.Certificate{inter}, akchain.Options{Roots: pool(other)}); err == nil || anchor != nil {
 		t.Fatalf("a chain to no stored root returned anchor %v, err %v", anchor, err)
 	}
+	// The classified errors of the public entry point come through.
+	_, _, err = akchain.Verify(ak, []*x509.Certificate{inter}, akchain.Options{Roots: pool(other)})
+	wantClass(t, err, ClassForged, CheckAKCertificate, "does not chain")
 }
 
 func TestParseCertificatesPEM_Failures(t *testing.T) {
@@ -253,6 +259,25 @@ func TestVerifyEKCertificate(t *testing.T) {
 
 	wantClass(t, VerifyEKCertificate(ek, nil, EKCertificateOptions{}), ClassAbsent, CheckEKCertificate, "no endorsement key trust anchors")
 	wantClass(t, VerifyEKCertificate(nil, nil, EKCertificateOptions{Roots: pool(root)}), ClassAbsent, CheckEKCertificate, "no endorsement key certificate")
+}
+
+// An issuing CA that carries the endorsement key usage and is itself an
+// anchor would verify as its own chain: it is refused as a device's
+// endorsement certificate, whether it is a root or an intermediate.
+func TestVerifyEKCertificate_RefusesCALeaf(t *testing.T) {
+	ekEKU := []asn1.ObjectIdentifier{OIDTCGKpEKCertificate}
+	root, rootKey := issue(t, certSpec{cn: "mfg root", isCA: true, unknownEKU: ekEKU})
+	inter, interKey := issue(t, certSpec{cn: "mfg inter", isCA: true, parent: root, parentKey: rootKey, unknownEKU: ekEKU})
+	opts := EKCertificateOptions{Roots: pool(root)}
+
+	wantClass(t, VerifyEKCertificate(root, nil, opts), ClassForged, CheckEKCertificate, "is a CA certificate")
+	wantClass(t, VerifyEKCertificate(inter, nil, opts), ClassForged, CheckEKCertificate, "is a CA certificate")
+
+	// The device certificate under the same CAs is accepted.
+	ek, _ := issue(t, certSpec{cn: "ek", parent: inter, parentKey: interKey, unknownEKU: ekEKU})
+	if err := VerifyEKCertificate(ek, []*x509.Certificate{inter}, opts); err != nil {
+		t.Fatalf("VerifyEKCertificate of the device certificate: %v", err)
+	}
 }
 
 func TestParseEKCertificateChain_Failures(t *testing.T) {

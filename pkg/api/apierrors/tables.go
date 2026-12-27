@@ -28,6 +28,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/symmetric"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -37,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -141,9 +144,23 @@ var TrustRootSentinelClasses = []SentinelClass{
 	{truststore.ErrInvalidFingerprint, ClassInvalidArgument},
 	{truststore.ErrInvalidPurpose, ClassInvalidArgument},
 	{truststore.ErrStoreClosed, ClassUnavailable},
+	{errTrustRootListManaged, ClassFailedPrecondition}, // waits on a newer signed list
 	// Every operation on this platform-global state is platform-scoped: a
 	// tenant-scoped caller is refused with xkms.TenantBindingError, which
 	// unwraps to go-qrdb's unknown-tenant sentinel.
+	{qrdbsdk.ErrTenantMissing, ClassNotFound},
+}
+
+// CryptoPolicySentinelClasses classifies the errors the CryptoPolicy* verbs
+// return (pkg/cryptoagility/policystore).
+var CryptoPolicySentinelClasses = []SentinelClass{
+	{xkms.ErrNotConfigured, ClassUnavailable},
+	{xkms.ErrNilRequest, ClassInvalidArgument},
+	{xkms.ErrInvalidCryptoPolicy, ClassInvalidArgument},
+	{policystore.ErrRevisionConflict, ClassFailedPrecondition},
+	// A caller reaching another tenant's policy, or a tenant writing the
+	// operator's, is refused with xkms.TenantBindingError, which unwraps to
+	// go-qrdb's unknown-tenant sentinel.
 	{qrdbsdk.ErrTenantMissing, ClassNotFound},
 }
 
@@ -470,8 +487,10 @@ func As[T error](err error) bool {
 // TPMPolicyTypedClasses classifies the typed errors of the TPM policy API.
 // A policy still assigned to objects, and a scope still holding objects or
 // policies, are refusals of the current state (their messages list the
-// objects), not faults in the request.
+// objects), not faults in the request. So is a stored record that is not in
+// its created form, listed first because it wraps the error a request with the same fault gets.
 var TPMPolicyTypedClasses = []TypedClass{
+	{As[*tpmpolicy.StoredPolicyError], ClassFailedPrecondition},
 	{As[*tpmpolicy.PolicyInUseError], ClassFailedPrecondition},
 	{As[*tpmpolicy.ScopeInUseError], ClassFailedPrecondition},
 	{As[*tpmpolicy.PCRBankUnavailableError], ClassFailedPrecondition},
@@ -488,6 +507,9 @@ var TPMPolicyTypedClasses = []TypedClass{
 	{As[*tpmpolicy.ReferenceValuesError], ClassInvalidArgument},
 	{As[*xkms.InvalidTPMObjectKindError], ClassInvalidArgument},
 	{As[*xkms.ErrKeyIDParse], ClassInvalidArgument},
+	{isTPMLockout, ClassFailedPrecondition},
+	{isUnsealPCRMismatch, ClassFailedPrecondition},
+	{isTPMNVExhausted, ClassResourceExhausted},
 }
 
 // TPMPolicyClassOf classifies an error of the TPM policy API: its typed
@@ -502,6 +524,37 @@ func TPMPolicyClassOf(err error) (Class, bool) {
 		}
 	}
 	return ClassOf(TPMPolicySentinelClasses, err)
+}
+
+// DeviceSentinelClasses classifies the errors the device verbs
+// (XKMSService.DevicePair, DeviceRevoke, DeviceShare, DeviceUnshare and
+// DeviceSync) and the paired-device registry (pkg/devicereg) return. REST, gRPC and MCP read it through DeviceClassOf.
+var DeviceSentinelClasses = []SentinelClass{
+	{xkms.ErrNotConfigured, ClassUnavailable},
+	{xkms.ErrNilRequest, ClassInvalidArgument},
+	{auth.ErrUnauthenticated, ClassUnauthenticated},
+	{devicereg.ErrInvalidTenant, ClassInvalidArgument},
+	{devicereg.ErrInvalidID, ClassInvalidArgument},
+	{devicereg.ErrInvalidDevice, ClassInvalidArgument},
+	{devicereg.ErrDeviceExists, ClassAlreadyExists},
+	{devicereg.ErrDeviceNotFound, ClassNotFound},
+	{devicereg.ErrRevokeConflict, ClassUnavailable},
+	{devicereg.ErrInvalidShare, ClassInvalidArgument},
+	{devicereg.ErrDeviceRevoked, ClassFailedPrecondition},
+	{devicereg.ErrShareConflict, ClassUnavailable},
+}
+
+// DeviceClassOf classifies a device verb's error. The service's own
+// Authorizer refusal (go-qrdb's typed PermissionDeniedError) reads as
+// permission denied, not as an internal failure.
+func DeviceClassOf(err error) (Class, bool) {
+	if err == nil {
+		return ClassInternal, false
+	}
+	if As[*qrdbsdk.PermissionDeniedError](err) {
+		return ClassPermissionDenied, true
+	}
+	return ClassOf(DeviceSentinelClasses, err)
 }
 
 // KeyVersionTypedClasses classifies the errors of the key-version model
@@ -572,10 +625,15 @@ func KeyVersionClassOf(err error) (Class, bool) {
 //     used up a resource and must be rotated.
 //   - A policy record that kept changing under the request is a concurrent
 //     write conflict, classified like a key-version conflict; the caller
-//     retries.
+//     retries. So are crypto-agility policies that changed during every read
+//     a key operation made of them.
 var KeyPolicyTypedClasses = []TypedClass{
 	{As[*xkms.InvalidKeyPolicyError], ClassInvalidArgument},
 	{As[*xkms.KeyKindError], ClassInvalidArgument},
+	// An RSA key outside the supported size range -- a wrapping key the
+	// caller supplied, or a source key a copy would carry -- is a request
+	// the caller can correct, whichever wrapper carries it.
+	{As[*types.RSAKeySizeError], ClassInvalidArgument},
 	{As[*keypolicy.InvalidRecordKeyError], ClassInvalidArgument},
 	{As[*xkms.UnenforceablePolicyError], ClassUnimplemented},
 	{As[*xkms.BackendTestUnsupportedError], ClassUnimplemented},
@@ -595,6 +653,7 @@ var KeyPolicySentinelClasses = []SentinelClass{
 	{keypolicy.ErrDeletionPending, ClassFailedPrecondition},
 	{keypolicy.ErrNotPendingDeletion, ClassFailedPrecondition},
 	{keypolicy.ErrDeletionInProgress, ClassFailedPrecondition},
+	{policystore.ErrRevisionConflict, ClassFailedPrecondition},
 }
 
 // KeyPolicyClassOf classifies an error of the key management API: its typed

@@ -119,7 +119,8 @@ func (t *TenantTPMPolicies) TPMPolicyUpdate(ctx context.Context, req *transport.
 	switch {
 	case req.Branch == "" && len(req.ReferenceValues) == 0:
 		// No reference values: only a policy without a pcr condition is
-		// re-approved; one with a pcr condition needs a signed named branch.
+		// re-approved. One with a pcr condition is refused: it needs a
+		// signed named update, which restores the named branch alone.
 		p, err = t.svc.ReapprovePolicy(ctx, t.tenant, req.Name)
 		if errors.Is(err, tpmpolicy.ErrPCRConditionNeedsReference) {
 			return nil, ErrTPMPolicyBranchUpdate
@@ -322,9 +323,15 @@ func tpmPolicyToTransport(tenant string, p *tpmpolicy.Policy) *transport.TPMPoli
 		out.Branches[i] = tpmBranchToTransport(b, approved)
 		out.Approved = out.Approved && approved
 	}
-	if out.Approved {
-		out.Epoch = p.Approvals[0].Epoch
-		out.AuthorityGeneration = p.Approvals[0].AuthorityGeneration
+	// Approved means every branch is; a policy approved in part still
+	// reports the epoch and authority its approved branches are signed at
+	// (all are re-signed together, so the first one speaks for them).
+	for i := 0; i < len(p.Branches) && i < len(p.Approvals); i++ {
+		if a := p.Approvals[i]; a != nil {
+			out.Epoch = a.Epoch
+			out.AuthorityGeneration = a.AuthorityGeneration
+			break
+		}
 	}
 	return out
 }

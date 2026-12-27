@@ -1,0 +1,250 @@
+//go:build codec_json
+
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package handlers
+
+import (
+	"context"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/linter"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
+)
+
+const publisherTestName = "pkg.example.com"
+
+// setupPublisherService returns a service backed by a real global CA.
+func setupPublisherService(t *testing.T) *RestService {
+	t.Helper()
+	service, _, cleanup := setupTestService(t)
+	t.Cleanup(cleanup)
+	setCAWithLint(t, service, newSVIDRootCA(t), linter.PrivatePKIConfig())
+	// Both http-01 and dns-01 are offered for a dns name; the finalize gate
+	// tests mark one of them valid themselves.
+	pass := func(*net.Resolver, common.CertificateAuthority, string, string, string, string) error { return nil }
+	service.challengeMap[common.ChallengeTypeHTTP01] = pass
+	service.challengeMap[common.ChallengeTypeDNS01] = pass
+	return service
+}
+
+func publisherOrderRequest(identifiers ...entities.ACMEIdentifier) NewOrderRequest {
+	return NewOrderRequest{Profile: ca.ProfileNamePublisher, Identifiers: identifiers}
+}
+
+// storedPublisherOrder creates an order for publisherTestName through
+// newOrder, which refuses the publisher profile, and then names the
+// profile on the stored order: the finalize gate is tested against an
+// order no client can create today.
+func storedPublisherOrder(t *testing.T, service *RestService, key *TestKey, account *entities.ACMEAccount) uint64 {
+	t.Helper()
+	resp := postNewOrder(t, service, key, account, NewOrderRequest{
+		Identifiers: []entities.ACMEIdentifier{dnsIdentifier(publisherTestName)},
+	})
+	require.Equal(t, http.StatusCreated, resp.Code, resp.Body.String())
+	orderID := orderIDFromLocation(t, resp)
+	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
+	require.NoError(t, err)
+	order, err := orderDAO.Get(context.Background(), orderID)
+	require.NoError(t, err)
+	order.Profile = ca.ProfileNamePublisher
+	require.NoError(t, orderDAO.Save(context.Background(), order))
+	return orderID
+}
+
+// orderAuthzs reads back the authorizations of order orderID.
+func orderAuthzs(t *testing.T, service *RestService, accountID, orderID uint64) (*entities.ACMEOrder, []*entities.ACMEAuthorization) {
+	t.Helper()
+	ctx := context.Background()
+	orderDAO, err := service.storageFactory.OrderDAO(accountID)
+	require.NoError(t, err)
+	order, err := orderDAO.Get(ctx, orderID)
+	require.NoError(t, err)
+	authzDAO, err := service.storageFactory.AuthorizationDAO(accountID)
+	require.NoError(t, err)
+	authzs := make([]*entities.ACMEAuthorization, 0, len(order.Authorizations))
+	for _, url := range order.Authorizations {
+		id, err := strconv.ParseUint(url[strings.LastIndex(url, "/")+1:], 10, 64)
+		require.NoError(t, err)
+		authz, err := authzDAO.Get(ctx, id)
+		require.NoError(t, err)
+		authzs = append(authzs, authz)
+	}
+	return order, authzs
+}
+
+// validatePublisherOrder marks the order's authorizations valid, each by a
+// challenge of challengeType it is given, and the order ready, as a
+// completed validation would.
+func validatePublisherOrder(t *testing.T, service *RestService, accountID, orderID uint64, challengeType string) {
+	t.Helper()
+	ctx := context.Background()
+	order, authzs := orderAuthzs(t, service, accountID, orderID)
+	authzDAO, err := service.storageFactory.AuthorizationDAO(accountID)
+	require.NoError(t, err)
+	for _, authz := range authzs {
+		authz.Status = common.StatusValid
+		authz.Challenges = append(authz.Challenges, entities.ACMEChallenge{
+			ID:     authz.ID + 1,
+			Type:   challengeType,
+			Status: common.StatusValid,
+		})
+		require.NoError(t, authzDAO.Save(ctx, authz))
+	}
+	order.Status = common.StatusReady
+	orderDAO, err := service.storageFactory.OrderDAO(accountID)
+	require.NoError(t, err)
+	require.NoError(t, orderDAO.Save(ctx, order))
+}
+
+// TestDirectoryHandler_OmitsPublisherProfile: finalize cannot issue a
+// publisher certificate yet, so discovery does not offer the profile.
+func TestDirectoryHandler_OmitsPublisherProfile(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	resp := httptest.NewRecorder()
+	service.DirectoryHandler(resp, httptest.NewRequest(http.MethodGet, "/acme/directory", nil))
+
+	require.Equal(t, http.StatusOK, resp.Code)
+	var directory common.Directory
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&directory))
+	assert.NotContains(t, directory.Meta.Profiles, ca.ProfileNamePublisher)
+	assert.Contains(t, directory.Meta.Profiles, ca.ProfileNameX509SVID, "other profiles are still offered")
+}
+
+// TestPublisherOrder_NewOrderRefused: a publisher newOrder, for a name the
+// profile would accept or not, is invalidProfile before any authorization
+// exists, so no client provisions DNS for a certificate it cannot obtain.
+func TestPublisherOrder_NewOrderRefused(t *testing.T) {
+	tests := []struct {
+		name        string
+		identifiers []entities.ACMEIdentifier
+	}{
+		{"one canonical name", []entities.ACMEIdentifier{dnsIdentifier(publisherTestName)}},
+		{"two names", []entities.ACMEIdentifier{dnsIdentifier("a.example.com"), dnsIdentifier("b.example.com")}},
+		{"a wildcard", []entities.ACMEIdentifier{dnsIdentifier("*.example.com")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := setupPublisherService(t)
+			key, account := svidAccount(t, service, "")
+
+			resp := postNewOrder(t, service, key, account, publisherOrderRequest(tt.identifiers...))
+			require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+			assert.Contains(t, resp.Body.String(), "invalidProfile")
+			assert.Empty(t, resp.Header().Get("Location"), "no order is created")
+		})
+	}
+}
+
+// TestPublisherOrder_FinalizeRefusesUnprovedResidency: a dns-01-validated
+// publisher order with a conforming CSR is still refused, before the order
+// moves, because finalize carries no evidence that the CSR key is KMS- or
+// hardware-resident (docs/SPEC.md publisher-identity). The order stays
+// ready and no certificate exists.
+func TestPublisherOrder_FinalizeRefusesUnprovedResidency(t *testing.T) {
+	service := setupPublisherService(t)
+	key, account := svidAccount(t, service, "")
+
+	orderID := storedPublisherOrder(t, service, key, account)
+	validatePublisherOrder(t, service, account.ID, orderID, common.ChallengeTypeDNS01)
+
+	resp := postFinalize(t, service, key, account, orderID, &x509.CertificateRequest{
+		Subject:  pkix.Name{CommonName: publisherTestName},
+		DNSNames: []string{publisherTestName},
+	})
+	require.Equal(t, http.StatusUnauthorized, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "KMS- or hardware-resident")
+
+	order, _ := orderAuthzs(t, service, account.ID, orderID)
+	assert.Equal(t, common.StatusReady, order.Status, "the refusal comes before the order moves")
+	assert.Empty(t, order.Certificate, "no publisher certificate is issued for an unproved key")
+}
+
+func TestPublisherOrder_FinalizeRefusesWithoutDNS01(t *testing.T) {
+	service := setupPublisherService(t)
+	key, account := svidAccount(t, service, "")
+
+	orderID := storedPublisherOrder(t, service, key, account)
+	validatePublisherOrder(t, service, account.ID, orderID, common.ChallengeTypeHTTP01)
+
+	resp := postFinalize(t, service, key, account, orderID, &x509.CertificateRequest{
+		Subject:  pkix.Name{CommonName: publisherTestName},
+		DNSNames: []string{publisherTestName},
+	})
+	require.Equal(t, http.StatusUnauthorized, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "unauthorized")
+
+	order, _ := orderAuthzs(t, service, account.ID, orderID)
+	assert.Empty(t, order.Certificate, "no certificate is issued for a name dns-01 did not prove")
+}
+
+func TestPublisherOrder_FinalizeRefusesOtherNames(t *testing.T) {
+	tests := []struct {
+		name     string
+		template *x509.CertificateRequest
+	}{
+		{"another DNS name", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "other.example.com"}, DNSNames: []string{"other.example.com"}}},
+		{"a second DNS name", &x509.CertificateRequest{Subject: pkix.Name{CommonName: publisherTestName}, DNSNames: []string{publisherTestName, "other.example.com"}}},
+		{"a common name other than the DNS name", &x509.CertificateRequest{Subject: pkix.Name{CommonName: "other.example.com"}, DNSNames: []string{publisherTestName}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := setupPublisherService(t)
+			key, account := svidAccount(t, service, "")
+			orderID := storedPublisherOrder(t, service, key, account)
+			validatePublisherOrder(t, service, account.ID, orderID, common.ChallengeTypeDNS01)
+
+			resp := postFinalize(t, service, key, account, orderID, tt.template)
+			require.NotEqual(t, http.StatusOK, resp.Code, resp.Body.String())
+
+			order, _ := orderAuthzs(t, service, account.ID, orderID)
+			assert.Empty(t, order.Certificate)
+		})
+	}
+}
+
+// A CSR the publisher profile refuses, here the authorized common name with
+// no subjectAltName, is a badCSR before the order moves: the order stays
+// ready, so the client retries with a corrected CSR and no new DNS-01.
+func TestPublisherOrder_FinalizeRefusesCorrectableCSRAndStaysReady(t *testing.T) {
+	service := setupPublisherService(t)
+	key, account := svidAccount(t, service, "")
+	orderID := storedPublisherOrder(t, service, key, account)
+	validatePublisherOrder(t, service, account.ID, orderID, common.ChallengeTypeDNS01)
+
+	resp := postFinalize(t, service, key, account, orderID, &x509.CertificateRequest{
+		Subject: pkix.Name{CommonName: publisherTestName},
+	})
+	require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
+	assert.Contains(t, resp.Body.String(), "badCSR")
+
+	order, _ := orderAuthzs(t, service, account.ID, orderID)
+	assert.Equal(t, common.StatusReady, order.Status, "a correctable CSR must not invalidate the order")
+	assert.Empty(t, order.Certificate)
+}

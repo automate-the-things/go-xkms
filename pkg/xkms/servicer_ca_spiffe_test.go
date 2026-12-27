@@ -23,6 +23,7 @@ import (
 	"encoding/pem"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -73,8 +74,22 @@ func TestSignCSR_SPIFFEKindServiceIssuedWithPermission(t *testing.T) {
 	assert.Equal(t, spiffe.KindService, ca.signCSRKind)
 	assert.Equal(t, spiffeTestTrustDomain, ca.signCSRTrustDomain)
 	assert.Equal(t, "tenant-a", ca.signCSRTenant)
-	assert.Equal(t, auth.ResourceCerts, rbac.resource)
-	assert.Equal(t, auth.ActionIssueService, rbac.action)
+	assert.Equal(t, qrdbsdk.PermissionResource(PermissionCertsIssueService), rbac.resource)
+	assert.Equal(t, qrdbsdk.PermissionAction(PermissionCertsIssueService), rbac.action)
+}
+
+// TestPermissionCertsIssueService_IsTheXKMSOwnedWholePermission pins
+// certs:issue_service as a whole permission pkg/xkms declares: go-qrdb's
+// registry has no such name, so xkms owns it and pkg/auth declares no certs
+// resource or issue_service action for it.
+func TestPermissionCertsIssueService_IsTheXKMSOwnedWholePermission(t *testing.T) {
+	assert.Equal(t, qrdbsdk.Permission("certs:issue_service"), PermissionCertsIssueService)
+	for _, p := range []qrdbsdk.Permission{
+		qrdbsdk.PermissionCertsIssue, qrdbsdk.PermissionCertsEnroll, qrdbsdk.PermissionCertsDelegate,
+		qrdbsdk.PermissionCertsRevoke, qrdbsdk.PermissionCertsList, qrdbsdk.PermissionCertsRead,
+	} {
+		assert.NotEqual(t, p, PermissionCertsIssueService, "certs:issue_service must not shadow a go-qrdb permission")
+	}
 }
 
 // TestSignCSR_SPIFFEKindServiceRefusedWithoutPermission proves a caller with

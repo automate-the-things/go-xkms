@@ -580,7 +580,7 @@ func TestKeyPolicy_RefusesMissingAndUnknownKeys(t *testing.T) {
 // caller-named profile reached with no SignOptions: there is nowhere for the
 // caller's names to come from, so it is refused rather than dereferenced.
 func TestSignCallerNamedCSR_RequiresSignOptions(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	_, err := ca.signCallerNamedCSR(context.Background(), &x509.CertificateRequest{}, nil, nil, &signContext{profile: NewIPsecVTEPProfile()})
 	if !errors.Is(err, ErrCallerSANsRequired) {
 		t.Fatalf("error = %v, want ErrCallerSANsRequired", err)

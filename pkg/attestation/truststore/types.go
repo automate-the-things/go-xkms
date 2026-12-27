@@ -45,6 +45,12 @@ const (
 	// images; image verification anchors signer chains on them.
 	PurposeImageSigner CertPurpose = "image-signer"
 
+	// PurposeVMVendor identifies the roots of confidential-VM evidence:
+	// AMD's ARK for each SEV-SNP product and Intel's SGX Root CA for TDX
+	// quotes. pkg/attestation/vmevidence anchors VCEK, VLEK and PCK chains
+	// on them.
+	PurposeVMVendor CertPurpose = "vm-vendor"
+
 	// PurposeSynced identifies certificates received from a paired device
 	// through sync (remote.syncTrustStore, "xkey device sync", CA sync).
 	//
@@ -67,6 +73,7 @@ var validPurposes = map[CertPurpose]bool{
 	PurposeBootstrapCA:     true,
 	PurposeIDevIDIssuer:    true,
 	PurposeImageSigner:     true,
+	PurposeVMVendor:        true,
 	PurposeSynced:          true,
 }
 

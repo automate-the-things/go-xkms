@@ -91,7 +91,7 @@ else
 	wait
 	for ((i = 0; i < n; i++)); do
 		rc=1
-		secs=?
+		secs='?'
 		if [ -f "$logdir/$i.rc" ]; then
 			read -r rc secs <"$logdir/$i.rc"
 		fi

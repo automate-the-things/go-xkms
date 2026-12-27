@@ -13,7 +13,10 @@
 
 package xkms
 
-import "github.com/jeremyhahn/go-xkms/pkg/image"
+import (
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/image"
+)
 
 // Container image signing re-exported from pkg/image so SDK consumers sign
 // and verify images without importing go-xkms/pkg/image directly. An image is
@@ -33,8 +36,9 @@ type (
 	ImageSigner = image.Signer
 
 	// ImageSignerConfig configures an ImageSigner: the KMS signer, its
-	// code-signing certificate and chain, the registry and an optional
-	// timestamper.
+	// code-signing certificate and chain, the registry, the transparency
+	// log (Log, required: NewImageSigner refuses a nil Log with
+	// ErrImageLogRequired) and an optional timestamper.
 	ImageSignerConfig = image.SignerConfig
 
 	// ImageSignOptions selects the in-toto predicate an ImageSigner signs.
@@ -87,9 +91,19 @@ type (
 	// appender ships yet: it waits for SPEC row transparency-log (#1601).
 	ImageTransparencyLog = image.TransparencyLog
 
-	// ImageKMSSigner is a crypto.Signer that names the key store holding
-	// its key; an ImageSigner signs only with one whose store is a TPM,
-	// PKCS#11 or cloud KMS (IsImageKMSStore).
+	// ImageLogAppender receives the image-signed entry of every signature
+	// an ImageSigner pushes, before the push (ImageSignerConfig.Log). A
+	// failed append fails the signing and pushes nothing.
+	ImageLogAppender = tlog.Appender
+
+	// ImageKMSSigner is a crypto.Signer whose go-xkms backend vouches for
+	// the store holding its key (KMSKey); an ImageSigner signs only with
+	// one whose store is a TPM, PKCS#11 or cloud KMS (IsImageKMSStore), and
+	// signs through the backend's own signer. KMSKey returns a type internal
+	// to go-xkms, so only go-xkms's own signers implement it: the backend
+	// signers and XKMSSigner, whose Key names a KMS store only over the
+	// SDK's own transports (see XKMSSigner.KMSKey). A signer written outside
+	// go-xkms cannot sign images.
 	ImageKMSSigner = image.KMSSigner
 
 	// ImageTimestampInfo is a verified RFC 3161 timestamp.
@@ -169,6 +183,7 @@ var (
 	ErrImageRepositoryRequired        = image.ErrRepositoryRequired
 	ErrImageCertificateRequired       = image.ErrCertificateRequired
 	ErrImageRegistryRequired          = image.ErrRegistryRequired
+	ErrImageLogRequired               = image.ErrLogRequired
 	ErrImageIssuerRequired            = image.ErrIssuerRequired
 	ErrImageCommonNameRequired        = image.ErrCommonNameRequired
 	ErrImageKeyMismatch               = image.ErrKeyMismatch

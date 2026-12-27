@@ -14,7 +14,9 @@ import (
 // testdata file they ship with that runs inside this repository. The trio
 // now pins ci.yml v1.81.1 (handbook 8db2d4e) and code-review.yml v5.18.0
 // (handbook #236), whose v5.15.2 and v5.16.0 suites preflight runs;
-// automerge.yml stays v13.7.
+// automerge.yml stays v13.7. The v5.23.0 suite and ci.yml's v1.86.0 suite
+// import PyYAML, so template-harness runs them, with no step condition
+// (TestCITemplateHarnessJob).
 func TestTemplateTrioV170(t *testing.T) {
 	const dir = "../../.github/workflows/"
 	read := func(name string) string {
@@ -30,19 +32,26 @@ func TestTemplateTrioV170(t *testing.T) {
 		prefix string
 		wants  []string
 	}{
-		{"ci.yml", "# ci-template: v1.84.0 ", []string{
+		{"ci.yml", "# ci-template: v1.87.0 ", []string{
+			"run: python3 -I .github/workflows/testdata/ci-docs-push-tests.py\n",
+			"run: python3 -I .github/workflows/testdata/ci-download-timeout-tests.py\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml\n",
 			"run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml\n",
+			"run: python3 -I .github/workflows/testdata/code-review-v5211-tests.py .github/workflows/code-review.yml\n",
+			"run: python3 -I .github/workflows/testdata/code-review-v5212-tests.py .github/workflows/code-review.yml\n",
+			"run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml\n",
+			"\n      - name: Code review workflow tests (v5.23.0)\n        run: python3 -I .github/workflows/testdata/code-review-v5230-tests.py .github/workflows/code-review.yml\n",
+			"\n      - name: Scoped pull request tests\n        run: python3 -I .github/workflows/testdata/ci-v186-tests.py\n",
 			"run: python3 -I .github/workflows/testdata/hold-tests.py\n",
 		}},
 		{"automerge.yml", "# automerge v13.8: ", []string{
 			"\n  restart-held:\n",
 		}},
-		{"code-review.yml", "# code-review-template: v5.20.6 ", nil},
+		{"code-review.yml", "# code-review-template: v5.23.0 ", nil},
 	}
 	// automerge v13.7 removed the merge job, its schedule, and every secret
 	// and repository variable it read.
@@ -65,7 +74,7 @@ func TestTemplateTrioV170(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"code-review-v5144-tests.py", "code-review-v5145-tests.py", "code-review-v5147-tests.py", "code-review-v5152-tests.py", "code-review-v5160-tests.py", "code-review-v5161-tests.py", "hold-tests.py"} {
+	for _, name := range []string{"code-review-v5144-tests.py", "code-review-v5145-tests.py", "code-review-v5147-tests.py", "code-review-v5152-tests.py", "code-review-v5160-tests.py", "code-review-v5161-tests.py", "code-review-v5230-tests.py", "hold-tests.py", "ci-docs-push-tests.py", "ci-download-timeout-tests.py"} {
 		st, err := os.Stat(dir + "testdata/" + name)
 		if err != nil {
 			t.Fatalf("stat testdata/%s: %v", name, err)

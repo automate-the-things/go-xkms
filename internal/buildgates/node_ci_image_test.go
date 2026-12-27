@@ -196,11 +196,12 @@ func TestNodeCIWorkflowSteps(t *testing.T) {
 	jobs := readSplitJobs(t)
 	const inNode = `scripts/in-toolchain-image.sh "$NODE_CI_IMAGE"`
 
-	build := jobs["image-build"]
+	// v1.86: the build job is image again (image-build retired).
+	build := jobs[splitBuildJob]
 	if i := stepRunning(build, "make build"); i < 0 {
-		t.Error("image-build has no step running make build")
+		t.Errorf("%s has no step running make build", splitBuildJob)
 	} else if !strings.Contains(build.Steps[i].Run, inNode) {
-		t.Errorf("image-build runs make build outside the Node CI image: %s", build.Steps[i].Run)
+		t.Errorf(splitBuildJob+" runs make build outside the Node CI image: %s", build.Steps[i].Run)
 	}
 
 	cov := jobs["coverage"]

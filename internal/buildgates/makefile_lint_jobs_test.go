@@ -117,7 +117,10 @@ func fakeGolangciLint(t *testing.T, failOn string) (pathEnv, logPath string) {
 func runLint(t *testing.T, jobs, failOn string) (string, []lintJobsPass, []string, error) {
 	t.Helper()
 	pathEnv, logPath := fakeGolangciLint(t, failOn)
-	cmd := exec.Command("make", "-o", "actionlint", "lint", "LINT_JOBS="+jobs, "LINT_CI=")
+	// A base file name that never exists: CI's lint job may have scoped this
+	// checkout to its diff, and these tests count the passes of every module.
+	cmd := exec.Command("make", "-o", "actionlint", "lint", "LINT_JOBS="+jobs, "LINT_CI=",
+		"LINT_BASE=", "LINT_BASE_FILE=lint-jobs-test-no-lint-base")
 	cmd.Dir = repoRoot
 	cmd.Env = lintJobsMakeEnv(pathEnv, "FAKE_LINT_LOG="+logPath, "FAKE_LINT_FAIL="+failOn)
 	out, runErr := cmd.CombinedOutput()

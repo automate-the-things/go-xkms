@@ -500,6 +500,109 @@ func TestCertsIssueServiceIsSelfScopedAndAdminOnly(t *testing.T) {
 	}
 }
 
+// TestEndorsePermissionIsSelfScopedAndAdminOnly proves the endorse
+// permission, acme_endorsements:approve (go-xkms#2616), which the ACME admin
+// approve route gates on, is registered in go-qrdb's registry by the module,
+// self-scoped, of no governance duty, held by Admin (and Owner through
+// registration) and by no other role.
+func TestEndorsePermissionIsSelfScopedAndAdminOnly(t *testing.T) {
+	RegisterRoleGrants()
+	perm := qrdbsdk.Permission("acme_endorsements:approve")
+
+	found := false
+	for _, p := range modulePermissions() {
+		found = found || p == perm
+	}
+	if !found {
+		t.Fatalf("modulePermissions() omits %s", perm)
+	}
+	if !qrdbsdk.IsPermissionRegistered(perm) {
+		t.Fatalf("%s is not in go-qrdb's registry", perm)
+	}
+
+	resolver, err := testutil.NewPermissionScopeResolver()
+	if err != nil {
+		t.Fatalf("NewPermissionScopeResolver: %v", err)
+	}
+	scope, err := resolver.Scope(context.Background(), perm)
+	if err != nil {
+		t.Fatalf("Scope(%s): %v", perm, err)
+	}
+	if scope != qrdbsdk.PermissionScopeSelf {
+		t.Fatalf("%s scope = %v, want self", perm, scope)
+	}
+	if duty := qrdbsdk.LookupPermissionDuty(perm); duty == qrdbsdk.PermissionDutyGovernance {
+		t.Fatalf("%s duty = governance: the Security Officer could be granted it", perm)
+	}
+	if !qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, perm) {
+		t.Fatalf("Admin does not hold %s", perm)
+	}
+	for _, role := range []string{qrdbsdk.PermissionRoleOperator, qrdbsdk.PermissionRoleUser, qrdbsdk.PermissionRoleAuditor, qrdbsdk.PermissionRoleSO} {
+		if qrdbsdk.HasPermissionRoleGrant(role, perm) {
+			t.Fatalf("%s must not hold %s", role, perm)
+		}
+	}
+	all := map[qrdbsdk.Permission]bool{}
+	for _, p := range qrdbsdk.AllPermissions() {
+		all[p] = true
+	}
+	if !all[perm] {
+		t.Fatalf("AllPermissions() omits %s: Owner does not hold it through go-qrdb", perm)
+	}
+}
+
+// TestConfigureDevicesPermissionIsSelfScopedAndAdminOnly proves the
+// configure-devices permission, acme_device_configurations:configure
+// (go-xkms#2615), which the ACME admin device-configuration routes gate on,
+// is registered in go-qrdb's registry by the module, self-scoped, of no
+// governance duty, held by Admin (and Owner through registration) and by no
+// other role.
+func TestConfigureDevicesPermissionIsSelfScopedAndAdminOnly(t *testing.T) {
+	RegisterRoleGrants()
+	perm := qrdbsdk.Permission("acme_device_configurations:configure")
+
+	found := false
+	for _, p := range modulePermissions() {
+		found = found || p == perm
+	}
+	if !found {
+		t.Fatalf("modulePermissions() omits %s", perm)
+	}
+	if !qrdbsdk.IsPermissionRegistered(perm) {
+		t.Fatalf("%s is not in go-qrdb's registry", perm)
+	}
+
+	resolver, err := testutil.NewPermissionScopeResolver()
+	if err != nil {
+		t.Fatalf("NewPermissionScopeResolver: %v", err)
+	}
+	scope, err := resolver.Scope(context.Background(), perm)
+	if err != nil {
+		t.Fatalf("Scope(%s): %v", perm, err)
+	}
+	if scope != qrdbsdk.PermissionScopeSelf {
+		t.Fatalf("%s scope = %v, want self", perm, scope)
+	}
+	if duty := qrdbsdk.LookupPermissionDuty(perm); duty == qrdbsdk.PermissionDutyGovernance {
+		t.Fatalf("%s duty = governance: the Security Officer could be granted it", perm)
+	}
+	if !qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAdmin, perm) {
+		t.Fatalf("Admin does not hold %s", perm)
+	}
+	for _, role := range []string{qrdbsdk.PermissionRoleOperator, qrdbsdk.PermissionRoleUser, qrdbsdk.PermissionRoleAuditor, qrdbsdk.PermissionRoleSO} {
+		if qrdbsdk.HasPermissionRoleGrant(role, perm) {
+			t.Fatalf("%s must not hold %s", role, perm)
+		}
+	}
+	all := map[qrdbsdk.Permission]bool{}
+	for _, p := range qrdbsdk.AllPermissions() {
+		all[p] = true
+	}
+	if !all[perm] {
+		t.Fatalf("AllPermissions() omits %s: Owner does not hold it through go-qrdb", perm)
+	}
+}
+
 // TestSharedPasswordOverrideIsSelfScopedAdminAndSO proves the shared-password
 // override is a registered permission confined to the caller's tenant, of
 // governance duty, held by Admin and SO (and Owner through go-qrdb's

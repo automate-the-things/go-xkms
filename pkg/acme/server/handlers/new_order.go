@@ -45,6 +45,10 @@ type NewOrderRequest struct {
 	// Profile names a certificate profile from the directory's
 	// meta.profiles (draft-aaron-acme-profiles); empty is no profile.
 	Profile string `yaml:"profile" json:"profile,omitempty"`
+
+	// Replaces is the RFC 9773 Section 5 certificate identifier of a
+	// certificate of this account the order replaces; empty is none.
+	Replaces string `yaml:"replaces" json:"replaces,omitempty"`
 }
 
 func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
@@ -83,6 +87,12 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A suspended or disabled tenant's account orders nothing.
+	if err := s.checkTenantOperational(ctx, account.TenantID); err != nil {
+		writeError(w, tenantSigningCAProblem(err))
+		return
+	}
+
 	isSVID := req.Profile == ca.ProfileNameX509SVID
 	if isSVID {
 		if err := s.authorizeSVIDOrder(ctx, account, req.Identifiers); err != nil {
@@ -101,6 +111,19 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, common.ServerInternal("Failed to create order DAO"))
 		return
+	}
+
+	// RFC 9773 Section 5: a "replaces" names a certificate of this account
+	// that shares an identifier with the order and no other processing or
+	// valid order replaces. Nothing is persisted before it holds.
+	var replaces string
+	if req.Replaces != "" {
+		canonical, problem := s.checkReplaces(ctx, orderDAO, req.Replaces, req.Identifiers)
+		if problem != nil {
+			writeError(w, problem)
+			return
+		}
+		replaces = canonical
 	}
 
 	orderID, err := GenerateID()
@@ -229,6 +252,7 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 		AccountID:      account.ID,
 		Status:         status,
 		Profile:        req.Profile,
+		Replaces:       replaces,
 		Expires:        time.Now().Add(24 * time.Hour).Format(time.RFC3339),
 		Identifiers:    req.Identifiers,
 		NotBefore:      req.NotBefore,

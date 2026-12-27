@@ -37,6 +37,11 @@ const (
 	KeystoreService_RotateOTAImageKey_FullMethodName                = "/xkms.v1.KeystoreService/RotateOTAImageKey"
 	KeystoreService_ExportOTAImagePublicKey_FullMethodName          = "/xkms.v1.KeystoreService/ExportOTAImagePublicKey"
 	KeystoreService_SignOTAImage_FullMethodName                     = "/xkms.v1.KeystoreService/SignOTAImage"
+	KeystoreService_PairDevice_FullMethodName                       = "/xkms.v1.KeystoreService/PairDevice"
+	KeystoreService_RevokeDevice_FullMethodName                     = "/xkms.v1.KeystoreService/RevokeDevice"
+	KeystoreService_ShareDevice_FullMethodName                      = "/xkms.v1.KeystoreService/ShareDevice"
+	KeystoreService_UnshareDevice_FullMethodName                    = "/xkms.v1.KeystoreService/UnshareDevice"
+	KeystoreService_SyncDevices_FullMethodName                      = "/xkms.v1.KeystoreService/SyncDevices"
 	KeystoreService_ListKeyVersions_FullMethodName                  = "/xkms.v1.KeystoreService/ListKeyVersions"
 	KeystoreService_EnableKeyVersion_FullMethodName                 = "/xkms.v1.KeystoreService/EnableKeyVersion"
 	KeystoreService_DisableKeyVersion_FullMethodName                = "/xkms.v1.KeystoreService/DisableKeyVersion"
@@ -119,6 +124,8 @@ const (
 	KeystoreService_RevokeCertificate_FullMethodName                = "/xkms.v1.KeystoreService/RevokeCertificate"
 	KeystoreService_GenerateCRL_FullMethodName                      = "/xkms.v1.KeystoreService/GenerateCRL"
 	KeystoreService_IsRevoked_FullMethodName                        = "/xkms.v1.KeystoreService/IsRevoked"
+	KeystoreService_OfflineSigningRequests_FullMethodName           = "/xkms.v1.KeystoreService/OfflineSigningRequests"
+	KeystoreService_ImportIssuedCA_FullMethodName                   = "/xkms.v1.KeystoreService/ImportIssuedCA"
 	KeystoreService_IssueEKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueEKCertificate"
 	KeystoreService_IssueAKCertificate_FullMethodName               = "/xkms.v1.KeystoreService/IssueAKCertificate"
 	KeystoreService_SignTCGCSR_FullMethodName                       = "/xkms.v1.KeystoreService/SignTCGCSR"
@@ -186,6 +193,8 @@ const (
 	KeystoreService_TrustRootImport_FullMethodName                  = "/xkms.v1.KeystoreService/TrustRootImport"
 	KeystoreService_TrustRootQuarantine_FullMethodName              = "/xkms.v1.KeystoreService/TrustRootQuarantine"
 	KeystoreService_TrustRootRemove_FullMethodName                  = "/xkms.v1.KeystoreService/TrustRootRemove"
+	KeystoreService_CryptoPolicyGet_FullMethodName                  = "/xkms.v1.KeystoreService/CryptoPolicyGet"
+	KeystoreService_CryptoPolicySet_FullMethodName                  = "/xkms.v1.KeystoreService/CryptoPolicySet"
 	KeystoreService_OIDCCredentialCreate_FullMethodName             = "/xkms.v1.KeystoreService/OIDCCredentialCreate"
 	KeystoreService_OIDCCredentialImport_FullMethodName             = "/xkms.v1.KeystoreService/OIDCCredentialImport"
 	KeystoreService_OIDCCredentialGet_FullMethodName                = "/xkms.v1.KeystoreService/OIDCCredentialGet"
@@ -294,6 +303,24 @@ type KeystoreServiceClient interface {
 	// SignOTAImage signs an OTA image with the current version of its board's
 	// key.
 	SignOTAImage(ctx context.Context, in *SignOTAImageRequest, opts ...grpc.CallOption) (*SignResponse, error)
+	// PairDevice pairs a device into the caller's tenant device registry. The
+	// service stamps when and by whom it was paired.
+	PairDevice(ctx context.Context, in *PairDeviceRequest, opts ...grpc.CallOption) (*PairDeviceResponse, error)
+	// RevokeDevice revokes the caller's tenant's device. A device already
+	// revoked keeps its first revocation time and the call succeeds.
+	RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error)
+	// ShareDevice grants a subject use of the caller's tenant's device. The
+	// service stamps when and by whom; a revoked device cannot be shared, and
+	// a subject the device is already shared with keeps its first share.
+	ShareDevice(ctx context.Context, in *ShareDeviceRequest, opts ...grpc.CallOption) (*ShareDeviceResponse, error)
+	// UnshareDevice withdraws a subject's use of the caller's tenant's device,
+	// gated on the permission that grants it. A subject the device is not
+	// shared with is a success.
+	UnshareDevice(ctx context.Context, in *UnshareDeviceRequest, opts ...grpc.CallOption) (*UnshareDeviceResponse, error)
+	// SyncDevices returns the caller's tenant's device records, active and
+	// revoked, with their shares, ordered by id: the read a host syncs its
+	// paired devices from.
+	SyncDevices(ctx context.Context, in *SyncDevicesRequest, opts ...grpc.CallOption) (*SyncDevicesResponse, error)
 	// ListKeyVersions lists every version of a key and marks the current one.
 	// A key that was never rotated lists version 1 alone.
 	ListKeyVersions(ctx context.Context, in *ListKeyVersionsRequest, opts ...grpc.CallOption) (*ListKeyVersionsResponse, error)
@@ -504,6 +531,11 @@ type KeystoreServiceClient interface {
 	GenerateCRL(ctx context.Context, in *GenerateCRLRequest, opts ...grpc.CallOption) (*GenerateCRLResponse, error)
 	// IsRevoked checks if a certificate is revoked.
 	IsRevoked(ctx context.Context, in *IsRevokedRequest, opts ...grpc.CallOption) (*IsRevokedResponse, error)
+	// OfflineSigningRequests lists the signing requests of the children of an
+	// offline root still waiting for their certificate.
+	OfflineSigningRequests(ctx context.Context, in *OfflineSigningRequestsRequest, opts ...grpc.CallOption) (*OfflineSigningRequestsResponse, error)
+	// ImportIssuedCA imports one CA certificate the offline root signed.
+	ImportIssuedCA(ctx context.Context, in *ImportIssuedCARequest, opts ...grpc.CallOption) (*ImportIssuedCAResponse, error)
 	// IssueEKCertificate issues an Endorsement Key certificate for a TPM.
 	IssueEKCertificate(ctx context.Context, in *IssueEKCertificateRequest, opts ...grpc.CallOption) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
@@ -562,8 +594,8 @@ type KeystoreServiceClient interface {
 	// GeneratePIVCSR generates a certificate signing request for a PIV slot key.
 	GeneratePIVCSR(ctx context.Context, in *GeneratePIVCSRRequest, opts ...grpc.CallOption) (*GeneratePIVCSRResponse, error)
 	// Algorithms reports the cryptographic algorithms this build supports and
-	// which backends provide each one. Public discovery: it reflects compiled-in
-	// capability only and reads no state.
+	// which backends provide each one. It reflects compiled-in capability only
+	// and reads no state.
 	Algorithms(ctx context.Context, in *AlgorithmsRequest, opts ...grpc.CallOption) (*AlgorithmsResponse, error)
 	// CreateTenant creates a new tenant.
 	CreateTenant(ctx context.Context, in *CreateTenantRequest, opts ...grpc.CallOption) (*CreateTenantResponse, error)
@@ -670,6 +702,10 @@ type KeystoreServiceClient interface {
 	TrustRootQuarantine(ctx context.Context, in *TrustRootRequest, opts ...grpc.CallOption) (*TrustRoot, error)
 	// TrustRootRemove deletes a root.
 	TrustRootRemove(ctx context.Context, in *TrustRootRequest, opts ...grpc.CallOption) (*TrustRootRemoveResponse, error)
+	// CryptoPolicyGet returns one policy and its revision.
+	CryptoPolicyGet(ctx context.Context, in *CryptoPolicyRequest, opts ...grpc.CallOption) (*CryptoPolicy, error)
+	// CryptoPolicySet replaces one policy at the stored revision.
+	CryptoPolicySet(ctx context.Context, in *CryptoPolicySetRequest, opts ...grpc.CallOption) (*CryptoPolicy, error)
 	// OIDCCredentialCreate creates a credential, with tokens when they are at
 	// hand or pending a device login or an import otherwise.
 	OIDCCredentialCreate(ctx context.Context, in *OIDCCredentialCreateRequest, opts ...grpc.CallOption) (*OIDCCredential, error)
@@ -772,9 +808,14 @@ type KeystoreServiceClient interface {
 	BeginAuthentication(ctx context.Context, in *BeginAuthenticationRequest, opts ...grpc.CallOption) (*BeginAuthenticationResponse, error)
 	FinishAuthentication(ctx context.Context, in *FinishAuthenticationRequest, opts ...grpc.CallOption) (*FinishAuthenticationResponse, error)
 	// Invitation redemption (go-xkms#1294 part B): how an account CreateUser
-	// provisioned with zero credentials enrolls its first one. Deliberately
-	// ungated, for the same reason the ceremony RPCs above are: there is no
-	// credential yet to authenticate a request with.
+	// provisioned with zero credentials enrolls its first one. Every
+	// KeystoreService RPC carries a permission, these included: the unified
+	// listener admits no unauthenticated gRPC call, and their derived MCP
+	// tools are authenticated like every other. Each WebAuthn and invitation
+	// RPC holds its own keys:* permission, so granting one grants no key
+	// operation. Enrollment and login for an account with no credentials go
+	// through the rate-limited public REST surface only: MCP serves no public
+	// invitation or login tool.
 	GetInvite(ctx context.Context, in *GetInviteRequest, opts ...grpc.CallOption) (*GetInviteResponse, error)
 	BeginInviteRegistration(ctx context.Context, in *BeginInviteRegistrationRequest, opts ...grpc.CallOption) (*BeginInviteRegistrationResponse, error)
 	FinishInviteRegistration(ctx context.Context, in *FinishInviteRegistrationRequest, opts ...grpc.CallOption) (*FinishInviteRegistrationResponse, error)
@@ -952,6 +993,56 @@ func (c *keystoreServiceClient) SignOTAImage(ctx context.Context, in *SignOTAIma
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SignResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_SignOTAImage_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) PairDevice(ctx context.Context, in *PairDeviceRequest, opts ...grpc.CallOption) (*PairDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(PairDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_PairDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) RevokeDevice(ctx context.Context, in *RevokeDeviceRequest, opts ...grpc.CallOption) (*RevokeDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RevokeDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_RevokeDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ShareDevice(ctx context.Context, in *ShareDeviceRequest, opts ...grpc.CallOption) (*ShareDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ShareDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ShareDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) UnshareDevice(ctx context.Context, in *UnshareDeviceRequest, opts ...grpc.CallOption) (*UnshareDeviceResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(UnshareDeviceResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_UnshareDevice_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) SyncDevices(ctx context.Context, in *SyncDevicesRequest, opts ...grpc.CallOption) (*SyncDevicesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(SyncDevicesResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_SyncDevices_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -1778,6 +1869,26 @@ func (c *keystoreServiceClient) IsRevoked(ctx context.Context, in *IsRevokedRequ
 	return out, nil
 }
 
+func (c *keystoreServiceClient) OfflineSigningRequests(ctx context.Context, in *OfflineSigningRequestsRequest, opts ...grpc.CallOption) (*OfflineSigningRequestsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(OfflineSigningRequestsResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_OfflineSigningRequests_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) ImportIssuedCA(ctx context.Context, in *ImportIssuedCARequest, opts ...grpc.CallOption) (*ImportIssuedCAResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ImportIssuedCAResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_ImportIssuedCA_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *keystoreServiceClient) IssueEKCertificate(ctx context.Context, in *IssueEKCertificateRequest, opts ...grpc.CallOption) (*IssueEKCertificateResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(IssueEKCertificateResponse)
@@ -2442,6 +2553,26 @@ func (c *keystoreServiceClient) TrustRootRemove(ctx context.Context, in *TrustRo
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(TrustRootRemoveResponse)
 	err := c.cc.Invoke(ctx, KeystoreService_TrustRootRemove_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) CryptoPolicyGet(ctx context.Context, in *CryptoPolicyRequest, opts ...grpc.CallOption) (*CryptoPolicy, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CryptoPolicy)
+	err := c.cc.Invoke(ctx, KeystoreService_CryptoPolicyGet_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) CryptoPolicySet(ctx context.Context, in *CryptoPolicySetRequest, opts ...grpc.CallOption) (*CryptoPolicy, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CryptoPolicy)
+	err := c.cc.Invoke(ctx, KeystoreService_CryptoPolicySet_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -3166,6 +3297,24 @@ type KeystoreServiceServer interface {
 	// SignOTAImage signs an OTA image with the current version of its board's
 	// key.
 	SignOTAImage(context.Context, *SignOTAImageRequest) (*SignResponse, error)
+	// PairDevice pairs a device into the caller's tenant device registry. The
+	// service stamps when and by whom it was paired.
+	PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error)
+	// RevokeDevice revokes the caller's tenant's device. A device already
+	// revoked keeps its first revocation time and the call succeeds.
+	RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error)
+	// ShareDevice grants a subject use of the caller's tenant's device. The
+	// service stamps when and by whom; a revoked device cannot be shared, and
+	// a subject the device is already shared with keeps its first share.
+	ShareDevice(context.Context, *ShareDeviceRequest) (*ShareDeviceResponse, error)
+	// UnshareDevice withdraws a subject's use of the caller's tenant's device,
+	// gated on the permission that grants it. A subject the device is not
+	// shared with is a success.
+	UnshareDevice(context.Context, *UnshareDeviceRequest) (*UnshareDeviceResponse, error)
+	// SyncDevices returns the caller's tenant's device records, active and
+	// revoked, with their shares, ordered by id: the read a host syncs its
+	// paired devices from.
+	SyncDevices(context.Context, *SyncDevicesRequest) (*SyncDevicesResponse, error)
 	// ListKeyVersions lists every version of a key and marks the current one.
 	// A key that was never rotated lists version 1 alone.
 	ListKeyVersions(context.Context, *ListKeyVersionsRequest) (*ListKeyVersionsResponse, error)
@@ -3376,6 +3525,11 @@ type KeystoreServiceServer interface {
 	GenerateCRL(context.Context, *GenerateCRLRequest) (*GenerateCRLResponse, error)
 	// IsRevoked checks if a certificate is revoked.
 	IsRevoked(context.Context, *IsRevokedRequest) (*IsRevokedResponse, error)
+	// OfflineSigningRequests lists the signing requests of the children of an
+	// offline root still waiting for their certificate.
+	OfflineSigningRequests(context.Context, *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error)
+	// ImportIssuedCA imports one CA certificate the offline root signed.
+	ImportIssuedCA(context.Context, *ImportIssuedCARequest) (*ImportIssuedCAResponse, error)
 	// IssueEKCertificate issues an Endorsement Key certificate for a TPM.
 	IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error)
 	// IssueAKCertificate issues an Attestation Key certificate for a TPM.
@@ -3434,8 +3588,8 @@ type KeystoreServiceServer interface {
 	// GeneratePIVCSR generates a certificate signing request for a PIV slot key.
 	GeneratePIVCSR(context.Context, *GeneratePIVCSRRequest) (*GeneratePIVCSRResponse, error)
 	// Algorithms reports the cryptographic algorithms this build supports and
-	// which backends provide each one. Public discovery: it reflects compiled-in
-	// capability only and reads no state.
+	// which backends provide each one. It reflects compiled-in capability only
+	// and reads no state.
 	Algorithms(context.Context, *AlgorithmsRequest) (*AlgorithmsResponse, error)
 	// CreateTenant creates a new tenant.
 	CreateTenant(context.Context, *CreateTenantRequest) (*CreateTenantResponse, error)
@@ -3542,6 +3696,10 @@ type KeystoreServiceServer interface {
 	TrustRootQuarantine(context.Context, *TrustRootRequest) (*TrustRoot, error)
 	// TrustRootRemove deletes a root.
 	TrustRootRemove(context.Context, *TrustRootRequest) (*TrustRootRemoveResponse, error)
+	// CryptoPolicyGet returns one policy and its revision.
+	CryptoPolicyGet(context.Context, *CryptoPolicyRequest) (*CryptoPolicy, error)
+	// CryptoPolicySet replaces one policy at the stored revision.
+	CryptoPolicySet(context.Context, *CryptoPolicySetRequest) (*CryptoPolicy, error)
 	// OIDCCredentialCreate creates a credential, with tokens when they are at
 	// hand or pending a device login or an import otherwise.
 	OIDCCredentialCreate(context.Context, *OIDCCredentialCreateRequest) (*OIDCCredential, error)
@@ -3644,9 +3802,14 @@ type KeystoreServiceServer interface {
 	BeginAuthentication(context.Context, *BeginAuthenticationRequest) (*BeginAuthenticationResponse, error)
 	FinishAuthentication(context.Context, *FinishAuthenticationRequest) (*FinishAuthenticationResponse, error)
 	// Invitation redemption (go-xkms#1294 part B): how an account CreateUser
-	// provisioned with zero credentials enrolls its first one. Deliberately
-	// ungated, for the same reason the ceremony RPCs above are: there is no
-	// credential yet to authenticate a request with.
+	// provisioned with zero credentials enrolls its first one. Every
+	// KeystoreService RPC carries a permission, these included: the unified
+	// listener admits no unauthenticated gRPC call, and their derived MCP
+	// tools are authenticated like every other. Each WebAuthn and invitation
+	// RPC holds its own keys:* permission, so granting one grants no key
+	// operation. Enrollment and login for an account with no credentials go
+	// through the rate-limited public REST surface only: MCP serves no public
+	// invitation or login tool.
 	GetInvite(context.Context, *GetInviteRequest) (*GetInviteResponse, error)
 	BeginInviteRegistration(context.Context, *BeginInviteRegistrationRequest) (*BeginInviteRegistrationResponse, error)
 	FinishInviteRegistration(context.Context, *FinishInviteRegistrationRequest) (*FinishInviteRegistrationResponse, error)
@@ -3731,6 +3894,21 @@ func (UnimplementedKeystoreServiceServer) ExportOTAImagePublicKey(context.Contex
 }
 func (UnimplementedKeystoreServiceServer) SignOTAImage(context.Context, *SignOTAImageRequest) (*SignResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SignOTAImage not implemented")
+}
+func (UnimplementedKeystoreServiceServer) PairDevice(context.Context, *PairDeviceRequest) (*PairDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method PairDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) RevokeDevice(context.Context, *RevokeDeviceRequest) (*RevokeDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RevokeDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ShareDevice(context.Context, *ShareDeviceRequest) (*ShareDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ShareDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) UnshareDevice(context.Context, *UnshareDeviceRequest) (*UnshareDeviceResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method UnshareDevice not implemented")
+}
+func (UnimplementedKeystoreServiceServer) SyncDevices(context.Context, *SyncDevicesRequest) (*SyncDevicesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SyncDevices not implemented")
 }
 func (UnimplementedKeystoreServiceServer) ListKeyVersions(context.Context, *ListKeyVersionsRequest) (*ListKeyVersionsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListKeyVersions not implemented")
@@ -3978,6 +4156,12 @@ func (UnimplementedKeystoreServiceServer) GenerateCRL(context.Context, *Generate
 func (UnimplementedKeystoreServiceServer) IsRevoked(context.Context, *IsRevokedRequest) (*IsRevokedResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IsRevoked not implemented")
 }
+func (UnimplementedKeystoreServiceServer) OfflineSigningRequests(context.Context, *OfflineSigningRequestsRequest) (*OfflineSigningRequestsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method OfflineSigningRequests not implemented")
+}
+func (UnimplementedKeystoreServiceServer) ImportIssuedCA(context.Context, *ImportIssuedCARequest) (*ImportIssuedCAResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ImportIssuedCA not implemented")
+}
 func (UnimplementedKeystoreServiceServer) IssueEKCertificate(context.Context, *IssueEKCertificateRequest) (*IssueEKCertificateResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method IssueEKCertificate not implemented")
 }
@@ -4178,6 +4362,12 @@ func (UnimplementedKeystoreServiceServer) TrustRootQuarantine(context.Context, *
 }
 func (UnimplementedKeystoreServiceServer) TrustRootRemove(context.Context, *TrustRootRequest) (*TrustRootRemoveResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method TrustRootRemove not implemented")
+}
+func (UnimplementedKeystoreServiceServer) CryptoPolicyGet(context.Context, *CryptoPolicyRequest) (*CryptoPolicy, error) {
+	return nil, status.Error(codes.Unimplemented, "method CryptoPolicyGet not implemented")
+}
+func (UnimplementedKeystoreServiceServer) CryptoPolicySet(context.Context, *CryptoPolicySetRequest) (*CryptoPolicy, error) {
+	return nil, status.Error(codes.Unimplemented, "method CryptoPolicySet not implemented")
 }
 func (UnimplementedKeystoreServiceServer) OIDCCredentialCreate(context.Context, *OIDCCredentialCreateRequest) (*OIDCCredential, error) {
 	return nil, status.Error(codes.Unimplemented, "method OIDCCredentialCreate not implemented")
@@ -4652,6 +4842,96 @@ func _KeystoreService_SignOTAImage_Handler(srv interface{}, ctx context.Context,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).SignOTAImage(ctx, req.(*SignOTAImageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_PairDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PairDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).PairDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_PairDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).PairDevice(ctx, req.(*PairDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_RevokeDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RevokeDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).RevokeDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_RevokeDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).RevokeDevice(ctx, req.(*RevokeDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ShareDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ShareDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ShareDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ShareDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ShareDevice(ctx, req.(*ShareDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_UnshareDevice_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UnshareDeviceRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).UnshareDevice(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_UnshareDevice_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).UnshareDevice(ctx, req.(*UnshareDeviceRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_SyncDevices_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SyncDevicesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).SyncDevices(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_SyncDevices_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).SyncDevices(ctx, req.(*SyncDevicesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -6132,6 +6412,42 @@ func _KeystoreService_IsRevoked_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KeystoreService_OfflineSigningRequests_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(OfflineSigningRequestsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).OfflineSigningRequests(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_OfflineSigningRequests_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).OfflineSigningRequests(ctx, req.(*OfflineSigningRequestsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_ImportIssuedCA_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ImportIssuedCARequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).ImportIssuedCA(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_ImportIssuedCA_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).ImportIssuedCA(ctx, req.(*ImportIssuedCARequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KeystoreService_IssueEKCertificate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(IssueEKCertificateRequest)
 	if err := dec(in); err != nil {
@@ -7334,6 +7650,42 @@ func _KeystoreService_TrustRootRemove_Handler(srv interface{}, ctx context.Conte
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(KeystoreServiceServer).TrustRootRemove(ctx, req.(*TrustRootRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_CryptoPolicyGet_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CryptoPolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).CryptoPolicyGet(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_CryptoPolicyGet_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).CryptoPolicyGet(ctx, req.(*CryptoPolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_CryptoPolicySet_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CryptoPolicySetRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).CryptoPolicySet(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_CryptoPolicySet_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).CryptoPolicySet(ctx, req.(*CryptoPolicySetRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -8626,6 +8978,26 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _KeystoreService_SignOTAImage_Handler,
 		},
 		{
+			MethodName: "PairDevice",
+			Handler:    _KeystoreService_PairDevice_Handler,
+		},
+		{
+			MethodName: "RevokeDevice",
+			Handler:    _KeystoreService_RevokeDevice_Handler,
+		},
+		{
+			MethodName: "ShareDevice",
+			Handler:    _KeystoreService_ShareDevice_Handler,
+		},
+		{
+			MethodName: "UnshareDevice",
+			Handler:    _KeystoreService_UnshareDevice_Handler,
+		},
+		{
+			MethodName: "SyncDevices",
+			Handler:    _KeystoreService_SyncDevices_Handler,
+		},
+		{
 			MethodName: "ListKeyVersions",
 			Handler:    _KeystoreService_ListKeyVersions_Handler,
 		},
@@ -8954,6 +9326,14 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _KeystoreService_IsRevoked_Handler,
 		},
 		{
+			MethodName: "OfflineSigningRequests",
+			Handler:    _KeystoreService_OfflineSigningRequests_Handler,
+		},
+		{
+			MethodName: "ImportIssuedCA",
+			Handler:    _KeystoreService_ImportIssuedCA_Handler,
+		},
+		{
 			MethodName: "IssueEKCertificate",
 			Handler:    _KeystoreService_IssueEKCertificate_Handler,
 		},
@@ -9220,6 +9600,14 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "TrustRootRemove",
 			Handler:    _KeystoreService_TrustRootRemove_Handler,
+		},
+		{
+			MethodName: "CryptoPolicyGet",
+			Handler:    _KeystoreService_CryptoPolicyGet_Handler,
+		},
+		{
+			MethodName: "CryptoPolicySet",
+			Handler:    _KeystoreService_CryptoPolicySet_Handler,
 		},
 		{
 			MethodName: "OIDCCredentialCreate",

@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
@@ -17,26 +18,25 @@ func TestTransport_ScheduleThenCancelKeyDeletion(t *testing.T) {
 	const deletionDate = int64(1900000000)
 	var seen []string
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
-		var resp transport.KeyDeletionResponse
+		var resp *pb.KeyDeletionResponse
 		switch req.Method {
-		case "xkms.scheduleKeyDeletion":
-			var p transport.ScheduleKeyDeletionRequest
-			if err := json.Unmarshal(req.Params, &p); err != nil || p.WindowSeconds != 691200 {
+		case "ScheduleKeyDeletion":
+			var p pb.ScheduleKeyDeletionRequest
+			if err := protoParams(req, &p); err != nil || p.GetWindowSeconds() != 691200 {
 				return jsonrpcResponse{ErrorText: "bad schedule params"}
 			}
-			resp = transport.KeyDeletionResponse{KeyID: p.KeyID, Status: transport.KeyStatusPendingDeletion, DeletionDate: deletionDate}
-		case "xkms.cancelKeyDeletion":
-			var p transport.KeyManagementRequest
-			if err := json.Unmarshal(req.Params, &p); err != nil {
+			resp = &pb.KeyDeletionResponse{KeyId: p.GetKeyId(), Status: pb.KeyStatus_KEY_STATUS_PENDING_DELETION, DeletionDate: deletionDate}
+		case "CancelKeyDeletion":
+			var p pb.CancelKeyDeletionRequest
+			if err := protoParams(req, &p); err != nil {
 				return jsonrpcResponse{ErrorText: "bad cancel params"}
 			}
-			resp = transport.KeyDeletionResponse{KeyID: p.KeyID, Status: transport.KeyStatusEnabled}
+			resp = &pb.KeyDeletionResponse{KeyId: p.GetKeyId(), Status: pb.KeyStatus_KEY_STATUS_ENABLED}
 		default:
 			return jsonrpcResponse{Result: json.RawMessage(`{"status":"ok"}`)}
 		}
 		seen = append(seen, req.Method)
-		data, _ := json.Marshal(resp)
-		return jsonrpcResponse{Result: data}
+		return protoResult(resp)
 	})
 	defer cleanup()
 
@@ -54,7 +54,7 @@ func TestTransport_ScheduleThenCancelKeyDeletion(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, transport.KeyStatusEnabled, cancelled.Status)
 	assert.Zero(t, cancelled.DeletionDate)
-	assert.Equal(t, []string{"xkms.scheduleKeyDeletion", "xkms.cancelKeyDeletion"}, seen)
+	assert.Equal(t, []string{"ScheduleKeyDeletion", "CancelKeyDeletion"}, seen)
 
 	_, err = tr.ScheduleKeyDeletion(ctx, &transport.ScheduleKeyDeletionRequest{Backend: "software", KeyID: "signer", WindowSeconds: 1})
 	require.Error(t, err)

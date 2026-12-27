@@ -1,11 +1,19 @@
 # Transparency Log — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `transparency-log` · Repo: `go-xkms` · Last verified: 2026-10-24
+> **Status: NORMATIVE** · Feature: `transparency-log` · Repo: `go-xkms` · Last verified: 2026-12-26
 
 This page covers the checkpoint format of the `transparency-log` SPEC row
-(owner ruling 122): `pkg/ca/checkpoint`. The log itself, the append verbs and
-the `HeadSignerProvider` wait on go-qrdb's verifiable-log type (go-qrdb #722,
-#912) and are not on main.
+(owner ruling 122): `pkg/ca/checkpoint`. go-qrdb's verifiable-log type (go-qrdb #722) is in the
+go-qrdb release go-xkms pins (v0.58.7-alpha): `VlogClient`,
+`vlog.HeadSignerProvider` and `node.WithHeadSignerProvider`. The CA key signs
+the log's heads, and the node CA's issuances and revocations are logged (see
+[CA issuance log](#ca-issuance-log) and
+[Revocation entries](#revocation-entries) below); the append, head and proof
+verbs are not there yet (plan: `docs/plans/1601.md`). One blocker remains
+upstream: go-qrdb's head signer accepts only Ed25519 and ECDSA P-256, so until
+a go-qrdb release accepts every algorithm go-xkms offers and those an
+application registers, a configured log key of another algorithm is refused at
+start.
 
 Specifications, both pinned at C2SP commit `e5746a0b`:
 [c2sp-tlog-checkpoint.md](../references/c2sp-tlog-checkpoint.md) and
@@ -47,6 +55,124 @@ func Register(alg Algorithm) error
 `VerifierKey` at `:107` and `NewVerifier` at `:143`. `Sign` is at
 `note.go:72` and `Open` at `:112`. `Algorithm` is at `algorithm.go:57` and
 `Register` at `:169`.
+
+## CA issuance log
+
+The node's CA writes the `cert-issued` entry of every certificate it issues
+before it hands the certificate out (#2661). `pkg/ca/tlog.IssuanceLog`
+implements `ca.IssuanceLog` over go-qrdb's `VlogClient`:
+
+- One log, `ca-issuance` (`tlog.IssuanceLogName`), in the CA's database
+  (`certstore.DatabaseName`), in the system tenant; each entry names its
+  tenant. go-qrdb lets the node's service principal, a system-tenant
+  identity, reach only the system tenant's logs, and no tenant principal
+  reaches them, so no tenant sees another's entries. The log's origin is
+  `go-xkms/ca-issuance/system` (`tlog.IssuanceLogOrigin(tlog.SystemTenant)`).
+- The log is created on first use: list, then create, then list again when
+  the create fails, so a log another node created is used. A failed create
+  is retried on the next append.
+- The entry body is JSON: `kind` (`cert-issued`), `certificate_sha256` (hex),
+  `serial` (hex), `profile` and `tenant` when set. An append must answer one
+  entry written; any other answer, and every list, create or append error,
+  refuses the issuance.
+- Calls run under the node's service context (`qrdb-service:xkms`) bound to
+  the system tenant; the principal holds `vlog:list`, `vlog:create`, `vlog:append`
+  and `vlog:get`.
+- go-qrdb compiles its log service only with the `qrdb_vlog` build tag. The
+  Makefile's `CORE_TAGS`, `SERVER_BUILD_TAGS`, `ALL_TAGS` and `TEST_TAGS`
+  carry it. A build without it has no log service
+  (`server.vlogServiceCompiledIn` is false): the node's CA issues through
+  the internal `UnloggedIssuance` opt-out, and `compose.BuildCA` logs the
+  start-up warning naming the `transparency-log` row. No configuration
+  setting reaches the opt-out.
+- A server without a go-qrdb node has no log: `initializeCA` refuses with
+  `server.ErrCAIssuanceLogUnavailable`. The bootstrap CAs that run before
+  the node exists (the init ceremony, cluster ACME first-node provisioning)
+  keep the internal `UnloggedIssuance` opt-out and log a warning.
+
+## Entry kinds of the layers above
+
+`pkg/ca/tlog` (`entry_caller.go`) defines the kinds the layers above go-xkms
+append, each under the caller's SPIFFE ID. Every entry carries the hex
+SHA-256 of its document, never the document:
+
+| Kind | Log | Fields after `kind` |
+|---|---|---|
+| `external` | `external` | `event`, `sha256`, `spiffe_id` |
+| `manifest-head` | `manifest` | `sha256`, `spiffe_id` |
+| `manifest-head-revoked` | `manifest` | `sha256`, `reason`, `spiffe_id` |
+| `manifest-declaration` | `manifest` | `sha256`, `spiffe_id` |
+| `manifest-declaration-revoked` | `manifest` | `sha256`, `reason`, `spiffe_id` |
+| `validation-registry-revision` | `validation-registry` | `sha256`, `spiffe_id` |
+
+An entry is encoded only when every field passes its check, and a refused
+entry is never appended: `sha256` is 64 lower-case hex characters,
+`spiffe_id` parses with `spiffe.ParseWorkloadID` and is in canonical form,
+`reason` is not blank, and `event` (such as go-quicbaas's `admission`,
+`deployment` or `policy-change`) is 1 to 64 lower-case letters, digits and
+`-`. A refusal is an `*InvalidEntryError` naming the kind and the field,
+wrapping `ErrDigestInvalid`, `ErrSPIFFEIDInvalid`, `ErrReasonEmpty` or
+`ErrEventInvalid`; `AppendEntry` returns it inside an `*AppendError`. The
+verbs that append these kinds, each behind its own permission, come with
+the row's verbs.
+
+## Ceremony entries
+
+`threshold.NewTransparencyLog` is the `threshold.CeremonyLog` over a
+`tlog.Appender`: each ceremony of a CA key held by a quorum (SPEC row
+`threshold-ca`) appends one `ca-ceremony` entry to the `ceremony` log. Its
+fields after `kind` are `ceremony` (`keygen`, `sign`, `issue`, `refresh` or
+`reshare`), `key_id`, `suite` for a threshold key or `algorithm` for a whole
+key, `epoch`, `threshold`, `holders`, `participants`, `removed`, `sha256` and
+`serial` (hex) when there are any, and `time`.
+`holders`, `participants` and `removed` are counts: an entry can never be
+removed, so it does not name the share holders.
+
+An `issue` ceremony also appends the certificate's `cert-issued` entry to the
+`issuance` log, after the ceremony entry: `sha256`, `serial`, and `profile` and
+`tenant` when set. The caller of `IssueCertificate` names both with
+`threshold.WithProfile` and `threshold.WithTenant`; a CA certificate with no
+profile named is logged under `ca`. For a whole key the two labels are part of
+the proposal, so the holders approve them: `ProposeIssue` and
+`IssueCertificate` take the same options, and an approval given for other
+labels is refused with `ErrApprovalRefused`. Approvals signed before the labels were
+added are refused too.
+
+A ceremony with an entry that is not written, either one, fails with
+`threshold.ErrCeremonyLog` and hands nothing out. When only the `cert-issued`
+entry fails, the ceremony entry stays in the log for a certificate nobody got. No server or command builds a threshold authority yet.
+
+## Revocation entries
+
+`CA.Revoke` stores the revocation first, marked log-pending, and then appends
+the `revoked` entry (`serial` in hex, `reason`) to the `revocation` log. From
+the first write on, the certificate is revoked in the CRL and in OCSP answers,
+and nothing the log does changes that:
+
+- When the append fails, `Revoke` returns the error and the record stays
+  pending. Calling `Revoke` again with the same reason appends the entry; a
+  revocation already logged answers `ErrAlreadyRevoked`.
+- When the node stops between the two writes, the next start appends the entry
+  (`CA.FlushPendingRevocations`, called once the head signer is bound). What
+  cannot be appended then is retried every minute until it is in the log or the
+  node stops, and each failure is logged as a warning.
+- The flush goes through the pending records oldest first. It stops at the
+  first append the log refuses. A record that is corrupt or that another node
+  is completing is reported and does not hold back the others.
+- One completer at a time appends an entry: it claims the record for five
+  minutes, and a claim a stopped node left lapses after that. Until then others
+  get `ErrRevocationLogPending`.
+
+A failed append while the node runs is retried by the caller or at the next
+start, not in the background.
+
+## An appender that must not skip
+
+go-qrdb signs log heads with Ed25519 and ECDSA P-256 only. For any other CA
+key `NodeAppender.Append` writes nothing and returns nil, so that the CA goes
+on issuing. `tlog.Required` returns an appender that fails with the
+`*UnsupportedKeyError` instead. Image signing and ceremonies append through
+it, so neither hands out anything that is not in the log.
 
 ## Checkpoint body
 

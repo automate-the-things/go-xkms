@@ -56,6 +56,37 @@ func TestRegistryGolden(t *testing.T) {
 	}
 }
 
+// The os layer's claims are the IMA list's: the measurements, measured when
+// a verified quote anchors the list and declared otherwise, and the folders
+// the signed reference values excuse, which only a signed document states.
+// Both show which programs a machine ran, so none is wider than party.
+func TestRegistry_OSLayerClaims(t *testing.T) {
+	var names []string
+	for _, c := range ByLayer(LayerOS) {
+		names = append(names, c.Name)
+		if c.Default != LevelParty || c.Floor != LevelParty {
+			t.Fatalf("%s default %s floor %s, want party", c.Name, c.Default, c.Floor)
+		}
+	}
+	if !slices.Equal(names, []string{"ima_measurements", "ima_policy_exceptions"}) {
+		t.Fatalf("ByLayer(os) = %v, want [ima_measurements ima_policy_exceptions]", names)
+	}
+	for _, class := range []Class{ClassMeasured, ClassDeclared} {
+		if err := Check("ima_measurements", class); err != nil {
+			t.Fatalf("Check(ima_measurements, %s) = %v", class, err)
+		}
+	}
+	if err := Check("ima_measurements", ClassVerified); !errors.Is(err, ErrClassNotAllowed) {
+		t.Fatalf("Check(ima_measurements, verified) = %v, want ErrClassNotAllowed", err)
+	}
+	if err := Check("ima_policy_exceptions", ClassEndorsed); err != nil {
+		t.Fatalf("Check(ima_policy_exceptions, endorsed) = %v", err)
+	}
+	if err := Check("ima_policy_exceptions", ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
+		t.Fatalf("Check(ima_policy_exceptions, declared) = %v, want ErrClassNotAllowed", err)
+	}
+}
+
 // TestVMLayerServed loads a registry carrying a vm-layer claim and requires
 // ByLayer(LayerVM) to return it: the vm layer sits between node and unit in
 // the layer order, and a claim registered there must be served from it.
@@ -98,13 +129,21 @@ func TestClassNotAllowedRefused(t *testing.T) {
 	}
 }
 
-func TestUnregisteredOnlyDeclared(t *testing.T) {
+// TestCheck_RefusesUnregisteredNameAsDeclared: a name the registry does not
+// know is not a claim in any class. A declared value outside the registry is
+// a signed declaration, never a claim Check passes.
+func TestCheck_RefusesUnregisteredNameAsDeclared(t *testing.T) {
 	const name = "vendor_note"
 	if _, ok := Lookup(name); ok {
 		t.Fatalf("%s is registered", name)
 	}
-	if err := Check(name, ClassDeclared); err != nil {
-		t.Fatalf("Check(%s, declared) = %v, want nil", name, err)
+	err := Check(name, ClassDeclared)
+	if !errors.Is(err, ErrUnregistered) {
+		t.Fatalf("Check(%s, declared) = %v, want ErrUnregistered", name, err)
+	}
+	var ce *ClaimError
+	if !errors.As(err, &ce) || ce.Name != name {
+		t.Fatalf("Check(%s, declared) = %v, want a ClaimError naming it", name, err)
 	}
 	for _, class := range []Class{ClassMeasured, ClassVerified, ClassEndorsed} {
 		if err := Check(name, class); !errors.Is(err, ErrUnregistered) {
@@ -116,6 +155,61 @@ func TestUnregisteredOnlyDeclared(t *testing.T) {
 	}
 	if err := Check("", ClassDeclared); !errors.Is(err, ErrUnregistered) {
 		t.Fatalf("Check(\"\", declared) = %v, want ErrUnregistered", err)
+	}
+}
+
+// TestCheck_RefusesDeclaredNamespaceForEveryClass: a name under "declared."
+// belongs to a signed declaration, so no class makes it a registry claim.
+func TestCheck_RefusesDeclaredNamespaceForEveryClass(t *testing.T) {
+	for _, name := range []string{"declared.", "declared.x", "declared.x/y"} {
+		for _, class := range classes {
+			err := Check(name, class)
+			if !errors.Is(err, ErrUnregistered) {
+				t.Errorf("Check(%s, %s) = %v, want ErrUnregistered", name, class, err)
+				continue
+			}
+			if !strings.Contains(err.Error(), "reserved") {
+				t.Errorf("Check(%s, %s) = %v, want the error to say the name is reserved", name, class, err)
+			}
+		}
+	}
+}
+
+// TestLoad_RefusesDeclaredNamespaceName: a registry document cannot register
+// a name under "declared.", whatever class it allows. A name that only starts
+// with the word is not under it.
+func TestLoad_RefusesDeclaredNamespaceName(t *testing.T) {
+	for _, name := range []string{"declared.", "declared.x", "declared.x/y"} {
+		for _, class := range classes {
+			r, err := load(registryWith(claimJSON(name, "string", "vm", fmt.Sprintf("[%q]", class), "customer", "member")))
+			if !errors.Is(err, ErrInvalidRegistry) {
+				t.Errorf("load(%s, %s) = %v, want ErrInvalidRegistry", name, class, err)
+				continue
+			}
+			var ce *ClaimError
+			if !errors.As(err, &ce) || ce.Name != name {
+				t.Errorf("load(%s, %s) = %v, want a ClaimError naming it", name, class, err)
+			}
+			if r != nil {
+				t.Errorf("load(%s, %s) returned a registry with its error", name, class)
+			}
+		}
+	}
+	if _, err := load(registryWith(claimJSON("declared_by", "string", "vm", `["declared"]`, "customer", "member"))); err != nil {
+		t.Errorf("load(declared_by) = %v, want nil", err)
+	}
+}
+
+// TestEmbeddedRegistry_NoDeclaredNamespaceName: the shipped registry holds no
+// name under "declared.".
+func TestEmbeddedRegistry_NoDeclaredNamespaceName(t *testing.T) {
+	if len(embedded.claims) == 0 {
+		t.Fatal("the embedded registry holds no claim")
+	}
+	for _, c := range embedded.claims {
+		if strings.HasPrefix(c.Name, "declared.") {
+			t.Errorf("the embedded registry registers %s", c.Name)
+		}
 	}
 }
 
@@ -137,6 +231,21 @@ func TestRequestedBaselineNameIsDeclared(t *testing.T) {
 		}
 		if err := Check(name, ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
 			t.Fatalf("Check(%s, declared) = %v, want ErrClassNotAllowed", name, err)
+		}
+	}
+}
+
+// TestNonceIsVerifiedChallenge: the nonce is qualifying data the verifier
+// issued, not a value a measuring root recorded. The appraiser checks that
+// the signed quote carries it, so a successful freshness check reports it as
+// verified; measured provenance would mislabel the challenge.
+func TestNonceIsVerifiedChallenge(t *testing.T) {
+	if err := Check("nonce", ClassVerified); err != nil {
+		t.Fatalf("Check(nonce, verified) = %v, want nil", err)
+	}
+	for _, class := range []Class{ClassMeasured, ClassEndorsed, ClassDeclared} {
+		if err := Check("nonce", class); !errors.Is(err, ErrClassNotAllowed) {
+			t.Fatalf("Check(nonce, %s) = %v, want ErrClassNotAllowed", class, err)
 		}
 	}
 }
@@ -180,7 +289,10 @@ func TestEmbeddedRegistryNotReplaceable(t *testing.T) {
 		}
 	}
 	slices.Sort(funcs)
-	want := []string{"ByLayer", "Check", "Claim.Allows", "ClaimError.Error", "ClaimError.Unwrap", "Lookup"}
+	// RootClass.AtLeast, RootClass.Valid, ValidHostClass and
+	// ValidVTPMBoundary (rootclass.go) only judge names.
+	want := []string{"ByLayer", "Check", "Claim.Allows", "ClaimError.Error", "ClaimError.Unwrap", "Lookup",
+		"RootClass.AtLeast", "RootClass.Valid", "ValidHostClass", "ValidVTPMBoundary"}
 	if !slices.Equal(funcs, want) {
 		t.Fatalf("exported functions %v, want %v: none may hand out the embedded registry", funcs, want)
 	}
@@ -206,6 +318,44 @@ func TestByLayerAndLookupAgree(t *testing.T) {
 	c.Classes[0] = ClassDeclared
 	if again, _ := Lookup("pcrs"); again.Allows(ClassDeclared) {
 		t.Fatal("a caller's edit to a returned claim reached the registry")
+	}
+	// ByLayer must hand out deep copies too: an edit to the classes of a
+	// claim it returned must not change what Check allows.
+	mutated := false
+	for _, c := range ByLayer(LayerFirmware) {
+		if c.Name == "pcrs" {
+			for i := range c.Classes {
+				c.Classes[i] = ClassDeclared
+			}
+			mutated = true
+		}
+	}
+	if !mutated {
+		t.Fatal("ByLayer(firmware) does not return pcrs")
+	}
+	if err := Check("pcrs", ClassDeclared); !errors.Is(err, ErrClassNotAllowed) {
+		t.Fatalf("after editing a ByLayer copy, Check(pcrs, declared) = %v, want ErrClassNotAllowed", err)
+	}
+	if again, _ := Lookup("pcrs"); again.Allows(ClassDeclared) {
+		t.Fatal("a caller's edit to a claim from ByLayer reached the registry")
+	}
+}
+
+// TestSecurityEventsDeviceFirmwareLayer: the security-event record is
+// written by the HSM's tamper-response firmware and read from the device, so
+// it is device firmware evidence. A consumer collecting the firmware layer
+// must get it, and the OS layer must not present it as host evidence.
+func TestSecurityEventsDeviceFirmwareLayer(t *testing.T) {
+	has := func(layer Layer) bool {
+		return slices.ContainsFunc(ByLayer(layer), func(c Claim) bool { return c.Name == "security_events" })
+	}
+	if !has(LayerFirmware) {
+		t.Fatalf("ByLayer(firmware) = %v, want security_events among them", ByLayer(LayerFirmware))
+	}
+	for _, layer := range layers {
+		if layer != LayerFirmware && has(layer) {
+			t.Fatalf("ByLayer(%s) serves security_events", layer)
+		}
 	}
 }
 
@@ -247,6 +397,9 @@ func TestLoadRefusals(t *testing.T) {
 		{"null claims", []byte(`{"version":1,"layers":` + layersJSON + `,"claims":null}`), ErrInvalidRegistry},
 		{"claim classes twice", registryWith(`{"name":"pcrs","type":"string","layer":"vm","classes":["measured"],"classes":["declared"],"default":"customer","floor":"member","mandatory":false}`), ErrInvalidRegistry},
 		{"claim classes twice by case", registryWith(`{"name":"pcrs","type":"string","layer":"vm","classes":["measured"],"Classes":["declared"],"default":"customer","floor":"member","mandatory":false}`), ErrInvalidRegistry},
+		{"mandatory omitted", registryWith(`{"name":"a","type":"string","layer":"vm","classes":["declared"],"default":"customer","floor":"member"}`), ErrInvalidRegistry},
+		{"mandatory null", registryWith(`{"name":"a","type":"string","layer":"vm","classes":["declared"],"default":"customer","floor":"member","mandatory":null}`), ErrInvalidRegistry},
+		{"mandatory a string", registryWith(`{"name":"a","type":"string","layer":"vm","classes":["declared"],"default":"customer","floor":"member","mandatory":"true"}`), ErrInvalidRegistry},
 		{"claims twice", []byte(`{"version":1,"layers":` + layersJSON + `,"claims":[` + good + `],"claims":[` + good + `]}`), ErrInvalidRegistry},
 	}
 	for _, tt := range tests {
@@ -259,5 +412,21 @@ func TestLoadRefusals(t *testing.T) {
 				t.Fatal("load returned a registry with its error")
 			}
 		})
+	}
+}
+
+// TestMandatoryExplicitValues: an explicit true or false is kept as given.
+func TestMandatoryExplicitValues(t *testing.T) {
+	r, err := load(registryWith(
+		`{"name":"req","type":"string","layer":"vm","classes":["declared"],"default":"customer","floor":"member","mandatory":true}`,
+		`{"name":"opt","type":"string","layer":"vm","classes":["declared"],"default":"customer","floor":"member","mandatory":false}`))
+	if err != nil {
+		t.Fatalf("load = %v", err)
+	}
+	if c, _ := r.Lookup("req"); !c.Mandatory {
+		t.Fatal("req: mandatory true read as optional")
+	}
+	if c, _ := r.Lookup("opt"); c.Mandatory {
+		t.Fatal("opt: mandatory false read as required")
 	}
 }

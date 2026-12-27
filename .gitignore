@@ -76,6 +76,7 @@ softhsm2/
 # Audit sink written by the server's default audit path when tests or a
 # local run start it from the repo (zero-byte artifact, never a source file)
 audit-events.ndjson
+audit-events.ndjson.lock
 
 # Node.js / Playwright
 node_modules/
@@ -129,3 +130,7 @@ gomodauth.env
 # xkey ssh store written into the repo root by a manual run with the data
 # directory set to "ssh" (#453). Runtime state, never source.
 /ssh/
+
+# Python bytecode (from running the CI template tests)
+__pycache__/
+*.pyc

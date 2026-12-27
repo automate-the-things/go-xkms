@@ -14,16 +14,16 @@
 package authenticator
 
 import (
-	"crypto/rand"
 	"errors"
+	"sync"
 	"sync/atomic"
 
-	"golang.org/x/crypto/argon2"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 )
 
 // SO PIN constants define parameters for Security Officer PIN management.
 const (
-	// SOPINSaltSize is the size of the random salt for Argon2id derivation.
+	// SOPINSaltSize is the size of the random salt for SMK derivation.
 	SOPINSaltSize = 32
 
 	// SOPINDefaultIterations is the Argon2id time parameter (iterations).
@@ -81,22 +81,27 @@ var (
 // The SO PIN is used to derive a Storage Master Key (SMK) that protects
 // the authenticator's attestation key and other sensitive materials.
 //
-// Key derivation uses Argon2id, a memory-hard password hashing function
-// that provides resistance against GPU and ASIC-based brute force attacks.
+// Key derivation uses Argon2id outside FIPS mode and PBKDF2 inside it. The
+// stored record names the one that was used, and FIPS mode refuses a record
+// that names Argon2id.
 //
 // All public methods are safe for concurrent use.
 type SOPINManager struct {
-	// Salt is the random salt used for Argon2id key derivation.
-	// Generated during Initialize and must be persisted.
+	// derivation is the record the Storage Master Key is derived by. It is
+	// persisted, and the wrapped Admin Key authenticates it. Salt, Iterations,
+	// Memory and Parallelism only describe it.
+	derivation *kdf.PasswordKeyParams
+
+	// Salt is the random salt of the key derivation.
 	Salt []byte
 
-	// Iterations is the Argon2id time parameter.
+	// Iterations is the Argon2id time parameter, or the PBKDF2 iteration count.
 	Iterations uint32
 
-	// Memory is the Argon2id memory parameter in KiB.
+	// Memory is the Argon2id memory parameter in KiB, and 0 under PBKDF2.
 	Memory uint32
 
-	// Parallelism is the Argon2id parallelism parameter.
+	// Parallelism is the Argon2id parallelism parameter, and 0 under PBKDF2.
 	Parallelism uint8
 
 	// retries stores the remaining SO PIN attempts atomically. It is
@@ -109,9 +114,14 @@ type SOPINManager struct {
 
 	// IsSet indicates whether an SO PIN has been configured.
 	IsSet bool
+
+	// deriveMu serializes the derivations, so concurrent callers hold one
+	// Memory-sized buffer at a time, not one each.
+	deriveMu sync.Mutex
 }
 
-// NewSOPINManager creates a new SOPINManager with default Argon2id parameters.
+// NewSOPINManager creates a new SOPINManager with the default Argon2id
+// parameters in its descriptive fields.
 // The manager is created in an uninitialized state; call Initialize to set up
 // the SO PIN for the first time.
 func NewSOPINManager() *SOPINManager {
@@ -126,26 +136,59 @@ func NewSOPINManager() *SOPINManager {
 }
 
 // DeriveKey derives a 32-byte Storage Master Key (SMK) from the provided PIN
-// using Argon2id with the manager's configured parameters.
+// as the record of the configured SO PIN names it: algorithm, costs and salt.
+// Changing the exported fields does not change the derivation.
 //
-// The derivation formula is:
-//
-//	SMK = Argon2id(PIN, Salt, Iterations, Memory, Parallelism, KeyLength)
-//
-// Returns nil if the salt has not been initialized.
+// Returns nil if no SO PIN has been configured, or if its record is refused;
+// BeginVerify returns the reason.
 func (m *SOPINManager) DeriveKey(pin string) []byte {
 	if len(m.Salt) == 0 {
 		return nil
 	}
+	smk, err := m.deriveSMK(pin, m.derivation)
+	if err != nil {
+		return nil
+	}
+	return smk
+}
 
-	return argon2.IDKey(
-		[]byte(pin),
-		m.Salt,
-		m.Iterations,
-		m.Memory,
-		m.Parallelism,
-		SOPINDerivedKeySize,
-	)
+// deriveSMK derives the Storage Master Key from pin as params names it.
+func (m *SOPINManager) deriveSMK(pin string, params *kdf.PasswordKeyParams) ([]byte, error) {
+	m.deriveMu.Lock()
+	defer m.deriveMu.Unlock()
+
+	return derivePINKey(soPINName, []byte(pin), params)
+}
+
+// setPIN derives the Storage Master Key from pin under a new record and makes
+// that record the manager's. On error the manager is left as it was.
+func (m *SOPINManager) setPIN(pin string) ([]byte, error) {
+	params, err := pinHasher.NewKeyParams()
+	if err != nil {
+		return nil, &SentinelCauseError{Sentinel: ErrCryptoError, Cause: err}
+	}
+	smk, err := m.deriveSMK(pin, params)
+	if err != nil {
+		return nil, err
+	}
+
+	m.adoptDerivation(params)
+	m.IsSet = true
+	m.ConfirmVerified()
+	return smk, nil
+}
+
+// adoptDerivation makes params the record of the SO PIN and describes it in
+// the exported fields.
+func (m *SOPINManager) adoptDerivation(params *kdf.PasswordKeyParams) {
+	m.derivation = params
+	m.Salt = copyBytes(params.Salt)
+	m.Iterations = params.Time
+	if params.Algorithm == kdf.AlgorithmPBKDF2 {
+		m.Iterations = uint32(params.Iterations)
+	}
+	m.Memory = params.MemoryKiB
+	m.Parallelism = params.Threads
 }
 
 // Initialize sets up the SO PIN for the first time.
@@ -165,20 +208,7 @@ func (m *SOPINManager) Initialize(pin string) ([]byte, error) {
 		return nil, err
 	}
 
-	// Generate cryptographically secure random salt
-	salt := make([]byte, SOPINSaltSize)
-	if _, err := rand.Read(salt); err != nil {
-		return nil, ErrCryptoError
-	}
-
-	m.Salt = salt
-	m.IsSet = true
-	m.ConfirmVerified()
-
-	// Derive the Storage Master Key
-	smk := m.DeriveKey(pin)
-
-	return smk, nil
+	return m.setPIN(pin)
 }
 
 // BeginVerify starts an SO PIN verification. It spends one attempt from the
@@ -197,7 +227,9 @@ func (m *SOPINManager) Initialize(pin string) ([]byte, error) {
 //
 // Returns ErrSOPINNotSet if the token is uninitialized, ErrSOPINBlocked if the
 // retry budget is exhausted, and ErrSOPINAuthBlocked if too many consecutive
-// attempts have failed since the last power cycle.
+// attempts have failed since the last power cycle. A record of the SO PIN that
+// is missing or refused is returned as that error and spends no attempt: no PIN
+// was tried.
 func (m *SOPINManager) BeginVerify(pin string) ([]byte, error) {
 	if !m.IsSet {
 		return nil, ErrSOPINNotSet
@@ -211,9 +243,9 @@ func (m *SOPINManager) BeginVerify(pin string) ([]byte, error) {
 		return nil, ErrSOPINAuthBlocked
 	}
 
-	smk := m.DeriveKey(pin)
-	if smk == nil {
-		return nil, ErrSOPINNotSet
+	smk, err := m.deriveSMK(pin, m.derivation)
+	if err != nil {
+		return nil, err
 	}
 
 	m.retries.Add(-1)
@@ -249,7 +281,7 @@ var soPINRefusals = pinRefusals{
 // Rekey rotates the SO PIN to newPIN and returns the new Storage Master Key.
 //
 // It does not authenticate anything: the caller MUST have already proven the
-// current SO PIN, because Rekey replaces the salt and the previous SMK becomes
+// current SO PIN, because Rekey replaces the record and the previous SMK becomes
 // underivable the moment it does. Only KeyManager.ChangeSOPIN calls it, and
 // only after unwrapping the Admin Key with the current SMK.
 //
@@ -264,16 +296,7 @@ func (m *SOPINManager) Rekey(newPIN string) ([]byte, error) {
 		return nil, err
 	}
 
-	// Generate new salt for the new PIN
-	newSalt := make([]byte, SOPINSaltSize)
-	if _, err := rand.Read(newSalt); err != nil {
-		return nil, ErrCryptoError
-	}
-
-	m.Salt = newSalt
-	m.ConfirmVerified()
-
-	return m.DeriveKey(newPIN), nil
+	return m.setPIN(newPIN)
 }
 
 // Retries returns the current number of remaining SO PIN attempts.

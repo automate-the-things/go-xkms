@@ -28,6 +28,7 @@ func TestEndpointRegistry_ListRoutesEncodeFilters(t *testing.T) {
 		AccountID uint64 `json:"account_id,omitempty"`
 		Status    string `json:"status,omitempty"`
 		Subject   string `json:"subject,omitempty"`
+		Expires   int    `json:"expires_days,omitempty"`
 	}
 	tests := []struct {
 		service string
@@ -35,6 +36,7 @@ func TestEndpointRegistry_ListRoutesEncodeFilters(t *testing.T) {
 		want    string
 	}{
 		{"admin.certificate", listReq{Page: 2, PerPage: 5, Status: "revoked", Subject: "example.test"}, "?page=2&per_page=5&status=revoked&subject=example.test"},
+		{"admin.certificate", listReq{Expires: 30}, "?expires_days=30"},
 		{"admin.account", listReq{Page: 3, PerPage: 1, Status: "deactivated"}, "?page=3&per_page=1&status=deactivated"},
 		{"admin.order", listReq{PerPage: 10, AccountID: 42, Status: "valid"}, "?account_id=42&per_page=10&status=valid"},
 	}

@@ -14,6 +14,7 @@
 package truststore
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/asn1"
 	"strings"
@@ -62,6 +63,12 @@ func ClassifyCertificate(cert *x509.Certificate) CertPurpose {
 	if isEmbeddedAndroidRoot(cert) {
 		return PurposeAndroidHardware
 	}
+	// VM evidence roots come before the TPM manufacturer keyword match:
+	// "intel" would otherwise classify Intel's SGX Root CA as a TPM
+	// manufacturer root, and it would then anchor TPM EK chains.
+	if isVMVendorRoot(cert) {
+		return PurposeVMVendor
+	}
 	issuerOrg := strings.Join(cert.Issuer.Organization, " ")
 	issuerCN := cert.Issuer.CommonName
 
@@ -98,6 +105,26 @@ func ClassifyCertificate(cert *x509.Certificate) CertPurpose {
 	}
 
 	return PurposeGeneral
+}
+
+// isVMVendorRoot reports whether cert is a self-signed CA certificate named
+// as AMD's ARK (O "Advanced Micro Devices", CN "ARK-<product>") or Intel's
+// SGX Root CA (O "Intel Corporation", CN "Intel SGX Root CA"). The name only
+// classifies an operator's import; the verifier still checks that the root
+// signed the chain.
+func isVMVendorRoot(cert *x509.Certificate) bool {
+	if !cert.IsCA || !bytes.Equal(cert.RawIssuer, cert.RawSubject) {
+		return false
+	}
+	org := strings.Join(cert.Subject.Organization, " ")
+	cn := cert.Subject.CommonName
+	switch {
+	case org == "Advanced Micro Devices" && strings.HasPrefix(cn, "ARK-"):
+		return true
+	case org == "Intel Corporation" && cn == "Intel SGX Root CA":
+		return true
+	}
+	return false
 }
 
 // hasOIDPrefix reports whether any certificate extension has an OID that starts

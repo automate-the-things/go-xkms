@@ -123,6 +123,9 @@ func (h *Handlers) ListCertificates(w http.ResponseWriter, r *http.Request) {
 		PerPage: parseInt(query.Get("per_page"), 20),
 		Status:  query.Get("status"),
 		Subject: query.Get("subject"),
+		// A positive expires_days keeps the certificates that expire
+		// within that many days; absent or not positive, no bound.
+		ExpiresDays: parseInt(query.Get("expires_days"), 0),
 	}
 
 	certs, pagination, err := h.service.ListCertificates(ctx, req)

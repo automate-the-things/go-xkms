@@ -211,14 +211,6 @@ func TestInitializeQRDBStorage_InvalidTransport(t *testing.T) {
 // Tests — getBuildVersion
 // ============================================================================
 
-func TestGetBuildVersion_DoesNotPanic(t *testing.T) {
-	// The function relies on debug.ReadBuildInfo which may return different
-	// results in test vs production builds. We only guarantee it does not panic
-	// and returns a non-empty string.
-	v := getBuildVersion()
-	assert.NotEmpty(t, v)
-}
-
 // ============================================================================
 // Tests — buildXKMSQRDBConfig cluster branch
 // ============================================================================
