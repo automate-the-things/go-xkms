@@ -61,6 +61,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -568,7 +569,8 @@ func (s *suite) signing(t *testing.T) {
 // signAndVerify signs a fixed message with signer, of a key of shape sh, and
 // verifies the signature under want, the identity of the key the caller asked
 // to sign with: a signer of some other key fails, whatever public key it
-// reports. An ECDSA digest uses the hash its curve's size pairs with (SHA-256
+// reports. The signer gets a copy of the message or digest, so that it cannot
+// change what its signature is checked over. An ECDSA digest uses the hash its curve's size pairs with (SHA-256
 // for P-256, SHA-384 for P-384, SHA-512 for P-521), which a key service that
 // fixes the hash per curve requires.
 func signAndVerify(sh shape, signer crypto.Signer, want crypto.PublicKey) error {
@@ -582,7 +584,7 @@ func signAndVerify(sh shape, signer crypto.Signer, want crypto.PublicKey) error 
 	msg := []byte("go-xkms backend conformance")
 	switch pub := want.(type) {
 	case ed25519.PublicKey:
-		sig, err := signer.Sign(rand.Reader, msg, crypto.Hash(0))
+		sig, err := signer.Sign(rand.Reader, bytes.Clone(msg), crypto.Hash(0))
 		if err != nil {
 			return fmt.Errorf("sign: %w", err)
 		}
@@ -590,7 +592,7 @@ func signAndVerify(sh shape, signer crypto.Signer, want crypto.PublicKey) error 
 			return errors.New("the Ed25519 signature does not verify under the requested key")
 		}
 	case *mldsa.PublicKey:
-		sig, err := signer.Sign(rand.Reader, msg, crypto.Hash(0))
+		sig, err := signer.Sign(rand.Reader, bytes.Clone(msg), crypto.Hash(0))
 		if err != nil {
 			return fmt.Errorf("sign: %w", err)
 		}
@@ -603,7 +605,7 @@ func signAndVerify(sh shape, signer crypto.Signer, want crypto.PublicKey) error 
 	case *ecdsa.PublicKey:
 		hash := ecdsaHash(pub)
 		digest := digestOf(hash, msg)
-		sig, err := signer.Sign(rand.Reader, digest, hash)
+		sig, err := signer.Sign(rand.Reader, bytes.Clone(digest), hash)
 		if err != nil {
 			return fmt.Errorf("sign with %s: %w", hash, err)
 		}
@@ -612,7 +614,7 @@ func signAndVerify(sh shape, signer crypto.Signer, want crypto.PublicKey) error 
 		}
 	case *rsa.PublicKey:
 		digest := digestOf(crypto.SHA256, msg)
-		sig, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
+		sig, err := signer.Sign(rand.Reader, bytes.Clone(digest), crypto.SHA256)
 		if err != nil {
 			return fmt.Errorf("sign: %w", err)
 		}
@@ -833,14 +835,16 @@ func (s *suite) sealing(t *testing.T) {
 	}
 	attrs := s.sealKeyAttrs(t)
 	msg := []byte("go-xkms backend conformance")
-	sealed, err := sealer.Seal(s.ctx(t), msg, &types.SealOptions{KeyAttributes: attrs})
+	// Seal and Unseal each get a copy: the plaintext and the sealed data are
+	// read again below.
+	sealed, err := sealer.Seal(s.ctx(t), bytes.Clone(msg), &types.SealOptions{KeyAttributes: attrs})
 	if err != nil {
 		t.Fatalf("conformance: Seal: %v", err)
 	}
 	if sealed == nil {
 		t.Fatal("conformance: Seal returned nil sealed data and no error")
 	}
-	got, err := sealer.Unseal(s.ctx(t), sealed, &types.UnsealOptions{KeyAttributes: attrs})
+	got, err := sealer.Unseal(s.ctx(t), cloneSealed(sealed), &types.UnsealOptions{KeyAttributes: attrs})
 	if err != nil {
 		t.Fatalf("conformance: Unseal: %v", err)
 	}
@@ -914,30 +918,48 @@ func sealedPayload(sealed *types.SealedData) []sealedField {
 	return fields
 }
 
+// cloneSealed returns a copy of sealed that shares no byte with it.
+func cloneSealed(sealed *types.SealedData) *types.SealedData {
+	c := *sealed
+	c.Ciphertext = bytes.Clone(sealed.Ciphertext)
+	c.Nonce = bytes.Clone(sealed.Nonce)
+	c.Tag = bytes.Clone(sealed.Tag)
+	c.WrappedDEK = bytes.Clone(sealed.WrappedDEK)
+	c.TPMPublic = bytes.Clone(sealed.TPMPublic)
+	c.TPMPrivate = bytes.Clone(sealed.TPMPrivate)
+	c.Metadata = cloneMetadata(sealed.Metadata)
+	return &c
+}
+
+// cloneMetadata returns a copy of metadata that shares no byte with it.
+func cloneMetadata(metadata map[string][]byte) map[string][]byte {
+	c := maps.Clone(metadata)
+	for name, value := range c {
+		c[name] = bytes.Clone(value)
+	}
+	return c
+}
+
 // tamperSealed returns a copy of sealed with the last byte of its field
 // named flipped.
 func tamperSealed(sealed *types.SealedData, field string) *types.SealedData {
-	c := *sealed
-	flip := func(b []byte) []byte {
-		b = append([]byte(nil), b...)
-		b[len(b)-1] ^= 0x01
-		return b
-	}
+	c := cloneSealed(sealed)
+	flip := func(b []byte) { b[len(b)-1] ^= 0x01 }
 	switch field {
 	case "Ciphertext":
-		c.Ciphertext = flip(c.Ciphertext)
+		flip(c.Ciphertext)
 	case "Nonce":
-		c.Nonce = flip(c.Nonce)
+		flip(c.Nonce)
 	case "Tag":
-		c.Tag = flip(c.Tag)
+		flip(c.Tag)
 	case "WrappedDEK":
-		c.WrappedDEK = flip(c.WrappedDEK)
+		flip(c.WrappedDEK)
 	case "TPMPublic":
-		c.TPMPublic = flip(c.TPMPublic)
+		flip(c.TPMPublic)
 	case "TPMPrivate":
-		c.TPMPrivate = flip(c.TPMPrivate)
+		flip(c.TPMPrivate)
 	}
-	return &c
+	return c
 }
 
 // Decapsulator is the private half of an ML-KEM key a backend returns from
@@ -1001,9 +1023,9 @@ func checkMLDSAOptions(t *testing.T, alg types.QuantumAlgorithm, signer crypto.S
 	t.Helper()
 	msg := []byte("go-xkms backend conformance")
 	const inContext = "go-xkms conformance"
-	// The signer gets options of its own: one that changed the context in them
-	// would otherwise choose the context its signature is checked under.
-	sig, err := signer.Sign(rand.Reader, msg, &mldsa.Options{Context: inContext})
+	// The signer gets a message and options of its own: one that changed them
+	// would otherwise choose what its signature is checked over and under.
+	sig, err := signer.Sign(rand.Reader, bytes.Clone(msg), &mldsa.Options{Context: inContext})
 	if err != nil {
 		t.Fatalf("conformance: Sign %s with a context: %v", alg, err)
 	}
@@ -1110,7 +1132,8 @@ func checkDecapsulation(alg types.QuantumAlgorithm, pub crypto.PublicKey, dec De
 	if err != nil {
 		return fmt.Errorf("encapsulate under the %s public key: %w", alg, err)
 	}
-	got, err := dec.Decapsulate(ct)
+	// The tampered ciphertext is made from ct after this call.
+	got, err := dec.Decapsulate(bytes.Clone(ct))
 	if err != nil {
 		return fmt.Errorf("decapsulate with the %s key: %w", alg, err)
 	}

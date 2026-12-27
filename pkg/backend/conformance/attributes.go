@@ -222,8 +222,10 @@ func CheckAttestationStatement(statement any, key crypto.PublicKey, nonce []byte
 
 // ecies proves the ECIES capability: for every declared ECDSA curve, what the
 // backend encrypts to a public key only the key named decrypts, and only under
-// the same additional data and with its first, middle and last byte unaltered. A denying backend either has
-// no ECIES methods or refuses each with the typed unsupported error.
+// the same additional data and with its first, middle and last byte unaltered.
+// Each call gets copies of the plaintext, the additional data and the
+// ciphertext, because each is used again. A denying backend either has no ECIES
+// methods or refuses each with the typed unsupported error.
 func (s *suite) ecies(t *testing.T) {
 	encrypter, encrypts := s.kp.(types.ECIESEncrypter)
 	decrypter, decrypts := s.kp.(types.ECIESDecrypter)
@@ -271,14 +273,14 @@ func (s *suite) ecies(t *testing.T) {
 		t.Run(sh.name, func(t *testing.T) {
 			attrs, pub := s.generate(t, sh, "ecies", backend.KEY_TYPE_ENCRYPTION)
 			other, _ := s.generate(t, sh, "ecies-other", backend.KEY_TYPE_ENCRYPTION)
-			ciphertext, err := encrypter.EncryptECIES(pub, plaintext, aad)
+			ciphertext, err := encrypter.EncryptECIES(pub, bytes.Clone(plaintext), bytes.Clone(aad))
 			if err != nil {
 				t.Fatalf("conformance: EncryptECIES %s: %v", sh.name, err)
 			}
 			if len(ciphertext) == 0 || bytes.Contains(ciphertext, plaintext) {
 				t.Fatalf("conformance: EncryptECIES %s left the plaintext in the clear or returned nothing", sh.name)
 			}
-			got, err := decrypter.DecryptECIES(attrs, ciphertext, aad)
+			got, err := decrypter.DecryptECIES(attrs, bytes.Clone(ciphertext), bytes.Clone(aad))
 			if err != nil {
 				t.Fatalf("conformance: DecryptECIES %s: %v", sh.name, err)
 			}
@@ -292,14 +294,14 @@ func (s *suite) ecies(t *testing.T) {
 			}{{"first", 0}, {"middle", len(ciphertext) / 2}, {"last", len(ciphertext) - 1}} {
 				tampered := bytes.Clone(ciphertext)
 				tampered[damage.at] ^= 0x01
-				if _, err := decrypter.DecryptECIES(attrs, tampered, aad); err == nil {
+				if _, err := decrypter.DecryptECIES(attrs, tampered, bytes.Clone(aad)); err == nil {
 					t.Errorf("conformance: DecryptECIES %s accepted a tampered ciphertext: its %s byte was changed", sh.name, damage.name)
 				}
 			}
-			if _, err := decrypter.DecryptECIES(attrs, ciphertext, []byte("other aad")); err == nil {
+			if _, err := decrypter.DecryptECIES(attrs, bytes.Clone(ciphertext), []byte("other aad")); err == nil {
 				t.Errorf("conformance: DecryptECIES %s accepted other additional data", sh.name)
 			}
-			if _, err := decrypter.DecryptECIES(other, ciphertext, aad); err == nil {
+			if _, err := decrypter.DecryptECIES(other, bytes.Clone(ciphertext), bytes.Clone(aad)); err == nil {
 				t.Errorf("conformance: DecryptECIES %s decrypted under a key the data was not encrypted to", sh.name)
 			}
 		})
