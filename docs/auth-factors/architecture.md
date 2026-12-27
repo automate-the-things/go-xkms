@@ -75,6 +75,11 @@ Rejected alternatives:
 | The canonical hardware implementations the factors wrap | `pkg/pivcert`, `pkg/pkcs11`, `pkg/fido2` | go-xkms |
 | User store, identity, RBAC | go-qrdb | **go-qrdb** |
 
+A build check holds this split: `internal/buildgates/auth_factors_boundary_test.go`
+fails when a non-test file in `pkg/factor` or `pkg/auth_factors` directly imports
+`pkg/auth`, a go-qrdb package outside `sdk/go` and its subpackages, or any package
+that is not on the test's allowlist.
+
 This is capability row **"FIDO2 / PIV / PKCS#11 factor impls" (tier 2)**. Tier 2
 means composition-plane: these are registered in-process, not exposed as their
 own transport surface. The SDK reaches them as
