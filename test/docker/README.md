@@ -78,9 +78,11 @@ docker compose run --rm integration-test go test -v -tags=integration -run TestG
 ```
 
 `test/docker/docker-compose.test.yml` overrides the health check timing and adds a
-`test-runner` service. Its `integration-test` service runs `make integration-test`,
-which needs Docker, and the test image has none. Use the command above to run
-the tests.
+`test-runner` service, which runs `make test`. It leaves the command of
+`integration-test` as `docker-compose.yml` sets it:
+`go test -v -tags=integration ./test/integration/...`. The test configuration
+command above starts `integration-test` with the `swtpm` and `softhsm` services it
+depends on, and exits with the status of `integration-test`.
 
 ### Development Shell
 
@@ -117,13 +119,15 @@ Set on the `integration-test` and `dev` services:
 
 ### SoftHSM Environment Variables
 
-- `SOFTHSM2_CONF`: /home/softhsm/softhsm2.conf on `softhsm`
+Set on the `softhsm` service:
+
+- `SOFTHSM2_CONF`: /home/softhsm/softhsm2.conf
+- `PKCS11_LIBRARY`: /usr/local/lib/softhsm/libsofthsm2.so
 
 Set on the `integration-test` and `dev` services:
 
 - `SOFTHSM2_CONF`: /etc/softhsm/softhsm2.conf
-- `PKCS11_LIBRARY`: /usr/local/lib/softhsm/libsofthsm2.so
-- `PKCS11_TOKEN`: test-token
+- `PKCS11_LIBRARY`: /usr/lib/softhsm/libsofthsm2.so
 
 ## Volume Management
 
