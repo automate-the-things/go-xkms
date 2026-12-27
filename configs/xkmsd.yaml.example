@@ -11,7 +11,7 @@ server:
   host: "127.0.0.1"
   rest_port: 8443
   grpc_port: 9443
-  quic_port: 8444
+  quic_port: 8444  # checked when protocols.quic is true, but no listener uses it: HTTP/3 is on rest_port
   mcp_port: 9444
 
 # Protocol configuration - controls which protocols are enabled
@@ -19,7 +19,7 @@ protocols:
   unix: true      # Unix socket enabled by default (recommended for local access)
   rest: false     # REST API disabled by default
   grpc: false     # TCP gRPC disabled by default
-  quic: false     # QUIC disabled by default
+  quic: false     # opens no listener; HTTP/3 is set by rest.http3 below
   mcp: false      # MCP (Model Context Protocol) disabled by default
 
 # REST port settings
@@ -241,7 +241,7 @@ ca:
             curve: "P-256"
           hash: "SHA-256"
           key-type: "CA"
-          store: "software"  # must name a backend enabled above
+          store: "software"  # a hardware backend enabled above is better; "pkcs8" is not a CA store
       is-root: true
   selected-ca: 0
   default-validity-days: 365

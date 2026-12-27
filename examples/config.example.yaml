@@ -1,13 +1,12 @@
 # Example configuration for xkms server
 #
 # By default, xkmsd only listens on Unix socket for local IPC.
-# Enable REST, gRPC, QUIC, or MCP protocols as needed for remote access.
+# Enable REST (with HTTP/3), gRPC, or MCP protocols as needed for remote access.
 
 server:
   host: "0.0.0.0"
   rest_port: 8443
   grpc_port: 9443
-  quic_port: 8444
   mcp_port: 9444
 
 # Protocol settings
@@ -17,7 +16,6 @@ protocols:
   unix: true           # Local Unix socket (default: true)
   rest: false          # REST/HTTP API (enable for remote access)
   grpc: false          # gRPC API (enable for remote access)
-  quic: false          # QUIC/HTTP3 API (enable for remote access)
   mcp: false           # MCP JSON-RPC API (enable for AI/LLM integration)
 
 # Unix socket configuration
@@ -70,7 +68,7 @@ auth:
   enabled: true
   type: "mtls"  # noop, mtls, jwt, adaptive, composite
   mtls: true
-  # Role-based authorization for every transport (REST, gRPC, QUIC, MCP).
+  # Role-based authorization for every transport (REST, gRPC, HTTP/3, MCP).
   # Requires storage.backend "qrdb" -- see the note there.
   enable_rbac: true
 
@@ -104,20 +102,24 @@ default_backend: "pkcs8"
 
 # At least one backend must be enabled.
 backends:
+  # Holds the key of the embedded CA at the end of this file.
+  software:
+    enabled: true
+    path: "/var/lib/xkms/ca-keys"
+
   pkcs8:
     enabled: true
     path: "/var/lib/xkms/keys"
 
   # tpm2:
   #   enabled: true
-  #   device: "/dev/tpmrm0"
-  #   key_dir: "/var/lib/xkms/keys/tpm2"
+  #   device_path: "/dev/tpmrm0"
 
   # pkcs11:
   #   enabled: true
-  #   library_path: "/usr/lib/softhsm/libsofthsm2.so"
-  #   token_label: "xkms"
-  #   pin: "1234"  # prefer an environment variable in production
+  #   library: "/usr/lib/softhsm/libsofthsm2.so"
+  #   token: "xkms"  # the token label
+  #   pin: "credential://pkcs11-pin"  # a stored credential; a literal PIN is refused
 
 # Encryption at rest. `xkmsd init` provisions the barrier. A passphrase barrier
 # never auto-unseals: an operator unseals the node after every start. For an
@@ -132,7 +134,7 @@ barrier:
   sealed_window_allow_remote: true
 
 # Rate limiting configuration
-# Applied uniformly across all APIs (REST, gRPC, QUIC, MCP)
+# Applied uniformly across all APIs (REST, gRPC, HTTP/3, MCP)
 ratelimit:
   enabled: true
   requests_per_min: 600    # Sustained rate: 600 requests per minute (10/sec)
@@ -165,7 +167,7 @@ health:
 #   XKMS_RNG_FALLBACK_MODE - Override fallback mode
 #   XKMS_RNG_TPM2_DEVICE   - TPM device path
 #   XKMS_RNG_PKCS11_MODULE - PKCS#11 module path
-#   XKMS_RNG_PKCS11_PIN    - PKCS#11 PIN (prefer env var over config)
+#   XKMS_RNG_PKCS11_PIN    - PKCS#11 PIN, as a credential:// reference
 rng:
   mode: "auto"             # auto, software, tpm2, pkcs11
   fallback_mode: "software"  # Fallback if primary fails
@@ -182,7 +184,7 @@ rng:
   #   module: "/usr/lib/libsofthsm2.so"  # PKCS#11 library path
   #   slot_id: 0                          # Token slot ID
   #   pin_required: true                  # Whether PIN is needed
-  #   # pin: "1234"                       # PIN (prefer XKMS_RNG_PKCS11_PIN env var)
+  #   pin: "credential://pkcs11-pin"     # a stored credential; a literal PIN is refused
 
 # Embedded certificate authority: xkmsd creates this root on the first start and
 # issues its own TLS server certificate from it.
@@ -198,7 +200,7 @@ ca:
             curve: "P-256"
           hash: "SHA-256"
           key-type: "CA"
-          store: "pkcs8"  # must name a backend enabled above
+          store: "software"  # a hardware backend enabled above is better; "pkcs8" is not a CA store
       is-root: true
   selected-ca: 0
   default-validity-days: 365

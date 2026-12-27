@@ -1,14 +1,13 @@
 # Example configuration for unified go-xkms server
-# Supports all protocols: Unix socket (local), REST, gRPC, QUIC, MCP
+# Supports all protocols: Unix socket (local), REST with HTTP/3, gRPC, MCP
 #
 # By default, xkmsd only listens on Unix socket for local IPC.
 # This example enables all protocols for demonstration purposes.
 
 server:
   host: 0.0.0.0
-  rest_port: 8443
+  rest_port: 8443  # TCP, and UDP for HTTP/3
   grpc_port: 9443
-  quic_port: 8444
   mcp_port: 9444
 
 # Protocol settings
@@ -18,8 +17,12 @@ protocols:
   unix: true    # Local Unix socket (default: true)
   rest: true    # REST/HTTP API (enable for remote access)
   grpc: true    # gRPC API (enable for remote access)
-  quic: true    # QUIC/HTTP3 API (enable for remote access)
   mcp: true     # MCP JSON-RPC API (enable for AI/LLM integration)
+
+# HTTP/3 has no port and no protocol switch of its own: it is served beside TCP
+# on rest_port, over UDP. false makes the REST port TCP only.
+rest:
+  http3: true
 
 # Unix socket configuration
 unix:
@@ -89,6 +92,11 @@ datastore:
 default_backend: pkcs8
 
 backends:
+  # Holds the key of the embedded CA at the end of this file.
+  software:
+    enabled: true
+    path: /var/lib/xkms/ca-keys
+
   pkcs8:
     enabled: true
     path: /var/lib/xkms/keys
@@ -102,14 +110,14 @@ backends:
   # pkcs11:
   #   enabled: true
   #   library: /usr/lib/softhsm/libsofthsm2.so
-  #   token_label: xkms-token
-  #   pin: 1234
+  #   token: xkms-token  # the token label
+  #   pin: credential://pkcs11-pin  # a stored credential; a literal PIN is refused
 
   # awskms:
   #   enabled: true
   #   region: us-east-1
-  #   access_key_id: ${AWS_ACCESS_KEY_ID}
-  #   secret_access_key: ${AWS_SECRET_ACCESS_KEY}
+  #   access_key: my-access-key-id
+  #   secret_key: credential://aws-secret-key  # a stored credential; a literal is refused
 
   # gcpkms:
   #   enabled: true
@@ -121,15 +129,15 @@ backends:
   # azurekv:
   #   enabled: true
   #   vault_url: https://my-vault.vault.azure.net/
-  #   tenant_id: ${AZURE_TENANT_ID}
-  #   client_id: ${AZURE_CLIENT_ID}
-  #   client_secret: ${AZURE_CLIENT_SECRET}
+  #   tenant_id: my-tenant-id
+  #   client_id: my-client-id
+  #   client_secret: credential://azure-client-secret  # a stored credential; a literal is refused
   #   allow_local_vault_url: false  # dev-only: permits a localhost/127.0.0.1 vault_url
 
   # vault:
   #   enabled: true
   #   address: https://vault.example.com:8200
-  #   token: ${VAULT_TOKEN}
+  #   token: credential://vault-token  # a stored credential; a literal is refused
   #   mount_path: xkms
 
 # Embedded certificate authority: xkmsd creates this root on the first start and
@@ -146,7 +154,7 @@ ca:
             curve: "P-256"
           hash: "SHA-256"
           key-type: "CA"
-          store: "pkcs8"  # must name a backend enabled above
+          store: "software"  # a hardware backend enabled above is better; "pkcs8" is not a CA store
       is-root: true
   selected-ca: 0
   default-validity-days: 365
