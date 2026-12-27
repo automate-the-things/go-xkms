@@ -126,7 +126,7 @@ func (s gatedSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 func (s gatedSigner) SignMessage(rand io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
 	opts = messageOpts(opts)
 	charge := uint64(len(msg))
-	if h := opts.HashFunc(); h != 0 {
+	if h := opts.HashFunc(); h.Available() {
 		charge = uint64(h.Size())
 	}
 	return s.sign(charge, func(signer crypto.Signer) ([]byte, error) {
