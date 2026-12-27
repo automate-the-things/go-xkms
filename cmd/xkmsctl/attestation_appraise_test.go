@@ -165,6 +165,33 @@ func TestAttestationAppraiseCmd_Verified(t *testing.T) {
 	assert.Len(t, got.Checks, 2)
 }
 
+func TestAttestationAppraiseCmd_UEFIClaims(t *testing.T) {
+	ev := writeAppraiseEvidence(t)
+	result := client.AttestationAppraisalResult{Verified: true}
+	four, seven, eight, twelve, one := uint32(4), uint32(7), uint32(8), uint32(12), uint32(1)
+	result.UEFIFirmware = client.AttestationStageList{
+		{Stage: "secure-boot", Class: "measured", Register: &seven, Position: &one, Algorithm: "sha256", Digest: []byte{7}, Contents: []byte{0}},
+	}
+	result.UEFIBoot = client.AttestationStageList{
+		{Class: "unclassified", Register: &four, Position: &one, Algorithm: "sha256", Digest: []byte{4}},
+		{Class: "unclassified", Register: &eight},
+		{Stage: "command-line", Class: "measured", Register: &twelve, Position: &one, Algorithm: "sha256", Digest: []byte{12}, Contents: make([]byte, 33)},
+	}
+	out, _, code := runEndorsementCmd(t, &mockAppraiseClient{result: &result}, attestationAppraiseCmd, "text", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	assert.Contains(t, out, "Firmware stage secure-boot: measured at PCR 7 event 1 (sha256 07), contents 00\n")
+	assert.Contains(t, out, "Boot event at PCR 4 event 1: unclassified (sha256 04)\n")
+	assert.Contains(t, out, "Boot events at PCR 8: unclassified\n")
+	assert.Contains(t, out, "Boot stage command-line: measured at PCR 12 event 1 (sha256 0c), contents of 33 bytes")
+
+	out, _, code = runEndorsementCmd(t, &mockAppraiseClient{result: &result}, attestationAppraiseCmd, "json", nil, appraiseFlags(ev))
+	assert.Equal(t, -1, code)
+	var got client.AttestationAppraisalResult
+	require.NoError(t, json.Unmarshal([]byte(out), &got))
+	assert.Equal(t, result.UEFIFirmware, got.UEFIFirmware)
+	assert.Equal(t, result.UEFIBoot, got.UEFIBoot)
+}
+
 func TestAttestationAppraiseCmd_Stages(t *testing.T) {
 	ev := writeAppraiseEvidence(t)
 	var result client.AttestationAppraisalResult

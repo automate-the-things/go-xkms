@@ -4,8 +4,8 @@ This directory contains comprehensive examples demonstrating the features and ca
 
 ## Prerequisites
 
-- Go 1.21 or later
-- go-xkms library installed: `go get github.com/jeremyhahn/go-xkms`
+- Go 1.27.5 or later (the version in `go.mod`)
+- A clone of this repository, or go-xkms in your own module: `go get github.com/jeremyhahn/go-xkms`
 
 ## Directory Structure
 
@@ -13,16 +13,21 @@ This directory contains comprehensive examples demonstrating the features and ca
 examples/
 ├── basic/                  # Basic key generation and storage
 ├── signing/                # Signing and verification operations
-├── certificates/           # Certificate management
+├── certificates/           # Certificate management, also with keys in TPM 2.0 and PKCS#11
 ├── tls/                   # TLS server and client setup
-├── symmetric-encryption/  # Symmetric encryption (AES-GCM)
+├── symmetric-encryption/  # Symmetric encryption (AES-GCM, ChaCha20-Poly1305, cloud KMS)
+├── attestation/           # Key attestation
+├── quantum/               # Post-quantum signatures and key encapsulation
 ├── webauthn/              # WebAuthn/FIDO2 passwordless authentication
-└── advanced/              # Advanced features and patterns
+├── advanced/              # Key rotation, concurrency, ECIES, X25519
+├── config/                # Example xkmsd configuration files
+├── config.example.yaml    # Example configuration
+└── .env.example           # Example environment file
 ```
 
 ## Running Examples
 
-All examples are self-contained and can be run directly:
+Most examples need no build tag and can be run directly:
 
 ```bash
 cd examples/basic/generate-keys
@@ -35,6 +40,25 @@ Or from the repository root:
 go run examples/basic/generate-keys/main.go
 ```
 
+The PKCS#11 examples need the build tag `pkcs11`, and the cloud KMS examples need
+`awskms`, `gcpkms` or `azurekv`.
+
+### Examples that stop with an error
+
+These examples build, but they do not run to the end:
+
+- `basic/generate-keys`, `basic/store-retrieve`, `signing/sign-verify`,
+  `signing/file-signing`, `certificates/create-ca`, `certificates/issue-cert`,
+  `tls/client`, `advanced/key-rotation` and `advanced/concurrent-ops` generate keys
+  without a password. The PKCS#8 backend refuses to store such a key unless
+  `pkcs8.Config.AllowPlaintextKeys` is set, and these examples do not set it. The
+  error is `pkcs8: plaintext key persistence is not allowed`.
+- `webauthn/server` stops when it builds its credential store. The error is
+  `qrdb/auth: unauthenticated: no valid credentials provided`.
+
+`certificates/manage-chain` and `tls/server` set `AllowPlaintextKeys` and run. The
+sections below describe what the code of each example does.
+
 ## Examples Overview
 
 ### Basic Examples
@@ -43,7 +67,7 @@ go run examples/basic/generate-keys/main.go
 
 Demonstrates generating different types of cryptographic keys:
 - RSA keys (2048, 4096 bits)
-- ECDSA keys (P-256, P-384, P-521 curves)
+- ECDSA keys (P-256, P-384 curves)
 - Ed25519 keys
 
 **Run:**
@@ -51,24 +75,11 @@ Demonstrates generating different types of cryptographic keys:
 go run examples/basic/generate-keys/main.go
 ```
 
-**Expected Output:**
-```
-=== Key Generation Examples ===
-
-1. Generating RSA-2048 key...
-   ✓ RSA-2048 key generated: rsa-example-key
-
-2. Generating RSA-4096 key...
-   ✓ RSA-4096 key generated: rsa-4096-key
-
-3. Generating ECDSA P-256 key...
-   ✓ ECDSA P-256 key generated: ecdsa-p256-key
-
-[...]
-```
+**Current state:** stops with an error at its first key. See
+[Examples that stop with an error](#examples-that-stop-with-an-error).
 
 **Key Concepts:**
-- Creating a xkms with PKCS#8 backend
+- Creating an xkms instance with the PKCS#8 backend
 - Generating different key types
 - Using KeyAttributes to specify key parameters
 - Listing all generated keys
@@ -88,22 +99,12 @@ Shows how to store keys and retrieve them later:
 go run examples/basic/store-retrieve/main.go
 ```
 
-**Expected Output:**
-```
-=== Store and Retrieve Keys ===
-
-1. Generating and storing RSA key...
-   ✓ RSA key generated and stored: stored-rsa-key
-
-2. Retrieving stored RSA key...
-   ✓ RSA key retrieved: *rsa.PrivateKey
-
-[...]
-```
+**Current state:** stops with an error at its first key. See
+[Examples that stop with an error](#examples-that-stop-with-an-error).
 
 **Key Concepts:**
 - Persistent key storage
-- Key retrieval by CN
+- Key retrieval by attributes
 - Key lifecycle management
 - Verifying key deletion
 
@@ -124,18 +125,8 @@ Demonstrates digital signature operations:
 go run examples/signing/sign-verify/main.go
 ```
 
-**Expected Output:**
-```
-=== Sign and Verify Examples ===
-
-Message to sign: Hello, go-xkms! This is a test message for signing.
-
-1. RSA-2048 Signing...
-   ✓ RSA signature created (256 bytes)
-   ✓ RSA signature verified successfully
-
-[...]
-```
+**Current state:** stops with an error at its first key. See
+[Examples that stop with an error](#examples-that-stop-with-an-error).
 
 **Key Concepts:**
 - Using crypto.Signer interface
@@ -159,21 +150,8 @@ Shows how to sign files and verify file signatures:
 go run examples/signing/file-signing/main.go
 ```
 
-**Expected Output:**
-```
-=== File Signing Examples ===
-
-Created test file: /tmp/xkms-file-signing/test-document.txt (123 bytes)
-
-1. Generating ECDSA P-256 signing key...
-   ✓ Signing key generated: file-signing-key
-
-2. Signing the file...
-   ✓ File signed successfully
-   Signature file: /tmp/xkms-file-signing/test-document.txt.sig
-
-[...]
-```
+**Current state:** stops with an error at its first key. See
+[Examples that stop with an error](#examples-that-stop-with-an-error).
 
 **Key Concepts:**
 - Hashing files with SHA-256
@@ -200,24 +178,8 @@ Demonstrates creating a Certificate Authority:
 go run examples/certificates/create-ca/main.go
 ```
 
-**Expected Output:**
-```
-=== Certificate Authority Creation ===
-
-1. Generating CA private key (ECDSA P-384)...
-   ✓ CA private key generated
-
-2. Creating CA certificate template...
-   Certificate template:
-     Common Name: Example Root CA
-     Organization: Example Organization
-     Valid From: 2025-01-15T10:00:00Z
-     Valid Until: 2035-01-15T10:00:00Z
-     Is CA: true
-     Max Path Length: 2
-
-[...]
-```
+**Current state:** stops with an error at its first key. See
+[Examples that stop with an error](#examples-that-stop-with-an-error).
 
 **Key Concepts:**
 - CA certificate structure
@@ -242,21 +204,8 @@ Shows how to issue certificates signed by a CA:
 go run examples/certificates/issue-cert/main.go
 ```
 
-**Expected Output:**
-```
-=== Certificate Issuance Examples ===
-
-1. Creating Certificate Authority...
-   ✓ CA created: Example Root CA
-
-2. Issuing server certificate...
-   ✓ Server certificate issued for: server.example.com
-
-3. Issuing client certificate...
-   ✓ Client certificate issued for: client@example.com
-
-[...]
-```
+**Current state:** stops with an error at its first key. See
+[Examples that stop with an error](#examples-that-stop-with-an-error).
 
 **Key Concepts:**
 - Server vs client certificates
@@ -285,7 +234,6 @@ go run examples/certificates/manage-chain/main.go
 **Expected Output:**
 ```
 === Certificate Chain Management ===
-
 1. Creating Root CA...
    ✓ Root CA created: Example Root CA
 
@@ -326,7 +274,6 @@ go run examples/tls/server/main.go
 **Expected Output:**
 ```
 === TLS Server Example ===
-
 1. Creating Certificate Authority...
    ✓ CA created
 
@@ -373,21 +320,8 @@ Creates a TLS client with client certificates:
 go run examples/tls/client/main.go
 ```
 
-**Expected Output:**
-```
-=== TLS Client Example ===
-
-1. Creating Certificate Authority...
-   ✓ CA created
-
-2. Creating client certificate...
-   ✓ Client certificate created
-
-3. Loading TLS certificate from xkms...
-   ✓ TLS certificate loaded
-
-[...]
-```
+**Current state:** stops with an error at its first key. See
+[Examples that stop with an error](#examples-that-stop-with-an-error).
 
 **Key Concepts:**
 - Client certificate authentication
@@ -417,6 +351,7 @@ go run examples/symmetric-encryption/aes/aes-encryption.go
 **Expected Output:**
 ```
 === Symmetric Encryption Example (AES-256-GCM) ===
+Key storage location: /tmp/symmetric-encryption-example
 
 --- Example 1: Basic AES-256 Encryption ---
 1. Generating AES-256 key...
@@ -452,27 +387,26 @@ Shows symmetric encryption with cloud KMS providers:
 - AWS KMS symmetric encryption
 - GCP KMS symmetric encryption
 - Azure Key Vault symmetric encryption
-- Cross-cloud compatibility
-- Cloud-specific features
+
+Each provider has its own program and build tag. See the
+[cloud README](symmetric-encryption/cloud/README.md) for the environment variables.
 
 **Run:**
 ```bash
 # AWS KMS
-go run examples/symmetric-encryption/cloud/cloud-kms.go -backend=aws
+go run -tags awskms ./examples/symmetric-encryption/cloud/aws
 
 # GCP KMS
-go run examples/symmetric-encryption/cloud/cloud-kms.go -backend=gcp
+go run -tags gcpkms ./examples/symmetric-encryption/cloud/gcp
 
 # Azure Key Vault
-go run examples/symmetric-encryption/cloud/cloud-kms.go -backend=azure
+go run -tags azurekv ./examples/symmetric-encryption/cloud/azure
 ```
 
 **Key Concepts:**
 - Cloud-based symmetric encryption
 - Provider abstraction
 - Unified API across clouds
-- Cloud HSM integration
-- Managed key rotation
 
 ---
 
@@ -493,32 +427,8 @@ cd examples/webauthn/server
 go run main.go
 ```
 
-Then open `https://localhost:8443` in your browser.
-
-**Expected Output:**
-```
-=== WebAuthn Server Example ===
-
-Configuration:
-  RP ID:      localhost
-  RP Name:    go-xkms Example
-  RP Origins: [https://localhost:8443]
-  Port:       8443
-
-1. Initializing WebAuthn stores...
-   ✓ Memory stores initialized
-   ✓ Session cleanup routine started
-
-2. Configuring WebAuthn service...
-   ✓ WebAuthn service created
-
-3. Setting up HTTP handlers...
-   ✓ WebAuthn API mounted at /api/v1/webauthn
-   ✓ Static files mounted at /
-   ✓ Health endpoint at /health
-
-[...]
-```
+**Current state:** stops with an error before it listens. See
+[Examples that stop with an error](#examples-that-stop-with-an-error).
 
 **Key Concepts:**
 - WebAuthn registration and authentication flows
@@ -544,21 +454,8 @@ Demonstrates various key rotation strategies:
 go run examples/advanced/key-rotation/main.go
 ```
 
-**Expected Output:**
-```
-=== Key Rotation Examples ===
-
-1. Basic Key Rotation
-   a. Generating initial key...
-      ✓ Initial key generated: *ecdsa.PrivateKey
-   b. Rotating key...
-      ✓ Key rotated: *ecdsa.PrivateKey
-   c. Verifying rotation...
-      ✓ Current key retrieved: *ecdsa.PrivateKey
-      ✓ Rotation completed successfully
-
-[...]
-```
+**Current state:** stops with an error at its first key. See
+[Examples that stop with an error](#examples-that-stop-with-an-error).
 
 **Key Concepts:**
 - Zero-downtime rotation
@@ -583,20 +480,8 @@ Shows thread-safe concurrent operations:
 go run examples/advanced/concurrent-ops/main.go
 ```
 
-**Expected Output:**
-```
-=== Concurrent Operations Examples ===
-
-1. Concurrent Key Generation
-   Generating 10 keys concurrently...
-   Results:
-     ✓ Successful: 10 keys
-     ✗ Failed: 0 keys
-     Duration: 245ms
-     Rate: 40.82 keys/sec
-
-[...]
-```
+**Current state:** stops with an error at its first key. See
+[Examples that stop with an error](#examples-that-stop-with-an-error).
 
 **Key Concepts:**
 - Thread-safety
@@ -607,65 +492,90 @@ go run examples/advanced/concurrent-ops/main.go
 
 ---
 
+### More Examples
+
+| Directory | Shows | Guide |
+|-----------|-------|-------|
+| `advanced/ecies/` | ECIES encryption, alone and with a backend | [README](advanced/ecies/README.md) |
+| `advanced/x25519-ecdh/` | X25519 key agreement | [README](advanced/x25519-ecdh/README.md) |
+| `attestation/basic-attestation/` | The steps of key attestation, with a simulated attestation | - |
+| `certificates/hardware/` | Certificates with TPM 2.0 and PKCS#11 | [README](certificates/hardware/README.md) |
+| `quantum/` | Post-quantum signatures and key encapsulation | [README](quantum/README.md) |
+| `symmetric-encryption/chacha20/` | ChaCha20-Poly1305 encryption | [README](symmetric-encryption/chacha20/README.md) |
+| `config/` | xkmsd configuration files | [README](config/README.md) |
+
 ## Common Patterns
 
 ### Creating a Keystore
 
 ```go
-// Initialize filesystem
-fs := afero.NewOsFs()
-keyStorage := file.NewKeyStorage(fs, "/path/to/keys")
-certStorage := file.NewCertStorage(fs, "/path/to/certs")
+// Keys and certificates in one directory
+store, err := file.New("/path/to/storage")
 
-// Create backend
-backend, err := pkcs8.NewBackend(keyStorage, &pkcs8.Config{
-    PasswordPolicy: backend.PasswordPolicyOptional,
+// Create the PKCS#8 key provider
+provider, err := pkcs8.NewBackend(&pkcs8.Config{
+    KeyStorage: store,
 })
 
 // Create xkms
-ks, err := xkms.New(&xkms.Config{
-    Backend:     backend,
-    CertStorage: certStorage,
+ks, err := xkms.New(&xkms.BackendConfig{
+    Backend:     provider,
+    CertStorage: store,
 })
 defer ks.Close()
 ```
 
 ### Generating Keys
 
+The PKCS#8 backend refuses to store a key without a password, unless
+`pkcs8.Config.AllowPlaintextKeys` is set.
+
 ```go
+ctx := context.Background()
+password, err := types.NewPassword([]byte("my-secure-password"))
+
 // RSA key
-rsaAttrs := &backend.KeyAttributes{
+rsaAttrs := &types.KeyAttributes{
     CN:           "my-rsa-key",
+    KeyType:      backend.KEY_TYPE_TLS,
+    StoreType:    backend.STORE_SW,
     KeyAlgorithm: x509.RSA,
-    RSAAttributes: &backend.RSAAttributes{
+    RSAAttributes: &types.RSAAttributes{
         KeySize: 2048,
     },
+    Password: password,
 }
-rsaKey, err := ks.GenerateRSA(rsaAttrs)
+rsaKey, err := ks.GenerateRSA(ctx, rsaAttrs)
 
 // ECDSA key
-ecdsaAttrs := &backend.KeyAttributes{
+ecdsaAttrs := &types.KeyAttributes{
     CN:           "my-ecdsa-key",
+    KeyType:      backend.KEY_TYPE_TLS,
+    StoreType:    backend.STORE_SW,
     KeyAlgorithm: x509.ECDSA,
-    ECCAttributes: &backend.ECCAttributes{
+    ECCAttributes: &types.ECCAttributes{
         Curve: elliptic.P256(),
     },
+    Password: password,
 }
-ecdsaKey, err := ks.GenerateECDSA(ecdsaAttrs)
+ecdsaKey, err := ks.GenerateECDSA(ctx, ecdsaAttrs)
 
 // Ed25519 key
-ed25519Attrs := &backend.KeyAttributes{
+ed25519Attrs := &types.KeyAttributes{
     CN:           "my-ed25519-key",
+    KeyType:      backend.KEY_TYPE_TLS,
+    StoreType:    backend.STORE_SW,
     KeyAlgorithm: x509.Ed25519,
+    Password:     password,
 }
-ed25519Key, err := ks.GenerateEd25519(ed25519Attrs)
+ed25519Key, err := ks.GenerateEd25519(ctx, ed25519Attrs)
 ```
 
 ### Signing Data
 
 ```go
 // Get signer
-signer, err := ks.Signer(keyAttrs)
+signer, err := ks.Signer(ctx, keyAttrs)
 
 // Sign data
 message := []byte("data to sign")
@@ -676,31 +586,32 @@ signature, err := signer.Sign(rand.Reader, hash[:], crypto.SHA256)
 ### Symmetric Encryption
 
 ```go
-// Get symmetric backend
-symBackend, ok := ks.Backend().(backend.SymmetricBackend)
+// Create the symmetric key provider
+provider, err := symmetric.NewBackend(&symmetric.Config{
+    KeyStorage: store,
+})
 
 // Generate AES-256-GCM key
-attrs := &backend.KeyAttributes{
-    CN:           "my-encryption-key",
-    KeyType:      backend.KEY_TYPE_ENCRYPTION,
-    StoreType:    backend.STORE_SW,
-    KeyAlgorithm: backend.ALG_AES256_GCM,
-    AESAttributes: &backend.AESAttributes{KeySize: 256},
+attrs := &types.KeyAttributes{
+    CN:                 "my-encryption-key",
+    KeyType:            backend.KEY_TYPE_ENCRYPTION,
+    StoreType:          backend.STORE_SW,
+    SymmetricAlgorithm: types.SymmetricAES256GCM,
 }
-key, err := symBackend.GenerateSymmetricKey(attrs)
+key, err := provider.GenerateSymmetricKey(ctx, attrs)
 
 // Get encrypter
-encrypter, err := symBackend.SymmetricEncrypter(attrs)
+encrypter, err := provider.SymmetricEncrypter(ctx, attrs)
 
 // Encrypt data with AAD
 plaintext := []byte("sensitive data")
 aad := []byte("context information")
-encrypted, err := encrypter.Encrypt(plaintext, &backend.EncryptOptions{
+encrypted, err := encrypter.Encrypt(plaintext, &types.EncryptOptions{
     AdditionalData: aad,
 })
 
 // Decrypt data
-decrypted, err := encrypter.Decrypt(encrypted, &backend.DecryptOptions{
+decrypted, err := encrypter.Decrypt(encrypted, &types.DecryptOptions{
     AdditionalData: aad,
 })
 ```
@@ -731,7 +642,7 @@ certBytes, err := x509.CreateCertificate(
 
 // Store certificate
 cert, _ := x509.ParseCertificate(certBytes)
-err = ks.SaveCert("example.com", cert)
+err = ks.SaveCert(ctx, "example.com", cert)
 ```
 
 ## Best Practices
@@ -753,7 +664,7 @@ defer ks.Close()
 Handle errors appropriately:
 
 ```go
-key, err := ks.GenerateRSA(attrs)
+key, err := ks.GenerateRSA(ctx, attrs)
 if err != nil {
     log.Fatalf("Failed to generate key: %v", err)
 }
@@ -764,7 +675,7 @@ if err != nil {
 Use descriptive Common Names:
 
 ```go
-attrs := &backend.KeyAttributes{
+attrs := &types.KeyAttributes{
     CN:           "production-api-server-2025",
     KeyAlgorithm: x509.ECDSA,
     // ...
@@ -804,8 +715,11 @@ tlsConfig := &tls.Config{
 
 ### Common Issues
 
-**Issue: "Failed to create xkms"**
-- Ensure the storage directories exist and are writable
+**Issue: "plaintext key persistence is not allowed"**
+- Set `Password` in the key attributes, or `AllowPlaintextKeys` in `pkcs8.Config` for a demonstration
+
+**Issue: "Failed to create storage"**
+- Ensure the storage directory can be created and is writable
 - Check filesystem permissions
 
 **Issue: "Key not found"**
