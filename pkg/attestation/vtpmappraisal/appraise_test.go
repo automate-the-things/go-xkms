@@ -233,7 +233,7 @@ type world struct {
 	ctx context.Context
 	now time.Time
 
-	manufacturer, endorsementRoot, intermediate, akCA, otherIssuer *appraisaltest.Authority
+	manufacturer, endorsementRoot, intermediate, akCA, otherIssuer, rvCA *appraisaltest.Authority
 
 	hostEKKey, vtpmEKKey *ecdsa.PrivateKey
 	hostAK, otherHostAK  *appraisaltest.AttestationKey
@@ -272,8 +272,8 @@ func newWorld(t *testing.T) *world {
 }
 
 // newWorldIn is newWorld with the endorsements, reference values, host
-// result and evidence under tenant.
-func newWorldIn(t *testing.T, tenant string) *world {
+// result and evidence under tenant, and opts on the quote appraiser.
+func newWorldIn(t *testing.T, tenant string, opts ...appraisal.Option) *world {
 	t.Helper()
 	w := &world{t: t, ctx: context.Background(), now: time.Now().UTC().Truncate(time.Second), recordTenant: tenant}
 	w.manufacturer = newAuthority(t, "TPM manufacturer root", nil)
@@ -281,36 +281,26 @@ func newWorldIn(t *testing.T, tenant string) *world {
 	w.intermediate = newAuthority(t, "endorsement intermediate", w.endorsementRoot)
 	w.akCA = newAuthority(t, "AK CA", nil)
 	w.otherIssuer = newAuthority(t, "other EK issuer", nil)
-	rvCA := newAuthority(t, "reference value CA", nil)
+	w.rvCA = newAuthority(t, "reference value CA", nil)
 
 	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
 	if err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	if w.quotes, err = appraisal.NewAppraiser(store); err != nil {
+	if w.quotes, err = appraisal.NewAppraiser(store, opts...); err != nil {
 		t.Fatalf("appraiser: %v", err)
 	}
 	for _, e := range []appraisal.PutEndorsementRequest{
 		{Name: "tpm-manufacturer", Kind: appraisal.EndorsementEKRoot, CertificatePEM: w.manufacturer.CertificatePEM()},
 		{Name: "ak-ca", Kind: appraisal.EndorsementAKRoot, CertificatePEM: w.akCA.CertificatePEM()},
-		{Name: "rv-ca", Kind: appraisal.EndorsementReferenceSigner, CertificatePEM: rvCA.CertificatePEM()},
+		{Name: "rv-ca", Kind: appraisal.EndorsementReferenceSigner, CertificatePEM: w.rvCA.CertificatePEM()},
 	} {
 		if _, err := w.quotes.PutEndorsement(w.ctx, tenant, &e); err != nil {
 			t.Fatalf("endorse %s: %v", e.Name, err)
 		}
 	}
-	signerCert, signerKey, err := appraisaltest.SignerUnder(rvCA)
-	if err != nil {
-		t.Fatalf("signer: %v", err)
-	}
 	w.vmPCRs = appraisaltest.PCRValues(0, 4, 7)
-	corim, err := appraisaltest.SignCoRIM(w.vmPCRs, signerKey, []*x509.Certificate{signerCert})
-	if err != nil {
-		t.Fatalf("sign CoRIM: %v", err)
-	}
-	if _, err := w.quotes.PutReferenceValues(w.ctx, tenant, &appraisal.PutReferenceValuesRequest{Name: testRVName, SignedCoRIM: corim}); err != nil {
-		t.Fatalf("reference values: %v", err)
-	}
+	w.putReferenceValues(tenant, testRVName, w.vmPCRs)
 
 	// The host: an EK under the manufacturer root and an AK of that EK.
 	w.hostEKKey = newKey(t)
@@ -368,6 +358,23 @@ func newWorldIn(t *testing.T, tenant string) *world {
 		Now:                     func() time.Time { return w.now },
 	}
 	return w
+}
+
+// putReferenceValues stores values as the tenant's signed reference values
+// name.
+func (w *world) putReferenceValues(tenant, name string, values map[uint32][]byte) {
+	w.t.Helper()
+	signerCert, signerKey, err := appraisaltest.SignerUnder(w.rvCA)
+	if err != nil {
+		w.t.Fatalf("signer: %v", err)
+	}
+	corim, err := appraisaltest.SignCoRIM(values, signerKey, []*x509.Certificate{signerCert})
+	if err != nil {
+		w.t.Fatalf("sign CoRIM: %v", err)
+	}
+	if _, err := w.quotes.PutReferenceValues(w.ctx, tenant, &appraisal.PutReferenceValuesRequest{Name: name, SignedCoRIM: corim}); err != nil {
+		w.t.Fatalf("reference values: %v", err)
+	}
 }
 
 func (w *world) vtpmSubject(vmID string, hostEK crypto.PublicKey) string {
