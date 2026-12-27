@@ -207,6 +207,35 @@ func TestDeleteNonExportableCAKey_Confirmed(t *testing.T) {
 	}
 }
 
+// limitedProvider declares only the given keys.
+type limitedProvider struct {
+	declaredProvider
+	declared types.KeyAlgorithms
+}
+
+func (p limitedProvider) Capabilities() types.Capabilities {
+	c := p.declaredProvider.Capabilities()
+	c.KeyAlgorithms = p.declared
+	return c
+}
+
+// An algorithm the backend does not declare is refused before a key is made.
+func TestNonExportableBackend_Undeclared(t *testing.T) {
+	ctx := context.Background()
+	svc, _ := serviceOver(t, limitedProvider{
+		declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)},
+		declared:         types.KeyAlgorithms{ECDSACurves: []string{"P-384"}, RSAKeySizes: []int{3072}},
+	})
+	for _, algorithm := range []string{"ECDSA-P384", "RSA-3072"} {
+		_, _, err := svc.NonExportableBackend(ctx, algorithm)
+		require.NoError(t, err, algorithm)
+	}
+	for _, algorithm := range []string{"", "ECDSA-P521", "RSA-2048", "Ed25519"} {
+		_, _, err := svc.NonExportableBackend(ctx, algorithm)
+		require.ErrorIs(t, err, kms.ErrInvalidInput, "algorithm %q", algorithm)
+	}
+}
+
 func TestCreateNonExportableCAKey_DefaultAndBadAlgorithm(t *testing.T) {
 	ctx := context.Background()
 	svc, base := serviceOver(t, declaredProvider{KeyProvider: softwareProvider(t)})

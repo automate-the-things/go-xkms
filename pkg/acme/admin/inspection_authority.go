@@ -17,6 +17,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -33,6 +34,8 @@ import (
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // defaultInspectionCAValidityYears is the life of an inspection authority
@@ -59,7 +62,11 @@ const inspectionClosedFor = 2 * time.Minute
 var errInspectionCAStillCreating = errors.New("admin: the tenant's inspection authority was still being created; its record is kept, delete the tenant again")
 
 // IssuerSignaturePolicy refuses issuer, a CA certificate of tenant, when the
-// crypto policies in force allow no issuer signature under its key.
+// crypto policies in force allow no issuer signature under its key. That
+// refusal wraps cryptoagility.ErrNoAllowedAlgorithm; any other error says
+// that the policies could not be asked. It reads the algorithm, curve and
+// size of the issuer's key and its names, and no signature: it is also asked
+// about a key that is not made yet.
 type IssuerSignaturePolicy func(ctx context.Context, tenant string, issuer *x509.Certificate) error
 
 // SetIssuerSignaturePolicy sets the crypto policy check a new inspection
@@ -81,7 +88,9 @@ func (s *TenantAwareAdminService) issuerSignaturePolicy() IssuerSignaturePolicy 
 type CreateInspectionCARequest struct {
 	CommonName string `json:"common_name"`
 	// KeyAlgorithm names the key algorithm with its curve or size, such as
-	// "ECDSA-P384". Empty means ECDSA on P-256.
+	// "ECDSA-P384". Empty means ECDSA on P-256 or, where the crypto
+	// policies or the key backend rule that out, the strongest key they
+	// allow. A named algorithm is never replaced by another.
 	KeyAlgorithm string `json:"key_algorithm,omitempty"`
 	// ValidityYears is the life of the authority; 0 means 5 years.
 	ValidityYears int `json:"validity_years,omitempty"`
@@ -149,6 +158,8 @@ func requireOwnRecord(tenant *entities.Tenant, tenantID string) error {
 // non-exportable (kms.ErrKeyExportable otherwise). A tenant has at most one:
 // a second is refused with ErrInspectionCAExists, on every replica, since the
 // tenant record is reserved by compare-and-swap before a key is generated.
+// When the request names no key algorithm and the crypto policies allow none
+// the backend makes, it fails with cryptoagility.ErrNoAllowedAlgorithm.
 func (s *TenantAwareAdminService) CreateInspectionCA(ctx context.Context, tenantID string, req CreateInspectionCARequest) (*InspectionCAInfo, error) {
 	if tenantID == "" {
 		return nil, wrapInputError("tenant_id", "tenant ID is required")
@@ -180,9 +191,14 @@ func (s *TenantAwareAdminService) CreateInspectionCA(ctx context.Context, tenant
 	if _, err := s.caInventoryRecord(ctx, tenantID); err != nil {
 		return nil, err
 	}
-	backend, algorithm, err := keys.NonExportableBackend(ctx, req.KeyAlgorithm)
+	var backend, algorithm string
+	if req.KeyAlgorithm == "" {
+		backend, algorithm, err = chooseInspectionKey(ctx, keys, permit, tenantID, req.CommonName)
+	} else {
+		backend, algorithm, err = keys.NonExportableBackend(ctx, req.KeyAlgorithm)
+	}
 	if err != nil {
-		return nil, inspectionKeyError("choose the backend of", err)
+		return nil, inspectionKeyError("choose the key of", err)
 	}
 	var suffix [16]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
@@ -228,6 +244,86 @@ func (s *TenantAwareAdminService) CreateInspectionCA(ctx context.Context, tenant
 		slog.String("ca_id", active.ID),
 		slog.String("serial", active.SerialNumber))
 	return inspectionCAInfo(active), nil
+}
+
+// inspectionKeyChoices are the keys an inspection authority may get when its
+// request names none, each as the key service names it and as a public key of
+// that algorithm, curve and size for the crypto policy check. No private key
+// belongs to any of them. The sizes of RSA stand strongest first.
+var inspectionKeyChoices = []struct {
+	name   string
+	public crypto.PublicKey
+}{
+	{"ECDSA-P-256", &ecdsa.PublicKey{Curve: elliptic.P256()}},
+	{"ECDSA-P-384", &ecdsa.PublicKey{Curve: elliptic.P384()}},
+	{"ECDSA-P-521", &ecdsa.PublicKey{Curve: elliptic.P521()}},
+	{"Ed25519", make(ed25519.PublicKey, ed25519.PublicKeySize)},
+	{"RSA-4096", rsaPublicKeyOfSize(4096)},
+	{"RSA-3072", rsaPublicKeyOfSize(3072)},
+	{"RSA-2048", rsaPublicKeyOfSize(2048)},
+}
+
+// rsaPublicKeyOfSize returns a value with a modulus of the given size, which
+// is no usable key.
+func rsaPublicKeyOfSize(bits uint) *rsa.PublicKey {
+	return &rsa.PublicKey{N: new(big.Int).Lsh(big.NewInt(1), bits-1), E: 65537}
+}
+
+// chooseInspectionKey returns the backend and algorithm of the key of an
+// inspection authority whose request names no algorithm. The key backend and
+// permit, which applies the operator's and the tenant's crypto policy, leave
+// the allowed keys; cryptoagility.Choose picks the algorithm among them and
+// then the curve: ECDSA on P-256 when it is there, else the strongest
+// (docs/crypto-agility/engineering.md section 4). With none left the error
+// wraps cryptoagility.ErrNoAllowedAlgorithm. It makes no key.
+func chooseInspectionKey(ctx context.Context, keys kms.InspectionCAKeys, permit IssuerSignaturePolicy, tenantID, commonName string) (backend, algorithm string, err error) {
+	type held struct{ backend, algorithm string }
+	type names struct{ algorithm, curve cryptoagility.Name }
+	allowed := make(map[names]held)
+	algorithms, curves := cryptoagility.NewSet(), cryptoagility.NewSet()
+	for _, choice := range inspectionKeyChoices {
+		at, full, err := keys.NonExportableBackend(ctx, choice.name)
+		if errors.Is(err, kms.ErrInvalidInput) {
+			continue // the backend makes no such key
+		}
+		if err != nil {
+			return "", "", err
+		}
+		unsigned, err := unsignedInspectionCA(choice.public, tenantID, commonName)
+		if err != nil {
+			return "", "", err
+		}
+		err = permit(ctx, tenantID, unsigned)
+		if errors.Is(err, cryptoagility.ErrNoAllowedAlgorithm) {
+			continue
+		}
+		if err != nil {
+			return "", "", err
+		}
+		key, err := cryptoagility.KeyFromPublic(choice.public)
+		if err != nil {
+			return "", "", err
+		}
+		named := names{key.Algorithm, key.Curve}
+		if _, stronger := allowed[named]; stronger {
+			continue // a larger RSA key: Choose has no name for its size
+		}
+		allowed[named] = held{at, full}
+		algorithms[key.Algorithm] = struct{}{}
+		if key.Curve != "" {
+			curves[key.Curve] = struct{}{}
+		}
+	}
+	// The policies have been applied to every key in the sets.
+	var chosen names
+	chosen.algorithm, err = cryptoagility.Choose(cryptoagility.UseUnitCertificateKey, algorithms, nil, nil, nil)
+	if err == nil && chosen.algorithm == cryptoagility.Name(types.AlgorithmECDSA) {
+		chosen.curve, err = cryptoagility.Choose(cryptoagility.UseUnitCertificateCurve, curves, nil, nil, nil)
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("the crypto policies of tenant %s allow no key the backend makes: %w", tenantID, err)
+	}
+	return allowed[chosen].backend, allowed[chosen].algorithm, nil
 }
 
 // makeInspectionCA generates the key and certificate of the reserved

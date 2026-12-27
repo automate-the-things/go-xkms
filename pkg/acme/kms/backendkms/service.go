@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -248,6 +249,20 @@ func (k keySpec) String() string {
 	return k.alg.String()
 }
 
+// declaredIn reports whether a backend that declares declared makes keys of
+// this algorithm with its size or curve.
+func (k keySpec) declaredIn(declared types.KeyAlgorithms) bool {
+	switch k.alg {
+	case x509.ECDSA:
+		return k.curve != nil && slices.Contains(declared.ECDSACurves, k.curve.Params().Name)
+	case x509.RSA:
+		return slices.Contains(declared.RSAKeySizes, k.rsaBits)
+	case x509.Ed25519:
+		return declared.Ed25519
+	}
+	return false
+}
+
 // CreateCAKey generates a tenant CA's signing key in the backend. A key that
 // already exists under the name is refused, never replaced.
 func (s *Service) CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error) {
@@ -296,8 +311,9 @@ func custodyReporter(base xkms.Backend) (types.KeyCustodyReporter, error) {
 
 // NonExportableBackend returns the identity of the key backend and the full
 // name of algorithm. It refuses a backend that is known to export its keys or
-// that has a fixed key slot. A backend that reports the custody of its keys is
-// asked of the key itself, by CreateNonExportableCAKey.
+// that has a fixed key slot, and an algorithm the backend does not declare
+// (types.Capabilities.KeyAlgorithms). A backend that reports the custody of
+// its keys is asked of the key itself, by CreateNonExportableCAKey.
 func (s *Service) NonExportableBackend(_ context.Context, algorithm string) (backend, keyAlgorithm string, err error) {
 	spec, err := parseAlgorithm(algorithm)
 	if err != nil {
@@ -309,6 +325,9 @@ func (s *Service) NonExportableBackend(_ context.Context, algorithm string) (bac
 	}
 	if _, err := custodyReporter(base); err != nil {
 		return "", "", err
+	}
+	if !spec.declaredIn(base.KeyProvider().Capabilities().KeyAlgorithms) {
+		return "", "", fmt.Errorf("%w: key backend %s makes no %s key", kms.ErrInvalidInput, identity, spec)
 	}
 	return identity, spec.String(), nil
 }
