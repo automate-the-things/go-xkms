@@ -202,6 +202,45 @@ func (b *exchangeBackend) DeriveSharedSecret(ctx context.Context, attrs *types.K
 	return secret, err
 }
 
+// agreementOnly is the software backend cut down to its key-agreement keys:
+// it holds ECDSA curves and X25519, and neither signs nor decrypts.
+type agreementOnly struct{ *software.SoftwareBackend }
+
+func (b agreementOnly) Capabilities() types.Capabilities {
+	caps := b.SoftwareBackend.Capabilities()
+	caps.Signing, caps.Decryption = false, false
+	caps.QuantumSigning, caps.KeyEncapsulation = false, false
+	caps.KeyAlgorithms.RSAKeySizes = nil
+	caps.KeyAlgorithms.Ed25519 = false
+	caps.KeyAlgorithms.MLDSA, caps.KeyAlgorithms.MLKEM = nil, nil
+	return caps
+}
+
+func (b agreementOnly) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if attrs.ECCAttributes == nil && attrs.X25519Attributes == nil {
+		return nil, backend.ErrOperationNotSupported
+	}
+	return b.SoftwareBackend.GenerateKey(ctx, attrs)
+}
+
+func (agreementOnly) Signer(context.Context, *types.KeyAttributes) (crypto.Signer, error) {
+	return nil, backend.ErrOperationNotSupported
+}
+
+func (agreementOnly) Decrypter(context.Context, *types.KeyAttributes) (crypto.Decrypter, error) {
+	return nil, backend.ErrOperationNotSupported
+}
+
+// TestConformance_AgreementOnly passes a backend whose ECDSA keys only agree
+// secrets: its declared curves are proved by that and not by a signature.
+func TestConformance_AgreementOnly(t *testing.T) {
+	conformance.Run(t, conformance.Target{
+		New: func(t *testing.T) types.KeyProvider {
+			return agreementOnly{newExchange(t, "honest").SoftwareBackend}
+		},
+	})
+}
+
 // TestConformance_Exchange passes a backend that denies import, export and
 // key agreement with the typed errors, one whose export only it can unwrap,
 // one that denies export with ExportKeyTo's own typed error, and one wrapping
