@@ -160,12 +160,16 @@ signing keys. `KeyAttributes.AttestLevel` says where a key is held:
   hardware. A phone may name an algorithm or give its COSE number (-48, -49,
   -50).
 - `ListKeys` sets `AttestLevel` from the security level the phone reports.
-- `GetKey` and `Signer` refuse an ML-DSA key that is in neither the TEE nor
-  StrongBox, unless its attributes say `software`.
+- `GetKey`, `Signer` and `Decrypter` refuse an ML-DSA key that is in neither the
+  TEE nor StrongBox, unless its attributes say `software`.
+- They refuse with `ErrInvalidResponse` a phone's ML-DSA key asked for as another
+  algorithm or parameter set. A lookup by name alone compares neither.
 
 `Capabilities.HardwareBacked` describes the backend, not each of its keys: read
 `AttestLevel` for a key made in software on request. A phone's ML-DSA key is
-judged by the crypto policy like any other ML-DSA key.
+judged by the crypto policy like any other ML-DSA key, by the service and by the
+package-level `Sign` and `Verify`. A key ID that names a parameter set finds only
+a key of that set.
 
 The service's own `GenerateKey` names no ML-DSA algorithm, so these keys are
 made through the backend; the service then signs and verifies with them.
