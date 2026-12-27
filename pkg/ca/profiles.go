@@ -481,6 +481,27 @@ func NewTPMEndorsementCAProfile() ProfileProvider {
 	}
 }
 
+// ProfileNameInspectionAuthority names the profile of a tenant's inspection
+// authority. It is never registered, so SignCSR and
+// IssueCertificateWithProfile cannot select it.
+const ProfileNameInspectionAuthority = "inspection-authority"
+
+// NewInspectionAuthorityProfile creates the profile of a tenant's inspection
+// authority, a CA whose only use is to issue signing certificates that answer
+// a TLS client in the name of an outside host. Its extended key usage is
+// server authentication alone, which a verifier applies to every certificate
+// below it: nothing it signs passes as a TLS client.
+func NewInspectionAuthorityProfile() ProfileProvider {
+	return &caProfile{
+		baseProfile: baseProfile{
+			name:            ProfileNameInspectionAuthority,
+			keyUsage:        x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+			extKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			defaultValidity: 1825, // 5 years
+		},
+	}
+}
+
 // =============================================================================
 // End-Entity Profiles
 // =============================================================================
