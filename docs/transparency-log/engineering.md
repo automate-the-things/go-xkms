@@ -163,8 +163,7 @@ and nothing the log does changes that:
   minutes, and a claim a stopped node left lapses after that. Until then others
   get `ErrRevocationLogPending`.
 
-The retry every minute covers only what a start found pending and could not
-append. A revocation whose append fails while the node runs is retried by the
+The retry covers only what a start found pending and could not append. A revocation whose append fails while the node runs is retried by the
 caller or at the next start, unless that retry is still running: each round
 goes through every pending record.
 
