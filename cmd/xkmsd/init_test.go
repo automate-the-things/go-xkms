@@ -336,29 +336,19 @@ func TestResolveRelyingParty(t *testing.T) {
 		}
 	})
 
-	t.Run("no relying party falls back to the server's name", func(t *testing.T) {
+	t.Run("no configured relying party gives none", func(t *testing.T) {
 		// webauthn is an optional config section: every config without one
 		// reaches here with a nil pointer, which used to crash `xkmsd init`
-		// before a single ceremony step ran.
-		tls := config.TLSConfig{ServerCN: "server.example.com"}
-		for _, cfg := range []*config.Config{{TLS: tls}, {TLS: tls, WebAuthn: &config.WebAuthnConfig{}}} {
-			id, name := resolveRelyingParty(cfg)
-			if id != "server.example.com" || name != "server.example.com" {
-				t.Fatalf("resolveRelyingParty(%+v) = (%q, %q), want tls.server_cn", cfg, id, name)
-			}
-		}
-	})
-
-	t.Run("no name in the configuration gives none", func(t *testing.T) {
-		// server.host is a listen address and an IP address is not a domain:
-		// neither can scope a passkey.
+		// before a single ceremony step ran. The server reads its relying
+		// party ID from webauthn.rp_id only, so no other name stands in.
 		for _, cfg := range []*config.Config{
 			nil,
 			{},
 			{WebAuthn: &config.WebAuthnConfig{}},
+			{WebAuthn: &config.WebAuthnConfig{RPDisplayName: "xkms console"}},
 			{Server: config.ServerConfig{Host: "listen.example.com"}},
-			{TLS: config.TLSConfig{ServerCN: "192.0.2.1"}},
-			{TLS: config.TLSConfig{ServerCN: " "}},
+			{TLS: config.TLSConfig{ServerCN: "server.example.com"}},
+			{TLS: config.TLSConfig{ServerCN: "server.example.com"}, WebAuthn: &config.WebAuthnConfig{}},
 		} {
 			if id, name := resolveRelyingParty(cfg); id != "" || name != "" {
 				t.Fatalf("resolveRelyingParty(%+v) = (%q, %q), want none", cfg, id, name)

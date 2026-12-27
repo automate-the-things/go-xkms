@@ -399,8 +399,7 @@ available. Holder enrolment and Shamir custody are go-qrdb's own ceremony, run
 against the node. The default login factor for the administrator is `mtls` —
 pass `--admin-factor fido2` to enroll a FIDO2 security key
 (`--passkey-device` and `--passkey-pin-stdin` select and unlock it). A security
-key needs `webauthn.rp_id` in the configuration, or a host name in
-`tls.server_cn`.
+key needs `webauthn.rp_id` in the configuration.
 
 The canonical `XKMS_*` environment variables (`XKMS_SO_PIN`,
 `XKMS_BARRIER_STRATEGY`) are equivalent to the flags. Run `xkmsd init --help` for the full list.

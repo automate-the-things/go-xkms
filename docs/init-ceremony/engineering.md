@@ -25,9 +25,9 @@
   the browser-path factor that reports itself available.
 - `xkmsd init --admin-factor` accepts only the factors init can enroll, `mtls`
   and `fido2`. Any other value is refused while the flag is parsed.
-- A planned `fido2` factor needs a relying party ID: `webauthn.rp_id`, or
-  `tls.server_cn` when that is empty and `tls.server_cn` is a host name. With
-  neither, init refuses before any state changes.
+- A planned `fido2` factor needs `webauthn.rp_id`, the only setting the server
+  reads its relying party ID from. When it is empty, init refuses before any
+  state changes.
 - `ca-bundle.pem` and `spki-pin.txt` belong to the CA that signed the
   administrator's client certificate. They serve client authentication only:
   the server's own certificate comes from the server's own CA.
@@ -49,7 +49,7 @@ re-exported from go-qrdb. The driver wraps its failures in
 ## Configuration
 
 `xkmsd init` reads the daemon config (`--config`) for storage, seal and
-relying-party settings (`webauthn.rp_id`, `tls.server_cn`), and `XKMS_SO_PIN`,
+relying-party settings (`webauthn.rp_id`), and `XKMS_SO_PIN`,
 `XKMS_BARRIER_STRATEGY` and `XKMS_PASSKEY_PIN`. See [cli.md](cli.md).
 
 ## Tests
