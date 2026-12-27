@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
@@ -42,6 +43,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -372,6 +375,149 @@ func TestInspectionCA_CryptoPolicyRefused(t *testing.T) {
 	_, err = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 	require.NoError(t, err)
 	assert.Equal(t, int32(1), keys.signs.Load())
+}
+
+// policyPermit is the issuer signature check over the two policies, as
+// XKMSService.PermitIssuerSignature makes it.
+func policyPermit(operator, tenant *cryptoagility.Policy) IssuerSignaturePolicy {
+	signatures := cryptoagility.NewSet(
+		cryptoagility.Name(types.SigSHA256WithRSA), cryptoagility.Name(types.SigECDSAWithSHA256),
+		cryptoagility.Name(types.SigECDSAWithSHA384), cryptoagility.Name(types.SigECDSAWithSHA512),
+		cryptoagility.Name(types.SigEd25519))
+	return func(_ context.Context, _ string, issuer *x509.Certificate) error {
+		key, err := cryptoagility.KeyFromPublic(issuer.PublicKey)
+		if err != nil {
+			return err
+		}
+		allowed, err := cryptoagility.Allowed(cryptoagility.UseCertificateIssuerSignature, signatures, operator, tenant, key)
+		if err != nil {
+			return err
+		}
+		if len(allowed) == 0 {
+			return &xkms.ErrValidation{Sentinel: cryptoagility.ErrNoAllowedAlgorithm}
+		}
+		return nil
+	}
+}
+
+// issuerPolicy limits the issuer signature to the allowed names (none means
+// every name) of at least minStrength bits.
+func issuerPolicy(minStrength int, allowed ...types.SignatureAlgorithmName) *cryptoagility.Policy {
+	use := cryptoagility.UsePolicy{Use: cryptoagility.UseCertificateIssuerSignature, MinStrength: minStrength}
+	for _, name := range allowed {
+		use.Allowed = append(use.Allowed, cryptoagility.Name(name))
+	}
+	return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{use}}
+}
+
+// limitedProvider is sealedProvider that declares only the given keys.
+type limitedProvider struct {
+	sealedProvider
+	declared types.KeyAlgorithms
+}
+
+func (p limitedProvider) Capabilities() types.Capabilities {
+	c := p.sealedProvider.Capabilities()
+	c.KeyAlgorithms = p.declared
+	return c
+}
+
+// A request that names no algorithm gets the default, ECDSA on P-256, or the
+// strongest key the policies allow in its place.
+func TestInspectionCA_UnnamedAlgorithm(t *testing.T) {
+	for name, tc := range map[string]struct {
+		operator, tenant *cryptoagility.Policy
+		want             string
+		curve            elliptic.Curve
+	}{
+		"no policy":                    {nil, nil, "ECDSA-P-256", elliptic.P256()},
+		"tenant allows only P-384":     {nil, issuerPolicy(0, types.SigECDSAWithSHA384), "ECDSA-P-384", elliptic.P384()},
+		"operator allows only P-384":   {issuerPolicy(0, types.SigECDSAWithSHA384), nil, "ECDSA-P-384", elliptic.P384()},
+		"both allow only P-384":        {issuerPolicy(192), issuerPolicy(0, types.SigECDSAWithSHA256, types.SigECDSAWithSHA384), "ECDSA-P-384", elliptic.P384()},
+		"operator asks for 192 bits":   {issuerPolicy(192), nil, "ECDSA-P-521", elliptic.P521()},
+		"P-256 allowed among stronger": {nil, issuerPolicy(0, types.SigECDSAWithSHA256, types.SigECDSAWithSHA512), "ECDSA-P-256", elliptic.P256()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newInspectionFixture(t)
+			svc := f.replica(t)
+			svc.SetIssuerSignaturePolicy(policyPermit(tc.operator, tc.tenant))
+			made, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, made.KeyAlgorithm)
+			pub, ok := parseInspectionCert(t, made).PublicKey.(*ecdsa.PublicKey)
+			require.True(t, ok)
+			assert.Equal(t, tc.curve, pub.Curve)
+			assert.Equal(t, 1, f.keyCount(t))
+			require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant))
+			assert.Zero(t, f.keyCount(t))
+		})
+	}
+}
+
+// With nothing allowed the creation fails before it reserves or makes
+// anything, and an algorithm the request names is refused, not replaced.
+func TestInspectionCA_NoAllowedAlgorithm(t *testing.T) {
+	for name, tc := range map[string]struct {
+		operator, tenant *cryptoagility.Policy
+		algorithm        string
+		reserves         bool
+	}{
+		"nothing allowed": {issuerPolicy(0, types.SigECDSAWithSHA256), issuerPolicy(0, types.SigECDSAWithSHA384), "", false},
+		"named, refused":  {nil, issuerPolicy(0, types.SigECDSAWithSHA384), "ECDSA-P256", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newInspectionFixture(t)
+			svc := f.replica(t)
+			var made atomic.Int32
+			keys := &faultyKeys{Service: f.keys, beforeCreate: func() { made.Add(1) }}
+			svc.SetTenantCAKeys(keys)
+			svc.SetIssuerSignaturePolicy(policyPermit(tc.operator, tc.tenant))
+			_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x", KeyAlgorithm: tc.algorithm})
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+			if !tc.reserves {
+				assert.Zero(t, made.Load(), "no key may be asked for")
+			}
+			assert.Zero(t, keys.signs.Load())
+			assert.Zero(t, f.keyCount(t))
+			_, err = svc.GetInspectionCA(ctx, inspectedTenant)
+			require.ErrorIs(t, err, ErrInspectionCANotFound)
+		})
+	}
+}
+
+// The choice is made among the keys the backend declares, and never takes a
+// weaker key while a stronger one is allowed.
+func TestChooseInspectionKey_Backend(t *testing.T) {
+	rsaSizes := []int{2048, 3072, 4096}
+	for name, tc := range map[string]struct {
+		declared types.KeyAlgorithms
+		tenant   *cryptoagility.Policy
+		want     string
+	}{
+		"no P-256":                  {types.KeyAlgorithms{ECDSACurves: []string{"P-384"}, RSAKeySizes: rsaSizes}, nil, "ECDSA-P-384"},
+		"no P-521":                  {types.KeyAlgorithms{ECDSACurves: []string{"P-256", "P-384"}}, issuerPolicy(192), "ECDSA-P-384"},
+		"largest RSA":               {types.KeyAlgorithms{RSAKeySizes: rsaSizes}, nil, "RSA-4096"},
+		"only RSA-2048":             {types.KeyAlgorithms{RSAKeySizes: []int{2048}}, nil, "RSA-2048"},
+		"Ed25519 before RSA-2048":   {types.KeyAlgorithms{RSAKeySizes: []int{2048}, Ed25519: true}, nil, "Ed25519"},
+		"RSA-2048 below the policy": {types.KeyAlgorithms{RSAKeySizes: []int{2048}}, issuerPolicy(128), ""},
+		"declares none":             {types.KeyAlgorithms{}, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+			require.NoError(t, err)
+			base, err := xkms.New(&xkms.BackendConfig{Backend: limitedProvider{sealedProvider{provider}, tc.declared}, CertStorage: storage.New()})
+			require.NoError(t, err)
+			_, algorithm, err := chooseInspectionKey(context.Background(), backendkms.NewForBackend(base), policyPermit(nil, tc.tenant), inspectedTenant, "x")
+			if tc.want == "" {
+				require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, algorithm)
+		})
+	}
 }
 
 // A destroy whose key deletion failed leaves the authority revoked, never

@@ -80,7 +80,8 @@ type InspectionCAKeys interface {
 	// and the full name of algorithm, with its size or curve; empty means
 	// ECDSA on P-256. It makes nothing. A backend known to export its keys
 	// is refused with an error wrapping ErrKeyExportable, and one that
-	// cannot hold a key per CA is refused too.
+	// cannot hold a key per CA is refused too. An algorithm the backend
+	// makes no key of is refused with ErrInvalidInput.
 	NonExportableBackend(ctx context.Context, algorithm string) (backend, keyAlgorithm string, err error)
 
 	// CreateNonExportableCAKey generates the signing key of a tenant CA in
