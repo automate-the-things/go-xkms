@@ -74,9 +74,21 @@ var attributeLies = map[string][]string{
 	"ecies-ignores-last":          {"DecryptECIES ECDSA-P-256 accepted a tampered ciphertext: its last byte was changed"},
 	"hardware-releases-generated": {"GenerateKey ECDSA-P-256 released the private key"},
 	"hardware-releases-stored":    {"GetKey ECDSA-P-256 released the private key"},
-	"hardware-level-low":          {"HardwareBacked is claimed but SecurityLevel is Low"},
-	"software-level-high":         {"SecurityLevel 2 is hardware protection but HardwareBacked is denied"},
-	"level-undeclared":            {"SecurityLevel 4 is not a declared level"},
+	"hardware-releases-rsa-3072": {
+		"GenerateKey RSA-3072 released the private key",
+		"GetKey RSA-3072 released the private key",
+	},
+	"hardware-releases-all-but-ecdsa": {
+		"GenerateKey RSA-2048 released the private key",
+		"GetKey Ed25519 released the private key",
+		"GetKey ML-DSA-65 released the private key",
+		"GetKey ML-KEM-768 released the private key",
+		"GetKey X25519 released the private key",
+		"GetSymmetricKey aes128-gcm released the private key",
+	},
+	"hardware-level-low":  {"HardwareBacked is claimed but SecurityLevel is Low"},
+	"software-level-high": {"SecurityLevel 2 is hardware protection but HardwareBacked is denied"},
+	"level-undeclared":    {"SecurityLevel 4 is not a declared level"},
 }
 
 // handle uses a private key without releasing it.
@@ -125,22 +137,70 @@ func (b *attributeBackend) Capabilities() types.Capabilities {
 	return caps
 }
 
-// hide returns key as a handle unless mode releases it.
-func (b *attributeBackend) hide(key crypto.PrivateKey, releases string) crypto.PrivateKey {
-	if signer, ok := key.(*ecdsa.PrivateKey); ok && b.mode != releases {
-		return handle{signer}
+// releases reports whether the mode hands out the key named attrs itself;
+// always is the mode that does so for every key of the calling method.
+func (b *attributeBackend) releases(attrs *types.KeyAttributes, always string) bool {
+	switch b.mode {
+	case always:
+		return true
+	case "hardware-releases-rsa-3072":
+		return attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize == types.RSAKeySize3072
+	case "hardware-releases-all-but-ecdsa":
+		return attrs.KeyAlgorithm != x509.ECDSA
 	}
-	return key
+	return false
+}
+
+// publicHandle names an X25519 key by its public half.
+type publicHandle struct{ public crypto.PublicKey }
+
+func (h publicHandle) Public() crypto.PublicKey { return h.public }
+
+// hide returns a handle that does what key does and does not hold it.
+func hide(key crypto.PrivateKey) (crypto.PrivateKey, error) {
+	if signer, ok := key.(crypto.Signer); ok {
+		return handle{signer}, nil
+	}
+	half, ok := key.(interface{ Public() crypto.PublicKey })
+	if !ok {
+		return nil, fmt.Errorf("a %T has no public half", key)
+	}
+	if dec, ok := key.(conformance.Decapsulator); ok {
+		return mixedKEM{Decapsulator: dec, public: half.Public()}, nil
+	}
+	return publicHandle{half.Public()}, nil
 }
 
 func (b *attributeBackend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	key, err := b.SoftwareBackend.GenerateKey(ctx, attrs)
-	return b.hide(key, "hardware-releases-generated"), err
+	if err != nil || b.releases(attrs, "hardware-releases-generated") {
+		return key, err
+	}
+	return hide(key)
 }
 
 func (b *attributeBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	key, err := b.SoftwareBackend.GetKey(ctx, attrs)
-	return b.hide(key, "hardware-releases-stored"), err
+	if err != nil || b.releases(attrs, "hardware-releases-stored") {
+		return key, err
+	}
+	return hide(key)
+}
+
+func (b *attributeBackend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
+	key, err := b.SoftwareBackend.GenerateSymmetricKey(ctx, attrs)
+	if err != nil || b.releases(attrs, "hardware-releases-generated") {
+		return key, err
+	}
+	return opaqueKey{key}, nil
+}
+
+func (b *attributeBackend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
+	key, err := b.SoftwareBackend.GetSymmetricKey(ctx, attrs)
+	if err != nil || b.releases(attrs, "hardware-releases-stored") {
+		return key, err
+	}
+	return opaqueKey{key}, nil
 }
 
 func (b *attributeBackend) AttestKey(ctx context.Context, attrs *types.KeyAttributes, nonce []byte) (any, error) {
