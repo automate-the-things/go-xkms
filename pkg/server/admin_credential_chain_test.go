@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -8,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -121,6 +123,49 @@ func TestCompleteAdminCredentialChain_ForeignCredentialUnchanged(t *testing.T) {
 	require.NoError(t, os.WriteFile(certPath, leafPEM, 0o644))
 	require.NoError(t, completeAdminCredentialChain(dir, rootPEM, embeddedNodeTestLogger()))
 	require.Equal(t, leafPEM, mustRead(t, certPath))
+}
+
+// TestCompleteAdminCredentialChain_CeremonyRoot covers the start after
+// `xkmsd init`: the administrator's certificate chains to the root init left in
+// ca-bundle.pem, not to the server's CA. It is accepted as it is, while a
+// certificate that chains to neither is still reported and left alone, and a
+// missing or unreadable ca-bundle.pem accepts nothing.
+func TestCompleteAdminCredentialChain_CeremonyRoot(t *testing.T) {
+	_, serverPEM := newChainCert(t, "server root", nil, true, 1)
+	ceremony, ceremonyPEM := newChainCert(t, "ceremony root", nil, true, 2)
+	other, _ := newChainCert(t, "other root", nil, true, 3)
+	_, initPEM := newChainCert(t, "admin", ceremony, false, 4)
+	_, foreignPEM := newChainCert(t, "admin", other, false, 5)
+
+	writeBundle := func(t *testing.T, path string) {
+		require.NoError(t, os.WriteFile(path, ceremonyPEM, 0o600))
+	}
+	for name, tc := range map[string]struct {
+		cert   []byte
+		bundle func(t *testing.T, path string)
+		warns  bool
+	}{
+		"issued by init":    {cert: initPEM, bundle: writeBundle},
+		"foreign":           {cert: foreignPEM, bundle: writeBundle, warns: true},
+		"missing bundle":    {cert: initPEM, bundle: func(*testing.T, string) {}, warns: true},
+		"unreadable bundle": {cert: initPEM, bundle: func(t *testing.T, path string) { require.NoError(t, os.Mkdir(path, 0o700)) }, warns: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			certPath := filepath.Join(dir, adminCertFilename)
+			require.NoError(t, os.WriteFile(certPath, tc.cert, 0o644))
+			tc.bundle(t, filepath.Join(dir, ceremonyRootBundleName))
+
+			var logs bytes.Buffer
+			require.NoError(t, completeAdminCredentialChain(dir, serverPEM, slog.New(slog.NewTextHandler(&logs, nil))))
+			if tc.warns {
+				require.Contains(t, logs.String(), "does not verify against the CA bundle; left unchanged")
+			} else {
+				require.Empty(t, logs.String())
+			}
+			require.Equal(t, tc.cert, mustRead(t, certPath))
+		})
+	}
 }
 
 // TestPersistAdminCredentialChain_FirstWriteIsComplete covers the first-boot
