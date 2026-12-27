@@ -1,6 +1,6 @@
 # DICE Device Identity — Architecture
 
-> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Last verified: 2026-10-17
+> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The question this answers
 
@@ -202,8 +202,8 @@ id-tp-diceRootOfTrust (`pkg/attestation/dice/roottype.go:70-82`):
 | hardware | DER OID `1.3.6.1.4.1.29377.101.24.1` | clear |
 | software | DER OID `1.3.6.1.4.1.29377.101.24.2` | set |
 
-A software root anywhere in the ancestry makes the identity software-rooted
-(CA m452). A layer whose `notSecure` flag is set is a software root whatever
+A software root anywhere in the ancestry makes the identity software-rooted.
+A layer whose `notSecure` flag is set is a software root whatever
 its `vendorInfo` says, and so is a layer whose `vendorInfo` names software;
 the chain is hardware only when some layer names hardware and none is a
 software root (`roottype.go:126-197`). A chain that declares nothing, or whose
@@ -211,10 +211,10 @@ software root (`roottype.go:126-197`). A chain that declares nothing, or whose
 value. A software root on any layer is held to the `notSecure` policy, so a
 verifier that does not permit `NotSecure` refuses it with
 `ErrOperationalStateNotPermitted` even when only an embedded CA said so
-(`verify.go:512`).
+(`verify.go:717`).
 
-The root type is read only from a chain that verified to a trusted root
-(CA m452): an unauthenticated chain carries no DiceTcbInfo a verifier may
+The root type is read only from a chain that verified to a trusted root:
+an unauthenticated chain carries no DiceTcbInfo a verifier may
 believe. It comes from the certificates on the paths `x509.Verify`
 authenticated to a configured root and nothing else (`RootTypeFromPaths`,
 `roottype.go:157`); a certificate appended beside those paths is signed by no
@@ -222,9 +222,9 @@ one the verifier trusts, so its declaration — a hardware root, say — is neve
 read. Without a trusted root, or when the chain did not verify to one, the
 root type is `RootTypeUnreported` whatever the certificates declare. That
 includes device-attest-01's raw-key records, whose leaf is authenticated by
-the provisioned DeviceID key rather than by a root (`registry.go:297`); its
-endorsed DeviceID path reports one (`registry.go:320`). `attestation.Verifier`
-anchors a `dice` statement through `dice.VerifyChain` (`verifier.go:477`),
+the provisioned DeviceID key rather than by a root (`registry.go:293`); its
+endorsed DeviceID path reports one (`registry.go:311`). `attestation.Verifier`
+anchors a `dice` statement through `dice.VerifyChain` (`pkg/attestation/verifier.go:515`),
 which handles the critical DiceTcbInfo that `crypto/x509` alone would refuse.
 `dice.Verify` puts the result on
 `Evidence.RootType`, and every path that hands a DICE result to a caller
@@ -232,8 +232,7 @@ carries it: `attestation.Result.RootType`, device-attest-01's
 `VerifiedAttestation.RootType` (persisted with the challenge, so finalize sees
 it), and `sdk/go`'s `DICERootType`.
 
-Rejected: a claim inside measurements (273). The possession set
-{10, 256, 273} and the ruled 273 shape belong to the application's evidence,
+Rejected: a claim inside measurements (273). The possession set and the required 273 shape belong to the application's evidence,
 and RFC 9711 has no root-type claim to borrow. DiceTcbInfo is the TCG's place
 for what the device's layer says about itself, and a verifier that does not
 know the go-xkms values still reads `notSecure` correctly.
@@ -241,7 +240,7 @@ know the go-xkms values still reads `notSecure` correctly.
 A software root is `notSecure`, so the operational-state policy refuses it
 unless `PermittedFlags.NotSecure` allows it, wherever in the chain it was
 declared — an embedded CA's declaration is held to the policy as the leaf's
-flags are (`verify.go:507`); accepting software roots is a fleet decision, not
+flags are (`verify.go:372`); accepting software roots is a fleet decision, not
 a default. An alias certificate that carries UCCS without DiceTcbInfo
 reports unreported.
 
@@ -293,7 +292,7 @@ client reads the claims set from the alias certificate it presented at the
 challenge (`aliasClaims`, `pkg/acme/client/enrollment.go:1247`).
 
 The template, which `BuildPossessionCRI` (`:258`) writes and the package
-comment states byte for byte (`:54-68`). The ADR's 365-byte vector pins it
+comment states byte for byte (`:52-68`). The ADR's 365-byte vector pins it
 (`TestPossessionVector`, `possession_test.go:141`):
 
 | Field | Value |
@@ -303,35 +302,38 @@ comment states byte for byte (`:54-68`). The ADR's 365-byte vector pins it
 | subjectPKInfo | id-ecPublicKey, prime256v1, uncompressed point |
 | attributes | one `extensionRequest` (1.2.840.113549.1.9.14, `:94`) |
 | extension 1 | `subjectAltName`, **critical** (RFC 5280 §4.2.1.6: the subject is empty), one otherName `id-on-permanentIdentifier` (RFC 4043), `identifierValue` = lower-case hex of the claims set's `ueid`, no assigner (`possessionExtensions`, `:355-370`) |
-| extension 2 | `tcg-dice-UCCS-evidence` (2.23.133.5.4.6), **critical**, the alias claims set with `eat_nonce` = `b`: CBOR `{10: b, 256: ueid, 273: measurements}` in deterministic order |
+| extension 2 | `tcg-dice-UCCS-evidence` (2.23.133.5.4.6), **critical**, the alias claims set with `eat_nonce` = `b`: CBOR `{10: b, 256: ueid, 273: measurements}`, or `{10: b, 256: ueid, 265: eat_profile, 266: submods, 273: measurements}` for a version-2 alias, in deterministic order |
 | signature | ecdsa-with-SHA256 |
 
 The request names its device as the ACME identifier type
 `permanent-identifier` (`PossessionIdentifierType`, `:89`) with value
-`hex(ueid)` (`Identifier`, `:217-219`), the form the challenge's identity
+`hex(ueid)` (`Identifier`, `:217`), the form the challenge's identity
 gate compares against the order. `BuildPossessionCRI` refuses a claims set
-with no `ueid` or no claim 273, or with any claim besides 10, 256 and 273
-(`possessionSet`, `:311`): the template has no place for them.
+with no `ueid` or no claim 273, or with any claim besides 10, 256 and 273,
+except the version-2 set that carries 265 and 266 as well
+(`possessionSet`, `:311`): the template has no place for another.
 
 `VerifyPossessionCSR` (`:485`) is the finalize side. `ParsePossessionCSR`
 (`:430`) rebuilds the template from the claims set it parsed and first refuses any request that is not what the template writes for the
-values it carries (`ErrPossessionCSRMalformed`), then seven checks run, each
-with its own error:
+values it carries (`ErrPossessionCSRMalformed`), then these checks run, in this
+order:
 
 | Check | Error | Where |
 |-------|-------|-------|
 | the signature verifies under the request's own key | `ErrPossessionSignatureInvalid` | `possession.go:501` |
 | the SubjectPublicKeyInfo is byte-equal to the attested leaf's | `ErrPossessionKeyMismatch` | `possession.go:504` |
 | the UCCS nonce is SHA-256 of this order's key authorization, compared in constant time | `ErrPossessionNonceMismatch` | `possession.go:507` |
-| the application evidence equals the alias certificate's, compared in constant time | `errPossessionEvidenceMismatch` | `possession.go:510` |
-| `eat_profile` (265) and `submods` (266) equal the alias certificate's, or both sets lack them | `ErrPossessionClaimsMismatch` | `possession.go:513` |
+| the application evidence is the alias certificate's | an error with no exported sentinel | `possession.go:510` |
+| the claims set version, and `eat_profile` and `submods` when present, are the alias certificate's | `ErrPossessionClaimsMismatch` | `possession.go:513` |
 | the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:516` |
-| the 32-byte application evidence equals the device's registered reference, compared in constant time | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:525` |
+| the application evidence is the device's registered reference, compared in constant time; a nil reference is refused | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:525` |
 
-The ACME finalize handler first binds the request's key to the attested key with
-`BindCSRKeyIn`, the gate every format shares, and then runs `VerifyPossessionCSR`
-for every `dice` record (`pkg/acme/server/handlers/device_attest.go:271-307`,
-called from `order_finalize.go:974`). A refusal is `badCSR`.
+The ACME finalize handler first runs `BindCSRKeyIn`, the gate every format
+shares, then reads the device's registry record once and runs this check
+against its application reference for every `dice` record
+(`pkg/acme/server/handlers/device_attest.go:270-306`, called from
+`order_finalize.go:976`). A refusal is `badCSR`; a registry that gives no
+record is `unauthorized`.
 
 A consequence of the identifier check: a `dice` order names one device and
 nothing else. An order that also asks for a DNS name, or for a second device,
@@ -339,11 +341,11 @@ cannot be finalized by a possession request.
 
 **Nothing in the request reaches the certificate.** The UCCS extension is
 evidence about this one request. The CA copies no requested extension: the CSR's
-extensions reach only a certificate profile (`pkg/ca/ca.go:1956`), and the
+extensions reach only a certificate profile (`pkg/ca/ca.go:3293`), and the
 finalize handler issues with the attested `permanentIdentifier` alone
-(`order_finalize.go:1254-1261`). `TestOrderFinalize_DeviceAttest01_CertificateAssertsTheAttestedIdentity`
+(`order_finalize.go:1263`). `TestOrderFinalize_DeviceAttest01_CertificateAssertsTheAttestedIdentity`
 proves it at the handler, and the `pkg/ca` subtest "a DICE possession request's
-extensions are not copied" (`sign_othernames_test.go:96`) proves it at the CA.
+extensions are not copied" (`sign_othernames_test.go:98`) proves it at the CA.
 
 #### Rejected: binding through `challengePassword`
 

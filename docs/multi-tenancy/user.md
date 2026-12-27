@@ -1,6 +1,6 @@
 # Multi-Tenancy — User Guide
 
-> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Choose the isolation mode with the customer's requirement in front of you
 
@@ -63,6 +63,10 @@ A tenant entitled to `raft` but limited to one database is perfectly coherent.
 **`0` means "use the system default", not "zero allowed".** Every quota field
 works this way, and it catches people.
 
+Both commands replace the whole set. Repeat every value you want to keep: a
+quota you leave out goes back to the default, and an entitlement you leave out
+is withdrawn.
+
 ## What tenants cannot do
 
 Tenants cannot change their own isolation mode, entitlements or quotas. All
@@ -84,9 +88,9 @@ another tenant's SSH keys, TPM policies, passwords or OIDC credentials; those
 requests answer "not found", exactly as they would for a tenant that does not
 exist. To act inside a tenant, act as one of that tenant's identities.
 
-The same holds for `xkmsctl` over the local unix socket: the daemon sees you
-as `uid:<your uid>` in the `system` tenant. A personal object you create that
-way (an SSH key in `user` scope, say) is owned by `uid:<your uid>`.
+The same holds for `xkmsctl` over the local unix socket: the daemon sees you as
+the client certificate or login session you present, in that credential's
+tenant.
 
 ## Troubleshooting
 
@@ -100,10 +104,11 @@ way (an SSH key in `user` scope, say) is owned by `uid:<your uid>`.
 | user operations ignore the tenant | expected — the user plane is identity-scoped, not tenant-scoped | not a bug |
 | the control plane works before any tenant is unsealed | expected — the SO certificate is scoped to the `system` tenant | not a bug |
 | a system-tenant operator gets "not found" for another tenant's certificate, SSH key or TPM policy | expected — the system tenant is confined to itself outside tenant administration | act as an identity of that tenant |
-| every call over the unix socket fails `Unavailable` | the socket's credential policy (exclusive peers) refused your uid/gid | add it to the allowlist, or run as an allowed user |
+| every call over the unix socket fails `Unauthenticated` | the call carried no credential | log in, or give `xkmsctl` a client certificate |
+| `tenant delete` is refused | the tenant still has databases | delete its databases first |
 
 ## Where to go next
 
 - Barrier strategies and recovery: [`../sealing-and-barrier/user.md`](../sealing-and-barrier/user.md)
 - Where the system tenant's certificate comes from: [`../init-ceremony/user.md`](../init-ceremony/user.md)
-- Filtering audit records by tenant: [`../audit-log/user.md`](../audit-log/user.md)
+- What the audit log records: [`../audit-log/user.md`](../audit-log/user.md)
