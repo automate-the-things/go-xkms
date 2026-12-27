@@ -49,9 +49,50 @@ The fix is two scripts with one job each, not one script with a flag:
    the commit it is about to tag is exactly what was reviewed, and only then
    creates and pushes the three signed tags atomically.
 
-A direct push to `main` can no longer produce a tag under any circumstance:
-nothing but `release-tag.sh` ever creates one, and it refuses to run against
-anything it did not just fetch and verify.
+A hand-cut release is tagged by `release-tag.sh` alone, and it refuses to run
+against anything it did not just fetch and verify.
+
+## The per-push release (go-xkms#3601)
+
+The one other thing that creates a release tag is
+`scripts/release-on-push.sh`, run by `.github/workflows/release-on-push.yml`
+when CI passes for a push to `main`. It tags that commit with the highest
+`v*` version, PATCH bumped, `-alpha` appended, and dispatches `release.yml`.
+
+It publishes nothing for a commit that a `v*` tag already points at, or that a
+`v*` tag on `main` already contains. CI runs finish out of order, so a newer
+commit can be tagged first; a higher version on the older commit would then
+carry older code. The run ends green and its summary names the tag. Hand-cut
+tags on `main` count like the script's own. A tag on a side branch that is not
+merged holds nothing back, but its version is still never used again: the next
+version is chosen above every `v*` tag, wherever it points.
+
+For a commit that is itself tagged, the script asks GitHub whether the tag has
+a published release, and the summary says which of three cases it is:
+
+- it has one: the summary names it and the script does nothing further. It does
+  not check that the release has all its files and images;
+- it has none, for example because an earlier run pushed the tag but failed to
+  dispatch the release: the script does not dispatch it either, and the summary
+  gives the command to run by hand;
+- GitHub did not answer: the summary says that this could not be checked, and
+  gives no dispatch command.
+
+The command carries `per_push=true` only when the script made the tag, which it
+tells by its own annotation (`<tag>: green push to main`). Every other tag,
+lightweight ones included, counts as hand-cut and gets the command without it:
+with `per_push=true`, `release.yml` skips the `VERSION` and `CHANGELOG.md`
+checks, only reports a wrong pin, and refuses a tag that is not
+`vX.Y.Z-alpha`.
+
+A release dispatched from `main` also moves the `latest` tag of the server and
+CLI images to the version it builds, even when a higher version is already
+published. Check that before running the command for an older tag.
+
+Not every green push gets a version of its own. The runs share one concurrency
+group: one runs at a time and is never cancelled by a newer one, but GitHub
+keeps only one more waiting, and a newer run replaces it. The commit of a
+replaced run is released as part of the next commit of `main` that is tagged.
 
 ## The invariant
 
