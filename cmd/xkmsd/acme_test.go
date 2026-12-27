@@ -1021,21 +1021,26 @@ func TestBuildClusterPreSignHooks_StampsEnrolledMembersOnly(t *testing.T) {
 	}
 	enrolled := []string{common.ChallengeTypeEnroll01}
 
-	exts, err := registry.Execute(&handlers.OrderPreSignHookContext{
+	member := &handlers.OrderPreSignHookContext{
 		Context:             context.Background(),
 		Order:               orderFor("10.0.0.2:8301"),
 		IsTCGCSR:            true,
 		ValidatedChallenges: enrolled,
-	})
+	}
+	exts, err := registry.Execute(member)
 	if err != nil {
 		t.Fatalf("registry.Execute: %v", err)
 	}
-	if len(exts) != 1 {
-		t.Fatalf("registry.Execute returned %d extensions, want 1", len(exts))
+	// The hook names the node; the CA encodes the subjectAltName extension.
+	if len(exts) != 0 {
+		t.Errorf("registry.Execute returned %d extensions, want 0", len(exts))
+	}
+	if len(member.URIs) != 1 {
+		t.Fatalf("registry.Execute granted %d URI names, want 1", len(member.URIs))
 	}
 	wantURI := "spiffe://cluster.example.org/node/10.0.0.2:8301"
-	if !strings.Contains(string(exts[0].Value), wantURI) {
-		t.Errorf("extension value = %x, want it to embed URI %q", exts[0].Value, wantURI)
+	if got := member.URIs[0].String(); got != wantURI {
+		t.Errorf("granted URI = %q, want %q", got, wantURI)
 	}
 
 	refused := []struct {
@@ -1064,6 +1069,9 @@ func TestBuildClusterPreSignHooks_StampsEnrolledMembersOnly(t *testing.T) {
 		}
 		if len(exts) != 0 {
 			t.Errorf("%s: registry.Execute returned %d extensions, want 0", tt.name, len(exts))
+		}
+		if len(tt.ctx.URIs) != 0 {
+			t.Errorf("%s: registry.Execute granted %d URI names, want 0", tt.name, len(tt.ctx.URIs))
 		}
 	}
 }

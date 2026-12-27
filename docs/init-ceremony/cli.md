@@ -1,6 +1,6 @@
 # Init Ceremony — CLI
 
-> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-12-26
+> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsd`. Command: `xkmsd init`. Source: `cmd/xkmsd/init.go`.
 
@@ -9,13 +9,16 @@ holder/quorum ceremony is go-qrdb's own surface, served by the node.
 
 | Flag | Meaning |
 |---|---|
-| `--config` | Daemon configuration file (default `/etc/xkms/xkmsd.yaml`) |
+| `--config` | Daemon configuration file (default `/etc/xkms/xkmsd.yaml`). It must exist and be valid |
 | `--so-pin` | Security Officer PIN (required; `XKMS_SO_PIN`) |
-| `--barrier-strategy` | `passphrase`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv`, `vault` (default `passphrase`) |
-| `--data-dir` | Directory for the public artifacts |
+| `--barrier-strategy` | `passphrase`, `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv`, `vault` (default `passphrase`; `XKMS_BARRIER_STRATEGY`). A `barrier.strategy` in the configuration file wins |
+| `--data-dir` | Directory for the files init writes (default: `datastore.path`) |
 | `--admin-factor` | Login factor to enroll; repeatable or comma-separated (`mtls`, `fido2`; default `mtls`). Any other value is refused while the flag is parsed. |
 | `--passkey-device` | Pick one FIDO2 authenticator when several are attached |
-| `--passkey-pin-stdin` | Read the authenticator PIN from standard input |
+| `--passkey-pin-stdin` | Read the authenticator PIN from standard input; wins over `XKMS_PASSKEY_PIN` |
+
+A flag given on the command line wins over its variable, also when its value is
+empty. An empty variable counts as unset.
 
 ```bash
 xkmsd init --config /etc/xkms/xkmsd.yaml --data-dir /var/lib/xkms \
