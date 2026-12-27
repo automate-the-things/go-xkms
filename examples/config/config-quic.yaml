@@ -29,6 +29,18 @@ auth:
   type: mtls
   mtls: true
 
+# Encryption at rest. `xkmsd init` provisions the barrier. A passphrase barrier
+# never auto-unseals: an operator unseals the node after every start. For an
+# unattended start configure a hardware strategy ("tpm2" or "pkcs11").
+barrier:
+  enabled: true
+  strategy: passphrase
+  # A sealed node serves its unseal window on server.host, and xkmsd refuses to
+  # do that beyond loopback without this setting. The window is not
+  # authenticated: restrict the port to a trusted management network, or set
+  # server.host to 127.0.0.1 and remove this line.
+  sealed_window_allow_remote: true
+
 ratelimit:
   enabled: true
   requests_per_min: 1000
@@ -53,3 +65,22 @@ backends:
   pkcs8:
     enabled: true
     path: /var/lib/xkms/keys
+
+# Embedded certificate authority: xkmsd creates this root on the first start and
+# issues its own TLS server certificate from it.
+ca:
+  identity:
+    - subject:
+        cn: "xkms Root CA"
+        organization: "go-xkms"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+      keystore-type: "software"
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365

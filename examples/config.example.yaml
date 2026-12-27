@@ -113,6 +113,18 @@ backends:
   #   token_label: "xkms"
   #   pin: "1234"  # prefer an environment variable in production
 
+# Encryption at rest. `xkmsd init` provisions the barrier. A passphrase barrier
+# never auto-unseals: an operator unseals the node after every start. For an
+# unattended start configure a hardware strategy ("tpm2" or "pkcs11").
+barrier:
+  enabled: true
+  strategy: passphrase
+  # A sealed node serves its unseal window on server.host, and xkmsd refuses to
+  # do that beyond loopback without this setting. The window is not
+  # authenticated: restrict the port to a trusted management network, or set
+  # server.host to 127.0.0.1 and remove this line.
+  sealed_window_allow_remote: true
+
 # Rate limiting configuration
 # Applied uniformly across all APIs (REST, gRPC, QUIC, MCP)
 ratelimit:
@@ -165,3 +177,22 @@ rng:
   #   slot_id: 0                          # Token slot ID
   #   pin_required: true                  # Whether PIN is needed
   #   # pin: "1234"                       # PIN (prefer XKMS_RNG_PKCS11_PIN env var)
+
+# Embedded certificate authority: xkmsd creates this root on the first start and
+# issues its own TLS server certificate from it.
+ca:
+  identity:
+    - subject:
+        cn: "xkms Root CA"
+        organization: "go-xkms"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+      keystore-type: "software"
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365
