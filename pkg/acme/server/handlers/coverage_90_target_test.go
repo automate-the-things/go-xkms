@@ -46,19 +46,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// =============================================================================
-// Test helper function
-// =============================================================================
-
-// setupTestServiceWithMockCAForCoverage creates a test service with a mock CA for coverage testing
-func setupTestServiceWithMockCAForCoverage(t *testing.T) (*RestService, *MockCAForFinalize, func()) {
-	return setupTestServiceWithMockCA(t)
-}
-
-// =============================================================================
-// NewAccountHandler Coverage Tests - Unique paths not covered elsewhere
-// =============================================================================
-
 func TestNewAccountHandler_EABOptionalButProvidedCoverage(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -143,10 +130,6 @@ func createTestEABJWSCoverage(t *testing.T, service *RestService, key *TestKey, 
 	return jwsBytes
 }
 
-// =============================================================================
-// KeyChangeHandler Coverage Tests
-// =============================================================================
-
 func TestKeyChangeHandler_SuccessfulKeyChangeCoverage(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -210,10 +193,6 @@ func TestKeyChangeHandler_NoJWKInHeaderCoverage(t *testing.T) {
 	// Should fail because inner JWS has no JWK in header
 	assert.Equal(t, http.StatusBadRequest, resp.Code)
 }
-
-// =============================================================================
-// OrderFinalizeHandler Coverage Tests
-// =============================================================================
 
 func TestOrderFinalizeHandler_InvalidOrderIDCoverage(t *testing.T) {
 	service, _, cleanup := setupTestServiceWithMockCAForCoverage(t)
@@ -293,10 +272,6 @@ func TestOrderFinalizeHandler_InvalidPayloadJSONCoverage(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, resp.Code)
 }
-
-// =============================================================================
-// Compliance Attestation Tests
-// =============================================================================
 
 func TestPCRMismatchErrorCoverage(t *testing.T) {
 	t.Run("with custom message", func(t *testing.T) {
@@ -439,10 +414,6 @@ func TestVerifyECDSAQuoteSignatureCoverage(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// Service Tests
-// =============================================================================
-
 func TestParseKID_NoSignaturesCoverage(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -468,10 +439,6 @@ func TestJWKThumbprint_UnsupportedKeyTypeCoverage(t *testing.T) {
 	_, err := JWKThumbprint("unsupported")
 	assert.ErrorIs(t, err, ErrUnsupportedKeyType)
 }
-
-// =============================================================================
-// Tenant Resolution Tests
-// =============================================================================
 
 func TestResolveTenantSigningCA_NoTenantIDCoverage(t *testing.T) {
 	service, _, cleanup := setupTestServiceWithMockCAForCoverage(t)
@@ -564,10 +531,6 @@ func TestResolveTenantComplianceConfig_WithGlobalConfigCoverage(t *testing.T) {
 	assert.True(t, result.Enabled)
 }
 
-// =============================================================================
-// Additional Service Method Tests
-// =============================================================================
-
 func TestAccountIDFromPublicKeyCoverage(t *testing.T) {
 	key := generateTestKey(t)
 	id, err := AccountIDFromPublicKey(key.PublicKey)
@@ -599,10 +562,6 @@ func TestKeyAuthorizationCoverage(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Contains(t, auth, "test-token.")
 }
-
-// =============================================================================
-// compareKeyMaps Tests
-// =============================================================================
 
 func TestCompareKeyMaps_RSAKeys(t *testing.T) {
 	// Test RSA key comparison
@@ -720,10 +679,6 @@ func TestCompareKeyMaps_MissingKty(t *testing.T) {
 	assert.False(t, compareKeyMaps(key1, key2))
 }
 
-// =============================================================================
-// extendPCR Tests
-// =============================================================================
-
 func TestExtendPCR_SHA256Coverage(t *testing.T) {
 	current := make([]byte, 32) // Zero initialized
 	digest := make([]byte, 32)
@@ -791,10 +746,6 @@ func TestExtendPCR_UnsupportedAlgorithmCoverage(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// =============================================================================
-// algorithmStringToID Tests
-// =============================================================================
-
 func TestAlgorithmStringToIDCoverage(t *testing.T) {
 	tests := []struct {
 		input    string
@@ -816,10 +767,6 @@ func TestAlgorithmStringToIDCoverage(t *testing.T) {
 		assert.Equal(t, tc.expected, result, "Algorithm: %s", tc.input)
 	}
 }
-
-// =============================================================================
-// eventTypeToString Tests - Target 90% coverage
-// =============================================================================
 
 func TestEventTypeToString_Handlers90(t *testing.T) {
 	testCases := []struct {
@@ -866,10 +813,6 @@ func TestEventTypeToString_Handlers90(t *testing.T) {
 		})
 	}
 }
-
-// =============================================================================
-// parseLegacyEvent Tests - Target 90% coverage
-// =============================================================================
 
 func TestParseLegacyEvent_Handlers90(t *testing.T) {
 	t.Run("valid legacy event", func(t *testing.T) {
@@ -945,10 +888,6 @@ func TestParseLegacyEvent_Handlers90(t *testing.T) {
 		assert.Empty(t, events)
 	})
 }
-
-// =============================================================================
-// parseTPMSignature Tests - Target 90% coverage
-// =============================================================================
 
 func TestParseTPMSignature_Handlers90(t *testing.T) {
 	t.Run("RSA signature", func(t *testing.T) {
@@ -1076,10 +1015,6 @@ func TestParseTPMSignature_Handlers90(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// parseRawPublicKey Tests - Target 90% coverage
-// =============================================================================
-
 func TestParseRawPublicKey_Handlers90(t *testing.T) {
 	t.Run("RSA PKCS1 public key", func(t *testing.T) {
 		rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -1117,10 +1052,6 @@ func TestParseRawPublicKey_Handlers90(t *testing.T) {
 		assert.Nil(t, key)
 	})
 }
-
-// =============================================================================
-// NewDeviceProfileHook Tests - Target 90% coverage
-// =============================================================================
 
 func TestNewDeviceProfileHook_Handlers90(t *testing.T) {
 	t.Run("non-TCG enrollment skipped", func(t *testing.T) {
@@ -1198,10 +1129,6 @@ func TestNewDeviceProfileHook_Handlers90(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// hasEventType Tests - Target 90% coverage
-// =============================================================================
-
 func TestHasEventType_Handlers90(t *testing.T) {
 	events := []EventLogEntry{
 		{PCRIndex: 0, EventType: "EV_SEPARATOR"},
@@ -1219,10 +1146,6 @@ func TestHasEventType_Handlers90(t *testing.T) {
 	assert.False(t, hasEventType(nil, "EV_SEPARATOR"))
 	assert.False(t, hasEventType([]EventLogEntry{}, "EV_SEPARATOR"))
 }
-
-// =============================================================================
-// NewEventLogValidationHook Tests - Target 90% coverage
-// =============================================================================
 
 func TestNewEventLogValidationHook_Handlers90(t *testing.T) {
 	t.Run("non-TCG enrollment skipped", func(t *testing.T) {
@@ -1322,10 +1245,6 @@ func TestNewEventLogValidationHook_Handlers90(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// NewPCRValidationHook Tests - Target 90% coverage
-// =============================================================================
-
 func TestNewPCRValidationHook_Handlers90(t *testing.T) {
 	t.Run("non-TCG enrollment skipped", func(t *testing.T) {
 		hook := NewPCRValidationHook(&PCRPolicy{
@@ -1366,10 +1285,6 @@ func TestNewPCRValidationHook_Handlers90(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// NewQuoteValidationHook Tests - Target 90% coverage
-// =============================================================================
-
 func TestNewQuoteValidationHook_Handlers90(t *testing.T) {
 	t.Run("non-TCG enrollment skipped", func(t *testing.T) {
 		hook := NewQuoteValidationHook([]byte("nonce"))
@@ -1391,10 +1306,6 @@ func TestNewQuoteValidationHook_Handlers90(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// verifyQuoteSignature Tests - Target 90% coverage
-// =============================================================================
-
 func TestVerifyQuoteSignature_Handlers90(t *testing.T) {
 	t.Run("empty quoted data", func(t *testing.T) {
 		ecKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -1413,10 +1324,6 @@ func TestVerifyQuoteSignature_Handlers90(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
-
-// =============================================================================
-// parseCryptoAgileEvent Tests - Target 90% coverage
-// =============================================================================
 
 func TestParseCryptoAgileEvent_Handlers90(t *testing.T) {
 	algorithms := []SpecIDAlgorithm{
@@ -1497,10 +1404,6 @@ func TestParseCryptoAgileEvent_Handlers90(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// parseCryptoAgileEventLog Tests - Target 90% coverage
-// =============================================================================
-
 func TestParseCryptoAgileEventLog_Handlers90(t *testing.T) {
 	t.Run("too short", func(t *testing.T) {
 		buf := make([]byte, 10) // Less than 32 bytes
@@ -1514,10 +1417,6 @@ func TestParseCryptoAgileEventLog_Handlers90(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
-
-// =============================================================================
-// parseSpecIDEvent Tests - Target 90% coverage
-// =============================================================================
 
 func TestParseSpecIDEvent_Handlers90(t *testing.T) {
 	t.Run("too short", func(t *testing.T) {
@@ -1572,10 +1471,6 @@ func TestParseSpecIDEvent_Handlers90(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// validateDeviceAgainstProfile Tests - Target 90% coverage
-// =============================================================================
-
 func TestValidateDeviceAgainstProfile_Handlers90(t *testing.T) {
 	t.Run("no expected PCRs", func(t *testing.T) {
 		profile := &DeviceProfile{
@@ -1598,10 +1493,6 @@ func TestValidateDeviceAgainstProfile_Handlers90(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// Helper Functions for building test data
-// =============================================================================
-
 func createHMACCoverage(_ *testing.T, message, key []byte) []byte {
 	mac := hmac.New(sha256.New, key)
 	mac.Write(message)
@@ -1615,33 +1506,6 @@ func buildLegacyEventLog(t *testing.T, count int) []byte {
 		types[i] = EVSeparator
 	}
 	return buildLegacyEventLogWithTypes(t, types)
-}
-
-// buildLegacyEventLogWithTypes creates a legacy event log with specific event types
-func buildLegacyEventLogWithTypes(t *testing.T, eventTypes []uint32) []byte {
-	var buf []byte
-
-	for i, evType := range eventTypes {
-		// PCR index (4 bytes)
-		pcrIndex := make([]byte, 4)
-		binary.LittleEndian.PutUint32(pcrIndex, uint32(i%8))
-		buf = append(buf, pcrIndex...)
-
-		// Event type (4 bytes)
-		eventType := make([]byte, 4)
-		binary.LittleEndian.PutUint32(eventType, evType)
-		buf = append(buf, eventType...)
-
-		// SHA-1 digest (20 bytes)
-		digest := make([]byte, 20)
-		buf = append(buf, digest...)
-
-		// Event data size (4 bytes) - 0 data
-		dataSize := make([]byte, 4)
-		buf = append(buf, dataSize...)
-	}
-
-	return buf
 }
 
 // createKeyChangePayload creates the inner JWS payload for key change

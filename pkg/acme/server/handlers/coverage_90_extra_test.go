@@ -20,17 +20,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"testing"
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/assert"
 )
-
-// formatAccountID renders an account ID in its decimal string form for URLs.
-func formatAccountID(id uint64) string {
-	return strconv.FormatUint(id, 10)
-}
 
 func TestOrdersListHandlerNoOrders(t *testing.T) {
 	service, _, cleanup := setupTestService(t)

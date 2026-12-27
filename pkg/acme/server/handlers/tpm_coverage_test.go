@@ -38,24 +38,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// =============================================================================
-// Test Helper Functions for TPM Coverage Tests
-// =============================================================================
-
-// createEncodedPCRBanks creates gob-encoded PCR bank data for testing.
-func createEncodedPCRBanks(t *testing.T, banks []xkmssdk.PCRBank) []byte {
-	t.Helper()
-	encoded, _ := xkmssdk.EncodePCRs(banks)
-	return encoded
-}
-
-// createValidProdCaDataWithPCRs creates a valid ProdCaData with encoded PCR banks.
-func createValidProdCaDataWithPCRs(t *testing.T, quoted, signature, nonce []byte, pcrBanks []xkmssdk.PCRBank) []byte {
-	t.Helper()
-	encodedPCRs := createEncodedPCRBanks(t, pcrBanks)
-	return createValidProdCaData(quoted, signature, nonce, encodedPCRs)
-}
-
 // createCryptoAgileEventLogForTest creates a complete crypto-agile event log for testing.
 func createCryptoAgileEventLogForTest(algorithms []SpecIDAlgorithm, events []struct {
 	pcrIndex  uint32
@@ -95,10 +77,6 @@ func createCryptoAgileEventLogForTest(algorithms []SpecIDAlgorithm, events []str
 
 	return buf.Bytes()
 }
-
-// =============================================================================
-// validateEventLogAgainstPCRs Tests - TPMCoverage
-// =============================================================================
 
 func TestValidateEventLogAgainstPCRs_TPMCoverage(t *testing.T) {
 	t.Run("returns nil for nil event log and nil prodCaData", func(t *testing.T) {
@@ -253,10 +231,6 @@ func TestValidateEventLogAgainstPCRs_TPMCoverage(t *testing.T) {
 		assert.NoError(t, err)
 	})
 }
-
-// =============================================================================
-// NewPCRValidationHook Tests - TPMCoverage
-// =============================================================================
 
 func TestNewPCRValidationHook_TPMCoverage(t *testing.T) {
 	t.Run("returns nil for non-TCG enrollment", func(t *testing.T) {
@@ -606,10 +580,6 @@ func TestNewPCRValidationHook_TPMCoverage(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// validateDeviceAgainstProfile Tests - TPMCoverage
-// =============================================================================
-
 func TestValidateDeviceAgainstProfile_TPMCoverage(t *testing.T) {
 	t.Run("passes when profile has no expected PCRs", func(t *testing.T) {
 		profile := &DeviceProfile{
@@ -814,10 +784,6 @@ func TestValidateDeviceAgainstProfile_TPMCoverage(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// findPCRValue Tests - TPMCoverage
-// =============================================================================
-
 func TestFindPCRValue_TPMCoverage(t *testing.T) {
 	t.Run("returns not found for nil data", func(t *testing.T) {
 		value, found := findPCRValue(nil, 0)
@@ -984,10 +950,6 @@ func TestFindPCRValue_TPMCoverage(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// parseCryptoAgileEventLog Tests - TPMCoverage
-// =============================================================================
-
 func TestParseCryptoAgileEventLog_TPMCoverage(t *testing.T) {
 	t.Run("returns error for data too short", func(t *testing.T) {
 		_, err := parseCryptoAgileEventLog(make([]byte, 10))
@@ -1083,10 +1045,6 @@ func TestParseCryptoAgileEventLog_TPMCoverage(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// parseEventLog Tests - TPMCoverage
-// =============================================================================
-
 func TestParseEventLog_TPMCoverage(t *testing.T) {
 	t.Run("returns empty for nil input", func(t *testing.T) {
 		entries, _ := parseEventLog(nil)
@@ -1156,10 +1114,6 @@ func TestParseEventLog_TPMCoverage(t *testing.T) {
 		assert.NotEmpty(t, entries)
 	})
 }
-
-// =============================================================================
-// parseLegacyEvent Tests - TPMCoverage
-// =============================================================================
 
 func TestParseLegacyEvent_TPMCoverage(t *testing.T) {
 	t.Run("parses valid event", func(t *testing.T) {
@@ -1249,10 +1203,6 @@ func TestParseLegacyEvent_TPMCoverage(t *testing.T) {
 		assert.Empty(t, entry.EventData)
 	})
 }
-
-// =============================================================================
-// extendPCR Tests - TPMCoverage
-// =============================================================================
 
 func TestExtendPCR_TPMCoverage(t *testing.T) {
 	t.Run("extends with SHA-1", func(t *testing.T) {
@@ -1351,10 +1301,6 @@ func TestExtendPCR_TPMCoverage(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// algorithmStringToID Tests - TPMCoverage
-// =============================================================================
-
 func TestAlgorithmStringToID_TPMCoverage(t *testing.T) {
 	testCases := []struct {
 		name     string
@@ -1382,10 +1328,6 @@ func TestAlgorithmStringToID_TPMCoverage(t *testing.T) {
 		})
 	}
 }
-
-// =============================================================================
-// parseTPMSignature Tests - TPMCoverage
-// =============================================================================
 
 func TestParseTPMSignature_TPMCoverage(t *testing.T) {
 	t.Run("returns error for data too short", func(t *testing.T) {
@@ -1476,10 +1418,6 @@ func TestParseTPMSignature_TPMCoverage(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// verifyRSAQuoteSignature Tests - TPMCoverage
-// =============================================================================
-
 func TestVerifyRSAQuoteSignature_TPMCoverage(t *testing.T) {
 	t.Run("verifies valid PKCS1v15 signature", func(t *testing.T) {
 		key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -1538,10 +1476,6 @@ func TestVerifyRSAQuoteSignature_TPMCoverage(t *testing.T) {
 		assert.Error(t, err)
 	})
 }
-
-// =============================================================================
-// verifyECDSAQuoteSignature Tests - TPMCoverage
-// =============================================================================
 
 func TestVerifyECDSAQuoteSignature_TPMCoverage(t *testing.T) {
 	t.Run("verifies valid P-256 signature with ASN.1 encoding", func(t *testing.T) {
@@ -1609,10 +1543,6 @@ func TestVerifyECDSAQuoteSignature_TPMCoverage(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// parseRawPublicKey Tests - TPMCoverage
-// =============================================================================
-
 func TestParseRawPublicKey_TPMCoverage(t *testing.T) {
 	t.Run("returns error for invalid data", func(t *testing.T) {
 		_, err := parseRawPublicKey([]byte("invalid key data"))
@@ -1656,10 +1586,6 @@ func TestParseRawPublicKey_TPMCoverage(t *testing.T) {
 			"the parsed key must equal the certificate's public key")
 	})
 }
-
-// =============================================================================
-// verifyQuoteSignature Tests - TPMCoverage
-// =============================================================================
 
 func TestVerifyQuoteSignature_TPMCoverage(t *testing.T) {
 	t.Run("returns error for empty quoted data", func(t *testing.T) {
@@ -1709,10 +1635,6 @@ func TestVerifyQuoteSignature_TPMCoverage(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// EventLogPCRMismatchError Tests - TPMCoverage
-// =============================================================================
-
 func TestEventLogPCRMismatchError_TPMCoverage(t *testing.T) {
 	t.Run("formats error correctly", func(t *testing.T) {
 		err := &EventLogPCRMismatchError{
@@ -1745,10 +1667,6 @@ func TestEventLogPCRMismatchError_TPMCoverage(t *testing.T) {
 		assert.False(t, errors.Is(err, ErrQuoteInvalid))
 	})
 }
-
-// =============================================================================
-// parseCryptoAgileEvent Tests - TPMCoverage
-// =============================================================================
 
 func TestParseCryptoAgileEvent_TPMCoverage(t *testing.T) {
 	t.Run("returns error for truncated PCR index", func(t *testing.T) {
@@ -1849,24 +1767,3 @@ func TestParseCryptoAgileEvent_TPMCoverage(t *testing.T) {
 		assert.ErrorIs(t, err, ErrEventLogParsingFailed)
 	})
 }
-
-// compile-time check to ensure we're not using unused imports
-var (
-	_ = require.NoError
-	_ = assert.Equal
-	_ = context.Background
-	_ = xkmssdk.EncodePCRs
-	_ = entities.ACMEOrder{}
-	_ = bytes.Buffer{}
-	_ = binary.LittleEndian
-	_ = rand.Reader
-	_ = rsa.GenerateKey
-	_ = ecdsa.GenerateKey
-	_ = elliptic.P256
-	_ = sha256.Sum256
-	_ = sha512.Sum384
-	_ = crypto.SHA256
-	_ = errors.As
-	_ = x509.CreateCertificate
-	_ = big.NewInt
-)

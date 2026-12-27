@@ -104,8 +104,6 @@ func createCAAValidatedAuthz(t *testing.T, service *RestService, account *entiti
 	require.NoError(t, authzDAO.Save(context.Background(), authz))
 }
 
-// --- OrderFinalizeHandler CAA validation tests ---
-
 // TestCov92_OrderFinalizeHandler_CAAValidationSuccess tests the CAA validation
 // success path within the OrderFinalizeHandler.
 func TestCov92_OrderFinalizeHandler_CAAValidationSuccess(t *testing.T) {
@@ -696,8 +694,6 @@ func TestCov92_OrderFinalizeHandler_EKCertNilSerialNumber(t *testing.T) {
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
-// --- KeyChangeHandler additional error path tests ---
-
 // TestCov92_KeyChangeHandler_SaveAccountFailure tests the path where saving
 // the updated account key fails after all validations pass.
 func TestCov92_KeyChangeHandler_SaveAccountFailure(t *testing.T) {
@@ -722,8 +718,6 @@ func TestCov92_KeyChangeHandler_SaveAccountFailure(t *testing.T) {
 
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
-
-// --- RevokeCertHandler additional tests ---
 
 // TestCov92_RevokeCertHandler_InactiveAccountStatus tests the revocation
 // handler when the account status is not valid.
@@ -837,8 +831,6 @@ func TestCov92_RevokeCertHandler_CNAlreadyInDNSNames(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.Code)
 }
 
-// --- resolveTenantComplianceConfig tests ---
-
 // TestCov92_ResolveTenantComplianceConfig_NoTenantID tests compliance config
 // resolution when the account has no tenant ID.
 func TestCov92_ResolveTenantComplianceConfig_NoTenantID(t *testing.T) {
@@ -887,8 +879,6 @@ func TestCov92_ResolveTenantComplianceConfig_NotTenantAwareFactory(t *testing.T)
 	assert.True(t, result.Enabled)
 }
 
-// --- NewNonce additional tests ---
-
 // TestCov92_NewNonceHandler_PUTMethod tests NewNonceHandler with PUT method.
 func TestCov92_NewNonceHandler_PUTMethod(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -914,8 +904,6 @@ func TestCov92_NewNonceHandler_DELETEMethod(t *testing.T) {
 
 	assert.Equal(t, http.StatusMethodNotAllowed, w.Code)
 }
-
-// --- OrderFinalizeHandler additional storage error tests ---
 
 // TestCov92_OrderFinalizeHandler_OrderGetStorageError tests the storage error
 // path when retrieving the order fails with a non-NotFound error.
@@ -1205,8 +1193,6 @@ func TestCov92_KeyChangeHandler_AccountDAOCreationFailure(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, resp.Code)
 }
 
-// --- RevokeCertHandler additional error path tests ---
-
 // TestCov92_RevokeCertHandler_AuthzDAOCreationError tests the revocation
 // handler when authorization DAO creation fails.
 func TestCov92_RevokeCertHandler_AuthzDAOCreationError(t *testing.T) {
@@ -1273,45 +1259,6 @@ func TestCov92_RevokeCertHandler_CertDAOCreationError(t *testing.T) {
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
-// --- Additional mock factory types ---
-
-// MockStorageFactory92AuthzFail wraps factory that fails AuthorizationDAO.
-type MockStorageFactory92AuthzFail struct {
-	realFactory  storage.Factory
-	failAuthzDAO bool
-}
-
-func (m *MockStorageFactory92AuthzFail) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
-	return m.realFactory.OrderDAO(accountID)
-}
-
-func (m *MockStorageFactory92AuthzFail) CertificateDAO() (qrdbsdk.GenericDAO[*entities.ACMECertificate], error) {
-	return m.realFactory.CertificateDAO()
-}
-
-func (m *MockStorageFactory92AuthzFail) AccountDAO() (qrdbsdk.GenericDAO[*entities.ACMEAccount], error) {
-	return m.realFactory.AccountDAO()
-}
-
-func (m *MockStorageFactory92AuthzFail) NonceDAO() (qrdbsdk.GenericDAO[*entities.ACMENonce], error) {
-	return m.realFactory.NonceDAO()
-}
-
-func (m *MockStorageFactory92AuthzFail) AuthorizationDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEAuthorization], error) {
-	if m.failAuthzDAO {
-		return nil, caerrors.StorageFailureError("mock authz DAO failure")
-	}
-	return m.realFactory.AuthorizationDAO(accountID)
-}
-
-func (m *MockStorageFactory92AuthzFail) ChallengeDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEChallenge], error) {
-	return m.realFactory.ChallengeDAO(accountID)
-}
-
-func (m *MockStorageFactory92AuthzFail) ExternalAccountBindingDAO() (qrdbsdk.GenericDAO[*entities.ExternalAccountBinding], error) {
-	return m.realFactory.ExternalAccountBindingDAO()
-}
-
 // MockStorageFactory92CertFail wraps factory that fails CertificateDAO.
 type MockStorageFactory92CertFail struct {
 	realFactory storage.Factory
@@ -1348,8 +1295,6 @@ func (m *MockStorageFactory92CertFail) ChallengeDAO(accountID uint64) (qrdbsdk.G
 func (m *MockStorageFactory92CertFail) ExternalAccountBindingDAO() (qrdbsdk.GenericDAO[*entities.ExternalAccountBinding], error) {
 	return m.realFactory.ExternalAccountBindingDAO()
 }
-
-// --- NewOrderHandler storage error tests ---
 
 // TestCov92_NewOrderHandler_OrderDAOCreationError tests the NewOrderHandler
 // path where OrderDAO creation fails.
@@ -1445,8 +1390,6 @@ func TestCov92_NewOrderHandler_OrderSaveError(t *testing.T) {
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
-// --- KeyChangeHandler additional error tests ---
-
 // TestCov92_KeyChangeHandler_AccountDAOCreateError tests the error path when
 // AccountDAO creation fails within the KeyChangeHandler (not in parseKID).
 func TestCov92_KeyChangeHandler_AccountDAOCreateError(t *testing.T) {
@@ -1473,47 +1416,6 @@ func TestCov92_KeyChangeHandler_AccountDAOCreateError(t *testing.T) {
 
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
-
-// MockStorageFactory92AccountDAOFail fails AccountDAO() on a specific call.
-type MockStorageFactory92AccountDAOFail struct {
-	realFactory storage.Factory
-	failOnCall  int
-	callCount   int
-}
-
-func (m *MockStorageFactory92AccountDAOFail) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
-	return m.realFactory.OrderDAO(accountID)
-}
-
-func (m *MockStorageFactory92AccountDAOFail) CertificateDAO() (qrdbsdk.GenericDAO[*entities.ACMECertificate], error) {
-	return m.realFactory.CertificateDAO()
-}
-
-func (m *MockStorageFactory92AccountDAOFail) AccountDAO() (qrdbsdk.GenericDAO[*entities.ACMEAccount], error) {
-	m.callCount++
-	if m.callCount >= m.failOnCall {
-		return nil, caerrors.StorageFailureError("mock AccountDAO creation failure")
-	}
-	return m.realFactory.AccountDAO()
-}
-
-func (m *MockStorageFactory92AccountDAOFail) NonceDAO() (qrdbsdk.GenericDAO[*entities.ACMENonce], error) {
-	return m.realFactory.NonceDAO()
-}
-
-func (m *MockStorageFactory92AccountDAOFail) AuthorizationDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEAuthorization], error) {
-	return m.realFactory.AuthorizationDAO(accountID)
-}
-
-func (m *MockStorageFactory92AccountDAOFail) ChallengeDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEChallenge], error) {
-	return m.realFactory.ChallengeDAO(accountID)
-}
-
-func (m *MockStorageFactory92AccountDAOFail) ExternalAccountBindingDAO() (qrdbsdk.GenericDAO[*entities.ExternalAccountBinding], error) {
-	return m.realFactory.ExternalAccountBindingDAO()
-}
-
-// --- RevokeCertHandler ForEachPage and Save error tests ---
 
 // TestCov92_RevokeCertHandler_AuthzForEachPageError tests the revocation handler
 // when ForEachPage fails while retrieving authorizations.
@@ -1628,8 +1530,6 @@ func (m *MockAuthzDAO92ForEachFail) ForEachPage(ctx context.Context, query qrdbs
 	return caerrors.StorageFailureError("mock authz ForEachPage error")
 }
 
-// --- NewAccountHandler save error test ---
-
 // TestCov92_NewAccountHandler_AccountSaveError tests the NewAccountHandler
 // path where saving the new account fails.
 func TestCov92_NewAccountHandler_AccountSaveError(t *testing.T) {
@@ -1709,8 +1609,6 @@ type MockOrderDAO92SaveFail struct {
 func (m *MockOrderDAO92SaveFail) Save(ctx context.Context, order *entities.ACMEOrder) error {
 	return caerrors.StorageFailureError("mock order save failure")
 }
-
-// --- NewOrderHandler additional error tests ---
 
 // TestCov92_NewOrderHandler_AuthzDAOCreationErrorWithChallenge tests the
 // NewOrderHandler path where AuthorizationDAO creation fails after setting
@@ -1805,8 +1703,6 @@ func TestCov92_KeyChangeHandler_AccountNotFoundInHandler(t *testing.T) {
 	require.NotEqual(t, http.StatusOK, resp.Code)
 }
 
-// --- Additional Mock Types ---
-
 // MockStorageFactory92OrderGet wraps the real factory but fails order Get.
 type MockStorageFactory92OrderGet struct {
 	realFactory  storage.Factory
@@ -1859,8 +1755,6 @@ func (m *MockOrderDAO92Get) Get(ctx context.Context, id uint64) (*entities.ACMEO
 	return nil, caerrors.StorageFailureError("mock storage error on order get")
 }
 
-// --- KeyChangeHandler storage error on Account Get ---
-
 // TestCov92_KeyChangeHandler_AccountGetStorageError tests the storage error
 // path (non-NotFound) when retrieving the persisted account in KeyChangeHandler.
 func TestCov92_KeyChangeHandler_AccountGetStorageError(t *testing.T) {
@@ -1912,8 +1806,6 @@ func TestCov92_KeyChangeHandler_ForEachPageError(t *testing.T) {
 
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
-
-// --- Additional mock types for KeyChange ---
 
 // MockStorageFactory92AccountGet wraps real factory, fails account Get on specific call.
 type MockStorageFactory92AccountGet struct {
@@ -2023,76 +1915,6 @@ type MockAccountDAO92ForEach struct {
 
 func (m *MockAccountDAO92ForEach) ForEachPage(ctx context.Context, query qrdbsdk.PageQuery, fn qrdbsdk.PagerFunc[*entities.ACMEAccount]) error {
 	return caerrors.StorageFailureError("mock ForEachPage error")
-}
-
-// --- MockStorageFactory92 ---
-
-// MockStorageFactory92 wraps the real factory but fails account saves
-// on a specific call count.
-type MockStorageFactory92 struct {
-	realFactory        storage.Factory
-	failAccountSaveOn  int
-	failOrderDAOCreate bool
-	failAccountDAOOn   bool
-}
-
-func (m *MockStorageFactory92) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
-	if m.failOrderDAOCreate {
-		return nil, caerrors.StorageFailureError("mock order DAO creation failure")
-	}
-	return m.realFactory.OrderDAO(accountID)
-}
-
-func (m *MockStorageFactory92) CertificateDAO() (qrdbsdk.GenericDAO[*entities.ACMECertificate], error) {
-	return m.realFactory.CertificateDAO()
-}
-
-func (m *MockStorageFactory92) AccountDAO() (qrdbsdk.GenericDAO[*entities.ACMEAccount], error) {
-	if m.failAccountDAOOn {
-		return nil, caerrors.StorageFailureError("mock account DAO creation failure")
-	}
-	dao, err := m.realFactory.AccountDAO()
-	if err != nil {
-		return nil, err
-	}
-	if m.failAccountSaveOn > 0 {
-		return &MockAccountDAO92{
-			GenericDAO:     dao,
-			failSaveOnCall: m.failAccountSaveOn,
-		}, nil
-	}
-	return dao, nil
-}
-
-func (m *MockStorageFactory92) NonceDAO() (qrdbsdk.GenericDAO[*entities.ACMENonce], error) {
-	return m.realFactory.NonceDAO()
-}
-
-func (m *MockStorageFactory92) AuthorizationDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEAuthorization], error) {
-	return m.realFactory.AuthorizationDAO(accountID)
-}
-
-func (m *MockStorageFactory92) ChallengeDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEChallenge], error) {
-	return m.realFactory.ChallengeDAO(accountID)
-}
-
-func (m *MockStorageFactory92) ExternalAccountBindingDAO() (qrdbsdk.GenericDAO[*entities.ExternalAccountBinding], error) {
-	return m.realFactory.ExternalAccountBindingDAO()
-}
-
-// MockAccountDAO92 wraps a real DAO but fails save on a specific call.
-type MockAccountDAO92 struct {
-	qrdbsdk.GenericDAO[*entities.ACMEAccount]
-	failSaveOnCall int
-	saveCallCount  int
-}
-
-func (m *MockAccountDAO92) Save(ctx context.Context, account *entities.ACMEAccount) error {
-	m.saveCallCount++
-	if m.saveCallCount >= m.failSaveOnCall {
-		return caerrors.StorageFailureError("mock account save failure")
-	}
-	return m.GenericDAO.Save(ctx, account)
 }
 
 // MockStorageFactory92AccountGetNotFound wraps factory, fails account Get with NotFound.

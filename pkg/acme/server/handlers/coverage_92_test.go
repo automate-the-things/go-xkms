@@ -17,11 +17,7 @@ package handlers
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -31,21 +27,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/errs"
-
 	"github.com/go-jose/go-jose/v4"
 	"github.com/gorilla/mux"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// =============================================================================
-// MapDAONotFound tests (0% -> 100%)
-// =============================================================================
 
 func TestMapDAONotFound_AllEntityTypes(t *testing.T) {
 	notFoundErr := qrdbsdk.DAONotFoundError{EntityType: "test", ID: 1}
@@ -77,40 +68,6 @@ func TestMapDAONotFound_AllEntityTypes(t *testing.T) {
 func TestMapDAONotFound_NonDAOError(t *testing.T) {
 	result := MapDAONotFound(&errs.Message{Msg: "some other error"}, "account")
 	assert.Nil(t, result, "non-DAO errors should return nil")
-}
-
-// =============================================================================
-// ExternalAccountBindingVerifier.Verify tests (62.3% -> 90%+)
-// =============================================================================
-
-// buildEABJWS constructs an EAB JWS structure for testing the Verify method.
-func buildEABJWS(t *testing.T, header entities.ExternalAccountBindingProtectedHeader, payload interface{}, macKey []byte) map[string]interface{} {
-	t.Helper()
-	headerBytes, err := json.Marshal(header)
-	require.NoError(t, err)
-	protectedB64 := base64.RawURLEncoding.EncodeToString(headerBytes)
-
-	payloadBytes, err := json.Marshal(payload)
-	require.NoError(t, err)
-	payloadB64 := base64.RawURLEncoding.EncodeToString(payloadBytes)
-
-	sigInput := protectedB64 + "." + payloadB64
-	mac := hmac.New(sha256.New, macKey)
-	mac.Write([]byte(sigInput))
-	sigB64 := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-
-	return map[string]interface{}{
-		"protected": protectedB64,
-		"payload":   payloadB64,
-		"signature": sigB64,
-	}
-}
-
-func mustGenerateECKey(t *testing.T) *ecdsa.PrivateKey {
-	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	return key
 }
 
 func TestEABVerify_NoncePresent(t *testing.T) {
@@ -489,10 +446,6 @@ func TestEABVerify_Success(t *testing.T) {
 	assert.Equal(t, "ext-acct-1", result.ExternalAccountID)
 }
 
-// =============================================================================
-// KeyChangeHandler additional error paths (74% -> 90%+)
-// =============================================================================
-
 func TestKeyChangeHandler_AccountNotFoundInGet(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -783,10 +736,6 @@ func TestKeyChangeHandler_ConflictWithExistingAccount(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, rr.Code)
 	assert.Contains(t, rr.Body.String(), "already exists")
 }
-
-// =============================================================================
-// NewAccountHandler EAB error type routing tests (82% -> 90%+)
-// =============================================================================
 
 func TestNewAccountHandler_EABExpiredBinding(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1088,10 +1037,6 @@ func TestNewAccountHandler_EABSerializationError(t *testing.T) {
 	assert.NotEqual(t, http.StatusCreated, rr.Code)
 }
 
-// =============================================================================
-// CreateExternalAccountBinding tests
-// =============================================================================
-
 func TestCreateExternalAccountBinding_UnsupportedAlgorithm(t *testing.T) {
 	_, err := CreateExternalAccountBinding("kid1", "ext1", "RS256")
 	require.Error(t, err)
@@ -1116,10 +1061,6 @@ func TestCreateExternalAccountBinding_HS512(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, macKeyBytes, 64)
 }
-
-// =============================================================================
-// OrderFinalizeHandler additional error paths
-// =============================================================================
 
 func TestOrderFinalizeHandler_InvalidCSRNotTCG(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1187,10 +1128,6 @@ func TestOrderFinalizeHandler_WrongAccountOwnership(t *testing.T) {
 	assert.NotEqual(t, http.StatusOK, rr.Code)
 }
 
-// =============================================================================
-// verifyMAC additional algorithm test
-// =============================================================================
-
 func TestVerifyMAC_UnsupportedAlgorithm(t *testing.T) {
 	err := verifyMAC("HS999", []byte("key"), []byte("msg"), "c2ln")
 	require.Error(t, err)
@@ -1206,10 +1143,6 @@ func TestVerifyMAC_InvalidSignatureBase64(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "decode signature")
 }
-
-// =============================================================================
-// NewNonceHandler additional method tests
-// =============================================================================
 
 func TestNewNonceHandler_PatchMethod(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1233,10 +1166,6 @@ func TestNewNonceHandler_PutMethod(t *testing.T) {
 	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
 }
 
-// =============================================================================
-// RevokeCertHandler error paths
-// =============================================================================
-
 func TestRevokeCertHandler_DeactivatedAccount_92(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -1258,10 +1187,6 @@ func TestRevokeCertHandler_DeactivatedAccount_92(t *testing.T) {
 	service.RevokeCertHandler(rr, req)
 	assert.NotEqual(t, http.StatusOK, rr.Code)
 }
-
-// =============================================================================
-// ChallengeHandler additional error paths
-// =============================================================================
 
 func TestChallengeHandler_CorruptAccountKey_92(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
