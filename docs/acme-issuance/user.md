@@ -16,32 +16,36 @@ The server implements RFC 8555. `certbot`, `lego`, `caddy` and everything else
 work against it, pointed at the directory URL:
 
 ```
-https://kms.example.com:8443/api/v1/acme/directory
+https://acme.example.com:8443/acme/directory
 ```
 
+`xkmsd` serves ACME on its own HTTPS listener (`acme.https_addr`), not under the
+REST API. The host and port here are the ones `acme.external_url` names.
+
 Use `trusted-acme-client` when you want the parts that are not in the standard —
-TPM-backed account keys, `enroll-01` hardware enrollment, and device attestation.
+`enroll-01` hardware enrollment, and device attestation.
 
 ## First run
 
 ```
 trusted-acme-client account add prod \
-    --directory https://kms.example.com:8443/api/v1/acme/directory \
+    --directory https://acme.example.com:8443/acme/directory \
     --email ops@example.com
 ```
 
-Put the account key somewhere real if this account can issue anything that
-matters:
+To choose the account key's algorithm and curve:
 
 ```
 trusted-acme-client account add prod \
-    --directory https://kms.example.com:8443/api/v1/acme/directory \
+    --directory https://acme.example.com:8443/acme/directory \
     --email ops@example.com \
-    --key-store tpm2 --key-algorithm ECDSA --key-curve P-384
+    --key-algorithm ECDSA --key-curve P-384
 ```
 
-An ACME account key is a standing authority to obtain certificates. On disk it
-is a file someone can copy; in a TPM it is not.
+An ACME account key is a standing authority to obtain certificates. This client
+keeps it in process memory and never writes it to disk. It has no TPM or PKCS#11
+backend for account keys, so `--key-store tpm2` and `--key-store pkcs11` are
+refused.
 
 ## Getting a certificate
 
@@ -134,7 +138,7 @@ cluster:
     key_backend: tpm2
     acme:
       enabled: true
-      directory_url: "https://node1.example.com:8443/api/v1/acme/directory"
+      directory_url: "https://node1.example.com:8443/acme/directory"
       challenge_port: "8080"
 ```
 
@@ -165,7 +169,7 @@ behind admin authentication ([api.md](api.md#interactive-documentation-swagger-u
 | What you see | What it means | What to do |
 |---|---|---|
 | `badNonce` on every request | the client is not reading the `Replay-Nonce` header | use a compliant client; nonces are single-use |
-| doubled path in the directory, `/api/v1/api/v1/acme/...` | the server's base URI is misconfigured | fix the server's `baseRESTURI`; the client is fine |
+| doubled path in the directory, `/acme/acme/...` | the server's `acme.external_url` already ends in the ACME path | set `acme.external_url` to scheme, host and port only; the client is fine |
 | `rejectedIdentifier` | the identifier is blocklisted, is not under a public suffix, or (for an IP) is in a reserved/loopback range | check `acme.policy` in the server config, or request an identifier the policy allows |
 | `caa` error | a CAA record forbids this CA outright, restricts issuance to a different ACME account (`accounturi`) or challenge type (`validationmethods`, RFC 8657) than this request used, has a malformed `accounturi`/`validationmethods` value, or the server could not determine the CAA RRset at all (DNS failure fails closed, RFC 8659 §5.1) | fix the CAA record — issuer domain, `accounturi`, or `validationmethods` — to allow this CA, this account, and the challenge type you're using; or retry once DNS is reachable |
 | `rateLimited` | per-client request cap hit — the whole ACME surface is capped per client IP, and new-order, finalize and failed validations also per verified account | back off; the response carries `Retry-After` |
