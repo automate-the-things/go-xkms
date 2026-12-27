@@ -710,7 +710,8 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 	// 9.1) while taking an already-hashed input (PKCS#11 v3.2 section 6.1.15),
 	// so naming the hash cannot by itself mean "hash the data".
 	digest := req.Data
-	if h != 0 && !req.DataIsDigest {
+	callerDigest := h == 0 || req.DataIsDigest
+	if !callerDigest {
 		hasher := h.New()
 		hasher.Write(req.Data)
 		digest = hasher.Sum(nil)
@@ -750,7 +751,13 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		opts = &rsa.PSSOptions{Hash: h, SaltLength: req.SaltLength}
 	}
 
-	sig, err := signer.Sign(rand.Reader, digest, opts)
+	var sig []byte
+	if ms, ok := signer.(crypto.MessageSigner); ok && !callerDigest {
+		// The signer hashes the message itself (a phone key).
+		sig, err = ms.SignMessage(rand.Reader, req.Data, opts)
+	} else {
+		sig, err = signer.Sign(rand.Reader, digest, opts)
+	}
 	if err != nil {
 		return nil, wrapOperationError(ErrSigningFailed, "", err)
 	}
