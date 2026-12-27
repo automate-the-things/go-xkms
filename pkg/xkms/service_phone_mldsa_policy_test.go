@@ -23,6 +23,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/store"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -40,6 +41,8 @@ type mldsaPhoneKey struct {
 type mldsaPhone struct {
 	hardware map[string]bool
 	keys     map[string]mldsaPhoneKey
+	// signs counts the signatures the phone was asked for.
+	signs int
 }
 
 func (p *mldsaPhone) SendRequest(_ context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
@@ -108,6 +111,7 @@ func (p *mldsaPhone) SendRequest(_ context.Context, req *pairingproto.Request) (
 			}
 			result = pairingproto.LocalGetPublicKeyResult{PublicKey: der, Format: "der", Algorithm: key.info.Algorithm}
 		case pairingproto.MethodLocalSign:
+			p.signs++
 			sig, err := key.priv.Sign(nil, in.Data, crypto.Hash(0))
 			if err != nil {
 				return nil, err
@@ -136,6 +140,16 @@ func phoneRefusal(code int) *pairingproto.Response {
 // ML-DSA algorithm, so a test makes its keys on the backend.
 func mldsaPhoneService(t *testing.T, hardware ...string) (*xkms.XKMSService, *mldsaPhone, *phone.Backend) {
 	t.Helper()
+	cfg, device, provider := mldsaPhoneConfig(t, hardware...)
+	svc, err := xkms.NewService(cfg)
+	require.NoError(t, err)
+	return svc, device, provider
+}
+
+// mldsaPhoneConfig returns the config of such a service, with the mock phone
+// and its backend.
+func mldsaPhoneConfig(t *testing.T, hardware ...string) (*xkms.ServiceConfig, *mldsaPhone, *phone.Backend) {
+	t.Helper()
 	device := &mldsaPhone{hardware: map[string]bool{}, keys: map[string]mldsaPhoneKey{}}
 	for _, name := range hardware {
 		device.hardware[name] = true
@@ -149,11 +163,9 @@ func mldsaPhoneService(t *testing.T, hardware ...string) (*xkms.XKMSService, *ml
 	require.NoError(t, err)
 	b, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
 	require.NoError(t, err)
-	svc, err := xkms.NewService(&xkms.ServiceConfig{
+	return &xkms.ServiceConfig{
 		KeyUseAudit: audittest.Discard{}, Backends: map[string]xkms.Backend{"phone": b}, DefaultBackend: "phone",
-	})
-	require.NoError(t, err)
-	return svc, device, provider
+	}, device, provider
 }
 
 // setSignedDocumentPolicy gives svc an operator policy whose only rule is the
@@ -275,4 +287,76 @@ func TestEnforce_PhoneMLDSA(t *testing.T) {
 		_, err := phoneVerify(svc, "pq", []byte("d"), sig)
 		require.ErrorIs(t, err, cryptoagility.ErrAlgorithmRetired)
 	})
+}
+
+// TestEnforce_PhoneMLDSA_KeyIDHelpers: the package-level Sign and Verify ask
+// the crypto policy about a phone's ML-DSA key too. A signature it refuses is
+// not asked of the phone, saved or recorded as a use.
+func TestEnforce_PhoneMLDSA_KeyIDHelpers(t *testing.T) {
+	mldsa65 := cryptoagility.Name(types.QuantumAlgorithmMLDSA65)
+	mldsa87 := cryptoagility.Name(types.QuantumAlgorithmMLDSA87)
+	ctx := context.Background()
+	const kid = ":signing:ml-dsa-65:pq"
+	for _, tc := range []struct {
+		name         string
+		allowed      []cryptoagility.Name
+		retired      []cryptoagility.Retirement
+		sign, verify error
+	}{
+		{name: "allowed", allowed: []cryptoagility.Name{mldsa65}},
+		{
+			name: "another set allowed", allowed: []cryptoagility.Name{mldsa87},
+			sign: cryptoagility.ErrNoAllowedAlgorithm, verify: cryptoagility.ErrNoAllowedAlgorithm,
+		},
+		{
+			name: "in grace", retired: []cryptoagility.Retirement{{Name: mldsa65, VerifyUntil: time.Now().Add(time.Hour)}},
+			sign: cryptoagility.ErrNoAllowedAlgorithm,
+		},
+		{
+			name: "past grace", retired: []cryptoagility.Retirement{{Name: mldsa65, VerifyUntil: time.Now().Add(-time.Hour)}},
+			sign: cryptoagility.ErrNoAllowedAlgorithm, verify: cryptoagility.ErrAlgorithmRetired,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, device, provider := mldsaPhoneConfig(t, pairingproto.AlgorithmMLDSA65)
+			rec := &audittest.Recorder{}
+			cfg.KeyUseAudit = rec
+			xkms.Reset()
+			t.Cleanup(xkms.Reset)
+			require.NoError(t, xkms.Initialize(cfg))
+			svc, err := xkms.Get()
+			require.NoError(t, err)
+			attrs := phoneMLDSAAttrs("pq", types.QuantumAlgorithmMLDSA65)
+			_, err = provider.GenerateKey(ctx, attrs)
+			require.NoError(t, err)
+			sig, err := xkms.Sign(ctx, kid, []byte("d"), nil)
+			require.NoError(t, err)
+			setSignedDocumentPolicy(t, svc, tc.allowed, tc.retired...)
+			signs, events := device.signs, len(rec.Events())
+
+			signed, err := xkms.Sign(ctx, kid, []byte("d"), &xkms.SignOptions{BlobCN: "blob"})
+			_, _, savedErr := cfg.Backends["phone"].SignerStore().GetSignature(&store.SignerOpts{KeyAttributes: attrs, BlobCN: "blob"})
+			if tc.sign == nil {
+				require.NoError(t, err)
+				require.NoError(t, savedErr)
+			} else {
+				require.ErrorIs(t, err, tc.sign)
+				assert.Nil(t, signed)
+				assert.Equal(t, signs, device.signs, "the phone is not asked to sign")
+				assert.Len(t, rec.Events(), events, "no use is recorded")
+				var notFound *store.ErrSignatureNotFound
+				require.ErrorAs(t, savedErr, &notFound, "no signature is saved")
+			}
+
+			events = len(rec.Events())
+			err = xkms.Verify(ctx, kid, []byte("d"), sig, nil)
+			if tc.verify == nil {
+				require.NoError(t, err)
+				require.Error(t, xkms.Verify(ctx, kid, []byte("other"), sig, nil))
+				return
+			}
+			require.ErrorIs(t, err, tc.verify)
+			assert.Len(t, rec.Events(), events, "no use is recorded")
+		})
+	}
 }

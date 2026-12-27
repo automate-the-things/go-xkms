@@ -15,6 +15,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/phone"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -218,6 +219,38 @@ func TestSignVerify_PhoneMLDSA_ExplicitKeyID(t *testing.T) {
 		}
 		if err := xkms.Verify(context.Background(), keyID, []byte("another message"), sig, nil); err == nil {
 			t.Fatalf("Verify(%q) over another message = nil, want error", keyID)
+		}
+	}
+}
+
+// TestSignVerify_PhoneMLDSA_KeyIDNamesTheSet: a key ID finds a phone's ML-DSA
+// key by the key's own parameter set or by its name alone. One that names
+// another set or another algorithm finds no key.
+func TestSignVerify_PhoneMLDSA_KeyIDNamesTheSet(t *testing.T) {
+	initPhoneMLDSAService(t)
+	ctx := context.Background()
+	msg := []byte("the set a key ID names")
+	sig, err := xkms.Sign(ctx, "pq-key", msg, nil)
+	if err != nil {
+		t.Fatalf("Sign by name alone: %v", err)
+	}
+
+	for _, keyID := range []string{"pq-key", ":::pq-key", ":signing::pq-key", ":signing:ml-dsa-65:pq-key"} {
+		if _, err := xkms.Sign(ctx, keyID, msg, nil); err != nil {
+			t.Errorf("Sign(%q): %v", keyID, err)
+		}
+		if err := xkms.Verify(ctx, keyID, msg, sig, nil); err != nil {
+			t.Errorf("Verify(%q): %v", keyID, err)
+		}
+	}
+	for _, keyID := range []string{
+		":signing:ml-dsa-44:pq-key", ":signing:ml-dsa-87:pq-key", ":signing:ecdsa-p256:pq-key",
+	} {
+		if _, err := xkms.Sign(ctx, keyID, msg, nil); !errors.Is(err, backend.ErrKeyNotFound) {
+			t.Errorf("Sign(%q) err = %v, want ErrKeyNotFound", keyID, err)
+		}
+		if err := xkms.Verify(ctx, keyID, msg, sig, nil); !errors.Is(err, backend.ErrKeyNotFound) {
+			t.Errorf("Verify(%q) err = %v, want ErrKeyNotFound", keyID, err)
 		}
 	}
 }
