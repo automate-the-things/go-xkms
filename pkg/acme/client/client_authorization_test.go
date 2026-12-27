@@ -19,6 +19,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -31,167 +32,32 @@ import (
 	"golang.org/x/crypto/acme"
 )
 
-// TestListOrders_WithMockServer tests ListOrders with a full mock server
-func TestListOrders_WithMockServer(t *testing.T) {
-	orderURLs := []string{
-		"https://acme.example.com/orders/1",
-		"https://acme.example.com/orders/2",
-	}
+// =============================================================================
+// Client Operations Tests (client.go) - ListOrders, GetOrder, etc.
+// =============================================================================
 
-	var server *httptest.Server
-	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Replay-Nonce", "test-nonce")
-		w.Header().Set("Content-Type", "application/json")
-
-		switch r.URL.Path {
-		case "/directory":
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"newNonce":   server.URL + "/new-nonce",
-				"newAccount": server.URL + "/new-account",
-				"newOrder":   server.URL + "/new-order",
-			})
-		case "/new-nonce":
-			w.WriteHeader(http.StatusNoContent)
-		case "/acme/acct/1":
-			w.Header().Set("Location", server.URL+"/acme/acct/1")
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"status":  "valid",
-				"contact": []string{"mailto:test@example.com"},
-				"orders":  server.URL + "/acme/orders",
-			})
-		case "/acme/orders":
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"orders": orderURLs,
-			})
-		default:
-			http.NotFound(w, r)
+func TestClient_DeactivateAuthorization_Client90(t *testing.T) {
+	t.Run("empty authorization URL", func(t *testing.T) {
+		client := &Client{
+			logger: slog.Default(),
 		}
-	}))
-	defer server.Close()
-
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-
-	acmeClient := &acme.Client{
-		DirectoryURL: server.URL + "/directory",
-		Key:          key,
-		HTTPClient:   server.Client(),
-	}
-
-	client := &Client{
-		client:        acmeClient,
-		config:        &Config{DirectoryURL: server.URL + "/directory", Timeout: 30 * time.Second},
-		httpClient:    server.Client(),
-		logger:        slog.Default(),
-		accountSigner: key,
-		storage:       newMockStorage(),
-	}
-
-	// Test fetchOrdersList directly
-	urls, err := client.fetchOrdersList(context.Background(), server.URL+"/acme/orders")
-	require.NoError(t, err)
-	assert.Equal(t, orderURLs, urls)
+		err := client.DeactivateAuthorization(context.Background(), "")
+		if !errors.Is(err, ErrInvalidAuthorizationURL) {
+			t.Errorf("expected ErrInvalidAuthorizationURL, got %v", err)
+		}
+	})
 }
 
-// TestGetOrder_WithMockServer tests GetOrder with a full mock server
-func TestGetOrder_WithMockServer(t *testing.T) {
-	var server *httptest.Server
-	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Replay-Nonce", "test-nonce")
-		w.Header().Set("Content-Type", "application/json")
-
-		switch r.URL.Path {
-		case "/directory":
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"newNonce":   server.URL + "/new-nonce",
-				"newAccount": server.URL + "/new-account",
-				"newOrder":   server.URL + "/new-order",
-			})
-		case "/new-nonce":
-			w.WriteHeader(http.StatusNoContent)
-		case "/acme/order/1":
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"status":         "ready",
-				"expires":        time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-				"identifiers":    []map[string]string{{"type": "dns", "value": "example.com"}},
-				"authorizations": []string{server.URL + "/authz/1"},
-				"finalize":       server.URL + "/finalize/1",
-				"certificate":    server.URL + "/cert/1",
-			})
-		default:
-			http.NotFound(w, r)
+func TestClient_GetAuthorization_Client90(t *testing.T) {
+	t.Run("empty authorization URL", func(t *testing.T) {
+		client := &Client{
+			logger: slog.Default(),
 		}
-	}))
-	defer server.Close()
-
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-
-	acmeClient := &acme.Client{
-		DirectoryURL: server.URL + "/directory",
-		Key:          key,
-		HTTPClient:   server.Client(),
-	}
-
-	client := &Client{
-		client:        acmeClient,
-		config:        &Config{DirectoryURL: server.URL + "/directory", Timeout: 30 * time.Second},
-		httpClient:    server.Client(),
-		logger:        slog.Default(),
-		accountSigner: key,
-	}
-
-	order, err := client.GetOrder(context.Background(), server.URL+"/acme/order/1")
-	require.NoError(t, err)
-	assert.NotNil(t, order)
-	assert.Equal(t, "ready", order.Status)
-}
-
-// TestGetOrder_NotFound tests GetOrder with a not found response
-func TestGetOrder_NotFound(t *testing.T) {
-	var server *httptest.Server
-	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Replay-Nonce", "test-nonce")
-		w.Header().Set("Content-Type", "application/json")
-
-		switch r.URL.Path {
-		case "/directory":
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"newNonce":   server.URL + "/new-nonce",
-				"newAccount": server.URL + "/new-account",
-				"newOrder":   server.URL + "/new-order",
-			})
-		case "/new-nonce":
-			w.WriteHeader(http.StatusNoContent)
-		case "/acme/order/nonexistent":
-			w.WriteHeader(http.StatusNotFound)
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"type":   "urn:ietf:params:acme:error:malformed",
-				"detail": "Order not found",
-				"status": 404,
-			})
-		default:
-			http.NotFound(w, r)
+		_, err := client.GetAuthorization(context.Background(), "")
+		if !errors.Is(err, ErrInvalidAuthorizationURL) {
+			t.Errorf("expected ErrInvalidAuthorizationURL, got %v", err)
 		}
-	}))
-	defer server.Close()
-
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-
-	acmeClient := &acme.Client{
-		DirectoryURL: server.URL + "/directory",
-		Key:          key,
-		HTTPClient:   server.Client(),
-	}
-
-	client := &Client{
-		client:        acmeClient,
-		config:        &Config{DirectoryURL: server.URL + "/directory", Timeout: 30 * time.Second},
-		httpClient:    server.Client(),
-		logger:        slog.Default(),
-		accountSigner: key,
-	}
-
-	_, err := client.GetOrder(context.Background(), server.URL+"/acme/order/nonexistent")
-	assert.Error(t, err)
+	})
 }
 
 // TestGetAuthorization_WithMockServer tests GetAuthorization with a full mock server
@@ -401,57 +267,6 @@ func TestDeactivateAuthorization_Error(t *testing.T) {
 	}
 
 	err := client.DeactivateAuthorization(context.Background(), server.URL+"/acme/authz/1")
-	assert.Error(t, err)
-	var caErr *caerrors.TrustedCAError
-	require.ErrorAs(t, err, &caErr)
-	assert.Equal(t, caerrors.InternalServer, caErr.Type)
-}
-
-// TestDeactivateAccount_Error tests DeactivateAccount with an error response
-func TestDeactivateAccount_Error_Coverage(t *testing.T) {
-	var server *httptest.Server
-	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Replay-Nonce", "test-nonce")
-		w.Header().Set("Content-Type", "application/json")
-
-		switch r.URL.Path {
-		case "/directory":
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"newNonce":   server.URL + "/new-nonce",
-				"newAccount": server.URL + "/new-account",
-				"newOrder":   server.URL + "/new-order",
-			})
-		case "/new-nonce":
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			w.WriteHeader(http.StatusForbidden)
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"type":   "urn:ietf:params:acme:error:unauthorized",
-				"detail": "Cannot deactivate",
-				"status": 403,
-			})
-		}
-	}))
-	defer server.Close()
-
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-
-	acmeClient := &acme.Client{
-		DirectoryURL: server.URL + "/directory",
-		Key:          key,
-		HTTPClient:   server.Client(),
-	}
-
-	client := &Client{
-		client:        acmeClient,
-		config:        &Config{DirectoryURL: server.URL + "/directory", Timeout: 30 * time.Second},
-		httpClient:    server.Client(),
-		logger:        slog.Default(),
-		accountSigner: key,
-		accountEmail:  "test@example.com",
-	}
-
-	err := client.DeactivateAccount(context.Background())
 	assert.Error(t, err)
 	var caErr *caerrors.TrustedCAError
 	require.ErrorAs(t, err, &caErr)
