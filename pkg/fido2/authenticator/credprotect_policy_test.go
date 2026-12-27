@@ -457,6 +457,7 @@ func TestPolicyHMACCoversSecuritySettings(t *testing.T) {
 		"AttestationFormat":     func(c *Config) { c.AttestationFormat = AttestationFormatPacked },
 		"EnablePIN":             func(c *Config) { c.EnablePIN = !c.EnablePIN },
 		"EnableResidentKey":     func(c *Config) { c.EnableResidentKey = !c.EnableResidentKey },
+		"RequireResidentKey":    func(c *Config) { c.RequireResidentKey = !c.RequireResidentKey },
 		"EnableHMACSecret":      func(c *Config) { c.EnableHMACSecret = !c.EnableHMACSecret },
 		"SupportedAlgorithms":   func(c *Config) { c.SupportedAlgorithms = append(c.SupportedAlgorithms, COSEAlgRS256) },
 		"AAGUID":                func(c *Config) { c.AAGUID = [16]byte{0xFF} },
