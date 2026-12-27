@@ -100,7 +100,7 @@ func multiOutput(t *testing.T, file, key string) string {
 func runSelection(t *testing.T, dir string, changed []string) (scope, tags string, pkgs []string, log string) {
 	t.Helper()
 	wf := readCI(t)
-	short := ciEvents()[0].ctx
+	short := gateEvents()[0].ctx
 	_, run, _ := stepWithScript(t, wf, "image", "ci-affected.py select")
 	list := filepath.Join(t.TempDir(), "changed")
 	if err := os.WriteFile(list, []byte(strings.Join(changed, "\n")+"\n"), 0o600); err != nil {

@@ -883,6 +883,67 @@ func TestProtector_Retry(t *testing.T) {
 	}
 }
 
+// TestProtector_RetryOnUnprotect answers TPM2_Load, then TPM2_Unseal, with
+// each transient code: the command is sent again and Unprotect returns the
+// key. A code that outlasts the attempts is the provider's failure, never a
+// refusal of the blob, and the key stays as it was.
+func TestProtector_RetryOnUnprotect(t *testing.T) {
+	const attempts = 3
+	count := func(sent []string, cmd command) (n int) {
+		for _, c := range sent {
+			if c == cmd.String() {
+				n++
+			}
+		}
+		return n
+	}
+	for _, cmd := range []command{cmdLoad, cmdUnseal} {
+		for name, rc := range map[string]tpm2.TPMRC{
+			"retry": tpm2.TPMRCRetry, "yielded": tpm2.TPMRCYielded, "testing": tpm2.TPMRCTesting,
+		} {
+			t.Run(cmd.String()+"/"+name, func(t *testing.T) {
+				p, d, a := newTestProtector(WithRetry(attempts, 0))
+				want := bytes.Repeat([]byte{0x3c}, 32)
+				blob, err := p.Protect(context.Background(), want)
+				if err != nil {
+					t.Fatalf("Protect: %v", err)
+				}
+
+				start := len(d.commands())
+				d.errs[cmd] = []error{rc, rc}
+				got := canary(32)
+				if err := p.Unprotect(context.Background(), blob, got); err != nil {
+					t.Fatalf("Unprotect after two %v answers: %v", rc, err)
+				}
+				if !bytes.Equal(got, want) {
+					t.Fatal("the retried Unprotect did not return the protected key")
+				}
+				if sent := d.commands()[start:]; count(sent, cmd) != attempts {
+					t.Fatalf("sent %v, want %v %d times", sent, cmd, attempts)
+				}
+
+				start = len(d.commands())
+				d.errs[cmd] = []error{rc, rc, rc}
+				got = canary(32)
+				err = p.Unprotect(context.Background(), blob, got)
+				if !errors.Is(err, ErrCommandFailed) || !errors.Is(err, rc) || errors.Is(err, enclave.ErrSealedAuthentication) {
+					t.Fatalf("got %v, want ErrCommandFailed wrapping %v", err, rc)
+				}
+				if !bytes.Equal(got, canary(32)) {
+					t.Fatal("Unprotect wrote key although its retries ran out")
+				}
+				if sent := d.commands()[start:]; count(sent, cmd) != attempts {
+					t.Fatalf("sent %v, want %v %d times", sent, cmd, attempts)
+				}
+				a.check(t)
+				if len(d.loaded) != 0 {
+					t.Fatalf("handles left loaded: %v", d.loaded)
+				}
+			})
+		}
+	}
+}
+
 func TestProtector_CloseAndHealth(t *testing.T) {
 	p, _, _ := newTestProtector()
 	if err := p.Health(); err != nil {

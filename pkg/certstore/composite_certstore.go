@@ -14,8 +14,10 @@
 package certstore
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -210,6 +212,43 @@ func (cs *compositeCertStore) DeleteCertificate(cn string) error {
 		return &StoreError{Op: "delete", Key: cn, Err: err}
 	}
 	return nil
+}
+
+// DeleteCertificateIfStored removes cert when it is the certificate stored
+// under its CertificateKey. The read, the comparison and the delete run under
+// the write lock StoreCertificate takes, so a certificate stored under the
+// key concurrently is either compared (and kept) or stored after the delete.
+func (cs *compositeCertStore) DeleteCertificateIfStored(cert *x509.Certificate) (bool, error) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+
+	if cs.closed {
+		return false, ErrStorageClosed
+	}
+
+	if cert == nil || len(cert.Raw) == 0 {
+		return false, ErrCertInvalid
+	}
+	key := CertificateKey(cert)
+	if key == "" {
+		return false, ErrInvalidCN
+	}
+
+	ctx := context.Background()
+	entity, err := load(ctx, cs.certs, key, ErrCertNotFound)
+	if errors.Is(err, ErrCertNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !bytes.Equal(entity.DER, cert.Raw) {
+		return false, nil
+	}
+	if err := cs.certs.Delete(ctx, entity); err != nil {
+		return false, &StoreError{Op: "delete", Key: key, Err: err}
+	}
+	return true, nil
 }
 
 // ListCertificates returns all certificates currently stored, in storage

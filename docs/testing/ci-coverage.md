@@ -16,6 +16,7 @@ run passed it.
 | Suite | Job in `ci.yml` | Short pull request | Pull request with `ci:full` | Merge group | Push to `main` | Nightly |
 |---|---|---|---|---|---|---|
 | Changed files, architecture gates, workflow self-tests | `preflight` | Yes | Yes | Yes | Yes | Yes |
+| Workflow self-tests that need PyYAML | `template-harness` | Yes | Yes | Yes | Yes | Yes |
 | Format (`make fmt-check`) | `lint` on a short run, `lint-gates` on the others | Yes | Yes | Yes | Yes | Yes |
 | `make lint`, `make vet`, script tests | `lint` | Yes; lint takes the packages in scope of the change | Yes; lint takes the packages in scope of the change | Yes | Yes | Yes |
 | `make build`, build tag check | `image` | Yes, unless only docs or `sdk/ts` change | Yes, unless only docs or `sdk/ts` change | Yes | Yes | Yes |
@@ -49,6 +50,13 @@ A pull request also skips the jobs its files cannot affect:
 
 These rules apply to pull requests alone. The merge group runs its column in
 full for every change.
+
+The "Push to `main`" column is for a push that changes code. A push to `main`
+that changes only documentation starts no build job and no test job. It runs
+`preflight`, `lint` without its toolchain steps, and `CI Gate`. The merge group
+ran every suite on that commit before the push. When the difference from the
+previous `main` commit is empty or cannot be read, the push runs its whole
+column.
 
 The 05:00 schedule skips its test jobs while a push run on `main` is in
 progress, because that run tests the same branch.
