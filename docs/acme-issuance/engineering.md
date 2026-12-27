@@ -20,9 +20,9 @@
   below.
 - `pkg/acme/issuance` — the issuance pipeline (goodkey, reserved serial,
   precertificate, CT, final certificate) behind `pkg/ca`. `OrderFinalizeHandler`
-  issues CSR orders through it (`pkg/acme/server/handlers/order_finalize.go:900`);
+  issues CSR orders through it (`pkg/acme/server/handlers/order_finalize.go:1321`);
   EK and TCG-CSR-IDEVID issuance still call `s.ca.IssueEKCertificate` /
-  `s.ca.SignTCGCSRIDevID` (`order_finalize.go:805,1606`) directly.
+  `s.ca.SignTCGCSRIDevID` (`order_finalize.go:1204,2077`) directly.
 - `pkg/acme/storage` — persistence, through the injected go-qrdb DAO factory
   (see Persistence below).
 - `pkg/acme/policy`, `pkg/acme/server/caa.go` — issuance policy (blocklist,
@@ -102,21 +102,21 @@
 
 #### `pkg/acme/client.Client`
 
-`NewClient(*Params)` (`pkg/acme/client/client.go:98`) takes `Params`
-(`:87-95`) and a `Config` (`config.go:28-56`); `DefaultConfig` (`config.go:59-70`)
+`NewClient(*Params)` (`pkg/acme/client/client.go:114`) takes `Params`
+(`:95-111`) and a `Config` (`config.go:28-56`); `DefaultConfig` (`config.go:59-70`)
 sets a 60 s timeout and 3 retries with 1 s → 30 s backoff. The client wraps
 `golang.org/x/crypto/acme`.
 
 | Group | Methods (`client.go`) |
 |---|---|
-| Account | `RegisterAccount` (`:433`), `Account` (`:341`), `AccountSigner` (`:336`), `UpdateAccount` (`:519`), `DeactivateAccount` (`:598`), `AccountKeyRollover` (`:1009`) |
-| Orders | `RequestCertificate` (`:831`), `RenewCertificate` (`:964`), `ListOrders` (`:647`), `GetOrder` (`:740`) |
-| Authorizations | `GetAuthorization` (`:807`), `DeactivateAuthorization` (`:780`) |
-| Certificates | `FetchCertificate` (`:990`), `RevokeCertificate` (`:977`) |
-| Lifecycle | `Close` (`:1028`) |
+| Account | `RegisterAccount` (`:495`), `Account` (`:341`), `AccountSigner` (`:390`), `UpdateAccount` (`:612`), `DeactivateAccount` (`:691`), `AccountKeyRollover` (`:1236`) |
+| Orders | `RequestCertificate` (`:925`), `RenewCertificate` (`:1120`), `ListOrders` (`:740`), `GetOrder` (`:833`) |
+| Authorizations | `GetAuthorization` (`:900`), `DeactivateAuthorization` (`:873`) |
+| Certificates | `FetchCertificate` (`:1217`), `RevokeCertificate` (`:1204`) |
+| Lifecycle | `Close` (`:1255`) |
 
-Device and cross-sign flows: `EnrollDevice` (`enrollment.go:193`),
-`RequestEndorsementKeyCertificate` (`:565`), `DeviceAttest` (`:896`);
+Device and cross-sign flows: `EnrollDevice` (`enrollment.go:297`),
+`RequestEndorsementKeyCertificate` (`:743`), `DeviceAttest` (`:1088`);
 `CrossSignerFromClient`, `CrossSign`, `CrossSignWithChallenge`
 (`cross_sign.go:135,197,424`).
 
@@ -172,7 +172,7 @@ reports whether the directory advertises `newAuthz`; `PreAuthorize` (`:68`),
 `GetOCSP` (`:173`) / `CheckOCSP` (`:276`) fetch a response;
 `HasMustStaple` (`:301`) reports the OCSP Must-Staple extension. The result
 answers `IsGood`, `IsRevoked`, `IsUnknown`, `IsStale` and `ShouldRefresh`
-(`:93-117`).
+(`:117-124`).
 
 **Alternate chains** (`chain.go`): `FetchCertificateWithChain` (`:93`) takes
 a `ChainOption` (`:43`; `PreferredChain` names a root, `AllowFallback`
@@ -220,7 +220,7 @@ effect: `Provider.Present` takes no TTL, so each provider applies its own.
 `challenge.dns01` block (`config.go:259,274-278`): `provider`, `credentials`
 (a string map) and `ttl` (default 300, `config.go:404-406`).
 `SetupDNS01Challenge(ctx, config, logger, domain, token, keyAuth)`
-(`challenge.go:275`) prints the TXT record to create by hand and returns a nil
+(`challenge.go:762`) prints the TXT record to create by hand and returns a nil
 challenge when `provider` is empty (`:279-293`); otherwise it builds the named
 provider through `dns01.GetProvider` and presents the record
 (`dns01_provider.go:59,80`), and `DNS01Challenge.Cleanup` (`:43`) removes it.
@@ -235,9 +235,9 @@ as a boolean):
 | `clouddns` | `project`, `serviceAccountJson`, `hostedZoneName`, `ambient` |
 
 Any other name fails with `ErrUnsupportedDNSProvider`, a non-boolean `ambient`
-with `ErrInvalidDNSProviderCredential` (`errors.go:67-88`). Setup and cleanup
+with `ErrInvalidDNSProviderCredential` (`errors.go:81-85`). Setup and cleanup
 failures wrap as `ErrChallengeSetupFailed` / `ErrChallengeCleanupFailed`.
-`SetupDNS01Challenge`, like `SetupHTTP01Challenge` (`challenge.go:188`), has no
+`SetupDNS01Challenge`, like `SetupHTTP01Challenge` (`challenge.go:192`), has no
 caller outside tests: the `trusted-acme-client` commands do not invoke either,
 so the `challenge.dns01` keys are parsed but drive no shipped command today.
 
@@ -281,10 +281,10 @@ registered in `init()`; its row goes in the table above.
 #### `pkg/acme/challenges/dns-01` helpers
 
 `dns01.SetupWithProvider(ctx, provider, domain, challengeToken)` /
-`CleanupWithProvider` (`dns01.go:255`) place the
+`CleanupWithProvider` (`dns01.go:296`) place the
 `_acme-challenge.<domain>` record through a `Provider`; `ComputeChallengeValue`,
 `GetProvider` and `ListProviders` wrap the registry. `SetDNSService`
-(`:103`) and `Setup(challengeToken, authzValue)` (`:200`) instead write the
+(`:103`) and `Setup(challengeToken, authzValue)` (`:220`) instead write the
 TXT record (TTL 300) into an in-process `DNSServiceInterface` zone (`:69`).
 Errors: `ErrChallengeFailed`, `ErrDNSServiceNotInitialized`,
 `ErrProviderNotConfigured`. Outside tests only `GetProvider` is called, by the
@@ -295,8 +295,7 @@ client service's DNS-01 setup below (`pkg/acme/client/service/dns01_provider.go:
 `pkg/acme/challenges/http-01/responder.go` serves one key authorization at
 `/.well-known/acme-challenge/<token>` for a client that has no web server of
 its own; the SDK re-exports it as `acme.NewHTTP01Responder`,
-`HTTP01Responder`, `HTTP01ResponderConfig`, `ConfigError`, `BindError` and
-`ShutdownError` (`sdk/go/acme/http01_responder.go:72-97`).
+`HTTP01Responder`, `HTTP01ResponderConfig` and the responder's typed errors (`sdk/go/acme/http01_responder.go:72-97`).
 
 - `ResponderConfig` (`:100`): `Addr`, `KeyAuth`, `ReadTimeout` (5 s),
   `WriteTimeout` (10 s), `IdleTimeout` (120 s), `ShutdownTimeout` (15 s)
@@ -317,7 +316,7 @@ its own; the SDK re-exports it as `acme.NewHTTP01Responder`,
 is the device side of enroll-01: it serves `/.well-known/acme-activation/`
 (`:83`), answering the server's `GET` with the challenge material and its
 `POST` with the credential activation. `endorse01.Setup(challengeToken,
-certAuthority, tpm, serializer)` (`endorse01.go:167`) is the endorse-01
+certAuthority, tpm, serializer)` (`endorse01.go:169`) is the endorse-01
 counterpart.
 
 The TCG-CSR-IDEVID `enroll-01` finalizes carries `TCG_IDEVID_CONTENT`
@@ -354,14 +353,12 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
 - **An ACME certificate carries the account's tenant as its first subject OU
   (go-xkms#1557).** `OrderFinalizeHandler` takes the tenant from the
   authenticated account, never the CSR: `issuanceTenant`
-  (`pkg/acme/server/handlers/order_finalize.go:320`) returns the account's
+  (`pkg/acme/server/handlers/order_finalize.go:480`) returns the account's
   `TenantID`, or `qrdbsdk.SystemTenantID` for a tenant-less account, and is
-  set on the endorse-01 EK request (`:767`), the CA `SignOptions` (`:847`) and
-  the enroll-01 TCG request (`:1493`). The pipeline issuer's `buildTemplate`
-  (`pkg/acme/issuance/issuance.go:461`, `:473`) stamps `Request.TenantID`
-  through `ca.StampTenant`, replacing any OU the CSR carries; a request with
-  no tenant fails with `ca.ErrTenantRequired` wrapped in an `IssuanceError`
-  (`PhasePrecertSigning`). The rule itself is in
+  set on the endorse-01 EK request (`:1139`), the CA `SignOptions` (`:1247`)
+  and the enroll-01 TCG request (`:1982`). The CA stamps it through
+  `ca.StampTenant` (`pkg/ca/ca.go:3332`), replacing any OU the CSR carries; a
+  request with no tenant fails with `ca.ErrTenantRequired`. The rule itself is in
   [certificate-authority](../certificate-authority/engineering.md#invariants).
 - **Attestation PCR data is decoded under bounds.** The compliance hooks
   decode the PCR banks inside a request's `ProdCaData`
@@ -407,7 +404,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   answers 403, which is what go-xkms#1069 was. A certificate bound to no user
   is refused with `401` and never authenticates from its fields
   (go-xkms#1096). The admin plane declares no permission of its own: each
-  route permission in `admin.Routes()` (`pkg/acme/admin/routes.go:152-249`) is
+  route permission in `admin.Routes()` (`pkg/acme/admin/routes.go:52-57`) is
   a qrdb-registered permission that qrdb
   places on its built-in roles — Owner holds all of them; Admin holds all but
   `roles:delete` (go-qrdb v0.58.5 places `roles:create`/`roles:update` on
@@ -455,8 +452,8 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
     `{id}`-scoped `TenantAwareAdminService` method calls it after the
     empty-ID check (lifecycle, CA hierarchy, EAB, roles, users;
     `tenant_service.go`), and every `{id}` handler repeats it through
-    `checkTenantAccess` (`tenant_handlers.go:83`) before the body is read,
-    answering `writeTenantNotFound` (`:115`).
+    `checkTenantAccess` (`tenant_handlers.go:92`) before the body is read,
+    answering `writeTenantNotFound` (`:124`).
   - A `qrdbsdk.IdentityIsSystemTenant` check reserves tenant creation
     (`tenant_service.go:286`) and the audit trail (`handlers.go:420`) — whose
     events carry no tenant to filter by — to a cross-tenant caller. Tenant
@@ -473,7 +470,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
     and must belong to the tenant the path names — for the platform as for a
     tenant caller (`tenantRole`, `tenant_service.go:2274`; `tenantUser`,
     `:2371`). A foreign one and a missing one are the same
-    `ErrRoleNotFound` / `ErrUserNotFound` (`types.go:615`, `:620`). qrdb's
+    `ErrRoleNotFound` / `ErrUserNotFound` (`types.go:620`, `:620`). qrdb's
     two role-miss shapes (the embedded role service's and the wire
     transports') are both recognized (`isRoleNotFound`,
     `tenant_binding.go:135`).
@@ -576,7 +573,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   (256 KiB, `request_body.go:38`) and replaces `r.Body` with a buffered
   copy; every later consumer — `TenantAuthMiddleware`
   (`handlers/tenant_auth.go:114`), and `parseKID`/`parseJWS` through
-  `parseSignedRequest` (`handlers/service.go:1078`) — calls
+  `parseSignedRequest` (`handlers/service.go:1349`) — calls
   `server.RequestBody` (`request_body.go:102`) and gets those bytes without
   touching the connection. A failed read is remembered, so a second caller
   gets the same `*server.RequestBodyError` rather than reading the rest of an
@@ -598,7 +595,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   a fresh bucket per request (go-xkms#1171). Exceeding the cap refuses the
   request with `rateLimited`; it does not queue it.
 - **A per-account bucket is keyed on a verified account only.**
-  `server.ClientID` (`rate_limiter.go:576`) returns the decimal account ID
+  `server.ClientID` (`rate_limiter.go:426`) returns the decimal account ID
   that `TenantAuthMiddleware` published with `server.WithVerifiedAccountID`
   (`handlers/tenant_auth.go:131`) after `parseKID` verified the JWS, and the
   client IP otherwise. It never reads the body and never parses a `kid`
@@ -646,7 +643,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   is `unsupportedIdentifier`. The refusal table is in
   [`workload-identity/engineering.md`](../workload-identity/engineering.md#acme-issuance).
 - **A tenant-signed certificate is verified against the tenant CA.**
-  `verifyIssued` (`order_finalize.go:325`) anchors the check at the tenant
+  `verifyIssued` (`order_finalize.go:462`) anchors the check at the tenant
   issuer. The global CA's pools never chain a tenant CA's certificates.
 - **Tenant admission control is keyed exclusively from an authenticated JWS
   "kid", never from a client-asserted header, host, or path (go-xkms#886).**
@@ -731,9 +728,8 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   request is wrong regardless of the order. A CSR whose otherName decodes but
   names a value the order did not authorize, or whose DNS/IP SANs are not
   exactly the order's authorized `dns`/`ip` identifiers (if any accompany the
-  permanent identifier), is `badCSR` with `ErrCSRIdentifierMismatch`'s detail
-  — RFC 8555 §7.4 answers "the CSR and order identifiers differ" with
-  `badCSR` (`matchesPermanentIdentifierOrder`,
+  permanent identifier), is `rejectedIdentifier` (403)
+  (`matchesPermanentIdentifierOrder`,
   `pkg/acme/server/handlers/order_finalize.go`). Before this, the permanent
   identifier fell back to the Common Name whenever the otherName was absent or
   malformed, and the branch returned as soon as it found the first
@@ -882,7 +878,7 @@ not have written, then five checks run, each its own `badCSR` cause:
 
 The reference is the provisioning record's `ApplicationReference`
 (`anchors.go:120`), 32 bytes when set; a record carrying any other length is
-`ErrProvisioningRecordInvalid` (`registry.go:246`). The handler re-reads it from
+`ErrProvisioningRecordInvalid` (`registry.go:83`). The handler re-reads it from
 the registry before the checks (`VerifiedAttestation.ApplicationReferenceIn`,
 `registry.go:648`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
 `registry.go:258`; called at `handlers/device_attest.go:247`). The reference
@@ -1174,11 +1170,11 @@ TCG-CSR order -- is decided from the authorizations it references
 "no authorization attested this", which would route a TCG-CSR or an `endorse-01`
 EK request past the key binding exactly when state is incomplete.
 
-**The client side.** `deviceattest01.Setup` (`setup.go:115`) has the IAK
+**The client side.** `deviceattest01.Setup` (`setup.go:114`) has the IAK
 certify the certificate key with `pkg/tpm2`'s `CertifyKey` over
 `TPMExtraData(alg, keyAuthorization)`. `alg` is the IAK's own signature
 algorithm (`coseAlgorithms`, `setup.go:84`), and `x5c` is `IAKCertificate()`.
-In `pkg/acme/client`, `TPMModule.CreateAttestedKey` (`tpm.go:192`) is the one
+In `pkg/acme/client`, `TPMModule.CreateAttestedKey` (`tpm.go:593`) is the one
 entry point. The adapter (`tpm.go:477`) keeps the certificate key under the
 Platform SRK, named by the common name, and reuses it on later attestations.
 `DeviceAttest` signs the finalize CSR with that key and names the order's
@@ -1270,7 +1266,7 @@ What the client guarantees:
   the challenge is not an oracle for which names resolve internally.
 
 One client is built per ACME server: `buildChallengeMap`
-(`cmd/xkmsd/acme.go:636`) for xkmsd, and a `TrustedCA` embedder builds its
+(`cmd/xkmsd/acme.go:646`) for xkmsd, and a `TrustedCA` embedder builds its
 own with `NewACMEChallengeClient` (`sdk/go/acme`) and passes it to
 `http01.Verify` / `ACMEAttestingVerifiers(client, enroll, endorse, deviceAttest)`.
 
@@ -1291,7 +1287,7 @@ never submits to a disabled log (`policy.go:130`).
 
 **Log configuration is validated before use.** `LogGroup.validate`
 (`types.go:191`) runs for every configured log and for `AddLog`
-(`policy.go:293`). It refuses:
+(`policy.go:292`). It refuses:
 
 | Problem | Error |
 |---|---|
@@ -1389,14 +1385,14 @@ Every submission is audited as `CERTIFICATE_TRANSPARENCY`
 (`pkg/acme/audit/types.go:82`): `success` with the SCT count and the failed
 logs, or `failure` with the cause. A refused submission, a chain that cannot
 be built, or an SCT list that cannot be encoded fails issuance with
-`issuance.ErrCertificateTransparency` (`pkg/acme/issuance/errors.go:34`); no
+`issuance.ErrCertificateTransparency` (`pkg/acme/issuance/errors.go:35`); no
 final certificate is signed, and finalize moves the order to `invalid`. Audit
 fails closed here as for the other stages.
 
 **The CT problem document.** `issuanceProblem`
-(`pkg/acme/server/handlers/order_finalize.go:1774`) maps
+(`pkg/acme/server/handlers/order_finalize.go:2316`) maps
 `ErrCertificateTransparency` to `certificateTransparencyProblem`
-(`order_finalize.go:1794`). RFC 8555 §6.7 has no CT type: the CSR is sound
+(`order_finalize.go:2336`). RFC 8555 §6.7 has no CT type: the CSR is sound
 and the CA could not obtain the SCTs it embeds, so the type is
 `serverInternal`. The detail names the unmet requirement and adds whether a
 log refused or timed out. It never includes a log's URL or error:
@@ -1417,7 +1413,7 @@ CT-logged:
   (`order_finalize.go:814`) bypasses the issuer because the EK is the TPM's
   own key, not the CSR's subject key.
 - IAK and IDevID certificates from a TCG-CSR-IDEVID enrollment are not
-  logged either; `finalizeTCGCSR` (`order_finalize.go:1454`) issues them.
+  logged either; `finalizeTCGCSR` (`order_finalize.go:1910`) issues them.
 
 Both identify a device: the EK certificate identifies the TPM (TCG DevID v1.1
 §3.11), and TCG DevID v1.1 §11 keeps device identity private. CT exists to
@@ -1427,15 +1423,15 @@ through the device-identity issuer and are logged when CT is enabled.
 
 **Wiring.** `issuance.New` (`issuance.go:71`) refuses `Config.CT` without
 `Config.Chain` (`ErrInvalidConfig`). `newIssuer`
-(`pkg/acme/server/handlers/service.go:678`) sets both, for the default and
+(`pkg/acme/server/handlers/service.go:756`) sets both, for the default and
 the device-identity issuer, only when `Params.CT.Enabled()` (`service.go:361`);
-`newCTPolicy` (`service.go:714`) submits over HTTP through
+`newCTPolicy` (`service.go:790`) submits over HTTP through
 `ct.NewHTTPLogSubmitter`, wrapped by `circuitbreaker.WrapLogSubmitter`
-(`pkg/acme/server/circuitbreaker/decorators.go:92`) when `Params.Breakers`
+(`pkg/acme/server/circuitbreaker/decorators.go:93`) when `Params.Breakers`
 is set, with `Params.CTBreaker` (`service.go:367`) or the `ct_submitter`
 defaults. An invalid policy fails `NewRestService`. xkmsd
 (`cmd/xkmsd/acme.go:352`) and the standalone `TrustedCA`
-(`pkg/acme/client/trustedca.go:395`) both build `Params.CT` from
+(`pkg/acme/client/trustedca.go:468`) both build `Params.CT` from
 `config.ACMECTConfig.PolicyConfig` (`pkg/config/acme_ct.go:115`) and the
 breaker from `acme.resilience.ct_submitter`.
 
@@ -1692,13 +1688,13 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
 - **Default.** A new intermediate becomes the default when `set_as_default`
   is true or no default is set yet (`tenant_service.go:1565-1566`). Setting an
   intermediate's status to anything but `active` clears it as the default
-  (`:1754-1755`). `GetDefaultIntermediateCA` (`tenant.go:317`) returns the
+  (`:1754-1755`). `GetDefaultIntermediateCA` (`tenant.go:324`) returns the
   default if it is still active, otherwise the first active intermediate.
 - **Selection at finalize.** For an account bound to a tenant,
-  `resolveTenantSigningCA` (`pkg/acme/server/handlers/order_finalize.go:120`)
+  `resolveTenantSigningCA` (`pkg/acme/server/handlers/order_finalize.go:133`)
   refuses issuance when the tenant cannot be loaded (`ErrTenantDAOUnavailable`,
   `ErrTenantNotFound`) or is not active (`ErrTenantInactive`, `:158-164`).
-  It then calls `GetSigningCA(purpose)` (`tenant.go:426`), which picks:
+  It then calls `GetSigningCA(purpose)` (`tenant.go:434`), which picks:
   1. the first active intermediate of the requested purpose;
   2. the default intermediate;
   3. the tenant root CA;
@@ -1717,21 +1713,21 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
 
 Every non-TCG finalize (RFC 8555 §7.4) issues through
 `pkg/acme/issuance.Issuer`; the handler calls `Issue` at
-`pkg/acme/server/handlers/order_finalize.go:900` and `NewRestService` builds
-the issuer in `newIssuer` (`pkg/acme/server/handlers/service.go:678`).
+`pkg/acme/server/handlers/order_finalize.go:1321` and `NewRestService` builds
+the issuer in `newIssuer` (`pkg/acme/server/handlers/service.go:756`).
 `Issue` (`pkg/acme/issuance/issuance.go:105`) runs, in order:
 
 1. **goodkey.** The CSR's public key passes
-   `goodkey.New(goodkey.DefaultPolicy())` (`pkg/acme/goodkey/goodkey.go:91`,
+   `goodkey.New(goodkey.DefaultPolicy())` (`pkg/acme/goodkey/goodkey.go:109`,
    `:122`) or the order fails with `badPublicKey`: RSA 2048/3072/4096,
    P-256/384/521 and Ed25519 only.
-2. **Reserved serial.** `ReserveSerial` (`pkg/ca/ca.go:1985`) reserves one
+2. **Reserved serial.** `ReserveSerial` (`pkg/ca/ca.go:3230`) reserves one
    serial (RFC 5280 §4.1.2.2) that the precertificate and the certificate
    share (RFC 6962 §3.1); `Issue` also fixes one `notBefore` for both
    (`pkg/acme/issuance/issuance.go:122`).
 3. **Precertificate.** `ca.SignCSR` with `SignOptions.Precertificate`
    (`pkg/ca/types.go:610`) adds the critical poison extension
-   (`pkg/ca/ca.go:2058`) and neither stores nor records the result.
+   (`pkg/ca/ca.go:3327`) and neither stores nor records the result.
 4. **Certificate.** `ca.SignCSR` signs and stores the final certificate on
    the same profile and SAN path as the precertificate.
 5. **TBS match.** `matchPrecertificate`
@@ -1767,8 +1763,8 @@ cannot be recorded stops issuance (`ErrAudit`, `serverInternal`;
 (`pkg/acme/server/handlers/service.go:353`) selects the lints; its zero
 value runs every lint zlint registers. The go-xkms CA is a private PKI, so
 both xkmsd (`cmd/xkmsd/acme.go:364`) and the client's `TrustedCA`
-(`pkg/acme/client/trustedca.go:405`) run `linter.PrivatePKIConfig`
-(`pkg/acme/linter/linter.go:61`). It excludes the Baseline Requirements
+(`pkg/acme/client/trustedca.go:471`) run `linter.PrivatePKIConfig`
+(`pkg/acme/linter/linter.go:63`). It excludes the Baseline Requirements
 lints that policy decides differently: the tenant is the subject OU with no
 O; there is no certificate-policy OID; AIA and CRL distribution points
 appear only when the CA identity configures them; the validity period is
@@ -1787,7 +1783,7 @@ acme:
 Finalize issues every identifier authorization accepted: when the
 identifier policy does not require a public suffix or does not reject
 reserved IP addresses, `newIssuer`
-(`pkg/acme/server/handlers/service.go:678`) also excludes the lints that
+(`pkg/acme/server/handlers/service.go:756`) also excludes the lints that
 refuse internal names or reserved IPs (`linter.Config.Admit`,
 `pkg/acme/linter/linter.go:104`).
 
@@ -1800,7 +1796,7 @@ when the order's attestation verified a device identity
 the lint.
 
 An unknown lint name or source fails `linter.New`
-(`pkg/acme/linter/linter.go:158`, `ErrConfig`), so xkmsd does not start.
+(`pkg/acme/linter/linter.go:172`, `ErrConfig`), so xkmsd does not start.
 
 **Key usage.** Without a profile or `SignOptions.KeyUsage`, the CA asserts
 `digitalSignature`, plus `keyEncipherment` only for an RSA subject key
@@ -1829,9 +1825,9 @@ The mapping an implementer needs:
 | order not ready to finalize | `orderNotReady` | 403 |
 | newOrder `replaces` malformed, unknown, another account's, or sharing no identifier | `malformed` | 400 |
 | certificate named by `replaces` already replaced (another order processing or valid), at newOrder or finalize | `alreadyReplaced` | 409 |
-| CSR does not match the order (`dns`/`ip` orders) | `badCSR` | 400 |
+| CSR does not match the order (`dns`/`ip` orders) | `malformed` | 400 |
 | permanent-identifier CSR missing/malformed/extra otherName | `badCSR` | 400 |
-| permanent-identifier or DNS/IP SAN not authorized by the order (`ErrCSRIdentifierMismatch`) | `badCSR` | 400 |
+| permanent-identifier order: a permanent identifier or DNS/IP SAN the order does not authorize | `rejectedIdentifier` | 403 |
 | `dice` finalize CSR not signed by the attested key, missing its UCCS evidence, or carrying another order's nonce | `badCSR` | 400 |
 | finalize CSR key refused by goodkey (`issuance.ErrBadPublicKey`) | `badPublicKey` | 400 |
 | certificate fails lint with an error or fatal (`linter.ErrRefused`) | `badCSR` | 400 |
@@ -1850,7 +1846,7 @@ and degradation".
 
 ACME configuration lives in the server config (`pkg/config`). The
 cluster-enrollment block is the one with non-obvious semantics —
-`RaftACMEEnrollmentConfig` (`pkg/config/config.go:704`):
+`RaftACMEEnrollmentConfig` (`pkg/config/config.go:998`):
 
 ```yaml
 cluster:
@@ -2445,7 +2441,7 @@ calls `srv.RegisterMetricsGatherer(acmemetrics.Registry)`
 private, not `prometheus.DefaultRegisterer` - becomes part of the same
 `/metrics` response `pkg/server/server.go`'s `startMetrics` already serves,
 gathered fresh on every scrape via `serverGatherer`
-(`pkg/server/server.go:3131`) rather than a second endpoint. The standalone
+(`pkg/server/server.go:3927`) rather than a second endpoint. The standalone
 TrustedCA serves `metrics.Registry` directly as its only metrics source and
 additionally calls `metrics.RegisterRuntimeCollectors()`
 (`metrics.go:158`) for the Go/process collectors that xkmsd's default
@@ -2470,7 +2466,7 @@ the transport peer address, or, only when that peer is a configured trusted
 proxy, the right-most untrusted `X-Forwarded-For` hop. A package-level
 `trustedProxies` var (`hooks.go:107`) holds the value; `SetTrustedProxies`
 (`hooks.go:117`) sets it once at start-up. `startACMEServer`
-(`cmd/xkmsd/acme.go:164`) is the one place that parses
+(`cmd/xkmsd/acme.go:181`) is the one place that parses
 `server.trusted_proxies` for the embedded ACME listener — the same config key
 `pkg/server/server.go:2892` parses for REST — and hands the result to both
 `acmeserver.TrustedProxies` (the ACME rate limiter's resolver) and
