@@ -25,6 +25,7 @@ package main
 // setupSignalHandler alone.
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -109,10 +110,76 @@ ca:
 }
 
 func TestRun_FullLifecycleGracefulShutdown(t *testing.T) {
+	runUntilReadyThenStop(t, writeRunLifecycleConfig(t))
+}
+
+// TestRun_AfterInitLogsNoFalseCredentialWarning runs `xkmsd init` and then the
+// daemon on the same configuration. Init's ceremony CA issues the admin
+// certificate, not the daemon's own CA, so the start must not report it as a
+// certificate that fails to verify.
+func TestRun_AfterInitLogsNoFalseCredentialWarning(t *testing.T) {
+	path := writeRunLifecycleConfig(t)
+	content, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	content = bytes.Replace(content, []byte(`level: "error"`), []byte(`level: "debug"`), 1)
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	storage := filepath.Join(filepath.Dir(path), "storage")
+
+	// A file, not a pipe: the daemon logs more than a pipe buffers.
+	logPath := filepath.Join(t.TempDir(), "xkmsd.log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		t.Fatalf("create log: %v", err)
+	}
+	origStdout, origStderr := os.Stdout, os.Stderr
+	restore := func() { os.Stdout, os.Stderr = origStdout, origStderr }
+	t.Cleanup(func() {
+		restore()
+		_ = logFile.Close()
+	})
+	os.Stdout, os.Stderr = logFile, logFile
+
+	if code := runInit([]string{"--config", path, "--so-pin", "test-so-pin", "--data-dir", storage}); code != 0 {
+		t.Fatalf("runInit() = %d, want 0", code)
+	}
+	issued, err := os.ReadFile(filepath.Join(storage, "admin-cert.pem"))
+	if err != nil {
+		t.Fatalf("init wrote no admin certificate: %v", err)
+	}
+	runUntilReadyThenStop(t, path)
+	restore()
+
+	logged, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read log: %v", err)
+	}
+	// The debug line proves the start reached the credential check and that
+	// its log was captured; without it the absence below would prove nothing.
+	if !bytes.Contains(logged, []byte("admin credential: issued by the init ceremony root")) {
+		t.Error("the start did not log that the init ceremony root issued the admin credential")
+	}
+	if bytes.Contains(logged, []byte("does not verify against the CA bundle")) {
+		t.Error("a start after xkmsd init logged the false admin-certificate warning")
+	}
+	after, err := os.ReadFile(filepath.Join(storage, "admin-cert.pem"))
+	if err != nil {
+		t.Fatalf("read admin certificate after the start: %v", err)
+	}
+	if !bytes.Equal(issued, after) {
+		t.Error("the start changed the admin certificate init issued")
+	}
+}
+
+// runUntilReadyThenStop drives run() with the configuration at path until it
+// serves, stops it with SIGTERM and checks it ended cleanly.
+func runUntilReadyThenStop(t *testing.T, path string) {
+	t.Helper()
 	restoreFlags := swapFlagCommandLine(t)
 	defer restoreFlags()
-
-	path := writeRunLifecycleConfig(t)
 
 	origArgs := os.Args
 	os.Args = []string{"xkmsd", "--config", path}

@@ -42,7 +42,9 @@ func CompleteAdminCredentialFrom(dataDir string, caInstance any, logger *slog.Lo
 // issues is a single leaf, so this runs after the credential is written and
 // on every start: a credential written by an earlier version is migrated in
 // place. A credential that does not verify against the bundle is left
-// unchanged and reported, never removed.
+// unchanged and reported, never removed. The credential `xkmsd init` wrote
+// chains to the init ceremony's own root, which the listener also accepts, so
+// it is complete as it stands and nothing is reported.
 func completeAdminCredentialChain(dataDir string, caBundlePEM []byte, logger *slog.Logger) error {
 	if dataDir == "" || len(bytes.TrimSpace(caBundlePEM)) == 0 {
 		return nil
@@ -55,6 +57,10 @@ func completeAdminCredentialChain(dataDir string, caBundlePEM []byte, logger *sl
 	if err != nil {
 		return &AdminCredentialError{Path: certPath, Err: err}
 	}
+	if chainsToCeremonyRoot(dataDir, data, logger) {
+		logger.Debug("admin credential: issued by the init ceremony root; chain complete", slog.String("cert", certPath))
+		return nil
+	}
 	out, intermediates, changed := completedCredentialPEM(data, caBundlePEM, certPath, logger)
 	if !changed {
 		return nil
@@ -65,6 +71,42 @@ func completeAdminCredentialChain(dataDir string, caBundlePEM []byte, logger *sl
 	logger.Info("admin credential: certificate chain completed to the CA root",
 		slog.String("cert", certPath), slog.Int("intermediates", intermediates))
 	return nil
+}
+
+// chainsToCeremonyRoot reports whether the credential, with only the
+// intermediates it carries, verifies for client authentication against the
+// root `xkmsd init` wrote into dataDir (see ceremonyRootBundleName). A node
+// that was never initialized by a ceremony has no such root.
+func chainsToCeremonyRoot(dataDir string, certPEM []byte, logger *slog.Logger) bool {
+	path := filepath.Join(dataDir, ceremonyRootBundleName)
+	bundle, err := os.ReadFile(path) // #nosec G304 -- fixed name under the configured data directory
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			logger.Warn("admin credential: the init ceremony root cannot be read",
+				slog.String("bundle", path), slog.Any("error", err))
+		}
+		return false
+	}
+	held := pemCertificates(certPEM)
+	if len(held) == 0 {
+		return false
+	}
+	roots := x509.NewCertPool()
+	for _, c := range pemCertificates(bundle) {
+		if bytes.Equal(c.RawIssuer, c.RawSubject) && c.CheckSignatureFrom(c) == nil {
+			roots.AddCert(c)
+		}
+	}
+	intermediates := x509.NewCertPool()
+	for _, c := range held[1:] {
+		intermediates.AddCert(c)
+	}
+	_, err = held[0].Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	return err == nil
 }
 
 // completedCredentialPEM returns certPEM with the administrator's leaf
