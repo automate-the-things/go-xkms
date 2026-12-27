@@ -48,6 +48,16 @@ func TestFlushPendingRevocations_RetriesUntilLogged(t *testing.T) {
 	}
 }
 
+// TestNextRevocationLogRetry checks that the wait doubles from one minute and
+// stays at 15 minutes.
+func TestNextRevocationLogRetry(t *testing.T) {
+	wait := defaultRevocationLogRetryInterval
+	for i, minutes := range []time.Duration{1, 2, 4, 8, 15, 15} {
+		require.Equal(t, minutes*time.Minute, wait, "wait %d", i+1)
+		wait = nextRevocationLogRetry(wait)
+	}
+}
+
 // TestFlushPendingRevocations_StopsOnShutdown checks that the retry ends with
 // the server while the log still refuses, at the default interval too.
 func TestFlushPendingRevocations_StopsOnShutdown(t *testing.T) {
