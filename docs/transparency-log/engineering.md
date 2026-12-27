@@ -325,3 +325,37 @@ The tests check:
 - malformed verifier keys and malformed checkpoints;
 - registry refusals, a concurrent `Register` under `-race`, and a custom
   Ed25519ph algorithm round trip.
+
+## Entry kinds
+
+`pkg/ca/tlog/entry.go` defines the three kinds go-xkms appends itself. Each
+entry is a JSON object with a `kind` field.
+
+| Kind | Log | Fields |
+|---|---|---|
+| `cert-issued` | `issuance` | `sha256` (of the certificate DER), `serial`, `profile`, `tenant` |
+| `image-signed` | `image-signing` | `image_digest`, `envelope_sha256`, `signer` (SHA-256 of the signing certificate DER) |
+| `revoked` | `revocation` | `serial`, `reason` |
+
+The node's CA also writes a `cert-issued` entry to its own log, `ca-issuance`,
+with the fields listed under [CA issuance log](#ca-issuance-log).
+
+The kinds of the layers above are under
+[Entry kinds of the layers above](#entry-kinds-of-the-layers-above), and the
+`ca-ceremony` kind is under [Ceremony entries](#ceremony-entries).
+
+## Head signer
+
+`pkg/ca/tlog.HeadSignerProvider` implements go-qrdb's `HeadSignerProvider`. It
+returns a signer over the CA key, the same `crypto.Signer` that go-qrdb's
+`cakey.Provider` exposes. Today it signs with Ed25519 and ECDSA P-256 keys
+only. The SPEC row asks for every key go-xkms offers.
+
+## Verbs (planned)
+
+go-xkms will serve four verbs: append an entry, read the signed tree head, get
+an inclusion proof and get a consistency proof. Their new permissions follow
+go-qrdb's built-in role placement.
+
+go-quicbaas is a planned consumer. It appends its admissions, deployments and
+policy changes to the log.
