@@ -1,6 +1,6 @@
 # Release engineering — engineering
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Surface
@@ -8,27 +8,40 @@
 `scripts/release-alpha.sh`, driven by `make release-alpha`, PREPARES a release
 as a pull request and stops. `scripts/release-tag.sh`, driven by `make
 release-tag`, TAGS and publishes a release already merged to `main`. Together
-they are the only supported way to cut a release (go-xkms#419, go-xkms#211);
+they are the only supported way to cut a release by hand (go-xkms#419, go-xkms#211);
 nothing imports either as a library except `release-tag.sh` itself, which
 sources `release-alpha.sh` for its shared declarations, and their own tests.
+
+`scripts/release-on-push.sh`, run by `.github/workflows/release-on-push.yml`,
+tags a commit of `main` that passed CI and dispatches `release.yml`
+(go-xkms#3601). It reads `HEAD_SHA`, `REMOTE` and `DISPATCH_REF` from the
+environment and calls `gh` with `GH_TOKEN`; `GIT` and `GH` replace the two
+commands in its test. See
+[architecture.md](architecture.md#the-per-push-release-go-xkms3601).
 
 `scripts/exportsurface` is a small standalone Go program (`package main`
 under `scripts/exportsurface/`) that `release-alpha.sh` builds and runs as
 part of its precondition checks; see below.
 
 `scripts/release-assets.sh`, driven by `.github/workflows/release.yml`, is the
-workflow's view of a Gitea release's assets: `list`, `expected VERSION` (the
-asset names the build matrix produces — the one statement of the matrix
-outside the workflow), `verify VERSION` (exit 1 naming what the release
+workflow's view of a GitHub or Gitea release's assets: `list`, `expected VERSION` (the
+asset names the build matrix produces, for `xkmsctl`, `xkmsd` and
+`xkms-kubernetes-kms` — the one statement of the matrix
+outside the workflow), `sdk VERSION` (the names of the TypeScript SDK tarball
+and its checksum file), `hashed VERSION` (the names `verify-hashes` checks),
+`verify VERSION` (exit 1 naming what the release
 lacks), `verify-complete VERSION` (go-xkms#1026: `verify` plus a required
 `checksums.txt` and a check for any asset the matrix does NOT expect —
 `create-checksums` runs plain `verify` because it runs *before*
 `checksums.txt` exists; the workflow's final `verify-release-assets` job runs
-`verify-complete` because by then it must exist too), `verify-images VERSION
+`verify-complete` because by then it must exist too), `verify-hashes VERSION` (downloads the hashed files and
+compares each with its `.sha256`), `verify-images VERSION
 IMAGE...` (go-xkms#3601: exit 1 naming each container image, or platform of
 linux/amd64 and linux/arm64, the registry lacks at that version; see
 [user.md](user.md)), `download DIR [GLOB]`,
-and `upload FILE...`, which is idempotent: an asset present with the same
+and `upload FILE...`. `verify` and `verify-complete` take more asset names after
+the version; the workflow passes the SDK pair. `upload` is
+idempotent: an asset present with the same
 SHA-256 is left alone, one with a different digest is replaced, one that is
 absent is added. It reads `RELEASE_API`, `RELEASE_REPO`, `RELEASE_TAG` and
 `RELEASE_TOKEN` from the environment, and `DRY_RUN=1` makes `upload` print its
@@ -42,16 +55,15 @@ any other root is a Gitea, uploading under `RELEASE_API`).
 
 `scripts/check-public-literals.sh` (go-xkms#1030) is the public-release
 readiness gate: it fails with `file:line` output if any file in the tree
-carries a lab-network address, a fleet host name, or an owner workstation
-path. The literals are private, so the pattern list is an input, never
+carries a literal of one of five classes: `coord-host`, `internal-email`,
+`lab-address`, `lab-host` and `owner-path`. The literals are private, so the pattern list is an input, never
 written in the repository: `RELEASABILITY_PATTERNS` holds the
 `class<TAB>regex` lines, or `RELEASABILITY_PATTERNS_FILE` names a file holding
 them. With neither set the gate refuses — the script exits 2 and
 `make check-public-literals` (so `make lint-gates` too) exits non-zero with a
 line naming both variables; it never skips and passes, so every caller must
-hand it the list. In CI the three callers (`.github/workflows/ci.yml`: the
-image job's "go-xkms checks" step, "make lint-gates" and "make lint-gates
-(native)") take `RELEASABILITY_PATTERNS` from the Actions secret of that name,
+hand it the list. In CI the two callers (`.github/workflows/ci.yml`:
+"make lint-gates" and "make lint-gates (native)") take `RELEASABILITY_PATTERNS` from the Actions secret of that name,
 and `scripts/in-toolchain-image.sh` forwards it into the toolchain container
 by name, never by value. Fork rule, as in the "Releasability (private
 patterns)" step: a push without the secret fails the step; any other run
@@ -61,11 +73,9 @@ announces as a skip. Any other `PUBLIC_LITERALS_SKIP` value, the empty one
 included, is refused. It scans tracked files only (`git grep`), reports each
 finding as `path:line` without the matched text, and excludes `.claude/`,
 `CLAUDE.md` and `AGENTS.md` — those are agent-instruction
-files the owner publishes on a separate schedule, not part of the scrub. A fleet
-host name that is also an ordinary word is matched as its exact full host
-name, not a wildcard on the bare word: the bare word appears legitimately
-(a public gTLD, an unrelated test fixture value), so widening the match
-would flag those as false positives. `make check-public-literals` runs it against the
+files the owner publishes on a separate schedule, not part of the scrub — and
+`code-review.yml`. A line that carries `lab-string-ok: <reason>` is listed as
+waived and does not fail. `make check-public-literals` runs it against the
 repository root; the script takes an optional root-directory argument
 (`ROOT`, default the repository root) so its own test can point it at a
 scratch tree instead.
@@ -73,8 +83,9 @@ scratch tree instead.
 `scripts/retry.sh` (go-xkms#1026) is a generic bounded-attempt/linear-backoff
 wrapper — `retry.sh [--attempts N] [--backoff SECONDS] -- CMD [ARG...]`,
 defaulting to 3 attempts and a 15s base backoff — used by `release.yml`
-around the `build-binaries` container build and the two Docker image scan
-builds, all three of which have failed on runner infrastructure (a docker
+around the `docker pull` of the `build-binaries` image and the two Docker image
+scan builds. The `build-binaries` container build has a loop of its own in the
+workflow, with the same 3 attempts and 15s backoff. All of these have failed on runner infrastructure (a docker
 daemon timeout, a binfmt cache race) rather than on the code being built. It
 does not distinguish an infrastructure failure from a code failure — nothing
 outside the wrapped command can — so a genuine build defect also retries and
@@ -82,7 +93,7 @@ then fails with its own real exit code, just three times over.
 
 `build-binaries`' four-leg matrix (standard/amd64, standard/arm64, fips/amd64,
 fips/arm64) builds every leg **natively inside the same amd64
-`golang:bookworm` container** — no leg passes `--platform` to `docker create`
+`golang:<version>-bookworm` container**, pinned by digest, — no leg passes `--platform` to `docker create`
 and no leg runs `docker/setup-qemu-action` (go-xkms#1032, following on
 go-xkms#1026's fips/arm64 leg, which established the pattern first). The two
 `arm64` legs cross-compile via `GOARCH=arm64`: fips/arm64 needs no C toolchain
@@ -91,9 +102,9 @@ at all (`CGO_ENABLED=0`, pure Go), and standard/arm64 additionally
 `gcc-aarch64-linux-gnu` plus the arm64 variant of every dev package the leg
 already installs for amd64, and sets `CC=aarch64-linux-gnu-gcc` before the
 static `-linkmode external -extldflags -static` build — the same approach
-`make release-server` already uses for `xkmsd` (`Makefile:969`). This was
+`make release-server` already uses for `xkmsd` (`Makefile:863-877`). This was
 spiked locally before being adopted: a full cross-compiled build of
-`xkmsctl`, `xkmsd` and `xkey` with the leg's exact tags and ldflags produced
+`xkmsctl` and `xkmsd` with the leg's exact tags and ldflags produced
 statically linked aarch64 ELF binaries, confirmed with `file`. The one dev
 package genuinely in doubt going in, `libtss2-dev` (tpm2-tss ships no static
 `.a` on Debian, only `.so`, on either architecture), turned out not to matter
@@ -161,9 +172,10 @@ function of its arguments alone.
 | `escape_dots s` | BRE-literal dots |
 | `forge_repo_url url` | the forge's web URL for the repository, `<scheme>://<host>[:<port>]/<owner>/<repo>` (no `.git`, no userinfo), from an `ssh://`, scp-like or `http(s)://` remote URL; an SSH remote maps to `http` on `GITEA_HTTP_PORT` (default `3001`), except that a `github.com` remote of any shape maps to `https://github.com`; empty for a local path, a `file://` URL, or a path that is not exactly `<owner>/<repo>` |
 | `forge_api_url repo` | the repository's REST root from `forge_repo_url`'s output: `https://api.github.com/repos/<owner>/<repo>` for `https://github.com`, otherwise `<origin>/api/v1/repos/<owner>/<repo>` (Gitea) |
+| `pr_html_url file` | the pull request's web address, read with `jq` from the forge's answer in `file` |
 | `json_string s` | `s` as a JSON string literal, `\` and `"` escaped |
 
-Sourcing either script with `RELEASE_ALPHA_LIB=1` defines these and returns
+Sourcing `release-alpha.sh` with `RELEASE_ALPHA_LIB=1` defines these and returns
 before anything touches the repository.
 
 `scripts/changelog-assemble.sh` folds `.changelog/unreleased/*.md` entry files
@@ -401,25 +413,27 @@ architecture.md.
 
 `make test-scripts` (also reached by `make test`) runs
 `test/scripts/release-alpha.test.sh`, `test/scripts/release-tag.test.sh`,
+`test/scripts/release-on-push.test.sh`,
 `test/scripts/release-assets.test.sh`, `test/scripts/changelog-assemble.test.sh`,
 `test/scripts/retry.test.sh` and `test/scripts/check-public-literals.test.sh`,
-alongside the non-release script suites `clean-test-containers.test.sh`,
-`softhsm-pin.test.sh` and `check-test-helpers.test.sh` (`Makefile:1021`).
+the targets `test-release-module-sbom` and `test-release-image-sbom`, and the
+script suites that have nothing to do with a release (`Makefile:951`).
 
 `check-public-literals.test.sh` runs the gate against synthetic scratch trees
 under `mktemp -d` only — never against this repository's own tree, so it
 cannot go red because something else in the tree changed. It asserts: a clean
 tree (generic private-range test data, an `example.com` address, a `$HOME`
-placeholder) passes; each of the five literal categories is caught with its
-own `file:line`; a bare fixture-style string built from the same word is not
-mistaken for the one known fleet name in that family; and `CLAUDE.md`,
+placeholder) passes; a planted address and a planted host name are each caught
+with their own `file:line`; a missing, unreadable or malformed pattern list is
+refused, and the refusal prints no value; the Make target refuses without a list
+and skips only for `PUBLIC_LITERALS_SKIP=fork-pr`; and `CLAUDE.md`,
 `AGENTS.md` and `.claude/` are excluded at any depth. Each scratch tree is
 a git repository with its files tracked, because the gate reads tracked files
 only: an untracked file holding a literal is not reported, a tracked one is
 reported as `path:line` without its text, and a tree outside git is refused
-with exit 2. The planted literals
-are themselves assembled from split fragments rather than written out whole,
-so this test's own source does not trip the gate it exercises.
+with exit 2. The pattern list
+of the test is synthetic, built from documentation addresses and an invented
+host name, so this test's own source does not trip the gate it exercises.
 `release-assets.test.sh` stands up a local HTTP stub of the two Gitea endpoints the asset
 script uses and asserts the whole decision table: `expected` is the matrix,
 `verify` names exactly the missing assets, `verify-complete` additionally
