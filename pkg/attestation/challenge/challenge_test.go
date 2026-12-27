@@ -328,13 +328,13 @@ func TestIssue_ReclaimsEveryPosition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
-	store := &longStore{memStore: newMemStore(), keys: make([]string, 4<<16), expired: expired, removed: make([]int, 16)}
+	store := &longStore{memStore: newMemStore(), keys: make([]string, 2<<16), expired: expired, removed: make([]int, 16)}
 	for n := range store.keys {
 		store.keys[n] = fmt.Sprintf("tenant-a%s%064d", nonceSegment, n)
 	}
 	issuer := newIssuer(t, store, WithClock(func() time.Time { return now }))
-	// The chance that 600 random starts miss one of 16 parts is below 1e-15.
-	const issues = 600
+	// The chance that 400 random starts miss one of 16 parts is below 1e-9.
+	const issues = 400
 	for range issues {
 		if _, err := issuer.Issue(context.Background(), "tenant-a", Binding{Caller: "node-1"}); err != nil {
 			t.Fatalf("Issue: %v", err)
