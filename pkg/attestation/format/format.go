@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -101,13 +102,16 @@ type Entry struct {
 	Log Log
 	// Verifier appraises the format's evidence. An entry registered
 	// without one is known by name and class, and Verify refuses its
-	// evidence with ErrNoVerifier.
+	// evidence with ErrNoVerifier. Register refuses an entry whose
+	// Verifier holds a nil function or a nil pointer.
 	Verifier Verifier
 	// ReleaseTarget declares that a protected key may be released to a
 	// workload that proves itself with this format's evidence
 	// (pkg/keyrelease). It is false unless the entry says so: a format
 	// whose devices only enrol or are appraised is never a target. An
-	// entry that sets it needs a Verifier.
+	// entry that sets it needs a Verifier. It does not make a target of the
+	// class "trustzone", whose devices only enrol and are appraised:
+	// pkg/keyrelease refuses that class whatever its entry sets.
 	ReleaseTarget bool
 }
 
@@ -118,7 +122,8 @@ var (
 	ErrUnknownFormat = errors.New("format: not registered")
 	// ErrInvalidEntry: the entry lacks its name or class, or declares a
 	// claim the manifest claims registry does not know or allow under the
-	// declared class, or is a release target without a verifier.
+	// declared class, or holds a nil function or pointer as its verifier,
+	// or is a release target without a verifier.
 	ErrInvalidEntry = errors.New("format: invalid entry")
 	// ErrNoClaimDeclarations: the entry declares no manifest claims.
 	ErrNoClaimDeclarations = errors.New("format: entry declares no manifest claims")
@@ -168,6 +173,14 @@ type Registry struct {
 	entries map[Name]Entry
 }
 
+// holdsNil reports whether v is a non-nil interface over a nil function or a
+// nil pointer, such as VerifierFunc(nil): it compares unequal to nil, and
+// calling it panics.
+func holdsNil(v Verifier) bool {
+	rv := reflect.ValueOf(v)
+	return (rv.Kind() == reflect.Func || rv.Kind() == reflect.Pointer) && rv.IsNil()
+}
+
 // NewRegistry returns an empty registry: a build accepts no format until it
 // registers one.
 func NewRegistry() *Registry {
@@ -178,7 +191,8 @@ func NewRegistry() *Registry {
 // (ErrInvalidEntry), without claim declarations (ErrNoClaimDeclarations), with
 // a claim the manifest claims registry does not know or allow under the
 // declared class (ErrInvalidEntry), with a root purpose that is blank or
-// "reference-signer" (ErrInvalidEntry), that is a release target without a
+// "reference-signer" (ErrInvalidEntry), with a verifier that is a nil function
+// or a nil pointer (ErrInvalidEntry), that is a release target without a
 // verifier (ErrInvalidEntry), and a format already registered
 // (ErrClassConflict under another class, ErrDuplicateFormat otherwise).
 // Registering the same format and class again is refused, not ignored: two
@@ -211,6 +225,9 @@ func (r *Registry) Register(e Entry) error {
 		if purpose == referenceSignerPurpose {
 			return &Error{Format: e.Name, Err: ErrInvalidEntry, Detail: fmt.Sprintf("%q is the kind of a pinned reference signer key, not a root purpose", purpose)}
 		}
+	}
+	if holdsNil(e.Verifier) {
+		return &Error{Format: e.Name, Err: ErrInvalidEntry, Detail: fmt.Sprintf("the verifier is a nil %T", e.Verifier)}
 	}
 	if e.ReleaseTarget && e.Verifier == nil {
 		return &Error{Format: e.Name, Err: ErrInvalidEntry, Detail: "a release target has no verifier"}

@@ -16,6 +16,7 @@ package format_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -129,6 +130,40 @@ func TestRegistry_RefusesInvalidEntry(t *testing.T) {
 			require.ErrorIs(t, reg.Register(e), format.ErrInvalidEntry)
 			assert.Empty(t, reg.Names())
 		})
+	}
+}
+
+// pointerVerifier is a verifier with a pointer receiver.
+type pointerVerifier struct{ detail string }
+
+func (p *pointerVerifier) Verify(context.Context, format.Evidence) (*format.Result, error) {
+	return &format.Result{Detail: p.detail}, nil
+}
+
+// A nil function or a nil pointer is a non-nil Verifier that would panic on
+// the first evidence, so no entry may carry one, release target or not.
+func TestRegistry_RefusesNilVerifierValue(t *testing.T) {
+	cases := map[string]struct{ unusable, usable format.Verifier }{
+		"function": {format.VerifierFunc(nil), entry("test/x", "tpm", nil).Verifier},
+		"pointer":  {(*pointerVerifier)(nil), &pointerVerifier{detail: "ok"}},
+	}
+	for name, tc := range cases {
+		for _, target := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/target=%t", name, target), func(t *testing.T) {
+				reg := format.NewRegistry()
+				e := entry("test/x", "tpm", nil)
+				e.ReleaseTarget = target
+				e.Verifier = tc.unusable
+				requireNamed(t, reg.Register(e), format.ErrInvalidEntry, "test/x")
+				assert.Empty(t, reg.Names())
+
+				e.Verifier = tc.usable
+				require.NoError(t, reg.Register(e))
+				res, err := reg.Verify(context.Background(), format.Evidence{Format: "test/x"})
+				require.NoError(t, err)
+				assert.Equal(t, "ok", res.Detail)
+			})
+		}
 	}
 }
 
