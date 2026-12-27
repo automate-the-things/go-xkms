@@ -1,6 +1,6 @@
 # Observability — Architecture
 
-> **Status: NORMATIVE** · Feature: `observability` · Repo: `go-xkms` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `observability` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -52,7 +52,7 @@ skipped.
 ## Labels: bounded cardinality only
 
 Every series is labeled `operation`, `backend`, and `status`/`error_type` —
-never a key ID, common name, or tenant ID. Two choices enforce this:
+never a key ID, common name, or tenant ID. These choices enforce this:
 
 - **`error_type` is the Go type name of the returned error**
   (`errorTypeLabel`, e.g. `"*xkms.ErrKeyNotFound"`), not `err.Error()`. This
@@ -67,6 +67,7 @@ never a key ID, common name, or tenant ID. Two choices enforce this:
 - **A listing across every backend uses the fixed label `"all"`**
   (`metricsAllBackends`) rather than one series per backend visited, so a
   wildcard `ListKeys("")` does not fan out into N series on every call.
+- **FROST operations use the fixed label `"frost"`** (`frostMetricsBackend`).
 
 ## Which backend labels a multi-backend operation (go-xkms#825)
 
@@ -97,7 +98,9 @@ separate:
 
 - **On the request path**, a successful key create/import or certificate
   save calls `metrics.IncrementKeysTotal`/`IncrementCertsTotal`; a successful
-  delete calls the matching `Decrement*`. These are a direct
+  certificate delete calls `DecrementCertsTotal`. `DeleteKey` only schedules
+  the deletion, so `DecrementKeysTotal` is called later, by the purge that
+  removes the key (`PurgeDueKeys`). These are a direct
   `prometheus.Gauge.Inc()`/`.Dec()` — O(1), no backend call. An earlier
   version of this instrumentation recounted by calling `ListKeys`/`ListCerts`
   on every create/delete (`refreshKeysTotal`/`refreshCertsTotal`); that turns
@@ -221,4 +224,4 @@ alternate implementations is speculative generality this project's
 conventions forbid (YAGNI); it was deleted in the same change that gave the
 real Prometheus API its callers, along with the 54 `Metric*` string constants
 and 15 `Op*` constants (trimmed to the ones a real operation now uses) that
-existed only to feed it. See `.changelog/unreleased/` for the entry.
+existed only to feed it.

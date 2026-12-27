@@ -1,6 +1,6 @@
 # TPM Policies — API
 
-> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Design: [`architecture.md`](architecture.md). Service: `pkg/tpm2/policy.Service`,
 reached only through `XKMSService` (`pkg/xkms/servicer_tpm_policy.go`), which
@@ -132,6 +132,10 @@ takes a tenant, which only a system caller may set to another tenant.
 | `EncryptResponse` | 6 | The version that encrypted (current) |
 | `DecryptRequest` / `DecryptResponse` | 14 / 2 | Decrypt with that version / the version that decrypted |
 | `EncryptAsymResponse` | 2 | The version whose public key encrypted |
+| `RewrapResponse` | `source_key_version` = 1 | The source key version that decrypted the input |
+| `DecryptBatchItem` / `DecryptBatchResult` | 6 / 2 | Decrypt the item with that version / the version that decrypted it |
+| `GenerateHMACResponse` | 2 | The version that computed the HMAC (current) |
+| `VerifyHMACRequest` / `VerifyHMACResponse` | 6 / 2 | Verify with that version / the version it verified under |
 | `RotateKeyResponse` | 6 | The new current version |
 | `SealResponse` / `UnsealRequest` | 10 / 12 | The sealing key version, recorded beside the ciphertext |
 | `WrapKeyByIDResponse` | `wrapping_key_version` = 3 | The wrapping key version |
@@ -258,7 +262,7 @@ each transport's key-operation mapper:
 | `tpmpolicy.ErrPolicyNotFound`, `ErrScopeNotFound`, `ErrNotAssigned`, tenant binding | NotFound | `NotFound` | 404 | not found |
 | `tpmpolicy.ErrPolicyExists` | AlreadyExists | `AlreadyExists` | 409 | duplicate |
 | `*tpmpolicy.PolicyInUseError` (lists the objects), `*ScopeInUseError`, `*PCRBankUnavailableError`, `ErrTPMModeNone`, `ErrVTPMUnavailable`, `ErrNotVTPMMode`, `ErrPolicyRevoked`, `ErrNoReferenceSigner`, `*StoredPolicyError` (a stored policy record that is not the one its create stored, or that names an NV index not its own) | FailedPrecondition | `FailedPrecondition` | 409 | internal error code (message kept) |
-| `*InvalidNameError`, `*InvalidModeError`, `*InvalidTenantError`, `*InvalidPCRBankError`, `*InvalidPCRError`, `*InvalidLocalityError`, `*UnknownConditionTypeError`, `*DuplicateConditionError`, `*ConditionOperandError`, `*DescriptionTooLongError`, `ErrReservedPolicy`, `ErrEmptyPCRSelection`, `ErrEmptyLocalitySelection`, `ErrNoBranches`, `ErrEmptyBranch`, `ErrPCRValuesSupplied`, `*InvalidBranchError` (`ErrInvalidBranchName`, `ErrDuplicateBranch`, `ErrNoSuchBranch`), `ErrNoPCRCondition`, `*ReferenceValuesError`, `xkms.ErrTPMPolicyBranchUpdate`, `ErrSystemScopeMode`, `pkg/tpm2.ErrPolicyAuthValueRequired` (a key or sealed object without a password bound to a policy with an `auth_value` condition), `*xkms.InvalidTPMObjectKindError`, `*xkms.ErrKeyIDParse`, `xkms.ErrTPMPolicyNotSupported`, `tpm2.ErrReservedObject` | InvalidArgument | `InvalidArgument` | 400 | invalid params |
+| `*InvalidNameError`, `*InvalidModeError`, `*InvalidTenantError`, `*InvalidPCRBankError`, `*InvalidPCRError`, `*InvalidLocalityError`, `*UnknownConditionTypeError`, `*DuplicateConditionError`, `*ConditionOperandError`, `*DescriptionTooLongError`, `ErrReservedPolicy`, `ErrEmptyPCRSelection`, `ErrEmptyLocalitySelection`, `ErrNoBranches`, `ErrEmptyBranch`, `ErrPCRValuesSupplied`, `*InvalidBranchError` (`ErrInvalidBranchName`, `ErrDuplicateBranch`, `ErrNoSuchBranch`), `ErrNoPCRCondition`, `*ReferenceValuesError` (including `ErrUncoveredPCRUnauthenticated` and `ErrPCRBankNotReferenced`), `xkms.ErrTPMPolicyBranchUpdate`, `ErrSystemScopeMode`, `pkg/tpm2.ErrPolicyAuthValueRequired` (a key or sealed object without a password bound to a policy with an `auth_value` condition), `*xkms.InvalidTPMObjectKindError`, `*xkms.ErrKeyIDParse`, `xkms.ErrTPMPolicyNotSupported`, `tpm2.ErrReservedObject` | InvalidArgument | `InvalidArgument` | 400 | invalid params |
 | `tpm2.ErrSymmetricKeysUnsupported`, `tpm2.ErrTenantImportUnsupported` | Unimplemented | `Unimplemented` | 501 | method not found |
 | `xkms.ErrNotConfigured` (no TPM2 backend) | Unavailable | `Unavailable` | 503 | service unavailable |
 
