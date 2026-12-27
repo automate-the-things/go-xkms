@@ -197,7 +197,10 @@ func (s *Service) StateKey(tenant string) ([]byte, error) {
 	if !cache {
 		return key, nil
 	}
-	s.stateKeys.Store(tenant, key)
+	if _, loaded := s.stateKeys.LoadOrStore(tenant, key); loaded {
+		// A concurrent call cached the key first: this copy is the caller's.
+		return key, nil
+	}
 	return bytes.Clone(key), nil
 }
 
@@ -221,6 +224,28 @@ func (s *Service) stateKeyAttrs(tenant string, key []byte) *types.KeyAttributes 
 		attrs.SealData = types.NewSealData(key)
 	}
 	return attrs
+}
+
+// sealStateKey seals key as id's vTPM state key into the object attrs names
+// (stateKeyAttrs of id and key) and returns the object's authPolicy. An
+// object that exists is not written over. The copy of the key in attrs is
+// cleared on every return, and key itself if the seal fails.
+func (s *Service) sealStateKey(id string, attrs *types.KeyAttributes, key []byte) (authPolicy []byte, err error) {
+	defer attrs.SealData.Clear()
+	defer func() {
+		if err != nil {
+			clear(key)
+		}
+	}()
+	created, err := s.tpm.SealKey(attrs, s.keys, false)
+	if err != nil {
+		return nil, &SecretsError{Scope: id, Op: "seal vTPM state key", Err: err}
+	}
+	public, err := created.OutPublic.Contents()
+	if err != nil {
+		return nil, &SecretsError{Scope: id, Op: "seal vTPM state key", Err: err}
+	}
+	return public.AuthPolicy.Buffer, nil
 }
 
 // ensureStateKey makes sure tenant has a vTPM state key: a random key sealed
@@ -256,21 +281,18 @@ func (s *Service) ensureStateKey(ctx context.Context, tenant string, ownerAuth [
 	if err != nil {
 		return &SecretsError{Scope: tenant, Op: "generate vTPM state key", Err: err}
 	}
-	created, err := s.tpm.SealKey(s.stateKeyAttrs(tenant, key), s.keys, false)
+	authPolicy, err := s.sealStateKey(tenant, s.stateKeyAttrs(tenant, key), key)
 	if err != nil {
-		return &SecretsError{Scope: tenant, Op: "seal vTPM state key", Err: err}
-	}
-	public, err := created.OutPublic.Contents()
-	if err != nil {
-		return &SecretsError{Scope: tenant, Op: "seal vTPM state key", Err: err}
+		return err
 	}
 	if err := s.registry.Assign(ctx, st.name, &Assignment{
 		ObjectID:   ObjectID(ObjectSealed, attrs.CN),
 		Kind:       ObjectSealed,
 		Policy:     VTPMStatePolicy,
-		AuthPolicy: public.AuthPolicy.Buffer,
+		AuthPolicy: authPolicy,
 		CreatedAt:  s.clock(),
 	}); err != nil {
+		clear(key)
 		return err
 	}
 	s.stateKeys.Store(tenant, key)
@@ -325,15 +347,12 @@ func (s *Service) EnsureInstanceStateKey(ctx context.Context, name string, owner
 		if err != nil {
 			return &SecretsError{Scope: id, Op: "generate vTPM state key", Err: err}
 		}
-		created, err := s.tpm.SealKey(s.stateKeyAttrs(id, key), s.keys, false)
+		// The key is never cached: every start unseals it (StateKey).
+		defer clear(key)
+		authPolicy, err = s.sealStateKey(id, s.stateKeyAttrs(id, key), key)
 		if err != nil {
-			return &SecretsError{Scope: id, Op: "seal vTPM state key", Err: err}
+			return err
 		}
-		public, err := created.OutPublic.Contents()
-		if err != nil {
-			return &SecretsError{Scope: id, Op: "seal vTPM state key", Err: err}
-		}
-		authPolicy = public.AuthPolicy.Buffer
 	}
 	return s.ensureStateKeyAssignment(ctx, st.name, attrs.CN, authPolicy)
 }

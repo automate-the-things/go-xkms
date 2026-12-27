@@ -14,7 +14,7 @@
 import * as xtermModule from '@xterm/xterm';
 import type { ITheme } from '@xterm/xterm';
 import * as fitModule from '@xterm/addon-fit';
-import { parseControl, encodeResize, encodeHostKeyResponse } from './protocol.js';
+import { parseControl, encodeResize, encodeHostKeyResponse, type ServerControl } from './protocol.js';
 
 /**
  * named returns a module's named export whether the module loaded as an ES
@@ -65,13 +65,7 @@ export interface SSHConsoleOptions {
 }
 
 /** A server-reported host key awaiting client confirmation or notification. */
-export interface HostKeyPrompt {
-  host: string;
-  key_type: string;
-  fingerprint: string;
-  known: boolean;
-  mode: 'confirm' | 'notify';
-}
+export interface HostKeyPrompt extends Omit<Extract<ServerControl, { type: 'hostkey' }>, 'type'> {}
 
 /**
  * SSHConsoleClient is a framework-agnostic embedded SSH terminal: it renders an

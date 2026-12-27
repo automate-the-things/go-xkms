@@ -1,6 +1,6 @@
 # Clustering — User Guide
 
-> **Status: NORMATIVE** · Feature: `clustering` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `clustering` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What clustering gets you
 
@@ -15,7 +15,7 @@ Clustering is **not** in the default build. If you `make build` (or run a
 pre-built `xkmsd`), setting `cluster.enabled: true` fails immediately:
 
 ```
-error: clustering requires building xkms with -tags raft
+embeddednode: clustering requires building with -tags raft
 ```
 
 Build it yourself:
@@ -37,8 +37,9 @@ the rest join (`join: true`) after it is healthy.
 Node 1 (bootstrapper):
 
 ```yaml
-storage:
-  backend: qrdb
+datastore:
+  mode: standalone   # this process hosts the qrdb node (the default)
+  engine: pebble     # the default
   path: /var/lib/xkms/data
 
 cluster:
@@ -47,10 +48,6 @@ cluster:
   shard_id: 1
   raft_address: "10.0.0.1:63001"
   listen_address: "10.0.0.1:63001"
-  # Optional: host clients use to reach THIS node's xkms APIs. Defaults to
-  # the host portion of raft_address; set it when the API and Raft planes
-  # are reached over different addresses.
-  advertise_host: "10.0.0.1"
   peers: "1=10.0.0.1:63001,2=10.0.0.2:63001,3=10.0.0.3:63001"
   # Required on every multi-node replica: go-quicraft admits a Raft member by
   # its identity and nothing else. "spki:" + hex SHA-256 of each OTHER
@@ -73,19 +70,24 @@ Nodes 2 and 3 use identical YAML except:
 ```yaml
 cluster:
   node_id: 2  # or 3 for node3
-  advertise_host: "10.0.0.2"  # or 10.0.0.3
+  raft_address: "10.0.0.2:63001"  # or 10.0.0.3:63001
+  listen_address: "10.0.0.2:63001"
+  member_identities: "1=spki:…"  # at least one existing member
   join: true
 ```
 
-`storage.path` must be a separate, node-local directory on every node —
+Clients are redirected to the host part of a node's `raft_address`, with the
+API's own port. Use an address there that clients can reach too.
+
+`datastore.path` must be a separate, node-local directory on every node —
 never shared or NFS-mounted.
 
 ### Via environment variables
 
 Each `XKMS_CLUSTER_*` variable below is an instance of the generic
-`XKMS_<SECTION>_<KEY>` environment binding (`pkg/config/load.go:175-182`,
+`XKMS_<SECTION>_<KEY>` environment binding (`pkg/config/load.go:259-266`,
 `SetEnvPrefix("XKMS")` + `AutomaticEnv`) applied to `ClusterConfig`'s
-`cluster.*` keys (`pkg/config/config.go:681-727`) — `XKMS_CLUSTER_ENABLED`
+`cluster.*` keys (`pkg/config/config.go:804-862`) — `XKMS_CLUSTER_ENABLED`
 reads `cluster.enabled`, `XKMS_CLUSTER_NODE_ID` reads `cluster.node_id`, and
 so on. Environment variables take precedence over the config file; see
 [`../xkmsd-configuration/architecture.md`](../xkmsd-configuration/architecture.md)
@@ -107,7 +109,7 @@ xkmsd
 
 Nodes 2 and 3: identical, with their own `NODE_ID`, `RAFT_ADDRESS`,
 `LISTEN_ADDRESS`, and `XKMS_CLUSTER_JOIN=true`. The config file itself
-(`storage.backend: qrdb` is required) can be shared across all three nodes
+(`datastore.mode: standalone` is required) can be shared across all three nodes
 unchanged, with only the per-node identity supplied through environment
 variables — see `test/integration/cluster/config.node.yaml` and
 `docker-compose.yml` in this repository for a complete, working example
@@ -130,7 +132,9 @@ bring up the joiners.
 
 Raft peer traffic is a separate network channel from the client APIs. By
 default the `ca` block's TrustedCA issues each node's Raft mTLS certificate
-from a dedicated cluster intermediate, with no operator action needed. If you would
+from a dedicated cluster intermediate. Without ACME this works only on the
+bootstrapping node; a joining node needs ACME enrollment (below) or operator
+files. If you would
 rather supply certificates yourself:
 
 ```yaml
@@ -142,8 +146,8 @@ cluster:
 ```
 
 All three paths must be set together, or none — a partial set is a startup
-error. Without either operator files or a network you trust, do not run
-multi-node Raft unencrypted.
+error. Raft between nodes always runs over mTLS; there is no unencrypted
+mode.
 
 ### Auto-provisioned Raft mTLS (`raft_enrollment`)
 
@@ -187,7 +191,7 @@ cluster:
     advertise_noise_host: 10.0.0.1
     advertise_noise_port: 63006
     bootstrap:
-      spki_pin: <base64 SPKI pin>
+      spki_pin: <hex SHA-256 SPKI pin>
       server_addr: 10.0.0.1:8443
 ```
 
@@ -246,9 +250,12 @@ members and write operations on the leader.
 ## Adding and removing nodes
 
 ```bash
-xkmsctl cluster add --replica-id 4 --raft-address node4:63001
+xkmsctl cluster add --replica-id 4 --raft-address node4:63001 --identity spki:<sha256-hex>
 xkmsctl cluster remove --replica-id 4
 ```
+
+`--identity` is the new node's Raft identity, computed as shown under
+"Via YAML". A node the cluster does not know yet needs it.
 
 `remove` does not stop the process on that node — shut it down yourself
 afterward, or it will keep trying to participate in a group it is no longer
@@ -267,27 +274,35 @@ xkmsctl rebalance execute --plan plan.json   # run it later, verbatim
 
 ## What happens if you write to the wrong node
 
-Nothing you need to handle yourself. If your write lands on a follower, the
-`xkmsctl`/SDK client is redirected to the current leader automatically and
-retries once with your own credentials — you see the write succeed, not the
-redirect. This is different from a load balancer forwarding your request
+It depends on the transport.
+
+- **gRPC:** the `xkmsctl`/SDK client is redirected to the current leader
+  automatically and retries once with your own credentials. You see the write
+  succeed, not the redirect.
+- **REST and QUIC:** only the attestation appraisal routes name an address
+  the client can follow. Any other write returns the not-leader error (HTTP
+  `421`), with the leader's replica ID and Raft address when they are known.
+  Send the write to that node yourself.
+- **Unix socket:** the client never follows a redirect.
+
+This is different from a load balancer forwarding your request
 server-side: your identity is what reaches the leader, not the follower's.
 
 ## Troubleshooting
 
 | What you see | What it means | What to do |
 |---|---|---|
-| "clustering requires building xkms with -tags raft" | you're running a non-`raft` binary | rebuild with `-tags raft` |
+| "clustering requires building with -tags raft" | you're running a non-`raft` binary | rebuild with `-tags raft` |
 | joining nodes hang at startup | the bootstrapper isn't healthy yet, or everyone set `join: true` | confirm the bootstrapper (`join: false`) is up first |
 | "cluster.peers must include this node's own node_id" | the bootstrapper's own `node_id=address` is missing from `peers` | add it |
-| a not-leader error you see directly (not auto-retried) | you're on the Unix socket transport, which never follows redirects | retry against the leader yourself, or use a network transport |
+| a not-leader error you see directly (not auto-retried) | you're on the Unix socket transport, or the write went over REST or QUIC | retry against the leader yourself (`xkmsctl cluster status` names it), or use gRPC |
 | `cluster add`/`remove` fails with a conflict | you ran it against a standalone (non-clustered) node | there's no Raft group to modify on a standalone node |
 | raft_tls partially set, server won't start | all three of `ca_cert_file`/`cert_file`/`key_file` must be set together | set all three, or remove all three and let the TrustedCA issue them |
 
 ## Where to go next
 
-- [Datastore](../datastore/user.md) — the `qrdb` backend
-  clustering requires
-- [RBAC](../rbac/user.md) — also requires `storage.backend: qrdb`
+- [Datastore](../datastore/user.md) — the `datastore:` block
+  clustering builds on
+- [RBAC](../rbac/user.md) — who may do what
 - [Certificate authority](../certificate-authority/user.md) — the runtime
   CA that ACME-attested cluster enrollment builds on

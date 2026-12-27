@@ -159,7 +159,7 @@ func init() {
 
 	// PKCS#11 flags for mTLS client authentication via hardware tokens
 	rootCmd.PersistentFlags().StringVar(&globalConfig.PKCS11Module, "pkcs11-module", "",
-		"PKCS#11 shared object for mTLS client authentication (e.g., libxkey11.so)")
+		"PKCS#11 shared object for mTLS client authentication (not supported yet: refused with an error)")
 	rootCmd.PersistentFlags().IntVar(&globalConfig.PKCS11Slot, "pkcs11-slot", 0,
 		"PKCS#11 slot ID for client certificate (default: 0)")
 	rootCmd.PersistentFlags().StringVar(&pkcs11PINFlag, "pkcs11-pin", "",

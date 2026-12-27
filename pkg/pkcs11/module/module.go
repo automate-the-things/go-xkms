@@ -580,12 +580,11 @@ func (m *Module) Initialize(config *Config) CK_RV {
 		m.sessionManagers[slotID] = sm
 	}
 
-	// Load persisted state. Persistence failure shouldn't prevent operation,
-	// and the non-OK rv here is not silently discarded: loadPersistedState
-	// already records the underlying cause via logStorageError/
-	// LastStorageError on every path that can return non-CKR_OK, so there is
-	// nothing further to capture at this call site.
-	m.loadPersistedState()
+	// A token record that cannot be read refuses C_Initialize: a token without
+	// its PIN verifiers looks like one whose PINs were never set.
+	if rv, refused := m.loadPersistedState(); refused {
+		return rv
+	}
 
 	// Initialize v3.0 interfaces
 	m.interfaces = []CK_INTERFACE{
@@ -769,15 +768,17 @@ func (m *Module) initializeStorage() error {
 	return nil
 }
 
-// loadPersistedState loads token and object state from storage.
-func (m *Module) loadPersistedState() CK_RV {
+// loadPersistedState loads token and object state from storage. refused reports
+// that a token record cannot be read, which Initialize answers with rv; the
+// cause is logged. Any other failure is kept in LastStorageError only.
+func (m *Module) loadPersistedState() (rv CK_RV, refused bool) {
 	if m.storage == nil {
-		return CKR_OK
+		return CKR_OK, false
 	}
 
 	// Load token state for each slot
 	for _, slotID := range m.slotManager.GetSlotList(false) {
-		state, err := m.storage.LoadTokenState(slotID)
+		state, err := loadTokenPINState(m.storage, slotID)
 		if err != nil {
 			// A genuinely-absent record is (nil, nil); an error here means the
 			// record exists but is unreadable or corrupt. That record holds the
@@ -786,7 +787,7 @@ func (m *Module) loadPersistedState() CK_RV {
 			// exactly what an attacker who could corrupt the file would want.
 			// Fail closed with CKR_DEVICE_ERROR (§5.1.6) instead.
 			m.logStorageError("load persisted token state", err)
-			return CKR_DEVICE_ERROR
+			return m.failInit(CKR_DEVICE_ERROR, "load persisted token state", err), true
 		}
 		if state == nil {
 			continue // No persisted state for this slot
@@ -819,7 +820,7 @@ func (m *Module) loadPersistedState() CK_RV {
 			failedUser, failedSO, err := m.storage.LoadFailedAttempts(slotID)
 			if err != nil {
 				m.logStorageError("load persisted lockout counters", err)
-				return CKR_DEVICE_ERROR
+				return CKR_DEVICE_ERROR, false
 			}
 			sm.RestorePINAttempts(failedUser, failedSO)
 		}
@@ -831,7 +832,7 @@ func (m *Module) loadPersistedState() CK_RV {
 		objects, err := m.storage.LoadObjects(slotID)
 		if err != nil {
 			m.logStorageError("load persisted objects", err)
-			return CKR_DEVICE_ERROR
+			return CKR_DEVICE_ERROR, false
 		}
 
 		// Find the maximum handle to set the next handle counter
@@ -857,7 +858,7 @@ func (m *Module) loadPersistedState() CK_RV {
 		}
 	}
 
-	return CKR_OK
+	return CKR_OK, false
 }
 
 // saveTokenState persists the token state to storage.
