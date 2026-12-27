@@ -219,6 +219,70 @@ func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec key
 	if err != nil {
 		return nil, err
 	}
+	return s.createKeyIn(ctx, b, tenantID, caID, spec)
+}
+
+// CreateNonExportableCAKey generates the signing key of a tenant CA whose key
+// must never leave the backend. The backend answers, not the caller: one that
+// reports the custody of its keys (types.KeyCustodyReporter) must report the
+// new key non-exportable, and one that reports none must declare that it
+// exports no key. Anything else is refused with kms.ErrKeyExportable; a key
+// whose custody is refused is deleted.
+func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, algorithm string) (crypto.Signer, error) {
+	spec, err := parseAlgorithm(algorithm)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.tenant(tenantID, caID)
+	if err != nil {
+		return nil, err
+	}
+	provider := b.base.KeyProvider()
+	if provider == nil {
+		return nil, ErrBackendUnavailable
+	}
+	reporter, reports := provider.(types.KeyCustodyReporter)
+	if !reports && provider.Capabilities().Export {
+		return nil, fmt.Errorf("%w: backend %s exports keys", kms.ErrKeyExportable, provider.Type())
+	}
+	signer, err := s.createKeyIn(ctx, b, tenantID, caID, spec)
+	if err != nil || !reports {
+		return signer, err
+	}
+	if err := checkNonExportable(ctx, b, reporter, KeyName(tenantID, caID), spec); err != nil {
+		err = fmt.Errorf("backendkms: tenant %s CA %s: %w", tenantID, caID, err)
+		// A cancelled request still deletes the key it made.
+		if delErr := s.DeleteCA(context.WithoutCancel(ctx), tenantID, caID); delErr != nil {
+			err = errors.Join(err, delErr)
+		}
+		return nil, err
+	}
+	return signer, nil
+}
+
+// checkNonExportable refuses the key named name unless the backend reports,
+// of the key object itself, that it cannot leave the backend. An answer the
+// backend cannot give is a refusal.
+func checkNonExportable(ctx context.Context, b *tenantView, reporter types.KeyCustodyReporter, name string, spec keySpec) error {
+	attrs, err := genAttrs(b.TenantScopedBackend, name, spec)
+	if err != nil {
+		return err
+	}
+	// The tenant the scoped view generated the key under.
+	attrs.TenantID = b.tenantID
+	custody, err := reporter.KeyCustody(ctx, attrs)
+	if err != nil {
+		return fmt.Errorf("%w: read the key's custody: %w", kms.ErrKeyExportable, err)
+	}
+	switch custody {
+	case types.KeyCustodyNonExportable, types.KeyCustodySoftwareNonExportable:
+		return nil
+	}
+	return fmt.Errorf("%w: backend reports the key's custody as %s", kms.ErrKeyExportable, custody)
+}
+
+// createKeyIn is createKey in the tenant's view b.
+func (s *Service) createKeyIn(ctx context.Context, b *tenantView, tenantID, caID string, spec keySpec) (crypto.Signer, error) {
 	name := KeyName(tenantID, caID)
 	unlock := s.creating.lock(name)
 	defer unlock()
@@ -500,8 +564,11 @@ func (s *Service) ListSigningKeys(ctx context.Context, tenantID string) ([]*kms.
 		}
 		caID := strings.TrimPrefix(k.CN, prefix)
 		purpose := kms.KeyPurposeTenantIntermediateCA
-		if caID == kms.TenantRootCAID {
+		switch {
+		case caID == kms.TenantRootCAID:
 			purpose = kms.KeyPurposeTenantRootCA
+		case strings.HasPrefix(caID, kms.TenantInspectionCAIDPrefix):
+			purpose = kms.KeyPurposeTenantInspectionCA
 		}
 		out = append(out, &kms.KeyMetadata{
 			KeyID:     caID,
