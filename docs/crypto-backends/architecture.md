@@ -47,7 +47,7 @@ not something each backend implementation writes. It backs
 record is persisted the same way a certificate is.
 
 The interface is uniform; the *differences* are declared as data, not discovered
-by trial. `types.Capabilities` (`pkg/types/types.go:1366`) is the declaration:
+by trial. `types.Capabilities` (`pkg/types/types.go:1664`) is the declaration:
 
 `Keys`, `HardwareBacked`, `Signing`, `Decryption`, `KeyRotation`,
 `SymmetricEncryption`, `Sealing`, `Import`, `Export`, `KeyAgreement`, `ECIES`,
