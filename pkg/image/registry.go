@@ -216,7 +216,6 @@ func NewRegistryClient(opts *RegistryOptions) (RegistryClient, error) {
 				Delay:  valueOr(opts.RetryDelay, DefaultRegistryRetryDelay),
 				Jitter: retryJitter,
 			},
-			RetryableFunc: retryable,
 		},
 	}, nil
 }
@@ -230,12 +229,12 @@ func valueOr[T comparable](value, fallback T) T {
 	return value
 }
 
-// retryable reports whether a registry request failed with an error worth
-// retrying: a 5xx answer or a transport error, never a canceled context.
-func retryable(err error) bool {
-	return errors.Is(err, ErrRegistryUnavailable) &&
-		!errors.Is(err, context.Canceled) &&
-		!errors.Is(err, context.DeadlineExceeded)
+// retryable reports whether a registry request made under the caller's ctx
+// failed with an error worth retrying: a 5xx answer or a transport error,
+// never once ctx is done. It asks ctx and not err, because the HTTP client's
+// own timeout is a context.DeadlineExceeded too, and that one is retried.
+func retryable(ctx context.Context, err error) bool {
+	return ctx.Err() == nil && errors.Is(err, ErrRegistryUnavailable)
 }
 
 // checkRedirect is the registry client's redirect policy. It refuses a
@@ -314,7 +313,8 @@ func manifestMediaType(resp *response) (string, error) {
 // PushAttestation pushes att's envelope and an OCI 1.1 referrer manifest
 // whose subject is the image, then adds the envelope to the image's cosign
 // ".att" manifest. Both are always written: cosign reads either, and a
-// registry without the referrers API serves only the tag.
+// registry without the referrers API serves only the tag. An existing ".att"
+// manifest that cannot be read stops the push before either is written.
 func (c *registryClient) PushAttestation(ctx context.Context, ref *Reference, subject *Descriptor, att *Attestation) (*PushResult, error) {
 	if err := validReference(ref); err != nil {
 		return nil, err
@@ -343,11 +343,10 @@ func (c *registryClient) PushAttestation(ctx context.Context, ref *Reference, su
 	if err := c.pushBlob(ctx, ref, emptyJSON); err != nil {
 		return nil, err
 	}
-	referrer, header, err := c.pushManifest(ctx, ref, "", referrerManifest(subject, layer))
-	if err != nil {
-		return nil, err
-	}
 
+	// The tag is read and its new manifest built before any manifest is
+	// pushed: a tag the attestation cannot be added to fails the push with
+	// nothing published, and a repeat of it adds no further referrer.
 	existing, err := c.manifest(ctx, ref, tag)
 	if err != nil && !errors.Is(err, ErrManifestNotFound) {
 		return nil, err
@@ -357,6 +356,11 @@ func (c *registryClient) PushAttestation(ctx context.Context, ref *Reference, su
 		return nil, err
 	}
 	if err := c.pushBlob(ctx, ref, config); err != nil {
+		return nil, err
+	}
+
+	referrer, header, err := c.pushManifest(ctx, ref, "", referrerManifest(subject, layer))
+	if err != nil {
 		return nil, err
 	}
 	if _, _, err := c.pushManifest(ctx, ref, tag, manifest); err != nil {
@@ -715,11 +719,13 @@ func (c *registryClient) staticToken() bool {
 	return c.auth != nil && c.auth.Token != ""
 }
 
-// send sends req, retrying 5xx answers and transport errors, and reads at
-// most limit bytes of the answer.
+// send sends req, retrying 5xx answers and transport errors until ctx is
+// done, and reads at most limit bytes of the answer.
 func (c *registryClient) send(ctx context.Context, req *request, limit int64) (*response, error) {
+	retry := *c.retry
+	retry.RetryableFunc = func(err error) bool { return retryable(ctx, err) }
 	var resp *response
-	err := qrdbsdk.RetryDo(ctx, c.retry, func(ctx context.Context) error {
+	err := qrdbsdk.RetryDo(ctx, &retry, func(ctx context.Context) error {
 		attempt, err := c.attempt(ctx, req, limit)
 		if err != nil {
 			return err
@@ -764,6 +770,10 @@ func (c *registryClient) attempt(ctx context.Context, req *request, limit int64)
 		return nil, &errs.Joined{Lead: ErrRegistryUnavailable, Cause: err}
 	}
 	body, err := readBody(httpResp, limit)
+	if errors.Is(err, ErrResponseRead) {
+		// A body that breaks off is a transport error like any other.
+		return nil, &errs.Joined{Lead: ErrRegistryUnavailable, Cause: err}
+	}
 	if err != nil {
 		return nil, err
 	}

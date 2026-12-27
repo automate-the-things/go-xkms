@@ -185,6 +185,154 @@ func TestRegistryClient_CanceledContext(t *testing.T) {
 	assert.Nil(t, subject)
 }
 
+// attemptRegistry is a TLS registry whose handler is given the number of
+// each request, from 1, and which counts them.
+type attemptRegistry struct {
+	client    RegistryClient
+	reference *Reference
+	attempts  atomic.Int32
+}
+
+func newAttemptRegistry(t *testing.T, timeout time.Duration, serve func(w http.ResponseWriter, req *http.Request, attempt int32)) *attemptRegistry {
+	t.Helper()
+	r := &attemptRegistry{}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		serve(w, req, r.attempts.Add(1))
+	}))
+	t.Cleanup(server.Close)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	client, err := NewRegistryClient(&RegistryOptions{RootCAs: roots, Timeout: timeout, MaxRetries: 2, RetryDelay: time.Millisecond})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	r.client = client
+	r.reference = &Reference{Registry: strings.TrimPrefix(server.URL, "https://"), Repository: "team/app", Tag: "v1"}
+	return r
+}
+
+// serveTestManifest answers 200 with a manifest.
+func serveTestManifest(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", MediaTypeOCIManifest)
+	w.WriteHeader(http.StatusOK)
+	// A client that has gone away fails the test through its own error.
+	_, _ = io.WriteString(w, `{"schemaVersion":2}`)
+}
+
+// breakBody answers 200 with a body shorter than its Content-Length, so the
+// connection closes in the middle of it.
+func breakBody(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", MediaTypeOCIManifest)
+	w.Header().Set("Content-Length", "1000")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, `{"schemaVersion"`)
+}
+
+// TestRegistry_RetriesClientTimeout checks that a request the client's own
+// timeout ends, while the caller's context still runs, is sent again.
+func TestRegistry_RetriesClientTimeout(t *testing.T) {
+	registry := newAttemptRegistry(t, 2*time.Second, func(w http.ResponseWriter, req *http.Request, attempt int32) {
+		if attempt == 1 {
+			<-req.Context().Done() // the client gave up
+			return
+		}
+		serveTestManifest(w)
+	})
+
+	subject, err := registry.client.Resolve(t.Context(), registry.reference)
+	require.NoError(t, err)
+	assert.Equal(t, MediaTypeOCIManifest, subject.MediaType)
+	assert.Equal(t, int32(2), registry.attempts.Load())
+}
+
+// TestRegistry_RetriesBrokenBody checks that an answer whose body breaks off
+// is a transport error: it is retried, and is ErrRegistryUnavailable once the
+// retries run out.
+func TestRegistry_RetriesBrokenBody(t *testing.T) {
+	t.Run("second answer whole", func(t *testing.T) {
+		registry := newAttemptRegistry(t, 0, func(w http.ResponseWriter, _ *http.Request, attempt int32) {
+			if attempt == 1 {
+				breakBody(w)
+				return
+			}
+			serveTestManifest(w)
+		})
+		subject, err := registry.client.Resolve(t.Context(), registry.reference)
+		require.NoError(t, err)
+		assert.Equal(t, MediaTypeOCIManifest, subject.MediaType)
+		assert.Equal(t, int32(2), registry.attempts.Load())
+	})
+	t.Run("every answer broken", func(t *testing.T) {
+		registry := newAttemptRegistry(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int32) { breakBody(w) })
+		subject, err := registry.client.Resolve(t.Context(), registry.reference)
+		require.ErrorIs(t, err, ErrRegistryUnavailable)
+		require.ErrorIs(t, err, ErrResponseRead, "the cause is kept")
+		assert.Nil(t, subject)
+		assert.Equal(t, int32(3), registry.attempts.Load())
+	})
+}
+
+// TestRegistry_TooLargeBodyNotRetried checks that a body over the size limit
+// is refused at once: another request would answer the same.
+func TestRegistry_TooLargeBodyNotRetried(t *testing.T) {
+	registry := newAttemptRegistry(t, 0, func(w http.ResponseWriter, _ *http.Request, _ int32) {
+		w.WriteHeader(http.StatusOK)
+		// The client stops reading at its limit.
+		_, _ = w.Write(bytes.Repeat([]byte(" "), maxManifestSize+1))
+	})
+	subject, err := registry.client.Resolve(t.Context(), registry.reference)
+	require.ErrorIs(t, err, ErrResponseTooLarge)
+	require.NotErrorIs(t, err, ErrRegistryUnavailable)
+	assert.Nil(t, subject)
+	assert.Equal(t, int32(1), registry.attempts.Load())
+}
+
+// TestRegistry_CallerContextEndStopsRetries checks that no further request is
+// made once the caller's own context is done, whether it is canceled or runs
+// out, and whether the answer or its body is what it interrupts.
+func TestRegistry_CallerContextEndStopsRetries(t *testing.T) {
+	t.Run("canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		registry := newAttemptRegistry(t, 0, func(_ http.ResponseWriter, req *http.Request, _ int32) {
+			cancel()
+			<-req.Context().Done()
+		})
+		subject, err := registry.client.Resolve(ctx, registry.reference)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, subject)
+		assert.Equal(t, int32(1), registry.attempts.Load())
+	})
+	t.Run("deadline", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		registry := newAttemptRegistry(t, 0, func(_ http.ResponseWriter, req *http.Request, _ int32) {
+			<-req.Context().Done()
+		})
+		subject, err := registry.client.Resolve(ctx, registry.reference)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		assert.Nil(t, subject)
+		assert.Equal(t, int32(1), registry.attempts.Load())
+	})
+	t.Run("canceled in the body", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		registry := newAttemptRegistry(t, 0, func(w http.ResponseWriter, req *http.Request, _ int32) {
+			w.Header().Set("Content-Length", "1000")
+			w.WriteHeader(http.StatusOK)
+			if err := http.NewResponseController(w).Flush(); err != nil {
+				t.Errorf("flush: %v", err)
+			}
+			cancel()
+			<-req.Context().Done()
+		})
+		subject, err := registry.client.Resolve(ctx, registry.reference)
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, subject)
+		assert.Equal(t, int32(1), registry.attempts.Load())
+	})
+}
+
 func TestRegistryClient_BearerToken(t *testing.T) {
 	registry := newTestRegistry(t, registryConfig{token: "secret"})
 	ref, _ := registry.seedImage(t, "team/app", "v1")
@@ -415,6 +563,36 @@ func TestRegistryClient_PushAttestationRefused(t *testing.T) {
 	result, err := registry.client(t, nil).PushAttestation(context.Background(), reference, subject, testAttestation("{}"))
 	require.ErrorIs(t, err, ErrRegistryRequest)
 	assert.Nil(t, result)
+}
+
+// TestPushAttestation_BadTagPublishesNothing checks that an existing ".att"
+// tag the attestation cannot be added to stops the push before any manifest
+// is written, so neither the failed push nor a repeat of it leaves a referrer
+// behind.
+func TestPushAttestation_BadTagPublishesNothing(t *testing.T) {
+	registry := newTestRegistry(t, registryConfig{referrers: true})
+	client := registry.client(t, nil)
+	ref, _ := registry.seedImage(t, "team/app", "v1")
+	reference, subject := pinned(t, client, ref)
+	tag, err := reference.AttestationTag()
+	require.NoError(t, err)
+	bad := []byte(`{"schemaVersion":1}`)
+	registry.storeRaw("team/app", tag, MediaTypeOCIManifest, bad)
+	registry.mu.Lock()
+	manifests := len(registry.manifests)
+	registry.mu.Unlock()
+
+	for _, envelope := range []string{`{"n":1}`, `{"n":2}`} {
+		result, err := client.PushAttestation(t.Context(), reference, subject, testAttestation(envelope))
+		require.ErrorIs(t, err, ErrInvalidManifest)
+		assert.Nil(t, result)
+	}
+
+	assert.Equal(t, bad, registry.mustManifest("team/app", tag).body, "the tag is left as it was")
+	registry.mu.Lock()
+	defer registry.mu.Unlock()
+	assert.Len(t, registry.manifests, manifests, "no manifest is put")
+	assert.Empty(t, registry.referring, "no referrer is published")
 }
 
 func TestRegistryClient_PushAttestationInsecureUploadLocation(t *testing.T) {
@@ -770,10 +948,17 @@ func TestRegistryClient_AttestationsTamperedBlob(t *testing.T) {
 }
 
 func TestRetryable(t *testing.T) {
-	assert.True(t, retryable(&errs.Detail{Err: ErrRegistryUnavailable, Detail: "GET 503"}))
-	assert.False(t, retryable(&errs.Joined{Lead: ErrRegistryUnavailable, Cause: context.Canceled}))
-	assert.False(t, retryable(&errs.Joined{Lead: ErrRegistryUnavailable, Cause: context.DeadlineExceeded}))
-	assert.False(t, retryable(&errs.Detail{Err: ErrRegistryRequest, Detail: "GET answered 404"}))
+	running := t.Context()
+	canceled, cancel := context.WithCancel(running)
+	cancel()
+	expired, cancel := context.WithDeadline(running, time.Now().Add(-time.Second))
+	defer cancel()
+
+	assert.True(t, retryable(running, &errs.Detail{Err: ErrRegistryUnavailable, Detail: "GET 503"}))
+	assert.True(t, retryable(running, &errs.Joined{Lead: ErrRegistryUnavailable, Cause: context.DeadlineExceeded}), "the client's own timeout")
+	assert.False(t, retryable(canceled, &errs.Joined{Lead: ErrRegistryUnavailable, Cause: context.Canceled}))
+	assert.False(t, retryable(expired, &errs.Joined{Lead: ErrRegistryUnavailable, Cause: context.DeadlineExceeded}))
+	assert.False(t, retryable(running, &errs.Detail{Err: ErrRegistryRequest, Detail: "GET answered 404"}))
 }
 
 func TestEndpoint(t *testing.T) {

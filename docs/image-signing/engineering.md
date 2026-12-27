@@ -207,8 +207,9 @@ through `types.SimpleVerifier`. The SDK name is `xkms.VerifySignature`
   reference that carries a digest must match the manifest bytes
   (`pkg/image/registry.go:215`).
 - **Every push writes both forms.** The referrer is written first, then the
-  `.att` tag. The tag manifest is read, appended to and rewritten, so
-  earlier attestations survive (`pkg/image/oci.go:213`). The read-modify-write
+  `.att` tag. The tag manifest is read and appended to before the referrer is
+  written, so a tag that does not decode fails the push with no manifest
+  written, and earlier attestations survive (`pkg/image/oci.go:213`). The read-modify-write
   is not atomic: two signers pushing the same image at once can lose one
   tag entry, though both referrers remain.
 - **Verification fails closed.** Every attestation is checked in full; the
