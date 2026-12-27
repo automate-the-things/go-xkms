@@ -31,6 +31,10 @@ var (
 	// ErrAttestationFormatEmpty indicates an attestation format key is blank.
 	ErrAttestationFormatEmpty = errors.New("attestation: empty format identifier")
 
+	// errAttestationFormatDuplicate indicates two attestation format keys
+	// that name one format once trimmed and lowercased.
+	errAttestationFormatDuplicate = errors.New("attestation: format named more than once")
+
 	// ErrAttestationTrustStoreMissing indicates an attestation format was
 	// declared without a trust store, which would leave it unanchored.
 	ErrAttestationTrustStoreMissing = errors.New("attestation: trust store required for format")
@@ -50,7 +54,8 @@ var (
 type AttestationConfig struct {
 	// Formats maps an attestation format identifier as it appears on the wire
 	// ("tpm2", "yubikey-piv") to the trust store holding that format's root
-	// certificates. Format keys are matched case-insensitively.
+	// certificates. Format keys are matched case-insensitively, without
+	// surrounding spaces; two keys that name one format are refused.
 	Formats map[string]*truststore.Config `yaml:"formats"`
 
 	// PeerGate is the attested-caller gate's mode (pkg/attestation/peergate):
@@ -100,12 +105,19 @@ func (c *AttestationConfig) Verifiers(roots truststore.PurposeLister) (map[strin
 		live    bool
 	}
 	plan := make([]planned, 0, len(c.Formats))
+	named := make(map[string]struct{}, len(c.Formats))
 	var seed []truststore.ConfigRoot
 	for format, storeConfig := range c.Formats {
 		key := strings.ToLower(strings.TrimSpace(format))
 		if key == "" {
 			return nil, ErrAttestationFormatEmpty
 		}
+		// Two keys for one format would replace each other in map order,
+		// so the trusted roots could differ from one start to the next.
+		if _, ok := named[key]; ok {
+			return nil, &errs.Detail{Err: errAttestationFormatDuplicate, Detail: key}
+		}
+		named[key] = struct{}{}
 		// A format always needs its trust store block; an empty block is
 		// enough when the store holds the format's chain purpose.
 		if storeConfig == nil {
