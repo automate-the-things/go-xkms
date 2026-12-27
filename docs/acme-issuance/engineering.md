@@ -1281,31 +1281,35 @@ verified SCTs in the final certificate (see [At finalize](#ct-at-finalize)).
 **CT is off by default and enabled per log.** A log is a `LogGroup`
 (`pkg/acme/ct/types.go:128`) with a base URL, the log's public key and an
 `Enabled` flag (`types.go:150`). `PolicyConfig.Enabled`
-(`types.go:261`) is true only when at least one log is enabled;
-`validatePolicyConfig` (`pkg/acme/ct/policy.go:45`) returns
-`ErrNoLogsConfigured` otherwise (`policy.go:68`), and `filterEligibleLogs`
-never submits to a disabled log (`policy.go:130`).
+(`types.go:271`) is true only when at least one log is enabled;
+`validatePolicyConfig` (`pkg/acme/ct/policy.go:47`) returns
+`ErrNoLogsConfigured` otherwise (`policy.go:83`), and `filterEligibleLogs`
+never submits to a disabled log (`policy.go:150`). A negative
+`SubmissionTimeout`, `StaggerDelay` or `MaxParallelSubmissions` is refused
+with `ErrInvalidPolicyConfig`.
 
 **Log configuration is validated before use.** `LogGroup.validate`
-(`types.go:191`) runs for every configured log and for `AddLog`
-(`policy.go:293`). It refuses:
+(`types.go:194`) runs for every configured log and for `AddLog`
+(`policy.go:301`). It refuses:
 
 | Problem | Error |
 |---|---|
 | URL not an absolute `http`/`https` URL | `ErrLogURLInvalid` |
 | No public key | `ErrLogPublicKeyMissing` |
-| Key other than ECDSA P-256 or RSA ≥ 2048 (RFC 6962 §2.1.4), `checkLogPublicKey` (`types.go:216`) | `ErrLogPublicKeyUnsupported` |
+| Key other than ECDSA P-256 or RSA ≥ 2048 (RFC 6962 §2.1.4), `checkLogPublicKey` (`types.go:223`) | `ErrLogPublicKeyUnsupported` |
 | Configured `LogID` not the SHA-256 of the key's SPKI (§3.2) | `ErrLogIDMismatch` |
-| Same URL or log ID as another log, `checkDuplicateLog` (`policy.go:84`) | `ErrDuplicateLog` |
+| Same URL or log ID as another log, `checkDuplicateLog` (`policy.go:99`) | `ErrDuplicateLog` |
+| Negative `MaxChainLength` | `ErrLogMaxChainLengthInvalid` |
 
-Each is wrapped in `*LogConfigError` (`pkg/acme/ct/errors.go:137`), which
+Each is wrapped in `*LogConfigError` (`pkg/acme/ct/errors.go:149`), which
 matches `ErrInvalidLogConfig` under `errors.Is` and names the log. A log ID
-left zero is derived from the key with `KeyToLogID` (`types.go:313`).
+left zero is derived from the key with `KeyToLogID` (`types.go:323`).
 
 **Every SCT is verified.** `HTTPLogSubmitter.SubmitPrecert`
-(`pkg/acme/ct/submitter.go:61`) refuses a log without a usable key before
-sending anything (`submitter.go:63`). It posts to `add-pre-chain` (§4.2) and
-returns an SCT only after `VerifySCT` accepts it (`submitter.go:133`).
+(`pkg/acme/ct/submitter.go:74`) refuses a log that `LogGroup.validate`
+refuses before sending anything (`submitter.go:77`). It posts to
+`add-pre-chain` (§4.2) and returns an SCT only after `VerifySCT` accepts it
+(`submitter.go:144`).
 `VerifySCT` (`pkg/acme/ct/verify.go:74`) rebuilds the §3.2 `digitally-signed`
 struct for a `precert_entry`, encoded per RFC 5246 §4
 ([rfc-5246.txt](../references/rfc-5246.txt)), in `sctSignedData`
@@ -1332,11 +1336,21 @@ algorithm matching the log's key (RFC 5246 §4.7). The refusals:
 | Hash other than SHA-256, or signature algorithm not the key's | `ErrUnsupportedSCTAlgorithm` |
 | Signature does not verify (including another issuer, TBS, timestamp or extensions) | `ErrInvalidSignature` |
 | Precertificate not DER | `ErrPrecertMalformed` |
-| Poison extension missing or not critical NULL | `ErrPrecertPoisonMissing` / `ErrPrecertPoisonInvalid` |
+| Poison extension missing, or present twice or not critical NULL | `ErrPrecertPoisonMissing` / `ErrPrecertPoisonInvalid` |
 | Issuer (or the final issuer after a Precertificate Signing Certificate) missing or not DER | `ErrPrecertIssuerMissing` |
 
 Transport and decoding failures stay `*caerrors.TrustedCAError`
-(connection, serialization, malformed).
+(connection, serialization, malformed). `transportError`
+(`submitter.go:153`) reports a deadline as `ErrCTSubmissionTimeout` and keeps
+any other cause, so a cancelled request matches `context.Canceled`. A
+response of more than 256 KiB is refused with `ErrResponseTooLarge`, and at
+most 512 bytes of a log's error response are kept in the error.
+
+**An SCT list is read whole or refused.** `ParseSCTList` (`sct.go:254`) and
+`DeserializeSCT` (`sct.go:217`) return `ErrInvalidSCT` for a list or an SCT
+that is cut short, has bytes after its end, or holds no SCT (§3.3).
+`SerializeSCT` and `MakeSCTListExtension` refuse a field or a list longer than
+its two-byte length can state, with the same error.
 
 **Tests.** `pkg/acme/ct/ctlog_test.go` runs an httptest RFC 6962 log that
 signs real SCTs with P-256 or RSA-2048 keys over a `precert_entry` it builds
@@ -1354,26 +1368,31 @@ the precertificate before it signs the final certificate:
 1. **Submit.** `submitPrecertificate` (`issuance.go:169`) sends the
    precertificate and its issuing chain to every enabled log whose temporal
    window holds the precertificate's `notAfter`, through `CTPolicy.Submit`
-   (`pkg/acme/ct/policy.go:101`), the RFC 6962 §4.2 `add-pre-chain` call.
+   (`pkg/acme/ct/policy.go:122`), the RFC 6962 §4.2 `add-pre-chain` call.
    The chain is built by `issuingChain` (`issuance.go:211`): the order's
    tenant issuer first when the order is signed by one, then the CA bundle
    (`Config.Chain`, `issuance.go:59`; `pkg/ca` `CABundle`), with duplicates
    dropped. On the wire the precertificate leads and each certificate
-   chains to the one before it (§4.1, §4.2).
-2. **Wait for every log.** `submitToLogs` (`policy.go:147`) submits in
+   chains to the one before it (§4.1, §4.2). `Submit` reads the policy once,
+   so a log added or removed meanwhile counts from the next submission.
+2. **Wait for every log.** `submitToLogs` (`policy.go:168`) submits in
    parallel (at most `MaxParallelSubmissions`), each submission bounded by
    `SubmissionTimeout`, and waits for every log to answer or time out, so each
    failure is reported. Each SCT is verified against its log's key (§3.2,
-   above) before it counts.
-3. **Apply the policy.** `collectSCTs` (`policy.go:226`) requires at least
+   above) before it counts. Every log gives one SCT or one failure: when the
+   caller's context ends first, each log that had not answered fails with the
+   context's error, and a log whose `MaxChainLength` the precertificate and
+   its chain exceed is not sent them and fails with `ErrChainTooLong`
+   (`policy.go:196`).
+3. **Apply the policy.** `collectSCTs` (`policy.go:235`) requires at least
    `MinSCTs` verified SCTs from at least `MinOperators` distinct operators,
    and one from an RFC 6962 (not tiled) log when `RequireRFC6962Log` is set.
    A shortfall is a `*PolicyViolationError` or `ErrNoRFC6962Log`, joined with
    each failed log's `*CTSubmissionError`. Logs that failed while the policy
-   was still met are returned in `Submission.Failures` (`types.go:297`):
+   was still met are returned in `Submission.Failures` (`types.go:312`):
    each is logged at warn level and named in the audit event, and issuance
    continues.
-4. **Embed.** `ct.MakeSCTListExtension` (`pkg/acme/ct/sct.go:37`) encodes the
+4. **Embed.** `ct.MakeSCTListExtension` (`pkg/acme/ct/sct.go:51`) encodes the
    verified SCTs as a `SignedCertificateTimestampList` in an OCTET STRING
    under OID 1.3.6.1.4.1.11129.2.4.2 (§3.3), and `Issue` appends it to a copy
    of `SignOptions.ExtraExtensions` (`issuance.go:146`) for the final
@@ -1433,7 +1452,7 @@ is set, with `Params.CTBreaker` (`service.go:367`) or the `ct_submitter`
 defaults. An invalid policy fails `NewRestService`. xkmsd
 (`cmd/xkmsd/acme.go:352`) and the standalone `TrustedCA`
 (`pkg/acme/client/trustedca.go:395`) both build `Params.CT` from
-`config.ACMECTConfig.PolicyConfig` (`pkg/config/acme_ct.go:115`) and the
+`config.ACMECTConfig.PolicyConfig` (`pkg/config/acme_ct.go:124`) and the
 breaker from `acme.resilience.ct_submitter`.
 
 **Configuration.** `acme.ct` (`pkg/config/acme.go:216`; `ct` under the
@@ -1446,7 +1465,8 @@ acme:
     min_operators: 2            # zero selects 1
     require_rfc6962_log: false
     submission_timeout: 10s     # zero selects 10s
-    max_parallel_submissions: 10
+    stagger_delay: 0s           # wait between the starts of two submissions
+    max_parallel_submissions: 10   # zero selects 10
     logs:
       - name: example-log-2026
         operator: example
@@ -1455,12 +1475,14 @@ acme:
         enabled: true
         start_time: "2026-01-01T00:00:00Z"   # temporal shard, RFC 3339; empty is open
         end_time: "2027-01-01T00:00:00Z"
+        max_chain_length: 0         # certificates, the precertificate included; zero is unbounded
 ```
 
-`ACMECTConfig.Validate` (`acme_ct.go:108`) runs from `ACMEConfig.Validate`
+`ACMECTConfig.Validate` (`acme_ct.go:116`) runs from `ACMEConfig.Validate`
 and refuses a key that is not a PEM or base64 DER SubjectPublicKeyInfo
 (`ErrACMECTLogPublicKey`), a bound that is not RFC 3339
-(`ErrACMECTLogTime`), and every `LogGroup` refusal above.
+(`ErrACMECTLogTime`), a negative count or duration
+(`ErrACMECTNegativeLimit`, naming the key), and every `LogGroup` refusal above.
 
 **Tests.** `cttest.NewLog` (`pkg/acme/ct/cttest/log.go:56`) is an
 in-process RFC 6962 §4.2 log. It either signs real SCTs or refuses, returns a

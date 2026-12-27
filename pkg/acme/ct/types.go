@@ -160,7 +160,9 @@ type LogGroup struct {
 	// RFC6962-compliant logs have IsTiled = false.
 	IsTiled bool
 
-	// MaxChainLength is the maximum certificate chain length the log accepts.
+	// MaxChainLength is the most certificates the log accepts in one
+	// submission, the precertificate included. Zero is unbounded; a negative
+	// value is refused. CTPolicy.Submit sends the log no longer chain.
 	MaxChainLength int
 }
 
@@ -187,7 +189,8 @@ func (lg *LogGroup) IsRFC6962Compliant() bool {
 }
 
 // validate checks the log's URL and public key and derives its log ID from
-// the key (RFC 6962 §3.2), refusing a configured log ID that differs.
+// the key (RFC 6962 §3.2), refusing a configured log ID that differs and a
+// negative MaxChainLength.
 func (lg *LogGroup) validate() error {
 	u, err := url.Parse(lg.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -206,6 +209,10 @@ func (lg *LogGroup) validate() error {
 		return NewLogConfigError(*lg, ErrLogIDMismatch)
 	}
 	lg.LogID = logID
+
+	if lg.MaxChainLength < 0 {
+		return NewLogConfigError(*lg, ErrLogMaxChainLengthInvalid)
+	}
 
 	return nil
 }
@@ -246,13 +253,16 @@ type PolicyConfig struct {
 	// RequireRFC6962Log requires at least one SCT from an RFC6962-compliant log.
 	RequireRFC6962Log bool
 
-	// StaggerDelay is the delay between log submissions to prevent thundering herd.
+	// StaggerDelay is the delay between log submissions to prevent thundering
+	// herd. It must not be negative.
 	StaggerDelay time.Duration
 
-	// SubmissionTimeout is the timeout for each log submission.
+	// SubmissionTimeout is the timeout for each log submission. Zero selects
+	// 10 seconds; it must not be negative.
 	SubmissionTimeout time.Duration
 
-	// MaxParallelSubmissions limits concurrent submissions.
+	// MaxParallelSubmissions limits concurrent submissions. Zero selects 10;
+	// it must not be negative.
 	MaxParallelSubmissions int
 }
 

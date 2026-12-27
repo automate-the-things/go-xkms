@@ -17,8 +17,9 @@ import (
 	"context"
 	"errors"
 	"sync"
-	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // CTPolicy implements CT policy enforcement with multi-operator SCT requirements.
@@ -41,7 +42,8 @@ func NewCTPolicy(config PolicyConfig, submitter LogSubmitter) (*CTPolicy, error)
 	}, nil
 }
 
-// validatePolicyConfig validates the policy configuration.
+// validatePolicyConfig validates the policy configuration and applies its
+// defaults. A negative duration or count fails with ErrInvalidPolicyConfig.
 func validatePolicyConfig(config *PolicyConfig) error {
 	if config.MinSCTs < 1 {
 		return NewPolicyViolationError("MinSCTs", config.MinSCTs, 1)
@@ -49,6 +51,19 @@ func validatePolicyConfig(config *PolicyConfig) error {
 
 	if config.MinOperators < 1 {
 		return NewPolicyViolationError("MinOperators", config.MinOperators, 1)
+	}
+
+	for _, limit := range []struct {
+		name     string
+		negative bool
+	}{
+		{"SubmissionTimeout", config.SubmissionTimeout < 0},
+		{"StaggerDelay", config.StaggerDelay < 0},
+		{"MaxParallelSubmissions", config.MaxParallelSubmissions < 0},
+	} {
+		if limit.negative {
+			return &errs.Detail{Err: ErrInvalidPolicyConfig, Detail: limit.name + " must not be negative"}
+		}
 	}
 
 	// Validate a copy so deriving log IDs never writes to the caller's slice.
@@ -98,17 +113,21 @@ func checkDuplicateLog(logs []LogGroup, log LogGroup) error {
 // that refused the precertificate, timed out or returned an SCT that failed
 // verification. Otherwise it fails with a PolicyViolationError, or
 // ErrNoRFC6962Log, joined with each log's CTSubmissionError.
+//
+// Every one of those logs gives one SCT or one failure. When ctx ends first,
+// the logs that had not answered fail with its error. A log whose
+// MaxChainLength is shorter than the precertificate and chain is not sent
+// them and fails with ErrChainTooLong. The configuration is read once, so a
+// change to it applies to the next call.
 func (p *CTPolicy) Submit(ctx context.Context, precertDER []byte, chain [][]byte, expiry time.Time) (*Submission, error) {
 	if len(precertDER) == 0 {
 		return nil, ErrNilInput
 	}
 
-	p.mu.RLock()
-	config := p.config
-	p.mu.RUnlock()
+	config := p.Config()
 
 	// Filter logs by temporal validity
-	eligibleLogs := p.filterEligibleLogs(expiry)
+	eligibleLogs := filterEligibleLogs(config.LogGroups, expiry)
 	if len(eligibleLogs) == 0 {
 		return nil, ErrNoEligibleLogs
 	}
@@ -119,14 +138,15 @@ func (p *CTPolicy) Submit(ctx context.Context, precertDER []byte, chain [][]byte
 		return nil, NewPolicyViolationError("available operators", operators, config.MinOperators)
 	}
 
-	results := p.submitToLogs(ctx, precertDER, chain, eligibleLogs)
+	results := p.submitToLogs(ctx, config, precertDER, chain, eligibleLogs)
 	return collectSCTs(results, config)
 }
 
-// filterEligibleLogs returns logs that are temporally valid for the certificate.
-func (p *CTPolicy) filterEligibleLogs(expiry time.Time) []LogGroup {
+// filterEligibleLogs returns the enabled logs that are temporally valid for a
+// certificate with the given expiry.
+func filterEligibleLogs(logs []LogGroup, expiry time.Time) []LogGroup {
 	var eligible []LogGroup
-	for _, log := range p.config.LogGroups {
+	for _, log := range logs {
 		if log.Enabled && log.IsTemporallyValid(expiry) {
 			eligible = append(eligible, log)
 		}
@@ -143,83 +163,72 @@ func countOperators(logs []LogGroup) int {
 	return len(operators)
 }
 
-// submitToLogs submits the precertificate to all eligible logs concurrently.
-func (p *CTPolicy) submitToLogs(ctx context.Context, precertDER []byte, chain [][]byte, logs []LogGroup) <-chan SCTResult {
+// submitToLogs submits the precertificate to logs concurrently, under the
+// limits in config, and returns one result for each of them.
+func (p *CTPolicy) submitToLogs(ctx context.Context, config PolicyConfig, precertDER []byte, chain [][]byte, logs []LogGroup) <-chan SCTResult {
+	// Buffered for every log, so no result waits for a reader.
 	results := make(chan SCTResult, len(logs))
 
-	// Create a cancellable context for early termination
-	submitCtx, cancel := context.WithCancel(ctx) // #nosec G118 -- cancel is called in the goroutine on success
-
-	// Track submissions
-	var wg sync.WaitGroup
-	var submitted int32
-
 	// Semaphore for limiting concurrent submissions
-	sem := make(chan struct{}, p.config.MaxParallelSubmissions)
+	slots := make(chan struct{}, config.MaxParallelSubmissions)
 
-	// Submit to each log
+	var wg sync.WaitGroup
 	for i, log := range logs {
 		wg.Add(1)
-		go func(idx int, lg LogGroup) {
+		go func() {
 			defer wg.Done()
-
 			// Stagger submissions to prevent thundering herd
-			if p.config.StaggerDelay > 0 && idx > 0 {
-				select {
-				case <-submitCtx.Done():
-					return
-				case <-time.After(p.config.StaggerDelay * time.Duration(idx)):
-				}
-			}
+			delay := time.Duration(i) * config.StaggerDelay
+			sct, err := p.submitToLog(ctx, slots, delay, config.SubmissionTimeout, precertDER, chain, log)
+			results <- SCTResult{SCT: sct, Log: log, Error: err}
+		}()
+	}
+	wg.Wait()
+	close(results)
+	return results
+}
 
-			// Acquire semaphore
-			select {
-			case <-submitCtx.Done():
-				return
-			case sem <- struct{}{}:
-			}
-			defer func() { <-sem }()
-
-			// Check if context is still active
-			if submitCtx.Err() != nil {
-				return
-			}
-
-			// Create timeout context for this submission
-			subCtx, subCancel := context.WithTimeout(submitCtx, p.config.SubmissionTimeout)
-			defer subCancel()
-
-			// Submit to log
-			sct, err := p.submitter.SubmitPrecert(subCtx, precertDER, chain, lg)
-
-			result := SCTResult{
-				Log:   lg,
-				Error: err,
-			}
-			if sct != nil {
-				result.SCT = sct
-			}
-
-			// Send result
-			select {
-			case results <- result:
-				if err == nil {
-					atomic.AddInt32(&submitted, 1)
-				}
-			case <-submitCtx.Done():
-				return
-			}
-		}(i, log)
+// submitToLog waits for delay and then for a slot, and submits the
+// precertificate to log within timeout. When ctx ends first, the error is
+// ctx's.
+func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, timeout time.Duration, precertDER []byte, chain [][]byte, log LogGroup) (*SignedCertificateTimestamp, error) {
+	if log.MaxChainLength > 0 && len(chain)+1 > log.MaxChainLength {
+		return nil, ErrChainTooLong
 	}
 
-	// Close results channel when all submissions complete
-	go func() {
-		wg.Wait()
-		cancel()
-		close(results)
-	}()
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
 
-	return results
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case slots <- struct{}{}:
+	}
+	defer func() { <-slots }()
+
+	// The select may take a free slot although ctx has ended.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	submitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	sct, err := p.submitter.SubmitPrecert(submitCtx, precertDER, chain, log)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
+			return nil, &errs.Joined{Lead: ctxErr, Cause: err}
+		}
+		return nil, err
+	}
+	return sct, nil
 }
 
 // collectSCTs collects SCTs from results and validates against policy.
@@ -255,11 +264,11 @@ func collectSCTs(results <-chan SCTResult, config PolicyConfig) (*Submission, er
 		violation = ErrNoRFC6962Log
 	}
 	if violation != nil {
-		errs := []error{violation}
+		causes := []error{violation}
 		for _, failure := range submission.Failures {
-			errs = append(errs, failure)
+			causes = append(causes, failure)
 		}
-		return nil, errors.Join(errs...)
+		return nil, errors.Join(causes...)
 	}
 	return submission, nil
 }
@@ -323,7 +332,7 @@ func (p *CTPolicy) EligibleLogs(expiry time.Time) []LogGroup {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	return p.filterEligibleLogs(expiry)
+	return filterEligibleLogs(p.config.LogGroups, expiry)
 }
 
 // Operators returns the distinct operators in the configured logs.

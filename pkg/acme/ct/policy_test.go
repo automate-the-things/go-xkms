@@ -16,6 +16,8 @@ package ct
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1015,6 +1017,253 @@ func TestCountOperators(t *testing.T) {
 
 // createTestLogGroups creates a set of test log groups with multiple operators.
 // createTestLogGroups returns four enabled logs from different operators.
+// submitterFunc adapts a function to LogSubmitter.
+type submitterFunc func(ctx context.Context, log LogGroup) (*SignedCertificateTimestamp, error)
+
+func (f submitterFunc) SubmitPrecert(ctx context.Context, _ []byte, _ [][]byte, log LogGroup) (*SignedCertificateTimestamp, error) {
+	return f(ctx, log)
+}
+
+// logFailures returns the cause of each log's CTSubmissionError in err, by
+// log URL.
+func logFailures(t *testing.T, err error) map[string]error {
+	t.Helper()
+	joined, ok := err.(interface{ Unwrap() []error })
+	require.True(t, ok, "error %v does not join the logs' failures", err)
+	failures := make(map[string]error)
+	for _, cause := range joined.Unwrap() {
+		var failure *CTSubmissionError
+		if errors.As(cause, &failure) {
+			failures[failure.LogURL] = failure.Cause
+		}
+	}
+	return failures
+}
+
+func TestNewCTPolicy_NegativeValues(t *testing.T) {
+	valid := func(t *testing.T) PolicyConfig {
+		return PolicyConfig{MinSCTs: 1, MinOperators: 1, LogGroups: createTestLogGroups(t)}
+	}
+	tests := []struct {
+		name string
+		edit func(*PolicyConfig)
+		want error
+	}{
+		{"max parallel submissions", func(c *PolicyConfig) { c.MaxParallelSubmissions = -1 }, ErrInvalidPolicyConfig},
+		{"submission timeout", func(c *PolicyConfig) { c.SubmissionTimeout = -1 }, ErrInvalidPolicyConfig},
+		{"stagger delay", func(c *PolicyConfig) { c.StaggerDelay = -1 }, ErrInvalidPolicyConfig},
+		{"log max chain length", func(c *PolicyConfig) { c.LogGroups[0].MaxChainLength = -1 }, ErrLogMaxChainLengthInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := valid(t)
+			tt.edit(&config)
+			_, err := NewCTPolicy(config, NewMockLogSubmitter())
+			assert.ErrorIs(t, err, tt.want)
+
+			policy, err := NewCTPolicy(valid(t), NewMockLogSubmitter())
+			require.NoError(t, err)
+			before := policy.Config()
+			assert.ErrorIs(t, policy.UpdateConfig(config), tt.want)
+			assert.Equal(t, before, policy.Config(), "a refused update changed the policy")
+		})
+	}
+
+	t.Run("added log", func(t *testing.T) {
+		policy, err := NewCTPolicy(valid(t), NewMockLogSubmitter())
+		require.NoError(t, err)
+		log := LogGroup{URL: "https://log.example.com", PublicKey: newP256Key(t).Public(), MaxChainLength: -1}
+		err = policy.AddLog(log)
+		assert.ErrorIs(t, err, ErrLogMaxChainLengthInvalid)
+		assert.ErrorIs(t, err, ErrInvalidLogConfig)
+		assert.Len(t, policy.Config().LogGroups, 4)
+	})
+}
+
+// TestSubmit_WhileLogsChange submits while the logs and limits change. Each
+// submission uses one configuration from start to end; -race reports a read
+// of the live one.
+func TestSubmit_WhileLogsChange(t *testing.T) {
+	config := PolicyConfig{
+		MinSCTs:                1,
+		MinOperators:           1,
+		MaxParallelSubmissions: 4,
+		LogGroups:              createTestLogGroups(t),
+	}
+	policy, err := NewCTPolicy(config, NewMockLogSubmitter())
+	require.NoError(t, err)
+
+	const rounds = 200
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		first := config.LogGroups[0]
+		for i := range rounds {
+			policy.RemoveLog(first.URL)
+			assert.NoError(t, policy.AddLog(first))
+			update := policy.Config()
+			update.MaxParallelSubmissions = 1 + i%4
+			assert.NoError(t, policy.UpdateConfig(update))
+		}
+	}()
+
+	expiry := time.Now().AddDate(0, 3, 0)
+	for range rounds {
+		submission, err := policy.Submit(context.Background(), []byte("precert"), nil, expiry)
+		if !assert.NoError(t, err) {
+			break
+		}
+		assert.Empty(t, submission.Failures)
+		logIDs := make(map[[32]byte]struct{})
+		for _, sct := range submission.SCTs {
+			logIDs[sct.LogID] = struct{}{}
+		}
+		assert.Len(t, logIDs, len(submission.SCTs), "a log was submitted to twice")
+		assert.Contains(t, []int{3, 4}, len(submission.SCTs))
+	}
+	wg.Wait()
+}
+
+func TestSubmit_Cancelled(t *testing.T) {
+	expiry := time.Now().AddDate(0, 3, 0)
+	newPolicy := func(t *testing.T, config PolicyConfig, submitter LogSubmitter) *CTPolicy {
+		t.Helper()
+		config.MinSCTs, config.MinOperators = 1, 1
+		config.LogGroups = createTestLogGroups(t)
+		policy, err := NewCTPolicy(config, submitter)
+		require.NoError(t, err)
+		return policy
+	}
+
+	t.Run("before the first submission", func(t *testing.T) {
+		submitter := NewMockLogSubmitter()
+		policy := newPolicy(t, PolicyConfig{}, submitter)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		_, err := policy.Submit(ctx, []byte("precert"), nil, expiry)
+		assert.ErrorIs(t, err, context.Canceled)
+		failures := logFailures(t, err)
+		assert.Len(t, failures, 4)
+		for url, cause := range failures {
+			assert.ErrorIs(t, cause, context.Canceled, url)
+		}
+		assert.Empty(t, submitter.GetSubmissions())
+	})
+
+	t.Run("while logs wait for a slot", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		policy := newPolicy(t, PolicyConfig{MaxParallelSubmissions: 1},
+			submitterFunc(func(ctx context.Context, _ LogGroup) (*SignedCertificateTimestamp, error) {
+				cancel()
+				<-ctx.Done()
+				// A submitter that reports the failure without its cause.
+				return nil, errors.New("connection closed")
+			}))
+
+		_, err := policy.Submit(ctx, []byte("precert"), nil, expiry)
+		failures := logFailures(t, err)
+		assert.Len(t, failures, 4)
+		for url, cause := range failures {
+			assert.ErrorIs(t, cause, context.Canceled, url)
+		}
+	})
+
+	t.Run("after a log answered", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		want := createTestSCT(1)
+		policy := newPolicy(t, PolicyConfig{StaggerDelay: time.Hour},
+			submitterFunc(func(context.Context, LogGroup) (*SignedCertificateTimestamp, error) {
+				cancel()
+				return &want, nil
+			}))
+
+		submission, err := policy.Submit(ctx, []byte("precert"), nil, expiry)
+		require.NoError(t, err)
+		assert.Equal(t, []SignedCertificateTimestamp{want}, submission.SCTs)
+		assert.Len(t, submission.Failures, 3)
+		for _, failure := range submission.Failures {
+			assert.ErrorIs(t, failure, context.Canceled)
+		}
+	})
+}
+
+func TestSubmit_Limits(t *testing.T) {
+	expiry := time.Now().AddDate(0, 3, 0)
+
+	t.Run("parallel submissions", func(t *testing.T) {
+		var running, peak atomic.Int32
+		policy, err := NewCTPolicy(PolicyConfig{
+			MinSCTs:                4,
+			MinOperators:           4,
+			MaxParallelSubmissions: 2,
+			LogGroups:              createTestLogGroups(t),
+		}, submitterFunc(func(context.Context, LogGroup) (*SignedCertificateTimestamp, error) {
+			now := running.Add(1)
+			defer running.Add(-1)
+			for seen := peak.Load(); now > seen && !peak.CompareAndSwap(seen, now); seen = peak.Load() {
+			}
+			time.Sleep(10 * time.Millisecond)
+			sct := createTestSCT(1)
+			return &sct, nil
+		}))
+		require.NoError(t, err)
+
+		_, err = policy.Submit(context.Background(), []byte("precert"), nil, expiry)
+		require.NoError(t, err)
+		assert.LessOrEqual(t, peak.Load(), int32(2))
+	})
+
+	t.Run("submission timeout", func(t *testing.T) {
+		logs := createTestLogGroups(t)
+		policy, err := NewCTPolicy(PolicyConfig{
+			MinSCTs:           3,
+			MinOperators:      3,
+			SubmissionTimeout: 50 * time.Millisecond,
+			LogGroups:         logs,
+		}, submitterFunc(func(ctx context.Context, log LogGroup) (*SignedCertificateTimestamp, error) {
+			if log.URL == logs[0].URL {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			sct := createTestSCT(1)
+			return &sct, nil
+		}))
+		require.NoError(t, err)
+
+		submission, err := policy.Submit(context.Background(), []byte("precert"), nil, expiry)
+		require.NoError(t, err)
+		assert.Len(t, submission.SCTs, 3)
+		require.Len(t, submission.Failures, 1)
+		assert.Equal(t, logs[0].URL, submission.Failures[0].LogURL)
+		assert.ErrorIs(t, submission.Failures[0], context.DeadlineExceeded)
+	})
+
+	t.Run("chain length", func(t *testing.T) {
+		logs := createTestLogGroups(t)
+		logs[0].MaxChainLength = 2
+		logs[1].MaxChainLength = 3
+		submitter := NewMockLogSubmitter()
+		policy, err := NewCTPolicy(PolicyConfig{MinSCTs: 3, MinOperators: 3, LogGroups: logs}, submitter)
+		require.NoError(t, err)
+
+		// The precertificate and two issuers are a chain of three.
+		chain := [][]byte{[]byte("intermediate"), []byte("root")}
+		submission, err := policy.Submit(context.Background(), []byte("precert"), chain, expiry)
+		require.NoError(t, err)
+		assert.Len(t, submission.SCTs, 3)
+		require.Len(t, submission.Failures, 1)
+		assert.Equal(t, logs[0].URL, submission.Failures[0].LogURL)
+		assert.ErrorIs(t, submission.Failures[0], ErrChainTooLong)
+		for _, sent := range submitter.GetSubmissions() {
+			assert.NotEqual(t, logs[0].URL, sent.Log.URL)
+		}
+	})
+}
+
 func createTestLogGroups(t *testing.T) []LogGroup {
 	t.Helper()
 	now := time.Now()

@@ -19,13 +19,26 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+)
+
+const (
+	// maxResponseSize bounds an add-pre-chain response. The largest one RFC
+	// 6962 §4.2 allows carries 64 KiB of extensions and 64 KiB of signature,
+	// both in base64.
+	maxResponseSize = 256 << 10
+
+	// maxErrorText bounds the text of a log's error response kept in the
+	// error.
+	maxErrorText = 512
 )
 
 // HTTPLogSubmitter implements LogSubmitter using HTTP.
@@ -59,9 +72,10 @@ type addPrecertChainResponse struct {
 
 // SubmitPrecert submits a precertificate to a CT log.
 func (s *HTTPLogSubmitter) SubmitPrecert(ctx context.Context, precertDER []byte, chain [][]byte, log LogGroup) (*SignedCertificateTimestamp, error) {
-	// Refuse a log whose SCTs could not be verified before submitting to it.
-	if err := checkLogPublicKey(log.PublicKey); err != nil {
-		return nil, NewLogConfigError(log, err)
+	// Refuse a log that cannot be reached, or whose SCTs could not be
+	// verified, before submitting to it.
+	if err := log.validate(); err != nil {
+		return nil, err
 	}
 
 	// Build the chain (precert + issuing chain)
@@ -79,11 +93,7 @@ func (s *HTTPLogSubmitter) SubmitPrecert(ctx context.Context, precertDER []byte,
 	}
 
 	// Build URL
-	url := log.URL
-	if url[len(url)-1] != '/' {
-		url += "/"
-	}
-	url += "ct/v1/add-pre-chain"
+	url := strings.TrimSuffix(log.URL, "/") + "/ct/v1/add-pre-chain"
 
 	// Create HTTP request
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jsonBody))
@@ -95,10 +105,7 @@ func (s *HTTPLogSubmitter) SubmitPrecert(ctx context.Context, precertDER []byte,
 	// Send request
 	resp, err := s.client.Do(req)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, &errs.Joined{Lead: ErrCTSubmissionTimeout, Cause: ctx.Err()}
-		}
-		return nil, caerrors.ConnectionFailureError("ct: log submission failed: sending request: %v", err)
+		return nil, transportError(ctx, "sending request", err)
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -107,14 +114,18 @@ func (s *HTTPLogSubmitter) SubmitPrecert(ctx context.Context, precertDER []byte,
 	}()
 
 	// Read response
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize+1))
 	if err != nil {
-		return nil, caerrors.ConnectionFailureError("ct: log submission failed: reading response: %v", err)
+		return nil, transportError(ctx, "reading response", err)
 	}
 
 	// Check status
 	if resp.StatusCode != http.StatusOK {
-		return nil, caerrors.ConnectionFailureError("ct: log submission failed: HTTP %d: %s", resp.StatusCode, string(body))
+		return nil, caerrors.ConnectionFailureError("ct: log submission failed: HTTP %d: %s",
+			resp.StatusCode, body[:min(len(body), maxErrorText)])
+	}
+	if len(body) > maxResponseSize {
+		return nil, ErrResponseTooLarge
 	}
 
 	// Parse response
@@ -134,6 +145,20 @@ func (s *HTTPLogSubmitter) SubmitPrecert(ctx context.Context, precertDER []byte,
 		return nil, err
 	}
 	return sct, nil
+}
+
+// transportError reports a request that failed while doing action. It is
+// ErrCTSubmissionTimeout when a deadline ended it, and otherwise keeps err, so
+// a cancelled submission matches context.Canceled.
+func transportError(ctx context.Context, action string, err error) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return &errs.Joined{Lead: ErrCTSubmissionTimeout, Detail: action, Cause: context.DeadlineExceeded}
+	}
+	return &caerrors.TrustedCAError{
+		Type:   caerrors.ConnectionFailure,
+		Detail: fmt.Sprintf("ct: log submission failed: %s: %v", action, err),
+		Cause:  err,
+	}
 }
 
 // responseToSCT converts the API response to an SCT.
@@ -179,7 +204,10 @@ func (s *HTTPLogSubmitter) responseToSCT(resp *addPrecertChainResponse, log LogG
 	if len(sigBytes) < 4+sigLen {
 		return nil, caerrors.MalformedError("SCT decoding failed: signature data incomplete")
 	}
-	sct.Signature.Signature = sigBytes[4 : 4+sigLen]
+	if len(sigBytes) > 4+sigLen {
+		return nil, invalidSCTError("SCT decoding failed: %d bytes after the signature", len(sigBytes)-4-sigLen)
+	}
+	sct.Signature.Signature = sigBytes[4:]
 
 	return sct, nil
 }
