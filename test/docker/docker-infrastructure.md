@@ -112,8 +112,7 @@ TPM_SIM_PORT=2321
 TPM2TOOLS_TCTI=mssim:host=swtpm,port=2321
 
 # PKCS#11 Configuration
-PKCS11_LIBRARY=/usr/local/lib/softhsm/libsofthsm2.so
-PKCS11_TOKEN=test-token
+PKCS11_LIBRARY=/usr/lib/softhsm/libsofthsm2.so
 SOFTHSM2_CONF=/etc/softhsm/softhsm2.conf
 ```
 
@@ -246,7 +245,7 @@ make compose-up                 # Start every service of docker-compose.yml
 make compose-down               # Stop services and remove volumes
 make compose-test               # Run unit tests
 make compose-integration        # Run integration tests
-make compose-test-integration   # Start both compose files (see below)
+make compose-test-integration   # Run integration tests with the test configuration (see below)
 make compose-dev                # Development shell
 make compose-logs               # View all logs
 make compose-logs-swtpm         # View SWTPM logs
@@ -255,9 +254,11 @@ make compose-ps                 # Show service status
 make compose-clean              # Remove containers, networks and volumes
 ```
 
-`make compose-test-integration` adds `docker-compose.test.yml`. Its
-`integration-test` service runs `make integration-test`, which needs Docker, and
-the test image has none. Use `make compose-integration` to run the tests.
+`make compose-test-integration` loads `docker-compose.test.yml` after
+`docker-compose.yml` and starts `integration-test` with the `swtpm` and `softhsm`
+services it depends on. `integration-test` runs
+`go test -v -tags=integration ./test/integration/...`, and Compose exits with its
+status, so the target fails when the tests fail.
 
 ### GitHub Actions Example
 
