@@ -1,6 +1,6 @@
 # Init Ceremony — User Guide
 
-> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-10-04
+> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Bootstrap a new server
 
@@ -48,8 +48,11 @@
 
    ```bash
    xkmsd init --config xkmsd.yaml --data-dir /var/lib/xkms \
-     --hostname kms.example.com --so-pin "$XKMS_SO_PIN" --admin-factor mtls
+     --so-pin "$XKMS_SO_PIN" --admin-factor mtls
    ```
+
+   Init takes no server name: `xkmsd run` issues the server's certificate for
+   `tls.server_cn` and `tls.extra_sans` from step 1.
 
 3. Keep `/var/lib/xkms/ca-bundle.pem` (the bundle init writes under
    `--data-dir`) on the server: it is the client-authentication root the
@@ -89,7 +92,8 @@
 
 ## Adding a security key
 
-Pass `--admin-factor fido2` (and `--passkey-pin-stdin` if the key has a PIN).
+`--admin-factor` accepts `mtls` and `fido2`. For a security key, pass
+`--admin-factor fido2` (and `--passkey-pin-stdin` if the key has a PIN).
 With several keys attached, select one with `--passkey-device`. A missing key
 fails before anything is changed, so retrying is safe.
 

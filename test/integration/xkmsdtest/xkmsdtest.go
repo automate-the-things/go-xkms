@@ -358,7 +358,7 @@ func (s *Server) wait(deadline time.Time) error {
 // credential into data. The PIN travels in the environment, never argv.
 func initialize(bin, config, data string, out io.Writer) error {
 	cmd := exec.Command(bin, "init", "--config", config, "--data-dir", data,
-		"--hostname", "localhost", "--admin-factor", "mtls")
+		"--admin-factor", "mtls")
 	cmd.Dir = filepath.Dir(config)
 	cmd.Env = append(os.Environ(), "XKMS_SO_PIN="+barrierPassphrase)
 	cmd.Stdout = out

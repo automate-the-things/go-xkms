@@ -38,7 +38,7 @@ mkdir -p ./.runtime/data/software ./.runtime/ca
 # daemon's TLS certificate for localhost, which serves the RP over HTTPS.
 SO_PIN="${XKMS_TEST_SO_PIN:-e2e-webauthn-browser-so-pin}"
 XKMS_SO_PIN="${SO_PIN}" "${XKMSD_BIN}" init --config "$(pwd)/config.yaml" \
-  --data-dir "$(pwd)/.runtime/storage" --hostname localhost --admin-factor mtls >&2
+  --data-dir "$(pwd)/.runtime/storage" --admin-factor mtls >&2
 
 echo "[run-server] launching ${XKMSD_BIN} on https://localhost:18443" >&2
 env -u XKMS_SO_PIN XKMS_CONFIG="$(pwd)/config.yaml" "${XKMSD_BIN}" &

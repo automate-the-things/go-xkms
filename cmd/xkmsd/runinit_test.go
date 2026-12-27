@@ -47,7 +47,6 @@ func runInitArgs(t *testing.T) []string {
 		"--config", "",
 		"--so-pin", "test-so-pin",
 		"--data-dir", t.TempDir(),
-		"--hostname", "xkmsd-init-test.example.com",
 	}
 }
 
@@ -85,7 +84,7 @@ func TestRunInit_FlagParseFailure(t *testing.T) {
 // fails validateInitFlags (here, a missing --so-pin) is also reported as
 // exit code 1, before anything is built.
 func TestRunInit_ValidationFailure(t *testing.T) {
-	if code := runInit([]string{"--hostname", "only-a-hostname"}); code != 1 {
+	if code := runInit([]string{"--config", ""}); code != 1 {
 		t.Fatalf("runInit(missing --so-pin) = %d, want 1", code)
 	}
 }
@@ -99,15 +98,54 @@ func TestRunInit_ConfigLoadFailure(t *testing.T) {
 	}
 }
 
-// TestRunInit_PreflightFailure exercises exitInit: a --admin-factor piv plan
-// fails preflightAdminFactors on a host with no PIV hardware configured (see
-// TestPreflightAdminFactors_RefusesAPlanItCannotEnroll in
-// init_ceremony_test.go), so runInit must route the failure through
-// exitInit(env, 1) -- releasing the (here absent) FIDO2 handler.
+// TestRunInit_PreflightFailure exercises exitInit: a fido2 plan that selects
+// an authenticator no host has fails before the bootstrap, so runInit must
+// route the failure through exitInit(env, 1) and leave the data directory as
+// it was.
 func TestRunInit_PreflightFailure(t *testing.T) {
-	args := append(runInitArgs(t), "--admin-factor", "piv")
+	dataDir := t.TempDir()
+	args := append(runInitArgs(t), "--data-dir", dataDir,
+		"--admin-factor", "fido2", "--passkey-device", "no-such-authenticator-3709")
 	if code := runInit(args); code != 1 {
-		t.Fatalf("runInit(--admin-factor piv, no PIV hardware) = %d, want 1", code)
+		t.Fatalf("runInit(--admin-factor fido2, no authenticator) = %d, want 1", code)
+	}
+	requireEmptyDir(t, dataDir)
+}
+
+// TestRunInit_RefusesPIV starts from the command's own flags and
+// configuration file: piv is refused with the accepted factors named, before
+// anything is written.
+func TestRunInit_RefusesPIV(t *testing.T) {
+	cfgPath := writeRunLifecycleConfig(t)
+	dataDir := t.TempDir()
+	var code int
+	var stderr string
+	captureStdout(t, func() {
+		stderr = captureStderr(t, func() {
+			code = runInit([]string{"--config", cfgPath, "--so-pin", "test-so-pin",
+				"--data-dir", dataDir, "--admin-factor", "piv"})
+		})
+	})
+	if code != 1 {
+		t.Fatalf("runInit(--admin-factor piv) = %d, want 1", code)
+	}
+	if !strings.Contains(stderr, ErrUnsupportedAdminFactor.Error()) || !strings.Contains(stderr, "accepted: fido2, mtls") {
+		t.Errorf("the refusal must name the accepted factors; got:\n%s", stderr)
+	}
+	requireEmptyDir(t, dataDir)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(cfgPath), "storage")); !os.IsNotExist(err) {
+		t.Errorf("the refused init touched the datastore: stat error %v", err)
+	}
+}
+
+func requireEmptyDir(t *testing.T, dir string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read %s: %v", dir, err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("a refused init wrote %v into the data directory", entries)
 	}
 }
 
@@ -158,8 +196,7 @@ func TestRunInit_BootstrapFailure(t *testing.T) {
 }
 
 // TestRunInit_LoadsConfigFile runs a full bootstrap from a configuration file
-// and checks the file's server host became the ceremony hostname when no
-// --hostname flag is given.
+// and checks init reports the file's server host as the server's name.
 func TestRunInit_LoadsConfigFile(t *testing.T) {
 	dir := t.TempDir()
 	content := "server:\n  host: \"init-config.example.com\"\n" +

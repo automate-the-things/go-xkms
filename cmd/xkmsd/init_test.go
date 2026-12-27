@@ -21,6 +21,8 @@ import (
 	"testing"
 	"testing/iotest"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	pkgfido2 "github.com/jeremyhahn/go-xkms/pkg/fido2"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -78,8 +80,6 @@ func TestParseInitFlags_AllFlags(t *testing.T) {
 		"--so-pin", "my-so-pin",
 		"--barrier-strategy", "tpm2",
 		"--data-dir", "/custom/data",
-		"--hostname", "xkms.example.com",
-		"--sans", "a.example.com,b.example.com",
 		"--admin-factor", "mtls,fido2",
 	})
 	if err != nil {
@@ -97,12 +97,6 @@ func TestParseInitFlags_AllFlags(t *testing.T) {
 	if flags.dataDir != "/custom/data" {
 		t.Errorf("expected data-dir /custom/data, got %q", flags.dataDir)
 	}
-	if flags.hostname != "xkms.example.com" {
-		t.Errorf("expected hostname xkms.example.com, got %q", flags.hostname)
-	}
-	if flags.sans != "a.example.com,b.example.com" {
-		t.Errorf("expected sans, got %q", flags.sans)
-	}
 	if len(flags.adminFactors) != 1 || flags.adminFactors[0] != "mtls,fido2" {
 		t.Errorf("expected admin-factor [mtls,fido2], got %v", flags.adminFactors)
 	}
@@ -115,6 +109,43 @@ func TestParseInitFlags_RefusesRemovedCeremonyFlags(t *testing.T) {
 	for _, flag := range []string{"--so", "--threshold", "--shares", "--user-pin", "--credential-strategy"} {
 		if _, err := parseInitFlags([]string{"--so-pin", "pin", flag, "x"}); err == nil {
 			t.Errorf("%s was accepted; the ceremony flags are go-qrdb's, not xkmsd init's", flag)
+		}
+	}
+}
+
+// TestParseInitFlags_RefusesRemovedNameFlags proves --hostname and --sans are
+// gone: init issues no server certificate, so a name given to it could reach
+// none. tls.server_cn and tls.extra_sans name the certificate.
+func TestParseInitFlags_RefusesRemovedNameFlags(t *testing.T) {
+	for _, name := range []string{"hostname", "sans"} {
+		_, err := parseInitFlags([]string{"--so-pin", "pin", "--" + name, "kms.example.com"})
+		if err == nil || !strings.Contains(err.Error(), "not defined: -"+name) {
+			t.Errorf("--%s: err = %v, want an undefined-flag error", name, err)
+		}
+	}
+}
+
+// TestParseInitAdminFactors proves the accepted factors are the ones init can
+// enroll, and that a refusal names only those.
+func TestParseInitAdminFactors(t *testing.T) {
+	plan, err := parseInitAdminFactors([]string{"fido2,mtls"})
+	if err != nil {
+		t.Fatalf("parseInitAdminFactors(fido2,mtls): %v", err)
+	}
+	if !plan.Includes(qrdbsdk.FactorMTLS) || !plan.Includes(qrdbsdk.FactorFIDO2) {
+		t.Errorf("plan = %v, want mtls and fido2", plan)
+	}
+
+	for _, requested := range []string{"piv", "mtls,piv", "PIV", "pkcs11", "carrier-pigeon"} {
+		plan, err := parseInitAdminFactors([]string{requested})
+		if plan != nil || !errors.Is(err, ErrUnsupportedAdminFactor) {
+			t.Errorf("%s: plan = %v, err = %v, want ErrUnsupportedAdminFactor", requested, plan, err)
+			continue
+		}
+		_, accepted, ok := strings.Cut(err.Error(), "accepted: ")
+		if !ok || strings.Contains(accepted, "piv") ||
+			!strings.Contains(accepted, "mtls") || !strings.Contains(accepted, "fido2") {
+			t.Errorf("%s: error %q must list mtls and fido2 as accepted, and not piv", requested, err)
 		}
 	}
 }
@@ -167,19 +198,25 @@ func TestResolveDataDir_DefaultValue(t *testing.T) {
 	}
 }
 
-func TestResolveHostname_FlagOverridesDefault(t *testing.T) {
-	flags := &initFlags{hostname: "custom.example.com"}
-	result := resolveHostname(flags, nil)
-	if result != "custom.example.com" {
-		t.Errorf("expected custom.example.com, got %q", result)
+func TestResolveHostname(t *testing.T) {
+	named := &config.Config{Server: config.ServerConfig{Host: "0.0.0.0"}}
+	named.TLS.ServerCN = "kms.example.com"
+	tests := []struct {
+		name string
+		cfg  *config.Config
+		want string
+	}{
+		{"no config", nil, "localhost"},
+		{"neither name configured", &config.Config{}, "localhost"},
+		{"server host", &config.Config{Server: config.ServerConfig{Host: "configured.example.com"}}, "configured.example.com"},
+		{"certificate name wins over the bind address", named, "kms.example.com"},
 	}
-}
-
-func TestResolveHostname_DefaultValue(t *testing.T) {
-	flags := &initFlags{}
-	result := resolveHostname(flags, nil)
-	if result != "localhost" {
-		t.Errorf("expected localhost, got %q", result)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := resolveHostname(tt.cfg); got != tt.want {
+				t.Errorf("resolveHostname = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -188,15 +225,6 @@ func TestResolveDataDir_ConfigUsedWhenFlagEmpty(t *testing.T) {
 	cfg := &config.Config{Datastore: config.DatastoreConfig{Path: "/etc/configured/data"}}
 	result := resolveDataDir(flags, cfg)
 	if result != "/etc/configured/data" {
-		t.Errorf("expected the config value when the flag is unset, got %q", result)
-	}
-}
-
-func TestResolveHostname_ConfigUsedWhenFlagEmpty(t *testing.T) {
-	flags := &initFlags{}
-	cfg := &config.Config{Server: config.ServerConfig{Host: "configured.example.com"}}
-	result := resolveHostname(flags, cfg)
-	if result != "configured.example.com" {
 		t.Errorf("expected the config value when the flag is unset, got %q", result)
 	}
 }
