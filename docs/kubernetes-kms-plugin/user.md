@@ -1,12 +1,12 @@
 # Kubernetes KMS plugin — User Guide
 
-> **Status: NORMATIVE** · Feature: `kubernetes-kms-plugin` · Repo: `go-xkms` · Last verified: 2026-12-17
+> **Status: NORMATIVE** · Feature: `kubernetes-kms-plugin` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 `xkms-kubernetes-kms` serves the Kubernetes KMS v2 interface on a Unix socket. The API server's data-key seed is encrypted and decrypted under a tenant key in go-xkms; the key never leaves go-xkms. It protects Secrets at rest in etcd only: a cluster administrator can still read a Secret through the API.
 
 ## Get the binary
 
-Each release ships `xkms-kubernetes-kms-<version>-linux-<arch>` with its `.sha256`. To build it from source:
+Each release ships `xkms-kubernetes-kms-<version>-linux-<arch>` with its `.sha256`, and a FIPS build with the suffix `-fips`. To build it from source:
 
 ```
 make build-kubernetes-kms
@@ -47,11 +47,22 @@ timeout: "10s"                          # one call of the API server; empty is 1
 xkms-kubernetes-kms -config /etc/xkms-kms/config.yaml
 ```
 
-The plugin refuses to start on a field it does not know, on a second YAML document in the file, on a `timeout` that is not above zero, and on an empty `backend` when the server has several.
+Every field but `backend`, `decrypt_keys` and `timeout` is required. The plugin refuses to start on a field it does not know, on a second YAML document in the file, on a `timeout` that is not above zero, and on an empty `backend` when go-xkms has more than one: name it then. It connects to go-xkms when it starts and exits with an error if it cannot.
 
 The socket is created with mode 0600, and the plugin needs read and write access to its directory. A socket already at the path is stale, and is removed, only when a connection to it is refused. If another process answers on it, or the connection fails in any other way, the plugin does not start and leaves the file.
 
 The plugin stops on SIGTERM or SIGINT, once the calls in flight have ended. It waits for them at most `timeout` and one second more, so give the process manager a stop limit longer than that.
+
+The account the client certificate signs in as needs these permissions:
+
+| Permission | Used for |
+|---|---|
+| `keys:health` | the connection check at start |
+| `keys:get` | reading a key's algorithm, for `Status` and before each opening |
+| `keys:list` | reading the encryption key's versions, for `Status` |
+| `keys:algorithms` | reading the algorithms the crypto policies allow, for `Status` |
+| `keys:encrypt`, `keys:decrypt` | sealing and opening, also for the check `Status` makes of a key version |
+| `backends:list` | only when `backend` is empty |
 
 The plugin reaches only its own tenant's keys: a key of another tenant answers as if it did not exist.
 

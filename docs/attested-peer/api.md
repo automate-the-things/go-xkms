@@ -1,6 +1,6 @@
 # Attested Peer — API
 
-> **Status: NORMATIVE** · Feature: `attested-peer` · Repo: `go-xkms` · Last verified: 2026-10-02
+> **Status: NORMATIVE** · Feature: `attested-peer` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## No transport surface of its own, deliberately
 
@@ -40,8 +40,14 @@ srv, err := server.New(cfg, server.WithAttestedCallerPolicy(peergate.GatePolicy{
 
 The mode in the configuration overrides the policy's. `peer_gate` other than
 `off` requires `datastore.mode: standalone`, since the gate sits on the
-embedded node (`pkg/config/config.go:1801-1806`), and a policy:
-`ErrAttestedCallerPolicyMissing` otherwise (`pkg/server/peer_gate.go:54`).
+embedded node (`pkg/config/config.go:1908-1913`), and a policy:
+`ErrAttestedCallerPolicyMissing` otherwise (`pkg/server/peer_gate.go:58`).
+
+With `DeviceIdentity` set, the peer's certificate must chain to an
+`idevid-issuer` root of the trust-root store. Import the device CA there with
+that purpose; an empty store refuses every peer. `DeviceIdentity.Anchors` may
+stay nil. When it is set, the certificate must chain to that pool as well. The
+same holds for a module host.
 
 **A host composing the xkms module** (go-quicbaas):
 
@@ -82,10 +88,10 @@ a host that assembles a gate of its own.
 | Challenge | `POST /api/v1/peer-attestation/challenge` | `PeerAttestationChallenge` | `peer.attestation.challenge` | `peer_attestation:challenge` |
 | Submit | `POST /api/v1/peer-attestation/evidence` | `SubmitPeerAttestation` | `peer.attestation.submit` | `peer_attestation:submit` |
 
-Routes: `pkg/api/rest/routes.go:414-415`, `pkg/api/grpc/proto/xkmsv1/xkms.proto:777`
-and `:783`, `pkg/api/mcp/server.go:456-457`. Both permissions are self-scoped;
+Routes: `pkg/api/rest/routes.go:566-567`, `pkg/api/grpc/proto/xkmsv1/xkms.proto:1086`
+and `:1092`, `pkg/api/mcp/server.go:585-586`. Both permissions are self-scoped;
 the built-in User and Operator roles hold them
-(`pkg/apimodule/module_grants.go:94`, `:121`), Admin and Owner hold every
+(`pkg/apimodule/module_grants.go:123`, `:168`), Admin and Owner hold every
 module permission, SO and Auditor neither. The gate never gates them
 (`ExemptPermissions`, `pkg/attestation/peergate/gate.go:63`), since they are
 how a peer becomes attested.
@@ -109,7 +115,7 @@ challenge on the node that issued it; the evidence itself is shared through
 the datastore.
 
 Errors, classified once for all three transports
-(`pkg/api/apierrors/tables.go:240-261`):
+(`pkg/api/apierrors/tables.go:305-327`):
 
 | Error | Class | REST | gRPC |
 |---|---|---|---|

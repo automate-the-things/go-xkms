@@ -1,6 +1,6 @@
 # Key Escrow — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `escrow` · Repo: `go-xkms` · Last verified: 2026-09-15
+> **Status: NORMATIVE** · Feature: `escrow` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/escrow`
 
@@ -128,15 +128,27 @@ Two agents of the same `type` must each set a distinct `name`:
 collision fails closed with `ErrAgentAlreadyRegistered` rather than silently
 dropping the second agent.
 
+`timeout` is the limit of one request to an agent; the default is 30 seconds
+for both types. `authentication` is parsed but neither agent reads it. The
+`kmip` agent accepts an endpoint with `kmip://`, `kmips://` or no scheme. Both
+agents load their certificate files when they are constructed and connect on
+first use.
+
+The `xkms` agent sends `POST`, `GET` and `DELETE` requests below
+`/api/v1/escrow/keys` on its endpoint. xkmsd does not serve these routes yet.
+
 ## Invariants
 
 - **No agent ever receives plaintext key material.** `EscrowRequest.WrappedKey`
   and `RecoverResponse.WrappedKey` are always already wrapped (AES-KW or
   RSA-OAEP); wrapping and unwrapping are the caller's responsibility.
 - **`EscrowKeyAll` and `RevokeEscrowAll` are belt-and-suspenders**: they
-  succeed if at least one agent succeeds, and collect the rest into a joined
-  error. A partial failure is visible via `errors.Is` against the per-agent
-  wrapped errors, not swallowed.
+  succeed if at least one agent succeeds. When every agent fails, the returned
+  error joins the per-agent errors, which `errors.Is` finds. `EscrowKeyAll`
+  returns one receipt per agent that accepted the key: compare their number
+  with the number of configured agents to see a partial failure.
+- **`ListAll` aggregates**: it returns the records of the agents that answered,
+  and an error only when an agent failed and no agent returned a record.
 - **`RecoverKeyAny` is failover**: first success wins, order is
   registration-map order (unordered) — callers needing a specific agent use
   `Registry.Get` plus the agent's own methods directly, in-process, not
@@ -176,5 +188,5 @@ Typed sentinels in `pkg/escrow/errors.go`: `ErrAgentNotConfigured`,
   `ErrNotConfigured` (no registry set) and `ErrNilRequest` (nil request)
   guards for every method that takes one.
 
-Run: `GOTOOLCHAIN=go1.27.4 GOWORK=off go test ./pkg/escrow/... ./pkg/config/... -run Escrow` and
-`GOTOOLCHAIN=go1.27.4 GOWORK=off go test ./pkg/xkms/... -run 'Escrow|RecoverKey' -tags "codec_cbor codec_json codec_msgpack tpm_simulator"`.
+Run: `GOWORK=off go test ./pkg/escrow/... ./pkg/config/... -run Escrow` and
+`GOWORK=off go test ./pkg/xkms/... -run 'Escrow|RecoverKey' -tags "codec_cbor codec_json codec_msgpack tpm_simulator"`.

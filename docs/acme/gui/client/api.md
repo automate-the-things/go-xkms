@@ -1,14 +1,14 @@
 # Client Embedded API
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed reference for the client router in `pkg/acme/gui/client/api/router.go`.
 
 `clientapi.NewRouter(wf workflow.Workflow, service *svc.Service, logger, opts...)`
-(`pkg/acme/gui/client/api/router.go:42`) serves these routes under `/api/v1`,
+(`pkg/acme/gui/client/api/router.go:43`) serves these routes under `/api/v1`,
 behind the `pkg/acme/gui/guard` middleware. The desktop app mounts the router
 in the Wails asset server: it runs in-process and same-origin, and no port is
 bound. `trusted-acme-client serve` serves the same router over TCP/TLS, with a
-nil workflow (`cmd/acme-client/serve.go:96`).
+nil workflow (`cmd/acme-client/serve.go:99`). The desktop app passes a nil workflow too.
 
 ## Endpoints (`router.go:52-72`)
 
@@ -20,7 +20,7 @@ nil workflow (`cmd/acme-client/serve.go:96`).
 | POST | `/accounts` | Add an account |
 | GET | `/accounts/{name}` | Get an account |
 | DELETE | `/accounts/{name}` | Remove an account |
-| POST | `/account/register` | Register through the workflow |
+| POST | `/account/register` | Register through the workflow; 400 in both shipped hosts, which have none |
 
 **Add account request** (`addAccountRequest`, `acme_handlers.go:84`):
 ```json
@@ -36,7 +36,10 @@ nil workflow (`cmd/acme-client/serve.go:96`).
   "request_server_bundle": false
 }
 ```
-`name`, `email` and `directory` are the core fields; the rest are optional.
+`name`, `email` and `directory` are required (400 without them); the rest are
+optional. A created account answers 201. A name that is already configured
+answers 409. The account is added to the running process only: it is not
+written to the config file.
 
 **Register request / response** (`acme_handlers.go:28`, `:33`):
 ```json
@@ -49,7 +52,7 @@ nil workflow (`cmd/acme-client/serve.go:96`).
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/certificates` | List certificate specs (optional `?account=` filter) |
-| GET | `/certificates/{name}` | Get managed certificate info |
+| GET | `/certificates/{name}` | Get managed certificate info, or the configured spec when no certificate is managed yet |
 | POST | `/certificates/{name}/deploy` | Deploy a managed certificate |
 | POST | `/certificate/request` | Request a certificate by spec name |
 | POST | `/certificate/renew` | Renew a certificate by spec name |
@@ -57,8 +60,12 @@ nil workflow (`cmd/acme-client/serve.go:96`).
 
 Request and renew take `{ "name": "<spec>" }` (`acme_handlers.go:179`) and
 return `{ subject, notBefore, notAfter }`. Revoke takes
-`{ "name" | "certFile" | "certificate", "reason": <int> }`
-(`acme_handlers.go:238`).
+`{ "name", "reason": <int> }` (`acme_handlers.go:238`). The request type also
+has `certificate`, used only with a workflow, and `certFile`, which nothing
+reads.
+
+The list routes return a map by name: `{ "accounts": { } }` and
+`{ "certificates": { } }`.
 
 ### Device (TPM)
 
@@ -67,18 +74,18 @@ return `{ subject, notBefore, notAfter }`. Revoke takes
 | POST | `/device/enroll` | Enroll the named device |
 | POST | `/device/attest` | Attest the named device |
 
-Both take `{ "name": "<device>" }` (`device_handlers.go:22`) and reject a
+Both take `{ "name": "<device>" }` (`device_handlers.go:23`) and reject a
 missing `name` with 400.
 - Enroll returns `{ name, iakSubject, idevidSubject, idevidNotBefore, idevidNotAfter, issuingChainCount }`.
 - Attest returns `{ name, subject, notBefore, notAfter }`.
 
 There are no `/config` or `/renewal/*` routes.
 
-## Response envelope (`handlers.go:47-50`)
+## Response envelope (`handlers.go:48-51`)
 
 ```json
 { "data": { } }
-{ "error": "certificate not found" }
+{ "error": "gui/client/api: show certificate failed: ..." }
 ```
 
 `data` and `error` are omitted when empty. There is no `success` field, and

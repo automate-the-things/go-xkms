@@ -7,17 +7,33 @@ This directory contains comprehensive integration tests for the TPM 2.0 backend,
 ### Core Integration Tests
 
 - **`tpm2_integration_test.go`** - Main TPM2 integration tests
-  - Key generation (RSA-2048/3072/4096, ECDSA P-256/384/521)
-  - Key retrieval and deletion
-  - Signing and verification
-  - Encryption and decryption
-  - Certificate operations
-  - Backend capabilities
+  - Connection, capabilities and random numbers
+  - Primary keys (RSA-2048, ECDSA P-256 and P-384) and key hierarchy
+  - Seal and unseal
+  - Signing and verification (RSA, ECDSA)
+  - NV RAM, PCR, hash, session and time operations
+  - Concurrent operations
 
 - **`tpm2_cert_integration_test.go`** - Certificate storage tests
   - Hardware-backed certificate storage (TPM NV RAM)
-  - Hybrid storage with filesystem fallback
-  - Certificate capacity management
+  - Certificate chains, size limits and capacity
+  - Error handling and certificate lifecycle
+
+- **`tpm2_wrapper_test.go`**, **`crypto_ops_test.go`** - Hash, key creation, signing, RSA encryption and quotes through `pkg/tpm2`
+- **`capabilities_test.go`**, **`random_capabilities_test.go`** - TPM properties, curves and random source
+- **`nv_test.go`** - NV index definition, reads and writes
+- **`policy_session_test.go`**, **`session_password_test.go`** - Policy, nonce, HMAC and key sessions
+- **`eventlog_pcr_test.go`** - Event log parsing and PCR calculation
+- **`simulator_stall_test.go`** - A stalled simulator does not block a test forever
+- **`tpm2_test.go`** - Simulator connection and environment variables
+
+### Attestation and Device Identity Tests
+
+- **`attestation_quote_test.go`**, **`attestation_extended_test.go`**, **`quote_extended_test.go`** - Quotes and credential activation
+- **`create_idevid_test.go`**, **`idevid_csr_test.go`**, **`idevid_extended_test.go`** - IDevID keys and TCG CSRs
+- **`peergate_qrdb_node_test.go`** - Attested-caller gate with a go-qrdb node
+- **`idevid/`** - IDevID tests with their own build tag (`idevid`)
+- **`tpm_operations/`** - TPM operation tests with their own build tag (`tpmops`)
 
 ### Session Encryption Tests
 
@@ -34,6 +50,8 @@ This directory contains comprehensive integration tests for the TPM 2.0 backend,
 
 - **`capture_helper.go`** - Test setup utilities
   - TPM test environment provisioning
+
+- **`capture_helper_test.go`** - `setupTPM2WithCapture`
   - Capture transport injection
 
 ## Test Execution
@@ -50,15 +68,27 @@ make integration-test-tpm2
 make test-tpm2-encryption
 ```
 
+This runs `run_capture_tests.sh`, which selects `TestTPMSessionEncryption`. The other
+two capture tests run with `make integration-test-tpm2`.
+
+### Run the Attested-Caller Gate Tests Only
+
+```bash
+make integration-test-peergate
+```
+
 ### Run Locally (with TPM simulator)
 
 ```bash
 # Start TPM simulator separately
-docker-compose up -d tpm-simulator
+docker compose -f test/integration/tpm2/docker-compose.yml up -d tpm-simulator
+
+# Show the host port (compose publishes a random one)
+docker compose -f test/integration/tpm2/docker-compose.yml port tpm-simulator 2421
 
 # Set environment
 export TPM2_SIMULATOR_HOST=localhost
-export TPM2_SIMULATOR_PORT=2321
+export TPM2_SIMULATOR_PORT=<published port>
 
 # Run tests
 make test-tpm2-encryption-local
@@ -66,22 +96,25 @@ make test-tpm2-encryption-local
 
 ### Manual Test Execution
 
+The `test` service needs the external Go cache volume `go-xkms-gocache-latest`
+(`docker volume create go-xkms-gocache-latest`) and the file that `make stage-gomodauth` writes. The make targets above prepare what they need.
+
 ```bash
 # Start simulator
 cd test/integration/tpm2
-docker-compose up -d tpm-simulator
+docker compose up -d tpm-simulator
 
 # Wait for simulator
 sleep 3
 
 # Run all tests
-docker-compose run --rm test
+docker compose run --rm test
 
 # Run encryption tests only
-docker-compose run --rm test sh /app/test/integration/tpm2/run_capture_tests.sh
+docker compose run --rm test sh /app/test/integration/tpm2/run_capture_tests.sh
 
 # Cleanup
-docker-compose down -v
+docker compose down -v
 ```
 
 ## Test Environment
@@ -89,8 +122,9 @@ docker-compose down -v
 ### Docker Compose Services
 
 - **`tpm-simulator`** - SWTPM TCP-based TPM 2.0 simulator
-  - Port: 2321 (TPM commands)
-  - Port: 2322 (Control channel)
+  - Port: 2421 (TPM commands)
+  - Port: 2422 (Control channel)
+  - Both are published on random host ports
   - State: Ephemeral (fresh state per test run)
 
 - **`test`** - Test runner container
@@ -100,15 +134,19 @@ docker-compose down -v
 
 ### Environment Variables
 
-- `TPM2_SIMULATOR_HOST` - TPM simulator hostname (default: uses embedded simulator)
-- `TPM2_SIMULATOR_PORT` - TPM simulator port (default: 2321)
-- `TPM_DEVICE` - Hardware TPM device path (default: /dev/tpmrm0)
+- `TPM2_SIMULATOR_HOST` - TPM simulator hostname (default: `tpm-simulator`)
+- `TPM2_SIMULATOR_PORT` - TPM simulator port (default: 2421)
+- `TPM_DEVICE` - Hardware TPM device path (default: /dev/tpmrm0), read by `tpm2_cert_integration_test.go` only
+
+Without the simulator variables, `tpm2_cert_integration_test.go` uses the embedded
+simulator, then the hardware device.
 
 ## Test Configuration
 
 ### TPM Config
 
-Tests use the following TPM configuration:
+The TPM2 backend (`pkg/backend/tpm2`) reaches the simulator with this configuration. The
+tests here mostly build a `Config` of `pkg/tpm2` instead; see `capture_helper_test.go`.
 
 ```go
 &tpm2.Config{
@@ -116,7 +154,7 @@ Tests use the following TPM configuration:
     SRKHandle:     0x81000001,
     UseSimulator:  true,
     SimulatorHost: "tpm-simulator",
-    SimulatorPort: 2321,
+    SimulatorPort: 2421,
 }
 ```
 
@@ -127,12 +165,12 @@ Session encryption is always on; there is no configuration switch for it.
 Common test key attributes:
 
 ```go
-&backend.KeyAttributes{
+&types.KeyAttributes{
     CN:           "test-key-name",
-    KeyType:      backend.KEY_TYPE_TLS,
-    StoreType:    backend.STORE_TPM2,
-    KeyAlgorithm: backend.ALG_RSA,
-    RSAAttributes: &backend.RSAAttributes{
+    KeyType:      types.KeyTypeTLS,
+    StoreType:    types.StoreTPM2,
+    KeyAlgorithm: x509.RSA,
+    RSAAttributes: &types.RSAAttributes{
         KeySize: 2048,
     },
 }
@@ -182,17 +220,7 @@ TPM Traffic Analysis:
 ### View TPM Simulator Logs
 
 ```bash
-docker-compose logs -f tpm-simulator
-```
-
-### Enable TPM Debug Output
-
-Set in TPM config:
-
-```go
-&tpm2.Config{
-    Debug: true,
-}
+docker compose logs -f tpm-simulator
 ```
 
 ### Capture Packets to File
@@ -212,7 +240,7 @@ for _, pkt := range packets {
 
 ```bash
 # In test container
-tcpdump -i any -w /tmp/tpm2.pcap port 2321
+tcpdump -i any -w /tmp/tpm2.pcap port 2421
 ```
 
 ## Troubleshooting
@@ -230,8 +258,8 @@ tcpdump -i any -w /tmp/tpm2.pcap port 2321
 **Symptom**: Cannot connect to TPM simulator
 
 **Solutions**:
-1. Check simulator is running: `docker-compose ps`
-2. Verify port forwarding: `docker-compose port tpm-simulator 2321`
+1. Check simulator is running: `docker compose ps`
+2. Verify port forwarding: `docker compose port tpm-simulator 2421`
 3. Wait longer for simulator startup (increase sleep time)
 
 ### Tests Hang
@@ -245,7 +273,7 @@ tcpdump -i any -w /tmp/tpm2.pcap port 2321
 
 **Solution**:
 - Check simulator logs
-- Kill and restart: `docker-compose down -v && docker-compose up -d`
+- Kill and restart: `docker compose down -v && docker compose up -d tpm-simulator`
 
 ### False Test Failures
 
@@ -278,22 +306,16 @@ jobs:
 
       - name: Run TPM2 Encryption Tests
         run: make test-tpm2-encryption
-
-      - name: Upload Test Results
-        if: always()
-        uses: actions/upload-artifact@v3
-        with:
-          name: tpm2-test-results
-          path: build/coverage/
 ```
 
 ## Test Requirements
 
 ### Build Tags
 
-Tests require both tags:
-- `integration` - Integration test marker
-- `tpm2` - TPM2 backend enabled
+- `integration` - Needed by every test here
+- `tpm2` - Also needed by `simulator_stall_test.go`
+- `idevid` - Also needed by the tests in `idevid/`
+- `tpmops` - Also needed by the tests in `tpm_operations/`
 
 ### Dependencies
 
@@ -311,7 +333,7 @@ Go dependencies (see go.mod):
 
 When adding new TPM2 tests:
 
-1. **Use build tags**: `//go:build integration && tpm2`
+1. **Use build tags**: `//go:build integration`
 2. **Follow naming**: `TestTPM*` for main tests
 3. **Use helpers**: `setupTPM2WithCapture()` for encryption tests
 4. **Clean up**: Always use `defer cleanup()` or `t.Cleanup()`
@@ -321,7 +343,7 @@ When adding new TPM2 tests:
 ### Test Template
 
 ```go
-//go:build integration && tpm2
+//go:build integration
 
 package integration
 
@@ -332,14 +354,15 @@ import (
 
 func TestTPMNewFeature(t *testing.T) {
     // Setup
-    ks, capture, cleanup := setupTPM2WithCapture(t, true)
+    tpmInstance, capture, cleanup := setupTPM2WithCapture(t)
     defer cleanup()
 
     // Test logic
-    // ...
+    _, err := tpmInstance.RandomBytes(32)
 
     // Assertions
     require.NoError(t, err)
+    require.NotEmpty(t, capture.GetPackets())
 }
 ```
 
@@ -356,4 +379,4 @@ See [LICENSE](../../../LICENSE) file for project licensing.
 ---
 
 **Maintained by**: go-xkms project
-**Last Updated**: 2025-11-09
+**Last Updated**: 2026-12-27

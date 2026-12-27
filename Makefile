@@ -1371,39 +1371,48 @@ coverage-extras:
 ## the BACKEND_STUB_SHARDS profiles of test-backend-stubs) into $(COVERAGE_FILE) and fail when total coverage is below COVERAGE_THRESHOLD. It fails first unless every shard saw the same
 ## package list, each package ran in exactly one shard, and their union is
 ## that list, so no package drops out of the total.
+# The recipe reads the two counts and the stub switch from its environment, never
+# as recipe text: a quote in a value would end the shell's quotes before the
+# check has looked at it.
+coverage-total: export COVERAGE_SHARDS := $(COVERAGE_SHARDS)
+coverage-total: export BACKEND_STUB_SHARDS := $(BACKEND_STUB_SHARDS)
+coverage-total: export COVERAGE_STUB_PROFILE := $(COVERAGE_STUB_PROFILE)
 coverage-total:
+	@positive() { case "$$2" in ''|0*|*[!0-9]*) printf '%s\n' "$(RED)✗ $$1='$$2' is not a positive number$(RESET)"; exit 1;; esac; }; \
+	positive COVERAGE_SHARDS "$$COVERAGE_SHARDS"; \
+	if [ "$$COVERAGE_STUB_PROFILE" = given ]; then positive BACKEND_STUB_SHARDS "$$BACKEND_STUB_SHARDS"; fi
 	@set -e; d=$(COVERAGE_SHARD_DIR); \
-	for i in $$(seq 1 $(COVERAGE_SHARDS)); do \
+	for i in $$(seq 1 "$$COVERAGE_SHARDS"); do \
 		for f in all-$$i.pkgs shard-$$i.pkgs shard-$$i.out; do \
 			[ -s "$$d/$$f" ] || { echo "$(RED)✗ $$d/$$f is missing or empty$(RESET)"; exit 1; }; \
 		done; \
 		cmp -s "$$d/all-1.pkgs" "$$d/all-$$i.pkgs" || { echo "$(RED)✗ shard $$i saw a different package list from shard 1$(RESET)"; exit 1; }; \
 	done; \
-	extra=$$(ls "$$d" | grep -E '^shard-[0-9]+\.out$$' | sed -E 's/^shard-([0-9]+)\.out$$/\1/' | awk -v n=$(COVERAGE_SHARDS) '$$1 + 0 > n' | head -1); \
-	[ -z "$$extra" ] || { echo "$(RED)✗ shard $$extra is beyond COVERAGE_SHARDS=$(COVERAGE_SHARDS)$(RESET)"; exit 1; }; \
+	extra=$$(ls "$$d" | grep -E '^shard-[0-9]+\.out$$' | sed -E 's/^shard-([0-9]+)\.out$$/\1/' | awk -v n="$$COVERAGE_SHARDS" '$$1 + 0 > n' | head -1); \
+	[ -z "$$extra" ] || { echo "$(RED)✗ shard $$extra is beyond COVERAGE_SHARDS=$$COVERAGE_SHARDS$(RESET)"; exit 1; }; \
 	LC_ALL=C sort "$$d/all-1.pkgs" > "$$d/want.pkgs"; \
-	for i in $$(seq 1 $(COVERAGE_SHARDS)); do cat "$$d/shard-$$i.pkgs"; done | LC_ALL=C sort > "$$d/got.pkgs"; \
+	for i in $$(seq 1 "$$COVERAGE_SHARDS"); do cat "$$d/shard-$$i.pkgs"; done | LC_ALL=C sort > "$$d/got.pkgs"; \
 	if ! diff "$$d/want.pkgs" "$$d/got.pkgs"; then \
 		echo "$(RED)✗ the shards' packages are not test-go's package list, each exactly once (< missing, > extra or duplicated)$(RESET)"; exit 1; \
 	fi; \
-	echo "$(GREEN)✓ $$(wc -l < "$$d/want.pkgs") packages, each in exactly one of $(COVERAGE_SHARDS) shards$(RESET)"; \
+	echo "$(GREEN)✓ $$(wc -l < "$$d/want.pkgs") packages, each in exactly one of $$COVERAGE_SHARDS shards$(RESET)"; \
 	mkdir -p $(COVERAGE_DIR); \
 	echo "mode: atomic" > $(COVERAGE_FILE); \
-	for i in $$(seq 1 $(COVERAGE_SHARDS)); do \
+	for i in $$(seq 1 "$$COVERAGE_SHARDS"); do \
 		head -1 "$$d/shard-$$i.out" | grep -qx 'mode: atomic' || { echo "$(RED)✗ shard $$i's profile is not mode: atomic$(RESET)"; exit 1; }; \
 		tail -n +2 "$$d/shard-$$i.out" >> $(COVERAGE_FILE); \
 	done; \
-	if [ "$(COVERAGE_STUB_PROFILE)" = given ]; then \
-		for i in $$(seq 1 $(BACKEND_STUB_SHARDS)); do \
+	if [ "$$COVERAGE_STUB_PROFILE" = given ]; then \
+		for i in $$(seq 1 "$$BACKEND_STUB_SHARDS"); do \
 			f=$(call backend_stub_profile,$$i); \
 			if [ ! -s "$$f" ] || [ "$$(head -1 "$$f")" != "mode: atomic" ]; then \
-				echo "$(RED)✗ $$f is missing, empty or not mode: atomic (COVERAGE_STUB_PROFILE=given): run make test-backend-stubs BACKEND_STUB_SHARD=$$i BACKEND_STUB_SHARDS=$(BACKEND_STUB_SHARDS) (#3475)$(RESET)"; exit 1; \
+				echo "$(RED)✗ $$f is missing, empty or not mode: atomic (COVERAGE_STUB_PROFILE=given): run make test-backend-stubs BACKEND_STUB_SHARD=$$i BACKEND_STUB_SHARDS=$$BACKEND_STUB_SHARDS (#3475)$(RESET)"; exit 1; \
 			fi; \
 			tail -n +2 "$$f" >> $(COVERAGE_FILE); \
 			echo "$(GREEN)✓ merged $$f, the backend stub builds' coverage$(RESET)"; \
 		done; \
-		extra=$$(ls $(COVERAGE_DIR) | sed -nE 's/^backend-stubs-([0-9]+)\.out$$/\1/p' | awk -v n=$(BACKEND_STUB_SHARDS) '$$1 + 0 > n' | head -1); \
-		[ -z "$$extra" ] || { echo "$(RED)✗ backend stub shard $$extra is beyond BACKEND_STUB_SHARDS=$(BACKEND_STUB_SHARDS)$(RESET)"; exit 1; }; \
+		extra=$$(ls $(COVERAGE_DIR) | sed -nE 's/^backend-stubs-([0-9]+)\.out$$/\1/p' | awk -v n="$$BACKEND_STUB_SHARDS" '$$1 + 0 > n' | head -1); \
+		[ -z "$$extra" ] || { echo "$(RED)✗ backend stub shard $$extra is beyond BACKEND_STUB_SHARDS=$$BACKEND_STUB_SHARDS$(RESET)"; exit 1; }; \
 	fi
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/ {print $$3}' | tr -d %); \
 	echo "Total coverage: $${total}%"; \
@@ -2133,7 +2142,7 @@ coverage-xkmsctl:
 # unix, rest, grpc and quic packages included, with the tags and against the
 # compose stack integration-test-api-unix, -rest, -grpc and -quic use, so the
 # run takes none of integration-test-api-all, which stays a target of its own.
-integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-virtual-tpm-appraisal integration-test-kubernetes
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-virtual-tpm-appraisal integration-test-vtpm-instances integration-test-kubernetes
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
 
 # The suites of one integration-test run start the images integration-images
@@ -2163,7 +2172,7 @@ integration-test-shard-4: clean-test-containers integration-images-pull integrat
 integration-test-shard-5: clean-test-containers integration-images-pull integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
 integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sshagent
 integration-test-shard-7: clean-test-containers integration-images-pull integration-test-challenges
-integration-test-shard-8: clean-test-containers integration-images-pull integration-test-awskms integration-test-frost integration-test-initceremony
+integration-test-shard-8: clean-test-containers integration-images-pull integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances
 integration-test-shard-9: clean-test-containers integration-images-pull integration-test-cli
 integration-test-shard-10: clean-test-containers integration-images-pull integration-test-kubernetes
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
@@ -3547,6 +3556,7 @@ IT_IMAGES.integration-test-quantum := go-xkms-integration-suite
 IT_IMAGES.integration-test-webauthn := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-fido2 := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-virtual-tpm-appraisal := go-xkms-integration-suite
+IT_IMAGES.integration-test-vtpm-instances := $(IT_IMAGES_DEVCONTAINER)
 
 # The images integration-images-pull takes: those of the integration-test-*
 # goals of this make (the CI group's suites). A goal with no IT_IMAGES.<goal>
@@ -3844,6 +3854,27 @@ integration-test-kms-key-state:
 ## integration-test-luks-key-release: Run the LUKS key-release suite: format, unlock, rotate and refusal of a volume whose keyslot credential attested-key-release releases (runs in devcontainer)
 integration-test-luks-key-release:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/luks-key-release/... -timeout 10m,integration-test-luks-key-release)
+
+# A named vTPM instance runs as its own user, which only root can switch to, so
+# this suite runs as root. The normal user compiles the test binary and root runs
+# only that binary: a go command run as root would leave files in the shared Go
+# caches and the checkout that later runs of the normal user cannot write.
+VTPM_INSTANCES_TEST_BIN := $(BIN_DIR)/vtpm-instances.test
+
+.PHONY: integration-test-vtpm-instances-build
+## integration-test-vtpm-instances-build: Compile the named vTPM instance suite as the normal user (runs in devcontainer)
+integration-test-vtpm-instances-build:
+	$(call run_in_devcontainer,mkdir -p $(BIN_DIR) && $(GO) test -c -tags='$(call go_tags,integration $(BUILD_TAGS))' -o $(VTPM_INSTANCES_TEST_BIN) ./test/integration/vtpm-instances,integration-test-vtpm-instances-build)
+
+# The run_in_devcontainer step of integration-test-vtpm-instances: the build in
+# the devcontainer as its normal user, then root for the command.
+vtpm_instances_root = $(MAKE) --no-print-directory integration-test-vtpm-instances-build || exit 1; exec_user=0:0
+
+.PHONY: integration-test-vtpm-instances
+## integration-test-vtpm-instances: Run the named vTPM instance suite as root: encrypted state, QEMU control mode, refusal on another host boot and of a swapped older state; a skipped test fails it (runs in devcontainer)
+integration-test-vtpm-instances:
+	@echo "$(CYAN)$(BOLD)→ Running named vTPM instance integration tests as root...$(RESET)"
+	$(call run_in_devcontainer,bash scripts/run-root-suite.sh integration-test-vtpm-instances $(VTPM_INSTANCES_TEST_BIN),integration-test-vtpm-instances,$(vtpm_instances_root))
 
 .PHONY: integration-test-virtual-tpm-appraisal
 ## integration-test-virtual-tpm-appraisal: Run the vTPM layer appraisal suite: recorded host and VM evidence affirms, another host's or a missing binding quote is refused (runs directly; in the suite image when SUITE_BUILD is empty)
