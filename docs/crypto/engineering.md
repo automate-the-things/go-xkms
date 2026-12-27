@@ -284,11 +284,13 @@ loosen the policy inside the validated module's boundary
 file can widen the approved-algorithm set.
 
 Refusing governs whether a weak digest is **performed**, never whether it is
-**advertised**. The PKCS#11 module still lists its SHA-1 mechanisms (`CKM_SHA_1`,
-`CKM_SHA1_RSA_PKCS`, `CKM_ECDSA_SHA1`; it registers no MD5 mechanism) in
-`C_GetMechanismList` when the policy refuses them, exactly as it does under
-FIPS mode — a caller is told the mechanism is unavailable rather than told it
-does not exist.
+**advertised**. The PKCS#11 module lists its SHA-1 mechanisms (`CKM_SHA_1`,
+`CKM_SHA1_RSA_PKCS`, `CKM_ECDSA_SHA1`) in `C_GetMechanismList`; it registers no
+MD5 and no RIPEMD mechanism. The module runs in its own process and does not
+read `crypto.allow_weak_hashes`. Unless `XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING`
+is set to `true`, `1`, `yes` or `on`, the two SHA-1 signature mechanisms lose
+`CKF_SIGN` and keep verification (`pkg/pkcs11/module/mechanism.go:2386`,
+`:2402`). In FIPS mode those two are not listed at all; `CKM_SHA_1` stays.
 
 ### API
 
