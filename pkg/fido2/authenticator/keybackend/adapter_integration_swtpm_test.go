@@ -31,8 +31,10 @@ package keybackend
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -91,7 +93,7 @@ var (
 // provisioning failed. A cleanup that fails turns a passing run red.
 func TestMain(m *testing.M) {
 	code := m.Run()
-	if err := releaseSwtpm(); err != nil {
+	if err := releaseSwtpm(swtpmTPM, swtpmKeyDir); err != nil {
 		fmt.Fprintf(os.Stderr, "swtpm cleanup: %v\n", err)
 		if code == 0 {
 			code = 1
@@ -100,17 +102,55 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// releaseSwtpm closes the shared TPM if it is open, then removes the key
-// directory.
-func releaseSwtpm() error {
+// releaseSwtpm closes tpm if it is open, then removes keyDir if it was made.
+func releaseSwtpm(tpm io.Closer, keyDir string) error {
 	var closeErr, removeErr error
-	if swtpmTPM != nil {
-		closeErr = swtpmTPM.Close()
+	if tpm != nil {
+		closeErr = tpm.Close()
 	}
-	if swtpmKeyDir != "" {
-		removeErr = os.RemoveAll(swtpmKeyDir)
+	if keyDir != "" {
+		removeErr = os.RemoveAll(keyDir)
 	}
 	return errors.Join(closeErr, removeErr)
+}
+
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
+// TestReleaseSwtpm holds that the key directory is removed after the TPM is
+// closed, also when the close fails or provisioning stopped before the open.
+func TestReleaseSwtpm(t *testing.T) {
+	keyDir := func() string {
+		dir := filepath.Join(t.TempDir(), "keys")
+		if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	gone := func(dir string) bool {
+		_, err := os.Stat(dir)
+		return errors.Is(err, os.ErrNotExist)
+	}
+
+	dir, closeErr := keyDir(), errors.New("close failed")
+	err := releaseSwtpm(closerFunc(func() error {
+		if gone(dir) {
+			t.Error("the key directory was removed before the TPM was closed")
+		}
+		return closeErr
+	}), dir)
+	if !errors.Is(err, closeErr) || !gone(dir) {
+		t.Errorf("failed close: error %v, directory gone %v", err, gone(dir))
+	}
+
+	dir = keyDir()
+	if err := releaseSwtpm(nil, dir); err != nil || !gone(dir) {
+		t.Errorf("no open TPM: error %v, directory gone %v", err, gone(dir))
+	}
+	if err := releaseSwtpm(nil, ""); err != nil {
+		t.Errorf("nothing provisioned: %v", err)
+	}
 }
 
 // provisionSwtpmOnce opens the swtpm via its unix-socket device, provisions it

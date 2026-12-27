@@ -1905,7 +1905,7 @@ KEYBACKEND_SWTPM_TIMEOUT ?= 10m
 ## test-keybackend-swtpm: Run the FIDO2 key-backend tests (pkg/fido2/authenticator/keybackend) against swtpm
 test-keybackend-swtpm:
 	@echo "$(CYAN)→ Testing the FIDO2 key backend on swtpm...$(RESET)"
-	$(call run_on_swtpm,TPM_DEVICE="$$state/tpm.sock" $(GO) test -race -count=1 -timeout $(KEYBACKEND_SWTPM_TIMEOUT) -run '^TestAllBackends_' -tags="$(call go_tags,integration swtpm codec_cbor codec_json codec_msgpack)" ./pkg/fido2/authenticator/keybackend/)
+	$(call run_on_swtpm,TPM_DEVICE="$$state/tpm.sock" $(GO) test -race -count=1 -timeout $(KEYBACKEND_SWTPM_TIMEOUT) -run '^(TestAllBackends_|TestReleaseSwtpm$$)' -tags="$(call go_tags,integration swtpm codec_cbor codec_json codec_msgpack)" ./pkg/fido2/authenticator/keybackend/)
 	@echo "$(GREEN)✓ FIDO2 key backend swtpm tests passed$(RESET)"
 
 # Packages that only exist, or only compile their production code paths,
