@@ -87,9 +87,11 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 	if err := s.permitKeyCreation(ctx, b, attrs); err != nil {
 		return nil, err
 	}
-	if err := s.refuseRotatedKeyID(ctx, scopedTenantIDFromContext(ctx), backendName, req.KeyID); err != nil {
+	release, err := s.holdKeyName(ctx, b, backendName, req.KeyID)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	done, err := s.reserveKey(ctx)
 	if err != nil {
@@ -485,9 +487,11 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 	if err := refuseWrappingKey(attrs); err != nil {
 		return nil, err
 	}
-	if err := s.refuseRotatedKeyID(ctx, scopedTenantIDFromContext(ctx), backendName, req.KeyID); err != nil {
+	release, err := s.holdKeyName(ctx, b, backendName, req.KeyID)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	wrapped := &backend.WrappedKeyMaterial{
 		WrappedKey:  req.WrappedKeyMaterial,
@@ -502,6 +506,9 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 	}
 	defer done()
 	if err = importer.ImportKey(ctx, attrs, wrapped); err != nil {
+		if errors.Is(err, ErrKeyAlreadyExists) {
+			return nil, &KeyExistsError{KeyID: req.KeyID}
+		}
 		return nil, importInputError(err)
 	}
 
@@ -831,9 +838,13 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if err := keyversion.CheckKeyID(req.DestKeyID); err != nil {
 		return nil, err
 	}
-	if err := s.refuseRotatedKeyID(ctx, scopedTenantIDFromContext(ctx), destBackend, req.DestKeyID); err != nil {
+	// The name is held until the copy is created, and refused before the
+	// source key is used.
+	release, err := s.holdKeyName(ctx, dstB, destBackend, req.DestKeyID)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	// The RSA-2048 floor is re-checked here directly against
 	// types.ValidateRSAKeySize rather than by calling srcAttrs.Validate():
@@ -945,6 +956,9 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 		return nil, err
 	}
 	if err := dstImporter.ImportKey(ctx, copyAttrs, copyWrapped); err != nil {
+		if errors.Is(err, ErrKeyAlreadyExists) {
+			return nil, &KeyExistsError{KeyID: req.DestKeyID}
+		}
 		return nil, &ErrKeyOperation{Operation: "import key", Err: err}
 	}
 
@@ -1701,6 +1715,14 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 		tagBits:   req.TagBits,
 		oaepLabel: req.OAEPLabel,
 	}
+	// The name is held until the key is imported, and refused before the
+	// unwrapping key is used.
+	release, err := s.holdKeyName(ctx, targetBackend, req.TargetKeyBackend, req.TargetKeyID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	// The audit event records the version that unwrapped the blob.
 	//
 	// The recovered plaintext outlives nothing beyond the import below, so it
@@ -1756,6 +1778,9 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 	}
 	defer done()
 	if err := importKeyMaterial(ctx, targetImporter, targetAttrs, keyMaterial); err != nil {
+		if errors.Is(err, ErrKeyAlreadyExists) {
+			return nil, &KeyExistsError{KeyID: req.TargetKeyID}
+		}
 		return nil, &ErrKeyOperation{Operation: "import unwrapped key", KeyID: req.TargetKeyID, Err: err}
 	}
 
