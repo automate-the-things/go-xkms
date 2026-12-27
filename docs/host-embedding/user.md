@@ -21,9 +21,10 @@ if err != nil {
 defer hn.Server.Shutdown()
 ```
 
-A nil, unnamed or duplicate module is refused with a `*hostnode.ModuleError`
-before anything starts. An error `hostnode.BootCompletionFailure` matches
-still owns the open node: pass it to `hostnode.ServeBootFailure`, or close it.
+A nil, unnamed or duplicate module, or one named like the xkms module (`xkms`),
+is refused with a `*hostnode.ModuleError` before anything starts. An error
+`hostnode.BootCompletionFailure` matches still owns the open node: pass it to
+`hostnode.ServeBootFailure`, or close it.
 
 When the barrier is sealed, `Start` blocks and serves only the unseal flow
 (`POST /v1/barrier/unseal`) until an operator unseals it; your own routes answer
