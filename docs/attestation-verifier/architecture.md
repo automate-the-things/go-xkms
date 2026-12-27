@@ -1,6 +1,6 @@
 # Attestation Verifier — Architecture
 
-> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-10-24
+> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -40,36 +40,40 @@ a cryptographic signature over attestation data and, optionally, freshness
 (`invariants.go`) answer the question chain validation cannot: does *this*
 evidence bind to *this* CSR's key, and is it fresh. Binding is per-format,
 because the mechanism is a property of the format, not a policy choice —
-`FormatAndroidKey`/`FormatYubiKeyPIV` bind by comparing the leaf's
+`FormatAndroidKey`/`FormatYubiKeyPIV`/`FormatDICE` bind by comparing the leaf's
 `SubjectPublicKeyInfo` to the CSR; `FormatTPM2` binds through a
 `TPM2_Certify` Name comparison (`tpm2.VerifyCertifyRaw`), because a TPM Name
 is a digest over the public *area* and cannot be derived from a public key.
 Freshness is likewise per-format: only formats that carry a challenge
-mechanism (Android's attestation extension) are checked for one; PIV
+mechanism (Android's attestation extension, the `eat_nonce` claim of a DICE
+alias certificate) must carry one; PIV
 attestation is deliberately never demanded a nonce, because a PIV slot
 attestation certificate is minted once at key generation and is static
-thereafter (`invariants.go:156-162`) — replay there is defeated by binding,
-not freshness. TPM2 is the same: the TCG-CSR-IDEVID carrier supplies no
-challenge either, because that certification is produced when the IDevID is
+thereafter (`invariants.go:155-164`) — replay there is defeated by binding,
+not freshness. For TPM2 a challenge is optional: when the caller issued one, it
+must be the extraData of the `TPM2_Certify` structure. The TCG-CSR-IDEVID
+carrier supplies none, because that certification is produced when the IDevID is
 created, long before a CA picks one — freshness for *that* ceremony comes
 from credential activation and the quote, both bound to values chosen
 in-session (`pkg/ca/tcg.go:575-578`).
 
-**One gate, two carriers.** `VerifyInvariants` is called from two places
-because the evidence formats it checks are externally defined standards
+**One gate, several carriers.** `VerifyInvariants` is called from more than one
+place because the evidence formats it checks are externally defined standards
 delivered two different ways, not because the check itself differs:
 `pkg/xkms.enforceAttestationInvariants` (`servicer_ca_attestpolicy.go:76`)
 adapts a generic `SignCSR` request (PKCS#10 CSR plus a format-tagged
 certificate chain) into `Evidence`; `pkg/ca`'s TCG-CSR-IDEVID path
 (`tcg.go:579-590`) adapts the TCG-CSR-IDEVID packed structure (TPM public
 areas and a `TPM2_Certify` structure, no PKCS#10 at all) into the same
-`Evidence` shape, for `FormatTPM2` only. The code comment at the second call
+`Evidence` shape, for `FormatTPM2` only. The ACME `device-attest-01` challenge
+(`pkg/acme/challenges/device-attest-01/formats.go:153`, `tpm.go:97`) is the
+third carrier. The code comment at the `pkg/ca` call
 site says this outright: before this gate existed, "each route reached its
 own conclusion by its own route, and they had already drifted apart"
 (`tcg.go:567-573`).
 
-**These are invariants, not policy.** The package comment is explicit: "there
-is no configuration that disables them" (`invariants.go:32-34`). The one
+**These are invariants, not policy.** The comment on them is explicit: "there
+is no configuration that disables them" (`invariants.go:30-34`). The one
 deliberate, logged escape hatch is narrower than that: a server can call
 `XKMSService.AllowUnboundAttestationFormats(true)` to accept a format whose
 binding mechanism the evidence *cannot express* (`ErrBindingUnavailable`) —
@@ -111,7 +115,7 @@ lives in `pkg/attestation/purpose.go` as methods on the one `Verifier`:
   `NewVerifier` option (`verifier.go:81`). It backs the purpose-pooled checks
   with a `truststore.TrustStore` plus an optional loader of compiled-in roots.
 - `WithRevocation(source)` (`purpose.go:96`) sets the Android attestation
-  certificate revocation status list (ruling 180). `VerifyAndroidAttestation`
+  certificate revocation status list. `VerifyAndroidAttestation`
   refuses a verifier without one (`ErrNoRevocationSource`, `purpose.go:175`)
   and checks every certificate of the presented and the verified chain, the
   pool anchor included (`purpose.go:213`); a listed certificate fails with
@@ -149,7 +153,7 @@ hardware-held device key against an `AndroidDeviceTrust`, which holds the
 roots, an `android.ApplicationMatcher` and the `Revocation` status list
 source. It also moved out of xkey in go-xkms#1548. A trust without a
 `Revocation` source is refused with `ErrNoRevocationSource`
-(`android_device.go:86`, ruling 180). In order it calls:
+(`android_device.go:86`). In order it calls:
 
 - `ParseDERChain` (`android_device.go:124`);
 - `android.VerifyKeyAttestation` with `android.DeviceVerifyOptions`
@@ -191,8 +195,8 @@ fingerprint and the transcript signature. Those stay in xkey because
 | Format-agnostic key-binding gate | `pkg/attestation/invariants.go` | this feature |
 | Per-format trust-anchor config | `pkg/config/attestation.go` (`AttestationConfig`) | this feature |
 | CSR-attestation gate (consumer, generic `SignCSR`) | `pkg/xkms/servicer_ca.go`, `servicer_ca_attestpolicy.go` | `pkg/xkms` |
-| CSR-attestation gate (consumer, TCG-CSR-IDEVID `SignTCGCSR`) | `pkg/ca/tcg.go:579-590` | `pkg/ca`, see [`certificate-authority`](../certificate-authority/) |
-| Server startup wiring (consumer) | `pkg/server/server.go:1322-1351` | `pkg/server` |
+| CSR-attestation gate (consumer, TCG-CSR-IDEVID device enrollment) | `pkg/ca/tcg.go:579-590` | `pkg/ca`, see [`certificate-authority`](../certificate-authority/) |
+| Server startup wiring (consumer) | `pkg/server/server.go:1326-1354` | `pkg/server` |
 | Attestation *generation* (`AttestKey`) | `pkg/backend/tpm2/attestation.go`, `pkg/backend/pkcs11/attestation.go`, `types.AttestingKeyProvider` | [`key-management`](../key-management/), [`tpm2`](../tpm2/), [`pkcs11-backend`](../pkcs11-backend/) |
 | Attested-peer (quote → verdict, TLS binding) | `pkg/attestation/peer` | [`attested-peer`](../attested-peer/) |
 | Android extension parsing | `pkg/attestation/android` | referenced here for `androidChallenge`; otherwise xkey's phone documentation |
@@ -217,17 +221,21 @@ attestation:                              # xkmsd config, pkg/config.Config.Atte
     android-key-attestation:
       embedded_roots: [google-hardware-attestation]
 
-  → AttestationConfig.Verifiers()          (pkg/config/attestation.go:58)
-      per format: truststore.New(cfg) → attestation.NewVerifier(store.Roots())
-      a format with zero resulting roots is a config error, not an anchorless verifier
+  → AttestationConfig.Verifiers(roots)     (pkg/config/attestation.go:94)
+      per format: truststore.New(cfg) → attestation.NewVerifier(...)
+      tpm2 and android-key-attestation anchor on the server's trust store: the
+      configured roots are imported into it, and it is read on every verification
+      yubikey-piv and dice anchor on the configured roots only; zero roots is a
+      config error, not an anchorless verifier
 
-  → XKMSService.SetAttestationVerifiers(verifiers)   (pkg/server/server.go:916-926, startup)
-      a verifier with TrustAnchorCount()==0 is rejected here too — defense in depth
+  → XKMSService.SetAttestationVerifiers(verifiers)   (pkg/server/server.go:1348, startup)
+      a verifier with no anchors and no trust store behind it is rejected here
+      too — defense in depth
 
 CSR arrives with AttestationFormat/AttestationChain/AttestationNonce set
-  (transport.SignCSRRequest, pkg/api/transport/types.go:1327-1333)
+  (transport.SignCSRRequest, pkg/api/transport/types.go:1505-1509)
 
-  → verifyCSRAttestation                    (pkg/xkms/servicer_ca.go:306)
+  → verifyCSRAttestation                    (pkg/xkms/servicer_ca.go:528)
       attestationVerifierFor(format) — fails closed if format unconfigured
       verifier.VerifyChainAnchored(stmt, opts)   — chain structure + anchoring;
                                                    for dice also dice.Verify: P-256 device
@@ -235,13 +243,15 @@ CSR arrives with AttestationFormat/AttestationChain/AttestationNonce set
       → enforceAttestationInvariants           (servicer_ca_attestpolicy.go:76)
           builds Evidence{Format, Leaf, SubjectSPKI, ExpectedChallenge}
           attestation.VerifyInvariants(ev)       — binding to the CSR key + challenge
-      → (android-key-attestation only) verifyAndroidCSRAttestation — deployment policy
+      → (android-key-attestation only) verifyAndroidCSRAttestation — deployment policy;
+                                                   refused when no policy is set
 
   → issue, or refuse with a typed error
 ```
 
-The TCG-CSR-IDEVID path (`POST /api/v1/ca/tcg/sign-csr`, `SignTCGCSR`) calls
-the same `VerifyInvariants` directly, without going through `pkg/xkms` or
+The TCG-CSR-IDEVID path (`CA.SignTCGCSRIDevID`, reached by
+`POST /api/v1/ca/tcg/enroll/complete` and by ACME order finalization) calls the
+same `VerifyInvariants` directly, without going through `pkg/xkms` or
 `AttestationConfig` at all — it anchors EK trust separately, through
 `MultiIdentityCAConfig.TCGConfig.TrustAnchors`
 ([`certificate-authority/engineering.md`](../certificate-authority/engineering.md)),
@@ -258,14 +268,16 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
 
 - **Anchors are entirely operator-supplied**, per format. There is no
   auto-discovery, no vendor-root distribution, and no fallback to the system
-  trust store — a format with no configured anchors is refused at the gate,
-  twice over (`AttestationConfig.Verifiers` refuses an anchorless format at
-  load time; `SetAttestationVerifiers` refuses one at wiring time even if a
-  caller constructed a `Verifier` some other way).
+  trust store — a format with no anchors is refused at the gate. A format
+  anchored on its configured roots is refused earlier too:
+  `AttestationConfig.Verifiers` refuses it at load time and
+  `SetAttestationVerifiers` at wiring time. A format anchored on the trust
+  store may start empty, and refuses every attestation until a root is
+  imported.
 - **A structurally valid chain is not, by itself, provenance.** `VerifyChain`
   says so explicitly in its own doc comment: with no anchors it validates
   structure only, "which proves nothing about hardware provenance because
-  the whole chain is caller-supplied" (`verifier.go:283-285`).
+  the whole chain is caller-supplied" (`verifier.go:283-287`).
   `VerifyChainAnchored` is the form that fails closed.
 - **Binding is the check that matters most.** Anchoring establishes that
   *some* configured-vendor hardware exists; binding establishes that *this*
@@ -273,7 +285,7 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
   replayable attestation chain would otherwise open.
 - **Freshness is per-format, not universal.** A format with no challenge
   mechanism that is asked to carry one is refused (`ErrStaleEvidence`,
-  `invariants.go:240-248`) — silently ignoring a caller-supplied challenge
+  `invariants.go:240-250`) — silently ignoring a caller-supplied challenge
   the format cannot check would let the caller believe freshness was
   verified when it was not.
 - **The one policy knob is opt-in, narrow, and loud.**
@@ -323,7 +335,7 @@ policy nothing is limited.
   `refvalue.go:477`): its measurement key is the PCR and its index the event's
   ordinal within that PCR, counted from 0 without `EV_NO_ACTION` events.
   The node's boot event log is checked against the live PCRs with
-  `VerifyEventLog` (`pkg/attestation/evidence/eventlog.go:435`), then replayed
+  `VerifyEventLog` (`pkg/attestation/evidence/eventlog.go:441`), then replayed
   with `EventLog.ReplayWith` (`eventlog.go:356`), which extends each
   `Substitution`'s digest (`eventlog.go:340`) in place of the event it names:
   TCG extend arithmetic, `PCR = H(PCR ‖ digest)`, over the requested bank
@@ -346,9 +358,7 @@ its history: the go-quicbaas lineage enters at merge `9a146f6d7`. The
 Appraiser (`verifier.go`) is carried over from `3a7666548`, the container
 appraisal (`container.go`) from `ff9f87846` and the host appraisal
 (`host.go`) from `39847dfeb`; the tenant-scoped store (`store.go`) was
-written here for the move (`e0953c105`). go-quicbaas is to re-export the
-package; no tagged go-quicbaas does yet (v0.16.1-alpha requires go-xkms
-v0.49.0-alpha, which predates the move).
+written here for the move (`e0953c105`).
 
 - **Store.** `NewStore` (`pkg/attestation/appraisal/store.go:87`) keeps
   endorsements and reference values in the qrdb DAO database `attestation`,
@@ -380,8 +390,8 @@ v0.49.0-alpha, which predates the move).
   judged or not, register 10 is left out of the firmware event log's
   replay, which never records the kernel's runtime extensions; a baseline left with no register to compare is `absent`, never a
   pass. A signed folder that excuses unlisted files must be clean and is
-  never `/`. The gRPC client refuses a request that carries the list
-  until the transport carries it. Every result has its own
+  never `/`. The gRPC client refuses a request that carries the list,
+  because that transport does not carry it; REST and QUIC do. Every result has its own
   identifier, a format version and the platform class the Verifier judged.
   It names the launch entries of the launch log, and those a policy exception
   (an allow-unsigned grant) admitted, only when the log replays to every
@@ -397,8 +407,8 @@ v0.49.0-alpha, which predates the move).
   container launch's evidence. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
   Planned (`docs/plans/2625.md`): the host appraisal, the registers a set
-  covers and whether a set admits a value on a register are served verbs, for
-  a node whose Verifier runs on another machine.
+  covers and whether a set admits a value on a register (`ReferenceAdmits`)
+  are served verbs, for a node whose Verifier runs on another machine.
 - **Launch log.** A host's launch (measurement) log is judged by its own
   chain first: a broken sequence or hash chain is `forged` even when no quote
   verified or the quoted PCR set is refused. A sound log with no verified
@@ -408,11 +418,13 @@ v0.49.0-alpha, which predates the move).
   bank and index, the registers that were replayed and the logged registers
   no quote vouches for. A register in another bank is never reported as
   quoted, and a bank name no TPM holds is not repeated. Planned
-  (`docs/plans/2625.md`): the check is one of any log over a register. An
-  entry carries content go-xkms does not read and names the signed set it is
-  checked against, by owner and name. A log that does not replay to its
-  register fails the boot result. Each entry is reported as proven or not and
-  listed or not, with its measured bytes; an entry its set does not list
+  (`docs/plans/2625.md`): the check is one of any log over a register,
+  `measurement-log`. An entry carries content go-xkms does not read
+  (`content`) and names the signed set it is checked against, by owner and
+  name (`set_owner`, `set_name`). A log that does not replay to its
+  register fails the boot result. Each entry is reported in `log_entries` as
+  proven or not (`proven`) and listed or not (`listed`), with its measured
+  bytes; an entry its set does not list
   fails no layer of the node and counts in the result of layer `unit`, which
   the composing host supplies. A composing host adds its own check of the
   measured bytes to the format registry.
@@ -438,14 +450,14 @@ v0.49.0-alpha, which predates the move).
   unix, REST, QUIC, gRPC, MCP and embedded; USB answers `ErrNotSupported`. The
   eight permissions are self-scoped (`pkg/apimodule/module_scopes.go`), like
   the signing-key verbs, because the service binds every call to the
-  caller's tenant. See [`api.md`](api.md#attestation-verifier).
+  caller's tenant. See [`api.md`](api.md#endorsements-reference-values-and-quote-appraisal).
 
 ## Repository signing keys
 
 A tenant's images and signed CoRIM verify under its release key,
 `appraisal.ReleaseSigningKeyID` (`"release-signing"`,
 `pkg/attestation/appraisal/signing_keys.go:31`), unless a binding names
-another tenant key for the repository (#1697, owner ruling 134). The
+another tenant key for the repository (#1697). The
 binding changes which key a signature must be by, not which roots a
 certificate chains to.
 
@@ -476,7 +488,7 @@ certificate chains to.
 - **Images.** `image.VerifierConfig.SigningKeys`
   (`pkg/image/verifier.go:63`) takes a `SigningKeyResolver`;
   `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:248`) is one.
-  `VerifyImage` resolves the repository's key (`verifier.go:169`) and refuses
+  `VerifyImage` resolves the repository's key (`pkg/image/verifier.go:206`) and refuses
   an attestation whose signing certificate carries another key with
   `image.ErrSigningKeyMismatch`. The certificate must still chain to the
   configured roots. Image signers and manifest signers are no endorsement
@@ -512,41 +524,41 @@ certificate chains to.
 
 A device appraised once, at enrollment, says nothing about the device an
 hour later. `pkg/attestation/continuous` re-attests enrolled devices and
-publishes each verdict (docs/SPEC.md:81). The composing product runs the
+publishes each verdict (docs/SPEC.md, row `continuous-attestation`). The composing product runs the
 engine in process; no transport serves a verdict verb. A remote re-attest
-verb is withheld pending a scope ruling, and reading stored verdicts back
+verb is withheld pending a scope decision, and reading stored verdicts back
 is a library call.
 
-- **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:184)
+- **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:198)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
   with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1078).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
-  (pkg/attestation/continuous/engine.go:274) compares the public key of the
+  (pkg/attestation/continuous/engine.go:288) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
-  (pkg/attestation/continuous/engine.go:37) names for the device; a quote
+  (pkg/attestation/continuous/engine.go:38) names for the device; a quote
   from another device's key is an unverified verdict.
 - **Baseline from the enrolment record.** The engine appraises against the
   reference values `EnrolledKeys.ReferenceValues` names for the device and
   overwrites whatever baseline the collected request names, so a device
   cannot pick another of its tenant's baselines.
-- **On a schedule.** `Engine.Run` (pkg/attestation/continuous/engine.go:331)
-  makes one `Pass` (pkg/attestation/continuous/engine.go:299) per `Interval`
+- **On a schedule.** `Engine.Run` (pkg/attestation/continuous/engine.go:345)
+  makes one `Pass` (pkg/attestation/continuous/engine.go:313) per `Interval`
   tick of an injected `Ticker`: every enrolled device of every tenant the
   `Inventory` lists, once. Tests drive the ticker by hand; nothing sleeps.
 - **No silent skip.** A failed collection, a failed appraisal call or
   evidence that fails appraisal is still a `Verdict`
-  (pkg/attestation/continuous/engine.go:62) with `Verified=false` and a
-  `Cause` (pkg/attestation/continuous/engine.go:77). The cause is one of the
+  (pkg/attestation/continuous/engine.go:63) with `Verified=false` and a
+  `Cause` (pkg/attestation/continuous/engine.go:78). The cause is one of the
   stable `Cause*` phrases (`collection failed`, `enrolled key not found`,
   `appraisal failed`, `timeout`, ...); backend error text goes only to
   `Config.Logger`, never into a verdict.
 - **Stored per tenant.** `Store.SaveVerdict`
-  (pkg/attestation/continuous/store.go:103) keeps every verdict in the
+  (pkg/attestation/continuous/store.go:104) keeps every verdict in the
   `attestation_verdicts` DAO of the appraisal database, keyed under the
   tenant's scope prefix like the appraisal records;
-  `Store.ListVerdicts` (pkg/attestation/continuous/store.go:308) and
-  `Store.LatestVerdict` (pkg/attestation/continuous/store.go:411) read one
+  `Store.ListVerdicts` (pkg/attestation/continuous/store.go:309) and
+  `Store.LatestVerdict` (pkg/attestation/continuous/store.go:412) read one
   device of one tenant only; the latest is the newest appraisal by `At`,
   not the last write. The composing product builds the store on its
   own DAO factory (sdk/go `NewAttestationVerdictStore`); no go-xkms host
@@ -572,11 +584,13 @@ covered:
 | Layer | Checks it rests on | Trust-vector claims |
 |-------|--------------------|---------------------|
 | `hardware` | `ek-certificate`, `ak-certificate`, `android-key-attestation` | `hardware`, `instance-identity` |
-| `boot` | `quote`, `event-log`, `baseline`, `launch-log` | `instance-identity` (quote), `executables` (event log, baseline, launch log), `configuration` (baseline) |
+| `boot` | `quote`, `event-log`, `baseline`, `launch-log`; `ima-log` too when the IMA list was judged or is forged | `instance-identity` (quote), `executables` (event log, baseline, launch log, IMA list), `configuration` (baseline) |
+| `firmware` | `quote`, `event-log`, `baseline`; issued only when the appraisal made firmware stage or UEFI firmware claims | as for `boot`, without the launch log and the IMA list |
+| `os` | `ima-log`; issued whenever the evidence carried an IMA measurement list | `executables` |
 | `vm` | the six steps of [vTPM layer appraisal](#vtpm-layer-appraisal) | `hardware` (the host's result), `instance-identity` (steps 2 to 4), `executables` and `configuration` (step 5) |
 
 Planned (`docs/plans/2625.md`): the `boot` layer rests on the log replaying to
-its register, and not on the listing of the log's entries.
+its register (`measurement-log`), and not on the listing of the log's entries.
 
 Each result carries:
 
@@ -589,7 +603,10 @@ Each result carries:
   `android-key-attestation`);
 - **a basis**: the layer's checks with their outcomes and the
   endorsements and reference values they used (trust anchor, boot state;
-  reference values name, manifest ID, signer, baseline source).
+  reference values name, manifest ID, signer, baseline source). The
+  `firmware` and `boot` results also carry their stage claims (`stages`) and
+  UEFI claims (`uefi`), and the `os` result its IMA measurements and policy
+  exceptions.
 
 `results.Issuer` signs each result as a compact JWS of type `ar+jwt`
 with the Verifier's key; the algorithm is a `pkg/cryptoagility` signature
@@ -801,7 +818,7 @@ A key release refuses a result below its `min_root_class` (default
 is not in `vtpm_boundaries`, with `keyrelease.ErrReleaseClassRefused`
 (see `docs/attested-key-release/engineering.md`). Serving `ReleaseKey` on a
 vTPM quote, with the host's binding quote in `Bindings` and this
-appraisal as its production caller, is planned (#3089 slice 6) and not
+appraisal as its production caller, is planned ([plan 3089](../plans/3089.md), slice `vtpm-key-release`) and not
 built yet; no verb calls `Appraiser.Appraise` today.
 
 ## Claim registry
@@ -858,7 +875,8 @@ The Verifier runs in four ways, over one record of each device (SPEC row
 
 `xkms-verifierd` is planned (`docs/plans/4106.md`). It serves attestation and
 nothing else, keeps nothing on its own disk, and signs results with a key of
-its own under a certificate of the deployment's CA.
+its own under a certificate of the deployment's CA, of the profile
+`attestation-result`.
 
 In every way a device's Challenge and Submit travel on one TLS 1.3 connection
 that ends in the Verifier's process, because the quote is bound to that
