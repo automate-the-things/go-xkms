@@ -19,7 +19,6 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
-	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -28,22 +27,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// cheapKDFParams is the Argon2id cost this package's vault tests wrap
-// passphrase factors with: the vault tests enroll and unlock many times, and
-// the production cost (kdf.DefaultParams: 64 MiB, t=3) would make every
-// derivation dominate the suite. The cost is recorded on each factor, so the
-// code path exercised is the production one.
-func cheapKDFParams() *kdf.KDFParams {
-	return &kdf.KDFParams{Algorithm: kdf.AlgorithmArgon2id, Memory: 64, Time: 1, Threads: 1, KeyLength: 32}
-}
-
 // newTestManager creates a TenantPasswordStoreManager over in-memory tenant
 // stores, with a system store, and returns the stores to seal and inspect.
 func newTestManager(t *testing.T) (*TenantPasswordStoreManager, *testutil.TenantStores) {
 	t.Helper()
 	stores := testutil.NewTenantStores()
 	systemStore := newTestStore(t)
-	mgr, err := NewTenantPasswordStoreManager(stores, systemStore, WithPasskeyRelyingParty(testRelyingParty), WithPassphraseKDFParams(cheapKDFParams))
+	mgr, err := NewTenantPasswordStoreManager(stores, systemStore, WithPasskeyRelyingParty(testRelyingParty))
 	require.NoError(t, err)
 	return mgr, stores
 }
