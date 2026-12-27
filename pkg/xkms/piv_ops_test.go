@@ -24,11 +24,13 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"io"
 	"math/big"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -149,6 +151,51 @@ func TestSignPIVSlot_PreHashedPayload(t *testing.T) {
 
 	// Verify PKCS#1 v1.5 signature.
 	require.NoError(t, rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, digest[:], resp.Signature))
+}
+
+// messageOnlySigner is a key that hashes what it is given before it signs, as
+// a phone does: it signs a message and refuses a digest.
+type messageOnlySigner struct {
+	key *ecdsa.PrivateKey
+}
+
+func (m *messageOnlySigner) Public() crypto.PublicKey { return m.key.Public() }
+
+func (m *messageOnlySigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, backend.ErrInvalidAlgorithm
+}
+
+func (m *messageOnlySigner) SignMessage(random io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return crypto.SignMessage(m.key, random, msg, opts)
+}
+
+func TestSignPIVSlot_MessageSigner(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_ = setupPIVForOps(t, &pivGenStub{signer: &messageOnlySigner{key: key}})
+
+	payload := []byte("the slot key hashes this itself")
+	digest := sha256.Sum256(payload)
+
+	resp, err := SignPIVSlot(context.Background(), &transport.PIVSignRequest{
+		Backend: "software",
+		Slot:    "9c",
+		Payload: payload,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "sha256", resp.HashAlgorithm)
+	assert.True(t, ecdsa.VerifyASN1(&key.PublicKey, digest[:], resp.Signature),
+		"signature should verify against the digest of the payload")
+
+	// A payload the caller hashed is a digest, which this key cannot sign.
+	_, err = SignPIVSlot(context.Background(), &transport.PIVSignRequest{
+		Backend:       "software",
+		Slot:          "9c",
+		Payload:       digest[:],
+		Hashed:        true,
+		HashAlgorithm: "sha256",
+	})
+	require.ErrorIs(t, err, backend.ErrInvalidAlgorithm)
 }
 
 func TestSignPIVSlot_EmptyPayload(t *testing.T) {
