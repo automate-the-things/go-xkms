@@ -28,5 +28,5 @@ administrator's client certificate: they serve client authentication only and
 do not verify the server. Exit code 0 on success, 1 on any failure.
 
 `--admin-factor fido2` scopes the passkey to the relying party ID in
-`webauthn.rp_id`. When that is empty, `tls.server_cn` is used if it is a host
-name. With neither, init refuses before it writes anything.
+`webauthn.rp_id`, the only setting the server reads it from. When that is
+empty, init refuses before it writes anything.

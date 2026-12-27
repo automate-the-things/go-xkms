@@ -91,10 +91,9 @@
 
 Set `webauthn.rp_id` in `xkmsd.yaml` to the host name the console is opened at,
 then pass `--admin-factor fido2` (and `--passkey-pin-stdin` if the key has a
-PIN). The passkey works only for that name. With `webauthn.rp_id` empty init
-uses `tls.server_cn` when it is a host name; set `webauthn.rp_id` to the same
-name before you start the server, which reads only that setting. With neither,
-init refuses before anything is changed.
+PIN). The passkey works only for that name, so the server must run with the
+same `webauthn.rp_id`. When it is empty, init refuses before anything is
+changed.
 With several keys attached, select one with `--passkey-device`. A missing key
 fails before anything is changed, so retrying is safe.
 

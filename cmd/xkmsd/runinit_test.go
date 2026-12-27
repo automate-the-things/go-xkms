@@ -167,35 +167,33 @@ func withNoAuthenticators(t *testing.T) {
 // TestRunInit_PreflightFailure exercises exitInit: a planned passkey fails
 // preflightAdminFactors on a host with no security key attached, so runInit
 // must route the failure through exitInit(env, 1) -- releasing the FIDO2
-// handler it opened -- before anything is written. The relying party comes
-// from webauthn.rp_id in one case and from tls.server_cn in the other: both
-// get as far as the authenticator.
+// handler it opened -- before anything is written.
 func TestRunInit_PreflightFailure(t *testing.T) {
 	withNoAuthenticators(t)
+	path, storage := writeInitConfig(t, "webauthn:\n  rp_id: \"xkms.example.com\"\n")
+	requireInitRefused(t, storage,
+		[]string{"--config", path, "--so-pin", "test-so-pin", "--admin-factor", "fido2"},
+		"admin factor preflight failed", "no FIDO2 authenticator detected")
+}
+
+// TestRunInit_RefusesPasskeyWithoutRelyingParty proves a planned passkey with
+// an empty webauthn.rp_id is refused before anything is written, with a message
+// that names the setting to give. tls.server_cn does not stand in for it: the
+// server reads webauthn.rp_id only, so it could not use such a passkey.
+func TestRunInit_RefusesPasskeyWithoutRelyingParty(t *testing.T) {
+	withNoAuthenticators(t)
 	for name, extra := range map[string]string{
-		"webauthn.rp_id": "webauthn:\n  rp_id: \"xkms.example.com\"\n",
-		"tls.server_cn":  "  server_cn: \"xkms.example.com\"\n",
+		"configuration without a name": "",
+		"tls.server_cn set":            "  server_cn: \"xkms.example.com\"\n",
+		"empty webauthn.rp_id":         "  server_cn: \"xkms.example.com\"\nwebauthn:\n  rp_id: \"\"\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			path, storage := writeInitConfig(t, extra)
 			requireInitRefused(t, storage,
-				[]string{"--config", path, "--so-pin", "test-so-pin", "--admin-factor", "fido2"},
-				"admin factor preflight failed", "no FIDO2 authenticator detected")
+				[]string{"--config", path, "--so-pin", "test-so-pin", "--admin-factor", "mtls,fido2"},
+				"passkey relying party unavailable", "webauthn.rp_id")
 		})
 	}
-}
-
-// TestRunInit_RefusesPasskeyWithoutRelyingParty proves a planned passkey with
-// no relying party ID in the configuration is refused before anything is
-// written, with a message that names the setting to give.
-func TestRunInit_RefusesPasskeyWithoutRelyingParty(t *testing.T) {
-	withNoAuthenticators(t)
-	t.Run("configuration without a name", func(t *testing.T) {
-		path, storage := writeInitConfig(t, "")
-		requireInitRefused(t, storage,
-			[]string{"--config", path, "--so-pin", "test-so-pin", "--admin-factor", "mtls,fido2"},
-			"webauthn.rp_id")
-	})
 	t.Run("no configuration file", func(t *testing.T) {
 		dataDir := filepath.Join(t.TempDir(), "data")
 		requireInitRefused(t, dataDir,

@@ -23,7 +23,6 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"log/slog"
-	"net"
 	"os"
 	"slices"
 	"strings"
@@ -53,8 +52,8 @@ var (
 	ErrPasskeyPINReadFailed = errors.New("init: failed to read the passkey PIN from standard input")
 
 	// errPasskeyRelyingPartyRequired is returned when a passkey is planned and
-	// the configuration names no relying party to scope it to.
-	errPasskeyRelyingPartyRequired = errors.New("init: --admin-factor fido2 needs a relying party ID: set webauthn.rp_id in the configuration to the host name the console is opened at (tls.server_cn is used when it is empty and tls.server_cn is a host name)")
+	// webauthn.rp_id is empty.
+	errPasskeyRelyingPartyRequired = errors.New("init: --admin-factor fido2 needs a relying party ID: set webauthn.rp_id in the configuration to the host name the console is opened at")
 )
 
 // unsupportedInitFactorError reports an --admin-factor value init has no
@@ -424,29 +423,20 @@ func printInitSummary(dataDir string, flags *initFlags) {
 // resolveRelyingParty determines the WebAuthn relying party an enrolled
 // passkey is scoped to.
 //
-// The configured webauthn.rp_id wins; otherwise it is tls.server_cn, the name
-// the configuration gives the server. server.host is a listen address and is
-// never used, and neither is an IP address in tls.server_cn: a relying party
-// ID is a domain. Both results are empty when the configuration has no such
-// name. Getting this wrong is silent: the credential enrolls cleanly and fails
-// at every login, because the browser computes the RP ID from the URL bar and
-// the server compares it to what was stored.
+// It is webauthn.rp_id and nothing else, because that is the only setting the
+// server reads its relying party ID from. Both results are empty when it is
+// not set. Getting this wrong is silent: the credential enrolls cleanly and
+// fails at every login, because the browser computes the RP ID from the URL
+// bar and the server compares it to what was stored.
 func resolveRelyingParty(cfg *config.Config) (string, string) {
-	if cfg == nil {
-		return "", ""
-	}
 	// WebAuthn is an optional config section, so it is nil far more often than
 	// it is populated — every config without a webauthn block reaches here.
-	if cfg.WebAuthn != nil && cfg.WebAuthn.RPID != "" {
-		name := cfg.WebAuthn.RPDisplayName
-		if name == "" {
-			name = cfg.WebAuthn.RPID
-		}
-		return cfg.WebAuthn.RPID, name
-	}
-	name := strings.TrimSpace(cfg.TLS.ServerCN)
-	if net.ParseIP(name) != nil {
+	if cfg == nil || cfg.WebAuthn == nil || cfg.WebAuthn.RPID == "" {
 		return "", ""
 	}
-	return name, name
+	name := cfg.WebAuthn.RPDisplayName
+	if name == "" {
+		name = cfg.WebAuthn.RPID
+	}
+	return cfg.WebAuthn.RPID, name
 }
