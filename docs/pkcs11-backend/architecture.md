@@ -97,9 +97,9 @@ Interfaces asserted at compile time: `backend.ImportExportBackend`
 
 `Capabilities()` reports `types.NewHardwareCapabilities()`
 (`HardwareBacked=true`, `KeyRotation=false`, `SecurityLevel=High`) plus
-`SymmetricEncryption`, `Import`, `Export`, and two post-quantum flags
-(`QuantumSigning`, `KeyEncapsulation`) set from the token's actual
-`C_GetMechanismList` output, not a static claim.
+`SymmetricEncryption`, `Import` and `Export`. `QuantumSigning` is set from the
+token's `C_GetMechanismList` output, not a static claim. `KeyEncapsulation` is
+always false: the backend has no encapsulate or decapsulate operation.
 
 ## Lifecycle
 
