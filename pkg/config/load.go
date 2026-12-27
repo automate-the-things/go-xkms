@@ -49,8 +49,9 @@ const envPrefix = "XKMS"
 var removedConfigFields = map[string]string{
 	"barrier.passphrase": "there is no config-sourced boot-time unseal secret any more " +
 		"(matching go-qrdb's own SealConfig, which carries none either). Supply the passphrase " +
-		"or Shamir quorum at Initialize/Unseal time via `xkmsctl barrier unseal` (or `unseal-shares`) " +
-		"or the equivalent API call, or configure a hardware seal strategy (barrier.strategy: " +
+		"to the sealed node after every start with `POST /v1/barrier/unseal` or go-qrdb's " +
+		"`qrdb barrier unseal` (a Shamir quorum with `qrdb barrier quorum`), " +
+		"or configure a hardware seal strategy (barrier.strategy: " +
 		"\"tpm2\"/\"pkcs11\") for unattended auto-unseal",
 	"acme.reuse_tls": "the ACME listener always uses its own dedicated TLS material; " +
 		"tls.cert_file and tls.key_file are required when acme.enabled is true " +

@@ -120,7 +120,7 @@ func TestNodeSeal_NoBarrierWithoutTheNodeSeal(t *testing.T) {
 // with — go-qrdb's own node seal subsystem leaves the node sealed and
 // Server.New blocks inside initializeQRDBStorage on the sealed-window
 // listener (mirroring cmd/qrdbd's initSealSubsystem -> awaitUnseal) until an
-// operator drives `xkmsctl barrier unseal` or the equivalent API call, or
+// operator drives `qrdb barrier unseal` or the equivalent API call, or
 // the configured timeout elapses. A short SealedWindowTimeout bounds this
 // test to that timeout path rather than actually driving a client through
 // the listener (TestServeSealedWindow_SealedNodeProceedsAfterUnseal already
