@@ -175,7 +175,7 @@ func TestKeyCustody_PersistentReusedSlotRefused(t *testing.T) {
 
 	custody, err := backend.KeyCustody(ctx, persistentKeyAttrs("custody-former", handle))
 	require.ErrorIs(t, err, ErrPersistentKeyMismatch)
-	assert.Equal(t, types.KeyCustodyUnknown, custody)
+	assert.Equal(t, types.KeyCustodyReport{}, custody)
 }
 
 // TestDeriveKeyECDH_PersistentHandleRefused: ECDH would load the key from its
