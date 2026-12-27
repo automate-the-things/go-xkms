@@ -229,6 +229,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **pq-kem-wrap** — ML-KEM and hybrid HPKE suites for key release and key wrapping — [#3513](../../issues/3513) — open
 - **pq-hash-based** — SLH-DSA and HSS/LMS, with stateful signing only where the state is safe — [#3514](../../issues/3514) — open
 - **pq-cloud-hsm** — the post-quantum keys of cloud key services and PKCS#11 v3.2 tokens — [#3515](../../issues/3515) — open
+- **pkcs11-optee-token** — the `pkcs11` backend against OP-TEE's PKCS#11 trusted application, proven in an emulated secure world — [#4147](../../issues/4147) — blocked: `backend-conformance` (#3494), `pq-capability-matrix` (#3507)
 - **dns01-provider-tags** — DNS-01 providers under service tags, built from the registry, with federated credentials; the provider contract covers record sets, listing included — [#3496](../../issues/3496) — open
 - **domain-proof** — fills go-qrdb's trusted-domain proof seam with DNSSEC-validated proof, the re-check and the optional registry lookup; the one rule for certificates, DANE records and the passkey domain; revoke-by-name when a name leaves a tenant — [#3594](../../issues/3594), [docs/plans/3594.md](docs/plans/3594.md) — open
 - **validating-resolver** — one DNSSEC-validating resolver from the root, with no cache, with named keys and a validation policy per name, for the domain proof, DNS-01, CAA, DANE and plugin egress; built in go-truststrap and re-exported here — [#3595](../../issues/3595), [docs/plans/3595.md](docs/plans/3595.md) — blocked: go-truststrap's resolver (go-truststrap#142)
@@ -294,6 +295,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ### Standards watch
 
+- draft-ietf-suit-manifest pinned at -38 and draft-ietf-suit-mti at -23, both in the RFC Editor's queue ([docs/references/suit/](docs/references/suit/README.md)); `pkg/selfdefence`.
 - draft-ietf-rats-corim pinned at -11 ([docs/references/rats/](docs/references/rats/README.md)); `pkg/attestation/refvalue`.
 - draft-ietf-lamps-csr-attestation pinned at -29 ([docs/references/rats/](docs/references/rats/README.md)); `pkg/ca`, `pkg/acme`.
 - draft-ietf-acme-device-attest pinned at -10 ([docs/references/rats/](docs/references/rats/README.md)); `pkg/acme/challenges/device-attest-01`.

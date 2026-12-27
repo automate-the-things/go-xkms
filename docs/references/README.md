@@ -138,6 +138,18 @@ implementation work does not depend on the publisher's site staying up.
   https://www.rfc-editor.org/rfc/rfc9052.txt. The OP-TEE TA sealed blob is a
   tagged COSE_Encrypt0 (§5.2) whose AEAD input is the §5.3 `Enc_structure`
   (see [../optee-sealed-blob/README.md](../optee-sealed-blob/README.md)).
+- `rfc-8949.txt` — IETF RFC 8949, "Concise Binary Object Representation
+  (CBOR)", December 2020, copied verbatim from
+  https://www.rfc-editor.org/rfc/rfc8949.txt; one verified technical erratum
+  (EID 8589, section 5.6.1). The deterministic encoding of section 4.2.1 is the
+  form of the self-defence payloads (SPEC row `hsm-self-defence`,
+  [plan 2655](../plans/2655.md) slice 5). Not yet implemented.
+- `rfc-8610.txt`, `rfc-9682.txt` — IETF RFC 8610, "Concise Data Definition
+  Language (CDDL)", June 2019, and RFC 9682, "Updates to the Concise Data
+  Definition Language (CDDL) Grammar", November 2024, which updates it, copied
+  verbatim from https://www.rfc-editor.org/rfc/rfc8610.txt and
+  https://www.rfc-editor.org/rfc/rfc9682.txt. The notation of the self-defence
+  payload schema ([plan 2655](../plans/2655.md) slice 5). Not yet implemented.
 - `rfc-9053.txt` — IETF RFC 9053, "CBOR Object Signing and Encryption (COSE):
   Initial Algorithms", copied verbatim from
   https://www.rfc-editor.org/rfc/rfc9053.txt. §2.1 fixes the ECDSA signature
@@ -187,5 +199,7 @@ implementation work does not depend on the publisher's site staying up.
   (`docs/content/spec/auth/token.md` at tag `v3.0.0`). The `401` challenge,
   token request and `Bearer` retry `remote_digest` follows when a registry
   asks for a token (GHCR, Gitea).
+- `suit/` — the IETF SUIT manifest and its algorithm profiles, indexed in
+  [suit/README.md](suit/README.md).
 - `rats/` — the IETF RATS, EAT, CoRIM, CMW, CSR-attestation and ACME
   device-attestation specifications, indexed in [rats/README.md](rats/README.md).
