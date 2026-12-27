@@ -56,6 +56,8 @@ var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
 // #3089 slice 2: virtual-tpm-appraisal runs in "Integration [integration image] (1)".
 var gatedSuites = map[string]string{
 	"integration-test-virtual-tpm-appraisal": "1",
+	// SPEC row vtpm-instances: the named vTPM instances, run as root (#2888).
+	"integration-test-vtpm-instances": "8",
 	// SPEC row kubernetes-kms-plugin: acceptance against an unmodified
 	// kube-apiserver of every supported minor (#3488).
 	"integration-test-kubernetes": "10",
