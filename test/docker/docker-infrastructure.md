@@ -128,7 +128,6 @@ test/docker/
 │   ├── Dockerfile              # SoftHSM multi-stage build
 │   └── softhsm2.conf           # SoftHSM configuration
 ├── docker-compose.test.yml     # Test-specific configuration
-├── test-infrastructure.sh      # Infrastructure validation script
 ├── README.md                   # Full documentation
 ├── QUICKSTART.md               # Quick start guide
 └── DOCKER-INFRASTRUCTURE.md    # This file
@@ -235,23 +234,6 @@ All services run as non-root:
 - Container-to-container communication only
 
 ## Testing
-
-### Validation Script
-
-```bash
-# Run infrastructure tests
-./test/docker/test-infrastructure.sh
-```
-
-Tests include:
-- Docker installation
-- Image builds
-- Service startup
-- Health checks
-- Port accessibility
-- Volume creation
-- Network configuration
-- Log output
 
 ### Manual Testing
 
@@ -365,7 +347,6 @@ docker volume inspect go-xkms_softhsm-tokens
 4. **Run as non-root**: Follow least privilege principle
 5. **Clean up regularly**: Remove unused volumes and images
 6. **Version control**: Pin specific commits/versions
-7. **Test infrastructure**: Run validation script regularly
 
 ## Maintenance
 
@@ -376,7 +357,7 @@ To update to newer versions:
 1. Edit `test/docker/swtpm/Dockerfile` - update commit hash
 2. Edit `test/docker/softhsm/Dockerfile` - update version tag
 3. Rebuild: `make compose-build --no-cache`
-4. Test: `./test/docker/test-infrastructure.sh`
+4. Test: `make compose-test-integration`
 5. Commit changes
 
 ### Monitoring
@@ -404,6 +385,6 @@ docker compose logs -f --tail=100
 
 For issues:
 1. Check `test/docker/QUICKSTART.md` for common problems
-2. Run `./test/docker/test-infrastructure.sh` for diagnostics
+2. Run `make compose-ps` to see the state of each service
 3. Review logs: `make compose-logs`
 4. Create GitHub issue with full logs and environment details
