@@ -1,6 +1,6 @@
 # vTPM EK issuance
 
-> **Status: NORMATIVE** · Feature: `vtpm-ek-issuance` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `vtpm-ek-issuance` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The endorsement intermediate CA issues an endorsement key (EK) certificate for
 a virtual TPM. It does so only when the host running the virtual machine has a
@@ -14,9 +14,11 @@ This is a Go API in `pkg/ca` (`tcg_vtpm_ek.go`). No transport, CLI command or
 ## Flow
 
 1. `(*CA).NewVTPMEKIssuer(VTPMEKIssuerConfig)` makes the issuer. `Signer` and
-   `Certificate` must be the endorsement intermediate's, `HostResults` is the
-   source of host attestation results, and `MaxResultAge` defaults to five
-   minutes.
+   `Certificate` are optional: with both nil the CA's own endorsement
+   intermediate signs. If one is set the other must be too, and the certificate
+   must certify the signer's key and carry the tcg-kp-EKCertificate extended key
+   usage. `HostResults` is required; it is the source of host attestation
+   results. `MaxResultAge` defaults to five minutes.
 2. `Begin(ctx, *VTPMEKRequest)` checks the host result and returns two
    credential challenges: one for the vTPM's EK and one for the host's EK.
 3. The caller activates both credentials in the two TPMs.
@@ -40,12 +42,13 @@ certificate.
 | Error | Cause |
 |---|---|
 | `ErrVTPMEKInvalidRequest` | A request field is missing or malformed |
-| `ErrVTPMEKNotConfigured` | The issuer has no endorsement intermediate or no host result source |
+| `ErrVTPMEKNotConfigured` | The issuer has no host result source, no endorsement intermediate, or a `Signer` and `Certificate` that are incomplete or not an endorsement issuer's |
 | `ErrVTPMEKVirtualPolicyMissing` | The certificate would lack the virtual-TPM policy; it is not signed |
 | `ErrVTPMHostResultMissing` | No result for the host |
 | `ErrVTPMHostResultUnavailable` | The result source failed |
 | `ErrVTPMHostResultStale` | The result has expired, is not valid yet, or is older than `MaxResultAge` |
-| `ErrVTPMHostResultNotAffirming` | The host did not pass appraisal |
+| `ErrVTPMHostResultNotAffirming` | The result is not an affirming boot-layer result |
+| `ErrTCGActivationSecretRequired` | `Complete` got no challenge ID or an empty secret |
 | `ErrTCGActivationSecretMismatch` | An activated secret is wrong |
 | `ErrTCGEnrollmentNotFound`, `ErrTCGEnrollmentExpired` | The challenge is unknown, used or too old |
 
