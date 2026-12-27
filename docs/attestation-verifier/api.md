@@ -172,7 +172,7 @@ malformed evidence.
 | Transport | How the list travels | Limit |
 | --- | --- | --- |
 | REST, QUIC | `ima_log` in the JSON body, base64 | 4 MiB for the whole body; a list of about 3 MiB fills it |
-| gRPC, Unix | `optional bytes ima_log` in the protobuf request | 4 MiB for the whole message |
+| gRPC, Unix | `optional bytes ima_log` in the protobuf request | 4 MiB for the whole message, unless the server sets another limit |
 | MCP | `ima_log` in the tool's arguments, base64 | 4 MiB for the whole JSON-RPC request; a list of about 3 MiB fills it |
 | Embedded | `IMALog` in the Go request | none of its own |
 | USB | not carried: every appraisal verb returns `ErrNotSupported` | - |
@@ -181,13 +181,16 @@ The limit covers the whole request: the quote, the certificate and the event
 log count too. On every transport the Verifier reads at most 64 MiB and
 1,000,000 entries; a list over that is not judged and its check is `absent`.
 
-The Go clients measure the request first and send nothing that is over the
-limit. The error names the size and the limit:
+The Go clients for REST, QUIC and MCP measure the request first and send
+nothing that is over the limit. Over gRPC and the Unix socket the Go client
+sends the request and the server refuses it, because the server sets the limit:
+a program that runs the Unix socket server of `pkg/api/unix` can raise it with
+`MaxRecvMsgSize`. The error names the size and the limit:
 
 | Transport | The Go client's error | A larger request from another client |
 | --- | --- | --- |
 | REST, QUIC | "attestation evidence is over the request body limit of the REST and QUIC transports", with the size of the body and of the list before base64 | HTTP 413 |
-| gRPC, Unix | status `ResourceExhausted`, "attestation evidence is over the transport's message limit", with the size of the request and of the list | `ResourceExhausted` |
+| gRPC, Unix | the server's status `ResourceExhausted` and its text, which names the limit; for a request over 4 MiB the client adds "the attestation request is N bytes (IMA list N bytes)" | `ResourceExhausted` |
 | MCP | "attestation evidence is over the MCP request limit", with the least size the request can have | refused by the MCP listener before a tool runs |
 
 A list is never cut to fit: register 10 is replayed from the first entry. Send
