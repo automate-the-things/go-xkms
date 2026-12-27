@@ -51,6 +51,8 @@ func TestReservedAddr_RefusesReservedRanges(t *testing.T) {
 		"::ffff:10.0.0.1",  // IPv4-mapped private
 		"64:ff9b::a00:1",   // NAT64 of 10.0.0.1
 		"2002:a00:1::1",    // 6to4 of 10.0.0.1
+		"fec0::1%eth0",     // a zone does not change the class
+		"fe80::1%eth0",
 	} {
 		if !ReservedAddr(netip.MustParseAddr(addr)) {
 			t.Errorf("ReservedAddr(%s) = false, want true", addr)
