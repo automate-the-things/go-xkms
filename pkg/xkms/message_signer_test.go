@@ -130,6 +130,11 @@ func TestKeyHandle_SignMessage(t *testing.T) {
 	signer, err := SignerByID(ctx, "software:signing:ecdsa-p256:phone-key")
 	require.NoError(t, err)
 
+	require.NotPanics(t, func() {
+		_, err = crypto.SignMessage(signer, rand.Reader, []byte("message"), crypto.Hash(99))
+	})
+	require.Error(t, err, "an unknown hash is refused")
+
 	before := len(keyUseEvents(rec, "phone-key"))
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{Subject: pkix.Name{CommonName: "phone"}}, signer)
 	require.NoError(t, err)
