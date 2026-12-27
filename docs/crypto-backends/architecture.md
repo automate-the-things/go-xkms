@@ -90,10 +90,7 @@ which calls one `initXBackend` per backend in `pkg/server/backend_<backend>.go`
 and registers the result under a fixed name; each tagged backend has a
 `_stub.go` sibling so a build without the tag still compiles and reports the
 backend as unavailable rather than failing to link. There is no other
-registration path: a name-driven factory (`Initialize` over a list of
-`BackendConfig`) once sat beside this one, uncalled, modelling backends with
-operator-supplied names and a randomized default; it was removed because
-readers reasoned from it.
+registration path.
 
 This feature is the implementation half of capability row **"Hardware / cloud
 KMS" (tier 1)**; the operation surface over it is
@@ -106,8 +103,7 @@ tier-2 rows documented in
 ## Model: backend name vs. store type
 
 A key's attributes (`types.KeyAttributes`) carry two separate facts about
-where it lives, and the two used to be conflated into one field
-(go-xkms#312):
+where it lives:
 
 - **`Backend`** is the exact string a backend was registered under —
   `service.backends[name]`'s key — e.g. `token-a` for a second PKCS#11 token
@@ -130,8 +126,7 @@ directly. `StoreType` is also a segment of `types.KeyAttributes.ID()`
 word in the storage identifier for such a backend's keys.
 
 `BackendFor` and `getBackendForKID` resolve `attrs.Backend` only — there is
-no `StoreType` fallback (removed 2026-09-22, pre-release alpha, no migration
-kept). Every producer of `KeyAttributes` that has a name to give it sets
+no `StoreType` fallback. Every producer of `KeyAttributes` that has a name to give it sets
 `Backend` directly: `ParseKeyIDToAttributes` sets it from a Key ID string's
 backend segment, and the Simplified API's `ListKeys` stamps it from the
 registry name it listed under (`stampBackendName`), since a backend's own
