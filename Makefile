@@ -45,9 +45,8 @@ WITH_PKCS11 ?= 1
 
 # Object-storage (go-objstore) backends used by the embedded qrdb datastore for
 # object-store KV and backup/restore targets. The tag names match go-objstore
-# exactly (awss3/minio/gcpstorage/azureblob/glacier/azurearchive).
+# exactly (awss3/gcpstorage/azureblob/glacier/azurearchive).
 WITH_AWS_S3 ?= 1
-WITH_MINIO ?= 1
 WITH_GCP_STORAGE ?= 1
 WITH_AZURE_BLOB ?= 1
 WITH_GLACIER ?= 1
@@ -62,7 +61,7 @@ WITH_FROST ?= 1
 # Every per-feature toggle, in one list: build-full sets each to 1 and
 # build-minimal each to 0.
 FEATURE_TOGGLES := WITH_PKCS8 WITH_TPM2 WITH_AWS_KMS WITH_GCP_KMS WITH_AZURE_KV \
-	WITH_VAULT WITH_PKCS11 WITH_FROST WITH_AWS_S3 WITH_MINIO WITH_GCP_STORAGE \
+	WITH_VAULT WITH_PKCS11 WITH_FROST WITH_AWS_S3 WITH_GCP_STORAGE \
 	WITH_AZURE_BLOB WITH_GLACIER WITH_AZURE_ARCHIVE
 
 # Provider umbrellas: unset by default. WITH_AWS=0 (or 1) sets the provider's
@@ -91,9 +90,9 @@ endif
 # CLI doesn't include pkcs11 (requires CGO) for easier distribution
 CLI_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault frost codec_cbor codec_json codec_msgpack gms_pure_go
 # Server includes all tags including pkcs11 and the object-storage cloud backends
-SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
+SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 # All tags for integration testing (includes all possible build tags)
-ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
+ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 
 # The core tag set: what build-minimal compiles (every WITH_* off), that is
 # only the codec tags the go-qrdb DAO layer always needs, and qrdb_vlog, which
@@ -132,9 +131,6 @@ endif
 # Object-storage (go-objstore) cloud backends.
 ifeq ($(WITH_AWS_S3),1)
 	BUILD_TAGS += awss3
-endif
-ifeq ($(WITH_MINIO),1)
-	BUILD_TAGS += minio
 endif
 ifeq ($(WITH_GCP_STORAGE),1)
 	BUILD_TAGS += gcpstorage
@@ -376,6 +372,8 @@ export XKMS_IMAGE_TAG
 # reference=` patterns. clean-run-images removes a reference only when its
 # repository is on this list: a tag is something any build on the host may
 # carry, so it is not on its own proof of ownership.
+# scripts/reap-stale-ci-stacks.sh reads this line for the images of a killed
+# job (#3838): keep it one `:=` line of quoted patterns.
 XKMS_IMAGE_REPOS := 'go-xkms-*' 'go-xkms/*' 'go-quicbaas-server'
 
 # The effective tag for images this Makefile builds directly (as opposed to
@@ -451,10 +449,11 @@ XKMS_GRPC_TLS_INSECURE ?= true
 #
 # GOFIPS140 is the Go toolchain variable that compiles in the FIPS 140-3 crypto
 # module. The non-FIPS build defaults it to "off"; the FIPS build defaults it to
-# "latest". Both are user-overridable, so an operator can pin an exact certified
-# module version at build time, e.g.:
+# v1.26.0, the module of NIST certificate 5581 and the pin of release.yml's
+# FIPS artifacts (#3956). Both are user-overridable, e.g. for the module of the
+# toolchain's own source tree:
 #
-#   make build-pkcs11-module-fips GOFIPS140_FIPS=v1.0.0
+#   make build-pkcs11-module-fips GOFIPS140_FIPS=latest
 #
 # The FIPS artifact is emitted alongside the non-FIPS one as
 # libxkms_pkcs11_fips.so and self-identifies as FIPS in its CK_INFO /
@@ -463,7 +462,7 @@ XKMS_GRPC_TLS_INSECURE ?= true
 # crypto/fips140.Enabled(), which is module state: GODEBUG=fips140=off turns
 # that false on this very artifact, and the labels used to move with it (#219).
 GOFIPS140 ?= off
-GOFIPS140_FIPS ?= latest
+GOFIPS140_FIPS ?= v1.26.0
 
 # Test timeout for the pkcs11 integration targets. The pkcs11/module package
 # took 485s at normal load (run 72047 attempt 1) and more than 600s at
@@ -698,7 +697,7 @@ else
 endif
 
 .PHONY: test-web
-## test-web: Type-check and unit-test the SDK and svelte-auth
+## test-web: Type-check and unit-test the SDK, svelte-auth and the ACME admin GUI
 ## Runs under coverage so the 90% thresholds in each vitest config gate the
 ## build — a plain `vitest run` reports no coverage and enforces nothing.
 test-web:
@@ -709,6 +708,8 @@ else
 	@cd $(SDK_TS_DIR) && npm ci --silent && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Testing @go-xkms/svelte-auth...$(RESET)"
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
+	@echo "$(CYAN)$(BOLD)→ Testing the ACME admin GUI...$(RESET)"
+	@cd pkg/acme/web && npm ci --silent && npm -w packages/admin test
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
 endif
 
@@ -752,7 +753,7 @@ build-pkcs11-module:
 	@echo "$(GREEN)✓ PKCS#11 module built: $(LIB_DIR)/libxkms_pkcs11.so$(RESET)"
 
 .PHONY: build-pkcs11-module-fips
-## build-pkcs11-module-fips: Build the FIPS 140-3 PKCS#11 shared library (libxkms_pkcs11_fips.so). GOFIPS140_FIPS defaults to latest; pin with GOFIPS140_FIPS=v1.0.0.
+## build-pkcs11-module-fips: Build the FIPS 140-3 PKCS#11 shared library (libxkms_pkcs11_fips.so). GOFIPS140_FIPS defaults to v1.26.0.
 build-pkcs11-module-fips:
 	@echo "$(CYAN)$(BOLD)→ Building FIPS 140-3 PKCS#11 shared library (GOFIPS140=$(GOFIPS140_FIPS))...$(RESET)"
 	@mkdir -p $(LIB_DIR)
@@ -1370,39 +1371,48 @@ coverage-extras:
 ## the BACKEND_STUB_SHARDS profiles of test-backend-stubs) into $(COVERAGE_FILE) and fail when total coverage is below COVERAGE_THRESHOLD. It fails first unless every shard saw the same
 ## package list, each package ran in exactly one shard, and their union is
 ## that list, so no package drops out of the total.
+# The recipe reads the two counts and the stub switch from its environment, never
+# as recipe text: a quote in a value would end the shell's quotes before the
+# check has looked at it.
+coverage-total: export COVERAGE_SHARDS := $(COVERAGE_SHARDS)
+coverage-total: export BACKEND_STUB_SHARDS := $(BACKEND_STUB_SHARDS)
+coverage-total: export COVERAGE_STUB_PROFILE := $(COVERAGE_STUB_PROFILE)
 coverage-total:
+	@positive() { case "$$2" in ''|0*|*[!0-9]*) printf '%s\n' "$(RED)✗ $$1='$$2' is not a positive number$(RESET)"; exit 1;; esac; }; \
+	positive COVERAGE_SHARDS "$$COVERAGE_SHARDS"; \
+	if [ "$$COVERAGE_STUB_PROFILE" = given ]; then positive BACKEND_STUB_SHARDS "$$BACKEND_STUB_SHARDS"; fi
 	@set -e; d=$(COVERAGE_SHARD_DIR); \
-	for i in $$(seq 1 $(COVERAGE_SHARDS)); do \
+	for i in $$(seq 1 "$$COVERAGE_SHARDS"); do \
 		for f in all-$$i.pkgs shard-$$i.pkgs shard-$$i.out; do \
 			[ -s "$$d/$$f" ] || { echo "$(RED)✗ $$d/$$f is missing or empty$(RESET)"; exit 1; }; \
 		done; \
 		cmp -s "$$d/all-1.pkgs" "$$d/all-$$i.pkgs" || { echo "$(RED)✗ shard $$i saw a different package list from shard 1$(RESET)"; exit 1; }; \
 	done; \
-	extra=$$(ls "$$d" | grep -E '^shard-[0-9]+\.out$$' | sed -E 's/^shard-([0-9]+)\.out$$/\1/' | awk -v n=$(COVERAGE_SHARDS) '$$1 + 0 > n' | head -1); \
-	[ -z "$$extra" ] || { echo "$(RED)✗ shard $$extra is beyond COVERAGE_SHARDS=$(COVERAGE_SHARDS)$(RESET)"; exit 1; }; \
+	extra=$$(ls "$$d" | grep -E '^shard-[0-9]+\.out$$' | sed -E 's/^shard-([0-9]+)\.out$$/\1/' | awk -v n="$$COVERAGE_SHARDS" '$$1 + 0 > n' | head -1); \
+	[ -z "$$extra" ] || { echo "$(RED)✗ shard $$extra is beyond COVERAGE_SHARDS=$$COVERAGE_SHARDS$(RESET)"; exit 1; }; \
 	LC_ALL=C sort "$$d/all-1.pkgs" > "$$d/want.pkgs"; \
-	for i in $$(seq 1 $(COVERAGE_SHARDS)); do cat "$$d/shard-$$i.pkgs"; done | LC_ALL=C sort > "$$d/got.pkgs"; \
+	for i in $$(seq 1 "$$COVERAGE_SHARDS"); do cat "$$d/shard-$$i.pkgs"; done | LC_ALL=C sort > "$$d/got.pkgs"; \
 	if ! diff "$$d/want.pkgs" "$$d/got.pkgs"; then \
 		echo "$(RED)✗ the shards' packages are not test-go's package list, each exactly once (< missing, > extra or duplicated)$(RESET)"; exit 1; \
 	fi; \
-	echo "$(GREEN)✓ $$(wc -l < "$$d/want.pkgs") packages, each in exactly one of $(COVERAGE_SHARDS) shards$(RESET)"; \
+	echo "$(GREEN)✓ $$(wc -l < "$$d/want.pkgs") packages, each in exactly one of $$COVERAGE_SHARDS shards$(RESET)"; \
 	mkdir -p $(COVERAGE_DIR); \
 	echo "mode: atomic" > $(COVERAGE_FILE); \
-	for i in $$(seq 1 $(COVERAGE_SHARDS)); do \
+	for i in $$(seq 1 "$$COVERAGE_SHARDS"); do \
 		head -1 "$$d/shard-$$i.out" | grep -qx 'mode: atomic' || { echo "$(RED)✗ shard $$i's profile is not mode: atomic$(RESET)"; exit 1; }; \
 		tail -n +2 "$$d/shard-$$i.out" >> $(COVERAGE_FILE); \
 	done; \
-	if [ "$(COVERAGE_STUB_PROFILE)" = given ]; then \
-		for i in $$(seq 1 $(BACKEND_STUB_SHARDS)); do \
+	if [ "$$COVERAGE_STUB_PROFILE" = given ]; then \
+		for i in $$(seq 1 "$$BACKEND_STUB_SHARDS"); do \
 			f=$(call backend_stub_profile,$$i); \
 			if [ ! -s "$$f" ] || [ "$$(head -1 "$$f")" != "mode: atomic" ]; then \
-				echo "$(RED)✗ $$f is missing, empty or not mode: atomic (COVERAGE_STUB_PROFILE=given): run make test-backend-stubs BACKEND_STUB_SHARD=$$i BACKEND_STUB_SHARDS=$(BACKEND_STUB_SHARDS) (#3475)$(RESET)"; exit 1; \
+				echo "$(RED)✗ $$f is missing, empty or not mode: atomic (COVERAGE_STUB_PROFILE=given): run make test-backend-stubs BACKEND_STUB_SHARD=$$i BACKEND_STUB_SHARDS=$$BACKEND_STUB_SHARDS (#3475)$(RESET)"; exit 1; \
 			fi; \
 			tail -n +2 "$$f" >> $(COVERAGE_FILE); \
 			echo "$(GREEN)✓ merged $$f, the backend stub builds' coverage$(RESET)"; \
 		done; \
-		extra=$$(ls $(COVERAGE_DIR) | sed -nE 's/^backend-stubs-([0-9]+)\.out$$/\1/p' | awk -v n=$(BACKEND_STUB_SHARDS) '$$1 + 0 > n' | head -1); \
-		[ -z "$$extra" ] || { echo "$(RED)✗ backend stub shard $$extra is beyond BACKEND_STUB_SHARDS=$(BACKEND_STUB_SHARDS)$(RESET)"; exit 1; }; \
+		extra=$$(ls $(COVERAGE_DIR) | sed -nE 's/^backend-stubs-([0-9]+)\.out$$/\1/p' | awk -v n="$$BACKEND_STUB_SHARDS" '$$1 + 0 > n' | head -1); \
+		[ -z "$$extra" ] || { echo "$(RED)✗ backend stub shard $$extra is beyond BACKEND_STUB_SHARDS=$$BACKEND_STUB_SHARDS$(RESET)"; exit 1; }; \
 	fi
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/ {print $$3}' | tr -d %); \
 	echo "Total coverage: $${total}%"; \
@@ -1539,6 +1549,20 @@ test-server-fips:
 test-trust-bootstrap-fips:
 	@echo "$(CYAN)→ Testing trust/bootstrap package (FIPS build)...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS_FIPS) ./pkg/trust/bootstrap/...
+
+.PHONY: test-fips
+## test-fips: Run FIPS_TEST_PKGS built as the FIPS artifacts are, with GODEBUG=fips140=only (GOFIPS140_FIPS=latest for the toolchain's own module)
+# The build is release.yml's FIPS leg: no cgo, its tags, the pinned module.
+# Without cgo there is no -race (test-go runs that) and no TPM simulator, whose
+# go-tpm sessions panic under fips140=only (docs/fips/engineering.md, "Known
+# blockers"). GODEBUG goes to the test binaries alone, not to the go command.
+FIPS_TEST_TAGS := pkcs8 awskms gcpkms azurekv vault gms_pure_go qrdb_vlog fips
+FIPS_TEST_PKGS ?= ./pkg/crypto/... ./pkg/keyprovider/... ./pkg/backend/software/... ./pkg/trust/bootstrap/... ./pkg/quantum/... ./pkg/validation/... ./pkg/types/... ./pkg/xkms/... ./pkg/server/...
+test-fips:
+	@echo "$(CYAN)$(BOLD)→ Testing under GOFIPS140=$(GOFIPS140_FIPS), GODEBUG=fips140=only...$(RESET)"
+	@GOFIPS140=$(GOFIPS140_FIPS) CGO_ENABLED=0 $(GO) test -count=1 -timeout $(UNIT_TEST_TIMEOUT) \
+		-exec 'env GODEBUG=fips140=only' -tags="$(call go_tags,$(FIPS_TEST_TAGS))" $(FIPS_TEST_PKGS)
+	@echo "$(GREEN)✓ FIPS tests passed (GOFIPS140=$(GOFIPS140_FIPS))$(RESET)"
 
 .PHONY: test-config
 ## test-config: Run config package unit tests
@@ -2118,7 +2142,7 @@ coverage-xkmsctl:
 # unix, rest, grpc and quic packages included, with the tags and against the
 # compose stack integration-test-api-unix, -rest, -grpc and -quic use, so the
 # run takes none of integration-test-api-all, which stays a target of its own.
-integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-virtual-tpm-appraisal integration-test-kubernetes
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-virtual-tpm-appraisal integration-test-vtpm-instances integration-test-kubernetes
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
 
 # The suites of one integration-test run start the images integration-images
@@ -2148,7 +2172,7 @@ integration-test-shard-4: clean-test-containers integration-images-pull integrat
 integration-test-shard-5: clean-test-containers integration-images-pull integration-test-pkcs11-tool integration-test-pkcs11-ssh integration-test-pkcs11-ssh-login integration-test-quantum
 integration-test-shard-6: clean-test-containers integration-images-pull integration-test-pkcs11-module-external integration-test-pkcs11-conformance integration-test-pkcs11-cabi integration-test-pkcs11-provider-keygen integration-test-sshagent
 integration-test-shard-7: clean-test-containers integration-images-pull integration-test-challenges
-integration-test-shard-8: clean-test-containers integration-images-pull integration-test-awskms integration-test-frost integration-test-initceremony
+integration-test-shard-8: clean-test-containers integration-images-pull integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances
 integration-test-shard-9: clean-test-containers integration-images-pull integration-test-cli
 integration-test-shard-10: clean-test-containers integration-images-pull integration-test-kubernetes
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
@@ -2214,7 +2238,9 @@ check-run-images:
 # harness builds (XKMS_IMAGE_REPOS) and the tag must be this run's. Either
 # bound alone is not ownership -- an unrelated repository on the host can hold
 # any tag, including a numeric run id that matches ours, and can build an
-# image name that matches one of ours under a different tag.
+# image name that matches one of ours under a different tag. A job killed
+# before this runs leaves its images to scripts/reap-stale-ci-stacks.sh, which
+# selects by the same list and the CI prefix of the tag (#3838).
 #
 # Off CI, XKMS_IMAGE_TAG is empty and the images carry the shared local tags
 # (:latest, :dev). Removing those would throw away a developer's build cache,
@@ -2798,7 +2824,7 @@ integration-test-pkcs11-openssl3-provider:
 # own run: a suite that only ever exercises the default build cannot show that the
 # restriction holds, nor that everything approved still works under it.
 integration-test-pkcs11-fips:
-	$(call run_with_server,GOFIPS140=latest PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)conformance)' ./test/integration/pkcs11/module/conformance/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-fips)
+	$(call run_with_server,GOFIPS140=$(GOFIPS140_FIPS) PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)conformance)' ./test/integration/pkcs11/module/conformance/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-fips)
 
 .PHONY: integration-test-pkcs11-fips-enforcement
 # The .so this lane dlopens is compiled FIPS (target-specific GOFIPS140), so it
@@ -3039,8 +3065,11 @@ DOCKER_COMPOSE += -f build/docker/devcontainer/compose.gotmpdir.yaml
 else ifeq ($(RUNNER_ENVIRONMENT),self-hosted)
 # Expanded only by the recipes that start the stack, before their first line
 # runs: every other target, devcontainer-clean first, works without the
-# variable. Inside the devcontainer a suite starts no stack.
-need_host_gotmpdir = $(if $(XKMS_DEVCONTAINER),,$(error RUNNER_HOST_GOTMPDIR is empty on a self-hosted runner: the devcontainer needs it for GOTMPDIR, on the runner's work disk))
+# variable. need_host_gotmpdir_outside is for a start the recipe skips inside
+# the devcontainer, and for no other: a recipe that starts a service there too
+# takes need_host_gotmpdir (#3853).
+need_host_gotmpdir = $(error RUNNER_HOST_GOTMPDIR is empty on a self-hosted runner: the devcontainer needs it for GOTMPDIR, on the runner's work disk)
+need_host_gotmpdir_outside = $(if $(XKMS_DEVCONTAINER),,$(need_host_gotmpdir))
 endif
 else
 DOCKER_COMPOSE := $(call compose,devcontainer) -f build/docker/devcontainer/compose.yaml
@@ -3089,7 +3118,7 @@ devcontainer_goflags = export GOFLAGS=\"\$${GOFLAGS:+\$$GOFLAGS }\$$XKMS_CALLER_
 # command; it may set exec_user, the --user the command is exec'd as, and
 # exits the recipe when it fails.
 define run_in_devcontainer
-	$(need_host_gotmpdir)@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
+	$(need_host_gotmpdir_outside)@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
 		$(1); \
 	else \
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
@@ -3121,8 +3150,10 @@ SUITE_BUILD ?= --build
 XKMS_GOCACHE_VOLUME ?= go-xkms-gocache-$(IMAGE_TAG)
 export XKMS_GOCACHE_VOLUME
 
+# It runs inside the devcontainer too, so it needs the runner's work directory
+# there unless XKMS_COMPOSE_SERVER turns the start off.
 define compose_up_xkms_server
-	$(need_host_gotmpdir)@$(MAKE) --no-print-directory stage-gomodauth
+	$(if $(filter 0 no off,$(XKMS_COMPOSE_SERVER)),,$(need_host_gotmpdir))@$(MAKE) --no-print-directory stage-gomodauth
 	@case "$(XKMS_COMPOSE_SERVER)" in \
 		0|no|off) \
 			echo "$(YELLOW)xkms-server disabled (XKMS_COMPOSE_SERVER=0); the devcontainer serves the socket.$(RESET)" ;; \
@@ -3173,7 +3204,7 @@ export PKCS11_LIB_ONCE_ID
 # server's CA is then published for the suites (ensure-server-ca.sh); a
 # server whose CA cannot be fetched from it, verified, stops the target too.
 define run_with_server
-	$(need_host_gotmpdir)@if [ -z "$$XKMS_DEVCONTAINER" ]; then \
+	$(need_host_gotmpdir_outside)@if [ -z "$$XKMS_DEVCONTAINER" ]; then \
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
 		$(MAKE) --no-print-directory stage-gomodauth && \
 		{ $(DOCKER_COMPOSE) up -d devcontainer --wait 2>/dev/null || $(DOCKER_COMPOSE) up -d devcontainer; } && \
@@ -3525,6 +3556,7 @@ IT_IMAGES.integration-test-quantum := go-xkms-integration-suite
 IT_IMAGES.integration-test-webauthn := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-fido2 := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-virtual-tpm-appraisal := go-xkms-integration-suite
+IT_IMAGES.integration-test-vtpm-instances := $(IT_IMAGES_DEVCONTAINER)
 
 # The images integration-images-pull takes: those of the integration-test-*
 # goals of this make (the CI group's suites). A goal with no IT_IMAGES.<goal>
@@ -3535,7 +3567,9 @@ IT_PULL_IMAGES = $(if $(and $(IT_PULL_SUITES),$(if $(IT_PULL_UNDECLARED),,1)),$(
 
 # A shard loads the images the integration-images CI job handed over: each
 # <image>=<digest ref> of INTEGRATION_IMAGE_REFS whose image is on
-# IT_PULL_IMAGES is pulled and tagged with this run's XKMS_IMAGE_TAG. With
+# IT_PULL_IMAGES is pulled and tagged with this run's XKMS_IMAGE_TAG; the
+# job's last step takes them off its host again (scripts/ci-registry.sh
+# handoff release, #3838). With
 # none (a local run, or a run that could not publish), it builds them itself,
 # as integration-test does.
 INTEGRATION_IMAGE_REFS ?=
@@ -3799,6 +3833,13 @@ integration-test-clusterca:
 integration-test-trust-roots:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/trust-roots/... -timeout 10m,integration-test-trust-roots)
 
+.PHONY: integration-test-kubernetes-pki
+## integration-test-kubernetes-pki: Run only the Kubernetes PKI tests of pkg/ca, with -race, under the kubernetes build tag (docs/kubernetes-pki); test-unit and coverage run them too, since TEST_TAGS carries kubernetes
+# The suite starts no container (it signs with an in-process CA), so it runs
+# on the host like the unit tests; -race needs cgo, so it is pinned on.
+integration-test-kubernetes-pki:
+	CGO_ENABLED=1 $(GO) test -race -timeout $(UNIT_TEST_TIMEOUT) -tags='$(call go_tags,kubernetes $(TEST_TAGS))' -run 'Kubernetes' ./pkg/ca/
+
 .PHONY: integration-test-trust-root-list-sync
 ## integration-test-trust-root-list-sync: Run the signed trust-root list suite: newer list replaces roots, position held across a restart, stale/unsigned/foreign lists refused, appraisal reports the list position (runs in devcontainer)
 integration-test-trust-root-list-sync:
@@ -3813,6 +3854,27 @@ integration-test-kms-key-state:
 ## integration-test-luks-key-release: Run the LUKS key-release suite: format, unlock, rotate and refusal of a volume whose keyslot credential attested-key-release releases (runs in devcontainer)
 integration-test-luks-key-release:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/luks-key-release/... -timeout 10m,integration-test-luks-key-release)
+
+# A named vTPM instance runs as its own user, which only root can switch to, so
+# this suite runs as root. The normal user compiles the test binary and root runs
+# only that binary: a go command run as root would leave files in the shared Go
+# caches and the checkout that later runs of the normal user cannot write.
+VTPM_INSTANCES_TEST_BIN := $(BIN_DIR)/vtpm-instances.test
+
+.PHONY: integration-test-vtpm-instances-build
+## integration-test-vtpm-instances-build: Compile the named vTPM instance suite as the normal user (runs in devcontainer)
+integration-test-vtpm-instances-build:
+	$(call run_in_devcontainer,mkdir -p $(BIN_DIR) && $(GO) test -c -tags='$(call go_tags,integration $(BUILD_TAGS))' -o $(VTPM_INSTANCES_TEST_BIN) ./test/integration/vtpm-instances,integration-test-vtpm-instances-build)
+
+# The run_in_devcontainer step of integration-test-vtpm-instances: the build in
+# the devcontainer as its normal user, then root for the command.
+vtpm_instances_root = $(MAKE) --no-print-directory integration-test-vtpm-instances-build || exit 1; exec_user=0:0
+
+.PHONY: integration-test-vtpm-instances
+## integration-test-vtpm-instances: Run the named vTPM instance suite as root: encrypted state, QEMU control mode, refusal on another host boot and of a swapped older state; a skipped test fails it (runs in devcontainer)
+integration-test-vtpm-instances:
+	@echo "$(CYAN)$(BOLD)→ Running named vTPM instance integration tests as root...$(RESET)"
+	$(call run_in_devcontainer,bash scripts/run-root-suite.sh integration-test-vtpm-instances $(VTPM_INSTANCES_TEST_BIN),integration-test-vtpm-instances,$(vtpm_instances_root))
 
 .PHONY: integration-test-virtual-tpm-appraisal
 ## integration-test-virtual-tpm-appraisal: Run the vTPM layer appraisal suite: recorded host and VM evidence affirms, another host's or a missing binding quote is refused (runs directly; in the suite image when SUITE_BUILD is empty)
@@ -4779,47 +4841,100 @@ LINT_TAGS_root_raft := $(LINT_TAGS_root),raft
 # cleaned before any pass whose tag set differs from the previous pass's:
 # that cache is keyed by build tags, so a different tag set reuses none of
 # it, while root -> sdk/go (same tags, sdk/go replaces root with ../..) does.
-# GOCACHE is NOT cleaned: golangci-lint loads every dependency from the
-# export data `make vet` already compiled under the same tags, so cleaning it
-# would recompile the whole graph once more.
+# GOCACHE is NOT cleaned: the passes share the export data of every package
+# their tags do not change, and so does the `make vet` that follows them in
+# CI. lint and vet both run without -trimpath, so they share these entries
+# with each other and not with builds and tests, which keep the flag (#4038).
+# The clean between tag sets is the LINT_JOBS=1 order; with LINT_JOBS above 1
+# the passes share golangci-lint's cache at once, so nothing is cleaned
+# between them and disk-usage.sh reports once, after the last pass.
 LINT_CI ?=
 
 vet_empty :=
 vet_space := $(vet_empty) $(vet_empty)
 vet_comma := ,
-# BUILD_TAGS (codecs plus the go-objstore backends: awss3, minio, gcpstorage,
+# BUILD_TAGS (codecs plus the go-objstore backends: awss3, gcpstorage,
 # azureblob, glacier, azurearchive) as a comma list. go vet takes one -tags
 # flag and keeps only the last one, so the root passes below pass a single
 # -tags that is the lint tag set unioned with these; appending a second -tags
 # to $(GOVET) used to silently drop BUILD_TAGS (#1348).
 VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 
+# LINT_JOBS and VET_JOBS: how many of the four golangci-lint passes of `make
+# lint`, and of the four go vet passes of `make vet`, run at once
+# (scripts/run-passes.sh). The passes, their order, their tags and the
+# config are the same at every value; 1 runs them one after another as the
+# targets always did. At more than 1 each pass writes its own log, the logs
+# print in pass order once all have finished, and every failed pass is named.
+# Concurrent runs are safe on both caches: `go help cache` says "The cache is
+# safe for concurrent invocations of the go command", and golangci-lint's
+# analysis cache is its copy of that same cmd/go cache (keyed by package,
+# tags and linter config). What serialises golangci-lint is only its instance
+# lock, which `golangci-lint run --help` documents as "--allow-parallel-runners
+# Allow multiple parallel golangci-lint instances running. If false (default)
+# - golangci-lint acquires file lock on start.", so the passes take that flag
+# whenever LINT_JOBS is above 1. The default 3 is measured, peak RSS against
+# the CI job's 24g, in the cv186c lane notes (owner ruling 1931). With
+# LINT_CI set, LINT_JOBS defaults to 1: its cache clean between tag sets is
+# a serial order (.github/scripts/make-gates-test.sh holds it to that).
+LINT_JOBS ?= $(if $(LINT_CI),1,3)
+VET_JOBS ?= 3
+
+lint_parallel_flag = $(if $(filter-out 1,$(LINT_JOBS)), --allow-parallel-runners)
+
+# Each pass is three words for scripts/run-passes.sh: its label, its tag set
+# and its command. lint_module_tags/vet_module_tags give a LINT_MODULES
+# module's tag set, exactly as the per-module case of the targets always did.
+lint_module_tags = $(call go_tags,$(LINT_TAGS_root))
+vet_module_tags = $(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))
+# A lint pass reads the recipe's LINT_BASE scope from its environment:
+# LINT_SCOPED is 1 when a scope applies, LINT_SCOPE_PKGS holds its root
+# packages and LINT_SCOPE_MODS its nested modules (each space-delimited).
+# lint_root_cmd lints the root module under tag set $(1) with environment
+# $(2): in a scope, the scope's packages that build under those tags (none,
+# and the pass passes, when none does); else GO_LINT_PKGS, or every package.
+# lint_nested_cmd lints module $(1) whole under tag set $(2), unless a scope
+# applies that leaves it out.
+lint_root_cmd = dirs="$(lint_pkgs)"; if [ -n "$$LINT_SCOPED" ]; then dirs=""; if [ -n "$$LINT_SCOPE_PKGS" ]; then dirs=$$($(2) $(GO) list -e$(if $(1), -tags $(1)) -f "{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}" $$LINT_SCOPE_PKGS) || exit 1; fi; if [ -z "$$dirs" ]; then echo "    no package in the scope"; exit 0; fi; fi; $(2) "$$GOLANGCI_LINT_BIN" run $$dirs$(lint_parallel_flag)$(if $(1), --build-tags $(1))
+lint_nested_cmd = [ -z "$$LINT_SCOPED" ] || case "$$LINT_SCOPE_MODS" in *" $(1) "*) ;; *) echo "    not in the scope"; exit 0 ;; esac; cd $(1) && "$$GOLANGCI_LINT_BIN" run$(lint_parallel_flag)$(if $(2), --build-tags $(2))
+lint_module_pass = 'golangci-lint ($(1))$(if $(2), [tags: $(2)])' '$(2)' '$(if $(filter .,$(1)),$(call lint_root_cmd,$(2),),$(call lint_nested_cmd,$(1),$(2)))'
+lint_root_pass = 'golangci-lint (.) [tags: $(1)]' '$(1)' '$(call lint_root_cmd,$(1),CGO_ENABLED=1)'
+vet_module_pass = 'go vet ($(1))$(if $(2), [tags: $(2)])' '$(2)' 'cd $(1) && $(GO) vet$(if $(2), -tags $(2)) ./...'
+vet_root_pass = 'go vet (.) [tags: $(1)]' '$(1)' 'CGO_ENABLED=1 $(GO) vet -tags $(1) ./...'
+
+# The four passes of each target, in order: every LINT_MODULES module, then
+# the root module under its backend and its raft tag set. lint and vet take
+# only LINT_PART's half of them (LINT_PART_MODULES, LINT_PART_ROOT_SETS), and
+# GO_LINT_PKGS, or a LINT_BASE scope, narrows its passes.
+LINT_PASSES = $(foreach m,$(LINT_PART_MODULES),$(call lint_module_pass,$(m),$(call lint_module_tags,$(m)))) $(foreach t,$(if $(filter backends,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_backends))) $(if $(filter raft,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_raft))),$(call lint_root_pass,$(t)))
+VET_PASSES = $(foreach m,$(LINT_PART_MODULES),$(call vet_module_pass,$(m),$(call vet_module_tags,$(m)))) $(foreach t,$(if $(filter backends,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))) $(if $(filter raft,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))),$(call vet_root_pass,$(t)))
+
 .PHONY: vet
-## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
+## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend and raft tag sets, VET_JOBS at a time (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
 # CI runs `make vet LINT_PART=N` after `make lint LINT_PART=N` in the same
 # lint leg, on the build cache golangci-lint warmed (#2961): part 1 vets the
 # root module and its backends pass, part 2 the other modules and the root
 # module's raft pass. Each pass's command and tags are those of the full run.
 vet:
-	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@for m in $(LINT_PART_MODULES); do \
-		case "$$m" in \
-			*) tags="$(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))" ;; \
-		esac; \
-		echo "$(CYAN)  → go vet ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
-		( cd "$$m" && $(GO) vet $${tags:+-tags "$$tags"} ./... ) || exit 1; \
-	done
-	@for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"); do \
-		echo "$(CYAN)  → go vet (.) [tags: $$tags]$(RESET)"; \
-		CGO_ENABLED=1 $(GO) vet -tags "$$tags" ./... || exit 1; \
-	done
+	@echo "$(CYAN)$(BOLD)→ Running go vet (VET_JOBS=$(VET_JOBS))...$(RESET)"
+	@# go vet re-reads cgo files by the paths in the cached cgo output. Under
+	@# -trimpath clones share that entry, and its paths are those of the clone
+	@# that wrote it (#4038): vet without the flag, as lint does.
+	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	if ! scripts/run-passes.sh $(VET_JOBS) $(VET_PASSES); then \
+		echo "$(RED)$(BOLD)✗ go vet failed$(RESET)"; \
+		exit 1; \
+	fi
 	@echo "$(GREEN)✓ Vet checks passed$(RESET)"
 
 .PHONY: vet-integration
 ## vet-integration: Compile-only gate for every test/integration suite, one go vet per distinct //go:build tag combination (go-xkms#650)
 vet-integration:
 	@echo "$(CYAN)$(BOLD)→ Running go vet across test/integration (per build-tag combination)...$(RESET)"
-	@scripts/vet-integration.sh
+	@# Without -trimpath as in vet (#4038): test/integration/pkcs11/module/cabi
+	@# is cgo source.
+	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	scripts/vet-integration.sh
 	@echo "$(GREEN)✓ Integration compile gate passed$(RESET)"
 
 # actionlint validates workflow syntax, expressions, runner labels and (when
@@ -4956,9 +5071,9 @@ $(error LINT_PART is '$(LINT_PART)': it is empty, 1 or 2)
 endif
 
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets (LINT_PART=1|2: one half; LINT_BASE=<rev> lints only that diff's scope (scripts/lint-scope.sh); else GO_LINT_PKGS narrows the root module's runs to those packages; other modules are linted whole)
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend and raft tag sets, LINT_JOBS at a time (LINT_PART=1|2: one half; LINT_BASE=<rev> lints only that diff's scope (scripts/lint-scope.sh); else GO_LINT_PKGS narrows the root module's runs to those packages; other modules are linted whole)
 lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
-	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Running linters (LINT_JOBS=$(LINT_JOBS))...$(RESET)"
 	$(if $(lint_pkgs),@echo "$(CYAN)  → GO_LINT_PKGS: the root module's runs lint only: $(lint_pkgs); every other module is linted whole$(RESET)")
 	@# golangci-lint's cgocall re-reads cgo files by their build paths, which
 	@# -trimpath makes module-relative (#2309): lint without it.
@@ -4969,18 +5084,12 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 		echo "$(YELLOW)  Install with: make install-tools$(RESET)"; \
 		exit 1; \
 	fi; \
-	lint_ci_prev=""; \
-	lint_ci_before() { \
-		[ -n "$(LINT_CI)" ] || return 0; \
-		if [ -n "$$lint_ci_prev" ] && [ "$$lint_ci_prev" != "x$$1" ]; then \
-			echo "$(CYAN)  → golangci-lint cache clean (tags changed, nothing reusable)$(RESET)"; \
-			$$GOLANGCI_LINT_BIN cache clean || exit 1; \
-		fi; \
-		lint_ci_prev="x$$1"; \
-	}; \
-	lint_ci_after() { \
-		[ -z "$(LINT_CI)" ] || .github/scripts/disk-usage.sh "after golangci-lint $$1"; \
-	}; \
+	export GOLANGCI_LINT_BIN; \
+	if [ -n "$(LINT_CI)" ]; then \
+		RUN_PASSES_BEFORE='echo "$(CYAN)  → golangci-lint cache clean (tags changed, nothing reusable)$(RESET)"; "$$GOLANGCI_LINT_BIN" cache clean'; \
+		RUN_PASSES_AFTER='.github/scripts/disk-usage.sh "after golangci-lint $$1"'; \
+		export RUN_PASSES_BEFORE RUN_PASSES_AFTER; \
+	fi; \
 	lint_base="$(LINT_BASE)"; \
 	if [ -z "$$lint_base" ] && lb_file=$$(git rev-parse --git-path $(LINT_BASE_FILE) 2>/dev/null) && [ -f "$$lb_file" ]; then \
 		lb_head=""; lb_base=""; \
@@ -4991,74 +5100,30 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 			echo "$(YELLOW)  ⚠ $$lb_file names another HEAD: ignored, every module is linted$(RESET)"; \
 		fi; \
 	fi; \
-	scoped=""; scope_pkgs=""; scope_mods=" "; \
+	LINT_SCOPED=""; LINT_SCOPE_PKGS=""; LINT_SCOPE_MODS=" "; \
 	if [ -n "$$lint_base" ]; then \
 		if ! scope=$$(scripts/lint-scope.sh "$$lint_base" HEAD $(filter-out .,$(LINT_MODULES))); then \
 			echo "$(YELLOW)  ⚠ scripts/lint-scope.sh failed: every module is linted$(RESET)"; \
 		elif [ "$$scope" = ALL ]; then \
 			echo "$(CYAN)  → lint scope from $$lint_base: ALL, every module$(RESET)"; \
 		else \
-			scoped=1; \
+			LINT_SCOPED=1; \
 			for e in $$scope; do \
 				case "$$e" in \
-					pkg:*) scope_pkgs="$$scope_pkgs ./$${e#pkg:}" ;; \
-					module:*) scope_mods="$$scope_mods$${e#module:} " ;; \
+					pkg:*) LINT_SCOPE_PKGS="$$LINT_SCOPE_PKGS ./$${e#pkg:}" ;; \
+					module:*) LINT_SCOPE_MODS="$$LINT_SCOPE_MODS$${e#module:} " ;; \
 					*) echo "$(RED)✗ scripts/lint-scope.sh printed [$$e]$(RESET)"; exit 1 ;; \
 				esac; \
 			done; \
-			echo "$(CYAN)  → lint scope from $$lint_base: root packages:$${scope_pkgs:- none}; nested modules:$$scope_mods$(RESET)"; \
+			echo "$(CYAN)  → lint scope from $$lint_base: root packages:$${LINT_SCOPE_PKGS:- none}; nested modules:$$LINT_SCOPE_MODS$(RESET)"; \
 		fi; \
 	fi; \
-	lint_root() { \
-		lr_env=$$1; lr_tags=$$2; lr_dirs=""; \
-		if [ -n "$$scoped" ]; then \
-			if [ -n "$$scope_pkgs" ]; then \
-				lr_dirs=$$(env $$lr_env $(GO) list -e $${lr_tags:+-tags "$$lr_tags"} -f '{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' $$scope_pkgs) || return 1; \
-			fi; \
-			if [ -z "$$lr_dirs" ]; then \
-				echo "$(CYAN)  → golangci-lint (.)$${lr_tags:+ [tags: $$lr_tags]}: no package in the scope$(RESET)"; \
-				return 0; \
-			fi; \
-		else \
-			lr_dirs="$(lint_pkgs)"; \
-		fi; \
-		lint_ci_before "$$lr_tags"; \
-		echo "$(CYAN)  → golangci-lint (.)$${lr_tags:+ [tags: $$lr_tags]}$${scoped:+ [scoped]}$(RESET)"; \
-		env $$lr_env $$GOLANGCI_LINT_BIN run $${lr_tags:+--build-tags "$$lr_tags"} $$lr_dirs || return 1; \
-		lint_ci_after "(.)$${lr_tags:+ [tags: $$lr_tags]}"; \
-	}; \
-	for m in $(LINT_PART_MODULES); do \
-		case "$$m" in \
-			*) tags="$(call go_tags,$(LINT_TAGS_root))" ;; \
-		esac; \
-		if [ "$$m" = . ]; then \
-			if ! lint_root "" "$$tags"; then \
-				echo "$(RED)$(BOLD)✗ Linting failed in .$(RESET)"; \
-				exit 1; \
-			fi; \
-			continue; \
-		fi; \
-		if [ -n "$$scoped" ]; then \
-			case "$$scope_mods" in \
-				*" $$m "*) ;; \
-				*) echo "$(CYAN)  → golangci-lint ($$m): not in the scope$(RESET)"; continue ;; \
-			esac; \
-		fi; \
-		lint_ci_before "$$tags"; \
-		echo "$(CYAN)  → golangci-lint ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
-		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} ); then \
-			echo "$(RED)$(BOLD)✗ Linting failed in $$m$(RESET)"; \
-			exit 1; \
-		fi; \
-		lint_ci_after "($$m)$${tags:+ [tags: $$tags]}"; \
-	done; \
-	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft))"); do \
-		if ! lint_root CGO_ENABLED=1 "$$tags"; then \
-			echo "$(RED)$(BOLD)✗ Linting failed (.) [tags: $$tags]$(RESET)"; \
-			exit 1; \
-		fi; \
-	done; \
-	if [ -n "$$scoped" ]; then \
+	export LINT_SCOPED LINT_SCOPE_PKGS LINT_SCOPE_MODS; \
+	if ! scripts/run-passes.sh $(LINT_JOBS) $(LINT_PASSES); then \
+		echo "$(RED)$(BOLD)✗ Linting failed$(RESET)"; \
+		exit 1; \
+	fi; \
+	if [ -n "$$LINT_SCOPED" ]; then \
 		echo "$(GREEN)✓ Linting complete (the scope of $$lint_base..HEAD)$(RESET)"; \
 	else \
 		echo "$(GREEN)✓ Linting complete ($(LINT_PART_MODULES), plus root $(LINT_PART_ROOT_SETS) tag sets)$(RESET)"; \
@@ -5422,7 +5487,6 @@ help:
 	@echo "  $(GREEN)WITH_VAULT=1/0$(RESET)          HashiCorp Vault keys (default: $(WITH_VAULT))"
 	@echo "  $(GREEN)WITH_FROST=1/0$(RESET)          FROST threshold signatures (default: $(WITH_FROST))"
 	@echo "  $(GREEN)WITH_AWS_S3=1/0$(RESET)         S3 object storage (default: $(WITH_AWS_S3))"
-	@echo "  $(GREEN)WITH_MINIO=1/0$(RESET)          MinIO object storage (default: $(WITH_MINIO))"
 	@echo "  $(GREEN)WITH_GCP_STORAGE=1/0$(RESET)    GCS object storage (default: $(WITH_GCP_STORAGE))"
 	@echo "  $(GREEN)WITH_AZURE_BLOB=1/0$(RESET)     Azure Blob object storage (default: $(WITH_AZURE_BLOB))"
 	@echo "  $(GREEN)WITH_GLACIER=1/0$(RESET)        Glacier archive storage (default: $(WITH_GLACIER))"

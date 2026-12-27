@@ -63,11 +63,17 @@ func NewNodeAppender(client VlogSource, cfg NodeAppenderConfig) *NodeAppender {
 // (*UnsupportedKeyError: go-qrdb's verifiable log signs heads with Ed25519
 // and ECDSA P-256 only), Append appends nothing and returns nil: the CA's
 // log is off for that key and the CA goes on issuing. Every other key error
-// takes the normal path, so an unbound CA still fails the append.
+// takes the normal path, so an unbound CA still fails the append. A caller
+// that must not go on unlogged appends through Required.
 func (a *NodeAppender) Append(ctx context.Context, log string, entry []byte) error {
-	if a.keyUnsupported(ctx) {
+	if a.unsupportedKey(ctx) != nil {
 		return nil
 	}
+	return a.append(ctx, log, entry)
+}
+
+// append appends one entry to log, creating the log when it is missing.
+func (a *NodeAppender) append(ctx context.Context, log string, entry []byte) error {
 	if a.cfg.Context != nil {
 		c, err := a.cfg.Context(ctx)
 		if err != nil {
@@ -109,14 +115,40 @@ func (a *NodeAppender) create(ctx context.Context, vl transport.VlogClient, log 
 	return err
 }
 
-// keyUnsupported reports whether Keys names a key no log checkpoint can be
-// signed with.
-func (a *NodeAppender) keyUnsupported(ctx context.Context) bool {
+// unsupportedKey returns the *UnsupportedKeyError of a key no log checkpoint
+// can be signed with, and nil for any other answer of Keys.
+func (a *NodeAppender) unsupportedKey(ctx context.Context) error {
 	if a.cfg.Keys == nil {
-		return false
+		return nil
 	}
-	_, err := a.cfg.Keys.KeyType(ctx)
-	return IsUnsupportedKey(err)
+	if _, err := a.cfg.Keys.KeyType(ctx); IsUnsupportedKey(err) {
+		return err
+	}
+	return nil
+}
+
+// requiredNode is a NodeAppender that fails where Append skips.
+type requiredNode struct{ node *NodeAppender }
+
+// Append appends one entry to log, or returns the *UnsupportedKeyError of a
+// CA key that cannot sign the log's checkpoint.
+func (r requiredNode) Append(ctx context.Context, log string, entry []byte) error {
+	if err := r.node.unsupportedKey(ctx); err != nil {
+		return err
+	}
+	return r.node.append(ctx, log, entry)
+}
+
+// Required returns a for a caller that must not hand anything out unlogged.
+// A NodeAppender skips the append, and reports success, while the CA key
+// cannot sign a log checkpoint; the appender Required returns for it fails
+// with the *UnsupportedKeyError instead. Any other appender is returned
+// unchanged.
+func Required(a Appender) Appender {
+	if n, ok := a.(*NodeAppender); ok {
+		return requiredNode{node: n}
+	}
+	return a
 }
 
 // IsUnsupportedKey reports whether err says the CA key cannot sign a log

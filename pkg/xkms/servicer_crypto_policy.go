@@ -45,6 +45,8 @@ var ErrInvalidCryptoPolicy = errors.New("keystore: invalid crypto policy")
 // enforcedCryptoPolicies), so a reader never sees a state between a
 // failure and the store that replaces it other than a refusal.
 func (s *XKMSService) SetCryptoPolicyStore(store *policystore.Store) {
+	s.cryptoPolicyMu.Lock()
+	defer s.cryptoPolicyMu.Unlock()
 	s.cryptoPolicies.store(store)
 	s.cryptoPolicyCache.clear()
 	s.cryptoPolicyFault.Store(nil)
@@ -61,8 +63,8 @@ func (s *XKMSService) SetCryptoPolicyStoreFailed(cause error) {
 	if cause != nil {
 		fault = fmt.Errorf("%w: the crypto policy store failed to open: %w", ErrNotConfigured, cause)
 	}
-	// The fault is published before the previous store is dropped, so no
-	// call runs under that store's policies once the failure is recorded.
+	s.cryptoPolicyMu.Lock()
+	defer s.cryptoPolicyMu.Unlock()
 	s.cryptoPolicyFault.Store(&fault)
 	s.cryptoPolicies.store(nil)
 	s.cryptoPolicyCache.clear()
@@ -71,14 +73,28 @@ func (s *XKMSService) SetCryptoPolicyStoreFailed(cause error) {
 // cryptoPolicyStore returns the wired store, the recorded build fault, or
 // ErrNotConfigured when neither was set.
 func (s *XKMSService) cryptoPolicyStore() (*policystore.Store, error) {
-	if fault := s.cryptoPolicyFault.Load(); fault != nil {
-		return nil, *fault
+	store, err := s.cryptoPolicyState()
+	if err != nil {
+		return nil, err
 	}
-	store := s.cryptoPolicies.load()
 	if store == nil {
 		return nil, ErrNotConfigured
 	}
 	return store, nil
+}
+
+// cryptoPolicyState returns the wired crypto policy store, or the fault
+// that kept a configured one from opening. Both nil means none was ever
+// configured, the only state in which no policy limits a key verb. The two
+// are read together, so a store that fails, or recovers, during the read is
+// never taken for one that was not configured.
+func (s *XKMSService) cryptoPolicyState() (*policystore.Store, error) {
+	s.cryptoPolicyMu.RLock()
+	defer s.cryptoPolicyMu.RUnlock()
+	if fault := s.cryptoPolicyFault.Load(); fault != nil {
+		return nil, *fault
+	}
+	return s.cryptoPolicies.load(), nil
 }
 
 // CryptoPolicyGet returns the operator policy or the caller's tenant's.

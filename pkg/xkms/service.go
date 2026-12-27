@@ -158,6 +158,9 @@ type XKMSService struct {
 	// rotationPolicyHook, when set by a test, runs after SetKeyRotationPolicy
 	// has resolved the key and before it takes the key's version claim.
 	rotationPolicyHook func(keyID string)
+	// versionCommittedHook, when set by a test, runs once a rotation has
+	// recorded the new version and before it moves the policy record to it.
+	versionCommittedHook func(keyID string)
 	// purgeListedHook, when set by a test, runs after PurgeDueKeys lists a due record.
 	purgeListedHook func(keyID string)
 	// purgeDueHook, when set by a test, runs once the purge has found a record due.
@@ -172,10 +175,13 @@ type XKMSService struct {
 	// policy calls then refuse rather than run unjudged. nil while it was
 	// built, or was never asked for.
 	cryptoPolicyFault atomic.Pointer[error]
-	devices           subsystem[*devicereg.Registry]
-	peerEvidence      subsystem[*peergate.Collector]
-	appraiser         subsystem[*appraisal.Appraiser]
-	dekStatus         subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
+	// cryptoPolicyMu makes the store and its fault one state: a setter
+	// changes both under it, and cryptoPolicyState reads both under it.
+	cryptoPolicyMu sync.RWMutex
+	devices        subsystem[*devicereg.Registry]
+	peerEvidence   subsystem[*peergate.Collector]
+	appraiser      subsystem[*appraisal.Appraiser]
+	dekStatus      subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
 	// The relying party and tenant router are published by host builds
 	// while ceremonies may already read them.
 	webauthnService atomic.Pointer[webauthn.Service]
@@ -1285,6 +1291,9 @@ func getBackendForKID(kid string) (Backend, *types.KeyAttributes, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := refuseWrappingKey(attrs); err != nil {
+		return nil, nil, err
+	}
 
 	b, err := resolveBackendFromAttrs(attrs)
 	if err != nil {
@@ -1666,7 +1675,8 @@ func DeleteKeyByID(ctx context.Context, kid string) error {
 	return guardPackageDelete(ctx, attrs, func() error { return b.DeleteKey(ctx, attrs) })
 }
 
-// ListKeys lists all keys across all backends or from a specific backend
+// ListKeys lists all keys across all backends or from a specific backend. A
+// secret key that is not the service's is left out (see isServiceKey).
 func ListKeys(ctx context.Context, backendName ...string) ([]*types.KeyAttributes, error) {
 	if !IsInitialized() {
 		return nil, ErrNotInitialized
@@ -1698,6 +1708,7 @@ func ListKeys(ctx context.Context, backendName ...string) ([]*types.KeyAttribute
 		if err != nil {
 			return nil, err
 		}
+		keys = serviceKeys(keys)
 		stampBackendName(keys, backendName[0])
 		return keys, nil
 	}
@@ -1709,6 +1720,7 @@ func ListKeys(ctx context.Context, backendName ...string) ([]*types.KeyAttribute
 			// Log error but continue with other backends
 			continue
 		}
+		keys = serviceKeys(keys)
 		stampBackendName(keys, name)
 		allKeys = append(allKeys, keys...)
 	}

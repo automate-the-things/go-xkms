@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import { KeyVersionsClient } from './keyVersions.js';
 import type { PageQuery } from '../types/common.js';
 import type {
@@ -57,7 +57,7 @@ import type {
 const BASE = '/api/v1/keys';
 
 function keyPath(id: string, suffix = ''): string {
-  return `${BASE}/${encodeURIComponent(id)}${suffix}`;
+  return `${BASE}/${encodePathSegment(id)}${suffix}`;
 }
 
 /** Key lifecycle and crypto operations. */

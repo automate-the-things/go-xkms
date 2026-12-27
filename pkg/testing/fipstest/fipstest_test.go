@@ -92,6 +92,21 @@ func TestOutsideFIPSAfterRefusal_FailsOnAnotherError(t *testing.T) {
 	}
 }
 
+// A typed refusal is followed by a rerun, except in a binary the fips tag
+// compiled the suite out of. The name is of no test, so a rerun shows as a
+// failure.
+func TestOutsideFIPSAfterRefusal_RerunsATypedRefusalUnlessCompiledOut(t *testing.T) {
+	errTyped := errors.New("pkg: algorithm unavailable under FIPS")
+	tb := &recordingTB{TB: t, name: "TestNoSuchTest"}
+	ok := OutsideFIPSAfterRefusal(tb, errTyped, errTyped)
+	if ok == fips140.Enforced() {
+		t.Fatalf("carry on = %v with fips140=only enforced = %v", ok, fips140.Enforced())
+	}
+	if reran, want := tb.fatal != "", fips140.Enforced() && !suitesCompiledOut; reran != want {
+		t.Fatalf("rerun = %v, want %v (compiled out: %v): %s", reran, want, suitesCompiledOut, tb.fatal)
+	}
+}
+
 func TestIsRefusal(t *testing.T) {
 	errTyped := errors.New("pkg: algorithm unavailable under FIPS")
 	moduleErr := errors.New("crypto/ecdh: use of X25519 is not allowed in FIPS 140-only mode")

@@ -56,8 +56,9 @@ type Config struct {
 	// Client reaches go-xkms.
 	Client Client
 
-	// Backend names the go-xkms backend holding the keys; empty selects the
-	// service's default.
+	// Backend names the go-xkms backend holding the keys. It is required:
+	// go-xkms refuses a key request that names no backend over REST and
+	// gRPC, so a plugin without one could neither encrypt nor decrypt.
 	Backend string
 
 	// EncryptKey names the key that encrypts. It also decrypts.
@@ -86,6 +87,9 @@ type Service struct {
 func New(cfg Config) (*Service, error) {
 	if cfg.Client == nil {
 		return nil, fmt.Errorf("%w: no go-xkms client", ErrConfig)
+	}
+	if cfg.Backend == "" {
+		return nil, fmt.Errorf("%w: no go-xkms backend", ErrConfig)
 	}
 	if err := checkKeyName(cfg.EncryptKey); err != nil {
 		return nil, fmt.Errorf("%w: encryption key: %v", ErrConfig, err)
