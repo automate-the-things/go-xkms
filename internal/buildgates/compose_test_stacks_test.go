@@ -16,22 +16,18 @@ import (
 // relative paths of all of them from the directory of the first.
 var testStackFiles = []string{"docker-compose.yml", "test/docker/docker-compose.test.yml"}
 
-// rootSoftHSMBuild finds the root Dockerfile's SoftHSM build and its optional
-// prefix; scripts/build-softhsm.sh installs under /usr without one.
-var rootSoftHSMBuild = regexp.MustCompile(`(?m)^RUN DESTDIR=\S+ sh /build/build-softhsm\.sh(?: (\S+))?$`)
+// rootSoftHSMBuild finds the root Dockerfile's SoftHSM build and the prefix it
+// passes to scripts/build-softhsm.sh.
+var rootSoftHSMBuild = regexp.MustCompile(`(?m)^RUN DESTDIR=\S+ sh /build/build-softhsm\.sh (\S+)$`)
 
 // installedSoftHSM is the PKCS#11 library the root Dockerfile installs.
 func installedSoftHSM(t *testing.T) string {
 	t.Helper()
 	m := rootSoftHSMBuild.FindStringSubmatch(readCacheFile(t, "Dockerfile"))
 	if m == nil {
-		t.Fatal("the root Dockerfile runs no build-softhsm.sh: the parse found nothing to compare with")
+		t.Fatal("the root Dockerfile runs no build-softhsm.sh with a prefix: there is no installed library to compare with")
 	}
-	prefix := m[1]
-	if prefix == "" {
-		prefix = "/usr"
-	}
-	return prefix + "/lib/softhsm/libsofthsm2.so"
+	return m[1] + "/lib/softhsm/libsofthsm2.so"
 }
 
 // stackPairs reads a compose value written as a list of key<sep>value entries

@@ -65,7 +65,7 @@ docker compose logs -f softhsm
 docker compose run --rm integration-test
 
 # Using test configuration
-docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --abort-on-container-exit
+docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --exit-code-from integration-test integration-test
 
 # Run specific test
 docker compose run --rm integration-test go test -v -run TestTPM ./test/integration/...
@@ -261,8 +261,8 @@ All services run as non-root users:
 - name: Run integration tests
   run: |
     docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up \
-      --abort-on-container-exit \
-      --exit-code-from integration-test
+      --exit-code-from integration-test \
+      integration-test
 ```
 
 ### GitLab CI Example
@@ -274,7 +274,7 @@ test:
     - docker:dind
   script:
     - docker compose build
-    - docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --abort-on-container-exit
+    - docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --exit-code-from integration-test integration-test
 ```
 
 ## Best Practices
