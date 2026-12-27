@@ -29,6 +29,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -1081,6 +1082,54 @@ func TestRequireCipherMechanism_UnsupportedMechanismIsCapabilityError(t *testing
 	}
 }
 
+// TestSymmetricEncrypter_UsesThePoolToken proves the AES modes are checked and
+// run on one token. With a pool on another token than the configured one, the
+// key is on the pool's token alone, and one of the two tokens lists no
+// AES-CBC, AES-CBC-PAD and AES-ECB: that token refuses the modes only when it
+// is the pool's, and AES-GCM works on the pool's token either way.
+func TestSymmetricEncrypter_UsesThePoolToken(t *testing.T) {
+	tokens := provisionMLDSATokens(t, "aesmodes", "noaesmodes")
+	plaintext := []byte("two blocks of sixteen bytes each")
+
+	for _, tt := range []struct {
+		name             string
+		configured, pool softhsmtest.Token
+		modes            bool
+	}{
+		{"only-the-pool-token-has-the-modes", tokens[1], tokens[0], true},
+		{"only-the-configured-token-has-the-modes", tokens[0], tokens[1], false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			owner := loginTo(t, tt.configured)
+			b := &Backend{config: owner.config}
+			b.SetSessionPool(poolOn(t, owner.p11ctx, tt.pool))
+
+			attrs := &types.KeyAttributes{
+				CN:                 tt.name, // on this case's pool token alone
+				KeyType:            backend.KEY_TYPE_SECRET,
+				StoreType:          backend.STORE_PKCS11,
+				SymmetricAlgorithm: types.SymmetricAES256GCM,
+			}
+			_, err := b.GenerateSymmetricKey(context.Background(), attrs)
+			require.NoError(t, err)
+			encrypter, err := b.SymmetricEncrypter(context.Background(), attrs)
+			require.NoError(t, err)
+
+			for _, mode := range []types.CipherMode{types.CipherModeCBC, types.CipherModeCBCPad, types.CipherModeECB, ""} {
+				encrypted, err := encrypter.Encrypt(plaintext, &types.EncryptOptions{Mode: mode})
+				if mode != "" && !tt.modes {
+					require.ErrorIs(t, err, ErrMechanismNotSupported, "mode %q", mode)
+					continue
+				}
+				require.NoError(t, err, "mode %q", mode)
+				got, err := encrypter.Decrypt(encrypted, &types.DecryptOptions{Mode: mode})
+				require.NoError(t, err, "mode %q", mode)
+				require.Equal(t, plaintext, got, "mode %q", mode)
+			}
+		})
+	}
+}
+
 // pkcs7Pad appends PKCS#7 padding (RFC 5652 section 6.3), matching the
 // padding CKM_AES_CBC_PAD applies inside the token so a test can build the
 // software side of the CBC-Pad oracle.
@@ -1165,7 +1214,8 @@ func TestSymmetricEncrypter_GeneratesFreshNonces(t *testing.T) {
 
 // TestSymmetricEncrypter_HonoursTokenLabel is the regression test for slot
 // resolution in the symmetric path, which used to take the module's first slot
-// and ignore the configured token label entirely.
+// and ignore the configured token label entirely. The label decides while there
+// is no session pool; with one, the pool's token holds the key and is used.
 func TestSymmetricEncrypter_HonoursTokenLabel(t *testing.T) {
 	b := newProvisionedBackend(t, "sym-tokenlabel")
 
@@ -1181,6 +1231,14 @@ func TestSymmetricEncrypter_HonoursTokenLabel(t *testing.T) {
 	require.NoError(t, err, "encryption works while the label is correct")
 
 	b.config.TokenLabel = "a-token-that-is-not-present"
+
+	got, err := encrypter.Decrypt(encrypted, nil)
+	require.NoError(t, err, "the pool's token holds the key, whatever the label")
+	assert.Equal(t, []byte("payload"), got)
+
+	pool := b.pool
+	b.pool = nil
+	t.Cleanup(func() { b.pool = pool })
 
 	_, err = encrypter.Encrypt([]byte("payload"), nil)
 	assert.ErrorIs(t, err, ErrTokenNotFound, "Encrypt must not fall through to the first slot")

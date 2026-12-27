@@ -709,7 +709,7 @@ func TestKeyRotationPolicy_AutoRotateNeedsVersionStore(t *testing.T) {
 // leave the material in use unchanged (#3266).
 func TestKeyRotationPolicy_AutoRotateRefusesPinnedKeys(t *testing.T) {
 	svc, _ := policyKVService(t)
-	genKey(t, svc, "", seal.SealKeyCN, "aes-256-gcm", 0)
+	genKey(t, svc, "", seal.SealKeyCN, "ecdsa", 0)
 	_, err := svc.SetKeyRotationPolicy(ctxFor(""), &transport.SetKeyRotationPolicyRequest{Backend: "software", KeyID: seal.SealKeyCN,
 		Policy: &transport.RotationPolicy{Enabled: true, IntervalSeconds: 3600, AutoRotate: true}})
 	var unsupported *KeyRotationUnsupportedError

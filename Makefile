@@ -45,9 +45,8 @@ WITH_PKCS11 ?= 1
 
 # Object-storage (go-objstore) backends used by the embedded qrdb datastore for
 # object-store KV and backup/restore targets. The tag names match go-objstore
-# exactly (awss3/minio/gcpstorage/azureblob/glacier/azurearchive).
+# exactly (awss3/gcpstorage/azureblob/glacier/azurearchive).
 WITH_AWS_S3 ?= 1
-WITH_MINIO ?= 1
 WITH_GCP_STORAGE ?= 1
 WITH_AZURE_BLOB ?= 1
 WITH_GLACIER ?= 1
@@ -62,7 +61,7 @@ WITH_FROST ?= 1
 # Every per-feature toggle, in one list: build-full sets each to 1 and
 # build-minimal each to 0.
 FEATURE_TOGGLES := WITH_PKCS8 WITH_TPM2 WITH_AWS_KMS WITH_GCP_KMS WITH_AZURE_KV \
-	WITH_VAULT WITH_PKCS11 WITH_FROST WITH_AWS_S3 WITH_MINIO WITH_GCP_STORAGE \
+	WITH_VAULT WITH_PKCS11 WITH_FROST WITH_AWS_S3 WITH_GCP_STORAGE \
 	WITH_AZURE_BLOB WITH_GLACIER WITH_AZURE_ARCHIVE
 
 # Provider umbrellas: unset by default. WITH_AWS=0 (or 1) sets the provider's
@@ -91,9 +90,9 @@ endif
 # CLI doesn't include pkcs11 (requires CGO) for easier distribution
 CLI_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault frost codec_cbor codec_json codec_msgpack gms_pure_go
 # Server includes all tags including pkcs11 and the object-storage cloud backends
-SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
+SERVER_BUILD_TAGS := pkcs8 awskms gcpkms azurekv vault pkcs11 frost awss3 gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 # All tags for integration testing (includes all possible build tags)
-ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 minio gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
+ALL_TAGS := integration frost pkcs8 pkcs11 awskms gcpkms azurekv vault nitrokey fido2 webauthn awss3 gcpstorage azureblob glacier azurearchive codec_cbor codec_json codec_msgpack qrdb_vlog
 
 # The core tag set: what build-minimal compiles (every WITH_* off), that is
 # only the codec tags the go-qrdb DAO layer always needs, and qrdb_vlog, which
@@ -132,9 +131,6 @@ endif
 # Object-storage (go-objstore) cloud backends.
 ifeq ($(WITH_AWS_S3),1)
 	BUILD_TAGS += awss3
-endif
-ifeq ($(WITH_MINIO),1)
-	BUILD_TAGS += minio
 endif
 ifeq ($(WITH_GCP_STORAGE),1)
 	BUILD_TAGS += gcpstorage
@@ -376,6 +372,8 @@ export XKMS_IMAGE_TAG
 # reference=` patterns. clean-run-images removes a reference only when its
 # repository is on this list: a tag is something any build on the host may
 # carry, so it is not on its own proof of ownership.
+# scripts/reap-stale-ci-stacks.sh reads this line for the images of a killed
+# job (#3838): keep it one `:=` line of quoted patterns.
 XKMS_IMAGE_REPOS := 'go-xkms-*' 'go-xkms/*' 'go-quicbaas-server'
 
 # The effective tag for images this Makefile builds directly (as opposed to
@@ -451,10 +449,11 @@ XKMS_GRPC_TLS_INSECURE ?= true
 #
 # GOFIPS140 is the Go toolchain variable that compiles in the FIPS 140-3 crypto
 # module. The non-FIPS build defaults it to "off"; the FIPS build defaults it to
-# "latest". Both are user-overridable, so an operator can pin an exact certified
-# module version at build time, e.g.:
+# v1.26.0, the module of NIST certificate 5581 and the pin of release.yml's
+# FIPS artifacts (#3956). Both are user-overridable, e.g. for the module of the
+# toolchain's own source tree:
 #
-#   make build-pkcs11-module-fips GOFIPS140_FIPS=v1.0.0
+#   make build-pkcs11-module-fips GOFIPS140_FIPS=latest
 #
 # The FIPS artifact is emitted alongside the non-FIPS one as
 # libxkms_pkcs11_fips.so and self-identifies as FIPS in its CK_INFO /
@@ -463,7 +462,7 @@ XKMS_GRPC_TLS_INSECURE ?= true
 # crypto/fips140.Enabled(), which is module state: GODEBUG=fips140=off turns
 # that false on this very artifact, and the labels used to move with it (#219).
 GOFIPS140 ?= off
-GOFIPS140_FIPS ?= latest
+GOFIPS140_FIPS ?= v1.26.0
 
 # Test timeout for the pkcs11 integration targets. The pkcs11/module package
 # took 485s at normal load (run 72047 attempt 1) and more than 600s at
@@ -710,7 +709,7 @@ else
 	@echo "$(CYAN)$(BOLD)→ Testing @go-xkms/svelte-auth...$(RESET)"
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Testing the ACME admin GUI...$(RESET)"
-	@cd pkg/acme/web/packages/admin && npm test
+	@cd pkg/acme/web && npm ci --silent && npm -w packages/admin test
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
 endif
 
@@ -754,7 +753,7 @@ build-pkcs11-module:
 	@echo "$(GREEN)✓ PKCS#11 module built: $(LIB_DIR)/libxkms_pkcs11.so$(RESET)"
 
 .PHONY: build-pkcs11-module-fips
-## build-pkcs11-module-fips: Build the FIPS 140-3 PKCS#11 shared library (libxkms_pkcs11_fips.so). GOFIPS140_FIPS defaults to latest; pin with GOFIPS140_FIPS=v1.0.0.
+## build-pkcs11-module-fips: Build the FIPS 140-3 PKCS#11 shared library (libxkms_pkcs11_fips.so). GOFIPS140_FIPS defaults to v1.26.0.
 build-pkcs11-module-fips:
 	@echo "$(CYAN)$(BOLD)→ Building FIPS 140-3 PKCS#11 shared library (GOFIPS140=$(GOFIPS140_FIPS))...$(RESET)"
 	@mkdir -p $(LIB_DIR)
@@ -1542,6 +1541,20 @@ test-trust-bootstrap-fips:
 	@echo "$(CYAN)→ Testing trust/bootstrap package (FIPS build)...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS_FIPS) ./pkg/trust/bootstrap/...
 
+.PHONY: test-fips
+## test-fips: Run FIPS_TEST_PKGS built as the FIPS artifacts are, with GODEBUG=fips140=only (GOFIPS140_FIPS=latest for the toolchain's own module)
+# The build is release.yml's FIPS leg: no cgo, its tags, the pinned module.
+# Without cgo there is no -race (test-go runs that) and no TPM simulator, whose
+# go-tpm sessions panic under fips140=only (docs/fips/engineering.md, "Known
+# blockers"). GODEBUG goes to the test binaries alone, not to the go command.
+FIPS_TEST_TAGS := pkcs8 awskms gcpkms azurekv vault gms_pure_go qrdb_vlog fips
+FIPS_TEST_PKGS ?= ./pkg/crypto/... ./pkg/keyprovider/... ./pkg/backend/software/... ./pkg/trust/bootstrap/... ./pkg/quantum/... ./pkg/validation/... ./pkg/types/... ./pkg/xkms/... ./pkg/server/...
+test-fips:
+	@echo "$(CYAN)$(BOLD)→ Testing under GOFIPS140=$(GOFIPS140_FIPS), GODEBUG=fips140=only...$(RESET)"
+	@GOFIPS140=$(GOFIPS140_FIPS) CGO_ENABLED=0 $(GO) test -count=1 -timeout $(UNIT_TEST_TIMEOUT) \
+		-exec 'env GODEBUG=fips140=only' -tags="$(call go_tags,$(FIPS_TEST_TAGS))" $(FIPS_TEST_PKGS)
+	@echo "$(GREEN)✓ FIPS tests passed (GOFIPS140=$(GOFIPS140_FIPS))$(RESET)"
+
 .PHONY: test-config
 ## test-config: Run config package unit tests
 test-config:
@@ -2216,7 +2229,9 @@ check-run-images:
 # harness builds (XKMS_IMAGE_REPOS) and the tag must be this run's. Either
 # bound alone is not ownership -- an unrelated repository on the host can hold
 # any tag, including a numeric run id that matches ours, and can build an
-# image name that matches one of ours under a different tag.
+# image name that matches one of ours under a different tag. A job killed
+# before this runs leaves its images to scripts/reap-stale-ci-stacks.sh, which
+# selects by the same list and the CI prefix of the tag (#3838).
 #
 # Off CI, XKMS_IMAGE_TAG is empty and the images carry the shared local tags
 # (:latest, :dev). Removing those would throw away a developer's build cache,
@@ -2800,7 +2815,7 @@ integration-test-pkcs11-openssl3-provider:
 # own run: a suite that only ever exercises the default build cannot show that the
 # restriction holds, nor that everything approved still works under it.
 integration-test-pkcs11-fips:
-	$(call run_with_server,GOFIPS140=latest PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)conformance)' ./test/integration/pkcs11/module/conformance/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-fips)
+	$(call run_with_server,GOFIPS140=$(GOFIPS140_FIPS) PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)conformance)' ./test/integration/pkcs11/module/conformance/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-fips)
 
 .PHONY: integration-test-pkcs11-fips-enforcement
 # The .so this lane dlopens is compiled FIPS (target-specific GOFIPS140), so it
@@ -3537,7 +3552,9 @@ IT_PULL_IMAGES = $(if $(and $(IT_PULL_SUITES),$(if $(IT_PULL_UNDECLARED),,1)),$(
 
 # A shard loads the images the integration-images CI job handed over: each
 # <image>=<digest ref> of INTEGRATION_IMAGE_REFS whose image is on
-# IT_PULL_IMAGES is pulled and tagged with this run's XKMS_IMAGE_TAG. With
+# IT_PULL_IMAGES is pulled and tagged with this run's XKMS_IMAGE_TAG; the
+# job's last step takes them off its host again (scripts/ci-registry.sh
+# handoff release, #3838). With
 # none (a local run, or a run that could not publish), it builds them itself,
 # as integration-test does.
 INTEGRATION_IMAGE_REFS ?=
@@ -3800,6 +3817,13 @@ integration-test-clusterca:
 ## integration-test-trust-roots: Run the trust-root store suite: import/list/get, quarantine, removal across a restart, tenant refusal (runs in devcontainer)
 integration-test-trust-roots:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/trust-roots/... -timeout 10m,integration-test-trust-roots)
+
+.PHONY: integration-test-kubernetes-pki
+## integration-test-kubernetes-pki: Run only the Kubernetes PKI tests of pkg/ca, with -race, under the kubernetes build tag (docs/kubernetes-pki); test-unit and coverage run them too, since TEST_TAGS carries kubernetes
+# The suite starts no container (it signs with an in-process CA), so it runs
+# on the host like the unit tests; -race needs cgo, so it is pinned on.
+integration-test-kubernetes-pki:
+	CGO_ENABLED=1 $(GO) test -race -timeout $(UNIT_TEST_TIMEOUT) -tags='$(call go_tags,kubernetes $(TEST_TAGS))' -run 'Kubernetes' ./pkg/ca/
 
 .PHONY: integration-test-trust-root-list-sync
 ## integration-test-trust-root-list-sync: Run the signed trust-root list suite: newer list replaces roots, position held across a restart, stale/unsigned/foreign lists refused, appraisal reports the list position (runs in devcontainer)
@@ -4781,15 +4805,16 @@ LINT_TAGS_root_raft := $(LINT_TAGS_root),raft
 # cleaned before any pass whose tag set differs from the previous pass's:
 # that cache is keyed by build tags, so a different tag set reuses none of
 # it, while root -> sdk/go (same tags, sdk/go replaces root with ../..) does.
-# GOCACHE is NOT cleaned: golangci-lint loads every dependency from the
-# export data `make vet` already compiled under the same tags, so cleaning it
-# would recompile the whole graph once more.
+# GOCACHE is NOT cleaned: the passes share the export data of every package
+# their tags do not change, and so does the `make vet` that follows them in
+# CI. lint and vet both run without -trimpath, so they share these entries
+# with each other and not with builds and tests, which keep the flag (#4038).
 LINT_CI ?=
 
 vet_empty :=
 vet_space := $(vet_empty) $(vet_empty)
 vet_comma := ,
-# BUILD_TAGS (codecs plus the go-objstore backends: awss3, minio, gcpstorage,
+# BUILD_TAGS (codecs plus the go-objstore backends: awss3, gcpstorage,
 # azureblob, glacier, azurearchive) as a comma list. go vet takes one -tags
 # flag and keeps only the last one, so the root passes below pass a single
 # -tags that is the lint tag set unioned with these; appending a second -tags
@@ -4804,14 +4829,19 @@ VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 # module's raft pass. Each pass's command and tags are those of the full run.
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@for m in $(LINT_PART_MODULES); do \
+	@# go vet re-reads cgo files by the paths in the cached cgo output. Under
+	@# -trimpath clones share that entry, and its paths are those of the clone
+	@# that wrote it (#4038): vet without the flag, as lint does.
+	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
 			*) tags="$(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))" ;; \
 		esac; \
 		echo "$(CYAN)  → go vet ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
 		( cd "$$m" && $(GO) vet $${tags:+-tags "$$tags"} ./... ) || exit 1; \
 	done
-	@for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"); do \
+	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"); do \
 		echo "$(CYAN)  → go vet (.) [tags: $$tags]$(RESET)"; \
 		CGO_ENABLED=1 $(GO) vet -tags "$$tags" ./... || exit 1; \
 	done
@@ -4821,7 +4851,10 @@ vet:
 ## vet-integration: Compile-only gate for every test/integration suite, one go vet per distinct //go:build tag combination (go-xkms#650)
 vet-integration:
 	@echo "$(CYAN)$(BOLD)→ Running go vet across test/integration (per build-tag combination)...$(RESET)"
-	@scripts/vet-integration.sh
+	@# Without -trimpath as in vet (#4038): test/integration/pkcs11/module/cabi
+	@# is cgo source.
+	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	scripts/vet-integration.sh
 	@echo "$(GREEN)✓ Integration compile gate passed$(RESET)"
 
 # actionlint validates workflow syntax, expressions, runner labels and (when
@@ -5424,7 +5457,6 @@ help:
 	@echo "  $(GREEN)WITH_VAULT=1/0$(RESET)          HashiCorp Vault keys (default: $(WITH_VAULT))"
 	@echo "  $(GREEN)WITH_FROST=1/0$(RESET)          FROST threshold signatures (default: $(WITH_FROST))"
 	@echo "  $(GREEN)WITH_AWS_S3=1/0$(RESET)         S3 object storage (default: $(WITH_AWS_S3))"
-	@echo "  $(GREEN)WITH_MINIO=1/0$(RESET)          MinIO object storage (default: $(WITH_MINIO))"
 	@echo "  $(GREEN)WITH_GCP_STORAGE=1/0$(RESET)    GCS object storage (default: $(WITH_GCP_STORAGE))"
 	@echo "  $(GREEN)WITH_AZURE_BLOB=1/0$(RESET)     Azure Blob object storage (default: $(WITH_AZURE_BLOB))"
 	@echo "  $(GREEN)WITH_GLACIER=1/0$(RESET)        Glacier archive storage (default: $(WITH_GLACIER))"

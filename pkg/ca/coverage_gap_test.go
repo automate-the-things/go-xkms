@@ -29,8 +29,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
-	"errors"
-	"io"
 	"math/big"
 	"testing"
 	"time"
@@ -320,23 +318,6 @@ func TestLoadPersistedRevocations_CorruptBlob(t *testing.T) {
 	assert.Contains(t, err.Error(), key)
 }
 
-// stubReader is a minimal io.ReadCloser for injecting bytes into tests.
-type stubReader struct {
-	data []byte
-	pos  int
-}
-
-func (s *stubReader) Read(p []byte) (n int, err error) {
-	if s.pos >= len(s.data) {
-		return 0, io.EOF
-	}
-	n = copy(p, s.data[s.pos:])
-	s.pos += n
-	return n, nil
-}
-
-func (s *stubReader) Close() error { return nil }
-
 // =============================================================================
 // ca_extensions.go — listRevocationBlobs (76%) — revocationStore path
 // =============================================================================
@@ -576,7 +557,7 @@ func TestParseAIACertificate_BadPEMDER(t *testing.T) {
 }
 
 // =============================================================================
-// trust_chain_extensions.go — appendPEM / bufferBytes (0%)
+// trust_chain_extensions.go — appendPEM (0%)
 // =============================================================================
 
 func TestAppendPEM_AddsCertToPool(t *testing.T) {
@@ -585,27 +566,6 @@ func TestAppendPEM_AddsCertToPool(t *testing.T) {
 	appendPEM(pool, cert)
 	// No assertion on pool internals is available from outside; just verify no panic.
 }
-
-func TestBufferBytes_ReadsToSlice(t *testing.T) {
-	data := []byte("hello buffer")
-	result, err := bufferBytes(&stubReader{data: data})
-	require.NoError(t, err)
-	assert.Equal(t, data, result)
-}
-
-func TestBufferBytes_ReadErrorSurfaces(t *testing.T) {
-	readErr := errors.New("coverage_gap_test: simulated read failure")
-	_, err := bufferBytes(&failingReader{err: readErr})
-	require.ErrorIs(t, err, readErr)
-}
-
-// failingReader is an io.Reader whose Read always fails, used to exercise
-// bufferBytes' error path.
-type failingReader struct {
-	err error
-}
-
-func (r *failingReader) Read([]byte) (int, error) { return 0, r.err }
 
 // =============================================================================
 // tls_extensions.go — TLSBundle (13%)
