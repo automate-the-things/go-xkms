@@ -506,3 +506,88 @@ func (m *coveragePushDNSProvider) Present(ctx context.Context, domain, fqdn, val
 func (m *coveragePushDNSProvider) CleanUp(ctx context.Context, domain, fqdn, value string) error {
 	return m.cleanupError
 }
+
+// coveragePushTPMModule implements TPMModule with fixed results
+type coveragePushTPMModule struct {
+	ekPubKey         crypto.PublicKey
+	ekCert           *x509.Certificate
+	ekAttrs          *KeyAttributes
+	iakAttrs         *KeyAttributes
+	idevidCSR        *IDevIDCSR
+	activatedSecret  []byte
+	ekCertError      error
+	ekAttrsError     error
+	iakAttrsError    error
+	idevidCSRError   error
+	activateError    error
+	attestErr        error
+	provisionEKError error
+	closeError       error
+}
+
+func (m *coveragePushTPMModule) EK() crypto.PublicKey {
+	return m.ekPubKey
+}
+
+func (m *coveragePushTPMModule) EKCertificate() (*x509.Certificate, error) {
+	if m.ekCertError != nil {
+		return nil, m.ekCertError
+	}
+	return m.ekCert, nil
+}
+
+func (m *coveragePushTPMModule) EKAttributes() (*KeyAttributes, error) {
+	if m.ekAttrsError != nil {
+		return nil, m.ekAttrsError
+	}
+	return m.ekAttrs, nil
+}
+
+func (m *coveragePushTPMModule) TPMManufacturer() (string, error) { return testTPMManufacturer, nil }
+
+func (m *coveragePushTPMModule) TPMDescription() (*TPMDescription, error) {
+	return testTPMDescription(), nil
+}
+
+func (m *coveragePushTPMModule) IAKAttributes() (*KeyAttributes, error) {
+	if m.iakAttrsError != nil {
+		return nil, m.iakAttrsError
+	}
+	return m.iakAttrs, nil
+}
+
+func (m *coveragePushTPMModule) CreateIDevID(qualifyingData []byte) (*IDevIDCSR, error) {
+	if m.idevidCSRError != nil {
+		return nil, m.idevidCSRError
+	}
+	return m.idevidCSR, nil
+}
+
+func (m *coveragePushTPMModule) ActivateCredential(credentialBlob, encryptedSecret []byte) ([]byte, error) {
+	if m.activateError != nil {
+		return nil, m.activateError
+	}
+	return m.activatedSecret, nil
+}
+
+func (m *coveragePushTPMModule) ProvisionEKCert(certDER []byte) error {
+	return m.provisionEKError
+}
+
+func (m *coveragePushTPMModule) ProvisionIAKCert(cert *x509.Certificate) error {
+	return nil
+}
+
+// DeviceIdentity implements TPMModule with the fixed test identity.
+func (m *coveragePushTPMModule) DeviceIdentity() (string, error) { return testDeviceIdentity, nil }
+
+func (m *coveragePushTPMModule) CreateAttestedKey(name, keyAuth string) (*AttestedKey, error) {
+	if m.attestErr != nil {
+		return nil, m.attestErr
+	}
+	return newTestAttestedKey(keyAuth)
+}
+
+func (m *coveragePushTPMModule) Close() error {
+	return m.closeError
+}
