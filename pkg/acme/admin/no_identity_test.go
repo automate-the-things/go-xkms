@@ -71,6 +71,33 @@ func TestTenantAwareAdmin_ListRefusalsNameTheOperation(t *testing.T) {
 // TestAdminService_NoIdentityRefused proves the ACME account, order and
 // certificate views refuse a context with no identity instead of listing
 // every tenant's records.
+// TestInspectionCA_NoIdentityRefused proves a tenant's inspection authority is
+// made, read and destroyed by no context without an identity: a refused
+// creation makes no key, and a refused destruction leaves the authority.
+func TestInspectionCA_NoIdentityRefused(t *testing.T) {
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	ctx, own := context.Background(), callerCtx(inspectedTenant)
+
+	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.ErrorIs(t, err, auth.ErrUnauthenticated, "CreateInspectionCA")
+	assert.Zero(t, f.keyCount(t), "a refused creation must make no key")
+	_, err = svc.GetInspectionCA(own, inspectedTenant)
+	require.ErrorIs(t, err, ErrInspectionCANotFound, "a refused creation must leave no reservation")
+
+	made, err := svc.CreateInspectionCA(own, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.NoError(t, err)
+	info, err := svc.GetInspectionCA(ctx, inspectedTenant)
+	require.ErrorIs(t, err, auth.ErrUnauthenticated, "GetInspectionCA")
+	assert.Nil(t, info)
+	require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), auth.ErrUnauthenticated, "DestroyInspectionCA")
+
+	kept, err := svc.GetInspectionCA(own, inspectedTenant)
+	require.NoError(t, err)
+	assert.Equal(t, made, kept, "a refused destruction must leave the authority")
+	assert.Equal(t, 1, f.keyCount(t), "a refused destruction must leave the key")
+}
+
 func TestAdminService_NoIdentityRefused(t *testing.T) {
 	f := newACMEScopeFixture(t)
 	ctx := context.Background()
