@@ -960,7 +960,7 @@ func (a *Appraiser) verifyCoRIM(ctx context.Context, tenant string, signed []byt
 
 // referenceBanks are the PCR banks reference values may cover. SHA-1 is not
 // one: a SHA-1 bank is never appraised.
-var referenceBanks = []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}
+var referenceBanks = pcrBankHashes()
 
 // referenceValuesRecord builds the stored record of a verified CoRIM.
 func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manifest, storedAt time.Time) (*ReferenceValues, error) {

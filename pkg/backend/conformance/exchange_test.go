@@ -67,6 +67,8 @@ func (b *exchangeBackend) Capabilities() types.Capabilities {
 		caps.KeyAgreement = false
 	case "refuses":
 		caps.Import, caps.Export, caps.KeyAgreement = false, false, false
+		// An X25519 key has no use but key agreement.
+		caps.KeyAlgorithms.X25519 = false
 	}
 	return caps
 }

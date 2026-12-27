@@ -114,11 +114,18 @@ func (s *XKMSService) SaveCertificate(ctx context.Context, req *transport.SaveCe
 		return err
 	}
 
+	// A certificate saved under an id the backend already holds replaces that
+	// one, so only a new id counts. When the backend cannot tell, the count
+	// is left to the periodic sweep and the save goes on.
+	replaced, existsErr := b.CertExists(ctx, req.KeyID)
+
 	if saveErr := b.SaveCert(ctx, req.KeyID, cert); saveErr != nil {
 		return saveErr
 	}
 
-	incrementCertsTotal(metricsBackend)
+	if existsErr == nil && !replaced {
+		incrementCertsTotal(metricsBackend)
+	}
 	return nil
 }
 

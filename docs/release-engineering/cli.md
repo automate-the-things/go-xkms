@@ -181,9 +181,12 @@ $ make release-alpha VERSION=0.9.1-alpha DRY_RUN=1
 release-alpha: v0.9.1-alpha is not greater than the current version v0.9.1-alpha on dev/main. Pass the version to publish: make release-alpha VERSION=<X.Y.Z-alpha>
 
 $ make release-alpha VERSION=0.9.2-alpha DRY_RUN=1
-release-alpha: v0.9.2-alpha is a PATCH on v0.9.1-alpha but adds exported Go API:
+release-alpha: v0.9.2-alpha is a PATCH on v0.9.1-alpha but does not keep its exported Go API.
+It adds:
   + sdk/go:pkg/foo.NewThing
-Pass --bump minor (and a minor --version) if this is meant to ship, or remove the additions
+It changes:
+  ~ sdk/go:pkg/foo.Open: func(string) error -> func(string, int) error
+Pass --bump minor (and a minor --version) if this is meant to ship, or undo it
 ```
 
 From `make release-tag`:

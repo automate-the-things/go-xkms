@@ -14,6 +14,7 @@
 package results
 
 import (
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -162,7 +163,7 @@ func checkLayer(name string) Layer {
 func judge(checks []appraisal.AppraisalCheck, names ...string) Value {
 	worst := ValueNoClaim
 	for _, c := range checks {
-		if !contains(names, c.Name) {
+		if !slices.Contains(names, c.Name) {
 			continue
 		}
 		v, ok := outcomeValues[c.Outcome]
@@ -174,15 +175,6 @@ func judge(checks []appraisal.AppraisalCheck, names ...string) Value {
 		}
 	}
 	return worst
-}
-
-func contains(names []string, name string) bool {
-	for _, n := range names {
-		if n == name {
-			return true
-		}
-	}
-	return false
 }
 
 func classOf(ar *appraisal.AttestationResult) string {

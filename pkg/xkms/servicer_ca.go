@@ -339,8 +339,11 @@ func issuerSignatureAllowed(op, tenant string, issuer *x509.Certificate, operato
 		return &ErrCAOperation{Operation: "rate the issuer signature", Err: err}
 	}
 	if len(allowed) == 0 {
-		return fmt.Errorf("%w: %s: issuer %q of tenant %q (%s) signs with a signature use %s does not allow",
-			ErrNotConfigured, op, issuer.Subject.CommonName, tenant, issuer.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature)
+		return &ErrValidation{
+			Sentinel: cryptoagility.ErrNoAllowedAlgorithm,
+			Detail: fmt.Sprintf("%s: issuer %q of tenant %q (%s) signs with a signature use %s does not allow",
+				op, issuer.Subject.CommonName, tenant, issuer.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature),
+		}
 	}
 	return nil
 }

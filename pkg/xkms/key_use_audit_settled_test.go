@@ -14,6 +14,8 @@
 package xkms
 
 import (
+	"context"
+	"sync/atomic"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -25,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 )
 
 // TestKeyUseAudit_LostSwapEndsOnTheSettledDecision pins that a use decided
@@ -164,6 +167,7 @@ func TestKeyUseAudit_LostSwapToARotationIsRefused(t *testing.T) {
 	assert.Equal(t, "1", events[0].Details["version"], "the use was decided for version 1")
 	assert.Equal(t, audit.OutcomeDeny, events[1].Outcome, "the trail ends on the settled refusal")
 	assert.Equal(t, KeyUseReasonVersionUnavailable, events[1].Details["reason"])
+	assert.Equal(t, "1", events[1].Details["version"], "the refusal names the version the use was decided for")
 
 	after, _, err := storeB.Load(ctx, "", "software", "kdf-rotated")
 	require.NoError(t, err)
@@ -245,4 +249,92 @@ func TestKeyUseAudit_LateAEADChargeAfterRotationIsRefused(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, svc.meterLateAt(ctx, k2, keypolicy.OpEncrypt, 2, 1))
 	require.Len(t, keyUseEvents(rec, "aead"), before+1)
+}
+
+// TestKeyUseAudit_LateAEADChargeRetryReadsTheCommittedVersion pins that a
+// late charge which loses its conditional write reads the committed version
+// again: another instance recorded version 2 meanwhile and has not moved the
+// policy record to it, so the record and the cached key still name version 1.
+func TestKeyUseAudit_LateAEADChargeRetryReadsTheCommittedVersion(t *testing.T) {
+	ctx := context.Background()
+	shared := qrdbsdk.NewMemoryKVStore()
+	kv := &beforeWriteKV{MemoryKVStore: shared}
+	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	storeB, err := keypolicy.NewStore(dao.NewStoreFactory(shared))
+	require.NoError(t, err)
+	svc := keyManagementService(t)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	svc.SetKeyPolicyStore(storeA)
+	k, err := svc.resolveKeyIn(ctx, "software", "aead")
+	require.NoError(t, err)
+	require.NoError(t, svc.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterCheck, 1))
+	before := len(keyUseEvents(rec, "aead"))
+
+	var written keypolicy.Usage
+	kv.hook = func() {
+		// Without a policy store the rotation records its version only.
+		svc.SetKeyPolicyStore(nil)
+		defer svc.SetKeyPolicyStore(storeA)
+		require.Equal(t, uint32(2), rotate(t, svc, "", "aead"))
+		r, found, err := storeB.Load(ctx, "", "software", "aead")
+		require.NoError(t, err)
+		require.True(t, found)
+		require.Equal(t, uint32(1), r.Usage.Version)
+		r.Usage.Uses++ // another instance's use: the late charge's write loses
+		require.NoError(t, storeB.Put(ctx, "", r))
+		written = r.Usage
+	}
+	kv.armed.Store(true)
+
+	var missing *KeyVersionMissingError
+	require.ErrorAs(t, svc.meterLateAt(ctx, k, keypolicy.OpEncrypt, 1, 1), &missing)
+	assert.Equal(t, uint32(1), missing.Version)
+	events := keyUseEvents(rec, "aead")[before:]
+	require.Len(t, events, 1, "the refused late charge is the use's final event")
+	assert.Equal(t, audit.OutcomeDeny, events[0].Outcome)
+	assert.Equal(t, KeyUseReasonVersionUnavailable, events[0].Details["reason"])
+	assert.Equal(t, "1", events[0].Details["version"])
+	after, _, err := storeB.Load(ctx, "", "software", "aead")
+	require.NoError(t, err)
+	assert.Equal(t, written, after.Usage, "nothing is charged")
+}
+
+// unreadableKV fails every read while failing is set.
+type unreadableKV struct {
+	*qrdbsdk.MemoryKVStore
+	failing atomic.Bool
+}
+
+func (s *unreadableKV) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.failing.Load() {
+		return nil, assert.AnError
+	}
+	return s.MemoryKVStore.Get(ctx, key)
+}
+
+// TestMeterLateAt_UnreadableVersionRecordRefuses pins that a late charge
+// whose version record cannot be read is refused, and charges nothing.
+func TestMeterLateAt_UnreadableVersionRecordRefuses(t *testing.T) {
+	ctx := context.Background()
+	svc := keyManagementService(t)
+	kv := &unreadableKV{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	versions, err := keyversion.NewStore(dao.NewStoreFactory(kv))
+	require.NoError(t, err)
+	svc.SetKeyVersionStore(versions)
+	k, err := svc.resolveKeyIn(ctx, "software", "aead")
+	require.NoError(t, err)
+	require.NoError(t, svc.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterCheck, 1))
+	before, _, err := svc.KeyPolicyStore().Load(ctx, "", "software", "aead")
+	require.NoError(t, err)
+
+	kv.failing.Store(true)
+	require.ErrorIs(t, svc.meterLateAt(ctx, k, keypolicy.OpEncrypt, 1, 1), assert.AnError)
+	after, _, err := svc.KeyPolicyStore().Load(ctx, "", "software", "aead")
+	require.NoError(t, err)
+	assert.Equal(t, before.Usage, after.Usage, "the refused charge moves no counter")
+
+	kv.failing.Store(false)
+	require.NoError(t, svc.meterLateAt(ctx, k, keypolicy.OpEncrypt, 1, 1))
 }

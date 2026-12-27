@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.cjs';
+import { type HttpCore } from '../http.cjs';
 import type { PageQuery, SuccessResponse } from '../types/common.cjs';
 import type { GetCertChainResponse, GetCertResponse, GetTLSCertificateResponse, ListCertsResponse, SaveCertChainRequest, SaveCertRequest } from '../types/certs.cjs';
 /** Certificate storage attached to backend keys. */

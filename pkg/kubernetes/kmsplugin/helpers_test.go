@@ -25,6 +25,9 @@ import (
 	sdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
+// backendName is the backend the embedded key service holds its keys in.
+const backendName = "software"
+
 // keyService is the real embedded go-xkms key service the tests run
 // against, with its key-version store so keys rotate.
 type keyService struct {
@@ -79,7 +82,7 @@ func (k *keyService) rotate(t *testing.T, name string) uint32 {
 // plugin builds the service over this key service.
 func (k *keyService) plugin(t *testing.T, encryptKey string, decryptKeys ...string) *Service {
 	t.Helper()
-	svc, err := New(Config{Client: k.client, EncryptKey: encryptKey, DecryptKeys: decryptKeys})
+	svc, err := New(Config{Client: k.client, Backend: backendName, EncryptKey: encryptKey, DecryptKeys: decryptKeys})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}

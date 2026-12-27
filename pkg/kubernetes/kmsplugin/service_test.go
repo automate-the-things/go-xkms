@@ -33,14 +33,53 @@ var _ service.Service = (*Service)(nil)
 func TestNew_ConfigRefusals(t *testing.T) {
 	ks := newKeyService(t)
 	for name, cfg := range map[string]Config{
-		"no client":         {EncryptKey: "cluster-kek"},
-		"no encrypt key":    {Client: ks.client},
-		"bad encrypt key":   {Client: ks.client, EncryptKey: "bad name"},
-		"bad decrypt key":   {Client: ks.client, EncryptKey: "cluster-kek", DecryptKeys: []string{"a/b"}},
-		"empty decrypt key": {Client: ks.client, EncryptKey: "cluster-kek", DecryptKeys: []string{""}},
+		"no client":         {Backend: backendName, EncryptKey: "cluster-kek"},
+		"no backend":        {Client: ks.client, EncryptKey: "cluster-kek"},
+		"no encrypt key":    {Client: ks.client, Backend: backendName},
+		"bad encrypt key":   {Client: ks.client, Backend: backendName, EncryptKey: "bad name"},
+		"bad decrypt key":   {Client: ks.client, Backend: backendName, EncryptKey: "cluster-kek", DecryptKeys: []string{"a/b"}},
+		"empty decrypt key": {Client: ks.client, Backend: backendName, EncryptKey: "cluster-kek", DecryptKeys: []string{""}},
 	} {
 		if _, err := New(cfg); !errors.Is(err, ErrConfig) {
 			t.Fatalf("%s: New = %v, want ErrConfig", name, err)
+		}
+	}
+}
+
+// Every request the service sends names the configured backend: go-xkms
+// refuses a key request without one over REST and gRPC, while the embedded
+// service these tests run against would pick a default and hide the omission.
+func TestService_EveryRequestNamesTheBackend(t *testing.T) {
+	ks := newKeyService(t)
+	ks.newKey(t, "cluster-kek", "aes256-gcm")
+	rec := newRecorder(ks.client)
+	p, err := New(Config{Client: rec, Backend: backendName, EncryptKey: "cluster-kek"})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx := context.Background()
+
+	st, err := p.Status(ctx)
+	if err != nil || st.Healthz != Healthy {
+		t.Fatalf("Status = %+v, %v; want healthy", st, err)
+	}
+	enc, err := p.Encrypt(ctx, "uid", seed())
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	if _, err := p.Decrypt(ctx, "uid", &service.DecryptRequest{Ciphertext: enc.Ciphertext, KeyID: enc.KeyID}); err != nil {
+		t.Fatalf("Decrypt: %v", err)
+	}
+
+	for _, method := range []string{"GetKey", "ListKeyVersions", "Encrypt", "Decrypt"} {
+		named := rec.backends[method]
+		if len(named) == 0 {
+			t.Errorf("the service sent no %s request", method)
+		}
+		for _, backend := range named {
+			if backend != backendName {
+				t.Errorf("%s named backend %q, want %q", method, backend, backendName)
+			}
 		}
 	}
 }
