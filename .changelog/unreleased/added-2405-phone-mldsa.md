@@ -4,5 +4,6 @@
 - Phone backend: GenerateKey refuses a phone key whose algorithm or ML-DSA parameter set differs from the request, and Capabilities declares QuantumSigning with ML-DSA-44/65/87 (#2405).
 - Phone backend: a phone key named ML-DSA but carrying an RSA, ECDSA or Ed25519 SubjectPublicKeyInfo is refused (#2405).
 - Phone backend: a listed key carries the `AttestLevel` its `securityLevel` stands for, and GetKey refuses an ML-DSA key that is neither TEE- nor StrongBox-backed unless its attributes name it a software key (#2405).
-- Phone backend: GetKey refuses a stored key whose ML-DSA parameter set differs from the one the request names (#2405).
-- Key IDs name ML-DSA explicitly (`:signing:ml-dsa-65:<name>`) for service Sign and Verify, with phone and quantum backend keys (#2405).
+- Phone backend: a stored ML-DSA key is refused when the request names another parameter set or another algorithm; a request by name alone compares neither (#2405).
+- Key IDs name ML-DSA explicitly (`:signing:ml-dsa-65:<name>`) for service Sign and Verify, with phone and quantum backend keys. A key ID that names a parameter set does not find a key of another set (#2405).
+- The package-level Sign and Verify judge a phone's ML-DSA key by the crypto policy (#2405).
