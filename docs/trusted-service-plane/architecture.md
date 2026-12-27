@@ -205,7 +205,8 @@ The other test files:
 - Two predetermined responses:
   - **lockdown**, the default: key operations and unseal are refused until a tenant quorum-signed unlock;
   - **key wipe**: the backend's tenant keys are zeroized. It is refused without a corroborating deterministic signal.
-- Responses and the custom script are tenant-signed artefacts, verified against `trust-roots` (signer OU[0] = tenant).
+- Responses, the custom script and the unlock statement are tenant-signed SUIT envelopes, verified against `trust-roots` (signer OU[0] = tenant). go-xkms owns their format, writes them and signs them.
+- On a wipe the device powers its Linux side off first; xkmsd deletes the keys at its next start, before it opens the key store.
 - Every response is logged to `transparency-log`.
 - Signal enforcement and policy selection are on the device:
   - the M7, through System Manager/EdgeLock;
