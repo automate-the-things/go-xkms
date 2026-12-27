@@ -25,7 +25,7 @@ import (
 )
 
 // Tests in this file cover the admission control around Argon2id PIN hashing.
-// Each derivation allocates pinArgonMemory KiB — 64 MiB — of scratch space, so
+// Each Argon2id derivation allocates 64 MiB of scratch space, so
 // before the gate existed N simultaneous C_Login calls cost N times that, and
 // an unauthenticated caller could exhaust host memory by opening sessions and
 // guessing PINs. The parameter itself is the security property and must not be
@@ -101,7 +101,7 @@ func requireGateIdle(t *testing.T) {
 }
 
 // TestPinHashGateBlocksWhenFull is the direct proof of admission control and
-// the regression test for the DoS: it catches a build in which argon2.IDKey is
+// the regression test for the DoS: it catches a build in which the PIN hasher is
 // reachable without passing through the gate, because such a build lets a
 // derivation start while every slot is taken and therefore lets N concurrent
 // logins allocate N scratch buffers.
@@ -132,7 +132,7 @@ func TestPinHashGateBlocksWhenFull(t *testing.T) {
 
 	select {
 	case <-done:
-		t.Fatal("a derivation ran while the gate was full: argon2.IDKey is reachable without admission control")
+		t.Fatal("a derivation ran while the gate was full: the PIN hasher is reachable without admission control")
 	case <-time.After(window):
 	}
 
@@ -187,7 +187,7 @@ func TestVerifyPinRejectsMalformedStoredValue(t *testing.T) {
 		{"empty stored value", []byte{}},
 		{"one byte is too short to hold a header", []byte{pinHashVersion}},
 		{"unknown version", append([]byte{pinHashVersion + 1}, valid[1:]...)},
-		{"zero salt length", append([]byte{pinHashVersion, 0}, valid[2:]...)},
+		{"zero record length", append([]byte{pinHashVersion, 0, 0}, valid[pinHeaderLen:]...)},
 		{"truncated derived key", valid[:len(valid)-1]},
 		{"trailing garbage", append(append([]byte{}, valid...), 0xFF)},
 	}
@@ -252,7 +252,7 @@ func TestHashPinProducesDistinctSaltedVerifiers(t *testing.T) {
 	second := mustHashPin("same-pin")
 
 	require.Equal(t, byte(pinHashVersion), first[0])
-	require.Equal(t, 2+pinSaltLen+pinKeyLen, len(first))
+	require.Len(t, storedPINDerivation(t, first).Salt, 32)
 	assert.NotEqual(t, first, second, "a fresh salt must make every stored verifier unique")
 
 	assert.True(t, verifyPin(first, "same-pin"))

@@ -22,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -33,6 +34,10 @@ import (
 // The step that fails is the attestation result issuer: only the key store
 // knows that the named key does not exist, so config validation passes.
 func TestNew_FailedStartClosesItsOwnAuditLogger(t *testing.T) {
+	// In FIPS mode go-qrdb separates duties and its admin cannot create an index.
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	xkms.Reset()
 	defer xkms.Reset()
 
