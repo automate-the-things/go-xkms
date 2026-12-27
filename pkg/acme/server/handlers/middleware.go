@@ -17,9 +17,12 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
@@ -55,11 +58,17 @@ func DefaultTenantExtractor(r *http.Request) string {
 
 // SubdomainTenantExtractor extracts tenant ID from the first subdomain
 // e.g., "tenant1.acme.example.com" -> "tenant1"
+//
+// A host that is an IP address has no subdomain and gives no tenant.
 func SubdomainTenantExtractor(r *http.Request) string {
 	host := r.Host
-	// Remove port if present
-	if idx := strings.LastIndex(host, ":"); idx != -1 {
-		host = host[:idx]
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	host = strings.TrimSuffix(host, ".")
+	// No DNS name holds a colon, so what still has one is an IPv6 address.
+	if _, err := netip.ParseAddr(host); err == nil || strings.Contains(host, ":") {
+		return ""
 	}
 	parts := strings.Split(host, ".")
 	if len(parts) > 2 {
@@ -85,6 +94,7 @@ type TenantMiddlewareConfig struct {
 	StorageFactory storage.TenantAwareFactory
 
 	// Logger is the structured logger
+	// If nil, uses slog.Default()
 	Logger *slog.Logger
 
 	// TenantExtractor is the function to extract tenant ID from requests
@@ -96,11 +106,12 @@ type TenantMiddlewareConfig struct {
 	DefaultTenant string
 
 	// RequireTenant indicates whether a tenant ID is required for all requests
-	// When true, requests without a valid tenant ID will receive a 400 error
+	// When true, requests without a tenant ID will receive a 401 error
 	RequireTenant bool
 
 	// ValidateTenant indicates whether to verify the tenant exists and is active
-	// When true, unknown or inactive tenants will receive appropriate errors
+	// When true, unknown and inactive tenants receive a 401 error, and a store
+	// that cannot answer gives a 500 error
 	ValidateTenant bool
 }
 
@@ -111,12 +122,17 @@ type TenantMiddleware struct {
 	config *TenantMiddlewareConfig
 }
 
-// NewTenantMiddleware creates a new tenant middleware
+// NewTenantMiddleware creates a new tenant middleware. It works on a copy of
+// config, with the defaults filled in.
 func NewTenantMiddleware(config *TenantMiddlewareConfig) *TenantMiddleware {
-	if config.TenantExtractor == nil {
-		config.TenantExtractor = DefaultTenantExtractor
+	cfg := *config
+	if cfg.TenantExtractor == nil {
+		cfg.TenantExtractor = DefaultTenantExtractor
 	}
-	return &TenantMiddleware{config: config}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
+	}
+	return &TenantMiddleware{config: &cfg}
 }
 
 // Middleware returns an HTTP middleware handler that adds tenant context
@@ -158,6 +174,13 @@ func (m *TenantMiddleware) Middleware(next http.Handler) http.Handler {
 			}
 
 			tenant, err := tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+			if err != nil && !qrdbsdk.IsDAONotFound(err) && !errors.Is(err, ErrTenantNotFound) {
+				m.config.Logger.Error("failed to read tenant",
+					slog.String("tenant_id", tenantID),
+					slog.String("error", err.Error()))
+				writeError(w, common.ServerInternal("Failed to validate tenant"))
+				return
+			}
 			if err != nil {
 				m.config.Logger.Warn("tenant not found",
 					slog.String("tenant_id", tenantID),

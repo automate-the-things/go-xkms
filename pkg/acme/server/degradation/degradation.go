@@ -100,19 +100,22 @@ func (e *CacheEntry) IsStale(staleTTL time.Duration) bool {
 	return time.Now().After(e.ExpiresAt) && time.Now().Before(e.ExpiresAt.Add(staleTTL))
 }
 
-// Cache is a simple in-memory cache with LRU eviction.
+// Cache is a simple in-memory cache that never holds more than maxSize
+// entries. A new key that finds the cache full evicts the expired entries, and
+// if there are none, the entry written longest ago.
 type Cache struct {
 	entries    sync.Map // map[string]*CacheEntry
 	entryCount atomic.Int64
 	maxSize    int
 	name       string
-	mu         sync.Mutex // For eviction operations
+	mu         sync.Mutex // Held by every writer; Get and Size read without it
 }
 
-// NewCache creates a new cache with the given name and max size.
+// NewCache creates a new cache with the given name and max size. A max size
+// below one is taken as one.
 func NewCache(name string, maxSize int) *Cache {
 	return &Cache{
-		maxSize: maxSize,
+		maxSize: max(maxSize, 1),
 		name:    name,
 	}
 }
@@ -130,25 +133,25 @@ func (c *Cache) Get(key string) (*CacheEntry, error) {
 	return entry, nil
 }
 
-// Set stores a value in the cache.
+// Set stores a value in the cache. Overwriting a key evicts nothing.
 func (c *Cache) Set(key string, value []byte, ttl time.Duration) {
-	// Check if we need to evict
-	if c.entryCount.Load() >= int64(c.maxSize) {
-		c.evict()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	_, exists := c.entries.Load(key)
+	if !exists {
+		c.makeRoom()
 	}
 
-	entry := &CacheEntry{
+	now := time.Now()
+	c.entries.Store(key, &CacheEntry{
 		Key:       key,
 		Value:     value,
-		CreatedAt: time.Now(),
-		ExpiresAt: time.Now().Add(ttl),
-	}
-
-	_, loaded := c.entries.LoadOrStore(key, entry)
-	if !loaded {
+		CreatedAt: now,
+		ExpiresAt: now.Add(ttl),
+	})
+	if !exists {
 		c.entryCount.Add(1)
-	} else {
-		c.entries.Store(key, entry)
 	}
 
 	metrics.SetCacheSize(c.name, float64(c.entryCount.Load()))
@@ -156,36 +159,47 @@ func (c *Cache) Set(key string, value []byte, ttl time.Duration) {
 
 // Delete removes a value from the cache.
 func (c *Cache) Delete(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	if _, loaded := c.entries.LoadAndDelete(key); loaded {
 		c.entryCount.Add(-1)
 		metrics.SetCacheSize(c.name, float64(c.entryCount.Load()))
 	}
 }
 
-// evict removes expired entries and oldest entries if needed.
-func (c *Cache) evict() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+// makeRoom leaves space for one more entry in a full cache: it removes the
+// expired entries, then the oldest ones while the cache is still full. The
+// caller holds c.mu.
+func (c *Cache) makeRoom() {
+	if c.entryCount.Load() < int64(c.maxSize) {
+		return
+	}
 
 	now := time.Now()
-	var expiredKeys []string
-
-	// First, remove expired entries
+	var live []*CacheEntry
 	c.entries.Range(func(key, value any) bool {
 		entry := value.(*CacheEntry)
 		if now.After(entry.ExpiresAt) {
-			expiredKeys = append(expiredKeys, key.(string))
+			c.entries.Delete(key)
+			c.entryCount.Add(-1)
+		} else {
+			live = append(live, entry)
 		}
 		return true
 	})
 
-	for _, key := range expiredKeys {
-		if _, loaded := c.entries.LoadAndDelete(key); loaded {
-			c.entryCount.Add(-1)
+	for c.entryCount.Load() >= int64(c.maxSize) && len(live) > 0 {
+		oldest := 0
+		for i, entry := range live {
+			if entry.CreatedAt.Before(live[oldest].CreatedAt) {
+				oldest = i
+			}
 		}
+		c.entries.Delete(live[oldest].Key)
+		c.entryCount.Add(-1)
+		live = append(live[:oldest], live[oldest+1:]...)
 	}
-
-	metrics.SetCacheSize(c.name, float64(c.entryCount.Load()))
 }
 
 // Size returns the current number of entries in the cache.
@@ -195,6 +209,9 @@ func (c *Cache) Size() int64 {
 
 // Clear removes all entries from the cache.
 func (c *Cache) Clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	c.entries.Range(func(key, value any) bool {
 		c.entries.Delete(key)
 		return true
