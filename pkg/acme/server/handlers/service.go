@@ -1203,7 +1203,7 @@ func (s *RestService) respondWithAccount(
 	}{
 		Status:                 account.Status,
 		Contact:                account.Contact,
-		Orders:                 account.Orders,
+		Orders:                 s.ordersURL(account.ID),
 		ExternalAccountBinding: account.ExternalAccountBinding,
 	}
 

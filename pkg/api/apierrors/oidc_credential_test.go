@@ -18,11 +18,13 @@ import (
 	"fmt"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 
 	"github.com/jeremyhahn/go-xkms/pkg/oidc"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -43,6 +45,10 @@ func TestOIDCCredentialClassOf(t *testing.T) {
 		// the Relogin error falls through to its ErrReloginRequired sentinel.
 		{"relogin refresh", &credential.RefreshError{Name: "c", Relogin: true, Err: upstream}, ClassFailedPrecondition},
 		{"wrapped config error", fmt.Errorf("create: %w", &credential.ConfigError{Detail: "x"}), ClassInvalidArgument},
+		{"tenant without a barrier", &credential.TenantBarrierError{TenantID: "shared"}, ClassFailedPrecondition},
+		{"wrapped tenant without a barrier", fmt.Errorf("get: %w", &credential.TenantBarrierError{TenantID: "shared"}), ClassFailedPrecondition},
+		{"unknown tenant", seal.ErrTenantNotFound, ClassNotFound},
+		{"unknown tenant in the directory", qrdbsdk.ErrTenantMissing, ClassNotFound},
 		{"not configured", xkms.ErrNotConfigured, ClassUnavailable},
 		{"not found", credential.ErrNotFound, ClassNotFound},
 		{"exists", credential.ErrExists, ClassAlreadyExists},

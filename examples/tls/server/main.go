@@ -16,12 +16,15 @@ package main
 
 import (
 	"context"
+	"crypto"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"math/big"
 	"net/http"
@@ -31,10 +34,15 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/pkcs8"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/file"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
+
+// errKeyCannotSign is returned when the keystore gives back a key that is not a
+// crypto.Signer, so it has no public key to put in a certificate.
+var errKeyCannotSign = errors.New("key is not a crypto.Signer")
 
 func main() {
 	// Create a temporary directory
@@ -42,15 +50,13 @@ func main() {
 	defer func() { _ = os.RemoveAll(tmpDir) }()
 
 	// Initialize storage backend
-	storage, err := file.New(tmpDir)
+	store, err := file.New(tmpDir)
 	if err != nil {
 		log.Fatalf("Failed to create storage: %v", err)
 	}
 
 	// Create PKCS#8 backend
-	pkcs8Backend, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage: storage,
-	})
+	pkcs8Backend, err := newKeyBackend(store)
 	if err != nil {
 		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
 	}
@@ -59,7 +65,7 @@ func main() {
 	// Create keystore instance
 	ks, err := xkms.New(&xkms.BackendConfig{
 		Backend:     pkcs8Backend,
-		CertStorage: storage,
+		CertStorage: store,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create keystore: %v", err)
@@ -70,12 +76,18 @@ func main() {
 
 	// Step 1: Create CA
 	fmt.Println("1. Creating Certificate Authority...")
-	caCert, caKey := createCA(ks)
+	caCert, caKey, err := createCA(ks)
+	if err != nil {
+		log.Fatalf("Failed to create CA: %v", err)
+	}
 	fmt.Printf("   ✓ CA created\n\n")
 
 	// Step 2: Create server certificate
 	fmt.Println("2. Creating server certificate...")
-	serverCert := createServerCertificate(ks, caCert, caKey)
+	serverCert, err := createServerCertificate(ks, caCert, caKey)
+	if err != nil {
+		log.Fatalf("Failed to create server certificate: %v", err)
+	}
 	fmt.Printf("   ✓ Server certificate created\n\n")
 
 	// Step 3: Get TLS certificate from keystore
@@ -96,19 +108,10 @@ func main() {
 
 	// Step 4: Create TLS configuration
 	fmt.Println("4. Configuring TLS server...")
-	tlsConfig := &tls.Config{
-		Certificates: []tls.Certificate{tlsCert},
-		MinVersion:   tls.VersionTLS13,
-		CipherSuites: []uint16{
-			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-		},
-	}
+	tlsConfig := newTLSConfig(tlsCert)
+
 	fmt.Printf("   ✓ TLS configuration created\n")
-	fmt.Printf("     Minimum TLS version: 1.2\n")
-	fmt.Printf("     Cipher suites: %d configured\n\n", len(tlsConfig.CipherSuites))
+	printTLSConfig(os.Stdout, tlsConfig)
 
 	// Step 5: Setup HTTP handlers
 	fmt.Println("5. Setting up HTTP handlers...")
@@ -174,8 +177,39 @@ func main() {
 	}
 }
 
+// newKeyBackend creates the PKCS#8 backend that keeps the example's keys. The
+// backend refuses to store a key without a password unless it is told to; this
+// example's keys are for demonstration only. Give each key a password
+// (KeyAttributes.Password) in production.
+func newKeyBackend(keys storage.Backend) (types.KeyProvider, error) {
+	return pkcs8.NewBackend(&pkcs8.Config{
+		KeyStorage:         keys,
+		AllowPlaintextKeys: true,
+	})
+}
+
+// newTLSConfig creates the server's TLS configuration.
+func newTLSConfig(cert tls.Certificate) *tls.Config {
+	return &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+		CipherSuites: []uint16{
+			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+		},
+	}
+}
+
+// printTLSConfig prints the settings of the server's TLS configuration.
+func printTLSConfig(w io.Writer, config *tls.Config) {
+	_, _ = fmt.Fprintf(w, "     Minimum TLS version: %s\n", tlsVersionString(config.MinVersion))
+	_, _ = fmt.Fprintf(w, "     Cipher suites: %d configured\n\n", len(config.CipherSuites))
+}
+
 // createCA creates a Certificate Authority
-func createCA(ks xkms.Backend) (*x509.Certificate, interface{}) {
+func createCA(ks xkms.Backend) (*x509.Certificate, crypto.Signer, error) {
 	keyAttrs := &types.KeyAttributes{
 		CN:           "Example Root CA",
 		KeyType:      backend.KEY_TYPE_TLS,
@@ -188,7 +222,11 @@ func createCA(ks xkms.Backend) (*x509.Certificate, interface{}) {
 
 	caPrivKey, err := ks.GenerateECDSA(context.Background(), keyAttrs)
 	if err != nil {
-		log.Fatalf("Failed to generate CA key: %v", err)
+		return nil, nil, fmt.Errorf("failed to generate CA key: %w", err)
+	}
+	signer, ok := caPrivKey.(crypto.Signer)
+	if !ok {
+		return nil, nil, fmt.Errorf("%w: %T", errKeyCannotSign, caPrivKey)
 	}
 
 	serialNumber, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
@@ -212,22 +250,22 @@ func createCA(ks xkms.Backend) (*x509.Certificate, interface{}) {
 		rand.Reader,
 		caCertTemplate,
 		caCertTemplate,
-		caPrivKey.(interface{ Public() interface{} }).Public(),
-		caPrivKey,
+		signer.Public(),
+		signer,
 	)
 	if err != nil {
-		log.Fatalf("Failed to create CA certificate: %v", err)
+		return nil, nil, fmt.Errorf("failed to create CA certificate: %w", err)
 	}
 
 	caCert, _ := x509.ParseCertificate(caCertBytes)
 	// #nosec G104 - Example code, error handling omitted for clarity
 	_ = ks.SaveCert(context.Background(), keyAttrs.CN, caCert)
 
-	return caCert, caPrivKey
+	return caCert, signer, nil
 }
 
 // createServerCertificate creates a server certificate
-func createServerCertificate(ks xkms.Backend, caCert *x509.Certificate, caPrivKey interface{}) *x509.Certificate {
+func createServerCertificate(ks xkms.Backend, caCert *x509.Certificate, caPrivKey crypto.Signer) (*x509.Certificate, error) {
 	serverKeyAttrs := &types.KeyAttributes{
 		CN:           "localhost",
 		KeyType:      backend.KEY_TYPE_TLS,
@@ -240,7 +278,11 @@ func createServerCertificate(ks xkms.Backend, caCert *x509.Certificate, caPrivKe
 
 	serverPrivKey, err := ks.GenerateECDSA(context.Background(), serverKeyAttrs)
 	if err != nil {
-		log.Fatalf("Failed to generate server key: %v", err)
+		return nil, fmt.Errorf("failed to generate server key: %w", err)
+	}
+	signer, ok := serverPrivKey.(crypto.Signer)
+	if !ok {
+		return nil, fmt.Errorf("%w: %T", errKeyCannotSign, serverPrivKey)
 	}
 
 	serialNumber, _ := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
@@ -264,18 +306,18 @@ func createServerCertificate(ks xkms.Backend, caCert *x509.Certificate, caPrivKe
 		rand.Reader,
 		serverCertTemplate,
 		caCert,
-		serverPrivKey.(interface{ Public() interface{} }).Public(),
+		signer.Public(),
 		caPrivKey,
 	)
 	if err != nil {
-		log.Fatalf("Failed to create server certificate: %v", err)
+		return nil, fmt.Errorf("failed to create server certificate: %w", err)
 	}
 
 	serverCert, _ := x509.ParseCertificate(serverCertBytes)
 	// #nosec G104 - Example code, error handling omitted for clarity
 	_ = ks.SaveCert(context.Background(), "localhost", serverCert)
 
-	return serverCert
+	return serverCert, nil
 }
 
 // tlsVersionString converts TLS version to string

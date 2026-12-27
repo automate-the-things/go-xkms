@@ -250,6 +250,29 @@ const (
 	AttestationStageAbsent = appraisal.StageAbsent
 	// AttestationStageUnlisted reports an event no stage names.
 	AttestationStageUnlisted = appraisal.StageUnlisted
+	// AttestationStageUnclassified reports an event of a PC or UEFI log that
+	// nothing authenticated places in a stage.
+	AttestationStageUnclassified = appraisal.StageUnclassified
+)
+
+// Stage names of the claims a PC or UEFI platform's log makes.
+const (
+	AttestationUEFIStageFirstMeasurement    = appraisal.UEFIStageFirstMeasurement
+	AttestationUEFIStageFirmware            = appraisal.UEFIStageFirmware
+	AttestationUEFIStageOptionROM           = appraisal.UEFIStageOptionROM
+	AttestationUEFIStageSecureBoot          = appraisal.UEFIStageSecureBoot
+	AttestationUEFIStagePlatformKey         = appraisal.UEFIStagePlatformKey
+	AttestationUEFIStageKeyExchangeKey      = appraisal.UEFIStageKeyExchangeKey
+	AttestationUEFIStageSignatureDB         = appraisal.UEFIStageSignatureDB
+	AttestationUEFIStageForbiddenDB         = appraisal.UEFIStageForbiddenDB
+	AttestationUEFIStageSecureBootConfig    = appraisal.UEFIStageSecureBootConfig
+	AttestationUEFIStageSecureBootAuthority = appraisal.UEFIStageSecureBootAuthority
+	AttestationUEFIStageUnifiedKernelImage  = appraisal.UEFIStageUnifiedKernelImage
+	AttestationUEFIStageSectionPrefix       = appraisal.UEFIStageSectionPrefix
+	AttestationUEFIStagePCRPolicySigner     = appraisal.UEFIStagePCRPolicySigner
+	AttestationUEFIStageKernel              = appraisal.UEFIStageKernel
+	AttestationUEFIStageCommandLine         = appraisal.UEFIStageCommandLine
+	AttestationUEFIStageInitrd              = appraisal.UEFIStageInitrd
 )
 
 // Check names an AttestationAppraisalCheck carries.
