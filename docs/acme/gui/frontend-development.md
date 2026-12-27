@@ -1,6 +1,6 @@
 # Frontend Development
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed notes on developing the ACME SPAs in the `pkg/acme/web` npm workspace.
 
 ## Workspace structure
@@ -16,6 +16,8 @@ pkg/acme/web/
           transport.ts            # Wails/browser detection, base URL resolution
           types.ts                # TypeScript types mirroring the Go API
           setup.ts, barrier.ts    # setup-wizard and seal/unseal calls
+          barrier-types.ts        # types for barrier.ts
+          lossless-json.ts        # keeps 64-bit IDs exact
         components/               # shared Svelte components
         stores/
           theme.ts                # light/dark/system store
@@ -77,7 +79,9 @@ const API_V1 = '/api/v1';
 const cert = await apiClient.get<ManagedCertInfo>(`${API_V1}/certificates/${name}`);
 ```
 
-Methods: `get<T>(path, params?)`, `post<T>(path, body?)`, `put<T>(path, body?)`, `patch<T>(path, body?)`, `delete<T>(path)`.
+Methods: `get<T>(path, params?, opts?)`, `post<T>(path, body?)`, `put<T>(path, body?)`, `patch<T>(path, body?)`, `delete<T>(path)`.
+`opts.wideIds` names response members that hold 64-bit IDs. A value beyond
+2^53 in such a member decodes as a string, not as a rounded number.
 
 The client automatically:
 - prefixes `getApiBaseUrl()` (empty, same-origin, unless `window.__API_BASE_URL__` is set)
