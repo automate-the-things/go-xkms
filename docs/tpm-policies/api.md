@@ -1,6 +1,6 @@
 # TPM Policies — API
 
-> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Design: [`architecture.md`](architecture.md). Service: `pkg/tpm2/policy.Service`,
 reached only through `XKMSService` (`pkg/xkms/servicer_tpm_policy.go`), which
@@ -132,6 +132,10 @@ takes a tenant, which only a system caller may set to another tenant.
 | `EncryptResponse` | 6 | The version that encrypted (current) |
 | `DecryptRequest` / `DecryptResponse` | 14 / 2 | Decrypt with that version / the version that decrypted |
 | `EncryptAsymResponse` | 2 | The version whose public key encrypted |
+| `RewrapResponse` | `source_key_version` = 1 | The source key version that decrypted the input |
+| `DecryptBatchItem` / `DecryptBatchResult` | 6 / 2 | Decrypt the item with that version / the version that decrypted it |
+| `GenerateHMACResponse` | 2 | The version that computed the HMAC (current) |
+| `VerifyHMACRequest` / `VerifyHMACResponse` | 6 / 2 | Verify with that version / the version it verified under |
 | `RotateKeyResponse` | 6 | The new current version |
 | `SealResponse` / `UnsealRequest` | 10 / 12 | The sealing key version, recorded beside the ciphertext |
 | `WrapKeyByIDResponse` | `wrapping_key_version` = 3 | The wrapping key version |
