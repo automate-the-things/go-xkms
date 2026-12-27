@@ -175,7 +175,7 @@ docker compose logs -f softhsm
 docker compose ps
 
 # Run tests with test config
-docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --abort-on-container-exit
+docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --exit-code-from integration-test integration-test
 
 # Stop and clean
 docker compose down -v

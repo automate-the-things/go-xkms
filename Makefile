@@ -4635,7 +4635,7 @@ compose-build-softhsm:
 ## compose-test-integration: Run integration tests with test-specific config
 compose-test-integration:
 	@echo "$(CYAN)$(BOLD)→ Running integration tests with test configuration...$(RESET)"
-	@$(call compose,root) -f docker-compose.yml -f test/docker/docker-compose.test.yml up --abort-on-container-exit
+	@$(call compose,root) -f docker-compose.yml -f test/docker/docker-compose.test.yml up --exit-code-from integration-test integration-test
 	@echo "$(GREEN)$(BOLD)✓ Integration tests complete!$(RESET)"
 
 .PHONY: compose-logs
