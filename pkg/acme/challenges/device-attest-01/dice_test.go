@@ -138,7 +138,12 @@ func TestFormatDICEIsRecognised(t *testing.T) {
 // reach the end of Verify and be refused there, which reads to an operator as
 // a broken device rather than an unimplemented format.
 func TestValidateAttestationFormatTracksTheDispatchTable(t *testing.T) {
-	for format := range evidenceVerifiers {
+	formats, err := defaultFormats()
+	if !assert.NoError(t, err) {
+		return
+	}
+	for _, name := range formats.Names() {
+		format := AttestationFormat(name)
 		assert.True(t, ValidateAttestationFormat(format),
 			"%s can be dispatched but is not reported as supported", format)
 	}

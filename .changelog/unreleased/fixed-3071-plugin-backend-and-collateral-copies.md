@@ -1,0 +1,2 @@
+- **The Kubernetes KMS plugin refuses a config that names no backend.** `kmsplugin.New` returns `ErrConfig` when `Backend` is empty, instead of a plugin whose first request go-xkms refuses (#3071).
+- **The confidential-VM collateral cache owns its bytes.** `Put` keeps copies of the certificates, lists and signer chains it is given, and `View.Certificates` returns copies, so a caller that reuses a buffer or changes a certificate no longer changes the tenant's collateral (#2892).

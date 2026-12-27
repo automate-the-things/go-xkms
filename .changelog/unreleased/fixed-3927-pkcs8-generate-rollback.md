@@ -1,0 +1,1 @@
+- **A failed PKCS#8 key generation no longer removes another instance's key (#3927).** When the metadata record of a new key cannot be written, the rollback removes the key blob only while it is the one that call stored. A key another instance sharing the store created under the same identifier in the meantime stays.

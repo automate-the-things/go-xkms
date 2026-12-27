@@ -10,6 +10,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/frost"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -53,6 +55,48 @@ func TestFrostSignRound_CountsAUse(t *testing.T) {
 	assert.Equal(t, uint64(1), stats.Uses)
 	assert.Equal(t, uint64(1), stats.Operations[string(keypolicy.OpSign)])
 	assert.Zero(t, stats.SafetyOperations, "a signature is not an AEAD invocation")
+}
+
+// TestFrostSignRound_LiteralVersionedIDSigns is finding 10 of the Codex
+// round-3 review on #2462: a FROST key stored under a literal versioned ID
+// ("k--v2") with no managed version record signs, and the use is recorded
+// against version 2 of the parent; the implicit record lists only version
+// 1, so admission refused every such round.
+func TestFrostSignRound_LiteralVersionedIDSigns(t *testing.T) {
+	svc := setupFrostService(t)
+	store, err := keypolicy.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetKeyPolicyStore(store)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	ctx := context.Background()
+	const id = "k--v2"
+
+	dealt, err := svc.FrostGenerateKey(ctx, &FrostGenerateKeyRequest{KeyID: id, Threshold: 2, Total: 3, DealerMode: true})
+	require.NoError(t, err)
+	p1, p2 := dealt.Packages[0], dealt.Packages[1]
+	frostImport(t, svc, ctx, id, p2)
+	n2, err := svc.FrostGenerateNonces(ctx, id)
+	require.NoError(t, err)
+	frostImport(t, svc, ctx, id, p1)
+	n1, err := svc.FrostGenerateNonces(ctx, id)
+	require.NoError(t, err)
+
+	_, err = svc.FrostSignRound(ctx, &FrostSignRoundRequest{
+		KeyID: id, Message: []byte("literal"), SessionID: n1.SessionID,
+		HidingNonce: n1.Nonces.HidingNonce, BindingNonce: n1.Nonces.BindingNonce,
+		HidingCommitment: n1.Commitments.HidingCommitment, BindingCommitment: n1.Commitments.BindingCommitment,
+		Commitments: []*frost.Commitment{
+			{ParticipantID: n1.ParticipantID, Commitments: n1.Commitments},
+			{ParticipantID: n2.ParticipantID, Commitments: n2.Commitments},
+		},
+	})
+	require.NoError(t, err, "a round on a literal versioned ID signs with the share stored under it")
+
+	events := keyUseEvents(rec, "k")
+	require.Len(t, events, 1)
+	assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
+	assert.Equal(t, "2", events[0].Details["version"])
 }
 
 // TestFrostSignRound_AdmitsOnTheCallerTenantsKey pins the tenant-scoped

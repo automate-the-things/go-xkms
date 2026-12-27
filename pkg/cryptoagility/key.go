@@ -17,6 +17,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"errors"
 	"fmt"
@@ -119,8 +120,9 @@ func (k *Key) strengthFor(use Use) (int, error) {
 
 // KeyFromPublic returns the Key of a public key, so a policy limits the
 // key a call really uses: an RSA key with its modulus, an ECDSA key with
-// its curve, an Ed25519 key. Names is nil. A key of another type is an
-// error wrapping ErrUnknownAlgorithm, a nil one wrapping ErrInvalidKey.
+// its curve, an Ed25519 key, an ML-DSA key by its parameter set. Names is
+// nil. A key of another type is an error wrapping ErrUnknownAlgorithm, a
+// nil one wrapping ErrInvalidKey.
 func KeyFromPublic(pub crypto.PublicKey) (*Key, error) {
 	switch k := pub.(type) {
 	case *rsa.PublicKey:
@@ -135,6 +137,11 @@ func KeyFromPublic(pub crypto.PublicKey) (*Key, error) {
 		return &Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(k.Curve.Params().Name)}, nil
 	case ed25519.PublicKey:
 		return &Key{Algorithm: Name(types.AlgorithmEd25519)}, nil
+	case *mldsa.PublicKey:
+		if k == nil {
+			return nil, fmt.Errorf("%w: no ML-DSA key", ErrInvalidKey)
+		}
+		return &Key{Algorithm: Name(k.Parameters().String())}, nil
 	case nil:
 		return nil, fmt.Errorf("%w: no key", ErrInvalidKey)
 	}

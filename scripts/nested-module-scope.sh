@@ -15,7 +15,9 @@
 # The list holds the pull request's changed files, one repository path per
 # line (ci.yml's nested-module-test job writes it on a pull request alone).
 # Missing, the tests run. The tests run when any changed file
-#   - is a go.mod, go.sum or go.work anywhere, ci.yml or this script;
+#   - is a go.mod, go.sum, go.work or Makefile anywhere, ci.yml or this
+#     script: ci.yml's FULL_TIER_PATTERN files select the full tier, and a
+#     leg that skips there would let a green matrix skip its tests;
 #   - lies outside every Go package directory of the repository's modules
 #     (the Makefile, scripts, configs, fixtures read by path), except a
 #     Markdown file;
@@ -70,7 +72,7 @@ built=$(
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   case $f in
-    go.mod | go.sum | go.work | */go.mod | */go.sum | */go.work | .github/workflows/ci.yml | scripts/nested-module-scope.sh)
+    go.mod | go.sum | go.work | */go.mod | */go.sum | */go.work | Makefile | */Makefile | .github/workflows/ci.yml | scripts/nested-module-scope.sh)
       echo "nested-module-scope: $module: $f changed; its tests run"
       exit 0
       ;;

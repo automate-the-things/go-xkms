@@ -24,6 +24,8 @@ func (b *modeBlindBackend) KeyProvider() types.KeyProvider { return b.provider }
 type modeBlindProvider struct {
 	types.SymmetricKeyProvider
 	encrypts atomic.Int64
+	// onEncrypt, when set, runs inside each encryption, after admission.
+	onEncrypt func()
 }
 
 func (p *modeBlindProvider) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricEncrypter, error) {
@@ -31,16 +33,20 @@ func (p *modeBlindProvider) SymmetricEncrypter(ctx context.Context, attrs *types
 	if err != nil {
 		return nil, err
 	}
-	return &modeBlindEncrypter{inner: enc, encrypts: &p.encrypts}, nil
+	return &modeBlindEncrypter{inner: enc, encrypts: &p.encrypts, onEncrypt: p.onEncrypt}, nil
 }
 
 type modeBlindEncrypter struct {
-	inner    types.SymmetricEncrypter
-	encrypts *atomic.Int64
+	inner     types.SymmetricEncrypter
+	encrypts  *atomic.Int64
+	onEncrypt func()
 }
 
 func (e *modeBlindEncrypter) Encrypt(plaintext []byte, opts *types.EncryptOptions) (*types.EncryptedData, error) {
 	e.encrypts.Add(1)
+	if e.onEncrypt != nil {
+		e.onEncrypt()
+	}
 	o := types.EncryptOptions{}
 	if opts != nil {
 		o = *opts
@@ -92,3 +98,34 @@ func TestEncrypt_ModeTheBackendIgnoresIsMeteredAsAEAD(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, int64(2), p.encrypts.Load(), "the backend must not run an encryption the limit forbids")
 }
+
+// TestPackageEncrypt_MetersByTheRequestedMode pins that the package Encrypt
+// helper meters as XKMSService.Encrypt does: a CBC encryption is a use of
+// the key but not an AEAD invocation, and one a backend ran as its AEAD
+// anyway is charged to the AEAD allowance late.
+func TestPackageEncrypt_MetersByTheRequestedMode(t *testing.T) {
+	svc := keyManagementService(t)
+	ctx := ctxFor("")
+	safety := func() uint64 {
+		got, err := svc.GetKeyMetadata(ctx, keyRequest("aead"))
+		require.NoError(t, err)
+		return got.Metadata.UsageStats.SafetyOperations
+	}
+
+	_, err := Encrypt(context.Background(), "aead", make([]byte, 32), &types.EncryptOptions{Mode: types.CipherModeCBC})
+	require.NoError(t, err)
+	require.Equal(t, uint64(0), safety(), "a CBC helper encryption consumes no AEAD allowance")
+	_, err = Encrypt(context.Background(), "aead", []byte("secret"), nil)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), safety(), "a GCM helper encryption is an AEAD invocation")
+
+	installModeBlind(t, svc)
+	_, err = Encrypt(context.Background(), "aead", make([]byte, 32), &types.EncryptOptions{Mode: types.CipherModeCBC})
+	require.NoError(t, err)
+	require.Equal(t, uint64(2), safety(), "a backend that ran its AEAD anyway is charged late")
+}
+
+// TestEncrypt_LateAEADRefusalIsTheUsesFinalEvent pins that an encryption
+// allowed under the up-front check whose late AEAD charge is then refused
+// (another use took the last operation in between) withholds its
+// ciphertext and ends its trail on a denial, not on the allow.

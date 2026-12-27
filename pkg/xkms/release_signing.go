@@ -161,8 +161,15 @@ func (s *XKMSService) resolutionSigner(ctx context.Context, tenant string, key *
 	if err != nil {
 		return nil, err
 	}
-	// A disabled, revoked or policy-denied key yields no signer.
+	// A disabled, revoked or policy-denied key yields no signer. The
+	// refusal is decided here, so it is recorded here, once, as a denied
+	// use; an admitted signer is charged and audited per Sign.
 	if err := s.checkKeyPolicy(ctx, k, keypolicy.OpSign); err != nil {
+		if outcome, reason, decided := keyUseDecision(err); decided {
+			if aerr := s.auditKeyUse(ctx, k, keypolicy.OpSign, keyUseVersions(k, []keyUse{{}}), outcome, reason); aerr != nil {
+				return nil, aerr
+			}
+		}
 		return nil, err
 	}
 	cur, err := k.current()
@@ -409,7 +416,7 @@ func (s *XKMSService) checkKeyPolicy(ctx context.Context, k *versionedKey, op ke
 		rec = rec.Clone()
 		counted := rec.Usage.Version
 		if rec.Material(k.record.Current) && rec.Usage.Version != counted && (counted != 0 || rec.Usage.Version > 1) {
-			rotationReconciled(rec, versionCreatedAt(k, now))
+			rotationReconciled(rec, rec.Usage.Version, versionCreatedAt(k, now))
 		}
 	}
 	return rec.Check(callerSubject(ctx), op, 0, now)
