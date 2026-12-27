@@ -78,12 +78,40 @@ func requireSwtpm(t *testing.T) {
 // Shared, provisioned swtpm-backed TPM2 backend. The swtpm is a single stateful
 // instance; provisioning is expensive and must happen once. All matrix subtests
 // reuse swtpmBackend via NewBackendAdapter, and the underlying socket connection
-// stays open for the lifetime of the test binary (reclaimed on exit).
+// stays open until TestMain releases it.
 var (
 	swtpmOnce    sync.Once
 	swtpmBackend xkms.KeyProvider
 	swtpmErr     error
+	swtpmTPM     xkms.TrustedPlatformModule // the open TPM under swtpmBackend
+	swtpmKeyDir  string                     // set as soon as the directory exists
 )
+
+// TestMain releases what provisionSwtpmOnce left behind, also when
+// provisioning failed. A cleanup that fails turns a passing run red.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if err := releaseSwtpm(); err != nil {
+		fmt.Fprintf(os.Stderr, "swtpm cleanup: %v\n", err)
+		if code == 0 {
+			code = 1
+		}
+	}
+	os.Exit(code)
+}
+
+// releaseSwtpm closes the shared TPM if it is open, then removes the key
+// directory.
+func releaseSwtpm() error {
+	var closeErr, removeErr error
+	if swtpmTPM != nil {
+		closeErr = swtpmTPM.Close()
+	}
+	if swtpmKeyDir != "" {
+		removeErr = os.RemoveAll(swtpmKeyDir)
+	}
+	return errors.Join(closeErr, removeErr)
+}
 
 // provisionSwtpmOnce opens the swtpm via its unix-socket device, provisions it
 // (retrying the transient TPM_RC_RETRY window right after swtpm start), and
@@ -99,6 +127,7 @@ func provisionSwtpmOnce() {
 		swtpmErr = &WrappedError{Msg: "temp key dir", Err: err}
 		return
 	}
+	swtpmKeyDir = keyDir
 	factory, err := xkms.NewTPMStorageFactory(logger, keyDir)
 	if err != nil {
 		swtpmErr = &WrappedError{Msg: "tpm storage factory", Err: err}
@@ -171,7 +200,7 @@ func provisionSwtpmOnce() {
 		swtpmErr = &WrappedError{Msg: "tpm2 backend over swtpm", Err: err}
 		return
 	}
-	swtpmBackend = backend
+	swtpmBackend, swtpmTPM = backend, tpm
 }
 
 // isTransientTPMError reports whether the error is a retryable swtpm-not-ready
