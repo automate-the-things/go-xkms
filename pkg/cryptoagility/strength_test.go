@@ -53,6 +53,14 @@ func TestStrength_EveryNameHasOne(t *testing.T) {
 		{KindSuite, "ML-KEM-1024/HKDF-SHA-512/AES-256-GCM", 256},
 		{KindSuite, "DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM", 192},
 		{KindSignature, "ECDSA-SHA256+ML-DSA-87", 256},
+		{KindKeyExchangeGroup, "X25519MLKEM768", 192},
+		{KindKeyExchangeGroup, "SecP256r1MLKEM768", 192},
+		{KindKeyExchangeGroup, "SecP384r1MLKEM1024", 256},
+		{KindKeyExchangeGroup, "MLKEM1024", 256},
+		{KindKeyExchangeGroup, Name(types.CurveX25519), 128},
+		{KindKeyExchangeGroup, Name(types.CurveP256), 128},
+		{KindKeyExchangeGroup, Name(types.CurveP384), 192},
+		{KindKeyExchangeGroup, Name(types.CurveP521), 256},
 	} {
 		got, err := Strength(tc.kind, tc.name)
 		if err != nil || got != tc.want {

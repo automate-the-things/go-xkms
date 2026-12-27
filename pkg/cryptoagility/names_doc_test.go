@@ -17,13 +17,14 @@ const engineeringDoc = "../../docs/crypto-agility/engineering.md"
 // names that row lists. The suite and hybrid rows are grammars, not name
 // lists, and are held by the suite and identifier golden tests.
 var docKinds = map[string]Kind{
-	"Key algorithm":              KindKeyAlgorithm,
-	"Post-quantum key algorithm": KindKeyAlgorithm,
-	"Curve":                      KindCurve,
-	"Hash":                       KindHash,
-	"Signature":                  KindSignature,
-	"AEAD":                       KindAEAD,
-	"Key wrap":                   KindKeyWrap,
+	"Key algorithm":                KindKeyAlgorithm,
+	"Post-quantum key algorithm":   KindKeyAlgorithm,
+	"Curve":                        KindCurve,
+	"Hash":                         KindHash,
+	"Signature":                    KindSignature,
+	"AEAD":                         KindAEAD,
+	"Key wrap":                     KindKeyWrap,
+	"Key-exchange group (**new**)": KindKeyExchangeGroup,
 }
 
 var backticked = regexp.MustCompile("`([^`]+)`")

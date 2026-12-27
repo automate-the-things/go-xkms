@@ -115,6 +115,10 @@ const (
 	UseStoredSecret Use = "stored-secret"
 	// UseKeyServiceWrap: the key wrap between keys in the key service.
 	UseKeyServiceWrap Use = "key-service-wrap"
+	// UseChannelKeyExchange: the key-exchange group of a TLS or QUIC
+	// channel. A policy that requires the hybrid class leaves only the
+	// groups that combine an elliptic curve with ML-KEM.
+	UseChannelKeyExchange Use = "channel-key-exchange"
 )
 
 // useInfo is one row of the use table.
@@ -179,6 +183,8 @@ var useTable = []useInfo{
 	fromName(UseStoredSecret, []Kind{KindAEAD}, Name(types.AEADAES256GCM)),
 	fromName(UseKeyServiceWrap, []Kind{KindKeyWrap},
 		Name(types.WrapAES256KWP), Name(types.WrapRSAOAEPSHA256)),
+	// The default in FIPS mode is another one (Defaults).
+	fromName(UseChannelKeyExchange, []Kind{KindKeyExchangeGroup}, groupX25519MLKEM768),
 }
 
 var useIndex = func() map[Use]useInfo {
@@ -216,8 +222,13 @@ func (u Use) Kinds() []Kind {
 }
 
 // Defaults returns the use's defaults of contract §3 in order: the first
-// one in the allowed set is the default. Nil for an unknown use.
+// one in the allowed set is the default. The default group of
+// UseChannelKeyExchange is "SecP256r1MLKEM768" in FIPS 140 mode and
+// "X25519MLKEM768" otherwise. Nil for an unknown use.
 func (u Use) Defaults() []Name {
+	if u == UseChannelKeyExchange && fips140.Enabled() {
+		return []Name{groupSecP256r1MLKEM768}
+	}
 	info, ok := useIndex[u]
 	if !ok {
 		return nil
