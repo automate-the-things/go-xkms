@@ -36,11 +36,15 @@ logging:
   format: "json"    # Options: json, text, console
 
 # TLS configuration (required: every transport, the Unix socket included, is
-# TLS-only; without cert_file/key_file the node serves a bootstrap certificate)
+# TLS-only)
 tls:
   enabled: true
-  cert_file: "/etc/xkms/tls/server.crt"
-  key_file: "/etc/xkms/tls/server.key"
+  # The embedded CA below issues the server certificate for this name on the
+  # first start. Set it to the host name clients use. To serve a certificate of
+  # your own instead, remove server_cn and set cert_file and key_file.
+  server_cn: "localhost"
+  cert_file: ""
+  key_file: ""
   ca_file: ""
 
   # Client certificate verification (mTLS)
@@ -237,7 +241,7 @@ ca:
             curve: "P-256"
           hash: "SHA-256"
           key-type: "CA"
-      keystore-type: "software"
+          store: "software"  # must name a backend enabled above
       is-root: true
   selected-ca: 0
   default-validity-days: 365

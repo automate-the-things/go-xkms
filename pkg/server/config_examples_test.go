@@ -140,6 +140,30 @@ func TestExampleConfigs_NoComplianceGaps(t *testing.T) {
 	}
 }
 
+// TestExampleConfigs_CAStoreIsEnabled asserts that the backend each CA identity
+// keeps its key in is one the same file enables. The daemon resolves it only
+// after the unseal, so a file that names another one loads, starts and then
+// ends on the first unseal.
+func TestExampleConfigs_CAStoreIsEnabled(t *testing.T) {
+	for _, rel := range exampleServerConfigs {
+		t.Run(rel, func(t *testing.T) {
+			cfg, err := config.Load(repoPath(rel))
+			require.NoError(t, err)
+			require.NotNil(t, cfg.CA)
+			require.NotEmpty(t, cfg.CA.Identity)
+
+			enabled := map[string]bool{
+				"software": cfg.Backends.Software != nil && cfg.Backends.Software.Enabled,
+				"pkcs8":    cfg.Backends.PKCS8 != nil && cfg.Backends.PKCS8.Enabled,
+			}
+			for i := range cfg.CA.Identity {
+				store := string(cfg.CA.Identity[i].GetStoreType())
+				assert.True(t, enabled[store], "CA identity %d keeps its key in %q, which the file does not enable", i, store)
+			}
+		})
+	}
+}
+
 // TestExampleConfigs_AuthCompanionConfigPresent asserts the companion
 // configuration each auth type requires is actually present in the example
 // files, independent of the substitution the test above performs. This is what

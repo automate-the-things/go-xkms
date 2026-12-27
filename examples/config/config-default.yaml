@@ -93,7 +93,7 @@ ca:
             curve: "P-256"
           hash: "SHA-256"
           key-type: "CA"
-      keystore-type: "software"
+          store: "pkcs8"  # must name a backend enabled above
       is-root: true
   selected-ca: 0
   default-validity-days: 365
