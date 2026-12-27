@@ -1,6 +1,6 @@
 # Kubernetes token signer
 
-> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
