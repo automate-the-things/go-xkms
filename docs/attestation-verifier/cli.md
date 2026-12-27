@@ -1,6 +1,6 @@
 # Attestation Verifier — CLI
 
-> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-11-12
+> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-12-27
 
 ## `xkmsctl attestation endorsement`
 
@@ -23,7 +23,7 @@ response as JSON. The CLI does not parse the PEM: xkmsd validates it.
   certificates. Any other kind is refused before a call.
 - `ak-root`, `android-root` and `ek-root` take only a CA certificate
   (`--cert`); xkmsd refuses `--public-key` for them
-  (`certificateOnlyKinds`, `pkg/attestation/appraisal/verifier.go`).
+  (`Appraiser.PutEndorsement`, `pkg/attestation/appraisal/verifier.go`).
   `reference-signer` takes either a CA certificate or a pinned public key.
 - `put` takes exactly one of `--cert` and `--public-key`; both, neither or
   an unreadable file is refused before a call.
@@ -86,6 +86,8 @@ xkmsctl attestation appraise --reference-values <name> \
 | `--pcr` | A quoted PCR value, `<index>=<hex>` (at least one required). |
 | `--event-log` | TCG crypto-agile event log file (optional). |
 
+- The CLI has no flag for the optional EK certificate, launch log or IMA list
+  of the request; send those through the API or `sdk/go`.
 - `--pcr` is repeatable and also takes a comma-separated list
   (`--pcr 0=<hex>,7=<hex>`). The index is 0-23 and each index is given
   once; the value is non-empty hex.
@@ -107,7 +109,7 @@ xkmsctl attestation appraise --reference-values <name> \
 - A failed call carries `ErrAppraiseAttestationQuoteFailed`
   (`cmd/xkmsctl/errors.go`).
 
-`pkg/attestation`'s `Verifier`/`VerifyInvariants` still run server-side,
+For certificate requests, `pkg/attestation`'s `Verifier`/`VerifyInvariants` run server-side,
 automatically, whenever a CSR carries attestation fields
 (`AttestationFormat`/`AttestationChain`/`AttestationNonce`); no `xkmsctl`
 verb invokes that verification directly.
@@ -134,7 +136,7 @@ feature:
   server-config change (`attestation.formats.<format>` in the xkmsd YAML),
   not a CLI verb — see [`engineering.md`](engineering.md) §"Configuration".
   There is no `xkmsctl` command that edits it; it takes effect on server
-  restart, wired in `pkg/server/server.go:916-926`.
+  restart, wired in `pkg/server/server.go:1326-1354`.
 
 ## Repository signing keys
 
