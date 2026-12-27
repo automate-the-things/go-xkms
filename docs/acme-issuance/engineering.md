@@ -1261,17 +1261,23 @@ What the client guarantees:
   `io.LimitReader(limit+1)` and refuses -- does not truncate -- a body over
   the limit (`KindResponseTooLarge`). The default is `DefaultMaxResponseBytes`
   (64 KiB, `client.go:64`); `enroll-01` raises it for the CSR fetch to the
-  base64url length of `tpm2.MaxIDevIDCSRSize`
-  (`pkg/acme/challenges/enroll-01/enroll01.go:136`), because the TCG-CSR
+  base64url length of `xkmssdk.MaxIDevIDCSRSize`
+  (`maxCSRResponseBytes`, `pkg/acme/challenges/enroll-01/enroll01.go:146`), because the TCG-CSR
   carries the boot event log.
 - **Generic client errors.** Failures are `*validation.Error`
   (`pkg/acme/challenges/validation/errors.go`) whose `Kind` is a fixed,
   client-safe category. `ChallengeHandler` logs and audits the full error but
   returns only `challengeProblem(err)`
-  (`pkg/acme/server/handlers/challenge.go:47`): `connection` with
-  `"Challenge validation failed: <category>"` for a transport failure, and
-  `incorrectResponse` with `"Challenge validation failed"` for everything
-  else. A refused target reads exactly like any other connection failure, so
+  (`pkg/acme/server/handlers/challenge.go:53`): `connection` with
+  `"Challenge validation failed: <category>"` for a `*validation.Error`,
+  `incorrectResponse` with the same detail when its `Kind` is
+  `KindInvalidTarget`, and `incorrectResponse` with
+  `"Challenge validation failed"` for any other error. An attestation has
+  three answers of its own: `unsupportedIdentifier` when the identifier type
+  cannot be attested, `unauthorized` when the attested identity is not the
+  order's or the device's provisioning record does not authorize the
+  attestation, and `serverInternal` when the verifier returned no identity.
+  A refused target reads exactly like any other connection failure, so
   the challenge is not an oracle for which names resolve internally.
 
 One client is built per ACME server: `buildChallengeMap`
@@ -1344,7 +1350,8 @@ algorithm matching the log's key (RFC 5246 §4.7). The refusals:
 | Issuer (or the final issuer after a Precertificate Signing Certificate) missing or not DER | `ErrPrecertIssuerMissing` |
 
 Transport and decoding failures stay `*caerrors.TrustedCAError`
-(connection, serialization, malformed).
+(connection, serialization, malformed). A submission that ran out of time is
+`ErrCTSubmissionTimeout`, joined with the context's error.
 
 **Tests.** `pkg/acme/ct/ctlog_test.go` runs an httptest RFC 6962 log that
 signs real SCTs with P-256 or RSA-2048 keys over a `precert_entry` it builds
@@ -1376,6 +1383,8 @@ the precertificate before it signs the final certificate:
 3. **Apply the policy.** `collectSCTs` (`policy.go:226`) requires at least
    `MinSCTs` verified SCTs from at least `MinOperators` distinct operators,
    and one from an RFC 6962 (not tiled) log when `RequireRFC6962Log` is set.
+   When the eligible logs have fewer than `MinOperators` operators, `Submit`
+   refuses before it sends anything.
    A shortfall is a `*PolicyViolationError` or `ErrNoRFC6962Log`, joined with
    each failed log's `*CTSubmissionError`. Logs that failed while the policy
    was still met are returned in `Submission.Failures` (`types.go:297`):
@@ -1408,7 +1417,7 @@ log refused or timed out. It never includes a log's URL or error:
 
 | Cause | Detail |
 |---|---|
-| `*PolicyViolationError` | `Certificate transparency policy not met: <n> <SCTs\|operators> obtained, <m> required` |
+| `*PolicyViolationError` | `Certificate transparency policy not met: <n> <SCTs\|operators\|available operators> obtained, <m> required` |
 | `ErrNoRFC6962Log` | `Certificate transparency policy not met: no SCT from an RFC 6962 log` |
 | `ErrNoEligibleLogs` | `Certificate transparency policy not met: no log accepts the certificate's expiry` |
 | any other CT failure | `Certificate transparency submission failed` |
@@ -1432,8 +1441,8 @@ through the device-identity issuer and are logged when CT is enabled.
 
 **Wiring.** `issuance.New` (`issuance.go:71`) refuses `Config.CT` without
 `Config.Chain` (`ErrInvalidConfig`). `newIssuer`
-(`pkg/acme/server/handlers/service.go:756`) sets both, for the default and
-the device-identity issuer, only when `Params.CT.Enabled()` (`service.go:772`);
+(`pkg/acme/server/handlers/service.go:756`) sets both, for the default, the
+device-identity and the x509-svid issuer, only when `Params.CT.Enabled()` (`service.go:772`);
 `newCTPolicy` (`service.go:790`) submits over HTTP through
 `ct.NewHTTPLogSubmitter`, wrapped by `circuitbreaker.WrapLogSubmitter`
 (`pkg/acme/server/circuitbreaker/decorators.go:93`) when `Params.Breakers`
@@ -1455,20 +1464,24 @@ acme:
     require_rfc6962_log: false
     submission_timeout: 10s     # zero selects 10s
     max_parallel_submissions: 10
+    stagger_delay: 0s           # pause between the start of two submissions
     logs:
       - name: example-log-2026
         operator: example
         url: https://ct.example.com/2026
         public_key: MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE...   # PEM or base64 DER SPKI
         enabled: true
+        tiled: false            # not an RFC 6962 log; see require_rfc6962_log
         start_time: "2026-01-01T00:00:00Z"   # temporal shard, RFC 3339; empty is open
         end_time: "2027-01-01T00:00:00Z"
 ```
 
 `ACMECTConfig.Validate` (`acme_ct.go:108`) runs from `ACMEConfig.Validate`
 and refuses a key that is not a PEM or base64 DER SubjectPublicKeyInfo
-(`ErrACMECTLogPublicKey`), a bound that is not RFC 3339
-(`ErrACMECTLogTime`), and every `LogGroup` refusal above.
+(`ErrACMECTLogPublicKey`) and a bound that is not RFC 3339
+(`ErrACMECTLogTime`). The `LogGroup` refusals above come from
+`ct.NewCTPolicy` when `NewRestService` builds the issuers, and only when a
+log is enabled.
 
 **Tests.** `cttest.NewLog` (`pkg/acme/ct/cttest/log.go:56`) is an
 in-process RFC 6962 §4.2 log. It either signs real SCTs or refuses, returns a
@@ -1499,8 +1512,8 @@ CA against it:
 
 | Kind | Registered as | Guards | Wired by |
 |---|---|---|---|
-| Named (one breaker) | `ct` | CT log submission (`ct.LogSubmitter`) | `circuitbreaker.WrapLogSubmitter` — no production call site yet; see architecture.md |
-| Named (one breaker) | `kms` | `Params.KMSService` (the tenant KMS signer) | `handlers.NewRestService`, automatically, when both `Params.Breakers` and `Params.KMSService` are set |
+| Named (one breaker) | `ct_submitter` | CT log submission (`ct.LogSubmitter`), one breaker for all logs | `newCTPolicy` (`pkg/acme/server/handlers/service.go:790`) through `circuitbreaker.WrapLogSubmitter`, from `Params.CTBreaker`, when CT is enabled and `Params.Breakers` is set |
+| Named (one breaker) | `kms` | `Params.KMSService` (the tenant KMS signer) and the reads of a tenant CA's key and certificate (`withKMSBreaker`, `pkg/acme/server/handlers/order_finalize.go:300`; a missing key or certificate does not count as a failure) | `handlers.NewRestService`, automatically, when both `Params.Breakers` and `Params.KMSService` are set |
 | Named (one breaker) | `storage` | CA/keystore-backed certificate storage (`CA.CABundleFiltered`, `GET /acme/ca-bundle`'s dependency) | `handlers.NewRestService`, from `Params.StorageBreaker` |
 | Per-target group | `http01` | the `http-01` challenge verifier, **one breaker per validation target (domain)** | `cmd/xkmsd/acme.go:buildChallengeMap` and `TrustedCA.Serve` (`pkg/acme/client/trustedca.go`, go-xkms#820), both via `pkg/acme/server/resilience.go`'s `WrapChallengeVerifiers` -> `circuitbreaker.WrapChallengeVerifierPerTarget` |
 | Per-target group | `dns01` | the `dns-01` challenge verifier, **one breaker per validation target (zone)** | same, `WrapChallengeVerifiers` -> `circuitbreaker.WrapChallengeVerifierPerTarget` |
@@ -1550,7 +1563,8 @@ within the group's bounded table, via `Manager.TargetBreaker`. A failing or
 slow target now only ever affects its own breaker; every other target's
 admission is decided independently.
 
-The bounded table (`circuitbreaker.TargetConfig`, `target.go`) is an
+The bounded table (`circuitbreaker.TargetConfig`,
+`pkg/acme/server/circuitbreaker/target.go`) is an
 LRU-ordered `container/list` under one `sync.Mutex` per group: every
 touch (creation or lookup) moves the target to the front, so the entry at
 the back is simultaneously the least recently used and the longest idle,
@@ -1566,14 +1580,16 @@ table without bound.
 As before go-xkms#1181, a challenge the validation client refuses without
 contacting the target does not count toward that target's breaker.
 `WrapChallengeVerifierPerTarget` runs the verifier through the resolved
-breaker's unexported `execute` (`circuitbreaker.go:214`) with
+breaker's unexported `execute`
+(`pkg/acme/server/circuitbreaker/circuitbreaker.go:214`) with
 `validation.IsTargetRejected` (`pkg/acme/challenges/validation/errors.go:99`)
 as its exclusion predicate. A `*validation.Error` of `KindInvalidTarget` or
 `KindTargetRefused` -- a failure the validation client decided without
 contacting the target -- is returned to the verifier's caller unchanged but
-is not recorded (`circuitbreaker.go:242`): it is neither a failure nor a
+is not recorded (`pkg/acme/server/circuitbreaker/circuitbreaker.go:242`): it is neither a failure nor a
 success, so it cannot open the target's breaker and cannot reset its
-failure count either. `releaseAdmission` (`circuitbreaker.go:258`) gives
+failure count either. `releaseAdmission`
+(`pkg/acme/server/circuitbreaker/circuitbreaker.go:258`) gives
 back a half-open slot such a call held, under the same generation rule as
 `afterRequest`. This still matters per-target: without it, an account could
 still open its own target's breaker for free by naming a reserved address,
@@ -1602,7 +1618,10 @@ An open breaker fails only the one call it guards:
   dead verifier target for its own timeout.
 - A `kms` breaker open makes `OrderFinalizeHandler`'s tenant-CA signing path
   fail (`getTenantCASigner`/`tenantIssuerCertificate` in
-  `order_finalize.go`).
+  `pkg/acme/server/handlers/order_finalize.go`).
+- A `ct_submitter` breaker open makes every CT log submission fail
+  immediately; the CT policy then decides whether issuance is refused (see
+  [At finalize](#ct-at-finalize)).
 - A `storage` breaker open falls back to `pkg/acme/server/degradation`'s
   cache for `GET /acme/directory` and `GET /acme/ca-bundle` (see below)
   rather than failing those two GET endpoints outright.
@@ -1627,10 +1646,10 @@ building the directory has no fallible call of its own; running it through
 the same breaker as CABundleHandler would let cheap, always-succeeding
 directory requests consume the breaker's half-open probe budget instead of
 CABundleHandler's real recovery test. Both endpoints share one cache entry
-each (`Resilience.Degradation.MaxCacheSize`, default 8, is generous for a
+each (`Resilience.Degradation.MaxCacheSize`, default 32, is generous for a
 one-entry-per-endpoint cache).
 
-`GET /acme/health` (`RestService.HealthHandler`, `HealthStatus`) reports three
+`GET /acme/health` (`RestService.HealthHandler`, `HealthStatus`) reports four
 things:
 
 - `Checks` — `Params.Health.Ready`: every readiness check registered on the
@@ -1641,9 +1660,12 @@ things:
   `Healthy`. An aggregate `unhealthy` sets `Healthy` false (503). A nil
   `Params.Health` leaves `Checks` empty.
 - `Breakers` — every *named* breaker registered on `Params.Breakers`
-  (`storage`, `kms`, `ct` when wired) by name: state, failure count,
-  success count. `Healthy` (and the 503/200 status) is driven only by this
+  (`storage`, `kms`, `ct_submitter` when wired) by name: state, failure count,
+  success count. A breaker that is not closed, half-open included, sets
+  `Healthy` false. `Healthy` (and the 503/200 status) is driven only by this
   set and by `Checks`.
+- `Degradation` — `Active` is true while the `storage` breaker is open and
+  the directory and CA-bundle responses may come from the cache.
 - `TargetGroups` — `Manager.TargetGroupStatuses()`, one bounded
   `circuitbreaker.TargetGroupStatus` per per-target group (`http01`,
   `dns01`): `Capacity`, `Tracked`, `Closed`, `HalfOpen`, `Open`, and
@@ -1656,14 +1678,14 @@ things:
   `Breakers`: a per-target listing would grow with attacker-chosen input,
   where `Breakers` is a small, fixed, operator-configured set.
 
-A `RestService` built without `Params.Breakers` reports healthy with both
-maps empty rather than omitting the endpoint. `cmd/xkmsd/acme.go` opts in
-(`Params.Breakers`, `StorageBreaker`, `KMSBreaker`, all sourced from
+A `RestService` built without `Params.Breakers` has both maps empty and is
+healthy when its `Checks` are; the endpoint is still served. `cmd/xkmsd/acme.go` opts in
+(`Params.Breakers`, `StorageBreaker`, `KMSBreaker`, `CTBreaker`, all sourced from
 `acme.resilience` — see "Configuration"); the standalone `TrustedCA` path
 (`pkg/acme/client/trustedca.go`) now opts in the same way (go-xkms#820),
-sourcing the same four fields from `TCAACMEConfig.Resilience` — reusing
+sourcing the same fields from `TCAACMEConfig.Resilience` — reusing
 `config.ACMEResilienceConfig` directly rather than a parallel type, so a
-`storage`/`kms`/`http01`/`dns01` breaker section means the same thing in
+`storage`/`kms`/`ct_submitter`/`http01`/`dns01` breaker section means the same thing in
 either composition's configuration file. `TrustedCA.Serve` builds its
 breaker `Manager` unconditionally, same as `cmd/xkmsd/acme.go` — there is no
 "resilience disabled" switch, matching `ACMEResilienceConfig`'s own
@@ -1687,7 +1709,7 @@ admin plane's issuance tenant, separate from the key-management tenant model in
 | `TenantSettings` (`:148-183`) | `MaxCertificates`, `MaxAccounts`, `AllowedKeyAlgorithms`, `AllowedChallengeTypes`, `CertificateValidityDays`, `RequireEAB`, `AllowEndorse01`, `AllowEnroll01`, `ComplianceConfig`, `CustomMetadata` |
 
 CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
-`tpm-endorsement` (`CAPurpose*`, ending at `:283`).
+`tpm-endorsement` (`CAPurpose*`, ending at `pkg/acme/entities/tenant.go:289`).
 
 - **Parent.** An intermediate with `parent_type: tenant` is signed by the
   tenant's root CA and fails with `ErrTenantRootCANotFound` when the tenant
@@ -1695,19 +1717,33 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
   fails with `ErrCANotConfigured` when ACME is disabled
   (`pkg/acme/admin/tenant_service.go:1412-1430`).
 - **Default.** A new intermediate becomes the default when `set_as_default`
-  is true or no default is set yet (`tenant_service.go:1565-1566`). Setting an
+  is true, when no default is set yet, or when the recorded default no longer
+  exists (`pkg/acme/admin/tenant_service.go:1565-1566`). Setting an
   intermediate's status to anything but `active` clears it as the default
-  (`:1754-1755`). `GetDefaultIntermediateCA` (`tenant.go:324`) returns the
-  default if it is still active, otherwise the first active intermediate.
+  (`:1754-1755`). `GetDefaultIntermediateCA`
+  (`pkg/acme/entities/tenant.go:324`) returns the default if it is still
+  active, otherwise the first active intermediate. It never returns a
+  `tpm-endorsement` intermediate.
 - **Selection at finalize.** For an account bound to a tenant,
   `resolveTenantSigningCA` (`pkg/acme/server/handlers/order_finalize.go:133`)
-  refuses issuance when the tenant cannot be loaded (`ErrTenantDAOUnavailable`,
-  `ErrTenantNotFound`) or is not active (`ErrTenantInactive`, `:158-164`).
-  It then calls `GetSigningCA(purpose)` (`tenant.go:434`), which picks:
+  refuses issuance when go-qrdb's status of the tenant is not active
+  (`ErrTenantInactive`) or cannot be read (`checkTenantOperational`,
+  `pkg/acme/server/handlers/tenant_status.go:49`), when the tenant cannot be
+  loaded (`ErrTenantStorageUnsupported`, `ErrTenantDAOUnavailable`,
+  `ErrTenantNotFound`), or when its CA record is not active
+  (`ErrTenantInactive`, `pkg/acme/server/handlers/order_finalize.go:178-184`).
+  The client reads `unauthorized` "Tenant is not active" for an inactive
+  tenant and `serverInternal` for the rest (`tenantSigningCAProblem`, `:450`);
+  finalize never falls back to the global CA on these errors.
+  It then calls `GetSigningCA(purpose)` (`pkg/acme/entities/tenant.go:434`),
+  which picks:
   1. the first active intermediate of the requested purpose;
   2. the default intermediate;
   3. the tenant root CA;
   4. the global CA.
+
+  A `tpm-endorsement` request skips steps 2 and 3: without a tenant
+  intermediate of that purpose the global CA signs.
 
   The purpose is `tpm-endorsement` when an `endorse-01` challenge validated the
   order and `general` otherwise
@@ -1715,9 +1751,14 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
   The other purposes are labels that finalize never requests.
 - **Settings are recorded, not enforced.** `TenantSettings` is stored and
   round-tripped by the admin service and the gRPC adapters
-  (`tenant_service.go:2870-2901`, `pkg/acme/api/server/grpc_service.go:669-676`).
-  No issuance path reads it: EAB, endorse-01 and challenge policy come from the
-  server configuration (see Configuration).
+  (`pkg/acme/admin/tenant_service.go:2870-2901`,
+  `pkg/acme/api/server/grpc_service.go:811-822`, `:834-848`). No issuance path
+  enforces a setting: EAB, endorse-01 and challenge policy come from the
+  server configuration (see Configuration). Finalize reads one of them,
+  `ComplianceConfig`, and only to pass it to registered
+  `Params.PreIssuanceHooks` (`resolveTenantComplianceConfig`,
+  `pkg/acme/server/handlers/order_finalize.go:597`), when
+  `Params.GlobalComplianceConfig` is set and not enforced.
 
 ## Certificate issuance pipeline
 
@@ -1730,7 +1771,9 @@ the issuer in `newIssuer` (`pkg/acme/server/handlers/service.go:756`).
 1. **goodkey.** The CSR's public key passes
    `goodkey.New(goodkey.DefaultPolicy())` (`pkg/acme/goodkey/goodkey.go:109`,
    `:122`) or the order fails with `badPublicKey`: RSA 2048/3072/4096,
-   P-256/384/521 and Ed25519 only.
+   P-256/384/521 and Ed25519 only. An RSA key is also refused for an even
+   exponent or one below 65537, for a small factor, for the ROCA fingerprint
+   and for primes that lie close together.
 2. **Reserved serial.** `ReserveSerial` (`pkg/ca/ca.go:3230`) reserves one
    serial (RFC 5280 §4.1.2.2) that the precertificate and the certificate
    share (RFC 6962 §3.1); `Issue` also fixes one `notBefore` for both
@@ -1749,13 +1792,33 @@ With CT enabled, the precertificate is submitted to the CT logs between steps
 3 and 4 and the final certificate embeds the verified SCTs (RFC 6962 §3.3;
 see [At finalize](#ct-at-finalize)).
 
+**Issuer signature policy.** Before it calls `Issue`, finalize asks whether
+the crypto policy allows the signature the CA is about to make
+(`permitIssuerSignature`, `pkg/acme/server/handlers/order_finalize.go:500`,
+called at `:1308`), so a refusal signs neither a precertificate nor a
+certificate. The check rates the certificate of the CA that will sign: the
+tenant's own CA when the order is signed by one, otherwise the server CA's
+intermediate, or its root when it has no intermediate. It applies the
+operator's policy and the policy of the account's tenant. A CA certificate or
+a policy that cannot be read refuses too. A refusal
+(`ErrIssuerSignatureRefused`) moves the order to `invalid`, and the client
+reads `unauthorized` with
+`The crypto policy does not allow the issuer's signature`.
+
+The check is `handlers.Params.IssuerSignaturePolicy`
+(`pkg/acme/server/handlers/service.go:364`); nil means no check. xkmsd sets it
+(`cmd/xkmsd/acme.go:424`) to `XKMSService.PermitIssuerSignature`
+(`pkg/xkms/servicer_ca.go:343`), so ACME and the XKMS issuance verbs follow one
+policy; a server without a policy store restricts nothing. The standalone
+`TrustedCA` does not set it.
+
 **Lint before signing** (CA/Browser Forum Baseline Requirements §4.3.1.2).
 For steps 3 and 4 the CA signs a copy of the final tbsCertificate with a
 throwaway key of the issuing key's algorithm and passes it to
 `SignOptions.Linter`; it signs with the issuing key only if the linter
 returns nil (`pkg/ca/presign_lint.go:58`). The issuer's linter
 (`lintStage`, `pkg/acme/issuance/issuance.go:237`) runs zlint
-(`pkg/acme/linter/linter.go:179`):
+(`Linter.Lint`, `pkg/acme/linter/linter.go:193`):
 
 - an error or fatal finding refuses the certificate (`ca.ErrLintFailed`,
   `linter.ErrRefused`); it is logged at error level, audited as
@@ -1780,7 +1843,7 @@ O; there is no certificate-policy OID; AIA and CRL distribution points
 appear only when the CA identity configures them; the validity period is
 the operator's; and the signature algorithm is the CA key's, which may be
 Ed25519 (`pkg/ca/ca.go:2753`), not only RSA or ECDSA. xkmsd adds the operator's exclusions from `acme.lint`
-(`pkg/config/acme.go:221`, merged by `acmeLintConfig`,
+(`pkg/config/acme.go:225`, merged by `acmeLintConfig`,
 `cmd/xkmsd/acme.go:1145`):
 
 ```yaml
@@ -1805,6 +1868,13 @@ when the order's attestation verified a device identity
 (`pkg/acme/server/handlers/order_finalize.go:1316`); every other order keeps
 the lint.
 
+An `x509-svid` order has a third issuer. Its linter also excludes the two
+lints that refuse a SPIFFE ID as a URI SAN
+(`e_ext_san_uniform_resource_identifier_present` and
+`e_ext_san_uri_host_not_fqdn_or_ip`; `linter.Identifiers.SVID`,
+`pkg/acme/linter/linter.go:109`). Finalize selects it at
+`pkg/acme/server/handlers/order_finalize.go:1318`.
+
 An unknown lint name or source fails `linter.New`
 (`pkg/acme/linter/linter.go:172`, `ErrConfig`), so xkmsd does not start.
 
@@ -1823,12 +1893,17 @@ The mapping an implementer needs:
 
 | Internal condition | ACME problem type | HTTP |
 |---|---|---|
-| bad or replayed nonce | `badNonce` | 400 |
-| JWS signature invalid | `malformed` / `unauthorized` | 400 / 401 |
-| account does not exist | `accountDoesNotExist` | 400 |
+| bad or replayed nonce, on revoke-cert signed by the certificate's key and on the order's device configuration | `badNonce` | 400 |
+| bad or replayed nonce, invalid JWS signature or unknown `kid`, on new-account, new-order, account, orders, order, authorization, challenge, finalize and revoke-cert signed by an account | `malformed` (`Failed to parse account key`) | 400 |
+| the same on key-change | plain text `Invalid request`, no problem document | 400 |
+| key-change by a deactivated account | `unauthorized` | 401 |
+| new-account with `onlyReturnExisting` and no such account | `accountDoesNotExist` | 404 |
+| tenant of the account not active, at new-order or finalize | `unauthorized` | 401 |
 | identifier not allowed by policy | `rejectedIdentifier` | 403 |
-| CAA forbids issuance | `caa` | 403 |
-| challenge validation failed (fixed detail, never the verifier's error; see "Challenge validation client") | `incorrectResponse` / `connection` / `dns` | 403 |
+| CAA forbids issuance | `caa` | 401 |
+| challenge validation failed (fixed detail, never the verifier's error; see "Challenge validation client") | `incorrectResponse` / `connection` | 401 / 400 |
+| attested identity not the order's, or not authorized by the device's provisioning record | `unauthorized` | 401 |
+| identifier type the attestation challenge cannot prove | `unsupportedIdentifier` | 400 |
 | rate limit exceeded | `rateLimited` | 429 |
 | request body over `MaxRequestBodySize` (256 KiB) | `malformed` | 413 |
 | more than 100 identifiers in one new-order | `malformed` | 400 |
@@ -1840,6 +1915,8 @@ The mapping an implementer needs:
 | permanent-identifier order: a permanent identifier or DNS/IP SAN the order does not authorize | `rejectedIdentifier` | 403 |
 | `dice` finalize CSR not signed by the attested key, missing its UCCS evidence, or carrying another order's nonce | `badCSR` | 400 |
 | finalize CSR key refused by goodkey (`issuance.ErrBadPublicKey`) | `badPublicKey` | 400 |
+| issuer's signature refused by the crypto policy (`ErrIssuerSignatureRefused`) | `unauthorized` | 401 |
+| CT policy not met or submission failed (`issuance.ErrCertificateTransparency`) | `serverInternal` | 500 |
 | certificate fails lint with an error or fatal (`linter.ErrRefused`) | `badCSR` | 400 |
 | issuance audit event not recorded (`issuance.ErrAudit`) | `serverInternal` | 500 |
 
