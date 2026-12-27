@@ -211,6 +211,15 @@ func newAttemptRegistry(t *testing.T, timeout time.Duration, serve func(w http.R
 	return r
 }
 
+// awaitClientGone returns no answer to req: it waits until the client has
+// given up and breaks the connection off. A handler that returned instead
+// would send an empty 200, which can still reach the client while it closes
+// the connection.
+func awaitClientGone(req *http.Request) {
+	<-req.Context().Done()
+	panic(http.ErrAbortHandler)
+}
+
 // serveTestManifest answers 200 with a manifest.
 func serveTestManifest(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", MediaTypeOCIManifest)
@@ -233,8 +242,7 @@ func breakBody(w http.ResponseWriter) {
 func TestRegistry_RetriesClientTimeout(t *testing.T) {
 	registry := newAttemptRegistry(t, 2*time.Second, func(w http.ResponseWriter, req *http.Request, attempt int32) {
 		if attempt == 1 {
-			<-req.Context().Done() // the client gave up
-			return
+			awaitClientGone(req)
 		}
 		serveTestManifest(w)
 	})
@@ -296,7 +304,7 @@ func TestRegistry_CallerContextEndStopsRetries(t *testing.T) {
 		defer cancel()
 		registry := newAttemptRegistry(t, 0, func(_ http.ResponseWriter, req *http.Request, _ int32) {
 			cancel()
-			<-req.Context().Done()
+			awaitClientGone(req)
 		})
 		subject, err := registry.client.Resolve(ctx, registry.reference)
 		require.ErrorIs(t, err, context.Canceled)
@@ -307,7 +315,7 @@ func TestRegistry_CallerContextEndStopsRetries(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 		defer cancel()
 		registry := newAttemptRegistry(t, 0, func(_ http.ResponseWriter, req *http.Request, _ int32) {
-			<-req.Context().Done()
+			awaitClientGone(req)
 		})
 		subject, err := registry.client.Resolve(ctx, registry.reference)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -757,7 +765,7 @@ func TestPushAttestation_TagWriteFails(t *testing.T) {
 			_, err := io.Copy(io.Discard, req.Body)
 			assert.NoError(t, err)
 			cancel()
-			<-req.Context().Done()
+			awaitClientGone(req)
 		})
 		result, err := registry.push(ctx, "{}")
 		require.ErrorIs(t, err, context.Canceled)
