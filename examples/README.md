@@ -43,7 +43,7 @@ go run examples/basic/generate-keys/main.go
 
 Demonstrates generating different types of cryptographic keys:
 - RSA keys (2048, 4096 bits)
-- ECDSA keys (P-256, P-384, P-521 curves)
+- ECDSA keys (P-256, P-384 curves)
 - Ed25519 keys
 
 **Run:**
@@ -96,7 +96,7 @@ go run examples/basic/store-retrieve/main.go
    ✓ RSA key generated and stored: stored-rsa-key
 
 2. Retrieving stored RSA key...
-   ✓ RSA key retrieved: *rsa.PrivateKey
+   ✓ RSA key retrieved: *opaque.Opaque
 
 [...]
 ```
@@ -163,14 +163,14 @@ go run examples/signing/file-signing/main.go
 ```
 === File Signing Examples ===
 
-Created test file: /tmp/xkms-file-signing/test-document.txt (123 bytes)
+Created test file: /tmp/keystore-file-signing/test-document.txt (102 bytes)
 
 1. Generating ECDSA P-256 signing key...
    ✓ Signing key generated: file-signing-key
 
 2. Signing the file...
    ✓ File signed successfully
-   Signature file: /tmp/xkms-file-signing/test-document.txt.sig
+   Signature file: /tmp/keystore-file-signing/test-document.txt.sig
 
 [...]
 ```
@@ -314,9 +314,9 @@ go run examples/certificates/manage-chain/main.go
 Creates a TLS server using xkms certificates:
 - Setting up TLS configuration
 - Creating HTTPS server
-- Configuring cipher suites
 - Multiple endpoints
 - Server information display
+- Stopping on Ctrl+C and removing the keys
 
 **Run:**
 ```bash
@@ -352,8 +352,8 @@ curl -k https://localhost:8443/cert-info
 
 **Key Concepts:**
 - TLS configuration
-- Cipher suite selection
 - HTTPS server setup
+- Graceful shutdown
 - Certificate loading from xkms
 - HTTP handlers with TLS
 
@@ -361,7 +361,8 @@ curl -k https://localhost:8443/cert-info
 
 #### 9. TLS Client (`tls/client/`)
 
-Creates a TLS client with client certificates:
+Creates a TLS client with a client certificate. The example starts its own local server, which
+accepts only clients with a certificate of the example's CA:
 - Client certificate authentication
 - Trusted CA pool
 - TLS configuration
@@ -550,11 +551,12 @@ go run examples/advanced/key-rotation/main.go
 
 1. Basic Key Rotation
    a. Generating initial key...
-      ✓ Initial key generated: *ecdsa.PrivateKey
+      ✓ Initial key generated: *opaque.Opaque
    b. Rotating key...
-      ✓ Key rotated: *ecdsa.PrivateKey
+      ✓ Key rotated: *opaque.Opaque
    c. Verifying rotation...
-      ✓ Current key retrieved: *ecdsa.PrivateKey
+      ✓ Current key retrieved: *opaque.Opaque
+      ✓ Public key differs from the one before the rotation
       ✓ Rotation completed successfully
 
 [...]
@@ -609,63 +611,93 @@ go run examples/advanced/concurrent-ops/main.go
 
 ## Common Patterns
 
+The snippets leave out imports and, where `err` is assigned but not used, its check. `ctx` is a
+`context.Context`.
+
 ### Creating a Keystore
 
 ```go
-// Initialize filesystem
-fs := afero.NewOsFs()
-keyStorage := file.NewKeyStorage(fs, "/path/to/keys")
-certStorage := file.NewCertStorage(fs, "/path/to/certs")
+// Keep keys and certificates in directories of their own
+keyStorage, err := file.New("/path/to/keys")
+if err != nil {
+    return err
+}
+certStorage, err := file.New("/path/to/certs")
+if err != nil {
+    return err
+}
 
-// Create backend
-backend, err := pkcs8.NewBackend(keyStorage, &pkcs8.Config{
-    PasswordPolicy: backend.PasswordPolicyOptional,
+// Create the key provider. Without AllowPlaintextKeys it refuses to store a
+// key that has no password (KeyAttributes.Password).
+keyProvider, err := pkcs8.NewBackend(&pkcs8.Config{
+    KeyStorage: keyStorage,
 })
+if err != nil {
+    return err
+}
 
-// Create xkms
-ks, err := xkms.New(&xkms.Config{
-    Backend:     backend,
+// Create the keystore
+ks, err := xkms.New(&xkms.BackendConfig{
+    Backend:     keyProvider,
     CertStorage: certStorage,
 })
+if err != nil {
+    return err
+}
 defer ks.Close()
 ```
 
 ### Generating Keys
 
 ```go
+// The password encrypts the stored keys
+password, err := types.NewPassword([]byte("use-a-strong-secret"))
+if err != nil {
+    return err
+}
+
 // RSA key
-rsaAttrs := &backend.KeyAttributes{
+rsaAttrs := &types.KeyAttributes{
     CN:           "my-rsa-key",
+    KeyType:      backend.KEY_TYPE_TLS,
+    StoreType:    backend.STORE_SW,
     KeyAlgorithm: x509.RSA,
-    RSAAttributes: &backend.RSAAttributes{
+    RSAAttributes: &types.RSAAttributes{
         KeySize: 2048,
     },
+    Password: password,
 }
-rsaKey, err := ks.GenerateRSA(rsaAttrs)
+rsaKey, err := ks.GenerateRSA(ctx, rsaAttrs)
 
 // ECDSA key
-ecdsaAttrs := &backend.KeyAttributes{
+ecdsaAttrs := &types.KeyAttributes{
     CN:           "my-ecdsa-key",
+    KeyType:      backend.KEY_TYPE_TLS,
+    StoreType:    backend.STORE_SW,
     KeyAlgorithm: x509.ECDSA,
-    ECCAttributes: &backend.ECCAttributes{
+    ECCAttributes: &types.ECCAttributes{
         Curve: elliptic.P256(),
     },
+    Password: password,
 }
-ecdsaKey, err := ks.GenerateECDSA(ecdsaAttrs)
+ecdsaKey, err := ks.GenerateECDSA(ctx, ecdsaAttrs)
 
 // Ed25519 key
-ed25519Attrs := &backend.KeyAttributes{
+ed25519Attrs := &types.KeyAttributes{
     CN:           "my-ed25519-key",
+    KeyType:      backend.KEY_TYPE_TLS,
+    StoreType:    backend.STORE_SW,
     KeyAlgorithm: x509.Ed25519,
+    Password:     password,
 }
-ed25519Key, err := ks.GenerateEd25519(ed25519Attrs)
+ed25519Key, err := ks.GenerateEd25519(ctx, ed25519Attrs)
 ```
 
 ### Signing Data
 
 ```go
 // Get signer
-signer, err := ks.Signer(keyAttrs)
+signer, err := ks.Signer(ctx, keyAttrs)
 
 // Sign data
 message := []byte("data to sign")
@@ -676,31 +708,33 @@ signature, err := signer.Sign(rand.Reader, hash[:], crypto.SHA256)
 ### Symmetric Encryption
 
 ```go
-// Get symmetric backend
-symBackend, ok := ks.Backend().(backend.SymmetricBackend)
+// Create a key provider for symmetric keys (pkg/keyprovider/symmetric)
+symmetricKeys, err := symmetric.NewBackend(&symmetric.Config{
+    KeyStorage: keyStorage,
+})
 
 // Generate AES-256-GCM key
-attrs := &backend.KeyAttributes{
-    CN:           "my-encryption-key",
-    KeyType:      backend.KEY_TYPE_ENCRYPTION,
-    StoreType:    backend.STORE_SW,
-    KeyAlgorithm: backend.ALG_AES256_GCM,
-    AESAttributes: &backend.AESAttributes{KeySize: 256},
+attrs := &types.KeyAttributes{
+    CN:                 "my-encryption-key",
+    KeyType:            backend.KEY_TYPE_ENCRYPTION,
+    StoreType:          backend.STORE_SW,
+    SymmetricAlgorithm: types.SymmetricAES256GCM,
+    Password:           password,
 }
-key, err := symBackend.GenerateSymmetricKey(attrs)
+key, err := symmetricKeys.GenerateSymmetricKey(ctx, attrs)
 
 // Get encrypter
-encrypter, err := symBackend.SymmetricEncrypter(attrs)
+encrypter, err := symmetricKeys.SymmetricEncrypter(ctx, attrs)
 
 // Encrypt data with AAD
 plaintext := []byte("sensitive data")
 aad := []byte("context information")
-encrypted, err := encrypter.Encrypt(plaintext, &backend.EncryptOptions{
+encrypted, err := encrypter.Encrypt(plaintext, &types.EncryptOptions{
     AdditionalData: aad,
 })
 
 // Decrypt data
-decrypted, err := encrypter.Decrypt(encrypted, &backend.DecryptOptions{
+decrypted, err := encrypter.Decrypt(encrypted, &types.DecryptOptions{
     AdditionalData: aad,
 })
 ```
@@ -714,24 +748,31 @@ template := &x509.Certificate{
     Subject: pkix.Name{
         CommonName: "example.com",
     },
+    DNSNames:    []string{"example.com"},
     NotBefore:   time.Now(),
     NotAfter:    time.Now().Add(365 * 24 * time.Hour),
     KeyUsage:    x509.KeyUsageDigitalSignature,
     ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 }
 
-// Create certificate
+// Create certificate. The signers come from ks.Signer.
 certBytes, err := x509.CreateCertificate(
     rand.Reader,
     template,
     caCert,
-    publicKey,
-    caPrivateKey,
+    signer.Public(),
+    caSigner,
 )
+if err != nil {
+    return err
+}
 
 // Store certificate
-cert, _ := x509.ParseCertificate(certBytes)
-err = ks.SaveCert("example.com", cert)
+cert, err := x509.ParseCertificate(certBytes)
+if err != nil {
+    return err
+}
+err = ks.SaveCert(ctx, "example.com", cert)
 ```
 
 ## Best Practices
@@ -753,7 +794,7 @@ defer ks.Close()
 Handle errors appropriately:
 
 ```go
-key, err := ks.GenerateRSA(attrs)
+key, err := ks.GenerateRSA(ctx, attrs)
 if err != nil {
     log.Fatalf("Failed to generate key: %v", err)
 }
@@ -764,7 +805,7 @@ if err != nil {
 Use descriptive Common Names:
 
 ```go
-attrs := &backend.KeyAttributes{
+attrs := &types.KeyAttributes{
     CN:           "production-api-server-2025",
     KeyAlgorithm: x509.ECDSA,
     // ...
@@ -793,6 +834,7 @@ Use secure TLS settings:
 ```go
 tlsConfig := &tls.Config{
     MinVersion: tls.VersionTLS12,
+    // For TLS 1.2 only: Go ignores this list for TLS 1.3
     CipherSuites: []uint16{
         tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
         tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
