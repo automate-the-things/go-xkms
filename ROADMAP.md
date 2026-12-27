@@ -154,6 +154,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **data-directory-upgrade** — an alpha opens the data directory of the release before it; Dogfood milestone — [#3661](../../issues/3661) — blocked: owner decision on `public-surface-stability`
 - **android-signing** — sign an APK and an App Bundle with a key held in go-xkms, through the PKCS#11 module; Dogfood milestone — [#3662](../../issues/3662) — open
 - **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#3608](../../issues/3608) — planned
+- **release-statement** — one signed statement for each release that names every asset and image by digest, made and checked by `xkmsctl release sign` and `verify` for every project — [#3991](../../issues/3991) — planned
 - **docs-match-main** — the SPEC statuses, every `docs/<feature>/` folder, the README, the API and SDK reference and the operator guides describe what main does today — [#3658](../../issues/3658) — planned
 - **second-factor** — the second factor for the stack: TOTP and recovery codes checked by go-xkms after the first proof, one `pkg/oath` moved from go-xkey, a per-tenant setting `off`, `optional` or `required` in the assurance policy — [#3543](../../issues/3543) — blocked: `unified-login`, go-qrdb #2760 (`second-factor-ceremony`)
 - **console-sign-in-proofs** — `@go-xkms/svelte-auth` as the passkey and PIV proofs on top of go-qrdb's sign-in package; its browser-storage token store goes; released as a signed artifact (company ruling 2229) — [#4053](../../issues/4053) — blocked: go-qrdb `browser-sign-in`, `unified-login`
@@ -178,6 +179,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **device-policy-source** — xkey applies the stricter of its SO-sealed and the go-xkms device policy — [SPEC](docs/SPEC.md#features) — open
 - **verifier-appraisal-seam** — the go-quicbaas appraisal code and reference-values store moved into go-xkms `pkg/attestation` with history, re-exported by go-quicbaas — [SPEC](docs/SPEC.md#features) — open
 - **password-vault-usb** — the five per-user vault verbs over the USB transport to the paired phone's `pkg/staticpw` vault, called by the xkey CLI over `usb://`, consumed by xkey-android #15 and #55 — [SPEC](docs/SPEC.md#features) — open
+- **phone-vault-read** — one entry of a paired phone's own vault read by its name over the USB transport — [#4131](../../issues/4131) — blocked: `password-vault-usb`
+- **vault-factor-rule** — a tenant's rule that a personal vault opens only with a key used with its PIN, proven when the key is added — [#4132](../../issues/4132) — planned
 - **pairingproto-usb-export** — `sdk/go/pairingproto` re-exports the raw USB accessory transport behind the `usb` tag — open
 - **dpop-signer** — DPoP proofs signed through a hardware-capable signer interface — open
 - **authz-claim-roles** — roles from go-qrdb, not IdP or token claims — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
@@ -217,7 +220,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **secrets-backends** — AWS, GCP and Azure secret-manager backends for go-qrdb's credential store with envelope custody — [#2821](../../issues/2821) — open
 - **backend-conformance** — one exported conformance suite for every key backend, live clouds on a schedule — [#3494](../../issues/3494) — open
 - **pq-capability-matrix** — every backend declares its post-quantum key shapes, probed — [#3507](../../issues/3507) — open
-- **pq-key-surface** — ML-DSA and ML-KEM keys on every transport and the CLI, with a persisted ML-KEM tracker — [#3508](../../issues/3508) — open
+- **pq-key-surface** — ML-DSA and ML-KEM keys on every transport and the CLI, with encryption to an ML-KEM key by HPKE — [#3508](../../issues/3508) — open
 - **pq-signer** — one signer for ML-DSA keys from any backend, for hybrid pairs and for composites, the two keys in two backends if need be — [#3509](../../issues/3509) — open
 - **pq-x509** — ML-DSA certificates on the single issuance path, related certificates (RFC 9763), alternative signatures verified only; composite issuance is [#3946](../../issues/3946) — [#3510](../../issues/3510) — open
 - **pq-tls-auth** — channel authentication by class: an ML-DSA certificate in the handshake, or the hybrid of a classical handshake certificate and an exported authenticator (RFC 9261) — [#3511](../../issues/3511) — blocked: `pq-x509` (#3510), go-truststrap `exported-authenticator`, go-qrdb `connection-admission`
@@ -248,8 +251,9 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **attestation-verifier-nodes** — the one Verifier in four ways: embedded, in a standalone xkmsd, in each member of a cluster, or as the program `xkms-verifierd` beside any of them — [#4106](../../issues/4106), [docs/plans/4106.md](docs/plans/4106.md) — open; two of its slices wait on nothing
 - **key-custody-claims** — where each key is stored, by proof — [#3498](../../issues/3498) — open
 - **validation-registry** — module validations by certificate number, signed and logged — [#3499](../../issues/3499) — open
-- **attestation-manifest** — the layered, signed manifest of a service — [#3500](../../issues/3500) — open
+- **attestation-manifest** — the layered, signed manifest of a service — [#3500](../../issues/3500), [#4136](../../issues/4136) — open
 - **trust-boundary-statement** — who can read, deny or must be trusted, computed from claims — [#3501](../../issues/3501) — open
+- **tenant-ca-definitions** — a tenant's certificate authorities as definitions: read, update, delete and lookup by name on every transport; a revocation list for each authority; a delete refused while a certificate is valid — [#4125](../../issues/4125), [docs/plans/4125.md](docs/plans/4125.md) — open; consumer go-quicbaas `iac-contract-extended`
 - **manifest-declarations** — signed, schema-bound, revocable declared claims — [#3502](../../issues/3502) — open
 - **manifest-disclosure** — selective disclosure by claim, exact versions to customers by default — [#3503](../../issues/3503) — open
 - **manifest-session-binding** — fresh evidence bound to the serving key and the TLS session — [#3504](../../issues/3504) — open
@@ -265,6 +269,11 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **package-signing** — package manifests signed and verified by the image-signing service, each release in the transparency log; consumer go-quicbaas — [#3557](../../issues/3557), [docs/package-signing/](docs/package-signing/) — blocked: `publisher-identity`, `image-signing`, `transparency-log`
 - **key-ring-namespaces** — keys under a plugin's prefix usable only by its identity, destroyed together on uninstall; consumer go-quicbaas — [#3558](../../issues/3558), [docs/key-ring-namespaces/](docs/key-ring-namespaces/) — blocked: `attested-key-release`
 - **reproducible-builds** — two builds of one commit are byte-identical; CI builds each release target twice and compares — [#3559](../../issues/3559), [docs/plans/3559.md](docs/plans/3559.md) — open
+- **qrdb-commands** — `xkmsctl` mounts go-qrdb's command groups and `sdk/go` re-exports go-qrdb's barrier, ceremony, backup, audit, invitation and group clients — [#4126](../../issues/4126), [docs/plans/4126.md](docs/plans/4126.md) — open; slice 2 waits on go-qrdb `exported-commands`
+- **key-migration** — plan, run, check and retire the move of many keys between backends, by copy or by a new version — [#4127](../../issues/4127), [docs/plans/4127.md](docs/plans/4127.md) — open
+- **password-group-sharing** — a vault entry is shared with go-qrdb groups, read or write; the local team store goes — [#4128](../../issues/4128), [docs/plans/4128.md](docs/plans/4128.md) — open
+- **piv-slot-profiles** — ready certificate profiles for the four PIV card keys, with the key types SP 800-78-5 allows — [#4129](../../issues/4129), [docs/plans/4129.md](docs/plans/4129.md) — open
+- **smartcard-hsm** — set up a SmartCard-HSM or Nitrokey HSM with a split backup key, and back up and restore its keys, wrapped, to a second device — [#4130](../../issues/4130), [docs/plans/4130.md](docs/plans/4130.md) — blocked: `key-migration`, `backend-conformance`
 
 ## Future
 

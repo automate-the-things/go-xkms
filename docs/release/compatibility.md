@@ -14,8 +14,10 @@ Platform version: `0.67.0-alpha` (`VERSION`).
 - **Until the version 1 release-candidate freeze**, any surface may change,
   with no compatibility or migration code.
 - **From the freeze**, within a major version: no removal and no
-  incompatible change, additive change only. A deprecation is stated in the
-  release notes with its deprecation period, and an upgrade from the previous
+  incompatible change, additive change only. A deprecated
+  name keeps working until the next major version and through at least two
+  minor releases after the one that deprecates it, and the release notes name
+  its replacement. An upgrade from the previous
   release is tested in CI, per the stack's stability contract.
 
 ## Surfaces
