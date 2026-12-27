@@ -1,6 +1,6 @@
 # ACME Issuance — User Guide
 
-> **Status: NORMATIVE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Prerequisites
 
@@ -16,32 +16,42 @@ The server implements RFC 8555. `certbot`, `lego`, `caddy` and everything else
 work against it, pointed at the directory URL:
 
 ```
-https://kms.example.com:8443/api/v1/acme/directory
+https://acme.example.com:8443/acme/directory
 ```
 
+`xkmsd` serves ACME on its own HTTPS listener (`acme.https_addr`), not under the
+REST API. The host and port here are the ones `acme.external_url` names.
+
 Use `trusted-acme-client` when you want the parts that are not in the standard —
-TPM-backed account keys, `enroll-01` hardware enrollment, and device attestation.
+`enroll-01` hardware enrollment, and device attestation.
 
 ## First run
 
-```
-trusted-acme-client account add prod \
-    --directory https://kms.example.com:8443/api/v1/acme/directory \
-    --email ops@example.com
+Write the account to the client's config file, by default
+`~/.trusted-acme-client.yaml`. `key` chooses the account key's algorithm and
+curve:
+
+```yaml
+accounts:
+  prod:
+    directory: https://acme.example.com:8443/acme/directory
+    email: ops@example.com
+    key:
+      algorithm: ECDSA
+      store: software
+      ecc:
+        curve: P-384
 ```
 
-Put the account key somewhere real if this account can issue anything that
-matters:
+`trusted-acme-client account add` checks the same settings given as flags, but
+it does not save them. `trusted-acme-client account list` shows the accounts the
+config file holds.
 
-```
-trusted-acme-client account add prod \
-    --directory https://kms.example.com:8443/api/v1/acme/directory \
-    --email ops@example.com \
-    --key-store tpm2 --key-algorithm ECDSA --key-curve P-384
-```
-
-An ACME account key is a standing authority to obtain certificates. On disk it
-is a file someone can copy; in a TPM it is not.
+An ACME account key is a standing authority to obtain certificates. This client
+keeps it in process memory and never writes it to disk, so each command that
+requests a certificate registers a new account. It has no TPM or PKCS#11
+backend for account keys, so `--key-store tpm2` and `--key-store pkcs11` are
+refused.
 
 ## Getting a certificate
 
@@ -49,9 +59,32 @@ Certificates are named specs in your config file — subject, SANs, key
 parameters and challenge type live there, so the commands stay short:
 
 ```
+trusted-acme-client cert show    web-prod
 trusted-acme-client cert request web-prod
-trusted-acme-client cert show   web-prod
-trusted-acme-client cert deploy web-prod
+```
+
+`cert request` writes the certificate and its key to the paths in the spec's
+`deploy` block. Always configure one: without it the key is lost when the
+command ends.
+
+```yaml
+certificates:
+  web-prod:
+    account: prod
+    subject:
+      cn: web.example.com
+    sans:
+      dns: [web.example.com]
+    key:
+      algorithm: ECDSA
+      store: software
+    challenge: http-01
+    deploy:
+      cert_path: /etc/ssl/web/cert.pem
+      key_path: /etc/ssl/web/key.pem
+    renewal:
+      auto: true
+      days_before: 30
 ```
 
 Renewal, by hand or by service:
@@ -62,23 +95,27 @@ trusted-acme-client service start
 trusted-acme-client service status
 ```
 
-Revocation:
+`service start` runs in the foreground and checks once every 24 hours.
+
+Revocation is done by the CA operator, by serial number:
 
 ```
-trusted-acme-client cert revoke web-prod --reason 1
+xkmsctl acme --acme-server https://ca.example.com:8443 cert revoke <serial>
 ```
 
-Reason `1` is key compromise, `4` is superseded, `0` is unspecified.
+`trusted-acme-client cert revoke` knows only certificates its own process
+issued, so as a command of its own it fails with "no issued certificate"
+([cli.md](cli.md#trusted-acme-client-cert)).
 
 ## Choosing a challenge
 
 | Challenge | Use it when | What it needs from you |
 |---|---|---|
 | `http-01` | the name resolves to a host you control on port 80 | that port reachable from the server; `challenge.http01.host` (env `ACME_CLIENT_CHALLENGE_HTTP01_HOST`) binds one interface, empty binds all |
-| `dns-01` | you control DNS, or the host is not publicly reachable | a DNS provider the client can write TXT records to |
+| `dns-01` | you control DNS, or the host is not publicly reachable | an ACME client that writes the `_acme-challenge` TXT record. `xkmsd` checks the record; `trusted-acme-client` does not write it, so use another ACME client for this challenge |
 | `device-attest-01` | the key is in a device that can attest to it | the device |
 | `enroll-01` | the thing being certified is a TPM | the TPM, and its EK chain trusted by the CA |
-| `endorse-01` | an existing trusted party vouches for the requester | an EAB credential |
+| `endorse-01` | an existing trusted party vouches for the requester | an EAB credential, and on `xkmsd` an admin's approval of the device's endorsement request |
 
 ## Enrolling hardware
 
@@ -134,20 +171,21 @@ cluster:
     key_backend: tpm2
     acme:
       enabled: true
-      directory_url: "https://node1.example.com:8443/api/v1/acme/directory"
+      directory_url: "https://node1.example.com:8443/acme/directory"
       challenge_port: "8080"
 ```
 
 Two things surprise people: `directory_url` is **required on joining nodes and
 ignored on the first node** (which issues in-process), and `challenge_port` is a
-port the *server dials back to on the joining node* — so it has to be reachable
-from the server, not just open locally. The listener binds `server.host`, so a
+port the *joining node listens on for the server to dial back to* — so it has to
+be reachable from the server, not just open locally. The server always dials
+8080, the default: set another value only when 8080 is forwarded to it. The listener binds `server.host`, so a
 node pinned to one interface serves the exchange on that interface only.
 
 ## Browsing the API interactively
 
 xkmsd serves the admin web UI at `/admin-ui` on its unified mTLS listener
-(`cmd/xkmsd/admin.go:54`, `:103`). Open it in a browser that presents a client
+(`cmd/xkmsd/admin.go:53`, `:112`). Open it in a browser that presents a client
 certificate bound to a qrdb user:
 
 ```
@@ -165,29 +203,30 @@ behind admin authentication ([api.md](api.md#interactive-documentation-swagger-u
 | What you see | What it means | What to do |
 |---|---|---|
 | `badNonce` on every request | the client is not reading the `Replay-Nonce` header | use a compliant client; nonces are single-use |
-| doubled path in the directory, `/api/v1/api/v1/acme/...` | the server's base URI is misconfigured | fix the server's `baseRESTURI`; the client is fine |
-| `rejectedIdentifier` | the identifier is blocklisted, is not under a public suffix, or (for an IP) is in a reserved/loopback range | check `acme.policy` in the server config, or request an identifier the policy allows |
+| doubled path in the directory, `/acme/acme/...` | the server's `acme.external_url` already ends in the ACME path | set `acme.external_url` to scheme, host and port only; the client is fine |
+| `rejectedIdentifier` on new-order | the identifier is blocklisted, is not under a public suffix, or (for an IP) is in a reserved/loopback range | check `acme.policy` in the server config, or request an identifier the policy allows |
 | `caa` error | a CAA record forbids this CA outright, restricts issuance to a different ACME account (`accounturi`) or challenge type (`validationmethods`, RFC 8657) than this request used, has a malformed `accounturi`/`validationmethods` value, or the server could not determine the CAA RRset at all (DNS failure fails closed, RFC 8659 §5.1) | fix the CAA record — issuer domain, `accounturi`, or `validationmethods` — to allow this CA, this account, and the challenge type you're using; or retry once DNS is reachable |
-| `rateLimited` | per-client request cap hit — the whole ACME surface is capped per client IP, and new-order, finalize and failed validations also per verified account | back off; the response carries `Retry-After` |
+| `rateLimited` | per-client request cap hit — the whole ACME surface is capped per client IP and per tenant, new-account per client IP, and new-order, finalize and failed validations also per verified account | back off; the response carries `Retry-After` |
 | HTTP 413 with a `malformed` problem | the request body is larger than 256 KiB | a normal ACME request is far smaller; for a TPM enrollment finalize, the platform's boot event log is unusually large |
 | `malformed`: "Order has N identifiers; at most 100 are allowed" | a single new-order listed more than 100 identifiers | split the names across several orders |
 | `orderNotReady` on finalize | an authorization is still pending | complete the challenge first |
-| `badCSR` | the CSR does not match the order's identifiers | regenerate the CSR from the order |
+| `malformed` on finalize: "CSR does not match order identifiers" | the CSR's Common Name and DNS/IP SANs are not exactly the order's identifiers | regenerate the CSR from the order |
 | `badCSR` on a `device-attest-01`/`enroll-01` CSR finalize | the CSR has no RFC 4043 `permanentIdentifier` otherName (OID `1.3.6.1.5.5.7.8.3`) in its `subjectAltName` | the identifier is never read from the Common Name; encode it as the otherName |
-| `badCSR` on finalize: "is not authorized by the order" or "do not match the order's authorized identifiers" | the CSR carries a DNS/IP SAN, or a permanent identifier value, the order did not authorize | regenerate the CSR with only the names the order's identifiers list |
-| `badCSR` on a `dice` `device-attest-01` finalize: "UCCS nonce is not this order's challenge" or "carries no tcg-dice-UCCS-evidence extension" | the possession request was minted for another order, or without its UCCS evidence | mint the request for this order: its `eat_nonce` is SHA-256 of this order's key authorization (`acmeclient.DeviceAttest` does this) |
+| `rejectedIdentifier` on the finalize of a `permanent-identifier` order: "is not authorized by the order" or "do not match the order's authorized identifiers" | the CSR carries a DNS/IP SAN, or a permanent identifier value, the order did not authorize | regenerate the CSR with only the names the order's identifiers list |
+| `badCSR` on a `dice` `device-attest-01` finalize: "the possession request nonce is not this order's challenge" or "no UCCS evidence extension" | the possession request was minted for another order, or without its UCCS evidence | mint the request for this order: its `eat_nonce` is SHA-256 of this order's key authorization (`acmeclient.DeviceAttest` does this) |
 | `unauthorized` on a `dice` `device-attest-01` challenge: "provisioning record does not authorize this attestation" | the server has no device registry (a stock `xkmsd` has none), the device's UEID has no provisioning record, or the record names another key or DeviceID certificate | enroll DICE devices through a server whose embedder supplies a `DeviceResolver`, and provision the device in that registry before it enrolls |
 | `unauthorized` on a `dice` `device-attest-01` finalize: "no longer authorizes the attested key" | the device's provisioning record was deleted or re-keyed after its challenge was validated | restore the record, or start a new order so the device attests against the current one |
 | `badCSR` on a `dice` `device-attest-01` finalize: "is not the attested SPKI" | the request is for a key other than the one the device registry vouched for at the challenge | sign the request with the device's alias key; on the endorsement path that is the DeviceID certificate's key |
 | `enroll-01` never completes | the TPM's EK does not chain to a manufacturer root the CA trusts | import the manufacturer chain server-side |
 | `badCSR` on an `enroll-01` finalize: "is not the one that passed enroll-01 credential activation" | the TCG-CSR-IDEVID is built around an endorsement key or IAK other than the one the credential was activated for | submit the same TCG-CSR the challenge served; build it from the TPM that answered the challenge |
 | `unauthorized` on an `endorse-01` challenge | EAB is required by default and the account has no EAB of purpose `endorse-01`, or its EAB does not name this EK (`deviceInfo.ekPublicKeyHash`) | register the device's EK with an `endorse-01` EAB. On a closed lab server only, `acme.endorse_eab_required: false` waives the requirement |
+| `unauthorized` on an `endorse-01` finalize: "No admin of the account's tenant has approved this EK" (or "this endorsement request") | no admin approved the endorsement request the device showed, or the approval is for another request | have an admin of the tenant approve that request, then finalize again |
 | `badCSR` on an `endorse-01` finalize: "was validated by ..." | an endorse-01 authorization finalizes only as an EK certificate; the request was another kind (a TCG-CSR-IDEVID, a device-attest-01 request) | send the EK-certificate CSR |
 | `xkmsd` will not start with `device_attest01: true` | no trust anchor is configured, or an anchor file is missing or holds no PEM certificate | set `acme.challenges.device_attest.tpm_roots` and/or `dice_roots` to PEM files of the CAs that vouch for your devices. `dice_roots` only anchor DeviceID certificates a device registry returns; on their own they authorize no DICE device |
 | `incorrectResponse` on a `device-attest-01` challenge answered with `{}` | the client must POST `{"attObj": "<base64url CBOR>"}`; the server never contacts the device | use a client that follows draft-ietf-acme-device-attest (`acmeclient.DeviceAttest`) |
 | `connection` error `"Challenge validation failed: connection failed"` for a device on a private network | the server refuses to contact loopback, private (10/8, 172.16/12, 192.168/16, fc00::/7) and link-local targets by default, so a client cannot aim it at the server's own network | on a lab network, set `acme.challenges.allow_private_targets: true` (env `XKMS_ACME_CHALLENGES_ALLOW_PRIVATE_TARGETS=true`); in production, give the device a public address. The server log carries the refused address |
-| `incorrectResponse` `"Challenge validation failed: invalid validation target"` | the identifier the server would contact is not a bare hostname or IP: it carries a path, query, `@`, port or whitespace | use the device's hostname or IP as the `permanent-identifier`; the port comes from the challenge type (`enroll-01-<port>`) |
-| joining node hangs during enrollment | the server cannot reach `challenge_port` on the node | open it, or fix the advertised address |
+| `incorrectResponse` `"Challenge validation failed: invalid validation target"` | the identifier the server would contact is not a bare hostname or IP: it carries a path, query, `@`, port or whitespace | use the device's hostname or IP as the `permanent-identifier`; the port is fixed: 8080 for challenges that contact a device, 80 for `http-01` |
+| joining node hangs during enrollment | the server cannot reach port 8080 on the node, or 8080 does not lead to `challenge_port` | open or forward it, or fix the advertised address |
 | `incorrectResponse` on challenge validation, right away instead of after a timeout | the `http01`/`dns01` circuit breaker is open — the verifier failed enough times recently that the server is failing fast instead of retrying a target it already knows is unreachable | fix or wait out whatever is unreachable (the target host, DNS); check `GET /acme/health` for the breaker's state and when it last tripped. Challenges the server refuses to send (a private or loopback target, an invalid host) never count toward it |
 | a tenant administrator gets `404 Tenant not found` for another tenant's `/api/v1/tenants/{id}/...`, `404` for its accounts or certificates, or `403` on `POST /api/v1/tenants` and `GET /admin/audit` | the admin plane confines a tenant-scoped caller to its own tenant, and answers a foreign resource exactly as a missing one; creating tenants and reading the audit trail are platform operations (go-xkms#1225) | administer other tenants, create tenants and read the audit trail as a system-tenant (platform) administrator |
 | finalize fails for a tenant-CA order specifically, other orders unaffected | the `kms` circuit breaker is open — the tenant KMS signer is unreachable | check the KMS backend; `GET /acme/health` reports the `kms` breaker |
@@ -198,8 +237,8 @@ tenant KMS signer, CA-bundle storage access), not order creation:
 `POST /acme/new-order` is never refused because a breaker is open. `GET
 /acme/health` reports every breaker's state and whether the server is
 currently serving degraded (cached) directory/CA-bundle responses. Both
-xkmsd's embedded ACME listener and the standalone `trusted-acme-client
-serve` / `TrustedCA` deployment wire this the same way: `http01`/`dns01`
+xkmsd's embedded ACME listener and a standalone `TrustedCA` deployment, which
+serves the report at `/health`, wire this the same way: `http01`/`dns01`
 appear once a challenge verifier for that type is configured, and `storage`
 is always present. Configure the breakers and the degradation cache under
 `acme.resilience` (xkmsd) or `acme.resilience` in `TrustedCAConfig` (the
