@@ -90,7 +90,8 @@ importing the types under the `xkms.` prefix instead of `quantum.`.
 
 ## PKCS#11 module
 
-The full mechanism-to-route mapping (`CKM_ML_DSA*`, `CKM_ML_KEM*`, the
-refused `CKM_SLH_DSA*`/`CKM_HSS*`/`CKM_XMSS*` family) belongs to
-[`../pkcs11-provider-module/api.md`](../pkcs11-provider-module/api.md), which
-documents the module's full `C_*` surface; this document does not repeat it.
+The mechanism tables (`CKM_ML_DSA*`, `CKM_ML_KEM*`, the refused
+`CKM_SLH_DSA*`/`CKM_HSS*`/`CKM_XMSS*` family) are in
+[`../pkcs11-provider-module/engineering.md`](../pkcs11-provider-module/engineering.md)
+§Mechanisms; the module's `C_*` surface is described in
+[`../pkcs11-provider-module/api.md`](../pkcs11-provider-module/api.md).

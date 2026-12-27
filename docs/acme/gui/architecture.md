@@ -83,7 +83,8 @@ latter.
 `cmd/acme-client/gui.go`, `cmd/acme-client/serve.go` and
 `cmd/xkmsctl/acme_gui.go` carry `//go:build gui`. Without the tag,
 `cmd/acme-client/gui_nogui.go` reports no display, so a bare
-`trusted-acme-client` prints its help. That binary does not need WebKit2GTK.
+`trusted-acme-client` prints its help. That binary needs neither cgo nor
+WebKit2GTK.
 
 | Tag | Effect |
 |-----|--------|
