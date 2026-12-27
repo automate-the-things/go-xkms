@@ -46,6 +46,7 @@ var shapeLies = map[string][]string{
 	"symmetric-claims-hardware": {"HardwareBacked is claimed but GenerateSymmetricKey aes128-gcm released the private key"},
 	"symmetric-opaque-replaced": {"aes128-gcm after GetSymmetricKey: the key held is not the key generated: decrypt with aes128-gcm"},
 	"symmetric-opaque-shared":   {"aes128-gcm after GetSymmetricKey: another aes128-gcm key decrypts what the generated key encrypted"},
+	"symmetric-opaque-garbage":  {"aes128-gcm after GetSymmetricKey: another aes128-gcm key decrypts what the generated key encrypted, or returns some plaintext and no error"},
 	"quantum-rotation-noop":     {"RotateKey ML-DSA-44 left the key unchanged"},
 	"quantum-signer-other-key":  {"the signer reports a public key other than the requested key's"},
 	"quantum-get-other-kem":     {"GetKey ML-KEM-768 returned a different key from GenerateKey"},
@@ -166,10 +167,26 @@ func (l *symmetricLiar) SymmetricEncrypter(ctx context.Context, attrs *types.Key
 		attrs = l.shared[attrs.SymmetricAlgorithm]
 	}
 	enc, err := l.Backend.SymmetricEncrypter(ctx, attrs)
-	if err == nil && l.mode == "symmetric-accepts-tamper" {
+	switch {
+	case err != nil:
+		return nil, err
+	case l.mode == "symmetric-accepts-tamper":
 		return &forgivingEncrypter{SymmetricEncrypter: enc}, nil
+	case l.mode == "symmetric-opaque-garbage" && strings.HasPrefix(attrs.CN, "conformance-keys-other-"):
+		return garbageEncrypter{enc}, nil
 	}
-	return enc, err
+	return enc, nil
+}
+
+// garbageEncrypter returns some plaintext and no error for a ciphertext its
+// key does not decrypt.
+type garbageEncrypter struct{ types.SymmetricEncrypter }
+
+func (g garbageEncrypter) Decrypt(sealed *types.EncryptedData, opts *types.DecryptOptions) ([]byte, error) {
+	if plaintext, err := g.SymmetricEncrypter.Decrypt(sealed, opts); err == nil {
+		return plaintext, nil
+	}
+	return []byte("garbage"), nil
 }
 
 // forgivingEncrypter returns the last plaintext for whatever it is asked to
