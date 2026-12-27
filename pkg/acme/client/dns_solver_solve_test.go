@@ -25,10 +25,6 @@ import (
 	"golang.org/x/crypto/acme"
 )
 
-// =============================================================================
-// DNS Solver Tests
-// =============================================================================
-
 func TestCoveragePush_DNSSolver_WaitForPropagation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
@@ -60,10 +56,6 @@ func TestCoveragePush_DNSSolver_PropagationWaitWithContextCancel(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.Canceled)
 }
-
-// =============================================================================
-// DNS Solver Lifecycle Tests
-// =============================================================================
 
 func TestCoveragePush_DNSSolver_SolveAfterClose(t *testing.T) {
 	provider := &coveragePushDNSProvider{}

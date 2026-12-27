@@ -272,10 +272,6 @@ func TestEnrollDeviceWithMockServer_Coverage(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// =============================================================================
-// Enrollment Tests
-// =============================================================================
-
 func TestCoveragePush_DeviceAttest_InvalidConfig(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)

@@ -36,10 +36,6 @@ import (
 	"golang.org/x/crypto/acme"
 )
 
-// =============================================================================
-// Chain Fetch Tests (chain.go)
-// =============================================================================
-
 func TestClient_FetchChainFromURL_Client90(t *testing.T) {
 	cert := createCov90TestCert(t, "Test")
 	pemData := pem.EncodeToMemory(&pem.Block{

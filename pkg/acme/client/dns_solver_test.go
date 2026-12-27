@@ -1074,10 +1074,6 @@ func TestPreCheckDNSSolverInterfaceCompliance(t *testing.T) {
 	var _ ChallengeSolver = (*PreCheckDNSSolver)(nil)
 }
 
-// =============================================================================
-// DNS Solver Tests (dns_solver.go)
-// =============================================================================
-
 func TestComputeDNS01ChallengeValue_Coverage90(t *testing.T) {
 	keyAuth := "token.thumbprint"
 	result := ComputeDNS01ChallengeValue(keyAuth)
@@ -1117,10 +1113,6 @@ func TestBuildRecordKey_Coverage90(t *testing.T) {
 		t.Errorf("expected %q, got %q", expected, key)
 	}
 }
-
-// =============================================================================
-// DNS Solver Lifecycle Tests
-// =============================================================================
 
 func TestCoveragePush_DNSSolver_WithOptions(t *testing.T) {
 	provider := &coveragePushDNSProvider{}

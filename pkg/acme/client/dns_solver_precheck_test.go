@@ -25,10 +25,6 @@ import (
 	"golang.org/x/crypto/acme"
 )
 
-// =============================================================================
-// DNS Solver Tests (dns_solver.go)
-// =============================================================================
-
 func TestPreCheckDNSSolverDelegation_Coverage90(t *testing.T) {
 	solver := &DNSSolver{}
 	wrapped := WrapPreCheck(solver, nil)
@@ -121,10 +117,6 @@ func TestWrapPreCheck_Client90(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// DNS Solver Tests
-// =============================================================================
-
 func TestDefaultPreCheckOption_Coverage91(t *testing.T) {
 	opt := DefaultPreCheckOption()
 	if opt == nil {
@@ -168,10 +160,6 @@ func TestWrapPreCheck_Coverage91(t *testing.T) {
 	})
 }
 
-// =============================================================================
-// DNS Solver Tests
-// =============================================================================
-
 func TestCoveragePush_PreCheckDNSSolver_PreCheckFails(t *testing.T) {
 	provider := &coveragePushDNSProvider{}
 	baseSolver, err := NewDNSSolver(provider)
@@ -213,10 +201,6 @@ func TestCoveragePush_PreCheckDNSSolver_AllowFailure(t *testing.T) {
 	// Should succeed because AllowFailure is true
 	require.NoError(t, err)
 }
-
-// =============================================================================
-// DNS Solver Lifecycle Tests
-// =============================================================================
 
 func TestCoveragePush_PreCheckDNSSolver_NilOption(t *testing.T) {
 	provider := &coveragePushDNSProvider{}

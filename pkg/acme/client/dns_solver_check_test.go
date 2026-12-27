@@ -181,10 +181,6 @@ func TestGetAuthoritativeNameservers_NonExistentDomain(t *testing.T) {
 	require.Error(t, err)
 }
 
-// =============================================================================
-// DNS Solver Tests (dns_solver.go)
-// =============================================================================
-
 func TestCheckDNSFunctions_Coverage90(t *testing.T) {
 	t.Run("CheckDNSFromAuthoritative returns function", func(t *testing.T) {
 		fn := CheckDNSFromAuthoritative()
@@ -272,10 +268,6 @@ func TestCheckDNSFromNameservers_ErrorCoverageFinal(t *testing.T) {
 		t.Error("expected error for unreachable nameserver")
 	}
 }
-
-// =============================================================================
-// DNS Solver Tests
-// =============================================================================
 
 func TestCoveragePush_CheckDNSFromAuthoritative_Error(t *testing.T) {
 	checkFunc := CheckDNSFromAuthoritative(WithNameserverLookup(failingNameservers()))
