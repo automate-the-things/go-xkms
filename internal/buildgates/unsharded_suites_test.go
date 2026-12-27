@@ -133,6 +133,35 @@ var featureDirName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 // integrationFeatures returns the directories of root that
 // integration-test-feature accepts as FEATURE: a name integration_feature_known
 // allows, with a _test.go file at any depth.
+// subMakeCall is a recipe's $(MAKE) call of a suite; makeVarUse is a plain
+// variable reference.
+var (
+	subMakeCall = regexp.MustCompile(`\$\(MAKE\)(?:[ \t]+-\S+)*[ \t]+(integration-test-[A-Za-z0-9_-]+)`)
+	makeVarUse  = regexp.MustCompile(`\$\(([A-Za-z0-9_]+)\)`)
+)
+
+// subMakeSuites returns the integration-test-* targets the recipe of target
+// runs with $(MAKE), in its own lines or in a variable they name.
+func subMakeSuites(mk, target string) []string {
+	rule := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(target) + `[ \t]*:(?:[^=\n][^\n]*)?\n((?:\t[^\n]*\n)+)`)
+	m := rule.FindStringSubmatch(mk)
+	if m == nil {
+		return nil
+	}
+	text := m[1]
+	for _, use := range makeVarUse.FindAllStringSubmatch(m[1], -1) {
+		def := regexp.MustCompile(`(?m)^` + use[1] + `[ \t]*:?=([^\n]*)$`)
+		if v := def.FindStringSubmatch(mk); v != nil {
+			text += v[1] + "\n"
+		}
+	}
+	var out []string
+	for _, call := range subMakeCall.FindAllStringSubmatch(text, -1) {
+		out = append(out, call[1])
+	}
+	return out
+}
+
 func integrationFeatures(root string) ([]string, error) {
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -164,7 +193,8 @@ func integrationFeatures(root string) ([]string, error) {
 // unshardedSuiteProblems reports each integration-test-* target of mk, and of
 // the pattern rule for features, that no shard runs and exempt does not
 // explain, and each entry of exempt that is stale. An aggregate whose suites
-// all run in a shard is covered by them.
+// all run in a shard is covered by them, and a target that the recipe of a
+// suite in a shard makes runs in that shard.
 func unshardedSuiteProblems(mk string, features []string, exempt map[string]string) []string {
 	memo := map[string][]string{}
 	suites := func(s string) []string {
@@ -180,7 +210,7 @@ func unshardedSuiteProblems(mk string, features []string, exempt map[string]stri
 			return
 		}
 		covered[s] = true
-		for _, x := range suites(s) {
+		for _, x := range append(slices.Clone(suites(s)), subMakeSuites(mk, s)...) {
 			run(x)
 		}
 	}
@@ -280,6 +310,33 @@ integration-test-ab: integration-test-a integration-test-b
 				t.Errorf("problems = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestUnshardedSuiteProblemsFollowsSubMakes holds that a target made by the
+// recipe of a suite in a shard needs no entry, and one made by the recipe of a
+// suite in no shard still does.
+func TestUnshardedSuiteProblemsFollowsSubMakes(t *testing.T) {
+	const mk = `integration-test-shard-1: integration-test-a
+prepare_a = $(MAKE) --no-print-directory integration-test-a-build || exit 1
+prepare_b = $(MAKE) --no-print-directory integration-test-b-build || exit 1
+integration-test-a-build:
+	go test -c
+integration-test-a-check:
+	go vet
+integration-test-a:
+	@echo a
+	$(call run,x,$(prepare_a))
+	@$(MAKE) integration-test-a-check
+integration-test-b-build:
+	go test -c
+integration-test-b:
+	$(call run,x,$(prepare_b))
+`
+	const add = ": in no integration-test-shard-<n>; add it to one, or to unshardedSuites with the reason"
+	want := []string{"integration-test-b-build" + add, "integration-test-b" + add} // in string order
+	if got := unshardedSuiteProblems(mk, nil, nil); !slices.Equal(got, want) {
+		t.Errorf("problems = %q, want %q", got, want)
 	}
 }
 
