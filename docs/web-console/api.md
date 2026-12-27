@@ -103,7 +103,7 @@ and the console screen.
 | Tenants | `/api/v1/tenants/*` | `tenant` | Tenants |
 | Passwords vault | `/api/v1/passwords/*` | `password` | Passwords |
 | Platform secrets | `/api/v1/platform/secrets*` | `platform` | Platform Secrets |
-| Backend credentials | `/credentials/*` | `credential` | CLI-only |
+| Backend credentials | `/api/v1/credentials*` | `credential` | CLI-only |
 | Auth factors | none (go-qrdb `UserAuthFactorService`) | `auth factor` | CLI-only |
 | Cluster | none (go-qrdb `AdminService`) | `cluster` | Dashboard card: "clustered" / "standalone" only |
 

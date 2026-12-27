@@ -20,11 +20,10 @@ Browse to `https://<host>:8443/ui/`. Sign in with a passkey (enroll one
 first through the Register screen or `xkmsctl`) or a PIV/mTLS client
 certificate.
 
-For local development, `xkmsd -c configs/xkmsd-local.yaml` needs no flags:
-that config already turns on TLS with a CA-minted certificate,
-`auth.type: adaptive` (anonymous only until the first user is provisioned,
-enforced after), and an encrypted barrier with a development passphrase
-that auto-unseals at boot.
+For local development, `configs/xkmsd-local.yaml` turns on TLS with
+`client_auth: verify`, `auth.type: composite` and a barrier with the
+`passphrase` strategy, which does not unseal from the configuration. There
+is no anonymous mode: startup refuses `auth.type: adaptive`.
 
 **Prerequisites for the UI to actually be served:**
 
@@ -72,11 +71,11 @@ auth:
     login_rate_per_min: 10   # 0 selects 10
 ```
 
-Source: `UIConfig` (`pkg/config/config.go:612`), `CORSConfig`
-(`pkg/config/config.go:594`), `PIVLoginConfig` (`pkg/config/config.go:451`),
-`SessionConfig` (`pkg/config/config.go:479`). Startup refuses
+Source: `UIConfig` (`pkg/config/config.go:663`), `CORSConfig`
+(`pkg/config/config.go:644`), `PIVLoginConfig` (`pkg/config/config.go:495`),
+`SessionConfig` (`pkg/config/config.go:524`). Startup refuses
 `attestation_roots` together with `allow_unattested`
-(`pkg/config/config.go:1651`).
+(`pkg/config/config.go:1739`).
 
 Every token's `kid` header is the SPKI key ID of the signing key ([WebAuthn API](../webauthn/api.md#publishing-the-session-signing-key-jwks)).
 
@@ -171,12 +170,12 @@ services and have no console page: use `xkmsctl cluster` and
 | `https://host:8443/ui/` 404s | Headless binary built with the `noui` tag | Rebuild without `noui` (`make build-server`) |
 | Daemon exits at startup with a `gaps: [...]` log line | Secure-by-default refused an insecure config | Fix the named control, or run `xkmsd init` |
 | Login screen offers no passkey option | `webauthn_enabled: false` in `/api/v1/capabilities` | The server has no WebAuthn RP configured |
-| Login screen offers no certificate option | `piv_login_enabled: false` | `auth.piv_login.enabled` is off, or `tls.client_auth` does not request client certs |
+| Login screen offers no certificate option | `piv_login_enabled: false` | `auth.piv_login.enabled` is off. Turning it on also requires a `tls.client_auth` that requests client certs; startup refuses it otherwise |
 | Desktop app: "remote mode requires XKMS_SERVER_URL or a saved bookmark" | Neither set | Set `XKMS_SERVER_URL`, or save a bookmark from inside the app once connected |
 | Desktop standalone: nothing loads | `XKMS_CONFIG` config itself fails secure-by-default validation | Same fix as the server-hosted refusal above — the standalone engine is the same `pkg/server.Server` |
 
 ## Where to go next
 
 - Every screen's REST/CLI equivalent: [api.md](api.md)
-- What's actually wired under the hood, and the two open gaps: [engineering.md](engineering.md)
+- What's actually wired under the hood: [engineering.md](engineering.md)
 - Build and env-var reference: [cli.md](cli.md)
