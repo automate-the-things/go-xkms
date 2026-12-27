@@ -81,7 +81,7 @@ signature      = Sign(authority(S), aHash)
 
 ### Composite policies and descriptions
 
-Owner ruling (2026-09-30): named policies can combine conditions beyond
+Named policies can combine conditions beyond
 PCR-or-password, and carry a free-text description.
 
 - A named policy is an **OR of branches**. Each branch is an **AND of
@@ -166,15 +166,15 @@ approval is current". The server makes no software comparison.
      is verified against that Name.
 4. **Signing** happens only inside xkms, on policy create and update. A caller
    never supplies a signature.
-5. **Rotation** is required (owner ruling, 2026-09-29). See
+5. **Rotation** is required. See
    [Authority rotation](#authority-rotation).
 
 ## Authority rotation
 
 **Feasibility.** Rotation uses `TPM2_PolicyAuthorizeNV` indirection: an object
 binds to an NV index, and the NV index names the current authority, so writing
-the index moves every bound object to a new authority without re-keying. This
-was verified on 2026-09-29:
+the index moves every bound object to a new authority without re-keying.
+PolicyAuthorizeNV support:
 
 | TPM | Revision | PolicyAuthorizeNV |
 |---|---|---|
@@ -195,7 +195,7 @@ enforced only in software. Three ways to keep the TPM enforcing it:
 
 | Option | Object binds to | Stored in NV | Update or rotation cost | NV cost on the physical TPM |
 |---|---|---|---|---|
-| **A** (ruled 2026-09-29, built) | `PolicyAuthorizeNV(index(P))`, one index per named policy | `PolicyAuthorize(authority, policyRef(P))` digest | rotation rewrites each of the tenant's policy indices; an update re-signs the tenant's policies (a few) | one index per named policy, plus one counter per tenant |
+| **A** (chosen, built) | `PolicyAuthorizeNV(index(P))`, one index per named policy | `PolicyAuthorize(authority, policyRef(P))` digest | rotation rewrites each of the tenant's policy indices; an update re-signs the tenant's policies (a few) | one index per named policy, plus one counter per tenant |
 | B | `PolicyAuthorizeNV(index(tenant))` | `PolicyAuthorize(authority, tenantRef)` digest | approvals are per object (`PolicyNameHash(object Name)`), so every update or rotation re-signs every object of the tenant | one index plus one counter per tenant |
 | C | same as B | same as B | same as A | same as B, but the object-to-policy binding is enforced only by the registry |
 
@@ -232,9 +232,9 @@ no record explains first, so a record lost since the rotation started keeps no
 approval alive either
 (`TestService_ReopenedRotationEndsEveryExportedApproval`).
 
-**Tenant key rotation** (ruled 2026-09-29: a service-layer version model on
+**Tenant key rotation** (chosen: a service-layer version model on
 every backend, with the version carried in an envelope header). It is
-designed in [Key versions](#key-versions). Before that ruling, the gap was:
+designed in [Key versions](#key-versions). Before that design, the gap was:
 a new version under the tenant's scope, old versions kept for verify and
 decrypt until retired, and "rotate all keys in this scope". xkms has no such
 model today:
@@ -249,7 +249,7 @@ verify or decrypt call selects a version.
 
 ## Key versions
 
-Owner rulings (2026-09-29, 2026-09-30): a service-layer version model on
+A service-layer version model on
 every backend, with interoperability with standard tooling first.
 
 - **A version is its own backend key.** Version 1 is the key as generated,
