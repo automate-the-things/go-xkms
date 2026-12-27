@@ -62,9 +62,8 @@ slots' tokens.
 The server composes its own `*xkms.XKMSService` with `xkms.NewService`. It
 never initializes or reads the process-wide service, so it can run beside a
 go-qrdb node, a go-quicbaas composition or anything else the daemon embeds.
-This required the service's backend lookup to be instance-scoped: servicer
-methods used to resolve backends through the package singleton, so an
-instance built outside `Initialize` could not see its own backends.
+The service's backend lookup is instance-scoped, so an instance built outside
+`Initialize` sees its own backends.
 
 ## Keys are created by the module itself
 
