@@ -287,9 +287,9 @@ func permitIntegrity(stored headerValues, recorded string, policies []*cryptoagi
 }
 
 // matchIntegrity checks that each data segment of h has integrity mode mode,
-// and that this build maps the segment's cipher with it: go-luks2 refuses
-// "aead" in FIPS 140-3 mode only when the volume is mapped, after its key was
-// released.
+// and that this build offers the segment's cipher with it, which it does not
+// for "aead" in FIPS 140-3 mode: go-luks2 refuses such a volume too, but only
+// once it holds the released credential.
 func matchIntegrity(h *luks2.Header, stored headerValues, mode string) error {
 	for _, segment := range h.Segments() {
 		if has := stored.integrity[segment.ID]; has != mode {
