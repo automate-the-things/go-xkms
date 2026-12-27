@@ -1,9 +1,11 @@
 # Workload identity contract
 
-> **Status: NORMATIVE** · Scope: go-xkms, and every issuer or consumer of a unit identity in go-quicbaas and go-trusted-platform · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-xkms, and every issuer or consumer of a unit identity in go-quicbaas and go-trusted-platform · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 The contract of SPEC row `attested-workload-identity`: the one identity a workload has, whichever way it was deployed. The SPIFFE grammar, the `x509-svid` profile and ACME issuance are specified in [workload-identity/engineering.md](../workload-identity/engineering.md) and are not repeated here; this page adds the name form for services, the evidence condition, lifetime and rotation, delivery into a unit, and the Kubernetes paths. Identifiers marked **new** are defined by this row.
+
+What is built today: the name form, the condition of section 3 and the lifetime rule, as the library `pkg/workloadidentity` (`ServiceID`, `ParseService`, `Gate`). Its caller supplies the attestation results (`Results`), the release signatures (`Releases`) and whether the tenant requires the condition (`Request.Required`). Nothing outside the package calls it yet: no order or `SignCSR` request carries the two fields, no tenant setting exists, and go-xkms has no code for the delivery of section 5. The token signer of section 7 is the library `pkg/kubernetes/tokensigner`; no command serves it yet.
 
 ## 1. Name
 
@@ -25,7 +27,7 @@ The `x509-svid` profile (`NewX509SVIDProfile`, `pkg/ca/profile_ipsec_svid.go`).
 | Field | Value |
 |---|---|
 | Subject | No common name; `OU[0]` is the tenant |
-| Subject alternative name | Exactly one URI, the SPIFFE ID; no DNS, IP or email name |
+| Subject alternative name | Exactly one URI, the SPIFFE ID; no DNS, IP or email name. The profile refuses IP and email names; it allows DNS names, which this contract does not use |
 | Basic constraints | Present, not a CA |
 | Key usage | Critical; digital signature (and key encipherment for an RSA key); never certificate or CRL signing |
 | Extended key usage | Server authentication and client authentication |
@@ -48,10 +50,12 @@ A tenant setting (**new**) requires the condition. With it set, an order without
 
 | Refusal | Typed error (**new**) | ACME problem |
 |---|---|---|
-| The tenant requires the condition and the request carries no result | `ErrSVIDAttestationRequired` | `unauthorized` |
+| The tenant requires the condition and the request carries no result, or the request carries only one of the two fields | `ErrSVIDAttestationRequired` | `unauthorized` |
 | The result is not the caller's, not affirming or outside its validity | `ErrSVIDAttestationNotAffirming` | `unauthorized` |
 | The launch measurement is not in the result's log | `ErrSVIDLaunchMeasurementAbsent` | `unauthorized` |
 | The launch measurement is not signed for a release of that service | `ErrSVIDReleaseNotSigned` | `unauthorized` |
+
+The library has two more refusals: `ErrSVIDLifetimeInvalid` for a negative lifetime or one over 24 hours, and `ErrAppraisalUnavailable` when the result or the release signature cannot be read. A request that carries both fields is judged whether or not the tenant requires the condition.
 
 The errors of `workload-identity` (identifier, kind, tenant binding, tenant CA) are unchanged.
 
