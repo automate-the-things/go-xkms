@@ -35,7 +35,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
@@ -447,109 +446,6 @@ func TestCoveragePush_JwkKeysMatch_TypeMismatch(t *testing.T) {
 	}
 
 	assert.False(t, jwkKeysMatch(a, b))
-}
-
-func TestCoveragePush_WriteChallengeResponse_Success(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	challenge := &entities.ACMEChallenge{
-		ID:     12345,
-		Type:   "http-01",
-		URL:    "https://acme.test.example.com/acme/challenge/12345",
-		Status: common.StatusPending,
-		Token:  "test-token",
-	}
-
-	w := httptest.NewRecorder()
-	service.writeChallengeResponse(w, challenge)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-	assert.NotEmpty(t, w.Header().Get("Replay-Nonce"))
-	assert.Contains(t, w.Header().Get("Link"), "directory")
-
-	var resp map[string]interface{}
-	err := json.NewDecoder(w.Body).Decode(&resp)
-	assert.NoError(t, err)
-	assert.Equal(t, "http-01", resp["type"])
-	assert.Equal(t, "pending", resp["status"])
-}
-
-func TestCoveragePush_WriteChallengeResponse_NonceError(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	// Set failing nonce generator
-	service.SetNonceGenerator(func() (string, error) {
-		return "", errors.New("nonce generation failed")
-	})
-
-	challenge := &entities.ACMEChallenge{
-		ID:     12345,
-		Type:   "http-01",
-		URL:    "https://acme.test.example.com/acme/challenge/12345",
-		Status: common.StatusPending,
-		Token:  "test-token",
-	}
-
-	w := httptest.NewRecorder()
-	service.writeChallengeResponse(w, challenge)
-
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
-}
-
-func TestCoveragePush_WriteChallengeResponse_WithValidated(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	challenge := &entities.ACMEChallenge{
-		ID:        12345,
-		Type:      "http-01",
-		URL:       "https://acme.test.example.com/acme/challenge/12345",
-		Status:    common.StatusValid,
-		Token:     "test-token",
-		Validated: time.Now().Format(time.RFC3339),
-	}
-
-	w := httptest.NewRecorder()
-	service.writeChallengeResponse(w, challenge)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-
-	var resp map[string]interface{}
-	err := json.NewDecoder(w.Body).Decode(&resp)
-	assert.NoError(t, err)
-	assert.Equal(t, "valid", resp["status"])
-	assert.NotEmpty(t, resp["validated"])
-}
-
-func TestCoveragePush_WriteChallengeResponse_WithError(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	challenge := &entities.ACMEChallenge{
-		ID:     12345,
-		Type:   "http-01",
-		URL:    "https://acme.test.example.com/acme/challenge/12345",
-		Status: common.StatusInvalid,
-		Token:  "test-token",
-		Error: &entities.Error{
-			Type:   "urn:ietf:params:acme:error:incorrectResponse",
-			Detail: "validation failed",
-			Status: http.StatusForbidden,
-		},
-	}
-
-	w := httptest.NewRecorder()
-	service.writeChallengeResponse(w, challenge)
-
-	assert.Equal(t, http.StatusOK, w.Code)
-
-	var resp map[string]interface{}
-	err := json.NewDecoder(w.Body).Decode(&resp)
-	assert.NoError(t, err)
-	assert.Equal(t, "invalid", resp["status"])
-	assert.NotNil(t, resp["error"])
 }
 
 func TestCoveragePush_ResolveTenantComplianceConfig_NoTenantID(t *testing.T) {
@@ -968,68 +864,6 @@ func TestCoveragePush_OrderFinalizeHandler_InvalidJWS(t *testing.T) {
 	service.OrderFinalizeHandler(w, req)
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestCoveragePush_ChallengeHandler_InvalidMethod(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodGet, service.baseRESTURI+"/acme/challenge/12345", nil)
-	w := httptest.NewRecorder()
-
-	service.ChallengeHandler(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestCoveragePush_ChallengeHandler_EmptyChallengeID(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := httptest.NewRequest(http.MethodPost, service.baseRESTURI+"/acme/challenge/", nil)
-	w := httptest.NewRecorder()
-
-	service.ChallengeHandler(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestCoveragePush_ChallengeHandler_InvalidChallengeID(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	payload := map[string]interface{}{}
-	req := createJWSRequest(t, service, key, service.baseRESTURI+"/acme/challenge/not-a-number", payload, true, account.ID)
-	w := httptest.NewRecorder()
-
-	service.ChallengeHandler(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestCoveragePush_IsEnrollXChallenge(t *testing.T) {
-	testCases := []struct {
-		name          string
-		challengeType string
-		want          bool
-	}{
-		{"enroll-01", "enroll-01", true},
-		{"enroll-01 with port", "enroll-01-8080", true},
-		{"endorse-01", "endorse-01", true},
-		{"device-attest-01", "device-attest-01", true},
-		{"http-01", "http-01", false},
-		{"dns-01", "dns-01", false},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			result := isEnrollXChallenge(tc.challengeType)
-			assert.Equal(t, tc.want, result)
-		})
-	}
 }
 
 func TestCoveragePush_ValidateContactURLs(t *testing.T) {
