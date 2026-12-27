@@ -38,7 +38,7 @@ Every command that names one credential takes:
 
 | Flag | Meaning |
 |---|---|
-| `--template` | `openai`, `anthropic`, `google`, `microsoft`, `okta`, `auth0`, `keycloak` |
+| `--template` | `openai`, `anthropic`, `google`, `microsoft`, `okta`, `auth0`, `keycloak`. `xkmsctl oidc templates` also lists `aws` and `aws-exec`, but the server refuses them: they are local xkey logins |
 | `--issuer`, `--client-id` | Required without a template |
 | `--client-secret` | Confidential client; `-` reads stdin |
 | `--scopes` | Comma-separated |
