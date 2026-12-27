@@ -35,6 +35,8 @@ type recordingApprovals struct {
 	onPut func()
 	// commits makes a Put that returns err keep the approval all the same.
 	commits bool
+	// taken makes an endorse-01 order consume every approval before a read.
+	taken bool
 	// readErr is what every ApprovalFor fails with; reads counts them.
 	readErr error
 	reads   int
@@ -55,6 +57,9 @@ func (s *recordingApprovals) Put(ctx context.Context, a endorsement.Approval) er
 
 func (s *recordingApprovals) ApprovalFor(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error) {
 	s.reads++
+	if s.taken {
+		s.puts = nil
+	}
 	if err := errors.Join(liveAndBounded(ctx), s.readErr); err != nil {
 		return nil, err
 	}
@@ -209,6 +214,8 @@ func TestApproveTenantEndorsement_RefusesWithoutStoring(t *testing.T) {
 		{"no request", "tenant-1", approveBody(t, ""), createAdminUser("tenant-1"), http.StatusBadRequest},
 		{"malformed request", "tenant-1", approveBody(t, encoded[:len(encoded)-4]), createAdminUser("tenant-1"), http.StatusBadRequest},
 		{"unknown basis", "tenant-1", approveBodyBasis(t, encoded, "trusted"), createAdminUser("tenant-1"), http.StatusBadRequest},
+		{"basis in another case", "tenant-1", approveBodyBasis(t, encoded, "TOFU"), createAdminUser("tenant-1"), http.StatusBadRequest},
+		{"basis with whitespace", "tenant-1", approveBodyBasis(t, encoded, " tofu "), createAdminUser("tenant-1"), http.StatusBadRequest},
 		{"caller without principal", "tenant-1", approveBody(t, encoded), &AuthenticatedUser{TenantID: "tenant-1"}, http.StatusUnauthorized},
 	}
 	for _, tc := range cases {

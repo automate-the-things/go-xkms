@@ -228,24 +228,30 @@ hear of it (`endorsement.ApprovalHooks`, set with
   the request (its `EKPublic` is the device's EK), the approver and the basis.
   `nil` allows. `endorsement.DenyApproval(reason)` denies: the approve route
   answers 403 with the problem type
-  `urn:trusted-ca:error:endorsement-denied` and the reason. Any other error is
-  a failed hook and answers 500. Hooks are asked in registration order, and
+  `urn:trusted-ca:error:endorsement-denied` and the reason. Any other error,
+  or a panic, is a failed hook and answers 500. Hooks are asked in registration order, and
   the first that does not allow ends the approval with nothing stored.
 - `RegisterObserver` adds a function that is told of an approval after it is
   stored: the approval (its `Principal` is the approver), the EK, and the
   device configuration the tenant holds for the device, `nil` when it holds
   none. `DeviceConfigurationErr` is set when the configuration could not be
-  read. Nothing is sent for an approval that was not stored. An observer that
-  panics is logged with its position, and the next one is told.
+  read, or not within 5 seconds. Nothing is sent for an approval that was not
+  stored, or of which that is unknown. Each observer has 5 seconds, which end
+  its context. One that panics or takes longer is logged with its position, and
+  the next one is told; one that ignores its context runs on after the route
+  has answered.
 
 Each approval is recorded in the ACME audit trail as `ENDORSEMENT_APPROVED`,
-with the approver as the actor, before it is stored. When the record cannot be
-written, the route answers 500 and stores nothing. When the approval then
-cannot be stored, or the EK already has one, a second record has the result
-`failure` and the reason. When the store fails without telling whether it wrote
-and the approval cannot be read back either, the route answers 500 and the
-reason of that second record says that it is unknown whether the approval was
-stored. The hooks are Go
+with the approver as the actor. The route waits until that record is on disk
+before it stores the approval; when the record cannot be written, it answers 500
+and stores nothing. An audit trail that has lost a queued event refuses every
+approval until the process restarts. When the approval then cannot be stored, or
+the EK already has one (409), a second record has the result `failure` and the
+reason. When the store fails without telling whether it wrote, the approval is
+read back. If it is there, it is stored. If it is not, if the EK has another
+approval, or if the read fails, the route answers 500, and the answer and the
+second record say that it is unknown whether the approval was stored: an
+`endorse-01` order may have consumed it already. The hooks are Go
 functions of the host's process: the standalone xkmsd registers none, and it
 keeps no device configurations yet (row `device-configuration`).
 
