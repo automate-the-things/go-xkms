@@ -169,7 +169,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	// Test connection with health check
 	_, err := t.Health(ctx)
 	if err != nil {
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
 	t.connected = true

@@ -860,7 +860,7 @@ components:
         orders:
           type: string
           format: uri
-          description: URL to list account orders
+          description: URL to list account orders, `/orders/{accountId}`
         externalAccountBinding:
           type: object
           description: External account binding object (if used)
