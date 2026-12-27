@@ -4834,8 +4834,8 @@ TAGGED_PKGS := ./cmd/xkmsctl ./pkg/acme/api/grpc ./pkg/acme/client ./pkg/api/grp
 	./pkg/api/rest/secureio ./pkg/api/rest/ssh_handlers_test ./pkg/backend/pkcs11 \
 	./pkg/enclaveprovider/confidentialvm ./pkg/pairingproto ./pkg/pivcert/pkcs11 ./pkg/server \
 	./pkg/ssh/keys ./pkg/trust/bootstrap ./web
-# The SWTPM_PKGS that GO_LINT_PKGS selects, all of them when it is unset.
-swtpm_lint_pkgs = $(if $(lint_pkgs),$(foreach p,$(SWTPM_PKGS),$(if $(filter ./... $(p) $(p)/ $(p:./%=$(MODULE)/%),$(lint_pkgs)),$(p))),$(SWTPM_PKGS))
+# GO_LINT_PKGS as go list patterns: golangci-lint takes pkg/x for ./pkg/x.
+lint_pkg_patterns = $(foreach p,$(lint_pkgs),$(if $(filter .% /% $(MODULE) $(MODULE)/%,$(p)),$(p),./$(p)))
 
 # LINT_CI=1 is set by the CI Lint job only (go-xkms#1553); `make lint` for a
 # developer is unchanged. The job runs in a container whose writable layer
@@ -5004,6 +5004,8 @@ lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helper
 # or a file left by an earlier run on a reused runner, lints every module.
 LINT_BASE ?=
 LINT_BASE_FILE := ci-lint-base
+# The script that turns LINT_BASE into a scope; a test puts a stub here.
+LINT_SCOPE := scripts/lint-scope.sh
 
 # GO_LINT_PKGS narrows lint's root-module runs to the named packages (CI's
 # affected-package selection, defaulting to GO_TEST_PKGS): set, golangci-lint
@@ -5071,7 +5073,7 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 	fi; \
 	scoped=""; scope_pkgs=""; scope_mods=" "; \
 	if [ -n "$$lint_base" ]; then \
-		if ! scope=$$(scripts/lint-scope.sh "$$lint_base" HEAD $(filter-out .,$(LINT_MODULES))); then \
+		if ! scope=$$($(LINT_SCOPE) "$$lint_base" HEAD $(filter-out .,$(LINT_MODULES))); then \
 			echo "$(YELLOW)  ⚠ scripts/lint-scope.sh failed: every module is linted$(RESET)"; \
 		elif [ "$$scope" = ALL ]; then \
 			echo "$(CYAN)  → lint scope from $$lint_base: ALL, every module$(RESET)"; \
@@ -5138,13 +5140,20 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 			exit 1; \
 		fi; \
 	done; \
-	swtpm_dirs=""; \
-	for p in $(if $(filter swtpm,$(LINT_PART_ROOT_SETS)),$(swtpm_lint_pkgs)); do \
-		if [ -n "$$scoped" ]; then \
-			case "$$scope_pkgs " in *" $$p "*) ;; *) continue ;; esac; \
-		fi; \
-		swtpm_dirs="$$swtpm_dirs $$p"; \
-	done; \
+	swtpm_dirs="$(if $(filter swtpm,$(LINT_PART_ROOT_SETS)),$(SWTPM_PKGS))"; \
+	swtpm_scope="$(lint_pkg_patterns)"; \
+	if [ -n "$$scoped" ]; then swtpm_scope=$$scope_pkgs; fi; \
+	if [ -n "$$scoped" ] && [ -z "$$swtpm_scope" ]; then \
+		swtpm_dirs=""; \
+	elif [ -n "$$swtpm_dirs" ] && [ -n "$$swtpm_scope" ]; then \
+		swtpm_scope=$$(CGO_ENABLED=1 $(GO) list -e -tags "$(call go_tags,$(LINT_TAGS_root_swtpm))" -f '{{.ImportPath}}' $$swtpm_scope) || exit 1; \
+		swtpm_all=$$swtpm_dirs; swtpm_dirs=""; \
+		for p in $$swtpm_all; do \
+			for s in $$swtpm_scope; do \
+				if [ "$$s" = "$(MODULE)/$${p#./}" ]; then swtpm_dirs="$$swtpm_dirs $$p"; fi; \
+			done; \
+		done; \
+	fi; \
 	if [ -n "$$swtpm_dirs" ] && ! lint_root CGO_ENABLED=1 "$(call go_tags,$(LINT_TAGS_root_swtpm))" "$$swtpm_dirs"; then \
 		echo "$(RED)$(BOLD)✗ Linting failed (.) [swtpm pass]$(RESET)"; \
 		exit 1; \
