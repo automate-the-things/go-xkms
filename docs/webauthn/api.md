@@ -1,6 +1,6 @@
 # WebAuthn Relying Party — API
 
-> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-10-27
+> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
@@ -163,8 +163,8 @@ func ServiceModuleSessionSigningJWK(ctx context.Context, svc *xkms.XKMSService,
     opts *ServiceModuleSessionOptions) (*JWK, error)
 ```
 
-`sdk/go/apimodule.go:142` re-exports `rest.SessionSigningJWK`
-(`pkg/api/rest/session_jwk.go:93`). It returns the public key only, as an RFC
+`sdk/go/apimodule.go:178` re-exports `rest.SessionSigningJWK`
+(`pkg/api/rest/session_jwk.go:95`). It returns the public key only, as an RFC
 7517 JWK: `kty` `EC`, `crv` `P-256`, `use` `sig` (§4.2), `alg` `ES256` (§4.4,
 RFC 7518 §3.4), with `x` and `y` at the full 32 octets (RFC 7518 §6.2.1.2,
 §6.2.1.3). The encoding is `pkg/encoding/jwk`'s `FromPublicKey`. The private
@@ -173,12 +173,12 @@ key stays in the backend.
 **The `kid` rule.** Pass the same `opts` the module was built with
 (`WithServiceModuleSession`; nil selects the defaults), so the accessor reads
 the key under the same signing CN: `SigningKeyCN`, or `xkms-jwt-signing` when
-it is empty (`sessionSigningKeyCN`, `pkg/api/rest/host.go:249`). RFC 7517 §4.5
+it is empty (`sessionSigningKeyCN`, `pkg/api/rest/host.go:295`). RFC 7517 §4.5
 leaves the `kid` value to the application. Here it is `jwk.SPKIKeyID`
-(`pkg/encoding/jwk/kid.go:46`, re-exported as `JWKSPKIKeyID`): the unpadded
+(`pkg/encoding/jwk/kid.go:47`, re-exported as `JWKSPKIKeyID`): the unpadded
 base64url (RFC 7515 §2) of SHA-256 over the key's DER SubjectPublicKeyInfo
 (RFC 5280 §4.1.2.7). That is the identifier go-quicbaas publishes each JWKS key
-under (#1724, comment c181516). `BuildTokenIssuer` (`pkg/api/rest/host.go:224`)
+under (#1724, comment c181516). `BuildTokenIssuer` (`pkg/api/rest/host.go:176`)
 derives the `kid` in every token's JWS header (RFC 7515 §4.1.4) from the same
 public key, so a token's `kid` always selects this JWK. The CN only names the
 key in the backend; it is not the `kid`.
@@ -211,7 +211,9 @@ it field for field:
 | `auth_method` | how *this request* authenticated (`jwt` for a bearer request), not the ceremony that minted the token |
 | `roles`, `permissions`, `capabilities` | what the UI may show and the server offers |
 
-Every field but `subject` is `omitempty`. `email` is therefore **absent, not
+`subject`, `permissions` and `capabilities` are always present. `permissions` is
+a map of `resource:action` to `true`, and `capabilities` a map of flags. Every
+other field is `omitempty`. `email` is therefore **absent, not
 empty**, for a principal that has none — a service or bootstrap account bound
 only by certificate. It is never fabricated from the username, and a client
 must treat its absence as "this principal has no email login key" rather than
@@ -229,23 +231,25 @@ is minted onto both halves of a token pair, so it survives a refresh.
 | registration or login succeeded | 200 with token(s) | `OK` |
 | login finish: missing or already-consumed session | 400, code `invalid_session` | `InvalidArgument` |
 | login finish: expired session | 400, code `session_expired` | `InvalidArgument` |
-| login finish failed for any other reason: wrong assertion, unknown or refused account, account not in standing, unknown credential, or a malformed assertion | 401, code `verification_failed`, text "verification failed" | `Unauthenticated`, text "verification failed" |
-| registration: invalid attestation, or origin/RP id mismatch | 401 | `Unauthenticated` |
-| non-increasing signature counter | 401 | `Unauthenticated` |
-| registration refused: the account already has a passkey, or (public registration off) no such account | 403, code `registration_refused` | `PermissionDenied` |
+| login finish failed verification: wrong assertion, unknown or refused account, account not in standing, or unknown credential | 401, code `verification_failed`, text "verification failed" | `Unauthenticated`, text "verification failed" |
+| login finish: the assertion body does not parse (browser route) | 400, code `invalid_request` | — |
+| login finish: a fault on the server side, such as a store that cannot be read | 500 | `Internal` |
+| registration: invalid attestation, or origin/RP id mismatch | 401, code `verification_failed` (`/sdk/registration/finish`: 400) | `InvalidArgument` |
+| login with a signature counter that does not advance | 200; a warning is logged and audited | `OK` |
+| registration refused: the account already exists, or (public registration off) no such account | 403, code `registration_refused` | `PermissionDenied` |
 | add-passkey without a session | 401 | — |
 | add-passkey with a session that names no WebAuthn account | 403, code `session_account_mismatch` | — |
 | credential ID already registered | 409, code `credential_exists` (`/sdk/registration/finish`: 400) | `InvalidArgument` |
 | session store full (too many unfinished ceremonies) | 503, code `session_limit` | `ResourceExhausted` |
 | request body over 1 MiB | 413 | — (the gRPC message limit applies) |
 | rate limited | 429 | `ResourceExhausted` |
-| WebAuthn not configured | route absent (404) | `Unimplemented` |
+| WebAuthn not configured | route absent (404) | `Internal` at begin, `Unavailable` at `FinishAuthentication` |
 
 **A full session store is a 503, not a 401.** It says nothing about the
 caller or an account, only that the relying party is holding its maximum of
 unfinished ceremonies; retry after the abandoned ones expire
-(`pkg/webauthn/http/handler.go:315`, `pkg/api/rest/handlers_fido2.go:62,122`,
-`pkg/api/grpc/service_fido2.go:55,125`). See
+(`pkg/webauthn/http/handler.go:440`, `pkg/api/rest/handlers_fido2.go:65,128`,
+`pkg/api/grpc/service_fido2.go:57,128`). See
 [engineering.md](engineering.md) §"Session lifetime and the session cap".
 
 **The rate limit keys on the client IP**, taken from the transport peer with
@@ -293,15 +297,15 @@ configuration tidying.
 ## Tenant-aware login (go-xkms#2319)
 
 A passkey login reaches the relying party of one tenant
-(`pkg/webauthn/tenant_router.go:41`). The tenant is chosen like this:
+(`pkg/webauthn/tenant_router.go:52`). The tenant is chosen like this:
 
-- `tenant_id` in the `POST /login/begin` body (`pkg/webauthn/http/types.go:43`)
-  or the `X-Tenant-Id` header (`pkg/webauthn/http/types.go:20`). `FinishLogin`
+- `tenant_id` in the `POST /login/begin` body (`pkg/webauthn/http/types.go:44`)
+  or the `X-Tenant-Id` header (`pkg/webauthn/http/types.go:21`). `FinishLogin`
   reads only the header, so a client that names a tenant at begin sends the
   header on both calls.
 - If neither is given, the request host's entry in `tenant_hosts` is used.
   Each host there must be the host of an `rp_origins` entry
-  (`pkg/webauthn/config.go:100`):
+  (`pkg/webauthn/config.go:102`):
 
   ```yaml
   webauthn:
@@ -312,13 +316,13 @@ A passkey login reaches the relying party of one tenant
 
 - If there is still no tenant, the system tenant is used.
 
-Rules (`pkg/webauthn/tenant_router.go:122`):
+Rules (`pkg/webauthn/tenant_router.go:156`):
 
 - On a host mapped in `tenant_hosts`, a request that names another tenant is
   treated as an unknown tenant.
 - An unknown tenant gets decoy options shaped like a real begin, and its finish
   fails like a wrong assertion. Unknown tenants are never cached.
-- The account lookup is scoped to the tenant (`pkg/webauthn/qrdb_userstore.go:119`),
+- The account lookup is scoped to the tenant (`pkg/webauthn/qrdb_userstore.go:162`),
   so another tenant's account reads as unknown.
 - The minted token carries the tenant.
 - The SDK routes `/api/v1/webauthn/sdk/authentication/*` follow the same host
@@ -328,11 +332,11 @@ Rules (`pkg/webauthn/tenant_router.go:122`):
   signed-in identity's tenant (`pkg/webauthn/http/handler.go`, `enrolService`).
 
 The SDK verbs `BeginAuthentication` and `FinishAuthentication` take the same
-optional `tenant_id` (`pkg/api/transport/types.go:1014`, `:1048`). On the
+optional `tenant_id` (`pkg/api/transport/types.go:1011`, `:1045`). On the
 gRPC and Unix wire it is `tenant_id` field 2 of `BeginAuthenticationRequest`
 and field 4 of `FinishAuthenticationRequest`
-(`pkg/api/grpc/proto/xkmsv1/xkms.proto:4666`, `:4683`); the server passes it
-to the tenant router (`pkg/api/grpc/service_fido2.go:115`, `:151`). An empty
+(`pkg/api/grpc/proto/xkmsv1/xkms.proto:5407`, `:5426`); the server passes it
+to the tenant router (`pkg/api/grpc/service_fido2.go:125`, `:163`). An empty
 `tenant_id` means the system tenant. Send the same tenant on both calls.
 `xkmsctl user login <email> --tenant <id>` sets it on both
-(`cmd/xkmsctl/user.go:1139`).
+(`cmd/xkmsctl/user.go:1159`).
