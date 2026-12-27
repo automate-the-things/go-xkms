@@ -1709,8 +1709,9 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
   3. the tenant root CA;
   4. the global CA.
 
-  The purpose is `tpm-endorsement` when the order's first identifier is a
-  `permanent-identifier` and `general` otherwise (`order_finalize.go:691-695`).
+  The purpose is `tpm-endorsement` when an `endorse-01` challenge validated the
+  order and `general` otherwise
+  (`pkg/acme/server/handlers/order_finalize.go:1060-1067`).
   The other purposes are labels that finalize never requests.
 - **Settings are recorded, not enforced.** `TenantSettings` is stored and
   round-tripped by the admin service and the gRPC adapters
@@ -1801,7 +1802,7 @@ RFC 4043 permanentIdentifier otherName, which `e_ext_san_other_name_present`
 refuses. `NewRestService` builds a second issuer whose linter also excludes
 that lint (`linter.Identifiers.DeviceIdentity`), and finalize uses it only
 when the order's attestation verified a device identity
-(`pkg/acme/server/handlers/order_finalize.go:897`); every other order keeps
+(`pkg/acme/server/handlers/order_finalize.go:1316`); every other order keeps
 the lint.
 
 An unknown lint name or source fails `linter.New`
