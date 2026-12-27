@@ -21,12 +21,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 // fips205Sizes is FIPS 205, Table 2: the encoded sizes of every parameter set,
@@ -94,6 +98,15 @@ func generate(t *testing.T, set ParameterSet) *SLHDSA {
 	require.NoError(t, err)
 	require.Len(t, publicKey, set.PublicKeySize())
 	return s
+}
+
+// export returns the encoded private key of an instance that holds one.
+func export(t *testing.T, s *SLHDSA) []byte {
+	t.Helper()
+	secretKey, err := s.ExportSecretKey()
+	require.NoError(t, err)
+	require.Len(t, secretKey, s.set.SecretKeySize())
+	return secretKey
 }
 
 // requireVerdict asserts what Verify answers without an error.
@@ -184,7 +197,7 @@ func TestCreate_ReferenceKeys(t *testing.T) {
 			publicKey, err := s.PublicKey().Bytes()
 			require.NoError(t, err)
 			assert.Equal(t, []byte(tc.PublicKey), publicKey)
-			assert.Equal(t, []byte(tc.SecretKey), s.ExportSecretKey())
+			assert.Equal(t, []byte(tc.SecretKey), export(t, s))
 		})
 	}
 	require.Len(t, seen, len(fips205Sizes), "one key of every parameter set")
@@ -232,7 +245,7 @@ func TestSign_RestoredKey(t *testing.T) {
 		return
 	}
 	original := generate(t, SHA2_128f)
-	restored, err := Create(SHA2_128f, original.ExportSecretKey())
+	restored, err := Create(SHA2_128f, export(t, original))
 	require.NoError(t, err)
 	defer restored.Clean()
 
@@ -304,11 +317,11 @@ func TestGenerateKeyPair_ReplacesTheKey(t *testing.T) {
 		return
 	}
 	s := generate(t, SHA2_128f)
-	firstKey, firstSecret := s.PublicKey(), s.ExportSecretKey()
+	firstKey, firstSecret := s.PublicKey(), export(t, s)
 
 	second, err := s.GenerateKeyPair()
 	require.NoError(t, err)
-	assert.NotEqual(t, firstSecret, s.ExportSecretKey())
+	assert.NotEqual(t, firstSecret, export(t, s))
 	current, err := s.PublicKey().Bytes()
 	require.NoError(t, err)
 	assert.Equal(t, second, current)
@@ -325,7 +338,7 @@ func TestCreate_RefusesInvalidKeys(t *testing.T) {
 	if refusedUnderFIPS(t) {
 		return
 	}
-	secret := generate(t, SHA2_128f).ExportSecretKey()
+	secret := export(t, generate(t, SHA2_128f))
 	n := len(secret) / 4
 	for name, bad := range map[string][]byte{
 		"nil":             nil,
@@ -395,7 +408,9 @@ func requireHoldsNoKey(t *testing.T, s *SLHDSA) {
 	signature, err := s.Sign([]byte("m"), nil)
 	require.ErrorIs(t, err, ErrNotInitialized)
 	assert.Nil(t, signature)
-	assert.Nil(t, s.ExportSecretKey())
+	secretKey, err := s.ExportSecretKey()
+	require.ErrorIs(t, err, ErrNotInitialized)
+	assert.Nil(t, secretKey)
 	assert.Nil(t, s.PublicKey())
 }
 
@@ -430,24 +445,64 @@ func TestWithoutAKey(t *testing.T) {
 	requireHoldsNoKey(t, cleaned)
 }
 
-// TestExportSecretKey_AfterTheSecretIsDestroyed exports nothing once the
-// sealed key cannot be opened.
+// TestExportSecretKey_AfterTheSecretIsDestroyed neither exports nor signs once
+// the sealed key cannot be opened: the instance keeps no other copy. Both
+// errors name the cause, which is not that the instance never had a key.
 func TestExportSecretKey_AfterTheSecretIsDestroyed(t *testing.T) {
 	if refusedUnderFIPS(t) {
 		return
 	}
 	s := generate(t, SHA2_128f)
 	s.secret.Destroy()
-	assert.Nil(t, s.ExportSecretKey())
+
+	var destroyed *secure.NilSecretError
+	secretKey, err := s.ExportSecretKey()
+	require.ErrorAs(t, err, &destroyed)
+	require.NotErrorIs(t, err, ErrNotInitialized)
+	assert.Nil(t, secretKey)
+
+	signature, err := s.Sign([]byte("m"), nil)
+	require.ErrorIs(t, err, ErrSignatureFailed)
+	require.ErrorAs(t, err, &destroyed)
+	require.NotErrorIs(t, err, ErrNotInitialized)
+	assert.Nil(t, signature)
+}
+
+// TestSign_RefusesADamagedSecret signs nothing when the sealed bytes are not a
+// private key of the parameter set.
+func TestSign_RefusesADamagedSecret(t *testing.T) {
+	if refusedUnderFIPS(t) {
+		return
+	}
+	s := generate(t, SHA2_128f)
+	damaged, err := secure.NewSecret(t.Context(), export(t, s)[1:])
+	require.NoError(t, err)
+	s.secret.Destroy()
+	s.secret = damaged
+
+	signature, err := s.Sign([]byte("m"), nil)
+	require.ErrorIs(t, err, ErrSignatureFailed)
+	assert.Nil(t, signature)
 }
 
 // errEntropy is the failure failingReader reports.
 var errEntropy = errors.New("entropy source exhausted")
 
-// failingReader is an entropy source that always fails.
-type failingReader struct{}
+// failingReader is an entropy source that fails every read of one of the given
+// sizes and passes any other on. The locked buffer that holds the opened key
+// draws its canary from the same source, in another size, and a failure there
+// ends the process.
+type failingReader struct {
+	sizes []int
+	next  io.Reader
+}
 
-func (failingReader) Read([]byte) (int, error) { return 0, errEntropy }
+func (r failingReader) Read(p []byte) (int, error) {
+	if slices.Contains(r.sizes, len(p)) {
+		return 0, errEntropy
+	}
+	return r.next.Read(p)
+}
 
 // TestEntropyFailure proves that neither key generation nor signing goes on
 // with bytes the random source did not fill, and that a failed generation
@@ -458,10 +513,12 @@ func TestEntropyFailure(t *testing.T) {
 		return
 	}
 	s := generate(t, SHA2_128f)
-	before := s.ExportSecretKey()
+	before := export(t, s)
 
 	original := rand.Reader
-	rand.Reader = failingReader{}
+	// Key generation reads three seeds at once, signing reads one.
+	seedSize := SHA2_128f.PublicKeySize() / 2
+	rand.Reader = failingReader{sizes: []int{3 * seedSize, seedSize}, next: original}
 	publicKey, generateErr := s.GenerateKeyPair()
 	signature, signErr := s.Sign([]byte("m"), nil)
 	rand.Reader = original
@@ -472,5 +529,5 @@ func TestEntropyFailure(t *testing.T) {
 	require.ErrorIs(t, signErr, ErrSignatureFailed)
 	require.ErrorIs(t, signErr, errEntropy)
 	assert.Nil(t, signature)
-	assert.Equal(t, before, s.ExportSecretKey())
+	assert.Equal(t, before, export(t, s))
 }

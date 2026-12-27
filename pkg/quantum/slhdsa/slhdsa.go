@@ -68,12 +68,16 @@ var (
 // SLHDSA holds an SLH-DSA key pair of one parameter set. Once it holds a key,
 // Sign, PublicKey and ExportSecretKey may be called concurrently;
 // GenerateKeyPair and Clean may not run at the same time as any other method.
+//
+// Between calls the private key exists only in sealed form. CIRCL has no way
+// to wipe a key, so the copies it makes on the heap, in GenerateKeyPair, Create
+// and Sign, stay there after the call until the garbage collector reuses the
+// memory. Nothing in an SLHDSA refers to them.
 type SLHDSA struct {
 	set ParameterSet
-	sk  *circl.PrivateKey
 	pk  *PublicKey
-	// secret is the encoded private key, sealed in an enclave. Open it only
-	// for the moment it is needed.
+	// secret is the encoded private key, sealed in an enclave, and the only
+	// place this instance keeps it. Open it only for the moment it is needed.
 	secret *secure.Secret
 }
 
@@ -161,16 +165,24 @@ func ParsePublicKey(set ParameterSet, publicKey []byte) (*PublicKey, error) {
 func seedMaterialSize(set ParameterSet) int { return set.SecretKeySize() / 4 * 3 }
 
 // derive computes the key pair from SK.seed || SK.prf || PK.seed and makes it
-// the key this instance holds, in place of an earlier one.
+// the key this instance holds, in place of an earlier one. It drops the private
+// key CIRCL builds on the way and encodes it from material instead: encoding
+// CIRCL's key would leave one more copy that cannot be wiped.
 func (s *SLHDSA) derive(id circl.ID, material []byte) error {
-	pk, sk, err := circl.GenerateKey(bytes.NewReader(material), id)
+	key, _, err := circl.GenerateKey(bytes.NewReader(material), id)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrKeyGenerationFailed, err)
 	}
-	encoded, err := sk.MarshalBinary()
+	pk := &PublicKey{set: s.set, key: &key}
+	public, err := pk.Bytes()
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrKeyGenerationFailed, err)
 	}
+	// SK.seed || SK.prf || PK.seed || PK.root: material ends with PK.seed, and
+	// public starts with it.
+	encoded := make([]byte, s.set.SecretKeySize())
+	copy(encoded, material)
+	copy(encoded[len(encoded)-len(public):], public)
 	// NewSecret wipes encoded.
 	secret, err := secure.NewSecret(context.Background(), encoded)
 	if err != nil {
@@ -178,8 +190,7 @@ func (s *SLHDSA) derive(id circl.ID, material []byte) error {
 	}
 
 	s.Clean()
-	s.sk = &sk
-	s.pk = &PublicKey{set: s.set, key: &pk}
+	s.pk = pk
 	s.secret = secret
 	return nil
 }
@@ -216,28 +227,27 @@ func (s *SLHDSA) Clean() {
 	}
 	s.secret.Destroy()
 	s.secret = nil
-	s.sk = nil
 	s.pk = nil
 }
 
 // ExportSecretKey returns a copy of the encoded private key. The caller owns
-// the plaintext copy and must wipe it. It returns nil if the instance holds no
-// key.
-func (s *SLHDSA) ExportSecretKey() []byte {
+// the plaintext copy and must wipe it. It returns ErrNotInitialized if the
+// instance holds no key, and the cause if the sealed key cannot be read.
+func (s *SLHDSA) ExportSecretKey() ([]byte, error) {
 	if s == nil || s.secret == nil {
-		return nil
+		return nil, ErrNotInitialized
 	}
 	buf, err := s.secret.Open(context.Background())
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("slhdsa: open the sealed private key: %w", err)
 	}
 	defer buf.Destroy()
 
 	out, err := secure.CopyOut(buf)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("slhdsa: copy the private key: %w", err)
 	}
-	return out
+	return out, nil
 }
 
 // PublicKey returns the public half of the key pair, or nil if the instance
@@ -249,17 +259,46 @@ func (s *SLHDSA) PublicKey() *PublicKey {
 	return s.pk
 }
 
+// signingKey opens the sealed private key and decodes it for one signature. The
+// opened buffer is destroyed before it returns; the key it returns is a copy
+// CIRCL made, which cannot be wiped, so the caller must not store it.
+func (s *SLHDSA) signingKey() (*circl.PrivateKey, error) {
+	id, err := resolve(s.set)
+	if err != nil {
+		return nil, err
+	}
+	buf, err := s.secret.Open(context.Background())
+	if err != nil {
+		return nil, fmt.Errorf("open the sealed private key: %w", err)
+	}
+	defer buf.Destroy()
+
+	key := &circl.PrivateKey{ID: id}
+	if err := buf.WithBytes(key.UnmarshalBinary); err != nil {
+		return nil, fmt.Errorf("decode the private key: %w", err)
+	}
+	return key, nil
+}
+
 // Sign signs message under the given context string, which may be empty. It
 // uses the hedged variant of FIPS 205, so two signatures of the same message
 // differ.
+//
+// Every call opens the sealed private key, and fails with ErrSignatureFailed
+// and the cause if it cannot. The key built for the call is dropped on return,
+// but not wiped (see SLHDSA).
 func (s *SLHDSA) Sign(message, contextString []byte) ([]byte, error) {
-	if s == nil || s.sk == nil {
+	if s == nil || s.secret == nil {
 		return nil, ErrNotInitialized
 	}
 	if len(contextString) > MaxContextSize {
 		return nil, ErrContextTooLong
 	}
-	signature, err := circl.SignRandomized(s.sk, rand.Reader, circl.NewMessage(message), contextString)
+	key, err := s.signingKey()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrSignatureFailed, err)
+	}
+	signature, err := circl.SignRandomized(key, rand.Reader, circl.NewMessage(message), contextString)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrSignatureFailed, err)
 	}

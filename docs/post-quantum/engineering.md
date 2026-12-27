@@ -72,8 +72,14 @@ default, and any other name is refused with `ErrInvalidParameterSet`.
   (64, 96 or 128 bytes), not a seed. `Create` computes the public root again,
   at the cost of one key generation, and refuses a key whose public half is not
   its own with `ErrInvalidSecretKey`.
+- `ExportSecretKey() ([]byte, error)` returns a copy the caller must wipe. It
+  returns `ErrNotInitialized` when the instance holds no key, and the cause
+  when the sealed key cannot be read. The six packages above return only a
+  slice.
 - `Sign(message, contextString) ([]byte, error)` makes a hedged signature of
-  the message itself (pure SLH-DSA; there is no pre-hash form).
+  the message itself (pure SLH-DSA; there is no pre-hash form). Each call opens
+  the sealed private key and builds a CIRCL key for that call alone; when the
+  sealed key cannot be opened it returns `ErrSignatureFailed` with the cause.
 - `ParsePublicKey(set, publicKey) (*PublicKey, error)` and `PublicKey()` return
   the type that verifies: `Verify(message, signature, contextString) (bool,
   error)`. A context string above 255 bytes is refused with
@@ -82,9 +88,17 @@ default, and any other name is refused with `ErrInvalidParameterSet`.
   verification is refused there too.
 
 Every package's `Clean()` is safe to call more than once, on a zero value,
-and on a nil receiver — callers do not need to guard it. Every seed, and
-every SLH-DSA private key, is held in an `sdk/go/secure.Secret` mlocked enclave, opened only for the instant
+and on a nil receiver — callers do not need to guard it. Every seed is held
+in an `sdk/go/secure.Secret` mlocked enclave, opened only for the instant
 `ExportSecretKey` needs it, and wiped by `Clean`.
+
+An SLH-DSA private key is held in such a `Secret` too, and an `SLHDSA` keeps it
+nowhere else: once the secret is destroyed, the instance can neither sign nor
+export. `Sign` and `ExportSecretKey` open it and destroy the opened buffer
+before they return. CIRCL has no way to wipe a key, so the copies it makes on
+the heap while it generates, restores (`Create`) or signs are only dropped:
+they stay in memory until the garbage collector reuses it. `Clean` does not
+reach them.
 
 ## Invariants
 

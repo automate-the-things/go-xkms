@@ -97,9 +97,10 @@ Under `GODEBUG=fips140=only`:
 ## If you need SLH-DSA
 
 `pkg/quantum/slhdsa` generates keys, signs and verifies with every FIPS 205
-parameter set. You store the exported private key yourself: the quantum
-backend does not hold SLH-DSA keys yet, and the PKCS#11 module refuses the
-SLH-DSA mechanisms at `*Init`.
+parameter set. You store the private key yourself: the quantum backend does not
+hold SLH-DSA keys yet, and the PKCS#11 module refuses the SLH-DSA mechanisms at
+`*Init`. `ExportSecretKey` returns the private key or an error; wipe the copy
+once it is stored. `slhdsa.Create` restores the signer from it.
 
 ```go
 signer, err := slhdsa.New(slhdsa.SHA2_128s)
