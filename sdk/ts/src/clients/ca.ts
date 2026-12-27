@@ -20,8 +20,6 @@ import type {
   GetCABundleResponse,
   GetCACertificateResponse,
   IsRevokedResponse,
-  IssueAKCertificateRequest,
-  IssueAKCertificateResponse,
   IssueCertificateRequest,
   IssueCertificateResponse,
   IssueEKCertificateRequest,
@@ -36,7 +34,11 @@ import type {
 
 const BASE = '/api/v1/ca';
 
-/** TrustedCA operations, including the TCG (TPM EK/AK/IDevID) surface. */
+/**
+ * TrustedCA operations, including the TCG (TPM EK/IDevID) surface. There is no
+ * call for an attestation key certificate on its own: the server issues one
+ * only through device enrollment, which starts with {@link CaClient.enrollDevice}.
+ */
 export class CaClient {
   constructor(private readonly http: HttpCore) {}
 
@@ -80,11 +82,6 @@ export class CaClient {
   /** POST /api/v1/ca/tcg/ek */
   issueEK(req: IssueEKCertificateRequest): Promise<IssueEKCertificateResponse> {
     return this.http.request('POST', `${BASE}/tcg/ek`, { body: req });
-  }
-
-  /** POST /api/v1/ca/tcg/ak */
-  issueAK(req: IssueAKCertificateRequest): Promise<IssueAKCertificateResponse> {
-    return this.http.request('POST', `${BASE}/tcg/ak`, { body: req });
   }
 
   /** POST /api/v1/ca/tcg/sign-csr */
