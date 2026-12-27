@@ -130,8 +130,8 @@ A CMW (RFC 9999 §3.1 record, §3.3 collection) could label the record next to
 the DICE evidence. It protects nothing by itself (§8.1), so it does not
 answer the binding question.
 
-**Binding: detached digest in signed evidence** (owner ruling 7dbbb72 item
-181, #1765). The device signs EAT evidence that carries a Detached Submodule
+**Binding: detached digest in signed evidence** (#1765).
+The device signs EAT evidence that carries a Detached Submodule
 Digest of the record (RFC 9711 §4.2.18.2) and the Verifier's `eat_nonce`
 (RFC 9711 §4.1). The record travels beside the envelope. The alias
 certificate is issued at boot, before the record is written, so it cannot
@@ -168,7 +168,7 @@ Rejected:
 - **(c) Inline submodule in signed evidence.** The same, with the record
   inside the signed token as a Claims-Set submodule (RFC 9711 §4.2.18.1).
 
-**Ruled: (b)** (owner ruling 7dbbb72, item 181). The record is bound as a
+**Chosen: (b).** The record is bound as a
 Detached Submodule Digest inside the device-signed EAT evidence over the
 Verifier's nonce, and the record travels beside the envelope. Putting the
 digest in the signed evidence is trusted-firmware's change (trusted-firmware#335).
@@ -191,10 +191,10 @@ is refused with `ErrMalformedDigest`, and any other algorithm with
 **Hook.** A backend registered with `RegisterExternalBackend`
 (`pkg/xkms/registry_external.go:54`, SPEC backend-registry) hands go-xkms the
 record through one optional capability on the backend contract,
-`types.SecurityEventProvider` (`pkg/types/types.go:1974`), in the
-`types.AttestingKeyProvider` pattern (`pkg/types/types.go:1936`). It embeds
+`types.SecurityEventProvider` (`pkg/types/types.go:1987`), in the
+`types.AttestingKeyProvider` pattern (`pkg/types/types.go:1949`). It embeds
 `KeyProvider` and adds one method, `AttestSecurityEvents(ctx, nonce)`, which
-returns a `types.SecurityEventEvidence` (`pkg/types/types.go:1958`): the
+returns a `types.SecurityEventEvidence` (`pkg/types/types.go:1971`): the
 record's encoded Claims-Set and the signed evidence that binds it to `nonce`,
 for `Verify`. It returns `ErrNotSupported` when the backend keeps no record. No backend implements it yet. The format is
 `pkg/attestation/securityevent`: the claim key `ClaimKey`
