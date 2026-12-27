@@ -27,13 +27,16 @@ package main
 // by the certificate first-boot itself issues).
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/config"
 	pkgfido2 "github.com/jeremyhahn/go-xkms/pkg/fido2"
+	"github.com/jeremyhahn/go-xkms/pkg/server"
 )
 
 // runInitArgs returns the minimal flag set a compliant `xkmsd init` run
@@ -274,5 +277,50 @@ func TestRunInit_LoadsConfigFile(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(storage, "ca-bundle.pem")); err != nil {
 		t.Errorf("runInit() wrote no CA bundle to the configured data directory: %v", err)
+	}
+}
+
+// TestRunInit_FirstStartAcceptsAdminCredential runs init and then starts the
+// server on the same configuration. The administrator's certificate init wrote
+// chains to init's own CA, not to the server's, so the start must check it
+// against that CA too instead of reporting a good credential as broken.
+func TestRunInit_FirstStartAcceptsAdminCredential(t *testing.T) {
+	path := writeRunLifecycleConfig(t)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	cfg.Logging.Level = "warn"
+
+	var code int
+	captureStdout(t, func() { code = runInit([]string{"--config", path, "--so-pin", "test-so-pin"}) })
+	if code != 0 {
+		t.Fatalf("runInit() = %d, want 0", code)
+	}
+	certPath := filepath.Join(cfg.Datastore.Path, "admin-cert.pem")
+	issued, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatalf("read the certificate init wrote: %v", err)
+	}
+
+	logs := captureStdout(t, func() {
+		srv, err := server.New(cfg)
+		if err != nil {
+			t.Errorf("server.New: %v", err)
+			return
+		}
+		if err := srv.Shutdown(); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+	})
+	if strings.Contains(logs, "admin credential:") {
+		t.Errorf("the first start after init reported the administrator's credential; got:\n%s", logs)
+	}
+	after, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatalf("read the certificate after the start: %v", err)
+	}
+	if !bytes.Equal(issued, after) {
+		t.Error("the first start changed the certificate init wrote")
 	}
 }
