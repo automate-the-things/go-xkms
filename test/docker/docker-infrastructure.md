@@ -20,7 +20,7 @@ This infrastructure provides production-ready containerized testing environments
 │  │    SWTPM     │  │   SoftHSM    │  │  Integration Tests   │  │
 │  │  Container   │  │  Container   │  │     Container        │  │
 │  ├──────────────┤  ├──────────────┤  ├──────────────────────┤  │
-│  │ Alpine 3.22  │  │ Alpine 3.22  │  │   Go Environment     │  │
+│  │ Alpine 3.24  │  │ Alpine 3.24  │  │   Go Environment     │  │
 │  │              │  │              │  │                      │  │
 │  │ Port: 2321   │  │ Library:     │  │ Depends on:          │  │
 │  │       2322   │  │ libsofthsm2  │  │  - swtpm (healthy)   │  │
@@ -33,7 +33,7 @@ This infrastructure provides production-ready containerized testing environments
 │         │                 │                     │              │
 │  ┌──────▼─────────────────▼─────────────────────▼───────────┐  │
 │  │              Docker Bridge Network                       │  │
-│  │              (xkms-test)                             │  │
+│  │              (xkms-test)                                 │  │
 │  └──────────────────────────────────────────────────────────┘  │
 │                                                                │
 │  ┌──────────────┐  ┌──────────────┐                            │
@@ -47,15 +47,14 @@ This infrastructure provides production-ready containerized testing environments
 
 ## Components
 
-### 1. SWTPM Service (`docker/swtpm/`)
+### 1. SWTPM Service (`test/docker/swtpm/`)
 
 **Purpose**: Software TPM 2.0 simulator for testing TPM operations
 
 **Specifications**:
-- Base: Alpine 3.22.1
+- Base: Alpine 3.24
 - Build: Multi-stage (builder + runtime)
-- Size: ~50MB (runtime)
-- Ports: 2321 (commands), 2322 (control)
+- Ports: 2321 (commands), 2322 (control) in the container; Docker picks a free host port for each
 - User: tpm:tpm (UID/GID 1000)
 - Volume: `/var/lib/swtpm/tpmstate`
 
@@ -69,15 +68,14 @@ This infrastructure provides production-ready containerized testing environments
 - Timeout: 3s
 - Retries: 5
 
-### 2. SoftHSM Service (`docker/softhsm/`)
+### 2. SoftHSM Service (`test/docker/softhsm/`)
 
 **Purpose**: Software PKCS#11 implementation for testing HSM operations
 
 **Specifications**:
-- Base: Alpine 3.22.1
+- Base: Alpine 3.24
 - Build: Multi-stage (builder + runtime)
-- Size: ~30MB (runtime)
-- Version: SoftHSM v2.6.1
+- Version: SoftHSM v2.7.0
 - User: softhsm:softhsm (UID/GID 1000)
 - Volume: `/tokens`
 
@@ -88,7 +86,7 @@ This infrastructure provides production-ready containerized testing environments
 - Log level: INFO
 
 **Health Check**:
-- Command: `test -f /usr/local/lib/softhsm/libsofthsm2.so`
+- Command: `softhsm2-util --show-slots`
 - Interval: 10s
 - Timeout: 3s
 - Retries: 3
@@ -98,7 +96,8 @@ This infrastructure provides production-ready containerized testing environments
 **Purpose**: Run integration tests against SWTPM and SoftHSM services
 
 **Specifications**:
-- Base: Custom Go environment
+- Base: the root `Dockerfile` (Go toolchain, SoftHSM library)
+- User: testuser (UID 1000)
 - Depends on: SWTPM (healthy), SoftHSM (healthy)
 - Volumes: Source code, tokens, TPM state
 - Environment: Full TPM and PKCS#11 configuration
@@ -130,8 +129,8 @@ test/docker/
 ├── docker-compose.test.yml     # Test-specific configuration
 ├── test-infrastructure.sh      # Infrastructure validation script
 ├── README.md                   # Full documentation
-├── QUICKSTART.md               # Quick start guide
-└── DOCKER-INFRASTRUCTURE.md    # This file
+├── quickstart.md               # Quick start guide
+└── docker-infrastructure.md    # This file
 ```
 
 ## Usage
@@ -154,11 +153,15 @@ make compose-dev
 # Stop services
 make compose-down
 
-# Clean everything
+# Remove containers, networks and volumes (images stay)
 make compose-clean
 ```
 
 ### Manual Docker Compose
+
+The make targets use the project name `go-xkms-local-root`. Plain
+`docker compose` takes the project name from the folder. Add
+`-p go-xkms-local-root` to reach a stack that make started.
 
 ```bash
 # Build specific service
@@ -175,8 +178,8 @@ docker compose logs -f softhsm
 # Check status
 docker compose ps
 
-# Run tests with test config
-docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --abort-on-container-exit
+# Run the integration tests
+docker compose run --rm integration-test
 
 # Stop and clean
 docker compose down -v
@@ -184,33 +187,9 @@ docker compose down -v
 
 ## Performance
 
-### Build Times (First Build)
-
-- SWTPM: ~3-5 minutes
-- SoftHSM: ~2-3 minutes
-- Integration test image: ~2-3 minutes
-- **Total**: ~7-11 minutes
-
-### Build Times (Cached)
-
-- SWTPM: ~10-20 seconds
-- SoftHSM: ~10-15 seconds
-- Integration test image: ~5-10 seconds
-- **Total**: ~25-45 seconds
-
-### Image Sizes
-
-- SWTPM runtime: ~50MB (vs ~200MB without multi-stage)
-- SoftHSM runtime: ~30MB (vs ~150MB without multi-stage)
-- Integration test: ~200MB
-- **Total**: ~280MB
-
-### Runtime Performance
-
-- SWTPM startup: ~1-2 seconds
-- SoftHSM startup: <1 second
-- Health checks: 5-10 seconds
-- Integration tests: depends on test suite
+- The first build compiles libtpms, SWTPM and SoftHSM from source. Later builds use the layer cache.
+- The SWTPM and SoftHSM images hold only the runtime stage. The integration test image holds the Go toolchain and the source.
+- Health checks run every 5 seconds for SWTPM and every 10 seconds for SoftHSM.
 
 ## Security
 
@@ -219,31 +198,27 @@ docker compose down -v
 All services run as non-root:
 - SWTPM: `tpm:tpm` (UID 1000)
 - SoftHSM: `softhsm:softhsm` (UID 1000)
+- Test and development containers: `testuser` (UID 1000)
 
 ### Minimal Attack Surface
 
 - Alpine Linux base (minimal)
 - Multi-stage builds (no build tools in runtime)
 - Only necessary runtime dependencies
-- No unnecessary tools or shells
 
 ### Network Isolation
 
 - Dedicated bridge network
 - No host network access
-- Only necessary ports exposed
-- Container-to-container communication only
+- Only the two SWTPM ports are published, on free host ports
 
 ## Testing
 
 ### Validation Script
 
-```bash
-# Run infrastructure tests
-./test/docker/test-infrastructure.sh
-```
-
-Tests include:
+`test/docker/test-infrastructure.sh` does not run through on this commit: it stops
+at its first test, and it looks for the Dockerfiles in `docker/`, not in
+`test/docker/`. Use the manual tests below. The script has tests for:
 - Docker installation
 - Image builds
 - Service startup
@@ -257,13 +232,16 @@ Tests include:
 
 ```bash
 # Test SWTPM connectivity
-nc -zv localhost 2321
+docker compose exec swtpm nc -zv localhost 2321
+
+# Show the host port that reaches port 2321 in the container
+docker compose port swtpm 2321
 
 # Test SoftHSM library
 docker compose exec softhsm ls -la /usr/local/lib/softhsm/
 
 # Test from integration container
-docker compose run --rm dev sh -c "nc -zv swtpm 2321"
+docker compose run --rm dev -c "timeout 3 bash -c '</dev/tcp/swtpm/2321' && echo ok"
 ```
 
 ## CI/CD Integration
@@ -276,18 +254,22 @@ All Docker operations available via Makefile:
 make compose-build              # Build all images
 make compose-build-swtpm        # Build SWTPM only
 make compose-build-softhsm      # Build SoftHSM only
-make compose-up                 # Start services
-make compose-down               # Stop services
+make compose-up                 # Start every service of docker-compose.yml
+make compose-down               # Stop services and remove volumes
 make compose-test               # Run unit tests
 make compose-integration        # Run integration tests
-make compose-test-integration   # Run with test config
+make compose-test-integration   # Start both compose files (see below)
 make compose-dev                # Development shell
 make compose-logs               # View all logs
 make compose-logs-swtpm         # View SWTPM logs
 make compose-logs-softhsm       # View SoftHSM logs
 make compose-ps                 # Show service status
-make compose-clean              # Clean all resources
+make compose-clean              # Remove containers, networks and volumes
 ```
+
+`make compose-test-integration` adds `docker-compose.test.yml`. Its
+`integration-test` service runs `make integration-test`, which needs Docker, and
+the test image has none. Use `make compose-integration` to run the tests.
 
 ### GitHub Actions Example
 
@@ -300,29 +282,21 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Build Docker images
         run: make compose-build
 
       - name: Run integration tests
-        run: make compose-test-integration
-
-      - name: Upload logs on failure
-        if: failure()
-        uses: actions/upload-artifact@v3
-        with:
-          name: docker-logs
-          path: |
-            /tmp/*.log
+        run: make compose-integration
 ```
 
 ## Troubleshooting
 
 ### Common Issues
 
-1. **Port conflicts**: Ports 2321/2322 already in use
-   - Solution: Change ports in `docker-compose.yml`
+1. **No answer on host port 2321**: Docker picks the host port
+   - Solution: Ask for it with `docker compose port swtpm 2321`
 
 2. **Build failures**: Network issues during git clone
    - Solution: Check internet connection, try `--no-cache`
@@ -341,8 +315,8 @@ docker system info
 docker system df
 
 # Inspect containers
-docker inspect go-xkms-swtpm
-docker inspect go-xkms-softhsm
+docker inspect "$(docker compose ps -q swtpm)"
+docker inspect "$(docker compose ps -q softhsm)"
 
 # View detailed logs
 docker compose logs --tail=100 swtpm
@@ -352,7 +326,7 @@ docker compose logs --tail=100 softhsm
 docker compose exec swtpm /bin/sh
 docker compose exec softhsm /bin/sh
 
-# Check volumes
+# Check volumes (the prefix is the project name; with make it is go-xkms-local-root)
 docker volume inspect go-xkms_swtpm-data
 docker volume inspect go-xkms_softhsm-tokens
 ```
@@ -365,7 +339,7 @@ docker volume inspect go-xkms_softhsm-tokens
 4. **Run as non-root**: Follow least privilege principle
 5. **Clean up regularly**: Remove unused volumes and images
 6. **Version control**: Pin specific commits/versions
-7. **Test infrastructure**: Run validation script regularly
+7. **Test infrastructure**: Run the manual tests above after a change
 
 ## Maintenance
 
@@ -374,16 +348,16 @@ docker volume inspect go-xkms_softhsm-tokens
 To update to newer versions:
 
 1. Edit `test/docker/swtpm/Dockerfile` - update commit hash
-2. Edit `test/docker/softhsm/Dockerfile` - update version tag
-3. Rebuild: `make compose-build --no-cache`
-4. Test: `./test/docker/test-infrastructure.sh`
+2. Edit `scripts/build-softhsm.sh` - update `SOFTHSM_VERSION` and `SOFTHSM_SHA256`
+3. Rebuild: `docker compose -p go-xkms-local-root build --no-cache`
+4. Test: `make compose-integration`
 5. Commit changes
 
 ### Monitoring
 
 ```bash
 # Monitor resource usage
-docker stats go-xkms-swtpm go-xkms-softhsm
+docker stats $(docker compose ps -q swtpm softhsm)
 
 # View service health
 watch -n 1 'docker compose ps'
@@ -396,14 +370,14 @@ docker compose logs -f --tail=100
 
 - [SWTPM Documentation](https://github.com/stefanberger/swtpm)
 - [libtpms Documentation](https://github.com/stefanberger/libtpms)
-- [SoftHSM Documentation](https://github.com/opendnssec/SoftHSMv2)
+- [SoftHSM Documentation](https://github.com/softhsm/SoftHSMv2)
 - [Docker Compose Documentation](https://docs.docker.com/compose/)
 - [Alpine Linux Documentation](https://alpinelinux.org/about/)
 
 ## Support
 
 For issues:
-1. Check `test/docker/QUICKSTART.md` for common problems
-2. Run `./test/docker/test-infrastructure.sh` for diagnostics
+1. Check `test/docker/quickstart.md` for common problems
+2. Check the service status: `make compose-ps`
 3. Review logs: `make compose-logs`
 4. Create GitHub issue with full logs and environment details

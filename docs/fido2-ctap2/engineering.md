@@ -1,6 +1,6 @@
 # FIDO2 / CTAP2 Client — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `fido2-ctap2` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `fido2-ctap2` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/fido2`
 
@@ -19,7 +19,7 @@ type Handler interface {
 
 type Logger interface { Printf(format string, v ...interface{}) }
 
-type PromptWriter interface { /* user-presence prompting */ }
+type PromptWriter interface { io.Writer } // declared only; the handler does not use it
 
 type FIDO2Handler struct{ /* implements Handler */ }
 
@@ -95,25 +95,26 @@ The virtual device's side, `uhid.ParseOutputEvent`
 `TestParseOutputEventWithReportID` and `TestParseOutputEventWithReportIDNonZero`
 (`pkg/fido2/uhid/serialize_test.go`) cover it.
 
-The unit tests write to a regular file, which takes any buffer. A kernel-level
-test through a `/dev/uhid` virtual device is slice 2 of the row and is not
-part of this change.
+The unit tests write to a regular file, which takes any buffer. No test writes
+through a kernel `/dev/uhid` device.
 
 Run: `go test ./pkg/fido2 -run 'TestLinuxHIDDevice_Write|TestLinuxHIDDevice_SendCommandPrefixesEveryPacket' -v`.
 
 ## `Config` (`config.go`)
 
+`DefaultConfig` holds the defaults; a nil `*Config` selects it.
+
 | Field | YAML key | Default / meaning |
 |---|---|---|
-| `Timeout` | `timeout` | overall operation timeout |
-| `UserPresenceTimeout` | `user-presence-timeout` | how long to wait for a touch |
-| `RetryCount` | `retry-count` | retries on transient HID errors |
-| `RetryDelay` | `retry-delay` | delay between retries |
-| `Debug` | `debug` | verbose protocol logging — **off in production** |
+| `Timeout` | `timeout` | `30s`; timeout of an operation, the wait for the touch included. A positive `Timeout` in the ceremony's own config replaces it for that ceremony |
+| `UserPresenceTimeout` | `user-presence-timeout` | `30s`; the handler does not read it, `Timeout` bounds the wait |
+| `RetryCount` | `retry-count` | `3`; attempts of `UnlockWithKey` and `DeriveHMACSecret` when the touch is missing or times out |
+| `RetryDelay` | `retry-delay` | `100ms`; delay between these attempts |
+| `Debug` | `debug` | `false`; the handler does not read it |
 | `DevicePath` | `device-path` | pin to a specific device; empty enumerates |
-| `RelyingPartyID` | `relying-party-id` | RP id recorded on credentials |
-| `RelyingPartyName` | `relying-party-name` | display name |
-| `RequireUserVerification` | `require-user-verification` | require PIN/biometric, not just presence |
+| `RelyingPartyID` | `relying-party-id` | `go-xkms`; RP id recorded on credentials |
+| `RelyingPartyName` | `relying-party-name` | `Go xKMS`; display name |
+| `RequireUserVerification` | `require-user-verification` | `false`; require the key's built-in verification, not just presence |
 | `AllowedVendors` | `allowed-vendors` | `[]uint16` USB vendor allowlist; empty = any |
 | `AllowedProducts` | `allowed-products` | `[]uint16` USB product allowlist; empty = any |
 
@@ -149,7 +150,7 @@ relying party.
   WebAuthn ceremony entry point (`ParseWebAuthnRegistrationOptions`,
   `RegisterWebAuthn`, `AuthenticateWebAuthn`, and the options parser behind
   `Assert`/`AssertWithOptionsAndOrigin`) runs `ValidateRPID`
-  (`rpid.go:37`; called at `webauthn_attestation.go:314,360`,
+  (`rpid.go:37`; called at `webauthn_attestation.go:329,402`,
   `webauthn_assertion.go:195,314`) before the authenticator is touched: the
   rpId must equal the origin's host or be a registrable-domain suffix of it
   (WebAuthn L2 §5.1.3 step 8, §5.1.4.1 step 7). A suffix that is itself a
@@ -157,9 +158,11 @@ relying party.
   or any suffix of an IP-literal host is refused (`rpid.go:63`). The origin is
   required and is never derived from the rpId: an empty origin fails with
   `ErrOriginRequired`.
-- **`WaitForDevice` respects context cancellation**; it does not spin.
-- **`Close()` releases the HID handle.** A leaked handle blocks the next open on
-  some platforms.
+- **`WaitForDevice` respects context cancellation**; it enumerates every 500 ms
+  and does not spin.
+- **Every ceremony closes the HID handle it opened**, on success and on failure.
+  A leaked handle blocks the next open on some platforms. `Close()` has nothing
+  left to release and returns nil.
 - **Concurrency.** A `FIDO2Handler` drives one device at a time; the CTAPHID
   channel is not multiplexed. Do not share a handler across concurrent
   ceremonies.
@@ -185,7 +188,7 @@ exchange:
 
 `DeriveHMACSecret` returns the 32-byte output as `HMACSecret`, and the second
 32 bytes as `HMACSecret2` when `Salt2` was set. `UnlockWithKey`
-(`fido2.go:222`) uses only `HMACSecret`: it runs it through
+(`fido2.go:231`) uses only `HMACSecret`: it runs it through
 `GenerateDerivedKey` (`hmac_secret.go:382`), two domain-separated SHA-256
 digests concatenated into a 64-byte key, and clears the raw output.
 
@@ -201,27 +204,27 @@ Typed errors throughout. The categories a caller must distinguish:
 
 | Category | Meaning | Caller's move |
 |---|---|---|
-| no device found | nothing enumerated, or the allowlist excluded everything | prompt to insert; check udev permissions |
-| user-presence timeout | nobody touched the key | retry with a prompt |
-| PIN required | `RequireUserVerification`, or the key demands it | collect the PIN |
-| PIN invalid / retries remaining | wrong PIN | surface the remaining count — the key locks out |
-| credential not found | wrong RP id, or the credential is not on this key | do not retry blindly |
+| no device found (`ErrNoDeviceFound`) | nothing enumerated, or the allowlist excluded everything | prompt to insert; check udev permissions |
+| user-presence timeout (`ErrOperationTimeout`) | nobody touched the key | retry with a prompt |
+| PIN required (`ErrPINRequired`) | the key has a PIN and the request carried none | collect the PIN and pass it in the ceremony config |
+| invalid option (`ErrInvalidOption`) | built-in verification was asked of a key that has none | pass a PIN instead |
+| PIN invalid (`*PINAttemptsError`, which wraps `ErrInvalidPIN`) | wrong PIN | surface its `Retries` — the key blocks the PIN (`ErrPINBlocked`) when none is left |
+| credential not found (`ErrCredentialNotFound`) | wrong RP id, or the credential is not on this key | do not retry blindly |
 | `ErrOriginRequired` / `ErrInvalidOrigin` / `ErrRPIDOriginMismatch` | no origin, a malformed one, or a server rpId the origin does not cover | supply the real origin; a mismatch is a hostile or misconfigured relying party — do not retry |
-| CTAP protocol error | transport or firmware level | `RetryCount`/`RetryDelay` cover transients |
+| CTAP protocol error | transport or firmware level | not retried by the handler |
 
 **Fail closed:** an absent device, a timed-out touch, a failed PIN or a missing
 credential all return an error. Nothing degrades to a software key.
 
 ## Configuration
 
-Injected as `*Config` at handler construction; the same fields appear in
-`xkmsctl fido2` flags (`--rp-id`, `--rp-name`, `--timeout`, `--device`,
-`--user-verification`). Precedence: flag → config file → struct default.
+Injected as `*Config` at handler construction. `xkmsctl fido2` starts from
+`DefaultConfig` and sets fields from its flags (`--rp-id`, `--rp-name`,
+`--timeout`, `--device`, `--user-verification`). No go-xkms binary reads this
+struct from a configuration file; the YAML keys are for a host that does.
 
-**BREAKING (2026-09-22):** `--legacy-hmac-derivation` on
-`xkmsctl fido2 authenticate`, the `DerivationModeLegacyInsecure` mode it
-selected, and the pre-fix `hmac-secret` derivation itself have been deleted
-outright. `DerivationModeCTAP2` (CTAP 2.1 §12.5) is the only mode.
+`DerivationModeCTAP2` (CTAP 2.1 §12.5) is the only `hmac-secret` derivation
+mode.
 
 ## Persistence
 
@@ -238,15 +241,16 @@ go-qrdb's user store, xkey stores them locally.
   `coverage_boost_test.go`.
 - **Mock device** — `mock_test.go` supplies a `HIDDeviceEnumerator`, so the
   whole ceremony path runs with no hardware.
-- **Integration** — `test/integration/fido2` (real devices),
+- **Integration** — `test/integration/fido2` (an in-process virtual
+  authenticator; a real key with the build tag `yubikey_hardware`),
   `test/integration/webauthn-browser`, `test/integration/logins`.
 - **Fault injection** — `device_edge_cases_test.go` covers short reads, framing
   errors and disconnects mid-ceremony.
 
 ## Observability
 
-`Logger` is a minimal `Printf` interface so a caller can route CTAP traffic
-wherever it already logs. `Debug` adds full protocol detail and must stay off
-outside development. `PromptWriter` is how the user-presence prompt reaches a
-human — a CLI writes to the terminal, a GUI raises a dialog; without one, a
-ceremony that is waiting for a touch looks like a hang.
+`Logger` is a minimal `Printf` interface. The handler writes the touch prompt
+("Please touch your security key...") and its retries to it, not the CTAP
+traffic. `NewHandler` discards them; `NewHandlerWithLogger` sends them to the
+caller. Without a prompt of its own or a logger, a ceremony that is waiting for
+a touch looks like a hang.

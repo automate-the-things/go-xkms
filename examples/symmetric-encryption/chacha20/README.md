@@ -84,10 +84,10 @@ attrs := &types.KeyAttributes{
 }
 
 // Generate key (always 256 bits, no AESAttributes needed)
-key, err := symBackend.GenerateSymmetricKey(attrs)
+key, err := symBackend.GenerateSymmetricKey(ctx, attrs)
 
 // Create encrypter and encrypt
-encrypter, _ := symBackend.SymmetricEncrypter(attrs)
+encrypter, _ := symBackend.SymmetricEncrypter(ctx, attrs)
 encrypted, _ := encrypter.Encrypt(plaintext, &types.EncryptOptions{})
 
 // Decrypt
@@ -159,8 +159,8 @@ Keys should be rotated:
 
 The backend includes AEAD safety tracking:
 - Nonce uniqueness checking (prevents catastrophic nonce reuse)
-- Bytes encrypted tracking (enforces NIST limits)
-- Automatic warning when rotation is needed
+- Bytes encrypted tracking (350 GB per key by default)
+- Encryption is refused when the limit would be exceeded; the error asks for key rotation
 
 ```go
 // Custom AEAD options
@@ -171,7 +171,7 @@ aeadOpts := &types.AEADOptions{
 }
 
 attrs.AEADOptions = aeadOpts
-key, _ := symBackend.GenerateSymmetricKey(attrs)
+key, _ := symBackend.GenerateSymmetricKey(ctx, attrs)
 ```
 
 ## Comparison: ChaCha20 vs AES-GCM
@@ -205,9 +205,9 @@ go test -run TestChaCha20 ./pkg/keyprovider/symmetric/
 ## References
 
 - [ChaCha20-Poly1305 IETF RFC 8439](https://tools.ietf.org/html/rfc8439)
-- [XChaCha20-Poly1305 IETF Draft](https://tools.ietf.org/html/draft-ietf-xvapor-xchacha-poly1305)
+- [XChaCha20-Poly1305 IETF Draft](https://datatracker.ietf.org/doc/html/draft-irtf-cfrg-xchacha)
 - [WireGuard Protocol Using ChaCha20](https://www.wireguard.com/)
-- [Go crypto/chacha20poly1305 Package](https://golang.org/x/crypto/chacha20poly1305)
+- [Go x/crypto/chacha20poly1305 Package](https://pkg.go.dev/golang.org/x/crypto/chacha20poly1305)
 
 ## Performance Tips
 
@@ -233,13 +233,14 @@ attrs.AEADOptions = &types.AEADOptions{
 
 ```go
 // Generate with password protection
-attrs.Password = backend.StaticPassword("my-secret-password")
-key, _ := symBackend.GenerateSymmetricKey(attrs)
+password, _ := types.NewPasswordFromString("my-secret-password")
+attrs.Password = password
+key, _ := symBackend.GenerateSymmetricKey(ctx, attrs)
 
 // Retrieve password-protected key
 attrs2 := *attrs  // Copy attributes
-attrs2.Password = backend.StaticPassword("my-secret-password")
-key2, _ := symBackend.GetSymmetricKey(&attrs2)
+attrs2.Password, _ = types.NewPasswordFromString("my-secret-password")
+key2, _ := symBackend.GetSymmetricKey(ctx, &attrs2)
 ```
 
 ## License
