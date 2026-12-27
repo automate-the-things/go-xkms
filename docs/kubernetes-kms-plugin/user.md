@@ -45,7 +45,7 @@ timeout: "10s"                          # one call to go-xkms; empty is 10s
 xkms-kubernetes-kms -config /etc/xkms-kms/config.yaml
 ```
 
-The socket is created with mode 0600. A stale socket left by a stopped plugin is removed; a socket another process still serves is refused. The plugin stops on SIGTERM or SIGINT.
+The socket is created with mode 0600. A stale socket left by a stopped plugin is removed; a socket another process still serves is refused. A socket counts as stale only when the connection to it is refused: on any other failure, such as a missing permission, the plugin does not start and leaves the file. Starts on one directory take turns under a lock of that directory, so the plugin needs read and write access to it. The plugin stops on SIGTERM or SIGINT.
 
 The plugin reaches only its own tenant's keys: a key of another tenant answers as if it did not exist.
 
