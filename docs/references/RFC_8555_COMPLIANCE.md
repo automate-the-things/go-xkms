@@ -1,6 +1,6 @@
 # RFC 8555 compliance map
 
-> **Status: REFERENCE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: REFERENCE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Where each RFC 8555 section ([rfc-8555.txt](rfc-8555.txt)) is implemented and
 which conformance test exercises it. This is a map, not a certificate: it
@@ -11,7 +11,7 @@ every commit. The wire contract itself is
 | Section | Topic | Implementation | Conformance test |
 |---|---|---|---|
 | 6.2 | Request authentication (JWS, `jwk` xor `kid`) | `parseSignedRequest` and `parseJWS` (`pkg/acme/server/handlers/service.go:1397`, `:1554`); both `kid` and `jwk` rejected (`ErrKIDAndJWKNotAllowed`, `service.go:66`) | `test/integration/rfc8555/rfc8555_6_2_test.go` |
-| 6.4 | Request URL integrity | `requestURL` (`service.go:1384`); mismatch rejected with `ErrJWSURLMismatch` (`service.go:93`) | `rfc8555_6_4_test.go` |
+| 6.4 | Request URL integrity | `requestURL` (`service.go:1384`); mismatch rejected with a `malformed` problem (`service.go:1499`, `:1589`) | `rfc8555_6_4_test.go` |
 | 6.5 | Replay protection (nonces) | `mintNonce` / `redeemNonce` (`service.go:1113`, `:1121`); `signedRequestProblem` answers `badNonce` from every signed endpoint (`service.go:1353`); `pkg/acme/server/handlers/new_nonce.go` | `rfc8555_6_5_test.go`, `rfc8555_7_2_test.go`, `TestSignedEndpoints_UsedNonceIsBadNonce` |
 | 6.7 | Errors (problem documents) | error-type → ACME problem-type table `acmeTypeMap` (`pkg/acme/errors/acme.go:48`); `signedRequestProblem` (`service.go`) for a request that could not be authenticated, `storeReadProblem` (`errors.go`) for a failed read | `rfc8555_6_7_test.go`, `protocol_answers_test.go` |
 | 7.1 | Directory and resources | `pkg/acme/server/handlers/directory.go`; `indexLink` (`service.go`) sets the `index` link | `rfc8555_7_1_test.go`, `protocol_answers_test.go` |
@@ -23,10 +23,10 @@ every commit. The wire contract itself is
 | 8.1 | Key authorizations | `KeyAuthorization`, `JWKThumbprint` (`service.go`) | `rfc8555_8_1_test.go` |
 
 Handler files are in `pkg/acme/server/handlers/`; conformance tests are in
-`test/integration/rfc8555/` and run with
-`make test-pkg PKG=test/integration/rfc8555`.
+`test/integration/rfc8555/` and run under `make integration-test-rfc8555` or
+with `make test-pkg PKG=test/integration/rfc8555`.
 
-Several `rfc8555_*` tests exercise entities and helpers (`pkg/acme/entities`,
+The `rfc8555_*` tests exercise entities and helpers (`pkg/acme/entities`,
 the handler helpers) rather than a running server. Full request/response
 flows are covered by the handler unit tests beside each file above.
 
