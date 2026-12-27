@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -349,5 +350,85 @@ func TestIssue_ReclaimsEveryPosition(t *testing.T) {
 	}
 	if slices.Contains(store.removed, 0) {
 		t.Fatalf("removals in each sixteenth of the listing = %v, want some in every one", store.removed)
+	}
+}
+
+// The time a write may take on top does not wrap the longest lifetime into
+// an expiry in the past.
+func TestIssue_LongestLifetimeDoesNotWrap(t *testing.T) {
+	ctx := context.Background()
+	const lifetime = time.Duration(math.MaxInt64)
+	issuer, store, clk := slowStoreIssuer(t, lifetime)
+	store.afterPut = func() { clk.Advance(time.Second) }
+	nonce := mustIssue(t, issuer)
+	if whole := clk.Now().Add(lifetime); nonce.ExpiresAt.Before(whole) || nonce.ExpiresAt.After(whole.Add(lifetime/allowanceShare)) {
+		t.Fatalf("a nonce returned at %v expires at %v, want the whole lifetime and at most a tenth more", clk.Now(), nonce.ExpiresAt)
+	}
+	if removed, err := issuer.Sweep(ctx, "tenant-a"); err != nil || removed != 0 {
+		t.Fatalf("Sweep = (%d, %v), want (0, nil)", removed, err)
+	}
+	if _, err := issuer.Use(ctx, "tenant-a", Binding{Caller: "node-1"}, nonce.Value); err != nil {
+		t.Fatalf("Use: %v", err)
+	}
+}
+
+// A record that a pass read just before its expiry, and that expired while
+// the pass was at work on the others, is removed too.
+func TestSweep_RemovesARecordThatExpiresDuringThePass(t *testing.T) {
+	const left = time.Second
+	// Listed in this order: the record about to expire, one that lives on,
+	// and two that are not a nonce with an expiry.
+	seed := func(t *testing.T, store *faultyStore, now time.Time) {
+		t.Helper()
+		for n, rec := range []any{
+			record{Binding: Binding{Caller: "node-1"}, IssuedAt: now, ExpiresAt: now.Add(left)},
+			record{Binding: Binding{Caller: "node-1"}, IssuedAt: now, ExpiresAt: now.Add(time.Hour)},
+			record{Binding: Binding{Caller: "node-1"}, IssuedAt: now},
+			"not a record",
+		} {
+			data, err := json.Marshal(rec)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			key := nonceKey("tenant-a", bytes.Repeat([]byte{byte(n)}, NonceSize))
+			if _, err := store.PutIfAbsent(context.Background(), key, data); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// slow is how long the second read of the first pass takes.
+		slow          time.Duration
+		cancel        bool
+		removed, stay int
+		want          error
+	}{
+		{"it expires as the pass ends", left, false, 1, 3, nil},
+		{"it is still valid as the pass ends", left - time.Nanosecond, false, 0, 4, nil},
+		{"the context is cancelled meanwhile", left, true, 0, 4, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issuer, store, clk := slowStoreIssuer(t, DefaultLifetime)
+			seed(t, store, clk.Now())
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			reads := 0
+			store.duringGet = func() {
+				reads++
+				if reads == 2 {
+					clk.Advance(tc.slow)
+				}
+				if reads == 4 && tc.cancel {
+					cancel()
+				}
+			}
+			if removed, err := issuer.Sweep(ctx, "tenant-a"); !errors.Is(err, tc.want) || removed != tc.removed {
+				t.Fatalf("Sweep = (%d, %v), want (%d, %v)", removed, err, tc.removed, tc.want)
+			}
+			if n := store.len(); n != tc.stay {
+				t.Fatalf("%d records remain, want %d", n, tc.stay)
+			}
+		})
 	}
 }

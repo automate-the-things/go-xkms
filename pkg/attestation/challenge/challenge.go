@@ -217,7 +217,9 @@ func (i *Issuer) put(ctx context.Context, key string, binding Binding) (*record,
 	var allowance time.Duration
 	for range storeAttempts {
 		issued := i.now().UTC()
-		rec := record{Binding: binding, IssuedAt: issued, ExpiresAt: issued.Add(i.lifetime + allowance)}
+		// Added one after the other: the sum of the two durations can wrap.
+		expires := issued.Add(i.lifetime).Add(allowance)
+		rec := record{Binding: binding, IssuedAt: issued, ExpiresAt: expires}
 		data, err := json.Marshal(rec)
 		if err != nil {
 			return nil, err
@@ -346,43 +348,61 @@ func (i *Issuer) lostUse(ctx context.Context, key string) error {
 // used or never presented, and returns how many it removed. Issue
 // reclaims a few on each call; Sweep reclaims them all, for a periodic
 // task: it returns without an error only after a pass over the records that
-// found none expired. A cancelled context stops it with the context's
-// error. A removed nonce is still refused: Use reports it unknown.
+// found none expired and left none that expired before the pass ended. A
+// cancelled context stops it with the context's error. A removed nonce is
+// still refused: Use reports it unknown.
 func (i *Issuer) Sweep(ctx context.Context, tenant string) (int, error) {
 	if err := validateTenant(tenant); err != nil {
 		return 0, err
 	}
 	removed := 0
 	for {
-		expired, gone, err := i.sweepAll(ctx, tenant)
-		removed += gone
-		if err != nil || expired == 0 {
+		pass, err := i.sweepAll(ctx, tenant)
+		removed += pass.removed
+		if err != nil {
 			return removed, err
+		}
+		if pass.expired == 0 && (pass.next.IsZero() || i.now().Before(pass.next)) {
+			return removed, nil
 		}
 	}
 }
 
+// sweepPass is what one pass over a tenant's records did.
+type sweepPass struct {
+	// expired is how many records the pass found expired, and removed how
+	// many of them it removed; the others were removed or changed by another
+	// node.
+	expired, removed int
+	// next is the earliest expiry of the records the pass left in place;
+	// zero when it left none that expires.
+	next time.Time
+}
+
 // sweepAll makes one pass over the tenant's records and removes the expired
-// ones. It returns how many it found expired and how many of them it removed;
-// the others were removed or changed by another node.
-func (i *Issuer) sweepAll(ctx context.Context, tenant string) (expired, removed int, err error) {
+// ones.
+func (i *Issuer) sweepAll(ctx context.Context, tenant string) (sweepPass, error) {
+	var pass sweepPass
 	keys, err := i.list(ctx, tenant)
 	if err != nil {
-		return 0, 0, err
+		return pass, err
 	}
 	for _, key := range keys {
-		found, gone, err := i.reclaim(ctx, key)
+		rec, err := i.reclaim(ctx, key)
 		if err != nil {
-			return expired, removed, err
+			return pass, err
 		}
-		if found {
-			expired++
+		if rec.expired {
+			pass.expired++
 		}
-		if gone {
-			removed++
+		if rec.removed {
+			pass.removed++
+		}
+		if !rec.expires.IsZero() && (pass.next.IsZero() || rec.expires.Before(pass.next)) {
+			pass.next = rec.expires
 		}
 	}
-	return expired, removed, nil
+	return pass, nil
 }
 
 // sweepSome examines sweepPerIssue of the tenant's records, from a random
@@ -399,7 +419,7 @@ func (i *Issuer) sweepSome(ctx context.Context, tenant string) {
 		return
 	}
 	for n := range min(sweepPerIssue, len(keys)) {
-		if _, _, err := i.reclaim(ctx, keys[(int(start.Int64())+n)%len(keys)]); err != nil {
+		if _, err := i.reclaim(ctx, keys[(int(start.Int64())+n)%len(keys)]); err != nil {
 			return
 		}
 	}
@@ -417,38 +437,53 @@ func (i *Issuer) list(ctx context.Context, tenant string) ([]string, error) {
 	return keys, nil
 }
 
-// reclaim removes the record under key when it has expired, and reports
-// whether it found it expired and whether it removed it. A record is removed
-// only while it still holds the value it was read with; one that changed in
-// between, as by a use, is read and judged again. A record that is not a
-// nonce with an expiry is left alone.
-func (i *Issuer) reclaim(ctx context.Context, key string) (expired, removed bool, err error) {
+// reclaimed is what reclaim did with one record.
+type reclaimed struct {
+	// expired is true when the record was found expired, removed when it was
+	// removed here.
+	expired, removed bool
+	// expires is when a nonce that was left in place expires; zero when none
+	// was.
+	expires time.Time
+}
+
+// reclaim removes the record under key when it has expired, and reports what
+// it found and did. A record is removed only while it still holds the value
+// it was read with; one that changed in between, as by a use, is read and
+// judged again. A record that is not a nonce with an expiry is left alone.
+func (i *Issuer) reclaim(ctx context.Context, key string) (reclaimed, error) {
+	var out reclaimed
 	var refused []byte
 	for {
 		if err := ctx.Err(); err != nil {
-			return expired, false, fmt.Errorf("attestation challenge: remove expired nonce: %w", err)
+			return out, fmt.Errorf("attestation challenge: remove expired nonce: %w", err)
 		}
 		data, found, err := i.store.Get(ctx, key)
 		if err != nil {
-			return expired, false, fmt.Errorf("attestation challenge: read nonce: %w", err)
+			return out, fmt.Errorf("attestation challenge: read nonce: %w", err)
 		}
 		if !found {
-			return expired, false, nil
+			return out, nil
 		}
 		var rec record
-		if json.Unmarshal(data, &rec) != nil || rec.ExpiresAt.IsZero() || i.now().Before(rec.ExpiresAt) {
-			return expired, false, nil
+		if json.Unmarshal(data, &rec) != nil || rec.ExpiresAt.IsZero() {
+			return out, nil
 		}
-		expired = true
+		if i.now().Before(rec.ExpiresAt) {
+			out.expires = rec.ExpiresAt
+			return out, nil
+		}
+		out.expired = true
 		if refused != nil && bytes.Equal(data, refused) {
-			return expired, false, errors.New("attestation challenge: remove expired nonce: the store refused to remove an unchanged record")
+			return out, errors.New("attestation challenge: remove expired nonce: the store refused to remove an unchanged record")
 		}
 		deleted, err := i.store.CompareAndDelete(ctx, key, data)
 		if err != nil {
-			return expired, false, fmt.Errorf("attestation challenge: remove expired nonce: %w", err)
+			return out, fmt.Errorf("attestation challenge: remove expired nonce: %w", err)
 		}
 		if deleted {
-			return expired, true, nil
+			out.removed = true
+			return out, nil
 		}
 		refused = data
 	}
