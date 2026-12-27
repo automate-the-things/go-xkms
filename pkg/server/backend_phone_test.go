@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
@@ -152,6 +153,9 @@ func newTestServerForPhoneWithCredentials(t *testing.T, phoneCfg *config.PhoneCo
 }
 
 func TestRegisterPhoneBackend_Success(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	phoneCfg := newTestPhoneConfig(t)
 	srv := newTestServerForPhone(t, phoneCfg)
 
@@ -176,6 +180,9 @@ func TestRegisterPhoneBackend_Success(t *testing.T) {
 // verification (docs/SPEC.md row device-registry): the phone is accepted
 // only while its device-registry record is active and bound to its key.
 func TestRegisterPhoneBackend_RegistryRefusesDevice(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	const otherKey = "99887766554433229988776655443322998877665544332299887766554433bb"
 	cases := []struct {
 		name  string
@@ -244,6 +251,9 @@ func TestRegisterPhoneBackend_RegistryRefusesDevice(t *testing.T) {
 // authenticated to phone B. Verification binds the authenticated peer key,
 // not the configuration, so phone B is refused.
 func TestRegisterPhoneBackend_RefusesOtherPeer(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	srv := newTestServerForPhone(t, newTestPhoneConfig(t))
 	phoneB, err := hex.DecodeString("99887766554433229988776655443322998877665544332299887766554433bb")
 	require.NoError(t, err)
@@ -259,6 +269,9 @@ func TestRegisterPhoneBackend_RefusesOtherPeer(t *testing.T) {
 // A replacement refused by the registry must leave the accepted phone's
 // backend registered and open: a rejected peer cannot disable it.
 func TestRegisterPhoneBackend_RefusedReplacementKeepsActive(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	srv := newTestServerForPhone(t, newTestPhoneConfig(t))
 	var sent int
 	valid := &mockPhoneSender{sendFunc: func(_ context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
@@ -292,6 +305,9 @@ func TestRegisterPhoneBackend_RefusedReplacementKeepsActive(t *testing.T) {
 // registry after the phone registered refuses the next operation on the
 // retained backend before any request reaches the phone.
 func TestRegisterPhoneBackend_RevokeAfterRegister(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	phoneCfg := newTestPhoneConfig(t)
 	srv := newTestServerForPhone(t, phoneCfg)
 	var sent int
@@ -318,6 +334,9 @@ func TestRegisterPhoneBackend_RevokeAfterRegister(t *testing.T) {
 // database through s.daoFactory and reads records another registry (as
 // another process would) wrote to the same datastore.
 func TestRegisterPhoneBackend_DatastoreRegistry(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	ctx := context.Background()
 	newServer := func(t *testing.T) (*Server, *config.PhoneConfig, *devicereg.Registry) {
 		t.Helper()
@@ -388,6 +407,9 @@ func TestRegisterPhoneBackend_DatastoreRegistry(t *testing.T) {
 }
 
 func TestRegisterPhoneBackend_NilSender(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	phoneCfg := newTestPhoneConfig(t)
 	srv := newTestServerForPhone(t, phoneCfg)
 
@@ -403,6 +425,9 @@ func TestRegisterPhoneBackend_NilSender(t *testing.T) {
 }
 
 func TestRegisterPhoneBackend_ReplaceExisting(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	phoneCfg := newTestPhoneConfig(t)
 	srv := newTestServerForPhone(t, phoneCfg)
 
@@ -455,6 +480,9 @@ func TestRegisterPhoneBackend_NilConfig(t *testing.T) {
 }
 
 func TestRegisterPhoneBackend_DefaultTimeout(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	// Create a phone config with zero RequestTimeout to verify default is applied.
 	phoneCfg := newTestPhoneConfig(t)
 	phoneCfg.RequestTimeout = 0
@@ -477,6 +505,9 @@ func TestRegisterPhoneBackend_DefaultTimeout(t *testing.T) {
 }
 
 func TestRegisterPhoneBackend_ConcurrentAccess(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	phoneCfg := newTestPhoneConfig(t)
 	srv := newTestServerForPhone(t, phoneCfg)
 
@@ -514,6 +545,9 @@ func TestRegisterPhoneBackend_ConcurrentAccess(t *testing.T) {
 }
 
 func TestUnregisterPhoneBackend_Success(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	phoneCfg := newTestPhoneConfig(t)
 	srv := newTestServerForPhone(t, phoneCfg)
 
@@ -540,6 +574,9 @@ func TestUnregisterPhoneBackend_Success(t *testing.T) {
 }
 
 func TestUnregisterPhoneBackend_NotRegistered(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	phoneCfg := newTestPhoneConfig(t)
 	srv := newTestServerForPhone(t, phoneCfg)
 
@@ -554,6 +591,9 @@ func TestUnregisterPhoneBackend_NotRegistered(t *testing.T) {
 }
 
 func TestUnregisterPhoneBackend_ClosesBackend(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	phoneCfg := newTestPhoneConfig(t)
 	srv := newTestServerForPhone(t, phoneCfg)
 
@@ -607,6 +647,9 @@ func TestInitPhoneBackend_NilConfig(t *testing.T) {
 }
 
 func TestInitPhoneBackend_Enabled(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	phoneCfg := newTestPhoneConfig(t)
 	srv := newTestServerForPhone(t, phoneCfg)
 
@@ -658,6 +701,9 @@ func newManualCredentialService(t *testing.T) *credentialspkg.Service {
 // service comes up, for every secret-bearing config field -- and the
 // resolved plaintext, not the reference text, reaches the phone backend.
 func TestRegisterPhoneBackend_ResolvableCredentialReference(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	svc := newManualCredentialService(t)
 	const credName = "phone-noise-key"
 	const noiseKeyHex = "aabbccdd00112233aabbccdd00112233aabbccdd00112233aabbccdd00112233"
@@ -694,6 +740,9 @@ func TestRegisterPhoneBackend_ResolvableCredentialReference(t *testing.T) {
 // -- rather than silently registering a backend keyed by the reference text
 // once a phone eventually connects.
 func TestResolveConfigSecrets_UnresolvableCredentialReference(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	svc := newManualCredentialService(t)
 
 	phoneCfg := newTestPhoneConfig(t)
@@ -730,6 +779,9 @@ func TestResolveConfigSecrets_UnresolvableCredentialReference(t *testing.T) {
 // silently using the reference text as the Noise key — the exact go-xkms#610
 // regression this fix closes.
 func TestRegisterPhoneBackend_UnresolvedReferenceWithoutCredentialService(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	phoneCfg := newTestPhoneConfig(t)
 	phoneCfg.NoiseStaticKey = &types.SecretValue{Raw: "credential://phone-noise-key"}
 
