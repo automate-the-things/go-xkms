@@ -82,8 +82,13 @@ in:
 
 ```
 xkmsctl --server https://kms.example.com:8443 user invite redeem <invite-link>
-xkmsctl --server https://kms.example.com:8443 user login alice@example.com
+xkmsctl --server https://kms.example.com:8443 user login alice@example.com --tenant <tenant-id>
 ```
+
+`--tenant` names the tenant the account belongs to. Leave it out only when the
+account is in the system tenant, or when `tenant_hosts` maps the server's host
+name to the account's tenant. A login without it goes to the system tenant on a
+host that is not mapped.
 
 `xkmsctl fido2 register` and `xkmsctl fido2 authenticate` do not sign you in.
 They work on the key alone and never contact the server; see

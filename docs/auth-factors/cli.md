@@ -16,7 +16,9 @@ the CLI's `--server` / `--transport` flags (`cmd/xkmsctl/cluster.go:233`): the
 default unix socket when there is no `--server`, then `unix:///path`,
 `grpc://host:port`, or `grpcs://host:port`. The unix socket and `grpcs://`
 speak TLS with the CLI's `--tls-cert/--tls-key/--tls-ca`; the unix socket
-refuses anonymous callers. `grpc://` is plaintext.
+refuses anonymous callers. `grpc://` is plaintext when none of those three flags
+is given, and `--token` is then refused; with any of them it speaks TLS
+(`cmd/xkmsctl/cluster.go:301`).
 
 | Verb | Arguments and flags | Source |
 |---|---|---|
