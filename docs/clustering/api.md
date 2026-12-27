@@ -1,6 +1,6 @@
 # Clustering — API
 
-> **Status: NORMATIVE** · Feature: `clustering` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `clustering` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Clustering shows up on xkms's own API surface (REST, gRPC, QUIC, MCP — the
 transports documented in
@@ -11,7 +11,7 @@ xkms carries no cluster status, membership or membership-mutation endpoint of
 its own on any transport. Those belong to go-qrdb's control plane: its
 `AdminService`, which the embedded node itself serves on its TLS Unix socket
 behind its authentication chain (go-qrdb `pkg/server/server.go`, enabled by
-`pkg/server/qrdb_node.go:85-89`), and the node's admin-plane `GET /peers`. `xkmsctl cluster` and `rebalance` (cli.md)
+`pkg/server/qrdb_node.go:85-108`), and the node's admin-plane `GET /peers`. `xkmsctl cluster` and `rebalance` (cli.md)
 speak that control plane directly. The former `GET /api/v1/cluster/status` and
 `GET /api/v1/cluster/members` REST routes re-hosted it and were removed.
 
@@ -27,11 +27,19 @@ hooks.Register(acmesdk.NewACMEClusterNodeURISANHook(trustDomain, members))
 
 `members` maps replica ID to Raft `host:port` and must cover every joiner.
 The hook stamps `spiffe://<trustDomain>/node/<host:port>` onto a TCG-CSR-IDEVID
-order whose only validated challenge is `enroll-01` and whose
-`permanent-identifier` is a member address. It adds nothing to any other order
+order whose only validated challenge is `enroll-01` and whose one identifier is
+a `permanent-identifier` that is a member address. It adds nothing to any other
+order, nor to an order with more than one identifier or authorization
 (`sdk/go/acme/acme_server.go`, `pkg/acme/server/handlers/hooks_urisan.go`).
-It replaces `NewACMEPermanentIdentifierURISANHook`, which stamped any
-identifier.
+The hook appends the URI to `OrderPreSignHookContext.URIs` and returns no
+extension. A hook of your own that adds a URI name does the same: the CA
+encodes the certificate's one `subjectAltName` extension. Finalization fails,
+and nothing is signed, when a granted URI is nil, not absolute or not an
+IA5String, or when any hook returns a `subjectAltName` extension beside a
+granted URI.
+
+`NewACMEClusterNodeURISANHook` replaces
+`NewACMEPermanentIdentifierURISANHook`, which stamped any identifier.
 
 ## `/auth/me` capability flag
 
@@ -47,7 +55,7 @@ Applies to every clustered *write* endpoint (`POST /api/v1/keys`, `POST
 
 | Transport | Mechanism |
 |---|---|
-| REST | HTTP `421 Misdirected Request`. Headers `X-XKMS-Shard-ID`, `X-XKMS-Leader-ID`, `X-XKMS-Leader-Address`, `X-XKMS-Leader-API-Address` (each omitted, never emitted empty, when unresolved). JSON body: `{"error": "...", "shard_id": N, "leader_id": N, "leader_address": "...", "leader_api_address": "..."}` (`NotLeaderResponse`, `pkg/api/rest/errors.go`). |
+| REST | HTTP `421 Misdirected Request`. Headers `X-XKMS-Shard-ID`, `X-XKMS-Leader-ID`, `X-XKMS-Leader-Address`, `X-XKMS-Leader-API-Address` (`X-XKMS-Shard-ID` is always sent; each leader header is omitted, never emitted empty, when unresolved). JSON body: `{"error": "...", "shard_id": N, "leader_id": N, "leader_address": "...", "leader_api_address": "..."}` (`NotLeaderResponse`, `pkg/api/rest/errors.go`); the two addresses are omitted when unknown. Only the attestation appraisal routes resolve the leader API address (`redirectToLeader`, `pkg/api/rest/handlers_attestation_appraisal.go`); every other route answers without it. |
 | gRPC | `codes.FailedPrecondition` status, with an `ErrorInfo` detail: `Reason: "NOT_LEADER"`, `Domain: "xkms.cluster"`, `Metadata: {shard_id, leader_id, leader_address, leader_api_address?}` (`pkg/api/grpc/errors.go:notLeaderStatus`). |
 | QUIC | Same `421` mapping as REST — QUIC is HTTP/3 served on the unified REST listener, not a separate server package. |
 | MCP | No dedicated translation — verified absent: `pkg/api/mcp` calls neither `AsNotLeader` nor constructs an `ErrNotLeader`-aware response. A write against a follower reaches the same servicer-level `xkms.ErrNotLeader`, but MCP surfaces it through its generic error path (the error's plain text), without the structured shard/leader metadata REST and gRPC attach. |
@@ -57,10 +65,15 @@ API endpoint. `leader_api_address` is the address to dial to reach the
 leader over the **same** API protocol the failed request used, resolved via
 `XKMSService.ClusterLeaderEndpoint(ctx, protocol)`
 (`pkg/xkms/servicer_cluster.go`); it is empty (and omitted) when the leader
-has advertised nothing for that protocol.
+has advertised nothing for that protocol. gRPC resolves it for every RPC.
+REST and QUIC resolve it only for the attestation appraisal routes.
 
 ## Redirect behavior
 
+- The SDK client follows a not-leader response that carries
+  `leader_api_address`. Without that address it returns the not-leader error
+  to the caller, who must send the write to the leader. This is the case for
+  every REST and QUIC write outside the attestation appraisal routes.
 - The SDK client follows a not-leader response **once**; a second one is
   returned to the caller unchanged rather than chased, so a leadership flap
   cannot cause a redirect loop.
@@ -80,8 +93,9 @@ has advertised nothing for that protocol.
 Each node publishes its own client-facing API endpoints (keyed by protocol:
 `rest`, `grpc`, `quic`, `mcp` — a protocol absent from the map means that
 node does not serve it) into the cluster registry, derived from
-`cluster.advertise_host` plus each enabled protocol's configured port —
-never derived from the Raft address by port arithmetic. The Unix socket is
+the host part of `cluster.raft_address` plus each enabled protocol's
+configured port. The Raft port is never used. A wildcard host advertises
+nothing. The Unix socket is
 never advertised (a socket path is only meaningful on the node that owns
 it). `xkmsctl cluster members` shows these endpoints per replica.
 

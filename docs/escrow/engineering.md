@@ -1,6 +1,6 @@
 # Key Escrow — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `escrow` · Repo: `go-xkms` · Last verified: 2026-09-15
+> **Status: NORMATIVE** · Feature: `escrow` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/escrow`
 
@@ -72,15 +72,14 @@ itself and its tests — a transport calls `EscrowServicer`, never the registry
 or an agent directly. Every method returns `xkms.ErrNotConfigured` when no
 registry has been set (escrow disabled or not configured) and
 `xkms.ErrNilRequest` for a nil request argument, matching every other
-servicer in the package (see `servicer_seal_store.go`, `servicer_custodian.go`
-for the same two guards).
+servicer in the package (see `servicer_seal_store.go` for the same
+two guards).
 
 Request/response types are `pkg/escrow`'s own domain types
 (`EscrowRequest`, `EscrowReceipt`, `RecoverRequest`, `RecoverResponse`,
 `EscrowRecord`) — they already carry the JSON tags and `Validate()` methods a
 wire contract needs, so the servicer does not re-declare them under
-`pkg/api/transport`. This mirrors `CustodianGroupServicer`, which passes
-qrdb's own transport types through unchanged rather than wrapping them.
+`pkg/api/transport`; that package aliases them (`types_escrow.go`).
 
 ## Daemon wiring — `pkg/config`, `pkg/server`
 
@@ -129,6 +128,15 @@ Two agents of the same `type` must each set a distinct `name`:
 collision fails closed with `ErrAgentAlreadyRegistered` rather than silently
 dropping the second agent.
 
+`timeout` is the limit of one request to an agent; the default is 30 seconds
+for both types. `authentication` is parsed but neither agent reads it. The
+`kmip` agent accepts an endpoint with `kmip://`, `kmips://` or no scheme. Both
+agents load their certificate files when they are constructed and connect on
+first use.
+
+The `xkms` agent sends `POST`, `GET` and `DELETE` requests below
+`/api/v1/escrow/keys` on its endpoint. xkmsd does not serve these routes yet.
+
 ## Invariants
 
 - **No agent ever receives plaintext key material.** `EscrowRequest.WrappedKey`
@@ -142,8 +150,14 @@ dropping the second agent.
   A caller keeps the result even when the error is not nil. The error is nil
   only when every agent succeeded. When every agent fails there is no result,
   and the `EscrowKeyAll` error leads with `ErrEscrowFailed`.
-- **`RevokeEscrowAll` returns an error only when every agent fails**, a joined
-  error led by `ErrRevokeFailed`.
+- **`EscrowKeyAll` returns one receipt per agent that accepted the key**:
+  compare their number with the number of configured agents to see how many
+  copies are missing.
+- **`ListAll` aggregates**: it returns the records of the agents that answered
+  in one list, which is incomplete when the error is not nil.
+- **`RevokeEscrowAll` succeeds if at least one agent succeeds**: it returns an
+  error only when every agent fails, a joined error led by `ErrRevokeFailed`
+  in which `errors.Is` finds the per-agent errors.
 - **`RecoverKeyAny` is failover**: first success wins, order is
   registration-map order (unordered) — callers needing a specific agent use
   `Registry.Get` plus the agent's own methods directly, in-process, not
@@ -184,5 +198,5 @@ Typed sentinels in `pkg/escrow/errors.go`: `ErrAgentNotConfigured`,
   `ErrNotConfigured` (no registry set) and `ErrNilRequest` (nil request)
   guards for every method that takes one.
 
-Run: `GOTOOLCHAIN=go1.27.4 GOWORK=off go test ./pkg/escrow/... ./pkg/config/... -run Escrow` and
-`GOTOOLCHAIN=go1.27.4 GOWORK=off go test ./pkg/xkms/... -run 'Escrow|RecoverKey' -tags "codec_cbor codec_json codec_msgpack tpm_simulator"`.
+Run: `GOWORK=off go test ./pkg/escrow/... ./pkg/config/... -run Escrow` and
+`GOWORK=off go test ./pkg/xkms/... -run 'Escrow|RecoverKey' -tags "codec_cbor codec_json codec_msgpack tpm_simulator"`.
