@@ -79,6 +79,13 @@ completes its boot once an operator unseals. Two settings control this:
 | `barrier.sealed_window_timeout` | `15m` | how long `xkmsd` waits for the unseal before it exits; `0`, `none` or `disabled` waits without limit |
 | `barrier.sealed_window_allow_remote` | `false` | `xkmsd` refuses to open this listener on a `server.host` that is not loopback unless this is `true`; set it only on a trusted management network |
 
+If the boot fails after the unseal, `xkmsd` does not exit: a restart would seal
+the barrier again. It stays up on the same address and answers every request
+with `503` and a JSON body: `boot_failed` is `true`, `stage` names the step,
+and `sealed` says whether the barrier was sealed again. The cause is only in
+the `xkmsd` log. Fix it, then restart `xkmsd` and unseal once more. This
+listener follows `barrier.sealed_window_allow_remote` too.
+
 There is one barrier: the database node's. The strategy you choose seals
 that barrier, and every tenant's barrier sits beneath it. A server that uses a
 remote datastore has no barrier of its own; the remote node seals the data.
@@ -90,10 +97,13 @@ Separate from the barrier — this uses the backend's own mechanism:
 ```
 xkmsctl can-seal --backend tpm2
 xkmsctl seal "secret payload" --backend tpm2 --tpm-policy platform
-xkmsctl unseal "$SEALED" --backend tpm2 --key-id "$KEY_ID"
+xkmsctl unseal --backend tpm2 --key-id "$KEY_ID" \
+  --tpm-public "$TPM_PUBLIC" --tpm-private "$TPM_PRIVATE"
 ```
 
-`$KEY_ID` is the `key_id` the seal printed. A TPM unseal needs it.
+The three values are the `key_id`, `tpm_public` and `tpm_private` the seal
+printed. A TPM unseal needs all of them. On any other backend, pass the
+`ciphertext` the seal printed as the argument instead.
 
 TPM sealing here is bound to what you name: `--tpm-policy platform` (or a
 named policy) makes the data unseal only on a machine in the same measured

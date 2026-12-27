@@ -47,8 +47,15 @@ bytes of data seal with `--aad`.
 
 ```
 xkmsctl seal "secret payload" --backend tpm2 --tpm-policy platform --aad volume=root
-xkmsctl unseal "$SEALED" --backend tpm2 --key-id "$KEY_ID" --aad volume=root
+xkmsctl unseal --backend tpm2 --key-id "$KEY_ID" --aad volume=root \
+  --tpm-public "$TPM_PUBLIC" --tpm-private "$TPM_PRIVATE"
 ```
+
+`seal` prints JSON. On `tpm2` the sealed value is its `tpm_public` and
+`tpm_private` fields, and its `ciphertext` is empty: `unseal` takes both
+areas and no ciphertext, and one area without the other is refused
+(`ErrTPMAreasRequired`). On the other backends pass `ciphertext`, with
+`nonce` and `tag` where they are printed.
 
 An unseal that fails because the backend established that the sealed value
 is wrong — modified, truncated, from another key or backend, or a different
@@ -89,8 +96,9 @@ xkmsd seal-vault-token --config /etc/xkmsd/xkmsd.yaml < /run/secrets/vault-token
 ```
 
 Errors: `ErrSealSecretConfigRequired` (no `--config`), `ErrSealSecretEmpty`,
-`ErrSealSecretReadFailed`, or a wrapped `*embeddednode.NodeSealError` naming
-the store or TPM step that failed. A later boot that cannot release the
+`ErrSealSecretReadFailed`, a `*embeddednode.NodeSealError` naming the
+step that failed while the TPM and the store were opened, or a
+`*preseal.SealError` when the seal itself failed. A later boot that cannot release the
 secret fails closed with `*preseal.RefusedError` (the platform PCRs changed)
 or `*preseal.NotFoundError` (the secret was never sealed).
 
