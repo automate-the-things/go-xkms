@@ -52,10 +52,11 @@ message for Ed25519 and ML-DSA), then, only when `opts.BlobCN != ""`, calls
 (a typed error from `pkg/signing/store`); the signature already produced is
 discarded rather than returned as if persistence had never been requested.
 
-`Verify` sets `opts.ChecksumProvider = b.SignerStore()` when
-`opts.IntegrityCheck` is true and the caller left `ChecksumProvider` nil, and
-sets `opts.KeyAttributes = attrs` (resolved from `kid`) when the caller left
-it nil — `Checksum` keys its lookup by `KeyAttributes.CN`, and `kid`, not
+`Verify` works on its own copy of `opts`; the caller's `VerifyOpts` is not
+changed. On the copy it sets `ChecksumProvider` to `b.SignerStore()` when
+`IntegrityCheck` is true and the caller left `ChecksumProvider` nil, and sets
+`KeyAttributes` to the attributes resolved from `kid` when the caller left it
+nil — `Checksum` keys its lookup by `KeyAttributes.CN`, and `kid`, not
 `VerifyOpts`, is how a caller of this function names the key.
 
 ### `xkms.Backend.SignerStore()` — `pkg/xkms/keystore.go`
