@@ -1,6 +1,6 @@
 # Init Ceremony — Architecture
 
-> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-10-04
+> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -22,15 +22,14 @@ interface (`CALifecycle`, `CAIssuer`, `CATrustChain`) wrapped by
 
 1. Build a software-backed bootstrap CA and write its public artifacts
    (`ca-bundle.pem`, `spki-pin.txt`) to the data directory
-   (`persistCABundle`, `cmd/xkmsd/init_ceremony.go:376`).
+   (`persistCABundle`, `cmd/xkmsd/init_ceremony.go:395`).
 2. Open the durable qrdb node from the same storage and seal configuration
    `xkmsd run` resolves, and unseal it.
 3. Run `RunFirstBoot` (system tenant, built-in roles, the administrator and its
    CA-issued certificate, bound by SPKI thumbprint) and persist the
    administrator credential (`admin-cert.pem`, `admin-key.pem`).
-4. Preflight, then enroll, the administrator's login factors (`mtls`, `piv`,
-   `pkcs11`, `fido2`), persisting each through the node's user auth-factor
-   store.
+4. Preflight, then enroll, the administrator's login factors (`mtls`,
+   `fido2`), persisting each through the node's user auth-factor store.
 5. Close the node so `xkmsd run` can reopen the same Pebble directory.
 
 The bootstrap CA's key is discarded when init exits, but its root stays in

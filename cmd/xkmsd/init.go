@@ -49,6 +49,10 @@ var (
 	// ErrPasskeyPINReadFailed is returned when --passkey-pin-stdin is set but
 	// standard input cannot be read.
 	ErrPasskeyPINReadFailed = errors.New("init: failed to read the passkey PIN from standard input")
+
+	// ErrUnsupportedAdminFactor is returned when --admin-factor names a login
+	// factor `xkmsd init` cannot enroll.
+	ErrUnsupportedAdminFactor = errors.New("init: --admin-factor names a factor xkmsd init cannot enroll")
 )
 
 // validBarrierStrategies is the set of --barrier-strategy values `xkmsd init`
@@ -85,8 +89,6 @@ type initFlags struct {
 	soPin           string
 	barrierStrategy string
 	dataDir         string
-	hostname        string
-	sans            string
 	adminFactors    stringSlice
 	passkeyDevice   string
 	passkeyPINStdin bool
@@ -146,8 +148,7 @@ func runInit(args []string) int {
 	// Resolve data directory: flag overrides config, defaults to "/var/lib/xkms".
 	dataDir := resolveDataDir(flags, cfg)
 
-	// Resolve hostname: flag overrides config server host.
-	hostname := resolveHostname(flags, cfg)
+	hostname := resolveHostname(cfg)
 
 	printInitSummary(hostname, dataDir, flags)
 
@@ -156,10 +157,8 @@ func runInit(args []string) int {
 		slog.String("data_dir", dataDir),
 		slog.String("barrier_strategy", flags.barrierStrategy))
 
-	// Parse the requested login factors through the shared parser so
-	// --admin-factor means the same thing here as in every other daemon in
-	// the stack. A bad value fails before anything is changed.
-	plan, planErr := qrdbsdk.ParseAdminFactors(flags.adminFactors)
+	// A bad --admin-factor fails before anything is changed.
+	plan, planErr := parseInitAdminFactors(flags.adminFactors)
 	if planErr != nil {
 		logger.Error("invalid --admin-factor", slog.Any("error", planErr))
 		return 1
@@ -174,7 +173,6 @@ func runInit(args []string) int {
 	rpID, rpName := resolveRelyingParty(cfg, hostname)
 	env := &ceremonyEnv{
 		logger:           logger,
-		hostname:         hostname,
 		dataDir:          dataDir,
 		enrollmentPlan:   plan,
 		passkeyDevice:    flags.passkeyDevice,
@@ -262,8 +260,6 @@ func parseInitFlags(args []string) (*initFlags, error) {
 		_, _ = fmt.Fprintln(fs.Output(), "Canonical environment variables (a flag given on the command line wins):")
 		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_SO_PIN              equivalent to --so-pin")
 		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_BARRIER_STRATEGY    equivalent to --barrier-strategy")
-		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_HOSTNAME            equivalent to --hostname")
-		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_SANS                equivalent to --sans")
 		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_PASSKEY_PIN         FIDO2 authenticator PIN (prefer --passkey-pin-stdin)")
 		_, _ = fmt.Fprintln(fs.Output(), "")
 		_, _ = fmt.Fprintln(fs.Output(), "Flags:")
@@ -276,13 +272,9 @@ func parseInitFlags(args []string) (*initFlags, error) {
 	fs.StringVar(&flags.barrierStrategy, "barrier-strategy", "passphrase",
 		"Barrier sealing strategy: passphrase | pkcs11 | tpm2 | awskms | gcpkms | azurekv | vault")
 	fs.StringVar(&flags.dataDir, "data-dir", "", "Data directory for public artifacts")
-	fs.StringVar(&flags.hostname, "hostname", "",
-		"FQDN written into the admin/server certificate CN")
-	fs.StringVar(&flags.sans, "sans", "",
-		"Comma-separated additional DNS / IP SANs")
 	fs.Var(&flags.adminFactors, "admin-factor",
 		"Login factor to enroll for the administrator; repeatable or comma-separated ("+
-			strings.Join(qrdbsdk.AdminFactorNames(), "|")+"). Defaults to mtls.")
+			strings.Join(initAdminFactorNames(), "|")+"). Defaults to mtls.")
 	fs.StringVar(&flags.passkeyDevice, "passkey-device", "",
 		"Select one FIDO2 authenticator when several are attached: a device path, "+
 			"or part of the product, manufacturer, or serial number.")
@@ -310,8 +302,6 @@ func resolveInitEnvFallbacks(f *initFlags) {
 	}{
 		{"so-pin", "XKMS_SO_PIN", &f.soPin},
 		{"barrier-strategy", "XKMS_BARRIER_STRATEGY", &f.barrierStrategy},
-		{"hostname", "XKMS_HOSTNAME", &f.hostname},
-		{"sans", "XKMS_SANS", &f.sans},
 	}
 	for _, fb := range fallbacks {
 		if flagWasSet(f.flagSet, fb.flagName) {
@@ -378,16 +368,56 @@ func resolveDataDir(flags *initFlags, cfg *config.Config) string {
 	return "/var/lib/xkms"
 }
 
-// resolveHostname determines the hostname from flags and config,
-// defaulting to "localhost".
-func resolveHostname(flags *initFlags, cfg *config.Config) string {
-	if flags.hostname != "" {
-		return flags.hostname
-	}
-	if cfg != nil && cfg.Server.Host != "" {
-		return cfg.Server.Host
+// resolveHostname returns the name the server is configured under:
+// tls.server_cn, then server.host, then "localhost". Init reports it and uses
+// it as the fallback WebAuthn relying party. It issues no server certificate:
+// `xkmsd run` does, from tls.server_cn and tls.extra_sans.
+func resolveHostname(cfg *config.Config) string {
+	if cfg != nil {
+		if cn := strings.TrimSpace(cfg.TLS.ServerCN); cn != "" {
+			return cn
+		}
+		if cfg.Server.Host != "" {
+			return cfg.Server.Host
+		}
 	}
 	return "localhost"
+}
+
+// initAdminFactorNames lists the login factors --admin-factor accepts: the
+// shared set of the stack without piv. Init has no generator for a key on a
+// PIV card, so a plan that names piv could never succeed.
+func initAdminFactorNames() []string {
+	names := make([]string, 0, len(qrdbsdk.AdminFactorNames()))
+	for _, name := range qrdbsdk.AdminFactorNames() {
+		if name != qrdbsdk.FactorPIV.String() {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// parseInitAdminFactors parses --admin-factor through the stack's shared
+// parser and refuses every factor init cannot enroll, naming the accepted ones.
+func parseInitAdminFactors(requested []string) (*qrdbsdk.AdminEnrollmentPlan, error) {
+	plan, err := qrdbsdk.ParseAdminFactors(requested)
+	if err == nil && plan.Includes(qrdbsdk.FactorPIV) {
+		err = &qrdbsdk.UnsupportedAdminFactorError{Factor: qrdbsdk.FactorPIV}
+	}
+	if err == nil {
+		return plan, nil
+	}
+	accepted := strings.Join(initAdminFactorNames(), ", ")
+	// The shared error lists the stack's factors, piv among them, so the
+	// refused name is reported next to init's own list instead.
+	var unsupported *qrdbsdk.UnsupportedAdminFactorError
+	if errors.As(err, &unsupported) {
+		return nil, &WrappedDetailError{
+			Sentinel: ErrUnsupportedAdminFactor,
+			Detail:   fmt.Sprintf("%q; accepted: %s", unsupported.Factor, accepted),
+		}
+	}
+	return nil, &WrappedDetailError{Sentinel: ErrUnsupportedAdminFactor, Detail: "accepted: " + accepted, Err: err}
 }
 
 // printInitSummary outputs a human-readable summary of the validated
@@ -406,7 +436,8 @@ func printInitSummary(hostname, dataDir string, flags *initFlags) {
 // resolveRelyingParty determines the WebAuthn relying party an enrolled
 // passkey is scoped to.
 //
-// The configured rp_id wins; otherwise the ceremony hostname is used. Getting
+// The configured rp_id wins; otherwise the server's configured name
+// (resolveHostname) is used. Getting
 // this wrong is silent: the credential enrolls cleanly and fails at every
 // login, because the browser computes the RP ID from the URL bar and the
 // server compares it to what was stored.

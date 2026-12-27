@@ -387,12 +387,14 @@ Security Officer PIN is required:
 
 ```bash
 xkmsd init --config xkmsd.yaml \
-  --so-pin "$SO_PIN" \
-  --hostname localhost
+  --so-pin "$SO_PIN"
 ```
 
-It reports the SPKI pin of the server certificate, which is what clients use to
-pin their first connection. The default `--barrier-strategy` is `passphrase`;
+It reports the client-authentication root the administrator's certificate chains
+to, and that root's SPKI pin. Neither verifies the server: clients pin the
+certificate the running server presents (see
+[Bootstrap a new server](docs/init-ceremony/user.md#bootstrap-a-new-server)).
+The default `--barrier-strategy` is `passphrase`;
 `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` and `vault` are also
 available. Holder enrolment and Shamir custody are go-qrdb's own ceremony, run
 against the node. The default login factor for the administrator is `mtls` —
@@ -400,7 +402,7 @@ pass `--admin-factor` to enroll something else, such as a FIDO2 security key
 (`--passkey-device` and `--passkey-pin-stdin` select and unlock it).
 
 The canonical `XKMS_*` environment variables (`XKMS_SO_PIN`,
-`XKMS_BARRIER_STRATEGY`, `XKMS_HOSTNAME`, `XKMS_SANS`) are equivalent to the
+`XKMS_BARRIER_STRATEGY`) are equivalent to the
 flags. Run `xkmsd init --help` for the full list.
 
 ### 3. Start the Server

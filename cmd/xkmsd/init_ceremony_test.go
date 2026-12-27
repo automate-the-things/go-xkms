@@ -80,7 +80,7 @@ func generateECDSACSR(t *testing.T, cn string) []byte {
 // =============================================================================
 
 func TestNewBootstrapCA_Success(t *testing.T) {
-	env := &ceremonyEnv{logger: silentLogger(), hostname: "localhost", dataDir: t.TempDir()}
+	env := &ceremonyEnv{logger: silentLogger(), dataDir: t.TempDir()}
 	caInstance, err := newBootstrapCA(context.Background(), env, testutil.NewMemoryDAOFactory())
 	if err != nil {
 		t.Fatalf("newBootstrapCA: %v", err)
@@ -215,10 +215,9 @@ func TestCAArtifacts_ReadFailures(t *testing.T) {
 func TestExecuteBootstrap_WritesArtifacts(t *testing.T) {
 	dataDir := t.TempDir()
 	env := &ceremonyEnv{
-		logger:   silentLogger(),
-		hostname: "test.example.com",
-		dataDir:  dataDir,
-		nodeCfg:  testNodeConfig(dataDir),
+		logger:  silentLogger(),
+		dataDir: dataDir,
+		nodeCfg: testNodeConfig(dataDir),
 	}
 
 	result, err := executeBootstrap(context.Background(), env)
@@ -252,7 +251,7 @@ func TestExecuteBootstrap_WritesArtifacts(t *testing.T) {
 }
 
 func TestExecuteBootstrap_NodeConfigRequired(t *testing.T) {
-	env := &ceremonyEnv{logger: silentLogger(), hostname: "localhost", dataDir: t.TempDir()}
+	env := &ceremonyEnv{logger: silentLogger(), dataDir: t.TempDir()}
 	if _, err := executeBootstrap(context.Background(), env); !errors.Is(err, ErrNodeConfigRequired) {
 		t.Fatalf("expected ErrNodeConfigRequired, got %v", err)
 	}
@@ -272,7 +271,6 @@ func TestExecuteBootstrap_AuthEnabledResolvesAdmin(t *testing.T) {
 	}
 	env := &ceremonyEnv{
 		logger:         silentLogger(),
-		hostname:       "test.example.com",
 		dataDir:        dataDir,
 		nodeCfg:        nodeCfg,
 		enrollmentPlan: plan,
@@ -396,7 +394,10 @@ func TestPrintBootstrapOutcome_ReportsArtifacts(t *testing.T) {
 	env := &ceremonyEnv{dataDir: "/var/lib/xkms"}
 	result := &bootstrapResult{SPKIPin: "deadbeef", CABundlePEM: []byte("ca")}
 	out := captureStderr(t, func() { printBootstrapOutcome(env, result) })
-	for _, want := range []string{"Bootstrap Outcome", "deadbeef", "/var/lib/xkms"} {
+	for _, want := range []string{
+		"Bootstrap Outcome", "deadbeef", "/var/lib/xkms/ca-bundle.pem", "/var/lib/xkms/spki-pin.txt",
+		"client authentication only", "does not verify the server's certificate",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("expected output to contain %q; got:\n%s", want, out)
 		}
@@ -436,7 +437,8 @@ func TestPreflightAdminFactors_NilPlanIsANoOp(t *testing.T) {
 }
 
 // TestPreflightAdminFactors_RefusesAPlanItCannotEnroll proves the whole point
-// of running preflight before the bootstrap changes any state: a planned PIV
+// of running preflight before the bootstrap changes any state. xkmsd init
+// refuses piv earlier (parseInitAdminFactors); this is the layer below. A planned PIV
 // factor with no PIV hardware handler configured must be refused up front,
 // costing the operator one retry instead of an initialized barrier behind a
 // half-enrolled administrator.
