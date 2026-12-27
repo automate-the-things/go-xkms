@@ -370,9 +370,21 @@ func encrypt(alg types.SymmetricAlgorithm, enc types.SymmetricEncrypter) (*types
 	return sealed, nil
 }
 
-// decrypt decrypts with enc what encrypt returned, and checks the message.
+// cloneEncrypted returns a copy of sealed that shares no byte with it.
+func cloneEncrypted(sealed *types.EncryptedData) *types.EncryptedData {
+	c := *sealed
+	c.Ciphertext = bytes.Clone(sealed.Ciphertext)
+	c.Nonce = bytes.Clone(sealed.Nonce)
+	c.Tag = bytes.Clone(sealed.Tag)
+	c.IV = bytes.Clone(sealed.IV)
+	c.Metadata = cloneMetadata(sealed.Metadata)
+	return &c
+}
+
+// decrypt decrypts with enc what encrypt returned, and checks the message. The
+// backend gets a copy, because the callers use sealed again.
 func decrypt(alg types.SymmetricAlgorithm, enc types.SymmetricEncrypter, sealed *types.EncryptedData) error {
-	got, err := enc.Decrypt(sealed, &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)})
+	got, err := enc.Decrypt(cloneEncrypted(sealed), &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)})
 	if err != nil {
 		return fmt.Errorf("decrypt with %s: %w", alg, err)
 	}
@@ -398,10 +410,9 @@ func (s *suite) roundTrip(t *testing.T, attrs *types.KeyAttributes) error {
 	if err := decrypt(alg, enc, sealed); err != nil {
 		return err
 	}
-	tampered := *sealed
-	tampered.Ciphertext = bytes.Clone(sealed.Ciphertext)
+	tampered := cloneEncrypted(sealed)
 	tampered.Ciphertext[0] ^= 0x01
-	if _, err := enc.Decrypt(&tampered, &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)}); err == nil {
+	if _, err := enc.Decrypt(tampered, &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)}); err == nil {
 		return fmt.Errorf("decrypting with %s accepted a tampered ciphertext", alg)
 	}
 	return nil

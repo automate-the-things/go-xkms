@@ -171,7 +171,11 @@ func (s *suite) wrapForImport(t *testing.T, importer backend.ImportBackend, attr
 	if err != nil {
 		t.Fatalf("conformance: GetImportParameters %s: %v", s.wrapAlgorithm, err)
 	}
-	wrapped, err := importer.WrapKey(s.ctx(t), material, params)
+	// WrapKey gets a copy: material is compared with its answer, and wrapped
+	// again by the next caller.
+	given := bytes.Clone(material)
+	defer secure.Wipe(given)
+	wrapped, err := importer.WrapKey(s.ctx(t), given, params)
 	if err != nil {
 		t.Fatalf("conformance: WrapKey %s: %v", s.wrapAlgorithm, err)
 	}

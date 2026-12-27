@@ -73,6 +73,9 @@ var attributeLies = map[string][]string{
 	"ecies-ignores-first":         {"DecryptECIES ECDSA-P-256 accepted a tampered ciphertext: its first byte was changed"},
 	"ecies-ignores-middle":        {"DecryptECIES ECDSA-P-256 accepted a tampered ciphertext: its middle byte was changed"},
 	"ecies-ignores-last":          {"DecryptECIES ECDSA-P-256 accepted a tampered ciphertext: its last byte was changed"},
+	"ecies-rewrites-plaintext":    {"DecryptECIES ECDSA-P-256 returned other plaintext"},
+	"ecies-rewrites-aad":          {"DecryptECIES ECDSA-P-256: "},
+	"ecies-spoils-ciphertext":     {"DecryptECIES ECDSA-P-256 accepted a tampered ciphertext: its last byte was changed"},
 	"hardware-releases-generated": {"GenerateKey ECDSA-P-256 released the private key"},
 	"hardware-releases-stored":    {"GetKey ECDSA-P-256 released the private key"},
 	"hardware-releases-rsa-3072": {
@@ -294,6 +297,10 @@ func (b *attributeBackend) EncryptECIES(pub crypto.PublicKey, plaintext, aad []b
 			out[i] = ^plaintext[i]
 		}
 		return out, nil
+	case "ecies-rewrites-plaintext":
+		invert(plaintext)
+	case "ecies-rewrites-aad":
+		invert(aad)
 	}
 	key, ok := pub.(*ecdsa.PublicKey)
 	if !ok {
@@ -317,7 +324,7 @@ func (b *attributeBackend) unread(size int) int {
 		return 0
 	case "ecies-ignores-middle":
 		return size / 2
-	case "ecies-ignores-last":
+	case "ecies-ignores-last", "ecies-spoils-ciphertext":
 		return size - 1
 	}
 	return -1
@@ -329,6 +336,8 @@ func (b *attributeBackend) DecryptECIES(attrs *types.KeyAttributes, ciphertext, 
 		return nil, backend.ErrOperationNotSupported
 	case "ecies-unauthenticated":
 		return b.EncryptECIES(nil, ciphertext, nil)
+	case "ecies-spoils-ciphertext":
+		defer clear(ciphertext)
 	}
 	key, err := b.SoftwareBackend.GetKey(context.Background(), attrs)
 	if err != nil {

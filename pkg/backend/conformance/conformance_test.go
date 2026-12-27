@@ -61,6 +61,10 @@ func TestConformance_Software(t *testing.T) {
 type lyingBackend struct {
 	types.SymmetricKeyProvider
 	mode string
+
+	// opened is what the sealing-spoils-sealed mode unsealed, by all but the
+	// last byte of the ciphertext.
+	opened map[string][]byte
 }
 
 // withoutExchange denies the capabilities whose methods a wrapper embedding
@@ -183,16 +187,28 @@ func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (
 		return nil, err
 	}
 	switch l.mode {
-	case "mldsa-context-dropped", "mldsa-hash-accepted", "mldsa-context-replaced":
+	case "signer-rewrites-message":
+		return rewritesMessage{signer}, nil
+	case "mldsa-context-dropped", "mldsa-hash-accepted", "mldsa-context-replaced", "mldsa-context-rewrites-message":
 		return &dropsOptions{Signer: signer, mode: l.mode}, nil
 	}
 	return signer, nil
 }
 
+// rewritesMessage alters the message or digest it is given, in the slice of
+// the caller, and signs that.
+type rewritesMessage struct{ crypto.Signer }
+
+func (s rewritesMessage) Sign(r io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	invert(message)
+	return s.Signer.Sign(r, message, opts)
+}
+
 // dropsOptions signs with the backend's key but drops what the options of an
 // ML-DSA signature say: the context, or that the input is a digest. In the
 // mldsa-context-replaced mode it writes another context into the options it is
-// given and signs under that one.
+// given and signs under that one; in the mldsa-context-rewrites-message mode it
+// alters the message that comes with a context.
 type dropsOptions struct {
 	crypto.Signer
 	mode string
@@ -205,9 +221,15 @@ func (d *dropsOptions) Sign(r io.Reader, message []byte, opts crypto.SignerOpts)
 		return d.Signer.Sign(r, message, opts)
 	}
 	inContext, hasContext := opts.(*mldsa.Options)
-	if d.mode == "mldsa-context-replaced" {
+	switch d.mode {
+	case "mldsa-context-replaced":
 		if hasContext {
 			inContext.Context = "replaced context"
+		}
+		return d.Signer.Sign(r, message, opts)
+	case "mldsa-context-rewrites-message":
+		if hasContext {
+			invert(message)
 		}
 		return d.Signer.Sign(r, message, opts)
 	}
@@ -323,11 +345,30 @@ func (n *noExchange) GenerateKey(ctx context.Context, attrs *types.KeyAttributes
 func (l *lyingBackend) sealer() types.Sealer { return l.SymmetricKeyProvider.(types.Sealer) }
 
 func (l *lyingBackend) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
+	if l.mode == "sealing-rewrites-plaintext" {
+		invert(data)
+	}
 	return l.sealer().Seal(ctx, data, opts)
 }
 
+// Unseal is the software backend's. In the sealing-spoils-sealed mode it also
+// accepts what it unsealed before with the last byte altered, and clears the
+// ciphertext it is given.
 func (l *lyingBackend) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
-	return l.sealer().Unseal(ctx, sealed, opts)
+	if l.mode != "sealing-spoils-sealed" {
+		return l.sealer().Unseal(ctx, sealed, opts)
+	}
+	seen := string(sealed.Ciphertext[:len(sealed.Ciphertext)-1])
+	if plaintext, ok := l.opened[seen]; ok {
+		return plaintext, nil
+	}
+	plaintext, err := l.sealer().Unseal(ctx, sealed, opts)
+	if err != nil {
+		return nil, err
+	}
+	clear(sealed.Ciphertext)
+	l.opened = map[string][]byte{seen: plaintext}
+	return plaintext, nil
 }
 
 func (l *lyingBackend) CanSeal() bool {
@@ -401,6 +442,27 @@ var sectionLies = map[string]sectionLie{
 	"curve-agrees-but-does-not-sign": {
 		run:  "/^KeyAlgorithms$/^ECDSACurves$",
 		want: []string{"KeyAlgorithms.ECDSACurves declares ECDSA-P-384 but its round trip fails: signer ECDSA-P-384"},
+	},
+	"signer-rewrites-message": {
+		run: "/^(Signing|QuantumSigning)$",
+		want: []string{
+			"the RSA signature does not verify under the requested key",
+			"the ECDSA signature does not verify under the requested key",
+			"the Ed25519 signature does not verify under the requested key",
+			"the ML-DSA signature does not verify under the requested key",
+		},
+	},
+	"sealing-rewrites-plaintext": {
+		run:  "/^Sealing$",
+		want: []string{"Unseal returned"},
+	},
+	"sealing-spoils-sealed": {
+		run:  "/^Sealing$",
+		want: []string{"Unseal accepted sealed data with its Ciphertext tampered"},
+	},
+	"mldsa-context-rewrites-message": {
+		run:  "/^QuantumSigning$",
+		want: []string{"the ML-DSA-65 signature does not verify under its context"},
 	},
 	"mldsa-context-replaced": {
 		run:  "/^QuantumSigning$",
