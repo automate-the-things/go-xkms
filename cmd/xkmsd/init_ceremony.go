@@ -144,7 +144,7 @@ type ceremonyEnv struct {
 
 	// nodeCfg is the deployment configuration the durable qrdb node is opened
 	// with on the single-admin path (see resolveInitNodeConfig). It resolves
-	// an IDENTICAL storage+seal shape to the one `xkmsd run` will resolve from
+	// an IDENTICAL storage+seal shape to the one `xkmsd` will resolve from
 	// the same operator config, so the two opens of one Pebble directory never
 	// disagree about the database engine or the barrier/seal configuration.
 	nodeCfg *config.Config
@@ -200,7 +200,7 @@ type bootstrapResult struct {
 // same in-memory storage tier the rest of `xkmsd init` uses -- this command
 // remains a one-shot bootstrap that emits the durable artifacts the operator
 // needs while keeping any sealed material ephemeral by design (operators
-// bring up the running server with `xkmsd run` against the artifacts written
+// bring up the running server with `xkmsd` against the artifacts written
 // here).
 //
 // On success the helper returns the bootstrapResult so callers can summarize
@@ -246,7 +246,7 @@ func caArtifacts(caInstance initialize.CeremonyCA) (*bootstrapResult, error) {
 	return &bootstrapResult{CABundlePEM: bundle, SPKIPin: initialize.SPKIPin(cert)}, nil
 }
 
-// bootstrapDurableAdmin opens the durable qrdb node `xkmsd run` will later
+// bootstrapDurableAdmin opens the durable qrdb node `xkmsd` will later
 // reopen from the same data directory, runs qrdb's canonical first-boot
 // against it (system tenant, roles, the administrator and its CA-issued
 // certificate), wires env's factor persister to that node's auth-factor
@@ -255,7 +255,7 @@ func caArtifacts(caInstance initialize.CeremonyCA) (*bootstrapResult, error) {
 // enrollAdminFactors uses.
 //
 // The node is always closed before this returns, success or failure, so
-// `xkmsd run` can reopen the same Pebble directory afterward; a close failure
+// `xkmsd` can reopen the same Pebble directory afterward; a close failure
 // is logged rather than returned, since by the time Close runs the ceremony's
 // durable work (first-boot, credential file, persisted factors) has already
 // committed and a close error must not make that success look like a
@@ -396,7 +396,7 @@ func newBootstrapCA(ctx context.Context, env *ceremonyEnv, daos *qrdbsdk.DAOFact
 // persistCABundle writes the CA bundle returned by the ceremony to
 // "<dataDir>/ca-bundle.pem". The bundle is the canonical artifact other
 // xkms processes pin against; persisting it here guarantees subsequent
-// `xkmsd run` invocations and remote agents have a stable trust root.
+// `xkmsd` invocations and remote agents have a stable trust root.
 func persistCABundle(dataDir string, result *bootstrapResult) error {
 	if len(result.CABundlePEM) == 0 {
 		return nil
