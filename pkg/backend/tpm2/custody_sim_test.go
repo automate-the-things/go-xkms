@@ -99,6 +99,39 @@ func TestKeyCustodyRefusesAttributesDeleteKeyWouldUnseal(t *testing.T) {
 	}
 }
 
+// TestKeyCustodyScopeCloseFailureGivesNoReport: a report is never returned
+// beside an error, also when the key was judged and only its scope fails to
+// close.
+func TestKeyCustodyScopeCloseFailureGivesNoReport(t *testing.T) {
+	backend := simSigningBackend(t)
+	attrs := &types.KeyAttributes{
+		CN:            "custody-scope-close",
+		KeyAlgorithm:  x509.ECDSA,
+		KeyType:       types.KeyTypeEncryption,
+		StoreType:     types.StoreTPM2,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if _, err := backend.GenerateKey(context.Background(), attrs); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+
+	scope := func(release func() error) *keyScope {
+		return &keyScope{tpm: backend.tpm, keys: backend.keyBackend, parent: backend.srkAttrs, release: release}
+	}
+	got, err := scopeCustody(scope(func() error { return errScopeCause }), attrs)
+	if !errors.Is(err, errScopeCause) {
+		t.Fatalf("scopeCustody = %v, %v; want errScopeCause", got, err)
+	}
+	if got != (types.KeyCustodyReport{}) {
+		t.Fatalf("scopeCustody with a failed close = %v, want no report", got)
+	}
+
+	// The same key in a scope that closes is reported.
+	if got, err := scopeCustody(scope(nil), attrs); err != nil || got != softwareReport(types.KeyNonExportable) {
+		t.Fatalf("scopeCustody = %v, %v; want %v", got, err, softwareReport(types.KeyNonExportable))
+	}
+}
+
 // TestKeyCustodyFollowsTheLoadingTPM: a backend over a reused simulator TPM
 // (NewBackendWithTPM, no backend Config) judges custody from the TPM that
 // loads the key, so a simulator-backed key is not hardware (#3131).

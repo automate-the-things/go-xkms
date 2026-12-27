@@ -115,7 +115,7 @@ func deletesAs(alg x509.PublicKeyAlgorithm, pub tpm2.TPMTPublic) bool {
 // persistent handle are refused with
 // errCustodyPersistentHandle: DeleteKey would evict that handle, not the
 // object loaded from the blobs.
-func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_ types.KeyCustodyReport, err error) {
+func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustodyReport, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			return types.KeyCustodyReport{}, &errs.Wrapped{Msg: "tpm2: key custody cancelled", Err: err}
@@ -144,7 +144,17 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_
 	if err != nil {
 		return types.KeyCustodyReport{}, err
 	}
-	defer func() { err = errors.Join(err, scope.close()) }()
+	return scopeCustody(scope, attrs)
+}
+
+// scopeCustody reports the custody of the key attrs names in scope, and
+// closes scope. A scope that does not close gives no report.
+func scopeCustody(scope *keyScope, attrs *types.KeyAttributes) (report types.KeyCustodyReport, err error) {
+	defer func() {
+		if err = errors.Join(err, scope.close()); err != nil {
+			report = types.KeyCustodyReport{}
+		}
+	}()
 
 	// DeriveKeyECDH sets the store type and binds the parent on the
 	// caller's attributes; the custody query resolves the same object on a
