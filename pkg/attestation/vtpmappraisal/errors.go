@@ -126,4 +126,16 @@ var (
 	// ErrGenerationUnknown: the generation source has no state generation
 	// for the VM.
 	ErrGenerationUnknown = errors.New("vtpm appraisal: vTPM state generation unknown for the VM")
+	// ErrGenerationRollback: GenerationRecords holds a higher generation
+	// for the VM than the one to record.
+	ErrGenerationRollback = errors.New("vtpm appraisal: vTPM state generation is below the recorded one")
+	// ErrGenerationInvalid: a generation of zero, or a VMRef that does not
+	// name a tenant, a host EK and a VM.
+	ErrGenerationInvalid = errors.New("vtpm appraisal: not a vTPM state generation of a named VM")
+	// ErrGenerationRecordFormat: the stored generation record has a format
+	// version this code does not read, or holds no generation.
+	ErrGenerationRecordFormat = errors.New("vtpm appraisal: vTPM state generation record not readable")
+	// ErrGenerationStore: the generation records cannot be opened, read or
+	// written.
+	ErrGenerationStore = errors.New("vtpm appraisal: vTPM state generation records unavailable")
 )
