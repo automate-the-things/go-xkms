@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/file"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -36,17 +37,17 @@ import (
 func newTestKeystore(t *testing.T) xkms.Backend {
 	t.Helper()
 
-	storage, err := file.New(t.TempDir())
+	store, err := file.New(t.TempDir())
 	if err != nil {
 		t.Fatalf("create storage: %v", err)
 	}
-	keys, err := newKeyBackend(storage)
+	keys, err := newKeyBackend(store)
 	if err != nil {
 		t.Fatalf("create PKCS#8 backend: %v", err)
 	}
 	t.Cleanup(func() { _ = keys.Close() })
 
-	ks, err := xkms.New(&xkms.BackendConfig{Backend: keys, CertStorage: storage})
+	ks, err := xkms.New(&xkms.BackendConfig{Backend: keys, CertStorage: store})
 	if err != nil {
 		t.Fatalf("create keystore: %v", err)
 	}
@@ -111,16 +112,45 @@ func startRun(t *testing.T) (url, keyDir string, result <-chan error) {
 	return "https://" + listener.Addr().String(), filepath.Join(tmp, "keystore-tls-server"), done
 }
 
-// TestRun_InterruptRemovesKeys proves the server answers with its certificate,
+// waitForCA returns the CA certificate the running example saves in its key
+// directory, so that a client can verify the server.
+func waitForCA(t *testing.T, keyDir string) *x509.Certificate {
+	t.Helper()
+
+	store, err := file.New(keyDir)
+	if err != nil {
+		t.Fatalf("open the example's storage: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		caCert, err := storage.GetCertParsed(t.Context(), store, "Example Root CA")
+		if err == nil {
+			return caCert
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the example saved no CA certificate: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestRun_InterruptRemovesKeys proves the server answers with a certificate of its CA,
 // and that an interrupt stops it normally and removes its key directory.
 func TestRun_InterruptRemovesKeys(t *testing.T) {
 	url, keyDir, result := startRun(t)
 
-	// The server's CA is only in its keystore, so the client reads the
-	// certificate without verifying it, like the curl -k the example prints.
+	// The certificate is for localhost and the URL has the listener's address.
+	roots := x509.NewCertPool()
+	roots.AddCert(waitForCA(t, keyDir))
 	client := &http.Client{
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS13}},
-		Timeout:   30 * time.Second,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{
+			RootCAs:    roots,
+			ServerName: "localhost",
+			MinVersion: tls.VersionTLS13,
+		}},
+		Timeout: 30 * time.Second,
 	}
 	defer client.CloseIdleConnections()
 
