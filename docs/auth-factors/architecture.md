@@ -1,6 +1,6 @@
 # Auth Factors — Architecture
 
-> **Status: NORMATIVE** · Feature: `auth-factors` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `auth-factors` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -38,7 +38,7 @@ would drift the moment a fifth factor was added.
 Four factors: `piv`, `pkcs11`, `fido2`, `mtls`.
 
 An embedded go-qrdb node is built with `NewNodeRegistry`
-(`pkg/factor/registry.go:114`), the same slice without `mtls`. A node's quorum
+(`pkg/factor/registry.go:106`), the same slice without `mtls`. A node's quorum
 share holders follow go-qrdb's mTLS contract: they are enrolled by their
 certificate's public key, bound by `qrdbsdk.CertThumbprint`, and answer with
 `qrdbsdk.SignQuorumChallenge`. go-qrdb's own `mtls` factor already verifies
@@ -111,9 +111,9 @@ and qrdb composes the answers into an authentication decision.
 ## After authentication: the session JWT on every transport
 
 A login ends in an xkms session JWT. xkmsd registers its configured
-authenticator (`buildAuthenticator`, `pkg/server/server.go:1259`) in the qrdb
+authenticator (`buildAuthenticator`, `pkg/server/server.go:1703`) in the qrdb
 node's authentication chain, after mTLS
-(`node.WithAuthenticators(ChainAfterMTLS, ...)`, `pkg/server/qrdb_node.go:153`).
+(`node.WithAuthenticators(ChainAfterMTLS, ...)`, `pkg/server/qrdb_node.go:176`).
 The bridge, `QRDBBearerAuthenticator.Authenticate`
 (`pkg/auth/qrdb_bearer.go:82`), takes the `Authorization: Bearer` value from
 whichever transport carried the call and verifies it with the live xkms
@@ -123,16 +123,17 @@ qrdb RBAC checks them per permission, and a token without a role is refused
 even when its signature is valid.
 
 There is no anonymous mode. `auth.enabled: false` and `auth.type: none` are
-refused at boot (`ErrAuthenticationDisabled`, `pkg/server/errors.go:510`).
+refused at boot (`ErrAuthenticationDisabled`, `pkg/server/errors.go:584`).
 The admin plane (`/admin`, `/api/v1/tenants`) is a permissioned module route
-(`AdminModule.RegisterHTTP`, `pkg/apimodule/admin_module.go:146`), not a
+(`AdminModule.RegisterHTTP`, `pkg/apimodule/admin_module.go:188`), not a
 public one. `TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode`
-(`pkg/server/unified_api_e2e_test.go:125`) is the proof:
+(`pkg/server/unified_api_e2e_test.go:129`) is the proof:
 - REST and HTTP/3 calls to the admin plane get 401 when anonymous and 200
   with the session JWT.
 - gRPC `ListBackends` gets `Unauthenticated` when anonymous and succeeds with
   the JWT.
-- An anonymous MCP connect fails, and with the JWT a connected MCP client
+- An anonymous MCP client can connect, because the `xkms_health` tool is
+  public, but a protected tool refuses it. With the JWT a connected MCP client
   lists algorithms.
 
 ## Trust boundaries

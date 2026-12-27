@@ -1,0 +1,66 @@
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package unix
+
+import (
+	"context"
+	"net/url"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+)
+
+// endingHealthServer calls end when a health check arrives and holds the answer
+// back until the caller has given up.
+type endingHealthServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	end context.CancelFunc
+}
+
+func (s *endingHealthServer) Health(ctx context.Context, _ *pb.HealthRequest) (*pb.HealthResponse, error) {
+	s.end()
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// TestConnect_HealthFailureKeepsItsCause checks a caller can tell why the
+// health check failed. gRPC reports an ended context as a status, so that
+// status is the cause Connect's error has to carry.
+func TestConnect_HealthFailureKeepsItsCause(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tr, err := New(transport.WithAddress(unixSocketServer(t, &endingHealthServer{end: cancel})))
+	require.NoError(t, err)
+
+	err = tr.Connect(ctx)
+	require.ErrorIs(t, err, ErrConnectionFailed)
+	assert.Equal(t, codes.Canceled, status.Code(err))
+}
+
+// TestConnect_ClientFailureKeepsItsCause checks the same for a socket path gRPC
+// cannot parse, which fails before any health check.
+func TestConnect_ClientFailureKeepsItsCause(t *testing.T) {
+	tr, err := New(transport.WithAddress("/%zz"))
+	require.NoError(t, err)
+
+	err = tr.Connect(context.Background())
+	require.ErrorIs(t, err, ErrConnectionFailed)
+	var parseErr *url.Error
+	assert.ErrorAs(t, err, &parseErr)
+}
