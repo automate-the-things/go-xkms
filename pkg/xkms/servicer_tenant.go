@@ -315,7 +315,7 @@ func tenantDetail(ctx context.Context, records TenantRecords, tenant transport.T
 // With tenant records wired, what the CA keeps for the tenant is released
 // before the tenant is deleted and its record removed after; a record that
 // cannot be removed is reported as a *TenantRecordError, the tenant itself
-// being gone.
+// being gone; deleting the tenant again then removes the record alone.
 //
 // Requires the composed TenantService; returns ErrTenantServiceNotConfigured
 // otherwise.
@@ -336,6 +336,9 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 	release := func(context.Context) {}
 	if records != nil {
 		if _, err := s.tenantService.GetTenant(ctx, tenantID); err != nil {
+			if errors.Is(err, qrdbsdk.ErrTenantMissing) || qrdbsdk.IsNotFound(err) {
+				return finishTenantDeletion(ctx, records, tenantID, err)
+			}
 			return err
 		}
 		release = records.PrepareTenantRelease(ctx, tenantID)
@@ -357,6 +360,23 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 		}
 	}
 	return deleteErr
+}
+
+// finishTenantDeletion removes the record an earlier deletion of tenantID,
+// which go-qrdb no longer holds, had to leave. It returns missing when there
+// is none.
+func finishTenantDeletion(ctx context.Context, records TenantRecords, tenantID string, missing error) error {
+	record, err := records.TenantRecord(ctx, tenantID)
+	if err != nil {
+		return errors.Join(missing, &TenantRecordError{Op: "read tenant record", TenantID: tenantID, Err: err})
+	}
+	if record == nil {
+		return missing
+	}
+	if err := records.DeleteTenantRecord(ctx, tenantID); err != nil {
+		return &TenantRecordError{Op: "delete tenant record", TenantID: tenantID, Err: err}
+	}
+	return nil
 }
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements (which

@@ -76,6 +76,9 @@ func serviceOver(t *testing.T, p types.KeyProvider) (*Service, xkms.Backend) {
 
 const inspectionID = kms.TenantInspectionCAIDPrefix + "1"
 
+// softwareIdentity is the identity of the fixtures' unnamed software backend.
+const softwareIdentity = "software"
+
 // A backend that can release the key, or that cannot say it does not, is
 // refused, and no key stays in it.
 func TestCreateNonExportableCAKey_Refused(t *testing.T) {
@@ -99,7 +102,7 @@ func TestCreateNonExportableCAKey_Refused(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			svc, base := serviceOver(t, provider(t))
-			signer, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, "")
+			signer, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "")
 			require.ErrorIs(t, err, kms.ErrKeyExportable)
 			assert.Nil(t, signer)
 			if name == "custody read fails" {
@@ -130,7 +133,7 @@ func TestCreateNonExportableCAKey_Accepted(t *testing.T) {
 			ctx := context.Background()
 			p := provider(t)
 			svc, _ := serviceOver(t, p)
-			signer, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, "ECDSA-P384")
+			signer, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "ECDSA-P384")
 			require.NoError(t, err)
 			pub, ok := signer.Public().(*ecdsa.PublicKey)
 			require.True(t, ok, "key is %T", signer.Public())
@@ -153,16 +156,67 @@ func TestCreateNonExportableCAKey_Accepted(t *testing.T) {
 	}
 }
 
+// unlistedProvider leaves every key out of its listing, as a backend does
+// that could not read a key's data, and fails its deletions with deleteErr.
+type unlistedProvider struct {
+	declaredProvider
+	deleteErr error
+}
+
+func (*unlistedProvider) ListKeys(context.Context) ([]*types.KeyAttributes, error) { return nil, nil }
+
+func (p *unlistedProvider) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	if p.deleteErr != nil {
+		return p.deleteErr
+	}
+	return p.declaredProvider.DeleteKey(ctx, attrs)
+}
+
+// The key is deleted by what it was made with, listed or not, and only the
+// backend's own answer says that it is gone.
+func TestDeleteNonExportableCAKey_Confirmed(t *testing.T) {
+	errToken := errors.New("token did not answer")
+	for _, algorithm := range []string{"", "ECDSA-P384", "RSA-2048", "Ed25519"} {
+		t.Run("algorithm "+algorithm, func(t *testing.T) {
+			ctx := context.Background()
+			p := &unlistedProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}}
+			svc, _ := serviceOver(t, p)
+			held := func() int {
+				t.Helper()
+				keys, err := p.KeyProvider.ListKeys(ctx)
+				require.NoError(t, err)
+				return len(keys)
+			}
+			at, full, err := svc.NonExportableBackend(ctx, algorithm)
+			require.NoError(t, err)
+			assert.Equal(t, softwareIdentity, at)
+			_, err = svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, at, full)
+			require.NoError(t, err)
+			require.Equal(t, 1, held())
+
+			p.deleteErr = errToken
+			require.ErrorIs(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, at, full), errToken)
+			p.deleteErr = nil
+			require.ErrorIs(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, "software:other", full), kms.ErrKeyBackendChanged)
+			require.Equal(t, 1, held())
+
+			require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, at, full))
+			assert.Zero(t, held())
+			require.NoError(t, svc.DeleteNonExportableCAKey(ctx, "acme", inspectionID, at, full), "the backend says it holds no such key")
+		})
+	}
+}
+
 func TestCreateNonExportableCAKey_DefaultAndBadAlgorithm(t *testing.T) {
 	ctx := context.Background()
 	svc, base := serviceOver(t, declaredProvider{KeyProvider: softwareProvider(t)})
-	_, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, "ECDSA-P999")
+	_, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "ECDSA-P999")
 	require.ErrorIs(t, err, kms.ErrInvalidInput)
 	keys, err := base.ListKeys(ctx)
 	require.NoError(t, err)
 	require.Empty(t, keys)
 
-	signer, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, "")
+	signer, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "")
 	require.NoError(t, err)
 	pub, ok := signer.Public().(*ecdsa.PublicKey)
 	require.True(t, ok)
@@ -174,7 +228,7 @@ func TestCreateNonExportableCAKey_DefaultAndBadAlgorithm(t *testing.T) {
 func TestInspectionCAKey_PurposeAndReservedName(t *testing.T) {
 	ctx := context.Background()
 	svc, _ := serviceOver(t, declaredProvider{KeyProvider: softwareProvider(t)})
-	_, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, "")
+	_, err := svc.CreateNonExportableCAKey(ctx, "acme", inspectionID, softwareIdentity, "")
 	require.NoError(t, err)
 	keys, err := svc.ListSigningKeys(ctx, "acme")
 	require.NoError(t, err)

@@ -15,6 +15,7 @@ package server
 
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // TenantCAKeys returns the server's one tenant CA key service: tenant root and
@@ -25,7 +26,23 @@ import (
 // each use, so the service may be built before the backends are loaded.
 func (s *Server) TenantCAKeys() *backendkms.Service {
 	s.caKeyServiceOnce.Do(func() {
-		s.caKeyService = backendkms.New(s.tenantCAKeyBackend)
+		s.caKeyService = backendkms.New(func() (xkms.Backend, error) {
+			name, b, err := s.namedTenantCAKeyBackend()
+			if err != nil {
+				return nil, err
+			}
+			return namedKeyBackend{Backend: b, name: name}, nil
+		})
 	})
 	return s.caKeyService
 }
+
+// namedKeyBackend is a key backend with the name it is configured under, by
+// which the key service tells one backend from another of the same type.
+type namedKeyBackend struct {
+	xkms.Backend
+	name string
+}
+
+// NamedKeyBackend returns the backend and its name to the key service.
+func (b namedKeyBackend) NamedKeyBackend() (string, xkms.Backend) { return b.name, b.Backend }

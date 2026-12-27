@@ -19,18 +19,25 @@ package admin
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
+	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
@@ -129,6 +136,9 @@ func TestInspectionCA_CreateReadDestroy(t *testing.T) {
 	read, err := other.GetInspectionCA(ctx, inspectedTenant)
 	require.NoError(t, err)
 	assert.Equal(t, made.CertificatePEM, read.CertificatePEM)
+	stored, err := f.base.ListCerts(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, stored, "the certificate stands in the tenant's record alone")
 	_, err = other.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "Second"})
 	require.ErrorIs(t, err, ErrInspectionCAExists)
 	assert.Equal(t, 1, f.keyCount(t))
@@ -255,26 +265,54 @@ func TestInspectionCA_SeparateFromIdentity(t *testing.T) {
 
 // faultyKeys fails the operations its fields name.
 type faultyKeys struct {
-	kms.TenantCAKeys
-	storeErr, deleteErr error
-	beforeStore         func()
+	*backendkms.Service
+	// createErr is returned once the key is made, so the key is left.
+	createErr, deleteErr error
+	// beforeCreate runs right before the key is made, afterCreate right after.
+	beforeCreate, afterCreate func()
+	signs                     atomic.Int32
 }
 
-func (k *faultyKeys) StoreCACertificate(ctx context.Context, tenantID, caID string, cert *x509.Certificate) error {
-	if k.beforeStore != nil {
-		k.beforeStore()
+func (k *faultyKeys) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) (crypto.Signer, error) {
+	if k.beforeCreate != nil {
+		k.beforeCreate()
 	}
-	if k.storeErr != nil {
-		return k.storeErr
+	signer, err := k.Service.CreateNonExportableCAKey(ctx, tenantID, caID, backend, algorithm)
+	if err != nil {
+		return nil, err
 	}
-	return k.TenantCAKeys.StoreCACertificate(ctx, tenantID, caID, cert)
+	if k.afterCreate != nil {
+		k.afterCreate()
+	}
+	if k.createErr != nil {
+		return nil, k.createErr
+	}
+	return countedSigner{signer, &k.signs}, nil
+}
+
+func (k *faultyKeys) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) error {
+	if k.deleteErr != nil {
+		return k.deleteErr
+	}
+	return k.Service.DeleteNonExportableCAKey(ctx, tenantID, caID, backend, algorithm)
 }
 
 func (k *faultyKeys) DeleteCA(ctx context.Context, tenantID, caID string) error {
 	if k.deleteErr != nil {
 		return k.deleteErr
 	}
-	return k.TenantCAKeys.DeleteCA(ctx, tenantID, caID)
+	return k.Service.DeleteCA(ctx, tenantID, caID)
+}
+
+// countedSigner counts the signatures its key makes.
+type countedSigner struct {
+	crypto.Signer
+	signs *atomic.Int32
+}
+
+func (c countedSigner) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	c.signs.Add(1)
+	return c.Signer.Sign(random, digest, opts)
 }
 
 var errDeleteDown = errors.New("key deletion down")
@@ -283,26 +321,26 @@ func TestInspectionCA_FailedCreationLeavesNothing(t *testing.T) {
 	ctx := context.Background()
 	f := newInspectionFixture(t)
 	svc := f.replica(t)
-	keys := &faultyKeys{TenantCAKeys: f.keys, storeErr: errCertStoreDown}
+	keys := &faultyKeys{Service: f.keys, createErr: errCertStoreDown}
 	svc.SetTenantCAKeys(keys)
 
 	// The request is cancelled too: the clean-up still runs.
 	cancelled, cancel := context.WithCancel(ctx)
-	keys.beforeStore = cancel
+	keys.afterCreate = cancel
 	_, err := svc.CreateInspectionCA(cancelled, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 	require.ErrorIs(t, err, errCertStoreDown)
 	assert.Zero(t, f.keyCount(t))
 	assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
 
 	// A key that cannot be deleted stays named, and a destroy removes it.
-	keys.beforeStore, keys.deleteErr = nil, errDeleteDown
+	keys.afterCreate, keys.deleteErr = nil, errDeleteDown
 	_, err = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 	require.ErrorIs(t, err, errCertStoreDown)
 	require.ErrorIs(t, err, errDeleteDown)
 	left, err := svc.GetInspectionCA(ctx, inspectedTenant)
 	require.NoError(t, err)
 	assert.Equal(t, entities.CAStatusCreating, left.Status)
-	keys.storeErr, keys.deleteErr = nil, nil
+	keys.createErr, keys.deleteErr = nil, nil
 	require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant))
 	assert.Zero(t, f.keyCount(t))
 	assert.Empty(t, tenantRecord(t, svc, inspectedTenant).RevokedInspectionCAs, "it never had a certificate")
@@ -313,16 +351,27 @@ func TestInspectionCA_CryptoPolicyRefused(t *testing.T) {
 	ctx := context.Background()
 	f := newInspectionFixture(t)
 	svc := f.replica(t)
+	keys := &faultyKeys{Service: f.keys}
+	svc.SetTenantCAKeys(keys)
 	errPolicy := errors.New("not allowed")
 	svc.SetIssuerSignaturePolicy(func(_ context.Context, tenant string, issuer *x509.Certificate) error {
 		assert.Equal(t, inspectedTenant, tenant)
 		assert.Equal(t, x509.ECDSA, issuer.PublicKeyAlgorithm)
+		assert.IsType(t, &ecdsa.PublicKey{}, issuer.PublicKey)
+		assert.Equal(t, "x", issuer.Subject.CommonName)
+		assert.Equal(t, issuer.Subject, issuer.Issuer)
 		return errPolicy
 	})
 	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 	require.ErrorIs(t, err, errPolicy)
+	assert.Zero(t, keys.signs.Load(), "a refused key must sign nothing")
 	assert.Zero(t, f.keyCount(t))
 	assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+
+	svc.SetIssuerSignaturePolicy(func(context.Context, string, *x509.Certificate) error { return nil })
+	_, err = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.NoError(t, err)
+	assert.Equal(t, int32(1), keys.signs.Load())
 }
 
 // A destroy whose key deletion failed leaves the authority revoked, never
@@ -331,7 +380,7 @@ func TestInspectionCA_DestroyRetried(t *testing.T) {
 	ctx := context.Background()
 	f := newInspectionFixture(t)
 	svc := f.replica(t)
-	keys := &faultyKeys{TenantCAKeys: f.keys}
+	keys := &faultyKeys{Service: f.keys}
 	svc.SetTenantCAKeys(keys)
 	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 	require.NoError(t, err)
@@ -341,6 +390,8 @@ func TestInspectionCA_DestroyRetried(t *testing.T) {
 	left, err := svc.GetInspectionCA(ctx, inspectedTenant)
 	require.NoError(t, err)
 	assert.Equal(t, entities.CAStatusRevoked, left.Status)
+	assert.Empty(t, left.CertificatePEM, "only an active authority's certificate is given out")
+	assert.NotEmpty(t, left.SerialNumber)
 	_, err = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "y"})
 	require.ErrorIs(t, err, ErrInspectionCAExists)
 
@@ -356,7 +407,7 @@ func TestInspectionCA_DestroyedWhileCreating(t *testing.T) {
 	ctx := context.Background()
 	f := newInspectionFixture(t)
 	svc, other := f.replica(t), f.replica(t)
-	svc.SetTenantCAKeys(&faultyKeys{TenantCAKeys: f.keys, beforeStore: func() {
+	svc.SetTenantCAKeys(&faultyKeys{Service: f.keys, afterCreate: func() {
 		assert.NoError(t, other.DestroyInspectionCA(ctx, inspectedTenant))
 	}})
 	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
@@ -403,6 +454,420 @@ func TestInspectionCA_InTenantKeyInventory(t *testing.T) {
 	assert.Contains(t, inventory, made.ID)
 	svc.releaseTenantCAKeys(ctx, inspectedTenant, inventory)
 	assert.Zero(t, f.keyCount(t))
+}
+
+// namedBackend is a key backend with the name it is configured under, as the
+// server hands it out.
+type namedBackend struct {
+	xkms.Backend
+	name string
+}
+
+func (b namedBackend) NamedKeyBackend() (string, xkms.Backend) { return b.name, b.Backend }
+
+// The record names the backend that holds the key: with another backend at
+// hand a destroy is refused and the record stays.
+func TestInspectionCA_BackendChanged(t *testing.T) {
+	ctx := context.Background()
+	f, elsewhere := newInspectionFixture(t), newInspectionFixture(t)
+	svc := f.replica(t)
+	atHand := namedBackend{f.base, "first"}
+	svc.SetTenantCAKeys(backendkms.New(func() (xkms.Backend, error) { return atHand, nil }))
+	made, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.NoError(t, err)
+
+	atHand = namedBackend{elsewhere.base, "second"}
+	for range 2 {
+		require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), kms.ErrKeyBackendChanged)
+		require.ErrorIs(t, svc.DeleteTenantRecord(ctx, inspectedTenant), kms.ErrKeyBackendChanged)
+		left, err := svc.GetInspectionCA(ctx, inspectedTenant)
+		require.NoError(t, err)
+		assert.Equal(t, made.ID, left.ID)
+		assert.Equal(t, 1, f.keyCount(t))
+	}
+
+	atHand = namedBackend{f.base, "first"}
+	require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant))
+	assert.Zero(t, f.keyCount(t))
+	_, err = svc.GetInspectionCA(ctx, inspectedTenant)
+	require.ErrorIs(t, err, ErrInspectionCANotFound)
+}
+
+// expireCreation moves the authority's creation so far back that its creator
+// can make no key any more.
+func expireCreation(t *testing.T, svc *TenantAwareAdminService, tenantID string) {
+	t.Helper()
+	past := time.Now().Add(-time.Second)
+	_, err := svc.updateTenantRecord(context.Background(), tenantID, nil, func(tenant *entities.Tenant) error {
+		tenant.InspectionCA.CreatingUntil = &past
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+// A destroy that comes before the key is made leaves the authority in the
+// record, so the key a creator then makes and never cleans up is named, and a
+// repeated destroy removes it.
+func TestInspectionCA_DestroyedBeforeKeyMade(t *testing.T) {
+	ctx := context.Background()
+	f := newInspectionFixture(t)
+	svc, other := f.replica(t), f.replica(t)
+	svc.SetTenantCAKeys(&faultyKeys{
+		Service: f.keys,
+		beforeCreate: func() {
+			assert.NoError(t, other.DestroyInspectionCA(ctx, inspectedTenant))
+			assert.Zero(t, f.keyCount(t))
+		},
+		// The creator stops here: no code of its own runs any more.
+		afterCreate: runtime.Goexit,
+	})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		_, _ = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	}()
+	<-stopped
+	require.Equal(t, 1, f.keyCount(t), "the creator made the key after the destroy")
+
+	left, err := other.GetInspectionCA(ctx, inspectedTenant)
+	require.NoError(t, err)
+	assert.Equal(t, entities.CAStatusRevoked, left.Status)
+	_, err = f.keys.CASigner(ctx, inspectedTenant, left.ID)
+	require.NoError(t, err, "the record names the key")
+
+	require.NoError(t, other.DestroyInspectionCA(ctx, inspectedTenant))
+	assert.Zero(t, f.keyCount(t))
+	_, err = other.GetInspectionCA(ctx, inspectedTenant)
+	require.NoError(t, err, "the entry stays while the creator may still make the key")
+
+	expireCreation(t, other, inspectedTenant)
+	require.NoError(t, other.DestroyInspectionCA(ctx, inspectedTenant))
+	_, err = other.GetInspectionCA(ctx, inspectedTenant)
+	require.ErrorIs(t, err, ErrInspectionCANotFound)
+}
+
+// A creator whose reservation is gone makes no key, and one that cannot
+// delete the key it made names it in the record again.
+func TestInspectionCA_CreatorFindsReservationGone(t *testing.T) {
+	ctx := context.Background()
+	f := newInspectionFixture(t)
+	svc, other := f.replica(t), f.replica(t)
+	require.ErrorIs(t, svc.checkInspectionReservation(ctx, inspectedTenant, "inspection-x"), ErrInspectionCAInterrupted)
+
+	keys := &faultyKeys{Service: f.keys, deleteErr: errDeleteDown}
+	keys.afterCreate = func() {
+		expireCreation(t, other, inspectedTenant)
+		assert.NoError(t, other.DestroyInspectionCA(ctx, inspectedTenant))
+		// The backend makes the key once more, after the entry is gone.
+		_, err := f.keys.CreateNonExportableCAKey(ctx, inspectedTenant, "inspection-late", "software", "")
+		assert.NoError(t, err)
+	}
+	svc.SetTenantCAKeys(keys)
+	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.ErrorIs(t, err, ErrInspectionCAInterrupted)
+	require.ErrorIs(t, err, errDeleteDown)
+	left, err := svc.GetInspectionCA(ctx, inspectedTenant)
+	require.NoError(t, err)
+	assert.Equal(t, entities.CAStatusRevoked, left.Status)
+	require.NoError(t, other.DestroyInspectionCA(ctx, inspectedTenant), "one destroy finishes: the creator is done")
+	_, err = svc.GetInspectionCA(ctx, inspectedTenant)
+	require.ErrorIs(t, err, ErrInspectionCANotFound)
+}
+
+// mainKeys is a key service written before inspection authorities: it has
+// the methods of kms.TenantCAKeys and no other. They are spelled out, so that
+// a method added to that interface breaks this file.
+type mainKeys struct{ svc *backendkms.Service }
+
+func (k mainKeys) CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error) {
+	return k.svc.CreateCAKey(ctx, tenantID, caID, algorithm)
+}
+
+func (k mainKeys) CASigner(ctx context.Context, tenantID, caID string) (crypto.Signer, error) {
+	return k.svc.CASigner(ctx, tenantID, caID)
+}
+
+func (k mainKeys) StoreCACertificate(ctx context.Context, tenantID, caID string, cert *x509.Certificate) error {
+	return k.svc.StoreCACertificate(ctx, tenantID, caID, cert)
+}
+
+func (k mainKeys) CACertificate(ctx context.Context, tenantID, caID string) (*x509.Certificate, error) {
+	return k.svc.CACertificate(ctx, tenantID, caID)
+}
+
+func (k mainKeys) DeleteCA(ctx context.Context, tenantID, caID string) error {
+	return k.svc.DeleteCA(ctx, tenantID, caID)
+}
+
+// A key service written before still is a tenant CA key service, by the type
+// assertion the ACME client and the ACME handlers make, and is refused for an
+// inspection authority before anything is reserved.
+func TestInspectionCA_KeyServiceWithoutInspectionKeys(t *testing.T) {
+	ctx := context.Background()
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	var service any = mainKeys{f.keys}
+	keys, ok := service.(kms.TenantCAKeys)
+	require.True(t, ok)
+	svc.SetTenantCAKeys(keys)
+	_, err := svc.caInventoryRecord(ctx, inspectedTenant)
+	require.NoError(t, err)
+
+	_, err = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.ErrorIs(t, err, ErrTenantCAKeysNotConfigured)
+	assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+	assert.Zero(t, f.keyCount(t))
+	require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), ErrTenantCAKeysNotConfigured)
+}
+
+// A backend with one fixed key slot is refused before the reservation.
+func TestInspectionCA_FixedSlotRefused(t *testing.T) {
+	ctx := context.Background()
+	f := newInspectionFixture(t)
+	t.Cleanup(keyslot.Register(func(p any) (fixed, known bool) {
+		is := p == any(f.base.KeyProvider())
+		return is, is
+	}))
+	svc := f.replica(t)
+	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.ErrorIs(t, err, backendkms.ErrFixedSlot)
+	assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+}
+
+// A record under the hash of the asked ID that names another tenant is
+// refused, unchanged and without a word about that tenant.
+func TestInspectionCA_OtherTenantsRecordRefused(t *testing.T) {
+	ctx := context.Background()
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	const holder = "holder-of-the-record"
+	record := newTenantEntity(holder, "Holder", nil)
+	record.SetEntityID(entities.StringToEntityID(inspectedTenant))
+	reservation := &entities.TenantInspectionCA{ID: "inspection-held", Status: entities.CAStatusCreating}
+
+	for name, authority := range map[string]*entities.TenantInspectionCA{"none": nil, "one": reservation} {
+		t.Run(name, func(t *testing.T) {
+			record.InspectionCA = authority
+			require.NoError(t, svc.tenantDAO.Save(ctx, record))
+			refused := func(err error) {
+				t.Helper()
+				require.ErrorIs(t, err, ErrInvalidTenantID)
+				assert.NotContains(t, err.Error(), holder)
+				assert.NotContains(t, err.Error(), "Holder")
+			}
+			_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			refused(err)
+			_, err = svc.GetInspectionCA(ctx, inspectedTenant)
+			refused(err)
+			refused(svc.DestroyInspectionCA(ctx, inspectedTenant))
+			refused(svc.DeleteTenantRecord(ctx, inspectedTenant))
+			// The activation checks the record it changes.
+			refused(reservedInspectionCA(record, inspectedTenant, "inspection-held"))
+
+			kept := tenantRecord(t, svc, inspectedTenant)
+			assert.Equal(t, holder, kept.ID)
+			assert.Equal(t, authority, kept.InspectionCA)
+		})
+	}
+	assert.Zero(t, f.keyCount(t))
+}
+
+// hookedTenants is a tenant service that runs a hook before a deletion
+// commits.
+type hookedTenants struct {
+	*fakeTenantServicer
+	beforeDelete func()
+}
+
+func (h *hookedTenants) DeleteTenant(ctx context.Context, tenantID string) error {
+	if h.beforeDelete != nil {
+		h.beforeDelete()
+	}
+	return h.fakeTenantServicer.DeleteTenant(ctx, tenantID)
+}
+
+// deletionFixture is a live tenant and a replica that serves it.
+func (f *inspectionFixture) liveTenant(t *testing.T) (*TenantAwareAdminService, *hookedTenants) {
+	t.Helper()
+	svc, tenants := f.replica(t), &hookedTenants{fakeTenantServicer: newFakeTenantServicer()}
+	svc.SetTenantService(tenants)
+	createInspectedTenant(t, svc)
+	return svc, tenants
+}
+
+func inspectedTenantRequest() CreateTenantRequest {
+	return CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: inspectedTenant, Name: "Inspected"}
+}
+
+func createInspectedTenant(t *testing.T, svc *TenantAwareAdminService) {
+	t.Helper()
+	_, err := svc.CreateTenant(context.Background(), inspectedTenantRequest())
+	require.NoError(t, err)
+}
+
+// tenantDeleters are the two callers that delete a tenant and its record.
+var tenantDeleters = map[string]func(*TenantAwareAdminService, qrdbsdk.ServiceTenantServicer) func(context.Context, string) error{
+	"admin": func(svc *TenantAwareAdminService, _ qrdbsdk.ServiceTenantServicer) func(context.Context, string) error {
+		return svc.DeleteTenant
+	},
+	"core": func(svc *TenantAwareAdminService, tenants qrdbsdk.ServiceTenantServicer) func(context.Context, string) error {
+		core := &xkms.XKMSService{}
+		core.SetTenantRecords(svc)
+		core.SetTenantService(tenants)
+		return core.DeleteTenant
+	},
+}
+
+// A tenant's record stays while it names a key that was not deleted, the
+// caller is told, no tenant takes its place, and a repeated deletion finishes.
+func TestDeleteTenant_InspectionKeyNotDeleted(t *testing.T) {
+	ctx := context.Background()
+	for name, deleter := range tenantDeleters {
+		t.Run(name, func(t *testing.T) {
+			f := newInspectionFixture(t)
+			svc, tenants := f.liveTenant(t)
+			keys := &faultyKeys{Service: f.keys}
+			svc.SetTenantCAKeys(keys)
+			made, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			require.NoError(t, err)
+
+			keys.deleteErr = errDeleteDown
+			deleteTenant := deleter(svc, tenants)
+			for range 2 {
+				require.ErrorIs(t, deleteTenant(ctx, inspectedTenant), errDeleteDown)
+				assert.Equal(t, made.ID, tenantRecord(t, svc, inspectedTenant).InspectionCA.ID)
+			}
+			_, err = svc.CreateTenant(ctx, inspectedTenantRequest())
+			require.ErrorIs(t, err, errDeleteDown)
+			require.ErrorIs(t, svc.CreateTenantRecord(ctx, inspectedTenant, "Again", nil), errDeleteDown)
+			require.Error(t, svc.saveTenantEntity(ctx, newTenantEntity(inspectedTenant, "Again", nil)))
+			assert.Equal(t, made.ID, tenantRecord(t, svc, inspectedTenant).InspectionCA.ID)
+			assert.Equal(t, 1, f.keyCount(t))
+
+			keys.deleteErr = nil
+			require.NoError(t, deleteTenant(ctx, inspectedTenant))
+			assert.Zero(t, f.keyCount(t))
+			record, err := svc.TenantRecord(ctx, inspectedTenant)
+			require.NoError(t, err)
+			assert.Nil(t, record)
+			require.Error(t, deleteTenant(ctx, inspectedTenant), "nothing is left to delete")
+		})
+	}
+}
+
+// A tenant made again gets a record of its own once the key an earlier one
+// left is gone, and a late step of the earlier deletion takes nothing of it.
+func TestDeleteTenant_MadeAgainKeepsItsAuthority(t *testing.T) {
+	ctx := context.Background()
+	f := newInspectionFixture(t)
+	svc, tenants := f.liveTenant(t)
+	keys := &faultyKeys{Service: f.keys}
+	svc.SetTenantCAKeys(keys)
+	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "first"})
+	require.NoError(t, err)
+	release := svc.PrepareTenantRelease(ctx, inspectedTenant)
+	keys.deleteErr = errDeleteDown
+	require.ErrorIs(t, svc.DeleteTenant(ctx, inspectedTenant), errDeleteDown)
+
+	keys.deleteErr = nil
+	createInspectedTenant(t, svc)
+	assert.Zero(t, f.keyCount(t), "the earlier tenant's key goes before the new tenant is made")
+	made, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "second"})
+	require.NoError(t, err)
+	assert.Contains(t, tenants.tenants, inspectedTenant)
+
+	release(ctx)
+	require.NoError(t, svc.DeleteTenantRecord(ctx, inspectedTenant))
+	read, err := svc.GetInspectionCA(ctx, inspectedTenant)
+	require.NoError(t, err)
+	assert.Equal(t, made.ID, read.ID)
+	assert.Equal(t, entities.CAStatusActive, read.Status)
+	assert.Equal(t, 1, f.keyCount(t))
+}
+
+// No authority is reserved once the tenant's deletion has begun.
+func TestDeleteTenant_CreationAfterItBegan(t *testing.T) {
+	ctx := context.Background()
+	for name, deleter := range tenantDeleters {
+		t.Run(name, func(t *testing.T) {
+			f := newInspectionFixture(t)
+			svc, tenants := f.liveTenant(t)
+			other := f.replica(t)
+			other.SetTenantService(tenants)
+			tenants.beforeDelete = func() {
+				_, err := other.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+				assert.ErrorIs(t, err, ErrTenantDeleted)
+				assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+			}
+			require.NoError(t, deleter(svc, tenants)(ctx, inspectedTenant))
+			_, err := other.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			require.ErrorIs(t, err, ErrTenantNotFound)
+			assert.Zero(t, f.keyCount(t))
+		})
+	}
+}
+
+// A tenant deleted while its authority is being made keeps its record until
+// the creator is done; the creator leaves no key, and a repeated deletion
+// finishes.
+func TestDeleteTenant_DuringCreation(t *testing.T) {
+	ctx := context.Background()
+	for name, deleter := range tenantDeleters {
+		t.Run(name, func(t *testing.T) {
+			f := newInspectionFixture(t)
+			svc, tenants := f.liveTenant(t)
+			other := f.replica(t)
+			other.SetTenantService(tenants)
+			deleteTenant := deleter(other, tenants)
+			svc.SetTenantCAKeys(&faultyKeys{Service: f.keys, beforeCreate: func() {
+				assert.ErrorIs(t, deleteTenant(ctx, inspectedTenant), errInspectionCAStillCreating)
+				assert.NotNil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+			}})
+			_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			require.ErrorIs(t, err, ErrTenantNotFound)
+			assert.Zero(t, f.keyCount(t))
+
+			require.NoError(t, deleteTenant(ctx, inspectedTenant))
+			record, err := svc.TenantRecord(ctx, inspectedTenant)
+			require.NoError(t, err)
+			assert.Nil(t, record)
+		})
+	}
+}
+
+// unreadableTenantDAO is a record store that cannot be read.
+type unreadableTenantDAO struct {
+	qrdbsdk.GenericDAO[*entities.Tenant]
+}
+
+var errRecordUnreadable = errors.New("tenant record cannot be read")
+
+func (unreadableTenantDAO) Get(context.Context, uint64) (*entities.Tenant, error) {
+	return nil, errRecordUnreadable
+}
+
+// A record that cannot be read may name a key: the deletion says so.
+func TestDeleteTenant_RecordUnreadable(t *testing.T) {
+	ctx := context.Background()
+	for name, deleter := range tenantDeleters {
+		t.Run(name, func(t *testing.T) {
+			f := newInspectionFixture(t)
+			svc, tenants := f.liveTenant(t)
+			_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			require.NoError(t, err)
+			dao := svc.tenantDAO
+			svc.tenantDAO = unreadableTenantDAO{dao}
+			deleteTenant := deleter(svc, tenants)
+			for range 2 {
+				require.ErrorIs(t, deleteTenant(ctx, inspectedTenant), errRecordUnreadable)
+			}
+			svc.tenantDAO = dao
+			assert.NotNil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+			assert.Equal(t, 1, f.keyCount(t))
+			require.NoError(t, deleteTenant(ctx, inspectedTenant))
+			assert.Zero(t, f.keyCount(t))
+		})
+	}
 }
 
 func TestUnexpiredInspectionCAs(t *testing.T) {

@@ -58,6 +58,10 @@ type Tenant struct {
 	// authorities whose certificates have not expired yet.
 	RevokedInspectionCAs []*TenantInspectionCA `json:"revokedInspectionCAs,omitempty" yaml:"revokedInspectionCAs,omitempty"`
 
+	// InspectionClosedUntil is set when a deletion of the tenant begins: no
+	// inspection authority is reserved before that time.
+	InspectionClosedUntil *time.Time `json:"inspectionClosedUntil,omitempty" yaml:"inspectionClosedUntil,omitempty"`
+
 	// Settings contains tenant-specific configuration.
 	Settings *TenantSettings `json:"settings,omitempty" yaml:"settings,omitempty"`
 
@@ -118,6 +122,13 @@ type TenantInspectionCA struct {
 
 	// KeyAlgorithm is the key algorithm with its curve or size.
 	KeyAlgorithm string `json:"keyAlgorithm,omitempty" yaml:"keyAlgorithm,omitempty"`
+
+	// KeyBackend identifies the key backend that holds the key.
+	KeyBackend string `json:"keyBackend,omitempty" yaml:"keyBackend,omitempty"`
+
+	// CreatingUntil is the time until which the authority's creator may
+	// still make its key; nil once the creator makes none any more.
+	CreatingUntil *time.Time `json:"creatingUntil,omitempty" yaml:"creatingUntil,omitempty"`
 
 	// NotBefore is the start of the certificate validity period.
 	NotBefore time.Time `json:"notBefore" yaml:"notBefore"`
