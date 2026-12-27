@@ -15,6 +15,7 @@ package handlers
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -23,11 +24,13 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/go-jose/go-jose/v4"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 )
@@ -53,16 +56,9 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 	s.logger.Debug("RevokeCertHandler", "method", r.Method, "url", r.URL)
 	ctx := r.Context()
 
-	// Parse and validate the requesting account
-	account, payload, err := s.parseKID(ctx, r)
-	if err != nil {
-		writeError(w, common.MalformedError("Failed to parse account key", nil))
-		return
-	}
-
-	// Verify account is valid and active
-	if account.Status != common.StatusValid {
-		writeError(w, common.Unauthorized("Account is not active"))
+	requester, payload, problem := s.authenticateRevocation(r)
+	if problem != nil {
+		writeError(w, problem)
 		return
 	}
 
@@ -127,7 +123,7 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 	storedCert, err := parseStoredCertificatePEM(entity.PEM)
 	if err != nil {
 		s.logger.Error("Failed to parse stored certificate record",
-			slog.Uint64("account_id", account.ID),
+			requester.logAttr(),
 			slog.String("serial", cert.SerialNumber.String()),
 			slog.String("error", err.Error()))
 		writeError(w, common.ServerInternal("Failed to parse stored certificate"))
@@ -135,12 +131,12 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	if !bytes.Equal(cert.Raw, storedCert.Raw) {
 		s.logger.Warn("Revocation request certificate does not match stored record",
-			slog.Uint64("account_id", account.ID),
+			requester.logAttr(),
 			slog.String("serial", cert.SerialNumber.String()))
 
 		if auditErr := s.recordAudit(audit.EventAuthorizationFailed, s.auditLog.LogWithContext(auditContext(r),
 			audit.EventAuthorizationFailed,
-			auditAccountRef(account.ID),
+			requester.actor(),
 			"certificate:"+cert.SerialNumber.String(),
 			"revoke",
 			audit.ResultFailure,
@@ -155,91 +151,13 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// RFC 8555 Section 7.6: Authorization for revocation
-	// An account can revoke a certificate if it has valid authorizations
-	// for all identifiers in the certificate. Extract DNS names from the
-	// STORED certificate (CN and SANs) - never the submitted one.
-	dnsNames := storedCert.DNSNames
-	if storedCert.Subject.CommonName != "" {
-		// Check if CN is already in DNSNames
-		found := false
-		for _, name := range dnsNames {
-			if name == storedCert.Subject.CommonName {
-				found = true
-				break
-			}
-		}
-		if !found {
-			dnsNames = append(dnsNames, storedCert.Subject.CommonName)
-		}
-	}
-
-	if len(dnsNames) == 0 {
-		s.logger.Warn("Certificate has no identifiers to authorize revocation against",
-			slog.Uint64("account_id", account.ID),
-			slog.String("serial", cert.SerialNumber.String()))
-		writeError(w, common.Unauthorized("Certificate has no identifiers to authorize revocation"))
+	if problem := s.authorizeRevocation(r, requester, storedCert); problem != nil {
+		writeError(w, problem)
 		return
-	}
-
-	// Verify the account has valid authorizations for all domains
-	authzDAO, err := s.storageFactory.AuthorizationDAO(account.ID)
-	if err != nil {
-		writeError(w, common.ServerInternal("Failed to create authorization DAO"))
-		return
-	}
-
-	// Get all authorizations for this account
-	var authorizations []*entities.ACMEAuthorization
-	err = authzDAO.ForEachPage(ctx, qrdbsdk.PageQuery{PageSize: 1000}, func(page qrdbsdk.PageResult[*entities.ACMEAuthorization]) error {
-		authorizations = append(authorizations, page.Entities...)
-		return nil
-	})
-	if err != nil {
-		writeError(w, common.ServerInternal("Failed to retrieve authorizations"))
-		return
-	}
-
-	// Build a map of valid authorizations by domain
-	validAuthz := make(map[string]bool)
-	for _, authz := range authorizations {
-		if authz.Status == common.StatusValid && authz.Identifier.Type == "dns" {
-			validAuthz[authz.Identifier.Value] = true
-		}
-	}
-
-	// Check if account has authorization for all certificate domains
-	for _, domain := range dnsNames {
-		if !validAuthz[domain] {
-			s.logger.Warn("Unauthorized revocation attempt",
-				slog.Uint64("account_id", account.ID),
-				slog.String("domain", domain),
-				slog.String("serial", cert.SerialNumber.String()))
-
-			// An account trying to revoke a certificate it never proved control
-			// over is a security event, so it is recorded even though nothing
-			// changed.
-			if auditErr := s.recordAudit(audit.EventAuthorizationFailed, s.auditLog.LogWithContext(auditContext(r),
-				audit.EventAuthorizationFailed,
-				auditAccountRef(account.ID),
-				"certificate:"+cert.SerialNumber.String(),
-				"revoke",
-				audit.ResultFailure,
-				map[string]interface{}{
-					"serial_number":     cert.SerialNumber.String(),
-					"domain":            domain,
-					"unauthorized_kind": "no valid authorization for certificate domain",
-				})); auditErr != nil {
-				writeError(w, common.ServerInternal("Failed to record audit event"))
-				return
-			}
-			writeError(w, common.Unauthorized("Account not authorized for certificate domain: "+domain))
-			return
-		}
 	}
 
 	s.logger.Info("Authorization verified for certificate revocation",
-		slog.Uint64("account_id", account.ID),
+		requester.logAttr(),
 		slog.String("serial", cert.SerialNumber.String()))
 
 	// Revoke the certificate with the canonical CA revocation entry point
@@ -266,14 +184,246 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	s.logger.Debug("Revoked certificate", slog.String("serial", cert.SerialNumber.String()))
-	if auditErr := s.recordAudit(audit.EventCertificateRevoked, audit.LogCertificateRevoked(auditContext(r), s.auditLog,
-		auditAccountID(account.ID), cert.SerialNumber.String(), reason)); auditErr != nil {
+	if auditErr := s.recordAudit(audit.EventCertificateRevoked,
+		s.logCertificateRevoked(r, requester, cert.SerialNumber.String(), reason)); auditErr != nil {
 		writeError(w, common.ServerInternal("Failed to record audit event"))
 		return
 	}
-	metrics.NewMetricsCollector(account.TenantID).RecordCertificateRevoked()
+	metrics.NewMetricsCollector(requester.tenantID()).RecordCertificateRevoked()
 
 	w.WriteHeader(http.StatusOK)
+}
+
+// revocationRequester is the party that signed a revocation request. RFC 8555
+// Section 7.6 allows two: an account, named by "kid", or the holder of the
+// certificate's own key, sent as "jwk". Exactly one field is set.
+type revocationRequester struct {
+	account *entities.ACMEAccount
+	jwk     *jose.JSONWebKey
+}
+
+// actor names the requester in an audit record. A request signed by a key
+// belongs to no account, so the record carries the key's fingerprint.
+func (q revocationRequester) actor() string {
+	if q.account != nil {
+		return auditAccountRef(q.account.ID)
+	}
+	return "jwk:" + auditKeyFingerprint(q.jwk.Key)
+}
+
+// logAttr names the requester in a log line.
+func (q revocationRequester) logAttr() slog.Attr {
+	if q.account != nil {
+		return slog.Uint64("account_id", q.account.ID)
+	}
+	return slog.String("jwk_fingerprint", auditKeyFingerprint(q.jwk.Key))
+}
+
+// tenantID is the tenant the revocation is counted for. It is empty for a
+// request signed by a key: neither the request nor the certificate record
+// names a tenant, so only the global counter moves.
+func (q revocationRequester) tenantID() string {
+	if q.account != nil {
+		return q.account.TenantID
+	}
+	return ""
+}
+
+// authenticateRevocation verifies the request's JWS and returns who signed it,
+// with the payload. Only a "jwk" without a "kid" selects the certificate-key
+// path. Everything else goes to parseKID, which refuses a header that carries
+// both or neither before it takes the nonce.
+func (s *RestService) authenticateRevocation(r *http.Request) (revocationRequester, []byte, *entities.Error) {
+	if signedByEmbeddedKey(r) {
+		jwk, payload, err := s.parseJWS(r)
+		if err != nil {
+			return revocationRequester{}, nil, embeddedKeyProblem(err)
+		}
+		return revocationRequester{jwk: jwk}, payload, nil
+	}
+
+	account, payload, err := s.parseKID(r.Context(), r)
+	if err != nil {
+		return revocationRequester{}, nil, common.MalformedError("Failed to parse account key", nil)
+	}
+	if account.Status != common.StatusValid {
+		return revocationRequester{}, nil, common.Unauthorized("Account is not active")
+	}
+	return revocationRequester{account: account}, payload, nil
+}
+
+// signedByEmbeddedKey reports whether the protected header carries a "jwk" and
+// no "kid". It verifies nothing and leaves the nonce alone.
+func signedByEmbeddedKey(r *http.Request) bool {
+	body, err := server.RequestBody(r)
+	if err != nil {
+		return false
+	}
+	jws, err := parseFlattenedJWS(body)
+	if err != nil {
+		return false
+	}
+	header := jws.Signatures[0].Header
+	return header.JSONWebKey != nil && header.KeyID == ""
+}
+
+// embeddedKeyProblem maps a parseJWS error to the problem document. An error
+// that already is one, badNonce, is kept: RFC 8555 Section 6.5 has the client
+// retry on that type.
+func embeddedKeyProblem(err error) *entities.Error {
+	var problem *entities.Error
+	if errors.As(err, &problem) {
+		return problem
+	}
+	var auditErr *audit.ErrAuditWriteFailed
+	if errors.As(err, &auditErr) {
+		return common.ServerInternal("Failed to record audit event")
+	}
+	return common.MalformedError("Failed to verify the request signature", nil)
+}
+
+// authorizeRevocation decides whether the requester may revoke storedCert, the
+// certificate this server issued. It must never be given the submitted one.
+// It returns nil when the revocation is allowed.
+func (s *RestService) authorizeRevocation(r *http.Request, requester revocationRequester, storedCert *x509.Certificate) *entities.Error {
+	if requester.account != nil {
+		return s.authorizeAccountRevocation(r, requester.account, storedCert)
+	}
+	if isCertificateKey(requester.jwk, storedCert) {
+		return nil
+	}
+
+	serial := storedCert.SerialNumber.String()
+	s.logger.Warn("Revocation request signed by a key that is not the certificate's",
+		requester.logAttr(),
+		slog.String("serial", serial))
+	if auditErr := s.recordAudit(audit.EventAuthorizationFailed, s.auditLog.LogWithContext(auditContext(r),
+		audit.EventAuthorizationFailed,
+		requester.actor(),
+		"certificate:"+serial,
+		"revoke",
+		audit.ResultFailure,
+		map[string]interface{}{
+			"serial_number":     serial,
+			"unauthorized_kind": "request key is not the certificate's key",
+		})); auditErr != nil {
+		return common.ServerInternal("Failed to record audit event")
+	}
+	return common.Unauthorized("Request key is not the key of the certificate")
+}
+
+// isCertificateKey reports whether jwk is the public key of cert. A private or
+// symmetric jwk, and a certificate key that cannot be compared, never match.
+func isCertificateKey(jwk *jose.JSONWebKey, cert *x509.Certificate) bool {
+	if !jwk.IsPublic() || !jwk.Valid() {
+		return false
+	}
+	certKey, ok := cert.PublicKey.(interface {
+		Equal(crypto.PublicKey) bool
+	})
+	return ok && certKey.Equal(jwk.Key)
+}
+
+// authorizeAccountRevocation allows an account to revoke a certificate when it
+// holds valid authorizations for all identifiers in it (RFC 8555 Section 7.6).
+func (s *RestService) authorizeAccountRevocation(r *http.Request, account *entities.ACMEAccount, storedCert *x509.Certificate) *entities.Error {
+	serial := storedCert.SerialNumber.String()
+
+	dnsNames := storedCert.DNSNames
+	if storedCert.Subject.CommonName != "" {
+		// Check if CN is already in DNSNames
+		found := false
+		for _, name := range dnsNames {
+			if name == storedCert.Subject.CommonName {
+				found = true
+				break
+			}
+		}
+		if !found {
+			dnsNames = append(dnsNames, storedCert.Subject.CommonName)
+		}
+	}
+
+	if len(dnsNames) == 0 {
+		s.logger.Warn("Certificate has no identifiers to authorize revocation against",
+			slog.Uint64("account_id", account.ID),
+			slog.String("serial", serial))
+		return common.Unauthorized("Certificate has no identifiers to authorize revocation")
+	}
+
+	// Verify the account has valid authorizations for all domains
+	authzDAO, err := s.storageFactory.AuthorizationDAO(account.ID)
+	if err != nil {
+		return common.ServerInternal("Failed to create authorization DAO")
+	}
+
+	// Get all authorizations for this account
+	var authorizations []*entities.ACMEAuthorization
+	err = authzDAO.ForEachPage(r.Context(), qrdbsdk.PageQuery{PageSize: 1000}, func(page qrdbsdk.PageResult[*entities.ACMEAuthorization]) error {
+		authorizations = append(authorizations, page.Entities...)
+		return nil
+	})
+	if err != nil {
+		return common.ServerInternal("Failed to retrieve authorizations")
+	}
+
+	// Build a map of valid authorizations by domain
+	validAuthz := make(map[string]bool)
+	for _, authz := range authorizations {
+		if authz.Status == common.StatusValid && authz.Identifier.Type == "dns" {
+			validAuthz[authz.Identifier.Value] = true
+		}
+	}
+
+	// Check if account has authorization for all certificate domains
+	for _, domain := range dnsNames {
+		if !validAuthz[domain] {
+			s.logger.Warn("Unauthorized revocation attempt",
+				slog.Uint64("account_id", account.ID),
+				slog.String("domain", domain),
+				slog.String("serial", serial))
+
+			// An account trying to revoke a certificate it never proved control
+			// over is a security event, so it is recorded even though nothing
+			// changed.
+			if auditErr := s.recordAudit(audit.EventAuthorizationFailed, s.auditLog.LogWithContext(auditContext(r),
+				audit.EventAuthorizationFailed,
+				auditAccountRef(account.ID),
+				"certificate:"+serial,
+				"revoke",
+				audit.ResultFailure,
+				map[string]interface{}{
+					"serial_number":     serial,
+					"domain":            domain,
+					"unauthorized_kind": "no valid authorization for certificate domain",
+				})); auditErr != nil {
+				return common.ServerInternal("Failed to record audit event")
+			}
+			return common.Unauthorized("Account not authorized for certificate domain: " + domain)
+		}
+	}
+	return nil
+}
+
+// logCertificateRevoked writes the audit record of a revocation.
+// audit.LogCertificateRevoked can only name an account, so a revocation by the
+// certificate's key is recorded directly, with the same details.
+func (s *RestService) logCertificateRevoked(r *http.Request, requester revocationRequester, serial string, reason int) error {
+	if requester.account != nil {
+		return audit.LogCertificateRevoked(auditContext(r), s.auditLog,
+			auditAccountID(requester.account.ID), serial, reason)
+	}
+	return s.auditLog.LogWithContext(auditContext(r),
+		audit.EventCertificateRevoked,
+		requester.actor(),
+		"certificate:"+serial,
+		"revoke",
+		audit.ResultSuccess,
+		map[string]interface{}{
+			"serial_number": serial,
+			"reason_code":   reason,
+			"signed_by":     "certificate key",
+		})
 }
 
 // parseStoredCertificatePEM decodes the PEM-encoded certificate stored on an
