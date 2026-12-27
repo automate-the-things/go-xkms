@@ -333,3 +333,126 @@ share `akChainPEM`, so it covers both.
   `DefaultVerifyOptions`/`InsecureVerifyOptions` and the full `Verify` call
   shape; not itself a production consumer (see
   [`architecture.md`](architecture.md)).
+
+## release-signing-key
+
+The detail behind the `release-signing-key` row of [SPEC.md](../SPEC.md). The
+binding verbs, the default key and the invariants stand under [Repository
+signing keys](#repository-signing-keys).
+
+- The tenant scope is `TenantScopedBackend.Signer`
+  (`pkg/xkms/backend_tenant.go`). The per-board OTA key is named by
+  `OTAImageKeyID` (`pkg/xkms/ota_image_keys.go`).
+- `SignReleaseCoRIM` (`pkg/xkms/release_signing.go`) signs a CoRIM with the
+  resolved key through `refvalue.Sign`, whose output `refvalue.VerifySigned`
+  accepts.
+- `RepositorySigner` (`pkg/xkms/release_signing.go`) gives
+  `image.NewRepositorySigner` the image signer, re-exported for go-quicbaas as
+  `NewRepositoryImageSigner`.
+- The CLI verbs are `xkmsctl key signing-key sign`, `set`, `get`, `list`,
+  `delete` and `resolve`.
+
+Tests: `TestSignReleaseCoRIM_DefaultsToReleaseKey`,
+`TestRepositorySigner_DefaultsToReleaseKey`,
+`TestRepositorySigner_BindingOverridesReleaseKey`,
+`TestSigningKeys_TenantIsolation`, `TestSigningKeys_SignNeedsPermission`,
+`TestRepositoryImageSigner_SDKOnly` and `TestSigningKeyCLI_EveryTransport`.
+
+Seams: provides go-quicbaas (per-repository signing-key naming through
+`sdk/go`); default signer for `image-signing`.
+
+## verifier-appraisal-seam
+
+The detail behind the `verifier-appraisal-seam` row of [SPEC.md](../SPEC.md).
+The history the move carried stands in [architecture.md](architecture.md).
+
+- `NewAppraiser` builds the `Appraiser`; its methods include
+  `PutReferenceValues`, `AppraiseQuote`, `AppraiseHost` and
+  `AppraiseContainer`. `NewStore` builds the tenant-scoped endorsement and
+  reference-values store.
+- `XKMSService` takes the Appraiser through `SetAttestationAppraiser`
+  (`pkg/xkms/servicer_attestation.go`). `sdk/go` re-exports the constructors
+  as `NewAttestationAppraiser` and `NewAttestationAppraisalStore`.
+
+Open: the go-quicbaas re-export is not yet released. go-quicbaas v0.16.1-alpha
+requires go-xkms v0.49.0-alpha, which holds no `pkg/attestation/appraisal`.
+
+Seams: receives from go-quicbaas, which re-exports the moved code.
+
+## attestation-manifest (planned)
+
+The requirement in full behind the `attestation-manifest` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- A service's manifest is a head and one document per layer (hardware,
+  firmware, boot, os, node, vm, unit, application, properties, declarations)
+  in one published EAT profile with a submodule per layer.
+- The head, signed by the Verifier in the algorithm the cryptographic agility
+  contract selects
+  ([crypto-agility/engineering.md](../crypto-agility/engineering.md)), binds
+  the service identity, the serving-key digests, a serial, the previous head's
+  digest, every layer document's digest, and a validity no longer than the
+  attestation result's.
+- Every registered mandatory field is present with a value or an explicit
+  `not-measured`, `not-available` or `withheld`.
+- Each head is a transparency-log entry, and a head without a receipt, or one
+  that does not extend the previous serial, is refused.
+- Builds on `attestation-results`.
+
+Seams: go-quicbaas `unit-manifest-claims` and `application-manifest-claims`
+supply the unit and application layers; provides go-trusted-platform
+`manifest-service`, whose host manifest this schema replaces, and go-quicbaas
+`manifest-sdk`.
+
+## manifest-policy (planned)
+
+The requirement in full behind the `manifest-policy` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- One evaluator answers a declarative filter over a manifest: predicates on
+  registered claim paths, `all`, `any` and `none` over lists, and a weakest
+  accepted class per predicate that defaults to `verified`, so a predicate
+  matches an endorsed or declared claim only when it says so and names the
+  endorser.
+- The same document is a release condition, a placement constraint and a call
+  policy.
+- The grammar has no functions, regular expressions or joins, so every
+  predicate maps to an index lookup.
+- The two reference queries (only local hardware key storage; or also keys of
+  a named cloud validated to FIPS 140-3) are golden tests.
+- Builds on `attestation-manifest`.
+
+Seams: serves `attested-key-release`; provides go-quicbaas
+`manifest-placement` and `manifest-call-policy`, re-exported by go-quicbaas
+`manifest-sdk`.
+
+## attestation-results
+
+The detail behind the `attestation-results` row of [SPEC.md](../SPEC.md).
+
+attested-key-release and the later attestation slices build on these results. verifier-consolidation, claim-registry and crypto-agility come first, all in this repository.
+
+## attestation-verifier
+
+The detail behind the `attestation-verifier` row of [SPEC.md](../SPEC.md).
+
+- `VerifyAndroidDeviceKey` verifies a hardware-held Android device key: it must anchor in the trusted roots, be generated in at least a TEE with SIGN purpose, sit on a locked device with verified boot, and be held by an allow-listed application.
+- Reference-value replay applies TCG extend arithmetic in any bank (sha256, sha384): it replays an event log up to a replaced component event and extends the component digest from a signed CoRIM.
+- The appraisal library and its tenant-scoped DAO store are `pkg/attestation/appraisal` (`verifier.go:513`, `store.go:79`), served by the `XKMSService` verbs in `pkg/xkms/servicer_attestation.go` under the `attestation_endorsements`, `attestation_reference_values` and `attestation_verifier` permissions, and re-exported by `sdk/go/attestation_appraisal.go`; the 8 verbs are served over REST (the `/attestation/endorsements`, `/attestation/reference-values` and `/attestation/appraise` routes in `pkg/api/rest/routes.go`), the embedded transport, MCP (the `attestation.endorsement.*`, `attestation.reference_values.*` and `attestation.appraise` tools in `pkg/api/mcp/server.go`), QUIC, gRPC (`AppraiseAttestationQuote` and the store methods in `pkg/api/grpc/service_attestation_appraisal.go`) and the Unix socket, and the USB transport returns `ErrNotSupported` (`pkg/api/transport/usb/transport_attestation_appraisal.go`).
+- `transport.Client` embeds `AttestationAppraisalService` (`pkg/api/transport/client.go`, aliased in `sdk/go/transport/client.go`), and xkmsctl carries the endorsement, reference-values and appraise verbs (`cmd/xkmsctl/attestation_endorsement.go`, `attestation_reference_values.go`, `attestationAppraiseCmd` in `attestation_appraise.go`); `NewAttestationVerifier` stays in-process (`sdk/go/attestation_verifier.go:60`), which xkey calls today (`go-xkey/cmd/xkey/cmd/device_attest.go:261`, `tpm_ek.go:402`).
+
+## boot-evidence
+
+The detail behind the `boot-evidence` row of [SPEC.md](../SPEC.md).
+
+The firmware layer holds the secure monitor, the secure OS and a firmware TPM's trusted application; the boot layer holds the boot loader, the kernel, its command line and initrd.
+
+From a TCG crypto-agile event log replayed to quoted PCR values, the claims also include the first measurement, the firmware and option-ROM digests, the Secure Boot state with the PK, KEK, db and dbx contents and the authorities used (PCR 7), the unified kernel image and its sections (PCR 4 and 11) with the signer of its signed PCR policy, and the kernel, command line and initrd (PCR 9 and 12).
+
+## ima-evidence (planned)
+
+The detail behind the `ima-evidence` row of [SPEC.md](../SPEC.md).
+
+- The parser takes the templates `ima-ng`, `ima-sig`, `ima-modsig` and `ima-buf`, and replays the list in the bank the quote names.
+- The result is a claim set of the os layer in the claim registry. The claims include the IMA policy digest, the list's count and aggregate, violations, and the loaded kernel modules with their digests and signers.
+- Acceptance: a recorded list and quote replay and yield os claims.
+
+Built so far (`pkg/attestation/evidence/ima.go`, `pkg/attestation/appraisal/ima.go`): the parser reads `ima-ng` and `ima-sig` and reports any other template as unsupported. Still to build: the `ima-modsig` and `ima-buf` templates, the policy-digest claim and the kernel-module claims.
