@@ -142,10 +142,10 @@ operation:
 There is no coordinator that changes the PIN of several subsystems at once.
 The PIN code is `pkg/pinselect`, `pkg/pintpm2`, `pkg/xkms/servicer_pin.go`, and
 the virtual authenticator's PIN state. The one cross-subsystem link is the
-`UnifiedPIN` setting (`pkg/fido2/authenticator/config.go:467-475`). It mirrors
+`UnifiedPIN` setting (`pkg/fido2/authenticator/config.go:468-476`). It mirrors
 the host user PIN into the FIDO2 authenticator's CTAP2 PIN hash and does not
 touch PKCS#11 or file PINs. Within the authenticator, a FIDO2 PIN set before the
 SO PIN is configured sets `PINSyncPending`
-(`pkg/fido2/authenticator/types.go:171-173`), and the next SO unlock wires it to
-the CMK (`pkg/fido2/authenticator/key_manager.go:470-481`). Both are documented in
+(`pkg/fido2/authenticator/types.go:172-174`), and the next SO unlock wires it to
+the CMK (`pkg/fido2/authenticator/key_manager.go:471-482`). Both are documented in
 [`go-xkey/docs/virtual-authenticator/`](https://github.com/automate-the-things/go-xkey/blob/main/docs/virtual-authenticator/architecture.md).
