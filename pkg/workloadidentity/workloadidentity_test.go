@@ -30,7 +30,7 @@ var (
 )
 
 // fakeResults answers as a store does: a result of another node is not
-// found.
+// found. A test gives it one result of a node, the current one.
 type fakeResults struct {
 	results map[string]Result
 	err     error
@@ -438,6 +438,130 @@ func TestDecide_RenewalReappraises(t *testing.T) {
 	results.results[res.ID] = res
 	if _, err := gate.Decide(context.Background(), attestedRequest()); !errors.Is(err, ErrSVIDAttestationNotAffirming) {
 		t.Fatalf("renewal err = %v, want ErrSVIDAttestationNotAffirming", err)
+	}
+}
+
+// resultHistory keeps every result of a node, the newest last, and answers
+// for the newest alone.
+type resultHistory map[string][]Result
+
+func (h resultHistory) Result(_ context.Context, node, id string) (Result, error) {
+	if all := h[node]; len(all) > 0 && all[len(all)-1].ID == id {
+		return all[len(all)-1], nil
+	}
+	return Result{}, ErrResultNotFound
+}
+
+func TestDecide_SupersededResultIsUnknown(t *testing.T) {
+	// Both results are affirming and recent; only the older one's log holds
+	// the value.
+	older, newer := affirming(), affirming()
+	older.ID = "res-0"
+	newer.EvidenceAt, newer.AppraisedAt = testNow.Add(-2*time.Minute), testNow.Add(-time.Minute)
+	newer.LogEntries = newer.LogEntries[:1]
+	store := resultHistory{testNode: {older}}
+	asked := 0
+	gate := NewGate(store, fakeReleases{sets: webSet(), asked: &asked}, testClock())
+	req := attestedRequest()
+	req.ResultID = older.ID
+	if _, err := gate.Decide(context.Background(), req); err != nil {
+		t.Fatalf("while it is the current result: %v", err)
+	}
+
+	store[testNode] = append(store[testNode], newer)
+	asked = 0
+	g, err := gate.Decide(context.Background(), req)
+	wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+	if asked != 0 {
+		t.Fatalf("a signed set was read %d times for a superseded result", asked)
+	}
+	_, unknown := NewGate(fakeResults{}, fakeReleases{}, testClock()).Decide(context.Background(), req)
+	if errors.Is(err, ErrSVIDEvidenceTooOld) || err.Error() != unknown.Error() {
+		t.Fatalf("superseded: %v, want the answer for an unknown result: %v", err, unknown)
+	}
+	req.ResultID = newer.ID
+	g, err = gate.Decide(context.Background(), req)
+	wantRefusal(t, g, err, ErrSVIDLogValueAbsent)
+}
+
+// slowReleases takes the given time for each answer.
+type slowReleases struct {
+	fakeReleases
+	now  *time.Time
+	each time.Duration
+}
+
+func (r slowReleases) Signed(ctx context.Context, entry LogEntry, service string) (bool, error) {
+	*r.now = r.now.Add(r.each)
+	return r.fakeReleases.Signed(ctx, entry, service)
+}
+
+func TestDecide_EvidenceExpiresDuringTheDecision(t *testing.T) {
+	for name, change := range map[string]func(*Result, time.Time){
+		"end of the validity": func(r *Result, last time.Time) { r.ValidUntil = last.Add(time.Nanosecond) },
+		"half of the lifetime": func(r *Result, last time.Time) {
+			r.ValidUntil, r.EvidenceAt = testNow.Add(time.Hour), last.Add(-DefaultLifetime/2)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Two sets are asked, a minute each; only the second lists the
+			// value. The evidence counts until two minutes from now.
+			res := affirming()
+			res.LogEntries = append([]LogEntry{entryOf(value[:], "acme", "web-1.3")}, res.LogEntries...)
+			change(&res, testNow.Add(2*time.Minute))
+			decide := func(each time.Duration) (Grant, error) {
+				now := testNow
+				return NewGate(
+					fakeResults{results: map[string]Result{res.ID: res}},
+					slowReleases{fakeReleases: fakeReleases{sets: webSet()}, now: &now, each: each},
+					WithClock(func() time.Time { return now }),
+				).Decide(context.Background(), attestedRequest())
+			}
+			if _, err := decide(time.Minute); err != nil {
+				t.Fatalf("answers just inside the limit: %v", err)
+			}
+			g, err := decide(time.Minute + time.Nanosecond)
+			wantRefusal(t, g, err, ErrSVIDAttestationNotAffirming)
+			wantRefusal(t, g, err, ErrSVIDEvidenceTooOld)
+		})
+	}
+}
+
+// Old evidence asks for a new round only when a round would help.
+func TestDecide_OldEvidenceHidesNoOtherFailure(t *testing.T) {
+	boom := errors.New("store down")
+	for age, old := range map[string]func(*Result){
+		"older than half of the lifetime": func(r *Result) {
+			r.EvidenceAt, r.ValidUntil = testNow.Add(-31*time.Minute), testNow.Add(time.Hour)
+		},
+		"past its validity": func(r *Result) { r.ValidUntil = testNow },
+	} {
+		for _, tc := range []struct {
+			name     string
+			res      func(*Result)
+			releases fakeReleases
+			want     error
+		}{
+			{"age alone", nil, fakeReleases{sets: webSet()}, ErrSVIDEvidenceTooOld},
+			{"absent value", func(r *Result) { r.LogEntries = r.LogEntries[:1] }, fakeReleases{sets: webSet()}, ErrSVIDLogValueAbsent},
+			{"withdrawn release", nil, fakeReleases{}, ErrSVIDReleaseNotSigned},
+			{"unreadable signed set", nil, fakeReleases{err: boom}, ErrAppraisalUnavailable},
+			{"registers that do not encode", func(r *Result) { r.LogRegisters.Digest = nil }, fakeReleases{sets: webSet()}, ErrSVIDAttestationNotAffirming},
+		} {
+			t.Run(age+", "+tc.name, func(t *testing.T) {
+				res := affirming()
+				old(&res)
+				if tc.res != nil {
+					tc.res(&res)
+				}
+				gate := NewGate(fakeResults{results: map[string]Result{res.ID: res}}, tc.releases, testClock())
+				g, err := gate.Decide(context.Background(), attestedRequest())
+				wantRefusal(t, g, err, tc.want)
+				if tooOld := errors.Is(err, ErrSVIDEvidenceTooOld); tooOld != (tc.want == ErrSVIDEvidenceTooOld) {
+					t.Fatalf("asks for a new round = %t: %v", tooOld, err)
+				}
+			})
+		}
 	}
 }
 

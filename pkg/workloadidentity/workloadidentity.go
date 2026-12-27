@@ -40,15 +40,15 @@ var (
 	// request carries one of the two without the other.
 	ErrSVIDAttestationRequired = errors.New("workloadidentity: the request does not carry an attestation result and a log value")
 
-	// ErrSVIDAttestationNotAffirming: the result is unknown or not the
-	// caller's, not affirming, outside its validity, or from evidence too
-	// old for the lifetime asked for.
+	// ErrSVIDAttestationNotAffirming: the result is unknown, not the
+	// caller's or no longer the caller's current one, not affirming, outside
+	// its validity, or from evidence too old for the lifetime asked for.
 	ErrSVIDAttestationNotAffirming = errors.New("workloadidentity: the attestation result is not the caller's, not affirming or outside its validity")
 
 	// ErrSVIDEvidenceTooOld is wrapped beside ErrSVIDAttestationNotAffirming
-	// when age is all that is wrong with the caller's own result: a new
-	// attestation round by the node is wanted, and then the same request
-	// again.
+	// when age is all that is wrong: the caller's own result, its log value
+	// and the signed set passed every other check. A new attestation round
+	// by the node is wanted, and then the same request with its result.
 	ErrSVIDEvidenceTooOld = errors.New("workloadidentity: the evidence is too old, a new attestation round is wanted")
 
 	// ErrSVIDLogValueAbsent: the log value is not a proven and listed entry
@@ -63,8 +63,8 @@ var (
 	// than MaxLifetime.
 	ErrSVIDLifetimeInvalid = errors.New("workloadidentity: the requested lifetime is negative or longer than 24 hours")
 
-	// ErrResultNotFound is returned by a Results store that holds no result
-	// of that identifier for that node.
+	// ErrResultNotFound is returned by a Results store when the identifier
+	// is not, or is no longer, that of the node's current result.
 	ErrResultNotFound = errors.New("workloadidentity: attestation result not found")
 
 	// ErrAppraisalUnavailable: the attestation result or the signed set
@@ -84,8 +84,9 @@ type Result struct {
 	// the one the certificate names.
 	Node string
 	// Affirming is true only when the appraisal passed every check and
-	// nothing has ended the node's standing since: no newer result that is
-	// not affirming, no hold, no revocation of the node's identity.
+	// nothing has ended the node's standing since: no hold, no revocation of
+	// the node's identity. A newer result ends it too, and then a store no
+	// longer answers with this one (Results).
 	Affirming bool
 	// EvidenceAt is the time of the result's evidence: when the server
 	// received it.
@@ -129,9 +130,12 @@ type LogEntry struct {
 	Listed bool
 }
 
-// Results reads stored attestation results. It is the seam to the Verifier
-// and the standing record. node is Request.Caller. A store that holds no
-// such result, or holds it for another node, returns ErrResultNotFound.
+// Results reads the current attestation result of a node. It is the seam to
+// the Verifier and the standing record. node is Request.Caller. A store
+// answers only for the node's current result, the one of its newest evidence:
+// for an identifier that is not that one it returns ErrResultNotFound,
+// whether the identifier is unknown, another node's, or that of an earlier
+// result of this node, affirming or not.
 type Results interface {
 	Result(ctx context.Context, node, id string) (Result, error)
 }
@@ -236,8 +240,12 @@ func Lifetime(requested time.Duration) (time.Duration, error) {
 // tenant requires the condition, and otherwise granted without evidence.
 // Every renewal is a new Decide with the node's current result.
 //
-// An unknown result and one of another node or tenant get the same error,
-// in type and in text.
+// An unknown result, one of another node or tenant and one that is no longer
+// the node's current result get the same error, in type and in text.
+//
+// Age is judged last, by a clock read after the last signed set was asked:
+// evidence that grows too old during the decision grounds nothing, and only a
+// request that passes every other check is told that a new round is wanted.
 func (g *Gate) Decide(ctx context.Context, req Request) (Grant, error) {
 	lifetime, err := Lifetime(req.Lifetime)
 	if err != nil {
@@ -266,7 +274,7 @@ func (g *Gate) Decide(ctx context.Context, req Request) (Grant, error) {
 		// another node holds a result of this identifier.
 		return Grant{}, &errs.Detail{Err: ErrSVIDAttestationNotAffirming, Detail: "the caller has no result " + req.ResultID}
 	}
-	if err := g.checkStanding(res, lifetime); err != nil {
+	if err := g.checkStanding(res); err != nil {
 		return Grant{}, err
 	}
 	if err := g.checkValue(ctx, req, res.LogEntries); err != nil {
@@ -277,15 +285,16 @@ func (g *Gate) Decide(ctx context.Context, req Request) (Grant, error) {
 	if err != nil {
 		return Grant{}, err
 	}
+	if err := g.checkAge(res, lifetime); err != nil {
+		return Grant{}, err
+	}
 	return Grant{Lifetime: lifetime, Evidence: ev}, nil
 }
 
 // checkStanding refuses a result of the caller that may not ground a
-// certificate of this lifetime. Age is judged last, so that only a node
-// whose result is otherwise good is asked for a new round. The evidence may
-// be no older than half of the lifetime: a renewal is due then, so no
-// evidence grounds both a certificate and its renewal.
-func (g *Gate) checkStanding(res Result, lifetime time.Duration) error {
+// certificate of any lifetime, however recent its evidence is. Its age is
+// left to checkAge.
+func (g *Gate) checkStanding(res Result) error {
 	now := g.now()
 	refuse := func(reason string) error {
 		return &errs.Detail{Err: ErrSVIDAttestationNotAffirming, Detail: "result " + res.ID + ": " + reason}
@@ -299,7 +308,17 @@ func (g *Gate) checkStanding(res Result, lifetime time.Duration) error {
 		return refuse("evidence time missing or in the future")
 	case res.ValidUntil.IsZero():
 		return refuse("no end of its validity")
-	case !now.Before(res.ValidUntil), now.Sub(res.EvidenceAt) > lifetime/2:
+	}
+	return nil
+}
+
+// checkAge refuses a result past its validity or from evidence too old for a
+// certificate of this lifetime. The evidence may be no older than half of the
+// lifetime: a renewal is due then, so no evidence grounds both a certificate
+// and its renewal.
+func (g *Gate) checkAge(res Result, lifetime time.Duration) error {
+	now := g.now()
+	if !now.Before(res.ValidUntil) || now.Sub(res.EvidenceAt) > lifetime/2 {
 		return &errs.Joined{Lead: ErrSVIDAttestationNotAffirming, Detail: "result " + res.ID, Cause: ErrSVIDEvidenceTooOld}
 	}
 	return nil
