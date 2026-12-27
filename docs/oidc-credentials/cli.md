@@ -1,6 +1,6 @@
 # OIDC Credentials — CLI
 
-> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Two CLIs reach server credentials: `xkmsctl oidc` (always the server) and
 `xkey oidc` (the server when an xkmsd is configured, its local backend
@@ -15,8 +15,8 @@ Every command that names one credential takes:
 | Flag | Default | Meaning |
 |---|---|---|
 | `--scope` | `user` | `user` (personal, visible only to you) or `tenant` (shared) |
-| `--owner` | you | owner of a personal credential |
-| `--tenant` | your tenant | tenant holding the credential (a system caller reaches other tenants' shared credentials) |
+| `--owner` | you | owner of a personal credential; another user's is refused |
+| `--tenant` | your tenant | tenant holding the credential; any tenant but your own is refused, for a system caller too |
 
 ## `xkmsctl oidc`
 
@@ -31,6 +31,8 @@ Every command that names one credential takes:
 | `token <name>` | Prints a current access token, or writes a codex `auth.json` |
 | `refresh <name>` | Refreshes now |
 | `delete <name>` | Deletes (tokens are not revoked at the provider) |
+
+`list` takes only `--tenant` of these.
 
 ### `create` / `import` provider flags
 

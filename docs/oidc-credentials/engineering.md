@@ -115,28 +115,20 @@ login. `token` is the only verb that returns a secret.
   (`Coordination()`); the feature needs both it and the barrier registry and
   is otherwise off with its reason recorded.
 
-## dpop-signer (planned)
+## dpop-signer
 
-The requirement in full behind the `dpop-signer` row of [SPEC.md](../SPEC.md). It is planned, not built.
+DPoP proofs can be signed by a P-256 key held outside the process, such as a
+TPM or phone key. `NewDPoPKeyFromSigner(DPoPSigner)` reads the signer's public
+key once and refuses anything but P-256 (`ErrInvalidDPoPKey`). Both names are
+in `pkg/oidc` and `sdk/go/oidc`.
 
-- DPoP proofs are signed through an interface that returns a P-256 public key
-  and signs the complete JWS signing input, so a TPM or phone key can be used;
-  the signer gets the input, never a digest.
-- `pkg/oidc` and `sdk/go/oidc` export the interface and a constructor that
-  takes it; `GenerateDPoPKey`, `DeserializeDPoPKey` and the PEM form of
-  software keys keep working, and serializing a hardware-held key returns a
-  typed error.
-- `LocalGenerateKeyParams` in `pkg/pairingproto` gains an optional `keyType`,
-  omitted when empty, so an older phone sees today's message.
-
-Tests:
-
-- A proof from a signer that exposes no private key verifies.
-- The signer receives the undigested input.
-- Today's proof and PEM tests still pass.
-- The request without `keyType` is byte-identical to before.
-
-Parent: `oidc-credentials`.
+- The signer gets the complete JWS signing input through `SignMessage` and
+  hashes it itself; it never gets a digest.
+- `GenerateDPoPKey`, `DeserializeDPoPKey` and the PEM form of software keys
+  work as before. `SerializePrivateKey` on a signer-held key returns
+  `ErrDPoPKeyNotExportable`.
+- `LocalGenerateKeyParams` in `pkg/pairingproto` has an optional `keyType`,
+  omitted when empty, so an older phone sees the message it always has.
 
 Consumer: go-xkey `oidc-dpop-hardware-key`.
 
