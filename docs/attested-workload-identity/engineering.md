@@ -82,6 +82,8 @@ The directory and file names are an interface, not a cryptographic parameter, an
 | Pod, Kubernetes minor with the stable pod-certificate API | The kubelet | The kubelet, as a pod-certificate request under the tenant's signer name; go-xkms answers it (`kubernetes-pod-certificates`) and applies section 3 with the node's result and the Pod's launch measurement supplied by the node agent | The kubelet, through a projected volume mounted at the directory above with the three file names above |
 | Pod, older supported minor | The node agent | The node agent, as for a native unit | The node agent, through the runtime's mount for that sandbox |
 
+A native unit whose contract has it make its own key gets no key file: it hands the node agent a certificate request, the agent sends that request in `SignCSR` under section 3, and the certificate and the trust bundle go back to the unit, whose key never leaves it. Which units do so is the composing layer's to say; go-quicbaas has it for a plugin instance (go-quicbaas `docs/plugin-host/engineering.md` §3).
+
 The signer name for pod certificates is a domain-prefixed name of the tenant; names under `kubernetes.io/` are reserved by Kubernetes and never used.
 
 ## 6. Trust bundle
