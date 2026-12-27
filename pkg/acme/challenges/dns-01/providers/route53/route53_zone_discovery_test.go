@@ -16,6 +16,7 @@ package route53
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -338,39 +339,40 @@ func TestCleanUpWithZoneDiscoveryRoute53(t *testing.T) {
 	})
 }
 
-// TestZoneDiscoveryWithTimeoutRoute53 tests zone discovery timeout handling.
-func TestZoneDiscoveryWithTimeoutRoute53(t *testing.T) {
-	t.Run("respects context timeout during zone discovery", func(t *testing.T) {
-		providers.ClearZoneCache()
+// TestZoneDiscoveryHonoursCancel: a cancel during zone discovery ends it at
+// once, with the caller's own reason, and the hosted zones are not listed.
+func TestZoneDiscoveryHonoursCancel(t *testing.T) {
+	providers.ClearZoneCache()
+	t.Cleanup(providers.ClearZoneCache)
 
-		mock := &mockRoute53Client{
-			listZonesByNameFunc: func(ctx context.Context, params *route53.ListHostedZonesByNameInput, optFns ...func(*route53.Options)) (*route53.ListHostedZonesByNameOutput, error) {
-				// Simulate slow API
-				time.Sleep(100 * time.Millisecond)
-				return &route53.ListHostedZonesByNameOutput{
-					HostedZones: []types.HostedZone{
-						{
-							Id:   aws.String("/hostedzone/TESTZONE"),
-							Name: aws.String("google.com."),
-							Config: &types.HostedZoneConfig{
-								PrivateZone: false,
-							},
-						},
-					},
-				}, nil
-			},
+	// A nameserver that takes the query and never answers it.
+	nameserver, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, nameserver.Close()) }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		if _, _, err := nameserver.ReadFrom(make([]byte, 512)); err == nil {
+			cancel()
 		}
+	}()
 
-		provider := newDiscoveryProvider(mock, "")
+	listed := false
+	mock := &mockRoute53Client{
+		listZonesByNameFunc: func(context.Context, *route53.ListHostedZonesByNameInput, ...func(*route53.Options)) (*route53.ListHostedZonesByNameOutput, error) {
+			listed = true
+			return &route53.ListHostedZonesByNameOutput{}, nil
+		},
+	}
+	provider := NewWithClient(mock, "", []string{nameserver.LocalAddr().String()})
 
-		// Create a context with short timeout
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-		defer cancel()
-
-		_, err := provider.getHostedZoneID(ctx, "_acme-challenge.google.com.")
-		// May or may not error depending on timing of DNS lookup vs timeout
-		_ = err
-	})
+	start := time.Now()
+	_, err = provider.getHostedZoneID(ctx, "_acme-challenge.example.com.")
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, providers.ErrZoneNotFound)
+	assert.Less(t, time.Since(start), providers.DefaultDNSTimeout/2)
+	assert.False(t, listed, "ListHostedZonesByName was called after the cancel")
 }
 
 // TestZoneSelectionWithLongerMatch tests that zone discovery selects the longest matching zone.

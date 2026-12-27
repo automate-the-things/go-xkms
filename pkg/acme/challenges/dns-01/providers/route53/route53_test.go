@@ -487,10 +487,11 @@ func TestCleanUp(t *testing.T) {
 		assert.Equal(t, types.ChangeActionDelete, change.Action)
 	})
 
-	t.Run("cleanup ignores InvalidChangeBatch for delete", func(t *testing.T) {
+	t.Run("cleanup of a missing record is not an error", func(t *testing.T) {
 		mock := &mockRoute53Client{
 			changeRecordSetsFunc: func(ctx context.Context, params *route53.ChangeResourceRecordSetsInput, optFns ...func(*route53.Options)) (*route53.ChangeResourceRecordSetsOutput, error) {
-				return nil, &types.InvalidChangeBatch{Message: aws.String("record not found")}
+				return nil, &types.InvalidChangeBatch{Message: aws.String(
+					"[Tried to delete resource record set [name='_acme-challenge.example.com.', type='TXT', set-identifier='\"token-value\"'] but it was not found]")}
 			},
 		}
 
@@ -516,6 +517,49 @@ func TestCleanUp(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "route53")
 	})
+}
+
+// TestCleanUpMismatchIsReported: Route53 answers InvalidChangeBatch for every
+// change it refuses. Only "it was not found" means there is nothing to clean
+// up; after any other refusal the record is still published.
+func TestCleanUpMismatchIsReported(t *testing.T) {
+	const (
+		record   = "Tried to delete resource record set [name='_acme-challenge.example.com.', type='TXT'] "
+		notFound = record + "but it was not found"
+		mismatch = record + "but the values provided do not match the current values"
+	)
+
+	tests := []struct {
+		name    string
+		refusal *types.InvalidChangeBatch
+		wantErr bool
+	}{
+		{name: "not found", refusal: &types.InvalidChangeBatch{Message: aws.String("[" + notFound + "]")}},
+		{name: "not found in the message list", refusal: &types.InvalidChangeBatch{Messages: []string{notFound}}},
+		{name: "values differ", refusal: &types.InvalidChangeBatch{Message: aws.String("[" + mismatch + "]")}, wantErr: true},
+		{name: "values differ in the message list", refusal: &types.InvalidChangeBatch{Messages: []string{mismatch}}, wantErr: true},
+		{name: "one of two messages differs", refusal: &types.InvalidChangeBatch{Messages: []string{notFound, mismatch}}, wantErr: true},
+		{name: "no reason given", refusal: &types.InvalidChangeBatch{}, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := NewWithClient(&mockRoute53Client{
+				changeRecordSetsFunc: func(context.Context, *route53.ChangeResourceRecordSetsInput, ...func(*route53.Options)) (*route53.ChangeResourceRecordSetsOutput, error) {
+					return nil, tt.refusal
+				},
+			}, "Z123456", nil)
+
+			err := provider.CleanUp(context.Background(), "example.com", "_acme-challenge.example.com.", "token-value")
+			if !tt.wantErr {
+				require.NoError(t, err)
+				return
+			}
+			var refusal *types.InvalidChangeBatch
+			require.ErrorAs(t, err, &refusal)
+			assert.Same(t, tt.refusal, refusal)
+		})
+	}
 }
 
 func TestGetHostedZoneID(t *testing.T) {
