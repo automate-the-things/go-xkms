@@ -61,9 +61,10 @@ Base path `/api/v1/users` (`pkg/api/rest/routes.go`):
 ```
 
 `role` must name an existing qrdb role (a built-in role, or any custom role
-created through the SDK) — an unresolvable name fails
+created through the SDK). An unresolvable name fails
 the request server-side with the wrapped `*ErrUnknownRole` from
-engineering.md, surfaced as a 4xx.
+engineering.md. No transport maps that error to a client error: REST answers
+500 and gRPC answers `Internal`.
 
 Unless `without_email_login_key` is set, the account is created
 `LifecyclePending` (not active) and the response carries a one-time
