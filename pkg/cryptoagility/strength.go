@@ -28,8 +28,9 @@ import (
 //
 // A name that leaves a size open is given the strength of the smallest
 // size go-xkms accepts for it: RSA at a 2048-bit modulus (112), ECDSA keys
-// on P-224 (112), AES keys and AES_KWP at 128 bits. The key's own
-// algorithm bounds a call with a key (the key filter of Allowed). An ECDSA
+// on P-224 (112), AES keys and AES_KWP at 128 bits. A call with a key is
+// bounded by the key's own strength (Key.Strength in Allowed): a name's
+// rating is never taken for the key's. An ECDSA
 // signature name is rated at the curve its hash pairs with (FIPS 186-5:
 // SHA-256 with P-256, SHA-384 with P-384, SHA-512 with P-521). A hash is
 // rated by its collision resistance.
@@ -93,6 +94,36 @@ var strengthTable = map[Kind]map[Name]int{
 		Name(types.WrapAESKWP):         128,
 		Name(types.WrapAES256KWP):      256,
 		Name(types.WrapAESGCM):         128,
+	},
+	// A LUKS2 cipher is rated at the largest key go-luks2 formats it
+	// with: AES-XTS splits a 512-bit key into two AES-256 halves (a
+	// 256-bit key into two AES-128 halves). A key size is rated as an XTS
+	// key, the smaller reading of the two ciphers, so a volume is as
+	// strong as the weaker of its cipher and key size ratings, and
+	// discovery pairs the cipher default with a key size that reaches
+	// the cipher's minimum. A keyslot KDF does not bound the volume key (the
+	// passphrase does; SP 800-57 Table 3 rates KDFs at 256 or more), and
+	// integrity "none" protects nothing.
+	KindLUKS2Cipher: {
+		"aes-xts-plain64":      256,
+		"aes-cbc-essiv:sha256": 256,
+	},
+	KindLUKS2KeySize: {
+		"256": 128,
+		"512": 256,
+	},
+	KindLUKS2KDF: {
+		"argon2id": 256,
+		"argon2i":  256,
+		"pbkdf2":   256,
+	},
+	KindLUKS2Integrity: {
+		"none": 0,
+	},
+	// The ocicrypt default is AES-256-CTR with HMAC-SHA256: a 256-bit
+	// AES key and a 256-bit HMAC output.
+	KindOCICryptCipher: {
+		ocicryptDefaultCipher: 256,
 	},
 }
 
@@ -165,6 +196,14 @@ var hashOutputTable = map[Kind]map[Name]int{
 		Name(types.WrapRSAOAEPSHA384):  384,
 		Name(types.WrapRSAOAEPSHA512):  512,
 		Name(types.WrapRSAAESKWSHA256): 256,
+	},
+	// The ocicrypt default authenticates with HMAC-SHA256.
+	KindOCICryptCipher: {
+		ocicryptDefaultCipher: 256,
+	},
+	// aes-cbc-essiv:sha256 derives its IVs with SHA-256 (ESSIV).
+	KindLUKS2Cipher: {
+		"aes-cbc-essiv:sha256": 256,
 	},
 }
 

@@ -93,7 +93,7 @@
         <option value="">All Statuses</option>
         <option value="active">Active</option>
         <option value="suspended">Suspended</option>
-        <option value="deleted">Deleted</option>
+        <option value="disabled">Disabled</option>
       </select>
 
       <Button variant="primary" size="sm" onclick={() => { showCreateModal = true; }}>

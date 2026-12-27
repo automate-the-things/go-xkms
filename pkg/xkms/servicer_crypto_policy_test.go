@@ -17,6 +17,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
@@ -27,6 +28,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -371,4 +373,304 @@ func TestCryptoPolicy_OperatorCannotLockOutTheCAKey(t *testing.T) {
 			assert.NoError(t, err, "a policy the CA key can still sign under is written")
 		})
 	}
+}
+
+// TestCryptoPolicy_OperatorCannotLockOutTheSealingKey: while the default
+// backend seals, an operator policy that forbids the sealing AEAD for
+// stored-secret is refused, naming the sealing key.
+func TestCryptoPolicy_OperatorCannotLockOutTheSealingKey(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	require.True(t, e.svc.CanSealDirect(), "the software backend seals")
+	doc := func(names ...types.AEADAlgorithm) *transport.CryptoPolicyDocument {
+		allowed := make([]string, len(names))
+		for i, n := range names {
+			allowed[i] = string(n)
+		}
+		return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseStoredSecret), Allowed: allowed}}}
+	}
+	_, err := setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeOperator, 0, doc(types.AEADChaCha20Poly1305))
+	require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+	assert.Contains(t, err.Error(), "sealing key")
+	_, err = e.svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+	require.NoError(t, err)
+
+	_, err = setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeOperator, 0, doc(types.AEADAES256GCM, types.AEADChaCha20Poly1305))
+	require.NoError(t, err, "a policy keeping the sealing AEAD is written")
+}
+
+// tpm2Provider is a key provider that reports itself as a TPM 2.0, which
+// seals a keyed-hash object natively rather than under an AEAD.
+type tpm2Provider struct{ types.KeyProvider }
+
+func (tpm2Provider) Type() types.BackendType { return types.BackendTypeTPM2 }
+
+type tpm2Backend struct{ Backend }
+
+func (b tpm2Backend) KeyProvider() types.KeyProvider {
+	return tpm2Provider{b.Backend.KeyProvider()}
+}
+
+// TestCryptoPolicy_NativeTPMSealerDoesNotDependOnTheSealingAEAD: a TPM 2.0
+// default backend seals without AES-256-GCM, so a stored-secret policy that
+// leaves it out does not lock the sealing key out and is written.
+func TestCryptoPolicy_NativeTPMSealerDoesNotDependOnTheSealingAEAD(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	e.svc.backends["software"] = tpm2Backend{e.svc.backends["software"]}
+	require.True(t, e.svc.CanSealDirect(), "the default backend seals")
+	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseStoredSecret), Allowed: []string{string(types.AEADChaCha20Poly1305)}}}}
+	_, err := setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeOperator, 0, doc)
+	require.NoError(t, err)
+}
+
+// TestCryptoPolicy_SystemTenantPolicyCannotLockOut: the system tenant's own
+// tenant policy judges the service's system callers beside the operator
+// policy, so the lockout guard runs on it too: a system-tenant policy, or
+// an operator policy combined with it, under which the CA key could sign
+// nothing or the sealing key could not seal, is refused and not written.
+// Another tenant's policy judges no system caller and is not limited.
+func TestCryptoPolicy_SystemTenantPolicyCannotLockOut(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	only := func(names ...types.SignatureAlgorithmName) *transport.CryptoPolicyDocument {
+		allowed := make([]string, len(names))
+		for i, n := range names {
+			allowed[i] = string(n)
+		}
+		return signedDocumentPolicy(transport.CryptoPolicyUse{Allowed: allowed})
+	}
+	getTenant := func(ctx context.Context, svc *XKMSService) uint64 {
+		got, err := svc.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeTenant})
+		require.NoError(t, err)
+		return got.Revision
+	}
+
+	t.Run("CA key, system tenant policy", func(t *testing.T) {
+		svc := newCryptoPolicyService(t)
+		svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Lockout Root", ecKey)})
+		_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigEd25519))
+		require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+		assert.Contains(t, err.Error(), `CA key of "Lockout Root"`)
+		assert.Zero(t, getTenant(systemCtx(), svc), "the refused policy was not written")
+
+		_, err = setCryptoPolicy(tenantCtx("tenant-a"), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigEd25519))
+		require.NoError(t, err, "another tenant's policy judges no system caller")
+		_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigECDSAWithSHA384))
+		require.NoError(t, err, "a system tenant policy the CA key can sign under is written")
+	})
+
+	t.Run("CA key, operator policy combined with the system tenant's", func(t *testing.T) {
+		svc := newCryptoPolicyService(t)
+		svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Lockout Root", ecKey)})
+		_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeTenant, 0, only(types.SigEd25519, types.SigECDSAWithSHA384))
+		require.NoError(t, err)
+		_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, only(types.SigEd25519, types.SigECDSAWithSHA256))
+		require.ErrorIs(t, err, ErrInvalidCryptoPolicy, "each allows a CA signature alone, the two together none")
+		got, err := svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+		require.NoError(t, err)
+		assert.Zero(t, got.Revision, "the refused operator policy was not written")
+		_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, only(types.SigEd25519, types.SigECDSAWithSHA384))
+		require.NoError(t, err)
+	})
+
+	t.Run("sealing key, system tenant policy", func(t *testing.T) {
+		e := newPolicyEnforcer(t)
+		doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseStoredSecret), Allowed: []string{string(types.AEADChaCha20Poly1305)}}}}
+		_, err := setCryptoPolicy(systemCtx(), e.svc, transport.CryptoPolicyScopeTenant, 0, doc)
+		require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+		assert.Contains(t, err.Error(), "sealing key")
+		assert.Zero(t, getTenant(systemCtx(), e.svc))
+		_, err = setCryptoPolicy(tenantCtx("tenant-a"), e.svc, transport.CryptoPolicyScopeTenant, 0, doc)
+		require.NoError(t, err, "another tenant's policy judges no system caller")
+	})
+}
+
+// TestCryptoPolicy_OperatorCannotLockOutTheCAIssuerSignature: retiring the
+// one signature a P-256 CA issues certificates with for the
+// certificate-issuer use is refused, though signed documents stay
+// unrestricted (finding 4 of #3319 round 11).
+func TestCryptoPolicy_OperatorCannotLockOutTheCAIssuerSignature(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Issuer Root", ecKey)})
+	issuerPolicy := func(u transport.CryptoPolicyUse) *transport.CryptoPolicyDocument {
+		u.Use = string(cryptoagility.UseCertificateIssuerSignature)
+		return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{u}}
+	}
+
+	refused := issuerPolicy(transport.CryptoPolicyUse{Retired: []transport.CryptoPolicyRetirement{{Name: string(types.SigECDSAWithSHA256)}}})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, refused)
+	require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+	assert.Contains(t, err.Error(), string(cryptoagility.UseCertificateIssuerSignature))
+
+	allowed := issuerPolicy(transport.CryptoPolicyUse{Retired: []transport.CryptoPolicyRetirement{{Name: string(types.SigECDSAWithSHA384)}}})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, allowed)
+	assert.NoError(t, err, "a policy that leaves the CA's issuer signature allowed is written")
+}
+
+// TestCryptoPolicy_OperatorCannotRetireTheLogSignature: the transparency
+// log's heads are signed by the CA key, so retiring the head signature that
+// key makes (ECDSA with SHA-256 under P-256, Ed25519 under Ed25519) for the
+// transparency-log use is refused before the policy is saved; retiring a
+// signature the log does not make is written (finding 4 of #3319 round 13).
+func TestCryptoPolicy_OperatorCannotRetireTheLogSignature(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	retire := func(name types.SignatureAlgorithmName) *transport.CryptoPolicyDocument {
+		return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+			Use:     string(cryptoagility.UseTransparencyLogSignature),
+			Retired: []transport.CryptoPolicyRetirement{{Name: string(name)}},
+		}}}
+	}
+	for _, tc := range []struct {
+		desc         string
+		key          crypto.Signer
+		head, unused types.SignatureAlgorithmName
+	}{
+		{"P-256", ecKey, types.SigECDSAWithSHA256, types.SigEd25519},
+		{"Ed25519", edKey, types.SigEd25519, types.SigECDSAWithSHA256},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			svc := newCryptoPolicyService(t)
+			svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Log Root", tc.key)})
+
+			_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, retire(tc.head))
+			require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+			assert.Contains(t, err.Error(), "transparency-log signer")
+			assert.Contains(t, err.Error(), string(tc.head))
+			got, err := svc.CryptoPolicyGet(systemCtx(), &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeOperator})
+			require.NoError(t, err)
+			assert.Zero(t, got.Revision, "the refused policy was not written")
+
+			_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, retire(tc.unused))
+			assert.NoError(t, err, "a policy that leaves the log's head signature allowed is written")
+		})
+	}
+}
+
+// TestCryptoPolicy_OperatorCannotLockOutATenantIssuer: with a P-256
+// service-wide CA and an Ed25519 tenant CA, retiring Ed25519 for the
+// certificate-issuer use is refused, as the tenant would be left with no
+// issuer signature; a tenant whose issuer cannot be resolved is not
+// checked (finding 4 of #3319 round 12).
+func TestCryptoPolicy_OperatorCannotLockOutATenantIssuer(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Global Root", ecKey)})
+	svc.SetTenantService(&fakeTenantServicer{listReturn: []qrdbsdk.ServiceTenantInfo{{ID: "tenant-ed"}, {ID: "tenant-none"}}})
+	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{
+		"tenant-ed": selfSignedCA(t, "Tenant Root", edKey),
+	}})
+	retire := func(name types.SignatureAlgorithmName) *transport.CryptoPolicyDocument {
+		return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+			Use:     string(cryptoagility.UseCertificateIssuerSignature),
+			Retired: []transport.CryptoPolicyRetirement{{Name: string(name)}},
+		}}}
+	}
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, retire(types.SigEd25519))
+	require.ErrorIs(t, err, ErrInvalidCryptoPolicy)
+	assert.Contains(t, err.Error(), "tenant-ed")
+
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, retire(types.SigECDSAWithSHA384))
+	assert.NoError(t, err, "a policy that leaves every issuer signature allowed is written")
+}
+
+// TestCryptoPolicy_IssuerLookupFailureRefuses: a tenant issuer lookup that
+// fails on storage or KMS, rather than finding no issuer, refuses the
+// policy, since the issuer it hides could be locked out (finding 1 of
+// #3319 round 13).
+func TestCryptoPolicy_IssuerLookupFailureRefuses(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Global Root", ecKey)})
+	svc.SetTenantService(&fakeTenantServicer{listReturn: []qrdbsdk.ServiceTenantInfo{{ID: "tenant-kms"}}})
+	svc.SetTenantRecords(&issuerRecordsFake{errs: map[string]error{"tenant-kms": errors.New("kms unavailable")}})
+	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+		Use:     string(cryptoagility.UseCertificateIssuerSignature),
+		Retired: []transport.CryptoPolicyRetirement{{Name: string(types.SigEd25519)}},
+	}}}
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, doc)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "tenant-kms")
+	assert.Contains(t, err.Error(), "kms unavailable")
+
+	svc.SetTenantRecords(&issuerRecordsFake{})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, doc)
+	assert.NoError(t, err, "a tenant with no issuer is skipped")
+}
+
+// TestCryptoPolicy_UnavailableIssuerBlocksOnlyIssuerPolicies: a tenant
+// issuer lookup that fails blocks only an operator policy that restricts
+// the certificate-issuer use; a digest policy, or clearing every
+// restriction, needs no issuer lookup and is written (finding 4 of #3319
+// round 14).
+func TestCryptoPolicy_UnavailableIssuerBlocksOnlyIssuerPolicies(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Global Root", ecKey)})
+	svc.SetTenantService(&fakeTenantServicer{listReturn: []qrdbsdk.ServiceTenantInfo{{ID: "tenant-kms"}}})
+	svc.SetTenantRecords(&issuerRecordsFake{errs: map[string]error{"tenant-kms": errors.New("kms unavailable")}})
+
+	rec, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, digestPolicy(types.HashSHA384))
+	require.NoError(t, err, "a digest policy excludes no issuer signature")
+	rec, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, rec.Revision, &transport.CryptoPolicyDocument{})
+	require.NoError(t, err, "clearing every restriction excludes no issuer signature")
+
+	issuerDoc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+		Use:     string(cryptoagility.UseCertificateIssuerSignature),
+		Retired: []transport.CryptoPolicyRetirement{{Name: string(types.SigEd25519)}},
+	}}}
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, rec.Revision, issuerDoc)
+	require.Error(t, err, "a policy that restricts the issuer use still depends on the issuer")
+	assert.Contains(t, err.Error(), "kms unavailable")
+}
+
+// TestCryptoPolicy_UnenumerableTenantIssuersRefuse: with tenant records
+// that resolve issuers but no tenant service to list the tenants, or a
+// lookup that answers neither a certificate nor its absence, a policy
+// restricting the certificate-issuer use is refused rather than checked
+// against the service CA only (finding 6 of #3319 round 15).
+func TestCryptoPolicy_UnenumerableTenantIssuersRefuse(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Global Root", ecKey)})
+	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{
+		"tenant-ed": selfSignedCA(t, "Tenant Root", edKey),
+	}})
+	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+		Use:     string(cryptoagility.UseCertificateIssuerSignature),
+		Retired: []transport.CryptoPolicyRetirement{{Name: string(types.SigEd25519)}},
+	}}}
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, doc)
+	require.ErrorIs(t, err, ErrNotConfigured, "no tenant service lists the tenants")
+
+	svc.SetTenantService(&fakeTenantServicer{listReturn: []qrdbsdk.ServiceTenantInfo{{ID: "tenant-nil"}}})
+	svc.SetTenantRecords(&issuerRecordsFake{certs: map[string]*x509.Certificate{"tenant-nil": nil}})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, doc)
+	require.ErrorIs(t, err, ErrNotConfigured, "a nil certificate with no error is no absence")
+	assert.Contains(t, err.Error(), "tenant-nil")
+}
+
+// TestCryptoPolicy_CAKeyJudgedByItsOwnModulus: the lockout check rates the
+// CA's real key, so a 4096-bit RSA CA key keeps working under a 3072-bit
+// minimum modulus and a 128-bit minimum strength, which a key rated at the
+// smallest modulus (2048 bits) would miss.
+func TestCryptoPolicy_CAKeyJudgedByItsOwnModulus(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 4096)
+	require.NoError(t, err)
+	svc := newCryptoPolicyService(t)
+	svc.SetCA(&lockoutCA{cert: selfSignedCA(t, "Lockout Root", rsaKey)})
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0,
+		signedDocumentPolicy(transport.CryptoPolicyUse{MinRSAModulus: 3072, MinStrength: 128}))
+	require.NoError(t, err, "a 4096-bit CA key meets a 3072-bit minimum")
 }

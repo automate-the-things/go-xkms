@@ -128,6 +128,15 @@ type QRDBClientResolver func() *qrdbsdk.Client
 // WebAuthn and mTLS/PIV login route families stay disabled — the same
 // RouteEnabled gating a resolver-supplied server with no qrdb client would
 // produce.
+//
+// A resolver that answers nil says the host's datastore is still starting,
+// not that there is none. From the module's first use until the resolver
+// answers a client, every transport the module composes itself refuses its
+// calls -- REST with 503 "still composing", gRPC with Unavailable and MCP
+// with a tool error, both "the host's datastore is still starting" -- and
+// the service refuses every operation a crypto policy could govern. One that
+// answers nil for ever is refused for ever, so a host without a qrdb client
+// leaves this option out.
 func WithQRDBClient(resolve QRDBClientResolver) Option {
 	return func(m *Module) {
 		m.resolveQRDBClient = resolve
@@ -582,7 +591,10 @@ func (m *Module) keystore() (pb.KeystoreServiceServer, error) {
 	}
 	var composed *compose.Stores
 	if m.selfBuilds() {
-		composed = m.hostStores(x)
+		if composed = m.hostStores(x); composed == nil {
+			return nil, status.Error(codes.Unavailable,
+				"xkms crypto service is not yet available (the host's datastore is still starting)")
+		}
 	}
 	svc := grpcapi.NewService(nil, nil, x, grpcapi.WithLocalTrust())
 	switch {

@@ -306,7 +306,7 @@ func TestIssueEKCertificate_ExternalSigner_ECDSA(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Test EK Certificate"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() returned unexpected error: %v", err)
 	}
@@ -364,7 +364,7 @@ func TestIssueEKCertificate_ExternalSigner_RSA(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "RSA EK Certificate"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() with RSA signer returned unexpected error: %v", err)
 	}
@@ -397,7 +397,7 @@ func TestIssueEKCertificate_WithExtensions(t *testing.T) {
 	request.ProdSerial = "SN-12345"
 	request.PermanentID = "device-001"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() with extensions returned unexpected error: %v", err)
 	}
@@ -471,7 +471,7 @@ func TestIssueEKCertificate_CarriesRequestExtraExtensions(t *testing.T) {
 		Value: []byte{0x0c, 0x03, 'a', 'b', 'c'},
 	}}
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() returned unexpected error: %v", err)
 	}
@@ -506,7 +506,7 @@ func TestIssueEKCertificate_RefusesDuplicateRequestExtension(t *testing.T) {
 		Value: []byte{0x0c, 0x03, 'a', 'b', 'c'},
 	}}
 
-	_, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	_, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if !errors.Is(err, ErrTCGDuplicateExtension) {
 		t.Fatalf("IssueEKCertificate() err = %v, want ErrTCGDuplicateExtension", err)
 	}
@@ -528,7 +528,7 @@ func TestIssueEKCertificate_WithSANs(t *testing.T) {
 		URIs:  []string{"urn:example:device:001"},
 	}
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() with SANs returned unexpected error: %v", err)
 	}
@@ -577,7 +577,7 @@ func TestIssueEKCertificate_NotInitialized(t *testing.T) {
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
 
-	_, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	_, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if !errors.Is(err, ErrNotInitialized) {
 		t.Errorf("IssueEKCertificate() error = %v, want %v", err, ErrNotInitialized)
 	}
@@ -591,7 +591,7 @@ func TestIssueEKCertificate_NilPublicKey(t *testing.T) {
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
 
-	_, err := ca.IssueEKCertificate(context.Background(), request, nil)
+	_, err := issueEKActivated(t, ca, context.Background(), request, nil)
 	if !errors.Is(err, ErrTCGInvalidPublicKey) {
 		t.Errorf("IssueEKCertificate(nil pubkey) error = %v, want %v", err, ErrTCGInvalidPublicKey)
 	}
@@ -608,7 +608,7 @@ func TestIssueEKCertificate_UnsupportedKeyType(t *testing.T) {
 
 	request := createTestCertRequest(t, signerKey, issuerCert)
 
-	_, err := ca.IssueEKCertificate(context.Background(), request, ed25519Key.Public())
+	_, err := issueEKActivated(t, ca, context.Background(), request, ed25519Key.Public())
 	if !errors.Is(err, ErrTCGInvalidPublicKey) {
 		t.Errorf("IssueEKCertificate(Ed25519) error = %v, want %v", err, ErrTCGInvalidPublicKey)
 	}
@@ -628,7 +628,7 @@ func TestIssueEKCertificate_SignerWithoutIssuerCert(t *testing.T) {
 		// IssuerCert intentionally omitted
 	}
 
-	_, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	_, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if !errors.Is(err, ErrTCGInvalidIssuer) {
 		t.Errorf("IssueEKCertificate(signer without issuerCert) error = %v, want %v", err, ErrTCGInvalidIssuer)
 	}
@@ -646,7 +646,7 @@ func TestIssueEKCertificate_CertStoreError(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "EK Store Fail"
 
-	_, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	_, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if !errors.Is(err, ErrStorageError) {
 		t.Errorf("IssueEKCertificate() with storage error = %v, want wrapping %v", err, ErrStorageError)
 	}
@@ -663,7 +663,7 @@ func TestIssueEKCertificate_ECDSASigner_RSAPublicKey(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Cross-Algorithm EK"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() with cross-algorithm returned unexpected error: %v", err)
 	}
@@ -688,7 +688,7 @@ func TestIssueEKCertificate_NoExtensionFields(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Minimal EK"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() returned unexpected error: %v", err)
 	}
@@ -1428,7 +1428,7 @@ func TestIssueEKCertificate_ConcurrentAccess(t *testing.T) {
 				Signer:     signerKey,
 				IssuerCert: issuerCert,
 			})
-			_, err = ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+			_, err = issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 			errCh <- err
 		}(i)
 	}
@@ -1501,7 +1501,7 @@ func TestIssueEKAndAKCertificates_UniqueSerials(t *testing.T) {
 			IssuerCert: issuerCert,
 		})
 
-		cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+		cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 		if err != nil {
 			t.Fatalf("IssueEKCertificate() iteration %d returned error: %v", i, err)
 		}
@@ -1551,7 +1551,7 @@ func TestIssueEKCertificate_NotBeforeBackdated(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "Backdated EK"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() returned unexpected error: %v", err)
 	}
@@ -1600,7 +1600,7 @@ func TestIssueEKCertificate_TPMSpecificationExtension(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "EK Spec Test"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() returned unexpected error: %v", err)
 	}
@@ -1630,7 +1630,7 @@ func TestIssueEKCertificate_IssuerFieldsMatchSigningCert(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "EK Issuer Check"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() returned unexpected error: %v", err)
 	}
@@ -1663,7 +1663,7 @@ func TestIssueEKCertificate_ECDSA_P384(t *testing.T) {
 	request := createTestCertRequest(t, signerKey, issuerCert)
 	request.Subject.CommonName = "P384 EK"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() with P-384 returned unexpected error: %v", err)
 	}
@@ -1691,7 +1691,7 @@ func TestIssueEKCertificate_ManufacturerReadableByDevIDEnrollment(t *testing.T) 
 	request.PermanentID = "device-001"
 	request.TPMManufacturer = manufacturer
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if err != nil {
 		t.Fatalf("IssueEKCertificate() returned unexpected error: %v", err)
 	}
@@ -1732,7 +1732,7 @@ func TestIssueEKCertificate_RefusesMalformedManufacturer(t *testing.T) {
 	request.Subject.CommonName = "bad-manufacturer-ek"
 	request.TPMManufacturer = "Infineon"
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, ekKey.Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, ekKey.Public())
 	if !errors.Is(err, ErrTCGInvalidManufacturerCode) {
 		t.Fatalf("IssueEKCertificate() error = %v, want %v", err, ErrTCGInvalidManufacturerCode)
 	}
@@ -1760,7 +1760,7 @@ func TestIssueEKAndAKCertificate_RecordTheIssuingTenant(t *testing.T) {
 	pubDER, err := x509.MarshalPKIXPublicKey(generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
 
-	ekCert, err := ca.IssueEKCertificate(context.Background(), withTestEKTPM(&CertificateRequest{
+	ekCert, err := issueEKActivated(t, ca, context.Background(), withTestEKTPM(&CertificateRequest{
 		TenantID: "tenant-a",
 		Subject:  Subject{CommonName: "ek-tenant", Organization: "Test Org"},
 	}), generateTestECDSAKey(t).Public())
@@ -1811,7 +1811,7 @@ func TestIssueEKCertificate_CallerSignedRecordsNoTenant(t *testing.T) {
 	signerKey := generateTestECDSAKey(t)
 	request := createTestCertRequest(t, signerKey, createSelfSignedEndorsementCACert(t, signerKey))
 
-	cert, err := ca.IssueEKCertificate(context.Background(), request, generateTestECDSAKey(t).Public())
+	cert, err := issueEKActivated(t, ca, context.Background(), request, generateTestECDSAKey(t).Public())
 	require.NoError(t, err)
 	requireRecordedTenant(t, ca, cert.Raw, "")
 }
@@ -1824,7 +1824,7 @@ func TestIssueEKCertificate_TenantRecordFailureFailsIssuance(t *testing.T) {
 	injected := errors.New("injected tenant-record put failure")
 	ca.revocationStore = &revokeFailingRevocationStore{Backend: ca.revocationStore, failPut: injected}
 
-	cert, err := ca.IssueEKCertificate(context.Background(), withTestEKTPM(&CertificateRequest{
+	cert, err := issueEKActivated(t, ca, context.Background(), withTestEKTPM(&CertificateRequest{
 		TenantID: "tenant-a",
 		Subject:  Subject{CommonName: "ek-record-fail", Organization: "Test Org"},
 	}), generateTestECDSAKey(t).Public())

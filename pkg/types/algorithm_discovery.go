@@ -61,6 +61,18 @@ type AlgorithmsResponse struct {
 	// named "<KEM>/<KDF>/<AEAD>" (docs/crypto-agility/engineering.md §1).
 	Suites []string `json:"suites,omitempty"`
 
+	// LUKS2Ciphers, LUKS2KeySizes, LUKS2KDFs and LUKS2Integrity list the
+	// LUKS2 volume header values the build formats: cipher specs, volume
+	// key sizes in bits, keyslot KDFs and integrity modes.
+	LUKS2Ciphers   []string `json:"luks2_ciphers,omitempty"`
+	LUKS2KeySizes  []string `json:"luks2_key_sizes,omitempty"`
+	LUKS2KDFs      []string `json:"luks2_kdfs,omitempty"`
+	LUKS2Integrity []string `json:"luks2_integrity,omitempty"`
+
+	// OCICryptCiphers lists the ocicrypt image layer ciphers the build
+	// encrypts with.
+	OCICryptCiphers []string `json:"ocicrypt_ciphers,omitempty"`
+
 	// Allowed is, for an authenticated caller only, the set its tenant may
 	// use: per use, the supported names filtered by the operator policy and
 	// the tenant's policy (§4). It is absent for an anonymous caller.

@@ -994,7 +994,9 @@ content_main_tag() {
 # unless this host holds that digest already, and tags it
 # <image>:$XKMS_IMAGE_TAG, the per-shard tag the suites start; with
 # INTEGRATION_PULL_IMAGES set (make integration-images-pull sets it to the
-# images of the shard's suites), only the images it names.
+# images of the shard's suites), only the images it names. The handoff's
+# INTEGRATION_SERVER_ALIASES are checked against the local go-xkms-server
+# image ID and receive that image's published digest without another push.
 #
 # The images built from their own inputs alone, never the source tree (the
 # devcontainer image go-xkms-dev, from the toolchain inputs; go-xkms-softhsm
@@ -1108,7 +1110,8 @@ handoff() {
   local scheme reply rc user token
   local jobs=${CI_REGISTRY_PUSH_JOBS:-4} results i=0 k rc
   local pull_jobs=${CI_REGISTRY_PULL_JOBS:-8} names=${INTEGRATION_IMAGE_NAMES:-} wanted=${INTEGRATION_PULL_IMAGES:-}
-  local -a pids=() handed=()
+  local server_aliases=${INTEGRATION_SERVER_ALIASES:-} server="" server_id alias alias_ref alias_id server_index=""
+  local -a pids=() handed=() aliases=()
   shift
   [[ $backoff =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
   for ct in ${INTEGRATION_CONTENT_TAGS:-}; do
@@ -1162,6 +1165,38 @@ handoff() {
         tree=""
         warn "handoff publish: cannot read this merge group run's tree; its images go out as run-$run-$attempt-<n>, which no push to main finds"
       fi
+      # CI tags the root Dockerfile's one build for six other services.
+      # Require every alias to be present and have the canonical image's
+      # full ID before any push. Only that image needs a registry manifest;
+      # the other service names will carry its exact digest.
+      if [ -n "$server_aliases" ]; then
+        for image in "$@"; do
+          if [ "${image%:*}" = go-xkms-server ]; then
+            [ -z "$server" ] || die "handoff publish: more than one canonical server image"
+            server=$image
+          fi
+        done
+        [ -n "$server" ] || die "handoff publish: server aliases require go-xkms-server"
+        server_id=$(docker image inspect -f '{{.Id}}' "$server") ||
+          die "handoff publish: cannot inspect $server"
+        [[ $server_id =~ ^sha256:[0-9a-f]{64}$ ]] || die "handoff publish: invalid image ID for $server"
+        for alias in $server_aliases; do
+          [[ $alias =~ $handoff_name_re && $alias != go-xkms-server ]] ||
+            die "handoff publish: invalid server alias '$alias'"
+          [ -z "$(cache_tag_of "$alias")$(content_tag_of "$alias")" ] ||
+            die "handoff publish: a cache or content image cannot be a server alias: $alias"
+          alias_ref=$alias:${server##*:}
+          [[ " $* " == *" $alias_ref "* ]] || die "handoff publish: missing server alias $alias_ref"
+          for image in "$@"; do
+            if [ "${image%:*}" = "$alias" ] && [ "$image" != "$alias_ref" ]; then
+              die "handoff publish: unexpected tag on server alias $image"
+            fi
+          done
+          alias_id=$(docker image inspect -f '{{.Id}}' "$alias_ref") ||
+            die "handoff publish: cannot inspect $alias_ref"
+          [ "$alias_id" = "$server_id" ] || die "handoff publish: $alias_ref does not name the checked server image $server"
+        done
+      fi
       private_config
       push_login "$host"
       results=$(mktemp -d)
@@ -1173,6 +1208,11 @@ handoff() {
       for image in "$@"; do
         [[ $image == *:* ]] || die "handoff publish: '$image' carries no tag"
         i=$((i + 1))
+        if [[ " $server_aliases " == *" ${image%:*} "* ]]; then
+          aliases[i]=${image%:*}
+          continue
+        fi
+        [ "$image" != "$server" ] || server_index=$i
         ct=$(content_tag_of "${image%:*}")
         if [ -n "$ct" ]; then
           tag_content "$image" "$ct" || die "cannot tag $image as $ct"
@@ -1200,7 +1240,21 @@ handoff() {
         handoff_push "$image" "$repo:$key" >"$results/$i" &
         pids[i]=$!
       done
+      if [ -n "$server_index" ]; then
+        if ! wait "${pids[server_index]}"; then
+          wait || true
+          exit 1
+        fi
+        pids[server_index]=""
+        ref=$(<"$results/$server_index")
+        ref=${ref#*=}
+        check_ref "$ref"
+      fi
       for ((k = 1; k <= i; k++)); do
+        if [ -n "${aliases[k]:-}" ]; then
+          printf '%s=%s\n' "${aliases[k]}" "$ref"
+          continue
+        fi
         if [ -n "${pids[k]}" ] && ! wait "${pids[k]}"; then
           wait || true
           exit 1

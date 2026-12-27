@@ -26,11 +26,16 @@ import (
 // set survive the gRPC wire, and an anonymous answer stays without one.
 func TestAlgorithmLists_RoundTrip(t *testing.T) {
 	in := &types.AlgorithmsResponse{
-		Signatures: []string{"ECDSA-SHA384", "ML-DSA-65"},
-		Hashes:     []string{"SHA-384", "SHA-512"},
-		AEADs:      []string{"AES-256-GCM"},
-		KeyWraps:   []string{"AES_256_KWP"},
-		Suites:     []string{"DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"},
+		Signatures:      []string{"ECDSA-SHA384", "ML-DSA-65"},
+		Hashes:          []string{"SHA-384", "SHA-512"},
+		AEADs:           []string{"AES-256-GCM"},
+		KeyWraps:        []string{"AES_256_KWP"},
+		Suites:          []string{"DHKEM-P-256/HKDF-SHA-256/AES-256-GCM"},
+		LUKS2Ciphers:    []string{"aes-cbc-essiv:sha256", "aes-xts-plain64"},
+		LUKS2KeySizes:   []string{"256", "512"},
+		LUKS2KDFs:       []string{"argon2i", "argon2id", "pbkdf2"},
+		LUKS2Integrity:  []string{"none"},
+		OCICryptCiphers: []string{"AES_256_CTR_HMAC_SHA256"},
 		Allowed: &types.AllowedAlgorithms{Tenant: "tenant-a", Uses: []types.AllowedUse{
 			{Use: "measurement-log-digest", Allowed: []string{"SHA-512"}, Default: "SHA-512"},
 			{Use: "stored-secret", Allowed: []string{}},
@@ -46,6 +51,11 @@ func TestAlgorithmLists_RoundTrip(t *testing.T) {
 	assert.Equal(t, in.AEADs, out.AEADs)
 	assert.Equal(t, in.KeyWraps, out.KeyWraps)
 	assert.Equal(t, in.Suites, out.Suites)
+	assert.Equal(t, in.LUKS2Ciphers, out.LUKS2Ciphers)
+	assert.Equal(t, in.LUKS2KeySizes, out.LUKS2KeySizes)
+	assert.Equal(t, in.LUKS2KDFs, out.LUKS2KDFs)
+	assert.Equal(t, in.LUKS2Integrity, out.LUKS2Integrity)
+	assert.Equal(t, in.OCICryptCiphers, out.OCICryptCiphers)
 	if assert.NotNil(t, out.Allowed) {
 		assert.Equal(t, "tenant-a", out.Allowed.Tenant)
 		assert.Len(t, out.Allowed.Uses, 2)

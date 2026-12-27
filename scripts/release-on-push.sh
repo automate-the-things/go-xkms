@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+#
+# release-on-push.sh -- tag one green push to main with the next -alpha
+# version and dispatch the release workflow for it. Run by
+# .github/workflows/release-on-push.yml after CI succeeds on a push to main;
+# every input arrives as an environment variable, never interpolated into
+# the workflow's shell text.
+#
+#	HEAD_SHA      REQUIRED. The commit CI passed on (workflow_run.head_sha).
+#	              It is resolved with git rev-parse and never checked out:
+#	              the workflow runs this script from main's own revision, so
+#	              the logic that runs is main's, whatever commit is tagged.
+#	REMOTE        Remote the tags are pushed to (default: origin).
+#	DISPATCH_REF  Branch the release workflow is dispatched from (default: main).
+#	GIT, GH       The git and gh commands (default: git, gh).
+#	GH_TOKEN      Read by gh for the dispatch.
+#
+# What it does, in order, stopping at the first refusal:
+#
+#	0. HEAD_SHA must be an ancestor of $REMOTE/$DISPATCH_REF (fetched, that
+#	   branch only, when the clone lacks it): a commit not on main is never
+#	   tagged.
+#	1. A v* tag already points at HEAD_SHA: a hand-cut release owns this
+#	   commit, so it is not tagged twice. Notice, exit 0, nothing written.
+#	2. The next version is the highest v* tag (git's version sort with
+#	   versionsort.suffix=-) with PATCH bumped and the -alpha suffix
+#	   (v0.68.0-alpha -> v0.68.1-alpha, v0.68.0 -> v0.68.1-alpha).
+#	3. That version must be strictly greater than every tag in every lockstep
+#	   namespace with a module here ("" and sdk/go/), and taken in none.
+#	4. Annotated tags v<next> and sdk/go/v<next> are created on HEAD_SHA and
+#	   pushed atomically with an explicit refspec and no force: a tag that
+#	   already exists on the remote fails the push and is never moved.
+#	5. release.yml is dispatched with tag=v<next> per_push=true (a tag
+#	   pushed with the workflow token starts no workflow by itself).
+set -euo pipefail
+
+GIT=${GIT:-git}
+GH=${GH:-gh}
+REMOTE=${REMOTE:-origin}
+DISPATCH_REF=${DISPATCH_REF:-main}
+
+# The lockstep namespaces with a module in this repository. xkey/ is a
+# lockstep namespace of scripts/release-alpha.sh but has no module here.
+TAG_NAMESPACES=("" "sdk/go/")
+
+die() {
+	printf 'release-on-push: %s\n' "$1" >&2
+	exit 1
+}
+
+# parse_version prints "MAJOR MINOR PATCH" for vMAJOR.MINOR.PATCH with an
+# optional -prerelease suffix, and fails for anything else.
+parse_version() {
+	[[ $1 =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]] || return 1
+	printf '%d %d %d' "$((10#${BASH_REMATCH[1]}))" "$((10#${BASH_REMATCH[2]}))" "$((10#${BASH_REMATCH[3]}))"
+}
+
+# core_gt is true when the MAJOR.MINOR.PATCH of $1 is strictly above that of
+# $2. Equal cores are never "greater", whatever their suffixes: the next
+# version is always a fresh PATCH, so a tag sharing its core means the
+# version is taken or behind.
+core_gt() {
+	local a1 a2 a3 b1 b2 b3
+	read -r a1 a2 a3 <<<"$(parse_version "$1")"
+	read -r b1 b2 b3 <<<"$(parse_version "$2")"
+	if ((a1 != b1)); then return $((a1 > b1 ? 0 : 1)); fi
+	if ((a2 != b2)); then return $((a2 > b2 ? 0 : 1)); fi
+	((a3 > b3))
+}
+
+[ -n "${HEAD_SHA:-}" ] || die "HEAD_SHA is not set"
+SHA=$($GIT rev-parse --verify --quiet "${HEAD_SHA}^{commit}") ||
+	die "HEAD_SHA '$HEAD_SHA' is not a commit in this clone"
+
+# The checkout is main's revision, not HEAD_SHA, so nothing else guarantees
+# HEAD_SHA is on main: refuse any commit that is not.
+BRANCH_REF="refs/remotes/${REMOTE}/${DISPATCH_REF}"
+if ! $GIT rev-parse --verify --quiet "${BRANCH_REF}^{commit}" >/dev/null; then
+	$GIT fetch --quiet --no-tags "$REMOTE" "+refs/heads/${DISPATCH_REF}:${BRANCH_REF}" ||
+		die "could not fetch ${DISPATCH_REF} from $REMOTE"
+fi
+$GIT merge-base --is-ancestor "$SHA" "$BRANCH_REF" ||
+	die "$SHA is not on ${REMOTE}/${DISPATCH_REF}; only a commit on ${DISPATCH_REF} is tagged"
+
+POINTING=$($GIT tag --points-at "$SHA" --list 'v*')
+if [ -n "$POINTING" ]; then
+	printf '::notice::release-on-push: %s is already tagged (%s); a hand-cut tag is not tagged twice\n' \
+		"$SHA" "${POINTING//$'\n'/, }"
+	exit 0
+fi
+
+# The same order `make release-alpha` documents: versionsort.suffix=- sorts
+# a pre-release below its final version.
+SORTED=$($GIT -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname)
+HIGHEST=${SORTED%%$'\n'*}
+[ -n "$HIGHEST" ] || die "no v* tag exists to bump from"
+FIELDS=$(parse_version "$HIGHEST") ||
+	die "the highest v* tag '$HIGHEST' is not a vX.Y.Z version"
+read -r MAJOR MINOR PATCH <<<"$FIELDS"
+NEXT="v${MAJOR}.${MINOR}.$((PATCH + 1))-alpha"
+
+for ns in "${TAG_NAMESPACES[@]}"; do
+	label=${ns:-root}
+	if $GIT rev-parse --verify --quiet "refs/tags/${ns}${NEXT}" >/dev/null; then
+		die "tag ${ns}${NEXT} already exists; it is never moved"
+	fi
+	while IFS= read -r tag; do
+		[ -n "$tag" ] || continue
+		v=${tag#"$ns"}
+		parse_version "$v" >/dev/null || continue
+		core_gt "$NEXT" "$v" ||
+			die "$NEXT is not greater than ${tag} in the $label namespace"
+	done < <($GIT tag --list "${ns}v*")
+done
+
+TAGS=()
+for ns in "${TAG_NAMESPACES[@]}"; do
+	$GIT tag -a -m "${ns}${NEXT}: green push to ${DISPATCH_REF}" "${ns}${NEXT}" "$SHA" ||
+		die "could not create tag ${ns}${NEXT}"
+	TAGS+=("refs/tags/${ns}${NEXT}:refs/tags/${ns}${NEXT}")
+done
+
+# Explicit refspecs, no --force, all or nothing: an existing remote tag
+# refuses the push and nothing is published.
+$GIT push --atomic "$REMOTE" "${TAGS[@]}" ||
+	die "pushing ${TAGS[*]} to $REMOTE was refused; no tag was moved"
+printf 'release-on-push: tagged %s with %s\n' "$SHA" "$NEXT"
+
+$GH workflow run release.yml --ref "$DISPATCH_REF" -f "tag=$NEXT" -f per_push=true ||
+	die "the tags are pushed but dispatching release.yml for $NEXT failed; dispatch it by hand: gh workflow run release.yml --ref $DISPATCH_REF -f tag=$NEXT -f per_push=true"
+printf 'release-on-push: dispatched release.yml for %s\n' "$NEXT"

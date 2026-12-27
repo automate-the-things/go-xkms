@@ -1394,7 +1394,7 @@ func TestIssueEKCertificateRaw_RSARefusedWithoutTPMIdentity(t *testing.T) {
 	require.NoError(t, err)
 
 	certDER, err := ca.IssueEKCertificateRaw(context.Background(), "ek-raw-ok", "Test Org", pubDER, testTenant)
-	require.ErrorIs(t, err, ErrTCGEKTPMIdentityRequired)
+	require.ErrorIs(t, err, ErrTCGEKActivationRequired)
 	assert.Empty(t, certDER)
 }
 

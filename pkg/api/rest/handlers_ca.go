@@ -114,6 +114,8 @@ var caErrorStatusMap = map[error]int{
 	// Generic issuance refuses the AK profiles: AK certificates are issued
 	// only through device enrollment (owner ruling 2026, #3013, #3140).
 	ca.ErrAKProfileRefused: http.StatusForbidden,
+	// Generic issuance refuses the publisher profile (publisher-identity).
+	ca.ErrPublisherProfileRefused: http.StatusForbidden,
 }
 
 // CAHandlers provides HTTP handlers for the CA operations API.
@@ -397,6 +399,10 @@ func (h *CAHandlers) HandleIsRevoked(w http.ResponseWriter, r *http.Request) {
 
 // mapCAError maps a CA error to the appropriate HTTP status code.
 func mapCAError(err error) int {
+	// A profile's refusal of the request is the caller's error (api.md).
+	if ca.IsProfileRefusal(err) {
+		return http.StatusBadRequest
+	}
 	for sentinelErr, status := range caErrorStatusMap {
 		if errors.Is(err, sentinelErr) {
 			return status

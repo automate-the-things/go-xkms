@@ -84,7 +84,7 @@ the release key `release-signing`.
 | get or delete of an unbound repository | `ErrRecordNotFound` | not found (404) |
 
 The classes come from `apierrors.SigningKeySentinelClasses`
-(`pkg/api/apierrors/tables.go:332`).
+(`pkg/api/apierrors/tables.go:335`).
 
 ## Endorsements, reference values and quote appraisal
 
@@ -176,11 +176,11 @@ server is built with an `XKMSService`; a service without an Appraiser answers
 | `qrdbsdk.PermissionDeniedError` (the service's own authorization check) | PermissionDenied | 403, under a fixed message without the authorizer's reason |
 
 The table is `apierrors.AttestationAppraisalSentinelClasses`
-(`pkg/api/apierrors/tables.go:357-380`); REST, MCP and gRPC all classify
-through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:384`).
+(`pkg/api/apierrors/tables.go:383-406`); REST, MCP and gRPC all classify
+through `apierrors.AttestationAppraisalClassOf` (`pkg/api/apierrors/tables.go:411`).
 A store failure is shown as the bare `ErrStoreUnavailable` and a signer
 refusal without the bound key ID (`apierrors.AttestationAppraisalClientError`,
-`pkg/api/apierrors/tables.go:394`).
+`pkg/api/apierrors/tables.go:420`).
 
 ## Host and container evidence (embedded)
 
@@ -208,7 +208,9 @@ repeat that row.
 | empty attestation chain | `ErrAttestationVerificationFailed` | 400-class |
 | chain fails to parse, or fails structural/anchoring validation | `ErrAttestationVerificationFailed` (wrapping `VerifyChainAnchored`'s cause, e.g. `ErrNoTrustAnchors`/`ErrChainNotAnchored`) | 400-class |
 | evidence does not bind to the CSR's key | `ErrAttestationKeyNotBound` (wraps `attestation.ErrKeyNotBound`) | 400-class |
-| challenge does not match / format cannot carry one but got one | `ErrAttestationStale` (wraps `attestation.ErrStaleEvidence`) | 400-class |
+| challenge does not match / format cannot carry one but got one (formats other than `dice`) | `ErrAttestationStale` (wraps `attestation.ErrStaleEvidence`) | 400-class |
+| `dice`: the nonce does not match, or the request carries none | `ErrAttestationStale` (wraps `dice.ErrNonceMismatch` or `dice.ErrNonceRequired`) | 400-class |
+| `dice`: the leaf carries no claims set | `ErrAttestationVerificationFailed` (wraps `dice.ErrUccsEvidenceNotFound`); `AllowUnboundAttestationFormats(true)` does not cover it | 400-class |
 | format's binding mechanism cannot be checked with the evidence given | `ErrAttestationUnbindableFormat` (wraps `attestation.ErrBindingUnavailable`, unless `AllowUnboundAttestationFormats(true)` is set) | 400-class |
 | a verifier registered with no trust anchors | `ErrAttestationVerifierInvalid` — refused at `SetAttestationVerifiers`, before any request can hit it | fatal at server startup, not a request-time error |
 

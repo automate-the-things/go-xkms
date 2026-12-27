@@ -77,6 +77,7 @@ func (r *defaultProfileRegistry) registerBuiltinProfiles() {
 		NewClientProfile(),
 		NewTLSPeerProfile(),
 		NewCodeSigningProfile(),
+		NewPublisherProfile(),
 		NewEmailProfile(),
 		NewOCSPResponderProfile(),
 		NewTimestampingProfile(),

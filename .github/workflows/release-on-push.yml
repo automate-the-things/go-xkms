@@ -1,0 +1,59 @@
+name: Release on push
+
+# One -alpha release per green push to main (#3601). When CI completes
+# successfully for a push to main, scripts/release-on-push.sh (run from
+# main's current revision, not from the tagged commit) tags the commit
+# CI passed on with the next vX.Y.Z-alpha (and sdk/go/vX.Y.Z-alpha) and
+# dispatches release.yml with per_push=true. A commit a hand-cut v* tag
+# already points at is left alone. Hand-cut releases (make release-alpha,
+# make release-tag) are unchanged.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+# Never two at once, never cancelled: each run reads the tags the previous
+# one pushed, and a cancelled run could stop between the tag push and the
+# dispatch.
+concurrency:
+  group: release-on-push
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  tag-and-dispatch:
+    name: Tag and dispatch release
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The workflow's own revision is checked out (github.sha: the main
+      # commit this workflow file was read from), never the commit CI
+      # passed on: CI for an older commit can finish after the script or
+      # this workflow changed, and the logic that runs must be main's. The
+      # script tags HEAD_SHA by git rev-parse without checking it out, and
+      # refuses it unless it is on origin/main. fetch-depth: 0 brings every
+      # tag and branch (origin/main included), which the version, the
+      # "already tagged" and the "on main" checks read. The credentials are
+      # kept: the script pushes the two tags with them.
+      - name: Checkout main's revision of this workflow
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Tag and dispatch
+        run: bash scripts/release-on-push.sh
+        env:
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          DISPATCH_REF: main
+          GH_TOKEN: ${{ github.token }}
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com

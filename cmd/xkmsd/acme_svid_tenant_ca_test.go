@@ -134,7 +134,7 @@ func svidSystemAdminCtx() context.Context {
 // svidAdmin is the ACME admin service as xkmsd's admin module builds it.
 func svidAdmin(t *testing.T, l *svidLifetime, logger *slog.Logger) *admin.TenantAwareAdminService {
 	t.Helper()
-	adminSvc, err := admin.NewTenantAwareAdminService(l.as.CA(), l.as.StorageFactory(), l.srv.QRDBClient(), logger, Version)
+	adminSvc, err := admin.NewTenantAwareAdminService(l.as.CA(), l.as.StorageFactory(), l.srv.QRDBClient(), logger, Version, nil)
 	if err != nil {
 		t.Fatalf("NewTenantAwareAdminService: %v", err)
 	}

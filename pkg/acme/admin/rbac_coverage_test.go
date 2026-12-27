@@ -1237,7 +1237,7 @@ func TestCoverageBoost_StoreKeyAndCert_Ed25519Key(t *testing.T) {
 // generateEd25519Key generates an Ed25519 key pair for testing.
 func generateEd25519Key() (x509.PublicKeyAlgorithm, interface{}, error) {
 	logger := slog.Default()
-	service, err := NewTenantAwareAdminService(nil, nil, nil, logger, "1.0.0")
+	service, err := NewTenantAwareAdminService(nil, nil, nil, logger, "1.0.0", nil)
 	if err != nil {
 		return x509.Ed25519, nil, err
 	}

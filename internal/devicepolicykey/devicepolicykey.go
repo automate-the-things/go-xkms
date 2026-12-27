@@ -27,3 +27,15 @@ const KeyCN = "xkms-device-share-policy"
 func IsKeyName(name string) bool {
 	return strings.EqualFold(name, KeyCN)
 }
+
+// Grant authorises the recording of a tenant's policy key. Its zero value
+// grants nothing, and only this module can make another, so a caller
+// outside go-xkms cannot record a policy key, the tenant's trust anchor.
+type Grant struct{ granted bool }
+
+// ProvisioningGrant returns the grant of the service's policy key
+// provisioning path, its only caller.
+func ProvisioningGrant() Grant { return Grant{granted: true} }
+
+// Granted reports whether g was made by ProvisioningGrant.
+func (g Grant) Granted() bool { return g.granted }

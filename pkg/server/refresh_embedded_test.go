@@ -152,7 +152,7 @@ func TestEmbeddedRefresh_DisabledUserRefused(t *testing.T) {
 // cannot refresh.
 func TestEmbeddedRefresh_SuspendedQRDBTenantRefused(t *testing.T) {
 	e := newEmbeddedRefresh(t)
-	tenants, err := admin.NewTenantAwareAdminService(nil, nil, nil, slog.Default(), "test")
+	tenants, err := admin.NewTenantAwareAdminService(nil, nil, nil, slog.Default(), "test", nil)
 	require.NoError(t, err)
 	tenants.SetTenantService(e.node.svc.TenantService())
 	e.node.svc.SetTenantRecords(suspendedRecord{})

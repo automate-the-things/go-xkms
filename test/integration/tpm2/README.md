@@ -347,7 +347,7 @@ func TestTPMNewFeature(t *testing.T) {
 
 Comprehensive documentation available:
 - [TPM2 Session Encryption](../../../docs/tpm2/engineering.md#bus-protection)
-- [Certificate Management Guide](../../../docs/certificates.md)
+- [Certificate Authority User Guide](../../../docs/certificate-authority/user.md)
 
 ## License
 

@@ -225,6 +225,41 @@ type Module struct {
 	// invisible to the operator, so it is recorded the same way
 	// lastStorageError is.
 	lastInitWarning atomic.Value
+
+	// lastInitError holds the failure that made the most recent Initialize
+	// refuse, or nil when it succeeded. C_Initialize answers with a bare CK_RV,
+	// so without this the operator cannot tell a sealed server from a wrong
+	// certificate.
+	lastInitError atomic.Pointer[InitError]
+}
+
+// InitError is the failure that made Initialize refuse to bring the module up.
+type InitError struct {
+	// Operation is the step that failed.
+	Operation string
+	// Err is the step's failure.
+	Err error
+}
+
+// Error implements the error interface.
+func (e *InitError) Error() string { return e.Operation + ": " + e.Err.Error() }
+
+// Unwrap exposes the underlying error for errors.Is and errors.As.
+func (e *InitError) Unwrap() error { return e.Err }
+
+// LastInitError returns the failure that made the most recent Initialize
+// refuse, or nil when it succeeded.
+func (m *Module) LastInitError() error {
+	if failure := m.lastInitError.Load(); failure != nil {
+		return failure
+	}
+	return nil
+}
+
+// failInit records why Initialize refuses and returns rv, the code it answers.
+func (m *Module) failInit(rv CK_RV, operation string, err error) CK_RV {
+	m.lastInitError.Store(&InitError{Operation: operation, Err: err})
+	return rv
 }
 
 // initWarning describes a best-effort Initialize step that failed and the
@@ -496,7 +531,7 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	} else if m.config == nil {
 		loaded, err := Load()
 		if err != nil {
-			return CKR_GENERAL_ERROR
+			return m.failInit(CKR_GENERAL_ERROR, "load the module configuration", err)
 		}
 		m.config = loaded
 	}
@@ -506,13 +541,13 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	// filled in first rather than failing validation on fields it never set.
 	m.config.SetDefaults()
 	if err := m.config.Validate(); err != nil {
-		return CKR_GENERAL_ERROR
+		return m.failInit(CKR_GENERAL_ERROR, "validate the module configuration", err)
 	}
 
 	// Initialize transport client if not already set
 	if m.client == nil {
 		if err := m.initializeClient(); err != nil {
-			return CKR_DEVICE_ERROR
+			return m.failInit(CKR_DEVICE_ERROR, "create the client for "+m.config.Target, err)
 		}
 	}
 
@@ -521,7 +556,10 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	defer cancel()
 
 	if err := m.client.Connect(ctx); err != nil {
-		return CKR_DEVICE_ERROR
+		// A sealed xkmsd serves only its sealed window, so to this client it
+		// looks the same as one that is down: name both.
+		return m.failInit(CKR_DEVICE_ERROR,
+			"connect to xkmsd at "+m.config.Target+" (is it running, and is its barrier unsealed?)", err)
 	}
 
 	// Determine the default backend from config
@@ -533,7 +571,7 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	// Initialize storage if not already set
 	if m.storage == nil {
 		if err := m.initializeStorage(); err != nil {
-			return CKR_DEVICE_ERROR
+			return m.failInit(CKR_DEVICE_ERROR, "open the token storage", err)
 		}
 	}
 
@@ -582,6 +620,7 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	m.quantumCrypto = getQuantumCryptoManager()
 
 	m.initialized.Store(true)
+	m.lastInitError.Store(nil)
 
 	// Perform auto-initialization if configured
 	if m.config.AutoInitToken && m.config.SOPIN != "" {

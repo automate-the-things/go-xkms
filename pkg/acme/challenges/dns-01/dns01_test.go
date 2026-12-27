@@ -18,6 +18,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"testing"
@@ -71,20 +72,93 @@ func (m *mockZone) RemoveTXTRecord(name string) {
 	delete(m.records, name)
 }
 
-// mockResolver implements a custom DNS resolver for testing
+// mockResolver implements a custom DNS resolver for testing. Its records
+// are keyed by relative name; a lookup must name the record absolutely,
+// with its trailing dot, or it is refused (review go-xkms#3629: a relative
+// name is also tried under the resolver's search domains). queried holds
+// every name looked up.
 type mockResolver struct {
 	records   map[string][]string
 	lookupErr error
+	queried   []string
 }
 
 func (m *mockResolver) LookupTXT(ctx context.Context, name string) ([]string, error) {
+	m.queried = append(m.queried, name)
 	if m.lookupErr != nil {
 		return nil, m.lookupErr
 	}
-	if records, ok := m.records[name]; ok {
+	if !strings.HasSuffix(name, ".") {
+		return nil, fmt.Errorf("mock resolver: %q is a relative name", name)
+	}
+	if records, ok := m.records[strings.TrimSuffix(name, ".")]; ok {
 		return records, nil
 	}
 	return []string{}, nil
+}
+
+// TestVerifyRecord_ReadsOnly: the server's dns-01 check needs no DNS
+// service and writes no zone, so a publisher whose record is served by
+// any DNS provider is verified (review finding 2 of go-xkms#3629).
+func TestVerifyRecord_ReadsOnly(t *testing.T) {
+	keyAuth := "token.thumbprint"
+	sha := sha256.Sum256([]byte(keyAuth))
+	expected := base64.RawURLEncoding.EncodeToString(sha[:])
+	resolver := &mockResolver{records: map[string][]string{
+		"_acme-challenge.publisher.example.com": {"unrelated", expected},
+	}}
+
+	t.Cleanup(func() { SetDNSService(nil) })
+
+	SetDNSService(nil)
+	if err := VerifyRecord(resolver, "publisher.example.com", "", "token", keyAuth); err != nil {
+		t.Fatalf("VerifyRecord() without a DNS service = %v, want nil", err)
+	}
+
+	// A DNS service that holds no zone for the name is never consulted.
+	SetDNSService(&mockDNSService{zones: map[string]*mockZone{}, zoneError: errors.New("no such zone")})
+	if err := VerifyRecord(resolver, "publisher.example.com", "", "token", keyAuth); err != nil {
+		t.Fatalf("VerifyRecord() with an unrelated DNS service = %v, want nil", err)
+	}
+
+	if err := VerifyRecord(resolver, "publisher.example.com", "", "token", "other.thumbprint"); !errors.Is(err, ErrChallengeFailed) {
+		t.Fatalf("VerifyRecord() with no matching record = %v, want ErrChallengeFailed", err)
+	}
+	failing := &mockResolver{lookupErr: errors.New("servfail")}
+	if err := VerifyRecord(failing, "publisher.example.com", "", "token", keyAuth); err == nil {
+		t.Fatal("VerifyRecord() with a failing lookup = nil, want an error")
+	}
+}
+
+// TestVerifyRecord_LooksUpAbsoluteName: the TXT lookup names
+// _acme-challenge.<domain> with its trailing dot, so a resolver search
+// domain is never appended and a record under it never validates the name;
+// a domain given with its trailing dot is not doubled (review go-xkms#3629).
+func TestVerifyRecord_LooksUpAbsoluteName(t *testing.T) {
+	keyAuth := "token.thumbprint"
+	sha := sha256.Sum256([]byte(keyAuth))
+	expected := base64.RawURLEncoding.EncodeToString(sha[:])
+
+	for _, domain := range []string{"publisher.example.com", "publisher.example.com."} {
+		resolver := &mockResolver{records: map[string][]string{
+			"_acme-challenge.publisher.example.com": {expected},
+		}}
+		if err := VerifyRecord(resolver, domain, "", "token", keyAuth); err != nil {
+			t.Fatalf("VerifyRecord(%q) = %v, want nil", domain, err)
+		}
+		if want := []string{"_acme-challenge.publisher.example.com."}; len(resolver.queried) != 1 || resolver.queried[0] != want[0] {
+			t.Fatalf("VerifyRecord(%q) looked up %q, want %q", domain, resolver.queried, want)
+		}
+	}
+
+	// The matching record exists only under a search domain: the absolute
+	// lookup does not reach it.
+	searched := &mockResolver{records: map[string][]string{
+		"_acme-challenge.publisher.example.com.corp.example": {expected},
+	}}
+	if err := VerifyRecord(searched, "publisher.example.com", "", "token", keyAuth); !errors.Is(err, ErrChallengeFailed) {
+		t.Fatalf("VerifyRecord() with the record only under a search domain = %v, want ErrChallengeFailed", err)
+	}
 }
 
 // mockProvider implements providers.Provider for testing

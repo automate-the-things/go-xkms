@@ -45,6 +45,16 @@ func TestMapCAError_DomainSentinels(t *testing.T) {
 		{"svc kind without permission", &xkms.SPIFFEKindPermissionError{Kind: "svc", Permission: "certs:issue_service", Err: errors.New("denied")}, ErrCodeForbidden},
 		{"ak profile refused on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrAKProfileRefused}, ErrCodeForbidden},
 		{"ak profile refused on issue", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, ErrCodeForbidden},
+		{"publisher profile refused on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherProfileRefused}, ErrCodeForbidden},
+		// A profile's refusal of the request is Invalid params (-32602).
+		{"validity exceeds profile on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrValidityExceedsProfile}, ErrCodeInvalidParams},
+		{"validity exceeds profile on issue", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrValidityExceedsProfile}, ErrCodeInvalidParams},
+		{"negative validity", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrInvalidValidity}, ErrCodeInvalidParams},
+		{"ca request", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrCARequestNotPermitted}, ErrCodeInvalidParams},
+		{"extended key usage", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrExtKeyUsageNotPermitted}, ErrCodeInvalidParams},
+		{"key usage", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrKeyUsageNotPermitted}, ErrCodeInvalidParams},
+		{"subject", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrSubjectNotCommonNameOnly}, ErrCodeInvalidParams},
+		{"subject alternative name", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrSubjectAltNameNotPermitted}, ErrCodeInvalidParams},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

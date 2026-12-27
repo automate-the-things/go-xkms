@@ -26,8 +26,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"math/big"
+	"reflect"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -492,6 +494,13 @@ func (removedRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certi
 	return nil, nil
 }
 
+// PlatformRootSnapshot reads the removals as one snapshot, as the
+// appraiser requires of a platform trust-root store. It names public types
+// only, as a store outside this module implements it.
+func (r removedRoots) PlatformRootSnapshot(context.Context) ([]string, []string, []truststore.RootListPosition, error) {
+	return nil, r, nil, nil
+}
+
 // A vTPM endorsement intermediate the platform trust-root store has
 // withdrawn issues no vTPM EK: no vm result is signed on it.
 func TestAppraise_WithdrawnEndorsementIntermediateRefused(t *testing.T) {
@@ -509,6 +518,72 @@ func TestAppraise_WithdrawnHostEKAuthorityRefused(t *testing.T) {
 	w.refused(ErrHostEKRefused)
 }
 
+// readCountingRoots is a platform trust-root store whose list moves on
+// every read: read n reports the list at position n.
+type readCountingRoots struct{ reads atomic.Int64 }
+
+func (*readCountingRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certificate, error) {
+	return nil, nil
+}
+
+func (*readCountingRoots) RemovedFingerprints() ([]string, error) { return nil, nil }
+
+func (r *readCountingRoots) PlatformRootSnapshot(context.Context) ([]string, []string, []truststore.RootListPosition, error) {
+	n := r.reads.Add(1)
+	return nil, nil, []truststore.RootListPosition{{Purpose: truststore.PurposeTPMManufacturer, Sequence: uint64(n)}}, nil
+}
+
+// The host checks and the VM quote of one vTPM appraisal are judged by one
+// read of the platform trust-root store: a list update between them cannot
+// withdraw the host's issuer while the guest is judged by the newer list.
+func TestAppraise_OneTrustRootSnapshotForHostAndVM(t *testing.T) {
+	w := newWorld(t)
+	roots := &readCountingRoots{}
+	appraisal.WithPlatformRoots(roots)(w.quotes)
+	if _, err := w.appraise(); err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	if got := roots.reads.Load(); got != 1 {
+		t.Fatalf("the vTPM appraisal read the platform trust-root store %d times, want once", got)
+	}
+}
+
+// ctxProbeKey is a request-scoped value the appraisal context carries.
+type ctxProbeKey struct{}
+
+// ctxRecordingRoots is a platform trust-root store that records the value
+// of ctxProbeKey in the context its snapshot is read under.
+type ctxRecordingRoots struct{ seen atomic.Value }
+
+func (*ctxRecordingRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certificate, error) {
+	return nil, nil
+}
+
+func (*ctxRecordingRoots) RemovedFingerprints() ([]string, error) { return nil, nil }
+
+func (r *ctxRecordingRoots) PlatformRootSnapshot(ctx context.Context) ([]string, []string, []truststore.RootListPosition, error) {
+	if v, ok := ctx.Value(ctxProbeKey{}).(string); ok {
+		r.seen.Store(v)
+	}
+	return nil, nil, nil, nil
+}
+
+// The vTPM appraisal reads the platform trust-root store under its own
+// context, as the ordinary quote path does: a snapshot provider receives
+// the request-scoped values, and a cancelled appraisal stops waiting.
+func TestAppraise_TrustRootSnapshotReadUnderTheAppraisalContext(t *testing.T) {
+	w := newWorld(t)
+	roots := &ctxRecordingRoots{}
+	appraisal.WithPlatformRoots(roots)(w.quotes)
+	w.ctx = context.WithValue(w.ctx, ctxProbeKey{}, "appraisal")
+	if _, err := w.appraise(); err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	if got, _ := roots.seen.Load().(string); got != "appraisal" {
+		t.Fatalf("the snapshot read saw context value %q, want the appraisal's", got)
+	}
+}
+
 // A failing platform trust-root store refuses the appraisal: its
 // withdrawals are never taken as none.
 func TestAppraise_PlatformRootsErrorRefused(t *testing.T) {
@@ -524,6 +599,10 @@ func (failingRoots) RemovedFingerprints() ([]string, error) { return nil, errors
 
 func (failingRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certificate, error) {
 	return nil, errors.New("store down")
+}
+
+func (failingRoots) PlatformRootSnapshot(context.Context) ([]string, []string, []truststore.RootListPosition, error) {
+	return nil, nil, nil, errors.New("store down")
 }
 
 func TestAppraise_NoIssuerRefused(t *testing.T) {
@@ -777,6 +856,30 @@ func TestAppraise_AppraisalIDRetrievesVMLayer(t *testing.T) {
 	}
 	if _, found, err := w.results.GetLayer(w.ctx, testTenant, r.AppraisalID, string(results.LayerHardware)); err != nil || found {
 		t.Fatalf("hardware layer of a vm appraisal: found %v, %v; want none", found, err)
+	}
+}
+
+// The Appraise response and the kept vm layer report the trust-root list
+// positions the host checks and the VM quote were judged by: the caller and
+// a reader of the layer see the position behind the VM verdict.
+func TestAppraise_VMLayerReportsTheTrustRootListPositions(t *testing.T) {
+	w := newWorld(t)
+	roots := &readCountingRoots{}
+	appraisal.WithPlatformRoots(roots)(w.quotes)
+	r, err := w.appraise()
+	if err != nil {
+		t.Fatalf("Appraise: %v", err)
+	}
+	kept, found, err := w.results.GetLayer(w.ctx, testTenant, r.AppraisalID, string(results.LayerVM))
+	if err != nil || !found {
+		t.Fatalf("vm layer of appraisal %q: found %v, %v", r.AppraisalID, found, err)
+	}
+	want := []truststore.RootListPosition{{Purpose: truststore.PurposeTPMManufacturer, Sequence: 1}}
+	if !reflect.DeepEqual(r.TrustRootLists, want) {
+		t.Fatalf("Appraise reports list positions %+v, want %+v", r.TrustRootLists, want)
+	}
+	if !reflect.DeepEqual(kept.TrustRootLists, want) {
+		t.Fatalf("vm layer reports list positions %+v, want %+v", kept.TrustRootLists, want)
 	}
 }
 

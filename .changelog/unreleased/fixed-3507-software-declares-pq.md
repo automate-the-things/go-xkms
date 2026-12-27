@@ -1,0 +1,1 @@
+- **Algorithm discovery lists the software backend's post-quantum keys (#3507).** The software backend declares the ML-DSA-44, ML-DSA-65, ML-DSA-87, ML-KEM-768 and ML-KEM-1024 keys it already generates, so `xkmsctl algorithms` and the `Algorithms` verb on every transport name it for each of them.

@@ -116,6 +116,16 @@ case "$1" in
           short) echo "${5%:*}@sha256:abc" ;;
         esac
         ;;
+      '{{.Id}}')
+        case " ${FAKE_INSPECT_FAIL:-} " in *" $5 "*) exit 1 ;; esac
+        for pair in ${FAKE_IMAGE_IDS:-}; do
+          if [ "${pair%%=*}" = "$5" ]; then echo "${pair#*=}"; exit 0; fi
+        done
+        case "$5" in
+          *@sha256:*) echo "$FAKE_IMAGE_ID" ;;
+          *) echo "${FAKE_RETAG_ID:-$FAKE_IMAGE_ID}" ;;
+        esac
+        ;;
       *Created*)
         case " ${FAKE_INSPECT_FAIL:-} " in *" $5 "*) echo "Error: No such image: $5" >&2; exit 1 ;; esac
         printf '%s\n' "${FAKE_IMAGES:-}" | while read -r _ _ i c; do
@@ -1186,6 +1196,44 @@ called "docker tag go-xkms-ci-it:ci $HANDOFF_T1"
 called "docker tag go-xkms-ci-tpm:ci $HANDOFF_T2"
 called "docker push $HANDOFF_T1"
 called "docker push $HANDOFF_T2"
+
+start_case "handoff publish: server aliases are handed over at the one checked server digest"
+run_script 0 handoff publish go-xkms-integration-test:ci go-xkms-server:ci go-xkms-bootstrap-zone-generator:ci -- "${RELEASE[@]}" GITHUB_EVENT_NAME=merge_group INTEGRATION_SERVER_ALIASES="go-xkms-integration-test go-xkms-bootstrap-zone-generator"
+stdout_is "go-xkms-integration-test=$HANDOFF_REPO@$DIGEST
+go-xkms-server=$HANDOFF_REPO@$DIGEST
+go-xkms-bootstrap-zone-generator=$HANDOFF_REPO@$DIGEST"
+called "docker push $HANDOFF_REPO:mq-42-1-$TREE-server"
+not_called "docker push $HANDOFF_REPO:mq-42-1-$TREE-integration-test"
+not_called "docker push $HANDOFF_REPO:mq-42-1-$TREE-bootstrap-zone-generator"
+
+start_case "handoff publish: a different image ID cannot be handed over as a server alias"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test FAKE_IMAGE_IDS="go-xkms-integration-test:ci=$DIGEST"
+not_called "docker push"
+stdout_lines_are 0
+
+start_case "handoff publish: missing or unreadable server aliases fail before any push"
+run_script 1 handoff publish go-xkms-server:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test
+not_called "docker push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test FAKE_INSPECT_FAIL=go-xkms-integration-test:ci
+not_called "docker push"
+run_script 1 handoff publish go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test
+not_called "docker push"
+
+start_case "handoff publish: malformed or ambiguous alias inputs fail before any push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES='go-xkms-integration-test:ci'
+not_called "docker push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-softhsm:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-softhsm
+not_called "docker push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-server:other go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test
+not_called "docker push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-integration-test:ci go-xkms-integration-test:other -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test
+not_called "docker push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-integration-test:ci -- "${RELEASE[@]}" INTEGRATION_SERVER_ALIASES=go-xkms-integration-test FAKE_IMAGE_IDS=go-xkms-server:ci=malformed
+not_called "docker push"
+
+start_case "handoff publish: failed canonical push returns no alias digest"
+run_script 1 handoff publish go-xkms-integration-test:ci go-xkms-server:ci -- "${RELEASE[@]}" GITHUB_EVENT_NAME=merge_group INTEGRATION_SERVER_ALIASES=go-xkms-integration-test FAKE_PUSH_FAIL="$HANDOFF_REPO:mq-42-1-$TREE-server"
+stdout_lines_are 0
 
 start_case "handoff publish: a refused later push fails after the first image only"
 run_script 1 handoff publish go-xkms-ci-it:ci go-xkms-ci-tpm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" FAKE_PUSH_FAIL="$HANDOFF_T2"
