@@ -11,6 +11,7 @@ test/integration/
 ├── pkcs8/              # Software keys (PKCS#8)
 ├── pkcs11/             # Hardware Security Module (SoftHSM2)
 ├── tpm2/               # Trusted Platform Module 2.0 (simulator)
+├── vtpm-instances/     # Named vTPM instances (swtpm), run as root
 ├── awskms/             # AWS KMS (Floci)
 ├── gcpkms/             # Google Cloud KMS (emulator)
 ├── azurekv/            # Azure Key Vault (Azurite)
@@ -74,6 +75,12 @@ make integration-test
 - **Purpose**: Test TPM 2.0 hardware integration
 - **Tags**: `integration tpm2`
 - **Ports**: 2321 (command), 2322 (platform)
+
+### Named vTPM Instances (swtpm)
+- **Service**: None (the suite starts its own swtpm processes in the devcontainer)
+- **Purpose**: Test the vTPM Manager's named instances: encrypted state, QEMU control mode, refusal on another host boot and of a swapped older state
+- **Target**: `make integration-test-vtpm-instances`
+- **Root**: an instance runs as its own user, so the target compiles the suite as the normal user and runs the binary as root; a skipped test fails it
 
 ### AWS KMS (Floci)
 - **Service**: Floci
