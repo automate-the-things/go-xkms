@@ -154,6 +154,10 @@ func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (
 	switch l.mode {
 	case "signing-denied-other-error":
 		return nil, errors.New("some other failure")
+	case "curve-agrees-but-does-not-sign":
+		if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve == elliptic.P384() {
+			return nil, errors.New("no signature on this curve")
+		}
 	case "signer-wrong-key", "signer-wrong-key-honest-public":
 		own, err := l.SymmetricKeyProvider.Signer(ctx, attrs)
 		if err != nil {
@@ -360,6 +364,23 @@ func (d *deniedSigning) Capabilities() types.Capabilities {
 	return caps
 }
 
+// sectionLie is a fault of lyingBackend that the sections run names, a
+// -test.run filter below the helper test, must report as each of want.
+type sectionLie struct {
+	run  string
+	want []string
+}
+
+// sectionLies maps each such mode to its fault. Only these sections run,
+// because another one could fail the same backend and hide that this one does
+// not, and because most of the others generate RSA keys.
+var sectionLies = map[string]sectionLie{
+	"curve-agrees-but-does-not-sign": {
+		run:  "/^KeyAlgorithms$/^ECDSACurves$",
+		want: []string{"KeyAlgorithms.ECDSACurves declares ECDSA-P-384 but its round trip fails: signer ECDSA-P-384"},
+	},
+}
+
 // TestConformance_FailsBrokenBackend proves the suite fails a backend whose
 // claim fails, whose denial is not the typed unsupported error, or whose
 // working capability is denied, and that it deletes a key it generated even
@@ -414,6 +435,12 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 			}{mode, want})
 		}
 	}
+	for mode, lie := range sectionLies {
+		cases = append(cases, struct {
+			mode string
+			want []string
+		}{mode, lie.want})
+	}
 	// Each case is a process of its own that generates RSA keys, so run a few
 	// at a time.
 	slots := make(chan struct{}, 6)
@@ -423,7 +450,7 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 			t.Parallel()
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			run := "^TestConformance_LyingHelper$"
+			run := "^TestConformance_LyingHelper$" + sectionLies[tc.mode].run
 			if _, ok := exchangeLies[tc.mode]; ok {
 				// Only these sections see the lie; the others generate RSA keys.
 				run += "/^(Import|Export|KeyAgreement)$"

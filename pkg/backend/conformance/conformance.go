@@ -1196,7 +1196,7 @@ func (s *suite) keyAlgorithms(t *testing.T) {
 	t.Run("ECDSACurves", func(t *testing.T) {
 		checkField(t, "ECDSACurves", ecdsaShapes, algs.ECDSACurves, func(t *testing.T, curve string) (string, error) {
 			sh := s.ecdsaKeyShape(curve)
-			return sh.name, s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING)
+			return sh.name, s.curveRoundTrip(t, sh)
 		})
 	})
 	t.Run("Ed25519", func(t *testing.T) {
@@ -1273,6 +1273,22 @@ func (s *suite) signRoundTrip(t *testing.T, sh shape, keyType types.KeyType) err
 		return fmt.Errorf("signer %s: %w", sh.name, err)
 	}
 	return signAndVerify(sh, signer, id)
+}
+
+// curveRoundTrip proves an ECDSA curve by the operation the backend claims.
+// A backend that claims Signing signs on it, and key agreement does not stand
+// in for a signature that fails; one that denies Signing agrees a secret with
+// an encryption key.
+func (s *suite) curveRoundTrip(t *testing.T, sh shape) error {
+	t.Helper()
+	if s.caps.Signing {
+		return s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING)
+	}
+	attrs, _, id, err := s.tryGenerate(t, sh, "shape", backend.KEY_TYPE_ENCRYPTION)
+	if err != nil {
+		return err
+	}
+	return s.agree(t, sh, attrs, id)
 }
 
 // x25519RoundTrip generates two X25519 keys and derives the same shared
