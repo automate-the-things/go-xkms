@@ -21,8 +21,11 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/asn1"
+	"fmt"
 	"net/url"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // OID definitions for CT extensions per RFC 6962.
@@ -162,7 +165,7 @@ type LogGroup struct {
 
 	// MaxChainLength is the most certificates the log accepts in one
 	// submission, the precertificate included. Zero is unbounded; a negative
-	// value is refused. CTPolicy.Submit sends the log no longer chain.
+	// value is refused. The log is sent no longer chain.
 	MaxChainLength int
 }
 
@@ -211,9 +214,21 @@ func (lg *LogGroup) validate() error {
 	lg.LogID = logID
 
 	if lg.MaxChainLength < 0 {
-		return NewLogConfigError(*lg, ErrLogMaxChainLengthInvalid)
+		return NewLogConfigError(*lg, &errs.Message{Msg: "MaxChainLength must not be negative"})
 	}
 
+	return nil
+}
+
+// checkChainLength refuses a precertificate that makes, with chain, more
+// certificates than MaxChainLength.
+func (lg *LogGroup) checkChainLength(chain [][]byte) error {
+	if count := len(chain) + 1; lg.MaxChainLength > 0 && count > lg.MaxChainLength {
+		return &errs.Detail{
+			Err:    ErrCTSubmissionFailed,
+			Detail: fmt.Sprintf("%d certificates, over the log's MaxChainLength of %d", count, lg.MaxChainLength),
+		}
+	}
 	return nil
 }
 
@@ -301,14 +316,17 @@ type SCTResult struct {
 	Error error
 }
 
-// Submission is the outcome of CTPolicy.Submit: the verified SCTs, and each
-// log that refused the precertificate, timed out or returned an SCT that
-// failed verification (RFC 6962 §3.2).
+// Submission is the outcome of CTPolicy.Submit: one SCT or one failure for
+// each eligible log. Submit returns it also with the error of an unmet policy,
+// so SCTs may hold fewer than the policy requires.
 type Submission struct {
 	// SCTs are the verified SCTs, in the order the logs answered.
 	SCTs []SignedCertificateTimestamp
 
-	// Failures names each log that returned no verified SCT.
+	// Failures names each log that gave no verified SCT: it refused the
+	// precertificate, timed out, returned an SCT that failed verification
+	// (RFC 6962 §3.2), had not answered when the caller's context ended, or
+	// was not sent the precertificate.
 	Failures []*CTSubmissionError
 }
 

@@ -104,18 +104,6 @@ var (
 
 	// ErrDuplicateLog indicates two configured logs share a URL or log ID.
 	ErrDuplicateLog = errors.New("ct: duplicate log")
-
-	// ErrLogMaxChainLengthInvalid indicates a log whose maximum chain length
-	// is negative.
-	ErrLogMaxChainLengthInvalid = errors.New("ct: log maximum chain length must not be negative")
-
-	// ErrChainTooLong indicates a submission of more certificates than the
-	// log's MaxChainLength.
-	ErrChainTooLong = errors.New("ct: certificate chain longer than the log accepts")
-
-	// ErrResponseTooLarge indicates a log response larger than any
-	// add-pre-chain response (RFC 6962 §4.2) can be.
-	ErrResponseTooLarge = errors.New("ct: log response too large")
 )
 
 // CTSubmissionError wraps a CT log submission error with additional context.

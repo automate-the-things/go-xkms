@@ -261,6 +261,26 @@ func TestSubmitPrecert_EmptyURL(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidLogConfig)
 }
 
+func TestSubmitPrecert_ChainLength(t *testing.T) {
+	ca, caKey := newTestCA(t, "Test CA")
+	entry := newTestPrecert(t, ca, caKey, nil, nil)
+	log := newTestCTLog(t, newP256Key(t), entry)
+	group := log.group()
+	submitter := NewHTTPLogSubmitter(nil)
+
+	group.MaxChainLength = len(entry.chain)
+	_, err := submitter.SubmitPrecert(context.Background(), entry.der, entry.chain, group)
+	assert.ErrorIs(t, err, ErrCTSubmissionFailed)
+	assert.ErrorContains(t, err, "MaxChainLength")
+	assert.Zero(t, log.requests.Load())
+
+	// The precertificate counts, so the chain and one more is the limit.
+	group.MaxChainLength = len(entry.chain) + 1
+	_, err = submitter.SubmitPrecert(context.Background(), entry.der, entry.chain, group)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, log.requests.Load())
+}
+
 // TestSubmitPrecert_Response covers what a log can do with the response
 // other than answer.
 func TestSubmitPrecert_Response(t *testing.T) {
@@ -290,7 +310,19 @@ func TestSubmitPrecert_Response(t *testing.T) {
 			// The client may close the connection before it is all written.
 			_, _ = w.Write([]byte(strings.Repeat(" ", maxResponseSize+1)))
 		})
-		assert.ErrorIs(t, err, ErrResponseTooLarge)
+		assert.ErrorIs(t, err, ErrCTSubmissionFailed)
+		assert.ErrorContains(t, err, "response larger than 262144 bytes")
+	})
+
+	t.Run("error status and larger than the limit", func(t *testing.T) {
+		err := submit(t, context.Background(), func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			// The client may close the connection before it is all written.
+			_, _ = w.Write([]byte(strings.Repeat("x", maxResponseSize+1)))
+		})
+		require.ErrorContains(t, err, "HTTP 503")
+		assert.NotContains(t, err.Error(), "response larger than")
+		assert.Less(t, len(err.Error()), 2*maxErrorText)
 	})
 
 	t.Run("error text is cut", func(t *testing.T) {

@@ -70,11 +70,17 @@ type addPrecertChainResponse struct {
 	Signature  string  `json:"signature"`
 }
 
-// SubmitPrecert submits a precertificate to a CT log.
+// SubmitPrecert submits a precertificate to a CT log and returns the verified
+// SCT. A log that LogGroup validation refuses, or whose MaxChainLength the
+// precertificate and chain exceed, is sent nothing. An answer with a status
+// other than 200 is reported by that status, whatever its size.
 func (s *HTTPLogSubmitter) SubmitPrecert(ctx context.Context, precertDER []byte, chain [][]byte, log LogGroup) (*SignedCertificateTimestamp, error) {
 	// Refuse a log that cannot be reached, or whose SCTs could not be
 	// verified, before submitting to it.
 	if err := log.validate(); err != nil {
+		return nil, err
+	}
+	if err := log.checkChainLength(chain); err != nil {
 		return nil, err
 	}
 
@@ -119,13 +125,17 @@ func (s *HTTPLogSubmitter) SubmitPrecert(ctx context.Context, precertDER []byte,
 		return nil, transportError(ctx, "reading response", err)
 	}
 
-	// Check status
+	// Check the status before the size: it says why the log refused, and
+	// only the start of the body is kept.
 	if resp.StatusCode != http.StatusOK {
 		return nil, caerrors.ConnectionFailureError("ct: log submission failed: HTTP %d: %s",
 			resp.StatusCode, body[:min(len(body), maxErrorText)])
 	}
 	if len(body) > maxResponseSize {
-		return nil, ErrResponseTooLarge
+		return nil, &errs.Detail{
+			Err:    ErrCTSubmissionFailed,
+			Detail: fmt.Sprintf("response larger than %d bytes", maxResponseSize),
+		}
 	}
 
 	// Parse response

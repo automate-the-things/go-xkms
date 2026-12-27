@@ -34,10 +34,6 @@ var (
 	// ErrACMECTLogTime is returned when a ct.logs entry's start_time or
 	// end_time is not an RFC 3339 time.
 	ErrACMECTLogTime = errors.New("acme: ct.logs start_time or end_time is not an RFC 3339 time")
-
-	// ErrACMECTNegativeLimit is returned when a ct count or duration is
-	// negative.
-	ErrACMECTNegativeLimit = errors.New("acme: ct limit must not be negative")
 )
 
 // ACMECTConfig configures Certificate Transparency at ACME finalize: the
@@ -112,7 +108,8 @@ type ACMECTLogConfig struct {
 }
 
 // Validate parses every log's public key and shard times, and refuses a
-// negative count or duration with ErrACMECTNegativeLimit.
+// negative count or duration with ct.ErrInvalidPolicyConfig, or
+// ct.ErrInvalidLogConfig for a log's, naming the key.
 func (c ACMECTConfig) Validate() error {
 	_, err := c.PolicyConfig()
 	return err
@@ -133,7 +130,7 @@ func (c ACMECTConfig) PolicyConfig() (ct.PolicyConfig, error) {
 		{"max_parallel_submissions", c.MaxParallelSubmissions < 0},
 	} {
 		if limit.negative {
-			return ct.PolicyConfig{}, &errs.Detail{Err: ErrACMECTNegativeLimit, Detail: limit.key}
+			return ct.PolicyConfig{}, &errs.Detail{Err: ct.ErrInvalidPolicyConfig, Detail: limit.key + " must not be negative"}
 		}
 	}
 
@@ -180,7 +177,7 @@ func (l ACMECTLogConfig) logGroup() (ct.LogGroup, error) {
 		return ct.LogGroup{}, &errs.Detail{Err: ErrACMECTLogTime, Detail: l.Name}
 	}
 	if l.MaxChainLength < 0 {
-		return ct.LogGroup{}, &errs.Detail{Err: ErrACMECTNegativeLimit, Detail: l.Name + " max_chain_length"}
+		return ct.LogGroup{}, &errs.Detail{Err: ct.ErrInvalidLogConfig, Detail: l.Name + " max_chain_length must not be negative"}
 	}
 	return ct.LogGroup{
 		Name:           l.Name,

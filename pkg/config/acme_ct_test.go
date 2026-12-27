@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -201,13 +203,14 @@ func TestACMECTConfig_Validate_NegativeLimits(t *testing.T) {
 	tests := []struct {
 		key  string
 		edit func(*ACMECTConfig)
+		want error
 	}{
-		{"min_scts", func(c *ACMECTConfig) { c.MinSCTs = -1 }},
-		{"min_operators", func(c *ACMECTConfig) { c.MinOperators = -1 }},
-		{"submission_timeout", func(c *ACMECTConfig) { c.SubmissionTimeout = -time.Second }},
-		{"stagger_delay", func(c *ACMECTConfig) { c.StaggerDelay = -time.Second }},
-		{"max_parallel_submissions", func(c *ACMECTConfig) { c.MaxParallelSubmissions = -1 }},
-		{"log max_chain_length", func(c *ACMECTConfig) { c.Logs[0].MaxChainLength = -1 }},
+		{"min_scts", func(c *ACMECTConfig) { c.MinSCTs = -1 }, ct.ErrInvalidPolicyConfig},
+		{"min_operators", func(c *ACMECTConfig) { c.MinOperators = -1 }, ct.ErrInvalidPolicyConfig},
+		{"submission_timeout", func(c *ACMECTConfig) { c.SubmissionTimeout = -time.Second }, ct.ErrInvalidPolicyConfig},
+		{"stagger_delay", func(c *ACMECTConfig) { c.StaggerDelay = -time.Second }, ct.ErrInvalidPolicyConfig},
+		{"max_parallel_submissions", func(c *ACMECTConfig) { c.MaxParallelSubmissions = -1 }, ct.ErrInvalidPolicyConfig},
+		{"log max_chain_length", func(c *ACMECTConfig) { c.Logs[0].MaxChainLength = -1 }, ct.ErrInvalidLogConfig},
 	}
 	for _, tt := range tests {
 		t.Run(tt.key, func(t *testing.T) {
@@ -217,10 +220,10 @@ func TestACMECTConfig_Validate_NegativeLimits(t *testing.T) {
 			}
 			tt.edit(&cfg)
 			err := cfg.Validate()
-			if !errors.Is(err, ErrACMECTNegativeLimit) {
-				t.Fatalf("Validate() = %v, want %v", err, ErrACMECTNegativeLimit)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("Validate() = %v, want %v", err, tt.want)
 			}
-			if !strings.Contains(err.Error(), tt.key) {
+			if !strings.Contains(err.Error(), tt.key+" must not be negative") {
 				t.Errorf("Validate() = %q, does not name %s", err, tt.key)
 			}
 		})

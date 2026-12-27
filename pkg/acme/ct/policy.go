@@ -107,18 +107,21 @@ func checkDuplicateLog(logs []LogGroup, log LogGroup) error {
 
 // Submit submits precertDER, with the issuing chain (issuer first), to every
 // enabled log whose temporal window holds expiry (RFC 6962 §4.2
-// add-pre-chain) and waits for every log to answer or time out, so each
-// failure is reported. It succeeds when the verified SCTs meet MinSCTs,
-// MinOperators and RequireRFC6962Log; Submission.Failures then names each log
-// that refused the precertificate, timed out or returned an SCT that failed
-// verification. Otherwise it fails with a PolicyViolationError, or
-// ErrNoRFC6962Log, joined with each log's CTSubmissionError.
+// add-pre-chain) and waits for every log to answer or time out. The
+// Submission holds one SCT or one failure for each of those logs.
 //
-// Every one of those logs gives one SCT or one failure. When ctx ends first,
-// the logs that had not answered fail with its error. A log whose
-// MaxChainLength is shorter than the precertificate and chain is not sent
-// them and fails with ErrChainTooLong. The configuration is read once, so a
-// change to it applies to the next call.
+// Submit succeeds when the verified SCTs meet MinSCTs, MinOperators and
+// RequireRFC6962Log. Otherwise it returns the Submission with a
+// PolicyViolationError, or ErrNoRFC6962Log, joined with each log's
+// CTSubmissionError: its SCTs do not meet the policy and must not be embedded.
+// When the logs have fewer than MinOperators operators, none is sent anything
+// and each fails with the PolicyViolationError. The Submission is nil only
+// for an empty precertDER and for ErrNoEligibleLogs.
+//
+// When ctx ends first, the logs whose SCT was not yet accepted fail with its
+// error. A log whose MaxChainLength is shorter than the precertificate and
+// chain is not sent them and fails with ErrCTSubmissionFailed. The
+// configuration is read once, so a change to it applies to the next call.
 func (p *CTPolicy) Submit(ctx context.Context, precertDER []byte, chain [][]byte, expiry time.Time) (*Submission, error) {
 	if len(precertDER) == 0 {
 		return nil, ErrNilInput
@@ -135,7 +138,15 @@ func (p *CTPolicy) Submit(ctx context.Context, precertDER []byte, chain [][]byte
 	// Check if we can potentially meet requirements
 	operators := countOperators(eligibleLogs)
 	if operators < config.MinOperators {
-		return nil, NewPolicyViolationError("available operators", operators, config.MinOperators)
+		var refusal error = NewPolicyViolationError("available operators", operators, config.MinOperators)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			refusal = &errs.Joined{Lead: ctxErr, Cause: refusal}
+		}
+		submission := &Submission{}
+		for _, log := range eligibleLogs {
+			submission.Failures = append(submission.Failures, NewCTSubmissionError(log.Name, log.URL, refusal))
+		}
+		return submission, refusal
 	}
 
 	results := p.submitToLogs(ctx, config, precertDER, chain, eligibleLogs)
@@ -189,11 +200,14 @@ func (p *CTPolicy) submitToLogs(ctx context.Context, config PolicyConfig, precer
 }
 
 // submitToLog waits for delay and then for a slot, and submits the
-// precertificate to log within timeout. When ctx ends first, the error is
-// ctx's.
+// precertificate to log within timeout. When ctx ends before the SCT is
+// accepted, the error matches ctx's.
 func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, timeout time.Duration, precertDER []byte, chain [][]byte, log LogGroup) (*SignedCertificateTimestamp, error) {
-	if log.MaxChainLength > 0 && len(chain)+1 > log.MaxChainLength {
-		return nil, ErrChainTooLong
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := log.checkChainLength(chain); err != nil {
+		return nil, err
 	}
 
 	if delay > 0 {
@@ -222,16 +236,21 @@ func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, 
 	defer cancel()
 
 	sct, err := p.submitter.SubmitPrecert(submitCtx, precertDER, chain, log)
-	if err != nil {
-		if ctxErr := ctx.Err(); ctxErr != nil && !errors.Is(err, ctxErr) {
-			return nil, &errs.Joined{Lead: ctxErr, Cause: err}
-		}
+	ctxErr := ctx.Err()
+	switch {
+	case ctxErr == nil:
+		return sct, err
+	case err == nil:
+		return nil, ctxErr
+	case errors.Is(err, ctxErr):
 		return nil, err
+	default:
+		return nil, &errs.Joined{Lead: ctxErr, Cause: err}
 	}
-	return sct, nil
 }
 
-// collectSCTs collects SCTs from results and validates against policy.
+// collectSCTs collects results into a Submission, and returns it with an
+// error when its SCTs do not meet the policy.
 func collectSCTs(results <-chan SCTResult, config PolicyConfig) (*Submission, error) {
 	submission := &Submission{}
 	operators := make(map[string]struct{})
@@ -268,7 +287,7 @@ func collectSCTs(results <-chan SCTResult, config PolicyConfig) (*Submission, er
 		for _, failure := range submission.Failures {
 			causes = append(causes, failure)
 		}
-		return nil, errors.Join(causes...)
+		return submission, errors.Join(causes...)
 	}
 	return submission, nil
 }
