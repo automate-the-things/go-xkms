@@ -36,7 +36,7 @@ func (s *RestService) AuthorizationHandler(w http.ResponseWriter, r *http.Reques
 	account, _, err := s.parseKID(ctx, r)
 	if err != nil {
 		s.logger.Error("Failed to parse account key", "error", err)
-		writeError(w, common.MalformedError("Failed to parse account key", nil))
+		s.writeProblemWithNonce(w, s.signedRequestProblem(err))
 		return
 	}
 
@@ -46,7 +46,7 @@ func (s *RestService) AuthorizationHandler(w http.ResponseWriter, r *http.Reques
 	sAuthzID := pieces[len(pieces)-1]
 	if sAuthzID == "" {
 		s.logger.Error("Authorization ID not provided in URL")
-		http.Error(w, "Authorization ID not provided", http.StatusBadRequest)
+		writeError(w, common.MalformedError("Authorization ID not provided", nil))
 		return
 	}
 
@@ -70,7 +70,7 @@ func (s *RestService) AuthorizationHandler(w http.ResponseWriter, r *http.Reques
 		s.authorizationPostHandler(w, r, account.ID, authzID)
 	default:
 		s.logger.Error("Method not allowed", "method", r.Method)
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		s.writeProblemWithNonce(w, methodNotAllowed())
 	}
 }
 
@@ -87,7 +87,7 @@ func (s *RestService) authorizationGetHandler(
 
 	authorization, err := authorizationDAO.Get(ctx, authzID)
 	if err != nil {
-		writeError(w, common.MalformedError("Authorization not found", nil))
+		writeError(w, s.storeReadProblem(err, "authorization"))
 		return
 	}
 
@@ -139,8 +139,7 @@ func (s *RestService) authorizationPostHandler(
 
 	authz, err := authorizationDAO.Get(ctx, authzID)
 	if err != nil {
-		s.logger.Error("Failed to get authorization", "error", err)
-		writeError(w, common.MalformedError("Authorization not found", nil))
+		writeError(w, s.storeReadProblem(err, "authorization"))
 		return
 	}
 

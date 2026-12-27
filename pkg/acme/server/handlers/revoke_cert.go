@@ -58,7 +58,7 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 
 	requester, payload, problem := s.authenticateRevocation(r)
 	if problem != nil {
-		writeError(w, problem)
+		s.writeProblemWithNonce(w, problem)
 		return
 	}
 
@@ -70,13 +70,13 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 
 	certDER, err := base64.RawURLEncoding.DecodeString(revokeRequest.Certificate)
 	if err != nil {
-		http.Error(w, "Invalid certificate encoding", http.StatusBadRequest)
+		writeError(w, common.MalformedError("Invalid certificate encoding", nil))
 		return
 	}
 
 	cert, err := x509.ParseCertificate(certDER)
 	if err != nil {
-		http.Error(w, "Invalid certificate format", http.StatusBadRequest)
+		writeError(w, common.MalformedError("Invalid certificate format", nil))
 		return
 	}
 
@@ -96,7 +96,7 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 	requestedSerial := cert.SerialNumber.Text(16)
 	entity, err := certificateDAO.Get(ctx, entities.StringToEntityID(requestedSerial))
 	if err != nil {
-		writeError(w, common.MalformedError("Certificate not found", nil))
+		writeError(w, s.storeReadProblem(err, "certificate"))
 		return
 	}
 
@@ -160,25 +160,37 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 		requester.logAttr(),
 		slog.String("serial", cert.SerialNumber.String()))
 
+	// RFC 8555 Section 7.6: a certificate that is already revoked is answered
+	// with alreadyRevoked. Only a requester that may revoke it learns so.
+	if entity.Status == common.StatusRevoked {
+		writeError(w, common.AlreadyRevoked("Certificate is already revoked"))
+		return
+	}
+
 	// Revoke the certificate with the canonical CA revocation entry point
 	// (mirroring pkg/acme/admin/service.go's RevokeCertificate) before
 	// touching the ACME record, so the CA's revocation list and any CRL it
 	// publishes actually reflect the revocation instead of only the ACME
-	// bookkeeping. An already-revoked certificate is treated as success:
-	// the desired end state - revoked - already holds.
-	if err := s.ca.RevokeCert(ctx, storedCert, ca.RevokeOptions{Reason: reason}); err != nil {
-		if !errors.Is(err, ca.ErrAlreadyRevoked) {
-			s.logger.Error("Failed to revoke certificate with CA",
-				slog.String("serial", cert.SerialNumber.String()),
-				slog.String("error", err.Error()))
-			writeError(w, common.ServerInternal("Failed to revoke certificate"))
-			return
-		}
+	// bookkeeping. The CA may know a revocation this record does not (an
+	// operator revoked it, or an earlier request failed after the CA's
+	// part): the record is then brought up to date, with its audit record,
+	// before the refusal.
+	revokeErr := s.ca.RevokeCert(ctx, storedCert, ca.RevokeOptions{Reason: reason})
+	alreadyRevoked := errors.Is(revokeErr, ca.ErrAlreadyRevoked)
+	if revokeErr != nil && !alreadyRevoked {
+		s.logger.Error("Failed to revoke certificate with CA",
+			slog.String("serial", cert.SerialNumber.String()),
+			slog.String("error", revokeErr.Error()))
+		writeError(w, common.ServerInternal("Failed to revoke certificate"))
+		return
 	}
 
 	entity.Status = common.StatusRevoked
 
 	if err := certificateDAO.Save(ctx, entity); err != nil {
+		s.logger.Error("Failed to store the certificate's revocation",
+			slog.String("serial", cert.SerialNumber.String()),
+			slog.String("error", err.Error()))
 		writeError(w, common.ServerInternal("Failed to update certificate status"))
 		return
 	}
@@ -191,6 +203,17 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 	}
 	metrics.NewMetricsCollector(requester.tenantID()).RecordCertificateRevoked()
 
+	if alreadyRevoked {
+		writeError(w, common.AlreadyRevoked("Certificate is already revoked"))
+		return
+	}
+
+	nonce, err := s.generateNonce()
+	if err != nil {
+		writeError(w, common.ServerInternal("Unable to generate nonce"))
+		return
+	}
+	w.Header().Set("Replay-Nonce", nonce)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -237,14 +260,14 @@ func (s *RestService) authenticateRevocation(r *http.Request) (revocationRequest
 	if signedByEmbeddedKey(r) {
 		jwk, payload, err := s.parseJWS(r)
 		if err != nil {
-			return revocationRequester{}, nil, embeddedKeyProblem(err)
+			return revocationRequester{}, nil, s.signedRequestProblem(err)
 		}
 		return revocationRequester{jwk: jwk}, payload, nil
 	}
 
 	account, payload, err := s.parseKID(r.Context(), r)
 	if err != nil {
-		return revocationRequester{}, nil, common.MalformedError("Failed to parse account key", nil)
+		return revocationRequester{}, nil, s.signedRequestProblem(err)
 	}
 	if account.Status != common.StatusValid {
 		return revocationRequester{}, nil, common.Unauthorized("Account is not active")
@@ -265,21 +288,6 @@ func signedByEmbeddedKey(r *http.Request) bool {
 	}
 	header := jws.Signatures[0].Header
 	return header.JSONWebKey != nil && header.KeyID == ""
-}
-
-// embeddedKeyProblem maps a parseJWS error to the problem document. An error
-// that already is one, badNonce, is kept: RFC 8555 Section 6.5 has the client
-// retry on that type.
-func embeddedKeyProblem(err error) *entities.Error {
-	var problem *entities.Error
-	if errors.As(err, &problem) {
-		return problem
-	}
-	var auditErr *audit.ErrAuditWriteFailed
-	if errors.As(err, &auditErr) {
-		return common.ServerInternal("Failed to record audit event")
-	}
-	return common.MalformedError("Failed to verify the request signature", nil)
 }
 
 // authorizeRevocation decides whether the requester may revoke storedCert, the

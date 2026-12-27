@@ -428,8 +428,7 @@ func TestNewOrderHandlerDeactivatedAccount(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.NewOrderHandler(rr, req)
 
-	// Should return error due to deactivated account
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assertErrorType(t, rr, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 // Additional tests for 90%+ coverage
@@ -513,8 +512,8 @@ func TestAccountHandlerAlreadyDeactivated(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.AccountHandler(rr, req)
 
-	// Should fail since account is deactivated (parseKID returns error)
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	// RFC 8555 Section 7.3.6
+	assertErrorType(t, rr, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 func TestRevokeCertHandlerInvalidReason(t *testing.T) {

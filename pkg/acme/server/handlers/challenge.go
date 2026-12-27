@@ -143,7 +143,7 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 	pieces := strings.Split(r.URL.Path, "/")
 	sChallengeID := pieces[len(pieces)-1]
 	if sChallengeID == "" {
-		http.Error(w, "Authorization ID not provided", http.StatusBadRequest)
+		writeError(w, common.MalformedError("Challenge ID not provided", nil))
 		return
 	}
 
@@ -155,7 +155,7 @@ func (s *RestService) ChallengeHandler(w http.ResponseWriter, r *http.Request) {
 
 	account, payload, err := s.parseKID(ctx, r)
 	if err != nil {
-		writeError(w, common.MalformedError("Failed to parse account key", nil))
+		s.writeProblemWithNonce(w, s.signedRequestProblem(err))
 		return
 	}
 

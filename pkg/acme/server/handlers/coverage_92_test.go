@@ -512,7 +512,7 @@ func TestKeyChangeHandler_AccountNotFoundInGet(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	service.KeyChangeHandler(rr, req)
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assertErrorType(t, rr, common.ErrTypeAccountDoesNotExist, http.StatusNotFound)
 }
 
 func TestKeyChangeHandler_InvalidAccountStatus_92(t *testing.T) {

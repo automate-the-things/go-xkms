@@ -57,7 +57,7 @@ func (s *RestService) NewAccountHandler(w http.ResponseWriter, r *http.Request) 
 	jwk, payload, err := s.parseJWS(r)
 	if err != nil {
 		s.logger.Error("NewAccountHandler: parseJWS failed", "error", err.Error())
-		writeError(w, common.MalformedError("Failed to parse account key", nil))
+		s.writeProblemWithNonce(w, s.signedRequestProblem(err))
 		return
 	}
 

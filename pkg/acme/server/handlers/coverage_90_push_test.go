@@ -90,8 +90,7 @@ func TestKeyChangeHandlerAccountNotFound(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.KeyChangeHandler(rr, req)
 
-	// Should return account not found error
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assertErrorType(t, rr, common.ErrTypeAccountDoesNotExist, http.StatusNotFound)
 }
 
 // TestKeyChangeHandlerAccountNotValid tests KeyChangeHandler with non-valid account
@@ -215,8 +214,7 @@ func TestRevokeCertHandlerDeactivatedAccount(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.RevokeCertHandler(rr, req)
 
-	// Should return bad request (parseKID fails for deactivated accounts)
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assertErrorType(t, rr, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 // TestParseSpecIDEventTooShort tests parseSpecIDEvent with data too short

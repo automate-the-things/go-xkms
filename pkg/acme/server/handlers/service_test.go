@@ -308,7 +308,7 @@ func TestOrderResponse_Success(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	service.orderResponse(w, order)
+	service.orderResponse(w, order, http.StatusOK)
 
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "application/json", w.Header().Get("Content-Type"))
@@ -345,7 +345,7 @@ func TestOrderResponse_WithCertificate(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	service.orderResponse(w, order)
+	service.orderResponse(w, order, http.StatusOK)
 
 	assert.Equal(t, http.StatusOK, w.Code)
 

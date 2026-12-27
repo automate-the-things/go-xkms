@@ -41,7 +41,7 @@ func (s *RestService) AccountHandler(w http.ResponseWriter, r *http.Request) {
 	account, payload, err := s.parseKID(ctx, r)
 	if err != nil {
 		s.logger.Error("Failed to parse KID", "error", err)
-		writeError(w, common.MalformedError("Failed to parse account key", nil))
+		s.writeProblemWithNonce(w, s.signedRequestProblem(err))
 		return
 	}
 

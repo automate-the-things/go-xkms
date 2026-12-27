@@ -308,6 +308,18 @@ func (e *ErrEnrollActivationMismatch) Error() string {
 // Unwrap returns the cause, if any.
 func (e *ErrEnrollActivationMismatch) Unwrap() error { return e.Cause }
 
+// storeReadProblem maps the error of a store read to its problem document. "Not
+// found" means the record does not exist; a store that cannot be read is
+// serverInternal, and the cause goes to the log because the answer does not
+// carry it. entityType is one MapDAONotFound knows.
+func (s *RestService) storeReadProblem(err error, entityType string) *entities.Error {
+	if problem := MapDAONotFound(err, entityType); problem != nil {
+		return problem
+	}
+	s.logger.Error("Failed to read from the store", "entity", entityType, "error", err)
+	return common.ServerInternal("Failed to read the " + entityType)
+}
+
 // MapDAONotFound checks if the error is a DAO not-found error and returns
 // the appropriate ACME error. Returns nil if the error is not a not-found
 // error, indicating the caller should handle it differently.

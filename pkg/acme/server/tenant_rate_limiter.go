@@ -466,7 +466,7 @@ func (trl *TenantRateLimiter) RetryAfterSeconds(tenantID string) int {
 	if rateLimit == nil {
 		return 60 // Default to 60 seconds if no rate limit config
 	}
-	return int(rateLimit.Interval.Seconds())
+	return retryAfterSeconds(rateLimit.Interval)
 }
 
 // writeRateLimitError writes an RFC 8555 compliant rate limit error response.
