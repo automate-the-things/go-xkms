@@ -26,8 +26,13 @@ export XKMS_PKCS11_LOCAL_KEYDIR=$XDG_DATA_HOME/xkms/pkcs11-keys
 export XKMS_PKCS11_USER_PIN=…
 
 pkcs11-tool --module ./build/lib/libxkms_pkcs11.so --list-slots
-openssl pkeyutl -engine pkcs11 -keyform engine -sign -inkey "pkcs11:object=my-key" …
+OPENSSL_CONF=./openssl.cnf openssl pkeyutl -sign \
+  -inkey "pkcs11:object=my-key;type=private" -rawin -digest sha256 -in data -out sig
 ```
+
+The `openssl` line uses pkcs11-provider, the supported path with OpenSSL 3 and
+later. [`user.md`](user.md) shows the `openssl.cnf` it needs, and the limits of
+the legacy libp11 engine (`-engine pkcs11`).
 
 Remote mode is the default — omit `XKMS_PKCS11_MODE` and set
 `XKMS_PKCS11_TARGET` instead.
