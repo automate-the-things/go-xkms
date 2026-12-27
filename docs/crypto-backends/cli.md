@@ -1,6 +1,6 @@
 # Crypto Backends — CLI
 
-> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Backends have no command group of their own. They are **selected** by the
 global `--backend` flag on `xkmsctl` and **inspected** through the `backends`
@@ -24,12 +24,12 @@ xkmsctl backends list -o json
 xkmsctl backends info tpm2 -o json
 ```
 
-`backends info` returns the backend's `types.Capabilities` — `HardwareBacked`,
-`Signing`, `Decryption`, `KeyRotation`, `SymmetricEncryption`, `Sealing`,
-`Import`, `Export`, `KeyAgreement`, `ECIES`, `Attestation`, `QuantumSigning`,
-`KeyEncapsulation`, `SecurityLevel`. Read this before scripting anything that
-assumes a capability; the answer differs per deployment, not just per backend
-type.
+`backends info` prints five capabilities: `keys`, `hardware_backed`, `signing`,
+`decryption` and `key_rotation` (`cmd/xkmsctl/output.go`, `PrintBackendInfo`).
+The others, such as `Export`, `Import`, `Sealing` and `Attestation`, are not
+printed. Read them with `GET /api/v1/backends/{id}`; see [`api.md`](api.md).
+Read them before scripting anything that assumes a capability; the answer
+differs per deployment, not just per backend type.
 
 ## Global flags that touch backends
 
@@ -75,5 +75,7 @@ xkmsctl backends list      # confirms what the server actually has
 
 `backends-list` has a `CommandDefinition` in
 `test/integration/api/commands/commands.go` and runs on every protocol.
-**Defect:** `backends info` and `algorithms` have no definition — see the note in
+`algorithms` is defined in `commands_platform.go` beside it. **Defect:**
+`backends info` has no definition; `test/integration/api/cli_complete_test.go`
+runs it on every protocol instead. See the note in
 [`../key-management/cli.md`](../key-management/cli.md).

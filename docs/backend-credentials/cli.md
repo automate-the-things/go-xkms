@@ -1,6 +1,6 @@
 # Backend Credentials — CLI
 
-> **Status: NORMATIVE** · Feature: `backend-credentials` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `backend-credentials` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`, group `credential` (`cmd/xkmsctl/credential.go:50-67`,
 registered at `cmd/xkmsctl/root.go:182`).
@@ -17,7 +17,7 @@ There is no `rotate`, `get` or `delete` verb. To rotate a credential, run
 ## Connection
 
 Each verb sends HTTPS requests to `--server` through the CLI's mTLS HTTP
-client (`createServerHTTPClient`, `cmd/xkmsctl/httpclient.go:66`). The
+client (`createServerHTTPClient`, `cmd/xkmsctl/httpclient.go:67`). The
 `--transport` flag does not change this. Without `--server`, the verb fails
 with `ErrServerRequired` (`credential.go:119-121`, `errors.go:104`).
 
@@ -83,3 +83,5 @@ Credential Strategy:
 ```
 
 JSON output: `{"strategy": ..., "auto_unseal": ...}` (`credential.go:209-220`).
+Neither output shows the backend PIN strategy; read `backend_pin_strategy` over
+REST or gRPC (see [`api.md`](api.md)).
