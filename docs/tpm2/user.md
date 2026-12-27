@@ -1,6 +1,6 @@
 # TPM 2.0 — User Guide
 
-> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What a TPM gives you that software cannot
 
@@ -14,7 +14,7 @@ Three things, and they are worth separating because people conflate them:
    before trusting it, and the answer comes from the chip rather than from
    software that could be lying.
 
-## There is no `xkmsctl tpm` group
+## Using the TPM from `xkmsctl`
 
 You reach the TPM by choosing it:
 
@@ -23,6 +23,10 @@ xkmsctl --backend tpm2 key generate node-key --key-algorithm ecdsa --curve P-256
 xkmsctl seal "secret" --backend tpm2 --tpm-policy platform
 xkmsctl key attest node-key --backend tpm2 --output evidence.json
 ```
+
+`xkmsctl tpm` manages named TPM policies and their signing authority, and
+`xkmsctl tenant tpm-mode` sets how a tenant uses the TPM. Neither drives the TPM
+directly. See [`cli.md`](cli.md).
 
 ## Check three things on any TPM deployment
 
@@ -68,6 +72,12 @@ encrypts a secret to the TPM's endorsement key and only the real chip can
 recover it. See [`../acme-issuance/user.md`](../acme-issuance/user.md).
 
 ## Identity keys: the password uses them, the platform administers them
+
+The `ek.*`, `iak.*`, `idevid.*` and `device-string` keys below belong to
+`tpm2.Config`, the configuration of a program that opens the TPM through
+`pkg/tpm2` or `sdk/go`, such as the ACME client's device settings. They are not
+keys of `xkmsd`'s `backends.tpm2` section. The examples show them under a `tpm:`
+key; the host program decides where the section sits.
 
 The IDevID and IAK follow TCG *TPM 2.0 Keys for Device Identity and
 Attestation* v1.00 r12 (the document is in `docs/references/`). The
@@ -118,7 +128,7 @@ itself produced.
 pairs it with (SHA-256, SHA-384, SHA-512). SM2 is not available: Template H-5
 needs SM3-256, which the toolchain does not implement.
 
-**The device string.** `tpm.device-string` is the optional per-device string
+**The device string.** `device-string` is the optional per-device string
 of §7.3.1, appended to the `'IDEVID'` and `'IAK'` strings the templates
 require. It is printable ASCII, one value for the device rather than one per
 key, and the combined string must fit the crypto suite's `unique` field — for
@@ -138,7 +148,7 @@ is no in-place migration, by the nature of primary keys. Re-provision the
 device and re-issue its identity certificates. Do it once: every change in
 this release that moves a derivation input lands together. The old
 certificates remain valid for the old keys, which the new code cannot
-reproduce. Setting `tpm.device-string` afterwards re-keys again, so choose it
+reproduce. Setting `device-string` afterwards re-keys again, so choose it
 before provisioning a fleet.
 
 Separately, an IAK provisioned with `iak.cn` unset was stored under an empty
