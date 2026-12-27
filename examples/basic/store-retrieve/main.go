@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -41,9 +42,12 @@ func main() {
 		log.Fatalf("Failed to create storage: %v", err)
 	}
 
-	// Create PKCS#8 backend
+	// Create PKCS#8 backend. The backend refuses to store a key without a
+	// password unless it is told to; this example's keys are for demonstration
+	// only. Give each key a password (KeyAttributes.Password) in production.
 	pkcs8Backend, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage: storage,
+		KeyStorage:         storage,
+		AllowPlaintextKeys: true,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
@@ -168,7 +172,11 @@ func main() {
 	for i, key := range keys {
 		fmt.Printf("   %d. CN=%s, Algorithm=%s\n", i+1, key.CN, key.KeyAlgorithm)
 	}
+	if _, err = ks.GetKey(context.Background(), ecdsaAttrs); !errors.Is(err, backend.ErrKeyNotFound) {
+		log.Fatalf("Deleted ECDSA key: got error %v, want %v", err, backend.ErrKeyNotFound)
+	}
+	fmt.Printf("   ✓ ECDSA key is gone: %s\n", ecdsaAttrs.CN)
 
 	fmt.Println("\n✓ All store and retrieve examples completed successfully!")
-	fmt.Printf("\nKeys stored in: %s\n", tmpDir)
+	fmt.Printf("\nThe keys were stored in %s, which this example removes when it ends\n", tmpDir)
 }
