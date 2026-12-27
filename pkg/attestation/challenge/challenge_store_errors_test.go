@@ -34,9 +34,20 @@ type faultyStore struct {
 	casErr     error
 	listErr    error
 	delErr     error
+	// casRefused and delRefused refuse the write without a reason.
+	casRefused bool
+	delRefused bool
+	// duringGet runs before a read, as a store that is slow to answer.
+	duringGet func()
+	// afterPut runs once a new record is stored and before the store
+	// answers.
+	afterPut func()
 	// duringCAS runs before the swap is applied, as a store that stalls
 	// in the write.
 	duringCAS func()
+	// afterCASErr is returned for a swap that was applied, as a store whose
+	// answer is lost.
+	afterCASErr error
 	// beforeDelete runs before the delete is applied, as another node that
 	// writes between the sweep's read and its delete.
 	beforeDelete func(key string)
@@ -48,6 +59,9 @@ type faultyStore struct {
 func (f *faultyStore) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	if f.getErr != nil {
 		return nil, false, f.getErr
+	}
+	if f.duringGet != nil {
+		f.duringGet()
 	}
 	if f.honorContext && ctx.Err() != nil {
 		return nil, false, ctx.Err()
@@ -62,7 +76,11 @@ func (f *faultyStore) PutIfAbsent(ctx context.Context, key string, value []byte)
 	if f.putRefused {
 		return false, nil
 	}
-	return f.memStore.PutIfAbsent(ctx, key, value)
+	stored, err := f.memStore.PutIfAbsent(ctx, key, value)
+	if f.afterPut != nil {
+		f.afterPut()
+	}
+	return stored, err
 }
 
 func (f *faultyStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
@@ -75,7 +93,14 @@ func (f *faultyStore) CompareAndSwap(ctx context.Context, key string, expected, 
 	if f.honorContext && ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	return f.memStore.CompareAndSwap(ctx, key, expected, next)
+	if f.casRefused {
+		return false, nil
+	}
+	swapped, err := f.memStore.CompareAndSwap(ctx, key, expected, next)
+	if f.afterCASErr != nil {
+		return false, f.afterCASErr
+	}
+	return swapped, err
 }
 
 func (f *faultyStore) List(ctx context.Context, prefix string) ([]string, error) {
@@ -91,6 +116,9 @@ func (f *faultyStore) CompareAndDelete(ctx context.Context, key string, expected
 	}
 	if f.beforeDelete != nil {
 		f.beforeDelete(key)
+	}
+	if f.delRefused {
+		return false, nil
 	}
 	return f.memStore.CompareAndDelete(ctx, key, expected)
 }
@@ -457,4 +485,332 @@ func TestNonce_IssueWithFailingList(t *testing.T) {
 	if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); err != nil {
 		t.Fatalf("Use of the nonce: %v", err)
 	}
+}
+
+// slowStoreIssuer returns an Issuer on a settable clock over a store whose
+// faults the test sets.
+func slowStoreIssuer(t *testing.T, lifetime time.Duration) (*Issuer, *faultyStore, *clock) {
+	t.Helper()
+	clk := &clock{now: time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)}
+	store := &faultyStore{memStore: newMemStore()}
+	return newIssuer(t, store, WithLifetime(lifetime), WithClock(clk.Now)), store, clk
+}
+
+func mustIssue(t *testing.T, issuer *Issuer) *Nonce {
+	t.Helper()
+	nonce, err := issuer.Issue(context.Background(), "tenant-a", Binding{Caller: "node-1"})
+	if err != nil {
+		t.Fatalf("Issue: %v", err)
+	}
+	return nonce
+}
+
+// However long the store takes, a nonce that Issue returns is stored and has
+// its whole lifetime left.
+func TestIssue_NeverSweepsTheNonceItReturns(t *testing.T) {
+	ctx := context.Background()
+	const lifetime = 40 * time.Second
+	for name, slow := range map[string]func(*Issuer, *faultyStore, *clock){
+		"the write outlasts the lifetime": func(_ *Issuer, store *faultyStore, clk *clock) {
+			store.afterPut = func() { clk.Advance(2 * lifetime) }
+		},
+		"another node sweeps during the write": func(issuer *Issuer, store *faultyStore, clk *clock) {
+			store.afterPut = func() {
+				store.afterPut = nil
+				clk.Advance(2 * lifetime)
+				if removed, err := issuer.Sweep(ctx, "tenant-a"); err != nil || removed == 0 {
+					t.Errorf("Sweep on the other node = (%d, %v), want the late record removed", removed, err)
+				}
+			}
+		},
+		"every write takes a second": func(_ *Issuer, store *faultyStore, clk *clock) {
+			store.afterPut = func() { clk.Advance(time.Second) }
+			store.duringCAS = func() { clk.Advance(time.Second) }
+		},
+		"the cleanup outlasts the lifetime": func(_ *Issuer, store *faultyStore, clk *clock) {
+			store.duringGet = func() { clk.Advance(lifetime) }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			issuer, store, clk := slowStoreIssuer(t, lifetime)
+			for range 3 {
+				mustIssue(t, issuer)
+			}
+			slow(issuer, store, clk)
+			nonce := mustIssue(t, issuer)
+			store.duringGet, store.afterPut, store.duringCAS = nil, nil, nil
+
+			left := nonce.ExpiresAt.Sub(clk.Now())
+			if left < lifetime || left > lifetime+lifetime/allowanceShare {
+				t.Fatalf("%v is left of a returned nonce, want %v and at most a tenth more", left, lifetime)
+			}
+			clk.Advance(left - time.Nanosecond)
+			if _, err := issuer.Use(ctx, "tenant-a", Binding{Caller: "node-1"}, nonce.Value); err != nil {
+				t.Fatalf("Use at the end of the lifetime: %v", err)
+			}
+		})
+	}
+
+	t.Run("a store that never answers in time is refused", func(t *testing.T) {
+		issuer, store, clk := slowStoreIssuer(t, lifetime)
+		store.afterPut = func() { clk.Advance(lifetime) }
+		store.duringCAS = store.afterPut
+		if nonce, err := issuer.Issue(ctx, "tenant-a", Binding{Caller: "node-1"}); err == nil || nonce != nil {
+			t.Fatalf("Issue = (%v, %v), want a refusal", nonce, err)
+		}
+	})
+
+	t.Run("the second write fails", func(t *testing.T) {
+		issuer, store, clk := slowStoreIssuer(t, lifetime)
+		store.afterPut = func() { clk.Advance(time.Second) }
+		store.casErr = errStore
+		if nonce, err := issuer.Issue(ctx, "tenant-a", Binding{Caller: "node-1"}); !errors.Is(err, errStore) || nonce != nil {
+			t.Fatalf("Issue = (%v, %v), want the store's error", nonce, err)
+		}
+	})
+}
+
+// A use that loses its write says why: ErrNonceUsed only when another use was
+// first, ErrNonceExpired when the record expired and was removed meanwhile.
+func TestUse_ExpiredAndSweptIsExpired(t *testing.T) {
+	ctx := context.Background()
+	const lifetime = 30 * time.Second
+	caller := Binding{Caller: "node-1"}
+	sweep := func(t *testing.T, issuer *Issuer, clk *clock) {
+		t.Helper()
+		clk.Advance(lifetime)
+		if removed, err := issuer.Sweep(ctx, "tenant-a"); err != nil || removed != 1 {
+			t.Errorf("Sweep = (%d, %v), want (1, nil)", removed, err)
+		}
+	}
+	use := func(t *testing.T, issuer *Issuer, nonce *Nonce) {
+		t.Helper()
+		if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); err != nil {
+			t.Errorf("the other Use: %v", err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// meanwhile runs between the read and the write of the use.
+		meanwhile func(*testing.T, *Issuer, *faultyStore, *clock, *Nonce)
+		want      error
+	}{
+		{"expired and swept", func(t *testing.T, issuer *Issuer, _ *faultyStore, clk *clock, _ *Nonce) {
+			sweep(t, issuer, clk)
+		}, ErrNonceExpired},
+		{"used, expired and swept", func(t *testing.T, issuer *Issuer, _ *faultyStore, clk *clock, nonce *Nonce) {
+			use(t, issuer, nonce)
+			sweep(t, issuer, clk)
+		}, ErrNonceExpired},
+		{"used and expired", func(t *testing.T, issuer *Issuer, _ *faultyStore, clk *clock, nonce *Nonce) {
+			use(t, issuer, nonce)
+			clk.Advance(lifetime)
+		}, ErrNonceExpired},
+		{"used", func(t *testing.T, issuer *Issuer, _ *faultyStore, _ *clock, nonce *Nonce) {
+			use(t, issuer, nonce)
+		}, ErrNonceUsed},
+		{"the store fails", func(_ *testing.T, _ *Issuer, store *faultyStore, _ *clock, _ *Nonce) {
+			store.casRefused, store.getErr = true, errStore
+		}, errStore},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issuer, store, clk := slowStoreIssuer(t, lifetime)
+			nonce := mustIssue(t, issuer)
+			store.duringCAS = func() {
+				store.duringCAS = nil
+				tc.meanwhile(t, issuer, store, clk, nonce)
+			}
+			if got, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, tc.want) || got != nil {
+				t.Fatalf("Use = (%v, %v), want %v", got, err, tc.want)
+			}
+		})
+	}
+
+	// A write refused for no reason is no use of the nonce, and neither is a
+	// record that no longer decodes.
+	for name, broken := range map[string][]byte{"unchanged": nil, "undecodable": []byte("not json")} {
+		t.Run(name, func(t *testing.T) {
+			issuer, store, _ := slowStoreIssuer(t, lifetime)
+			nonce := mustIssue(t, issuer)
+			store.casRefused = true
+			store.duringCAS = func() {
+				if broken != nil {
+					store.mu.Lock()
+					defer store.mu.Unlock()
+					store.data[nonceKey("tenant-a", nonce.Value)] = broken
+				}
+			}
+			got, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value)
+			if err == nil || got != nil || errors.Is(err, ErrNonceUsed) || errors.Is(err, ErrNonceExpired) || errors.Is(err, ErrUnknownNonce) {
+				t.Fatalf("Use = (%v, %v), want an error that says nothing of the nonce", got, err)
+			}
+		})
+	}
+}
+
+// A use whose write is applied late was refused, and it spends the nonce: no
+// second use succeeds, on any node.
+func TestUse_LateCommitSpendsTheNonce(t *testing.T) {
+	ctx := context.Background()
+	const lifetime = 30 * time.Second
+	caller := Binding{Caller: "node-1"}
+
+	t.Run("applied after the expiry", func(t *testing.T) {
+		issuer, store, clk := slowStoreIssuer(t, lifetime)
+		nonce := mustIssue(t, issuer)
+		behind := newIssuer(t, store, WithLifetime(lifetime), WithClock(func() time.Time { return nonce.IssuedAt }))
+		store.duringCAS = func() { clk.Advance(lifetime) }
+		if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, ErrNonceExpired) {
+			t.Fatalf("Use whose write came late: err = %v, want ErrNonceExpired", err)
+		}
+		store.duringCAS = nil
+		// No use of it was granted, so it is expired and not used.
+		if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, ErrNonceExpired) {
+			t.Fatalf("second Use: err = %v, want ErrNonceExpired", err)
+		}
+		// A node whose clock is behind still finds it spent.
+		if _, err := behind.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, ErrNonceUsed) {
+			t.Fatalf("second Use on a node whose clock is behind: err = %v, want ErrNonceUsed", err)
+		}
+	})
+
+	t.Run("applied and reported as failed", func(t *testing.T) {
+		issuer, store, _ := slowStoreIssuer(t, lifetime)
+		nonce := mustIssue(t, issuer)
+		store.afterCASErr = errStore
+		if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, errStore) {
+			t.Fatalf("Use whose answer was lost: err = %v, want the store's error", err)
+		}
+		store.afterCASErr = nil
+		if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, ErrNonceUsed) {
+			t.Fatalf("second Use: err = %v, want ErrNonceUsed", err)
+		}
+	})
+
+	t.Run("applied during the second use", func(t *testing.T) {
+		issuer, store, _ := slowStoreIssuer(t, lifetime)
+		nonce := mustIssue(t, issuer)
+		key := nonceKey("tenant-a", nonce.Value)
+		unused, _, err := store.Get(ctx, key)
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		used, err := json.Marshal(record{Binding: caller, IssuedAt: nonce.IssuedAt, ExpiresAt: nonce.ExpiresAt, Used: true})
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		store.casErr = errStore
+		if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, errStore) {
+			t.Fatalf("Use whose write is under way: err = %v, want the store's error", err)
+		}
+		store.casErr = nil
+		store.duringCAS = func() {
+			if swapped, err := store.memStore.CompareAndSwap(ctx, key, unused, used); err != nil || !swapped {
+				t.Errorf("the late write = (%v, %v), want (true, nil)", swapped, err)
+			}
+		}
+		if _, err := issuer.Use(ctx, "tenant-a", caller, nonce.Value); !errors.Is(err, ErrNonceUsed) {
+			t.Fatalf("second Use: err = %v, want ErrNonceUsed", err)
+		}
+	})
+}
+
+// A record that a use marks between the sweep's read and its delete is still
+// an expired one, and the sweep removes it.
+func TestSweep_RemovesARecordUsedMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	issuer, store, clk := slowStoreIssuer(t, DefaultLifetime)
+	nonce := mustIssue(t, issuer)
+	// The use comes from a node whose clock is behind.
+	behind := newIssuer(t, store, WithClock(func() time.Time { return nonce.IssuedAt }))
+	clk.Advance(DefaultLifetime)
+
+	store.beforeDelete = func(string) {
+		store.beforeDelete = nil
+		if _, err := behind.Use(ctx, "tenant-a", Binding{Caller: "node-1"}, nonce.Value); err != nil {
+			t.Errorf("Use during the sweep: %v", err)
+		}
+	}
+	if removed, err := issuer.Sweep(ctx, "tenant-a"); err != nil || removed != 1 {
+		t.Fatalf("Sweep = (%d, %v), want (1, nil)", removed, err)
+	}
+	if n := store.len(); n != 0 {
+		t.Fatalf("%d records remain, want none", n)
+	}
+
+	// A store that refuses the delete of an unchanged record leaves it
+	// behind, so Sweep does not report success.
+	mustIssue(t, issuer)
+	clk.Advance(DefaultLifetime)
+	store.delRefused = true
+	if removed, err := issuer.Sweep(ctx, "tenant-a"); err == nil || removed != 0 {
+		t.Fatalf("Sweep whose delete is refused = (%d, %v), want an error", removed, err)
+	}
+}
+
+// Sweep goes on until no expired record is left, also of those that came
+// while it was at work, and stops when its context is cancelled.
+func TestSweep_RemovesMoreThanOnePass(t *testing.T) {
+	const lifetime = 30 * time.Second
+	for name, takenByOther := range map[string]bool{"removed here": false, "removed by another node": true} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			issuer, store, clk := slowStoreIssuer(t, lifetime)
+			first := mustIssue(t, issuer)
+			expired, _, err := store.Get(ctx, nonceKey("tenant-a", first.Value))
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			clk.Advance(lifetime)
+
+			// Each of the first three deletes meets one more expired record,
+			// which the listing of its pass does not hold.
+			added := 0
+			store.beforeDelete = func(key string) {
+				if added == 3 {
+					return
+				}
+				added++
+				late := bytes.Repeat([]byte{byte(added)}, NonceSize)
+				if _, err := store.PutIfAbsent(ctx, nonceKey("tenant-a", late), expired); err != nil {
+					t.Errorf("seed: %v", err)
+				}
+				if takenByOther {
+					if _, err := store.memStore.CompareAndDelete(ctx, key, expired); err != nil {
+						t.Errorf("delete on the other node: %v", err)
+					}
+				}
+			}
+			want := 4
+			if takenByOther {
+				want = 1
+			}
+			if removed, err := issuer.Sweep(ctx, "tenant-a"); err != nil || removed != want {
+				t.Fatalf("Sweep = (%d, %v), want (%d, nil)", removed, err, want)
+			}
+			if n := store.len(); n != 0 {
+				t.Fatalf("%d records remain, want none", n)
+			}
+		})
+	}
+
+	t.Run("cancelled", func(t *testing.T) {
+		issuer, store, clk := slowStoreIssuer(t, lifetime)
+		for range 3 {
+			mustIssue(t, issuer)
+		}
+		clk.Advance(lifetime)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		store.beforeDelete = func(string) { cancel() }
+		if removed, err := issuer.Sweep(ctx, "tenant-a"); !errors.Is(err, context.Canceled) || removed != 1 {
+			t.Fatalf("Sweep cancelled in its first delete = (%d, %v), want (1, context.Canceled)", removed, err)
+		}
+		if removed, err := issuer.Sweep(ctx, "tenant-a"); !errors.Is(err, context.Canceled) || removed != 0 {
+			t.Fatalf("Sweep with a cancelled context = (%d, %v), want (0, context.Canceled)", removed, err)
+		}
+		if n := store.len(); n != 2 {
+			t.Fatalf("%d records remain, want 2", n)
+		}
+	})
 }
