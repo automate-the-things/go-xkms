@@ -448,7 +448,11 @@ type EmbeddedNodeOptions struct {
 	// ExtraServerOptions and ExtraNodeOptions are appended after every option
 	// OpenEmbeddedNode derives itself: the audit sink, the factor registry
 	// and the resolved seal posture. go-qrdb applies options in order, so an
-	// extra option overrides the derived one of its kind.
+	// extra option overrides the derived one of its kind. That includes the
+	// security posture: a seal, factor registry or audit logger option here
+	// replaces what the configuration resolved, so pass one only to do that.
+	// The callers in this repository outside tests, xkmsd init and
+	// pkg/datastore.Open, pass no extra options.
 	ExtraServerOptions []qrdbserver.ServerOption
 	ExtraNodeOptions   []qrdbnode.NodeOption
 }
