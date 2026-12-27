@@ -23,8 +23,10 @@
 package ca
 
 import (
+	"context"
 	"crypto/x509"
 	"fmt"
+	"math/big"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
@@ -125,7 +127,8 @@ func (ca *CA) verifyEKCertificateChain(leaf *x509.Certificate, requestIntermedia
 	// A vTPM EK chains to the same endorsement intermediate as a platform
 	// EK; only the virtual TPM policy tells them apart. The platform paths
 	// that call this keep no virtual classification, so a vTPM EK would
-	// enroll as a platform TPM: refuse it.
+	// enroll as a platform TPM: refuse it. AK activation, which keeps it,
+	// verifies a vTPM EK with verifyVirtualEKCertificate.
 	if evidence.HasVirtualTPMPolicy(leaf) {
 		return &errs.Detail{Err: ErrTCGEKCertUntrusted, Detail: fmt.Sprintf("virtual TPM EK certificate %q is not a platform EK", leaf.Subject.CommonName)}
 	}
@@ -142,6 +145,61 @@ func (ca *CA) verifyEKCertificateChain(leaf *x509.Certificate, requestIntermedia
 
 	if err := evidence.VerifyEKCertificate(leaf, requestIntermediates, evidence.EKCertificateOptions{Roots: roots}); err != nil {
 		return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Cause: err}
+	}
+	return nil
+}
+
+// verifyVirtualEKCertificate verifies the EK certificate of a virtual TPM for
+// an AK activation of tenantID. The one anchor is this CA's endorsement
+// intermediate, with no intermediates of the request: a TPM manufacturer
+// issues no EK certificate for a virtual TPM of this CA's hosts. The
+// certificate must carry the virtual TPM policy and the subject the vTPM EK
+// issuer writes, must have been issued for tenantID, and must not be revoked.
+//
+// Returns ErrTCGEKCertUntrusted when the CA has no endorsement intermediate or
+// the certificate is not one it issued for a virtual TPM of tenantID, and
+// ErrCertificateRevoked when it is revoked. A tenant or a revocation that
+// cannot be read refuses.
+func (ca *CA) verifyVirtualEKCertificate(ctx context.Context, leaf *x509.Certificate, tenantID string) error {
+	if !evidence.HasVirtualTPMPolicy(leaf) {
+		return &errs.Detail{Err: ErrTCGEKCertUntrusted, Detail: "the ek certificate carries no virtual TPM policy"}
+	}
+	endorsement, err := ca.EndorsementIssuerCertificate()
+	if err != nil {
+		return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Detail: "endorsement intermediate", Cause: err}
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(endorsement)
+	if err := evidence.VerifyEKCertificate(leaf, nil, evidence.EKCertificateOptions{Roots: roots}); err != nil {
+		return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Detail: "virtual TPM ek certificate", Cause: err}
+	}
+	if _, _, err := evidence.ParseVirtualTPMSubject(leaf.Subject.CommonName); err != nil {
+		return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Detail: "virtual TPM ek certificate", Cause: err}
+	}
+
+	owner, err := ca.CertificateTenant(ctx, leaf.SerialNumber)
+	if err != nil {
+		return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Detail: "tenant of the virtual TPM ek certificate", Cause: err}
+	}
+	if owner != tenantID {
+		// The owner is not named: the caller is another tenant.
+		return &errs.Detail{Err: ErrTCGEKCertUntrusted, Detail: "the virtual TPM ek certificate was not issued for the request's tenant"}
+	}
+	return ca.checkVirtualEKNotRevoked(ctx, leaf.SerialNumber)
+}
+
+// checkVirtualEKNotRevoked refuses the EK certificate of a virtual TPM that is
+// revoked, or whose revocation cannot be read.
+func (ca *CA) checkVirtualEKNotRevoked(ctx context.Context, serial *big.Int) error {
+	if serial == nil {
+		return &errs.Detail{Err: ErrTCGEKCertUntrusted, Detail: "the virtual TPM ek certificate has no serial number"}
+	}
+	revoked, err := ca.lookupRevocation(ctx, serial)
+	if err != nil {
+		return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Detail: "revocation of the virtual TPM ek certificate", Cause: err}
+	}
+	if revoked != nil {
+		return &errs.Detail{Err: ErrCertificateRevoked, Detail: "virtual TPM ek certificate " + serial.Text(16)}
 	}
 	return nil
 }
