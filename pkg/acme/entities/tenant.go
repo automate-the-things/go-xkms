@@ -49,6 +49,15 @@ type Tenant struct {
 	// If not set, the first active CA in IntermediateCAs is used.
 	DefaultIntermediateCAID string `json:"defaultIntermediateCAId,omitempty" yaml:"defaultIntermediateCAId,omitempty"`
 
+	// InspectionCA is the tenant's inspection authority, or nil when the
+	// tenant has none. It is no CA of the tenant's identity: it is in none
+	// of the fields above.
+	InspectionCA *TenantInspectionCA `json:"inspectionCA,omitempty" yaml:"inspectionCA,omitempty"`
+
+	// RevokedInspectionCAs are the tenant's destroyed inspection
+	// authorities whose certificates have not expired yet.
+	RevokedInspectionCAs []*TenantInspectionCA `json:"revokedInspectionCAs,omitempty" yaml:"revokedInspectionCAs,omitempty"`
+
 	// Settings contains tenant-specific configuration.
 	Settings *TenantSettings `json:"settings,omitempty" yaml:"settings,omitempty"`
 
@@ -92,6 +101,42 @@ type TenantRootCA struct {
 
 	// CreatedAt is the timestamp when this root CA was created.
 	CreatedAt time.Time `json:"createdAt" yaml:"createdAt"`
+}
+
+// TenantInspectionCA is a tenant's inspection authority: the certificate
+// authority whose only use is to let a traffic-inspecting point of the tenant
+// answer a TLS client in the name of an outside host.
+type TenantInspectionCA struct {
+	// ID is the CA identifier the authority's key is held under.
+	ID string `json:"id" yaml:"id"`
+
+	// CommonName is the CN of the authority's certificate.
+	CommonName string `json:"commonName" yaml:"commonName"`
+
+	// SerialNumber is the serial number of the authority's certificate.
+	SerialNumber string `json:"serialNumber,omitempty" yaml:"serialNumber,omitempty"`
+
+	// KeyAlgorithm is the key algorithm with its curve or size.
+	KeyAlgorithm string `json:"keyAlgorithm,omitempty" yaml:"keyAlgorithm,omitempty"`
+
+	// NotBefore is the start of the certificate validity period.
+	NotBefore time.Time `json:"notBefore" yaml:"notBefore"`
+
+	// NotAfter is the end of the certificate validity period.
+	NotAfter time.Time `json:"notAfter" yaml:"notAfter"`
+
+	// Status is "creating" while the key and certificate are being made,
+	// "active", or "revoked". Only an active authority signs.
+	Status string `json:"status" yaml:"status"`
+
+	// CertificatePEM is the PEM-encoded certificate.
+	CertificatePEM string `json:"certificatePEM,omitempty" yaml:"certificatePEM,omitempty"`
+
+	// CreatedAt is when the authority was asked for.
+	CreatedAt time.Time `json:"createdAt" yaml:"createdAt"`
+
+	// RevokedAt is when the authority was destroyed.
+	RevokedAt *time.Time `json:"revokedAt,omitempty" yaml:"revokedAt,omitempty"`
 }
 
 // TenantIntermediateCA represents a tenant's intermediate CA.
@@ -252,6 +297,10 @@ const (
 
 // CA status constants
 const (
+	// CAStatusCreating indicates the CA is reserved while its key and
+	// certificate are being made. It signs nothing.
+	CAStatusCreating = "creating"
+
 	// CAStatusActive indicates the CA is active and can sign certificates.
 	CAStatusActive = "active"
 

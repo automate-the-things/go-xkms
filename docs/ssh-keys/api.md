@@ -1,23 +1,23 @@
 # SSH Keys, Known Hosts & Authorized Keys — API
 
-> **Status: NORMATIVE** · Feature: `ssh-keys` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh-keys` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport model: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped". Unlike FROST and the PKCS#11 backend,
 this feature needs no build tag and no backend-specific daemon
 configuration — see [`architecture.md`](architecture.md). Every route below
-is registered on every `xkmsd` build; whether it answers or 501s depends
-only on `s.sshHandlers != nil` (the `hasSSH` gate,
-`pkg/api/rest/routes.go:453`). `sshHandlers` is built only when the REST
+is compiled into every `xkmsd` build and is registered only when
+`s.sshHandlers != nil` (the `hasSSH` gate, `pkg/api/rest/routes.go:654`);
+otherwise the server does not serve it. `sshHandlers` is built only when the REST
 config carries an SSH client (`cfg.SSHClient != nil`,
-`pkg/api/rest/server.go:489`).
+`pkg/api/rest/server.go:422`).
 
 Permission: each route gates on its own `qrdbsdk.PermissionSSH*` permission
-(`pkg/api/rest/routes.go:476-503`) — `ssh:read` to read, `ssh:write` to
+(`pkg/api/rest/routes.go:658-677`) — `ssh:read` to read, `ssh:write` to
 create, `ssh:delete` to remove, the same pairs the MCP `ssh.*` methods
-(`pkg/api/mcp/server.go:499-517`) and the gRPC `qrdb.v1.permission` options
-(`pkg/api/grpc/proto/xkmsv1/xkms.proto:853-915`) carry. Signing is `ssh:write` on
-every transport: REST (`pkg/api/rest/routes.go:493`), MCP `ssh.keys.sign`
+(`pkg/api/mcp/server.go:590-608`) and the gRPC `qrdb.v1.permission` options
+(`pkg/api/grpc/proto/xkmsv1/xkms.proto:1312-1374`) carry. Signing is `ssh:write` on
+every transport: REST (`pkg/api/rest/routes.go:664`), MCP `ssh.keys.sign`
 and gRPC `SSHSign`. Before go-xkms#1230 every REST route, delete and import
 included, gated on the single `ssh:use`.
 
@@ -30,30 +30,31 @@ system-tenant caller included.
 not the asset: `auth.Authorizer` binds the caller's own tenant as the
 target, so it cannot see the `scope`/`owner` a request names. The SSH
 service every transport is wired with (`pkg/ssh/tenancy`, built by
-`pkg/server/server.go:486-512`) binds them instead
-(`pkg/ssh/tenancy/client.go:199-205,275-285`):
+`pkg/server/server.go:679-709`) binds them instead
+(`pkg/ssh/tenancy/client.go:199-215,278-315`):
 
 | Scope | A caller may address |
 |---|---|
 | `tenant` | only `owner` = its own tenant ID |
-| `user`, `service` | only `owner` = its own subject |
+| `user` | only `owner` = its own subject |
+| `service` | any workload ID as `owner`, in its own tenant, when it holds `ssh:service` |
 
 Every caller is bound this way, a system-tenant caller included — there is
 no platform reach (go-xkms#1406). A request with no identity owns nothing and is refused the same way
 (the refusal's `Cause` is a `*scope.UnauthenticatedError`). A request for an asset the
 caller does not own answers exactly as a missing asset does — REST `404`,
 gRPC `NotFound`, MCP `JSONRPCCodeNotFound`, with the genuine-miss body
-(`pkg/ssh/tenancy/errors.go:44-71`). That includes writes: a `generate`,
+(`pkg/ssh/tenancy/errors.go:44-75`). That includes writes: a `generate`,
 `import`, known-hosts `add` or authorized-keys `add` under a foreign owner is
 the not-found answer for the address it names, and nothing is written or
-generated (`pkg/ssh/tenancy/ops.go:38-59,152-163,237-248`). Listings return
+generated (`pkg/ssh/tenancy/ops.go:38-63,161-173,251-263`). Listings return
 only what the caller owns, whatever `scope`/`owner` filters they carry
-(`pkg/ssh/tenancy/ops.go:76-92`).
+(`pkg/ssh/tenancy/ops.go:81-97`).
 
 ## REST (`pkg/api/rest/handlers_ssh.go`, base path `/xkms/v1/ssh`)
 
 Note the base path: SSH uses `/xkms/v1/ssh`, not the `/api/v1` prefix the
-generic key/FROST routes use (`pkg/api/rest/routes.go:455`).
+generic key/FROST routes use (`pkg/api/rest/routes.go:656`).
 
 | Method | Path | Client call | Permission |
 |---|---|---|---|
@@ -109,8 +110,8 @@ field and an optional `algorithm` field
 (`{"digest": "<base64 bytes>", "algorithm": "rsa-sha2-256"}`; `digest` is
 `[]byte` over JSON): despite its name, `digest` holds the exact message
 bytes the peer will pass to `ssh.PublicKey.Verify`
-(`pkg/api/rest/handlers_ssh.go:496`: "Digest is the raw bytes to sign";
-`pkg/api/mcp/handlers_ssh.go:195-199`). Both endpoints hand those bytes to
+(`pkg/api/rest/handlers_ssh.go:508`: "Digest is the raw bytes to sign";
+`pkg/api/mcp/handlers_ssh.go:196-201`). Both endpoints hand those bytes to
 `sdkssh.SignWithAlgorithm` (`sdk/go/client/ssh`), and the SSH signer hashes them itself — SHA-256 for
 `rsa-sha2-256`, SHA-512 for `rsa-sha2-512`, the curve's hash for ECDSA — so a
 caller must **not** prehash them: a prehashed SSH authentication payload is
@@ -118,9 +119,12 @@ signed as a double hash the peer cannot verify. `xkmsctl ssh keys sign
 --data` passes the raw string through unhashed in the same way.
 
 `algorithm` is the SSH signature algorithm to sign with
-(`pkg/api/rest/handlers_ssh.go:499-500`, `pkg/api/mcp/types_ssh.go:25-26`).
+(`pkg/api/rest/handlers_ssh.go:511-512`, `pkg/api/mcp/types_ssh.go:25-26`).
 When it is omitted or empty, the key signs with its type's default
-algorithm (the signer's plain `Sign`, `sdk/go/client/ssh/algorithm.go:82-84`).
+algorithm (the signer's plain `Sign`, `sdk/go/client/ssh/algorithm.go:83-93`).
+The default of an RSA key is `ssh-rsa`, so the SHA-1 rule below applies to a
+request without `algorithm` too: an RSA caller names `rsa-sha2-256` or
+`rsa-sha2-512`.
 When it is set, the key must be able to sign with it: an RSA key accepts
 `rsa-sha2-512`, `rsa-sha2-256` and `ssh-rsa`; any other key accepts only its
 own type, for example `ssh-ed25519` (`signatureAlgorithms`,
@@ -129,7 +133,7 @@ refused when the FIPS 140-3 module is enabled and, outside FIPS mode, unless
 `crypto.allow_weak_hashes` is true (`CheckSignatureAlgorithm`,
 `sdk/go/client/ssh/algorithm.go:59-75`). A set algorithm is never replaced
 by the default: a request the key or its backend cannot honour fails instead
-(`SignWithAlgorithm`, `sdk/go/client/ssh/algorithm.go:81-109`).
+(`SignWithAlgorithm`, `sdk/go/client/ssh/algorithm.go:81-117`).
 
 #### Recognising an algorithm refusal
 
@@ -147,9 +151,9 @@ On the wire:
 
 - **REST**: HTTP `400` with the SSH error envelope carrying
   `"code": "unsupported_signature_algorithm"` and the `algorithm` and
-  `key_type` fields (`pkg/api/rest/handlers_ssh.go:547-561` and `596-601`;
+  `key_type` fields (`pkg/api/rest/handlers_ssh.go:560-573` and `608-613`;
   the code is `sshwire.UnsupportedSignatureAlgorithmCode`,
-  `internal/sshwire/sshwire.go:23`):
+  `internal/sshwire/sshwire.go:25`):
 
   ```jsonc
   {"error": "sdk/ssh: signature algorithm rsa-sha2-256 is not usable with a ssh-ed25519 key",
@@ -162,7 +166,7 @@ On the wire:
 - **gRPC**: an invalid-argument status with the refusal text above and a
   `google.rpc.ErrorInfo` detail: reason `unsupported_signature_algorithm`,
   domain `xkms.ssh`, metadata `algorithm` and `key_type`
-  (`sshStatus`, `pkg/api/grpc/service_ssh.go:360-379`;
+  (`sshStatus`, `pkg/api/grpc/service_ssh.go:366-385`;
   `internal/sshwire/sshwire.go`). The SDK rebuilds the typed error from that
   detail when its algorithm is the one it asked for, with the key type the
   server reports (`grpcSignRefusal`, `sdk/go/client/ssh/algorithm_wire.go:18-28`).
@@ -195,7 +199,7 @@ the known_hosts store no longer accepts or trusts a fingerprint-only pin"
  "options": ["no-pty"], "comment": ""}
 ```
 
-## gRPC (`pkg/api/grpc/service_ssh.go`, `proto/xkmsv1/xkms.proto`)
+## gRPC (`pkg/api/grpc/service_ssh.go`, `pkg/api/grpc/proto/xkmsv1/xkms.proto`)
 
 13 RPCs on `KeystoreService`: `SSHGenerateKey`, `SSHImportKey`,
 `SSHListKeys`, `SSHGetKey`, `SSHDeleteKey`, `SSHExportPublic`, `SSHSign`,
@@ -218,7 +222,7 @@ server refuses an owner-less `SSHRemoveAuthorizedKey` with
 `InvalidArgument` (`pkg/api/grpc/service_ssh.go`). An owner-less
 `SSHListAuthorizedKeys` stays valid.
 
-## MCP (`pkg/api/mcp/handlers_ssh.go`, dispatch table in `server.go:415-435`)
+## MCP (`pkg/api/mcp/handlers_ssh.go`, dispatch table in `server.go:590-608`)
 
 Map-dispatched dotted methods, three families:
 
@@ -232,7 +236,7 @@ Map-dispatched dotted methods, three families:
 
 MCP has dedicated handlers for `knownHosts.verify` and
 `authorizedKeys.emit`/`verify` — unlike gRPC, these are real server-side
-calls (`pkg/api/mcp/handlers_ssh.go:234,328,344`), not client-side
+calls (`pkg/api/mcp/handlers_ssh.go:286,379,397`), not client-side
 List-and-compare.
 
 `ssh.keys.sign` acquires a `crypto.Signer` for the named key and signs the
@@ -255,7 +259,7 @@ go-qrdb `*qrdbsdk.DAOFactory` serving the `ssh` database, without a running
 `*NilInputError` naming it (`Stores.Keys`, ...). The embedded client trusts its caller: it applies no owner
 binding. A multi-tenant server wraps the DAO factory and backends in
 `tenancy.New(tenancy.Options{DAOs, Resolver, Permissions})`
-(`pkg/ssh/tenancy/client.go:81-139`), exactly as `ensureSSHClient` does
+(`pkg/ssh/tenancy/client.go:78-144`), exactly as `ensureSSHClient` does
 inside the daemon (see architecture.md).
 
 Two functions in `sdk/go/client/ssh` serve a client that talks to a server:
@@ -273,13 +277,15 @@ Two functions in `sdk/go/client/ssh` serve a client that talks to a server:
 ### Migrating the pre-DAO stores
 
 `sdkssh.MigrateLegacyStores(ctx, legacy, daos) (MigrateReport, error)`
-(`sdk/go/client/ssh/stores.go:82`) moves the records the pre-DAO stores kept
+(`sdk/go/client/ssh/stores.go:92`) moves the records the pre-DAO stores kept
 in a sealed-KV `storage.Backend` into the DAO catalogs, for keys,
 known_hosts and authorized_keys here and for sessions and profiles (see
 `../ssh-sessions/api.md`). The consumer calls it at store open, with the
-backend the old stores used and before `NewStores` serves requests.
+backend the old stores used and before `NewStores` serves requests. `legacy`
+must be the unpartitioned backend: a `*storage.PrefixBackend` is refused with
+`sdkssh.ErrMigratePartitionedSource` before anything moves.
 `MigrateReport` counts `Migrated`, `Skipped` and `Failed` records. The call
-is idempotent: once everything has moved, a second call reports zero. A
+is idempotent: once everything has moved, a second call migrates nothing. A
 record that fails stays in the old backend and comes back as a
 `*MigrateRecordError` (`Path`, `Op`, `Err`) inside a
 `*MigrateRecordsFailedError`, beside the counts; the next call retries it.

@@ -1,12 +1,12 @@
 # Kubernetes KMS plugin — User Guide
 
-> **Status: NORMATIVE** · Feature: `kubernetes-kms-plugin` · Repo: `go-xkms` · Last verified: 2026-12-17
+> **Status: NORMATIVE** · Feature: `kubernetes-kms-plugin` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 `xkms-kubernetes-kms` serves the Kubernetes KMS v2 interface on a Unix socket. The API server's data-key seed is encrypted and decrypted under a tenant key in go-xkms; the key never leaves go-xkms. It protects Secrets at rest in etcd only: a cluster administrator can still read a Secret through the API.
 
 ## Get the binary
 
-Each release ships `xkms-kubernetes-kms-<version>-linux-<arch>` with its `.sha256`. To build it from source:
+Each release ships `xkms-kubernetes-kms-<version>-linux-<arch>` with its `.sha256`, and a FIPS build with the suffix `-fips`. To build it from source:
 
 ```
 make build-kubernetes-kms
@@ -45,7 +45,19 @@ timeout: "10s"                          # one call to go-xkms; empty is 10s
 xkms-kubernetes-kms -config /etc/xkms-kms/config.yaml
 ```
 
+Every field but `backend`, `decrypt_keys` and `timeout` is required, and an unknown field is refused. An empty `backend` is refused when go-xkms has more than one: name it then. The plugin connects to go-xkms when it starts and exits with an error if it cannot.
+
 The socket is created with mode 0600. A stale socket left by a stopped plugin is removed; a socket another process still serves is refused. The plugin stops on SIGTERM or SIGINT.
+
+The account the client certificate signs in as needs these permissions:
+
+| Permission | Used for |
+|---|---|
+| `keys:health` | the connection check at start |
+| `keys:get`, `keys:list` | reading the encryption key and its versions, for `Status` |
+| `keys:encrypt` | sealing |
+| `keys:decrypt` | opening |
+| `backends:list` | only when `backend` is empty |
 
 The plugin reaches only its own tenant's keys: a key of another tenant answers as if it did not exist.
 

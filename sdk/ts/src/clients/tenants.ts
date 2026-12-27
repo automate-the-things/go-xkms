@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import type { PageQuery } from '../types/common.js';
 import type {
   CreateTenantRequest,
@@ -29,7 +29,7 @@ import type {
 const BASE = '/api/v1/tenants';
 
 function tenantPath(id: string, suffix = ''): string {
-  return `${BASE}/${encodeURIComponent(id)}${suffix}`;
+  return `${BASE}/${encodePathSegment(id)}${suffix}`;
 }
 
 /** Tenant lifecycle, entitlements, and quotas. */
