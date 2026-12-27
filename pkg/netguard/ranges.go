@@ -102,34 +102,34 @@ func AllowRanges(ranges []netip.Prefix, refused func(netip.Addr) bool) AllowFunc
 	}
 }
 
-// RangeNotPermittedError is returned by ParseRanges for a range that an
-// operator may not list.
-type RangeNotPermittedError struct {
-	// Range is the range as it was given.
-	Range string
-	// Reason says why it is refused.
-	Reason string
-	// Err is the parser's error when Range is not a network in CIDR form.
-	Err error
+// rangeError is the error of ParseRanges for a range that an operator may not
+// list.
+type rangeError struct {
+	// text is the range as it was given.
+	text string
+	// reason says why it is refused.
+	reason string
+	// err is the parser's error when text is not a network in CIDR form.
+	err error
 }
 
 // Error implements the error interface.
-func (e *RangeNotPermittedError) Error() string {
-	msg := "netguard: range " + e.Range + " not permitted: " + e.Reason
-	if e.Err != nil {
-		msg += ": " + e.Err.Error()
+func (e *rangeError) Error() string {
+	msg := "netguard: range " + e.text + " not permitted: " + e.reason
+	if e.err != nil {
+		msg += ": " + e.err.Error()
 	}
 	return msg
 }
 
 // Unwrap returns the parser's error, if any.
-func (e *RangeNotPermittedError) Unwrap() error {
-	return e.Err
+func (e *rangeError) Unwrap() error {
+	return e.err
 }
 
 // ParseRanges parses the networks an operator lists for AllowRanges, each in
-// CIDR form. It refuses the whole list with a *RangeNotPermittedError that
-// names the first range that
+// CIDR form. It refuses the whole list with an error that names the range and
+// the reason, for the first range that
 //
 //   - is not a network in CIDR form, or has address bits set after its
 //     prefix length, as 10.1.2.3/8 has;
@@ -141,10 +141,10 @@ func ParseRanges(ranges []string) ([]netip.Prefix, error) {
 	for _, text := range ranges {
 		r, err := netip.ParsePrefix(text)
 		if err != nil {
-			return nil, &RangeNotPermittedError{Range: text, Reason: "not a network in CIDR form", Err: err}
+			return nil, &rangeError{text: text, reason: "not a network in CIDR form", err: err}
 		}
 		if reason := rangeRefusal(r); reason != "" {
-			return nil, &RangeNotPermittedError{Range: text, Reason: reason}
+			return nil, &rangeError{text: text, reason: reason}
 		}
 		parsed = append(parsed, r)
 	}

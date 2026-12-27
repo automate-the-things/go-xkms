@@ -191,18 +191,18 @@ func TestParseRanges_ReservedRangesAccepted(t *testing.T) {
 
 // checkRefused proves ParseRanges refuses a list that holds text after a good
 // range, returns no range, and names text and want in the error.
-func checkRefused(t *testing.T, text, want string) *RangeNotPermittedError {
+func checkRefused(t *testing.T, text, want string) *rangeError {
 	t.Helper()
 	got, err := ParseRanges([]string{"10.0.0.0/8", text})
-	var refused *RangeNotPermittedError
+	var refused *rangeError
 	if !errors.As(err, &refused) {
-		t.Errorf("ParseRanges(%q) = %v, %v, want a *RangeNotPermittedError", text, got, err)
+		t.Errorf("ParseRanges(%q) = %v, %v, want a *rangeError", text, got, err)
 		return nil
 	}
 	if got != nil {
 		t.Errorf("ParseRanges(%q) returned ranges %v with its error", text, got)
 	}
-	if refused.Range != text || !strings.Contains(err.Error(), "range "+text+" ") {
+	if refused.text != text || !strings.Contains(err.Error(), "range "+text+" ") {
 		t.Errorf("ParseRanges(%q): error %q does not name the range", text, err)
 	}
 	if !strings.Contains(err.Error(), want) {
