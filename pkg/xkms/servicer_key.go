@@ -137,6 +137,9 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 // attributes here: without it a tenant's symmetric key was stored as a
 // system key, invisible to the tenant that created it.
 func generateKeyWithAttributes(ctx context.Context, b Backend, backendName string, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if err := refuseWrappingKey(attrs); err != nil {
+		return nil, err
+	}
 	if attrs.SymmetricAlgorithm != "" {
 		if scoped, ok := b.(*TenantScopedBackend); ok {
 			attrs.TenantID = scoped.tenantID
@@ -500,6 +503,9 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 
 	attrs, err := buildImportKeyAttributes(req, backendName, b.Type())
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseWrappingKey(attrs); err != nil {
 		return nil, err
 	}
 	if err := s.refuseRotatedKeyID(ctx, scopedTenant, backendName, req.KeyID); err != nil {
@@ -913,6 +919,9 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 			ECCAttributes:      srcAttrs.ECCAttributes,
 			SymmetricAlgorithm: srcAttrs.SymmetricAlgorithm,
 		}
+	}
+	if err := refuseWrappingKey(destAttrs(srcKey.representative())); err != nil {
+		return nil, err
 	}
 	algorithm := backend.WrappingAlgorithmRSAES_OAEP_SHA_256
 	if req.Algorithm != "" {
@@ -1811,6 +1820,9 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 
 	targetAttrs, err := unwrapTargetAttributes(req, len(keyMaterial), targetBackend.Type())
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseWrappingKey(targetAttrs); err != nil {
 		return nil, err
 	}
 

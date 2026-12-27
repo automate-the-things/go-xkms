@@ -198,11 +198,19 @@ func isSecretKey(attrs *types.KeyAttributes) bool {
 		(attrs.KeyType == types.KeyTypeSecret && attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm && attrs.QuantumAttributes == nil)
 }
 
-// keyNameHolders returns keys without the secret keys whose name a key pair
-// of the same tenant has. A backend may hold both under one name; the key pair
-// has the name, with every version of it, whatever order the backend lists
-// them in. A full Key ID still reaches the secret key, and one that selects
-// both is refused as ambiguous (see versionsSelected).
+// keyNameHolders returns the service's keys among keys (see isServiceKey),
+// without the secret keys whose name a key pair of the same tenant has. A
+// backend may hold both under one name; the key pair has the name, with every
+// version of it, whatever order the backend lists them in.
+//
+// A full Key ID, which names the key's type and algorithm too, still reaches
+// a secret key that has the key pair's own name, and one that selects both is
+// refused as ambiguous (see versionsSelected). It does not reach a secret key
+// named like a version of the key pair ("shared--v2" beside "shared"): the
+// service creates no key by such a name, and reads it as version 2 of
+// "shared", which it refuses unless the record of that name has a version 2.
+// The backup's hardware key list fails on either secret key, as neither is
+// in the service's listing under a name of its own.
 func keyNameHolders(keys []*types.KeyAttributes) []*types.KeyAttributes {
 	group := func(attrs *types.KeyAttributes) keyGroup {
 		return keyGroup{tenant: recordTenant(attrs.TenantID), keyID: keyversion.BaseKeyID(attrs.CN)}
@@ -215,7 +223,7 @@ func keyNameHolders(keys []*types.KeyAttributes) []*types.KeyAttributes {
 	}
 	holders := make([]*types.KeyAttributes, 0, len(keys))
 	for _, attrs := range keys {
-		if attrs == nil {
+		if attrs == nil || !isServiceKey(attrs) {
 			continue
 		}
 		if _, taken := pairs[group(attrs)]; taken && isSecretKey(attrs) {
@@ -258,7 +266,7 @@ func versionsSelected(keys []*types.KeyAttributes, keyID, tenant string, sel *ty
 	}
 	selected := make([]*types.KeyAttributes, 0, len(keys))
 	for _, attrs := range keys {
-		if attrs != nil && selects(sel, attrs) {
+		if attrs != nil && isServiceKey(attrs) && selects(sel, attrs) {
 			selected = append(selected, attrs)
 		}
 	}
@@ -343,24 +351,22 @@ func selects(sel, attrs *types.KeyAttributes) bool {
 // or ErrKeyNotFound when the key has no version there: keyID's own backend
 // key when it exists, else the highest version found. Every version of a key
 // has the same algorithm and purpose, so a transport that only needs to know
-// whether the key exists and what kind it is reads it from here. A version
+// whether the key exists and what kind it is reads it from here. An incomplete
+// listing is used as notListed says. A version
 // name ("K--v2") is refused with *keyversion.ReservedKeyIDError: versions are
 // reached through their key.
 func FindKeyAttributes(ctx context.Context, b Backend, keyID string) (*types.KeyAttributes, error) {
 	if _, _, ok := keyversion.Parse(keyID); ok {
 		return nil, &keyversion.ReservedKeyIDError{KeyID: keyID}
 	}
-	keys, err := b.ListKeys(ctx)
-	if err != nil {
-		return nil, err
-	}
+	keys, listErr := b.ListKeys(ctx)
 	present := versionsIn(keys, keyID, viewTenant(b))
 	var highest uint32
 	for n := range present {
 		highest = max(highest, n)
 	}
 	if highest == 0 {
-		return nil, ErrKeyNotFound
+		return nil, notListed(listErr)
 	}
 	if attrs, ok := present[1]; ok {
 		return attrs, nil
@@ -371,7 +377,9 @@ func FindKeyAttributes(ctx context.Context, b Backend, keyID string) (*types.Key
 // resolveKey resolves keyID in b, the view of the backend registered as
 // backendName, to its versions. The key is found when any of its versions
 // has a backend key; its record is read from the version store, or is the
-// implicit one when the key has none or no store is wired.
+// implicit one when the key has none or no store is wired. A listing that
+// could not read every key serves as notListed says, and fails the resolution
+// when the record names a version it lacks.
 func (s *XKMSService) resolveKey(ctx context.Context, b Backend, backendName, keyID string) (*versionedKey, error) {
 	return s.resolveKeyOf(ctx, b, backendName, keyID, viewTenant(b))
 }
@@ -398,16 +406,13 @@ func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backend
 	if _, _, ok := keyversion.Parse(keyID); ok {
 		return nil, &keyversion.ReservedKeyIDError{KeyID: keyID}
 	}
-	keys, err := b.ListKeys(ctx)
-	if err != nil {
-		return nil, err
-	}
+	keys, listErr := b.ListKeys(ctx)
 	present, err := versionsSelected(keys, keyID, tenant, sel)
 	if err != nil {
 		return nil, err
 	}
 	if len(present) == 0 {
-		return nil, ErrKeyNotFound
+		return nil, notListed(listErr)
 	}
 	k := &versionedKey{
 		backend:     b,
@@ -430,16 +435,17 @@ func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backend
 	// a version that the listing, taken first, missed. A listing taken after
 	// the record was loaded holds every version that record names.
 	if k.listingMisses() {
-		keys, err := b.ListKeys(ctx)
-		if err != nil {
-			return nil, err
-		}
+		keys, listErr := b.ListKeys(ctx)
 		if k.present, err = versionsSelected(keys, keyID, k.tenant, sel); err != nil {
 			return nil, err
 		}
 		// The key was deleted between the two listings.
 		if len(k.present) == 0 {
-			return nil, ErrKeyNotFound
+			return nil, notListed(listErr)
+		}
+		// The version may be the key the listing could not read.
+		if listErr != nil && k.listingMisses() {
+			return nil, listErr
 		}
 	}
 	return k, nil
