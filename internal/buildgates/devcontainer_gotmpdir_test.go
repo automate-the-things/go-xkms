@@ -22,6 +22,11 @@ const (
 	gotmpdirCI      = "build/docker/devcontainer/compose.ci.yaml"
 	gotmpdirOverlay = "build/docker/devcontainer/compose.gotmpdir.yaml"
 	gotmpdirInside  = "/tmp/gotmp"
+
+	// Inside the devcontainer a run_in_devcontainer target starts nothing; a
+	// run_with_server target starts xkms-server unless XKMS_COMPOSE_SERVER=0.
+	devcontainerSkipTarget   = "devcontainer-module-env"
+	devcontainerServerTarget = "integration-test-pkcs11-conformance"
 )
 
 // devcontainerUpTargets start a service of the devcontainer stack, one target
@@ -30,7 +35,7 @@ const (
 var (
 	devcontainerUpTargets = []string{
 		"devcontainer-up", "devcontainer-shell", "devcontainer-verify", "devcontainer-server-up",
-		"devcontainer-module-env", "integration-test-pkcs11-conformance", "integration-test-logins-quicbaas",
+		devcontainerSkipTarget, devcontainerServerTarget, "integration-test-logins-quicbaas",
 	}
 	devcontainerOtherTargets = []string{
 		"devcontainer-clean", "devcontainer-down", "devcontainer-server-build", "integration-images", "integration-dev-image",
@@ -44,7 +49,7 @@ func gotmpdirEnv(t *testing.T, set ...string) (env []string, log string) {
 	all, log := harnessFakeDocker(t)
 	drop := []string{
 		hostGotmpdirVar, "RUNNER_ENVIRONMENT", "GITHUB_RUN_ID", "COMPOSE_RUN_ID", "IT_PROJECT",
-		"XKMS_IMAGE_TAG", "XKMS_DEVCONTAINER", "IT_CACHE_REPO", "IMAGES_BUILDER",
+		"XKMS_IMAGE_TAG", "XKMS_DEVCONTAINER", "IT_CACHE_REPO", "IMAGES_BUILDER", "XKMS_COMPOSE_SERVER",
 	}
 	for _, kv := range all {
 		if name, _, _ := strings.Cut(kv, "="); !slices.Contains(drop, name) {
@@ -112,6 +117,15 @@ func TestDevcontainerStartNeedsHostGotmpdir(t *testing.T) {
 	for _, target := range devcontainerUpTargets {
 		refused(env, target)
 	}
+	inside := append(slices.Clone(env), "XKMS_DEVCONTAINER=1")
+	for _, target := range devcontainerUpTargets {
+		if target != devcontainerSkipTarget {
+			refused(inside, target)
+		}
+	}
+	for _, server := range []string{"", "auto", "1"} {
+		refused(append(slices.Clone(inside), "XKMS_COMPOSE_SERVER="+server), devcontainerServerTarget)
+	}
 	empty, _ := gotmpdirEnv(t, append(set, hostGotmpdirVar+"=")...)
 	refused(empty, "devcontainer-server-up")
 	others := append([]string{"-n", "help"}, devcontainerOtherTargets...)
@@ -142,36 +156,80 @@ func TestDevcontainerStartFailsBeforeUp(t *testing.T) {
 	}
 }
 
-// TestDevcontainerSuitesRunInsideWithoutHostGotmpdir: inside the devcontainer
-// a suite starts no stack, so it needs no host directory.
+// TestDevcontainerSuitesRunInsideWithoutHostGotmpdir runs the recipes that
+// skip the start inside the devcontainer: they need no host directory there
+// and issue no up. Outside, the same recipes do issue one.
 func TestDevcontainerSuitesRunInsideWithoutHostGotmpdir(t *testing.T) {
-	env, _ := gotmpdirEnv(t, "IT_PROJECT="+gotmpdirRun, "RUNNER_ENVIRONMENT=self-hosted", "XKMS_DEVCONTAINER=1")
-	if out, err := runMakeReal(t, env, "-n", "devcontainer-module-env", "integration-test-pkcs11-conformance"); err != nil {
-		t.Errorf("make -n: %v\n%s", err, out)
+	for _, tc := range []struct{ name, target, server string }{
+		{"no server", devcontainerSkipTarget, "auto"},
+		{"server 0", devcontainerServerTarget, "0"},
+		{"server no", devcontainerServerTarget, "no"},
+		{"server off", devcontainerServerTarget, "off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(set ...string) string {
+				t.Helper()
+				env, log := gotmpdirEnv(t, append(set, "IT_PROJECT="+gotmpdirRun, "RUNNER_ENVIRONMENT=self-hosted")...)
+				// The scripts a suite runs through bash are not under test.
+				if err := os.WriteFile(filepath.Join(filepath.Dir(log), "bash"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				out, err := runMakeReal(t, env, tc.target, "GO=true", "XKMS_COMPOSE_SERVER="+tc.server,
+					"GOMODAUTH_FILE="+filepath.Join(t.TempDir(), "gomodauth.env"))
+				if err != nil {
+					t.Fatalf("make %s: %v\n%s", tc.target, err, out)
+				}
+				calls, err := os.ReadFile(log)
+				if err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+				return string(calls)
+			}
+			if calls := run("XKMS_DEVCONTAINER=1"); strings.Contains(calls, " up ") {
+				t.Errorf("the run inside the devcontainer reached compose up:\n%s", calls)
+			}
+			if calls := run(hostGotmpdirVar + "=" + gotmpdirHost); !strings.Contains(calls, " up ") {
+				t.Errorf("the run outside the devcontainer started no stack:\n%s", calls)
+			}
+		})
 	}
 }
 
 var (
 	makeBlockStart    = regexp.MustCompile(`^(?:define )?([A-Za-z0-9_-]+)(?::|$)`)
 	devcontainerStart = regexp.MustCompile(`\$\(DOCKER_COMPOSE\)(?: --profile \S+)? up `)
+	devcontainerIf    = regexp.MustCompile(`if \[ -([nz]) "\$\$XKMS_DEVCONTAINER" \]; then \\$`)
 )
 
 // unguardedStarts names each rule or define of a Makefile that starts the
 // devcontainer stack without $(need_host_gotmpdir) before the first up.
+// $(need_host_gotmpdir_outside) guards only an up in the branch the recipe
+// takes outside the devcontainer.
 func unguardedStarts(mk string) []string {
 	var bad []string
-	block, guarded := "", false
+	var block string
+	var guarded, guardedOutside, inIf, outside bool
 	for _, l := range strings.Split(mk, "\n") {
 		if strings.HasPrefix(l, "#") {
 			continue
 		}
 		if m := makeBlockStart.FindStringSubmatch(l); m != nil && l != "endef" {
-			block, guarded = m[1], false
+			block, guarded, guardedOutside, inIf, outside = m[1], false, false, false, false
 		}
 		if strings.Contains(l, "$(need_host_gotmpdir)") {
 			guarded = true
 		}
-		if devcontainerStart.MatchString(l) && !guarded && !slices.Contains(bad, block) {
+		if strings.Contains(l, "$(need_host_gotmpdir_outside)") {
+			guardedOutside = true
+		}
+		if m := devcontainerIf.FindStringSubmatch(l); m != nil {
+			inIf, outside = true, m[1] == "z"
+		} else if cmd := strings.TrimSpace(l); inIf && cmd == `else \` {
+			outside = !outside
+		} else if inIf && (cmd == "fi" || strings.HasPrefix(cmd, "fi;")) {
+			inIf, outside = false, false
+		}
+		if devcontainerStart.MatchString(l) && !guarded && (!guardedOutside || !outside) && !slices.Contains(bad, block) {
 			bad = append(bad, block)
 		}
 	}
@@ -192,9 +250,14 @@ func TestUnguardedStartsCatchesEachForm(t *testing.T) {
 	const mk = "good:\n\t$(need_host_gotmpdir)\n\t$(DOCKER_COMPOSE) up -d a\n" +
 		"rule: dep\n\t$(DOCKER_COMPOSE) up -d a\n\t$(DOCKER_COMPOSE) up -d b\n" +
 		"define macro\n\t@$(DOCKER_COMPOSE) --profile p up -d a\nendef\n" +
-		"clean:\n\t$(DOCKER_COMPOSE) down\n"
-	if got := unguardedStarts(mk); !slices.Equal(got, []string{"rule", "macro"}) {
-		t.Errorf("unguardedStarts = %q, want rule and macro", got)
+		"clean:\n\t$(DOCKER_COMPOSE) down\n" +
+		"skips:\n\t$(need_host_gotmpdir_outside)@if [ -n \"$$XKMS_DEVCONTAINER\" ]; then \\\n\t\ttrue; \\\n\telse \\\n\t\t$(DOCKER_COMPOSE) up -d a; \\\n\tfi\n" +
+		"always:\n\t$(need_host_gotmpdir_outside)$(DOCKER_COMPOSE) up -d a\n" +
+		"inside:\n\t$(need_host_gotmpdir_outside)@if [ -n \"$$XKMS_DEVCONTAINER\" ]; then \\\n\t\t$(DOCKER_COMPOSE) up -d a; \\\n\tfi\n" +
+		"after:\n\t$(need_host_gotmpdir_outside)@if [ -z \"$$XKMS_DEVCONTAINER\" ]; then \\\n\t\ttrue; \\\n\tfi\n\t$(DOCKER_COMPOSE) up -d a\n"
+	want := []string{"rule", "macro", "always", "inside", "after"}
+	if got := unguardedStarts(mk); !slices.Equal(got, want) {
+		t.Errorf("unguardedStarts = %q, want %q", got, want)
 	}
 }
 
