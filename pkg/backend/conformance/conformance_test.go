@@ -99,6 +99,8 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}
 	case "ecdsa-undeclared-but-works":
 		caps.KeyAlgorithms.ECDSACurves = []string{"P-256", "P-384"}
+	case "rsa-undeclared-but-decrypts":
+		caps.KeyAlgorithms.RSAKeySizes = []int{types.RSAKeySize2048}
 	case "quantum-signing-claimed-no-set":
 		caps.KeyAlgorithms.MLDSA = nil
 	case "kem-claimed-no-set":
@@ -158,6 +160,10 @@ func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (
 		if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve == elliptic.P384() {
 			return nil, errors.New("no signature on this curve")
 		}
+	case "rsa-signs-smallest-only", "rsa-undeclared-but-decrypts":
+		if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize > types.RSAKeySize2048 {
+			return nil, errors.New("no signature with this key size")
+		}
 	case "signer-wrong-key", "signer-wrong-key-honest-public":
 		own, err := l.SymmetricKeyProvider.Signer(ctx, attrs)
 		if err != nil {
@@ -208,8 +214,13 @@ type reportsOther struct {
 func (r *reportsOther) Public() crypto.PublicKey { return r.public }
 
 func (l *lyingBackend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypter, error) {
-	if l.mode == "decrypter-wrong-key" {
+	switch l.mode {
+	case "decrypter-wrong-key":
 		return rsa.GenerateKey(rand.Reader, 2048)
+	case "rsa-decrypts-smallest-only":
+		if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize > types.RSAKeySize2048 {
+			return nil, errors.New("no decryption with this key size")
+		}
 	}
 	return l.SymmetricKeyProvider.Decrypter(ctx, attrs)
 }
@@ -378,6 +389,24 @@ var sectionLies = map[string]sectionLie{
 	"curve-agrees-but-does-not-sign": {
 		run:  "/^KeyAlgorithms$/^ECDSACurves$",
 		want: []string{"KeyAlgorithms.ECDSACurves declares ECDSA-P-384 but its round trip fails: signer ECDSA-P-384"},
+	},
+	"rsa-decrypts-smallest-only": {
+		run: "/^KeyAlgorithms$/^RSAKeySizes$",
+		want: []string{
+			"KeyAlgorithms.RSAKeySizes declares RSA-3072 but its round trip fails: decrypter RSA-3072",
+			"KeyAlgorithms.RSAKeySizes declares RSA-4096 but its round trip fails: decrypter RSA-4096",
+		},
+	},
+	"rsa-undeclared-but-decrypts": {
+		run:  "/^KeyAlgorithms$/^RSAKeySizes$",
+		want: []string{"RSA-3072 generates and round-trips but KeyAlgorithms.RSAKeySizes does not declare it"},
+	},
+	"rsa-signs-smallest-only": {
+		run: "/^KeyAlgorithms$/^RSAKeySizes$",
+		want: []string{
+			"KeyAlgorithms.RSAKeySizes declares RSA-3072 but its round trip fails: signer RSA-3072",
+			"KeyAlgorithms.RSAKeySizes declares RSA-4096 but its round trip fails: signer RSA-4096",
+		},
 	},
 }
 

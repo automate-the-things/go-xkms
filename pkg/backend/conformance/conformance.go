@@ -1182,15 +1182,7 @@ func (s *suite) keyAlgorithms(t *testing.T) {
 	t.Run("RSAKeySizes", func(t *testing.T) {
 		checkField(t, "RSAKeySizes", rsaShapes, algs.RSAKeySizes, func(t *testing.T, size int) (string, error) {
 			sh := s.rsaKeyShape(size)
-			err := s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING)
-			if err == nil {
-				return sh.name, nil
-			}
-			// A backend may keep RSA keys for decryption only.
-			if decErr := s.oaepRoundTrip(t, sh); decErr != nil {
-				return sh.name, errors.Join(err, decErr)
-			}
-			return sh.name, nil
+			return sh.name, s.rsaRoundTrip(t, sh, slices.Contains(algs.RSAKeySizes, size))
 		})
 	})
 	t.Run("ECDSACurves", func(t *testing.T) {
@@ -1273,6 +1265,38 @@ func (s *suite) signRoundTrip(t *testing.T, sh shape, keyType types.KeyType) err
 		return fmt.Errorf("signer %s: %w", sh.name, err)
 	}
 	return signAndVerify(sh, signer, id)
+}
+
+// rsaRoundTrip proves an RSA key size by the operations a key of it is for. A
+// declared size runs each of Signing and Decryption the backend claims and
+// fails when one of them fails, or when neither is claimed. An undeclared size
+// attempts both and works when one of them does.
+func (s *suite) rsaRoundTrip(t *testing.T, sh shape, declared bool) error {
+	t.Helper()
+	sign := func() error { return s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING) }
+	decrypt := func() error { return s.oaepRoundTrip(t, sh) }
+	if !declared {
+		signErr := sign()
+		if signErr == nil {
+			return nil
+		}
+		decryptErr := decrypt()
+		if decryptErr == nil {
+			return nil
+		}
+		return errors.Join(signErr, decryptErr)
+	}
+	if !s.caps.Signing && !s.caps.Decryption {
+		return errors.New("neither Signing nor Decryption is claimed, so no operation uses it")
+	}
+	var errs []error
+	if s.caps.Signing {
+		errs = append(errs, sign())
+	}
+	if s.caps.Decryption {
+		errs = append(errs, decrypt())
+	}
+	return errors.Join(errs...)
 }
 
 // curveRoundTrip proves an ECDSA curve by the operation the backend claims.
