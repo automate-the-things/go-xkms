@@ -1,6 +1,6 @@
 # Symmetric Encryption & AEAD — Architecture
 
-> **Status: NORMATIVE** · Feature: `symmetric-aead` · Repo: `go-xkms` · Last verified: 2026-10-08
+> **Status: NORMATIVE** · Feature: `symmetric-aead` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -14,15 +14,15 @@ left to the caller.
 
 ## Shape chosen: a software `Backend` implementing `types.SymmetricKeyProvider`
 
-`pkg/keyprovider/symmetric.Backend` (`backend.go:71-79`) generates AES-GCM and
+`pkg/keyprovider/symmetric.Backend` (`backend.go:75-89`) generates AES-GCM and
 ChaCha20/XChaCha20-Poly1305 keys and stores raw key bytes (not PKCS#8) through
 the generic `storage.Backend` seam, so a symmetric key inherits the same
 persistence, barrier-encryption-at-rest, and file-naming convention
-(`[partition:]sw:secret:cn:algorithm`) as every other backend without a
+(`[tenant:][partition:]sw:secret:cn:algorithm`) as every other backend without a
 parallel store. `GenerateSymmetricKey`/`GetSymmetricKey` are the symmetric
 counterparts of `GenerateKey`/`GetKey`; calling the asymmetric
 `GenerateKey`/`GetKey`/`Signer`/`Decrypter` methods on this backend returns
-`backend.ErrOperationNotSupported` (`backend.go:178-188`, `:312-320`) rather
+`backend.ErrOperationNotSupported` (`backend.go:197-207`, `:308-318`) rather
 than silently doing something unexpected.
 
 `SymmetricEncrypter` (`types.SymmetricEncrypter`, obtained from
@@ -45,40 +45,34 @@ signing.
 
 CBC and ECB exist because PKCS#11 v3.2 defines `CKM_AES_CBC`,
 `CKM_AES_CBC_PAD` and `CKM_AES_ECB` as mechanisms this module advertises
-(`backend.go:921-923`, `:986-996`); the backend implements what it advertises
+(`backend.go:934`, `:1006`); the backend implements what it advertises
 rather than serving a different mode silently underneath an accepted request.
 ECB's own doc comment states the tradeoff without hedging: it is
 deterministic and leaks plaintext block structure, and it exists "because
 PKCS#11 v3.2 §6.10.4 defines the mechanism and this module advertises it; a
 mechanism that is advertised and then quietly served by some other mode is
-worse than either offering it or refusing it" (`backend.go:986-996`). CBC
+worse than either offering it or refusing it" (`backend.go:999-1005`). CBC
 decryption's PKCS#7 unpadding runs its own constant-time check regardless of
 *why* padding was invalid, closing the Vaudenay 2002 CBC padding-oracle
 class rather than trusting mode-selection alone to prevent it
-(`backend.go:1162-1203`).
+(`backend.go:1184-1212`).
 
 AES-CBC and AES-ECB take no additional authenticated data, no tag, and (for
 ECB) no IV; supplying any of those to the CBC/ECB path is a typed error
 (`ErrAdditionalDataNotSupported`, `ErrTagSizeNotSupported`,
 `ErrIVNotSupported`) rather than a silently ignored parameter
-(`backend.go:929-937`, `:1005-1013`).
+(`encryptCBC`, `backend.go:934`; `encryptECB`, `:1006`).
 
 ## AEAD safety tracking: a bytes-budget seam, and a separate nonce guard
 
-`types.AEADSafetyTracker` (`pkg/types/types.go:2802-2822`) is now a
+`types.AEADSafetyTracker` (`pkg/types/types.go:3059`) is a
 five-method interface covering only the NIST SP 800-38D bytes-encrypted
 budget — `IncrementBytes`, `GetBytesEncrypted`, `GetAEADOptions`/
 `SetAEADOptions`, `ResetTracking` — that every AEAD encryption call in this
-backend still checks first (`backend.go:585-590`). Nonce-reuse used to be
-part of this interface too (`CheckNonce`/`RecordNonce`); go-xkms#1201 removed
-it, because that design checked and recorded in two separate, non-atomic
-steps (a TOCTOU race two concurrent callers could both win), was scoped per
-backend *instance*, so a second instance over the same storage — the shape a
-restart takes — never saw a key the first instance generated, and covered
-only callers reaching a key through `XKMSService`: a caller holding a
-`symmetric.Backend`/`quantum.QuantumBackend` directly got no nonce-reuse
-protection at all. See "One process-wide claim, made inside `Encrypt`
-itself" below for what replaced it. The same bytes-budget sequence is reused
+backend checks first (`backend.go:597-601`). Nonce reuse is
+not part of this interface: a check and a record in two steps are not atomic,
+and per-instance state is lost at a restart. See "One process-wide claim, made
+inside `Encrypt` itself" below. The same bytes-budget sequence is reused
 verbatim by [`../post-quantum/architecture.md`](../post-quantum/architecture.md)'s
 `MLKEMPrivateKey.Encrypt` for the AES-256-GCM layer over an ML-KEM shared
 secret (`pkg/keyprovider/quantum/signer.go`) — one tracker interface, two
@@ -87,14 +81,14 @@ independent call sites.
 There is exactly one implementation of `AEADSafetyTracker` in this
 repository: `backend.NewMemoryAEADTracker`
 (`pkg/backend/aead_tracker.go:51`), in-memory, with its own doc comment
-stating "Production systems should use persistent storage (file-based or
-database)." None exists for the bytes budget; see
+stating "For production systems with persistent keys, use a persistent tracker
+that survives process restarts." None exists for the bytes budget; see
 [`engineering.md`](engineering.md) §"What is absent" for what this means
-operationally. This gap no longer applies to nonce-reuse protection, which
+operationally. This gap does not apply to nonce-reuse protection, which
 the guard below makes durable and process-independent regardless of this
 tracker's state.
 
-`types.DefaultAEADOptions()` (`pkg/types/types.go:499-506`) is
+`types.DefaultAEADOptions()` (`pkg/types/types.go:582-589`) is
 `NonceTracking: true, BytesTracking: true, BytesTrackingLimit: 350GB,
 NonceSize: 12` — the 350GB figure is this project's own choice of headroom
 under the NIST SP 800-38D AES-GCM safety bound, not a value SP 800-38D itself
@@ -113,11 +107,12 @@ had only the old, non-atomic, per-instance `AEADSafetyTracker` described
 above — or, for PKCS#11/TPM2/cloud-KMS backends, no nonce tracking at all.
 
 The claim now lives at the one layer both callers pass through: inside each
-backend's own `Encrypt` implementation, immediately before `Seal`.
+backend's own `Encrypt` implementation: before `Seal`, or, where `Seal` itself
+generates the nonce, on the nonce it produced before the ciphertext is returned.
 `pkg/backend`'s `ClaimAEADNonce`/`ClaimGeneratedAEADNonce`
 (`aead_nonce.go:75`, `:112`) are the single point every AEAD `Encrypt` path
 calls — the software symmetric backend (`pkg/keyprovider/symmetric/
-backend.go:561` `claimNonce`), Azure Key Vault
+backend.go:551` `claimNonce`), Azure Key Vault
 (`pkg/backend/azurekv/azurekv_symmetric.go`), PKCS#11
 (`pkg/backend/pkcs11/pkcs11_symmetric.go`), TPM2 (`pkg/tpm2/symmetric.go`),
 and the quantum KEM hybrid encrypter (`pkg/keyprovider/quantum/signer.go`,
@@ -137,15 +132,12 @@ and the quantum KEM hybrid encrypter (`pkg/keyprovider/quantum/signer.go`,
   full guard or not — is still refused (`aead.ErrNonceReuse`).
 - **CBC/ECB:** not claimed. They take an IV, not an AEAD nonce.
 
-`XKMSService.Encrypt` and `wrapAESGCM` no longer claim anything themselves
-(`pkg/xkms/servicer_crypto.go:653`, `pkg/xkms/servicer_wrapkey.go:532`): they
-call `encrypter.Encrypt` exactly as before, and the backend's own claim is
-now the only one made for that request. Claiming at both layers, as the
-first half of go-xkms#1201 left it, would claim the same pair twice for a
-request that arrives through the service — refusing the very first call as a
-false reuse — so the old `pkg/xkms/aead_nonce_guard.go` (`claimAEADNonce`,
-`claimGeneratedAEADNonce`, `aeadKeyIdentity`) was deleted rather than kept
-alongside the new backend-layer claim.
+`XKMSService.Encrypt` and `wrapAESGCM` claim nothing themselves
+(`pkg/xkms/servicer_crypto.go:1278-1285`,
+`pkg/xkms/servicer_wrapkey.go:582-589`): they
+call `encrypter.Encrypt`, and the backend's own claim is the only one made for
+that request. A claim at both layers would claim the same pair twice and refuse
+the first call as a false reuse.
 
 Both claim functions resolve the key identity through `aeadNonceIdentity`
 (`aead_nonce.go:133`): the key's own material, passed in by the caller
@@ -164,12 +156,12 @@ is only read, the same way `KeyNonceGuard`'s own HMAC derivation reads it.
 Both resolve to `aead.SharedAEADNonceGuard`
 (`pkg/crypto/aead/key_nonce_guard.go`). `KeyNonceGuard.UseContext` checks and
 records under one lock, then claims through any attached
-`PersistentNonceStore` too (`key_nonce_guard.go:89`,
-`nonce_tracker.go:133-156`).
+`PersistentNonceStore` too (`key_nonce_guard.go:167`,
+`nonce_tracker.go:133`).
 
 The PKCS#11 module claims a `C_EncryptInit` caller IV in its own process under
 `remoteKeyGuardDomain + backend + key id`
-(`pkg/pkcs11/module/crypto.go:1948`, `:1987`) before sending the request. That
+(`checkGCMNonce`, `pkg/pkcs11/module/crypto.go:2061`) before sending the request. That
 identity and `aeadNonceIdentity`'s sealed-key identity are domain-separated
 and never collide, so a module call succeeds exactly once per IV. The
 module's claim stops a repeat in that process, and the PKCS#11 backend's own
@@ -224,14 +216,14 @@ accept one from outside the module boundary. `crypto/fips140.Enabled()`
 cannot distinguish `fips140=on` (where `NewGCM` still works) from
 `fips140=only` (where it panics/errors), so `pkg/crypto/aead.
 ArbitraryIVGCMUsable()` probes the actual construction once per process and
-caches the answer (`pkg/crypto/aead/gcm_usable.go:22-51`) rather than relying
+caches the answer (`pkg/crypto/aead/gcm_usable.go:25-61`) rather than relying
 on a static predicate.
 
 `pkg/crypto/aead.NewGCMForFreshEncrypt` (`random_nonce.go:71-97`) is the
-resulting selection function every AES-GCM encryption path in this project
-calls through (directly, in `pkg/keyprovider/symmetric`; independently
-reimplemented for the same reason in `pkg/keyprovider/quantum` and in
-password/key storage — see below):
+resulting selection function `pkg/keyprovider/symmetric` calls for every AES-GCM
+encryption. Code that never takes a caller's nonce, such as
+`pkg/keyprovider/quantum` and password-protected key storage, calls
+`cipher.NewGCMWithRandomNonce` directly (see below):
 
 - If arbitrary-IV GCM is usable (the default; `fips140=on` included): always
   `cipher.NewGCM`, exactly as before FIPS support existed. Nothing changes
@@ -246,26 +238,22 @@ password/key storage — see below):
   a truncated tag — fails closed with `ErrArbitraryIVGCMUnavailable`, because
   there is no substitute construction that can honor either request.
 
-`types.GCMNonceMode` (`pkg/types/types.go:1910-1941`) records, per
+`types.GCMNonceMode` (`pkg/types/types.go:2113-2144`) records, per
 `EncryptedData`, which construction produced it (`GCMNonceModeExplicit`, the
 zero value and every pre-FIPS ciphertext; `GCMNonceModeRandom`), so
-`NewGCMForDecrypt` (`random_nonce.go:99-131`) can pick the matching
+`NewGCMForDecrypt` (`random_nonce.go:111`) can pick the matching
 construction regardless of which FIPS posture the *current* process runs
 under — a ciphertext written under `fips140=only` decrypts under
 `fips140=on` later, and vice versa where the construction is still available.
 
-The identical `NewGCMWithRandomNonce` substitution appears independently at
-three sites in this codebase, all citing the same SP 800-38D / CMVP IG C.H
-rationale: symmetric-key AEAD encryption (`backend.go:648-711`), password-based
-key-wrapping for stored symmetric keys
-(`storeSymmetricKey`/`encryptWithPassword`, `backend.go:1263-1300`), and
-ML-KEM's internal AES-256-GCM layer
-(`pkg/keyprovider/quantum/signer.go:379-423`). `pkg/crypto/aead` is the one
-place that rationale and the fallback logic are written down in full; the
-other two call its exported functions (`NewGCMForFreshEncrypt` in
-`pkg/keyprovider/symmetric`) or replicate the identical `cipher.
-NewGCMWithRandomNonce` call directly (`pkg/keyprovider/quantum`, which does
-not import `pkg/crypto/aead`).
+Three sites matter for this feature. Symmetric-key AEAD encryption
+(`backend.go:661-743`) uses `NewGCMForFreshEncrypt` and so substitutes
+`NewGCMWithRandomNonce` only under `fips140=only`. Two sites always use
+`cipher.NewGCMWithRandomNonce`, in every FIPS mode: the password wrapping of
+stored symmetric keys (`passwordGCM`, `backend.go:1338`) and ML-KEM's internal
+AES-256-GCM layer (`encryptWithAESGCM`,
+`pkg/keyprovider/quantum/signer.go:418-466`). `pkg/crypto/aead` is where the
+rationale and the fallback logic are written down in full.
 
 ## Auto-selected cipher (a separate, narrower mechanism)
 
@@ -294,9 +282,7 @@ auto-selecting one; see [`engineering.md`](engineering.md).
   Rejected: the interface already exists in `pkg/types` for the whole
   project; `pkg/keyprovider/symmetric` and `pkg/keyprovider/quantum` share it
   rather than each keeping its own bookkeeping.
-- **Keeping the service-layer claim (`pkg/xkms/aead_nonce_guard.go`)
-  alongside the new backend-layer claim, so both `XKMSService` and a direct
-  `Backend` caller were covered.** Rejected: `XKMSService.Encrypt` and
+- **A service-layer claim beside the backend-layer claim.** Rejected: `XKMSService.Encrypt` and
   `wrapAESGCM` both reach the guarded pair through `encrypter.Encrypt`, so a
   second claim at the service layer would claim the same pair twice for
   every request that arrives through the service, refusing the first,

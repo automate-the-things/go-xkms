@@ -1,11 +1,11 @@
 # Crypto Backends — Architecture
 
-> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
 "Hardware and cloud crypto" is one capability row in the portfolio's ownership
-register, but it is eleven very different stores underneath. A TPM cannot
+register, but it is twelve very different stores underneath. A TPM cannot
 export a key; AWS KMS cannot hold a key you generated locally unless you wrap it
 first; Azure Key Vault supports import but deliberately not export; a PKCS#11
 token has slots and PINs; a software backend has none of that and can do
@@ -47,11 +47,12 @@ not something each backend implementation writes. It backs
 record is persisted the same way a certificate is.
 
 The interface is uniform; the *differences* are declared as data, not discovered
-by trial. `types.Capabilities` (`pkg/types/types.go:1366`) is the declaration:
+by trial. `types.Capabilities` (`pkg/types/types.go:1664`) is the declaration:
 
 `Keys`, `HardwareBacked`, `Signing`, `Decryption`, `KeyRotation`,
 `SymmetricEncryption`, `Sealing`, `Import`, `Export`, `KeyAgreement`, `ECIES`,
-`Attestation`, `QuantumSigning`, `KeyEncapsulation`, `SecurityLevel`.
+`Attestation`, `QuantumSigning`, `KeyEncapsulation`, `SecurityLevel`,
+`KeyAlgorithms`.
 
 Callers ask before they act — `caps.SupportsImportExport()`,
 `caps.SupportsKeyAgreement()`, `caps.IsHardwareBacked()` — and
@@ -74,7 +75,7 @@ Rejected alternatives:
 |---|---|---|---|
 | software (default) | `pkg/backend/software` | none — always built | `pkg/xkms/register_software.go` |
 | symmetric | `pkg/keyprovider/symmetric` | none | `register_symmetric.go` |
-| PKCS#8 | `pkg/keyprovider/pkcs8` | none (`pkcs8` tag selects the CLI/server profile) | `register_pkcs8.go` |
+| PKCS#8 | `pkg/keyprovider/pkcs8` | none | `register_pkcs8.go` |
 | quantum (ML-DSA / ML-KEM) | `pkg/keyprovider/quantum` | none | `register_quantum.go` |
 | TPM 2.0 | `pkg/backend/tpm2`, `pkg/tpm2` | none | `register_tpm2.go` |
 | PKCS#11 | `pkg/backend/pkcs11`, `pkg/pkcs11` | `pkcs11` | `register_pkcs11.go` |
@@ -83,17 +84,18 @@ Rejected alternatives:
 | Azure Key Vault | `pkg/backend/azurekv` | `azurekv` | `register_azurekv.go` |
 | HashiCorp Vault | `pkg/backend/vault` | `vault` | `register_vault.go` |
 | FROST threshold | `pkg/keyprovider/frost` | `frost` | `register_frost.go` |
-| phone (xkey-android as HSM) | `pkg/backend/phone` | — | `pkg/server/backend_phone.go` |
+| phone (xkey-android as HSM) | `pkg/backend/phone` | none | `pkg/server/backend_phone.go` |
 
-Backend construction at server start is `server.go`'s `initializeBackends`,
-which calls one `initXBackend` per backend in `pkg/server/backend_<backend>.go`
-and registers the result under a fixed name; each tagged backend has a
-`_stub.go` sibling so a build without the tag still compiles and reports the
-backend as unavailable rather than failing to link. There is no other
-registration path: a name-driven factory (`Initialize` over a list of
-`BackendConfig`) once sat beside this one, uncalled, modelling backends with
-operator-supplied names and a randomized default; it was removed because
-readers reasoned from it.
+Backend construction at server start is `server.go`'s `initializeBackends`. It
+builds `software` and `pkcs8` itself, calls one `initXBackend` per other backend
+in `pkg/server/backend_<backend>.go`, and registers each result under a fixed
+name. The phone backend is registered later, when a phone connects. Each tagged
+backend has a `_stub.go` sibling so a build without the tag still compiles and
+reports the backend as unavailable rather than failing to link. `xkmsd` does not
+build the `symmetric` and `quantum` backends; an application that embeds the SDK
+gets them through `xkms.AutoInitialize`, which uses the `register_*.go`
+factories and any backend added with `xkms.RegisterExternalBackend`
+(see [`engineering.md`](engineering.md#registering-a-backend-from-another-module)).
 
 This feature is the implementation half of capability row **"Hardware / cloud
 KMS" (tier 1)**; the operation surface over it is
@@ -106,8 +108,7 @@ tier-2 rows documented in
 ## Model: backend name vs. store type
 
 A key's attributes (`types.KeyAttributes`) carry two separate facts about
-where it lives, and the two used to be conflated into one field
-(go-xkms#312):
+where it lives:
 
 - **`Backend`** is the exact string a backend was registered under —
   `service.backends[name]`'s key — e.g. `token-a` for a second PKCS#11 token
@@ -130,8 +131,7 @@ directly. `StoreType` is also a segment of `types.KeyAttributes.ID()`
 word in the storage identifier for such a backend's keys.
 
 `BackendFor` and `getBackendForKID` resolve `attrs.Backend` only — there is
-no `StoreType` fallback (removed 2026-09-22, pre-release alpha, no migration
-kept). Every producer of `KeyAttributes` that has a name to give it sets
+no `StoreType` fallback. Every producer of `KeyAttributes` that has a name to give it sets
 `Backend` directly: `ParseKeyIDToAttributes` sets it from a Key ID string's
 backend segment, and the Simplified API's `ListKeys` stamps it from the
 registry name it listed under (`stampBackendName`), since a backend's own
@@ -166,7 +166,8 @@ the material is held under the barrier and decrypted only for the operation.
   credentials from the server's environment; PKCS#11 and TPM2 take PINs through
   the PIN backends. Infrastructure deployment configs are never copied here.
 - **`SecurityLevel` is advisory ordering, not enforcement** — 0 software,
-  1 cloud, 2 PKCS#11, 3 TPM2. Use it to sort a picker, never to authorize.
+  1 cloud and
+  Vault, 2 PKCS#11 and phone, 3 TPM2. Use it to sort a picker, never to authorize.
 - **Import ≠ export.** Azure Key Vault supports `Import` and deliberately not
   `Export`. Treat the pair as independent.
 

@@ -1,13 +1,19 @@
 # Client Configuration
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed notes on where the ACME client GUI's configuration comes from.
 
 The GUI has no Configuration view, and the client router has no `/config` or
 `/renewal/*` endpoint. Configuration lives in the client's YAML config file,
 which `Config` in `pkg/acme/client/service/config.go:30` loads. The GUI
-changes it only by adding and removing accounts (`POST`/`DELETE
-/api/v1/accounts`).
+can add and remove accounts (`POST`/`DELETE /api/v1/accounts`), but only in
+the running process: nothing is written back to the file, and a restart loads
+the file's accounts again. To keep an account, add it to the file.
+
+The client looks for `~/.trusted-acme-client.yaml`,
+`~/.config/trusted-acme-client/config.yaml` and
+`/etc/trusted-acme/client-config.yaml`. `ACME_CLIENT_*` environment variables
+override keys.
 
 ## Top-level keys (`Config`)
 
@@ -17,10 +23,10 @@ changes it only by adding and removing accounts (`POST`/`DELETE
 | `storage` | Where accounts and certificates are stored |
 | `xkms` | Key backend |
 | `logging` | Logging |
-| `challenge` | Solver settings: `http01`, `dns01` (`config.go:257`) |
+| `challenge` | Solver settings: `http01`, `dns01` (`config.go:277`) |
 | `accounts` | Named ACME accounts |
 | `certificates` | Named certificate specs |
-| `devices` | Named TPM devices for enroll/attest |
+| `devices` | Named TPM devices for enroll/attest (`DeviceSpec`, `config.go:139`) |
 
 ## Certificate spec (`CertificateSpec`, `config.go:84`)
 
@@ -36,3 +42,4 @@ changes it only by adding and removing accounts (`POST`/`DELETE
 | `cross_signer` | Optional cross-signing |
 
 Renewal is per certificate. There is no global renewal service setting.
+`trusted-acme-client service start` runs the automatic renewal.
