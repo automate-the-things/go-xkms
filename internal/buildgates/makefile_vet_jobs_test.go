@@ -26,6 +26,18 @@ func (p vetJobsPass) String() string {
 // it; the root module's backend and raft passes must set 1 themselves.
 const vetJobsCgo = "0"
 
+// trackPassSources opens the files make reads for these tests. go test keys its
+// result cache on the files a test itself opens, not on those of a child
+// process: without this a changed recipe could be answered with a cached pass.
+func trackPassSources(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"Makefile", "scripts/run-passes.sh"} {
+		if _, err := os.ReadFile(filepath.Join(repoRoot, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // expectedVetPasses reads the pass list of LINT_PART=part from the Makefile's
 // own variables: every LINT_MODULES module under LINT_TAGS_root, then the root
 // module under LINT_TAGS_root_backends and LINT_TAGS_root_raft, each with
@@ -75,6 +87,7 @@ func expectedVetPasses(t *testing.T, part string) []vetJobsPass {
 // call (the Makefile's go env and go list probes) goes to the real go.
 func fakeGoVet(t *testing.T) (env []string, logPath string) {
 	t.Helper()
+	trackPassSources(t)
 	realGo, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatal(err)
@@ -223,6 +236,7 @@ func TestVetJobsFailingPassFailsTarget(t *testing.T) {
 // without that a cap above want could go unseen.
 func passBarrier(t *testing.T, want int) (env []string, highest func() int) {
 	t.Helper()
+	trackPassSources(t)
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "in"), 0o755); err != nil {
 		t.Fatal(err)
