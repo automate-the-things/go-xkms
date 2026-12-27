@@ -98,6 +98,11 @@ xkmsctl cert get-chain web-tls > web-chain.pem
 xkmsctl tls get web-tls -o json
 ```
 
+`cert save-chain` reads its files in the order given, leaf first. A file may
+hold one certificate or a bundle of several: each is stored, and the command
+prints how many. It refuses a file that holds a private key, a damaged block
+or text after the last certificate, names it, and stores nothing.
+
 `tls get` returns the certificate and its chain only. The private key never
 leaves the backend that holds it — a server process signs and decrypts
 through that backend (or its own local key store), it never receives the key
