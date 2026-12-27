@@ -18,11 +18,11 @@ make compose-build
 ```
 
 This builds:
-- SWTPM TPM 2.0 simulator (~50MB)
-- SoftHSM PKCS#11 library (~30MB)
-- Integration test container (~200MB)
+- SWTPM TPM 2.0 simulator
+- SoftHSM PKCS#11 library
+- Test container (Go toolchain and source)
 
-**Build time**: 5-10 minutes (first time)
+The first build compiles SWTPM and SoftHSM from source.
 
 ### 2. Start Services
 
@@ -30,10 +30,13 @@ This builds:
 make compose-up
 ```
 
-This starts:
-- SWTPM on ports 2321 (commands) and 2322 (control)
+This starts every service of `docker-compose.yml`:
+- SWTPM on container ports 2321 (commands) and 2322 (control); Docker picks the host ports
 - SoftHSM with persistent token storage
+- The `integration-test`, `unit-test` and `dev` containers; the first two run their tests at once
 - Network bridge for inter-container communication
+
+To start only the two simulators: `docker compose -p go-xkms-local-root up -d swtpm softhsm`
 
 ### 3. Run Tests
 
@@ -43,9 +46,6 @@ make test
 
 # Integration tests (requires SWTPM and SoftHSM)
 make compose-integration
-
-# Full integration tests with test-specific config
-make compose-test-integration
 ```
 
 ### 4. Development Shell
@@ -58,13 +58,13 @@ Inside the container:
 
 ```bash
 # Test TPM connection
-nc -zv swtpm 2321
+timeout 3 bash -c '</dev/tcp/swtpm/2321' && echo ok
 
 # List SoftHSM library
-ls -la /usr/local/lib/softhsm/
+ls -la /usr/lib/softhsm/
 
 # Run specific test
-go test -v -run TestTPMKeyCreation ./test/integration/...
+go test -v -tags=integration -run TestGenerateKey_CommonRSA ./test/integration/pkcs8/...
 
 # Exit
 exit
@@ -76,7 +76,13 @@ exit
 make compose-down
 ```
 
+This also removes the volumes.
+
 ## Common Tasks
+
+The make targets use the project name `go-xkms-local-root`. Plain
+`docker compose` takes the project name from the folder, so the commands below
+name the project to reach the stack that make started.
 
 ### View Service Logs
 
@@ -97,13 +103,8 @@ make compose-logs-softhsm
 make compose-ps
 ```
 
-Expected output:
-
-```
-NAME                    IMAGE                         STATUS          PORTS
-go-xkms-swtpm       go-xkms-swtpm:latest     Up (healthy)    0.0.0.0:2321-2322->2321-2322/tcp
-go-xkms-softhsm     go-xkms-softhsm:latest   Up (healthy)
-```
+The `swtpm` and `softhsm` services must show `(healthy)`. The `PORTS` column
+shows the host ports Docker picked for 2321 and 2322.
 
 ### Rebuild Specific Service
 
@@ -121,57 +122,46 @@ make compose-build-softhsm
 # Stop services and remove volumes
 make compose-down
 
-# Remove all Docker resources (images, containers, volumes)
+# The same, and also remove containers of services that are no longer in the file
 make compose-clean
 ```
 
 ## Troubleshooting
 
-### Port Already in Use
+### Finding the Host Port
 
-If port 2321 or 2322 is already in use:
+Docker picks a free host port for 2321 and 2322, so nothing listens on
+`localhost:2321`. Ask for the port:
 
 ```bash
-# Find process using port
-sudo lsof -i :2321
-
-# Stop existing service
-sudo systemctl stop swtpm  # or kill process
-```
-
-Or modify `docker-compose.yml` to use different ports:
-
-```yaml
-ports:
-  - "12321:2321"  # Use port 12321 instead
-  - "12322:2322"
+docker compose -p go-xkms-local-root port swtpm 2321
 ```
 
 ### SWTPM Not Responding
 
 ```bash
 # Check SWTPM health
-docker inspect go-xkms-swtpm --format='{{.State.Health.Status}}'
+docker inspect "$(docker compose -p go-xkms-local-root ps -q swtpm)" --format='{{.State.Health.Status}}'
 
 # Restart SWTPM
-docker compose restart swtpm
+docker compose -p go-xkms-local-root restart swtpm
 
 # View detailed logs
-docker compose logs --tail=100 swtpm
+docker compose -p go-xkms-local-root logs --tail=100 swtpm
 ```
 
 ### SoftHSM Library Not Found
 
 ```bash
 # Verify library exists
-docker compose exec softhsm ls -la /usr/local/lib/softhsm/
+docker compose -p go-xkms-local-root exec softhsm ls -la /usr/local/lib/softhsm/
 
 # Check configuration
-docker compose exec softhsm cat /home/softhsm/softhsm2.conf
+docker compose -p go-xkms-local-root exec softhsm cat /home/softhsm/softhsm2.conf
 
 # Rebuild SoftHSM
 make compose-build-softhsm
-docker compose up -d softhsm
+docker compose -p go-xkms-local-root up -d softhsm
 ```
 
 ### Integration Tests Failing
@@ -195,11 +185,11 @@ make compose-integration
 If everything is broken, start fresh:
 
 ```bash
-# Nuclear option: remove everything
+# Remove containers, networks and volumes (images stay)
 make compose-clean
 
 # Rebuild from scratch
-make compose-build
+docker compose -p go-xkms-local-root build --no-cache
 
 # Start services
 make compose-up
@@ -224,20 +214,16 @@ make compose-build
 ### Reduce Build Time
 
 - Images use multi-stage builds (already optimized)
-- Go modules are cached in named volumes
 - Only rebuild when Dockerfiles change
 
 ### Speed Up Tests
 
 ```bash
 # Run specific test package
-docker compose run --rm integration-test go test -v ./test/integration/tpm/...
+docker compose run --rm integration-test go test -v -tags=integration ./test/integration/pkcs8/...
 
 # Run single test
-docker compose run --rm integration-test go test -v -run TestTPMKeyCreation ./test/integration/...
-
-# Skip slow tests
-docker compose run --rm integration-test go test -v -short ./test/integration/...
+docker compose run --rm integration-test go test -v -tags=integration -run TestGenerateKey_CommonRSA ./test/integration/pkcs8/...
 ```
 
 ## Next Steps
@@ -254,21 +240,20 @@ docker compose run --rm integration-test go test -v -short ./test/integration/..
 make help
 
 # View service resource usage
-docker stats go-xkms-swtpm go-xkms-softhsm
+docker stats $(docker compose -p go-xkms-local-root ps -q swtpm softhsm)
 
 # Execute command in running service
-docker compose exec swtpm nc -zv localhost 2321
-docker compose exec softhsm softhsm2-util --show-slots
+docker compose -p go-xkms-local-root exec swtpm nc -zv localhost 2321
+docker compose -p go-xkms-local-root exec softhsm softhsm2-util --show-slots
 
 # Copy files from service
-docker compose cp softhsm:/tokens ./tokens-backup
+docker compose -p go-xkms-local-root cp softhsm:/tokens ./tokens-backup
 
 # View network details
-docker network inspect go-xkms_xkms-test
+docker network inspect go-xkms-local-root_xkms-test
 
-# Release this project's Docker resources (containers, networks, volumes,
-# and the images compose built for it)
-docker compose down -v --remove-orphans --rmi local
+# Release this project's Docker resources (containers, networks, volumes)
+make compose-clean
 make clean-test-containers
 ```
 
