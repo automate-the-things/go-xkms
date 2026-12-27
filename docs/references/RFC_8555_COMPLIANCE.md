@@ -1,6 +1,6 @@
 # RFC 8555 compliance map
 
-> **Status: REFERENCE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: REFERENCE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Where each RFC 8555 section ([rfc-8555.txt](rfc-8555.txt)) is implemented and
 which conformance test exercises it. This is a map, not a certificate: it
@@ -10,9 +10,9 @@ every commit. The wire contract itself is
 
 | Section | Topic | Implementation | Conformance test |
 |---|---|---|---|
-| 6.2 | Request authentication (JWS, `jwk` xor `kid`) | `parseSignedRequest` and `parseJWS` (`pkg/acme/server/handlers/service.go:1133`, `:1257`); both `kid` and `jwk` rejected (`ErrKIDAndJWKNotAllowed`, `service.go:60`) | `test/integration/rfc8555/rfc8555_6_2_test.go` |
-| 6.4 | Request URL integrity | `requestURL` (`service.go:1120`); mismatch rejected with `ErrJWSURLMismatch` (`service.go:87`) | `rfc8555_6_4_test.go` |
-| 6.5 | Replay protection (nonces) | `mintNonce` / `redeemNonce` (`service.go:901`, `:909`); `pkg/acme/server/handlers/new_nonce.go` | `rfc8555_6_5_test.go`, `rfc8555_7_2_test.go` |
+| 6.2 | Request authentication (JWS, `jwk` xor `kid`) | `parseSignedRequest` and `parseJWS` (`pkg/acme/server/handlers/service.go:1349`, `:1506`); both `kid` and `jwk` rejected (`ErrKIDAndJWKNotAllowed`, `service.go:66`) | `test/integration/rfc8555/rfc8555_6_2_test.go` |
+| 6.4 | Request URL integrity | `requestURL` (`service.go:1336`); mismatch rejected with a `malformed` problem (`service.go:1451`, `:1541`) | `rfc8555_6_4_test.go` |
+| 6.5 | Replay protection (nonces) | `mintNonce` / `redeemNonce` (`service.go:1113`, `:1121`); `pkg/acme/server/handlers/new_nonce.go` | `rfc8555_6_5_test.go`, `rfc8555_7_2_test.go` |
 | 6.7 | Errors (problem documents) | error-type → ACME problem-type table `acmeTypeMap` (`pkg/acme/errors/acme.go:48`) | `rfc8555_6_7_test.go` |
 | 7.1 | Directory and resources | `pkg/acme/server/handlers/directory.go` | `rfc8555_7_1_test.go` |
 | 7.3 | Accounts (create, `onlyReturnExisting`, update, deactivate, EAB) | `new_account.go`, `account.go`, `external_account_binding.go` | `rfc8555_7_3_test.go` |
@@ -23,9 +23,9 @@ every commit. The wire contract itself is
 | 8.1 | Key authorizations | `KeyAuthorization`, `JWKThumbprint` (`service.go`) | `rfc8555_8_1_test.go` |
 
 Handler files are in `pkg/acme/server/handlers/`; conformance tests are in
-`test/integration/rfc8555/` and run under `make integration-test`.
+`test/integration/rfc8555/` and run under `make integration-test-rfc8555`.
 
-Several `rfc8555_*` tests exercise entities and helpers (`pkg/acme/entities`,
+The `rfc8555_*` tests exercise entities and helpers (`pkg/acme/entities`,
 the handler helpers) rather than a running server. Full request/response
 flows are covered by the handler unit tests beside each file above.
 
