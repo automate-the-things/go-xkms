@@ -1,6 +1,6 @@
 # ACME Issuance — API
 
-> **Status: NORMATIVE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ACME is different from every other feature in this repo: **its wire format is
 defined by RFC 8555, not by us.** The six-transport rule applies to go-xkms's
@@ -35,7 +35,8 @@ clients only ever hard-code the directory URL.
 | Health | `GET /acme/health` | public |
 
 `GET /acme/health` (non-RFC 8555) reports datastore readiness, circuit
-breaker and graceful-degradation status.
+breaker and graceful-degradation status. The standalone `TrustedCA` serves
+the same document at `GET /health`, outside the ACME path.
 
 - `checks` — the readiness checks run through the go-qrdb SDK health
   checker. xkmsd registers one, named `datastore`, for the datastore ACME
@@ -56,7 +57,8 @@ The response then has two breaker sections:
   group has tracked, unlike `breakers`.
 
 `healthy` (and the 200/503 status) reflects only `checks` and `breakers`: an
-unhealthy datastore check or an open named breaker answers 503. An open
+unhealthy datastore check or a named breaker that is open or half-open
+answers 503. An open
 per-target breaker in `target_groups` means one validation target is
 failing, which is expected, isolated behavior, not evidence the server
 itself is unhealthy. `degradation` additionally reports whether `GET
@@ -71,8 +73,8 @@ The directory document is built in
 serves ACME on its own HTTPS listener (`acme.https_addr`), not under the REST
 API's `/api/v1`, so the directory URL is `<acme.external_url>/acme/directory`.
 A base that already ends in the ACME path yields doubled prefixes such as
-`https://host/acme/acme/new-account`; the code comments this at
-`pkg/acme/server/handlers/service.go:1335`. The standalone `TrustedCA` takes
+`https://host/acme/acme/new-account`, because every directory URL is the base
+plus `/acme/...` (`pkg/acme/server/handlers/directory.go:41-48`). The standalone `TrustedCA` takes
 `baseRESTURI` from `acme.external_url`, and derives it from the listen address
 when that is empty (`acmeclient.AdvertisedURL`): a wildcard bind advertises
 `https://localhost:<port>`, a named bind advertises its name.
@@ -144,7 +146,11 @@ JWS POSTs to the challenge URL:
 
 | Condition | Result |
 |---|---|
-| any other answer: an empty payload, a wrong secret, a `challengeId` never begun or already answered, begin and complete fields mixed | the challenge does not validate |
+| an empty payload (POST-as-GET) | a read: `200` with the challenge object, unchanged |
+| begin and complete fields mixed, or a payload or activation key that does not decode | `malformed` (400); the challenge stays `pending` |
+| a `challengeId` other than the one the begin step returned on this challenge | `malformed` (400); the challenge stays `pending` |
+| a second begin step before the first activation expires | `malformed` (400); the first activation can still complete |
+| a wrong secret, a missing `challengeId` or `secret`, or an activation that has expired | the challenge does not validate |
 | too many pending activations for the tenant | `rateLimited` at the begin step |
 | the token is for another EK or another tenant, or was already spent | the CA refuses issuance at finalize |
 
@@ -170,6 +176,8 @@ cannot report it.
 | Condition | Problem |
 |---|---|
 | no manufacturer code in the CSR, or one not in the `id:XXXXXXXX` form | `badCSR` (400) |
+| no TPM model and firmware version in the CSR (tcg-at-tpmModel and tcg-at-tpmVersion in a subjectAltName directoryName) | `badCSR` (400) |
+| no TPM specification in the CSR (tcg-at-tpmSpecification extension) | `badCSR` (400) |
 | the account's external account binding names a different `deviceInfo.tpmManufacturer` | `unauthorized` (401) |
 | the account names a binding that does not exist or belongs to another account | `unauthorized` (401) |
 
@@ -284,8 +292,9 @@ this identifier.
 |---|---|
 | the CSR has no `permanentIdentifier` otherName | `badCSR` (400) |
 | the CSR carries more than one `permanentIdentifier` otherName, or an otherName of any other type | `badCSR` (400) |
-| the otherName's value does not equal an identifier the order authorizes | `badCSR` (400) |
-| the CSR carries a DNS or IP SAN, or an email/URI SAN | `badCSR` (400) / `malformed` (400) unless that exact name is one of the order's authorized `dns`/`ip` identifiers |
+| the otherName's value does not equal an identifier the order authorizes | `rejectedIdentifier` (403) |
+| the CSR's DNS and IP SANs are not exactly the order's authorized `dns`/`ip` identifiers | `rejectedIdentifier` (403) |
+| the CSR carries an email or URI SAN | `malformed` (400) |
 | (device-attest-01 only) no validated `device-attest-01` challenge left an attestation record to bind against | `badCSR` (400) |
 | (device-attest-01 only) the CSR's key is not the attested key | `badCSR` (400) |
 | (device-attest-01 `dice` only) the CSR is not the device's possession request: not the template, a signature that does not verify, another key, another order's nonce, or identifiers other than exactly the order's | `badCSR` (400) |
@@ -695,7 +704,9 @@ Errors are RFC 7807 problem documents with `urn:ietf:params:acme:error:*` types
 | object returned | 200 |
 | object created (account, order) | 201 |
 | nonce issued (`HEAD /acme/new-nonce`) | 200 with `Replay-Nonce` |
-| order still processing | 200 with `Retry-After` |
+| nonce issued (`GET /acme/new-nonce`) | 204 with `Replay-Nonce` |
+| order still processing | 200, without `Retry-After`; the client chooses its poll interval |
+| renewal information | 200 with `Retry-After` |
 | problem document | 4xx/5xx per the error table |
 | rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:367`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
 | request body larger than 256 KiB (`server.MaxRequestBodySize`, `pkg/acme/server/request_body.go:38`) | 413, `malformed` problem |
@@ -703,8 +714,13 @@ Errors are RFC 7807 problem documents with `urn:ietf:params:acme:error:*` types
 | new-order `replaces` (RFC 9773) malformed, not this account's certificate, or sharing no identifier with it | 400, `malformed` problem |
 | new-order or finalize whose `replaces` certificate another order already replaces | 409, `alreadyReplaced` problem |
 
-Every response carries a fresh `Replay-Nonce` header — a client that does not
-read it will fail its next POST with `badNonce`.
+These successful answers carry a fresh `Replay-Nonce` header: new-nonce,
+account, orders list, order (read and finalize), authorization and challenge.
+The device-configuration route sends one on problem documents too. The other
+problem documents, and the new-order (201), certificate, key-change and
+revoke-cert answers, carry none. A client that holds no unused nonce fetches
+one from `/acme/new-nonce` before its next POST; a used or unknown nonce is
+answered `badNonce`.
 
 ## Pagination
 
@@ -718,6 +734,9 @@ RFC 8555 has no protocol version negotiation; the directory *is* the version
 contract. Adding a challenge type is additive and safe — clients select only
 what they understand. Removing one is breaking.
 
-The go-xkms extensions (`enroll-01`, `endorse-01`) are advertised in the
-directory's metadata alongside the standard types and are ignored by
-standard clients.
+The directory does not list challenge types. A client sees the go-xkms
+extensions (`enroll-01`, `endorse-01`) only among the `challenges` of an
+authorization, and a standard client ignores them. The directory's `meta`
+carries the terms of service, website, CAA identities, whether an external
+account binding is required, and the certificate `profiles` an order may name
+(`pkg/acme/server/handlers/directory.go:49-55`).
