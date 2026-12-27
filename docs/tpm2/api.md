@@ -1,6 +1,6 @@
 # TPM 2.0 — API
 
-> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
@@ -21,8 +21,8 @@ use it. Each row below links to the feature that owns it.
 | Barrier under the `tpm2` strategy | [`../sealing-and-barrier/api.md`](../sealing-and-barrier/api.md) |
 | PIN operations on the TPM2 backend | [`../pin-management/api.md`](../pin-management/api.md) |
 | PIV certificates in TPM NV | [`../piv-smartcard/api.md`](../piv-smartcard/api.md) |
-| EK / AK certificate issuance, TCG CSR, device enrollment | [`../certificate-authority/api.md`](../certificate-authority/api.md) |
-| `enroll-01` attested ACME enrollment | [`../acme-issuance/api.md`](../acme-issuance/api.md) |
+| TCG device enrollment (IAK, IDevID), LAK certificates | [`../certificate-authority/api.md`](../certificate-authority/api.md) |
+| `enroll-01` attested ACME enrollment, `endorse-01` EK certificates | [`../acme-issuance/api.md`](../acme-issuance/api.md) |
 | Backend capabilities (`HardwareBacked`, `Attestation`, `SecurityLevel: 3`) | [`../crypto-backends/api.md`](../crypto-backends/api.md) |
 
 ## Device identity key authorization
@@ -169,13 +169,17 @@ Where TPM conditions surface on a transport, through the owning feature:
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| TPM absent or unreachable | 503 | `Unavailable` |
+| `backends.tpm2` not enabled and a key operation names `tpm2` | 404 | `NotFound` |
 | TPM in dictionary-attack lockout | 423 | `FailedPrecondition` |
 | PCR mismatch on unseal | 409 | `FailedPrecondition` |
 | NV space exhausted | 507 | `ResourceExhausted` |
-| EK chain fails verification | 400 | `InvalidArgument` |
-| quote invalid or stale nonce | 400 | `InvalidArgument` |
-| platform not provisioned | 409 | `FailedPrecondition` |
+| wrong activated secret in `/ca/tcg/enroll/complete` | 403 | `PermissionDenied` |
+| unknown, used or expired TCG enrollment | 404 | `NotFound` |
+| EK chain fails verification in `/ca/tcg/enroll` | 500 | `Internal` |
+
+A TPM fault with no row here is a 500 or `Internal`. When `backends.tpm2` is
+enabled and its TPM cannot be opened, `xkmsd` does not start. No route verifies
+a quote: the caller does that with `pkg/attestation`.
 
 A PCR mismatch is **not** a server fault. It means the machine is not in the
 state the data was sealed against, which is precisely what sealing was for.
