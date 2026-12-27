@@ -114,22 +114,32 @@ type VerifierConfig[P ~string] struct {
 	Registry         RegistryClient
 	Roots            RootStore[P]
 	Purpose          P              // selects the image-signer roots
+	Revocations      RevocationSource // required; *ca.CA implements it
 	PredicateType    string         // any type when empty
 	TimestampRoots   *x509.CertPool // verifies timestamps when set
 	RequireTimestamp bool           // needs TimestampRoots
+}
+
+type RevocationSource interface {
+	RevokedAt(ctx context.Context, certificate *x509.Certificate) (time.Time, bool, error)
 }
 
 func NewVerifier[P ~string](cfg *VerifierConfig[P]) (*Verifier, error)
 func (v *Verifier) VerifyImage(ctx context.Context, ref string) (*VerificationResult, error)
 ```
 
-`RootStore` is at `:31`, `VerifierConfig` at `:36`, `NewVerifier` at `:110` and
-`VerifyImage` at `:160`. `RootStore` is generic over the purpose type, so a
-trust-roots store whose purpose is a named string type fits without an
-adapter. In the SDK, `NewImageVerifier` is a generic function
-(`sdk/go/image.go:172`) because a generic function cannot be assigned to a
-`var`. `VerificationResult` (`:95`) carries the digest, the statement, the
+`RootStore` is at `:30`, `RevocationSource` at `:40`, `VerifierConfig` at `:45`,
+`NewVerifier` at `:128` and `VerifyImage` at `:183`. `RootStore` is generic
+over the purpose type, so a trust-roots store whose purpose is a named string
+type fits without an adapter. In the SDK, `NewImageVerifier` is a generic function
+(`sdk/go/image.go:182`) because a generic function cannot be assigned to a
+`var`. `VerificationResult` (`:113`) carries the digest, the statement, the
 signing certificate and the verified timestamp, if any.
+
+`(*ca.CA).RevokedAt` (`pkg/ca/ca_extensions.go`) answers for the certificates
+that CA issued, from the store its cluster shares. It looks a certificate up by
+serial and reports one of another CA as not revoked, so the roots of a verifier
+that uses it are that CA's.
 
 ### Registry — `pkg/image/registry.go`
 
@@ -213,16 +223,27 @@ through `types.SimpleVerifier`. The SDK name is `xkms.VerifySignature`
   tag entry, though both referrers remain.
 - **Verification fails closed.** Every attestation is checked in full; the
   first that passes is returned. When none passes, `ErrNoValidAttestation`
-  joins every failure (`pkg/image/verifier.go:160`). A layer whose timestamp
+  joins every failure (`pkg/image/verifier.go:183`). A layer whose timestamp
   annotation does not decode fails alone: `Attestations` returns it with
   `Attestation.Invalid` naming the layer, and the verifier refuses it and
   goes on to the next (`attestationFromLayer`, `pkg/image/oci.go`). The check order is the
   certificate, the envelope signature, the statement subject, the predicate
-  type, the timestamp, and then the chain at `genTime`, or at the current
-  time when no timestamp verifies (`pkg/image/verifier.go:217`).
+  type, the timestamp, the chain at `genTime`, or at the current time when no
+  timestamp verifies, and then the revocation of the signing certificate
+  (`pkg/image/verifier.go:240`).
+- **A revoked signer signs nothing after its revocation.** `NewVerifier`
+  refuses a configuration with no `Revocations`. An attestation whose signing
+  certificate is revoked is refused with `*SignerRevokedError` unless its
+  verified timestamp is from before the revocation. Without a verified
+  timestamp nothing proves when it was signed, so it is refused. A `genTime`
+  usually has whole seconds, so a timestamp from the second of the revocation
+  is refused too. A source that cannot be read refuses the attestation; it is
+  never taken as "not revoked" (`checkRevocation`,
+  `pkg/image/verifier.go:305`). Only the signing certificate is looked up, not
+  the intermediates above it.
 - **The chain annotation grants no trust.** It only supplies intermediates.
   Roots come from `RootStore` alone, fetched on each `VerifyImage`
-  (`pkg/image/verifier.go:140`).
+  (`pkg/image/verifier.go:162`).
 - **Credentials stay with the registry host.** A blob upload redirected to
   another host is sent without credentials, and a non-HTTPS upload location
   is refused (`pkg/image/registry.go:480`, `:526`). Every registry and
@@ -253,34 +274,37 @@ through `types.SimpleVerifier`. The SDK name is `xkms.VerifySignature`
 
 All errors are sentinels in `pkg/image/errors.go` and `pkg/signing/errors.go`,
 wrapped in `errs.Detail` or `errs.Joined` so that `errors.Is` matches the
-sentinel. The SDK re-exports each one under the `ErrImage` or `ErrSigning`
+sentinel. `*SignerRevokedError` is a type instead, because it carries a time;
+it unwraps to `ErrSignerRevoked`. The SDK re-exports each one under the `ErrImage` or `ErrSigning`
 prefix.
 
 | Error | Returned when |
 |---|---|
-| `ErrInvalidReference` (`:21`), `ErrInvalidDigest` (`:25`) | The reference does not parse, or the digest is malformed or not SHA-256 where a tag is derived |
-| `ErrKeyMismatch` (`:70`), `ErrNotCodeSigning` (`:74`), `ErrCertificateNotValid` (`:78`) | The signing certificate fails the code-signing check: `NewSigner` and the verifier both require the codeSigning EKU and digitalSignature usage |
+| `ErrInvalidReference` (`:23`), `ErrInvalidDigest` (`:27`) | The reference does not parse, or the digest is malformed or not SHA-256 where a tag is derived |
+| `ErrKeyMismatch` (`:72`), `ErrNotCodeSigning` (`:76`), `ErrCertificateNotValid` (`:80`) | The signing certificate fails the code-signing check: `NewSigner` and the verifier both require the codeSigning EKU and digitalSignature usage |
 | `ErrSoftwareKey` | `NewSigner`, `NewRepositorySigner` or `RequestCodeSigningCertificate` is given a signer that is not a `KMSSigner` naming a TPM, PKCS#11 or cloud KMS store: an in-memory private key, a wrapper naming no store, or a key of the software backend |
 | `ErrLogRequired` | `NewSigner`, `NewRepositorySigner`, `NewImageSigner` or `NewRepositoryImageSigner` is given a configuration with no `Log` |
 | `*tlog.AppendError` | `SignerConfig.Log` refused the `image-signed` entry; the cause is wrapped and nothing was pushed |
 | `ErrTransparencyLogFailed` | `SignerConfig.TransparencyLog.Append` returned an error; the cause is joined and nothing was pushed |
 | `ca.ErrTenantRequired` | `RequestCodeSigningCertificate` is given a blank tenant |
-| `ErrUnsupportedKey` (`:81`) | The key is not RSA, ECDSA or Ed25519 |
-| `ErrRegistryUnavailable` (`:109`) | Retries ran out on 5xx or transport errors |
+| `ErrUnsupportedKey` (`:83`) | The key is not RSA, ECDSA or Ed25519 |
+| `ErrRegistryUnavailable` (`:111`) | Retries ran out on 5xx or transport errors |
 | `ErrRedirectRefused` | A registry or realm redirect leads to a destination other than HTTPS, or past 10 redirects |
 | `ErrRegistryAuth` | A Bearer challenge is malformed or has no HTTPS realm, or the realm issues no token |
-| `ErrRegistryCredentials` (`:117`) | `Auth.Password` cannot be opened, for example after it was destroyed |
-| `ErrNoTrustedRoots` (`:166`) | The root store fails or holds nothing for the purpose |
-| `ErrNoAttestation` (`:170`) | Neither the referrers nor the `.att` tag hold an attestation |
-| `ErrNoValidAttestation` (`:173`) | Attestations exist but none verified; the cause joins each failure |
-| `ErrInvalidAttestation` (`:177`) | The attestation has no certificate or more than one, an undecodable chain, or an undecodable timestamp annotation |
-| `ErrSignatureInvalid` (`:197`) | No envelope signature verifies under the certificate key |
-| `ErrSubjectMismatch` (`:189`), `ErrPredicateTypeMismatch` (`:193`) | The statement names another digest, or has the wrong predicate type |
-| `ErrUntrustedSigner` (`:201`) | The certificate does not chain to a trusted root for codeSigning at the verification time |
-| `ErrTimestampRequired` (`:250`) | `RequireTimestamp` is set and the attestation has no timestamp |
-| `ErrTimestampMismatch` (`:229`), `ErrTimestampUntrusted` (`:237`) | The token does not cover the envelope or echo the nonce, or does not chain to `TimestampRoots` |
+| `ErrRegistryCredentials` (`:119`) | `Auth.Password` cannot be opened, for example after it was destroyed |
+| `ErrNoTrustedRoots` (`:168`) | The root store fails or holds nothing for the purpose |
+| `ErrNoAttestation` (`:172`) | Neither the referrers nor the `.att` tag hold an attestation |
+| `ErrNoValidAttestation` (`:175`) | Attestations exist but none verified; the cause joins each failure |
+| `ErrInvalidAttestation` (`:179`) | The attestation has no certificate or more than one, an undecodable chain, or an undecodable timestamp annotation |
+| `ErrSignatureInvalid` (`:199`) | No envelope signature verifies under the certificate key |
+| `ErrSubjectMismatch` (`:191`), `ErrPredicateTypeMismatch` (`:195`) | The statement names another digest, or has the wrong predicate type |
+| `ErrUntrustedSigner` (`:203`) | The certificate does not chain to a trusted root for codeSigning at the verification time |
+| `ErrRevocationsRequired` (`:212`) | `NewVerifier` is given a configuration with no `Revocations` |
+| `ErrSignerRevoked` (`:217`) | The signing certificate is revoked and no verified timestamp is from before the revocation; the error is a `*SignerRevokedError` with the revocation time in `RevokedAt` |
+| `ErrTimestampRequired` (`:283`) | `RequireTimestamp` is set and the attestation has no timestamp |
+| `ErrTimestampMismatch` (`:262`), `ErrTimestampUntrusted` (`:270`) | The token does not cover the envelope or echo the nonce, or does not chain to `TimestampRoots` |
 | `ErrTimestampExtKeyUsage` | The TSA certificate's extended key usage is not exactly id-kp-timeStamping, marked critical (RFC 3161 section 2.3) |
-| `ErrTimestampRootsRequired` (`:246`) | `RequireTimestamp` is set without `TimestampRoots`, or `VerifyTimestamp` gets no roots |
+| `ErrTimestampRootsRequired` (`:279`) | `RequireTimestamp` is set without `TimestampRoots`, or `VerifyTimestamp` gets no roots |
 | `signing.ErrPublicKeyRequired` (`pkg/signing/errors.go:35`) | The public key is nil |
 | `signing.ErrUnsupportedKeyType` (`:42`) | The key is not RSA |
 | `signing.ErrInvalidHashFunction` (`:29`) | The hash is not SHA-256, SHA-384 or SHA-512 |

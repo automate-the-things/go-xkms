@@ -107,7 +107,7 @@ one purpose. A reader that anchors a chain refuses `synced` itself
 | Attestation verifier, purpose pools | `pkg/attestation/purpose.go:84`, `:336` | `tpm-manufacturer`, `android-hardware`, `idevid-issuer`, or the caller's purpose | `TestWithTrustStore_BacksPurposeChecks` (`pkg/attestation/purpose_test.go:243`) |
 | Attestation verifier, chain anchors | `pkg/attestation/verifier.go:212` | the format's chain purpose | `TestVerifyChainAnchored_QuarantinedPurposeRefused` (`pkg/attestation/verifier_anchor_snapshot_test.go:118`) |
 | Configured attestation verifiers | `pkg/config/attestation.go:148` (`Verifiers`, `:85`) | per format | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
-| Image verification | `pkg/image/verifier.go:124`; SDK `NewImageVerifier`, `sdk/go/image.go:134` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
+| Image verification | `pkg/image/verifier.go:162`; SDK `NewImageVerifier`, `sdk/go/image.go:182` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
 | go-xkms appraisal, ak-root withdrawal | `pkg/attestation/appraisal/verifier.go:662` (`WithPlatformRoots`, `:260`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:52`) |
 | VM evidence (SEV-SNP reports, TDX quotes) | `pkg/attestation/vmevidence/verifier.go:95` (row confidential-vm-provider) | `vm-vendor` | `TestVerifySNP_ReadsTheStoreOnEveryCall` (`pkg/attestation/vmevidence/snp_test.go:121`) |
 

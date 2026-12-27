@@ -245,12 +245,12 @@ Tests:
 | `SigningKeySource`, `WithSigningKeySource` | interface, option | `signing_keys.go:217`, `:224` |
 | `Appraiser.RepositorySigningKey`, `Appraiser.TenantSigningKeys` | methods | `signing_keys.go:230`, `:248` |
 | `XKMSService.SigningPublicKey` | method (a `SigningKeySource`) | `pkg/xkms/servicer_signing_keys.go:136` |
-| `image.SigningKeyResolver`, `VerifierConfig.SigningKeys` | interface, field | `pkg/image/verifier.go:79`, `:63` |
+| `image.SigningKeyResolver`, `VerifierConfig.SigningKeys` | interface, field | `pkg/image/verifier.go:96`, `:80` |
 
 `sdk/go` re-exports these under an `Attestation` prefix
 (`sdk/go/attestation_appraisal.go:56`–`:170`, `:251`–`:276`), plus
 `ImageSigningKeyResolver`, `NewRepositoryImageSigner` and
-`ErrImageSigningKeyMismatch` (`sdk/go/image.go:125`, `:152`, `:223`).
+`ErrImageSigningKeyMismatch` (`sdk/go/image.go:135`, `:162`, `:233`).
 
 Invariants:
 
