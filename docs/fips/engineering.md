@@ -182,6 +182,11 @@ seam: both refuse with `ErrFIPSMode` when `crypto/fips140.Enabled()` is true,
 before any CIRCL call runs. Every other exported method operates on an
 already-constructed `*MLKEM512`, so gating construction is sufficient.
 
+HSS/LMS signature verification (`pkg/quantum/hsslms`) is outside the module
+boundary too, without CIRCL: it is code of this repository over stdlib hashes.
+`hsslms.ParsePublicKey` and `hsslms.Verify` both refuse with `ErrFIPSMode` when
+`crypto/fips140.Enabled()` is true.
+
 Ed448, ML-DSA-44/65/87, and ML-KEM-768/1024 previously listed here as
 CIRCL-backed now use `crypto/mldsa` and `crypto/mlkem` respectively (see the
 table above); `pkg/quantum/dilithium2`, `pkg/quantum/mldsa65`,

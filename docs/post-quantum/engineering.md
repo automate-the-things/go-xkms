@@ -40,7 +40,8 @@
 
 ### `pkg/quantum/*` — per-algorithm primitives
 
-Six packages, one per (algorithm, parameter set) pair, each exporting `New()
+Six packages, one per (algorithm, parameter set) pair (`pkg/quantum/hsslms`,
+below the table, is the one with another shape), each exporting `New()
 (*T, error)`, `Create(seed []byte) (*T, error)`, `Clean()`,
 `ExportSecretKey() []byte`, and the operation methods for its family
 (`GenerateKeyPair`/`Encapsulate`/`Decapsulate` for KEM;
@@ -57,14 +58,28 @@ Six packages, one per (algorithm, parameter set) pair, each exporting `New()
 | `pkg/quantum/mldsa65` | `"ML-DSA-65"` | `mldsa.PrivateKeySize` (32) | stdlib `crypto/mldsa` |
 | `pkg/quantum/mldsa87` | `"ML-DSA-87"` | `mldsa.PrivateKeySize` (32) | stdlib `crypto/mldsa` |
 
-Only `mlkem512.New`/`Create` gate on `crypto/fips140.Enabled()` and return
-`ErrFIPSMode`; the other five packages carry no FIPS check of their own
+Of these six, only `mlkem512.New`/`Create` gate on `crypto/fips140.Enabled()`
+and return `ErrFIPSMode`; the other five packages carry no FIPS check of their own
 because their stdlib callee refuses unsupported algorithms itself.
 
 Every package's `Clean()` is safe to call more than once, on a zero value,
 and on a nil receiver — callers do not need to guard it. Every seed is held
 in an `sdk/go/secure.Secret` mlocked enclave, opened only for the instant
 `ExportSecretKey` needs it, and wiped by `Clean`.
+
+`pkg/quantum/hsslms` (`AlgorithmName` `"HSS-LMS"`) verifies HSS/LMS signatures
+and does nothing else: no key generation, no signing, no seed.
+
+- `ParsePublicKey(data []byte) (*PublicKey, error)` reads the RFC 8554
+  encoding. `PublicKey` has `Levels()`, `LMSType()` and `LMOTSType()`; the last
+  two are those of the top tree.
+- `Verify(pk *PublicKey, message, signature []byte) error` returns nil only for
+  a valid signature.
+- Both return `ErrFIPSMode` in FIPS mode.
+
+`quantum.HSSPublicKey` (`pkg/keyprovider/quantum/hss.go`) carries the algorithm
+name and the encoded key, and its `HSS()` returns the `hsslms.PublicKey`.
+`QuantumBackend` generates, stores and returns no HSS/LMS key.
 
 ## Invariants
 
@@ -95,15 +110,20 @@ values, never inline `fmt.Errorf`. The backend-level sentinels:
 | `ErrStorageClosed` | operation attempted after `Close()` |
 | `ErrKeyNotSigner` | non-ML-DSA key asked to sign |
 | `ErrKeyNotDecrypter` | `Decrypter()` called at all |
-| `ErrUnsupportedAlgorithm` | algorithm name not in the six-package table |
+| `ErrUnsupportedAlgorithm` | algorithm name not in the six-package table; from `HSSPublicKey.HSS`, a name other than `HSS-LMS` or an encoding `hsslms` refuses |
 | `ErrInvalidQuantumAttributes` | `attrs.QuantumAttributes == nil` |
 | `ErrSigningFailed`, `ErrVerificationFailed` | ML-DSA operation failure |
 | `ErrEncapsulationFailed`, `ErrDecapsulationFailed` | ML-KEM operation failure |
 | `ErrNotInitialized` | operation on a `Clean()`-ed or zero-value key |
 
 `pkg/quantum/mlkem512.ErrFIPSMode` is the one sentinel specific to that
-package; the sibling packages have no equivalent because they never refuse
-independently of their stdlib callee.
+package; of its siblings only `hsslms` has an equivalent, because the others
+never refuse independently of their stdlib callee.
+
+`pkg/quantum/hsslms` tells its refusals apart: `ErrInvalidPublicKey` and
+`ErrMalformedSignature` (encoding), `ErrUnsupportedParameterSet` (a type code
+or a mix of hash functions it does not serve), `ErrInvalidSignature` (well
+formed, but not a signature over this message by this key) and `ErrFIPSMode`.
 
 ## Configuration
 
@@ -130,7 +150,10 @@ identical, already-acknowledged situation in
 
 ## What is absent, half-built, or misdescribed
 
-- **SLH-DSA, HSS/LMS, XMSS: mechanism constants only, no implementation,
+- **HSS/LMS: verification only, and only for a Go caller.**
+  `pkg/quantum/hsslms` verifies; nothing in this repository signs, and no
+  server, CLI or PKCS#11 path calls the package. `CKM_HSS` stays refused.
+- **SLH-DSA, XMSS: mechanism constants only, no implementation,
   anywhere in this repository** — not in `pkg/quantum`, not in
   `pkg/keyprovider/quantum`, not behind the PKCS#11 module's advertised
   mechanisms. See [`architecture.md`](architecture.md) for the exact
@@ -175,6 +198,7 @@ identical, already-acknowledged situation in
 `test-quantum-ca`, and `test-quantum-primitives` (Makefile:1247-1275). Each
 `pkg/quantum/<algo>` package carries its own `*_test.go`, and `mlkem512` and
 `mldsa65` additionally carry `fips_test.go` exercising the
-`fips140.Enabled()` gate. `pkg/keyprovider/quantum/kat_test.go` runs
+`fips140.Enabled()` gate, as does `hsslms`, whose `hsslms_test.go` runs the
+vectors of RFC 8554 Appendix F and RFC 9858 Appendix A. `pkg/keyprovider/quantum/kat_test.go` runs
 known-answer tests; `aead_tracking_test.go` and `encryption_test.go` exercise
 the `MLKEMPrivateKey.Encrypt`/`Decrypt` + tracker integration.
