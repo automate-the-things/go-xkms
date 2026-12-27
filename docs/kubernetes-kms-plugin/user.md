@@ -49,6 +49,16 @@ Every field but `backend`, `decrypt_keys` and `timeout` is required, and an unkn
 
 The socket is created with mode 0600. A stale socket left by a stopped plugin is removed; a socket another process still serves is refused. The plugin stops on SIGTERM or SIGINT.
 
+The account the client certificate signs in as needs these permissions:
+
+| Permission | Used for |
+|---|---|
+| `keys:health` | the connection check at start |
+| `keys:get`, `keys:list` | reading the encryption key and its versions, for `Status` |
+| `keys:encrypt` | sealing |
+| `keys:decrypt` | opening |
+| `backends:list` | only when `backend` is empty |
+
 The plugin reaches only its own tenant's keys: a key of another tenant answers as if it did not exist.
 
 ## Configure the API server
