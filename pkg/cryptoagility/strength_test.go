@@ -59,6 +59,21 @@ func TestStrength_EveryNameHasOne(t *testing.T) {
 			t.Errorf("Strength(%s, %q) = %d, %v; want %d", tc.kind, tc.name, got, err, tc.want)
 		}
 	}
+	for name, want := range map[Name]int{
+		"X25519MLKEM768":        192,
+		"SecP256r1MLKEM768":     192,
+		"SecP384r1MLKEM1024":    256,
+		"MLKEM1024":             256,
+		Name(types.CurveX25519): 128,
+		Name(types.CurveP256):   128,
+		Name(types.CurveP384):   192,
+		Name(types.CurveP521):   256,
+	} {
+		got, err := Strength(KindKeyExchangeGroup, name)
+		if err != nil || got != want {
+			t.Errorf("Strength(%s, %q) = %d, %v; want %d", KindKeyExchangeGroup, name, got, err, want)
+		}
+	}
 }
 
 func TestStrength_Unknown(t *testing.T) {
