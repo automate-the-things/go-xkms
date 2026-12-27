@@ -86,10 +86,8 @@ The output is **key material**, not a status. It goes to stdout so it can be
 piped — which also means it goes into your terminal scrollback if you do not
 pipe it.
 
-**BREAKING (2026-09-22):** the `--legacy-hmac-derivation` flag and the
-insecure pre-fix derivation it selected have been deleted outright. Every
-credential now authenticates with the CTAP 2.1 §12.5 derivation only; a
-volume still keyed with the removed derivation must be re-enrolled.
+Every credential authenticates with the CTAP 2.1 §12.5 derivation; there is
+no flag to select another one.
 
 ## Exit codes
 
