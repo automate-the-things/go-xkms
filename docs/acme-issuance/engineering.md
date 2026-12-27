@@ -347,8 +347,8 @@ from `acme.external_url`: set that once, to the externally visible scheme, host
 and port, without the ACME path.
 
 `meta.profiles` lists the order profiles a newOrder may name, with their
-descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
-`orderProfiles`, `order_svid.go:35`). Today that is `x509-svid` only.
+descriptions (draft-aaron-acme-profiles; `directory.go:54`, from
+`orderProfiles`, `order_svid.go:41`). Today that is `x509-svid` only.
 
 ## Invariants
 
@@ -375,14 +375,14 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
 
 - **The admin plane resolves every mTLS caller's tenant from its certificate,
   then its qrdb user within that tenant (go-xkms#1240).** The admin routes
-  are identity-gated module routes (`pkg/apimodule/admin_module.go:146`), so
+  are identity-gated module routes (`pkg/apimodule/admin_module.go:188`), so
   qrdb's authentication chain refuses an anonymous caller before the admin
   package runs (go-xkms#1380). The admin package still resolves the caller
   itself rather than trusting the module boundary.
   `MTLSAuthHandler` (`pkg/acme/admin/auth_mtls.go:86-157`) applies qrdb's
   own rule, `qrdbsdk.TenantFromClientCert`, pinned to the deployment's trust
-  domain (`Server.TrustDomain`, `pkg/server/firstboot.go:377`, passed at
-  `cmd/xkmsd/admin.go:158`): a tenant SPIFFE SAN wins, else the first
+  domain (`Server.TrustDomain`, `pkg/server/firstboot.go:477`, passed at
+  `cmd/xkmsd/admin.go:214`): a tenant SPIFFE SAN wins, else the first
   Subject OU, else the system tenant. It binds that tenant and looks the
   SPKI thumbprint up in it alone — a certificate is never searched for in
   another tenant. The refusals are typed and all answer `401`:
@@ -396,11 +396,11 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   tenant user to its own tenant's routes.
 - **The admin plane resolves every mTLS caller to its qrdb user before the
   permission gate runs.** xkmsd builds the admin plane's authenticator with
-  the qrdb SPKI-thumbprint user store (`cmd/xkmsd/admin.go:153`,
-  `Server.QRDBUserStore`, `pkg/server/server.go:1586`), so the
+  the qrdb SPKI-thumbprint user store (`cmd/xkmsd/admin.go:214`,
+  `Server.QRDBUserStore`, `pkg/server/server.go:2124`), so the
   identity `PermissionGate.Authorize` (`pkg/acme/admin/authz.go:96`) hands to
   qrdb's RBAC carries the user's tenant and **qrdb role IDs** — every role,
-  verbatim (`pkg/auth/qrdb_userstore.go:50-59`, `pkg/auth/mtls.go:220`).
+  verbatim (`pkg/auth/qrdb_userstore.go:64`, `pkg/auth/mtls.go:270`).
   go-qrdb resolves permissions by role ID only; a role name, or a missing
   store, leaves the identity with no resolvable role and every admin route
   answers 403, which is what go-xkms#1069 was. A certificate bound to no user
@@ -479,13 +479,13 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   - `/admin/*` certificates, accounts, orders and stats are scoped by the
     caller's tenant. An account belongs to the tenant its `TenantID` names
     (set from the EAB at registration); a tenant-less account is
-    platform-owned (`visibleAccounts`, `service.go:569`; `visibleAccount`,
-    `:594`). A certificate row records no owner, so a tenant caller sees the
+    platform-owned (`visibleAccounts`, `service.go:574`; `visibleAccount`,
+    `:599`). A certificate row records no owner, so a tenant caller sees the
     certificates its accounts' orders were issued (`order.Certificate`,
-    `ownedCertificateURLs`, `service.go:687`; `visibleCertificates`, `:653`).
+    `ownedCertificateURLs`, `service.go:692`; `visibleCertificates`, `:653`).
     Get, revoke and disable of anything outside that set are
     `ErrCertificateNotFound` / `ErrAccountNotFound` / `ErrOrderNotFound`,
-    as for a missing one (`visibleCertificate`, `service.go:712`).
+    as for a missing one (`visibleCertificate`, `service.go:717`).
   - The authentication boundary binds the caller's tenant as the context's
     qrdb tenant (`withUser`, `auth.go:97-102`), because the admin routes are
     public qrdb module routes and qrdb's middleware binds none
@@ -496,7 +496,7 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   that logs an admin authorization denial, for every transport.** REST
   (`Wrap`, `authz.go:145-165`), gRPC (`UnaryAuthorizationInterceptor`,
   `pkg/acme/api/server/interceptor_authz.go:118-126`) and MCP
-  (`authorizeMCPMethod`, `pkg/acme/api/server/mcp_authz.go:65`) all resolve
+  (`authorizeMCPMethod`, `pkg/acme/api/server/mcp_authz.go:49`) all resolve
   their decision through this one gate, so a `slog.Warn` there — subject,
   tenant, resource, action, the transport's method/route (an `extra
   ...slog.Attr` each caller passes: HTTP method+path, gRPC full method, or the
@@ -570,11 +570,11 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   (go-xkms#1171).** `server.RequestBodyMiddleware`
   (`pkg/acme/server/request_body.go:142`) is the first middleware after
   metrics instrumentation on both compositions
-  (`cmd/xkmsd/acme.go:783`, `pkg/acme/client/trustedca.go:443`). It reads
+  (`cmd/xkmsd/acme.go:785`, `pkg/acme/client/trustedca.go:507`). It reads
   the body through `http.MaxBytesReader` at `server.MaxRequestBodySize`
   (256 KiB, `request_body.go:38`) and replaces `r.Body` with a buffered
   copy; every later consumer — `TenantAuthMiddleware`
-  (`handlers/tenant_auth.go:114`), and `parseKID`/`parseJWS` through
+  (`handlers/tenant_auth.go:102`), and `parseKID`/`parseJWS` through
   `parseSignedRequest` (`handlers/service.go:1349`) — calls
   `server.RequestBody` (`request_body.go:102`) and gets those bytes without
   touching the connection. A failed read is remembered, so a second caller
@@ -619,25 +619,25 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   fail-closed policy `TenantRateLimiter` applies per tenant with
   `MaxEntriesPerTenant` (which now defaults to the same constant,
   `tenant_rate_limiter.go:145`). Of xkmsd's five category limiters
-  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:948`), new-account is a
+  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:958`), new-account is a
   `RateLimiter` and gets these bounds directly; tenant, new-order,
   certificate and failed-validation are `TenantRateLimiter`s, already capped
   per tenant and swept by their cleanup goroutine, and their tenants and
   client keys now come only from verified accounts or the client IP.
 - **An order carries at most 100 identifiers.** `NewOrderHandler` refuses a
   larger list with `malformed` (400) before creating any authorization
-  (`pkg/acme/server/handlers/new_order.go:36,68`). `malformed`, not
+  (`pkg/acme/server/handlers/new_order.go:38,78`). `malformed`, not
   `rejectedIdentifier`: the request as a whole is refused, not any one
   identifier in it.
 - **A newOrder names only an offered profile.** An unknown `profile` is
-  `invalidProfile` (400, `common.InvalidProfile`, `pkg/acme/common/errors.go:136`;
-  `new_order.go:81`). The order echoes its profile. An order with no profile
+  `invalidProfile` (400, `common.InvalidProfile`, `pkg/acme/common/errors.go:145`;
+  `new_order.go:86`). The order echoes its profile. An order with no profile
   is issued as before.
 - **`x509-svid` orders are authorized by the account's tenant binding, not a
   challenge.** The one `spiffe` identifier (`pkg/acme/common/types.go:41`)
   must be `spiffe://<tenant>/svc/<name>` in the account's own tenant, and that
   tenant must have its own signing CA. Its authorization is created valid and
-  the order `ready` (`authorizeSVIDOrder`, `order_svid.go:111`). Finalize
+  the order `ready` (`authorizeSVIDOrder`, `order_svid.go:117`). Finalize
   re-checks that and signs the SVID under the tenant CA
   (`order_finalize.go:580`, `:783`), through its own issuer, whose linter
   admits the URI SAN of a tenant trust domain (`order_finalize.go:956`;
@@ -899,7 +899,7 @@ request whose SubjectPublicKeyInfo is not byte-equal to it (`diceCSREvidence`,
 
 A request that passes is then **re-confirmed against the device registry**
 (`ConfirmRegistration`, `registry.go:389`, called from
-`bindDeviceAttestationKey`, `handlers/device_attest.go:261`). The confirmation
+`bindDeviceAttestationKey`, `handlers/device_attest.go:264`). The confirmation
 goes through the injected verifier's `RegisteredDeviceVerifier`
 `ConfirmRegisteredDevice`, handed the provisioning record the finalization
 read once, so a verifier that overrides it to deny a device is honoured on the
@@ -1017,7 +1017,7 @@ answered as `incorrectResponse`.
 
 **Fail closed.** Every refusal by the registry is joined under
 `ErrDeviceNotAuthorized`, which the challenge handler answers as `unauthorized`
-(`handlers/challenge.go:65`):
+(`handlers/challenge.go:66`):
 
 | Condition | Joined reason |
 |---|---|
@@ -1030,7 +1030,7 @@ answered as `incorrectResponse`.
 | at finalization: the record is gone, or its key is no longer `AttestedSPKI` | the resolver's error, `ErrAttestedKeyMismatch` |
 
 **`AttestedSPKI` is persisted.** `VerifiedAttestation.AttestedSPKI`
-(`binding.go:107`) is stored with the challenge as
+(`binding.go:108`) is stored with the challenge as
 `entities.DeviceAttestation.AttestedSPKI` (`persist.go`) and read back at
 finalization. A `dice` record without one was never anchored in a registry and
 is refused as `badCSR`.
@@ -1175,13 +1175,13 @@ EK request past the key binding exactly when state is incomplete.
 **The client side.** `deviceattest01.Setup` (`setup.go:114`) has the IAK
 certify the certificate key with `pkg/tpm2`'s `CertifyKey` over
 `TPMExtraData(alg, keyAuthorization)`. `alg` is the IAK's own signature
-algorithm (`coseAlgorithms`, `setup.go:84`), and `x5c` is `IAKCertificate()`.
+algorithm (`coseAlgorithms`, `setup.go:82`), and `x5c` is `IAKCertificate()`.
 In `pkg/acme/client`, `TPMModule.CreateAttestedKey` (`tpm.go:593`) is the one
 entry point. The adapter (`tpm.go:477`) keeps the certificate key under the
 Platform SRK, named by the common name, and reuses it on later attestations.
 `DeviceAttest` signs the finalize CSR with that key and names the order's
 permanent identifier in the RFC 4043 otherName (`deviceAttestCSR`,
-`enrollment.go:887`). The account key never signs this CSR. PCR state is not
+`enrollment.go:1270`). The account key never signs this CSR. PCR state is not
 part of the statement, so the device spec's `pcr-selection` does not reach the
 evidence.
 
@@ -1384,7 +1384,7 @@ the precertificate before it signs the final certificate:
    extensions are removed.
 
 Every submission is audited as `CERTIFICATE_TRANSPARENCY`
-(`pkg/acme/audit/types.go:82`): `success` with the SCT count and the failed
+(`pkg/acme/audit/types.go:83`): `success` with the SCT count and the failed
 logs, or `failure` with the cause. A refused submission, a chain that cannot
 be built, or an SCT list that cannot be encoded fails issuance with
 `issuance.ErrCertificateTransparency` (`pkg/acme/issuance/errors.go:35`); no
@@ -1412,7 +1412,7 @@ log refused or timed out. It never includes a log's URL or error:
 CT-logged:
 
 - EK certificates (endorse-01) are not logged. `s.ca.IssueEKCertificate`
-  (`order_finalize.go:814`) bypasses the issuer because the EK is the TPM's
+  (`order_finalize.go:1204`) bypasses the issuer because the EK is the TPM's
   own key, not the CSR's subject key.
 - IAK and IDevID certificates from a TCG-CSR-IDEVID enrollment are not
   logged either; `finalizeTCGCSR` (`order_finalize.go:1910`) issues them.
@@ -1426,13 +1426,13 @@ through the device-identity issuer and are logged when CT is enabled.
 **Wiring.** `issuance.New` (`issuance.go:71`) refuses `Config.CT` without
 `Config.Chain` (`ErrInvalidConfig`). `newIssuer`
 (`pkg/acme/server/handlers/service.go:756`) sets both, for the default and
-the device-identity issuer, only when `Params.CT.Enabled()` (`service.go:361`);
+the device-identity issuer, only when `Params.CT.Enabled()` (`service.go:772`);
 `newCTPolicy` (`service.go:790`) submits over HTTP through
 `ct.NewHTTPLogSubmitter`, wrapped by `circuitbreaker.WrapLogSubmitter`
 (`pkg/acme/server/circuitbreaker/decorators.go:93`) when `Params.Breakers`
-is set, with `Params.CTBreaker` (`service.go:367`) or the `ct_submitter`
+is set, with `Params.CTBreaker` (`service.go:405`) or the `ct_submitter`
 defaults. An invalid policy fails `NewRestService`. xkmsd
-(`cmd/xkmsd/acme.go:352`) and the standalone `TrustedCA`
+(`cmd/xkmsd/acme.go:411`) and the standalone `TrustedCA`
 (`pkg/acme/client/trustedca.go:468`) both build `Params.CT` from
 `config.ACMECTConfig.PolicyConfig` (`pkg/config/acme_ct.go:115`) and the
 breaker from `acme.resilience.ct_submitter`.
@@ -1728,7 +1728,7 @@ the issuer in `newIssuer` (`pkg/acme/server/handlers/service.go:756`).
    share (RFC 6962 §3.1); `Issue` also fixes one `notBefore` for both
    (`pkg/acme/issuance/issuance.go:122`).
 3. **Precertificate.** `ca.SignCSR` with `SignOptions.Precertificate`
-   (`pkg/ca/types.go:610`) adds the critical poison extension
+   (`pkg/ca/types.go:674`) adds the critical poison extension
    (`pkg/ca/ca.go:3327`) and neither stores nor records the result.
 4. **Certificate.** `ca.SignCSR` signs and stores the final certificate on
    the same profile and SAN path as the precertificate.
@@ -1757,23 +1757,23 @@ returns nil (`pkg/ca/presign_lint.go:58`). The issuer's linter
   with result `success`, and issuance continues.
 
 Each signed precertificate is audited as `PRECERTIFICATE_SIGNED`
-(`pkg/acme/audit/types.go:72`, `:77`). Audit fails closed: an event that
+(`pkg/acme/audit/types.go:78`). Audit fails closed: an event that
 cannot be recorded stops issuance (`ErrAudit`, `serverInternal`;
 `pkg/acme/issuance/issuance.go:266`).
 
 **Lint configuration.** `handlers.Params.Lint`
-(`pkg/acme/server/handlers/service.go:353`) selects the lints; its zero
+(`pkg/acme/server/handlers/service.go:392`) selects the lints; its zero
 value runs every lint zlint registers. The go-xkms CA is a private PKI, so
-both xkmsd (`cmd/xkmsd/acme.go:364`) and the client's `TrustedCA`
+both xkmsd (`cmd/xkmsd/acme.go:418`) and the client's `TrustedCA`
 (`pkg/acme/client/trustedca.go:471`) run `linter.PrivatePKIConfig`
 (`pkg/acme/linter/linter.go:63`). It excludes the Baseline Requirements
 lints that policy decides differently: the tenant is the subject OU with no
 O; there is no certificate-policy OID; AIA and CRL distribution points
 appear only when the CA identity configures them; the validity period is
 the operator's; and the signature algorithm is the CA key's, which may be
-Ed25519 (`pkg/ca/ca.go:1615`), not only RSA or ECDSA. xkmsd adds the operator's exclusions from `acme.lint`
+Ed25519 (`pkg/ca/ca.go:2753`), not only RSA or ECDSA. xkmsd adds the operator's exclusions from `acme.lint`
 (`pkg/config/acme.go:221`, merged by `acmeLintConfig`,
-`cmd/xkmsd/acme.go:1135`):
+`cmd/xkmsd/acme.go:1145`):
 
 ```yaml
 acme:
@@ -1787,7 +1787,7 @@ identifier policy does not require a public suffix or does not reject
 reserved IP addresses, `newIssuer`
 (`pkg/acme/server/handlers/service.go:756`) also excludes the lints that
 refuse internal names or reserved IPs (`linter.Config.Admit`,
-`pkg/acme/linter/linter.go:104`).
+`pkg/acme/linter/linter.go:115`).
 
 A device-attest-01 certificate asserts the verified device identity as an
 RFC 4043 permanentIdentifier otherName, which `e_ext_san_other_name_present`
@@ -1802,7 +1802,7 @@ An unknown lint name or source fails `linter.New`
 
 **Key usage.** Without a profile or `SignOptions.KeyUsage`, the CA asserts
 `digitalSignature`, plus `keyEncipherment` only for an RSA subject key
-(RFC 5480 §3, RFC 8410 §5; `pkg/ca/ca.go:1755`).
+(RFC 5480 §3, RFC 8410 §5; `pkg/ca/ca.go:2985-2987`).
 
 ## Error semantics
 
@@ -1920,7 +1920,7 @@ loopback identifier is refused with `ErrLoopbackIdentifierNotAllowed` before
 the challenge verifier runs, rather than being silently substituted (#140).
 
 `acme.challenges.allow_private_targets` (`ACMEChallengesConfig`,
-`pkg/config/acme.go:756`; `XKMS_ACME_CHALLENGES_ALLOW_PRIVATE_TARGETS`)
+`pkg/config/acme.go:812`; `XKMS_ACME_CHALLENGES_ALLOW_PRIVATE_TARGETS`)
 lets the challenge validation client connect to reserved addresses --
 loopback, private, link-local, metadata. Disabled by default, which is the
 production setting. It exists for the test lanes, whose challenge targets
@@ -1931,7 +1931,7 @@ are normally set together there (go-xkms#1172).
 
 `acme.challenges.device_attest01` enables `device-attest-01`, and
 `acme.challenges.device_attest` (`ACMEDeviceAttestConfig`,
-`pkg/config/acme.go:776,780,803-829`) holds its trust anchors:
+`pkg/config/acme.go:799,803,826`) holds its trust anchors:
 
 ```yaml
 acme:
@@ -2159,7 +2159,7 @@ acme:
 Every sub-section's negative `max_requests`/`interval` is refused by
 `Validate` with the same sentinels as the top-level cap.
 
-Port note: `pkg/acme/api/server/server.go:49` sets `DefaultQUICPort = 9444`,
+Port note: `pkg/acme/api/server/server.go:52` sets `DefaultQUICPort = 9444`,
 which collides with the SDK's `DefaultMCPAddress` of `localhost:9444`. See
 [`../key-management/api.md`](../key-management/api.md) §Port conflicts.
 
@@ -2399,11 +2399,11 @@ events it counts, not left to accumulate unread (#734):
 - **Order creation and status transitions** — `NewOrderHandler` increments
   `acme_active_orders` and, per created challenge,
   `acme_pending_challenges` on a successful save
-  (`pkg/acme/server/handlers/new_order.go:183`). The order's three terminal
+  (`pkg/acme/server/handlers/new_order.go:237`). The order's three terminal
   transitions each decrement `acme_active_orders`: an authorization failing
-  during challenge validation (`pkg/acme/server/handlers/challenge.go:442`),
-  a successful finalize (`pkg/acme/server/handlers/order_finalize.go:925`),
-  and a finalize failure (`order_finalize.go:1236`). Per-tenant active-order
+  during challenge validation (`pkg/acme/server/handlers/challenge.go:639`),
+  a successful finalize (`pkg/acme/server/handlers/order_finalize.go:1492`),
+  and a finalize failure (`order_finalize.go:1840`). Per-tenant active-order
   and active-account counts (`acme_tenant_active_orders`,
   `acme_tenant_active_accounts`) mirror the same Inc/Dec pattern for a
   tenant-bound account.
@@ -2415,18 +2415,18 @@ events it counts, not left to accumulate unread (#734):
 - **Finalize and issuance** — `OrderFinalizeHandler`'s single success sink
   (`sendFinalizeResponse`) records `acme_certificates_issued_total` and
   `acme_certificate_issuance_duration_seconds`
-  (`order_finalize.go:929`); its single failure sink (`failOrder`) records
+  (`order_finalize.go:1497`); its single failure sink (`failOrder`) records
   `acme_errors_total{type="issuance_failed"}` and the same duration
   histogram, so latency is observed on both outcomes
-  (`order_finalize.go:1240`).
+  (`order_finalize.go:1845`).
 - **Revocation** — `RevokeCertHandler` records
   `acme_certificates_revoked_total` (and the tenant-scoped counter) once the
   CA has revoked the certificate and the record is persisted
-  (`pkg/acme/server/handlers/revoke_cert.go:259`).
+  (`pkg/acme/server/handlers/revoke_cert.go:192`).
 - **Account creation** — `NewAccountHandler` records
   `acme_accounts_created_total` and increments
   `acme_tenant_active_accounts` for a tenant-bound account
-  (`pkg/acme/server/handlers/new_account.go:240`); `AccountHandler`
+  (`pkg/acme/server/handlers/new_account.go:269`); `AccountHandler`
   decrements the tenant gauge on deactivation
   (`pkg/acme/server/handlers/account.go`).
 - **Requests** — `metrics.Middleware` (`middleware.go`) records
@@ -2436,7 +2436,7 @@ events it counts, not left to accumulate unread (#734):
 
 `metrics.Mount` (`middleware.go:31`) is the single call both ACME server
 compositions use to initialize the registry and attach `Middleware`:
-`cmd/xkmsd/acme.go:775` (embedded xkmsd) and
+`cmd/xkmsd/acme.go:785` (embedded xkmsd) and
 `pkg/acme/client/trustedca.go` (standalone TrustedCA). xkmsd additionally
 calls `srv.RegisterMetricsGatherer(acmemetrics.Registry)`
 (`cmd/xkmsd/acme.go:461`), so the ACME registry - which is deliberately
@@ -2470,9 +2470,9 @@ proxy, the right-most untrusted `X-Forwarded-For` hop. A package-level
 (`hooks.go:117`) sets it once at start-up. `startACMEServer`
 (`cmd/xkmsd/acme.go:181`) is the one place that parses
 `server.trusted_proxies` for the embedded ACME listener — the same config key
-`pkg/server/server.go:2892` parses for REST — and hands the result to both
+`pkg/server/server.go:3630` parses for REST — and hands the result to both
 `acmeserver.TrustedProxies` (the ACME rate limiter's resolver) and
-`audit.SetTrustedProxies` (`cmd/xkmsd/acme.go:168-169`), so a forwarding
+`audit.SetTrustedProxies` (`cmd/xkmsd/acme.go:205-206`), so a forwarding
 header is trusted, or not, identically for rate limiting and for the audit
 trail. Neither introduces a second `trusted_proxies`-shaped key. An untrusted
 peer's forged `X-Forwarded-For` is never recorded as the source IP; audit
@@ -2488,7 +2488,7 @@ through addresses an ISP delegates it within one `/64`. A value that is not a
 valid IP (a JWS key ID) passes through unchanged. `ratelimit.Middleware`
 (`pkg/ratelimit/ratelimit.go:247`) applies it for the REST limiters; the ACME
 limiters apply it through `rateLimitClientIPKey`/`rateLimitClientIDKey`
-(`pkg/acme/server/rate_limiter.go:456,467`), which every
+(`pkg/acme/server/rate_limiter.go:439,449`), which every
 `*RateLimiter`/`*TenantRateLimiter` constructor in `rate_limiter.go` and
 `tenant_rate_limiter.go` now takes as its client-key function in place of the
 raw `ClientIP`/`ClientID`. `ClientIP`/`ClientID` themselves are unchanged and
