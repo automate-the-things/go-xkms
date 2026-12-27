@@ -22,15 +22,24 @@ what a client uses to negotiate.
 
 ## Response schema
 
-`GetBackend` returns `transport.BackendInfo`, whose capability block is
-`types.Capabilities` (`pkg/types/types.go:1366`) — the same struct the server
-uses internally, so what a client sees is what the server will enforce:
+REST, QUIC and MCP answer with the backend's own `types.Capabilities`
+(`pkg/types/types.go:1664`) as the `capabilities` block — the same struct the
+server uses internally:
 
 ```
 Keys, HardwareBacked, Signing, Decryption, KeyRotation, SymmetricEncryption,
 Sealing, Import, Export, KeyAgreement, ECIES, Attestation, QuantumSigning,
-KeyEncapsulation, SecurityLevel
+KeyEncapsulation, SecurityLevel, KeyAlgorithms
 ```
+
+gRPC and the Unix socket carry less: `GetBackendInfo` returns the name, type,
+description, `hardware_backed`, `supports_signing`, `supports_decryption` and
+`supports_rotation` (`pkg/api/grpc/service.go:341-369`). Use REST or MCP to
+read the other capabilities.
+
+The Go client decodes every answer into `transport.BackendInfo`, whose
+capability block is `transport.BackendCapabilities`
+(`pkg/api/transport/types.go:49`), not `types.Capabilities`.
 
 `ListBackends` takes `ListOption` values and pages through the same shared
 `transport.PageRequestFromQuery` implementation every REST list endpoint
