@@ -115,6 +115,31 @@ login. `token` is the only verb that returns a secret.
   (`Coordination()`); the feature needs both it and the barrier registry and
   is otherwise off with its reason recorded.
 
+## dpop-signer (planned)
+
+The requirement in full behind the `dpop-signer` row of [SPEC.md](../SPEC.md). It is planned, not built.
+
+- DPoP proofs are signed through an interface that returns a P-256 public key
+  and signs the complete JWS signing input, so a TPM or phone key can be used;
+  the signer gets the input, never a digest.
+- `pkg/oidc` and `sdk/go/oidc` export the interface and a constructor that
+  takes it; `GenerateDPoPKey`, `DeserializeDPoPKey` and the PEM form of
+  software keys keep working, and serializing a hardware-held key returns a
+  typed error.
+- `LocalGenerateKeyParams` in `pkg/pairingproto` gains an optional `keyType`,
+  omitted when empty, so an older phone sees today's message.
+
+Tests:
+
+- A proof from a signer that exposes no private key verifies.
+- The signer receives the undigested input.
+- Today's proof and PEM tests still pass.
+- The request without `keyType` is byte-identical to before.
+
+Parent: `oidc-credentials`.
+
+Consumer: go-xkey `oidc-dpop-hardware-key`.
+
 ## Tests
 
 | Test | Proves |
@@ -130,7 +155,7 @@ login. `token` is the only verb that returns a secret.
 | `pkg/xkms/servicer_oidc_credential_test.go` | Servicer conversions and guards |
 | transport tests (`*oidc_credential*_test.go`) | Every verb on every transport |
 | `go-xkey/cmd/xkey/cmd/oidc_server_test.go` | xkey's server mode against a real xkmsd over Unix gRPC |
-| `test/integration/oidccredentials` (`make integration-test-oidc-credentials`, devcontainer) | A real xkmsd on every transport (Unix gRPC, REST, gRPC, QUIC, MCP) driven by the real xkey and xkmsctl binaries after first-boot admin login; xkey's local backend untouched; and, over a real single-replica **raft** qrdb node, two services (as two nodes, each with its own in-process locks) racing one rotating refresh -- exactly one reaches the provider -- and scheduler leadership moving to the other node when the leader stops |
+| `test/integration/oidccredentials` (`make integration-test-oidc-credentials`, devcontainer) | A real xkmsd on every transport (Unix gRPC, REST, gRPC, QUIC, MCP) driven by the real xkmsctl binary after first-boot admin login; and, over a real single-replica **raft** qrdb node, two services (as two nodes, each with its own in-process locks) racing one rotating refresh -- exactly one reaches the provider -- and scheduler leadership moving to the other node when the leader stops |
 | [`web/app/e2e/oidc-credentials.spec.ts`](https://github.com/automate-the-things/xkms-console/blob/main/web/app/e2e/oidc-credentials.spec.ts) (Playwright, in xkms-console) | The console view in a real browser: re-login status, codex auth.json import request, device login to completion |
 
 The fake OAuth server (`pkg/oidc/credential/idp_test.go`) serves discovery,
