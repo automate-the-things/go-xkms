@@ -13,7 +13,7 @@ things.
 |---|---|
 | `9a` | authentication — logging in as you |
 | `9c` | digital signature — signing documents, non-repudiation |
-| `9d` | key management — encrypting and decrypting |
+| `9d` | key management — the slot PIV reserves for decryption keys; the PIV operations are sign, attest, reset and import |
 | `9e` | card authentication — used **without** asking you for anything |
 | `f9` | the card's own attestation certificate |
 | `82`–`95` | retired key-management slots, and the right home for anything else |
