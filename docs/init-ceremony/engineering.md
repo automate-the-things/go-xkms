@@ -1,6 +1,6 @@
 # Init Ceremony — Engineering
 
-> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface (`pkg/init`)
 
@@ -27,14 +27,14 @@
   (`piv.NoGeneratorReason`).
 - First boot is idempotent: `xkmsd run`'s own first boot is a no-op afterwards.
 - The node is always closed before `xkmsd init` returns.
-- Holder certificates carry the registered subject only, no SAN, never the
-  CSR's names.
+- Holder certificates carry the registered subject and, as the only SAN, the
+  tenant's SPIFFE ID, never the CSR's names.
 
 ## Errors
 
 Typed, in `pkg/init/errors.go`: `ErrNoLocalFIDO2Ceremony`,
 `ErrPasskeyRPIDRequired`, `ErrAdminCertRequired`, `RandomSourceError`,
-`AdminKeyGenerationError`, `ErrNilSignOptions`, plus the threshold sentinels
+`AdminKeyGenerationError`, `ErrNilSignOptions`, `ErrNoSPIFFETrustDomain`, plus the threshold sentinels
 re-exported from go-qrdb. The driver wraps its failures in
 `cmd/xkmsd` `WrappedError` with `ErrFirstBootFailed`,
 `ErrAdminCredentialPersistFailed`, `ErrAdminUserResolveFailed`,
