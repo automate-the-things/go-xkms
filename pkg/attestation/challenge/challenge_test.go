@@ -18,7 +18,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -292,5 +295,59 @@ func TestNonce_Expires(t *testing.T) {
 	}
 	if _, err := New(nil); !errors.Is(err, ErrConfig) {
 		t.Fatalf("New without a store: err = %v, want ErrConfig", err)
+	}
+}
+
+// longStore lists a long, fixed run of expired records and counts the
+// removals in each of the equal parts of the listing.
+type longStore struct {
+	*memStore
+	keys    []string
+	expired []byte
+	removed []int
+}
+
+func (l *longStore) List(context.Context, string) ([]string, error) { return l.keys, nil }
+
+func (l *longStore) Get(context.Context, string) ([]byte, bool, error) { return l.expired, true, nil }
+
+func (l *longStore) CompareAndDelete(_ context.Context, key string, _ []byte) (bool, error) {
+	position, err := strconv.Atoi(key[strings.LastIndex(key, "/")+1:])
+	if err != nil {
+		return false, err
+	}
+	l.removed[position*len(l.removed)/len(l.keys)]++
+	return true, nil
+}
+
+// The cleanup of Issue reaches every part of a listing longer than 65,536
+// records.
+func TestIssue_ReclaimsEveryPosition(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	expired, err := json.Marshal(record{Binding: Binding{Caller: "node-1"}, IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(-time.Minute)})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	store := &longStore{memStore: newMemStore(), keys: make([]string, 4<<16), expired: expired, removed: make([]int, 16)}
+	for n := range store.keys {
+		store.keys[n] = fmt.Sprintf("tenant-a%s%064d", nonceSegment, n)
+	}
+	issuer := newIssuer(t, store, WithClock(func() time.Time { return now }))
+	// The chance that 600 random starts miss one of 16 parts is below 1e-15.
+	const issues = 600
+	for range issues {
+		if _, err := issuer.Issue(context.Background(), "tenant-a", Binding{Caller: "node-1"}); err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+	}
+	total := 0
+	for _, n := range store.removed {
+		total += n
+	}
+	if total != issues*sweepPerIssue {
+		t.Fatalf("%d issues removed %d records, want %d", issues, total, issues*sweepPerIssue)
+	}
+	if slices.Contains(store.removed, 0) {
+		t.Fatalf("removals in each sixteenth of the listing = %v, want some in every one", store.removed)
 	}
 }
