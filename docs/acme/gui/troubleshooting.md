@@ -5,10 +5,12 @@
 
 ## Build issues
 
-### `ErrGUINotAvailable` when launching `trusted-acme-client`
+### `trusted-acme-client` prints help and opens no window
 
-The binary was built without the `gui` tag (`cmd/acme-client/gui_nogui.go`).
-Rebuild it with
+The binary found no display, or it was built without the `gui` tag
+(`cmd/acme-client/gui_nogui.go`). It prints
+`no subcommand specified and no display available` and the help text. On Linux
+set `DISPLAY` or `WAYLAND_DISPLAY`. For a build without the tag, rebuild with
 `CGO_ENABLED=1 go build -tags "gui production webkit2_41" ./cmd/acme-client`.
 
 ### A `gui` build starts but opens no window

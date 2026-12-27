@@ -1,6 +1,6 @@
 # ACME GUIs — User Guide
 
-> **Status: NORMATIVE** · Feature: `acme` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `acme` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 go-xkms ships two browser apps for ACME work, built from one Svelte 5
 workspace (`pkg/acme/web`):
@@ -27,8 +27,8 @@ Each app runs in more than one host. Pick the host first.
   [Browsing the API interactively](../acme-issuance/user.md#browsing-the-api-interactively).
 - **Admin desktop**: an `xkmsctl` built with `make build-cli-gui`, an admin
   client certificate and key, and the address of the ACME server.
-- **Client desktop**: a `trusted-acme-client` built with `-tags gui`, a
-  display (on Linux `DISPLAY` or `WAYLAND_DISPLAY` set), and a client config
+- **Client desktop**: a `trusted-acme-client` built with the desktop tags (see
+  [engineering.md](engineering.md#go-binaries)), a display (on Linux `DISPLAY` or `WAYLAND_DISPLAY` set), and a client config
   file (see [Client configuration](#client-configuration)).
 - **Client web host**: a `trusted-acme-client` built with `-tags gui`, and a
   TLS certificate and key for `serve` (or `--no-tls` on a trusted network).
@@ -48,6 +48,9 @@ When the app starts it reads the server's setup and barrier status:
 | Sealed, embedded mode | Seal screen with unseal inputs |
 | Anything else, or the status call fails | The main app |
 
+No host serves the status routes (`/admin/setup/status` and
+`/admin/barrier/status`), so today both hosts always show the main app.
+
 ### Views
 
 The sidebar (titled "Trusted CA") has these entries:
@@ -55,14 +58,14 @@ The sidebar (titled "Trusted CA") has these entries:
 | View | What it does |
 |------|--------------|
 | Dashboard | CA status and statistics, and the certificates that expire within 30 days (first five) |
-| Seal Manager | Seal state of the barrier, refreshed every 10 seconds, with unseal inputs |
+| Seal Manager | Made for the barrier's seal state; no host serves its routes, so it shows no state and its actions fail |
 | Certificates | Paginated certificate list, filter by status |
 | Accounts | Paginated ACME account list, filter by status |
 | CA Manager | Root CA status, each tenant's CA status, create tenant intermediate CAs |
-| Orders | Order list; open one for order detail |
+| Orders | Order list, filter by status and account ID; open one for order detail |
 | Tenants | Tenant list, filtered by status (`active`, `suspended`, `disabled`) when you select one; create a tenant; open tenant detail |
 | Audit Log | Paginated audit list with filters |
-| Connection | Read-only: the API base URL and the connection status |
+| Connection | Read-only: the API base URL. The "Connected" text is fixed and the Test Connection button does nothing |
 | Settings | Theme: Light, Dark or System |
 
 Tenant detail has four tabs: **Overview** (tenant information),
@@ -93,8 +96,8 @@ names the field.
 **Create an intermediate CA**: CA Manager (or the tenant's Certificate
 Authorities tab) → Create Intermediate CA → fill in the form → submit.
 
-**Unseal the server**: Seal Manager → enter the unseal input → submit. The
-view refreshes the seal state by itself.
+The app cannot unseal the server, because no host serves the routes the Seal
+Manager calls.
 
 ## Client app
 
@@ -104,7 +107,7 @@ The sidebar (titled "ACME Client") has these entries:
 
 | View | What it does |
 |------|--------------|
-| Dashboard | Counts of configured accounts, managed certificates and certificates with auto-renewal |
+| Dashboard | Counts of configured accounts, configured certificates and certificates with auto-renewal |
 | Accounts | List configured ACME accounts; remove one |
 | Certificates | List certificates; request, renew, revoke (reason 0) or deploy one |
 | Register | Add an ACME account: name, email, directory URL, key algorithm (software key store), optional EAB |
@@ -114,12 +117,13 @@ The sidebar (titled "ACME Client") has these entries:
 | Device Enroll | Enroll a TPM device (IAK and IDevID) |
 | Device Attest | Get an attested certificate for an enrolled device |
 | Challenges | Reference for the challenge types |
-| Settings | Theme and app preferences |
+| Settings | Theme; shows the API base URL |
 
 ### Common tasks
 
-**Add an account**: Register → fill in the fields → Submit. The account is
-written to the client config file.
+**Add an account**: Register → fill in the fields → tick the terms box →
+Submit. The account lasts until the process ends. To keep it, add it under
+`accounts:` in the config file.
 
 **Get a certificate**: define the certificate under `certificates:` in the
 config file, then Request Cert → pick it → Request. The response shows the
@@ -134,8 +138,8 @@ The client app has no configuration view. Everything comes from the client's
 YAML file, read from (first found) `~/.trusted-acme-client.yaml`,
 `~/.config/trusted-acme-client/config.yaml` or
 `/etc/trusted-acme/client-config.yaml`, or from `--config`. Environment
-variables use the `ACME_CLIENT_` prefix. The GUI changes the file only by
-adding and removing accounts.
+variables use the `ACME_CLIENT_` prefix. The GUI never writes the file: an
+account you add or remove there changes only the running process.
 
 | Top-level key | Purpose |
 |---------------|---------|
@@ -175,9 +179,9 @@ A **device** has `account`, `common-name`, `identifier`, `mac`, `tpm`
 
 ### Challenge types
 
-The challenge types the code defines are `http-01`, `dns-01`, `tls-alpn-01`,
-`device-attest-01`, `enroll-01` and `endorse-01`. The server's default
-supported list is `http-01`, `dns-01`, `device-attest-01`, `enroll-01` and
+The challenge types the client defines are `http-01`, `dns-01`, `tls-alpn-01`,
+`device-attest-01`, `enroll-01` and `endorse-01`. The default
+`SupportedChallenges` list (`pkg/acme/client/trustedca_config.go`) is `http-01`, `dns-01`, `device-attest-01`, `enroll-01` and
 `endorse-01` (no `tls-alpn-01`). The client's solvers answer `http-01` under
 `/.well-known/acme-challenge/` and `dns-01` with a record at
 `_acme-challenge.<name>`. The Challenges view describes each type; for the
@@ -192,8 +196,7 @@ Both apps keep the chosen theme in browser local storage (key
 
 | What you see | What it means | What to do |
 |--------------|---------------|------------|
-| `GUI not available: build with -tags gui to enable desktop mode` | The binary was built without the `gui` tag | Rebuild with `-tags gui` (see [engineering.md](engineering.md#building)) |
-| `no subcommand specified and no display available` | `trusted-acme-client` found no display | Set `DISPLAY` or `WAYLAND_DISPLAY`, or use `serve` or a subcommand |
+| `no subcommand specified and no display available` | `trusted-acme-client` found no display, or was built without the `gui` tag | Set `DISPLAY` or `WAYLAND_DISPLAY`, or rebuild with the desktop tags (see [engineering.md](engineering.md#building)), or use a subcommand |
 | Blank desktop window | The embedded client bundle is missing or stale | Rebuild the SPAs (`npm run build:client`), then the binary |
 | 404 at `/admin-ui` on `xkmsd` | Wrong path or a stale build | The path is `/admin-ui/`; rebuild with `npm run build:admin` and `make build-servers` |
 | 403 `gui/guard: forbidden origin` from `trusted-acme-client serve` | The request's `Origin` host differs from `Host` | Open the app from the same host name and port the server answers on |
