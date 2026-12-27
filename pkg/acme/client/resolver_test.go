@@ -845,3 +845,198 @@ func TestResolverConcurrentAccess(t *testing.T) {
 		t.Errorf("expected 10 solvers, got %d", resolver.SolverCount())
 	}
 }
+
+func TestChallengeResolver_SetPreferencesWhenClosed_Coverage90(t *testing.T) {
+	resolver := NewChallengeResolver()
+	_ = resolver.Close()
+
+	// Should not panic or error, just do nothing
+	resolver.SetPreferences("dns-01", "http-01")
+
+	// Verify preferences weren't set
+	prefs := resolver.GetPreferences()
+	if len(prefs) != 0 {
+		t.Error("expected empty preferences after setting when closed")
+	}
+}
+
+func TestChallengeResolver_AdditionalCoverage91(t *testing.T) {
+	t.Run("RegisterSolver nil", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		err := resolver.RegisterSolver(nil)
+		if err == nil {
+			t.Error("expected error for nil solver")
+		}
+	})
+
+	t.Run("RegisterSolver when closed", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		_ = resolver.Close()
+
+		err := resolver.RegisterSolver(&cov91MockChallengeSolver{})
+		if !errors.Is(err, ErrResolverClosed) {
+			t.Errorf("expected ErrResolverClosed, got %v", err)
+		}
+	})
+
+	t.Run("GetSolver for registered type", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		solver := &cov91MockChallengeSolver{}
+		_ = resolver.RegisterSolver(solver)
+
+		retrieved, ok := resolver.GetSolver("mock-01")
+		if !ok || retrieved == nil {
+			t.Error("expected solver to be found")
+		}
+	})
+
+	t.Run("GetSolver for unregistered type", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		_, ok := resolver.GetSolver("unknown-01")
+		if ok {
+			t.Error("expected false for unregistered solver")
+		}
+	})
+
+	t.Run("HasSolver true", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		_ = resolver.RegisterSolver(&cov91MockChallengeSolver{})
+
+		if !resolver.HasSolver("mock-01") {
+			t.Error("expected HasSolver to return true")
+		}
+	})
+
+	t.Run("HasSolver false", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+
+		if resolver.HasSolver("unknown-01") {
+			t.Error("expected HasSolver to return false")
+		}
+	})
+
+	t.Run("Solve nil authorization", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		_, err := resolver.Solve(context.Background(), nil, "keyAuth")
+		if !errors.Is(err, ErrNilAuthorization) {
+			t.Errorf("expected ErrNilAuthorization, got %v", err)
+		}
+	})
+
+	t.Run("Solve empty domain", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		authz := &acme.Authorization{
+			Identifier: acme.AuthzID{Value: ""},
+			Challenges: []*acme.Challenge{
+				{Type: "mock-01", Status: "pending"},
+			},
+		}
+		_, err := resolver.Solve(context.Background(), authz, "keyAuth")
+		if !errors.Is(err, ErrEmptyDomain) {
+			t.Errorf("expected ErrEmptyDomain, got %v", err)
+		}
+	})
+
+	t.Run("Solve empty keyAuth", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		authz := &acme.Authorization{
+			Identifier: acme.AuthzID{Value: "example.com"},
+			Challenges: []*acme.Challenge{
+				{Type: "mock-01", Status: "pending"},
+			},
+		}
+		_, err := resolver.Solve(context.Background(), authz, "")
+		if !errors.Is(err, ErrEmptyKeyAuth) {
+			t.Errorf("expected ErrEmptyKeyAuth, got %v", err)
+		}
+	})
+
+	t.Run("Solve when closed", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		_ = resolver.Close()
+
+		authz := &acme.Authorization{
+			Identifier: acme.AuthzID{Value: "example.com"},
+			Challenges: []*acme.Challenge{
+				{Type: "mock-01", Status: "pending"},
+			},
+		}
+		_, err := resolver.Solve(context.Background(), authz, "keyAuth")
+		if !errors.Is(err, ErrResolverClosed) {
+			t.Errorf("expected ErrResolverClosed, got %v", err)
+		}
+	})
+
+	t.Run("Solve no matching solver", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		authz := &acme.Authorization{
+			Identifier: acme.AuthzID{Value: "example.com"},
+			Challenges: []*acme.Challenge{
+				{Type: "unknown-01", Status: "pending"},
+			},
+		}
+		_, err := resolver.Solve(context.Background(), authz, "keyAuth")
+		if !errors.Is(err, ErrNoChallengeSupported) {
+			t.Errorf("expected ErrNoChallengeSupported, got %v", err)
+		}
+	})
+
+	t.Run("UnregisterSolver", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		solver := &cov91MockChallengeSolver{}
+		resolver.RegisterSolver(solver)
+
+		if !resolver.HasSolver("mock-01") {
+			t.Fatal("solver should be registered")
+		}
+
+		resolver.UnregisterSolver("mock-01")
+
+		if resolver.HasSolver("mock-01") {
+			t.Error("solver should have been removed")
+		}
+	})
+
+	t.Run("ListSolvers", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		resolver.RegisterSolver(&cov91MockChallengeSolver{})
+
+		solvers := resolver.ListSolvers()
+		found := false
+		for _, s := range solvers {
+			if s == "mock-01" {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Error("expected mock-01 in solver list")
+		}
+	})
+
+	t.Run("SolverCount", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		initialCount := resolver.SolverCount()
+
+		resolver.RegisterSolver(&cov91MockChallengeSolver{})
+
+		if resolver.SolverCount() != initialCount+1 {
+			t.Error("expected solver count to increase by 1")
+		}
+	})
+
+	t.Run("IsClosed false", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		if resolver.IsClosed() {
+			t.Error("expected IsClosed to return false")
+		}
+	})
+
+	t.Run("IsClosed true", func(t *testing.T) {
+		resolver := NewChallengeResolver()
+		resolver.Close()
+		if !resolver.IsClosed() {
+			t.Error("expected IsClosed to return true")
+		}
+	})
+}
