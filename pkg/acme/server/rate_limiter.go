@@ -333,22 +333,29 @@ func (rl *RateLimiter) MiddlewareFunc(resourceKeyFunc func(r *http.Request) stri
 	}
 }
 
+// retryAfterSeconds returns interval as the whole seconds of a Retry-After
+// header, rounded up and at least 1: rounded down, an interval below a second
+// told the client to retry at once, into the same limit.
+func retryAfterSeconds(interval time.Duration) int {
+	return max(int(math.Ceil(interval.Seconds())), 1)
+}
+
 // writeRateLimitError writes an RFC 8555 compliant rate limit error response.
 // Per RFC 8555 Section 6.6, this includes:
 // - HTTP 429 Too Many Requests status
 // - Retry-After header with seconds as integer
 // - ACME error JSON with type "urn:ietf:params:acme:error:rateLimited"
 func (rl *RateLimiter) writeRateLimitError(w http.ResponseWriter) {
-	retryAfterSeconds := int(rl.Interval.Seconds())
+	seconds := retryAfterSeconds(rl.Interval)
 
 	// Per RFC 8555 Section 6.6: Retry-After header MUST be in seconds (integer)
 	// NOT a Go duration string like "1m0s"
-	w.Header().Set("Retry-After", fmt.Sprintf("%d", retryAfterSeconds))
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
 	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(http.StatusTooManyRequests)
 
 	// Create RFC 8555 compliant ACME error response
-	detail := fmt.Sprintf("Rate limit exceeded. Please retry after %d seconds.", retryAfterSeconds)
+	detail := fmt.Sprintf("Rate limit exceeded. Please retry after %d seconds.", seconds)
 	acmeError := common.RateLimited(detail)
 
 	// Write the ACME error response

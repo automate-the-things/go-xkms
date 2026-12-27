@@ -109,8 +109,8 @@ func TestAccountHandler_AccountDAOCreationFailure(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.AccountHandler(resp, req)
 
-	// parseKID calls AccountDAO first, so when it fails, we get MalformedError not ServerInternal
-	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+	// The account store fails while the signature is checked: the server's fault, not the client's
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestAccountHandler_SaveFailure(t *testing.T) {

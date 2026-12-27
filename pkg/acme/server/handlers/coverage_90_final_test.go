@@ -798,8 +798,8 @@ func TestAccountHandler_ErrorPaths(t *testing.T) {
 
 		rr3 := httptest.NewRecorder()
 		service.AccountHandler(rr3, req3)
-		// parseKID should fail since account is deactivated
-		assert.Equal(t, http.StatusBadRequest, rr3.Code)
+		// RFC 8555 Section 7.3.6
+		assertErrorType(t, rr3, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 	})
 
 	t.Run("Invalid contact update", func(t *testing.T) {

@@ -804,8 +804,7 @@ func TestRevokeCertHandler_InactiveAccountCov(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.RevokeCertHandler(resp, req)
 
-	// Should fail because account is deactivated (parseKID will reject)
-	assert.Equal(t, http.StatusBadRequest, resp.Code)
+	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 // TestRevokeCertHandler_InvalidCertEncodingCov tests RevokeCertHandler with invalid base64

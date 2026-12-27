@@ -42,7 +42,7 @@ func (s *RestService) CertificateHandler(w http.ResponseWriter, r *http.Request)
 	}
 	certificate, err := certificateDAO.Get(ctx, entities.StringToEntityID(serial))
 	if err != nil {
-		writeError(w, common.MalformedError("Certificate not found", nil))
+		writeError(w, s.storeReadProblem(err, "certificate"))
 		return
 	}
 
@@ -57,6 +57,16 @@ func (s *RestService) CertificateHandler(w http.ResponseWriter, r *http.Request)
 			"stored_serial", certificate.Serial)
 		writeError(w, common.MalformedError("Certificate not found", nil))
 		return
+	}
+
+	// RFC 8555 Section 6.5: every successful answer to a POST carries a nonce.
+	if r.Method == http.MethodPost {
+		nonce, err := s.generateNonce()
+		if err != nil {
+			writeError(w, common.ServerInternal("Unable to generate nonce"))
+			return
+		}
+		w.Header().Set("Replay-Nonce", nonce)
 	}
 
 	w.Header().Set("Content-Type", "application/pem-certificate-chain")

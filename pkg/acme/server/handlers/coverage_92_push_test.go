@@ -1201,8 +1201,8 @@ func TestCov92_KeyChangeHandler_AccountDAOCreationFailure(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.KeyChangeHandler(resp, req)
 
-	// parseKID creates its own AccountDAO which will fail
-	require.Equal(t, http.StatusBadRequest, resp.Code)
+	// The account store fails while the signature is checked
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 // --- RevokeCertHandler additional error path tests ---

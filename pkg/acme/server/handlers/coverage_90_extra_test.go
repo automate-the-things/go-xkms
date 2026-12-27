@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/gorilla/mux"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -101,9 +102,8 @@ func TestAccountHandlerDeactivated(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.AccountHandler(rr, req)
 
-	// AccountHandler returns 400 (MalformedError) for deactivated accounts
-	// because parseKID returns ErrAccountDeactivated which triggers a generic error
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	// RFC 8555 Section 7.3.6
+	assertErrorType(t, rr, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 // TestOrderHandlerAccessOtherAccountOrder tests accessing another account's order

@@ -563,9 +563,16 @@ func createJWSRequest(t *testing.T, service *RestService, key *TestKey, url stri
 	// Get a valid nonce
 	nonce, err := service.GetNonceService().Generate()
 	require.NoError(t, err)
+	return createJWSRequestWithNonce(t, service, key, nonce, url, payload, useKID, accountID)
+}
+
+// createJWSRequestWithNonce is createJWSRequest with the caller's nonce.
+func createJWSRequestWithNonce(t *testing.T, service *RestService, key *TestKey, nonce, url string, payload interface{}, useKID bool, accountID uint64) *http.Request {
+	t.Helper()
 
 	// Marshal payload
 	var payloadBytes []byte
+	var err error
 	if payload != nil {
 		payloadBytes, err = json.Marshal(payload)
 		require.NoError(t, err)

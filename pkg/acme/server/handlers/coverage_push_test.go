@@ -988,7 +988,7 @@ func TestCoveragePush_KeyChangeHandler_AccountNotFound(t *testing.T) {
 
 	service.KeyChangeHandler(w, req)
 
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assertErrorType(t, w, common.ErrTypeAccountDoesNotExist, http.StatusNotFound)
 }
 
 // =============================================================================
@@ -1332,7 +1332,7 @@ func TestCoveragePush_OrderResponse_NonceError(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	service.orderResponse(w, order)
+	service.orderResponse(w, order, http.StatusOK)
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }

@@ -153,8 +153,8 @@ func TestAccountHandler_DeactivateAlreadyDeactivated(t *testing.T) {
 	resp2 := httptest.NewRecorder()
 	service.AccountHandler(resp2, req2)
 
-	// Should return malformed error
-	assertErrorType(t, resp2, common.ErrTypeMalformedError, http.StatusBadRequest)
+	// RFC 8555, section 7.3.6: a deactivated account is refused with 401
+	assertErrorType(t, resp2, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 func TestAccountHandler_InvalidContactUpdate(t *testing.T) {

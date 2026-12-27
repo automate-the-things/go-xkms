@@ -26,6 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/ratelimit"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDefaultRateLimitConfig(t *testing.T) {
@@ -235,6 +236,33 @@ func TestRateLimiter_RetryAfterHeaderIsInteger(t *testing.T) {
 			if strings.Contains(retryAfter, "h") || strings.Contains(retryAfter, "m") || strings.Contains(retryAfter, "s") {
 				t.Errorf("Retry-After should be integer seconds, not Go duration string: %s", retryAfter)
 			}
+		})
+	}
+}
+
+// TestRetryAfter_SubSecond checks that Retry-After is rounded up: 0 would send
+// the client straight back into the limit.
+func TestRetryAfter_SubSecond(t *testing.T) {
+	for interval, want := range map[time.Duration]string{
+		200 * time.Millisecond:  "1",
+		time.Second:             "1",
+		1500 * time.Millisecond: "2",
+	} {
+		t.Run(interval.String(), func(t *testing.T) {
+			limit := &RateLimit{MaxRequests: 0, Interval: interval}
+
+			resp := httptest.NewRecorder()
+			NewRateLimiter(limit.MaxRequests, limit.Interval).writeRateLimitError(resp)
+			require.Equal(t, http.StatusTooManyRequests, resp.Code)
+			require.Equal(t, want, resp.Result().Header.Get("Retry-After"))
+
+			tenants := NewTenantRateLimiter(&TenantRateLimiterConfig{
+				DefaultConfig: &RateLimitConfig{FailedValidationRate: limit},
+			}, nil, ClientID, "failed-validation")
+			defer tenants.Stop()
+			resp = httptest.NewRecorder()
+			tenants.writeRateLimitError(resp, "")
+			require.Equal(t, want, resp.Result().Header.Get("Retry-After"))
 		})
 	}
 }

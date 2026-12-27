@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 )
@@ -73,6 +74,10 @@ func (s *RestService) RenewalInfoHandler(w http.ResponseWriter, r *http.Request)
 	// revoke_cert.go look them up.
 	serial := certID.Serial.Text(16)
 	stored, err := certificateDAO.Get(r.Context(), entities.StringToEntityID(serial))
+	if err != nil && !qrdbsdk.IsDAONotFound(err) {
+		writeError(w, s.storeReadProblem(err, "certificate"))
+		return
+	}
 	if err != nil || stored.Serial != serial {
 		writeError(w, common.NotFound(renewalInfoNotFound))
 		return
