@@ -77,8 +77,8 @@ func TestPhoneSigner_Sign_Success(t *testing.T) {
 
 	signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
 
-	digest := []byte("data-to-sign-hash-32-bytes-long!")
-	sig, err := signer.SignMessage(rand.Reader, digest, crypto.SHA256)
+	message := []byte("data-to-sign")
+	sig, err := signer.SignMessage(rand.Reader, message, crypto.SHA256)
 	if err != nil {
 		t.Fatalf("expected nil error, got %v", err)
 	}
@@ -102,7 +102,7 @@ func TestPhoneSigner_Sign_RPCError(t *testing.T) {
 	b := newTestBackend(t, sender)
 	signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
 
-	_, err = signer.SignMessage(rand.Reader, []byte("digest"), crypto.SHA256)
+	_, err = signer.SignMessage(rand.Reader, []byte("message"), crypto.SHA256)
 	if !errors.Is(err, ErrSigningFailed) {
 		t.Errorf("expected ErrSigningFailed, got %v", err)
 	}
@@ -151,7 +151,7 @@ func TestPhoneSigner_Sign_KeepsPhoneRefusal(t *testing.T) {
 			b := newTestBackend(t, sender)
 			signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
 
-			_, err := signer.SignMessage(rand.Reader, []byte("digest"), crypto.SHA256)
+			_, err := signer.SignMessage(rand.Reader, []byte("message"), crypto.SHA256)
 			if !errors.Is(err, ErrSigningFailed) {
 				t.Errorf("expected ErrSigningFailed, got %v", err)
 			}
@@ -205,7 +205,7 @@ func TestPhoneSigner_Sign_ExistingCodesStaySigningFailed(t *testing.T) {
 			b := newTestBackend(t, sender)
 			signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
 
-			_, err := signer.SignMessage(rand.Reader, []byte("digest"), crypto.SHA256)
+			_, err := signer.SignMessage(rand.Reader, []byte("message"), crypto.SHA256)
 			if err != ErrSigningFailed {
 				t.Errorf("expected ErrSigningFailed alone, got %v", err)
 			}
@@ -291,7 +291,7 @@ func TestPhoneSigner_Sign_TransportError(t *testing.T) {
 	b := newTestBackend(t, sender)
 	signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
 
-	_, err = signer.SignMessage(rand.Reader, []byte("digest"), crypto.SHA256)
+	_, err = signer.SignMessage(rand.Reader, []byte("message"), crypto.SHA256)
 	if !errors.Is(err, ErrSigningFailed) {
 		t.Errorf("expected ErrSigningFailed, got %v", err)
 	}
@@ -309,7 +309,7 @@ func TestPhoneSigner_Sign_BackendClosed(t *testing.T) {
 
 	_ = b.Close()
 
-	_, err = signer.SignMessage(rand.Reader, []byte("digest"), crypto.SHA256)
+	_, err = signer.SignMessage(rand.Reader, []byte("message"), crypto.SHA256)
 	if !errors.Is(err, ErrSigningFailed) {
 		t.Errorf("expected ErrSigningFailed (wrapping ErrBackendClosed), got %v", err)
 	}
@@ -335,7 +335,7 @@ func TestPhoneSigner_Sign_NoReplyStaysSigningFailed(t *testing.T) {
 			b := newTestBackend(t, sender)
 			signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
 
-			_, err := signer.SignMessage(rand.Reader, []byte("digest"), crypto.SHA256)
+			_, err := signer.SignMessage(rand.Reader, []byte("message"), crypto.SHA256)
 			if err != ErrSigningFailed {
 				t.Errorf("expected bare ErrSigningFailed, got %v", err)
 			}
@@ -347,7 +347,7 @@ func TestPhoneSigner_Sign_NoReplyStaysSigningFailed(t *testing.T) {
 		signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
 		_ = b.Close()
 
-		_, err := signer.SignMessage(rand.Reader, []byte("digest"), crypto.SHA256)
+		_, err := signer.SignMessage(rand.Reader, []byte("message"), crypto.SHA256)
 		if err != ErrSigningFailed {
 			t.Errorf("expected bare ErrSigningFailed, got %v", err)
 		}
@@ -372,7 +372,7 @@ func TestPhoneSigner_Sign_SenderUnsupportedAlgorithm(t *testing.T) {
 	b := newTestBackend(t, sender)
 	signer := newPhoneSigner(b, "test-key", "ES256", &key.PublicKey)
 
-	_, err = signer.SignMessage(rand.Reader, []byte("digest"), crypto.SHA256)
+	_, err = signer.SignMessage(rand.Reader, []byte("message"), crypto.SHA256)
 	if !errors.Is(err, ErrUnsupportedAlgorithm) {
 		t.Errorf("expected ErrUnsupportedAlgorithm, got %v", err)
 	}

@@ -26,6 +26,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -634,6 +635,16 @@ func pinnedSigner(ctx context.Context, b Backend, attrs *types.KeyAttributes, re
 	return signer, nil
 }
 
+// signHashedMessage signs msg, whose digest under the hash opts names is
+// digest. A crypto.MessageSigner (a phone key) hashes the message itself and
+// cannot sign a digest, so it gets msg; every other signer gets digest.
+func signHashedMessage(signer crypto.Signer, random io.Reader, msg, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if ms, ok := signer.(crypto.MessageSigner); ok {
+		return ms.SignMessage(random, msg, opts)
+	}
+	return signer.Sign(random, digest, opts)
+}
+
 // signWithSigner signs req's data with signer, which holds the key attrs
 // describes. See Sign.
 func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
@@ -710,8 +721,8 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 	// 9.1) while taking an already-hashed input (PKCS#11 v3.2 section 6.1.15),
 	// so naming the hash cannot by itself mean "hash the data".
 	digest := req.Data
-	callerDigest := h == 0 || req.DataIsDigest
-	if !callerDigest {
+	hasMessage := h != 0 && !req.DataIsDigest
+	if hasMessage {
 		hasher := h.New()
 		hasher.Write(req.Data)
 		digest = hasher.Sum(nil)
@@ -752,9 +763,8 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 	}
 
 	var sig []byte
-	if ms, ok := signer.(crypto.MessageSigner); ok && !callerDigest {
-		// The signer hashes the message itself (a phone key).
-		sig, err = ms.SignMessage(rand.Reader, req.Data, opts)
+	if hasMessage {
+		sig, err = signHashedMessage(signer, rand.Reader, req.Data, digest, opts)
 	} else {
 		sig, err = signer.Sign(rand.Reader, digest, opts)
 	}
