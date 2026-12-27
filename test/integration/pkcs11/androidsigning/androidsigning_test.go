@@ -116,8 +116,23 @@ func (s *signer) write(t *testing.T, path, content string) {
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 }
 
+// withoutModuleSettings returns env without the module's XKMS_PKCS11_*
+// settings. The devcontainer sets them for the suites that share its server;
+// its auto-init setting and SO PIN would initialize this suite's token before
+// the suite does.
+func withoutModuleSettings(env []string) []string {
+	kept := make([]string, 0, len(env))
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "XKMS_PKCS11_") {
+			kept = append(kept, kv)
+		}
+	}
+	return kept
+}
+
 // run runs a tool with the module's remote-mode settings and the PINs in its
-// environment. No PIN may appear in its arguments.
+// environment, and none of the caller's module settings. No PIN may appear in
+// its arguments.
 func (s *signer) run(t *testing.T, pin, name string, args ...string) (string, error) {
 	t.Helper()
 	for _, arg := range args {
@@ -130,7 +145,7 @@ func (s *signer) run(t *testing.T, pin, name string, args ...string) (string, er
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = 10 * time.Second
 	cmd.Dir = s.dir
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(withoutModuleSettings(os.Environ()),
 		"XKMS_PKCS11_MODE=remote",
 		"XKMS_PKCS11_TARGET="+strings.TrimPrefix(s.server.URLs["grpc"], "grpcs://"),
 		"XKMS_PKCS11_TLS_ENABLED=true",
