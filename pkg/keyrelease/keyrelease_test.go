@@ -1004,27 +1004,50 @@ func TestReleaseKey_ErrReleaseClassUnsupported(t *testing.T) {
 // step 4, though the condition accepts its class; the same entry declared a
 // target releases.
 func TestReleaseKey_VerifiedFormatThatIsNoReleaseTarget(t *testing.T) {
-	const enrolOnly, classTrustZone = "dice", "trustzone"
+	const added = "test/added-quote"
 	accept := func(t *testing.T, f *fixture, req *Request, target bool) {
 		t.Helper()
-		entry := evidenceEntry(enrolOnly, classTrustZone)
-		entry.ReleaseTarget = target
-		require.NoError(t, f.r.registry.Register(entry))
-		req.Record.Policy.Release.PlatformClasses = []string{classTrustZone}
-		req.Record.Policy.Release.MinTCB = nil
+		acceptEntry(t, f, req, added, classTPM, target)
 	}
 	assertRefused(t, ErrReleaseClassUnsupported, func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
 		accept(t, f, req, false)
-		a.format = enrolOnly
+		a.format = added
 	})
 
 	f := newFixture(t)
 	req, a := f.request(t)
 	accept(t, f, &req, true)
-	a.format = enrolOnly
+	a.format = added
 	rel, err := f.r.ReleaseKey(context.Background(), req)
 	require.NoError(t, err)
 	assert.NotNil(t, rel)
+}
+
+// The contract excludes the class trustzone from release: a format of it is
+// refused at step 4 though its entry declares it a release target and the
+// condition accepts the class.
+func TestReleaseKey_TrustZoneIsNeverAReleaseTarget(t *testing.T) {
+	for _, name := range []EvidenceFormat{"dice", "test/hardware-root"} {
+		for _, target := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/target=%t", name, target), func(t *testing.T) {
+				assertRefused(t, ErrReleaseClassUnsupported, func(t *testing.T, f *fixture, req *Request, a *fakeAppraisal) {
+					acceptEntry(t, f, req, name, "trustzone", target)
+					a.format = name
+				})
+			})
+		}
+	}
+}
+
+// acceptEntry registers a verified format of class with f's Releaser, declared
+// a release target or not, and makes req's condition accept that class.
+func acceptEntry(t *testing.T, f *fixture, req *Request, name EvidenceFormat, class string, target bool) {
+	t.Helper()
+	entry := evidenceEntry(name, class)
+	entry.ReleaseTarget = target
+	require.NoError(t, f.r.registry.Register(entry))
+	req.Record.Policy.Release.PlatformClasses = []string{class}
+	req.Record.Policy.Release.MinTCB = nil
 }
 
 // A measurement log format is registered under the class of the registers it
