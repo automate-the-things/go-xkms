@@ -1,6 +1,6 @@
 # Signing — Architecture
 
-> **Status: NORMATIVE** · Feature: `signing` · Repo: `go-xkms` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `signing` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -89,7 +89,7 @@ guarantees.
   multi-backend interface is implemented for every backend in the same change,
   and TPM2 is one of eight.
 - **Leaving the generic signer/signature store under `pkg/tpm2/store`.** `SignerStore`'s
-  implementation is backend-agnostic (`storage.Backend` in,
+  implementation is backend-agnostic (`*qrdbsdk.DAOFactory` in,
   `qrdbsdk.GenericDAO` out). Rejected: a
   `pkg/xkms` → `pkg/tpm2/store` dependency for code that is not TPM-specific
   misrepresents ownership regardless of whether it compiles, and the
