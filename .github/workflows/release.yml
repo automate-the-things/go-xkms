@@ -9,10 +9,13 @@ on:
   # prepares a pull request and pushes a `release/<version>` BRANCH (no `v*`
   # tag, so this workflow does not see it), and `scripts/release-tag.sh` /
   # `make release-tag` -- run only after that pull request has merged --
-  # creates and pushes the three lockstep tags this trigger matches. A direct
-  # push to `main` therefore can no longer produce a tag at all: nothing but
-  # release-tag.sh ever creates one, and it refuses to run against anything
-  # but a fetched, reviewed, merged main. See docs/release-engineering/.
+  # creates and pushes the lockstep tags, whose `v*` one this trigger matches.
+  # It refuses to run against anything but a fetched, reviewed, merged main.
+  # The one other thing that creates a `v*` tag is scripts/release-on-push.sh
+  # (release-on-push.yml, #3601), after CI passed for a push to `main`. It
+  # pushes with the workflow token, which starts no workflow, so this trigger
+  # does not see that tag: it dispatches this workflow with per_push=true
+  # instead (below). See docs/release-engineering/.
   #
   # RECOVERY PATH (go-xkms#44). A tag push is the normal trigger, but when the
   # pipeline itself is broken the tag is already published and CANNOT be moved
