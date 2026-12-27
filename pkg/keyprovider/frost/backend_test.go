@@ -669,6 +669,34 @@ func TestFrostBackend_RotateKey_ReportsFailedRestore(t *testing.T) {
 	assert.Equal(t, pkg.VerificationShares, public.VerificationShares)
 }
 
+// TestKeyStore_ReplaceKeyPackage_ShareReadFailureKeepsOldKey proves a
+// replacement that cannot read an old verification share, and so could not
+// restore it, fails before any record changes.
+func TestKeyStore_ReplaceKeyPackage_ShareReadFailureKeepsOldKey(t *testing.T) {
+	kv, daos := newFailingDAOs()
+	backend, err := NewBackend(&Config{DAOs: daos, SecretBackend: newMockSecretBackend()})
+	require.NoError(t, err)
+	attrs := &types.KeyAttributes{CN: "test-key", StoreType: types.StoreFrost}
+	oldPkg, _ := testKeyPackage(attrs.CN)
+	require.NoError(t, backend.ImportKeyPackage(context.Background(), attrs, oldPkg))
+	keyID, err := storageKeyIDOf(attrs)
+	require.NoError(t, err)
+	_, metadata, err := backend.keystore.LoadKeyPackage(context.Background(), keyID, 0)
+	require.NoError(t, err)
+	newPkg, _ := testKeyPackage(attrs.CN)
+	newPkg.GroupPublicKey = []byte{1}
+
+	kv.failOn(failGet, shareEntityType)
+	err = backend.keystore.replaceKeyPackage(context.Background(), keyID, newPkg, metadata)
+	require.ErrorIs(t, err, errInjected)
+	assert.ErrorContains(t, err, "load verification share")
+
+	kv.failOn("", "")
+	got, _, err := backend.keystore.LoadKeyPackage(context.Background(), keyID, 0)
+	require.NoError(t, err)
+	assert.Equal(t, oldPkg, got)
+}
+
 // fixedKeyGenerator is a KeyGenerator that always returns its packages.
 type fixedKeyGenerator []*KeyPackage
 
