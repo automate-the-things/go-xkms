@@ -19,70 +19,70 @@ import (
 	"strconv"
 )
 
-// LMSType is the IANA type code of an LMS parameter set: the hash function and
+// lmsCode is the IANA type code of an LMS parameter set: the hash function and
 // the height of one Merkle tree.
-type LMSType uint32
+type lmsCode uint32
 
 // The LMS parameter sets SP 800-208 approves. RFC 8554 assigns the codes of the
 // SHA-256 sets with 32-byte nodes, RFC 9858 the others.
 const (
-	LMSSHA256M32H5  LMSType = 0x05
-	LMSSHA256M32H10 LMSType = 0x06
-	LMSSHA256M32H15 LMSType = 0x07
-	LMSSHA256M32H20 LMSType = 0x08
-	LMSSHA256M32H25 LMSType = 0x09
-	LMSSHA256M24H5  LMSType = 0x0a
-	LMSSHA256M24H10 LMSType = 0x0b
-	LMSSHA256M24H15 LMSType = 0x0c
-	LMSSHA256M24H20 LMSType = 0x0d
-	LMSSHA256M24H25 LMSType = 0x0e
-	LMSSHAKEM32H5   LMSType = 0x0f
-	LMSSHAKEM32H10  LMSType = 0x10
-	LMSSHAKEM32H15  LMSType = 0x11
-	LMSSHAKEM32H20  LMSType = 0x12
-	LMSSHAKEM32H25  LMSType = 0x13
-	LMSSHAKEM24H5   LMSType = 0x14
-	LMSSHAKEM24H10  LMSType = 0x15
-	LMSSHAKEM24H15  LMSType = 0x16
-	LMSSHAKEM24H20  LMSType = 0x17
-	LMSSHAKEM24H25  LMSType = 0x18
+	lmsSHA256M32H5  lmsCode = 0x05
+	lmsSHA256M32H10 lmsCode = 0x06
+	lmsSHA256M32H15 lmsCode = 0x07
+	lmsSHA256M32H20 lmsCode = 0x08
+	lmsSHA256M32H25 lmsCode = 0x09
+	lmsSHA256M24H5  lmsCode = 0x0a
+	lmsSHA256M24H10 lmsCode = 0x0b
+	lmsSHA256M24H15 lmsCode = 0x0c
+	lmsSHA256M24H20 lmsCode = 0x0d
+	lmsSHA256M24H25 lmsCode = 0x0e
+	lmsSHAKEM32H5   lmsCode = 0x0f
+	lmsSHAKEM32H10  lmsCode = 0x10
+	lmsSHAKEM32H15  lmsCode = 0x11
+	lmsSHAKEM32H20  lmsCode = 0x12
+	lmsSHAKEM32H25  lmsCode = 0x13
+	lmsSHAKEM24H5   lmsCode = 0x14
+	lmsSHAKEM24H10  lmsCode = 0x15
+	lmsSHAKEM24H15  lmsCode = 0x16
+	lmsSHAKEM24H20  lmsCode = 0x17
+	lmsSHAKEM24H25  lmsCode = 0x18
 )
 
 // String returns the name the RFCs give the parameter set.
-func (t LMSType) String() string {
+func (t lmsCode) String() string {
 	if params, ok := lmsParameterSets[t]; ok {
 		return params.name
 	}
 	return "unknown LMS type " + hexCode(uint32(t))
 }
 
-// LMOTSType is the IANA type code of an LM-OTS parameter set: the hash function
+// lmotsCode is the IANA type code of an LM-OTS parameter set: the hash function
 // and the Winternitz width of the one-time signatures in a tree's leaves.
-type LMOTSType uint32
+type lmotsCode uint32
 
 // The LM-OTS parameter sets SP 800-208 approves. RFC 8554 assigns the codes of
 // the SHA-256 sets with 32-byte hashes, RFC 9858 the others.
 const (
-	LMOTSSHA256N32W1 LMOTSType = 0x01
-	LMOTSSHA256N32W2 LMOTSType = 0x02
-	LMOTSSHA256N32W4 LMOTSType = 0x03
-	LMOTSSHA256N32W8 LMOTSType = 0x04
-	LMOTSSHA256N24W1 LMOTSType = 0x05
-	LMOTSSHA256N24W2 LMOTSType = 0x06
-	LMOTSSHA256N24W4 LMOTSType = 0x07
-	LMOTSSHA256N24W8 LMOTSType = 0x08
-	LMOTSSHAKEN32W1  LMOTSType = 0x09
-	LMOTSSHAKEN32W2  LMOTSType = 0x0a
-	LMOTSSHAKEN32W4  LMOTSType = 0x0b
-	LMOTSSHAKEN32W8  LMOTSType = 0x0c
-	LMOTSSHAKEN24W1  LMOTSType = 0x0d
-	LMOTSSHAKEN24W2  LMOTSType = 0x0e
-	LMOTSSHAKEN24W4  LMOTSType = 0x0f
-	LMOTSSHAKEN24W8  LMOTSType = 0x10
+	lmotsSHA256N32W1 lmotsCode = 0x01
+	lmotsSHA256N32W2 lmotsCode = 0x02
+	lmotsSHA256N32W4 lmotsCode = 0x03
+	lmotsSHA256N32W8 lmotsCode = 0x04
+	lmotsSHA256N24W1 lmotsCode = 0x05
+	lmotsSHA256N24W2 lmotsCode = 0x06
+	lmotsSHA256N24W4 lmotsCode = 0x07
+	lmotsSHA256N24W8 lmotsCode = 0x08
+	lmotsSHAKEN32W1  lmotsCode = 0x09
+	lmotsSHAKEN32W2  lmotsCode = 0x0a
+	lmotsSHAKEN32W4  lmotsCode = 0x0b
+	lmotsSHAKEN32W8  lmotsCode = 0x0c
+	lmotsSHAKEN24W1  lmotsCode = 0x0d
+	lmotsSHAKEN24W2  lmotsCode = 0x0e
+	lmotsSHAKEN24W4  lmotsCode = 0x0f
+	lmotsSHAKEN24W8  lmotsCode = 0x10
 )
 
 // String returns the name the RFCs give the parameter set.
-func (t LMOTSType) String() string {
+func (t lmotsCode) String() string {
 	if params, ok := lmotsParameterSets[t]; ok {
 		return params.name
 	}
@@ -135,27 +135,27 @@ type lmsParameters struct {
 	height int
 }
 
-var lmsParameterSets = map[LMSType]lmsParameters{
-	LMSSHA256M32H5:  {name: "LMS_SHA256_M32_H5", hash: sha256n32, height: 5},
-	LMSSHA256M32H10: {name: "LMS_SHA256_M32_H10", hash: sha256n32, height: 10},
-	LMSSHA256M32H15: {name: "LMS_SHA256_M32_H15", hash: sha256n32, height: 15},
-	LMSSHA256M32H20: {name: "LMS_SHA256_M32_H20", hash: sha256n32, height: 20},
-	LMSSHA256M32H25: {name: "LMS_SHA256_M32_H25", hash: sha256n32, height: 25},
-	LMSSHA256M24H5:  {name: "LMS_SHA256_M24_H5", hash: sha256n24, height: 5},
-	LMSSHA256M24H10: {name: "LMS_SHA256_M24_H10", hash: sha256n24, height: 10},
-	LMSSHA256M24H15: {name: "LMS_SHA256_M24_H15", hash: sha256n24, height: 15},
-	LMSSHA256M24H20: {name: "LMS_SHA256_M24_H20", hash: sha256n24, height: 20},
-	LMSSHA256M24H25: {name: "LMS_SHA256_M24_H25", hash: sha256n24, height: 25},
-	LMSSHAKEM32H5:   {name: "LMS_SHAKE_M32_H5", hash: shaken32, height: 5},
-	LMSSHAKEM32H10:  {name: "LMS_SHAKE_M32_H10", hash: shaken32, height: 10},
-	LMSSHAKEM32H15:  {name: "LMS_SHAKE_M32_H15", hash: shaken32, height: 15},
-	LMSSHAKEM32H20:  {name: "LMS_SHAKE_M32_H20", hash: shaken32, height: 20},
-	LMSSHAKEM32H25:  {name: "LMS_SHAKE_M32_H25", hash: shaken32, height: 25},
-	LMSSHAKEM24H5:   {name: "LMS_SHAKE_M24_H5", hash: shaken24, height: 5},
-	LMSSHAKEM24H10:  {name: "LMS_SHAKE_M24_H10", hash: shaken24, height: 10},
-	LMSSHAKEM24H15:  {name: "LMS_SHAKE_M24_H15", hash: shaken24, height: 15},
-	LMSSHAKEM24H20:  {name: "LMS_SHAKE_M24_H20", hash: shaken24, height: 20},
-	LMSSHAKEM24H25:  {name: "LMS_SHAKE_M24_H25", hash: shaken24, height: 25},
+var lmsParameterSets = map[lmsCode]lmsParameters{
+	lmsSHA256M32H5:  {name: "LMS_SHA256_M32_H5", hash: sha256n32, height: 5},
+	lmsSHA256M32H10: {name: "LMS_SHA256_M32_H10", hash: sha256n32, height: 10},
+	lmsSHA256M32H15: {name: "LMS_SHA256_M32_H15", hash: sha256n32, height: 15},
+	lmsSHA256M32H20: {name: "LMS_SHA256_M32_H20", hash: sha256n32, height: 20},
+	lmsSHA256M32H25: {name: "LMS_SHA256_M32_H25", hash: sha256n32, height: 25},
+	lmsSHA256M24H5:  {name: "LMS_SHA256_M24_H5", hash: sha256n24, height: 5},
+	lmsSHA256M24H10: {name: "LMS_SHA256_M24_H10", hash: sha256n24, height: 10},
+	lmsSHA256M24H15: {name: "LMS_SHA256_M24_H15", hash: sha256n24, height: 15},
+	lmsSHA256M24H20: {name: "LMS_SHA256_M24_H20", hash: sha256n24, height: 20},
+	lmsSHA256M24H25: {name: "LMS_SHA256_M24_H25", hash: sha256n24, height: 25},
+	lmsSHAKEM32H5:   {name: "LMS_SHAKE_M32_H5", hash: shaken32, height: 5},
+	lmsSHAKEM32H10:  {name: "LMS_SHAKE_M32_H10", hash: shaken32, height: 10},
+	lmsSHAKEM32H15:  {name: "LMS_SHAKE_M32_H15", hash: shaken32, height: 15},
+	lmsSHAKEM32H20:  {name: "LMS_SHAKE_M32_H20", hash: shaken32, height: 20},
+	lmsSHAKEM32H25:  {name: "LMS_SHAKE_M32_H25", hash: shaken32, height: 25},
+	lmsSHAKEM24H5:   {name: "LMS_SHAKE_M24_H5", hash: shaken24, height: 5},
+	lmsSHAKEM24H10:  {name: "LMS_SHAKE_M24_H10", hash: shaken24, height: 10},
+	lmsSHAKEM24H15:  {name: "LMS_SHAKE_M24_H15", hash: shaken24, height: 15},
+	lmsSHAKEM24H20:  {name: "LMS_SHAKE_M24_H20", hash: shaken24, height: 20},
+	lmsSHAKEM24H25:  {name: "LMS_SHAKE_M24_H25", hash: shaken24, height: 25},
 }
 
 // lmotsParameters is one row of RFC 8554 table 1 or RFC 9858 table 1.
@@ -171,21 +171,21 @@ type lmotsParameters struct {
 	shift int
 }
 
-var lmotsParameterSets = map[LMOTSType]lmotsParameters{
-	LMOTSSHA256N32W1: {name: "LMOTS_SHA256_N32_W1", hash: sha256n32, width: 1, chains: 265, shift: 7},
-	LMOTSSHA256N32W2: {name: "LMOTS_SHA256_N32_W2", hash: sha256n32, width: 2, chains: 133, shift: 6},
-	LMOTSSHA256N32W4: {name: "LMOTS_SHA256_N32_W4", hash: sha256n32, width: 4, chains: 67, shift: 4},
-	LMOTSSHA256N32W8: {name: "LMOTS_SHA256_N32_W8", hash: sha256n32, width: 8, chains: 34, shift: 0},
-	LMOTSSHA256N24W1: {name: "LMOTS_SHA256_N24_W1", hash: sha256n24, width: 1, chains: 200, shift: 8},
-	LMOTSSHA256N24W2: {name: "LMOTS_SHA256_N24_W2", hash: sha256n24, width: 2, chains: 101, shift: 6},
-	LMOTSSHA256N24W4: {name: "LMOTS_SHA256_N24_W4", hash: sha256n24, width: 4, chains: 51, shift: 4},
-	LMOTSSHA256N24W8: {name: "LMOTS_SHA256_N24_W8", hash: sha256n24, width: 8, chains: 26, shift: 0},
-	LMOTSSHAKEN32W1:  {name: "LMOTS_SHAKE_N32_W1", hash: shaken32, width: 1, chains: 265, shift: 7},
-	LMOTSSHAKEN32W2:  {name: "LMOTS_SHAKE_N32_W2", hash: shaken32, width: 2, chains: 133, shift: 6},
-	LMOTSSHAKEN32W4:  {name: "LMOTS_SHAKE_N32_W4", hash: shaken32, width: 4, chains: 67, shift: 4},
-	LMOTSSHAKEN32W8:  {name: "LMOTS_SHAKE_N32_W8", hash: shaken32, width: 8, chains: 34, shift: 0},
-	LMOTSSHAKEN24W1:  {name: "LMOTS_SHAKE_N24_W1", hash: shaken24, width: 1, chains: 200, shift: 8},
-	LMOTSSHAKEN24W2:  {name: "LMOTS_SHAKE_N24_W2", hash: shaken24, width: 2, chains: 101, shift: 6},
-	LMOTSSHAKEN24W4:  {name: "LMOTS_SHAKE_N24_W4", hash: shaken24, width: 4, chains: 51, shift: 4},
-	LMOTSSHAKEN24W8:  {name: "LMOTS_SHAKE_N24_W8", hash: shaken24, width: 8, chains: 26, shift: 0},
+var lmotsParameterSets = map[lmotsCode]lmotsParameters{
+	lmotsSHA256N32W1: {name: "LMOTS_SHA256_N32_W1", hash: sha256n32, width: 1, chains: 265, shift: 7},
+	lmotsSHA256N32W2: {name: "LMOTS_SHA256_N32_W2", hash: sha256n32, width: 2, chains: 133, shift: 6},
+	lmotsSHA256N32W4: {name: "LMOTS_SHA256_N32_W4", hash: sha256n32, width: 4, chains: 67, shift: 4},
+	lmotsSHA256N32W8: {name: "LMOTS_SHA256_N32_W8", hash: sha256n32, width: 8, chains: 34, shift: 0},
+	lmotsSHA256N24W1: {name: "LMOTS_SHA256_N24_W1", hash: sha256n24, width: 1, chains: 200, shift: 8},
+	lmotsSHA256N24W2: {name: "LMOTS_SHA256_N24_W2", hash: sha256n24, width: 2, chains: 101, shift: 6},
+	lmotsSHA256N24W4: {name: "LMOTS_SHA256_N24_W4", hash: sha256n24, width: 4, chains: 51, shift: 4},
+	lmotsSHA256N24W8: {name: "LMOTS_SHA256_N24_W8", hash: sha256n24, width: 8, chains: 26, shift: 0},
+	lmotsSHAKEN32W1:  {name: "LMOTS_SHAKE_N32_W1", hash: shaken32, width: 1, chains: 265, shift: 7},
+	lmotsSHAKEN32W2:  {name: "LMOTS_SHAKE_N32_W2", hash: shaken32, width: 2, chains: 133, shift: 6},
+	lmotsSHAKEN32W4:  {name: "LMOTS_SHAKE_N32_W4", hash: shaken32, width: 4, chains: 67, shift: 4},
+	lmotsSHAKEN32W8:  {name: "LMOTS_SHAKE_N32_W8", hash: shaken32, width: 8, chains: 34, shift: 0},
+	lmotsSHAKEN24W1:  {name: "LMOTS_SHAKE_N24_W1", hash: shaken24, width: 1, chains: 200, shift: 8},
+	lmotsSHAKEN24W2:  {name: "LMOTS_SHAKE_N24_W2", hash: shaken24, width: 2, chains: 101, shift: 6},
+	lmotsSHAKEN24W4:  {name: "LMOTS_SHAKE_N24_W4", hash: shaken24, width: 4, chains: 51, shift: 4},
+	lmotsSHAKEN24W8:  {name: "LMOTS_SHAKE_N24_W8", hash: shaken24, width: 8, chains: 26, shift: 0},
 }

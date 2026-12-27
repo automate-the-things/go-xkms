@@ -22,6 +22,8 @@ import (
 	"math/bits"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -158,13 +160,50 @@ func TestParsePublicKey_Fields(t *testing.T) {
 	if refusedInFIPSMode(t) {
 		return
 	}
-	encoded := readVector(t, "rfc8554-test-case-2.txt").publicKey
-	pk, err := ParsePublicKey(encoded)
-	if err != nil {
-		t.Fatal(err)
+	identifier, root := bytes.Repeat([]byte{0xa5}, 16), bytes.Repeat([]byte{0x5a}, 32)
+	oneLevel := slices.Concat(u32(1), u32(0x06), u32(0x04), identifier, root)
+	twoLevels := readVector(t, "rfc8554-test-case-2.txt").publicKey
+	for _, tc := range []struct {
+		encoded   []byte
+		levels    uint32
+		lmsType   lmsCode
+		lmotsType lmotsCode
+	}{
+		{oneLevel, 1, lmsSHA256M32H10, lmotsSHA256N32W8},
+		{twoLevels, 2, lmsSHA256M32H10, lmotsSHA256N32W4},
+	} {
+		pk, err := ParsePublicKey(tc.encoded)
+		if err != nil {
+			t.Fatalf("%d levels: %v", tc.levels, err)
+		}
+		if pk.levels != tc.levels || pk.top.lmsType != tc.lmsType || pk.top.lmotsType != tc.lmotsType {
+			t.Errorf("got %d levels, %v, %v, want %d, %v, %v", pk.levels, pk.top.lmsType, pk.top.lmotsType, tc.levels, tc.lmsType, tc.lmotsType)
+		}
+		if !bytes.Equal(pk.top.identifier, tc.encoded[12:28]) || !bytes.Equal(pk.top.root, tc.encoded[28:]) {
+			t.Errorf("%d levels: got identifier %x and root %x of the key %x", tc.levels, pk.top.identifier, pk.top.root, tc.encoded)
+		}
 	}
-	if pk.Levels() != 2 || pk.LMSType() != LMSSHA256M32H10 || pk.LMOTSType() != LMOTSSHA256N32W4 {
-		t.Errorf("got %d levels, %v, %v, want 2, LMS_SHA256_M32_H10, LMOTS_SHA256_N32_W4", pk.Levels(), pk.LMSType(), pk.LMOTSType())
+}
+
+// TestParsePublicKey_RefusesLargeInputWithoutCopy refuses a key with 64 MiB
+// after its end, and allocates nothing of that size to do it.
+func TestParsePublicKey_RefusesLargeInputWithoutCopy(t *testing.T) {
+	if refusedInFIPSMode(t) {
+		return
+	}
+	const excess, limit = 64 << 20, 1 << 20
+	encoded := make([]byte, 60+excess)
+	copy(encoded, readVector(t, "rfc8554-test-case-1.txt").publicKey)
+
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := ParsePublicKey(encoded)
+	runtime.ReadMemStats(&after)
+	if !errors.Is(err, ErrInvalidPublicKey) {
+		t.Errorf("error = %v, want ErrInvalidPublicKey", err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > limit {
+		t.Errorf("%d bytes allocated to refuse %d bytes, want at most %d", allocated, len(encoded), limit)
 	}
 }
 
@@ -188,13 +227,13 @@ func TestParsePublicKey_KeepsNoReference(t *testing.T) {
 // testKey is an HSS private key for tests: one leaf of one tree per level, with
 // made-up nodes for the rest of the tree. It signs one message.
 type testKey struct {
-	lmsType    LMSType
-	lmotsType  LMOTSType
+	lmsType    lmsCode
+	lmotsType  lmotsCode
 	identifier []byte
 	leaf       uint32
 }
 
-func newTestKey(lmsType LMSType, lmotsType LMOTSType, leaf uint32) testKey {
+func newTestKey(lmsType lmsCode, lmotsType lmotsCode, leaf uint32) testKey {
 	return testKey{lmsType: lmsType, lmotsType: lmotsType, identifier: bytes.Repeat([]byte{0x5a}, 16), leaf: leaf}
 }
 
@@ -298,7 +337,7 @@ func TestVerify_EveryParameterSet(t *testing.T) {
 		return
 	}
 	message := []byte("image")
-	check := func(lmsType LMSType, lmotsType LMOTSType) {
+	check := func(lmsType lmsCode, lmotsType lmotsCode) {
 		t.Run(lmsType.String()+"/"+lmotsType.String(), func(t *testing.T) {
 			for _, leaf := range []uint32{0, 1<<lmsParameterSets[lmsType].height - 1} {
 				publicKey, signature := signHSS(message, newTestKey(lmsType, lmotsType, leaf))
@@ -328,10 +367,10 @@ func TestVerify_Levels(t *testing.T) {
 		return
 	}
 	message := []byte("image")
-	for levels := 1; levels <= MaxLevels; levels++ {
+	for levels := 1; levels <= maxLevels; levels++ {
 		keys := make([]testKey, levels)
 		for i := range keys {
-			keys[i] = newTestKey(LMSSHA256M24H5, LMOTSSHA256N24W4, uint32(i))
+			keys[i] = newTestKey(lmsSHA256M24H5, lmotsSHA256N24W4, uint32(i))
 		}
 		publicKey, signature := signHSS(message, keys...)
 		if err := verifyEncoded(publicKey, message, signature); err != nil {
@@ -358,23 +397,23 @@ func TestVerify_OneHashFunction(t *testing.T) {
 	}
 	message := []byte("image")
 
-	oneTree := newTestKey(LMSSHA256M32H5, LMOTSSHAKEN32W8, 0)
+	oneTree := newTestKey(lmsSHA256M32H5, lmotsSHAKEN32W8, 0)
 	publicKey, _ := signHSS(message, oneTree)
 	if _, err := ParsePublicKey(publicKey); !errors.Is(err, ErrUnsupportedParameterSet) {
 		t.Errorf("two hash functions in one tree: error = %v, want ErrUnsupportedParameterSet", err)
 	}
 
-	top := newTestKey(LMSSHA256M32H5, LMOTSSHA256N32W8, 0)
+	top := newTestKey(lmsSHA256M32H5, lmotsSHA256N32W8, 0)
 	for _, below := range []testKey{
-		newTestKey(LMSSHAKEM32H5, LMOTSSHAKEN32W8, 0),
-		newTestKey(LMSSHA256M24H5, LMOTSSHA256N24W8, 0),
+		newTestKey(lmsSHAKEM32H5, lmotsSHAKEN32W8, 0),
+		newTestKey(lmsSHA256M24H5, lmotsSHA256N24W8, 0),
 	} {
 		publicKey, signature := signHSS(message, top, below)
 		if err := verifyEncoded(publicKey, message, signature); !errors.Is(err, ErrUnsupportedParameterSet) {
 			t.Errorf("%v below %v: error = %v, want ErrUnsupportedParameterSet", below.lmsType, top.lmsType, err)
 		}
 	}
-	publicKey, signature := signHSS(message, top, newTestKey(LMSSHA256M32H10, LMOTSSHA256N32W4, 0))
+	publicKey, signature := signHSS(message, top, newTestKey(lmsSHA256M32H10, lmotsSHA256N32W4, 0))
 	if err := verifyEncoded(publicKey, message, signature); err != nil {
 		t.Errorf("two parameter sets with one hash function: %v", err)
 	}
@@ -445,10 +484,10 @@ func TestVerify_RefusesMalformed(t *testing.T) {
 		"three levels":                  {put(v.signature, 0, 2), ErrMalformedSignature},
 		"2^32 levels":                   {put(v.signature, 0, 0xffffffff), ErrMalformedSignature},
 		"a leaf outside the tree":       {put(v.signature, leaf, 32), ErrMalformedSignature},
-		"unknown LM-OTS type":           {put(v.signature, lmotsType, 0x11), ErrMalformedSignature},
-		"another LM-OTS type":           {put(v.signature, lmotsType, uint32(LMOTSSHAKEN32W8)), ErrMalformedSignature},
-		"unknown LMS type":              {put(v.signature, lmsType, 0), ErrMalformedSignature},
-		"another LMS type":              {put(v.signature, lmsType, uint32(LMSSHAKEM32H5)), ErrMalformedSignature},
+		"unknown LM-OTS type":           {put(v.signature, lmotsType, 0x11), ErrUnsupportedParameterSet},
+		"another LM-OTS type":           {put(v.signature, lmotsType, uint32(lmotsSHAKEN32W8)), ErrMalformedSignature},
+		"unknown LMS type":              {put(v.signature, lmsType, 0), ErrUnsupportedParameterSet},
+		"another LMS type":              {put(v.signature, lmsType, uint32(lmsSHAKEM32H5)), ErrMalformedSignature},
 		"unknown LMS type at level 1":   {put(v.signature, nextKey, 0), ErrUnsupportedParameterSet},
 		"unknown LM-OTS type, level 1":  {put(v.signature, nextKey+4, 0), ErrUnsupportedParameterSet},
 		"the signature of another tree": {readVector(t, "rfc8554-test-case-2.txt").signature, ErrMalformedSignature},
@@ -461,6 +500,105 @@ func TestVerify_RefusesMalformed(t *testing.T) {
 	for name, key := range map[string]*PublicKey{"nil": nil, "zero": {}} {
 		if err := Verify(key, v.message, v.signature); !errors.Is(err, ErrInvalidPublicKey) {
 			t.Errorf("%s public key: error = %v, want ErrInvalidPublicKey", name, err)
+		}
+	}
+}
+
+// TestVerify_ParsesAllLevelsFirst gives a signature of two levels whose first
+// level is well formed and wrong, and whose last level is truncated. The
+// refusal is the one of the truncation: no level is verified before the last
+// one is parsed.
+func TestVerify_ParsesAllLevelsFirst(t *testing.T) {
+	if refusedInFIPSMode(t) {
+		return
+	}
+	v := readVector(t, "rfc8554-test-case-1.txt")
+	// The level count, the leaf number and the LM-OTS type are before the
+	// randomizer of the first level. Its signature (H5, W8) and the public key
+	// of the next level are before the last level.
+	const (
+		randomizer = 4 + 4 + 4
+		lastLevel  = randomizer + 32 + 34*32 + 4 + 5*32 + 4 + 4 + 16 + 32
+	)
+	wrong := changed(v.signature, randomizer)
+	if err := verifyEncoded(v.publicKey, v.message, wrong); !errors.Is(err, ErrInvalidSignature) {
+		t.Fatalf("first level wrong, last level whole: error = %v, want ErrInvalidSignature", err)
+	}
+	for n := lastLevel; n < len(wrong); n++ {
+		if err := verifyEncoded(v.publicKey, v.message, wrong[:n]); !errors.Is(err, ErrMalformedSignature) {
+			t.Errorf("first level wrong, cut to %d bytes: error = %v, want ErrMalformedSignature", n, err)
+		}
+	}
+}
+
+// TestParameterSets_MatchRFCs compares the tables of the package with the
+// tables of the RFCs, written out here by hand: RFC 8554 tables 1 and 2 with
+// the codes of its section 8, and RFC 9858 tables 1 and 2.
+func TestParameterSets_MatchRFCs(t *testing.T) {
+	var (
+		sha256256 = hashFunction{shake: false, size: 32}
+		sha256192 = hashFunction{shake: false, size: 24}
+		shake256  = hashFunction{shake: true, size: 32}
+		shake192  = hashFunction{shake: true, size: 24}
+	)
+
+	// Name, hash function with its output length n, w, p, ls.
+	lmots := map[uint32]lmotsParameters{
+		0x01: {"LMOTS_SHA256_N32_W1", sha256256, 1, 265, 7},
+		0x02: {"LMOTS_SHA256_N32_W2", sha256256, 2, 133, 6},
+		0x03: {"LMOTS_SHA256_N32_W4", sha256256, 4, 67, 4},
+		0x04: {"LMOTS_SHA256_N32_W8", sha256256, 8, 34, 0},
+		0x05: {"LMOTS_SHA256_N24_W1", sha256192, 1, 200, 8},
+		0x06: {"LMOTS_SHA256_N24_W2", sha256192, 2, 101, 6},
+		0x07: {"LMOTS_SHA256_N24_W4", sha256192, 4, 51, 4},
+		0x08: {"LMOTS_SHA256_N24_W8", sha256192, 8, 26, 0},
+		0x09: {"LMOTS_SHAKE_N32_W1", shake256, 1, 265, 7},
+		0x0a: {"LMOTS_SHAKE_N32_W2", shake256, 2, 133, 6},
+		0x0b: {"LMOTS_SHAKE_N32_W4", shake256, 4, 67, 4},
+		0x0c: {"LMOTS_SHAKE_N32_W8", shake256, 8, 34, 0},
+		0x0d: {"LMOTS_SHAKE_N24_W1", shake192, 1, 200, 8},
+		0x0e: {"LMOTS_SHAKE_N24_W2", shake192, 2, 101, 6},
+		0x0f: {"LMOTS_SHAKE_N24_W4", shake192, 4, 51, 4},
+		0x10: {"LMOTS_SHAKE_N24_W8", shake192, 8, 26, 0},
+	}
+	if len(lmotsParameterSets) != len(lmots) {
+		t.Errorf("%d LM-OTS sets, want %d", len(lmotsParameterSets), len(lmots))
+	}
+	for code, want := range lmots {
+		if got := lmotsParameterSets[lmotsCode(code)]; got != want {
+			t.Errorf("LM-OTS type %#x: got %+v, want %+v", code, got, want)
+		}
+	}
+
+	// Name, hash function with its output length m, h.
+	lms := map[uint32]lmsParameters{
+		0x05: {"LMS_SHA256_M32_H5", sha256256, 5},
+		0x06: {"LMS_SHA256_M32_H10", sha256256, 10},
+		0x07: {"LMS_SHA256_M32_H15", sha256256, 15},
+		0x08: {"LMS_SHA256_M32_H20", sha256256, 20},
+		0x09: {"LMS_SHA256_M32_H25", sha256256, 25},
+		0x0a: {"LMS_SHA256_M24_H5", sha256192, 5},
+		0x0b: {"LMS_SHA256_M24_H10", sha256192, 10},
+		0x0c: {"LMS_SHA256_M24_H15", sha256192, 15},
+		0x0d: {"LMS_SHA256_M24_H20", sha256192, 20},
+		0x0e: {"LMS_SHA256_M24_H25", sha256192, 25},
+		0x0f: {"LMS_SHAKE_M32_H5", shake256, 5},
+		0x10: {"LMS_SHAKE_M32_H10", shake256, 10},
+		0x11: {"LMS_SHAKE_M32_H15", shake256, 15},
+		0x12: {"LMS_SHAKE_M32_H20", shake256, 20},
+		0x13: {"LMS_SHAKE_M32_H25", shake256, 25},
+		0x14: {"LMS_SHAKE_M24_H5", shake192, 5},
+		0x15: {"LMS_SHAKE_M24_H10", shake192, 10},
+		0x16: {"LMS_SHAKE_M24_H15", shake192, 15},
+		0x17: {"LMS_SHAKE_M24_H20", shake192, 20},
+		0x18: {"LMS_SHAKE_M24_H25", shake192, 25},
+	}
+	if len(lmsParameterSets) != len(lms) {
+		t.Errorf("%d LMS sets, want %d", len(lmsParameterSets), len(lms))
+	}
+	for code, want := range lms {
+		if got := lmsParameterSets[lmsCode(code)]; got != want {
+			t.Errorf("LMS type %#x: got %+v, want %+v", code, got, want)
 		}
 	}
 }
@@ -483,11 +621,11 @@ func TestLMOTSParameterSets(t *testing.T) {
 // TestTypeNames checks that an unknown code is named as one.
 func TestTypeNames(t *testing.T) {
 	for got, want := range map[string]string{
-		LMSSHAKEM24H25.String():   "LMS_SHAKE_M24_H25",
-		LMSType(0x19).String():    "unknown LMS type 0x19",
-		LMOTSSHAKEN24W8.String():  "LMOTS_SHAKE_N24_W8",
-		LMOTSType(0x11).String():  "unknown LM-OTS type 0x11",
-		LMOTSSHA256N32W1.String(): "LMOTS_SHA256_N32_W1",
+		lmsSHAKEM24H25.String():   "LMS_SHAKE_M24_H25",
+		lmsCode(0x19).String():    "unknown LMS type 0x19",
+		lmotsSHAKEN24W8.String():  "LMOTS_SHAKE_N24_W8",
+		lmotsCode(0x11).String():  "unknown LM-OTS type 0x11",
+		lmotsSHA256N32W1.String(): "LMOTS_SHA256_N32_W1",
 	} {
 		if got != want {
 			t.Errorf("got %q, want %q", got, want)

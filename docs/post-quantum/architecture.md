@@ -136,7 +136,8 @@ Verification needs no state, so it runs in software.
 sections 5.3, 5.4 and 6. They check the whole signature against the parameter
 sets the public keys name before they compute a hash. As SP 800-208 section 4
 requires, every tree and every one-time key of one HSS key uses the same hash
-function; a key that mixes them is refused with `ErrUnsupportedParameterSet`.
+function; a key that mixes them is refused with `ErrUnsupportedParameterSet`,
+as is a type code SP 800-208 does not approve, in a key or in a signature.
 
 ## Two independent gaps between "implemented" and "reachable"
 

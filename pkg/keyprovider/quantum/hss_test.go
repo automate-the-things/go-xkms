@@ -18,6 +18,7 @@ import (
 	"crypto/fips140"
 	"encoding/binary"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/quantum/hsslms"
@@ -27,8 +28,8 @@ import (
 // identifier and root of the right length is a key.
 func encodedHSSKey() []byte {
 	key := binary.BigEndian.AppendUint32(nil, 1)
-	key = binary.BigEndian.AppendUint32(key, uint32(hsslms.LMSSHA256M32H10))
-	key = binary.BigEndian.AppendUint32(key, uint32(hsslms.LMOTSSHA256N32W8))
+	key = binary.BigEndian.AppendUint32(key, 0x06) // LMS_SHA256_M32_H10
+	key = binary.BigEndian.AppendUint32(key, 0x04) // LMOTS_SHA256_N32_W8
 	return append(key, bytes.Repeat([]byte{0x5a}, 16+32)...)
 }
 
@@ -44,8 +45,14 @@ func TestHSSPublicKeyHSS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HSS: %v", err)
 	}
-	if got.Levels() != 1 || got.LMSType() != hsslms.LMSSHA256M32H10 || got.LMOTSType() != hsslms.LMOTSSHA256N32W8 {
-		t.Fatalf("got %d levels, %v, %v", got.Levels(), got.LMSType(), got.LMOTSType())
+	// The tests of hsslms read the level count and the parameter sets of this
+	// encoding back; here the key is the one its parser makes.
+	want, err := hsslms.ParsePublicKey(encodedHSSKey())
+	if err != nil {
+		t.Fatalf("ParsePublicKey: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
 

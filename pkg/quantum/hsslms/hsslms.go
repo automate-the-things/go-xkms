@@ -44,8 +44,8 @@ const (
 	// one.
 	AlgorithmName = "HSS-LMS"
 
-	// MaxLevels is the largest number of levels of an HSS key.
-	MaxLevels = 8
+	// maxLevels is the largest number of levels of an HSS key.
+	maxLevels = 8
 
 	// identifierSize is the size of I, the identifier of one LMS tree.
 	identifierSize = 16
@@ -89,9 +89,9 @@ type PublicKey struct {
 
 // lmsPublicKey is the public key of one LMS tree.
 type lmsPublicKey struct {
-	lmsType    LMSType
+	lmsType    lmsCode
 	lms        lmsParameters
-	lmotsType  LMOTSType
+	lmotsType  lmotsCode
 	lmots      lmotsParameters
 	identifier []byte
 	root       []byte
@@ -121,12 +121,12 @@ func ParsePublicKey(data []byte) (*PublicKey, error) {
 	if fips140.Enabled() {
 		return nil, ErrFIPSMode
 	}
-	in := &reader{rest: bytes.Clone(data), malformed: ErrInvalidPublicKey}
+	in := &reader{rest: data, malformed: ErrInvalidPublicKey}
 	levels, err := in.uint32("number of levels")
 	if err != nil {
 		return nil, err
 	}
-	if levels < 1 || levels > MaxLevels {
+	if levels < 1 || levels > maxLevels {
 		return nil, &errs.Detail{Err: ErrInvalidPublicKey, Detail: strconv.FormatUint(uint64(levels), 10) + " levels, not 1 to 8"}
 	}
 	top, err := in.lmsPublicKey()
@@ -136,22 +136,11 @@ func ParsePublicKey(data []byte) (*PublicKey, error) {
 	if err := in.end(); err != nil {
 		return nil, err
 	}
+	// The fields are slices of data. Only a valid key is copied, so the size of
+	// a refused input costs no memory.
+	top.identifier = bytes.Clone(top.identifier)
+	top.root = bytes.Clone(top.root)
 	return &PublicKey{levels: levels, top: top}, nil
-}
-
-// Levels returns the number of levels of the key, 1 to MaxLevels.
-func (pk *PublicKey) Levels() int {
-	return int(pk.levels)
-}
-
-// LMSType returns the LMS parameter set of the top tree.
-func (pk *PublicKey) LMSType() LMSType {
-	return pk.top.lmsType
-}
-
-// LMOTSType returns the LM-OTS parameter set of the top tree.
-func (pk *PublicKey) LMOTSType() LMOTSType {
-	return pk.top.lmotsType
 }
 
 // Verify checks an HSS signature over message, the whole message and not a
@@ -313,7 +302,7 @@ func (r *reader) lmsPublicKey() (lmsPublicKey, error) {
 	if err != nil {
 		return key, err
 	}
-	key.lmsType = LMSType(code)
+	key.lmsType = lmsCode(code)
 	lms, ok := lmsParameterSets[key.lmsType]
 	if !ok {
 		return key, &errs.Detail{Err: ErrUnsupportedParameterSet, Detail: key.lmsType.String()}
@@ -322,7 +311,7 @@ func (r *reader) lmsPublicKey() (lmsPublicKey, error) {
 	if code, err = r.uint32("LM-OTS type"); err != nil {
 		return key, err
 	}
-	key.lmotsType = LMOTSType(code)
+	key.lmotsType = lmotsCode(code)
 	lmots, ok := lmotsParameterSets[key.lmotsType]
 	if !ok {
 		return key, &errs.Detail{Err: ErrUnsupportedParameterSet, Detail: key.lmotsType.String()}
@@ -339,7 +328,8 @@ func (r *reader) lmsPublicKey() (lmsPublicKey, error) {
 }
 
 // lmsSignature reads a signature by the tree of key (RFC 8554 section 5.4).
-// Its type codes are the ones of key, or it is no signature by that tree.
+// A type code that names no approved set is refused as unsupported. One that
+// does is the one of key, or it is no signature by that tree.
 func (r *reader) lmsSignature(key lmsPublicKey) (lmsSignature, error) {
 	var signature lmsSignature
 	var err error
@@ -353,8 +343,12 @@ func (r *reader) lmsSignature(key lmsPublicKey) (lmsSignature, error) {
 	if err != nil {
 		return signature, err
 	}
-	if got := LMOTSType(code); got != key.lmotsType {
-		return signature, &errs.Detail{Err: r.malformed, Detail: got.String() + ", and the public key has " + key.lmotsType.String()}
+	gotLMOTS := lmotsCode(code)
+	if _, ok := lmotsParameterSets[gotLMOTS]; !ok {
+		return signature, &errs.Detail{Err: ErrUnsupportedParameterSet, Detail: gotLMOTS.String()}
+	}
+	if gotLMOTS != key.lmotsType {
+		return signature, &errs.Detail{Err: r.malformed, Detail: gotLMOTS.String() + ", and the public key has " + key.lmotsType.String()}
 	}
 	size := key.lmots.hash.size
 	if signature.randomizer, err = r.bytes(size, "randomizer"); err != nil {
@@ -366,8 +360,12 @@ func (r *reader) lmsSignature(key lmsPublicKey) (lmsSignature, error) {
 	if code, err = r.uint32("LMS type"); err != nil {
 		return signature, err
 	}
-	if got := LMSType(code); got != key.lmsType {
-		return signature, &errs.Detail{Err: r.malformed, Detail: got.String() + ", and the public key has " + key.lmsType.String()}
+	gotLMS := lmsCode(code)
+	if _, ok := lmsParameterSets[gotLMS]; !ok {
+		return signature, &errs.Detail{Err: ErrUnsupportedParameterSet, Detail: gotLMS.String()}
+	}
+	if gotLMS != key.lmsType {
+		return signature, &errs.Detail{Err: r.malformed, Detail: gotLMS.String() + ", and the public key has " + key.lmsType.String()}
 	}
 	signature.path, err = r.bytes(key.lms.hash.size*key.lms.height, "authentication path")
 	return signature, err

@@ -74,8 +74,8 @@ in an `sdk/go/secure.Secret` mlocked enclave, opened only for the instant
 and does nothing else: no key generation, no signing, no seed.
 
 - `ParsePublicKey(data []byte) (*PublicKey, error)` reads the RFC 8554
-  encoding. `PublicKey` has `Levels()`, `LMSType()` and `LMOTSType()`; the last
-  two are those of the top tree.
+  encoding and keeps no reference to `data`. `PublicKey` has no exported field
+  or method: it is made here and given to `Verify`.
 - `Verify(pk *PublicKey, message, signature []byte) error` returns nil only for
   a valid signature.
 - Both return `ErrFIPSMode` in FIPS mode.
@@ -125,9 +125,11 @@ package; of its siblings only `hsslms` has an equivalent, because the others
 never refuse independently of their stdlib callee.
 
 `pkg/quantum/hsslms` tells its refusals apart: `ErrInvalidPublicKey` and
-`ErrMalformedSignature` (encoding), `ErrUnsupportedParameterSet` (a type code
-or a mix of hash functions it does not serve), `ErrInvalidSignature` (well
-formed, but not a signature over this message by this key) and `ErrFIPSMode`.
+`ErrMalformedSignature` (encoding, and a signature with an approved type code
+other than its key's), `ErrUnsupportedParameterSet` (a type code that is not
+approved, in a key or a signature, or a mix of hash functions),
+`ErrInvalidSignature` (well formed, but not a signature over this message by
+this key) and `ErrFIPSMode`.
 
 ## Configuration
 
