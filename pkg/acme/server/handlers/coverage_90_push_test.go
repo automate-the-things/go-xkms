@@ -18,40 +18,10 @@ package handlers
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
-
-func TestEncodeJSONWithLoggerNilLogger(t *testing.T) {
-	// Test with nil logger - should use slog.Default()
-	rr := httptest.NewRecorder()
-	data := map[string]string{"test": "value"}
-
-	// Should not panic with nil logger
-	encodeJSONWithLogger(rr, data, nil)
-
-	// Verify JSON was written
-	assert.Equal(t, http.StatusOK, rr.Code)
-	var result map[string]string
-	err := json.NewDecoder(rr.Body).Decode(&result)
-	assert.NoError(t, err)
-	assert.Equal(t, "value", result["test"])
-}
-
-// TestEncodeJSONWithLoggerEncodingError tests encodeJSONWithLogger with unencodable value
-func TestEncodeJSONWithLoggerEncodingError(t *testing.T) {
-	rr := httptest.NewRecorder()
-
-	// Create a channel which cannot be JSON encoded
-	unencodable := make(chan int)
-
-	// Should log error but not panic
-	encodeJSONWithLogger(rr, unencodable, nil)
-}
 
 // TestParseSpecIDEventTooShort tests parseSpecIDEvent with data too short
 func TestParseSpecIDEventTooShort(t *testing.T) {

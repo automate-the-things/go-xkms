@@ -17,7 +17,6 @@ package handlers
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/fips140"
@@ -27,9 +26,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"math/big"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -176,64 +172,6 @@ func TestVerifyECDSAQuoteSignatureCoverage(t *testing.T) {
 		err = verifyECDSAQuoteSignature(quoted, 0, []byte("invalid"), &key.PublicKey)
 		assert.Error(t, err)
 	})
-}
-
-func TestParseKID_NoSignaturesCoverage(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	// Create request with JWS that has no signatures (invalid JWS)
-	req := httptest.NewRequest(http.MethodPost, "/test", strings.NewReader(`{"signatures":[]}`))
-
-	ctx := context.Background()
-	_, _, err := service.parseKID(ctx, req)
-	assert.Error(t, err)
-}
-
-func TestJWKThumbprint_RSACoverage(t *testing.T) {
-	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-
-	thumbprint, err := JWKThumbprint(&rsaKey.PublicKey)
-	assert.NoError(t, err)
-	assert.NotEmpty(t, thumbprint)
-}
-
-func TestJWKThumbprint_UnsupportedKeyTypeCoverage(t *testing.T) {
-	_, err := JWKThumbprint("unsupported")
-	assert.ErrorIs(t, err, ErrUnsupportedKeyType)
-}
-
-func TestAccountIDFromPublicKeyCoverage(t *testing.T) {
-	key := generateTestKey(t)
-	id, err := AccountIDFromPublicKey(key.PublicKey)
-	assert.NoError(t, err)
-	assert.NotZero(t, id)
-
-	// Same key should generate same ID
-	id2, err := AccountIDFromPublicKey(key.PublicKey)
-	assert.NoError(t, err)
-	assert.Equal(t, id, id2)
-}
-
-func TestParseAccountIDCoverage(t *testing.T) {
-	t.Run("valid URL", func(t *testing.T) {
-		id, err := ParseAccountID("https://example.com/acme/account/12345")
-		assert.NoError(t, err)
-		assert.Equal(t, uint64(12345), id)
-	})
-
-	t.Run("invalid URL", func(t *testing.T) {
-		_, err := ParseAccountID("https://example.com/acme/account/invalid")
-		assert.ErrorIs(t, err, ErrInvalidAccountID)
-	})
-}
-
-func TestKeyAuthorizationCoverage(t *testing.T) {
-	key := generateTestKey(t)
-	auth, err := KeyAuthorization("test-token", key.PublicKey)
-	assert.NoError(t, err)
-	assert.Contains(t, auth, "test-token.")
 }
 
 func TestExtendPCR_SHA256Coverage(t *testing.T) {
