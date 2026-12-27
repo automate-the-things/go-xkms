@@ -30,7 +30,7 @@ A healthy TPM, a simulator standing in for one, and a TPM sitting in lockout all
 behave identically until an operation fails.
 
 ```
-xkmsctl backends get tpm2 -o json   # configured? HardwareBacked? Attestation?
+xkmsctl backends info tpm2 -o json  # configured? HardwareBacked? Attestation?
 xkmsctl pin lockout -o json         # in dictionary-attack lockout?
 ```
 
@@ -152,9 +152,8 @@ chains to a TPM-manufacturer trust anchor the CA operator configured (see
 [`../certificate-authority/user.md`](../certificate-authority/user.md)
 "Enrolling a device with a TPM") -- before issuing an identity. If the
 certificate is not in NV RAM (`ek.cert-handle`) or the certificate store,
-provisioning stops with `ErrDevIDProvisionEKCert` and mints no IDevID —
-previously it logged "continuing without it" and reported success, leaving a
-device that could not enroll. Write the manufacturer's certificate first
+provisioning stops with `ErrDevIDProvisionEKCert` and mints no IDevID.
+Write the manufacturer's certificate first
 (`ProvisionEKCert`, or the SDK's equivalent), or install without the IDevID
 step if the platform is not meant to carry an identity. A failed key creation
 or an unreadable key handle is reported the same way
@@ -211,16 +210,14 @@ The simulator covers the whole surface. Two things surprise people:
 Everything secret that crosses the bus to the TPM — the SO PIN, the USER PIN,
 sealed data such as the PKCS#11 PIN, decrypted plaintext — is encrypted, and
 every PIN is proven through a salted session rather than sent. There is
-nothing to turn on, and nothing to turn off: an `encrypt-sessions` key left in
-an old `tpm` configuration block, or `encrypt_session` in a backend
-configuration map, is no longer read. How it works is in
+nothing to turn on, and nothing to turn off. How it works is in
 [`engineering.md`](engineering.md) §"Bus protection".
 
 ## Keys from earlier releases
 
 TPM key blobs are stored in the datastore's `tpm2` database (see
 [`engineering.md`](engineering.md) §"Key blob storage"). Earlier releases kept
-them as files in a TPM2 key directory (`tpm2-keys` under `storage.path` for
+them as files in a TPM2 key directory (`tpm2-keys` under `datastore.path` for
 `xkmsd`). Those files are not read and not migrated: a key created before the
 change is reported as not found. Generate a replacement under the same CN, for
 example
