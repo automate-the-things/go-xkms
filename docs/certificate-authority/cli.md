@@ -38,7 +38,7 @@ xkmsctl ca certificate --identity "Example Intermediate CA" -o json
 | Flag | Type | Default | Required |
 |---|---|---|---|
 | `--csr` | string | — | **yes** — path to a CSR PEM file |
-| `--profile` | string | `""` | no — certificate profile (`server`, `client`, `tls-peer`, …) |
+| `--profile` | string | `""` | no — certificate profile (`server`, `client`, `tls-peer`, `code-signing`, `document-signing`, …) |
 | `--validity` | int | `0` | no — days; `0` uses the CA default |
 | `--output` | string | `""` | no — write the signed certificate as PEM |
 
@@ -221,7 +221,8 @@ is establishing trust in a server you have not met, not operating the CA.
 
 `CommandDefinition` entries exist in
 `test/integration/api/commands/commands.go` for `ca-bundle`, `ca-certificate`,
-`ca-crl`, `ca-issue`, `ca-revoke`, `ca-sign-csr`, `ca-sign-csr-tls-peer`,
+`ca-crl`, `ca-issue`, `ca-revoke`, `ca-sign-csr`,
+`ca-sign-csr-document-signing`, `ca-sign-csr-tls-peer`,
 `ca-status`, `cert-get`, `cert-list`, `tls-get`, `tls-cert-save` (`cert save`),
 `tls-chain-save` (`cert save-chain`) and `tls-cert-delete` (`cert delete`) — the `ca` group is the best-covered group in the repo.
 
