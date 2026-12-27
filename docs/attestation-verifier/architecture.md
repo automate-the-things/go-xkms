@@ -31,7 +31,7 @@ expired) and, when trust anchors are configured, against those anchors.
 `VerifyChainAnchored` is the fail-closed form: called with zero anchors it
 returns `ErrNoTrustAnchors` rather than falling back to structural-only
 validation, because a self-consistent chain the caller minted must never
-satisfy an attestation gate (`verifier.go:307`). `Verify` additionally checks
+satisfy an attestation gate (`verifier.go:337-340`). `Verify` additionally checks
 a cryptographic signature over attestation data and, optionally, freshness
 (timestamp/nonce) and TPM PCR values — the full flow for a self-contained
 `AttestationStatement` produced by `AttestKey`.
@@ -108,7 +108,7 @@ go-xkms#1548 that was a second `Verifier` in `go-xkey/pkg/attestation`. It now
 lives in `pkg/attestation/purpose.go` as methods on the one `Verifier`:
 
 - `WithTrustStore(store, embeddedLoader)` (`purpose.go:84`) is a
-  `NewVerifier` option (`verifier.go:79`). It backs the purpose-pooled checks
+  `NewVerifier` option (`verifier.go:81`). It backs the purpose-pooled checks
   with a `truststore.TrustStore` plus an optional loader of compiled-in roots.
 - `WithRevocation(source)` (`purpose.go:96`) sets the Android attestation
   certificate revocation status list (ruling 180). `VerifyAndroidAttestation`
@@ -265,7 +265,7 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
 - **A structurally valid chain is not, by itself, provenance.** `VerifyChain`
   says so explicitly in its own doc comment: with no anchors it validates
   structure only, "which proves nothing about hardware provenance because
-  the whole chain is caller-supplied" (`verifier.go:248-252`).
+  the whole chain is caller-supplied" (`verifier.go:283-285`).
   `VerifyChainAnchored` is the form that fails closed.
 - **Binding is the check that matters most.** Anchoring establishes that
   *some* configured-vendor hardware exists; binding establishes that *this*
@@ -475,9 +475,9 @@ certificate chains to.
   `*ReferenceValuesRejectedError`. Records with no repository still verify
   against the tenant's `reference-signer` endorsements.
 - **Images.** `image.VerifierConfig.SigningKeys`
-  (`pkg/image/verifier.go:62`) takes a `SigningKeyResolver`;
+  (`pkg/image/verifier.go:63`) takes a `SigningKeyResolver`;
   `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:248`) is one.
-  `VerifyImage` resolves the repository's key (`verifier.go:152`) and refuses
+  `VerifyImage` resolves the repository's key (`verifier.go:169`) and refuses
   an attestation whose signing certificate carries another key with
   `image.ErrSigningKeyMismatch`. The certificate must still chain to the
   configured roots. Image signers and manifest signers are no endorsement
