@@ -21,7 +21,6 @@ One scheme: the canonical algorithm names of `pkg/types` (`pkg/types/algorithms.
 | Key encapsulation suite (**new**) | a suite name of three parts, `<KEM>/<KDF>/<AEAD>` | The KEM is `DHKEM-<curve>` or an `ML-KEM-*` name; the KDF is `HKDF-<hash>`; the AEAD is an `AEADAlgorithm`. Example: `DHKEM-P-256/HKDF-SHA-256/AES-256-GCM` (HPKE, RFC 9180, base mode) |
 | Hybrid (**new**) | two names joined by `+`, classical first | `ECDSA-SHA384+ML-DSA-65` for a signature pair; `DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM` for a suite. A signature pair keeps this one name whichever form carries it: two signatures where the envelope has room for them, one composite signature where it has room for one (section 2); a format's own composite identifier is mapped to it by the table of section 5 |
 | Key-exchange group (**new**) | TLS's own group name | `X25519MLKEM768`, `SecP256r1MLKEM768`, `SecP384r1MLKEM1024`, `MLKEM1024`, `X25519`, `P-256`, `P-384`, `P-521`: every group the Go standard library has, mapped to its TLS code point by the one table |
-| Key-derivation function (**new** as a kind) | the KDF part of a suite name, by itself | `HKDF-SHA-256`, `HKDF-SHA-384`, `HKDF-SHA-512` |
 | Password key-derivation function (**new** as a kind) | `KDFAlgorithm` of `pkg/crypto/kdf` | `Argon2id`, `PBKDF2` (with HMAC over a `HashName`). Argon2 is implemented outside the Go Cryptographic Module |
 
 A name is matched exactly, case included. An unknown name is refused, never mapped to a near one.
