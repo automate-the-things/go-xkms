@@ -1,6 +1,6 @@
 # FROST Threshold Signing — User Guide
 
-> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-10-12 (#1433)
+> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What this is for
 
@@ -125,8 +125,8 @@ xkmsctl frost round2 --key-id treasury-key -m "release v1.2.3" \
   --output share-bob.json
 ```
 
-Anyone (not necessarily a signer) aggregates the shares into the final
-signature and verifies it:
+Any participant whose key directory holds the key, signer or not, aggregates
+the shares into the final signature and verifies it:
 
 ```bash
 xkmsctl frost aggregate --key-id treasury-key -m "release v1.2.3" \

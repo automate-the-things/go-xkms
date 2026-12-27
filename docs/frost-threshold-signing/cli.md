@@ -1,6 +1,6 @@
 # FROST Threshold Signing — CLI
 
-> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-10-12 (#1433)
+> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 `xkmsctl frost` requires a binary built with `-tags frost`
 (`go build -tags frost ./cmd/xkmsctl`); without the tag, every subcommand
@@ -54,7 +54,7 @@ The passphrase is taken from exactly one source, in precedence order
 | `--passphrase-file <path>` | Reads the file. Mutually exclusive with `--passphrase-stdin`. |
 | `XKMS_FROST_PASSPHRASE` | Environment variable, used when neither flag is set. |
 
-One trailing `\n` or `\r\n` is removed from stdin and file input. The first
+One trailing `\n` or `\r\n` is removed from the passphrase, whatever its source. The first
 share verb run against a fresh `--key-dir` generates the wrapping key under
 the passphrase it is given; every later run must supply the same one.
 
@@ -285,7 +285,7 @@ xkmsctl frost round2 --key-id demo -m "hello frost" \
   --nonces round1-bob.json --commitments round1-alice.json,round1-bob.json \
   --output share-bob.json
 
-# Anyone aggregates
+# Any participant that imported the key aggregates
 xkmsctl frost aggregate --key-id demo -m "hello frost" \
   --commitments round1-alice.json,round1-bob.json \
   --shares share-alice.json,share-bob.json \
