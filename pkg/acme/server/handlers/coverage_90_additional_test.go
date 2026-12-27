@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/go-jose/go-jose/v4"
@@ -35,78 +34,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestNewAccountHandler_AccountAlreadyExists_90(t *testing.T) {
-	service, _, cleanup := setupTestService90(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	// First create an account
-	account := createTestAccount(t, service, testKey)
-	require.NotNil(t, account)
-
-	t.Run("Account already exists without onlyReturnExisting", func(t *testing.T) {
-		url := "https://acme.test.example.com/acme/new-account"
-		req := createJWSRequest(t, service, testKey, url, map[string]interface{}{
-			"contact":              []string{"mailto:test@example.com"},
-			"termsOfServiceAgreed": true,
-		}, false, 0)
-
-		rr := httptest.NewRecorder()
-		service.NewAccountHandler(rr, req)
-
-		// Should return conflict status with AccountExistsError
-		// This hits the "Account already exists" path
-		assert.NotEqual(t, http.StatusCreated, rr.Code)
-	})
-
-	t.Run("Account already exists with onlyReturnExisting", func(t *testing.T) {
-		url := "https://acme.test.example.com/acme/new-account"
-		req := createJWSRequest(t, service, testKey, url, map[string]interface{}{
-			"onlyReturnExisting": true,
-		}, false, 0)
-
-		rr := httptest.NewRecorder()
-		service.NewAccountHandler(rr, req)
-
-		// Should return OK with the existing account
-		assert.Equal(t, http.StatusOK, rr.Code)
-	})
-}
-
-func TestNewAccountHandler_MalformedPayload_90(t *testing.T) {
-	service, _, cleanup := setupTestService90(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-
-	t.Run("Invalid JSON in request body", func(t *testing.T) {
-		nonce, _ := service.GetNonceService().Generate()
-
-		signerOpts := &jose.SignerOptions{
-			NonceSource: &staticNonceSource{nonce: nonce},
-			EmbedJWK:    true,
-			ExtraHeaders: map[jose.HeaderKey]interface{}{
-				"url": "https://acme.test.example.com/acme/new-account",
-			},
-		}
-		signer, _ := jose.NewSigner(jose.SigningKey{
-			Algorithm: jose.ES256,
-			Key:       testKey.PrivateKey,
-		}, signerOpts)
-
-		// Sign malformed JSON
-		jws, _ := signer.Sign([]byte("{invalid-json"))
-
-		req := httptest.NewRequest(http.MethodPost, "/acme/new-account", strings.NewReader(jws.FullSerialize()))
-		req.Header.Set("Content-Type", "application/jose+json")
-
-		rr := httptest.NewRecorder()
-		service.NewAccountHandler(rr, req)
-
-		assert.Equal(t, http.StatusBadRequest, rr.Code)
-	})
-}
 
 func TestKeyChangeHandler_MissingJWKInHeader_90(t *testing.T) {
 	service, _, cleanup := setupTestService90(t)

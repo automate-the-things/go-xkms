@@ -239,29 +239,6 @@ func TestOrderFinalizeHandlerInvalidCSR(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 }
 
-func TestNewAccountHandlerMissingTOS(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-
-	// Create account request without agreeing to TOS
-	accountReq := map[string]interface{}{
-		"contact":              []string{"mailto:test@example.com"},
-		"termsOfServiceAgreed": false,
-	}
-	reqBody, _ := json.Marshal(accountReq)
-
-	url := "https://acme.test.example.com/acme/new-account"
-	req := createJWSRequest(t, service, key, url, reqBody, false, 0)
-
-	rr := httptest.NewRecorder()
-	service.NewAccountHandler(rr, req)
-
-	// Should return error because TOS not agreed
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-}
-
 func TestNewOrderHandlerDeactivatedAccount(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()

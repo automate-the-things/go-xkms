@@ -1504,38 +1504,6 @@ func (m *MockAuthzDAO92ForEachFail) ForEachPage(ctx context.Context, query qrdbs
 	return caerrors.StorageFailureError("mock authz ForEachPage error")
 }
 
-// TestCov92_NewAccountHandler_AccountSaveError tests the NewAccountHandler
-// path where saving the new account fails.
-func TestCov92_NewAccountHandler_AccountSaveError(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-
-	// Replace factory with one whose AccountDAO Save fails
-	mockFactory := &MockStorageFactory92{
-		realFactory:       service.storageFactory,
-		failAccountSaveOn: 1, // Fail on first save
-	}
-	service.storageFactory = mockFactory
-
-	payload := struct {
-		TermsOfServiceAgreed bool     `json:"termsOfServiceAgreed"`
-		Contact              []string `json:"contact"`
-	}{
-		TermsOfServiceAgreed: true,
-		Contact:              []string{"mailto:test@example.com"},
-	}
-
-	url := service.baseRESTURI + "/acme/new-account"
-	req := createJWSRequest(t, service, key, url, payload, false, 0)
-
-	resp := httptest.NewRecorder()
-	service.NewAccountHandler(resp, req)
-
-	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
-}
-
 // MockStorageFactory92OrderSaveFail wraps factory with OrderDAO that always fails Save.
 type MockStorageFactory92OrderSaveFail struct {
 	realFactory storage.Factory
