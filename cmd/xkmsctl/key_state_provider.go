@@ -35,7 +35,13 @@ state to stdin and reads the keys from stdout. Each run makes a fresh random
 data key and wraps it with <key-id> inside go-xkms; the wrapped key travels in
 the metadata, the key-encryption key never leaves go-xkms. Stored metadata is
 unwrapped under the key version it names, so rotating <key-id> in go-xkms
-needs no change to the stack. Any refusal writes no keys and exits 1.
+needs no change to the stack.
+
+<key-id> must authenticate additional data, as an AES-GCM key does. Every new
+wrap is checked by decrypting it, so the caller needs permission to encrypt and
+to decrypt with <key-id>, also for the first state file. A key that does not
+authenticate the additional data, such as an RSA key, and stored metadata or a
+wrap without a key version are refused. Any refusal writes no keys and exits 1.
 
 --data-key names the data key OpenTofu's aes_gcm method uses: AES-128-GCM,
 AES-192-GCM or AES-256-GCM (the default).

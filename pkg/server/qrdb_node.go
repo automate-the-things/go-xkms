@@ -125,11 +125,14 @@ func (s *Server) buildXKMSQRDBConfig() *qrdbsdk.DaemonConfig {
 	return qcfg
 }
 
-// newQRDBAuditSink builds the compliance-grade audit sink injected into the
-// embedded qrdb node, via the shared, Server-independent NewEmbeddedAuditSink
-// (embedded_node.go). The returned sink is retained on s.qrdbAuditSink and
-// closed during Shutdown.
+// newQRDBAuditSink returns the compliance-grade audit sink injected into the
+// embedded qrdb node: the host's logger (WithAuditLogger), or one built by the
+// shared, Server-independent NewEmbeddedAuditSink (embedded_node.go). The sink
+// is retained on s.qrdbAuditSink; Shutdown closes it unless it is the host's.
 func (s *Server) newQRDBAuditSink() (qrdbsdk.NodeAuditLogger, error) {
+	if s.hostAuditLogger != nil {
+		return s.hostAuditLogger, nil
+	}
 	return embeddednode.NewEmbeddedAuditSink(s.config, s.logger)
 }
 
@@ -489,6 +492,7 @@ func (s *Server) waitForClusterLeader() error {
 // stopQRDBNode closes the hosted qrdb node and clears the references. It is
 // idempotent; a nil node is silently skipped.
 func (s *Server) stopQRDBNode() error {
+	s.stopRaftClusterAdvertiser()
 	node := s.qrdbNode
 	if node == nil {
 		return nil
@@ -502,7 +506,8 @@ func (s *Server) stopQRDBNode() error {
 	}
 	// Close the audit sink after the node so no in-flight emit races the
 	// underlying file handle / buffer. The interface always exposes Close.
-	if sink != nil {
+	// The host's own logger stays open: the host closes it.
+	if sink != nil && s.hostAuditLogger == nil {
 		if err := sink.Close(); err != nil {
 			return &QRDBNodeError{Stage: "close audit sink", Err: err}
 		}
@@ -518,6 +523,23 @@ func (s *Server) stopQRDBNode() error {
 		}
 	}
 	return nil
+}
+
+// stopRaftClusterAdvertiser stops the cluster TLS advertiser the first node of
+// a cluster runs. The advertiser is claimed under the lock, so it is stopped
+// once however many callers tear the server down. A boot that fails after the
+// node opened reaches it through closeQRDBStorage, and Shutdown calls it
+// directly.
+func (s *Server) stopRaftClusterAdvertiser() {
+	s.mu.Lock()
+	adv := s.raftClusterAdvertiser
+	s.raftClusterAdvertiser = nil
+	s.mu.Unlock()
+	if adv == nil {
+		return
+	}
+	s.logger.Info("Stopping Raft cluster-TLS advertiser...")
+	adv.Stop()
 }
 
 // qrdbNodeContext returns the context the embedded qrdb node is built

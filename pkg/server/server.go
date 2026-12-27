@@ -322,8 +322,11 @@ type Server struct {
 	// Audit logging
 	auditLogger qrdbsdk.NodeAuditLogger
 	// ownedAuditLogger is the file sink opened when no node is hosted; nil
-	// when auditLogger is the node's sink.
+	// when auditLogger is the node's sink or the host's logger.
 	ownedAuditLogger qrdbsdk.NodeAuditLogger
+	// hostAuditLogger is the host's audit logger (WithAuditLogger); nil
+	// when the server opens its own sink. The server never closes it.
+	hostAuditLogger qrdbsdk.NodeAuditLogger
 
 	// barrier is the qrdb node's system barrier, adopted at node
 	// construction (initEmbeddedQRDBNode); nil without a node seal.
@@ -626,6 +629,10 @@ type Server struct {
 	// certificates retries the TLS server certificate (#3405); zero is
 	// defaultCAAwaitRetryInterval.
 	caAwaitRetryInterval time.Duration
+	// revocationLogRetryInterval is the first wait before revocation entries
+	// the transparency log did not take at start are retried; zero is
+	// defaultRevocationLogRetryInterval.
+	revocationLogRetryInterval time.Duration
 	// ensureTLSCertFn and upgradeTLSCertFn, when a test sets them, replace
 	// ensureTLSServerCert and upgradeUnifiedTLSCert in the post-import worker
 	// (awaitIssuedTLSServerCert).
@@ -640,7 +647,9 @@ type Server struct {
 	noiseDeferred   bool
 	// keyRotationEvery, when a test sets it, replaces keyRotationInterval.
 	keyRotationEvery time.Duration
-	shutdownCh       chan struct{}
+	// keyPurgeEvery, when a test sets it, replaces keyPurgeInterval.
+	keyPurgeEvery time.Duration
+	shutdownCh    chan struct{}
 }
 
 // SetUIAssets installs the compiled web UI filesystem (rooted at the vite
@@ -738,11 +747,20 @@ func (s *Server) decoratorUsers() DecoratorUsers {
 // the composing binary supplies modules built against its own resolvers (for
 // example an admin-surface module mounted on the unified mTLS listener), and
 // initEmbeddedQRDBNode appends them into the same qrdbserver.WithModule option
-// list it builds for the xkms module. Registering a module under a name that
-// collides with an existing one fails node construction, exactly as
-// qrdbserver.WithModule does for any other duplicate.
+// list it builds for the xkms module. New refuses a nil module, one without a
+// name and a name already mounted with a *HostModuleError, before it builds
+// the node.
 func WithExtraModules(mods ...qrdbserver.ServiceModule) Option {
 	return func(s *Server) { s.extraModules = append(s.extraModules, mods...) }
+}
+
+// WithAuditLogger makes the host's audit logger the server's one audit sink:
+// the embedded node's, the CA's and every service's. The host keeps ownership:
+// Shutdown leaves the logger open, and the host closes it afterwards;
+// HostNodeConfig.AuditLogger says when after a failed start. A nil logger
+// leaves the sink the configuration names.
+func WithAuditLogger(logger qrdbsdk.NodeAuditLogger) Option {
+	return func(s *Server) { s.hostAuditLogger = logger }
 }
 
 // WithBootContext ties server construction to ctx: when ctx is cancelled
@@ -834,6 +852,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// oracle. FIPS mode ignores the request on the same terms.
 	types.SetAllowLegacyKeyWrap(cfg.Crypto.AllowLegacyKeyWrap)
 
+	// The metrics package collects unless it is told not to. The embedded node
+	// serves requests before Start, so the switch goes off here;
+	// initializeMetrics turns it on for a server with metrics.enabled.
+	if !cfg.Metrics.Enabled {
+		metrics.Disable()
+	}
+
 	// Log the resulting posture so which algorithms this process will perform is
 	// unambiguous in the operator's logs, and name the digests when the operator
 	// has opted into the forgeable ones.
@@ -881,11 +906,27 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		opt(s)
 	}
 
+	// The host's modules, whichever option brought them, are checked before
+	// anything is started.
+	if err := checkHostModules(s.extraModules); err != nil {
+		cancel()
+		return nil, err
+	}
+
 	// A boot context cancelled during construction cancels s.ctx, which
 	// ends the sealed-window wait; the watch stops when New returns.
 	if s.bootCtx != nil {
 		stopBootWatch := context.AfterFunc(s.bootCtx, cancel)
 		defer stopBootWatch()
+	}
+
+	// From here a failed step's cancel also waits for the goroutines
+	// construction started (the waits for an offline CA's certificates), so
+	// none uses the storage or the audit logger after New has returned.
+	cancelCtx := cancel
+	cancel = func() {
+		cancelCtx()
+		s.wg.Wait()
 	}
 
 	// A PKCS#11 backend this binary was built without is refused first: the
@@ -2028,6 +2069,13 @@ func (s *Server) initializeAuditLogger() error {
 		return nil
 	}
 
+	// No hosted node, but the host brought its logger; the host closes it.
+	if s.hostAuditLogger != nil {
+		s.auditLogger = s.hostAuditLogger
+		s.logger.Info("Audit logging routed to the host's audit logger")
+		return nil
+	}
+
 	// No hosted node (non-qrdb storage backend): audit still lands on a
 	// tamper-evident chain — go-qrdb's file logger, the same record shape —
 	// never a silent no-op. A deployment with no storage path at all has
@@ -2804,6 +2852,7 @@ func (s *Server) initializeCA() error {
 			s.logger.Warn("Transparency log: deferred CA issuance entries not appended yet; the next issuance retries", "error", err)
 		}
 	}
+	s.flushPendingRevocations(trustedCA)
 
 	cn := s.config.CA.Identity[0].Subject.CommonName
 	s.logger.Info("CA initialized", "identity", cn)
@@ -2843,6 +2892,64 @@ func (s *Server) initializeCA() error {
 	}
 
 	return nil
+}
+
+// flushPendingRevocations retries first after defaultRevocationLogRetryInterval
+// and then after twice the last wait, up to maxRevocationLogRetryInterval: a log
+// that stays unreachable is not asked forever at the first rate.
+const (
+	defaultRevocationLogRetryInterval = time.Minute
+	maxRevocationLogRetryInterval     = 15 * time.Minute
+)
+
+// nextRevocationLogRetry returns the wait that follows a failed try made after
+// wait.
+func nextRevocationLogRetry(wait time.Duration) time.Duration {
+	return min(2*wait, maxRevocationLogRetryInterval)
+}
+
+// flushPendingRevocations logs the revocations an earlier run recorded and did
+// not log. What the log does not take now is retried, ever less often, until
+// every entry is in it or the server shuts down: a claim a stopped run left
+// on a record lapses only minutes later, and the log may not be up yet.
+func (s *Server) flushPendingRevocations(trustedCA any) {
+	flusher, ok := trustedCA.(interface{ FlushPendingRevocations(context.Context) error })
+	if !ok {
+		return
+	}
+	err := flusher.FlushPendingRevocations(s.ctx)
+	if err == nil {
+		return
+	}
+	s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "error", err)
+	interval := s.revocationLogRetryInterval
+	if interval <= 0 {
+		interval = defaultRevocationLogRetryInterval
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		timer := time.NewTimer(interval)
+		defer timer.Stop()
+		for {
+			select {
+			case <-s.ctx.Done():
+				return
+			case <-timer.C:
+			}
+			if err := flusher.FlushPendingRevocations(s.ctx); err != nil {
+				if s.ctx.Err() != nil {
+					return
+				}
+				interval = nextRevocationLogRetry(interval)
+				s.logger.Warn("Transparency log: revocation entries not appended yet; retrying", "retry_in", interval, "error", err)
+				timer.Reset(interval)
+				continue
+			}
+			s.logger.Info("Transparency log: pending revocation entries appended")
+			return
+		}
+	}()
 }
 
 // defaultCAAwaitRetryInterval is the retry interval of awaitIssuedTLSServerCert.
@@ -3370,12 +3477,17 @@ func (s *Server) startWebAuthnSessionSweeper() {
 const keyPurgeInterval = time.Hour
 
 // startKeyPurge purges keys past their deletion date every keyPurgeInterval
-// until Shutdown; each node purges and a purge is idempotent.
+// (keyPurgeEvery when a test sets it) until Shutdown; each node purges and a
+// purge is idempotent.
 func (s *Server) startKeyPurge() {
 	if s.xkmsService == nil {
 		return
 	}
-	ticker := time.NewTicker(keyPurgeInterval)
+	every := s.keyPurgeEvery
+	if every <= 0 {
+		every = keyPurgeInterval
+	}
+	ticker := time.NewTicker(every)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -4386,7 +4498,6 @@ func (s *Server) shutdown() error {
 	if s.xkmsService != nil {
 		s.xkmsService.ClearBootstrapListenerKeys()
 	}
-	raftAdv := s.raftClusterAdvertiser
 	metricsSrv := s.metricsServer
 	s.mu.Unlock()
 
@@ -4436,10 +4547,7 @@ func (s *Server) shutdown() error {
 	}
 
 	// Shutdown the Raft cluster-TLS Noise advertiser (first node only)
-	if raftAdv != nil {
-		s.logger.Info("Stopping Raft cluster-TLS advertiser...")
-		raftAdv.Stop()
-	}
+	s.stopRaftClusterAdvertiser()
 
 	// Wait for all goroutines to finish
 	done := make(chan struct{})
@@ -4458,11 +4566,7 @@ func (s *Server) shutdown() error {
 
 	// Close the audit sink this server opened; the node's own sink is closed
 	// with the node.
-	if s.ownedAuditLogger != nil {
-		if err := s.ownedAuditLogger.Close(); err != nil {
-			s.logger.Error("Failed to close audit logger", slog.Any("error", err))
-		}
-	}
+	s.closeOwnedAuditLogger()
 
 	// Close escrow agents
 	if s.escrowRegistry != nil {
@@ -4512,8 +4616,9 @@ func (s *Server) shutdown() error {
 	return nil
 }
 
-// closeBackends closes all key provider connections and, when in use, the
-// shared qrdb storage backend. closeQRDBStorage is idempotent, so callers may
+// closeBackends closes all key provider connections, the audit file this
+// server opened and, when in use, the shared qrdb storage backend.
+// closeQRDBStorage and closeOwnedAuditLogger are idempotent, so callers may
 // invoke closeBackends on any error path without double-close concerns.
 func (s *Server) closeBackends() {
 	s.closeOIDCCredentials()
@@ -4542,6 +4647,23 @@ func (s *Server) closeBackends() {
 		xkms.Release(s.initializedService)
 		s.initializedService = nil
 	}
+	// Last, so whatever closes above can still audit. Shutdown has closed it
+	// by now; a failed New has not.
+	s.closeOwnedAuditLogger()
+}
+
+// closeOwnedAuditLogger closes the audit file this server opened itself (see
+// initializeAuditLogger), which releases go-qrdb's exclusive lock on it: a
+// later New in this process can open the same trail. It leaves the hosted
+// node's sink and a host's logger alone, and is idempotent.
+func (s *Server) closeOwnedAuditLogger() {
+	if s.ownedAuditLogger == nil {
+		return
+	}
+	if err := s.ownedAuditLogger.Close(); err != nil {
+		s.logger.Error("Failed to close audit logger", slog.Any("error", err))
+	}
+	s.ownedAuditLogger = nil
 }
 
 // closePlatformStoreTPM releases a TPM open made standalone for the platform

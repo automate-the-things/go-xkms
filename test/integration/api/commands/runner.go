@@ -17,12 +17,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -489,6 +490,9 @@ func (r *TestRunner) RunAllCommandsForProtocol(t *testing.T, protocol ProtocolTy
 	if err := SeedTLSCertificates(workDir); err != nil {
 		t.Fatalf("seed TLS certificates: %v", err)
 	}
+	if err := seedTLSPeerCSR(workDir); err != nil {
+		t.Fatalf("seed tls-peer request: %v", err)
+	}
 	if err := SeedAdminCertificate(workDir); err != nil {
 		t.Fatalf("seed admin certificate: %v", err)
 	}
@@ -732,12 +736,23 @@ func (r *TestRunner) runPrepare(cmd CommandDefinition, captured map[string]strin
 // Helper functions
 
 func getProjectRoot() string {
-	_, filename, _, ok := runtime.Caller(0)
-	if !ok {
+	// Walk up from the working directory (go test runs in the package
+	// directory) to the module root. runtime.Caller is not used: under
+	// -trimpath (#2309) it yields the module path, not a disk path.
+	dir, err := os.Getwd()
+	if err != nil {
 		return ""
 	}
-	// This file is in test/integration/api/commands/, so go up 4 levels
-	return filepath.Join(filepath.Dir(filename), "..", "..", "..", "..")
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 func getEnv(key, defaultValue string) string {
@@ -793,9 +808,13 @@ func uniqueKeyIDs(runID int64) map[string]string {
 // perTransportNames maps each literal create-chain identifier (tenant,
 // user, OIDC credential, backend credential) to a name unique to the
 // protocol and run, so the chains of two transports never collide on the
-// shared server. The email keeps its domain.
+// shared server. The email keeps its domain. The client-certificate thumbprint,
+// which belongs to one user of a tenant, becomes a SHA-256 digest of the
+// protocol and run.
 func perTransportNames(protocol ProtocolType, runID int64) map[string]string {
+	thumbprint := sha256.Sum256(fmt.Appendf(nil, "it-cert-%s-%d", protocol, runID))
 	names := map[string]string{
+		baseCertThumbprint:    base64.RawURLEncoding.EncodeToString(thumbprint[:]),
 		"it-user@example.com": fmt.Sprintf("it-user-%s-%d@example.com", protocol, runID),
 	}
 	for _, base := range []string{"it-tenant", "it-user", "it-oidc", "it-credential", "it-admin", "it-tenant-admin"} {
