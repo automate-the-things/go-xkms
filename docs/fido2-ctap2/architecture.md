@@ -99,8 +99,6 @@ the same key always yield the same output, and no other key can produce it.
   policy control, not a cryptographic one.
 - **The derived key is as secret as the device.** `UnlockWithKey` output must be
   treated as key material: never logged, never written unprotected.
-- **`Debug` logs protocol detail** including material you do not want in a log.
-  Off in production.
 
 ## What this feature deliberately does not do
 

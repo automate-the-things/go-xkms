@@ -275,6 +275,28 @@ Example:
 	},
 }
 
+// withoutServerTimeout returns the server-issued WebAuthn options without
+// their timeout member, in the wrapped ({"publicKey": {...}}) and the bare
+// shape. The authenticator stack lets that member override the configured
+// timeout, and the server always sends one, so without this the operator's
+// --timeout would not bound the wait for a touch. WebAuthn defines the member
+// as a hint, and the server enforces its own session expiry regardless.
+func withoutServerTimeout(optionsJSON []byte) ([]byte, error) {
+	var options map[string]json.RawMessage
+	if err := json.Unmarshal(optionsJSON, &options); err != nil {
+		return nil, err
+	}
+	delete(options, "timeout")
+	if wrapped, ok := options["publicKey"]; ok {
+		bare, err := withoutServerTimeout(wrapped)
+		if err != nil {
+			return nil, err
+		}
+		options["publicKey"] = bare
+	}
+	return json.Marshal(options)
+}
+
 // loginAssertion runs the local half of the login ceremony: it drives
 // adapter, the SDK re-export of the single canonical WebAuthn ceremony
 // driver's hardware authenticator, against the server's BeginAuthentication
@@ -292,6 +314,10 @@ func loginAssertion(
 	origin string,
 	pin *secure.Secret,
 ) ([]byte, error) {
+	optionsJSON, err := withoutServerTimeout(optionsJSON)
+	if err != nil {
+		return nil, ceremonyFailure(ErrAuthenticationFailed, pin, err)
+	}
 	assertion, err := adapter.GetAssertion(ctx, &webauthnclient.CeremonyOptions{
 		OptionsJSON: optionsJSON,
 		Origin:      origin,
@@ -411,7 +437,7 @@ Example:
 		fidoConfig := fido2.DefaultConfig
 		fidoConfig.DevicePath = devicePath
 		fidoConfig.RequireUserVerification = requireUV
-		fidoConfig.UserPresenceTimeout = timeout
+		fidoConfig.Timeout = timeout
 		enumerator := cfg.HIDDeviceEnumerator()
 
 		adapter, err := webauthnclient.NewHardwareAdapter(&fidoConfig, enumerator)

@@ -48,7 +48,7 @@ xkmsctl fido2 info --device /dev/hidraw0
 | `--rp-id` | string | `go-xkms` | relying-party id recorded on the credential |
 | `--rp-name` | string | `Go xKMS` | relying-party display name |
 | `--display-name` | string | `""` | user display name; defaults to the username |
-| `--timeout` | duration | `30s` | user-presence timeout |
+| `--timeout` | duration | `30s` | bound on each exchange with the key, the wait for a touch included |
 | `--device` | string | `""` | pin to a specific device |
 | `--user-verification` | bool | `false` | require a PIN, not just a touch |
 
@@ -69,7 +69,7 @@ real relying-party id, and set it the same way on both verbs.
 | `--credential-id` | string | `""` | credential id, base64 or hex |
 | `--salt` | string | `""` | salt for `hmac-secret` derivation, base64 or hex |
 | `--rp-id` | string | `go-xkms` | must match enrollment |
-| `--timeout` | duration | `30s` | user-presence timeout |
+| `--timeout` | duration | `30s` | bound on each exchange with the key, the wait for a touch included; a timeout is retried, three attempts in all |
 | `--device` | string | `""` | pin to a specific device |
 | `--user-verification` | bool | `false` | require a PIN |
 | `--hex` | bool | `false` | output the derived key as hex instead of base64 |
