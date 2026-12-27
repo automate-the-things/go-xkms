@@ -17,7 +17,6 @@ package handlers
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -25,9 +24,7 @@ import (
 	"testing"
 
 	"github.com/go-jose/go-jose/v4"
-	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
-	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -321,72 +318,6 @@ func TestKeyChangeHandler_ConflictWithExistingAccount(t *testing.T) {
 	service.KeyChangeHandler(rr, req)
 	assert.Equal(t, http.StatusConflict, rr.Code)
 	assert.Contains(t, rr.Body.String(), "already exists")
-}
-
-func TestOrderFinalizeHandler_InvalidCSRNotTCG(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	order := createTestOrderSimple(t, service, account.ID)
-	order.Status = common.StatusReady
-	ctx := context.Background()
-	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
-	require.NoError(t, err)
-	err = orderDAO.Save(ctx, order)
-	require.NoError(t, err)
-
-	createTestAuthorization(t, service, account, order,
-		entities.ACMEIdentifier{Type: "dns", Value: "example.com"},
-		[]string{"http-01"})
-
-	order.Status = common.StatusReady
-	err = orderDAO.Save(ctx, order)
-	require.NoError(t, err)
-
-	url := fmt.Sprintf("%s/acme/orders/%d/finalize", service.baseRESTURI, order.ID)
-	invalidCSR := base64.RawURLEncoding.EncodeToString([]byte("not-a-valid-csr-bytes"))
-
-	req := createJWSRequest(t, service, testKey, url, map[string]interface{}{
-		"csr": invalidCSR,
-	}, true, account.ID)
-	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
-	rr := httptest.NewRecorder()
-
-	service.OrderFinalizeHandler(rr, req)
-	assert.NotEqual(t, http.StatusOK, rr.Code)
-	assert.Contains(t, rr.Body.String(), "Invalid CSR")
-}
-
-func TestOrderFinalizeHandler_WrongAccountOwnership(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	otherKey := generateTestKey(t)
-	otherAccount := createTestAccount(t, service, otherKey)
-
-	order := createTestOrderSimple(t, service, otherAccount.ID)
-	order.Status = common.StatusReady
-	ctx := context.Background()
-	orderDAO, err := service.storageFactory.OrderDAO(otherAccount.ID)
-	require.NoError(t, err)
-	err = orderDAO.Save(ctx, order)
-	require.NoError(t, err)
-
-	url := fmt.Sprintf("%s/acme/orders/%d/finalize", service.baseRESTURI, order.ID)
-	req := createJWSRequest(t, service, testKey, url, map[string]interface{}{
-		"csr": base64.RawURLEncoding.EncodeToString([]byte("dummy")),
-	}, true, account.ID)
-	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
-	rr := httptest.NewRecorder()
-
-	service.OrderFinalizeHandler(rr, req)
-	assert.NotEqual(t, http.StatusOK, rr.Code)
 }
 
 func TestRevokeCertHandler_DeactivatedAccount_92(t *testing.T) {

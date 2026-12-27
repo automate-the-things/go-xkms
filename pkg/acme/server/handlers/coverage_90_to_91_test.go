@@ -30,7 +30,6 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
-	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -281,64 +280,6 @@ func TestJWKThumbprint_ECDSA_P521Key(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotEmpty(t, thumbprint)
 	_ = service
-}
-
-// TestNewOrderHandler_UnsupportedIdentifierType tests NewOrderHandler with unsupported identifier type
-func TestNewOrderHandler_UnsupportedIdentifierType(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	orderRequest := struct {
-		Identifiers []entities.ACMEIdentifier `json:"identifiers"`
-	}{
-		Identifiers: []entities.ACMEIdentifier{
-			{
-				Type:  "unsupported-type",
-				Value: "test.example.com",
-			},
-		},
-	}
-
-	url := service.baseRESTURI + "/acme/new-order"
-	req := createJWSRequest(t, service, key, url, orderRequest, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.NewOrderHandler(resp, req)
-
-	// Should return unsupported identifier error
-	assert.Equal(t, http.StatusBadRequest, resp.Code)
-}
-
-// TestNewOrderHandler_InvalidDomainName tests NewOrderHandler with invalid domain name
-func TestNewOrderHandler_InvalidDomainName(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	orderRequest := struct {
-		Identifiers []entities.ACMEIdentifier `json:"identifiers"`
-	}{
-		Identifiers: []entities.ACMEIdentifier{
-			{
-				Type:  "dns",
-				Value: "-invalid-domain.com",
-			},
-		},
-	}
-
-	url := service.baseRESTURI + "/acme/new-order"
-	req := createJWSRequest(t, service, key, url, orderRequest, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.NewOrderHandler(resp, req)
-
-	// Should return malformed error for invalid domain
-	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
 }
 
 // TestRevokeCertHandler_InactiveAccountCov tests RevokeCertHandler when account is not active

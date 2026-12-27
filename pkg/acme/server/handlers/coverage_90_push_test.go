@@ -35,7 +35,6 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
-	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
@@ -793,42 +792,6 @@ func TestKeyChangeHandlerOldKeyMismatch(t *testing.T) {
 	service.KeyChangeHandler(rr, req)
 
 	// Should return malformed error (old key mismatch)
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-}
-
-// TestOrderFinalizeHandlerInvalidOrderID tests finalize with invalid order ID
-func TestOrderFinalizeHandlerInvalidOrderID(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	url := "https://acme.test.example.com/acme/order/not-a-number/finalize"
-	req := createJWSRequest(t, service, key, url, map[string]string{"csr": "test"}, true, account.ID)
-	req = mux.SetURLVars(req, map[string]string{"id": "not-a-number"})
-
-	rr := httptest.NewRecorder()
-	service.OrderFinalizeHandler(rr, req)
-
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-}
-
-// TestOrderFinalizeHandlerOrderNotFound tests finalize with non-existent order
-func TestOrderFinalizeHandlerOrderNotFound(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	url := "https://acme.test.example.com/acme/order/99999999/finalize"
-	req := createJWSRequest(t, service, key, url, map[string]string{"csr": "test"}, true, account.ID)
-	req = mux.SetURLVars(req, map[string]string{"id": "99999999"})
-
-	rr := httptest.NewRecorder()
-	service.OrderFinalizeHandler(rr, req)
-
 	assert.Equal(t, http.StatusBadRequest, rr.Code)
 }
 

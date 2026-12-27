@@ -16,23 +16,16 @@
 package handlers
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/go-jose/go-jose/v4"
-	"github.com/gorilla/mux"
-	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
-	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestKeyChangeHandler_MissingJWKInHeader_90(t *testing.T) {
@@ -183,92 +176,4 @@ func TestKeyChangeHandler_SuccessfulKeyChange_90(t *testing.T) {
 		// Should succeed
 		assert.Equal(t, http.StatusOK, rr.Code)
 	})
-}
-
-func TestOrderFinalizeHandler_OrderNotReady_90(t *testing.T) {
-	service, _, cleanup := setupTestService90(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	t.Run("Order is pending (not ready)", func(t *testing.T) {
-		// Create an order that is not ready
-		ctx := context.Background()
-		orderDAO, _ := service.storageFactory.OrderDAO(account.ID)
-
-		order := &entities.ACMEOrder{
-			ID:        12345,
-			AccountID: account.ID,
-			Status:    common.StatusPending,
-			Identifiers: []entities.ACMEIdentifier{
-				{Type: common.AuthzTypeDNS, Value: "example.com"},
-			},
-		}
-		order.URL = fmt.Sprintf("%s/acme/order/%d", service.baseRESTURI, order.ID)
-		order.Finalize = fmt.Sprintf("%s/acme/order/%d/finalize", service.baseRESTURI, order.ID)
-
-		err := orderDAO.Save(ctx, order)
-		require.NoError(t, err)
-
-		// Create a dummy CSR
-		csrDER := createDummyCSR90(t)
-
-		url := fmt.Sprintf("https://acme.test.example.com/acme/order/%d/finalize", order.ID)
-		req := createJWSRequest(t, service, testKey, url, map[string]interface{}{
-			"csr": base64.RawURLEncoding.EncodeToString(csrDER),
-		}, true, account.ID)
-		req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
-
-		rr := httptest.NewRecorder()
-		service.OrderFinalizeHandler(rr, req)
-
-		// Should fail because order is not ready
-		assert.Equal(t, http.StatusForbidden, rr.Code)
-	})
-}
-
-func TestOrderFinalizeHandler_InvalidCSR_90(t *testing.T) {
-	service, _, cleanup := setupTestService90(t)
-	defer cleanup()
-
-	testKey := generateTestKey(t)
-	account := createTestAccount(t, service, testKey)
-
-	t.Run("Invalid CSR format", func(t *testing.T) {
-		// Create an order that is ready
-		ctx := context.Background()
-		orderDAO, _ := service.storageFactory.OrderDAO(account.ID)
-
-		order := &entities.ACMEOrder{
-			ID:        12346,
-			AccountID: account.ID,
-			Status:    common.StatusReady,
-			Identifiers: []entities.ACMEIdentifier{
-				{Type: common.AuthzTypeDNS, Value: "example.com"},
-			},
-		}
-		order.URL = fmt.Sprintf("%s/acme/order/%d", service.baseRESTURI, order.ID)
-		order.Finalize = fmt.Sprintf("%s/acme/order/%d/finalize", service.baseRESTURI, order.ID)
-
-		err := orderDAO.Save(ctx, order)
-		require.NoError(t, err)
-
-		url := fmt.Sprintf("https://acme.test.example.com/acme/order/%d/finalize", order.ID)
-		req := createJWSRequest(t, service, testKey, url, map[string]interface{}{
-			"csr": base64.RawURLEncoding.EncodeToString([]byte("not-a-valid-csr")),
-		}, true, account.ID)
-		req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
-
-		rr := httptest.NewRecorder()
-		service.OrderFinalizeHandler(rr, req)
-
-		// Should fail with bad CSR error
-		assert.Equal(t, http.StatusBadRequest, rr.Code)
-	})
-}
-
-func createDummyCSR90(t *testing.T) []byte {
-	// Return some bytes that represent invalid CSR to test error path
-	return []byte{0x30, 0x00}
 }

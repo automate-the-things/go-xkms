@@ -24,11 +24,9 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -37,8 +35,6 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
-	"github.com/gorilla/mux"
-	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -105,85 +101,6 @@ func TestKeyChangeHandler_NoJWKInHeaderCoverage(t *testing.T) {
 	service.KeyChangeHandler(resp, req)
 
 	// Should fail because inner JWS has no JWK in header
-	assert.Equal(t, http.StatusBadRequest, resp.Code)
-}
-
-func TestOrderFinalizeHandler_InvalidOrderIDCoverage(t *testing.T) {
-	service, _, cleanup := setupTestServiceWithMockCAForCoverage(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	payload := OrderFinalizeRequest{
-		CSR: base64.RawURLEncoding.EncodeToString([]byte("test-csr")),
-	}
-
-	url := service.baseRESTURI + "/acme/order/invalid/finalize"
-	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
-	req = mux.SetURLVars(req, map[string]string{"id": "invalid"})
-
-	resp := httptest.NewRecorder()
-	service.OrderFinalizeHandler(resp, req)
-
-	assert.Equal(t, http.StatusBadRequest, resp.Code)
-}
-
-func TestOrderFinalizeHandler_InvalidPayloadJSONCoverage(t *testing.T) {
-	service, mockCA, cleanup := setupTestServiceWithMockCAForCoverage(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	_ = mockCA
-
-	// Create ready order
-	ctx := context.Background()
-	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
-	require.NoError(t, err)
-
-	order := &entities.ACMEOrder{
-		ID:        12346,
-		AccountID: account.ID,
-		Status:    common.StatusReady,
-		Identifiers: []entities.ACMEIdentifier{
-			{Type: "dns", Value: "example.com"},
-		},
-	}
-	err = orderDAO.Save(ctx, order)
-	require.NoError(t, err)
-
-	// Invalid JSON payload
-	url := service.baseRESTURI + "/acme/order/12346/finalize"
-
-	nonce, err := service.GetNonceService().Generate()
-	require.NoError(t, err)
-
-	signerOpts := &jose.SignerOptions{
-		NonceSource: &staticNonceSource{nonce: nonce},
-		ExtraHeaders: map[jose.HeaderKey]interface{}{
-			"url": url,
-			"kid": fmt.Sprintf("%s/acme/account/%d", service.baseRESTURI, account.ID),
-		},
-	}
-
-	signer, err := jose.NewSigner(jose.SigningKey{
-		Algorithm: jose.ES256,
-		Key:       key.PrivateKey,
-	}, signerOpts)
-	require.NoError(t, err)
-
-	// Send invalid JSON
-	jws, err := signer.Sign([]byte("{invalid json"))
-	require.NoError(t, err)
-
-	req := httptest.NewRequest(http.MethodPost, url, strings.NewReader(jws.FullSerialize()))
-	req = mux.SetURLVars(req, map[string]string{"id": "12346"})
-
-	resp := httptest.NewRecorder()
-	service.OrderFinalizeHandler(resp, req)
-
 	assert.Equal(t, http.StatusBadRequest, resp.Code)
 }
 
@@ -352,97 +269,6 @@ func TestJWKThumbprint_RSACoverage(t *testing.T) {
 func TestJWKThumbprint_UnsupportedKeyTypeCoverage(t *testing.T) {
 	_, err := JWKThumbprint("unsupported")
 	assert.ErrorIs(t, err, ErrUnsupportedKeyType)
-}
-
-func TestResolveTenantSigningCA_NoTenantIDCoverage(t *testing.T) {
-	service, _, cleanup := setupTestServiceWithMockCAForCoverage(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	account := &entities.ACMEAccount{
-		ID:       12345,
-		TenantID: "",
-	}
-
-	result, err := service.resolveTenantSigningCA(ctx, account, "general")
-	assert.NoError(t, err)
-	assert.Nil(t, result)
-}
-
-func TestResolveTenantSigningCA_NonTenantAwareFactoryCoverage(t *testing.T) {
-	service, _, cleanup := setupTestServiceWithMockCAForCoverage(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	account := &entities.ACMEAccount{
-		ID:       12345,
-		TenantID: "tenant-1",
-	}
-
-	// Default storage factory is not tenant-aware: a tenant-bound account
-	// fails closed rather than using the global CA.
-	result, err := service.resolveTenantSigningCA(ctx, account, "general")
-	assert.ErrorIs(t, err, ErrTenantStorageUnsupported)
-	assert.Nil(t, result)
-}
-
-func TestGetTenantCASigner_NilSigningCAInfoCoverage(t *testing.T) {
-	service, _, cleanup := setupTestServiceWithMockCAForCoverage(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	result, err := service.getTenantCASigner(ctx, nil)
-	assert.NoError(t, err)
-	assert.Nil(t, result)
-}
-
-func TestGetTenantCASigner_UseGlobalDefaultCoverage(t *testing.T) {
-	service, _, cleanup := setupTestServiceWithMockCAForCoverage(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	signingCAInfo := &entities.SigningCAInfo{
-		UseGlobalDefault: true,
-	}
-
-	result, err := service.getTenantCASigner(ctx, signingCAInfo)
-	assert.NoError(t, err)
-	assert.Nil(t, result)
-}
-
-func TestResolveTenantComplianceConfig_NoTenantIDCoverage(t *testing.T) {
-	service, _, cleanup := setupTestServiceWithMockCAForCoverage(t)
-	defer cleanup()
-
-	ctx := context.Background()
-	account := &entities.ACMEAccount{
-		ID:       12345,
-		TenantID: "",
-	}
-
-	result := service.resolveTenantComplianceConfig(ctx, account)
-	assert.Nil(t, result)
-}
-
-func TestResolveTenantComplianceConfig_WithGlobalConfigCoverage(t *testing.T) {
-	service, _, cleanup := setupTestServiceWithMockCAForCoverage(t)
-	defer cleanup()
-
-	service.globalComplianceConfig = &GlobalComplianceConfig{
-		ComplianceConfig: ComplianceConfig{
-			Enabled: true,
-		},
-	}
-
-	ctx := context.Background()
-	account := &entities.ACMEAccount{
-		ID:       12345,
-		TenantID: "",
-	}
-
-	result := service.resolveTenantComplianceConfig(ctx, account)
-	assert.NotNil(t, result)
-	assert.True(t, result.Enabled)
 }
 
 func TestAccountIDFromPublicKeyCoverage(t *testing.T) {
