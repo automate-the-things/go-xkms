@@ -15,7 +15,10 @@ package clouddns
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -24,6 +27,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/api/dns/v1"
+	"google.golang.org/api/option"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/challenges/dns-01/providers"
 )
@@ -535,6 +539,66 @@ func TestCleanUp(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "delete record")
 	})
+}
+
+// TestCleanUp_RecordOnSecondPage: Cloud DNS answers its lists in pages. The
+// managed zone and the challenge record are both found past the first one, and
+// the records are asked for by name and type rather than for the whole zone.
+func TestCleanUp_RecordOnSecondPage(t *testing.T) {
+	const fqdn = "_acme-challenge.example.com."
+
+	reply := func(w http.ResponseWriter, body any) {
+		w.Header().Set("Content-Type", "application/json")
+		assert.NoError(t, json.NewEncoder(w).Encode(body))
+	}
+
+	var deleted []*dns.ResourceRecordSet
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /dns/v1/projects/my-project/managedZones", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("pageToken") != "zones-2" {
+			reply(w, dns.ManagedZonesListResponse{
+				ManagedZones:  []*dns.ManagedZone{{Name: "other-zone", DnsName: "other.com.", Visibility: "public"}},
+				NextPageToken: "zones-2",
+			})
+			return
+		}
+		reply(w, dns.ManagedZonesListResponse{
+			ManagedZones: []*dns.ManagedZone{{Name: "example-zone", DnsName: "example.com.", Visibility: "public"}},
+		})
+	})
+	mux.HandleFunc("GET /dns/v1/projects/my-project/managedZones/example-zone/rrsets", func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, fqdn, r.URL.Query().Get("name"))
+		assert.Equal(t, "TXT", r.URL.Query().Get("type"))
+		if r.URL.Query().Get("pageToken") != "records-2" {
+			reply(w, dns.ResourceRecordSetsListResponse{NextPageToken: "records-2"})
+			return
+		}
+		reply(w, dns.ResourceRecordSetsListResponse{
+			Rrsets: []*dns.ResourceRecordSet{{Name: fqdn, Type: "TXT", Ttl: 60, Rrdatas: []string{`"token-value"`}}},
+		})
+	})
+	mux.HandleFunc("POST /dns/v1/projects/my-project/managedZones/example-zone/changes", func(w http.ResponseWriter, r *http.Request) {
+		var change dns.Change
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&change))
+		deleted = append(deleted, change.Deletions...)
+		reply(w, dns.Change{Id: "change-1", Status: "done"})
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	service, err := dns.NewService(context.Background(),
+		option.WithEndpoint(server.URL), option.WithHTTPClient(server.Client()))
+	require.NoError(t, err)
+
+	provider := NewWithClientAndConfig(&cloudDNSClient{service: service}, Config{
+		Project:    "my-project",
+		ZoneFinder: func(context.Context, string, []string) (string, error) { return "example.com.", nil },
+	})
+
+	require.NoError(t, provider.CleanUp(context.Background(), "example.com", fqdn, "token-value"))
+	require.Len(t, deleted, 1)
+	assert.Equal(t, fqdn, deleted[0].Name)
+	assert.Equal(t, []string{`"token-value"`}, deleted[0].Rrdatas)
 }
 
 func TestGetHostedZone(t *testing.T) {
