@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/fips140"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
@@ -136,6 +137,37 @@ func TestTPMSealer_PSRK_SealUnsealRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, res.Passphrase.WithBytes(func(passphrase []byte) error {
 		require.True(t, bytes.Equal(unsealed, passphrase))
+		return nil
+	}))
+}
+
+// TestTPMSealer_PSRK_UnsealUnderFIPS140Only seals and unseals a PSRK
+// passphrase in a GODEBUG=fips140=only child process (#3195). The unseal
+// authorizes through the platform policy session, whose HMAC key is empty
+// when the session is neither salted nor bound; go-tpm hands that key to
+// crypto/hmac, which panics under fips140=only. UnsealPassphrase must return
+// the sealed passphrase there, never panic.
+func TestTPMSealer_PSRK_UnsealUnderFIPS140Only(t *testing.T) {
+	if !runUnderFIPS140(t, "only") {
+		return
+	}
+	require.True(t, fips140.Enforced(), "the child must run under GODEBUG=fips140=only")
+
+	tpm := newLUKSSimHarness(t)
+	s, err := NewTPMSealer(tpm, TPMSealerConfig{Parent: SealParentPSRK})
+	require.NoError(t, err)
+
+	res, err := s.SealPassphrase(context.Background(), nil)
+	require.NoError(t, err)
+	defer res.Passphrase.Destroy()
+
+	var unsealed []byte
+	require.NotPanics(t, func() {
+		unsealed, err = s.UnsealPassphrase(context.Background(), res.Token)
+	}, "UnsealPassphrase must not panic under fips140=only")
+	require.NoError(t, err)
+	require.NoError(t, res.Passphrase.WithBytes(func(passphrase []byte) error {
+		require.True(t, bytes.Equal(unsealed, passphrase), "the unsealed passphrase must be the sealed one")
 		return nil
 	}))
 }

@@ -19,7 +19,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // The crypto utility handlers decode the transport request, take the key ID
@@ -34,11 +33,7 @@ func (h *HandlerContext) decodeCryptoUtility(w http.ResponseWriter, r *http.Requ
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return false
 	}
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
-		return false
-	}
-	return true
+	return h.serviceReady(w)
 }
 
 // pathKeyID returns the key ID route parameter, writing ErrMissingKeyID when

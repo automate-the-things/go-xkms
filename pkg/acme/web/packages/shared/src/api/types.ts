@@ -106,7 +106,8 @@ export interface RevokeRequest {
 // ---------------------------------------------------------------------------
 
 export interface AccountInfo {
-  id: number;
+  // 64-bit ID: a string when beyond 2^53 (api/lossless-json.ts).
+  id: WideId;
   status: string;
   contact?: string[];
   created_at: string;
@@ -221,6 +222,10 @@ export interface TenantCAStatusInfo {
 export interface CreateTenantRequest {
   id: string;
   name: string;
+  /** The tenant's first admin; the server refuses a create without one. */
+  admin_username: string;
+  /** Hex SHA-256 of the first admin's DER SubjectPublicKeyInfo. */
+  admin_key_fingerprint: string;
   settings?: TenantSettingsInfo;
 }
 
@@ -265,7 +270,8 @@ export interface EABInfo {
   tenant_id?: string;
   status: string;
   purpose: string;
-  account_id?: number;
+  // 64-bit ID: a string when beyond 2^53 (api/lossless-json.ts).
+  account_id?: WideId;
   external_account_id?: string;
   device_info?: EABDeviceInfoDTO;
   contact?: string[];
@@ -310,7 +316,8 @@ export interface ListEABParams extends ListParams {
 // ---------------------------------------------------------------------------
 
 export interface AuditLog {
-  id: number;
+  // 64-bit ID: a string when beyond 2^53 (api/lossless-json.ts).
+  id: WideId;
   timestamp: string;
   actor: string;
   action: string;

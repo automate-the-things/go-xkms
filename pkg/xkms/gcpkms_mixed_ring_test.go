@@ -32,6 +32,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/gcpkms"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
@@ -102,7 +103,7 @@ func TestSign_GCPKMSMixedPermissionRingSignsTheReadableKey(t *testing.T) {
 	t.Cleanup(Reset)
 	b, err := New(&BackendConfig{Backend: gcp, CertStorage: storage.New()})
 	require.NoError(t, err)
-	require.NoError(t, Initialize(&ServiceConfig{Backends: map[string]Backend{"gcp": b}, DefaultBackend: "gcp"}))
+	require.NoError(t, Initialize(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"gcp": b}, DefaultBackend: "gcp"}))
 	svc, err := Get()
 	require.NoError(t, err)
 	wireKeyVersionStore(t)

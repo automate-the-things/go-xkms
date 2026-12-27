@@ -23,11 +23,13 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
-	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"math/big"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -81,6 +83,7 @@ func createTwoBackendServer(t *testing.T) (*Server, *noImportBackend) {
 	}
 	second := &noImportBackend{Backend: newKeystore()}
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			"software": newKeystore(),
 			"second":   second,

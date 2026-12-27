@@ -676,6 +676,22 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
 	}
 
+	// ML-DSA signs the message itself under the empty context (FIPS 204); a
+	// hash the request names does not apply, as for Ed25519.
+	if isMLDSAKey(attrs, signer.Public()) {
+		if req.DataIsDigest {
+			return nil, errMLDSADigestInput()
+		}
+		sig, signErr := signer.Sign(rand.Reader, req.Data, crypto.Hash(0))
+		if signErr != nil {
+			return nil, wrapOperationError(ErrSigningFailed, "", signErr)
+		}
+		return &transport.SignResponse{
+			Signature: sig,
+			Algorithm: algorithmString(attrs),
+		}, nil
+	}
+
 	// For RSA and ECDSA, hash the data first. Hash(0) ("NONE" on the wire)
 	// means the caller already built the digest; it is used as-is.
 	h, err := ResolveHash(req.Hash)
@@ -841,57 +857,63 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 	if err := s.verifyRefusal(ctx, k, req); err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpVerify); err != nil {
-		return nil, err
-	}
-	versions, err := k.trialVersions(req.KeyVersion)
+	// The audit event names the version that verified the signature; a
+	// signature no version verifies records every version tried.
+	var refused error
+	err = s.admitKeyRun(ctx, k, keypolicy.OpVerify, keyUse{requested: req.KeyVersion, trial: true}, func() (string, error) {
+		versions, err := k.trialVersions(req.KeyVersion)
+		if err != nil {
+			return "", err
+		}
+		var first *transport.VerifyResponse
+		for _, v := range versions {
+			// Each version is judged by the public key it verifies with. A
+			// version the policies refuse is not tried, so a signature by a
+			// permitted version still verifies; the call fails with the
+			// refusal only when no version is permitted.
+			pubKey, err := verificationKey(ctx, k.backend, v.attrs)
+			if err != nil {
+				return "", err
+			}
+			for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
+				tried := withVerifyHash(req, hash)
+				if err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
+					if !isPolicyRefusal(err) {
+						return "", err
+					}
+					if refused == nil {
+						refused = err
+					}
+					continue
+				}
+				result, err := verifyWith(k.backend, v.attrs, pubKey, tried)
+				if err != nil {
+					return "", err
+				}
+				if result.Valid {
+					result.KeyVersion = v.number
+					resp = result
+					return keyVersionList(v.number), nil
+				}
+				// The policy default an omitted hash also tries
+				// (verifyHashes) answers only when it verifies: a signature
+				// it does not verify keeps the answer of the request's own
+				// hash, a refusal included.
+				if first == nil && hash == req.Hash {
+					first = result
+				}
+			}
+		}
+		resp = first
+		return "", nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	var first *transport.VerifyResponse
-	var refused error
-	for _, v := range versions {
-		// Each version is judged by the public key it verifies with. A
-		// version the policies refuse is not tried, so a signature by a
-		// permitted version still verifies; the call fails with the
-		// refusal only when no version is permitted.
-		pubKey, err := verificationKey(ctx, k.backend, v.attrs)
-		if err != nil {
-			return nil, err
-		}
-		for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
-			tried := withVerifyHash(req, hash)
-			if err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
-				if !isPolicyRefusal(err) {
-					return nil, err
-				}
-				if refused == nil {
-					refused = err
-				}
-				continue
-			}
-			result, err := verifyWith(k.backend, v.attrs, pubKey, tried)
-			if err != nil {
-				return nil, err
-			}
-			if result.Valid {
-				result.KeyVersion = v.number
-				return result, nil
-			}
-			// The policy default an omitted hash also tries
-			// (verifyHashes) answers only when it verifies: a signature
-			// it does not verify keeps the answer of the request's own
-			// hash, a refusal included.
-			if first == nil && hash == req.Hash {
-				first = result
-			}
-		}
-	}
-	if first == nil && refused != nil {
+	if resp == nil && refused != nil {
 		return nil, refused
 	}
-	return first, nil
+	return resp, nil
 }
 
 // verifyRefusal returns the policy refusal of a Verify call the caller's
@@ -990,6 +1012,15 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
 	}
 
+	// An ML-DSA signature covers the message itself. See the matching comment
+	// in Sign.
+	if isMLDSAKey(attrs, pubKey) {
+		if req.DataIsDigest {
+			return nil, errMLDSADigestInput()
+		}
+		return verifyMLDSA(b, attrs, pubKey, req)
+	}
+
 	// Hash the data for RSA/ECDSA verification. Hash(0) ("NONE" on the wire)
 	// means the caller already built the digest; it is used as-is.
 	h, err := ResolveHash(req.Hash)
@@ -1044,39 +1075,52 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 		valid := ecdsa.VerifyASN1(pub, digest, req.Signature)
 		return &transport.VerifyResponse{Valid: valid}, nil
 
-	case mldsaPublicKey:
-		// An ML-DSA signer (pkg/keyprovider/quantum) signs the digest Sign
-		// built as its message, with no context; verification takes the
-		// same message.
-		mpk, keyErr := pub.MLDSA()
-		if keyErr != nil {
-			return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: keyErr}
-		}
-		valid := mldsa.Verify(mpk, digest, req.Signature, nil) == nil
-		return &transport.VerifyResponse{Valid: valid}, nil
-
 	default:
-		// An opaque public key, such as a PKCS#11 token's ML-DSA object
-		// handle, is checked by the backend that holds it, against the same
-		// version's key.
-		// Only a check the backend completed and found wrong
-		// (backend.ErrSignatureInvalid) is a Valid=false verdict; a device,
-		// session or network fault is an error, so an outage is never
-		// reported as a checked signature.
-		if v, ok := b.KeyProvider().(backendVerifier); ok {
-			if verifyErr := v.Verify(attrs, digest, req.Signature); verifyErr != nil {
-				if errors.Is(verifyErr, backend.ErrSignatureInvalid) {
-					return &transport.VerifyResponse{Valid: false, Message: verifyErr.Error()}, nil
-				}
-				return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "backend verification did not complete", Err: verifyErr}
-			}
-			return &transport.VerifyResponse{Valid: true}, nil
+		return verifyInBackend(b, attrs, pubKey, digest, req.Signature)
+	}
+}
+
+// verifyMLDSA verifies req's signature over req's data, the message, under
+// the empty context.
+func verifyMLDSA(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, req *transport.VerifyRequest) (*transport.VerifyResponse, error) {
+	mpk, ok := pubKey.(*mldsa.PublicKey)
+	if !ok {
+		pub, exported := pubKey.(mldsaPublicKey)
+		if !exported {
+			return verifyInBackend(b, attrs, pubKey, req.Data, req.Signature)
 		}
+		var err error
+		if mpk, err = pub.MLDSA(); err != nil {
+			return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: err}
+		}
+	}
+	valid := mldsa.Verify(mpk, req.Data, req.Signature, nil) == nil
+	return &transport.VerifyResponse{Valid: valid}, nil
+}
+
+// verifyInBackend has b check signature over input (a digest, or an ML-DSA
+// message) for a key whose public half pubKey is opaque, such as a PKCS#11
+// token's ML-DSA object handle, against the same version's key.
+//
+// Only a check the backend completed and found wrong
+// (backend.ErrSignatureInvalid) is a Valid=false verdict; a device, session
+// or network fault is an error, so an outage is never reported as a checked
+// signature.
+func verifyInBackend(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, input, signature []byte) (*transport.VerifyResponse, error) {
+	v, ok := b.KeyProvider().(backendVerifier)
+	if !ok {
 		return nil, &ErrOperationWrap{
 			Sentinel: ErrVerificationFailed,
 			Detail:   fmt.Sprintf("unsupported public key type %T", pubKey),
 		}
 	}
+	if err := v.Verify(attrs, input, signature); err != nil {
+		if errors.Is(err, backend.ErrSignatureInvalid) {
+			return &transport.VerifyResponse{Valid: false, Message: err.Error()}, nil
+		}
+		return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "backend verification did not complete", Err: err}
+	}
+	return &transport.VerifyResponse{Valid: true}, nil
 }
 
 // backendVerifier is a backend that checks a signature with the key attrs
@@ -1092,6 +1136,26 @@ type backendVerifier interface {
 // (quantum.MLDSAPublicKey), as a crypto/mldsa key.
 type mldsaPublicKey interface {
 	MLDSA() (*mldsa.PublicKey, error)
+}
+
+// isMLDSAKey reports whether the key attrs describes, whose public key is
+// pub, is an ML-DSA key. The attributes answer for a key whose public half is
+// an opaque handle; the public key answers for attributes read from a key ID
+// string, which carry no quantum algorithm.
+func isMLDSAKey(attrs *types.KeyAttributes, pub crypto.PublicKey) bool {
+	if q := attrs.QuantumAttributes; q != nil && q.Algorithm.IsSignature() {
+		return true
+	}
+	switch pub.(type) {
+	case *mldsa.PublicKey, mldsaPublicKey:
+		return true
+	}
+	return false
+}
+
+// errMLDSADigestInput refuses a request that hands an ML-DSA key a digest.
+func errMLDSADigestInput() error {
+	return &ErrValidation{Sentinel: ErrInvalidHashFunction, Detail: "an ML-DSA key signs the message, not a digest of it: send the message"}
 }
 
 // Encrypt encrypts plaintext using the specified key.
@@ -1132,18 +1196,14 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 	// a nonce or tag it is charged as the AEAD invocation it was (meterLate);
 	// should that charge be refused, the ciphertext is withheld, so no AEAD
 	// ciphertext leaves unmetered.
-	mode := meterNone
-	if aeadKey(k) {
-		mode = meterFull
-		if nonAEADMode(req.Mode) {
-			mode = meterCheck
-		}
-	}
+	mode := encryptMeter(k, req.Mode)
 	// The policy judges the version that encrypts: the current one, judged
 	// again under the record's lock on the version admission settles on,
 	// which is the version read below.
 	permit := s.storedSecretCheck(ctx, req.Mode)
-	if err := permit(k); err != nil {
+	// Only a policy refusal is final here: any other failure (a current
+	// version with no material) is decided, and audited, by admission.
+	if err := permit(k); isPolicyRefusal(err) {
 		return nil, err
 	}
 	if testHookEncryptBeforeAdmit != nil {
@@ -1161,7 +1221,7 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 		return nil, err
 	}
 	if mode == meterCheck && (len(resp.Nonce) > 0 || len(resp.Tag) > 0) {
-		if err := s.meterKeyUse(ctx, k, keypolicy.OpEncrypt, meterLate, uint64(len(req.Plaintext))); err != nil {
+		if err := s.meterLateAt(ctx, k, keypolicy.OpEncrypt, cur.number, uint64(len(req.Plaintext))); err != nil {
 			return nil, err
 		}
 	}
@@ -1170,6 +1230,20 @@ func (s *XKMSService) Encrypt(ctx context.Context, req *transport.EncryptRequest
 
 // nonAEADMode reports whether mode names one of the unauthenticated cipher
 // modes. Every other mode, the empty default included, is metered as AEAD.
+// encryptMeter is the metering of an encryption under k in cipherMode: an
+// AEAD key's encryption is a full AEAD invocation, unless it requests an
+// unauthenticated mode, which is checked up front and charged late when
+// its output shows the backend ran its AEAD anyway.
+func encryptMeter(k *versionedKey, cipherMode string) meterMode {
+	if !aeadKey(k) {
+		return meterNone
+	}
+	if nonAEADMode(cipherMode) {
+		return meterCheck
+	}
+	return meterFull
+}
+
 func nonAEADMode(mode string) bool {
 	switch types.CipherMode(strings.ToLower(mode)) {
 	case types.CipherModeECB, types.CipherModeCBC, types.CipherModeCBCPad:
@@ -1351,10 +1425,22 @@ func (s *XKMSService) Decrypt(ctx context.Context, req *transport.DecryptRequest
 	if err := s.permitSomeDecryptVersion(ctx, k, req.Mode); err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpDecrypt); err != nil {
+	// An unauthenticated decrypt naming no version takes the key's one
+	// enabled version; that version is resolved inside the decision, so a
+	// key with several enabled versions is an audited denial.
+	authenticated := decryptionAuthenticated(k.representative(), req)
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDecrypt, keyUse{requested: req.KeyVersion, trial: authenticated, single: !authenticated}, func() (string, error) {
+		opened, err := decryptVersioned(ctx, k, req, s.permitDecryptVersion(ctx, req.Mode))
+		if err != nil {
+			return "", err
+		}
+		resp = opened
+		return keyVersionList(opened.KeyVersion), nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	return decryptVersioned(ctx, k, req, s.permitDecryptVersion(ctx, req.Mode))
+	return resp, nil
 }
 
 // decryptVersioned decrypts req with the resolved key's selected versions
@@ -1947,13 +2033,10 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 	if err != nil {
 		return nil, roleLookupError("key", req.KeyID, err)
 	}
-	version, err := k.use(req.KeyVersion)
-	if err != nil {
-		return nil, roleLookupError("key", req.KeyID, err)
-	}
-	attrs := version.attrs
-
-	if attrs.KeyAlgorithm != x509.ECDSA {
+	// Every version of a key shares its algorithm, so the request is
+	// validated against any one of them; the version used is resolved in
+	// the audited decision below, so a version refusal is audited too.
+	if attrs := k.representative(); attrs.KeyAlgorithm != x509.ECDSA {
 		return nil, &ErrValidation{
 			Sentinel: ErrInvalidKeyAlgorithm,
 			Detail:   "key must be an ECDSA key for ECDH, got: " + attrs.KeyAlgorithm.String(),
@@ -1969,19 +2052,23 @@ func (s *XKMSService) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKe
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpDeriveKey); err != nil {
+	resp = &transport.DeriveKeyECDHResponse{}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpDeriveKey, keyUse{requested: req.KeyVersion}, func() (string, error) {
+		version, err := k.use(req.KeyVersion)
+		if err != nil {
+			return "", roleLookupError("key", req.KeyID, err)
+		}
+		derivedKey, err := agreement.DeriveKeyECDH(ctx, version.attrs, req.PeerPublicKey, params)
+		if err != nil {
+			return keyVersionList(version.number), &ErrOperationWrap{Sentinel: ErrKeyAgreementFailed, Err: err}
+		}
+		resp.DerivedKey, resp.KeyVersion = derivedKey, version.number
+		return keyVersionList(version.number), nil
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	derivedKey, err := agreement.DeriveKeyECDH(ctx, attrs, req.PeerPublicKey, params)
-	if err != nil {
-		return nil, &ErrOperationWrap{Sentinel: ErrKeyAgreementFailed, Err: err}
-	}
-
-	return &transport.DeriveKeyECDHResponse{
-		DerivedKey: derivedKey,
-		KeyVersion: version.number,
-	}, nil
+	return resp, nil
 }
 
 // AttestKey returns a cryptographic attestation proving a key resides in

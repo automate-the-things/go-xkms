@@ -25,7 +25,8 @@ import (
 // is never written into the configuration, which is what lets a flag set to
 // its zero value ("--host ”", every interface) still win over the file.
 type serverFlags struct {
-	host *string
+	host      *string
+	restHTTP3 *bool
 }
 
 // registerServerFlags declares the server flags on fs and returns the handles
@@ -34,6 +35,8 @@ func registerServerFlags(fs *flag.FlagSet) *serverFlags {
 	return &serverFlags{
 		host: fs.String("host", config.DefaultServerHost,
 			"Bind host for every network listener (server.host / XKMS_SERVER_HOST); empty binds all interfaces"),
+		restHTTP3: fs.Bool("rest-http3", true,
+			"Serve HTTP/3 on the REST port (rest.http3 / XKMS_REST_HTTP3); false makes it TCP only: no UDP socket, no Alt-Svc header"),
 	}
 }
 
@@ -41,6 +44,10 @@ func registerServerFlags(fs *flag.FlagSet) *serverFlags {
 func (f *serverFlags) apply(cfg *config.Config, fs *flag.FlagSet) {
 	if flagWasSet(fs, "host") {
 		cfg.Server.Host = *f.host
+	}
+	if flagWasSet(fs, "rest-http3") {
+		enabled := *f.restHTTP3
+		cfg.REST.HTTP3 = &enabled
 	}
 }
 

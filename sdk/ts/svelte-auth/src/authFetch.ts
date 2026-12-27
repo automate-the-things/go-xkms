@@ -126,9 +126,28 @@ function isRenewable(input: RequestInfo | URL, init?: RequestInit): boolean {
   return readRefreshToken() !== '';
 }
 
-/** Replay a request with a freshly minted bearer. */
-function withBearer(init: RequestInit | undefined, token: string): RequestInit {
-  const headers = new Headers(init?.headers ?? {});
+/**
+ * Keep what a replay has to send. Sending a Request consumes its body, so a
+ * Request is cloned before the first send. One whose body is consumed already
+ * cannot be cloned, and is sendable only with a body in the init.
+ */
+function replayInput(input: RequestInfo | URL): RequestInfo {
+  if (typeof input === 'string' || input instanceof URL) return requestURL(input);
+  return input.bodyUsed ? input : input.clone();
+}
+
+/**
+ * Replay a request with a freshly minted bearer. Headers in an init replace
+ * those of a Request input, so the Request's own are carried over when the
+ * caller's init names none.
+ */
+function withBearer(
+  input: RequestInfo,
+  init: RequestInit | undefined,
+  token: string,
+): RequestInit {
+  const own = typeof input === 'string' ? {} : input.headers;
+  const headers = new Headers(init?.headers ?? own);
   headers.set('Authorization', `Bearer ${token}`);
   return { ...init, headers };
 }
@@ -148,6 +167,7 @@ export function installAuthFetch(options?: AuthFetchOptions): void {
     input: RequestInfo | URL,
     init?: RequestInit,
   ): Promise<Response> => {
+    const replay = replayInput(input);
     const resp = await original(input, init);
     if (resp.status !== 401 || !isRenewable(input, init)) return resp;
 
@@ -155,9 +175,9 @@ export function installAuthFetch(options?: AuthFetchOptions): void {
     const token = await refreshAccessToken();
     if (!token) return resp;
 
-    // A Request input carries its own (now stale) Authorization header, so
-    // rebuild it from the URL to guarantee the replay uses the new bearer.
-    return original(requestURL(input), withBearer(init, token));
+    // A Request input carries its own (now stale) Authorization header; the
+    // init's headers replace it, so the replay uses the new bearer.
+    return original(replay, withBearer(replay, init, token));
   };
 
   _installed = true;

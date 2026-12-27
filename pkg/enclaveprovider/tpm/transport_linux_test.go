@@ -308,3 +308,33 @@ func TestLockedAllocator_Free(t *testing.T) {
 		a.free(b)
 	})
 }
+
+// TestOpen_EmptyPathIsDefaultPath opens the empty path: the device, or the
+// refusal on a machine without it, is the one at DefaultPath, /dev/tpmrm0. The
+// refusal carries the path the open call was given, so the default is shown
+// without the device too. Opening and closing a device sends it no command.
+func TestOpen_EmptyPathIsDefaultPath(t *testing.T) {
+	const want = "/dev/tpmrm0"
+	if DefaultPath != want {
+		t.Errorf("DefaultPath = %q, want %q", DefaultPath, want)
+	}
+	p, err := Open("")
+	if err != nil {
+		var de *DeviceError
+		if !errors.As(err, &de) || de.Op != opOpen || de.Path != DefaultPath {
+			t.Fatalf("Open(\"\") = %v, want a DeviceError for the open of %q", err, DefaultPath)
+		}
+		var pe *os.PathError
+		if !errors.As(err, &pe) || pe.Path != want {
+			t.Errorf("Open(\"\") = %v, want the path tried to be %q", err, want)
+		}
+		return
+	}
+	d := p.dev.(*tpmDevice)
+	if d.t.path != DefaultPath || !d.rm {
+		t.Errorf("Open(\"\") opened %q, resource manager %v; want %q with one", d.t.path, d.rm, DefaultPath)
+	}
+	if err := p.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
