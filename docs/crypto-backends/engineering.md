@@ -1,6 +1,6 @@
 # Crypto Backends — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface
 
@@ -74,8 +74,10 @@ cloud KMS backends (`pkg/backend/vault/vault.go:175`).
 One file per backend, `pkg/xkms/register_<backend>.go`, each guarded by the
 build tag in the table below. Server-side construction is
 `pkg/server/backend_<backend>.go` (`initXBackend`, called from `server.go`'s
-`initializeBackends`), each with a `_stub.go` sibling for builds without the
-tag.
+`initializeBackends`), with a `_stub.go` sibling where a build tag gates the
+backend. `initializeBackends` builds software and pkcs8 itself. `xkmsd` does
+not build the symmetric and quantum providers; they are registered for the SDK
+only.
 
 ### Registering a backend from another module
 
@@ -138,14 +140,19 @@ key encryption; cloud KMS → envelope encryption; PKCS#8 → HKDF + AES-GCM.
 | symmetric | — | no | policy | no | — | AEAD key provider |
 | pkcs8 | — | no | no | no | HKDF + AES-GCM | file-backed key provider; the software backend imports and exports for it |
 | quantum | — | no | no | no | — | ML-DSA signing, ML-KEM encapsulation |
-| tpm2 | — | **yes** | no when `FixedTPM` | **yes** | PCR-bound | highest `SecurityLevel` |
-| pkcs11 | `pkcs11` | **yes** | token policy | token-dependent | HSM-resident KEK | slots + SO/user PINs |
-| awskms | `awskms` | provider HSM | wrapped | provider | envelope | import needs wrapping params |
-| gcpkms | `gcpkms` | provider HSM | wrapped | provider | envelope | |
-| azurekv | `azurekv` | provider HSM | **no** | provider | envelope | supports `Import`, deliberately not `Export` |
+| tpm2 | — | **yes** | no | **yes** | PCR-bound | highest `SecurityLevel` |
+| pkcs11 | `pkcs11` | **yes** | token policy | no | HSM-resident KEK | slots + SO/user PINs |
+| awskms | `awskms` | provider HSM | no | no | envelope | import needs wrapping params |
+| gcpkms | `gcpkms` | provider HSM | no | no | envelope | |
+| azurekv | `azurekv` | provider HSM | **no** | no | envelope | supports `Import`, deliberately not `Export` |
 | vault | `vault` | no | policy | no | transit | HashiCorp Vault transit engine |
-| frost | `frost` | n/a | n/a | no | — | threshold signing; see `../frost-threshold/` |
+| frost | `frost` | n/a | no | no | — | threshold signing; see `../frost-threshold/` |
 | phone | — | **yes** (TEE/StrongBox) | no | yes | — | xkey-android as HSM; see `go-xkey/docs/phone-hsm/` |
+
+The `Sealing` column names the mechanism of the backend's `Sealer`. The
+`Capabilities.Sealing` field is set only by software, pkcs8 and tpm2; pkcs11,
+awskms, gcpkms, azurekv and vault implement `CanSeal` and `Seal` but leave the
+field `false`. Ask `CanSeal()` for those.
 
 Never assume a capability from this table at a call site — read
 `Capabilities` from the backend, because a deployment's token or provider policy
@@ -165,13 +172,13 @@ source of truth for both fields, as of the fix for #932.
 
 | Backend | `Exportable` source of truth | `Sensitive` source of truth | Citation |
 |---|---|---|---|
-| software / pkcs8 / symmetric | Per-key metadata record (`keyMetadata.Exportable`/`.Sensitive`), written once at creation and never widened | Same record, `keyMetadata.Sensitive` | `pkg/keyprovider/symmetric/metadata.go:48` (`newKeyMetadata`), `pkg/backend/software/software.go:1014` (`SaveKeyMetadata` for the C_UnwrapKey path) |
-| pkcs11 | The token's own `CKA_EXTRACTABLE`, read per-key by `ListKeys` — never a parallel copy. A generated key pair is always `CKA_EXTRACTABLE=CK_FALSE` (`generatedKeyExtractable`), regardless of the caller's `Exportable` request; only `ImportKey`'s `buildImportKeyTemplate` honours the caller's policy, writing it straight to `CKA_EXTRACTABLE` | The token's own `CKA_SENSITIVE`, read the same way. Every private key this backend creates, generated or imported, is `CKA_SENSITIVE=CK_TRUE` | `pkg/backend/pkcs11/pkcs11.go` `ListKeys` (reads both via `readBoolAttribute`); `pkg/backend/pkcs11/signer_rsa.go:317` (`generatedKeySensitive`/`generatedKeyExtractable`); `pkg/backend/pkcs11/pkcs11_importexport.go:701` (`buildImportKeyTemplate` doc comment) |
-| tpm2 | Unconditionally `false` for every key `ListKeys` enumerates. `KeyTemplateSpec.Template` sets `FixedTPM=true`/`FixedParent=true` on every generated key (TCG TPM 2.0 Library Part 2 §12.2.3.5's "may never leave this TPM/parent"), and `ExportKey` refuses every key — generated or `ImportKey`'s duplicable sealed-keyedhash objects alike — unconditionally with `ErrExportNotSupported` | Unconditionally `true`: `ExportKeyMaterial` refuses every key unconditionally too, so plaintext is never released for any key this backend manages | `pkg/tpm2/template.go:169` (`FixedTPM`/`FixedParent` in `KeyTemplateSpec.Template`); `pkg/backend/tpm2/importexport.go:255` (`ExportKey` doc comment); `pkg/backend/tpm2/backend.go` `ListKeys` |
+| software / pkcs8 / symmetric | Per-key metadata record (`keyMetadata.Exportable`/`.Sensitive`), written once at creation and never widened | Same record, `keyMetadata.Sensitive` | `pkg/keyprovider/symmetric/metadata.go:74` (`newKeyMetadata`), `pkg/backend/software/software.go:951` (`SaveKeyMetadata` for the C_UnwrapKey path) |
+| pkcs11 | The token's own `CKA_EXTRACTABLE`, read per-key by `ListKeys` — never a parallel copy. A generated key pair is always `CKA_EXTRACTABLE=CK_FALSE` (`generatedKeyExtractable`), regardless of the caller's `Exportable` request; only `ImportKey`'s `buildImportKeyTemplate` honours the caller's policy, writing it straight to `CKA_EXTRACTABLE` | The token's own `CKA_SENSITIVE`, read the same way. Every private key this backend creates, generated or imported, is `CKA_SENSITIVE=CK_TRUE` | `pkg/backend/pkcs11/pkcs11.go` `ListKeys` (reads both via `readBoolAttribute`); `pkg/backend/pkcs11/signer_rsa.go:373` (`generatedKeySensitive`/`generatedKeyExtractable`); `pkg/backend/pkcs11/pkcs11_importexport.go:701` (`buildImportKeyTemplate` doc comment) |
+| tpm2 | Unconditionally `false` for every key `ListKeys` enumerates. `KeyTemplateSpec.Template` sets `FixedTPM=true`/`FixedParent=true` on every generated key (TCG TPM 2.0 Library Part 2 §12.2.3.5's "may never leave this TPM/parent"), and `ExportKey` refuses every key — generated or `ImportKey`'s duplicable sealed-keyedhash objects alike — unconditionally with `ErrExportNotSupported` | Unconditionally `true`: `ExportKeyMaterial` refuses every key unconditionally too, so plaintext is never released for any key this backend manages | `pkg/tpm2/template.go:169` (`FixedTPM`/`FixedParent` in `KeyTemplateSpec.Template`); `pkg/backend/tpm2/importexport.go:266` (`ExportKey`); `pkg/backend/tpm2/backend.go` `ListKeys` |
 | awskms | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally, and `ExportKey`/`ExportKeyMaterial` refuse every key regardless of policy — AWS KMS never releases key material outside the service boundary | Unconditionally `true`, for the same reason | `pkg/backend/awskms/awskms.go:1285` (`Capabilities`), `:2006` (`ExportKey`), `:2042` (`ExportKeyMaterial`), `ListKeys` |
 | gcpkms | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally; GCP KMS exposes no API to release private key material for any protection level or import method | Unconditionally `true`, for the same reason | `pkg/backend/gcpkms/gcpkms.go:266` (`Capabilities`); `pkg/backend/gcpkms/gcpkms_importexport.go:265` (`ExportKey`), `:293` (`ExportKeyMaterial`); `ListKeys` |
 | azurekv | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally; Azure Key Vault exposes no API to release private key material | Unconditionally `true`, for the same reason | `pkg/backend/azurekv/azurekv.go:328` (`Capabilities`); `pkg/backend/azurekv/azurekv_importexport.go:467` (`ExportKey`), `:491` (`ExportKeyMaterial`); `ListKeys` |
-| vault | Per-key metadata record (`"exportable"`), written by `GenerateKey` (unconditionally `false` — H8, an asymmetric private key's public half is already available through the ordinary read-key endpoint), `GenerateSymmetricKey` and `ImportKey` (both carry the caller's `Exportable`). `ExportKeyMaterial` is genuine for a symmetric key created exportable, via Transit's own `transit/export` endpoint; `ExportKey` (the wrapped-for-a-third-party form) has no Vault-native equivalent and always refuses | Per-key metadata record (`"sensitive"`), mirroring the caller's own `Sensitive`, consulted by the service layer the same way every backend's is | `pkg/backend/vault/vault.go:192` (`GenerateKey`, H8), `ListKeys`; `pkg/backend/vault/vault_symmetric.go:99` (`GenerateSymmetricKey`); `pkg/backend/vault/vault_importexport.go:296` (`ExportKey` doc comment), `:333` (`ExportKeyMaterial`) |
+| vault | Per-key metadata record (`"exportable"`), written by `GenerateKey` (unconditionally `false` — H8, an asymmetric private key's public half is already available through the ordinary read-key endpoint), `GenerateSymmetricKey` and `ImportKey` (both carry the caller's `Exportable`). `ExportKeyMaterial` is genuine for a symmetric key created exportable, via Transit's own `transit/export` endpoint; `ExportKey` (the wrapped-for-a-third-party form) has no Vault-native equivalent and always refuses | Per-key metadata record (`"sensitive"`), mirroring the caller's own `Sensitive`, consulted by the service layer the same way every backend's is | `pkg/backend/vault/vault.go:188` (`GenerateKey`, H8), `ListKeys`; `pkg/backend/vault/vault_symmetric.go:69` (`GenerateSymmetricKey`); `pkg/backend/vault/vault_importexport.go:322` (`ExportKey`), `:347` (`ExportKeyMaterial`) |
 
 Two consequences follow directly from this table:
 
@@ -265,27 +272,32 @@ Two consequences follow directly from this table:
   import ceremony in place of simpler paste operations.
 - **An `ImportToken` is an opaque handle, never key material.** The
   unwrapping private key stays inside the backend that minted it
-  (`pkg/backend/backend_importexport.go`, `ImportParameters`). The software,
-  symmetric and Azure Key Vault backends generate a local RSA wrapping
-  keypair, seal the private half in an `importtoken.SealedRSAKey`, and return
-  a random handle naming it; `UnwrapKey`/`ImportKey` resolve the handle with a
-  single-use `importtoken.Store.Take` and refuse an unknown, expired or
-  replayed handle with `backend.ErrKeyNotFound`
-  (`pkg/backend/azurekv/azurekv_importexport.go:62`, `:199`). Azure Key Vault
-  unwraps locally and imports the result as a JWK; it does not use Key
-  Vault's native key-exchange-key BYOK flow.
+  (`pkg/backend/backend_importexport.go`, `ImportParameters`). The software and
+  symmetric backends generate a local RSA wrapping keypair, seal the private
+  half in an `importtoken.SealedRSAKey`, and return a random handle naming it.
+  Azure Key Vault uses its native BYOK flow instead: `GetImportParameters`
+  returns the public half of an RSA-HSM key-encryption key named
+  `xkms-byok-kek`, which the backend creates in the vault on first use and
+  reuses after that. The private half stays in Azure's HSM, `ImportKey` sends
+  the wrapped blob as the JWK `key_hsm` field, and `UnwrapKey` returns
+  `backend.ErrNotSupported`. Its handle names a record of the key-encryption
+  key's ID and the wrapping algorithm. `ImportKey` takes the handle from a
+  single-use `importtoken.Store` and refuses an unknown, expired or replayed
+  handle, and a key-encryption key that changed since the handle was issued,
+  with `backend.ErrKeyNotFound`
+  (`pkg/backend/azurekv/azurekv_importexport.go:105`, `:299`).
 - **The RSA-OAEP / RSA-AES-KEY-WRAP unwrap step lives in one place,
   `importtoken.Unwrap`, and every token binds the algorithm it was issued
   for.** `importtoken.Entry{Key, Algorithm}` is the `Store` value type the
-  symmetric and Azure Key Vault backends use (the software backend keeps its
-  own richer per-token struct, which also tracks `keySpec`, but calls
-  `importtoken.Unwrap` the same way). `Unwrap` refuses a `WrappedKeyMaterial`
+  symmetric backend uses (the software backend keeps its own richer per-token
+  struct, which also tracks `keySpec`, but calls `importtoken.Unwrap` the same
+  way). `Unwrap` refuses a `WrappedKeyMaterial`
   whose `Algorithm` does not match the algorithm `GetImportParameters` issued
   the token for, before the wrapping key's enclave is ever opened, with a
   typed `*importtoken.AlgorithmMismatchError` wrapping
-  `backend.ErrInvalidAlgorithm`. Before #1342 only the software backend
-  checked this; the symmetric and Azure Key Vault backends accepted any
-  algorithm the caller's `WrappedKeyMaterial` claimed.
+  `backend.ErrInvalidAlgorithm`. Azure Key Vault never unwraps locally, so it
+  does not call `Unwrap`; its `ImportKey` makes the same algorithm check and
+  returns the same error.
 - **`ExportBackend.ExportKeyTo(ctx, attrs, dstParams)` wraps for a
   caller-supplied destination, `ExportKey` for a wrapping key the backend
   mints and tracks for itself.** The two are not interchangeable for a
@@ -352,9 +364,8 @@ practice:
 
 | Error | Meaning |
 |---|---|
-| `ErrSOPinRequired` | the backend needs a security-officer PIN before this operation |
-| `ErrUserPinRequired` | the backend needs a user PIN |
-| `ErrPasswordRequired` | a software/PKCS#8 provider needs its password |
+| `pkcs11.ErrSOPINRequired` | key generation on a YubiKey PIV token needs the security-officer PIN |
+| `ErrSOPinRequired`, `ErrUserPinRequired`, `ErrPasswordRequired` | defined in `pkg/xkms/errors.go`; no backend returns them today |
 | `ErrUnsupportedKeyAlgorithm` | the algorithm is valid but this backend cannot do it |
 | `ErrNoBackendsConfigured`, `ErrNoDefaultBackend`, `ErrDefaultBackendNotFound` | configuration |
 | `ErrNilBackendFactory` | `RegisterExternalBackend` was given a nil factory |
@@ -410,7 +421,7 @@ before returning it, applied consistently across every method listed above:
 | Backend | Genuine not-found signal | Everything else |
 |---|---|---|
 | `software` / `pkcs8` / `quantum` | `storage.ErrNotFound` from the key store | wrapped, does not match |
-| `tpm2` | `storage.ErrNotFound` from `keyBackend.Get` (private or public blob), applied by `pkg/backend/tpm2.Backend.GetKey` and, since #816, by `pkg/tpm2.TPM2.GetSymmetricKey` (`SymmetricEncrypter` delegates to it) | `pkg/backend/tpm2.ErrKeyRetrievalFailed` for `GetKey`; `pkg/tpm2.ErrKeyRetrievalFailed` for `GetSymmetricKey`/`SymmetricEncrypter` |
+| `tpm2` | `store.ErrBlobNotFound` (`pkg/tpm2/store`) from the blob store's `Get` (private or public blob), applied by `pkg/backend/tpm2.Backend.GetKey` and, since #816, by `pkg/tpm2.TPM2.GetSymmetricKey` (`SymmetricEncrypter` delegates to it) | `pkg/backend/tpm2.ErrKeyRetrievalFailed` for `GetKey`; `pkg/tpm2.ErrKeyRetrievalFailed` for `GetSymmetricKey`/`SymmetricEncrypter` |
 | `pkcs11` | a zero-result PKCS#11 object search (`FindObjectHandle` returns `(0, nil)`) | the search/session error itself (e.g. `ErrSessionPoolClosed`, `ErrSessionPoolFailed`) |
 | `awskms` | `*kmstypes.NotFoundException` from `DescribeKey` (`GetKey`, `GetSymmetricKey`) | `awskms.ErrKeyRetrievalFailed` |
 | `gcpkms` | `storage.ErrNotFound` from the metadata store, or a `codes.NotFound` gRPC status from `GetCryptoKey`/`GetPublicKey` (`GetKey`, `Get`, `Signer`, `Decrypter`, `GetSymmetricKey`, all through `resolvePrimaryVersionName` where applicable) | `gcpkms.ErrKeyRetrievalFailed` |
@@ -463,8 +474,9 @@ all. The provider umbrellas `WITH_AWS`, `WITH_GCP` and `WITH_AZURE`
 (`Makefile:70-72`) are unset by default and, when set, override their
 provider's KMS and object-storage toggles together.
 
-Each toggle appends its build tag to `BUILD_TAGS` (`Makefile:82-125`), which
-becomes `TAG_FLAGS := -tags "$(BUILD_TAGS)"` (`Makefile:129-130`). `build-cli`
+Each toggle appends its build tag to `BUILD_TAGS` (`Makefile:106-146`), which
+becomes `TAG_FLAGS := -tags "$(call go_tags,$(BUILD_TAGS))"`
+(`Makefile:150-154`). `build-cli`
 builds `xkmsctl` with `CLI_TAGS` (`Makefile:158`, `BUILD_TAGS` minus `pkcs11`,
 plus `gms_pure_go`). `make build-full` and `make build-minimal`
 (`Makefile:588-593`) run the `build-profile` target with every toggle forced
@@ -493,7 +505,7 @@ The map also names `imxedgelock` (tag `imx_edgelock`), the NXP EdgeLock
 backend. The name is known, but this repository has no implementation and no
 `Makefile` toggle for it. `xkmsd` built without the tag refuses a
 `default_backend` of `imxedgelock` with `*server.ErrNotCompiledIn`
-(`pkg/server/backend_imxedgelock_stub.go:29`).
+(`pkg/server/backend_imxedgelock_stub.go:32`).
 
 The release targets build with the fixed lists `CLI_BUILD_TAGS` and
 `SERVER_BUILD_TAGS` (`Makefile:91-93`), not with
@@ -502,17 +514,18 @@ the toggles.
 The remaining toggles gate no key backend. `WITH_AWS_S3`,
 `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_GLACIER` and `WITH_AZURE_ARCHIVE`
 (`Makefile:49-53`) add the go-objstore tags `awss3`, `gcpstorage`,
-`azureblob`, `glacier` and `azurearchive` (`Makefile:125-139`) for the
+`azureblob`, `glacier` and `azurearchive` (`Makefile:131-146`) for the
 embedded qrdb datastore's object-store and backup targets; `WITH_AWS` also
 sets `WITH_AWS_S3` and `WITH_GLACIER`, `WITH_GCP` sets `WITH_GCP_STORAGE`, and
-`WITH_AZURE` sets `WITH_AZURE_BLOB` and `WITH_AZURE_ARCHIVE` (`Makefile:63-79`).
+`WITH_AZURE` sets `WITH_AZURE_BLOB` and `WITH_AZURE_ARCHIVE` (`Makefile:70-86`).
 An S3-compatible server has no toggle or tag of its own: it is reached through
 go-objstore's `s3` provider (`WITH_AWS_S3`) with the provider's `endpoint`
 setting naming the server's URL, and `forcePathStyle` set to `"true"` when the
 server needs path-style addressing.
 
-The codec tags `codec_cbor codec_json codec_msgpack` are not toggles: they
-seed `BUILD_TAGS` (`Makefile:106`) because the qrdb DAO layer needs them. The
+The tags `codec_cbor codec_json codec_msgpack` and `qrdb_vlog` are not
+toggles: they seed `BUILD_TAGS` (`Makefile:106`) because the qrdb layer needs
+them. The
 toggles do not reach `TEST_TAGS` (`Makefile:491`), and a plain `go build`
 outside `make` passes no tags at all. `make show-backends` (`Makefile:5901`)
 prints the key-backend toggles and the resulting `BUILD_TAGS`.
@@ -579,17 +592,16 @@ configuration" below. Provider credentials come from the server's side —
 its config (as `credential://` references) or its process environment —
 never from a file in this repo.
 
-**`pkg/backend/tpm2.Config.KeyDir` has no default** (`config.go:108-118`,
-issue #926): `Validate` returns `*errs.Detail` wrapping `ErrKeyDirRequired`
-when both it and `Config.KeyStorage` (a pre-built `storage.Backend`,
-go-xkms#1345 batch 2) are empty, rather than resolving a directory relative
-to the process's working directory. `pkg/server`'s `resolveTPM2KeyDir`
-(`pkg/server/backend_tpm2.go:31`) derives `KeyDir` from
-`embeddednode.ResolveTPM2KeyDir` (`pkg/embeddednode/embedded_node.go`), which
-derives it from `datastore.path` and itself returns
-`*embeddednode.ErrDatastorePathRequired` when that is unset -- both layers
-fail closed with a typed error rather than falling back to a cwd-relative
-path. `pkg/xkms.AutoInitialize` instead derives `KeyStorage` from
+**`pkg/backend/tpm2.Config.Keys` has no default** (`config.go:106-114`):
+`Validate` returns `*errs.Detail` wrapping `ErrKeysRequired` when it is nil.
+The package never opens a key store of its own. `pkg/server` fills `Keys` with
+a `store.BlobStore` over the `tpm2` database of the shared datastore
+(`pkg/server/backend_tpm2.go:101-108`). When the seal autodetection or the
+platform store has already opened the TPM, the backend shares that connection
+and its key store instead (`backend_tpm2.go:78-96`). That earlier open keeps
+its blobs in the `tpm2-keys` directory under `datastore.path`
+(`embeddednode.ResolveTPM2KeyDir`, `pkg/embeddednode/embedded_node.go:117`).
+`pkg/xkms.AutoInitialize` derives the key storage from
 `AutoConfig.Datastore` (`pkg/xkms/auto.go`, via `register_tpm2.go`'s
 `"key_storage"` factory key) the same way it does for every other backend; a
 caller that leaves `Datastore` nil and wants the tpm2 backend must set
@@ -615,7 +627,7 @@ is the SDK map `AutoConfig.BackendConfigs[<name>]`, read by the factory in
 package `Config` has a `Validate` that its constructor calls first.
 
 A field typed `*types.SecretValue` (AWS `secret_key`, Azure `client_secret`,
-Vault `token`, PKCS#11 `pin`) must be a `credential://<name>` reference. How
+Vault `token`, PKCS#11 `pin`, phone `noise_static_key`) must be a `credential://<name>` reference. How
 those references resolve is described in
 [`../backend-credentials/`](../backend-credentials/engineering.md) and
 [`../xkmsd-configuration/engineering.md`](../xkmsd-configuration/engineering.md).
@@ -641,7 +653,7 @@ no certificate to it; the keystore saves certificates elsewhere, see
 
 | Surface | Keys |
 |---|---|
-| `xkmsd` | `enabled`, `path` (`pkg/config/config.go:1181`; built at `pkg/server/server.go:1065`) |
+| `xkmsd` | `enabled`, `path` (`pkg/config/config.go:1181`; built at `pkg/server/server.go:1497`) |
 | SDK | `key_storage` |
 
 `software.Config` needs `KeyStorage`; `Tracker` is optional
@@ -656,7 +668,7 @@ in-memory tracker is the only implementation in the repository; see
 [`../symmetric-aead/`](../symmetric-aead/engineering.md).
 
 RSA sizes are bounded by `types.ValidateRSAKeySize` to 2048–4096 bits
-(`pkg/types/algorithms.go:666-671`). The symmetric algorithms are AES-128/192/256-GCM,
+(`pkg/types/algorithms.go:683`). The symmetric algorithms are AES-128/192/256-GCM,
 ChaCha20-Poly1305 and XChaCha20-Poly1305
 (`pkg/keyprovider/symmetric/encrypted_data.go:273-291`).
 
@@ -664,7 +676,7 @@ ChaCha20-Poly1305 and XChaCha20-Poly1305
 
 | Surface | Keys |
 |---|---|
-| `xkmsd` | `enabled`, `path` (`pkg/config/config.go:1187`; built at `pkg/server/server.go:1083`) |
+| `xkmsd` | `enabled`, `path` (`pkg/config/config.go:1187`; built at `pkg/server/server.go:1515`) |
 | SDK | `key_storage`, `allow_plaintext_keys` |
 
 - **Password protection.** When `KeyAttributes.Password` is set, the key is
@@ -678,13 +690,13 @@ ChaCha20-Poly1305 and XChaCha20-Poly1305
 - **Sealing.** `Seal` derives an AES-256-GCM key from the private key with
   stdlib HKDF-SHA256 (`pkg/keyprovider/pkcs8/sealer.go:305`).
 - **Close.** Every operation after `Close` returns `pkcs8.ErrStorageClosed`
-  (`pkg/keyprovider/pkcs8/errors.go:32`).
+  (`pkg/keyprovider/pkcs8/errors.go:39`).
 
 #### tpm2
 
 | Surface | Keys |
 |---|---|
-| `xkmsd` | `enabled`, `device_path`, `use_simulator`, `simulator_host`, `simulator_port`, `srk_handle` (default `0x81000001`), `platform-pcrs` (sealing PCR set, default `[7, 11]`; PCR 16 and 23 refused) and `platform-pcr-bank` (default `sha256`) from the embedded `tpm2.PlatformPCRSelection` (`pkg/tpm2/config.go:306-309`), `vtpm` (`pkg/config/config.go:1193`; mapped at `pkg/server/backend_tpm2.go:109-117`) |
+| `xkmsd` | `enabled`, `device_path`, `use_simulator`, `simulator_host`, `simulator_port`, `srk_handle` (default `0x81000001`), `platform-pcrs` (sealing PCR set, default `[7, 11]`; PCR 16 and 23 refused) and `platform-pcr-bank` (default `sha256`) from the embedded `tpm2.PlatformPCRSelection` (`pkg/tpm2/config.go:363`), `vtpm` (`pkg/config/config.go:1193`; mapped at `pkg/server/backend_tpm2.go:111-120`) |
 | SDK | `device`, `key_storage`, `use_simulator`, `simulator_host`, `simulator_port` (`pkg/xkms/register_tpm2.go:54-66`) |
 
 When neither a device nor the simulator is configured, `Validate`
@@ -700,7 +712,7 @@ Everything about SRK, sessions, PCR policy, PIN enrollment and NV storage is in
 | `xkmsd` | `enabled`, `library`, `token` (label), `pin` (`pkg/config/config.go:1262`) |
 | SDK | `library`, `config`, `pin`, `so_pin`, `label`, `slot`, `key_storage`, `cert_storage`, `key_dir` (`pkg/xkms/register_pkcs11.go:54-111`) |
 
-`xkmsd` only logs in (`pkg/server/backend_pkcs11.go:23`). Initializing a token
+`xkmsd` only logs in (`pkg/server/backend_pkcs11.go:75`). Initializing a token
 with its SO PIN is an operator step. A Nitrokey HSM is detected as a
 SmartCard-HSM device (`pkg/pkcs11/manager/detect.go:85-97`). Mechanisms,
 session pool and PIN handling are in
@@ -726,14 +738,19 @@ chain is used, through `awsconfig.LoadDefaultConfig`
 
 **Generation.** `asymmetricKeySpec` (`awskms.go:1202-1227`) maps the requested
 RSA size to `RSA_2048`, `RSA_3072` or `RSA_4096` and the requested curve to
-`ECC_NIST_P256`, `ECC_NIST_P384` or `ECC_NIST_P521` (`awskms.go:493-505`),
+`ECC_NIST_P256`, `ECC_NIST_P384` or `ECC_NIST_P521` (`awskms.go:1169-1181`),
 defaulting to RSA-2048 and P-256. Any other size or curve is rejected with
 `ErrInvalidKeySpec`. Symmetric and HMAC keys use `SYMMETRIC_DEFAULT`.
 
 **Signing.** Supported schemes are RSASSA-PSS and PKCS#1 v1.5 with
-SHA-256/384/512, and ECDSA with SHA-256/384/512 (`awskms.go:983-1026`).
+SHA-256/384/512, and ECDSA with SHA-256/384/512 (`awsSigningAlgorithm`,
+`awskms.go:1722`). The signer options choose the scheme and are required; any
+other hash is refused with `ErrInvalidAlgorithm`.
 
-**Import.** The wrapping key spec is RSA-2048 (`awskms.go:1102`).
+**Decryption** (`awskms.go:1774`) is RSA-OAEP with SHA-256 by default, or with
+SHA-1 when the OAEP options ask for it. AWS KMS has no PKCS#1 v1.5 decryption.
+
+**Import.** The wrapping key spec is RSA-2048 (`awskms.go:1841`).
 
 #### gcpkms
 
@@ -748,7 +765,7 @@ SHA-256/384/512, and ECDSA with SHA-256/384/512 (`awskms.go:983-1026`).
 - `insecure` requires an `endpoint`;
 - a configured `credentials_file` must exist.
 
-**Credentials** (`pkg/backend/gcpkms/gcpkms.go:175-196`):
+**Credentials** (`pkg/backend/gcpkms/gcpkms.go:191-217`):
 
 - `CredentialsJSON` takes precedence over `CredentialsFile`.
 - With neither set, Application Default Credentials are used.
@@ -757,8 +774,8 @@ SHA-256/384/512, and ECDSA with SHA-256/384/512 (`awskms.go:983-1026`).
 `xkmsd` cannot set `endpoint`, `insecure` or `CredentialsJSON`.
 
 **Generation.** RSA keys are PKCS#1 SHA-256 at the requested 2048, 3072 or
-4096 bits (`gcpkms.go:1457-1461`). EC keys are P-256 with SHA-256 or P-384
-with SHA-384 on the requested curve (`gcpkms.go:1466-1469`). Both default to
+4096 bits (`gcpkms.go:1855-1859`). EC keys are P-256 with SHA-256 or P-384
+with SHA-384 on the requested curve (`gcpkms.go:1864-1867`). Both default to
 RSA-2048 and P-256. Cloud KMS defines no EC_SIGN algorithm on P-521, so P-521
 and any other curve are rejected with `ErrUnsupportedCurve`; other RSA sizes are
 rejected with `ErrUnsupportedKeySize`. Import (`mapKeyAttributesToAlgorithm`)
@@ -767,6 +784,11 @@ uses the same mapping. Symmetric keys use `GOOGLE_SYMMETRIC_ENCRYPTION`
 
 **Import.** Import jobs use the `HSM` protection level
 (`gcpkms_importexport.go:66`).
+
+**Decryption** needs a key whose Cloud KMS purpose is `ASYMMETRIC_DECRYPT`
+(`gcpkms.go:1387`). Asymmetric keys this backend generates have the purpose
+`ASYMMETRIC_SIGN`. The padding and hash come from the key's algorithm, not from
+the decrypter options.
 
 #### azurekv
 
@@ -783,22 +805,31 @@ at all.
 (`pkg/backend/azurekv/azurekv.go:256`). Otherwise `DefaultAzureCredential` is
 used (`azurekv.go:307`).
 
-**Generation** (`getKeyParameters`, `azurekv.go:654-700`). Keys are
+**Generation** (`getKeyParameters`, `azurekv.go:653`). Keys are
 software-protected: RSA at the requested 2048, 3072 or 4096 bits, or EC on the
 requested P-256, P-384 or P-521 curve. The defaults are RSA-2048 and P-256. Any
 other size is refused with `ErrInvalidKeySize`, any other curve with
 `ErrInvalidCurve`.
-Symmetric keys are `oct` keys. Imported keys are `RSA-HSM`/`EC-HSM`
-(`azurekv_importexport.go:189`, `:393`, `:398`), on P-256, P-384 or P-521
-(`:450-454`).
+Generated RSA and EC keys allow sign and verify only.
 
-**Signing** (`azurekv.go:664-713`):
+A symmetric key is not a Key Vault key: `GenerateSymmetricKey`
+(`pkg/backend/azurekv/azurekv_symmetric.go:42`) makes an AES-128, AES-192 or
+AES-256 key in the process and stores it as a Key Vault secret.
+
+**Import.** Imported keys are `RSA-HSM` or `EC-HSM`
+(`azurekv_importexport.go:393`, `:398`), EC keys on P-256, P-384 or P-521
+(`:450-454`). The wrapping algorithm must be RSA-AES-KEY-WRAP with SHA-1 or
+SHA-256; plain RSA-OAEP is refused with `backend.ErrNotSupported`.
+
+**Signing** (`azurekv.go:1204`):
 
 - PS256/384/512 when the signer opts are PSS;
 - otherwise RS256/384/512 by hash;
-- ES256/384/512 for EC keys.
+- ES256, ES384 or ES512 for EC keys, fixed by the key's curve. A hash that
+  does not belong to the curve is refused with `ErrInvalidAlgorithm`. The
+  signature is returned as ASN.1 DER.
 
-**Decryption** (`azurekv.go:1221-1263`) is RSA only:
+**Decryption** (`azurekv.go:1326`) is RSA only:
 
 - RSA-OAEP-256 by default;
 - RSA-OAEP for OAEP with SHA-1;
@@ -820,9 +851,34 @@ verify the server and present a client certificate at the transport layer.
 `namespace` is applied with `SetNamespace` (`pkg/backend/vault/vault.go:104`).
 `xkmsd` passes no TLS options.
 
-**Key types** (`vault.go:664-700`): rsa-2048/3072/4096, ecdsa-p256/p384/p521
+**Key types** (`vault.go:671`): rsa-2048/3072/4096, ecdsa-p256/p384/p521
 and ed25519. Symmetric and BYOK keys are `aes256-gcm96`
 (`vault_symmetric.go:112`, `vault_importexport.go:57`).
+
+#### frost
+
+| Surface | Keys |
+|---|---|
+| `xkmsd` | `enabled`, `secret_backend` (required), `algorithm`, `default_threshold` (default 2), `default_total` (default 3) (`pkg/config/frost.go:49`) |
+| SDK | `threshold` (default 2), `total` (default 3), `participant_id` (default 1), `allow_plaintext_keys` (`pkg/xkms/register_frost.go:56`) |
+
+In `xkmsd`, `secret_backend` names another enabled backend, which seals the
+secret shares. The SDK factory holds everything in memory, so its keys end with
+the process. It fails with `pkcs8.ErrPlaintextKeyNotAllowed` unless
+`allow_plaintext_keys` is true. See [`../frost-threshold/`](../frost-threshold/).
+
+#### phone
+
+| Surface | Keys |
+|---|---|
+| `xkmsd` | `enabled`, `transport` (`ble` or `tcp`), `device_address`, `noise_static_key`, `phone_static_key`, `tenant`, `device_id`, `request_timeout` (default 30s), `config_path` (`pkg/config/config.go:1340`) |
+| SDK | none: `pkg/xkms` registers no phone factory |
+
+At start-up `xkmsd` only logs that the backend is configured. The backend is
+registered when a caller passes a connected sender to
+`Server.RegisterPhoneBackend` (`pkg/server/backend_phone.go:82`). The phone is
+accepted only while the device-registry record named by `tenant` and
+`device_id` is active and bound to the session's peer key.
 
 ## Persistence
 
@@ -849,12 +905,16 @@ backend a durable `cert_storage`.
   refusal, and races registration against lookup under `-race`.
 - **Integration** — one directory per backend under `test/integration/`:
   `awskms`, `gcpkms`, `azurekv`, `vault`, `pkcs11`, `pkcs8`, `tpm2`, `quantum`,
-  `backend`, `signing`, `crypto`. Each is tag-gated to match its backend.
+  `backend`, `signing`, `crypto`, `frost`. Nearly every file needs the
+  `integration` tag. The awskms, gcpkms, azurekv, vault and frost suites and most
+  of the pkcs11 files need a tag for the backend or its module as well; the
+  awskms, gcpkms and azurekv suites have one file each for the live service,
+  under `cloud_integration`.
 - **Hardware** — TPM2 suites run against a simulator by default
   (`simulator_host`/`simulator_port` in the config; note that the TPM simulator
   serves exactly one client at a time, so suites must not share it).
 - **Fault injection** — `pkg/tpm2` ships simulator fault tests
-  (`pkg/luks/tpm_simulator_fault_test.go` is the pattern).
+  (`pkg/tpm2/auth_session_leak_transport_fault_simulator_test.go` is the pattern).
 
 ## Observability
 
