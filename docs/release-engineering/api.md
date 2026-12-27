@@ -1,6 +1,6 @@
 # Release engineering — API
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 No programmatic API surface: releases are cut by an operator or a project agent
@@ -26,8 +26,8 @@ depend on:
 
 - three annotated, signed tags at one commit — `v<V>`, `sdk/go/v<V>`,
   `xkey/v<V>` — published atomically;
-- a commit whose `VERSION` file holds `<V>` and whose four `go.mod` files pin
-  every intra-repo module at `v<V>`;
+- a commit whose `VERSION` file holds `<V>` and whose two `go.mod` files (`go.mod` and
+  `sdk/go/go.mod`) pin each other at `v<V>`;
 - a `CHANGELOG.md` carrying `## [<V>]` at the start of a line, which
   `.github/workflows/release.yml` validates after the tag lands.
 
