@@ -147,7 +147,7 @@ named here because they shape every other document in this folder:
   material without a second serialization format per algorithm.
 - **A shared allowlist of "FIPS-approved" PQC algorithms maintained by this
   project.** Rejected per the project-wide rule
-  (`docs/README.md` links this to `fips-stdlib-only`): FIPS enforcement for
+  (see [`../fips/engineering.md`](../fips/engineering.md)): FIPS enforcement for
   the algorithms the Go Cryptographic Module implements is the stdlib's job.
   The one exception — `pkg/quantum/mlkem512`'s own `fips140.Enabled()` check
   — exists only because CIRCL is invisible to the module boundary, not
