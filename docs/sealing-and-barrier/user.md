@@ -1,6 +1,6 @@
 # Sealing and Barrier — User Guide
 
-> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What the barrier is
 
@@ -12,7 +12,7 @@ A freshly started server is sealed. That is normal.
 
 ## Choosing a strategy — the decision that lasts
 
-You pick it once, at `barrier init`, and it is your deployment's security
+You pick it once, at `xkmsd init`, and it is your deployment's security
 posture from then on:
 
 | Strategy | The root key is protected by | Unsealing needs |
@@ -35,7 +35,10 @@ barrier cannot reach its TPM, it does not quietly ask for a passphrase instead
 — it stays sealed. That is deliberate: the alternative is a machine that comes
 back up weaker than you think it is, with nothing to tell you.
 
-`none` means what it says. It is for development.
+`none` means what it says. It is for development. `xkmsd init` does not take
+it as a `--barrier-strategy` value; it is set as `barrier.strategy: none` in
+the configuration. A `barrier.strategy` in the configuration wins over the
+flag.
 
 ## Unsealing
 
@@ -67,7 +70,14 @@ xkmsd seal-vault-token --config /etc/xkmsd/xkmsd.yaml < /run/secrets/vault-token
 ```
 
 A software strategy is unsealed through go-qrdb's own barrier surface;
-xkms does not re-expose it.
+xkms does not re-expose it. While the barrier is sealed at start, `xkmsd`
+serves only that surface, over TLS on `server.host` and the REST port, and
+completes its boot once an operator unseals. Two settings control this:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `barrier.sealed_window_timeout` | `15m` | how long `xkmsd` waits for the unseal before it exits; `0`, `none` or `disabled` waits without limit |
+| `barrier.sealed_window_allow_remote` | `false` | `xkmsd` refuses to open this listener on a `server.host` that is not loopback unless this is `true`; set it only on a trusted management network |
 
 There is one barrier: the database node's. The strategy you choose seals
 that barrier, and every tenant's barrier sits beneath it. A server that uses a
@@ -80,8 +90,10 @@ Separate from the barrier — this uses the backend's own mechanism:
 ```
 xkmsctl can-seal --backend tpm2
 xkmsctl seal "secret payload" --backend tpm2 --tpm-policy platform
-xkmsctl unseal "$SEALED"
+xkmsctl unseal "$SEALED" --backend tpm2 --key-id "$KEY_ID"
 ```
+
+`$KEY_ID` is the `key_id` the seal printed. A TPM unseal needs it.
 
 TPM sealing here is bound to what you name: `--tpm-policy platform` (or a
 named policy) makes the data unseal only on a machine in the same measured
@@ -99,9 +111,8 @@ Sealing belongs to your tenant. With `--key-id`, the key must be one of your
 tenant's keys; another tenant's key reads as "key not found". Without it, a
 software, PKCS#11 or cloud-KMS backend uses your tenant's own default sealing
 key, created the first time you seal, so another tenant cannot unseal your
-data even with the sealed blob in hand. A tenant account cannot seal on a TPM
-2.0 backend: TPM-sealed data unseals for anyone who holds it, so only
-platform accounts may use it.
+data even with the sealed blob in hand. On a TPM 2.0 backend each tenant's
+sealed objects sit under that tenant's own storage key in the TPM.
 
 ## Keeping go-enclave keys in a TPM, HSM or KMS
 
