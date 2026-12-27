@@ -108,7 +108,7 @@ one purpose. A reader that anchors a chain refuses `synced` itself
 | Peer gate (module) | `pkg/apimodule/module_peergate.go:150` | `idevid-issuer` | `TestAttestedCallerAnchors_FromPersistedStore` (`pkg/apimodule/module_peergate_anchors_test.go:76`) |
 | Attestation verifier, purpose pools | `pkg/attestation/purpose.go:84`, `:368` | `tpm-manufacturer`, `android-hardware`, `idevid-issuer`, or the caller's purpose | `TestWithTrustStore_BacksPurposeChecks` (`pkg/attestation/purpose_test.go:244`) |
 | Attestation verifier, chain anchors | `pkg/attestation/verifier.go:264` | the format's chain purpose | `TestVerifyChainAnchored_QuarantinedPurposeRefused` (`pkg/attestation/verifier_anchor_snapshot_test.go:118`) |
-| Configured attestation verifiers | `pkg/config/attestation.go:164` (`Verifiers`, `:94`) | per format | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
+| Configured attestation verifiers | `pkg/config/attestation.go:164` (`Verifiers`, `:94`) | `tpm-manufacturer` for the TPM formats, `android-hardware` for Android key; any other format anchors at its configured roots only | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
 | Image verification | `pkg/image/verifier.go:141`; SDK `NewImageVerifier`, `sdk/go/image.go:172` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:60`) |
 | go-xkms appraisal, withdrawal of `ak-root` and `ek-root` endorsements and of the endorsement intermediate | `pkg/attestation/appraisal/verifier.go:1681` (`WithPlatformRoots`, `:612`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:91`) |
 | VM evidence (SEV-SNP reports, TDX quotes) | `pkg/attestation/vmevidence/verifier.go:133` (row confidential-vm-provider) | `vm-vendor` | `TestVerifySNP_ReadsTheStoreOnEveryCall` (`pkg/attestation/vmevidence/snp_test.go:141`) |
@@ -117,6 +117,9 @@ Not readers of this store:
 
 - **TCG EK chain checks in the CA** (`pkg/ca/tcg_ek_trust.go:75-82`) build a
   file truststore from the CA's own `trust-anchors` configuration.
+- **DICE chains** anchor at the roots configured for the `dice` format; no
+  store purpose maps to it (`formatChainPurpose`,
+  `pkg/config/attestation.go`).
 
 The appraiser still anchors on the tenant's `ak-root` and `ek-root`
 endorsements; the store only withdraws them (`platformRootSnapshot` in

@@ -118,8 +118,8 @@ tenant's issuer of that name (go-quicbaas#1993). A nil `store` returns
 **`CATCGEnrollment`** —
 `VerifyTCG_CSR_IDevIDBytes(packedCSR []byte, sigAlg x509.SignatureAlgorithm) (blob, secret, plain []byte, err error)`.
 The `TPM2_MakeCredential` challenge is built in software
-(`tpm2.NewCredentialChallenge`, `tpm2.ActivationKeyName`); this method no
-longer calls `ca.getTPM()` and no longer requires `SetTPM` to have been
+(`tpm2.NewCredentialChallenge`, `tpm2.ActivationKeyName`); this method does
+not call `ca.getTPM()` and does not require `SetTPM` to have been
 called (go-xkms#798) -- `EnrollDevice` still
 does: it returns `ErrTPMNotConfigured` without one.
 
@@ -442,8 +442,8 @@ Overlay-profile invariants:
 ### Fleet agent claim
 
 The fleet agent claim marks a certificate as issued to a fleet agent. Only the
-issuing call stamps it; it is never copied from a CSR (go-xkms#1686, CA m1077
-(1)). go-quicbaas's fleet enrolment row (go-quicbaas#1821) consumes it through
+issuing call stamps it; it is never copied from a CSR (go-xkms#1686).
+go-quicbaas's fleet enrolment row (go-quicbaas#1821) consumes it through
 `sdk/go`.
 
 The claim is `tp-fleetAgent`, OID 1.3.6.1.4.1.29377.101.25. It is a private
@@ -461,7 +461,7 @@ A standard form was considered first. None fits:
 |---|---|
 | SPIFFE ID URI SAN | An X.509-SVID carries exactly one URI SAN (X.509-SVID §2), already used for the workload's identity. The SPIFFE kind is chosen by the caller and CSR URIs are copied, so it cannot be issuer-only. |
 | Extended key usage (RFC 5280 §4.2.1.12) | An EKU states what the key may be used for, and the issuance profile owns the EKU extension. Being a fleet agent is a role of the subject, not a purpose of the key. |
-| Subject OU | OU[0] is the tenant (ruling 62(a)), and the other OUs come from the CSR. |
+| Subject OU | OU[0] is the tenant, and the other OUs come from the CSR. |
 | subjectDirectoryAttributes (RFC 5280 §4.2.1.8) | RFC 5280 says it is not recommended as an essential part of the profile, so relying parties need not process it. |
 
 | Symbol | Purpose |
@@ -531,7 +531,8 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   when it already names the tenant. An empty tenant is refused with
   `ErrTenantRequired`; the system tenant's own certificates name
   `qrdbsdk.SystemTenantID`. `qrdbsdk.TenantFromClientCert` reads the tenant
-  back when the certificate has no SPIFFE tenant SAN. The tenant is the
+  back only when the first OU and the trust domain of the certificate's SPIFFE
+  ID SAN are both present and agree; an OU alone names no tenant. The tenant is the
   request's, never one the CSR asserts:
   - `SignCSR`/`IssueCertificate*` through the `issueSignedSpec` funnel
     (`pkg/ca/ca.go:3332`) take `SignOptions.TenantID` / `CertificateRequest.TenantID`;
@@ -555,11 +556,31 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   - a hybrid (classical + ML-DSA) leaf certificate the caller's `tenantID`,
     stamped on the working copy before the first signature, and an empty
     tenant is refused with `ErrTenantRequired` (`CreateHybridCertificate`,
-    `pkg/ca/hybrid.go:151`); a hybrid CA template keeps its subject;
+    `pkg/ca/hybrid.go:151`). A hybrid CA template with a tenant is stamped the
+    same way; one without a tenant belongs to the system hierarchy and keeps
+    its subject;
+  - the PIV login factor's enrollment certificate the enrolling tenant
+    (`Enroll`, `pkg/factor/piv/factor.go:168`), and a PIV decoy certificate the
+    tenant of the holder it imitates (`pkg/factor/piv/decoy.go:138`);
+  - a virtual TPM's EK certificate the tenant of the request
+    (`pkg/ca/tcg_vtpm_ek.go:431`);
   - ACME issuance is in [acme-issuance](../acme-issuance/engineering.md#invariants).
 
-  Not stamped: CA hierarchy certificates (roots, intermediates, subordinate
-  CAs, per-tenant ACME roots), whose subject names the CA; the TCG LAK, whose
+  A tenant's own CA certificates carry the tenant as well, set where their
+  subject is built: the per-tenant ACME roots and intermediates
+  (`pkg/acme/admin/tenant_service.go`) and the tenant's go-qrdb login CA
+  (`selfSignTenantLoginCA`, `pkg/server/tenant_ca_keyprovider.go`).
+
+  `Issuer.Template` (`pkg/ca/issuance.go`) checks the finished subject of every
+  issuance whose request names a tenant, after the profile has run. A subject
+  whose first OU is not that tenant is refused with `ErrOwnerOUMissing`
+  (`CheckOwnerOU`, `pkg/ca/owner_ou.go`). The system CA hierarchy, the FIDO2
+  attestation profile and the TCG LAK are exempt. Tests:
+  `pkg/ca/owner_ou_issuer_test.go`,
+  `pkg/acme/admin/tenant_ca_owner_ou_test.go`.
+
+  Not stamped: the system CA hierarchy (its root and intermediates), whose
+  subject names the CA; the TCG LAK, whose
   subject must be empty; and the FIDO2 attestation profile, which rewrites the
   subject to WebAuthn §8.2.1's fixed OU after the tenant is required; and the
   virtual-authenticator attestation CSR
@@ -1016,7 +1037,7 @@ under the YAML field `key_type`, which the struct tag does not bind) failed
 restart, and `initializeCA` silently re-ran `Init`, minting a new
 self-signed root certificate (new serial, new validity window; the key
 itself was often reused because `getOrGenerateCAKey` is get-or-generate) on
-every `xkmsd run` over the same data directory. This invalidated every
+every `xkmsd` start over the same data directory. This invalidated every
 certificate issued from the previous root and every client's pin to it.
 
 **The contract going forward:** an identity's key attributes must resolve
@@ -1097,7 +1118,7 @@ A real failure at any cleanup step (`keyStore.DeleteKey`,
 typed error and joined with `errors.Join` into `RevokeCert`'s return rather
 than discarded; the revocation record itself is already durable by the time
 cleanup runs, so a cleanup failure never leaves a certificate un-revoked
-(go-xkms#687, go-xkms#751). `RevokeCert` no longer calls
+(go-xkms#687, go-xkms#751). `RevokeCert` does not call
 `keyStore.DeleteCert`: the keystore's own certificate side is never
 populated for issued certificates — only `ImportCertificate` /
 `ImportCertificatePEM` call `keyStore.SaveCert`, and only best-effort — so

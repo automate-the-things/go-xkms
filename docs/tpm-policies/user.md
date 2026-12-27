@@ -1,6 +1,6 @@
 # TPM Policies — User Guide
 
-> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-10-17
+> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 A TPM policy names the conditions under which many TPM keys and sealed objects
 may be used. The common one is a platform state — a set of PCRs and their
@@ -109,7 +109,8 @@ That path is gone: whoever controls the platform at update time could approve
 it. To move a deployment:
 
 1. Configure the reference signer whose CoRIMs you trust: on xkmsd,
-   `backends.tpm2.reference_signer`; in xKey local mode, the PEM public key in
+   `backends.tpm2.reference_signer`; in xKey local mode, the PEM public key
+   (or the CA certificates the signer's certificate chains to) in
    `tpm-reference-signer.pem` in the data directory, owned by the user xKey
    runs as and not writable by group or others. Without it every signed
    update is refused.
