@@ -1,6 +1,6 @@
 # Workload Identity — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `workload-identity` · Repo: `go-xkms` · Last verified: 2026-12-16
+> **Status: NORMATIVE** · Feature: `workload-identity` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The contract is `docs/SPEC.md` row `workload-identity`. The tenant is the SPIFFE
 trust domain: a tenant identity is `spiffe://<tenant>/<kind>/<name>`, and the
@@ -16,16 +16,16 @@ login verifies under, and no tenant may be that trust domain.
 | `spiffe.ParseID(u)` | `pkg/spiffe/spiffe.go:165` | Reads a tenant identity back. A URI that is not two path segments of a known kind is skipped (`ok=false`, no error); a malformed tenant is an error. |
 | `spiffe.TenantFromURIs(uris, clusterTrustDomain)` | `pkg/spiffe/spiffe.go:206` | Finds the one tenant identity among the SANs. The cluster trust domain as tenant, or two different tenants, is an error (fail-closed). |
 | `(*CA).SignCSRWithSPIFFE(ctx, csrPEM, profile, validityDays, trustDomain, tenantID, kind, name)` | `pkg/ca/service_adapter.go:62` | Signs a CSR stamped with the tenant identity under the cluster trust domain. Kind defaults to `user`; name defaults to the subject CN. The same signature is on `pkg/ca/provider` and the `sdk/go` CA. |
-| `SignOptions` / `CertificateRequest` `SPIFFETrustDomain`, `TenantID`, `SPIFFEKind`, `SPIFFEName` | `pkg/ca/types.go` | `SPIFFETrustDomain` with `TenantID` requests the SAN (`pkg/ca/ca.go:2026`). `TenantID` always stamps OU[0] (`StampTenant`, `pkg/ca/tenant_subject.go:22`) and records ownership for revocation. |
+| `SignOptions` / `CertificateRequest` `SPIFFETrustDomain`, `TenantID`, `SPIFFEKind`, `SPIFFEName` | `pkg/ca/types.go` | `SPIFFETrustDomain` with `TenantID` requests the SAN (`pkg/ca/ca.go:3109`). `TenantID` always stamps OU[0] (`StampTenant`, `pkg/ca/tenant_subject.go:22`) and records ownership for revocation. |
 
 ## Invariants
 
-- **One SAN synthesis site.** `pkg/ca/ca.go:2026` builds the URI with
-  `spiffe.BuildURI` (`:2035`) on the CSR and keypair paths. A failed build is
+- **One SAN synthesis site.** `pkg/ca/ca.go:3109` builds the URI with
+  `spiffe.BuildURI` (`:3118`) on the CSR and keypair paths. A failed build is
   `ErrSigningFailed` wrapping the `pkg/spiffe` cause, before anything is signed.
 - **Caller-named profiles take names only from the caller.** `x509-svid` and
   `ipsec-vtep` refuse the synthesis options with
-  `ErrTenantSPIFFEWithCallerSANs` (`pkg/ca/profile_contracts.go:87`;
+  `ErrTenantSPIFFEWithCallerSANs` (`pkg/ca/profile_contracts.go:98`;
   `signCallerNamedCSR`, `pkg/ca/subordinate.go:53`). The caller passes the
   SPIFFE ID in `SignOptions.SANS`, and `TenantID` stamps OU[0].
 - **`x509-svid` binds its trust domain to the tenant.** `ValidateTemplate`
@@ -39,7 +39,7 @@ login verifies under, and no tenant may be that trust domain.
   refuses with `ErrNameConstraintViolation` before signing. Tenant CAs created
   through the ACME admin service carry the tenant as their only permitted URI
   domain, in a critical name constraints extension (`CreateTenantRootCA`,
-  `CreateTenantIntermediateCA`, `pkg/acme/admin/tenant_service.go:861`, `:1035`), under the tenant's own root
+  `CreateTenantIntermediateCA`, `pkg/acme/admin/tenant_service.go:1309`, `:1514`), under the tenant's own root
   or the platform root, so a tenant CA cannot issue another trust domain's
   SPIFFE ID even when it chains to the shared platform root; DNS, IP and email
   names stay unconstrained
@@ -53,10 +53,10 @@ login verifies under, and no tenant may be that trust domain.
 
 ## Seams
 
-- **go-qrdb v0.51.0-alpha.** `sdk.TenantFromClientCert(cert, clusterTrustDomain)`
-  (`sdk/go/types_auth.go:207`, aliasing `pkg/auth/mtls.go:275`) names a
+- **go-qrdb v0.59.41-alpha.** `sdk.TenantFromClientCert(cert, clusterTrustDomain)`
+  (`sdk/go/types_auth.go:230`, aliasing `pkg/auth/mtls.go:276`) names a
   certificate's tenant only when OU[0] and the SAN's trust domain agree, and
-  `auth.TenantPrincipalURIs` (`pkg/auth/mtls.go:324`) issues the same form
+  `auth.TenantPrincipalURIs` (`pkg/auth/mtls.go:325`) issues the same form
   (`pkg/spiffe/spiffe.go:21`). The CA's output resolves through that rule
   (`TestSignCSR_TenantResolvesThroughQRDBRule`).
 - **One cluster trust domain.** `embeddednode.TrustDomain(cfg)`
@@ -65,8 +65,8 @@ login verifies under, and no tenant may be that trust domain.
   The ACME node URI-SAN hook (`cmd/xkmsd/acme.go`, `clusterACMETrustDomain`) and
   the raft node provisioner (`pkg/server/qrdb_node_cluster_acme.go`,
   `buildClusterCAOptions`) read it, and `EmbeddedNodeStorageConfig` hands it to
-  the embedded go-qrdb node as both `Auth.SPIFFETrustDomain` and
-  `Auth.ClusterTrustDomain`. The latter is go-qrdb's cluster-peer domain
+  the embedded go-qrdb node as `Auth.ClusterTrustDomain`
+  (`pkg/embeddednode/embedded_node.go:327`). That is go-qrdb's cluster-peer domain
   (node SAN `spiffe://<domain>/node/<raftAddress>`, pinned by
   `clusterkeys.Receiver` and `Sender`); left empty it would fall back to
   go-qrdb's `"qrdb.cluster"` (`TestEmbeddedNodeStorageConfig_OneClusterTrustDomain`).
@@ -75,28 +75,28 @@ login verifies under, and no tenant may be that trust domain.
   (`pkg/spiffe/workload.go:280`), and an ID equal to the cluster trust domain
   (`spiffe.ErrTenantIsClusterTrustDomain`), before go-qrdb is called: the core
   lifecycle that owns /api/v1/tenants on every transport,
-  `XKMSService.CreateTenantDetail` (`pkg/xkms/servicer_tenant.go:104`, `:108`;
+  `XKMSService.CreateTenantDetail` (`pkg/xkms/servicer_tenant.go:145`, `:148`;
   `TestCreateTenantDetail_RefusesNonTrustDomainID`), and the ACME admin path,
   `TenantAwareAdminService.CreateTenant`
-  (`pkg/acme/admin/tenant_service.go:236`, through
-  `refuseNonTrustDomainTenant`, `:64`), as a malformed input error on field
+  (`pkg/acme/admin/tenant_service.go:290`, through
+  `refuseNonTrustDomainTenant`, `:67`), as a malformed input error on field
   `id` (`TestCreateTenant_RefusesNonTrustDomainID`,
   `TestCreateTenant_RefusesClusterTrustDomain`). Tenant CA creation,
   `CreateTenantRootCA` and `CreateTenantIntermediateCA`
-  (`pkg/acme/admin/tenant_service.go:791`, `:934`), refuses the same IDs as a
+  (`pkg/acme/admin/tenant_service.go:1175`, `:1376`), refuses the same IDs as a
   malformed input on field `tenant_id` before any key is generated, which
   covers a tenant created directly in go-qrdb
   (`TestCreateTenantCA_RefusesNonTrustDomainID`,
   `TestCreateTenantCA_RefusesClusterTrustDomain`). The admin service learns
   the cluster trust domain through `SetClusterTrustDomain`
-  (`pkg/acme/admin/tenant_service.go:145`), wired from `Server.TrustDomain()`
-  in `cmd/xkmsd/admin.go:170`; the core path reads `SPIFFETrustDomain()`.
+  (`pkg/acme/admin/tenant_service.go:202`), wired from `Server.TrustDomain()`
+  in `cmd/xkmsd/admin.go:187`; the core path reads `SPIFFETrustDomain()`.
   With no trust domain set the equality check is skipped.
-  go-qrdb's own plain create path is still open: go-qrdb v0.58.7-alpha (the
+  go-qrdb's own plain create path is still open: go-qrdb v0.59.41-alpha (the
   version go-xkms pins) refuses such an ID on its onboarding path
-  (`OnboardTenant`, `pkg/service/tenant_onboarding.go:350`,
+  (`OnboardTenant`, `pkg/service/tenant_onboarding.go:369`,
   `tenant.ValidateTenantIDTrustDomain`) but not on
-  `TenantService.CreateTenant` (`pkg/tenant/service.go:926`), which checks
+  `TenantService.CreateTenant` (`pkg/tenant/service.go:994`), which checks
   only the ID shape. go-xkms refuses such a tenant's CA and its SVID before
   signing; the go-qrdb create path closes upstream.
 - **go-quicbaas** receives SVIDs and verifies them against the tenant's bundle.
@@ -108,29 +108,29 @@ profile (draft-aaron-acme-profiles).
 
 - **Profile.** The directory lists `x509-svid` in `meta.profiles`
   (`pkg/acme/server/handlers/directory.go:54`, from `orderProfiles`,
-  `pkg/acme/server/handlers/order_svid.go:36`). A newOrder naming any other
-  profile is `invalidProfile` (`pkg/acme/server/handlers/new_order.go:85`).
+  `pkg/acme/server/handlers/order_svid.go:41`). A newOrder naming any other
+  profile is `invalidProfile` (`pkg/acme/server/handlers/new_order.go:86`).
 - **Identifier.** The order names exactly one `spiffe` identifier
   (`common.AuthzTypeSPIFFE`, `pkg/acme/common/types.go:42`) in canonical form,
-  `spiffe://<tenant>/svc/<name>` (`svidIdentity`, `order_svid.go:70`).
+  `spiffe://<tenant>/svc/<name>` (`svidIdentity`, `order_svid.go:75`).
 - **Authorization.** The account must be bound to a tenant, the identifier
   must be in that tenant, and the tenant must sign with its own CA, never the
-  global one (`authorizeSVIDOrder`, `order_svid.go:112`). The tenant binding is
+  global one (`authorizeSVIDOrder`, `order_svid.go:117`). The tenant binding is
   the authorization: it is saved valid with no challenges and the order is
-  created `ready` (`saveSVIDAuthorization`, `order_svid.go:147`).
+  created `ready` (`saveSVIDAuthorization`, `order_svid.go:152`).
 - **Finalize.** The checks run again against the account as it stands
-  (`svidFinalizeIdentity`, `order_svid.go:191`, called at
-  `order_finalize.go:656`). The CSR may carry no DNS, IP or email name and no
+  (`svidFinalizeIdentity`, `order_svid.go:196`, called at
+  `order_finalize.go:857`). The CSR may carry no DNS, IP or email name and no
   other URI, and its CN and OU may only be empty, the service name and the
-  tenant (`matchesSVIDIdentifier`, `order_svid.go:173`). A refused CSR leaves
+  tenant (`matchesSVIDIdentifier`, `order_svid.go:178`). A refused CSR leaves
   the order `ready`. If the tenant has lost its own CA, the order fails
-  (`order_finalize.go:876`).
+  (`order_finalize.go:1114`).
 - **Signing.** The order's SPIFFE ID is the one caller SAN and `TenantID`
-  stamps OU[0]; the subject has no CN (`order_finalize.go:1015`). The SVID is
+  stamps OU[0]; the subject has no CN (`order_finalize.go:1272`). The SVID is
   linted by its own issuer, which admits a URI SAN whose host is a tenant
-  rather than an FQDN (`linter.Identifiers.SVID`, `pkg/acme/linter/linter.go:95`;
-  `order_finalize.go:1055`). The issued certificate is verified against the
-  tenant's CA (`verifyIssued`, `order_finalize.go:335`).
+  rather than an FQDN (`linter.Identifiers.SVID`, `pkg/acme/linter/linter.go:98`;
+  `order_finalize.go:1324`). The issued certificate is verified against the
+  tenant's CA (`verifyIssued`, `order_finalize.go:464`).
 
 | Refusal | Typed error | ACME problem |
 |---|---|---|
@@ -151,3 +151,14 @@ profile (draft-aaron-acme-profiles).
 | `pkg/acme/linter/linter_test.go` | The `SVID` admission excludes only the URI-SAN lints |
 | `pkg/acme/server/handlers/order_svid_test.go` | `x509-svid` through ACME: directory profile, an SVID with the tenant URI and OU[0] signed by the tenant CA, each refusal above, finalize CSR and lost-CA refusals |
 | `pkg/acme/admin/tenant_ca_trust_domain_test.go` | Tenant root and intermediate CAs carry the tenant as their permitted URI domain, refuse another tenant's SPIFFE ID, and refuse a non-trust-domain or cluster-trust-domain tenant ID |
+
+## Tenant isolation rules
+
+- A tenant ID is a trust-domain name: lowercase letters, digits, `.`, `-` and `_`.
+- A compromised tenant CA stays inside its own tenant.
+- A tenant CA's URI constraint excludes the tenant's subdomains.
+- Alpha has no migration: a tenant CA created before the URI constraint was added carries none.
+
+### Planned: calls between tenants
+
+A call from one tenant to another needs explicit SPIFFE federation. go-xkms has no federation support yet.

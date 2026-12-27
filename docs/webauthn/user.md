@@ -1,6 +1,6 @@
 # WebAuthn Relying Party — User Guide
 
-> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What this is
 
@@ -20,34 +20,39 @@ person whose login is failing.
 
 ```yaml
 webauthn:
-  id: kms.example.com
-  display_name: Example KMS
-  origins:
+  enabled: true
+  rp_id: kms.example.com
+  rp_display_name: Example KMS
+  rp_origins:
     - https://kms.example.com:8443
   user_verification: required
-  attestation: direct
+  attestation_preference: direct
   resident_key: preferred
   authenticator_attachment: cross-platform
-  timeout: 60s
   allow_public_registration: false
 ```
 
-**`id`** binds every credential to a domain. Pick it once and never change it —
+**`rp_id`** binds every credential to a domain. Pick it once and never change it —
 changing it does not migrate credentials, it invalidates all of them, and every
 user re-enrols.
 
-**`origins`** is the list a ceremony response is checked against. It must
+**`rp_origins`** is the list a ceremony response is checked against. It must
 contain the exact origin your users' browsers send, scheme and port included.
 This is the setting people get wrong, and the symptom is "registration works,
-login always fails" or vice versa.
+login always fails" or vice versa. When it is omitted, the list is
+`https://<rp_id>`, with no port.
+
+`rp_display_name` defaults to the RP ID. A ceremony times out after 60 seconds;
+there is no key for it.
 
 The rest are policy:
 
 - `user_verification: required` forces a PIN or biometric, not just a touch.
-- `attestation: direct` lets the server see which authenticator model was used;
-  `none` does not.
+  The default is `preferred`.
+- `attestation_preference: direct` lets the server see which authenticator
+  model was used; `none`, the default, does not.
 - `resident_key` controls whether the credential is discoverable — needed for
-  usernameless login.
+  usernameless login. The default is `preferred`.
 - `authenticator_attachment: platform` restricts to built-in authenticators,
   `cross-platform` to removable keys.
 - `allow_public_registration` decides whether an unknown email may create an
@@ -65,21 +70,24 @@ The rest are policy:
   registration flag is authoritative: the host projects its decision into
   this field, and a value set only in the xkms config is not consulted.
 
-  **Migration (v0.9.x and earlier → v0.10.0):** the default used to be open. A deployment
-  that relied on omitting the key now refuses unknown emails; add
-  `allow_public_registration: true` to restore the old behaviour.
-
-Leave `debug: false`. It logs ceremony detail that is useful to an attacker.
+  With the key omitted, unknown emails are refused; set
+  `allow_public_registration: true` to accept them.
 
 ## Registering and signing in
 
-From the CLI, against a real key:
+From the CLI, against a real key. The first command enrols an account's first
+passkey from its invitation (see
+[`../user-onboarding/user.md`](../user-onboarding/user.md)), the second signs
+in:
 
 ```
-xkmsctl fido2 list-devices
-xkmsctl fido2 register alice
-xkmsctl fido2 authenticate
+xkmsctl --server https://kms.example.com:8443 user invite redeem <invite-link>
+xkmsctl --server https://kms.example.com:8443 user login alice@example.com
 ```
+
+`xkmsctl fido2 register` and `xkmsctl fido2 authenticate` do not sign you in.
+They work on the key alone and never contact the server; see
+[`../fido2-ctap2/user.md`](../fido2-ctap2/user.md).
 
 Headlessly, which is how agents and CI do it:
 
@@ -108,8 +116,8 @@ xkmsctl user get alice
 |---|---|---|
 | 404 on every WebAuthn route | WebAuthn is not configured on this server | server-side configuration |
 | login and refresh routes missing | no token issuer configured | server-side configuration |
-| "registration succeeded, login always fails" | the login origin is not in `origins` | add the exact origin, with scheme and port |
-| every credential stopped working at once | `id` changed | change it back, or accept that everyone re-enrols |
+| "registration succeeded, login always fails" | the login origin is not in `rp_origins` | add the exact origin, with scheme and port |
+| every credential stopped working at once | `rp_id` changed | change it back, or accept that everyone re-enrols |
 | the authenticator never prompts | `user_verification` or `authenticator_attachment` excludes it | relax the policy, or use a matching authenticator |
 | 401 with no detail | intentional — the server does not tell clients why | read the server log; it has the real reason |
 | 429 | login rate limiter | back off |
@@ -117,11 +125,10 @@ xkmsctl user get alice
 | 429 for every user behind one load balancer | the limiter sees the balancer as the client | list the balancer in `server.trusted_proxies` |
 | 503 `session_limit` on begin | too many ceremonies were begun and not finished | retry shortly; abandoned sessions expire within about three minutes |
 | 413 | request body over 1 MiB | a ceremony body is a few KiB; check the client |
-| 403 `registration_refused` on registration begin | the account already has a passkey, or sign-up is closed and there is no such account; the server does not say which | sign in and add the passkey from your session, or ask an administrator to provision the account |
+| 403 `registration_refused` on registration begin | the account already exists, with or without a passkey, or sign-up is closed and there is no such account; the server does not say which | sign in and add the passkey from your session, or ask an administrator to provision the account |
 | 409 `credential_exists` on registration finish | that authenticator's credential is already registered | use a different authenticator, or remove the old registration first |
 | a user with a working passkey gets 401 at login finish, or 403 `registration_refused` enrolling one | the account is not `active` (pending, suspended, locked, disabled), or its permitted auth methods exclude `webauthn`; the server log says "ceremony refused for account not in good standing" with the reason | re-activate the account, or add `webauthn` to its auth methods |
 | login begin succeeds for an email with no account | intentional: the server answers with decoy options so it cannot be used to discover accounts | check the email; the ceremony will fail at the authenticator or at finish |
-| worked, then failed after restoring a backup of the key | the signature counter went backwards | this is the clone check firing; investigate rather than bypass |
 
 The uniform, detail-free 401 is deliberate: distinguishable failures would let
 anyone enumerate users and probe which authenticator each holds. When you are

@@ -1,6 +1,6 @@
 # Platform Secrets — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `platform-secrets` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `platform-secrets` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/seal`
 
@@ -40,7 +40,7 @@ type SealedPlatformStore struct {
 func NewPlatformStore(backend storage.Backend, logger *slog.Logger) (*SealedPlatformStore, error)
 ```
 
-Client contract — `sdk/go/transport`:
+Client contract — `sdk/go/transport` (an alias of `pkg/api/transport`):
 
 ```go
 type SealStoreService interface {
@@ -65,9 +65,9 @@ Every name is stored under the internal key prefix `platform-store/`
 |---|---|---|
 | `SecretUserPIN` | `platform/user-pin` | — |
 | `SecretLUKSPassphrase` | `platform/luks-passphrase` | — |
-| `SecretPKCS11PIN` | `platform/pkcs11-pin` | `pkg/pkcs11strategy/sealed_pin.go:42`, `pkg/preseal/store.go:43` |
+| `SecretPKCS11PIN` | `platform/pkcs11-pin` | `pkg/pkcs11strategy/sealed_pin.go:54`, `pkg/preseal/store.go:44` |
 | `SecretTPM2Auth` | `platform/tpm2-auth` | — |
-| `SecretVaultToken` | `platform/vault-token` | `pkg/preseal/store.go:47` |
+| `SecretVaultToken` | `platform/vault-token` | `pkg/preseal/store.go:48` |
 
 ## Invariants
 
@@ -88,11 +88,13 @@ Every name is stored under the internal key prefix `platform-store/`
   lock (`pkg/seal/platform_store.go:118,134,152,169,181`). `Reseal` takes no
   lock of its own: it calls `Get`, `Delete` and `Put` in turn
   (`pkg/seal/platform_store.go:197-217`), so the sequence is not atomic
-  against a concurrent writer of the same name.
+  against a concurrent writer of the same name. A `Put` that fails after the
+  `Delete` leaves the secret absent
+  (`TestPlatformStore_Reseal_PutFailure`).
 - **The store is platform-scoped, and reached only through the service.**
   Every `XKMSService.SealStore*` method refuses a tenant-scoped caller with
   `*xkms.TenantBindingError` before the store is touched
-  (`pkg/xkms/servicer_seal_store.go:47,65,90,109,127,146`, go-xkms#1226), and
+  (`pkg/xkms/servicer_seal_store.go:48,66,91,110,128,147`, go-xkms#1226), and
   no transport holds the `PlatformStore`: REST
   (`pkg/api/rest/seal_store_handlers.go`), gRPC/Unix
   (`pkg/api/grpc/service_seal_store.go`) and MCP
@@ -126,10 +128,10 @@ Every name is stored under the internal key prefix `platform-store/`
 | `ErrNilSealedBackend` | `NewPlatformStore` was given a nil backend (`pkg/seal/platform_store.go:102`) |
 | `ErrInvalidSecretName` | the name is empty or whitespace-only (`pkg/seal/platform_store.go:220-225`) |
 | `ErrSecretNotFound` | the name is not present |
-| `ErrResealFailed` | `Reseal` failed; wraps the underlying cause |
-| unseal failure (from the backend) | the sealed value cannot be opened in the current state |
+| `ErrResealFailed` | `Reseal` failed; wraps the underlying cause, so `errors.Is` also matches `ErrSecretNotFound` when the secret is absent |
+| `sealed.ErrUnsealFailed` (from `pkg/storage/sealed`) | the sealed value cannot be opened in the current state |
 
-The four sentinels are go-qrdb's, re-exported by `pkg/seal/errors.go:175-184`.
+The four sentinels are go-qrdb's, re-exported by `pkg/seal/errors.go:202-212`.
 
 **Fail closed:** an unsealable value returns an error. Nothing returns
 ciphertext as if it were the secret, and nothing falls back to an unsealed copy.
@@ -146,19 +148,21 @@ For xkmsd's own (system) platform store, `pkg/server.initializePlatformStore`
 is the composition root: `credentials.seal_strategy` (config) selects one
 `types.Sealer` (`pkg/server/platform_store.go`'s `buildPlatformSealer`),
 composed into a single-strategy `seal.PlatformSealer` and wrapped in
-`pkg/storage/sealed.New` over `s.createStorage("platform-store")`. `manual`
-and `barrier` skip building it: `credentials.Service` hands both to go-qrdb's
-versioned credential service (`manual` stores nothing at rest; `barrier` is
-stored directly in the qrdb barrier, not here).
+`pkg/storage/sealed.New` over `s.createStorage("platform-store")`
+(`compose.BuildPlatformStore`). `manual` and `barrier` skip building it:
+`manual` stores nothing at rest, and `barrier` credentials are kept by the
+embedded go-qrdb node's credential service, not here.
 
-- **`tpm2`** reuses a shared TPM open (the node-seal flip's, or the general
-  tpm2 backend's — never opens the device/simulator a second time) and
-  seals under the Platform SRK only, never the Shared SRK (owner ruling;
-  matches PR #681). It requires `TPM.PlatformSRKAttributes()` to succeed and
+- **`tpm2`** reuses the node seal's TPM open, or opens the configured TPM
+  through `seal.OpenTPM2Strategy`; the general tpm2 backend then reuses that
+  open, so the device or simulator is never opened twice. It seals under the
+  Platform SRK only, never the Shared SRK. It requires `TPM.PlatformSRKAttributes()` to succeed and
   fails closed with a typed error naming
   `PlatformKeyStore.EnrollPlatformSRK` when the Platform SRK is not yet
-  enrolled. When `Backends.TPM2.PlatformPolicy` is set, `platformPolicySealer`
-  additionally binds every seal/unseal to the platform PCR.
+  enrolled. `seal.PlatformPolicySealer` binds every seal/unseal to the
+  built-in `platform` TPM policy; there is no switch to leave it out. The PCR
+  set and bank come from `backends.tpm2` (`tpm2.PlatformPCRSelection`; default
+  PCRs 7 and 11, SHA-256).
 - **`awskms`/`gcpkms`/`azurekv`** authenticate with ambient credentials (IAM
   role, Application Default Credentials, `DefaultAzureCredential`) and
   resolve their symmetric wrapping key through `sealKeyAttributesFor`/
@@ -167,9 +171,8 @@ stored directly in the qrdb barrier, not here).
   `sealed.Backend` cannot carry `opts.KeyAttributes` through to `Unseal`.
 - **`pkcs11`/`vault`** fail closed: their secret is only resolvable through
   the credential service this call builds the storage for (go-xkms#677).
-- **`passphrase`** fails closed pending an owner ruling on where the
-  operator passphrase comes from — `CredentialsConfig` has no field for one
-  today, and the qrdb secret-value contract refuses an inline/literal secret
+- **`passphrase`** fails closed: `CredentialsConfig` has no field for an
+  operator passphrase, and the qrdb secret-value contract refuses an inline/literal secret
   in a protected field.
 
 A strategy that cannot build a sealer aborts `Server.New` with a typed error
@@ -190,19 +193,16 @@ existing name is the only update path and it discards the previous value.
 - **Unit** — `pkg/seal/platform_store_test.go`,
   `platform_store_tenant_test.go`, `platform_sealer_test.go`.
 - **Transport** — `pkg/api/rest/seal_store_handlers_test.go`.
-- **Composition root** — `pkg/server/platform_store_test.go` covers every
-  `credentials.seal_strategy` outcome end to end: the skip strategies, each
-  fail-closed strategy's typed error, and a real Put/Get/Reseal round-trip
-  for `tpm2` (Platform SRK enrolled via the same construction the
-  not-yet-merged go-xkms#681's `tpm2test.EnrollPlatformSRK` uses) both with
-  and without `Backends.TPM2.PlatformPolicy`. `platform_store_awskms_test.go`
+- **Composition root** — `pkg/server/platform_store_test.go` covers the skip
+  strategies and each fail-closed strategy's typed error.
+  `platform_store_simulator_test.go` (build tag `tpm_simulator`) covers `tpm2`
+  with an enrolled Platform SRK: a real Put/Get/Reseal round-trip, the reused
+  TPM open, and a `Get` that fails after a PCR extend.
+  `platform_store_awskms_test.go`
   / `_gcpkms_test.go` prove the `awskms`/`gcpkms` composition
   (`sealKeyAttributesFor` + `ensureSealKey` + `fixedKeyAttrsSealer`) against
-  each backend's own mock KMS client; `azurekv` has no equivalent mock
-  round-trip because `pkg/backend/azurekv`'s mock client does not implement
-  the Secrets API `GetSymmetricKey`/`GenerateSymmetricKey` resolve through
-  (that package's own unit suite has the same gap and defers to the
-  emulator-backed `test/integration/azurekv` suite).
+  each backend's own mock KMS client; `platform_store_azurekv_test.go` covers
+  only the not-configured refusal of `azurekv`, with no round-trip.
 - **Sealed-backend behaviour** — the TPM simulator suites under `pkg/tpm2`
   cover seal-with-PCR-policy, which is what makes `Get` fail after a state
   change.
@@ -215,7 +215,7 @@ once the old seal is broken (see the architecture doc's Trust boundaries).
 
 ## Observability
 
-`NewPlatformStore` takes an `*slog.Logger`. The events worth having are put,
-delete and **reseal** — a reseal re-binds a secret to the machine's current
+`NewPlatformStore` takes an `*slog.Logger`. Put, get and delete are logged at
+debug level, **reseal** at info level — a reseal re-binds a secret to the machine's current
 state, which is exactly the kind of change you want a record of afterwards.
 Secret values never appear in logs; names do, and names are not secret.
