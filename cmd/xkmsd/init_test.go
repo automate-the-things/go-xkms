@@ -17,9 +17,12 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	pkgfido2 "github.com/jeremyhahn/go-xkms/pkg/fido2"
@@ -126,7 +129,7 @@ func TestParseInitFlags_RefusesRemovedNameFlags(t *testing.T) {
 // flags are parsed: only the factors init can enroll pass, in every form the
 // shared parser accepts, and a refusal names the accepted values.
 func TestParseInitFlags_AdminFactors(t *testing.T) {
-	for _, value := range []string{"mtls", "fido2", "mtls,fido2", " MTLS , Fido2 ", ""} {
+	for _, value := range []string{"mtls", "fido2", "mtls,fido2", " MTLS , Fido2 "} {
 		flags, err := parseInitFlags([]string{"--so-pin", "pin", "--admin-factor", value})
 		if err != nil {
 			t.Errorf("--admin-factor %q: %v", value, err)
@@ -136,7 +139,10 @@ func TestParseInitFlags_AdminFactors(t *testing.T) {
 			t.Errorf("--admin-factor %q kept as %q", value, flags.adminFactors)
 		}
 	}
-	for _, value := range []string{"piv", "PIV", "mtls,piv", "pkcs11", "carrier-pigeon"} {
+	for _, value := range []string{
+		"piv", "PIV", "mtls,piv", "pkcs11", "carrier-pigeon",
+		"", " ", "mtls,,fido2", "mtls,", ",mtls",
+	} {
 		_, err := parseInitFlags([]string{"--so-pin", "pin", "--admin-factor", value})
 		if err == nil {
 			t.Errorf("--admin-factor %q was accepted; init cannot enroll it", value)
@@ -145,6 +151,22 @@ func TestParseInitFlags_AdminFactors(t *testing.T) {
 		if !strings.Contains(err.Error(), "accepted values: mtls, fido2") {
 			t.Errorf("--admin-factor %q: error does not name the accepted values: %v", value, err)
 		}
+	}
+}
+
+// TestParseInitFlags_AdminFactorNotGiven proves the default applies when the
+// flag is left out: the administrator gets the mtls factor and no other.
+func TestParseInitFlags_AdminFactorNotGiven(t *testing.T) {
+	flags, err := parseInitFlags([]string{"--so-pin", "pin"})
+	if err != nil {
+		t.Fatalf("parseInitFlags: %v", err)
+	}
+	plan, err := qrdbsdk.ParseAdminFactors(flags.adminFactors)
+	if err != nil {
+		t.Fatalf("ParseAdminFactors: %v", err)
+	}
+	if got := plan.Factors(); !slices.Equal(got, []qrdbsdk.AdminFactor{qrdbsdk.FactorMTLS}) {
+		t.Errorf("planned factors = %v, want mtls only", got)
 	}
 }
 
@@ -174,6 +196,10 @@ func TestAdminFactorSlice_Set(t *testing.T) {
 	}
 	if err := s.Set("piv"); err == nil {
 		t.Error("piv was accepted")
+	}
+	var unsupported *unsupportedInitFactorError
+	if err := s.Set("mtls,"); !errors.As(err, &unsupported) {
+		t.Errorf("Set(%q) = %v, want an *unsupportedInitFactorError", "mtls,", err)
 	}
 	if len(s) != 2 {
 		t.Fatalf("expected 2 elements, got %d", len(s))
