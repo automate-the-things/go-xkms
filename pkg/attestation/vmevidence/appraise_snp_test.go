@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -25,6 +26,7 @@ import (
 	cose "github.com/veraison/go-cose"
 	"github.com/veraison/swid"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/vmevidence"
@@ -163,6 +165,7 @@ type crlSpec struct {
 	revoked                []*big.Int
 	thisUpdate, nextUpdate time.Time
 	exts                   []pkix.Extension
+	entries                []x509.RevocationListEntry // after those of revoked
 }
 
 // currentCRL lists nothing and is current for the next day.
@@ -184,6 +187,7 @@ func signCRL(t *testing.T, spec crlSpec, issuer *x509.Certificate, key crypto.Si
 	for _, serial := range spec.revoked {
 		tmpl.RevokedCertificateEntries = append(tmpl.RevokedCertificateEntries, x509.RevocationListEntry{SerialNumber: serial, RevocationTime: spec.thisUpdate})
 	}
+	tmpl.RevokedCertificateEntries = append(tmpl.RevokedCertificateEntries, spec.entries...)
 	der, err := x509.CreateRevocationList(rand.Reader, tmpl, issuer, key)
 	if err != nil {
 		t.Fatalf("create CRL: %v", err)
@@ -411,6 +415,187 @@ func TestAppraiseSNP_RefusesWithoutCurrentRevocationCollateral(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := v.AppraiseSNP(context.Background(), tc.coll, report, f.chain(), testBinding(), snpReference()); err != nil {
 				t.Fatalf("AppraiseSNP: %v", err)
+			}
+		})
+	}
+}
+
+// reissueASK is f with its ASK's key certified again by parent, whose key is
+// signer, under the key usage usage: zero leaves the extension out.
+func reissueASK(t *testing.T, f *snpFixture, usage x509.KeyUsage, parent *x509.Certificate, signer crypto.Signer) *snpFixture {
+	t.Helper()
+	_, ask := amdKeys(t)
+	out := *f
+	out.ask = mustCert(t, &x509.Certificate{
+		SerialNumber:          f.ask.SerialNumber,
+		Subject:               f.ask.Subject,
+		NotBefore:             f.ask.NotBefore,
+		NotAfter:              f.ask.NotAfter,
+		KeyUsage:              usage,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		SignatureAlgorithm:    x509.SHA384WithRSAPSS,
+	}, parent, &ask.PublicKey, signer)
+	return &out
+}
+
+// A list authenticates only under an issuer that carries the CRL Sign key
+// usage: one with no Key Usage extension is refused like one with another
+// usage.
+func TestAppraiseSNP_RefusesAListWhoseIssuerLacksCRLSign(t *testing.T) {
+	base := newSNPFixture(t, defaultLeaf())
+	arkKey, _ := amdKeys(t)
+	for _, tc := range []struct {
+		name  string
+		usage x509.KeyUsage
+		want  error // nil: affirmed
+	}{
+		{name: "no Key Usage extension", want: vmevidence.ErrCollateral},
+		{name: "Cert Sign alone", usage: x509.KeyUsageCertSign, want: vmevidence.ErrCollateral},
+		{name: "Cert Sign and CRL Sign", usage: x509.KeyUsageCertSign | x509.KeyUsageCRLSign},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := reissueASK(t, base, tc.usage, base.ark, arkKey)
+			if f.ask.KeyUsage != tc.usage {
+				t.Fatalf("the ASK's key usage = %b, want %b", f.ask.KeyUsage, tc.usage)
+			}
+			v := snpVerifier(t, f)
+			report := snpReportWith(t, f, boundData(t), withHostData)
+			c := collateralFor(t, f)
+			if _, err := v.AppraiseSNP(context.Background(), c, report, f.chain(), testBinding(), snpReference()); err != nil {
+				t.Fatalf("AppraiseSNP without a list of the ASK: %v", err)
+			}
+			// CreateRevocationList wants the usage of the issuer it is given;
+			// base's ASK has it, with the same name and key.
+			c.crls["Milan"] = append(c.crls["Milan"], askCRL(t, base, currentCRL()))
+			got, err := v.AppraiseSNP(context.Background(), c, report, f.chain(), testBinding(), snpReference())
+			if !errors.Is(err, tc.want) || (got == nil) != (tc.want != nil) {
+				t.Fatalf("AppraiseSNP = %+v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// Of a valid chain only the report-signing leaf may go without a list: a
+// further intermediate needs a current one of its own issuer.
+func TestAppraiseSNP_RefusesAFurtherIntermediateWithoutAList(t *testing.T) {
+	base := newSNPFixture(t, defaultLeaf())
+	arkKey, _ := amdKeys(t)
+	upperKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	caUsage := x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+	upper := mustCert(t, &x509.Certificate{
+		SerialNumber:          big.NewInt(20),
+		Subject:               pkix.Name{CommonName: "SEV-Upper", Organization: []string{"Advanced Micro Devices"}},
+		NotBefore:             base.ask.NotBefore,
+		NotAfter:              base.ask.NotAfter,
+		KeyUsage:              caUsage,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		SignatureAlgorithm:    x509.SHA384WithRSAPSS,
+	}, base.ark, &upperKey.PublicKey, arkKey)
+	f := reissueASK(t, base, caUsage, upper, upperKey)
+	chain := append(f.chain(), upper.Raw)
+	v := snpVerifier(t, f)
+	report := snpReportWith(t, f, boundData(t), withHostData)
+	revoking := currentCRL()
+	revoking.revoked = []*big.Int{f.ask.SerialNumber}
+
+	for _, tc := range []struct {
+		name  string
+		lists [][]byte // beside the ARK's
+		want  error    // nil: affirmed
+	}{
+		{name: "no list for it", want: vmevidence.ErrCollateral},
+		{name: "only a list of its own", lists: [][]byte{askCRL(t, f, currentCRL())}, want: vmevidence.ErrCollateral},
+		{name: "a list that names it", lists: [][]byte{signCRL(t, revoking, upper, upperKey)}, want: vmevidence.ErrRevoked},
+		{name: "a list that does not name it", lists: [][]byte{signCRL(t, currentCRL(), upper, upperKey)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := collateralFor(t, f)
+			c.crls["Milan"] = append(c.crls["Milan"], tc.lists...)
+			got, err := v.AppraiseSNP(context.Background(), c, report, chain, testBinding(), snpReference())
+			if !errors.Is(err, tc.want) || (got == nil) != (tc.want != nil) {
+				t.Fatalf("AppraiseSNP = %+v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// The appraisal and the collateral cache hold a list to the same rule of
+// completeness, so each case runs against both.
+func TestRevocationListCompletenessIsOneRule(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	v := snpVerifier(t, f)
+	report := snpReportWith(t, f, boundData(t), withHostData)
+	arkKey, _ := amdKeys(t)
+	now := time.Now()
+
+	oidDelta := asn1.ObjectIdentifier{2, 5, 29, 27}
+	oidScope := asn1.ObjectIdentifier{2, 5, 29, 28}
+	oidUnknown := asn1.ObjectIdentifier{2, 999, 1}
+	baseNumber := []byte{0x02, 0x01, 0x01}                // BaseCRLNumber 1
+	onlyUserCerts := []byte{0x30, 0x03, 0x81, 0x01, 0xFF} // onlyContainsUserCerts TRUE
+	null := []byte{0x05, 0x00}
+
+	list := func(oid asn1.ObjectIdentifier, critical bool, value []byte) crlSpec {
+		spec := currentCRL()
+		spec.exts = []pkix.Extension{{Id: oid, Critical: critical, Value: value}}
+		return spec
+	}
+	// The ASK is the certificate the list is asked about; 7 is another's
+	// serial number.
+	another := big.NewInt(7)
+	entry := func(serial *big.Int, oid asn1.ObjectIdentifier, critical bool, value []byte) crlSpec {
+		spec := currentCRL()
+		spec.entries = []x509.RevocationListEntry{{
+			SerialNumber:    serial,
+			RevocationTime:  spec.thisUpdate,
+			ExtraExtensions: []pkix.Extension{{Id: oid, Critical: critical, Value: value}},
+		}}
+		return spec
+	}
+	// CreateRevocationList writes a reason code as an extension that is not
+	// critical.
+	reasoned := currentCRL()
+	reasoned.entries = []x509.RevocationListEntry{{SerialNumber: another, RevocationTime: reasoned.thisUpdate, ReasonCode: 1}}
+
+	for _, tc := range []struct {
+		name    string
+		spec    crlSpec
+		refused bool
+	}{
+		{name: "no further extension", spec: currentCRL()},
+		{name: "delta list", spec: list(oidDelta, true, baseNumber), refused: true},
+		{name: "delta list not marked critical", spec: list(oidDelta, false, baseNumber), refused: true},
+		{name: "issuing distribution point", spec: list(oidScope, true, onlyUserCerts), refused: true},
+		{name: "issuing distribution point not marked critical", spec: list(oidScope, false, onlyUserCerts), refused: true},
+		{name: "unknown critical extension", spec: list(oidUnknown, true, null), refused: true},
+		{name: "unknown extension not marked critical", spec: list(oidUnknown, false, null)},
+		{name: "another's entry with an unknown critical extension", spec: entry(another, oidUnknown, true, null), refused: true},
+		{name: "another's entry with an unknown extension not marked critical", spec: entry(another, oidUnknown, false, null)},
+		{name: "another's entry with a reason code", spec: reasoned},
+		{name: "the certificate's own entry with an unknown critical extension", spec: entry(f.ask.SerialNumber, oidUnknown, true, null), refused: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			crl := signCRL(t, tc.spec, f.ark, arkKey)
+			var wantCache, wantAppraisal error
+			if tc.refused {
+				wantCache, wantAppraisal = collateral.ErrCollateralUnavailable, vmevidence.ErrCollateral
+			}
+
+			view := viewOf(t, testTenant, collateral.Bundle{RevocationLists: [][]byte{crl}})
+			if err := view.CheckRevocation(collateral.VendorAMD, []*x509.Certificate{f.leaf, f.ask, f.ark}, now); !errors.Is(err, wantCache) {
+				t.Errorf("CheckRevocation = %v, want %v", err, wantCache)
+			}
+
+			c := collateralFor(t, f)
+			c.crls["Milan"] = [][]byte{crl}
+			got, err := v.AppraiseSNP(context.Background(), c, report, f.chain(), testBinding(), snpReference())
+			if !errors.Is(err, wantAppraisal) || (got == nil) != tc.refused {
+				t.Errorf("AppraiseSNP = %+v, %v, want %v", got, err, wantAppraisal)
 			}
 		})
 	}
@@ -751,6 +936,43 @@ func TestAppraiseSNP_HoldsAReportToOneSignedTriple(t *testing.T) {
 				t.Fatalf("AppraiseSNP = %+v, %v, want %v", got, err, tc.want)
 			}
 		})
+	}
+}
+
+// Of two triples that both state the measurement and both refuse the report,
+// the reason that comes first in the order below is given, in whichever
+// order the CoRIM holds them.
+func TestAppraiseSNP_TheOrderOfTheTriplesDoesNotChangeTheRefusal(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	v := snpVerifier(t, f)
+	report := snpReportWith(t, f, boundData(t), withHostData)
+	low, above := uint64(lowMinSVN), testTCB()+1
+	model := vmevidence.SNPProductModel("Milan")
+	refused := []struct {
+		name string
+		spec tripleSpec
+		want error
+	}{
+		{"TCB below the floor", tripleSpec{model: model, digest: measurement(), minSVN: &above}, vmevidence.ErrTCBBelowFloor},
+		{"other host data", tripleSpec{model: model, digest: measurement(), minSVN: &low, hostData: bytes.Repeat([]byte{0x5A}, 32)}, vmevidence.ErrHostData},
+		{"no signed TCB minimum", tripleSpec{model: model, digest: measurement()}, vmevidence.ErrReference},
+		{"another instance", tripleSpec{model: model, digest: measurement(), minSVN: &low, instance: bytes.Repeat([]byte{0x77}, 64)}, vmevidence.ErrInstance},
+	}
+	ref := snpReference()
+	ref.HostData, ref.TCBFloors = nil, nil
+	for i, first := range refused {
+		for _, second := range refused[i+1:] {
+			t.Run(first.name+" and "+second.name, func(t *testing.T) {
+				for _, order := range [][]tripleSpec{{first.spec, second.spec}, {second.spec, first.spec}} {
+					c := collateralFor(t, f)
+					c.corims["snp-guest"] = signedSNPCoRIM(t, refSignerKey, snpTriple(t, order[0]), snpTriple(t, order[1]))
+					got, err := v.AppraiseSNP(context.Background(), c, report, f.chain(), testBinding(), ref)
+					if !errors.Is(err, first.want) || got != nil {
+						t.Errorf("AppraiseSNP = %+v, %v, want %v", got, err, first.want)
+					}
+				}
+			})
+		}
 	}
 }
 

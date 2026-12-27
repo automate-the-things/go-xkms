@@ -282,12 +282,13 @@ type SNPAppraisal struct {
 // coll is the tenant's cached collateral; the appraisal makes no network
 // call. The ASK or ASVK must be covered by a CRL coll holds for the
 // report's product, signed by the ARK and current at the time of the
-// appraisal, that does not list it: missing, stale, partial or
-// unauthenticated collateral is refused with ErrCollateral, a revoked chain member with
-// ErrRevoked. The report-signing VCEK or VLEK is held in the same way to a
-// CRL of the ASK or ASVK that issued it when coll holds one. AMD publishes
-// no such CRL; without one the appraisal goes on, and a revoked
-// report-signing certificate is not detected by a list.
+// appraisal, that does not list it, and so must any further intermediate of
+// the verified chain by a CRL its issuer signed: missing, stale, partial or
+// unauthenticated collateral is refused with ErrCollateral, a revoked chain
+// member with ErrRevoked. The report-signing VCEK or VLEK is held in the
+// same way to a CRL of the ASK or ASVK that issued it when coll holds one.
+// AMD publishes no such CRL; without one the appraisal goes on, and a
+// revoked report-signing certificate is not detected by a list.
 //
 // The Verifier must also hold the tenant's collateral view
 // (WithCollateral), so Verify has checked the chain against it: without
@@ -384,17 +385,23 @@ func snpProduct(chain []*x509.Certificate) (string, error) {
 	return product, nil
 }
 
-// checkSNPRevocation refuses a verified SEV-SNP chain unless the member its
-// root issued (the ASK or ASVK) is covered by a CRL coll holds for product:
-// one signed by the root and current at now, that does not list the member.
-// The report-signing VCEK or VLEK is checked against a CRL of the ASK or
-// ASVK only when coll holds one: AMD publishes none, so a revoked
-// report-signing certificate is then not detected by a list. The ASK and
-// ASVK that AMD publishes lack the CRL Sign key usage, so a CRL signed by one
-// of them does not authenticate. A cached CRL
-// naming a chain member's issuer that does not authenticate, is not
-// current, or may leave a revoked certificate out (checkCompleteCRL) is
-// refused rather than skipped.
+// checkSNPRevocation refuses a verified SEV-SNP chain unless every member
+// below its root, except the report-signing leaf, is covered by a CRL coll
+// holds for product: one signed by the member's issuer and current at now,
+// that does not list the member. In the chains AMD publishes that member is
+// the ASK or ASVK, which the ARK's CRL covers. verifyChain admits a path of
+// any length and snpProduct reads only its root, so each further
+// intermediate needs a CRL of its own issuer too. The report-signing VCEK or
+// VLEK is checked against a CRL of the ASK or ASVK only when coll holds one:
+// AMD publishes none, so a revoked report-signing certificate is then not
+// detected by a list. A leaf the root issued itself needs the root's CRL.
+//
+// A cached CRL naming a chain member's issuer that does not authenticate, is
+// not current, or may leave a revoked certificate out (checkCompleteCRL) is
+// refused rather than skipped. A CRL authenticates only when its issuer
+// carries the CRL Sign key usage: one with no Key Usage extension is refused
+// too, which CheckSignatureFrom alone would accept. The ASK and ASVK that AMD
+// publishes lack that usage, so a CRL signed by one of them is refused.
 func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string, chain []*x509.Certificate, now time.Time) error {
 	ders, err := coll.AMDCRLs(ctx, product)
 	if err != nil {
@@ -419,6 +426,9 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 			if !bytes.Equal(crl.RawIssuer, issuer.RawSubject) {
 				continue
 			}
+			if issuer.KeyUsage&x509.KeyUsageCRLSign == 0 {
+				return fmt.Errorf("%w: %s CRL of %q: its issuer lacks the CRL Sign key usage", ErrCollateral, product, issuer.Subject.CommonName)
+			}
 			if err := crl.CheckSignatureFrom(issuer); err != nil {
 				return fmt.Errorf("%w: %s CRL of %q: signature: %w", ErrCollateral, product, issuer.Subject.CommonName, err)
 			}
@@ -438,7 +448,7 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 			}
 			covered = true
 		}
-		if !covered && i+1 == rootIdx {
+		if !covered && (i > 0 || i+1 == rootIdx) {
 			return fmt.Errorf("%w: no current %s CRL of %q covers %q", ErrCollateral, product, issuer.Subject.CommonName, cert.Subject.CommonName)
 		}
 	}
@@ -456,9 +466,10 @@ var (
 // checkCompleteCRL refuses a CRL that may leave out a certificate its issuer
 // revoked: a delta CRL or one with an issuing distribution point, marked
 // critical or not, and one with any other critical extension, because the
-// appraisal evaluates no CRL extension. checkComplete in
-// pkg/attestation/collateral holds the same rule for the collateral cache,
-// so a change to one belongs in both.
+// appraisal evaluates no CRL extension. A critical extension on an entry
+// refuses the whole CRL, whichever certificate the entry names (RFC 5280
+// section 5.3). checkComplete in pkg/attestation/collateral holds the same
+// rule for the collateral cache, so a change to one belongs in both.
 func checkCompleteCRL(crl *x509.RevocationList) error {
 	for _, ext := range crl.Extensions {
 		switch {
@@ -468,6 +479,13 @@ func checkCompleteCRL(crl *x509.RevocationList) error {
 			return errors.New("a CRL with an issuing distribution point is not a complete list")
 		case ext.Critical:
 			return fmt.Errorf("critical extension %s is not evaluated", ext.Id)
+		}
+	}
+	for _, entry := range crl.RevokedCertificateEntries {
+		for _, ext := range entry.Extensions {
+			if ext.Critical {
+				return fmt.Errorf("critical extension %s of the entry for serial %s is not evaluated", ext.Id, entry.SerialNumber)
+			}
 		}
 	}
 	return nil
@@ -558,6 +576,10 @@ type snpTripleEvidence struct {
 // evaluate accepts nothing. The launch digests of every triple of the
 // product are read before any is matched, so a malformed one refuses the
 // reference values wherever it stands in them.
+//
+// When several triples state the measurement and none accepts ev, the refusal
+// is the one that stands first in snpTripleRefusals, whatever the order of
+// the triples.
 func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripleEvidence, policyFloor *SNPTCB) error {
 	type candidate struct {
 		rv      refvalue.ReferenceValue
@@ -578,7 +600,7 @@ func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripl
 		launches += len(digests)
 		candidates = append(candidates, candidate{rv: rv, one: one, digests: digests})
 	}
-	var firstErr error
+	var refusal error
 	for _, c := range candidates {
 		if !oneOf(ev.measurement, c.digests) {
 			continue
@@ -587,17 +609,35 @@ func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripl
 		if err == nil {
 			return nil
 		}
-		if firstErr == nil {
-			firstErr = err
+		if refusal == nil || snpRefusalRank(err) < snpRefusalRank(refusal) {
+			refusal = err
 		}
 	}
-	if firstErr != nil {
-		return firstErr
+	if refusal != nil {
+		return refusal
 	}
 	if launches == 0 {
 		return fmt.Errorf("%w: reference values %q name no SHA-384 SEV-SNP launch measurement for %s", ErrReference, name, ev.product)
 	}
 	return fmt.Errorf("%w: launch measurement %x", ErrMeasurement, ev.measurement)
+}
+
+// snpTripleRefusals are the reasons checkSNPTriple refuses a triple for, in
+// the order matchSNPTriples prefers them: a TCB below the floor, for that
+// triple accepts everything else of the report; other HOST_DATA; a triple the
+// appraisal cannot evaluate or that signs no usable TCB minimum; and last
+// another instance, so ErrInstance means no triple stating the measurement
+// is refused for anything else.
+var snpTripleRefusals = [...]error{ErrTCBBelowFloor, ErrHostData, ErrReference, ErrInstance}
+
+// snpRefusalRank is the place of err's reason in snpTripleRefusals.
+func snpRefusalRank(err error) int {
+	for i, reason := range snpTripleRefusals {
+		if errors.Is(err, reason) {
+			return i
+		}
+	}
+	return len(snpTripleRefusals)
 }
 
 // checkSNPTriple checks the rest of a triple whose launch measurement ev
