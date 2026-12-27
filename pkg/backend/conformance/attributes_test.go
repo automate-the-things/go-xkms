@@ -59,6 +59,7 @@ var attributeLies = map[string][]string{
 	"attest-self-signed":     {"the attested key signed its own statement"},
 	"attest-bad-signature":   {"the statement's signature"},
 	"attest-stale-nonce":     {"the signed data does not hold the nonce"},
+	"attest-rewrites-nonce":  {"the signed data does not hold the nonce"},
 	"attest-unnamed-key":     {"the signed data does not hold the attested public key"},
 	"attest-no-data":         {"the statement carries no signed data"},
 	"ecies-denied-but-works": {"ECIES is denied but EncryptECIES returned <nil>"},
@@ -89,6 +90,13 @@ var attributeLies = map[string][]string{
 	"hardware-level-low":  {"HardwareBacked is claimed but SecurityLevel is Low"},
 	"software-level-high": {"SecurityLevel 2 is hardware protection but HardwareBacked is denied"},
 	"level-undeclared":    {"SecurityLevel 4 is not a declared level"},
+}
+
+// invert flips every bit of b in place, in the slice of whoever passed it.
+func invert(b []byte) {
+	for i := range b {
+		b[i] = ^b[i]
+	}
 }
 
 // handle uses a private key without releasing it.
@@ -235,6 +243,8 @@ func (b *attributeBackend) AttestKey(ctx context.Context, attrs *types.KeyAttrib
 		attesting = signer
 	case "attest-stale-nonce":
 		nonce = make([]byte, len(nonce))
+	case "attest-rewrites-nonce":
+		invert(nonce)
 	}
 	encodable := attested
 	if k, ok := attested.(*quantum.MLDSAPublicKey); ok {

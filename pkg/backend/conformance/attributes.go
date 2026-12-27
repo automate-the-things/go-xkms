@@ -119,6 +119,8 @@ func (s *suite) attestation(t *testing.T) {
 		}
 		return
 	}
+	// Each call and the check get a copy of their own: a backend that writes
+	// to the slice it is given does not change the nonce the check expects.
 	nonce := make([]byte, attestationNonceSize)
 	if _, err := rand.Read(nonce); err != nil {
 		t.Fatalf("conformance: attestation nonce: %v", err)
@@ -130,7 +132,7 @@ func (s *suite) attestation(t *testing.T) {
 			t.Fatal("conformance: no declared key shape to drive the Attestation denial")
 		}
 		attrs, _ := s.generate(t, sh, "noattest", backend.KEY_TYPE_SIGNING)
-		if _, err := attester.AttestKey(s.ctx(t), attrs, nonce); !IsUnsupported(err) {
+		if _, err := attester.AttestKey(s.ctx(t), attrs, bytes.Clone(nonce)); !IsUnsupported(err) {
 			t.Fatalf("conformance: Attestation is denied but AttestKey returned %v, want the typed unsupported error", err)
 		}
 		return
@@ -148,7 +150,7 @@ func (s *suite) attestation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = attester.AttestKey(s.ctx(t), attrs, nonce)
+		_, err = attester.AttestKey(s.ctx(t), attrs, bytes.Clone(nonce))
 		if err == nil {
 			t.Fatal("conformance: AttestKey attested a key never created")
 		}
@@ -164,11 +166,11 @@ func (s *suite) attestation(t *testing.T) {
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
 			attrs, pub := s.generate(t, sh, "attest", backend.KEY_TYPE_SIGNING)
-			statement, err := attester.AttestKey(s.ctx(t), attrs, nonce)
+			statement, err := attester.AttestKey(s.ctx(t), attrs, bytes.Clone(nonce))
 			if err != nil {
 				t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
 			}
-			if err := check(statement, pub, nonce); err != nil {
+			if err := check(statement, pub, bytes.Clone(nonce)); err != nil {
 				t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
 			}
 		})
