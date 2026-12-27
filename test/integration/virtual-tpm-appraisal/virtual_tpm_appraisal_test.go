@@ -16,13 +16,15 @@
 // Package virtualtpmappraisal_test appraises the recorded evidence of
 // testdata/recorded.json through pkg/attestation/vtpmappraisal at the
 // recording's fixed clock: the evidence affirms, and a VM quote with
-// another host's binding quote, or with no binding quote, is refused (SPEC
-// row virtual-tpm-appraisal). The recording is of software keys standing
+// another host's binding quote, with no binding quote, or with a boot event
+// log that does not replay to it, is refused (SPEC row
+// virtual-tpm-appraisal). The recording is of software keys standing
 // in for a host TPM, a second host's TPM and a vTPM (testdata/README.md).
 // VTPM_RECORD=1 records the evidence again.
 package virtualtpmappraisal_test
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -89,15 +91,18 @@ type recorded struct {
 	// HostEventLog is the host's boot event log: replaying it gives the
 	// registers HostQuote quotes, so the host appraisal's event-log check
 	// passes, as the vm layer requires.
-	HostEventLog            []byte               `json:"host-event-log"`
-	HostReferenceValuesName string               `json:"host-reference-values-name"`
-	HostReferenceValues     []byte               `json:"host-reference-values"`
-	VTPMEK                  []byte               `json:"vtpm-ek"`
-	VTPMAK                  []byte               `json:"vtpm-ak"`
-	Binding                 *vtpmappraisal.Quote `json:"binding"`
-	Other                   *vtpmappraisal.Quote `json:"other-host-binding"`
-	Quote                   *vtpmappraisal.Quote `json:"quote"`
-	Generation              uint64               `json:"generation"`
+	HostEventLog            []byte `json:"host-event-log"`
+	HostReferenceValuesName string `json:"host-reference-values-name"`
+	HostReferenceValues     []byte `json:"host-reference-values"`
+	VTPMEK                  []byte `json:"vtpm-ek"`
+	VTPMAK                  []byte `json:"vtpm-ak"`
+	// EventLog is the VM's boot event log: replaying it gives the
+	// registers Quote quotes.
+	EventLog   []byte               `json:"event-log"`
+	Binding    *vtpmappraisal.Quote `json:"binding"`
+	Other      *vtpmappraisal.Quote `json:"other-host-binding"`
+	Quote      *vtpmappraisal.Quote `json:"quote"`
+	Generation uint64               `json:"generation"`
 }
 
 // generations is a GenerationSource over a map keyed by the whole VM name.
@@ -211,6 +216,7 @@ func load(t *testing.T) (*recorded, *vtpmappraisal.Evidence, *vtpmappraisal.Appr
 		VTPMEKChain:       []*x509.Certificate{intermediate},
 		VTPMAKCertificate: parse(t, rec.VTPMAK),
 		Quote:             rec.Quote,
+		EventLog:          rec.EventLog,
 		Nonce:             rec.Nonce,
 		Params:            rec.Params,
 		ReferenceValues:   rec.ReferenceValuesName,
@@ -280,6 +286,25 @@ func TestVirtualTPMAppraisal_NoBindingQuoteRefused(t *testing.T) {
 	ev.Binding = nil
 	if _, err := app.Appraise(context.Background(), ev); !errors.Is(err, vtpmappraisal.ErrBindingQuoteMissing) {
 		t.Fatalf("err = %v, want ErrBindingQuoteMissing", err)
+	}
+}
+
+// The recorded VM's boot event log with one measured digest changed no longer
+// gives the registers the VM quotes.
+func TestVirtualTPMAppraisal_AlteredVMEventLogRefused(t *testing.T) {
+	_, ev, app := load(t)
+	if len(ev.EventLog) == 0 {
+		t.Fatal("the recording has no VM event log")
+	}
+	measured := appraisaltest.PCRValues(4)[4]
+	at := bytes.Index(ev.EventLog, measured)
+	if at < 0 {
+		t.Fatal("the recorded VM event log does not measure the register 4 digest")
+	}
+	ev.EventLog = bytes.Clone(ev.EventLog)
+	ev.EventLog[at] ^= 0xff
+	if _, err := app.Appraise(context.Background(), ev); !errors.Is(err, vtpmappraisal.ErrVMQuoteRefused) {
+		t.Fatalf("err = %v, want ErrVMQuoteRefused", err)
 	}
 }
 
@@ -399,7 +424,12 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 		Subject:  pkix.Name{CommonName: "reference value signer"},
 		KeyUsage: x509.KeyUsageDigitalSignature,
 	}, rvCA, &signerKey.PublicKey, nil)
-	vmPCRs := appraisaltest.PCRValues(0, 4, 7)
+	// The VM's boot event log, and the registers replaying it gives.
+	eventLog, vmPCRs := appraisaltest.BootEventLog([]appraisaltest.LogEvent{
+		{PCR: 0, Digest: appraisaltest.PCRValues(0)[0]},
+		{PCR: 4, Digest: appraisaltest.PCRValues(4)[4]},
+		{PCR: 7, Digest: appraisaltest.PCRValues(7)[7]},
+	})
 	corim, err := appraisaltest.SignCoRIM(vmPCRs, signerKey, []*x509.Certificate{signer})
 	if err != nil {
 		t.Fatalf("sign CoRIM: %v", err)
@@ -475,6 +505,7 @@ func TestVirtualTPMAppraisal_Record(t *testing.T) {
 		HostReferenceValues:     hostCoRIM,
 		VTPMEK:                  vtpmEK.Raw,
 		VTPMAK:                  vtpmAK.Certificate.Raw,
+		EventLog:                eventLog,
 		Binding:                 r.quote(hostAK, qualifying, appraisaltest.PCRValues(0, 7)),
 		Other:                   r.quote(otherAK, qualifying, appraisaltest.PCRValues(0, 7)),
 		Quote:                   r.quote(vtpmAK, nonce, vmPCRs),
