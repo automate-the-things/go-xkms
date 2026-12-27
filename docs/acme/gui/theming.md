@@ -1,6 +1,6 @@
 # Theming
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed notes on dark/light mode in the ACME SPAs.
 
 ## Theme store

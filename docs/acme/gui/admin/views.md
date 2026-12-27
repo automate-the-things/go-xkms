@@ -1,6 +1,6 @@
 # Admin Views
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed reference for the views in `pkg/acme/web/packages/admin/src/views/`.
 
 Views reach the API through `src/lib/api/admin-api.ts`, mostly via the stores
@@ -16,7 +16,8 @@ expiring within 30 days
 ## Seal Manager
 
 `SealManager.svelte` shows the barrier's seal state through the shared barrier
-API and polls it every 10 s.
+API and polls it every 10 s. No host serves `/admin/barrier/*`, so it has no
+state to show and its actions fail.
 
 ## Certificates
 
@@ -37,11 +38,13 @@ intermediate CAs (`POST /api/v1/tenants/{id}/intermediate-cas`).
 ## Orders and Order Detail
 
 `Orders.svelte` and `OrderDetail.svelte` read the `orders` store
-(`GET /admin/orders`, `GET /admin/orders/{id}`).
+(`GET /admin/orders`, `GET /admin/orders/{id}?account_id=...`). The list filters on status and
+account ID. The detail call names the order's account, because the server finds
+an order only under it.
 
 ## Tenants
 
-`Tenants.svelte` lists tenants (`GET /api/v1/tenants`), filtered on the
+`Tenants.svelte` lists tenants (`GET /api/v1/tenants/`), filtered on the
 go-qrdb status (`active`, `suspended`, `disabled`) when one is selected, and
 creates them (`POST /api/v1/tenants/`). The Create Tenant form has four
 fields, all required:
@@ -68,12 +71,15 @@ names the field.
 
 ## Audit Log
 
-`AuditLog.svelte` is a paginated audit list (`GET /admin/audit`).
+`AuditLog.svelte` is a paginated audit list (`GET /admin/audit`). It
+filters on actor, action, resource and a time range. The desktop router does
+not serve this route.
 
 ## Connection Settings
 
 `ConnectionSettings.svelte` is read-only. It shows the API base URL from
-`getApiBaseUrl()` and the connection status. The sidebar always shows it.
+`getApiBaseUrl()`. The "Connected" indicator is fixed text, and the Test
+Connection button does nothing. The sidebar always shows this view.
 
 ## Settings
 
