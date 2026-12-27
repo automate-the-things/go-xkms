@@ -5,6 +5,8 @@
 
 The contract of SPEC row `attested-workload-identity`: the one identity a workload has, whichever way it was deployed. The SPIFFE grammar, the `x509-svid` profile and ACME issuance are specified in [workload-identity/engineering.md](../workload-identity/engineering.md) and are not repeated here; this page adds the name form for services, the evidence condition, lifetime and rotation, delivery into a unit, and the Kubernetes paths. Identifiers marked **new** are defined by this row.
 
+What is built today: the name form, the condition of section 3 and the lifetime rule, as the library `pkg/workloadidentity` (`ServiceID`, `ParseService`, `Gate`). Its caller supplies the attestation results (`Results`), the release signatures (`Releases`) and whether the tenant requires the condition (`Request.Required`). Nothing outside the package calls it yet: no order or `SignCSR` request carries the two fields, no tenant setting exists, and go-xkms has no code for the delivery of section 5. The token signer of section 7 is the library `pkg/kubernetes/tokensigner`; no command serves it yet.
+
 ## 1. Name
 
 `spiffe://<tenant>/svc/<name>.<namespace>`
@@ -25,7 +27,7 @@ The `x509-svid` profile (`NewX509SVIDProfile`, `pkg/ca/profile_ipsec_svid.go`).
 | Field | Value |
 |---|---|
 | Subject | No common name; `OU[0]` is the tenant |
-| Subject alternative name | Exactly one URI, the SPIFFE ID; no DNS, IP or email name |
+| Subject alternative name | Exactly one URI, the SPIFFE ID; no DNS, IP or email name. The profile refuses IP and email names; it allows DNS names, which this contract does not use |
 | Basic constraints | Present, not a CA |
 | Key usage | Critical; digital signature (and key encipherment for an RSA key); never certificate or CRL signing |
 | Extended key usage | Server authentication and client authentication |
@@ -61,6 +63,8 @@ A tenant setting (**new**) requires the condition. With it set, a request withou
 
 A refusal says which condition failed and nothing of another tenant or node. A result that is unknown, another tenant's, another node's or no longer the node's current one gets one answer, the same in type and in text. Age is judged last. Where it is all that is wrong, with the caller's own result, its log value and the signed set otherwise good, the refusal is also `ErrSVIDEvidenceTooOld` (**new**): the node runs a new attestation round and asks again with the new result. When the result or the set cannot be read, or no store of them is configured, the request is refused with `ErrAppraisalUnavailable` and nothing is issued.
 
+The library has two more refusals: `ErrSVIDLifetimeInvalid` for a negative lifetime or one over 24 hours, and `ErrAppraisalUnavailable` when the result or the release signature cannot be read. A request that carries both fields is judged whether or not the tenant requires the condition.
+
 The errors of `workload-identity` (identifier, kind, tenant binding, tenant CA) are unchanged.
 
 ## 4. Lifetime, renewal and rotation
@@ -91,6 +95,8 @@ The directory and file names are an interface, not a cryptographic parameter, an
 | Pod, Kubernetes minor with the stable pod-certificate API | The kubelet | The kubelet, as a pod-certificate request under the tenant's signer name; go-xkms answers it (`kubernetes-pod-certificates`) and applies section 3 with the node's result and the Pod's log value, both supplied by the node agent | The kubelet, through a projected volume mounted at the directory above with the three file names above |
 | Pod, older supported minor | The node agent | The node agent, as for a native unit | The node agent, through the runtime's mount for that sandbox |
 
+A native unit whose contract has it make its own key gets no key file: it hands the node agent a certificate request, the agent sends that request in `SignCSR` under section 3, and the certificate and the trust bundle go back to the unit, whose key never leaves it. Which units do so is the composing layer's to say; go-quicbaas has it for a plugin instance (go-quicbaas `docs/plugin-host/engineering.md` §3).
+
 The signer name for pod certificates is a domain-prefixed name of the tenant; names under `kubernetes.io/` are reserved by Kubernetes and never used.
 
 ## 6. Trust bundle
@@ -106,3 +112,10 @@ A Pod also gets the Kubernetes projected service-account token for its cluster's
 - It does not serve the SPIFFE Workload API socket.
 - It does not issue an identity to a unit on a node with no affirming result when the tenant requires the condition, by any path.
 - It does not give a Pod an IP or DNS name in its certificate; serving certificates for Kubernetes components are `kubernetes-pki`.
+
+## attested-workload-identity
+
+The detail behind the `attested-workload-identity` row of [SPEC.md](../SPEC.md).
+
+- Algorithms are negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)); default: an `ECDSA` key on `P-256`.
+- The certificate's public key digest is listed in the service's manifest head, and the `tp-attestationEvidence` extension cites the head digest beside the result identifier.
