@@ -1,6 +1,6 @@
 # Backend Credentials — API
 
-> **Status: NORMATIVE** · Feature: `backend-credentials` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `backend-credentials` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped". Every transport goes through the
@@ -8,30 +8,33 @@ Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 
 ## Capability matrix
 
-| Capability | REST | gRPC | Unix / QUIC | MCP | Embedded | TS SDK |
-|---|---|---|---|---|---|---|
-| Submit | `POST /api/v1/credentials/submit` | **not supported** | same as REST | **not supported** | `SubmitCredential` | `CredentialsClient.submit` |
-| Strategy | `GET /api/v1/credentials/strategy` | `GetCredentialStrategy` | same as REST | `xkms_v1_KeystoreService_GetCredentialStrategy` | `GetCredentialStrategy` | `CredentialsClient.strategy` |
-| List names | `GET /api/v1/credentials` | — | — | — | — | — |
+| Capability | REST | gRPC | Unix client | QUIC | MCP | Embedded | TS SDK |
+|---|---|---|---|---|---|---|---|
+| Submit | `POST /api/v1/credentials/submit` | **not supported** | **not supported** | same as REST | **not supported** | `SubmitCredential` | `CredentialsClient.submit` |
+| Strategy | `GET /api/v1/credentials/strategy` | `GetCredentialStrategy` | **not supported** | same as REST | `xkms_v1_KeystoreService_GetCredentialStrategy` | `GetCredentialStrategy` | `CredentialsClient.strategy` |
+| List names | `GET /api/v1/credentials` | — | — | — | — | — | — |
 
 Sources:
 
 - **REST routes:** `pkg/api/rest/routes.go:581-583`. They are mounted when
-  an `XKMSService` is composed (`pkg/api/rest/server.go:479`).
+  an `XKMSService` is composed (`pkg/api/rest/server.go:478`).
 - **Go SDK interface:** `transport.CredentialManagementService`, which has
   submit and strategy only (`pkg/api/transport/client.go:662-668`).
 - **REST client:** `pkg/api/transport/rest/transport.go:2967`, `:2986`.
-- **Unix client:** `pkg/api/transport/unix/transport.go:2897`, `:2906`.
+- **Unix client:** both methods return `ErrNotSupported`
+  (`pkg/api/transport/unix/transport.go:2897`, `:2906`). The socket serves the
+  gRPC `KeystoreService`, so a gRPC client on the socket can call
+  `GetCredentialStrategy`.
 - **QUIC client:** `pkg/api/transport/quic/transport.go:2950`, `:2969`.
-  The Unix and QUIC clients send the same REST paths.
+  The QUIC client sends the same REST paths.
 - **gRPC:** `KeystoreService` has the `GetCredentialStrategy` RPC
   (`pkg/api/grpc/service_credentials.go:33`) and no submit RPC. The client's
   `SubmitCredential` returns `ErrNotSupported`
   (`pkg/api/transport/grpc/transport.go:2183`, `:2192`).
 - **MCP:** xkmsd serves one tool per `KeystoreService` RPC
-  (`pkg/apimodule/module_mcp.go:39-53`), so Strategy has a tool and Submit
+  (`pkg/apimodule/module_mcp.go:39-50`), so Strategy has a tool and Submit
   has none. The client's `SubmitCredential` returns `ErrNotSupported`
-  (`pkg/api/transport/mcp/transport.go:1321`, `:1329`). The JSON-RPC methods
+  (`pkg/api/transport/mcp/transport.go:1320`). The JSON-RPC methods
   `credentials.submit` and `credentials.strategy` exist in `pkg/api/mcp`
   (`server.go:441-442`), but xkmsd does not register them as tools.
 - **Embedded client:** `pkg/api/transport/embedded/transport.go:1432`,
@@ -95,7 +98,7 @@ plus `backend_pin_strategy` (`tpm2`, `sealed` or `manual`) when a PKCS#11
 backend is enabled.
 
 `GET /api/v1/credentials`: `{"names": ["pkcs11-user-pin"]}`. An empty store
-returns `[]`, never `null` (`pkg/api/rest/handlers_credentials.go:184-190`).
+returns `[]`, never `null` (`pkg/api/rest/handlers_credentials.go:184-188`).
 
 Sources: `pkg/api/transport/types_init.go:18-36` and
 `pkg/api/rest/handlers_credentials.go:49-74`. `value` is standard base64 and
@@ -107,6 +110,8 @@ the service decodes it (`pkg/xkms/servicer_credentials.go:45-48`).
 |---|---|---|---|
 | Body not JSON, or `name`/`value` empty | 400 | invalid params | `handlers_credentials.go:118-131`; MCP `pkg/api/mcp/handlers_credentials.go:40-41` |
 | `value` not base64 | 400 | invalid params | `xkms.ErrInvalidEncoding`: `handlers_credentials.go:90`, MCP `:55` |
+| `name` starts with `xkms-internal.`, which is reserved for the server | 400 | internal error | `credentials.ErrReservedCredentialName`: `handlers_credentials.go:89`; no entry in the MCP table |
+| `name` is the backend PIN credential and the PIN is held in TPM custody | 500 | internal error | `ErrBackendPINCredentialInTPMCustody` (`pkg/server/backend_pin.go:58`) |
 | `manual` name already submitted | 409 | duplicate | `ErrCredentialAlreadySubmitted`: `handlers_credentials.go:87`, MCP `:42` |
 | Caller lacks the route's permission pair (checked first) | 403 | permission denied | the route gate (`routes.go:581-583`); MCP `pkg/api/mcp/server.go:441-442` |
 | Not found, or a tenant-scoped caller that passes the gate on Submit, Strategy or List | 404 | not found | `handlers_credentials.go:86`, `:94`; MCP `:43`, `:48` |
@@ -117,4 +122,4 @@ In the REST rows, `handlers_credentials.go` means
 `pkg/api/rest/handlers_credentials.go`. gRPC `GetCredentialStrategy` answers
 `NotFound` to a tenant-scoped caller, `Unavailable` when no credential service
 is wired and `Internal` for anything else
-(`pkg/api/grpc/service_credentials.go:42-51`).
+(`pkg/api/grpc/service_credentials.go:42-50`).

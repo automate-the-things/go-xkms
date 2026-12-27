@@ -2,16 +2,16 @@
 
 This directory contains the HTTP handlers for the ACME (Automatic Certificate Management Environment) server implementation per RFC 8555.
 
-## Status
-
-**Extraction: Complete (15/15 files)**
-**Compilation: 85% (needs minor fixes)**
-**Testing: Not Started**
-
 ## Files
 
 ### Core Service
 - `service.go` - Core service infrastructure and helper functions
+- `errors.go` - Error types of the handlers
+- `audit.go` - Audit logger of the service
+- `resilience.go` - Health handler and circuit breaker and degradation state
+- `middleware.go` - Tenant context for requests
+- `tenant_auth.go` - Tenant of a request from its verified account key
+- `tenant_status.go` - Refusal of tenants that are not active
 
 ### RFC 8555 Compliant Handlers
 - `directory.go` - ACME directory endpoint
@@ -27,36 +27,46 @@ This directory contains the HTTP handlers for the ACME (Automatic Certificate Ma
 - `certificate.go` - Certificate download
 - `revoke_cert.go` - Certificate revocation
 - `key_change.go` - Account key rollover
+- `external_account_binding.go` - External account binding (RFC 8555 Section 7.3.4)
+- `binding_lookup.go` - Reads and writes external account bindings by key identifier
+- `identifier_policy.go` - Identifier syntax and issuance policy checks
 
 ### Non-RFC Handlers
 - `ca_bundle.go` - CA bundle download (optional)
+- `renewal_info.go` - Renewal information (RFC 9773)
+- `replaces.go` - The `replaces` member of an order (RFC 9773)
+- `ocsp.go` - OCSP requests (RFC 6960)
+- `order_device_configuration.go` - Configuration a tenant defined for an enrolled device
 
-## Documentation
+### Device and Profile Orders
+- `device_attest.go` - Verifier for `device-attest-01`
+- `endorse_eab.go` - External account binding checks for `endorse-01`
+- `endorse_activation.go` - Endorsement key activation for `endorse-01`
+- `order_attestation.go` - What an order may become, by the challenge that validated it
+- `order_publisher.go` - Publisher orders
+- `order_svid.go` - X.509 SVID orders
 
-- `EXTRACTION_SUMMARY.md` - Detailed extraction summary
-- `COMPILATION_FIXES_NEEDED.md` - Specific fixes needed for compilation
-- `README.md` - This file
-
-## Next Steps
-
-1. Fix remaining compilation errors (see COMPILATION_FIXES_NEEDED.md)
-2. Create comprehensive unit tests
-3. Integrate with ACME server router
-4. End-to-end testing
+### Hooks
+- `hooks.go` - Hook types and registries: finalize, commit, pre-issuance and pre-sign
+- `hooks_example.go` - Example finalize hooks
+- `hooks_urisan.go` - Pre-sign hook that adds a cluster node's SPIFFE ID
+- `compliance_attestation.go` - Pre-issuance hooks for PCR, event log, quote and device profile checks
 
 ## Dependencies
 
 - `github.com/go-jose/go-jose/v4` - JOSE/JWS implementation
 - `github.com/gorilla/mux` - HTTP router for URL parameters
-- `github.com/peterhellberg/link` - Link header parsing
-- `github.com/jeremyhahn/go-xkms` - Key encoding/decoding
-- `github.com/jeremyhahn/go-trusted-ca/pkg/acme/common` - ACME common utilities
-- `github.com/jeremyhahn/go-trusted-ca/pkg/acme/entities` - ACME domain models
-- `github.com/jeremyhahn/go-trusted-ca/pkg/acme/storage` - DAO interfaces
-- `github.com/jeremyhahn/go-trusted-ca/pkg/ca` - Certificate Authority interface
+- `github.com/jeremyhahn/go-qrdb/sdk/go` - Generic DAO interface
+- `github.com/jeremyhahn/go-xkms/sdk/go` - Go SDK of go-xkms
+- `github.com/jeremyhahn/go-xkms/pkg/acme/common` - ACME common utilities
+- `github.com/jeremyhahn/go-xkms/pkg/acme/entities` - ACME domain models
+- `github.com/jeremyhahn/go-xkms/pkg/acme/storage` - DAO interfaces
+- `github.com/jeremyhahn/go-xkms/pkg/ca` - Certificate Authority interface
 
 ## Testing
 
-No tests currently exist. Test coverage target: 90%+
+The unit tests are next to the handlers:
 
-See testing requirements in `/pkg/acme/server/EXTRACTION_ROADMAP.md`
+```bash
+go test ./pkg/acme/server/handlers/...
+```
