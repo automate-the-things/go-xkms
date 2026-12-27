@@ -65,20 +65,14 @@ ECB) no IV; supplying any of those to the CBC/ECB path is a typed error
 
 ## AEAD safety tracking: a bytes-budget seam, and a separate nonce guard
 
-`types.AEADSafetyTracker` (`pkg/types/types.go:2802-2822`) is now a
+`types.AEADSafetyTracker` (`pkg/types/types.go:2802-2822`) is a
 five-method interface covering only the NIST SP 800-38D bytes-encrypted
 budget — `IncrementBytes`, `GetBytesEncrypted`, `GetAEADOptions`/
 `SetAEADOptions`, `ResetTracking` — that every AEAD encryption call in this
-backend still checks first (`backend.go:585-590`). Nonce-reuse used to be
-part of this interface too (`CheckNonce`/`RecordNonce`); go-xkms#1201 removed
-it, because that design checked and recorded in two separate, non-atomic
-steps (a TOCTOU race two concurrent callers could both win), was scoped per
-backend *instance*, so a second instance over the same storage — the shape a
-restart takes — never saw a key the first instance generated, and covered
-only callers reaching a key through `XKMSService`: a caller holding a
-`symmetric.Backend`/`quantum.QuantumBackend` directly got no nonce-reuse
-protection at all. See "One process-wide claim, made inside `Encrypt`
-itself" below for what replaced it. The same bytes-budget sequence is reused
+backend checks first (`backend.go:585-590`). Nonce reuse is
+not part of this interface: a check and a record in two steps are not atomic,
+and per-instance state is lost at a restart. See "One process-wide claim, made
+inside `Encrypt` itself" below. The same bytes-budget sequence is reused
 verbatim by [`../post-quantum/architecture.md`](../post-quantum/architecture.md)'s
 `MLKEMPrivateKey.Encrypt` for the AES-256-GCM layer over an ML-KEM shared
 secret (`pkg/keyprovider/quantum/signer.go`) — one tracker interface, two
@@ -90,7 +84,7 @@ repository: `backend.NewMemoryAEADTracker`
 stating "Production systems should use persistent storage (file-based or
 database)." None exists for the bytes budget; see
 [`engineering.md`](engineering.md) §"What is absent" for what this means
-operationally. This gap no longer applies to nonce-reuse protection, which
+operationally. This gap does not apply to nonce-reuse protection, which
 the guard below makes durable and process-independent regardless of this
 tracker's state.
 
@@ -137,15 +131,11 @@ and the quantum KEM hybrid encrypter (`pkg/keyprovider/quantum/signer.go`,
   full guard or not — is still refused (`aead.ErrNonceReuse`).
 - **CBC/ECB:** not claimed. They take an IV, not an AEAD nonce.
 
-`XKMSService.Encrypt` and `wrapAESGCM` no longer claim anything themselves
+`XKMSService.Encrypt` and `wrapAESGCM` claim nothing themselves
 (`pkg/xkms/servicer_crypto.go:653`, `pkg/xkms/servicer_wrapkey.go:532`): they
-call `encrypter.Encrypt` exactly as before, and the backend's own claim is
-now the only one made for that request. Claiming at both layers, as the
-first half of go-xkms#1201 left it, would claim the same pair twice for a
-request that arrives through the service — refusing the very first call as a
-false reuse — so the old `pkg/xkms/aead_nonce_guard.go` (`claimAEADNonce`,
-`claimGeneratedAEADNonce`, `aeadKeyIdentity`) was deleted rather than kept
-alongside the new backend-layer claim.
+call `encrypter.Encrypt`, and the backend's own claim is the only one made for
+that request. A claim at both layers would claim the same pair twice and refuse
+the first call as a false reuse.
 
 Both claim functions resolve the key identity through `aeadNonceIdentity`
 (`aead_nonce.go:133`): the key's own material, passed in by the caller
@@ -294,9 +284,7 @@ auto-selecting one; see [`engineering.md`](engineering.md).
   Rejected: the interface already exists in `pkg/types` for the whole
   project; `pkg/keyprovider/symmetric` and `pkg/keyprovider/quantum` share it
   rather than each keeping its own bookkeeping.
-- **Keeping the service-layer claim (`pkg/xkms/aead_nonce_guard.go`)
-  alongside the new backend-layer claim, so both `XKMSService` and a direct
-  `Backend` caller were covered.** Rejected: `XKMSService.Encrypt` and
+- **A service-layer claim beside the backend-layer claim.** Rejected: `XKMSService.Encrypt` and
   `wrapAESGCM` both reach the guarded pair through `encrypter.Encrypt`, so a
   second claim at the service layer would claim the same pair twice for
   every request that arrives through the service, refusing the first,
