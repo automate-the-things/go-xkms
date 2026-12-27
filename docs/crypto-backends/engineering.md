@@ -154,16 +154,16 @@ signs through either.
 
 These paths hand the message on, so they sign with a phone key: `crypto/x509`
 certificates and requests, `xkms.Sign`, the Sign servicer, the `xkms.Signer`
-handles, `SystemKeySigner`, `ca.CA`, and SSH keys through
-`keys.Key.BackendSigner`. An RS256 phone key signs SSH as `rsa-sha2-256` only.
+handles, `SystemKeySigner`, `ca.CA`, PIV slot signing of a payload the caller
+did not hash, and SSH keys through `keys.Key.BackendSigner`. An RS256 phone key signs SSH as `rsa-sha2-256` only.
 
 These hold a digest, or hash before they sign, and are refused:
 
 | Caller | What it holds |
 |---|---|
-| Sign servicer with `data_is_digest` or hash `NONE` (PKCS#11 clients) | digest |
+| Sign servicer with `data_is_digest` or hash `NONE` (PKCS#11 clients), PIV slot signing with `hashed` | digest |
 | `pkg/xkms/release_signing.go`, `pkg/acme/kms/backendkms`, `pkg/signing`, `pkg/factor/piv`, the FIDO2 key backend adapter, opaque keys | digest |
-| `pkg/encoding/jwt`, `pkg/ca/tlog`, `pkg/ca/checkpoint`, `pkg/ca/threshold` (whole key), `pkg/ca` attestation and extensions, `pkg/image` DSSE, `pkg/attestation/refvalue`, `pkg/xkms/piv_ops.go`, `pkg/acme` device attestation | message, hashed locally |
+| `pkg/encoding/jwt`, `pkg/ca/tlog`, `pkg/ca/checkpoint`, `pkg/ca/threshold` (whole key), `pkg/ca` attestation and extensions, `pkg/image` DSSE, `pkg/attestation/refvalue`, `pkg/acme` device attestation | message, hashed locally |
 
 A caller of the second row needs a pre-hashed mode in the phone protocol, which
 is xkey-android work. One of the third can call `crypto.SignMessage` instead.

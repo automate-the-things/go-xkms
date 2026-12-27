@@ -147,6 +147,16 @@ func TestPhoneSigner_SignsWholeMessage(t *testing.T) {
 			if !tc.verify(sig) {
 				t.Fatal("signature does not verify")
 			}
+			if tc.algorithm != "EdDSA" {
+				return
+			}
+			// Sign of an Ed25519 key takes the message as well.
+			if sig, err = signer.Sign(rand.Reader, msg, tc.opts); err != nil {
+				t.Fatalf("Sign: %v", err)
+			}
+			if len(*sent) != 2 || !bytes.Equal((*sent)[1], msg) || !tc.verify(sig) {
+				t.Fatal("Sign did not sign the message")
+			}
 		})
 	}
 }
@@ -305,6 +315,8 @@ func TestPhoneSigner_RefusesOtherOptions(t *testing.T) {
 		{"RS256 key, no options", "RS256", nil},
 		{"RS256 key, PSS", "RS256", pss},
 		{"PS256 key, PKCS#1 v1.5", "PS256", crypto.SHA256},
+		{"ES256 key, no hash", "ES256", crypto.Hash(0)},
+		{"Ed25519 key, SHA-512", "EdDSA", crypto.SHA512},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			signer, sent := newHashingPhone(t, key, tc.algorithm)
