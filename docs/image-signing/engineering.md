@@ -209,9 +209,22 @@ through `types.SimpleVerifier`. The SDK name is `xkms.VerifySignature`
 - **Every push writes both forms.** The referrer is written first, then the
   `.att` tag. The tag manifest is read and appended to before the referrer is
   written, so a tag that does not decode fails the push with no manifest
-  written, and earlier attestations survive (`pkg/image/oci.go:213`). The read-modify-write
-  is not atomic: two signers pushing the same image at once can lose one
-  tag entry, though both referrers remain.
+  written, and earlier attestations survive (`pkg/image/oci.go:213`).
+- **A repeated tag write starts from a new read.** A write of the `.att` tag
+  that ends in a 5xx or a transport error may have reached the registry, and
+  another signer may have added a layer since. The client never sends that
+  manifest again: it reads the tag, is done when the tag holds its layer, and
+  otherwise adds the layer to what the tag holds now and writes that, up to
+  `MaxRetries` times (`pushTag`, `pkg/image/registry.go`). The referrer is
+  written once, not once per repeat.
+- **Two signers whose pushes cross can still lose a tag entry.** The
+  read-modify-write of the tag is not atomic: when another signer writes the
+  tag between this client's read and its write, that write replaces the other
+  signer's, and neither sees an error. The distribution API has no conditional
+  write that every registry supports. Both referrers remain, so a registry
+  with the referrers API still serves both attestations; one without it
+  serves only what the tag holds. Push the attestations of one image one
+  after the other where that matters.
 - **Verification fails closed.** Every attestation is checked in full; the
   first that passes is returned. When none passes, `ErrNoValidAttestation`
   joins every failure (`pkg/image/verifier.go:160`). A layer whose timestamp
@@ -298,7 +311,7 @@ field (`pkg/image/registry.go:38`):
 | Field | Default |
 |---|---|
 | `Timeout` | 30 s per request |
-| `MaxRetries` | 3 retries |
+| `MaxRetries` | 3 retries; also how often a failed write of the `.att` tag is repeated |
 | `RetryDelay` | 1 s |
 | `UserAgent` | `go-xkms-image` |
 | `RootCAs` | The system pool |

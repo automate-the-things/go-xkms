@@ -595,6 +595,192 @@ func TestPushAttestation_BadTagPublishesNothing(t *testing.T) {
 	assert.Empty(t, registry.referring, "no referrer is published")
 }
 
+// tagWriteRegistry is a registry holding one image whose writes of the
+// image's ".att" tag a test answers itself. Every other request is served by
+// store.
+type tagWriteRegistry struct {
+	store     *testRegistry
+	client    RegistryClient
+	reference *Reference
+	subject   *Descriptor
+	tag       string
+
+	// tagWrites and referrerWrites count the requests that put the tag and
+	// a manifest under its digest.
+	tagWrites, referrerWrites atomic.Int32
+}
+
+// newTagWriteRegistry returns a tagWriteRegistry that gives write the number
+// of each write of the tag, from 1.
+func newTagWriteRegistry(t *testing.T, config registryConfig, write func(r *tagWriteRegistry, w http.ResponseWriter, req *http.Request, n int32)) *tagWriteRegistry {
+	t.Helper()
+	r := &tagWriteRegistry{store: newTestRegistry(t, config)}
+	_, digest := r.store.seedImage(t, "team/app", "v1")
+	tag, err := (&Reference{Registry: "registry.example", Repository: "team/app", Digest: digest}).AttestationTag()
+	require.NoError(t, err)
+	r.tag = tag
+
+	registry := newAttemptRegistry(t, 0, func(w http.ResponseWriter, req *http.Request, _ int32) {
+		reference, isManifest := strings.CutPrefix(req.URL.Path, "/v2/team/app/manifests/")
+		if req.Method == http.MethodPut && isManifest {
+			if reference == tag {
+				write(r, w, req, r.tagWrites.Add(1))
+				return
+			}
+			r.referrerWrites.Add(1)
+		}
+		if config.token != "" {
+			// Only the write of the tag is challenged.
+			req.Header.Set("Authorization", "Bearer "+config.token)
+		}
+		r.store.ServeHTTP(w, req)
+	})
+	r.client = registry.client
+	r.reference, r.subject = pinned(t, r.client, registry.reference.Registry+"/team/app:v1")
+	return r
+}
+
+// push pushes the attestation with envelope.
+func (r *tagWriteRegistry) push(ctx context.Context, envelope string) (*PushResult, error) {
+	return r.client.PushAttestation(ctx, r.reference, r.subject, testAttestation(envelope))
+}
+
+// signElsewhere adds another signer's attestation with envelope to the tag.
+// It is called from the registry's handler, so it does not stop the test.
+func (r *tagWriteRegistry) signElsewhere(t *testing.T, envelope string) {
+	t.Helper()
+	var existing Manifest
+	if stored, ok := r.store.manifest("team/app", r.tag); ok {
+		assert.NoError(t, json.Unmarshal(stored.body, &existing))
+	}
+	layer, err := testAttestation(envelope).layer()
+	assert.NoError(t, err)
+	manifest, _, err := appendAttestationLayer(&existing, layer)
+	assert.NoError(t, err)
+	body, err := json.Marshal(manifest)
+	assert.NoError(t, err)
+	_, _, err = r.store.putManifest("team/app", r.tag, MediaTypeOCIManifest, body)
+	assert.NoError(t, err)
+}
+
+// requireTagHolds checks that the tag holds the layers of envelopes, in that
+// order and no others.
+func (r *tagWriteRegistry) requireTagHolds(t *testing.T, envelopes ...string) {
+	t.Helper()
+	var manifest Manifest
+	require.NoError(t, json.Unmarshal(r.store.mustManifest("team/app", r.tag).body, &manifest))
+	want := make([]string, len(envelopes))
+	for i, envelope := range envelopes {
+		want[i] = sha256Digest([]byte(envelope))
+	}
+	got := make([]string, len(manifest.Layers))
+	for i, layer := range manifest.Layers {
+		got[i] = layer.Digest
+	}
+	require.Equal(t, want, got)
+}
+
+// TestPushAttestation_RepeatedTagWriteKeepsOtherLayers checks that a write of
+// the ".att" tag that failed is repeated on top of what the tag holds by then,
+// so the layer another signer added in between is kept.
+func TestPushAttestation_RepeatedTagWriteKeepsOtherLayers(t *testing.T) {
+	const earlier, own, other = `{"n":0}`, `{"n":1}`, `{"n":2}`
+	config := registryConfig{referrers: true}
+
+	t.Run("stored, answer broken off", func(t *testing.T) {
+		registry := newTagWriteRegistry(t, config, func(r *tagWriteRegistry, w http.ResponseWriter, req *http.Request, n int32) {
+			if n > 1 {
+				r.store.ServeHTTP(w, req)
+				return
+			}
+			answer := httptest.NewRecorder()
+			r.store.ServeHTTP(answer, req)
+			assert.Equal(t, http.StatusCreated, answer.Code)
+			r.signElsewhere(t, other)
+			breakBody(w)
+		})
+		registry.signElsewhere(t, earlier)
+
+		result, err := registry.push(t.Context(), own)
+		require.NoError(t, err)
+		assert.Equal(t, registry.tag, result.AttestationTag)
+		registry.requireTagHolds(t, earlier, own, other)
+		assert.Equal(t, int32(1), registry.tagWrites.Load(), "the tag holds the layer: nothing is written again")
+		assert.Equal(t, int32(1), registry.referrerWrites.Load())
+	})
+	t.Run("not stored, 503", func(t *testing.T) {
+		registry := newTagWriteRegistry(t, config, func(r *tagWriteRegistry, w http.ResponseWriter, req *http.Request, n int32) {
+			if n > 1 {
+				r.store.ServeHTTP(w, req)
+				return
+			}
+			r.signElsewhere(t, other)
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		})
+		registry.signElsewhere(t, earlier)
+
+		_, err := registry.push(t.Context(), own)
+		require.NoError(t, err)
+		registry.requireTagHolds(t, earlier, other, own)
+		assert.Equal(t, int32(2), registry.tagWrites.Load())
+		assert.Equal(t, int32(1), registry.referrerWrites.Load())
+	})
+}
+
+// TestPushAttestation_TagWriteFails checks how often a write of the ".att" tag
+// that never succeeds is sent, and that the referrer is written once.
+func TestPushAttestation_TagWriteFails(t *testing.T) {
+	t.Run("every answer 503", func(t *testing.T) {
+		registry := newTagWriteRegistry(t, registryConfig{referrers: true}, func(_ *tagWriteRegistry, w http.ResponseWriter, _ *http.Request, _ int32) {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		})
+		result, err := registry.push(t.Context(), "{}")
+		require.ErrorIs(t, err, ErrRegistryUnavailable)
+		assert.Nil(t, result)
+		assert.Equal(t, int32(3), registry.tagWrites.Load(), "the client's number of attempts")
+		assert.Equal(t, int32(1), registry.referrerWrites.Load())
+	})
+	t.Run("refused", func(t *testing.T) {
+		registry := newTagWriteRegistry(t, registryConfig{referrers: true}, func(_ *tagWriteRegistry, w http.ResponseWriter, _ *http.Request, _ int32) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+		})
+		result, err := registry.push(t.Context(), "{}")
+		require.ErrorIs(t, err, ErrRegistryRequest)
+		assert.Nil(t, result)
+		assert.Equal(t, int32(1), registry.tagWrites.Load(), "a refusal is not repeated")
+	})
+	t.Run("caller's context canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		registry := newTagWriteRegistry(t, registryConfig{referrers: true}, func(_ *tagWriteRegistry, _ http.ResponseWriter, req *http.Request, _ int32) {
+			// The server sees the client go only once the body is read.
+			_, err := io.Copy(io.Discard, req.Body)
+			assert.NoError(t, err)
+			cancel()
+			<-req.Context().Done()
+		})
+		result, err := registry.push(ctx, "{}")
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Nil(t, result)
+		assert.Equal(t, int32(1), registry.tagWrites.Load())
+	})
+}
+
+// TestPushAttestation_TagWriteChallenged checks that a 401 on the write of the
+// ".att" tag, which wrote nothing, is answered with a token and one more write.
+func TestPushAttestation_TagWriteChallenged(t *testing.T) {
+	registry := newTagWriteRegistry(t, registryConfig{referrers: true, token: "issued", challenge: true}, func(r *tagWriteRegistry, w http.ResponseWriter, req *http.Request, _ int32) {
+		r.store.ServeHTTP(w, req)
+	})
+
+	_, err := registry.push(t.Context(), "{}")
+	require.NoError(t, err)
+	registry.requireTagHolds(t, "{}")
+	assert.Equal(t, int32(2), registry.tagWrites.Load(), "the challenged write and the one with the token")
+	assert.Equal(t, int32(1), registry.store.tokensIssued.Load())
+	assert.Equal(t, int32(1), registry.referrerWrites.Load())
+}
+
 func TestRegistryClient_PushAttestationInsecureUploadLocation(t *testing.T) {
 	registry := newTestRegistry(t, registryConfig{uploadLocation: "http://127.0.0.1:1/upload"})
 	client := registry.client(t, nil)
