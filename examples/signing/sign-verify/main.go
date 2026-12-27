@@ -15,6 +15,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -47,9 +48,12 @@ func main() {
 		log.Fatalf("Failed to create storage: %v", err)
 	}
 
-	// Create PKCS#8 backend
+	// Create PKCS#8 backend. The backend refuses to store a key without a
+	// password unless it is told to; this example's keys are for demonstration
+	// only. Give each key a password (KeyAttributes.Password) in production.
 	pkcs8Backend, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage: storage,
+		KeyStorage:         storage,
+		AllowPlaintextKeys: true,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
@@ -191,19 +195,37 @@ func main() {
 	fmt.Println("4. Demonstrating RSA PSS (probabilistic) vs PKCS1v15 (deterministic)...")
 
 	// Sign twice with PSS - should produce different signatures
-	sig1, _ := rsaSigner.Sign(rand.Reader, hash[:], &rsa.PSSOptions{
+	sig1, err := rsaSigner.Sign(rand.Reader, hash[:], &rsa.PSSOptions{
 		SaltLength: rsa.PSSSaltLengthAuto,
 		Hash:       crypto.SHA256,
 	})
-	sig2, _ := rsaSigner.Sign(rand.Reader, hash[:], &rsa.PSSOptions{
+	if err != nil {
+		log.Fatalf("Failed to create PSS signature 1: %v", err)
+	}
+	sig2, err := rsaSigner.Sign(rand.Reader, hash[:], &rsa.PSSOptions{
 		SaltLength: rsa.PSSSaltLengthAuto,
 		Hash:       crypto.SHA256,
 	})
+	if err != nil {
+		log.Fatalf("Failed to create PSS signature 2: %v", err)
+	}
 
-	fmt.Printf("   RSA-PSS signatures are probabilistic (different each time)\n")
-	fmt.Printf("   Signature 1 != Signature 2: %v\n", string(sig1) != string(sig2))
+	if bytes.Equal(sig1, sig2) {
+		log.Fatal("Two RSA-PSS signatures of one message are equal")
+	}
+	fmt.Printf("   ✓ RSA-PSS signatures are probabilistic: signature 1 and 2 differ\n")
 
-	// Both should verify successfully
+	// Sign again with PKCS1v15 - should produce the signature of example 1
+	rsaSignature2, err := rsaSigner.Sign(rand.Reader, hash[:], crypto.SHA256)
+	if err != nil {
+		log.Fatalf("Failed to sign with RSA a second time: %v", err)
+	}
+	if !bytes.Equal(rsaSignature, rsaSignature2) {
+		log.Fatal("Two RSA PKCS1v15 signatures of one message differ")
+	}
+	fmt.Printf("   ✓ RSA PKCS1v15 signatures are deterministic: both are the same\n")
+
+	// Both PSS signatures should verify successfully
 	err = rsa.VerifyPSS(rsaPubKey, crypto.SHA256, hash[:], sig1, &rsa.PSSOptions{
 		SaltLength: rsa.PSSSaltLengthAuto,
 		Hash:       crypto.SHA256,
