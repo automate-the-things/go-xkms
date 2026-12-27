@@ -102,11 +102,14 @@ by the same `pkg/quantum/*` primitives: `dilithium2`, `mldsa65`, `mldsa87`,
 `CKM_HASH_SLH_DSA` (and its ten per-hash variants), `CKM_HSS` and `CKM_XMSS`
 / `CKM_XMSSMT` mechanism type constants and their PKCS#11 v3.2 names are all
 declared (`mechanism_v32.go:110-184`), but every one of them carries `Flags:
-0` — no `CKF_GENERATE_KEY_PAIR`, `CKF_SIGN` or `CKF_VERIFY` — and every
-`*Init` call refuses them with `CKR_MECHANISM_INVALID` at the gate. The
-descriptors exist only so the mechanism-type constant resolves and
-`C_GetMechanismInfo` can describe it; there is no SLH-DSA, HSS or XMSS
-implementation behind any of them
+0` — no `CKF_GENERATE_KEY_PAIR`, `CKF_SIGN` or `CKF_VERIFY`. `C_SignInit` and
+`C_VerifyInit` check the key first: a key of another type gives
+`CKR_KEY_TYPE_INCONSISTENT`. With a key of the matching type the missing flag
+gives `CKR_MECHANISM_INVALID`, as it does for `C_GenerateKeyPair`. The
+descriptors exist only so the mechanism-type constant resolves. They are not
+advertised, so `C_GetMechanismList` leaves them out and `C_GetMechanismInfo`
+answers `CKR_MECHANISM_INVALID` (`pkg/pkcs11/module/token.go:1096-1124`). There
+is no SLH-DSA, HSS or XMSS implementation behind any of them
 (`pkg/pkcs11/module/mechanism_v32.go:441-471`). The pre-hash `CKM_HASH_ML_DSA*`
 mechanisms are declared and refused in the same way
 (`mechanism_v32.go:343-439`). This is a deliberate fix, not
