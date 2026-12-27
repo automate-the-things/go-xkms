@@ -1,6 +1,6 @@
 # Key policy and crypto: engineering
 
-> **Status: NORMATIVE** · Feature: `key-policy-and-crypto` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `key-policy-and-crypto` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Key states, scheduled deletion, the key quota, deletion protection and usage
 counters. The RPC table is in the [README](README.md).
@@ -58,7 +58,8 @@ cluster.
 
 ## Deletion protection
 
-Set and cleared with `UpdateKeyMetadata`. While it is set, deleting the key,
+Set and cleared with `UpdateKeyMetadata`. A key that is protected while its
+deletion is pending is not purged when its date comes. While it is set, deleting the key,
 scheduling its deletion and retiring a version are refused with
 `KeyDeletionProtectedError`. Clearing it is audited, and a clear that cannot be
 audited is refused.
