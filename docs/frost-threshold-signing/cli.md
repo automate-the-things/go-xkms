@@ -246,8 +246,8 @@ Verify a signature against the stored group public key (`frost.go:1171`).
 
 ## Message input (`round2`, `aggregate`, `verify`)
 
-`getMessage` (`frost.go:1245`) resolves the signed payload from exactly one
-of:
+`getMessage` (`frost.go:1245`) resolves the signed payload from the first
+of these that is set:
 
 - `-m, --message <string>` — used verbatim as bytes.
 - `--message-file <path>` — the file's contents are **SHA-256 hashed**

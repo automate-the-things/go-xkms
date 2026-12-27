@@ -1,6 +1,6 @@
 # Sealing and Barrier — Architecture
 
-> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -91,7 +91,7 @@ Rejected alternatives:
 | PKCS#11 strategy composition from a sealed PIN (shared by `xkmsd` and `xkey`, go-xkms#677) | `pkg/pkcs11strategy` | go-xkms |
 | Pre-barrier secret store (the PKCS#11 PIN) | `pkg/preseal` | go-xkms |
 | Node seal resolution and injection | `pkg/embeddednode` (`ResolveNodeSeal`, `NodeSealOptions`, `node_seal_*.go`) | go-xkms |
-| Barrier type aliases, xkms-storage guard, CAS put | `pkg/seal/barrier_adapter.go`, `barrier_putifabsent.go` | go-xkms |
+| Barrier type aliases, xkms-storage guard, CAS put | `pkg/seal/barrier_adapter.go`, `barrier_putifabsent.go`, `barrier_compareandswap.go`, `barrier_compareanddelete.go`, `barrier_guardedbatch.go` | go-xkms |
 | Hardware encryptor | `pkg/seal/hardware_encryptor.go` | go-xkms |
 | Platform secret store | `pkg/seal/platform_store.go`, `platform_sealer.go`, `platform_store_tenant.go` | go-xkms |
 | Secret sealer | `pkg/seal/secret_sealer.go` | go-xkms |
@@ -325,5 +325,4 @@ Rejected alternatives:
 - **It does not choose a strategy for you.**
 - **It does not implement `none` or `passphrase`** — those are go-quicraft's.
 - **It is not a general secret store.** The platform store
-  ([`../platform-secrets/`](../platform-secrets/architecture.md), unconverted at
-  time of writing) is a narrow surface for platform-owned secrets.
+  ([`../platform-secrets/`](../platform-secrets/architecture.md)) is a narrow surface for platform-owned secrets.
