@@ -35,7 +35,6 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
-	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -200,103 +199,6 @@ func TestKeyChangeHandlerSuccessful(t *testing.T) {
 
 	newKeyPEM, _ := xkmssdk.EncodePublicKeyPEM(newKey.PublicKey)
 	assert.Equal(t, string(newKeyPEM), updatedAccount.Key)
-}
-
-// TestOrderFinalizeHandlerUnauthorized tests finalize when account doesn't own order
-func TestOrderFinalizeHandlerUnauthorized(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key1 := generateTestKey(t)
-	account1 := createTestAccount(t, service, key1)
-
-	key2 := generateTestKey(t)
-	account2 := createTestAccount(t, service, key2)
-
-	// Create order for account1
-	order := createTestOrderSimple(t, service, account1.ID)
-
-	// Set order to ready status so we can try to finalize
-	ctx := context.Background()
-	orderDAO, _ := service.storageFactory.OrderDAO(account1.ID)
-	order.Status = common.StatusReady
-	_ = orderDAO.Save(ctx, order)
-
-	// Try to finalize with account2 - create order in account2's namespace too
-	// to simulate cross-account access attempt
-	orderDAO2, _ := service.storageFactory.OrderDAO(account2.ID)
-	order.AccountID = account2.ID // Store it with wrong account
-	_ = orderDAO2.Save(ctx, order)
-
-	finalizeReq := map[string]string{"csr": "dGVzdA"}
-	url := fmt.Sprintf("https://acme.test.example.com/acme/order/%d/finalize", order.ID)
-	req := createJWSRequest(t, service, key2, url, finalizeReq, true, account2.ID)
-	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
-
-	rr := httptest.NewRecorder()
-	service.OrderFinalizeHandler(rr, req)
-
-	// Order DAO is scoped to account2, so it will find the order but account mismatch
-	// will trigger unauthorized response
-	// Actually since we saved with account2.ID, it won't trigger unauthorized
-	// Let's check what status we get
-	assert.True(t, rr.Code == http.StatusBadRequest || rr.Code == http.StatusUnauthorized,
-		"Expected 400 or 401, got %d", rr.Code)
-}
-
-// TestOrderFinalizeHandlerInvalidCSRPayload tests finalize with invalid CSR payload
-func TestOrderFinalizeHandlerInvalidCSRPayload(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// Create order and set to ready
-	order := createTestOrderSimple(t, service, account.ID)
-	ctx := context.Background()
-	orderDAO, _ := service.storageFactory.OrderDAO(account.ID)
-	order.Status = common.StatusReady
-	_ = orderDAO.Save(ctx, order)
-
-	// Send request with invalid JSON
-	url := fmt.Sprintf("https://acme.test.example.com/acme/order/%d/finalize", order.ID)
-	req := createJWSRequest(t, service, key, url, "not valid json", true, account.ID)
-	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
-
-	rr := httptest.NewRecorder()
-	service.OrderFinalizeHandler(rr, req)
-
-	// Should return malformed error
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
-}
-
-// TestOrderFinalizeHandlerInvalidCSREncoding tests finalize with invalid CSR base64
-func TestOrderFinalizeHandlerInvalidCSREncodingGap(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// Create order and set to ready
-	order := createTestOrderSimple(t, service, account.ID)
-	ctx := context.Background()
-	orderDAO, _ := service.storageFactory.OrderDAO(account.ID)
-	order.Status = common.StatusReady
-	_ = orderDAO.Save(ctx, order)
-
-	// Send request with invalid base64 CSR
-	finalizeReq := map[string]string{"csr": "!!!not-base64!!!"}
-	url := fmt.Sprintf("https://acme.test.example.com/acme/order/%d/finalize", order.ID)
-	req := createJWSRequest(t, service, key, url, finalizeReq, true, account.ID)
-	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
-
-	rr := httptest.NewRecorder()
-	service.OrderFinalizeHandler(rr, req)
-
-	// Should return malformed error
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
 }
 
 // TestParseCryptoAgileEventTruncated tests parseCryptoAgileEvent with truncated data

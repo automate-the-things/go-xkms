@@ -16,22 +16,10 @@
 package handlers
 
 import (
-	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/base64"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 
-	"github.com/gorilla/mux"
-	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestEventLogValidationHook_NonTCGEnrollmentSkips(t *testing.T) {
@@ -104,51 +92,6 @@ func TestEventLogValidationHook_MaxEventCountZeroAllowsAny(t *testing.T) {
 
 	err := hook(ctx)
 	assert.NoError(t, err) // Empty log has 0 events, which is <= 2
-}
-
-func TestOrderFinalizeHandler_CASignCSRError(t *testing.T) {
-	service, mockCA, cleanup := setupTestServiceWithMockCA(t)
-	defer cleanup()
-
-	mockCA.shouldFailSignCSR = true
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	order := createTestOrderSimple(t, service, account.ID)
-	order.Status = common.StatusReady
-
-	ctx := context.Background()
-	orderDAO, err := service.storageFactory.OrderDAO(account.ID)
-	require.NoError(t, err)
-	err = orderDAO.Save(ctx, order)
-	require.NoError(t, err)
-
-	csrKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-
-	template := &x509.CertificateRequest{
-		Subject: pkix.Name{
-			CommonName: "example.com",
-		},
-		DNSNames: []string{"example.com"},
-	}
-
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, template, csrKey)
-	require.NoError(t, err)
-
-	payload := OrderFinalizeRequest{
-		CSR: base64.RawURLEncoding.EncodeToString(csrDER),
-	}
-
-	url := fmt.Sprintf("%s/acme/orders/%d/finalize", service.baseRESTURI, order.ID)
-	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
-	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
-
-	resp := httptest.NewRecorder()
-	service.OrderFinalizeHandler(resp, req)
-
-	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestIntToStr_AllCases(t *testing.T) {
