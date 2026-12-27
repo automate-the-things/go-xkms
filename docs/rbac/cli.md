@@ -36,7 +36,7 @@ override it, because an administrator is by definition the `admin` role.
 Both groups accept `--storage-path` (default `$XKMS_STORAGE_PATH`, then
 `/var/lib/xkms`). `list`, `get <username>`, `delete <username>`,
 `disable <username>`, `enable <username>` and `status` exist in both and take no
-other flags. The last administrator cannot be deleted.
+other flags.
 
 | Verb | Flags | Purpose |
 |---|---|---|
