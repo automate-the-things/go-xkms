@@ -69,7 +69,7 @@ real relying-party id, and set it the same way on both verbs.
 | `--credential-id` | string | `""` | credential id, base64 or hex |
 | `--salt` | string | `""` | salt for `hmac-secret` derivation, base64 or hex |
 | `--rp-id` | string | `go-xkms` | must match enrollment |
-| `--timeout` | duration | `30s` | bound on each exchange with the key, the wait for a touch included; a timeout is retried, three attempts in all |
+| `--timeout` | duration | `30s` | bound on each exchange with the key, the wait for a touch included; see below for what is retried |
 | `--device` | string | `""` | pin to a specific device |
 | `--user-verification` | bool | `false` | require a PIN |
 | `--hex` | bool | `false` | output the derived key as hex instead of base64 |
@@ -81,6 +81,15 @@ xkmsctl fido2 authenticate \
     --salt "$SALT" \
     --user-verification --hex
 ```
+
+**What a timeout does.** A request that times out is cancelled on the key, so
+a later touch does not complete it. Waiting for the key to confirm that adds at
+most half a second to `--timeout`; `fido2 register` does the same. The
+derivation itself, the wait for a touch included, is then tried again, three
+attempts in all. A timeout while the channel or the device information is set
+up, before the first attempt, is not retried: the command fails. A key that
+does not confirm the cancel is sent no further request while it is still busy,
+and the command fails with the timeout.
 
 The output is **key material**, not a status. It goes to stdout so it can be
 piped — which also means it goes into your terminal scrollback if you do not

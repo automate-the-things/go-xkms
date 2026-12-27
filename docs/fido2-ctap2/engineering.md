@@ -105,9 +105,9 @@ Run: `go test ./pkg/fido2 -run 'TestLinuxHIDDevice_Write|TestLinuxHIDDevice_Send
 
 | Field | YAML key | Default / meaning |
 |---|---|---|
-| `Timeout` | `timeout` | bound on each exchange with the key, the wait for a touch included |
-| `RetryCount` | `retry-count` | retries on transient HID errors |
-| `RetryDelay` | `retry-delay` | delay between retries |
+| `Timeout` | `timeout` | bound on each exchange with the key: its writes, and the wait for the answer, a touch included |
+| `RetryCount` | `retry-count` | attempts `DeriveHMACSecret` and `UnlockWithKey` make in all when an attempt times out or lacks user presence; channel setup and `authenticatorGetInfo` come before the first attempt and are not retried |
+| `RetryDelay` | `retry-delay` | delay between those attempts |
 | `DevicePath` | `device-path` | pin to a specific device; empty enumerates |
 | `RelyingPartyID` | `relying-party-id` | RP id recorded on credentials |
 | `RelyingPartyName` | `relying-party-name` | display name |
@@ -119,6 +119,24 @@ Run: `go test ./pkg/fido2 -run 'TestLinuxHIDDevice_Write|TestLinuxHIDDevice_Send
 control against unknown hardware, not a cryptographic one — a VID/PID is
 asserted by the device. For a cryptographic control, verify attestation at the
 relying party.
+
+### A command that times out (`device.go`)
+
+`CTAPHIDDevice.sendCommand` returns `ErrOperationTimeout` when `Timeout` ends.
+
+- **A `CTAPHID_CBOR` command is cancelled first.** `CTAPHID_CANCEL` goes out on
+  the command's channel (CTAP 2.1 §11.2.9.1.5), so a later touch completes
+  nothing. Sending it and waiting for the cancelled command's answer take at
+  most `cancelWait` together. `CTAPHID_INIT` and `CTAPHID_PING` get no cancel:
+  the specification defines it for `CTAPHID_CBOR` only.
+- **The channel is used again only once the old reader has ended.** Until
+  then the next command fails at once with an error that wraps
+  `ErrOperationTimeout`, so no command reads the answer of an earlier one.
+- **A stalled write gives the device up.** No packet follows it and no later
+  command uses the device. If the command's last packet still goes out, a
+  cancel follows it.
+
+Tests: `pkg/fido2/operation_timeout_test.go`.
 
 ## Invariants
 
@@ -205,7 +223,7 @@ Typed errors throughout. The categories a caller must distinguish:
 | PIN invalid / retries remaining | wrong PIN | surface the remaining count — the key locks out |
 | credential not found | wrong RP id, or the credential is not on this key | do not retry blindly |
 | `ErrOriginRequired` / `ErrInvalidOrigin` / `ErrRPIDOriginMismatch` | no origin, a malformed one, or a server rpId the origin does not cover | supply the real origin; a mismatch is a hostile or misconfigured relying party — do not retry |
-| CTAP protocol error | transport or firmware level | `RetryCount`/`RetryDelay` cover transients |
+| CTAP protocol error | transport or firmware level | not retried; report it |
 
 **Fail closed:** an absent device, a timed-out touch, a failed PIN or a missing
 credential all return an error. Nothing degrades to a software key.

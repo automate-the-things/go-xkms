@@ -33,20 +33,29 @@ import (
 )
 
 // untouchedKey is a virtual security key nobody touches: it answers channel
-// setup and getInfo, and leaves a registration or an assertion unanswered.
+// setup and getInfo, and leaves a registration or an assertion unanswered
+// until the host cancels it.
 type untouchedKey struct {
 	fido2.HIDDevice
 
 	waiting   bool
+	cancelled chan []byte
 	closeOnce sync.Once
 	closed    chan struct{}
 }
 
 func (k *untouchedKey) Write(p []byte) (int, error) {
+	if k.waiting {
+		if p[4] == fido2.CTAPHID_CANCEL {
+			answer := make([]byte, fido2.HIDPacketSize)
+			copy(answer, p[:fido2.CIDSize])
+			answer[4], answer[6], answer[7] = fido2.CTAPHID_CBOR, 1, fido2.StatusKeepaliveCancel
+			k.cancelled <- answer
+		}
+		return len(p), nil
+	}
 	if p[4] == fido2.CTAPHID_CBOR && (p[7] == fido2.CmdMakeCredential || p[7] == fido2.CmdGetAssertion) {
 		k.waiting = true
-	}
-	if k.waiting {
 		return len(p), nil
 	}
 	return k.HIDDevice.Write(p)
@@ -54,8 +63,12 @@ func (k *untouchedKey) Write(p []byte) (int, error) {
 
 func (k *untouchedKey) Read(p []byte) (int, error) {
 	if k.waiting {
-		<-k.closed
-		return 0, io.EOF
+		select {
+		case answer := <-k.cancelled:
+			return copy(p, answer), nil
+		case <-k.closed:
+			return 0, io.EOF
+		}
 	}
 	return k.HIDDevice.Read(p)
 }
@@ -75,7 +88,7 @@ func (e untouchedKeyEnumerator) Open(path string) (fido2.HIDDevice, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &untouchedKey{HIDDevice: device, closed: make(chan struct{})}, nil
+	return &untouchedKey{HIDDevice: device, cancelled: make(chan []byte, 1), closed: make(chan struct{})}, nil
 }
 
 // serverTimeoutMember is the ceremony timeout xkmsd puts in its options.
@@ -199,4 +212,55 @@ func TestWithoutServerTimeout(t *testing.T) {
 		require.Error(t, err, malformed)
 		assert.Nil(t, got)
 	}
+}
+
+// TestWithoutServerTimeout_MatchesTheDecoder proves no spelling and no
+// repetition of the timeout reaches the ceremony through the decoder behind
+// the filter, and that every other member keeps its bytes and its place.
+func TestWithoutServerTimeout_MatchesTheDecoder(t *testing.T) {
+	const members = `"challenge":"Y2hhbGxlbmdl","rp":{"id":"kms.example.com","name":"a<b"},"user":{"id":"dXNlcg","timeout":1},"RP":{"name":"c"}`
+	cases := []struct{ name, in, want string }{
+		{"Timeout", `{"publicKey":{"Timeout":7,` + members + `}}`, `{"publicKey":{` + members + `}}`},
+		{"TIMEOUT", `{"publicKey":{` + members + `,"TIMEOUT":7}}`, `{"publicKey":{` + members + `}}`},
+		{"escaped name", `{"publicKey":{` + members + `,"\u0074imeout":7}}`, `{"publicKey":{` + members + `}}`},
+		{"PublicKey", `{"PublicKey":{"timeout":7,` + members + `}}`, `{"PublicKey":{` + members + `}}`},
+		{"Kelvin sign", `{"publicKey":{"timeout":7,` + members + `}}`, `{"publicKey":{` + members + `}}`},
+		{"bare", `{` + members + `,"TimeOut":7}`, `{` + members + `}`},
+		{"both levels", `{"Timeout":5,"PUBLICKEY":{"tIMEOUT":7,` + members + `},"timeout":6}`, `{"PUBLICKEY":{` + members + `}}`},
+		{
+			"repeated",
+			`{"publicKey":{"timeout":1,` + members + `,"timeout":2,"Timeout":3},"publicKey":{"timeout":4},"PublicKey":{"Timeout":5}}`,
+			`{"publicKey":{` + members + `},"publicKey":{},"PublicKey":{}}`,
+		},
+		{"null wrapper", `{"publicKey":null,"timeout":7,` + members + `}`, `{"publicKey":null,` + members + `}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			unfiltered, err := fido2.ParseWebAuthnRegistrationOptions([]byte(tc.in), "https://kms.example.com")
+			require.NoError(t, err)
+			require.NotZero(t, unfiltered.Timeout, "the decoder must take this spelling")
+
+			got, err := withoutServerTimeout([]byte(tc.in))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, string(got))
+
+			filtered, err := fido2.ParseWebAuthnRegistrationOptions(got, "https://kms.example.com")
+			require.NoError(t, err)
+			unfiltered.Timeout = 0
+			assert.Equal(t, unfiltered, filtered)
+		})
+	}
+}
+
+// TestWithoutServerTimeout_LooksNoDeeperThanOneWrapper proves the filter
+// leaves everything below one publicKey object as the server sent it, so its
+// work does not grow with the nesting.
+func TestWithoutServerTimeout_LooksNoDeeperThanOneWrapper(t *testing.T) {
+	const levels = 4000
+	deeper := strings.Repeat(`{"timeout":1, "publicKey":`, levels) + `{}` + strings.Repeat(`}`, levels)
+
+	got, err := withoutServerTimeout([]byte(`{"timeout":1,"publicKey":{"timeout":1,"publicKey":` + deeper + `}}`))
+
+	require.NoError(t, err)
+	assert.True(t, string(got) == `{"publicKey":{"publicKey":`+deeper+`}}`, "the nested objects must be untouched")
 }
