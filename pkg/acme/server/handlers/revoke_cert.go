@@ -362,6 +362,7 @@ func (s *RestService) authorizeAccountRevocation(r *http.Request, account *entit
 	// Verify the account has valid authorizations for all domains
 	authzDAO, err := s.storageFactory.AuthorizationDAO(account.ID)
 	if err != nil {
+		s.logger.Error("Failed to create authorization DAO", slog.String("error", err.Error()))
 		return common.ServerInternal("Failed to create authorization DAO")
 	}
 
@@ -372,6 +373,9 @@ func (s *RestService) authorizeAccountRevocation(r *http.Request, account *entit
 		return nil
 	})
 	if err != nil {
+		s.logger.Error("Failed to retrieve authorizations",
+			slog.Uint64("account_id", account.ID),
+			slog.String("error", err.Error()))
 		return common.ServerInternal("Failed to retrieve authorizations")
 	}
 

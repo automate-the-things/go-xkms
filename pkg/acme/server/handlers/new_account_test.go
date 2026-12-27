@@ -123,7 +123,7 @@ func TestNewAccountHandler_OnlyReturnExisting_AccountDoesNotExist(t *testing.T) 
 	service.NewAccountHandler(resp, req)
 
 	// Should return accountDoesNotExist error
-	assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusNotFound)
+	assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 }
 
 // TestNewAccountHandler_AccountAlreadyExists exercises idempotent

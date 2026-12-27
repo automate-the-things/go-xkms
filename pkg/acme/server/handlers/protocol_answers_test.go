@@ -223,7 +223,7 @@ func TestSignedEndpoints_AccountProblems(t *testing.T) {
 
 		t.Run(endpoint.name+"/unknown account", func(t *testing.T) {
 			resp := endpoint.serve(createJWSRequest(t, service, unknownKey, url, nil, true, unknownID))
-			assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusNotFound)
+			assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 		})
 
 		t.Run(endpoint.name+"/deactivated account", func(t *testing.T) {

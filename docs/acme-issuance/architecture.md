@@ -199,7 +199,7 @@ through ACME against an existing node's directory.
   `NewOrderHandler` runs every identifier through `pkg/acme/policy` before an
   authorization is created (`checkIdentifierPolicy`,
   `pkg/acme/server/handlers/identifier_policy.go:56`, called from
-  `new_order.go:108`; go-xkms#770). `pkg/acme/server/caa.go` checks CAA
+  `new_order.go:191`; go-xkms#770). `pkg/acme/server/caa.go` checks CAA
   (RFC 8659, plus RFC 8657's `accounturi`/`validationmethods` parameters)
   before issuing, wired through `Params.CAAValidator` and
   constructed from the required `acme.caa_identities` config in both xkmsd

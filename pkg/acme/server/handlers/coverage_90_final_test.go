@@ -252,9 +252,7 @@ func TestNewAccountHandler_OnlyReturnExisting(t *testing.T) {
 		rr := httptest.NewRecorder()
 		service.NewAccountHandler(rr, req)
 
-		// AccountDoesNotExist returns http.StatusNotFound (404)
-		assert.Equal(t, http.StatusNotFound, rr.Code)
-		assert.Contains(t, rr.Body.String(), "accountDoesNotExist")
+		assertErrorType(t, rr, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 	})
 }
 

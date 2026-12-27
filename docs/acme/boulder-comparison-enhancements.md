@@ -18,7 +18,7 @@
 | P1-5 encrypted stateless nonces | Open. Nonces are stored entities (`pkg/acme/entities/nonce.go:17`, `pkg/acme/nonce/service.go:21`) |
 | P1-6 two-phase precert issuance | Implemented in `pkg/acme/issuance` (`addPrecertPoison`, `replacePoisonWithSCTs`), but `issuance.NewIssuer` has no production caller |
 | P1-7 typed errors | Typed ACME errors exist (`pkg/acme/errors/errors.go`), with no Boulder-style gRPC mapping |
-| P2-1 Retry-After jitter | Open. `Retry-After` is set without jitter (`pkg/acme/server/rate_limiter.go:345`) |
+| P2-1 Retry-After jitter | Open. `Retry-After` is set without jitter (`pkg/acme/server/rate_limiter.go:353`) |
 | P2-2 gRPC deadlines, P2-3 audit checksums, P2-4 multi-perspective validation | Open |
 | P2-5 sharded CRLs | Open. One CRL per CA (`pkg/ca/crl_persistence.go:158`) |
 

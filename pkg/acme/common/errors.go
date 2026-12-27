@@ -58,9 +58,10 @@ var (
 	ErrUnsupportedChallenge   = errors.New("acme: unsupported challenge type")
 )
 
-// AccountDoesNotExist creates an ACME error for non-existent accounts.
+// AccountDoesNotExist creates an ACME error for non-existent accounts. Its
+// status is 400, which RFC 8555 section 7.3.1 requires.
 func AccountDoesNotExist(detail string) *entities.Error {
-	return entities.NewError(ErrTypeAccountDoesNotExist, detail, http.StatusNotFound, nil)
+	return entities.NewError(ErrTypeAccountDoesNotExist, detail, http.StatusBadRequest, nil)
 }
 
 // AlreadyRevoked creates an ACME error for already revoked certificates.
