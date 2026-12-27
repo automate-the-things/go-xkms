@@ -5573,9 +5573,10 @@ integration-test-api-up:
 	@$(API_COMPOSE) down -v --remove-orphans 2>/dev/null || true
 	@$(API_COMPOSE) up -d xkms-server swtpm softhsm
 	@echo "$(GREEN)✓ API test environment started$(RESET)"
-	@echo "$(CYAN)REST API: http://localhost:8443$(RESET)"
-	@echo "$(CYAN)gRPC:     localhost:9443$(RESET)"
-	@echo "$(CYAN)MCP:      localhost:9444$(RESET)"
+	@echo "$(CYAN)No port is published to the host; inside the compose network:$(RESET)"
+	@echo "$(CYAN)REST API: https://xkms-server:8443$(RESET)"
+	@echo "$(CYAN)gRPC:     xkms-server:9443$(RESET)"
+	@echo "$(CYAN)MCP:      xkms-server:9444$(RESET)"
 
 .PHONY: integration-test-api-down
 ## integration-test-api-down: Stop API test environment
