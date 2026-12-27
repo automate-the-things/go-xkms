@@ -135,8 +135,8 @@ can see where a factor is actually exercised.
 | Authenticate (WebAuthn) | `POST /api/v1/webauthn/login/begin` · `/finish` | `BeginAuthentication` · `FinishAuthentication` | same as REST | **MISSING — docs/13** | `FIDO2Service.BeginAuthentication` · `FinishAuthentication` |
 | SDK ceremony variants | `POST /api/v1/webauthn/sdk/registration/begin` · `/finish` · `/sdk/authentication/begin` · `/finish` | — | same as REST | — | — |
 | PIV login | `POST /api/v1/auth/login/piv` | **MISSING — docs/13** | same as REST | **MISSING — docs/13** | — |
-| List a user's credentials | `GET /api/v1/users/{username}/credentials` | `ListUserCredentials` | same as REST | **MISSING — docs/13** | `UserService.ListUserCredentials` |
-| Bind a certificate to a user (mTLS factor) | `POST /api/v1/users/{username}/cert-bindings` | `BindUserCert` | same as REST | **MISSING — docs/13** | `UserService.BindUserCert` |
+| List a user's credentials | `GET /api/v1/users/{username}/credentials` | `ListUserCredentials` | same as REST | `user.listCredentials` | `UserService.ListUserCredentials` |
+| Bind a certificate to a user (mTLS factor) | `POST /api/v1/users/{username}/cert-bindings` | `BindUserCert` | same as REST | `user.bindCert` | `UserService.BindUserCert` |
 
 The WebAuthn routes sit in `GroupWebAuthn` and are `RouteAuthPublic` — they are
 **unauthenticated because they are the authentication**. `POST

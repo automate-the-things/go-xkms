@@ -92,7 +92,7 @@ gRPC/Unix handlers (`pkg/api/grpc/service_seal_store.go`,
 `handlers_pin.go`, `handlers_piv.go`, `handlers_policy.go`) hold the
 `XKMSService` and never the store, barrier, PIN backend, policy manager,
 credential service or package-level PIV functions. `rest.Config` and
-`mcp.Config` no longer carry those subsystems at all.
+`mcp.Config` do not carry those subsystems.
 
 SSH assets take the same rule one level down, in the SSH service rather than
 `XKMSService` (go-xkms#1230). Their address is `(scope, owner, name)`, and
@@ -240,13 +240,11 @@ audit query's tenant is always the caller's own.
 
 A permission is a `resource:action` pair. A transport must never declare its
 own resource or action string literal — `internal/authzscan` enforces this by
-parsing a transport's own source (there is no separate QUIC transport; the
-legacy per-transport listeners, including `pkg/api/quic`, were removed
-wholesale) and rejecting a raw string literal or an unknown constant name
+parsing a transport's own source (there is no separate QUIC transport) and rejecting a raw string literal or an unknown constant name
 (see Test strategy). `internal/authzscan.Scan` covers the per-call-site
 transports — gRPC's `s.authorize(...)` calls, REST's `routes.go` route-table
 helper calls, and `pkg/acme/admin`'s `adminRoute`/`tenantRoute`/`tenantPermissionRoute`
-route-table entries (`pkg/acme/admin/routes.go:97-174`) —
+route-table entries (`pkg/acme/admin/routes.go:152-248`) —
 `internal/authzscan.ScanMap` covers the `handle(...)` registrations in MCP's
 `rpcMethods` table directly, and `pkg/api/authz_consistency_test` cross-checks all three
 against a hand-built capability table so the same capability cannot require
@@ -296,7 +294,7 @@ declare.
 ### `pkg/apimodule/module_grants.go` — what xkms grants, and to whom
 
 ```go
-func registerRoleGrants()      // runs once, before the embedded node seeds roles
+func RegisterRoleGrants()      // runs once, before the embedded node seeds roles
 func modulePermissions() []qrdbsdk.Permission
 ```
 
@@ -307,28 +305,30 @@ the MCP method specs (`xkmsmcp.ModuleMethods()`), and the
 so a new RPC/route/tool is granted the moment it is declared, with no
 hand-maintained list to fall out of sync.
 
-`registerRoleGrants` then, in this fixed order (permission → scope → grant,
-because the authorizer resolves scope before consulting a grant):
+`RegisterRoleGrants` then, in this fixed order (permission → scope →
+governance duty → grant, because the authorizer resolves scope before consulting a grant):
 
 1. Registers every derived permission into qrdb's global registry.
-2. Declares the tenancy scope of the five xkms-owned exceptions above.
-3. Grants the **entire** derived permission set to exactly **two** built-in
-   roles: `Admin` and `Owner`.
+2. Declares the tenancy scopes of the xkms-owned permissions: self-scoped and
+   cross-tenant.
+3. Declares the xkms permissions that count as governance duty.
+4. Grants each built-in role its own set. `Admin` gets every module
+   permission. `Owner` gets no grant from xkms, because go-qrdb already gives
+   it every registered permission.
 
-**The Security Officer role receives none of it** — the doc comment states
-why explicitly: "xkms's surface is overwhelmingly cryptographic and qrdb's
-SoD invariant (FIPS 140-3 AS10.03) forbids crypto grants to SO." Operator,
-User, Auditor, and Custodian are **not** bulk-granted xkms's permission set
-either; those roles hold only whatever go-qrdb's own built-in role
-definitions already assign for the permission *names* xkms happens to share
-with qrdb's canonical vocabulary (e.g. `keys:sign`, `certs:generate`). For
-the xkms-exclusive families — `ssh:*`, `piv:*`, `passwords:*`, `seal:*`,
-`barrier:*`, `ceremony:*`, `credentials:*`, `bootstrap:read`,
-`tenant_barrier:*` — a role other than Admin or Owner has whatever qrdb's
-registry independently decided for that exact name, which this document
-does not enumerate permission-by-permission; verify against
-`pkg/permission/builtin_role_grants.go` in the go-qrdb dependency for a
-specific permission before assuming a non-Admin role holds it.
+| Role | Granted by xkms |
+|---|---|
+| Admin | Every module permission |
+| Owner | Nothing here; go-qrdb gives it every registered permission |
+| Security Officer | `passwords:administer_shared` only |
+| Operator | `oidc_credentials` get, list and token; `ssh:service`; the Auditor set; peer-attestation challenge and submit |
+| User | `passwords` write and delete; `oidc_credentials` get, list and token; `keys:health` and `keys:algorithms`; peer-attestation challenge and submit |
+| Auditor | `keys:health` and `keys:algorithms`; `bootstrap:read`; `tpm_policy` get, list and verify; `trust_roots` list and get; `crypto_policy:get` |
+
+The function is exported so that `xkmsd init` seeds the same grants as the
+running daemon. A role also holds whatever go-qrdb's own built-in role
+definitions assign for the permission names xkms shares with it (for example
+`keys:sign`); those live in go-qrdb's `pkg/permission/builtin_role_grants.go`.
 
 ## Invariants
 
@@ -351,32 +351,12 @@ specific permission before assuming a non-Admin role holds it.
   constants, never string literals**, on every transport — enforced by
   `internal/authzscan`, which scans gRPC's, REST's, and `pkg/acme/admin`'s
   call sites (`authzscan.Scan`) and the `handle(...)` registrations in MCP's
-  `rpcMethods` table directly (`authzscan.ScanMap`). REST's `routes.go` briefly carried three
-  raw literals (`"derive"`, `"wrap"`, `"unwrap"`) with no test to catch them
-  until go-xkms#1232 added `pkg/api/rest/authz_golden_test.go`.
+  `rpcMethods` table directly (`authzscan.ScanMap`). `pkg/api/rest/authz_golden_test.go` pins
+  REST's table.
 - **The same capability requires the same permission on every transport
   that exposes it.** `pkg/api/authz_consistency_test` cross-checks a
   hand-built capability table against all three transports' own golden
-  tables; go-xkms#1232's audit found and fixed one violation
-  (`POST /api/v1/keys/wrap`/`unwrap` carried `keys:encrypt`/`keys:decrypt`
-  instead of the `keys:wrap`/`keys:unwrap` gRPC and MCP already required for
-  the identical operation). go-xkms#1249 fixed two more: the
-  `pkcs11state.*`/`sealStore.*` families' REST per-verb CRUD actions vs
-  gRPC's (and, for `sealStore.*`, MCP's) coarser write/read tiering, by
-  moving every transport onto the per-verb actions; and `EnableUser`/
-  `DisableUser` (gRPC) and `user.enable`/`user.disable` (MCP) requiring the
-  borrowed `users:update` while REST's single `PUT /api/v1/users/{username}`
-  route also gated both directions on `users:update` because it could not
-  see which direction a request meant before the permission gate ran — fixed
-  by splitting REST into `POST /api/v1/users/{username}/enable` and
-  `.../disable`, one route per qrdb-native permission
-  (`users:enable`/`users:disable`), matching gRPC and MCP exactly; `PUT`
-  no longer touches `enabled` at all. A third violation, `POST
-  /api/v1/passwords/access-mode` serving under session-only auth with no
-  RBAC permission where gRPC/MCP required `passwords:write`, was left open
-  pending a product decision until the owner ruled (2026-09-29) that the
-  password vault is not a login feature; REST now gates it on
-  `passwords:write` too. No violations remain allowlisted.
+  tables and allowlists no violations.
 - **A tenant named in a request is never the target tenant.** The gate
   resolves a self-scope permission against the caller's own tenant, so a
   handler that forwards a request tenant to a store or query escapes it. The
@@ -401,7 +381,7 @@ specific permission before assuming a non-Admin role holds it.
   configuration never falls back to certificate fields at all, whether the
   refusal is disablement, policy exclusion, or an unbound certificate.
   The WebAuthn relying party applies the same `qrdbsdk.CheckAuthMethod` with
-  `qrdbsdk.MethodWebAuthn`, and the PIV login (`POST /api/v1/auth/piv`) with
+  `qrdbsdk.MethodWebAuthn`, and the PIV login (`POST /api/v1/auth/login/piv`) with
   `qrdbsdk.MethodPIV` -- distinct from `mtls`, so an account can be permitted
   one without the other (go-xkms#1095) -- alongside the lifecycle check, through
   `webauthn.CheckAccountStanding` (go-xkms#1298; see
@@ -439,8 +419,8 @@ specific permission before assuming a non-Admin role holds it.
   the module. Role membership goes through go-qrdb's
   `qrdbsdk.HoldsSystemRole`.
 - **Servicers do not authorize.** The permission is enforced once, at the
-  transport, before dispatch. `XKMSService.SignCSR` used to run its own
-  role check on top of `certs:generate`; it no longer does
+  transport, before dispatch. `XKMSService.SignCSR` runs no role check of its
+  own
   (`pkg/xkms/servicer_ca.go:139`).
 - **No role is exempt from tenant scoping, and no tenant either.**
   `tenantgate.Access` consults no role: a nil or system-tenant identity
@@ -516,7 +496,7 @@ silently running with RBAC believed-enabled-but-not-enforced (comment,
 ```go
 type AuthConfig struct {
 	Enabled    bool `yaml:"enabled"`
-	Type       string `yaml:"type"` // noop, mtls, jwt, adaptive, composite
+	Type       string `yaml:"type"` // mtls, jwt, composite
 	EnableRBAC bool `yaml:"enable_rbac"`
 	// ...
 }
@@ -548,9 +528,8 @@ if s.config.Auth.EnableRBAC && s.qrdbClient != nil {
 ```
 
 This warning path is reachable only by an embedded or test caller that
-constructs `pkg/server` directly with a non-`qrdb` backend and
-`enable_rbac: true` — `cmd/xkmsd` never reaches it, because
-`Config.ComplianceGaps` refuses that combination before startup.
+constructs `pkg/server` directly without a qrdb client and with
+`enable_rbac: true`. Every `datastore.mode` gives `cmd/xkmsd` one.
 
 ## Transport enforcement
 
@@ -588,8 +567,9 @@ There is exactly one entry point: `xkmsctl user register <username> --role
 <name>` (`cmd/xkmsctl/user.go`), or the admin-enrollment commands
 (`cmd/xkmsctl/admin.go`), which always assign `RoleAdmin`. Server-side,
 `XKMSService.CreateUser` (`pkg/xkms/servicer_user.go`) resolves the role
-name to a qrdb role ID via `roles.ListRoles` and an exact name match — the
-role must already exist (one of qrdb's built-ins; xkms creates none). The
+name to a qrdb role ID: a built-in name through `qrdbsdk.SystemRoleID`, any
+other name through `RoleClient.GetRoleByName` in the user's tenant. The role
+must already exist; an unknown name is refused with `ErrUnknownRole`. The
 **first** user ever registered always receives `admin`, regardless of
 `--role`. There is no `xkmsctl user assign-role` or equivalent, and
 `xkmsctl user update` only toggles `--enable`/`--disable`
@@ -667,8 +647,8 @@ re-exported verbatim so a downstream consumer needs a single import.
   (`pkg/testutil/firstbootnode.go:50`) boots an in-memory qrdb node and runs
   qrdb's own first-boot. `ProvisionTenant` (`:95`) adds a tenant with its
   own built-in roles, and `RoleID` (`:124`) reads back the identifier a
-  seeded user record would carry. The tests built on it check each former
-  name-comparison site. A seeded Admin (or SO) identifier is allowed, a
+  seeded user record would carry. The tests built on it check each
+  operation that depends on role membership. A seeded Admin (or SO) identifier is allowed, a
   lesser role is refused, and a name-bearing identity gets nothing:
   `pkg/auth/rolemembership_test.go`,
   `pkg/xkms/servicer_password_test.go` (`TestCheckSharedPasswordOwnership_*`,
@@ -679,6 +659,39 @@ re-exported verbatim so a downstream consumer needs a single import.
   cannot catch this class of defect: in the fake, the name and the
   identifier are the same string.
 - **Makefile targets** — `test-auth`, `coverage-auth`.
+
+## authz-claim-roles
+
+The detail behind the `authz-claim-roles` row of [SPEC.md](../SPEC.md).
+
+Every path takes the token's roles from the bound go-qrdb user:
+
+- WebAuthn login mints the bound user's role IDs (`identityFor` in
+  `pkg/api/rest/host.go`, `materialize` in `pkg/webauthn/qrdb_userstore.go`).
+  Tests: `TestWebAuthnTokenAdapter_IdentityCarriesQRDBRoleIDs`,
+  `TestWebAuthnTokenAdapter_IgnoresDuckTypedRole` and
+  `TestQRDBAdapter_GetByIDCarriesRoleIDs`.
+- OIDC reads no role, group or realm/resource-access claim (`claimsToIdentity`
+  in `pkg/auth/oidc.go`). Test: `TestOIDCAuthenticator_IgnoresIdPRoleClaims`.
+- An external-issuer JWT authenticates its subject with no roles
+  (`pkg/auth/jwt.go`). Test:
+  `TestJWTAuthenticator_ExternalIssuerGrantsNoClaimRoles`.
+- The loopback token binds to go-qrdb's bootstrap admin and takes that user's
+  tenant and role IDs on each request (`pkg/auth/statictoken.go`);
+  `desktopOwnerIdentity` in `pkg/server/loopback/loopback.go` carries no
+  roles. Tests: `TestStaticToken_RolesComeFromBoundQRDBUser`,
+  `TestStaticToken_RefusesUnboundSubject` and
+  `TestDesktopOwnerIdentity_HoldsSystemAdminRoleID`.
+- The ACME admin JWT binds to the go-qrdb user its claims name and carries
+  that user's tenant and role IDs, never its `roles` claim
+  (`pkg/acme/admin/auth.go`); an unbound subject is refused with 401. Tests:
+  `TestAuthMiddleware_ValidToken` and
+  `TestAuthMiddleware_RefusesUnboundSubject`.
+
+The `roles` claim that `pkg/auth/token/issuer.go` mints is therefore the bound
+user's role IDs.
+
+Parent: `authz-tenant-iam`.
 
 ## Observability
 
