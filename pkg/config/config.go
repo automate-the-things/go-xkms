@@ -157,9 +157,10 @@ type CryptoConfig struct {
 // from configuration — matching go-qrdb's own SealConfig, which carries no
 // passphrase field at all. An operator supplies the passphrase through
 // `POST /v1/barrier/unseal` or go-qrdb's `qrdb barrier unseal`, or the Shamir
-// quorum through `qrdb barrier quorum`, every time the process restarts. This is the same barrier go-quicbaas uses; xkms provisions its
-// own instance through this config (config/CLI/env), the same shared
-// mechanism every product in the stack drives through its own front door.
+// quorum through `qrdb barrier quorum`, every time the process restarts.
+// This is the same barrier go-quicbaas uses; xkms provisions its own instance
+// through this config (config/CLI/env), the same shared mechanism every
+// product in the stack drives through its own front door.
 type BarrierConfig struct {
 	// Enabled turns the node barrier on. When false the node boots unsealed
 	// with a plaintext data plane, which ComplianceGaps reports and the daemon

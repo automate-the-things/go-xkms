@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -887,6 +888,14 @@ barrier:
 	}
 	if removed.Replacement == "" {
 		t.Fatal("RemovedFieldError.Replacement is empty, want it to name what to use instead")
+	}
+	for _, want := range []string{"/v1/barrier/unseal", "qrdb barrier unseal", "qrdb barrier quorum"} {
+		if !strings.Contains(removed.Replacement, want) {
+			t.Errorf("RemovedFieldError.Replacement = %q, want it to name %q", removed.Replacement, want)
+		}
+	}
+	if strings.Contains(removed.Replacement, "xkmsctl") {
+		t.Errorf("RemovedFieldError.Replacement = %q names xkmsctl, which has no barrier command", removed.Replacement)
 	}
 }
 
