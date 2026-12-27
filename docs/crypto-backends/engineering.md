@@ -865,7 +865,7 @@ and ed25519. Symmetric and BYOK keys are `aes256-gcm96`
 In `xkmsd`, `secret_backend` names another enabled backend, which seals the
 secret shares. The SDK factory holds everything in memory, so its keys end with
 the process. It fails with `pkcs8.ErrPlaintextKeyNotAllowed` unless
-`allow_plaintext_keys` is true. See [`../frost-threshold/`](../frost-threshold/).
+`allow_plaintext_keys` is true. See [`../frost-threshold-signing/`](../frost-threshold-signing/).
 
 #### phone
 
