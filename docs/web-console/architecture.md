@@ -1,6 +1,6 @@
 # Web Console — Architecture
 
-> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 

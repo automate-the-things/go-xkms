@@ -1,6 +1,6 @@
 # Web Console — User Guide
 
-> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What it is
 
@@ -12,13 +12,15 @@ or a PIV/mTLS client certificate — there is no password.
 ## Server-hosted: the common case
 
 ```sh
-xkmsd init              # provisions CA + admin mTLS + an encrypted barrier
+xkmsd init --so-pin <pin>   # or XKMS_SO_PIN; provisions CA + admin mTLS + an encrypted barrier
 xkmsd -c /etc/xkms/xkmsd.yaml
 ```
 
-Browse to `https://<host>:8443/ui/`. Sign in with a passkey (enroll one
-first through the Register screen or `xkmsctl`) or a PIV/mTLS client
-certificate.
+Browse to `https://<host>:8443/ui/`. Sign in with a passkey or a PIV/mTLS client
+certificate. An account an administrator created gets its first passkey by
+redeeming its invitation ([user onboarding](../user-onboarding/user.md)). The
+Register screen creates a new account, and the server refuses it unless
+`webauthn.allow_public_registration` is true.
 
 For local development, `configs/xkmsd-local.yaml` turns on TLS with
 `client_auth: verify`, `auth.type: composite` and a barrier with the
@@ -94,6 +96,8 @@ gaps: ["encryption-at-rest disabled (barrier.enabled=false): data is stored in p
 Fix the named control (or run `xkmsd init` to provision it); there is no
 flag to force past the gate. Each gap maps to a config section:
 `barrier.enabled`, `auth.enabled`/`auth.type`, `tls.enabled`, the `ca` block.
+The same gate refuses `*` in `cors.allowed_origins`, an unprotected cluster CA
+key, and ACME with its audit trail or a rate limit turned off.
 
 ## Desktop app
 
@@ -132,12 +136,14 @@ tenants. The dashboard shows whether the deployment is clustered.
 
 | Section | Screen | Route |
 |---|---|---|
-| Overview | Dashboard, Backends | `#/dashboard`, `#/backends` |
-| Keys & Crypto | Keys, FROST, TPM Policies | `#/keys`, `#/frost`, `#/tpm/policies` |
-| Certificates & CA | Certificates, Certificate Authority | `#/certs`, `#/ca` |
-| Security | PIN, PIV, SSH, Passwords, OIDC Credentials, Platform Secrets | `#/pin`, `#/piv`, `#/ssh`, `#/passwords`, `#/oidc/credentials`, `#/platform` |
-| Identity & Access | Users, Tenants | `#/users`, `#/tenants` |
-| Settings | Settings | `#/settings` |
+| Overview | Dashboard | `#/dashboard` |
+| Keys | Keys, FROST, Image signing keys | `#/keys`, `#/frost`, `#/signing-keys` |
+| Certificates | Certificates, Certificate Authority | `#/certs`, `#/ca` |
+| Devices | TPM Policies | `#/tpm/policies` |
+| Secrets | Passwords, Platform Secrets, OIDC Credentials | `#/passwords`, `#/platform`, `#/oidc/credentials` |
+| SSH | SSH | `#/ssh` |
+| Access | Users, Tenants | `#/users`, `#/tenants` |
+| System | Backends, PIN, PIV, Settings | `#/backends`, `#/pin`, `#/piv`, `#/settings` |
 
 Every nav entry is gated twice: an RBAC gate hides an entry the identity
 has no permission for, and a capability gate hides one the deployment never
@@ -178,4 +184,4 @@ services and have no console page: use `xkmsctl cluster` and
 
 - Every screen's REST/CLI equivalent: [api.md](api.md)
 - What's actually wired under the hood: [engineering.md](engineering.md)
-- Build and env-var reference: [cli.md](cli.md)
+- Build reference: [cli.md](cli.md)
