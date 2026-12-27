@@ -1371,42 +1371,48 @@ coverage-extras:
 ## the BACKEND_STUB_SHARDS profiles of test-backend-stubs) into $(COVERAGE_FILE) and fail when total coverage is below COVERAGE_THRESHOLD. It fails first unless every shard saw the same
 ## package list, each package ran in exactly one shard, and their union is
 ## that list, so no package drops out of the total.
+# The recipe reads the two counts and the stub switch from its environment, never
+# as recipe text: a quote in a value would end the shell's quotes before the
+# check has looked at it.
+coverage-total: export COVERAGE_SHARDS := $(COVERAGE_SHARDS)
+coverage-total: export BACKEND_STUB_SHARDS := $(BACKEND_STUB_SHARDS)
+coverage-total: export COVERAGE_STUB_PROFILE := $(COVERAGE_STUB_PROFILE)
 coverage-total:
-	@positive() { case "$$2" in ''|0*|*[!0-9]*) echo "$(RED)✗ $$1='$$2' is not a positive number$(RESET)"; exit 1;; esac; }; \
-	positive COVERAGE_SHARDS '$(COVERAGE_SHARDS)'; \
-	if [ "$(COVERAGE_STUB_PROFILE)" = given ]; then positive BACKEND_STUB_SHARDS '$(BACKEND_STUB_SHARDS)'; fi
+	@positive() { case "$$2" in ''|0*|*[!0-9]*) printf '%s\n' "$(RED)✗ $$1='$$2' is not a positive number$(RESET)"; exit 1;; esac; }; \
+	positive COVERAGE_SHARDS "$$COVERAGE_SHARDS"; \
+	if [ "$$COVERAGE_STUB_PROFILE" = given ]; then positive BACKEND_STUB_SHARDS "$$BACKEND_STUB_SHARDS"; fi
 	@set -e; d=$(COVERAGE_SHARD_DIR); \
-	for i in $$(seq 1 $(COVERAGE_SHARDS)); do \
+	for i in $$(seq 1 "$$COVERAGE_SHARDS"); do \
 		for f in all-$$i.pkgs shard-$$i.pkgs shard-$$i.out; do \
 			[ -s "$$d/$$f" ] || { echo "$(RED)✗ $$d/$$f is missing or empty$(RESET)"; exit 1; }; \
 		done; \
 		cmp -s "$$d/all-1.pkgs" "$$d/all-$$i.pkgs" || { echo "$(RED)✗ shard $$i saw a different package list from shard 1$(RESET)"; exit 1; }; \
 	done; \
-	extra=$$(ls "$$d" | grep -E '^shard-[0-9]+\.out$$' | sed -E 's/^shard-([0-9]+)\.out$$/\1/' | awk -v n=$(COVERAGE_SHARDS) '$$1 + 0 > n' | head -1); \
-	[ -z "$$extra" ] || { echo "$(RED)✗ shard $$extra is beyond COVERAGE_SHARDS=$(COVERAGE_SHARDS)$(RESET)"; exit 1; }; \
+	extra=$$(ls "$$d" | grep -E '^shard-[0-9]+\.out$$' | sed -E 's/^shard-([0-9]+)\.out$$/\1/' | awk -v n="$$COVERAGE_SHARDS" '$$1 + 0 > n' | head -1); \
+	[ -z "$$extra" ] || { echo "$(RED)✗ shard $$extra is beyond COVERAGE_SHARDS=$$COVERAGE_SHARDS$(RESET)"; exit 1; }; \
 	LC_ALL=C sort "$$d/all-1.pkgs" > "$$d/want.pkgs"; \
-	for i in $$(seq 1 $(COVERAGE_SHARDS)); do cat "$$d/shard-$$i.pkgs"; done | LC_ALL=C sort > "$$d/got.pkgs"; \
+	for i in $$(seq 1 "$$COVERAGE_SHARDS"); do cat "$$d/shard-$$i.pkgs"; done | LC_ALL=C sort > "$$d/got.pkgs"; \
 	if ! diff "$$d/want.pkgs" "$$d/got.pkgs"; then \
 		echo "$(RED)✗ the shards' packages are not test-go's package list, each exactly once (< missing, > extra or duplicated)$(RESET)"; exit 1; \
 	fi; \
-	echo "$(GREEN)✓ $$(wc -l < "$$d/want.pkgs") packages, each in exactly one of $(COVERAGE_SHARDS) shards$(RESET)"; \
+	echo "$(GREEN)✓ $$(wc -l < "$$d/want.pkgs") packages, each in exactly one of $$COVERAGE_SHARDS shards$(RESET)"; \
 	mkdir -p $(COVERAGE_DIR); \
 	echo "mode: atomic" > $(COVERAGE_FILE); \
-	for i in $$(seq 1 $(COVERAGE_SHARDS)); do \
+	for i in $$(seq 1 "$$COVERAGE_SHARDS"); do \
 		head -1 "$$d/shard-$$i.out" | grep -qx 'mode: atomic' || { echo "$(RED)✗ shard $$i's profile is not mode: atomic$(RESET)"; exit 1; }; \
 		tail -n +2 "$$d/shard-$$i.out" >> $(COVERAGE_FILE); \
 	done; \
-	if [ "$(COVERAGE_STUB_PROFILE)" = given ]; then \
-		for i in $$(seq 1 $(BACKEND_STUB_SHARDS)); do \
+	if [ "$$COVERAGE_STUB_PROFILE" = given ]; then \
+		for i in $$(seq 1 "$$BACKEND_STUB_SHARDS"); do \
 			f=$(call backend_stub_profile,$$i); \
 			if [ ! -s "$$f" ] || [ "$$(head -1 "$$f")" != "mode: atomic" ]; then \
-				echo "$(RED)✗ $$f is missing, empty or not mode: atomic (COVERAGE_STUB_PROFILE=given): run make test-backend-stubs BACKEND_STUB_SHARD=$$i BACKEND_STUB_SHARDS=$(BACKEND_STUB_SHARDS) (#3475)$(RESET)"; exit 1; \
+				echo "$(RED)✗ $$f is missing, empty or not mode: atomic (COVERAGE_STUB_PROFILE=given): run make test-backend-stubs BACKEND_STUB_SHARD=$$i BACKEND_STUB_SHARDS=$$BACKEND_STUB_SHARDS (#3475)$(RESET)"; exit 1; \
 			fi; \
 			tail -n +2 "$$f" >> $(COVERAGE_FILE); \
 			echo "$(GREEN)✓ merged $$f, the backend stub builds' coverage$(RESET)"; \
 		done; \
-		extra=$$(ls $(COVERAGE_DIR) | sed -nE 's/^backend-stubs-([0-9]+)\.out$$/\1/p' | awk -v n=$(BACKEND_STUB_SHARDS) '$$1 + 0 > n' | head -1); \
-		[ -z "$$extra" ] || { echo "$(RED)✗ backend stub shard $$extra is beyond BACKEND_STUB_SHARDS=$(BACKEND_STUB_SHARDS)$(RESET)"; exit 1; }; \
+		extra=$$(ls $(COVERAGE_DIR) | sed -nE 's/^backend-stubs-([0-9]+)\.out$$/\1/p' | awk -v n="$$BACKEND_STUB_SHARDS" '$$1 + 0 > n' | head -1); \
+		[ -z "$$extra" ] || { echo "$(RED)✗ backend stub shard $$extra is beyond BACKEND_STUB_SHARDS=$$BACKEND_STUB_SHARDS$(RESET)"; exit 1; }; \
 	fi
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/ {print $$3}' | tr -d %); \
 	echo "Total coverage: $${total}%"; \
