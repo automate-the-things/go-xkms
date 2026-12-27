@@ -1,6 +1,6 @@
 # CI coverage: which event runs which suite
 
-> **Status: REFERENCE** · Feature: `testing` · Repo: `go-xkms` · Last verified: 2026-12-26
+> **Status: REFERENCE** · Feature: `testing` · Repo: `go-xkms` · Last verified: 2026-12-27
 > Scope: the test jobs of `.github/workflows/ci.yml` by event, with the suites that `nightly.yml` and `scans.yml` add.
 
 A pull request gets a short answer. The merge queue runs every job and every
