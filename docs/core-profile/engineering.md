@@ -1,6 +1,6 @@
 # Core profile
 
-> **Status: NORMATIVE** · Feature: `core-profile` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `core-profile` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The core profile is the smallest supported build of go-xkms: one named set of
 build tags, with every optional feature left out. SPEC row:
