@@ -1000,12 +1000,14 @@ func mldsaParameters(alg types.QuantumAlgorithm) (mldsa.Parameters, error) {
 func checkMLDSAOptions(t *testing.T, alg types.QuantumAlgorithm, signer crypto.Signer, pub *mldsa.PublicKey) {
 	t.Helper()
 	msg := []byte("go-xkms backend conformance")
-	inContext := &mldsa.Options{Context: "go-xkms conformance"}
-	sig, err := signer.Sign(rand.Reader, msg, inContext)
+	const inContext = "go-xkms conformance"
+	// The signer gets options of its own: one that changed the context in them
+	// would otherwise choose the context its signature is checked under.
+	sig, err := signer.Sign(rand.Reader, msg, &mldsa.Options{Context: inContext})
 	if err != nil {
 		t.Fatalf("conformance: Sign %s with a context: %v", alg, err)
 	}
-	if err := mldsa.Verify(pub, msg, sig, inContext); err != nil {
+	if err := mldsa.Verify(pub, msg, sig, &mldsa.Options{Context: inContext}); err != nil {
 		t.Fatalf("conformance: the %s signature does not verify under its context: %v", alg, err)
 	}
 	for _, other := range []*mldsa.Options{nil, {Context: "another context"}} {
