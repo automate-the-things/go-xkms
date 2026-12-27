@@ -1,6 +1,6 @@
 # Key policy and crypto utilities
 
-> **Status: NORMATIVE** · Feature: `key-policy-and-crypto` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `key-policy-and-crypto` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Status: shipped ([#1681](../../../../issues/1681)): the key management RPCs
 and the crypto utilities are served. SPEC row:
@@ -74,7 +74,7 @@ go-qrdb DAO entity (`pkg/keypolicy/store.go:59`).
 | ClearKeySafety | keys:rotate | `DELETE /api/v1/keys/{id}/safety` | Removes the usage limits (`servicer_keymgmt.go:717`). |
 | SafetyCheck | keys:get | `GET /api/v1/safety/check` | The tenant's keys at or past their warning threshold (`servicer_keymgmt.go:741`). |
 | SafetyReport | keys:get | `GET /api/v1/safety/report` | Usage of every key with limits, with warning and critical counts (`servicer_keymgmt.go:765`). |
-| GetSupportedAlgorithms | keys:list | `GET /api/v1/backend/algorithms` | The key algorithms the backend declares in `Capabilities().KeyAlgorithms` (`pkg/types/types.go:1720`), named through the transport name maps; a shape without a transport name (an ML-DSA or ML-KEM parameter set) is left out, and under `GODEBUG=fips140=only` so are ChaCha20-Poly1305, XChaCha20-Poly1305 and X25519 (`servicer_keymgmt.go:856`). The Algorithms RPC reads the same declaration (`algorithms.go:43`), so the two agree. |
+| GetSupportedAlgorithms | keys:list | `GET /api/v1/backend/algorithms` | The key algorithms the backend declares in `Capabilities().KeyAlgorithms` (`pkg/types/types.go:1725`), named through the transport name maps; a shape without a transport name (an ML-DSA or ML-KEM parameter set) is left out, and under `GODEBUG=fips140=only` so are ChaCha20-Poly1305, XChaCha20-Poly1305 and X25519 (`servicer_keymgmt.go:856`). The Algorithms RPC reads the same declaration (`pkg/xkms/algorithms.go:43`), so the two agree. |
 | BackendStatus | backends:read | `GET /api/v1/backend/status` | Type, capabilities and health (`servicer_keymgmt.go:911`). |
 | BackendTest | backends:read | `POST /api/v1/backend/test` | A non-destructive seal round trip under the existing default sealing key, admitted through its status, policy and usage count; a failed or refused trip is `success: false`; a backend that cannot seal, or has no default sealing key yet, is refused and nothing is created (`servicer_keymgmt.go:962`, `servicer_keymgmt.go:993`). |
 
@@ -93,9 +93,10 @@ service without a key policy store (`ErrKeyPoliciesNotConfigured`,
 Every key-use path is admitted through the key's record by `admitKey`
 (`pkg/xkms/key_policies.go:482`): sign, verify, encrypt, decrypt, MAC, seal,
 unseal, derive, ECDH, wrap and unwrap by ID, and the export paths (ExportKey,
-ExportKeyMaterial, CopyKey and the key WrapKeyByID wraps). A revoked or
-disabled key, or an operation its policy does not allow, is refused before
-the backend is reached. The export paths admit `OpExportKey`
+ExportKeyMaterial, CopyKey and the key WrapKeyByID wraps). A key that is
+revoked, disabled or pending deletion, or an operation its policy does not
+allow, is refused before the backend is reached; a disabled key still
+verifies. [engineering.md](engineering.md#key-states) lists the states. The export paths admit `OpExportKey`
 (`pkg/keypolicy/record.go:85`), which no policy can name: a key whose policy
 restricts its operations is never exported. Wrapping under an AES-GCM key
 counts toward its usage limits. GetKey and AttestKey release no key material
@@ -107,7 +108,8 @@ signer or decrypter for a key whose private key never leaves its KMS
 
 A rotation policy with `auto_rotate` set asks xkmsd to rotate the key once its
 `next_rotation` time has passed, with no caller (`RunKeyRotation`,
-`pkg/xkms/servicer_key_rotation.go`). `auto_rotate` needs an enabled policy
+`pkg/xkms/servicer_key_rotation.go`). `xkmsd` ticks once a minute
+(`keyRotationInterval`, `pkg/server/server.go:3489`). `auto_rotate` needs an enabled policy
 with an interval, and a key type that cannot be rotated, a key its consumers
 resolve by exact name (as the barrier's seal wrapping key) and a service
 without a key-version store are refused when the policy is set. A policy without `auto_rotate`, as every policy stored before
@@ -229,13 +231,13 @@ Declared at `xkms.proto:185`–`xkms.proto:230`; the domain is
 | --- | --- | --- | --- |
 | Rewrap | keys:decrypt | `POST /api/v1/keys/rewrap` | Decrypts with the source key and encrypts under the target key (default: the source key's current version); the plaintext is wiped (`servicer_cryptoutil.go:38`). |
 | EncryptBatch | keys:encrypt | `POST /api/v1/keys/{id}/encrypt-batch` | 1 to 100 items under the key's current version; a failed item carries its error in its own slot (`servicer_cryptoutil.go:72`). |
-| DecryptBatch | keys:decrypt | `POST /api/v1/keys/{id}/decrypt-batch` | As EncryptBatch, across key versions (`servicer_cryptoutil.go:123`). |
-| GenerateDataKey | keys:encrypt | `POST /api/v1/keys/{id}/data-key` | A random 16, 24 or 32-byte key (default 32), returned in plaintext and wrapped by the key (`servicer_cryptoutil.go:181`). |
-| GenerateWrappedDataKey | keys:encrypt | `POST /api/v1/keys/{id}/wrapped-data-key` | As GenerateDataKey, wrapped only (`servicer_cryptoutil.go:191`). |
-| GenerateHMAC | keys:sign | `POST /api/v1/keys/{id}/hmac` | HMAC over the symmetric key's current version, SHA-256 by default (`servicer_cryptoutil.go:246`). |
-| VerifyHMAC | keys:verify | `POST /api/v1/keys/{id}/hmac/verify` | Constant-time check against the named or every enabled version; a mismatch is `valid: false`, not an error (`servicer_cryptoutil.go:283`). |
-| GenerateRandom | keys:verify | `POST /api/v1/random` | 1 to 1024 bytes from `crypto/rand` (`servicer_cryptoutil.go:351`). |
-| Hash | keys:verify | `POST /api/v1/hash` | A digest, SHA-256 by default (`servicer_cryptoutil.go:369`). |
+| DecryptBatch | keys:decrypt | `POST /api/v1/keys/{id}/decrypt-batch` | As EncryptBatch, across key versions (`servicer_cryptoutil.go:173`). |
+| GenerateDataKey | keys:encrypt | `POST /api/v1/keys/{id}/data-key` | A random 16, 24 or 32-byte key (default 32), returned in plaintext and wrapped by the key (`servicer_cryptoutil.go:334`). |
+| GenerateWrappedDataKey | keys:encrypt | `POST /api/v1/keys/{id}/wrapped-data-key` | As GenerateDataKey, wrapped only (`servicer_cryptoutil.go:344`). |
+| GenerateHMAC | keys:sign | `POST /api/v1/keys/{id}/hmac` | HMAC over the symmetric key's current version, SHA-256 by default (`servicer_cryptoutil.go:399`). |
+| VerifyHMAC | keys:verify | `POST /api/v1/keys/{id}/hmac/verify` | Constant-time check against the named or every enabled version; a mismatch is `valid: false`, not an error (`servicer_cryptoutil.go:436`). |
+| GenerateRandom | keys:verify | `POST /api/v1/random` | 1 to 1024 bytes from `crypto/rand` (`servicer_cryptoutil.go:508`). |
+| Hash | keys:verify | `POST /api/v1/hash` | A digest, SHA-256 by default (`servicer_cryptoutil.go:526`). |
 
 Rewrap is gated on keys:decrypt alone on every transport; the target encrypt
 runs in the same tenant. The routes are at `pkg/api/rest/routes.go:236`–`244`;
@@ -245,9 +247,9 @@ methods are `xkms.rewrap` … `xkms.hash` (`pkg/api/mcp/server.go:302`–`310`).
 
 Refusals are typed and map to `InvalidArgument` / 400: `ErrBatchSize`,
 `ErrDataKeySize`, `ErrRandomLength`, `ErrInvalidHashFunction` (unknown, `NONE`
-or unusable hash, `servicer_cryptoutil.go:384`), and `ErrHMACRefused` when the
+or unusable hash, `servicer_cryptoutil.go:541`), and `ErrHMACRefused` when the
 standard library refuses the MAC, for example a key under 112 bits with
-`GODEBUG=fips140=only` (`servicer_cryptoutil.go:338`).
+`GODEBUG=fips140=only` (`servicer_cryptoutil.go:495`).
 
 ## Name mapping
 
@@ -257,6 +259,6 @@ what the quicbaas response carries. None does, so all 27 names are added.
 | quicbaas.kms.v1 | Candidate in xkms.v1 | Decision | Why |
 | --- | --- | --- | --- |
 | GetPublicKey | `GetKey` (`xkms.proto:42`) | added | `GetKeyRequest` (`xkms.proto:1594`) has no version selector, and `GetKeyResponse` (`xkms.proto:1600`) returns the current version's PEM, not a chosen version's DER (PKIX) key and algorithm. |
-| GetSupportedAlgorithms | `Algorithms` (`xkms.proto:747`) | added | `AlgorithmsResponse` (`xkms.proto:4044`) lists signing and key-encapsulation algorithms only; the quicbaas response names the symmetric AEAD algorithms (AES-GCM, ChaCha20-Poly1305) too. |
+| GetSupportedAlgorithms | `Algorithms` (`xkms.proto:747`) | added | `AlgorithmsResponse` (`xkms.proto:4052`) lists signing and key-encapsulation algorithms only; the quicbaas response names the symmetric AEAD algorithms (AES-GCM, ChaCha20-Poly1305) too. |
 | BackendStatus | `GetBackendInfo` (`xkms.proto:27`), `Health` (`xkms.proto:17`) | added | `BackendInfo` (`xkms.proto:1506`) carries capability flags but no health status, device, region or PCR banks; `HealthResponse` (`xkms.proto:1500`) is the service's status and version only. |
 | the other 24 | none of the same name | added | No `xkms.v1` RPC has the name or the behaviour. |
