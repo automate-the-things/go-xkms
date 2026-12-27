@@ -50,9 +50,18 @@ const (
 	// policy names one (crypto-agility/engineering.md section 3).
 	DefaultVolumeCipher = luks2.DefaultCipher
 
-	// IntegrityNone is the only integrity mode this row writes: block
-	// integrity is go-luks2's integrity, which this row does not claim.
+	// IntegrityNone is the integrity mode of a volume without block
+	// integrity, and the default.
 	IntegrityNone = "none"
+
+	// The block integrity modes of go-luks2, under the names it writes into
+	// the header: an HMAC over each sector beside AES-XTS, and AES-256-GCM
+	// ("aead"), which FIPS 140-3 mode refuses. A block changed on the device
+	// fails to read; none of them detects a sector, or the whole volume, put
+	// back to an earlier state.
+	IntegrityHMACSHA256 = "hmac(sha256)"
+	IntegrityHMACSHA512 = "hmac(sha512)"
+	IntegrityAEAD       = "aead"
 
 	// tokenKeyID, tokenReleasePolicy and tokenIntegrity are the members of
 	// a key-release token.
@@ -158,12 +167,12 @@ func (r *HPKERecipient) OpenRelease(keyID string, rel *keyrelease.Release) (encl
 }
 
 // ReleaseProvider is a go-luks2 KeyProvider whose passphrase is a
-// ReleaseKey call and whose token records the key identifier and the
-// release policy.
+// ReleaseKey call and whose token records the key identifier, the release
+// policy and the integrity mode.
 type ReleaseProvider struct {
 	keyID     string
 	policy    string
-	integrity string
+	integrity string // of the volume; empty until a volume or a token gives it
 	keyslots  []int
 	release   ReleaseFunc
 	recipient Recipient
@@ -186,14 +195,14 @@ func NewReleaseProvider(keyID, releasePolicy string, release ReleaseFunc, recipi
 	return &ReleaseProvider{
 		keyID:     keyID,
 		policy:    releasePolicy,
-		integrity: IntegrityNone,
 		release:   release,
 		recipient: recipient,
 	}, nil
 }
 
 // ProviderFromToken returns the provider a key-release token describes,
-// limited to the keyslots the token names.
+// limited to the keyslots the token names. A token whose integrity mode this
+// build does not know is refused.
 func ProviderFromToken(t luks2.Token, release ReleaseFunc, recipient Recipient) (*ReleaseProvider, error) {
 	if t.Type != TokenTypeKeyRelease {
 		return nil, fmt.Errorf("%w: type %q", ErrInvalidReleaseToken, t.Type)
@@ -210,7 +219,7 @@ func ProviderFromToken(t luks2.Token, release ReleaseFunc, recipient Recipient) 
 	if err != nil {
 		return nil, err
 	}
-	if integrity != IntegrityNone {
+	if !knownIntegrity(integrity) {
 		return nil, fmt.Errorf("%w: integrity mode %q", ErrInvalidReleaseToken, integrity)
 	}
 	if len(t.Keyslots) == 0 {
@@ -221,6 +230,7 @@ func ProviderFromToken(t luks2.Token, release ReleaseFunc, recipient Recipient) 
 		return nil, err
 	}
 	p.keyslots = slices.Clone(t.Keyslots)
+	p.integrity = integrity
 	return p, nil
 }
 
@@ -256,9 +266,23 @@ func (p *ReleaseProvider) Passphrase(ctx context.Context) (enclave.ByteAccess, e
 	return p.recipient.OpenRelease(p.keyID, rel)
 }
 
+// withIntegrity returns a copy of p for a volume with integrity mode mode:
+// p stays usable for another volume.
+func (p *ReleaseProvider) withIntegrity(mode string) *ReleaseProvider {
+	c := *p
+	c.integrity = mode
+	return &c
+}
+
 // Token returns the LUKS2 token recording the key identifier, the release
-// policy and the integrity mode.
+// policy and the integrity mode: IntegrityNone for a provider that comes
+// from no token. The token FormatWithRelease, Enroll and RotateRelease write
+// records the mode of the volume.
 func (p *ReleaseProvider) Token() luks2.Token {
+	integrity := p.integrity
+	if integrity == "" {
+		integrity = IntegrityNone
+	}
 	str := func(s string) json.RawMessage {
 		b, _ := json.Marshal(s) // a string always marshals
 		return b
@@ -269,23 +293,28 @@ func (p *ReleaseProvider) Token() luks2.Token {
 		Members: map[string]json.RawMessage{
 			tokenKeyID:         str(p.keyID),
 			tokenReleasePolicy: str(p.policy),
-			tokenIntegrity:     str(p.integrity),
+			tokenIntegrity:     str(integrity),
 		},
 	}
 }
 
 // VolumeParams are the algorithm parameters of a released-key volume. Each
 // is recorded in the LUKS2 header: the cipher and key size in the data
-// segment, the KDF in the keyslot, the integrity mode in the token.
+// segment, the KDF in the keyslot, the integrity mode in the data segment
+// and in the token.
 type VolumeParams struct {
-	// Cipher is a cryptsetup cipher spec; empty: DefaultVolumeCipher.
+	// Cipher is a cryptsetup cipher spec; empty: DefaultVolumeCipher, or
+	// aes-gcm-random for IntegrityAEAD.
 	Cipher string
-	// KeySize is the volume key size in bits; zero: go-luks2's default.
+	// KeySize is the size of the cipher's key in bits, without the key of
+	// an HMAC integrity mode; zero: go-luks2's default for the cipher.
 	KeySize int
 	// KDF is the keyslot KDF; a zero Type is go-luks2's default for the
 	// running mode (PBKDF2 in FIPS mode).
 	KDF luks2.KDFParams
-	// Integrity is the integrity mode; empty or IntegrityNone.
+	// Integrity is the integrity mode; empty: IntegrityNone. A mode other
+	// than none needs a block device the caller may map: go-luks2 writes the
+	// tag of every sector when it formats.
 	Integrity string
 }
 
@@ -309,23 +338,27 @@ type VolumePolicy struct {
 // policy or unsupported by the build. A parameter p leaves open takes its
 // default, or another value when the crypto policy does not allow the
 // default; a value it does not allow, or none left to take, is
-// cryptoagility.ErrNoAllowedAlgorithm.
+// cryptoagility.ErrNoAllowedAlgorithm. The integrity mode is the exception:
+// one left open is IntegrityNone and never another. A mode this build does
+// not know, one that does not go with the cipher p names, and IntegrityAEAD
+// in FIPS 140-3 mode are refused; the mode chooses the cipher only when p
+// names none.
 func (p VolumeParams) Negotiate(policy VolumePolicy) (VolumeParams, error) {
+	if p.Integrity == "" {
+		p.Integrity = IntegrityNone
+	}
+	if !knownIntegrity(p.Integrity) {
+		return VolumeParams{}, fmt.Errorf("%w: unknown integrity mode %q", ErrAlgorithmNotAllowed, p.Integrity)
+	}
 	p, err := p.choose([]*cryptoagility.Policy{policy.OperatorPolicy, policy.TenantPolicy})
 	if err != nil {
 		return VolumeParams{}, err
 	}
 	if p.Cipher == "" {
-		p.Cipher = DefaultVolumeCipher
+		p.Cipher = volumeCiphers[p.Integrity][0]
 	}
 	if p.KDF.Type == "" {
 		p.KDF.Type = luks2.DefaultKDFType()
-	}
-	if p.Integrity == "" {
-		p.Integrity = IntegrityNone
-	}
-	if p.Integrity != IntegrityNone {
-		return VolumeParams{}, fmt.Errorf("%w: integrity mode %q (block integrity is go-luks2 integrity)", ErrAlgorithmNotAllowed, p.Integrity)
 	}
 	if len(policy.Ciphers) > 0 && !slices.Contains(policy.Ciphers, p.Cipher) {
 		return VolumeParams{}, fmt.Errorf("%w: cipher %q", ErrAlgorithmNotAllowed, p.Cipher)
@@ -339,8 +372,14 @@ func (p VolumeParams) Negotiate(policy VolumePolicy) (VolumeParams, error) {
 	return p, nil
 }
 
+// formatParams are p's go-luks2 parameters. go-luks2 has no name for a volume
+// without block integrity: its empty mode is IntegrityNone.
 func (p VolumeParams) formatParams() luks2.FormatParams {
-	return luks2.FormatParams{Cipher: p.Cipher, KeySize: p.KeySize, KDF: p.KDF}
+	mode := p.Integrity
+	if mode == IntegrityNone {
+		mode = ""
+	}
+	return luks2.FormatParams{Cipher: p.Cipher, KeySize: p.KeySize, KDF: p.KDF, Integrity: mode}
 }
 
 // FormatWithRelease creates a LUKS2 container on v whose only keyslot
@@ -356,7 +395,7 @@ func FormatWithRelease(ctx context.Context, v *luks2.Volume, p *ReleaseProvider,
 	if err != nil {
 		return luks2.Enrollment{}, err
 	}
-	p.integrity = params.Integrity
+	p = p.withIntegrity(params.Integrity)
 	boot, err := bootstrapCredential()
 	if err != nil {
 		return luks2.Enrollment{}, err
@@ -404,6 +443,11 @@ func bootstrapCredential() (enclave.ByteAccess, error) {
 // policy given, the operator's and the tenant's, limits the keyslot's KDF:
 // one outside a policy is refused with cryptoagility.ErrNoAllowedAlgorithm
 // before the release is called.
+//
+// The token records the integrity mode of v's header. When p comes from a
+// token of another mode, or a key-release token of v records another mode
+// than the header has, nothing is written and the error is
+// ErrInvalidReleaseToken.
 func Enroll(ctx context.Context, v *luks2.Volume, key *luks2.Key, p *ReleaseProvider, kdf luks2.KDFParams, policies ...*cryptoagility.Policy) (luks2.Enrollment, error) {
 	if v == nil || key == nil || p == nil {
 		return luks2.Enrollment{}, fmt.Errorf("%w: nil volume, key or provider", ErrInvalidConfig)
@@ -413,6 +457,9 @@ func Enroll(ctx context.Context, v *luks2.Volume, key *luks2.Key, p *ReleaseProv
 	}
 	kdf, err := chooseKDF(kdf, policies)
 	if err != nil {
+		return luks2.Enrollment{}, err
+	}
+	if p, err = providerForVolume(ctx, v, p); err != nil {
 		return luks2.Enrollment{}, err
 	}
 	enr, err := v.Enroll(ctx, key, p, luks2.KeyslotParams{KDF: kdf})
@@ -447,16 +494,57 @@ func releaseTokens(ctx context.Context, v *luks2.Volume) (*luks2.Header, []relea
 	return h, out, nil
 }
 
+// providerForVolume returns p for a new token of v: it records the integrity
+// mode v's header has. A mode p took from a token, or one a key-release token
+// of v records, that is not the header's is refused, so that a new token
+// never confirms a header whose mode was changed.
+func providerForVolume(ctx context.Context, v *luks2.Volume, p *ReleaseProvider) (*ReleaseProvider, error) {
+	h, err := v.Header(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("luks: read header of %s: %w", v.Path(), err)
+	}
+	stored, err := readHeaderValues(h)
+	if err != nil {
+		return nil, err
+	}
+	mode := p.integrity
+	if mode == "" {
+		mode = IntegrityNone
+		if segments := h.Segments(); len(segments) > 0 {
+			mode = stored.integrity[segments[0].ID]
+		}
+	}
+	if err := matchIntegrity(h, stored, mode); err != nil {
+		return nil, fmt.Errorf("luks: key %q on %s: %w", p.keyID, v.Path(), err)
+	}
+	for id, t := range h.Tokens() {
+		if t.Type != TokenTypeKeyRelease {
+			continue
+		}
+		// A malformed token opens nothing, and says nothing of the mode.
+		if recorded, err := tokenString(t, tokenIntegrity); err == nil && recorded != mode {
+			return nil, fmt.Errorf("luks: key %q on %s: token %d: %w: integrity mode %q, the header has %q",
+				p.keyID, v.Path(), id, ErrInvalidReleaseToken, recorded, mode)
+		}
+	}
+	return p.withIntegrity(mode), nil
+}
+
 // unlockByToken tries each key-release token of v in id order and returns
 // the volume key with the token that opened it. Every failure, a refused
 // release included, is returned when none opens. A keyslot whose header
 // values a policy does not permit is not tried, and a token left with none
-// calls no release.
+// calls no release; nor does a token whose integrity mode is not the
+// header's.
 func unlockByToken(ctx context.Context, v *luks2.Volume, release ReleaseFunc, recipient Recipient, policies []*cryptoagility.Policy) (*luks2.Key, releaseToken, error) {
 	if err := validatePolicies(policies); err != nil {
 		return nil, releaseToken{}, err
 	}
 	h, tokens, err := releaseTokens(ctx, v)
+	if err != nil {
+		return nil, releaseToken{}, err
+	}
+	stored, err := readHeaderValues(h)
 	if err != nil {
 		return nil, releaseToken{}, err
 	}
@@ -467,7 +555,13 @@ func unlockByToken(ctx context.Context, v *luks2.Volume, release ReleaseFunc, re
 			errs = append(errs, fmt.Errorf("token %d: %w", rt.id, err))
 			continue
 		}
-		if p.keyslots, err = permitKeyslots(h, p.keyslots, p.integrity, policies); err != nil {
+		if err = permitIntegrity(stored, p.integrity, policies); err == nil {
+			err = matchIntegrity(h, stored, p.integrity)
+		}
+		if err == nil {
+			p.keyslots, err = permitKeyslots(h, stored, p.keyslots, policies)
+		}
+		if err != nil {
 			errs = append(errs, fmt.Errorf("token %d (key %q): %w", rt.id, p.keyID, err))
 			continue
 		}
@@ -485,6 +579,11 @@ func unlockByToken(ctx context.Context, v *luks2.Volume, release ReleaseFunc, re
 // key-release token names. A node whose evidence is refused gets no key.
 // The caller destroys the key.
 //
+// The integrity mode the token records is compared with the one in the
+// volume's header before the release is called; a difference, in either
+// direction, is ErrInvalidReleaseToken. Both are in the plaintext header, so
+// this finds one changed without the other, not both changed alike.
+//
 // Each policy given, the operator's and the tenant's, is checked against the
 // volume's header before the release is called. Opening a volume is not a
 // new use: a value a policy retired opens it until its VerifyUntil, then the
@@ -499,7 +598,9 @@ func UnlockWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFunc
 
 // ActivateWithRelease unlocks v with its released credential and maps it
 // as name; the volume key goes to dm-crypt through the kernel keyring and
-// is destroyed here. The policies limit it as they limit UnlockWithRelease.
+// is destroyed here. A volume with an integrity mode is mapped through
+// dm-integrity, and a block changed on the device fails to read; no mode
+// detects a rollback. The policies limit it as they limit UnlockWithRelease.
 func ActivateWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFunc, recipient Recipient, name string, policies ...*cryptoagility.Policy) (*dmcrypt.Mapping, error) {
 	if err := dmcrypt.ValidateName(name); err != nil {
 		return nil, fmt.Errorf("luks: mapping name %q: %w", name, err)
@@ -525,7 +626,8 @@ func ActivateWithRelease(ctx context.Context, v *luks2.Volume, release ReleaseFu
 // and token. The volume key and the data are untouched. A failure before
 // the old keyslot is removed leaves the old credential working. The
 // policies limit the new keyslot as they limit Enroll, before any release is
-// called, and the opening of the volume as they limit UnlockWithRelease.
+// called, and the opening of the volume as they limit UnlockWithRelease. The
+// new token records the integrity mode of the header, as Enroll's does.
 func RotateRelease(ctx context.Context, v *luks2.Volume, next *ReleaseProvider, kdf luks2.KDFParams, policies ...*cryptoagility.Policy) (luks2.Enrollment, error) {
 	if v == nil || next == nil {
 		return luks2.Enrollment{}, fmt.Errorf("%w: nil volume or provider", ErrInvalidConfig)
@@ -542,6 +644,9 @@ func RotateRelease(ctx context.Context, v *luks2.Volume, next *ReleaseProvider, 
 		return luks2.Enrollment{}, err
 	}
 	defer key.Destroy()
+	if next, err = providerForVolume(ctx, v, next); err != nil {
+		return luks2.Enrollment{}, err
+	}
 	enr, err := v.Enroll(ctx, key, next, luks2.KeyslotParams{KDF: kdf})
 	if err != nil {
 		return luks2.Enrollment{}, fmt.Errorf("luks: enroll rotated key %q on %s: %w", next.keyID, v.Path(), err)
