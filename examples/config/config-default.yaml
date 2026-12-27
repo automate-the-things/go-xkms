@@ -30,11 +30,12 @@ logging:
   level: info
   format: json
 
-# The Unix socket is TLS-only. Without cert_file/key_file the node serves its
-# bootstrap certificate, which names localhost (the authority a unix:// client
-# dials).
+# The Unix socket is TLS-only. Without cert_file/key_file the embedded CA below
+# issues the server certificate for server_cn (localhost is the authority a
+# unix:// client dials).
 tls:
   enabled: true
+  server_cn: localhost
   include_localhost_sans: true
   # The init mTLS administrator needs its certificate requested; "verify"
   # still lets clients without one connect (issue #2254).
@@ -45,6 +46,13 @@ tls:
 auth:
   enabled: true
   type: composite
+
+# Encryption at rest. `xkmsd init` provisions the barrier. A passphrase barrier
+# never auto-unseals: an operator unseals the node after every start. For an
+# unattended start configure a hardware strategy ("tpm2" or "pkcs11").
+barrier:
+  enabled: true
+  strategy: passphrase
 
 # Rate limiting is typically not needed for local access
 ratelimit:
@@ -70,3 +78,22 @@ backends:
   pkcs8:
     enabled: true
     path: /var/lib/xkms/keys
+
+# Embedded certificate authority: xkmsd creates this root on the first start and
+# issues its own TLS server certificate from it.
+ca:
+  identity:
+    - subject:
+        cn: "xkms Root CA"
+        organization: "go-xkms"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+      keystore-type: "software"
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365

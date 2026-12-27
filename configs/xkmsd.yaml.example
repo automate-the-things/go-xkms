@@ -90,6 +90,13 @@ auth:
   # mTLS authentication
   mtls: false
 
+# Encryption at rest. `xkmsd init` provisions the barrier. A passphrase barrier
+# never auto-unseals: an operator unseals the node after every start. For an
+# unattended start configure a hardware strategy ("tpm2" or "pkcs11").
+barrier:
+  enabled: true
+  strategy: passphrase
+
 # Rate limiting configuration
 ratelimit:
   enabled: false
@@ -215,3 +222,22 @@ backends:
 # - XKMS_STORAGE_PATH: Override storage path
 # - XKMS_RNG_MODE: Override RNG mode
 # - XKMS_RNG_FALLBACK_MODE: Override RNG fallback mode
+
+# Embedded certificate authority: xkmsd creates this root on the first start and
+# issues its own TLS server certificate from it.
+ca:
+  identity:
+    - subject:
+        cn: "xkms Root CA"
+        organization: "go-xkms"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+      keystore-type: "software"
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365

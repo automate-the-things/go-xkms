@@ -126,6 +126,20 @@ func TestExampleConfigs_SecretsResolve(t *testing.T) {
 	}
 }
 
+// TestExampleConfigs_NoComplianceGaps asserts that no shipped daemon
+// configuration reports a compliance gap. cmd/xkmsd ends at startup on any gap
+// and has no override, so an example with one loads and validates and still
+// never starts a daemon.
+func TestExampleConfigs_NoComplianceGaps(t *testing.T) {
+	for _, rel := range exampleServerConfigs {
+		t.Run(rel, func(t *testing.T) {
+			cfg, err := config.Load(repoPath(rel))
+			require.NoError(t, err, "example configuration must load and validate")
+			assert.Empty(t, cfg.ComplianceGaps(), "xkmsd refuses to start with a compliance gap")
+		})
+	}
+}
+
 // TestExampleConfigs_AuthCompanionConfigPresent asserts the companion
 // configuration each auth type requires is actually present in the example
 // files, independent of the substitution the test above performs. This is what
