@@ -7,7 +7,7 @@ and the file that defines it. It lists only surfaces the code has. A surface
 the row names that the code does not yet have is listed under
 [Not yet in the code](#not-yet-in-the-code).
 
-Platform version: `0.67.0-alpha` (`VERSION`).
+Platform version: `0.70.0-alpha` (`VERSION`).
 
 ## Compatibility rule
 
@@ -24,8 +24,8 @@ Platform version: `0.67.0-alpha` (`VERSION`).
 
 | Surface | Version | Defined in | Guard |
 |---|---|---|---|
-| `sdk/go` exported API (module `github.com/jeremyhahn/go-xkms/sdk/go`) | `0.67.0-alpha` (lockstep with the root module) | `sdk/go/go.mod`, `sdk/go/` | patch releases only: no added, removed or changed name (see [Go API guard](#go-api-guard)) |
-| Root module `github.com/jeremyhahn/go-xkms` exported API (`pkg/`) | `0.67.0-alpha` | `go.mod`, `pkg/` | patch releases only: no added, removed or changed name (see [Go API guard](#go-api-guard)) |
+| `sdk/go` exported API (module `github.com/jeremyhahn/go-xkms/sdk/go`) | `0.70.0-alpha` (lockstep with the root module) | `sdk/go/go.mod`, `sdk/go/` | patch releases only: no added, removed or changed name (see [Go API guard](#go-api-guard)) |
+| Root module `github.com/jeremyhahn/go-xkms` exported API (`pkg/`) | `0.70.0-alpha` | `go.mod`, `pkg/` | patch releases only: no added, removed or changed name (see [Go API guard](#go-api-guard)) |
 
 These are the only two Go modules (`go.mod`, `sdk/go/go.mod`).
 
