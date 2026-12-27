@@ -15,6 +15,7 @@ package appraisal
 
 import (
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"errors"
 	"reflect"
@@ -431,6 +432,51 @@ func TestResult_LaunchCoverage(t *testing.T) {
 		}
 		if got := launchLogCheck(t, result.Checks); got.Outcome != AppraisalAbsent {
 			t.Fatalf("launch-log check %+v, want absent", got)
+		}
+	})
+
+	// A PC boot log holds the firmware's and boot loader's events and no
+	// launch: it makes its own claims, and the coverage comes from the
+	// launch log alone.
+	t.Run("PCBootLog", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			pcr          int
+			configured   []uint32
+			withLog      bool
+			wantCoverage string
+		}{
+			{"NoLaunchLogStatesNoCoverage", 15, []uint32{15}, false, ""},
+			{"NonResettableRegisterCoversSinceBoot", 15, []uint32{15}, true, LaunchCoverageSinceBoot},
+			{"ResettableRegisterCoversSinceReset", 16, []uint32{16}, true, LaunchCoverageSinceReset},
+			{"UnconfiguredAppraiserIsUnproven", 15, nil, true, LaunchCoverageUnproven},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := newHostWorld(t)
+				if tc.configured != nil {
+					WithLaunchRegisters(tc.configured...)(w.app)
+				}
+				log, quoted := launchOn(t, tc.pcr)
+				eventLog, pcrs := appraisaltest.BootEventLogBank(crypto.SHA256, appraisaltest.PCBoot(crypto.SHA256))
+				if tc.withLog {
+					pcrs[uint32(tc.pcr)] = quoted
+				} else {
+					log = nil
+				}
+				w.putReferenceValues(t, "pc", pcrs)
+				req := launchQuoteRequest(w.hostEvidence(t, pcrs, "pc"), log)
+				req.EventLog = eventLog
+				result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+				if err != nil {
+					t.Fatalf("AppraiseQuote: %v", err)
+				}
+				if result.LaunchCoverage != tc.wantCoverage {
+					t.Fatalf("launch coverage %q, want %q: %+v", result.LaunchCoverage, tc.wantCoverage, result.Checks)
+				}
+				if len(result.UEFIFirmware) == 0 || len(result.UEFIBoot) == 0 {
+					t.Fatalf("UEFI claims = %+v %+v, want both layers beside the coverage: %+v", result.UEFIFirmware, result.UEFIBoot, result.Checks)
+				}
+			})
 		}
 	})
 }
