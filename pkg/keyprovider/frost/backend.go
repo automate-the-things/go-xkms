@@ -23,8 +23,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -377,6 +378,11 @@ func (b *FrostBackend) Decrypter(ctx context.Context, attrs *types.KeyAttributes
 
 // RotateKey rotates a FROST key by generating new key shares.
 // This preserves the key ID but generates new key material.
+//
+// The new package is generated and its secret share sealed before anything
+// stored changes, and a failure while saving it puts the old records back,
+// so a failed rotation keeps the old key. A key generation refuses, such as
+// an imported one with threshold 1, cannot be rotated.
 func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	b.mu.RLock()
 	if b.closed {
@@ -396,11 +402,6 @@ func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes
 		return err
 	}
 
-	// Delete existing key
-	if err := b.keystore.DeleteKey(ctx, keyID); err != nil {
-		return &errs.Wrapped{Msg: "failed to delete old key", Err: err}
-	}
-
 	// Generate new key with same parameters
 	genConfig := FrostConfig{
 		Threshold:     metadata.Threshold,
@@ -409,10 +410,16 @@ func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes
 		Participants:  metadata.Participants,
 		ParticipantID: metadata.ParticipantID,
 	}
+	if err := genConfig.Validate(); err != nil {
+		return &errs.Wrapped{Msg: "key cannot be rotated", Err: err}
+	}
 
 	packages, _, err := b.keyGenerator.Generate(genConfig)
 	if err != nil {
 		return &errs.Wrapped{Msg: "key generation failed", Err: err}
+	}
+	if metadata.ParticipantID < 1 || metadata.ParticipantID > uint32(len(packages)) {
+		return &errs.Message{Msg: fmt.Sprintf("invalid participant ID: %d", metadata.ParticipantID)}
 	}
 
 	pkg := packages[metadata.ParticipantID-1]
@@ -430,8 +437,8 @@ func (b *FrostBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes
 		SecretBackendType: b.config.SecretBackend.Type(),
 	}
 
-	// Store new key package
-	if err := b.keystore.StoreKeyPackage(ctx, keyID, pkg, newMetadata); err != nil {
+	// Replace the stored key package
+	if err := b.keystore.replaceKeyPackage(ctx, keyID, pkg, newMetadata); err != nil {
 		return &errs.Wrapped{Msg: "failed to store rotated key", Err: err}
 	}
 
@@ -530,4 +537,120 @@ func (h *FrostKeyHandle) Public() crypto.PublicKey {
 // KeyStore returns the keystore for direct access (used by gRPC service for import)
 func (b *FrostBackend) KeyStore() *KeyStore {
 	return b.keystore
+}
+
+// restoreTimeout bounds putting a key's old records back after a failed
+// replacement.
+const restoreTimeout = 30 * time.Second
+
+// keyRecords is every stored record of one FROST key. A share or secret that
+// was not stored is absent from shares or nil.
+type keyRecords struct {
+	key    *FrostKey
+	shares map[uint32]*FrostShare
+	secret *FrostSecretShare
+}
+
+// replaceKeyPackage stores pkg over the existing key keyID, whose total and
+// participant ID metadata must keep. The new secret share is sealed before
+// any record changes, and the sealed old one is overwritten last. When a
+// write fails, the old records are put back and the failure is returned,
+// joined with any failure to restore.
+func (ks *KeyStore) replaceKeyPackage(ctx context.Context, keyID string, pkg *KeyPackage, metadata *KeyMetadata) error {
+	if err := ks.canSeal(); err != nil {
+		return err
+	}
+	old, err := ks.loadRecords(ctx, keyID)
+	if err != nil {
+		return err
+	}
+	sealed, err := ks.secretBackend.Seal(ctx, pkg.SecretShare.Value, ks.secretSealOptions(keyID))
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to seal secret share", Err: err}
+	}
+
+	if err := ks.overwriteRecords(ctx, old, pkg, metadata, sealed); err != nil {
+		// The caller's context may be what ended the write.
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreTimeout)
+		defer cancel()
+		return errors.Join(err, ks.restoreRecords(restoreCtx, old))
+	}
+	return nil
+}
+
+// overwriteRecords saves the new key over old's records and deletes the old
+// verification shares pkg has no counterpart for.
+func (ks *KeyStore) overwriteRecords(ctx context.Context, old *keyRecords, pkg *KeyPackage, metadata *KeyMetadata, sealed *types.SealedData) error {
+	keyID := old.key.Name
+	key := &FrostKey{Name: keyID, Metadata: *metadata, GroupPublicKey: pkg.GroupPublicKey}
+	if err := ks.keys.Save(ctx, key); err != nil {
+		return &StoreError{Op: "save key", Key: keyID, Err: err}
+	}
+	for index, share := range old.shares {
+		if _, replaced := pkg.VerificationShares[index]; replaced {
+			continue
+		}
+		if err := ks.shares.Delete(ctx, share); err != nil {
+			return &StoreError{Op: "delete verification share", Key: share.Name, Err: err}
+		}
+	}
+	return ks.storeShares(ctx, keyID, pkg, metadata, sealed)
+}
+
+// loadRecords loads every stored record of keyID.
+func (ks *KeyStore) loadRecords(ctx context.Context, keyID string) (*keyRecords, error) {
+	key, err := ks.loadKey(ctx, keyID)
+	if err != nil {
+		return nil, err
+	}
+	records := &keyRecords{key: key, shares: make(map[uint32]*FrostShare)}
+	for index := uint32(1); index <= uint32(key.Metadata.Total); index++ {
+		name := shareName(keyID, index)
+		share, err := ks.shares.GetByNaturalKey(ctx, name)
+		if qrdbsdk.IsDAONotFound(err) {
+			continue
+		}
+		if err != nil {
+			return nil, &StoreError{Op: "load verification share", Key: name, Err: err}
+		}
+		records.shares[index] = share
+	}
+	secret, err := ks.secrets.GetByNaturalKey(ctx, shareName(keyID, key.Metadata.ParticipantID))
+	if err != nil && !qrdbsdk.IsDAONotFound(err) {
+		return nil, &StoreError{Op: "load secret share", Key: keyID, Err: err}
+	}
+	if err == nil {
+		records.secret = secret
+	}
+	return records, nil
+}
+
+// restoreRecords puts old back as the stored key. It tries every record, so
+// one that cannot be written does not keep the others from being restored,
+// and returns every failure joined.
+func (ks *KeyStore) restoreRecords(ctx context.Context, old *keyRecords) error {
+	keyID := old.key.Name
+	var restoreErr error
+	fail := func(op, name string, err error) {
+		if err != nil {
+			restoreErr = errors.Join(restoreErr, &StoreError{Op: op, Key: name, Err: err})
+		}
+	}
+
+	secretName := shareName(keyID, old.key.Metadata.ParticipantID)
+	if old.secret != nil {
+		fail("restore secret share", secretName, ks.secrets.Save(ctx, old.secret))
+	} else {
+		fail("restore secret share", secretName, deleteByName(ctx, ks.secrets, secretName))
+	}
+	for index := uint32(1); index <= uint32(old.key.Metadata.Total); index++ {
+		name := shareName(keyID, index)
+		if share, stored := old.shares[index]; stored {
+			fail("restore verification share", name, ks.shares.Save(ctx, share))
+		} else {
+			fail("restore verification share", name, deleteByName(ctx, ks.shares, name))
+		}
+	}
+	fail("restore key", keyID, ks.keys.Save(ctx, old.key))
+	return restoreErr
 }

@@ -129,7 +129,7 @@ exactly as the key lifecycle RPCs do (go-xkms#1218).
   no tenant holds gets, on every transport.
 - **Import writes only into the caller's tenant.** `FrostImportKey` stamps the
   caller's tenant (`FrostBackend.ImportKeyPackage`,
-  `pkg/keyprovider/frost/backend.go:464`), so importing a package under
+  `pkg/keyprovider/frost/backend.go:474`), so importing a package under
   another tenant's key ID creates the caller's own key rather than replacing
   the other tenant's share.
 - **Listing is the caller's tenant only.** A platform-scoped caller — no
