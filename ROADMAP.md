@@ -178,8 +178,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **device-policy-document** — a tenant's device-share policy stored, signed and served to its hosts — [#3214](../../issues/3214) — open
 - **backend-registry** — `xkmsd` builds every backend from the registry, with no closed configuration — [#3492](../../issues/3492) — open
 - **acme-issuance** — one ACME client library, `pkg/acme/client`, behind two front ends: xkey `acme` and `cmd/acme-client` (GUI under the window's tag, `gui` today and `desktop` under `client-desktop-app`; headless without it) — [#3966](../../issues/3966), [#4088](../../issues/4088) — open
-- **authz-device-onboarding** — onboarding as users:invite and device-onboarding permissions — [#2091](../../issues/2091) — blocked: the operations `devices:onboard` gates are not decided
-- **authz-peercred-roles** — peer-credential roles by go-qrdb role ID — [#2609](../../issues/2609) — blocked: the use of go-qrdb's peer-credential accounts is not decided
+- **authz-device-onboarding** — onboarding as users:invite and device-onboarding permissions — [#2091](../../issues/2091) — open
+- **authz-peercred-roles** — peer-credential roles by go-qrdb role ID — [#2609](../../issues/2609) — open
 - **authz-permission-vocabulary** — go-qrdb's permission constants, xkms-only ones registered — [#2610](../../issues/2610) — open
 - **authz-tenant-iam** — cross-tenant user and role administration — [#2612](../../issues/2612) — open
 - **authz-tenant-ou** — the tenant as subject OU on every issuance path — [#2613](../../issues/2613) — open
