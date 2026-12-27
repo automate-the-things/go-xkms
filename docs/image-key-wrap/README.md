@@ -10,3 +10,7 @@ Images in the ocicrypt encrypted-layer format carry each layer encrypted with it
 ## Acceptance
 
 go-xkms serves the ocicrypt key-provider protocol for a named tenant image key that never leaves go-xkms. The key-provider wrap call wraps a layer key of an image in the ocicrypt encrypted-layer format (`+encrypted` layer media types, wrapped keys in layer annotations); the unwrap call is a key release under the image's release policy (`attested-key-release`). A layer key is stored only wrapped under that image key: no registry, node disk or file holds one in the clear. Algorithms are negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)); default: the key wrap `AES_256_KWP`. Rotating the image key rewraps without re-encrypting layers. Seam: provides go-quicbaas `image-encryption`.
+
+## Planned, and what is on main
+
+The feature is planned: the Acceptance section above is the target. On main today, only the algorithm use `image-layer-key-wrap` exists (`pkg/cryptoagility/use.go`), with its default `AES_256_KWP`. The key-provider service, the wrap call and the unwrap call are not built yet.

@@ -2,9 +2,8 @@
 
 > **Status: NORMATIVE** · Feature: `audit-log` · Repo: `go-xkms` · Last verified: 2026-10-12
 
-No API surface for the product audit log (`pkg/audit`): its query routes, RPCs
-and MCP method were removed; the read side is go-qrdb's `AuditService`.
-Writers use `pkg/audit` in-process.
+No API surface for the product audit log (`pkg/audit`): the read side is
+go-qrdb's `AuditService`. Writers use `pkg/audit` in-process.
 
 ## ACME audit trail
 
