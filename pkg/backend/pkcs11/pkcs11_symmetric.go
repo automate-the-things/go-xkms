@@ -156,7 +156,13 @@ const cbcIVSize = aes.BlockSize
 // backend.ErrOperationNotSupported -- so a genuinely unavailable mechanism is
 // classified as a capability boundary (501 / Unimplemented) at the service
 // layer rather than surfacing as a 500 or an opaque CKR_MECHANISM_INVALID.
+//
+// It takes b.mu for reading, because SetSessionPool probes again under that
+// lock; the caller must not hold it.
 func (b *Backend) requireCipherMechanism(mode types.CipherMode) (uint, error) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+
 	var mechanism uint
 	var mechanismName string
 	var supported bool
@@ -350,11 +356,10 @@ func (e *pkcs11SymmetricEncrypter) Encrypt(plaintext []byte, opts *types.Encrypt
 		return nil, &errs.Message{Msg: "PKCS#11 context not initialized"}
 	}
 
-	// Resolve the token slot the same way every other operation on this
-	// backend does. Taking the first enumerated slot would ignore the
-	// configured TokenLabel and silently operate on whichever token the module
-	// happens to list first, which on a multi-token host is not the caller's.
-	slot, slotErr := e.backend.resolveSlot()
+	// Use the token that holds this backend's keys: the session pool's when
+	// there is a pool, otherwise the configured one. Any other slot, such as
+	// the first enumerated, can be a token without the key or the mechanism.
+	slot, slotErr := e.backend.keySlot()
 	if slotErr != nil {
 		return nil, slotErr
 	}
@@ -510,11 +515,10 @@ func (e *pkcs11SymmetricEncrypter) Decrypt(data *types.EncryptedData, opts *type
 		return nil, &errs.Message{Msg: "PKCS#11 context not initialized"}
 	}
 
-	// Resolve the token slot the same way every other operation on this
-	// backend does. Taking the first enumerated slot would ignore the
-	// configured TokenLabel and silently operate on whichever token the module
-	// happens to list first, which on a multi-token host is not the caller's.
-	slot, err := e.backend.resolveSlot()
+	// Use the token that holds this backend's keys: the session pool's when
+	// there is a pool, otherwise the configured one. Any other slot, such as
+	// the first enumerated, can be a token without the key or the mechanism.
+	slot, err := e.backend.keySlot()
 	if err != nil {
 		return nil, err
 	}
@@ -574,8 +578,8 @@ func (e *pkcs11SymmetricEncrypter) Decrypt(data *types.EncryptedData, opts *type
 	return decryptGCM(e.backend.p11ctx, session, mechanism, handle, fullCiphertext)
 }
 
-// withKeySession opens a session on the token's resolved slot, logs in, finds
-// the object handle for e.attrs' key, and calls fn with the session and
+// withKeySession opens a session on the token that holds the backend's keys
+// (see keySlotLocked), logs in, finds the object handle for e.attrs' key, and calls fn with the session and
 // handle. The session is closed when this returns. It exists so the
 // open/login/find-object sequence -- and the rule that this backend never
 // calls C_Logout, because that affects every session on the token, not just
@@ -586,7 +590,7 @@ func (e *pkcs11SymmetricEncrypter) withKeySession(fn func(session pkcs11.Session
 		return &errs.Message{Msg: "PKCS#11 context not initialized"}
 	}
 
-	slot, err := e.backend.resolveSlot()
+	slot, err := e.backend.keySlot()
 	if err != nil {
 		return err
 	}

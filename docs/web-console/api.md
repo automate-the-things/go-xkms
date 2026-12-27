@@ -110,8 +110,8 @@ and the console screen.
 ## Cluster and auth factors are go-qrdb's
 
 Cluster status, membership and per-user auth factors are go-qrdb services
-(`AdminService`, `UserAuthFactorService`), registered on xkmsd's gRPC server
-and Unix socket by `pkg/server/qrdb_control_plane.go`. xkms does not re-host
+(`AdminService`, `UserAuthFactorService`), served by xkmsd's embedded go-qrdb
+node on its own listeners (`pkg/server/qrdb_node.go`). xkms does not re-host
 them over REST, so the console has no Cluster or Auth Factors page; use
 `xkmsctl cluster` and `xkmsctl auth factor`. The dashboard's cluster card
 reads the `cluster` capability flag from `GET /api/v1/auth/me`.
