@@ -23,4 +23,11 @@ A volume on a node is opened as LUKS2 with a keyslot credential that go-xkms rel
 - `VolumeParams.Negotiate` fills in the defaults: cipher `aes-xts-plain64`, go-luks2's KDF for the running mode, and integrity mode `none`. It refuses a cipher or KDF that is outside a `VolumePolicy` or that the build lacks, and refuses any integrity mode other than `none`.
 - The crypto policy governs the cipher, key size, KDF and integrity mode of a volume when the caller passes it. A new volume or keyslot takes them only from the allowed set (`ErrNoAllowedAlgorithm`). An existing volume with a retired value opens until the policy's `VerifyUntil`; after that it is refused with `ErrAlgorithmRetired` before the release is called. Where the policy limits a parameter, a header value it does not know (another KDF, a segment under dm-integrity) is refused before the release too. A default the policy permits stays the default of go-luks2, and an Argon2 cost with no KDF named is judged as `argon2id`. With no policy nothing changes.
 
-Tests: `pkg/luks/keyrelease_test.go`, and `make integration-test-luks-key-release` (`test/integration/luks-key-release/`).
+An SDK user imports `github.com/jeremyhahn/go-xkms/sdk/go/luks`, which re-exports these types, functions and errors, and the `Release` and `RefusalError` that a `ReleaseFunc` returns. The volume itself is a go-luks2 `*luks2.Volume`, opened with `luks2.Open`.
+
+Tests:
+
+- `pkg/luks/keyrelease_test.go`: format, unlock, rotate and the refusals.
+- `pkg/luks/keyrelease_enroll_test.go`: `Enroll` on a volume that a passphrase opens; the passphrase still opens it afterwards.
+- `sdk/go/luks/luks_test.go`: format, unlock and a refused release through the SDK's names only.
+- `make integration-test-luks-key-release` (`test/integration/luks-key-release/`): the lifecycle, and `Enroll` and `ActivateWithRelease` on an existing volume. As root it maps the volume, writes and reads data through the mapping, and checks that dm-crypt took the volume key as a `logon` key that is no longer in the keyring. Without root it checks that the activation is refused, and maps nothing.
