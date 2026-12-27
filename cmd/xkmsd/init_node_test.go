@@ -127,5 +127,5 @@ func TestUnsealDurableInitNode_RefusesShamir(t *testing.T) {
 }
 
 // =============================================================================
-// executeCeremony (single-admin) — admin factors survive a node reopen
+// bootstrapDurableAdmin — admin factors survive a node reopen
 // =============================================================================

@@ -20,13 +20,13 @@ your scrape targets (Prometheus, an operator's `curl`) can reach.
 
 ## What every transport contributes, indirectly
 
-Every REST, gRPC, and Unix request — and, through `XKMSService`, every QUIC
-and embedded-SDK call — updates the counters and histograms this endpoint
-serves. See [`architecture.md`](architecture.md) for exactly which method
+Every operation, whichever transport it arrives on, updates the operation
+counters and histograms this endpoint serves, because `XKMSService` records
+them below all transports. The request metrics are different: they cover REST
+and network gRPC only, see
+[`user.md`](user.md#requests-and-connections-by-transport). See [`architecture.md`](architecture.md) for exactly which method
 call increments which series, and [`engineering.md`](engineering.md) for the
-full metric/label reference. There is no per-transport API contract to
-document beyond that: the metrics surface is uniform across transports
-because instrumentation happens once, below all of them.
+full metric/label reference.
 
 ## Example scrape
 

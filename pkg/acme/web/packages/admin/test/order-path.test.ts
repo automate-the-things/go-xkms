@@ -1,4 +1,4 @@
-// Run: node --test test/ (make test-web).
+// Run: npm test in packages/admin, node --test test/*.test.ts (make test-web).
 //
 // Full-width order and account IDs survive list decoding, and opening a
 // listed order requests it under its exact IDs (#3137, #3207). Every other
