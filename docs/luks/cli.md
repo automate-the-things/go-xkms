@@ -1,6 +1,6 @@
 # LUKS (root module) — CLI
 
-> **Status: NORMATIVE** · Feature: `luks` · Repo: `go-xkms` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `luks` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 **No `xkmsctl` surface.** Verified: no case-insensitive match for `luks`
 anywhere under `cmd/xkmsctl` (excluding this package's own tests, which do
