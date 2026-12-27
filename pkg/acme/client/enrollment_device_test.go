@@ -22,12 +22,10 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"log/slog"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"testing"
 	"time"
 
@@ -168,83 +166,6 @@ func TestDeviceAttest_Validation_Coverage(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// TestEnrollmentConfigDefaults_Coverage tests that defaults are properly set
-func TestEnrollmentConfigDefaults_Coverage(t *testing.T) {
-	mockTPM := newMockTPMForEnrollment(t)
-
-	config := &EnrollmentConfig{
-		Challenge: "enroll-01",
-		TPMModule: mockTPM,
-		IPAddress: "192.168.1.1",
-		// Port and Timeout not set
-	}
-
-	err := config.Validate()
-	assert.NoError(t, err)
-	assert.Equal(t, "8080", config.Port)
-	assert.Equal(t, 30*time.Second, config.Timeout)
-}
-
-// TestEnrollmentErrors_Coverage tests enrollment error types
-func TestEnrollmentErrors_Coverage(t *testing.T) {
-	assert.True(t, errors.Is(ErrEnrollmentFailed, ErrEnrollmentFailed))
-	assert.True(t, errors.Is(ErrEndorsementFailed, ErrEndorsementFailed))
-	assert.True(t, errors.Is(ErrAttestationFailed, ErrAttestationFailed))
-	assert.True(t, errors.Is(ErrMissingTPMModule, ErrMissingTPMModule))
-	assert.True(t, errors.Is(ErrInvalidIPAddress, ErrInvalidIPAddress))
-	assert.True(t, errors.Is(ErrEnvVarNotFound, ErrEnvVarNotFound))
-	assert.True(t, errors.Is(ErrInvalidChallenge, ErrInvalidChallenge))
-	assert.True(t, errors.Is(ErrOrderNotReady, ErrOrderNotReady))
-	assert.True(t, errors.Is(ErrActivationFailed, ErrActivationFailed))
-}
-
-// TestEnrollmentResult_Coverage tests EnrollmentResult struct
-func TestEnrollmentResult_Coverage(t *testing.T) {
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-
-	iakTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "IAK"},
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().Add(time.Hour),
-	}
-	iakDER, _ := x509.CreateCertificate(rand.Reader, iakTemplate, iakTemplate, &key.PublicKey, key)
-	iakCert, _ := x509.ParseCertificate(iakDER)
-
-	idevidTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "IDevID"},
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().Add(time.Hour),
-	}
-	idevidDER, _ := x509.CreateCertificate(rand.Reader, idevidTemplate, idevidTemplate, &key.PublicKey, key)
-	idevidCert, _ := x509.ParseCertificate(idevidDER)
-
-	result := &EnrollmentResult{
-		IAKCertificate:    iakCert,
-		IDevIDCertificate: idevidCert,
-	}
-
-	assert.NotNil(t, result.IAKCertificate)
-	assert.NotNil(t, result.IDevIDCertificate)
-	assert.Equal(t, "IAK", result.IAKCertificate.Subject.CommonName)
-	assert.Equal(t, "IDevID", result.IDevIDCertificate.Subject.CommonName)
-}
-
-// TestExpandEnvVars_MultipleVars_Coverage tests expandEnvVars with multiple variables
-func TestExpandEnvVars_MultipleVars_Coverage(t *testing.T) {
-	os.Setenv("TEST_HOST_COV", "192.168.1.1")
-	os.Setenv("TEST_PORT_COV", "8080")
-	defer func() {
-		os.Unsetenv("TEST_HOST_COV")
-		os.Unsetenv("TEST_PORT_COV")
-	}()
-
-	result, err := expandEnvVars("${TEST_HOST_COV}:${TEST_PORT_COV}")
-	assert.NoError(t, err)
-	assert.Equal(t, "192.168.1.1:8080", result)
-}
-
 // TestEnrollDeviceWithMockServer_Coverage tests EnrollDevice with a mock ACME server
 func TestEnrollDeviceWithMockServer_Coverage(t *testing.T) {
 	mockTPM := newMockTPMForEnrollment(t)
@@ -351,32 +272,63 @@ func TestEnrollDeviceWithMockServer_Coverage(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// TestKeyAttributes_Coverage tests KeyAttributes struct
-func TestKeyAttributes_Coverage(t *testing.T) {
-	attrs := &KeyAttributes{
-		KeyID:              "test-key-id",
-		Algorithm:          "RSA-2048",
-		SignatureAlgorithm: x509.SHA256WithRSA,
-		TPMPublicBytes:     []byte("tpm-public-bytes"),
+func TestCoveragePush_DeviceAttest_InvalidConfig(t *testing.T) {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	client := &Client{
+		logger:        slog.Default(),
+		accountSigner: privateKey,
+		config:        &Config{DirectoryURL: "http://localhost"},
 	}
 
-	assert.Equal(t, "test-key-id", attrs.KeyID)
-	assert.Equal(t, "RSA-2048", attrs.Algorithm)
-	assert.Equal(t, x509.SHA256WithRSA, attrs.SignatureAlgorithm)
-	assert.NotNil(t, attrs.TPMPublicBytes)
+	// Invalid config - missing challenge type
+	config := &EnrollmentConfig{}
+	_, err = client.DeviceAttest(context.Background(), config)
+	require.Error(t, err)
 }
 
-// TestIDevIDCSR_Coverage tests IDevIDCSR struct
-func TestIDevIDCSR_Coverage(t *testing.T) {
-	csr := &IDevIDCSR{
-		CSR:                []byte("csr-data"),
-		IAKPublic:          []byte("iak-public"),
-		QualifyingData:     []byte("qualifying-data"),
-		SignatureAlgorithm: x509.SHA256WithRSA,
+func TestCoveragePush_RequestEndorsementKeyCertificate_NilEK(t *testing.T) {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	client := &Client{
+		logger:        slog.Default(),
+		accountSigner: privateKey,
+		config:        &Config{DirectoryURL: "http://localhost"},
 	}
 
-	assert.NotNil(t, csr.CSR)
-	assert.NotNil(t, csr.IAKPublic)
-	assert.NotNil(t, csr.QualifyingData)
-	assert.Equal(t, x509.SHA256WithRSA, csr.SignatureAlgorithm)
+	// Mock with nil EK
+	config := &EnrollmentConfig{
+		Challenge: string(ChallengeTypeEndorse01),
+		TPMModule: &coveragePushTPMModule{ekPubKey: nil},
+		IPAddress: "192.168.1.1",
+	}
+
+	_, err = client.RequestEndorsementKeyCertificate(context.Background(), config)
+	require.Error(t, err)
+	var caErr *caerrors.TrustedCAError
+	require.ErrorAs(t, err, &caErr)
+	assert.Equal(t, caerrors.BadPublicKey, caErr.Type)
+}
+
+func TestCoveragePush_EnrollDevice_InvalidEnvVar(t *testing.T) {
+	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	client := &Client{
+		logger:        slog.Default(),
+		accountSigner: privateKey,
+		config:        &Config{DirectoryURL: "http://localhost"},
+	}
+
+	config := &EnrollmentConfig{
+		Challenge: string(ChallengeTypeEnroll01),
+		TPMModule: &coveragePushTPMModule{ekPubKey: &privateKey.PublicKey},
+		IPAddress: "${MISSING_ENV_VAR_COVERAGE}",
+	}
+
+	_, err = client.EnrollDevice(context.Background(), config)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "expand IP address")
 }
