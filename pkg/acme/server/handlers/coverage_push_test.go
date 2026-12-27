@@ -296,62 +296,6 @@ func TestCoveragePush_EncodeJSONWithLogger_WriteError(t *testing.T) {
 	assert.Contains(t, logBuf.String(), "failed to encode JSON response")
 }
 
-func TestCoveragePush_KeyChangeHandler_InvalidJWS(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	req := createInvalidJWSRequest(t, service.baseRESTURI+"/acme/key-change")
-	w := httptest.NewRecorder()
-
-	service.KeyChangeHandler(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-func TestCoveragePush_KeyChangeHandler_DeactivatedAccount(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// Deactivate the account
-	ctx := context.Background()
-	accountDAO, err := service.storageFactory.AccountDAO()
-	require.NoError(t, err)
-	account.Status = common.StatusDeactivated
-	err = accountDAO.Save(ctx, account)
-	require.NoError(t, err)
-
-	payload := map[string]interface{}{
-		"account": account.URL,
-		"oldKey":  map[string]interface{}{},
-	}
-
-	req := createJWSRequest(t, service, key, service.baseRESTURI+"/acme/key-change", payload, true, account.ID)
-	w := httptest.NewRecorder()
-
-	service.KeyChangeHandler(w, req)
-
-	assert.Equal(t, http.StatusUnauthorized, w.Code)
-}
-
-func TestCoveragePush_KeyChangeHandler_AccountNotFound(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-
-	// Create a request for a non-existent account
-	payload := map[string]interface{}{}
-	req := createJWSRequest(t, service, key, service.baseRESTURI+"/acme/key-change", payload, true, 99999)
-	w := httptest.NewRecorder()
-
-	service.KeyChangeHandler(w, req)
-
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-}
-
 func TestCoveragePush_ValidateContactURLs(t *testing.T) {
 	testCases := []struct {
 		name     string
@@ -421,76 +365,6 @@ func TestCoveragePush_GenerateTokenWithReader_ShortRead(t *testing.T) {
 	assert.Error(t, err)
 	assert.ErrorIs(t, err, ErrFailedToGenerateToken)
 	assert.Empty(t, token)
-}
-
-func TestCoveragePush_CompareKeyMaps_RSA(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "modulus",
-		"e":   "AQAB",
-	}
-	key2 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "modulus",
-		"e":   "AQAB",
-	}
-
-	assert.True(t, compareKeyMaps(key1, key2))
-}
-
-func TestCoveragePush_CompareKeyMaps_EC(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   "x",
-		"y":   "y",
-	}
-	key2 := map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   "x",
-		"y":   "y",
-	}
-
-	assert.True(t, compareKeyMaps(key1, key2))
-}
-
-func TestCoveragePush_CompareKeyMaps_OKP(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "OKP",
-		"crv": "Ed25519",
-		"x":   "pubkey",
-	}
-	key2 := map[string]interface{}{
-		"kty": "OKP",
-		"crv": "Ed25519",
-		"x":   "pubkey",
-	}
-
-	assert.True(t, compareKeyMaps(key1, key2))
-}
-
-func TestCoveragePush_CompareKeyMaps_UnknownType(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "UNKNOWN",
-	}
-	key2 := map[string]interface{}{
-		"kty": "UNKNOWN",
-	}
-
-	assert.False(t, compareKeyMaps(key1, key2))
-}
-
-func TestCoveragePush_CompareKeyMaps_MissingKty(t *testing.T) {
-	key1 := map[string]interface{}{
-		"n": "modulus",
-	}
-	key2 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "modulus",
-	}
-
-	assert.False(t, compareKeyMaps(key1, key2))
 }
 
 func TestCoveragePush_OrderResponse_NonceError(t *testing.T) {

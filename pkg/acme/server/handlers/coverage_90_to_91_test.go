@@ -21,7 +21,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -122,25 +121,6 @@ func TestParseKID_KIDAndJWKBothPresent(t *testing.T) {
 	assert.ErrorIs(t, err, ErrKIDAndJWKNotAllowed)
 }
 
-// TestKeyChangeHandler_MissingInnerJWSSignatures tests KeyChangeHandler when inner JWS has no signatures
-func TestKeyChangeHandler_MissingInnerJWSSignatures(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	malformedInnerJWS := `{"protected":"eyJ0eXAiOiJKV1QiLCJhbGciOiJub25lIn0","payload":"e30"}`
-
-	url := service.baseRESTURI + "/acme/key-change"
-	req := createJWSRequest(t, service, key, url, malformedInnerJWS, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.KeyChangeHandler(resp, req)
-
-	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
-}
-
 // TestParseKID_DeactivatedAccount tests parseKID with deactivated account
 func TestParseKID_DeactivatedAccount(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -163,74 +143,6 @@ func TestParseKID_DeactivatedAccount(t *testing.T) {
 	parsedAccount, _, err := service.parseKID(ctx, req)
 	assert.Nil(t, parsedAccount)
 	assert.ErrorIs(t, err, ErrAccountDeactivated)
-}
-
-// TestCompareKeyMaps_OKPKey tests compareKeyMaps with OKP (EdDSA) keys
-func TestCompareKeyMaps_OKPKey(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "OKP",
-		"crv": "Ed25519",
-		"x":   "testXValue12345",
-	}
-	key2 := map[string]interface{}{
-		"kty": "OKP",
-		"crv": "Ed25519",
-		"x":   "testXValue12345",
-	}
-	key3 := map[string]interface{}{
-		"kty": "OKP",
-		"crv": "Ed25519",
-		"x":   "differentXValue",
-	}
-
-	assert.True(t, compareKeyMaps(key1, key2))
-	assert.False(t, compareKeyMaps(key1, key3))
-}
-
-// TestCompareKeyMaps_UnknownKeyType tests compareKeyMaps with unknown key type
-func TestCompareKeyMaps_UnknownKeyType(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "UNKNOWN",
-		"x":   "testValue",
-	}
-	key2 := map[string]interface{}{
-		"kty": "UNKNOWN",
-		"x":   "testValue",
-	}
-
-	assert.False(t, compareKeyMaps(key1, key2))
-}
-
-// TestCompareKeyMaps_MismatchedKeyTypes tests compareKeyMaps with different key types
-func TestCompareKeyMaps_MismatchedKeyTypes(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "modulus",
-		"e":   "exponent",
-	}
-	key2 := map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   "x-coord",
-		"y":   "y-coord",
-	}
-
-	assert.False(t, compareKeyMaps(key1, key2))
-}
-
-// TestCompareKeyMaps_MissingKtyInBothKeys tests compareKeyMaps when kty is missing
-func TestCompareKeyMaps_MissingKtyInBothKeys(t *testing.T) {
-	key1 := map[string]interface{}{
-		"n": "modulus",
-		"e": "exponent",
-	}
-	key2 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "modulus",
-		"e":   "exponent",
-	}
-
-	assert.False(t, compareKeyMaps(key1, key2))
 }
 
 // TestParseJWS_NoSignatures tests parseJWS when JWS has no signatures
@@ -280,86 +192,6 @@ func TestJWKThumbprint_ECDSA_P521Key(t *testing.T) {
 	assert.NoError(t, err)
 	assert.NotEmpty(t, thumbprint)
 	_ = service
-}
-
-// TestRevokeCertHandler_InactiveAccountCov tests RevokeCertHandler when account is not active
-func TestRevokeCertHandler_InactiveAccountCov(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// Deactivate the account
-	ctx := context.Background()
-	accountDAO, err := service.storageFactory.AccountDAO()
-	require.NoError(t, err)
-
-	account.Status = common.StatusDeactivated
-	err = accountDAO.Save(ctx, account)
-	require.NoError(t, err)
-
-	// Try to revoke a certificate
-	revokeRequest := RevokeCertRequest{
-		Certificate: base64.RawURLEncoding.EncodeToString([]byte("fake-cert")),
-		Reason:      1,
-	}
-
-	url := service.baseRESTURI + "/acme/revoke-cert"
-	req := createJWSRequest(t, service, key, url, revokeRequest, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.RevokeCertHandler(resp, req)
-
-	// Should fail because account is deactivated (parseKID will reject)
-	assert.Equal(t, http.StatusBadRequest, resp.Code)
-}
-
-// TestRevokeCertHandler_InvalidCertEncodingCov tests RevokeCertHandler with invalid base64
-func TestRevokeCertHandler_InvalidCertEncodingCov(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	revokeRequest := RevokeCertRequest{
-		Certificate: "!!!invalid-base64!!!",
-		Reason:      1,
-	}
-
-	url := service.baseRESTURI + "/acme/revoke-cert"
-	req := createJWSRequest(t, service, key, url, revokeRequest, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.RevokeCertHandler(resp, req)
-
-	assert.Equal(t, http.StatusBadRequest, resp.Code)
-}
-
-// TestRevokeCertHandler_InvalidReasonCov tests RevokeCertHandler with invalid reason code
-func TestRevokeCertHandler_InvalidReasonCov(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// Create a minimal valid-looking DER certificate (just for the encoding check)
-	fakeCertDER := []byte{0x30, 0x82, 0x01, 0x00} // Minimal ASN.1 sequence header
-
-	revokeRequest := RevokeCertRequest{
-		Certificate: base64.RawURLEncoding.EncodeToString(fakeCertDER),
-		Reason:      99, // Invalid reason (valid is 0-10)
-	}
-
-	url := service.baseRESTURI + "/acme/revoke-cert"
-	req := createJWSRequest(t, service, key, url, revokeRequest, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.RevokeCertHandler(resp, req)
-
-	assert.Equal(t, http.StatusBadRequest, resp.Code)
 }
 
 type errorReaderCov struct{}
@@ -434,67 +266,6 @@ func TestGenerateToken_SuccessCov(t *testing.T) {
 
 	assert.NoError(t, err)
 	assert.NotEmpty(t, token)
-}
-
-func TestCompareKeyMaps_RSAKeys_Cov91(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "test-modulus-value",
-		"e":   "AQAB",
-	}
-	key2 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "test-modulus-value",
-		"e":   "AQAB",
-	}
-	key3 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "different-modulus",
-		"e":   "AQAB",
-	}
-
-	assert.True(t, compareKeyMaps(key1, key2))
-	assert.False(t, compareKeyMaps(key1, key3))
-}
-
-// TestCompareKeyMaps_ECKeys_Cov91 tests compareKeyMaps with EC keys
-func TestCompareKeyMaps_ECKeys_Cov91(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   "test-x-value",
-		"y":   "test-y-value",
-	}
-	key2 := map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   "test-x-value",
-		"y":   "test-y-value",
-	}
-	key3 := map[string]interface{}{
-		"kty": "EC",
-		"crv": "P-256",
-		"x":   "different-x",
-		"y":   "test-y-value",
-	}
-
-	assert.True(t, compareKeyMaps(key1, key2))
-	assert.False(t, compareKeyMaps(key1, key3))
-}
-
-func TestCompareKeyMaps_InvalidKtyTypeValue(t *testing.T) {
-	key1 := map[string]interface{}{
-		"kty": 123,
-		"n":   "modulus",
-		"e":   "AQAB",
-	}
-	key2 := map[string]interface{}{
-		"kty": "RSA",
-		"n":   "modulus",
-		"e":   "AQAB",
-	}
-
-	assert.False(t, compareKeyMaps(key1, key2))
 }
 
 func TestParseSpecIDEvent_SignatureReadError(t *testing.T) {

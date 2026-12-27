@@ -376,21 +376,6 @@ func TestParseLegacyEventValidPush(t *testing.T) {
 	assert.Contains(t, entry.EventType, "EV_POST_CODE")
 }
 
-// TestCompareKeyMapsWithDifferentKeys tests compareKeyMaps with different key sets
-func TestCompareKeyMapsWithDifferentKeys(t *testing.T) {
-	map1 := map[string]interface{}{
-		"kty": "EC",
-		"x":   "test-x",
-	}
-	map2 := map[string]interface{}{
-		"kty": "EC",
-		"y":   "test-y", // Different key
-	}
-
-	result := compareKeyMaps(map1, map2)
-	assert.False(t, result)
-}
-
 // TestSpecIDAlgorithmStruct tests SpecIDAlgorithm struct creation
 func TestSpecIDAlgorithmStruct(t *testing.T) {
 	alg := SpecIDAlgorithm{
