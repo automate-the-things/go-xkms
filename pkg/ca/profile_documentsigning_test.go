@@ -28,6 +28,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // oidKPServerAuth is id-kp-serverAuth, RFC 5280 section 4.2.1.12.
@@ -250,6 +252,40 @@ func TestDocumentSigning_KeypairRequestRefusals(t *testing.T) {
 		&CertificateRequest{TenantID: testTenant, Subject: Subject{CommonName: attrs.CN}, KeyAttributes: attrs}, ProfileNameDocumentSigning)
 	require.NoError(t, err)
 	assert.Equal(t, []asn1.ObjectIdentifier{oidKPDocumentSigning}, issued.Certificate.UnknownExtKeyUsage)
+}
+
+// A keypair request whose names the profile refuses is refused before a key is
+// generated for it.
+func TestDocumentSigning_RefusedNamesLeaveNoKey(t *testing.T) {
+	c := setupTestCA(t)
+	for name, tt := range map[string]struct {
+		change func(*CertificateRequest)
+		want   error
+	}{
+		"organization": {func(r *CertificateRequest) { r.Subject.Organization = "Example" }, ErrSubjectNotCommonNameOnly},
+		"DNS name": {func(r *CertificateRequest) {
+			r.SANS = &SubjectAlternativeNames{DNS: []string{"signer.example"}}
+		}, ErrSubjectAltNameNotPermitted},
+		"hardware module": {func(r *CertificateRequest) {
+			r.SANS = &SubjectAlternativeNames{HardwareModuleName: &HardwareModuleInfo{}}
+		}, ErrSubjectAltNameNotPermitted},
+	} {
+		t.Run(name, func(t *testing.T) {
+			attrs := &types.KeyAttributes{
+				CN:            "refused " + name,
+				StoreType:     types.StoreSoftware,
+				KeyType:       types.KeyTypeSigning,
+				KeyAlgorithm:  x509.ECDSA,
+				ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+			}
+			request := &CertificateRequest{TenantID: testTenant, Subject: Subject{CommonName: attrs.CN}, KeyAttributes: attrs}
+			tt.change(request)
+			_, err := c.IssueCertificateWithProfile(context.Background(), request, ProfileNameDocumentSigning)
+			require.ErrorIs(t, err, tt.want)
+			_, err = c.keyStore.Signer(context.Background(), attrs)
+			require.Error(t, err, "the refused request left a key")
+		})
+	}
 }
 
 // The key service classifies a profile by these usages: document signing is
