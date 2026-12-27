@@ -1,6 +1,6 @@
 # DICE Device Identity — User
 
-> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Last verified: 2026-10-17
+> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Verifying a device's evidence
 
@@ -83,7 +83,7 @@ device-attest-01, and as `xkms.DICERootType` through `sdk/go`. A software root
 is refused unless you permit `NotSecure` (above), whichever certificate in the
 chain declared it. Only authenticated certificates are read: with
 `TrustedRoots` set, every certificate you pass must be on the verified path;
-without, only the leaf counts.
+without it, the root type is `RootTypeUnreported`.
 
 A device declares its root by putting one of these in its DiceTcbInfo
 `vendorInfo`, with `notSecure` to match:
@@ -223,10 +223,13 @@ use `errors.Is`.
 // nothing is fetched from the device. verifier is the server's trust policy:
 // a deviceattest01.TrustAnchorVerifier whose TrustAnchors.Devices is your
 // device registry.
-verified, err := deviceattest01.VerifyAttestation(verifier, payload, keyAuthorization)
+verified, err := deviceattest01.VerifyAttestation(ctx, verifier, payload, keyAuthorization)
 
-// At finalization: one read of the registry, the device's possession
-// request, the key the CA is about to certify, and the registration again.
+// At finalization: the key the CA is about to certify, one read of the
+// registry, the device's possession request, and the registration again.
+if err := verified.BindCSRKey(csr); err != nil {
+    return err            // badCSR: the CSR is not for the alias certificate's key
+}
 record, err := verified.RegistrySnapshot(ctx, verifier)
 if err != nil {
     return err            // unauthorized: the device is no longer registered
@@ -236,10 +239,7 @@ if err != nil {
     return err            // badCSR: no application reference is registered
 }
 if err := verified.VerifyPossessionCSR(csr, order.Identifiers, reference); err != nil {
-    return err            // not the device's request for this order
-}
-if err := verified.BindCSRKey(csr); err != nil {
-    return err            // badCSR: the CSR is not for the alias certificate's key
+    return err            // badCSR: not the device's request for this order
 }
 if err := verified.ConfirmRegistration(ctx, verifier, record); err != nil {
     return err            // unauthorized: the device was withdrawn or re-keyed
@@ -248,7 +248,8 @@ if err := verified.ConfirmRegistration(ctx, verifier, record); err != nil {
 
 The `dice` CSR is the device's **possession request**: a fixed template the
 device signs with its alias key. It carries its alias certificate's claims set
-(ueid and measurements, nothing else) with the nonce set to
+(ueid and measurements, and in a version-2 set eat_profile and submods; nothing
+else) with the nonce set to
 `b = deviceattest01.DICENonce(keyAuthorization)`, and names the device by
 `hex(ueid)` as a `permanent-identifier`. A device whose key sits behind a Go
 `crypto.Signer` produces it in one call:
@@ -272,6 +273,8 @@ an `AttestedKey` whose `Format` is `deviceattest01.FormatDICE`.
 | `ErrPossessionKeyMismatch` | The request is for a key other than the one the device attested. |
 | `ErrPossessionNonceMismatch` | The request was signed for another order's challenge. |
 | `ErrPossessionIdentifierMismatch` | The order names something besides this one device: a DNS name, or a second device. |
+| `ErrPossessionClaimsMismatch` | The request's eat_profile or submods are not the alias certificate's, or only one of the two carries them. |
+| `ErrPossessionApplicationEvidenceMismatch` | The request's application evidence is not the device's registered `ApplicationReference`, or none is registered. |
 
 ### Provisioning the device registry
 
