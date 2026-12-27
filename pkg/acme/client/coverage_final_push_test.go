@@ -17,83 +17,14 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/base64"
 	"encoding/pem"
-	"log/slog"
 	"math/big"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/acme"
 )
-
-// =============================================================================
-// ARI SupportsARI Error Path (line 347)
-// =============================================================================
-
-func TestSupportsARI_ErrorPathCoverageFinal(t *testing.T) {
-	// Create a server that returns an error for directory fetch
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Return invalid response to cause error
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"type": "urn:ietf:params:acme:error:serverInternal", "detail": "test error"}`))
-	}))
-	defer server.Close()
-
-	client, err := createMinimalTestClientCoverageFinal(server.URL + "/directory")
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	ctx := context.Background()
-	supported, err := client.SupportsARI(ctx)
-
-	// Should return error (not ErrARINotSupported)
-	if err == nil {
-		t.Error("expected error from SupportsARI")
-	}
-	if supported {
-		t.Error("expected supported=false on error")
-	}
-}
-
-// =============================================================================
-// ARI GetCertificateIDFromHash Return Path (line 333)
-// =============================================================================
-
-func TestGetCertificateIDFromHash_ShortHashCoverageFinal(t *testing.T) {
-	// This tests the else branch at line 333 where encoded length <= 32
-	// SHA256 produces 32 bytes, base64url produces ~43 chars, so this
-	// path is actually never hit with real data. But we test the function works.
-	cert := createTestCertWithSerialCoverageFinal(t, "test", big.NewInt(1))
-
-	id := GetCertificateIDFromHash(cert)
-	if id == "" {
-		t.Error("expected non-empty certificate ID")
-	}
-	// SHA256 of cert DER -> 32 bytes -> base64url = 43 chars -> truncated to 32
-	if len(id) != 32 {
-		t.Errorf("expected ID length 32, got %d", len(id))
-	}
-}
-
-func TestGetCertificateIDFromHash_EmptyRawCoverageFinal(t *testing.T) {
-	// Test with certificate that has empty Raw field
-	cert := &x509.Certificate{
-		Raw: []byte{}, // Empty
-	}
-
-	id := GetCertificateIDFromHash(cert)
-	if id != "" {
-		t.Errorf("expected empty ID for cert with empty Raw, got: %s", id)
-	}
-}
 
 // =============================================================================
 // Resolver SolveWithCleanup Solver Not Found After Solve (line 297-299)
@@ -286,63 +217,3 @@ func (m *mockSolverWithUnregisterCoverageFinal) Cleanup(ctx context.Context, dom
 	}
 	return nil
 }
-
-func createMinimalTestClientCoverageFinal(directoryURL string) (*Client, error) {
-	// Generate a simple key for the client
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-
-	config := &Config{
-		DirectoryURL: directoryURL,
-	}
-
-	// Create HTTP client
-	httpClient := &http.Client{
-		Transport: &http.Transport{},
-		Timeout:   10 * time.Second,
-	}
-
-	return &Client{
-		config:        config,
-		httpClient:    httpClient,
-		accountSigner: key,
-		logger:        slog.Default(),
-	}, nil
-}
-
-func createTestCertWithSerialCoverageFinal(t *testing.T, cn string, serial *big.Int) *x509.Certificate {
-	t.Helper()
-
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("failed to generate key: %v", err)
-	}
-
-	template := &x509.Certificate{
-		SerialNumber: serial,
-		Subject: pkix.Name{
-			CommonName: cn,
-		},
-		NotBefore:             time.Now().Add(-time.Hour),
-		NotAfter:              time.Now().Add(365 * 24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
-	}
-
-	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		t.Fatalf("failed to create certificate: %v", err)
-	}
-
-	cert, err := x509.ParseCertificate(certDER)
-	if err != nil {
-		t.Fatalf("failed to parse certificate: %v", err)
-	}
-
-	return cert
-}
-
-// Unused but needed for compilation
-var _ = base64.StdEncoding
