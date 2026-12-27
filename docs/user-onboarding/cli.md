@@ -5,11 +5,10 @@
 ## `xkmsctl user register <username> --email <address>`
 
 Creates the account (pending an email login key becomes `LifecyclePending`)
-and prints the one-time activation invitation. It no longer drives a local
-FIDO2 ceremony inline: an administrator cannot enroll a passkey on an
+and prints the one-time activation invitation. It does not drive a local
+FIDO2 ceremony: an administrator cannot enroll a passkey on an
 invitee's behalf, so enrolling the account's first credential is authorized
-by the invitation, not by having just created the account
-(go-xkms#1294 part B).
+by the invitation, not by having just created the account.
 
 ```
 $ xkmsctl user register alice --email alice@example.com --display-name "Alice"
