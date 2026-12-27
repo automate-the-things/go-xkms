@@ -82,6 +82,35 @@ These packages are the other side: a software authenticator.
 `NewAutoGrantHandler` approves every request with no user; use it only where
 that is intended, such as tests.
 
+### Refusing credentials that are not resident
+
+`Config.RequireResidentKey` (`require-resident-key`, default `false`) makes the
+software authenticator refuse a credential that is not resident:
+
+- `authenticatorMakeCredential` without the option `rk` set to true is answered
+  `CTAP2_ERR_OPERATION_DENIED` (`0x27`). The user is not asked and nothing is
+  stored. The request is never changed into a resident one.
+- This includes the CTAP 2.0 device selection request, a registration with an
+  empty `pinUvAuthParam`: it carries no `rk`, so it is refused without a touch.
+  `authenticatorSelection` is not affected.
+- Sign-in with a credential that already exists is not affected, resident or
+  not.
+- `NewAuthenticator` refuses the setting while `EnableResidentKey`
+  (`enable-resident-key`) is false, with an error that names both settings.
+- `Authenticator.SetRequireResidentKey` changes it on a running authenticator
+  and refuses the same contradiction.
+- The signed policy document carries it as `requireResidentKey`. A policy that
+  was signed before this field existed is reported as `ErrPolicySchemaChanged`,
+  not as tampered, until it is signed again.
+- `virtualdevice.NativeVirtualDeviceConfig` has the same field.
+
+Each refusal is one audit event, with the RP ID and the name of the setting.
+The authenticator sends it to the logger given to `SetAuditLogger` when that
+logger also has the method `LogCredentialRefused(rpID, setting string) error`.
+A logger without the method gets no event; the refusal is then only in the
+authenticator's `Logger`, as a warning. When the method returns an error, the
+registration is still refused.
+
 ## Error mapping
 
 CTAP2 status codes surface as typed Go errors; there is no HTTP mapping because

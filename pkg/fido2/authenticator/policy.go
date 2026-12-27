@@ -83,6 +83,10 @@ type PolicyFields struct {
 	// EnableResidentKey indicates whether discoverable credentials may be created.
 	EnableResidentKey bool `json:"enableResidentKey"`
 
+	// RequireResidentKey indicates whether a credential that is not
+	// discoverable is refused.
+	RequireResidentKey bool `json:"requireResidentKey"`
+
 	// EnableHMACSecret indicates whether the hmac-secret extension is offered.
 	EnableHMACSecret bool `json:"enableHMACSecret"`
 
@@ -104,9 +108,12 @@ type PolicyFields struct {
 // signed under a different field set reports ErrPolicySchemaChanged rather than
 // failing to verify for a reason indistinguishable from tampering.
 //
-// Whoever bumps this to 2 against real signed policies is the one who will know
+// Version 2 added requireResidentKey. A policy signed under version 1 is
+// reported as ErrPolicySchemaChanged until the SO signs it again.
+//
+// Whoever bumps this against real signed policies is the one who will know
 // what that transition needs; the seam is here, the flow is not.
-const PolicyFieldsSchemaVersion = 1
+const PolicyFieldsSchemaVersion = 2
 
 // signedSchemaVersion reports the schema version of a stored snapshot,
 // treating a missing snapshot as the current version: without a snapshot there
@@ -145,6 +152,7 @@ func ExtractPolicyFields(cfg *Config) *PolicyFields {
 		AttestationFormat:           cfg.AttestationFormat,
 		EnablePIN:                   cfg.EnablePIN,
 		EnableResidentKey:           cfg.EnableResidentKey,
+		RequireResidentKey:          cfg.RequireResidentKey,
 		EnableHMACSecret:            cfg.EnableHMACSecret,
 		SupportedAlgorithms:         cfg.SupportedAlgorithms,
 		AAGUID:                      hex.EncodeToString(cfg.AAGUID[:]),
@@ -462,6 +470,13 @@ func computeMismatches(current, signed *PolicyFields) []PolicyMismatch {
 			Field:    "enableResidentKey",
 			Expected: signed.EnableResidentKey,
 			Actual:   current.EnableResidentKey,
+		})
+	}
+	if current.RequireResidentKey != signed.RequireResidentKey {
+		mismatches = append(mismatches, PolicyMismatch{
+			Field:    "requireResidentKey",
+			Expected: signed.RequireResidentKey,
+			Actual:   current.RequireResidentKey,
 		})
 	}
 	if current.EnableHMACSecret != signed.EnableHMACSecret {

@@ -205,6 +205,12 @@ func (a *Authenticator) HandleMakeCredential(data []byte) ([]byte, error) {
 		return nil, err
 	}
 
+	// Before the first point that can ask the user anything, the zero-length
+	// pinUvAuthParam below included.
+	if err := a.refuseNonResidentCredential(req); err != nil {
+		return nil, err
+	}
+
 	// CTAP 2.1 §6.1.2 step 1: a zero-length pinUvAuthParam is the CTAP 2.0
 	// selection idiom. It waits for user presence and only then answers
 	// PIN_INVALID or PIN_NOT_SET, never success and never a PIN error
@@ -926,6 +932,36 @@ func (a *Authenticator) checkCredentialLimits(options map[string]bool) error {
 	return nil
 }
 
+// refuseNonResidentCredential returns ErrOperationDenied for a request without
+// "rk" true while Config.RequireResidentKey is set, and records the refusal.
+// The request is refused as it is, never changed into a resident one: the
+// relying party would not know it holds a discoverable credential.
+func (a *Authenticator) refuseNonResidentCredential(req *MakeCredentialRequest) error {
+	a.mu.RLock()
+	required := a.config.RequireResidentKey
+	auditLog := a.auditLog
+	a.mu.RUnlock()
+
+	if !required || req.Options["rk"] {
+		return nil
+	}
+
+	const setting = "require-resident-key"
+	if a.logger != nil {
+		a.logger.Warn("MakeCredential refused: the credential is not resident",
+			slog.String("rp", req.RP.ID),
+			slog.String("setting", setting))
+	}
+	if auditor, ok := auditLog.(credentialRefusalAuditor); ok {
+		if err := auditor.LogCredentialRefused(req.RP.ID, setting); err != nil && a.logger != nil {
+			a.logger.Error("MakeCredential refusal could not be audited",
+				slog.String("rp", req.RP.ID),
+				slog.String("error", err.Error()))
+		}
+	}
+	return ErrOperationDenied
+}
+
 // shouldCreateDiscoverable determines if a discoverable credential should be created.
 func (a *Authenticator) shouldCreateDiscoverable(options map[string]bool) bool {
 	if !a.config.EnableResidentKey {
@@ -1529,6 +1565,10 @@ func (a *Authenticator) MakeCredential(
 
 	// Validate the request
 	if err := a.validateMakeCredentialRequest(req); err != nil {
+		return nil, err
+	}
+
+	if err := a.refuseNonResidentCredential(req); err != nil {
 		return nil, err
 	}
 

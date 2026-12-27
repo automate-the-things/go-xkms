@@ -46,6 +46,9 @@ func init() {
 // When FIDO2_VIRTUAL_STATE_DIR is also set, credential state is persisted to
 // the filesystem so that credentials survive across CLI invocations. Without
 // it, credentials are stored in memory and lost when the process exits.
+//
+// FIDO2_VIRTUAL_REQUIRE_RESIDENT_KEY=true sets the authenticator's
+// require-resident-key, which refuses a credential that is not resident.
 func virtualFIDO2HandlerFactory(config *fido2.Config) (fido2.Handler, error) {
 	if os.Getenv("FIDO2_USE_VIRTUAL") != "true" {
 		return defaultFIDO2HandlerFactory(config)
@@ -59,6 +62,7 @@ func virtualFIDO2HandlerFactory(config *fido2.Config) (fido2.Handler, error) {
 		EnablePIN:                  true,
 		EnableHMACSecret:           true,
 		EnableResidentKey:          true,
+		RequireResidentKey:         os.Getenv("FIDO2_VIRTUAL_REQUIRE_RESIDENT_KEY") == "true",
 		EnableCredentialManagement: true,
 	}
 
