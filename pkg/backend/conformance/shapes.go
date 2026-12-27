@@ -409,7 +409,7 @@ func (s *suite) roundTrip(t *testing.T, attrs *types.KeyAttributes) error {
 
 // sameKeyByUse proves that the opaque symmetric key now held under attrs is
 // the one generated encrypts with: each decrypts what the other encrypted,
-// and a second key of the shape decrypts neither. A types.SymmetricKey has
+// and a second key of the shape refuses both. A types.SymmetricKey has
 // no operation of its own, so the encrypters stand for the keys.
 func (s *suite) sameKeyByUse(t *testing.T, sh shape, attrs *types.KeyAttributes, generated types.SymmetricEncrypter) error {
 	t.Helper()
@@ -431,8 +431,11 @@ func (s *suite) sameKeyByUse(t *testing.T, sh shape, attrs *types.KeyAttributes,
 		if err := decrypt(alg, pair.to, sealed); err != nil {
 			return fmt.Errorf("the key held is not the key generated: %w", err)
 		}
-		if decrypt(alg, other, sealed) == nil {
-			return fmt.Errorf("another %s key decrypts what the generated key encrypted", alg)
+		// Every types.SymmetricAlgorithm authenticates its ciphertext, so a
+		// wrong key is an error: another plaintext and no error is not a
+		// refusal.
+		if _, err := other.Decrypt(sealed, &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)}); err == nil {
+			return fmt.Errorf("another %s key decrypts what the generated key encrypted, or returns some plaintext and no error", alg)
 		}
 	}
 	return nil
