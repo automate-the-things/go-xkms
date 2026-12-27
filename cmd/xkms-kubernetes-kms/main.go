@@ -48,11 +48,11 @@ import (
 	sdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
-// defaultTimeout bounds one call to go-xkms when the configuration sets
-// none.
+// defaultTimeout bounds one KMS v2 call when the configuration sets none.
 const defaultTimeout = 10 * time.Second
 
-// shutdownGrace is how long in-flight calls may finish after a stop signal.
+// shutdownGrace is how much longer than the timeout of one call a stop
+// waits for the calls in flight, so none is cut off inside its own timeout.
 const shutdownGrace = 5 * time.Second
 
 // Config is the plugin's one configuration file.
@@ -77,8 +77,12 @@ type Config struct {
 	// Socket is the path of the KMS v2 Unix socket.
 	Socket string `yaml:"socket"`
 
-	// Timeout bounds one call to go-xkms (a Go duration); empty is 10s.
+	// Timeout bounds one KMS v2 call with everything it asks of go-xkms (a
+	// Go duration); empty is 10s.
 	Timeout string `yaml:"timeout,omitempty"`
+
+	// timeout is Timeout parsed.
+	timeout time.Duration
 }
 
 // TLSConfig names the files of the mutual TLS client.
@@ -113,12 +117,6 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	cfg, err := loadConfig(*path)
 	if err != nil {
 		return err
-	}
-	timeout := defaultTimeout
-	if cfg.Timeout != "" {
-		if timeout, err = time.ParseDuration(cfg.Timeout); err != nil || timeout <= 0 {
-			return fmt.Errorf("config: timeout %q is not a positive duration", cfg.Timeout)
-		}
 	}
 	logger := slog.New(slog.NewTextHandler(logOut, nil))
 
@@ -156,8 +154,8 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	if err != nil {
 		return err
 	}
-	srv := grpc.NewServer()
-	kmsapi.RegisterKeyManagementServiceServer(srv, service.NewGRPCService(cfg.Socket, timeout, svc))
+	srv := grpc.NewServer(grpc.UnaryInterceptor(callTimeout(cfg.timeout)))
+	kmsapi.RegisterKeyManagementServiceServer(srv, service.NewGRPCService(cfg.Socket, cfg.timeout, svc))
 
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
@@ -173,7 +171,7 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	go func() { srv.GracefulStop(); close(stopped) }()
 	select {
 	case <-stopped:
-	case <-time.After(shutdownGrace):
+	case <-time.After(cfg.timeout + shutdownGrace):
 		srv.Stop()
 		<-stopped
 	}
@@ -183,8 +181,16 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	return nil
 }
 
-// loadConfig reads and checks the configuration file; unknown keys are
-// refused so a misspelt key never falls back to a default.
+// callTimeout bounds every KMS v2 call. The upstream service applies its
+// own timeout only to a listener it opens itself, which this one is not.
+func callTimeout(timeout time.Duration) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		return handler(ctx, req)
+	}
+}
+
 // resolveBackend returns the backend the configuration names or, when it
 // names none, the server's only backend: every call to go-xkms names one.
 func resolveBackend(ctx context.Context, client sdk.Client, name string) (string, error) {
@@ -202,6 +208,9 @@ func resolveBackend(ctx context.Context, client sdk.Client, name string) (string
 	return backends[0].ID, nil
 }
 
+// loadConfig reads and checks the configuration file. Unknown keys are
+// refused so a misspelt key never falls back to a default, and so is a
+// second YAML document, whose settings would otherwise be ignored.
 func loadConfig(path string) (*Config, error) {
 	b, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -211,6 +220,11 @@ func loadConfig(path string) (*Config, error) {
 	dec.KnownFields(true)
 	var cfg Config
 	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	if err := dec.Decode(new(yaml.Node)); err == nil {
+		return nil, fmt.Errorf("config %s: it holds more than one YAML document", path)
+	} else if !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	missing := map[string]string{
@@ -224,6 +238,15 @@ func loadConfig(path string) (*Config, error) {
 	for _, k := range []string{"server", "tls.cert", "tls.key", "tls.ca", "encrypt_key", "socket"} {
 		if missing[k] == "" {
 			return nil, fmt.Errorf("config %s: %s is required", path, k)
+		}
+	}
+	cfg.timeout = defaultTimeout
+	if cfg.Timeout != "" {
+		if cfg.timeout, err = time.ParseDuration(cfg.Timeout); err != nil {
+			return nil, fmt.Errorf("config %s: timeout: %w", path, err)
+		}
+		if cfg.timeout <= 0 {
+			return nil, fmt.Errorf("config %s: timeout %q is not a positive duration", path, cfg.Timeout)
 		}
 	}
 	return &cfg, nil

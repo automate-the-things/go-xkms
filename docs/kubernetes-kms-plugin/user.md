@@ -22,7 +22,9 @@ The plugin's client certificate decides the tenant: the key must be in that tena
 xkmsctl key generate cluster-kek --key-type symmetric --algorithm aes256-gcm
 ```
 
-Set no usage limit on this key. The API server asks for a new seed at every start and every rotation, and a key that has reached its limit stops the API server.
+Set no usage limit on this key. The API server asks for a new seed at every start and every rotation, and a key that has reached its limit stops the API server. Every seed counts one use, the first one two where go-xkms draws the nonce itself, and the plugin's own check of a new key version (see [What Status checks](#what-status-checks)) counts as a seed does.
+
+The key's algorithm must be one that both the operator's and the tenant's cryptographic policy allow for the use `stored-secret`. xkmsd must have its cryptographic policy store: without it go-xkms cannot say what the tenant may use, and `Status` stays unhealthy.
 
 ## Configure the plugin
 
@@ -38,14 +40,16 @@ backend: ""                             # empty: the server's only backend
 encrypt_key: "cluster-kek"              # the key that encrypts (and decrypts)
 decrypt_keys: []                        # older keys that may still decrypt
 socket: "/var/run/xkms-kms/kms.sock"
-timeout: "10s"                          # one call to go-xkms; empty is 10s
+timeout: "10s"                          # one KMS v2 call, with all it asks of go-xkms; empty is 10s
 ```
 
 ```
 xkms-kubernetes-kms -config /etc/xkms-kms/config.yaml
 ```
 
-The socket is created with mode 0600. A stale socket left by a stopped plugin is removed; a socket another process still serves is refused. The plugin stops on SIGTERM or SIGINT.
+The socket is created with mode 0600. A stale socket left by a stopped plugin is removed; a socket another process still serves is refused. An unknown field, a second YAML document and a `timeout` that is not above zero are refused at the start, and so is an empty `backend` when the server has several.
+
+The plugin stops on SIGTERM or SIGINT: it takes no new call, lets the calls in flight end, and removes the socket. It waits at most `timeout` and 5 seconds more, so give the process manager a longer stop limit than that.
 
 The plugin reaches only its own tenant's keys: a key of another tenant answers as if it did not exist.
 
@@ -158,7 +162,19 @@ Each stage changes only the `secrets` entry. Keep every other entry of the confi
 
 5. Only when the scan prints `scan complete`, remove the old providers and restart every API server again.
 
-An API server is not ready until the plugin answers, and the plugin answers only when go-xkms does: run go-xkms as a cluster. `Status` is unhealthy when go-xkms cannot be reached, when the encryption key is missing, when its current version is not enabled, or when its algorithm is not an AEAD. Only the current version is checked: a disabled older version, or a disabled key in `decrypt_keys`, leaves `Status` healthy, and the Secrets it sealed fail to decrypt (see [Retire an old version or key](#retire-an-old-version-or-key)).
+An API server is not ready until the plugin answers, and the plugin answers only when go-xkms does: run go-xkms as a cluster.
+
+## What Status checks
+
+`Status` answers `ok` only while go-xkms would encrypt under the encryption key. It asks go-xkms on every call, and is unhealthy, with the reason in `healthz`, when:
+
+- go-xkms cannot be reached, or does not answer within `timeout`;
+- the key is missing, or is not an AEAD key;
+- the key, or its current version, is not enabled;
+- the operator's or the tenant's cryptographic policy does not allow the key's algorithm for the use `stored-secret`, or go-xkms does not say what they allow;
+- the key's backend does not return a nonce and a tag of its own, which the plugin's ciphertext carries. The first `Status` under a key version finds this out before the API server stores anything: it seals and opens one random value. The plugin remembers the result for that version until it stops.
+
+Only the encryption key's current version is checked: a disabled older version, or a disabled key in `decrypt_keys`, leaves `Status` healthy, and the Secrets it sealed fail to decrypt (see [Retire an old version or key](#retire-an-old-version-or-key)). A key in `decrypt_keys` that is not an AEAD key is refused on decrypt.
 
 ## Rotate the key
 

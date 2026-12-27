@@ -34,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/kmsplugin"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -235,6 +236,13 @@ func startAcceptanceXkmsd(t *testing.T) *acceptanceXkmsd {
 		t.Fatalf("key-version store: %v", err)
 	}
 	svc.SetKeyVersionStore(versions)
+	// The plugin's Status is healthy only with the allowed set of the
+	// policies in force, which xkmsd answers from this store.
+	policies, err := policystore.New(testutil.NewMemoryDAOFactory())
+	if err != nil {
+		t.Fatalf("crypto policy store: %v", err)
+	}
+	svc.SetCryptoPolicyStore(policies)
 
 	ca, err := testutil.GenerateTestCA()
 	if err != nil {

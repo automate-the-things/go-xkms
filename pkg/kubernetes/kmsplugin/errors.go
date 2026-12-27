@@ -48,6 +48,26 @@ var (
 	// ErrEmptyPlaintext reports an encrypt request with nothing to encrypt.
 	ErrEmptyPlaintext = errors.New("kmsplugin: empty plaintext")
 
+	// ErrNotAEAD reports a key whose algorithm is not one of go-xkms's
+	// AEADs. The plugin neither encrypts nor decrypts under it.
+	ErrNotAEAD = errors.New("kmsplugin: not an AEAD key")
+
+	// ErrKeyNotEnabled reports an encryption key that is not enabled, or
+	// whose current version is not, or an answer that does not say.
+	ErrKeyNotEnabled = errors.New("kmsplugin: key is not enabled")
+
+	// ErrAlgorithmNotAllowed reports an encryption key whose algorithm the
+	// operator's or the tenant's policy does not allow for a stored secret.
+	ErrAlgorithmNotAllowed = errors.New("kmsplugin: algorithm is not allowed for a stored secret")
+
+	// ErrNoAllowedSet reports that go-xkms did not say which algorithms the
+	// plugin's tenant may use for a stored secret.
+	ErrNoAllowedSet = errors.New("kmsplugin: go-xkms gave no allowed set for a stored secret")
+
+	// ErrCannotSeal reports an encryption key whose backend does not return
+	// the nonce and tag the ciphertext format carries.
+	ErrCannotSeal = errors.New("kmsplugin: key cannot fill the ciphertext format")
+
 	// ErrKeyService reports an answer from go-xkms the plugin cannot use:
 	// no key version, or no nonce or tag for an AEAD ciphertext.
 	ErrKeyService = errors.New("kmsplugin: unusable answer from the key service")

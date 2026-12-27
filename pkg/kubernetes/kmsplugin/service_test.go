@@ -17,7 +17,6 @@ package kmsplugin
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"math"
 	"strings"
@@ -25,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"k8s.io/kms/pkg/service"
 )
 
@@ -54,16 +54,17 @@ func TestService_EveryRequestNamesTheBackend(t *testing.T) {
 	ks := newKeyService(t)
 	ks.newKey(t, "cluster-kek", "aes256-gcm")
 	rec := newRecorder(ks.client)
-	p, err := New(Config{Client: rec, Backend: backendName, EncryptKey: "cluster-kek"})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	ctx := context.Background()
+	p := pluginOver(t, rec, "cluster-kek")
+	ctx := tenantContext()
 
 	st, err := p.Status(ctx)
 	if err != nil || st.Healthz != Healthy {
 		t.Fatalf("Status = %+v, %v; want healthy", st, err)
 	}
+	// Status seals and opens a value of its own; the calls below are those
+	// of the KMS verbs.
+	delete(rec.backends, "Encrypt")
+	delete(rec.backends, "Decrypt")
 	enc, err := p.Encrypt(ctx, "uid", seed())
 	if err != nil {
 		t.Fatalf("Encrypt: %v", err)
@@ -92,7 +93,7 @@ func TestEncrypt_KeyIDEqualsStatus(t *testing.T) {
 	ks := newKeyService(t)
 	ks.newKey(t, "cluster-kek", "aes256-gcm")
 	p := ks.plugin(t, "cluster-kek")
-	ctx := context.Background()
+	ctx := tenantContext()
 
 	check := func(want string) *service.EncryptResponse {
 		t.Helper()
@@ -136,7 +137,7 @@ func TestDecrypt_UnlistedKeyRefused(t *testing.T) {
 	ks := newKeyService(t)
 	ks.newKey(t, "old-kek", "aes256-gcm")
 	ks.newKey(t, "new-kek", "chacha20-poly1305")
-	ctx := context.Background()
+	ctx := tenantContext()
 
 	old, err := ks.plugin(t, "old-kek").Encrypt(ctx, "uid", seed())
 	if err != nil {
@@ -175,7 +176,7 @@ func TestLimits(t *testing.T) {
 	ks.newKey(t, longest, "xchacha20-poly1305")
 	ks.rotate(t, longest)
 	p := ks.plugin(t, longest)
-	ctx := context.Background()
+	ctx := tenantContext()
 
 	enc, err := p.Encrypt(ctx, "uid", seed())
 	if err != nil {
@@ -214,7 +215,7 @@ func TestLimits(t *testing.T) {
 }
 
 func TestStatus_Unhealthy(t *testing.T) {
-	ctx := context.Background()
+	ctx := tenantContext()
 	unhealthy := func(t *testing.T, p *Service) {
 		t.Helper()
 		st, err := p.Status(ctx)
@@ -251,7 +252,7 @@ func TestStatus_Unhealthy(t *testing.T) {
 		ks.rotate(t, "cluster-kek")
 		// The service and the record both refuse to disable a current
 		// version, so the stored record is changed by hand.
-		rec, found, err := ks.versions.Load(ctx, "", "software", "cluster-kek")
+		rec, found, err := ks.versions.Load(ctx, tenantName, "software", "cluster-kek")
 		if err != nil || !found {
 			t.Fatalf("load version record: found=%v, %v", found, err)
 		}
@@ -260,7 +261,7 @@ func TestStatus_Unhealthy(t *testing.T) {
 				rec.Versions[i].State = keyversion.StateDisabled
 			}
 		}
-		if err := ks.versions.Put(ctx, "", rec); err != nil {
+		if err := ks.versions.Put(ctx, tenantName, rec); err != nil {
 			t.Fatalf("Put: %v", err)
 		}
 		unhealthy(t, ks.plugin(t, "cluster-kek"))
@@ -279,4 +280,194 @@ func TestStatus_Unhealthy(t *testing.T) {
 			t.Fatal("Encrypt succeeded with the key service gone")
 		}
 	})
+}
+
+// pluginOver builds the service over a client that stands between it and the
+// real key service.
+func pluginOver(t *testing.T, client Client, encryptKey string, decryptKeys ...string) *Service {
+	t.Helper()
+	p, err := New(Config{Client: client, Backend: backendName, EncryptKey: encryptKey, DecryptKeys: decryptKeys})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return p
+}
+
+// requireHealthy fails the test unless Status is healthy with this key_id.
+func requireHealthy(t *testing.T, p *Service, keyID string) {
+	t.Helper()
+	st, err := p.Status(tenantContext())
+	if err != nil || st.Healthz != Healthy || st.KeyID != keyID {
+		t.Fatalf("Status = %+v, %v; want healthy with key_id %s", st, err, keyID)
+	}
+}
+
+// requireUnhealthy fails the test unless Status is unhealthy for want, and
+// gives no key_id.
+func requireUnhealthy(t *testing.T, p *Service, want error) {
+	t.Helper()
+	st, err := p.Status(tenantContext())
+	if err != nil {
+		t.Fatalf("Status returned an error, want an unhealthy status: %v", err)
+	}
+	if st.Version != APIVersion || st.KeyID != "" || !strings.Contains(st.Healthz, want.Error()) {
+		t.Fatalf("Status = %+v, want unhealthy: %v", st, want)
+	}
+}
+
+// Disabling a key leaves its current version enabled, and go-xkms refuses
+// to encrypt under it all the same.
+func TestStatus_DisabledKeyIsUnhealthy(t *testing.T) {
+	ks := newKeyService(t)
+	ctx := tenantContext()
+	ks.newKey(t, "cluster-kek", "aes256-gcm")
+	p := ks.plugin(t, "cluster-kek")
+	requireHealthy(t, p, "cluster-kek/1")
+
+	setStatus := func(status transport.KeyStatus) {
+		t.Helper()
+		if _, err := ks.client.UpdateKeyStatus(ctx, &transport.UpdateKeyStatusRequest{Backend: backendName, KeyID: "cluster-kek", Status: status}); err != nil {
+			t.Fatalf("set status %s: %v", status, err)
+		}
+	}
+	setStatus(transport.KeyStatusDisabled)
+	versions, err := ks.client.ListKeyVersions(ctx, &transport.ListKeyVersionsRequest{Backend: backendName, KeyID: "cluster-kek"})
+	if err != nil || len(versions.Versions) != 1 || versions.Versions[0].State != transport.KeyVersionEnabled {
+		t.Fatalf("versions of the disabled key = %+v, %v; want version 1 enabled", versions, err)
+	}
+	requireUnhealthy(t, p, ErrKeyNotEnabled)
+	if _, err := p.Encrypt(ctx, "uid", seed()); err == nil {
+		t.Fatal("Encrypt succeeded under a disabled key")
+	}
+
+	setStatus(transport.KeyStatusEnabled)
+	requireHealthy(t, p, "cluster-kek/1")
+}
+
+// Status follows the policy go-xkms applies to Encrypt, the operator's and
+// the tenant's, also when it changes under a running plugin.
+func TestStatus_AlgorithmOutsideThePolicyIsUnhealthy(t *testing.T) {
+	for _, scope := range []string{transport.CryptoPolicyScopeOperator, transport.CryptoPolicyScopeTenant} {
+		t.Run(scope, func(t *testing.T) {
+			ks := newKeyService(t)
+			ks.newKey(t, "aes-kek", "aes256-gcm")
+			ks.newKey(t, "chacha-kek", "chacha20-poly1305")
+			aes, chacha := ks.plugin(t, "aes-kek"), ks.plugin(t, "chacha-kek")
+			requireHealthy(t, aes, "aes-kek/1")
+			requireHealthy(t, chacha, "chacha-kek/1")
+
+			allowStoredSecret(t, scope, string(types.AEADAES256GCM))
+
+			requireHealthy(t, aes, "aes-kek/1")
+			requireUnhealthy(t, chacha, ErrAlgorithmNotAllowed)
+			if _, err := aes.Encrypt(tenantContext(), "uid", seed()); err != nil {
+				t.Fatalf("Encrypt under the allowed algorithm: %v", err)
+			}
+			if _, err := chacha.Encrypt(tenantContext(), "uid", seed()); err == nil {
+				t.Fatal("Encrypt succeeded under an algorithm outside the policy")
+			}
+		})
+	}
+}
+
+// An answer that does not say what the tenant may use is not permission.
+func TestStatus_NoAllowedSetIsUnhealthy(t *testing.T) {
+	ks := newKeyService(t)
+	ks.newKey(t, "cluster-kek", "aes256-gcm")
+	for name, allowed := range map[string]*types.AllowedAlgorithms{
+		"no set":            nil,
+		"no stored secret":  {Tenant: tenantName, Uses: []types.AllowedUse{{Use: "transport", Allowed: []string{string(types.AEADAES256GCM)}}}},
+		"set without a use": {Tenant: tenantName},
+	} {
+		t.Run(name, func(t *testing.T) {
+			requireUnhealthy(t, pluginOver(t, otherAllowed{Client: ks.client, allowed: allowed}, "cluster-kek"), ErrNoAllowedSet)
+		})
+	}
+	t.Run("go-xkms without a policy store", func(t *testing.T) {
+		p := ks.plugin(t, "cluster-kek")
+		requireHealthy(t, p, "cluster-kek/1")
+		xkmsService(t).SetCryptoPolicyStore(nil)
+		requireUnhealthy(t, p, ErrNoAllowedSet)
+	})
+}
+
+// A key whose backend returns one opaque blob is reported by Status, before
+// the API server stores anything under it, and is tried once per version.
+func TestStatus_KeyThatCannotSealIsUnhealthy(t *testing.T) {
+	ks := newKeyService(t)
+	ks.newKey(t, "cluster-kek", "aes256-gcm")
+	rec := newRecorder(opaqueBlob{ks.client})
+	p := pluginOver(t, rec, "cluster-kek")
+
+	requireUnhealthy(t, p, ErrCannotSeal)
+	tries := len(rec.backends["Encrypt"])
+	if tries == 0 {
+		t.Fatal("Status sealed nothing under a new key version")
+	}
+	requireUnhealthy(t, p, ErrCannotSeal)
+	if n := len(rec.backends["Encrypt"]); n != tries {
+		t.Fatalf("the second Status under one version sent %d more Encrypt requests, want none", n-tries)
+	}
+	ks.rotate(t, "cluster-kek")
+	requireUnhealthy(t, p, ErrCannotSeal)
+	if n := len(rec.backends["Encrypt"]); n == tries {
+		t.Fatal("Status sealed nothing under the version a rotation made")
+	}
+}
+
+// Status seals and opens one value per key version, and a call that failed
+// is no answer about the key: the next Status tries again.
+func TestStatus_ProbesEachVersionOnce(t *testing.T) {
+	ks := newKeyService(t)
+	ks.newKey(t, "cluster-kek", "aes256-gcm")
+	outage := errors.New("connection refused")
+	flaky := &failingEncrypt{Client: ks.client, err: outage}
+	rec := newRecorder(flaky)
+	p := pluginOver(t, rec, "cluster-kek")
+
+	requireUnhealthy(t, p, outage)
+	flaky.err = nil
+	requireHealthy(t, p, "cluster-kek/1")
+	if n := len(rec.backends["Decrypt"]); n != 1 {
+		t.Fatalf("the first healthy Status opened %d values, want 1", n)
+	}
+	sealed := len(rec.backends["Encrypt"])
+	requireHealthy(t, p, "cluster-kek/1")
+	if n := len(rec.backends["Encrypt"]); n != sealed {
+		t.Fatalf("a later Status under one version sent %d Encrypt requests, want none", n-sealed)
+	}
+	ks.rotate(t, "cluster-kek")
+	requireHealthy(t, p, "cluster-kek/2")
+	if n := len(rec.backends["Decrypt"]); n != 2 {
+		t.Fatalf("%d values opened after a rotation, want 2", n)
+	}
+}
+
+// The plugin never asks go-xkms to decrypt under a listed key of another
+// kind.
+func TestDecrypt_NonAEADKeyRefused(t *testing.T) {
+	ks := newKeyService(t)
+	ctx := tenantContext()
+	ks.newKey(t, "cluster-kek", "aes256-gcm")
+	if _, err := ks.client.GenerateKey(ctx, &transport.GenerateKeyRequest{
+		KeyID: "rsa-key", KeyType: "encryption", Algorithm: "rsa", KeySize: 2048,
+	}); err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	rec := newRecorder(ks.client)
+	p := pluginOver(t, rec, "cluster-kek", "rsa-key")
+	enc, err := p.Encrypt(ctx, "uid", seed())
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+
+	if _, err := p.Decrypt(ctx, "uid", &service.DecryptRequest{Ciphertext: enc.Ciphertext, KeyID: "rsa-key/1"}); !errors.Is(err, ErrNotAEAD) {
+		t.Fatalf("Decrypt under an RSA key = %v, want ErrNotAEAD", err)
+	}
+	if n := len(rec.backends["Decrypt"]); n != 0 {
+		t.Fatalf("the plugin sent %d Decrypt requests under an RSA key, want none", n)
+	}
+	if _, err := p.Decrypt(ctx, "uid", &service.DecryptRequest{Ciphertext: enc.Ciphertext, KeyID: enc.KeyID}); err != nil {
+		t.Fatalf("Decrypt under the AEAD key: %v", err)
+	}
 }

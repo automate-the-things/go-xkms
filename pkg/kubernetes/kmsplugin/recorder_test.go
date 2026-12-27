@@ -17,8 +17,10 @@ package kmsplugin
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // recorder passes every call to a real client and records, per method, the
@@ -54,4 +56,49 @@ func (r *recorder) GetKey(ctx context.Context, backend, keyID string) (*transpor
 func (r *recorder) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
 	r.record("ListKeyVersions", req.Backend)
 	return r.Client.ListKeyVersions(ctx, req)
+}
+
+// opaqueBlob passes every call to a real client and answers Encrypt as a
+// backend does that returns nonce, sealed bytes and tag as one blob.
+type opaqueBlob struct{ Client }
+
+func (o opaqueBlob) Encrypt(ctx context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error) {
+	resp, err := o.Client.Encrypt(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	blob := *resp
+	blob.Ciphertext = slices.Concat(resp.Nonce, resp.Ciphertext, resp.Tag)
+	blob.Nonce, blob.Tag = nil, nil
+	return &blob, nil
+}
+
+// otherAllowed passes every call to a real client and answers Algorithms
+// with another allowed set.
+type otherAllowed struct {
+	Client
+	allowed *types.AllowedAlgorithms
+}
+
+func (o otherAllowed) Algorithms(ctx context.Context) (*transport.AlgorithmsResponse, error) {
+	resp, err := o.Client.Algorithms(ctx)
+	if err != nil {
+		return nil, err
+	}
+	resp.Allowed = o.allowed
+	return resp, nil
+}
+
+// failingEncrypt passes every call to a real client, but fails Encrypt
+// with err while err is set.
+type failingEncrypt struct {
+	Client
+	err error
+}
+
+func (f *failingEncrypt) Encrypt(ctx context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.Client.Encrypt(ctx, req)
 }
