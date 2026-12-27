@@ -23,7 +23,7 @@
 | `WithQRDBClient(func() *qrdbsdk.Client)` | `WithServiceModuleQRDBClient` | Storage for every store (host KV under `xkms/`); the WebAuthn and mTLS/PIV login plane. While the resolver answers nil, from the module's first use, every transport the module composes itself refuses its calls (REST: 503 "still composing"; gRPC: `Unavailable`, MCP: a tool error, both "the host's datastore is still starting") and the service refuses what a crypto policy could govern; a host without a qrdb client leaves the option out |
 | `WithBarrierRegistry(func() *qrdbsdk.BarrierRegistry)` | `WithServiceModuleBarrierRegistry` | The `barrier` credential strategy |
 | `WithTenantStores(func() qrdbsdk.TenantStoreResolver)` | `WithServiceModuleTenantStores` | Per-tenant Password Manager stores: each tenant's entries in that tenant's go-qrdb system database, behind its barrier |
-| `WithPINBackend(qrdbsdk.PINBackend)` | `WithServiceModulePINBackend` | Unlocking a tenant Password Manager session (user PIN); the `/api/v1/pin/*` routes |
+| `WithPINBackend(qrdbsdk.PINBackend)` | `WithServiceModulePINBackend` | PIN management: the `/api/v1/pin/*` routes and the PIN RPCs. Password Manager sessions do not use it |
 | `WithPlatformSealer(strategy string, types.Sealer)` | `WithServiceModulePlatformSealer` | The platform sealed-secret store (`/api/v1/platform/*`) |
 | `WithCredentialStrategy(string)` | `WithServiceModuleCredentialStrategy` | The credential service's seal strategy (default `manual`) |
 | `WithCA(*ca.MultiIdentityCAConfig)` | `WithServiceModuleCA` (takes `TrustedCAMultiIdentityConfig`) | The CA (`/api/v1/ca/*` and the CA RPCs) |
