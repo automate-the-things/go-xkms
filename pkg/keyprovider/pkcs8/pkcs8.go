@@ -107,9 +107,10 @@ func (b *PKCS8Backend) Capabilities() types.Capabilities {
 		Decryption:          true,
 		KeyRotation:         true,
 		SymmetricEncryption: false,
-		Import:              true, // PKCS#8 supports key import via standard encoding
-		Export:              true, // PKCS#8 supports key export via standard encoding
-		KeyAgreement:        true, // PKCS#8 supports ECDH key agreement (P-256, P-384, P-521, X25519)
+		Sealing:             true,  // Sealer, under a key derived from a stored one
+		Import:              false, // no backend.ImportBackend; the software backend imports into this one
+		Export:              false, // no backend.ExportBackend
+		KeyAgreement:        true,  // PKCS#8 supports ECDH key agreement (P-256, P-384, P-521, X25519)
 		ECIES:               false,
 		KeyAlgorithms: types.KeyAlgorithms{
 			RSAKeySizes: []int{types.RSAKeySize2048, types.RSAKeySize3072, types.RSAKeySize4096},
@@ -442,6 +443,34 @@ func (b *PKCS8Backend) removeKeyBlob(ctx context.Context, keyID string, data []b
 	return nil
 }
 
+// rollbackKeyBlob removes the key blob a failed GenerateKey stored, only while
+// it still holds that call's data. A blob already gone, or one another
+// instance stored under the identifier since, leaves nothing to roll back and
+// is no error.
+//
+// A store without the guarded removal compares and then removes. The plain
+// removal removeKeyBlob falls back to is not safe here: this call wrote no
+// record, so a key created meanwhile is whole and has to stay whole.
+func (b *PKCS8Backend) rollbackKeyBlob(ctx context.Context, keyID string, data []byte) error {
+	keyPath := storage.KeyPath(keyID)
+	_, guarded, err := b.compareAndDelete(ctx, keyPath, data)
+	if guarded {
+		return err
+	}
+	current, err := b.readOptional(ctx, keyPath)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(current, data) {
+		return nil
+	}
+	err = storage.DeleteKey(ctx, b.storage, keyID)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
 // removeOrphanRecord removes keyID's metadata record when its key blob is
 // gone, guarded on the record's bytes, so a key created meanwhile -- whose
 // blob is written before its record -- keeps both. A store without the
@@ -503,6 +532,10 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 
 	if err := attrs.Validate(); err != nil {
 		return nil, &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("%v", err)}
+	}
+
+	if err := refuseQuantum(attrs); err != nil {
+		return nil, err
 	}
 
 	keyID := attrs.ID()
@@ -577,7 +610,7 @@ func (b *PKCS8Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttribut
 	if err != nil {
 		// Roll back the key blob so a failed generation does not leave an
 		// orphaned key that blocks regenerating under the same ID.
-		if delErr := storage.DeleteKey(ctx, b.storage, keyID); delErr != nil {
+		if delErr := b.rollbackKeyBlob(ctx, keyID, keyData); delErr != nil {
 			return nil, &errs.Affix{Prefix: "failed to store metadata: ", Err: err, Suffix: fmt.Sprintf(" (rollback of key %s also failed: %v)", keyID, delErr)}
 		}
 		return nil, &errs.Wrapped{Msg: "failed to store metadata", Err: err}
@@ -1368,11 +1401,26 @@ func (b *PKCS8Backend) Sign(ctx context.Context, attrs *types.KeyAttributes, ran
 	return signer.Sign(rand, digest, opts)
 }
 
+// refuseQuantum returns the typed unsupported error when attrs names a
+// post-quantum key, which this backend does not hold.
+func refuseQuantum(attrs *types.KeyAttributes) error {
+	if attrs.QuantumAttributes == nil {
+		return nil
+	}
+	return &errs.Detail{Err: backend.ErrOperationNotSupported, Detail: "the PKCS#8 backend holds no post-quantum key"}
+}
+
 // RotateKey rotates/updates a key identified by attrs.
 // For PKCS#8 software keys, rotation means generating a new key and replacing the old one.
+// Attributes GenerateKey refuses as post-quantum are refused before the old
+// key is deleted.
 func (b *PKCS8Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "attributes cannot be nil"}
+	}
+
+	if err := refuseQuantum(attrs); err != nil {
+		return err
 	}
 
 	// Delete the old key
