@@ -150,3 +150,52 @@ func TestMiddleware_HalfOpenProbeCloses(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, StateClosed, cb.State())
 }
+
+// TestMiddleware_HalfOpenPanic verifies that a half-open probe whose handler
+// panics gives its slot back: the panic reaches the caller unchanged, the
+// breaker counts a failure and opens again, and the next request is admitted
+// as a new probe rather than refused for good.
+func TestMiddleware_HalfOpenPanic(t *testing.T) {
+	for name, tt := range map[string]struct {
+		value       any
+		writesFirst bool
+	}{
+		"before a response":        {value: "handler panic"},
+		"after a success response": {value: "handler panic", writesFirst: true},
+		"aborted handler":          {value: http.ErrAbortHandler},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cb := middlewareTestBreaker("mw-half-open-panic")
+			serve := func(h http.HandlerFunc) int {
+				rec := httptest.NewRecorder()
+				Middleware(cb)(h).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+				return rec.Code
+			}
+
+			cb.Trip()
+			require.Equal(t, StateOpen, cb.State())
+
+			var stateInProbe State
+			assert.PanicsWithValue(t, tt.value, func() {
+				serve(func(w http.ResponseWriter, r *http.Request) {
+					stateInProbe = cb.State()
+					if tt.writesFirst {
+						w.WriteHeader(http.StatusOK)
+					}
+					panic(tt.value)
+				})
+			})
+			require.Equal(t, StateHalfOpen, stateInProbe, "the panicking request must be the half-open probe")
+			assert.Equal(t, StateOpen, cb.State(), "a panicking probe is a failed probe")
+
+			var reached bool
+			code := serve(func(w http.ResponseWriter, r *http.Request) {
+				reached = true
+				w.WriteHeader(http.StatusOK)
+			})
+			assert.True(t, reached, "the slot of the panicking probe must be free again")
+			assert.Equal(t, http.StatusOK, code)
+			assert.Equal(t, StateClosed, cb.State())
+		})
+	}
+}

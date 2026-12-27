@@ -15,6 +15,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -26,6 +27,10 @@ type OCSPResponderInterface interface {
 	// HandleRequest processes a DER-encoded OCSP request and returns a signed response.
 	HandleRequest(ctx context.Context, requestBytes []byte) ([]byte, error)
 }
+
+// maxOCSPRequestBytes is the largest OCSP request body OCSPHandler reads. A
+// longer body is refused with 413.
+const maxOCSPRequestBytes = 1 << 20
 
 // OCSPHandler handles OCSP requests at the /ocsp endpoint per RFC 6960
 //
@@ -47,9 +52,13 @@ func OCSPHandler(responder OCSPResponderInterface) http.HandlerFunc {
 			return
 		}
 
-		// Read OCSP request from request body
-		// Limit to 1MB to prevent abuse
-		requestBytes, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		// Refuse a body over the limit; a cut request must not be answered.
+		requestBytes, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxOCSPRequestBytes))
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "OCSP request too large", http.StatusRequestEntityTooLarge)
+			return
+		}
 		if err != nil {
 			http.Error(w, "Failed to read OCSP request", http.StatusBadRequest)
 			return
