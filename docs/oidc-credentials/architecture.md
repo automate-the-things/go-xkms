@@ -68,10 +68,10 @@ tenant's barrier:
 
 A tenant needs a barrier of its own (`barrier`, `volume` or `raft`
 isolation) to hold credentials. A tenant on the shared system barrier
-(`prefix` isolation) is refused, and nothing of it is stored under the
-system barrier, which has no key namespace per tenant; go-qrdb refuses the
-same tenants a credential store for the same reason. The system tenant's
-credentials are under the system barrier.
+(`prefix` isolation) is refused (FailedPrecondition), and nothing of it is
+stored under the system barrier, which has no key namespace per tenant;
+go-qrdb refuses the same tenants a credential store for the same reason. The
+system tenant's credentials are under the system barrier.
 
 A personal credential is sealed by the tenant barrier, not by a per-user
 key: the server must read it unattended to refresh it. Its privacy is the
