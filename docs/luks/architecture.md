@@ -1,12 +1,12 @@
 # LUKS (root module) — Architecture
 
-> **Status: NORMATIVE** · Feature: `luks` · Repo: `go-xkms` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `luks` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Scope
 
 `pkg/luks` is the root go-xkms module's LUKS support, and — as of
 go-xkms#917 — the **single** LUKS implementation in this repository. It has
-three parts:
+four parts:
 
 1. **Volume lifecycle** — `Manager`, `VolumeConfig`, `Executor`
    (`pkg/luks/manager.go`, `pkg/luks/config.go`): a FIPS-aware state machine
@@ -20,10 +20,16 @@ three parts:
    and unseals a random LUKS passphrase against a TPM 2.0, parented to
    either go-xkms's own Platform SRK or the TCG Shared SRK (`SealParent`,
    `pkg/luks/config.go`).
+4. **Key release** — `ReleaseProvider`, `FormatWithRelease`,
+   `UnlockWithRelease`, `ActivateWithRelease`, `RotateRelease`
+   (`pkg/luks/keyrelease.go`, `pkg/luks/policy.go`): a volume opened with a
+   keyslot credential that attested key release hands out on the node's
+   evidence. It has its own page:
+   [`../luks-key-release/README.md`](../luks-key-release/README.md).
 
-All three are exported together as `pkg/luks` and re-exported by
-`sdk/go/luks` (`sdk/go/luks/luks.go`), the only way any other module —
-including `xkey` — is allowed to reach this package.
+The first three are re-exported by `sdk/go/luks` (`sdk/go/luks/luks.go`),
+the only way any other module — including `xkey` — is allowed to reach this
+package. `sdk/go/luks` does not re-export the key release part.
 
 ## Why the package exists
 
@@ -89,37 +95,48 @@ seam in this repository:
 
 - `Create` formats a new LUKS2 container: creates the sparse container file
   (`O_EXCL`, so a concurrent `Create` cannot race past the existence check),
-  attaches a loop device (`go-luks2.SetupLoopDevice`), formats
-  (`go-luks2.Format`, with `VolumeConfig.KDF`/`PBKDFIterTime` passed through
-  as `FormatOptions.KDFType`/`PBKDFIterTime`), unlocks long enough to create
-  a filesystem (`go-luks2.MakeFilesystem`), then locks and detaches the loop
-  device. The container is left locked.
+  attaches a loop device (`loop.Attach`), formats (`luks2.Volume.Format`,
+  with `VolumeConfig.KDF`/`PBKDFIterTime` passed through as
+  `luks2.KDFParams.Type`/`IterTime`), unlocks long enough to create a
+  filesystem with the label `xkms` (`filesystem.Make`), then locks and
+  detaches the loop device. The container is left locked.
 - `Unlock` attaches a loop device to the container file and opens the LUKS
-  mapping (`go-luks2.Unlock`). **`go-luks2.Unlock` needs a block device, and
-  a file-backed container has none until one is attached — this loop-device
+  mapping (`luks2.Volume.Unlock`, then `dmcrypt.Activate`). **dm-crypt maps
+  a block device, and a file-backed container has none until one is attached — this loop-device
   attach/detach is the production behavior go-xkms#917 added**; the state
   machine in `Manager` has no opinion about it, and the old, untested
   `Executor` seam never implemented it.
-- `Lock` closes the mapping (`go-luks2.Lock`) and detaches whatever loop
-  device `go-luks2.FindLoopDevice` resolves for the container file — not a
+- `Lock` closes the mapping (`dmcrypt.Deactivate`) and detaches whatever loop
+  device `loop.Find` resolves for the container file — not a
   loop device cached from `Unlock`, so `Lock` works correctly even called
   from a different `LibExecutor` instance (or process) than the one that
   ran `Unlock`.
-- `Mount`/`Unmount` wrap `go-luks2.Mount`/`Unmount`. `Mount` re-asserts
+- `Mount`/`Unmount` wrap `filesystem.Mount`/`filesystem.Unmount`. `Mount`
+  creates the mount point if it is missing and finds the mapping with
+  `dmcrypt.Lookup`. `Mount` re-asserts
   `0700` on the mount point after mounting (a freshly formatted ext4 root
   inode defaults to `0755`), unmounting on a failed `chmod` rather than
   leaving a world-listable volume mounted.
 - Every `Create`/`Unlock` runs `EnsureKeyringAvailable` (`pkg/luks/keyring.go`)
-  first: `go-luks2.Unlock` hands dm-crypt the volume key by kernel-keyring
+  first: go-luks2 hands dm-crypt the volume key by kernel-keyring
   reference, so a container that blocks `add_key`/`keyctl`/`request_key`
   (Docker's default seccomp profile does) must be refused before a loop
   device is attached or a container file is created, not after.
+- `Create` and `Unlock` move the passphrase into a `go-enclave` handle in
+  locked memory before go-luks2 sees it, and destroy the handle when they
+  return. The handle counts against the process's locked-memory budget; when
+  the budget refuses it, the operation is refused (`"protect_passphrase"`).
+
+The packages named here (`loop`, `luks2`, `dmcrypt`, `filesystem`) are
+go-luks2's `pkg/` packages.
 
 Errors from every step are a typed `*ExecutorError{Operation, Path, Err}`
-(`pkg/luks/errors.go`), named by the step that failed (`"create_dir"`,
-`"setup_loop"`, `"luks_format"`, `"luks_unlock"`, `"create_fs"`,
-`"luks_lock"`, `"detach_loop"`, `"mount"`, `"chmod_mountpoint"`, `"unmount"`),
-with cleanup failures joined in via `errors.Join` rather than discarded.
+(`pkg/luks/errors.go`), named by the step that failed (`"stat"`,
+`"protect_passphrase"`, `"destroy_passphrase"`, `"create_dir"`,
+`"create_file"`, `"truncate"`, `"close_file"`, `"setup_loop"`,
+`"luks_format"`, `"luks_unlock"`, `"create_fs"`, `"luks_lock"`,
+`"find_loop"`, `"detach_loop"`, `"create_mountpoint"`, `"lookup_mapping"`,
+`"mount"`, `"chmod_mountpoint"`, `"unmount"`), with cleanup failures joined in via `errors.Join` rather than discarded.
 
 ### What `Manager` does not do
 
@@ -152,7 +169,7 @@ is not FIPS-approved (go-xkms#21).
 
 `TPMSealer` (`pkg/luks/tpm.go`) seals a freshly generated 32-byte passphrase
 as a TPM keyed-hash object and returns a `*luks2.Token` (go-luks2's own
-LUKS2 token type, which already carries native `tpm2-*` fields) to persist
+LUKS2 token type, with the `tpm2-*` members set by this package) to persist
 in the volume's LUKS2 header. Unlike the pre-#917 sealer, `TPMSealer` drives
 no TPM command of its own except the PolicyPCR trial session the SSRK path
 needs (see below) — every actual seal/unseal is delegated to a
@@ -230,15 +247,15 @@ systemd-cryptsetup builds from the token's PCR list unseals the passphrase.
 ### Token format
 
 `*luks2.Token` (`github.com/jeremyhahn/go-luks2/pkg/luks2`) is go-luks2's
-own LUKS2 token type, already shaped with native `tpm2-*` fields
-(`TPM2Blob`, `TPM2PCRBank`, `TPM2PCRs`, `TPM2KeyHandle`, `TPM2PolicyHash`)
-matching `systemd-tpm2`'s convention — this package no longer defines its
-own parallel `TPMToken` struct. `TPM2Blob` packs the sealed object's public
+own LUKS2 token type. It models only `Type` and `Keyslots`; every other
+member is carried as raw JSON in `Members`. This package writes and reads the
+members `tpm2-blob`, `tpm2-pcr-bank`, `tpm2-pcrs`, `tpm2-key-handle` and
+`tpm2-policy-hash`, which are `systemd-cryptenroll`'s names. `tpm2-blob` packs the sealed object's public
 and private areas as `base64(uint32BE(len(public)) | public | private)`
 (`EncodeTPMSealBlobs`/`DecodeTPMSealBlobs`, unchanged wire format from the
 pre-#917 sealer). Persisting the token into a volume's LUKS2 header (via
-`go-luks2.ImportToken`) and adding the corresponding keyslot (via
-`go-luks2.AddKey`) is the caller's responsibility — `TPMSealer` only seals
+`luks2.Volume.AddToken`) and adding the corresponding keyslot (via
+`luks2.Volume.AddKeyslot`) is the caller's responsibility — `TPMSealer` only seals
 and unseals; it does not touch a LUKS2 header.
 
 ### Passphrase handling
@@ -246,7 +263,7 @@ and unseals; it does not touch a LUKS2 header.
 `TPMSealResult.Passphrase` is a `*secure.Buffer` (`sdk/go/secure` → go-qrdb's
 `secure` package, per the SDK-boundary rule), not a plain `[]byte` — the
 caller MUST call `Passphrase.Destroy()` once the passphrase has been
-persisted (e.g. handed to `go-luks2.AddKey`) or otherwise consumed.
+persisted (e.g. handed to `luks2.Volume.AddKeyslot`) or otherwise consumed.
 
 ## Fail-closed behavior (verified)
 
@@ -265,7 +282,8 @@ persisted (e.g. handed to `go-luks2.AddKey`) or otherwise consumed.
   `PCRBank` is refused at construction (`SealParentInvalidError`,
   `ErrInvalidPCRBank`), not at the first seal.
 - A PCR-policy mismatch, a load failure, or a malformed token all return a
-  typed error (`ErrTPMUnsealFailed`, `ErrTPMInvalidToken`) — there is no
+  typed error (`ErrTPMUnsealFailed`, `ErrTPMInvalidToken`). A panic raised
+  below the unseal is recovered and returned as `ErrTPMUnsealFailed` — there is no
   code path in `UnsealPassphrase` that returns a zero-value or best-effort
   passphrase on failure.
 
@@ -293,8 +311,8 @@ persisted (e.g. handed to `go-luks2.AddKey`) or otherwise consumed.
 
 ## Consumers
 
-`sdk/go/luks/luks.go` is the only importer of `pkg/luks` in this repository,
-by design — its own package comment states the intent: downstream consumers
+`sdk/go/luks/luks.go` is the only importer of `pkg/luks` in this repository
+outside its tests, by design — its own package comment states the intent: downstream consumers
 reach LUKS + TPM sealing through this package instead of importing
 `go-xkms/pkg/luks` directly. As of go-xkms#917, `go-xkey/pkg/luks` is the first
 in-tree consumer of that re-export (previously `pkg/luks` had no in-tree

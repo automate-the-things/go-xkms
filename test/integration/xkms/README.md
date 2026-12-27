@@ -44,9 +44,10 @@ The integration tests achieve **67.3% code coverage** of the `pkg/xkms` package 
 - Decrypter retrieval by ID
 - Support for all key types: attestation, ca, encryption, endorsement, hmac, idevid, secret, signing, storage, tls, tpm
 - Support for all algorithms: rsa, ecdsa-p256/p384/p521, ed25519, aes128/192/256-gcm
-- Support for all backends: pkcs8, aes, software, pkcs11, tpm2, awskms, gcpkms, azurekv, vault
+- Support for the backends: software, pkcs11, tpm2, awskms, gcpkms, azurekv, vault, quantum, frost
 - Backend mismatch detection
 - Invalid format handling
+- Path traversal prevention in key names
 
 ### Error Handling and Edge Cases (`coverage_integration_test.go`)
 - Nil parameter handling
@@ -55,7 +56,15 @@ The integration tests achieve **67.3% code coverage** of the `pkg/xkms` package 
 - Backend access controls
 - Closed keystore operations
 - Empty certificate chains
-- Path traversal prevention in key names
+
+### Service Layer (`service_integration_test.go`)
+- Backend management, key generation and key retrieval
+- Certificate operations, key listing and close
+
+### PIV (`piv_integration_test.go`, `piv_pkcs11_integration_test.go`)
+- Key generation, CSRs, certificates and slots on the software backend
+- Key generation, CSRs and signing on TPM2
+- Key generation and CSRs on PKCS#11 (build tag `pkcs11`)
 
 ### Concurrent Operations
 - Thread-safe concurrent key generation
@@ -79,8 +88,13 @@ go test -v -tags=integration ./test/integration/xkms/...
 ```bash
 go test -v -tags=integration ./test/integration/xkms/... -run TestKeyStore_KeyGeneration
 go test -v -tags=integration ./test/integration/xkms/... -run TestKeyID
-go test -v -tags=integration ./test/integration/xkms/... -run TestPassword
+go test -v -tags=integration ./test/integration/xkms/... -run TestServiceIntegration
+go test -v -tags=integration ./test/integration/xkms/... -run TestIntegration_PIV_Software
 ```
+
+The `TestIntegration_PIV_TPM2` tests need a TPM: set `TPM2_SIMULATOR_HOST` or have
+`/dev/tpmrm0`. They fail without one. The PKCS#11 tests need the tags
+`integration,pkcs11` and read `PKCS11_LIBRARY` and `SOFTHSM2_CONF`.
 
 ### Run with Coverage
 ```bash
@@ -98,7 +112,7 @@ go test -v -tags=integration -race ./test/integration/xkms/...
 
 ### Test Helper Functions
 
-#### `createTestKeyStore(t *testing.T) xkms.KeyStore`
+#### `createTestKeyStore(t *testing.T) xkms.Backend`
 Creates an isolated keystore instance for testing with in-memory storage backends.
 
 #### `createSelfSignedCert(t *testing.T, key crypto.PrivateKey, cn string) *x509.Certificate`
@@ -109,7 +123,7 @@ Creates a certificate signed by a parent certificate for testing certificate cha
 
 ### In-Memory Storage
 
-All tests use in-memory storage backends (`memory.NewKeyStorage()` and `memory.NewCertStorage()`) to ensure:
+The keystore tests use in-memory storage (`storage.New()` in `pkg/storage`) to ensure:
 - **Fast execution**: No disk I/O overhead
 - **Isolation**: Each test gets a fresh, independent storage
 - **Repeatability**: No persistent state between test runs
@@ -118,7 +132,7 @@ All tests use in-memory storage backends (`memory.NewKeyStorage()` and `memory.N
 ## Test Files
 
 ### `xkms_integration_test.go` (Main Test Suite)
-- **15 test functions** covering core xkms workflows
+- **16 test functions** covering core xkms workflows
 - Key generation for all supported algorithms
 - Signing, verification, encryption, and decryption
 - Certificate management and TLS certificate creation
@@ -135,12 +149,20 @@ All tests use in-memory storage backends (`memory.NewKeyStorage()` and `memory.N
 - Path traversal security
 
 ### `coverage_integration_test.go` (Coverage Tests)
-- **13 test functions** to improve code coverage
+- **15 test functions** to improve code coverage
 - Backend and storage access
 - Keystore lifecycle (close operations)
 - Error cases and edge conditions
-- Password utility functions
 - Version information
+
+### `service_integration_test.go` (Service Tests)
+- **6 test functions** for the service with several backends
+
+### `piv_integration_test.go` (PIV Tests)
+- **9 test functions** for PIV slots on the software and TPM2 backends
+
+### `piv_pkcs11_integration_test.go` (PIV PKCS#11 Tests)
+- **3 test functions** for PIV slots on PKCS#11 (build tag `pkcs11`)
 
 ## Known Issues
 
@@ -165,7 +187,7 @@ This is a known issue in the backend implementation. The tests account for this 
 ✅ **Key rotation**: All algorithms
 ✅ **Backend failover**: Multiple independent instances
 ✅ **Error handling**: Comprehensive edge cases
-✅ **In-memory storage**: memfs for keys and certificates
+✅ **In-memory storage**: `storage.New()` for keys and certificates
 ✅ **CLAUDE.md conventions**: TDD, meaningful tests, 90%+ coverage target
 ✅ **Code coverage**: 67.3% with meaningful, non-superficial tests
 

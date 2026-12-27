@@ -1,6 +1,6 @@
 # Certificate Authority — Architecture
 
-> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -137,7 +137,7 @@ ordered so the state enforcement reads lands first), and the next stale read
 repairs the CRL.
 
 There is deliberately **no leader election and no background scheduler**
-(owner ruling, #275, option A). A CRL was never a live query — it is a
+(#275, option A). A CRL was never a live query — it is a
 document with `thisUpdate`/`nextUpdate` — so "regenerate on write, detect
 and repair staleness on read" needs no cluster awareness the CA layer does
 not already have, and is correct on a single node with no configuration
@@ -161,22 +161,19 @@ the node that issued the certificate.
 Every revocation reader goes through one read path, and every one of them
 fails closed (go-xkms#1116):
 
-- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:1558`)
+- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:1637`)
   checks this instance's in-memory map, then reads through to
-  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:3691`) — and so `Verify`
-  (`pkg/ca/ca.go:3554`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:508`,
-  `:544`) — and the OCSP responder's `checkCertificateStatus`
-  (`pkg/ca/ocsp.go:242`) all call it. Before #1116 only OCSP read through;
-  `IsRevoked` answered from the map alone, which is filled at `Load` and by
-  this instance's own revocations, so a certificate revoked on node A still
-  passed `Verify` on node B.
+  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:3975`) — and so `Verify`
+  (`pkg/ca/ca.go:3838`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:527`,
+  `:563`) — and the OCSP responder's `checkCertificateStatus`
+  (`pkg/ca/ocsp.go:242`) all call it. A certificate revoked on one
+  node is therefore refused by `Verify` on every node that shares the store.
 - **Full set** — `CA.loadPersistedRevocations`
-  (`pkg/ca/ca_extensions.go:1590`) scans every record in `revocationStore`
-  into the map. `Load` runs it at startup (`pkg/ca/ca.go:1399`), and
+  (`pkg/ca/ca_extensions.go:1669`) scans every record in `revocationStore`
+  into the map. `Load` runs it at startup (`pkg/ca/ca.go:1490`), and
   `generateAndPersistCRL` runs it before building a CRL
-  (`pkg/ca/crl_persistence.go:285`). Before #1116 CRL generation built from
-  the map alone, so node B's regenerated CRL overwrote the shared
-  `crl/<ski>` artifact without node A's revocations.
+  (`pkg/ca/crl_persistence.go:285`), so the shared `crl/<ski>` artifact
+  holds the revocations of every node, whichever node builds it.
 
 A store hit on the single-serial path is cached in the map; a miss never is.
 Revocation is permanent here — there is no un-revoke or certificate-hold
@@ -374,8 +371,8 @@ endorsement identity is built whole (`NewFromMultiIdentityConfig` hands it to
   capped at 64 KiB for a certificate and 32 MiB for a CRL
   (`netguard.ReadLimited`, `pki_fetch.go:137`). The AIA walk also verifies
   that each fetched certificate signed the certificate that named it
-  (`trust_chain_extensions.go:340`), ends on a repeated certificate
-  (`:335`), and refuses a walk more than five issuers deep (`:320`), so an
+  (`trust_chain_extensions.go:332`), ends on a repeated certificate
+  (`:327`), and refuses a walk more than five issuers deep (`:312`), so an
   AIA URL can neither plant an unrelated certificate in the store nor loop
   forever.
 - **Multi-keystore CAs** (`pkg/ca`, tested by `pkg/ca/multi_keystore*_test.go`) let one CA identity hold
