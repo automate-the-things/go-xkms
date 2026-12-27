@@ -4832,8 +4832,39 @@ SWTPM_PKGS := ./pkg/enclaveprovider/tpm ./pkg/fido2/authenticator/keybackend
 VET_TAGS_root_tagged := $(LINT_TAGS_root),integration,pkcs11,canary,confidentialvm_hardware,fido2,fips,grpc,noui,usb,wal_repro,yubikey_hardware
 TAGGED_PKGS := ./cmd/xkmsctl ./pkg/acme/api/grpc ./pkg/acme/client ./pkg/api/grpc ./pkg/api/rest \
 	./pkg/api/rest/secureio ./pkg/api/rest/ssh_handlers_test ./pkg/backend/pkcs11 \
-	./pkg/enclaveprovider/confidentialvm ./pkg/pairingproto ./pkg/pivcert/pkcs11 ./pkg/server \
+	./pkg/enclaveprovider/confidentialvm ./pkg/fido2/authenticator/keybackend ./pkg/pairingproto \
+	./pkg/pivcert/pkcs11 ./pkg/server \
 	./pkg/ssh/keys ./pkg/trust/bootstrap ./web
+# The stub side of a tag of TEST_TAGS (`!frost`, `!qrdb_vlog`, ...): the codec
+# tags alone. Without go_tags, so that no GO_BUILD_TAGS turns a stub off.
+VET_TAGS_stub := $(subst $(space),$(comma),$(filter codec_%,$(TEST_TAGS)))
+VET_STUB_PKGS := ./cmd/xkmsctl ./pkg/api/grpc ./pkg/api/mcp ./pkg/api/rest ./pkg/ca \
+	./pkg/keyprovider/frost ./pkg/server ./pkg/tpm2
+VET_SDK_STUB_PKGS := ./tpm2
+# sdk/go's own tagged files, under the backends pass's tags, whose compiled
+# root packages it reuses, plus usb.
+VET_TAGS_sdk_tagged := $(LINT_TAGS_root_backends),usb
+VET_SDK_TAGGED_PKGS := . ./backend/pkcs11 ./client/ssh ./pairingproto ./softhsmtest
+# Files of other platforms, vetted with cgo off. A package that imports go-qrdb
+# cannot be vetted for Windows, where that library does not build, and for
+# Darwin only by compiling all of its dependencies once more. Of such a package
+# (and of vtpm, whose tests alone import go-qrdb) a pass vets the platform's
+# files with the ones they need: comma-joined files, one go vet each.
+VET_WINDOWS_PKGS := ./pkg/enclaveprovider/confidentialvm ./pkg/enclaveprovider/tpm ./pkg/fido2 \
+	./pkg/fido2/uhid ./pkg/peercred ./pkg/ssh/agent
+VET_DARWIN_PKGS := ./pkg/peercred
+vet_files = $(subst $(space),$(comma),$(addprefix $(1)/,$(addsuffix .go,$(2))))
+vet_acme_peercred = $(call vet_files,pkg/acme/api/server,errors interceptor_peercred peercred_transport $(1))
+VET_WINDOWS_FILES := cmd/xkmsctl/key_use_audit_lock_windows.go \
+	$(call vet_acme_peercred,peercred_unsupported) \
+	$(call vet_files,pkg/api/unix,sockdir sockdir_other) \
+	pkg/attestation/truststore/os_stub.go \
+	pkg/fido2/authenticator/drain_windows.go \
+	pkg/localtpm/reference_signer_other.go \
+	pkg/ssh/connect/owner_other.go \
+	pkg/storage/file/lock_windows.go \
+	$(call vet_files,pkg/tpm2/vtpm,errors generation instances instances_windows manager transport)
+VET_DARWIN_FILES := $(call vet_acme_peercred,peercred_darwin)
 # GO_LINT_PKGS as go list patterns: golangci-lint takes pkg/x for ./pkg/x.
 lint_pkg_patterns = $(foreach p,$(lint_pkgs),$(if $(filter .% /% $(MODULE) $(MODULE)/%,$(p)),$(p),./$(p)))
 
@@ -4862,12 +4893,32 @@ vet_comma := ,
 VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 
 .PHONY: vet
-## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend, raft, swtpm and TAGGED_PKGS tag sets (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
+## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend, raft, swtpm and TAGGED_PKGS tag sets, sdk/go's tagged files, the stub files and the Windows and Darwin files (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
 # CI runs `make vet LINT_PART=N` after `make lint LINT_PART=N` in the same
 # lint leg, on the build cache golangci-lint warmed (#2961): part 1 vets the
-# root module and its backends pass, part 2 the other modules and the root
-# module's raft, swtpm and TAGGED_PKGS passes. Each pass's command and tags
-# are those of the full run.
+# root module, its backends pass, sdk/go's tagged files and the Windows and
+# Darwin files, part 2 the other modules, the root module's raft, swtpm and
+# TAGGED_PKGS passes and the stub files. Each pass's command and tags are those
+# of the full run.
+# vet_pass is one of the passes after the module loops: $(1) its directory,
+# $(2) its environment, $(3) its tags, $(4) its packages or files.
+define vet_pass
+@echo "$(CYAN)  → go vet ($(1)) [$(2), tags: $(3)] $(4)$(RESET)"
+@cd $(1) && GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))" $(2) $(GO) vet -tags "$(3)" $(4)
+
+endef
+vet_platform = $(call vet_pass,.,GOOS=$(1) GOARCH=amd64 CGO_ENABLED=0,$(VET_TAGS_stub),$(2))$(foreach f,$(3),$(call vet_pass,.,GOOS=$(1) GOARCH=amd64 CGO_ENABLED=0,$(VET_TAGS_stub),$(subst $(comma), ,$(f))))
+define vet_part_backends
+$(call vet_pass,sdk/go,CGO_ENABLED=1,$(call go_tags,$(VET_TAGS_sdk_tagged)$(comma)$(VET_BUILD_TAGS)),$(VET_SDK_TAGGED_PKGS))
+$(call vet_platform,windows,$(VET_WINDOWS_PKGS),$(VET_WINDOWS_FILES))
+$(call vet_platform,darwin,$(VET_DARWIN_PKGS),$(VET_DARWIN_FILES))
+endef
+define vet_part_swtpm
+$(call vet_pass,.,CGO_ENABLED=1,$(call go_tags,$(LINT_TAGS_root_swtpm)$(comma)$(VET_BUILD_TAGS)),$(SWTPM_PKGS))
+$(call vet_pass,.,CGO_ENABLED=1,$(call go_tags,$(VET_TAGS_root_tagged)$(comma)$(VET_BUILD_TAGS)),$(TAGGED_PKGS))
+$(call vet_pass,.,CGO_ENABLED=1,$(VET_TAGS_stub),$(VET_STUB_PKGS))
+$(call vet_pass,sdk/go,CGO_ENABLED=1,$(VET_TAGS_stub),$(VET_SDK_STUB_PKGS))
+endef
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
 	@# go vet re-reads cgo files by the paths in the cached cgo output. Under
@@ -4886,8 +4937,8 @@ vet:
 		echo "$(CYAN)  → go vet (.) [tags: $$tags]$(RESET)"; \
 		CGO_ENABLED=1 $(GO) vet -tags "$$tags" ./... || exit 1; \
 	done
-	$(if $(filter swtpm,$(LINT_PART_ROOT_SETS)),@CGO_ENABLED=1 $(GO) vet -tags "$(call go_tags,$(LINT_TAGS_root_swtpm)$(comma)$(VET_BUILD_TAGS))" $(SWTPM_PKGS))
-	$(if $(filter swtpm,$(LINT_PART_ROOT_SETS)),@CGO_ENABLED=1 $(GO) vet -tags "$(call go_tags,$(VET_TAGS_root_tagged)$(comma)$(VET_BUILD_TAGS))" $(TAGGED_PKGS))
+	$(if $(filter backends,$(LINT_PART_ROOT_SETS)),$(vet_part_backends))
+	$(if $(filter swtpm,$(LINT_PART_ROOT_SETS)),$(vet_part_swtpm))
 	@echo "$(GREEN)✓ Vet checks passed$(RESET)"
 
 .PHONY: vet-integration

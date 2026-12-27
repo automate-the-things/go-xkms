@@ -22,8 +22,10 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -38,7 +40,15 @@ var unlintedTags = map[string]string{
 
 // uncompiledFiles names every Go file no vet or lint pass compiles for a cause
 // other than a tag of unlintedTags, with the reason (#3987).
-var uncompiledFiles = map[string]string{}
+var uncompiledFiles = map[string]string{
+	"pkg/acme/client/service/http01_token_windows_test.go": needsQrdb,
+	"pkg/tpm2/transport_socket_windows.go":                 needsQrdb,
+	"pkg/tpm2/transport_socket_windows_test.go":            needsQrdb,
+}
+
+// needsQrdb is the reason of a Windows file that does not compile without the
+// rest of its package.
+const needsQrdb = "Windows only, and its package imports go-qrdb/pkg/discovery, which does not build for Windows"
 
 // platformTags are set by the platform or the toolchain, not by a tag set.
 var platformTags = []string{"linux", "darwin", "windows", "freebsd", "netbsd", "openbsd", "unix", "android", "ios", "js", "wasm", "amd64", "arm64", "arm", "386", "cgo", "race", "ignore"}
@@ -46,25 +56,31 @@ var platformTags = []string{"linux", "darwin", "windows", "freebsd", "netbsd", "
 // sdkModule is the nested module of LINT_MODULES.
 const sdkModule = "sdk/go"
 
-// lintPass is one tag set and the package directories it covers, every
-// package of its module when dirs is nil.
+// lintPass is one tag set and the files it covers: every package of its module
+// when dirs and files are nil.
 type lintPass struct {
-	sdk  bool // the sdk/go module, else the root module
-	tags []string
-	dirs []string
+	sdk   bool   // the sdk/go module, else the root module
+	goos  string // "" for linux
+	noCgo bool
+	tags  []string
+	dirs  []string // package directories
+	files []string
 }
 
+func (p lintPass) whole() bool { return p.dirs == nil && p.files == nil }
+
 func (p lintPass) covers(file string) bool {
-	return strings.HasPrefix(file, sdkModule+"/") == p.sdk && (p.dirs == nil || slices.Contains(p.dirs, path.Dir(file)))
+	return strings.HasPrefix(file, sdkModule+"/") == p.sdk &&
+		(p.whole() || slices.Contains(p.dirs, path.Dir(file)) || slices.Contains(p.files, file))
 }
 
 // compiles reports whether p compiles file, whose //go:build line is line. Of
-// the tags no tag set holds, linux, unix, amd64, cgo, gc and the go1.N of the
-// running toolchain are set, which is where CI vets and lints; every other
-// platform, race, ignore and goexperiment.* are not.
+// the tags no tag set holds, those of p's GOOS, amd64, gc, the go1.N of the
+// running toolchain and, unless noCgo, cgo are set; race, ignore,
+// goexperiment.* and every other platform are not.
 func (p lintPass) compiles(file, line string) (bool, error) {
 	ctx := build.Context{
-		GOOS: "linux", GOARCH: "amd64", Compiler: "gc", CgoEnabled: true,
+		GOOS: cmp.Or(p.goos, "linux"), GOARCH: "amd64", Compiler: "gc", CgoEnabled: !p.noCgo,
 		BuildTags: p.tags, ReleaseTags: build.Default.ReleaseTags,
 		OpenFile: func(string) (io.ReadCloser, error) {
 			return io.NopCloser(strings.NewReader(line + "\n\npackage p\n")), nil
@@ -73,27 +89,74 @@ func (p lintPass) compiles(file, line string) (bool, error) {
 	return ctx.MatchFile(path.Dir(file), path.Base(file))
 }
 
-// lintPasses returns the root module's vet and lint passes, as make expands
-// them. The last one, TAGGED_PKGS, is vet only.
+// lintPasses returns the vet and lint passes as make expands them: those over
+// a whole module, from the tag sets, and the narrower ones of make vet.
 func lintPasses(t *testing.T) []lintPass {
 	t.Helper()
 	const target = "print-lint-tag-sets"
-	out := runGoTestPkgsMake(t, "--eval", target+`: ; @printf '%s\n' '$(call go_tags,$(LINT_TAGS_root))' '$(call go_tags,$(LINT_TAGS_root_backends))' '$(call go_tags,$(LINT_TAGS_root_raft))' '$(call go_tags,$(LINT_TAGS_root_swtpm))' '$(call go_tags,$(VET_TAGS_root_tagged))' '$(SWTPM_PKGS)' '$(TAGGED_PKGS)'`, target)
+	out := runGoTestPkgsMake(t, "--eval", target+`: ; @printf '%s\n' '$(call go_tags,$(LINT_TAGS_root))' '$(call go_tags,$(LINT_TAGS_root_backends))' '$(call go_tags,$(LINT_TAGS_root_raft))'`, target)
 	lines := nonEmptyLines(out)
-	if len(lines) != 7 {
-		t.Fatalf("make printed %d lines, want 5 tag sets, SWTPM_PKGS and TAGGED_PKGS:\n%s", len(lines), out)
+	if len(lines) != 3 {
+		t.Fatalf("make printed %d lines, want 3 tag sets:\n%s", len(lines), out)
 	}
 	var passes []lintPass
-	for _, l := range lines[:5] {
+	for _, l := range lines {
 		passes = append(passes, lintPass{tags: strings.Split(l, ",")})
 	}
 	passes = append(passes, lintPass{sdk: true, tags: passes[0].tags})
-	for i, pkgs := range lines[5:] {
-		for _, p := range strings.Fields(pkgs) {
-			passes[3+i].dirs = append(passes[3+i].dirs, path.Clean(p))
+	return append(passes, narrowVetPasses(t, "")...)
+}
+
+// narrowVetPasses returns the passes make vet LINT_PART=part runs over named
+// packages or files, read from its vet_pass commands.
+func narrowVetPasses(t *testing.T, part string) []lintPass {
+	t.Helper()
+	out, err := makeN("vet", "LINT_PART="+part)
+	if err != nil {
+		t.Fatalf("make -n vet LINT_PART=%s: %v\n%s", part, err, out)
+	}
+	var passes []lintPass
+	for _, line := range nonEmptyLines(out) {
+		if !strings.HasPrefix(line, "cd ") {
+			continue
 		}
+		p, err := parseVetPass(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		passes = append(passes, p)
 	}
 	return passes
+}
+
+// parseVetPass reads one command of the Makefile's vet_pass:
+// cd <dir> && <NAME=value>... go vet -tags "<tags>" <package or file>...
+func parseVetPass(line string) (lintPass, error) {
+	f := strings.Fields(line)
+	vet := slices.Index(f, "vet")
+	if vet < 4 || len(f) < vet+4 || f[0] != "cd" || f[2] != "&&" || f[vet+1] != "-tags" || (f[1] != "." && f[1] != sdkModule) {
+		return lintPass{}, fmt.Errorf("not a vet_pass command: %q", line)
+	}
+	p := lintPass{sdk: f[1] == sdkModule, tags: strings.Split(strings.Trim(f[vet+2], `"`), ",")}
+	for _, env := range f[3 : vet-1] {
+		switch name, value, _ := strings.Cut(env, "="); name {
+		case "GOOS":
+			p.goos = value
+		case "CGO_ENABLED":
+			p.noCgo = value == "0"
+		}
+	}
+	for _, arg := range f[vet+3:] {
+		if strings.Contains(arg, "...") {
+			return lintPass{}, fmt.Errorf("a pattern in a vet_pass command: %q", line)
+		}
+		if name := path.Join(f[1], arg); strings.HasSuffix(name, ".go") {
+			p.files = append(p.files, name)
+		} else {
+			p.dirs = append(p.dirs, name)
+		}
+	}
+	return p, nil
 }
 
 // requiredTags adds to out the tags x needs set, those under a negation left out.
@@ -183,7 +246,7 @@ func buildTagProblems(files map[string]string, passes []lintPass, exempt, uncomp
 		if !used[tag] {
 			problems = append(problems, fmt.Sprintf("%s: in unlintedTags but no file needs it", tag))
 		}
-		if slices.ContainsFunc(passes, func(p lintPass) bool { return p.dirs == nil && slices.Contains(p.tags, tag) }) {
+		if slices.ContainsFunc(passes, func(p lintPass) bool { return p.whole() && slices.Contains(p.tags, tag) }) {
 			problems = append(problems, fmt.Sprintf("%s: in a vet or lint tag set, drop it from unlintedTags", tag))
 		}
 	}
@@ -265,6 +328,79 @@ func TestEveryBuildTagIsVettedOrLinted(t *testing.T) {
 	}
 	for _, p := range buildTagProblems(files, lintPasses(t), unlintedTags, uncompiledFiles) {
 		t.Error(p)
+	}
+}
+
+// TestNeedsQrdbIsTrue holds the needsQrdb reason: the package of each file
+// that gives it does import the go-qrdb package when built for Windows.
+func TestNeedsQrdbIsTrue(t *testing.T) {
+	for file, reason := range uncompiledFiles {
+		if reason != needsQrdb {
+			continue
+		}
+		cmd := exec.Command("go", "list", "-f", `{{join .Deps "\n"}}`, "./"+path.Dir(file))
+		cmd.Dir = repoRoot
+		cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("go list for Windows, %s: %v", path.Dir(file), err)
+		}
+		if !slices.Contains(strings.Fields(string(out)), "github.com/jeremyhahn/go-qrdb/pkg/discovery") {
+			t.Errorf("%s: its package does not import go-qrdb/pkg/discovery on Windows: vet it there", file)
+		}
+	}
+}
+
+// TestNarrowVetPassesRun holds each pass over named packages or files in one
+// LINT_PART, and the kinds of them in the part whose build cache they reuse.
+func TestNarrowVetPassesRun(t *testing.T) {
+	kinds := func(part string) (kinds []string, all []lintPass) {
+		all = narrowVetPasses(t, part)
+		for _, p := range all {
+			kind := cmp.Or(p.goos, "linux")
+			if p.sdk {
+				kind = sdkModule
+			}
+			for _, tag := range []string{"swtpm", "yubikey_hardware", "usb", "frost"} {
+				if slices.Contains(p.tags, tag) {
+					kind += " " + tag
+					break
+				}
+			}
+			if !slices.Contains(kinds, kind) {
+				kinds = append(kinds, kind)
+			}
+		}
+		return kinds, all
+	}
+	one, first := kinds("1")
+	if want := []string{"sdk/go usb", "windows", "darwin"}; !slices.Equal(one, want) {
+		t.Errorf("make vet LINT_PART=1 runs %q, want %q", one, want)
+	}
+	two, second := kinds("2")
+	if want := []string{"linux swtpm", "linux yubikey_hardware", "linux", "sdk/go"}; !slices.Equal(two, want) {
+		t.Errorf("make vet LINT_PART=2 runs %q, want %q", two, want)
+	}
+	if _, all := kinds(""); len(all) != len(first)+len(second) {
+		t.Errorf("make vet runs %d narrow passes, its two parts %d and %d", len(all), len(first), len(second))
+	}
+}
+
+func TestParseVetPass(t *testing.T) {
+	got, err := parseVetPass(`cd sdk/go && GOFLAGS="-mod=readonly" GOOS=windows CGO_ENABLED=0 go vet -tags "a,b" . ./x y/z.go`)
+	want := lintPass{sdk: true, goos: "windows", noCgo: true, tags: []string{"a", "b"}, dirs: []string{"sdk/go", "sdk/go/x"}, files: []string{"sdk/go/y/z.go"}}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("parseVetPass = %+v, %v, want %+v", got, err, want)
+	}
+	for _, line := range []string{
+		`cd . && go vet ./x`,
+		`cd . && CGO_ENABLED=1 go vet -tags "a"`,
+		`cd . && CGO_ENABLED=1 go vet -tags "a" ./x/...`,
+		`cd elsewhere && CGO_ENABLED=1 go vet -tags "a" ./x`,
+	} {
+		if p, err := parseVetPass(line); err == nil {
+			t.Errorf("parseVetPass(%q) = %+v, want an error", line, p)
+		}
 	}
 }
 
@@ -364,5 +500,54 @@ func TestBuildTagProblems(t *testing.T) {
 	got = buildTagProblems(files, passes, map[string]string{"gui": "r"}, nil)
 	if c := `pkg/y/other.go: no vet or lint tag set of its package has "c"`; !slices.Contains(got, c) {
 		t.Errorf("problems = %q, want %q among them", got, c)
+	}
+}
+
+// TestBuildTagProblemsEvaluatesTheConstraint holds that a file counts as
+// covered only when a pass of its package compiles it.
+func TestBuildTagProblemsEvaluatesTheConstraint(t *testing.T) {
+	passes := []lintPass{
+		{tags: []string{"a"}},
+		{sdk: true, tags: []string{"a"}},
+		{tags: []string{"c"}, dirs: []string{"pkg/stub"}},
+		{goos: "windows", noCgo: true, dirs: []string{"pkg/win"}, files: []string{"pkg/one/f_windows.go"}},
+	}
+	for _, tt := range []struct {
+		name, file, line string
+		uncompiled       map[string]string
+		want             string // "" for no problem
+	}{
+		{"no line", "pkg/y/f.go", "", nil, ""},
+		{"negated tag every pass sets", "pkg/y/f.go", "//go:build !a", nil, "pkg/y/f.go: no vet or lint pass of its package compiles it (//go:build !a)"},
+		{"negated tag a pass of the package leaves out", "pkg/stub/f.go", "//go:build !a", nil, ""},
+		{"tags no one pass sets together", "pkg/stub/f.go", "//go:build a && c", nil, "pkg/stub/f.go: no vet or lint pass of its package compiles it (//go:build a && c)"},
+		{"linux", "pkg/y/f.go", "//go:build linux && amd64 && cgo", nil, ""},
+		{"not linux", "pkg/y/f.go", "//go:build !linux", nil, "pkg/y/f.go: no vet or lint pass of its package compiles it (//go:build !linux)"},
+		{"not linux, in the Windows pass", "pkg/win/f.go", "//go:build !linux && !cgo", nil, ""},
+		{"Windows by name", "pkg/y/f_windows.go", "", nil, "pkg/y/f_windows.go: no vet or lint pass of its package compiles it (by its name)"},
+		{"Windows by name, in the Windows pass", "pkg/win/f_windows.go", "", nil, ""},
+		{"Windows by name, vetted as a file", "pkg/one/f_windows.go", "", nil, ""},
+		{"beside a file vetted as one", "pkg/one/g_windows.go", "", nil, "pkg/one/g_windows.go: no vet or lint pass of its package compiles it (by its name)"},
+		{"android test by name", "pkg/y/f_android_test.go", "", nil, "pkg/y/f_android_test.go: no vet or lint pass of its package compiles it (by its name)"},
+		{"Go version reached", "pkg/y/f.go", "//go:build go1.20", nil, ""},
+		{"Go version below it", "pkg/y/f.go", "//go:build !go1.20", nil, "pkg/y/f.go: no vet or lint pass of its package compiles it (//go:build !go1.20)"},
+		{"ignore", "pkg/y/f.go", "//go:build ignore", nil, "pkg/y/f.go: no vet or lint pass of its package compiles it (//go:build ignore)"},
+		{"sdk/go, its own pass", "sdk/go/f.go", "//go:build a", nil, ""},
+		{"sdk/go, a tag of a root pass", "sdk/go/f.go", "//go:build c", nil, `sdk/go/f.go: no vet or lint tag set of its package has "c"`},
+		{"listed", "pkg/y/f.go", "//go:build !a", map[string]string{"pkg/y/f.go": "r"}, ""},
+		{"listed without a reason", "pkg/y/f.go", "//go:build !a", map[string]string{"pkg/y/f.go": " "}, "pkg/y/f.go: uncompiledFiles gives no reason"},
+		{"listed but compiled", "pkg/y/f.go", "//go:build a", map[string]string{"pkg/y/f.go": "r"}, "pkg/y/f.go: a vet or lint pass compiles it, drop it from uncompiledFiles"},
+		{"listed but gone", "pkg/y/f.go", "", map[string]string{"pkg/y/gone.go": "r"}, "pkg/y/gone.go: in uncompiledFiles but no such file"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := buildTagProblems(map[string]string{tt.file: tt.line}, passes, nil, tt.uncompiled)
+			var want []string
+			if tt.want != "" {
+				want = []string{tt.want}
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("problems = %q, want %q", got, want)
+			}
+		})
 	}
 }

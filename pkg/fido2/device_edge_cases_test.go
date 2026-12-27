@@ -40,17 +40,6 @@ func unlockRetrySalt() []byte {
 	return salt
 }
 
-// expectedUnlockKey is the key UnlockWithKey must return for a salt: the
-// authenticator keys the hmac-secret output with CredRandom, which never
-// leaves the simulator, and the platform runs that output through the KDF.
-func expectedUnlockKey(t *testing.T, sim *authenticatorSim, salt []byte) []byte {
-	t.Helper()
-
-	key, err := GenerateDerivedKey(sim.hmacOutput(salt))
-	require.NoError(t, err)
-	return key
-}
-
 // runUnlockRetry drives UnlockWithKey against a device whose first
 // assertions fail with transient statuses, and asserts the platform retried
 // and returned the genuine derived key.
