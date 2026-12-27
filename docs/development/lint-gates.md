@@ -19,9 +19,9 @@ the same image locally.
 | Order | Gate | Make target | What it enforces |
 |-------|------|-------------|-------------------|
 | 1 | gofmt | `make fmt-check` | Every `.go` file in every module is `gofmt -s` formatted. Path-based, so one run reaches all four modules. |
-| 2 | go vet | `make vet` | `go vet` passes for every module in `LINT_MODULES` (`.`, `sdk/go`; Makefile), both under `LINT_TAGS_root` (`TEST_TAGS`, comma-joined) plus `VET_BUILD_TAGS`. Two more passes vet the root module under `LINT_TAGS_root_backends` and `LINT_TAGS_root_raft`. The others vet only the packages with files the wide passes leave out: `SWTPM_PKGS` under `LINT_TAGS_root_swtpm`; `TAGGED_PKGS` under `VET_TAGS_root_tagged` (canary, fips, usb, hardware and the like); `VET_SDK_TAGGED_PKGS` of `sdk/go` under `VET_TAGS_sdk_tagged`; the stub files of builds without a feature (`!tag`), `VET_STUB_PKGS` and `VET_SDK_STUB_PKGS`, under the codec tags alone; and the Windows and Darwin files, `VET_WINDOWS_PKGS` and `VET_DARWIN_PKGS` as packages, `VET_WINDOWS_FILES` and `VET_DARWIN_FILES` as named files, because go-qrdb does not build for Windows. `TestEveryBuildTagIsVettedOrLinted` (`internal/buildgates`) evaluates the whole build constraint and file name of every Go file of both modules outside `test/integration`, and fails on a file that no pass of its package compiles, unless `uncompiledFiles` gives the reason. Go tooling does not cross a module boundary, so this loops rather than running `go vet ./...` once from the root. |
+| 2 | go vet | `make vet` | `go vet` passes for every module in `LINT_MODULES` (`.`, `sdk/go`; Makefile), both under `LINT_TAGS_root` (`TEST_TAGS`, comma-joined) plus `VET_BUILD_TAGS`. Two more passes vet the root module under `LINT_TAGS_root_backends` and `LINT_TAGS_root_raft`. The others vet only the packages with files the wide passes leave out: `SWTPM_PKGS` under `LINT_TAGS_root_swtpm`; `TAGGED_PKGS` under `VET_TAGS_root_tagged` (canary, fips, usb, hardware and the like); `VET_SDK_TAGGED_PKGS` of `sdk/go` under `VET_TAGS_sdk_tagged`; the stub files of builds without a feature (`!tag`), `VET_STUB_PKGS` and `VET_SDK_STUB_PKGS`, under the codec tags alone; and the Windows and Darwin files, `VET_WINDOWS_PKGS` and `VET_DARWIN_PKGS` as packages, `VET_WINDOWS_FILES` and `VET_DARWIN_FILES` as named files, because go-qrdb does not build for Windows. `TestEveryBuildTagIsVettedOrLinted` (`internal/buildgates`) evaluates the whole build constraint and file name of every Go file of both modules outside `test/integration`, and fails on a file that no pass of its package compiles, unless `uncompiledFiles` gives the reason. Go tooling does not cross a module boundary, so each module is a pass of its own instead of one `go vet ./...` from the root. `scripts/run-passes.sh` runs the passes, `VET_JOBS` (default 3) at a time; every pass runs even when another fails, and each failed pass is named. |
 | 3 | actionlint | `make lint` (`make actionlint`) | Every workflow in `.github/workflows/` passes actionlint at `ACTIONLINT_VERSION` (Makefile): syntax, expressions, runner labels, and every `run:` script through shellcheck when it is installed. A missing or different actionlint is replaced by the pin (`make install-actionlint`); a pin that cannot be installed fails the target. The installed version must match the pin exactly. The target fails at once when `.github/actionlint.yaml` is missing: it lists the self-hosted runner labels the workflows request (`qwen`), and must name exactly those. `make install-trivy` builds Trivy at `TRIVY_VERSION` with `go install`, stamping the version as Trivy's release build does; no install script is piped into a shell. A missing Trivy, or one that does not report the pin, is replaced by the pin, and an install that does not report the pin fails the target. `.github/scripts/make-gates-test.sh` proves this gate, and `make trivy`/`make trivy-image`, fail closed with the tool absent (go-xkms#1434). |
-| 4 | golangci-lint | `make lint` | The pinned `golangci-lint` version (`GOLANGCI_VERSION` in `scripts/tool-pins.sh`, installed in the toolchain image) against `.golangci.yml`, in five passes: `.` and `sdk/go` under `LINT_TAGS_root`, then the root module under `LINT_TAGS_root_backends`, `LINT_TAGS_root_raft` and, for `SWTPM_PKGS` only, `LINT_TAGS_root_swtpm`. The `TAGGED_PKGS` pass is vet only. CI runs lint and vet in two halves: `LINT_PART=1` is the root module's own and backends passes (and actionlint), `LINT_PART=2` is `sdk/go` and the root module's raft and swtpm passes, and in vet the `TAGGED_PKGS` and stub passes; the `sdk/go` tagged, Windows and Darwin vet passes are in `LINT_PART=1`. |
+| 4 | golangci-lint | `make lint` | The pinned `golangci-lint` version (`GOLANGCI_VERSION` in `scripts/tool-pins.sh`, installed in the toolchain image) against `.golangci.yml`, in five passes: `.` and `sdk/go` under `LINT_TAGS_root`, then the root module under `LINT_TAGS_root_backends`, `LINT_TAGS_root_raft` and, for `SWTPM_PKGS` only, `LINT_TAGS_root_swtpm`. `scripts/run-passes.sh` runs them `LINT_JOBS` at a time: 3 by default, 1 under `LINT_CI`. The `TAGGED_PKGS` pass is vet only. CI runs lint and vet in two halves: `LINT_PART=1` is the root module's own and backends passes (and actionlint), `LINT_PART=2` is `sdk/go` and the root module's raft and swtpm passes, and in vet the `TAGGED_PKGS` and stub passes; the `sdk/go` tagged, Windows and Darwin vet passes are in `LINT_PART=1`. |
 | 5 | xkey skill reference | `make -C xkey check-skill-reference` | Fails when the xkey skill's generated CLI reference is stale, or `SKILL.md` cites a command or flag that does not exist (`go-xkey/Makefile:1048`). |
 | 6 | internal literals | `make check-public-literals` | No lab-network address, fleet host name or owner workstation path in any tracked file, reported as `path:line` without the line's text (go-xkms#1030). |
 
@@ -51,7 +51,7 @@ Static Analysis jobs only.
 go-qrdb's `pkg/secure/analyzer` (`pkg/secure/analyzer/analyzer.go`,
 a module dependency, not code in this repository) is a `go vet` plugin
 enforcing five rules on sensitive-material handling (`securecheck`, rules 1-3,
-and `securecopy`, rules 4-5, as pinned at go-qrdb v0.47.0-alpha). The
+and `securecopy`, rules 4-5, as pinned at go-qrdb v0.59.41-alpha). The
 numbers are this repository's: `rule_for` in `scripts/secure-analyzer-key.sh`
 (lines 45-54) maps each analyzer message to one, verbatim, and fails on any
 message it does not know.
@@ -104,14 +104,13 @@ pinned `go-qrdb` dependency (`go build ...
 github.com/jeremyhahn/go-qrdb/pkg/secure/analyzer/cmd/secure-analyzer`) to
 an absolute path, then runs it as `go vet -vettool=<tool>` over every module
 the Makefile's `SECURE_ANALYZER_RUNGS` names, each under its own build tags.
-The root module gets two rungs — untagged (matching `make vet`) and under
+The root module gets two rungs — untagged and under
 `TEST_TAGS` (matching what `make test` actually compiles) — because a
 single tag combination only answers for the files it compiles; `sdk/go` builds
-untagged, and `xkey` uses `LINT_TAGS_xkey`, the widest
-combination already declared for its own `vet`/`lint`. `go vet ./...` does
+untagged. `go vet ./...` does
 not cross a module boundary, so the sweep loops per module rather than
 running once from the root — the same reason `make vet` and `make lint`
-loop.
+run a pass per module.
 
 Every rung also checks `go list`'s package count before trusting the
 result: a tag combination that matches zero packages would otherwise let

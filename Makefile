@@ -449,10 +449,11 @@ XKMS_GRPC_TLS_INSECURE ?= true
 #
 # GOFIPS140 is the Go toolchain variable that compiles in the FIPS 140-3 crypto
 # module. The non-FIPS build defaults it to "off"; the FIPS build defaults it to
-# "latest". Both are user-overridable, so an operator can pin an exact certified
-# module version at build time, e.g.:
+# v1.26.0, the module of NIST certificate 5581 and the pin of release.yml's
+# FIPS artifacts (#3956). Both are user-overridable, e.g. for the module of the
+# toolchain's own source tree:
 #
-#   make build-pkcs11-module-fips GOFIPS140_FIPS=v1.0.0
+#   make build-pkcs11-module-fips GOFIPS140_FIPS=latest
 #
 # The FIPS artifact is emitted alongside the non-FIPS one as
 # libxkms_pkcs11_fips.so and self-identifies as FIPS in its CK_INFO /
@@ -461,7 +462,7 @@ XKMS_GRPC_TLS_INSECURE ?= true
 # crypto/fips140.Enabled(), which is module state: GODEBUG=fips140=off turns
 # that false on this very artifact, and the labels used to move with it (#219).
 GOFIPS140 ?= off
-GOFIPS140_FIPS ?= latest
+GOFIPS140_FIPS ?= v1.26.0
 
 # Test timeout for the pkcs11 integration targets. The pkcs11/module package
 # took 485s at normal load (run 72047 attempt 1) and more than 600s at
@@ -752,7 +753,7 @@ build-pkcs11-module:
 	@echo "$(GREEN)✓ PKCS#11 module built: $(LIB_DIR)/libxkms_pkcs11.so$(RESET)"
 
 .PHONY: build-pkcs11-module-fips
-## build-pkcs11-module-fips: Build the FIPS 140-3 PKCS#11 shared library (libxkms_pkcs11_fips.so). GOFIPS140_FIPS defaults to latest; pin with GOFIPS140_FIPS=v1.0.0.
+## build-pkcs11-module-fips: Build the FIPS 140-3 PKCS#11 shared library (libxkms_pkcs11_fips.so). GOFIPS140_FIPS defaults to v1.26.0.
 build-pkcs11-module-fips:
 	@echo "$(CYAN)$(BOLD)→ Building FIPS 140-3 PKCS#11 shared library (GOFIPS140=$(GOFIPS140_FIPS))...$(RESET)"
 	@mkdir -p $(LIB_DIR)
@@ -1542,6 +1543,20 @@ test-server-fips:
 test-trust-bootstrap-fips:
 	@echo "$(CYAN)→ Testing trust/bootstrap package (FIPS build)...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS_FIPS) ./pkg/trust/bootstrap/...
+
+.PHONY: test-fips
+## test-fips: Run FIPS_TEST_PKGS built as the FIPS artifacts are, with GODEBUG=fips140=only (GOFIPS140_FIPS=latest for the toolchain's own module)
+# The build is release.yml's FIPS leg: no cgo, its tags, the pinned module.
+# Without cgo there is no -race (test-go runs that) and no TPM simulator, whose
+# go-tpm sessions panic under fips140=only (docs/fips/engineering.md, "Known
+# blockers"). GODEBUG goes to the test binaries alone, not to the go command.
+FIPS_TEST_TAGS := pkcs8 awskms gcpkms azurekv vault gms_pure_go qrdb_vlog fips
+FIPS_TEST_PKGS ?= ./pkg/crypto/... ./pkg/keyprovider/... ./pkg/backend/software/... ./pkg/trust/bootstrap/... ./pkg/quantum/... ./pkg/validation/... ./pkg/types/... ./pkg/xkms/... ./pkg/server/...
+test-fips:
+	@echo "$(CYAN)$(BOLD)→ Testing under GOFIPS140=$(GOFIPS140_FIPS), GODEBUG=fips140=only...$(RESET)"
+	@GOFIPS140=$(GOFIPS140_FIPS) CGO_ENABLED=0 $(GO) test -count=1 -timeout $(UNIT_TEST_TIMEOUT) \
+		-exec 'env GODEBUG=fips140=only' -tags="$(call go_tags,$(FIPS_TEST_TAGS))" $(FIPS_TEST_PKGS)
+	@echo "$(GREEN)✓ FIPS tests passed (GOFIPS140=$(GOFIPS140_FIPS))$(RESET)"
 
 .PHONY: test-config
 ## test-config: Run config package unit tests
@@ -2824,7 +2839,7 @@ integration-test-pkcs11-openssl3-provider:
 # own run: a suite that only ever exercises the default build cannot show that the
 # restriction holds, nor that everything approved still works under it.
 integration-test-pkcs11-fips:
-	$(call run_with_server,GOFIPS140=latest PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)conformance)' ./test/integration/pkcs11/module/conformance/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-fips)
+	$(call run_with_server,GOFIPS140=$(GOFIPS140_FIPS) PKCS11_MODULE=$(PKCS11_MODULE_CONTAINER) PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) PKCS11_PIN=$(PKCS11_PIN) PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_AUTO_INIT_TOKEN=true XKMS_PKCS11_SO_PIN=$(PKCS11_SO_PIN) XKMS_PKCS11_USER_PIN=$(PKCS11_PIN) XKMS_PKCS11_TOKEN_LABEL=$(PKCS11_TOKEN_LABEL) XKMS_PKCS11_STORAGE_TYPE=file XKMS_PKCS11_STORAGE_PATH=$(PKCS11_STORAGE_PATH) XKMS_UNIX_SOCKET=$(XKMS_UNIX_SOCKET) XKMS_GRPC_ADDR=$(XKMS_GRPC_ADDR_CONTAINER) $(GO) test -v -tags='$(call go_tags,integration$(comma)conformance)' ./test/integration/pkcs11/module/conformance/... -timeout $(PKCS11_TEST_TIMEOUT),integration-test-pkcs11-fips)
 
 .PHONY: integration-test-pkcs11-fips-enforcement
 # The .so this lane dlopens is compiled FIPS (target-specific GOFIPS140), so it
@@ -3065,8 +3080,11 @@ DOCKER_COMPOSE += -f build/docker/devcontainer/compose.gotmpdir.yaml
 else ifeq ($(RUNNER_ENVIRONMENT),self-hosted)
 # Expanded only by the recipes that start the stack, before their first line
 # runs: every other target, devcontainer-clean first, works without the
-# variable. Inside the devcontainer a suite starts no stack.
-need_host_gotmpdir = $(if $(XKMS_DEVCONTAINER),,$(error RUNNER_HOST_GOTMPDIR is empty on a self-hosted runner: the devcontainer needs it for GOTMPDIR, on the runner's work disk))
+# variable. need_host_gotmpdir_outside is for a start the recipe skips inside
+# the devcontainer, and for no other: a recipe that starts a service there too
+# takes need_host_gotmpdir (#3853).
+need_host_gotmpdir = $(error RUNNER_HOST_GOTMPDIR is empty on a self-hosted runner: the devcontainer needs it for GOTMPDIR, on the runner's work disk)
+need_host_gotmpdir_outside = $(if $(XKMS_DEVCONTAINER),,$(need_host_gotmpdir))
 endif
 else
 DOCKER_COMPOSE := $(call compose,devcontainer) -f build/docker/devcontainer/compose.yaml
@@ -3115,7 +3133,7 @@ devcontainer_goflags = export GOFLAGS=\"\$${GOFLAGS:+\$$GOFLAGS }\$$XKMS_CALLER_
 # command; it may set exec_user, the --user the command is exec'd as, and
 # exits the recipe when it fails.
 define run_in_devcontainer
-	$(need_host_gotmpdir)@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
+	$(need_host_gotmpdir_outside)@if [ -n "$$XKMS_DEVCONTAINER" ]; then \
 		$(1); \
 	else \
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
@@ -3147,8 +3165,10 @@ SUITE_BUILD ?= --build
 XKMS_GOCACHE_VOLUME ?= go-xkms-gocache-$(IMAGE_TAG)
 export XKMS_GOCACHE_VOLUME
 
+# It runs inside the devcontainer too, so it needs the runner's work directory
+# there unless XKMS_COMPOSE_SERVER turns the start off.
 define compose_up_xkms_server
-	$(need_host_gotmpdir)@$(MAKE) --no-print-directory stage-gomodauth
+	$(if $(filter 0 no off,$(XKMS_COMPOSE_SERVER)),,$(need_host_gotmpdir))@$(MAKE) --no-print-directory stage-gomodauth
 	@case "$(XKMS_COMPOSE_SERVER)" in \
 		0|no|off) \
 			echo "$(YELLOW)xkms-server disabled (XKMS_COMPOSE_SERVER=0); the devcontainer serves the socket.$(RESET)" ;; \
@@ -3199,7 +3219,7 @@ export PKCS11_LIB_ONCE_ID
 # server's CA is then published for the suites (ensure-server-ca.sh); a
 # server whose CA cannot be fetched from it, verified, stops the target too.
 define run_with_server
-	$(need_host_gotmpdir)@if [ -z "$$XKMS_DEVCONTAINER" ]; then \
+	$(need_host_gotmpdir_outside)@if [ -z "$$XKMS_DEVCONTAINER" ]; then \
 		echo "$(CYAN)$(BOLD)→ Starting devcontainer...$(RESET)"; \
 		$(MAKE) --no-print-directory stage-gomodauth && \
 		{ $(DOCKER_COMPOSE) up -d devcontainer --wait 2>/dev/null || $(DOCKER_COMPOSE) up -d devcontainer; } && \
@@ -4834,7 +4854,7 @@ TAGGED_PKGS := ./cmd/xkmsctl ./pkg/acme/api/grpc ./pkg/acme/client ./pkg/api/grp
 	./pkg/api/rest/secureio ./pkg/api/rest/ssh_handlers_test ./pkg/backend/pkcs11 \
 	./pkg/enclaveprovider/confidentialvm ./pkg/fido2/authenticator/keybackend ./pkg/pairingproto \
 	./pkg/pivcert/pkcs11 ./pkg/server \
-	./pkg/ssh/keys ./pkg/trust/bootstrap ./web
+	./pkg/ssh/keys ./pkg/testing/fipstest ./pkg/trust/bootstrap ./web
 # The stub side of a tag of TEST_TAGS (`!frost`, `!qrdb_vlog`, ...): the codec
 # tags alone. Without go_tags, so that no GO_BUILD_TAGS turns a stub off.
 VET_TAGS_stub := $(subst $(space),$(comma),$(filter codec_%,$(TEST_TAGS)))
@@ -4880,6 +4900,9 @@ lint_pkg_patterns = $(foreach p,$(lint_pkgs),$(if $(filter .% /% $(MODULE) $(MOD
 # their tags do not change, and so does the `make vet` that follows them in
 # CI. lint and vet both run without -trimpath, so they share these entries
 # with each other and not with builds and tests, which keep the flag (#4038).
+# The clean between tag sets is the LINT_JOBS=1 order; with LINT_JOBS above 1
+# the passes share golangci-lint's cache at once, so nothing is cleaned
+# between them and disk-usage.sh reports once, after the last pass.
 LINT_CI ?=
 
 vet_empty :=
@@ -4892,53 +4915,109 @@ vet_comma := ,
 # to $(GOVET) used to silently drop BUILD_TAGS (#1348).
 VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 
+# LINT_JOBS and VET_JOBS: how many of the golangci-lint passes of `make
+# lint`, and of the go vet passes of `make vet`, run at once
+# (scripts/run-passes.sh). The passes, their order, their tags and the
+# config are the same at every value; 1 runs them one after another as the
+# targets always did. At more than 1 each pass writes its own log, the logs
+# print in pass order once all have finished, and every failed pass is named.
+# Concurrent runs are safe on both caches: `go help cache` says "The cache is
+# safe for concurrent invocations of the go command", and golangci-lint's
+# analysis cache is its copy of that same cmd/go cache (keyed by package,
+# tags and linter config). What serialises golangci-lint is only its instance
+# lock, which `golangci-lint run --help` documents as "--allow-parallel-runners
+# Allow multiple parallel golangci-lint instances running. If false (default)
+# - golangci-lint acquires file lock on start.", so the passes take that flag
+# whenever LINT_JOBS is above 1. The default 3 is measured, peak RSS against
+# the CI job's 24g, in the cv186c lane notes (owner ruling 1931). With
+# LINT_CI set, LINT_JOBS defaults to 1: its cache clean between tag sets is
+# a serial order (.github/scripts/make-gates-test.sh holds it to that).
+LINT_JOBS ?= $(if $(LINT_CI),1,3)
+VET_JOBS ?= 3
+
+lint_parallel_flag = $(if $(filter-out 1,$(LINT_JOBS)), --allow-parallel-runners)
+
+# Each pass is three words for scripts/run-passes.sh: its label, its tag set
+# and its command. lint_module_tags/vet_module_tags give a LINT_MODULES
+# module's tag set, exactly as the per-module case of the targets always did.
+lint_module_tags = $(call go_tags,$(LINT_TAGS_root))
+vet_module_tags = $(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))
+# A lint pass reads the recipe's LINT_BASE scope from its environment:
+# LINT_SCOPED is 1 when a scope applies, LINT_SCOPE_PKGS holds its root
+# packages and LINT_SCOPE_MODS its nested modules (each space-delimited).
+# lint_root_cmd lints the root module under tag set $(1) with environment
+# $(2): in a scope, the scope's packages that build under those tags (none,
+# and the pass passes, when none does); else GO_LINT_PKGS, or every package.
+# lint_nested_cmd lints module $(1) whole under tag set $(2), unless a scope
+# applies that leaves it out.
+lint_root_cmd = dirs="$(lint_pkgs)"; if [ -n "$$LINT_SCOPED" ]; then dirs=""; if [ -n "$$LINT_SCOPE_PKGS" ]; then dirs=$$($(2) $(GO) list -e$(if $(1), -tags $(1)) -f "{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}" $$LINT_SCOPE_PKGS) || exit 1; fi; if [ -z "$$dirs" ]; then echo "    no package in the scope"; exit 0; fi; fi; $(2) "$$GOLANGCI_LINT_BIN" run $$dirs$(lint_parallel_flag)$(if $(1), --build-tags $(1))
+lint_nested_cmd = [ -z "$$LINT_SCOPED" ] || case "$$LINT_SCOPE_MODS" in *" $(1) "*) ;; *) echo "    not in the scope"; exit 0 ;; esac; cd $(1) && "$$GOLANGCI_LINT_BIN" run$(lint_parallel_flag)$(if $(2), --build-tags $(2))
+lint_module_pass = 'golangci-lint ($(1))$(if $(2), [tags: $(2)])' '$(2)' '$(if $(filter .,$(1)),$(call lint_root_cmd,$(2),),$(call lint_nested_cmd,$(1),$(2)))'
+lint_root_pass = 'golangci-lint (.) [tags: $(1)]' '$(1)' '$(call lint_root_cmd,$(1),CGO_ENABLED=1)'
+vet_module_pass = 'go vet ($(1))$(if $(2), [tags: $(2)])' '$(2)' 'cd $(1) && $(GO) vet$(if $(2), -tags $(2)) ./...'
+vet_root_pass = 'go vet (.) [tags: $(1)]' '$(1)' 'CGO_ENABLED=1 $(GO) vet -tags $(1) ./...'
+
+# lint_swtpm_cmd lints, under tag set $(1), those of SWTPM_PKGS that the
+# LINT_BASE scope holds, else those GO_LINT_PKGS names, else all of them. It
+# compares import paths, as go list resolves them from any form of pattern;
+# with none of the packages left the pass passes, and says so.
+lint_swtpm_filter = for s in $$names; do if [ "$$s" = "$(patsubst ./%,$(MODULE)/%,$(1))" ]; then dirs="$$dirs $(1)"; fi; done;
+define lint_swtpm_cmd
+dirs="$(SWTPM_PKGS)"; scope="$(lint_pkg_patterns)"; \
+if [ -n "$$LINT_SCOPED" ]; then scope=$$LINT_SCOPE_PKGS; if [ -z "$$scope" ]; then dirs=""; fi; fi; \
+if [ -n "$$scope" ]; then \
+names=$$(CGO_ENABLED=1 $(GO) list -e -tags $(1) -f "{{.ImportPath}}" $$scope) || exit 1; \
+dirs=""; $(foreach p,$(SWTPM_PKGS),$(call lint_swtpm_filter,$(p))) \
+fi; \
+if [ -z "$$dirs" ]; then echo "    no swtpm package in the scope"; exit 0; fi; \
+CGO_ENABLED=1 "$$GOLANGCI_LINT_BIN" run $$dirs$(lint_parallel_flag) --build-tags $(1)
+endef
+lint_swtpm_pass = 'golangci-lint (.) [tags: $(1)] $(SWTPM_PKGS)' '$(1)' '$(call lint_swtpm_cmd,$(1))'
+
+# vet_narrow_pass is a vet pass over named packages or files: $(1) its module
+# directory, $(2) its environment, $(3) its tags, $(4) the packages or files.
+# vet_platform_passes are those of GOOS $(1): one over the packages $(2), then
+# one for each comma-joined group of files in $(3).
+vet_narrow_pass = 'go vet ($(1)) [$(2), tags: $(3)] $(4)' '$(3)' 'cd $(1) && $(2) $(GO) vet -tags "$(3)" $(4)'
+vet_platform_pass = $(call vet_narrow_pass,.,GOOS=$(1) GOARCH=amd64 CGO_ENABLED=0,$(VET_TAGS_stub),$(2))
+vet_platform_passes = $(call vet_platform_pass,$(1),$(2)) $(foreach f,$(3),$(call vet_platform_pass,$(1),$(subst $(comma), ,$(f))))
+# The narrow passes that go with the root module's backends set, and those that
+# go with its swtpm set.
+VET_PASSES_backends = $(call vet_narrow_pass,sdk/go,CGO_ENABLED=1,$(call go_tags,$(VET_TAGS_sdk_tagged)$(comma)$(VET_BUILD_TAGS)),$(VET_SDK_TAGGED_PKGS)) \
+	$(call vet_platform_passes,windows,$(VET_WINDOWS_PKGS),$(VET_WINDOWS_FILES)) \
+	$(call vet_platform_passes,darwin,$(VET_DARWIN_PKGS),$(VET_DARWIN_FILES))
+VET_PASSES_swtpm = $(call vet_narrow_pass,.,CGO_ENABLED=1,$(call go_tags,$(LINT_TAGS_root_swtpm)$(comma)$(VET_BUILD_TAGS)),$(SWTPM_PKGS)) \
+	$(call vet_narrow_pass,.,CGO_ENABLED=1,$(call go_tags,$(VET_TAGS_root_tagged)$(comma)$(VET_BUILD_TAGS)),$(TAGGED_PKGS)) \
+	$(call vet_narrow_pass,.,CGO_ENABLED=1,$(VET_TAGS_stub),$(VET_STUB_PKGS)) \
+	$(call vet_narrow_pass,sdk/go,CGO_ENABLED=1,$(VET_TAGS_stub),$(VET_SDK_STUB_PKGS))
+
+# The passes of each target, in order: every LINT_MODULES module, the root
+# module under its backend and its raft tag set, then the passes over named
+# packages or files: lint's swtpm pass, and VET_PASSES_backends and
+# VET_PASSES_swtpm. lint and vet take only LINT_PART's half of them
+# (LINT_PART_MODULES, LINT_PART_ROOT_SETS), and GO_LINT_PKGS, or a LINT_BASE
+# scope, narrows lint's.
+LINT_PASSES = $(foreach m,$(LINT_PART_MODULES),$(call lint_module_pass,$(m),$(call lint_module_tags,$(m)))) $(foreach t,$(if $(filter backends,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_backends))) $(if $(filter raft,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_raft))),$(call lint_root_pass,$(t))) $(if $(filter swtpm,$(LINT_PART_ROOT_SETS)),$(call lint_swtpm_pass,$(call go_tags,$(LINT_TAGS_root_swtpm))))
+VET_PASSES = $(foreach m,$(LINT_PART_MODULES),$(call vet_module_pass,$(m),$(call vet_module_tags,$(m)))) $(foreach t,$(if $(filter backends,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))) $(if $(filter raft,$(LINT_PART_ROOT_SETS)),$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))),$(call vet_root_pass,$(t))) $(if $(filter backends,$(LINT_PART_ROOT_SETS)),$(VET_PASSES_backends)) $(if $(filter swtpm,$(LINT_PART_ROOT_SETS)),$(VET_PASSES_swtpm))
+
 .PHONY: vet
-## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend, raft, swtpm and TAGGED_PKGS tag sets, sdk/go's tagged files, the stub files and the Windows and Darwin files (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
+## vet: Run go vet across every module (LINT_MODULES), plus the root module's backend, raft, swtpm and TAGGED_PKGS tag sets, sdk/go's tagged files, the stub files and the Windows and Darwin files, VET_JOBS at a time (LINT_PART=1|2: the same half of the passes as lint's; empty runs every pass)
 # CI runs `make vet LINT_PART=N` after `make lint LINT_PART=N` in the same
 # lint leg, on the build cache golangci-lint warmed (#2961): part 1 vets the
 # root module, its backends pass, sdk/go's tagged files and the Windows and
 # Darwin files, part 2 the other modules, the root module's raft, swtpm and
 # TAGGED_PKGS passes and the stub files. Each pass's command and tags are those
 # of the full run.
-# vet_pass is one of the passes after the module loops: $(1) its directory,
-# $(2) its environment, $(3) its tags, $(4) its packages or files.
-define vet_pass
-@echo "$(CYAN)  → go vet ($(1)) [$(2), tags: $(3)] $(4)$(RESET)"
-@cd $(1) && GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))" $(2) $(GO) vet -tags "$(3)" $(4)
-
-endef
-vet_platform = $(call vet_pass,.,GOOS=$(1) GOARCH=amd64 CGO_ENABLED=0,$(VET_TAGS_stub),$(2))$(foreach f,$(3),$(call vet_pass,.,GOOS=$(1) GOARCH=amd64 CGO_ENABLED=0,$(VET_TAGS_stub),$(subst $(comma), ,$(f))))
-define vet_part_backends
-$(call vet_pass,sdk/go,CGO_ENABLED=1,$(call go_tags,$(VET_TAGS_sdk_tagged)$(comma)$(VET_BUILD_TAGS)),$(VET_SDK_TAGGED_PKGS))
-$(call vet_platform,windows,$(VET_WINDOWS_PKGS),$(VET_WINDOWS_FILES))
-$(call vet_platform,darwin,$(VET_DARWIN_PKGS),$(VET_DARWIN_FILES))
-endef
-define vet_part_swtpm
-$(call vet_pass,.,CGO_ENABLED=1,$(call go_tags,$(LINT_TAGS_root_swtpm)$(comma)$(VET_BUILD_TAGS)),$(SWTPM_PKGS))
-$(call vet_pass,.,CGO_ENABLED=1,$(call go_tags,$(VET_TAGS_root_tagged)$(comma)$(VET_BUILD_TAGS)),$(TAGGED_PKGS))
-$(call vet_pass,.,CGO_ENABLED=1,$(VET_TAGS_stub),$(VET_STUB_PKGS))
-$(call vet_pass,sdk/go,CGO_ENABLED=1,$(VET_TAGS_stub),$(VET_SDK_STUB_PKGS))
-endef
 vet:
-	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Running go vet (VET_JOBS=$(VET_JOBS))...$(RESET)"
 	@# go vet re-reads cgo files by the paths in the cached cgo output. Under
 	@# -trimpath clones share that entry, and its paths are those of the clone
 	@# that wrote it (#4038): vet without the flag, as lint does.
 	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
-	for m in $(LINT_PART_MODULES); do \
-		case "$$m" in \
-			*) tags="$(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))" ;; \
-		esac; \
-		echo "$(CYAN)  → go vet ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
-		( cd "$$m" && $(GO) vet $${tags:+-tags "$$tags"} ./... ) || exit 1; \
-	done
-	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
-	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"); do \
-		echo "$(CYAN)  → go vet (.) [tags: $$tags]$(RESET)"; \
-		CGO_ENABLED=1 $(GO) vet -tags "$$tags" ./... || exit 1; \
-	done
-	$(if $(filter backends,$(LINT_PART_ROOT_SETS)),$(vet_part_backends))
-	$(if $(filter swtpm,$(LINT_PART_ROOT_SETS)),$(vet_part_swtpm))
+	if ! scripts/run-passes.sh $(VET_JOBS) $(VET_PASSES); then \
+		echo "$(RED)$(BOLD)✗ go vet failed$(RESET)"; \
+		exit 1; \
+	fi
 	@echo "$(GREEN)✓ Vet checks passed$(RESET)"
 
 .PHONY: vet-integration
@@ -5087,9 +5166,9 @@ $(error LINT_PART is '$(LINT_PART)': it is empty, 1 or 2)
 endif
 
 .PHONY: lint
-## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend, raft and swtpm tag sets (LINT_PART=1|2: one half; LINT_BASE=<rev> lints only that diff's scope (scripts/lint-scope.sh); else GO_LINT_PKGS narrows the root module's runs to those packages; other modules are linted whole)
+## lint: Run actionlint over the workflows, then golangci-lint across every module (LINT_MODULES), plus the root module's backend, raft and swtpm tag sets, LINT_JOBS at a time (LINT_PART=1|2: one half; LINT_BASE=<rev> lints only that diff's scope (scripts/lint-scope.sh); else GO_LINT_PKGS narrows the root module's runs to those packages; other modules are linted whole)
 lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
-	@echo "$(CYAN)$(BOLD)→ Running linters...$(RESET)"
+	@echo "$(CYAN)$(BOLD)→ Running linters (LINT_JOBS=$(LINT_JOBS))...$(RESET)"
 	$(if $(lint_pkgs),@echo "$(CYAN)  → GO_LINT_PKGS: the root module's runs lint only: $(lint_pkgs); every other module is linted whole$(RESET)")
 	@# golangci-lint's cgocall re-reads cgo files by their build paths, which
 	@# -trimpath makes module-relative (#2309): lint without it.
@@ -5100,18 +5179,12 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 		echo "$(YELLOW)  Install with: make install-tools$(RESET)"; \
 		exit 1; \
 	fi; \
-	lint_ci_prev=""; \
-	lint_ci_before() { \
-		[ -n "$(LINT_CI)" ] || return 0; \
-		if [ -n "$$lint_ci_prev" ] && [ "$$lint_ci_prev" != "x$$1" ]; then \
-			echo "$(CYAN)  → golangci-lint cache clean (tags changed, nothing reusable)$(RESET)"; \
-			$$GOLANGCI_LINT_BIN cache clean || exit 1; \
-		fi; \
-		lint_ci_prev="x$$1"; \
-	}; \
-	lint_ci_after() { \
-		[ -z "$(LINT_CI)" ] || .github/scripts/disk-usage.sh "after golangci-lint $$1"; \
-	}; \
+	export GOLANGCI_LINT_BIN; \
+	if [ -n "$(LINT_CI)" ]; then \
+		RUN_PASSES_BEFORE='echo "$(CYAN)  → golangci-lint cache clean (tags changed, nothing reusable)$(RESET)"; "$$GOLANGCI_LINT_BIN" cache clean'; \
+		RUN_PASSES_AFTER='.github/scripts/disk-usage.sh "after golangci-lint $$1"'; \
+		export RUN_PASSES_BEFORE RUN_PASSES_AFTER; \
+	fi; \
 	lint_base="$(LINT_BASE)"; \
 	if [ -z "$$lint_base" ] && lb_file=$$(git rev-parse --git-path $(LINT_BASE_FILE) 2>/dev/null) && [ -f "$$lb_file" ]; then \
 		lb_head=""; lb_base=""; \
@@ -5122,94 +5195,30 @@ lint: $(if $(filter 2,$(LINT_PART)),,actionlint)
 			echo "$(YELLOW)  ⚠ $$lb_file names another HEAD: ignored, every module is linted$(RESET)"; \
 		fi; \
 	fi; \
-	scoped=""; scope_pkgs=""; scope_mods=" "; \
+	LINT_SCOPED=""; LINT_SCOPE_PKGS=""; LINT_SCOPE_MODS=" "; \
 	if [ -n "$$lint_base" ]; then \
 		if ! scope=$$($(LINT_SCOPE) "$$lint_base" HEAD $(filter-out .,$(LINT_MODULES))); then \
 			echo "$(YELLOW)  ⚠ scripts/lint-scope.sh failed: every module is linted$(RESET)"; \
 		elif [ "$$scope" = ALL ]; then \
 			echo "$(CYAN)  → lint scope from $$lint_base: ALL, every module$(RESET)"; \
 		else \
-			scoped=1; \
+			LINT_SCOPED=1; \
 			for e in $$scope; do \
 				case "$$e" in \
-					pkg:*) scope_pkgs="$$scope_pkgs ./$${e#pkg:}" ;; \
-					module:*) scope_mods="$$scope_mods$${e#module:} " ;; \
+					pkg:*) LINT_SCOPE_PKGS="$$LINT_SCOPE_PKGS ./$${e#pkg:}" ;; \
+					module:*) LINT_SCOPE_MODS="$$LINT_SCOPE_MODS$${e#module:} " ;; \
 					*) echo "$(RED)✗ scripts/lint-scope.sh printed [$$e]$(RESET)"; exit 1 ;; \
 				esac; \
 			done; \
-			echo "$(CYAN)  → lint scope from $$lint_base: root packages:$${scope_pkgs:- none}; nested modules:$$scope_mods$(RESET)"; \
+			echo "$(CYAN)  → lint scope from $$lint_base: root packages:$${LINT_SCOPE_PKGS:- none}; nested modules:$$LINT_SCOPE_MODS$(RESET)"; \
 		fi; \
 	fi; \
-	lint_root() { \
-		lr_env=$$1; lr_tags=$$2; lr_only=$$3; lr_dirs=""; \
-		if [ -n "$$lr_only" ]; then \
-			lr_dirs=$$lr_only; \
-		elif [ -n "$$scoped" ]; then \
-			if [ -n "$$scope_pkgs" ]; then \
-				lr_dirs=$$(env $$lr_env $(GO) list -e $${lr_tags:+-tags "$$lr_tags"} -f '{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' $$scope_pkgs) || return 1; \
-			fi; \
-			if [ -z "$$lr_dirs" ]; then \
-				echo "$(CYAN)  → golangci-lint (.)$${lr_tags:+ [tags: $$lr_tags]}: no package in the scope$(RESET)"; \
-				return 0; \
-			fi; \
-		else \
-			lr_dirs="$(lint_pkgs)"; \
-		fi; \
-		lint_ci_before "$$lr_tags"; \
-		echo "$(CYAN)  → golangci-lint (.)$${lr_tags:+ [tags: $$lr_tags]}$${scoped:+ [scoped]}$(RESET)"; \
-		env $$lr_env $$GOLANGCI_LINT_BIN run $${lr_tags:+--build-tags "$$lr_tags"} $$lr_dirs || return 1; \
-		lint_ci_after "(.)$${lr_tags:+ [tags: $$lr_tags]}"; \
-	}; \
-	for m in $(LINT_PART_MODULES); do \
-		case "$$m" in \
-			*) tags="$(call go_tags,$(LINT_TAGS_root))" ;; \
-		esac; \
-		if [ "$$m" = . ]; then \
-			if ! lint_root "" "$$tags"; then \
-				echo "$(RED)$(BOLD)✗ Linting failed in .$(RESET)"; \
-				exit 1; \
-			fi; \
-			continue; \
-		fi; \
-		if [ -n "$$scoped" ]; then \
-			case "$$scope_mods" in \
-				*" $$m "*) ;; \
-				*) echo "$(CYAN)  → golangci-lint ($$m): not in the scope$(RESET)"; continue ;; \
-			esac; \
-		fi; \
-		lint_ci_before "$$tags"; \
-		echo "$(CYAN)  → golangci-lint ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
-		if ! ( cd "$$m" && $$GOLANGCI_LINT_BIN run $${tags:+--build-tags "$$tags"} ); then \
-			echo "$(RED)$(BOLD)✗ Linting failed in $$m$(RESET)"; \
-			exit 1; \
-		fi; \
-		lint_ci_after "($$m)$${tags:+ [tags: $$tags]}"; \
-	done; \
-	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft))"); do \
-		if ! lint_root CGO_ENABLED=1 "$$tags"; then \
-			echo "$(RED)$(BOLD)✗ Linting failed (.) [tags: $$tags]$(RESET)"; \
-			exit 1; \
-		fi; \
-	done; \
-	swtpm_dirs="$(if $(filter swtpm,$(LINT_PART_ROOT_SETS)),$(SWTPM_PKGS))"; \
-	swtpm_scope="$(lint_pkg_patterns)"; \
-	if [ -n "$$scoped" ]; then swtpm_scope=$$scope_pkgs; fi; \
-	if [ -n "$$scoped" ] && [ -z "$$swtpm_scope" ]; then \
-		swtpm_dirs=""; \
-	elif [ -n "$$swtpm_dirs" ] && [ -n "$$swtpm_scope" ]; then \
-		swtpm_scope=$$(CGO_ENABLED=1 $(GO) list -e -tags "$(call go_tags,$(LINT_TAGS_root_swtpm))" -f '{{.ImportPath}}' $$swtpm_scope) || exit 1; \
-		swtpm_all=$$swtpm_dirs; swtpm_dirs=""; \
-		for p in $$swtpm_all; do \
-			for s in $$swtpm_scope; do \
-				if [ "$$s" = "$(MODULE)/$${p#./}" ]; then swtpm_dirs="$$swtpm_dirs $$p"; fi; \
-			done; \
-		done; \
-	fi; \
-	if [ -n "$$swtpm_dirs" ] && ! lint_root CGO_ENABLED=1 "$(call go_tags,$(LINT_TAGS_root_swtpm))" "$$swtpm_dirs"; then \
-		echo "$(RED)$(BOLD)✗ Linting failed (.) [swtpm pass]$(RESET)"; \
+	export LINT_SCOPED LINT_SCOPE_PKGS LINT_SCOPE_MODS; \
+	if ! scripts/run-passes.sh $(LINT_JOBS) $(LINT_PASSES); then \
+		echo "$(RED)$(BOLD)✗ Linting failed$(RESET)"; \
 		exit 1; \
 	fi; \
-	if [ -n "$$scoped" ]; then \
+	if [ -n "$$LINT_SCOPED" ]; then \
 		echo "$(GREEN)✓ Linting complete (the scope of $$lint_base..HEAD)$(RESET)"; \
 	else \
 		echo "$(GREEN)✓ Linting complete ($(LINT_PART_MODULES), plus root $(LINT_PART_ROOT_SETS) tag sets)$(RESET)"; \

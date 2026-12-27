@@ -26,6 +26,7 @@ import (
 	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -107,8 +108,16 @@ func lintPasses(t *testing.T) []lintPass {
 	return append(passes, narrowVetPasses(t, "")...)
 }
 
+// vetCommand is a command of VET_PASSES that starts with cd, as make -n vet
+// prints it: one quoted word of the scripts/run-passes.sh line.
+var vetCommand = regexp.MustCompile(`'(cd [^']*)'`)
+
+// wholeModuleVet is a vet_module_pass command: a whole module, which
+// lintPasses reads from the tag sets.
+var wholeModuleVet = regexp.MustCompile(`^cd \S+ && \S+ vet( -tags \S+)? \./\.\.\.$`)
+
 // narrowVetPasses returns the passes make vet LINT_PART=part runs over named
-// packages or files, read from its vet_pass commands.
+// packages or files, read from its vet_narrow_pass commands.
 func narrowVetPasses(t *testing.T, part string) []lintPass {
 	t.Helper()
 	out, err := makeN("vet", "LINT_PART="+part)
@@ -116,11 +125,11 @@ func narrowVetPasses(t *testing.T, part string) []lintPass {
 		t.Fatalf("make -n vet LINT_PART=%s: %v\n%s", part, err, out)
 	}
 	var passes []lintPass
-	for _, line := range nonEmptyLines(out) {
-		if !strings.HasPrefix(line, "cd ") {
+	for _, m := range vetCommand.FindAllStringSubmatch(out, -1) {
+		if wholeModuleVet.MatchString(m[1]) {
 			continue
 		}
-		p, err := parseVetPass(line)
+		p, err := parseVetPass(m[1])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -129,13 +138,13 @@ func narrowVetPasses(t *testing.T, part string) []lintPass {
 	return passes
 }
 
-// parseVetPass reads one command of the Makefile's vet_pass:
+// parseVetPass reads one command of the Makefile's vet_narrow_pass:
 // cd <dir> && <NAME=value>... go vet -tags "<tags>" <package or file>...
 func parseVetPass(line string) (lintPass, error) {
 	f := strings.Fields(line)
 	vet := slices.Index(f, "vet")
 	if vet < 4 || len(f) < vet+4 || f[0] != "cd" || f[2] != "&&" || f[vet+1] != "-tags" || (f[1] != "." && f[1] != sdkModule) {
-		return lintPass{}, fmt.Errorf("not a vet_pass command: %q", line)
+		return lintPass{}, fmt.Errorf("not a vet_narrow_pass command: %q", line)
 	}
 	p := lintPass{sdk: f[1] == sdkModule, tags: strings.Split(strings.Trim(f[vet+2], `"`), ",")}
 	for _, env := range f[3 : vet-1] {
@@ -148,7 +157,7 @@ func parseVetPass(line string) (lintPass, error) {
 	}
 	for _, arg := range f[vet+3:] {
 		if strings.Contains(arg, "...") {
-			return lintPass{}, fmt.Errorf("a pattern in a vet_pass command: %q", line)
+			return lintPass{}, fmt.Errorf("a pattern in a vet_narrow_pass command: %q", line)
 		}
 		if name := path.Join(f[1], arg); strings.HasSuffix(name, ".go") {
 			p.files = append(p.files, name)
@@ -404,7 +413,7 @@ func TestParseVetPass(t *testing.T) {
 	}
 }
 
-// TestSwtpmPassRuns holds the swtpm pass in the vet and lint recipes, in one
+// TestSwtpmPassRuns holds the swtpm pass in the passes of vet and lint, in one
 // LINT_PART: the tag set alone lints nothing.
 func TestSwtpmPassRuns(t *testing.T) {
 	for part, want := range map[string]bool{"": true, "1": false, "2": true} {
@@ -468,7 +477,9 @@ func TestSwtpmLintPassFollowsTheScope(t *testing.T) {
 			var got []string
 			for _, call := range nonEmptyLines(readCalls(t, log)) {
 				if f := strings.Fields(call); slices.ContainsFunc(f, func(a string) bool { return strings.HasSuffix(a, ",integration,swtpm") }) {
-					got = append(got, f[4:]...) // golangci-lint run --build-tags <tags> <package>...
+					// golangci-lint run <package>... --allow-parallel-runners --build-tags <tags>
+					flags := slices.IndexFunc(f, func(a string) bool { return strings.HasPrefix(a, "--") })
+					got = append(got, f[2:flags]...)
 				}
 			}
 			if !slices.Equal(got, tt.want) {
