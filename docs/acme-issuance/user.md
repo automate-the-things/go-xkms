@@ -112,7 +112,7 @@ issued, so as a command of its own it fails with "no issued certificate"
 | Challenge | Use it when | What it needs from you |
 |---|---|---|
 | `http-01` | the name resolves to a host you control on port 80 | that port reachable from the server; `challenge.http01.host` (env `ACME_CLIENT_CHALLENGE_HTTP01_HOST`) binds one interface, empty binds all |
-| `dns-01` | you control DNS, or the host is not publicly reachable | a DNS provider the client can write TXT records to |
+| `dns-01` | you control DNS, or the host is not publicly reachable | an ACME client that writes the `_acme-challenge` TXT record. `xkmsd` checks the record; `trusted-acme-client` does not write it, so use another ACME client for this challenge |
 | `device-attest-01` | the key is in a device that can attest to it | the device |
 | `enroll-01` | the thing being certified is a TPM | the TPM, and its EK chain trusted by the CA |
 | `endorse-01` | an existing trusted party vouches for the requester | an EAB credential, and on `xkmsd` an admin's approval of the device's endorsement request |
