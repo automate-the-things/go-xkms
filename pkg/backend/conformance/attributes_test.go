@@ -24,9 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
@@ -427,18 +425,7 @@ func TestConformance_FailsBrokenAttributes(t *testing.T) {
 	for mode, wants := range cases {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
-			cmd := exec.Command(os.Args[0], "-test.run=^TestConformance_AttributeHelper$"+attributeSections, "-test.count=1")
-			cmd.Env = append(os.Environ(), attributeModeEnv+"="+mode)
-			out, err := cmd.CombinedOutput()
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
-				t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", mode, err, out)
-			}
-			for _, want := range wants {
-				if !strings.Contains(string(out), want) {
-					t.Errorf("suite against the %s backend: output lacks %q:\n%s", mode, want, out)
-				}
-			}
+			requireSuiteFails(t, "^TestConformance_AttributeHelper$"+attributeSections, attributeModeEnv, mode, wants...)
 		})
 	}
 }

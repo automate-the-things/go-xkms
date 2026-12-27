@@ -1213,7 +1213,7 @@ func (s *suite) keyAlgorithms(t *testing.T) {
 	t.Run("ECDSACurves", func(t *testing.T) {
 		checkField(t, "ECDSACurves", ecdsaShapes, algs.ECDSACurves, func(t *testing.T, curve string) (string, error) {
 			sh := s.ecdsaKeyShape(curve)
-			return sh.name, s.curveRoundTrip(t, sh)
+			return sh.name, s.curveRoundTrip(t, sh, slices.Contains(algs.ECDSACurves, curve))
 		})
 	})
 	t.Run("Ed25519", func(t *testing.T) {
@@ -1324,20 +1324,36 @@ func (s *suite) rsaRoundTrip(t *testing.T, sh shape, declared bool) error {
 	return errors.Join(errs...)
 }
 
-// curveRoundTrip proves an ECDSA curve by the operation the backend claims.
-// A backend that claims Signing signs on it, and key agreement does not stand
-// in for a signature that fails; one that denies Signing agrees a secret with
-// an encryption key.
-func (s *suite) curveRoundTrip(t *testing.T, sh shape) error {
+// curveRoundTrip proves an ECDSA curve by the operations a key on it is for. A
+// declared curve is proved by the one the backend claims: a backend that claims
+// Signing signs on it, and key agreement does not stand in for a signature that
+// fails; one that denies Signing agrees a secret with an encryption key. An
+// undeclared curve attempts both and works when one of them does.
+func (s *suite) curveRoundTrip(t *testing.T, sh shape, declared bool) error {
 	t.Helper()
+	sign := func() error { return s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING) }
+	agree := func() error {
+		attrs, _, id, err := s.tryGenerate(t, sh, "shape", backend.KEY_TYPE_ENCRYPTION)
+		if err != nil {
+			return err
+		}
+		return s.agree(t, sh, attrs, id)
+	}
+	if !declared {
+		signErr := sign()
+		if signErr == nil {
+			return nil
+		}
+		agreeErr := agree()
+		if agreeErr == nil {
+			return nil
+		}
+		return errors.Join(signErr, agreeErr)
+	}
 	if s.caps.Signing {
-		return s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING)
+		return sign()
 	}
-	attrs, _, id, err := s.tryGenerate(t, sh, "shape", backend.KEY_TYPE_ENCRYPTION)
-	if err != nil {
-		return err
-	}
-	return s.agree(t, sh, attrs, id)
+	return agree()
 }
 
 // x25519RoundTrip generates two X25519 keys and derives the same shared
