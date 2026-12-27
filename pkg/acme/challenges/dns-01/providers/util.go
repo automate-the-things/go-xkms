@@ -15,6 +15,8 @@ package providers
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"strings"
 	"sync"
@@ -105,10 +107,12 @@ func FindZoneByFQDN(ctx context.Context, fqdn string, nameservers []string) (str
 		return entry.zone, nil
 	}
 
-	// Remove expired entry if exists
+	// Remove the expired entry, unless another caller has renewed it since
 	if exists {
 		zoneCacheMu.Lock()
-		delete(zoneCache, fqdn)
+		if current, ok := zoneCache[fqdn]; ok && !time.Now().Before(current.expiryTime) {
+			delete(zoneCache, fqdn)
+		}
 		zoneCacheMu.Unlock()
 	}
 
@@ -160,7 +164,8 @@ func FindZoneByFQDN(ctx context.Context, fqdn string, nameservers []string) (str
 }
 
 // DNSQuery performs a DNS query against the specified nameservers.
-// It tries UDP first, then falls back to TCP on truncation or timeout.
+// It tries UDP first, then falls back to TCP on truncation or timeout. When ctx
+// ends, the query ends at once and the error wraps ctx.Err().
 func DNSQuery(ctx context.Context, fqdn string, rtype uint16, nameservers []string, recursive bool) (*dns.Msg, error) {
 	m := new(dns.Msg)
 	m.SetQuestion(fqdn, rtype)
@@ -178,26 +183,53 @@ func DNSQuery(ctx context.Context, fqdn string, rtype uint16, nameservers []stri
 		}
 
 		// Try UDP first
-		in, _, err := udpClient.ExchangeContext(ctx, m, ns)
+		in, err := exchange(ctx, udpClient, m, ns)
 		if err == nil && !in.Truncated {
 			return in, nil
 		}
 
 		// Fall back to TCP on truncation or UDP error
 		if in != nil && in.Truncated || err != nil {
-			in, _, err = tcpClient.ExchangeContext(ctx, m, ns)
+			in, err = exchange(ctx, tcpClient, m, ns)
 			if err == nil {
 				return in, nil
 			}
 		}
 
 		lastErr = err
+		if ctx.Err() != nil {
+			if !errors.Is(err, ctx.Err()) {
+				lastErr = fmt.Errorf("%w: %w", ctx.Err(), err)
+			}
+			break
+		}
 	}
 
 	if lastErr != nil {
-		return nil, caerrors.DNSError("dns query for %s failed: %v", fqdn, lastErr)
+		return nil, &caerrors.TrustedCAError{
+			Type:   caerrors.DNS,
+			Detail: fmt.Sprintf("dns query for %s failed: %v", fqdn, lastErr),
+			Cause:  lastErr,
+		}
 	}
 	return nil, caerrors.DNSError("dns query for %s failed: no nameservers responded", fqdn)
+}
+
+// exchange sends m to the nameserver and waits for its answer. The dns client
+// heeds a deadline of ctx but not a cancel while it waits, so the connection is
+// closed under it when ctx ends.
+func exchange(ctx context.Context, client *dns.Client, m *dns.Msg, nameserver string) (*dns.Msg, error) {
+	conn, err := client.DialContext(ctx, nameserver)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
+	in, _, err := client.ExchangeWithConnContext(ctx, m, conn)
+	return in, err
 }
 
 // containsCNAME checks if the DNS message contains a CNAME record.
@@ -245,13 +277,14 @@ func FollowCNAMEs(ctx context.Context, fqdn string, nameservers []string, visite
 	return fqdn, nil
 }
 
-// FindBestMatch finds the longest matching zone from a list of zones for the given FQDN.
+// FindBestMatch finds the longest zone of zones that the given FQDN is in: the
+// name itself or a parent of it, compared label by label and without case.
 func FindBestMatch(fqdn string, zones ...string) (string, error) {
 	var best string
 	var bestLen int
 
 	for _, zone := range zones {
-		if strings.HasSuffix(fqdn, zone) && len(zone) > bestLen {
+		if dns.IsSubDomain(zone, fqdn) && len(zone) > bestLen {
 			best = zone
 			bestLen = len(zone)
 		}
@@ -271,7 +304,8 @@ func WaitFor(timeout, interval time.Duration, f func() (bool, error)) error {
 }
 
 // WaitForCtx polls the given function until it returns true, times out, or the context is cancelled.
-// It respects both the context deadline/cancellation and the provided timeout.
+// When ctx ends the error wraps ctx.Err(); when only the timeout ran out it is
+// a challenge timeout. Both wrap the last error of f, if it gave one.
 func WaitForCtx(ctx context.Context, timeout, interval time.Duration, f func() (bool, error)) error {
 	// Create a timeout context that will cancel after the specified timeout
 	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -295,11 +329,18 @@ func WaitForCtx(ctx context.Context, timeout, interval time.Duration, f func() (
 		select {
 		case <-timeoutCtx.Done():
 			// Context was cancelled or timed out
-			if lastErr != nil {
-				return caerrors.ChallengeTimeoutError("timeout waiting for condition: %v", lastErr)
-			}
 			if ctx.Err() != nil {
+				if lastErr != nil {
+					return fmt.Errorf("%w (last check: %w)", ctx.Err(), lastErr)
+				}
 				return ctx.Err()
+			}
+			if lastErr != nil {
+				return &caerrors.TrustedCAError{
+					Type:   caerrors.ChallengeTimeout,
+					Detail: fmt.Sprintf("timeout waiting for condition: %v", lastErr),
+					Cause:  lastErr,
+				}
 			}
 			return ErrPropagationTimeout
 		case <-ticker.C:
