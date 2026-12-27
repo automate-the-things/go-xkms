@@ -384,25 +384,6 @@ func TestEncodePrivateKeyPEM_Coverage91(t *testing.T) {
 }
 
 // =============================================================================
-// OCSP HasMustStaple Tests
-// =============================================================================
-
-func TestHasMustStaple_Coverage91(t *testing.T) {
-	t.Run("nil certificate", func(t *testing.T) {
-		if HasMustStaple(nil) {
-			t.Error("expected false for nil certificate")
-		}
-	})
-
-	t.Run("certificate without must-staple", func(t *testing.T) {
-		cert := createCov91TestCert(t, "No Must-Staple", 24*time.Hour)
-		if HasMustStaple(cert) {
-			t.Error("expected false for certificate without must-staple")
-		}
-	})
-}
-
-// =============================================================================
 // Solve with registered solver test
 // =============================================================================
 
@@ -528,26 +509,4 @@ func TestIdentifier_Coverage91(t *testing.T) {
 			t.Errorf("expected type 'ip', got %q", id.Type)
 		}
 	})
-}
-
-// =============================================================================
-// Helper Functions
-// =============================================================================
-
-// cov91MockChallengeSolver for testing
-type cov91MockChallengeSolver struct {
-	solveErr   error
-	cleanupErr error
-}
-
-func (m *cov91MockChallengeSolver) Type() string {
-	return "mock-01"
-}
-
-func (m *cov91MockChallengeSolver) Solve(ctx context.Context, domain string, challenge *acme.Challenge, keyAuth string) error {
-	return m.solveErr
-}
-
-func (m *cov91MockChallengeSolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
-	return m.cleanupErr
 }

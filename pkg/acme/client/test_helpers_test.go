@@ -32,6 +32,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/acme"
 
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -472,4 +473,36 @@ func createCov91TestCert(t *testing.T, cn string, validity time.Duration) *x509.
 	}
 
 	return cert
+}
+
+// cov91MockChallengeSolver for testing
+type cov91MockChallengeSolver struct {
+	solveErr   error
+	cleanupErr error
+}
+
+func (m *cov91MockChallengeSolver) Type() string {
+	return "mock-01"
+}
+
+func (m *cov91MockChallengeSolver) Solve(ctx context.Context, domain string, challenge *acme.Challenge, keyAuth string) error {
+	return m.solveErr
+}
+
+func (m *cov91MockChallengeSolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
+	return m.cleanupErr
+}
+
+// coveragePushDNSProvider implements providers.Provider with fixed results
+type coveragePushDNSProvider struct {
+	presentError error
+	cleanupError error
+}
+
+func (m *coveragePushDNSProvider) Present(ctx context.Context, domain, fqdn, value string) error {
+	return m.presentError
+}
+
+func (m *coveragePushDNSProvider) CleanUp(ctx context.Context, domain, fqdn, value string) error {
+	return m.cleanupError
 }

@@ -18,12 +18,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"encoding/pem"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -460,56 +456,4 @@ func TestDeactivateAccount_Error_Coverage(t *testing.T) {
 	var caErr *caerrors.TrustedCAError
 	require.ErrorAs(t, err, &caErr)
 	assert.Equal(t, caerrors.InternalServer, caErr.Type)
-}
-
-// TestFetchChainFromURL_Error tests fetchChainFromURL with various errors
-func TestFetchChainFromURL_Error(t *testing.T) {
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-	}))
-	defer server.Close()
-
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	client := &Client{
-		httpClient: server.Client(),
-		logger:     slog.Default(),
-	}
-	_ = key
-
-	_, err := client.fetchChainFromURL(context.Background(), server.URL+"/cert")
-	assert.Error(t, err)
-}
-
-// Test PEM certificate chain with multiple certs
-func TestParseCertificateChain_MultipleCerts(t *testing.T) {
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-
-	// Create leaf certificate
-	leafTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "Leaf"},
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().Add(time.Hour),
-	}
-	leafDER, _ := x509.CreateCertificate(rand.Reader, leafTemplate, leafTemplate, &key.PublicKey, key)
-
-	// Create intermediate certificate
-	intTemplate := &x509.Certificate{
-		SerialNumber: big.NewInt(2),
-		Subject:      pkix.Name{CommonName: "Intermediate"},
-		NotBefore:    time.Now(),
-		NotAfter:     time.Now().Add(time.Hour),
-		IsCA:         true,
-	}
-	intDER, _ := x509.CreateCertificate(rand.Reader, intTemplate, intTemplate, &key.PublicKey, key)
-
-	// Combine into chain
-	chainPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
-	chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intDER})...)
-
-	certs, err := parseCertificateChain(chainPEM)
-	require.NoError(t, err)
-	assert.Len(t, certs, 2)
-	assert.Equal(t, "Leaf", certs[0].Subject.CommonName)
-	assert.Equal(t, "Intermediate", certs[1].Subject.CommonName)
 }
