@@ -69,8 +69,8 @@ var (
 // Sign, PublicKey and ExportSecretKey may be called concurrently;
 // GenerateKeyPair and Clean may not run at the same time as any other method.
 //
-// Between calls the private key exists only in sealed form. CIRCL has no way
-// to wipe a key, so the copies it makes on the heap, in GenerateKeyPair, Create
+// Between calls an SLHDSA holds the private key only in sealed form. CIRCL has
+// no way to wipe a key, so the copies it makes on the heap, in GenerateKeyPair, Create
 // and Sign, stay there after the call until the garbage collector reuses the
 // memory. Nothing in an SLHDSA refers to them.
 type SLHDSA struct {
