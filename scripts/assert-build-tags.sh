@@ -22,7 +22,9 @@ set -eu
 # go-xkms (#3071): the Kubernetes plugins import k8s.io only in files with
 # the `kubernetes` tag, so the default build (xkmsd, xkmsctl) links no
 # k8s.io package. Checked before the tag set, which may be empty.
-k8s=$(go list -deps ./... | grep '^k8s\.io/' || true)
+# A go list that fails is a failure of the check, not an empty list.
+deps=$(go list -deps ./...) || { echo "::error::go list -deps ./... failed: the default build's packages are not known"; exit 1; }
+k8s=$(printf '%s\n' "$deps" | grep '^k8s\.io/' || true)
 if [ -n "$k8s" ]; then
 	echo "::error::the default build links k8s.io packages; import them only from files with the kubernetes build tag:"
 	printf '%s\n' "$k8s"
@@ -32,13 +34,16 @@ echo "OK: the default build links no k8s.io package"
 
 [ -n "${GO_BUILD_TAGS:-}" ] || { echo "GO_BUILD_TAGS is empty: nothing to assert"; exit 0; }
 
+# list_files fails when go list does; call it in a plain assignment, where
+# set -e sees the status.
 # shellcheck disable=SC2016 # a Go template, not a shell expansion
 list_files() {
-	go list ${1:+-tags "$1"} -f '{{$p := .ImportPath}}{{range .GoFiles}}{{$p}}/{{.}}
+	files=$(go list ${1:+-tags "$1"} -f '{{$p := .ImportPath}}{{range .GoFiles}}{{$p}}/{{.}}
 {{end}}{{range .CgoFiles}}{{$p}}/{{.}}
 {{end}}{{range .TestGoFiles}}{{$p}}/{{.}}
 {{end}}{{range .XTestGoFiles}}{{$p}}/{{.}}
-{{end}}' ./... 2>/dev/null | sort -u
+{{end}}' ./...) || { echo "::error::go list failed (tags: ${1:-none}): the selected files are not known" >&2; return 1; }
+	printf '%s\n' "$files" | sort -u
 }
 
 bare=$(list_files "")
@@ -54,7 +59,8 @@ fi
 for t in $GO_BUILD_TAGS; do
 	# shellcheck disable=SC2086 # word-split on purpose: one tag per line
 	rest=$(printf '%s\n' $GO_BUILD_TAGS | grep -vx -- "$t" | tr '\n' ' ')
-	if [ "$(list_files "$rest")" = "$full" ]; then
+	without=$(list_files "$rest")
+	if [ "$without" = "$full" ]; then
 		echo "::error::build tag '$t' selects nothing: removing it from GO_BUILD_TAGS changes no file. Misspelled, or it should be removed."
 		rc=1
 	fi
