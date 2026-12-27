@@ -835,6 +835,12 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 			[]string{"PRIVATE=false", "QL=merge-queue"}, allQ, "::notice::runner selection: merge queue units first (v1.89.0)", true},
 		{"balanced, merge_group, queue label, a queue job queued 900 s", "false", "merge_group", queue, []string{hostedJob, queuedQueue},
 			[]string{"QL=merge-queue"}, integrationWaits, "::notice::runner selection: merge queue overflow (v1.89.0)", true},
+		// #3734: a count that cannot be read is no overflow. The job list
+		// entry 7 is no object, so the jobs cannot be counted.
+		{"balanced, merge_group, queue label, the jobs cannot be counted", "false", "merge_group", queue, []string{"7"},
+			[]string{"QL=merge-queue"}, allQ, "::warning::runner selection: the job list could not be counted; an unreadable count is no overflow, so this merge queue run takes the queue runners", true},
+		{"balanced, merge_group, no queue label, the jobs cannot be counted", "false", "merge_group", queue, []string{"7"},
+			nil, hosted, "::warning::runner selection: the job list could not be counted; every job of this run but Integration takes the GitHub-hosted default", true},
 		{"balanced, merge_group, no queue label, hosted below its share", "false", "merge_group", queue, []string{hostedJob},
 			nil, hosted, "::notice::runner selection: hosted first (ruling 1914)", true},
 		{"balanced, pull request never takes the queue label", "false", "pull_request", "refs/pull/1/merge", []string{hostedJob},
