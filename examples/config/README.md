@@ -5,14 +5,14 @@ as it is; the host name, the paths and the key backend are what you change.
 
 ## Available Configurations
 
-| File | Opens | Ports |
-|------|-------|-------|
-| [config-default.yaml](config-default.yaml) | Unix socket (gRPC over TLS) | none |
-| [config-server.yaml](config-server.yaml) | Unix socket, REST with HTTP/3, gRPC, MCP | 8443 TCP and UDP, 9443 TCP, 9444 TCP |
-| [config-rest.yaml](config-rest.yaml) | REST with HTTP/3 | 8443 TCP and UDP |
-| [config-quic.yaml](config-quic.yaml) | REST with HTTP/3, for clients that use HTTP/3 | 8443 TCP and UDP |
-| [config-grpc.yaml](config-grpc.yaml) | gRPC | 9443 TCP |
-| [config-mcp.yaml](config-mcp.yaml) | MCP | 9444 TCP |
+| File | Description | Opens | Ports |
+|------|-------------|-------|-------|
+| [config-default.yaml](config-default.yaml) | Local use through the Unix socket | Unix socket (gRPC over TLS) | none |
+| [config-server.yaml](config-server.yaml) | Unified server | Unix socket, REST with HTTP/3, gRPC, MCP | 8443 TCP and UDP, 9443 TCP, 9444 TCP |
+| [config-rest.yaml](config-rest.yaml) | REST-only server | REST with HTTP/3 | 8443 TCP and UDP |
+| [config-quic.yaml](config-quic.yaml) | REST-only server, for clients that use HTTP/3 | REST with HTTP/3 | 8443 TCP and UDP |
+| [config-grpc.yaml](config-grpc.yaml) | gRPC-only server | gRPC | 9443 TCP |
+| [config-mcp.yaml](config-mcp.yaml) | MCP-only server | MCP | 9444 TCP |
 
 Every file also turns metrics on, on port 9090 TCP. The Unix socket is
 `/var/run/xkms/xkms.sock`.
@@ -164,6 +164,34 @@ The other images are `go-xkms-rest`, `go-xkms-grpc`, `go-xkms-quic` and
 `go-xkms-mcp` (`make docker-build-rest` and so on). They hold the same daemon:
 the configuration file decides what is opened.
 
+### With Docker Compose
+
+`docker-compose.production.yml` runs the images that the Make targets build.
+
+1. Copy the config to the name the image reads, `/etc/xkms/config.yaml`:
+   ```bash
+   cp examples/config/config-server.yaml configs/config.yaml
+   ```
+
+   Set `protocols.unix: false` in the copy: the compose file mounts no
+   directory for the Unix socket.
+
+2. Initialize, once, into the data volume:
+   ```bash
+   read -rs XKMS_SO_PIN && export XKMS_SO_PIN
+   docker compose -f docker-compose.production.yml run --rm -e XKMS_SO_PIN \
+     xkms-server init --config /etc/xkms/config.yaml --data-dir /var/lib/xkms
+   ```
+
+3. Start services from the repository root (the Makefile has no target for
+   the production compose file):
+   ```bash
+   docker compose -f docker-compose.production.yml up -d
+   ```
+
+4. Unseal the server as in step 4 of [With Docker](#with-docker). The container
+   has the same name, `xkms-server`.
+
 ## Configuration Sections
 
 ### Server
@@ -218,13 +246,15 @@ there: the node then keeps its self-signed certificate.
 ```yaml
 auth:
   enabled: true
-  type: mtls  # mtls, jwt, adaptive, composite
+  type: mtls  # Options: mtls, jwt, composite
   mtls: true
 
-  # Role-based authorization for every transport.
+  # Role-based authorization for every transport. Roles and permissions live in
+  # the qrdb identity plane, which every deployment has.
   enable_rbac: true
 
-  # public_key_file is required for the types jwt and adaptive.
+  # JWT example. public_key_file is required for type jwt; the
+  # daemon refuses to start without it.
   # type: jwt
   # jwt:
   #   public_key_file: /etc/xkms/jwt-public.pem
@@ -252,7 +282,7 @@ backends:
     enabled: true
     library: /usr/lib/softhsm/libsofthsm2.so
     token: xkms-token                  # the token label
-    pin: credential://pkcs11-pin
+    pin: credential://pkcs11-user-pin
 
   awskms:
     enabled: true
@@ -276,21 +306,73 @@ backends:
     token: credential://vault-token
 ```
 
-## Secrets and Environment Variables
+## Secrets
 
-PINs, tokens and secret keys are references to a stored credential,
-`credential://<name>`. A literal value is refused, in the file and in the
-environment.
+The fields `pin`, `secret_key`, `client_secret` and `token` (Vault) of the
+backends do not take the secret itself. They take a reference to a credential
+that the server holds, `credential://<name>`. A literal value is refused, in the
+file and in the environment:
 
-Every key can be set in the environment as `XKMS_<SECTION>_<KEY>`, the path of
-the key joined by underscores, and the environment wins over the file. The file
-itself is not expanded: `${NAME}` in it stays as it is.
+```yaml
+backends:
+  awskms:
+    enabled: true
+    region: us-east-1
+    access_key: AKIAEXAMPLE
+    secret_key: credential://aws-secret-key
+```
+
+`xkmsctl credential submit` gives the server a credential, and
+`xkmsctl credential list` shows the names it holds.
+
+## Environment Variables
+
+Every key can be set in the environment, and the environment wins over the
+file. The name is `XKMS_` and the path of the key in capitals, with `_` between
+the parts. The file itself does not expand `${VAR}`.
 
 ```bash
 XKMS_LOGGING_LEVEL=debug
 XKMS_BACKENDS_AWSKMS_REGION=eu-west-1
 XKMS_BACKENDS_AWSKMS_SECRET_KEY=credential://aws-secret-key
 ```
+
+With Docker, pass the variable with `-e`, for example
+`-e XKMS_LOGGING_LEVEL=debug`, in the `docker run` command of
+[With Docker](#with-docker).
+
+## Security Recommendations
+
+1. **Always use TLS in production**:
+   ```yaml
+   tls:
+     enabled: true
+     min_version: TLS1.2
+   ```
+
+2. **Enable mTLS for client authentication**:
+   ```yaml
+   tls:
+     client_auth: require_and_verify
+   auth:
+     type: mtls
+   ```
+
+3. **Keep secrets out of config files**:
+   - Don't commit credentials to config files
+   - Use `credential://<name>` references (see [Secrets](#secrets))
+
+4. **Enable rate limiting**:
+   ```yaml
+   ratelimit:
+     enabled: true
+     requests_per_min: 1000
+   ```
+
+5. **Mount configs as read-only**:
+   ```bash
+   -v "$PWD/configs:/etc/xkms:ro"
+   ```
 
 ## Troubleshooting
 
@@ -300,7 +382,32 @@ XKMS_BACKENDS_AWSKMS_SECRET_KEY=credential://aws-secret-key
 | `failed to create socket directory` | The user cannot create the directory of `unix.socket_path`: step 1. |
 | The TLS handshake is refused | The client sent no certificate, or one that no CA in `client_cas` and not the embedded CA issued. |
 | The server certificate is not trusted | Trust `unified-tls/cert.pem` while the node is sealed and `unified-tls/ca-bundle.pem` after it. |
-| The daemon exits and names a configuration fault | It checks the file at every start and prints each fault. There is no separate check command. |
+| The daemon exits and names a configuration fault | See [Invalid config](#invalid-config). |
+
+### Invalid config
+
+The server checks the file when it starts, and stops with an error that names
+the problem. There is no separate validate flag. Run it in the foreground to
+see the error:
+```bash
+docker run --rm \
+  -v "$PWD/configs:/etc/xkms:ro" \
+  go-xkms-server:latest
+```
+
+### Permission errors
+
+Ensure correct ownership:
+```bash
+chown -R 1000:1000 configs/
+```
+
+### TLS errors
+
+If you serve a certificate of your own, verify its paths and permissions:
+```bash
+ls -la configs/*.crt configs/*.key
+```
 
 ## Additional Resources
 
