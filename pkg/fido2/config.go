@@ -17,20 +17,15 @@ import "time"
 
 // Config holds FIDO2 configuration
 type Config struct {
-	// Timeout for device operations
+	// Timeout bounds each exchange with the authenticator, the wait for a
+	// touch included
 	Timeout time.Duration `yaml:"timeout" json:"timeout" mapstructure:"timeout"`
-
-	// UserPresenceTimeout for waiting for user interaction
-	UserPresenceTimeout time.Duration `yaml:"user-presence-timeout" json:"user_presence_timeout" mapstructure:"user-presence-timeout"`
 
 	// RetryCount for device operations
 	RetryCount int `yaml:"retry-count" json:"retry_count" mapstructure:"retry-count"`
 
 	// RetryDelay between retries
 	RetryDelay time.Duration `yaml:"retry-delay" json:"retry_delay" mapstructure:"retry-delay"`
-
-	// Debug enables debug logging
-	Debug bool `yaml:"debug" json:"debug" mapstructure:"debug"`
 
 	// DevicePath specifies a specific device to use (optional)
 	DevicePath string `yaml:"device-path,omitempty" json:"device_path,omitempty" mapstructure:"device-path"`
@@ -54,10 +49,8 @@ type Config struct {
 // DefaultConfig returns the default FIDO2 configuration
 var DefaultConfig = Config{
 	Timeout:                 DefaultTimeout,
-	UserPresenceTimeout:     DefaultUserPresenceTimeout,
 	RetryCount:              DefaultRetryCount,
 	RetryDelay:              DefaultRetryDelay,
-	Debug:                   false,
 	RelyingPartyID:          "go-xkms",
 	RelyingPartyName:        "Go xKMS",
 	RequireUserVerification: false,
@@ -67,9 +60,6 @@ var DefaultConfig = Config{
 func (c *Config) Validate() error {
 	if c.Timeout <= 0 {
 		c.Timeout = DefaultTimeout
-	}
-	if c.UserPresenceTimeout <= 0 {
-		c.UserPresenceTimeout = DefaultUserPresenceTimeout
 	}
 	if c.RetryCount < 0 {
 		c.RetryCount = DefaultRetryCount

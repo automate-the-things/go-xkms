@@ -105,11 +105,9 @@ Run: `go test ./pkg/fido2 -run 'TestLinuxHIDDevice_Write|TestLinuxHIDDevice_Send
 
 | Field | YAML key | Default / meaning |
 |---|---|---|
-| `Timeout` | `timeout` | overall operation timeout |
-| `UserPresenceTimeout` | `user-presence-timeout` | how long to wait for a touch |
+| `Timeout` | `timeout` | bound on each exchange with the key, the wait for a touch included |
 | `RetryCount` | `retry-count` | retries on transient HID errors |
 | `RetryDelay` | `retry-delay` | delay between retries |
-| `Debug` | `debug` | verbose protocol logging — **off in production** |
 | `DevicePath` | `device-path` | pin to a specific device; empty enumerates |
 | `RelyingPartyID` | `relying-party-id` | RP id recorded on credentials |
 | `RelyingPartyName` | `relying-party-name` | display name |
@@ -246,7 +244,6 @@ go-qrdb's user store, xkey stores them locally.
 ## Observability
 
 `Logger` is a minimal `Printf` interface so a caller can route CTAP traffic
-wherever it already logs. `Debug` adds full protocol detail and must stay off
-outside development. `PromptWriter` is how the user-presence prompt reaches a
+wherever it already logs. `PromptWriter` is how the user-presence prompt reaches a
 human — a CLI writes to the terminal, a GUI raises a dialog; without one, a
 ceremony that is waiting for a touch looks like a hang.
