@@ -26,6 +26,7 @@
  * module boundaries in Svelte 5 — consumers must read `authStore.status`.
  */
 
+import { base64urlToBuffer } from '@go-xkms/sdk';
 import {
   AuthNotConfiguredError,
   resolveAuthConfig,
@@ -160,7 +161,7 @@ function secondsUntilExpiry(jwt: string): number | null {
   const claimsSegment = parts.length === 3 ? parts[1] : undefined;
   if (claimsSegment === undefined) return null;
   try {
-    const json = atob(claimsSegment.replace(/-/g, '+').replace(/_/g, '/'));
+    const json = new TextDecoder().decode(base64urlToBuffer(claimsSegment));
     const claims = JSON.parse(json) as { exp?: number };
     if (typeof claims.exp !== 'number') return null;
     return claims.exp - Math.floor(Date.now() / 1000);

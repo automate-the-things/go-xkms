@@ -14,9 +14,14 @@
 package xkms_test
 
 import (
+	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -26,6 +31,9 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	backmocks "github.com/jeremyhahn/go-xkms/pkg/backend/mocks"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	storagemocks "github.com/jeremyhahn/go-xkms/pkg/storage/mocks"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -547,6 +555,17 @@ func TestCompositeKeyStore_ListKeys(t *testing.T) {
 	}
 }
 
+// countCalls returns how many of the recorded calls name cn.
+func countCalls(calls []string, cn string) int {
+	n := 0
+	for _, call := range calls {
+		if call == cn {
+			n++
+		}
+	}
+	return n
+}
+
 func TestCompositeKeyStore_RotateKey(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -617,6 +636,12 @@ func TestCompositeKeyStore_RotateKey(t *testing.T) {
 			mockBackend.DeleteKeyCalls = nil
 			mockBackend.GenerateKeyCalls = nil
 
+			// The mock reports a missing key with an error of its own; a
+			// provider does it with backend.ErrKeyNotFound.
+			mockBackend.GetKeyFunc = func(*types.KeyAttributes) (crypto.PrivateKey, error) {
+				return nil, backend.ErrKeyNotFound
+			}
+
 			// Rotate the key
 			newKey, err := ks.RotateKey(context.Background(), tt.attrs)
 
@@ -639,19 +664,25 @@ func TestCompositeKeyStore_RotateKey(t *testing.T) {
 				t.Fatal("expected new key, got nil")
 			}
 
-			// Verify delete and generate were called
-			if len(mockBackend.DeleteKeyCalls) != 1 {
-				t.Errorf("expected 1 DeleteKey call during rotation, got %d", len(mockBackend.DeleteKeyCalls))
+			// Verify delete and generate were called once for the key itself
+			if n := countCalls(mockBackend.DeleteKeyCalls, tt.attrs.CN); n != 1 {
+				t.Errorf("expected 1 DeleteKey call during rotation, got %d", n)
 			}
-			if len(mockBackend.GenerateKeyCalls) != 1 {
-				t.Errorf("expected 1 GenerateKey call during rotation, got %d", len(mockBackend.GenerateKeyCalls))
+			if n := countCalls(mockBackend.GenerateKeyCalls, tt.attrs.CN); n != 1 {
+				t.Errorf("expected 1 GenerateKey call during rotation, got %d", n)
 			}
 
-			// Verify the new key CN matches (mock stores CN strings)
-			if len(mockBackend.GenerateKeyCalls) > 0 {
-				rotatedCN := mockBackend.GenerateKeyCalls[0]
+			// Verify the key generated last has the rotated CN (mock stores
+			// CN strings), and that every other one was deleted again
+			if n := len(mockBackend.GenerateKeyCalls); n > 0 {
+				rotatedCN := mockBackend.GenerateKeyCalls[n-1]
 				if rotatedCN != tt.attrs.CN {
 					t.Errorf("rotated key CN mismatch: expected %q, got %q", tt.attrs.CN, rotatedCN)
+				}
+				for _, cn := range mockBackend.GenerateKeyCalls[:n-1] {
+					if countCalls(mockBackend.DeleteKeyCalls, cn) != 1 {
+						t.Errorf("temporary key %q was not deleted once", cn)
+					}
 				}
 			}
 		})
@@ -1053,9 +1084,15 @@ func TestCompositeKeyStore_RotateKey_EdgeCases(t *testing.T) {
 			t.Fatalf("failed to generate initial key: %v", err)
 		}
 
-		// Now set the delete func to return error
-		mockBackend.DeleteKeyFunc = func(attrs *types.KeyAttributes) error {
+		// Now set the delete func to return error for this key
+		mockBackend.DeleteKeyFunc = func(a *types.KeyAttributes) error {
+			if a.CN != "test-rotate-delete-error" {
+				return nil
+			}
 			return &errs.Message{Msg: "key is locked"}
+		}
+		mockBackend.GetKeyFunc = func(*types.KeyAttributes) (crypto.PrivateKey, error) {
+			return nil, backend.ErrKeyNotFound
 		}
 
 		_, err = ks.RotateKey(context.Background(), attrs)
@@ -1127,6 +1164,63 @@ func TestCompositeKeyStore_PublicKeyHelper(t *testing.T) {
 			t.Errorf("expected public key extraction error, got: %v", err)
 		}
 	})
+}
+
+// TestCompositeKeyStore_BarePublicKey covers a provider that returns the bare
+// public key for a key it holds, as Vault does.
+func TestCompositeKeyStore_BarePublicKey(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("rsa.GenerateKey: %v", err)
+	}
+	ecdsaKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("ecdsa.GenerateKey: %v", err)
+	}
+	ed25519Key, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519.GenerateKey: %v", err)
+	}
+	tests := []struct {
+		algorithm x509.PublicKeyAlgorithm
+		pub       crypto.PublicKey
+		generate  func(ks xkms.Backend, attrs *types.KeyAttributes) (crypto.PrivateKey, error)
+	}{
+		{x509.RSA, &rsaKey.PublicKey, func(ks xkms.Backend, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+			return ks.GenerateRSA(context.Background(), attrs)
+		}},
+		{x509.ECDSA, &ecdsaKey.PublicKey, func(ks xkms.Backend, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+			return ks.GenerateECDSA(context.Background(), attrs)
+		}},
+		{x509.Ed25519, ed25519Key, func(ks xkms.Backend, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+			return ks.GenerateEd25519(context.Background(), attrs)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.algorithm.String(), func(t *testing.T) {
+			provider := backmocks.NewMockBackend()
+			bare := func(*types.KeyAttributes) (crypto.PrivateKey, error) { return tt.pub, nil }
+			provider.GetKeyFunc = bare
+			provider.GenerateKeyFunc = bare
+			ks := newRotationKeyStore(t, provider)
+			attrs := &types.KeyAttributes{
+				CN:           "bare-public-key",
+				KeyType:      backend.KEY_TYPE_TLS,
+				StoreType:    backend.STORE_VAULT,
+				KeyAlgorithm: tt.algorithm,
+			}
+			if got := rotationPublicKey(t, ks, attrs); !rotationSamePublicKey(got, tt.pub) {
+				t.Errorf("GetKey returned public key %v, want %v", got, tt.pub)
+			}
+			key, err := tt.generate(ks, attrs)
+			if err != nil {
+				t.Fatalf("generate: %v", err)
+			}
+			if signer, ok := key.(crypto.Signer); !ok || !rotationSamePublicKey(signer.Public(), tt.pub) {
+				t.Errorf("generate returned %T without the provider's public key", key)
+			}
+		})
+	}
 }
 
 // TestCompositeKeyStore_MultipleKeyTypes verifies all key types work correctly
@@ -1281,8 +1375,11 @@ func TestCompositeKeyStore_RotateKey_Symmetric(t *testing.T) {
 	})
 
 	t.Run("delete error propagates before symmetric generation", func(t *testing.T) {
-		mockBackend := backmocks.NewMockBackend()
+		mockBackend := backmocks.NewExtendedMockBackend()
 		mockBackend.DeleteKeyFunc = func(attrs *types.KeyAttributes) error {
+			if attrs.CN != "sym-delete-error" {
+				return nil
+			}
 			return &errs.Message{Msg: "key is locked"}
 		}
 
@@ -1305,6 +1402,9 @@ func TestCompositeKeyStore_RotateKey_Symmetric(t *testing.T) {
 		}
 		if !contains(err.Error(), "failed to delete old key during rotation") {
 			t.Errorf("expected rotation delete error, got: %v", err)
+		}
+		if countCalls(mockBackend.GenerateSymmetricKeyCalls, attrs.CN) != 0 {
+			t.Error("a key was generated although the old one was not deleted")
 		}
 	})
 
@@ -1338,8 +1438,663 @@ func TestCompositeKeyStore_RotateKey_Symmetric(t *testing.T) {
 		if _, ok := newKey.(types.SymmetricKey); !ok {
 			t.Errorf("expected types.SymmetricKey, got %T", newKey)
 		}
-		if len(extBackend.GenerateSymmetricKeyCalls) != 1 {
-			t.Errorf("expected 1 GenerateSymmetricKey call, got %d", len(extBackend.GenerateSymmetricKeyCalls))
+		if n := countCalls(extBackend.GenerateSymmetricKeyCalls, attrs.CN); n != 1 {
+			t.Errorf("expected 1 GenerateSymmetricKey call, got %d", n)
 		}
 	})
+}
+
+// rotationProvider is the software provider with switches that make it fail
+// the way a rotation has to survive, and a record of the names it was asked to
+// generate.
+type rotationProvider struct {
+	types.SymmetricKeyProvider
+
+	failGet      func(cn string) error
+	failGenerate func(cn string) error
+	failDelete   func(cn string) error
+	generated    []string
+}
+
+func (p *rotationProvider) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if p.failGet != nil {
+		if err := p.failGet(attrs.CN); err != nil {
+			return nil, err
+		}
+	}
+	return p.SymmetricKeyProvider.GetKey(ctx, attrs)
+}
+
+func (p *rotationProvider) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	p.generated = append(p.generated, attrs.CN)
+	if p.failGenerate != nil {
+		if err := p.failGenerate(attrs.CN); err != nil {
+			return nil, err
+		}
+	}
+	return p.SymmetricKeyProvider.GenerateKey(ctx, attrs)
+}
+
+func (p *rotationProvider) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
+	p.generated = append(p.generated, attrs.CN)
+	if p.failGenerate != nil {
+		if err := p.failGenerate(attrs.CN); err != nil {
+			return nil, err
+		}
+	}
+	return p.SymmetricKeyProvider.GenerateSymmetricKey(ctx, attrs)
+}
+
+func (p *rotationProvider) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if p.failDelete != nil {
+		if err := p.failDelete(attrs.CN); err != nil {
+			return err
+		}
+	}
+	return p.SymmetricKeyProvider.DeleteKey(ctx, attrs)
+}
+
+// asymmetricOnlyProvider hides the symmetric half of a provider.
+type asymmetricOnlyProvider struct {
+	types.KeyProvider
+}
+
+var (
+	errRotationLookup   = errors.New("key store is not reachable")
+	errRotationGenerate = errors.New("generator is out of order")
+	errRotationDelete   = errors.New("key is reserved")
+)
+
+func newRotationProvider(t *testing.T) *rotationProvider {
+	t.Helper()
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+	if err != nil {
+		t.Fatalf("failed to create software provider: %v", err)
+	}
+	return &rotationProvider{SymmetricKeyProvider: provider}
+}
+
+func newRotationKeyStore(t *testing.T, provider types.KeyProvider) xkms.Backend {
+	t.Helper()
+	ks, err := xkms.New(&xkms.BackendConfig{
+		Backend:     provider,
+		CertStorage: storagemocks.NewMockCertStorage(),
+	})
+	if err != nil {
+		t.Fatalf("failed to create keystore: %v", err)
+	}
+	t.Cleanup(func() { _ = ks.Close() })
+	return ks
+}
+
+func rotationECDSAAttrs() *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN:            "rotate-me",
+		KeyType:       backend.KEY_TYPE_TLS,
+		StoreType:     backend.STORE_SW,
+		KeyAlgorithm:  x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+}
+
+func rotationSymmetricAttrs() *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN:                 "rotate-me-aes",
+		KeyType:            backend.KEY_TYPE_SECRET,
+		StoreType:          backend.STORE_SW,
+		SymmetricAlgorithm: types.SymmetricAES256GCM,
+	}
+}
+
+// rotationPublicKey returns the public key GetKey answers with for attrs.
+func rotationPublicKey(t *testing.T, ks xkms.Backend, attrs *types.KeyAttributes) crypto.PublicKey {
+	t.Helper()
+	key, err := ks.GetKey(context.Background(), attrs)
+	if err != nil {
+		t.Fatalf("GetKey(%s): %v", attrs.CN, err)
+	}
+	signer, ok := key.(crypto.Signer)
+	if !ok {
+		t.Fatalf("GetKey(%s) returned %T, not a crypto.Signer", attrs.CN, key)
+	}
+	return signer.Public()
+}
+
+func rotationSamePublicKey(a, b crypto.PublicKey) bool {
+	eq, ok := a.(interface{ Equal(x crypto.PublicKey) bool })
+	return ok && eq.Equal(b)
+}
+
+// rotationSecret returns the raw symmetric key the provider holds for attrs.
+func rotationSecret(t *testing.T, provider types.SymmetricKeyProvider, attrs *types.KeyAttributes) []byte {
+	t.Helper()
+	key, err := provider.GetSymmetricKey(context.Background(), attrs)
+	if err != nil {
+		t.Fatalf("GetSymmetricKey(%s): %v", attrs.CN, err)
+	}
+	raw, err := key.Raw()
+	if err != nil {
+		t.Fatalf("Raw(%s): %v", attrs.CN, err)
+	}
+	return raw
+}
+
+// requireOnlyKey fails when the provider holds anything but the one key cn.
+func requireOnlyKey(t *testing.T, provider types.KeyProvider, cn string) {
+	t.Helper()
+	keys, err := provider.ListKeys(context.Background())
+	if err != nil {
+		t.Fatalf("ListKeys: %v", err)
+	}
+	names := make([]string, 0, len(keys))
+	for _, k := range keys {
+		names = append(names, k.CN)
+	}
+	if len(names) != 1 || names[0] != cn {
+		t.Errorf("provider holds keys %q, want only %q", names, cn)
+	}
+}
+
+// TestCompositeRotateKey_FailedGenerationKeepsTheOldKey rotates a key when no
+// new key can be made: the rotation reports it and the old key stays.
+func TestCompositeRotateKey_FailedGenerationKeepsTheOldKey(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("generate call fails", func(t *testing.T) {
+		provider := newRotationProvider(t)
+		ks := newRotationKeyStore(t, provider)
+		attrs := rotationECDSAAttrs()
+		if _, err := ks.GenerateECDSA(ctx, attrs); err != nil {
+			t.Fatalf("GenerateECDSA: %v", err)
+		}
+		before := rotationPublicKey(t, ks, attrs)
+
+		provider.failGenerate = func(string) error { return errRotationGenerate }
+		if _, err := ks.RotateKey(ctx, attrs); !errors.Is(err, errRotationGenerate) {
+			t.Errorf("RotateKey error = %v, want %v", err, errRotationGenerate)
+		}
+
+		requireOnlyKey(t, provider, attrs.CN)
+		if !rotationSamePublicKey(before, rotationPublicKey(t, ks, attrs)) {
+			t.Error("GetKey no longer returns the old key")
+		}
+	})
+
+	t.Run("symmetric generate call fails", func(t *testing.T) {
+		provider := newRotationProvider(t)
+		ks := newRotationKeyStore(t, provider)
+		attrs := rotationSymmetricAttrs()
+		if _, err := provider.GenerateSymmetricKey(ctx, attrs); err != nil {
+			t.Fatalf("GenerateSymmetricKey: %v", err)
+		}
+		before := rotationSecret(t, provider, attrs)
+
+		provider.failGenerate = func(string) error { return errRotationGenerate }
+		if _, err := ks.RotateKey(ctx, attrs); !errors.Is(err, errRotationGenerate) {
+			t.Errorf("RotateKey error = %v, want %v", err, errRotationGenerate)
+		}
+
+		if !bytes.Equal(before, rotationSecret(t, provider, attrs)) {
+			t.Error("the provider no longer holds the old symmetric key")
+		}
+	})
+
+	t.Run("unsupported algorithm", func(t *testing.T) {
+		// This provider finds a key by its name alone, as the cloud
+		// providers do, so attributes that name another algorithm still
+		// reach the stored key.
+		provider := backmocks.NewMockBackend()
+		ks := newRotationKeyStore(t, provider)
+		attrs := rotationECDSAAttrs()
+		if _, err := ks.GenerateECDSA(ctx, attrs); err != nil {
+			t.Fatalf("GenerateECDSA: %v", err)
+		}
+		before := rotationPublicKey(t, ks, attrs)
+
+		unsupported := *attrs
+		unsupported.KeyAlgorithm = x509.DSA
+		if _, err := ks.RotateKey(ctx, &unsupported); !errors.Is(err, xkms.ErrUnsupportedKeyAlgorithm) {
+			t.Errorf("RotateKey error = %v, want %v", err, xkms.ErrUnsupportedKeyAlgorithm)
+		}
+
+		if !rotationSamePublicKey(before, rotationPublicKey(t, ks, attrs)) {
+			t.Error("GetKey no longer returns the old key")
+		}
+	})
+
+	t.Run("symmetric key on a provider without symmetric support", func(t *testing.T) {
+		provider := newRotationProvider(t)
+		ks := newRotationKeyStore(t, &asymmetricOnlyProvider{KeyProvider: provider})
+		attrs := rotationSymmetricAttrs()
+		if _, err := provider.GenerateSymmetricKey(ctx, attrs); err != nil {
+			t.Fatalf("GenerateSymmetricKey: %v", err)
+		}
+		before := rotationSecret(t, provider, attrs)
+
+		if _, err := ks.RotateKey(ctx, attrs); !errors.Is(err, xkms.ErrSymmetricNotSupported) {
+			t.Errorf("RotateKey error = %v, want %v", err, xkms.ErrSymmetricNotSupported)
+		}
+
+		if !bytes.Equal(before, rotationSecret(t, provider, attrs)) {
+			t.Error("the provider no longer holds the old symmetric key")
+		}
+	})
+}
+
+// TestCompositeRotateKey_ReplacesTheKeyAndLeavesNoOther rotates keys that can
+// be rotated: the name holds a new key and nothing is left beside it.
+func TestCompositeRotateKey_ReplacesTheKeyAndLeavesNoOther(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("asymmetric", func(t *testing.T) {
+		provider := newRotationProvider(t)
+		ks := newRotationKeyStore(t, provider)
+		attrs := rotationECDSAAttrs()
+		if _, err := ks.GenerateECDSA(ctx, attrs); err != nil {
+			t.Fatalf("GenerateECDSA: %v", err)
+		}
+		before := rotationPublicKey(t, ks, attrs)
+
+		if _, err := ks.RotateKey(ctx, attrs); err != nil {
+			t.Fatalf("RotateKey: %v", err)
+		}
+
+		requireOnlyKey(t, provider, attrs.CN)
+		if rotationSamePublicKey(before, rotationPublicKey(t, ks, attrs)) {
+			t.Error("GetKey still returns the old key")
+		}
+	})
+
+	t.Run("symmetric", func(t *testing.T) {
+		provider := newRotationProvider(t)
+		ks := newRotationKeyStore(t, provider)
+		attrs := rotationSymmetricAttrs()
+		if _, err := provider.GenerateSymmetricKey(ctx, attrs); err != nil {
+			t.Fatalf("GenerateSymmetricKey: %v", err)
+		}
+		before := rotationSecret(t, provider, attrs)
+
+		if _, err := ks.RotateKey(ctx, attrs); err != nil {
+			t.Fatalf("RotateKey: %v", err)
+		}
+
+		requireOnlyKey(t, provider, attrs.CN)
+		if bytes.Equal(before, rotationSecret(t, provider, attrs)) {
+			t.Error("the provider still holds the old symmetric key")
+		}
+	})
+}
+
+// TestCompositeRotateKey_RefusedDeleteKeepsTheOldKey rotates a name the
+// provider does not delete: the refusal is reported, the old key stays and no
+// temporary key is left behind.
+func TestCompositeRotateKey_RefusedDeleteKeepsTheOldKey(t *testing.T) {
+	ctx := context.Background()
+	provider := newRotationProvider(t)
+	ks := newRotationKeyStore(t, provider)
+	attrs := rotationECDSAAttrs()
+	if _, err := ks.GenerateECDSA(ctx, attrs); err != nil {
+		t.Fatalf("GenerateECDSA: %v", err)
+	}
+	before := rotationPublicKey(t, ks, attrs)
+
+	provider.failDelete = func(cn string) error {
+		if cn == attrs.CN {
+			return errRotationDelete
+		}
+		return nil
+	}
+	if _, err := ks.RotateKey(ctx, attrs); !errors.Is(err, errRotationDelete) {
+		t.Errorf("RotateKey error = %v, want %v", err, errRotationDelete)
+	}
+
+	requireOnlyKey(t, provider, attrs.CN)
+	if !rotationSamePublicKey(before, rotationPublicKey(t, ks, attrs)) {
+		t.Error("GetKey no longer returns the old key")
+	}
+}
+
+// TestCompositeRotateKey_CancelledCallerKeepsAKey cancels the caller while the
+// provider generates. A cancellation before the old key is deleted keeps that
+// key; one after it does not stop the new key from being made.
+func TestCompositeRotateKey_CancelledCallerKeepsAKey(t *testing.T) {
+	tests := []struct {
+		name     string
+		cancelOn func(cn, rotated string) bool
+		wantErr  error
+		wantSame bool
+	}{
+		{
+			name:     "before the old key is deleted",
+			cancelOn: func(cn, rotated string) bool { return cn != rotated },
+			wantErr:  context.Canceled,
+			wantSame: true,
+		},
+		{
+			name:     "after the old key is deleted",
+			cancelOn: func(cn, rotated string) bool { return cn == rotated },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := newRotationProvider(t)
+			ks := newRotationKeyStore(t, provider)
+			attrs := rotationECDSAAttrs()
+			if _, err := ks.GenerateECDSA(context.Background(), attrs); err != nil {
+				t.Fatalf("GenerateECDSA: %v", err)
+			}
+			before := rotationPublicKey(t, ks, attrs)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			provider.failGenerate = func(cn string) error {
+				if tt.cancelOn(cn, attrs.CN) {
+					cancel()
+				}
+				return nil
+			}
+			if _, err := ks.RotateKey(ctx, attrs); !errors.Is(err, tt.wantErr) {
+				t.Errorf("RotateKey error = %v, want %v", err, tt.wantErr)
+			}
+			if ctx.Err() == nil {
+				t.Fatal("the caller was never cancelled")
+			}
+
+			requireOnlyKey(t, provider, attrs.CN)
+			if same := rotationSamePublicKey(before, rotationPublicKey(t, ks, attrs)); same != tt.wantSame {
+				t.Errorf("GetKey returns the old key = %t, want %t", same, tt.wantSame)
+			}
+		})
+	}
+}
+
+// slotProvider is a provider on a PIV token.
+type slotProvider struct {
+	*rotationProvider
+}
+
+func (p *slotProvider) SlotModel() pivcert.SlotModel { return struct{ pivcert.SlotModel }{} }
+
+// oneSlotProvider keeps every key in one place, whatever its name.
+type oneSlotProvider struct {
+	*rotationProvider
+	slot *types.KeyAttributes
+}
+
+func (p *oneSlotProvider) GetKey(ctx context.Context, _ *types.KeyAttributes) (crypto.PrivateKey, error) {
+	return p.rotationProvider.GetKey(ctx, p.slot)
+}
+
+// typedProvider is a provider that reports another type, answers as the
+// provider of that type does, and counts the calls of its own RotateKey.
+type typedProvider struct {
+	*rotationProvider
+	typ       types.BackendType
+	rotateErr error
+	rotations int
+}
+
+func (p *typedProvider) Type() types.BackendType { return p.typ }
+
+// GetKey returns the bare public key where the provider is Vault, which hands
+// out no private key and no signer in its place.
+func (p *typedProvider) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	key, err := p.rotationProvider.GetKey(ctx, attrs)
+	if err != nil || p.typ != types.BackendTypeVault {
+		return key, err
+	}
+	signer, ok := key.(crypto.Signer)
+	if !ok {
+		return nil, fmt.Errorf("%T is not a crypto.Signer", key)
+	}
+	return signer.Public(), nil
+}
+
+// GenerateSymmetricKey replaces the key that has the name where the provider
+// is Azure Key Vault, which adds a version of the secret.
+func (p *typedProvider) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
+	if p.typ != types.BackendTypeAzureKV {
+		return p.rotationProvider.GenerateSymmetricKey(ctx, attrs)
+	}
+	p.generated = append(p.generated, attrs.CN)
+	if p.failGenerate != nil {
+		if err := p.failGenerate(attrs.CN); err != nil {
+			return nil, err
+		}
+	}
+	if err := p.SymmetricKeyProvider.DeleteKey(ctx, attrs); err != nil && !errors.Is(err, backend.ErrKeyNotFound) {
+		return nil, err
+	}
+	return p.SymmetricKeyProvider.GenerateSymmetricKey(ctx, attrs)
+}
+
+func (p *typedProvider) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	p.rotations++
+	if p.rotateErr != nil {
+		return p.rotateErr
+	}
+	return p.rotationProvider.RotateKey(ctx, attrs)
+}
+
+// TestCompositeRotateKey_RefusesAKeyThatIsNotHeldByName rotates keys for which
+// a temporary key would take the old key's place, or could not be removed.
+// Nothing may be generated for them.
+func TestCompositeRotateKey_RefusesAKeyThatIsNotHeldByName(t *testing.T) {
+	tests := []struct {
+		name  string
+		attrs *types.KeyAttributes
+		wrap  func(p *rotationProvider, attrs *types.KeyAttributes) types.KeyProvider
+	}{
+		{
+			name:  "PIV token",
+			attrs: rotationECDSAAttrs(),
+			wrap: func(p *rotationProvider, _ *types.KeyAttributes) types.KeyProvider {
+				return &slotProvider{rotationProvider: p}
+			},
+		},
+		{
+			name:  "one configured slot",
+			attrs: rotationECDSAAttrs(),
+			wrap: func(p *rotationProvider, attrs *types.KeyAttributes) types.KeyProvider {
+				return &oneSlotProvider{rotationProvider: p, slot: attrs}
+			},
+		},
+		{
+			name:  "PKCS#11 secret key",
+			attrs: rotationSymmetricAttrs(),
+			wrap: func(p *rotationProvider, _ *types.KeyAttributes) types.KeyProvider {
+				return &typedProvider{rotationProvider: p, typ: types.BackendTypePKCS11}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			provider := newRotationProvider(t)
+			var err error
+			if tt.attrs.IsSymmetric() {
+				_, err = provider.GenerateSymmetricKey(ctx, tt.attrs)
+			} else {
+				_, err = provider.GenerateKey(ctx, tt.attrs)
+			}
+			if err != nil {
+				t.Fatalf("generate: %v", err)
+			}
+			provider.generated = nil
+			ks := newRotationKeyStore(t, tt.wrap(provider, tt.attrs))
+
+			if _, err := ks.RotateKey(ctx, tt.attrs); !errors.Is(err, backend.ErrOperationNotSupported) {
+				t.Errorf("RotateKey error = %v, want %v", err, backend.ErrOperationNotSupported)
+			}
+
+			if len(provider.generated) != 0 {
+				t.Errorf("generated %q, want nothing", provider.generated)
+			}
+			requireOnlyKey(t, provider, tt.attrs.CN)
+		})
+	}
+}
+
+// TestCompositeRotateKey_FailedLookupKeepsTheOldKey rotates a key when the
+// provider cannot say whether the temporary name is free. The rotation reports
+// the provider's error and generates and deletes nothing.
+func TestCompositeRotateKey_FailedLookupKeepsTheOldKey(t *testing.T) {
+	ctx := context.Background()
+	provider := newRotationProvider(t)
+	ks := newRotationKeyStore(t, provider)
+	attrs := rotationECDSAAttrs()
+	if _, err := ks.GenerateECDSA(ctx, attrs); err != nil {
+		t.Fatalf("GenerateECDSA: %v", err)
+	}
+	before := rotationPublicKey(t, ks, attrs)
+	provider.generated = nil
+
+	provider.failGet = func(cn string) error {
+		if cn != attrs.CN {
+			return errRotationLookup
+		}
+		return nil
+	}
+	if _, err := ks.RotateKey(ctx, attrs); !errors.Is(err, errRotationLookup) {
+		t.Errorf("RotateKey error = %v, want %v", err, errRotationLookup)
+	}
+
+	if len(provider.generated) != 0 {
+		t.Errorf("generated %q, want nothing", provider.generated)
+	}
+	requireOnlyKey(t, provider, attrs.CN)
+	if !rotationSamePublicKey(before, rotationPublicKey(t, ks, attrs)) {
+		t.Error("GetKey no longer returns the old key")
+	}
+}
+
+// TestCompositeRotateKey_SecretVersion rotates a symmetric key that Azure Key
+// Vault holds as a secret. The new key is a version of the same secret: no
+// other secret is set, and the old key stays when the new one cannot be set.
+func TestCompositeRotateKey_SecretVersion(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*typedProvider, xkms.Backend, *types.KeyAttributes, []byte) {
+		t.Helper()
+		provider := &typedProvider{rotationProvider: newRotationProvider(t), typ: types.BackendTypeAzureKV}
+		ks := newRotationKeyStore(t, provider)
+		attrs := rotationSymmetricAttrs()
+		if _, err := provider.GenerateSymmetricKey(ctx, attrs); err != nil {
+			t.Fatalf("GenerateSymmetricKey: %v", err)
+		}
+		provider.generated = nil
+		return provider, ks, attrs, rotationSecret(t, provider, attrs)
+	}
+	requireOneSecret := func(t *testing.T, provider *typedProvider, cn string) {
+		t.Helper()
+		if len(provider.generated) != 1 || provider.generated[0] != cn {
+			t.Errorf("secrets set: %q, want only %q", provider.generated, cn)
+		}
+		requireOnlyKey(t, provider, cn)
+	}
+
+	t.Run("rotated", func(t *testing.T) {
+		provider, ks, attrs, before := setup(t)
+		key, err := ks.RotateKey(ctx, attrs)
+		if err != nil {
+			t.Fatalf("RotateKey: %v", err)
+		}
+		if _, ok := key.(types.SymmetricKey); !ok {
+			t.Errorf("RotateKey returned %T, not a types.SymmetricKey", key)
+		}
+		requireOneSecret(t, provider, attrs.CN)
+		if bytes.Equal(before, rotationSecret(t, provider, attrs)) {
+			t.Error("the provider still returns the old symmetric key")
+		}
+	})
+
+	t.Run("new version cannot be set", func(t *testing.T) {
+		provider, ks, attrs, before := setup(t)
+		provider.failGenerate = func(cn string) error {
+			if cn == attrs.CN {
+				return errRotationGenerate
+			}
+			return nil
+		}
+		if _, err := ks.RotateKey(ctx, attrs); !errors.Is(err, errRotationGenerate) {
+			t.Errorf("RotateKey error = %v, want %v", err, errRotationGenerate)
+		}
+		requireOneSecret(t, provider, attrs.CN)
+		if !bytes.Equal(before, rotationSecret(t, provider, attrs)) {
+			t.Error("the provider no longer returns the old symmetric key")
+		}
+	})
+}
+
+// TestCompositeRotateKey_ProviderRotation has the providers that keep the old
+// key when they fail rotate it themselves, and no other provider.
+func TestCompositeRotateKey_ProviderRotation(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		typ       types.BackendType
+		symmetric bool
+		own       bool
+	}{
+		{types.BackendTypeGCPKMS, false, true},
+		{types.BackendTypeGCPKMS, true, true},
+		{types.BackendTypeVault, false, true},
+		{types.BackendTypeVault, true, true},
+		{types.BackendTypeAWSKMS, false, false},
+		{types.BackendTypeAWSKMS, true, true},
+		{types.BackendTypeAzureKV, false, true},
+		{types.BackendTypeAzureKV, true, false},
+		{types.BackendTypeSoftware, false, false},
+		{types.BackendTypeSoftware, true, false},
+		{types.BackendTypePKCS11, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s symmetric=%t", tt.typ, tt.symmetric), func(t *testing.T) {
+			provider := &typedProvider{rotationProvider: newRotationProvider(t), typ: tt.typ}
+			ks := newRotationKeyStore(t, provider)
+			attrs := rotationECDSAAttrs()
+			generate := func() error { _, err := provider.GenerateKey(ctx, attrs); return err }
+			if tt.symmetric {
+				attrs = rotationSymmetricAttrs()
+				generate = func() error { _, err := provider.GenerateSymmetricKey(ctx, attrs); return err }
+			}
+
+			// A name the provider does not hold is refused.
+			if _, err := ks.RotateKey(ctx, attrs); !errors.Is(err, backend.ErrKeyNotFound) {
+				t.Errorf("RotateKey of a missing key: error = %v, want %v", err, backend.ErrKeyNotFound)
+			}
+			if provider.rotations != 0 {
+				t.Errorf("the provider rotated a missing key")
+			}
+
+			if err := generate(); err != nil {
+				t.Fatalf("generate: %v", err)
+			}
+			provider.generated = nil
+			key, err := ks.RotateKey(ctx, attrs)
+			if err != nil {
+				t.Fatalf("RotateKey: %v", err)
+			}
+			if key == nil {
+				t.Error("RotateKey returned no key")
+			}
+			if own := provider.rotations == 1; own != tt.own {
+				t.Errorf("the provider's own RotateKey was called = %t, want %t", own, tt.own)
+			}
+			if own := len(provider.generated) == 0; own != tt.own {
+				t.Errorf("the keystore generated %q, own rotation = %t", provider.generated, tt.own)
+			}
+			requireOnlyKey(t, provider, attrs.CN)
+
+			if !tt.own {
+				return
+			}
+			provider.rotateErr = errRotationGenerate
+			if _, err := ks.RotateKey(ctx, attrs); !errors.Is(err, errRotationGenerate) {
+				t.Errorf("RotateKey error = %v, want %v", err, errRotationGenerate)
+			}
+			requireOnlyKey(t, provider, attrs.CN)
+		})
+	}
 }

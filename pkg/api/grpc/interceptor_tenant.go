@@ -112,7 +112,7 @@ func TenantStreamInterceptor(registry *seal.BarrierRegistry, logger *slog.Logger
 		if err != nil {
 			return err
 		}
-		wrappedStream := &tenantServerStream{
+		wrappedStream := &authenticatedServerStream{
 			ServerStream: ss,
 			ctx:          ctx,
 		}
@@ -144,15 +144,4 @@ func (s *Server) tenantStreamInterceptor(
 	handler grpc.StreamHandler,
 ) error {
 	return TenantStreamInterceptor(GetBarrierRegistry(), s.logger)(srv, ss, info, handler)
-}
-
-// tenantServerStream wraps ServerStream with a tenant-scoped context.
-type tenantServerStream struct {
-	grpc.ServerStream
-	ctx context.Context
-}
-
-// Context returns the tenant-scoped context.
-func (s *tenantServerStream) Context() context.Context {
-	return s.ctx
 }

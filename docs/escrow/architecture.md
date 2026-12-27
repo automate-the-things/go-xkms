@@ -1,6 +1,6 @@
 # Key Escrow — Architecture
 
-> **Status: NORMATIVE** · Feature: `escrow` · Repo: `go-xkms` · Last verified: 2026-09-15
+> **Status: NORMATIVE** · Feature: `escrow` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -28,7 +28,10 @@ type EscrowAgent interface {
 Two implementations satisfy it today:
 
 - **`pkg/escrow/xkms`** — replicates to a remote go-xkms instance over mTLS
-  (xkms-to-xkms federation, e.g. a disaster-recovery site).
+  (xkms-to-xkms federation, e.g. a disaster-recovery site). The agent calls
+  `/api/v1/escrow/keys` on the remote (`pkg/escrow/xkms/federation.go`).
+  xkmsd does not serve these routes yet, so the endpoint must be a service
+  that does.
 - **`pkg/escrow/kmip`** — replicates to any KMIP 1.4-compatible server (an
   HSM-backed KMIP appliance, a third-party KMS) via `github.com/ovh/kmip-go`,
   storing the wrapped key as a KMIP Opaque Object.
@@ -96,32 +99,33 @@ is absent or `enabled: false`, no agents are constructed and
 ## What is not wired yet, and why
 
 `pkg/api/rest`'s route table (`pkg/api/rest/routes.go`) gates every
-key-material route — `keys:*`, `certs:*`, `barrier:*`, `frost:*` — behind an
-RBAC `resource:action` permission pulled from `pkg/auth/permissions.go`. That
-file is documented, in the codebase, as **the only authorization vocabulary in
-the xkms process**, and every pair in it mirrors a permission already defined
-in go-qrdb's canonical registry (`go-qrdb/pkg/permission/constants.go`) — xkms
-is not permitted to invent its own resource or action string, because no
-qrdb role could ever be granted a permission that does not exist in qrdb's
-registry.
+key-material route behind an RBAC `resource:action` permission. A permission of
+go-qrdb's canonical registry (`go-qrdb/pkg/permission/constants.go`) is named by
+its `qrdbsdk.Permission*` constant (`keys:*` and `certs:*`, for example; the
+FROST routes use `keys:*`) or by a pair in `pkg/auth/permissions.go`. A few
+resources go-qrdb does not know, such as `tpm_policy`, are declared in
+`pkg/auth/permissions.go` and registered with their tenancy scope in
+`pkg/apimodule/module_scopes.go`.
 
 Escrow has no counterpart in that registry: `escrow`, or any per-operation
 equivalent, does not exist in go-qrdb's `pkg/permission/constants.go` as of
 `v0.16.3-alpha`. So gating a REST route, an SDK call, or a CLI verb the normal
 way — `perm(method, pattern, auth.ResourceEscrow, auth.ActionX, handler)` —
-is not currently possible without either:
+needs a decision first. The options are:
 
 1. Filing an issue against `go-qrdb` to add an `escrow:*` permission family to
    its canonical registry (the precedent every other resource in
    `permissions.go` follows), and wiring the xkms route table to it once that
-   ships; or
-2. Reusing an existing qrdb permission whose semantics already fit — the
+   ships;
+2. Declaring an xkms-only `escrow` resource and registering its scope, as
+   `tpm_policy` does; or
+3. Reusing an existing qrdb permission whose semantics already fit — the
    closest candidates being `keys:export` (escrowing = exporting wrapped key
    material to an external system) and `keys:import` (recovery = importing it
    back) — as an explicit, approved exception to "one route, one purpose-built
    permission."
 
-Both are genuine security-policy decisions, not implementation details, so
+These are genuine security-policy decisions, not implementation details, so
 this change stops short of registering the transport surface and leaves the
 choice to the repository owner. See [`api.md`](api.md) and [`cli.md`](cli.md)
 for what that leaves reachable today (the embedded Go SDK only, with no RBAC
