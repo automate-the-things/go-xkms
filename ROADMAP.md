@@ -116,7 +116,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **platform-trust** — trust bootstrap, classified truststore and SPKI-pinned platform CA import — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
 - **seal** — go-qrdb's barrier with TPM-policy auto-unseal and the sealed-blob store — [#721](../../issues/721) — done
 - **secret-service** — the `org.freedesktop.secrets` D-Bus daemon — [v0.25.0-alpha](../../releases/tag/v0.25.0-alpha) — done
-- **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [#484](../../issues/484) — done
 - **ssh** — SSH keys, profiles, host keys, connect/console and the GUI SSH services — [v0.3.0-alpha](../../releases/tag/v0.3.0-alpha) — done
 - **tenant-subject-ou** — the tenant as subject OU on every issued certificate — [#1609](../../issues/1609) — done
 - **usb** — the virtual USB CCID smartcard and portable USB disk images — [v0.3.0-alpha](../../releases/tag/v0.3.0-alpha) — done
@@ -137,6 +136,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **vtpm-ek-issuance** — a vTPM EK certificate only on a fresh, affirming host result and a passed residency challenge — [#2889](../../issues/2889) — done
 - **acme** — the `xkey acme` namespace (account, enroll, endorse, renew, revoke) over `pkg/acme/client` through `sdk/go` — [#2085](../../issues/2085) — done
 - **phone-verify-user** — a fresh, per-use user verification by the paired phone before the authenticator mints a token — [#1764](../../issues/1764) — done
+- **xkey-ci-coverage** — go-xkey's CI fails below its `COVERAGE_THRESHOLD` of 90 — [#2629](../../issues/2629) — done
 - **xkeysigner** — `crypto.Signer` over IPC to the GUI's PIV slot — [v0.3.0-alpha](../../releases/tag/v0.3.0-alpha) — done
 
 ## Now
@@ -194,6 +194,8 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **tpm-policies** — named TPM-authorized policies shared by keys and sealed objects, branches updated only from signed CoRIMs — [#2184](../../issues/2184) — open
 - **verifier-appraisal-seam** — the go-quicbaas appraisal code and reference-values store moved into go-xkms `pkg/attestation` with history, re-exported by go-quicbaas — [#2625](../../issues/2625) — open
 - **validating-resolver** — one DNSSEC-validating resolver from the root, with no cache, with named keys and a validation policy per name, for the domain proof, DNS-01, CAA, DANE and plugin egress; built in go-truststrap and re-exported here — [#3595](../../issues/3595), [docs/plans/3595.md](docs/plans/3595.md) — blocked: go-truststrap's resolver (go-truststrap#142)
+- **luks-key-release** — open a LUKS2 volume with a keyslot credential released on evidence; accept the integrity modes go-luks2 offers ([#4064](../../issues/4064)) — [docs/luks-key-release/](docs/luks-key-release/) — open
+- **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [go-xkey #53](../../../go-xkey/issues/53) — open
 
 ## Later
 
@@ -225,7 +227,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **dpop-signer** — DPoP proofs signed through a hardware-capable signer interface — open
 - **authz-xkey-uid0** — xkey audit access by `audit:read` — [Dev complete](../../milestone/1) — open
 - **xkey-sdk-only** — xkey on `sdk/go` only, every feature kept in both modes and nothing removed: standalone on the embedded transport, against a server on the remote transport. 176 xkey `.go` files, all `_test.go`, import 34 root `pkg/` packages, most `pkg/pairingproto` (70), `pkg/attestation/truststore` (35), `pkg/trust/bootstrap` (31), `pkg/oidc` (27) and `pkg/fido2/authenticator` (24). One PR per package set, in order: pairing and trust (`pairingproto`, `trust/bootstrap`, `attestation/*`), FIDO2 (`fido2/*`), OIDC (`oidc/*`), storage and keys (`storage`, `types`, `xkms`, `backend/software`, `auth`, `autofill`), CA and API (`ca/*`, `certstore`, `crypto/spki`, `api/*`), TPM (`tpm2/*`, `localtpm`), test helpers (`testutil/*`, `testing/enclavetest`) — [Dev complete](../../milestone/1) — open
-- **xkey-ci-coverage** — Nested Module Tests runs xkey with `-cover` against its `COVERAGE_THRESHOLD` of 90; today no CI workflow measures xkey coverage, and the root `make coverage` gate cannot reach the nested module — [Dev complete](../../milestone/1) — open
 - **xkey-sdk-only** — after RC, xkey moves to its own repository, pinned on a released go-xkms; xkey-android is already separate — [SPEC](docs/SPEC.md#features) — blocked: after RC
 - **seed-signing** — sign the first-boot seed and supply the verification go-qrdb's seed seam calls; `xkmsd init` writes and signs a local seed where none is supplied — [SPEC](docs/SPEC.md#features) — open
 - **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the release-candidate freeze — [SPEC](docs/SPEC.md#features) — open
@@ -236,7 +237,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **kubernetes-kms-plugin** — KMS v2 plugin that encrypts Kubernetes data at rest with a tenant key — [docs/kubernetes-kms-plugin/](docs/kubernetes-kms-plugin/) — open
 - **kubernetes-pod-certificates** — sign Kubernetes pod certificates as the unit's x509-SVID — [docs/kubernetes-pod-certificates/](docs/kubernetes-pod-certificates/) — open
 - **attested-cluster-join** — issue a clustered node's certificate and unseal its barrier only on appraised evidence — [#3059](../../issues/3059), [docs/attested-cluster-join/](docs/attested-cluster-join/) — open
-- **luks-key-release** — open a LUKS2 volume with a keyslot credential released on evidence; accept the integrity modes go-luks2 offers ([#4064](../../issues/4064)) — [docs/luks-key-release/](docs/luks-key-release/) — open
 - **image-key-wrap** — the ocicrypt key-provider wrap and release of image layer keys under a tenant image key — [docs/image-key-wrap/](docs/image-key-wrap/) — open
 - **ca-continuity** — a re-created deployment keeps a CA chain its earlier clients trust — [SPEC](docs/SPEC.md#features) — open
 - **inspection-authority** — a tenant's inspection authority; one-hour signing certificates to attested callers, limited by name — [#3791](../../issues/3791), [docs/plans/3791.md](docs/plans/3791.md) — open
