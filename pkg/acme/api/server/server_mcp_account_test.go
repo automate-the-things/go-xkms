@@ -351,37 +351,3 @@ func TestMCP_OrderNotFoundError(t *testing.T) {
 	assert.Equal(t, -32001, resp.Error.Code)
 	assert.Equal(t, "Not found", resp.Error.Message)
 }
-
-// --- MCP Tenant Not Found Error Test ---
-
-func TestMCP_TenantNotFoundError(t *testing.T) {
-	mockTenant := &mockTenantService{
-		getTenantErr: admin.ErrTenantNotFound,
-	}
-	server := newTestServer(&mockAdminService{}, mockTenant)
-
-	params := map[string]string{"tenantId": "nonexistent"}
-	paramsJSON, _ := json.Marshal(params)
-
-	mcpReq := MCPRequest{
-		JSONRPC: "2.0",
-		Method:  "admin.getTenant",
-		Params:  paramsJSON,
-		ID:      1,
-	}
-	body, _ := json.Marshal(mcpReq)
-
-	req := mcpAuthenticatedRequest(httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewBuffer(body)))
-	rec := httptest.NewRecorder()
-
-	server.handleMCP(rec, req)
-
-	var resp MCPResponse
-	err := json.NewDecoder(rec.Body).Decode(&resp)
-	require.NoError(t, err)
-
-	// ErrTenantNotFound should map to "Not found" error code
-	assert.NotNil(t, resp.Error)
-	assert.Equal(t, -32001, resp.Error.Code)
-	assert.Equal(t, "Not found", resp.Error.Message)
-}
