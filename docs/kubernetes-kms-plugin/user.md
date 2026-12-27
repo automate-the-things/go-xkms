@@ -38,14 +38,14 @@ backend: ""                             # empty: the server's only backend
 encrypt_key: "cluster-kek"              # the key that encrypts (and decrypts)
 decrypt_keys: []                        # older keys that may still decrypt
 socket: "/var/run/xkms-kms/kms.sock"
-timeout: "10s"                          # one call to go-xkms; empty is 10s
+timeout: "10s"                          # one call of the API server; empty is 10s
 ```
 
 ```
 xkms-kubernetes-kms -config /etc/xkms-kms/config.yaml
 ```
 
-The socket is created with mode 0600. A stale socket left by a stopped plugin is removed; a socket another process still serves is refused. The plugin stops on SIGTERM or SIGINT.
+The socket is created with mode 0600. A stale socket left by a stopped plugin is removed; a socket another process still serves is refused. The plugin stops on SIGTERM or SIGINT, once the calls in flight have ended, at the latest a second after `timeout`.
 
 The plugin reaches only its own tenant's keys: a key of another tenant answers as if it did not exist.
 
@@ -158,7 +158,20 @@ Each stage changes only the `secrets` entry. Keep every other entry of the confi
 
 5. Only when the scan prints `scan complete`, remove the old providers and restart every API server again.
 
-An API server is not ready until the plugin answers, and the plugin answers only when go-xkms does: run go-xkms as a cluster. `Status` is unhealthy when go-xkms cannot be reached, when the encryption key is missing, when its current version is not enabled, or when its algorithm is not an AEAD. Only the current version is checked: a disabled older version, or a disabled key in `decrypt_keys`, leaves `Status` healthy, and the Secrets it sealed fail to decrypt (see [Retire an old version or key](#retire-an-old-version-or-key)).
+An API server is not ready until the plugin answers, and the plugin answers only when go-xkms does: run go-xkms as a cluster. `Status` is healthy only while go-xkms would let the plugin encrypt under the encryption key. Otherwise its health text names the cause:
+
+| Cause | What to do |
+|---|---|
+| go-xkms cannot be reached, or the key is not found | Check go-xkms, the client certificate's tenant and `encrypt_key`. |
+| The key, or its current version, is not enabled | Enable it, or [move to another key](#move-to-another-key). |
+| The key's algorithm is not an AEAD | Move to an AEAD key. |
+| The operator's or the tenant's crypto policy does not allow the algorithm for `stored-secret` | Move to a key of an allowed algorithm, or change the policy. |
+| go-xkms reports no allowed algorithms | Check that go-xkms knows the client certificate and has its crypto policy store; its log names the cause. |
+| The key cannot seal or open | Read the cause in the text. A key whose backend returns no nonce and tag cannot serve the plugin: move to another key. |
+
+The first `Status` under each key version seals and opens one random value, which counts as a use of the key. A failure is tried again at the next `Status`; a success is not repeated for that version, so a usage limit reached later does not show in `Status`.
+
+Of the key's versions only the current one is checked: a disabled older version, or a disabled key in `decrypt_keys`, leaves `Status` healthy, and the Secrets it sealed fail to decrypt (see [Retire an old version or key](#retire-an-old-version-or-key)).
 
 ## Rotate the key
 
