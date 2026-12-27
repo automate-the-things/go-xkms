@@ -32,12 +32,20 @@ Registered on the root command (`cmd/acme-client/main.go:110-112`):
 
 | Flag | Type | Default | Purpose |
 |---|---|---|---|
-| `--config`, `-c` | string | `~/.trusted-acme-client.yaml` | Config file path |
+| `--config`, `-c` | string | the first file found on the search path below | Config file path |
 | `--log-level` | string | `info` | `debug`, `info`, `warn`, `error` |
 | `--log-format` | string | `json` | `json`, `text` |
 
-All three are bound to viper, so the config file and the flags are one
-namespace.
+Without `--config` the client looks for `~/.trusted-acme-client.yaml`, then
+`~/.config/trusted-acme-client/config.yaml`, then
+`/etc/trusted-acme/client-config.yaml` (`pkg/acme/client/service/config.go`,
+`configSearchPaths`). With none of them it runs on its defaults.
+
+`--log-level` is the key `logging.level` and `--log-format` the key
+`logging.format`. An environment variable `ACME_CLIENT_<KEY>` (`.` and `-`
+become `_`, as in `ACME_CLIENT_LOGGING_LEVEL`) overrides the file for a key
+that has a default or a flag, or that the file sets. A flag overrides both. An
+unknown log level is refused.
 
 Without a subcommand, a binary built with the `gui` tag opens the desktop GUI
 when a display is available. Otherwise it prints the help (`runRoot`,
@@ -96,7 +104,20 @@ accounts:
       store: software
       ecc:
         curve: P-384
+    trusted_roots:              # PEM text of the CA that signed the server's TLS certificate
+      - |
+        -----BEGIN CERTIFICATE-----
+        ...
+        -----END CERTIFICATE-----
+    eab:                        # only when the server requires external account binding
+      kid: <key ID>
+      hmac_key: <MAC key, base64url>
 ```
+
+The client does not use the system's trusted roots. Name the CA of an
+`https://` directory in `trusted_roots`. The entries are PEM text, not file
+paths. With `trusted_roots` set, the client refuses plain HTTP for every
+request and redirect.
 
 The account is registered with the directory server when a command that needs
 an order for it runs — `cert request`, `cert renew`, or `device
@@ -116,7 +137,7 @@ name.
 | `cert list` | — | `--account <name>` (filter) | List certificates |
 | `cert show <name>` | spec name | — | The spec. Certificate details appear only in the process that issued the certificate |
 | `cert renew <name>` | spec name | — | Renew: a new request for the spec, with a new key |
-| `cert revoke <name>` | spec name | `--reason <int>` (default `0`) | Revoke — `0` unspecified, `1` keyCompromise, `4` superseded |
+| `cert revoke <name>` | spec name | `--reason <int>` (default `0`) | Revoke — `0` unspecified, `1` keyCompromise, `3` affiliationChanged, `4` superseded, `5` cessationOfOperation |
 | `cert deploy <name>` | spec name | — | Write the certificate and key to the paths in the spec's `deploy` block |
 
 ```
@@ -124,6 +145,42 @@ trusted-acme-client cert request web-prod
 trusted-acme-client cert list --account prod
 trusted-acme-client cert renew web-prod
 ```
+
+A certificate spec, and the settings the client answers `http-01` with:
+
+```yaml
+certificates:
+  web-prod:
+    account: prod
+    subject:
+      cn: www.example.com
+    sans:
+      dns: [www.example.com]
+    key:
+      algorithm: ECDSA
+      store: software
+      ecc:
+        curve: P-256
+    challenge: http-01          # the default
+    deploy:
+      cert_path: /etc/web/tls.crt
+      key_path: /etc/web/tls.key
+      post_hook: systemctl reload web
+    renewal:
+      auto: true
+      days_before: 30
+challenge:
+  http01:
+    port: "80"                  # the client's own responder; host is optional
+    # webRoot: /var/www/html    # or: write the token under a running web server
+```
+
+With `webRoot` set, the client writes the token file there and starts no
+responder. The client sets up only `http-01` for a certificate request.
+
+`deploy` needs both paths. The certificate file has mode 0644 and holds the
+leaf followed by the intermediates; the key file has mode 0600. `post_hook`
+runs through `sh -c` after both files are written.
 
 An issued certificate and its key are managed in process memory. `cert request`
 and `cert renew` write both to disk only when the spec has a `deploy` block
@@ -182,7 +239,9 @@ silently provisioned, by this command.
 `device attest` issues the certificate for a P-256 key the TPM holds under
 the Platform SRK, named by `common-name`. The key is created on the first
 attestation and reused on later ones. The evidence is a TPM2_Certify of that
-key by the IAK, so the IAK certificate must already be installed in the TPM.
+key by the IAK, so the device needs its IAK certificate: run `device enroll`
+first. On a hardware TPM that certificate is kept in `tpm.key-dir`, so set
+`key-dir` when the two commands run as separate processes.
 The evidence certifies a key, not PCR state, so a `pcr-selection` in the spec
 does not reach the attestation.
 
@@ -237,7 +296,8 @@ Never run `--no-tls` anywhere real. It is in the flag set for local test loops.
 
 ## `trusted-acme-client version`
 
-Prints version, commit and build date.
+Prints version, commit, build date and Go version. It does not read the config
+file.
 
 ## `xkmsctl acme` (admin)
 
@@ -258,12 +318,12 @@ reading the audit trail are platform-only (go-xkms#1225; see
 ### Connecting
 
 The ACME admin plane is not reachable through `xkmsctl`'s usual
-`--server`/`--transport` flags — those address xkmsd. `acme` subcommands
-take their own connection flags instead:
+`--server`/`--transport` flags — those address xkmsd's key and control
+plane. `acme` subcommands take their own connection flags instead:
 
 | Flag | Type | Default | Purpose |
 |---|---|---|---|
-| `--acme-server` | string | — | **required** — address of the ACME admin API (`https://host:8443`, `grpc://host:9443`, `grpcs://host:9443`, `quic://host:9444`, `mcp://host:9444`, `mcps://host:9444`, or a bare `host:port` routed by `--acme-transport`) |
+| `--acme-server` | string | — | **required** — address of the ACME admin API (`https://host:8443`, `grpc://host:9443`, `grpcs://host:9443`, `quic://host:8443`, `mcp://host:9444`, `mcps://host:9444`, or a bare `host:port` routed by `--acme-transport`) |
 | `--acme-transport` | string | empty, meaning `grpc` | transport to use when `--acme-server` carries no scheme: `rest`, `grpc`, `quic`, `mcp` (there is no `unix` adapter for the ACME admin plane) |
 
 `xkmsctl`'s usual `--tls-cert`/`--tls-key`/`--tls-ca` flags supply client
@@ -359,7 +419,7 @@ xkmsctl acme --acme-server https://ca.example.com:8443 stats
 Opens the Wails desktop admin GUI (`pkg/acme/gui/admin`). The verb exists only
 in a binary built with the `gui` tag (`cmd/xkmsctl/acme_gui.go:14`); the
 default `xkmsctl` has no `acme gui`. Build it with `make build-cli-gui`
-(`Makefile:640`), which adds `gui production webkit2_41` to the CLI tags and
+(`Makefile:639`), which adds `gui production webkit2_41` to the CLI tags and
 needs cgo and webkit2gtk-4.1.
 
 It takes the same connection flags as every other `acme` verb and connects
