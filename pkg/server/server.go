@@ -643,7 +643,9 @@ type Server struct {
 	noiseDeferred   bool
 	// keyRotationEvery, when a test sets it, replaces keyRotationInterval.
 	keyRotationEvery time.Duration
-	shutdownCh       chan struct{}
+	// keyPurgeEvery, when a test sets it, replaces keyPurgeInterval.
+	keyPurgeEvery time.Duration
+	shutdownCh    chan struct{}
 }
 
 // SetUIAssets installs the compiled web UI filesystem (rooted at the vite
@@ -845,6 +847,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// blob over every transport and each of them turns it into a decryption
 	// oracle. FIPS mode ignores the request on the same terms.
 	types.SetAllowLegacyKeyWrap(cfg.Crypto.AllowLegacyKeyWrap)
+
+	// The metrics package collects unless it is told not to. The embedded node
+	// serves requests before Start, so the switch goes off here;
+	// initializeMetrics turns it on for a server with metrics.enabled.
+	if !cfg.Metrics.Enabled {
+		metrics.Disable()
+	}
 
 	// Log the resulting posture so which algorithms this process will perform is
 	// unambiguous in the operator's logs, and name the digests when the operator
@@ -3405,12 +3414,17 @@ func (s *Server) startWebAuthnSessionSweeper() {
 const keyPurgeInterval = time.Hour
 
 // startKeyPurge purges keys past their deletion date every keyPurgeInterval
-// until Shutdown; each node purges and a purge is idempotent.
+// (keyPurgeEvery when a test sets it) until Shutdown; each node purges and a
+// purge is idempotent.
 func (s *Server) startKeyPurge() {
 	if s.xkmsService == nil {
 		return
 	}
-	ticker := time.NewTicker(keyPurgeInterval)
+	every := s.keyPurgeEvery
+	if every <= 0 {
+		every = keyPurgeInterval
+	}
+	ticker := time.NewTicker(every)
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()

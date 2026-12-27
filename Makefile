@@ -708,7 +708,7 @@ else
 	@echo "$(CYAN)$(BOLD)→ Testing @go-xkms/svelte-auth...$(RESET)"
 	@cd $(SVELTE_AUTH_DIR) && npm ci --silent && npm run test:coverage
 	@echo "$(CYAN)$(BOLD)→ Testing the ACME admin GUI...$(RESET)"
-	@cd pkg/acme/web/packages/admin && npm test
+	@cd pkg/acme/web && npm ci --silent && npm -w packages/admin test
 	@echo "$(GREEN)✓ web UI tests passed$(RESET)"
 endif
 
@@ -3803,6 +3803,13 @@ integration-test-clusterca:
 integration-test-trust-roots:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/trust-roots/... -timeout 10m,integration-test-trust-roots)
 
+.PHONY: integration-test-kubernetes-pki
+## integration-test-kubernetes-pki: Run only the Kubernetes PKI tests of pkg/ca, with -race, under the kubernetes build tag (docs/kubernetes-pki); test-unit and coverage run them too, since TEST_TAGS carries kubernetes
+# The suite starts no container (it signs with an in-process CA), so it runs
+# on the host like the unit tests; -race needs cgo, so it is pinned on.
+integration-test-kubernetes-pki:
+	CGO_ENABLED=1 $(GO) test -race -timeout $(UNIT_TEST_TIMEOUT) -tags='$(call go_tags,kubernetes $(TEST_TAGS))' -run 'Kubernetes' ./pkg/ca/
+
 .PHONY: integration-test-trust-root-list-sync
 ## integration-test-trust-root-list-sync: Run the signed trust-root list suite: newer list replaces roots, position held across a restart, stale/unsigned/foreign lists refused, appraisal reports the list position (runs in devcontainer)
 integration-test-trust-root-list-sync:
@@ -4783,9 +4790,10 @@ LINT_TAGS_root_raft := $(LINT_TAGS_root),raft
 # cleaned before any pass whose tag set differs from the previous pass's:
 # that cache is keyed by build tags, so a different tag set reuses none of
 # it, while root -> sdk/go (same tags, sdk/go replaces root with ../..) does.
-# GOCACHE is NOT cleaned: golangci-lint loads every dependency from the
-# export data `make vet` already compiled under the same tags, so cleaning it
-# would recompile the whole graph once more.
+# GOCACHE is NOT cleaned: the passes share the export data of every package
+# their tags do not change, and so does the `make vet` that follows them in
+# CI. lint and vet both run without -trimpath, so they share these entries
+# with each other and not with builds and tests, which keep the flag (#4038).
 LINT_CI ?=
 
 vet_empty :=
@@ -4806,14 +4814,19 @@ VET_BUILD_TAGS := $(subst $(vet_space),$(vet_comma),$(strip $(BUILD_TAGS)))
 # module's raft pass. Each pass's command and tags are those of the full run.
 vet:
 	@echo "$(CYAN)$(BOLD)→ Running go vet...$(RESET)"
-	@for m in $(LINT_PART_MODULES); do \
+	@# go vet re-reads cgo files by the paths in the cached cgo output. Under
+	@# -trimpath clones share that entry, and its paths are those of the clone
+	@# that wrote it (#4038): vet without the flag, as lint does.
+	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	for m in $(LINT_PART_MODULES); do \
 		case "$$m" in \
 			*) tags="$(call go_tags,$(LINT_TAGS_root)$(comma)$(VET_BUILD_TAGS))" ;; \
 		esac; \
 		echo "$(CYAN)  → go vet ($$m)$${tags:+ [tags: $$tags]}$(RESET)"; \
 		( cd "$$m" && $(GO) vet $${tags:+-tags "$$tags"} ./... ) || exit 1; \
 	done
-	@for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"); do \
+	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	for tags in $(if $(filter backends,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_backends)$(comma)$(VET_BUILD_TAGS))") $(if $(filter raft,$(LINT_PART_ROOT_SETS)),"$(call go_tags,$(LINT_TAGS_root_raft)$(comma)$(VET_BUILD_TAGS))"); do \
 		echo "$(CYAN)  → go vet (.) [tags: $$tags]$(RESET)"; \
 		CGO_ENABLED=1 $(GO) vet -tags "$$tags" ./... || exit 1; \
 	done
@@ -4823,7 +4836,10 @@ vet:
 ## vet-integration: Compile-only gate for every test/integration suite, one go vet per distinct //go:build tag combination (go-xkms#650)
 vet-integration:
 	@echo "$(CYAN)$(BOLD)→ Running go vet across test/integration (per build-tag combination)...$(RESET)"
-	@scripts/vet-integration.sh
+	@# Without -trimpath as in vet (#4038): test/integration/pkcs11/module/cabi
+	@# is cgo source.
+	@export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"; \
+	scripts/vet-integration.sh
 	@echo "$(GREEN)✓ Integration compile gate passed$(RESET)"
 
 # actionlint validates workflow syntax, expressions, runner labels and (when
