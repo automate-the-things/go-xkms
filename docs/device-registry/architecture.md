@@ -1,8 +1,8 @@
 # Device registry: architecture
 
-> **Status: NORMATIVE** · Feature: `device-registry` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `device-registry` · Repo: `go-xkms` · Last verified: 2026-12-27
 
-Row: device-registry (`docs/SPEC.md:128`). This document is the row's detail doc.
+Row: `device-registry` in [SPEC.md](../SPEC.md). This document is the row's detail doc.
 
 ## Two modes
 
@@ -87,11 +87,11 @@ registry. `Server.RegisterPhoneBackend` (`pkg/server/backend_phone.go:82`)
 takes an `AuthenticatedPhoneSender` (`:60`), a phone sender that also reports
 the static key of its Noise session, and wraps it in a `registryGuardedSender`
 (`:180`) named by two configuration keys of `backends.phone` (`PhoneConfig`,
-`pkg/config/config.go:1319`):
+`pkg/config/config.go:1340`):
 
-- `tenant` (`PhoneConfig.Tenant`, `pkg/config/config.go:1342`) - the tenant
+- `tenant` (`PhoneConfig.Tenant`, `pkg/config/config.go:1363`) - the tenant
   whose registry holds the phone's record;
-- `device_id` (`PhoneConfig.DeviceID`, `pkg/config/config.go:1343`) - the
+- `device_id` (`PhoneConfig.DeviceID`, `pkg/config/config.go:1364`) - the
   record's ID in that tenant.
 
 Both are read at registration, not at configuration load.
