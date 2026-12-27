@@ -803,7 +803,7 @@ A key release refuses a result below its `min_root_class` (default
 is not in `vtpm_boundaries`, with `keyrelease.ErrReleaseClassRefused`
 (see `docs/attested-key-release/engineering.md`). Serving `ReleaseKey` on a
 vTPM quote, with the host's binding quote in `Bindings` and this
-appraisal as its production caller, is planned (#3089 slice 6) and not
+appraisal as its production caller, is planned ([plan 3089](../plans/3089.md), slice `vtpm-key-release`) and not
 built yet; no verb calls `Appraiser.Appraise` today.
 
 ## Claim registry
