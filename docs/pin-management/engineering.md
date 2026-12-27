@@ -130,43 +130,43 @@ The interface, `PINStrategyID`, `PINLockoutStatus` and `ErrPINNotSet` are
 The FIDO2 hash `VerifyFIDO2Hash` checks is the CTAP2 one, `SHA-256(PIN)[:16]`
 (`pkg/pintpm2/backend.go:378`).
 
-`PlatformAuthProvider` is declared at `pkg/pintpm2/providers.go:21`;
+`PlatformAuthProvider` is declared at `pkg/pintpm2/providers.go:22`;
 `*tpm2.PlatformKeyStore` implements it. `IsProvisioned` and `IsAuthReady` answer
 different questions: an SRK left by a prior TPM owner is provisioned, but its
 auth value is unknown. `TPM2Backend` asserts both qrdb contracts at compile time,
-`qrdbsdk.PINBackend` and `qrdbsdk.FIDO2HashVerifier` (`backend.go:38-39`).
+`qrdbsdk.PINBackend` and `qrdbsdk.FIDO2HashVerifier` (`backend.go:39-40`).
 
 How the TPM2 backend behaves:
 
 - **Construction.** `NewTPM2Backend` reports `UserPINSet()` true only when the
-  provider is provisioned **and** auth-ready (`backend.go:96-103`).
+  provider is provisioned **and** auth-ready (`backend.go:97-104`).
   Verification still runs whenever the SRK is provisioned.
 - **PIN length.** `SetUserPIN` and `ChangeUserPIN` refuse a new PIN shorter
-  than 6 characters with `qrdbsdk.ErrPINTooShort` (`backend.go:44`, `:415-420`).
+  than 6 characters with `qrdbsdk.ErrPINTooShort` (`backend.go:45`, `:416-421`).
   This is the same minimum as qrdb's software backend.
 - **`SetUserPIN`** does not set anything on the TPM. It verifies the PIN
   against the SRK's existing auth value, and a mismatch is
-  `qrdbsdk.ErrPINInvalid` (`backend.go:120-132`).
+  `qrdbsdk.ErrPINInvalid` (`backend.go:121-133`).
 - **`VerifyUserPIN`** returns `qrdbsdk.ErrPINNotSet` on an unprovisioned
-  platform (`backend.go:205-219`). On success, if no live hash enclave exists
+  platform (`backend.go:206-221`). On success, if no live hash enclave exists
   (for example after a restart), it caches the FIDO2 hash then.
-- **`ChangeUserPIN`** goes through `ChangeAuth` (`backend.go:141-194`). When
+- **`ChangeUserPIN`** goes through `ChangeAuth` (`backend.go:142-195`). When
   the change fails, the backend re-reads `IsAuthReady`. If the provider is no
   longer ready, it drops the cached FIDO2 hash.
 - **Credential generation.** A confirmed PIN and its cached hash count only for
   the `CredentialGeneration` they were confirmed at.
 - **Auth-failure detection** is string matching on the provider's error
   (`bad_auth`, `auth_fail`, `auth verification failed`). This keeps the
-  package free of go-tpm types (`providers.go:68`).
-- **An auth failure carries the lockout counters** (`backend.go:349-364`):
+  package free of go-tpm types (`providers.go:69`).
+- **An auth failure carries the lockout counters** (`backend.go:350-365`):
   - `*qrdbsdk.PINTPMLockedError` once `failedAttempts >= maxFail`;
   - `*qrdbsdk.PINInvalidWithStatusError` before that;
   - plain `qrdbsdk.ErrPINInvalid` when the counters cannot be read.
 - **`GetLockoutStatus`** returns `nil` when the counters cannot be read
-  (`backend.go:287-298`).
+  (`backend.go:288-299`).
 
 `PlatformKeyStore.SetAuthReady(bool)` is for a caller that has confirmed the SRK
-auth by other means (`pkg/tpm2/platform_keystore.go:874`). A persisted
+auth by other means (`pkg/tpm2/platform_keystore.go:875`). A persisted
 `pin.strategy` does not count as such a means: it records which backend was
 chosen, not that this process checked the auth value.
 
@@ -176,7 +176,7 @@ The user PIN of the TPM2 backend is the auth value of the Platform SRK.
 `PlatformKeyStore` holds it.
 
 - `EnrollPlatformSRK(soPIN, userPIN string)` is the first-boot enrollment
-  (`pkg/tpm2/platform_keystore.go:367`). `soPIN` is the owner-hierarchy auth,
+  (`pkg/tpm2/platform_keystore.go:368`). `soPIN` is the owner-hierarchy auth,
   and is needed only when that hierarchy has one. The call:
   - refuses an empty `userPIN` with `ErrPlatformSRKEnrollEmptyPIN`;
   - refuses a store whose auth is already known-good with
@@ -188,18 +188,18 @@ The user PIN of the TPM2 backend is the auth value of the Platform SRK.
 - When the owner hierarchy has an auth value that was not supplied, the
   TPM answers `TPM_RC_BAD_AUTH`. Enrollment then returns
   `ErrPlatformSRKHierarchyAuth` joined with that TPM error
-  (`platform_keystore.go:318`).
-- `VerifyAuth(userPIN)` (`platform_keystore.go:679`):
+  (`platform_keystore.go:319`).
+- `VerifyAuth(userPIN)` (`platform_keystore.go:680`):
   - on success, marks the auth ready (`IsAuthReady`);
   - maps a TPM auth failure to `ErrAuthFailed`;
   - returns any other TPM fault as is.
 - `ChangeAuth(currentPIN, newPIN)` verifies `currentPIN` first
-  (`platform_keystore.go:712`). The change evicts and re-persists the SRK. If
+  (`platform_keystore.go:713`). The change evicts and re-persists the SRK. If
   it fails part-way, the auth is marked not-ready and the store re-probes
   whether an SRK still exists at the handle, so a retry through `Initialize`
   takes the right branch.
 - The PIN SRK is created with `NoDA` cleared (`rsaSRKTemplateWithDA`,
-  `enableDAOnSRK`, `platform_keystore.go:957`, `:965`). Wrong PINs therefore
+  `enableDAOnSRK`, `platform_keystore.go:958`, `:966`). Wrong PINs therefore
   count against the TPM dictionary-attack lockout that `GetLockoutStatus`
   reports.
 
@@ -242,7 +242,7 @@ The user PIN of the TPM2 backend is the auth value of the Platform SRK.
 - **The PIN surface is platform-scoped and reached only through the service**
   (go-xkms#1227). Every `XKMSService` PIN method refuses a tenant-scoped
   caller with `*xkms.TenantBindingError` before the backend is touched
-  (`pkg/xkms/servicer_pin.go:45,57,69,81,93,105,117,145`). REST
+  (`pkg/xkms/servicer_pin.go:46,58,70,82,94,106,118,146`). REST
   (`pkg/api/rest/handlers_pin.go`), gRPC/Unix
   (`pkg/api/grpc/service_pin.go`) and MCP (`pkg/api/mcp/handlers_pin.go`)
   call those methods; none holds the `PINBackend`, and `rest.Config` has
@@ -268,7 +268,7 @@ The user PIN of the TPM2 backend is the auth value of the Platform SRK.
 | `qrdbsdk.ErrPINInvalid` | wrong PIN on `SetUserPIN`, or on verify/change when lockout counters are unreadable |
 | `*qrdbsdk.PINInvalidWithStatusError` | wrong PIN, with the TPM DA counters |
 | `*qrdbsdk.PINTPMLockedError` | the TPM DA counter is exhausted; the device refuses further attempts |
-| `tpm2.ErrAuthProbeRejected` | the TPM refused the auth probe for a reason other than auth (`pkg/tpm2/auth.go:45`); passed through, never reported as a wrong PIN |
+| `tpm2.ErrAuthProbeRejected` | the TPM refused the auth probe for a reason other than auth (`pkg/tpm2/auth.go:46`); passed through, never reported as a wrong PIN |
 | `pintpm2.ErrFIDO2HashDestroyFailed` | `Close` could not wipe the hash enclave |
 | `pintpm2.ErrFIDO2HashCacheFailed` | the TPM accepted the PIN but its FIDO2 hash could not be placed in locked memory; wraps `enclave.ErrBudgetExhausted`, `enclave.ErrLockedMemoryUnavailable` or `enclave.ErrLimitDiscoveryFailed` |
 | `*pintpm2.PINChangeCommittedError` | the TPM took the new PIN, but caching its hash failed; the new PIN is in force. Wraps `ErrFIDO2HashCacheFailed` |
