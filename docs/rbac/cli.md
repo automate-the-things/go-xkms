@@ -1,6 +1,6 @@
 # RBAC — CLI
 
-> **Status: NORMATIVE** · Feature: `rbac` · Repo: `go-xkms` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `rbac` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`. There is no `xkmsctl role` command group — verified
 absent from `cmd/xkmsctl/`. Role **assignment** happens as one flag on user
