@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -32,6 +33,59 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+// TestBackend_GetKey_MLDSA_ParameterSetMismatch checks that GetKey refuses a
+// stored key whose ML-DSA parameter set differs from the requested one.
+func TestBackend_GetKey_MLDSA_ParameterSetMismatch(t *testing.T) {
+	tests := []struct {
+		name      string
+		stored    string
+		params    mldsa.Parameters
+		requested types.QuantumAlgorithm
+		wantErr   bool
+	}{
+		{name: "44 for 87", stored: "ML-DSA-44", params: mldsa.MLDSA44(), requested: types.QuantumAlgorithmMLDSA87, wantErr: true},
+		{name: "65 for 44", stored: "ML-DSA-65", params: mldsa.MLDSA65(), requested: types.QuantumAlgorithmMLDSA44, wantErr: true},
+		{name: "87 for 87", stored: "ML-DSA-87", params: mldsa.MLDSA87(), requested: types.QuantumAlgorithmMLDSA87, wantErr: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, der := mldsaTestKey(t, tt.params)
+			sender := &mockSender{
+				sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+					switch req.Method {
+					case pairingproto.MethodLocalGetKeyInfo:
+						return mockSuccessResponse(pairingproto.LocalGetKeyInfoResult{
+							KeyInfo: pairingproto.KeyInfo{
+								KeyID: "k", KeyType: "signing", Algorithm: tt.stored,
+								SecurityLevel: pairingproto.SecurityLevelStrongBox,
+							},
+						}), nil
+					case pairingproto.MethodLocalGetPublicKey:
+						return mockSuccessResponse(pairingproto.LocalGetPublicKeyResult{
+							PublicKey: der, Format: "der", Algorithm: tt.stored,
+						}), nil
+					default:
+						return nil, errors.New("unexpected method " + req.Method)
+					}
+				},
+			}
+			b := newTestBackend(t, sender)
+			key, err := b.GetKey(context.Background(), mldsaAttrs("k", tt.requested))
+			if tt.wantErr {
+				require.ErrorIs(t, err, ErrInvalidResponse)
+				assert.Nil(t, key)
+				return
+			}
+			require.NoError(t, err)
+			signer, ok := key.(crypto.Signer)
+			require.True(t, ok)
+			pub, ok := signer.Public().(*mldsa.PublicKey)
+			require.True(t, ok)
+			assert.Equal(t, tt.params, pub.Parameters())
+		})
+	}
+}
 
 // mockSender is a test double that intercepts SendRequest calls and
 // returns configurable responses.

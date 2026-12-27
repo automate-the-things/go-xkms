@@ -16,6 +16,7 @@ package phone
 import (
 	"context"
 	"crypto"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"errors"
 	"fmt"
@@ -41,6 +42,9 @@ var phoneAlgorithmHashes = map[string]crypto.Hash{
 // whose padding differs from the key's, rather than letting the phone sign
 // it as its own algorithm.
 func (s *phoneSigner) checkHash(opts crypto.SignerOpts) error {
+	if err := s.checkPureMLDSA(opts); err != nil {
+		return err
+	}
 	if opts == nil || opts.HashFunc() == 0 {
 		return nil
 	}
@@ -60,6 +64,19 @@ func (s *phoneSigner) checkHash(opts crypto.SignerOpts) error {
 			padding = "PSS"
 		}
 		return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("phone key algorithm %s cannot sign with %s padding", s.algorithm, padding)}
+	}
+	return nil
+}
+
+// checkPureMLDSA refuses, for an ML-DSA key, a digest or a context string: the
+// phone signs the message itself under the empty context (#2405), so either
+// would be answered with a signature the caller cannot verify.
+func (s *phoneSigner) checkPureMLDSA(opts crypto.SignerOpts) error {
+	if _, isMLDSA := mldsaParameters(s.algorithm); !isMLDSA || opts == nil {
+		return nil
+	}
+	if o, ok := opts.(*mldsa.Options); opts.HashFunc() != 0 || (ok && o.Context != "") {
+		return &errs.Joined{Lead: ErrUnsupportedAlgorithm, Cause: backend.ErrInvalidAlgorithm}
 	}
 	return nil
 }
@@ -96,7 +113,7 @@ func (s *phoneSigner) Public() crypto.PublicKey {
 // Sign sends a local.sign JSON-RPC request to the phone and returns the
 // resulting signature. The rand and opts parameters are unused because the
 // phone's secure hardware controls the signing process. The digest is the
-// pre-hashed data to sign.
+// pre-hashed data to sign, or for an ML-DSA key the message itself.
 func (s *phoneSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if err := s.checkHash(opts); err != nil {
 		return nil, err
