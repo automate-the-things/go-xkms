@@ -74,7 +74,7 @@ URL is `https://<host>:<rest_port>/api/v1/acme/directory` — that is the form t
 cluster enrollment config uses (`pkg/config/config.go:711`). Setting
 `baseRESTURI` wrong yields doubled prefixes such as
 `https://host/api/v1/api/v1/acme/new-account`; the code comments this at
-`pkg/acme/server/handlers/service.go:581`. The standalone `TrustedCA` takes
+`pkg/acme/server/handlers/service.go:1383`. The standalone `TrustedCA` takes
 `baseRESTURI` from `acme.external_url`, and derives it from the listen address
 when that is empty (`acmeclient.AdvertisedURL`): a wildcard bind advertises
 `https://localhost:<port>`, a named bind advertises its name.
@@ -91,9 +91,9 @@ same certificate answers 409 `alreadyReplaced`.
 Every signed request must use one of `AllowedJOSEAlgorithms`
 (`pkg/acme/server/types.go:25-36`): `RS256`, `RS384`, `RS512`, `PS256`,
 `PS384`, `PS512`, `ES256`, `ES384`, `ES512`, `EdDSA`. Anything else fails to
-parse. The list is enforced on every signed request
-(`pkg/acme/server/handlers/service.go:1139`), on the key-change inner JWS
-(`key_change.go:100`) and on tenant-scoped requests (`tenant_auth.go:70`).
+parse. `parseFlattenedJWS` enforces the list
+(`pkg/acme/server/handlers/service.go:1437`) on every signed request and on the
+key-change inner JWS (`key_change.go:92`).
 
 `POST-as-GET` is used throughout, per RFC 8555 §6.3: reads are POSTs with an
 empty payload, signed by the account key. There are no unauthenticated reads of
@@ -680,12 +680,28 @@ Errors are RFC 7807 problem documents with `urn:ietf:params:acme:error:*` types
 | problem document | 4xx/5xx per the error table |
 | rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:281`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
 | request body larger than 256 KiB (`server.MaxRequestBodySize`, `pkg/acme/server/request_body.go:38`) | 413, `malformed` problem |
-| new-order with more than 100 identifiers (`pkg/acme/server/handlers/new_order.go:36`) | 400, `malformed` problem |
+| nonce missing, unknown or already used, on every signed endpoint | 400, `badNonce` problem with a fresh `Replay-Nonce` |
+| request signed by an account that does not exist, and new-account with `onlyReturnExisting` for an unknown key | 400, `accountDoesNotExist` problem |
+| request signed by a deactivated account | 401, `unauthorized` problem |
+| order, authorization, challenge or certificate that does not exist | 400, `malformed` problem |
+| renewal information for a certificate that does not exist | 404, `malformed` problem |
+| method the resource does not answer | 405, `malformed` problem |
+| revoke-cert for a certificate that is already revoked | 400, `alreadyRevoked` problem |
+| record that the store could not read; the server logs the cause | 500, `serverInternal` problem |
+| new-order without identifiers, or with `notBefore` or `notAfter` (the certificate profile sets the validity) | 400, `malformed` problem |
+| new-order with more than 100 identifiers (`pkg/acme/server/handlers/new_order.go:38`) | 400, `malformed` problem |
 | new-order `replaces` (RFC 9773) malformed, not this account's certificate, or sharing no identifier with it | 400, `malformed` problem |
 | new-order or finalize whose `replaces` certificate another order already replaces | 409, `alreadyReplaced` problem |
 
-Every response carries a fresh `Replay-Nonce` header — a client that does not
-read it will fail its next POST with `badNonce`.
+Every refusal is an `application/problem+json` document. A successful answer to
+a signed request carries a fresh `Replay-Nonce` header, and so does the refusal
+of a request that could not be authenticated; a client that got `badNonce`
+retries with the nonce of that answer. Another refusal may carry no nonce: the
+client then takes one from `/acme/new-nonce`.
+
+The answer to new-nonce, and each answer that returns an account, an order, an
+orders list, an authorization or a challenge, carries
+`Link: <directory>;rel="index"` (RFC 8555 §7.1).
 
 ## Pagination
 

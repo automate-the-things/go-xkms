@@ -211,6 +211,7 @@ func (s *RestService) KeyChangeHandler(w http.ResponseWriter, r *http.Request) {
 	persistedAccount.Key = string(newSerializedKey)
 
 	if err := accountDAO.Save(ctx, persistedAccount); err != nil {
+		s.logger.Error("Failed to update account", "error", err)
 		writeError(w, common.ServerInternal("Failed to update account"))
 		return
 	}

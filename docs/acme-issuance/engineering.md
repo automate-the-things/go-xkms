@@ -128,7 +128,7 @@ Device and cross-sign flows: `EnrollDevice` (`enrollment.go:193`),
 `ShouldRenewNow`, `ShouldRenewSoon`, `RandomRenewalTime`, `HasExplanation`
 (`:397,408,425,450`). The go-xkms server lists `renewalInfo` in its
 directory (`pkg/acme/server/handlers/directory.go:48`) and serves
-`GET /acme/renewal-info/{certID}` (`renewal_info.go:57`), so against it
+`GET /acme/renewal-info/{certID}` (`renewal_info.go:58`), so against it
 `SupportsARI` is true. The handler parses the identifier with
 `common.ParseCertID`, looks the certificate up by serial, and answers one
 identical 404 when the serial is unknown or the stored certificate's AKI
@@ -626,12 +626,12 @@ descriptions (draft-aaron-acme-profiles; `directory.go:50`, from
   client keys now come only from verified accounts or the client IP.
 - **An order carries at most 100 identifiers.** `NewOrderHandler` refuses a
   larger list with `malformed` (400) before creating any authorization
-  (`pkg/acme/server/handlers/new_order.go:36,68`). `malformed`, not
+  (`pkg/acme/server/handlers/new_order.go:38,88`). `malformed`, not
   `rejectedIdentifier`: the request as a whole is refused, not any one
   identifier in it.
 - **A newOrder names only an offered profile.** An unknown `profile` is
   `invalidProfile` (400, `common.InvalidProfile`, `pkg/acme/common/errors.go:136`;
-  `new_order.go:81`). The order echoes its profile. An order with no profile
+  `new_order.go:95`). The order echoes its profile. An order with no profile
   is issued as before.
 - **`x509-svid` orders are authorized by the account's tenant binding, not a
   challenge.** The one `spiffe` identifier (`pkg/acme/common/types.go:41`)
@@ -1811,6 +1811,13 @@ Internal typed errors are `pkg/acme/errors` and
 `pkg/acme/server/handlers/errors.go`; the CA-layer errors are
 `pkg/ca/errors.go`.
 
+`RestService.signedRequestProblem` (`pkg/acme/server/handlers/service.go`) turns
+the error of a request that could not be parsed or authenticated into its
+problem, and every signed endpoint uses it. An error that is already a problem
+keeps its type. `RestService.storeReadProblem` (`errors.go`) does the same for a
+failed read: "not found" means that the record does not exist, and any other
+failure is logged and answered as `serverInternal`.
+
 The mapping an implementer needs:
 
 | Internal condition | ACME problem type | HTTP |
@@ -1818,12 +1825,16 @@ The mapping an implementer needs:
 | bad or replayed nonce | `badNonce` | 400 |
 | JWS signature invalid | `malformed` / `unauthorized` | 400 / 401 |
 | account does not exist | `accountDoesNotExist` | 400 |
+| account is deactivated | `unauthorized` | 401 |
+| account, order, authorization or certificate that the store could not read | `serverInternal` | 500 |
+| certificate is already revoked | `alreadyRevoked` | 400 |
 | identifier not allowed by policy | `rejectedIdentifier` | 403 |
 | CAA forbids issuance | `caa` | 403 |
 | challenge validation failed (fixed detail, never the verifier's error; see "Challenge validation client") | `incorrectResponse` / `connection` / `dns` | 403 |
 | rate limit exceeded | `rateLimited` | 429 |
 | request body over `MaxRequestBodySize` (256 KiB) | `malformed` | 413 |
-| more than 100 identifiers in one new-order | `malformed` | 400 |
+| no identifier, or more than 100, in one new-order | `malformed` | 400 |
+| new-order with `notBefore` or `notAfter` | `malformed` | 400 |
 | order not ready to finalize | `orderNotReady` | 403 |
 | newOrder `replaces` malformed, unknown, another account's, or sharing no identifier | `malformed` | 400 |
 | certificate named by `replaces` already replaced (another order processing or valid), at newOrder or finalize | `alreadyReplaced` | 409 |
@@ -2406,7 +2417,7 @@ events it counts, not left to accumulate unread (#734):
 - **Order creation and status transitions** — `NewOrderHandler` increments
   `acme_active_orders` and, per created challenge,
   `acme_pending_challenges` on a successful save
-  (`pkg/acme/server/handlers/new_order.go:183`). The order's three terminal
+  (`pkg/acme/server/handlers/new_order.go:277`). The order's three terminal
   transitions each decrement `acme_active_orders`: an authorization failing
   during challenge validation (`pkg/acme/server/handlers/challenge.go:442`),
   a successful finalize (`pkg/acme/server/handlers/order_finalize.go:925`),
@@ -2429,7 +2440,7 @@ events it counts, not left to accumulate unread (#734):
 - **Revocation** — `RevokeCertHandler` records
   `acme_certificates_revoked_total` (and the tenant-scoped counter) once the
   CA has revoked the certificate and the record is persisted
-  (`pkg/acme/server/handlers/revoke_cert.go:259`).
+  (`pkg/acme/server/handlers/revoke_cert.go:204`).
 - **Account creation** — `NewAccountHandler` records
   `acme_accounts_created_total` and increments
   `acme_tenant_active_accounts` for a tenant-bound account
@@ -2495,7 +2506,7 @@ through addresses an ISP delegates it within one `/64`. A value that is not a
 valid IP (a JWS key ID) passes through unchanged. `ratelimit.Middleware`
 (`pkg/ratelimit/ratelimit.go:247`) applies it for the REST limiters; the ACME
 limiters apply it through `rateLimitClientIPKey`/`rateLimitClientIDKey`
-(`pkg/acme/server/rate_limiter.go:456,467`), which every
+(`pkg/acme/server/rate_limiter.go:446,456`), which every
 `*RateLimiter`/`*TenantRateLimiter` constructor in `rate_limiter.go` and
 `tenant_rate_limiter.go` now takes as its client-key function in place of the
 raw `ClientIP`/`ClientID`. `ClientIP`/`ClientID` themselves are unchanged and

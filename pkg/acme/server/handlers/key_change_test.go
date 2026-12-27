@@ -416,7 +416,7 @@ func TestKeyChangeHandler_AccountNotFound(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.KeyChangeHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusNotFound)
+	assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 }
 
 // TestKeyChangeHandler_InvalidPayloadFormat tests error handling for invalid payload format
@@ -1363,7 +1363,7 @@ func TestKeyChangeHandler_AccountStorageError(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.KeyChangeHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusNotFound)
+	assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 }
 
 // TestKeyChangeHandler_InvalidAccountStatus tests when account status is not valid

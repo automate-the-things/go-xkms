@@ -90,7 +90,7 @@ func TestKeyChangeHandlerAccountNotFound(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.KeyChangeHandler(rr, req)
 
-	assertErrorType(t, rr, common.ErrTypeAccountDoesNotExist, http.StatusNotFound)
+	assertErrorType(t, rr, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 }
 
 // TestKeyChangeHandlerAccountNotValid tests KeyChangeHandler with non-valid account

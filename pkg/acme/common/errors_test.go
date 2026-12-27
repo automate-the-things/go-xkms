@@ -26,7 +26,7 @@ func TestAccountDoesNotExist(t *testing.T) {
 	err := AccountDoesNotExist("test detail")
 	assert.NotNil(t, err)
 	assert.Contains(t, err.Type, ErrTypeAccountDoesNotExist)
-	assert.Equal(t, http.StatusNotFound, err.Status)
+	assert.Equal(t, http.StatusBadRequest, err.Status)
 	assert.Contains(t, err.Detail, "test detail")
 }
 

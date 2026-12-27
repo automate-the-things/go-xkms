@@ -15,6 +15,7 @@ package rfc8555
 
 import (
 	"encoding/pem"
+	"net/http"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
@@ -173,6 +174,7 @@ func TestAlreadyRevokedError(t *testing.T) {
 
 	assert.Equal(t, "urn:ietf:params:acme:error:alreadyRevoked", err.Type)
 	assert.Equal(t, "Certificate has already been revoked", err.Detail)
+	assert.Equal(t, http.StatusBadRequest, err.Status)
 }
 
 // TestBadRevocationReasonError tests error for invalid revocation reason
@@ -241,16 +243,4 @@ func TestCRLReasonCode(t *testing.T) {
 			assert.NotEmpty(t, name)
 		})
 	}
-}
-
-// TestRevocationResponseStatus tests revocation response HTTP status
-func TestRevocationResponseStatus(t *testing.T) {
-	// Successful revocation returns 200 OK
-	successStatus := 200
-	assert.Equal(t, 200, successStatus)
-
-	// Already revoked should not fail
-	// (Idempotent - revoking already revoked cert succeeds)
-	alreadyRevokedStatus := 200
-	assert.Equal(t, 200, alreadyRevokedStatus)
 }
