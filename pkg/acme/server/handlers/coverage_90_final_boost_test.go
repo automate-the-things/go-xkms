@@ -21,7 +21,6 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
-	"errors"
 	"fmt"
 	"math/big"
 	"net"
@@ -39,30 +38,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// errNotFound is a local sentinel error used by mock DAOs.
-var errNotFound = errors.New("not found")
-
-// ========================================
-// OrderHandler Coverage - Lines 50-53, 59-62, 66-69
-// ========================================
-
-// MockStorageFactoryOrderDAOFailure90 fails order DAO creation
-type MockStorageFactoryOrderDAOFailure90 struct {
-	storage.Factory
-	failOrderDAO  bool
-	orderDAOError error
-}
-
-func (m *MockStorageFactoryOrderDAOFailure90) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
-	if m.failOrderDAO {
-		if m.orderDAOError != nil {
-			return nil, m.orderDAOError
-		}
-		return nil, caerrors.StorageFailureError("mock order DAO creation failure")
-	}
-	return m.Factory.OrderDAO(accountID)
-}
 
 func TestOrderHandler_OrderDAOCreationError90(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -198,31 +173,6 @@ func TestOrderHandler_UnauthorizedAccountMismatch90(t *testing.T) {
 	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
-// ========================================
-// NewOrderHandler Coverage - Lines 54-57, 60-63, 106-109, 134-138, 156-159
-// ========================================
-
-// MockStorageFactoryNewOrder90 fails various DAO creations
-type MockStorageFactoryNewOrder90 struct {
-	storage.Factory
-	failAuthzDAO bool
-	failOrderDAO bool
-}
-
-func (m *MockStorageFactoryNewOrder90) AuthorizationDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEAuthorization], error) {
-	if m.failAuthzDAO {
-		return nil, caerrors.StorageFailureError("mock authz DAO creation failure")
-	}
-	return m.Factory.AuthorizationDAO(accountID)
-}
-
-func (m *MockStorageFactoryNewOrder90) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
-	if m.failOrderDAO {
-		return nil, caerrors.StorageFailureError("mock order DAO creation failure")
-	}
-	return m.Factory.OrderDAO(accountID)
-}
-
 func TestNewOrderHandler_AuthzDAOCreationError90(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -234,7 +184,7 @@ func TestNewOrderHandler_AuthzDAOCreationError90(t *testing.T) {
 	key := generateTestKey(t)
 	account := createTestAccount(t, service, key)
 
-	mockFactory := &MockStorageFactoryNewOrder90{
+	mockFactory := &MockStorageFactoryWithFailingAuthzDAO{
 		Factory:      service.storageFactory,
 		failAuthzDAO: true,
 	}
@@ -266,7 +216,7 @@ func TestNewOrderHandler_OrderDAOCreationError90(t *testing.T) {
 	key := generateTestKey(t)
 	account := createTestAccount(t, service, key)
 
-	mockFactory := &MockStorageFactoryNewOrder90{
+	mockFactory := &MockStorageFactoryWithFailingAuthzDAO{
 		Factory:      service.storageFactory,
 		failOrderDAO: true,
 	}
@@ -380,10 +330,6 @@ func TestNewOrderHandler_AuthzSaveError90(t *testing.T) {
 
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
-
-// ========================================
-// OrdersListHandler Coverage - Lines 51-54, 62-65
-// ========================================
 
 func TestOrdersListHandler_OrderDAOCreationError90(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -502,10 +448,6 @@ func TestOrdersListHandler_MethodNotAllowed90(t *testing.T) {
 	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
 }
 
-// ========================================
-// ChallengeHandler Coverage
-// ========================================
-
 // MockAuthzDAOListFailure90 fails on List
 type MockAuthzDAOListFailure90 struct {
 	qrdbsdk.GenericDAO[*entities.ACMEAuthorization]
@@ -588,10 +530,6 @@ func TestChallengeHandler_ChallengeNotFound90(t *testing.T) {
 	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
 }
 
-// ========================================
-// NewAccountHandler Coverage
-// ========================================
-
 func TestNewAccountHandler_KeySerializationError90(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -669,10 +607,6 @@ func (m *MockAccountDAOExistsFailure90) List(ctx context.Context, prefix string)
 	return nil, nil
 }
 
-// ========================================
-// verifyECDSAQuoteSignature Coverage
-// ========================================
-
 func TestVerifyECDSAQuoteSignature_P384Curve90(t *testing.T) {
 	// Test with P-384 curve (curveSize > 256)
 	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
@@ -747,10 +681,6 @@ func TestVerifyECDSAQuoteSignature_InvalidConcatenatedSignature90(t *testing.T) 
 	assert.Contains(t, err.Error(), "ECDSA signature verification failed")
 }
 
-// ========================================
-// NewQuoteValidationHook Coverage
-// ========================================
-
 func TestNewQuoteValidationHook_NoAttestationData90(t *testing.T) {
 	hook := NewQuoteValidationHook(nil)
 
@@ -797,10 +727,6 @@ func TestNewQuoteValidationHook_InvalidProdCaData90(t *testing.T) {
 	_, ok := err.(*AttestationError)
 	assert.True(t, ok)
 }
-
-// ========================================
-// OrderFinalizeHandler Coverage
-// ========================================
 
 func TestOrderFinalizeHandler_OrderDAOError90(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -910,10 +836,6 @@ func TestOrderFinalizeHandler_UnauthorizedAccountMismatch90(t *testing.T) {
 	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
-// ========================================
-// Edge Cases for createChallenges
-// ========================================
-
 func TestCreateChallenges_UnsupportedIdentifierType90(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -931,10 +853,6 @@ func TestCreateChallenges_UnsupportedIdentifierType90(t *testing.T) {
 	assert.Error(t, err)
 	assert.Empty(t, challenges)
 }
-
-// ========================================
-// compareKeyMaps Tests
-// ========================================
 
 func TestCompareKeyMaps_MismatchedKeyTypes90(t *testing.T) {
 	key1 := map[string]interface{}{"kty": "EC"}
@@ -973,10 +891,6 @@ func TestCompareKeyMaps_OKPKeysMismatch90(t *testing.T) {
 	assert.False(t, compareKeyMaps(key1, key2))
 }
 
-// ========================================
-// bytesToBigInt Tests
-// ========================================
-
 func TestBytesToBigInt90(t *testing.T) {
 	// Test with known value
 	bytes := []byte{0x01, 0x02, 0x03}
@@ -993,10 +907,6 @@ func TestBytesToBigInt_Empty90(t *testing.T) {
 	assert.Equal(t, 0, result.Cmp(big.NewInt(0)))
 }
 
-// ========================================
-// isEnrollXChallenge Tests
-// ========================================
-
 func TestIsEnrollXChallenge_Enroll90(t *testing.T) {
 	assert.True(t, isEnrollXChallenge("enroll-01"))
 	assert.True(t, isEnrollXChallenge("enroll-01-8080"))
@@ -1006,10 +916,6 @@ func TestIsEnrollXChallenge_NonEnroll90(t *testing.T) {
 	assert.False(t, isEnrollXChallenge("http-01"))
 	assert.False(t, isEnrollXChallenge("dns-01"))
 }
-
-// ========================================
-// Order Status Edge Cases
-// ========================================
 
 func TestOrderHandler_OrderWithProcessingStatus90(t *testing.T) {
 	service, _, cleanup := setupTestService(t)

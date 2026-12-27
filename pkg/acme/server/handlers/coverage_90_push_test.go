@@ -37,7 +37,6 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
-	"github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 )
@@ -1049,6 +1048,3 @@ func TestParseTPMSignatureECDSATruncatedS(t *testing.T) {
 	assert.Error(t, err)
 	assert.Equal(t, ErrInvalidQuoteStructure, err)
 }
-
-// Helper to suppress unused variable warnings
-var _ = server.AllowedJOSEAlgorithms

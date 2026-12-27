@@ -39,10 +39,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ========================================
-// AccountHandler Coverage Tests
-// ========================================
-
 // MockAccountDAOFailingSave returns errors on Save operations
 type MockAccountDAOFailingSave struct {
 	qrdbsdk.GenericDAO[*entities.ACMEAccount]
@@ -70,23 +66,6 @@ func (m *MockAccountDAOFailingSave) Delete(ctx context.Context, entity *entities
 
 func (m *MockAccountDAOFailingSave) List(ctx context.Context, prefix string) ([]*entities.ACMEAccount, error) {
 	return []*entities.ACMEAccount{m.account}, nil
-}
-
-// MockStorageFactoryWithAccountDAO wraps factory to return mock account DAO
-type MockStorageFactoryWithAccountDAO struct {
-	storage.Factory
-	accountDAO    qrdbsdk.GenericDAO[*entities.ACMEAccount]
-	failAccountDA bool
-}
-
-func (m *MockStorageFactoryWithAccountDAO) AccountDAO() (qrdbsdk.GenericDAO[*entities.ACMEAccount], error) {
-	if m.failAccountDA {
-		return nil, caerrors.StorageFailureError("mock account DAO creation failure")
-	}
-	if m.accountDAO != nil {
-		return m.accountDAO, nil
-	}
-	return m.Factory.AccountDAO()
 }
 
 func TestAccountHandler_AccountDAOCreationFailure(t *testing.T) {
@@ -196,31 +175,6 @@ func TestAccountHandler_NonceGenerationFailure(t *testing.T) {
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
-// ========================================
-// ChallengeHandler Coverage Tests
-// ========================================
-
-// MockStorageFactoryWithFailingAuthzDAO fails authorization DAO creation
-type MockStorageFactoryWithFailingAuthzDAO struct {
-	storage.Factory
-	failAuthzDAO bool
-	failOrderDAO bool
-}
-
-func (m *MockStorageFactoryWithFailingAuthzDAO) AuthorizationDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEAuthorization], error) {
-	if m.failAuthzDAO {
-		return nil, caerrors.StorageFailureError("mock authz DAO creation failure")
-	}
-	return m.Factory.AuthorizationDAO(accountID)
-}
-
-func (m *MockStorageFactoryWithFailingAuthzDAO) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
-	if m.failOrderDAO {
-		return nil, caerrors.StorageFailureError("mock order DAO creation failure")
-	}
-	return m.Factory.OrderDAO(accountID)
-}
-
 func TestChallengeHandler_AuthzDAOCreationFailure(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -303,10 +257,6 @@ func TestChallengeHandler_AlreadyValidStatusResponse(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, common.StatusValid, challengeResp.Status)
 }
-
-// ========================================
-// AuthorizationHandler Coverage Tests
-// ========================================
 
 func TestAuthorizationHandler_PutMethodNotAllowed(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -548,10 +498,6 @@ func TestAuthorizationHandler_PostWithWildcardIdentifier(t *testing.T) {
 	assert.True(t, authzResp.Wildcard)
 }
 
-// ========================================
-// CertificateHandler Coverage Tests
-// ========================================
-
 // MockStorageFactoryWithFailingCertDAO fails certificate DAO creation
 type MockStorageFactoryWithFailingCertDAO struct {
 	storage.Factory
@@ -598,10 +544,6 @@ func TestCertificateHandler_EmptyIDError(t *testing.T) {
 
 	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
 }
-
-// ========================================
-// NewEventLogValidationHook Coverage Tests
-// ========================================
 
 func TestEventLogValidationHook_NonTCGEnrollmentSkips(t *testing.T) {
 	policy := &EventLogPolicy{
@@ -675,10 +617,6 @@ func TestEventLogValidationHook_MaxEventCountZeroAllowsAny(t *testing.T) {
 	assert.NoError(t, err) // Empty log has 0 events, which is <= 2
 }
 
-// ========================================
-// isEnrollXChallenge Tests
-// ========================================
-
 func TestIsEnrollXChallenge_AllTypes(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -701,10 +639,6 @@ func TestIsEnrollXChallenge_AllTypes(t *testing.T) {
 		})
 	}
 }
-
-// ========================================
-// OrderFinalizeHandler Additional Error Tests
-// ========================================
 
 func TestOrderFinalizeHandler_CASignCSRError(t *testing.T) {
 	service, mockCA, cleanup := setupTestServiceWithMockCA(t)
@@ -751,10 +685,6 @@ func TestOrderFinalizeHandler_CASignCSRError(t *testing.T) {
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
-// ========================================
-// writeChallengeResponse Nonce Tests
-// ========================================
-
 func TestWriteChallengeResponse_NonceGenerationError(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -776,10 +706,6 @@ func TestWriteChallengeResponse_NonceGenerationError(t *testing.T) {
 
 	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
-
-// ========================================
-// Helper Functions Coverage
-// ========================================
 
 func TestIntToStr_AllCases(t *testing.T) {
 	tests := []struct {
@@ -857,10 +783,6 @@ func TestBytesToBigInt_AllCases(t *testing.T) {
 		})
 	}
 }
-
-// ========================================
-// PCRMismatchError Message Coverage
-// ========================================
 
 func TestPCRMismatchError_ErrorWithCustomMessage(t *testing.T) {
 	err := &PCRMismatchError{

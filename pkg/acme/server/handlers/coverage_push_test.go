@@ -42,14 +42,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
-	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// =============================================================================
-// Service Getters/Setters Tests (0% coverage -> target 100%)
-// =============================================================================
 
 func TestCoveragePush_GetStorageFactory(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -262,10 +257,6 @@ func TestCoveragePush_GetNonceGenerator(t *testing.T) {
 	assert.NotEmpty(t, nonce)
 }
 
-// =============================================================================
-// encodeJSONWithLogger Tests (25% coverage -> target 100%)
-// =============================================================================
-
 func TestCoveragePush_EncodeJSONWithLogger_Success(t *testing.T) {
 	w := httptest.NewRecorder()
 	logger := slog.New(slog.NewTextHandler(bytes.NewBuffer(nil), nil))
@@ -312,10 +303,6 @@ func TestCoveragePush_EncodeJSONWithLogger_WriteError(t *testing.T) {
 	// Verify error was logged
 	assert.Contains(t, logBuf.String(), "failed to encode JSON response")
 }
-
-// =============================================================================
-// jwkKeysMatch Tests (72.7% coverage -> target 100%)
-// =============================================================================
 
 func TestCoveragePush_JwkKeysMatch_RSA(t *testing.T) {
 	a := map[string]interface{}{
@@ -462,10 +449,6 @@ func TestCoveragePush_JwkKeysMatch_TypeMismatch(t *testing.T) {
 	assert.False(t, jwkKeysMatch(a, b))
 }
 
-// =============================================================================
-// writeChallengeResponse Tests (75% coverage -> target 100%)
-// =============================================================================
-
 func TestCoveragePush_WriteChallengeResponse_Success(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -569,10 +552,6 @@ func TestCoveragePush_WriteChallengeResponse_WithError(t *testing.T) {
 	assert.NotNil(t, resp["error"])
 }
 
-// =============================================================================
-// resolveTenantComplianceConfig Tests (65.2% coverage -> target 100%)
-// =============================================================================
-
 func TestCoveragePush_ResolveTenantComplianceConfig_NoTenantID(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -631,10 +610,6 @@ func TestCoveragePush_ResolveTenantComplianceConfig_NonTenantAwareFactory(t *tes
 	assert.NotNil(t, result)
 	assert.True(t, result.Enabled)
 }
-
-// =============================================================================
-// NewAccountHandler Additional Tests (57.4% coverage -> target 90%+)
-// =============================================================================
 
 func TestCoveragePush_NewAccountHandler_InvalidJWS(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -810,10 +785,6 @@ func TestCoveragePush_NewAccountHandler_ExternalAccountRequired_NotProvided(t *t
 	assertErrorType(t, w, "externalAccountRequired", http.StatusUnauthorized)
 }
 
-// =============================================================================
-// NewOrderHandler Additional Tests (76.6% coverage -> target 90%+)
-// =============================================================================
-
 func TestCoveragePush_NewOrderHandler_InvalidJWS(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -931,10 +902,6 @@ func TestCoveragePush_NewOrderHandler_WildcardDomain(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, w.Code)
 }
 
-// =============================================================================
-// KeyChangeHandler Additional Tests (71.1% coverage -> target 90%+)
-// =============================================================================
-
 func TestCoveragePush_KeyChangeHandler_InvalidJWS(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -991,10 +958,6 @@ func TestCoveragePush_KeyChangeHandler_AccountNotFound(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
-// =============================================================================
-// OrderFinalizeHandler Additional Tests (68.6% coverage -> target 90%+)
-// =============================================================================
-
 func TestCoveragePush_OrderFinalizeHandler_InvalidJWS(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -1006,10 +969,6 @@ func TestCoveragePush_OrderFinalizeHandler_InvalidJWS(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
-
-// =============================================================================
-// ChallengeHandler Additional Tests
-// =============================================================================
 
 func TestCoveragePush_ChallengeHandler_InvalidMethod(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1051,10 +1010,6 @@ func TestCoveragePush_ChallengeHandler_InvalidChallengeID(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
-// =============================================================================
-// isEnrollXChallenge Tests
-// =============================================================================
-
 func TestCoveragePush_IsEnrollXChallenge(t *testing.T) {
 	testCases := []struct {
 		name          string
@@ -1076,10 +1031,6 @@ func TestCoveragePush_IsEnrollXChallenge(t *testing.T) {
 		})
 	}
 }
-
-// =============================================================================
-// ValidateContactURLs Tests
-// =============================================================================
 
 func TestCoveragePush_ValidateContactURLs(t *testing.T) {
 	testCases := []struct {
@@ -1108,10 +1059,6 @@ func TestCoveragePush_ValidateContactURLs(t *testing.T) {
 		})
 	}
 }
-
-// =============================================================================
-// generateIDWithReader and generateTokenWithReader Tests
-// =============================================================================
 
 // failingReaderCovPush always returns an error
 type failingReaderCovPush struct{}
@@ -1155,10 +1102,6 @@ func TestCoveragePush_GenerateTokenWithReader_ShortRead(t *testing.T) {
 	assert.ErrorIs(t, err, ErrFailedToGenerateToken)
 	assert.Empty(t, token)
 }
-
-// =============================================================================
-// compareKeyMaps Tests (for KeyChangeHandler)
-// =============================================================================
 
 func TestCoveragePush_CompareKeyMaps_RSA(t *testing.T) {
 	key1 := map[string]interface{}{
@@ -1230,10 +1173,6 @@ func TestCoveragePush_CompareKeyMaps_MissingKty(t *testing.T) {
 	assert.False(t, compareKeyMaps(key1, key2))
 }
 
-// =============================================================================
-// verifyMAC Tests
-// =============================================================================
-
 func TestCoveragePush_VerifyMAC_HS256(t *testing.T) {
 	// Create binding to verify MAC generation works
 	binding, err := CreateExternalAccountBinding("kid", "external", "HS256")
@@ -1256,10 +1195,6 @@ func TestCoveragePush_VerifyMAC_InvalidSignatureBase64(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to decode signature")
 }
-
-// =============================================================================
-// CreateExternalAccountBinding Tests
-// =============================================================================
 
 func TestCoveragePush_CreateExternalAccountBinding_DefaultAlgorithm(t *testing.T) {
 	binding, err := CreateExternalAccountBinding("kid", "external", "")
@@ -1297,10 +1232,6 @@ func mustDecodeBase64CovPush(t *testing.T, s string) []byte {
 	return b
 }
 
-// =============================================================================
-// isSymmetricAlgorithm Tests
-// =============================================================================
-
 func TestCoveragePush_IsSymmetricAlgorithm(t *testing.T) {
 	assert.True(t, isSymmetricAlgorithm("HS256"))
 	assert.True(t, isSymmetricAlgorithm("HS384"))
@@ -1309,10 +1240,6 @@ func TestCoveragePush_IsSymmetricAlgorithm(t *testing.T) {
 	assert.False(t, isSymmetricAlgorithm("ES256"))
 	assert.False(t, isSymmetricAlgorithm(""))
 }
-
-// =============================================================================
-// orderResponse Nonce Error Test
-// =============================================================================
 
 func TestCoveragePush_OrderResponse_NonceError(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1337,10 +1264,6 @@ func TestCoveragePush_OrderResponse_NonceError(t *testing.T) {
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
-// =============================================================================
-// respondWithAccount Nonce Error Test
-// =============================================================================
-
 func TestCoveragePush_RespondWithAccount_NonceError(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -1361,10 +1284,6 @@ func TestCoveragePush_RespondWithAccount_NonceError(t *testing.T) {
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }
-
-// =============================================================================
-// parseKID Error Paths
-// =============================================================================
 
 func TestCoveragePush_ParseKID_InvalidNonce(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1452,10 +1371,6 @@ func TestCoveragePush_ParseKID_InvalidSignature(t *testing.T) {
 	assert.Nil(t, parsedPayload)
 }
 
-// =============================================================================
-// External Account Binding Verifier Tests
-// =============================================================================
-
 func TestCoveragePush_ExternalAccountBindingVerifier_InvalidJWSFormat(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -1503,10 +1418,6 @@ func TestCoveragePush_ExternalAccountBindingVerifier_InvalidProtectedHeader(t *t
 	assert.Nil(t, binding)
 }
 
-// =============================================================================
-// encodeCertificatePEM and encodeCSRToPEM Tests
-// =============================================================================
-
 func TestCoveragePush_EncodeCertificatePEM(t *testing.T) {
 	derBytes := []byte("mock-certificate-der")
 	pem := encodeCertificatePEM(derBytes)
@@ -1514,10 +1425,6 @@ func TestCoveragePush_EncodeCertificatePEM(t *testing.T) {
 	assert.Contains(t, string(pem), "-----BEGIN CERTIFICATE-----")
 	assert.Contains(t, string(pem), "-----END CERTIFICATE-----")
 }
-
-// =============================================================================
-// Tenant Signing CA Resolution Tests
-// =============================================================================
 
 func TestCoveragePush_ResolveTenantSigningCA_NoTenantID(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1548,10 +1455,6 @@ func TestCoveragePush_ResolveTenantSigningCA_NonTenantAwareFactory(t *testing.T)
 	assert.ErrorIs(t, err, ErrTenantStorageUnsupported)
 	assert.Nil(t, result)
 }
-
-// =============================================================================
-// getTenantCASigner Tests
-// =============================================================================
 
 func TestCoveragePush_GetTenantCASigner_NilSigningCAInfo(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1649,10 +1552,6 @@ func (m *mockKMSServiceCovPush) DeleteCertificate(_ context.Context, _ string, _
 	return errors.New("not implemented")
 }
 
-// =============================================================================
-// matchesIdentifier Tests
-// =============================================================================
-
 func TestCoveragePush_MatchesIdentifier_DNS(t *testing.T) {
 	csr := createTestCSRCovPush(t, "example.com")
 
@@ -1715,10 +1614,6 @@ func createTestCSRCovPush(t *testing.T, cn string) *x509.CertificateRequest {
 	return csr
 }
 
-// =============================================================================
-// Account URL Generation Test
-// =============================================================================
-
 func TestCoveragePush_AccountURL(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -1730,10 +1625,6 @@ func TestCoveragePush_AccountURL(t *testing.T) {
 	url := service.accountURL(account)
 	assert.Equal(t, "https://acme.test.example.com/acme/account/12345", url)
 }
-
-// =============================================================================
-// generateNonce Test
-// =============================================================================
 
 func TestCoveragePush_GenerateNonce(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1756,10 +1647,6 @@ func TestCoveragePush_GenerateNonce_Error(t *testing.T) {
 	assert.Error(t, err)
 	assert.Empty(t, nonce)
 }
-
-// =============================================================================
-// NewRestService with NonceGenerator Test
-// =============================================================================
 
 func TestCoveragePush_NewRestService_CustomNonceGenerator(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1786,10 +1673,6 @@ func TestCoveragePush_NewRestService_CustomNonceGenerator(t *testing.T) {
 	assert.Equal(t, "custom-nonce", nonce)
 }
 
-// =============================================================================
-// challengeResponse Test (standalone function)
-// =============================================================================
-
 func TestCoveragePush_ChallengeResponse(t *testing.T) {
 	challenge := &entities.ACMEChallenge{
 		ID:     12345,
@@ -1811,10 +1694,6 @@ func TestCoveragePush_ChallengeResponse(t *testing.T) {
 	assert.Equal(t, "http-01", resp["type"])
 }
 
-// =============================================================================
-// parseJWS No Signatures Test
-// =============================================================================
-
 func TestCoveragePush_ParseJWS_NoSignatures(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -1829,10 +1708,6 @@ func TestCoveragePush_ParseJWS_NoSignatures(t *testing.T) {
 	assert.Nil(t, jwk)
 	assert.Nil(t, payload)
 }
-
-// =============================================================================
-// parseKID No Signatures Test
-// =============================================================================
 
 func TestCoveragePush_ParseKID_NoSignatures(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1849,6 +1724,3 @@ func TestCoveragePush_ParseKID_NoSignatures(t *testing.T) {
 	assert.Nil(t, account)
 	assert.Nil(t, payload)
 }
-
-// Suppress unused import warning
-var _ = storage.Factory(nil)

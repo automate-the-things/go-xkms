@@ -19,9 +19,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -44,8 +42,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// ====== NewAccountHandler EAB Error Path Tests ======
 
 // CoverageMockEABStorageFactory wraps the real factory and allows us to inject
 // custom EAB DAO behavior for coverage tests.
@@ -167,37 +163,6 @@ func (m *CoverageMockEABDAO) CountByIndex(_ context.Context, _ string, _ interfa
 
 func (m *CoverageMockEABDAO) Find(_ context.Context) *qrdbsdk.QueryBuilder[*entities.ExternalAccountBinding] {
 	panic("not implemented")
-}
-
-// Helper to create EAB JWS for testing
-func createCoverageEABJWS(t *testing.T, macKey []byte, kid string, url string, accountJWK *jose.JSONWebKey) map[string]interface{} {
-	// Create the protected header
-	protectedHeader := map[string]interface{}{
-		"alg": "HS256",
-		"kid": kid,
-		"url": url,
-	}
-	protectedJSON, err := json.Marshal(protectedHeader)
-	require.NoError(t, err)
-	protectedB64 := base64.RawURLEncoding.EncodeToString(protectedJSON)
-
-	// Create the payload (account JWK)
-	payloadJSON, err := json.Marshal(accountJWK)
-	require.NoError(t, err)
-	payloadB64 := base64.RawURLEncoding.EncodeToString(payloadJSON)
-
-	// Create the signature
-	signatureInput := protectedB64 + "." + payloadB64
-	mac := hmac.New(sha256.New, macKey)
-	mac.Write([]byte(signatureInput))
-	signature := mac.Sum(nil)
-	signatureB64 := base64.RawURLEncoding.EncodeToString(signature)
-
-	return map[string]interface{}{
-		"protected": protectedB64,
-		"payload":   payloadB64,
-		"signature": signatureB64,
-	}
 }
 
 func TestNewAccountHandler_EABRequired_NotProvided(t *testing.T) {
@@ -706,8 +671,6 @@ func TestNewAccountHandler_EABWithTenantID(t *testing.T) {
 
 	assert.Equal(t, common.StatusValid, accountResp.Status)
 }
-
-// ====== OrderFinalizeHandler Additional Error Path Tests ======
 
 func TestOrderFinalizeHandler_WildcardCAA(t *testing.T) {
 	service, mockCA, cleanup := setupTestServiceWithMockCA(t)
