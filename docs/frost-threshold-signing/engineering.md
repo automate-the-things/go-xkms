@@ -374,6 +374,7 @@ Errors:
 | Key not in the caller's tenant | `ErrKeyNotFound` | 404 | `NotFound` | `JSONRPCCodeNotFound` |
 | Bad threshold/total/participant, missing field | `*ErrValidation{ErrFrostInvalidRequest}` (`servicer_frost.go:53`) | 400 | `InvalidArgument` | Invalid params |
 | Key ID or tenant with `:`, `/`, `..` | `*ErrValidation{ErrInvalidKeyID}` | 400 | `InvalidArgument` | Invalid params |
+| Generate with a key ID the caller's tenant already uses | `*ErrOperationWrap{ErrKeyAlreadyExists}` (`servicer_frost.go:244`) | 500 | `Internal` | Internal error |
 | No FROST backend registered | `ErrFrostNotConfigured` (`servicer_frost.go:49`) | 500 | `Internal` | Internal error |
 | No xkms service | `ErrNotInitialized` | 503 | `Unavailable` | — (the MCP server requires one) |
 | Backend failure | `*ErrOperationWrap{ErrOperationFailed}` | 500 | `Internal` | Internal error |

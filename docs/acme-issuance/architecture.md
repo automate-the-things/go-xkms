@@ -53,8 +53,8 @@ server (`pkg/acme/server/handlers`) is what drives both phases rather than
 that one-shot verifier. It does so through the attesting-verifier interface
 (`common.AttestingVerifier`), which every attestation challenge type
 (`enroll-01`, `endorse-01`, `device-attest-01`) must implement and which sits
-beside the unchanged `ChallengeVerifierFunc` that serves `http-01`, `dns-01`
-and `tls-alpn-01`: the verifier returns the attested identity and the evidence
+beside the unchanged `ChallengeVerifierFunc` that serves `http-01` and
+`dns-01`: the verifier returns the attested identity and the evidence
 to bind, and `ChallengeHandler` is what compares the identity against the order
 and persists the evidence (see
 [engineering.md](engineering.md#device-attest-01-key-binding)
@@ -131,6 +131,8 @@ Rejected alternatives:
 | Circuit breakers, degradation cache | `pkg/acme/server/circuitbreaker` (breakers, `Manager`, the bounded per-target groups in `target.go`, the HTTP middleware, and the `WrapChallengeVerifier`/`WrapChallengeVerifierPerTarget`/`WrapLogSubmitter`/`WrapKMSService` decorators), `pkg/acme/server/resilience.go`'s `WrapChallengeVerifiers` (the shared challenge-verifier wrapping helper), `pkg/acme/server/degradation` (the cache `GET /acme/directory` and `GET /acme/ca-bundle` fall back to) — wired into both xkmsd and the standalone `TrustedCA`; see Trust boundaries |
 | Certificate Transparency | `pkg/acme/ct` |
 | Admin plane | `pkg/acme/admin` |
+| Device configurations an operator defines ahead of `enroll-01`, found by EK and MAC together | `pkg/acme/deviceconfig` |
+| Endorsement request a device shows as a QR code, and the record of its approval | `pkg/acme/endorsement` |
 | Multi-transport adapters | `pkg/acme/api/{rest,grpc,quic,mcp}` + `pkg/acme/api/adapter.go` |
 | Client library | `pkg/acme/client`, `sdk/go/acme` |
 | Client binary | `cmd/acme-client` (`trusted-acme-client`) |
@@ -311,6 +313,9 @@ through ACME against an existing node's directory.
 
 - **It does not run a public web PKI.** OCSP stapling, CRL distribution-point
   automation and cross-signing automation are on the roadmap, not in the tree.
+  The CA writes the CRL distribution points and OCSP URLs its configuration
+  names into the certificates (`pkg/ca/ca.go:584`), and `pkg/acme/client` has
+  a cross-signing request (`cross_sign.go`) that no command calls.
   CT is off unless a log is enabled under `acme.ct`; with one enabled,
   `pkg/acme/issuance` submits the
   precertificate to every enabled log behind `circuitbreaker.WrapLogSubmitter`,

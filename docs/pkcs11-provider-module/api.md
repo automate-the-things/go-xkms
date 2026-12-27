@@ -126,7 +126,7 @@ between it and Go errors in both directions.
 | operation the token will never support | `CKR_FUNCTION_NOT_SUPPORTED` (`0x54`) | do not retry; the answer is permanent |
 | backend refused | mapped by `backendCKRV(err, fallback)` | depends |
 | not logged in | `CKR_USER_NOT_LOGGED_IN` | `C_Login` first |
-| state conflict (CAS lost) | mapped as a general failure | retry the operation |
+| lost compare-and-swap on the failed-PIN counter | none: the module retries it itself, up to 1024 times (`storage.go:206`); after that the PIN check fails with `CKR_DEVICE_ERROR` | retry the login |
 
 The distinction `CKR_FUNCTION_NOT_SUPPORTED` carries is deliberate and
 documented at `crypto.go:3518`: a caller must be able to tell "this token will
