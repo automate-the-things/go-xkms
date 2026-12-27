@@ -6,9 +6,9 @@ Updated the xkms daemon (`xkmsd`) to properly support daemon operation with comp
 
 ## Changes Made
 
-### 1. Updated `cmd/server/main.go`
+### 1. `cmd/xkmsd/main.go`
 
-Added the following features:
+It has the following features:
 
 - **Configuration flag support**:
   - `--config` / `-c` - Path to configuration file (default: `/etc/xkms/xkmsd.yaml`)
@@ -17,14 +17,14 @@ Added the following features:
   - `--version` - Show version information
 
 - **Environment variable support**:
-  - `XKMS_CONFIG` - Override config file path
+  - `XKMS_CONFIG` - Configuration file path; when set, it wins over `--config`
 
 - **Signal handling**:
   - `SIGTERM` / `SIGINT` - Graceful shutdown
   - `SIGHUP` - Configuration reload
 
 - **PID file management**:
-  - Automatic creation and cleanup of PID files
+  - Creation and cleanup of the PID file when `--pid-file` is given
   - Directory creation if needed
 
 - **Configuration reload**:
@@ -32,39 +32,28 @@ Added the following features:
   - Validation before applying new config
   - Error handling for failed reloads
 
-### 2. Updated `internal/config/config.go`
+### 2. `pkg/config`
 
-Added and enhanced:
+- **Environment variable support** (`pkg/config/load.go`):
+  - Every key resolves from `XKMS_<SECTION>_<KEY>`, for example
+    `unix.socket_path` from `XKMS_UNIX_SOCKET_PATH`
+  - There are no other names for a key
 
-- **UnixConfig.Protocol field**:
-  - Allows choosing between "grpc" or "http" for Unix socket
-  - Default: "grpc"
-  - Validated in `Validate()` method
+- **Validation**: the `Validate()` method checks the loaded configuration
 
-- **Environment variable support**:
-  - `XKMS_SOCKET_PATH` - Override Unix socket path
-  - `XKMS_SOCKET_MODE` - Override Unix socket permissions
-  - `XKMS_UNIX_PROTOCOL` - Override Unix socket protocol
-  - All new `XKMS_*` prefixed variables
-  - Backward compatibility with `KEYSTORE_*` variables
-
-- **Enhanced validation**:
-  - Unix socket protocol validation
-  - Comprehensive error messages
-
-### 3. Updated `internal/server/server.go`
+### 3. `pkg/server/server.go`
 
 - **Added mutex field** (`mu sync.RWMutex`):
   - Thread-safe configuration reloading
   - Protects server state during updates
 
-### 4. Created `internal/server/reload.go`
+### 4. `pkg/server/reload.go`
 
-New file implementing configuration reload functionality:
+This file implements configuration reload:
 
 - **`Reload(cfg *config.Config)` method**:
   - Safely reloads server configuration
-  - Currently supports logging configuration changes
+  - Applies logging and authentication changes
   - Thread-safe with mutex locking
   - Validates configuration before applying
 
@@ -75,11 +64,12 @@ New file implementing configuration reload functionality:
 ### 5. Created Configuration Files
 
 #### `configs/xkmsd.yaml.example`
-Comprehensive example configuration with:
-- All available server options
+Commented reference of the options. `xkmsd` refuses to start with it as it is:
+the barrier is off and it has no `ca` section. It has:
+- Server options
 - Detailed comments for each setting
-- All protocol configurations
-- All backend configurations
+- Protocol configurations
+- Backend configurations
 - TLS/mTLS settings
 - Authentication options
 - Rate limiting configuration
@@ -87,11 +77,11 @@ Comprehensive example configuration with:
 - Environment variable documentation
 
 #### `configs/xkmsd.yaml`
-Minimal working configuration for development/testing:
-- Software backend only
-- Unix socket enabled
-- Temporary file paths for testing
-- Simplified settings for quick start
+Default configuration:
+- `software` and `pkcs8` backends
+- Unix socket enabled, every other protocol off
+- Data in `xkms-data/` under the working directory
+- Barrier, TLS, authentication and an embedded CA, which `xkmsd` requires
 
 #### `configs/xkmsd.service`
 Production-ready systemd service file with:
@@ -137,43 +127,35 @@ Installation script that:
   - Reloads configuration file
   - Validates new configuration
   - Applies changes without restart
-  - Currently supports: logging configuration
-  - Future: TLS certificate reload, rate limit updates
+  - Applies the logging and authentication configuration; everything else needs a restart
 
 ### Environment Variables
 
 All configuration can be overridden via environment variables:
 
 **Server:**
-- `XKMS_HOST`
-- `XKMS_REST_PORT`
-- `XKMS_GRPC_PORT`
-- `XKMS_QUIC_PORT`
-- `XKMS_MCP_PORT`
+- `XKMS_SERVER_HOST`
+- `XKMS_SERVER_REST_PORT`
+- `XKMS_SERVER_GRPC_PORT`
+- `XKMS_SERVER_MCP_PORT`
 
 **Unix Socket:**
-- `XKMS_SOCKET_PATH`
-- `XKMS_SOCKET_MODE`
-- `XKMS_UNIX_PROTOCOL`
+- `XKMS_UNIX_SOCKET_PATH`
 
 **Logging:**
-- `XKMS_LOG_LEVEL`
-- `XKMS_LOG_FORMAT`
+- `XKMS_LOGGING_LEVEL`
+- `XKMS_LOGGING_FORMAT`
 
 **Storage:**
-- `XKMS_DATA_DIR`
+- `XKMS_DATASTORE_PATH`
 
 **RNG:**
 - `XKMS_RNG_MODE`
-- `XKMS_RNG_FALLBACK`
+- `XKMS_RNG_FALLBACK_MODE`
 
-### Unix Socket Protocol Support
+### Unix Socket Protocol
 
-The Unix socket can now use either:
-- **gRPC** (default) - More efficient, native protobuf support
-- **HTTP** - REST-like access, easier debugging
-
-Configure via `unix.protocol` in config file or `XKMS_UNIX_PROTOCOL` environment variable.
+The Unix socket serves gRPC over TLS. No option selects another protocol.
 
 ### Production Deployment
 
@@ -201,38 +183,32 @@ The systemd service file includes:
 **Reliability:**
 - Automatic restart on failure
 - Graceful shutdown support
-- Health check integration
 
 ## Usage Examples
 
 ### Development
 
+The daemon starts sealed. [README.md](README.md#developmenttesting) shows how to
+unseal it.
+
 ```bash
 # Build the binary
-go build -o bin/xkmsd ./cmd/server
+make build-server
+
+# Initialize once, before the first start
+build/bin/xkmsd init --config configs/xkmsd-dev.yaml --so-pin "$SO_PIN" --hostname localhost
 
 # Run with development config
-./bin/xkmsd -c configs/xkmsd.yaml
+build/bin/xkmsd -c configs/xkmsd-dev.yaml
 
 # Run with custom config and PID file
-./bin/xkmsd --config /tmp/my-config.yaml --pid-file /tmp/xkmsd.pid
+build/bin/xkmsd --config /tmp/my-config.yaml --pid-file /tmp/xkmsd.pid
 ```
 
 ### Production Installation
 
-```bash
-# Install using the provided script
-sudo ./configs/install.sh
-
-# Or manually:
-sudo useradd --system --no-create-home xkms
-sudo mkdir -p /etc/xkms /var/lib/xkms /var/run/xkms
-sudo cp bin/xkmsd /usr/bin/
-sudo cp configs/xkmsd.yaml.example /etc/xkms/xkmsd.yaml
-sudo cp configs/xkmsd.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now xkmsd
-```
+Follow [Production Installation](README.md#production-installation). It also
+covers `xkmsd init` and the unseal after each start.
 
 ### Configuration Reload
 
@@ -244,25 +220,26 @@ sudo vi /etc/xkms/xkmsd.yaml
 sudo systemctl reload xkmsd
 
 # Or send SIGHUP directly
-sudo kill -HUP $(cat /var/run/xkmsd.pid)
+sudo kill -HUP $(pidof xkmsd)
 ```
 
 ## Testing
 
-Build and test the daemon:
+Build and test the daemon. `xkmsd init` must have run once with the same
+configuration, as above:
 
 ```bash
 # Build
-go build -o bin/xkmsd ./cmd/server
+make build-server
 
 # Test version
-./bin/xkmsd --version
+build/bin/xkmsd --version
 
 # Test with config
-./bin/xkmsd -c configs/xkmsd.yaml
+build/bin/xkmsd -c configs/xkmsd-dev.yaml
 
 # Test in background with PID file
-./bin/xkmsd -c configs/xkmsd.yaml --pid-file /tmp/xkmsd.pid &
+build/bin/xkmsd -c configs/xkmsd-dev.yaml --pid-file /tmp/xkmsd.pid &
 
 # Reload configuration
 kill -HUP $(cat /tmp/xkmsd.pid)
@@ -273,14 +250,12 @@ kill -TERM $(cat /tmp/xkmsd.pid)
 
 ## Backward Compatibility
 
-- Maintains support for legacy `KEYSTORE_*` environment variables
-- Existing configuration files continue to work
-- No breaking changes to existing functionality
-- New features are opt-in via configuration
+- `KEYSTORE_*` environment variables are not read
+- `barrier.passphrase` and `acme.reuse_tls` were removed; a file that still sets one does not load
 
 ## Future Enhancements
 
-Potential improvements for config reload:
+Potential improvements for config reload (none of these exists):
 
 1. **TLS Certificate Reload**
    - Hot reload of TLS certificates
@@ -300,15 +275,15 @@ Potential improvements for config reload:
 
 ## Files Modified
 
-- `cmd/server/main.go` - Main daemon entry point
-- `internal/config/config.go` - Configuration loading and validation
-- `internal/server/server.go` - Server struct (added mutex)
-- `internal/server/reload.go` - Configuration reload implementation (new)
+- `cmd/xkmsd/main.go` - Main daemon entry point
+- `pkg/config/config.go`, `pkg/config/load.go` - Configuration loading and validation
+- `pkg/server/server.go` - Server struct
+- `pkg/server/reload.go` - Configuration reload implementation
 
 ## Files Created
 
 - `configs/xkmsd.yaml.example` - Example configuration
-- `configs/xkmsd.yaml` - Development configuration
+- `configs/xkmsd.yaml` - Default configuration
 - `configs/xkmsd.service` - Systemd service file
 - `configs/README.md` - Configuration documentation
 - `configs/install.sh` - Installation script
