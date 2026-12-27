@@ -24,7 +24,8 @@
   no browser, so the registry always wires the local CTAP2 ceremony, never
   the browser-path factor that reports itself available.
 - `xkmsd init --admin-factor` accepts only the factors init can enroll, `mtls`
-  and `fido2`. Any other value is refused while the flag is parsed.
+  and `fido2`. Any other value, an empty entry included, is refused while the
+  flag is parsed. The default `mtls` applies only when the flag is not given.
 - A planned `fido2` factor needs `webauthn.rp_id`, the only setting the server
   reads its relying party ID from. When it is empty, init refuses before any
   state changes.

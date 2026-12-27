@@ -57,14 +57,18 @@ var (
 )
 
 // unsupportedInitFactorError reports an --admin-factor value init has no
-// enrollment for.
+// enrollment for. The name is empty when the value has an empty entry.
 type unsupportedInitFactorError struct {
 	name string
 }
 
 // Error implements error.
 func (e *unsupportedInitFactorError) Error() string {
-	return fmt.Sprintf("init cannot enroll %q; accepted values: %s", e.name, strings.Join(initAdminFactorNames(), ", "))
+	accepted := strings.Join(initAdminFactorNames(), ", ")
+	if e.name == "" {
+		return "a login factor name is empty; accepted values: " + accepted
+	}
+	return fmt.Sprintf("init cannot enroll %q; accepted values: %s", e.name, accepted)
 }
 
 // validBarrierStrategies is the set of --barrier-strategy values `xkmsd init`
@@ -98,12 +102,14 @@ func (s *adminFactorSlice) String() string {
 }
 
 // Set appends a value to the slice when init can enroll every factor it names.
-// Case and surrounding space are ignored, as in qrdbsdk.ParseAdminFactors.
+// Case and surrounding space are ignored, as in qrdbsdk.ParseAdminFactors. An
+// empty entry is refused, though that parser skips it: the default applies only
+// when the flag is not given.
 func (s *adminFactorSlice) Set(val string) error {
 	accepted := initAdminFactorNames()
 	for name := range strings.SplitSeq(val, ",") {
 		name = strings.ToLower(strings.TrimSpace(name))
-		if name != "" && !slices.Contains(accepted, name) {
+		if !slices.Contains(accepted, name) {
 			return &unsupportedInitFactorError{name: name}
 		}
 	}
