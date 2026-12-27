@@ -1372,6 +1372,9 @@ coverage-extras:
 ## package list, each package ran in exactly one shard, and their union is
 ## that list, so no package drops out of the total.
 coverage-total:
+	@positive() { case "$$2" in ''|0*|*[!0-9]*) echo "$(RED)✗ $$1='$$2' is not a positive number$(RESET)"; exit 1;; esac; }; \
+	positive COVERAGE_SHARDS '$(COVERAGE_SHARDS)'; \
+	if [ "$(COVERAGE_STUB_PROFILE)" = given ]; then positive BACKEND_STUB_SHARDS '$(BACKEND_STUB_SHARDS)'; fi
 	@set -e; d=$(COVERAGE_SHARD_DIR); \
 	for i in $$(seq 1 $(COVERAGE_SHARDS)); do \
 		for f in all-$$i.pkgs shard-$$i.pkgs shard-$$i.out; do \
