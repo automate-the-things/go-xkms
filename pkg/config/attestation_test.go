@@ -14,6 +14,7 @@
 package config
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -24,10 +25,12 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 )
 
 // writeRootPEM writes a self-signed root certificate to a PEM file and returns
@@ -87,6 +90,51 @@ func TestAttestationConfigVerifiers_LoadsPerFormatAnchors(t *testing.T) {
 		if v.TrustAnchorCount() != 1 {
 			t.Fatalf("format %q: expected 1 anchor, got %d", format, v.TrustAnchorCount())
 		}
+	}
+}
+
+// Two keys that name one format once trimmed and lowercased would replace each
+// other in map order: the configuration is refused, and a writable store keeps
+// none of its roots.
+func TestVerifiers_DuplicateFormat(t *testing.T) {
+	dir := t.TempDir()
+	first := writeRootPEM(t, dir, "first-root")
+	second := writeRootPEM(t, dir, "second-root")
+
+	for _, tc := range []struct{ name, key, repeated string }{
+		{name: "custom format", key: "x", repeated: " x "},
+		{name: "format the store anchors", key: "tpm2", repeated: " TPM2 "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := truststore.NewDAOStore(daotestutil.NewGuardedMemoryDAOFactory(t))
+			if err != nil {
+				t.Fatalf("NewDAOStore: %v", err)
+			}
+			t.Cleanup(func() { _ = store.Close() })
+			cfg := &AttestationConfig{
+				Formats: map[string]*truststore.Config{
+					tc.key:      {ExternalRootPaths: []string{first}},
+					tc.repeated: {ExternalRootPaths: []string{second}},
+				},
+			}
+
+			verifiers, err := cfg.Verifiers(store)
+			if !errors.Is(err, errAttestationFormatDuplicate) {
+				t.Errorf("Verifiers() = %v, %v; want errAttestationFormatDuplicate", verifiers, err)
+			} else if !strings.Contains(err.Error(), tc.key) {
+				t.Errorf("error %q does not name the format %q", err, tc.key)
+			}
+			if verifiers != nil {
+				t.Errorf("expected nil verifiers on error, got %v", verifiers)
+			}
+			_, metas, err := store.List(context.Background())
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			if len(metas) != 0 {
+				t.Errorf("the refused configuration wrote %d roots to the store", len(metas))
+			}
+		})
 	}
 }
 

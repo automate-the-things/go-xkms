@@ -43,6 +43,10 @@ eq "a package no feature reaches prints ALL" "ALL" "$(run "$CM" "$PD")"
 eq "a docs-only change prints nothing" "" "$(run "$PD" "$DOC")"
 eq "an empty diff prints nothing" "" "$(run "$DOC" "$DOC")"
 eq "a rename between features prints both sides" "$(two alpha beta)" "$(run "$DOC" "$RN")"
+# The suite is the first of a list too long for a pipe (#3289).
+long_output go '[[ " $* " == *" list "*" -test "* ]]' $'@TOP@/test/integration/@N@\tx/@N@\t\tT\t'
+eq "a suite found early in a long list of suites is found" "alpha" \
+	"$(PATH="$WORK/long-go:$PATH" run "$FA" "$PA")"
 
 # The integration-test-% recipe's full tag set, += lines included.
 G=$(commit_file pkg/g/g.go '// g')
@@ -50,6 +54,9 @@ eq "a package only tag-gated feature tests import prints that feature" "gamma" "
 # A binary the suite builds and runs counts with its package deps.
 T=$(commit_file pkg/t/t.go '// t')
 eq "a dep of a binary the suite's own files build prints that feature" "delta" "$(run "$G" "$T")"
+long_output go '[[ " $* " == *" list "* && " $* " != *" -test "* ]]' $'@TOP@/@N@\t' $'@TOP@/pkg/t\tE'
+eq "a load error early in a long binary graph prints ALL" "ALL" \
+	"$(PATH="$WORK/long-go:$PATH" run "$G" "$T")"
 CT=$(commit_file cmd/tool/main.go '// tool')
 eq "the binary the suite's own files build prints that feature" "delta" "$(run "$T" "$CT")"
 S=$(commit_file pkg/s/s.go '// s')
@@ -165,6 +172,9 @@ RP=$(commit_file pkg/r/r.go '// r')
 eq "a package only a nested suite the target skips imports prints ALL" "ALL" "$(run "$RS" "$RP")"
 SI=$(commit_file test/integration/sigma/inner/inner_test.go '// inner')
 eq "a nested suite its feature's target runs prints that feature" "sigma" "$(run "$RP" "$SI")"
+long_output make '[[ " $* " == *" -n "* ]]' 'echo @N@'
+eq "a nested suite an early line of a long recipe runs prints that feature" "sigma" \
+	"$(PATH="$WORK/long-make:$PATH" run "$RP" "$SI")"
 XS=$(commit_file test/integration/xi/sub/sub_test.go '//go:build integration
 
 package sub')

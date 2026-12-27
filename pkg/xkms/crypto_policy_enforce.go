@@ -114,14 +114,17 @@ func (c *cryptoPolicyCache) clear() {
 // reads, so a key is always judged by the policy of the tenant that owns
 // it, never by one normalized differently.
 func (s *XKMSService) enforcedCryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
-	if fault := s.cryptoPolicyFault.Load(); fault != nil {
-		return nil, nil, *fault
+	store, err := s.cryptoPolicyState()
+	if err != nil {
+		return nil, nil, err
 	}
-	if s.cryptoPolicies.load() == nil {
+	if store == nil {
 		return nil, nil, nil
 	}
 	name := cryptoPolicyTenant(ctx)
 	return s.cryptoPolicyCache.load(name, func() (*cryptoagility.Policy, *cryptoagility.Policy, error) {
+		// Read again on each attempt: a load that a failure or a new
+		// store overtook must not serve the replaced one.
 		store, err := s.cryptoPolicyStore()
 		if err != nil {
 			return nil, nil, err

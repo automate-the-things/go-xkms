@@ -9,6 +9,14 @@ workflow. The workflow's own header keeps only the current version and what a
 reader needs to act. The text of each entry is as it was in the header.
 
 ```text
+# v5.23.0 (owner order): CODEX_REVIEW=off MAKES NO CODEX JOB. With the
+# repository variable CODEX_REVIEW set to `off`, the runner job's
+# codex_runner output is `absent` on every route and the probe step reads no
+# API: the `codex` job is skipped, the gate holds the required name `Code
+# Review (codex)`, and Claude reviews the head (code-review-claude.yml), as it
+# does when no codex runner takes jobs. Unset, or any other value, changes
+# nothing.
+# Tests: code-review-v5230-tests.py.
 # v5.22.0 (owner ruling 2105): A SECOND ROUND IS SCOPED. Round one is the
 # full review and lists every finding; one fix answers the list. When the
 # reviewer's latest verdict on another head of the pull request lists a

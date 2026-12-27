@@ -43,23 +43,30 @@ Expected output shows:
 2. **ECDH operation**: Perform key agreement
 3. **Verification**: Confirm shared secrets match
 4. **Key derivation**: Derive encryption keys using HKDF
-5. **Key persistence**: Store and retrieve keys from backend
+5. **Key retrieval**: Store and retrieve keys from the backend (the example keeps them in memory)
 
 ## Code Structure
 
 ```go
-// Create backend
-backend, _ := software.NewBackend(config)
+ctx := context.Background()
+
+// Create backend; storage.New() keeps the keys in memory
+backend, _ := software.NewBackend(&software.Config{KeyStorage: storage.New()})
 
 // Generate X25519 key pair
-key, _ := backend.GenerateKey(&types.KeyAttributes{
+attrs := &types.KeyAttributes{
+    CN:               "alice",
+    KeyType:          types.KeyTypeEncryption,
+    StoreType:        types.StoreSoftware,
     X25519Attributes: &types.X25519Attributes{},
-})
+}
+key, _ := backend.GenerateKey(ctx, attrs)
 
-// Perform ECDH with peer's public key
-sharedSecret, _ := backend.DeriveSharedSecret(attrs, peerPublicKey)
+// Perform ECDH with peer's public key (a *x25519.PublicKeyStorage)
+sharedSecret, _ := backend.(*software.SoftwareBackend).DeriveSharedSecret(ctx, attrs, peerPublicKey)
 
 // Derive encryption key using HKDF
+ka := x25519.New()
 encKey, _ := ka.DeriveKey(sharedSecret, nil, []byte("encryption"), 32)
 ```
 
@@ -73,7 +80,7 @@ encKey, _ := ka.DeriveKey(sharedSecret, nil, []byte("encryption"), 32)
 ### File Transfer
 - Secure key exchange before transmission
 - Derive keys for both encryption and MAC
-- Prevent man-in-the-middle attacks
+- Authenticate the public keys to prevent man-in-the-middle attacks
 
 ### IoT Communication
 - Lightweight key agreement (X25519 is smaller than NIST curves)
@@ -101,19 +108,12 @@ encKey, _ := ka.DeriveKey(sharedSecret, nil, []byte("encryption"), 32)
 
 4. **Nonce Management**: For AES-GCM, never reuse nonce with same key:
    - Use random nonces (96 bits for GCM)
-   - Backend provides nonce tracking to prevent reuse
+   - The backend checks nonce reuse for the symmetric keys it holds; for a key you derive yourself, your code must do it
    - Rotate keys when approaching limits
 
 ## Performance
 
-X25519 ECDH is much faster than NIST curve ECDH:
-
-- **X25519**: ~1 microsecond (typical)
-- **P-256**: ~3 microseconds
-- **P-384**: ~8 microseconds
-- **P-521**: ~12 microseconds
-
-Total time to establish secure channel with X25519 and derive keys: < 10 microseconds
+`pkg/crypto/x25519` and `pkg/crypto/ecdh` have no benchmarks, so this page gives no figures. Measure on your own hardware before you choose a curve for speed.
 
 ## Compatibility
 

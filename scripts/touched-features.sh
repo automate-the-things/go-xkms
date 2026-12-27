@@ -423,8 +423,11 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	# suite's nested suites are not known to run. A change in, or a package
 	# reached only through, a nested suite the target does not run is ALL.
 	pat_nested=0
-	if [ -n "$pfeat" ] && env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -s --no-print-directory \
-		"integration-test-$pfeat" 2>/dev/null | grep -qF -- "test/integration/$pfeat/..."; then
+	# No writer is piped into a reader that stops at its first match, here or
+	# below: under pipefail the writer's SIGPIPE turns a match into a miss
+	# (#3289).
+	if [ -n "$pfeat" ] && dry=$(env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL make -n -s --no-print-directory \
+		"integration-test-$pfeat" 2>/dev/null) && grep -qF -- "test/integration/$pfeat/..." <<<"$dry"; then
 		pat_nested=1
 	fi
 	uncovered=$(find test/integration -mindepth 3 -name '*_test.go' ! -path '*/testdata/*' 2>/dev/null |
@@ -470,7 +473,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	# itself (union over its go test lines); P and U suites run under the
 	# integration-test-% tags.
 	suite_tags=
-	if printf '%s\n' "$plan" | grep -q $'\tE\t'; then
+	if grep -q $'\tE\t' <<<"$plan"; then
 		{
 			printf '__touched_suite_tags:\n\t@:\n'
 			while IFS=$'\t' read -r feat kind expr; do
@@ -501,7 +504,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 	groups=$(for fd in test/integration/*/; do
 		feat=$(basename "$fd")
 		is_feature "$feat" || continue
-		t=$(printf '%s\n' "$suite_tags" | awk -F'\t' -v f="$feat" '$1 == f { print $2; exit }')
+		t=$(awk -F'\t' -v f="$feat" '$1 == f { print $2; exit }' <<<"$suite_tags")
 		printf '%s\t%s\n' "${t:-$tags}" "$feat"
 	done | LC_ALL=C sort | awk -F'\t' '
 		$1 != p { if (NR > 1) print p "\t" l; p = $1; l = $2; next }
@@ -547,7 +550,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 		}' "$deps" | LC_ALL=C sort -u)
 	while IFS=$'\t' read -r t flist; do
 		for feat in $flist; do
-			if ! printf '%s\n' "$tested" | grep -qxF -- "$feat"; then
+			if ! grep -qxF -- "$feat" <<<"$tested"; then
 				echo "$0: no test of test/integration/$feat builds under -tags $t; every feature runs" >&2
 				# What go list said of that suite, for a run that should not
 				# have got here (#3289): its packages' dir, import path, T
@@ -646,7 +649,7 @@ if [ "${#pending[@]}" -gt 0 ] || [ "${#nested[@]}" -gt 0 ]; then
 			print_all
 			exit 0
 		fi
-		if printf '%s\n' "$bl" | grep -q $'\tE$'; then
+		if grep -q $'\tE$' <<<"$bl"; then
 			echo "$0: $bin does not load completely under -tags $btags; every feature runs" >&2
 			print_all
 			exit 0

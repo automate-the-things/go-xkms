@@ -29,33 +29,57 @@
 //
 // Example usage:
 //
-//	// Create a backend registry
-//	manager := grpc.NewBackendRegistry()
+//	// Open the key and certificate storage
+//	keyStorage, err := file.New("/var/lib/keys")
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	certStorage, err := file.New("/var/lib/certs")
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
 //
-//	// Register a PKCS#8 backend
-//	keyStorage := file.NewKeyStorage("/var/lib/keys")
-//	certStorage := file.NewCertStorage("/var/lib/certs")
-//	pkcs8Backend := pkcs8.NewBackend(keyStorage)
-//	keystore, _ := xkms.New(&xkms.BackendConfig{
-//	    Backend:     pkcs8Backend,
+//	// Create a PKCS#8 backend and the service that serves it
+//	provider, err := pkcs8.NewBackend(&pkcs8.Config{KeyStorage: keyStorage})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	backend, err := xkms.New(&xkms.BackendConfig{
+//	    Backend:     provider,
 //	    CertStorage: certStorage,
 //	})
-//	manager.Register("pkcs8", keystore)
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	service, err := xkms.NewService(&xkms.ServiceConfig{
+//	    Backends:       map[string]xkms.Backend{"pkcs8": backend},
+//	    DefaultBackend: "pkcs8",
+//	    KeyUseAudit:    auditLogger, // without it every key use is refused
+//	})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
 //
-//	// Create and start the gRPC server
-//	server, _ := grpc.NewServer(&grpc.ServerConfig{
-//	    Port:           9090,
-//	    Manager:        manager,
+//	// Create the gRPC server. The authenticator is mandatory.
+//	server, err := grpc.NewServer(&grpc.ServerConfig{
+//	    Port:           port,
+//	    TLSConfig:      tlsConfig, // verifies client certificates
+//	    Authenticator:  auth.NewMTLSAuthenticator(&auth.MTLSConfig{}),
+//	    XKMSService:    service,
 //	    EnableLogging:  true,
 //	    EnableRecovery: true,
 //	})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
 //
 //	// Start server (blocks until stopped)
 //	if err := server.Start(); err != nil {
 //	    log.Fatal(err)
 //	}
 //
-// The server listens on the configured port (default: 9090) and handles all
-// KeystoreService RPC methods defined in the proto file. All operations are
-// validated and proper error codes are returned for invalid requests.
+// The server listens on the configured port and handles all KeystoreService
+// RPC methods defined in the proto file; port 0 selects an ephemeral port,
+// which Server.Port reports. All operations are validated and proper error
+// codes are returned for invalid requests.
 package grpc

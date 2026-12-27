@@ -66,6 +66,7 @@ func TestSigner_SignsWithATPMBackendKey(t *testing.T) {
 		Certificate: certificate,
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
+		Log:         &tlogRecorder{},
 	})
 	require.NoError(t, err, "a TPM key signs images")
 	result, err := signer.SignImage(t.Context(), f.ref, nil)

@@ -1,0 +1,1 @@
+- **An attestation result is not signed over a check outcome the issuer does not know.** `results.Issuer` reads each check's outcome (`pass`, `forged`, `absent`, `skipped`) from one table; a check with any other outcome is refused with `ErrInvalidResult`, where it was signed as no claim before (#2820).

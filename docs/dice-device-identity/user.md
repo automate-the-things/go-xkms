@@ -1,6 +1,6 @@
 # DICE Device Identity — User
 
-> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Last verified: 2026-10-17
+> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Verifying a device's evidence
 
@@ -83,7 +83,7 @@ device-attest-01, and as `xkms.DICERootType` through `sdk/go`. A software root
 is refused unless you permit `NotSecure` (above), whichever certificate in the
 chain declared it. Only authenticated certificates are read: with
 `TrustedRoots` set, every certificate you pass must be on the verified path;
-without, only the leaf counts.
+without it, the root type is `RootTypeUnreported`.
 
 A device declares its root by putting one of these in its DiceTcbInfo
 `vendorInfo`, with `notSecure` to match:
@@ -177,7 +177,7 @@ re-checks a claims set against a reference without verifying the chain again.
 | `ErrNonceClaimLength` | The echoed nonce is shorter than 8 bytes, so it establishes no freshness. |
 | `ErrMalformedClaimsSet` / `ErrDuplicateClaim` | The claims set is not one this verifier can read in full — a duplicate claim key, an indefinite-length or tagged encoding, trailing bytes. |
 | `ErrUnsupportedKeyType` | A device certificate carries something other than ECDSA P-256. The hardware holds P-256 only. |
-| `ErrOperationalStateNotPermitted` | The device declared a state you did not permit. The message names which. A software root on any certificate of the verified path counts as `notSecure` (CA m452). |
+| `ErrOperationalStateNotPermitted` | The device declared a state you did not permit. The message names which. A software root on any certificate of the verified path counts as `notSecure`. |
 | `ErrUnknownTcbInfoField` / `ErrUnknownOperationalFlag` | The device sent something this verifier cannot read. Refused rather than ignored — an unread claim is not a claim you can rely on. |
 | `ErrUeidMismatch` | The device is not the one `ExpectedUeid` names. |
 | `ErrUeidNotFound` | `RequireUeid` or `ExpectedUeid` was set and the leaf states no identifier in either place. |
@@ -223,10 +223,13 @@ use `errors.Is`.
 // nothing is fetched from the device. verifier is the server's trust policy:
 // a deviceattest01.TrustAnchorVerifier whose TrustAnchors.Devices is your
 // device registry.
-verified, err := deviceattest01.VerifyAttestation(verifier, payload, keyAuthorization)
+verified, err := deviceattest01.VerifyAttestation(ctx, verifier, payload, keyAuthorization)
 
-// At finalization: one read of the registry, the device's possession
-// request, the key the CA is about to certify, and the registration again.
+// At finalization: the key the CA is about to certify, one read of the
+// registry, the device's possession request, and the registration again.
+if err := verified.BindCSRKey(csr); err != nil {
+    return err            // badCSR: the CSR is not for the alias certificate's key
+}
 record, err := verified.RegistrySnapshot(ctx, verifier)
 if err != nil {
     return err            // unauthorized: the device is no longer registered
@@ -236,10 +239,7 @@ if err != nil {
     return err            // badCSR: no application reference is registered
 }
 if err := verified.VerifyPossessionCSR(csr, order.Identifiers, reference); err != nil {
-    return err            // not the device's request for this order
-}
-if err := verified.BindCSRKey(csr); err != nil {
-    return err            // badCSR: the CSR is not for the alias certificate's key
+    return err            // badCSR: not the device's request for this order
 }
 if err := verified.ConfirmRegistration(ctx, verifier, record); err != nil {
     return err            // unauthorized: the device was withdrawn or re-keyed
@@ -248,7 +248,8 @@ if err := verified.ConfirmRegistration(ctx, verifier, record); err != nil {
 
 The `dice` CSR is the device's **possession request**: a fixed template the
 device signs with its alias key. It carries its alias certificate's claims set
-(ueid and measurements, nothing else) with the nonce set to
+(ueid and measurements, and in a version-2 set eat_profile and submods; nothing
+else) with the nonce set to
 `b = deviceattest01.DICENonce(keyAuthorization)`, and names the device by
 `hex(ueid)` as a `permanent-identifier`. A device whose key sits behind a Go
 `crypto.Signer` produces it in one call:
@@ -267,16 +268,19 @@ an `AttestedKey` whose `Format` is `deviceattest01.FormatDICE`.
 | Finalize refusal (`badCSR`) | What happened |
 |-----------------------------|---------------|
 | `ErrPossessionCSRMalformed` | The request is not exactly what the template writes: an ordinary CSR, a subject, an extra extension, attribute or claim, a non-critical extension, a claims set without its ueid or measurements, an identifier that is not the claims set's ueid, another curve. |
-| `ErrPossessionMeasurementsShape` | The measurements claim (273) is not the ruled shape: not one `[258, CoSWID]` entry, not one file `"app"` with a sha-256 32-byte hash, a required CoSWID field (tag-id, tag-version, software-name, tag-creator entity) missing or of the wrong CBOR type, another field, or not core deterministic CBOR. Their values are the producer's and are not compared. Also `ErrPossessionCSRMalformed`. |
+| `ErrPossessionMeasurementsShape` | The measurements claim (273) is not the required shape: not one `[258, CoSWID]` entry, not one file `"app"` with a sha-256 32-byte hash, a required CoSWID field (tag-id, tag-version, software-name, tag-creator entity) missing or of the wrong CBOR type, another field, or not core deterministic CBOR. Their values are the producer's and are not compared. Also `ErrPossessionCSRMalformed`. |
 | `ErrPossessionSignatureInvalid` | The signature does not verify under the request's key. |
 | `ErrPossessionKeyMismatch` | The request is for a key other than the one the device attested. |
 | `ErrPossessionNonceMismatch` | The request was signed for another order's challenge. |
 | `ErrPossessionIdentifierMismatch` | The order names something besides this one device: a DNS name, or a second device. |
+| `ErrPossessionClaimsMismatch` | The request's eat_profile or submods are not the alias certificate's, or only one of the two carries them. |
+| `ErrPossessionApplicationEvidenceMismatch` | The request's application evidence is not the device's registered `ApplicationReference`, or none is registered. |
 
 ### Provisioning the device registry
 
-A DICE alias certificate is signed by the key it carries, so the server accepts
-it only for a device you provisioned. Implement `deviceattest01.DeviceResolver`
+A DICE alias certificate is signed by the device's own DeviceID key, which is
+the key it carries or the key that certified it, so the server accepts it only
+for a device you provisioned. Implement `deviceattest01.DeviceResolver`
 over wherever you record provisioning, and pass it as `TrustAnchors.Devices`:
 
 ```go
