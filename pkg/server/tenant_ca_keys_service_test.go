@@ -25,7 +25,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -78,4 +80,22 @@ func TestTenantCAKeys_OneInstanceForACMEAndXKMSService(t *testing.T) {
 	pub, ok := cert.PublicKey.(*ecdsa.PublicKey)
 	require.True(t, ok)
 	assert.True(t, ecdsa.VerifyASN1(pub, digest[:], sig))
+}
+
+// Two backends of one type are told apart by the name they are configured
+// under: a key recorded in the one is not looked for in the other.
+func TestTenantCAKeys_DefaultBackendChanged(t *testing.T) {
+	_, first := newTenantCAKeyTestFactory(t)
+	_, second := newTenantCAKeyTestFactory(t)
+	srv := &Server{
+		config:   &config.Config{Default: "first"},
+		backends: map[string]xkms.Backend{"first": first, "second": second},
+	}
+	var keys kms.InspectionCAKeys = srv.TenantCAKeys()
+	destroy := func() error {
+		return keys.DeleteNonExportableCAKey(context.Background(), "acme", "inspection-1", "software:first", "ECDSA-P-256")
+	}
+	require.NoError(t, destroy(), "the backend at hand holds no such key")
+	srv.config.Default = "second"
+	require.ErrorIs(t, destroy(), kms.ErrKeyBackendChanged)
 }
