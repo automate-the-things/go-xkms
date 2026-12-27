@@ -20,7 +20,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -58,6 +57,8 @@ const (
 	EnvMCPAddr    = "KEYSTORE_MCP_ADDR"
 	EnvUnixSocket = "KEYSTORE_UNIX_SOCKET"
 	EnvTLSCA      = "KEYSTORE_TLS_CA"
+	EnvTLSCert    = "KEYSTORE_TLS_CERT"
+	EnvTLSKey     = "KEYSTORE_TLS_KEY"
 )
 
 // Default server addresses (used when not in container environment)
@@ -123,12 +124,17 @@ func (p *embeddedProtocol) Teardown(t *testing.T) {
 
 // remoteProtocol implements SDKProtocol for remote protocol modes (REST, gRPC, QUIC, MCP, Unix).
 type remoteProtocol struct {
-	name       ProtocolType
-	protocol   xkms.Protocol
-	address    string
-	client     xkms.Client
-	tlsEnabled bool
-	tlsCA      string
+	name     ProtocolType
+	protocol xkms.Protocol
+	address  string
+	client   xkms.Client
+	tls      clientTLSFiles
+}
+
+// clientTLSFiles names the CA bundle the client trusts and the certificate
+// and key it presents.
+type clientTLSFiles struct {
+	ca, cert, key string
 }
 
 func getEnvOrDefault(envVar, defaultValue string) string {
@@ -138,52 +144,31 @@ func getEnvOrDefault(envVar, defaultValue string) string {
 	return defaultValue
 }
 
-func newRESTProtocol() *remoteProtocol {
+// newRemoteProtocol reads the protocol's address and the TLS files from the
+// environment. Every listener of the server speaks TLS, the unix socket and
+// MCP included, and authenticates the caller by its client certificate, so
+// the files are the same for all of them.
+func newRemoteProtocol(name ProtocolType, protocol xkms.Protocol, addrEnv, defaultAddr string) *remoteProtocol {
 	return &remoteProtocol{
-		name:       ProtocolREST,
-		protocol:   xkms.ProtocolREST,
-		address:    getEnvOrDefault(EnvRESTAddr, DefaultRESTAddr),
-		tlsEnabled: true,
-		tlsCA:      os.Getenv(EnvTLSCA),
+		name:     name,
+		protocol: protocol,
+		address:  getEnvOrDefault(addrEnv, defaultAddr),
+		tls: clientTLSFiles{
+			ca:   os.Getenv(EnvTLSCA),
+			cert: os.Getenv(EnvTLSCert),
+			key:  os.Getenv(EnvTLSKey),
+		},
 	}
 }
 
-func newGRPCProtocol() *remoteProtocol {
-	return &remoteProtocol{
-		name:       ProtocolGRPC,
-		protocol:   xkms.ProtocolGRPC,
-		address:    getEnvOrDefault(EnvGRPCAddr, DefaultGRPCAddr),
-		tlsEnabled: true,
-		tlsCA:      os.Getenv(EnvTLSCA),
-	}
-}
-
-func newQUICProtocol() *remoteProtocol {
-	return &remoteProtocol{
-		name:       ProtocolQUIC,
-		protocol:   xkms.ProtocolQUIC,
-		address:    getEnvOrDefault(EnvQUICAddr, DefaultQUICAddr),
-		tlsEnabled: true, // QUIC always uses TLS
-		tlsCA:      os.Getenv(EnvTLSCA),
-	}
-}
-
-func newMCPProtocol() *remoteProtocol {
-	return &remoteProtocol{
-		name:       ProtocolMCP,
-		protocol:   xkms.ProtocolMCP,
-		address:    getEnvOrDefault(EnvMCPAddr, DefaultMCPAddr),
-		tlsEnabled: false,
-		tlsCA:      os.Getenv(EnvTLSCA),
-	}
-}
-
-func newUnixProtocol() *remoteProtocol {
-	return &remoteProtocol{
-		name:       ProtocolUnix,
-		protocol:   xkms.ProtocolUnix,
-		address:    getEnvOrDefault(EnvUnixSocket, DefaultUnixSocket),
-		tlsEnabled: false,
+// remoteProtocols lists every protocol TestSDKMultiProtocolRemote drives.
+func remoteProtocols() []*remoteProtocol {
+	return []*remoteProtocol{
+		newRemoteProtocol(ProtocolREST, xkms.ProtocolREST, EnvRESTAddr, DefaultRESTAddr),
+		newRemoteProtocol(ProtocolGRPC, xkms.ProtocolGRPC, EnvGRPCAddr, DefaultGRPCAddr),
+		newRemoteProtocol(ProtocolQUIC, xkms.ProtocolQUIC, EnvQUICAddr, DefaultQUICAddr),
+		newRemoteProtocol(ProtocolMCP, xkms.ProtocolMCP, EnvMCPAddr, DefaultMCPAddr),
+		newRemoteProtocol(ProtocolUnix, xkms.ProtocolUnix, EnvUnixSocket, DefaultUnixSocket),
 	}
 }
 
@@ -195,14 +180,14 @@ func (p *remoteProtocol) IsAvailable(t *testing.T) bool {
 
 	switch p.name {
 	case ProtocolREST:
-		return isRESTServerAvailable(p.address, p.tlsCA)
+		return isRESTServerAvailable(p.address, p.tls)
 	case ProtocolGRPC:
 		return isTCPServerAvailable(p.address)
 	case ProtocolQUIC:
 		// QUIC uses UDP, but we can check the server via REST health endpoint
 		// since they usually share the same server process
 		restAddr := getEnvOrDefault(EnvRESTAddr, DefaultRESTAddr)
-		return isRESTServerAvailable(restAddr, p.tlsCA)
+		return isRESTServerAvailable(restAddr, p.tls)
 	case ProtocolMCP:
 		return isTCPServerAvailable(p.address)
 	case ProtocolUnix:
@@ -212,15 +197,20 @@ func (p *remoteProtocol) IsAvailable(t *testing.T) bool {
 	}
 }
 
-func (p *remoteProtocol) Setup(t *testing.T, ctx context.Context) error {
-	cfg := &xkms.BackendConfig{
-		Protocol:   p.protocol,
-		Address:    p.address,
-		TLSEnabled: p.tlsEnabled,
-		TLSCAFile:  p.tlsCA,
+// backendConfig is the client configuration Setup dials with.
+func (p *remoteProtocol) backendConfig() *xkms.BackendConfig {
+	return &xkms.BackendConfig{
+		Protocol:    p.protocol,
+		Address:     p.address,
+		TLSEnabled:  true,
+		TLSCAFile:   p.tls.ca,
+		TLSCertFile: p.tls.cert,
+		TLSKeyFile:  p.tls.key,
 	}
+}
 
-	client, err := xkms.New(cfg)
+func (p *remoteProtocol) Setup(t *testing.T, ctx context.Context) error {
+	client, err := xkms.New(p.backendConfig())
 	if err != nil {
 		return err
 	}
@@ -248,20 +238,16 @@ func (p *remoteProtocol) Teardown(t *testing.T) {
 
 // Helper functions for server availability checks
 
-func isRESTServerAvailable(address string, caFile string) bool {
-	tlsConfig := &tls.Config{
-		MinVersion: tls.VersionTLS12,
-	}
-	if caFile != "" {
-		caCert, err := os.ReadFile(caFile)
-		if err != nil {
-			return false
-		}
-		caCertPool := x509.NewCertPool()
-		if !caCertPool.AppendCertsFromPEM(caCert) {
-			return false
-		}
-		tlsConfig.RootCAs = caCertPool
+// isRESTServerAvailable asks the server for /health with the trust and the
+// client certificate the suite's own client uses.
+func isRESTServerAvailable(address string, files clientTLSFiles) bool {
+	tlsConfig, err := sdktransport.BuildTLSConfig(sdktransport.TLSOptions{
+		CAFile:   files.ca,
+		CertFile: files.cert,
+		KeyFile:  files.key,
+	})
+	if err != nil {
+		return false
 	}
 	client := &http.Client{
 		Timeout: 3 * time.Second,
@@ -332,19 +318,10 @@ func TestSDKMultiProtocol(t *testing.T) {
 // This test expects real servers to be running (via docker-compose). If a server
 // is not available or setup fails, the test fails rather than skipping.
 func TestSDKMultiProtocolRemote(t *testing.T) {
-	protocols := []SDKProtocol{
-		newRESTProtocol(),
-		newGRPCProtocol(),
-		newQUICProtocol(),
-		newMCPProtocol(),
-		newUnixProtocol(),
-	}
-
-	for _, proto := range protocols {
-		proto := proto
+	for _, proto := range remoteProtocols() {
 		t.Run(proto.Name(), func(t *testing.T) {
 			if !proto.IsAvailable(t) {
-				t.Fatalf("%s server not available at %s", proto.Name(), proto.(*remoteProtocol).address)
+				t.Fatalf("%s server not available at %s", proto.Name(), proto.address)
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
