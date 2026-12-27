@@ -1,6 +1,6 @@
 # Sign Server — Architecture
 
-> **Status: NORMATIVE** · Feature: `sign-server` · Repo: `go-xkms` · Last verified: 2026-10-08
+> **Status: NORMATIVE** · Feature: `sign-server` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -37,10 +37,12 @@ mode against its unix socket.
 
 Three gates stand between a process and a signature:
 
-1. **Peer credentials.** The listener is `pkg/api/unix` with
-   `ExclusivePeers`: only the configured uids and gids are admitted, checked
-   with SO_PEERCRED at accept time. The daemon's own uid and root are not
-   admitted implicitly. A refused peer cannot complete a single RPC.
+1. **Peer credentials.** The listener is `pkg/api/unix` with an exclusive
+   peer-credential policy: only the configured uids and gids are admitted,
+   checked with SO_PEERCRED at accept time. The daemon's own uid and root are
+   not admitted implicitly. An embedder can set `PeerAdmission`, a go-qrdb
+   `Authorizer`, instead of the uid and gid lists; it then decides every
+   connection. A refused peer cannot complete a single RPC.
 2. **RPC allowlist.** A gRPC interceptor serves `Health` (the probe every
    transport sends on connect), `Sign`, `PKCS11StateGet`, `PKCS11StateList`,
    and `PKCS11StatePut`/`PutIfAbsent`/`CAS`/`CAD`/`Delete` only for keys under
@@ -62,9 +64,9 @@ slots' tokens.
 The server composes its own `*xkms.XKMSService` with `xkms.NewService`. It
 never initializes or reads the process-wide service, so it can run beside a
 go-qrdb node, a go-quicbaas composition or anything else the daemon embeds.
-This required the service's backend lookup to be instance-scoped: servicer
-methods used to resolve backends through the package singleton, so an
-instance built outside `Initialize` could not see its own backends.
+The service's backend lookup is instance-scoped, so an instance built outside
+`Initialize` sees its own backends. The key service writes every key-use
+decision to the audit sink the embedder passes in `KeyUseAudit`.
 
 ## Keys are created by the module itself
 
