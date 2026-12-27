@@ -63,6 +63,36 @@ func TestLocalGetCapabilitiesResult_HardwareAlgorithms_RoundTrip(t *testing.T) {
 	assert.NotContains(t, string(data), "hardwareAlgorithms", "an older phone sends no hardwareAlgorithms")
 }
 
+// TestLocalGetCapabilitiesResult_AlgorithmForms covers #2405: a phone names an
+// algorithm by its name or its COSE number, under "algorithms", or under
+// "supportedAlgorithms" as an older one does.
+func TestLocalGetCapabilitiesResult_AlgorithmForms(t *testing.T) {
+	names := []string{"ES256", AlgorithmMLDSA44, AlgorithmMLDSA65, AlgorithmMLDSA87}
+	for name, tt := range map[string]struct {
+		wire           string
+		want, hardware []string
+	}{
+		"names":            {`{"algorithms":["ES256","ML-DSA-44","ML-DSA-65","ML-DSA-87"],"hardwareAlgorithms":["ML-DSA-65"]}`, names, []string{AlgorithmMLDSA65}},
+		"COSE numbers":     {`{"algorithms":[-7,-48,-49,-50],"hardwareAlgorithms":[-49]}`, names, []string{AlgorithmMLDSA65}},
+		"both in one list": {`{"algorithms":["ES256",-48,"ML-DSA-65",-50],"hardwareAlgorithms":[-48,"ML-DSA-65"]}`, names, []string{AlgorithmMLDSA44, AlgorithmMLDSA65}},
+		"older member":     {`{"supportedAlgorithms":["ES256",-48,-49,-50]}`, names, nil},
+		"algorithms wins":  {`{"supportedAlgorithms":["ES256"],"algorithms":["ML-DSA-65"]}`, []string{AlgorithmMLDSA65}, nil},
+		"unknown number":   {`{"algorithms":[-99999]}`, []string{"-99999"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got LocalGetCapabilitiesResult
+			require.NoError(t, json.Unmarshal([]byte(tt.wire), &got))
+			assert.Equal(t, tt.want, got.SupportedAlgorithms)
+			assert.Equal(t, tt.hardware, got.HardwareAlgorithms)
+		})
+	}
+
+	for _, wire := range []string{`{"algorithms":[true]}`, `{"algorithms":[1.5]}`, `{"algorithms":"ES256"}`, `[]`} {
+		var got LocalGetCapabilitiesResult
+		require.Error(t, json.Unmarshal([]byte(wire), &got), wire)
+	}
+}
+
 // TestCOSEAlgorithmName_MLDSA covers #2405: COSE ids -48/-49/-50 name the
 // ML-DSA parameter sets; the existing ids keep their names.
 func TestCOSEAlgorithmName_MLDSA(t *testing.T) {
