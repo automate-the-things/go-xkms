@@ -290,6 +290,9 @@ func (s *Server) initEmbeddedQRDBNode() error {
 	// newQRDBNode is build-tag specific: the default (!raft) build hosts a
 	// standalone node; the -tags raft build hosts a clustered node when
 	// Cluster.Enabled, falling back to standalone otherwise.
+	if s.nodeOptionsObserver != nil {
+		s.nodeOptionsObserver(serverOpts, nodeOpts)
+	}
 	node, err := s.newQRDBNode(qcfg, serverOpts, nodeOpts)
 	if err != nil {
 		return &QRDBNodeError{Stage: "new qrdb node", Err: err}
