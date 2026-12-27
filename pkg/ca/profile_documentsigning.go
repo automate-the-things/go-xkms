@@ -98,11 +98,19 @@ func (p *documentSigningProfile) DefaultLifetime() time.Duration {
 func (p *documentSigningProfile) MaxLifetime() time.Duration { return documentSigningMaxLifetime }
 
 // validateRequest implements requestValidator: a certificate request that
-// asks for a CA, or for a usage or an extension the profile sets otherwise,
-// is refused before any key is generated for it.
+// asks for a CA, for a name other than its common name, or for a usage or an
+// extension the profile sets otherwise, is refused before any key is
+// generated for it.
 func (p *documentSigningProfile) validateRequest(request *CertificateRequest) error {
 	if request.IsCA || request.MaxPathLen > 0 || request.MaxPathLenZero {
 		return &errs.Detail{Err: ErrCARequestNotPermitted, Detail: p.name + ": the request asks for a CA certificate"}
+	}
+	if request.Subject != (Subject{CommonName: request.Subject.CommonName}) {
+		return &errs.Detail{Err: ErrSubjectNotCommonNameOnly, Detail: p.name + ": the subject must be a single common name"}
+	}
+	if sans := request.SANS; sans != nil &&
+		(len(sans.DNS)+len(sans.IPs)+len(sans.Email)+len(sans.URIs) > 0 || sans.HardwareModuleName != nil) {
+		return &errs.Detail{Err: ErrSubjectAltNameNotPermitted, Detail: p.name + ": the request asks for subject alternative names"}
 	}
 	if request.KeyUsage != 0 && request.KeyUsage != x509.KeyUsageDigitalSignature {
 		return &errs.Detail{Err: ErrKeyUsageNotPermitted, Detail: p.name + ": only digitalSignature may be requested"}

@@ -360,10 +360,11 @@ is required, and theirs fails where document signing is.
 The refusals are those of the table above, with documentSigning in place of
 codeSigning. The issuing call is held to them too: names, a CA certificate,
 or an extension supplied in place of one the profile sets
-(`ErrProfileExtensionOverride`) are refused.
+(`ErrProfileExtensionOverride`) are refused. When the CA generates the key, a
+refused request leaves none behind.
 
 `VerifyDocumentSigningChain(cert, intermediates, roots)`
-(`profile_documentsigning.go:201`) is the relying party's check. crypto/x509
+(`profile_documentsigning.go:209`) is the relying party's check. crypto/x509
 has no constant for this usage and never judges it, so `VerifyChain` and
 `VerifyWithOptions` cannot require it. The call returns the valid chains, or:
 
