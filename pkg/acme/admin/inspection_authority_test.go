@@ -10,6 +10,10 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
+//go:build codec_json
+
+// callerCtx and the tenant CA fixtures live in files gated on codec_json; this
+// file carries the same tag.
 package admin
 
 import (
