@@ -822,6 +822,49 @@ func TestMatrix_FIDO2ListNoHidrawIsNamedSkip(t *testing.T) {
 	}
 }
 
+// TestMatrix_FIDO2ListNoHidrawSkipsWithoutServer runs the no-server branch of
+// the matrix loop against a stub CLI (#3726): a host without
+// /sys/class/hidraw is a named skip with no result, any other fido2
+// list-devices failure stays a failed result.
+func TestMatrix_FIDO2ListNoHidrawSkipsWithoutServer(t *testing.T) {
+	def := matrixCommand(t, "fido2-list-devices")
+	if def.RequiresServer {
+		t.Fatal("fido2-list-devices requires a server: this test covers the no-server branch")
+	}
+	for _, tc := range []struct {
+		name     string
+		stderr   string
+		wantSkip bool
+	}{
+		{"no hidraw class", "Error: failed to list FIDO2 devices: failed to read hidraw devices: open /sys/class/hidraw: no such file or directory", true},
+		{"other failure", "Error: failed to open HID device", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := filepath.Join(t.TempDir(), "xkmsctl")
+			script := "#!/bin/sh\necho '" + tc.stderr + "' >&2\nexit 1\n"
+			if err := os.WriteFile(stub, []byte(script), 0o700); err != nil {
+				t.Fatalf("write stub CLI: %v", err)
+			}
+			r := NewTestRunner()
+			r.CLIBinPath = stub
+
+			result := r.runNoServerCommand(t, ProtocolEmbedded, def, map[string]string{})
+			if tc.wantSkip {
+				if result != nil {
+					t.Errorf("no hidraw class gave a result (passed=%v, %s), want a named skip", result.Passed, result.Message)
+				}
+				return
+			}
+			if result == nil {
+				t.Fatal("other failure was skipped, want a failed result")
+			}
+			if result.Passed {
+				t.Error("other failure passed, want Passed false")
+			}
+		})
+	}
+}
+
 // TestMatrix_ClusterNoShardIsNamedSkip checks a node that hosts no Raft
 // shard (the standalone compose fixture) skips every cluster and rebalance
 // command with a named reason, using the errors CI saw, and any other

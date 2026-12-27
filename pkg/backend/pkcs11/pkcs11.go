@@ -222,9 +222,11 @@ func (b *Backend) Capabilities() types.Capabilities {
 	// The flag feeds pkg/xkms/algorithms.go, which publishes ML-KEM-1024 as an
 	// algorithm this backend offers — but the backend implements no
 	// encapsulate or decapsulate operation at all, and types.KeyProvider
-	// defines none, so an ML-KEM key here can be generated, listed, resolved
-	// and deleted and never actually used. Advertising an algorithm the
-	// backend cannot perform is the defect; b.supportsMLKEM is retained
+	// defines none, so an ML-KEM key here could never be used.
+	// generateQuantumKey refuses to generate one for the same reason; a key
+	// already on the token can still be listed, resolved and deleted.
+	// Advertising an algorithm the backend cannot perform is the defect;
+	// b.supportsMLKEM is retained
 	// because it correctly records what the TOKEN supports, which is what a
 	// future implementation will gate on.
 	//
@@ -393,40 +395,79 @@ func (b *Backend) findObjectsByClassAndID(session pkcs11.SessionHandle, class ui
 	})
 }
 
-// deleteKeyInSession performs the find+destroy sequence for both the private
-// and public key objects matching id, then verifies the objects are gone. It
+// keyObjectSearch finds the objects of one CKA_CLASS that belong to a key.
+type keyObjectSearch struct {
+	// kind names the class in an error, as "private key".
+	kind     string
+	template []*pkcs11.Attribute
+}
+
+// keyObjectSearches returns the searches that together find the token objects
+// of the key attrs names, and no other key's: the secret key object of a
+// symmetric key, the private and public key objects of any other key. An AES
+// key and a key pair may share a CN, and a YubiKey PIV backend with a
+// configured slot resolves every CN to that slot's CKA_ID, so a secret key is
+// matched by its class and by the ID GenerateSecretKey and ImportKey write to
+// both CKA_ID and CKA_LABEL, never by resolveKeyID.
+func (b *Backend) keyObjectSearches(attrs *types.KeyAttributes) ([]keyObjectSearch, error) {
+	if isSecretKey(attrs) {
+		id := createKeyID(attrs)
+		return []keyObjectSearch{{kind: "secret key", template: []*pkcs11.Attribute{
+			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_SECRET_KEY),
+			pkcs11.NewAttribute(pkcs11.CKA_ID, []byte(id)),
+			pkcs11.NewAttribute(pkcs11.CKA_LABEL, id),
+		}}}, nil
+	}
+	id, err := b.resolveKeyID(attrs)
+	if err != nil {
+		return nil, err
+	}
+	return []keyObjectSearch{
+		{kind: "private key", template: []*pkcs11.Attribute{
+			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
+			pkcs11.NewAttribute(pkcs11.CKA_ID, id),
+		}},
+		{kind: "public key", template: []*pkcs11.Attribute{
+			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PUBLIC_KEY),
+			pkcs11.NewAttribute(pkcs11.CKA_ID, id),
+		}},
+	}, nil
+}
+
+// isSecretKey reports whether attrs names a secret key object rather than a
+// key pair.
+func isSecretKey(attrs *types.KeyAttributes) bool {
+	return attrs.IsSymmetric() ||
+		(attrs.KeyType == types.KeyTypeSecret && attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm && attrs.QuantumAttributes == nil)
+}
+
+// deleteKeyInSession performs the find+destroy sequence for every object the
+// searches match, then verifies the objects are gone. It
 // returns an error that wraps hardware.ErrDeleteNotSupportedOnToken when an
 // object survives DestroyObject, which happens on YubiKey PIV because
 // libykcs11 silently no-ops the call.
-func (b *Backend) deleteKeyInSession(session pkcs11.SessionHandle, id []byte, cn string) error {
-	privObjs, err := b.findObjectsByClassAndID(session, pkcs11.CKO_PRIVATE_KEY, id)
-	if err != nil {
-		return err
-	}
-	for _, obj := range privObjs {
-		if err := b.p11ctx.DestroyObject(session, obj); err != nil {
-			return &errs.Wrapped{Msg: "failed to destroy private key", Err: err}
+func (b *Backend) deleteKeyInSession(session pkcs11.SessionHandle, searches []keyObjectSearch, cn string) error {
+	found := false
+	for _, search := range searches {
+		objs, err := b.findAllObjects(session, search.template)
+		if err != nil {
+			return err
+		}
+		for _, obj := range objs {
+			if err := b.p11ctx.DestroyObject(session, obj); err != nil {
+				return &errs.Wrapped{Msg: "failed to destroy " + search.kind, Err: err}
+			}
+			found = true
 		}
 	}
-
-	pubObjs, err := b.findObjectsByClassAndID(session, pkcs11.CKO_PUBLIC_KEY, id)
-	if err != nil {
-		return err
-	}
-	for _, obj := range pubObjs {
-		if err := b.p11ctx.DestroyObject(session, obj); err != nil {
-			return &errs.Wrapped{Msg: "failed to destroy public key", Err: err}
-		}
-	}
-
-	if len(privObjs) == 0 && len(pubObjs) == 0 {
+	if !found {
 		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: cn}
 	}
 
-	return b.verifyKeyRemoved(session, id, cn)
+	return b.verifyKeyRemoved(session, searches, cn)
 }
 
-// verifyKeyRemoved reports an error when either half of the key pair is still
+// verifyKeyRemoved reports an error when an object the searches match is still
 // present in the session's view of the token. YubiKey PIV libykcs11 accepts
 // C_DestroyObject under CKU_SO but leaves the PIV slot contents in place, so a
 // successful C_DestroyObject is not evidence that the key is gone.
@@ -434,18 +475,18 @@ func (b *Backend) deleteKeyInSession(session pkcs11.SessionHandle, id []byte, cn
 // The session matters: a token that hides private objects from the logged-in
 // user type reports the key as absent no matter what, which is why DeleteKey
 // repeats this check under CKU_USER after deleting under CKU_SO.
-func (b *Backend) verifyKeyRemoved(session pkcs11.SessionHandle, id []byte, cn string) error {
-	if remaining, verr := b.findObjectsByClassAndID(session, pkcs11.CKO_PRIVATE_KEY, id); verr == nil && len(remaining) > 0 {
-		return &errs.Detail{Err: hardware.ErrDeleteNotSupportedOnToken, Detail: fmt.Sprintf("private key %q still present after DestroyObject -- token does not support deletion (YubiKey PIV slots must be overwritten or reset via 'ykman piv reset')", cn)}
-	}
-	if remaining, verr := b.findObjectsByClassAndID(session, pkcs11.CKO_PUBLIC_KEY, id); verr == nil && len(remaining) > 0 {
-		return &errs.Detail{Err: hardware.ErrDeleteNotSupportedOnToken, Detail: fmt.Sprintf("public key %q still present after DestroyObject -- token does not support deletion (YubiKey PIV slots must be overwritten or reset via 'ykman piv reset')", cn)}
+func (b *Backend) verifyKeyRemoved(session pkcs11.SessionHandle, searches []keyObjectSearch, cn string) error {
+	for _, search := range searches {
+		if remaining, err := b.findAllObjects(session, search.template); err == nil && len(remaining) > 0 {
+			return &errs.Detail{Err: hardware.ErrDeleteNotSupportedOnToken, Detail: fmt.Sprintf("%s %q still present after DestroyObject -- token does not support deletion (YubiKey PIV slots must be overwritten or reset via 'ykman piv reset')", search.kind, cn)}
+		}
 	}
 
 	return nil
 }
 
-// DeleteKey removes a private/public key pair from the PKCS#11 token.
+// DeleteKey removes a private/public key pair or a secret key from the PKCS#11
+// token. A key of the other kind that shares the CN is left alone.
 //
 // For YubiKey PIV, C_DestroyObject is rejected under CKU_USER with
 // CKR_USER_TYPE_INVALID, so the delete is executed under CKU_SO
@@ -461,16 +502,18 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return ErrNotInitialized
 	}
 
-	id, err := b.resolveKeyID(attrs)
+	searches, err := b.keyObjectSearches(attrs)
 	if err != nil {
 		return err
 	}
 
 	fn := func(session pkcs11.SessionHandle) error {
-		return b.deleteKeyInSession(session, id, attrs.CN)
+		return b.deleteKeyInSession(session, searches, attrs.CN)
 	}
 
-	if b.config.IsYubiKeyPIV() && b.config.SOPIN != nil {
+	// Only a PIV slot's key pair needs the management key. A CKU_SO session
+	// may not see a secret key at all, so that is deleted as CKU_USER.
+	if b.config.IsYubiKeyPIV() && b.config.SOPIN != nil && !isSecretKey(attrs) {
 		soPIN, err := b.soPIN()
 		if err != nil {
 			return err
@@ -488,7 +531,7 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) err
 		// login, where private objects are visible, so a token that quietly
 		// keeps the key can never be reported as a successful deletion.
 		return b.pool.WithSession(func(session pkcs11.SessionHandle) error {
-			return b.verifyKeyRemoved(session, id, attrs.CN)
+			return b.verifyKeyRemoved(session, searches, attrs.CN)
 		})
 	}
 	return b.pool.WithSession(fn)
@@ -500,9 +543,11 @@ func (b *Backend) Delete(attrs *types.KeyAttributes) error {
 	return b.DeleteKey(context.Background(), attrs)
 }
 
-// ListKeys returns attributes for all keys managed by this backend.
-// It enumerates all private key objects on the PKCS#11 token and returns
-// their key attributes including algorithm type and PIV slot mapping.
+// ListKeys returns the attributes of every private key and every secret key
+// object on the token: algorithm, PIV slot mapping and the token's own
+// exportability record. A key deleted while the listing runs is left out; any
+// other key whose attributes cannot be read fails the listing, so a list
+// without an error is the whole list.
 func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -513,65 +558,121 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 
 	var results []*types.KeyAttributes
 	err := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
-		handles, err := b.findAllObjects(session, []*pkcs11.Attribute{
-			pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
-			pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
-		})
-		if err != nil {
-			return &errs.Wrapped{Msg: "list keys", Err: err}
-		}
-
-		for _, h := range handles {
-			readAttrs, err := b.p11ctx.GetAttributeValue(session, h, []*pkcs11.Attribute{
-				pkcs11.NewAttribute(pkcs11.CKA_ID, nil),
-				pkcs11.NewAttribute(pkcs11.CKA_LABEL, nil),
-				pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, nil),
+		for _, class := range []uint{pkcs11.CKO_PRIVATE_KEY, pkcs11.CKO_SECRET_KEY} {
+			handles, err := b.findAllObjects(session, []*pkcs11.Attribute{
+				pkcs11.NewAttribute(pkcs11.CKA_CLASS, class),
+				pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
 			})
-			if err != nil || len(readAttrs) < 3 {
-				continue
-			}
-
-			ka := &types.KeyAttributes{
-				StoreType: types.StorePKCS11,
-			}
-
-			// Map CKA_ID to PIV slot if applicable
-			if len(readAttrs[0].Value) == 1 {
-				if slot, ok := pivpkcs11.CKAIDToPIVSlot(readAttrs[0].Value[0]); ok {
-					ka.PIVSlot = string(slot)
-				}
-			}
-
-			decodeListedLabel(ka, ckULong(readAttrs[2].Value), string(readAttrs[1].Value))
-
-			// CKA_EXTRACTABLE and CKA_SENSITIVE are the token's own record of
-			// whether this key may ever be wrapped out and whether its value
-			// may ever be disclosed in plaintext (PKCS#11 3.2 Table 30) --
-			// the hardware source of truth, not a value this backend keeps a
-			// parallel copy of. readBoolAttribute reads each one on its own,
-			// so a token that does not implement one of them still reports
-			// the other correctly rather than dropping the whole key from
-			// the list. An attribute the token declines to disclose is
-			// reported as false, understating rather than overstating what
-			// the token guarantees (see readBoolAttribute).
-			extractable, err := b.readBoolAttribute(session, h, pkcs11.CKA_EXTRACTABLE)
 			if err != nil {
-				return &errs.Wrapped{Msg: "list keys: read CKA_EXTRACTABLE", Err: err}
+				return &errs.Wrapped{Msg: "list keys", Err: err}
 			}
-			ka.Exportable = extractable
-
-			sensitive, err := b.readBoolAttribute(session, h, pkcs11.CKA_SENSITIVE)
+			listed, err := b.readListedKeys(session, handles, class)
 			if err != nil {
-				return &errs.Wrapped{Msg: "list keys: read CKA_SENSITIVE", Err: err}
+				return &errs.Wrapped{Msg: "list keys", Err: err}
 			}
-			ka.Sensitive = sensitive
-
-			results = append(results, ka)
+			results = append(results, listed...)
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}
 
-	return results, err
+// readListedKeys reads the attributes of the key objects a search for the
+// given CKA_CLASS returned. An object another process deleted since the search
+// is no longer on the token, so it is left out; any other error is returned.
+func (b *Backend) readListedKeys(session pkcs11.SessionHandle, handles []pkcs11.ObjectHandle, class uint) ([]*types.KeyAttributes, error) {
+	listed := make([]*types.KeyAttributes, 0, len(handles))
+	for _, h := range handles {
+		ka, err := b.readListedKey(session, h, class)
+		if isCKR(err, pkcs11.CKR_OBJECT_HANDLE_INVALID) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		listed = append(listed, ka)
+	}
+	return listed, nil
+}
+
+// readListedKey reads the attributes ListKeys reports for the key object h of
+// the given CKA_CLASS.
+func (b *Backend) readListedKey(session pkcs11.SessionHandle, h pkcs11.ObjectHandle, class uint) (*types.KeyAttributes, error) {
+	readAttrs, err := b.p11ctx.GetAttributeValue(session, h, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_ID, nil),
+		pkcs11.NewAttribute(pkcs11.CKA_LABEL, nil),
+		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, nil),
+	})
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "read key attributes", Err: err}
+	}
+
+	ka := &types.KeyAttributes{
+		StoreType: types.StorePKCS11,
+	}
+	keyType, label := ckULong(readAttrs[2].Value), string(readAttrs[1].Value)
+
+	if class == pkcs11.CKO_SECRET_KEY {
+		if err := b.decodeListedSecretKey(session, h, ka, keyType, label); err != nil {
+			return nil, err
+		}
+	} else {
+		// Map CKA_ID to PIV slot if applicable
+		if len(readAttrs[0].Value) == 1 {
+			if slot, ok := pivpkcs11.CKAIDToPIVSlot(readAttrs[0].Value[0]); ok {
+				ka.PIVSlot = string(slot)
+			}
+		}
+		decodeListedLabel(ka, keyType, label)
+	}
+
+	// CKA_EXTRACTABLE and CKA_SENSITIVE are the token's own record of
+	// whether this key may ever be wrapped out and whether its value
+	// may ever be disclosed in plaintext (PKCS#11 3.2 Table 30) --
+	// the hardware source of truth, not a value this backend keeps a
+	// parallel copy of. readBoolAttribute reads each one on its own,
+	// so a token that does not implement one of them still reports
+	// the other correctly. An attribute the token declines to disclose is
+	// reported as false, understating rather than overstating what
+	// the token guarantees (see readBoolAttribute).
+	ka.Exportable, err = b.readBoolAttribute(session, h, pkcs11.CKA_EXTRACTABLE)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "read CKA_EXTRACTABLE", Err: err}
+	}
+	ka.Sensitive, err = b.readBoolAttribute(session, h, pkcs11.CKA_SENSITIVE)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "read CKA_SENSITIVE", Err: err}
+	}
+	return ka, nil
+}
+
+// decodeListedSecretKey populates ka from a secret key object. CKA_KEY_TYPE
+// names AES without its size, so an AES key's algorithm is told by
+// CKA_VALUE_LEN; a secret key of another type carries no algorithm.
+func (b *Backend) decodeListedSecretKey(session pkcs11.SessionHandle, h pkcs11.ObjectHandle, ka *types.KeyAttributes, keyType uint, label string) error {
+	ka.KeyType = types.KeyTypeSecret
+	decodeListedLabel(ka, keyType, label)
+	ka.CN = keyIDToCN(ka.CN, x509.UnknownPublicKeyAlgorithm)
+	if keyType != pkcs11.CKK_AES {
+		return nil
+	}
+
+	length, err := b.p11ctx.GetAttributeValue(session, h, []*pkcs11.Attribute{
+		pkcs11.NewAttribute(pkcs11.CKA_VALUE_LEN, nil),
+	})
+	if err != nil {
+		return &errs.Wrapped{Msg: "read CKA_VALUE_LEN", Err: err}
+	}
+	bits := int(ckULong(length[0].Value)) * 8
+	for algorithm := range aesGCMAlgorithms {
+		if algorithm.KeySize() == bits {
+			ka.SymmetricAlgorithm = algorithm
+		}
+	}
+	return nil
 }
 
 // ckULong decodes a CK_ULONG attribute value. PKCS#11 returns these as the
@@ -989,8 +1090,8 @@ func (b *Backend) initializeToken(soPIN, userPIN string) (err error) {
 }
 
 // GenerateKey dispatches key generation to the appropriate algorithm-specific method.
-// Supports RSA, ECDSA, Ed25519, and post-quantum algorithms (ML-DSA, ML-KEM)
-// when QuantumAttributes are specified.
+// Supports RSA, ECDSA, Ed25519, and ML-DSA when QuantumAttributes are specified
+// and the token offers it. ML-KEM is refused with backend.ErrNotSupported.
 func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	// Check for quantum key generation first
 	if attrs.QuantumAttributes != nil {
@@ -1093,12 +1194,14 @@ func (f *quantumFamily) parameterSet(id []byte) string {
 }
 
 // generateQuantumKey generates a post-quantum key pair on the HSM using PKCS#11 v3.2 mechanisms.
-// It supports ML-DSA (signing) and ML-KEM (key encapsulation) algorithms. The private key
-// never leaves the HSM hardware; a wrapper type carrying the object handles is returned.
+// It supports ML-DSA (signing). The private key never leaves the HSM hardware; the
+// returned wrapper carries the object handles, implements crypto.Signer and signs on
+// the token.
 //
-// For ML-DSA the returned value implements crypto.Signer and signs on the token.
-// For ML-KEM it carries the key-encapsulation handles; signing with it is refused,
-// because C_SignInit is not defined over CKM_ML_KEM.
+// A parameter set Capabilities does not declare is refused before any call to the
+// token, with an error that is both ErrUnsupportedKeyAlgorithm and
+// backend.ErrNotSupported. That is every ML-KEM set, even on a token that lists the
+// mechanism, and ML-DSA on a token that does not.
 func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1115,10 +1218,14 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 
 	family, ok := quantumFamilyForAlgorithm(algorithm)
 	if !ok {
-		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("unsupported quantum algorithm: %s", algorithm), Cause: backend.ErrNotSupported}
 	}
 	if !family.supported(b) {
-		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", family.name)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("token does not support %s", family.name), Cause: backend.ErrNotSupported}
+	}
+	// Capabilities declares no key-encapsulation set, whatever the token lists.
+	if !family.signs {
+		return nil, &errs.Joined{Lead: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("%s keys are not declared by this backend", family.name), Cause: backend.ErrNotSupported}
 	}
 
 	id := []byte(createQuantumKeyID(attrs))

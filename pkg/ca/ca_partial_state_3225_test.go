@@ -248,10 +248,10 @@ func TestCA_Init_PartialState_RefusesAndKeepsRoot(t *testing.T) {
 	}
 }
 
-// TestCA_Load_RootKeyWithoutCertificates pins the meaning of
-// ErrCertificateNotFound: the root certificate is absent and no other
-// configured certificate is stored. A lone root key does not change that,
-// but Init still refuses over it.
+// TestCA_Load_RootKeyWithoutCertificates: a root key stored with no
+// certificate (an Init that failed after it wrote the key) is a partly
+// stored CA, not an empty store: Load returns ErrCAIncomplete, never
+// ErrCertificateNotFound, and Init refuses over it (go-xkms#3264).
 func TestCA_Load_RootKeyWithoutCertificates(t *testing.T) {
 	f := newPartialFixture(t, true)
 	for _, identity := range f.cfg.Identity {
@@ -259,12 +259,59 @@ func TestCA_Load_RootKeyWithoutCertificates(t *testing.T) {
 	}
 	err := f.instance().Load(context.Background())
 	require.Error(t, err)
-	assert.ErrorIs(t, err, ErrCertificateNotFound)
-	assert.NotErrorIs(t, err, ErrCAIncomplete)
+	assert.ErrorIs(t, err, ErrCAIncomplete)
+	assert.NotErrorIs(t, err, ErrCertificateNotFound, partialStateNotes)
+	assert.Contains(t, err.Error(), "root key")
 
 	err = f.instance().Init(context.Background())
 	assert.ErrorIs(t, err, ErrCAStateExists)
 	assert.Contains(t, err.Error(), "root key")
+}
+
+// TestCA_Load_PinnedRootKeyWithoutCertificates: under ca.expected-root-spki
+// a root key with no certificate is the pinned root Init re-signs
+// (go-xkms#3061), so Load still reports the empty-store sentinel and Init
+// re-signs the same key.
+func TestCA_Load_PinnedRootKeyWithoutCertificates(t *testing.T) {
+	f := newPartialFixture(t, true)
+	before := f.state(t)
+	pub, err := x509.ParsePKIXPublicKey(before.rootPub)
+	require.NoError(t, err)
+	pin, err := RootSPKIPin(pub)
+	require.NoError(t, err)
+	for _, identity := range f.cfg.Identity {
+		f.deleteCert(t, identity.Subject.CommonName)
+	}
+	f.cfg.ExpectedRootSPKI = pin
+
+	err = f.instance().Load(context.Background())
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrCertificateNotFound)
+	assert.NotErrorIs(t, err, ErrCAIncomplete)
+
+	require.NoError(t, f.instance().Init(context.Background()))
+	assert.Equal(t, before.rootPub, f.state(t).rootPub, "Init must re-sign the pinned root key")
+}
+
+// TestCA_Load_RootKeyLookupFailureIsNotEmpty: with no certificate stored, a
+// root key lookup the backend cannot answer fails Load as
+// ErrKeyRetrievalFailed carrying the backend's error, never as the
+// empty-store sentinel a caller answers with Init.
+func TestCA_Load_RootKeyLookupFailureIsNotEmpty(t *testing.T) {
+	f := newPartialFixture(t, false)
+	access := &keyAccessError{cn: partialRootCN}
+	loaded := f.instance()
+	failing := &cnFailingBackend{Backend: f.backend, cn: f.keyAttrs(t, partialRootCN).CN, err: access}
+	loaded.keyStore = failing
+	loaded.keystoreMap = map[types.StoreType]xkms.Backend{types.StoreSoftware: failing}
+
+	err := loaded.Load(context.Background())
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrKeyRetrievalFailed)
+	assert.NotErrorIs(t, err, ErrCertificateNotFound)
+	assert.NotErrorIs(t, err, ErrCAIncomplete)
+	var got *keyAccessError
+	require.ErrorAs(t, err, &got)
 }
 
 func TestCA_EmptyStore_LoadNotFoundThenInit(t *testing.T) {

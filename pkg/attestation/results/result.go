@@ -14,6 +14,7 @@
 package results
 
 import (
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
@@ -155,36 +156,25 @@ func checkLayer(name string) Layer {
 	}
 }
 
-// judge folds the named checks into one claim: any forged check
-// contraindicates, any absent one warns, passing ones affirm, and no
-// named check makes no claim.
+// judge folds the named checks into one claim, the worst value the outcome
+// table gives them: any forged check contraindicates, any absent one warns,
+// passing ones affirm, and no named check makes no claim. An outcome outside
+// the table, which Issuer.Results refuses first, contraindicates.
 func judge(checks []appraisal.AppraisalCheck, names ...string) Value {
-	v := ValueNoClaim
+	worst := ValueNoClaim
 	for _, c := range checks {
-		if !contains(names, c.Name) {
+		if !slices.Contains(names, c.Name) {
 			continue
 		}
-		switch c.Outcome {
-		case appraisal.AppraisalForged:
+		v, ok := outcomeValues[c.Outcome]
+		if !ok {
 			return ValueContraindicated
-		case appraisal.AppraisalAbsent:
-			v = ValueWarning
-		case appraisal.AppraisalPass:
-			if v == ValueNoClaim {
-				v = ValueAffirming
-			}
+		}
+		if tierRank(v.Tier()) > tierRank(worst.Tier()) {
+			worst = v
 		}
 	}
-	return v
-}
-
-func contains(names []string, name string) bool {
-	for _, n := range names {
-		if n == name {
-			return true
-		}
-	}
-	return false
+	return worst
 }
 
 func classOf(ar *appraisal.AttestationResult) string {

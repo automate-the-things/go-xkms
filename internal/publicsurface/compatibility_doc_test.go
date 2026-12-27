@@ -591,6 +591,41 @@ func TestCompatibilityDoc_EnclaveKeyBlobs(t *testing.T) {
 		"`pkg/enclaveprovider/confidentialvm/keyprotector.go` (`sealBlob`, reader `blobRequest`)")
 }
 
+// TestCompatibilityDoc_KubernetesKMSPlugin holds the Kubernetes KMS plugin's
+// entries to the upstream API version it reports, its key_id separator and
+// the format number and additional-data label of its ciphertext.
+func TestCompatibilityDoc_KubernetesKMSPlugin(t *testing.T) {
+	doc := readCompatibilityDoc(t)
+	const plugin = "../../pkg/kubernetes/kmsplugin/"
+	api := constInSource(t, plugin+"service.go", "APIVersion")
+	sep := constInSource(t, plugin+"keyid.go", "keyIDSeparator")
+	format := constInSource(t, plugin+"sealed.go", "formatV1")
+	label := constInSource(t, plugin+"sealed.go", "additionalDataLabel")
+	limit := constInSource(t, plugin+"sealed.go", "MaxCiphertextSize")
+	requireDocSays(t, doc,
+		"| Kubernetes KMS plugin `xkms-kubernetes-kms`:",
+		"(`k8s.io/kms/apis/"+api+"`)",
+		"| upstream KMS API `"+api+"` (`APIVersion`",
+		"| KMS plugin `key_id`: `<key>"+sep+"<version>`",
+		"| KMS plugin ciphertext:",
+		"under "+limit+" bytes",
+		"| format `"+format+"` (`formatV1`)",
+		"additional data `"+label+"`")
+	for _, f := range []string{
+		"cmd/xkms-kubernetes-kms",
+		"pkg/kubernetes/kmsplugin/sealed_golden_test.go",
+		"pkg/kubernetes/kmsplugin/testdata/stored-format/kms-ciphertext-v" + format + ".hex",
+	} {
+		if _, err := os.Stat("../../" + f); err != nil {
+			t.Errorf("the KMS plugin entry names a missing path: %v", err)
+		}
+		requireDocSays(t, doc, "`"+f+"`")
+	}
+	if strings.Contains(doc, "no plugin is on `main` yet") {
+		t.Errorf("%s says no Kubernetes plugin is on main, though the KMS plugin is", compatibilityDoc)
+	}
+}
+
 // TestCompatibilityDoc_XkmsdMountedRoutes holds the inventory to the routes
 // xkmsd mounts outside the REST API's Routes(): the ACME directory, the
 // unversioned ACME admin plane and admin web UI, and the cluster CA secret
