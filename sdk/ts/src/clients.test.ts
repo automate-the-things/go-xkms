@@ -239,9 +239,11 @@ describe('CredentialsClient / UsersClient / CapabilitiesClient', () => {
     await c.users.bindCert('bob', { thumbprint: 'abc', not_after_unix: 123 });
     expect(fake.calls[2]?.url).toBe(`${BASE}/api/v1/users/bob/cert-bindings`);
 
-    fake.respond({ body: { webauthn: true, ssh: false } });
+    const served = { version: '1.2.3', webauthn_enabled: true, piv_login_enabled: false, ui_enabled: true };
+    fake.respond({ body: served });
     const caps = await c.capabilities.get();
-    expect(caps['webauthn']).toBe(true);
+    expect(caps.webauthn_enabled).toBe(true);
+    expect(caps).toEqual(served);
     expect(fake.calls[3]?.url).toBe(`${BASE}/api/v1/capabilities`);
   });
 });

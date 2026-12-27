@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.cjs';
+import { type HttpCore } from '../http.cjs';
 import type { TPMAuthorityRotateResponse, TPMObjectKind, TPMObjectPolicyResponse, TPMPolicy, TPMPolicyBranch, TPMPolicyBranchUpdate, TPMPolicyCreateRequest, TPMPolicyDeleteRequest, TPMPolicyListResponse, TPMPolicyObjectsResponse, TPMPolicyVerifyResponse } from '../types/tpmPolicy.cjs';
 /**
  * Returns a branch holding one pcr condition over pcrs of bank: the whole of

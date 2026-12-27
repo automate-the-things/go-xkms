@@ -415,7 +415,7 @@ func (a *Adapter) DeleteTenantRole(ctx context.Context, tenantID, roleID string)
 
 // ListTenantRoles lists all roles for a tenant.
 func (a *Adapter) ListTenantRoles(ctx context.Context, tenantID string, req *db.ListRolesRequest) (*db.ListRolesResponse, error) {
-	path := fmt.Sprintf("/api/v1/tenants/%s/roles?page=%d&per_page=%d", tenantID, req.Page, req.PageSize)
+	path := fmt.Sprintf("/api/v1/tenants/%s/roles?page=%d&page_size=%d", tenantID, req.Page, req.PageSize)
 	resp, err := a.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
@@ -489,7 +489,7 @@ func (a *Adapter) DeleteTenantUser(ctx context.Context, tenantID, userID string)
 
 // ListTenantUsers lists all users for a tenant.
 func (a *Adapter) ListTenantUsers(ctx context.Context, tenantID string, req *db.ListUsersRequest) (*db.ListUsersResponse, error) {
-	path := fmt.Sprintf("/api/v1/tenants/%s/users?page=%d&per_page=%d", tenantID, req.Page, req.PageSize)
+	path := fmt.Sprintf("/api/v1/tenants/%s/users?page=%d&page_size=%d", tenantID, req.Page, req.PageSize)
 	resp, err := a.doRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err

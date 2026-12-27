@@ -157,7 +157,7 @@ func (s *XKMSService) tenantKeyCount(ctx context.Context, tenantID string) (int6
 			return 0, &ErrOperationWrap{Sentinel: ErrOperationFailed, Err: err}
 		}
 		for _, attrs := range keys {
-			if attrs == nil || recordTenant(attrs.TenantID) != tenantID {
+			if attrs == nil || !isServiceKey(attrs) || recordTenant(attrs.TenantID) != tenantID {
 				continue
 			}
 			keyID, _, ok := keyversion.Parse(attrs.CN)
