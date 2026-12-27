@@ -1,6 +1,6 @@
 # Datastore — API
 
-> **Status: NORMATIVE** · Feature: `datastore` · Repo: `go-xkms` · Last verified: 2026-10-07
+> **Status: NORMATIVE** · Feature: `datastore` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 No API surface: verified — none of REST (`pkg/api/rest/routes.go`), gRPC
 (`pkg/api/grpc`), or MCP (`pkg/api/mcp`) declares a route, RPC, or tool for
@@ -15,6 +15,6 @@ own API surface instead — see, for example,
 [`../certificate-authority/api.md`](../certificate-authority/api.md).
 
 The one exception is clustering, which does have request-routing effects
-visible at the API layer (leader redirects on a write sent to a follower).
+visible at the API layer (the answer to a write sent to a follower).
 That is documented in [`../clustering/api.md`](../clustering/api.md), not
 here — it is a property of clustering, not of datastore selection.

@@ -1,6 +1,6 @@
 # PIV Smartcard — Architecture
 
-> **Status: NORMATIVE** · Feature: `piv-smartcard` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `piv-smartcard` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -43,7 +43,8 @@ Storage is chosen independently (`PIVStorageType`):
 
 `IsValid()` closes that set too. The seams are two interfaces:
 `PIVCertificateStorage` (put/get/delete a certificate in a slot) and
-`PIVSlotRegistry` (enumerate and describe slots).
+`PIVSlotRegistry` (enumerate and describe slots; nothing in this repo implements
+it, callers use `ParseSlot`, `ValidateSlot` and `DefaultSlotMetadata`).
 
 Rejected alternatives:
 
@@ -77,7 +78,9 @@ Rejected alternatives:
 
 PIV is named in go-xkms's ownership statement alongside WebAuthn and FIDO2; the
 PIV *factor* is capability row **"FIDO2 / PIV / PKCS#11 factor impls" (tier 2)**,
-and the SDK reaches it as `Security().Auth().PIV()`.
+and the SDK exports it as `NewPIVFactor` (`sdk/go/factors.go:47`). The PIV login
+verifier of an embedded node is registered by `WithXKMSFactorVerifiers`
+(`sdk/go/auth.go:167`).
 
 ## The retired-slot preference, and why it exists
 
@@ -91,8 +94,8 @@ exactly this — holding keys that are not one of the four standard purposes.
 
 ```
 generate:
-  xkmsctl piv generate 9a --algorithm ecdsap256 --subject "CN=alice"
-    → PIVSlotRegistry validates the slot
+  xkmsctl piv generate 9a --algorithm ecdsap256 --subject alice
+    → pivcert.ParseSlot validates the slot
     → key generation: hardware generator (PKCS#11 / TPM2) or software
     → certificate stored via PIVCertificateStorage into {file | tpm2 NV | pkcs11}
 
@@ -201,8 +204,8 @@ Three properties shape it:
 
 ## An imported key is not attestable
 
-The table above describes what an attestation *would* mean. xKey does not issue
-one: **`AttestPIV` refuses a slot whose key arrived by import**, returning
+The table above describes what an attestation *would* mean. xkms does not issue
+one: **`AttestPIVSlot` refuses a slot whose key arrived by import**, returning
 `ErrPIVKeyImportedNotAttestable`.
 
 The refusal exists because the alternative is an attestation that asserts less
@@ -246,7 +249,7 @@ exclusivity entirely, exactly the case a verifier most needs to tell apart.
 `types.AttestLevel` (`pkg/types`, alongside `KeyOrigin`) is that second axis:
 `AttestLevelHardware`, `AttestLevelSoftware`, or `AttestLevelUnattested`. It
 is the one vocabulary shared with go-quicbaas's `AttestLevel`
-(go-quicbaas#379) — the ownership ruling on #220 put xkms in charge of the
+(go-quicbaas#379) — the ownership decision on #220 put xkms in charge of the
 spelling, so a composed node never translates between two enumerations that
 mean the same fact.
 

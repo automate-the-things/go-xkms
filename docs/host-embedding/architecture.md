@@ -1,6 +1,6 @@
 # Host Embedding — Architecture
 
-> **Status: NORMATIVE** · Feature: `host-embedding` · Repo: `go-xkms` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `host-embedding` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -12,7 +12,7 @@ gRPC, unix, QUIC and MCP transports.
 Before this feature, a mounted module was **host-inert** for every
 store-backed feature: the self-built REST surface (`rest.NewHostServer`)
 composed keys, certificates and the login plane, but no Password Manager, SSH,
-Certificate Authority, platform sealed-secret store, credential service or PCR
+Certificate Authority, platform sealed-secret store, credential service or TPM
 policies. Those were built only by `xkmsd` (`pkg/server`), from its own
 configuration file. A host therefore served routes that answered 404, 501 or
 "not configured", and a client such as `xkey` could not use them against it.
@@ -29,13 +29,15 @@ configuration file. A host therefore served routes that answered 404, 501 or
  sealer             ──WithPlatformSealer─────┼──►   │
  CA identity config ──WithCA─────────────────┤      ▼
  vTPM supervisor    ──WithVTPM───────────────┤    pkg/compose.Build(Deps)
- credential strategy ─WithCredentialStrategy─┘      │  BuildPasswordStore
+ CA transparency log ─WithCAIssuanceLog──────┤      │  BuildPasswordStore
+ credential strategy ─WithCredentialStrategy─┘      │
                                                     │  BuildTenantPasswordManager
                                                     │  BuildPlatformStore
  xkmsd (pkg/server) ──── calls the same ───────────►│  BuildCredentialService
                          Build* functions at        │  BuildSSHClient
                          its own start-up points    │  BuildCA
                                                     │  BuildTPMPolicyService (tpm2 backend)
+                                                    │  … one per store, see engineering.md
                                                     ▼
                                            Stores.Wire(XKMSService)
 ```
@@ -48,18 +50,21 @@ configuration file. A host therefore served routes that answered 404, 501 or
 - **Dependencies, not configuration.** The module does not read a
   configuration file. Each option supplies one thing only the host has: its
   qrdb client (storage), its tenant barrier registry, its per-tenant store
-  resolver, its PIN backend, a sealer, a CA identity hierarchy, a PCR reader.
+  resolver, its PIN backend, a sealer, a CA identity hierarchy, a vTPM
+  configuration. The TPM2 backend comes from the host's XKMSService.
 - **Missing means off, and says so.** A feature whose dependency is absent
   stays off. `compose.Build` records a typed `*FeatureDisabledError` (or a
   `*FeatureBuildError` when construction failed) per feature, logs each one,
   and the module exposes them through `(*Module).HostStores().Disabled`.
 - **Composed once, for every transport.** The first use of any transport (the
-  REST self-build or the gRPC keystore) composes; the result is memoized under
+  REST self-build, the gRPC keystore or an MCP tool) composes; the result is memoized under
   a mutex because building a CA initializes a root on first use and must not
   run twice.
-- **Stores live in the host's KV.** Each store is a prefixed view of the
-  host's qrdb KV under `xkms/<feature>/` (`apimodule.HostStoragePrefix`), so
-  they replicate with the node and never collide with the host's own keys.
+- **Stores live in the host's node.** The platform store, the CA serials and
+  revocations and the invitations are prefixed views under `xkms/<store>/`
+  (`apimodule.HostStoragePrefix`). The other stores persist entities in
+  go-qrdb databases of their own, one per store (`compose.Databases`). Both
+  replicate with the node.
 
 ## The barrier is the host's
 
@@ -83,5 +88,6 @@ tenant's go-qrdb system database, sealed by that tenant's barrier.
 
 - **Tenant management** (`/api/v1/tenants/*`) stays xkmsd-only on a self-built
   module: it needs xkms's composed tenant service, which a host owns itself.
-- **MCP tools** register only behind a host-supplied MCP server
-  (`WithMCPServer`); a self-built module has no MCP surface.
+- **Hand-registered MCP tools** (health and algorithm discovery) register only
+  behind a host-supplied MCP server (`WithMCPServer`). The tools go-qrdb
+  derives from the gRPC methods do not need it: a self-built module has them.

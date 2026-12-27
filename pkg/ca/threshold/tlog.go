@@ -28,7 +28,8 @@ type transparencyLog struct {
 }
 
 // NewTransparencyLog returns the CeremonyLog that appends each record as a
-// tlog.Ceremony entry through a. It refuses a nil appender, and an appender
+// tlog.Ceremony entry through a, and after an issuance ceremony's entry the
+// certificate's tlog.CertIssued entry. It refuses a nil appender, and an appender
 // whose CA key cannot sign the log's heads fails the append instead of
 // skipping it (tlog.Required), so no ceremony completes unlogged.
 //
@@ -41,7 +42,9 @@ func NewTransparencyLog(a tlog.Appender) (CeremonyLog, error) {
 	return &transparencyLog{appender: tlog.Required(a)}, nil
 }
 
-// Append writes rec to the log's ceremony entries.
+// Append writes rec's ceremony entry and, for an issuance, the certificate's
+// cert-issued entry. It fails when either is not written, so a certificate a
+// quorum issued is never handed out with one of them missing.
 func (l *transparencyLog) Append(ctx context.Context, rec Record) error {
 	serial := ""
 	if rec.Serial != "" {
@@ -51,7 +54,8 @@ func (l *transparencyLog) Append(ctx context.Context, rec Record) error {
 		}
 		serial = n.Text(16)
 	}
-	return tlog.AppendEntry(ctx, l.appender, tlog.Ceremony{
+	digest := hex.EncodeToString(rec.Digest)
+	if err := tlog.AppendEntry(ctx, l.appender, tlog.Ceremony{
 		Ceremony:     string(rec.Kind),
 		KeyID:        rec.KeyID,
 		Suite:        string(rec.Suite),
@@ -61,8 +65,19 @@ func (l *transparencyLog) Append(ctx context.Context, rec Record) error {
 		Holders:      len(rec.Holders),
 		Participants: len(rec.Participants),
 		Removed:      len(rec.Removed),
-		SHA256:       hex.EncodeToString(rec.Digest),
+		SHA256:       digest,
 		Serial:       serial,
 		Time:         rec.Time,
+	}); err != nil {
+		return err
+	}
+	if rec.Kind != CeremonyIssue {
+		return nil
+	}
+	return tlog.AppendEntry(ctx, l.appender, tlog.CertIssued{
+		SHA256:  digest,
+		Serial:  serial,
+		Profile: rec.Profile,
+		Tenant:  rec.Tenant,
 	})
 }
