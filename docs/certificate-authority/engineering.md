@@ -395,8 +395,8 @@ where `truststore` is `sdk/go/truststore`. The SDK re-exports the CA's
   (`interface.go:870`) reads one back. The SDK re-exports both
   (`sdk/go/acme/ca.go:44`, `:129`).
 - TCG device certificates carry NotAfter `99991231235959Z`, the RFC 5280
-  "no well-defined expiration" value (`tcg.go:49`), and NotBefore one minute
-  in the past to absorb clock skew (`tcg.go:246`, `tcg_lak.go:182`).
+  "no well-defined expiration" value (`tcg.go:50`), and NotBefore one minute
+  in the past to absorb clock skew (`tcg.go:247`, `tcg_lak.go:182`).
 - Private extensions under the arc 1.3.6.1.4.1.29377.101
   (`tcg_oids.go:120-136`): `tp-issuerKeyStore` (.1), `tp-keyStore` (.2),
   `tp-fips140` (.3), `tp-tenantID` (.20), `tp-networkZone` (.21); built by
@@ -571,7 +571,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   request's, never one the CSR asserts:
   - `SignCSR`/`IssueCertificate*` through the `issueSignedSpec` funnel
     (`pkg/ca/ca.go:3332`) take `SignOptions.TenantID` / `CertificateRequest.TenantID`;
-  - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:238`, `:461`, `:696`, `:729`)
+  - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:239`, `:461`, `:696`, `:729`)
     take `CertificateRequest.TenantID`;
   - the xkms servicers pass the authenticated caller's tenant (`callerTenant`,
     `pkg/xkms/servicer_ca_tcg.go:56`, `:127`, `:158`, `pkg/xkms/servicer_piv.go:135`,
