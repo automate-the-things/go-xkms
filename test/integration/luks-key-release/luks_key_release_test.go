@@ -364,6 +364,16 @@ func cryptTableKey(t *testing.T, name string) string {
 	return fields[1]
 }
 
+// withFile opens path, hands it to fn and closes it before it returns, so
+// that a failed read or write leaves no file open on a device under test.
+func withFile(path string, flag int, fn func(*os.File) error) error {
+	f, err := os.OpenFile(path, flag, 0)
+	if err != nil {
+		return err
+	}
+	return errors.Join(fn(f), f.Close())
+}
+
 // TestLUKSKeyReleaseEnrollAndActivate enrolls the released credential on a
 // volume a passphrase already opens, maps the volume with it and moves data
 // through the mapping. dm-crypt takes the volume key from the kernel
@@ -395,7 +405,10 @@ func TestLUKSKeyReleaseEnrollAndActivate(t *testing.T) {
 	assert.Equal(t, enr.Keyslot.ID, key.Keyslot())
 	key.Destroy()
 
-	name := fmt.Sprintf("xkms-it-release-%d", os.Getpid())
+	suffix := make([]byte, 8)
+	_, err = rand.Read(suffix)
+	require.NoError(t, err)
+	name := fmt.Sprintf("xkms-it-release-%d-%x", os.Getpid(), suffix)
 	if os.Geteuid() != 0 {
 		m, err := luks.ActivateWithRelease(ctx, file, release, recipient, name)
 		require.Error(t, err, "device mapper needs root")
@@ -406,14 +419,33 @@ func TestLUKSKeyReleaseEnrollAndActivate(t *testing.T) {
 
 	dev, err := loop.Attach(ctx, file.Path())
 	require.NoError(t, err)
-	t.Cleanup(func() { _, _ = dev.Detach(ctx) })
+	t.Cleanup(func() {
+		if _, err := dev.Detach(ctx); err != nil {
+			t.Errorf("detach the loop device: %v", err)
+		}
+	})
 	v, err := luks2.Open(ctx, dev.Path())
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = v.Close() })
-	t.Cleanup(func() { _ = dmcrypt.Deactivate(ctx, name) })
+	t.Cleanup(func() {
+		if err := v.Close(); err != nil {
+			t.Errorf("close the volume: %v", err)
+		}
+	})
+	// mapped is set only while a mapping this test made is active, so the
+	// cleanup never removes one that another process made.
+	mapped := false
+	t.Cleanup(func() {
+		if !mapped {
+			return
+		}
+		if err := dmcrypt.Deactivate(ctx, name); err != nil {
+			t.Errorf("deactivate the mapping: %v", err)
+		}
+	})
 
 	m, err := luks.ActivateWithRelease(ctx, v, release, recipient, name)
 	require.NoError(t, err)
+	mapped = true
 
 	// The mapping's key is a reference to a logon key of the volume key's
 	// length, under the digest of the mapping's UUID.
@@ -426,34 +458,35 @@ func TestLUKSKeyReleaseEnrollAndActivate(t *testing.T) {
 	data := make([]byte, 1<<20)
 	_, err = rand.Read(data)
 	require.NoError(t, err)
-	f, err := os.OpenFile(m.Path(), os.O_RDWR, 0)
-	require.NoError(t, err)
-	_, err = f.WriteAt(data, 0)
-	require.NoError(t, err)
-	require.NoError(t, f.Sync())
-	require.NoError(t, f.Close())
+	require.NoError(t, withFile(m.Path(), os.O_RDWR, func(f *os.File) error {
+		if _, err := f.WriteAt(data, 0); err != nil {
+			return err
+		}
+		return f.Sync()
+	}))
 	require.NoError(t, dmcrypt.Deactivate(ctx, name))
+	mapped = false
 
 	// The device under the mapping holds ciphertext.
 	h, err := v.Header(ctx)
 	require.NoError(t, err)
 	raw := make([]byte, len(data))
-	f, err = os.Open(dev.Path())
-	require.NoError(t, err)
-	_, err = f.ReadAt(raw, h.Segments()[0].Offset)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
+	require.NoError(t, withFile(dev.Path(), os.O_RDONLY, func(f *os.File) error {
+		_, err := f.ReadAt(raw, h.Segments()[0].Offset)
+		return err
+	}))
 	assert.False(t, bytes.Equal(data, raw), "the data is encrypted at rest")
 
 	// A second activation reads the data back from the device.
 	m, err = luks.ActivateWithRelease(ctx, v, release, recipient, name)
 	require.NoError(t, err)
+	mapped = true
 	got := make([]byte, len(data))
-	f, err = os.Open(m.Path())
-	require.NoError(t, err)
-	_, err = f.ReadAt(got, 0)
-	require.NoError(t, err)
-	require.NoError(t, f.Close())
+	require.NoError(t, withFile(m.Path(), os.O_RDONLY, func(f *os.File) error {
+		_, err := f.ReadAt(got, 0)
+		return err
+	}))
 	assert.True(t, bytes.Equal(data, got), "the data reads back through the mapping")
 	require.NoError(t, dmcrypt.Deactivate(ctx, name))
+	mapped = false
 }
