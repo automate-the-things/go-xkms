@@ -1596,11 +1596,18 @@ func (s *Server) tenantCAKeyProviderOptions() []qrdbnode.NodeOption {
 // boot pass calls it, once, to bind the factory; the lookups go-qrdb makes
 // afterwards read the bound backend and never take the server's lock.
 func (s *Server) tenantCAKeyBackend() (xkms.Backend, error) {
+	_, b, err := s.namedTenantCAKeyBackend()
+	return b, err
+}
+
+// namedTenantCAKeyBackend is tenantCAKeyBackend with the name the backend is
+// configured under.
+func (s *Server) namedTenantCAKeyBackend() (string, xkms.Backend, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	name := xkms.ResolveDefaultBackend(string(s.config.Default), s.backends)
 	if name == "" {
-		return nil, errTenantCAKeyFactoryUnbound
+		return "", nil, errTenantCAKeyFactoryUnbound
 	}
-	return s.backends[name], nil
+	return name, s.backends[name], nil
 }

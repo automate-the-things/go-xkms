@@ -335,6 +335,14 @@ func (s *TenantAwareAdminService) createTenantQRDB(ctx context.Context, req Crea
 		return nil, caerrors.StorageFailureError("admin: failed to remove ACME data left under tenant ID %s: %s", req.ID, err)
 	}
 
+	// Nor does it take the place of a record that still names the key of an
+	// earlier tenant's inspection authority: that key goes first.
+	if left := s.leftInspectionCA(ctx, req.ID); left != nil {
+		if err := s.removeLeftInspectionCA(ctx, req.ID, left.ID); err != nil {
+			return nil, fmt.Errorf("admin: remove the inspection authority left under tenant ID %s: %w", req.ID, err)
+		}
+	}
+
 	var opts []qrdbsdk.CreateTenantOption
 	if s.firstAdminBinder != nil {
 		opts = append(opts, qrdbsdk.WithFirstAdmin(s.firstAdminBinder(req.AdminUsername, req.AdminKeyFingerprint)))
@@ -378,13 +386,22 @@ func newTenantEntity(id, name string, settings *TenantSettingsInfo) *entities.Te
 	return tenant
 }
 
-// saveTenantEntity stores a local linkage record; without a tenant DAO there
-// is nothing to store.
+// saveTenantEntity stores the local linkage record of a tenant just created,
+// in place of one left under its ID; without a tenant DAO there is nothing to
+// store. A record that names an inspection authority is not replaced: it is
+// the last name of the authority's key.
 func (s *TenantAwareAdminService) saveTenantEntity(ctx context.Context, tenant *entities.Tenant) error {
 	if s.tenantDAO == nil {
 		return nil
 	}
-	return s.tenantDAO.Save(ctx, tenant)
+	_, err := s.updateTenantRecord(ctx, tenant.ID, func() *entities.Tenant { return tenant }, func(record *entities.Tenant) error {
+		if record.InspectionCA != nil {
+			return fmt.Errorf("%w: a record left under tenant ID %s names one; delete the tenant again first", ErrInspectionCAExists, tenant.ID)
+		}
+		*record = *tenant
+		return nil
+	})
+	return err
 }
 
 // CreateTenantRecord saves the CA record of a tenant the core tenant service
@@ -399,6 +416,14 @@ func (s *TenantAwareAdminService) CreateTenantRecord(ctx context.Context, id, na
 	// tenant again, until no account, order or binding under the ID remains.
 	if err := s.purgeTenantACME(ctx, id); err != nil {
 		return caerrors.StorageFailureError("admin: failed to remove ACME data left under tenant ID %s: %s", id, err)
+	}
+	// go-qrdb holds the new tenant already, so only an authority that is
+	// revoked is known to be an earlier tenant's and is removed here; the
+	// record of any other is not replaced (saveTenantEntity).
+	if left := s.leftInspectionCA(ctx, id); left != nil && left.Status == entities.CAStatusRevoked {
+		if err := s.removeLeftInspectionCA(ctx, id, left.ID); err != nil {
+			return fmt.Errorf("admin: remove the inspection authority left under tenant ID %s: %w", id, err)
+		}
 	}
 	return s.saveTenantEntity(ctx, newTenantEntity(id, name, settings))
 }
@@ -415,7 +440,7 @@ func (s *TenantAwareAdminService) TenantRecord(ctx context.Context, tenantID str
 		if isNotFoundError(err) {
 			return nil, nil
 		}
-		return nil, caerrors.StorageFailureError("admin: failed to load tenant record: %s", err)
+		return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to load tenant record: %s", err)
 	}
 	info := tenantEntityToInfo(local)
 	return &transport.TenantRecord{
@@ -435,7 +460,9 @@ func (s *TenantAwareAdminService) TenantRecord(ctx context.Context, tenantID str
 // storage, and is called only once the tenant's deletion has committed, so a
 // deletion that fails leaves a live tenant its roles and CA keys. Each
 // removal is best-effort and logged when it fails, so one stuck key does not
-// keep the tenant alive.
+// keep the tenant alive. From this call on, for a limited time, the tenant
+// gets no new inspection authority; DeleteTenantRecord answers for the key of
+// the one it has.
 func (s *TenantAwareAdminService) PrepareTenantRelease(ctx context.Context, tenantID string) (release func(context.Context)) {
 	// List RBAC roles for the tenant, within the tenant: qrdb resolves a
 	// role within the context's tenant.
@@ -451,6 +478,7 @@ func (s *TenantAwareAdminService) PrepareTenantRelease(ctx context.Context, tena
 			}
 		}
 	}
+	s.closeInspection(ctx, tenantID)
 	caIDs := s.tenantCAKeyInventory(ctx, tenantID)
 	return func(ctx context.Context) {
 		// The ID is reusable: a tenant made again under it once the
@@ -471,14 +499,21 @@ func (s *TenantAwareAdminService) PrepareTenantRelease(ctx context.Context, tena
 // doubt; what a deleted tenant leaves is removed before a tenant is made
 // again under the ID (purgeTenantACME, and the leftover CA key sweep).
 func (s *TenantAwareAdminService) tenantLiveAgain(ctx context.Context, tenantID string) bool {
+	live, err := s.tenantLive(ctx, tenantID)
+	return live || err != nil
+}
+
+// tenantLive reports whether go-qrdb holds a tenant under tenantID, or the
+// error that kept it from answering.
+func (s *TenantAwareAdminService) tenantLive(ctx context.Context, tenantID string) (bool, error) {
 	if s.tenantSvc == nil {
-		return false
+		return false, nil
 	}
 	_, err := s.tenantSvc.GetTenant(ctx, tenantID)
-	if err == nil {
-		return true
+	if errors.Is(err, qrdbsdk.ErrTenantMissing) || qrdbsdk.IsNotFound(err) {
+		return false, nil
 	}
-	return !errors.Is(err, qrdbsdk.ErrTenantMissing) && !qrdbsdk.IsNotFound(err)
+	return err == nil, err
 }
 
 // releaseTenant removes the roles and CA keys of the inventory
@@ -643,24 +678,51 @@ func deleteEach[T qrdbsdk.Entity](ctx context.Context, d qrdbsdk.GenericDAO[T], 
 // record is read first and then go-qrdb is asked whether a tenant holds the
 // ID (a record is saved only after its tenant is made), and the delete is
 // conditional on the record read, so a record saved in between is kept too.
+// A record that names an inspection authority is removed only once the
+// authority's key is confirmed deleted; until then the record stays, the
+// error is returned, and a repeated call finishes the work.
 func (s *TenantAwareAdminService) DeleteTenantRecord(ctx context.Context, tenantID string) error {
 	if s.tenantDAO == nil {
 		return nil
 	}
-	tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
-	if err != nil {
-		if isNotFoundError(err) {
+	for range tenantRecordUpdateAttempts {
+		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+		if err != nil {
+			if isNotFoundError(err) {
+				return nil
+			}
+			return caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to load tenant record for deletion: %s", err)
+		}
+		if tenant == nil {
 			return nil
 		}
-		return caerrors.StorageFailureError("admin: failed to load tenant record for deletion: %s", err)
+		live, err := s.tenantLive(ctx, tenantID)
+		if err != nil && tenant.InspectionCA != nil {
+			// The record stays, and names a key: the caller is told.
+			return caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to check that the tenant is gone: %s", err)
+		}
+		if live || err != nil {
+			return nil
+		}
+		if err := requireOwnRecord(tenant, tenantID); err != nil {
+			return err
+		}
+		if tenant.InspectionCA != nil {
+			if err := s.removeLeftInspectionCA(ctx, tenantID, tenant.InspectionCA.ID); err != nil {
+				return err
+			}
+			// The record changed: read it again.
+			continue
+		}
+		matched, err := s.tenantDAO.DeleteIfMatch(ctx, tenant)
+		if err != nil {
+			return caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to delete tenant record: %s", err)
+		}
+		if matched {
+			return nil
+		}
 	}
-	if s.tenantLiveAgain(ctx, tenantID) {
-		return nil
-	}
-	if _, err := s.tenantDAO.DeleteIfMatch(ctx, tenant); err != nil {
-		return caerrors.StorageFailureError("admin: failed to delete tenant record: %s", err)
-	}
-	return nil
+	return fmt.Errorf("%w: tenant %s", errTenantRecordContended, tenantID)
 }
 
 // GetTenant retrieves a tenant by ID, delegating existence to qrdb and
@@ -860,7 +922,7 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 
 	if _, err := s.tenantSvc.GetTenant(ctx, tenantID); err != nil {
 		if errors.Is(err, qrdbsdk.ErrTenantMissing) {
-			return ErrTenantNotFound
+			return s.finishTenantDeletion(ctx, tenantID)
 		}
 		return caerrors.StorageFailureError("admin: failed to check tenant existence: %s", err)
 	}
@@ -883,19 +945,39 @@ func (s *TenantAwareAdminService) DeleteTenant(ctx context.Context, tenantID str
 	// made again under the ID inherits nothing.
 	release(ctx)
 
-	// Remove the local linkage row (best-effort: the tenant is already gone
-	// from qrdb at this point regardless of whether this succeeds).
-	if err := s.DeleteTenantRecord(ctx, tenantID); err != nil {
+	// Remove the local linkage row. The tenant is already gone from qrdb,
+	// but its record may be the last name of an inspection authority's key:
+	// the caller is told, and a repeated call finishes (finishTenantDeletion).
+	recordErr := s.DeleteTenantRecord(ctx, tenantID)
+	if recordErr != nil {
 		s.logger.Warn("failed to delete tenant linkage record",
-			slog.String("tenant_id", tenantID), slog.String("error", err.Error()))
+			slog.String("tenant_id", tenantID), slog.String("error", recordErr.Error()))
+		recordErr = fmt.Errorf("admin: tenant deleted, but its record is left; delete it again: %w", recordErr)
 	}
 
 	if deleteErr != nil {
-		return caerrors.StorageFailureError("admin: tenant deleted, but its cleanup failed: %s", deleteErr)
+		return errors.Join(caerrors.StorageFailureError("admin: tenant deleted, but its cleanup failed: %s", deleteErr), recordErr)
+	}
+	if recordErr != nil {
+		return recordErr
 	}
 	s.logger.Info("tenant deleted", slog.String("id", tenantID))
 
 	return nil
+}
+
+// finishTenantDeletion removes the record an earlier deletion of tenantID,
+// which go-qrdb no longer holds, had to leave. ErrTenantNotFound means there
+// is none.
+func (s *TenantAwareAdminService) finishTenantDeletion(ctx context.Context, tenantID string) error {
+	record, err := s.TenantRecord(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	if record == nil {
+		return ErrTenantNotFound
+	}
+	return s.DeleteTenantRecord(ctx, tenantID)
 }
 
 // tenantDeleteCommitted reports whether a tenant whose DeleteTenant returned

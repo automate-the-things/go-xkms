@@ -57,13 +57,6 @@ type TenantCAKeys interface {
 	// CreateCAKey generates the signing key of a tenant CA in the backend.
 	CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error)
 
-	// CreateNonExportableCAKey generates the signing key of a tenant CA in
-	// the backend, for a CA whose key must never leave it. algorithm names
-	// the key algorithm with its size or curve; empty means ECDSA on P-256.
-	// A backend that can release the key, or that cannot say it does not, is
-	// refused with an error wrapping ErrKeyExportable, and no key is kept.
-	CreateNonExportableCAKey(ctx context.Context, tenantID, caID, algorithm string) (crypto.Signer, error)
-
 	// CASigner returns the signer of an existing tenant CA key.
 	CASigner(ctx context.Context, tenantID, caID string) (crypto.Signer, error)
 
@@ -75,6 +68,34 @@ type TenantCAKeys interface {
 
 	// DeleteCA removes a tenant CA's key and certificate.
 	DeleteCA(ctx context.Context, tenantID, caID string) error
+}
+
+// InspectionCAKeys holds the signing keys of tenant inspection authorities,
+// which must never leave their backend. A key is addressed by the backend and
+// the algorithm it was made with as well as by tenant and CA identifier, so
+// that it is found again without a listing, and never sought in a backend
+// that does not hold it.
+type InspectionCAKeys interface {
+	// NonExportableBackend returns the identity of the key backend at hand
+	// and the full name of algorithm, with its size or curve; empty means
+	// ECDSA on P-256. It makes nothing. A backend known to export its keys
+	// is refused with an error wrapping ErrKeyExportable, and one that
+	// cannot hold a key per CA is refused too.
+	NonExportableBackend(ctx context.Context, algorithm string) (backend, keyAlgorithm string, err error)
+
+	// CreateNonExportableCAKey generates the signing key of a tenant CA in
+	// backend. A backend that can release the key, or that cannot say it
+	// does not, is refused with an error wrapping ErrKeyExportable; the
+	// error also names a key that could not be deleted again. When backend
+	// is not the one at hand the error wraps ErrKeyBackendChanged.
+	CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) (crypto.Signer, error)
+
+	// DeleteNonExportableCAKey deletes the key made with the same
+	// arguments. Nil means that the backend confirmed the deletion, or
+	// answered that it holds no such key; any other answer is an error.
+	// When backend is not the one at hand the error wraps
+	// ErrKeyBackendChanged and nothing is deleted.
+	DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) error
 }
 
 type KeyMetadata struct {

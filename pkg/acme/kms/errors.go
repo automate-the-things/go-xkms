@@ -138,6 +138,10 @@ var (
 // asked of a backend that cannot hold it as non-exportable.
 var ErrKeyExportable = errors.New("kms: the key backend cannot hold the key as non-exportable")
 
+// ErrKeyBackendChanged is returned when a key is asked of a key backend other
+// than the one that holds it.
+var ErrKeyBackendChanged = errors.New("kms: the key is held in another key backend than the one at hand")
+
 // NewError creates a new error with the given code and message.
 func NewError(code ErrorCode, message string) *Error {
 	return &Error{

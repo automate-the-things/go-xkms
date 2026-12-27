@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -54,8 +55,8 @@ var ErrFixedSlot = errors.New("backendkms: the key backend has a fixed key slot 
 // model (a tenant CA key is either present or deleted).
 var ErrUnsupported = errors.New("backendkms: operation not supported")
 
-// Service implements kms.TenantCAKeys and kms.KMSService over an xkms
-// backend.
+// Service implements kms.TenantCAKeys, kms.InspectionCAKeys and
+// kms.KMSService over an xkms backend.
 type Service struct {
 	resolve func() (xkms.Backend, error)
 	// creating serialises CreateCAKey per key name, so concurrent creations
@@ -100,8 +101,9 @@ func (l *nameLocks) lock(name string) func() {
 }
 
 var (
-	_ kms.TenantCAKeys = (*Service)(nil)
-	_ kms.KMSService   = (*Service)(nil)
+	_ kms.TenantCAKeys     = (*Service)(nil)
+	_ kms.InspectionCAKeys = (*Service)(nil)
+	_ kms.KMSService       = (*Service)(nil)
 )
 
 // New returns a service that resolves its backend on each call, so it can be
@@ -136,6 +138,7 @@ func KeyName(tenantID, caID string) string {
 type tenantView struct {
 	*xkms.TenantScopedBackend
 	base     xkms.Backend
+	identity string
 	tenantID string
 }
 
@@ -151,24 +154,45 @@ func (s *Service) tenant(tenantID, caID string) (*tenantView, error) {
 	if tenantID == "" || caID == "" {
 		return nil, fmt.Errorf("%w: tenant and CA identifier are required", kms.ErrInvalidInput)
 	}
-	if s == nil || s.resolve == nil {
-		return nil, ErrBackendUnavailable
-	}
-	base, err := s.resolve()
+	base, identity, err := s.keyedBackend()
 	if err != nil {
 		return nil, err
 	}
+	return &tenantView{TenantScopedBackend: xkms.NewTenantScopedBackend(base, tenantID), base: base, identity: identity, tenantID: tenantID}, nil
+}
+
+// keyedBackend resolves the key backend, which must hold a key per name, and
+// its identity: the type of the backend and, when the resolver's backend
+// carries one, the name it is configured under.
+func (s *Service) keyedBackend() (base xkms.Backend, identity string, err error) {
+	if s == nil || s.resolve == nil {
+		return nil, "", ErrBackendUnavailable
+	}
+	base, err = s.resolve()
+	if err != nil {
+		return nil, "", err
+	}
+	name := ""
+	if named, ok := base.(interface {
+		NamedKeyBackend() (string, xkms.Backend)
+	}); ok {
+		name, base = named.NamedKeyBackend()
+	}
 	if base == nil {
-		return nil, ErrBackendUnavailable
+		return nil, "", ErrBackendUnavailable
 	}
 	// One key per CA needs a backend that stores a key per name. A backend
 	// with a fixed slot (a PIV token configured with a slot) puts every key
 	// in that slot, so an intermediate's generate would overwrite the root
 	// or another tenant's CA key; the login CA factory refuses it the same.
 	if keyslot.Fixed(base.KeyProvider()) {
-		return nil, ErrFixedSlot
+		return nil, "", ErrFixedSlot
 	}
-	return &tenantView{TenantScopedBackend: xkms.NewTenantScopedBackend(base, tenantID), base: base, tenantID: tenantID}, nil
+	identity = string(base.Type())
+	if name != "" {
+		identity += ":" + name
+	}
+	return base, identity, nil
 }
 
 func genAttrs(b *xkms.TenantScopedBackend, name string, spec keySpec) (*types.KeyAttributes, error) {
@@ -206,6 +230,24 @@ type keySpec struct {
 	curve   elliptic.Curve
 }
 
+// String names the spec with its size or curve, the default one where the
+// spec has none, in a form parseAlgorithm reads back.
+func (k keySpec) String() string {
+	switch k.alg {
+	case x509.ECDSA:
+		if k.curve == nil {
+			k.curve = elliptic.P256()
+		}
+		return k.alg.String() + "-" + k.curve.Params().Name
+	case x509.RSA:
+		if k.rsaBits == 0 {
+			k.rsaBits = 2048
+		}
+		return k.alg.String() + "-" + strconv.Itoa(k.rsaBits)
+	}
+	return k.alg.String()
+}
+
 // CreateCAKey generates a tenant CA's signing key in the backend. A key that
 // already exists under the name is refused, never replaced.
 func (s *Service) CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error) {
@@ -222,42 +264,118 @@ func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec key
 	return s.createKeyIn(ctx, b, tenantID, caID, spec)
 }
 
+// inspectionView is tenant for the key of an inspection authority, which is
+// held in backend and nowhere else.
+func (s *Service) inspectionView(tenantID, caID, backend string) (*tenantView, error) {
+	b, err := s.tenant(tenantID, caID)
+	if err != nil {
+		return nil, err
+	}
+	if b.identity != backend {
+		return nil, fmt.Errorf("%w: tenant %s CA %s is in %q, the key backend is %q", kms.ErrKeyBackendChanged, tenantID, caID, backend, b.identity)
+	}
+	return b, nil
+}
+
+// custodyReporter returns the backend's custody reporter, or nil when it has
+// none and declares that it exports no key. One that has none and exports
+// keys is refused with kms.ErrKeyExportable.
+func custodyReporter(base xkms.Backend) (types.KeyCustodyReporter, error) {
+	provider := base.KeyProvider()
+	if provider == nil {
+		return nil, ErrBackendUnavailable
+	}
+	if reporter, ok := provider.(types.KeyCustodyReporter); ok {
+		return reporter, nil
+	}
+	if provider.Capabilities().Export {
+		return nil, fmt.Errorf("%w: backend %s exports keys", kms.ErrKeyExportable, provider.Type())
+	}
+	return nil, nil
+}
+
+// NonExportableBackend returns the identity of the key backend and the full
+// name of algorithm. It refuses a backend that is known to export its keys or
+// that has a fixed key slot. A backend that reports the custody of its keys is
+// asked of the key itself, by CreateNonExportableCAKey.
+func (s *Service) NonExportableBackend(_ context.Context, algorithm string) (backend, keyAlgorithm string, err error) {
+	spec, err := parseAlgorithm(algorithm)
+	if err != nil {
+		return "", "", err
+	}
+	base, identity, err := s.keyedBackend()
+	if err != nil {
+		return "", "", err
+	}
+	if _, err := custodyReporter(base); err != nil {
+		return "", "", err
+	}
+	return identity, spec.String(), nil
+}
+
 // CreateNonExportableCAKey generates the signing key of a tenant CA whose key
 // must never leave the backend. The backend answers, not the caller: one that
 // reports the custody of its keys (types.KeyCustodyReporter) must report the
 // new key non-exportable, and one that reports none must declare that it
 // exports no key. Anything else is refused with kms.ErrKeyExportable; a key
 // whose custody is refused is deleted.
-func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, algorithm string) (crypto.Signer, error) {
+func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) (crypto.Signer, error) {
 	spec, err := parseAlgorithm(algorithm)
 	if err != nil {
 		return nil, err
 	}
-	b, err := s.tenant(tenantID, caID)
+	b, err := s.inspectionView(tenantID, caID, backend)
 	if err != nil {
 		return nil, err
 	}
-	provider := b.base.KeyProvider()
-	if provider == nil {
-		return nil, ErrBackendUnavailable
-	}
-	reporter, reports := provider.(types.KeyCustodyReporter)
-	if !reports && provider.Capabilities().Export {
-		return nil, fmt.Errorf("%w: backend %s exports keys", kms.ErrKeyExportable, provider.Type())
+	reporter, err := custodyReporter(b.base)
+	if err != nil {
+		return nil, err
 	}
 	signer, err := s.createKeyIn(ctx, b, tenantID, caID, spec)
-	if err != nil || !reports {
+	if err != nil || reporter == nil {
 		return signer, err
 	}
 	if err := checkNonExportable(ctx, b, reporter, KeyName(tenantID, caID), spec); err != nil {
 		err = fmt.Errorf("backendkms: tenant %s CA %s: %w", tenantID, caID, err)
 		// A cancelled request still deletes the key it made.
-		if delErr := s.DeleteCA(context.WithoutCancel(ctx), tenantID, caID); delErr != nil {
-			err = errors.Join(err, delErr)
-		}
-		return nil, err
+		return nil, errors.Join(err, deleteConfirmed(context.WithoutCancel(ctx), b, tenantID, caID, spec))
 	}
 	return signer, nil
+}
+
+// DeleteNonExportableCAKey deletes the key CreateNonExportableCAKey made with
+// the same arguments.
+func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) error {
+	spec, err := parseAlgorithm(algorithm)
+	if err != nil {
+		return err
+	}
+	b, err := s.inspectionView(tenantID, caID, backend)
+	if err != nil {
+		return err
+	}
+	return deleteConfirmed(ctx, b, tenantID, caID, spec)
+}
+
+// deleteConfirmed asks the backend to delete the key by its attributes and
+// takes only its own word that the key is gone. The listing is not asked: a
+// backend may leave out of it a key whose data it could not read.
+func deleteConfirmed(ctx context.Context, b *tenantView, tenantID, caID string, spec keySpec) error {
+	attrs, err := genAttrs(b.TenantScopedBackend, KeyName(tenantID, caID), spec)
+	if err != nil {
+		return err
+	}
+	err = b.DeleteKey(ctx, attrs)
+	for _, gone := range []error{backend.ErrKeyNotFound, xkms.ErrKeyNotFound, backenderr.ErrKeyDestroyed} {
+		if errors.Is(err, gone) {
+			return nil
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("backendkms: delete tenant %s CA %s key: %w", tenantID, caID, err)
+	}
+	return nil
 }
 
 // checkNonExportable refuses the key named name unless the backend reports,
