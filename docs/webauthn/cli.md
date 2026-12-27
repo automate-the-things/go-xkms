@@ -1,27 +1,27 @@
 # WebAuthn Relying Party — CLI
 
-> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-09-28
+> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The relying party is a server component and has **no CLI verbs of its own**.
-What the CLI offers is the client side of its ceremonies, all driven through
-the single ceremony driver `pkg/webauthn/client` (re-exported at
-`sdk/go/webauthnclient`) — see [`engineering.md`](engineering.md)
-§"The headless client". `xkey`, `xkmsctl` and `xkmsctl fido2` each use their
-own `RelyingParty`/`AuthenticatorAdapter` pair over that one driver; none
-reimplements the ceremony.
+What the CLI offers is the client side of its ceremonies. `xkmsctl user login`
+and `xkmsctl user invite redeem` run the authenticator side through the
+`HardwareAdapter` of `pkg/webauthn/client` (re-exported at
+`sdk/go/webauthnclient`) and the server side through the SDK client — see
+[`engineering.md`](engineering.md) §"The headless client".
 
-## Driving a ceremony from `xkmsctl`
+## `xkmsctl fido2` is not a relying-party ceremony
 
-`xkmsctl fido2` uses the headless client's `HardwareAdapter` (`pkg/fido2`) to
-run registration and authentication against a real authenticator:
+`xkmsctl fido2 register` and `xkmsctl fido2 authenticate` talk to the local
+authenticator only. They contact no relying party, enrol no passkey on the
+server and return no session. Verb and flag detail:
+[`../fido2-ctap2/cli.md`](../fido2-ctap2/cli.md).
 
-```
-xkmsctl fido2 list-devices
-xkmsctl fido2 register alice
-xkmsctl fido2 authenticate
-```
+## Enrolling a first passkey from `xkmsctl`
 
-Full verb and flag detail: [`../fido2-ctap2/cli.md`](../fido2-ctap2/cli.md).
+`xkmsctl user invite redeem <invite-link-or-token>` runs the invitation
+registration ceremony against a local CTAP2 authenticator
+(`cmd/xkmsctl/user_invite.go`). See
+[`../user-onboarding/cli.md`](../user-onboarding/cli.md).
 
 ## Driving it headlessly from `xkey`
 
@@ -34,7 +34,7 @@ and no human, which is how agents and CI authenticate. See
 `xkmsctl user login` drives the full server-side WebAuthn authentication
 ceremony against a local CTAP2 authenticator. An authenticator with a CTAP2
 PIN set refuses it unless the request carries the PIN, resolved by
-`resolvePINInput` (`cmd/xkmsctl/pin_input.go:70-72,80-109`), in the same
+`resolvePINInput` (`cmd/xkmsctl/pin_input.go:81`), in the same
 precedence order as the `xkey auth` verbs (`xkey`'s equivalent has no
 `--pin` flag; see
 [`go-xkey/docs/headless-webauthn/cli.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/headless-webauthn/cli.md)):
@@ -49,12 +49,11 @@ precedence order as the `xkey auth` verbs (`xkey`'s equivalent has no
 printf '%s' "$PIN" | xkmsctl user login admin@example.com --pin-stdin
 ```
 
-`xkmsctl user register` and `xkmsctl admin create --method fido2` no longer
-drive a local ceremony: they create the account and print a one-time
-activation invitation instead (go-xkms#1294 part B — see
-[`../user-onboarding/cli.md`](../user-onboarding/cli.md)), so neither takes
-`--pin*`, `--origin`, `--device`, `--timeout` or `--user-verification` any
-more.
+`xkmsctl user register` and `xkmsctl admin create --method fido2` drive no
+local ceremony: they create the account and print a one-time activation
+invitation (see [`../user-onboarding/cli.md`](../user-onboarding/cli.md)), so
+neither takes `--pin*`, `--origin`, `--device`, `--timeout` or
+`--user-verification`.
 
 ### The WebAuthn origin
 
@@ -80,6 +79,10 @@ address (a username, or a display-name form such as
 reported locally rather than as a remote authentication failure. Surrounding
 whitespace is trimmed.
 
+`--tenant <id>` signs in to an account of that tenant. Without it the server
+uses the tenant its `tenant_hosts` maps the request host to, else the system
+tenant.
+
 An authenticator with no PIN configured needs none — supply nothing. A missing
 PIN is reported as missing input naming these sources, and a wrong PIN reports
 the authenticator's remaining attempts before lockout. This is the
@@ -94,17 +97,17 @@ xkmsctl user get alice
 xkmsctl user list
 ```
 
-Configuration of the relying party — `RPID`, `RPOrigins`, `UserVerification`,
-`AttestationPreference`, `ResidentKeyRequirement`, `AuthenticatorAttachment`,
-`AllowPublicRegistration` — lives in the server's config file, documented in
+Configuration of the relying party — `rp_id`, `rp_origins`,
+`user_verification`, `attestation_preference`, `resident_key`,
+`authenticator_attachment`, `allow_public_registration` — lives in the server's config file, documented in
 [`engineering.md`](engineering.md) §Config. There is no CLI verb to change it,
-deliberately: `RPID` and `RPOrigins` are security parameters, and a runtime flag
+deliberately: `rp_id` and `rp_origins` are security parameters, and a runtime flag
 that could change them would be a way to re-anchor every credential.
 
 ## Parity coverage
 
 `CommandDefinition` entries exist for `fido2-register`, `fido2-authenticate`,
-`fido2-info`, `fido2-list-devices` and `fido2-wait-device` in
-`test/integration/api/commands/commands.go`, so the client side of the
-ceremonies runs on every protocol. The relying party itself has no verbs to
-define.
+`fido2-info`, `fido2-list-devices`, `fido2-wait-device` and `user-login` in
+`test/integration/api/commands/commands.go`. All but `fido2-list-devices` are
+skipped, because they need an authenticator. The relying party itself has no
+verbs to define.
