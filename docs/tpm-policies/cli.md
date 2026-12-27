@@ -1,6 +1,6 @@
 # TPM Policies — CLI
 
-> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-10-17
+> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 `xkmsctl` calls the API in [`api.md`](api.md) over any configured transport.
 `--tenant <id>` addresses another tenant's scope (system callers only; the
@@ -113,7 +113,7 @@ and `-o json` apply.
 | `xkey tpm policy describe <name> <text>` | | Replace the policy's description |
 | `xkey tpm policy list` | | Policies with their object counts; the built-in `platform` first |
 | `xkey tpm policy get <name>` | | A policy, its branches with their captured PCR values, and approval |
-| `xkey tpm policy update <name>` | `--branch <name>` with `--reference-values <corim>` | With `--branch` and `--reference-values`, approve that branch from a signed CoRIM, no re-key; with neither, re-approve a policy that has no pcr condition (server mode; local mode configures no reference signer) |
+| `xkey tpm policy update <name>` | `--branch <name>` with `--reference-values <corim>` | With `--branch` and `--reference-values`, approve that branch from a signed CoRIM, no re-key; with neither, re-approve a policy that has no pcr condition (in local mode the signer comes from `tpm-reference-signer.pem` in the data directory; without it a signed update is refused) |
 | `xkey tpm policy revoke <name>` | | Withdraw the approval |
 | `xkey tpm policy verify <name>` | | Compare with the live PCRs; exits non-zero when not satisfied |
 | `xkey tpm policy delete <name>` | | Refused, listing them, while objects are bound |
