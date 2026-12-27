@@ -168,7 +168,7 @@ Module and the toolchain cannot refuse it for us.
 
 ### Crypto the standard library cannot see
 
-Two post-quantum parameter sets have no Go Cryptographic Module
+ML-KEM-512 and SLH-DSA have no Go Cryptographic Module
 implementation and stay on `github.com/cloudflare/circl`, a library outside
 the module boundary that `crypto/fips140.Enabled()` cannot see and therefore
 cannot refuse on its own:
@@ -176,11 +176,14 @@ cannot refuse on its own:
 | Algorithm | Package | Why CIRCL |
 |-----------|---------|-----------|
 | ML-KEM-512 | `pkg/quantum/mlkem512` | `crypto/mlkem` implements only the 768 and 1024 parameter sets |
+| SLH-DSA (all twelve FIPS 205 parameter sets) | `pkg/quantum/slhdsa` | the standard library has no SLH-DSA |
 
 `pkg/quantum/mlkem512.New` and `.Create` are this algorithm's one shared
 seam: both refuse with `ErrFIPSMode` when `crypto/fips140.Enabled()` is true,
 before any CIRCL call runs. Every other exported method operates on an
 already-constructed `*MLKEM512`, so gating construction is sufficient.
+`pkg/quantum/slhdsa` refuses the same way in `New`, `Create` and
+`ParsePublicKey`, so SLH-DSA verification is refused in FIPS mode as well.
 
 Ed448, ML-DSA-44/65/87, and ML-KEM-768/1024 previously listed here as
 CIRCL-backed now use `crypto/mldsa` and `crypto/mlkem` respectively (see the
@@ -301,6 +304,7 @@ The FIPS strategy is consumed by several subsystems:
 | AEAD auto-selection | Forces AES-256-GCM over ChaCha20-Poly1305 ([AEAD Auto-Selection](../symmetric-aead/engineering.md#algorithm-auto-selection--pkgcryptoaeadautogo)) |
 | Key-ID grammar | `pkg/validation` and `pkg/xkms/keyid` validate spelling only; algorithm approval is enforced by the stdlib crypto package a caller reaches for, not here |
 | ML-KEM-512 | `pkg/quantum/mlkem512.New`/`.Create` refuse with `ErrFIPSMode` under `crypto/fips140.Enabled()`, since CIRCL is outside the module boundary the stdlib polices (see [Crypto the standard library cannot see](#crypto-the-standard-library-cannot-see)) |
+| SLH-DSA | `pkg/quantum/slhdsa.New`/`.Create`/`.ParsePublicKey` refuse with `ErrFIPSMode` for the same reason |
 | PKCS#11 authenticated wrapping | Refuses `C_WrapKeyAuthenticated` / `C_UnwrapKeyAuthenticated` with `CKR_MECHANISM_INVALID` when the runtime withholds arbitrary-IV GCM (see [AEAD construction](#aead-construction)) |
 
 Under `fips140=only`, `pkg/pkcs11/module` seals `CKM_AES_GCM` only under an IV

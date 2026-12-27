@@ -17,7 +17,8 @@ generation or operations.**
 | Generate ML-KEM-512/768/1024 key | **absent** | **absent** | **absent** | **absent** | same, `IsKEM()` branch | `C_GenerateKeyPair(CKM_ML_KEM_KEY_PAIR_GEN)` |
 | ML-DSA sign/verify | **absent** | **absent** | **absent** | **absent** | `MLDSAPrivateKey.Sign`/`Verify` | `C_SignInit(CKM_ML_DSA)` / `C_VerifyInit` |
 | ML-KEM encapsulate/decapsulate | **absent** | **absent** | **absent** | **absent** | `MLKEMPrivateKey.Encapsulate`/`Decapsulate` | `C_EncapsulateKey(CKM_ML_KEM)` / `C_DecapsulateKey` |
-| SLH-DSA / HSS / XMSS (any operation) | **absent** | **absent** | **absent** | **absent** | **absent** — no `pkg/quantum` package | **absent** — mechanisms declared, refused at `*Init` (see [`architecture.md`](architecture.md)) |
+| SLH-DSA generate, sign, verify | **absent** | **absent** | **absent** | **absent** | **absent** from the backend — call `pkg/quantum/slhdsa` directly (see [`engineering.md`](engineering.md)) | **absent** — mechanisms declared, refused at `*Init` (see [`architecture.md`](architecture.md)) |
+| HSS / XMSS (any operation) | **absent** | **absent** | **absent** | **absent** | **absent** — no `pkg/quantum` package | **absent** — mechanisms declared, refused at `*Init` (see [`architecture.md`](architecture.md)) |
 
 "Embedded (Go)" is not a network transport: it means constructing
 `*pkg/keyprovider/quantum.QuantumBackend` inside a Go process that imports
