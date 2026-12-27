@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import type { SuccessResponse } from '../types/common.js';
 import type {
   GeneratePIVCSRRequest,
@@ -26,7 +26,7 @@ import type {
 const BASE = '/api/v1/piv';
 
 function slotPath(slot: string, suffix: string): string {
-  return `${BASE}/slots/${encodeURIComponent(slot)}${suffix}`;
+  return `${BASE}/slots/${encodePathSegment(slot)}${suffix}`;
 }
 
 /** PIV smart-card slot operations. */

@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/hex"
 	"strconv"
 	"strings"
 
@@ -24,10 +25,9 @@ import (
 	xkmstpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
 
-// supportedPCRBankNames are the PCR banks a container quote may select, the
-// banks reference values cover. SHA-1 is not one: a SHA-1 bank is never
-// appraised.
-var supportedPCRBankNames = []string{"sha256", "sha384", "sha512"}
+// supportedPCRBankNames are the PCR banks a container quote may select, those
+// reference values cover. SHA-1 is not one: it is never appraised.
+var supportedPCRBankNames = pcrBankNames()
 
 // ContainerEvidence is a container host's TPM evidence as a container
 // runtime collects it: the quote, the separate PCR read and the attestation
@@ -113,7 +113,7 @@ func (a *Appraiser) AppraiseContainer(ctx context.Context, tenant string, ev *Co
 // selected registers in selection order. It does NOT carry the individual PCR
 // values, so those must come from a separate, unsigned TPM2_PCR_Read.
 //
-// Comparing golden values against that read alone establishes nothing: the
+// Comparing signed reference values against that read alone establishes nothing: the
 // read carries no signature, and a PCR can be extended in the window between
 // the quote and the read. bindQuotedPCRs closes the gap by requiring the
 // values that were read to reproduce the digest inside the signed body, and
@@ -126,7 +126,8 @@ func (a *Appraiser) AppraiseContainer(ctx context.Context, tenant string, ev *Co
 // structure or recomputes a digest.
 
 // boundPCRs is a PCR read that has been proven to agree with a signed quote.
-// Its values are the only ones Attest will compare against a golden set.
+// Its values are the only ones AppraiseHost compares against the signed
+// reference values.
 type boundPCRs struct {
 	// bank is the PCR bank the signed selection named.
 	bank string
@@ -362,10 +363,5 @@ func hexOrAbsent(b []byte) string {
 	if len(b) == 0 {
 		return "<absent>"
 	}
-	const hexDigits = "0123456789abcdef"
-	out := make([]byte, 0, len(b)*2)
-	for _, c := range b {
-		out = append(out, hexDigits[c>>4], hexDigits[c&0x0f])
-	}
-	return string(out)
+	return hex.EncodeToString(b)
 }
