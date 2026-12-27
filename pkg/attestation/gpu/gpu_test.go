@@ -18,6 +18,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -72,18 +73,26 @@ func newCert(t *testing.T, name string, ca bool, key *ecdsa.PrivateKey, parent *
 	return cert, der
 }
 
-func newKey(t *testing.T) *ecdsa.PrivateKey {
+func newKey(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
 	t.Helper()
-	k, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	k, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return k
 }
 
+// newChain is a chain whose keys are all on P-384.
 func newChain(t *testing.T) chain {
 	t.Helper()
-	rootKey, interKey, leafKey := newKey(t), newKey(t), newKey(t)
+	return newChainWithLeaf(t, elliptic.P384())
+}
+
+// newChainWithLeaf is a chain whose leaf key is on leafCurve, under a P-384
+// root and intermediate.
+func newChainWithLeaf(t *testing.T, leafCurve elliptic.Curve) chain {
+	t.Helper()
+	rootKey, interKey, leafKey := newKey(t, elliptic.P384()), newKey(t, elliptic.P384()), newKey(t, leafCurve)
 	root, _ := newCert(t, "GPU vendor root", true, rootKey, nil, nil)
 	inter, interDER := newCert(t, "GPU vendor intermediate", true, interKey, root, rootKey)
 	_, leafDER := newCert(t, "GPU device", false, leafKey, inter, interKey)
@@ -104,8 +113,8 @@ func request(nonce [NonceSize]byte) []byte {
 	return append(req, 0x00)
 }
 
-// response is the MEASUREMENTS response to req, signed by key over
-// SHA-384(req || response without signature), r || s.
+// response is the MEASUREMENTS response to req, signed by key as sign does
+// over req || response without signature.
 func response(t *testing.T, key *ecdsa.PrivateKey, req []byte, blocks []block, opaque []byte) []byte {
 	t.Helper()
 	var record []byte
@@ -125,16 +134,32 @@ func response(t *testing.T, key *ecdsa.PrivateKey, req []byte, blocks []block, o
 	return append(body, sign(t, key, req, body)...)
 }
 
+// sign is the signature r || s by key over req || body, each half as wide as
+// the key's curve, hashed with SHA-256 up to P-256, SHA-384 on P-384 and
+// SHA-512 on P-521.
 func sign(t *testing.T, key *ecdsa.PrivateKey, req, body []byte) []byte {
 	t.Helper()
-	digest := sha512.Sum384(append(append([]byte{}, req...), body...))
-	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+	transcript := append(append([]byte{}, req...), body...)
+	var digest []byte
+	switch bits := key.Curve.Params().BitSize; {
+	case bits <= 256:
+		d := sha256.Sum256(transcript)
+		digest = d[:]
+	case bits == 384:
+		d := sha512.Sum384(transcript)
+		digest = d[:]
+	default:
+		d := sha512.Sum512(transcript)
+		digest = d[:]
+	}
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig := make([]byte, 96)
-	r.FillBytes(sig[:48])
-	s.FillBytes(sig[48:])
+	size := (key.Curve.Params().BitSize + 7) / 8
+	sig := make([]byte, 2*size)
+	r.FillBytes(sig[:size])
+	s.FillBytes(sig[size:])
 	return sig
 }
 
@@ -399,7 +424,7 @@ func TestVerify_RefusesUnfitLeaf(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			rootKey, leafKey := newKey(t), newKey(t)
+			rootKey, leafKey := newKey(t, elliptic.P384()), newKey(t, elliptic.P384())
 			root, _ := newCert(t, "GPU vendor root", true, rootKey, nil, nil)
 			tmpl := &x509.Certificate{
 				SerialNumber:          big.NewInt(time.Now().UnixNano()),
@@ -519,6 +544,74 @@ func TestVerifyRefusesUnusableVMReport(t *testing.T) {
 			claims, err := Verify(ev, vm, Options{Roots: c.roots, Nonce: nonce})
 			if !errors.Is(err, ErrVMReport) || claims != nil {
 				t.Fatalf("Verify = %v, %v; want nil, ErrVMReport", claims, err)
+			}
+		})
+	}
+}
+
+// The leaf's curve selects the transcript hash and the signature width: a
+// report signed on P-256 or P-521 verifies, a signature of another curve's
+// width is malformed, and a curve SPDM names no hash for is refused although
+// the leaf signed the report.
+func TestVerify_LeafCurves(t *testing.T) {
+	cases := map[string]struct {
+		curve   elliptic.Curve
+		sigSize int // the signature is cut to this many bytes
+		want    error
+	}{
+		"P-256 leaf":                          {curve: elliptic.P256(), sigSize: 64},
+		"P-521 leaf":                          {curve: elliptic.P521(), sigSize: 132},
+		"P-521 leaf with a 64-byte signature": {curve: elliptic.P521(), sigSize: 64, want: ErrMalformed},
+		"P-224 leaf":                          {curve: elliptic.P224(), sigSize: 56, want: ErrSignature},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := newChainWithLeaf(t, tc.curve)
+			nonce := testNonce()
+			req := request(nonce)
+			resp := response(t, c.leafKey, req, testBlocks(), nil)
+			fullSize := 2 * ((tc.curve.Params().BitSize + 7) / 8)
+			resp = resp[:len(resp)-fullSize+tc.sigSize]
+			ev := Evidence{Request: req, Response: resp, CertChain: c.certs}
+			claims, err := Verify(ev, vmReports(nonce, ev)[VMFormatSEVSNPReport], Options{Roots: c.roots, Nonce: nonce})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("Verify: %v, want %v", err, tc.want)
+			}
+			if (claims != nil) != (tc.want == nil) {
+				t.Fatalf("Verify claims = %v with error %v", claims, err)
+			}
+		})
+	}
+}
+
+// Each report is signed and bound, so only the field under test refuses it.
+func TestVerify_OpaqueAndVersionRefusals(t *testing.T) {
+	ev, nonce, c := fixture(t)
+
+	// The fixture's opaque data is 6 bytes, its P-384 signature 96. The
+	// length claims one byte more than both together.
+	const opaqueSize, sigSize = 6, 96
+	body := append([]byte{}, ev.Response[:len(ev.Response)-sigSize]...)
+	binary.LittleEndian.PutUint16(body[len(body)-opaqueSize-2:], opaqueSize+sigSize+1)
+	longOpaque := ev
+	longOpaque.Response = append(body, sign(t, c.leafKey, ev.Request, body)...)
+
+	version1 := vmReports(nonce, ev)[VMFormatSEVSNPReport]
+	binary.LittleEndian.PutUint32(version1.Data, 1)
+
+	cases := map[string]struct {
+		ev   Evidence
+		vm   VMReport
+		want error
+	}{
+		"opaque length above the bytes that remain": {ev: longOpaque, vm: vmReports(nonce, longOpaque)[VMFormatSEVSNPReport], want: ErrMalformed},
+		"SNP report version 1":                      {ev: ev, vm: version1, want: ErrVMReport},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			claims, err := Verify(tc.ev, tc.vm, Options{Roots: c.roots, Nonce: nonce})
+			if !errors.Is(err, tc.want) || claims != nil {
+				t.Fatalf("Verify = %v, %v; want nil, %v", claims, err, tc.want)
 			}
 		})
 	}
