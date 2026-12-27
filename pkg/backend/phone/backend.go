@@ -340,8 +340,10 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 // sign operations to the phone.
 //
 // An ML-DSA key held in software is returned only for attrs whose AttestLevel
-// is types.AttestLevelSoftware, as ListKeys reports it, and a request that
-// names a parameter set gets a key of that set only.
+// is types.AttestLevelSoftware, as ListKeys reports it. A request that names
+// an algorithm gets a key of it only, for ML-DSA one of the parameter set it
+// names; any other key is refused with ErrInvalidResponse. Signer and Decrypter
+// follow the same rules.
 func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	if b.closed.Load() {
 		return nil, ErrBackendClosed
@@ -350,6 +352,18 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, ErrInvalidConfig
 	}
 
+	algorithm, pubKey, err := b.resolveKey(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+
+	return newPhoneSigner(b, attrs.CN, algorithm, pubKey), nil
+}
+
+// resolveKey asks the phone for the key attrs name and returns its phone
+// algorithm and public key. It refuses an ML-DSA key held elsewhere than attrs
+// ask and a key of another algorithm than attrs name.
+func (b *Backend) resolveKey(ctx context.Context, attrs *types.KeyAttributes) (string, crypto.PublicKey, error) {
 	ctx, cancel := context.WithTimeout(ctx, b.config.RequestTimeout)
 	defer cancel()
 
@@ -358,29 +372,22 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		KeyID: attrs.CN,
 	})
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
 	keyInfo, err := pairingproto.DecodeResult[pairingproto.LocalGetKeyInfoResult](infoResp)
 	if err != nil {
-		return nil, ErrInvalidResponse
+		return "", nil, ErrInvalidResponse
 	}
 
 	if _, isMLDSA := mldsaParameters(keyInfo.Algorithm); isMLDSA {
 		if err := checkMLDSABacking(attrs, phoneAttestLevel(keyInfo.SecurityLevel, keyInfo.StrongBoxBacked)); err != nil {
-			return nil, err
+			return "", nil, err
 		}
 	}
 
-	// A request naming an ML-DSA parameter set must get a key of that set.
-	if attrs.QuantumAttributes != nil || attrs.KeyAlgorithm == x509.MLDSA {
-		requested, err := mapAlgorithm(attrs)
-		if err != nil {
-			return nil, err
-		}
-		if keyInfo.Algorithm != requested {
-			return nil, ErrInvalidResponse
-		}
+	if err := checkNamedAlgorithm(attrs, keyInfo.Algorithm); err != nil {
+		return "", nil, err
 	}
 
 	// Retrieve the public key in DER format.
@@ -389,20 +396,24 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		Format: "der",
 	})
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
 	pubResult, err := pairingproto.DecodeResult[pairingproto.LocalGetPublicKeyResult](pubResp)
 	if err != nil {
-		return nil, ErrInvalidResponse
+		return "", nil, ErrInvalidResponse
 	}
 
 	pubKey, err := parsePublicKey(pubResult.PublicKey, keyInfo.Algorithm)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
-	return newPhoneSigner(b, attrs.CN, keyInfo.Algorithm, pubKey), nil
+	if err := checkNamedFamily(attrs, pubKey); err != nil {
+		return "", nil, err
+	}
+
+	return keyInfo.Algorithm, pubKey, nil
 }
 
 // DeleteKey removes a key from the phone's hardware keystore.
@@ -530,42 +541,12 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 		return nil, ErrInvalidConfig
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, b.config.RequestTimeout)
-	defer cancel()
-
-	// Retrieve key info to get the algorithm.
-	infoResp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGetKeyInfo, &pairingproto.LocalGetKeyInfoParams{
-		KeyID: attrs.CN,
-	})
+	algorithm, pubKey, err := b.resolveKey(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
 
-	keyInfo, err := pairingproto.DecodeResult[pairingproto.LocalGetKeyInfoResult](infoResp)
-	if err != nil {
-		return nil, ErrInvalidResponse
-	}
-
-	// Retrieve the public key in DER format.
-	pubResp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGetPublicKey, &pairingproto.LocalGetPublicKeyParams{
-		KeyID:  attrs.CN,
-		Format: "der",
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	pubResult, err := pairingproto.DecodeResult[pairingproto.LocalGetPublicKeyResult](pubResp)
-	if err != nil {
-		return nil, ErrInvalidResponse
-	}
-
-	pubKey, err := parsePublicKey(pubResult.PublicKey, keyInfo.Algorithm)
-	if err != nil {
-		return nil, err
-	}
-
-	return newPhoneDecrypter(b, attrs.CN, keyInfo.Algorithm, pubKey), nil
+	return newPhoneDecrypter(b, attrs.CN, algorithm, pubKey), nil
 }
 
 // RotateKey is not supported by the phone backend. Keys stored in hardware
