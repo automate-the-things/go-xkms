@@ -35,12 +35,12 @@ import (
 // "held in software" is read as the silicon's "held in hardware".
 type siliconTPM struct{ *tpm2.Backend }
 
-func (s siliconTPM) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustody, error) {
-	c, err := s.Backend.KeyCustody(ctx, attrs)
-	if c == types.KeyCustodySoftwareNonExportable {
-		c = types.KeyCustodyNonExportable
+func (s siliconTPM) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustodyReport, error) {
+	r, err := s.Backend.KeyCustody(ctx, attrs)
+	if r.StorageClass == types.StorageSoftware {
+		r.StorageClass = types.StorageLocalHardware
 	}
-	return c, err
+	return r, err
 }
 
 // TestTPMManifestReopens is the third finding of #3119: a TPM-backed
@@ -67,18 +67,22 @@ func TestTPMManifestReopens(t *testing.T) {
 	require.NoError(t, err)
 
 	// The simulator holds the key in software and is refused as is.
-	_, err = NewBackendManifestKey(t.Context(), b, attrs, pub)
+	_, err = NewBackendManifestKey(t.Context(), b, attrs, pub, measuredCustody(pub))
 	require.ErrorIs(t, err, ErrNotHardwareBacked)
 
+	// A TPM's report alone, without measured claims, is refused too.
 	ka := siliconTPM{b}
-	mk, err := NewBackendManifestKey(t.Context(), ka, attrs, pub)
+	_, err = NewBackendManifestKey(t.Context(), ka, attrs, pub, CustodyClaims{})
+	require.ErrorIs(t, err, ErrCustodyUnproven)
+
+	mk, err := NewBackendManifestKey(t.Context(), ka, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	p, err := New(t.Context(), Config{Suite: suiteP256, ManifestKey: mk})
 	require.NoError(t, err)
 	data := []byte("a manifest wrapped to a TPM key opens after a restart")
 	m := disperse(t, p, objectIDTest, data)
 
-	reopened, err := NewBackendManifestKey(t.Context(), ka, attrs, pub)
+	reopened, err := NewBackendManifestKey(t.Context(), ka, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	p2, err := New(t.Context(), Config{Suite: suiteP256, ManifestKey: reopened})
 	require.NoError(t, err)
