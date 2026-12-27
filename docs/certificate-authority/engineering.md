@@ -164,6 +164,39 @@ Attestation* v1.00 r12 §8.1 and §8.2:
   and the OIDs `OIDTCGHwTypeTPM2` (2.23.133.1.2) and
   `OIDTCGOnEKPermIdSha256` (2.23.133.12.1).
 
+**AK certificates by credential activation** (`tcg_ak_activation.go`) —
+`BeginAKActivation(ctx, request, akPublicArea, ekCertChain)`
+verifies the EK certificate and returns a challenge only the TPM holding both
+that EK and the AK can answer; `CompleteAKActivation(ctx, activationID,
+activatedSecret, tenantID)` issues the certificate for the right answer. The
+EK certificate decides which of two kinds of AK certificate this is:
+
+- **A platform TPM's EK certificate** is verified against the TPM
+  manufacturers' anchors (`verifyEKCertificateChain`). The AK certificate has
+  the subject of the request and no virtual TPM policy.
+- **A virtual TPM's EK certificate**, one with the policy
+  1.3.6.1.4.1.29377.101.30 (`evidence.OIDVirtualTPMPolicy`), is verified by
+  `verifyVirtualEKCertificate` against this CA's endorsement intermediate
+  alone, never against the manufacturers' anchors, and with none of the
+  request's intermediates. Its subject must be the one `VTPMEKIssuer` writes,
+  the CA must have issued it for the request's tenant (`CertificateTenant` of
+  its serial), and it must not be revoked; it is looked up again at
+  completion. A refusal is `ErrTCGEKCertUntrusted`, or `ErrCertificateRevoked`
+  for a revoked one. A tenant or a revocation that cannot be read refuses.
+- The AK certificate of a virtual TPM carries the virtual TPM policy beside
+  the two TCG residency policies. Its common name is `ak-` and the common name
+  of the EK certificate, so it names the VM and the host; the subject and
+  subjectAltName of the request are not used. The signed certificate is
+  checked for the policy before it is stored:
+  `ErrVTPMAKVirtualPolicyMissing`.
+- Every other path refuses a virtual TPM: `EnrollDevice` its EK certificate,
+  `IssueLAKCertificate` its AK certificate, and the attested-caller gate its
+  AK certificate ([attested-peer](../attested-peer/engineering.md)). Only the
+  vTPM appraisal, which also requires the host's binding quote, accepts one.
+
+Tests: `pkg/ca/tcg_vtpm_ak_test.go`, and the whole path with two software TPMs
+in `pkg/attestation/vtpmappraisal/issued_certificates_simulator_test.go`.
+
 **Local Attestation Key (LAK) certificates** (`tcg_lak.go`) — go-xkms#715.
 TCG DevID v1 r12/v1.10 r9 §8 requires the IAK certificate's Subject to be a
 unique X.500 DN; WebAuthn Level 2 §8.3.1 requires the "tpm" attestation
@@ -185,7 +218,9 @@ Certificate"). The IAK's own certificate is unchanged.
   `signingCert`, this CA's own issuing certificate or the tenant's issuer
   certificate in multi-tenant mode — and is within its validity period
   (`verifyIAKTrustedForLAK`; revocation is deliberately not checked here, the
-  same as every other TCG issuance path in this file), and (b) the
+  same as every other TCG issuance path in this file) and is not a virtual
+  TPM's (`ErrTCGIAKUntrusted`: a LAK certificate carries no virtual TPM
+  policy, so the key would pass for a platform TPM's), and (b) the
   TPM2_Certify evidence itself via `tpm2.VerifyCertifyByCertificate`, which
   requires the IAK certificate to carry `tcg-kp-AIKCertificate`
   (2.23.133.8.3), the signature over `CertifyInfo` to verify under the IAK's
@@ -356,12 +391,12 @@ where `truststore` is `sdk/go/truststore`. The SDK re-exports the CA's
 `errors.Is` checks on EK verification failures.
 
 - An IAK certificate's CN is `IAKCommonName(model, serial)` →
-  `iak-<model>-<serial>` (`tcg.go:484`); `IAKCertificateReader`
+  `iak-<model>-<serial>` (`tcg.go:519`); `IAKCertificateReader`
   (`interface.go:870`) reads one back. The SDK re-exports both
   (`sdk/go/acme/ca.go:44`, `:129`).
 - TCG device certificates carry NotAfter `99991231235959Z`, the RFC 5280
   "no well-defined expiration" value (`tcg.go:49`), and NotBefore one minute
-  in the past to absorb clock skew (`tcg.go:246`, `tcg_lak.go:179`).
+  in the past to absorb clock skew (`tcg.go:246`, `tcg_lak.go:182`).
 - Private extensions under the arc 1.3.6.1.4.1.29377.101
   (`tcg_oids.go:120-136`): `tp-issuerKeyStore` (.1), `tp-keyStore` (.2),
   `tp-fips140` (.3), `tp-tenantID` (.20), `tp-networkZone` (.21); built by
@@ -536,7 +571,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   request's, never one the CSR asserts:
   - `SignCSR`/`IssueCertificate*` through the `issueSignedSpec` funnel
     (`pkg/ca/ca.go:3332`) take `SignOptions.TenantID` / `CertificateRequest.TenantID`;
-  - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:238`, `:431`, `:661`, `:694`)
+  - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:238`, `:461`, `:696`, `:729`)
     take `CertificateRequest.TenantID`;
   - the xkms servicers pass the authenticated caller's tenant (`callerTenant`,
     `pkg/xkms/servicer_ca_tcg.go:56`, `:127`, `:158`, `pkg/xkms/servicer_piv.go:135`,
