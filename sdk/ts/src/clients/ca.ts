@@ -20,8 +20,6 @@ import type {
   GetCABundleResponse,
   GetCACertificateResponse,
   IsRevokedResponse,
-  IssueAKCertificateRequest,
-  IssueAKCertificateResponse,
   IssueCertificateRequest,
   IssueCertificateResponse,
   IssueEKCertificateRequest,
@@ -80,11 +78,6 @@ export class CaClient {
   /** POST /api/v1/ca/tcg/ek */
   issueEK(req: IssueEKCertificateRequest): Promise<IssueEKCertificateResponse> {
     return this.http.request('POST', `${BASE}/tcg/ek`, { body: req });
-  }
-
-  /** POST /api/v1/ca/tcg/ak */
-  issueAK(req: IssueAKCertificateRequest): Promise<IssueAKCertificateResponse> {
-    return this.http.request('POST', `${BASE}/tcg/ak`, { body: req });
   }
 
   /** POST /api/v1/ca/tcg/sign-csr */
