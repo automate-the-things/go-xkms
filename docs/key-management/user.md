@@ -41,6 +41,10 @@ xkmsctl backends list
 xkmsctl key generate signing-key --backend tpm2 --key-algorithm ecdsa --curve P-256
 ```
 
+A key's name is unique within its backend (and tenant), whatever its algorithm:
+generating, importing or copying to a name in use is refused and leaves the
+existing key as it is. To replace a key's material and keep its name, rotate it.
+
 Once created, a key stays in its backend. Moving it is `key copy`, and only
 works if the source key is exportable.
 
