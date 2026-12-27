@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -24,7 +23,7 @@ import (
 func TestServiceBoundary_IssueCertificate_RecordsOperation(t *testing.T) {
 	svc := setupServiceWithCA(t, &mockCA{issueSerial: "abcdef01"})
 	requireOperationRecorded(t, metrics.OpIssueCert, caMetricsBackend, func() error {
-		_, err := svc.IssueCertificate(context.Background(), &transport.IssueCertificateRequest{CommonName: "test.example.com"})
+		_, err := svc.IssueCertificate(systemCtx(), &transport.IssueCertificateRequest{CommonName: "test.example.com"})
 		return err
 	})
 }
@@ -32,7 +31,7 @@ func TestServiceBoundary_IssueCertificate_RecordsOperation(t *testing.T) {
 func TestServiceBoundary_IssueCertificate_RecordsError(t *testing.T) {
 	svc := setupServiceWithCA(t, &mockCA{issueErr: ErrOperationFailed})
 	requireOperationErrorRecorded(t, metrics.OpIssueCert, caMetricsBackend, func() error {
-		_, err := svc.IssueCertificate(context.Background(), &transport.IssueCertificateRequest{CommonName: "test.example.com"})
+		_, err := svc.IssueCertificate(systemCtx(), &transport.IssueCertificateRequest{CommonName: "test.example.com"})
 		return err
 	})
 }
@@ -56,7 +55,7 @@ func TestServiceBoundary_RevokeCertificate_RecordsError(t *testing.T) {
 func TestServiceBoundary_GenerateCRL_RecordsOperation(t *testing.T) {
 	svc := setupServiceWithCA(t, &mockCA{crlDER: []byte("crl")})
 	requireOperationRecorded(t, metrics.OpGenerateCRL, caMetricsBackend, func() error {
-		_, err := svc.GenerateCRL(context.Background(), &transport.GenerateCRLRequest{})
+		_, err := svc.GenerateCRL(systemCtx(), &transport.GenerateCRLRequest{})
 		return err
 	})
 }
@@ -64,7 +63,7 @@ func TestServiceBoundary_GenerateCRL_RecordsOperation(t *testing.T) {
 func TestServiceBoundary_GenerateCRL_RecordsError(t *testing.T) {
 	svc := setupServiceWithCA(t, &mockCA{crlErr: ErrOperationFailed})
 	requireOperationErrorRecorded(t, metrics.OpGenerateCRL, caMetricsBackend, func() error {
-		_, err := svc.GenerateCRL(context.Background(), &transport.GenerateCRLRequest{})
+		_, err := svc.GenerateCRL(systemCtx(), &transport.GenerateCRLRequest{})
 		return err
 	})
 }

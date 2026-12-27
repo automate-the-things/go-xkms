@@ -202,7 +202,7 @@ func TestKeyUse_AdmittedThroughTheKeyPolicy(t *testing.T) {
 			t.Run("pending deletion", func(t *testing.T) {
 				svc := admissionService(t)
 				call := tc.prepare(t, svc)
-				require.NoError(t, svc.DeleteKey(context.Background(), "software", tc.keyID))
+				require.NoError(t, svc.DeleteKey(systemCtx(), "software", tc.keyID))
 				var unavailable *keypolicy.KeyUnavailableError
 				require.ErrorAs(t, call(), &unavailable)
 				assert.Equal(t, keypolicy.StatusPendingDeletion, unavailable.Status)

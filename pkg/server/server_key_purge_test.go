@@ -14,7 +14,6 @@
 package server
 
 import (
-	"context"
 	"errors"
 	"testing"
 	"time"
@@ -53,7 +52,7 @@ func TestServer_StartsKeyPurge(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(policies)
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	generate := func(keyID string) {
 		_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: keyID, KeyType: "signing", Algorithm: "ed25519"})
 		require.NoError(t, err)

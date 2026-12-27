@@ -106,7 +106,7 @@ func TestSignCSR_TLSPeerIssuesBothUsages(t *testing.T) {
 	svc := NewService(nil, nil, nil)
 	svc.SetCA(xkmsService)
 
-	resp, err := svc.SignCSR(context.Background(), &pb.SignCSRRequest{
+	resp, err := svc.SignCSR(systemCallerCtx(), &pb.SignCSRRequest{
 		CsrPem: tlsPeerCSR(t), Profile: "tls-peer", ValidityDays: 30,
 	})
 	require.NoError(t, err)

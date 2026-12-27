@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -30,7 +29,7 @@ import (
 // key, version record or policy record behind.
 func TestUsedKey_RotateThenDelete(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	plaintext := []byte("payload")
 
 	encrypt := func() (*transport.EncryptResponse, error) {

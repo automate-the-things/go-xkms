@@ -15,7 +15,6 @@ package admin
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -92,7 +91,7 @@ func coreTenantRoutes(t *testing.T) http.Handler {
 // serveTenantRequest sends one request to h and returns the recorded answer.
 func serveTenantRequest(t *testing.T, h http.Handler, method, path string, body []byte) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), method, path, bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(platformCtx(), method, path, bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -127,9 +126,9 @@ func TestCreateTenantForm_CreatesTenantInAdminService(t *testing.T) {
 
 	svc := mustTenantAwareAdminService(t, nil, nil, nil, slog.New(slog.DiscardHandler), "1.0.0")
 	svc.SetTenantService(newFakeTenantServicer())
-	_, err := svc.CreateTenant(context.Background(), req)
+	_, err := svc.CreateTenant(platformCtx(), req)
 	require.NoError(t, err)
-	got, err := svc.GetTenant(context.Background(), form["id"])
+	got, err := svc.GetTenant(platformCtx(), form["id"])
 	require.NoError(t, err)
 	assert.Equal(t, form["name"], got.Name)
 }

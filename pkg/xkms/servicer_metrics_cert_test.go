@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,7 +30,7 @@ func metricsCertService(t *testing.T) (*XKMSService, *mockKeyStore) {
 	svc, err := Get()
 	require.NoError(t, err)
 	certPEM, _ := testCertPEM(t)
-	require.NoError(t, svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+	require.NoError(t, svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 		Backend: "software", KeyID: "metrics-cert", CertificatePEM: certPEM,
 	}))
 	return svc, software
@@ -40,7 +39,7 @@ func metricsCertService(t *testing.T) (*XKMSService, *mockKeyStore) {
 func TestServiceBoundary_GetCertificate_RecordsOperation(t *testing.T) {
 	svc, _ := metricsCertService(t)
 	requireOperationRecorded(t, metrics.OpGet, "software", func() error {
-		_, err := svc.GetCertificate(context.Background(), "software", "metrics-cert")
+		_, err := svc.GetCertificate(systemCtx(), "software", "metrics-cert")
 		return err
 	})
 }
@@ -48,7 +47,7 @@ func TestServiceBoundary_GetCertificate_RecordsOperation(t *testing.T) {
 func TestServiceBoundary_GetCertificate_RecordsError(t *testing.T) {
 	svc, _ := metricsCertService(t)
 	requireOperationErrorRecorded(t, metrics.OpGet, "software", func() error {
-		_, err := svc.GetCertificate(context.Background(), "software", "absent")
+		_, err := svc.GetCertificate(systemCtx(), "software", "absent")
 		return err
 	})
 }
@@ -56,21 +55,21 @@ func TestServiceBoundary_GetCertificate_RecordsError(t *testing.T) {
 func TestServiceBoundary_DeleteCertificate_RecordsOperation(t *testing.T) {
 	svc, _ := metricsCertService(t)
 	requireOperationRecorded(t, metrics.OpDelete, "software", func() error {
-		return svc.DeleteCertificate(context.Background(), "software", "metrics-cert")
+		return svc.DeleteCertificate(systemCtx(), "software", "metrics-cert")
 	})
 }
 
 func TestServiceBoundary_DeleteCertificate_RecordsError(t *testing.T) {
 	svc, _ := metricsCertService(t)
 	requireOperationErrorRecorded(t, metrics.OpDelete, "software", func() error {
-		return svc.DeleteCertificate(context.Background(), "software", "absent")
+		return svc.DeleteCertificate(systemCtx(), "software", "absent")
 	})
 }
 
 func TestServiceBoundary_ListCertificates_RecordsOperation(t *testing.T) {
 	svc, _ := metricsCertService(t)
 	requireOperationRecorded(t, metrics.OpList, "software", func() error {
-		_, err := svc.ListCertificates(context.Background(), "software")
+		_, err := svc.ListCertificates(systemCtx(), "software")
 		return err
 	})
 }
@@ -79,7 +78,7 @@ func TestServiceBoundary_ListCertificates_RecordsError(t *testing.T) {
 	svc, software := metricsCertService(t)
 	software.listCertsErr = ErrOperationFailed
 	requireOperationErrorRecorded(t, metrics.OpList, "software", func() error {
-		_, err := svc.ListCertificates(context.Background(), "software")
+		_, err := svc.ListCertificates(systemCtx(), "software")
 		return err
 	})
 }

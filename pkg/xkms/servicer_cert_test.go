@@ -90,7 +90,7 @@ func TestSaveCertificate_GaugeOnReplace(t *testing.T) {
 	before := gaugeValue(t, metrics.CertsTotal, "software")
 	for range 2 {
 		certPEM, _ := testCertPEM(t)
-		require.NoError(t, svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+		require.NoError(t, svc.SaveCertificate(systemCtx(), &transport.SaveCertificateRequest{
 			Backend:        "software",
 			KeyID:          "replaced-cert",
 			CertificatePEM: certPEM,
@@ -98,7 +98,7 @@ func TestSaveCertificate_GaugeOnReplace(t *testing.T) {
 		assert.Equal(t, before+1, gaugeValue(t, metrics.CertsTotal, "software"))
 	}
 
-	listed, err := svc.ListCertificates(context.Background(), "software")
+	listed, err := svc.ListCertificates(systemCtx(), "software")
 	require.NoError(t, err)
 	assert.Len(t, listed.Certificates, 1)
 }

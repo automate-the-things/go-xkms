@@ -315,7 +315,7 @@ func TestRotateOnLimit_LateMeterReadsTheCommittedVersion(t *testing.T) {
 		blind.onEncrypt = nil // the retry below runs without a rotation
 		go func() {
 			defer close(done)
-			_, rotateErr = svc.RotateDueKeys(context.Background(), "", time.Now())
+			_, rotateErr = svc.RotateDueKeys(systemCtx(), "", time.Now())
 		}()
 		select {
 		case <-committed:
@@ -373,9 +373,9 @@ func TestRotateOnLimit_OneBatchReportsEachLevel(t *testing.T) {
 	for keyID, n := range map[string]int{"aead": 26, "chacha": 30} {
 		_, err := svc.SetKeySafety(ctxFor(""), &transport.SetKeySafetyRequest{Backend: "software", KeyID: keyID, MaxBytes: 100})
 		require.NoError(t, err)
-		k, err := svc.resolveKeyIn(context.Background(), "software", keyID)
+		k, err := svc.resolveKeyIn(systemCtx(), "software", keyID)
 		require.NoError(t, err)
-		_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
+		_, err = svc.updatePolicyRecord(systemCtx(), k, func(rec *keypolicy.Record, _ time.Time) error {
 			rec.Usage.Version = 1
 			rec.Usage.Bytes = rec.Usage.BytesBase + 70
 			return nil
@@ -405,9 +405,9 @@ func TestRotateOnLimit_PolicySaveKeepsTheDeadline(t *testing.T) {
 		require.NoError(t, err)
 		scheduled := time.Now().Add(time.Hour)
 		setScheduledRotation(t, svc, "aead", true, scheduled)
-		k, err := svc.resolveKeyIn(context.Background(), "software", "aead")
+		k, err := svc.resolveKeyIn(systemCtx(), "software", "aead")
 		require.NoError(t, err)
-		_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
+		_, err = svc.updatePolicyRecord(systemCtx(), k, func(rec *keypolicy.Record, _ time.Time) error {
 			rec.Policy = &keypolicy.Policy{RotationRequired: true}
 			return nil
 		})
@@ -436,7 +436,7 @@ func TestRotateOnLimit_PolicySaveKeepsTheDeadline(t *testing.T) {
 		assert.Equal(t, before, rot.NextRotation, "still due")
 		assert.Equal(t, deadline, rot.Deadline, "the schedule's deadline is kept")
 		require.NoError(t, decryptOf(svc, "aead", first), "rotation_required does not refuse the key")
-		rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+		rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 		require.NoError(t, err)
 		assert.Equal(t, []string{"aead"}, rotated, "the next tick rotates it")
 	})
@@ -459,7 +459,7 @@ func TestRotateOnLimit_PolicySaveKeepsTheDeadline(t *testing.T) {
 		rot := rotationOf(t, svc, "aead")
 		assert.Equal(t, marked, rot.NextRotation, "still due")
 		assert.Equal(t, scheduled, rot.Deadline, "the schedule's deadline is kept")
-		rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+		rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 		require.NoError(t, err)
 		assert.Equal(t, []string{"aead"}, rotated, "the next tick rotates it")
 	})
@@ -478,7 +478,7 @@ func TestRotateOnLimit_PolicySaveKeepsTheDeadline(t *testing.T) {
 		assert.Equal(t, before, rot.NextRotation, "still due under a new interval")
 		assert.GreaterOrEqual(t, rot.Deadline, now+7200, "the deadline follows the new schedule")
 		assert.LessOrEqual(t, rot.Deadline, time.Now().Unix()+7200)
-		rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+		rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 		require.NoError(t, err)
 		assert.Equal(t, []string{"aead"}, rotated)
 	})
@@ -511,15 +511,15 @@ func TestRotateOnLimit_PolicySaveDropsAReplacedVersionsMark(t *testing.T) {
 	setScheduledRotation(t, svc, "aead", true, time.Now().Add(time.Hour))
 	encryptOnce(t, svc, "aead") // 50%: marks the key due
 
-	k, err := svc.resolveKeyIn(context.Background(), "software", "aead")
+	k, err := svc.resolveKeyIn(systemCtx(), "software", "aead")
 	require.NoError(t, err)
-	marked, err := svc.loadPolicyRecord(context.Background(), k)
+	marked, err := svc.loadPolicyRecord(systemCtx(), k)
 	require.NoError(t, err)
 	require.NotZero(t, marked.Rotation.Deadline, "marked due")
 	_, err = svc.RotateKey(ctxFor(""), &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
 	require.NoError(t, err)
 	// The record as it stands when the rotation's bookkeeping failed.
-	_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
+	_, err = svc.updatePolicyRecord(systemCtx(), k, func(rec *keypolicy.Record, _ time.Time) error {
 		rec.Rotation, rec.Usage = marked.Rotation, marked.Usage
 		return nil
 	})
@@ -530,7 +530,7 @@ func TestRotateOnLimit_PolicySaveDropsAReplacedVersionsMark(t *testing.T) {
 		Policy: &transport.RotationPolicy{Enabled: true, AutoRotate: true, IntervalSeconds: 3600},
 	})
 	require.NoError(t, err)
-	rotated, err := svc.RotateDueKeys(context.Background(), "", time.Now())
+	rotated, err := svc.RotateDueKeys(systemCtx(), "", time.Now())
 	require.NoError(t, err)
 	assert.Empty(t, rotated, "the new version is not rotated for the old one's use")
 	rot := rotationOf(t, svc, "aead")

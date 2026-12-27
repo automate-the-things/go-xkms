@@ -186,7 +186,7 @@ func TestPendingDeletionKey_VerifyRefused(t *testing.T) {
 // neither encrypts nor opens what it sealed before.
 func TestPendingDeletionKey_EncryptDecryptRefused(t *testing.T) {
 	svc := keyManagementService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	sealed, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("payload")})
 	require.NoError(t, err)
