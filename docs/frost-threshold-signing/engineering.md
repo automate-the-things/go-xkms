@@ -23,10 +23,10 @@ by `attrs.CN` (and `attrs.TenantID`):
 | `ListKeys(ctx) ([]*types.KeyAttributes, error)` | `backend.go:283`. |
 | `Signer(ctx, attrs) (crypto.Signer, error)` | `backend.go:322`. Works only when the key's `MinSigners` is 1; otherwise `*ThresholdSigningNotSupportedError` (`backend.go:358-359`). |
 | `Decrypter(ctx, attrs) (crypto.Decrypter, error)` | `backend.go:371`. Always fails: `ErrDecryptionNotSupported` — FROST is signing-only per RFC 9591. |
-| `RotateKey(ctx, attrs) error` | `backend.go:377`. Reads the key's public metadata, deletes the key, and generates a new one with the same threshold, total, algorithm, participants and participant ID. Every participant must import a new package: the old shares no longer match. |
-| `PublicKeyPackage(ctx, attrs)` | `backend.go:442`. The group public key and verification shares, read without unsealing the secret share. |
-| `ImportKeyPackage(ctx, attrs, pkg)` | `backend.go:464`. Stores a dealer package. |
-| `Close() error` | `backend.go:500`. |
+| `RotateKey(ctx, attrs) error` | `backend.go:386`. Generates a new key package with the stored key's threshold, total, algorithm, participants and participant ID, seals its secret share, and only then replaces the stored records; when a save fails, the old records are put back, so a failed rotation keeps the old key. A key generation refuses, such as an imported one with threshold 1, cannot be rotated. Every participant must import a new package: the old shares no longer match. |
+| `PublicKeyPackage(ctx, attrs)` | `backend.go:452`. The group public key and verification shares, read without unsealing the secret share. |
+| `ImportKeyPackage(ctx, attrs, pkg)` | `backend.go:474`. Stores a dealer package. |
+| `Close() error` | `backend.go:510`. |
 | `GenerateNonces(keyID string) (*NoncePackage, error)` | `rounds.go:49`. Round 1: this participant's secret nonces and public commitments. Records nothing; the nonce is claimed in Round 2. |
 | `SignRound(keyID string, message []byte, nonces *NoncePackage, commitments []*Commitment) (*SignatureShare, error)` | `rounds.go:158`. Round 2: with `EnableNonceTracking`, first claims the nonce (`NonceTracker.Claim`, `rounds.go:198`, see "Nonce claims" below), then produces this participant's signature share. A nonce already claimed fails with `*NonceReuseError` before any share is computed. |
 | `Aggregate(keyID string, message []byte, commitments []*Commitment, shares []*SignatureShare) ([]byte, error)` | `rounds.go:329`. Combines ≥ threshold shares into the final Schnorr signature; an aggregation failure is a `*CulpritError` carrying `KeyID` and the underlying `Reason` (`rounds.go:409-412`). Its `Culprits` field is not filled in, so the error does not identify which participant sent a bad share. |
@@ -344,11 +344,11 @@ The REST, gRPC and MCP FROST handlers are thin adapters over
 |---|---|---|
 | `XKMSService.FrostGenerateKey` | `pkg/xkms/servicer_frost.go:253` | Participant mode stores the key for the caller's tenant; dealer mode returns every package and stores nothing. Both require a registered FROST backend. |
 | `XKMSService.FrostImportKey` | `servicer_frost.go:364` | Imports one package into the caller's tenant, replacing only that tenant's key of the same ID. |
-| `XKMSService.FrostListKeys` | `servicer_frost.go:406` | The caller's tenant's keys, ordered by key ID; every tenant's for a platform-scoped caller. Describes each key from its public package (`FrostBackend.PublicKeyPackage`, `pkg/keyprovider/frost/backend.go:442`) without unsealing the secret share. |
+| `XKMSService.FrostListKeys` | `servicer_frost.go:406` | The caller's tenant's keys, ordered by key ID; every tenant's for a platform-scoped caller. Describes each key from its public package (`FrostBackend.PublicKeyPackage`, `pkg/keyprovider/frost/backend.go:452`) without unsealing the secret share. |
 | `XKMSService.FrostGetKey` / `FrostDeleteKey` | `servicer_frost.go:450`, `:484` | Resolve the key ID inside the caller's tenant. |
 | `XKMSService.FrostGenerateNonces` / `FrostSignRound` / `FrostAggregate` / `FrostVerify` | `servicer_frost.go:518`, `:535`, `:583`, `:620` | Resolve the key ID inside the caller's tenant, then drive the round API by storage key ID. `FrostVerify` reports a signature that does not verify as `Valid: false` with a `Reason`, not as an error. |
 | `frost.StorageKeyID(tenantID, keyID)` | `pkg/keyprovider/frost/tenant.go:46` | `keyID` for a platform key, `tenantID:keyID` for a tenant's key; validates both halves. The round API (`GenerateNonces`, `SignRound`, `Aggregate`, `Verify`) takes this ID and re-validates it (`validateStorageKeyID`, `tenant.go:73`). |
-| `FrostBackend.ImportKeyPackage` | `pkg/keyprovider/frost/backend.go:464` | Stores a dealer package under the key `attrs` names, stamping `attrs.TenantID`. |
+| `FrostBackend.ImportKeyPackage` | `pkg/keyprovider/frost/backend.go:474` | Stores a dealer package under the key `attrs` names, stamping `attrs.TenantID`. |
 | `KeyMetadata.TenantID` | `pkg/keyprovider/frost/storage.go:38` | The owning tenant, empty for a platform key; `ListKeys` reports it as `KeyAttributes.TenantID`. |
 
 Invariants:
