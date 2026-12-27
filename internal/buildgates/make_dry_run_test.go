@@ -78,10 +78,23 @@ func TestMakeDryRunStartsNoContainer(t *testing.T) {
 			t.Errorf("make -n ran %q", call)
 		}
 	}
+	if err := os.WriteFile(log, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := makeN("integration-images-pull", "INTEGRATION_IMAGE_REFS=image=registry.invalid/image@sha256:0")
+	if err != nil {
+		t.Fatalf("make -n integration-images-pull: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "docker image inspect") {
+		t.Errorf("make -n integration-images-pull does not print its docker command:\n%s", out)
+	}
+	for _, call := range nonEmptyLines(readCalls(t, log)) {
+		t.Errorf("make -n integration-images-pull ran %q", call)
+	}
 }
 
 // dryRunEffect matches a command make -n must not run.
-var dryRunEffect = regexp.MustCompile(`\$\(GO\) test|\$\(GOTEST\)|\bgo test |\bdocker (run|compose|build|push|pull)\b|\$\(DOCKER_COMPOSE\)|ci-registry\.sh handoff`)
+var dryRunEffect = regexp.MustCompile(`\$\(GO\) test|\$\(GOTEST\)|\bgo test |\bdocker (run|compose|build|push|pull|image)\b|\$\(DOCKER_COMPOSE\)|ci-registry\.sh handoff`)
 
 // dryRunProblems returns the recipe lines of mk that name $(MAKE) and match
 // dryRunEffect. A define body is left out: make decides on the line that calls it.

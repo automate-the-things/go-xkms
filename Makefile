@@ -3573,6 +3573,9 @@ IT_PULL_IMAGES = $(if $(and $(IT_PULL_SUITES),$(if $(IT_PULL_UNDECLARED),,1)),$(
 # none (a local run, or a run that could not publish), it builds them itself,
 # as integration-test does.
 INTEGRATION_IMAGE_REFS ?=
+# In variables, so that make -n does not run the recipe line that calls docker.
+integration_dev_image_make = $(MAKE) --no-print-directory integration-dev-image
+integration_images_make = $(MAKE) --no-print-directory integration-images
 .PHONY: integration-images-pull
 ## integration-images-pull: Pull the images CI built once for the run (INTEGRATION_IMAGE_REFS), else build them
 integration-images-pull:
@@ -3582,11 +3585,11 @@ integration-images-pull:
 	@if [ -n "$(strip $(INTEGRATION_IMAGE_REFS))" ]; then \
 		if [ -n "$(filter go-xkms-dev,$(IT_PULL_IMAGES))" ] && ! docker image inspect $(INTEGRATION_DEV_IMAGE) >/dev/null 2>&1; then \
 			echo "::notice::No handed-over $(INTEGRATION_DEV_IMAGE); building it here (integration-dev-image)"; \
-			$(MAKE) --no-print-directory integration-dev-image; \
+			$(integration_dev_image_make); \
 		fi; \
 	else \
 		echo "::notice::No handed-over images; building them here (integration-images)"; \
-		$(MAKE) --no-print-directory integration-images; \
+		$(integration_images_make); \
 	fi
 
 # The fallback of integration-images-pull when the handed-over refs carry no
