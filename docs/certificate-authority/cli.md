@@ -168,7 +168,7 @@ issuance verbs.
 | `cert delete <key-id>` | key id | Remove it |
 | `cert list` | — | List stored certificates |
 | `cert exists <key-id>` | key id | Existence check |
-| `cert save-chain <key-id> <cert-file>...` | key id, PEM files | Store a chain |
+| `cert save-chain <key-id> <cert-file>...` | key id, PEM files with one or more certificates each | Store a chain. Files are read in order, leaf first; a file with a private key, a damaged block or text after its last certificate is refused and nothing is stored |
 | `cert get-chain <key-id>` | key id | Retrieve the chain |
 | `cert generate-ca` | flags | Generate a self-signed CA certificate and key locally |
 | `cert issue` | flags | Issue a certificate locally, signed by a CA certificate and key file |
