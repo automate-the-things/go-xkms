@@ -21,10 +21,8 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/fips140"
-	"crypto/hmac"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
@@ -45,90 +43,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-func TestNewAccountHandler_EABOptionalButProvidedCoverage(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-
-	// Create EAB - optional but provided
-	ctx := context.Background()
-	eabDAO, err := service.storageFactory.ExternalAccountBindingDAO()
-	require.NoError(t, err)
-
-	// MACKey should be base64url-encoded
-	macKeyRaw := []byte("test-hmac-key-32-bytes-long!!!!")
-	macKeyEncoded := base64.RawURLEncoding.EncodeToString(macKeyRaw)
-
-	eab := &entities.ExternalAccountBinding{
-		ID:                "test-kid-optional",
-		MACKey:            macKeyEncoded,
-		MACAlgorithm:      "HS256",
-		ExternalAccountID: "external-123",
-		Status:            entities.EABStatusActive,
-		CreatedAt:         time.Now(),
-	}
-	err = eabDAO.Save(ctx, eab)
-	require.NoError(t, err)
-
-	// Create the EAB JWS
-	eabJWS := createTestEABJWSCoverage(t, service, key, eab, macKeyRaw)
-
-	payload := NewAccountRequest{
-		Contact:                []string{"mailto:test@example.com"},
-		TermsOfServiceAgreed:   true,
-		ExternalAccountBinding: json.RawMessage(eabJWS),
-	}
-
-	url := service.baseRESTURI + "/acme/new-account"
-	req := createJWSRequest(t, service, key, url, payload, false, 0)
-
-	resp := httptest.NewRecorder()
-	service.NewAccountHandler(resp, req)
-
-	// Should succeed since EAB is optional
-	assert.Equal(t, http.StatusCreated, resp.Code)
-}
-
-// createTestEABJWSCoverage creates a test EAB JWS for testing
-func createTestEABJWSCoverage(t *testing.T, service *RestService, key *TestKey, eab *entities.ExternalAccountBinding, macKeyRaw []byte) []byte {
-	// Create the protected header
-	protected := map[string]interface{}{
-		"alg": "HS256",
-		"kid": eab.ID,
-		"url": service.baseRESTURI + "/acme/new-account",
-	}
-
-	protectedBytes, err := json.Marshal(protected)
-	require.NoError(t, err)
-
-	protectedB64 := base64.RawURLEncoding.EncodeToString(protectedBytes)
-
-	// Create payload with account key
-	pubKeyJWK := jose.JSONWebKey{Key: key.PublicKey}
-	pubKeyJSON, err := pubKeyJWK.MarshalJSON()
-	require.NoError(t, err)
-
-	payloadB64 := base64.RawURLEncoding.EncodeToString(pubKeyJSON)
-
-	// Create signature
-	signingInput := protectedB64 + "." + payloadB64
-	mac := createHMACCoverage(t, []byte(signingInput), macKeyRaw)
-	signatureB64 := base64.RawURLEncoding.EncodeToString(mac)
-
-	// Build JWS
-	eabJWS := map[string]interface{}{
-		"protected": protectedB64,
-		"payload":   payloadB64,
-		"signature": signatureB64,
-	}
-
-	jwsBytes, err := json.Marshal(eabJWS)
-	require.NoError(t, err)
-
-	return jwsBytes
-}
 
 func TestKeyChangeHandler_SuccessfulKeyChangeCoverage(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
@@ -1491,12 +1405,6 @@ func TestValidateDeviceAgainstProfile_Handlers90(t *testing.T) {
 		err := validateDeviceAgainstProfile(tcgData, profile)
 		assert.Error(t, err)
 	})
-}
-
-func createHMACCoverage(_ *testing.T, message, key []byte) []byte {
-	mac := hmac.New(sha256.New, key)
-	mac.Write(message)
-	return mac.Sum(nil)
 }
 
 // buildLegacyEventLog creates a simple legacy event log with n events

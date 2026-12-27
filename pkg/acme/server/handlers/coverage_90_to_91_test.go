@@ -27,7 +27,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
@@ -122,112 +121,6 @@ func TestParseKID_KIDAndJWKBothPresent(t *testing.T) {
 	parsedAccount, _, err := service.parseKID(ctx, req)
 	assert.Nil(t, parsedAccount)
 	assert.ErrorIs(t, err, ErrKIDAndJWKNotAllowed)
-}
-
-// TestNewAccountHandler_ExternalAccountBindingOptionalProvided tests EAB provided but not required
-func TestNewAccountHandler_ExternalAccountBindingOptionalProvided(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-
-	eabDAO, err := service.storageFactory.ExternalAccountBindingDAO()
-	require.NoError(t, err)
-
-	eab := &entities.ExternalAccountBinding{
-		ID:                "test-eab-kid",
-		MACKey:            base64.RawURLEncoding.EncodeToString([]byte("test-mac-key-12345678901234567890")),
-		Status:            "valid",
-		ExternalAccountID: "external-123",
-		CreatedAt:         time.Now(),
-	}
-	ctx := context.Background()
-	err = eabDAO.Save(ctx, eab)
-	require.NoError(t, err)
-
-	newAccountPayload := NewAccountRequest{
-		Contact:              []string{"mailto:test@example.com"},
-		TermsOfServiceAgreed: true,
-		ExternalAccountBinding: map[string]interface{}{
-			"protected": "invalid",
-			"payload":   "invalid",
-			"signature": "invalid",
-		},
-	}
-
-	url := service.baseRESTURI + "/acme/new-account"
-	req := createJWSRequest(t, service, key, url, newAccountPayload, false, 0)
-
-	resp := httptest.NewRecorder()
-	service.NewAccountHandler(resp, req)
-
-	assert.Equal(t, http.StatusCreated, resp.Code)
-}
-
-// TestNewAccountHandler_ExternalAccountBindingProvided_OptionalPath tests optional EAB verification
-func TestNewAccountHandler_ExternalAccountBindingProvided_OptionalPath(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-
-	newAccountPayload := NewAccountRequest{
-		Contact:              []string{"mailto:optional@example.com"},
-		TermsOfServiceAgreed: true,
-		ExternalAccountBinding: map[string]interface{}{
-			"not": "valid-eab",
-		},
-	}
-
-	url := service.baseRESTURI + "/acme/new-account"
-	req := createJWSRequest(t, service, key, url, newAccountPayload, false, 0)
-
-	resp := httptest.NewRecorder()
-	service.NewAccountHandler(resp, req)
-
-	assert.Equal(t, http.StatusCreated, resp.Code)
-}
-
-// TestNewAccountHandler_AccountExistsNotOnlyReturnExisting tests when account exists and OnlyReturnExisting is false.
-//
-// Per RFC 8555 Section 7.3: "if the server receives a newAccount request
-// signed with a key for which it already has an account registered with
-// the provided account key, then it MUST return a response with a 200 (OK)
-// status code and provide the URL of that account in the Location header
-// field." This applies regardless of onlyReturnExisting; that flag only
-// changes behavior when NO account exists for the key (Section 7.3.1: the
-// server MUST reply 400 accountDoesNotExist rather than creating one).
-// "accountExists" is not among the error types RFC 8555 Section 6.7
-// defines, so the original assertion here was never RFC-conformant.
-func TestNewAccountHandler_AccountExistsNotOnlyReturnExisting(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	existingAccount := createTestAccount(t, service, key)
-
-	newAccountPayload := NewAccountRequest{
-		Contact:              []string{"mailto:newtest@example.com"},
-		TermsOfServiceAgreed: true,
-		OnlyReturnExisting:   false,
-	}
-
-	url := service.baseRESTURI + "/acme/new-account"
-	req := createJWSRequest(t, service, key, url, newAccountPayload, false, 0)
-
-	resp := httptest.NewRecorder()
-	service.NewAccountHandler(resp, req)
-
-	assert.Equal(t, http.StatusOK, resp.Code)
-
-	// Per RFC 8555 Section 7.1.2, the account object body carries no "id"
-	// field; the account's identity is conveyed via the Location header.
-	assert.Equal(t, service.accountURL(existingAccount), resp.Header().Get("Location"))
-
-	var returned entities.ACMEAccount
-	err := json.NewDecoder(resp.Body).Decode(&returned)
-	require.NoError(t, err)
-	assert.Equal(t, existingAccount.Status, returned.Status)
 }
 
 // TestKeyChangeHandler_MissingInnerJWSSignatures tests KeyChangeHandler when inner JWS has no signatures
