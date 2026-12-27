@@ -1,11 +1,15 @@
 # Attested key release
 
-> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-10
+> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
 
 Key release on evidence is the one service that hands a tenant key or secret to a remote attester. A release policy names the platform class, the signed reference values, the values that must be among the proven and listed entries of the caller's log (`log_values`) and, always, that every entry of that log is listed by the signed set it names: no policy setting turns this off. The Verifier appraises the caller's fresh evidence against that policy, and the key leaves go-xkms only wrapped to a key bound in that evidence. go-quicbaas consumes it for unit secrets and volume keys; image-key-wrap and the confidential-node recovery path use it too. It does not seal keys locally to PCRs or to a guest measurement: tpm-policies and confidential-vm-provider do that, and a locally sealed key is a node-local cache, never the only copy.
+
+## What is built
+
+The decision, the challenge store, the wrapping and the audit events are a library, `pkg/keyrelease`, and the release condition is a field of the key policy. No transport serves `ReleaseChallenge` or `ReleaseKey` yet, and `sdk/go` does not export them. The only suite the build seals with is `DHKEM-P-256/HKDF-SHA-256/AES-256-GCM`. The acceptance below is the target.
 
 ## Acceptance
 

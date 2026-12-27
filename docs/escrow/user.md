@@ -1,14 +1,17 @@
 # Key Escrow — User Guide
 
-> **Status: NORMATIVE** · Feature: `escrow` · Repo: `go-xkms` · Last verified: 2026-09-15
+> **Status: NORMATIVE** · Feature: `escrow` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What this is for
 
 If the machine running `xkmsd` — its disk, its backend, the whole node — is
 destroyed, you need a copy of your durable keys somewhere else to recover
 from. Key escrow replicates already-wrapped key material to an external
-system you control: a disaster-recovery `xkmsd` instance, or a KMIP-speaking
-appliance or third-party KMS.
+system you control: a KMIP-speaking appliance or third-party KMS, or a service
+that answers the xkms escrow routes (`/api/v1/escrow/keys`).
+
+**xkmsd does not serve the escrow routes yet.** An agent of type `xkms` that
+points at another `xkmsd` cannot store a key there. Use a `kmip` agent.
 
 **This is not a general secrets vault.** It is specifically for keys that
 must survive the loss of the system that generated them.
@@ -29,13 +32,16 @@ Add an `escrow:` section to your `xkmsd` configuration:
 escrow:
   enabled: true
   agents:
-    - type: "xkms"                       # or "kmip"
+    - type: "kmip"                       # or "xkms"
       name: "dr-site"                    # optional; identifies this agent
-      endpoint: "https://dr-xkms.example.com:8443"
+      endpoint: "kmip://kmip.example.com:5696"
+      timeout: 30s                       # optional; 30s is the default
       client_cert: "<install-dir>/certs/escrow-client.pem"
       client_key: "<install-dir>/certs/escrow-client-key.pem"
       ca_cert: "<install-dir>/certs/escrow-ca.pem"
 ```
+
+The `authentication` key is accepted but has no effect.
 
 You can configure more than one agent — every escrow submits to all of them
 (belt-and-suspenders), and recovery tries each until one has the key. Two
@@ -52,7 +58,7 @@ and what is blocking it. Today, the only way to escrow, recover, list, or
 revoke a key is from Go code running in the same process as `xkmsd` (for
 example, a program that embeds `pkg/xkms.XKMSService` directly, or composes
 xkms via `sdk/go`'s embedded transport). If that is not how you consume
-xkms, this feature is configured and audited, but not yet something you can
+xkms, you can configure this feature, but it is not yet something you can
 drive from a terminal or a remote client.
 
 ## What to expect once it is fully wired
@@ -75,6 +81,7 @@ drive from a terminal or a remote client.
 - **"escrow: agent already registered"** — two agents share a `type` and
   neither (or both) sets a distinct `name`. Give each a unique `name`.
 - **A KMIP or xkms-federation agent is unreachable at startup** — `xkmsd`
-  still starts; escrow calls to that agent fail until it is reachable. Check
+  still starts; escrow calls to that agent fail until it is reachable. A
+  certificate, key or CA file that cannot be read stops the start. Check
   `client_cert` / `client_key` / `ca_cert` paths and that the remote endpoint
   accepts the configured mTLS client certificate.
