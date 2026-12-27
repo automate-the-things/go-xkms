@@ -1,6 +1,6 @@
 # Audit Log — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `audit-log` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `audit-log` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/audit`
 
@@ -13,6 +13,7 @@ type Event struct {
 	ResourceID string
 	Outcome    string
 	Details    map[string]string
+	TenantID   string // the tenant when the context has no identity
 }
 
 const (
@@ -23,6 +24,9 @@ const (
 // Emit writes event to sink. A nil sink is "auditing off" and returns nil.
 func Emit(ctx context.Context, sink qrdbsdk.NodeAuditLogger, event *Event) error
 
+// ClientSink returns the audit log of an embedded go-qrdb client as a sink.
+func ClientSink(client *qrdbsdk.Client) qrdbsdk.NodeAuditLogger
+
 var ErrNilEvent = errors.New("nil audit event")
 ```
 
@@ -30,10 +34,14 @@ var ErrNilEvent = errors.New("nil audit event")
 `qrdbsdk.NodeAuditLogger` (`Emit`/`Query`/`Close`), and `Emit` maps the product
 `Event` onto go-qrdb's `NodeAuditEvent`: `Subject` becomes `Actor`;
 `Details["remote_addr"]` becomes `ClientIP`; `Details["role"]` becomes `Role`;
-`ResourceID` and the remaining `Details` become `Attributes`
+`ResourceID` and every `Details` entry, those two included, become `Attributes`
 (`resource_id` and the detail keys). Severity is go-qrdb's; go-xkms keeps no
 severity levels of its own in this package. `pkg/audit/audittest` provides the
 in-memory `Recorder` and `Failing` sinks for tests.
+
+`ClientSink` (`pkg/audit/client_sink.go`) is for a component that has a go-qrdb
+client and no logger of its own. It returns nil when the client is nil or has no
+audit log, and its `Close` does nothing, because the client owns the log.
 
 The audit read side is go-qrdb's (`AuditService.QueryAudit`, `audit:read`,
 tenant-confined). xkms exposes no query verb on any transport.
@@ -57,7 +65,9 @@ tenant-confined). xkms exposes no query verb on any transport.
   `audit.Emit` (`pkg/audit/emit.go`) resolves the tenant from the
   identity on the context, same as the query side, and folds it through
   `qrdbsdk.NormalizeTenantID` before it is stored: no identity, or an identity
-  with an empty `TenantID`, becomes `system`. Every sink goes through `Emit`, so there is a single place the
+  with an empty `TenantID`, becomes `system`. With no identity on the context
+  the event's own `TenantID` is used first; it never overrides an identity's
+  tenant. Every sink goes through `Emit`, so there is a single place the
   fold has to hold. Without it, an event emitted off a background job or any
   other identity-less path stored `""` — the query side's
   match-everything filter — and no confined query, a system-tenant auditor's
@@ -115,9 +125,10 @@ unaudited (`pkg/ca/audit.go`'s `CA.emitAudit`; the attestation gate in
   `ca_init`/`ca_crl_generate`/`ca_cross_sign`, not through
   `pkg/acme/audit`'s `EventType` enum. A `*ca.Params`/`*ca.MultiIdentityParams`
   caller that wants CA lifecycle events sets `AuditLogger`; `pkg/server`
-  wires the server's own audit logger in, and the `xkmsd init` ceremony's
+  wires the server's own audit logger in. `ca_init` is also written by the
+  offline root (`pkg/ca/offline_root.go`). The `xkmsd init` ceremony's
   one-shot, fully in-memory bootstrap CA (`cmd/xkmsd/init_ceremony.go`
-  `newCeremonyCA`) deliberately leaves it nil — the ceremony runs before the
+  `newBootstrapCA`) deliberately leaves `AuditLogger` nil — the ceremony runs before the
   server's audit pipeline exists and nothing that CA does survives the
   process.
 - ACME challenge verification — `TPM_ATTESTATION` (a successful `enroll-01`
@@ -180,20 +191,21 @@ drive is a separate, already-covered surface (`OpSOPINChanged` etc. in
 
 Every key-use decision in `pkg/xkms`, allow or deny, including keys with no
 policy record, writes one event through `auditKeyUse`
-(`pkg/xkms/key_use_audit.go:89`), under the key's tenant:
+(`pkg/xkms/key_use_audit.go:91`), under the key's tenant:
 
 - `Action` `key_use`, `Resource` `keys`, `ResourceID` the key ID, `Subject`
   the authenticated principal (the local-service subject for an in-process
-  caller), `Outcome` allow or deny, `TenantID` the key's tenant.
+  caller, `xkms:unauthenticated` when there is no principal), `Outcome` allow or deny, `TenantID` the key's tenant.
 - `Details` exactly `tenant`, `backend`, `key_id`, `version` (the version
   actually used), `operation` and `reason` (`allowed`, `policy_denied`,
   `safety_limit`, `key_unavailable`, `version_unavailable`). No other
   attribute is written, so no key material or plaintext reaches the event.
 - A batch writes one event per admitted or denied item.
+- An error that is not a policy decision, such as a store that cannot be read,
+  fails the use and writes no event.
 
 Fail closed: with no sink the use fails with `ErrKeyUseAuditNotConfigured`
-(`pkg/xkms/key_use_audit.go:46`); a failed write fails the use, unlike the
-best-effort write-failure policy above.
+(`pkg/xkms/key_use_audit.go:46`); a failed write fails the use.
 
 ## Configuration
 
@@ -201,24 +213,34 @@ The sink is go-qrdb's, chosen by composition:
 
 - **Node sink** — when an embedded qrdb node exists, `pkg/server` uses the
   node's audit logger (`embeddednode.NewEmbeddedAuditSink`), so product events
-  and go-qrdb's own events share one trail.
+  and go-qrdb's own events share one trail. With `auth.audit.enabled` and
+  `auth.audit.path` set it is go-qrdb's hash-chained file logger at that path;
+  otherwise it is an in-memory ring of the latest 1024 events
+  (`DefaultEmbeddedAuditRingCapacity`, `pkg/embeddednode/embedded_node.go:71`).
+- **Host sink** — a program that embeds the server can pass its own logger with
+  `server.WithAuditLogger` or `HostNodeConfig.AuditLogger`; the host closes it.
 - **File fallback** — with no node, `pkg/server` opens
   `qrdbsdk.NewAuditFileLogger` at `<datastore.path>/audit-events.ndjson`
   (`audit-events.ndjson` in the working directory when no datastore path is
   set), and closes it at shutdown.
 - **Off** — a nil sink; `Emit` returns nil.
 
+`xkmsctl` on a local key directory writes its key-use events to its own
+hash-chained file, `key-use-audit.log` in `<key dir>.key-use-audit`
+(`cmd/xkmsctl/config.go:188-197`). A library caller of `NewEmbeddedService`
+passes its sink as `EmbeddedServiceConfig.KeyUseAudit` (`sdk/go/embedded.go:49`).
+
 ### ACME audit trail
 
 The ACME server writes its own trail, separate from the go-qrdb sink above,
 through `pkg/acme/audit` (xkmsd opens it with `audit.NewFileAuditLogger`,
-`cmd/xkmsd/acme.go:198`). It is configured by `acme.audit`
-(`ACMEAuditConfig`, `pkg/config/acme.go:317-356`):
+`cmd/xkmsd/acme.go:226`). It is configured by `acme.audit`
+(`ACMEAuditConfig`, `pkg/config/acme.go:340-379`):
 
-| Key | Default (`pkg/config/acme.go:284-306`) |
+| Key | Default (`pkg/config/acme.go:305-329`) |
 |---|---|
 | `enabled` | on |
-| `log_path` | `<data dir>/audit.log` (`ResolveLogPath`, `:366-371`) |
+| `log_path` | `<data dir>/audit.log` (`ResolveLogPath`, `:389-394`) |
 | `max_size_mb` | 100 |
 | `max_age_days` | 365 |
 | `max_backups` | 10 |
@@ -228,16 +250,17 @@ through `pkg/acme/audit` (xkmsd opens it with `audit.NewFileAuditLogger`,
 | `format` | `json`, the only accepted value (`ErrACMEAuditUnsupportedFormat`, `:59`) |
 
 Turning the trail off while ACME is enabled is a compliance gap
-(`pkg/config/config.go:1426-1429`): xkmsd refuses to start
-(`cmd/xkmsd/main.go:162-167`) and refuses a reload into it
-(`main.go:350-352`). The read side is `GET /admin/audit`
+(`pkg/config/config.go:1504-1507`): xkmsd refuses to start
+(`cmd/xkmsd/main.go:203-209`) and refuses a reload into it
+(`main.go:442-444`). The read side is `GET /admin/audit`
 ([api.md](api.md#acme-audit-trail)); its queries are bounded by
 `pkg/acme/audit/query.go` (page size 25 by default, at most 100, and a
-10 000-event window, `:51-58`).
+10 000-event window, `:52-59`).
 
 ## Persistence
 
-Owned by go-qrdb: its logger persists, chains and indexes the records.
+Owned by go-qrdb. Its file logger chains and persists the records; the in-memory
+ring keeps none across a restart.
 
 Retention and archival are deployment decisions; this package ships neither a
 policy nor a pruner. That is intentional — a KMS that silently discarded audit
