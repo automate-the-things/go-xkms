@@ -332,7 +332,7 @@ The ACME finalize handler first runs `BindCSRKey`, the gate every format
 shares, then reads the device's registry record once and runs this check
 against its application reference for every `dice` record
 (`pkg/acme/server/handlers/device_attest.go:229-258`, called from
-`order_finalize.go:974`). A refusal is `badCSR`; a registry that gives no
+`order_finalize.go:976`). A refusal is `badCSR`; a registry that gives no
 record is `unauthorized`.
 
 A consequence of the identifier check: a `dice` order names one device and
@@ -343,7 +343,7 @@ cannot be finalized by a possession request.
 evidence about this one request. The CA copies no requested extension: the CSR's
 extensions reach only a certificate profile (`pkg/ca/ca.go:3293`), and the
 finalize handler issues with the attested `permanentIdentifier` alone
-(`order_finalize.go:1261`). `TestOrderFinalize_DeviceAttest01_CertificateAssertsTheAttestedIdentity`
+(`order_finalize.go:1263`). `TestOrderFinalize_DeviceAttest01_CertificateAssertsTheAttestedIdentity`
 proves it at the handler, and the `pkg/ca` subtest "a DICE possession request's
 extensions are not copied" (`sign_othernames_test.go:98`) proves it at the CA.
 

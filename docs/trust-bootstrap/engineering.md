@@ -446,7 +446,7 @@ When `protocols.noise` is set, validation rejects a port outside 1–65535
 (`config.go:1663-1665`). Nothing checks that the port differs from the other
 listeners' ports.
 
-Only `protocols.noise` starts the listener (`pkg/server/server.go:3407`). It
+Only `protocols.noise` starts the listener (`pkg/server/server.go:3419`). It
 serves the CA bundle, so while a CA still waits for its offline import the
 listener starts only once the bundle is published. A server without a CA logs an
 error and does not start it.
@@ -506,7 +506,7 @@ The struct is named `NoiseBootstrapConfig` and is under the
 `bootstrap.noise` YAML key; it configures both suites.
 
 The same block bounds the listener (`pkg/config/config.go:1394-1406`, applied
-at `pkg/server/server.go:4089-4108`):
+at `pkg/server/server.go:4101-4120`):
 
 ```yaml
 bootstrap:

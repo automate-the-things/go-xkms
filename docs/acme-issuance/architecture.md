@@ -218,7 +218,7 @@ through ACME against an existing node's directory.
   before issuing, wired through `Params.CAAValidator` and
   constructed from the required issuer identities in both xkmsd
   (`acme.caa_identities`; `cmd/xkmsd/acme.go:349`,
-  `order_finalize.go:994,1029`) and the standalone `TrustedCA`
+  `order_finalize.go:996,1031`) and the standalone `TrustedCA`
   (`TCAACMEConfig.CAIdentifiers`; `pkg/acme/client/trustedca.go`);
   go-xkms#788. An ACME server
   cannot start enabled without naming the issuer identity a CAA record must

@@ -206,7 +206,7 @@ enroll-01 validated the order and the CSR's endorsement key and IAK are the ones
 that passed credential activation.
 
 The EK certificate endorse-01 issues uses the `tcg-ek` profile: extended key
-usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:543,623`), and
+usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:564,644`), and
 the TPM's permanent identifier as an otherName in the subjectAltName
 (`pkg/ca/tcg.go:193`).
 
@@ -269,14 +269,16 @@ Each is refused before the CA is called, so the order stays `ready`.
 
 An enroll-01 order finalized with a TCG-CSR-IDEVID is signed by
 `SignTCGCSRIDevID`, which issues two certificates
-(`pkg/acme/server/handlers/order_finalize.go:2077-2105`). The certificate the
+(`pkg/acme/server/handlers/order_finalize.go:2087-2119`). The certificate the
 order then serves is one PEM bundle, in this order:
 
 1. the IAK certificate, Common Name `ca.IAKCommonName` (`iak-` prefix,
    `pkg/ca/tcg.go:484,503`);
 2. the IDevID certificate, Common Name `<model>-<serial>` from the CSR's
-   `ProdModel` and `ProdSerial` (`order_finalize.go:1951`);
-3. the issuing chain (`appendIssuingChain`).
+   `ProdModel` and `ProdSerial` (`order_finalize.go:1957`);
+3. the issuing chain (`appendIssuingChain`). When the cluster CA that
+   `raft_enrollment.cluster_ca_cn` names signed, the chain is that CA and its
+   parents up to the root (`appendIssuerPath`).
 
 The parsed enrollment data goes to any `OrderFinalizeHooks` as
 `TCGEnrollmentData`.
@@ -489,7 +491,7 @@ certificate bound to no user in that tenant, a user of another tenant, or a
 SPIFFE SAN from another trust domain is answered `401`; a user holding no
 role that carries the route's permission is answered `403`. The admin gRPC
 service resolves the caller the same way, through the same handler
-(`cmd/xkmsd/admin.go:214-215`, `pkg/acme/admin/auth_mtls.go:139-157`; see
+(`cmd/xkmsd/admin.go:217-218`, `pkg/acme/admin/auth_mtls.go:139-157`; see
 [`engineering.md`](engineering.md#invariants)).
 
 ### Admin API response contract
@@ -543,13 +545,13 @@ Query parameters, with defaults in parentheses:
 | `/api/v1/tenants/{id}/roles`, `/users` | `page`, `page_size` (20) | `parsePagination`, `tenant_handlers.go:944-958` |
 
 The service caps `per_page` at 100 (`pkg/acme/admin/service.go:90-95`,
-`tenant_service.go:922-927`). `CreateTenant` refuses a tenant
-without an `id` (`tenant_service.go:289-291`). `POST .../eab` returns the
+`tenant_service.go:927-932`). `CreateTenant` refuses a tenant
+without an `id` (`tenant_service.go:294-296`). `POST .../eab` returns the
 `mac_key` once (`CreateEABResponse`, `types.go:572-577`). Later reads never
 include it (`EABInfo`, `types.go:535-548`).
 
 xkmsd builds its admin handlers without an audit querier
-(`cmd/xkmsd/admin.go:204`), so on xkmsd `GET /admin/audit` answers `501`
+(`cmd/xkmsd/admin.go:207`), so on xkmsd `GET /admin/audit` answers `501`
 (`handlers.go:425-430`).
 
 ### Admin API tenant binding responses
@@ -564,9 +566,9 @@ reach.
 | Request by a tenant-scoped caller | REST | gRPC | Site |
 |---|---|---|---|
 | any `/api/v1/tenants/{id}/...` route naming another tenant | `404`, detail `Tenant not found` — the body a missing tenant gets | `NotFound` | `checkTenantAccess`, `pkg/acme/admin/tenant_handlers.go:92`; service `admitTenant`, `pkg/acme/admin/tenant_binding.go:106` |
-| a role or user of another tenant under its own `{id}` (every caller, the platform included) | `404`, `Role not found` / `User not found` | `NotFound` | `tenantRole` / `tenantUser`, `pkg/acme/admin/tenant_service.go:2274`, `:2371` |
-| `GET /api/v1/tenants/` (core REST API) | `200`, its own tenant only | same | `XKMSService.ListTenantDetails`, `pkg/xkms/servicer_tenant.go:257`; gRPC `ListTenants`, `pkg/acme/admin/tenant_service.go:914` |
-| `POST /api/v1/tenants/` (core REST API) | `403`, `Access denied: insufficient permissions` | `PermissionDenied` | `TenantGate.Require`, `pkg/api/rest/rbac_middleware.go:127`; gRPC `CreateTenant`, `pkg/acme/admin/tenant_service.go:286` |
+| a role or user of another tenant under its own `{id}` (every caller, the platform included) | `404`, `Role not found` / `User not found` | `NotFound` | `tenantRole` / `tenantUser`, `pkg/acme/admin/tenant_service.go:2279`, `:2376` |
+| `GET /api/v1/tenants/` (core REST API) | `200`, its own tenant only | same | `XKMSService.ListTenantDetails`, `pkg/xkms/servicer_tenant.go:257`; gRPC `ListTenants`, `pkg/acme/admin/tenant_service.go:919` |
+| `POST /api/v1/tenants/` (core REST API) | `403`, `Access denied: insufficient permissions` | `PermissionDenied` | `TenantGate.Require`, `pkg/api/rest/rbac_middleware.go:127`; gRPC `CreateTenant`, `pkg/acme/admin/tenant_service.go:291` |
 | `GET /admin/audit` | `403`, the gate's own `Access denied: insufficient permissions` body | `PermissionDenied` | `qrdbsdk.IdentityIsSystemTenant`, `pkg/acme/admin/handlers.go:420` |
 | `/admin/certificates*`, `/admin/accounts*`, `/admin/orders*`, `/admin/stats` | only its tenant's accounts and the certificates their orders were issued; anything else is `404` on get/revoke/disable, absent from lists | `NotFound` / absent | `pkg/acme/admin/service.go:574-735` |
 
@@ -679,7 +681,7 @@ curl --cert admin.pem --key admin.key \
 `key_algorithm` names an algorithm family, not a curve or size: `RSA` (also
 the empty default), `ECDSA`/`EC` or `Ed25519`, in the case variants
 `parseKeyAlgorithm` lists; anything else, `EC-P384` included, is refused as
-malformed (`pkg/acme/admin/tenant_service.go:2399-2410`).
+malformed (`pkg/acme/admin/tenant_service.go:2404-2415`).
 
 ## Go SDK packages
 

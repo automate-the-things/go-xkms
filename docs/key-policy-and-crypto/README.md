@@ -109,7 +109,7 @@ signer or decrypter for a key whose private key never leaves its KMS
 A rotation policy with `auto_rotate` set asks xkmsd to rotate the key once its
 `next_rotation` time has passed, with no caller (`RunKeyRotation`,
 `pkg/xkms/servicer_key_rotation.go`). `xkmsd` ticks once a minute
-(`keyRotationInterval`, `pkg/server/server.go:3489`). `auto_rotate` needs an enabled policy
+(`keyRotationInterval`, `pkg/server/server.go:3501`). `auto_rotate` needs an enabled policy
 with an interval, and a key type that cannot be rotated, a key its consumers
 resolve by exact name (as the barrier's seal wrapping key) and a service
 without a key-version store are refused when the policy is set. A policy without `auto_rotate`, as every policy stored before

@@ -104,7 +104,7 @@ reference read from the device's registry record in between; any other request
 is `badCSR`, so a `dice` order names one device and nothing else. The UCCS
 extension and every other requested extension stay off the certificate: the
 handler issues with the attested `permanentIdentifier` alone
-(`order_finalize.go:1261`).
+(`order_finalize.go:1263`).
 
 `Verify` — the one-shot `ChallengeVerifierFunc` shape — **refuses** `dice`
 with `ErrKeyBindingRequired`, and `tpm` too: its evidence certifies `pubArea`,

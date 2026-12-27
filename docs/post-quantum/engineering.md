@@ -182,7 +182,7 @@ identical, already-acknowledged situation in
 `make test-quantum` runs `test-quantum-backend` (`pkg/keyprovider/quantum/...`
 — ML-DSA keygen/sign, ML-KEM encap/decap, encryption),
 `test-quantum-software`, `test-quantum-pkcs11`, `test-quantum-pkcs11-module`,
-`test-quantum-ca`, and `test-quantum-primitives` (Makefile:1725-1764). Each
+`test-quantum-ca`, and `test-quantum-primitives` (Makefile:1728-1767). Each
 `pkg/quantum/<algo>` package carries its own `*_test.go`, and `mlkem512` and
 `mldsa65` additionally carry `fips_test.go`: the first tests that ML-KEM-512
 is refused in FIPS mode, the second that ML-DSA-65 works there.

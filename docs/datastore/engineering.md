@@ -598,7 +598,7 @@ check reads an already-defaulted `Datastore`):
   SDK has no list of them, so `config.DatastoreEngines`
   (`pkg/config/datastore.go:13`) is that one list.
 - `embeddednode.OpenEmbeddedNode` repeats the engine check
-  (`pkg/embeddednode/embedded_node.go:473`), so a caller that skips
+  (`pkg/embeddednode/embedded_node.go:477`), so a caller that skips
   `Validate`, such as `datastore.Open`, cannot hand go-qrdb an unknown
   engine.
 - `Databases`: each entry needs a non-empty `Name`, names must not repeat,

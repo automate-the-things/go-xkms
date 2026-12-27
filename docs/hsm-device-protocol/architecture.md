@@ -25,7 +25,7 @@ Nothing device-specific. The device node is an ordinary xkmsd:
   section of the xkmsd configuration: `client_auth` and `client_cas`
   (`pkg/config/config.go:428-429`). `require_and_verify` (and its alias
   `require`) sets `tls.RequireAndVerifyClientCert` on the listener
-  (`buildTLSConfig`, `pkg/server/server.go:4381-4382`;
+  (`buildTLSConfig`, `pkg/server/server.go:4393-4394`;
   `parseClientAuthMode`, `pkg/server/unified_tls.go:145-148`).
 - The client CAs the listener trusts are `tls.ca_file`, `tls.client_cas`
   and the init ceremony root bundle (`configuredClientCAs`,

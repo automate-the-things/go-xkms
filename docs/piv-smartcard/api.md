@@ -97,7 +97,7 @@ admin plane takes (`pkg/acme/admin/auth_mtls.go:143`, go-xkms#1240):
 - A tenant named in a header or the request body is never read.
 
 `pkg/server` pins `TrustDomain` to the daemon's own trust domain,
-`Server.TrustDomain()` (`pkg/server/server.go:3658`, `pkg/server/firstboot.go:477`).
+`Server.TrustDomain()` (`pkg/server/server.go:3670`, `pkg/server/firstboot.go:477`).
 A host that composes the REST server itself (`apimodule.WithPIVLogin`) sets
 the field on the `PIVLoginOptions` it passes. If it is left empty, a SPIFFE SAN
 from any trust domain is accepted, which qrdb reserves for tests and

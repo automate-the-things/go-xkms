@@ -124,7 +124,8 @@ joiner enrolls over ACME enroll-01 (raft_enrollment.acme.enabled):
   → serving node dials enroll-01 at that host, challenge port (8080)
   → finalize: NewClusterNodeURISANHook stamps
     spiffe://<td>/node/<raft_address> only if enroll-01 was the sole
-    validated challenge AND raft_address is in cluster.peers
+    validated challenge AND the order carries one identifier and one
+    authorization AND raft_address is in cluster.peers
   → joiner accepts the leaf only if it carries its own node URI,
     else ErrSPIFFEMismatch
 

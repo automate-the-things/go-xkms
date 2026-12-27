@@ -88,4 +88,4 @@ builds". The PKCS#11 backend PIN has its own section, `backend_pin`: see
 | Platform secrets refuse and hide the `credentials/` namespace | `pkg/xkms/servicer_seal_store_test.go`, `pkg/api/rest/seal_store_handlers_test.go`, `pkg/api/grpc/service_seal_store_i705_test.go`, `pkg/api/mcp/handlers_seal_store_test.go` |
 
 `make test-server` runs these together with the rest of `./pkg/server/...`
-(`Makefile:1513-1515`). There is no target for this package alone.
+(`Makefile:1516-1518`). There is no target for this package alone.

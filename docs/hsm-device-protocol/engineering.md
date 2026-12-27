@@ -40,7 +40,7 @@ tls:
 
 - `client_auth: require_and_verify` maps to
   `tls.RequireAndVerifyClientCert` on both listener builders
-  (`pkg/server/server.go:4381-4382`, `pkg/server/unified_tls.go:145-148`).
+  (`pkg/server/server.go:4393-4394`, `pkg/server/unified_tls.go:145-148`).
   `pkg/config/tls.go:100-113` maps `require` to `tls.RequireAnyClientCert`
   instead, so a device configuration names `require_and_verify`, which
   means the same in every builder.

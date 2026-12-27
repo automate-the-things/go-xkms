@@ -296,7 +296,7 @@ anything is signed in two cases:
 
 The delivered chain is the IAK certificate, the IDevID certificate, then the
 issuer that signed them and its parents up to the root. With
-`raft_enrollment.acme.cluster_ca_cn` set that issuer may be a sibling of the
+`raft_enrollment.cluster_ca_cn` set that issuer may be a sibling of the
 CA's default issuer, so the server follows its own path (`appendIssuerPath`,
 `order_finalize.go`) and not the CA bundle, which is the default issuer's chain.
 

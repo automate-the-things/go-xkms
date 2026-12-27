@@ -368,8 +368,8 @@ session store is bounded two ways:
 
 **One owner for the sweeper.** xkmsd owns the one `Service` shared by the
 browser and SDK ceremonies, so `pkg/server` runs its sweeper:
-`startWebAuthnSessionSweeper` (`pkg/server/server.go:3448`), called from
-`Start` (`:3397`), runs it on a goroutine tracked by the server's wait group
+`startWebAuthnSessionSweeper` (`pkg/server/server.go:3460`), called from
+`Start` (`:3409`), runs it on a goroutine tracked by the server's wait group
 under the server context. `Shutdown` cancels that context and waits on the
 group, so the sweeper stops with the server and does not leak.
 

@@ -527,7 +527,7 @@ The tags `codec_cbor codec_json codec_msgpack` and `qrdb_vlog` are not
 toggles: they seed `BUILD_TAGS` (`Makefile:106`) because the qrdb layer needs
 them. The
 toggles do not reach `TEST_TAGS` (`Makefile:491`), and a plain `go build`
-outside `make` passes no tags at all. `make show-backends` (`Makefile:5901`)
+outside `make` passes no tags at all. `make show-backends` (`Makefile:5903`)
 prints the key-backend toggles and the resulting `BUILD_TAGS`.
 
 `go-xkey/Makefile` has its own, smaller set: `WITH_PKCS11` (`go-xkey/Makefile:35`)

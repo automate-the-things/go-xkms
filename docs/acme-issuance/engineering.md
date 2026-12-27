@@ -20,9 +20,9 @@
   below.
 - `pkg/acme/issuance` — the issuance pipeline (goodkey, reserved serial,
   precertificate, CT, final certificate) behind `pkg/ca`. `OrderFinalizeHandler`
-  issues CSR orders through it (`pkg/acme/server/handlers/order_finalize.go:1321`);
+  issues CSR orders through it (`pkg/acme/server/handlers/order_finalize.go:1327`);
   EK and TCG-CSR-IDEVID issuance still call `s.ca.IssueEKCertificate` /
-  `s.ca.SignTCGCSRIDevID` (`order_finalize.go:1204,2077`) directly.
+  `s.ca.SignTCGCSRIDevID` (`order_finalize.go:1206,2087`) directly.
 - `pkg/acme/storage` — persistence, through the injected go-qrdb DAO factory
   (see Persistence below).
 - `pkg/acme/policy`, `pkg/acme/server/caa.go` — issuance policy (blocklist,
@@ -324,7 +324,7 @@ counterpart.
 The TCG-CSR-IDEVID `enroll-01` finalizes carries `TCG_IDEVID_CONTENT`
 (`pkg/tpm2/types.go:922`); finalize reads `ProdModel`, `ProdSerial`,
 `EkCert`, `AttestPub`, `SigningPub`, `BootEvntLog` and `ProdCaData`
-(`order_finalize.go:1991-2005`). See [`api.md`](api.md#enroll-01-finalize)
+(`order_finalize.go:1997-2011`). See [`api.md`](api.md#enroll-01-finalize)
 for what it returns.
 
 ### Directory document
@@ -356,10 +356,10 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
 - **An ACME certificate carries the account's tenant as its first subject OU
   (go-xkms#1557).** `OrderFinalizeHandler` takes the tenant from the
   authenticated account, never the CSR: `issuanceTenant`
-  (`pkg/acme/server/handlers/order_finalize.go:480`) returns the account's
+  (`pkg/acme/server/handlers/order_finalize.go:482`) returns the account's
   `TenantID`, or `qrdbsdk.SystemTenantID` for a tenant-less account, and is
-  set on the endorse-01 EK request (`:1139`), the CA `SignOptions` (`:1247`)
-  and the enroll-01 TCG request (`:1982`). The CA stamps it through
+  set on the endorse-01 EK request (`:1141`), the CA `SignOptions` (`:1249`)
+  and the enroll-01 TCG request (`:1988`). The CA stamps it through
   `ca.StampTenant` (`pkg/ca/ca.go:3332`), replacing any OU the CSR carries; a
   request with no tenant fails with `ca.ErrTenantRequired`. The rule itself is in
   [certificate-authority](../certificate-authority/engineering.md#invariants).
@@ -384,7 +384,7 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   `MTLSAuthHandler` (`pkg/acme/admin/auth_mtls.go:86-157`) applies qrdb's
   own rule, `qrdbsdk.TenantFromClientCert`, pinned to the deployment's trust
   domain (`Server.TrustDomain`, `pkg/server/firstboot.go:477`, passed at
-  `cmd/xkmsd/admin.go:214`): a tenant SPIFFE SAN wins, else the first
+  `cmd/xkmsd/admin.go:217`): a tenant SPIFFE SAN wins, else the first
   Subject OU, else the system tenant. It binds that tenant and looks the
   SPKI thumbprint up in it alone — a certificate is never searched for in
   another tenant. The refusals are typed and all answer `401`:
@@ -398,7 +398,7 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   tenant user to its own tenant's routes.
 - **The admin plane resolves every mTLS caller to its qrdb user before the
   permission gate runs.** xkmsd builds the admin plane's authenticator with
-  the qrdb SPKI-thumbprint user store (`cmd/xkmsd/admin.go:214`,
+  the qrdb SPKI-thumbprint user store (`cmd/xkmsd/admin.go:217`,
   `Server.QRDBUserStore`, `pkg/server/server.go:2124`), so the
   identity `PermissionGate.Authorize` (`pkg/acme/admin/authz.go:96`) hands to
   qrdb's RBAC carries the user's tenant and **qrdb role IDs** — every role,
@@ -459,7 +459,7 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
     `checkTenantAccess` (`tenant_handlers.go:92`) before the body is read,
     answering `writeTenantNotFound` (`:124`).
   - A `qrdbsdk.IdentityIsSystemTenant` check reserves tenant creation
-    (`tenant_service.go:286`) and the audit trail (`handlers.go:420`) — whose
+    (`tenant_service.go:291`) and the audit trail (`handlers.go:420`) — whose
     events carry no tenant to filter by — to a cross-tenant caller. Tenant
     creation refuses with `*PlatformScopeError` (`tenant_binding.go:63`),
     which unwraps to `ErrForbidden` and is answered `PermissionDenied` on gRPC
@@ -469,12 +469,12 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   - The admin plane carries no `/admin/barrier/*` routes: the barrier is
     go-qrdb's and the ACME admin API does not re-expose it.
   - `ListTenants` returns only the caller's tenant, and counts only it
-    (`tenant_service.go:946-952`).
+    (`tenant_service.go:951-957`).
   - A role or user is looked up before it is returned, updated or deleted,
     and must belong to the tenant the path names — for the platform as for a
-    tenant caller (`tenantRole`, `tenant_service.go:2274`; `tenantUser`,
-    `:2371`). A foreign one and a missing one are the same
-    `ErrRoleNotFound` / `ErrUserNotFound` (`pkg/acme/admin/types.go:615`, `:620`). qrdb's
+    tenant caller (`tenantRole`, `tenant_service.go:2279`; `tenantUser`,
+    `:2376`). A foreign one and a missing one are the same
+    `ErrRoleNotFound` / `ErrUserNotFound` (`pkg/acme/admin/types.go:619`, `:624`). qrdb's
     two role-miss shapes (the embedded role service's and the wire
     transports') are both recognized (`isRoleNotFound`,
     `tenant_binding.go:135`).
@@ -639,14 +639,14 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   tenant must have its own signing CA. Its authorization is created valid and
   the order `ready` (`authorizeSVIDOrder`, `order_svid.go:117`). Finalize
   re-checks that and signs the SVID under the tenant CA
-  (`pkg/acme/server/handlers/order_finalize.go:854`, `:1112`), through its own
+  (`pkg/acme/server/handlers/order_finalize.go:856`, `:1114`), through its own
   issuer, whose linter admits the URI SAN of a tenant trust domain
-  (`order_finalize.go:1319`; `linter.Identifiers.SVID`,
+  (`order_finalize.go:1325`; `linter.Identifiers.SVID`,
   `pkg/acme/linter/linter.go:98`). A `spiffe` identifier without the profile
   is `unsupportedIdentifier`. The refusal table is in
   [`workload-identity/engineering.md`](../workload-identity/engineering.md#acme-issuance).
 - **A tenant-signed certificate is verified against the tenant CA.**
-  `verifyIssued` (`order_finalize.go:462`) anchors the check at the tenant
+  `verifyIssued` (`order_finalize.go:464`) anchors the check at the tenant
   issuer. The global CA's pools never chain a tenant CA's certificates.
 - **Tenant admission control is keyed exclusively from an authenticated JWS
   "kid", never from a client-asserted header, host, or path (go-xkms#886).**
@@ -919,7 +919,7 @@ state, so the client gets a fixed detail and the cause is logged.
 So a `dice` order names one device and nothing else. No requested extension
 reaches the certificate: the handler issues with the attested
 `permanentIdentifier` alone
-(`pkg/acme/server/handlers/order_finalize.go:1254`), and the CA hands a CSR's
+(`pkg/acme/server/handlers/order_finalize.go:1256`), and the CA hands a CSR's
 extensions only to a certificate profile (`pkg/ca/ca.go:3293`). The profile and
 the rejected alternatives are in
 [dice-device-identity/architecture.md](../dice-device-identity/architecture.md#possession-at-finalize-the-device-signs-a-fixed-template).
@@ -1163,7 +1163,7 @@ refuses every attestation (`ErrNoAttestationVerifier`).
 (`deviceattest01.FromRecord`), re-runs `BindCSRKey` against the submitted CSR,
 and then checks a `dice` record's possession request with
 `VerifyPossessionCSR` (`device_attest.go:217-258`, called from
-`order_finalize.go:974`). A permanent-identifier order reaching this point with no record is
+`order_finalize.go:976`). A permanent-identifier order reaching this point with no record is
 refused (`badCSR`) rather than signed as an ordinary certificate request — the
 order is never anything other than `device-attest-01` once `enroll-01`'s
 TCG-CSR-IDEVID path and `endorse-01`'s EK-public-key identifier have been
@@ -1408,9 +1408,9 @@ final certificate is signed, and finalize moves the order to `invalid`. Audit
 fails closed here as for the other stages.
 
 **The CT problem document.** `issuanceProblem`
-(`pkg/acme/server/handlers/order_finalize.go:2316`) maps
+(`pkg/acme/server/handlers/order_finalize.go:2377`) maps
 `ErrCertificateTransparency` to `certificateTransparencyProblem`
-(`order_finalize.go:2336`). RFC 8555 §6.7 has no CT type: the CSR is sound
+(`order_finalize.go:2397`). RFC 8555 §6.7 has no CT type: the CSR is sound
 and the CA could not obtain the SCTs it embeds, so the type is
 `serverInternal`. The detail names the unmet requirement and adds whether a
 log refused or timed out. It never includes a log's URL or error:
@@ -1428,10 +1428,10 @@ log refused or timed out. It never includes a log's URL or error:
 CT-logged:
 
 - EK certificates (endorse-01) are not logged. `s.ca.IssueEKCertificate`
-  (`order_finalize.go:1204`) bypasses the issuer because the EK is the TPM's
+  (`order_finalize.go:1206`) bypasses the issuer because the EK is the TPM's
   own key, not the CSR's subject key.
 - IAK and IDevID certificates from a TCG-CSR-IDEVID enrollment are not
-  logged either; `finalizeTCGCSR` (`order_finalize.go:1910`) issues them.
+  logged either; `finalizeTCGCSR` (`order_finalize.go:1916`) issues them.
 
 Both identify a device: the EK certificate identifies the TPM (TCG DevID v1.1
 §3.11), and TCG DevID v1.1 §11 keeps device identity private. CT exists to
@@ -1513,7 +1513,7 @@ CA against it:
 | Kind | Registered as | Guards | Wired by |
 |---|---|---|---|
 | Named (one breaker) | `ct_submitter` | CT log submission (`ct.LogSubmitter`), one breaker for all logs | `newCTPolicy` (`pkg/acme/server/handlers/service.go:790`) through `circuitbreaker.WrapLogSubmitter`, from `Params.CTBreaker`, when CT is enabled and `Params.Breakers` is set |
-| Named (one breaker) | `kms` | `Params.KMSService` (the tenant KMS signer) and the reads of a tenant CA's key and certificate (`withKMSBreaker`, `pkg/acme/server/handlers/order_finalize.go:300`; a missing key or certificate does not count as a failure) | `handlers.NewRestService`, automatically, when both `Params.Breakers` and `Params.KMSService` are set |
+| Named (one breaker) | `kms` | `Params.KMSService` (the tenant KMS signer) and the reads of a tenant CA's key and certificate (`withKMSBreaker`, `pkg/acme/server/handlers/order_finalize.go:302`; a missing key or certificate does not count as a failure) | `handlers.NewRestService`, automatically, when both `Params.Breakers` and `Params.KMSService` are set |
 | Named (one breaker) | `storage` | CA/keystore-backed certificate storage (`CA.CABundleFiltered`, `GET /acme/ca-bundle`'s dependency) | `handlers.NewRestService`, from `Params.StorageBreaker` |
 | Per-target group | `http01` | the `http-01` challenge verifier, **one breaker per validation target (domain)** | `cmd/xkmsd/acme.go:buildChallengeMap` and `TrustedCA.Serve` (`pkg/acme/client/trustedca.go`, go-xkms#820), both via `pkg/acme/server/resilience.go`'s `WrapChallengeVerifiers` -> `circuitbreaker.WrapChallengeVerifierPerTarget` |
 | Per-target group | `dns01` | the `dns-01` challenge verifier, **one breaker per validation target (zone)** | same, `WrapChallengeVerifiers` -> `circuitbreaker.WrapChallengeVerifierPerTarget` |
@@ -1696,7 +1696,7 @@ caller-supplied challenge map (`WithChallengeMap`) has those entries.
 
 ## ACME tenant CA hierarchy
 
-An ACME tenant (`entities.Tenant`, `pkg/acme/entities/tenant.go:20-63`) is the
+An ACME tenant (`entities.Tenant`, `pkg/acme/entities/tenant.go:20-72`) is the
 admin plane's issuance tenant, separate from the key-management tenant model in
 [`../multi-tenancy/`](../multi-tenancy/architecture.md). Its routes are listed in
 [`api.md`](api.md#admin-api-tenant-routes).
@@ -1704,38 +1704,38 @@ admin plane's issuance tenant, separate from the key-management tenant model in
 | Type | Fields that matter |
 |---|---|
 | `Tenant` | `ID`, `Name`, `Status` (the CA record's internal `deleted` marker; the tenant status a caller sets, filters on and reads from the admin service (`GetTenant`, `ListTenants`, `UpdateTenant`) is go-qrdb's: `UpdateTenantStatus` moves it through go-qrdb's `UpdateTenant` (platform callers only, else `*PlatformScopeError`, REST 403) and a `ListTenants` status filter matches it; an unknown status returns `*InvalidTenantStatusError` (`errors.Is` `ErrTenantStatusInvalid`), REST 400 `urn:trusted-ca:error:tenant-status-invalid`, and a move go-qrdb does not allow `*TenantStatusTransitionError` (`ErrTenantStatusTransition`), REST 409 `urn:trusted-ca:error:tenant-status-transition`; the REST and QUIC client adapters send both and map the two problem types back to those typed errors, the MCP adapter (`admin.updateTenantStatus`, -32602/-32004) and the gRPC adapter (`UpdateTenantStatus` RPC, InvalidArgument/Aborted) do the same from the error text; the sdk/go admin client (`TenantCA().UpdateTenantStatus`, `Tenant().List` with `Status`) sends both, and the admin GUI API, through it, answers an unknown status 400 `INVALID_TENANT_STATUS`, a tenant-scoped caller 403 `FORBIDDEN`, a disallowed move 409 `TENANT_STATUS_TRANSITION` and a missing tenant 404 `NOT_FOUND`, and passes the tenant list's `status` query as the filter), `RootCA` (nil = issue under the global CA), `IntermediateCAs`, `DefaultIntermediateCAID`, `Settings` |
-| `TenantRootCA` (`:67-95`) | `CommonName`, `SerialNumber`, `KeyID`, `KeyAlgorithm`, validity, `Status` (`active` / `pending-rotation` / `revoked`), `CertificatePEM` |
-| `TenantIntermediateCA` (`:100-145`) | the same, plus `ID`, `ParentType` (`global` / `tenant`), `Purpose`, `ChainPEM` |
-| `TenantSettings` (`:148-183`) | `MaxCertificates`, `MaxAccounts`, `AllowedKeyAlgorithms`, `AllowedChallengeTypes`, `CertificateValidityDays`, `RequireEAB`, `AllowEndorse01`, `AllowEnroll01`, `ComplianceConfig`, `CustomMetadata` |
+| `TenantRootCA` (`:76-104`) | `CommonName`, `SerialNumber`, `KeyID`, `KeyAlgorithm`, validity, `Status` (`active` / `pending-rotation` / `revoked`), `CertificatePEM` |
+| `TenantIntermediateCA` (`:145-190`) | the same, plus `ID`, `ParentType` (`global` / `tenant`), `Purpose`, `ChainPEM` |
+| `TenantSettings` (`:193-228`) | `MaxCertificates`, `MaxAccounts`, `AllowedKeyAlgorithms`, `AllowedChallengeTypes`, `CertificateValidityDays`, `RequireEAB`, `AllowEndorse01`, `AllowEnroll01`, `ComplianceConfig`, `CustomMetadata` |
 
 CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
-`tpm-endorsement` (`CAPurpose*`, ending at `pkg/acme/entities/tenant.go:289`).
+`tpm-endorsement` (`CAPurpose*`, ending at `pkg/acme/entities/tenant.go:338`).
 
 - **Parent.** An intermediate with `parent_type: tenant` is signed by the
   tenant's root CA and fails with `ErrTenantRootCANotFound` when the tenant
   has none. Any other value is signed by the global `TrustedCA` root, and
   fails with `ErrCANotConfigured` when ACME is disabled
-  (`pkg/acme/admin/tenant_service.go:1412-1430`).
+  (`pkg/acme/admin/tenant_service.go:1417-1435`).
 - **Default.** A new intermediate becomes the default when `set_as_default`
   is true, when no default is set yet, or when the recorded default no longer
-  exists (`pkg/acme/admin/tenant_service.go:1565-1566`). Setting an
+  exists (`pkg/acme/admin/tenant_service.go:1570-1571`). Setting an
   intermediate's status to anything but `active` clears it as the default
-  (`:1754-1755`). `GetDefaultIntermediateCA`
-  (`pkg/acme/entities/tenant.go:324`) returns the default if it is still
+  (`:1759-1760`). `GetDefaultIntermediateCA`
+  (`pkg/acme/entities/tenant.go:373`) returns the default if it is still
   active, otherwise the first active intermediate. It never returns a
   `tpm-endorsement` intermediate.
 - **Selection at finalize.** For an account bound to a tenant,
-  `resolveTenantSigningCA` (`pkg/acme/server/handlers/order_finalize.go:133`)
+  `resolveTenantSigningCA` (`pkg/acme/server/handlers/order_finalize.go:135`)
   refuses issuance when go-qrdb's status of the tenant is not active
   (`ErrTenantInactive`) or cannot be read (`checkTenantOperational`,
   `pkg/acme/server/handlers/tenant_status.go:49`), when the tenant cannot be
   loaded (`ErrTenantStorageUnsupported`, `ErrTenantDAOUnavailable`,
   `ErrTenantNotFound`), or when its CA record is not active
-  (`ErrTenantInactive`, `pkg/acme/server/handlers/order_finalize.go:178-184`).
+  (`ErrTenantInactive`, `pkg/acme/server/handlers/order_finalize.go:180-186`).
   The client reads `unauthorized` "Tenant is not active" for an inactive
-  tenant and `serverInternal` for the rest (`tenantSigningCAProblem`, `:450`);
+  tenant and `serverInternal` for the rest (`tenantSigningCAProblem`, `:452`);
   finalize never falls back to the global CA on these errors.
-  It then calls `GetSigningCA(purpose)` (`pkg/acme/entities/tenant.go:434`),
+  It then calls `GetSigningCA(purpose)` (`pkg/acme/entities/tenant.go:483`),
   which picks:
   1. the first active intermediate of the requested purpose;
   2. the default intermediate;
@@ -1747,24 +1747,32 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
 
   The purpose is `tpm-endorsement` when an `endorse-01` challenge validated the
   order and `general` otherwise
-  (`pkg/acme/server/handlers/order_finalize.go:1060-1067`).
+  (`pkg/acme/server/handlers/order_finalize.go:1062-1069`).
   The other purposes are labels that finalize never requests.
 - **Settings are recorded, not enforced.** `TenantSettings` is stored and
   round-tripped by the admin service and the gRPC adapters
-  (`pkg/acme/admin/tenant_service.go:2870-2901`,
+  (`pkg/acme/admin/tenant_service.go:2875-2906`,
   `pkg/acme/api/server/grpc_service.go:811-822`, `:834-848`). No issuance path
   enforces a setting: EAB, endorse-01 and challenge policy come from the
   server configuration (see Configuration). Finalize reads one of them,
   `ComplianceConfig`, and only to pass it to registered
   `Params.PreIssuanceHooks` (`resolveTenantComplianceConfig`,
-  `pkg/acme/server/handlers/order_finalize.go:597`), when
+  `pkg/acme/server/handlers/order_finalize.go:599`), when
   `Params.GlobalComplianceConfig` is set and not enforced.
+- **Inspection authority.** A tenant can hold one more CA, separate from the
+  ones above: `Tenant.InspectionCA`. `CreateInspectionCA`
+  (`pkg/acme/admin/inspection_authority.go:103`) makes it self-signed, with a
+  life of 5 years unless the request names another. A second one fails with
+  `ErrInspectionCAExists`, and a key backend that can export the key with
+  `kms.ErrKeyExportable`. `GetInspectionCA` (`:268`) reads it.
+  `DestroyInspectionCA` (`:293`) marks it revoked and then deletes its key.
+  These are Go calls only: no transport serves them.
 
 ## Certificate issuance pipeline
 
 Every non-TCG finalize (RFC 8555 §7.4) issues through
 `pkg/acme/issuance.Issuer`; the handler calls `Issue` at
-`pkg/acme/server/handlers/order_finalize.go:1321` and `NewRestService` builds
+`pkg/acme/server/handlers/order_finalize.go:1327` and `NewRestService` builds
 the issuer in `newIssuer` (`pkg/acme/server/handlers/service.go:756`).
 `Issue` (`pkg/acme/issuance/issuance.go:105`) runs, in order:
 
@@ -1794,8 +1802,8 @@ see [At finalize](#ct-at-finalize)).
 
 **Issuer signature policy.** Before it calls `Issue`, finalize asks whether
 the crypto policy allows the signature the CA is about to make
-(`permitIssuerSignature`, `pkg/acme/server/handlers/order_finalize.go:500`,
-called at `:1308`), so a refusal signs neither a precertificate nor a
+(`permitIssuerSignature`, `pkg/acme/server/handlers/order_finalize.go:502`,
+called at `:1314`), so a refusal signs neither a precertificate nor a
 certificate. The check rates the certificate of the CA that will sign: the
 tenant's own CA when the order is signed by one, otherwise the server CA's
 intermediate, or its root when it has no intermediate. It applies the
@@ -1865,7 +1873,7 @@ RFC 4043 permanentIdentifier otherName, which `e_ext_san_other_name_present`
 refuses. `NewRestService` builds a second issuer whose linter also excludes
 that lint (`linter.Identifiers.DeviceIdentity`), and finalize uses it only
 when the order's attestation verified a device identity
-(`pkg/acme/server/handlers/order_finalize.go:1316`); every other order keeps
+(`pkg/acme/server/handlers/order_finalize.go:1322`); every other order keeps
 the lint.
 
 An `x509-svid` order has a third issuer. Its linter also excludes the two
@@ -1873,7 +1881,7 @@ lints that refuse a SPIFFE ID as a URI SAN
 (`e_ext_san_uniform_resource_identifier_present` and
 `e_ext_san_uri_host_not_fqdn_or_ip`; `linter.Identifiers.SVID`,
 `pkg/acme/linter/linter.go:109`). Finalize selects it at
-`pkg/acme/server/handlers/order_finalize.go:1318`.
+`pkg/acme/server/handlers/order_finalize.go:1324`.
 
 An unknown lint name or source fails `linter.New`
 (`pkg/acme/linter/linter.go:172`, `ErrConfig`), so xkmsd does not start.
@@ -2528,9 +2536,9 @@ events it counts, not left to accumulate unread (#734):
   (`pkg/acme/server/handlers/new_order.go:237`). The order's three terminal
   transitions each decrement `acme_active_orders`: an authorization failing
   during challenge validation (`pkg/acme/server/handlers/challenge.go:639`),
-  a successful finalize (`pkg/acme/server/handlers/order_finalize.go:1492`),
+  a successful finalize (`pkg/acme/server/handlers/order_finalize.go:1498`),
   and a finalize failure
-  (`pkg/acme/server/handlers/order_finalize.go:1840`). Per-tenant active-order
+  (`pkg/acme/server/handlers/order_finalize.go:1846`). Per-tenant active-order
   and active-account counts (`acme_tenant_active_orders`,
   `acme_tenant_active_accounts`) mirror the same Inc/Dec pattern for a
   tenant-bound account.
@@ -2542,10 +2550,10 @@ events it counts, not left to accumulate unread (#734):
 - **Finalize and issuance** — `OrderFinalizeHandler`'s single success sink
   (`sendFinalizeResponse`) records `acme_certificates_issued_total` and
   `acme_certificate_issuance_duration_seconds`
-  (`pkg/acme/server/handlers/order_finalize.go:1497`); its single failure sink (`failOrder`) records
+  (`pkg/acme/server/handlers/order_finalize.go:1503`); its single failure sink (`failOrder`) records
   `acme_errors_total{type="issuance_failed"}` and the same duration
   histogram, so latency is observed on both outcomes
-  (`pkg/acme/server/handlers/order_finalize.go:1845`).
+  (`pkg/acme/server/handlers/order_finalize.go:1851`).
 - **Revocation** — `RevokeCertHandler` records
   `acme_certificates_revoked_total` (and the tenant-scoped counter) once the
   CA has revoked the certificate and the record is persisted
@@ -2571,7 +2579,7 @@ calls `srv.RegisterMetricsGatherer(acmemetrics.Registry)`
 private, not `prometheus.DefaultRegisterer` - becomes part of the same
 `/metrics` response `pkg/server/server.go`'s `startMetrics` already serves,
 gathered fresh on every scrape via `serverGatherer`
-(`pkg/server/server.go:3927`) rather than a second endpoint. The standalone
+(`pkg/server/server.go:3939`) rather than a second endpoint. The standalone
 TrustedCA serves `metrics.Registry` directly as its only metrics source and
 additionally calls `metrics.RegisterRuntimeCollectors()`
 (`pkg/acme/server/metrics/metrics.go:158`) for the Go/process collectors that xkmsd's default
@@ -2598,7 +2606,7 @@ proxy, the right-most untrusted `X-Forwarded-For` hop. A package-level
 (`pkg/acme/audit/hooks.go:117`) sets it once at start-up. `startACMEServer`
 (`cmd/xkmsd/acme.go:181`) is the one place that parses
 `server.trusted_proxies` for the embedded ACME listener — the same config key
-`pkg/server/server.go:3630` parses for REST — and hands the result to both
+`pkg/server/server.go:3642` parses for REST — and hands the result to both
 `acmeserver.TrustedProxies` (the ACME rate limiter's resolver) and
 `audit.SetTrustedProxies` (`cmd/xkmsd/acme.go:205-206`), so a forwarding
 header is trusted, or not, identically for rate limiting and for the audit

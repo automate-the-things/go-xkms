@@ -39,7 +39,7 @@ login verifies under, and no tenant may be that trust domain.
   refuses with `ErrNameConstraintViolation` before signing. Tenant CAs created
   through the ACME admin service carry the tenant as their only permitted URI
   domain, in a critical name constraints extension (`CreateTenantRootCA`,
-  `CreateTenantIntermediateCA`, `pkg/acme/admin/tenant_service.go:1304`, `:1509`), under the tenant's own root
+  `CreateTenantIntermediateCA`, `pkg/acme/admin/tenant_service.go:1309`, `:1514`), under the tenant's own root
   or the platform root, so a tenant CA cannot issue another trust domain's
   SPIFFE ID even when it chains to the shared platform root; DNS, IP and email
   names stay unconstrained
@@ -78,18 +78,18 @@ login verifies under, and no tenant may be that trust domain.
   `XKMSService.CreateTenantDetail` (`pkg/xkms/servicer_tenant.go:145`, `:148`;
   `TestCreateTenantDetail_RefusesNonTrustDomainID`), and the ACME admin path,
   `TenantAwareAdminService.CreateTenant`
-  (`pkg/acme/admin/tenant_service.go:285`, through
+  (`pkg/acme/admin/tenant_service.go:290`, through
   `refuseNonTrustDomainTenant`, `:67`), as a malformed input error on field
   `id` (`TestCreateTenant_RefusesNonTrustDomainID`,
   `TestCreateTenant_RefusesClusterTrustDomain`). Tenant CA creation,
   `CreateTenantRootCA` and `CreateTenantIntermediateCA`
-  (`pkg/acme/admin/tenant_service.go:1170`, `:1371`), refuses the same IDs as a
+  (`pkg/acme/admin/tenant_service.go:1175`, `:1376`), refuses the same IDs as a
   malformed input on field `tenant_id` before any key is generated, which
   covers a tenant created directly in go-qrdb
   (`TestCreateTenantCA_RefusesNonTrustDomainID`,
   `TestCreateTenantCA_RefusesClusterTrustDomain`). The admin service learns
   the cluster trust domain through `SetClusterTrustDomain`
-  (`pkg/acme/admin/tenant_service.go:197`), wired from `Server.TrustDomain()`
+  (`pkg/acme/admin/tenant_service.go:202`), wired from `Server.TrustDomain()`
   in `cmd/xkmsd/admin.go:187`; the core path reads `SPIFFETrustDomain()`.
   With no trust domain set the equality check is skipped.
   go-qrdb's own plain create path is still open: go-qrdb v0.59.41-alpha (the
@@ -120,17 +120,17 @@ profile (draft-aaron-acme-profiles).
   created `ready` (`saveSVIDAuthorization`, `order_svid.go:152`).
 - **Finalize.** The checks run again against the account as it stands
   (`svidFinalizeIdentity`, `order_svid.go:196`, called at
-  `order_finalize.go:855`). The CSR may carry no DNS, IP or email name and no
+  `order_finalize.go:857`). The CSR may carry no DNS, IP or email name and no
   other URI, and its CN and OU may only be empty, the service name and the
   tenant (`matchesSVIDIdentifier`, `order_svid.go:178`). A refused CSR leaves
   the order `ready`. If the tenant has lost its own CA, the order fails
-  (`order_finalize.go:1112`).
+  (`order_finalize.go:1114`).
 - **Signing.** The order's SPIFFE ID is the one caller SAN and `TenantID`
-  stamps OU[0]; the subject has no CN (`order_finalize.go:1270`). The SVID is
+  stamps OU[0]; the subject has no CN (`order_finalize.go:1272`). The SVID is
   linted by its own issuer, which admits a URI SAN whose host is a tenant
   rather than an FQDN (`linter.Identifiers.SVID`, `pkg/acme/linter/linter.go:98`;
-  `order_finalize.go:1318`). The issued certificate is verified against the
-  tenant's CA (`verifyIssued`, `order_finalize.go:462`).
+  `order_finalize.go:1324`). The issued certificate is verified against the
+  tenant's CA (`verifyIssued`, `order_finalize.go:464`).
 
 | Refusal | Typed error | ACME problem |
 |---|---|---|

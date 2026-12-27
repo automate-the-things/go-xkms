@@ -39,7 +39,7 @@ Records that cannot be decoded are not returned; their count is logged as a
 warning (`handlers.go:450-453`).
 
 **xkmsd answers `501`.** It builds its admin handlers without an audit querier
-(`cmd/xkmsd/admin.go:204`), so the trail is written but cannot be queried
+(`cmd/xkmsd/admin.go:207`), so the trail is written but cannot be queried
 through xkmsd. The library `MultiProtocolServer` serves the route when its
 `ServerConfig.AuditQuerier` is set (`pkg/acme/api/server/server.go:123-128`,
 `:679-681`).
