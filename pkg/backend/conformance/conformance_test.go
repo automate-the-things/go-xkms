@@ -259,6 +259,32 @@ func (l *lyingBackend) Decrypter(ctx context.Context, attrs *types.KeyAttributes
 	return l.SymmetricKeyProvider.Decrypter(ctx, attrs)
 }
 
+// SymmetricEncrypter returns, in the encrypt-returns- modes, an encrypter that
+// encrypts nothing and reports no error.
+func (l *lyingBackend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricEncrypter, error) {
+	enc, err := l.SymmetricKeyProvider.SymmetricEncrypter(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	switch l.mode {
+	case "encrypt-returns-nil":
+		return emptyEncrypter{SymmetricEncrypter: enc}, nil
+	case "encrypt-returns-no-ciphertext":
+		return emptyEncrypter{SymmetricEncrypter: enc, sealed: &types.EncryptedData{}}, nil
+	}
+	return enc, nil
+}
+
+// emptyEncrypter returns sealed, which holds no ciphertext, for every message.
+type emptyEncrypter struct {
+	types.SymmetricEncrypter
+	sealed *types.EncryptedData
+}
+
+func (e emptyEncrypter) Encrypt([]byte, *types.EncryptOptions) (*types.EncryptedData, error) {
+	return e.sealed, nil
+}
+
 func (l *lyingBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	switch l.mode {
 	case "rotation-claimed-fails":
@@ -452,6 +478,14 @@ var sectionLies = map[string]sectionLie{
 			"the ML-DSA signature does not verify under the requested key",
 		},
 	},
+	"encrypt-returns-nil": {
+		run:  "/^SymmetricEncryption$",
+		want: []string{"encrypting with aes128-gcm returned no ciphertext and no error"},
+	},
+	"encrypt-returns-no-ciphertext": {
+		run:  "/^SymmetricEncryption$",
+		want: []string{"encrypting with aes128-gcm returned no ciphertext and no error"},
+	},
 	"sealing-rewrites-plaintext": {
 		run:  "/^Sealing$",
 		want: []string{"Unseal returned"},
@@ -578,6 +612,10 @@ func requireSuiteFails(t *testing.T, run, mode string, want ...string) {
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
 		t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", mode, err, out)
+	}
+	// A panic stops the whole test binary, the sections after it included.
+	if strings.Contains(string(out), "panic: ") {
+		t.Fatalf("suite against the %s backend: panicked instead of failing a check:\n%s", mode, out)
 	}
 	for _, w := range want {
 		if !strings.Contains(string(out), w) {
