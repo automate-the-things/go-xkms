@@ -1,6 +1,6 @@
 # Signing — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `signing` · Repo: `go-xkms` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `signing` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface
 
@@ -24,7 +24,7 @@ type VerifyOpts struct {
 ```
 
 `NewVerifier(opts) Verifier` returns a `*SimpleVerifier`. `Verify(pub, digest,
-signature)` runs the RSA/ECDSA/Ed25519 check first; when it fails, that error
+signature)` runs the RSA/ECDSA/Ed25519/ML-DSA check first; when it fails, that error
 returns immediately and `IntegrityCheck` never runs. When `IntegrityCheck` is
 true, a second check follows: `ChecksumProvider.Checksum(opts)` must return a
 value `bytes.Equal` to `digest`.
@@ -47,15 +47,16 @@ optional segments) `getBackendForKID` already resolves for every other
 package-level operation in this file.
 
 `Sign` computes the digest exactly as before (SHA-256 default, or the raw
-message for Ed25519), then, only when `opts.BlobCN != ""`, calls
+message for Ed25519 and ML-DSA), then, only when `opts.BlobCN != ""`, calls
 `b.SignerStore().SaveSignature`. A `SaveSignature` failure is returned as-is
 (a typed error from `pkg/signing/store`); the signature already produced is
 discarded rather than returned as if persistence had never been requested.
 
-`Verify` sets `opts.ChecksumProvider = b.SignerStore()` when
-`opts.IntegrityCheck` is true and the caller left `ChecksumProvider` nil, and
-sets `opts.KeyAttributes = attrs` (resolved from `kid`) when the caller left
-it nil — `Checksum` keys its lookup by `KeyAttributes.CN`, and `kid`, not
+`Verify` works on its own copy of `opts`; the caller's `VerifyOpts` is not
+changed. On the copy it sets `ChecksumProvider` to `b.SignerStore()` when
+`IntegrityCheck` is true and the caller left `ChecksumProvider` nil, and sets
+`KeyAttributes` to the attributes resolved from `kid` when the caller left it
+nil — `Checksum` keys its lookup by `KeyAttributes.CN`, and `kid`, not
 `VerifyOpts`, is how a caller of this function names the key.
 
 ### `xkms.Backend.SignerStore()` — `pkg/xkms/keystore.go`
@@ -130,7 +131,7 @@ that is handled).
 
 - **The cryptographic check always runs, and always runs first.**
   `IntegrityCheck` is an additional gate, never a replacement: a digest that
-  matches its checksum but fails RSA/ECDSA/Ed25519 verification is still
+  matches its checksum but fails RSA/ECDSA/Ed25519/ML-DSA verification is still
   rejected at that step, with `verifyIntegrity` never reached.
 - **`IntegrityCheck` without `BlobCN` or without a resolvable
   `ChecksumProvider` is refused, not silently skipped.** A caller that meant
