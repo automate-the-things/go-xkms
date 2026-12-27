@@ -1,6 +1,6 @@
 # SSH Connect & Console Sessions — User Guide
 
-> **Status: NORMATIVE** · Feature: `ssh-sessions` · Repo: `go-xkms` · Last verified: 2026-10-08
+> **Status: NORMATIVE** · Feature: `ssh-sessions` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Who this is for
 
@@ -19,7 +19,6 @@ through the Go SDK.
 ```go
 client, _ := sshsdk.NewREST(sshsdk.RESTOptions{BaseURL: "https://kms.example.com:8443"})
 
-key, _ := client.Keys().Get(ctx, sshsdk.KeyRef{Scope: "user", Owner: "alice", Name: "laptop"})
 sess, err := client.Session().Dial(ctx, sshsdk.SessionDialRequest{
     Host: "app01.example.com",
     Port: 22,
@@ -27,7 +26,8 @@ sess, err := client.Session().Dial(ctx, sshsdk.SessionDialRequest{
     KeyScope: "user", KeyOwner: "alice", KeyName: "laptop",
 })
 if err != nil {
-    // *NotFoundError, *MismatchError (unpinned or changed host key), ...
+    // *NotFoundError (no such key, or the host has no pin),
+    // *MismatchError (the host key changed), ... Match with errors.As.
 }
 defer sess.Close()
 
@@ -57,10 +57,29 @@ io.Copy(os.Stdout, session)
 A REST, gRPC, MCP, or QUIC client returns `*ConsoleUnsupportedError` from
 `Console` unconditionally — there is no retry or fallback that makes it
 succeed on those transports. An application that needs an interactive
-shell from outside the process holding the key must build its own
-WebSocket bridge with `sshsdk.NewConsoleWSHandler`, the way xkey's desktop
-GUI does, and serve it locally to a browser/webview — never expose it on
-a network-reachable listener, since the process serving it is the one
+shell with a key held by a remote server resolves a signer and opens the
+console in its own process. The server signs; the application dials:
+
+```go
+signer, err := client.Keys().Signer(ctx, sshsdk.GetKeyRequest{
+    Scope: "user", Owner: "alice", Name: "laptop",
+})
+if err != nil {
+    return err
+}
+hostKeys, err := sshsdk.NewHostKeyStore(daos) // the application's own pin store
+if err != nil {
+    return err
+}
+session, err := sshsdk.OpenConsole(ctx, signer, sshsdk.ConsoleRequest{
+    Host: "app01.example.com", Port: 22, User: "deploy",
+    HostKeys: hostKeys, Scope: "user", Owner: "alice",
+}, sshsdk.ConsoleConfig{})
+```
+
+To show the console in a browser or webview, mount
+`sshsdk.NewConsoleWSHandler` locally, the way xkey's desktop GUI does. Never
+expose it on a network-reachable listener, since the process serving it is the one
 that dials the target host (see [`architecture.md`](architecture.md)).
 
 ## Saved connection profiles and session history
@@ -72,7 +91,7 @@ through the SDK re-exports (`sshsdk.NewProfileStore` /
 never need to import `pkg/ssh/profile` or `pkg/ssh/sessions` directly:
 
 ```go
-store, _ := sshsdk.NewProfileStore(backend)
+store, _ := sshsdk.NewProfileStore(daos) // daos: the *qrdbsdk.DAOFactory of an open datastore
 store.Add(&sshsdk.Profile{
     Name: "prod-app01", FolderPath: "work/prod",
     Host: "app01.example.com", Port: 22, User: "deploy",
@@ -87,8 +106,8 @@ interfaces and the re-exported error sentinels.
 ## What this folder does not give you
 
 - **No remote interactive shell over REST/gRPC/MCP/QUIC.** If your
-  application needs that, it must run the embedded SDK (or xkey's local
-  bridge) in the same process/host that will terminate the session — see
+  application needs that, it must open the console in its own process
+  (the embedded client, `OpenConsole`, or a local bridge) — see
   [`architecture.md`](architecture.md) for why this is a deliberate
   security boundary, not a missing feature.
 - **No `xkmsd`-side connection profile or session-history storage.** These

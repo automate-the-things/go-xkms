@@ -348,8 +348,9 @@ func (s *GRPCServer) Start() error {
 
 	s.logger.Info("Starting gRPC Unix socket server", slog.String("socket", s.config.SocketPath))
 
-	// Start serving
-	if err := s.server.Serve(s.listener); err != nil {
+	// Start serving. ErrServerStopped means Stop ran after s.server was
+	// assigned and before Serve: a clean shutdown, like a later Stop.
+	if err := s.server.Serve(s.listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		return &errs.Wrapped{Msg: "gRPC Unix socket server error", Err: err}
 	}
 

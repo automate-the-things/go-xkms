@@ -62,9 +62,10 @@ const stripTrimpath = `export GOFLAGS="$(filter-out -trimpath,$(GOFLAGS))"`
 func TestLintRecipeStripsTrimpath(t *testing.T) {
 	mk := readMakefile(t)
 	body := mustMakeRecipe(t, mk, "lint")
-	run := strings.Index(body, "$$GOLANGCI_LINT_BIN run")
+	// run-passes.sh runs every golangci-lint pass, in the recipe's environment.
+	run := strings.Index(body, "scripts/run-passes.sh $(LINT_JOBS) $(LINT_PASSES)")
 	if run < 0 {
-		t.Fatal("lint recipe has no `$$GOLANGCI_LINT_BIN run`")
+		t.Fatal("lint recipe does not run LINT_PASSES through scripts/run-passes.sh")
 	}
 	strip := strings.Index(body, stripTrimpath)
 	if strip < 0 || strip > run {
@@ -79,7 +80,7 @@ func TestLintRecipeStripsTrimpath(t *testing.T) {
 func TestVetRecipesStripTrimpath(t *testing.T) {
 	mk := readMakefile(t)
 	for target, run := range map[string]string{
-		"vet":             "$(GO) vet ",
+		"vet":             "scripts/run-passes.sh $(VET_JOBS) $(VET_PASSES)",
 		"vet-integration": "scripts/vet-integration.sh",
 	} {
 		runs := 0
