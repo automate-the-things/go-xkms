@@ -63,6 +63,20 @@ The interfaces implemented — `qrdbsdk.AuthFactorPlugin`,
 `qrdbsdk.AuthFactorRegistry`, `qrdbsdk.NewFactorRegistry` — belong to go-qrdb
 and are reached through `go-qrdb/sdk/go` only. Never `go-qrdb/pkg/*`.
 
+### Import boundary
+
+The factor packages prove possession of a factor; they do not know users,
+roles or sessions. `TestAuthFactorPackagesHoldNoIdentity`
+(`internal/buildgates/auth_factors_boundary_test.go`) fails when a non-test
+file below `pkg/factor` or `pkg/auth_factors` directly imports anything but the
+standard library and the packages in `allowedAuthFactorImports`. When a new
+import is needed, add an entry with the import path, the package tree that uses
+it and the reason, and have it reviewed; remove the entry when the last use
+goes. `pkg/auth` and go-qrdb packages outside `sdk/go` are refused even when
+listed: pass what the factor needs in as a parameter instead. One listed
+package is itself an identity package: `pkg/auth_factors/webauthn.go` wraps the
+service of `pkg/webauthn` and reads its users.
+
 ### Decoy enrollments
 
 Each factor's `*Factor` has the method set of go-qrdb's
