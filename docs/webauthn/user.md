@@ -65,9 +65,8 @@ The rest are policy:
   registration flag is authoritative: the host projects its decision into
   this field, and a value set only in the xkms config is not consulted.
 
-  **Migration (v0.9.x and earlier → v0.10.0):** the default used to be open. A deployment
-  that relied on omitting the key now refuses unknown emails; add
-  `allow_public_registration: true` to restore the old behaviour.
+  With the key omitted, unknown emails are refused; set
+  `allow_public_registration: true` to accept them.
 
 Leave `debug: false`. It logs ceremony detail that is useful to an attacker.
 

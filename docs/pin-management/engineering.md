@@ -231,8 +231,8 @@ The user PIN of the TPM2 backend is the auth value of the Platform SRK.
   (`pkg/xkms/servicer_pin.go:43,54,65,76,87,98,109,136`). REST
   (`pkg/api/rest/handlers_pin.go`), gRPC/Unix
   (`pkg/api/grpc/service_pin.go`) and MCP (`pkg/api/mcp/handlers_pin.go`)
-  call those methods; none holds the `PINBackend`, and `rest.Config` no longer
-  has a `PINManager` field. The password store's own user-PIN check
+  call those methods; none holds the `PINBackend`, and `rest.Config` has
+  no `PINManager` field. The password store's own user-PIN check
   (`pkg/xkms/servicer_password.go`) calls the backend directly and is not
   affected: a tenant unlocking its own vault still verifies the PIN.
 - **A backend without lockout tracking reports none.** `GetLockoutStatus`

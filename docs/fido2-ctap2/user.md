@@ -85,9 +85,9 @@ xkmsctl fido2 wait-device --timeout 2m
 | key stopped responding entirely | it locked out after too many wrong PINs | that is the key's design; it cannot be reset |
 | a specific device is picked and it is the wrong one | multiple keys attached | pass `--device` |
 
-**BREAKING (2026-09-22):** the `--legacy-hmac-derivation` flag is gone. The
-CTAP 2.1 §12.5 derivation is the only one; a volume keyed with the removed
-insecure derivation must be re-enrolled — there is no flag to unlock it.
+The CTAP 2.1 §12.5 derivation is the only one. A volume keyed with another
+derivation must be re-enrolled; see
+[Upgrading](../README.md#upgrading).
 
 ## Where to go next
 
