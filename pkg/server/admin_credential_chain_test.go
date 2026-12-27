@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -8,6 +9,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"log/slog"
 	"math/big"
 	"os"
 	"path/filepath"
@@ -121,6 +123,68 @@ func TestCompleteAdminCredentialChain_ForeignCredentialUnchanged(t *testing.T) {
 	require.NoError(t, os.WriteFile(certPath, leafPEM, 0o644))
 	require.NoError(t, completeAdminCredentialChain(dir, rootPEM, embeddedNodeTestLogger()))
 	require.Equal(t, leafPEM, mustRead(t, certPath))
+}
+
+// TestCompleteAdminCredentialChain_CeremonyIssuedIsNotReported pins #3709:
+// the credential `xkmsd init` wrote chains to the ceremony root in the data
+// directory, not to the daemon's CA, and is not reported as failing to
+// verify. Every other credential the daemon's CA did not issue still is.
+func TestCompleteAdminCredentialChain_CeremonyIssuedIsNotReported(t *testing.T) {
+	const warning = "does not verify against the CA bundle"
+	_, daemonPEM := newChainCert(t, "daemon root", nil, true, 1)
+	ceremony, ceremonyPEM := newChainCert(t, "ceremony root", nil, true, 2)
+	other, _ := newChainCert(t, "ceremony root", nil, true, 3) // same name, another key
+	_, issuedPEM := newChainCert(t, "admin", ceremony, false, 4)
+	_, foreignPEM := newChainCert(t, "admin", other, false, 5)
+
+	tests := []struct {
+		name     string
+		bundle   []byte // nil: no ca-bundle.pem
+		cert     []byte
+		reported bool
+	}{
+		{"issued by the ceremony root", ceremonyPEM, issuedPEM, false},
+		{"issued by another root", ceremonyPEM, foreignPEM, true},
+		{"no ceremony root in the data directory", nil, issuedPEM, true},
+		{"unusable ceremony bundle", []byte("not a certificate"), issuedPEM, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			certPath := filepath.Join(dir, adminCertFilename)
+			require.NoError(t, os.WriteFile(certPath, tt.cert, 0o600))
+			if tt.bundle != nil {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, ceremonyRootBundleName), tt.bundle, 0o600))
+			}
+			var logged bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+			require.NoError(t, completeAdminCredentialChain(dir, daemonPEM, logger))
+			require.Equal(t, tt.cert, mustRead(t, certPath), "the credential is left as it is")
+			if tt.reported {
+				require.Contains(t, logged.String(), warning)
+			} else {
+				require.Empty(t, logged.String())
+			}
+		})
+	}
+}
+
+// TestCompleteAdminCredentialChain_UnreadableCeremonyRoot pins that a ceremony
+// root that cannot be read is reported and does not hide the credential's own
+// report.
+func TestCompleteAdminCredentialChain_UnreadableCeremonyRoot(t *testing.T) {
+	_, daemonPEM := newChainCert(t, "daemon root", nil, true, 1)
+	ceremony, _ := newChainCert(t, "ceremony root", nil, true, 2)
+	_, issuedPEM := newChainCert(t, "admin", ceremony, false, 3)
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, adminCertFilename), issuedPEM, 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, ceremonyRootBundleName), 0o700))
+	var logged bytes.Buffer
+	require.NoError(t, completeAdminCredentialChain(dir, daemonPEM, slog.New(slog.NewTextHandler(&logged, nil))))
+	require.Contains(t, logged.String(), "the init ceremony root cannot be read")
+	require.Contains(t, logged.String(), "does not verify against the CA bundle")
 }
 
 // TestPersistAdminCredentialChain_FirstWriteIsComplete covers the first-boot
