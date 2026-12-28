@@ -90,7 +90,7 @@ func number(value ulong) []byte { return binary.NativeEndian.AppendUint64(nil, u
 func newFakeKey(id []byte) fakeObject {
 	return fakeObject{
 		ckaClass: number(ckoSecretKey), ckaKeyType: number(ckkAES), ckaValueLen: number(32), ckaID: id,
-		ckaToken: {1}, ckaSensitive: {1}, ckaExtractable: {0}, ckaEncrypt: {1}, ckaDecrypt: {1},
+		ckaToken: {1}, ckaPrivate: {1}, ckaSensitive: {1}, ckaExtractable: {0}, ckaEncrypt: {1}, ckaDecrypt: {1},
 	}
 }
 

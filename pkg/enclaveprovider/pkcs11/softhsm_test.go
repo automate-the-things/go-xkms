@@ -27,7 +27,6 @@ const (
 	softRWPublic         ulong = 2
 	softAESKeyGen        ulong = 0x1080
 	softGenericKeyGen    ulong = 0x350
-	softPrivate          ulong = 0x002
 	softPINIncorrect     ulong = 0x0A0
 
 	softSOPIN = "battery-staple"
@@ -164,11 +163,17 @@ func (s *softToken) state(t *testing.T) (state ulong) {
 }
 
 // generate has the token make a key like the one Open wants, with the
-// attributes of change in place of its own.
+// attributes of change in place of its own, and ends the login it took.
 func (s *softToken) generate(t *testing.T, kind ulong, change fakeObject) {
 	t.Helper()
+	s.generateLoggedIn(t, kind, change)
+	s.must(t, fnLogout, uintptr(s.session))
+}
+
+// generateLoggedIn is generate, and leaves the test's session logged in.
+func (s *softToken) generateLoggedIn(t *testing.T, kind ulong, change fakeObject) {
+	t.Helper()
 	object := newFakeKey(fakeKeyID)
-	object[softPrivate] = []byte{1}
 	for kind, value := range change {
 		object[kind] = value
 	}
@@ -190,7 +195,6 @@ func (s *softToken) generate(t *testing.T, kind ulong, change fakeObject) {
 		s.must(t, fnGenerateKey, uintptr(s.session), addressOf(&l.mechanism), addressOf(&l.template), uintptr(n), addressOf(&l.handle))
 		return nil
 	}))
-	s.must(t, fnLogout, uintptr(s.session))
 }
 
 func (s *softToken) config(t *testing.T) Config {
@@ -202,6 +206,14 @@ func (s *softToken) config(t *testing.T) Config {
 // error and leaves no login.
 func (s *softToken) refuse(t *testing.T, config Config) error {
 	t.Helper()
+	err := s.refuseAnyLogin(t, config)
+	require.Equal(t, softRWPublic, s.state(t), "a refused Open left its login")
+	return err
+}
+
+// refuseAnyLogin is refuse without the look at the login.
+func (s *softToken) refuseAnyLogin(t *testing.T, config Config) error {
+	t.Helper()
 	token, err := Open(context.Background(), config)
 	require.Error(t, err)
 	require.Nil(t, token)
@@ -209,7 +221,6 @@ func (s *softToken) refuse(t *testing.T, config Config) error {
 		requireWiped(t, config.PIN)
 	}
 	require.NotContains(t, err.Error(), fakePIN)
-	require.Equal(t, softRWPublic, s.state(t), "a refused Open left its login")
 	return err
 }
 
@@ -308,11 +319,18 @@ func TestOpen_OtherKeysRefused_OnSoftHSM(t *testing.T) {
 		"another size":  {softAESKeyGen, fakeObject{ckaValueLen: number(16)}, "CKA_VALUE_LEN"},
 		"encrypts only": {softAESKeyGen, fakeObject{ckaDecrypt: {0}}, "CKA_DECRYPT"},
 		"decrypts only": {softAESKeyGen, fakeObject{ckaEncrypt: {0}}, "CKA_ENCRYPT"},
-		// Not private, so that it outlives the logout of the test's session.
-		"a session object": {softAESKeyGen, fakeObject{ckaToken: {0}, softPrivate: {0}}, "CKA_TOKEN"},
+		"not private":   {softAESKeyGen, fakeObject{ckaPrivate: {0}}, "CKA_PRIVATE"},
 	} {
 		t.Run(name, func(t *testing.T) { refuseSoftKey(t, tc.kind, tc.change, tc.attribute) })
 	}
+	t.Run("a session object", func(t *testing.T) {
+		// A private session object ends with the login, so the test keeps its own.
+		s := newSoft(t)
+		s.generateLoggedIn(t, softAESKeyGen, fakeObject{ckaToken: {0}})
+		requireKeyRefused(t, s.refuseAnyLogin(t, s.config(t)), "CKA_TOKEN")
+		require.Equal(t, softRWUser, s.state(t), "a refused Open ended the login of another")
+		s.must(t, fnLogout, uintptr(s.session))
+	})
 	t.Run("two keys", func(t *testing.T) {
 		s := newSoft(t)
 		s.generate(t, softAESKeyGen, nil)
@@ -325,7 +343,14 @@ func refuseSoftKey(t *testing.T, kind ulong, change fakeObject, attribute string
 	t.Helper()
 	s := newSoft(t)
 	s.generate(t, kind, change)
+	requireKeyRefused(t, s.refuse(t, s.config(t)), attribute)
+}
+
+// requireKeyRefused asserts that err refuses the key for the attribute, which
+// the token disclosed.
+func requireKeyRefused(t *testing.T, err error, attribute string) {
+	t.Helper()
 	var refused *KeyRefusedError
-	require.ErrorAs(t, s.refuse(t, s.config(t)), &refused)
+	require.ErrorAs(t, err, &refused)
 	require.Equal(t, KeyRefusedError{ID: fakeKeyID, Attribute: attribute, Disclosed: true}, *refused)
 }
