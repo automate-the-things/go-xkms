@@ -749,6 +749,7 @@ type Client interface {
 	SigningKeyService
 	ReleaseSigningService
 	AttestationAppraisalService
+	TransparencyLogService
 	TrustRootService
 	CryptoPolicyService
 	OIDCCredentialService

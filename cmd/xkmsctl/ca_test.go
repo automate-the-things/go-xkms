@@ -30,6 +30,7 @@ import (
 
 // mockCAClient is a mock client for CA command tests.
 type mockCAClient struct {
+	transport.TransparencyLogService
 	connectErr error
 	connected  bool
 

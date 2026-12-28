@@ -585,6 +585,7 @@ var (
 	_ TenantService               = (*stubClient)(nil)
 	_ CredentialManagementService = (*stubClient)(nil)
 	_ AttestationAppraisalService = (*stubClient)(nil)
+	_ TransparencyLogService      = (*stubClient)(nil)
 	_ DeviceService               = (*stubClient)(nil)
 )
 
@@ -621,6 +622,7 @@ func TestClientComposesAllSubInterfaces(t *testing.T) {
 			var v AttestationAppraisalService = c
 			return v != nil
 		}},
+		{"TransparencyLogService", func() bool { var v TransparencyLogService = c; return v != nil }},
 		{"DeviceService", func() bool { var v DeviceService = c; return v != nil }},
 	}
 
@@ -721,6 +723,18 @@ func (*stubClient) DeleteSigningKeyBinding(context.Context, *DeleteSigningKeyBin
 	return nil
 }
 func (*stubClient) ResolveSigningKey(context.Context, *ResolveSigningKeyRequest) (*SigningKeyResolution, error) {
+	return nil, nil
+}
+func (*stubClient) TransparencyLogAppend(context.Context, *TransparencyLogAppendRequest) (*TransparencyLogAppendResponse, error) {
+	return nil, nil
+}
+func (*stubClient) TransparencyLogHead(context.Context, *TransparencyLogHeadRequest) (*TransparencyLogHeadResponse, error) {
+	return nil, nil
+}
+func (*stubClient) TransparencyLogInclusionProof(context.Context, *TransparencyLogInclusionProofRequest) (*TransparencyLogInclusionProofResponse, error) {
+	return nil, nil
+}
+func (*stubClient) TransparencyLogConsistencyProof(context.Context, *TransparencyLogConsistencyProofRequest) (*TransparencyLogConsistencyProofResponse, error) {
 	return nil, nil
 }
 func (*stubClient) PutAttestationEndorsement(context.Context, *PutAttestationEndorsementRequest) (*AttestationEndorsement, error) {
