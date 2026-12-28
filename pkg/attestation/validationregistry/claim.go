@@ -16,6 +16,7 @@ package validationregistry
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
@@ -79,6 +80,9 @@ type Records interface {
 // (ErrRecordNotActive), and one whose record is incomplete. An error of the
 // lookup refuses the claim too.
 //
+// The record is a copy: the caller may change it, its tested versions
+// included, without changing what records holds.
+//
 // Check does not compare a measured tie with the record's tested versions.
 func Check(ctx context.Context, records Records, claim Claim) (Record, error) {
 	if blank(claim.CertificateNumber) {
@@ -106,5 +110,6 @@ func Check(ctx context.Context, records Records, claim Claim) (Record, error) {
 	if err := rec.Validate(); err != nil {
 		return Record{}, err
 	}
+	rec.TestedVersions = slices.Clone(rec.TestedVersions)
 	return rec, nil
 }
