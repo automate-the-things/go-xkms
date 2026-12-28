@@ -169,7 +169,7 @@ fails closed (go-xkms#1116):
   (`pkg/ca/ocsp.go:242`) all call it. A certificate revoked on one
   node is therefore refused by `Verify` on every node that shares the store.
 - **Full set** — `CA.loadPersistedRevocations`
-  (`pkg/ca/ca_extensions.go:1669`) scans every record in `revocationStore`
+  (`pkg/ca/ca_extensions.go:1703`) scans every record in `revocationStore`
   into the map. `Load` runs it at startup (`pkg/ca/ca.go:1490`), and
   `generateAndPersistCRL` runs it before building a CRL
   (`pkg/ca/crl_persistence.go:285`), so the shared `crl/<ski>` artifact

@@ -120,10 +120,10 @@ because they are the trust chain:
    challenge only the real TPM can activate. The second call returns the
    activated secret, and only then does the CA issue the IAK and IDevID
    certificates. `POST /api/v1/ca/tcg/lak` issues a LAK certificate from
-   `TPM2_Certify` evidence made with the IAK. `/ca/tcg/ek` and
-   `/ca/tcg/sign-csr` carry no activation proof, so the CA refuses every call
-   to them (`ErrTCGEKActivationRequired`, `ErrTCGActivationRequired`); an EK
-   certificate is issued through ACME `endorse-01`.
+   `TPM2_Certify` evidence made with the IAK. `/ca/tcg/sign-csr` carries no
+   activation proof, so the CA refuses every call to it
+   (`ErrTCGActivationRequired`). No `/ca/tcg` route issues an EK certificate;
+   it is issued through ACME `endorse-01`.
 3. **ACME `enroll-01`** — the same `MakeCredential`/`ActivateCredential`
    exchange, wrapped in RFC 8555 so standard tooling can drive it.
 
