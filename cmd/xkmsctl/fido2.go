@@ -217,6 +217,7 @@ func runFIDO2RegisterWithWriter(cmd *cobra.Command, args []string, writer io.Wri
 	fidoConfig := fido2.DefaultConfig
 	fidoConfig.DevicePath = devicePath
 	fidoConfig.RequireUserVerification = requireUV
+	fidoConfig.Timeout = timeout
 	handler, err := fido2HandlerFactory(&fidoConfig)
 	if err != nil {
 		handleError(&WrappedError{Sentinel: ErrCreateFIDO2HandlerFailed, Err: err})
@@ -334,6 +335,7 @@ func runFIDO2AuthenticateWithWriter(cmd *cobra.Command, args []string, writer io
 	fidoConfig := fido2.DefaultConfig
 	fidoConfig.DevicePath = devicePath
 	fidoConfig.RequireUserVerification = requireUV
+	fidoConfig.Timeout = timeout
 	handler, err := fido2HandlerFactory(&fidoConfig)
 	if err != nil {
 		handleError(&WrappedError{Sentinel: ErrCreateFIDO2HandlerFailed, Err: err})

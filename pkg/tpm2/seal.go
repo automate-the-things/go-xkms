@@ -101,6 +101,9 @@ func (tpm *TPM2) sealKeyInternal(
 		tpm.logger.Error("failed to create session for seal", slog.String("error", err.Error()))
 		return nil, err
 	}
+	// Closed in place on every return; the deferred call closes it on a panic.
+	closer = guardSession(closer).close
+	defer tpm.closeSession(closer, "seal parent")
 	if err := ctx.Err(); err != nil {
 		tpm.closeSession(closer, "seal parent")
 		return nil, err
@@ -114,6 +117,8 @@ func (tpm *TPM2) sealKeyInternal(
 		tpm.closeSession(closer, "seal parent")
 		return nil, err
 	}
+	closeEncSession = guardSession(closeEncSession).close
+	defer tpm.closeSession(closeEncSession, "seal encryption")
 	if err := ctx.Err(); err != nil {
 		tpm.closeSession(closeEncSession, "seal encryption")
 		tpm.closeSession(closer, "seal parent")
@@ -292,18 +297,19 @@ func (tpm *TPM2) unsealKeyInternal(
 		tpm.logger.Error("failed to create session for unseal", slog.String("error", err.Error()))
 		return nil, err
 	}
+	// Closed in place on every return; the deferred call closes it on a panic.
+	closer = guardSession(closer).close
+	defer tpm.closeSession(closer, "unseal parent")
 
-	// Not using defer closer() here because the session needs
-	// to be flushed as soon as possible to prevent too many
+	// The deferred close is not the one a normal return relies on: the
+	// session needs to be flushed as soon as possible to prevent too many
 	// sessions open at one time causing TPM_RC_SESSION_MEMORY
 
 	// Load the key pair from disk using the parent session
 	sealKey, err := tpm.loadKeyPairLocked(keyAttrs, &session, backend)
 	if err != nil {
-		if closer != nil {
-			if err := closer(); err != nil {
-				tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
-			}
+		if err := closer(); err != nil {
+			tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
 		}
 		// Log at debug level for "not found" errors - expected during fresh initialization
 		if errors.Is(err, store.ErrBlobNotFound) {
@@ -400,22 +406,23 @@ func (tpm *TPM2) unsealFromBlobs(
 		tpm.logger.Error("failed to create session for unseal from blobs", slog.String("error", err.Error()))
 		return nil, err
 	}
+	// Closed in place on every return; the deferred call closes it on a panic.
+	closer = guardSession(closer).close
+	defer tpm.closeSession(closer, "unseal parent")
 	if err := ctx.Err(); err != nil {
 		tpm.closeSession(closer, "unseal parent")
 		return nil, err
 	}
 
-	// Not using defer closer() here because the session needs
-	// to be flushed as soon as possible to prevent too many
+	// The deferred close is not the one a normal return relies on: the
+	// session needs to be flushed as soon as possible to prevent too many
 	// sessions open at one time causing TPM_RC_SESSION_MEMORY
 
 	// Load the key pair from provided blobs
 	sealKey, err := tpm.loadKeyPairFromBlobsLocked(keyAttrs, &session, tpmPublic, tpmPrivate)
 	if err != nil {
-		if closer != nil {
-			if err := closer(); err != nil {
-				tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
-			}
+		if err := closer(); err != nil {
+			tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
 		}
 		tpm.logger.Error("failed to load key pair from blobs", slog.String("error", err.Error()))
 		return nil, classifyLoadError(err)
