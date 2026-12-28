@@ -47,8 +47,9 @@ func handsImagesOver(run string) bool {
 
 // wantShards is the integration matrix, balanced by measured suite time
 // (#2525); nine groups since #3012, none over 10 min with its setup; group
-// 10 runs the Kubernetes API server acceptance alone (#3488).
-var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
+// 10 runs the Kubernetes API server acceptance alone (#3488), and group 11 the
+// named databases of a cluster, the one suite built with -race (#4105).
+var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}
 
 // gatedSuites pins the integration-test shard of each suite a SPEC row names
 // as its gate: the generic checks hold every suite of integration-test in a
@@ -61,6 +62,8 @@ var gatedSuites = map[string]string{
 	// SPEC row kubernetes-kms-plugin: acceptance against an unmodified
 	// kube-apiserver of every supported minor (#3488).
 	"integration-test-kubernetes": "10",
+	// The named databases of a cluster: every member reads and writes them (#4105).
+	"integration-test-cluster-databases": "11",
 }
 
 // integrationSuites returns the integration-test-* prerequisites of target.
