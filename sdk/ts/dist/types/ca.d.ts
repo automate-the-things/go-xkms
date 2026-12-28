@@ -25,9 +25,15 @@ export interface SignCSRRequest {
     tenant_id?: string;
     /**
      * SPIFFE kind stamped into the URI SAN spiffe://<tenant>/<kind>/<CN>:
-     * "user" or "svc". Needs tenant_id; "svc" also needs certs:issue_service.
+     * "user" or "svc". Needs tenant_id; "svc" also needs certs:issue_service
+     * and is signed by the tenant's own CA.
      */
     spiffe_kind?: 'user' | 'svc';
+    /**
+     * Lifetime of a "svc" certificate: one hour when left out, 24 hours at
+     * most. "svc" refuses validity_days, every other certificate this field.
+     */
+    validity_seconds?: number;
     attestation_format?: string;
     attestation_chain?: Base64[];
     attestation_data?: Base64;
