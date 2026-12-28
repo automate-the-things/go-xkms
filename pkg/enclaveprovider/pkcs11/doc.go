@@ -3,9 +3,9 @@
 //
 // It holds the loader: a PKCS#11 module is loaded by its absolute path into
 // the process, without cgo and without a helper process, and called through
-// the function list that C_GetFunctionList returns. The provider over it, the
-// sealer's key protector, is not part of the package yet (docs/plans/4157.md),
-// so the package exports only the errors a module is refused with.
+// the function list that C_GetFunctionList returns. Over it, [Open] finds a
+// token, logs in and checks the key it is to use. The sealer's key protector
+// is not part of the package yet (docs/plans/4157.md), so nothing is sealed.
 //
 // # The module
 //
@@ -21,6 +21,26 @@
 // that was loaded stays mapped until the process ends.
 //
 // Everything handed to a module lies in locked memory outside the Go heap.
+//
+// # The token and its key
+//
+// The token is named by its label, its serial number or both, and exactly one
+// must match. The key is named by its CKA_ID, and exactly one secret key must
+// have it. The operator makes the key; the package never makes or changes one.
+// It has to be an AES key of the configured size and a token object, sensitive
+// and not extractable, that encrypts and decrypts. An attribute the token does
+// not disclose counts as not met.
+//
+// A login belongs to the process and not to its caller. [Open] accepts one
+// that another part of the program made, and [Token.Close] does not log out.
+// A refused Open ends the login only if it made it. The PIN is given to the
+// token once at most, since a wrong one counts against the token's limit, and
+// is destroyed whatever Open answers. A token with a protected authentication
+// path takes its PIN itself, and refuses to be given one.
+//
+// The calls share a bounded number of sessions, no more than the token allows.
+// A call waits for a free one until its context ends. A session whose call
+// failed is replaced.
 //
 // # The programs that import it
 //
