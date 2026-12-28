@@ -31,7 +31,9 @@ import (
 	acmecommon "github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	acmehandler "github.com/jeremyhahn/go-xkms/pkg/acme/server/handlers"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	pkgca "github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 )
 
 // The attesting-verifier SDK surface is the canonical pkg/acme types, not
@@ -124,7 +126,7 @@ func TestACMEAttestingVerifiers_RegistersEnabledTypesOnly(t *testing.T) {
 			if tt.deviceAttst {
 				deviceAttest = anchoredDeviceAttestVerifier(t)
 			}
-			got := ACMEAttestingVerifiers(client, tt.enroll, tt.endorse, deviceAttest)
+			got := ACMEAttestingVerifiers(client, tt.enroll, tt.endorse, surfaceFormats(t), deviceAttest)
 			if len(got) != len(tt.want) {
 				t.Fatalf("registered %d verifiers, want %d", len(got), len(tt.want))
 			}
@@ -144,7 +146,7 @@ func TestACMEAttestingVerifiers_RegistersEnabledTypesOnly(t *testing.T) {
 // from the CA handle.
 func TestACMEAttestingVerifiers_CapabilityChecks(t *testing.T) {
 	client := NewACMEChallengeClient(ACMEChallengeClientConfig{Resolver: offlineResolver(t)})
-	verifiers := ACMEAttestingVerifiers(client, true, true, anchoredDeviceAttestVerifier(t))
+	verifiers := ACMEAttestingVerifiers(client, true, true, surfaceFormats(t), anchoredDeviceAttestVerifier(t))
 
 	t.Run("enroll-01 refuses a CA without the TCG surface", func(t *testing.T) {
 		attested, err := verifiers[ACMEChallengeTypeEnroll01].VerifyAttested(
@@ -169,7 +171,7 @@ func TestACMEAttestingVerifiers_CapabilityChecks(t *testing.T) {
 // authorization to derive it from there is no identity, and the challenge is
 // refused.
 func TestACMEAttestingVerifiers_EndorseReportsTheEABAuthorizedIdentity(t *testing.T) {
-	verifier := ACMEAttestingVerifiers(nil, false, true, nil)[ACMEChallengeTypeEndorse01]
+	verifier := ACMEAttestingVerifiers(nil, false, true, nil, nil)[ACMEChallengeTypeEndorse01]
 	activator := &sdkActivatingCA{}
 	completed := ACMEAttestationChallenge{
 		IdentifierType: acmecommon.AuthzTypePermanentIdentifier, IdentifierValue: "the-order-identifier",
@@ -252,11 +254,54 @@ func anchoredDeviceAttestVerifier(t *testing.T) ACMEDeviceAttest01Verifier {
 	return verifier
 }
 
+// surfaceFormats is the format registry the shipped server is composed with.
+func surfaceFormats(t *testing.T) *format.Registry {
+	t.Helper()
+	formats, err := compose.BuildAttestationFormats()
+	if err != nil {
+		t.Fatalf("BuildAttestationFormats: %v", err)
+	}
+	return formats
+}
+
+// TestACMEAttestingVerifiers_DeviceAttestVerifiesByTheGivenFormats proves the
+// registry handed to ACMEAttestingVerifiers decides which formats the
+// registered device-attest-01 verifier looks at (go-xkms#3491).
+func TestACMEAttestingVerifiers_DeviceAttestVerifiesByTheGivenFormats(t *testing.T) {
+	payload, err := ACMEEncodeDeviceAttestRequest(&ACMEDeviceAttestObject{
+		Format:       string(ACMEDeviceAttestFormatDICE),
+		AttStatement: ACMEDeviceAttestStatement{X5c: []interface{}{[]byte("not a certificate")}},
+	})
+	if err != nil {
+		t.Fatalf("ACMEEncodeDeviceAttestRequest: %v", err)
+	}
+	for _, tt := range []struct {
+		name    string
+		formats *format.Registry
+		unknown bool
+	}{
+		{name: "composed", formats: surfaceFormats(t)},
+		{name: "empty", formats: format.NewRegistry(), unknown: true},
+		{name: "nil", unknown: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			verifier := ACMEAttestingVerifiers(nil, false, false, tt.formats, anchoredDeviceAttestVerifier(t))[ACMEChallengeTypeDeviceAttest01]
+			_, err := verifier.VerifyAttested(nil, nil, ACMEAttestationChallenge{
+				IdentifierType: acmecommon.AuthzTypePermanentIdentifier, IdentifierValue: "device-1",
+				Token: "token", KeyAuthorization: "token.thumbprint", Payload: payload,
+			})
+			if err == nil || errors.Is(err, format.ErrUnknownFormat) != tt.unknown {
+				t.Fatalf("err = %v, want a refusal with ErrUnknownFormat: %v", err, tt.unknown)
+			}
+		})
+	}
+}
+
 // TestACMEAttestingVerifiers_DeviceAttestUsesTheInjectedPolicy proves the
 // registered device-attest-01 verifier verifies the client's payload with the
 // policy it was built with, and contacts nothing: it is handed no address.
 func TestACMEAttestingVerifiers_DeviceAttestUsesTheInjectedPolicy(t *testing.T) {
-	verifier := ACMEAttestingVerifiers(nil, false, false, anchoredDeviceAttestVerifier(t))[ACMEChallengeTypeDeviceAttest01]
+	verifier := ACMEAttestingVerifiers(nil, false, false, surfaceFormats(t), anchoredDeviceAttestVerifier(t))[ACMEChallengeTypeDeviceAttest01]
 
 	// An attestation whose chain is no certificate any configured root vouches for.
 	payload, err := ACMEEncodeDeviceAttestRequest(&ACMEDeviceAttestObject{
@@ -279,7 +324,7 @@ func TestACMEAttestingVerifiers_DeviceAttestUsesTheInjectedPolicy(t *testing.T) 
 // TestACMEAttestingVerifiers_DeviceAttestWithoutAPolicyIsNotRegistered proves
 // there is no way to register device-attest-01 without a trust policy.
 func TestACMEAttestingVerifiers_DeviceAttestWithoutAPolicyIsNotRegistered(t *testing.T) {
-	if got := ACMEAttestingVerifiers(nil, true, true, nil); got[ACMEChallengeTypeDeviceAttest01] != nil {
+	if got := ACMEAttestingVerifiers(nil, true, true, surfaceFormats(t), nil); got[ACMEChallengeTypeDeviceAttest01] != nil {
 		t.Fatal("device-attest-01 was registered with no trust policy")
 	}
 }

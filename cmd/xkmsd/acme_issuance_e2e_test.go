@@ -200,6 +200,42 @@ func TestStartACMEServer_PrivateZoneRestrictiveCAARefusesIssuance(t *testing.T) 
 	}
 }
 
+// newACMEClient returns an RFC 8555 client with a new account key that reaches
+// as, started from acmeCfg, at its external URL.
+func newACMEClient(t *testing.T, as *acmeServer, acmeCfg *config.ACMEConfig) *acme.Client {
+	t.Helper()
+	certPEM, err := os.ReadFile(acmeCfg.TLS.CertFile)
+	if err != nil {
+		t.Fatalf("read ACME cert: %v", err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(certPEM) {
+		t.Fatal("ACME cert PEM did not parse")
+	}
+	listen := as.listener.Addr().String()
+	httpClient := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			// The external URL names acme.example.com; it is this listener.
+			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+				var d net.Dialer
+				return d.DialContext(ctx, network, listen)
+			},
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		},
+	}
+
+	accountKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("account key: %v", err)
+	}
+	return &acme.Client{
+		Key:          accountKey,
+		HTTPClient:   httpClient,
+		DirectoryURL: acmeCfg.ExternalURL + "/acme/directory",
+	}
+}
+
 // boardOrderOverHTTP01 starts the board's ACME server (startACMEServer with
 // the board's acme: section) with the lab resolver as caa_dns_server: the
 // section names one (test/e2e/imx95-acme.yaml), and the test puts its
@@ -252,36 +288,7 @@ func boardOrderOverHTTP01(t *testing.T, name, caaIssuer string) ([][]byte, *ecds
 		_ = as.Shutdown(ctx)
 	})
 
-	certPEM, err := os.ReadFile(acmeCfg.TLS.CertFile)
-	if err != nil {
-		t.Fatalf("read ACME cert: %v", err)
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(certPEM) {
-		t.Fatal("ACME cert PEM did not parse")
-	}
-	listen := as.listener.Addr().String()
-	httpClient := &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			// The external URL names acme.example.com; it is this listener.
-			DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, network, listen)
-			},
-			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
-		},
-	}
-
-	accountKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("account key: %v", err)
-	}
-	client := &acme.Client{
-		Key:          accountKey,
-		HTTPClient:   httpClient,
-		DirectoryURL: acmeCfg.ExternalURL + "/acme/directory",
-	}
+	client := newACMEClient(t, as, acmeCfg)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 

@@ -18,7 +18,9 @@ import (
 	"errors"
 	"os"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/server"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 	evidencesdk "github.com/jeremyhahn/go-xkms/sdk/go/evidence"
 )
@@ -83,6 +85,25 @@ func buildDeviceAttestVerifier(cfg config.ACMEChallengesConfig) (acmesdk.ACMEDev
 		return nil, err
 	}
 	return verifier, nil
+}
+
+// errNoAppraiserFormats is returned when device-attest-01 is enabled on a
+// server whose attestation appraiser holds no evidence format registry.
+var errNoAppraiserFormats = errors.New("the server's attestation appraiser has no evidence format registry")
+
+// appraiserFormats returns the evidence format registry srv's attestation
+// appraiser was composed with: the one registry device-attest-01 verifies by.
+// A server without one is refused, never given a second registry.
+func appraiserFormats(srv *server.Server) (*format.Registry, error) {
+	svc := srv.XKMSService()
+	if svc == nil {
+		return nil, errNoAppraiserFormats
+	}
+	appraiser := svc.AttestationAppraiser()
+	if appraiser == nil || appraiser.Formats() == nil {
+		return nil, errNoAppraiserFormats
+	}
+	return appraiser.Formats(), nil
 }
 
 // loadAnchorFiles reads every PEM file in paths and returns all the
