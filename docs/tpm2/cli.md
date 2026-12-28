@@ -39,8 +39,9 @@ xkmsctl ca tcg enroll-complete --enrollment-id <id> --activated-secret secret.bi
 enrollment ID and a credential challenge. The device answers it with
 `TPM2_ActivateCredential`, and `enroll-complete` presents the recovered secret;
 only then does the CA issue the IAK and IDevID certificates.
-`ca tcg sign-csr` and `ca tcg issue-ek` carry no such proof, and the CA refuses
-every call to them (`ErrTCGActivationRequired`, `ErrTCGEKActivationRequired`).
+`ca tcg sign-csr` carries no such proof, and the CA refuses every call to it
+(`ErrTCGActivationRequired`). No `ca tcg` command issues an EK certificate:
+ACME `endorse-01` does.
 
 On the device side, the
 `TPM2_Certify` proving the IDevID lives in the same TPM as the IAK runs

@@ -23,8 +23,12 @@ documented in [`../certificate-authority/api.md`](../certificate-authority/api.m
 ## The fields this feature reads on that request
 
 `transport.SignCSRRequest` (`pkg/api/transport/types.go:1505-1509`) carries
-five optional fields, present on every transport that reaches `SignCSR`
-because they live on the shared request struct, not a REST-only body:
+five optional fields. The JSON body of `POST /api/v1/ca/sign-csr` (REST and
+QUIC) and the embedded call take them. The `xkms.v1` message `SignCSRRequest`,
+which gRPC, the Unix socket and the MCP tools made from it use, has none of
+them, and the Go client's REST and QUIC calls do not send them. A caller that
+wants the evidence checked sends the JSON body itself, uses the TypeScript SDK
+or calls the embedded service:
 
 | Field | JSON | Meaning |
 |---|---|---|
