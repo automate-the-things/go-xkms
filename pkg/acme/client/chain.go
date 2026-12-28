@@ -269,43 +269,74 @@ func (c *Client) fetchAlternateChains(ctx context.Context, certURL string) ([][]
 	return chains, nil
 }
 
-// parseLinkHeaders parses Link headers to find alternate chain URLs
+// parseLinkHeaders returns the target of every link with the relation type
+// "alternate". One header line may hold several links, separated by commas
+// (RFC 8288 Section 3).
 func parseLinkHeaders(headers []string) []string {
 	var alternates []string
 
 	for _, header := range headers {
-		// Parse Link header format: <URL>; rel="alternate"
-		parts := strings.Split(header, ";")
-		if len(parts) < 2 {
-			continue
-		}
-
-		// Check for rel="alternate"
-		isAlternate := false
-		for _, part := range parts[1:] {
-			part = strings.TrimSpace(part)
-			if strings.EqualFold(part, `rel="alternate"`) ||
-				strings.EqualFold(part, `rel=alternate`) {
-				isAlternate = true
-				break
+		for _, link := range splitLinkHeader(header, ',') {
+			parts := splitLinkHeader(link, ';')
+			target := strings.TrimSpace(parts[0])
+			if !strings.HasPrefix(target, "<") || !strings.HasSuffix(target, ">") {
+				continue
 			}
-		}
-
-		if !isAlternate {
-			continue
-		}
-
-		// Extract URL from first part
-		url := strings.TrimSpace(parts[0])
-		url = strings.TrimPrefix(url, "<")
-		url = strings.TrimSuffix(url, ">")
-
-		if url != "" {
-			alternates = append(alternates, url)
+			target = strings.TrimSpace(target[1 : len(target)-1])
+			if target != "" && isAlternateLink(parts[1:]) {
+				alternates = append(alternates, target)
+			}
 		}
 	}
 
 	return alternates
+}
+
+// isAlternateLink reports whether a link's parameters give it the relation
+// type "alternate". The rel parameter may list several types, and only its
+// first occurrence counts (RFC 8288 Section 3.3).
+func isAlternateLink(params []string) bool {
+	for _, param := range params {
+		name, value, _ := strings.Cut(param, "=")
+		if !strings.EqualFold(strings.TrimSpace(name), "rel") {
+			continue
+		}
+		for _, rel := range strings.Fields(strings.Trim(strings.TrimSpace(value), `"`)) {
+			if strings.EqualFold(rel, "alternate") {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
+// splitLinkHeader splits a Link header value at each sep that stands outside
+// a <URL> and outside a quoted string.
+func splitLinkHeader(value string, sep byte) []string {
+	var parts []string
+	start := 0
+	inURL, inQuotes := false, false
+
+	for i := 0; i < len(value); i++ {
+		ch := value[i]
+		switch {
+		case inURL:
+			inURL = ch != '>'
+		case inQuotes && ch == '\\':
+			i++ // the next character is escaped
+		case ch == '"':
+			inQuotes = !inQuotes
+		case inQuotes:
+		case ch == '<':
+			inURL = true
+		case ch == sep:
+			parts = append(parts, value[start:i])
+			start = i + 1
+		}
+	}
+
+	return append(parts, value[start:])
 }
 
 // fetchChainFromURL fetches a certificate chain from the given URL
