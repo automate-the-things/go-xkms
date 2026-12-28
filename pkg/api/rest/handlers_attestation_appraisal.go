@@ -54,11 +54,17 @@ type leaderEndpointResolver interface {
 // unresolved endpoint is omitted. It reports whether err was a not-leader
 // error.
 func (h *AttestationAppraisalHandlers) redirectToLeader(w http.ResponseWriter, r *http.Request, err error) bool {
+	return redirectToLeader(w, r, h.servicer, err)
+}
+
+// redirectToLeader is the redirect of every handler whose servicer may be a
+// leaderEndpointResolver.
+func redirectToLeader(w http.ResponseWriter, r *http.Request, servicer any, err error) bool {
 	nl, ok := xkms.AsNotLeader(err)
 	if !ok {
 		return false
 	}
-	if resolver, ok := h.servicer.(leaderEndpointResolver); ok && nl.LeaderAPIAddress == "" {
+	if resolver, ok := servicer.(leaderEndpointResolver); ok && nl.LeaderAPIAddress == "" {
 		protocol := transport.APIProtocolREST
 		if r.ProtoMajor == 3 {
 			protocol = transport.APIProtocolQUIC
