@@ -333,7 +333,7 @@ func TestMeasuredTie_RefusesMalformedEncoding(t *testing.T) {
 		{"a primitive directoryName", []asn1.RawValue{primitivePair}, true},
 		{"a primitive directoryName without either attribute", []asn1.RawValue{pair, primitiveOther}, true},
 		{"a universal value among the general names", []asn1.RawValue{
-			pair, {Tag: asn1.TagOctetString, Bytes: []byte(extra)}}, true},
+			pair, {Tag: asn1.TagInteger, Bytes: []byte{1}}}, true},
 		{"an undefined tag among the general names", []asn1.RawValue{
 			pair, {Class: asn1.ClassContextSpecific, Tag: 9, Bytes: []byte(extra)}}, true},
 		{"a third field in the model", []asn1.RawValue{nameOfAttributes(t,
