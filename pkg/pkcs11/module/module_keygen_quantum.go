@@ -17,8 +17,9 @@
 // and this file resolves both to the same answer:
 //
 //   - The v3.2 standard mechanism plus a parameter set on the key object:
-//     CKM_ML_DSA_KEY_PAIR_GEN or CKM_ML_KEM_KEY_PAIR_GEN, with CKA_PARAMETER_SET
-//     naming the level. §6.67.2 and §6.68.2 state that these mechanisms take no
+//     CKM_ML_DSA_KEY_PAIR_GEN, CKM_ML_KEM_KEY_PAIR_GEN or
+//     CKM_SLH_DSA_KEY_PAIR_GEN, with CKA_PARAMETER_SET naming the level. SLH-DSA
+//     has only this form. §6.67.2 and §6.68.2 state that these mechanisms take no
 //     mechanism parameter, so CKA_PARAMETER_SET is the only thing that says which
 //     key to generate; without reading it the module could not tell ML-DSA-44
 //     from ML-DSA-87.
@@ -42,8 +43,8 @@
 // material.
 //
 // References:
-//   - OASIS PKCS#11 v3.2 §6.67 (ML-DSA), §6.68 (ML-KEM)
-//   - NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA)
+//   - OASIS PKCS#11 v3.2 §6.67 (ML-DSA), §6.68 (ML-KEM), §6.69 (SLH-DSA)
+//   - NIST FIPS 203 (ML-KEM), FIPS 204 (ML-DSA), FIPS 205 (SLH-DSA)
 package module
 
 import (
@@ -66,6 +67,9 @@ const (
 
 	// quantumFamilyMLKEM is FIPS 203 ML-KEM (a key-encapsulation family).
 	quantumFamilyMLKEM
+
+	// quantumFamilySLHDSA is FIPS 205 SLH-DSA (a signature family).
+	quantumFamilySLHDSA
 )
 
 // quantumKeyGenSpec is the resolved answer to what C_GenerateKeyPair has been
@@ -76,7 +80,8 @@ type quantumKeyGenSpec struct {
 	family quantumFamily
 
 	// level is the generator selector: 44, 65 or 87 for ML-DSA; 512, 768 or
-	// 1024 for ML-KEM.
+	// 1024 for ML-KEM. It is zero for SLH-DSA, whose generator is selected by
+	// parameterSet.
 	level int
 
 	// parameterSet is the CK_PARAMETER_SET_TYPE stored as CKA_PARAMETER_SET on
@@ -85,8 +90,8 @@ type quantumKeyGenSpec struct {
 	// mechanism plus an explicit parameter set.
 	parameterSet ParameterSetType
 
-	// keyType is the standard v3.2 key type, CKK_ML_DSA or CKK_ML_KEM, for both
-	// addressing forms. The vendor key types remain defined for objects
+	// keyType is the standard v3.2 key type, CKK_ML_DSA, CKK_ML_KEM or
+	// CKK_SLH_DSA, for both addressing forms. The vendor key types remain defined for objects
 	// imported by applications that predate v3.2 (vendorToStandardKeyType maps
 	// them), but a key this token generates is described in the standard
 	// vocabulary.
@@ -138,6 +143,8 @@ var mlkemParameterSetSpecs = map[ParameterSetType]quantumKeyGenSpec{
 var quantumStandardKeyGenParameterSets = map[MechanismType]map[ParameterSetType]quantumKeyGenSpec{
 	CKM_ML_DSA_KEY_PAIR_GEN: mldsaParameterSetSpecs,
 	CKM_ML_KEM_KEY_PAIR_GEN: mlkemParameterSetSpecs,
+
+	CKM_SLH_DSA_KEY_PAIR_GEN: slhdsaParameterSetSpecs,
 }
 
 // parameterSetFromAttributeValue reads a CKA_PARAMETER_SET value.
@@ -286,6 +293,8 @@ func quantumGenerateKeyPair(quantumCrypto any, spec quantumKeyGenSpec) (*Quantum
 		return qcm.GenerateMLDSAKeyPair(spec.level)
 	case quantumFamilyMLKEM:
 		return qcm.GenerateMLKEMKeyPair(spec.level)
+	case quantumFamilySLHDSA:
+		return qcm.GenerateSLHDSAKeyPair(slhdsaSetByParameterSet[spec.parameterSet])
 	default:
 		return nil, NewPKCS11Error(CKR_MECHANISM_INVALID)
 	}
@@ -295,8 +304,9 @@ func quantumGenerateKeyPair(quantumCrypto any, spec quantumKeyGenSpec) (*Quantum
 // mechanism: it generates the key material and builds the two token objects
 // that carry it.
 //
-// The public key object holds the FIPS 203/204 encoded public key in CKA_VALUE
-// and the private key object holds the seed, which is the representation
+// The public key object holds the FIPS 203/204/205 encoded public key in
+// CKA_VALUE and the private key object holds the seed (for SLH-DSA, which has no
+// seed form, the FIPS 205 encoded private key), which is the representation
 // pkg/quantum's Create constructors take and therefore the one the module's own
 // signing, verification and decapsulation paths read back. Both objects carry
 // CKA_PARAMETER_SET, without which C_EncapsulateKey and C_DecapsulateKey would
@@ -304,7 +314,7 @@ func quantumGenerateKeyPair(quantumCrypto any, spec quantumKeyGenSpec) (*Quantum
 //
 // Neither object is given a KeyID or a BackendName, and that is what routes the
 // pair's later use back here rather than to the transport: module_verifysig_quantum.go
-// claims an ML-DSA C_Sign or C_Verify precisely when the key names no backend
+// claims an ML-DSA or SLH-DSA C_Sign or C_Verify precisely when the key names no backend
 // key, and module_kem.go reads the seed straight out of CKA_VALUE.
 //
 // A failure after the public key object exists destroys it before returning:

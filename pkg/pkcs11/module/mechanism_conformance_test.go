@@ -283,9 +283,12 @@ func TestAESKeyWrapKWPAndPADDescribeTheSameConstruction(t *testing.T) {
 
 // postQuantumRegistered reports whether mechType belongs to one of the
 // post-quantum families this registry describes: ML-DSA and its pre-hashed
-// variants (FIPS 204), ML-KEM (FIPS 203), SLH-DSA and its pre-hashed variants
+// variants (FIPS 204), ML-KEM (FIPS 203), the pre-hashed variants of SLH-DSA
 // (FIPS 205), HSS/LMS (RFC 8554), XMSS and XMSS^MT (RFC 8391), and the
 // vendor-defined mechanisms these standard identifiers replaced.
+//
+// Pure SLH-DSA is implemented, so the invariant holds for its two mechanisms as
+// it does for a classical one. HashSLH-DSA is not, and shares its key type.
 //
 // It exists only to scope TestNoMechanismIsUndiscoverableButUsable; see that
 // test for why the families are excepted and what has to happen for the
@@ -294,6 +297,10 @@ func postQuantumRegistered(mechType MechanismType) bool {
 	if mechType >= CKM_VENDOR_DEFINED {
 		return true
 	}
+	switch mechType {
+	case CKM_SLH_DSA_KEY_PAIR_GEN, CKM_SLH_DSA:
+		return false
+	}
 	// v32KeyTypeMap holds more than the post-quantum mechanisms, so membership
 	// alone is not the test; the key type it maps to is.
 	switch v32KeyTypeMap[mechType] {
@@ -301,8 +308,8 @@ func postQuantumRegistered(mechType MechanismType) bool {
 		return true
 	}
 	switch mechType {
-	case CKM_ML_KEM_KEY_PAIR_GEN, CKM_ML_DSA_KEY_PAIR_GEN, CKM_SLH_DSA_KEY_PAIR_GEN,
-		CKM_HSS_KEY_PAIR_GEN, CKM_XMSS_KEY_PAIR_GEN, CKM_XMSSMT_KEY_PAIR_GEN:
+	case CKM_ML_KEM_KEY_PAIR_GEN, CKM_ML_DSA_KEY_PAIR_GEN, CKM_HSS_KEY_PAIR_GEN,
+		CKM_XMSS_KEY_PAIR_GEN, CKM_XMSSMT_KEY_PAIR_GEN:
 		return true
 	}
 	return false
@@ -320,7 +327,7 @@ func postQuantumRegistered(mechType MechanismType) bool {
 // is shown to have no implementation path and its descriptor is removed.
 //
 // The post-quantum families are excepted separately, by postQuantumRegistered,
-// because there are 54 of them and they share one cause.
+// because they are many and share one cause.
 var mechanismsAwaitingAnImplementation = map[MechanismType]string{
 	// Only verify-recover is performed, and that direction is correct: s^e mod n
 	// computed locally from a public key and returned unprocessed, which is what
@@ -420,7 +427,20 @@ func TestMechanismsAwaitingAnImplementationStayUnadvertised(t *testing.T) {
 // true of this registry today and is the only reason the coarse bound is safe.
 // If a non-PQC vendor mechanism is ever registered, the exception would swallow
 // it silently and the invariant would quietly stop being enforced.
+//
+// An implemented mechanism must not be excused either: pure SLH-DSA shares a key
+// type with HashSLH-DSA, which is excused.
 func TestPostQuantumExceptionStaysNarrow(t *testing.T) {
+	for _, mechType := range []MechanismType{CKM_SLH_DSA_KEY_PAIR_GEN, CKM_SLH_DSA} {
+		if postQuantumRegistered(mechType) {
+			t.Errorf("%s is implemented, but postQuantumRegistered exempts it from the "+
+				"advertising invariant", GetMechanismName(mechType))
+		}
+	}
+	if !postQuantumRegistered(CKM_HASH_SLH_DSA) {
+		t.Error("CKM_HASH_SLH_DSA is not implemented and must stay in the exception")
+	}
+
 	for mechType, desc := range mechanismRegistry {
 		if mechType < CKM_VENDOR_DEFINED {
 			continue

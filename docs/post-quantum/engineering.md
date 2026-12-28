@@ -190,9 +190,9 @@ identical, already-acknowledged situation in
 
 ## What is absent, half-built, or misdescribed
 
-- **SLH-DSA is a Go package only.** `pkg/quantum/slhdsa` generates keys, signs
-  and verifies, but `pkg/keyprovider/quantum` has no SLH-DSA key and the
-  PKCS#11 module still refuses its SLH-DSA mechanisms.
+- **SLH-DSA has no backend.** `pkg/quantum/slhdsa` and the PKCS#11 module
+  generate keys, sign and verify, but `pkg/keyprovider/quantum` has no SLH-DSA
+  key, so no server path reaches it.
 - **HSS/LMS: verification only, and only for a Go caller.**
   `pkg/quantum/hsslms` verifies; nothing in this repository signs, and no
   server, CLI or PKCS#11 path calls the package. `CKM_HSS` stays refused.

@@ -9,7 +9,7 @@
 | See which PQC algorithms a server supports | `xkmsctl algorithms` — see [`cli.md`](cli.md) |
 | Generate an ML-DSA or ML-KEM key from a client/server deployment | Not available over REST/gRPC/QUIC/MCP/`xkmsctl` — see [`api.md`](api.md) |
 | Generate and use an ML-DSA or ML-KEM key today | Embed go-xkms as a Go library (below), or go through the PKCS#11 module — see [`../pkcs11-provider-module/user.md`](../pkcs11-provider-module/user.md) |
-| Sign or verify with SLH-DSA today | Call the Go package `pkg/quantum/slhdsa` (below); no backend, server or PKCS#11 path reaches it yet |
+| Sign or verify with SLH-DSA today | Call the Go package `pkg/quantum/slhdsa` (below), or go through the PKCS#11 module with `CKM_SLH_DSA`; no backend or server path reaches it yet |
 | Verify an HSS/LMS signature | Call `pkg/quantum/hsslms` from Go — see [below](#verify-an-hsslms-signature) |
 | Get XMSS, or sign with HSS/LMS | Not implemented anywhere in this repository |
 
@@ -105,9 +105,13 @@ Under `GODEBUG=fips140=only`:
 
 `pkg/quantum/slhdsa` generates keys, signs and verifies with every FIPS 205
 parameter set. You store the private key yourself: the quantum backend does not
-hold SLH-DSA keys yet, and the PKCS#11 module refuses the SLH-DSA mechanisms at
-`*Init`. `ExportSecretKey` returns the private key or an error; wipe the copy
-once it is stored. `slhdsa.Create` restores the signer from it.
+hold SLH-DSA keys yet. `ExportSecretKey` returns the private key or an error;
+wipe the copy once it is stored. `slhdsa.Create` restores the signer from it.
+
+A PKCS#11 application generates a key with `CKM_SLH_DSA_KEY_PAIR_GEN` and a
+`CKA_PARAMETER_SET`, and signs and verifies with `CKM_SLH_DSA`; see
+[`../pkcs11-provider-module/engineering.md`](../pkcs11-provider-module/engineering.md)
+§Mechanisms.
 
 ```go
 signer, err := slhdsa.New(slhdsa.SHA2_128s)
