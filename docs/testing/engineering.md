@@ -154,6 +154,14 @@ instead, through `test/integration/virtual-tpm-appraisal/docker-compose.yml`,
 because those runners need no Go of their own.
 `internal/buildgates/virtual_tpm_suite_direct_test.go` holds both forms.
 
+`cluster-databases` holds the named databases of a cluster to one promise:
+what one member writes, every member reads. Its three members run in one test
+process with the tags `integration raft`, so it needs no service. The tests
+let every member write and read, stop the member that created the databases,
+let one member miss writes and rejoin, and start a second member after the
+first. `make integration-test-cluster-databases` runs it with `-race` in the
+devcontainer.
+
 ## Testing Guides
 
 - [Docker Testing](#docker-integration-testing-guide) - Using Docker for isolated integration tests
@@ -663,6 +671,7 @@ Backends covered here:
 | azurekv | none; mock client | `integration-test-azurekv` (`Makefile:2954`) |
 | vault | `vault` (HashiCorp Vault, dev mode) | `integration-test-vault` (`Makefile:2963`) |
 | virtual-tpm-appraisal | none; recorded evidence, runs `go test` directly unless `SUITE_BUILD` is empty | `integration-test-virtual-tpm-appraisal` (`Makefile:3853`) |
+| cluster-databases | none; three members in one test process | `integration-test-cluster-databases` (`Makefile:3881`) |
 
 ### Quick Start
 
@@ -691,6 +700,16 @@ dead runner left behind, and ends with `make clean-test-containers` under
 schedule or `workflow_dispatch`, and on a pull request labelled `ci:full`;
 on a pull request it also needs a changed file that matches the integration
 paths.
+
+`integration-test-cluster-databases` is alone in shard 11. It builds the raft
+tree with `-race`, which no other suite does, and the shards that take more
+than one suite have less than two minutes left of the ten a shard may run.
+
+The unit jobs build `pkg/server` without the tag `raft`, so its tests behind
+that tag run in the `raft codec_json` leg of the `build-raft` job:
+`make test-server-raft`, with `-race` and a time limit.
+`internal/buildgates/server_raft_tests_test.go` fails when that step is gone or
+when a raft test of `pkg/server` is one the target does not run.
 
 #### CI images
 
