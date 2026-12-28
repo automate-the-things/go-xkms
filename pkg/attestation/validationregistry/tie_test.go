@@ -34,31 +34,65 @@ const (
 	ekFirmware = "id:00070055"
 )
 
+// tcgAttr is one attribute of a TCG name.
+func tcgAttr(oid asn1.ObjectIdentifier, value string) pkix.AttributeTypeAndValue {
+	return pkix.AttributeTypeAndValue{Type: oid, Value: value}
+}
+
+func modelAttr(value string) pkix.AttributeTypeAndValue {
+	return tcgAttr(certstore.OIDTCGAttributeTPMModel, value)
+}
+
+func firmwareAttr(value string) pkix.AttributeTypeAndValue {
+	return tcgAttr(certstore.OIDTCGAttributeTPMVersion, value)
+}
+
+// directoryName returns the general name that carries attrs in their order,
+// followed by the bytes of trailing.
+func directoryName(t *testing.T, trailing []byte, attrs ...pkix.AttributeTypeAndValue) asn1.RawValue {
+	t.Helper()
+	var name pkix.RDNSequence
+	for _, attr := range attrs {
+		name = append(name, pkix.RelativeDistinguishedNameSET{attr})
+	}
+	der, err := asn1.Marshal(name)
+	if err != nil {
+		t.Fatalf("encode the directoryName: %v", err)
+	}
+	return asn1.RawValue{
+		Class: asn1.ClassContextSpecific, Tag: tagDirectoryName, IsCompound: true, Bytes: append(der, trailing...),
+	}
+}
+
+// sanExtension returns the subject alternative name that holds names.
+func sanExtension(t *testing.T, names ...asn1.RawValue) pkix.Extension {
+	t.Helper()
+	san, err := asn1.Marshal(names)
+	if err != nil {
+		t.Fatalf("encode the subject alternative name: %v", err)
+	}
+	return pkix.Extension{Id: certstore.OIDSubjectAltName, Critical: true, Value: san}
+}
+
 // ekCertificate returns an endorsement-key certificate whose subject
 // alternative name carries the TCG manufacturer, model and firmware version.
 // An empty model or firmware version is left out.
 func ekCertificate(t *testing.T, model, firmware string) *x509.Certificate {
 	t.Helper()
-	var name pkix.RDNSequence
-	for _, attr := range []pkix.AttributeTypeAndValue{
-		{Type: certstore.OIDTCGAttributeTPMManufacturer, Value: "id:49465800"},
-		{Type: certstore.OIDTCGAttributeTPMModel, Value: model},
-		{Type: certstore.OIDTCGAttributeTPMVersion, Value: firmware},
-	} {
-		if attr.Value != "" {
-			name = append(name, pkix.RelativeDistinguishedNameSET{attr})
-		}
+	attrs := []pkix.AttributeTypeAndValue{tcgAttr(certstore.OIDTCGAttributeTPMManufacturer, "id:49465800")}
+	if model != "" {
+		attrs = append(attrs, modelAttr(model))
 	}
-	nameDER, err := asn1.Marshal(name)
-	if err != nil {
-		t.Fatalf("encode the TCG attributes: %v", err)
+	if firmware != "" {
+		attrs = append(attrs, firmwareAttr(firmware))
 	}
-	san, err := asn1.Marshal([]asn1.RawValue{{
-		Class: asn1.ClassContextSpecific, Tag: 4, IsCompound: true, Bytes: nameDER, // directoryName
-	}})
-	if err != nil {
-		t.Fatalf("encode the subject alternative name: %v", err)
-	}
+	return ekCertificateNaming(t, directoryName(t, nil, attrs...))
+}
+
+// ekCertificateNaming returns an endorsement-key certificate whose subject
+// alternative name holds names.
+func ekCertificateNaming(t *testing.T, names ...asn1.RawValue) *x509.Certificate {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate the endorsement key: %v", err)
@@ -67,7 +101,7 @@ func ekCertificate(t *testing.T, model, firmware string) *x509.Certificate {
 		SerialNumber:    big.NewInt(1),
 		NotBefore:       time.Now().Add(-time.Hour),
 		NotAfter:        time.Now().Add(time.Hour),
-		ExtraExtensions: []pkix.Extension{{Id: certstore.OIDSubjectAltName, Critical: true, Value: san}},
+		ExtraExtensions: []pkix.Extension{sanExtension(t, names...)},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
@@ -169,6 +203,95 @@ func TestMeasuredTie_RefusesCertificateWithoutVersion(t *testing.T) {
 			rec := testedRecord(TestedVersion{Model: tt.model, FirmwareVersion: tt.firmware})
 			tie, err := MeasuredTie(tt.ek, claims.RootHardwareRooted, rec)
 			wantNoTie(t, tie, err, ErrNoTie)
+		})
+	}
+}
+
+// The record lists the pair that the attributes of all names together give, so
+// only the rule that one name states both, once, can refuse these.
+func TestMeasuredTie_RefusesPairNotStatedByOneName(t *testing.T) {
+	model, firmware := modelAttr(ekModel), firmwareAttr(ekFirmware)
+	tests := []struct {
+		name  string
+		names []asn1.RawValue
+	}{
+		{"split over two names", []asn1.RawValue{directoryName(t, nil, model), directoryName(t, nil, firmware)}},
+		{"two names with a pair", []asn1.RawValue{
+			directoryName(t, nil, modelAttr("EX 9672"), firmwareAttr("id:00080001")),
+			directoryName(t, nil, model, firmware),
+		}},
+		{"two names with the same pair", []asn1.RawValue{
+			directoryName(t, nil, model, firmware), directoryName(t, nil, model, firmware),
+		}},
+		{"a pair and a name with a model", []asn1.RawValue{
+			directoryName(t, nil, model, firmware), directoryName(t, nil, model),
+		}},
+		{"a repeated model", []asn1.RawValue{directoryName(t, nil, modelAttr("EX 9672"), model, firmware)}},
+		{"a repeated firmware version", []asn1.RawValue{
+			directoryName(t, nil, model, firmwareAttr("id:00080001"), firmware),
+		}},
+	}
+	rec := testedRecord(TestedVersion{Model: ekModel, FirmwareVersion: ekFirmware})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tie, err := MeasuredTie(ekCertificateNaming(t, tt.names...), claims.RootHardwareRooted, rec)
+			wantNoTie(t, tie, err, ErrNoTie)
+		})
+	}
+}
+
+// The certificates are built without the X.509 parser, which may refuse such
+// an extension before MeasuredTie sees it.
+func TestMeasuredTie_RefusesNameThatDoesNotDecode(t *testing.T) {
+	pair := directoryName(t, nil, modelAttr(ekModel), firmwareAttr(ekFirmware))
+	good := sanExtension(t, pair)
+	garbage := pkix.Extension{Id: certstore.OIDSubjectAltName, Value: []byte{0x30, 0x05, 0x01}}
+	trailing := good
+	trailing.Value = append(append([]byte(nil), good.Value...), 0x05, 0x00)
+	broken := asn1.RawValue{
+		Class: asn1.ClassContextSpecific, Tag: tagDirectoryName, IsCompound: true, Bytes: []byte{0x30, 0x05, 0x01},
+	}
+	tests := []struct {
+		name       string
+		extensions []pkix.Extension
+	}{
+		{"an extension that does not decode", []pkix.Extension{garbage}},
+		{"an extension that does not decode beside a good one", []pkix.Extension{garbage, good}},
+		{"bytes after the extension", []pkix.Extension{trailing}},
+		{"a name that does not decode beside a good one", []pkix.Extension{sanExtension(t, pair, broken)}},
+		{"bytes after the name", []pkix.Extension{sanExtension(t,
+			directoryName(t, []byte{0x05, 0x00}, modelAttr(ekModel), firmwareAttr(ekFirmware)))}},
+	}
+	rec := testedRecord(TestedVersion{Model: ekModel, FirmwareVersion: ekFirmware})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tie, err := MeasuredTie(&x509.Certificate{Extensions: tt.extensions}, claims.RootHardwareRooted, rec)
+			wantNoTie(t, tie, err, ErrNoTie)
+		})
+	}
+}
+
+func TestMeasuredTie_AcceptsPairBesideOtherNames(t *testing.T) {
+	pair := directoryName(t, nil, modelAttr(ekModel), firmwareAttr(ekFirmware))
+	tests := []struct {
+		name  string
+		other asn1.RawValue
+	}{
+		{"a dNSName", asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 2, Bytes: []byte("tpm.example.com")}},
+		{"a directoryName without either attribute",
+			directoryName(t, nil, tcgAttr(asn1.ObjectIdentifier{2, 5, 4, 3}, "Example TPM"))},
+	}
+	want := Tie{Class: claims.ClassMeasured, Model: ekModel, FirmwareVersion: ekFirmware}
+	rec := testedRecord(TestedVersion{Model: ekModel, FirmwareVersion: ekFirmware})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tie, err := MeasuredTie(ekCertificateNaming(t, tt.other, pair), claims.RootHardwareRooted, rec)
+			if err != nil {
+				t.Fatalf("MeasuredTie() = %v", err)
+			}
+			if tie != want {
+				t.Fatalf("MeasuredTie() = %+v, want %+v", tie, want)
+			}
 		})
 	}
 }
