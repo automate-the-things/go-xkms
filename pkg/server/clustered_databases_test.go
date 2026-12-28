@@ -1,0 +1,91 @@
+//go:build raft && tpm_simulator
+
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package server
+
+import (
+	"net"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+)
+
+// TestClusteredDatabases_CAAndTrustRootsAreUnderTheBarrier starts xkmsd as a
+// cluster member and proves that the CA's and the trust roots' databases are
+// on Raft and that a record of either is not in the clear anywhere under the
+// member's data directory, the Raft log included. The run without a barrier
+// is the control: there the scan finds both records.
+func TestClusteredDatabases_CAAndTrustRootsAreUnderTheBarrier(t *testing.T) {
+	sentinels := map[string][]byte{
+		certstore.DatabaseName:  []byte("clustered-ca-record-sentinel-4105"),
+		truststore.DatabaseName: []byte("clustered-trust-root-sentinel-4105"),
+	}
+
+	for _, tc := range []struct {
+		name    string
+		barrier config.BarrierConfig
+		clear   bool
+	}{
+		{name: "barrier", barrier: config.BarrierConfig{Enabled: true, Strategy: "tpm2"}},
+		{name: "no barrier (control)", clear: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			xkms.Reset()
+			t.Cleanup(xkms.Reset)
+			cfg := qrdbBarrierConfig(t)
+			cfg.Barrier = tc.barrier
+			cfg.Backends.TPM2 = &config.TPM2Config{UseSimulator: true}
+			cfg.Cluster = singleMemberCluster(t)
+
+			server, err := newServerWithCleanup(t, cfg)
+			require.NoError(t, err)
+			ds := server.Datastore()
+			callCtx, err := server.qrdbNode.ServiceContext(t.Context())
+			require.NoError(t, err)
+			for name, sentinel := range sentinels {
+				info, err := ds.Client().Database().GetDatabase(callCtx, name)
+				require.NoError(t, err)
+				assert.Equal(t, "raft", info.Backend, name)
+
+				kv, err := ds.DatabaseKVStore(t.Context(), name)
+				require.NoError(t, err)
+				require.NoError(t, kv.Put(t.Context(), "sentinel", sentinel))
+			}
+			require.NoError(t, server.Shutdown())
+
+			for name, sentinel := range sentinels {
+				assert.Equal(t, tc.clear, dirContainsBytes(t, cfg.Datastore.Path, sentinel),
+					"record of %s in the clear on disk", name)
+			}
+		})
+	}
+}
+
+// singleMemberCluster returns the configuration of a cluster whose one member
+// is this node, on a free loopback port.
+func singleMemberCluster(t *testing.T) config.ClusterConfig {
+	t.Helper()
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := probe.Addr().String()
+	require.NoError(t, probe.Close())
+	return config.ClusterConfig{Enabled: true, NodeID: 1, ShardID: 1, RaftAddress: addr, Peers: "1=" + addr}
+}
