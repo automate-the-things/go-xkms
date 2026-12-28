@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -449,6 +450,40 @@ func TestModule_ConcurrentUsers(t *testing.T) {
 
 // TestModule_NoOSLockingRefused: a module that cannot use the operating
 // system's locks is refused, and holds no user.
+// TestModule_CloseWaitsForCalls: close finalizes the module only after a call
+// that is inside it has returned.
+func TestModule_CloseWaitsForCalls(t *testing.T) {
+	m, err := openModule(buildModule(t))
+	require.NoError(t, err)
+
+	called := make(chan ulong, 1)
+	go func() { called <- m.call(fnWaitForSlotEvent, 0, 0, 0) }()
+	require.Equal(t, ckrOK, m.call(fnGetFunctionStatus, 1), "no call is held in the module")
+
+	closed := make(chan error, 1)
+	go func() { closed <- m.close() }()
+	// A reader is refused as soon as close asks for the lock, which the held
+	// call still has.
+	for m.mu.TryRLock() {
+		m.mu.RUnlock()
+		select {
+		case err := <-closed:
+			t.Fatalf("close returned while a call was inside the module: %v", err)
+		default:
+			runtime.Gosched()
+		}
+	}
+	require.Zero(t, count(t, m.lib, fnFinalize), "the module was finalized under a call")
+
+	require.Equal(t, ckrOK, m.lib.call(fnCancelFunction, 1))
+	require.Equal(t, ckrOK, <-called)
+	require.NoError(t, <-closed)
+	calls := record(t, m.lib)
+	require.Equal(t, []string{"C_WaitForSlotEvent returned", "C_Finalize pReserved=0x0"}, calls[len(calls)-2:])
+
+	require.Equal(t, ckrCryptokiNotInitialized, m.lib.call(fnCloseSession, 1), "the C module answers after C_Finalize")
+}
+
 func TestModule_NoOSLockingRefused(t *testing.T) {
 	path := buildModule(t, "-DINITIALIZE_ANSWERS=CKR_CANT_LOCK")
 	for attempt := range 2 {
