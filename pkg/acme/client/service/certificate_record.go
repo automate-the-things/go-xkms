@@ -14,6 +14,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
@@ -40,6 +41,10 @@ const (
 	// tenantIssuedCertificatesEntity names the records below that prefix.
 	tenantIssuedCertificatesEntity = "/issued-certificates"
 
+	// recordAttempts is how often a guarded change of a record is tried when
+	// other processes write to the same record meanwhile.
+	recordAttempts = 10
+
 	// deploymentClaimsEntity and tenantDeploymentClaimsEntity are the same two
 	// names for the deployment claims.
 	deploymentClaimsEntity       = "acme:deployment-claims"
@@ -63,6 +68,10 @@ const (
 
 // errEmptyRecord reports a record that holds no certificate.
 var errEmptyRecord = errors.New("the record holds no certificate")
+
+// errRecordKeepsChanging reports a record that other processes wrote to at
+// each of recordAttempts attempts to change it.
+var errRecordKeepsChanging = errors.New("other processes keep writing the record")
 
 // issuedCertificateRecord is what the client keeps between runs of the
 // certificate it issued last for one certificate specification. It never holds
@@ -205,11 +214,32 @@ func (s *issuedCertificateStore) markDeployed(ctx context.Context, stored *issue
 	return s.records.CompareAndSwap(ctx, stored, &next)
 }
 
-// remove deletes the record stored, as load returned it. A record that another
-// process has written in its place since stays.
+// remove deletes the record of the certificate in stored, as load returned it,
+// also when another process has changed other fields of that record since. The
+// record of another certificate, written in its place, stays.
 func (s *issuedCertificateStore) remove(ctx context.Context, stored *issuedCertificateRecord) error {
-	_, err := s.records.DeleteIfMatch(ctx, stored)
-	return err
+	return s.whileIssued(ctx, stored, s.records.DeleteIfMatch)
+}
+
+// whileIssued calls change with the record stored until it reports that it
+// changed something. After a miss it reads the record again and gives up,
+// without an error, when that is gone or holds another certificate.
+func (s *issuedCertificateStore) whileIssued(ctx context.Context, stored *issuedCertificateRecord, change func(context.Context, *issuedCertificateRecord) (bool, error)) error {
+	for range recordAttempts {
+		changed, err := change(ctx, stored)
+		if err != nil || changed {
+			return err
+		}
+		current, err := s.load(ctx, stored.Name)
+		if err != nil {
+			return err
+		}
+		if current == nil || !bytes.Equal(current.Certificate, stored.Certificate) {
+			return nil
+		}
+		stored = current
+	}
+	return errRecordKeepsChanging
 }
 
 // close releases the store.

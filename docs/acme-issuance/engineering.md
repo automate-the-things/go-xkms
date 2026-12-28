@@ -2428,9 +2428,10 @@ the key is there and stays empty for now. The spec's name is the natural key.
   failed deletion is an error that says the certificate is revoked. Another
   call by a manager with an authorized account deletes the record, since the
   ACME client takes the server's `alreadyRevoked` answer for success.
-- A renewal replaces the record in one write. The deploy time is set, and the
-  record of a revoked certificate deleted, only while the record is still the
-  one that was read.
+- A renewal replaces the record in one write. The deploy time is set only while
+  the record is still the one that was read. The record of a revoked certificate
+  is deleted also when another process has set its deploy time meanwhile. When
+  it holds another certificate by then, that record and its key stay.
 - The record never holds a private key, since the store may be an object store
   in a cloud. The key is not kept: it stays in the process that requested the
   certificate, and `Deploy` in any other process fails with `ErrDeployFailed`
