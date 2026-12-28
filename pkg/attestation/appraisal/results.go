@@ -476,8 +476,8 @@ type DAOResultStore struct {
 	unguarded bool
 }
 
-// guardedWriteProbeTimeout bounds each question NewDAOResultStore asks its
-// datastore.
+// guardedWriteProbeTimeout bounds the questions NewDAOResultStore asks its
+// datastore, both together.
 const guardedWriteProbeTimeout = 2 * time.Second
 
 // guardedWriteProbeKey is the key the swap of that question names. No record
