@@ -44,19 +44,19 @@ above it knows it is talking to an HSM.
 Every file in `pkg/backend/pkcs11` carries `//go:build pkcs11`
 (`Backend` binds `github.com/miekg/pkcs11`, which is cgo). Without the tag,
 `pkg/server/backend_pkcs11_stub.go` refuses a configuration that enables
-`backends.pkcs11` or sets `rng.mode: pkcs11`, so `server.New` fails ("Failed
+`backends.pkcs11` or sets `rng.mode` or `rng.fallback_mode` to `pkcs11`, so `server.New` fails ("Failed
 to create server") during start-up validation, before the backend-PIN step
-asks for a PIN the binary could not use. Every refusal wraps the one sentinel
-`server.ErrPKCS11NotCompiledIn` ("PKCS#11 backend enabled in config but not
-compiled in (use -tags pkcs11)"):
+asks for a PIN the binary could not use. Every refusal wraps the typed
+`*server.ErrNotCompiledIn` ("server: backend not compiled in: PKCS#11 (use
+-tags pkcs11)"), which matches `server.ErrBackendNotCompiled` with `errors.Is`:
 
 ```go
 func (s *Server) refusePKCS11NotCompiledIn() error {
 	if s.pkcs11Enabled() {
-		return &ErrBackendInit{Backend: "PKCS#11", Err: ErrPKCS11NotCompiledIn}
+		return &ErrBackendInit{Backend: "PKCS#11", Err: errPKCS11NotCompiledIn()}
 	}
-	if s.config.RNG.Mode == "pkcs11" {
-		return &ErrBackendInit{Backend: "RNG PKCS#11", Err: ErrPKCS11NotCompiledIn}
+	if strings.EqualFold(s.config.RNG.Mode, "pkcs11") || strings.EqualFold(s.config.RNG.FallbackMode, "pkcs11") {
+		return &ErrBackendInit{Backend: "RNG PKCS#11", Err: errPKCS11NotCompiledIn()}
 	}
 	return nil
 }
@@ -78,28 +78,35 @@ type Backend struct {
 	config        *Config
 	p11ctx        *pkcs11.Ctx
 	pool          *SessionPool
-	ownsP11ctx    bool // tracks if this backend owns the PKCS#11 context (should Finalize/Destroy)
+	ownsP11ctx    bool // tracks if this backend owns the *pkcs11.Ctx object (should Destroy)
+	ownsP11Init   bool // tracks if this backend's own C_Initialize call succeeded (should Finalize)
 	tracker       types.AEADSafetyTracker
-	supportsMLDSA bool              // dynamically detected ML-DSA mechanism support
-	supportsMLKEM bool              // dynamically detected ML-KEM mechanism support
-	slotModel     pivcert.SlotModel // nil for generic (non-PIV) tokens
-	mu            sync.RWMutex
+	supportsMLDSA bool // the token generates and signs with an ML-DSA set
+	supportsMLKEM bool // dynamically detected ML-KEM mechanism support
+	mldsaSets     []types.QuantumAlgorithm
+	supportsAESCBC    bool
+	supportsAESCBCPad bool
+	supportsAESECB    bool
+	slotModel         pivcert.SlotModel // nil for generic (non-PIV) tokens
+	mu                sync.RWMutex
 	types.KeyProvider
 }
 ```
 
 Interfaces asserted at compile time: `backend.ImportExportBackend`
-(`pkcs11_importexport.go:39`), `types.SymmetricKeyProvider` +
-`types.SymmetricKeyProviderWithTracking` (`pkcs11_symmetric.go:697`),
-`types.SymmetricKey` + `types.SymmetricEncrypter` (`pkcs11_symmetric.go:699`),
-`types.KeyAgreementProvider` (`pkcs11_ecdh.go:501`), `types.Sealer`
-(`sealer.go:29`).
+(`pkcs11_importexport.go:42`), `types.SymmetricKeyProvider` +
+`types.SymmetricKeyProviderWithTracking` (`pkcs11_symmetric.go:974-975`),
+`types.SymmetricKey` + `types.SymmetricEncrypter` (`pkcs11_symmetric.go:976-977`),
+`types.KeyAgreementProvider` (`pkcs11_ecdh.go:536`), `types.Sealer`
+(`sealer.go:30`).
 
 `Capabilities()` reports `types.NewHardwareCapabilities()`
 (`HardwareBacked=true`, `KeyRotation=false`, `SecurityLevel=High`) plus
-`SymmetricEncryption`, `Import`, `Export`, and two post-quantum flags
-(`QuantumSigning`, `KeyEncapsulation`) set from the token's actual
-`C_GetMechanismList` output, not a static claim.
+`SymmetricEncryption`, `Import` and `Export`. `QuantumSigning` is set from the
+token's `C_GetMechanismList` and `C_GetMechanismInfo` output, not a static
+claim: it is true when the token both generates and signs with at least one
+ML-DSA parameter set. `KeyEncapsulation` is
+always false: the backend has no encapsulate or decapsulate operation.
 
 ## Lifecycle
 
@@ -108,19 +115,22 @@ Interfaces asserted at compile time: `backend.ImportExportBackend`
 2. `Initialize(soPIN, userPIN)` — **operator action**, first-time token
    setup (`C_InitToken` + `C_InitPIN`). `xkmsd` never calls this — token
    provisioning is vendor tooling (`softhsm2-util`, HSM console), not a boot
-   action. Returns `ErrAlreadyInitialized` if already initialized.
+   action. Returns `ErrAlreadyInitialized` if this backend already has a session
+   pool. If only the token was initialized before, it logs in with the user PIN.
 3. `Login()` — the boot path `xkmsd` actually calls. Loads the library,
    `C_Initialize`s it, resolves the slot, builds the session pool, attaches
-   the PIV slot model for `libykcs11`, probes ML-DSA/ML-KEM support.
+   the PIV slot model for `libykcs11`, probes ML-DSA, ML-KEM and AES
+   CBC/ECB support.
 4. Operations.
-5. `Close()` — closes the pool, then `C_Finalize` + `Destroy` only if this
-   backend created the context (`ownsP11ctx`). Idempotent.
+5. `Close()` — closes the pool, then `C_Finalize` only if this backend's own
+   `C_Initialize` succeeded (`ownsP11Init`) and `Destroy` only if it created
+   the context (`ownsP11ctx`). Idempotent.
 
 ## Session pool
 
 `SessionPool` (`session_pool.go`) is a buffered channel of pre-opened R/W
 sessions — a lock-free semaphore, not a mutex-guarded free list. Default
-size `DefaultSessionPoolSize = 8` (`session_pool.go:29`), overridable via
+size `DefaultSessionPoolSize = 8` (`session_pool.go:31`), overridable via
 `Config.SessionPoolSize`. Construction opens `size` sessions and logs in
 **once** — Cryptoki login state is per token, not per session, so one
 `C_Login` covers the whole pool; `CKR_USER_ALREADY_LOGGED_IN` is treated as
@@ -150,8 +160,11 @@ every session on the token.
 
 One identifier serves as both `CKA_LABEL` and `CKA_ID` on every object the
 backend creates: `createKeyID(attrs)` is `"<CN>.<algorithm>"`, or `"<CN>."`
-when the algorithm is unknown; `keyIDToCN` is its exact inverse.
-`resolveKeyID` (`pkcs11.go:1427`) overrides this for PIV, in priority order:
+when the algorithm is unknown; `keyIDToCN` is its exact inverse. The login CA
+and device-policy keys of a tenant other than the system tenant are stored under
+`tenant=<tenant id>/` in front of that identifier. An ML-DSA key uses its
+parameter set as the suffix (`createQuantumKeyID`).
+`resolveKeyID` (`pkcs11.go:2252`) overrides this for PIV, in priority order:
 `KeyAttributes.PIVSlot` → single-byte `CKA_ID` via `PIVSlotToCKAID`;
 `Config.Slot` when the library is `libykcs11` → `createSlotID(slot)`;
 otherwise `createKeyID(attrs)`. Import verifies the identifier afterward
@@ -195,22 +208,22 @@ releases the read lock itself to avoid the recursive-read-lock deadlock
 
 ## Attestation: fully implemented
 
-`AttestKey` (`attestation.go:296`) is fully implemented: it checks
+`AttestKey` (`attestation.go:297`) is fully implemented: it checks
 token support via `supportsAttestation()`, resolves the token's own device
 attestation key (`deviceAttestationKey()`), locates the target key object
-(`findKeyObject`, `attestation.go:515`), reads its public half
-(`getPublicKeyFromObject`, `attestation.go:585` — from `CKA_MODULUS`/
+(`findKeyObject`, `attestation.go:516`), reads its public half
+(`getPublicKeyFromObject`, `attestation.go:586` — from `CKA_MODULUS`/
 `CKA_PUBLIC_EXPONENT` for RSA or `CKA_EC_PARAMS`/`CKA_EC_POINT` for EC/
 Edwards, or recovered from the certificate under the same `CKA_ID` for
 PIV-style tokens), reads properties and token device info, builds the
 device identity certificate chain by walking token-resident certificates
 and verifying each signature link (`getDeviceIdentityCertificate`,
-`attestation.go:651`; `buildDeviceChain`), ASN.1-DER-encodes the attested
+`attestation.go:652`; `buildDeviceChain`), ASN.1-DER-encodes the attested
 facts deterministically (`encodeAttestationData`), and signs them with the
-device key (`signAttestationData`, `attestation.go:845`).
+device key (`signAttestationData`, `attestation.go:846`).
 
 What this requires from the token: a certificate published under the fixed
-label `DeviceAttestationKeyLabel` (`attestation.go`), paired with a private
+label `DeviceAttestationKeyLabel` (`device-attestation-key`, `attestation.go:55`), paired with a private
 key the token uses to sign attestations. **PKCS#11 defines no standard
 object for "the key that speaks for this token"** — vendors publish it
 under vendor-specific labels or not at all, so a token that has never had

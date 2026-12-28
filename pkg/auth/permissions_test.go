@@ -22,6 +22,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -40,6 +41,130 @@ func TestAudit_NoCrossTenantRead(t *testing.T) {
 	assert.False(t, qrdbsdk.IsPermissionRegistered(qrdbsdk.PermissionAuditRead+":cross"))
 	assert.True(t, qrdbsdk.IsPermissionRegistered(qrdbsdk.PermissionAuditRead))
 	assert.True(t, qrdbsdk.HasPermissionRoleGrant(qrdbsdk.PermissionRoleAuditor, qrdbsdk.PermissionAuditRead))
+}
+
+// TestBuiltInRoles_DEKAndEnrollmentGrants pins which built-in role holds which
+// data-encryption-key and tenant-enrollment permission. go-qrdb decides these
+// grants and go-xkms deploys them unchanged, so a go-qrdb bump that gives one
+// to another role, takes one away, or adds a permission or a role must fail
+// here and be reviewed. The roles and the permissions are read from go-qrdb's
+// registry; only the expected grants are stated here.
+func TestBuiltInRoles_DEKAndEnrollmentGrants(t *testing.T) {
+	want := map[string][]string{
+		qrdbsdk.PermissionRoleAdmin: {
+			"dek:create", "dek:destroy", "dek:disable", "dek:list",
+			"dek:retire", "dek:rewrap", "dek:rotate", "dek:status",
+			"tenants:set_enrollment", "tenants:set_enrollment:cross",
+		},
+		qrdbsdk.PermissionRoleOperator: {
+			"dek:decrypt", "dek:encrypt", "dek:list", "dek:rewrap", "dek:status",
+		},
+		qrdbsdk.PermissionRoleSO:      {"tenants:set_enrollment"},
+		qrdbsdk.PermissionRoleUser:    {"dek:decrypt", "dek:encrypt"},
+		qrdbsdk.PermissionRoleAuditor: {},
+		qrdbsdk.RoleNameTenantAgent:   {},
+	}
+
+	pinned := map[string]bool{}
+	for _, perms := range want {
+		for _, p := range perms {
+			pinned[p] = true
+		}
+	}
+	registered := dekAndEnrollmentPermissions(qrdbsdk.AllPermissions())
+	assert.Len(t, registered, len(pinned), "go-qrdb registers %v", registered)
+	for _, p := range registered {
+		assert.True(t, pinned[p], "%s is registered but no role is pinned to it", p)
+	}
+
+	assert.Empty(t, grantDifferences(want, qrdbsdk.BuiltInRoles("tenant-a")))
+
+	// The tenant-agent role is built in only outside the system tenant.
+	delete(want, qrdbsdk.RoleNameTenantAgent)
+	assert.Empty(t, grantDifferences(want, qrdbsdk.BuiltInRoles("")), "system tenant")
+}
+
+// TestGrantDifferences_RoleSet proves the comparison above covers the set of
+// roles and not only the roles go-qrdb returns: a role missing from the system
+// tenant is reported, and so is one nobody pinned.
+func TestGrantDifferences_RoleSet(t *testing.T) {
+	want := map[string][]string{}
+	roles := qrdbsdk.BuiltInRoles("")
+	for _, r := range roles {
+		want[r.Name] = dekAndEnrollmentPermissions(r.Permissions)
+	}
+	require.Empty(t, grantDifferences(want, roles))
+
+	for i, r := range roles {
+		without := append(append([]*qrdbsdk.Role{}, roles[:i]...), roles[i+1:]...)
+		assert.Len(t, grantDifferences(want, without), 1, "%s is missing", r.Name)
+	}
+	extra := append(append([]*qrdbsdk.Role{}, roles...), &qrdbsdk.Role{Name: "unpinned"})
+	assert.Len(t, grantDifferences(want, extra), 1, "a role nobody pinned")
+}
+
+// grantDifferences compares the data-encryption-key and enrollment grants of
+// roles with want, by role name, and describes each difference: another set of
+// grants, a role that is missing, or a role want does not name.
+func grantDifferences(want map[string][]string, roles []*qrdbsdk.Role) []string {
+	diffs := []string{}
+	seen := map[string]bool{}
+	for _, r := range roles {
+		seen[r.Name] = true
+		grants, pinned := want[r.Name]
+		got := dekAndEnrollmentPermissions(r.Permissions)
+		switch {
+		case !pinned:
+			diffs = append(diffs, fmt.Sprintf("%s is not pinned, holds %v", r.Name, got))
+		case !slices.Equal(grants, got):
+			diffs = append(diffs, fmt.Sprintf("%s holds %v, want %v", r.Name, got, grants))
+		}
+	}
+	for name := range want {
+		if !seen[name] {
+			diffs = append(diffs, name+" is missing")
+		}
+	}
+	sort.Strings(diffs)
+	return diffs
+}
+
+// TestDEKAndEnrollmentPermissions_Wildcards keeps the filter above from
+// letting a wildcard through unseen: one that can reach a pinned family is
+// reported wherever its "*" stands, and one that cannot is not.
+func TestDEKAndEnrollmentPermissions_Wildcards(t *testing.T) {
+	for _, p := range []string{
+		"*", "*:list", "d*", "de*", "dek*", "dek:*", "dek:de*",
+		"tenants*", "tenants:*", "tenants:set_*", "tenants:set_enrollment*",
+		"tenants:set_enrollment:*",
+	} {
+		assert.Equal(t, []string{p}, dekAndEnrollmentPermissions([]string{p}), p)
+	}
+	for _, p := range []string{
+		"keys:*", "ke*", "tenants:l*", "tenants:set_quotas*", "tenants:set_quotas",
+	} {
+		assert.Empty(t, dekAndEnrollmentPermissions([]string{p}), p)
+	}
+}
+
+// dekAndEnrollmentPermissions returns, sorted, the members of perms that act
+// on data-encryption keys or on a tenant's enrollment, with every wildcard that
+// could include them: one whose text before its first "*" begins a family's
+// name, as "de*" and "tenants:set_*" do, counts wherever the "*" stands.
+func dekAndEnrollmentPermissions[P ~string](perms []P) []string {
+	out := []string{}
+	for _, perm := range perms {
+		p := string(perm)
+		stem, _, wildcard := strings.Cut(p, "*")
+		for _, family := range []string{"dek:", "tenants:set_enrollment"} {
+			if strings.HasPrefix(p, family) || wildcard && strings.HasPrefix(family, stem) {
+				out = append(out, p)
+				break
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // TestVocabulary_NoGoQRDBFamilyNames proves permissions.go declares no
