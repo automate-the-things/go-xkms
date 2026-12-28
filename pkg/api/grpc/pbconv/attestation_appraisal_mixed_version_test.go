@@ -85,9 +85,12 @@ func TestAttestationAppraisalClient_RefusesAResultThatIgnoredTheLaunchLog(t *tes
 		"NotVerifiedNorForged":   {Id: "r1", FormatVersion: 1},
 		"VerifiedAndForged":      {Id: "r1", FormatVersion: 1, Verified: true, CryptographicFailure: true},
 		"ForgedWithoutAVersion":  {CryptographicFailure: true},
+		"ForgedBaselineOnly": {Id: "r1", FormatVersion: 1, CryptographicFailure: true, Checks: []*pb.AttestationAppraisalCheck{
+			{Name: appraisal.AppraisalCheckBaseline, Outcome: string(appraisal.AppraisalForged)},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			resp.Checks = []*pb.AttestationAppraisalCheck{{Name: appraisal.AppraisalCheckQuote, Outcome: string(appraisal.AppraisalPass)}}
+			resp.Checks = append(resp.Checks, &pb.AttestationAppraisalCheck{Name: appraisal.AppraisalCheckQuote, Outcome: string(appraisal.AppraisalPass)})
 			c := AttestationAppraisalClient{Client: answeringClient{resp: resp}}
 			result, err := c.AppraiseAttestationQuote(ctx, withLog)
 			require.ErrorIs(t, err, ErrLaunchLogNotAppraised)
