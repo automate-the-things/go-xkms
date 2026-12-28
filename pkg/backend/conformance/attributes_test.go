@@ -16,6 +16,7 @@ package conformance_test
 import (
 	"context"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -87,6 +88,10 @@ var attributeLies = map[string][]string{
 		"GetKey ML-KEM-768 released the private key",
 		"GetKey X25519 released the private key",
 		"GetSymmetricKey aes128-gcm released the private key",
+	},
+	"hardware-releases-ecdh": {
+		"GenerateKey X25519 released the private key (*ecdh.PrivateKey)",
+		"GetKey X25519 released the private key (*ecdh.PrivateKey)",
 	},
 	"hardware-level-low":  {"HardwareBacked is claimed but SecurityLevel is Low"},
 	"software-level-high": {"SecurityLevel 2 is hardware protection but HardwareBacked is denied"},
@@ -165,8 +170,12 @@ type publicHandle struct{ public crypto.PublicKey }
 
 func (h publicHandle) Public() crypto.PublicKey { return h.public }
 
-// hide returns a handle that does what key does and does not hold it.
-func hide(key crypto.PrivateKey) (crypto.PrivateKey, error) {
+// hide returns a handle that does what key does and does not hold it. The mode
+// "hardware-releases-ecdh" hands out an X25519 key as the standard library's.
+func (b *attributeBackend) hide(key crypto.PrivateKey) (crypto.PrivateKey, error) {
+	if k, ok := key.(interface{ PrivateKey() *ecdh.PrivateKey }); ok && b.mode == "hardware-releases-ecdh" {
+		return k.PrivateKey(), nil
+	}
 	if signer, ok := key.(crypto.Signer); ok {
 		return handle{signer}, nil
 	}
@@ -185,7 +194,7 @@ func (b *attributeBackend) GenerateKey(ctx context.Context, attrs *types.KeyAttr
 	if err != nil || b.releases(attrs, "hardware-releases-generated") {
 		return key, err
 	}
-	return hide(key)
+	return b.hide(key)
 }
 
 func (b *attributeBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
@@ -193,7 +202,7 @@ func (b *attributeBackend) GetKey(ctx context.Context, attrs *types.KeyAttribute
 	if err != nil || b.releases(attrs, "hardware-releases-stored") {
 		return key, err
 	}
-	return hide(key)
+	return b.hide(key)
 }
 
 func (b *attributeBackend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
