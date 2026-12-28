@@ -397,7 +397,11 @@ written here for the move (`e0953c105`).
   no file or folder keep register 10 in the fixed comparison; their buffers
   are still compared, and one that differs is forged. The quote does not cover
   an entry's template name, so whether it measures a file or a buffer is read
-  from its data; an entry whose data fits both is `unknown` and never affirms. The gRPC client refuses a request that carries the list,
+  from its data; an entry whose data fits both is `unknown` and never affirms.
+  A proven list is forged when an entry's data fits neither, or shows that its
+  template name was written over; an unanchored list stays `absent` and the
+  check names the entry. A file with no signature recorded under `ima-buf` is
+  judged as a file, because a measurement rule may name its template. The gRPC client refuses a request that carries the list,
   because that transport does not carry it; REST and QUIC do. Every result has its own
   identifier, a format version and the platform class the Verifier judged.
   It names the launch entries of the launch log, and those a policy exception
