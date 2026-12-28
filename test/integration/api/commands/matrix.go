@@ -284,9 +284,11 @@ func failedSetupStep(cmd CommandDefinition, passed map[string]bool) (string, boo
 // unsupportedOnBackend reports a failed result whose output carries one of
 // cmd.SkipWhenOutputContains: the backend lacks the capability, so the cell
 // is skipped with cmd.SkipWhenReason. A PIV command is also skipped when the
-// server or embedded service runs without a PIV manager (PIVSkipReason).
+// server or embedded service runs without a PIV manager (PIVSkipReason). A
+// command that ended without an answer of its own (NoAnswer) is never
+// skipped, whatever it printed before.
 func unsupportedOnBackend(cmd CommandDefinition, result *TestResult) (string, bool) {
-	if result.Passed {
+	if result.Passed || result.NoAnswer() {
 		return "", false
 	}
 	output := result.Stdout + result.Stderr

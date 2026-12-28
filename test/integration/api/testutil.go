@@ -281,6 +281,17 @@ func assertError(t *testing.T, err error, msg string) {
 	}
 }
 
+// requireRefused fails the test unless err, the error of a CLI command, is an
+// exit with a failure code (commands.Refusal). A command that succeeded, was
+// ended at its deadline or by a signal, or left its output open refused
+// nothing.
+func requireRefused(t testing.TB, err error, msg string) {
+	t.Helper()
+	if other := commands.Refusal(err); other != nil {
+		t.Fatalf("%s: %v", msg, other)
+	}
+}
+
 // assertContains fails the test if s does not contain substr
 func assertContains(t *testing.T, s, substr, msg string) {
 	t.Helper()

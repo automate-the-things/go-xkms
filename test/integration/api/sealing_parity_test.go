@@ -379,7 +379,7 @@ func TestProtocolParity_SealWithAAD(t *testing.T) {
 				_, _, err := runner.RunCommandWithProtocol(t, protocol, args...)
 
 				// Unseal with wrong AAD should fail
-				assertError(t, err, "Unseal with wrong AAD should fail")
+				requireRefused(t, err, "Unseal with wrong AAD should fail")
 				t.Logf("[%s] Correctly rejected unseal with wrong AAD", protocol)
 			})
 
@@ -448,7 +448,7 @@ func TestProtocolParity_SealInvalidInput(t *testing.T) {
 				_, _, err := runner.RunCommandWithProtocol(t, protocol, args...)
 
 				// Should fail with invalid input
-				assertError(t, err, "Unseal with invalid ciphertext should fail")
+				requireRefused(t, err, "Unseal with invalid ciphertext should fail")
 				t.Logf("[%s] Correctly rejected invalid ciphertext", protocol)
 			})
 
@@ -494,7 +494,7 @@ func TestProtocolParity_SealInvalidInput(t *testing.T) {
 				_, _, err = runner.RunCommandWithProtocol(t, protocol, args...)
 
 				// Should fail with authentication error
-				assertError(t, err, "Unseal with tampered tag should fail")
+				requireRefused(t, err, "Unseal with tampered tag should fail")
 				t.Logf("[%s] Correctly rejected tampered authentication tag", protocol)
 			})
 
