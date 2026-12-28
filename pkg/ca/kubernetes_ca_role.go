@@ -43,9 +43,6 @@ func hasKubernetesCARole(issuer *x509.Certificate) bool {
 	return false
 }
 
-// clusterScopedNameProfile is a profile whose subject common name is a name
-// scoped to one cluster (a Kubernetes user or node), which another tenant's
-// cluster may share. Its certificates are not stored by common name.
 // KubernetesIssuerRecord is what a tenant's CA record says of one issuer.
 type KubernetesIssuerRecord struct {
 	// Root is the certificate of the tenant's own active root CA, nil when
@@ -72,6 +69,9 @@ func (ca *CA) SetKubernetesIssuerLookup(lookup KubernetesIssuerLookup) {
 	ca.kubernetesIssuers = lookup
 }
 
+// clusterScopedNameProfile is a profile whose subject common name is a name
+// scoped to one cluster (a Kubernetes user or node), which another tenant's
+// cluster may share. Its certificates are not stored by common name.
 type clusterScopedNameProfile interface {
 	clusterScopedName()
 }
