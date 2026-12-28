@@ -1914,6 +1914,35 @@ test-enclaveprovider-swtpm:
 	rc=$$?; [ $$rc -eq 0 ] || { echo "swtpm log (last 50 lines):"; tail -n 50 "$$state/swtpm.log"; }; exit $$rc
 	@echo "$(GREEN)✓ enclaveprovider/tpm swtpm tests passed$(RESET)"
 
+# pkg/enclaveprovider/pkcs11, the PKCS#11 module loader, without cgo.
+#
+# The tests build testdata/layout_module.c with the C compiler of the target
+# and have it read back every structure Go hands it, so the layout is proven
+# against C on each architecture: amd64 as it is, arm64 with the cross compiler
+# and under qemu's user-mode emulation. A missing compiler or emulator fails the
+# target. The CI job `hsm-device`, which has both, calls it.
+# `ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES=amd64` runs the one half.
+ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES ?= amd64 arm64
+ENCLAVEPROVIDER_PKCS11_LAYOUT_TIMEOUT ?= 10m
+ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_amd64 ?= gcc
+ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_arm64 ?= $(HSM_DEVICE_CC)
+ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_amd64 ?=
+ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_arm64 ?= qemu-aarch64 -L /usr/aarch64-linux-gnu
+
+.PHONY: test-enclaveprovider-pkcs11-layout
+## test-enclaveprovider-pkcs11-layout: Prove the PKCS#11 loader's layout against C without cgo (amd64, and arm64 under qemu)
+test-enclaveprovider-pkcs11-layout: $(ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES:%=test-enclaveprovider-pkcs11-layout-%)
+	@echo "$(GREEN)✓ enclaveprovider/pkcs11 layout tests passed ($(ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES))$(RESET)"
+
+.PHONY: test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64
+test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64: test-enclaveprovider-pkcs11-layout-%:
+	@echo "$(CYAN)→ Testing the enclaveprovider/pkcs11 layout on $*...$(RESET)"
+	@for tool in "$(firstword $(ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_$*))" "$(firstword $(ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_$*))"; do \
+		[ -z "$$tool" ] || command -v "$$tool" >/dev/null 2>&1 || { echo "$$tool not found (Ubuntu/Debian: gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user)" >&2; exit 1; }; \
+	done
+	@GOOS=linux GOARCH=$* CGO_ENABLED=0 CC="$(ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_$*)" $(GO) test -count=1 \
+		-timeout $(ENCLAVEPROVIDER_PKCS11_LAYOUT_TIMEOUT) -exec "$(ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_$*)" ./pkg/enclaveprovider/pkcs11/
+
 # Packages that only exist, or only compile their production code paths,
 # behind the `pkcs11` build tag (issue #703): pkg/backend/pkcs11,
 # pkg/factor/pkcs11 and pkg/pivcert/pkcs11 have no buildable files at all
@@ -4663,7 +4692,7 @@ compose-build-softhsm:
 ## compose-test-integration: Run integration tests with test-specific config
 compose-test-integration:
 	@echo "$(CYAN)$(BOLD)→ Running integration tests with test configuration...$(RESET)"
-	@$(call compose,root) -f docker-compose.yml -f test/docker/docker-compose.test.yml up --abort-on-container-exit
+	@$(call compose,root) -f docker-compose.yml -f test/docker/docker-compose.test.yml up --exit-code-from integration-test integration-test
 	@echo "$(GREEN)$(BOLD)✓ Integration tests complete!$(RESET)"
 
 .PHONY: compose-logs
@@ -4925,13 +4954,16 @@ endef
 # A pass reads the recipe's LINT_BASE scope from its environment:
 # LINT_SCOPED is 1 when a scope applies, LINT_SCOPE_PKGS holds its root
 # packages and LINT_SCOPE_MODS its nested modules (each space-delimited).
+# lint_scope_dirs names each package as ./<dir> from the repository root, not by
+# its absolute .Dir: $$dirs is expanded unquoted, and the checkout's own path may
+# hold a space (lint-scope.sh prints ALL for a package directory that does).
 # lint_root_cmd lints the root module under tag set $(1) with environment
 # $(2): in a scope, the scope's packages that build under those tags (none,
 # and the pass passes, when none does); else GO_LINT_PKGS, or every package.
 # lint_nested_cmd lints module $(1) whole under tag set $(2), unless a scope
 # applies that leaves it out. vet_root_cmd and vet_nested_cmd are the same for
 # go vet, except that GO_LINT_PKGS does not narrow them.
-lint_scope_dirs = if [ -n "$$LINT_SCOPED" ]; then dirs=""; if [ -n "$$LINT_SCOPE_PKGS" ]; then dirs=$$($(2) $(GO) list -e$(if $(1), -tags $(1)) -f "{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}" $$LINT_SCOPE_PKGS) || exit 1; fi; if [ -z "$$dirs" ]; then echo "    no package in the scope"; exit 0; fi; fi
+lint_scope_dirs = if [ -n "$$LINT_SCOPED" ]; then dirs=""; if [ -n "$$LINT_SCOPE_PKGS" ]; then dirs=$$($(2) $(GO) list -e$(if $(1), -tags $(1)) -f "{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles}}.{{slice .Dir (len .Module.Dir)}}{{end}}" $$LINT_SCOPE_PKGS) || exit 1; fi; if [ -z "$$dirs" ]; then echo "    no package in the scope"; exit 0; fi; fi
 lint_scope_mod = [ -z "$$LINT_SCOPED" ] || case "$$LINT_SCOPE_MODS" in *" $(1) "*) ;; *) echo "    not in the scope"; exit 0 ;; esac
 lint_root_cmd = dirs="$(lint_pkgs)"; $(call lint_scope_dirs,$(1),$(2)); $(2) "$$GOLANGCI_LINT_BIN" run $$dirs$(lint_parallel_flag)$(if $(1), --build-tags $(1))
 lint_nested_cmd = $(call lint_scope_mod,$(1)); cd $(1) && "$$GOLANGCI_LINT_BIN" run$(lint_parallel_flag)$(if $(2), --build-tags $(2))
@@ -5069,8 +5101,9 @@ lint-gates: fmt-check check-insecure-tls check-public-literals check-test-helper
 # LINT_BASE (go-xkms#2801, owner ruling 1931) scopes golangci-lint and go vet
 # to a pull request's diff: set to a revision, `make lint` and `make vet` check only what
 # scripts/lint-scope.sh prints for LINT_BASE..HEAD -- the root packages
-# scripts/touched-packages.sh selects for unit tests (each changed package and
-# its direct importers), under every root tag set, plus each nested module in
+# scripts/touched-packages.sh selects (each changed package and its direct
+# importers, those under test/integration/ included, and the directories of
+# changed test/integration tests), under every root tag set, plus each nested module in
 # LINT_MODULES that the diff changes or that imports a selected package, whole
 # -- or ALL, and then every module as with LINT_BASE unset. actionlint always
 # runs whole. A scope replaces GO_LINT_PKGS (below) and applies within the
@@ -5615,9 +5648,10 @@ integration-test-api-up:
 	@$(API_COMPOSE) down -v --remove-orphans 2>/dev/null || true
 	@$(API_COMPOSE) up -d xkms-server swtpm softhsm
 	@echo "$(GREEN)✓ API test environment started$(RESET)"
-	@echo "$(CYAN)REST API: http://localhost:8443$(RESET)"
-	@echo "$(CYAN)gRPC:     localhost:9443$(RESET)"
-	@echo "$(CYAN)MCP:      localhost:9444$(RESET)"
+	@echo "$(CYAN)No port is published to the host; inside the compose network:$(RESET)"
+	@echo "$(CYAN)REST API: https://xkms-server:8443$(RESET)"
+	@echo "$(CYAN)gRPC:     xkms-server:9443$(RESET)"
+	@echo "$(CYAN)MCP:      xkms-server:9444$(RESET)"
 
 .PHONY: integration-test-api-down
 ## integration-test-api-down: Stop API test environment

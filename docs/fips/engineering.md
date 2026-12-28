@@ -179,6 +179,11 @@ already-constructed `*MLKEM512`, so gating construction is sufficient.
 `pkg/quantum/slhdsa` refuses the same way in `New`, `Create` and
 `ParsePublicKey`, so SLH-DSA verification is refused in FIPS mode as well.
 
+HSS/LMS signature verification (`pkg/quantum/hsslms`) is outside the module
+boundary too, without CIRCL: it is code of this repository over stdlib hashes.
+`hsslms.ParsePublicKey` and `hsslms.Verify` both refuse with `ErrFIPSMode` when
+`crypto/fips140.Enabled()` is true.
+
 `pkg/anontoken` refuses issuance and token requests with its own `ErrFIPSMode`
 when `crypto/fips140.Enabled()` is true. Verifying a token is RSASSA-PSS from the
 standard library and runs in either mode. `pkg/dnssec` treats Ed448 as an

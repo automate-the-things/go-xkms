@@ -371,6 +371,126 @@ func TestParseSCTList(t *testing.T) {
 	})
 }
 
+// sctListEntry encodes one SCT with a declared length, as RFC 6962 §3.3
+// SerializedSCT.
+func sctListEntry(declared int, sct []byte) []byte {
+	return append([]byte{byte(declared >> 8), byte(declared)}, sct...)
+}
+
+// TestParseSCTList_Truncated cuts an SCT list short at every level. The
+// lengths around each cut agree with the bytes present, so only the level
+// that is cut can refuse it.
+func TestParseSCTList_Truncated(t *testing.T) {
+	sct := createTestSCT(1)
+	sct.Extensions = []byte{0x01, 0x02, 0x03}
+	serialized, err := SerializeSCT(&sct)
+	require.NoError(t, err)
+
+	t.Run("SCT", func(t *testing.T) {
+		for n := range serialized {
+			entry := sctListEntry(n, serialized[:n])
+			_, err := ParseSCTList(wrapInOctetString(sctListEntry(len(entry), entry)))
+			assert.ErrorIs(t, err, ErrInvalidSCT, "SCT cut to %d bytes", n)
+		}
+	})
+
+	t.Run("list", func(t *testing.T) {
+		list := sctListEntry(len(serialized)+2, sctListEntry(len(serialized), serialized))
+		for n := 1; n < len(list); n++ {
+			_, err := ParseSCTList(wrapInOctetString(list[:n]))
+			assert.ErrorIs(t, err, ErrInvalidSCT, "list cut to %d bytes", n)
+		}
+	})
+
+	t.Run("octet string", func(t *testing.T) {
+		wrapped := wrapInOctetString(sctListEntry(len(serialized)+2, sctListEntry(len(serialized), serialized)))
+		for n := 1; n < len(wrapped); n++ {
+			_, err := ParseSCTList(wrapped[:n])
+			assert.ErrorIs(t, err, ErrInvalidSCT, "octet string cut to %d bytes", n)
+		}
+	})
+
+	tests := []struct {
+		name string
+		data []byte
+	}{
+		{"SCT length past the end of the list", sctListEntry(len(serialized)+2, sctListEntry(len(serialized)+5, serialized))},
+		{"list without an SCT", []byte{0x00, 0x00}},
+		{"octet string length wider than an int", []byte{0x04, 0x88, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseSCTList(tt.data)
+			assert.ErrorIs(t, err, ErrInvalidSCT)
+		})
+	}
+}
+
+func TestParseSCTList_TrailingBytes(t *testing.T) {
+	sct := createTestSCT(1)
+	serialized, err := SerializeSCT(&sct)
+	require.NoError(t, err)
+	list := func(serialized []byte) []byte {
+		return sctListEntry(len(serialized)+2, sctListEntry(len(serialized), serialized))
+	}
+	extra := func(data []byte) []byte {
+		return append(append([]byte{}, data...), 0x00)
+	}
+
+	_, err = ParseSCTList(wrapInOctetString(list(serialized)))
+	require.NoError(t, err)
+
+	tests := []struct {
+		name string
+		data []byte
+	}{
+		{"after the octet string", extra(wrapInOctetString(list(serialized)))},
+		{"after the list", wrapInOctetString(extra(list(serialized)))},
+		{"after an unwrapped list", extra(list(serialized))},
+		{"after an SCT", wrapInOctetString(list(extra(serialized)))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := ParseSCTList(tt.data)
+			assert.ErrorIs(t, err, ErrInvalidSCT)
+		})
+	}
+}
+
+// TestSerializeSCT_LengthLimits refuses what a two-byte length cannot count,
+// rather than writing the length modulo 2^16.
+func TestSerializeSCT_LengthLimits(t *testing.T) {
+	t.Run("extensions", func(t *testing.T) {
+		sct := createTestSCT(1)
+		sct.Extensions = make([]byte, 1<<16)
+		_, err := SerializeSCT(&sct)
+		assert.ErrorIs(t, err, ErrInvalidSCT)
+	})
+
+	t.Run("signature", func(t *testing.T) {
+		sct := createTestSCT(1)
+		sct.Signature.Signature = make([]byte, 1<<16)
+		_, err := SerializeSCT(&sct)
+		assert.ErrorIs(t, err, ErrInvalidSCT)
+	})
+
+	t.Run("list", func(t *testing.T) {
+		sct := createTestSCT(1)
+		sct.Signature.Signature = make([]byte, 1<<15)
+		_, err := MakeSCTListExtension([]SignedCertificateTimestamp{sct})
+		require.NoError(t, err)
+		_, err = MakeSCTListExtension([]SignedCertificateTimestamp{sct, sct})
+		assert.ErrorIs(t, err, ErrInvalidSCT)
+	})
+
+	t.Run("one SCT longer than a list entry", func(t *testing.T) {
+		sct := createTestSCT(1)
+		sct.Signature.Signature = make([]byte, 1<<16-1)
+		_, err := MakeSCTListExtension([]SignedCertificateTimestamp{sct})
+		assert.ErrorIs(t, err, ErrInvalidSCT)
+	})
+}
+
 func TestHasPrecertPoison(t *testing.T) {
 	t.Run("with poison", func(t *testing.T) {
 		extensions := []pkix.Extension{
@@ -487,6 +607,42 @@ func TestValidatePrecertPoison(t *testing.T) {
 		err := ValidatePrecertPoison(extensions)
 		assert.ErrorIs(t, err, ErrPrecertPoisonInvalid)
 	})
+}
+
+// TestPrecertificate_PoisonExtensionCases covers RFC 6962 §3.1: a
+// precertificate carries exactly one poison extension, critical, whose value
+// is ASN.1 NULL.
+func TestPrecertificate_PoisonExtensionCases(t *testing.T) {
+	poison := MakePrecertPoisonExtension()
+	notCritical := poison
+	notCritical.Critical = false
+	wrongValue := poison
+	wrongValue.Value = []byte{0x05, 0x00, 0x00}
+	other := pkix.Extension{Id: OIDSCTList, Value: []byte{0x04, 0x00}}
+
+	tests := []struct {
+		name       string
+		extensions []pkix.Extension
+		want       error
+	}{
+		{"one poison", []pkix.Extension{other, poison}, nil},
+		{"no extensions", nil, ErrPrecertPoisonMissing},
+		{"no poison", []pkix.Extension{other}, ErrPrecertPoisonMissing},
+		{"not critical", []pkix.Extension{notCritical}, ErrPrecertPoisonInvalid},
+		{"value is not NULL", []pkix.Extension{wrongValue}, ErrPrecertPoisonInvalid},
+		{"two poisons", []pkix.Extension{poison, other, poison}, ErrPrecertPoisonInvalid},
+		{"second poison not critical", []pkix.Extension{poison, notCritical}, ErrPrecertPoisonInvalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidatePrecertPoison(tt.extensions)
+			if tt.want == nil {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, tt.want)
+		})
+	}
 }
 
 func TestHasSCTList(t *testing.T) {
