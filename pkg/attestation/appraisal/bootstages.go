@@ -720,13 +720,10 @@ func eventPlace(register, position uint64) (int, int, bool) {
 
 // bankName names a PCR bank's hash as a stage claim's algorithm.
 func bankName(bank crypto.Hash) string {
-	switch bank {
-	case crypto.SHA256:
-		return "sha256"
-	case crypto.SHA384:
-		return "sha384"
-	case crypto.SHA512:
-		return "sha512"
+	for _, b := range pcrBanks {
+		if b.hash == bank {
+			return b.name
+		}
 	}
 	return bank.String()
 }

@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.js';
+import { type HttpCore } from '../http.js';
 import { KeyVersionsClient } from './keyVersions.js';
 import type { PageQuery } from '../types/common.js';
 import type { AttestKeyRequest, AttestKeyResponse, CopyKeyRequest, CopyKeyResponse, DecryptRequest, DecryptResponse, DeleteKeyResponse, DeriveKeyECDHRequest, DeriveKeyECDHResponse, EncryptAsymRequest, EncryptAsymResponse, EncryptRequest, EncryptResponse, ExportKeyMaterialResponse, ExportKeyRequest, ExportKeyResponse, GenerateKeyRequest, GenerateKeyResponse, GetImportParametersRequest, GetImportParametersResponse, GetKeyResponse, ImportKeyRequest, ImportKeyResponse, ListKeysResponse, RotateKeyResponse, SignRequest, SignResponse, UnwrapKeyByIDRequest, UnwrapKeyByIDResponse, UnwrapKeyRequest, UnwrapKeyResponse, VerifyRequest, VerifyResponse, WrapKeyByIDRequest, WrapKeyByIDResponse, WrapKeyRequest, WrapKeyResponse } from '../types/keys.js';
