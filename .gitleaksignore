@@ -1,2 +1,7 @@
 # Gitleaks findings that are public test vectors, not secrets.
 # Format: <file>:<rule>:<line> (commit-free, so bot copies of a commit match too).
+docs/references/pkcs11-3.2.html:generic-api-key:86945
+docs/references/pkcs11-3.2.html:generic-api-key:87080
+docs/references/pkcs11-3.2.html:generic-api-key:88891
+docs/references/pkcs11-3.2.html:generic-api-key:89083
+docs/references/pkcs11-3.2.html:generic-api-key:89245

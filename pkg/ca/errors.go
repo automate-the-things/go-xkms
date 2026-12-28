@@ -487,7 +487,7 @@ var (
 
 	// ErrTCGEKTPMIdentityRequired indicates an EK certificate request that
 	// does not name the TPM's manufacturer, model and firmware version, which
-	// TCG EK Credential Profile v2.6 §3.2.9 makes mandatory in the EK
+	// TCG EK Credential Profile v2.7 §3.2.9 makes mandatory in the EK
 	// certificate's subjectAltName.
 	ErrTCGEKTPMIdentityRequired = errors.New("ca: tcg ek certificate requires the tpm manufacturer, model and firmware version")
 

@@ -15,10 +15,10 @@ package client
 
 import "crypto/x509"
 
-// COSEAlgorithm represents a COSE algorithm identifier as defined in RFC 8152
+// COSEAlgorithm represents a COSE algorithm identifier as defined in RFC 9053
 type COSEAlgorithm int
 
-// COSE Algorithm constants as defined in RFC 8152
+// COSE Algorithm constants as defined in RFC 9053
 // https://www.iana.org/assignments/cose/cose.xhtml#algorithms
 const (
 	COSEAlgorithmUnknown COSEAlgorithm = 0

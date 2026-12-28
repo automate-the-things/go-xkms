@@ -208,7 +208,7 @@ func TestTLSConfigWithOptions_ServerMode_NoClientCert(t *testing.T) {
 
 // TestIssueEKCertificateRaw_RefusedWithoutTPMIdentity_B2: the raw API carries
 // no TPM manufacturer, model or firmware version, which TCG EK Credential
-// Profile v2.6 §3.2.9 requires in every EK certificate, so it is refused.
+// Profile v2.7 §3.2.9 requires in every EK certificate, so it is refused.
 func TestIssueEKCertificateRaw_RefusedWithoutTPMIdentity_B2(t *testing.T) {
 	// setupTestCAWithEndorsement provides a fully initialized CA with real
 	// config+keystore and the TPM endorsement intermediate EKs require.

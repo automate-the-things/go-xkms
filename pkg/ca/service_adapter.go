@@ -181,7 +181,7 @@ func (ca *CA) GetCACertificatePEM() ([]byte, error) {
 //
 // It carries no TPM manufacturer, model, firmware version or TPM
 // specification, all of which IssueEKCertificate requires (TCG EK
-// Credential Profile v2.6 §3.2.9), so every call fails with
+// Credential Profile v2.7 §3.2.9), so every call fails with
 // ErrTCGEKTPMIdentityRequired: an EK certificate is issued through
 // endorse-01, which reads them from the device's request. It carries no
 // credential activation either, so it is refused with
