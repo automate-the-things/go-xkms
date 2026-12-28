@@ -124,6 +124,9 @@ func TestSessions_TokenLimit(t *testing.T) {
 			token := openFake(t, m, config)
 			require.Equal(t, tc.want, cap(token.sessions.free))
 			require.Len(t, m.sessions, tc.want+tc.others)
+			if tc.others == 0 {
+				require.Equal(t, tc.want, m.calls[fnOpenSession], "the limit the token states was run into")
+			}
 		})
 	}
 

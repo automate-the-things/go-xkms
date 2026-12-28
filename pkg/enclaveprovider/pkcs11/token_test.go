@@ -4,7 +4,9 @@ import (
 	"context"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -165,6 +167,16 @@ func TestOpen_PINIsWiped(t *testing.T) {
 		})
 	}
 
+	t.Run("before the key is looked for", func(t *testing.T) {
+		m, config := newFake(), fakeConfig(t)
+		m.before = func(f function) {
+			if f == fnFindObjectsInit {
+				requireWiped(t, config.PIN)
+			}
+		}
+		openFake(t, m, config)
+	})
+
 	t.Run("module", func(t *testing.T) {
 		config := fakeConfig(t)
 		config.Module = "relative.so"
@@ -310,6 +322,41 @@ func TestOpen_ContextEndsDuringTheCall(t *testing.T) {
 			require.Zero(t, m.users)
 		})
 	}
+}
+
+// TestOpen_WaitsForTheOneThatRuns: an Open that starts while another is about
+// to be refused does not accept the login that one then ends.
+func TestOpen_WaitsForTheOneThatRuns(t *testing.T) {
+	m, refused, accepted := newFake(), fakeConfig(t), fakeConfig(t)
+	refused.KeyID = []byte("missing")
+	type result struct {
+		token *Token
+		err   error
+	}
+	second := make(chan result, 1)
+	var started atomic.Bool
+	m.before = func(f function) {
+		if f != fnFindObjectsInit || !started.CompareAndSwap(false, true) {
+			return
+		}
+		go func() {
+			token, err := openToken(context.Background(), accepted, m.load)
+			second <- result{token, err}
+		}()
+		select {
+		case r := <-second:
+			t.Error("the second Open did not wait")
+			second <- r
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	token, err := openToken(context.Background(), refused, m.load)
+	require.ErrorIs(t, err, ErrKeyNotFound)
+	require.Nil(t, token)
+	r := <-second
+	require.NoError(t, r.err)
+	require.True(t, m.tokens[0].loggedIn, "the refused Open ended the login of the other")
+	require.NoError(t, r.token.Close())
 }
 
 // TestOpen_RefusedBesideAccepted: Opens of one token side by side do not take
