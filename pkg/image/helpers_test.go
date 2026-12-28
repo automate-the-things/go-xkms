@@ -41,6 +41,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/cms"
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -774,6 +775,28 @@ func newTSTInfo(data []byte, genTime time.Time) *tstInfo {
 	}
 }
 
+// The names of package cms the timestamp tests build tokens with.
+type (
+	contentInfo             = cms.ContentInfo
+	signedData              = cms.SignedData
+	encapsulatedContentInfo = cms.EncapsulatedContentInfo
+	signerInfo              = cms.SignerInfo
+	issuerAndSerialNumber   = cms.IssuerAndSerialNumber
+	attribute               = cms.Attribute
+)
+
+var (
+	oidSHA256           = cms.OIDSHA256
+	oidSHA512           = cms.OIDSHA512
+	oidSignedData       = cms.OIDSignedData
+	oidAttContentType   = cms.OIDAttContentType
+	oidAttMessageDigest = cms.OIDAttMessageDigest
+	oidRSAEncryption    = cms.OIDRSAEncryption
+	oidSHA256WithRSA    = cms.OIDSHA256WithRSA
+	oidECDSAWithSHA256  = cms.OIDECDSAWithSHA256
+	oidECDSAWithSHA512  = cms.OIDECDSAWithSHA512
+)
+
 // tokenOptions bend a timestamp token out of shape; the zero value builds
 // a valid token.
 type tokenOptions struct {
@@ -818,12 +841,12 @@ func timestampResponse(signer crypto.Signer, certificate *x509.Certificate, info
 	if digestAlgorithm == nil {
 		digestAlgorithm = oidSHA256
 	}
-	digest, ok := hashAlgorithms[digestAlgorithm.String()]
+	digest, ok := cms.DigestByOID(digestAlgorithm)
 	if !ok {
-		digest = hashAlgorithms[oidSHA256.String()]
+		digest, _ = cms.DigestByOID(oidSHA256)
 	}
 
-	attributes, err := signedAttributes(opts, digest.sum(content))
+	attributes, err := signedAttributes(opts, digest.Sum(content))
 	if err != nil {
 		return nil, err
 	}
@@ -831,7 +854,7 @@ func timestampResponse(signer crypto.Signer, certificate *x509.Certificate, info
 	if err != nil {
 		return nil, err
 	}
-	signature, err := signer.Sign(rand.Reader, digest.sum(signed), digest.hash)
+	signature, err := signer.Sign(rand.Reader, digest.Sum(signed), digest.Hash)
 	if err != nil {
 		return nil, err
 	}

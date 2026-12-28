@@ -29,7 +29,7 @@ the certificate's first OU (`RequestCodeSigningCertificate`,
    signature, so envelopes signed before the per-curve digest still verify
    (`pkg/image/dsse.go:195`).
 4. Optionally gets an RFC 3161 timestamp over the envelope bytes
-   (`pkg/image/timestamp.go:248`).
+   (`pkg/image/timestamp.go:153`).
 5. Pushes the attestation twice (`pkg/image/registry.go:318`):
    - as an OCI 1.1 referrer whose subject is the image, with the DSSE media
      type as its artifact type (`pkg/image/oci.go:207`);
@@ -110,7 +110,7 @@ HTTP(S) by `pkg/image`; nothing is persisted locally.
 - **The TSA** is trusted only through `TimestampRoots`. The token must cover
   the envelope bytes and chain to a root, and the TSA certificate must carry
   id-kp-timeStamping as its only extended key usage, marked critical
-  (RFC 3161 section 2.3; `pkg/image/timestamp.go:313`). Without `TimestampRoots`, a timestamp is
+  (RFC 3161 section 2.3; `pkg/image/timestamp.go:218`). Without `TimestampRoots`, a timestamp is
   ignored rather than trusted (`pkg/image/verifier.go:274`).
 
 ## What this feature does not do
