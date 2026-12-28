@@ -18,6 +18,8 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -63,6 +65,29 @@ func dial(path string) error {
 	return c.Close()
 }
 
+// wantEntries checks that the directory of path holds the given names and,
+// on Windows, the lock file, which stays there on purpose. Unix locks the
+// directory itself and leaves no file.
+func wantEntries(t *testing.T, path string, want ...string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		want = append(want, ".socket.lock")
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, e := range entries {
+		got = append(got, e.Name())
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("the directory holds %q, want %q", got, want)
+	}
+}
+
 func TestListen_Permissions(t *testing.T) {
 	path := socketPath(t)
 	l := listen(t, path)
@@ -82,14 +107,8 @@ func TestListen_Permissions(t *testing.T) {
 		t.Fatalf("dial the socket: %v", err)
 	}
 
-	// Nothing besides the socket is left beside it.
-	entries, err := os.ReadDir(filepath.Dir(path))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 {
-		t.Fatalf("the directory holds %d entries, want only the socket", len(entries))
-	}
+	// The private directory the socket was bound in is gone.
+	wantEntries(t, path, filepath.Base(path))
 
 	if err := l.Close(); err != nil {
 		t.Fatalf("close: %v", err)
@@ -97,6 +116,7 @@ func TestListen_Permissions(t *testing.T) {
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("after Close the socket is still there: %v", err)
 	}
+	wantEntries(t, path)
 }
 
 func TestListen_StaleSocketRemoved(t *testing.T) {

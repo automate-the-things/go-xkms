@@ -539,7 +539,7 @@ socket: "/run/xkms/kms.sock"
 		"unknown field":          {valid + "encrypt_keys: x\n", "encrypt_keys"},
 		"unknown nested field":   {strings.Replace(valid, "  ca:", "  insecure: true\n  ca:", 1), "insecure"},
 		"second document":        {valid + "---\ndecrypt_keys: [old-kek]\n", "more than one YAML document"},
-		"broken second document": {valid + "---\\n\\t{", "yaml:"},
+		"broken second document": {valid + "---\n{\n", "after the first YAML document: yaml:"},
 		"zero timeout":           {valid + "timeout: 0s\n", "timeout"},
 		"negative timeout":       {valid + "timeout: -1s\n", "timeout"},
 		"timeout without unit":   {valid + "timeout: 10\n", "timeout"},
