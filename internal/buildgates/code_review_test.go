@@ -41,7 +41,7 @@ func TestCITemplateV161MainPushGroup(t *testing.T) {
 		t.Fatalf("read %s: %v", ciWorkflow, err)
 	}
 	for _, want := range []*regexp.Regexp{
-		regexp.MustCompile(`\A# ci-template: v1\.87\.0 — canonical CI for all first-party Go repos\.\n# CI_PR_RUNNER_LABEL \(ci-template v1\.88\.0, [^\n]*\n(?:# [^\n]*\n){4}# CI_QUEUE_RUNNER_LABEL \(ci-template v1\.89\.0, [^\n]*\n(?:# [^\n]*\n){6}# The two suites that import PyYAML, which the queue runners do not have, run\n# in the always-hosted job template-harness\.\n# v1\.87\.0 \(`),
+		regexp.MustCompile(`\A# ci-template: v1\.87\.0 — canonical CI for all first-party Go repos\.\n# CI_PR_RUNNER_LABEL \(ci-template v1\.88\.0, [^\n]*\n(?:# [^\n]*\n){4}# CI_QUEUE_RUNNER_LABEL \(ci-template v1\.89\.0, [^\n]*\n(?:# [^\n]*\n){5}# ci-template v1\.89\.1, taken ahead of the full catch-up: preflight, gitleaks and\n# queue-sweep are hosted in every event, whatever the label holds: they have no\n# overflow, and every job waits for preflight\.\n# The two suites that import PyYAML, which the queue runners do not have, run\n# in the always-hosted job template-harness\.\n# v1\.87\.0 \(`),
 		regexp.MustCompile(`(?m)^# v1\.86\.3 \(`),
 		regexp.MustCompile(`(?m)^# v1\.86\.2: `),
 		regexp.MustCompile(`(?m)^# v1\.86\.1 \(`),

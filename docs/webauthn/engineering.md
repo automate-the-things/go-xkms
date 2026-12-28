@@ -1,14 +1,17 @@
 # WebAuthn Relying Party — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-10-08
+> **Status: NORMATIVE** · Feature: `webauthn` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/webauthn`
 
-### `Service` (`service.go:43`), constructed by `NewService(params ServiceParams) (*Service, error)`
+### `Service` (`service.go:57`), constructed by `NewService(params ServiceParams) (*Service, error)`
 
 ```go
 func (s *Service) BeginRegistration(ctx, email, displayName string) (*protocol.CredentialCreation, string, error)
 func (s *Service) BeginAddCredential(ctx, acct SessionAccount) (*protocol.CredentialCreation, string, error)
+func (s *Service) BeginInviteRegistration(ctx, email string) (*protocol.CredentialCreation, string, error)
+func (s *Service) FinishInviteRegistration(ctx, sessionID string, response *protocol.ParsedCredentialCreationData) (User, error)
+func (s *Service) FinishInviteRegistrationBound(ctx, sessionID string, response *protocol.ParsedCredentialCreationData, bind func(User) error) (User, error)
 func (s *Service) FinishRegistration(ctx, sessionID string, response *protocol.ParsedCredentialCreationData) (string, User, error)
 func (s *Service) FinishRegistrationPair(ctx, sessionID string, response *protocol.ParsedCredentialCreationData) (*TokenPair, User, error)
 func (s *Service) BeginLogin(ctx, userID []byte) (*protocol.CredentialAssertion, string, error)
@@ -16,18 +19,21 @@ func (s *Service) BeginLoginForEmail(ctx, email string) (*protocol.CredentialAss
 func (s *Service) BeginLoginForHandle(ctx, userID []byte) (*protocol.CredentialAssertion, string, error)
 func (s *Service) FinishLogin(ctx, sessionID string, userID []byte, response *protocol.ParsedCredentialAssertionData) (string, User, error)
 func (s *Service) FinishLoginPair(ctx, sessionID string, userID []byte, response *protocol.ParsedCredentialAssertionData) (*TokenPair, User, error)
+func (s *Service) FinishAssertion(ctx, sessionID string, response *protocol.ParsedCredentialAssertionData, bind AssertionBindingCheck) (User, []byte, error)
 func (s *Service) IsRegistered(ctx, userID []byte) (bool, error)
 func (s *Service) GetUser(ctx, userID []byte) (User, error)
 func (s *Service) GetUserByEmail(ctx, email string) (User, error)
+func (s *Service) GetUserByUsername(ctx, username string) (User, error)
 func (s *Service) GetCredentials(ctx, userID []byte) ([]*Credential, error)
 func (s *Service) DeleteCredential(ctx, credID []byte) error
 func (s *Service) DeleteUser(ctx, userID []byte) error
+func (s *Service) SweepSessions(ctx, interval time.Duration)
+func (s *Service) TenantID() string
 func (s *Service) Config() *Config
 ```
 
 `BeginRegistration` is the public first-passkey ceremony: it refuses an
-account that already holds a credential, and (public registration off) an
-unknown email, both with `ErrRegistrationRefused`. `BeginAddCredential` adds a
+account that already exists, and (public registration off) an unknown email, both with `ErrRegistrationRefused`. `BeginAddCredential` adds a
 passkey to the account a `SessionAccount` names; `SessionAccountFromIdentity`
 (`session_account.go`) builds one from an authenticated `auth.Identity` (base64url
 handle in `Subject`, `email` metadata, the inverse of `WebAuthnTokenAdapter`),
@@ -68,8 +74,11 @@ are go-qrdb DAO entities) and `session_store.go` (sessions, in memory).
 
 **One credential store, on the injected DAO factory.**
 `NewQRDBUserStoreAdapter(QRDBUserStoreOptions{Users, DAOFactory, TenantID})`
-(`qrdb_userstore.go:58`) returns the user store and the credential store
-together; a nil `DAOFactory` is refused with `*QRDBAdapterConfigError`. The
+(`qrdb_userstore.go:89`) returns the user store and the credential store
+together; a missing `Users`, `DAOFactory` or `TenantID` is refused with
+`*QRDBAdapterConfigError`. Two options are optional: `LegacyDAOFactory` keeps
+the credentials an earlier release stored in the deployment-wide table usable,
+and `CallContext` binds the context of every user-client call. The
 credential store (`credential_store.go:59`) is built with `dao.New` on the
 factory's default database, entity type `webauthn_credentials`. Each credential
 is a `credentialEntity` whose ID is a SHA-256 of the base64url credential ID
@@ -150,7 +159,7 @@ type SessionStore interface {
 This is a **load-bearing safety invariant** — session replay and concurrent
 ceremony exploitation depends on atomicity. Implementors must use a backend
 capable of compare-and-swap, or fail construction rather than serve a weaker
-guarantee. The certification ceremony finish path calls `Take` BEFORE validating
+guarantee. The ceremony finish path calls `Take` BEFORE validating
 the authenticator's response, ensuring exactly one caller observes a given
 session.
 
@@ -158,14 +167,14 @@ session.
 
 ```go
 type JWTGenerator interface       { GenerateToken(ctx, user User) (string, error) }
-type TokenPairGenerator interface { GenerateTokenPair(ctx, user User) (access, refresh string, err error) }
+type TokenPairGenerator interface { JWTGenerator; GenerateTokenPair(ctx, user User) (access, refresh string, err error) }
 ```
 
 ### Headless client
 
 `pkg/webauthn/client` — the single programmatic "browser" ceremony driver,
-re-exported at `sdk/go/webauthnclient` and used by `xkey`, `xkmsctl` and
-tests; see [§"The headless client"](#the-headless-client--pkgwebauthnclient)
+re-exported at `sdk/go/webauthnclient` and used by `xkey` and tests; `xkmsctl`
+uses its `HardwareAdapter`; see [§"The headless client"](#the-headless-client--pkgwebauthnclient)
 below. `pkg/webauthn/mock_authenticator.go` is a separate, RP-side test
 double for `pkg/webauthn` itself (not the client).
 
@@ -184,6 +193,15 @@ double for `pkg/webauthn` itself (not the client).
 | `AuthenticatorAttachment` | `authenticator_attachment` | `platform`, `cross-platform`. |
 | `AllowPublicRegistration` | `allow_public_registration` | `*bool` — nil means disabled; nil is still distinguishable from an explicit false. |
 | `Debug` | `debug` | Verbose ceremony logging. Never in production. |
+| `TenantHosts` | `tenant_hosts` | Maps an RP hostname to the tenant whose logins it serves. |
+
+The keys above are those of `pkg/webauthn.Config` itself. xkmsd's `webauthn:`
+section spells some of them differently and has no key for the icon, the
+timeout or `Debug`: `enabled`, `rp_id`, `rp_display_name`, `rp_origins`,
+`user_verification`, `attestation_preference`, `resident_key`,
+`authenticator_attachment`, `allow_public_registration`, `tenant_hosts`.
+Defaults: timeout 60 seconds, user verification `preferred`, attestation
+`none`, resident key `preferred`.
 
 `RPID` and `RPOrigins` are the two that are load-bearing for security. A
 credential enrolled under one `RPID` cannot be used under another — changing it
@@ -197,10 +215,10 @@ invalidates every existing credential.
   The session created by `BeginLogin` already records whether the ceremony is
   discoverable (empty `SessionData.UserID`) or user-identified (the resolved
   handle); that record always decides which validation path runs, so `userID`
-  may be nil for either flow and a caller that supplies one — as
-  `pkg/auth_factors`'s `WebAuthnFactorVerifier.Verify` does once it has
-  resolved a qrdb factor to a user — cannot flip a discoverable session into
-  the identified path or vice versa (go-xkms#558).
+  may be nil for either flow and a caller that supplies one cannot flip a discoverable session into
+  the identified path or vice versa (go-xkms#558). `pkg/auth_factors`'s
+  `WebAuthnFactorVerifier.Verify` calls `FinishAssertion`, which takes no user
+  ID and runs its binding check before the sign counter is stored.
 - **Challenges are server-generated and stored in the session**, never taken
   from the request.
 - **Origin and RP id are verified on every finish.** A response from an
@@ -208,7 +226,7 @@ invalidates every existing credential.
 - **A counter that does not advance is reported, not refused.** go-webauthn
   flags it as `CloneWarning`; `finishLoginUser` logs it at Warn and records
   a `CloneWarningAuditAction` (`auth.webauthn.clone_warning`) audit event
-  through `ServiceParams.AuditLogger` (`service.go:91,440`,
+  through `ServiceParams.AuditLogger` (`service.go:149,857`,
   `clone_warning.go:29,48`), and the login proceeds. The flag is sticky on the
   stored credential, so every later login with it is reported
   (`first_detection` marks the one that raised it). The action classifies
@@ -242,7 +260,7 @@ ceremony bodies".
 
 **Fail closed:** unknown session, expired session, origin mismatch, RP id
 mismatch, attestation that does not satisfy policy, invalid signature,
-non-increasing counter, missing credential. All produce an authentication
+missing credential. All produce an authentication
 failure.
 
 **Deliberate ambiguity toward the client:** the transport maps these to a
@@ -285,10 +303,10 @@ qrdb's identity.
 
 ### Credential-store decoration — the composed-host seam
 
-`rest.BuildWebAuthnService` (`pkg/api/rest/host.go:398`) derives the
+`rest.BuildWebAuthnService` (`pkg/api/rest/host.go:485`) derives the
 DAO-backed credential store itself from `WebAuthnServiceParams.DAOFactory`
-(`:352`; the self-built host surface takes it as `HostConfig.DAOFactory`,
-`:635`). `rest.NewServer` builds no stores of its own: a WebAuthn config
+(`:427`; the self-built host surface takes it as `HostConfig.DAOFactory`,
+`:853`). `rest.NewServer` builds no stores of its own: a WebAuthn config
 without a pre-built service is refused with `rest.ErrWebAuthnServiceRequired`.
 A composing host that needs its own side effect on every registration served
 by xkms's relying party supplies a decorator rather than a second relying
@@ -337,21 +355,21 @@ session store is bounded two ways:
 
 - **Swept.** `SweepSessions(ctx, store, interval)`
   (`pkg/webauthn/session_sweeper.go:34`) calls `Cleanup` on any store that
-  implements `SessionCleaner` (`interfaces.go:47`) every interval until `ctx`
+  implements `SessionCleaner` (`interfaces.go:51`) every interval until `ctx`
   ends, then returns; `Service.SweepSessions` (`session_sweeper.go:57`) runs it
   on the service's own store. The default interval,
   `DefaultSessionSweepInterval` (`session_sweeper.go:24`), is one minute.
 - **Capped.** `MemorySessionStore` holds at most `DefaultMaxSessions` (10,000,
-  `session_store.go:64`; `WithMaxSessions`, `:52`, overrides it). At the cap
-  `Save` (`:122`) first removes expired sessions itself, and refuses with
-  `*SessionLimitError` (`errors.go:79`; `IsSessionLimit`, `:90`) only when
+  `session_store.go:65`; `WithMaxSessions`, `:53`, overrides it). At the cap
+  `Save` (`:123`) first removes expired sessions itself, and refuses with
+  `*SessionLimitError` (`errors.go:121`; `IsSessionLimit`, `:132`) only when
   every held session is still live. Transports map it to 503 /
   `ResourceExhausted` ([api.md](api.md) §"Status and error mapping").
 
 **One owner for the sweeper.** xkmsd owns the one `Service` shared by the
 browser and SDK ceremonies, so `pkg/server` runs its sweeper:
-`startWebAuthnSessionSweeper` (`pkg/server/server.go:2634`), called from
-`Start` (`:2524`), runs it on a goroutine tracked by the server's wait group
+`startWebAuthnSessionSweeper` (`pkg/server/server.go:3460`), called from
+`Start` (`:3409`), runs it on a goroutine tracked by the server's wait group
 under the server context. `Shutdown` cancels that context and waits on the
 group, so the sweeper stops with the server and does not leak.
 
@@ -405,11 +423,10 @@ value — rather than on a duration.
 
 Ceremony outcomes are logged with the correlation ID. `Config.Debug` adds
 verbose ceremony detail and must stay off in production — it logs material
-useful to an attacker. Failures are audited through `pkg/audit`, and so is a
-login with a possibly cloned credential (see Invariants); xkmsd wires its audit
-logger in before the service is built. The login
-route groups sit behind the rate limiter (`pkg/ratelimit`), whose rejections are
-metered in `pkg/metrics`.
+useful to an attacker. A login with a possibly
+cloned credential is also audited (see Invariants); xkmsd wires its audit
+logger in before the service is built. The login route groups sit behind the
+rate limiter (`pkg/ratelimit`).
 
 ## The headless client — `pkg/webauthn/client`
 
@@ -417,10 +434,11 @@ The **single** headless WebAuthn ceremony driver in go-xkms: the "browser" in
 the protocol, for callers that are not one. It bridges a `RelyingParty` (the
 server side) and an `AuthenticatorAdapter` (the authenticator side) and runs
 both ceremonies programmatically. Re-exported at `sdk/go/webauthnclient`;
-`xkey`, `xkmsctl` and the test suites all drive ceremonies through this one
-`Client`, with one `RelyingParty`/`AuthenticatorAdapter` pair each — none
-reimplements the ceremony (go-xkms#721 consolidated three prior
-implementations onto it).
+`xkey` and the test suites drive ceremonies through this one `Client`, with one
+`RelyingParty`/`AuthenticatorAdapter` pair each (go-xkms#721 consolidated three
+prior implementations onto it). `xkmsctl user login` and
+`xkmsctl user invite redeem` use the `HardwareAdapter` with the SDK client's own
+begin and finish calls instead of `Client`.
 
 ```
   RelyingParty                 Client                   AuthenticatorAdapter
@@ -447,7 +465,7 @@ leaves both sides pluggable. Two `RelyingParty` implementations ship:
 | Implementation | Speaks | Used by |
 |---|---|---|
 | `HTTPRelyingParty` (`NewHTTPRelyingParty`, or the `Client` default built from `Config.ServerURL`) | The browser-shaped `pkg/webauthn/http` routes (`registration/begin`, `.../finish`, `login/begin`, `.../finish`) | Direct HTTP callers, tests |
-| `TransportRelyingParty` (`NewTransportRelyingParty(TransportClient)`) | The SDK transport routes (`/api/v1/webauthn/sdk/...`) through a `pkg/api/transport.Client`, any protocol (REST, gRPC, QUIC, Unix, MCP) | `xkey`, `xkmsctl` |
+| `TransportRelyingParty` (`NewTransportRelyingParty(TransportClient)`) | The SDK transport routes (`/api/v1/webauthn/sdk/...`) through a `pkg/api/transport.Client`, any protocol that carries the ceremony (REST, gRPC, QUIC, Unix; MCP refuses it) | `xkey` |
 
 ```go
 type RelyingParty interface {
@@ -546,7 +564,7 @@ login, err := c.Login(ctx, &webauthnclient.AuthenticationRequest{
 // login.UserID, login.JWT
 ```
 
-SDK-transport RP (the `xkey`/`xkmsctl` shape), over an already-connected
+SDK-transport RP (the `xkey` shape), over an already-connected
 `sdk/go` client:
 
 ```go
@@ -574,7 +592,64 @@ on the transport connection for authentication.
 `ErrServerURLRequired`, `ErrUsernameRequired`, `ErrRegistrationFailed`,
 `ErrAuthenticationFailed`, `ErrServerUnavailable`, `ErrAuthenticatorNotFound`,
 `ErrCTAPOperationFailed`, `ErrInvalidServerResponse`, `ErrInvalidChallenge`,
-`ErrPINRequired`, `ErrNilTransportClient`. `ServerError` reports an
+`ErrPINRequired`, `ErrSessionExpired`, `ErrNilConfig`, `ErrNilHTTPClient`,
+`ErrNilRequest`, `ErrNilAuthenticatorAdapter`, `ErrNilTransportClient`. `ServerError` reports an
 `HTTPRelyingParty` non-2xx response; `RelyingPartyRejection` reports a
 `TransportRelyingParty` ceremony the server completed but declined
 (`Success: false`).
+
+## Tenant-aware login
+
+SPEC row `tenant-aware-login`. How a request names its tenant, on each wire, is
+in [api.md](api.md#tenant-aware-login-go-xkms2319); the design is in
+[plans/2319.md](../plans/2319.md). This section says where each rule lives.
+
+| Rule | Code |
+|---|---|
+| One relying party per tenant, chosen from the request | `TenantRouter.ForRequest` and `For` (`pkg/webauthn/tenant_router.go`), built by `BuildWebAuthnTenantRouter` (`pkg/api/rest/host.go`) |
+| Only an active tenant is admitted; a suspended or deleted tenant is answered as an unknown one, and a failed lookup fails closed | `WebAuthnTenantExists` (`pkg/xkms/service.go`), asked on every request, cached relying party or not |
+| The decoy differs per tenant and is stable within it; its sessions are never found under another tenant | `scopedDecoySubject` (`pkg/webauthn/decoy.go`), `decoyFor` (`pkg/webauthn/tenant_router.go`) |
+| With no router, a request that names a tenant the relying party does not serve is refused with `ErrTenantNotRouted` | `loginService` (`pkg/webauthn/http/handler.go`) |
+| Public registration on a tenant's host, or naming another tenant, is refused with `ErrTenantNotRouted` | `registrationService` (`pkg/webauthn/http/handler.go`) |
+| A login or registration finish refuses a signed origin that `tenant_hosts` maps to another tenant | `checkTenantOrigin`, `checkRegistrationOrigin` (`pkg/webauthn/service.go`) |
+| A refresh asks again whether the tenant is admitted, and refuses an account of another tenant | `TenantUserResolver.ResolveUser` (`pkg/auth/refresh_resolver.go`) |
+| An invitation enrols on its tenant's relying party and activates a pending account by compare-and-swap, so it activates once | `FinishInviteRegistration`, `ActivateInvitePIV` (`pkg/xkms/servicer_invite.go`), over `ActivatePending` and `ActivateWithCertBinding` (`pkg/auth/node_users.go`) |
+
+A host whose default login tenant is not the deployment's system tenant sets
+`TenantRouterParams.AdmitSystem`, so suspending that tenant refuses its logins
+too.
+
+Tests:
+
+- Router and decoy: `pkg/webauthn/tenant_router_test.go`.
+- REST: `pkg/api/rest/webauthn_tenant_login_test.go` (`TestTenantLogin_CrossTenantIsDecoy`).
+- gRPC: `pkg/api/grpc/service_fido2_tenant_test.go` (`TestGRPCLogin_OtherTenantFailsLikeAWrongAssertion`).
+- Client transports: `pkg/api/transport/grpc/transport_login_tenant_test.go`, `pkg/api/transport/unix/transport_login_tenant_test.go`.
+- `xkmsctl`: `cmd/xkmsctl/user_login_tenant_test.go`.
+- Embedded node, end to end: `pkg/server/tenant_login_node_test.go` (`TestTenantLogin_EmbeddedNodeCeremonyLookups`, `TestTenantLogin_EmbeddedNodeInvitation`, `TestTenantLogin_EmbeddedNodeBrowserHandleAndDiscoverable`).
+
+## Unified login (planned)
+
+SPEC row `unified-login`, not built yet: the sections above describe what runs
+today. The slices, the design and the full test list are in
+[plans/3463.md](../plans/3463.md). When the row ships:
+
+- **Passkey record.** The passkey's key, flags and sign counter move into the
+  go-qrdb `fido2` factor. Existing passkeys are not carried over: each user
+  enrols again.
+- **Session.** A sign-in returns `access_token`, `refresh_token`, `expires_in`
+  and `token_type`. A refresh goes to the issuer that made the session.
+- **Invitation.** It redeems through go-qrdb invitations and enrols the user's
+  first passkey in the same commit.
+- **Sign-up.** `POST /api/v1/auth/register/begin` and
+  `POST /api/v1/auth/register/finish` run the go-qrdb registration ceremony,
+  which enrols the factor in the same commit.
+- **Assurance.** The policy covers `fido2`, `piv`, `pkcs11` and `mtls`. A tenant
+  that runs a public service may, for example, accept passkeys with no
+  attestation from users who are not administrators. The level is recorded as
+  `attest_level` on the factor, and as `attest_level`, `amr` and `acr` in the
+  session.
+- **Removed.** The SDK authentication routes
+  `/api/v1/webauthn/sdk/authentication/*`, open registration, `CallContext` and
+  `CeremonyUsers` in login, `InviteStore`, and
+  `PIVLoginOptions.AllowUnattested`.
