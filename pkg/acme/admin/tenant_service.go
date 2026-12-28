@@ -1398,6 +1398,9 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	if req.Purpose != "" && !isValidCAPurpose(req.Purpose) {
 		return nil, wrapInputError("purpose", "purpose must be 1 to 64 letters, digits, '-' or '_'")
 	}
+	if entities.IsKubernetesCAPurpose(req.Purpose) {
+		return nil, wrapInputError("purpose", "a Kubernetes cluster's CAs are made by the cluster CA operations only")
+	}
 
 	// Generate a unique ID for this intermediate CA
 	caID := fmt.Sprintf("int-%d", time.Now().UnixNano())

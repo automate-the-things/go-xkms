@@ -70,6 +70,7 @@ func IsNotFoundError(err error) bool {
 		errors.Is(err, ErrTenantNotFound) ||
 		errors.Is(err, ErrTenantRootCANotFound) ||
 		errors.Is(err, ErrTenantIntCANotFound) ||
+		errors.Is(err, ErrKubernetesClusterNotFound) ||
 		errors.Is(err, ErrEABNotFound) ||
 		errors.Is(err, ErrRoleNotFound) ||
 		errors.Is(err, ErrUserNotFound)
@@ -88,7 +89,8 @@ func IsValidationError(err error) bool {
 func IsAlreadyExistsError(err error) bool {
 	return errors.Is(err, ErrTenantAlreadyExists) ||
 		errors.Is(err, ErrTenantRootCAExists) ||
-		errors.Is(err, ErrTenantIntCAExists)
+		errors.Is(err, ErrTenantIntCAExists) ||
+		errors.Is(err, ErrKubernetesClusterExists)
 }
 
 // IsUnauthorizedError returns true if the error is an authorization error.
