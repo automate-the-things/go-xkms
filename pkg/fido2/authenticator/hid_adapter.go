@@ -653,6 +653,8 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	//   - KeepaliveStatusProcessing (0x01): the authenticator will return
 	//     ErrPINRequired because PIN is set but pinUvAuthParam is absent.
 	//     Chrome should show the PIN dialog, NOT "touch your security key".
+	//     The same status goes out for a registration that is refused because
+	//     Config.RequireResidentKey is set: nobody is asked for a touch.
 	//   - KeepaliveStatusUpNeeded (0x02): PIN was already verified (or not
 	//     required) and the authenticator is waiting for a physical touch.
 	//   - authenticatorSelection always waits for a touch (CTAP 2.1 §6.9).
@@ -661,6 +663,9 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	if cmd == CmdMakeCredential || cmd == CmdGetAssertion || cmd == CmdSelection || isUVTokenRequest(cmd, data) {
 		keepaliveStatus := byte(KeepaliveStatusUpNeeded)
 		if cmd != CmdClientPIN && h.authenticator.NeedsPINBeforeTouch(cmd, data) {
+			keepaliveStatus = KeepaliveStatusProcessing
+		}
+		if cmd == CmdMakeCredential && h.authenticator.refusesNonResidentCredential(data) {
 			keepaliveStatus = KeepaliveStatusProcessing
 		}
 		if h.logger != nil {
