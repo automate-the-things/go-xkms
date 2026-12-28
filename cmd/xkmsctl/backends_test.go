@@ -232,6 +232,7 @@ func TestConvertBackendInfoToCapabilities_ZeroValue(t *testing.T) {
 
 // mockBackendsClient is a mock client for testing backend operations
 type mockBackendsClient struct {
+	transport.TransparencyLogService
 	listBackendsResp *client.ListBackendsResponse
 	listBackendsErr  error
 	getBackendResp   *client.BackendInfo

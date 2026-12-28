@@ -135,6 +135,7 @@ func TestNewPKCS11TLSConfig_AllFieldsEmpty(t *testing.T) {
 // in the auth package. All methods return minimal valid responses. With key set,
 // Sign returns a real signature made by that key, as a token holding it does.
 type authMockClient struct {
+	transport.TransparencyLogService
 	key crypto.Signer
 }
 
