@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -362,8 +363,9 @@ func validRelease(prev, next *Record) error {
 // condition of prev, differs from it only in what may still be written under
 // a condition that does not validate:
 //
-//   - usage accounting: the counters, the rotation schedule that uses and
-//     rotations move, and the usage base a given-back release lowers;
+//   - usage accounting: the counters as a use, a given-back release or a new
+//     key version moves them (accountsUse), the rotation schedule that uses
+//     and rotations move, and the usage base a given-back release lowers;
 //   - the claim of a deletion, which only takes the key out of use;
 //   - the state of a key next retires (disabled, revoked, pending deletion);
 //   - the creation time and owner of a record that had none.
@@ -372,7 +374,9 @@ func validRelease(prev, next *Record) error {
 func keepsUnderCondition(prev, next *Record) bool {
 	want := prev.Clone()
 	want.UpdatedAt, want.LastUsedAt = next.UpdatedAt, next.LastUsedAt
-	want.Usage, want.OperationCounts = next.Usage, next.OperationCounts
+	if accountsUse(prev, next) {
+		want.Usage, want.OperationCounts = next.Usage, next.OperationCounts
+	}
 	want.Deleting, want.DeletingOwner = next.Deleting, next.DeletingOwner
 	want.DeletingSince, want.DeletingVersion = next.DeletingSince, next.DeletingVersion
 	want.Policy.UsesBase = min(prev.Policy.UsesBase, next.Policy.UsesBase)
@@ -393,6 +397,49 @@ func keepsUnderCondition(prev, next *Record) bool {
 		want.Tags = next.Tags
 	}
 	return reflect.DeepEqual(want, next)
+}
+
+// accountsUse reports whether the counters of next are those of prev after
+// uses of the key (Record.UseMetered, ChargeSafety), after one release given
+// back, or after either under a newer version of the key material, which
+// starts the safety counters from zero (Record.Material). Any other change
+// lets a key at its limit be used again: moving the base the safety limit
+// counts from (Usage.RestartSafety), lowering a counter, or going back to an
+// older version.
+func accountsUse(prev, next *Record) bool {
+	was, is := prev.Usage, next.Usage
+	if is.Version > was.Version {
+		was = Usage{Uses: was.Uses, Version: is.Version}
+	}
+	if is.Version != was.Version || is.OperationsBase != was.OperationsBase || is.BytesBase != was.BytesBase ||
+		is.Operations < was.Operations || is.Bytes < was.Bytes {
+		return false
+	}
+	counts := maps.Clone(prev.OperationCounts)
+	if is.Uses < was.Uses {
+		if was.Uses--; is != was || counts[OpReleaseKey] == 0 {
+			return false
+		}
+		if counts[OpReleaseKey]--; counts[OpReleaseKey] == 0 {
+			delete(counts, OpReleaseKey)
+		}
+		return maps.Equal(counts, next.OperationCounts)
+	}
+	// No operation may be counted beyond the uses. A use counted for no
+	// operation only spends the limit.
+	uses := is.Uses - was.Uses
+	for op, n := range counts {
+		if next.OperationCounts[op] < n {
+			return false
+		}
+	}
+	for op, n := range next.OperationCounts {
+		if n-counts[op] > uses {
+			return false
+		}
+		uses -= n - counts[op]
+	}
+	return true
 }
 
 // postpones reports whether next moves the deadline rotation_required
