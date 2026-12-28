@@ -221,7 +221,7 @@ a program that runs the Unix socket server of `pkg/api/unix` can raise it with
 | --- | --- | --- |
 | REST, QUIC | "attestation evidence is over the request body limit of the REST and QUIC transports", with the size of the body and of the list before base64 | HTTP 413 |
 | gRPC, Unix | the server's status `ResourceExhausted` and its text, which names the limit; for a request over 4 MiB the client adds "the attestation request is N bytes (IMA list N bytes)" | `ResourceExhausted` |
-| MCP | "attestation evidence is over the MCP request limit", with the size of the request when it has the longest request ID | refused by the MCP listener before a tool runs |
+| MCP | "attestation evidence is over the MCP request limit", with the size of the request that would have been sent | refused by the MCP listener before a tool runs |
 
 A list is never cut to fit: register 10 is replayed from the first entry. Send
 a larger list over gRPC or the Unix socket, or call the service embedded.
