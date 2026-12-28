@@ -623,6 +623,10 @@ type (
 	AdminCreateTenantIntCARequest  = admin.CreateTenantIntermediateCARequest
 	AdminUpdateTenantStatusRequest = admin.UpdateTenantStatusRequest
 	AdminUpdateIntCAStatusRequest  = admin.UpdateIntermediateCAStatusRequest
+
+	AdminKubernetesClusterCAsRequest = admin.KubernetesClusterCAsRequest
+	AdminKubernetesClusterCAs        = admin.KubernetesClusterCAs
+	AdminKubernetesCAInfo            = admin.KubernetesCAInfo
 )
 
 // Workflow types

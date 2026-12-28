@@ -153,6 +153,18 @@ func (m *mockAdminService) ListIntermediateCAsHandler(w http.ResponseWriter, r *
 func (m *mockAdminService) GetIntermediateCAHandler(w http.ResponseWriter, r *http.Request) {
 	m.writeAdminResponse(w, r)
 }
+func (m *mockAdminService) CreateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	m.writeAdminResponse(w, r)
+}
+func (m *mockAdminService) GetKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	m.writeAdminResponse(w, r)
+}
+func (m *mockAdminService) RotateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	m.writeAdminResponse(w, r)
+}
+func (m *mockAdminService) DeleteKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	m.writeAdminResponse(w, r)
+}
 func (m *mockAdminService) UpdateIntermediateCAStatusHandler(w http.ResponseWriter, r *http.Request) {
 	m.writeAdminResponse(w, r)
 }
@@ -210,6 +222,10 @@ func TestAdminRoutes_AllRegistered(t *testing.T) {
 		{service: "admin.tenant.ca", method: "listIntermediateCAs"},
 		{service: "admin.tenant.ca", method: "getIntermediateCA"},
 		{service: "admin.tenant.ca", method: "updateIntermediateCAStatus"},
+		{service: "admin.tenant.ca", method: "createKubernetesClusterCAs"},
+		{service: "admin.tenant.ca", method: "getKubernetesClusterCAs"},
+		{service: "admin.tenant.ca", method: "rotateKubernetesClusterCAs"},
+		{service: "admin.tenant.ca", method: "deleteKubernetesClusterCAs"},
 	}
 
 	for _, key := range adminRoutes {

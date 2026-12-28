@@ -60,6 +60,10 @@ type AdminServicer interface {
 	ListIntermediateCAsHandler(w http.ResponseWriter, r *http.Request)
 	GetIntermediateCAHandler(w http.ResponseWriter, r *http.Request)
 	UpdateIntermediateCAStatusHandler(w http.ResponseWriter, r *http.Request)
+	CreateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request)
+	GetKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request)
+	RotateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request)
+	DeleteKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request)
 }
 
 // WithAdminService sets the Admin REST service for the embedded transport.
@@ -133,6 +137,10 @@ func (t *Transport) initAdminHandlers() {
 		{service: "admin.tenant.ca", method: "listIntermediateCAs"}:        t.adminService.ListIntermediateCAsHandler,
 		{service: "admin.tenant.ca", method: "getIntermediateCA"}:          t.adminService.GetIntermediateCAHandler,
 		{service: "admin.tenant.ca", method: "updateIntermediateCAStatus"}: t.adminService.UpdateIntermediateCAStatusHandler,
+		{service: "admin.tenant.ca", method: "createKubernetesClusterCAs"}: t.adminService.CreateKubernetesClusterCAsHandler,
+		{service: "admin.tenant.ca", method: "getKubernetesClusterCAs"}:    t.adminService.GetKubernetesClusterCAsHandler,
+		{service: "admin.tenant.ca", method: "rotateKubernetesClusterCAs"}: t.adminService.RotateKubernetesClusterCAsHandler,
+		{service: "admin.tenant.ca", method: "deleteKubernetesClusterCAs"}: t.adminService.DeleteKubernetesClusterCAsHandler,
 	}
 
 	for k, v := range adminHandlers {

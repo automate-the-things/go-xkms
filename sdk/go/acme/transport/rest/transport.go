@@ -621,6 +621,7 @@ func (t *Transport) httpStatusToErrorCode(status int) errors.ErrorCode {
 		http.StatusConflict:            errors.CodeConflict,
 		http.StatusTooManyRequests:     errors.CodeRateLimited,
 		http.StatusInternalServerError: errors.CodeInternal,
+		http.StatusNotImplemented:      errors.CodeUnimplemented,
 		http.StatusBadGateway:          errors.CodeUnavailable,
 		http.StatusServiceUnavailable:  errors.CodeUnavailable,
 		http.StatusGatewayTimeout:      errors.CodeTimeout,

@@ -314,5 +314,25 @@ func buildAdminRouteMap() map[string]RouteInfo {
 			PathBuilder: adminPathWithFields("/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", "tenantId", "caId"),
 			ExtractID:   true,
 		},
+		"admin.tenant.ca/createKubernetesClusterCAs": {
+			Method:      MethodPOST,
+			PathBuilder: adminPathWithField("/api/v1/tenants/{tenantId}/kubernetes/clusters", "tenantId"),
+			ExtractID:   true,
+		},
+		"admin.tenant.ca/getKubernetesClusterCAs": {
+			Method:      MethodGET,
+			PathBuilder: adminPathWithFields("/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", "tenantId", "cluster_name"),
+			ExtractID:   true,
+		},
+		"admin.tenant.ca/rotateKubernetesClusterCAs": {
+			Method:      MethodPOST,
+			PathBuilder: adminPathWithFields("/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/rotate", "tenantId", "cluster_name"),
+			ExtractID:   true,
+		},
+		"admin.tenant.ca/deleteKubernetesClusterCAs": {
+			Method:      MethodDELETE,
+			PathBuilder: adminPathWithFields("/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", "tenantId", "cluster_name"),
+			ExtractID:   true,
+		},
 	}
 }
