@@ -168,7 +168,8 @@ excused folder is a path that ends in `/`, and never `/` itself.
 | a genuine device's CSR is refused, "challenge does not match" | the evidence carries a different (or no) challenge than the one this server expects | for formats with a challenge mechanism, confirm the client used the nonce the server actually issued |
 | TCG-CSR-IDEVID enrollment fails at the same kind of check | the TCG carrier calls this same gate for the TPM2 format — same causes, different route (`SignTCGCSR`, not `SignCSR`) | see [`../certificate-authority/user.md`](../certificate-authority/user.md) for the TCG enrollment ceremony itself |
 | an appraisal with an IMA list says "unanchored" | no verified quote proves the list | quote registers 0 to 10 in a SHA-256, SHA-384 or SHA-512 bank, and check the quote's own check |
-| "attestation evidence is over the ... limit", or `ResourceExhausted` with "the attestation request is ... bytes" | the request is larger than the transport carries | use gRPC or the Unix socket for a list between 3 and 4 MiB; see [`api.md`](api.md) §"The IMA list" |
+| "attestation evidence is over the ... limit" | the request is larger than REST, QUIC or MCP carries | use gRPC or the Unix socket for a list between 3 and 4 MiB; see [`api.md`](api.md) §"The IMA list" |
+| `ResourceExhausted` over gRPC or the Unix socket | the request is over the server's message limit, or a rate limiter refused it; the status is the same for both, and the client adds "the attestation request is ... bytes" to either when the request is over 4 MiB | read the server's reason at the start of the error text: if it names a message size, send a smaller request or have the limit raised, see [`api.md`](api.md) §"The IMA list"; if it names a rate limit, wait and send the same request again |
 | `ErrAttestationIMALogIgnored` | the server did not judge the list, for example because it is older than the field | upgrade xkmsd; do not use the verdict |
 
 ## Where to go next

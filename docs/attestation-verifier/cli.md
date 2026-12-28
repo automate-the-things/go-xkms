@@ -87,8 +87,8 @@ xkmsctl attestation appraise --reference-values <name> \
 | `--event-log` | TCG crypto-agile event log file (optional). |
 | `--ima-log` | The Linux kernel's IMA measurement list file, binary form (optional). |
 
-- The CLI has no flag for the optional EK certificate, launch log or IMA list
-  of the request; send those through the API or `sdk/go`.
+- The CLI has no flag for the optional EK certificate or launch log of the
+  request; send those through the API or `sdk/go`.
 - `--pcr` is repeatable and also takes a comma-separated list
   (`--pcr 0=<hex>,7=<hex>`). The index is 0-23 and each index is given
   once; the value is non-empty hex.
