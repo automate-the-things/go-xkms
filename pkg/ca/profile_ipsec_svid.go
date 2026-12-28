@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/ca/attestext"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 )
@@ -160,7 +161,7 @@ func (p *ipsecVTEPProfile) ValidateTemplate(template *x509.Certificate) error {
 	if err := p.keys.check(p.name, template.PublicKey); err != nil {
 		return err
 	}
-	if _, _, err := parseAttestationEvidence(template.ExtraExtensions); err != nil {
+	if _, _, err := attestext.FindAttestationEvidence(template.ExtraExtensions); err != nil {
 		return err
 	}
 	return nil

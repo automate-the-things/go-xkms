@@ -19,6 +19,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/workloadidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
@@ -41,9 +42,9 @@ import (
 // check; a validation failure (*xkms.ErrValidation, xkms.ErrNilRequest,
 // xkms.ErrNilData) is Invalid params, matching gRPC's pre-validation; a
 // SPIFFE kind the caller may not issue is Forbidden, matching gRPC's
-// PermissionDenied. Every
-// other error, including a wrapped *xkms.ErrCAOperation, is internal,
-// matching gRPC's fallback.
+// PermissionDenied, as is a service identity of a tenant that is not active or
+// has no CA. Every other error, including a wrapped *xkms.ErrCAOperation, is
+// internal, matching gRPC's fallback.
 func mapCAError(err error) error {
 	if err == nil {
 		return nil
@@ -72,6 +73,12 @@ func mapCAError(err error) error {
 
 	// A svc SPIFFE kind without certs:issue_service (go-xkms#1659).
 	if errors.Is(err, xkms.ErrSPIFFEKindForbidden) {
+		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
+	}
+
+	// A tenant's own CA signs its service identities: a tenant that is not
+	// active, or has no CA, gets none.
+	if errors.Is(err, workloadidentity.ErrSVIDTenantCARequired) || errors.Is(err, xkms.ErrServiceTenantInactive) {
 		return &KeyOpError{Code: ErrCodeForbidden, Err: err}
 	}
 

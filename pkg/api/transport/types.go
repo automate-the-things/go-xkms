@@ -1497,8 +1497,13 @@ type SignCSRRequest struct {
 	// "user" (spiffe.KindUser) or "svc" (spiffe.KindService). Empty keeps
 	// the default, a user identity when the request names a tenant. A kind
 	// requires TenantID and a configured trust domain, and "svc" requires
-	// the certs:issue_service permission (go-xkms#1659).
+	// the certs:issue_service permission (go-xkms#1659) and a tenant with
+	// its own CA, which signs it under the x509-svid profile.
 	SPIFFEKind string `json:"spiffe_kind,omitempty"`
+	// ValiditySeconds is the lifetime of a service certificate (SPIFFEKind
+	// "svc"): one hour when left out, 24 hours at most. ValidityDays is for
+	// every other certificate; each is refused on the other's requests.
+	ValiditySeconds int64 `json:"validity_seconds,omitempty"`
 	// Attestation fields (optional). When present, the server verifies the
 	// attestation proof before signing. This proves the CSR's private key
 	// is stored in hardware (YubiKey PIV, TPM2, etc.).

@@ -47,11 +47,12 @@ func TestSignCSR_SendsSPIFFEKind(t *testing.T) {
 	tr := signCSRBodyServer(t, http.StatusOK, &body)
 
 	_, err := tr.SignCSR(context.Background(), &transport.SignCSRRequest{
-		CSRPEM: []byte("csr"), TenantID: "tenant-a", SPIFFEKind: "svc",
+		CSRPEM: []byte("csr"), TenantID: "tenant-a", SPIFFEKind: "svc", ValiditySeconds: 600,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, "tenant-a", body["tenant_id"])
 	assert.Equal(t, "svc", body["spiffe_kind"])
+	assert.EqualValues(t, 600, body["validity_seconds"])
 }
 
 // TestSignCSR_OmitsEmptySPIFFEKind proves a request without a kind sends the
@@ -63,6 +64,7 @@ func TestSignCSR_OmitsEmptySPIFFEKind(t *testing.T) {
 	_, err := tr.SignCSR(context.Background(), &transport.SignCSRRequest{CSRPEM: []byte("csr"), TenantID: "tenant-a"})
 	require.NoError(t, err)
 	assert.NotContains(t, body, "spiffe_kind")
+	assert.NotContains(t, body, "validity_seconds")
 }
 
 // TestSignCSR_ForbiddenSPIFFEKindIsAnError proves a 403 refusal of a svc

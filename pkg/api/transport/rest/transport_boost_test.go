@@ -1290,16 +1290,18 @@ func TestSignCSR_WithAllOptionalFields(t *testing.T) {
 	defer tr.Close()
 
 	resp, err := tr.SignCSR(context.Background(), &transport.SignCSRRequest{
-		CSRPEM:       []byte("pem"),
-		Profile:      "server",
-		ValidityDays: 365,
-		TenantID:     "t1",
-		SPIFFEKind:   "svc",
+		CSRPEM:     []byte("pem"),
+		Profile:    "server",
+		TenantID:   "t1",
+		SPIFFEKind: "svc",
+
+		ValiditySeconds: 600,
 	})
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 	assert.Equal(t, "t1", body["tenant_id"])
 	assert.Equal(t, "svc", body["spiffe_kind"], "the SPIFFE kind must reach the server (go-xkms#1659)")
+	assert.EqualValues(t, 600, body["validity_seconds"])
 }
 
 func TestIssueCertificate_WithAllOptionalFields(t *testing.T) {

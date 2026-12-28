@@ -22,8 +22,11 @@ package provider
 
 import (
 	"context"
+	"crypto"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"math/big"
+	"time"
 )
 
 // OfflineSigningRequest is the signing request of one child of an offline
@@ -66,6 +69,32 @@ type ProfileUsageCA interface {
 	// is an error; one naming a profile the CA refuses to issue this way
 	// matches fs.ErrPermission.
 	ProfileExtKeyUsage(name string) ([]x509.ExtKeyUsage, error)
+}
+
+// ServiceSVID is what a tenant's service certificate is issued from besides
+// its CSR, which gives the public key only.
+type ServiceSVID struct {
+	// Tenant is the service's tenant, the certificate's organizational unit.
+	Tenant string
+	// URI is the service's SPIFFE ID, the certificate's one name.
+	URI string
+	// Lifetime is how long the certificate is valid.
+	Lifetime time.Duration
+	// Signer and Issuer are the tenant's own CA. Both are required: a service
+	// certificate is never signed by the global CA.
+	Signer crypto.Signer
+	Issuer *x509.Certificate
+	// Extensions are added to the certificate as they are.
+	Extensions []pkix.Extension
+}
+
+// ServiceSVIDCA is the part of a CA that signs a tenant's service certificate
+// under the x509-svid profile with the tenant's own CA. The concrete ca.CA
+// type satisfies it.
+type ServiceSVIDCA interface {
+	// SignServiceSVID signs csrPEM's key into the certificate svid
+	// describes.
+	SignServiceSVID(ctx context.Context, csrPEM []byte, svid ServiceSVID) (*x509.Certificate, error)
 }
 
 // CA defines the Certificate Authority operations that the XKMSService

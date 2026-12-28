@@ -3649,8 +3649,12 @@ message SignCSRRequest {
   string tenant_id = 4;
   // spiffe_kind selects the SPIFFE URI's workload kind, "user" or "svc";
   // empty keeps the default. "svc" requires certs:issue_service
-  // (go-xkms#1659).
+  // (go-xkms#1659), and the tenant's own CA signs it.
   string spiffe_kind = 5;
+  // validity_seconds is the lifetime of a "svc" certificate: one hour when
+  // zero, 24 hours at most. "svc" refuses validity_days, and every other
+  // certificate refuses validity_seconds.
+  int64 validity_seconds = 6;
 }
 
 // SignCSRResponse contains the signed certificate.

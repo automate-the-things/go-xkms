@@ -50,12 +50,13 @@ func TestSignCSR_SendsTenantAndSPIFFEKind(t *testing.T) {
 	tr := &Transport{config: transport.DefaultConfig(), client: rec, connected: true}
 
 	_, err := tr.SignCSR(context.Background(), &transport.SignCSRRequest{
-		CSRPEM: []byte("csr"), TenantID: "tenant-a", SPIFFEKind: "svc",
+		CSRPEM: []byte("csr"), TenantID: "tenant-a", SPIFFEKind: "svc", ValiditySeconds: 600,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, rec.got)
 	assert.Equal(t, "tenant-a", rec.got.GetTenantId())
 	assert.Equal(t, "svc", rec.got.GetSpiffeKind())
+	assert.Equal(t, int64(600), rec.got.GetValiditySeconds())
 }
 
 // TestSignCSR_ReturnsPermissionDenied proves a refused svc request reaches

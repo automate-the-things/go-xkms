@@ -5,7 +5,8 @@
 // its measurement log holds the instance's launch measurement, and that
 // measurement is signed for a release of the named service.
 //
-// The package decides; it does not issue. Callers (the ACME x509-svid
+// The package decides and names what every issuing path refuses and asks for
+// alike; the CA signs. Callers (the ACME x509-svid
 // finalize path and SignCSR with kind svc) ask Gate.Decide before signing
 // and put the Grant's evidence and lifetime on the certificate.
 package workloadidentity
@@ -19,7 +20,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/attestext"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -138,7 +139,7 @@ type Grant struct {
 	// Evidence is the tp-attestationEvidence value of the certificate; nil
 	// when the request carried no attestation result and the tenant does
 	// not require one (plain workload-identity issuance).
-	Evidence *ca.AttestationEvidence
+	Evidence *attestext.AttestationEvidence
 }
 
 // Extensions returns the certificate extensions the grant requires: the
@@ -147,7 +148,7 @@ func (g Grant) Extensions() ([]pkix.Extension, error) {
 	if g.Evidence == nil {
 		return nil, nil
 	}
-	ext, err := ca.CreateAttestationEvidenceExtension(*g.Evidence)
+	ext, err := attestext.CreateAttestationEvidenceExtension(*g.Evidence)
 	if err != nil {
 		return nil, fmt.Errorf("workloadidentity: evidence extension for result %q: %w", g.Evidence.VerdictID, err)
 	}
@@ -276,14 +277,14 @@ func containsDigest(log [][]byte, digest []byte) bool {
 
 // evidenceOf builds the tp-attestationEvidence value of res and checks it
 // encodes, so a grant always yields its extension.
-func evidenceOf(res Result) (*ca.AttestationEvidence, error) {
-	ev := &ca.AttestationEvidence{
+func evidenceOf(res Result) (*attestext.AttestationEvidence, error) {
+	ev := &attestext.AttestationEvidence{
 		VerdictID:          res.ID,
 		PCRDigestAlgorithm: res.LaunchRegisters.Algorithm,
 		PCRDigest:          res.LaunchRegisters.Digest,
 		AttestedAt:         res.AppraisedAt,
 	}
-	if _, err := ca.CreateAttestationEvidenceExtension(*ev); err != nil {
+	if _, err := attestext.CreateAttestationEvidenceExtension(*ev); err != nil {
 		return nil, &errs.Joined{Lead: ErrSVIDAttestationNotAffirming, Detail: "result " + res.ID + " launch registers", Cause: err}
 	}
 	return ev, nil

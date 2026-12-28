@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/workloadidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 
 	"google.golang.org/grpc/codes"
@@ -155,6 +156,8 @@ func (s *Service) SignCSR(ctx context.Context, req *pb.SignCSRRequest) (*pb.Sign
 		ValidityDays: int(req.GetValidityDays()),
 		TenantID:     req.GetTenantId(),
 		SPIFFEKind:   req.GetSpiffeKind(),
+
+		ValiditySeconds: req.GetValiditySeconds(),
 	})
 	if err != nil {
 		return nil, mapSignCSRError(ctx, s.xkmsService, err)
@@ -170,7 +173,8 @@ func (s *Service) SignCSR(ctx context.Context, req *pb.SignCSRRequest) (*pb.Sign
 // mapSignCSRError maps a SignCSR refusal to its gRPC status: a malformed
 // request or SPIFFE kind, or a profile's refusal of the request, is
 // InvalidArgument, a SPIFFE kind the caller may not
-// issue or an AK or EK profile (owner ruling 2026, #3140; #2876) is PermissionDenied, a foreign tenant reads as NotFound, and anything
+// issue or an AK or EK profile (owner ruling 2026, #3140; #2876) is PermissionDenied, as is a service
+// identity of a tenant that is not active or has no CA; a foreign tenant reads as NotFound, and anything
 // else is the CA failure it always was.
 func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
 	var validation *xkms.ErrValidation
@@ -178,6 +182,8 @@ func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err err
 	case errors.As(err, &validation):
 		return status.Error(codes.InvalidArgument, validationMessage(validation))
 	case errors.Is(err, xkms.ErrSPIFFEKindForbidden), isTCGKeyProfileRefusal(err), isPublisherRefusal(err):
+		return status.Error(codes.PermissionDenied, err.Error())
+	case errors.Is(err, workloadidentity.ErrSVIDTenantCARequired), errors.Is(err, xkms.ErrServiceTenantInactive):
 		return status.Error(codes.PermissionDenied, err.Error())
 	case errors.Is(err, ca.ErrFleetAgentClaimRequested), ca.IsProfileRefusal(err):
 		return status.Error(codes.InvalidArgument, err.Error())

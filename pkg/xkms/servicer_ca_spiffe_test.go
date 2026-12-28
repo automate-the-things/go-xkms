@@ -59,25 +59,6 @@ func spiffeTestService(t *testing.T, grant string) (*XKMSService, *mockCA, *reco
 	return svc, ca, rbac, ctx
 }
 
-// TestSignCSR_SPIFFEKindServiceIssuedWithPermission proves a caller holding
-// certs:issue_service gets the svc kind stamped for its tenant.
-func TestSignCSR_SPIFFEKindServiceIssuedWithPermission(t *testing.T) {
-	svc, ca, rbac, ctx := spiffeTestService(t, "certs:issue_service")
-
-	resp, err := svc.SignCSR(ctx, &transport.SignCSRRequest{
-		CSRPEM:     spiffeTestCSR(t, "agent-01"),
-		TenantID:   "tenant-a",
-		SPIFFEKind: spiffe.KindService,
-	})
-	require.NoError(t, err)
-	require.NotEmpty(t, resp.CertificatePEM)
-	assert.Equal(t, spiffe.KindService, ca.signCSRKind)
-	assert.Equal(t, spiffeTestTrustDomain, ca.signCSRTrustDomain)
-	assert.Equal(t, "tenant-a", ca.signCSRTenant)
-	assert.Equal(t, qrdbsdk.PermissionResource(PermissionCertsIssueService), rbac.resource)
-	assert.Equal(t, qrdbsdk.PermissionAction(PermissionCertsIssueService), rbac.action)
-}
-
 // TestPermissionCertsIssueService_IsTheXKMSOwnedWholePermission pins
 // certs:issue_service as a whole permission pkg/xkms declares: go-qrdb's
 // registry has no such name, so xkms owns it and pkg/auth declares no certs

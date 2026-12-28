@@ -36,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
+	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 )
 
 // CA attestation errors.
@@ -153,6 +154,10 @@ func (s *XKMSService) GetCACertificate(ctx context.Context, req *transport.GetCA
 // role IDENTIFIERS, and so refused every authenticated caller (go-xkms#1074).
 // The one decision made here is below that gate: a request for the svc SPIFFE
 // kind also needs certs:issue_service (checkSPIFFEKind, go-xkms#1659).
+//
+// A service identity (the svc kind) is signed by the CA of its own tenant
+// under the x509-svid profile (signServiceCSR); every other certificate by the
+// service-wide CA.
 func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest) (resp *transport.SignCSRResponse, err error) {
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpSign, caMetricsBackend, start, err) }()
@@ -177,13 +182,22 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 	// only its own tenant (or none). Naming another tenant would mint a
 	// credential for that tenant and is refused with a *TenantBindingError
 	// that reads as not-found.
+	tenant := ""
 	if req.TenantID != "" {
-		if _, err := ownTenant(ctx, "sign csr", req.TenantID); err != nil {
+		if tenant, err = ownTenant(ctx, "sign csr", req.TenantID); err != nil {
 			return nil, err
 		}
 	}
 	if err := s.checkSPIFFEKind(ctx, req); err != nil {
 		return nil, err
+	}
+	// A service identity is signed by its tenant's own CA; everything below is
+	// the service-wide CA's.
+	if req.SPIFFEKind == spiffe.KindService {
+		return s.signServiceCSR(ctx, tenant, req)
+	}
+	if req.ValiditySeconds != 0 {
+		return nil, &ErrValidation{Sentinel: ErrValiditySecondsNotService}
 	}
 
 	ca, err := s.getCA()
@@ -350,7 +364,11 @@ func issuerSignatureAllowed(op, tenant string, issuer *x509.Certificate, operato
 // under the issuer's key. A store fault or failed read refuses; a service
 // with no policy store wired retires nothing.
 func (s *XKMSService) PermitIssuerSignature(ctx context.Context, tenant string, issuer *x509.Certificate) error {
-	const op = "sign an ACME certificate"
+	return s.permitIssuerSignature(ctx, "sign an ACME certificate", tenant, issuer)
+}
+
+// permitIssuerSignature is PermitIssuerSignature for the verb op names.
+func (s *XKMSService) permitIssuerSignature(ctx context.Context, op, tenant string, issuer *x509.Certificate) error {
 	name := scope.TenantName(tenant)
 	var operator, tenantPolicy *cryptoagility.Policy
 	store, err := s.cryptoPolicyStore()

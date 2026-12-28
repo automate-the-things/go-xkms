@@ -31,6 +31,9 @@ var (
 	caCSRFile      string
 	caProfile      string
 	caValidity     int
+	caSPIFFEKind   string
+	caTenantID     string
+	caValiditySecs int64
 	caOutputFile   string
 	caCommonName   string
 	caOrg          string
@@ -159,7 +162,15 @@ var caSignCSRCmd = &cobra.Command{
 Example:
   xkmsctl ca sign-csr --csr request.pem
   xkmsctl ca sign-csr --csr request.pem --profile server --validity 365
-  xkmsctl ca sign-csr --csr request.pem --output signed.pem`,
+  xkmsctl ca sign-csr --csr request.pem --output signed.pem
+
+A service identity, the certificate a workload of a tenant presents, is asked
+for with --spiffe-kind svc. The tenant's own CA signs it under the x509-svid
+profile. Its lifetime is --validity-seconds: one hour when left out, 24 hours
+at most; --validity is refused. The caller needs certs:issue_service, and a
+tenant without a CA is refused.
+
+  xkmsctl ca sign-csr --csr payments.pem --tenant acme --spiffe-kind svc --validity-seconds 3600`,
 	Run: func(cmd *cobra.Command, args []string) {
 		cfg := getConfig()
 		printer := NewPrinter(cfg.OutputFormat, os.Stdout)
@@ -196,9 +207,12 @@ func signCSR(cfg *Config, printer *Printer) {
 	printVerbose("Connected to xkms service")
 
 	resp, err := cl.SignCSR(ctx, &client.SignCSRRequest{
-		CSRPEM:       csrPEM,
-		Profile:      caProfile,
-		ValidityDays: caValidity,
+		CSRPEM:          csrPEM,
+		Profile:         caProfile,
+		ValidityDays:    caValidity,
+		TenantID:        caTenantID,
+		SPIFFEKind:      caSPIFFEKind,
+		ValiditySeconds: caValiditySecs,
 	})
 	if err != nil {
 		handleError(&WrappedError{Sentinel: ErrSignCSRFailed, Err: err})
@@ -693,6 +707,9 @@ func init() {
 	markFlagRequired(caSignCSRCmd, "csr")
 	caSignCSRCmd.Flags().StringVar(&caProfile, "profile", "", "certificate profile (server, client, etc.)")
 	caSignCSRCmd.Flags().IntVar(&caValidity, "validity", 0, "validity period in days (0 for CA default)")
+	caSignCSRCmd.Flags().Int64Var(&caValiditySecs, "validity-seconds", 0, "lifetime in seconds of a svc certificate (0 for one hour, at most 86400)")
+	caSignCSRCmd.Flags().StringVar(&caTenantID, "tenant", "", "tenant named in the certificate's SPIFFE ID")
+	caSignCSRCmd.Flags().StringVar(&caSPIFFEKind, "spiffe-kind", "", "SPIFFE kind: user or svc (needs --tenant; svc is signed by the tenant's own CA)")
 	caSignCSRCmd.Flags().StringVar(&caOutputFile, "output", "", "output file for signed certificate (PEM)")
 
 	// ca issue flags
