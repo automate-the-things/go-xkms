@@ -99,15 +99,20 @@ type storedBytesStore struct {
 
 // CompareAndSwap stores next while the record under key is the one expected
 // encodes, in whatever bytes it is stored: the guard of the write is the
-// bytes read back, so a write that lands in between still fails it. A
-// record with a member this build has no field for is refused with an error,
-// since next would drop the member.
+// bytes read back, so a write that lands in between still fails it, and a
+// deletion that does too. A record with a member this build has no field
+// for is refused with an error, since next would drop the member.
 func (s storedBytesStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	swapped, err := s.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
 	if swapped || err != nil {
 		return swapped, err
 	}
 	stored, err := s.Get(ctx, key)
+	if qrdbsdk.IsNotFound(err) {
+		// Deleted since the first swap. Some stores answer an absent key
+		// with this error, others with no value.
+		return false, nil
+	}
 	if err != nil || stored == nil || bytes.Equal(stored, expected) {
 		return false, err
 	}
