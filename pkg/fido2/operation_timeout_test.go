@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"os"
 	"sync"
@@ -118,8 +119,9 @@ const (
 	scriptedCID = 0x01020304
 	// exchangeTimeout is Config.Timeout in the tests of a timed-out exchange.
 	exchangeTimeout = time.Second
-	// cancelBound is more than a caller may wait past exchangeTimeout.
-	cancelBound = time.Second
+	// cancelBound is the most a caller may wait past exchangeTimeout, the close
+	// of the key included.
+	cancelBound = 500 * time.Millisecond
 )
 
 // scriptedHID is an authenticator that records the packets it received and
@@ -132,6 +134,10 @@ type scriptedHID struct {
 	mute    bool          // answer nothing, channel setup included
 	stallAt int32         // the write that blocks, counted from 1; 0 is none
 	release chan struct{} // closed to let that write finish
+
+	cancelErr error        // what a write of CTAPHID_CANCEL fails with
+	closeErr  error        // what Close returns
+	closes    atomic.Int32 // calls of Close
 
 	// fileClose makes Close behave as os.File does on a hidraw node: later
 	// writes fail at once, a write already in the kernel runs to its end, and
@@ -160,6 +166,9 @@ func (k *scriptedHID) Write(p []byte) (int, error) {
 			return 0, os.ErrClosed
 		}
 		defer k.leaveKernel()
+	}
+	if k.cancelErr != nil && p[4] == fido2.CTAPHID_CANCEL {
+		return 0, k.cancelErr
 	}
 	switch stalls := k.writes.Add(1) == k.stallAt; {
 	case stalls && k.fileClose:
@@ -205,8 +214,9 @@ func (k *scriptedHID) leaveKernel() {
 }
 
 func (k *scriptedHID) Close() error {
+	k.closes.Add(1)
 	if !k.fileClose {
-		return k.silentHID.Close()
+		return errors.Join(k.silentHID.Close(), k.closeErr)
 	}
 	k.fileMu.Lock()
 	if k.drained != nil {
@@ -222,7 +232,7 @@ func (k *scriptedHID) Close() error {
 	err := k.silentHID.Close()
 	<-k.drained
 	k.freed.Store(true)
-	return err
+	return errors.Join(err, k.closeErr)
 }
 
 func (k *scriptedHID) Read(p []byte) (int, error) {
@@ -302,18 +312,21 @@ func cancelAnswering(k *scriptedHID, packet []byte) {
 
 // TestSendCBOR_TimeoutCoversTheWrites proves a write that stalls does not keep
 // the caller past the timeout, that the device is not used again, and that a
-// command the key holds in full once the write finishes is cancelled there.
+// command the key holds in full once the write finishes is cancelled there. Only
+// when the last packet stalls does the caller wait on, within the bound: the key
+// may hold the command then, and its answer may be on the way.
 func TestSendCBOR_TimeoutCoversTheWrites(t *testing.T) {
 	// Three packets: the initialization packet and continuations 0 and 1.
 	request := map[int][]byte{1: make([]byte, 150)}
 	cases := []struct {
 		name     string
 		stallAt  int32
+		returns  time.Duration
 		received []byte // once the stalled write has finished
 	}{
-		{"first packet", 2, []byte{fido2.CTAPHID_CBOR}},
-		{"later packet", 3, []byte{fido2.CTAPHID_CBOR, 0}},
-		{"last packet", 4, []byte{fido2.CTAPHID_CBOR, 0, 1, fido2.CTAPHID_CANCEL}},
+		{"first packet", 2, exchangeTimeout, []byte{fido2.CTAPHID_CBOR}},
+		{"later packet", 3, exchangeTimeout, []byte{fido2.CTAPHID_CBOR, 0}},
+		{"last packet", 4, exchangeTimeout + cancelBound, []byte{fido2.CTAPHID_CBOR, 0, 1, fido2.CTAPHID_CANCEL}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -326,7 +339,7 @@ func TestSendCBOR_TimeoutCoversTheWrites(t *testing.T) {
 				_, err := device.SendCBOR(fido2.CmdMakeCredential, request)
 
 				require.ErrorIs(t, err, fido2.ErrOperationTimeout)
-				assert.Equal(t, exchangeTimeout, time.Since(start))
+				assert.Equal(t, tc.returns, time.Since(start))
 				assert.NotContains(t, key.commands(), byte(fido2.CTAPHID_CANCEL))
 				key.requireRefused(t, device)
 
@@ -425,7 +438,7 @@ func TestSendCBOR_KeyThatIgnoresTheCancel(t *testing.T) {
 		_, err := device.SendCBOR(fido2.CmdMakeCredential, nil)
 
 		require.ErrorIs(t, err, fido2.ErrOperationTimeout)
-		assert.Less(t, time.Since(start), exchangeTimeout+cancelBound)
+		assert.LessOrEqual(t, time.Since(start), exchangeTimeout+cancelBound)
 		key.requireRefused(t, device)
 
 		key.answer(scriptedCID, fido2.CTAPHID_CBOR, fido2.StatusOK, 0xA1, 0x01, 0x01)
@@ -448,7 +461,7 @@ func TestSendCBOR_CancelWriteStalls(t *testing.T) {
 		_, err := device.SendCBOR(fido2.CmdMakeCredential, nil)
 
 		require.ErrorIs(t, err, fido2.ErrOperationTimeout)
-		assert.Less(t, time.Since(start), exchangeTimeout+cancelBound)
+		assert.LessOrEqual(t, time.Since(start), exchangeTimeout+cancelBound)
 		key.requireRefused(t, device)
 	})
 }
@@ -583,7 +596,8 @@ func TestDeriveHMACSecret_RetriesAfterATimeout(t *testing.T) {
 		start := time.Now()
 		_, err = deaf.DeriveHMACSecret(derive)
 		require.ErrorIs(t, err, fido2.ErrOperationTimeout)
-		assert.Less(t, time.Since(start), exchangeTimeout+cancelBound)
+		// The two retries are refused at once, each after its pause.
+		assert.LessOrEqual(t, time.Since(start), exchangeTimeout+cancelBound+2*cfg.RetryDelay)
 		assert.Equal(t, int32(1), presence.prompts.Load())
 	})
 }
