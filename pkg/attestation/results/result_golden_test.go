@@ -43,9 +43,10 @@ const resultGoldenPath = "testdata/wire-format/attestation-result-v1.json"
 
 // resultGolden is the fixture: the JSON payload of each layer's result and
 // the compact JWS that carries it, as IssueResults returns them for the
-// TPM appraisal (hardware, then boot) and then the Android appraisal
-// (hardware, with its boot state and a failed check's reason), signed by the fixed
-// Ed25519 key goldenResultKey (Ed25519 signatures are deterministic, so the
+// TPM appraisal (hardware, then boot), then the Android appraisal
+// (hardware, with its boot state and a failed check's reason) and then the
+// TPM appraisal with a provider document (hardware, boot, node), signed by
+// the fixed Ed25519 key goldenResultKey (Ed25519 signatures are deterministic, so the
 // token bytes are fixed too). Each token is stored as its three parts, so
 // no line of the fixture holds a whole compact JWS; compact joins them.
 type resultGolden struct {
@@ -140,12 +141,13 @@ func tokenPayload(t *testing.T, token string) []byte {
 
 // goldenResults issues the fixture's results through IssueResults, the
 // path appraisal takes: the TPM appraisal's tokens, then the Android
-// appraisal's, each with the JSON payload it carries.
+// appraisal's, then those of the TPM appraisal with a provider document,
+// each with the JSON payload it carries.
 func goldenResults(t *testing.T) resultGolden {
 	t.Helper()
 	iss := goldenIssuer(t)
 	var g resultGolden
-	for _, ar := range []*appraisal.AttestationResult{tpmAppraisal(), androidAppraisal()} {
+	for _, ar := range []*appraisal.AttestationResult{tpmAppraisal(), androidAppraisal(), placedAppraisal(verifiedPlacement())} {
 		tokens, err := iss.IssueResults("acme", ar)
 		if err != nil {
 			t.Fatal(err)
@@ -242,20 +244,25 @@ func TestResultGolden_IDsComeFromTheIssuersSource(t *testing.T) {
 // with the current code, by the key's kid, and checks each field.
 func TestResultGolden_VerifiesTheGoldenTokens(t *testing.T) {
 	g := readResultGolden(t)
-	if len(g.Tokens) != 3 {
-		t.Fatalf("golden holds %d tokens, want TPM hardware and boot, Android hardware", len(g.Tokens))
+	if len(g.Tokens) != 6 {
+		t.Fatalf("golden holds %d tokens, want TPM hardware and boot, Android hardware, "+
+			"placed TPM hardware, boot and node", len(g.Tokens))
 	}
 	pub := goldenResultKey().Public()
-	wantLayers := []Layer{LayerHardware, LayerBoot, LayerHardware}
+	wantLayers := []Layer{LayerHardware, LayerBoot, LayerHardware, LayerHardware, LayerBoot, LayerNode}
 	// The TPM appraisal draws the first identifier, the Android one the
-	// second; each result is <appraisal identifier>.<layer>.
-	wantIDs := []string{goldenResultID(0) + ".hardware", goldenResultID(0) + ".boot", goldenResultID(1) + ".hardware"}
-	wantClasses := []string{ClassTPM2, ClassTPM2, ClassAndroidKeyAttestation}
-	wantStatus := []Tier{TierAffirming, TierAffirming, TierContraindicated}
+	// second and the placed TPM one the third; each result is <appraisal identifier>.<layer>.
+	wantIDs := []string{goldenResultID(0) + ".hardware", goldenResultID(0) + ".boot", goldenResultID(1) + ".hardware",
+		goldenResultID(2) + ".hardware", goldenResultID(2) + ".boot", goldenResultID(2) + ".node"}
+	wantClasses := []string{ClassTPM2, ClassTPM2, ClassAndroidKeyAttestation, ClassTPM2, ClassTPM2, ClassProviderDocument}
+	wantStatus := []Tier{TierAffirming, TierAffirming, TierContraindicated, TierAffirming, TierAffirming, TierNone}
 	wantVectors := []TrustVector{
 		{Hardware: ValueAffirming, InstanceIdentity: ValueAffirming},
 		{InstanceIdentity: ValueAffirming, Executables: ValueAffirming, Configuration: ValueAffirming},
 		{Hardware: ValueContraindicated, InstanceIdentity: ValueContraindicated},
+		{Hardware: ValueAffirming, InstanceIdentity: ValueAffirming},
+		{InstanceIdentity: ValueAffirming, Executables: ValueAffirming, Configuration: ValueAffirming},
+		{},
 	}
 	rs := make([]*Result, len(g.Tokens))
 	for n, parts := range g.Tokens {
@@ -297,6 +304,15 @@ func TestResultGolden_VerifiesTheGoldenTokens(t *testing.T) {
 	if c := a.Checks[0]; c.Name != appraisal.AppraisalCheckAndroidKey ||
 		c.Outcome != appraisal.AppraisalForged || c.Reason != androidReason {
 		t.Errorf("android check = %+v", c)
+	}
+	// Only the node result carries the placement and its endorser.
+	for n, r := range rs[:5] {
+		if r.Placement != nil || r.Endorser != "" {
+			t.Errorf("token %d (%s) carries placement %+v endorsed by %q", n, r.Layer, r.Placement, r.Endorser)
+		}
+	}
+	if p := rs[5].Placement; p == nil || *p != *verifiedPlacement() || rs[5].Endorser != "gcp" {
+		t.Errorf("node placement = %+v endorsed by %q", p, rs[5].Endorser)
 	}
 }
 

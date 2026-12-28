@@ -40,6 +40,11 @@ const (
 	// whenever the appraisal was given a list, anchored or not, so a
 	// relying party tells an unanchored list from no list.
 	LayerOS Layer = "os"
+	// LayerNode is where the instance runs, as its cloud provider's signed
+	// identity document states it. It has a result whenever the appraisal
+	// was given a document, and that result never affirms: a document is
+	// the provider's word, not evidence about the platform.
+	LayerNode = Layer(claims.LayerNode)
 	// LayerVM is a virtual machine judged through its virtual TPM: the
 	// vTPM's certificates, the host's binding quote and the VM's quote,
 	// never above the host's own result.
@@ -50,6 +55,9 @@ const (
 const (
 	ClassTPM2                  = "tpm2"
 	ClassAndroidKeyAttestation = "android-key-attestation"
+	// ClassProviderDocument is a cloud provider's signed identity document,
+	// the class of the node layer's result.
+	ClassProviderDocument = "provider-document"
 )
 
 // Basis is what a result's verdict rests on: the checks of its layer and
@@ -110,6 +118,16 @@ type Result struct {
 	VTPMGeneration uint64 `json:"vtpm.generation,omitempty"`
 	HostClass      string `json:"host.class,omitempty"`
 	HostResult     Tier   `json:"host.result,omitempty"`
+
+	// Placement is what the provider document says about where the instance
+	// runs, set on the node layer's result only. Its claims are there only
+	// when its outcome is pass, and one the document does not state is
+	// absent.
+	Placement *appraisal.Placement `json:"placement,omitempty"`
+	// Endorser is the provider whose signature vouches for the placement
+	// claims (aws, gcp or azure); empty when Placement carries no claim,
+	// since nobody then vouches for one.
+	Endorser string `json:"endorser,omitempty"`
 }
 
 // layerChecks returns the checks of ar that belong to layer, skipping the
@@ -190,8 +208,10 @@ func classOf(ar *appraisal.AttestationResult) string {
 }
 
 // layerResults builds the unsigned result of every layer ar has a check
-// for, hardware first. A virtual TPM's appraisal has no hardware layer: its
-// hardware is the host's, judged in the vm layer (Issuer.IssueVM).
+// for, hardware first, and then the node layer's when ar carries a
+// placement. A virtual TPM's appraisal has no hardware layer: its hardware
+// is the host's, judged in the vm layer (Issuer.IssueVM). A placement alone
+// is no appraised layer: it is stated beside the evidence or not at all.
 func layerResults(ar *appraisal.AttestationResult) []Result {
 	class := classOf(ar)
 	var out []Result
@@ -251,7 +271,34 @@ func layerResults(ar *appraisal.AttestationResult) []Result {
 			},
 		})
 	}
+	if ar.Placement != nil && len(out) > 0 {
+		out = append(out, placementResult(ar.Placement))
+	}
 	return out
+}
+
+// placementResult is the node layer's result: what the provider document
+// says, endorsed by the provider and apart from the results the evidence
+// gives. A verified document makes no trustworthiness claim, so the status
+// is none and never affirming; any other outcome is valued as a check's is
+// (a forged document contraindicates, one that could not be judged warns)
+// and carries no placement claim. The document is no check of the
+// appraisal, so the basis has none.
+func placementResult(p *appraisal.Placement) Result {
+	r := Result{
+		Layer: LayerNode, Class: ClassProviderDocument,
+		Basis:     Basis{Checks: []appraisal.AppraisalCheck{}},
+		Placement: &appraisal.Placement{Outcome: p.Outcome, Detail: p.Detail},
+	}
+	if p.Outcome == appraisal.AppraisalPass {
+		stated := *p
+		r.Placement, r.Endorser = &stated, p.InfrastructureProvider
+	} else {
+		r.TrustVector.SourcedData = judge(
+			[]appraisal.AppraisalCheck{{Name: ClassProviderDocument, Outcome: p.Outcome}}, ClassProviderDocument)
+	}
+	r.Status = r.TrustVector.Status()
+	return r
 }
 
 // firmwareChecks is the basis of the firmware result: the boot layer's
