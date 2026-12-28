@@ -17,7 +17,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -101,7 +103,9 @@ type storedBytesStore struct {
 // encodes, in whatever bytes it is stored: the guard of the write is the
 // bytes read back, so a write that lands in between still fails it, and a
 // deletion that does too. A record with a member this build has no field
-// for is refused with an error, since next would drop the member.
+// for is refused with an error, since next would drop the member. A release
+// condition next leaves as it was is stored in the bytes it had
+// (keepReleaseBytes).
 func (s storedBytesStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	swapped, err := s.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
 	if swapped || err != nil {
@@ -130,7 +134,69 @@ func (s storedBytesStore) CompareAndSwap(ctx context.Context, key string, expect
 	if err := dec.Decode(new(plain)); err != nil {
 		return false, err
 	}
+	if next, err = keepReleaseBytes(&e, next); err != nil {
+		return false, err
+	}
 	return s.AtomicKVStore.CompareAndSwap(ctx, key, stored, next)
+}
+
+// keepReleaseBytes returns next, the encoding of the record that replaces
+// stored, with stored's release condition in the bytes it was read in when
+// next holds the same condition. json.Marshal respells those bytes: it drops
+// whitespace and escapes <, > and &. A member this build has no field for is
+// compared by its bytes (ReleaseCondition.equal), so a respelled one would be
+// another condition to a caller that still holds the record it read.
+func keepReleaseBytes(stored *Entity, next []byte) ([]byte, error) {
+	if stored.Policy == nil || stored.Policy.Release == nil || stored.Policy.Release.stored == nil {
+		return next, nil
+	}
+	enc, err := json.Marshal(stored)
+	if err != nil {
+		return nil, err
+	}
+	// Both are read from an encoding, so both spell an unknown member as
+	// json.Marshal does.
+	var was, is Entity
+	if err := errors.Join(json.Unmarshal(enc, &was), json.Unmarshal(next, &is)); err != nil {
+		return nil, err
+	}
+	if is.Policy == nil || !was.Policy.Release.equal(is.Policy.Release) {
+		return next, nil
+	}
+	start, end, err := memberSpan(next, "policy", "release")
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(next[:start], stored.Policy.Release.stored, next[end:]), nil
+}
+
+// memberSpan returns where the value at path, a chain of member names, starts
+// and ends in doc, a JSON object json.Marshal encoded that has it.
+func memberSpan(doc []byte, path ...string) (start, end int, err error) {
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	var value json.RawMessage
+	for _, name := range path {
+		if _, err := dec.Token(); err != nil { // the opening brace
+			return 0, 0, err
+		}
+		for {
+			member, err := dec.Token()
+			if err != nil {
+				return 0, 0, err
+			}
+			if member == name {
+				break
+			}
+			if err := dec.Decode(&value); err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	if err := dec.Decode(&value); err != nil {
+		return 0, 0, err
+	}
+	end = int(dec.InputOffset())
+	return end - len(value), end, nil
 }
 
 // TenantSegment returns the tenant segment records of tenant are stored

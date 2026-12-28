@@ -313,7 +313,7 @@ func TestStoreWritesARecordStoredInAnotherSpelling(t *testing.T) {
 		require.NoError(t, kv.Put(ctx, "k", []byte(stored())))
 		enc, err := json.Marshal(json.RawMessage(stored()))
 		require.NoError(t, err)
-		swapped, err := storedBytesStore{kv}.CompareAndSwap(ctx, "k", enc, []byte("next"))
+		swapped, err := storedBytesStore{kv}.CompareAndSwap(ctx, "k", enc, enc)
 		require.NoError(t, err)
 		assert.False(t, swapped)
 		got, err := kv.Get(ctx, "k")
@@ -335,6 +335,49 @@ func TestStoreWritesARecordStoredInAnotherSpelling(t *testing.T) {
 		assert.False(t, swapped)
 		assert.Equal(t, before, stored())
 	})
+}
+
+// A caller that writes the record it loaded twice, without loading it again,
+// holds a condition with the bytes that were stored: the first write must
+// store the same ones, or the second is refused as a change of a condition
+// this build cannot check.
+func TestStoreDisablesThenRevokesWithoutReloading(t *testing.T) {
+	const condition = `{ "min_firmware": "<7", "limits": { "n": 1.10e2, "n": 12345678901234567890 },`
+	for _, first := range []string{"put", "compare and put"} {
+		for _, second := range []string{"put", "compare and put"} {
+			t.Run(first+" then "+second, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				s, stored := newRawRecordStore(t, func(raw string) string {
+					return strings.Replace(raw, `{ "min_firmware": "<7",`, condition, 1)
+				})
+				require.Contains(t, stored(), condition)
+				rec, found, err := s.Load(ctx, "acme", "software", "k")
+				require.NoError(t, err)
+				require.True(t, found)
+				write := func(how string, status Status) {
+					t.Helper()
+					read := rec.Clone()
+					rec.Status = status
+					if how == "put" {
+						require.NoError(t, s.Put(ctx, "acme", rec))
+						return
+					}
+					swapped, err := s.CompareAndPut(ctx, "acme", read, rec)
+					require.NoError(t, err)
+					require.True(t, swapped)
+				}
+				write(first, StatusDisabled)
+				assert.Contains(t, stored(), condition)
+				write(second, StatusRevoked)
+				assert.Contains(t, stored(), condition)
+
+				got, _, err := s.Load(ctx, "acme", "software", "k")
+				require.NoError(t, err)
+				assert.Equal(t, rec, got)
+			})
+		}
+	}
 }
 
 // A record deleted between the first swap and the read that follows it is a
