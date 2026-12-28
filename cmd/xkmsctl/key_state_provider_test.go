@@ -16,11 +16,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	client "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/statekey"
 )
 
@@ -29,6 +32,11 @@ import (
 type refusingKeyService struct{ calls int }
 
 var errKeyServiceDown = errors.New("key service down")
+
+func (r *refusingKeyService) GetKey(context.Context, string, string) (*transport.GetKeyResponse, error) {
+	r.calls++
+	return nil, errKeyServiceDown
+}
 
 func (r *refusingKeyService) Encrypt(context.Context, *transport.EncryptRequest) (*transport.EncryptResponse, error) {
 	r.calls++
@@ -78,5 +86,153 @@ func TestServeStateKeyRefusesUnknownDataKey(t *testing.T) {
 	}
 	if svc.calls != 0 || out.Len() != 0 {
 		t.Fatalf("an unknown data key reached go-xkms (%d calls) or wrote %q", svc.calls, out.String())
+	}
+}
+
+// headerOnly is all a run without an answer writes to stdout.
+const headerOnly = `{"magic":"OpenTofu-External-Key-Provider","version":1}` + "\n"
+
+// unreachableConfig names an xkmsd socket that does not exist.
+func unreachableConfig(t *testing.T) *Config {
+	t.Helper()
+	cfg := NewConfig()
+	cfg.Protocol = "unix"
+	cfg.Server = filepath.Join(t.TempDir(), "xkmsd.sock")
+	return cfg
+}
+
+const (
+	storedMetadata      = `{"external_data":{"version":1,"key_id":"tofu-state","key_version":1,"data_key":"AES-256-GCM","ciphertext":"AAAA"}}`
+	unversionedMetadata = `{"external_data":{"version":1,"key_id":"tofu-state","data_key":"AES-256-GCM","ciphertext":"AAAA"}}`
+)
+
+func TestStateKeyProviderRefusesInputBeforeItConnects(t *testing.T) {
+	for name, input := range map[string]string{
+		"metadata without a key version": unversionedMetadata,
+		"truncated input":                `{"external_data":`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := runStateKeyProvider(context.Background(), unreachableConfig(t),
+				statekey.Config{KeyID: "tofu-state"}, strings.NewReader(input), &out)
+			if !errors.Is(err, ErrStateKeyProviderFailed) || !errors.Is(err, statekey.ErrMalformedInput) {
+				t.Fatalf("err = %v, want ErrMalformedInput", err)
+			}
+			if errors.Is(err, ErrConnectFailed) || errors.Is(err, ErrCreateClientFailed) {
+				t.Fatalf("err = %v: the command connected before it read its input", err)
+			}
+			if out.String() != headerOnly {
+				t.Fatalf("stdout = %q, want only the header", out.String())
+			}
+		})
+	}
+}
+
+func TestStateKeyProviderReportsUnreachableServer(t *testing.T) {
+	for name, input := range map[string]string{"no metadata": "null", "stored metadata": storedMetadata} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := runStateKeyProvider(context.Background(), unreachableConfig(t),
+				statekey.Config{KeyID: "tofu-state"}, strings.NewReader(input), &out)
+			if !errors.Is(err, ErrConnectFailed) || errors.Is(err, ErrStateKeyProviderFailed) {
+				t.Fatalf("err = %v, want ErrConnectFailed and no refusal", err)
+			}
+			if out.String() != headerOnly {
+				t.Fatalf("stdout = %q, want only the header", out.String())
+			}
+		})
+	}
+}
+
+func TestStateKeyProviderReportsFailedClient(t *testing.T) {
+	errFactory := errors.New("no client")
+	cfg := &Config{ClientFactory: func(*Config) (client.Client, error) { return nil, errFactory }}
+	var out bytes.Buffer
+	err := runStateKeyProvider(context.Background(), cfg, statekey.Config{KeyID: "tofu-state"}, strings.NewReader("null"), &out)
+	if !errors.Is(err, ErrCreateClientFailed) || !errors.Is(err, errFactory) {
+		t.Fatalf("err = %v, want ErrCreateClientFailed", err)
+	}
+	if out.String() != headerOnly {
+		t.Fatalf("stdout = %q, want only the header", out.String())
+	}
+}
+
+// wrappingClient wraps under one AES-256-GCM key: a ciphertext is its
+// plaintext, and it decrypts only under the additional data it was made with.
+type wrappingClient struct {
+	mockBackendsClient
+	connects, closes int
+	bound            map[string][]byte
+}
+
+func (c *wrappingClient) Connect(context.Context) error {
+	c.connects++
+	return c.connectErr
+}
+
+func (c *wrappingClient) Close() error {
+	c.closes++
+	return nil
+}
+
+func (c *wrappingClient) GetKey(context.Context, string, string) (*client.GetKeyResponse, error) {
+	return &client.GetKeyResponse{KeyInfo: client.KeyInfo{Algorithm: "aes256-gcm"}}, nil
+}
+
+func (c *wrappingClient) Encrypt(_ context.Context, req *client.EncryptRequest) (*client.EncryptResponse, error) {
+	c.bound[string(req.Plaintext)] = bytes.Clone(req.AdditionalData)
+	return &client.EncryptResponse{Ciphertext: bytes.Clone(req.Plaintext), KeyVersion: 1}, nil
+}
+
+func (c *wrappingClient) Decrypt(_ context.Context, req *client.DecryptRequest) (*client.DecryptResponse, error) {
+	if aad, ok := c.bound[string(req.Ciphertext)]; !ok || !bytes.Equal(aad, req.AdditionalData) {
+		return nil, errors.New("keystore: decryption failed")
+	}
+	return &client.DecryptResponse{Plaintext: bytes.Clone(req.Ciphertext)}, nil
+}
+
+func TestStateKeyProviderConnectsOnceAndCloses(t *testing.T) {
+	cl := &wrappingClient{bound: map[string][]byte{}}
+	cfg := &Config{ClientFactory: func(*Config) (client.Client, error) { return cl, nil }}
+	input := "null"
+	var previous statekey.Output
+	for run := 1; run <= 2; run++ {
+		var out bytes.Buffer
+		if err := runStateKeyProvider(context.Background(), cfg, statekey.Config{KeyID: "tofu-state"}, strings.NewReader(input), &out); err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		if cl.connects != run || cl.closes != run {
+			t.Fatalf("run %d: %d connects and %d closes in total, want %d of each", run, cl.connects, cl.closes, run)
+		}
+		header, body, _ := strings.Cut(out.String(), "\n")
+		if header+"\n" != headerOnly {
+			t.Fatalf("run %d: header = %q", run, header)
+		}
+		var answer statekey.Output
+		if err := json.Unmarshal([]byte(body), &answer); err != nil {
+			t.Fatalf("run %d: decode the answer: %v", run, err)
+		}
+		if !bytes.Equal(answer.Keys.DecryptionKey, previous.Keys.EncryptionKey) {
+			t.Fatalf("run %d: the stored metadata did not give back the data key", run)
+		}
+		previous = answer
+		meta, err := json.Marshal(answer.Meta)
+		if err != nil {
+			t.Fatal(err)
+		}
+		input = string(meta)
+	}
+}
+
+func TestStateKeyProviderClosesAfterFailedConnect(t *testing.T) {
+	cl := &wrappingClient{mockBackendsClient: mockBackendsClient{connectErr: errKeyServiceDown}}
+	cfg := &Config{ClientFactory: func(*Config) (client.Client, error) { return cl, nil }}
+	var out bytes.Buffer
+	err := runStateKeyProvider(context.Background(), cfg, statekey.Config{KeyID: "tofu-state"}, strings.NewReader("null"), &out)
+	if !errors.Is(err, ErrConnectFailed) || !errors.Is(err, errKeyServiceDown) {
+		t.Fatalf("err = %v, want ErrConnectFailed", err)
+	}
+	if cl.connects != 1 || cl.closes != 1 {
+		t.Fatalf("%d connects and %d closes, want one of each", cl.connects, cl.closes)
 	}
 }
