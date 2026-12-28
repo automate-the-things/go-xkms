@@ -62,6 +62,24 @@ var (
 	thematicBreak = regexp.MustCompile(`^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$`)
 	codeFence     = regexp.MustCompile("^(?:(`{3,})[^`]*|(~{3,}).*)$")
 	otherBlock    = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|\||>)`)
+	// htmlBlocks are the HTML blocks that end a paragraph, each with the line
+	// that starts it and the text that ends it, on that line or a later one
+	// (CommonMark 0.31.2 §4.6, kinds 1 to 6). A block tag's ends at a blank
+	// line. Any other tag ends no paragraph.
+	htmlBlocks = []struct{ start, end *regexp.Regexp }{
+		{regexp.MustCompile(`(?i)^<(?:script|pre|style|textarea)(?:[ \t>]|$)`), regexp.MustCompile(`(?i)</(?:script|pre|style|textarea)>`)},
+		{regexp.MustCompile(`^<!--`), regexp.MustCompile(`-->`)},
+		{regexp.MustCompile(`^<\?`), regexp.MustCompile(`\?>`)},
+		{regexp.MustCompile(`^<![A-Za-z]`), regexp.MustCompile(`>`)},
+		{regexp.MustCompile(`^<!\[CDATA\[`), regexp.MustCompile(`\]\]>`)},
+		{regexp.MustCompile(`(?i)^</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|` +
+			`dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|` +
+			`iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|` +
+			`table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|/?>|$)`), regexp.MustCompile(`^$`)},
+	}
+	// srcsetDescriptors is what follows the URL of a srcset candidate, up to
+	// the comma that ends the candidate: one in parentheses does not.
+	srcsetDescriptors = regexp.MustCompile(`^(?:[^,(]|\([^)]*\)?)*`)
 	// commentBreak is a line break inside a sentence: the comment leader of
 	// the next line belongs to the break.
 	commentBreak = regexp.MustCompile(`\s*\n\s*(?://|\*|#|>)*\s*`)
@@ -90,13 +108,14 @@ func referenceFiles(root string) ([]string, error) {
 // item ends at the next item, nested or not. An indented line belongs to the
 // open item. A line that is not indented belongs to it only where it
 // continues a paragraph: directly after a line of the item's text, and not
-// itself a heading, a table row, a block quote, a code fence or a thematic
-// break. The lines of a code block start no item.
+// itself a heading, a table row, a block quote, a code fence, a thematic break
+// or the start of an HTML block. The lines of a code block or an HTML block
+// start no item.
 func listItems(text string) []string {
 	var items []string
-	open := false      // an item takes lines
-	paragraph := false // the line before was text of the open item
-	fence := ""        // the marker of the code block the line is in
+	open := false              // an item takes lines
+	paragraph := false         // the line before was text of the open item
+	var ends func(string) bool // the last line of the code or HTML block the line is in
 	add := func(line string) {
 		if open {
 			items[len(items)-1] += "\n" + line
@@ -105,20 +124,20 @@ func listItems(text string) []string {
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 		indented := trimmed != line && strings.ContainsAny(line[:1], " \t")
-		if fence != "" {
+		if ends != nil {
 			if !open || indented || trimmed == "" {
 				add(trimmed)
-				if len(trimmed) >= len(fence) && strings.Trim(trimmed, fence[:1]) == "" {
-					fence = ""
+				if ends(trimmed) {
+					ends = nil
 				}
 				continue
 			}
-			// The item ends, and the code block in it.
-			fence, open = "", false
+			// The item ends, and the block in it.
+			ends, open = nil, false
 		}
 		marker := itemMarker.FindString(trimmed)
 		rule := thematicBreak.MatchString(trimmed)
-		fenced := codeFence.FindStringSubmatch(trimmed)
+		block, last := blockStart(trimmed)
 		switch {
 		case trimmed == "":
 			paragraph = false
@@ -126,11 +145,9 @@ func listItems(text string) []string {
 			items = append(items, trimmed)
 			open, paragraph = true, len(trimmed) > len(marker)
 			continue
-		case rule, fenced != nil, otherBlock.MatchString(trimmed):
+		case rule, block, otherBlock.MatchString(trimmed):
 			open, paragraph = open && indented, false
-			if fenced != nil {
-				fence = fenced[1] + fenced[2]
-			}
+			ends = last
 		default:
 			open = open && (indented || paragraph)
 			paragraph = open
@@ -138,6 +155,28 @@ func listItems(text string) []string {
 		add(trimmed)
 	}
 	return items
+}
+
+// blockStart reports whether line starts a code block or an HTML block, and
+// returns what finds the last line of that block: nil where that is line
+// itself, as it may be for an HTML block.
+func blockStart(line string) (bool, func(string) bool) {
+	if m := codeFence.FindStringSubmatch(line); m != nil {
+		fence := m[1] + m[2]
+		return true, func(l string) bool {
+			return len(l) >= len(fence) && strings.Trim(l, fence[:1]) == ""
+		}
+	}
+	for _, b := range htmlBlocks {
+		if !b.start.MatchString(line) {
+			continue
+		}
+		if b.end.MatchString(line) {
+			return true, nil
+		}
+		return true, b.end.MatchString
+	}
+	return false, nil
 }
 
 // indexEntries returns the names an index has an entry for: those in the
@@ -188,38 +227,75 @@ func localPath(ref string) (string, bool) {
 	return strings.TrimPrefix(u.Path, "./"), true
 }
 
-// localImages returns the files the img elements of an HTML copy show, named
-// from docs/references. name is the copy's own name there. A source that
-// cannot be a file of docs/references is returned too: it has no file there.
+// localImages returns the files an HTML copy shows, named from
+// docs/references: those in the src and the srcset of an img, and in the
+// srcset of a source in a picture. name is the copy's own name there. A source
+// that cannot be a file of docs/references is returned too: it has no file
+// there.
 func localImages(name, text string) []string {
 	var images []string
+	add := func(ref string) {
+		src, local := localPath(strings.TrimSpace(ref))
+		if !local || src == "" {
+			return
+		}
+		if !path.IsAbs(src) {
+			src = path.Join(path.Dir(name), src)
+		}
+		if !slices.Contains(images, src) {
+			images = append(images, src)
+		}
+	}
+	picture := false // the token is in a picture
 	for z := html.NewTokenizer(strings.NewReader(text)); ; {
-		switch z.Next() {
-		case html.ErrorToken: // the end: a string has no other error
+		kind := z.Next()
+		if kind == html.ErrorToken { // the end: a string has no other error
 			return images
-		case html.StartTagToken, html.SelfClosingTagToken:
-		default:
-			continue
 		}
 		token := z.Token()
-		if token.Data != "img" {
+		start := kind == html.StartTagToken || kind == html.SelfClosingTagToken
+		if token.Data == "picture" && (start || kind == html.EndTagToken) {
+			picture = start
+		}
+		img := token.Data == "img"
+		if !start || !img && (token.Data != "source" || !picture) {
 			continue
 		}
 		for _, a := range token.Attr {
-			if a.Key != "src" {
-				continue
-			}
-			src, local := localPath(strings.TrimSpace(a.Val))
-			if !local || src == "" {
-				continue
-			}
-			if !path.IsAbs(src) {
-				src = path.Join(path.Dir(name), src)
-			}
-			if !slices.Contains(images, src) {
-				images = append(images, src)
+			switch {
+			case a.Key == "src" && img:
+				add(a.Val)
+			case a.Key == "srcset":
+				for _, ref := range srcsetURLs(a.Val) {
+					add(ref)
+				}
 			}
 		}
+	}
+}
+
+// srcsetURLs returns the URL of each candidate of a srcset, split as the HTML
+// standard does ("Parsing a srcset attribute"): a URL ends at white space, so
+// a comma inside it, as in a data: URL, belongs to it, and one at its end ends
+// the candidate. The descriptors are not checked.
+func srcsetURLs(srcset string) []string {
+	const space = " \t\n\f\r"
+	var urls []string
+	for {
+		srcset = strings.TrimLeft(srcset, space+",")
+		if srcset == "" {
+			return urls
+		}
+		end := strings.IndexAny(srcset, space)
+		if end < 0 {
+			end = len(srcset)
+		}
+		ref := strings.TrimRight(srcset[:end], ",")
+		urls = append(urls, ref)
+		if len(ref) == end { // no comma ended the candidate
+			end += len(srcsetDescriptors.FindString(srcset[end:]))
+		}
+		srcset = srcset[end:]
 	}
 }
 
@@ -691,6 +767,19 @@ func TestReferenceIndex_ItemEnds(t *testing.T) {
 		"in an indented fence":       {item + "  ```\n`x.txt`\n", false},
 		"thematic break":             {item + "---\n`x.txt`\n", false},
 		"thematic break of stars":    {item + "* * *\n`x.txt`\n", false},
+		"comment":                    {item + "<!-- `x.txt` -->\n", false},
+		"comment of more lines":      {item + "<!-- two\n`x.txt`\n-->\n", false},
+		"after a comment":            {item + "<!-- two -->\n`x.txt`\n", false},
+		"after an indented comment":  {item + "  <!-- two -->\n`x.txt`\n", false},
+		"in an indented comment":     {item + "  <!-- two\n`x.txt` -->\n", false},
+		"processing instruction":     {item + "<?two `x.txt` ?>\n", false},
+		"declaration":                {item + "<!DOCTYPE `x.txt`>\n", false},
+		"character data":             {item + "<![CDATA[ `x.txt` ]]>\n", false},
+		"preformatted text":          {item + "<PRE>`x.txt`</PRE>\n", false},
+		"block tag":                  {item + "<div>`x.txt`</div>\n", false},
+		"closing block tag":          {item + "</details> `x.txt`\n", false},
+		"inline tag":                 {item + "<span>`x.txt`</span>\n", true},
+		"inline tag like a block":    {item + "<preview>`x.txt`</preview>\n", true},
 	} {
 		items := listItems(c.text)
 		if len(items) == 0 {
@@ -703,6 +792,27 @@ func TestReferenceIndex_ItemEnds(t *testing.T) {
 	}
 	if got := listItems("```\n- `x.txt` — an example\n```\n" + item); !slices.Equal(got, []string{strings.TrimSpace(item) + "\n"}) {
 		t.Errorf("items beside a code block = %q", got)
+	}
+
+	const listed = "- `x.txt` — an example\n"
+	for name, block := range map[string]string{
+		"comment":              "<!--\n\n" + listed + "-->\n",
+		"preformatted text":    "<pre>\n\n" + listed + "</pre>\n",
+		"block tag":            "<div>\n" + listed + "</div>\n\n",
+		"unclosed comment":     "<!-- two -->\n<!--\n" + listed,
+		"comment, then an end": "<!--\n" + listed + "--> `x.txt`\n",
+	} {
+		if got := indexEntries(item + block); len(got) != 1 || !got["a.txt"] {
+			t.Errorf("%s: entries = %v, want a.txt alone", name, got)
+		}
+	}
+	for name, block := range map[string]string{
+		"comment on one line":     "<!-- two -->\n",
+		"block tag, a blank line": "<div>\n\n",
+	} {
+		if got := indexEntries(item + block + listed); !got["x.txt"] {
+			t.Errorf("%s: the item after it is no entry", name)
+		}
 	}
 }
 
@@ -789,6 +899,45 @@ func TestReferenceIndex_ComparesFiguresByName(t *testing.T) {
 		t.Errorf("problems of a figure without a digest = %q, want %q", got, want)
 	}
 
+	const srcset = `<picture><source srcset="b_files/wide.png 2x, https://example.org/r.png 3x"></picture>` +
+		`<img src="b_files/one.png" srcset="data:image/png;base64,AAAA 1x,b_files/two%20a.png 100w, //example.org/r.png">`
+	shown := map[string][]string{"b.html": localImages("b.html", srcset)}
+	whole := []string{"b_files/one.png", "b_files/two a.png", "b_files/wide.png"}
+	sums = map[string]string{}
+	for _, f := range whole {
+		sums[f] = ""
+	}
+	if got := imageProblems(shown, whole, sums); len(got) != 0 {
+		t.Errorf("problems of whole srcsets = %q", got)
+	}
+	for _, f := range whole[1:] {
+		without := slices.DeleteFunc(slices.Clone(whole), func(w string) bool { return w == f })
+		if got, want := imageProblems(shown, without, sums), []string{"b.html shows " + f + ", which is not there"}; !slices.Equal(got, want) {
+			t.Errorf("problems without %s = %q, want %q", f, got, want)
+		}
+	}
+	delete(sums, "b_files/two a.png")
+	if got, want := imageProblems(shown, whole, sums), []string{"b.html shows b_files/two a.png, which has no digest"}; !slices.Equal(got, want) {
+		t.Errorf("problems of a candidate without a digest = %q, want %q", got, want)
+	}
+
+	for text, want := range map[string][]string{
+		`<img srcset="one.png">`:                                                    {"one.png"},
+		`<img srcset=" , one.png,, two.png 2x,three.png">`:                          {"one.png", "two.png", "three.png"},
+		"<img srcset=\"one.png\n1x,\n\ttwo.png\n2x\">":                              {"one.png", "two.png"},
+		`<img srcset="one,a.png 1x, two.png">`:                                      {"one,a.png", "two.png"},
+		`<img srcset="one.png (a, b.png) 1x, two.png">`:                             {"one.png", "two.png"},
+		`<img srcset="one.png (a, b.png">`:                                          {"one.png"},
+		`<img srcset="data:image/png;base64,AAAA, https://example.org/a,b.png 2x">`: nil,
+		`<img srcset="">`: nil,
+		`<picture><source src="no.png" srcset="one.png"></picture><source srcset="no.png">`:         {"one.png"},
+		`<video><source src="no.png" srcset="no.png"></video><a srcset="no.png" src="no.png">x</a>`: nil,
+	} {
+		if got := localImages("b.html", text); !slices.Equal(got, want) {
+			t.Errorf("images of %s = %q, want %q", text, got, want)
+		}
+	}
+
 	for src, want := range map[string]string{
 		"/one.png":        "/one.png",
 		"file:///one.png": "file:/one.png",
@@ -804,17 +953,18 @@ func TestReferenceIndex_ComparesFiguresByName(t *testing.T) {
 // TestReferenceIndex_DetectsADeletedEntry asserts a copy whose entry is
 // deleted is unlisted, though the table of replaced documents still names it.
 func TestReferenceIndex_DetectsADeletedEntry(t *testing.T) {
-	const name = "rfc-9846.txt"
-	index := docsPathsRead(t, path.Join(referencesDir, "README.md"))
-	if got := unlistedReferences([]string{name}, map[string]string{".": index}, nil); len(got) != 0 {
-		t.Fatalf("unlisted before the deletion = %v", got)
-	}
-	deleted := strings.Replace(index, "\n- `"+name+"` —", "\n- a document —", 1)
-	if deleted == index || !strings.Contains(deleted, "`"+name+"`") {
-		t.Fatalf("the index has no entry for %s, or its table does not name it", name)
-	}
-	if got := unlistedReferences([]string{name}, map[string]string{".": deleted}, nil); !slices.Equal(got, []string{name}) {
-		t.Errorf("unlisted = %v, want %s", got, name)
+	const name = "a.txt"
+	for _, entry := range []string{"`a.txt`", "[RFC 2](a.txt)"} {
+		line := "- " + entry + " — two\n"
+		index := "## Documents\n\n- `b.txt` — one\n" + line + "- `c.txt` — three\n\n" +
+			replacedHeader + "\n\n| Replaced | Current |\n|---|---|\n| `RFC 1` | " + entry + " |\n"
+		if got := unlistedReferences([]string{name}, map[string]string{".": index}, nil); len(got) != 0 {
+			t.Errorf("%s: unlisted before the deletion = %v", entry, got)
+		}
+		deleted := strings.Replace(index, line, "", 1)
+		if got := unlistedReferences([]string{name}, map[string]string{".": deleted}, nil); !slices.Equal(got, []string{name}) {
+			t.Errorf("%s: unlisted = %v, want %s", entry, got, name)
+		}
 	}
 
 	figures := []string{"b_files/image001.png"}
