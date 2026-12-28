@@ -251,8 +251,8 @@ type AppraiseQuoteRequest struct {
 	LaunchLog []MeasurementLogEntry `json:"launch_log,omitzero"`
 
 	// IMALog is the kernel's binary IMA measurement list
-	// (binary_runtime_measurements), templates ima-ng and ima-sig. When it
-	// is present the list is proven against quoted register 10 and its
+	// (binary_runtime_measurements), templates ima-ng, ima-sig, ima-modsig
+	// and ima-buf. When it is present the list is proven against quoted register 10 and its
 	// files compared with the signed reference values' file entries: the
 	// check ima-log and the os layer's claims. Optional. A present list is
 	// always parsed, an empty one included (it is malformed evidence), so
@@ -383,6 +383,17 @@ type AttestationResult struct {
 	// baseline absent, with their claims kept to name them.
 	FirmwareStages StageList `json:"firmware_stages,omitempty"`
 	BootStages     StageList `json:"boot_stages,omitempty"`
+
+	// UEFIFirmware and UEFIBoot are the claims a PC or UEFI platform's log
+	// makes without a stage table: the first measurement, firmware, option
+	// ROMs and Secure Boot state in the firmware layer; the unified kernel
+	// image, kernel, command line and initrd in the boot layer. They are
+	// made only when the quote and the replay pass and the baseline is not
+	// forged. An event the log does not place is StageUnclassified; it
+	// keeps its layer's signed result from affirming and leaves the
+	// baseline's outcome as it is.
+	UEFIFirmware StageList `json:"uefi_firmware,omitempty"`
+	UEFIBoot     StageList `json:"uefi_boot,omitempty"`
 
 	// AppraisedAt is when the appraisal ran.
 	AppraisedAt time.Time `json:"appraised_at"`
@@ -1248,6 +1259,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	baseline = judgeUEFI(replay, baseline, result)
 	result.Checks = append(result.Checks, baseline)
 	if ima != nil {
 		result.Checks = append(result.Checks, ima.judge(manifest, result))

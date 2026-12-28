@@ -14,6 +14,7 @@
 package main
 
 import (
+	"errors"
 	"sort"
 	"strings"
 
@@ -51,6 +52,7 @@ Examples:
 		cmd.Printf("Certificate %q issued successfully\n", name)
 		cmd.Printf("  Subject: %s\n", result.Certificate.Subject.CommonName)
 		cmd.Printf("  Expires: %s\n", result.Certificate.NotAfter.Format("2006-01-02"))
+		printKeyNotKept(cmd, svc, name)
 		return nil
 	},
 }
@@ -138,18 +140,21 @@ Examples:
 		}
 
 		name := args[0]
-		info, err := svc.Certificates().Show(name)
-		if err != nil {
-			// Fall back to showing the spec if the cert has not been issued yet.
-			specs := svc.Certificates().List("")
-			spec, ok := specs[name]
-			if !ok {
-				return err
-			}
+		info, err := svc.Certificates().Show(cmd.Context(), name)
+		spec, configured := svc.Certificates().List("")[name]
+		var notIssued service.ErrNoIssuedCertificate
+		if configured && errors.As(err, &notIssued) {
 			printUnissuedSpec(cmd, name, spec)
 			return nil
 		}
+		if err != nil {
+			return err
+		}
 
+		if !configured {
+			printCertWithoutSpec(cmd, name, info)
+			return nil
+		}
 		printManagedCert(cmd, name, info)
 		return nil
 	},
@@ -180,6 +185,7 @@ Examples:
 		cmd.Printf("Certificate %q renewed successfully\n", name)
 		cmd.Printf("  Subject: %s\n", result.Certificate.Subject.CommonName)
 		cmd.Printf("  Expires: %s\n", result.Certificate.NotAfter.Format("2006-01-02"))
+		printKeyNotKept(cmd, svc, name)
 		return nil
 	},
 }
@@ -228,6 +234,10 @@ var certDeployCmd = &cobra.Command{
 to the paths configured in the certificate spec. Optionally executes
 a post-deployment hook command.
 
+The private key is not kept after the command that requests the
+certificate, so this command fails and writes nothing. Give the spec a
+deploy section, and "cert request" and "cert renew" deploy at once.
+
 Examples:
   trusted-acme-client cert deploy web-prod`,
 	Args: cobra.ExactArgs(1),
@@ -260,6 +270,27 @@ func init() {
 	certCmd.AddCommand(certRenewCmd)
 	certCmd.AddCommand(certRevokeCmd)
 	certCmd.AddCommand(certDeployCmd)
+}
+
+// printKeyNotKept says that the private key of the certificate just issued ends
+// with this command, unless the spec's deploy section has written it to a file.
+func printKeyNotKept(cmd *cobra.Command, svc *service.Service, name string) {
+	if spec, ok := svc.Certificates().List("")[name]; ok && spec.Deploy == nil {
+		cmd.Println("  Key: the private key was not kept, because the certificate has no deploy section")
+	}
+}
+
+// printCertWithoutSpec prints what is known of an issued certificate whose spec
+// is no longer in the configuration.
+func printCertWithoutSpec(cmd *cobra.Command, name string, info *service.ManagedCertInfo) {
+	cmd.Printf("Certificate: %s (no longer in the configuration)\n", name)
+	cmd.Printf("  Account: %s\n", info.Spec.Account)
+	cmd.Printf("  Subject: %s\n", info.Certificate.Subject.CommonName)
+	if sans := collectSANs(info.Spec); len(sans) > 0 {
+		cmd.Printf("  SANs: %s\n", strings.Join(sans, ", "))
+	}
+	cmd.Printf("  Status: issued\n")
+	cmd.Printf("  Expires: %s\n", info.ExpiresAt.Format("2006-01-02"))
 }
 
 // printManagedCert prints detailed information about an issued managed certificate.

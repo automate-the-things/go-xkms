@@ -1,6 +1,6 @@
 # TPM 2.0 — API
 
-> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Feature: `tpm2` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
@@ -21,8 +21,8 @@ use it. Each row below links to the feature that owns it.
 | Barrier under the `tpm2` strategy | [`../sealing-and-barrier/api.md`](../sealing-and-barrier/api.md) |
 | PIN operations on the TPM2 backend | [`../pin-management/api.md`](../pin-management/api.md) |
 | PIV certificates in TPM NV | [`../piv-smartcard/api.md`](../piv-smartcard/api.md) |
-| EK / AK certificate issuance, TCG CSR, device enrollment | [`../certificate-authority/api.md`](../certificate-authority/api.md) |
-| `enroll-01` attested ACME enrollment | [`../acme-issuance/api.md`](../acme-issuance/api.md) |
+| TCG device enrollment (IAK, IDevID), LAK certificates | [`../certificate-authority/api.md`](../certificate-authority/api.md) |
+| `enroll-01` attested ACME enrollment, `endorse-01` EK certificates | [`../acme-issuance/api.md`](../acme-issuance/api.md) |
 | Backend capabilities (`HardwareBacked`, `Attestation`, `SecurityLevel: 3`) | [`../crypto-backends/api.md`](../crypto-backends/api.md) |
 
 ## Device identity key authorization
@@ -87,7 +87,7 @@ methods and new package functions appear automatically).
 | `(*TPM2).AnswerCredentialChallenge(key *ActivationKey, challenge *CredentialChallenge) ([]byte, error)` | answers a challenge using a `CreateActivationKey` object; generalises `ActivateCredential`'s hardcoded IAK path. Flushes the key when done. With no persistent EK it uses a transient EK recreated from the NV EK certificate's TCG template and verified against it |
 
 `pkg/ca`'s `VerifyTCG_CSR_IDevIDBytes` (below) uses `NewCredentialChallenge` +
-`ActivationKeyName` and no longer requires a TPM of its own; enroll-01's
+`ActivationKeyName` and does not require a TPM of its own; enroll-01's
 device side (`ActivateCredential`) and `AnswerCredentialChallenge` share the
 same `TPM2_ActivateCredential` mechanics under the hood.
 
@@ -115,16 +115,22 @@ because they are the trust chain:
 
 1. **`POST /api/v1/attest`** (`AttestKey`, `xkms.attestKey`) — evidence that a
    key was generated inside this TPM.
-2. **`POST /api/v1/ca/tcg/{ek,ak,sign-csr,enroll}`** — the CA verifying a TCG
-   CSR carrying an IDevID and issuing against it. `VerifyTCG_CSR_IDevIDBytes`
-   returns `(blob, secret, plain)`; the blob is a `TPM2_MakeCredential` payload
-   only the real TPM can activate.
+2. **`POST /api/v1/ca/tcg/enroll`, then `/enroll/complete`** — the CA verifies
+   a TCG CSR that carries an IDevID and returns a `TPM2_MakeCredential`
+   challenge only the real TPM can activate. The second call returns the
+   activated secret, and only then does the CA issue the IAK and IDevID
+   certificates. `POST /api/v1/ca/tcg/lak` issues a LAK certificate from
+   `TPM2_Certify` evidence made with the IAK. `/ca/tcg/sign-csr` carries no
+   activation proof, so the CA refuses every call to it
+   (`ErrTCGActivationRequired`). No `/ca/tcg` route issues an EK certificate;
+   it is issued through ACME `endorse-01`.
 3. **ACME `enroll-01`** — the same `MakeCredential`/`ActivateCredential`
    exchange, wrapped in RFC 8555 so standard tooling can drive it.
 
-In all three the server never trusts an assertion: it encrypts a secret to the
-endorsement key and requires the TPM to produce it. For (2) and (3), that
-possession proof is not, by itself, provenance: before the CA generates the
+For enrollment in (2) and for (3) the server never trusts an assertion: it
+encrypts a secret to the endorsement key and requires the TPM to produce it.
+(1) returns a statement over the caller's nonce, which the caller verifies. The
+possession proof of (2) and (3) is not, by itself, provenance: before the CA generates the
 `TPM2_MakeCredential` payload or issues an IAK/IDevID, it separately verifies
 the EK certificate's chain against a configured TPM-manufacturer trust
 anchor and its tcg-kp-EKCertificate extended key usage
@@ -149,19 +155,31 @@ failure class, binding the quote to the TLS channel through the qualifying
 data. It is what a transport gate calls to admit only a currently attested
 caller — see [`docs/attested-peer/`](../attested-peer/architecture.md).
 
+## Go SDK packages
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/tpm2` | Opens a TPM or a simulator | `NewTPM2`, `Params`, `DefaultConfig`, `TrustedPlatformModule`, `Quote`, `OpenSimulator`, `ProvisionFresh`, `UnpackIDevIDCSR`, `UnmarshalIDevIDCSR` |
+| `sdk/go/tpm2/store` | Certificate and blob storage for a TPM | `NewMemoryCertStore`, `NewStorageFactory` |
+| `sdk/go/tpmdev` | Opens the host's TPM device node | `Open` |
+
 ## Status and error mapping
 
 Where TPM conditions surface on a transport, through the owning feature:
 
 | Condition | REST | gRPC / Unix |
 |---|---|---|
-| TPM absent or unreachable | 503 | `Unavailable` |
+| `backends.tpm2` not enabled and a key operation names `tpm2` | 404 | `NotFound` |
 | TPM in dictionary-attack lockout | 423 | `FailedPrecondition` |
 | PCR mismatch on unseal | 409 | `FailedPrecondition` |
 | NV space exhausted | 507 | `ResourceExhausted` |
-| EK chain fails verification | 400 | `InvalidArgument` |
-| quote invalid or stale nonce | 400 | `InvalidArgument` |
-| platform not provisioned | 409 | `FailedPrecondition` |
+| wrong activated secret in `/ca/tcg/enroll/complete` | 403 | `PermissionDenied` |
+| unknown, used or expired TCG enrollment | 404 | `NotFound` |
+| EK chain fails verification in `/ca/tcg/enroll` | 500 | `Internal` |
+
+A TPM fault with no row here is a 500 or `Internal`. When `backends.tpm2` is
+enabled and its TPM cannot be opened, `xkmsd` does not start. No route verifies
+a quote: the caller does that with `pkg/attestation`.
 
 A PCR mismatch is **not** a server fault. It means the machine is not in the
 state the data was sealed against, which is precisely what sealing was for.

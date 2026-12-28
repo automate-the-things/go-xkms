@@ -1,6 +1,6 @@
 # SSH Agent Sessions — Usage
 
-> **Status: NORMATIVE** · Feature: `ssh-agent-sessions` · Repo: `go-xkms` · Last verified: 2026-09-06
+> **Status: NORMATIVE** · Feature: `ssh-agent-sessions` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Use an agent-only session when you have a key in xkms and a tool that speaks
 the ssh-agent protocol but does not connect anywhere: `git commit -S` under
@@ -155,7 +155,8 @@ later:
   you, not group- or world-writable — or you get
   `*AgentInsecureSocketDirError`. In a parent others can write to, your
   directory can be renamed away and replaced, and the container would then be
-  signing with somebody else's agent.
+  signing with somebody else's agent. On a platform that is not Unix this
+  cannot be checked and `SocketDir` is always refused.
 - **Keep the path short.** A unix socket path is limited to roughly 108 bytes,
   and a deeply nested tenant or project root can exceed it; that arrives as an
   `*AgentListenError`.
@@ -180,7 +181,7 @@ defer sess.Stop(context.Background())
 ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 defer cancel()
 if r := sess.Stop(ctx); !r.Clean() {
-    log.Printf("%d signing operation(s) still running at shutdown", r.Abandoned)
+    log.Printf("shutdown not finished: %d signing operation(s) still running", r.Abandoned)
 }
 ```
 
@@ -191,12 +192,16 @@ if r := sess.Stop(ctx); !r.Clean() {
   inside a `Sign` your backend has not returned from — a TPM awaiting touch, a
   KMS that stopped answering — cannot be woken, so the report tells you how many
   were left rather than waiting forever or pretending it was clean.
+- `Clean()` is also false when a handler had not finished but was not signing.
+  Then `Abandoned` is 0 and `Joined` is false, and the session's directory may
+  still be there for a moment.
 - A non-zero `Abandoned` is not a leak. Those handlers hold no connection. But
   one of them may still complete a signature for a client that attached *before*
   you called `Stop`. If that matters to you, tear the process down; if the
   abandoned work is your own, carry on.
 - If you cancel the context instead, wait on `sess.Done()` before assuming the
-  socket has been cleaned up.
+  socket has been cleaned up. After that, `sess.Err()` returns any error of
+  serving or cleanup.
 - Never hand `SockPath` to something that outlives the session — the path stops
   answering, and while it answers it will sign anything asked of it.
 
@@ -208,11 +213,8 @@ if r := sess.Stop(ctx); !r.Clean() {
 | `context.Canceled` on `StartAgent` | the context was already cancelled or expired when you called; a session under a dead context is refused rather than returned half-dead |
 | `*AgentSocketDirExistsError` | the `SocketDir` you named already exists. It is neither adopted nor cleared — adopting it would put the socket in a directory on terms xkms cannot see, and clearing it would delete whatever you keep there. Name a fresh directory per session |
 | `*AgentInsecureSocketDirError` | the **parent** of your `SocketDir` is a symlink, owned by another user, or writable by group or other. Note that this rules out the OS temporary directory as a parent; leave `SocketDir` empty if that is where you want the socket |
-| `*AgentInputError` on `SocketDir` | the parent of your `SocketDir` does not exist (it is not created for you), or you set both `SocketDir` and `WorkDir`, which say opposite things about who owns the directory |
-| `*AgentInputError` on `WorkDir` | the `WorkDir` you supplied is not an existing directory. It is not created for you: the session does not own what it did not create, so a typo would leave a directory behind on every run |
-| `*AgentListenError` wrapping `ErrAgentSocketInUse` | a session is already running in that `WorkDir`. Give each session its own directory, or leave `WorkDir` empty and let it pick one |
-| `*AgentListenError` wrapping `ErrAgentPathOccupied` | `<WorkDir>/agent.sock` holds something this session will not use — a file that is not a socket, or a socket left by a crashed run. It is never removed for you, because clearing one cannot be done without a window where another process could lose its live socket. Delete it yourself, or use a different `WorkDir` |
-| `*AgentListenError` otherwise | the socket could not be bound — usually a `WorkDir` that is not writable, or one that makes the socket path longer than the ~108-byte unix-socket limit |
+| `*AgentInputError` on `SocketDir` | the parent of your `SocketDir` does not exist or is not a directory. It is not created for you |
+| `*AgentListenError` | the socket could not be bound — usually a `SocketDir` that makes the socket path longer than the ~108-byte unix-socket limit |
 | git: `error: Load key ... invalid format` | `user.signingkey` points at a **private** key file; it must be the public key |
 | git: `sign_and_send_pubkey: no mutual signature supported` | the tool asked for an algorithm the key cannot produce; check the key's algorithm |
 | `git verify-commit` fails but the commit has `gpgsig` | the signature does not match the key in `allowedSignersFile` — a real failure, not a configuration nit |

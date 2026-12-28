@@ -1,6 +1,6 @@
 # Attested Peer — Using it
 
-> **Status: NORMATIVE** · Feature: `attested-peer` · Repo: `go-xkms` · Last verified: 2026-10-02
+> **Status: NORMATIVE** · Feature: `attested-peer` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Two parties: the **quoter** (the peer that must prove its state) and the
 **verifier** (the side that decides). Both import `pkg/attestation/peer`
@@ -75,7 +75,8 @@ admit()
 1. Decide the policy: the attestation key anchors and the PCR baseline you
    enrolled (go-xkms ships no reference values), and, if your peers' TLS
    certificates are IDevIDs, a `DeviceIdentity` policy so a quote from another
-   TPM is refused. Name the permissions that need an attested caller and the
+   TPM is refused. The device CA must then be an `idevid-issuer` root in the
+   trust-root store (`api.md`). Name the permissions that need an attested caller and the
    maximum evidence age.
 2. Pick the mode. `required` refuses a gated call from any peer without
    fresh, passing evidence. `optional` lets a peer that has never submitted

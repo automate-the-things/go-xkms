@@ -321,10 +321,6 @@ func (s *mockKeystoreServer) IsRevoked(_ context.Context, _ *pb.IsRevokedRequest
 	return &pb.IsRevokedResponse{Revoked: false}, nil
 }
 
-func (s *mockKeystoreServer) IssueEKCertificate(_ context.Context, _ *pb.IssueEKCertificateRequest) (*pb.IssueEKCertificateResponse, error) {
-	return &pb.IssueEKCertificateResponse{CertificatePem: []byte("-----BEGIN CERTIFICATE-----\nek\n-----END CERTIFICATE-----"), SerialNumber: "EK1234"}, nil
-}
-
 func (s *mockKeystoreServer) IssueAKCertificate(_ context.Context, _ *pb.IssueAKCertificateRequest) (*pb.IssueAKCertificateResponse, error) {
 	return &pb.IssueAKCertificateResponse{CertificatePem: []byte("-----BEGIN CERTIFICATE-----\nak\n-----END CERTIFICATE-----"), SerialNumber: "AK1234"}, nil
 }
@@ -1030,15 +1026,6 @@ func TestIsRevoked_Connected(t *testing.T) {
 	resp, err := tr.IsRevoked(context.Background(), &transport.IsRevokedRequest{SerialNumber: "ABCD"})
 	require.NoError(t, err)
 	assert.False(t, resp.Revoked)
-}
-
-func TestIssueEKCertificate_Connected(t *testing.T) {
-	tr, cleanup := newBufconnTransport(t)
-	defer cleanup()
-
-	resp, err := tr.IssueEKCertificate(context.Background(), &transport.IssueEKCertificateRequest{})
-	require.NoError(t, err)
-	assert.NotEmpty(t, resp.CertificatePEM)
 }
 
 func TestIssueAKCertificate_Connected(t *testing.T) {

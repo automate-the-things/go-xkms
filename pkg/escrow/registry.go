@@ -87,7 +87,11 @@ func (r *Registry) Agents() []string {
 // EscrowKeyAll sends the escrow request to ALL registered agents.
 // This implements the belt-and-suspenders approach where key material is
 // replicated to every escrow agent. Returns receipts from all agents that
-// succeeded. Returns an error only if ALL agents fail.
+// succeeded. When only some agents fail, the receipts are returned together
+// with the joined errors of the agents that failed, each inspectable with
+// errors.Is: a caller must keep the receipts even though the error is not
+// nil. When ALL agents fail there are no receipts and the error leads with
+// ErrEscrowFailed.
 func (r *Registry) EscrowKeyAll(ctx context.Context, req *EscrowRequest) ([]*EscrowReceipt, error) {
 	if req == nil {
 		return nil, ErrNilRequest
@@ -125,7 +129,7 @@ func (r *Registry) EscrowKeyAll(ctx context.Context, req *EscrowRequest) ([]*Esc
 		return nil, &xerrs.Joined{Lead: ErrEscrowFailed, Cause: errors.Join(errs...)}
 	}
 
-	return receipts, nil
+	return receipts, errors.Join(errs...)
 }
 
 // RecoverKeyAny tries each registered agent until one succeeds in recovering
@@ -165,7 +169,9 @@ func (r *Registry) RecoverKeyAny(ctx context.Context, req *RecoverRequest) (*Rec
 }
 
 // ListAll returns escrow records from all registered agents, aggregated
-// into a single slice.
+// into a single slice. When an agent fails, the records of the others are
+// returned together with the joined errors of the agents that failed, each
+// inspectable with errors.Is: the list is then incomplete.
 func (r *Registry) ListAll(ctx context.Context) ([]EscrowRecord, error) {
 	r.mu.RLock()
 	agentsCopy := make(map[string]EscrowAgent, len(r.agents))
@@ -192,11 +198,7 @@ func (r *Registry) ListAll(ctx context.Context) ([]EscrowRecord, error) {
 		allRecords = append(allRecords, records...)
 	}
 
-	if len(allRecords) == 0 && len(errs) > 0 {
-		return nil, errors.Join(errs...)
-	}
-
-	return allRecords, nil
+	return allRecords, errors.Join(errs...)
 }
 
 // RevokeEscrowAll sends the revoke request to ALL registered agents, mirroring
