@@ -1028,11 +1028,6 @@ func (s *TestXKMSService) IsRevoked(ctx context.Context, req *xkms.IsRevokedRequ
 
 // TCG CA operations
 
-// IssueEKCertificate issues an Endorsement Key certificate.
-func (s *TestXKMSService) IssueEKCertificate(ctx context.Context, req *xkms.IssueEKCertificateRequest) (*xkms.IssueEKCertificateResponse, error) {
-	return nil, ErrNotImplemented
-}
-
 // IssueAKCertificate issues an Attestation Key certificate.
 func (s *TestXKMSService) IssueAKCertificate(ctx context.Context, req *xkms.IssueAKCertificateRequest) (*xkms.IssueAKCertificateResponse, error) {
 	return nil, ErrNotImplemented
