@@ -559,6 +559,30 @@ func TestFrostBackend_RotateKey_FailureKeepsOldKey(t *testing.T) {
 	}
 }
 
+// TestFrostBackend_RotateKey_GeneratorErrorKeepsOldKey proves a rotation
+// whose key generation fails reports the cause and keeps the old key.
+func TestFrostBackend_RotateKey_GeneratorErrorKeepsOldKey(t *testing.T) {
+	backend, err := NewBackend(&Config{
+		DAOs:          testutil.NewMemoryDAOFactory(),
+		SecretBackend: newMockSecretBackend(),
+	})
+	require.NoError(t, err)
+	attrs := &types.KeyAttributes{CN: "test-key", StoreType: types.StoreFrost}
+	oldPkg, _ := testKeyPackage(attrs.CN)
+	require.NoError(t, backend.ImportKeyPackage(context.Background(), attrs, oldPkg))
+	backend.keyGenerator = errKeyGenerator{errInjected}
+
+	err = backend.RotateKey(context.Background(), attrs)
+	require.ErrorIs(t, err, errInjected)
+	assert.ErrorContains(t, err, "key generation failed")
+
+	keyID, err := storageKeyIDOf(attrs)
+	require.NoError(t, err)
+	got, _, err := backend.keystore.LoadKeyPackage(context.Background(), keyID, 0)
+	require.NoError(t, err, "a failed rotation must keep the old key")
+	assert.Equal(t, oldPkg, got)
+}
+
 // TestFrostBackend_RotateKey_FailureRestoresMissingShares proves that putting
 // the old records back also removes the shares only the new package had.
 func TestFrostBackend_RotateKey_FailureRestoresMissingShares(t *testing.T) {
@@ -702,6 +726,13 @@ type fixedKeyGenerator []*KeyPackage
 
 func (g fixedKeyGenerator) Generate(FrostConfig) ([]*KeyPackage, *PublicKeyPackage, error) {
 	return g, nil, nil
+}
+
+// errKeyGenerator is a KeyGenerator that always fails with err.
+type errKeyGenerator struct{ err error }
+
+func (g errKeyGenerator) Generate(FrostConfig) ([]*KeyPackage, *PublicKeyPackage, error) {
+	return nil, nil, g.err
 }
 
 func TestFrostBackend_RotateKey_NotFound(t *testing.T) {
