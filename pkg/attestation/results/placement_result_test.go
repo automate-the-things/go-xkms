@@ -49,8 +49,8 @@ func placedAppraisal(p *appraisal.Placement) *appraisal.AttestationResult {
 
 // TestResults_PlacementResultNeverAffirms: the node result makes no claim
 // for a verified document, contraindicates for a forged one and warns for
-// one that could not be judged; no outcome affirms, and only a verified
-// document's claims are carried.
+// one that could not be judged; a skipped one makes no claim either. No
+// outcome affirms, and only a verified document's claims are carried.
 func TestResults_PlacementResultNeverAffirms(t *testing.T) {
 	iss, _ := newIssuer(t)
 	for name, tc := range map[string]struct {
@@ -69,9 +69,9 @@ func TestResults_PlacementResultNeverAffirms(t *testing.T) {
 			refusedPlacement(appraisal.AppraisalAbsent), TrustVector{SourcedData: ValueWarning}, TierWarning,
 			appraisal.Placement{Outcome: appraisal.AppraisalAbsent, Detail: "the document was not accepted"}, "",
 		},
-		"unknown outcome": {
-			refusedPlacement("maybe"), TrustVector{SourcedData: ValueContraindicated}, TierContraindicated,
-			appraisal.Placement{Outcome: "maybe", Detail: "the document was not accepted"}, "",
+		"skipped": {
+			refusedPlacement(appraisal.AppraisalSkipped), TrustVector{}, TierNone,
+			appraisal.Placement{Outcome: appraisal.AppraisalSkipped, Detail: "the document was not accepted"}, "",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -96,6 +96,22 @@ func TestResults_PlacementResultNeverAffirms(t *testing.T) {
 				t.Errorf("node result has root class %q and checks %+v, want neither", node.RootClass, node.Basis.Checks)
 			}
 		})
+	}
+}
+
+// TestResults_UnknownPlacementOutcomeRefused: a placement whose outcome is
+// not one of the appraisal package's words, or is empty, issues no result of
+// any layer, signed or not.
+func TestResults_UnknownPlacementOutcomeRefused(t *testing.T) {
+	iss, _ := newIssuer(t)
+	for _, outcome := range []appraisal.AppraisalOutcome{"maybe", "PASS", ""} {
+		ar := placedAppraisal(refusedPlacement(outcome))
+		if rs, err := iss.Results("acme", ar); !errors.Is(err, ErrInvalidResult) || rs != nil {
+			t.Errorf("Results with outcome %q = %+v, %v; want ErrInvalidResult", outcome, rs, err)
+		}
+		if tokens, err := iss.IssueResults("acme", ar); !errors.Is(err, ErrInvalidResult) || tokens != nil {
+			t.Errorf("IssueResults with outcome %q = %q, %v; want ErrInvalidResult", outcome, tokens, err)
+		}
 	}
 }
 
