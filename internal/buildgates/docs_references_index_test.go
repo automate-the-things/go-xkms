@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -14,6 +15,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"golang.org/x/net/html"
 )
 
 const (
@@ -48,6 +51,17 @@ var (
 	// an HTML copy.
 	indexedFile = regexp.MustCompile("`([A-Za-z0-9][A-Za-z0-9._/-]*(?:\\.(?:txt|pdf|html|md)|" + figuresSuffix + "/))`")
 	replacedRow = regexp.MustCompile("^\\| `([^`]+)`")
+	// entryLink is a Markdown link, with its target; an image is not one.
+	entryLink = regexp.MustCompile(`(^|[^!])\[[^\]]*\]\(([^)#\s]+)(?:#[^)]*)?\)`)
+	// entryDash ends the heading of an entry.
+	entryDash = regexp.MustCompile(`\s—`)
+	// itemMarker starts a list item. thematicBreak, codeFence and otherBlock
+	// (a heading, a table row, a block quote) are the lines beside it that end
+	// a paragraph.
+	itemMarker    = regexp.MustCompile(`^(?:[-*+]|[0-9]{1,9}[.)])(?:[ \t]+|$)`)
+	thematicBreak = regexp.MustCompile(`^(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$`)
+	codeFence     = regexp.MustCompile("^(?:(`{3,})[^`]*|(~{3,}).*)$")
+	otherBlock    = regexp.MustCompile(`^(?:#{1,6}(?:[ \t]|$)|\||>)`)
 	// commentBreak is a line break inside a sentence: the comment leader of
 	// the next line belongs to the break.
 	commentBreak = regexp.MustCompile(`\s*\n\s*(?://|\*|#|>)*\s*`)
@@ -73,35 +87,83 @@ func referenceFiles(root string) ([]string, error) {
 }
 
 // listItems returns the items of a page's lists, each with all its lines. An
-// item ends at the next item, nested or not, and at a line that is not
-// indented.
+// item ends at the next item, nested or not. An indented line belongs to the
+// open item. A line that is not indented belongs to it only where it
+// continues a paragraph: directly after a line of the item's text, and not
+// itself a heading, a table row, a block quote, a code fence or a thematic
+// break. The lines of a code block start no item.
 func listItems(text string) []string {
 	var items []string
-	open := false
+	open := false      // an item takes lines
+	paragraph := false // the line before was text of the open item
+	fence := ""        // the marker of the code block the line is in
+	add := func(line string) {
+		if open {
+			items[len(items)-1] += "\n" + line
+		}
+	}
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
-		switch {
-		case strings.HasPrefix(trimmed, "- "):
-			items = append(items, trimmed)
-			open = true
-		case open && (trimmed == "" || strings.HasPrefix(line, " ")):
-			items[len(items)-1] += "\n" + trimmed
-		default:
-			open = false
+		indented := trimmed != line && strings.ContainsAny(line[:1], " \t")
+		if fence != "" {
+			if !open || indented || trimmed == "" {
+				add(trimmed)
+				if len(trimmed) >= len(fence) && strings.Trim(trimmed, fence[:1]) == "" {
+					fence = ""
+				}
+				continue
+			}
+			// The item ends, and the code block in it.
+			fence, open = "", false
 		}
+		marker := itemMarker.FindString(trimmed)
+		rule := thematicBreak.MatchString(trimmed)
+		fenced := codeFence.FindStringSubmatch(trimmed)
+		switch {
+		case trimmed == "":
+			paragraph = false
+		case marker != "" && !rule:
+			items = append(items, trimmed)
+			open, paragraph = true, len(trimmed) > len(marker)
+			continue
+		case rule, fenced != nil, otherBlock.MatchString(trimmed):
+			open, paragraph = open && indented, false
+			if fenced != nil {
+				fence = fenced[1] + fenced[2]
+			}
+		default:
+			open = open && (indented || paragraph)
+			paragraph = open
+		}
+		add(trimmed)
 	}
 	return items
 }
 
-// indexEntries returns the names an index has an entry for: those a list
-// item starts with, before its dash.
+// indexEntries returns the names an index has an entry for: those in the
+// heading of a list item, before its dash, where the item starts with one. A
+// name is a file name in backticks or the target of a local link. A remote
+// link names no copy, whatever its text says.
 func indexEntries(text string) map[string]bool {
 	entries := map[string]bool{}
 	for _, item := range listItems(text) {
-		if !strings.HasPrefix(item, "- `") {
+		head, ok := strings.CutPrefix(item, "- ")
+		if !ok {
 			continue
 		}
-		head, _, _ := strings.Cut(item, " —")
+		if dash := entryDash.FindStringIndex(head); dash != nil {
+			head = head[:dash[0]]
+		}
+		head = entryLink.ReplaceAllStringFunc(strings.TrimSpace(head), func(link string) string {
+			m := entryLink.FindStringSubmatch(link)
+			if name, local := localPath(m[2]); local {
+				return m[1] + "`" + name + "`"
+			}
+			return m[1] + "link"
+		})
+		if !strings.HasPrefix(head, "`") {
+			continue
+		}
 		for _, m := range indexedFile.FindAllStringSubmatch(head, -1) {
 			entries[m[1]] = true
 		}
@@ -109,12 +171,100 @@ func indexEntries(text string) map[string]bool {
 	return entries
 }
 
+// localPath returns the decoded path of a link or an image source, and false
+// for one that is not a file beside the page: another host's, or one with its
+// data inline.
+func localPath(ref string) (string, bool) {
+	u, err := url.Parse(ref)
+	if err != nil {
+		return ref, true
+	}
+	switch {
+	case u.Host != "", u.Scheme == "http", u.Scheme == "https", u.Scheme == "data", u.Scheme == "mailto":
+		return "", false
+	case u.Scheme != "":
+		return ref, true
+	}
+	return strings.TrimPrefix(u.Path, "./"), true
+}
+
+// localImages returns the files the img elements of an HTML copy show, named
+// from docs/references. name is the copy's own name there. A source that
+// cannot be a file of docs/references is returned too: it has no file there.
+func localImages(name, text string) []string {
+	var images []string
+	for z := html.NewTokenizer(strings.NewReader(text)); ; {
+		switch z.Next() {
+		case html.ErrorToken: // the end: a string has no other error
+			return images
+		case html.StartTagToken, html.SelfClosingTagToken:
+		default:
+			continue
+		}
+		token := z.Token()
+		if token.Data != "img" {
+			continue
+		}
+		for _, a := range token.Attr {
+			if a.Key != "src" {
+				continue
+			}
+			src, local := localPath(strings.TrimSpace(a.Val))
+			if !local || src == "" {
+				continue
+			}
+			if !path.IsAbs(src) {
+				src = path.Join(path.Dir(name), src)
+			}
+			if !slices.Contains(images, src) {
+				images = append(images, src)
+			}
+		}
+	}
+}
+
+// copyImages returns the images of each HTML copy among files.
+func copyImages(files []string, read func(string) ([]byte, error)) (map[string][]string, error) {
+	images := map[string][]string{}
+	for _, f := range files {
+		if ext := strings.ToLower(path.Ext(f)); ext != ".html" && ext != ".htm" {
+			continue
+		}
+		b, err := read(f)
+		if err != nil {
+			return nil, err
+		}
+		images[f] = localImages(f, string(b))
+	}
+	return images, nil
+}
+
+// imageProblems returns the images of the HTML copies that have no file or no
+// digest.
+func imageProblems(images map[string][]string, files []string, sums map[string]string) []string {
+	var problems []string
+	for page, sources := range images {
+		for _, src := range sources {
+			if !slices.Contains(files, src) {
+				problems = append(problems, page+" shows "+src+", which is not there")
+			}
+			if _, ok := sums[src]; !ok {
+				problems = append(problems, page+" shows "+src+", which has no digest")
+			}
+		}
+	}
+	sort.Strings(problems)
+	return problems
+}
+
 // unlistedReferences returns the files that have no entry in the list of
 // their folder's index: a name in the table of replaced documents or in
 // another entry's text is not one. indexes has each folder's README.md; a
-// file in a folder without one is unlisted. The figures of an HTML copy are
-// listed by their folder, and a page go-xkms wrote itself by a link too.
-func unlistedReferences(files []string, indexes map[string]string) []string {
+// file in a folder without one is unlisted. A figure is listed when its
+// folder has an entry and an HTML copy beside that folder shows the figure;
+// images has the figures of each copy. A page go-xkms wrote itself is listed
+// by a link anywhere in the index too.
+func unlistedReferences(files []string, indexes map[string]string, images map[string][]string) []string {
 	entries := map[string]map[string]bool{}
 	for dir, text := range indexes {
 		entries[dir] = indexEntries(text)
@@ -123,7 +273,15 @@ func unlistedReferences(files []string, indexes map[string]string) []string {
 	for _, f := range files {
 		dir, name := path.Dir(f), path.Base(f)
 		if strings.HasSuffix(dir, figuresSuffix) {
-			dir, name = path.Dir(dir), path.Base(dir)+"/"
+			folder, parent := path.Base(dir)+"/", path.Dir(dir)
+			shown := false
+			for page, sources := range images {
+				shown = shown || path.Dir(page) == parent && slices.Contains(sources, f)
+			}
+			if !shown || !entries[parent][folder] {
+				missing = append(missing, f)
+			}
+			continue
 		}
 		text, ok := indexes[dir]
 		linked := slices.Contains(referenceOwnPages, f) && strings.Contains(text, "]("+name+")")
@@ -136,8 +294,8 @@ func unlistedReferences(files []string, indexes map[string]string) []string {
 }
 
 // brokenReferenceLinks returns the links of an index, and the copies its list
-// items and its table name, that exist says are not there. Paths are taken from the index's
-// own directory; a name in a directory that is not one of referenceFolders
+// items and its table name, that exist says are not there. Paths are taken
+// from the index's own directory; a name in a directory that is not one of referenceFolders
 // is a path in the repository or in another project, not a copy.
 func brokenReferenceLinks(text string, exists func(string) bool) []string {
 	var broken []string
@@ -274,12 +432,38 @@ func readReferences(t *testing.T) (files []string, indexes map[string]string) {
 	return files, indexes
 }
 
+// readReference reads one file of docs/references.
+func readReference(f string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(docsPathsRoot, filepath.FromSlash(referencesDir), filepath.FromSlash(f)))
+}
+
 // TestReferenceIndex_ListsEveryCopy asserts the index names every file of
-// docs/references.
+// docs/references, and an HTML copy shows every figure.
 func TestReferenceIndex_ListsEveryCopy(t *testing.T) {
 	files, indexes := readReferences(t)
-	for _, f := range unlistedReferences(files, indexes) {
-		t.Errorf("docs/references/%s is in no index", f)
+	images, err := copyImages(files, readReference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range unlistedReferences(files, indexes, images) {
+		t.Errorf("docs/references/%s is in no index, or is a figure no HTML copy shows", f)
+	}
+}
+
+// TestReferenceIndex_EveryImageIsThere asserts each image an HTML copy shows
+// from its own folder is there and has a digest.
+func TestReferenceIndex_EveryImageIsThere(t *testing.T) {
+	files, _ := readReferences(t)
+	images, err := copyImages(files, readReference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sums, err := parseSums(docsPathsRead(t, referencesDir+"/"+referencesSums))
+	if err != nil {
+		t.Fatalf("docs/references/%s: %v", referencesSums, err)
+	}
+	for _, p := range imageProblems(images, files, sums) {
+		t.Errorf("docs/references: %s", p)
 	}
 }
 
@@ -363,10 +547,7 @@ func TestReferenceIndex_SumsMatchEveryCopy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("docs/references/%s: %v", referencesSums, err)
 	}
-	read := func(f string) ([]byte, error) {
-		return os.ReadFile(filepath.Join(docsPathsRoot, filepath.FromSlash(referencesDir), filepath.FromSlash(f)))
-	}
-	for _, p := range sumProblems(files, sums, read) {
+	for _, p := range sumProblems(files, sums, readReference) {
 		t.Errorf("docs/references: %s", p)
 	}
 }
@@ -375,7 +556,7 @@ func TestReferenceIndex_SumsMatchEveryCopy(t *testing.T) {
 func TestReferenceIndex_Detects(t *testing.T) {
 	index := "- `a.txt` — one\n\n" + replacedHeader + "\n\n| Replaced | Current |\n|---|---|\n| `RFC 1` | `a.txt` |\n| `Old Profile v1` | `gone.pdf` |\n| `Old Draft` | `suit/gone.txt`, `other/gone.txt` |\n\n## Documents\n\n[x](missing.md) [y](https://example.org/z)\n| `RFC 2` | no |\n"
 
-	if got := unlistedReferences([]string{"a.txt", "b.txt", "rats/a.txt", "README.md", "new/README.md"}, map[string]string{".": index, "rats": ""}); !slices.Equal(got, []string{"b.txt", "rats/a.txt", "new/README.md"}) {
+	if got := unlistedReferences([]string{"a.txt", "b.txt", "rats/a.txt", "README.md", "new/README.md"}, map[string]string{".": index, "rats": ""}, nil); !slices.Equal(got, []string{"b.txt", "rats/a.txt", "new/README.md"}) {
 		t.Errorf("unlisted = %v", got)
 	}
 	exists := func(p string) bool { return p == "a.txt" }
@@ -471,11 +652,152 @@ func TestReferenceIndex_DetectsURLCitations(t *testing.T) {
 // TestReferenceIndex_DetectsAMissingFileOnALaterLine asserts the link check
 // reads every line of a list item.
 func TestReferenceIndex_DetectsAMissingFileOnALaterLine(t *testing.T) {
-	index := "- `a.txt`, `a.txt`,\n  `gone.pdf` — two\n  - `a.txt` with\n    `gone_files/`\n\n    and `gone.md`\n\nprose names `not-a-copy.md`\n"
+	index := "- `a.txt`, `a.txt`,\n  `gone.pdf` — two\n  - `a.txt` with\n    `gone_files/`\n\n    and `gone.md`\n\nprose names `not-a-copy.md`\n" +
+		"- `a.txt`,\n`unindented.pdf` — three\nwith `unindented.md`\n"
 	exists := func(p string) bool { return p == "a.txt" }
-	want := []string{"gone.pdf", "gone_files/", "gone.md"}
+	want := []string{"gone.pdf", "gone_files/", "gone.md", "unindented.pdf", "unindented.md"}
 	if got := brokenReferenceLinks(index, exists); !slices.Equal(got, want) {
 		t.Errorf("broken links = %v, want %v", got, want)
+	}
+}
+
+// TestReferenceIndex_ItemEnds asserts which unindented line after an item
+// still belongs to it.
+func TestReferenceIndex_ItemEnds(t *testing.T) {
+	const item = "- `a.txt` — one\n"
+	for name, c := range map[string]struct {
+		text string
+		want bool // the item names x.txt
+	}{
+		"text":                       {item + "`x.txt`\n", true},
+		"second line of text":        {item + "two\n`x.txt`\n", true},
+		"text after an indented one": {item + "  two\n`x.txt`\n", true},
+		"number sign in text":        {item + "#1 `x.txt`\n", true},
+		"code in text":               {item + "```a``` `x.txt`\n", true},
+		"after a blank line":         {item + "\n`x.txt`\n", false},
+		"indented after a blank":     {item + "\n  `x.txt`\n", true},
+		"indented after the end":     {item + "\ntwo\n  `x.txt`\n", false},
+		"another item":               {item + "- two `x.txt`\n", false},
+		"item with a star":           {item + "* two `x.txt`\n", false},
+		"numbered item":              {item + "1. two `x.txt`\n", false},
+		"heading":                    {item + "## `x.txt`\n", false},
+		"text after a heading":       {item + "## Two\n`x.txt`\n", false},
+		"table row":                  {item + "| `x.txt` |\n", false},
+		"block quote":                {item + "> `x.txt`\n", false},
+		"code fence":                 {item + "```\n`x.txt`\n```\n", false},
+		"code fence of tildes":       {item + "~~~ text\n`x.txt`\n~~~\n", false},
+		"after a code fence":         {item + "```\ntwo\n```\n`x.txt`\n", false},
+		"after an indented fence":    {item + "  ```\n  two\n  ```\n`x.txt`\n", false},
+		"in an indented fence":       {item + "  ```\n`x.txt`\n", false},
+		"thematic break":             {item + "---\n`x.txt`\n", false},
+		"thematic break of stars":    {item + "* * *\n`x.txt`\n", false},
+	} {
+		items := listItems(c.text)
+		if len(items) == 0 {
+			t.Errorf("%s: no item", name)
+			continue
+		}
+		if got := strings.Contains(items[0], "`x.txt`"); got != c.want {
+			t.Errorf("%s: the item names x.txt = %v, want %v", name, got, c.want)
+		}
+	}
+	if got := listItems("```\n- `x.txt` — an example\n```\n" + item); !slices.Equal(got, []string{strings.TrimSpace(item) + "\n"}) {
+		t.Errorf("items beside a code block = %q", got)
+	}
+}
+
+// TestReferenceIndex_EntryStartsWithALink asserts a local link in the heading
+// of an entry names a copy, and a link elsewhere does not.
+func TestReferenceIndex_EntryStartsWithALink(t *testing.T) {
+	for name, c := range map[string]struct {
+		text string
+		want []string
+	}{
+		"local link":             {"- [RFC 1](a.txt) — one\n", []string{"a.txt"}},
+		"link to a section":      {"- [RFC 1](./a.txt#section-2) — one\n", []string{"a.txt"}},
+		"beside a file name":     {"- `b.txt`, [RFC 1](a.txt),\n[figures](a_files/) — one\n", []string{"a.txt", "a_files/", "b.txt"}},
+		"dash on the next line":  {"- `b.txt`\n  — not [RFC 1](a.txt)\n", []string{"b.txt"}},
+		"after the dash":         {"- `b.txt` — replaces [RFC 1](a.txt)\n", []string{"b.txt"}},
+		"remote link":            {"- [RFC 1](https://example.org/a.txt) — one\n", nil},
+		"remote link, file name": {"- [`a.txt`](https://example.org/a.txt) — one\n", nil},
+		"remote link, no scheme": {"- `b.txt`, [`a.txt`](//example.org/a.txt) — one\n", []string{"b.txt"}},
+		"image":                  {"- ![RFC 1](a.txt) — one\n", nil},
+		"replaced documents":     {replacedHeader + "\n\n| Replaced | Current |\n|---|---|\n| [RFC 1](a.txt) | [RFC 2](b.txt) |\n", nil},
+	} {
+		var got []string
+		for e := range indexEntries(c.text) {
+			got = append(got, e)
+		}
+		sort.Strings(got)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: entries = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// TestReferenceIndex_ComparesFiguresByName asserts a figure is listed by the
+// HTML copy that shows it, and each image of a copy has its file and digest.
+func TestReferenceIndex_ComparesFiguresByName(t *testing.T) {
+	pages := map[string]string{
+		"b.html": "<p><img width=1\nsrc=\"b_files/one.png\"><IMG SRC='b_files/two%20a.png'/>" +
+			"<img src=b_files/one.png><img alt=none><img src=\"\">" +
+			"<img src=\"https://example.org/r.png\"><img src=\"HTTP://example.org/r.png\"><img src=\"//example.org/r.png\">" +
+			"<img src=\"data:image/png;base64,AAAA\"><!-- <img src=\"b_files/comment.png\"> -->",
+		"rats/c.html": "<img src=\"../b_files/unused.png\"><img src=\"c_files/one.png\">",
+	}
+	read := func(f string) ([]byte, error) {
+		text, ok := pages[f]
+		if !ok {
+			return nil, fs.ErrNotExist
+		}
+		return []byte(text), nil
+	}
+	images, err := copyImages([]string{"a.txt", "b.html", "rats/c.html"}, read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := images["b.html"], []string{"b_files/one.png", "b_files/two a.png"}; !slices.Equal(got, want) {
+		t.Fatalf("images of b.html = %q, want %q", got, want)
+	}
+	if got, want := images["rats/c.html"], []string{"b_files/unused.png", "rats/c_files/one.png"}; !slices.Equal(got, want) {
+		t.Fatalf("images of rats/c.html = %q, want %q", got, want)
+	}
+	if _, err := copyImages([]string{"gone.html"}, read); err == nil {
+		t.Error("a copy that cannot be read has images")
+	}
+
+	files := []string{"b.html", "b_files/one.png", "b_files/two a.png", "b_files/unrelated.pdf", "b_files/unused.png", "rats/c.html", "rats/c_files/one.png"}
+	indexes := map[string]string{".": "- `b.html` with `b_files/` — b\n", "rats": "- `c.html` with `c_files/` — c\n"}
+	// The copy of another folder shows unused.png, not one beside its folder.
+	if got, want := unlistedReferences(files, indexes, images), []string{"b_files/unrelated.pdf", "b_files/unused.png"}; !slices.Equal(got, want) {
+		t.Errorf("unlisted = %q, want %q", got, want)
+	}
+
+	sums := map[string]string{}
+	for _, f := range files {
+		sums[f] = ""
+	}
+	if got := imageProblems(images, files, sums); len(got) != 0 {
+		t.Errorf("problems of a whole folder = %q", got)
+	}
+	removed := slices.DeleteFunc(slices.Clone(files), func(f string) bool { return f == "b_files/two a.png" })
+	if got, want := imageProblems(images, removed, sums), []string{"b.html shows b_files/two a.png, which is not there"}; !slices.Equal(got, want) {
+		t.Errorf("problems of a removed figure = %q, want %q", got, want)
+	}
+	delete(sums, "b_files/one.png")
+	if got, want := imageProblems(images, files, sums), []string{"b.html shows b_files/one.png, which has no digest"}; !slices.Equal(got, want) {
+		t.Errorf("problems of a figure without a digest = %q, want %q", got, want)
+	}
+
+	for src, want := range map[string]string{
+		"/one.png":        "/one.png",
+		"file:///one.png": "file:/one.png",
+		"b_files/%zz.png": "b_files/%zz.png",
+		"../one.png":      "../one.png",
+	} {
+		if got := localImages("b.html", `<img src="`+src+`">`); !slices.Equal(got, []string{want}) {
+			t.Errorf("images of source %q = %q, want %q", src, got, want)
+		}
 	}
 }
 
@@ -484,22 +806,23 @@ func TestReferenceIndex_DetectsAMissingFileOnALaterLine(t *testing.T) {
 func TestReferenceIndex_DetectsADeletedEntry(t *testing.T) {
 	const name = "rfc-9846.txt"
 	index := docsPathsRead(t, path.Join(referencesDir, "README.md"))
-	if got := unlistedReferences([]string{name}, map[string]string{".": index}); len(got) != 0 {
+	if got := unlistedReferences([]string{name}, map[string]string{".": index}, nil); len(got) != 0 {
 		t.Fatalf("unlisted before the deletion = %v", got)
 	}
 	deleted := strings.Replace(index, "\n- `"+name+"` —", "\n- a document —", 1)
 	if deleted == index || !strings.Contains(deleted, "`"+name+"`") {
 		t.Fatalf("the index has no entry for %s, or its table does not name it", name)
 	}
-	if got := unlistedReferences([]string{name}, map[string]string{".": deleted}); !slices.Equal(got, []string{name}) {
+	if got := unlistedReferences([]string{name}, map[string]string{".": deleted}, nil); !slices.Equal(got, []string{name}) {
 		t.Errorf("unlisted = %v, want %s", got, name)
 	}
 
 	figures := []string{"b_files/image001.png"}
-	if got := unlistedReferences(figures, map[string]string{".": "- `b.html` with `b_files/` — b\n"}); len(got) != 0 {
+	images := map[string][]string{"b.html": figures}
+	if got := unlistedReferences(figures, map[string]string{".": "- `b.html` with `b_files/` — b\n"}, images); len(got) != 0 {
 		t.Errorf("unlisted figures = %v, want none", got)
 	}
-	if got := unlistedReferences(figures, map[string]string{".": "- `b.html` — b\n"}); !slices.Equal(got, figures) {
+	if got := unlistedReferences(figures, map[string]string{".": "- `b.html` — b\n"}, images); !slices.Equal(got, figures) {
 		t.Errorf("unlisted figures = %v, want %v", got, figures)
 	}
 }
