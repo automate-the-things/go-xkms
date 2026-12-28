@@ -353,16 +353,16 @@ func TestIssue_ReclaimsEveryPosition(t *testing.T) {
 	}
 }
 
-// The time a write may take on top does not wrap the longest lifetime into
-// an expiry in the past.
+// The longest lifetime does not wrap into an expiry in the past.
 func TestIssue_LongestLifetimeDoesNotWrap(t *testing.T) {
 	ctx := context.Background()
 	const lifetime = time.Duration(math.MaxInt64)
 	issuer, store, clk := slowStoreIssuer(t, lifetime)
 	store.afterPut = func() { clk.Advance(time.Second) }
+	activated := clk.Now()
 	nonce := mustIssue(t, issuer)
-	if whole := clk.Now().Add(lifetime); nonce.ExpiresAt.Before(whole) || nonce.ExpiresAt.After(whole.Add(lifetime/allowanceShare)) {
-		t.Fatalf("a nonce returned at %v expires at %v, want the whole lifetime and at most a tenth more", clk.Now(), nonce.ExpiresAt)
+	if want := activated.Add(lifetime); !nonce.ExpiresAt.Equal(want) || !nonce.ExpiresAt.After(clk.Now()) {
+		t.Fatalf("a nonce activated at %v expires at %v, want %v", activated, nonce.ExpiresAt, want)
 	}
 	if removed, err := issuer.Sweep(ctx, "tenant-a"); err != nil || removed != 0 {
 		t.Fatalf("Sweep = (%d, %v), want (0, nil)", removed, err)
@@ -399,7 +399,8 @@ func TestSweep_RemovesARecordThatExpiresDuringThePass(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// slow is how long the second read of the first pass takes.
-		slow          time.Duration
+		slow time.Duration
+		// cancel cancels the context during the last read of the first pass.
 		cancel        bool
 		removed, stay int
 		want          error
@@ -407,6 +408,7 @@ func TestSweep_RemovesARecordThatExpiresDuringThePass(t *testing.T) {
 		{"it expires as the pass ends", left, false, 1, 3, nil},
 		{"it is still valid as the pass ends", left - time.Nanosecond, false, 0, 4, nil},
 		{"the context is cancelled meanwhile", left, true, 0, 4, context.Canceled},
+		{"the context is cancelled and nothing expired", 0, true, 0, 4, context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issuer, store, clk := slowStoreIssuer(t, DefaultLifetime)
