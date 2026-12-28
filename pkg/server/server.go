@@ -3317,7 +3317,9 @@ func (s *Server) tlsServerCertLoads(xkmsCA tlsBootstrapCA, serverCN string, keys
 // tlsServerCertGone returns nil when the backend proves that the TLS server
 // key or its certificate is gone, and otherwise loadErr, with which the
 // certificate failed to load, as an error. The CA reports a missing key and
-// an unreachable key service alike, so the backend itself is asked.
+// an unreachable key service alike, so the backend itself is asked. Its key
+// lookup alone proves no loss: a backend over a remote key service reports a
+// missing local record as a missing key, before it asks the service.
 func (s *Server) tlsServerCertGone(xkmsCA tlsBootstrapCA, serverCN string, keystoreType types.StoreType, loadErr error) error {
 	backend := xkmsCA.KeyStore()
 	if backend == nil {
@@ -3328,21 +3330,20 @@ func (s *Server) tlsServerCertGone(xkmsCA tlsBootstrapCA, serverCN string, keyst
 	}
 	attrs := tlsServerKeyAttributes(serverCN)
 	_, cause := backend.GetKey(s.ctx, attrs)
-	switch {
-	case errors.Is(cause, backendpkg.ErrKeyNotFound):
-		return nil
-	case cause != nil:
-		// A backend may hide why it cannot read the key; its signer says it.
+	if cause != nil {
+		// The signer asks where the key is held, and says what a backend may
+		// hide about why it cannot read the key.
 		_, signErr := backend.Signer(s.ctx, attrs)
-		if errors.Is(signErr, backendpkg.ErrKeyNotFound) || errors.Is(signErr, backenderr.ErrKeyDestroyed) {
+		switch {
+		case errors.Is(signErr, backendpkg.ErrKeyNotFound), errors.Is(signErr, backenderr.ErrKeyDestroyed):
 			return nil
+		case signErr == nil && errors.Is(cause, backendpkg.ErrKeyNotFound):
+			cause = &errs.Detail{Err: cause, Detail: "the key exists but this deployment has no record of it"}
 		}
 		cause = errors.Join(cause, signErr)
-	default:
-		if _, cause = backend.GetCert(s.ctx, serverCN); errors.Is(cause, xkms.ErrCertNotFound) ||
-			errors.Is(cause, certstore.ErrCertNotFound) || errors.Is(cause, storage.ErrNotFound) || errors.Is(cause, os.ErrNotExist) {
-			return nil
-		}
+	} else if _, cause = backend.GetCert(s.ctx, serverCN); errors.Is(cause, xkms.ErrCertNotFound) ||
+		errors.Is(cause, certstore.ErrCertNotFound) || errors.Is(cause, storage.ErrNotFound) || errors.Is(cause, os.ErrNotExist) {
+		return nil
 	}
 	return &ErrTLSCertOp{Operation: "load TLS server certificate with its key", Err: errors.Join(loadErr, cause)}
 }

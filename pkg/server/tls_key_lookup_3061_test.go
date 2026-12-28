@@ -32,8 +32,10 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/internal/backenderr"
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -96,6 +98,86 @@ func TestEnsureTLSServerCert_FailedLoadWithoutAdoption(t *testing.T) {
 			require.Equal(t, stored.Raw, issuer.backend.cert.Raw, "the backend keeps the certificate")
 		})
 	}
+}
+
+// nonAdoptingBackend is a backend that cannot take over a key.
+type nonAdoptingBackend struct {
+	xkms.Backend
+}
+
+// TestEnsureTLSServerCert_RecordMiss requires a missing key record to prove
+// nothing by itself: the stored certificate is replaced only when the signer
+// lookup reports the key gone, on every way that leaves the key without
+// adoption (go-xkms#3061).
+func TestEnsureTLSServerCert_RecordMiss(t *testing.T) {
+	unreachable := errors.New("key service unreachable")
+	ways := map[string]func(s *Server, b *remoteKeyBackend){
+		"adoption not supported": func(_ *Server, b *remoteKeyBackend) {
+			b.adoptErr = backendpkg.ErrNotSupported
+		},
+		"adoption finds no key": func(_ *Server, b *remoteKeyBackend) {
+			b.adoptErr = backendpkg.ErrKeyNotFound
+		},
+		"local custody, no adopter": func(s *Server, b *remoteKeyBackend) {
+			s.config.CA.Identity[0].Keys[0].Custody = types.KeyCustodyModeLocal
+			s.backends[string(types.StoreAWSKMS)] = nonAdoptingBackend{Backend: b}
+		},
+	}
+	for name, tc := range map[string]struct {
+		keyGone bool
+		signErr error
+		want    error // nil when the certificate is replaced
+	}{
+		"signer cannot reach the service": {signErr: unreachable, want: unreachable},
+		"signer reports the key missing":  {keyGone: true},
+		"signer finds the key":            {want: backendpkg.ErrKeyNotFound},
+	} {
+		for way, prepare := range ways {
+			t.Run(name+", "+way, func(t *testing.T) {
+				s, issuer := newRemoteKeyServer(t)
+				stored := storedCert3061(t, s, issuer.backend.key)
+				issuer.stored, issuer.backend.cert = stored, stored
+				issuer.backend.signErr = tc.signErr
+				if tc.keyGone {
+					issuer.backend.key = nil
+				}
+				prepare(s, issuer.backend)
+
+				err := s.ensureTLSServerCert(issuer, types.StoreAWSKMS)
+				if tc.want == nil {
+					require.NoError(t, err)
+					requireServes(t, issuer)
+					require.NotEqual(t, stored.Raw, issuer.stored.Raw, "the CA has a new certificate")
+					require.Equal(t, issuer.stored.Raw, issuer.backend.cert.Raw, "the backend has the new certificate")
+					return
+				}
+				var op *ErrTLSCertOp
+				require.ErrorAs(t, err, &op)
+				require.ErrorIs(t, err, tc.want)
+				if tc.signErr == nil {
+					require.ErrorContains(t, err, "no record of it")
+				}
+				require.NotNil(t, issuer.stored, "the CA keeps the certificate")
+				require.Equal(t, stored.Raw, issuer.stored.Raw, "the CA keeps the certificate")
+				require.NotNil(t, issuer.backend.cert, "the backend keeps the certificate")
+				require.Equal(t, stored.Raw, issuer.backend.cert.Raw, "the backend keeps the certificate")
+			})
+		}
+	}
+}
+
+// TestTLSServerCertGone_SoftwareKey requires a software key that is gone to
+// count as gone, so that the start issues a new certificate for it.
+func TestTLSServerCertGone_SoftwareKey(t *testing.T) {
+	provider, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+	require.NoError(t, err)
+	backend, err := xkms.New(&xkms.BackendConfig{Backend: provider, CertStorage: storage.New()})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, backend.Close()) })
+	s, issuer := newRemoteKeyServer(t)
+	s.backends = map[string]xkms.Backend{string(types.StoreSoftware): backend}
+
+	require.NoError(t, s.tlsServerCertGone(issuer, "test-cn", types.StoreSoftware, errors.New("the certificate does not load")))
 }
 
 // TestEnsureTLSServerCert_InconclusiveKeyLookup requires the start to end
