@@ -82,7 +82,7 @@ docker compose run --rm integration-test go test -v -tags=integration -run TestG
 `integration-test` as `docker-compose.yml` sets it:
 
 ```bash
-go test -v -tags=integration,pkcs11,codec_cbor,codec_json,codec_msgpack,gms_pure_go \
+go test -v -count=1 -tags=integration,pkcs11,codec_cbor,codec_json,codec_msgpack,gms_pure_go \
   ./test/integration/pkcs8 ./test/integration/crypto ./test/integration/pkcs11
 ```
 
