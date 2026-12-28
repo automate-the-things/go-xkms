@@ -85,8 +85,12 @@ func redeemInviteFIDO2(
 		return nil, err
 	}
 
+	optionsJSON, err := withoutServerTimeout([]byte(beginResp.OptionsJSON))
+	if err != nil {
+		return nil, ceremonyFailure(ErrFinishInviteRegistrationFailed, pin, err)
+	}
 	attestation, err := adapter.MakeCredential(ctx, &webauthnclient.CeremonyOptions{
-		OptionsJSON: []byte(beginResp.OptionsJSON),
+		OptionsJSON: optionsJSON,
 		Origin:      origin,
 		PIN:         pin,
 	})
@@ -234,8 +238,8 @@ Examples:
 			fidoConfig := fido2.DefaultConfig
 			fidoConfig.DevicePath = devicePath
 			fidoConfig.RequireUserVerification = requireUV
-			fidoConfig.UserPresenceTimeout = timeout
-			enumerator := fido2.NewDefaultEnumerator()
+			fidoConfig.Timeout = timeout
+			enumerator := cfg.HIDDeviceEnumerator()
 
 			adapter, err := webauthnclient.NewHardwareAdapter(&fidoConfig, enumerator)
 			if err != nil {

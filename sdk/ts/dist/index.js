@@ -419,10 +419,6 @@ var CaClient = class {
   isRevoked(serial) {
     return this.http.request("GET", `${BASE}/revoked/${encodePathSegment(serial)}`);
   }
-  /** POST /api/v1/ca/tcg/ek */
-  issueEK(req) {
-    return this.http.request("POST", `${BASE}/tcg/ek`, { body: req });
-  }
   /** POST /api/v1/ca/tcg/ak */
   issueAK(req) {
     return this.http.request("POST", `${BASE}/tcg/ak`, { body: req });
