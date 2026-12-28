@@ -575,7 +575,7 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   (256 KiB, `request_body.go:38`) and replaces `r.Body` with a buffered
   copy; every later consumer — `TenantAuthMiddleware`
   (`handlers/tenant_auth.go:102`), and `parseKID`/`parseJWS` through
-  `parseSignedRequest` (`handlers/service.go:1349`) — calls
+  `parseSignedRequest` (`handlers/service.go:1357`) — calls
   `server.RequestBody` (`request_body.go:102`) and gets those bytes without
   touching the connection. A failed read is remembered, so a second caller
   gets the same `*server.RequestBodyError` rather than reading the rest of an
