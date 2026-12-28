@@ -141,6 +141,81 @@ func testStackProblems(files []string, content map[string]string, lib string) ([
 	return problems, compared, nil
 }
 
+// stackMounts returns the mounts of one service by target, as compose merges
+// them: a later file replaces the mount at a target, and the whole list only
+// with the tags !override and !reset.
+func stackMounts(files []string, content map[string]string, service string) (map[string]stackMount, error) {
+	mounts := map[string]stackMount{}
+	for _, f := range files {
+		var doc struct {
+			Services map[string]struct {
+				Volumes yaml.Node `yaml:"volumes"`
+			} `yaml:"services"`
+		}
+		if err := yaml.Unmarshal([]byte(content[f]), &doc); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", f, err)
+		}
+		volumes := doc.Services[service].Volumes
+		if volumes.Tag == "!override" || volumes.Tag == "!reset" {
+			clear(mounts)
+		}
+		if volumes.Tag == "!reset" {
+			continue
+		}
+		for _, v := range volumes.Content {
+			var m stackMount
+			var short string
+			if v.Decode(&short) == nil {
+				m = shortMount(short)
+			} else if err := v.Decode(&m); err != nil {
+				return nil, fmt.Errorf("%s service %s: a volume does not parse: %w", f, service, err)
+			}
+			mounts[path.Clean(m.Target)] = m
+		}
+	}
+	return mounts, nil
+}
+
+// stackMount is a compose volume entry in its long form.
+type stackMount struct {
+	Type   string `yaml:"type"`
+	Source string `yaml:"source"`
+	Target string `yaml:"target"`
+}
+
+// shortMount reads source:target[:options]. A source that is no path names a
+// volume, and an entry without a source is an anonymous one.
+func shortMount(entry string) stackMount {
+	source, rest, found := strings.Cut(entry, ":")
+	if !found {
+		return stackMount{Type: "volume", Target: entry}
+	}
+	target, _, _ := strings.Cut(rest, ":")
+	m := stackMount{Type: "volume", Source: source, Target: target}
+	if strings.HasPrefix(source, ".") || strings.HasPrefix(source, "/") || strings.HasPrefix(source, "~") {
+		m.Type = "bind"
+	}
+	return m
+}
+
+// checkoutMountProblem says what is wrong with the mount a service has at
+// /workspace, where its command runs. It is empty when the checkout root is
+// bound there.
+func checkoutMountProblem(files []string, content map[string]string, service string) (string, error) {
+	mounts, err := stackMounts(files, content, service)
+	if err != nil {
+		return "", err
+	}
+	m, ok := mounts["/workspace"]
+	switch {
+	case !ok:
+		return fmt.Sprintf("service %s mounts nothing at /workspace: it tests the sources of its image, not this checkout", service), nil
+	case m.Type != "bind" || m.Source == "" || path.Clean(m.Source) != ".":
+		return fmt.Sprintf("service %s mounts %s %q at /workspace; want a bind mount of the checkout root (.)", service, m.Type, m.Source), nil
+	}
+	return "", nil
+}
+
 // TestComposeTestStacksStartWhatTheyName: the stack of `make
 // compose-test-integration` builds and mounts this checkout, and its test
 // services load the PKCS#11 library their image has.
@@ -155,6 +230,13 @@ func TestComposeTestStacksStartWhatTheyName(t *testing.T) {
 	}
 	for _, p := range problems {
 		t.Error(p)
+	}
+	problem, err := checkoutMountProblem(testStackFiles, content, "test-runner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if problem != "" {
+		t.Error(problem)
 	}
 	if compared < 3 {
 		t.Errorf("compared %d PKCS#11 library settings; want at least those of integration-test, dev and test-runner: the parse found too little", compared)
@@ -188,6 +270,44 @@ func TestComposeTestStackCheckCatchesARegression(t *testing.T) {
 			}
 			if len(problems) != c.want {
 				t.Errorf("got problems %q; want %d", problems, c.want)
+			}
+		})
+	}
+}
+
+// TestComposeCheckoutMountCheckCatchesARegression: only a bind mount of the
+// checkout root at /workspace passes, read after the overlay is merged.
+func TestComposeCheckoutMountCheckCatchesARegression(t *testing.T) {
+	for _, c := range []struct {
+		name, base, overlay string
+		ok                  bool
+	}{
+		{"the root", "{volumes: ['.:/workspace']}", "{}", true},
+		{"the root with an option", "{volumes: ['./:/workspace/:cached']}", "{}", true},
+		{"the root in the long form", "{volumes: [{type: bind, source: ., target: /workspace}]}", "{}", true},
+		{"the root from the overlay", "{volumes: ['./test:/workspace']}", "{volumes: ['.:/workspace:cached']}", true},
+		{"an overlay with another target", "{volumes: ['.:/workspace']}", "{volumes: ['./test:/x']}", true},
+		{"the wrong directory", "{volumes: ['./test:/workspace']}", "{}", false},
+		{"the wrong directory in the long form", "{volumes: [{type: bind, source: ./test, target: /workspace}]}", "{}", false},
+		{"no volumes", "{image: x}", "{}", false},
+		{"no mount at the target", "{volumes: ['.:/src', 'tokens:/tokens']}", "{}", false},
+		{"a named volume", "{volumes: ['sources:/workspace']}", "{}", false},
+		{"a named volume in the long form", "{volumes: [{type: volume, source: sources, target: /workspace}]}", "{}", false},
+		{"an anonymous volume", "{volumes: [/workspace]}", "{}", false},
+		{"a long form without a source", "{volumes: [{type: bind, target: /workspace}]}", "{}", false},
+		{"an overlay with the wrong directory", "{volumes: ['.:/workspace']}", "{volumes: ['./test:/workspace:cached']}", false},
+		{"an overlay with the wrong directory in the long form", "{volumes: ['.:/workspace']}", "{volumes: [{type: bind, source: ./test, target: /workspace}]}", false},
+		{"an overlay that overrides the list", "{volumes: ['.:/workspace']}", "{volumes: !override ['tokens:/tokens']}", false},
+		{"an overlay that resets the list", "{volumes: ['.:/workspace']}", "{volumes: !reset []}", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			content := map[string]string{"base": "services: {s: " + c.base + "}", "overlay": "services: {s: " + c.overlay + "}"}
+			problem, err := checkoutMountProblem([]string{"base", "overlay"}, content, "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (problem == "") != c.ok {
+				t.Errorf("got problem %q; want a pass: %t", problem, c.ok)
 			}
 		})
 	}
