@@ -1656,6 +1656,40 @@ func (ca *CA) lookupRevocation(ctx context.Context, serial *big.Int) (*Revocatio
 	return ca.cacheRevocation(info), nil
 }
 
+// RevokedAt reports whether cert is revoked, and since when: the time Revoke
+// recorded, whichever instance in the cluster recorded it. It lets a
+// verifier of signatures, such as pkg/image's, tell a signature made before
+// the revocation from a later one.
+//
+// It knows the revocations of the certificates this CA issued, by serial. A
+// certificate of another CA is not in its store and reads as not revoked, so
+// a caller asks it only about certificates that chain to this CA.
+//
+// It fails closed: the bool is false with a nil error only when the store
+// definitively has no record for the certificate. Returns:
+//   - ErrNotInitialized if the CA has not been initialized
+//   - ErrInvalidCertificate if cert is nil or has no serial number
+//   - ErrStorageError if the revocation store cannot be read
+//   - ErrRevocationRecordCorrupt if the certificate's record cannot be decoded
+//
+// Thread-safe: Yes
+func (ca *CA) RevokedAt(ctx context.Context, cert *x509.Certificate) (time.Time, bool, error) {
+	if err := ca.resumeAwaiting(ctx, false); err != nil {
+		return time.Time{}, false, err
+	}
+	if cert == nil || cert.SerialNumber == nil {
+		return time.Time{}, false, ErrInvalidCertificate
+	}
+	info, err := ca.lookupRevocation(ctx, cert.SerialNumber)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if info == nil {
+		return time.Time{}, false, nil
+	}
+	return info.RevocationTime, true, nil
+}
+
 // loadPersistedRevocations reads every revocation record from the
 // replicated revocationStore and merges it into the in-memory revocations
 // map. Load() calls it before marking the CA initialised, and

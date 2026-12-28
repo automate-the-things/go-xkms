@@ -161,7 +161,7 @@ func TestDeviceManager_Enroll_Success(t *testing.T) {
 	require.NotNil(t, result.IAKCertificate)
 	require.NotNil(t, result.IDevIDCertificate)
 
-	info, err := dm.Show("dev1")
+	info, err := dm.Show(context.Background(), "dev1")
 	require.NoError(t, err)
 	require.NotNil(t, info.Enrollment)
 	require.NotNil(t, info.EnrolledAt)
@@ -250,7 +250,7 @@ func TestDeviceManager_Attest_Success(t *testing.T) {
 	require.NotNil(t, result)
 	require.NotNil(t, result.Certificate)
 
-	info, err := dm.Show("dev1")
+	info, err := dm.Show(context.Background(), "dev1")
 	require.NoError(t, err)
 	require.NotNil(t, info.Attestation)
 	require.NotNil(t, info.AttestedAt)
@@ -275,11 +275,11 @@ func TestDeviceManager_Show_NotEnrolled(t *testing.T) {
 	cfg.Devices = map[string]*DeviceSpec{"dev1": {Account: "acct", Identifier: "device-under-test"}}
 	dm := NewDeviceManager(cfg, NewAccountManager(cfg, testLogger()), testLogger())
 
-	_, err := dm.Show("dev1")
+	_, err := dm.Show(context.Background(), "dev1")
 	var target ErrDeviceNotEnrolled
 	require.True(t, errors.As(err, &target))
 
-	_, err = dm.Show("missing")
+	_, err = dm.Show(context.Background(), "missing")
 	var notFound ErrDeviceSpecNotFound
 	require.True(t, errors.As(err, &notFound))
 }
