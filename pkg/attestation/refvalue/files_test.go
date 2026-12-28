@@ -211,8 +211,10 @@ func TestFiles_BadEntriesAreRefused(t *testing.T) {
 		file testFile
 		want error
 	}{
-		"relative path":   {sha256File("usr/bin/bash"), ErrFileEntry},
-		"no SHA-2 digest": {truncatedOnly, ErrFileEntry},
+		"no SHA-2 digest":         {truncatedOnly, ErrFileEntry},
+		"buffer, no SHA-2 digest": {testFile{path: "kexec-cmdline", digests: truncatedOnly.digests}, ErrFileEntry},
+		"buffer with a NUL":       {sha256File("kexec\x00cmdline"), ErrFileEntry},
+		"buffer name too long":    {sha256File(strings.Repeat("a", maxFilePath+1)), ErrFileEntry},
 	} {
 		t.Run(name, func(t *testing.T) {
 			m := signFiles(t, []string{tc.file.path}, fileReferenceValue(t, nil, tc.file))
@@ -220,6 +222,44 @@ func TestFiles_BadEntriesAreRefused(t *testing.T) {
 				t.Fatalf("Files err = %v, want %v", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestFiles_BufferKeyIsNoPath: a text key with no leading "/" names a
+// measured buffer. It is read beside the files, told apart from them, and
+// is never a folder or a register.
+func TestFiles_BufferKeyIsNoPath(t *testing.T) {
+	bash := sha256File("/usr/bin/bash")
+	cmdline := sha256File("kexec-cmdline")
+	keyring := sha256File(".builtin_trusted_keys")
+	m := signFiles(t, []string{bash.path, cmdline.path, keyring.path}, fileReferenceValue(t, nil, bash, cmdline, keyring))
+
+	files, err := m.Files()
+	if err != nil || len(files) != 3 {
+		t.Fatalf("Files = %v, %v; want the file and the two buffers", files, err)
+	}
+	for _, tc := range []struct {
+		entry  testFile
+		buffer bool
+	}{{bash, false}, {cmdline, true}, {keyring, true}} {
+		got := files[tc.entry.path]
+		if got.Path != tc.entry.path || got.IsBuffer() != tc.buffer {
+			t.Fatalf("%q = %+v, buffer %t; want buffer %t", tc.entry.path, got, got.IsBuffer(), tc.buffer)
+		}
+		if d, ok := got.Digest(crypto.SHA256); !ok || !bytes.Equal(d, tc.entry.digests[0].HashValue) {
+			t.Fatalf("%q SHA-256 = %x, %t", tc.entry.path, d, ok)
+		}
+	}
+	if folders, err := m.Folders(); err != nil || len(folders) != 0 {
+		t.Fatalf("Folders = %q, %v; want none", folders, err)
+	}
+	if pcrs, err := m.PCRDigests(crypto.SHA256); err != nil || len(pcrs) != 0 {
+		t.Fatalf("PCRDigests = %v, %v; want none", pcrs, err)
+	}
+
+	twice := signFiles(t, []string{cmdline.path, cmdline.path}, fileReferenceValue(t, nil, cmdline, cmdline))
+	if _, err := twice.Files(); !errors.Is(err, ErrFileEntry) {
+		t.Fatalf("a buffer listed twice: err = %v, want ErrFileEntry", err)
 	}
 }
 

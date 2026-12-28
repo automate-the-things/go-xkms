@@ -390,7 +390,10 @@ written here for the move (`e0953c105`).
   judged or not, register 10 is left out of the firmware event log's
   replay, which never records the kernel's runtime extensions; a baseline left with no register to compare is `absent`, never a
   pass. A signed folder that excuses unlisted files must be clean and is
-  never `/`. The gRPC client refuses a request that carries the list,
+  never `/`. A signed text key with no leading `/` names a measured buffer
+  (an `ima-buf` entry, such as `kexec-cmdline`) by its recorded name: it is
+  compared with `ima-buf` entries only, a path with file entries only, and no
+  folder excuses a buffer. The gRPC client refuses a request that carries the list,
   because that transport does not carry it; REST and QUIC do. Every result has its own
   identifier, a format version and the platform class the Verifier judged.
   It names the launch entries of the launch log, and those a policy exception

@@ -31,7 +31,11 @@ import (
 // measured-element-type tstr) names a file by its absolute path, and its
 // digests are the file's expected SHA-256, SHA-384 or SHA-512 digests: the
 // files an operating system's integrity measurement list (IMA) may list,
-// signed in the same CoRIM as the registers. A path key is never a register:
+// signed in the same CoRIM as the registers. A text key with no leading "/"
+// names a measured buffer instead (an ima-buf entry of the list: the
+// kernel's command line at a kexec, a key added to a keyring) by the name
+// the kernel records, and its digests are the buffer's: a path is absolute,
+// so the two are never mistaken for each other. A path key is never a register:
 // PCRDigests and ComponentDigests read uint keys only.
 //
 // The Veraison decoder reads only tagged and uint measurement keys, so a
@@ -40,7 +44,8 @@ import (
 // ends in "/" names a folder in which files the document does not list are
 // allowed (Folders), not a file.
 
-// KeyKindPath is the kind of a measurement key that names a file by path.
+// KeyKindPath is the kind of a text measurement key: it names a file or
+// folder by path, or a measured buffer by name.
 const KeyKindPath = "path"
 
 // LayerOS is the environment class layer of the operating system's file
@@ -169,19 +174,27 @@ func samePlatform(a, b Environment) bool {
 	return sameEnvironment(a, b)
 }
 
-// ErrFileEntry reports a file entry that is not usable: a path that is not
-// absolute, holds a NUL byte, is longer than any path an IMA entry names
-// or is listed twice, no SHA-256, SHA-384 or SHA-512 digest (or
+// ErrFileEntry reports a file or buffer entry that is not usable: a path or
+// name that is empty, holds a NUL byte, is longer than any path an IMA entry
+// names or is listed twice, no SHA-256, SHA-384 or SHA-512 digest (or
 // two different digests of one algorithm), or a value other than its
 // digests (a security version number, a version, flags, a raw value, ...:
 // a condition no IMA entry establishes).
 var ErrFileEntry = errors.New("refvalue: file entry is not usable")
 
-// File is the expected content of one file.
+// File is the expected content of one file, or of one measured buffer.
 type File struct {
-	// Path is the file's absolute path, exactly as signed.
+	// Path is the file's absolute path, or the buffer's name, exactly as
+	// signed.
 	Path    string
 	digests map[crypto.Hash][]byte
+}
+
+// IsBuffer reports whether the entry names a measured buffer, not a file:
+// its key has no leading "/". It is compared with the ima-buf entries of a
+// list only, and a file with the entries of the other templates only.
+func (f File) IsBuffer() bool {
+	return !strings.HasPrefix(f.Path, "/")
 }
 
 // Digest returns the file's expected digest under hash, or false when the
@@ -191,9 +204,10 @@ func (f File) Digest(hash crypto.Hash) ([]byte, bool) {
 	return bytes.Clone(d), ok
 }
 
-// Files returns the manifest's file entries of the os layer (LayerOS) by
-// path. Paths are compared exactly. A path listed twice, in one reference
-// value or in two, is refused, as is an entry without a SHA-256, SHA-384 or
+// Files returns the manifest's file and buffer entries of the os layer
+// (LayerOS) by path or name (File.IsBuffer tells them apart). Paths are
+// compared exactly. A path listed twice, in one reference value or in two,
+// is refused, as is an entry without a SHA-256, SHA-384 or
 // SHA-512 digest. Path keys of another layer are not read, and path keys
 // signed for two distinct os-layer environments are refused.
 func (m *Manifest) Files() (map[string]File, error) {
@@ -225,26 +239,27 @@ func (m *Manifest) Files() (map[string]File, error) {
 // fileEntry converts one path-keyed measurement.
 func fileEntry(meas Measurement) (File, error) {
 	path := meas.Key.String
-	if !strings.HasPrefix(path, "/") {
-		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: strconv.Quote(path) + " is not an absolute path"}
+	f := File{Path: path, digests: make(map[crypto.Hash][]byte)}
+	kind := "file "
+	if f.IsBuffer() {
+		kind = "buffer "
 	}
 	if reason := unmeasurablePath(path, maxFilePath); reason != "" {
-		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: "file " + reason}
+		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: kind + reason}
 	}
 	if meas.SVN != nil || meas.MinSVN != nil || meas.RawValue != nil || meas.otherValues {
 		// An IMA entry carries a path and a digest only: a condition the
 		// signer attached to a file would never be applied, and its
 		// digest alone would pass (#3471).
-		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: "file " + boundedQuote(path) + " states a value other than its digests, which no IMA entry establishes"}
+		return File{}, &errs.Detail{Err: ErrFileEntry, Detail: kind + boundedQuote(path) + " states a value other than its digests, which no IMA entry establishes"}
 	}
-	f := File{Path: path, digests: make(map[crypto.Hash][]byte)}
 	for _, d := range meas.Digests {
 		h, ok := d.Hash()
 		if !ok {
 			continue
 		}
 		if len(d.Value) != h.Size() {
-			return File{}, &errs.Detail{Err: ErrDigestLength, Detail: "file " + strconv.Quote(path)}
+			return File{}, &errs.Detail{Err: ErrDigestLength, Detail: kind + strconv.Quote(path)}
 		}
 		if prev, seen := f.digests[h]; seen && !bytes.Equal(prev, d.Value) {
 			return File{}, &errs.Detail{Err: ErrFileEntry, Detail: strconv.Quote(path) + " has two " + h.String() + " digests"}

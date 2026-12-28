@@ -598,7 +598,8 @@ func TestPutReferenceValues_UnusableFileEntriesKeepTheRecord(t *testing.T) {
 		"relative folder": {folders: []string{"var/lib/"}},
 		"root folder":     {folders: []string{"/"}},
 		"dot-dot folder":  {folders: []string{"/var/lib/../"}},
-		"relative file":   {files: []appraisaltest.FileDigest{appraisaltest.FileFor("usr/bin/ls", []byte("ls"))}},
+		"buffer twice": {files: []appraisaltest.FileDigest{
+			appraisaltest.FileFor("kexec-cmdline", []byte("a")), appraisaltest.FileFor("kexec-cmdline", []byte("a"))}},
 		// No IMA entry names a path with a NUL byte or over 4095 bytes
 		// (#3471).
 		"file with a NUL":   {files: []appraisaltest.FileDigest{appraisaltest.FileFor("/usr/bin/l\x00s", []byte("ls"))}},
@@ -836,7 +837,7 @@ func TestAppraise_QuoteFactsWithoutReferenceValues(t *testing.T) {
 }
 
 // TestAppraise_UnsupportedTemplateIsNotForged: a list holding a template
-// the Verifier does not read (ima-buf) is unsupported: the check is
+// the Verifier does not read (ima-ngv2) is unsupported: the check is
 // absent, the claim names the template, and nothing is a cryptographic
 // failure.
 func TestAppraise_UnsupportedTemplateIsNotForged(t *testing.T) {
@@ -844,18 +845,18 @@ func TestAppraise_UnsupportedTemplateIsNotForged(t *testing.T) {
 	list, _ := appraisaltest.IMAList(appraisaltest.IMABootAggregate(imaBoot()))
 	list = binary.LittleEndian.AppendUint32(list, 10)
 	list = append(list, bytes.Repeat([]byte{0x22}, 20)...)
-	list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-buf")))
-	list = append(list, "ima-buf"...)
+	list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-ngv2")))
+	list = append(list, "ima-ngv2"...)
 	list = binary.LittleEndian.AppendUint32(list, 4)
 	list = append(list, 0, 0, 0, 0)
 
 	w := newIMAWorld(t, imaBoot())
 	result := w.appraiseIMA(t, imaBoot(), list, nonce, nonce)
 	check := findCheck(result, AppraisalCheckIMALog)
-	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unsupported") || !strings.Contains(check.Reason, `"ima-buf"`) {
-		t.Fatalf("ima-log = %+v, want absent: unsupported template ima-buf", check)
+	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unsupported") || !strings.Contains(check.Reason, `"ima-ngv2"`) {
+		t.Fatalf("ima-log = %+v, want absent: unsupported template ima-ngv2", check)
 	}
-	if m := result.IMAMeasurements; m == nil || m.UnsupportedTemplate != "ima-buf" {
+	if m := result.IMAMeasurements; m == nil || m.UnsupportedTemplate != "ima-ngv2" {
 		t.Fatalf("measurements = %+v, want the template named", m)
 	}
 	if result.CryptographicFailure || result.Verified {
@@ -882,8 +883,8 @@ func TestAppraise_UnsupportedSuffixKeepsTheProvenPrefix(t *testing.T) {
 		list, pcr10 := appraisaltest.IMAList(entries...)
 		list = binary.LittleEndian.AppendUint32(list, 10)
 		list = append(list, bytes.Repeat([]byte{0x22}, 20)...)
-		list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-buf")))
-		list = append(list, "ima-buf"...)
+		list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-ngv2")))
+		list = append(list, "ima-ngv2"...)
 		list = binary.LittleEndian.AppendUint32(list, 4)
 		list = append(list, 0, 0, 0, 0)
 		return list, pcr10
@@ -897,17 +898,17 @@ func TestAppraise_UnsupportedSuffixKeepsTheProvenPrefix(t *testing.T) {
 		t.Fatalf("ima-log = %+v, want forged naming the file", check)
 	}
 	m := result.IMAMeasurements
-	if m == nil || m.UnsupportedTemplate != "ima-buf" || !slices.Equal(m.Forged, []string{"/usr/lib/a_file,_spaced"}) || m.Class != string(claims.ClassMeasured) {
+	if m == nil || m.UnsupportedTemplate != "ima-ngv2" || !slices.Equal(m.Forged, []string{"/usr/lib/a_file,_spaced"}) || m.Class != string(claims.ClassMeasured) {
 		t.Fatalf("measurements = %+v, want the prefix judged and the suffix's template named", m)
 	}
 
 	list, pcr10 = withSuffix(false)
 	result = w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
 	check = findCheck(result, AppraisalCheckIMALog)
-	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unsupported") || !strings.Contains(check.Reason, `"ima-buf"`) {
+	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unsupported") || !strings.Contains(check.Reason, `"ima-ngv2"`) {
 		t.Fatalf("ima-log = %+v, want absent naming the unsupported suffix", check)
 	}
-	if m := result.IMAMeasurements; m == nil || m.Matched == 0 || m.UnsupportedTemplate != "ima-buf" || result.Verified {
+	if m := result.IMAMeasurements; m == nil || m.Matched == 0 || m.UnsupportedTemplate != "ima-ngv2" || result.Verified {
 		t.Fatalf("measurements = %+v verified=%t, want the prefix's files compared and no verified result", m, result.Verified)
 	}
 }
@@ -930,8 +931,8 @@ func TestAppraise_UnsupportedTemplateKeepsTheFirmwareLogGenuine(t *testing.T) {
 	list, _ := appraisaltest.IMAList(appraisaltest.IMABootAggregate(booted))
 	list = binary.LittleEndian.AppendUint32(list, 10)
 	list = append(list, bytes.Repeat([]byte{0x22}, 20)...)
-	list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-buf")))
-	list = append(list, "ima-buf"...)
+	list = binary.LittleEndian.AppendUint32(list, uint32(len("ima-ngv2")))
+	list = append(list, "ima-ngv2"...)
 	list = binary.LittleEndian.AppendUint32(list, 4)
 	list = append(list, 0, 0, 0, 0)
 
@@ -977,6 +978,138 @@ func TestAppraise_BootAggregateAloneJudgesNoFile(t *testing.T) {
 	}
 	if m := result.IMAMeasurements; m == nil || m.BootAggregate != imaBootMatched || m.Matched != 0 {
 		t.Fatalf("measurements = %+v, want boot_aggregate matched and no file", m)
+	}
+}
+
+// withBuffers is the test files with the signed content of buffers added.
+func withBuffers(buffers map[string][]byte) map[string][]byte {
+	signed := maps.Clone(imaTestFiles)
+	maps.Copy(signed, buffers)
+	return signed
+}
+
+// TestAppraise_ModsigFileIsComparedByItsDigest: a file recorded with its
+// appended signature is judged by the digest of the whole file. The digest
+// without the signature never matches it.
+func TestAppraise_ModsigFileIsComparedByItsDigest(t *testing.T) {
+	const module = "/usr/lib/modules/6.1/a.ko"
+	nonce := []byte("ima-nonce")
+	list, pcr10 := genuineIMAList(appraisaltest.IMAModsigFile(module, []byte("code"), []byte("+sig")))
+
+	w := newIMAWorldFiles(t, imaBoot(), withBuffers(map[string][]byte{module: []byte("code+sig")}))
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	if m := result.IMAMeasurements; outcomeOf(result, AppraisalCheckIMALog) != AppraisalPass || !result.Verified || m.Matched != len(imaTestFiles)+1 {
+		t.Fatalf("checks = %+v, measurements = %+v; want the module matched", result.Checks, m)
+	}
+
+	w = newIMAWorldFiles(t, imaBoot(), withBuffers(map[string][]byte{module: []byte("code")}))
+	result = w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	if m := result.IMAMeasurements; outcomeOf(result, AppraisalCheckIMALog) != AppraisalForged || !slices.Equal(m.Forged, []string{module}) {
+		t.Fatalf("checks = %+v, measurements = %+v; want the module forged: only its digest without the signature is signed", result.Checks, m)
+	}
+}
+
+// TestAppraise_BufferIsComparedByItsName: a buffer is judged by the signed
+// digest of its recorded name, in which the kernel writes a space as "_".
+func TestAppraise_BufferIsComparedByItsName(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	w := newIMAWorldFiles(t, imaBoot(), withBuffers(map[string][]byte{"kexec-cmdline": []byte("quiet"), "my keyring": []byte("key")}))
+	key := appraisaltest.IMABuffer("my keyring", []byte("key"))
+
+	list, pcr10 := genuineIMAList(appraisaltest.IMABuffer("kexec-cmdline", []byte("quiet")), key)
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	if m := result.IMAMeasurements; outcomeOf(result, AppraisalCheckIMALog) != AppraisalPass || !result.Verified || m.Matched != len(imaTestFiles)+2 {
+		t.Fatalf("checks = %+v, measurements = %+v; want both buffers matched", result.Checks, m)
+	}
+
+	list, pcr10 = genuineIMAList(appraisaltest.IMABuffer("kexec-cmdline", []byte("init=/bin/sh")), key)
+	result = w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	check := findCheck(result, AppraisalCheckIMALog)
+	if m := result.IMAMeasurements; check.Outcome != AppraisalForged || !strings.Contains(check.Reason, `"kexec-cmdline"`) || !slices.Equal(m.Forged, []string{"kexec-cmdline"}) {
+		t.Fatalf("ima-log = %+v, measurements = %+v; want the buffer forged and named", check, m)
+	}
+}
+
+// TestAppraise_UnknownBufferIsNamed: a buffer no signed key names does not
+// affirm, and neither kind of key judges an entry of the other kind.
+func TestAppraise_UnknownBufferIsNamed(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	w := newIMAWorldFiles(t, imaBoot(), withBuffers(map[string][]byte{"kexec-cmdline": []byte("quiet")}))
+	for name, tc := range map[string]struct {
+		entry appraisaltest.IMAEntry
+		want  string
+	}{
+		"no signed key":             {appraisaltest.IMABuffer(".ima", []byte("key")), ".ima"},
+		"a signed file's path":      {appraisaltest.IMABuffer("/usr/bin/bash", imaTestFiles["/usr/bin/bash"]), "/usr/bin/bash"},
+		"a file of a buffer's name": {appraisaltest.IMAFile("kexec-cmdline", []byte("quiet")), "kexec-cmdline"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			list, pcr10 := genuineIMAList(tc.entry)
+			result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+			check := findCheck(result, AppraisalCheckIMALog)
+			if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, strconv.Quote(tc.want)) || result.Verified {
+				t.Fatalf("ima-log = %+v, verified = %t; want absent naming %q", check, result.Verified, tc.want)
+			}
+			if m := result.IMAMeasurements; !slices.Equal(m.Unknown, []string{tc.want}) || m.Matched != len(imaTestFiles) || len(m.Forged) != 0 {
+				t.Fatalf("measurements = %+v, want %q unknown", m, tc.want)
+			}
+		})
+	}
+}
+
+// TestAppraise_FolderExcusesNoBuffer: a buffer named as a path in a signed
+// folder is unknown, where a file of that path is excused.
+func TestAppraise_FolderExcusesNoBuffer(t *testing.T) {
+	const path = "/var/lib/data/x"
+	nonce := []byte("ima-nonce")
+	w := newIMAWorld(t, imaBoot(), "/var/lib/data/")
+
+	list, pcr10 := genuineIMAList(appraisaltest.IMAFile(path, []byte("x")))
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	if m := result.IMAMeasurements; outcomeOf(result, AppraisalCheckIMALog) != AppraisalPass || m.Excused != 1 {
+		t.Fatalf("file: checks = %+v, measurements = %+v; want it excused", result.Checks, m)
+	}
+
+	list, pcr10 = genuineIMAList(appraisaltest.IMABuffer(path, []byte("x")))
+	result = w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	if m := result.IMAMeasurements; outcomeOf(result, AppraisalCheckIMALog) != AppraisalAbsent || m.Excused != 0 || !slices.Equal(m.Unknown, []string{path}) {
+		t.Fatalf("buffer: checks = %+v, measurements = %+v; want it unknown", result.Checks, m)
+	}
+}
+
+// TestAppraise_BufferIsNoFile: a buffer never stands in for a file. It is
+// not the list's boot_aggregate, a proven list of buffers alone judges no
+// file, and reference values that name buffers alone carry no file policy,
+// so register 10 stays in the fixed comparison.
+func TestAppraise_BufferIsNoFile(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	cmdline := appraisaltest.IMABuffer("kexec-cmdline", []byte("quiet"))
+	signed := map[string][]byte{"kexec-cmdline": []byte("quiet")}
+	w := newIMAWorldFiles(t, imaBoot(), withBuffers(signed))
+
+	// A buffer of the boot registers' values hashes to boot_aggregate.
+	var registers []byte
+	for idx := range uint32(10) {
+		registers = append(registers, imaBoot()[idx]...)
+	}
+	list, pcr10 := appraisaltest.IMAList(append([]appraisaltest.IMAEntry{appraisaltest.IMABuffer("boot_aggregate", registers)}, imaEntries()...)...)
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	if m := result.IMAMeasurements; m.BootAggregate != imaBootMissing || outcomeOf(result, AppraisalCheckIMALog) != AppraisalAbsent {
+		t.Fatalf("checks = %+v, measurements = %+v; want boot_aggregate missing", result.Checks, m)
+	}
+
+	list, pcr10 = appraisaltest.IMAList(appraisaltest.IMABootAggregate(imaBoot()), cmdline)
+	result = w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	check := findCheck(result, AppraisalCheckIMALog)
+	if m := result.IMAMeasurements; check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "no file was judged") || m.Matched != 1 {
+		t.Fatalf("ima-log = %+v, measurements = %+v; want absent, no file judged", check, m)
+	}
+
+	w = newIMAWorldFiles(t, imaBoot(), signed)
+	result = w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	check = findCheck(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, reasonNoFilePolicy) || outcomeOf(result, AppraisalCheckBaseline) != AppraisalAbsent {
+		t.Fatalf("checks = %+v, want no file policy and register 10 left in the baseline", result.Checks)
 	}
 }
 
