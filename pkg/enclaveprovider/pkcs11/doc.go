@@ -35,10 +35,17 @@
 //
 // A login belongs to the process and not to its caller. [Open] accepts one
 // that another part of the program made, and [Token.Close] does not log out.
-// A refused Open ends the login only if it made it. The PIN is given to the
-// token once at most, since a wrong one counts against the token's limit, and
-// is destroyed whatever Open answers. A token with a protected authentication
-// path takes its PIN itself, and refuses to be given one.
+// A refused Open ends the login only if it made it. The Opens of this package
+// wait for one another, so none ends a login that another one accepted. Nothing
+// holds back the rest of the program: a part of it that logs in to the same
+// token through the same module, after the C_Login of an Open that is then
+// refused, is told that the user is logged in already, and loses that login at
+// the C_Logout.
+//
+// The PIN is given to the token once at most, since a wrong one counts against
+// the token's limit, and is destroyed whatever Open answers. A token with a
+// protected authentication path takes its PIN itself, and refuses to be given
+// one.
 //
 // The calls share a bounded number of sessions, no more than the token allows.
 // A call waits for a free one until its context ends. A session whose call
