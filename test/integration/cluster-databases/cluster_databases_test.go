@@ -118,19 +118,22 @@ func TestNamedDatabases_ASecondMemberStartsWithItsCA(t *testing.T) {
 }
 
 // requireDatabases requires that the cluster the node belongs to has all of
-// the named databases, or none.
+// the named databases, or none. A node refuses the question until it has
+// confirmed the cluster's seal state, so it asks until the budget ends.
 func requireDatabases(t *testing.T, node *qrdbnode.Node, exist bool) {
 	t.Helper()
 	ctx, err := node.ServiceContext(t.Context())
 	require.NoError(t, err)
 	for _, name := range databases {
-		_, err := node.Client().Database().GetDatabase(ctx, name)
-		if exist {
-			require.NoError(t, err, name)
-			continue
-		}
-		var notFound *qrdbsdk.DBNotFoundError
-		require.ErrorAs(t, err, &notFound, name)
+		require.EventuallyWithT(t, func(c *assert.CollectT) {
+			_, err := node.Client().Database().GetDatabase(ctx, name)
+			if exist {
+				require.NoError(c, err)
+				return
+			}
+			var notFound *qrdbsdk.DBNotFoundError
+			require.ErrorAs(c, err, &notFound)
+		}, settleBudget, 50*time.Millisecond, "database %s, expected to exist: %t", name, exist)
 	}
 }
 
