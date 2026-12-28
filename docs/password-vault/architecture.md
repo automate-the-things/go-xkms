@@ -491,9 +491,8 @@ session gate are enforced once.
   recovery code are 256 and 160 bits and cannot.
 - **Scope and sharing are access control, not organisation.** `--shared` shares
   an entry with the tenant; `--scope personal|shared|all` chooses what a listing
-  reveals. There is no team-scoped sharing: a user-group model belongs to
-  go-qrdb and does not exist yet, so the old unwired team-scoped store, team
-  REST handlers and per-tenant DAO factory were deleted.
+  reveals. There is no team-scoped sharing yet: row `password-role-sharing`
+  shares an entry with named users and roles of the tenant.
 - **Expiry is metadata, not enforcement.** `expiry.go` records
   `--expires-at`; treat an expired entry as a signal to rotate, not as a
   guarantee that the credential stopped working. xkey's GUI does delete
