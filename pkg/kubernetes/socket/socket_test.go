@@ -179,6 +179,26 @@ func TestListen_OtherFileRefused(t *testing.T) {
 	}
 }
 
+func TestListen_MissingDirectory(t *testing.T) {
+	parent := t.TempDir()
+	l, err := Listen(filepath.Join(parent, "missing", "plugin.sock"))
+	if err == nil {
+		_ = l.Close()
+		t.Fatal("Listen opened a socket in a directory that does not exist")
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Listen: %v, want os.ErrNotExist", err)
+	}
+	// Neither the directory nor a lock file was created.
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("Listen left %v behind", entries)
+	}
+}
+
 func TestListen_CloseLeavesAReplacementAlone(t *testing.T) {
 	path := socketPath(t)
 	first, err := Listen(path)
@@ -290,6 +310,40 @@ func TestListen_OnlyARefusedDialIsStale(t *testing.T) {
 			}
 		})
 	}
+
+	// Windows has Unix stream sockets only.
+	if runtime.GOOS == "windows" {
+		return
+	}
+	t.Run("other socket type", func(t *testing.T) {
+		path := socketPath(t)
+		held, err := net.ListenUnixgram("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = held.Close() })
+		before, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		l, err := Listen(path)
+		if err == nil {
+			_ = l.Close()
+			t.Fatal("Listen took over the socket of a datagram server")
+		}
+		if !errors.Is(err, ErrUndetermined) || !errors.Is(err, syscall.EPROTOTYPE) {
+			t.Fatalf("Listen: %v, want ErrUndetermined with the cause", err)
+		}
+		after, err := os.Lstat(path)
+		if err != nil {
+			t.Fatalf("the socket was removed: %v", err)
+		}
+		if !os.SameFile(before, after) {
+			t.Fatal("the socket was replaced")
+		}
+		wantEntries(t, path, filepath.Base(path))
+	})
 }
 
 func TestLockDir_WaitIsBounded(t *testing.T) {
