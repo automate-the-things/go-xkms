@@ -183,6 +183,73 @@ func TestResults_RecordReplacesAnotherFormatVersion(t *testing.T) {
 	}
 }
 
+// A stored record that does not decode is an error to Latest and Get, never a
+// result; List leaves it out and a new result replaces it.
+func TestResults_RefusesARecordThatDoesNotDecode(t *testing.T) {
+	ctx := context.Background()
+	version := appraisal.ResultFormatVersion
+	for name, data := range map[string]string{
+		"not JSON":                `{`,
+		"no result":               `{"subject":"s","quote_clock":{}}`,
+		"version of another type": `{"result":{"format_version":"1"}}`,
+		"result of another type":  fmt.Sprintf(`{"result":{"format_version":%d,"id":7}}`, version),
+		"subject of another type": fmt.Sprintf(`{"subject":7,"result":{"format_version":%d}}`, version),
+	} {
+		t.Run("record, "+name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), appraisal.QuoteClock{Clock: 200}); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, store, data)
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err == nil || found || got != nil {
+				t.Fatalf("Latest = %+v, %v, %v; want an error and no record", got, found, err)
+			}
+			if list, err := results.List(ctx, formatTenant); err != nil || len(list) != 0 {
+				t.Fatalf("List = %+v, %v; want no record", list, err)
+			}
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{Clock: 100}); err != nil {
+				t.Fatal(err)
+			}
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err != nil || !found || got.Result.ID != "new" {
+				t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
+			}
+		})
+	}
+	for name, data := range map[string]string{
+		"not JSON":                `{`,
+		"version of another type": `{"format_version":"1"}`,
+		"result of another type":  fmt.Sprintf(`{"format_version":%d,"id":7}`, version),
+	} {
+		t.Run("kept result, "+name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Keep(ctx, formatTenant, currentResult("r1")); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, store, data)
+			if got, found, err := results.Get(ctx, formatTenant, "r1"); err == nil || found || got != nil {
+				t.Fatalf("Get = %+v, %v, %v; want an error and no result", got, found, err)
+			}
+		})
+	}
+}
+
+// overwriteOnly replaces the only record in store with data.
+func overwriteOnly(t *testing.T, store *appraisaltest.MemoryStore, data string) {
+	t.Helper()
+	ctx := context.Background()
+	records, err := store.Scan(ctx, "")
+	if err != nil || len(records) != 1 {
+		t.Fatalf("Scan = %d records, %v; want 1", len(records), err)
+	}
+	for key := range records {
+		if err := store.Put(ctx, key, []byte(data)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // signedLayerToken is a compact JWS whose payload carries jti and layer;
 // GetLayer reads it without verifying, so the signature is a placeholder.
 func signedLayerToken(jti, layer string) string {
