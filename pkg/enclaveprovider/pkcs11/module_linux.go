@@ -2,9 +2,11 @@ package pkcs11
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 
@@ -140,6 +142,11 @@ func readFunctionList(handle uintptr) (*library, error) {
 		}
 		if cell.list == nil {
 			return &errs.Message{Msg: "C_GetFunctionList answered CKR_OK and no list"}
+		}
+		// The version stands alone in the first bytes of the list. Nothing
+		// after it is read before it says that there is something.
+		if v := *(*version)(unsafe.Pointer(cell.list)); !v.hasFunctionList() {
+			return &errs.Message{Msg: fmt.Sprintf("the function list is of version %d.%d, which this package does not know", v.major, v.minor)}
 		}
 		lib.functions = cell.list.functions
 		return nil
