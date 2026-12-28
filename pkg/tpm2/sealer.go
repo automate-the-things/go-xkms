@@ -434,7 +434,7 @@ func (tpm *TPM2) unsealBlobs(
 	tpm.sealMu.Lock()
 	defer tpm.sealMu.Unlock()
 	secret, err := tpm.unsealFromBlobs(ctx, attrs, backend, tpmPublic, tpmPrivate)
-	// Not deferred: a panic must leave the caller's attributes as they were.
+	// Not deferred: a panic skips copying the outputs from the resolved attributes.
 	copySealOutputs(keyAttrs, attrs)
 	return secret, err
 }
@@ -472,8 +472,19 @@ func (tpm *TPM2) sealKey(
 	}
 	tpm.sealMu.Lock()
 	defer tpm.sealMu.Unlock()
+	// A seal without SealData generates it. While a panic unwinds nobody takes
+	// it over, so it is wiped, and dropped so that no later seal of the same
+	// attributes takes the wiped bytes for a secret.
+	generates, returned := attrs.SealData == nil, false
+	defer func() {
+		if generates && !returned && attrs.SealData != nil {
+			attrs.SealData.Clear()
+			attrs.SealData = nil
+		}
+	}()
 	response, err := tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
-	// Not deferred: a panic must leave the caller's attributes as they were.
+	returned = true
+	// Not deferred: a panic skips copying the outputs from the resolved attributes.
 	copySealOutputs(keyAttrs, attrs)
 	return response, err
 }
@@ -493,7 +504,7 @@ func (tpm *TPM2) UnsealKey(
 	tpm.sealMu.Lock()
 	defer tpm.sealMu.Unlock()
 	secret, err := tpm.unsealKeyInternal(attrs, backend)
-	// Not deferred: a panic must leave the caller's attributes as they were.
+	// Not deferred: a panic skips copying the outputs from the resolved attributes.
 	copySealOutputs(keyAttrs, attrs)
 	return secret, err
 }
