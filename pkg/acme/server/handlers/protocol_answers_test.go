@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -197,6 +198,81 @@ func TestSignedEndpoints_MalformedJWS(t *testing.T) {
 	}
 }
 
+// failNonces makes the service unable to mint a nonce. It still redeems those
+// of its nonce service, with which the tests sign their requests.
+func failNonces(service *RestService) {
+	service.SetNonceGenerator(func() (string, error) {
+		return "", errors.New("nonce source failed")
+	})
+}
+
+// TestSignedEndpoints_NoBadNonceWithoutNonce covers a refusal for which no
+// replacement nonce can be minted: a client could not retry on a badNonce
+// without one.
+func TestSignedEndpoints_NoBadNonceWithoutNonce(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+	failNonces(service)
+	log := captureLog(service)
+
+	for _, endpoint := range signedEndpoints(service) {
+		t.Run(endpoint.name, func(t *testing.T) {
+			log.Reset()
+			nonce, err := service.GetNonceService().Generate()
+			require.NoError(t, err)
+			require.NoError(t, service.redeemNonce(nonce))
+
+			resp := endpoint.serve(createJWSRequestWithNonce(t, service, key, nonce,
+				service.baseRESTURI+endpoint.path, map[string]string{}, !endpoint.jwk, account.ID))
+
+			assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+			assert.Empty(t, resp.Result().Header.Get("Replay-Nonce"))
+			assert.NotContains(t, resp.Body.String(), "nonce source failed")
+			assert.Contains(t, log.String(), "nonce source failed")
+		})
+	}
+}
+
+// TestSignedEndpoints_UndecodableAccountKey covers a stored account key that
+// cannot be decoded: a fault of the server, logged without the key.
+func TestSignedEndpoints_UndecodableAccountKey(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+	log := captureLog(service)
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+	accountDAO, err := service.storageFactory.AccountDAO()
+	require.NoError(t, err)
+
+	for name, stored := range map[string]string{
+		"no PEM":        "stored-key-text",
+		"not a key":     "-----BEGIN PUBLIC KEY-----\nc3RvcmVkLWtleS10ZXh0\n-----END PUBLIC KEY-----\n",
+		"no key at all": "",
+	} {
+		account.Key = stored
+		require.NoError(t, accountDAO.Save(context.Background(), account))
+		for _, endpoint := range signedEndpoints(service) {
+			if endpoint.jwk {
+				continue
+			}
+			t.Run(endpoint.name+"/"+name, func(t *testing.T) {
+				log.Reset()
+				resp := endpoint.serve(createJWSRequest(t, service, key,
+					service.baseRESTURI+endpoint.path, nil, true, account.ID))
+
+				assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+				assert.NotContains(t, resp.Body.String(), "decode")
+				assert.Contains(t, log.String(), "failed to decode the stored key of account")
+				for _, material := range []string{"stored-key-text", "c3RvcmVkLWtleS10ZXh0"} {
+					assert.NotContains(t, log.String(), material)
+				}
+			})
+		}
+	}
+}
+
 // TestSignedEndpoints_AccountProblems covers the refusals of a "kid" that
 // names no usable account.
 func TestSignedEndpoints_AccountProblems(t *testing.T) {
@@ -319,7 +395,7 @@ func TestNewOrder_AnswerHeaders(t *testing.T) {
 
 // requireOrderRefused sends the order and checks it is refused as malformed,
 // with a detail that contains detail, and that nothing was stored.
-func requireOrderRefused(t *testing.T, order NewOrderRequest, detail string) {
+func requireOrderRefused(t *testing.T, order any, detail string) {
 	t.Helper()
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -361,6 +437,20 @@ func TestNewOrder_ValidityDatesRefused(t *testing.T) {
 			order.Identifiers = []entities.ACMEIdentifier{{Type: common.AuthzTypeDNS, Value: "example.com"}}
 			requireOrderRefused(t, order, "notBefore and notAfter")
 		})
+	}
+}
+
+// TestNewOrder_ValidityMembersRefused sends raw JSON: an encoded
+// NewOrderRequest drops an empty member.
+func TestNewOrder_ValidityMembersRefused(t *testing.T) {
+	for _, member := range []string{"notBefore", "notAfter"} {
+		for _, value := range []string{`""`, `null`, `"2026-01-01T00:00:00Z"`} {
+			t.Run(member+" "+value, func(t *testing.T) {
+				requireOrderRefused(t, json.RawMessage(fmt.Sprintf(
+					`{"identifiers":[{"type":"dns","value":"example.com"}],%q:%s}`, member, value)),
+					"notBefore and notAfter")
+			})
+		}
 	}
 }
 
@@ -561,4 +651,31 @@ func TestKeyChange_AnswerCarriesNonce(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, resp.Code)
 	requireFreshNonce(t, service, resp.Result().Header)
+}
+
+// TestKeyChange_NonceFailureKeepsOldKey covers a rollover that is answered with
+// an error because no nonce can be minted: the account keeps its key.
+func TestKeyChange_NonceFailureKeepsOldKey(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+	oldKey, newKey := generateTestKey(t), generateTestKey(t)
+	account := createTestAccount(t, service, oldKey)
+	generator := service.nonceGenerator
+	failNonces(service)
+
+	resp := httptest.NewRecorder()
+	service.KeyChangeHandler(resp, createKeyChangeRequest(t, service, oldKey, newKey, account.ID))
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+
+	service.SetNonceGenerator(generator)
+	ordersURL := fmt.Sprintf("%s/acme/orders/%d", service.baseRESTURI, account.ID)
+	orders := func(key *TestKey) *httptest.ResponseRecorder {
+		resp := httptest.NewRecorder()
+		service.OrdersListHandler(resp, mux.SetURLVars(
+			createJWSRequest(t, service, key, ordersURL, nil, true, account.ID),
+			map[string]string{"id": fmt.Sprint(account.ID)}))
+		return resp
+	}
+	assert.Equal(t, http.StatusOK, orders(oldKey).Code, "the old key still signs requests")
+	assertErrorType(t, orders(newKey), common.ErrTypeMalformedError, http.StatusBadRequest)
 }

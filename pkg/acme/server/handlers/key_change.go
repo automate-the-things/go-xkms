@@ -80,10 +80,12 @@ func (s *RestService) KeyChangeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Decode the old public key for later comparison
+	// Decode the old public key for later comparison. The server stored it, so
+	// a key that does not decode is no fault of the request.
 	oldPublicKey, err := xkmssdk.DecodePublicKeyPEM([]byte(account.Key))
 	if err != nil {
-		writeError(w, common.MalformedError("Invalid account key", nil))
+		s.logger.Error("Failed to decode the stored account key", "account_id", account.ID, "error", err)
+		writeError(w, common.ServerInternal("Failed to read the account key"))
 		return
 	}
 
@@ -206,6 +208,15 @@ func (s *RestService) KeyChangeHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Mint the nonce of the answer before the key is replaced: a client that is
+	// answered with an error keeps the key it has.
+	nonce, err := s.generateNonce()
+	if err != nil {
+		s.logger.Error("Unable to generate nonce for a key change", "error", err)
+		writeError(w, common.ServerInternal("Unable to generate nonce"))
+		return
+	}
+
 	// Update the persisted account (not the partial account from parseKID)
 	// to preserve all fields like Status, Contact, etc.
 	persistedAccount.Key = string(newSerializedKey)
@@ -225,11 +236,6 @@ func (s *RestService) KeyChangeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Respond with success
-	nonce, err := s.generateNonce()
-	if err != nil {
-		writeError(w, common.ServerInternal("Unable to generate nonce"))
-		return
-	}
 	w.Header().Set("Replay-Nonce", nonce)
 	response := KeyChangeResponse{Message: "Key-change completed successfully"}
 	w.Header().Set("Content-Type", "application/json")
