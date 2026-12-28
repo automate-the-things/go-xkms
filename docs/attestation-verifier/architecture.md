@@ -370,14 +370,14 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:676`, `:796`,
-  `:875`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:886`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:692`, `:812`,
+  `:891`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:902`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1044`,
-  `:1053`, `:1066`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1078`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1060`,
+  `:1069`, `:1082`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1094`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -484,11 +484,11 @@ certificate chains to.
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
-  (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
+  (`pkg/attestation/appraisal/verifier.go:172`, `:191`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:901`), again on
-  appraisal (`verifier.go:1931`, `host.go:162`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2179`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:917`), again on
+  appraisal (`verifier.go:1949`, `host.go:162`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2197`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -539,7 +539,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:198)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1078).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1094).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:288) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
@@ -878,12 +878,43 @@ disclosure levels and whether it is mandatory.
   claims and `endorsed` only: the provider that signed the instance's
   identity document vouches for them, no hardware evidence measures them,
   and an instance's own word for them is refused. They are `customer` by
-  default, and policy may open them to `member`. The names are registered
-  ahead of their producer: no appraisal emits them yet (SPEC row
-  `provider-placement-claims`, [plan 3497](../plans/3497.md)).
+  default, and policy may open them to `member`. An appraisal states them
+  from a verified provider document only; see
+  [Placement from a provider document](#placement-from-a-provider-document).
 
 The loaded registry is not exported: `Lookup`, `ByLayer` and `Check` read
 it and hand out copies, so a caller cannot change what `Check` allows.
+
+## Placement from a provider document
+
+A quote can come with the identity document a cloud provider signed for the
+instance (`AppraiseQuoteRequest.ProviderDocument`, JSON `provider_document`).
+`AppraiseQuote` verifies it with `pkg/attestation/placement` and reports it in
+`AttestationResult.Placement` (`placement`): an `outcome`, a `detail` when the
+outcome is not `pass`, and the placement claims the document states. A claim it
+does not state is absent.
+
+- **Bound to the quote.** With a document the quote's qualifying data is
+  `placement.Binding` over the nonce and the document, in the hash of the
+  register bank the quote selects, as in the attested key release. The machine
+  that signed the quote therefore held this document when it answered this
+  nonce. A quote bound to another document, or to the plain nonce, fails the
+  `quote` check. Without a document the qualifying data stays the plain nonce.
+- **After the quote only.** The document is judged once the `quote` check has
+  passed. Otherwise the outcome is `absent` and no claim is stated.
+- **Never part of the verdict.** The document's outcome is no check. It changes
+  neither `verified`, `cryptographic_failure` and `checks` nor the platform and
+  root class: a document the provider did not sign leaves a verified platform
+  verified, and a genuine one lifts nothing.
+- **Keys are cached, never fetched.** `appraisal.WithPlacementKeys` hands the
+  Appraiser the provider keys the host keeps current. Without current keys, or
+  without the option, a document is refused with the outcome `absent` and
+  `placement.ErrKeysUnavailable` named in the detail.
+
+Google Cloud's instance identity token is the one document verified today. No
+signed layer result carries the placement, xkmsd configures no provider keys
+and gRPC does not carry the new members yet
+([plan 3497](../plans/3497.md)).
 
 ## Where the Verifier runs
 

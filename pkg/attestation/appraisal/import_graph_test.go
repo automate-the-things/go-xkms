@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -95,6 +96,9 @@ func TestAppraisalImportGraph(t *testing.T) {
 			if !listed {
 				t.Errorf("go list -deps in %s did not list %s; the check ran on the wrong package", tc.dir, tc.want)
 			}
+			if placement := xkmsModule + "/pkg/attestation/placement"; !slices.Contains(deps, placement) {
+				t.Errorf("go list -deps in %s did not list %s, which verifies the provider documents", tc.dir, placement)
+			}
 		})
 	}
 }
@@ -108,6 +112,7 @@ func TestForbiddenImport(t *testing.T) {
 		xkmsModule + "/pkg/api/v1":                           true,
 		xkmsModule + "/cmd/xkms":                             true,
 		xkmsModule + "/pkg/attestation/appraisal":            false,
+		xkmsModule + "/pkg/attestation/placement":            false,
 		xkmsModule + "/pkg/apikeys":                          false,
 		xkmsModule + "/pkg/serverless":                       false,
 		xkmsModule + "/sdk/go":                               false,
