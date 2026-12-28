@@ -177,9 +177,13 @@ func (w *secretsWorkflow) cell(t *testing.T, name string, variants ...map[string
 }
 
 // skipKnown skips a failed cell whose failure is one of the named
-// environment limits rather than a defect.
+// environment limits rather than a defect. A command that ended without an
+// answer of its own names none, whatever it printed before.
 func (w *secretsWorkflow) skipKnown(t *testing.T, cmd commands.CommandDefinition, result *commands.TestResult) {
 	t.Helper()
+	if result.NoAnswer() {
+		return
+	}
 	output := strings.ToLower(result.Stdout + result.Stderr)
 	if cmd.Category == commands.CategoryPassword && w.protocol == commands.ProtocolEmbedded &&
 		strings.Contains(output, "locked") {
@@ -216,7 +220,7 @@ func (w *secretsWorkflow) vaultSetup(t *testing.T) {
 	unlock := w.exec(t, w.command(t, "password-unlock"), nil)
 	switch {
 	case unlock.Passed:
-	case commands.VaultNotInitialized(unlock.Stdout + unlock.Stderr):
+	case !unlock.NoAnswer() && commands.VaultNotInitialized(unlock.Stdout+unlock.Stderr):
 		result := w.exec(t, w.command(t, "password-vault-enroll"), map[string]string{
 			"passphrase": commands.SecretsVaultPassphrase,
 			"label":      "it-matrix-first",
@@ -393,7 +397,7 @@ func (w *secretsWorkflow) pinSet(t *testing.T, set, verify string, restore func(
 			t.Fatalf("[%s] %s was refused as unauthenticated or unauthorized: %s\nstderr: %s",
 				w.protocol, set, result.Message, result.Stderr)
 		}
-		if !commands.PINAlreadySet(output) {
+		if result.NoAnswer() || !commands.PINAlreadySet(output) {
 			w.skipKnown(t, cmd, result)
 			t.Fatalf("[%s] %s failed: %s\nstdout: %s\nstderr: %s",
 				w.protocol, set, result.Message, commands.RedactOutput(result.Stdout), commands.RedactOutput(result.Stderr))
