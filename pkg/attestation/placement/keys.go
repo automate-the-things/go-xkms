@@ -15,6 +15,7 @@ package placement
 
 import (
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -30,6 +31,8 @@ const minRSABits = 2048
 type keySet struct {
 	// rsa holds the RSA public keys by key identifier.
 	rsa map[string]*rsa.PublicKey
+	// roots holds the certificates a document signer's chain may end in.
+	roots *x509.CertPool
 	// expires is when the set may no longer be used.
 	expires time.Time
 }
@@ -48,13 +51,16 @@ func NewKeys() *Keys {
 }
 
 // Put replaces provider's keys with published, the key set in the form the
-// provider publishes it (for GCP, the JSON Web Key Set), to be used until
-// expires. A set that is refused leaves the held one in place.
+// provider publishes it (for GCP, the JSON Web Key Set; for Azure, the roots of
+// its signing chain as PEM certificates), to be used until expires. A set that
+// is refused leaves the held one in place.
 func (k *Keys) Put(provider Provider, published []byte, expires time.Time) error {
 	var parse func([]byte) (keySet, error)
 	switch provider {
 	case ProviderGCP:
 		parse = parseRSAKeySet
+	case ProviderAzure:
+		parse = parseRoots
 	default:
 		return fmt.Errorf("%w: %q", ErrUnknownProvider, provider)
 	}
