@@ -3,6 +3,7 @@ package tlog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 
 	"github.com/jeremyhahn/go-qrdb/pkg/vlog"
@@ -118,6 +119,9 @@ func (a *NodeAppender) append(ctx context.Context, log string, entry []byte) (ui
 	}
 	if err != nil {
 		return 0, err
+	}
+	if res == nil || res.Count != 1 {
+		return 0, fmt.Errorf("tlog: append to %s not confirmed", log)
 	}
 	return res.FirstIndex, nil
 }
