@@ -486,8 +486,8 @@ Fleet agent invariants:
   (`pkg/ca/ca.go:2915`, `pkg/ca/fleet_agent.go:75`). The CSR is refused, not
   filtered, so a client that asked for the claim learns it was not granted.
   The refusal is 400 on REST, `InvalidArgument` on gRPC and unix, and invalid
-  params on MCP (`pkg/api/rest/handlers_ca.go:97`,
-  `pkg/api/grpc/service_ca.go:182`, `pkg/api/mcp/errors_cert.go:63`).
+  params on MCP (`pkg/api/rest/handlers_ca.go:101`,
+  `pkg/api/grpc/service_ca.go:188`, `pkg/api/mcp/errors_cert.go:64`).
 - `issueSignedSpec` adds the claim only from `SignOptions.FleetAgent`, on every
   issuance branch. It refuses `ExtraExtensions` that already carry it, and it
   never writes into the caller's slice (`pkg/ca/ca.go:3319`,
@@ -541,7 +541,9 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   - the xkms servicers pass the authenticated caller's tenant (`callerTenant`,
     `pkg/xkms/servicer_ca_tcg.go:96`, `:127`, `:159`, `:202`,
     `pkg/xkms/servicer_piv.go:135`,
-    and `SignCSR`'s `SignCSRWithSPIFFE` call in `pkg/xkms/servicer_ca.go`);
+    and `SignCSR`'s `SignCSRWithSPIFFE` call in `pkg/xkms/servicer_ca.go`), or,
+    for a service certificate, the caller's own tenant the request names
+    (`pkg/xkms/servicer_ca_svid.go`);
   - the init ceremony passes go-qrdb's `SignCSROptions.TenantID`
     (`pkg/init/ca_adapter.go:97`) or the system tenant (`:131`), first-boot
     admin enrollment the admin's tenant or the system tenant
@@ -916,11 +918,11 @@ xkmsd issues its own TLS server certificate from its CA at boot
 ### SignCSR attestation gate
 
 A `SignCSR` request that names an `attestation_format`
-(`pkg/api/transport/types.go:1505`; `tpm2` or `yubikey-piv`) is checked
-before signing (`pkg/xkms/servicer_ca.go:168`). With no attestation trust
+(`pkg/api/transport/types.go:1510`; `tpm2` or `yubikey-piv`) is checked
+before signing (`pkg/xkms/servicer_ca.go:174`). With no attestation trust
 anchors configured at all it fails with `ErrAttestationNotConfigured`, and
 with none for the named format with `ErrAttestationFormatNotConfigured`
-(`servicer_ca.go:55`, `:60`; returned at `:535`, `:539`). Neither falls back
+(`servicer_ca.go:57`, `:62`; returned at `:569`, `:573`). Neither falls back
 to unattested issuance. See
 [`../attestation-verifier/engineering.md`](../attestation-verifier/engineering.md).
 
@@ -1269,7 +1271,7 @@ not be checked where the hardware's writes serialize. A test pins this
 ### Overlay profile tests
 
 `pkg/ca/profile_ipsec_svid_test.go`, `name_constraints_test.go` and
-`attestation_evidence_test.go` cover the following, and
+`pkg/ca/attestext/attestext_test.go` cover the following, and
 `sdk/go/ca_overlay_profiles_test.go` repeats the end-to-end flow through the
 SDK names only:
 

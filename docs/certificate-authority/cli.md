@@ -39,17 +39,28 @@ xkmsctl ca certificate --identity "Example Intermediate CA" -o json
 |---|---|---|---|
 | `--csr` | string | — | **yes** — path to a CSR PEM file |
 | `--profile` | string | `""` | no — certificate profile (`server`, `client`, `tls-peer`, …) |
-| `--validity` | int | `0` | no — days; `0` uses the CA default |
+| `--validity` | int | `0` | no — days; `0` uses the CA default; refused with `--spiffe-kind svc` |
+| `--tenant` | string | `""` | with `--spiffe-kind` — the tenant named in the certificate's SPIFFE ID |
+| `--spiffe-kind` | string | `""` | no — `user` or `svc`; `svc` is signed by the tenant's own CA |
+| `--validity-seconds` | int | `0` | no — lifetime of a `svc` certificate; `0` is one hour, at most `86400` |
 | `--output` | string | `""` | no — write the signed certificate as PEM |
 
 ```
 xkmsctl ca sign-csr --csr node.csr --profile server --validity 90 --output node.crt
 ```
 
-`--profile ipsec-vtep` and `--profile x509-svid` are refused: those profiles take
-their names only from an in-process issuing caller, and the CLI carries the
-CSR's names, not the caller's. They have no CLI surface; see the user guide's
-SDK flow.
+A service certificate, `spiffe://<tenant>/svc/<CommonName>`, is asked for with
+`--spiffe-kind svc`. The tenant's own CA signs it under the `x509-svid` profile.
+The caller needs `certs:issue_service`, and a tenant without a CA is refused:
+
+```
+xkmsctl ca sign-csr --csr payments.csr --tenant acme --spiffe-kind svc --validity-seconds 3600
+```
+
+Without `--spiffe-kind svc`, `--profile x509-svid` is refused, and
+`--profile ipsec-vtep` always is: those profiles take their names only from the
+issuing caller, and the CLI carries the CSR's names. See the user guide's SDK
+flow.
 
 ### `ca issue`
 
