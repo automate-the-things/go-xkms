@@ -83,7 +83,7 @@ func (s *sessions) use(ctx context.Context, fn func(session ulong) error) (err e
 			return err
 		}
 	}
-	if err = fn(session); err != nil {
+	if err := fn(session); err != nil {
 		return err
 	}
 	sound = true
