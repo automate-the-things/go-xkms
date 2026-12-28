@@ -49,7 +49,7 @@ RUN git clone https://github.com/stefanberger/libtpms.git && \
 # ambiguous CKR_GENERAL_ERROR, so PKCS#11 tamper could not be classified as
 # types.ErrSealedDataAuthentication (go-xkms#1418).
 COPY scripts/build-softhsm.sh /build/build-softhsm.sh
-RUN DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh
+RUN DESTDIR=/build/softhsm-install sh /build/build-softhsm.sh /usr
 
 # Stage 2: Test runtime environment
 FROM golang:1.27.5-bookworm
@@ -138,7 +138,9 @@ RUN mkdir -p /workspace \
     /data/storage/tenant-volumes \
     /app/build/bin \
     /var/run/xkms \
+    /tmp/go-cache \
     && chown -R testuser:testuser /workspace \
+    && chown -R testuser:testuser /tmp/go-cache \
     && chown -R testuser:testuser /var/lib/softhsm \
     && chown -R testuser:testuser /var/lib/swtpm \
     && chown -R testuser:testuser /etc/softhsm \

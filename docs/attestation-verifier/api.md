@@ -96,7 +96,7 @@ on every other signing call.
 
 The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
 are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
-`pkg/api/rest/routes.go:529-537`, handled in
+`pkg/api/rest/routes.go:530-538`, handled in
 `pkg/api/rest/handlers_attestation_appraisal.go:152-238` and called through
 `pkg/api/rest/wire/attestation_appraisal.go:55-148`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
@@ -154,7 +154,7 @@ certificate does not name is not used.
 | `event_log` | no | TCG crypto-agile event log |
 | `pcr_bank` | no | bank the PCRs were quoted in; read with `launch_log` |
 | `launch_log` | no | node measurement log; each quoted register it logs launches on is judged as a launch register |
-| `ima_log` | no | kernel binary IMA list (`ima-ng`, `ima-sig`), proven against quoted register 10; the gRPC client refuses a request that carries it, use REST or QUIC |
+| `ima_log` | no | kernel binary IMA list (`ima-ng`, `ima-sig`, `ima-modsig`, `ima-buf`), proven against quoted register 10; the gRPC client refuses a request that carries it, use REST or QUIC |
 
 An absent `launch_log` or `ima_log` is not the same as an empty one: an empty
 one is evidence and is judged.
