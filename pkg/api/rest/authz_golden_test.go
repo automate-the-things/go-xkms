@@ -124,7 +124,6 @@ var goldenRESTPermissions = map[string]string{
 	"POST /api/v1/ca/sign-csr":                                   "certs:issue",
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// "POST /api/v1/ca/tcg/ak":                                     "certs:issue",
-	"POST /api/v1/ca/tcg/ek":                                   "certs:issue",
 	"POST /api/v1/ca/tcg/enroll":                               "certs:issue",
 	"POST /api/v1/ca/tcg/enroll/complete":                      "certs:issue",
 	"POST /api/v1/ca/tcg/lak":                                  "certs:issue",
