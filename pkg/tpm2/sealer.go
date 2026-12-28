@@ -433,8 +433,10 @@ func (tpm *TPM2) unsealBlobs(
 	defer release()
 	tpm.sealMu.Lock()
 	defer tpm.sealMu.Unlock()
-	defer copySealOutputs(keyAttrs, attrs)
-	return tpm.unsealFromBlobs(ctx, attrs, backend, tpmPublic, tpmPrivate)
+	secret, err := tpm.unsealFromBlobs(ctx, attrs, backend, tpmPublic, tpmPrivate)
+	// Not deferred: a panic must leave the caller's attributes as they were.
+	copySealOutputs(keyAttrs, attrs)
+	return secret, err
 }
 
 // SealKey creates a sealed keyed hash object under the provided Storage Root
@@ -470,8 +472,10 @@ func (tpm *TPM2) sealKey(
 	}
 	tpm.sealMu.Lock()
 	defer tpm.sealMu.Unlock()
-	defer copySealOutputs(keyAttrs, attrs)
-	return tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
+	response, err := tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
+	// Not deferred: a panic must leave the caller's attributes as they were.
+	copySealOutputs(keyAttrs, attrs)
+	return response, err
 }
 
 // UnsealKey is the internal method that returns sealed data for a keyed hash.
@@ -488,8 +492,10 @@ func (tpm *TPM2) UnsealKey(
 	defer release()
 	tpm.sealMu.Lock()
 	defer tpm.sealMu.Unlock()
-	defer copySealOutputs(keyAttrs, attrs)
-	return tpm.unsealKeyInternal(attrs, backend)
+	secret, err := tpm.unsealKeyInternal(attrs, backend)
+	// Not deferred: a panic must leave the caller's attributes as they were.
+	copySealOutputs(keyAttrs, attrs)
+	return secret, err
 }
 
 // resolveSealAuth resolves a TPM-backed password on keyAttrs and on its
@@ -552,7 +558,9 @@ func resolveSealAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(
 
 // copySealOutputs hands the attributes a seal operation filled in on its
 // resolved copy (the TPM attributes and the sealed data) back to the
-// caller's attributes; the caller's passwords are never touched.
+// caller's attributes; the caller's passwords are never touched. It is called
+// once the operation has returned, with or without an error, and never while a
+// panic unwinds: a half-done operation has no outputs.
 func copySealOutputs(dst, src *types.KeyAttributes) {
 	if dst == nil || src == nil || dst == src {
 		return
