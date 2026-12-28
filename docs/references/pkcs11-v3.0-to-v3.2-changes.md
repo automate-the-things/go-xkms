@@ -548,8 +548,8 @@ CK_DECLARE_FUNCTION(CK_RV, C_AsyncJoin)(
   - Single-part operations only
   - Functions: Sign, Verify
 - **Pre-hashed signing**: `CKM_HASH_ML_DSA`, `CKM_HASH_ML_DSA_SHA224` through `CKM_HASH_ML_DSA_SHAKE256`
-  - `CKM_HASH_ML_DSA` supports multi-part operations
-  - Hash-specific variants are single-part only
+  - `CKM_HASH_ML_DSA` is single-part only; its input is the message already hashed (§6.67.6)
+  - Hash-specific variants hash the message on the token and are single-part or multi-part (§6.67.7)
   - Functions: Sign, Verify
 - **Public key attributes**: `CKA_PARAMETER_SET`, `CKA_VALUE` (verification key)
 - **Private key attributes**: `CKA_PARAMETER_SET`, `CKA_VALUE`, `CKA_SEED` (at least one of `CKA_SEED` and `CKA_VALUE`)
@@ -566,8 +566,8 @@ CK_DECLARE_FUNCTION(CK_RV, C_AsyncJoin)(
   - Single-part operations only
   - Functions: Sign, Verify
 - **Pre-hashed signing**: `CKM_HASH_SLH_DSA`, `CKM_HASH_SLH_DSA_SHA224` through `CKM_HASH_SLH_DSA_SHAKE256`
-  - `CKM_HASH_SLH_DSA` supports multi-part operations
-  - Hash-specific variants are single-part only
+  - `CKM_HASH_SLH_DSA` is single-part only; its input is the message already hashed (§6.69.6)
+  - Hash-specific variants hash the message on the token and are single-part or multi-part (§6.69.7)
   - Functions: Sign, Verify
 - **Public key attributes**: `CKA_PARAMETER_SET`, `CKA_VALUE`
 - **Private key attributes**: `CKA_PARAMETER_SET`, `CKA_VALUE`

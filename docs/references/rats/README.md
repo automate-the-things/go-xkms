@@ -59,8 +59,8 @@ documents are in [../README.md](../README.md).
   today by the key-binding invariants of `pkg/attestation` and by
   device-attest-01's possession CSR, which carries TCG DICE evidence.
 - `draft-ietf-acme-device-attest-10.txt` — IETF
-  draft-ietf-acme-device-attest, revision 10, "Automatic Certificate
-  Management Environment (ACME) Device Attestation Extension". Pinned at
+  draft-ietf-acme-device-attest, revision 10, 10 August 2026, "Automatic
+  Certificate Management Environment (ACME) Device Attestation Extension". Pinned at
   this revision; compliance means this revision until the RFC is
   published. The device-attest-01 challenge of
   `pkg/acme/challenges/device-attest-01`, served by `pkg/acme/server` and
