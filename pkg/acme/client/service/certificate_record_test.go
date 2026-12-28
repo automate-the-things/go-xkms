@@ -746,15 +746,19 @@ func TestCertificateManager_RevokeRetriesTheCleanup(t *testing.T) {
 	require.ErrorAs(t, err, &notFound, "the record is deleted")
 }
 
-// TestCertificateManager_StoreIsNotHeldOpenDuringTheOrder: the store is opened
-// again for the new record, and when that fails the error gives the serial
-// number of the certificate the server issued.
+// TestCertificateManager_StoreIsNotHeldOpenDuringTheOrder: no handle of the
+// issued-certificate records is open while the server works on the order. The
+// store is opened again for the new record, and when that fails the error gives
+// the serial number of the certificate the server issued.
 func TestCertificateManager_StoreIsNotHeldOpenDuringTheOrder(t *testing.T) {
 	a := newTestAuthority(t, 24*time.Hour)
 	cfg := commandConfig(a, t.TempDir())
 	broken := unusableState(t)
+	state := watchState(t)
 	issue := a.certs
 	a.SetCertsFromCSR(func(csr []byte) ([][]byte, error) {
+		assert.Positive(t, state.opened.Load(), "the record was read before the order")
+		assert.Zero(t, state.open.Load(), "a handle is open during the order")
 		cfg.Storage = broken
 		return issue(csr)
 	})
