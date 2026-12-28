@@ -2425,9 +2425,18 @@ the key is there and stays empty for now. The spec's name is the natural key.
   its claim cancels its own work after 40 seconds. The clocks of hosts that share
   a store must therefore agree within 20 seconds.
 - `Revoke` deletes the record after the server has revoked the certificate. A
-  failed deletion is an error that says the certificate is revoked. Another
-  call by a manager with an authorized account deletes the record, since the
-  ACME client takes the server's `alreadyRevoked` answer for success.
+  failed deletion is an error that says the certificate is revoked, and the
+  record is marked with the time of the revocation. `CheckAndRenew` orders a
+  replacement for a marked record, and `Deploy` refuses it. Another call of
+  `Revoke` deletes a marked record and sends no request to the server.
+- When the store refuses the mark too, the error says so. The process that
+  revoked the certificate still does not deploy it. For any other process the
+  record reads as issued. Another call by a manager with an authorized account
+  then deletes it, since the ACME client takes the server's `alreadyRevoked`
+  answer for success.
+- A revocation by name acts on the current certificate. The mark belongs to the
+  certificate that was revoked: once a replacement was issued, there is nothing
+  left to clean up, and another `Revoke` revokes the replacement.
 - A renewal replaces the record in one write. The deploy time is set only while
   the record is still the one that was read. The record of a revoked certificate
   is deleted also when another process has set its deploy time meanwhile. When
