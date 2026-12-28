@@ -104,8 +104,9 @@ func verifyRS256(token string, set keySet) ([]byte, error) {
 	return payload, nil
 }
 
-// checkGCPValidity checks the times the token states against now. It states
-// both when it was issued and when it expires.
+// checkGCPValidity checks the times the token states against now. A token has
+// to state when it was issued and when it expires; the time before which it is
+// not valid (nbf) is optional and is checked when the token states it.
 func checkGCPValidity(c jwt.Claims, now time.Time) error {
 	if c.Expiry == nil || c.IssuedAt == nil {
 		return fmt.Errorf("%w: GCP token states no issue time or no expiry", ErrMalformed)
@@ -115,6 +116,11 @@ func checkGCPValidity(c jwt.Claims, now time.Time) error {
 	}
 	if issued := c.IssuedAt.Time(); issued.After(now.Add(gcpClockSkew)) {
 		return fmt.Errorf("%w: GCP token is issued at %s", ErrExpired, issued.UTC().Format(time.RFC3339))
+	}
+	if c.NotBefore != nil {
+		if start := c.NotBefore.Time(); start.After(now.Add(gcpClockSkew)) {
+			return fmt.Errorf("%w: GCP token is not valid before %s", ErrExpired, start.UTC().Format(time.RFC3339))
+		}
 	}
 	return nil
 }
