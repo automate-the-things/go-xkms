@@ -80,8 +80,8 @@ func TestServiceDesc_DisabledMethodAnsweredAsUnknown(t *testing.T) {
 		t.Fatalf("IssueAKCertificate code = %v, want Unimplemented (as an unknown RPC)", got)
 	}
 	// A registered method still reaches the gate.
-	if got := invokeCode(t, conn, pb.KeystoreService_IssueEKCertificate_FullMethodName); got != codes.PermissionDenied {
-		t.Fatalf("IssueEKCertificate code = %v, want PermissionDenied from the gate", got)
+	if got := invokeCode(t, conn, pb.KeystoreService_SignTCGCSR_FullMethodName); got != codes.PermissionDenied {
+		t.Fatalf("SignTCGCSR code = %v, want PermissionDenied from the gate", got)
 	}
 }
 
@@ -125,7 +125,7 @@ func (a *recordingDenyAuthenticator) methods() []string {
 
 // The standalone TCP listener NewServer builds answers the disabled
 // IssueAKCertificate RPC Unimplemented, as an unknown RPC, and never runs its
-// authentication gate for it; IssueEKCertificate still reaches the gate
+// authentication gate for it; SignTCGCSR still reaches the gate
 // (#3140).
 func TestNewServer_DisabledIssueAKCertificateAnsweredAsUnknown(t *testing.T) {
 	setupXKMSForTest(t)
@@ -164,11 +164,11 @@ func TestNewServer_DisabledIssueAKCertificateAnsweredAsUnknown(t *testing.T) {
 	if got := invokeCode(t, conn, pb.KeystoreService_IssueAKCertificate_FullMethodName); got != codes.Unimplemented {
 		t.Fatalf("IssueAKCertificate code = %v, want Unimplemented (as an unknown RPC)", got)
 	}
-	if got := invokeCode(t, conn, pb.KeystoreService_IssueEKCertificate_FullMethodName); got != codes.Unauthenticated {
-		t.Fatalf("IssueEKCertificate code = %v, want Unauthenticated from the gate", got)
+	if got := invokeCode(t, conn, pb.KeystoreService_SignTCGCSR_FullMethodName); got != codes.Unauthenticated {
+		t.Fatalf("SignTCGCSR code = %v, want Unauthenticated from the gate", got)
 	}
 	seen := authn.methods()
-	if len(seen) != 1 || seen[0] != pb.KeystoreService_IssueEKCertificate_FullMethodName {
-		t.Fatalf("authentication gate saw %v, want only %s", seen, pb.KeystoreService_IssueEKCertificate_FullMethodName)
+	if len(seen) != 1 || seen[0] != pb.KeystoreService_SignTCGCSR_FullMethodName {
+		t.Fatalf("authentication gate saw %v, want only %s", seen, pb.KeystoreService_SignTCGCSR_FullMethodName)
 	}
 }
