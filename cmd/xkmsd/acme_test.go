@@ -470,6 +470,10 @@ func (s *stubRestService) KeyChangeHandler(w http.ResponseWriter, _ *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func (s *stubRestService) MethodNotAllowedHandler(w http.ResponseWriter, r *http.Request) {
+	(&handlers.RestService{}).MethodNotAllowedHandler(w, r)
+}
+
 func (s *stubRestService) NewAccountHandler(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -638,6 +642,63 @@ func TestBuildACMERouter_OversizedBodyIs413(t *testing.T) {
 	if !svc.newOrderCalled.Load() {
 		t.Fatal("a normal-sized request must reach NewOrderHandler")
 	}
+}
+
+// TestBuildACMERouter_WrongMethodIsAProblem verifies that a method an ACME
+// route does not answer gets a problem document and an Allow header, although
+// the request reaches no handler. A path that is no route stays a 404.
+func TestBuildACMERouter_WrongMethodIsAProblem(t *testing.T) {
+	ts := httptest.NewServer(buildACMERouter(&stubRestService{}, "/acme", nil, nil))
+	t.Cleanup(ts.Close)
+	request := func(t *testing.T, method, path string) (*http.Response, []byte) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, ts.URL+path, nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		if closeErr := resp.Body.Close(); err != nil || closeErr != nil {
+			t.Fatalf("read response body: %v, close: %v", err, closeErr)
+		}
+		return resp, body
+	}
+
+	for _, tt := range []struct{ method, path, allow string }{
+		{http.MethodDelete, "/acme/orders/1", "POST"},
+		{http.MethodDelete, "/acme/challenge/1", "POST"},
+		{http.MethodGet, "/acme/new-order", "POST"},
+		{http.MethodPost, "/acme/directory", "GET, HEAD"},
+	} {
+		t.Run(tt.method+" "+tt.path, func(t *testing.T) {
+			resp, body := request(t, tt.method, tt.path)
+			if resp.StatusCode != http.StatusMethodNotAllowed {
+				t.Fatalf("expected HTTP 405, got %d", resp.StatusCode)
+			}
+			if got := resp.Header.Get("Allow"); got != tt.allow {
+				t.Errorf("Allow = %q, want %q", got, tt.allow)
+			}
+			if got := resp.Header.Get("Content-Type"); got != "application/problem+json" {
+				t.Errorf("Content-Type = %q", got)
+			}
+			var problem entities.Error
+			if err := json.Unmarshal(body, &problem); err != nil {
+				t.Fatalf("decode problem %q: %v", body, err)
+			}
+			if problem.Type != "urn:ietf:params:acme:error:"+common.ErrTypeMalformedError {
+				t.Errorf("expected a malformed problem, got %q", problem.Type)
+			}
+		})
+	}
+
+	t.Run("no route", func(t *testing.T) {
+		if resp, _ := request(t, http.MethodDelete, "/acme/orders/none"); resp.StatusCode != http.StatusNotFound {
+			t.Fatalf("expected HTTP 404, got %d", resp.StatusCode)
+		}
+	})
 }
 
 // TestBuildACMERouter_HealthEndpoint verifies that GET /acme/health routes
