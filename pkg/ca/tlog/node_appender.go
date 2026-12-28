@@ -52,6 +52,14 @@ type LogExistsError = vlog.LogExistsError
 // LogNotFoundError is returned when an append names a log that does not exist.
 type LogNotFoundError = vlog.LogNotFoundError
 
+// The node's refusals of a read: an entry index past the tree, a tree size
+// past the log or out of order, and a name that addresses no single log.
+type (
+	IndexOutOfRangeError = vlog.IndexOutOfRangeError
+	SizeOutOfRangeError  = vlog.SizeOutOfRangeError
+	InvalidLogNameError  = vlog.InvalidLogNameError
+)
+
 // VerifyHead checks a signed log head's signature over origin's checkpoint with a public key.
 var VerifyHead = vlog.VerifyHead
 
