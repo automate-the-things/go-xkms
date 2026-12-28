@@ -216,6 +216,41 @@ func checkoutMountProblem(files []string, content map[string]string, service str
 	return "", nil
 }
 
+// suiteCommandProblem says what is wrong with the command of a service that
+// runs integration suites: the last file that sets one wins, and it must not
+// select every suite, because most need services the stack does not have.
+func suiteCommandProblem(files []string, content map[string]string, service string) (string, error) {
+	var words []string
+	for _, f := range files {
+		var doc struct {
+			Services map[string]struct {
+				Command yaml.Node `yaml:"command"`
+			} `yaml:"services"`
+		}
+		if err := yaml.Unmarshal([]byte(content[f]), &doc); err != nil {
+			return "", fmt.Errorf("parse %s: %w", f, err)
+		}
+		command := doc.Services[service].Command
+		if command.Kind == 0 {
+			continue
+		}
+		words = strings.Fields(command.Value)
+		for _, n := range command.Content {
+			words = append(words, strings.Fields(n.Value)...)
+		}
+	}
+	if len(words) == 0 {
+		return fmt.Sprintf("service %s names no command: it runs the default of its image", service), nil
+	}
+	for _, w := range words {
+		dir, all := strings.CutSuffix(strings.Trim(w, `'"`), "/...")
+		if all && slices.Contains([]string{".", "test", "test/integration"}, path.Clean(dir)) {
+			return fmt.Sprintf("service %s runs %s, every integration suite; name the packages its stack can serve", service, w), nil
+		}
+	}
+	return "", nil
+}
+
 // TestComposeTestStacksStartWhatTheyName: the stack of `make
 // compose-test-integration` builds and mounts this checkout, and its test
 // services load the PKCS#11 library their image has.
@@ -232,6 +267,13 @@ func TestComposeTestStacksStartWhatTheyName(t *testing.T) {
 		t.Error(p)
 	}
 	problem, err := checkoutMountProblem(testStackFiles, content, "test-runner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if problem != "" {
+		t.Error(problem)
+	}
+	problem, err = suiteCommandProblem(testStackFiles, content, "integration-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,6 +345,33 @@ func TestComposeCheckoutMountCheckCatchesARegression(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			content := map[string]string{"base": "services: {s: " + c.base + "}", "overlay": "services: {s: " + c.overlay + "}"}
 			problem, err := checkoutMountProblem([]string{"base", "overlay"}, content, "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (problem == "") != c.ok {
+				t.Errorf("got problem %q; want a pass: %t", problem, c.ok)
+			}
+		})
+	}
+}
+
+// TestComposeSuiteCommandCheckCatchesARegression: a command that selects every
+// integration suite fails, in each form and from each file.
+func TestComposeSuiteCommandCheckCatchesARegression(t *testing.T) {
+	for _, c := range []struct {
+		name, base, overlay string
+		ok                  bool
+	}{
+		{"named packages", "{command: [go, test, ./test/integration/pkcs8, ./test/integration/crypto/...]}", "{restart: 'no'}", true},
+		{"every suite", "{command: [go, test, -v, -tags=integration, ./test/integration/...]}", "{}", false},
+		{"every suite in a shell line", "{command: \"sh -c 'go test ./test/integration/...'\"}", "{}", false},
+		{"every package", "{command: [go, test, ./...]}", "{}", false},
+		{"every suite from the overlay", "{command: [go, test, ./test/integration/pkcs8]}", "{command: [go, test, ./test/integration/...]}", false},
+		{"no command", "{image: x}", "{}", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			content := map[string]string{"base": "services: {s: " + c.base + "}", "overlay": "services: {s: " + c.overlay + "}"}
+			problem, err := suiteCommandProblem([]string{"base", "overlay"}, content, "s")
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -80,7 +80,15 @@ docker compose run --rm integration-test go test -v -tags=integration -run TestG
 `test/docker/docker-compose.test.yml` overrides the health check timing and adds a
 `test-runner` service, which runs `make test`. It leaves the command of
 `integration-test` as `docker-compose.yml` sets it:
-`go test -v -tags=integration ./test/integration/...`. The test configuration
+
+```bash
+go test -v -tags=integration,pkcs11,codec_cbor,codec_json,codec_msgpack,gms_pure_go \
+  ./test/integration/pkcs8 ./test/integration/crypto ./test/integration/pkcs11
+```
+
+These suites need no more than the TPM simulator and SoftHSM. The other suites
+under `test/integration` need services this stack does not have. Run them with
+their own make targets (`make integration-test-<feature>`). The test configuration
 command above starts `integration-test` with the `swtpm` and `softhsm` services it
 depends on, and exits with the status of `integration-test`.
 
@@ -109,7 +117,11 @@ docker compose down -v
 
 ### TPM Environment Variables
 
-Set on the `integration-test` and `dev` services:
+Set on the `integration-test` service:
+
+- `SWTPM_HOST`: swtpm (the `crypto` suite connects to port 2321)
+
+Set on the `dev` service:
 
 - `TPM_DEVICE_PATH`: tcp://swtpm:2321
 - `TPM_USE_SIMULATOR`: true
