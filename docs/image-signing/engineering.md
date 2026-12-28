@@ -185,9 +185,10 @@ func NewRFC3161Client(tsaURL string, httpClient *http.Client) (*RFC3161Client, e
 func VerifyTimestamp(response, data []byte, roots *x509.CertPool) (*TimestampInfo, error)
 ```
 
-`Timestamper` is at `:109`, `NewRFC3161Client` at `:231` and `VerifyTimestamp`
-at `:313`. The request imprint is SHA-256 with a 64-bit nonce. The response
-must cover the data and echo the nonce (`:248`).
+`Timestamper` is at `:58`, `NewRFC3161Client` at `:136` and `VerifyTimestamp`
+at `:218`. The request imprint is SHA-256 with a 64-bit nonce. The response
+must cover the data and echo the nonce (`:153`). `internal/cms` reads the
+token's CMS SignedData and checks its signature.
 
 ### References and attestations
 
@@ -333,7 +334,7 @@ field (`pkg/image/registry.go:39`):
 | `Auth` | No credentials; a Bearer challenge is still followed anonymously |
 
 `NewRFC3161Client` uses a 30 s HTTP timeout when it is given no client
-(`pkg/image/timestamp.go:39`). Manifests are capped at 4 MiB and blobs at
+(`pkg/image/timestamp.go:37`). Manifests are capped at 4 MiB and blobs at
 32 MiB.
 
 ## Persistence

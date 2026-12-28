@@ -16,22 +16,20 @@ package image
 import (
 	"bytes"
 	"context"
-	"crypto"
 	"crypto/rand"
-	"crypto/sha512"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/cms"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
-	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 const (
@@ -48,61 +46,12 @@ const (
 	// statuses that carry a token.
 	pkiStatusGranted         = 0
 	pkiStatusGrantedWithMods = 1
-
-	// asn1SetTag is the DER identifier of a constructed SET, which replaces
-	// the [0] IMPLICIT tag of signed attributes before they are verified.
-	asn1SetTag = 0x31
 )
 
 var (
-	oidSHA256 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 1}
-	oidSHA384 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 2}
-	oidSHA512 = asn1.ObjectIdentifier{2, 16, 840, 1, 101, 3, 4, 2, 3}
-
-	oidSignedData       = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 7, 2}
-	oidTSTInfo          = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 1, 4}
-	oidExtKeyUsage      = asn1.ObjectIdentifier{2, 5, 29, 37}
-	oidAttContentType   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 3}
-	oidAttMessageDigest = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 4}
-
-	oidRSAEncryption   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 1}
-	oidSHA256WithRSA   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 11}
-	oidSHA384WithRSA   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 12}
-	oidSHA512WithRSA   = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 1, 13}
-	oidECDSAWithSHA256 = asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 2}
-	oidECDSAWithSHA384 = asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 3}
-	oidECDSAWithSHA512 = asn1.ObjectIdentifier{1, 2, 840, 10045, 4, 3, 4}
+	oidTSTInfo     = asn1.ObjectIdentifier{1, 2, 840, 113549, 1, 9, 16, 1, 4}
+	oidExtKeyUsage = asn1.ObjectIdentifier{2, 5, 29, 37}
 )
-
-// hashAlgorithm is a digest algorithm a timestamp token may use.
-type hashAlgorithm struct {
-	hash crypto.Hash
-	sum  func(data []byte) []byte
-}
-
-// hashAlgorithms maps a digest algorithm OID to its definition.
-var hashAlgorithms = map[string]hashAlgorithm{
-	oidSHA256.String(): {hash: crypto.SHA256, sum: sha256Sum},
-	oidSHA384.String(): {hash: crypto.SHA384, sum: sha384Sum},
-	oidSHA512.String(): {hash: crypto.SHA512, sum: sha512Sum},
-}
-
-// signatureAlgorithms maps a token signature algorithm OID to the public
-// key algorithm the TSA certificate must have.
-var signatureAlgorithms = map[string]x509.PublicKeyAlgorithm{
-	oidRSAEncryption.String():   x509.RSA,
-	oidSHA256WithRSA.String():   x509.RSA,
-	oidSHA384WithRSA.String():   x509.RSA,
-	oidSHA512WithRSA.String():   x509.RSA,
-	oidECDSAWithSHA256.String(): x509.ECDSA,
-	oidECDSAWithSHA384.String(): x509.ECDSA,
-	oidECDSAWithSHA512.String(): x509.ECDSA,
-}
-
-func sha384Sum(data []byte) []byte {
-	sum := sha512.Sum384(data)
-	return sum[:]
-}
 
 // Timestamper obtains an RFC 3161 timestamp over data and returns the DER
 // TimeStampResp.
@@ -156,49 +105,6 @@ type pkiStatusInfo struct {
 	FailInfo     asn1.BitString `asn1:"optional"`
 }
 
-// contentInfo is RFC 5652's ContentInfo; a timestamp token is one.
-type contentInfo struct {
-	ContentType asn1.ObjectIdentifier
-	Content     asn1.RawValue `asn1:"explicit,tag:0"`
-}
-
-// signedData is RFC 5652's SignedData.
-type signedData struct {
-	Version          int
-	DigestAlgorithms []pkix.AlgorithmIdentifier `asn1:"set"`
-	EncapContentInfo encapsulatedContentInfo
-	Certificates     asn1.RawValue `asn1:"optional,tag:0"`
-	CRLs             asn1.RawValue `asn1:"optional,tag:1"`
-	SignerInfos      []signerInfo  `asn1:"set"`
-}
-
-type encapsulatedContentInfo struct {
-	EContentType asn1.ObjectIdentifier
-	EContent     []byte `asn1:"explicit,optional,tag:0"`
-}
-
-// signerInfo is RFC 5652's SignerInfo. SID is an issuerAndSerialNumber or
-// a [0] subjectKeyIdentifier.
-type signerInfo struct {
-	Version            int
-	SID                asn1.RawValue
-	DigestAlgorithm    pkix.AlgorithmIdentifier
-	SignedAttrs        asn1.RawValue `asn1:"optional,tag:0"`
-	SignatureAlgorithm pkix.AlgorithmIdentifier
-	Signature          []byte
-	UnsignedAttrs      asn1.RawValue `asn1:"optional,tag:1"`
-}
-
-type issuerAndSerialNumber struct {
-	Issuer       asn1.RawValue
-	SerialNumber *big.Int
-}
-
-type attribute struct {
-	Type   asn1.ObjectIdentifier
-	Values []asn1.RawValue `asn1:"set"`
-}
-
 // tstInfo is RFC 3161's TSTInfo.
 type tstInfo struct {
 	Version        int
@@ -222,8 +128,7 @@ type accuracy struct {
 // timestampToken is a decoded timestamp token.
 type timestampToken struct {
 	info       tstInfo
-	content    []byte
-	signedData signedData
+	signedData *cms.SignedData
 }
 
 // NewRFC3161Client returns a client of the TSA at tsaURL, an http or https
@@ -256,7 +161,7 @@ func (c *RFC3161Client) Timestamp(ctx context.Context, data []byte) ([]byte, err
 	query, err := asn1.Marshal(timeStampReq{
 		Version: 1,
 		MessageImprint: messageImprint{
-			HashAlgorithm: pkix.AlgorithmIdentifier{Algorithm: oidSHA256},
+			HashAlgorithm: pkix.AlgorithmIdentifier{Algorithm: cms.OIDSHA256},
 			HashedMessage: sha256Sum(data),
 		},
 		Nonce:   nonce,
@@ -324,9 +229,9 @@ func VerifyTimestamp(response, data []byte, roots *x509.CertPool) (*TimestampInf
 	if err := token.covers(data); err != nil {
 		return nil, err
 	}
-	signer, certificates, err := token.verifySignature()
+	signer, certificates, err := token.signedData.Verify(cms.VerifyOptions{})
 	if err != nil {
-		return nil, err
+		return nil, timestampError(err)
 	}
 	if err := checkTimestampingUsage(signer); err != nil {
 		return nil, err
@@ -382,23 +287,16 @@ func parseTimestampResponse(response []byte) (*timestampToken, error) {
 		return nil, &errs.Detail{Err: ErrInvalidTimestamp, Detail: "no timestamp token"}
 	}
 
-	var content contentInfo
-	if err := unmarshalDER(resp.TimeStampToken.FullBytes, &content, "ContentInfo"); err != nil {
-		return nil, err
+	signedData, err := cms.Parse(resp.TimeStampToken.FullBytes)
+	if err != nil {
+		return nil, timestampError(err)
 	}
-	if !content.ContentType.Equal(oidSignedData) {
-		return nil, &errs.Detail{Err: ErrInvalidTimestamp, Detail: "content type " + content.ContentType.String()}
-	}
-	token := &timestampToken{}
-	if err := unmarshalDER(content.Content.Bytes, &token.signedData, "SignedData"); err != nil {
-		return nil, err
-	}
-	encapsulated := token.signedData.EncapContentInfo
+	encapsulated := signedData.EncapContentInfo
 	if !encapsulated.EContentType.Equal(oidTSTInfo) {
 		return nil, &errs.Detail{Err: ErrInvalidTimestamp, Detail: "encapsulated content type " + encapsulated.EContentType.String()}
 	}
-	token.content = encapsulated.EContent
-	if err := unmarshalDER(token.content, &token.info, "TSTInfo"); err != nil {
+	token := &timestampToken{signedData: signedData}
+	if err := unmarshalDER(encapsulated.EContent, &token.info, "TSTInfo"); err != nil {
 		return nil, err
 	}
 	return token, nil
@@ -407,139 +305,42 @@ func parseTimestampResponse(response []byte) (*timestampToken, error) {
 // covers returns nil when the token's message imprint is data's digest.
 func (t *timestampToken) covers(data []byte) error {
 	imprint := t.info.MessageImprint
-	algorithm, ok := hashAlgorithms[imprint.HashAlgorithm.Algorithm.String()]
+	algorithm, ok := cms.DigestByOID(imprint.HashAlgorithm.Algorithm)
 	if !ok {
 		return &errs.Detail{Err: ErrUnsupportedAlgorithm, Detail: "imprint " + imprint.HashAlgorithm.Algorithm.String()}
 	}
-	if !bytes.Equal(algorithm.sum(data), imprint.HashedMessage) {
+	if !bytes.Equal(algorithm.Sum(data), imprint.HashedMessage) {
 		return &errs.Detail{Err: ErrTimestampMismatch, Detail: "message imprint"}
 	}
 	return nil
 }
 
-// verifySignature verifies the token's one signer over its signed
-// attributes, which must bind the TSTInfo content type and digest, and
-// returns the signer certificate and every certificate the token carries.
-func (t *timestampToken) verifySignature() (*x509.Certificate, []*x509.Certificate, error) {
-	certificates, err := x509.ParseCertificates(t.signedData.Certificates.Bytes)
-	if err != nil {
-		return nil, nil, &errs.Joined{Lead: ErrInvalidTimestamp, Detail: "certificates", Cause: err}
-	}
-	if len(t.signedData.SignerInfos) != 1 {
-		return nil, nil, &errs.Detail{Err: ErrInvalidTimestamp, Detail: strconv.Itoa(len(t.signedData.SignerInfos)) + " signers"}
-	}
-	signer := t.signedData.SignerInfos[0]
-	certificate, err := signerCertificate(signer.SID, certificates)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	digest, ok := hashAlgorithms[signer.DigestAlgorithm.Algorithm.String()]
-	if !ok {
-		return nil, nil, &errs.Detail{Err: ErrUnsupportedAlgorithm, Detail: "digest " + signer.DigestAlgorithm.Algorithm.String()}
-	}
-	keyAlgorithm, ok := signatureAlgorithms[signer.SignatureAlgorithm.Algorithm.String()]
-	if !ok || keyAlgorithm != certificate.PublicKeyAlgorithm {
-		return nil, nil, &errs.Detail{Err: ErrUnsupportedAlgorithm, Detail: "signature " + signer.SignatureAlgorithm.Algorithm.String()}
-	}
-
-	if len(signer.SignedAttrs.FullBytes) == 0 {
-		return nil, nil, &errs.Detail{Err: ErrInvalidTimestamp, Detail: "no signed attributes"}
-	}
-	signed := slices.Clone(signer.SignedAttrs.FullBytes)
-	signed[0] = asn1SetTag
-	if err := checkSignedAttributes(signed, digest.sum(t.content)); err != nil {
-		return nil, nil, err
-	}
-
-	verifier := types.NewVerifier(&types.VerifyOpts{Hash: digest.hash})
-	if err := verifier.Verify(certificate.PublicKey, digest.sum(signed), signer.Signature); err != nil {
-		return nil, nil, &errs.Joined{Lead: ErrTimestampSignatureInvalid, Cause: err}
-	}
-	return certificate, certificates, nil
-}
-
-// checkSignedAttributes checks that the DER SET of signed attributes names
-// TSTInfo as the content type and contentDigest as the message digest.
-func checkSignedAttributes(signed, contentDigest []byte) error {
-	var attributes []attribute
-	if _, err := asn1.UnmarshalWithParams(signed, &attributes, "set"); err != nil {
-		return &errs.Joined{Lead: ErrInvalidTimestamp, Detail: "signed attributes", Cause: err}
-	}
-
-	value, err := attributeValue(attributes, oidAttContentType)
-	if err != nil {
-		return err
-	}
-	var contentType asn1.ObjectIdentifier
-	if err := unmarshalDER(value.FullBytes, &contentType, "content type attribute"); err != nil {
-		return err
-	}
-	if !contentType.Equal(oidTSTInfo) {
-		return &errs.Detail{Err: ErrInvalidTimestamp, Detail: "content type attribute " + contentType.String()}
-	}
-
-	value, err = attributeValue(attributes, oidAttMessageDigest)
-	if err != nil {
-		return err
-	}
-	var messageDigest []byte
-	if err := unmarshalDER(value.FullBytes, &messageDigest, "message digest attribute"); err != nil {
-		return err
-	}
-	if !bytes.Equal(messageDigest, contentDigest) {
-		return &errs.Detail{Err: ErrTimestampSignatureInvalid, Detail: "message digest attribute"}
-	}
-	return nil
-}
-
-// attributeValue returns the single value of the attribute oid names.
-func attributeValue(attributes []attribute, oid asn1.ObjectIdentifier) (asn1.RawValue, error) {
-	for _, attr := range attributes {
-		if !attr.Type.Equal(oid) {
-			continue
-		}
-		if len(attr.Values) != 1 {
-			return asn1.RawValue{}, &errs.Detail{Err: ErrInvalidTimestamp, Detail: "attribute " + oid.String() + " has " + strconv.Itoa(len(attr.Values)) + " values"}
-		}
-		return attr.Values[0], nil
-	}
-	return asn1.RawValue{}, &errs.Detail{Err: ErrInvalidTimestamp, Detail: "no attribute " + oid.String()}
-}
-
-// signerCertificate returns the certificate sid identifies, by issuer and
-// serial number or by [0] subject key identifier.
-func signerCertificate(sid asn1.RawValue, certificates []*x509.Certificate) (*x509.Certificate, error) {
-	if sid.Class == asn1.ClassContextSpecific && sid.Tag == 0 {
-		for _, certificate := range certificates {
-			if len(sid.Bytes) > 0 && bytes.Equal(certificate.SubjectKeyId, sid.Bytes) {
-				return certificate, nil
-			}
-		}
-		return nil, &errs.Detail{Err: ErrInvalidTimestamp, Detail: "no certificate for the signer key identifier"}
-	}
-
-	var issuer issuerAndSerialNumber
-	if err := unmarshalDER(sid.FullBytes, &issuer, "signer identifier"); err != nil {
-		return nil, err
-	}
-	for _, certificate := range certificates {
-		if bytes.Equal(certificate.RawIssuer, issuer.Issuer.FullBytes) && certificate.SerialNumber.Cmp(issuer.SerialNumber) == 0 {
-			return certificate, nil
-		}
-	}
-	return nil, &errs.Detail{Err: ErrInvalidTimestamp, Detail: "no certificate for the signer issuer and serial number"}
-}
-
 // unmarshalDER decodes data, named what in errors, into value and refuses
 // trailing bytes.
 func unmarshalDER(data []byte, value any, what string) error {
-	rest, err := asn1.Unmarshal(data, value)
-	if err != nil {
-		return &errs.Joined{Lead: ErrInvalidTimestamp, Detail: what, Cause: err}
-	}
-	if len(rest) != 0 {
-		return &errs.Detail{Err: ErrInvalidTimestamp, Detail: what + " has trailing data"}
+	if err := cms.Unmarshal(data, value, what); err != nil {
+		return timestampError(err)
 	}
 	return nil
+}
+
+// timestampError returns err, which package cms returned, with this package's
+// error for the reason in place of that package's.
+func timestampError(err error) error {
+	reason := ErrInvalidTimestamp
+	switch {
+	case errors.Is(err, cms.ErrUnsupportedAlgorithm):
+		reason = ErrUnsupportedAlgorithm
+	case errors.Is(err, cms.ErrSignatureInvalid):
+		reason = ErrTimestampSignatureInvalid
+	}
+	var joined *errs.Joined
+	if errors.As(err, &joined) {
+		return &errs.Joined{Lead: reason, Detail: joined.Detail, Cause: joined.Cause}
+	}
+	var detail *errs.Detail
+	if errors.As(err, &detail) {
+		return &errs.Detail{Err: reason, Detail: detail.Detail}
+	}
+	return &errs.Joined{Lead: reason, Cause: err}
 }
