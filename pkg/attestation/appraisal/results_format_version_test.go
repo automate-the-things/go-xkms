@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package appraisal_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+)
+
+const formatTenant = "acme"
+
+// otherFormats are the replacements of the format version member that make a
+// stored record one of another version.
+func otherFormats() map[string]string {
+	return map[string]string{
+		"no version":   ``,
+		"version 0":    `"format_version":0,`,
+		"next version": fmt.Sprintf(`"format_version":%d,`, appraisal.ResultFormatVersion+1),
+		// A later version may change the type of any other member.
+		"next version of another shape": fmt.Sprintf(`"format_version":%d,"verified":{"by":"x"},`, appraisal.ResultFormatVersion+1),
+	}
+}
+
+// currentResult is a result of the current format version.
+func currentResult(id string) *appraisal.AttestationResult {
+	return &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: id}
+}
+
+// rewriteFormat replaces the format version member of the only record in
+// store with member.
+func rewriteFormat(t *testing.T, store *appraisaltest.MemoryStore, member string) {
+	t.Helper()
+	ctx := context.Background()
+	records, err := store.Scan(ctx, "")
+	if err != nil || len(records) != 1 {
+		t.Fatalf("Scan = %d records, %v; want 1", len(records), err)
+	}
+	current := fmt.Appendf(nil, `"format_version":%d,`, appraisal.ResultFormatVersion)
+	for key, data := range records {
+		if bytes.Count(data, current) != 1 {
+			t.Fatalf("the stored record does not hold %s once: %s", current, data)
+		}
+		if err := store.Put(ctx, key, bytes.Replace(data, current, []byte(member), 1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestResults_GetRefusesAnotherFormatVersion(t *testing.T) {
+	ctx := context.Background()
+	const id = "r1"
+	for name, member := range otherFormats() {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Keep(ctx, formatTenant, currentResult(id)); err != nil {
+				t.Fatal(err)
+			}
+			if _, found, err := results.Get(ctx, formatTenant, id); err != nil || !found {
+				t.Fatalf("Get of the current version: found=%v err=%v", found, err)
+			}
+			rewriteFormat(t, store, member)
+			got, found, err := results.Get(ctx, formatTenant, id)
+			if !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+				t.Fatalf("Get = %+v, %v, %v; want ErrUnsupportedResultFormat and no result", got, found, err)
+			}
+			got, found, err = results.GetLayer(ctx, formatTenant, id, "boot")
+			if !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+				t.Fatalf("GetLayer = %+v, %v, %v; want ErrUnsupportedResultFormat and no result", got, found, err)
+			}
+		})
+	}
+}
+
+func TestResults_LatestRefusesAnotherFormatVersion(t *testing.T) {
+	ctx := context.Background()
+	for name, member := range otherFormats() {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("r1"), appraisal.QuoteClock{Clock: 1}); err != nil {
+				t.Fatal(err)
+			}
+			if _, found, err := results.Latest(ctx, formatTenant, akPEM); err != nil || !found {
+				t.Fatalf("Latest of the current version: found=%v err=%v", found, err)
+			}
+			rewriteFormat(t, store, member)
+			got, found, err := results.Latest(ctx, formatTenant, akPEM)
+			if !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+				t.Fatalf("Latest = %+v, %v, %v; want ErrUnsupportedResultFormat and no record", got, found, err)
+			}
+		})
+	}
+}
+
+func TestResults_ListLeavesOutAnotherFormatVersion(t *testing.T) {
+	ctx := context.Background()
+	otherAK := []byte("-----BEGIN CERTIFICATE-----\nBAUG\n-----END CERTIFICATE-----\n")
+	for name, member := range otherFormats() {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("r1"), appraisal.QuoteClock{Clock: 1}); err != nil {
+				t.Fatal(err)
+			}
+			rewriteFormat(t, store, member)
+			if err := results.Record(ctx, formatTenant, otherAK, currentResult("r2"), appraisal.QuoteClock{Clock: 1}); err != nil {
+				t.Fatal(err)
+			}
+			list, err := results.List(ctx, formatTenant)
+			if err != nil || len(list) != 1 || list[0].Result.ID != "r2" {
+				t.Fatalf("List = %+v, %v; want only the record of the current version", list, err)
+			}
+		})
+	}
+}
+
+func TestResults_KeepRefusesAnotherFormatVersion(t *testing.T) {
+	ctx := context.Background()
+	for _, version := range []int{0, appraisal.ResultFormatVersion + 1} {
+		t.Run(fmt.Sprintf("version %d", version), func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			result := currentResult("r1")
+			result.FormatVersion = version
+			if err := results.Keep(ctx, formatTenant, result); !errors.Is(err, appraisal.ErrUnsupportedResultFormat) {
+				t.Errorf("Keep = %v, want ErrUnsupportedResultFormat", err)
+			}
+			if err := results.Record(ctx, formatTenant, akPEM, result, appraisal.QuoteClock{Clock: 1}); !errors.Is(err, appraisal.ErrUnsupportedResultFormat) {
+				t.Errorf("Record = %v, want ErrUnsupportedResultFormat", err)
+			}
+			if records, err := store.Scan(ctx, ""); err != nil || len(records) != 0 {
+				t.Errorf("the refused result was written: %d records, %v", len(records), err)
+			}
+		})
+	}
+}
+
+// A stored record of another format version has no clock this code reads, so
+// a new result replaces it even when its quote clock says it is newer.
+func TestResults_RecordReplacesAnotherFormatVersion(t *testing.T) {
+	ctx := context.Background()
+	for name, member := range otherFormats() {
+		for _, atomic := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, atomic %v", name, atomic), func(t *testing.T) {
+				memory := appraisaltest.NewMemoryStore()
+				var store appraisal.ResultStore = memory
+				if !atomic {
+					store = plainStore{memory}
+				}
+				results := newResults(t, store)
+				if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), appraisal.QuoteClock{Clock: 200}); err != nil {
+					t.Fatal(err)
+				}
+				rewriteFormat(t, memory, member)
+				if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{Clock: 100}); err != nil {
+					t.Fatal(err)
+				}
+				got, found, err := results.Latest(ctx, formatTenant, akPEM)
+				if err != nil || !found || got.Result.ID != "new" || got.QuoteClock.Clock != 100 {
+					t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
+				}
+			})
+		}
+	}
+}
+
+// signedLayerToken is a compact JWS whose payload carries jti and layer;
+// GetLayer reads it without verifying, so the signature is a placeholder.
+func signedLayerToken(jti, layer string) string {
+	payload := `{"jti":"` + jti + `","layer":"` + layer + `"}`
+	return "eyJhbGciOiJFUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".c2ln"
+}
+
+// GetLayer finds a layer by the appraisal identifier in its jti only: a
+// token that names the layer under any other jti is not that layer's result,
+// whether or not another token of the record carries the identifier.
+func TestResults_GetLayerNeedsTheAppraisalInTheID(t *testing.T) {
+	ctx := context.Background()
+	const id = "0102030405060708090a0b0c0d0e0f10"
+	hardware := signedLayerToken(appraisal.LayerResultID(id, "hardware"), "hardware")
+	boot := signedLayerToken("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "boot")
+	for name, tokens := range map[string][]string{
+		"alone":                  {boot},
+		"beside a current layer": {boot, hardware},
+	} {
+		t.Run(name, func(t *testing.T) {
+			results := newResults(t, appraisaltest.NewMemoryStore())
+			kept := currentResult(id)
+			kept.Results = tokens
+			if err := results.Keep(ctx, formatTenant, kept); err != nil {
+				t.Fatalf("Keep: %v", err)
+			}
+			if got, found, err := results.GetLayer(ctx, formatTenant, id, "boot"); err != nil || found || got != nil {
+				t.Fatalf("GetLayer boot under a random jti = %+v, %v, %v; want none", got, found, err)
+			}
+			got, found, err := results.GetLayer(ctx, formatTenant, id, "hardware")
+			if len(tokens) == 1 {
+				if err != nil || found || got != nil {
+					t.Fatalf("GetLayer hardware = %+v, %v, %v; want none", got, found, err)
+				}
+				return
+			}
+			if err != nil || !found || len(got.Results) != 1 || got.Results[0] != hardware {
+				t.Fatalf("GetLayer hardware = %+v, %v, %v; want the one hardware token", got, found, err)
+			}
+		})
+	}
+}

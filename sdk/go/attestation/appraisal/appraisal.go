@@ -276,4 +276,5 @@ var (
 	ErrIMALogVerdictContradicted   = xkmsappraisal.ErrIMALogVerdictContradicted
 	ErrResultExists                = xkmsappraisal.ErrResultExists
 	ErrResultKeepNotAtomic         = xkmsappraisal.ErrResultKeepNotAtomic
+	ErrUnsupportedResultFormat     = xkmsappraisal.ErrUnsupportedResultFormat
 )
