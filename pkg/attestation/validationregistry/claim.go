@@ -79,7 +79,8 @@ type Records interface {
 // (ErrRecordNotActive), and one whose record is incomplete. An error of the
 // lookup refuses the claim too.
 //
-// Check does not compare a measured tie with the record's tested versions.
+// Check does not compare a measured tie with the record's tested versions:
+// MeasuredTie does, when it makes the tie.
 func Check(ctx context.Context, records Records, claim Claim) (Record, error) {
 	if blank(claim.CertificateNumber) {
 		return Record{}, ErrNoCertificateNumber

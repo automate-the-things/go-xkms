@@ -53,7 +53,9 @@ type Ref struct {
 	CertificateNumber string `json:"certificate_number"`
 }
 
-// TestedVersion is a model and firmware version the certificate covers.
+// TestedVersion is a model and firmware version the certificate covers. For a
+// TPM both are written as its endorsement-key certificate writes them, such as
+// "id:00070055" for the firmware version: MeasuredTie compares them exactly.
 type TestedVersion struct {
 	Model           string `json:"model"`
 	FirmwareVersion string `json:"firmware_version"`
