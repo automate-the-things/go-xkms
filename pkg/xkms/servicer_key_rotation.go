@@ -306,13 +306,15 @@ func (e *tenantScanError) Unwrap() error { return e.Err }
 
 // RotateAllDueKeys refuses a now more than one minute ahead of the process
 // clock with a *RotationTickAheadError: it then judges no key of any tenant
-// and leaves the overdue-keys metric at the last complete tick's count.
+// and leaves the overdue-keys metric at the last complete tick's count. The
+// tick is checked first, so a service without a key-policy store refuses it
+// too, as RotateDueKeys does.
 func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int, error) {
-	store, err := s.requirePolicyStore()
+	tick, err := s.rotationTick(now)
 	if err != nil {
 		return 0, err
 	}
-	tick, err := s.rotationTick(now)
+	store, err := s.requirePolicyStore()
 	if err != nil {
 		return 0, err
 	}
@@ -341,8 +343,10 @@ func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int,
 }
 
 // RunKeyRotation rotates the due keys of every tenant on each tick until ctx
-// is done or the host closes ticks. A service without a key-policy store has
-// no rotation policies, so its ticks do nothing.
+// is done or the host closes ticks. A tick that fails is logged as a warning
+// and the next one is taken. A service without a key-policy store has no
+// rotation policies, so its ticks do nothing, but one refused as too far
+// ahead of the process clock (*RotationTickAheadError) is still logged.
 func (s *XKMSService) RunKeyRotation(ctx context.Context, ticks <-chan time.Time) {
 	for {
 		select {
