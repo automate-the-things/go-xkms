@@ -203,8 +203,9 @@ func (p *CTPolicy) submitToLogs(ctx context.Context, config PolicyConfig, precer
 
 // submitToLog waits for delay and then for a slot, and submits the
 // precertificate to log within timeout. When ctx ends before the SCT is
-// accepted, the error matches ctx's. An SCT returned after timeout is
-// ErrCTSubmissionTimeout.
+// accepted, the error matches ctx's. An SCT returned after timeout, or a
+// submission that timeout ended, is ErrCTSubmissionTimeout and
+// context.DeadlineExceeded.
 func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, timeout time.Duration, precertDER []byte, chain [][]byte, log LogGroup) (*SignedCertificateTimestamp, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -239,13 +240,16 @@ func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, 
 	defer cancel()
 
 	sct, err := p.submitter.SubmitPrecert(submitCtx, precertDER, chain, log)
+	returned := time.Now()
 	// Read before ctx's error, so that when ctx is still active only the
 	// log's own deadline can have ended submitCtx.
-	submitErr := submitCtx.Err()
-	ctxErr := ctx.Err()
+	submitErr := contextErrAt(submitCtx, returned)
+	ctxErr := contextErrAt(ctx, returned)
 	switch {
-	case ctxErr == nil && err == nil && submitErr != nil:
+	case ctxErr == nil && submitErr != nil && err == nil:
 		return nil, &errs.Joined{Lead: ErrCTSubmissionTimeout, Detail: "accepting the SCT", Cause: submitErr}
+	case ctxErr == nil && submitErr != nil && errors.Is(err, submitErr) && !errors.Is(err, ErrCTSubmissionTimeout):
+		return nil, &errs.Joined{Lead: ErrCTSubmissionTimeout, Cause: err}
 	case ctxErr == nil:
 		return sct, err
 	case err == nil:
@@ -255,6 +259,19 @@ func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, 
 	default:
 		return nil, &errs.Joined{Lead: ctxErr, Cause: err}
 	}
+}
+
+// contextErrAt returns ctx's error, or context.DeadlineExceeded when ctx's
+// deadline is not after now: ctx's own error is set by a timer, which can run
+// later than the deadline.
+func contextErrAt(ctx context.Context, now time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !now.Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
 }
 
 // collectSCTs collects results into a Submission, and returns it with an

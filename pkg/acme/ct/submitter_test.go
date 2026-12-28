@@ -281,9 +281,9 @@ func TestSubmitPrecert_ChainLength(t *testing.T) {
 	assert.EqualValues(t, 1, log.requests.Load())
 }
 
-// TestSubmitPrecert_ChainLengthAfterContextEnds verifies an ended context is
-// reported before a chain over the log's limit.
-func TestSubmitPrecert_ChainLengthAfterContextEnds(t *testing.T) {
+// TestSubmitPrecert_ContextEndedFirst verifies an ended context is reported
+// before a chain over the log's limit and before a log that is not valid.
+func TestSubmitPrecert_ContextEndedFirst(t *testing.T) {
 	ca, caKey := newTestCA(t, "Test CA")
 	entry := newTestPrecert(t, ca, caKey, nil, nil)
 	cancelled, cancel := context.WithCancel(context.Background())
@@ -307,6 +307,17 @@ func TestSubmitPrecert_ChainLengthAfterContextEnds(t *testing.T) {
 
 			_, err := NewHTTPLogSubmitter(nil).SubmitPrecert(tt.ctx, entry.der, entry.chain, group)
 			assert.ErrorIs(t, err, tt.want)
+			assert.Equal(t, tt.timeout, errors.Is(err, ErrCTSubmissionTimeout))
+			assert.Zero(t, log.requests.Load())
+		})
+		t.Run(tt.name+", invalid log", func(t *testing.T) {
+			log := newTestCTLog(t, newP256Key(t), entry)
+			group := log.group()
+			group.PublicKey = nil
+
+			_, err := NewHTTPLogSubmitter(nil).SubmitPrecert(tt.ctx, entry.der, entry.chain, group)
+			assert.ErrorIs(t, err, tt.want)
+			assert.NotErrorIs(t, err, ErrLogPublicKeyMissing)
 			assert.Equal(t, tt.timeout, errors.Is(err, ErrCTSubmissionTimeout))
 			assert.Zero(t, log.requests.Load())
 		})

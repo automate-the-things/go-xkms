@@ -133,6 +133,17 @@ func TestFinalizeEnforcesTheCTPolicy(t *testing.T) {
 		assertCTProblem(t, resp, "Certificate transparency policy not met: 0 SCTs obtained, 1 required; a log returned no valid SCT")
 	})
 
+	t.Run("too few operators available", func(t *testing.T) {
+		log := cttest.NewLog(t, cttest.Issues)
+		params := singleLogParams(log, time.Minute)
+		params.CT.MinOperators = 2
+
+		resp := finalizeIdentifierThroughCA(t, elliptic.P256(), params, dns)
+
+		assertCTProblem(t, resp, "Certificate transparency policy not met: 1 available operators obtained, 2 required")
+		assert.Empty(t, log.Submitted(), "the precertificate went to the log")
+	})
+
 	t.Run("log unreachable", func(t *testing.T) {
 		log := cttest.NewLog(t, cttest.Hangs)
 
