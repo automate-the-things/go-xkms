@@ -24,8 +24,13 @@
  *   LIST_VERSION=<major>,<minor>  the version of the list, 2,40 if left out
  *   LIST_ANSWERS=<CK_RV>      C_GetFunctionList answers this value
  *   INITIALIZE_ANSWERS=<CK_RV>, FINALIZE_ANSWERS=<CK_RV>
+ *   FINALIZE_FAILURES=<n>     how often C_Finalize answers FINALIZE_ANSWERS
+ *                             before it succeeds, always if left out
+ *   INITIALIZE_UNDERRUNS=<n>  how often C_Initialize writes to the byte before
+ *                             its argument, 0 if left out
  */
 
+#include <limits.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -45,11 +50,19 @@
 #ifndef FINALIZE_ANSWERS
 #define FINALIZE_ANSWERS CKR_OK
 #endif
+#ifndef FINALIZE_FAILURES
+#define FINALIZE_FAILURES INT_MAX
+#endif
+#ifndef INITIALIZE_UNDERRUNS
+#define INITIALIZE_UNDERRUNS 0
+#endif
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char text[1 << 16];
 static size_t used;
 static int initialized;
+static int finalize_failures;
+static int underruns;
 
 /* changed is signalled when held or let_go changes. */
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -156,6 +169,10 @@ CK_RV C_Initialize(CK_VOID_PTR pInitArgs)
 		note_ulong("flags", args->flags);
 		note_pointer("pReserved", args->pReserved);
 	}
+	if (args != NULL && underruns < INITIALIZE_UNDERRUNS) {
+		underruns++;
+		((unsigned char *)pInitArgs)[-1] ^= 0xff;
+	}
 	if (INITIALIZE_ANSWERS != CKR_OK)
 		LEAVE(INITIALIZE_ANSWERS);
 	if (initialized)
@@ -170,8 +187,12 @@ CK_RV C_Finalize(CK_VOID_PTR pReserved)
 	note_pointer("pReserved", pReserved);
 	if (!initialized)
 		LEAVE(CKR_CRYPTOKI_NOT_INITIALIZED);
+	if (FINALIZE_ANSWERS != CKR_OK && finalize_failures < FINALIZE_FAILURES) {
+		finalize_failures++;
+		LEAVE(FINALIZE_ANSWERS);
+	}
 	initialized = 0;
-	LEAVE(FINALIZE_ANSWERS);
+	LEAVE(CKR_OK);
 }
 
 CK_RV C_GetSlotList(CK_BBOOL tokenPresent, CK_SLOT_ID_PTR pSlotList, CK_ULONG_PTR pulCount)
