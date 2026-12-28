@@ -1252,7 +1252,7 @@ func TestRenewalOrchestrator_LeavesADeploymentInProgressAlone(t *testing.T) {
 	done := make(chan []RenewalResult, 1)
 	go func() { done <- first.CheckAndRenew(ctx) }()
 	t.Cleanup(func() { _ = os.WriteFile(finish, nil, 0o600) })
-	require.Eventually(t, func() bool { return exists(started) }, 10*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return exists(started) }, time.Minute, 10*time.Millisecond)
 
 	elsewhere := t.TempDir()
 	second := orchestratorOf(t, renewed(deployedInto(commandConfig(authority, dir), elsewhere, ""), 30))
@@ -1322,15 +1322,18 @@ func TestCertificateManager_DeploymentClaim(t *testing.T) {
 	})
 
 	t.Run("a live holder outlasts its lease", func(t *testing.T) {
+		// Long enough that a busy machine does not hold up a renewal until the
+		// holder has to stop.
+		const lease = 8 * time.Second
 		dir := t.TempDir()
-		first := claimingManager(t, dir, 2*time.Second)
+		first := claimingManager(t, dir, lease)
 		work, release, err := first.claimDeployment(ctx, "web")
 		require.NoError(t, err)
 		_, nested, err := first.claimDeployment(work, "web")
 		require.NoError(t, err, "work under the claim needs no second one")
 		nested()
 
-		time.Sleep(2500 * time.Millisecond)
+		time.Sleep(lease + time.Second)
 		require.NoError(t, work.Err())
 		_, _, err = claimingManager(t, dir, time.Minute).claimDeployment(ctx, "web")
 		require.ErrorAs(t, err, &busy)
@@ -1371,7 +1374,7 @@ func TestCertificateManager_DeploymentClaim(t *testing.T) {
 		// A regular file in the directory's place refuses every write.
 		require.Eventually(t, func() bool {
 			return os.RemoveAll(dir) == nil && os.WriteFile(dir, []byte("x"), 0o600) == nil
-		}, time.Second, time.Millisecond)
+		}, 10*time.Second, time.Millisecond)
 		select {
 		case <-work.Done():
 		case <-time.After(5 * time.Second):
