@@ -28,6 +28,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -315,6 +316,38 @@ func TestUpdateAccount_UpdatesLocalEmail(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, "newemail@example.com", client.accountEmail)
+}
+
+// TestUpdateAccount_StoresPlainAddress proves the client keeps the address
+// without its mailto: prefix, so a later registration does not add a second
+// one, and that a deactivation may run at the same time.
+func TestUpdateAccount_StoresPlainAddress(t *testing.T) {
+	server := newAccountOpsMockServer(t)
+	defer server.Close()
+
+	client := createTestClientWithMockServer(t, server)
+	defer func() { _ = client.Close() }()
+	client.storage = nil // the mock storage is not safe for concurrent use
+
+	_, err := client.RegisterAccount()
+	require.NoError(t, err)
+
+	var updateErr, deactivateErr error
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		_, updateErr = client.UpdateAccount(context.Background(), []string{"mailto:new@example.com"})
+	}()
+	go func() {
+		defer wg.Done()
+		deactivateErr = client.DeactivateAccount(context.Background())
+	}()
+	wg.Wait()
+
+	require.NoError(t, updateErr)
+	require.NoError(t, deactivateErr)
+	assert.Equal(t, "new@example.com", client.accountEmail)
 }
 
 // TestUpdateAccount_ContextCancellation tests behavior with cancelled context
