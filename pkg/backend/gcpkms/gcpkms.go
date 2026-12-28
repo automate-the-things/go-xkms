@@ -201,16 +201,16 @@ func newBackend(ctx context.Context, config *Config, extra ...option.ClientOptio
 
 	// Build client options
 	var opts []option.ClientOption
-
 	// The credential source, when set, is the only credential used. An
 	// Insecure connection sends none: a token must not cross it in plaintext
-	if config.Credentials != nil {
+	switch {
+	case config.Credentials != nil:
 		if !config.Insecure {
 			opts = append(opts, option.WithTokenSource(&tokenSource{source: config.Credentials, timeout: tokenTimeout}))
 		}
-	} else if len(config.CredentialsJSON) > 0 {
+	case len(config.CredentialsJSON) > 0:
 		opts = append(opts, option.WithCredentialsJSON(config.CredentialsJSON)) //nolint:staticcheck // SA1019: Config.CredentialsJSON is a supported knob of this backend's own API; switching the underlying client-auth mechanism is a separate, behavior-sensitive change
-	} else if config.CredentialsFile != "" {
+	case config.CredentialsFile != "":
 		opts = append(opts, option.WithCredentialsFile(config.CredentialsFile)) //nolint:staticcheck // SA1019: Config.CredentialsFile is a supported knob of this backend's own API; see CredentialsJSON above
 	}
 
