@@ -261,14 +261,16 @@ its whole purpose is to be reachable by a client that has nothing yet, and HTTP
 is what such a client has. Recorded as a gap so the decision is visible rather
 than assumed.
 
-### Caller-named profiles are in-process only
+### Caller-named profiles take no names over the wire
 
 `ipsec-vtep` and `x509-svid` take their names from the issuing caller
 (`SignOptions.SANS`). The wire `SignCSR` request on every transport carries a
 profile name but no caller names. Over the wire, these profiles are therefore
 refused, with `ErrCallerSANsRequired`, or with `ErrTenantSPIFFEWithCallerSANs`
 when the server stamps a tenant SPIFFE identity. They are never issued from
-the CSR's names. They are reached in-process, through the SDK's `TrustedCA`:
+the CSR's names. The one exception is a [service certificate](#service-certificates-spiffe_kind-svc):
+the server builds its one name itself and issues it under `x509-svid`. All
+others are reached in-process, through the SDK's `TrustedCA`:
 
 - `sdk/go` `ProfileNameIPsecVTEP` and `ProfileNameX509SVID`;
 - `SubordinateIssuer.IssueSubordinateCA`;
@@ -281,9 +283,10 @@ SPEC row certificate-authority. Consumer: go-quicbaas fleet enrolment, which
 needs agent certificates of kind `svc` (go-xkms#1659).
 
 `SignCSRRequest.SPIFFEKind` (`json:"spiffe_kind,omitempty"`,
-`pkg/api/transport/types.go:1501`) names the kind stamped into the URI SAN
+`pkg/api/transport/types.go:1502`) names the kind stamped into the URI SAN
 `spiffe://<tenant>/<kind>/<CommonName>`: `user` or `svc`
-(`sdk/go/spiffe` `KindUser`, `KindService`). Empty keeps the CA's default.
+(`sdk/go/spiffe` `KindUser`, `KindService`). Empty keeps the CA's default,
+`user`.
 Every transport carries it: REST and QUIC send `spiffe_kind` in the JSON
 body when set, gRPC and the Unix socket send the protobuf `spiffe_kind`
 (with `tenant_id`), and MCP and the embedded transport pass the request
@@ -305,8 +308,8 @@ The validation sentinels arrive wrapped in `*xkms.ErrValidation`; the
 permission refusal is a `*xkms.SPIFFEKindPermissionError` naming the kind
 and the permission. `sdk/go` re-exports them as `ServiceErrSPIFFEKind*`,
 `ServiceErrCSRMalformed` and `ServiceSPIFFEKindPermissionError`. The mappings
-are `pkg/api/rest/handlers_ca.go:90`, `pkg/api/grpc/service_ca.go:180` and
-`pkg/api/mcp/errors_cert.go:74`.
+are `pkg/api/rest/handlers_ca.go:91`, `pkg/api/grpc/service_ca.go:184` and
+`pkg/api/mcp/errors_cert.go:75`.
 
 `svc` mints a workload identity, so it needs `certs:issue_service`
 (`pkg/auth/permissions.go:61`) on top of the route's own gate. No route
@@ -315,6 +318,38 @@ it below the transport gate, as it does `ssh:service`
 (`pkg/apimodule/module_grants.go:239`). Admin and Owner hold it by default;
 no other built-in role does, so a tenant grants it explicitly to the role
 that enrols fleet agents. `user` needs nothing beyond the route's gate.
+
+### Service certificates (`spiffe_kind` `svc`)
+
+A `SignCSR` request of kind `svc` is signed by the tenant's own CA, not by the
+service-wide CA that signs every other request (`signServiceCSR`,
+`pkg/xkms/servicer_ca_svid.go:71`). It is the CA that signs the tenant's ACME
+`x509-svid` orders, so a service has one issuer whichever way it asks:
+
+- **Profile.** `x509-svid`, whether `profile` names it or is empty. The one name
+  is the URI `spiffe://<tenant>/svc/<CommonName>`; the subject has no common
+  name, and `OU[0]` is the tenant.
+- **Lifetime.** `validity_seconds` (`ValiditySeconds`), one hour when left out
+  and 24 hours at most. `validity_days` is refused here, and `validity_seconds`
+  is refused for any other request.
+- **Chain.** `chain_pem` holds the tenant's CA and the CAs above it, up to the
+  root. Whoever verifies the certificate trusts the tenant's CA.
+- **CSR.** It may repeat the tenant, the service name and the SPIFFE ID, and may
+  ask for no other name.
+
+| Refusal | Cause | REST / QUIC | gRPC / Unix | MCP |
+|---|---|---|---|---|
+| `workloadidentity.ErrSVIDTenantCARequired` | the tenant has no active signing CA; the service-wide CA never signs in its place | 403 | `PermissionDenied` | `Forbidden` |
+| `ErrServiceTenantInactive` | the tenant is suspended, disabled or deleted | 403 | `PermissionDenied` | `Forbidden` |
+| `ErrServiceValidityDays` | `validity_days` on a service certificate request | 400 | `InvalidArgument` | `InvalidParams` |
+| `workloadidentity.ErrSVIDLifetimeInvalid` | `validity_seconds` below zero or above 24 hours | 400 | `InvalidArgument` | `InvalidParams` |
+| `ErrValiditySecondsNotService` | `validity_seconds` on any other request | 400 | `InvalidArgument` | `InvalidParams` |
+| `ErrServiceProfile` | a profile other than `x509-svid` | 400 | `InvalidArgument` | `InvalidParams` |
+| `workloadidentity.ErrSVIDCSRName` | the CSR asks for another name | 400 | `InvalidArgument` | `InvalidParams` |
+
+A tenant CA key or record that cannot be read, or a key that is not the one the
+CA certificate names (`ErrServiceTenantCAMismatch`), fails the request; nothing
+is issued.
 
 ### Key binding is in-process only
 
