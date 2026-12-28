@@ -81,8 +81,6 @@ func TestClusteredDatabases_CAAndTrustRootsAreUnderTheBarrier(t *testing.T) {
 	}
 }
 
-// singleMemberCluster returns the configuration of a cluster whose one member
-// is this node, on a free loopback port.
 // TestClusteredDatabases_ARecordedDatabaseIsReadBack covers a member whose
 // databases exist already: it starts again on its own data directory, and it
 // refuses, by name, a database recorded on a backend one member alone serves.
@@ -122,6 +120,8 @@ func TestClusteredDatabases_ARecordedDatabaseIsReadBack(t *testing.T) {
 	assert.Equal(t, "memory", local.Backend)
 }
 
+// singleMemberCluster returns the configuration of a cluster whose one member
+// is this node, on a free loopback port.
 func singleMemberCluster(t *testing.T) config.ClusterConfig {
 	t.Helper()
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
