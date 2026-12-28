@@ -41,3 +41,15 @@ var (
 	// ErrNoCredentialSource reports that no credential source is configured.
 	ErrNoCredentialSource = cloudidentity.ErrNoSource
 )
+
+// FederationConfig describes how one cloud account gets its credentials by its
+// provider's federation.
+type FederationConfig = cloudidentity.FederationConfig
+
+// NewFederationCredentialSource returns a CredentialSource that exchanges the
+// X.509 identity of a cloud account for a short-lived credential of AWS, GCP
+// or Azure, and exchanges again before it expires. A refusal by the provider
+// is a *CloudAuthError.
+func NewFederationCredentialSource(cfg FederationConfig) (CredentialSource, error) {
+	return cloudidentity.NewFederationSource(cfg)
+}
