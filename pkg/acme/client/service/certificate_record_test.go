@@ -33,6 +33,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -849,4 +850,169 @@ func TestCertificateManager_InvalidTenantIsAnError(t *testing.T) {
 
 	_, err := testCertificateManager(cfg).Show(context.Background(), "web")
 	requireStoreError(t, err)
+}
+
+// deployedInto gives the specification "web" of cfg a deploy section with its
+// files in out and the post hook.
+func deployedInto(cfg *Config, out, hook string) *Config {
+	cfg.Certificates["web"].Deploy = &DeployConfig{
+		CertPath: filepath.Join(out, "cert.pem"),
+		KeyPath:  filepath.Join(out, "key.pem"),
+		PostHook: hook,
+	}
+	return cfg
+}
+
+// orchestratorOf returns the renewal service of a new process with cfg.
+func orchestratorOf(t *testing.T, cfg *Config) *RenewalOrchestrator {
+	t.Helper()
+	return NewRenewalOrchestrator(cfg, newCommand(t, cfg).Certificates(), testLogger())
+}
+
+// exists reports whether there is a file at path.
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// TestRenewalOrchestrator_LeavesADeploymentInProgressAlone: while one process
+// is inside its post hook, the check of another orders nothing and writes no
+// file, and a deployment asked for by name is refused.
+func TestRenewalOrchestrator_LeavesADeploymentInProgressAlone(t *testing.T) {
+	ctx := context.Background()
+	authority := newTestAuthority(t, 60*24*time.Hour)
+	dir, out, signals := t.TempDir(), t.TempDir(), t.TempDir()
+	started, finish := filepath.Join(signals, "started"), filepath.Join(signals, "finish")
+	hook := "touch '" + started + "'; while [ ! -e '" + finish + "' ]; do sleep 0.02; done"
+
+	first := orchestratorOf(t, renewed(deployedInto(commandConfig(authority, dir), out, hook), 30))
+	done := make(chan []RenewalResult, 1)
+	go func() { done <- first.CheckAndRenew(ctx) }()
+	t.Cleanup(func() { _ = os.WriteFile(finish, nil, 0o600) })
+	require.Eventually(t, func() bool { return exists(started) }, 10*time.Second, 10*time.Millisecond)
+
+	elsewhere := t.TempDir()
+	second := orchestratorOf(t, renewed(deployedInto(commandConfig(authority, dir), elsewhere, ""), 30))
+	assert.Empty(t, second.CheckAndRenew(ctx))
+	var busy deploymentClaimedError
+	require.ErrorAs(t, second.certificates.Deploy(ctx, "web"), &busy)
+	_, err := second.certificates.Request(ctx, "web")
+	require.ErrorAs(t, err, &busy)
+	assert.Equal(t, int64(1), authority.issued.Load(), "the second process orders nothing")
+	entries, err := os.ReadDir(elsewhere)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "the second process writes nothing")
+
+	require.NoError(t, os.WriteFile(finish, nil, 0o600))
+	results := <-done
+	require.Len(t, results, 1)
+	require.NoError(t, results[0].Error)
+	assert.Empty(t, second.CheckAndRenew(ctx), "the deployment is recorded")
+	assert.Equal(t, int64(1), authority.issued.Load())
+	for key := range stateRecords(t, localState(dir)) {
+		assert.NotContains(t, key, "deployment-claims", "the claim is given up")
+	}
+}
+
+// claimingManager returns a manager over the store in dir that claims the
+// deployment of "web" for lease at a time.
+func claimingManager(t *testing.T, dir string, lease time.Duration) *certificateManager {
+	t.Helper()
+	cfg := DefaultConfig()
+	cfg.Storage = localState(dir)
+	cfg.Certificates["web"] = testCertSpec("acct")
+	cm, ok := testCertificateManager(deployedInto(cfg, t.TempDir(), "")).(*certificateManager)
+	require.True(t, ok)
+	cm.lease = lease
+	return cm
+}
+
+// TestCertificateManager_DeploymentClaim verifies who holds the claim of a
+// deployment: one manager at a time, for as long as it renews the claim, and no
+// longer than the lease after its process died.
+func TestCertificateManager_DeploymentClaim(t *testing.T) {
+	ctx := context.Background()
+	var busy deploymentClaimedError
+
+	t.Run("one of many", func(t *testing.T) {
+		dir := t.TempDir()
+		var holders, most atomic.Int64
+		var wg sync.WaitGroup
+		for range 6 {
+			cm := claimingManager(t, dir, time.Minute)
+			wg.Go(func() {
+				_, release, err := cm.claimDeployment(ctx, "web")
+				if err != nil {
+					assert.ErrorAs(t, err, &deploymentClaimedError{})
+					return
+				}
+				if now := holders.Add(1); now > most.Load() {
+					most.Store(now)
+				}
+				time.Sleep(20 * time.Millisecond)
+				holders.Add(-1)
+				release()
+			})
+		}
+		wg.Wait()
+		assert.LessOrEqual(t, most.Load(), int64(1))
+	})
+
+	t.Run("a live holder outlasts its lease", func(t *testing.T) {
+		dir := t.TempDir()
+		first := claimingManager(t, dir, 2*time.Second)
+		work, release, err := first.claimDeployment(ctx, "web")
+		require.NoError(t, err)
+		_, nested, err := first.claimDeployment(work, "web")
+		require.NoError(t, err, "work under the claim needs no second one")
+		nested()
+
+		time.Sleep(2500 * time.Millisecond)
+		require.NoError(t, work.Err())
+		_, _, err = claimingManager(t, dir, time.Minute).claimDeployment(ctx, "web")
+		require.ErrorAs(t, err, &busy)
+
+		release()
+		_, release, err = claimingManager(t, dir, time.Minute).claimDeployment(ctx, "web")
+		require.NoError(t, err)
+		release()
+	})
+
+	t.Run("a dead holder", func(t *testing.T) {
+		dir := t.TempDir()
+		cm := claimingManager(t, dir, time.Minute)
+		// The process that wrote this claim renews it no more.
+		dead := &deploymentClaim{Holder: "dead", Name: "web"}
+		leave := func(expires time.Time) {
+			dead.Expires = expires
+			require.NoError(t, withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+				return claims.Save(ctx, dead)
+			}))
+		}
+		leave(time.Now().Add(time.Minute))
+		_, _, err := cm.claimDeployment(ctx, "web")
+		require.ErrorAs(t, err, &busy, "its lease still runs")
+
+		leave(time.Now().Add(-time.Second))
+		_, release, err := cm.claimDeployment(ctx, "web")
+		require.NoError(t, err)
+		release()
+		assert.Empty(t, stateRecords(t, localState(dir)), "both claims are gone")
+	})
+
+	t.Run("a holder that cannot renew stops", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		work, release, err := claimingManager(t, dir, time.Second).claimDeployment(ctx, "web")
+		require.NoError(t, err)
+		defer release()
+		// A regular file in the directory's place refuses every write.
+		require.Eventually(t, func() bool {
+			return os.RemoveAll(dir) == nil && os.WriteFile(dir, []byte("x"), 0o600) == nil
+		}, time.Second, time.Millisecond)
+		select {
+		case <-work.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the work goes on without its claim")
+		}
+	})
 }

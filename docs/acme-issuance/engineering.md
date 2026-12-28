@@ -2413,6 +2413,17 @@ the key is there and stays empty for now. The spec's name is the natural key.
   section, `CheckAndRenew` takes a record with no deploy time for unfinished:
   it deploys again while the process holds the key, and orders a replacement
   when the key is gone.
+- One process at a time orders or deploys the certificate of a spec with a
+  `deploy` section. It holds a claim, a record under `acme:deployment-claims`
+  or `acme/tenants/<tenant>/deployment-claims`, from before the order until the
+  deployment has ended. `CheckAndRenew` reads the certificate's record again
+  once it holds the claim, and leaves a spec that is claimed elsewhere alone.
+  Each holder writes a claim of its own and then looks for others, since the
+  store's guarded writes do not exclude another process. The holder renews its
+  claim every 15 seconds. A claim that was not renewed for 60 seconds belongs to
+  a process that died, and the next one deletes it. A holder that cannot renew
+  its claim cancels its own work after 40 seconds. The clocks of hosts that share
+  a store must therefore agree within 20 seconds.
 - `Revoke` deletes the record after the server has revoked the certificate. A
   failed deletion is an error that says the certificate is revoked. Another
   call by a manager with an authorized account deletes the record, since the

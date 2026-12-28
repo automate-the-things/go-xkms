@@ -24,12 +24,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/crypto/acme"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
@@ -97,6 +99,7 @@ type certificateManager struct {
 	deployer *Deployer
 	logger   *slog.Logger
 	keys     sync.Map // map[string]heldKey, by spec name
+	lease    time.Duration
 }
 
 // heldKey is the private key of a certificate this process requested, with the
@@ -121,6 +124,107 @@ func NewCertificateManager(
 		accounts: accounts,
 		deployer: deployer,
 		logger:   logger,
+		lease:    deploymentClaimLease,
+	}
+}
+
+// claimKey is the context key of a deployment claim that is held.
+type claimKey struct {
+	manager *certificateManager
+	name    string
+}
+
+// claimDeployment claims the order and the deployment of the spec name across
+// processes. It returns the context the claimed work runs under, which ends
+// before the claim could pass to another process, and the function that gives
+// the claim up. It returns a deploymentClaimedError while another holder lives.
+// A spec without a deploy section needs no claim, and neither does work that
+// runs under one already.
+func (cm *certificateManager) claimDeployment(ctx context.Context, name string) (context.Context, func(), error) {
+	key := claimKey{manager: cm, name: name}
+	spec, ok := cm.config.Certificates[name]
+	if !ok || spec.Deploy == nil || ctx.Value(key) != nil {
+		return ctx, func() {}, nil
+	}
+
+	claim := &deploymentClaim{Holder: rand.Text(), Name: name}
+	for attempt := range deploymentClaimAttempts {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, nil, ctx.Err()
+			case <-time.After(deploymentClaimPause + mathrand.N(2*deploymentClaimPause)):
+			}
+		}
+		// The work ends a third of the lease early, which leaves room for a
+		// write that is slow and for clocks that differ.
+		ends := time.Now().Add(cm.lease - cm.lease/3)
+		held := false
+		if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) (err error) {
+			held, err = takeClaim(ctx, claims, claim, cm.lease)
+			return err
+		}); err != nil {
+			return nil, nil, certificateRecordError{Op: "claim", Name: name, Err: err}
+		}
+		if held {
+			work, release := cm.keepClaim(context.WithValue(ctx, key, true), claim, ends)
+			return work, release, nil
+		}
+	}
+	return nil, nil, deploymentClaimedError{Name: name}
+}
+
+// keepClaim renews claim until the returned function gives it up. The returned
+// context is canceled at ends, which each renewal moves on.
+func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentClaim, ends time.Time) (context.Context, func()) {
+	work, cancel := context.WithCancel(ctx)
+	storeCtx := context.WithoutCancel(ctx)
+	expiry := time.AfterFunc(time.Until(ends), func() {
+		cm.logger.ErrorContext(storeCtx, "the deployment claim could not be renewed, stopping the deployment",
+			slog.String("name", claim.Name),
+		)
+		cancel()
+	})
+
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		ticker := time.NewTicker(cm.lease / 4)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-work.Done():
+				return
+			case <-ticker.C:
+			}
+			renewed := time.Now()
+			claim.Expires = renewed.Add(cm.lease).UTC()
+			if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+				return claims.Save(storeCtx, claim)
+			}); err != nil {
+				cm.logger.WarnContext(storeCtx, "renewing the deployment claim failed",
+					slog.String("name", claim.Name), slog.String("error", err.Error()),
+				)
+				continue
+			}
+			expiry.Reset(time.Until(renewed.Add(cm.lease - cm.lease/3)))
+		}
+	}()
+
+	return work, func() {
+		close(stop)
+		<-stopped
+		expiry.Stop()
+		cancel()
+		if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+			return claims.Delete(storeCtx, claim)
+		}); err != nil {
+			cm.logger.WarnContext(storeCtx, "the deployment claim was not deleted and ends with its lease",
+				slog.String("name", claim.Name), slog.String("error", err.Error()),
+			)
+		}
 	}
 }
 
@@ -137,6 +241,14 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 	if err := checkCertificateKeyStore(name, spec.Key); err != nil {
 		return nil, err
 	}
+
+	// With a deploy section the claim covers the order too: a certificate that
+	// is recorded and not yet deployed must not look unfinished to others.
+	ctx, release, err := cm.claimDeployment(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 
 	acmeClient, err := cm.accounts.Client(ctx, spec.Account)
 	if err != nil {
@@ -449,8 +561,15 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 // certificate, and ErrNoIssuedCertificate when the spec exists but no
 // certificate has been issued yet. Returns ErrDeployFailed, before anything is
 // written, when the spec has no deploy section and when another process
-// requested the certificate, because the key ended with that process.
+// requested the certificate, because the key ended with that process. It fails
+// as well while another process orders or deploys a certificate for the spec.
 func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
+	ctx, release, err := cm.claimDeployment(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer release()
+
 	current, err := cm.readIssued(ctx, name)
 	if err != nil {
 		return err
