@@ -398,7 +398,10 @@ func TestShutdown_DeadlineKeepsTheRun(t *testing.T) {
 		Action:    "create",
 		Result:    audit.ResultSuccess,
 	}), "the audit trail was closed under a request in progress")
-	assert.ErrorIs(t, tca.Serve(context.Background()), ErrAlreadyStarted)
+	// A Serve that starts nonetheless ends with this context.
+	second, stop := context.WithTimeout(context.Background(), 2*time.Second)
+	defer stop()
+	assert.ErrorIs(t, tca.Serve(second), ErrAlreadyStarted)
 	select {
 	case err := <-done:
 		t.Errorf("Serve returned with a request in progress: %v", err)
@@ -547,8 +550,13 @@ func TestServe_WithAConcreteCA(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan error, 1)
+			listening := onListening(tca, "ACME")
 			go func() { done <- tca.Serve(ctx) }()
-			waitForListener(t, cfg.ACME.HTTPSAddr)
+			select {
+			case <-listening:
+			case err := <-done:
+				t.Fatalf("Serve did not start: %v", err)
+			}
 
 			root, err := authority.TrustedRoot()
 			require.NoError(t, err)
