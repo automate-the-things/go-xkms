@@ -866,6 +866,14 @@ disclosure levels and whether it is mandatory.
   not `active` or past its sunset date. The record counts as active through
   its sunset day, in UTC. Nothing produces the claim yet, and the signed
   registry that holds the records is not built (#3499).
+- **Placement claims.** `infrastructure_provider`, `region`, `zone` and
+  `instance_family` say where a cloud instance runs. They are `node`-layer
+  claims and `endorsed` only: the provider that signed the instance's
+  identity document vouches for them, no hardware evidence measures them,
+  and an instance's own word for them is refused. They are `customer` by
+  default, and policy may open them to `member`. The names are registered
+  ahead of their producer: no appraisal emits them yet (SPEC row
+  `provider-placement-claims`, [plan 3497](../plans/3497.md)).
 
 The loaded registry is not exported: `Lookup`, `ByLayer` and `Check` read
 it and hand out copies, so a caller cannot change what `Check` allows.
