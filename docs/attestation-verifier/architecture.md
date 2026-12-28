@@ -586,7 +586,8 @@ is a library call.
 
 `pkg/attestation/results` turns an appraisal into signed attestation
 results (RFC 9334 section 8.4), one per attester layer the appraisal
-covered:
+covered, and one more for a cloud provider's identity document that came
+with the evidence:
 
 | Layer | Checks it rests on | Trust-vector claims |
 |-------|--------------------|---------------------|
@@ -594,6 +595,7 @@ covered:
 | `boot` | `quote`, `event-log`, `baseline`, `launch-log`; `ima-log` too when the IMA list was judged or is forged | `instance-identity` (quote), `executables` (event log, baseline, launch log, IMA list), `configuration` (baseline) |
 | `firmware` | `quote`, `event-log`, `baseline`; issued only when the appraisal made firmware stage or UEFI firmware claims | as for `boot`, without the launch log and the IMA list |
 | `os` | `ima-log`; issued whenever the evidence carried an IMA measurement list | `executables` |
+| `node` | none: the [provider document](#placement-from-a-provider-document); issued last, whenever a quote came with one | `sourced-data`, for a document that did not verify; none for a verified one |
 | `vm` | the six steps of [vTPM layer appraisal](#vtpm-layer-appraisal) | `hardware` (the host's result), `instance-identity` (steps 2 to 4), `executables` and `configuration` (step 5) |
 
 Planned (`docs/plans/2625.md`): the `boot` layer rests on the log replaying to
@@ -607,7 +609,7 @@ Each result carries:
   wrong). A skipped check makes no claim. The result's `status` is the
   worst tier of its claims;
 - **a class**, the attester class of the evidence format (`tpm2` or
-  `android-key-attestation`);
+  `android-key-attestation`), or `provider-document` for the `node` result;
 - **a basis**: the layer's checks with their outcomes and the
   endorsements and reference values they used (trust anchor, boot state;
   reference values name, manifest ID, signer, baseline source). The
@@ -911,10 +913,18 @@ does not state is absent.
   without the option, a document is refused with the outcome `absent` and
   `placement.ErrKeysUnavailable` named in the detail.
 
-Google Cloud's instance identity token is the one document verified today. No
-signed layer result carries the placement, xkmsd configures no provider keys
-and gRPC does not carry the new members yet
-([plan 3497](../plans/3497.md)).
+- **Signed as a result of its own.** With a result issuer, an appraisal that
+  carries a placement signs one more result: layer `node`, class
+  `provider-document`, with the members `placement` and `endorser`, the
+  provider that vouches for the claims. It never affirms. Its status is `none`
+  for a verified document, `contraindicated` for a forged one and `warning` for
+  one that could not be judged (`absent`); the last two carry neither a claim
+  nor an endorser. The other layers' results are the same with and without a
+  document.
+
+Google Cloud's instance identity token is the one document verified today.
+xkmsd configures no provider keys and gRPC does not carry the new members of
+the request and the appraisal result yet ([plan 3497](../plans/3497.md)).
 
 ## Where the Verifier runs
 
