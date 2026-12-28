@@ -1,6 +1,6 @@
 # OpenTofu state key provider
 
-> **Status: NORMATIVE** · Feature: `state-key-provider` · Repo: `go-xkms` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Feature: `state-key-provider` · Repo: `go-xkms` · Last verified: 2026-12-28
 
 SPEC row `state-key-provider`: OpenTofu encrypts and decrypts its state and
 plan files with a key that never leaves go-xkms, through OpenTofu's external
@@ -122,18 +122,23 @@ the new wrap before it writes the keys: go-xkms must refuse to decrypt it under
 other additional data, and must give the data key back under its own. Only a
 failed decryption counts as the refusal; a missing permission, a timeout or any
 other error ends the program. REST, QUIC and MCP do not tell a failed decryption
-from another internal server error.
+from another internal server error. So over these the program asks for the decrypt
+under other additional data once more, after the one that works: a server fault
+that has passed by then cannot stand in for the refusal.
 
-The check adds two decrypts to each answer in go-xkms' audit log; one of them
-shows as a failed decrypt in the metrics. OpenTofu can run the program several
+The check adds two decrypts to each answer in go-xkms' audit log, and three over
+REST, QUIC and MCP; all but one of them show as failed decrypts in the metrics.
+OpenTofu can run the program several
 times in one command. Each run uses the key:
 
-| Run | `GetKey` | Encrypts | Decrypts | Uses |
-|---|---|---|---|---|
-| first, without stored metadata | 1 | 1 | 2 | 3 |
-| with stored metadata | 1 | 1 | 3 | 4 |
+| Run | Transport | `GetKey` | Encrypts | Decrypts | Uses |
+|---|---|---|---|---|---|
+| first, without stored metadata | Unix, gRPC | 1 | 1 | 2 | 3 |
+| first, without stored metadata | REST, QUIC, MCP | 1 | 1 | 3 | 4 |
+| with stored metadata | Unix, gRPC | 1 | 1 | 3 | 4 |
+| with stored metadata | REST, QUIC, MCP | 1 | 1 | 4 | 5 |
 
-Every use, the failed decrypt included, counts toward the maximum usage count
+Every use, a failed decrypt included, counts toward the maximum usage count
 of the key's access policy. `GetKey` is not a use and does not count. Only the
 encrypt counts toward the key's AEAD usage limits.
 
