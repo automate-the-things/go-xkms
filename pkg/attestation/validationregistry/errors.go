@@ -28,12 +28,15 @@ var (
 	// not active, or whose sunset date has passed whatever its status says.
 	ErrRecordNotActive = errors.New("validationregistry: record not active")
 	// ErrNoTie refuses a claim that does not state how the key's module is
-	// tied to the certificate, and a tie that lacks its source.
+	// tied to the certificate, and a tie that lacks its source, such as one
+	// from an endorsement-key certificate that does not state the model and
+	// the firmware version once each, in one name.
 	ErrNoTie = errors.New("validationregistry: no tie to the certificate")
 	// ErrEKNotHardwareRooted refuses a measured tie from an endorsement-key
 	// certificate that does not chain to a manufacturer root.
 	ErrEKNotHardwareRooted = errors.New("validationregistry: endorsement-key certificate is not hardware-rooted")
 	// ErrNotTested refuses a measured tie to a record that does not list the
-	// module's model and firmware version.
+	// module's model and firmware version, and a claim whose measured tie the
+	// record no longer lists.
 	ErrNotTested = errors.New("validationregistry: version not tested")
 )

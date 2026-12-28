@@ -865,10 +865,14 @@ disclosure levels and whether it is mandatory.
   claim without a certificate number or a tie, and one whose record is absent,
   not `active` or past its sunset date. The record counts as active through
   its sunset day, in UTC. `MeasuredTie` makes the `measured` tie: it refuses an
-  endorsement-key certificate whose root class is not `hardware-rooted`, and a
-  model and firmware version that are not, exactly as the certificate writes
-  them, one of the record's tested versions. `EndorsedTie` makes the `endorsed`
-  tie and refuses a blank provider. Nothing produces the claim yet, and the
+  endorsement-key certificate whose root class is not `hardware-rooted`, one
+  that does not state the model and the firmware version once each in a single
+  `directoryName` of its subject alternative name, and a model and firmware
+  version that are not, exactly as the certificate writes them, one of the
+  record's tested versions. `Check` compares a `measured` tie again with the
+  record it looks up, so a tie to a version that the record no longer lists is
+  refused. `EndorsedTie` makes the `endorsed` tie and refuses a blank provider;
+  an `endorsed` tie is not compared with the tested versions. Nothing produces the claim yet, and the
   signed registry that holds the records is not built (#3499).
 
 The loaded registry is not exported: `Lookup`, `ByLayer` and `Check` read
