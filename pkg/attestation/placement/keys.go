@@ -122,7 +122,8 @@ func parseRSAKeySet(published []byte) (keySet, error) {
 }
 
 // rs256Key returns the identifier and key of a JSON Web Key that is an RSA
-// public key for RS256 signatures, and a nil key for any other.
+// public key for RS256 signatures, and a nil key for any other. The members
+// alg, use and key_ops are optional; each one the key states must allow it.
 func rs256Key(raw json.RawMessage) (string, *rsa.PublicKey) {
 	var jwk jose.JSONWebKey
 	if err := jwk.UnmarshalJSON(raw); err != nil {
@@ -138,5 +139,37 @@ func rs256Key(raw json.RawMessage) (string, *rsa.PublicKey) {
 	if jwk.Use != "" && jwk.Use != "sig" {
 		return "", nil
 	}
+	if !allowsVerify(raw) {
+		return "", nil
+	}
 	return jwk.KeyID, key
+}
+
+// allowsVerify reports whether the key_ops member of a JSON Web Key, which
+// jose.JSONWebKey does not keep, allows the key to verify signatures. A key
+// without the member allows it; a member that is not a list of strings does
+// not.
+func allowsVerify(raw json.RawMessage) bool {
+	// A map, because a struct field would also match a name in other case.
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return false
+	}
+	stated, ok := members["key_ops"]
+	if !ok {
+		return true
+	}
+	// Pointers, because a null in a []string reads as an empty string.
+	var ops []*string
+	if err := json.Unmarshal(stated, &ops); err != nil {
+		return false
+	}
+	verify := false
+	for _, op := range ops {
+		if op == nil {
+			return false
+		}
+		verify = verify || *op == "verify"
+	}
+	return verify
 }
