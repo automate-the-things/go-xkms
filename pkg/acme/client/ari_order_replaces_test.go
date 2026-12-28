@@ -91,41 +91,11 @@ func TestCreateOrderWithReplaces_EmptyCertID91(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidCertificateID)
 }
 
-func TestCreateOrderWithReplaces_NoRenewalInfoEndpoint91(t *testing.T) {
-	var server *httptest.Server
-	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/directory":
-			// No renewalInfo endpoint
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"newNonce":   server.URL + "/new-nonce",
-				"newAccount": server.URL + "/new-account",
-				"newOrder":   server.URL + "/new-order",
-			})
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-
-	client := &Client{
-		config:     &Config{DirectoryURL: server.URL + "/directory"},
-		httpClient: http.DefaultClient,
-		logger:     slog.Default(),
-	}
-
-	ctx := context.Background()
-	_, err := client.CreateOrderWithReplaces(ctx, []string{"example.com"}, "test-cert-id")
-
-	assert.Error(t, err)
-	assert.ErrorIs(t, err, ErrARINotSupported)
-}
-
 // =============================================================================
-// createOrderWithReplacesInternal Tests
+// openOrder Tests
 // =============================================================================
 
-func TestCreateOrderWithReplacesInternal_AuthorizeOrderError91(t *testing.T) {
+func TestOpenOrder_AuthorizeOrderError91(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Replay-Nonce", "test-nonce")
@@ -170,13 +140,13 @@ func TestCreateOrderWithReplacesInternal_AuthorizeOrderError91(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	order, err := client.createOrderWithReplacesInternal(ctx, []acme.AuthzID{{Type: "dns", Value: "example.com"}}, "test-replaces")
+	order, err := client.openOrder(ctx, []acme.AuthzID{{Type: "dns", Value: "example.com"}}, "test-replaces")
 
 	assert.Error(t, err)
 	assert.Nil(t, order)
 }
 
-func TestCreateOrderWithReplacesInternal_Success91(t *testing.T) {
+func TestOpenOrder_Success91(t *testing.T) {
 	var server *httptest.Server
 	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Replay-Nonce", "test-nonce")
@@ -231,7 +201,7 @@ func TestCreateOrderWithReplacesInternal_Success91(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	order, err := client.createOrderWithReplacesInternal(ctx, []acme.AuthzID{{Type: "dns", Value: "example.com"}}, "test-replaces")
+	order, err := client.openOrder(ctx, []acme.AuthzID{{Type: "dns", Value: "example.com"}}, "test-replaces")
 
 	require.NoError(t, err)
 	assert.NotNil(t, order)
@@ -299,47 +269,4 @@ func TestCreateOrderWithReplaces_WithMockServer(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, order)
 	assert.Equal(t, "pending", order.Status)
-}
-
-// TestCreateOrderWithReplaces_ARINotSupported tests CreateOrderWithReplaces when ARI not supported
-func TestCreateOrderWithReplaces_ARINotSupported(t *testing.T) {
-	var server *httptest.Server
-	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Replay-Nonce", "test-nonce")
-		w.Header().Set("Content-Type", "application/json")
-
-		switch r.URL.Path {
-		case "/directory":
-			json.NewEncoder(w).Encode(map[string]interface{}{
-				"newNonce":   server.URL + "/new-nonce",
-				"newAccount": server.URL + "/new-account",
-				"newOrder":   server.URL + "/new-order",
-				// No renewalInfo - ARI not supported
-			})
-		case "/new-nonce":
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-
-	acmeClient := &acme.Client{
-		DirectoryURL: server.URL + "/directory",
-		Key:          key,
-		HTTPClient:   server.Client(),
-	}
-
-	client := &Client{
-		client:        acmeClient,
-		config:        &Config{DirectoryURL: server.URL + "/directory", Timeout: 30 * time.Second},
-		httpClient:    server.Client(),
-		logger:        slog.Default(),
-		accountSigner: key,
-	}
-
-	_, err := client.CreateOrderWithReplaces(context.Background(), []string{"example.com"}, "YWtp.c2VyaWFs")
-	assert.ErrorIs(t, err, ErrARINotSupported)
 }

@@ -51,6 +51,8 @@ type signedResponse struct {
 	body        []byte
 	// nonce is the Replay-Nonce the server answered with.
 	nonce string
+	// location is the URL of the resource the request created.
+	location string
 }
 
 // DeviceConfiguration downloads the configuration the server holds for the
@@ -187,6 +189,7 @@ func (c *Client) postSigned(ctx context.Context, url, kid, nonce string, payload
 		contentType: resp.Header.Get("Content-Type"),
 		body:        body,
 		nonce:       resp.Header.Get("Replay-Nonce"),
+		location:    resp.Header.Get("Location"),
 	}, nil
 }
 
