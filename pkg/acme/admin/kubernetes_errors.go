@@ -63,6 +63,10 @@ func KubernetesClusterErrorFromMessage(msg string) error {
 			return refusal
 		}
 	}
+	// REST answers a missing and a foreign tenant with one text of its own.
+	if msg == tenantNotFoundDetail {
+		return ErrTenantNotFound
+	}
 	if strings.HasPrefix(msg, invalidInputPrefix) {
 		return caerrors.MalformedError("%s", msg)
 	}
