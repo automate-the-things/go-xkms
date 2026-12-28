@@ -529,14 +529,11 @@ func lacksGuardedWrites(store qrdbsdk.KVStore) bool {
 	probe := []byte("{}")
 	err := askWithin(guardedWriteProbeTimeout, func() error {
 		_, err := atomic.CompareAndSwap(ended, guardedWriteProbeKey, probe, probe)
+		if errors.Is(err, context.Canceled) {
+			_, err = atomic.PutIfAbsent(ended, "", probe)
+		}
 		return err
 	})
-	if errors.Is(err, context.Canceled) {
-		err = askWithin(guardedWriteProbeTimeout, func() error {
-			_, err := atomic.PutIfAbsent(ended, "", probe)
-			return err
-		})
-	}
 	return errors.Is(err, qrdbsdk.ErrKVAtomicWriteUnsupported)
 }
 
