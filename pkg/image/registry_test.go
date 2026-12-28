@@ -757,6 +757,22 @@ func TestPushAttestation_TagWriteFails(t *testing.T) {
 		assert.Nil(t, result)
 		assert.Equal(t, int32(1), registry.tagWrites.Load(), "a refusal is not repeated")
 	})
+	t.Run("tag does not decode by the repeat", func(t *testing.T) {
+		bad := []byte(`{"schemaVersion":1}`)
+		registry := newTagWriteRegistry(t, registryConfig{referrers: true}, func(r *tagWriteRegistry, w http.ResponseWriter, req *http.Request, n int32) {
+			if n > 1 {
+				r.store.ServeHTTP(w, req)
+				return
+			}
+			r.store.storeRaw("team/app", r.tag, MediaTypeOCIManifest, bad)
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		})
+		result, err := registry.push(t.Context(), "{}")
+		require.ErrorIs(t, err, ErrInvalidManifest)
+		assert.Nil(t, result)
+		assert.Equal(t, int32(1), registry.tagWrites.Load(), "a tag that cannot be added to is not written")
+		assert.Equal(t, bad, registry.store.mustManifest("team/app", registry.tag).body, "the tag is left as it was")
+	})
 	t.Run("caller's context canceled", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
