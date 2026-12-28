@@ -44,14 +44,15 @@ stated once here:
 | ML-KEM (FIPS 203) | ML-KEM-768, ML-KEM-1024 | Go stdlib `crypto/mlkem` (Go 1.24+) | `pkg/quantum/mlkem1024`, `pkg/quantum/kyber768` (=ML-KEM-768), `pkg/keyprovider/quantum` |
 | ML-KEM (FIPS 203) | ML-KEM-512 | `github.com/cloudflare/circl/kem/mlkem/mlkem512` — **not** in the Go Cryptographic Module | `pkg/quantum/mlkem512` |
 | ML-DSA (FIPS 204) | ML-DSA-44, ML-DSA-65, ML-DSA-87 | Go stdlib `crypto/mldsa` (available with Go Cryptographic Module v1.26.0+; **unavailable** under module v1.0.0) | `pkg/quantum/dilithium2` (=ML-DSA-44), `pkg/quantum/mldsa65`, `pkg/quantum/mldsa87`, `pkg/keyprovider/quantum` |
-| SLH-DSA (FIPS 205) | none | not implemented anywhere in this repository | — |
+| SLH-DSA (FIPS 205) | all twelve, in pure form | `github.com/cloudflare/circl/sign/slhdsa` — **not** in the Go Cryptographic Module | `pkg/quantum/slhdsa` (a Go package only: no key-provider backend and no PKCS#11 mechanism uses it yet) |
 | HSS/LMS (RFC 8554, RFC 9858, SP 800-208) | **verification only**: LMS and LM-OTS with SHA-256 or SHAKE256 at 32 or 24 bytes, one to eight levels | this repository, over stdlib `crypto/sha256` and `crypto/sha3` — **not** in the Go Cryptographic Module | `pkg/quantum/hsslms`; public key type `HSSPublicKey` in `pkg/keyprovider/quantum` |
 | XMSS (RFC 8391) | none | not implemented anywhere in this repository | — |
 
 `crypto/mlkem` implements only the 768 and 1024 parameter sets — there is no
-stdlib ML-KEM-512 — so `pkg/quantum/mlkem512` is the one PQC primitive in this
-repository that depends on a third-party cryptographic library
-(`pkg/quantum/mlkem512/mlkem512.go:14-39`). CIRCL also ships a `kyber512`
+stdlib ML-KEM-512 — so `pkg/quantum/mlkem512` depends on a third-party
+cryptographic library (`pkg/quantum/mlkem512/mlkem512.go:14-39`). So does
+`pkg/quantum/slhdsa`, because the standard library has no SLH-DSA. They are the
+only two PQC primitives in this repository that do. CIRCL also ships a `kyber512`
 package implementing the NIST round-3 Kyber submission; that is a materially
 different algorithm from standardized ML-KEM-512 (different key derivation
 and encoding, mutually incompatible ciphertexts) and this repository imports
@@ -74,10 +75,13 @@ stdlib implementation to defer its own refusal to, so `mlkem512.New` and
 `mlkem512.Create` check `fips140.Enabled()` themselves and return
 `ErrFIPSMode` before touching CIRCL
 (`pkg/quantum/mlkem512/mlkem512.go:130-154`) — the package's own allowlist
-entry. `pkg/quantum/hsslms` keeps one for the same reason: its hashes are the
-stdlib's, but the HSS/LMS verification over them is code of this repository,
-outside the module boundary, so `hsslms.ParsePublicKey` and `hsslms.Verify`
-return `hsslms.ErrFIPSMode` in FIPS mode.
+entry. SLH-DSA is in the same position, so `slhdsa.New`, `slhdsa.Create` and
+`slhdsa.ParsePublicKey` refuse with their own `ErrFIPSMode`: in FIPS mode
+SLH-DSA neither signs nor verifies. `pkg/quantum/hsslms` keeps an entry too: its
+hashes are the stdlib's, but the HSS/LMS verification over them is code of this
+repository, outside the module boundary, so `hsslms.ParsePublicKey` and
+`hsslms.Verify` return `hsslms.ErrFIPSMode` in FIPS mode. These three packages
+are the only places in `pkg/quantum` where this project keeps such an entry.
 ML-KEM-768/1024 and every ML-DSA level need no such check: they call straight
 into `crypto/mlkem` / `crypto/mldsa`, and those stdlib functions refuse on
 their own when the linked Go Cryptographic Module version does not yet
@@ -113,8 +117,8 @@ gives `CKR_MECHANISM_INVALID`, as it does for `C_GenerateKeyPair`. The
 descriptors exist only so the mechanism-type constant resolves. They are not
 advertised, so `C_GetMechanismList` leaves them out and `C_GetMechanismInfo`
 answers `CKR_MECHANISM_INVALID` (`pkg/pkcs11/module/token.go:1096-1124`). There
-is no SLH-DSA, HSS or XMSS implementation behind any of them — the module does
-not call `pkg/quantum/hsslms`
+is no SLH-DSA, HSS or XMSS implementation behind any of them — the module calls
+neither `pkg/quantum/slhdsa` nor `pkg/quantum/hsslms`
 (`pkg/pkcs11/module/mechanism_v32.go:441-471`). The pre-hash `CKM_HASH_ML_DSA*`
 mechanisms are declared and refused in the same way
 (`mechanism_v32.go:343-439`). This is a deliberate fix, not
@@ -179,7 +183,8 @@ named here because they shape every other document in this folder:
   project.** Rejected per the project-wide rule
   (see [`../fips/engineering.md`](../fips/engineering.md)): FIPS enforcement for
   the algorithms the Go Cryptographic Module implements is the stdlib's job.
-  The two exceptions — the `fips140.Enabled()` checks of
-  `pkg/quantum/mlkem512` and `pkg/quantum/hsslms` — exist only because CIRCL
-  and this repository's own HSS/LMS code are invisible to the module boundary,
-  not because this project second-guesses the module's own decisions.
+  The three exceptions — the `fips140.Enabled()` checks of
+  `pkg/quantum/mlkem512`, `pkg/quantum/slhdsa` and `pkg/quantum/hsslms` — exist
+  only because CIRCL and this repository's own HSS/LMS code are invisible to the
+  module boundary, not because this project second-guesses the module's own
+  decisions.

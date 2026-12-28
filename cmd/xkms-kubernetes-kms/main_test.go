@@ -23,9 +23,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,10 +41,13 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/kmsplugin"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -57,25 +63,33 @@ type xkmsd struct {
 	addr string
 	dir  string
 	ca   *testutil.TestCA
+
+	// policies is the crypto-policy store the server enforces.
+	policies *policystore.Store
 }
 
 // startXkmsd serves the go-xkms key service over gRPC with mutual TLS. The
 // service is a process-wide singleton, so these tests never run in parallel.
-func startXkmsd(t *testing.T) *xkmsd {
+// It has the backend "software" and one more for each further name.
+func startXkmsd(t *testing.T, further ...string) *xkmsd {
 	t.Helper()
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 
-	be, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
-	if err != nil {
-		t.Fatalf("software backend: %v", err)
-	}
-	ks, err := xkms.New(&xkms.BackendConfig{Backend: be, CertStorage: storage.New()})
-	if err != nil {
-		t.Fatalf("keystore: %v", err)
+	backends := make(map[string]xkms.Backend, 1+len(further))
+	for _, name := range append([]string{"software"}, further...) {
+		be, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+		if err != nil {
+			t.Fatalf("software backend: %v", err)
+		}
+		ks, err := xkms.New(&xkms.BackendConfig{Backend: be, CertStorage: storage.New()})
+		if err != nil {
+			t.Fatalf("keystore: %v", err)
+		}
+		backends[name] = ks
 	}
 	if err := xkms.Initialize(&xkms.ServiceConfig{
-		Backends:       map[string]xkms.Backend{"software": ks},
+		Backends:       backends,
 		DefaultBackend: "software",
 		KeyUseAudit:    audittest.Discard{},
 	}); err != nil {
@@ -90,6 +104,11 @@ func startXkmsd(t *testing.T) *xkmsd {
 		t.Fatalf("key-version store: %v", err)
 	}
 	svc.SetKeyVersionStore(versions)
+	policies, err := policystore.New(testutil.NewMemoryDAOFactory())
+	if err != nil {
+		t.Fatalf("crypto-policy store: %v", err)
+	}
+	svc.SetCryptoPolicyStore(policies)
 
 	ca, err := testutil.GenerateTestCA()
 	if err != nil {
@@ -132,7 +151,7 @@ func startXkmsd(t *testing.T) *xkmsd {
 	if err := os.WriteFile(filepath.Join(dir, "ca.pem"), ca.CertPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &xkmsd{addr: fmt.Sprintf("localhost:%d", srv.Port()), dir: dir, ca: ca}
+	return &xkmsd{addr: fmt.Sprintf("localhost:%d", srv.Port()), dir: dir, ca: ca, policies: policies}
 }
 
 // credential writes a client certificate for tenant and returns the paths
@@ -218,19 +237,38 @@ func writeConfig(t *testing.T, x *xkmsd, tenant, encryptKey string, decryptKeys 
 func startPlugin(t *testing.T, x *xkmsd, tenant, encryptKey string, decryptKeys ...string) kmsapi.KeyManagementServiceClient {
 	t.Helper()
 	config, socket := writeConfig(t, x, tenant, encryptKey, decryptKeys...)
+	return runPlugin(t, config, socket).kms
+}
 
+// runningPlugin is the binary's run on one configuration.
+type runningPlugin struct {
+	kms  kmsapi.KeyManagementServiceClient
+	stop context.CancelFunc
+
+	// exited is closed when run has returned err.
+	exited chan struct{}
+	err    error
+}
+
+// runPlugin runs the binary's run on the configuration and returns it once
+// it serves the socket.
+func runPlugin(t *testing.T, config, socket string) *runningPlugin {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
+	p := &runningPlugin{stop: cancel, exited: make(chan struct{})}
 	var logs bytes.Buffer
-	go func() { done <- run(ctx, []string{"-config", config}, &logs) }()
+	go func() {
+		defer close(p.exited)
+		p.err = run(ctx, []string{"-config", config}, &logs)
+	}()
 	t.Cleanup(func() {
 		cancel()
 		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("run: %v", err)
+		case <-p.exited:
+			if p.err != nil {
+				t.Errorf("run: %v", p.err)
 			}
-		case <-time.After(10 * time.Second):
+		case <-time.After(20 * time.Second):
 			t.Error("run did not return after its context was cancelled")
 		}
 	})
@@ -241,8 +279,8 @@ func startPlugin(t *testing.T, x *xkmsd, tenant, encryptKey string, decryptKeys 
 			break
 		}
 		select {
-		case err := <-done:
-			t.Fatalf("run returned before serving: %v\n%s", err, logs.String())
+		case <-p.exited:
+			t.Fatalf("run returned before serving: %v\n%s", p.err, logs.String())
 		default:
 		}
 		if time.Now().After(deadline) {
@@ -256,7 +294,95 @@ func startPlugin(t *testing.T, x *xkmsd, tenant, encryptKey string, decryptKeys 
 		t.Fatalf("dial the plugin: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
-	return kmsapi.NewKeyManagementServiceClient(conn)
+	p.kms = kmsapi.NewKeyManagementServiceClient(conn)
+	return p
+}
+
+// addToConfig appends lines to a configuration file.
+func addToConfig(t *testing.T, config, lines string) {
+	t.Helper()
+	b, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(config, append(b, lines...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// slowLink is a TCP link to xkmsd that can be held: while it is, nothing
+// passes, as on a network that lost its way.
+type slowLink struct {
+	addr string
+
+	// gate is read-locked to pass bytes and write-locked to hold them.
+	gate sync.RWMutex
+
+	// waiting receives a value when bytes meet a held link.
+	waiting chan struct{}
+}
+
+func newSlowLink(t *testing.T, target string) *slowLink {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	s := &slowLink{
+		addr:    fmt.Sprintf("localhost:%d", l.Addr().(*net.TCPAddr).Port),
+		waiting: make(chan struct{}, 1),
+	}
+	go func() {
+		for {
+			near, err := l.Accept()
+			if err != nil {
+				return
+			}
+			far, err := net.Dial("tcp", target)
+			if err != nil {
+				_ = near.Close()
+				continue
+			}
+			go s.pass(far, near)
+			go s.pass(near, far)
+		}
+	}()
+	return s
+}
+
+// pass copies src to dst until either closes, waiting while the link is held.
+func (s *slowLink) pass(dst, src net.Conn) {
+	defer func() { _ = dst.Close(); _ = src.Close() }()
+	buf := make([]byte, 32<<10)
+	for {
+		n, err := src.Read(buf)
+		if err != nil {
+			return
+		}
+		if !s.gate.TryRLock() {
+			select {
+			case s.waiting <- struct{}{}:
+			default:
+			}
+			s.gate.RLock()
+		}
+		_, err = dst.Write(buf[:n])
+		s.gate.RUnlock()
+		if err != nil {
+			return
+		}
+	}
+}
+
+// hold stops the link and returns the function that lets it pass again,
+// which the end of the test calls too.
+func (s *slowLink) hold(t *testing.T) (release func()) {
+	t.Helper()
+	s.gate.Lock()
+	release = sync.OnceFunc(s.gate.Unlock)
+	t.Cleanup(release)
+	return release
 }
 
 func rpcContext(t *testing.T) context.Context {
@@ -378,6 +504,190 @@ func TestRun_NoStoredRecordFlags(t *testing.T) {
 		err := run(context.Background(), []string{"-config", "/nonexistent/config.yaml", flag, "x"}, &out)
 		if err == nil || !strings.Contains(err.Error(), "flag provided but not defined: "+flag) {
 			t.Errorf("run %s = %v; want the flag refused as undefined", flag, err)
+		}
+	}
+}
+
+func TestLoadConfig_Refusals(t *testing.T) {
+	const valid = `server: "localhost:9443"
+tls:
+  cert: "/etc/xkms/client.pem"
+  key: "/etc/xkms/client-key.pem"
+  ca: "/etc/xkms/ca.pem"
+encrypt_key: "cluster-kek"
+socket: "/run/xkms/kms.sock"
+`
+	load := func(t *testing.T, content string) (*Config, error) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return loadConfig(path)
+	}
+
+	cfg, err := load(t, valid)
+	if err != nil || cfg.timeout != defaultTimeout {
+		t.Fatalf("a valid file = %+v, %v; want it loaded with the default timeout", cfg, err)
+	}
+	cfg, err = load(t, valid+"timeout: 3s\n")
+	if err != nil || cfg.timeout != 3*time.Second {
+		t.Fatalf("a file with a timeout = %+v, %v; want 3s", cfg, err)
+	}
+
+	for name, c := range map[string]struct{ content, want string }{
+		"unknown field":          {valid + "encrypt_keys: x\n", "encrypt_keys"},
+		"unknown nested field":   {strings.Replace(valid, "  ca:", "  insecure: true\n  ca:", 1), "insecure"},
+		"second document":        {valid + "---\ndecrypt_keys: [old-kek]\n", "more than one YAML document"},
+		"broken second document": {valid + "---\\n\\t{", "yaml:"},
+		"zero timeout":           {valid + "timeout: 0s\n", "timeout"},
+		"negative timeout":       {valid + "timeout: -1s\n", "timeout"},
+		"timeout without unit":   {valid + "timeout: 10\n", "timeout"},
+		"no key":                 {strings.Replace(valid, "encrypt_key: \"cluster-kek\"\n", "", 1), "encrypt_key is required"},
+		"empty key":              {strings.Replace(valid, "\"cluster-kek\"", "\"\"", 1), "encrypt_key is required"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := load(t, c.content); err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("loadConfig = %v, want a refusal that says %q", err, c.want)
+			}
+		})
+	}
+
+	// Only the server knows its backends, so this refusal comes at the start.
+	t.Run("no backend where the server has several", func(t *testing.T) {
+		x := startXkmsd(t, "second")
+		config, socket := writeConfig(t, x, tenantA, "cluster-kek")
+		err := run(rpcContext(t), []string{"-config", config}, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "backend is required") {
+			t.Fatalf("run = %v, want the missing backend refused", err)
+		}
+		if _, err := os.Stat(socket); !os.IsNotExist(err) {
+			t.Fatalf("the refused plugin left its socket: %v", err)
+		}
+	})
+}
+
+// A stop during a slow call lets the call end; then run returns and the
+// socket is gone.
+func TestRun_StopWaitsForCall(t *testing.T) {
+	x := startXkmsd(t)
+	newKey(t, x.client(t, tenantA), "cluster-kek")
+	seed := []byte("0123456789abcdef0123456789abcdef")
+
+	// start runs a plugin behind a link and holds one Encrypt on it.
+	start := func(t *testing.T, timeout string) (p *runningPlugin, socket string, release func(), result chan error) {
+		t.Helper()
+		link := newSlowLink(t, x.addr)
+		behind := *x
+		behind.addr = link.addr
+		config, socket := writeConfig(t, &behind, tenantA, "cluster-kek")
+		addToConfig(t, config, "timeout: "+timeout+"\n")
+		p = runPlugin(t, config, socket)
+		if st, err := p.kms.Status(rpcContext(t), &kmsapi.StatusRequest{}); err != nil || st.Healthz != kmsplugin.Healthy {
+			t.Fatalf("Status before the link is held: %v %v", st, err)
+		}
+		release = link.hold(t)
+		// Drop a mark from before, so the next one is of the held call.
+		select {
+		case <-link.waiting:
+		default:
+		}
+		result = make(chan error, 1)
+		ctx := rpcContext(t)
+		go func() {
+			_, err := p.kms.Encrypt(ctx, &kmsapi.EncryptRequest{Uid: "1", Plaintext: seed})
+			result <- err
+		}()
+		select {
+		case <-link.waiting:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the call did not reach the held link")
+		}
+		return p, socket, release, result
+	}
+	wantExit := func(t *testing.T, p *runningPlugin, socket string) {
+		t.Helper()
+		select {
+		case <-p.exited:
+		case <-time.After(5 * time.Second):
+			t.Fatal("run did not return after its last call ended")
+		}
+		if p.err != nil {
+			t.Fatalf("run: %v", p.err)
+		}
+		if _, err := os.Stat(socket); !os.IsNotExist(err) {
+			t.Fatalf("the socket is still there: %v", err)
+		}
+	}
+
+	t.Run("the call ends well", func(t *testing.T) {
+		p, socket, release, result := start(t, "8s")
+		p.stop()
+		select {
+		case <-p.exited:
+			t.Fatalf("run returned during a call: %v", p.err)
+		case err := <-result:
+			t.Fatalf("the stop ended the call: %v", err)
+		case <-time.After(2 * shutdownGrace):
+		}
+		release()
+		if err := <-result; err != nil {
+			t.Fatalf("the call in flight at the stop: %v", err)
+		}
+		wantExit(t, p, socket)
+	})
+
+	t.Run("the call ends at the timeout", func(t *testing.T) {
+		p, socket, _, result := start(t, "1s")
+		p.stop()
+		select {
+		case err := <-result:
+			if err == nil {
+				t.Fatal("a call over a held link succeeded")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("the configured timeout did not end the call")
+		}
+		wantExit(t, p, socket)
+	})
+}
+
+// The discovery verb gives the plugin's client certificate the allowed set
+// of its own tenant over gRPC, and Status follows it.
+func TestRun_AllowedSetOfTheClientCertificate(t *testing.T) {
+	x := startXkmsd(t)
+	allowed := map[string]types.AEADAlgorithm{tenantA: types.AEADAES256GCM, tenantB: types.AEADChaCha20Poly1305}
+	for tenant, name := range allowed {
+		// AES-256-GCM in both tenants, before a policy refuses to create it.
+		newKey(t, x.client(t, tenant), "cluster-kek")
+		if _, err := x.policies.PutTenant(context.Background(), tenant, 0, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+			{Use: cryptoagility.UseStoredSecret, Allowed: []cryptoagility.Name{cryptoagility.Name(name)}},
+		}}); err != nil {
+			t.Fatalf("policy of %s: %v", tenant, err)
+		}
+	}
+	for tenant, name := range allowed {
+		c := x.client(t, tenant)
+		resp, err := c.Algorithms(rpcContext(t))
+		if err != nil {
+			t.Fatalf("Algorithms as %s: %v", tenant, err)
+		}
+		if resp.Allowed == nil || resp.Allowed.Tenant != tenant {
+			t.Fatalf("Algorithms as %s: allowed set %+v, want that tenant's", tenant, resp.Allowed)
+		}
+		i := slices.IndexFunc(resp.Allowed.Uses, func(u types.AllowedUse) bool {
+			return u.Use == string(cryptoagility.UseStoredSecret)
+		})
+		if i < 0 || !slices.Equal(resp.Allowed.Uses[i].Allowed, []string{string(name)}) {
+			t.Fatalf("Algorithms as %s: uses %+v, want only %s for stored secrets", tenant, resp.Allowed.Uses, name)
+		}
+
+		st, err := startPlugin(t, x, tenant, "cluster-kek").Status(rpcContext(t), &kmsapi.StatusRequest{})
+		if err != nil {
+			t.Fatalf("Status as %s: %v", tenant, err)
+		}
+		if healthy := st.Healthz == kmsplugin.Healthy; healthy != (name == types.AEADAES256GCM) {
+			t.Fatalf("Status as %s, which allows only %s: %q", tenant, name, st.Healthz)
 		}
 	}
 }
