@@ -18,8 +18,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
+	mcpclient "github.com/mark3labs/mcp-go/client"
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -32,11 +35,19 @@ import (
 // listener reads.
 const maxAppraiseRequestBytes = 4 << 20
 
+// longestRequestID is the longest ID the client can give a request: it
+// numbers them with a positive int64 counter the whole process shares.
+const longestRequestID int64 = math.MaxInt64
+
 // derivedToolNamer turns a gRPC full method name's "service/method" form
 // into the MCP tool name go-qrdb v0.59 derives for it: every "." and "/"
 // becomes "_" (xkms.v1.KeystoreService/GetKey ->
 // xkms_v1_KeystoreService_GetKey).
 var derivedToolNamer = strings.NewReplacer(".", "_", "/", "_")
+
+// sessionClientInfo is the identity mcptool.Client.Connect declares, which
+// every request repeats on a connection without a handshake.
+var sessionClientInfo = mcpgo.Implementation{Name: "go-xkms-sdk", Version: "1.0.0"}
 
 var (
 	toolRequestEncoder = protojson.MarshalOptions{}
@@ -54,22 +65,40 @@ var (
 )
 
 // checkAppraiseRequestSize refuses an appraise call whose JSON-RPC request
-// cannot fit the listener's limit; params are the tool's arguments. JSON
-// carries evidence in base64, so a list of about 3 MiB fills it. The size is
-// that of the shortest request that carries the arguments.
-func checkAppraiseRequestSize(tool string, params json.RawMessage) error {
+// may not fit the listener's limit; params are the tool's arguments. JSON
+// carries evidence in base64, so a list of about 3 MiB fills it. The request
+// is measured with the longest ID, because the client picks the ID later.
+func (c *toolConn) checkAppraiseRequestSize(tool string, params json.RawMessage) error {
+	callParams := map[string]any{"name": tool, "arguments": params}
+	if meta := c.requestMeta(); meta != nil {
+		callParams["_meta"] = meta
+	}
 	body, err := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": 0, "method": "tools/call",
-		"params": map[string]any{"name": tool, "arguments": params},
+		"jsonrpc": mcpgo.JSONRPC_VERSION, "id": longestRequestID,
+		"method": string(mcpgo.MethodToolsCall), "params": callParams,
 	})
 	if err != nil {
-		return err
+		return &MarshalError{Operation: "request", Err: err}
 	}
 	if len(body) > maxAppraiseRequestBytes {
-		return fmt.Errorf("%w: the request is at least %d bytes, the limit is %d bytes",
+		return fmt.Errorf("%w: the request takes %d bytes with the longest request ID, the limit is %d bytes",
 			errAppraiseRequestTooLarge, len(body), maxAppraiseRequestBytes)
 	}
 	return nil
+}
+
+// requestMeta returns the "_meta" object the MCP client adds to each request
+// from protocol version 2026-07-28 on, or nil when it adds none.
+func (c *toolConn) requestMeta() map[string]any {
+	client, ok := c.core.Conn().(*mcpclient.Client)
+	if !ok || client == nil || !mcpgo.IsModernProtocol(client.ProtocolVersion()) {
+		return nil
+	}
+	return map[string]any{
+		mcpgo.MetaKeyProtocolVersion:    client.ProtocolVersion(),
+		mcpgo.MetaKeyClientCapabilities: client.GetClientCapabilities(),
+		mcpgo.MetaKeyClientInfo:         sessionClientInfo,
+	}
 }
 
 // derivedToolName maps a gRPC full method name ("/xkms.v1.KeystoreService/GetKey")
@@ -107,7 +136,7 @@ func (c *toolConn) Invoke(ctx context.Context, method string, args, reply interf
 		return &MarshalError{Operation: "request", Err: err}
 	}
 	if method == pb.KeystoreService_AppraiseAttestationQuote_FullMethodName {
-		if err := checkAppraiseRequestSize(derivedToolName(method), params); err != nil {
+		if err := c.checkAppraiseRequestSize(derivedToolName(method), params); err != nil {
 			return err
 		}
 	}
