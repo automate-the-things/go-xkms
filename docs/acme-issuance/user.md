@@ -61,11 +61,10 @@ parameters and challenge type live there, so the commands stay short:
 ```
 trusted-acme-client cert show    web-prod
 trusted-acme-client cert request web-prod
+trusted-acme-client cert show    web-prod   # now with the issued certificate
 ```
 
-`cert request` writes the certificate and its key to the paths in the spec's
-`deploy` block. Always configure one: without it the key is lost when the
-command ends.
+Always configure a `deploy` block in the spec:
 
 ```yaml
 certificates:
@@ -86,6 +85,13 @@ certificates:
       auto: true
       days_before: 30
 ```
+
+Give the spec a `deploy` section with `cert_path` and `key_path`. `cert
+request` then writes the certificate and its private key there. The client
+keeps the certificate between commands, but not the key: without a `deploy`
+section the key is lost when the command ends, and a later `cert deploy` fails
+and writes nothing. To get a usable certificate then, add the section and run
+`cert renew`.
 
 Renewal, by hand or by service:
 
