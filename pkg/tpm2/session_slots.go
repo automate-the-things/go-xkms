@@ -71,19 +71,28 @@ func (tpm *TPM2) lockForKey(keyAttrs *types.KeyAttributes) (*types.KeyAttributes
 	if err != nil {
 		return keyAttrs, func() {}, err
 	}
-	parent, releaseParent, err := unloadedParent(resolved)
+	releaseParent, unlock := func() {}, func() {}
+	// Until the caller holds the end function, a failure or a panic while the
+	// parent is resolved or loaded frees the slots and wipes the passwords.
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			unlock()
+			releaseParent()
+			release()
+		}
+	}()
+	parent, wipeParent, err := unloadedParent(resolved)
 	if err != nil {
-		release()
 		return keyAttrs, func() {}, err
 	}
-	unlock := tpm.lockSessions()
+	releaseParent = wipeParent
+	unlock = tpm.lockSessions()
 	attrs, flushParent, err := tpm.loadParentLocked(resolved, parent)
 	if err != nil {
-		unlock()
-		releaseParent()
-		release()
 		return keyAttrs, func() {}, err
 	}
+	handedOver = true
 	return attrs, func() {
 		copySealOutputs(keyAttrs, attrs)
 		flushParent()
