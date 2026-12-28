@@ -320,7 +320,7 @@ func TestSign_SignerOfAnotherFamilyRefused(t *testing.T) {
 		"Ed25519 listed, ECDSA held":           {ed, &key.PublicKey},
 		"Ed25519 listed, typed nil ECDSA held": {ed, (*ecdsa.PublicKey)(nil)},
 		"Ed25519 listed, RSA held":             {ed, &rsaKey.PublicKey},
-		"RSA listed, ECDSA held":               {rsaAttrs, &key.PublicKey},
+		"RSA listed, Ed25519 held":             {rsaAttrs, edPub},
 		"RSA listed, ML-DSA held":              {rsaAttrs, mldsaKey.PublicKey()},
 		"ML-DSA listed, ECDSA held":            {pq, &key.PublicKey},
 		"ML-DSA listed, Ed25519 held":          {pq, edPub},
@@ -333,6 +333,12 @@ func TestSign_SignerOfAnotherFamilyRefused(t *testing.T) {
 			assert.Zero(t, signer.calls, "the signer signed")
 		})
 	}
+
+	// An ECDSA key listed as RSA signs, and its reply is checked as ECDSA.
+	resp, err := signWithSigner(&stubSigner{public: &key.PublicKey, reply: raw}, rsaAttrs,
+		&transport.SignRequest{Data: []byte("header.claims"), Hash: "SHA-256"})
+	require.ErrorIs(t, err, ErrSignatureEncoding)
+	assert.Nil(t, resp)
 
 	for name, tc := range map[string]struct {
 		attrs  *types.KeyAttributes

@@ -640,8 +640,7 @@ func pinnedSigner(ctx context.Context, b Backend, attrs *types.KeyAttributes, re
 }
 
 // signWithSigner signs req's data with signer, which holds the key attrs
-// describes; a signer that holds a key of another family signs nothing
-// (checkSignerFamily). See Sign.
+// describes; checkSignerFamily refuses a signer of another family. See Sign.
 func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *transport.SignRequest) (*transport.SignResponse, error) {
 	isPSS, err := parseSignaturePadding(req.Padding, attrs.KeyAlgorithm)
 	if err != nil {
@@ -787,9 +786,11 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 //
 // A key listed as ECDSA needs more, a public key that names its curve order,
 // and is refused with ErrSignatureEncoding without one: no reply of that
-// signer could pass checkECDSASignatureEncoding. For any other listing, a
-// public key of a type not known here (nil included) names no other family and
-// passes, as does every key whose attributes list no family.
+// signer could pass checkECDSASignatureEncoding. An ECDSA key listed as RSA is
+// not refused here: it signs the same digest and its reply goes through that
+// check too. For any other listing, a public key of a type not known here (nil
+// included) names no other family and passes, as does every key whose
+// attributes list no family.
 func checkSignerFamily(attrs *types.KeyAttributes, public crypto.PublicKey) error {
 	const familyMLDSA = "ML-DSA"
 	listed := attrs.KeyAlgorithm.String()
@@ -808,6 +809,9 @@ func checkSignerFamily(attrs *types.KeyAttributes, public crypto.PublicKey) erro
 	var held string
 	switch public.(type) {
 	case *ecdsa.PublicKey:
+		if listed == x509.RSA.String() {
+			return nil
+		}
 		held = x509.ECDSA.String()
 	case *rsa.PublicKey:
 		held = x509.RSA.String()
