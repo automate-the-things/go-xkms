@@ -1,6 +1,6 @@
 # OpenTofu state key provider
 
-> **Status: NORMATIVE** · Feature: `state-key-provider` · Repo: `go-xkms` · Last verified: 2026-12-25
+> **Status: NORMATIVE** · Feature: `state-key-provider` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 SPEC row `state-key-provider`: OpenTofu encrypts and decrypts its state and
 plan files with a key that never leaves go-xkms, through OpenTofu's external
@@ -151,9 +151,12 @@ the rotation move to it.
 ## Refusals
 
 The program fails closed. On any refusal it writes no keys (at most the header),
-prints the cause to stderr and exits 1, so OpenTofu gets no key. It connects to
-go-xkms only for the policy, after it has read its input, so an input it can refuse by itself is
-reported as such also when the server cannot be reached.
+prints the cause to stderr and exits 1, so OpenTofu gets no key.
+
+The program reads its input first and connects to go-xkms only when it needs the
+server. So an input it can refuse by itself is reported as such also when the
+server cannot be reached.
+
 These are refused:
 
 - an unknown `--data-key`, or one outside the policy;

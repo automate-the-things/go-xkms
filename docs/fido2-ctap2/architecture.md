@@ -1,6 +1,6 @@
 # FIDO2 / CTAP2 Client — Architecture
 
-> **Status: NORMATIVE** · Feature: `fido2-ctap2` · Repo: `go-xkms` · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Feature: `fido2-ctap2` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -20,13 +20,14 @@ unlock a barrier, not just to log in.
 type Handler interface {
 	EnrollKey(config *EnrollmentConfig) (*EnrollmentResult, error)
 	UnlockWithKey(config *AuthenticationConfig) ([]byte, error)
+	DeriveHMACSecret(config *AuthenticationConfig) (*AuthenticationResult, error)
 	ListDevices() ([]Device, error)
 	WaitForDevice(ctx context.Context) (*Device, error)
 	Close() error
 }
 ```
 
-Four methods, and the names say what this package is for: **enroll a key, and
+Six methods, and the names say what this package is for: **enroll a key, and
 unlock with it.** `UnlockWithKey` returns `[]byte` — a derived key, not a
 boolean — which is the `hmac-secret` path.
 
@@ -52,7 +53,8 @@ Rejected alternatives:
 | `Handler`, `FIDO2Handler` | `fido2.go` | the ceremony surface |
 | CTAP2 protocol | `ctap2.go` | command encoding, CBOR |
 | Authenticator data parsing | `authdata.go` | attested credential data, flags, counters |
-| `hmac-secret` derivation | `hmac_secret.go` | the derived-key path |
+| `hmac-secret` derivation | `hmac_secret.go`, `prf.go` | the derived-key path, and the salt of a browser `prf` evaluation |
+| WebAuthn client ceremonies | `webauthn_attestation.go`, `webauthn_assertion.go`, `rpid.go` | `RegisterWebAuthn`, `Assert`, and the check of the rpId against the origin |
 | PIN/UV auth protocol | `pinuvauth.go` | PIN token exchange |
 | HID transport | `device.go`, `hid_linux.go`, `hid_stub.go` | `CTAPHIDDevice`, enumerator |
 | Configuration | `config.go` | timeouts, RP identity, vendor/product allowlists |
@@ -61,7 +63,8 @@ On Linux the HID transport writes each CTAPHID packet to the hidraw node behind
 report ID `0x00`, as hidraw requires; see
 [Linux hidraw writes](engineering.md#linux-hidraw-writes).
 
-Consumers: `xkmsctl fido2`, the FIDO2 auth factor
+Consumers: `xkmsctl fido2`, the first-administrator enrollment of `xkmsd init`,
+the passkey factor of password vaults (`pkg/vaultpasskey`), the FIDO2 auth factor
 ([`../auth-factors/`](../auth-factors/architecture.md)), the headless WebAuthn
 client ([`../webauthn/`](../webauthn/architecture.md)), and xkey's virtual
 authenticator, which is the mirror image — this package *drives* an
@@ -99,8 +102,6 @@ the same key always yield the same output, and no other key can produce it.
   policy control, not a cryptographic one.
 - **The derived key is as secret as the device.** `UnlockWithKey` output must be
   treated as key material: never logged, never written unprotected.
-- **`Debug` logs protocol detail** including material you do not want in a log.
-  Off in production.
 
 ## What this feature deliberately does not do
 
