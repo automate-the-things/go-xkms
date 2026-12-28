@@ -325,6 +325,37 @@ func TestModule_NoFunctionListRefused(t *testing.T) {
 	}
 }
 
+// TestModule_UnknownFunctionListRefused: a list of a version this package does
+// not know is refused by its version. The module has nothing but the version,
+// at the end of a page before one that cannot be read, so reading on would end
+// the test program.
+func TestModule_UnknownFunctionListRefused(t *testing.T) {
+	for _, v := range []string{"1.0", "2.0", "4.0"} {
+		t.Run(v, func(t *testing.T) {
+			major, minor, _ := strings.Cut(v, ".")
+			path := filepath.Join(t.TempDir(), "version_module.so")
+			compileModule(t, path, filepath.Join("testdata", "version_module.c"), "-DMAJOR="+major, "-DMINOR="+minor)
+			for range 2 {
+				m, err := openModule(path)
+				require.Nil(t, m)
+				requireRefused(t, err, path, ErrNoFunctionList)
+				require.Contains(t, err.Error(), "version "+v+",")
+			}
+		})
+	}
+}
+
+// TestModule_KnownFunctionListVersions: a list of another version that has the
+// functions of 2.40 in their places is accepted.
+func TestModule_KnownFunctionListVersions(t *testing.T) {
+	for _, v := range []string{"2,1", "2,20", "3,0", "3,2"} {
+		t.Run(v, func(t *testing.T) {
+			m := open(t, buildModule(t, "-DLIST_VERSION="+v))
+			require.Equal(t, ckrOK, m.call(fnCloseSession, 1))
+		})
+	}
+}
+
 // requireTokenError asserts that err carries what f answered.
 func requireTokenError(t *testing.T, err error, f function, value uint64) {
 	t.Helper()

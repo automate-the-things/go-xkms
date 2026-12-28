@@ -15,6 +15,7 @@
  * Variants, chosen with -D:
  *   NO_SYMBOL                 C_GetFunctionList is not exported
  *   NO_LIST                   C_GetFunctionList answers CKR_OK and a null list
+ *   LIST_VERSION=<major>,<minor>  the version of the list, 2,40 if left out
  *   LIST_ANSWERS=<CK_RV>      C_GetFunctionList answers this value
  *   INITIALIZE_ANSWERS=<CK_RV>, FINALIZE_ANSWERS=<CK_RV>
  */
@@ -26,6 +27,9 @@
 
 #include "pkcs11.h"
 
+#ifndef LIST_VERSION
+#define LIST_VERSION 2, 40
+#endif
 #ifndef LIST_ANSWERS
 #define LIST_ANSWERS CKR_OK
 #endif
@@ -332,7 +336,7 @@ CK_RV C_Decrypt(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pEncryptedData, CK_ULONG
 #ifndef NO_SYMBOL
 /* The functions left out are null, as a test of the provider expects. */
 static CK_FUNCTION_LIST list = {
-	.version = { 2, 40 },
+	.version = { LIST_VERSION },
 	.C_Initialize = C_Initialize,
 	.C_Finalize = C_Finalize,
 	.C_GetSlotList = C_GetSlotList,
