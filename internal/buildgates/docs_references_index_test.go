@@ -22,15 +22,18 @@ const (
 )
 
 // referenceOwnPages are the files of docs/references go-xkms wrote itself.
-// They have no publisher's bytes to keep, so SHA256SUMS does not list them.
+// They have no publisher's bytes to keep, so SHA256SUMS does not list them,
+// nor any README.md.
 var referenceOwnPages = []string{
-	"README.md",
 	"RFC_8555_COMPLIANCE.md",
 	"SHA256SUMS",
 	"android-key-attestation.md",
 	"pkcs11-v3.0-to-v3.2-changes.md",
-	"rats/README.md",
 }
+
+// referenceFolders are the folders of docs/references with an index of their
+// own; "." is the main one.
+var referenceFolders = []string{".", "rats", "suit"}
 
 // tls12Citers are the places that may cite RFC 5246: Certificate
 // Transparency encodes its signed structures by it (RFC 6962 §3.2).
@@ -60,16 +63,14 @@ func referenceFiles(root string) ([]string, error) {
 	return files, err
 }
 
-// unlistedReferences returns the files no index names. A file in rats/ is
-// named in rats/README.md, every other one in README.md.
-func unlistedReferences(files []string, index, ratsIndex string) []string {
+// unlistedReferences returns the files no index names. indexes has each
+// folder's README.md; a file in a folder without one is unlisted.
+func unlistedReferences(files []string, indexes map[string]string) []string {
 	var missing []string
 	for _, f := range files {
-		text, name := index, f
-		if strings.HasPrefix(f, "rats/") {
-			text, name = ratsIndex, path.Base(f)
-		}
-		if name == "README.md" || strings.Contains(text, "`"+name+"`") || strings.Contains(text, "]("+name+")") {
+		text, ok := indexes[path.Dir(f)]
+		name := path.Base(f)
+		if ok && (name == "README.md" || strings.Contains(text, "`"+name+"`") || strings.Contains(text, "]("+name+")")) {
 			continue
 		}
 		missing = append(missing, f)
@@ -79,8 +80,8 @@ func unlistedReferences(files []string, index, ratsIndex string) []string {
 
 // brokenReferenceLinks returns the links of an index, and the copies it
 // names, that exist says are not there. Paths are taken from the index's
-// own directory; a name with a directory in it that is not rats/ is a path
-// in the repository or in another project, not a copy.
+// own directory; a name in a directory that is not one of referenceFolders
+// is a path in the repository or in another project, not a copy.
 func brokenReferenceLinks(text string, exists func(string) bool) []string {
 	var broken []string
 	for _, m := range markdownLink.FindAllStringSubmatch(text, -1) {
@@ -93,7 +94,7 @@ func brokenReferenceLinks(text string, exists func(string) bool) []string {
 			continue
 		}
 		for _, m := range indexedFile.FindAllStringSubmatch(line, -1) {
-			if strings.Contains(strings.TrimPrefix(m[1], "rats/"), "/") {
+			if !slices.Contains(referenceFolders, path.Dir(m[1])) {
 				continue
 			}
 			if !exists(m[1]) {
@@ -166,7 +167,7 @@ func sumProblems(files []string, sums map[string]string, read func(string) ([]by
 	var problems []string
 	seen := map[string]bool{}
 	for _, f := range files {
-		if slices.Contains(referenceOwnPages, f) {
+		if path.Base(f) == "README.md" || slices.Contains(referenceOwnPages, f) {
 			continue
 		}
 		seen[f] = true
@@ -193,29 +194,35 @@ func sumProblems(files []string, sums map[string]string, read func(string) ([]by
 	return problems
 }
 
-func readReferences(t *testing.T) (files []string, index, ratsIndex string) {
+// readReferences returns the files of docs/references and each folder's index.
+func readReferences(t *testing.T) (files []string, indexes map[string]string) {
 	t.Helper()
 	files, err := referenceFiles(docsPathsRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return files, docsPathsRead(t, referencesDir+"/README.md"), docsPathsRead(t, referencesDir+"/rats/README.md")
+	indexes = map[string]string{}
+	for _, dir := range referenceFolders {
+		indexes[dir] = docsPathsRead(t, path.Join(referencesDir, dir, "README.md"))
+	}
+	return files, indexes
 }
 
 // TestReferenceIndex_ListsEveryCopy asserts the index names every file of
 // docs/references.
 func TestReferenceIndex_ListsEveryCopy(t *testing.T) {
-	files, index, ratsIndex := readReferences(t)
-	for _, f := range unlistedReferences(files, index, ratsIndex) {
+	files, indexes := readReferences(t)
+	for _, f := range unlistedReferences(files, indexes) {
 		t.Errorf("docs/references/%s is in no index", f)
 	}
 }
 
-// TestReferenceIndex_EveryLinkResolves asserts each link of the two indexes
+// TestReferenceIndex_EveryLinkResolves asserts each link of the indexes
 // and each copy they name is there.
 func TestReferenceIndex_EveryLinkResolves(t *testing.T) {
-	_, index, ratsIndex := readReferences(t)
-	for dir, text := range map[string]string{referencesDir: index, referencesDir + "/rats": ratsIndex} {
+	_, indexes := readReferences(t)
+	for folder, text := range indexes {
+		dir := path.Join(referencesDir, folder)
 		exists := func(p string) bool {
 			_, err := os.Stat(filepath.Join(docsPathsRoot, filepath.FromSlash(dir), filepath.FromSlash(p)))
 			return err == nil
@@ -232,8 +239,8 @@ func TestReferenceIndex_EveryLinkResolves(t *testing.T) {
 // docs/SPEC.md is left out: only its owner changes it, and it cites
 // csr-attestation-29 until then.
 func TestReferenceIndex_NoTextCitesAReplacedDocument(t *testing.T) {
-	_, index, _ := readReferences(t)
-	names := replacedDocuments(index)
+	_, indexes := readReferences(t)
+	names := replacedDocuments(indexes["."])
 	if len(names) == 0 {
 		t.Fatalf("docs/references/README.md has no table under %q", replacedHeader)
 	}
@@ -285,7 +292,7 @@ func TestReferenceIndex_NoTextCitesAReplacedDocument(t *testing.T) {
 // TestReferenceIndex_SumsMatchEveryCopy asserts SHA256SUMS has the digest of
 // every copy and of nothing else.
 func TestReferenceIndex_SumsMatchEveryCopy(t *testing.T) {
-	files, _, _ := readReferences(t)
+	files, _ := readReferences(t)
 	sums, err := parseSums(docsPathsRead(t, referencesDir+"/"+referencesSums))
 	if err != nil {
 		t.Fatalf("docs/references/%s: %v", referencesSums, err)
@@ -300,18 +307,18 @@ func TestReferenceIndex_SumsMatchEveryCopy(t *testing.T) {
 
 // TestReferenceIndex_Detects asserts each check finds the fault it is for.
 func TestReferenceIndex_Detects(t *testing.T) {
-	index := "- `a.txt` — one\n\n" + replacedHeader + "\n\n| Replaced | Current |\n|---|---|\n| `RFC 1` | `a.txt` |\n| `Old Profile v1` | `gone.pdf` |\n\n## Documents\n\n[x](missing.md) [y](https://example.org/z)\n| `RFC 2` | no |\n"
+	index := "- `a.txt` — one\n\n" + replacedHeader + "\n\n| Replaced | Current |\n|---|---|\n| `RFC 1` | `a.txt` |\n| `Old Profile v1` | `gone.pdf` |\n| `Old Draft` | `suit/gone.txt`, `other/gone.txt` |\n\n## Documents\n\n[x](missing.md) [y](https://example.org/z)\n| `RFC 2` | no |\n"
 
-	if got := unlistedReferences([]string{"a.txt", "b.txt", "rats/a.txt", "README.md"}, index, ""); !slices.Equal(got, []string{"b.txt", "rats/a.txt"}) {
+	if got := unlistedReferences([]string{"a.txt", "b.txt", "rats/a.txt", "README.md", "new/README.md"}, map[string]string{".": index, "rats": ""}); !slices.Equal(got, []string{"b.txt", "rats/a.txt", "new/README.md"}) {
 		t.Errorf("unlisted = %v", got)
 	}
 	exists := func(p string) bool { return p == "a.txt" }
-	if got := brokenReferenceLinks(index, exists); !slices.Equal(got, []string{"missing.md", "gone.pdf"}) {
+	if got := brokenReferenceLinks(index, exists); !slices.Equal(got, []string{"missing.md", "gone.pdf", "suit/gone.txt"}) {
 		t.Errorf("broken links = %v", got)
 	}
 
 	names := replacedDocuments(index)
-	if !slices.Equal(names, []string{"RFC 1", "Old Profile v1"}) {
+	if !slices.Equal(names, []string{"RFC 1", "Old Profile v1", "Old Draft"}) {
 		t.Fatalf("replaced = %v", names)
 	}
 	patterns := map[string]*regexp.Regexp{}
