@@ -20,8 +20,8 @@ const (
 )
 
 // tokenLoaderImports lists the Go files under root that import what only one
-// place may: the PKCS#11 provider's package, which no other package's
-// production code imports, and the loader module, which only the provider's
+// place may: the PKCS#11 provider's package, which no production code outside
+// its directory and no program anywhere imports, and the loader module, which only the provider's
 // module_linux.go imports. It returns too whether that file does import it.
 func tokenLoaderImports(root string) (violations []string, loaderUsed bool, err error) {
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -60,7 +60,8 @@ func tokenLoaderImports(root string) (violations []string, loaderUsed bool, err 
 					violations = append(violations, rel+" imports "+name)
 				}
 			case within(name, tokenLoaderPackage):
-				if !within(rel, tokenLoaderDir) && !strings.HasSuffix(rel, "_test.go") {
+				allowed := within(rel, tokenLoaderDir) && file.Name.Name != "main"
+				if !allowed && !strings.HasSuffix(rel, "_test.go") {
 					violations = append(violations, rel+" imports "+name)
 				}
 			}
@@ -78,8 +79,8 @@ func within(path, parent string) bool {
 // TestNoProgramImportsTheTokenLoader keeps the released programs static
 // (docs/plans/4157.md): a program that imports the PKCS#11 enclave provider
 // is linked against the C library's loader, even with CGO_ENABLED=0. No
-// production code outside the provider imports it, so no program reaches it,
-// and the loader module is imported in one file.
+// production code outside the provider and no program below it imports it, so
+// no program reaches it, and the loader module is imported in one file.
 func TestNoProgramImportsTheTokenLoader(t *testing.T) {
 	violations, loaderUsed, err := tokenLoaderImports(repoRoot)
 	if err != nil {
@@ -97,21 +98,25 @@ func TestNoProgramImportsTheTokenLoader(t *testing.T) {
 // each of its rules, beside files that keep them.
 func TestTokenLoaderImports_FindsAViolation(t *testing.T) {
 	root := t.TempDir()
-	for name, imports := range map[string]string{
-		tokenLoaderFile:                       loaderModule,
-		tokenLoaderDir + "/token.go":          loaderModule,
-		tokenLoaderDir + "/inner/inner.go":    tokenLoaderPackage,
-		"cmd/xkmsd/main.go":                   tokenLoaderPackage,
-		"cmd/xkmsd/sub.go":                    tokenLoaderPackage + "/inner",
-		"cmd/xkmsd/main_test.go":              tokenLoaderPackage,
-		"pkg/other/other.go":                  loaderModule + "/objc",
-		"pkg/enclaveprovider/pkcs11x/fine.go": tokenLoaderPackage + "x",
+	for name, source := range map[string]struct{ pkg, imports string }{
+		tokenLoaderFile:                       {"p", loaderModule},
+		tokenLoaderDir + "/token.go":          {"p", loaderModule},
+		tokenLoaderDir + "/inner/inner.go":    {"p", tokenLoaderPackage},
+		tokenLoaderDir + "/tool/main.go":      {"main", tokenLoaderPackage},
+		tokenLoaderDir + "/tool/main_test.go": {"main", tokenLoaderPackage},
+		tokenLoaderDir + "/tool/sub.go":       {"main", tokenLoaderPackage + "/inner"},
+		"cmd/xkmsd/main.go":                   {"main", tokenLoaderPackage},
+		"cmd/xkmsd/sub.go":                    {"main", tokenLoaderPackage + "/inner"},
+		"cmd/xkmsd/main_test.go":              {"main", tokenLoaderPackage},
+		"pkg/other/library.go":                {"p", tokenLoaderPackage},
+		"pkg/other/other.go":                  {"p", loaderModule + "/objc"},
+		"pkg/enclaveprovider/pkcs11x/fine.go": {"p", tokenLoaderPackage + "x"},
 	} {
 		path := filepath.Join(root, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("package p\n\nimport _ "+strconv.Quote(imports)+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(path, []byte("package "+source.pkg+"\n\nimport _ "+strconv.Quote(source.imports)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -123,6 +128,9 @@ func TestTokenLoaderImports_FindsAViolation(t *testing.T) {
 		"cmd/xkmsd/main.go imports " + tokenLoaderPackage,
 		"cmd/xkmsd/sub.go imports " + tokenLoaderPackage + "/inner",
 		tokenLoaderDir + "/token.go imports " + loaderModule,
+		tokenLoaderDir + "/tool/main.go imports " + tokenLoaderPackage,
+		tokenLoaderDir + "/tool/sub.go imports " + tokenLoaderPackage + "/inner",
+		"pkg/other/library.go imports " + tokenLoaderPackage,
 		"pkg/other/other.go imports " + loaderModule + "/objc",
 	}
 	if !loaderUsed || !reflect.DeepEqual(violations, want) {
