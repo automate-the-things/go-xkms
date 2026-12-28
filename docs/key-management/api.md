@@ -115,6 +115,13 @@ names a key resolves it through its versions. The fields, the version each
 operation chooses and the errors are in
 [`../tpm-policies/api.md`](../tpm-policies/api.md), "Key versions".
 
+An ECDSA `signature` that sign returns is ASN.1 DER on every backend and every
+transport. A backend whose device answers in the raw `r || s` form converts it
+in its own signer; a reply that is still not DER, or whose `r` or `s` is outside
+`[1, n-1]`, is refused with `ErrSignatureEncoding`
+(`checkECDSASignatureEncoding` in `pkg/xkms/servicer_crypto.go`) and never
+returned. Only `SignOTAImage`, below, answers in the fixed-width form.
+
 ### Per-board OTA image keys
 
 Each trusted-firmware board has one ES256 key, which signs its OTA images.
@@ -170,7 +177,7 @@ the board's key ID, `ota-image-<board-id>`.
 | Transport | Create / rotate | Sign |
 |---|---|---|
 | REST | board in `{board}`; body `{"backend", "algorithm"}` (`pkg/api/rest/handlers_ota_image.go:28-32`) | body `{"backend", "data", "data_is_digest"}` (`:36-41`) |
-| gRPC | `OTAImageKeyRequest {board_id, backend, algorithm}` (`xkms.proto:1715-1721`) | `SignOTAImageRequest {board_id, backend, data, data_is_digest}` (`:1736-1742`) |
+| gRPC | `OTAImageKeyRequest {board_id, backend, algorithm}` (`xkms.proto:1717-1723`) | `SignOTAImageRequest {board_id, backend, data, data_is_digest}` (`:1738-1744`) |
 | MCP | `{board_id, backend, algorithm}` (`pkg/api/mcp/handlers_ota_image.go:24-29`) | `{board_id, backend, data, data_is_digest}` (`:32-38`) |
 
 `algorithm` is optional. It must be `ES256`, and empty selects it.
@@ -193,31 +200,31 @@ The errors are in
 ### Encrypt's RSA fallback is PKCS#1 v1.5, and is refused by default
 
 `Encrypt` dispatches on the named key's type: a symmetric key uses the
-backend's AEAD (`pkg/xkms/servicer_crypto.go:1286`); an RSA key falls back to
-raw PKCS#1 v1.5 encryption (`pkg/xkms/servicer_crypto.go:1340`), the
+backend's AEAD (`pkg/xkms/servicer_crypto.go:1327`); an RSA key falls back to
+raw PKCS#1 v1.5 encryption (`pkg/xkms/servicer_crypto.go:1381`), the
 construction `CKM_RSA_PKCS` names. PKCS#1 v1.5 authenticates nothing and its
 conformance check is the Bleichenbacher/Marvin decryption oracle (RFC 8017
 §7.2.2), so this fallback is refused
-(`pkg/xkms/servicer_crypto.go:1334`) unless `crypto.allow_legacy_key_wrap: true`
+(`pkg/xkms/servicer_crypto.go:1375`) unless `crypto.allow_legacy_key_wrap: true`
 is set — the same operator setting that gates the matching
 `WrapKeyByID` mechanism (`pkg/xkms/servicer_wrapkey.go:199`). A caller that
 needs to encrypt under an RSA key should call `EncryptAsym`
-(`pkg/xkms/servicer_crypto.go:1638`, `POST /api/v1/keys/{id}/encrypt-asym`)
+(`pkg/xkms/servicer_crypto.go:1679`, `POST /api/v1/keys/{id}/encrypt-asym`)
 instead: RSA-OAEP is unconditionally available and requires no configuration
 change.
 
 ### Decrypt's RSA fallback (PKCS#1 v1.5) is refused by default, symmetric with Encrypt
 
 `Decrypt` mirrors `Encrypt`'s split: a symmetric key uses the backend's AEAD
-(`pkg/xkms/servicer_crypto.go:1500`); an RSA key falls back to
-`crypto.Decrypter.Decrypt` (`pkg/xkms/servicer_crypto.go:1532`) under the
+(`pkg/xkms/servicer_crypto.go:1541`); an RSA key falls back to
+`crypto.Decrypter.Decrypt` (`pkg/xkms/servicer_crypto.go:1573`) under the
 padding named on the request's `padding` field ("" or `"pkcs1v15"` for
 PKCS#1 v1.5, `"oaep"` for RSA-OAEP). Until go-xkms#1283, this was the one
 PKCS#1 v1.5 construction in the service that ran unconditionally: `Encrypt`'s
 matching fallback, `WrapKeyByID`'s `CKM_RSA_PKCS` mechanism and `UnwrapKeyByID`
 all refused it by default, but `Decrypt` performed it regardless of policy.
 
-`asymDecrypterOpts` (`pkg/xkms/servicer_crypto.go:1605`) now applies the same
+`asymDecrypterOpts` (`pkg/xkms/servicer_crypto.go:1646`) now applies the same
 gate: PKCS#1 v1.5 — named explicitly or left unnamed, since an unnamed padding
 still means PKCS#1 v1.5 — is refused unless `crypto.allow_legacy_key_wrap:
 true` is set, the same setting `Encrypt`'s fallback and the wrap/unwrap RPCs
@@ -229,7 +236,7 @@ produced. A caller who wants RSA-OAEP over `Decrypt` names it explicitly
 side of the same round trip.
 
 A bad ciphertext under PKCS#1 v1.5 or RSA-OAEP reports one uniform,
-undifferentiated failure (`pkg/xkms/servicer_crypto.go:1559`,
+undifferentiated failure (`pkg/xkms/servicer_crypto.go:1600`,
 `wrapAsymDecryptError`), discarding whatever diagnostic text the backend's own
 `crypto.Decrypter` attached: PKCS#1 v1.5's conformance check is the
 Bleichenbacher/Marvin decryption oracle and RSA-OAEP's decoding check is the
