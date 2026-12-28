@@ -31,7 +31,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -41,8 +43,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/cloudaccount"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
-	"github.com/jeremyhahn/go-xkms/pkg/workloadidentity"
 )
 
 const (
@@ -76,7 +78,7 @@ func ecKey(t *testing.T, curve elliptic.Curve) crypto.Signer {
 
 func accountID(t *testing.T, tenant, account string) spiffe.WorkloadID {
 	t.Helper()
-	id, err := workloadidentity.CloudAccountID(tenant, account)
+	id, err := cloudaccount.ID(tenant, account)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +177,7 @@ func startProvider(t *testing.T, ca *tenantCA, h http.HandlerFunc) *httptest.Ser
 func federationConfig(t *testing.T, p Provider, srv *httptest.Server, cert *tls.Certificate) FederationConfig {
 	t.Helper()
 	cfg := FederationConfig{
-		Provider: p, Account: testAccount, Identity: accountID(t, "acme", testAccount),
+		Provider: p, Tenant: "acme", Account: testAccount,
 		Certificate: func(context.Context) (*tls.Certificate, error) { return cert, nil },
 	}
 	if srv != nil {
@@ -617,6 +619,187 @@ func TestFederation_WrongIdentity_NotPresented(t *testing.T) {
 	}
 }
 
+// Tenant and account alone say which certificate is presented, so the identity
+// of another account or of a service is refused whatever the provider.
+func TestNewFederationSource_BindsTheAccount(t *testing.T) {
+	ca := newTenantCA(t)
+	td, err := spiffe.ParseTrustDomain("acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := td.ID("service", testAccount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range federated {
+		for name, tc := range map[string]struct {
+			id  spiffe.WorkloadID
+			err error
+		}{
+			"the account":     {accountID(t, "acme", testAccount), nil},
+			"another account": {accountID(t, "acme", "dev"), errIdentity},
+			"a service":       {service, errIdentity},
+		} {
+			t.Run(string(p)+"/"+name, func(t *testing.T) {
+				cert := ca.issue(t, rsaKey(t), time.Now().Add(time.Hour), tc.id)
+				src, err := newFederationSource(federationConfig(t, p, nil, cert))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var exchanged bool
+				src.exchange = func(context.Context, *http.Client, *tls.Certificate, string) (*Credential, error) {
+					exchanged = true
+					return &Credential{}, nil
+				}
+				if _, err := src.Credential(t.Context(), testScope); !errors.Is(err, tc.err) {
+					t.Errorf("error = %v, want %v", err, tc.err)
+				}
+				if exchanged != (tc.err == nil) {
+					t.Errorf("the certificate of %s reached the exchange: %v", tc.id, exchanged)
+				}
+			})
+		}
+	}
+}
+
+// The provider refuses the certificate's chain in the TLS handshake, before
+// any HTTP answer.
+func TestFederation_CertificateRefusedInHandshake_AuthError(t *testing.T) {
+	ca, other := newTenantCA(t), newTenantCA(t)
+	cert := ca.issue(t, rsaKey(t), time.Now().Add(time.Hour), accountID(t, "acme", testAccount))
+	for name, version := range map[string]uint16{"TLS 1.2": tls.VersionTLS12, "TLS 1.3": tls.VersionTLS13} {
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("the request was served")
+		}))
+		srv.TLS = &tls.Config{
+			MinVersion: version, MaxVersion: version,
+			ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: other.roots,
+		}
+		srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+		for _, p := range federated {
+			t.Run(name+"/"+string(p), func(t *testing.T) {
+				src := mustSource(t, federationConfig(t, p, srv, cert))
+				for range 20 { // the alert races with the request
+					_, err := src.Credential(t.Context(), testScope)
+					var auth *AuthError
+					if !errors.As(err, &auth) {
+						t.Fatalf("error = %v, want an AuthError", err)
+					}
+					if auth.Provider != p || auth.Account != testAccount {
+						t.Fatalf("AuthError = %+v", auth)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A connection that ends without a word about the certificate is no refusal.
+func TestFederation_ConnectionFails_NoAuthError(t *testing.T) {
+	ca := newTenantCA(t)
+	cert := ca.issue(t, rsaKey(t), time.Now().Add(time.Hour), accountID(t, "acme", testAccount))
+
+	t.Run("closed after the handshake", func(t *testing.T) {
+		srv := startProvider(t, ca, func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) })
+		_, err := mustSource(t, federationConfig(t, ProviderGCP, srv, cert)).Credential(t.Context(), testScope)
+		if err == nil || errors.Is(err, ErrAuthentication) {
+			t.Errorf("error = %v, want one that is no AuthError", err)
+		}
+	})
+
+	// An alert before the endpoint has asked for the certificate.
+	for name, last := range map[string][]byte{
+		"closed in the handshake": nil,
+		"protocol_version":        {21, 3, 3, 0, 2, 2, 70},
+		"access_denied":           {21, 3, 3, 0, 2, 2, 49},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer func() { _ = conn.Close() }()
+				_, _ = conn.Read(make([]byte, 16<<10))
+				_, _ = conn.Write(last)
+			}()
+			defer func() { _ = ln.Close(); <-done }()
+
+			cfg := federationConfig(t, ProviderGCP, nil, cert)
+			cfg.Endpoint = "https://" + ln.Addr().String()
+			_, err = mustSource(t, cfg).Credential(t.Context(), testScope)
+			if err == nil || errors.Is(err, ErrAuthentication) {
+				t.Errorf("error = %v, want one that is no AuthError", err)
+			}
+		})
+	}
+}
+
+func TestCertificateRefused(t *testing.T) {
+	refusals := []tls.AlertError{42, 43, 44, 45, 46, 48, 49, 116}
+	for n := range 256 {
+		alert := tls.AlertError(n)
+		remote := fmt.Errorf("post: %w", &net.OpError{Op: "remote error", Err: alert})
+		if got, want := certificateRefused(remote), slices.Contains(refusals, alert); got != want {
+			t.Errorf("the peer's alert %d (%v): refused = %v, want %v", n, alert, got, want)
+		}
+		if certificateRefused(&net.OpError{Op: "local error", Err: alert}) {
+			t.Errorf("our own alert %d is taken for a refusal", n)
+		}
+	}
+	if certificateRefused(&net.OpError{Op: "remote error", Err: io.EOF}) {
+		t.Error("an error that is no alert is taken for a refusal")
+	}
+}
+
+// What the peer sent before it reset the connection is read, although a write
+// has failed since. The write's error is not lost.
+func TestReadFirstConn_FailedWriteLeavesThePeersLastWords(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	raw, err := new(net.Dialer).DialContext(t.Context(), "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	peer, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := peer.Write([]byte("alert")); err != nil {
+		t.Fatal(err)
+	}
+	if err := peer.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	conn := &readFirstConn{Conn: raw}
+	// The first writes draw the reset, a later one fails on it.
+	for deadline := time.Now().Add(10 * time.Second); conn.writeErr.Load() == nil; time.Sleep(time.Millisecond) {
+		if n, err := conn.Write([]byte("request")); n != len("request") || err != nil {
+			t.Fatalf("Write = %d, %v", n, err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no write failed")
+		}
+	}
+	got, err := io.ReadAll(conn)
+	if string(got) != "alert" || !errors.Is(err, *conn.writeErr.Load()) {
+		t.Errorf("read %q, %v; want the peer's bytes, then the write's error", got, err)
+	}
+}
+
 func TestFederation_BadAnswer_Refused(t *testing.T) {
 	ca := newTenantCA(t)
 	cert := ca.issue(t, rsaKey(t), time.Now().Add(time.Hour), accountID(t, "acme", testAccount))
@@ -697,7 +880,9 @@ func TestNewFederationSource_RefusesConfig(t *testing.T) {
 		change   func(*FederationConfig)
 	}{
 		"no account":         {ProviderAWS, func(c *FederationConfig) { c.Account = "" }},
-		"no identity":        {ProviderAWS, func(c *FederationConfig) { c.Identity = spiffe.WorkloadID{} }},
+		"no tenant":          {ProviderAWS, func(c *FederationConfig) { c.Tenant = "" }},
+		"tenant with a path": {ProviderAWS, func(c *FederationConfig) { c.Tenant = "acme/service" }},
+		"account of a path":  {ProviderAWS, func(c *FederationConfig) { c.Account = "../service/billing" }},
 		"no certificate":     {ProviderAWS, func(c *FederationConfig) { c.Certificate = nil }},
 		"no provider":        {"", func(*FederationConfig) {}},
 		"no federation":      {ProviderCloudflare, func(*FederationConfig) {}},
