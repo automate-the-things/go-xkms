@@ -40,9 +40,11 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/testutil/qrdbdharness"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
 	"github.com/jeremyhahn/go-xkms/pkg/server"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/firstbootca"
 	"github.com/jeremyhahn/go-xkms/test/integration/xkmsdtest"
@@ -218,10 +220,15 @@ func setUpBarriers(t *testing.T, members []*member, raftCA *qrdbdharness.CA, cer
 				qrdbnode.WithRaftMTLS(&qrdbnode.RaftMTLSConfig{
 					CACert: raftCA.CertPEM, Cert: certs[i].CertPEM, Key: certs[i].KeyPEM,
 				}),
-				qrdbnode.WithSealPassphrase(m.passphrase))
+				qrdbnode.WithSealPassphrase(m.passphrase),
+				serviceprincipal.ClusteredOption())
 		})
 	}
 	wg.Wait()
+	createErr := errors.Join(errs...)
+	if createErr == nil {
+		createErr = awaitRaftDatabases(t.Context(), nodes[0])
+	}
 	for i, node := range nodes {
 		if node == nil {
 			continue
@@ -236,7 +243,34 @@ func setUpBarriers(t *testing.T, members []*member, raftCA *qrdbdharness.CA, cer
 		})
 	}
 	wg.Wait()
-	require.NoError(t, errors.Join(errs...))
+	require.NoError(t, createErr)
+}
+
+// awaitRaftDatabases returns once the cluster creates a database on Raft. A
+// new cluster refuses that until each member has recorded that it supports
+// it; the cluster keeps the record, so the members started later find it.
+func awaitRaftDatabases(ctx context.Context, node *qrdbnode.Node) error {
+	ctx, cancel := context.WithTimeout(ctx, settleBudget)
+	defer cancel()
+	ctx, err := node.ServiceContext(ctx)
+	if err != nil {
+		return err
+	}
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		_, err := node.Client().Database().CreateDatabase(ctx,
+			qrdbtransport.CreateDatabaseRequest{Name: "cluster-setup", Backend: "raft"})
+		var exists *qrdbsdk.DBAlreadyExistsError
+		if err == nil || errors.As(err, &exists) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("the cluster creates no database on Raft: %w", err)
+		case <-tick.C:
+		}
+	}
 }
 
 // startMembers starts the given members together, since a member waits for a
