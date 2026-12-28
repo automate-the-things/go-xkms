@@ -60,6 +60,11 @@ var authzSeams = []authzscan.Seam{
 // retyped, repointed, or swapped for a different one. It is the ACME admin
 // counterpart of pkg/api/grpc's goldenRPCPermissions.
 var goldenAdminPermissions = map[string]string{
+	"CreateTenantKubernetesClusterCAs": "ca:create",
+	"DeleteTenantKubernetesClusterCAs": "ca:update",
+	"GetTenantKubernetesClusterCAs":    "ca:read",
+	"RotateTenantKubernetesClusterCAs": "ca:update",
+
 	"ApproveTenantEndorsement":         "acme_endorsements:approve",
 	"CreateTenantEAB":                  "acme_eab:create",
 	"CreateTenantIntermediateCA":       "ca:create",

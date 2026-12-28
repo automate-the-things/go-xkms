@@ -122,7 +122,7 @@ func (h *TenantHandlers) requireUser(w http.ResponseWriter, r *http.Request) boo
 // writeTenantNotFound writes the single response for a tenant the caller
 // cannot reach, whether it does not exist or belongs to someone else.
 func writeTenantNotFound(w http.ResponseWriter) {
-	writeProblem(w, http.StatusNotFound, "urn:trusted-ca:error:not-found", "Tenant not found")
+	writeProblem(w, http.StatusNotFound, "urn:trusted-ca:error:not-found", tenantNotFoundDetail)
 }
 
 // writeIdentityError answers a failed role or user operation. A refused or
