@@ -42,8 +42,6 @@ import (
 type DeviceCapabilities struct {
 	algorithms map[tpm2.TPMAlgID]struct{}
 	curves     map[tpm2.TPMECCCurve]struct{}
-	// fips140_2 is the FIPS_140_2 bit of TPM_PT_MODES (queryFIPS140_2).
-	fips140_2 bool
 }
 
 // SupportsAlgorithm reports whether the TPM implements the algorithm.
@@ -116,8 +114,8 @@ func (c *DeviceCapabilities) curveIDs() []tpm2.TPMECCCurve {
 // The answer is a property of the silicon and firmware and cannot change while
 // the device is open, so it is read once and cached; every later capability
 // check is a map lookup rather than another round of TPM commands.
-// SupportedAlgorithms, SupportedECCCurves, IsFIPS140_2 and SignatureProfile
-// answer from the same read.
+// SupportedAlgorithms, SupportedECCCurves and SignatureProfile answer from the
+// same read, and IsFIPS140_2 from the same cache entry.
 //
 // The cache is bound to the transport it was read on (see cachedCaps): an
 // answer read from a TPM that Open replaced while the query ran is not
@@ -162,10 +160,13 @@ type cachedCaps struct {
 	// asked for: it costs a key and a signature, which a caller that needs
 	// the algorithms only does not pay.
 	profile atomic.Pointer[SignatureProfile]
+	// fips140_2 is the IsFIPS140_2 answer of the same TPM, nil until it was
+	// asked for: a caller that creates a key does not need it.
+	fips140_2 atomic.Pointer[bool]
 }
 
-// queryCapabilities reads the algorithms, the ECC curves and the FIPS mode of
-// the TPM on t. It is the only place these are asked of the device.
+// queryCapabilities reads the algorithms and the ECC curves of the TPM on t. It
+// is the only place these are asked of the device.
 func queryCapabilities(t transport.TPM) (*DeviceCapabilities, error) {
 	caps := &DeviceCapabilities{}
 	var err error
@@ -177,9 +178,6 @@ func queryCapabilities(t transport.TPM) (*DeviceCapabilities, error) {
 		if caps.curves, err = queryECCCurves(t); err != nil {
 			return nil, err
 		}
-	}
-	if caps.fips140_2, err = queryFIPS140_2(t); err != nil {
-		return nil, err
 	}
 	return caps, nil
 }
