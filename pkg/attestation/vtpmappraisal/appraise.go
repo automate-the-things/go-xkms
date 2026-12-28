@@ -417,8 +417,10 @@ func pemChain(leaf *x509.Certificate, chain []*x509.Certificate) []byte {
 
 // hostTier is the stored host result's own tier: the worst status of the
 // layers the issuer gives it and of the signed layers the host's appraisal
-// kept, so the tier is never above the verdict stored for the host. A kept
-// layer whose status does not read is no affirming verdict.
+// kept, so the tier is never above the verdict stored for the host. The node
+// layer is left out of both, whatever its status: it is the cloud provider's
+// word on where the host runs, which changes no verdict. A kept layer whose
+// status does not read is no affirming verdict.
 func (a *Appraiser) hostTier(tenant string, host *appraisal.AttestationResult) (results.Tier, error) {
 	layers, err := a.Issuer.Results(tenant, host)
 	if err != nil {
@@ -426,10 +428,14 @@ func (a *Appraiser) hostTier(tenant string, host *appraisal.AttestationResult) (
 	}
 	tier := results.TierAffirming
 	for _, l := range layers {
-		tier = worse(tier, l.Status)
+		if l.Layer != results.LayerNode {
+			tier = worse(tier, l.Status)
+		}
 	}
 	for _, token := range host.Results {
-		tier = worse(tier, storedStatus(token))
+		if layer, status := storedStatus(token); layer != results.LayerNode {
+			tier = worse(tier, status)
+		}
 	}
 	return tier, nil
 }
@@ -450,26 +456,27 @@ func withoutWithdrawn(chain []*x509.Certificate, withdrawn map[string]struct{}) 
 	return kept
 }
 
-// storedStatus is the status claim of a signed layer result (a compact
-// JWS) kept on a stored host result, read without verifying the signature:
-// it only lowers the host's tier, never raises it. A token that does not
-// decode has none, which ranks below every tier.
-func storedStatus(token string) results.Tier {
+// storedStatus is the layer and the status claim of a signed layer result (a
+// compact JWS) kept on a stored host result, read without verifying the
+// signature: the status only lowers the host's tier, never raises it. A token
+// that does not decode has neither, and no status ranks below every tier.
+func storedStatus(token string) (results.Layer, results.Tier) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return ""
+		return "", ""
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	var claims struct {
-		Status results.Tier `json:"status"`
+		Layer  results.Layer `json:"layer"`
+		Status results.Tier  `json:"status"`
 	}
 	if json.Unmarshal(payload, &claims) != nil {
-		return ""
+		return "", ""
 	}
-	return claims.Status
+	return claims.Layer, claims.Status
 }
 
 // hostResult is step 1's stored host result.
