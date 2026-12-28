@@ -373,9 +373,9 @@ func verifyTPMAttestation(_ context.Context, attestObj *AttestationObject, verif
 		return nil, nil, caerrors.BadAttestationStatementError("device-attest-01: attestation verification failed: %v", err)
 	}
 
+	established := map[string]claims.Class{claimKeyOrigin: claims.ClassVerified}
 	// Every x5c entry must be a certificate: dropping one that is not would
 	// anchor a chain other than the one sent.
-	established := map[string]claims.Class{claimKeyOrigin: claims.ClassVerified}
 	if len(attestObj.AttStatement.X5c) > 0 {
 		certChain := make([][]byte, 0, len(attestObj.AttStatement.X5c))
 		for _, cert := range attestObj.AttStatement.X5c {
