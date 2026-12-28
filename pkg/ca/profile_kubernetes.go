@@ -124,8 +124,9 @@ var (
 	// by a Kubernetes CA of the issuing tenant whose role allows the profile
 	// (checkKubernetesIssuer, checkKubernetesRole): the CA's own key, an
 	// issuer that is not a CA, whose key is not the signer's, whose subject
-	// OU is not the issuing tenant, that this CA did not issue to that
-	// tenant, that is expired or revoked, that carries no role, or whose
+	// OU is not the issuing tenant, that the tenant's root did not sign or
+	// its record does not hold active, that is expired, that carries no
+	// role, or whose
 	// role never issues the profile.
 	ErrKubernetesIssuer = errors.New("ca: a Kubernetes certificate is issued only by a cluster CA of the issuing tenant")
 )
@@ -267,9 +268,9 @@ func refuseKubernetesKeypairIssuance(profile ProfileProvider) error {
 //
 //   - is a CA allowed to sign certificates, whose key is the signer's and
 //     whose subject names the issuing tenant as its one OU;
-//   - was issued by this CA's issuing certificate (not the issuing
-//     certificate itself), is within its validity, is not revoked, and is
-//     recorded in this CA's store as issued to the issuing tenant;
+//   - was issued by the issuing tenant's own active root, is within its
+//     validity, and is named active by the tenant's CA record
+//     (checkKubernetesIssuerRecord);
 //   - carries one Kubernetes CA role (kubernetesCARoleOf).
 //
 // The CA's own key, which signs for every tenant, never issues a Kubernetes
@@ -301,40 +302,65 @@ func checkKubernetesIssuer(profile string, request *CertificateRequest) (kuberne
 	return kubernetesCARoleOf(profile, issuer)
 }
 
-// checkKubernetesIssuerRecord checks the signing certificate against the CA it
-// is issued through: issued by the CA's issuing certificate, within its
-// validity, not revoked, and recorded as issued to the issuing tenant. A
+// checkKubernetesIssuerRecord checks the signing certificate against the CA
+// record of the issuing tenant, which the server's lookup reads
+// (SetKubernetesIssuerLookup) and no request supplies: signed by the tenant's
+// own active root, within its validity, and named active by the record. A
 // caller-made CA certificate with the tenant's OU fails it, and so does a
-// Kubernetes CA of another tenant. There is no other trust path: a CA the
-// tenant made elsewhere, even under its own tenant root, is refused.
+// Kubernetes CA of another tenant, one that was deleted or rotated out, and
+// one that any other CA issued, this CA included.
 func checkKubernetesIssuerRecord(profile, name string, request *CertificateRequest) error {
 	ca, issuer := request.issuingCA, request.issuingCert
 	if ca == nil {
 		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": no CA to check issuer " + name + " against"}
 	}
 	ca.mu.RLock()
-	parent := ca.getIssuingCertificate()
+	lookup := ca.kubernetesIssuers
 	ca.mu.RUnlock()
-	if parent == nil || issuer.Equal(parent) || issuer.CheckSignatureFrom(parent) != nil {
-		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " was not issued by this CA"}
+	if lookup == nil {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": no tenant CA records to check issuer " + name + " against"}
+	}
+	record, err := lookup(context.Background(), request.issuingTenant, issuer)
+	if err != nil {
+		return &errs.Joined{Lead: ErrKubernetesIssuer, Detail: profile + ": tenant CA record of issuer " + name, Cause: err}
+	}
+	if record.Root == nil || issuer.Equal(record.Root) || issuer.CheckSignatureFrom(record.Root) != nil {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " was not issued by the tenant's root"}
 	}
 	if now := time.Now(); now.Before(issuer.NotBefore) || now.After(issuer.NotAfter) {
 		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " is outside its validity"}
 	}
-	revoked, err := ca.IsRevoked(issuer.SerialNumber)
-	if err != nil {
-		return &errs.Joined{Lead: ErrKubernetesIssuer, Detail: profile + ": revocation of issuer " + name, Cause: err}
+	if !record.Active {
+		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": the issuing tenant has no active record of issuer " + name}
 	}
-	if revoked {
-		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " is revoked"}
+	return nil
+}
+
+// kubernetesCAProfile is the profile of a Kubernetes CA's own certificate:
+// the CA profile plus the certificate policy of its role.
+type kubernetesCAProfile struct {
+	ProfileProvider
+	role kubernetesCARole
+}
+
+// NewKubernetesClusterCAProfile returns the profile of a cluster CA's
+// certificate (docs/kubernetes-pki, Kubernetes CA roles).
+func NewKubernetesClusterCAProfile() ProfileProvider {
+	return &kubernetesCAProfile{ProfileProvider: NewCAProfile(), role: kubernetesRoleCluster}
+}
+
+// NewKubernetesFrontProxyCAProfile returns the profile of a front-proxy CA's
+// certificate (docs/kubernetes-pki, Kubernetes CA roles).
+func NewKubernetesFrontProxyCAProfile() ProfileProvider {
+	return &kubernetesCAProfile{ProfileProvider: NewCAProfile(), role: kubernetesRoleFrontProxy}
+}
+
+// Apply implements ProfileProvider.
+func (p *kubernetesCAProfile) Apply(template *x509.Certificate, request *CertificateRequest) error {
+	if err := p.ProfileProvider.Apply(template, request); err != nil {
+		return err
 	}
-	tenant, err := ca.CertificateTenant(context.Background(), issuer.SerialNumber)
-	if err != nil {
-		return &errs.Joined{Lead: ErrKubernetesIssuer, Detail: profile + ": tenant of issuer " + name, Cause: err}
-	}
-	if tenant != request.issuingTenant {
-		return &errs.Detail{Err: ErrKubernetesIssuer, Detail: profile + ": issuer " + name + " was not issued to the issuing tenant"}
-	}
+	template.Policies = []x509.OID{kubernetesCARolePolicy(p.role)}
 	return nil
 }
 
@@ -495,8 +521,8 @@ type kubernetesClientProfile struct {
 //   - Issuer: a cluster or front-proxy CA of the issuing tenant, never the
 //     CA's own key and never a serving CA (checkKubernetesIssuer,
 //     checkKubernetesRole, ErrKubernetesIssuer). The issuer must have been
-//     issued by this CA for the request's tenant, be unexpired and
-//     unrevoked, and carry its role as a certificate policy. What stops one
+//     issued by the tenant's own root, be unexpired and active in the
+//     tenant's CA record, and carry its role as a certificate policy. What stops one
 //     tenant's certificate from authenticating to another tenant's cluster
 //     is that each cluster trusts only its own cluster CA, and that CA
 //     signs for its tenant only (docs/kubernetes-pki).
