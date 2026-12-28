@@ -90,10 +90,18 @@ func nightlyIntegrationProblems(ci, nightly []byte) []string {
 	return problems
 }
 
+// nightlyPRRunnerChoice is the runner list of the nightly integration job on
+// GitHub: with the repository variable CI_PR_RUNNER_LABEL set to pr-tier it
+// asks for that label beside its pool label, so it cannot take a runner the
+// merge queue waits for; with any other value the list is the pool's own.
+const nightlyPRRunnerChoice = `fromJSON(vars.CI_PR_RUNNER_LABEL == 'pr-tier' && ` +
+	`'["self-hosted","linux","x64","bigdisk-docker","pr-tier"]' || ` +
+	`'["self-hosted","linux","x64","bigdisk-docker"]')`
+
 // nightlyIntegrationRunnerProblems: on GitHub the nightly integration job
 // takes bigdisk-docker, as ci.yml's runner_integration does (Tenant order
 // 2026-11-27 17:18Z, #2434): a hosted runner's disk is too small for the
-// integration image build.
+// integration image build. It also makes the choice of nightlyPRRunnerChoice.
 func nightlyIntegrationRunnerProblems(nightly []byte) []string {
 	var wf struct {
 		Jobs map[string]struct {
@@ -110,6 +118,9 @@ func nightlyIntegrationRunnerProblems(nightly []byte) []string {
 	}
 	if !strings.Contains(runsOn, `"bigdisk-docker"`) {
 		problems = append(problems, "nightly.yml integration-test must take bigdisk-docker on GitHub: "+runsOn)
+	}
+	if !strings.Contains(runsOn, nightlyPRRunnerChoice) {
+		problems = append(problems, "nightly.yml integration-test must add pr-tier to its runner list when CI_PR_RUNNER_LABEL is pr-tier, and only then: "+runsOn)
 	}
 	return problems
 }
@@ -149,12 +160,24 @@ func TestNightlyIntegrationProblems_CanFail(t *testing.T) {
   integration-test:
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}
 `)
-	if p := nightlyIntegrationRunnerProblems(hosted); len(p) != 2 {
-		t.Fatalf("hosted nightly integration job: want 2 runner problems, got %v", p)
+	if p := nightlyIntegrationRunnerProblems(hosted); len(p) != 3 {
+		t.Fatalf("hosted nightly integration job: want 3 runner problems, got %v", p)
+	}
+	for name, list := range map[string]string{
+		"no choice":          `'["self-hosted","linux","x64","bigdisk-docker"]'`,
+		"always pr-tier":     `'["self-hosted","linux","x64","bigdisk-docker","pr-tier"]'`,
+		"choice reversed":    `vars.CI_PR_RUNNER_LABEL == 'pr-tier' && '["self-hosted","linux","x64","bigdisk-docker"]' || '["self-hosted","linux","x64","bigdisk-docker","pr-tier"]'`,
+		"pool label swapped": `vars.CI_PR_RUNNER_LABEL == 'pr-tier' && '["self-hosted","linux","x64","pr-tier"]' || '["self-hosted","linux","x64","bigdisk-docker"]'`,
+	} {
+		noChoice := []byte("jobs:\n  integration-test:\n    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(" + list + ") || 'bigdisk' }}\n")
+		p := nightlyIntegrationRunnerProblems(noChoice)
+		if len(p) != 1 || !strings.Contains(p[0], "CI_PR_RUNNER_LABEL") {
+			t.Fatalf("nightly runner list, %s: want the CI_PR_RUNNER_LABEL problem alone, got %v", name, p)
+		}
 	}
 	good := []byte(`jobs:
   integration-test:
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON('["self-hosted","linux","x64","bigdisk-docker"]') || 'bigdisk' }}
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(vars.CI_PR_RUNNER_LABEL == 'pr-tier' && '["self-hosted","linux","x64","bigdisk-docker","pr-tier"]' || '["self-hosted","linux","x64","bigdisk-docker"]') || 'bigdisk' }}
     strategy:
       fail-fast: false
       matrix:

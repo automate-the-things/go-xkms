@@ -157,10 +157,10 @@ type ceremonyEnv struct {
 
 	// persister writes each enrolled admin factor into the durable node's
 	// auth-factor store, resolved once the ceremony has opened that node and
-	// run first-boot (see executeCeremony). Nil until then, which preserves
-	// probe-only behaviour (enroll and report, persist nothing) for the paths
-	// that never reach the durable store -- M-of-N mode, and any failure
-	// before the node's admin user is resolved.
+	// run first-boot (see bootstrapDurableAdmin). Nil until then, which
+	// preserves probe-only behaviour (enroll and report, persist nothing) for
+	// the paths that never reach the durable store -- the preflight check, and
+	// any failure before the node's admin user is resolved.
 	persister qrdbsdk.AdminFactorPersister
 
 	// adminUserID is the durable node's numeric userID for the administrator
@@ -324,12 +324,8 @@ func bootstrapDurableAdmin(ctx context.Context, caInstance initialize.CeremonyCA
 // MultiIdentityCAConfig ships with — keeps its keys in fresh in-memory
 // backends, and stores its certificates as DAO entities in the
 // certstore.DatabaseName database daos serves, so the helper is safe to run
-// repeatedly and in parallel from unit tests. The profile registry is pre-populated with
-// the ceremony-specific role profiles qrdb's CeremonyService relies on
-// (custodian for M-of-N share enrollment, security-officer /
-// administrator / operator / user / auditor for SignCSRInit) so the
-// upstream ceremony can call SignCSR with these profile names without
-// the default xkms registry returning ErrProfileNotFound.
+// repeatedly and in parallel from unit tests. The profile registry holds
+// the built-in profiles.
 func newBootstrapCA(ctx context.Context, env *ceremonyEnv, daos *qrdbsdk.DAOFactory) (initialize.CeremonyCA, error) {
 	keyStorage := storage.NewMemory()
 	swBackend, err := software.NewBackend(&software.Config{KeyStorage: keyStorage})
@@ -389,7 +385,6 @@ func newBootstrapCA(ctx context.Context, env *ceremonyEnv, daos *qrdbsdk.DAOFact
 	env.logger.Warn("ca: certificates are issued without a transparency log entry until the verifiable log is connected",
 		"ca", "init ceremony", "spec_row", "transparency-log")
 
-	_ = env // reserved for future per-hostname SANs on the CA cert
 	return root, nil
 }
 
@@ -430,9 +425,6 @@ func persistSPKIPin(dataDir string, result *bootstrapResult) error {
 	return nil
 }
 
-// printCeremonyOutcome writes a human-readable summary of the ceremony
-// outcome to stderr. The summary is informational only — the durable
-// artifacts have already been written to dataDir when this is invoked.
 // printEnrolledFactors lists the administrator's login credentials so the
 // operator knows exactly what they can sign in with — and, on a partial
 // failure, what they cannot.
@@ -447,6 +439,9 @@ func printEnrolledFactors(env *ceremonyEnv) {
 	fmt.Fprintf(os.Stderr, "  Login factors: %s\n", strings.Join(names, ", "))
 }
 
+// printBootstrapOutcome writes a human-readable summary of the bootstrap
+// outcome to stderr. The summary is informational only — the durable
+// artifacts have already been written to dataDir when this is invoked.
 func printBootstrapOutcome(env *ceremonyEnv, result *bootstrapResult) {
 	defer printEnrolledFactors(env)
 	fmt.Fprintln(os.Stderr)
@@ -479,11 +474,10 @@ func adminEnrollmentConfig(env *ceremonyEnv) initialize.AdminEnrollmentConfig {
 		PasskeyPIN:       env.passkeyPIN,
 		FIDO2Handler:     env.fido2Handler,
 		AdminCertPEM:     env.adminCertPEM,
-		// Persister is nil until executeCeremony has opened the durable node
-		// and run first-boot (single-admin path only); a nil persister
-		// preserves probe-only behaviour -- enroll and report, persist
-		// nothing -- for M-of-N mode and for preflight, which must never
-		// write anything.
+		// Persister is nil until bootstrapDurableAdmin has opened the durable
+		// node and run first-boot; a nil persister preserves probe-only
+		// behaviour -- enroll and report, persist nothing -- for preflight,
+		// which must never write anything.
 		Persister: env.persister,
 	}
 }

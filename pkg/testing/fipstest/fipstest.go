@@ -55,6 +55,10 @@ const moduleRefusal = "not allowed in FIPS 140-only mode"
 //		return
 //	}
 //	require.NoError(t, err)
+//
+// A binary built with the fips tag has the suite behind a package's typed
+// error compiled out, so fips140=off does not bring it back. The refusal is
+// then all there is to assert, and the test is not re-run.
 func OutsideFIPSAfterRefusal(t testing.TB, err, want error) bool {
 	t.Helper()
 	if !fips140.Enforced() {
@@ -62,6 +66,9 @@ func OutsideFIPSAfterRefusal(t testing.TB, err, want error) bool {
 	}
 	if !isRefusal(err, want) {
 		t.Fatalf("%s under GODEBUG=fips140=only: got error %v, want the refusal of a non-approved algorithm (%v)", t.Name(), err, want)
+		return false
+	}
+	if suitesCompiledOut && want != nil {
 		return false
 	}
 	rerun(t, os.Args[0])
