@@ -325,23 +325,26 @@ one.
    `usb://` scheme that routes `xkey password` commands to
    `sdk/go/transport/usb`. Without that scheme the methods would have no
    caller, which is the gap #15 reported.
-3. **A real vault on the phone, not a gate.** The USB transport proxies to
-   the phone's embedded xkmsd (`pkg/api/transport/usb/transport.go:80`-`82`).
-   That xkmsd runs `pkg/staticpw`'s personal vault unchanged: a random
-   32-byte DEK (`pkg/staticpw/vault.go:108`) seals the user's entries. The
-   DEK is wrapped once per factor with AES-256-GCM under a KEK derived from
-   that factor's secret (`vault.go:562`-`582`). The phone's encrypted store
-   (Android Keystore-backed) stays the layer below, as the tenant barrier
-   is on a server. A Keystore gate in front of the store is rejected for
-   the reason a barrier-only wrap is rejected above: the device key alone
-   would then open every entry.
+3. **A real vault on the phone, not a gate.** The phone app answers the
+   verbs itself, with a vault written in Kotlin; no xkmsd runs on the phone.
+   That vault is the construction of `pkg/staticpw`, held to go-xkms's by the
+   shared vectors ([api.md](api.md)): a
+   random 32-byte DEK (`pkg/staticpw/vault.go:108`) seals the desktop's
+   entries. The DEK is wrapped once per factor with AES-256-GCM under a KEK
+   derived from that factor's secret (`vault.go:562`-`582`). The phone's
+   encrypted store (Android Keystore-backed) stays the layer below, as the
+   tenant barrier is on a server. A Keystore gate in front of the store is
+   rejected for the reason a barrier-only wrap is rejected above: the device
+   key alone would then open every entry. The phone also has a vault of its
+   own beside the per-desktop vaults; these verbs do not reach it.
 4. **"Per-user" is the paired desktop identity.** The JSON-RPC envelope
    carries no identity (`pkg/pairingproto/protocol.go:266`-`278`). The only
    authenticated peer identity on the channel is the desktop's Noise static
    public key, pinned at pairing
-   (`pkg/trust/bootstrap/noise_session.go:133`). The phone's xkmsd keys the
+   (`pkg/trust/bootstrap/noise_session.go:133`). The phone keys the
    vault to the subject that key names: the hex SHA-256 of the 32-byte
-   static key, in the phone's system tenant. So two desktops paired with
+   static key. Row `paired-device-link` replaces that key with the desktop's
+   pinned TLS key. So two desktops paired with
    one phone hold two vaults. A user ID inside the params is rejected
    because the caller asserts it and nothing authenticates it. This
    follows the transports ruling of 2026-10-18: local mode verifies
@@ -351,10 +354,10 @@ one.
    HKDF (`vault.go:574`) and the AES-GCM unwrap, which refuses a wrong
    secret (`ErrVaultCredentialRejected`). The desktop evaluates hmac-secret
    with `pkg/vaultpasskey`, with user verification required ("Passkey salt
-   handling" above). The phone advertises its xkmsd's configured
-   `passkey_rp_id`. With none configured it answers
-   `ErrVaultPasskeyUnavailable`, and the desktop refuses before it touches
-   the key.
+   handling" above). The phone advertises the relying party of its
+   own settings as `passkey_rp_id`. While none is set, the first passkey
+   enrollment of the first paired desktop sets it, and one from any other
+   desktop gets `ErrVaultPasskeyUnavailable`.
 6. **Every factor `pkg/staticpw` takes.** These are passphrase, passkey,
    PIV, certificate and TPM, plus the recovery code
    (`vault.go:73`-`85`). For a key factor the phone only seals S to the
@@ -400,7 +403,7 @@ range splits where its owner changes.
 | -32040 | -32040 | shared | Message too large (transport) | `pkg/pairingproto/protocol.go` |
 | -32041 | -32043 | phone | `local.verifyUser` refusals; the phone also answers BiometricNotEnrolled, BiometricLockout and PairingRequired with them | `pkg/pairingproto/verify_user.go` |
 | -32044 | -32045 | shared | Password vault: not initialized, credential rejected (desktop vault; the phone reuses them) | `pkg/pairingproto/protocol.go` |
-| -32046 | -32053 | shared | Password vault: credential, factor, passkey and relying-party refusals (the desktop vault and the phone's embedded vault) | `pkg/pairingproto/protocol.go` |
+| -32046 | -32053 | shared | Password vault: credential, factor, passkey and relying-party refusals (the desktop vault and the phone's vault) | `pkg/pairingproto/protocol.go` |
 | -32054 | -32054 | shared | Password vault locked (desktop vault; the phone reuses it for PasswordStoreLocked) | `pkg/pairingproto/protocol.go` |
 | -32055 | -32065 | phone | Phone-only (#2406): key store, session, rate limit, export, device attestation, PIN | `pkg/pairingproto/protocol.go` |
 
