@@ -49,8 +49,8 @@
 // and is no longer static. No program of go-xkms imports it, and a build gate
 // holds that.
 //
-// The provider needs Linux and glibc. Elsewhere than on Linux the package
-// compiles and opens no module ([ErrUnsupportedPlatform]). What was tried with
+// The provider needs Linux and glibc. Elsewhere than on Linux, and on Android,
+// the package compiles and opens no module ([ErrUnsupportedPlatform]). What was tried with
 // Go 1.27.5 and CGO_ENABLED=0:
 //
 //   - The linker accepts the loader for linux/amd64 and linux/arm64, and go vet
