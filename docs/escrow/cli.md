@@ -12,11 +12,9 @@ server side; the CLI itself carries no permission logic. Escrow's REST route
 is not registered for the reason in
 [`architecture.md`](architecture.md#what-is-not-wired-yet-and-why): every
 existing key-material route is gated by an RBAC `resource:action` pair, and
-neither go-qrdb's canonical permission registry nor `pkg/auth/permissions.go`
-has an `escrow` family. Adding CLI verbs ahead of that decision would either ship
-them with no server-side authorization at all, or require guessing which
-existing permission to reuse — both are choices [`architecture.md`](architecture.md)
-explains this change does not make unilaterally.
+the `escrow` permissions that [`architecture.md`](architecture.md) names are
+not declared yet. A CLI verb ahead of them would have no server-side
+authorization.
 
 ## What works today
 
@@ -25,7 +23,7 @@ Escrow is reachable from the embedded Go SDK inside the xkmsd process (see
 tested end-to-end through the service layer. Nothing between "an operator at
 a terminal" and "an escrowed key" exists yet.
 
-## Once the permission question is resolved
+## Once the permissions are declared
 
 The expected shape, matching the existing `xkmsctl` command groups
 (`xkmsctl key …`, `xkmsctl seal …`):

@@ -84,16 +84,18 @@ image sends `s` in place of, or beside, `boot`.
 
 ### oemid (claim 258)
 
-The value of `oemid` is **open: it is an owner question.** RFC 9711 §4.2.3
-allows three forms and requires a receiver to handle all of them; this
-profile allows two:
+The value of `oemid` is the company's IANA Private Enterprise Number, 29377:
+the number this profile's own OID is under (§1). The claim is
+`19 01 02` `19 72 C1`, 6 bytes. RFC 9711 §4.2.3 allows three forms and requires
+a receiver to handle all of them; this profile allows two:
 
 - an IANA Private Enterprise Number (§4.2.3.3), a CBOR unsigned integer
   (major type 0), or
 - a random 16-byte OEM ID (§4.2.3.1), a CBOR byte string of 16 bytes.
 
-The IEEE form (§4.2.3.2) is not used. Whichever form the owner picks, every
-trusted-firmware device sends that one value.
+The IEEE form (§4.2.3.2) is not used. Every trusted-firmware device sends the
+number. go-xkms also decodes the random form, which no trusted-firmware device
+sends.
 
 ### hwmodel (claim 259)
 
@@ -449,10 +451,10 @@ and the PEN's:
 | `measurements` (16-byte tag-id, three files) | 183 |
 | **total** | **267** |
 
-That is over the 255-byte cap trusted-firmware's writer has today (a
-`uint8_t` length). This profile does not depend on that cap and sets no
-limit of its own; widening the writer is trusted-firmware's change, and an
-owner question there. A security-event `submods` entry adds its digest
+That is over the 255-byte cap of trusted-firmware's writer for versions 1 and 2
+(a `uint8_t` length). This profile does not depend on that cap and sets no
+limit of its own. trusted-firmware writes this layout with a 16-bit length
+(its claims-layout decision 4). A security-event `submods` entry adds its digest
 (about 45 bytes).
 
 ## Migration
@@ -493,12 +495,9 @@ through ACME keeps sending version 1 or 2 until then.
 
 ## Open
 
-- **oemid** — a PEN or 16 random bytes (§3): owner question.
 - **Tiers by kind** — frdm-mcxn947, mps2-an500, mps2-an505 and nrf54l15-dk
   carry the tier a board of their kind has (§3); trusted-firmware confirms or
   adds rows.
-- **Writer cap** — widening trusted-firmware's 255-byte length (§9) is
-  trusted-firmware's, and an owner question there.
 - **Verifier** — the appraisal of §4.4 ships (`AppraiseHardware`). Still to
   come: the reader that takes the tier endorsement out of a CoRIM verified
   under the endorser trusted for the model, the EAR that carries the
