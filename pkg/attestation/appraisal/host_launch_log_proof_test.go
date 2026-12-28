@@ -363,6 +363,7 @@ func TestLaunchEvidence_OversizedPCRSetDerivesNoRegisters(t *testing.T) {
 // key certificate of a real quote chained to.
 func TestAppraiseQuote_TrustAnchorNamesTheVerifiedEndorsement(t *testing.T) {
 	w := newHostWorld(t)
+	WithLaunchRegisters(16)(w.app)
 	log, launched, cumulative := twoIdenticalLaunches(t)
 	w.putReferenceValues(t, "launch-pair", map[uint32][]byte{16: launched})
 	issuer := &fakeResultIssuer{}

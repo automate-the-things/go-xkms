@@ -242,12 +242,13 @@ type AppraiseQuoteRequest struct {
 	PCRBank string `json:"pcr_bank,omitempty"`
 
 	// LaunchLog is the node measurement log of a measured launch. When it
-	// is non-nil the quoted registers it logs launches on are launch
-	// registers: the boot event log leaves them out, the log must replay to
-	// each of them, and the reference values judge the launches it records,
-	// exactly as AppraiseHost judges a measured launch. Optional. A present
-	// but empty log is evidence too, so JSON keeps it: an absent log is
-	// null and an empty one is [], never both dropped.
+	// is non-nil it must replay to each of the Appraiser's launch registers
+	// (WithLaunchRegisters): the boot event log leaves those out and the
+	// reference values judge the launches it records on them, exactly as
+	// AppraiseHost judges a measured launch. Without configured registers it
+	// must replay to the quoted registers it names, judged as any other.
+	// Optional. A present but empty log is evidence too, so JSON keeps it:
+	// an absent log is null and an empty one is [], never both dropped.
 	LaunchLog []MeasurementLogEntry `json:"launch_log,omitzero"`
 
 	// IMALog is the kernel's binary IMA measurement list
@@ -262,8 +263,8 @@ type AppraiseQuoteRequest struct {
 }
 
 // launchEvidence returns the host evidence of a request carrying a launch
-// log, its launch registers the quoted registers the log has an entry on;
-// nil without a launch log.
+// log, its launch registers the quoted registers the log has an entry on,
+// which steer its replay alone (launchPCRsFromLog); nil without a launch log.
 func (req *AppraiseQuoteRequest) launchEvidence() *HostEvidence {
 	if req == nil || req.LaunchLog == nil {
 		return nil
@@ -434,19 +435,23 @@ type AttestationResult struct {
 }
 
 const (
-	// LaunchCoverageUnproven is a launch log that proves no launch: no
-	// launch register is configured, the quote is not verified, or the
-	// replay did not cover every launch register. LaunchEntries and
-	// PolicyExceptions are unset and say nothing about the launches.
+	// LaunchCoverageUnproven is a launch log that proves no launch history:
+	// no launch register is configured, the quote is not verified, the log
+	// does not replay, it holds a launch outside the verified replay (on a
+	// register that is not replayed, or in another bank), or its first entry
+	// on a launch register is not an anchor at the reset value.
+	// LaunchEntries and PolicyExceptions, when set, are launches the replay
+	// proves; others may be missing.
 	LaunchCoverageUnproven = "unproven"
-	// LaunchCoverageSinceReset is a log whose launches are proven on a
-	// register that can be reset during a boot (PCRs 16 to 23): the
+	// LaunchCoverageSinceReset is a log whose every launch is proven, on
+	// registers of which one can be reset during a boot (PCRs 16 to 23): the
 	// launches and exceptions are those since the register's last reset,
 	// and earlier ones may be missing.
 	LaunchCoverageSinceReset = "since-reset"
-	// LaunchCoverageSinceBoot is a log whose launches are proven on
-	// registers only a platform reset clears, replayed from their reset
-	// value: the launches and exceptions are every one since boot.
+	// LaunchCoverageSinceBoot is a log whose every launch is proven, on
+	// registers only a platform reset clears, each replayed from an anchor
+	// at its reset value: the launches and exceptions are every one since
+	// boot.
 	LaunchCoverageSinceBoot = "since-boot"
 )
 
@@ -455,16 +460,10 @@ const (
 // PCRs 17 to 22, so a replay proves history only since the last reset.
 const lastBootLaunchPCR = 15
 
-// launchCoverage is the coverage of launches proven on registers: since
-// boot only when none can be reset during a boot. ReplayMeasurementLog has
-// already refused a log that does not start each at its reset value.
-func launchCoverage(registers []uint32) string {
-	for _, index := range registers {
-		if index > lastBootLaunchPCR {
-			return LaunchCoverageSinceReset
-		}
-	}
-	return LaunchCoverageSinceBoot
+// resettableLaunchRegister reports whether one of registers can be reset
+// during a boot.
+func resettableLaunchRegister(registers []uint32) bool {
+	return slices.ContainsFunc(registers, func(index uint32) bool { return index > lastBootLaunchPCR })
 }
 
 // ResultFormatVersion is the AttestationResult format this code writes.
@@ -616,7 +615,8 @@ func WithTenantEndorsementIntermediates(source TenantEndorsementIntermediates) O
 // proven. A register only the submitted log names is not a launch register:
 // the log never adds to this set, and a launch it records on another quoted
 // register leaves every launch unproven. Without this option a submitted log
-// is still replayed but proves no launches (AttestationResult.LaunchEntries and PolicyExceptions stay unset).
+// is still replayed to the quoted registers it names, which every other check
+// judges as ordinary registers, but proves no launches (AttestationResult.LaunchEntries and PolicyExceptions stay unset).
 func WithLaunchRegisters(indices ...uint32) Option {
 	return func(a *Appraiser) {
 		registers := slices.Clone(indices)
@@ -1198,17 +1198,15 @@ func (a *Appraiser) Results() *Results {
 }
 
 // appraiseQuote is AppraiseQuote, also returning the PCRs the baseline found
-// divergent, which a host appraiser reports in detail. launchPCRs are quoted
-// registers extended at container launch: the event-log replay leaves them
-// to the baseline.
+// divergent, which a host appraiser reports in detail. host's launch
+// registers are extended at container launch, so the event-log replay leaves
+// them to the baseline; registers only the submitted launch log names are
+// judged there as any other.
 func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, *latestRecord, error) {
 	if req == nil {
 		return nil, nil, nil, nil, ErrNilRequest
 	}
-	var launchPCRs []uint32
-	if host != nil {
-		launchPCRs = host.LaunchPCRs
-	}
+	launchPCRs := trustedLaunchPCRs(host)
 	// A reference-values name that can never name a record is refused
 	// before any result exists: the result, kept by its identifier, would
 	// otherwise carry the caller's name at request size.
@@ -1344,14 +1342,14 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 				launchCheck.Reason += "; no launch register is configured, so the log proves no launch"
 			} else if launchLogFullyReplayed(host, quote.Selected) {
 				result.LaunchEntries, result.PolicyExceptions = provenLaunches(host)
-				result.LaunchCoverage = launchCoverage(host.LaunchPCRs)
-				if result.LaunchCoverage == LaunchCoverageSinceReset {
+				result.LaunchCoverage = launchCoverage(host)
+				if resettableLaunchRegister(host.LaunchPCRs) {
 					launchCheck.Reason += "; a launch register is resettable, so launches before its last reset are unproven"
 				}
 			}
 		}
-		// A log that proves no launch says so in a field, not only in the
-		// reason: an empty exception list is then never read as a clean
+		// A log that proves no launch history says so in a field, not only in
+		// the reason: an empty exception list is then never read as a clean
 		// history.
 		if result.LaunchCoverage == "" {
 			result.LaunchCoverage = LaunchCoverageUnproven
@@ -2295,8 +2293,19 @@ func extendRegister(bankHash crypto.Hash, register, measurement []byte) []byte {
 	return h.Sum(nil)
 }
 
-// launchPCRsFromReset returns the launch registers the measurement log
-// covers from reset: those with a launch entry in the quoted bank whose
+// trustedLaunchPCRs returns the launch registers a trusted caller or the
+// Appraiser's configuration names: only they steer the boot event-log replay
+// and the baseline. Registers read off a submitted launch log are not among
+// them, so a submitter never takes a register out of those checks.
+func trustedLaunchPCRs(host *HostEvidence) []uint32 {
+	if host == nil || host.launchPCRsFromLog {
+		return nil
+	}
+	return host.LaunchPCRs
+}
+
+// launchPCRsFromReset returns the trusted launch registers the measurement
+// log covers from reset: those with a launch entry in the quoted bank whose
 // first entry is a launch or an anchor at the all-zero value. Without a
 // launch log it returns nil.
 func launchPCRsFromReset(host *HostEvidence) map[int]bool {
@@ -2304,7 +2313,7 @@ func launchPCRsFromReset(host *HostEvidence) map[int]bool {
 		return nil
 	}
 	var fromReset map[int]bool
-	for _, pcr := range host.LaunchPCRs {
+	for _, pcr := range trustedLaunchPCRs(host) {
 		idx := int(pcr)
 		var first *MeasurementLogEntry
 		launched := false
@@ -2499,7 +2508,9 @@ func launchLogScope(ev *HostEvidence, selected []int) string {
 
 // launchLogFullyReplayed reports whether every register of the quote's
 // verified selection that holds a launch of ev's log in ev.PCRBank is among
-// the registers ev replays (ev.LaunchPCRs).
+// the registers ev replays (ev.LaunchPCRs). Only then are the replayed
+// launches reported; a launch outside the selection is unproven and is left
+// to launchCoverage.
 func launchLogFullyReplayed(ev *HostEvidence, selected []int) bool {
 	for i := range ev.LaunchLog {
 		e := &ev.LaunchLog[i]
@@ -2517,8 +2528,8 @@ func launchLogFullyReplayed(ev *HostEvidence, selected []int) bool {
 // Appraiser's launch registers, so the replay judges exactly the configured
 // ones: one the log omits is still judged, and one only the log names is an
 // ordinary register, compared with its signed value and never read as
-// launches. Without configured registers ev keeps only what its log names,
-// and proves no launch.
+// launches. Without configured registers ev keeps what its log names, for
+// the replay of the log alone (trustedLaunchPCRs), and proves no launch.
 func (a *Appraiser) withLaunchRegisters(ev *HostEvidence) *HostEvidence {
 	if ev == nil || len(a.launchRegisters) == 0 {
 		return ev
