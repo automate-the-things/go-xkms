@@ -251,8 +251,8 @@ type AppraiseQuoteRequest struct {
 	LaunchLog []MeasurementLogEntry `json:"launch_log,omitzero"`
 
 	// IMALog is the kernel's binary IMA measurement list
-	// (binary_runtime_measurements), templates ima-ng and ima-sig. When it
-	// is present the list is proven against quoted register 10 and its
+	// (binary_runtime_measurements), templates ima-ng, ima-sig, ima-modsig
+	// and ima-buf. When it is present the list is proven against quoted register 10 and its
 	// files compared with the signed reference values' file entries: the
 	// check ima-log and the os layer's claims. Optional. A present list is
 	// always parsed, an empty one included (it is malformed evidence), so
