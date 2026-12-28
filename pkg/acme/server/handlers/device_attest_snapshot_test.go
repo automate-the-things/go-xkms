@@ -74,7 +74,7 @@ func TestBindDeviceAttestationKey_OneRegistrySnapshot(t *testing.T) {
 	verifier, err := deviceattest01.NewTrustAnchorVerifier(deviceattest01.TrustAnchors{Devices: registry})
 	require.NoError(t, err)
 	service.attestingVerifiers = map[string]common.AttestingVerifier{
-		common.ChallengeTypeDeviceAttest01: NewDeviceAttestVerifier(verifier),
+		common.ChallengeTypeDeviceAttest01: NewDeviceAttestVerifier(deviceTestFormats(t), verifier),
 	}
 
 	rec := newDICEDeviceAttestation(t, key, deviceAttestTestKeyAuth, hex.EncodeToString(ueid), ueid)

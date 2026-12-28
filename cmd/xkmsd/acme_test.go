@@ -162,7 +162,7 @@ func TestACMEConfig_Validate(t *testing.T) {
 // TestBuildChallengeMap_Selection verifies that buildChallengeMap registers
 // verifiers only for challenge types that have been enabled.
 func TestBuildChallengeMap_Selection(t *testing.T) {
-	m, _ := buildChallengeMap(config.ACMEChallengesConfig{HTTP01: true, DNS01: false}, config.ACMEResilienceConfig{}, nil, nil)
+	m, _ := buildChallengeMap(config.ACMEChallengesConfig{HTTP01: true, DNS01: false}, config.ACMEResilienceConfig{}, nil, nil, nil)
 	if _, ok := m[common.ChallengeTypeHTTP01]; !ok {
 		t.Fatalf("expected http-01 verifier to be registered")
 	}
@@ -170,7 +170,7 @@ func TestBuildChallengeMap_Selection(t *testing.T) {
 		t.Fatalf("expected dns-01 verifier to be absent when disabled")
 	}
 
-	m, _ = buildChallengeMap(config.ACMEChallengesConfig{HTTP01: false, DNS01: true}, config.ACMEResilienceConfig{}, nil, nil)
+	m, _ = buildChallengeMap(config.ACMEChallengesConfig{HTTP01: false, DNS01: true}, config.ACMEResilienceConfig{}, nil, nil, nil)
 	if _, ok := m[common.ChallengeTypeHTTP01]; ok {
 		t.Fatalf("expected http-01 verifier to be absent when disabled")
 	}
@@ -181,7 +181,7 @@ func TestBuildChallengeMap_Selection(t *testing.T) {
 	// The attestation challenges register as attesting verifiers, never in
 	// the plain verifier map: a plain function cannot report the identity the
 	// device attested (go-xkms#828).
-	m, attesting := buildChallengeMap(config.ACMEChallengesConfig{Enroll01: true, Endorse01: true, DeviceAttest01: true}, config.ACMEResilienceConfig{}, nil, testDeviceAttestVerifier(t))
+	m, attesting := buildChallengeMap(config.ACMEChallengesConfig{Enroll01: true, Endorse01: true, DeviceAttest01: true}, config.ACMEResilienceConfig{}, nil, testFormats(t), testDeviceAttestVerifier(t))
 	for _, challengeType := range []string{common.ChallengeTypeEnroll01, common.ChallengeTypeEndorse01, common.ChallengeTypeDeviceAttest01} {
 		if _, ok := attesting[challengeType]; !ok {
 			t.Fatalf("expected %s attesting verifier to be registered", challengeType)
@@ -195,7 +195,7 @@ func TestBuildChallengeMap_Selection(t *testing.T) {
 	}
 
 	// Only the enabled attestation challenges register.
-	_, attesting = buildChallengeMap(config.ACMEChallengesConfig{HTTP01: true, Enroll01: true}, config.ACMEResilienceConfig{}, nil, nil)
+	_, attesting = buildChallengeMap(config.ACMEChallengesConfig{HTTP01: true, Enroll01: true}, config.ACMEResilienceConfig{}, nil, nil, nil)
 	if _, ok := attesting[common.ChallengeTypeEnroll01]; !ok || len(attesting) != 1 {
 		t.Fatalf("expected only enroll-01 attesting verifier, got %d", len(attesting))
 	}
@@ -247,7 +247,7 @@ func TestBuildChallengeMap_DNS01VerifiesWithoutDNSService(t *testing.T) {
 		return d.DialContext(ctx, "udp", addr)
 	}}
 
-	m, _ := buildChallengeMap(config.ACMEChallengesConfig{DNS01: true}, config.ACMEResilienceConfig{}, nil, nil)
+	m, _ := buildChallengeMap(config.ACMEChallengesConfig{DNS01: true}, config.ACMEResilienceConfig{}, nil, nil, nil)
 	verify := m[common.ChallengeTypeDNS01]
 	if verify == nil {
 		t.Fatal("dns-01 verifier not registered")
@@ -275,14 +275,14 @@ func TestBuildChallengeMap_AllowPrivateTargets(t *testing.T) {
 		t.Fatalf("split %s: %v", ts.URL, err)
 	}
 
-	refusing, _ := buildChallengeMap(config.ACMEChallengesConfig{HTTP01: true}, config.ACMEResilienceConfig{}, nil, nil)
+	refusing, _ := buildChallengeMap(config.ACMEChallengesConfig{HTTP01: true}, config.ACMEResilienceConfig{}, nil, nil, nil)
 	err = refusing[common.ChallengeTypeHTTP01](nil, nil, host, port, "tok", keyAuth)
 	var verr *validation.Error
 	if !errors.As(err, &verr) || verr.Kind != validation.KindTargetRefused {
 		t.Fatalf("default http-01 verifier against loopback = %v, want a KindTargetRefused *validation.Error", err)
 	}
 
-	allowing, _ := buildChallengeMap(config.ACMEChallengesConfig{HTTP01: true, AllowPrivateTargets: true}, config.ACMEResilienceConfig{}, nil, nil)
+	allowing, _ := buildChallengeMap(config.ACMEChallengesConfig{HTTP01: true, AllowPrivateTargets: true}, config.ACMEResilienceConfig{}, nil, nil, nil)
 	if err := allowing[common.ChallengeTypeHTTP01](nil, nil, host, port, "tok", keyAuth); err != nil {
 		t.Fatalf("http-01 verifier with allow_private_targets = %v, want nil", err)
 	}
@@ -334,6 +334,7 @@ func TestBuildChallengeMap_WrapsVerifiersWithBreaker(t *testing.T) {
 		config.ACMEChallengesConfig{HTTP01: true, DNS01: true, AllowPrivateTargets: true},
 		resilience,
 		breakers,
+		nil,
 		nil,
 	)
 
@@ -394,6 +395,7 @@ func TestBuildChallengeMap_BreakerIsolatedPerTarget(t *testing.T) {
 		config.ACMEChallengesConfig{HTTP01: true, AllowPrivateTargets: true},
 		resilience,
 		breakers,
+		nil,
 		nil,
 	)
 	verify := m[common.ChallengeTypeHTTP01]

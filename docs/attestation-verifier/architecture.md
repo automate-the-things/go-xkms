@@ -66,7 +66,7 @@ certificate chain) into `Evidence`; `pkg/ca`'s TCG-CSR-IDEVID path
 (`tcg.go:579-590`) adapts the TCG-CSR-IDEVID packed structure (TPM public
 areas and a `TPM2_Certify` structure, no PKCS#10 at all) into the same
 `Evidence` shape, for `FormatTPM2` only. The ACME `device-attest-01` challenge
-(`pkg/acme/challenges/device-attest-01/formats.go:153`, `tpm.go:97`) is the
+(`pkg/acme/challenges/device-attest-01/formats.go:185`, `tpm.go:97`) is the
 third carrier. The code comment at the `pkg/ca` call
 site says this outright: before this gate existed, "each route reached its
 own conclusion by its own route, and they had already drifted apart"
@@ -370,14 +370,15 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:676`, `:796`,
-  `:875`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:886`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:677`, `:814`,
+  `:893`). The ACME `device-attest-01` challenge verifies evidence, and
+  finalization binds its key, by a registry of the same formats.
+- **Reference values.** `PutReferenceValues` (`verifier.go:904`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1044`,
-  `:1053`, `:1066`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1078`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1062`,
+  `:1071`, `:1084`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1096`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -484,14 +485,14 @@ certificate chains to.
   implements it by returning the public half of the tenant key from the
   backend's signer. That works for non-extractable cloud KMS keys too.
 - **CoRIM.** A reference-values record that names a `Repository`
-  (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
-  repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:901`), again on
-  appraisal (`verifier.go:1931`, `host.go:162`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2179`). A CoRIM signed by any other
-  key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
-  inside a `*ReferenceValuesRejectedError`. Records with no repository still
-  verify against the tenant's `reference-signer` endorsements.
+  (`ReferenceValues.Repository`, `PutReferenceValuesRequest.Repository`)
+  verifies under that repository's signing key alone
+  (`verifyRepositoryCoRIM`), on store (`PutReferenceValues`), again on
+  appraisal (`appraiseBaseline`, `ReferencePCRs`) and on launch approval
+  (`ApproveLaunch`). A CoRIM signed by any other key is refused with a
+  `*SignerRefusedError` (`ErrSigningKeyRefused`) inside a
+  `*ReferenceValuesRejectedError`. Records with no repository still verify
+  against the tenant's `reference-signer` endorsements.
 - **Images.** `image.VerifierConfig.SigningKeys`
   (`pkg/image/verifier.go:83`) takes a `SigningKeyResolver`;
   `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:248`) is one.
@@ -539,7 +540,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:198)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1078).
+  with `Appraiser.AppraiseQuote` (`pkg/attestation/appraisal`).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:288) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`

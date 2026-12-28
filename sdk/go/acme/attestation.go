@@ -20,6 +20,7 @@ import (
 	endorse01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/endorse-01"
 	enroll01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/enroll-01"
 	acmehandler "github.com/jeremyhahn/go-xkms/pkg/acme/server/handlers"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
 // ErrACMEEnrollCAUnsupported is returned by the enroll-01 verifier when the
@@ -81,6 +82,10 @@ func ACMEAttestationVerifiers(client *ACMEChallengeClient, enroll, endorse bool)
 //     (go-xkms#789, go-xkms#828). It is registered when deviceAttest is
 //     non-nil; deviceAttest is the server's trust policy over the evidence
 //     (ACMETrustAnchorVerifier is the configured-anchors implementation).
+//     formats is the server's evidence format registry
+//     (compose.BuildAttestationFormats): a format it does not hold is refused
+//     at the challenge and at finalization, and a nil registry refuses every
+//     format.
 //
 // What each verifier reports as the attested identity, derived from evidence
 // and never from the order being checked:
@@ -102,7 +107,7 @@ func ACMEAttestationVerifiers(client *ACMEChallengeClient, enroll, endorse bool)
 // contacts the device through it. The per-call resolver the challenge handler
 // passes is not used by it: target resolution belongs to the client, whose
 // dialer checks the resolved address.
-func ACMEAttestingVerifiers(client *ACMEChallengeClient, enroll, endorse bool, deviceAttest ACMEDeviceAttest01Verifier) map[string]ACMEAttestingVerifier {
+func ACMEAttestingVerifiers(client *ACMEChallengeClient, enroll, endorse bool, formats *format.Registry, deviceAttest ACMEDeviceAttest01Verifier) map[string]ACMEAttestingVerifier {
 	m := make(map[string]ACMEAttestingVerifier, 3)
 	if enroll {
 		m[ACMEChallengeTypeEnroll01] = ACMEAttestingVerifierFunc(func(
@@ -134,7 +139,7 @@ func ACMEAttestingVerifiers(client *ACMEChallengeClient, enroll, endorse bool, d
 		m[ACMEChallengeTypeEndorse01] = acmehandler.NewEndorseVerifier()
 	}
 	if deviceAttest != nil {
-		m[ACMEChallengeTypeDeviceAttest01] = acmehandler.NewDeviceAttestVerifier(deviceAttest)
+		m[ACMEChallengeTypeDeviceAttest01] = acmehandler.NewDeviceAttestVerifier(formats, deviceAttest)
 	}
 	return m
 }

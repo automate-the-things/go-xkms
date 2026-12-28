@@ -39,6 +39,11 @@ type Evidence struct {
 // BindCSRKeyIn binds a format by its registry entry's verifier, so a
 // registered format brings its own binding rule; a verifier that does not
 // implement it has no binding this carrier can express.
+//
+// It is the key binding alone. The device identity comes only from the
+// identity rule given to CSRBindingFormatVerifier: a verifier that implements
+// CSRBinder itself, or wraps one that does, names no device, so
+// VerifiedAttestation.DeviceIdentity refuses its evidence.
 type CSRBinder interface {
 	// CSREvidence returns the evidence pkg/attestation's binding gate judges
 	// for the verified attestation and the certificate request whose key must
@@ -46,41 +51,68 @@ type CSRBinder interface {
 	CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error)
 }
 
-// bindingVerifier is a format.Verifier that is also a CSRBinder.
+// bindingVerifier is a format.Verifier that is also a CSRBinder and holds the
+// format's device identity rule.
 type bindingVerifier struct {
 	format.Verifier
-	bind func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)
+	identity func(*VerifiedAttestation) (string, error)
+	bind     func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)
 }
 
-// CSREvidence implements CSRBinder.
+// CSREvidence implements CSRBinder. A format registered without a binding
+// rule binds no key.
 func (b bindingVerifier) CSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+	if b.bind == nil {
+		return nil, &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: string(v.Format) + " has no defined key binding rule"}
+	}
 	return b.bind(v, csr)
 }
 
 // CSRBindingFormatVerifier is FormatVerifier for a format whose key binding
 // completes against the certificate request: the verifier it returns is also
 // a CSRBinder, whose evidence bind builds.
-func CSRBindingFormatVerifier(verify evidenceVerifier, bind func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error)) format.Verifier {
-	return bindingVerifier{Verifier: FormatVerifier(verify), bind: bind}
+//
+// identity reads the device identity from evidence verify accepted: the value
+// the order's permanent-identifier must equal. A format without one names no
+// device, so VerifiedAttestation.DeviceIdentity refuses its evidence. A format
+// without bind still completes its key binding at finalization, where every
+// certificate request is refused with ErrKeyBindingUnavailable.
+func CSRBindingFormatVerifier(
+	verify evidenceVerifier,
+	identity func(*VerifiedAttestation) (string, error),
+	bind func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error),
+) format.Verifier {
+	return bindingVerifier{Verifier: FormatVerifier(verify), identity: identity, bind: bind}
 }
 
 // FormatVerifier adapts a device-attest-01 evidence check to a
 // format.Verifier. Its result's Detail is the *VerifiedAttestation the check
-// returned.
+// returned, and its claims are the ones the check established.
+//
+// The evidence is refused before it is checked when its body is not
+// device-attest-01 evidence, when it brings no AttestationVerifier, and when
+// its nonce is not the key authorization in its body: the check answers for
+// the key authorization alone, so another nonce would go unchecked.
 func FormatVerifier(verify evidenceVerifier) format.Verifier {
 	return format.VerifierFunc(func(ctx context.Context, ev format.Evidence) (*format.Result, error) {
 		in, ok := ev.Body.(*Evidence)
 		if !ok || in == nil || in.Object == nil {
 			return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q got no device-attest-01 evidence", ev.Format)}
 		}
-		verified, err := verify(ctx, in.Object, in.Verifier, in.KeyAuthorization)
+		if in.Verifier == nil {
+			return nil, ErrNoAttestationVerifier
+		}
+		if string(ev.Nonce) != in.KeyAuthorization {
+			return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q got a nonce that is not the key authorization of its evidence", ev.Format)}
+		}
+		verified, established, err := verify(ctx, in.Object, in.Verifier, in.KeyAuthorization)
 		if err != nil {
 			return nil, err
 		}
 		if verified == nil {
 			return nil, &errs.Detail{Err: ErrInvalidAttestationObject, Detail: fmt.Sprintf("format %q verified nothing", ev.Format)}
 		}
-		return &format.Result{Detail: verified}, nil
+		return &format.Result{Claims: established, Detail: verified}, nil
 	})
 }
 
@@ -153,9 +185,20 @@ func (v *VerifiedAttestation) BindCSRKeyIn(formats *format.Registry, csr *x509.C
 	return attestation.VerifyInvariants(evidence)
 }
 
+// The claims the shipped formats declare. A "tpm" or "dice" result carries the
+// ones its check established.
+const (
+	claimAKCertificate  = "ak_certificate_pem"
+	claimKeyOrigin      = "key_origin"
+	claimRootClass      = "root_class"
+	claimFirmwareStages = "firmware_stages"
+)
+
 // FormatEntries returns the registry entries of the formats device-attest-01
 // verifies: "tpm" (an AIK chain and a TPM2_Certify over the key
-// authorization) and "dice" (a provisioning record and a DICE nonce).
+// authorization) and "dice" (a provisioning record and a DICE nonce). The
+// platform class of "dice" is trustzone
+// (docs/attested-key-release/engineering.md section 2).
 func FormatEntries() []format.Entry {
 	return []format.Entry{
 		{
@@ -163,20 +206,20 @@ func FormatEntries() []format.Entry {
 			Class:        "tpm",
 			RootPurposes: []string{"ak-root"},
 			Claims: map[string]claims.Class{
-				"ak_certificate_pem": claims.ClassEndorsed,
-				"key_origin":         claims.ClassVerified,
+				claimAKCertificate: claims.ClassEndorsed,
+				claimKeyOrigin:     claims.ClassVerified,
 			},
-			Verifier: CSRBindingFormatVerifier(verifyTPMAttestation, tpmCSREvidence),
+			Verifier: CSRBindingFormatVerifier(verifyTPMAttestation, tpmEvidenceIdentity, tpmCSREvidence),
 		},
 		{
 			Name:  format.Name(FormatDICE),
-			Class: "dice",
+			Class: "trustzone",
 			Claims: map[string]claims.Class{
-				"key_origin":      claims.ClassVerified,
-				"root_class":      claims.ClassVerified,
-				"firmware_stages": claims.ClassMeasured,
+				claimKeyOrigin:      claims.ClassVerified,
+				claimRootClass:      claims.ClassVerified,
+				claimFirmwareStages: claims.ClassMeasured,
 			},
-			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceCSREvidence),
+			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, diceCSREvidence),
 		},
 	}
 }
@@ -200,6 +243,6 @@ func NewFormats() (*format.Registry, error) {
 	return reg, nil
 }
 
-// defaultFormats is the registry VerifyAttestation and
-// ValidateAttestationFormat use when no registry is given: FormatEntries.
+// defaultFormats is the registry VerifyAttestation, ValidateAttestationFormat
+// and DeviceIdentityFromCertificate use when no registry is given: FormatEntries.
 var defaultFormats = sync.OnceValues(NewFormats)

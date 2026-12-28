@@ -115,6 +115,66 @@ func TestApplicationReference(t *testing.T) {
 	})
 }
 
+// askedRegistry is a RegisteredDeviceVerifier that names every method called
+// on it and vouches for no device.
+type askedRegistry struct {
+	mockCA
+	asked []string
+}
+
+func (r *askedRegistry) VerifyRegisteredDevice(context.Context, *x509.Certificate, string) (*VerifiedAttestation, error) {
+	r.asked = append(r.asked, "VerifyRegisteredDevice")
+	return nil, errRegistryUnavailable
+}
+
+func (r *askedRegistry) ConfirmRegisteredDevice(context.Context, *ProvisionedDevice, string, []byte, *x509.Certificate) error {
+	r.asked = append(r.asked, "ConfirmRegisteredDevice")
+	return errRegistryUnavailable
+}
+
+func (r *askedRegistry) RegisteredApplicationReference(context.Context, *ProvisionedDevice, string) ([]byte, error) {
+	r.asked = append(r.asked, "RegisteredApplicationReference")
+	return nil, errRegistryUnavailable
+}
+
+func (r *askedRegistry) RegisteredDevice(context.Context, string) (*ProvisionedDevice, error) {
+	r.asked = append(r.asked, "RegisteredDevice")
+	return nil, errRegistryUnavailable
+}
+
+// The device registry holds "dice" devices by UEID. A record of a format a
+// deployment registers is never looked up there, even when its leaf carries a
+// UEID the DICE rule can read; the same record as "dice" is.
+func TestDeviceRegistry_AskedForDICERecordsOnly(t *testing.T) {
+	ctx := context.Background()
+	leafDER, key := newDICEAlias(t, DICENonce(diceKeyAuth))
+	ask := func(name AttestationFormat) (*askedRegistry, []error) {
+		registry := &askedRegistry{}
+		verified := &VerifiedAttestation{Format: name, KeyAuthorization: diceKeyAuth, LeafDER: leafDER, AttestedSPKI: spkiOf(t, key)}
+		record, snapshotErr := verified.RegistrySnapshot(ctx, registry)
+		assert.Nil(t, record)
+		reference, referenceErr := verified.ApplicationReference(ctx, registry)
+		assert.Nil(t, reference)
+		referenceIn, referenceInErr := verified.ApplicationReferenceIn(ctx, registry, &ProvisionedDevice{})
+		assert.Nil(t, referenceIn)
+		return registry, []error{snapshotErr, referenceErr, referenceInErr, verified.ConfirmRegistration(ctx, registry, nil)}
+	}
+
+	for _, name := range []AttestationFormat{"test/custom", FormatTPM} {
+		registry, errs := ask(name)
+		assert.Empty(t, registry.asked, name)
+		for _, err := range errs {
+			assert.NoError(t, err, name)
+		}
+	}
+
+	registry, errs := ask(FormatDICE)
+	assert.Equal(t, []string{"RegisteredDevice", "RegisteredApplicationReference", "RegisteredApplicationReference", "ConfirmRegisteredDevice"}, registry.asked)
+	for _, err := range errs {
+		assert.ErrorIs(t, err, errRegistryUnavailable)
+	}
+}
+
 // provisionedFor is a verifier whose registry provisions key as the DeviceID
 // key of the device named diceUeid: the raw-key path.
 func provisionedFor(t *testing.T, key *ecdsa.PrivateKey) *TrustAnchorVerifier {

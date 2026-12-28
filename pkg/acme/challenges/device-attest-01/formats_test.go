@@ -27,6 +27,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
@@ -80,9 +81,9 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 	t.Run("a registered format verifies with its own verifier", func(t *testing.T) {
 		var got *Evidence
 		reg := format.NewRegistry()
-		require.NoError(t, reg.Register(testEntry(func(_ context.Context, obj *AttestationObject, v AttestationVerifier, keyAuth string) (*VerifiedAttestation, error) {
+		require.NoError(t, reg.Register(testEntry(func(_ context.Context, obj *AttestationObject, v AttestationVerifier, keyAuth string) (*VerifiedAttestation, map[string]claims.Class, error) {
 			got = &Evidence{Object: obj, Verifier: v, KeyAuthorization: keyAuth}
-			return &VerifiedAttestation{}, nil
+			return &VerifiedAttestation{}, nil, nil
 		})))
 		obj := structurallyValidTPMObject()
 		obj.Format = testFormat.String()
@@ -106,8 +107,8 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 	t.Run("a format's refusal is kept", func(t *testing.T) {
 		cause := errors.New("evidence refused")
 		reg := format.NewRegistry()
-		require.NoError(t, reg.Register(testEntry(func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, error) {
-			return nil, cause
+		require.NoError(t, reg.Register(testEntry(func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, map[string]claims.Class, error) {
+			return nil, nil, cause
 		})))
 		obj := structurallyValidTPMObject()
 		obj.Format = testFormat.String()
@@ -131,13 +132,113 @@ func TestFormats_ComeFromTheRegistry(t *testing.T) {
 
 	t.Run("a verifier that returns nothing is refused", func(t *testing.T) {
 		reg := format.NewRegistry()
-		require.NoError(t, reg.Register(testEntry(func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, error) {
-			return nil, nil
+		require.NoError(t, reg.Register(testEntry(func(context.Context, *AttestationObject, AttestationVerifier, string) (*VerifiedAttestation, map[string]claims.Class, error) {
+			return nil, nil, nil
 		})))
 		obj := structurallyValidTPMObject()
 		obj.Format = testFormat.String()
 		_, err := VerifyAttestationIn(ctx, reg, &mockCA{}, attestationPayload(t, obj), "keyauth")
 		require.ErrorIs(t, err, ErrInvalidAttestationObject)
+	})
+}
+
+// diceEvidence is genuine "dice" evidence for diceKeyAuth, as the registry
+// hands it to the format's verifier.
+func diceEvidence(t *testing.T) format.Evidence {
+	t.Helper()
+	leafDER, aliasKey := newDICEAlias(t, DICENonce(diceKeyAuth))
+	return format.Evidence{
+		Format: format.Name(FormatDICE),
+		Nonce:  []byte(diceKeyAuth),
+		Body: &Evidence{
+			Object:           diceLeafObject(leafDER),
+			Verifier:         provisionedFor(t, aliasKey),
+			KeyAuthorization: diceKeyAuth,
+		},
+	}
+}
+
+// TestFormatVerifier_NonceIsTheKeyAuthorization: genuine evidence offered for
+// another nonce than the key authorization it answers is refused (#3491).
+func TestFormatVerifier_NonceIsTheKeyAuthorization(t *testing.T) {
+	reg, err := NewFormats()
+	require.NoError(t, err)
+	ev := diceEvidence(t)
+	_, err = reg.Verify(context.Background(), ev)
+	require.NoError(t, err)
+
+	for name, nonce := range map[string][]byte{"another nonce": []byte("another"), "no nonce": nil} {
+		t.Run(name, func(t *testing.T) {
+			changed := ev
+			changed.Nonce = nonce
+			_, err := reg.Verify(context.Background(), changed)
+			require.ErrorIs(t, err, ErrInvalidAttestationObject)
+		})
+	}
+}
+
+// TestFormatVerifier_NoAttestationVerifierIsRefused: evidence that brings no
+// server policy is refused, not dereferenced (#3491).
+func TestFormatVerifier_NoAttestationVerifierIsRefused(t *testing.T) {
+	reg, err := NewFormats()
+	require.NoError(t, err)
+	for _, name := range []AttestationFormat{FormatTPM, FormatDICE} {
+		t.Run(name.String(), func(t *testing.T) {
+			ev := diceEvidence(t)
+			ev.Format = format.Name(name)
+			ev.Body = &Evidence{Object: structurallyValidTPMObject(), KeyAuthorization: diceKeyAuth}
+			_, err := reg.Verify(context.Background(), ev)
+			require.ErrorIs(t, err, ErrNoAttestationVerifier)
+		})
+	}
+}
+
+// TestFormatVerifier_ReturnsTheClaimsItEstablished: a result carries the
+// claims the verification established and no other, and the registry holds
+// them to the ones the format declares (#3491).
+func TestFormatVerifier_ReturnsTheClaimsItEstablished(t *testing.T) {
+	t.Run("dice", func(t *testing.T) {
+		reg, err := NewFormats()
+		require.NoError(t, err)
+		result, err := reg.Verify(context.Background(), diceEvidence(t))
+		require.NoError(t, err)
+		// The raw-key path reports no root type, so no root class.
+		assert.Equal(t, map[string]claims.Class{
+			"key_origin":      claims.ClassVerified,
+			"firmware_stages": claims.ClassMeasured,
+		}, result.Claims)
+	})
+
+	t.Run("dice with a root type and no firmware measurement", func(t *testing.T) {
+		assert.Equal(t, map[string]claims.Class{
+			"key_origin": claims.ClassVerified,
+			"root_class": claims.ClassVerified,
+		}, diceClaims(&VerifiedAttestation{RootType: dice.RootTypeHardware}))
+	})
+
+	t.Run("tpm", func(t *testing.T) {
+		object, keyAuth := validTPMObject(t)
+		reg, err := NewFormats()
+		require.NoError(t, err)
+		result, err := reg.Verify(context.Background(), format.Evidence{
+			Format: format.Name(FormatTPM),
+			Nonce:  []byte(keyAuth),
+			Body:   &Evidence{Object: object, Verifier: &mockCA{}, KeyAuthorization: keyAuth},
+		})
+		require.NoError(t, err)
+		assert.Equal(t, map[string]claims.Class{
+			"key_origin":         claims.ClassVerified,
+			"ak_certificate_pem": claims.ClassEndorsed,
+		}, result.Claims)
+	})
+
+	t.Run("a claim the format does not declare is refused", func(t *testing.T) {
+		entry := FormatEntries()[1] // dice
+		entry.Claims = map[string]claims.Class{"key_origin": claims.ClassVerified}
+		reg := format.NewRegistry()
+		require.NoError(t, reg.Register(entry))
+		_, err := reg.Verify(context.Background(), diceEvidence(t))
+		require.ErrorIs(t, err, format.ErrUndeclaredClaim)
 	})
 }
 
@@ -157,7 +258,7 @@ func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 	registered.Format = testFormat
 	bound := 0
 	entry := testEntry(verifyDICEAttestation)
-	entry.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, func(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+	entry.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, func(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
 		bound++
 		return diceCSREvidence(v, csr)
 	})
@@ -211,4 +312,104 @@ func TestBindCSRKeyIn_ARegisteredFormatBindsByItsOwnRule(t *testing.T) {
 		assert.Contains(t, err.Error(), string(testFormat))
 		assert.False(t, registered.bindsThroughTheCSRIn(plain))
 	})
+
+	t.Run("a nil binding rule is refused", func(t *testing.T) {
+		e := testEntry(nil)
+		e.Verifier = CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, nil)
+		noRule := format.NewRegistry()
+		require.NoError(t, noRule.Register(e))
+		err := registered.BindCSRKeyIn(noRule, csrFor(t, aliasKey))
+		require.ErrorIs(t, err, ErrKeyBindingUnavailable)
+		assert.Contains(t, err.Error(), string(testFormat))
+		assert.True(t, registered.bindsThroughTheCSRIn(noRule), "the evidence alone never completes the binding")
+	})
+}
+
+// ownBinder is a format verifier that implements CSRBinder itself.
+type ownBinder struct{ format.Verifier }
+
+func (ownBinder) CSREvidence(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error) {
+	return nil, ErrKeyBindingUnavailable
+}
+
+// TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier: a verifier that
+// implements CSRBinder itself, or wraps one that has an identity rule, names
+// no device, and the refusal names the constructor that takes the rule.
+func TestDeviceIdentity_ComesOnlyFromCSRBindingFormatVerifier(t *testing.T) {
+	shipped := CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, diceCSREvidence)
+	for name, verifier := range map[string]format.Verifier{
+		"an own CSRBinder":  ownBinder{FormatVerifier(verifyDICEAttestation)},
+		"a wrapped shipped": ownBinder{shipped},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := testEntry(nil)
+			e.Verifier = verifier
+			formats := format.NewRegistry()
+			require.NoError(t, formats.Register(e))
+
+			identity, err := (&VerifiedAttestation{Format: testFormat}).DeviceIdentity(formats)
+			require.ErrorIs(t, err, ErrDeviceIdentityUnavailable)
+			assert.Contains(t, err.Error(), "CSRBindingFormatVerifier")
+			assert.Empty(t, identity)
+		})
+	}
+}
+
+// shippedFormats is the registry of the formats this package ships.
+func shippedFormats(t *testing.T) *format.Registry {
+	t.Helper()
+	formats, err := NewFormats()
+	require.NoError(t, err)
+	return formats
+}
+
+// TestDeviceIdentity_ByTheRegisteredRule: the identity rule a format was
+// registered with names the device, for a format this package does not ship,
+// and a format without one names none.
+func TestDeviceIdentity_ByTheRegisteredRule(t *testing.T) {
+	const name = "test/custom"
+	noBinding := func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error) {
+		return nil, ErrKeyBindingUnavailable
+	}
+	errRule := errors.New("the rule refuses")
+	named := func(identity string, err error) func(*VerifiedAttestation) (string, error) {
+		return func(*VerifiedAttestation) (string, error) { return identity, err }
+	}
+	registered := func(t *testing.T, verifier format.Verifier) *format.Registry {
+		formats := shippedFormats(t)
+		require.NoError(t, formats.Register(format.Entry{
+			Name: name, Class: "test", Claims: map[string]claims.Class{claimKeyOrigin: claims.ClassVerified}, Verifier: verifier,
+		}))
+		return formats
+	}
+	verified := &VerifiedAttestation{Format: name}
+
+	identity, err := verified.DeviceIdentity(registered(t, CSRBindingFormatVerifier(verifyDICEAttestation, named("unit-7", nil), noBinding)))
+	require.NoError(t, err)
+	assert.Equal(t, "unit-7", identity)
+
+	for caseName, tc := range map[string]struct {
+		formats *format.Registry
+		want    error
+	}{
+		"no registry":           {nil, format.ErrUnknownFormat},
+		"format not registered": {shippedFormats(t), format.ErrUnknownFormat},
+		"no verifier":           {registered(t, nil), ErrDeviceIdentityUnavailable},
+		"no identity rule":      {registered(t, FormatVerifier(verifyDICEAttestation)), ErrDeviceIdentityUnavailable},
+		"a nil identity rule":   {registered(t, CSRBindingFormatVerifier(verifyDICEAttestation, nil, noBinding)), ErrDeviceIdentityUnavailable},
+		"an empty identity":     {registered(t, CSRBindingFormatVerifier(verifyDICEAttestation, named("", nil), noBinding)), ErrDeviceIdentityUnavailable},
+		"the rule's own error":  {registered(t, CSRBindingFormatVerifier(verifyDICEAttestation, named("", errRule), noBinding)), errRule},
+	} {
+		t.Run(caseName, func(t *testing.T) {
+			identity, err := verified.DeviceIdentity(tc.formats)
+			require.ErrorIs(t, err, tc.want)
+			if !errors.Is(tc.want, errRule) {
+				require.ErrorIs(t, err, ErrDeviceIdentityUnavailable)
+			}
+			assert.Empty(t, identity)
+		})
+	}
+
+	_, err = (*VerifiedAttestation)(nil).DeviceIdentity(shippedFormats(t))
+	require.ErrorIs(t, err, ErrNoVerifiedAttestation)
 }
