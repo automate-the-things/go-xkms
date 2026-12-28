@@ -165,30 +165,57 @@ func (l *library) acquire(path string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.users == 0 {
-		var rv ulong
-		err := withLocked(func(args *initializeArgs) error {
-			args.flags = ckfOSLockingOK
-			rv = l.call(fnInitialize, addressOf(args))
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		switch rv {
-		case ckrCryptokiAlreadyInitialized:
-			// Another part of the program uses the module, and it is that
-			// part's to finalize.
-		case ckrCantLock:
-			return &ModuleError{Path: path, Reason: ErrNoOSLocking, Err: answered(fnInitialize, rv)}
-		default:
-			if err := answered(fnInitialize, rv); err != nil {
-				return err
-			}
+		initialized, err := l.initialize(path)
+		if initialized {
 			l.initialized = true
+		}
+		if err != nil {
+			if initialized {
+				err = errors.Join(err, l.finalize())
+			}
+			return err
 		}
 	}
 	l.users++
 	return nil
+}
+
+// initialize initializes the module, and reports whether it did. It can have
+// done so and return an error: that the memory of the arguments could not be
+// released.
+func (l *library) initialize(path string) (bool, error) {
+	var rv ulong
+	called := false
+	err := withLocked(func(args *initializeArgs) error {
+		args.flags = ckfOSLockingOK
+		rv, called = l.call(fnInitialize, addressOf(args)), true
+		return nil
+	})
+	if !called {
+		return false, err
+	}
+	switch rv {
+	case ckrOK:
+		return true, err
+	case ckrCryptokiAlreadyInitialized:
+		// Another part of the program uses the module, and it is that part's
+		// to finalize, unless the package's own C_Finalize failed.
+		return false, err
+	case ckrCantLock:
+		return false, errors.Join(&ModuleError{Path: path, Reason: ErrNoOSLocking, Err: answered(fnInitialize, rv)}, err)
+	default:
+		return false, errors.Join(answered(fnInitialize, rv), err)
+	}
+}
+
+// finalize finalizes the module. One that refuses stays recorded as
+// initialized by this package, so that its next last user tries again.
+func (l *library) finalize() error {
+	err := answered(fnFinalize, l.call(fnFinalize, 0))
+	if err == nil {
+		l.initialized = false
+	}
+	return err
 }
 
 // release takes a user away, and finalizes the module after the last one if
@@ -200,8 +227,7 @@ func (l *library) release() error {
 	if l.users > 0 || !l.initialized {
 		return nil
 	}
-	l.initialized = false
-	return answered(fnFinalize, l.call(fnFinalize, 0))
+	return l.finalize()
 }
 
 // call calls f in the module. A function the module leaves out of its list

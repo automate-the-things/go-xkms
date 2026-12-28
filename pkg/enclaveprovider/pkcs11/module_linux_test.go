@@ -14,6 +14,7 @@ import (
 	"testing"
 	"unsafe"
 
+	enclave "github.com/jeremyhahn/go-enclave"
 	"github.com/stretchr/testify/require"
 )
 
@@ -515,6 +516,66 @@ func TestModule_FinalizeFailureReported(t *testing.T) {
 	require.NoError(t, err)
 	requireTokenError(t, m.close(), fnFinalize, 0x30)
 	require.NoError(t, m.close())
+}
+
+// TestModule_FailedFinalizeRepeated: a module that could not be finalized is
+// still this package's to finalize. The next user uses it and finalizes it.
+func TestModule_FailedFinalizeRepeated(t *testing.T) {
+	path := buildModule(t, "-DFINALIZE_ANSWERS=CKR_DEVICE_ERROR", "-DFINALIZE_FAILURES=1")
+	m, err := openModule(path)
+	require.NoError(t, err)
+	requireTokenError(t, m.close(), fnFinalize, 0x30)
+
+	again, err := openModule(path)
+	require.NoError(t, err)
+	require.Equal(t, ckrOK, again.call(fnCloseSession, 1))
+	require.NoError(t, again.close())
+	require.Equal(t, 2, count(t, m.lib, fnFinalize))
+	require.Equal(t, ckrCryptokiNotInitialized, m.lib.call(fnCloseSession, 1), "the module was left initialized")
+}
+
+// TestModule_CleanupFailureAfterInitialize: when the memory of the arguments
+// cannot be released, the module is refused, and what C_Initialize answered
+// decides alone whether it is to be finalized. The module spoils the memory
+// itself, by a write to the byte before it.
+func TestModule_CleanupFailureAfterInitialize(t *testing.T) {
+	t.Run("initialized", func(t *testing.T) {
+		path := buildModule(t, "-DINITIALIZE_UNDERRUNS=1")
+		m, err := openModule(path)
+		require.Nil(t, m)
+		require.ErrorIs(t, err, enclave.ErrEnclaveCorrupted)
+
+		lib, err := loadLibrary(path)
+		require.NoError(t, err)
+		require.Equal(t, 1, count(t, lib, fnFinalize))
+		require.Equal(t, ckrCryptokiNotInitialized, lib.call(fnCloseSession, 1), "the module was left initialized")
+		require.Equal(t, ckrOK, open(t, path).call(fnCloseSession, 1))
+	})
+
+	t.Run("initialized, and not finalized", func(t *testing.T) {
+		path := buildModule(t, "-DINITIALIZE_UNDERRUNS=1", "-DFINALIZE_ANSWERS=CKR_DEVICE_ERROR", "-DFINALIZE_FAILURES=1")
+		m, err := openModule(path)
+		require.Nil(t, m)
+		require.ErrorIs(t, err, enclave.ErrEnclaveCorrupted)
+		requireTokenError(t, err, fnFinalize, 0x30)
+
+		again, err := openModule(path)
+		require.NoError(t, err)
+		require.NoError(t, again.close())
+		require.Equal(t, ckrCryptokiNotInitialized, again.lib.call(fnCloseSession, 1), "the module was left initialized")
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		path := buildModule(t, "-DINITIALIZE_UNDERRUNS=1", "-DINITIALIZE_ANSWERS=CKR_CANT_LOCK")
+		m, err := openModule(path)
+		require.Nil(t, m)
+		requireRefused(t, err, path, ErrNoOSLocking)
+		require.ErrorIs(t, err, enclave.ErrEnclaveCorrupted)
+
+		lib, err := loadLibrary(path)
+		require.NoError(t, err)
+		require.Zero(t, count(t, lib, fnFinalize))
+	})
 }
 
 // TestModule_MissingFunctionNotCalled: a function that is null in the list is
