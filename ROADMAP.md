@@ -180,7 +180,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **ca** — standalone xkey CA, local or remote-only; the local CA is a user CA and keeps no transparency log — [#2627](../../issues/2627) — open
 - **device-configuration** — pre-defined device configurations downloaded over enroll-01 — [SPEC](docs/SPEC.md#features) — open
 - **device-endorsement** — endorse-01 by an admin's QR-code approval, TOFU for bootstrapped nodes — [SPEC](docs/SPEC.md#features) — open
-- **pkcs11-key-protector** — go-enclave's sealing keys under a secure element or an HSM, with a pure-Go PKCS#11 loader and `providertest` run in full on SoftHSM — [#4157](../../issues/4157) — open
+- **pkcs11-key-protector** — go-enclave's sealing keys under a secure element or an HSM, with a pure-Go PKCS#11 loader and `providertest` run in full on SoftHSM — [#4157](../../issues/4157) — done
 - **enrollment-ek-required** — the inherited go-qrdb setting that enroll-01 and endorse-01 require a TPM EK — [SPEC](docs/SPEC.md#features) — open
 - **device-security-event-evidence** — a device's tamper-response record reaches go-xkms as RFC 9334 Evidence — [#1765](../../issues/1765) — blocked: owner ruling on the binding
 - **device-share-policy** — device sharing under the `device:*` permissions of tenant Admin and Owner — [SPEC](docs/SPEC.md#features) — blocked: go-qrdb gap
