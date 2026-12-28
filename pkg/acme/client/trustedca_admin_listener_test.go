@@ -24,6 +24,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"net/http"
 	"sync"
@@ -273,6 +274,7 @@ func TestAdminListener_NeedsTheRoot(t *testing.T) {
 			ca := &mocks.MockCertificateAuthority{}
 			ca.On("Identity").Return("test-ca").Maybe()
 			ca.On("IsInitialized").Return(true).Maybe()
+			holdListenerCert(ca)
 			ca.On("TLSConfig", mock.Anything).Return(adminServerTLS(t, tls.NoClientCert), nil)
 			ca.On("TrustedRoot").Return(nil, tt.err)
 
@@ -284,6 +286,61 @@ func TestAdminListener_NeedsTheRoot(t *testing.T) {
 			require.ErrorContains(t, tca.Serve(context.Background()), tt.want)
 			assert.Nil(t, tca.acmeServer)
 			assert.Nil(t, tca.adminServer)
+		})
+	}
+}
+
+// TestAdminListener_AuthenticatesEveryConnection proves a client that kept
+// its TLS session is authenticated again on its next connection, also when
+// the CA configures each connection. Without that, a certificate that ended
+// or lost its trust would keep its access for the life of the session.
+func TestAdminListener_AuthenticatesEveryConnection(t *testing.T) {
+	// A CA whose session keys outlive one connection's configuration.
+	withKeys := func() *tls.Config {
+		cfg := adminServerTLS(t, tls.RequireAnyClientCert)
+		cfg.SetSessionTicketKeys([][32]byte{{1}})
+		return cfg
+	}
+	perConnection := withKeys()
+	perConnection.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		return withKeys(), nil
+	}
+
+	for name, caTLS := range map[string]*tls.Config{
+		"shared configuration":         withKeys(),
+		"configuration per connection": perConnection,
+	} {
+		t.Run(name, func(t *testing.T) {
+			addr := serveAdmin(t, caTLS)
+			cert := generateSystemTenantClientCert(t, testRoot())
+			asked := 0
+			httpClient := &http.Client{
+				Timeout: 5 * time.Second,
+				Transport: &http.Transport{
+					DisableKeepAlives: true,
+					TLSClientConfig: &tls.Config{
+						RootCAs:            adminServerRoots(t),
+						ServerName:         "localhost",
+						MinVersion:         tls.VersionTLS13,
+						ClientSessionCache: tls.NewLRUClientSessionCache(1),
+						GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+							asked++
+							return &cert, nil
+						},
+					},
+				},
+			}
+			for connection := 1; connection <= 2; connection++ {
+				resp, err := httpClient.Get("https://" + addr + "/admin/audit")
+				require.NoError(t, err)
+				// Reading to the end also takes in any session ticket.
+				_, err = io.Copy(io.Discard, resp.Body)
+				require.NoError(t, err)
+				require.NoError(t, resp.Body.Close())
+				assert.Equal(t, http.StatusNotImplemented, resp.StatusCode)
+				assert.False(t, resp.TLS.DidResume, "connection %d resumed a session", connection)
+				assert.Equal(t, connection, asked, "connection %d presented no certificate", connection)
+			}
 		})
 	}
 }
