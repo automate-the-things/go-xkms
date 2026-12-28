@@ -24,8 +24,8 @@ Every transport reaches the store only through the `XKMSService` methods
 (`pkg/xkms/servicer_seal_store.go`): REST `pkg/api/rest/seal_store_handlers.go`,
 gRPC/Unix `pkg/api/grpc/service_seal_store.go`, MCP
 `pkg/api/mcp/handlers_seal_store.go`. The USB transport (a seventh,
-product-specific transport) proxies the same six methods to the phone's
-embedded xkmsd (`pkg/api/transport/usb/transport.go`).
+product-specific transport) sends the same six methods to the paired phone's
+app, which answers them itself (`pkg/api/transport/usb/transport.go`).
 
 xkmsd serves one MCP tool per gRPC method. The JSON-RPC methods
 `sealStore.put`, `.get`, `.delete`, `.list`, `.reseal` and `.status`
