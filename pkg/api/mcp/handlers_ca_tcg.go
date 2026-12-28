@@ -19,26 +19,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 )
 
-// handleIssueEKCertificate handles the xkms.ca.tcg.issue-ek method.
-// It issues an Endorsement Key certificate for a TPM device.
-func (s *Server) handleIssueEKCertificate(ctx context.Context, req *JSONRPCRequest) (interface{}, error) {
-	svc := s.xkmsService
-	if svc == nil {
-		return nil, errXKMSServiceUnavailable()
-	}
-
-	var params transport.IssueEKCertificateRequest
-	if err := decodeParams(req, &params); err != nil {
-		return nil, err
-	}
-
-	resp, err := svc.IssueEKCertificate(ctx, &params)
-	if err != nil {
-		return nil, mapCAError(err)
-	}
-	return resp, nil
-}
-
 // Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 // // handleIssueAKCertificate handles the xkms.ca.tcg.issue-ak method.
 // // It issues an Attestation Key certificate for a TPM device.
