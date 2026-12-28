@@ -283,15 +283,18 @@ type PolicyDiagnostics struct {
 // It bridges the authenticator configuration, state, and the integrity
 // provider to ensure SO-controlled policy fields are tamper-detected.
 type PolicyManager struct {
-	config   *Config
+	// fields returns the current policy fields. Sign and Verify call it once
+	// each and work on what it returned.
+	fields   func() *PolicyFields
 	provider PolicyIntegrityProvider
 }
 
 // NewPolicyManager creates a new PolicyManager with the given configuration
-// and integrity provider.
+// and integrity provider. The manager reads config each time it signs or
+// verifies, without a lock: the caller must not change config meanwhile.
 func NewPolicyManager(config *Config, provider PolicyIntegrityProvider) *PolicyManager {
 	return &PolicyManager{
-		config:   config,
+		fields:   func() *PolicyFields { return ExtractPolicyFields(config) },
 		provider: provider,
 	}
 }
@@ -323,7 +326,7 @@ func (pm *PolicyManager) Verify(state *AuthenticatorState) (*PolicyDiagnostics, 
 		}, ErrPolicySchemaChanged
 	}
 
-	current := ExtractPolicyFields(pm.config)
+	current := pm.fields()
 	canonical, err := current.Canonical()
 	if err != nil {
 		return nil, err
@@ -348,7 +351,7 @@ func (pm *PolicyManager) Verify(state *AuthenticatorState) (*PolicyDiagnostics, 
 // Sign computes the HMAC tag for the current policy fields and stores
 // it in the state. This is called when SO installs or modifies policy.
 func (pm *PolicyManager) Sign(state *AuthenticatorState) error {
-	current := ExtractPolicyFields(pm.config)
+	current := pm.fields()
 	canonical, err := current.Canonical()
 	if err != nil {
 		return err

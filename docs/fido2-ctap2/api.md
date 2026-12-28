@@ -90,9 +90,13 @@ software authenticator refuse a credential that is not resident:
 - `authenticatorMakeCredential` without the option `rk` set to true is answered
   `CTAP2_ERR_OPERATION_DENIED` (`0x27`). The user is not asked and nothing is
   stored. The request is never changed into a resident one.
-- This includes the CTAP 2.0 device selection request, a registration with an
-  empty `pinUvAuthParam`: it carries no `rk`, so it is refused without a touch.
-  `authenticatorSelection` is not affected.
+- Over CTAPHID, the keepalive status of a refused registration is "processing"
+  (`0x01`), never "user presence needed" (`0x02`), so the host does not ask for
+  a touch.
+- Device selection is not affected. The CTAP 2.0 form, a registration with an
+  empty `pinUvAuthParam`, creates no credential: it waits for a touch and then
+  answers `CTAP2_ERR_PIN_NOT_SET` or `CTAP2_ERR_PIN_INVALID`, as without the
+  setting. `authenticatorSelection` works as before.
 - Sign-in with a credential that already exists is not affected, resident or
   not.
 - `NewAuthenticator` refuses the setting while `EnableResidentKey`
@@ -107,9 +111,13 @@ software authenticator refuse a credential that is not resident:
 Each refusal is one audit event, with the RP ID and the name of the setting.
 The authenticator sends it to the logger given to `SetAuditLogger` when that
 logger also has the method `LogCredentialRefused(rpID, setting string) error`.
-A logger without the method gets no event; the refusal is then only in the
-authenticator's `Logger`, as a warning. When the method returns an error, the
-registration is still refused.
+When the method returns an error, the registration is still refused.
+
+A refusal is also a warning in the authenticator's `Config.Logger`, with the
+same two values. When `Config.Logger` is nil and no audit logger recorded the
+refusal, because none is set, it lacks the method or the method failed, the
+warning goes to `slog.Default()`. A virtual device passes its own `Logger` to
+the authenticator it creates.
 
 ## Error mapping
 

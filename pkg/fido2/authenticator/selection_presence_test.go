@@ -485,14 +485,15 @@ func (p *selProbe) add(pkt []byte) {
 	p.mu.Unlock()
 }
 
-// first returns the payload of the first packet on cid with command cmd.
+// first returns the payload of the first packet on cid with command cmd. Of an
+// answer that continues in more packets it returns the part in the first one.
 func (p *selProbe) first(cid uint32, cmd byte) ([]byte, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, pkt := range p.pkts {
 		if binary.BigEndian.Uint32(pkt[0:4]) == cid && pkt[4] == cmd {
 			n := int(binary.BigEndian.Uint16(pkt[5:7]))
-			return pkt[7 : 7+n], true
+			return pkt[7:min(7+n, len(pkt))], true
 		}
 	}
 	return nil, false
