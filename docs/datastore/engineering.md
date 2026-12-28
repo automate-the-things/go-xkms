@@ -175,10 +175,12 @@ the node's service principal:
 const Name = "xkms"                       // audited as "qrdb-service:xkms", system tenant
 func Grant() []qrdbsdk.Permission         // copy of the grant below
 func Option() qrdbnode.NodeOption         // registers the grant once, then WithServicePrincipal(Name)
+func ClusterGrant() []qrdbsdk.Permission  // what a cluster member's principal holds besides
+func ClusteredOption() qrdbnode.NodeOption // Option, and registers ClusterGrant once
 ```
 
-`embeddednode.NewNode` appends `serviceprincipal.Option()` to every node it
-builds, standalone and clustered. The grant, registered process-wide with
+`embeddednode.NewNode` appends `serviceprincipal.Option()` to every
+standalone node it builds, and `ClusteredOption()` to every clustered one. The grant, registered process-wide with
 `qrdbsdk.RegisterPermissionRoleGrant`, is exactly what those calls exercise
 and holds no wildcard:
 
@@ -198,6 +200,11 @@ and holds no wildcard:
 `xkmsd init` also registers `CeremonyGrant()` with `RegisterCeremonyGrant()`:
 `users:get_by_cert_thumbprint` and `user_authfactors:add`, for the first-boot
 ceremony. A running `xkmsd` does not register it.
+
+A clustered node's principal also holds `ClusterGrant()`:
+`databases:create_raft`, to create a named database on Raft, and
+`databases:read`, to read the backend a database is recorded on. A standalone
+`xkmsd` does not register it.
 
 A call outside the grant is refused with `*qrdbsdk.PermissionDeniedError`.
 
