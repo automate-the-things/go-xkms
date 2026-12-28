@@ -32,6 +32,10 @@ layer node
   not_before type=time classes=[endorsed] default=member floor=public mandatory=false
   not_after type=time classes=[endorsed] default=member floor=public mandatory=false
   baseline_source type=string classes=[verified] default=member floor=public mandatory=false
+  infrastructure_provider type=string classes=[endorsed] default=customer floor=member mandatory=false
+  region type=string classes=[endorsed] default=customer floor=member mandatory=false
+  zone type=string classes=[endorsed] default=customer floor=member mandatory=false
+  instance_family type=string classes=[endorsed] default=customer floor=member mandatory=false
 layer vm
   root.class type=string classes=[verified] default=member floor=public mandatory=false
   vtpm.boundary type=string classes=[verified] default=member floor=public mandatory=false
