@@ -170,7 +170,17 @@ func (s *TenantAwareAdminService) makeKubernetesClusterCAs(ctx context.Context, 
 
 	record, err := s.activateKubernetesCAs(ctx, maker, tenantID, req.ClusterName, made)
 	if err != nil {
-		return nil, errors.Join(err, s.abandonKubernetesCAs(ctx, maker.keys, tenantID, req.ClusterName, made))
+		abandonErr := s.abandonKubernetesCAs(ctx, maker.keys, tenantID, req.ClusterName, made)
+		if abandonErr != nil {
+			// A transport answers a refusal with the refusal's text alone, so
+			// what is left behind is named here.
+			s.logger.Error("Kubernetes cluster CAs of a failed operation remain; delete the cluster's CAs to remove them",
+				slog.String("op", op),
+				slog.String("tenant_id", tenantID),
+				slog.String("cluster", req.ClusterName),
+				slog.Any("error", abandonErr))
+		}
+		return nil, errors.Join(err, abandonErr)
 	}
 	s.logger.Info("Kubernetes cluster CAs issued",
 		slog.String("op", op),

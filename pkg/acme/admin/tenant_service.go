@@ -52,7 +52,7 @@ import (
 
 // wrapInputError creates an error with context for invalid input.
 func wrapInputError(field, message string) error {
-	return caerrors.MalformedError("admin: invalid input - %s: %s", field, message)
+	return caerrors.MalformedError(invalidInputPrefix+"%s: %s", field, message)
 }
 
 // wrapInputCause is wrapInputError for a refusal that has a cause, kept

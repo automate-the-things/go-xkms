@@ -84,6 +84,8 @@ type mockAdminServiceClient struct {
 	// Status operation mocks
 	getStatusFunc func(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*pb.CAStatus, error)
 	getStatsFunc  func(ctx context.Context, in *emptypb.Empty, opts ...grpc.CallOption) (*pb.CAStats, error)
+
+	kubernetes mockKubernetesClient
 }
 
 // Tenant operations
