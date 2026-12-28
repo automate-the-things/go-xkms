@@ -54,7 +54,9 @@ make integration-test-crypto-wrapping
 
 The TPM2 tests of `pkg/crypto/rand` connect to a software TPM at the host in `SWTPM_HOST` (default `swtpm`), port 2321.
 The PKCS#11 tests load the library in `PKCS11_LIBRARY` (default `/usr/lib/softhsm/libsofthsm2.so`) and use the PIN in `PKCS11_PIN` (default `1234`).
-`TestRandTPM2HardwareIntegration` and `TestRandPKCS11HardwareIntegration` log a message and pass when the TPM or the library is missing.
+They need the `pkcs11` build tag; without it the PKCS#11 source is not compiled.
+`TestRandPKCS11HardwareIntegration` finds its token by the label `xkms-test`, in whatever slot SoftHSM gave it. When `PKCS11_LIBRARY` is set in a build with the `pkcs11` tag, it fails if the library or the token does not open. Otherwise it logs a message and passes.
+`TestRandTPM2HardwareIntegration` logs a message and passes when the TPM is missing.
 
 ### Check Coverage
 These commands run the tests inside each package, not this suite.
