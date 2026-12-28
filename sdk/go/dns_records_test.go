@@ -37,12 +37,17 @@ func (fullZone) ReplaceRecordSet(context.Context, string, xkms.DNSRecordSet) err
 
 func (fullZone) DeleteRecordSet(context.Context, string, string, string) error { return nil }
 
+// createThroughContract creates a record set the way the DNS-01 code does,
+// through its own contract.
+func createThroughContract(p providers.RecordSetProvider) error {
+	return p.CreateRecordSet(context.Background(), "example.com.", providers.RecordSet{})
+}
+
 // TestDNSRecordSetProvider_IsTheProviderContract proves a provider written
 // against the SDK is one the DNS-01 code takes, with the same error.
 func TestDNSRecordSetProvider_IsTheProviderContract(t *testing.T) {
 	var fromSDK xkms.DNSRecordSetProvider = fullZone{}
-	var contract providers.RecordSetProvider = fromSDK
-	err := contract.CreateRecordSet(context.Background(), "example.com.", providers.RecordSet{})
+	err := createThroughContract(fromSDK)
 	if !errors.Is(err, providers.ErrRecordSetExists) {
 		t.Fatalf("CreateRecordSet = %v, want providers.ErrRecordSetExists", err)
 	}
