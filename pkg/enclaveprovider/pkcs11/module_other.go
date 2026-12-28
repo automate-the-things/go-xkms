@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux || android
 
 package pkcs11
 
@@ -11,7 +11,8 @@ func (*module) call(function, ...uintptr) ulong { return ckrCryptokiNotInitializ
 
 func (*module) close() error { return nil }
 
-// openModule refuses every path on a platform other than Linux.
+// openModule refuses every path on Android and on a platform other
+// than Linux.
 func openModule(string) (*module, error) {
 	return nil, &PlatformError{GOOS: runtime.GOOS}
 }
