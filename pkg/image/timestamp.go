@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"math"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -52,6 +53,14 @@ const (
 	// asn1SetTag is the DER identifier of a constructed SET, which replaces
 	// the [0] IMPLICIT tag of signed attributes before they are verified.
 	asn1SetTag = 0x31
+
+	// maxAccuracyFraction is the largest millis and micros of RFC 3161's
+	// Accuracy.
+	maxAccuracyFraction = 999
+
+	// maxAccuracySeconds is the largest accuracy in seconds a time.Duration
+	// holds together with its millis and micros.
+	maxAccuracySeconds = math.MaxInt64/int64(time.Second) - 1
 )
 
 var (
@@ -127,6 +136,17 @@ type TimestampInfo struct {
 
 	// Certificate is the TSA certificate that signed the token.
 	Certificate *x509.Certificate
+
+	// accuracy is the token's accuracy: the time stamped may be as late as
+	// Time plus accuracy. It is zero when the token states none.
+	accuracy time.Duration
+}
+
+// before reports whether the latest time the timestamp allows, Time plus
+// its accuracy, is before cutoff. It compares durations, which saturate,
+// because the sum could overflow.
+func (t *TimestampInfo) before(cutoff time.Time) bool {
+	return t.accuracy < cutoff.Sub(t.Time)
 }
 
 // timeStampReq is RFC 3161's TimeStampReq.
@@ -213,15 +233,50 @@ type tstInfo struct {
 	Extensions     []pkix.Extension `asn1:"optional,tag:1"`
 }
 
+// accuracy is RFC 3161's Accuracy. Millis and Micros are pointers to tell
+// an encoded zero, which is out of their range, from an absent value.
 type accuracy struct {
-	Seconds int `asn1:"optional"`
-	Millis  int `asn1:"optional,tag:0"`
-	Micros  int `asn1:"optional,tag:1"`
+	Seconds int64    `asn1:"optional"`
+	Millis  *big.Int `asn1:"optional,tag:0"`
+	Micros  *big.Int `asn1:"optional,tag:1"`
+}
+
+// duration returns a as a duration, the longest there is when a is longer,
+// and refuses a value outside RFC 3161's ranges.
+func (a *accuracy) duration() (time.Duration, error) {
+	if a.Seconds < 0 {
+		return 0, &errs.Detail{Err: ErrInvalidTimestamp, Detail: "accuracy seconds " + strconv.FormatInt(a.Seconds, 10)}
+	}
+	millis, err := accuracyFraction(a.Millis, "millis")
+	if err != nil {
+		return 0, err
+	}
+	micros, err := accuracyFraction(a.Micros, "micros")
+	if err != nil {
+		return 0, err
+	}
+	if a.Seconds > maxAccuracySeconds {
+		return math.MaxInt64, nil
+	}
+	return time.Duration(a.Seconds)*time.Second + millis*time.Millisecond + micros*time.Microsecond, nil
+}
+
+// accuracyFraction returns the count in value, the accuracy field name, and
+// zero when it is absent.
+func accuracyFraction(value *big.Int, name string) (time.Duration, error) {
+	if value == nil {
+		return 0, nil
+	}
+	if value.Sign() <= 0 || value.Cmp(big.NewInt(maxAccuracyFraction)) > 0 {
+		return 0, &errs.Detail{Err: ErrInvalidTimestamp, Detail: "accuracy " + name + " out of range"}
+	}
+	return time.Duration(value.Int64()), nil
 }
 
 // timestampToken is a decoded timestamp token.
 type timestampToken struct {
 	info       tstInfo
+	accuracy   time.Duration
 	content    []byte
 	signedData signedData
 }
@@ -344,7 +399,12 @@ func VerifyTimestamp(response, data []byte, roots *x509.CertPool) (*TimestampInf
 	}); err != nil {
 		return nil, &errs.Joined{Lead: ErrTimestampUntrusted, Cause: err}
 	}
-	return &TimestampInfo{Time: token.info.GenTime, SerialNumber: token.info.SerialNumber, Certificate: signer}, nil
+	return &TimestampInfo{
+		Time:         token.info.GenTime,
+		SerialNumber: token.info.SerialNumber,
+		Certificate:  signer,
+		accuracy:     token.accuracy,
+	}, nil
 }
 
 // checkTimestampingUsage enforces RFC 3161 section 2.3 on the TSA
@@ -401,6 +461,11 @@ func parseTimestampResponse(response []byte) (*timestampToken, error) {
 	if err := unmarshalDER(token.content, &token.info, "TSTInfo"); err != nil {
 		return nil, err
 	}
+	stated, err := token.info.Accuracy.duration()
+	if err != nil {
+		return nil, err
+	}
+	token.accuracy = stated
 	return token, nil
 }
 
