@@ -517,7 +517,9 @@ func TestRestService_AuditLoggerDefaultsToNoOp(t *testing.T) {
 // is lost. The CA-side revocation and the ACME record's Status update both
 // happen before the audit write in RevokeCertHandler, so the certificate is
 // still revoked in storage; what the client does not get is confirmation
-// that the operation is safe to consider durable and audited.
+// that the operation is safe to consider durable and audited. The event is
+// outstanding in the certificate record, and a retry writes it, once, before it
+// is answered with alreadyRevoked.
 func TestAuditTrail_WriteFailureFailsSecurityOperation(t *testing.T) {
 	trail := newAuditTrail(t, config.ACMEAuditConfig{})
 
@@ -533,18 +535,56 @@ func TestAuditTrail_WriteFailureFailsSecurityOperation(t *testing.T) {
 	require.NoError(t, trail.logger.Close())
 	require.ErrorIs(t, trail.logger.Log(context.Background(), &audit.AuditEvent{}), audit.ErrLoggerClosed)
 
-	payload := RevokeCertRequest{Certificate: base64.RawURLEncoding.EncodeToString(x509Cert.Raw)}
-	req := createJWSRequest(t, service, key, service.baseRESTURI+"/acme/revoke-cert", payload, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.RevokeCertHandler(resp, req)
+	certificate := base64.RawURLEncoding.EncodeToString(x509Cert.Raw)
+	url := service.baseRESTURI + "/acme/revoke-cert"
+	revoke := func(req *http.Request, requestID string) *httptest.ResponseRecorder {
+		req.Header.Set("X-Request-ID", requestID)
+		resp := httptest.NewRecorder()
+		service.RevokeCertHandler(resp, req)
+		return resp
+	}
+	req := createJWSRequest(t, service, key, url, RevokeCertRequest{
+		Certificate: certificate, Reason: RevocationReasonKeyCompromise}, true, account.ID)
+	req.Header.Set("User-Agent", "acme-client/1.0")
+	before := time.Now()
+	resp := revoke(req, "revocation")
+	after := time.Now()
 	require.Equal(t, http.StatusInternalServerError, resp.Code)
 
 	certificateDAO, err := service.storageFactory.CertificateDAO()
 	require.NoError(t, err)
-	updated, err := certificateDAO.Get(req.Context(), acmeCert.EntityID())
-	require.NoError(t, err)
-	assert.Equal(t, common.StatusRevoked, updated.Status)
+	stored := func() *entities.ACMECertificate {
+		updated, err := certificateDAO.Get(context.Background(), acmeCert.EntityID())
+		require.NoError(t, err)
+		assert.Equal(t, common.StatusRevoked, updated.Status)
+		return updated
+	}
+	require.NotNil(t, stored().RevocationAudit, "the outstanding event is kept with the certificate")
+
+	// The retry is signed by the certificate's key and gives another reason:
+	// the event must name the party and the reason of the revocation.
+	retry := func(requestID string) *httptest.ResponseRecorder {
+		return revoke(createJWSRequest(t, service, key, url, RevokeCertRequest{
+			Certificate: certificate, Reason: RevocationReasonSuperseded}, false, 0), requestID)
+	}
+
+	assertErrorType(t, retry("sink still down"), common.ErrTypeServerInternal, http.StatusInternalServerError)
+	require.NotNil(t, stored().RevocationAudit)
+
+	restored := newAuditTrail(t, config.ACMEAuditConfig{})
+	service.SetAuditLogger(restored.logger)
+	for _, requestID := range []string{"first retry", "second retry"} {
+		assertErrorType(t, retry(requestID), common.ErrTypeAlreadyRevoked, http.StatusBadRequest)
+		require.Nil(t, stored().RevocationAudit)
+
+		event := restored.expectEvents(t, "event_type=CERTIFICATE_REVOKED", 1).Items[0]
+		assert.Equal(t, auditAccountRef(account.ID), event.Actor)
+		assert.Equal(t, "certificate:"+x509Cert.SerialNumber.String(), event.Resource)
+		assert.EqualValues(t, RevocationReasonKeyCompromise, event.Details["reason_code"])
+		assert.Equal(t, "revocation", event.RequestID)
+		assert.Equal(t, "acme-client/1.0", event.UserAgent)
+		assert.WithinRange(t, event.Timestamp, before, after)
+	}
 }
 
 // TestAuditTrail_InvalidNonceIsRecorded verifies that parseKID records

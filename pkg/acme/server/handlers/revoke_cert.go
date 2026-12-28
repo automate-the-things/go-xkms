@@ -15,14 +15,17 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -162,7 +165,12 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 
 	// RFC 8555 Section 7.6: a certificate that is already revoked is answered
 	// with alreadyRevoked. Only a requester that may revoke it learns so.
+	// An audit event that the revocation left outstanding is written first.
 	if entity.Status == common.StatusRevoked {
+		if err := s.completeRevocationAudit(ctx, certificateDAO, entity); err != nil {
+			writeError(w, common.ServerInternal("Failed to record audit event"))
+			return
+		}
 		writeError(w, common.AlreadyRevoked("Certificate is already revoked"))
 		return
 	}
@@ -185,7 +193,12 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// The audit event is stored with the status. The request that stores the
+	// revocation can still fail to write the event; the next one then does.
 	entity.Status = common.StatusRevoked
+	if s.auditLog.Enabled() {
+		entity.RevocationAudit = newRevocationEvent(r, requester, cert.SerialNumber.String(), reason)
+	}
 
 	if err := certificateDAO.Save(ctx, entity); err != nil {
 		s.logger.Error("Failed to store the certificate's revocation",
@@ -196,12 +209,11 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 	}
 
 	s.logger.Debug("Revoked certificate", slog.String("serial", cert.SerialNumber.String()))
-	if auditErr := s.recordAudit(audit.EventCertificateRevoked,
-		s.logCertificateRevoked(r, requester, cert.SerialNumber.String(), reason)); auditErr != nil {
+	metrics.NewMetricsCollector(requester.tenantID()).RecordCertificateRevoked()
+	if err := s.completeRevocationAudit(ctx, certificateDAO, entity); err != nil {
 		writeError(w, common.ServerInternal("Failed to record audit event"))
 		return
 	}
-	metrics.NewMetricsCollector(requester.tenantID()).RecordCertificateRevoked()
 
 	if alreadyRevoked {
 		writeError(w, common.AlreadyRevoked("Certificate is already revoked"))
@@ -417,25 +429,52 @@ func (s *RestService) authorizeAccountRevocation(r *http.Request, account *entit
 	return nil
 }
 
-// logCertificateRevoked writes the audit record of a revocation.
-// audit.LogCertificateRevoked can only name an account, so a revocation by the
-// certificate's key is recorded directly, with the same details.
-func (s *RestService) logCertificateRevoked(r *http.Request, requester revocationRequester, serial string, reason int) error {
-	if requester.account != nil {
-		return audit.LogCertificateRevoked(auditContext(r), s.auditLog,
-			auditAccountID(requester.account.ID), serial, reason)
+// newRevocationEvent is the audit event of a revocation. It has the attributes
+// that audit.RequestContext gives the events of a request, and names a
+// requester that is no account by its key.
+func newRevocationEvent(r *http.Request, requester revocationRequester, serial string, reason int) *audit.AuditEvent {
+	requestID := r.Header.Get("X-Request-ID")
+	if requestID == "" {
+		requestID = fmt.Sprintf("req-%d", time.Now().UnixNano())
 	}
-	return s.auditLog.LogWithContext(auditContext(r),
-		audit.EventCertificateRevoked,
-		requester.actor(),
-		"certificate:"+serial,
-		"revoke",
-		audit.ResultSuccess,
-		map[string]interface{}{
-			"serial_number": serial,
-			"reason_code":   reason,
-			"signed_by":     "certificate key",
-		})
+	event := audit.NewEventBuilder(audit.EventCertificateRevoked).
+		WithActor(requester.actor()).
+		WithResource("certificate:"+serial).
+		WithAction("revoke").
+		WithResult(audit.ResultSuccess).
+		WithRequestID(requestID).
+		WithSourceIP(audit.ClientIP(r)).
+		WithUserAgent(r.UserAgent()).
+		WithDetail("serial_number", serial).
+		WithDetail("reason_code", reason)
+	if requester.account == nil {
+		event = event.WithDetail("signed_by", "certificate key")
+	}
+	return event.Build()
+}
+
+// completeRevocationAudit writes the audit event that the revocation of
+// certificate left outstanding, if any, and clears it from the stored record.
+// A disabled trail takes no event, so the event stays outstanding. The caller
+// answers an error with a 500, and the event is written by the next request.
+func (s *RestService) completeRevocationAudit(ctx context.Context,
+	certificates qrdbsdk.GenericDAO[*entities.ACMECertificate], certificate *entities.ACMECertificate) error {
+	event := certificate.RevocationAudit
+	if event == nil || !s.auditLog.Enabled() {
+		return nil
+	}
+	if err := s.recordAudit(audit.EventCertificateRevoked, s.auditLog.Log(ctx, event)); err != nil {
+		return err
+	}
+	// The event is recorded and the certificate is revoked. A mark that cannot
+	// be cleared changes neither, and at worst has the event written again.
+	certificate.RevocationAudit = nil
+	if err := certificates.Save(ctx, certificate); err != nil {
+		s.logger.Error("Failed to clear the recorded revocation audit event",
+			slog.String("serial", certificate.Serial),
+			slog.String("error", err.Error()))
+	}
+	return nil
 }
 
 // parseStoredCertificatePEM decodes the PEM-encoded certificate stored on an

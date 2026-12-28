@@ -212,6 +212,12 @@ type RestServicer interface {
 	// directory and CA-bundle endpoints are currently serving degraded
 	// (cached) responses. Non-RFC 8555.
 	HealthHandler(w http.ResponseWriter, r *http.Request)
+
+	// MethodNotAllowedHandler answers a method that the resource does not
+	// answer with its problem document. A router that matches methods calls it
+	// for its ACME routes, whose handlers such a request never reaches, and
+	// sets the Allow header, because only the router knows the methods.
+	MethodNotAllowedHandler(w http.ResponseWriter, r *http.Request)
 }
 
 const (
@@ -1374,6 +1380,12 @@ func (s *RestService) signedRequestProblem(err error) *entities.Error {
 // methodNotAllowed is the problem for a method the resource does not answer.
 func methodNotAllowed() *entities.Error {
 	return entities.NewError(common.ErrTypeMalformedError, "Method not allowed", http.StatusMethodNotAllowed, nil)
+}
+
+// MethodNotAllowedHandler answers with the methodNotAllowed problem. See
+// RestServicer.
+func (s *RestService) MethodNotAllowedHandler(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, methodNotAllowed())
 }
 
 // requestURL reconstructs the full request URL from the base REST URI and

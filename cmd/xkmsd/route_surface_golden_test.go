@@ -276,6 +276,16 @@ func TestComposeACMEHTTPRouter_SecretDelivery(t *testing.T) {
 		require.True(t, called, "the secret-delivery handler must serve %s", clustercasdk.SecretDeliveryPath)
 	})
 
+	t.Run("wrong method keeps the bare answer", func(t *testing.T) {
+		router := composeACMEHTTPRouter(&stubRestService{}, "/acme", nil, nil,
+			func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) }, logger)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, clustercasdk.SecretDeliveryPath, nil))
+		require.Equal(t, http.StatusMethodNotAllowed, rec.Code)
+		require.Empty(t, rec.Header(), "the endpoint is no ACME resource")
+		require.Empty(t, rec.Body.String())
+	})
+
 	t.Run("no delivery", func(t *testing.T) {
 		router := composeACMEHTTPRouter(&stubRestService{}, "/acme", nil, nil, nil, logger)
 		require.Equal(t, http.StatusNotFound, post(router))
