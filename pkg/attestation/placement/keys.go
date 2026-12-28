@@ -15,6 +15,7 @@ package placement
 
 import (
 	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -30,6 +31,9 @@ const minRSABits = 2048
 type keySet struct {
 	// rsa holds the RSA public keys by key identifier.
 	rsa map[string]*rsa.PublicKey
+	// regions holds the certificates of a provider that signs with one key
+	// per region, by region.
+	regions map[string]*x509.Certificate
 	// expires is when the set may no longer be used.
 	expires time.Time
 }
@@ -47,12 +51,31 @@ func NewKeys() *Keys {
 	return &Keys{}
 }
 
-// Put replaces provider's keys with published, the key set in the form the
-// provider publishes it (for GCP, the JSON Web Key Set), to be used until
-// expires. A set that is refused leaves the held one in place.
+// Put replaces provider's keys with published, to be used until expires. A set
+// that is refused leaves the held one in place.
+//
+// For GCP, published is the JSON Web Key Set as Google publishes it.
+//
+// For AWS, published is one PEM certificate after another, one for each
+// region. AWS publishes the certificates under the name of their region, and
+// the certificates themselves do not state it, so each PEM block names it in
+// a header, followed by an empty line:
+//
+//	-----BEGIN CERTIFICATE-----
+//	Region: us-east-1
+//
+//	MIIEEjCC...
+//	-----END CERTIFICATE-----
+//
+// A certificate verifies documents of its own region only, and only within
+// its validity period. The set is refused when a certificate names no region,
+// holds no RSA key or one under 2048 bits, or is the second of its region,
+// and when there is other text between the certificates.
 func (k *Keys) Put(provider Provider, published []byte, expires time.Time) error {
 	var parse func([]byte) (keySet, error)
 	switch provider {
+	case ProviderAWS:
+		parse = parseAWSCertificates
 	case ProviderGCP:
 		parse = parseRSAKeySet
 	default:
