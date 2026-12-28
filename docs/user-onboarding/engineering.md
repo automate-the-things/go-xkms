@@ -1,6 +1,6 @@
 # User Onboarding (Enrollment Invitations) — Engineering
 
-> **Status: NORMATIVE** · Feature: `user-onboarding` · Repo: `go-xkms` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `user-onboarding` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface
 
@@ -31,8 +31,8 @@ func (s *XKMSService) SetInviteStore(store InviteStore)
 func (s *XKMSService) SetInviteConfig(cfg InviteConfig)
 
 // CreateUser (servicer_user.go) — an email-login-key account is created
-// PENDING and CreateUser mints the invitation in the same call; the caller
-// rolls the account back on mint failure.
+// PENDING and CreateUser mints the invitation in the same call; CreateUser
+// itself rolls the account back on mint failure.
 func (s *XKMSService) CreateUser(ctx context.Context, req *transport.CreateUserRequest) (*transport.GetUserResponse, error)
 
 // Invite redemption. Each takes and returns the transport.* wire type
@@ -57,7 +57,11 @@ Minting an invitation is decided by go-qrdb's `users:invite`
 (`qrdbsdk.PermissionUsersInvite`), not by `users:create`: the transports gate
 `CreateUser` on `users:create`, and `CreateUser` then asks
 `AuthorizeCaller` for `users:invite` before it creates an email-login-key
-account (`pkg/xkms/servicer_user.go`). A caller holding `users:create` alone
+account (`pkg/xkms/servicer_user.go`). The decision is made on the tenant the
+request names (`TenantID`), not only on the caller's own, and it is written to
+the audit trail; if that write fails, the call is refused. A request that names
+another tenant is first decided on `users:create` for that tenant too, with or
+without an email login key. A caller holding `users:create` alone
 gets go-qrdb's `*qrdbsdk.PermissionDeniedError` and no account is created. The
 bootstrap path (`WithoutEmailLoginKey`) mints no invitation and needs only
 `users:create`; with no authorizer wired (RBAC disabled) every request is
@@ -75,8 +79,7 @@ grants it to no role itself; the default roles hold it as go-qrdb's grant
 table places it (Admin and Owner; not SO, Operator, User or Auditor), and
 another tenant's caller presenting the system Admin role ID is refused.
 `TestServer_DefaultRolesDevicesOnboard` (`pkg/server`) pins that table. No
-go-xkms operation asks for it yet: which operations count as device
-onboarding is an open owner question (docs/plans/2091.md).
+go-xkms operation asks for it.
 
 ### `pkg/webauthn` (relying party)
 
@@ -87,10 +90,15 @@ onboarding is an open owner question (docs/plans/2091.md).
 // LifecyclePending and, for Begin, zero existing credentials.
 func (s *Service) BeginInviteRegistration(ctx context.Context, email string) (*protocol.CredentialCreation, string, error)
 func (s *Service) FinishInviteRegistration(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData) (User, error)
+
+// FinishInviteRegistrationBound also runs bind on the session's account before
+// the credential is created. pkg/xkms calls this one, and its bind refuses a
+// session begun for another account than the invitation names.
+func (s *Service) FinishInviteRegistrationBound(ctx context.Context, sessionID string, response *protocol.ParsedCredentialCreationData, bind func(User) error) (User, error)
 ```
 
-`BeginRegistration` (the public, unauthenticated entry point) was narrowed:
-it now refuses any account that existed before the call, in every case —
+`BeginRegistration` (the public, unauthenticated entry point) refuses any
+account that existed before the call, in every case —
 see `architecture.md` "Closing the hole".
 
 ## Invariants
@@ -99,9 +107,9 @@ see `architecture.md` "Closing the hole".
   primitive (`SaveIfAbsent` on a redemption marker); concurrent redemptions
   of one token resolve to exactly one winner. xkms never redeems twice for
   one successful ceremony (see the ordering in `architecture.md`).
-- **Credential before activation before redemption.** Enforced by
-  `FinishInviteRegistration` / `ActivateInvitePIV`'s call order in
-  `servicer_invite.go`; violating it is the one thing a change to this file
+- **No activation without a credential, no redemption before activation.**
+  Enforced by the call order in `servicer_invite.go`; PIV binds and activates
+  in one commit (`ActivateWithCertBinding`); violating it is the one thing a change to this file
   must not do.
 - **PENDING is the only lifecycle Begin/Finish accept.** Both
   `webauthn.Service.BeginInviteRegistration` and `FinishInviteRegistration`
@@ -117,10 +125,8 @@ see `architecture.md` "Closing the hole".
   never reimplemented in this package. `pkg/compose.tenantPrefixedInviteStore`
   (see "Configuration") is a routing/caching wrapper around
   `qrdbsdk.InviteDAOStore`, not a parallel implementation.
-- **One storage path, no fallback.** The owner's standing rule is "never use
-  fallbacks without approval." `pkg/compose` wires exactly one `InviteStore`
-  implementation, unconditionally — there is no preferred-implementation-
-  with-fallback branch to keep in sync or reason about.
+- **One storage path, no fallback.** `pkg/compose` wires exactly one
+  `InviteStore` implementation.
 
 ## Configuration
 
@@ -133,7 +139,7 @@ invite:
   max_ttl: "168h"                                    # empty -> 7 days
 ```
 
-Wired as ONE path, unconditionally: `pkg/server/server.go` calls
+Wired as one path: `pkg/server/server.go` calls
 `compose.BuildInviteStore(s.createStorage)`, which returns
 `pkg/compose.tenantPrefixedInviteStore` (`pkg/compose/invite.go`) over the
 `invites` storage. That is the same `createStorage` seam every other xkmsd
@@ -148,28 +154,13 @@ lifetime. Guarded writes (the atomic `PutIfAbsent` single-use redemption
 requires) come from whatever `storage.backend` is configured — memory,
 file, pebble and qrdb all provide a genuine atomic primitive via
 `storage.GuardedWritesUsable`, so a future backend that cannot serialize
-guarded writes fails at construction, not on the first redemption. This is
-what makes invitations work in xkmsd's **default** configuration, with no
-barrier registry required — go-xkms#1363 turns `createStorage` itself into
-a prefixed, barrier-protected, replicated view over the one shared qrdb
-datastore, and this store moves with that change automatically since it
-only ever calls `createStorage`.
-
-An earlier revision of this wiring tried `qrdbsdk.TenantInviteStore`
-(routed through the embedded qrdb node's per-tenant `Services().StoreResolver`,
-non-nil only when a `BarrierRegistry` was configured) first and fell back to
-a `createStorage`-backed store otherwise. That was removed: the owner's
-standing rule is "never use fallbacks without approval," and a
-preferred-plus-fallback pair is two storage paths to keep in sync for one
-capability. `qrdbsdk.TenantInviteStore` remains a valid `InviteStore`
-implementation (this package's own tests construct it directly, since it
-needs no `storage.Backend` at all) — it is simply not what `pkg/compose`
-builds for a running xkmsd.
+guarded writes fails at construction, not on the first redemption. Invitations
+therefore work in xkmsd's default configuration, with no barrier registry.
+`qrdbsdk.TenantInviteStore` also satisfies `InviteStore`, but a running xkmsd
+does not use it.
 
 `CreateUser` fails closed (`ErrNotConfigured`) only if `tenantPrefixedInviteStore`'s
-construction itself failed (for example `createStorage` erroring) — never
-because of a missing barrier registry, since the one wired path does not
-require one. This is not fatal to server startup: `pkg/server/server.go`
+construction itself failed (for example `createStorage` erroring). This is not fatal to server startup: `pkg/server/server.go`
 logs a warning and leaves the store unset, so the failure surfaces at the
 first `CreateUser`/redemption call rather than blocking every other
 subsystem from starting. `pkg/server/invite_config.go` parses the
@@ -184,6 +175,9 @@ subsystem from starting. `pkg/server/invite_config.go` parses the
   malformed or untrusted input, not a probeable secret.
 - `xkms.ErrNotConfigured` — no invite store (mint or redeem) or, for
   `ActivateInvitePIV`, no CA wired.
+- `xkms.ErrWebAuthnCeremony` — a failed WebAuthn step: an attestation that
+  cannot be parsed or verified, or an unknown or expired session. REST answers
+  500 and gRPC `Internal`; the invitation is not spent.
 - `pkg/webauthn.ErrRegistrationRefused` — the account named by a valid
   invitation is not eligible (wrong lifecycle, already has a credential);
   mapped to `xkms.ErrInviteUnusable` by the `pkg/xkms` orchestration so it
@@ -193,7 +187,7 @@ subsystem from starting. `pkg/server/invite_config.go` parses the
 
 - `pkg/webauthn/registration_policy_test.go`,
   `pkg/webauthn/registration_auth_test.go`,
-  `pkg/webauthn/account_standing_test.go` — `BeginRegistration`'s narrowed
+  `pkg/webauthn/account_standing_test.go` — `BeginRegistration`'s
   refusal and `BeginInviteRegistration`/`FinishInviteRegistration`'s pending-
   only acceptance, including mid-ceremony deactivation.
 - `pkg/xkms/servicer_invite_test.go` — the full orchestration: mint, begin,
@@ -202,7 +196,9 @@ subsystem from starting. `pkg/server/invite_config.go` parses the
   `effectiveInviteTTL` defaults/caps, `buildInviteURL`.
 - `pkg/xkms/servicer_user_test.go` — `CreateUser` minting, the
   `WithoutEmailLoginKey` exception, fail-closed with no invite store, and
-  rollback on mint failure.
+  rollback on mint failure. `servicer_user_invite_authz_test.go` and
+  `servicer_user_invite_audit_test.go` cover the `users:invite` decision and its
+  audit record.
 - `pkg/api/rest/handlers_invite_test.go` — the REST surface: metadata
   lookup, opaque 404s (including a redeemed token answering identically to
   an unknown one), the FIDO2 begin/finish and PIV activate wiring gaps
@@ -216,7 +212,7 @@ subsystem from starting. `pkg/server/invite_config.go` parses the
   `BeginInviteRegistration`/`FinishInviteRegistration`/`ActivateInvitePIV`
   RPCs themselves, on every transport (see `api.md`'s transport table),
   including MCP's `ErrIdentityCeremonyExcluded` for the FIDO2 Begin/Finish
-  pair.
+  pair and `ErrInviteRedemptionExcluded` for the other two.
 - `cmd/xkmsctl` — `user invite redeem`: reference parsing (full link vs.
   bare token + `--tenant-id`), method validation, and the FIDO2/PIV
   redemption paths against a mock client.
