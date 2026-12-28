@@ -17,36 +17,46 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	mcpgo "github.com/mark3labs/mcp-go/mcp"
+	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/quic-go/quic-go/http3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/jeremyhahn/go-xkms/internal/testtmp"
 	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
-	mcpapi "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport/embedded"
 	grpctransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
+	mcptransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/mcp"
 	quictransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/quic"
 	resttransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/rest"
 	unixtransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/unix"
 	unixapi "github.com/jeremyhahn/go-xkms/pkg/api/unix"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
-	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/derivedmcp"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
+
+// TestMain keeps t.TempDir() short so the unix socket path fits in sun_path
+// on runners with a deep TMPDIR.
+func TestMain(m *testing.M) { os.Exit(testtmp.Short(m.Run)) }
 
 const (
 	deriveDefaultBackend = "primary"
@@ -60,6 +70,9 @@ type deriveKeyFunc func(context.Context, *transport.DeriveKeyRequest) (*transpor
 // setupDeriveService initialises one service over two software backends. The
 // stored base key exists only in the one that is not the default, so a
 // transport that lost the request's backend cannot find it.
+//
+// The key is at version 2 with version 1 still enabled, so a transport that
+// lost the request's key version derives from the wrong one.
 func setupDeriveService(t *testing.T) *xkms.XKMSService {
 	t.Helper()
 
@@ -80,11 +93,17 @@ func setupDeriveService(t *testing.T) *xkms.XKMSService {
 	}))
 	svc, err := xkms.Get()
 	require.NoError(t, err)
+	versions, err := keyversion.NewStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	svc.SetKeyVersionStore(versions)
 
 	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
 		KeyID: deriveBaseKeyID, Backend: deriveKeyBackend, KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
 	})
 	require.NoError(t, err)
+	rotated, err := svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: deriveKeyBackend, KeyID: deriveBaseKeyID})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, rotated.KeyVersion)
 	return svc
 }
 
@@ -102,9 +121,34 @@ func connected[T interface {
 	return tr
 }
 
+// awaitSocket waits until the unix socket at path accepts a connection. It
+// returns the server's own error when started, which carries the result of the
+// server's Start, reports one first.
+func awaitSocket(path string, started <-chan error) error {
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		select {
+		case err := <-started:
+			if err == nil {
+				err = net.ErrClosed
+			}
+			return err
+		case <-deadline.C:
+			return context.DeadlineExceeded
+		case <-poll.C:
+			if probe, err := net.Dial("unix", path); err == nil {
+				return probe.Close()
+			}
+		}
+	}
+}
+
 // deriveKeyTransports serves svc on every transport and returns the DeriveKey
-// of each one's client. MCP has no listener of its own, so its call goes
-// through the JSON-RPC dispatcher with JSON parameters and a JSON result.
+// of each one's client. The MCP client calls the tool derived from the
+// KeystoreService RPC, over streamable HTTP.
 func deriveKeyTransports(t *testing.T, svc *xkms.XKMSService) map[string]deriveKeyFunc {
 	t.Helper()
 	handler := newRESTServer(t, svc)
@@ -157,15 +201,10 @@ func deriveKeyTransports(t *testing.T, svc *xkms.XKMSService) map[string]deriveK
 	socket := filepath.Join(t.TempDir(), "x.sock")
 	unixServer, err := unixapi.NewGRPCServer(&unixapi.GRPCConfig{SocketPath: socket, XKMSService: svc})
 	require.NoError(t, err)
-	go func() { _ = unixServer.Start() }()
+	started := make(chan error, 1)
+	go func() { started <- unixServer.Start() }()
 	t.Cleanup(func() { _ = unixServer.Stop(context.Background()) })
-	require.Eventually(t, func() bool {
-		probe, dialErr := net.Dial("unix", socket)
-		if dialErr != nil {
-			return false
-		}
-		return probe.Close() == nil
-	}, 10*time.Second, 10*time.Millisecond, "the unix socket must be served")
+	require.NoError(t, awaitSocket(socket, started), "the unix socket must be served")
 	unixCfg := transport.DefaultConfig()
 	unixCfg.Address = socket
 	unixClient, err := unixtransport.NewWithConfig(unixCfg)
@@ -175,32 +214,30 @@ func deriveKeyTransports(t *testing.T, svc *xkms.XKMSService) map[string]deriveK
 	embeddedClient, err := embedded.NewWithService(svc)
 	embeddedClient = connected(t, embeddedClient, err)
 
-	// MCP.
-	mcpServer, err := mcpapi.NewServer(&mcpapi.Config{Authenticator: auth.NewNoOpAuthenticator(), XKMSService: svc})
-	require.NoError(t, err)
-	overMCP := func(ctx context.Context, req *transport.DeriveKeyRequest) (*transport.DeriveKeyResponse, error) {
-		params, err := json.Marshal(req)
-		if err != nil {
-			return nil, err
-		}
-		result, err := mcpServer.InvokeMethod(ctx, "xkms.deriveKey", params)
-		if err != nil {
-			return nil, err
-		}
-		raw, err := json.Marshal(result)
-		if err != nil {
-			return nil, err
-		}
-		var resp transport.DeriveKeyResponse
-		return &resp, json.Unmarshal(raw, &resp)
-	}
+	// MCP. The client's Connect reads xkms_health; the derived tools carry the
+	// rest of the service.
+	toolServer := mcpserver.NewMCPServer("xkms-parity-test", "1.0.0")
+	toolServer.AddTool(mcpgo.Tool{Name: "xkms_health"}, func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		return mcpgo.NewToolResultText(`{"status":"ok","version":"1.0.0"}`), nil
+	})
+	derivedmcp.Register(toolServer, func(r grpc.ServiceRegistrar) {
+		pb.RegisterKeystoreServiceServer(r, grpcapi.NewService(nil, nil, svc))
+	})
+	require.Contains(t, toolServer.ListTools(), "xkms_v1_KeystoreService_DeriveKey")
+	mcpHTTP := httptest.NewServer(mcpserver.NewStreamableHTTPServer(toolServer, mcpserver.WithEndpointPath("/mcp")))
+	t.Cleanup(mcpHTTP.Close)
+	mcpCfg := transport.DefaultConfig()
+	mcpCfg.Address = mcpHTTP.URL
+	mcpCfg.TLSEnabled = false
+	mcpClient, err := mcptransport.NewWithConfig(mcpCfg)
+	mcpClient = connected(t, mcpClient, err)
 
 	return map[string]deriveKeyFunc{
 		"rest":     restClient.DeriveKey,
 		"quic":     quicClient.DeriveKey,
 		"grpc":     grpcClient.DeriveKey,
 		"unix":     unixClient.DeriveKey,
-		"mcp":      overMCP,
+		"mcp":      mcpClient.DeriveKey,
 		"embedded": embeddedClient.DeriveKey,
 	}
 }
@@ -208,7 +245,8 @@ func deriveKeyTransports(t *testing.T, svc *xkms.XKMSService) map[string]deriveK
 // TestDeriveKey_EveryTransportAgrees derives from the same parameters over
 // every transport of one service and requires the service's own answer from
 // each: from caller-supplied key material with each family of KDF inputs, and
-// from a stored key of a backend that is not the default.
+// from the superseded version of a stored key of a backend that is not the
+// default.
 func TestDeriveKey_EveryTransportAgrees(t *testing.T) {
 	svc := setupDeriveService(t)
 	transports := deriveKeyTransports(t, svc)
@@ -234,6 +272,15 @@ func TestDeriveKey_EveryTransportAgrees(t *testing.T) {
 		},
 	}
 
+	// The version the stored-key case names must matter to its answer.
+	current := *cases["stored key"]
+	current.KeyVersion = 0
+	fromCurrent, err := svc.DeriveKey(context.Background(), &current)
+	require.NoError(t, err)
+	fromFirst, err := svc.DeriveKey(context.Background(), cases["stored key"])
+	require.NoError(t, err)
+	require.NotEqual(t, fromCurrent.DerivedKey, fromFirst.DerivedKey)
+
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {
 			want, err := svc.DeriveKey(context.Background(), req)
@@ -249,4 +296,15 @@ func TestDeriveKey_EveryTransportAgrees(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAwaitSocket_ReportsStartError proves a server that cannot start is
+// reported with its own error and not as a readiness timeout.
+func TestAwaitSocket_ReportsStartError(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), strings.Repeat("x", 200))
+	server, err := unixapi.NewGRPCServer(&unixapi.GRPCConfig{SocketPath: socket, XKMSService: setupDeriveService(t)})
+	require.NoError(t, err)
+	started := make(chan error, 1)
+	go func() { started <- server.Start() }()
+	require.ErrorContains(t, awaitSocket(socket, started), "failed to create Unix socket listener")
 }
