@@ -558,6 +558,57 @@ func TestCache_KeepsMaxSize(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
+	t.Run("changed key of a returned entry", func(t *testing.T) {
+		cache := NewCache("keeps-max-changed-key", 1)
+		cache.Set("key0", []byte("value"), time.Minute)
+		entry, err := cache.Get("key0")
+		require.NoError(t, err)
+		entry.Key = "other"
+
+		cache.Set("key1", []byte("value"), time.Minute)
+		_, err = cache.Get("key0")
+		assert.ErrorIs(t, err, ErrCacheMiss)
+		_, err = cache.Get("key1")
+		assert.NoError(t, err)
+		assert.Equal(t, int64(1), stored(cache))
+		assert.Equal(t, stored(cache), cache.Size(), "the counter must match what the map holds")
+	})
+
+	// A cache that evicts by CreatedAt fails on both: equal times give it no
+	// order, and falling times the reverse of the order of writing.
+	for name, step := range map[string]time.Duration{
+		"entries that share one time":       0,
+		"changed times of returned entries": -time.Second,
+	} {
+		t.Run(name, func(t *testing.T) {
+			const maxSize = 16
+			cache := NewCache("keeps-max-write-order", maxSize)
+			for i := range maxSize {
+				cache.Set(formatKey(i), []byte("value"), time.Minute)
+			}
+			cache.Set("key0", []byte("refreshed"), time.Minute)
+
+			created := time.Now()
+			for i := range maxSize {
+				entry, err := cache.Get(formatKey(i))
+				require.NoError(t, err)
+				entry.CreatedAt = created.Add(time.Duration(i) * step)
+			}
+
+			// key1 to key15 leave in the order they were written, then key0.
+			for i := 1; i <= maxSize; i++ {
+				oldest := formatKey(i % maxSize)
+				_, err := cache.Get(oldest)
+				require.NoError(t, err, "%s left too early", oldest)
+				cache.Set(formatKey(maxSize+i), []byte("value"), time.Minute)
+				_, err = cache.Get(oldest)
+				require.ErrorIs(t, err, ErrCacheMiss, "%s must be the one that leaves", oldest)
+			}
+			assert.Equal(t, int64(maxSize), stored(cache))
+			assert.Equal(t, int64(maxSize), cache.Size())
+		})
+	}
+
 	t.Run("maximum below one keeps the newest entry", func(t *testing.T) {
 		for _, maxSize := range []int{0, -1} {
 			cache := NewCache("keeps-max-floor", maxSize)
