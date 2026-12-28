@@ -24,7 +24,7 @@ require (
 	github.com/getkin/kin-openapi v0.154.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-jose/go-jose/v4 v4.1.9
-	github.com/go-viper/mapstructure/v2 v2.5.0
+	github.com/go-viper/mapstructure/v2 v2.6.0
 	github.com/go-webauthn/webauthn v0.18.2
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/google/go-tpm v0.9.8
@@ -35,11 +35,11 @@ require (
 	github.com/gorilla/websocket v1.5.4-0.20250319132907-e064f32e3674
 	github.com/hashicorp/vault/api v1.23.0
 	github.com/jeremyhahn/go-codec v1.5.1-alpha
-	github.com/jeremyhahn/go-enclave v0.13.17-alpha
+	github.com/jeremyhahn/go-enclave v0.13.23-alpha
 	github.com/jeremyhahn/go-frost v0.3.1-alpha
-	github.com/jeremyhahn/go-luks2 v1.0.38-alpha
-	github.com/jeremyhahn/go-qrdb v0.59.41-alpha
-	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.41-alpha
+	github.com/jeremyhahn/go-luks2 v1.0.45-alpha
+	github.com/jeremyhahn/go-qrdb v0.59.82-alpha
+	github.com/jeremyhahn/go-qrdb/sdk/go v0.59.82-alpha
 	github.com/jeremyhahn/go-truststrap v0.7.1-alpha
 	github.com/jeremyhahn/go-xkms/sdk/go v0.70.0-alpha
 	github.com/kevinburke/ssh_config v1.6.0
@@ -49,7 +49,7 @@ require (
 	github.com/ovh/kmip-go v0.10.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
-	github.com/quic-go/quic-go v0.66.0
+	github.com/quic-go/quic-go v0.67.0
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/spf13/viper v1.21.0
@@ -58,7 +58,7 @@ require (
 	github.com/veraison/go-cose v1.3.0
 	github.com/veraison/swid v1.1.1-0.20230911094910-8ffdd07a22ca
 	github.com/vmihailenco/msgpack/v5 v5.4.1
-	github.com/wailsapp/wails/v2 v2.17.2
+	github.com/wailsapp/wails/v2 v2.17.4
 	github.com/weppos/publicsuffix-go v0.50.4
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78
 	github.com/zmap/zcrypto v0.0.0-20261121201429-2f4b44a7a06d
