@@ -26,6 +26,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"io/fs"
 	"math/big"
 	"net/http"
@@ -43,6 +44,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
+	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 )
 
@@ -85,6 +87,71 @@ func unusableState(t *testing.T) StorageConfig {
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
 	return localState(filepath.Join(file, "state"))
+}
+
+// watchedState stands between the client and the stores openStateBackend opens
+// for the length of a test. It counts the handles that are open and refuses the
+// guarded writes to the issued-certificate records a test wants to fail.
+type watchedState struct {
+	opened, open     atomic.Int64
+	noDelete, noSwap atomic.Bool
+}
+
+// errRefusedWrite is the answer to a write watchedState refuses.
+var errRefusedWrite = errors.New("the store refuses the write")
+
+// watchState puts a watchedState in place until the test ends.
+func watchState(t *testing.T) *watchedState {
+	t.Helper()
+	state := &watchedState{}
+	open := openStateBackend
+	openStateBackend = func(cfg StorageConfig) (xkmsstorage.Backend, error) {
+		backend, err := open(cfg)
+		if err != nil {
+			return nil, err
+		}
+		swapper, ok := backend.(xkmsstorage.CompareAndSwapper)
+		if !assert.True(t, ok) {
+			return nil, errors.Join(errRefusedWrite, backend.Close())
+		}
+		deleter, ok := backend.(xkmsstorage.CompareAndDeleter)
+		if !assert.True(t, ok) {
+			return nil, errors.Join(errRefusedWrite, backend.Close())
+		}
+		state.opened.Add(1)
+		state.open.Add(1)
+		return &watchedBackend{Backend: backend, swapper: swapper, deleter: deleter, state: state}, nil
+	}
+	t.Cleanup(func() { openStateBackend = open })
+	return state
+}
+
+// watchedBackend is one open handle of a watchedState.
+type watchedBackend struct {
+	xkmsstorage.Backend
+	swapper xkmsstorage.CompareAndSwapper
+	deleter xkmsstorage.CompareAndDeleter
+	state   *watchedState
+	closed  sync.Once
+}
+
+func (b *watchedBackend) CompareAndSwap(ctx context.Context, key string, expected, value []byte) (bool, []byte, error) {
+	if b.state.noSwap.Load() && strings.Contains(key, "issued-certificates") {
+		return false, nil, errRefusedWrite
+	}
+	return b.swapper.CompareAndSwap(ctx, key, expected, value)
+}
+
+func (b *watchedBackend) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if b.state.noDelete.Load() && strings.Contains(key, "issued-certificates") {
+		return false, errRefusedWrite
+	}
+	return b.deleter.CompareAndDelete(ctx, key, expected)
+}
+
+func (b *watchedBackend) Close() error {
+	b.closed.Do(func() { b.state.open.Add(-1) })
+	return b.Backend.Close()
 }
 
 // testAuthority is the in-process ACME server, issuing a certificate with a
@@ -689,6 +756,124 @@ func TestIssuedCertificates_ChangeIsBounded(t *testing.T) {
 	})
 	require.ErrorIs(t, err, errRecordKeepsChanging)
 	assert.Equal(t, recordAttempts, attempts)
+}
+
+// TestRenewalOrchestrator_DoesNotDeployARevokedCertificate: a certificate that
+// was revoked while its record could not be deleted is not put on disk by a
+// later check, of the process that revoked it or of another. A store that
+// refuses the mark too leaves that to the process that revoked it.
+func TestRenewalOrchestrator_DoesNotDeployARevokedCertificate(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name              string
+		unmarked, restart bool
+	}{
+		{name: "same process"},
+		{name: "same process, no mark", unmarked: true},
+		{name: "another process", restart: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state := watchState(t)
+			a := newTestAuthority(t, 60*24*time.Hour)
+			dir, out := t.TempDir(), t.TempDir()
+			// The process deploys nothing before the revocation.
+			cfg := renewed(commandConfig(a, dir), 30)
+			cm := newCertTestManager(t, cfg)
+			revoked, err := cm.Request(ctx, "web")
+			require.NoError(t, err)
+			deployedInto(cfg, out, "")
+
+			state.noDelete.Store(true)
+			state.noSwap.Store(tt.unmarked)
+			err = cm.Revoke(ctx, "web", 0)
+			require.ErrorIs(t, err, errRefusedWrite)
+			assert.ErrorContains(t, err, "serial number a1 is revoked, but its record was not deleted")
+			if tt.unmarked {
+				assert.ErrorContains(t, err, "cannot mark the record")
+			}
+			state.noSwap.Store(false)
+
+			info, err := cm.Show(ctx, "web")
+			require.NoError(t, err)
+			require.Equal(t, revoked.Certificate.Raw, info.Certificate.Raw, "the record is still there")
+			assert.Empty(t, info.KeyPEM, "its key is dropped")
+			var refused revokedCertificateError
+			require.ErrorAs(t, cm.Deploy(ctx, "web"), &refused)
+			entries, err := os.ReadDir(out)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+
+			if tt.restart {
+				cm = newCertTestManager(t, cfg)
+			}
+			results := NewRenewalOrchestrator(cfg, cm, testLogger()).CheckAndRenew(ctx)
+			require.Len(t, results, 1)
+			require.NoError(t, results[0].Error)
+			assert.True(t, results[0].Renewed)
+			info, err = cm.Show(ctx, "web")
+			require.NoError(t, err)
+			assert.Equal(t, int64(0xa2), info.Certificate.SerialNumber.Int64())
+			deployedPair(t, cfg.Certificates["web"].Deploy, info.Certificate)
+		})
+	}
+}
+
+// TestRenewalOrchestrator_ReplacesADeployedCertificateThatIsRevoked: the deploy
+// time of a revoked certificate does not make it one that is up to date.
+func TestRenewalOrchestrator_ReplacesADeployedCertificateThatIsRevoked(t *testing.T) {
+	ctx := context.Background()
+	state := watchState(t)
+	a := newTestAuthority(t, 60*24*time.Hour)
+	cfg := renewed(deployedInto(commandConfig(a, t.TempDir()), t.TempDir(), ""), 30)
+	cm := newCertTestManager(t, cfg)
+	_, err := cm.Request(ctx, "web")
+	require.NoError(t, err)
+	state.noDelete.Store(true)
+	require.ErrorIs(t, cm.Revoke(ctx, "web", 0), errRefusedWrite)
+
+	results := NewRenewalOrchestrator(cfg, newCertTestManager(t, cfg), testLogger()).CheckAndRenew(ctx)
+	require.Len(t, results, 1)
+	require.NoError(t, results[0].Error)
+	assert.True(t, results[0].Renewed)
+	assert.Equal(t, int64(2), a.issued.Load())
+}
+
+// TestCertificateManager_RevokeAgainCleansUpAMarkedRecord: the second call for
+// a marked record deletes it without a request to the server. When a replacement
+// was issued since, the mark is gone with the old record, and the call revokes
+// the replacement.
+func TestCertificateManager_RevokeAgainCleansUpAMarkedRecord(t *testing.T) {
+	ctx := context.Background()
+	for _, replaced := range []bool{false, true} {
+		t.Run("replaced "+strconv.FormatBool(replaced), func(t *testing.T) {
+			state := watchState(t)
+			a := newTestAuthority(t, 24*time.Hour)
+			cfg := commandConfig(a, t.TempDir())
+			var revocations atomic.Int64
+			a.onRevocation(func() { revocations.Add(1) })
+			_, err := newCertTestManager(t, cfg).Request(ctx, "web")
+			require.NoError(t, err)
+
+			state.noDelete.Store(true)
+			require.ErrorIs(t, newCertTestManager(t, cfg).Revoke(ctx, "web", 0), errRefusedWrite)
+			require.ErrorIs(t, newCertTestManager(t, cfg).Revoke(ctx, "web", 0), errRefusedWrite)
+			state.noDelete.Store(false)
+			require.Equal(t, int64(1), revocations.Load())
+
+			want := int64(1)
+			if replaced {
+				want = 2
+				_, err = newCertTestManager(t, cfg).Request(ctx, "web")
+				require.NoError(t, err)
+			}
+			cm := newCertTestManager(t, cfg)
+			require.NoError(t, cm.Revoke(ctx, "web", 0))
+			assert.Equal(t, want, revocations.Load())
+			_, err = cm.Show(ctx, "web")
+			var notIssued ErrNoIssuedCertificate
+			require.ErrorAs(t, err, &notIssued, "the record is deleted")
+		})
+	}
 }
 
 // TestCertificateManager_DeployInALaterServiceWritesNothing: the key ended

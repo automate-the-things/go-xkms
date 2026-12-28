@@ -556,8 +556,9 @@ func (e unrecordedCertificateError) Unwrap() error {
 }
 
 // revokedCertificateRecordError reports a certificate that the server has
-// revoked and whose record the client could not delete, so the record still
-// reads as issued. The serial number is in hexadecimal.
+// revoked and whose record the client could not delete. When Err holds a
+// certificateRecordError with the Op "mark", the record does not say either that
+// the certificate is revoked. The serial number is in hexadecimal.
 type revokedCertificateRecordError struct {
 	Name   string
 	Serial string
@@ -570,6 +571,17 @@ func (e revokedCertificateRecordError) Error() string {
 
 func (e revokedCertificateRecordError) Unwrap() error {
 	return e.Err
+}
+
+// revokedCertificateError reports a certificate that is not deployed because it
+// is revoked. The serial number is in hexadecimal.
+type revokedCertificateError struct {
+	Name   string
+	Serial string
+}
+
+func (e revokedCertificateError) Error() string {
+	return fmt.Sprintf("acme-client-service: certificate %q with serial number %s is revoked", e.Name, e.Serial)
 }
 
 // keyNotKeptError reports an issued certificate whose private key ended with

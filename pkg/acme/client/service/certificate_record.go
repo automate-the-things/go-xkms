@@ -66,6 +66,10 @@ const (
 	deploymentClaimPage = 100
 )
 
+// openStateBackend opens the store of the records in this file. A test replaces
+// it to watch or to fail what is done to the store.
+var openStateBackend = createStateBackend
+
 // errEmptyRecord reports a record that holds no certificate.
 var errEmptyRecord = errors.New("the record holds no certificate")
 
@@ -94,6 +98,11 @@ type issuedCertificateRecord struct {
 
 	IssuedAt   time.Time  `json:"issued_at"`
 	DeployedAt *time.Time `json:"deployed_at,omitempty"`
+
+	// RevokedAt is set on the record of a certificate that the server has
+	// revoked, when the record could not be deleted. The record then stands for
+	// no certificate that may be deployed.
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 
 	// KeyReference names the certificate's key in its key store. It is empty
 	// while the key ends with the process that made it.
@@ -168,7 +177,7 @@ func openClientRecords[T qrdbsdk.Entity](cfg *Config, entity, tenantEntity, natu
 		entity = tenantStatePrefix + cfg.TenantID + tenantEntity
 	}
 
-	backend, err := createStateBackend(cfg.Storage)
+	backend, err := openStateBackend(cfg.Storage)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -219,6 +228,18 @@ func (s *issuedCertificateStore) markDeployed(ctx context.Context, stored *issue
 // record of another certificate, written in its place, stays.
 func (s *issuedCertificateStore) remove(ctx context.Context, stored *issuedCertificateRecord) error {
 	return s.whileIssued(ctx, stored, s.records.DeleteIfMatch)
+}
+
+// markRevoked sets the time of the revocation on the record of the certificate
+// in stored, as load returned it. As with remove, the record of another
+// certificate stays as it is.
+func (s *issuedCertificateStore) markRevoked(ctx context.Context, stored *issuedCertificateRecord, at time.Time) error {
+	at = at.UTC()
+	return s.whileIssued(ctx, stored, func(ctx context.Context, stored *issuedCertificateRecord) (bool, error) {
+		next := *stored
+		next.RevokedAt = &at
+		return s.records.CompareAndSwap(ctx, stored, &next)
+	})
 }
 
 // whileIssued calls change with the record stored until it reports that it

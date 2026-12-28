@@ -168,6 +168,16 @@ func (ro *RenewalOrchestrator) nextStep(ctx context.Context, name string, spec *
 		return nil, err
 	}
 
+	if info.revoked {
+		// Its record is still there only because it could not be deleted.
+		return func(ctx context.Context) RenewalResult {
+			ro.logger.InfoContext(ctx, "certificate is revoked, ordering a replacement",
+				slog.String("name", name),
+			)
+			return ro.renew(ctx, name)
+		}, nil
+	}
+
 	threshold := time.Duration(spec.Renewal.DaysBefore) * 24 * time.Hour
 	if info.ExpiresAt.Before(time.Now().Add(threshold)) {
 		return func(ctx context.Context) RenewalResult {
@@ -233,7 +243,8 @@ func (ro *RenewalOrchestrator) check(ctx context.Context, name string, spec *Cer
 // CheckAndRenew performs a single renewal check across all auto-renewable
 // certificates. This is useful for testing or manual triggering. A certificate
 // with a deploy section and no recorded deployment is deployed again, or
-// replaced when its key is gone. A deployment alone is a result with neither
+// replaced when its key is gone. A revoked certificate is replaced and never
+// deployed. A deployment alone is a result with neither
 // Renewed nor, when it succeeds, Error set. A certificate that another process
 // orders or deploys is left alone and has no result.
 func (ro *RenewalOrchestrator) CheckAndRenew(ctx context.Context) []RenewalResult {
