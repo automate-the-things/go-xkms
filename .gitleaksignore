@@ -1,4 +1,2 @@
 # Gitleaks findings that are public test vectors, not secrets.
 # Format: <file>:<rule>:<line> (commit-free, so bot copies of a commit match too).
-# --data-key "ChaCha20-Poly1305": an algorithm name passed to a flag (state-key-provider unknown-algorithm test).
-test/integration/state-key-provider/provider_test.go:generic-api-key:202
