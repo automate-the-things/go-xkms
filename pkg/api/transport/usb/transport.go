@@ -133,8 +133,8 @@ type phoneTransport interface {
 	SendAndReceive(ctx context.Context, message []byte) ([]byte, error)
 }
 
-// userVerbTimeout is how long the phone has to answer a verb it may ask its
-// user about first, for at most 60 seconds.
+// userVerbTimeout is how long a verb the phone may ask its user about first,
+// for at most 60 seconds, has for its request and the answer together.
 const userVerbTimeout = 120 * time.Second
 
 // timedBus gives each Send and each Receive on a bus its own timeout. An
@@ -352,8 +352,9 @@ func (t *Transport) operationTimeout() time.Duration {
 	return pairingproto.DefaultUSBOperationTimeout
 }
 
-// verbTimeout is the timeout of one Send or Receive on the bus for a verb.
-func (t *Transport) verbTimeout(method string) time.Duration {
+// asksUser reports whether the phone may ask its user about a verb before it
+// answers.
+func asksUser(method string) bool {
 	switch method {
 	case methodPasswordStoreUnlock,
 		methodPasswordVaultStatus,
@@ -361,14 +362,51 @@ func (t *Transport) verbTimeout(method string) time.Duration {
 		methodPasswordVaultRotate,
 		methodPasswordVaultRemoveFactor,
 		methodPasswordVaultRecover:
-		return userVerbTimeout
+		return true
 	default:
-		return t.operationTimeout()
+		return false
 	}
 }
 
-// busConfig configures the bus. Its operation timeout bounds every verb, so
-// it is the longest one a verb may have; timedBus applies the verb's own.
+// exchange sends the message of a verb on bus and receives the answer. A verb
+// the phone may ask its user about has userVerbTimeout for both together; any
+// other has the operation timeout for each.
+func (t *Transport) exchange(ctx context.Context, bus phoneTransport, method string, message []byte) ([]byte, error) {
+	if !asksUser(method) {
+		timed := &timedBus{phoneTransport: bus, timeout: t.operationTimeout()}
+		return timed.SendAndReceive(ctx, message)
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, userVerbTimeout, pairingproto.ErrTimeout)
+	defer cancel()
+	if err := bus.Send(ctx, message); err != nil {
+		return nil, err
+	}
+	return bus.Receive(ctx)
+}
+
+// decodeReply decodes the reply to the request with the given ID. The ID is
+// compared before the rest is decoded, so matched is right even when a reply
+// that belongs to the request fails to decode.
+func decodeReply(plaintext []byte, id uint64) (resp *pairingproto.Response, matched bool, err error) {
+	var envelope struct {
+		ID uint64 `json:"id"`
+	}
+	if err := json.Unmarshal(plaintext, &envelope); err != nil {
+		return nil, false, fmt.Errorf("failed to decode response: %w", err)
+	}
+	if envelope.ID != id {
+		return nil, false, fmt.Errorf("response has ID %d, the request has %d", envelope.ID, id)
+	}
+	resp, err = pairingproto.DecodeResponse(plaintext)
+	if err != nil {
+		return nil, true, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return resp, true, nil
+}
+
+// busConfig configures the bus. Its operation timeout bounds each Send and
+// each Receive of every verb, so it is the longest a verb may need; exchange
+// applies the verb's own.
 func (t *Transport) busConfig() *pairingproto.USBTransportConfig {
 	cfg := pairingproto.DefaultUSBTransportConfig()
 	cfg.OperationTimeout = max(t.operationTimeout(), userVerbTimeout)
@@ -607,9 +645,11 @@ func (t *Transport) Conn() interface{} {
 // channel. The method parameter becomes the JSON-RPC method name and req its
 // params; the JSON-RPC result is unmarshalled into resp.
 //
-// The phone has the configured timeout to answer, or userVerbTimeout for a
-// verb it may ask its user about; an earlier end of ctx wins. A reply that
-// does not carry the request's ID is refused with ErrInvalidResponse and
+// Sending the request and receiving the answer each have the configured
+// timeout; a verb the phone may ask its user about has userVerbTimeout for
+// both together. An earlier end of ctx wins, but a request that waits behind
+// another one notices it only when its own turn comes. A reply that cannot be
+// matched to the request by its ID is refused with ErrInvalidResponse and
 // leaves the transport disconnected: Close it and connect again.
 func (t *Transport) Request(ctx context.Context, method string, req, resp interface{}) error {
 	rpcReq := pairingproto.NewRequest(method, req)
@@ -640,8 +680,7 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 	// The snapshot, not the field: Close nils the field under busMu to end a
 	// stalled request, and this call must still be operating on the bus it
 	// started against.
-	timed := &timedBus{phoneTransport: bus, timeout: t.verbTimeout(method)}
-	responseCiphertext, err := timed.SendAndReceive(ctx, ciphertext)
+	responseCiphertext, err := t.exchange(ctx, bus, method, ciphertext)
 	if err != nil {
 		t.connected = false
 		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
@@ -649,18 +688,18 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 
 	responsePlaintext, err := t.session.Decrypt(responseCiphertext)
 	if err != nil {
+		t.connected = false
 		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: fmt.Sprintf("failed to decrypt response: %v", err)}
 	}
 
-	rpcResp, err := pairingproto.DecodeResponse(responsePlaintext)
-	if err != nil {
-		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: fmt.Sprintf("failed to decode response: %v", err)}
-	}
-	if rpcResp.ID != rpcReq.ID {
+	rpcResp, matched, err := decodeReply(responsePlaintext, rpcReq.ID)
+	if !matched {
 		// The exchange is out of step: the reply to this request may still
 		// come, and the next request would read it.
 		t.connected = false
-		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: fmt.Sprintf("response has ID %d, the request has %d", rpcResp.ID, rpcReq.ID)}
+	}
+	if err != nil {
+		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: err.Error()}
 	}
 	if rpcResp.Error != nil {
 		return rpcError(rpcResp.Error)
