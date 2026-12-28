@@ -92,8 +92,8 @@ Every signed request must use one of `AllowedJOSEAlgorithms`
 (`pkg/acme/server/types.go:25-36`): `RS256`, `RS384`, `RS512`, `PS256`,
 `PS384`, `PS512`, `ES256`, `ES384`, `ES512`, `EdDSA`. Anything else fails to
 parse. `parseFlattenedJWS` enforces the list
-(`pkg/acme/server/handlers/service.go:1437`) on every signed request, on the
-key-change inner JWS (`key_change.go:92`) and on tenant-scoped requests
+(`pkg/acme/server/handlers/service.go:1435`) on every signed request, on the
+key-change inner JWS (`key_change.go:94`) and on tenant-scoped requests
 (`tenant_auth.go:68`).
 
 `POST-as-GET` is used throughout, per RFC 8555 §6.3: reads are POSTs with an
@@ -725,10 +725,13 @@ Errors are RFC 7807 problem documents with `urn:ietf:params:acme:error:*` types
 | request signed by a deactivated account | 401, `unauthorized` problem |
 | order, authorization, challenge or certificate that does not exist | 400, `malformed` problem |
 | renewal information for a certificate that does not exist | 404, `malformed` problem |
-| method the resource does not answer | 405, `malformed` problem |
+| method the resource does not answer | 405, `malformed` problem; xkmsd names the methods in `Allow` |
 | revoke-cert for a certificate that is already revoked | 400, `alreadyRevoked` problem |
+| revoke-cert whose audit event could not be recorded; the certificate is revoked, and a retry records the event and gets `alreadyRevoked` | 500, `serverInternal` problem |
+| stored account key that cannot be decoded; the server logs the cause | 500, `serverInternal` problem |
+| refusal that needs a fresh `Replay-Nonce` when the server cannot mint one | 500, `serverInternal` problem without a nonce |
 | record that the store could not read; the server logs the cause | 500, `serverInternal` problem |
-| new-order without identifiers, or with `notBefore` or `notAfter` (the certificate profile sets the validity) | 400, `malformed` problem |
+| new-order without identifiers, or with a `notBefore` or `notAfter` member, also an empty or null one (the certificate profile sets the validity) | 400, `malformed` problem |
 | new-order with more than 100 identifiers (`pkg/acme/server/handlers/new_order.go:38`) | 400, `malformed` problem |
 | new-order `replaces` (RFC 9773) malformed, not this account's certificate, or sharing no identifier with it | 400, `malformed` problem |
 | new-order or finalize whose `replaces` certificate another order already replaces | 409, `alreadyReplaced` problem |

@@ -342,7 +342,7 @@ RenewalInfo: baseRESTURI + "/acme/renewal-info"
 ```
 
 `baseRESTURI` is configured, not derived from the request, and
-`pkg/acme/server/handlers/service.go:1331-1336` documents the trap it prevents: a
+`pkg/acme/server/handlers/service.go:1391-1395` documents the trap it prevents: a
 mis-set base produces doubled prefixes such as `https://host/api/v1/api/v1/acme/new-account`. `xkmsd` takes it
 from `acme.external_url`: set that once, to the externally visible scheme, host
 and port, without the ACME path.
@@ -575,7 +575,7 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   (256 KiB, `request_body.go:38`) and replaces `r.Body` with a buffered
   copy; every later consumer — `TenantAuthMiddleware`
   (`handlers/tenant_auth.go:102`), and `parseKID`/`parseJWS` through
-  `parseSignedRequest` (`handlers/service.go:1349`) — calls
+  `parseSignedRequest` (`handlers/service.go:1409`) — calls
   `server.RequestBody` (`request_body.go:102`) and gets those bytes without
   touching the connection. A failed read is remembered, so a second caller
   gets the same `*server.RequestBodyError` rather than reading the rest of an
@@ -619,19 +619,19 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   fail-closed policy `TenantRateLimiter` applies per tenant with
   `MaxEntriesPerTenant` (which now defaults to the same constant,
   `tenant_rate_limiter.go:145`). Of xkmsd's five category limiters
-  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:958`), new-account is a
+  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:994`), new-account is a
   `RateLimiter` and gets these bounds directly; tenant, new-order,
   certificate and failed-validation are `TenantRateLimiter`s, already capped
   per tenant and swept by their cleanup goroutine, and their tenants and
   client keys now come only from verified accounts or the client IP.
 - **An order carries at most 100 identifiers.** `NewOrderHandler` refuses a
   larger list with `malformed` (400) before creating any authorization
-  (`pkg/acme/server/handlers/new_order.go:38,88`). `malformed`, not
+  (`pkg/acme/server/handlers/new_order.go:38,95`). `malformed`, not
   `rejectedIdentifier`: the request as a whole is refused, not any one
   identifier in it.
 - **A newOrder names only an offered profile.** An unknown `profile` is
   `invalidProfile` (400, `common.InvalidProfile`, `pkg/acme/common/errors.go:146`;
-  `new_order.go:95`). The order echoes its profile. An order with no profile
+  `new_order.go:102`). The order echoes its profile. An order with no profile
   is issued as before.
 - **`x509-svid` orders are authorized by the account's tenant binding, not a
   challenge.** The one `spiffe` identifier (`pkg/acme/common/types.go:41`)
@@ -1441,12 +1441,12 @@ through the device-identity issuer and are logged when CT is enabled.
 
 **Wiring.** `issuance.New` (`issuance.go:71`) refuses `Config.CT` without
 `Config.Chain` (`ErrInvalidConfig`). `newIssuer`
-(`pkg/acme/server/handlers/service.go:756`) sets both, for the default, the
-device-identity and the x509-svid issuer, only when `Params.CT.Enabled()` (`service.go:772`);
-`newCTPolicy` (`service.go:790`) submits over HTTP through
+(`pkg/acme/server/handlers/service.go:762`) sets both, for the default, the
+device-identity and the x509-svid issuer, only when `Params.CT.Enabled()` (`service.go:778`);
+`newCTPolicy` (`service.go:796`) submits over HTTP through
 `ct.NewHTTPLogSubmitter`, wrapped by `circuitbreaker.WrapLogSubmitter`
 (`pkg/acme/server/circuitbreaker/decorators.go:93`) when `Params.Breakers`
-is set, with `Params.CTBreaker` (`service.go:405`) or the `ct_submitter`
+is set, with `Params.CTBreaker` (`service.go:411`) or the `ct_submitter`
 defaults. An invalid policy fails `NewRestService`. xkmsd
 (`cmd/xkmsd/acme.go:411`) and the standalone `TrustedCA`
 (`pkg/acme/client/trustedca.go:468`) both build `Params.CT` from
@@ -1512,7 +1512,7 @@ CA against it:
 
 | Kind | Registered as | Guards | Wired by |
 |---|---|---|---|
-| Named (one breaker) | `ct_submitter` | CT log submission (`ct.LogSubmitter`), one breaker for all logs | `newCTPolicy` (`pkg/acme/server/handlers/service.go:790`) through `circuitbreaker.WrapLogSubmitter`, from `Params.CTBreaker`, when CT is enabled and `Params.Breakers` is set |
+| Named (one breaker) | `ct_submitter` | CT log submission (`ct.LogSubmitter`), one breaker for all logs | `newCTPolicy` (`pkg/acme/server/handlers/service.go:796`) through `circuitbreaker.WrapLogSubmitter`, from `Params.CTBreaker`, when CT is enabled and `Params.Breakers` is set |
 | Named (one breaker) | `kms` | `Params.KMSService` (the tenant KMS signer) and the reads of a tenant CA's key and certificate (`withKMSBreaker`, `pkg/acme/server/handlers/order_finalize.go:302`; a missing key or certificate does not count as a failure) | `handlers.NewRestService`, automatically, when both `Params.Breakers` and `Params.KMSService` are set |
 | Named (one breaker) | `storage` | CA/keystore-backed certificate storage (`CA.CABundleFiltered`, `GET /acme/ca-bundle`'s dependency) | `handlers.NewRestService`, from `Params.StorageBreaker` |
 | Per-target group | `http01` | the `http-01` challenge verifier, **one breaker per validation target (domain)** | `cmd/xkmsd/acme.go:buildChallengeMap` and `TrustedCA.Serve` (`pkg/acme/client/trustedca.go`, go-xkms#820), both via `pkg/acme/server/resilience.go`'s `WrapChallengeVerifiers` -> `circuitbreaker.WrapChallengeVerifierPerTarget` |
@@ -1773,7 +1773,7 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
 Every non-TCG finalize (RFC 8555 §7.4) issues through
 `pkg/acme/issuance.Issuer`; the handler calls `Issue` at
 `pkg/acme/server/handlers/order_finalize.go:1327` and `NewRestService` builds
-the issuer in `newIssuer` (`pkg/acme/server/handlers/service.go:756`).
+the issuer in `newIssuer` (`pkg/acme/server/handlers/service.go:762`).
 `Issue` (`pkg/acme/issuance/issuance.go:105`) runs, in order:
 
 1. **goodkey.** The CSR's public key passes
@@ -1814,7 +1814,7 @@ reads `unauthorized` with
 `The crypto policy does not allow the issuer's signature`.
 
 The check is `handlers.Params.IssuerSignaturePolicy`
-(`pkg/acme/server/handlers/service.go:364`); nil means no check. xkmsd sets it
+(`pkg/acme/server/handlers/service.go:370`); nil means no check. xkmsd sets it
 (`cmd/xkmsd/acme.go:424`) to `XKMSService.PermitIssuerSignature`
 (`pkg/xkms/servicer_ca.go:343`), so ACME and the XKMS issuance verbs follow one
 policy; a server without a policy store restricts nothing. The standalone
@@ -1841,7 +1841,7 @@ cannot be recorded stops issuance (`ErrAudit`, `serverInternal`;
 `pkg/acme/issuance/issuance.go:266`).
 
 **Lint configuration.** `handlers.Params.Lint`
-(`pkg/acme/server/handlers/service.go:392`) selects the lints; its zero
+(`pkg/acme/server/handlers/service.go:398`) selects the lints; its zero
 value runs every lint zlint registers. The go-xkms CA is a private PKI, so
 both xkmsd (`cmd/xkmsd/acme.go:418`) and the client's `TrustedCA`
 (`pkg/acme/client/trustedca.go:471`) run `linter.PrivatePKIConfig`
@@ -1852,7 +1852,7 @@ appear only when the CA identity configures them; the validity period is
 the operator's; and the signature algorithm is the CA key's, which may be
 Ed25519 (`pkg/ca/ca.go:2753`), not only RSA or ECDSA. xkmsd adds the operator's exclusions from `acme.lint`
 (`pkg/config/acme.go:225`, merged by `acmeLintConfig`,
-`cmd/xkmsd/acme.go:1145`):
+`cmd/xkmsd/acme.go:1181`):
 
 ```yaml
 acme:
@@ -1864,7 +1864,7 @@ acme:
 Finalize issues every identifier authorization accepted: when the
 identifier policy does not require a public suffix or does not reject
 reserved IP addresses, `newIssuer`
-(`pkg/acme/server/handlers/service.go:756`) also excludes the lints that
+(`pkg/acme/server/handlers/service.go:762`) also excludes the lints that
 refuse internal names or reserved IPs (`linter.Config.Admit`,
 `pkg/acme/linter/linter.go:115`).
 
@@ -1914,7 +1914,11 @@ The mapping an implementer needs:
 | account is deactivated, on every endpoint signed by an account, key-change included | `unauthorized` | 401 |
 | tenant of the account not active, at new-order or finalize | `unauthorized` | 401 |
 | account, order, authorization or certificate that the store could not read | `serverInternal` | 500 |
-| certificate is already revoked | `alreadyRevoked` | 400 |
+| stored account key that cannot be decoded; the cause is logged, the key is not | `serverInternal` | 500 |
+| refusal that carries a `Replay-Nonce`, `badNonce` included, when no nonce can be minted | `serverInternal` | 500 |
+| certificate is already revoked, and its audit event is recorded | `alreadyRevoked` | 400 |
+| audit event of a revocation not recorded, at the revocation or at a retry | `serverInternal` | 500 |
+| method the resource does not answer, with an `Allow` header from the router of xkmsd | `malformed` | 405 |
 | identifier not allowed by policy | `rejectedIdentifier` | 403 |
 | CAA forbids issuance | `caa` | 401 |
 | challenge validation failed (fixed detail, never the verifier's error; see "Challenge validation client") | `incorrectResponse` / `connection` | 401 / 400 |
@@ -1923,7 +1927,7 @@ The mapping an implementer needs:
 | rate limit exceeded | `rateLimited` | 429 |
 | request body over `MaxRequestBodySize` (256 KiB) | `malformed` | 413 |
 | no identifier, or more than 100, in one new-order | `malformed` | 400 |
-| new-order with `notBefore` or `notAfter` | `malformed` | 400 |
+| new-order with the member `notBefore` or `notAfter`, whatever its value (`""` and `null` included) | `malformed` | 400 |
 | order not ready to finalize | `orderNotReady` | 403 |
 | newOrder `replaces` malformed, unknown, another account's, or sharing no identifier | `malformed` | 400 |
 | certificate named by `replaces` already replaced (another order processing or valid), at newOrder or finalize | `alreadyReplaced` | 409 |
@@ -1936,6 +1940,25 @@ The mapping an implementer needs:
 | CT policy not met or submission failed (`issuance.ErrCertificateTransparency`) | `serverInternal` | 500 |
 | certificate fails lint with an error or fatal (`linter.ErrRefused`) | `badCSR` | 400 |
 | issuance audit event not recorded (`issuance.ErrAudit`) | `serverInternal` | 500 |
+
+**A revocation and its audit event.** `RevokeCertHandler` stores the audit event
+of a revocation in the certificate record (`ACMECertificate.RevocationAudit`),
+in the same save as the revoked status, and clears it when the audit logger has
+accepted it. When the audit write fails, the certificate is revoked, the client
+gets a 500, and the next revoke-cert request for the certificate writes the
+event before it is answered with `alreadyRevoked`. The event names the requester
+and the reason of the revocation, not those of the retry. If only the clearing
+of the mark fails, the next request writes the event a second time.
+
+**Key rollover.** `KeyChangeHandler` mints the nonce of its answer before it
+replaces the account key, so a client that gets an error for want of a nonce
+still has its old key.
+
+**Wrong method.** The routes of `buildACMERouter` match on the method, so a wrong
+method reaches no handler and no middleware. The router answers it through
+`RestServicer.MethodNotAllowedHandler` and sets `Allow`, for the ACME routes
+only: the cluster CA secret-delivery endpoint on the same router keeps the bare
+405.
 
 **Fail closed:** unvalidated authorization, failed CAA, an undetermined CAA
 RRset (DNS failure), failed attestation, an exceeded rate limit (standalone
@@ -2398,9 +2421,10 @@ for it, see #733), so each process mints from its own random key. A shared key
 alone does not change this: each epoch has its own prefix, and `RestService`
 registers no other node's nonce service with `nonce.MultiService`. A
 load-balanced deployment therefore needs sticky routing. Without it, a request
-that lands on another node than the one that issued the nonce is refused, on
-most endpoints as `malformed` and not as `badNonce` (see "Error semantics"),
-so a client that retries only on `badNonce` does not recover by itself.
+that lands on another node than the one that issued the nonce is refused with
+`badNonce` on every signed endpoint, with a fresh nonce of the node that
+refused it (see "Error semantics"). A client that retries on `badNonce`
+recovers when the retry reaches that node.
 
 Migration: the ACME object model is RFC-defined on the wire and internal in
 storage. Changing the storage layout requires a data migration step.
@@ -2542,7 +2566,7 @@ events it counts, not left to accumulate unread (#734):
 - **Order creation and status transitions** — `NewOrderHandler` increments
   `acme_active_orders` and, per created challenge,
   `acme_pending_challenges` on a successful save
-  (`pkg/acme/server/handlers/new_order.go:277`). The order's three terminal
+  (`pkg/acme/server/handlers/new_order.go:284`). The order's three terminal
   transitions each decrement `acme_active_orders`: an authorization failing
   during challenge validation (`pkg/acme/server/handlers/challenge.go:639`),
   a successful finalize (`pkg/acme/server/handlers/order_finalize.go:1498`),
@@ -2566,7 +2590,7 @@ events it counts, not left to accumulate unread (#734):
 - **Revocation** — `RevokeCertHandler` records
   `acme_certificates_revoked_total` (and the tenant-scoped counter) once the
   CA has revoked the certificate and the record is persisted
-  (`pkg/acme/server/handlers/revoke_cert.go:204`).
+  (`pkg/acme/server/handlers/revoke_cert.go:212`).
 - **Account creation** — `NewAccountHandler` records
   `acme_accounts_created_total` and increments
   `acme_tenant_active_accounts` for a tenant-bound account
