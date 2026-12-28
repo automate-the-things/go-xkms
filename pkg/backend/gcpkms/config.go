@@ -148,11 +148,12 @@ func (c *Config) KeyRingName() string {
 // String returns a string representation of the config with sensitive data masked.
 func (c *Config) String() string {
 	credsMask := "<not set>"
-	if c.Credentials != nil {
+	switch {
+	case c.Credentials != nil:
 		credsMask = "<source>"
-	} else if c.CredentialsFile != "" {
+	case c.CredentialsFile != "":
 		credsMask = maskPath(c.CredentialsFile)
-	} else if len(c.CredentialsJSON) > 0 {
+	case len(c.CredentialsJSON) > 0:
 		credsMask = fmt.Sprintf("<json: %d bytes>", len(c.CredentialsJSON))
 	}
 

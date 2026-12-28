@@ -288,15 +288,15 @@ func (b *Backend) initClient(ctx context.Context) error {
 
 	var client *azkeys.Client
 	clientOptions := &azkeys.ClientOptions{ClientOptions: azcore.ClientOptions{Transport: b.transport}}
-
-	if b.config.Credentials != nil {
+	switch {
+	case b.config.Credentials != nil:
 		// The credential source, when set, is the only credential used
 		var err error
 		client, err = azkeys.NewClient(b.config.VaultURL, &tokenCredential{source: b.config.Credentials}, clientOptions)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to create Azure Key Vault client", Err: err}
 		}
-	} else if b.hasServicePrincipal() {
+	case b.hasServicePrincipal():
 		// Use ClientSecretCredential for service principal authentication
 		// with additional allowed tenants
 		credOptions := &azidentity.ClientSecretCredentialOptions{
@@ -312,7 +312,7 @@ func (b *Backend) initClient(ctx context.Context) error {
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to create Azure Key Vault client", Err: err}
 		}
-	} else {
+	default:
 		// Use DefaultAzureCredential for managed identity or other auth methods
 		credOptions := &azidentity.DefaultAzureCredentialOptions{
 			AdditionallyAllowedTenants: []string{"*"},

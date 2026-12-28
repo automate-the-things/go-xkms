@@ -210,11 +210,11 @@ func (b *Backend) initSecretsClient(ctx context.Context) error {
 	var client *azsecrets.Client
 	var err error
 	clientOptions := &azsecrets.ClientOptions{ClientOptions: azcore.ClientOptions{Transport: b.transport}}
-
-	if b.config.Credentials != nil {
+	switch {
+	case b.config.Credentials != nil:
 		// The credential source, when set, is the only credential used
 		client, err = azsecrets.NewClient(b.config.VaultURL, &tokenCredential{source: b.config.Credentials}, clientOptions)
-	} else if b.hasServicePrincipal() {
+	case b.hasServicePrincipal():
 		// Use ClientSecretCredential for service principal authentication
 		credOptions := &azidentity.ClientSecretCredentialOptions{
 			AdditionallyAllowedTenants: []string{"*"},
@@ -224,7 +224,7 @@ func (b *Backend) initSecretsClient(ctx context.Context) error {
 			return &errs.Wrapped{Msg: "failed to create client secret credential", Err: credErr}
 		}
 		client, err = azsecrets.NewClient(b.config.VaultURL, cred, clientOptions)
-	} else {
+	default:
 		// Use DefaultAzureCredential for managed identity or other auth methods
 		credOptions := &azidentity.DefaultAzureCredentialOptions{
 			AdditionallyAllowedTenants: []string{"*"},
