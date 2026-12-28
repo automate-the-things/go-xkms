@@ -103,6 +103,8 @@ func Verify(doc Document, nonce []byte, keys *Keys, now time.Time) (Claims, erro
 	switch doc.Provider {
 	case ProviderGCP:
 		verify = verifyGCP
+	case ProviderAzure:
+		verify = verifyAzure
 	default:
 		return Claims{}, fmt.Errorf("%w: %q", ErrUnknownProvider, doc.Provider)
 	}
