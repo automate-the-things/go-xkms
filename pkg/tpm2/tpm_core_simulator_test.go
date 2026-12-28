@@ -40,6 +40,8 @@ func TestSplitHostPort_ParsesAndRejects(t *testing.T) {
 			{"localhost:2321", "localhost", 2321},
 			{"tpm-simulator:2421", "tpm-simulator", 2421},
 			{":2321", "", 2321},
+			{"[::1]:2321", "::1", 2321},
+			{"[fe80::1%eth0]:2421", "fe80::1%eth0", 2421},
 		} {
 			host, port, err := splitHostPort(tc.addr)
 			require.NoError(t, err, "address %q must parse", tc.addr)
@@ -55,6 +57,8 @@ func TestSplitHostPort_ParsesAndRejects(t *testing.T) {
 			"",            // empty
 			"host:notnum", // non-numeric port
 			"host:",       // empty port
+			"::1:2321",    // IPv6 without brackets
+			"host:70000",  // port out of range
 		} {
 			host, port, err := splitHostPort(addr)
 			require.Error(t, err, "address %q must be rejected", addr)

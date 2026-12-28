@@ -71,6 +71,8 @@ func TestTPMPolicyClassOf(t *testing.T) {
 		{"duplicate branch name", &tpmpolicy.InvalidBranchError{Branch: "next", Err: tpmpolicy.ErrDuplicateBranch}, ClassInvalidArgument},
 		{"branch without a pcr condition", &tpmpolicy.InvalidBranchError{Err: tpmpolicy.ErrNoPCRCondition}, ClassInvalidArgument},
 		{"refused reference values", &tpmpolicy.ReferenceValuesError{Op: "verify the signed CoRIM", Err: refvalue.ErrSignature}, ClassInvalidArgument},
+		{"stored policy not in its created form", &tpmpolicy.StoredPolicyError{Scope: "acme", Policy: "boot", Err: &tpmpolicy.InvalidBranchError{Branch: "next", Err: &tpmpolicy.DuplicateConditionError{Type: tpmpolicy.ConditionPCR}}}, ClassFailedPrecondition},
+		{"stored policy with two branches of one name", &tpmpolicy.StoredPolicyError{Scope: "acme", Policy: "boot", Err: tpmpolicy.ErrDuplicateBranch}, ClassFailedPrecondition},
 		{"no reference signer", tpmpolicy.ErrNoReferenceSigner, ClassFailedPrecondition},
 	}
 	for _, tt := range tests {

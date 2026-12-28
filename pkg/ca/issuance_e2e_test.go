@@ -262,12 +262,13 @@ func newIssuingCA(t *testing.T, config *ca.MultiIdentityCAConfig, registry ca.Pr
 	require.NoError(t, err)
 
 	trustedCA, err := ca.NewFromMultiIdentityConfig(&ca.MultiIdentityParams{
-		Config:          config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       certStore,
-		Profiles:        registry,
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        certStore,
+		Profiles:         registry,
 	})
 	require.NoError(t, err)
 	require.NoError(t, trustedCA.Init(context.Background()))
@@ -296,12 +297,13 @@ func newHierarchicalIssuingCA(t *testing.T, config *ca.MultiIdentityCAConfig, re
 	require.NoError(t, err)
 
 	trustedCA, err := ca.NewHierarchicalCA(&ca.MultiIdentityParams{
-		Config:          config,
-		KeyStore:        backend,
-		BackendForStore: singleBackendFactory(backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       certStore,
-		Profiles:        registry,
+		Config:           config,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        certStore,
+		Profiles:         registry,
 	})
 	require.NoError(t, err)
 	require.NoError(t, trustedCA.Init(context.Background()))

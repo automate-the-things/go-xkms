@@ -41,4 +41,63 @@ type AlgorithmsResponse struct {
 
 	// KeyEncapsulation lists algorithms available for key encapsulation mechanisms.
 	KeyEncapsulation []AlgorithmInfo `json:"key_encapsulation"`
+
+	// Signatures lists the signature algorithm names the signing keys
+	// above produce (SignatureAlgorithmName; a post-quantum signature is
+	// named by its key algorithm, e.g. "ML-DSA-65").
+	Signatures []string `json:"signatures,omitempty"`
+
+	// Hashes lists the hash names the build supports (HashName).
+	Hashes []string `json:"hashes,omitempty"`
+
+	// AEADs lists the AEAD names the build supports (AEADAlgorithm).
+	AEADs []string `json:"aeads,omitempty"`
+
+	// KeyWraps lists the key-wrap names the build supports
+	// (KeyWrapAlgorithm).
+	KeyWraps []string `json:"key_wraps,omitempty"`
+
+	// Suites lists the key-encapsulation suites the build implements,
+	// named "<KEM>/<KDF>/<AEAD>" (docs/crypto-agility/engineering.md §1).
+	Suites []string `json:"suites,omitempty"`
+
+	// LUKS2Ciphers, LUKS2KeySizes, LUKS2KDFs and LUKS2Integrity list the
+	// LUKS2 volume header values the build formats: cipher specs, volume
+	// key sizes in bits, keyslot KDFs and integrity modes.
+	LUKS2Ciphers   []string `json:"luks2_ciphers,omitempty"`
+	LUKS2KeySizes  []string `json:"luks2_key_sizes,omitempty"`
+	LUKS2KDFs      []string `json:"luks2_kdfs,omitempty"`
+	LUKS2Integrity []string `json:"luks2_integrity,omitempty"`
+
+	// OCICryptCiphers lists the ocicrypt image layer ciphers the build
+	// encrypts with.
+	OCICryptCiphers []string `json:"ocicrypt_ciphers,omitempty"`
+
+	// Allowed is, for an authenticated caller only, the set its tenant may
+	// use: per use, the supported names filtered by the operator policy and
+	// the tenant's policy (§4). It is absent for an anonymous caller.
+	Allowed *AllowedAlgorithms `json:"allowed,omitempty"`
+}
+
+// AllowedAlgorithms is the allowed set of an authenticated caller's tenant.
+type AllowedAlgorithms struct {
+	// Tenant is the tenant whose policy filtered the set.
+	Tenant string `json:"tenant"`
+
+	// Uses holds one entry per use of the contract's §3, in its order.
+	Uses []AllowedUse `json:"uses"`
+}
+
+// AllowedUse is the allowed set of one use.
+type AllowedUse struct {
+	// Use is the use's name (e.g. "signed-document").
+	Use string `json:"use"`
+
+	// Allowed lists the names the use may choose, sorted.
+	Allowed []string `json:"allowed"`
+
+	// Default is the name chosen when neither side states a preference:
+	// the use's default when allowed, else the strongest allowed name. It
+	// is empty when nothing is allowed.
+	Default string `json:"default,omitempty"`
 }

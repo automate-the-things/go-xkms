@@ -21,34 +21,28 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protoreflect"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// TestModule_PublicGRPCMethods_AdmitsUnannotatedLogin pins the rule the
-// unified listener applies: a KeystoreService RPC with no
-// (qrdb.v1.permission) option is default-denied by qrdb's reflection
-// interceptor unless PublicGRPCMethods lists it. The passkey login RPCs are
-// how an unauthenticated caller obtains a token, so each must be
-// unannotated and listed, or login is unreachable over the listener.
-func TestModule_PublicGRPCMethods_AdmitsUnannotatedLogin(t *testing.T) {
+// TestModule_PublicGRPCMethods_EveryRPCCarriesAPermission pins the rule the
+// unified listener applies: go-qrdb refuses to start a module whose RPC has
+// no (qrdb.v1.permission) option and is not in PublicGRPCMethods, and the
+// keystore plane lists none. So every KeystoreService RPC, the passkey login
+// and invitation RPCs included, must carry a permission.
+func TestModule_PublicGRPCMethods_EveryRPCCarriesAPermission(t *testing.T) {
 	m, err := NewModule(func() *xkms.XKMSService { return nil })
 	require.NoError(t, err)
-	public := map[string]bool{}
-	for _, name := range m.PublicGRPCMethods() {
-		public[name] = true
-	}
+	require.Empty(t, m.PublicGRPCMethods())
 
 	svc := xkmsv1.File_pkg_api_grpc_proto_xkmsv1_xkms_proto.Services().ByName("KeystoreService")
 	require.NotNil(t, svc)
-	for _, rpc := range []string{"BeginAuthentication", "FinishAuthentication"} {
-		md := svc.Methods().ByName(protoreflect.Name(rpc))
-		require.NotNil(t, md, rpc)
+	methods := svc.Methods()
+	for i := 0; i < methods.Len(); i++ {
+		md := methods.Get(i)
 		perm, _ := proto.GetExtension(md.Options(), qrdbv1.E_Permission).(string)
-		assert.Empty(t, perm, "%s carries a permission; drop it from PublicGRPCMethods", rpc)
-		full := fmt.Sprintf("/%s/%s", svc.FullName(), rpc)
-		assert.True(t, public[full], "%s is default-denied on the unified listener", full)
+		assert.NotEmpty(t, perm, "%s has no permission; go-qrdb refuses to start the module",
+			fmt.Sprintf("/%s/%s", svc.FullName(), md.Name()))
 	}
 }

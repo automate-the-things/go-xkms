@@ -127,6 +127,7 @@ func TestBuild_NoDependenciesLeavesEveryFeatureOffWithTypedReasons(t *testing.T)
 		FeatureTrustRoots:           "DAO factory",
 		FeatureDevices:              "DAO factory",
 		FeatureAttestationAppraisal: "DAO factory",
+		FeatureCryptoPolicies:       "DAO factory",
 	}, missing)
 
 	assert.Nil(t, st.PasswordStore)

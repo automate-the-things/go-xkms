@@ -269,6 +269,9 @@ var (
 
 	// ErrCreateTenantFailed is the sentinel error "failed to create tenant".
 	ErrCreateTenantFailed = errors.New("failed to create tenant")
+	// ErrReadAdminCertFailed reports a tenant create whose --admin-cert file
+	// could not be read.
+	ErrReadAdminCertFailed = errors.New("failed to read the first admin certificate")
 
 	// ErrCreateUserFailed is the sentinel error "failed to create user".
 	ErrCreateUserFailed = errors.New("failed to create user")
@@ -385,6 +388,9 @@ var (
 
 	// ErrExportKeyFailed is the sentinel error "failed to export key".
 	ErrExportKeyFailed = errors.New("failed to export key")
+
+	// ErrEmptyExportedKey is the sentinel error "export returned no wrapped key material".
+	ErrEmptyExportedKey = errors.New("export returned no wrapped key material")
 
 	// ErrExportPIVCertificateFailed is the sentinel error "failed to export PIV certificate".
 	ErrExportPIVCertificateFailed = errors.New("failed to export PIV certificate")
@@ -509,6 +515,18 @@ var (
 	// ErrGenerateCRLFailed is the sentinel error "failed to generate CRL".
 	ErrGenerateCRLFailed = errors.New("failed to generate CRL")
 
+	// ErrOfflineSigningRequestsFailed is the sentinel error "failed to list
+	// the offline root's signing requests".
+	ErrOfflineSigningRequestsFailed = errors.New("failed to list the offline root's signing requests")
+
+	// ErrReadIssuedCAFileFailed is the sentinel error "failed to read issued
+	// CA certificate file".
+	ErrReadIssuedCAFileFailed = errors.New("failed to read issued CA certificate file")
+
+	// ErrImportIssuedCAFailed is the sentinel error "failed to import issued
+	// CA certificate".
+	ErrImportIssuedCAFailed = errors.New("failed to import issued CA certificate")
+
 	// ErrGenerateFROSTKeyFailed is the sentinel error "failed to generate FROST key".
 	ErrGenerateFROSTKeyFailed = errors.New("failed to generate FROST key")
 
@@ -610,6 +628,9 @@ var (
 
 	// ErrInvalidKeyType is the sentinel error "invalid key type".
 	ErrInvalidKeyType = errors.New("invalid key type")
+
+	// ErrInvalidValidityDays is the sentinel error "--validity must be between 0 and 106751 days".
+	ErrInvalidValidityDays = errors.New("--validity must be between 0 and 106751 days")
 
 	// ErrInvalidMessageHex is the sentinel error "invalid message hex".
 	ErrInvalidMessageHex = errors.New("invalid message hex")
@@ -897,6 +918,18 @@ var (
 	// ErrInvalidEndorsementFlags is the sentinel error "invalid attestation
 	// endorsement flags".
 	ErrInvalidEndorsementFlags = errors.New("invalid attestation endorsement flags")
+
+	// ErrGetCryptoPolicyFailed is the sentinel error "failed to get the
+	// crypto policy".
+	ErrGetCryptoPolicyFailed = errors.New("failed to get the crypto policy")
+
+	// ErrSetCryptoPolicyFailed is the sentinel error "failed to set the
+	// crypto policy".
+	ErrSetCryptoPolicyFailed = errors.New("failed to set the crypto policy")
+
+	// ErrInvalidCryptoPolicyFlags is the sentinel error "invalid crypto
+	// policy flags".
+	ErrInvalidCryptoPolicyFlags = errors.New("invalid crypto policy flags")
 
 	// ErrPutAttestationReferenceValuesFailed is the sentinel error "failed to
 	// put the attestation reference values".

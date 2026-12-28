@@ -193,7 +193,7 @@ func TestPendingDeletionKey_RotateRefused(t *testing.T) {
 	require.ErrorAs(t, err, &unavailable)
 	assert.Equal(t, keypolicy.StatusPendingDeletion, unavailable.Status)
 
-	_, err = svc.rotateKey(ctx, svc.backends["software"], "software", "signer")
+	_, err = svc.rotateKey(ctx, svc.backends["software"], "software", "signer", nil)
 	require.ErrorAs(t, err, &unavailable, "every caller of rotateKey is refused")
 }
 

@@ -217,9 +217,50 @@ func printAppraisalResult(p *Printer, result any) {
 		}
 		lines = append(lines, line)
 	}
+	lines = append(lines, stageLines("Firmware", res.FirmwareStages)...)
+	lines = append(lines, stageLines("Boot", res.BootStages)...)
 	if err := p.PrintMessage(strings.Join(lines, "\n")); err != nil {
 		handleError(err)
 	}
+}
+
+// stageLines prints a layer's stage claims, one line each: a measured
+// stage with its register and event position, an endorsed stage with the
+// report that covers it, and an unlisted event by its place alone.
+func stageLines(layer string, stages client.AttestationStageList) []string {
+	var lines []string
+	for _, s := range stages {
+		// A claim by register alone (no position) stands for every event of
+		// its kind on that register: it still names the register.
+		var place string
+		switch {
+		case s.Register != nil && s.Position != nil:
+			place = fmt.Sprintf("PCR %d event %d", *s.Register, *s.Position)
+		case s.Register != nil:
+			place = fmt.Sprintf("PCR %d", *s.Register)
+		}
+		// Names come from the signed document: a control character in one
+		// must not break the line or change what the terminal shows.
+		stage, class, report := escapeControl(s.Stage), escapeControl(s.Class), escapeControl(s.Report)
+		var line string
+		switch {
+		case s.Stage == "" && s.Register != nil && s.Position == nil:
+			line = fmt.Sprintf("%s events at %s: %s", layer, place, class)
+		case s.Stage == "":
+			line = fmt.Sprintf("%s event at %s: %s", layer, place, class)
+		case s.Report != "":
+			line = fmt.Sprintf("%s stage %s: %s by %s", layer, stage, class, report)
+		case place != "":
+			line = fmt.Sprintf("%s stage %s: %s at %s", layer, stage, class, place)
+		default:
+			line = fmt.Sprintf("%s stage %s: %s", layer, stage, class)
+		}
+		if len(s.Digest) > 0 {
+			line += fmt.Sprintf(" (%s %x)", escapeControl(s.Algorithm), s.Digest)
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 func init() {

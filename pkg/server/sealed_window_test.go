@@ -20,6 +20,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -371,6 +372,96 @@ func TestServeSealedWindow_NodeServingUsesUnifiedTLS(t *testing.T) {
 		t.Fatal("serveSealedWindow did not return after the barrier was unsealed")
 	}
 	assert.False(t, node.IsSealed())
+}
+
+// TestServeSealedWindow_HTTP3FollowsSwitch: while the barrier is sealed the
+// window obeys rest.http3 (#2653). The node config comes from
+// buildXKMSQRDBConfig, as in initEmbeddedQRDBNode. Off, the REST port has no
+// UDP socket and its answers carry no Alt-Svc; the "on" half proves both
+// probes detect the HTTP/3 listener.
+func TestServeSealedWindow_HTTP3FollowsSwitch(t *testing.T) {
+	for name, enabled := range map[string]bool{"on": true, "off": false} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			port := freeLoopbackPort(t)
+			cfg := createMinimalConfig(t)
+			cfg.Datastore = config.DatastoreConfig{Path: t.TempDir(), Engine: "pebble"}
+			cfg.Barrier.Strategy = "passphrase"
+			cfg.Server.RESTPort = port
+			cfg.Protocols = config.ProtocolsConfig{REST: true}
+			cfg.REST.HTTP3 = &enabled
+			s := testSealedWindowServer(t, cfg)
+			s.nodeSealEnabled = true
+			qcfg := s.buildXKMSQRDBConfig()
+			require.True(t, qcfg.Seal.Enabled)
+
+			tlsCfg, err := s.buildUnifiedTLSConfig()
+			require.NoError(t, err)
+			s.sealedWindowTLS = tlsCfg
+			served, err := s.ensureBootstrapCert()
+			require.NoError(t, err)
+			leaf, err := x509.ParseCertificate(served.Certificate[0])
+			require.NoError(t, err)
+			roots := x509.NewCertPool()
+			roots.AddCert(leaf)
+
+			// First boot initializes the barrier, without transports; the
+			// second one supplies the wrong passphrase and stays sealed.
+			bootCfg := s.buildXKMSQRDBConfig()
+			bootCfg.Protocols = qrdbsdk.DaemonProtocolsConfig{}
+			bootstrap, err := qrdbnode.NewStandaloneNode(ctx, bootCfg, nil,
+				qrdbnode.WithLogger(slog.Default()), qrdbnode.WithSealPassphrase([]byte("right")))
+			require.NoError(t, err)
+			require.NoError(t, bootstrap.Close())
+			node, err := qrdbnode.NewStandaloneNode(ctx, qcfg, []qrdbserver.ServerOption{qrdbserver.WithServerTLS(tlsCfg)},
+				qrdbnode.WithLogger(slog.Default()), qrdbnode.WithSealPassphrase([]byte("wrong")),
+				qrdbnode.WithHTTP3(cfg.REST.HTTP3Enabled()))
+			require.NoError(t, err)
+			defer func() { _ = node.Close() }()
+			require.True(t, node.IsSealed())
+
+			done := make(chan error, 1)
+			go func() { done <- s.serveSealedWindow(node) }()
+
+			transport := &http.Transport{TLSClientConfig: &tls.Config{
+				RootCAs: roots, ServerName: "127.0.0.1", MinVersion: tls.VersionTLS13}}
+			defer transport.CloseIdleConnections()
+			client := &http.Client{Timeout: 2 * time.Second, Transport: transport}
+			addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+			var altSvc string
+			require.Eventually(t, func() bool {
+				resp, getErr := client.Get("https://" + addr + "/health")
+				if getErr != nil {
+					return false
+				}
+				_ = resp.Body.Close()
+				altSvc = resp.Header.Get("Alt-Svc")
+				return true
+			}, 10*time.Second, 50*time.Millisecond, "the sealed window never answered REST")
+
+			pc, bindErr := net.ListenPacket("udp", addr)
+			if bindErr == nil {
+				_ = pc.Close()
+			}
+			require.True(t, node.IsSealed(), "the probes must run while the window is open")
+			if enabled {
+				assert.Error(t, bindErr, "with rest.http3 true the window must own the UDP port")
+				assert.Contains(t, altSvc, "h3")
+			} else {
+				assert.NoError(t, bindErr, "with rest.http3 false the window must bind no UDP socket")
+				assert.Empty(t, altSvc, "with rest.http3 false the window must send no Alt-Svc")
+			}
+
+			s.cancel()
+			select {
+			case winErr := <-done:
+				var canceled *qrdbserver.SealedWindowCanceledError
+				require.ErrorAs(t, winErr, &canceled)
+			case <-time.After(5 * time.Second):
+				t.Fatal("cancellation must close the sealed window")
+			}
+		})
+	}
 }
 
 // freeLoopbackPort returns a TCP port the kernel had free on 127.0.0.1.

@@ -324,10 +324,10 @@ resp, err := http.Post(url, "application/octet-stream",
 
 ## Related Documentation
 
-- [Backend Architecture](../../docs/architecture/backends.md)
-- [Key Management Guide](../../docs/guides/key-management.md)
-- [Security Best Practices](../../docs/security/best-practices.md)
-- [API Reference](../../docs/api/backend.md)
+- [Crypto Backends Architecture](../../../docs/crypto-backends/architecture.md)
+- [Key Management User Guide](../../../docs/key-management/user.md)
+- [Threat Model](../../../docs/threat-model.md)
+- [Crypto Backends API](../../../docs/crypto-backends/api.md)
 
 ## License
 

@@ -351,7 +351,7 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 	assert.NotNil(t, algs)
 
 	// MCP surface: the node's real MCP server (Streamable HTTP at /mcp)
-	// carries the module's xkms_* tools. An anonymous client cannot open a
+	// carries the module's public xkms_* tools. An anonymous client cannot open a
 	// session; with the session JWT the rewritten MCP transport client
 	// connects (health via the xkms_health tool) and drives a module tool.
 	mcpConfig := &apitransport.Config{
@@ -359,9 +359,13 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 		TLSEnabled: true,
 		TLSCAFile:  caFile,
 	}
-	anonymous, err := mcptransport.NewWithConfig(mcpConfig)
-	require.NoError(t, err)
-	require.Error(t, anonymous.Connect(ctx), "an anonymous MCP session must be refused")
+	// go-qrdb v0.59 admits the public xkms_health tool without a caller, so
+	// an anonymous client connects; every protected tool still refuses it.
+	anonymous := mcptool.NewClient(mcpConfig)
+	require.NoError(t, anonymous.Connect(ctx), "the public health tool opens an anonymous session")
+	t.Cleanup(func() { _ = anonymous.Close() })
+	require.Error(t, anonymous.CallTool(ctx, "xkms_v1_KeystoreService_ListBackends", nil, nil),
+		"a protected MCP tool must refuse an anonymous session")
 
 	mcpConfig.JWTToken = session
 	mcpClient, err := mcptransport.NewWithConfig(mcpConfig)
@@ -375,22 +379,24 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 	assert.NotNil(t, mcpAlgs)
 
 	// The AdminService methods are MCP tools on the same server: a session
-	// whose roles grant no admin permission is refused the tool, and the
-	// admin session JWT drives admin.getStatus to the configured service.
+	// whose roles grant no admin permission is refused the tool go-qrdb
+	// derives from GetStatus, and the admin session JWT drives it to the
+	// configured service.
+	const getStatusTool = "trustedca_admin_v1_AdminService_GetStatus"
 	unprivilegedConfig := *mcpConfig
 	unprivilegedConfig.JWTToken = mintTestSessionJWTForSubject(t, "e2e-no-roles")
 	unprivilegedMCP := mcptool.NewClient(&unprivilegedConfig)
 	require.NoError(t, unprivilegedMCP.Connect(ctx), "any valid session opens an MCP session")
 	t.Cleanup(func() { _ = unprivilegedMCP.Close() })
-	assert.Error(t, unprivilegedMCP.Call(ctx, "admin.getStatus", map[string]any{}, nil),
-		"admin.getStatus must refuse a session without the admin permission")
+	assert.Error(t, unprivilegedMCP.CallTool(ctx, getStatusTool, nil, nil),
+		"GetStatus must refuse a session without the admin permission")
 
 	adminMCP := mcptool.NewClient(mcpConfig)
 	require.NoError(t, adminMCP.Connect(ctx), "a session JWT must open an MCP session for the admin tools")
 	t.Cleanup(func() { _ = adminMCP.Close() })
 	var mcpStatus map[string]any
-	require.NoError(t, adminMCP.Call(ctx, "admin.getStatus", map[string]any{}, &mcpStatus),
-		"the admin.getStatus MCP tool must serve over the unified MCP port")
+	require.NoError(t, adminMCP.CallTool(ctx, getStatusTool, nil, &mcpStatus),
+		"the GetStatus MCP tool must serve over the unified MCP port")
 	assert.Equal(t, e2eAdminIdentity, mcpStatus["identity"])
 }
 

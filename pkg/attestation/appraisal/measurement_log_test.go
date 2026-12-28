@@ -30,6 +30,47 @@ func expectedExtend(register, measurement []byte) []byte {
 	return next[:]
 }
 
+// A launch entry replays only when its fields are the one encoding of its
+// measured bytes: digests that are not canonical, or a label with a
+// control character, are refused even when the measurement matches them.
+func TestCheckLaunchEntry_RefusesAmbiguousFields(t *testing.T) {
+	base := measuredEntry("web", "")
+	if err := checkLaunchEntry(&base); err != nil {
+		t.Fatalf("canonical entry: %v", err)
+	}
+	other := "sha256:" + strings.Repeat("0d", sha256.Size)
+	cases := map[string]func(e *MeasurementLogEntry){
+		"image holds the config": func(e *MeasurementLogEntry) {
+			e.ImageDigest = e.ImageDigest + "\x00" + other
+		},
+		"config holds the image": func(e *MeasurementLogEntry) { e.ConfigDigest = other + "\x00" + e.ConfigDigest },
+		"uppercase hex":          func(e *MeasurementLogEntry) { e.ImageDigest = strings.ToUpper(e.ImageDigest) },
+		"short digest":           func(e *MeasurementLogEntry) { e.ConfigDigest = "sha256:abcd" },
+		"unknown algorithm":      func(e *MeasurementLogEntry) { e.ImageDigest = "md5:" + strings.Repeat("0", 32) },
+		"no algorithm":           func(e *MeasurementLogEntry) { e.ImageDigest = strings.Repeat("0", 64) },
+		"NUL in label":           func(e *MeasurementLogEntry) { e.TrustLabel = "web\x00prod" },
+	}
+	for name, mutate := range cases {
+		e := base
+		mutate(&e)
+		e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
+		if err := checkLaunchEntry(&e); err == nil {
+			t.Fatalf("%s: an ambiguous launch entry was accepted", name)
+		}
+	}
+	// The two spellings the refusal exists for encode the same bytes.
+	a := LaunchMeasurementRecord(base.ImageDigest+"\x00"+other, base.ConfigDigest, base.PolicyDigest, "web")
+	b := LaunchMeasurementRecord(base.ImageDigest, other+"\x00"+base.ConfigDigest, base.PolicyDigest, "web")
+	if !bytes.Equal(a, b) {
+		t.Fatal("the delimiter-shifted fields no longer collide; the test no longer covers the finding")
+	}
+	for _, alg := range []string{"sha384:" + strings.Repeat("ab", 48), "sha512:" + strings.Repeat("ab", 64)} {
+		if !canonicalDigest(alg) {
+			t.Fatalf("%s is canonical", alg)
+		}
+	}
+}
+
 func TestLaunchMeasurementRecord_Bytes(t *testing.T) {
 	got := LaunchMeasurementRecord("sha256:aa", "sha256:bb", "sha256:cc", "prod")
 	want := []byte("quicbaas-container-launch/v2\x00sha256:aa\x00sha256:bb\x00sha256:cc\x00prod")

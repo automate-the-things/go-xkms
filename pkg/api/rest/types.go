@@ -42,7 +42,7 @@ type ListBackendsResponse struct {
 // GenerateKeyRequest represents a key generation request.
 type GenerateKeyRequest struct {
 	KeyID      string `json:"key_id"`
-	Backend    string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend    string `json:"backend,omitempty"` // Required
 	KeyType    string `json:"key_type"`          // "rsa", "ecdsa", "ed25519", "symmetric"
 	KeySize    int    `json:"key_size,omitempty"`
 	Curve      string `json:"curve,omitempty"`
@@ -90,7 +90,7 @@ type GetKeyResponse struct {
 
 // SignRequest represents a signing request.
 type SignRequest struct {
-	Backend string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend string `json:"backend,omitempty"` // Required; the backend query parameter wins over it
 	Data    []byte `json:"data"`
 	Hash    string `json:"hash,omitempty"`
 	// Padding selects the RSA signature scheme: "" or "pkcs1v15" (default), or "pss".
@@ -105,6 +105,11 @@ type SignRequest struct {
 	// KeyStore, when set, is the store type the caller requires of the
 	// backend holding the key; the service refuses to sign otherwise.
 	KeyStore string `json:"key_store,omitempty"`
+	// KeyVersion and SignatureAlgorithm, when set, name the key version and
+	// signing scheme the caller checked (transport.SignRequest): the service
+	// refuses to sign with any other, before it signs.
+	KeyVersion         uint32 `json:"key_version,omitempty"`
+	SignatureAlgorithm string `json:"signature_algorithm,omitempty"`
 }
 
 // SignResponse represents the response for a signing operation.
@@ -113,11 +118,14 @@ type SignResponse struct {
 	Algorithm string `json:"algorithm,omitempty"`
 	// KeyVersion is the key version that produced the signature.
 	KeyVersion uint32 `json:"key_version,omitempty"`
+	// Hash is the digest function an RSA or ECDSA signature covers, the
+	// one Verify needs (transport.SignResponse.Hash).
+	Hash string `json:"hash,omitempty"`
 }
 
 // VerifyRequest represents a verification request.
 type VerifyRequest struct {
-	Backend   string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend   string `json:"backend,omitempty"` // Required; the backend query parameter wins over it
 	Data      []byte `json:"data"`
 	Signature []byte `json:"signature"`
 	Hash      string `json:"hash,omitempty"`
@@ -180,7 +188,7 @@ type RotateKeyResponse struct {
 
 // EncryptRequest represents an encryption request (symmetric encryption).
 type EncryptRequest struct {
-	Backend        string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend        string `json:"backend,omitempty"` // Required; the backend query parameter wins over it
 	Plaintext      []byte `json:"plaintext"`
 	AdditionalData []byte `json:"additional_data,omitempty"` // Optional AAD for GCM mode
 	// Nonce optionally supplies the IV/nonce. When empty the backend generates
@@ -222,7 +230,7 @@ type EncryptResponse struct {
 
 // DecryptRequest represents a decryption request.
 type DecryptRequest struct {
-	Backend        string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend        string `json:"backend,omitempty"` // Required; the backend query parameter wins over it
 	Ciphertext     []byte `json:"ciphertext"`
 	AdditionalData []byte `json:"additional_data,omitempty"` // Optional AAD for symmetric decryption
 	Nonce          []byte `json:"nonce,omitempty"`           // Required for symmetric decryption
@@ -268,7 +276,7 @@ type DecryptResponse struct {
 
 // EncryptAsymRequest represents an asymmetric encryption request (RSA-OAEP).
 type EncryptAsymRequest struct {
-	Backend   string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend   string `json:"backend,omitempty"` // Required; the backend query parameter wins over it
 	Plaintext []byte `json:"plaintext"`
 	Hash      string `json:"hash,omitempty"` // Hash algorithm for OAEP (e.g., "sha256")
 	// Label is the optional OAEP label, RFC 8017's encoding parameter L. It
@@ -287,7 +295,7 @@ type EncryptAsymResponse struct {
 
 // SaveCertRequest represents a request to save a certificate.
 type SaveCertRequest struct {
-	Backend        string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend        string `json:"backend,omitempty"` // Not read: the required backend query parameter names the backend
 	CertificatePEM string `json:"certificate_pem"`
 }
 
@@ -319,17 +327,12 @@ type CertExistsResponse struct {
 	Exists bool `json:"exists"`
 }
 
-// SaveCertChainRequest represents a request to save a certificate chain.
-type SaveCertChainRequest struct {
-	Backend      string   `json:"backend,omitempty"` // Optional, defaults to default backend
-	CertChainPEM []string `json:"cert_chain_pem"`
-}
-
-// GetCertChainResponse represents the response for getting a certificate chain.
-type GetCertChainResponse struct {
-	KeyID        string   `json:"key_id"`
-	CertChainPEM []string `json:"cert_chain_pem"`
-}
+// The certificate chain bodies are defined in the leaf package wire, so the
+// REST and QUIC client transports send and decode the fields the server reads.
+type (
+	SaveCertChainRequest = wire.SaveCertChainRequest
+	GetCertChainResponse = wire.GetCertChainResponse
+)
 
 // The BYOK ceremony's request and response bodies are defined in the leaf
 // package wire, so the REST and QUIC client transports can build them by name
@@ -347,7 +350,7 @@ type (
 
 // ExportKeyRequest represents a request to export a key.
 type ExportKeyRequest struct {
-	Backend   string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend   string `json:"backend,omitempty"` // Not read: the required backend query parameter names the backend
 	Algorithm string `json:"algorithm"`         // Wrapping algorithm for export
 }
 
@@ -376,6 +379,9 @@ type ExportKeyResponse struct {
 	WrappedKey  []byte `json:"wrapped_key"`
 	Algorithm   string `json:"algorithm"`
 	ImportToken []byte `json:"import_token,omitempty"`
+	// Metadata is the exporting backend's description of the wrapped
+	// material; it travels with the blob to ImportKey.
+	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
 // SealRequest represents a request to seal data.

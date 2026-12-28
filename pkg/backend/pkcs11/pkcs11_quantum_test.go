@@ -306,6 +306,65 @@ func TestSoftHSM2_RefusesPostQuantumObjects(t *testing.T) {
 	}
 }
 
+// TestBackend_ClassicalOnlyToken_RefusesPostQuantumTyped proves a token that
+// lists no post-quantum mechanism is declared classical only, and that asking
+// it for any post-quantum parameter set is refused as an operation the backend
+// does not support, so a caller can tell the refusal from a device failure
+// without knowing this package's own sentinels.
+func TestBackend_ClassicalOnlyToken_RefusesPostQuantumTyped(t *testing.T) {
+	b := newProvisionedBackend(t, "pq-classical-only")
+
+	caps := b.Capabilities()
+	assert.False(t, caps.QuantumSigning)
+	assert.False(t, caps.KeyEncapsulation)
+	assert.Empty(t, caps.KeyAlgorithms.MLDSA)
+	assert.Empty(t, caps.KeyAlgorithms.MLKEM)
+
+	for _, algorithm := range quantumTestAlgorithms {
+		t.Run(string(algorithm), func(t *testing.T) {
+			key, err := b.GenerateKey(context.Background(), &types.KeyAttributes{
+				CN:                "classical-only-key",
+				StoreType:         types.StorePKCS11,
+				QuantumAttributes: &types.QuantumAttributes{Algorithm: algorithm},
+			})
+			require.ErrorIs(t, err, backend.ErrNotSupported)
+			assert.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm,
+				"the package's own sentinel keeps matching")
+			assert.Nil(t, key)
+		})
+	}
+}
+
+// TestBackend_MLKEMToken_RefusesUndeclaredMLKEM proves an ML-KEM key is refused
+// on a token that lists the ML-KEM generation mechanism, because Capabilities
+// declares no ML-KEM, and that the refusal comes before the token is asked.
+//
+// The backend holds no module handle during the request, so a GenerateKeyPair
+// call would panic instead of returning.
+func TestBackend_MLKEMToken_RefusesUndeclaredMLKEM(t *testing.T) {
+	b := newProvisionedBackend(t, "pq-mlkem-undeclared")
+	b.supportsMLKEM = true
+
+	caps := b.Capabilities()
+	require.False(t, caps.KeyEncapsulation)
+	require.Empty(t, caps.KeyAlgorithms.MLKEM)
+
+	module := b.p11ctx
+	b.p11ctx = nil
+	t.Cleanup(func() { b.p11ctx = module })
+
+	require.NotPanics(t, func() {
+		key, err := b.GenerateKey(context.Background(), &types.KeyAttributes{
+			CN:                "undeclared-mlkem-key",
+			StoreType:         types.StorePKCS11,
+			QuantumAttributes: &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLKEM768},
+		})
+		assert.ErrorIs(t, err, backend.ErrNotSupported)
+		assert.ErrorIs(t, err, ErrUnsupportedKeyAlgorithm)
+		assert.Nil(t, key)
+	}, "the token must see no GenerateKeyPair call")
+}
+
 // TestBackend_Signer_QuantumKeyReachesTheToken proves Signer routes a
 // post-quantum key to a token lookup on the CKA_ID the key would live under,
 // instead of refusing the algorithm before it ever gets there.

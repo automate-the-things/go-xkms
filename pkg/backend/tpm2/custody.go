@@ -15,15 +15,81 @@ package tpm2
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
+	"fmt"
 
 	"github.com/google/go-tpm/tpm2"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 var _ types.KeyCustodyReporter = (*Backend)(nil)
+
+var (
+	// errCustodyPersistentHandle is returned by KeyCustody for attributes
+	// that name a persistent handle: custody and ECDH load the key from its
+	// blobs, but DeleteKey evicts the persistent handle, which may be a
+	// different object, so no custody is reported for such a key.
+	errCustodyPersistentHandle = errors.New("tpm2: key custody refused for attributes naming a persistent handle")
+
+	// errCustodyProvenance is returned by KeyCustody when the TPM that
+	// loaded the key states neither a TPM device nor a simulator.
+	errCustodyProvenance = errors.New("tpm2: key custody refused: the TPM that loaded the key has no known provenance")
+
+	// errCustodyKeyAlgorithm is returned by KeyCustody when attrs'
+	// KeyAlgorithm does not match the TPM object they resolve to, so
+	// DeleteKey would take the wrong branch for it (see deletesAs).
+	errCustodyKeyAlgorithm = errors.New("tpm2: key custody refused: the key algorithm does not match the TPM object")
+)
+
+// loadedInSoftware reports whether the TPM t, which loaded a key, holds it
+// in software. A TPM configured for the simulator or a TCP simulator
+// address holds it in software. Any other TPM has no known
+// provenance and is refused with errCustodyProvenance: a TPM character
+// device is no evidence of hardware, since a VM backed by a software TPM
+// exposes an ordinary /dev/tpm0 or /dev/tpmrm0 to its guest, and opening the
+// path proves nothing about what answers on it. Hardware custody needs
+// trusted evidence of the connected TPM's hardware provenance (an endorsement
+// key certified by a TPM manufacturer, proven held by this TPM), which this
+// backend does not gather, so no TPM is reported as holding a key in
+// hardware. A caller-supplied transport (a tenant vTPM's, whose Config copies
+// the physical TPM's) and a TPM without a Config are refused alike.
+func loadedInSoftware(t pkgtpm2.TrustedPlatformModule) (bool, error) {
+	if cfg := t.Config(); cfg != nil && (cfg.UseSimulator || cfg.CommandAddress != "") {
+		return true, nil
+	}
+	return false, errCustodyProvenance
+}
+
+// namesPersistentHandle reports whether attrs name a persistent handle,
+// the branch TPM2.DeleteKey takes to evict instead of deleting the blobs.
+func namesPersistentHandle(attrs *types.KeyAttributes) bool {
+	return attrs.TPMAttributes != nil && attrs.TPMAttributes.HandleType == tpm2.TPMHTPersistent
+}
+
+// deletesAs reports whether TPM2.DeleteKey, given attributes of algorithm
+// alg, destroys an object of type typ: it loads the object for RSA and
+// ECDSA attributes and unseals it for any other, and unsealing an RSA or
+// ECC object fails before the blobs are deleted, leaving the key usable.
+// An asymmetric object must be named by its own algorithm, and any other
+// attributes must name an object TPM2_Unseal accepts: a keyedHash data
+// object that is neither a signing, a decryption nor a restricted key. A
+// symmetric cipher or HMAC key fails the unseal and would outlive DeleteKey.
+func deletesAs(alg x509.PublicKeyAlgorithm, pub tpm2.TPMTPublic) bool {
+	switch pub.Type {
+	case tpm2.TPMAlgECC:
+		return alg == x509.ECDSA
+	case tpm2.TPMAlgRSA:
+		return alg == x509.RSA
+	}
+	if alg == x509.RSA || alg == x509.ECDSA {
+		return false
+	}
+	return sealedData(pub)
+}
 
 // KeyCustody reports the custody of the key attrs names, read from the TPM
 // object DeriveKeyECDH and DeleteKey use: the key is loaded from its blobs
@@ -35,10 +101,19 @@ var _ types.KeyCustodyReporter = (*Backend)(nil)
 // The key is non-exportable only when its object attributes carry both
 // fixedTPM (the object can never be duplicated out of this TPM) and
 // sensitiveDataOrigin (the TPM generated the sensitive area, so it never
-// existed outside). Any other object is KeyCustodyExportable: an imported
-// or duplicable key had a copy outside the TPM. A backend on the TPM
-// simulator (Config.UseSimulator) holds the key in software and answers
-// KeyCustodySoftwareNonExportable for a sealed key.
+// existed outside), and it is not a sealed data object. Any other object is
+// KeyCustodyExportable: an imported or duplicable key had a copy outside the
+// TPM, and a sealed data object's secret is returned by TPM2_Unseal, which
+// DeleteKey itself calls before it deletes the blobs.
+//
+// Hardware custody is judged from the TPM that loaded the object (the
+// tenant scope's, which may be a vTPM, not the backend's own): a TPM on the
+// simulator answers KeyCustodySoftwareNonExportable for a fixed key, and
+// any other TPM, one opened on a TPM device included, has no trusted
+// evidence of hardware provenance and is refused with errCustodyProvenance
+// (see loadedInSoftware). Attributes naming a persistent handle are refused with
+// errCustodyPersistentHandle: DeleteKey would evict that handle, not the
+// object loaded from the blobs.
 func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_ types.KeyCustody, err error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
@@ -54,6 +129,14 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_
 
 	if b.closed {
 		return types.KeyCustodyUnknown, ErrNotInitialized
+	}
+	// A key kept at attrs' PersistentHandle is judged from the object at
+	// that handle, the one DeleteKey evicts (see persistentCustody).
+	if handle := persistentHandle(attrs); handle != 0 {
+		return b.persistentCustody(attrs, handle)
+	}
+	if namesPersistentHandle(attrs) {
+		return types.KeyCustodyUnknown, errCustodyPersistentHandle
 	}
 
 	scope, err := b.scope(ctx, attrs.TenantID)
@@ -79,17 +162,42 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (_
 	if err != nil {
 		return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "tpm2: read key public area for custody", Err: err}
 	}
-	return objectCustody(pub.ObjectAttributes, b.config != nil && b.config.UseSimulator), nil
+	// DeleteKey branches on attrs' KeyAlgorithm, not on the object: no
+	// custody is reported for attributes that would send the destruction of
+	// this object down the wrong branch.
+	if !deletesAs(attrs.KeyAlgorithm, pub) {
+		return types.KeyCustodyUnknown, &errs.Detail{Err: errCustodyKeyAlgorithm, Detail: fmt.Sprintf("key algorithm %v for a TPM object of type 0x%04x", attrs.KeyAlgorithm, uint16(pub.Type))}
+	}
+	return objectCustody(pub, scope.tpm)
 }
 
-// objectCustody judges a TPM object's custody from its attributes; a sealed
-// object on a simulated TPM is held in software.
-func objectCustody(a tpm2.TPMAObject, simulated bool) types.KeyCustody {
-	if !a.FixedTPM || !a.SensitiveDataOrigin {
-		return types.KeyCustodyExportable
+// objectCustody judges the custody of a TPM object loaded by t from its
+// public area. An object without fixedTPM and sensitiveDataOrigin had a copy
+// outside the TPM and is exportable whatever t is. A sealed data object (see
+// sealedData) is exportable too: TPM2_Unseal returns its sensitive area to
+// any holder of its authorization, and DeleteKey unseals it into process
+// memory before it deletes the blobs. Only a key the TPM never releases
+// needs t's provenance (see loadedInSoftware), and one on a simulated TPM is
+// held in software.
+func objectCustody(pub tpm2.TPMTPublic, t pkgtpm2.TrustedPlatformModule) (types.KeyCustody, error) {
+	a := pub.ObjectAttributes
+	if !a.FixedTPM || !a.SensitiveDataOrigin || sealedData(pub) {
+		return types.KeyCustodyExportable, nil
 	}
-	if simulated {
-		return types.KeyCustodySoftwareNonExportable
+	software, err := loadedInSoftware(t)
+	if err != nil {
+		return types.KeyCustodyUnknown, err
 	}
-	return types.KeyCustodyNonExportable
+	if software {
+		return types.KeyCustodySoftwareNonExportable, nil
+	}
+	return types.KeyCustodyNonExportable, nil
+}
+
+// sealedData reports whether pub is a sealed data object, the one object
+// TPM2_Unseal accepts: a keyedHash object that is neither a signing, a
+// decryption nor a restricted key.
+func sealedData(pub tpm2.TPMTPublic) bool {
+	a := pub.ObjectAttributes
+	return pub.Type == tpm2.TPMAlgKeyedHash && !a.SignEncrypt && !a.Decrypt && !a.Restricted
 }

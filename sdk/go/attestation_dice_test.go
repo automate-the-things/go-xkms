@@ -4,9 +4,17 @@
 package xkms_test
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/hex"
+	"math/big"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -22,15 +30,173 @@ import (
 // into the canonical implementation. Assignability in both directions is what
 // rules that out.
 var (
-	_ dice.Evidence         = xkms.DICEEvidence{}
-	_ xkms.DICEEvidence     = dice.Evidence{}
-	_ dice.VerifyOptions    = xkms.DICEVerifyOptions{}
-	_ dice.TcbInfo          = xkms.DICETcbInfo{}
-	_ dice.FWID             = xkms.DICEFWID{}
-	_ dice.OperationalFlags = xkms.DICEOperationalFlags{}
-	_ dice.Ueid             = xkms.DICEUeid{}
-	_ dice.ClaimsSet        = xkms.DICEClaimsSet{}
+	_ dice.Evidence          = xkms.DICEEvidence{}
+	_ xkms.DICEEvidence      = dice.Evidence{}
+	_ dice.VerifyOptions     = xkms.DICEVerifyOptions{}
+	_ dice.TcbInfo           = xkms.DICETcbInfo{}
+	_ dice.FWID              = xkms.DICEFWID{}
+	_ dice.OperationalFlags  = xkms.DICEOperationalFlags{}
+	_ dice.Ueid              = xkms.DICEUeid{}
+	_ dice.ClaimsSet         = xkms.DICEClaimsSet{}
+	_ dice.LayerReference    = xkms.DICELayerReference{}
+	_ dice.OEMID             = xkms.DICEOEMID{}
+	_ dice.TierEndorsement   = xkms.DICETierEndorsement{}
+	_ dice.Model             = xkms.DICEModel{}
+	_ dice.HardwareAppraisal = xkms.DICEHardwareAppraisal{}
 )
+
+// Every DICEVerifyOptions field is one an SDK consumer can set: a field whose
+// type is a pkg/attestation/dice type the SDK has no alias for could be filled
+// only by importing pkg/, which a consumer's layer guard refuses.
+func TestDICEVerifyOptionsFieldsAreSettableFromTheSDK(t *testing.T) {
+	aliased := map[reflect.Type]bool{}
+	for _, v := range []any{
+		xkms.DICEEvidence{}, xkms.DICEVerifyOptions{}, xkms.DICETcbInfo{}, xkms.DICEFWID{},
+		xkms.DICEOperationalFlags{}, xkms.DICEUeid{}, xkms.DICEClaimsSet{}, xkms.DICEClaimsSetV2{},
+		xkms.DICERootType(0), xkms.DICELayerReference{}, xkms.DICEOEMID{}, xkms.DICEClaimsSetTrustedFirmware{},
+		xkms.DICETierEndorsement{}, xkms.DICEModel{}, xkms.DICECryptoTier(0), xkms.DICEHardwareAppraisal{},
+		xkms.DICEHardwareClaim(0),
+	} {
+		aliased[reflect.TypeOf(v)] = true
+	}
+	dicePath := reflect.TypeOf(dice.VerifyOptions{}).PkgPath()
+	options := reflect.TypeOf(xkms.DICEVerifyOptions{})
+	for i := range options.NumField() {
+		field := options.Field(i)
+		if !field.IsExported() {
+			continue
+		}
+		typ := field.Type
+		for typ.Kind() == reflect.Pointer || typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array {
+			typ = typ.Elem()
+		}
+		if typ.PkgPath() == dicePath && !aliased[typ] {
+			t.Errorf("DICEVerifyOptions.%s has type %s, which the SDK does not alias", field.Name, field.Type)
+		}
+	}
+}
+
+// An SDK consumer requires model-scoped layer appraisal through DICEVerify
+// alone: a reference CoSWID read with DICESoftwareTagFromCoSWID, wrapped in a
+// DICELayerReference naming the registered model, set as
+// DICEVerifyOptions.LayerReferences. A matching reference verifies; a
+// mismatched digest is refused through the same public entry point, and
+// DICEAppraiseModelLayers gives the same answers on the verified set.
+func TestDICEVerifyAppraisesModelLayersThroughTheSDK(t *testing.T) {
+	digest := bytes.Repeat([]byte{0x22}, 32)
+	chain, roots, nonce := sdkTrustedFirmwareChain(t, digest)
+
+	model := func(coswid []byte) []xkms.DICELayerReference {
+		tag, err := xkms.DICESoftwareTagFromCoSWID(coswid)
+		require.NoError(t, err)
+		require.Len(t, tag.Files, 1)
+		return []xkms.DICELayerReference{{OEMID: xkms.DICEOEMID{PEN: 29377}, HWModel: []byte{0x00, 0x0C, 0x04}, Tag: tag}}
+	}
+	matching := model(sdkReferenceCoSWID(digest))
+	mismatched := model(sdkReferenceCoSWID(bytes.Repeat([]byte{0x33}, 32)))
+
+	t.Run("a matching reference verifies", func(t *testing.T) {
+		evidence, err := xkms.DICEVerify(chain, &xkms.DICEVerifyOptions{TrustedRoots: roots, ExpectedNonce: nonce, LayerReferences: matching})
+		require.NoError(t, err)
+		require.NotNil(t, evidence.ClaimsTrustedFirmware)
+		require.NoError(t, xkms.DICEAppraiseModelLayers(evidence.ClaimsTrustedFirmware, matching))
+		assert.ErrorIs(t, xkms.DICEAppraiseModelLayers(evidence.ClaimsTrustedFirmware, mismatched), xkms.ErrDICELayerMismatch)
+	})
+	t.Run("a mismatched digest is refused", func(t *testing.T) {
+		_, err := xkms.DICEVerify(chain, &xkms.DICEVerifyOptions{TrustedRoots: roots, ExpectedNonce: nonce, LayerReferences: mismatched})
+		assert.ErrorIs(t, err, xkms.ErrDICELayerMismatch)
+	})
+	t.Run("another model's reference is refused", func(t *testing.T) {
+		other := model(sdkReferenceCoSWID(digest))
+		other[0].HWModel = []byte{0x00, 0x0E, 0x04}
+		_, err := xkms.DICEVerify(chain, &xkms.DICEVerifyOptions{TrustedRoots: roots, ExpectedNonce: nonce, LayerReferences: other})
+		assert.ErrorIs(t, err, xkms.ErrDICELayerReferenceNotFound)
+	})
+}
+
+// sdkCBORHead encodes a CBOR item head of the given major type and argument.
+func sdkCBORHead(major byte, n int) []byte {
+	switch {
+	case n < 24:
+		return []byte{major<<5 | byte(n)}
+	case n < 256:
+		return []byte{major<<5 | 24, byte(n)}
+	default:
+		return []byte{major<<5 | 25, byte(n >> 8), byte(n)}
+	}
+}
+
+// sdkCBORText and sdkCBORBytes encode a CBOR text and byte string.
+func sdkCBORText(s string) []byte  { return append(sdkCBORHead(3, len(s)), s...) }
+func sdkCBORBytes(b []byte) []byte { return append(sdkCBORHead(2, len(b)), b...) }
+
+// sdkTFWCoSWID encodes, in core deterministic encoding, the trusted-firmware
+// CoSWID of one "fw" layer as a bare file-entry, under key 3 (evidence) for
+// a device's claims set or key 6 (payload) for a reference.
+func sdkTFWCoSWID(filesKey byte, digest []byte) []byte {
+	file := append([]byte{0xA2, 0x07, 0x82, 0x01}, sdkCBORBytes(digest)...)
+	file = append(append(file, 0x18, 0x18), sdkCBORText("fw")...)
+	coswid := []byte{0xA5, 0x00}
+	coswid = append(coswid, sdkCBORBytes(bytes.Repeat([]byte{0x7F}, 16))...)
+	coswid = append(append(coswid, 0x01), sdkCBORText("tfw")...)
+	coswid = append(append(coswid, 0x02, 0xA2, 0x18, 0x1F), sdkCBORText("tfw")...)
+	coswid = append(coswid, 0x18, 0x21, 0x01)
+	coswid = append(append(coswid, filesKey, 0xA1, 0x11), file...)
+	return append(coswid, 0x0C, 0x00)
+}
+
+// sdkReferenceCoSWID is the reference CoSWID of an image whose one "fw" layer
+// has the given digest.
+func sdkReferenceCoSWID(digest []byte) []byte { return sdkTFWCoSWID(0x06, digest) }
+
+// sdkTrustedFirmwareChain returns a root-issued alias whose UCCS is a
+// trusted-firmware claims set (eat_profile .102.2) with one "fw" layer of the
+// given digest, the root pool, and the nonce the alias echoes.
+func sdkTrustedFirmwareChain(t *testing.T, digest []byte) ([]*x509.Certificate, *x509.CertPool, []byte) {
+	t.Helper()
+	nonce := bytes.Repeat([]byte{0xC4}, 32)
+	ueid := []byte{0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08}
+	coswid := sdkTFWCoSWID(0x03, digest)
+	measurements := append([]byte{0x81, 0x82, 0x19, 0x01, 0x02}, sdkCBORBytes(coswid)...)
+	claims := &xkms.DICEClaimsSet{Nonce: nonce, Other: map[int64][]byte{
+		256: sdkCBORBytes(ueid),
+		258: {0x19, 0x72, 0xC1},
+		259: sdkCBORBytes([]byte{0x00, 0x0C, 0x04}),
+		265: {0x4A, 0x2B, 0x06, 0x01, 0x04, 0x01, 0x81, 0xE5, 0x41, 0x66, 0x02},
+		273: measurements,
+	}}
+	uccs, err := dice.CreateUccsEvidenceExtension(claims)
+	require.NoError(t, err)
+	ueidExtension, err := dice.CreateUeidExtension(ueid)
+	require.NoError(t, err)
+
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	rootTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "SDK DICE Root"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageCertSign, BasicConstraintsValid: true, IsCA: true,
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, rootKey.Public(), rootKey)
+	require.NoError(t, err)
+	root, err := x509.ParseCertificate(rootDER)
+	require.NoError(t, err)
+	leafTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "SDK DICE Alias"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, BasicConstraintsValid: true,
+		ExtraExtensions: []pkix.Extension{uccs, ueidExtension},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, root, leafKey.Public(), rootKey)
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(leafDER)
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	return []*x509.Certificate{leaf, root}, roots, nonce
+}
 
 // The SDK surface must reach the real implementation, not a copy of its shape.
 // This builds an extension through the SDK alias and reads it back through the
@@ -110,6 +276,16 @@ func TestDICEErrorsAreTheCanonicalSentinels(t *testing.T) {
 		{"application evidence mismatch", xkms.ErrDICEApplicationEvidenceMismatch, dice.ErrApplicationEvidenceMismatch},
 		{"invalid application reference", xkms.ErrDICEInvalidApplicationReference, dice.ErrInvalidApplicationReference},
 		{"measurements shape", xkms.ErrDICEMeasurementsShape, dice.ErrMeasurementsShape},
+		{"eat profile claims", xkms.ErrDICEEATProfileClaims, dice.ErrEATProfileClaims},
+		{"malformed oemid", xkms.ErrDICEMalformedOemid, dice.ErrMalformedOemid},
+		{"malformed hwmodel", xkms.ErrDICEMalformedHwmodel, dice.ErrMalformedHwmodel},
+		{"duplicate layer", xkms.ErrDICEDuplicateLayer, dice.ErrDuplicateLayer},
+		{"layer reference not found", xkms.ErrDICELayerReferenceNotFound, dice.ErrLayerReferenceNotFound},
+		{"layer set mismatch", xkms.ErrDICELayerSetMismatch, dice.ErrLayerSetMismatch},
+		{"layer mismatch", xkms.ErrDICELayerMismatch, dice.ErrLayerMismatch},
+		{"malformed layer reference", xkms.ErrDICEMalformedLayerReference, dice.ErrMalformedLayerReference},
+		{"unknown crypto tier", xkms.ErrDICEUnknownCryptoTier, dice.ErrUnknownCryptoTier},
+		{"conflicting tier endorsement", xkms.ErrDICEConflictingTierEndorsement, dice.ErrConflictingTierEndorsement},
 	}
 
 	for _, pair := range pairs {
@@ -117,6 +293,23 @@ func TestDICEErrorsAreTheCanonicalSentinels(t *testing.T) {
 			assert.Same(t, pair.pkg, pair.sdk, "the SDK re-exports a copy rather than the sentinel")
 		})
 	}
+}
+
+func TestDICEAppraiseHardwareIsReachableFromTheSDK(t *testing.T) {
+	model := xkms.DICEModel{OEMID: xkms.DICEOEMID{PEN: 29377}, HWModel: []byte{0x00, 0x0C, 0x04}}
+	claims := &xkms.DICEClaimsSetTrustedFirmware{OEMID: model.OEMID, HWModel: model.HWModel}
+	endorsements := []xkms.DICETierEndorsement{{Model: model, Tier: xkms.DICECryptoTierSecureElement}}
+
+	got, err := xkms.DICEAppraiseHardware(claims, xkms.DICERootTypeHardware, &model, endorsements)
+	require.NoError(t, err)
+	assert.Equal(t, xkms.DICEHardwareAppraisal{Claim: xkms.DICEHardwareAffirming, Endorsed: true, Tier: xkms.DICECryptoTierSecureElement}, got)
+
+	got, err = xkms.DICEAppraiseHardware(claims, xkms.DICERootTypeSoftware, &model, endorsements)
+	require.NoError(t, err)
+	assert.Equal(t, xkms.DICEHardwareContraindicated, got.Claim)
+
+	_, err = xkms.DICEAppraiseHardware(claims, xkms.DICERootTypeHardware, &model, []xkms.DICETierEndorsement{{Model: model, Tier: 6}})
+	require.ErrorIs(t, err, xkms.ErrDICEUnknownCryptoTier)
 }
 
 func TestDICERootTypeIsReachableFromTheSDK(t *testing.T) {

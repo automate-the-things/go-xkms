@@ -49,8 +49,18 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/api/quic"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/api/rest"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/stretchr/testify/require"
 )
+
+// withFirstAdmin names the shared test first admin on req. A tenant
+// create must carry its first admin, so a test that means to exercise
+// some other field sets these first and leaves that field the only defect.
+func withFirstAdmin(req *admin.CreateTenantRequest) *admin.CreateTenantRequest {
+	req.AdminUsername = testutil.FirstBootTenantAdmin
+	req.AdminKeyFingerprint = testutil.FirstAdminKeyFingerprint()
+	return req
+}
 
 // TestContext provides access to all protocol adapters for integration testing.
 type TestContext struct {
@@ -220,27 +230,6 @@ func (tc *TestContext) Cleanup() {
 	}
 }
 
-// AllAdapters returns all non-nil adapters for testing.
-func (tc *TestContext) AllAdapters() []api.AdminAdapter {
-	var adapters []api.AdminAdapter
-	if tc.RESTAdapter != nil {
-		adapters = append(adapters, tc.RESTAdapter)
-	}
-	if tc.GRPCAdapter != nil {
-		adapters = append(adapters, tc.GRPCAdapter)
-	}
-	if tc.QUICAdapter != nil {
-		adapters = append(adapters, tc.QUICAdapter)
-	}
-	if tc.MCPAdapter != nil {
-		adapters = append(adapters, tc.MCPAdapter)
-	}
-	if tc.GRPCUnixAdapter != nil {
-		adapters = append(adapters, tc.GRPCUnixAdapter)
-	}
-	return adapters
-}
-
 // ForEachProtocol runs a test function against each available protocol adapter.
 // Tests FAIL (not skip) if a configured protocol is not reachable.
 // Only protocols that are enabled via environment variables are tested.
@@ -310,21 +299,6 @@ func (tc *TestContext) ForEachProtocol(t *testing.T, testFn func(t *testing.T, a
 	if !testsRan {
 		t.Fatal("No protocol adapters were available for testing")
 	}
-}
-
-// RunMultiProtocolTest is a convenience wrapper that creates a test context and runs
-// the test function against all protocols.
-func RunMultiProtocolTest(t *testing.T, testFn func(t *testing.T, ctx context.Context, adapter api.AdminAdapter)) {
-	t.Helper()
-
-	tc := NewTestContext(t)
-	defer tc.Cleanup()
-
-	testCtx := context.Background()
-
-	tc.ForEachProtocol(t, func(t *testing.T, adapter api.AdminAdapter) {
-		testFn(t, testCtx, adapter)
-	})
 }
 
 // stubAdapter is a placeholder adapter for protocols not yet implemented.
@@ -485,10 +459,4 @@ type NotImplementedError struct {
 
 func (e *NotImplementedError) Error() string {
 	return string(e.Protocol) + " adapter not implemented"
-}
-
-// IsNotImplemented returns true if the error indicates a protocol is not implemented.
-func IsNotImplemented(err error) bool {
-	_, ok := err.(*NotImplementedError)
-	return ok
 }

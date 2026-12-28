@@ -711,6 +711,44 @@ func TestClient_Call_ParamsRoundTrip(t *testing.T) {
 	}
 }
 
+// TestClient_CallTool_ExactNameAndObjectArguments proves CallTool calls the
+// tool under its exact name and sends the JSON object as the tool's
+// arguments, with no params_json wrapper, and decodes the text result.
+func TestClient_CallTool_ExactNameAndObjectArguments(t *testing.T) {
+	var gotArgs map[string]any
+	addr, cleanup := newTestServer(t, map[string]func(args map[string]any) serverResponse{
+		"xkms_health": func(map[string]any) serverResponse { return serverResponse{Result: `{}`} },
+		"trustedca_admin_v1_AdminService_GetTenant": func(args map[string]any) serverResponse {
+			gotArgs = args
+			return serverResponse{Result: `{"name":"acme"}`}
+		},
+	})
+	defer cleanup()
+
+	c := connectedClient(t, addr)
+	var out struct {
+		Name string `json:"name"`
+	}
+	if err := c.CallTool(context.Background(), "trustedca_admin_v1_AdminService_GetTenant",
+		json.RawMessage(`{"tenantId":"t1"}`), &out); err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if gotArgs["tenantId"] != "t1" {
+		t.Errorf("tool arguments = %v, want tenantId t1", gotArgs)
+	}
+	if _, wrapped := gotArgs["params_json"]; wrapped {
+		t.Error("CallTool must not wrap the arguments in params_json")
+	}
+	if out.Name != "acme" {
+		t.Errorf("result name = %q, want acme", out.Name)
+	}
+
+	if err := c.CallTool(context.Background(), "trustedca_admin_v1_AdminService_GetTenant",
+		json.RawMessage(`[1]`), nil); err == nil {
+		t.Error("CallTool must refuse arguments that are not a JSON object")
+	}
+}
+
 // TestNewClientWithSession proves the in-process-test escape hatch marks the
 // Client connected without a Connect dial.
 func TestNewClientWithSession(t *testing.T) {

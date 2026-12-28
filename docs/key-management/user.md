@@ -1,6 +1,6 @@
 # Key Management — User Guide
 
-> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-08-19
+> **Status: NORMATIVE** · Feature: `key-management` · Repo: `go-xkms` · Last verified: 2026-12-23
 
 ## Prerequisites
 
@@ -62,6 +62,9 @@ xkmsctl key sign signing-key "$(base64 -w0 message.bin)" --hash sha256
 xkmsctl key verify signing-key "$(base64 -w0 message.bin)" "$SIGNATURE" --hash sha256
 ```
 
+The data argument is signed as the text you pass: the CLI does not decode it,
+so verify with the same text.
+
 **Encrypt something small with a symmetric key**
 
 ```
@@ -117,7 +120,7 @@ it.
 | What you see | What it means | What to do |
 |---|---|---|
 | `keystore: key not found` | the ID is right but the backend is wrong | pass the `--backend` the key was created in |
-| `keystore: key already exists` | generating over an existing ID | use `key rotate`, or pick a new ID |
+| `backend: key already exists` | generating over an existing ID | use `key rotate`, or pick a new ID |
 | export refused | the key is not `exportable`, or is `sensitive` | it cannot be exported; this is not recoverable |
 | `keystore: security officer PIN required` / `user PIN required` | a hardware backend has not been unlocked | supply `--so-pin` / `--pkcs11-pin`, or set the PIN first |
 | everything returns "sealed" | the barrier is closed | unseal it — see the sealing and barrier guide |

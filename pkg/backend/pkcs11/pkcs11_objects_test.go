@@ -627,6 +627,7 @@ func TestBackend_Verify_RealToken(t *testing.T) {
 		var msg *errs.Message
 		require.ErrorAs(t, err, &msg)
 		assert.Equal(t, "signature verification failed", msg.Msg)
+		require.ErrorIs(t, err, backend.ErrSignatureInvalid, "a rejected signature is marked as one")
 	})
 
 	t.Run("rsa-requires-a-stated-signature-algorithm", func(t *testing.T) {
@@ -2009,7 +2010,9 @@ func TestBackend_DeleteKeyInSession_DestroyFailureIsReported(t *testing.T) {
 	_, err := b.GenerateKey(context.Background(), attrs)
 	require.NoError(t, err)
 
-	err = b.deleteKeyInSession(readOnly, []byte(createKeyID(attrs)), attrs.CN)
+	searches, err := b.keyObjectSearches(attrs)
+	require.NoError(t, err)
+	err = b.deleteKeyInSession(readOnly, searches, attrs.CN)
 	require.Error(t, err)
 
 	var wrapped *errs.Wrapped

@@ -1,0 +1,392 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package appraisal
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"reflect"
+	"slices"
+	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+)
+
+// unsignedLaunch is a measured launch on PCR 16 an allow-unsigned grant
+// admitted: a policy exception.
+func unsignedLaunch(digestByte, grant string) MeasurementLogEntry {
+	e := workloadLaunch(digestByte, "unsigned")
+	policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: 16, MeasurementBank: "sha256", AllowUnsigned: grant}
+	e.AllowUnsigned = grant
+	e.PolicyDigest = policy.Digest()
+	e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
+	return e
+}
+
+// launchedLog chains an anchor on PCR 16 and launches, and returns the
+// register value they leave.
+func launchedLog(t *testing.T, launches ...MeasurementLogEntry) ([]MeasurementLogEntry, []byte) {
+	t.Helper()
+	entries := []MeasurementLogEntry{{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: 16, Bank: "sha256"}}
+	value := make([]byte, sha256.Size)
+	for _, launch := range launches {
+		entries = append(entries, launch)
+		h := sha256.Sum256(launch.Measurement)
+		value = appraisaltest.ExtendSHA256(value, h[:])
+	}
+	return chainedLog(t, entries), value
+}
+
+func launchEntryOf(e MeasurementLogEntry) LaunchEntry {
+	return LaunchEntry{
+		ImageDigest: e.ImageDigest, ConfigDigest: e.ConfigDigest,
+		PolicyDigest: e.PolicyDigest, TrustLabel: e.TrustLabel, AllowUnsigned: e.AllowUnsigned, PCR: e.PCR, Bank: e.Bank,
+	}
+}
+
+// The proven fields of a result come from what the launch register
+// measures. The image reference a launch asked for and the entry's place in
+// the log are not measured: changing them, with the measured bytes
+// unchanged, leaves the proven launches and exceptions as they were.
+func TestResult_ProvenFieldsIgnoreUnmeasuredMetadata(t *testing.T) {
+	launchOn := func(pcr int, digestByte, image string) MeasurementLogEntry {
+		e := workloadLaunch(digestByte, "interleaved")
+		policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: pcr, MeasurementBank: "sha256"}
+		e.PCR, e.Image, e.PolicyDigest = pcr, image, policy.Digest()
+		e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
+		return e
+	}
+	anchor := func(pcr int) MeasurementLogEntry {
+		return MeasurementLogEntry{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: pcr, Bank: "sha256"}
+	}
+	quotedAfter := func(e MeasurementLogEntry) []byte {
+		h := sha256.Sum256(e.Measurement)
+		return appraisaltest.ExtendSHA256(make([]byte, sha256.Size), h[:])
+	}
+	appraise := func(t *testing.T, entries ...MeasurementLogEntry) *AttestationResult {
+		t.Helper()
+		w := newLaunchWorld(t)
+		pcrs := map[uint32][]byte{}
+		for _, e := range entries {
+			if e.Kind == MeasurementLogLaunch {
+				pcrs[uint32(e.PCR)] = quotedAfter(e) // #nosec G115 -- test PCRs are 16 and 17
+			}
+		}
+		w.putReferenceValues(t, "launched", pcrs)
+		ev := w.hostEvidence(t, pcrs, "launched")
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, chainedLog(t, entries)))
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		if !result.Verified {
+			t.Fatalf("appraisal did not verify: %+v", result.Checks)
+		}
+		slices.SortFunc(result.LaunchEntries, func(a, b LaunchEntry) int { return a.PCR - b.PCR })
+		return result
+	}
+
+	unsigned := unsignedLaunch("01", "grant-dev")
+	unsigned.Image = "registry/dev@" + unsigned.ImageDigest
+	signed := launchOn(17, "02", "registry/app@sha256:02")
+	first := appraise(t, anchor(16), anchor(17), unsigned, signed)
+
+	unsigned.Image = "mirror/other:latest"
+	signed.Image = "mirror/app:v2"
+	second := appraise(t, anchor(17), signed, anchor(16), unsigned)
+
+	if len(first.LaunchEntries) != 2 || len(first.PolicyExceptions) != 1 {
+		t.Fatalf("proven launches %+v, exceptions %+v", first.LaunchEntries, first.PolicyExceptions)
+	}
+	if !reflect.DeepEqual(first.LaunchEntries, second.LaunchEntries) {
+		t.Fatalf("launch entries changed with unmeasured metadata:\n%+v\n%+v", first.LaunchEntries, second.LaunchEntries)
+	}
+	if !reflect.DeepEqual(first.PolicyExceptions, second.PolicyExceptions) {
+		t.Fatalf("policy exceptions changed with unmeasured metadata:\n%+v\n%+v", first.PolicyExceptions, second.PolicyExceptions)
+	}
+}
+
+// A result carries launch entries only when the launch log replays to a
+// register a verified quote vouches for: an altered log never yields one.
+func TestResult_LaunchEntriesOnlyFromAReplayedLog(t *testing.T) {
+	launch := workloadLaunch("01", "launch-log")
+
+	t.Run("ReplayedLogYieldsItsLaunches", func(t *testing.T) {
+		w := newLaunchWorld(t)
+		log, quoted := launchedLog(t, launch)
+		w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
+		ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, log))
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		if !result.Verified {
+			t.Fatalf("appraisal did not verify: %+v", result.Checks)
+		}
+		want := []LaunchEntry{launchEntryOf(log[1])}
+		if !reflect.DeepEqual(result.LaunchEntries, want) {
+			t.Fatalf("launch entries %+v, want %+v", result.LaunchEntries, want)
+		}
+		if result.ID == "" || result.FormatVersion != ResultFormatVersion || result.PlatformClass != PlatformClassTPM {
+			t.Fatalf("result id %q, format %d, class %q", result.ID, result.FormatVersion, result.PlatformClass)
+		}
+
+		ev.LaunchPCRs = []uint32{16}
+		host, err := w.app.AppraiseHost(w.ctx, w.tenant, withLaunchLog(ev, log))
+		if err != nil {
+			t.Fatalf("AppraiseHost: %v", err)
+		}
+		if !reflect.DeepEqual(host.LaunchEntries, want) || host.ResultID == "" || host.ResultID == result.ID {
+			t.Fatalf("host appraisal entries %+v, result %q", host.LaunchEntries, host.ResultID)
+		}
+	})
+
+	altered := map[string]func(t *testing.T, log []MeasurementLogEntry) []MeasurementLogEntry{
+		// Another launch, chained afresh: the chain holds but the replay
+		// does not reach the quoted register.
+		"AnotherLaunchRechained": func(t *testing.T, _ []MeasurementLogEntry) []MeasurementLogEntry {
+			other, _ := launchedLog(t, workloadLaunch("02", "launch-log"))
+			return other
+		},
+		// A field changed in place: the entry no longer matches its chain.
+		"FieldChangedInPlace": func(_ *testing.T, log []MeasurementLogEntry) []MeasurementLogEntry {
+			out := append([]MeasurementLogEntry(nil), log...)
+			out[1].ImageDigest = "sha256:ff"
+			return out
+		},
+		// A launch added after the quote: the replay passes the register.
+		"LaunchAppended": func(t *testing.T, log []MeasurementLogEntry) []MeasurementLogEntry {
+			return chainedLog(t, append(append([]MeasurementLogEntry(nil), log...), workloadLaunch("03", "late")))
+		},
+		// A launch dropped: the replay stops short of the register.
+		"LaunchDropped": func(t *testing.T, log []MeasurementLogEntry) []MeasurementLogEntry {
+			return chainedLog(t, log[:1])
+		},
+	}
+	for name, alter := range altered {
+		t.Run(name, func(t *testing.T) {
+			w := newLaunchWorld(t)
+			log, quoted := launchedLog(t, launch)
+			w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
+			ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
+			result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, alter(t, log)))
+			if err != nil {
+				t.Fatalf("AppraiseQuote: %v", err)
+			}
+			if got := launchLogCheck(t, result.Checks); got.Outcome == AppraisalPass {
+				t.Fatalf("an altered log passed: %+v", got)
+			}
+			if result.LaunchEntries != nil || result.PolicyExceptions != nil {
+				t.Fatalf("an altered log yielded entries %+v, exceptions %+v", result.LaunchEntries, result.PolicyExceptions)
+			}
+		})
+	}
+
+	t.Run("UnverifiedQuoteYieldsNone", func(t *testing.T) {
+		w := newLaunchWorld(t)
+		log, quoted := launchedLog(t, launch)
+		w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
+		ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
+		if err := w.app.DeleteEndorsement(w.ctx, w.tenant, &DeleteEndorsementRequest{Name: "ak-ca"}); err != nil {
+			t.Fatalf("DeleteEndorsement: %v", err)
+		}
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, log))
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		if result.LaunchEntries != nil {
+			t.Fatalf("a log no verified quote vouches for yielded %+v", result.LaunchEntries)
+		}
+	})
+
+	t.Run("UnquotedRegisterYieldsNone", func(t *testing.T) {
+		w := newLaunchWorld(t)
+		elsewhere := workloadLaunch("04", "elsewhere")
+		policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: 17, MeasurementBank: "sha256"}
+		elsewhere.PCR, elsewhere.PolicyDigest = 17, policy.Digest()
+		elsewhere.Measurement = LaunchMeasurementRecord(elsewhere.ImageDigest, elsewhere.ConfigDigest, elsewhere.PolicyDigest, elsewhere.TrustLabel)
+		log, quoted := launchedLog(t, launch)
+		log = chainedLog(t, append(append([]MeasurementLogEntry(nil), log...), elsewhere))
+		w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
+		ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, log))
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		want := []LaunchEntry{launchEntryOf(log[1])}
+		if !reflect.DeepEqual(result.LaunchEntries, want) {
+			t.Fatalf("launch entries %+v, want only the quoted register's %+v", result.LaunchEntries, want)
+		}
+	})
+}
+
+// withLaunchLog returns ev with log as its launch log in bank sha256.
+func withLaunchLog(ev *HostEvidence, log []MeasurementLogEntry) *HostEvidence {
+	out := *ev
+	out.PCRBank, out.LaunchLog = "sha256", log
+	return &out
+}
+
+// A launch an allow-unsigned grant admitted is reported as a policy
+// exception of a replayed log; a signed launch is none.
+func TestResult_ExceptionsReported(t *testing.T) {
+	signed := workloadLaunch("01", "signed")
+	unsigned := unsignedLaunch("05", "grant-dev")
+
+	w := newLaunchWorld(t)
+	log, quoted := launchedLog(t, signed, unsigned)
+	w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
+	ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
+	result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, log))
+	if err != nil {
+		t.Fatalf("AppraiseQuote: %v", err)
+	}
+	if got := launchLogCheck(t, result.Checks); got.Outcome != AppraisalPass {
+		t.Fatalf("launch-log check %+v, want pass", got)
+	}
+	wantExceptions := []PolicyException{{
+		Kind: PolicyExceptionAllowUnsigned, Grant: "grant-dev", ImageDigest: unsigned.ImageDigest,
+	}}
+	if !reflect.DeepEqual(result.PolicyExceptions, wantExceptions) {
+		t.Fatalf("policy exceptions %+v, want %+v", result.PolicyExceptions, wantExceptions)
+	}
+	if len(result.LaunchEntries) != 2 || result.LaunchEntries[1].AllowUnsigned != "grant-dev" {
+		t.Fatalf("launch entries %+v, want both launches", result.LaunchEntries)
+	}
+
+	ev.LaunchPCRs = []uint32{16}
+	host, err := w.app.AppraiseHost(w.ctx, w.tenant, withLaunchLog(ev, log))
+	if err != nil {
+		t.Fatalf("AppraiseHost: %v", err)
+	}
+	if !reflect.DeepEqual(host.PolicyExceptions, wantExceptions) {
+		t.Fatalf("host policy exceptions %+v, want %+v", host.PolicyExceptions, wantExceptions)
+	}
+
+	t.Run("SignedLaunchesOnlyReportNone", func(t *testing.T) {
+		w := newLaunchWorld(t)
+		log, quoted := launchedLog(t, signed)
+		w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
+		ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, log))
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		if result.PolicyExceptions != nil || len(result.LaunchEntries) != 1 {
+			t.Fatalf("exceptions %+v, entries %+v", result.PolicyExceptions, result.LaunchEntries)
+		}
+	})
+}
+
+// Every appraisal is kept under its own identifier, exactly as returned:
+// the latest-per-key record is not the only copy.
+func TestResults_ByIdentifier(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("KeepAndGet", func(t *testing.T) {
+		results, err := NewResults(appraisaltest.NewMemoryStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		first := &AttestationResult{ID: "r1", FormatVersion: ResultFormatVersion, Verified: true}
+		second := &AttestationResult{ID: "r2", FormatVersion: ResultFormatVersion}
+		for _, r := range []*AttestationResult{first, second} {
+			if err := results.Keep(ctx, "acme", r); err != nil {
+				t.Fatalf("Keep %s: %v", r.ID, err)
+			}
+		}
+		got, found, err := results.Get(ctx, "acme", "r1")
+		if err != nil || !found || !reflect.DeepEqual(got, first) {
+			t.Fatalf("Get r1 = %+v, %v, %v", got, found, err)
+		}
+		if _, found, err := results.Get(ctx, "globex", "r1"); err != nil || found {
+			t.Fatalf("another tenant reads the result: found=%v err=%v", found, err)
+		}
+		if _, found, err := results.Get(ctx, "acme", "missing"); err != nil || found {
+			t.Fatalf("an unknown identifier: found=%v err=%v", found, err)
+		}
+		if err := results.Keep(ctx, "acme", &AttestationResult{ID: "r1"}); !errors.Is(err, ErrResultExists) {
+			t.Fatalf("Keep of a taken identifier = %v, want ErrResultExists", err)
+		}
+		for _, bad := range []string{"", "a/b", ".."} {
+			if err := results.Keep(ctx, "acme", &AttestationResult{ID: bad}); err == nil {
+				t.Fatalf("Keep accepted identifier %q", bad)
+			}
+			if _, _, err := results.Get(ctx, "acme", bad); err == nil {
+				t.Fatalf("Get accepted identifier %q", bad)
+			}
+		}
+		if err := results.Keep(ctx, "acme", nil); !errors.Is(err, ErrNilRequest) {
+			t.Fatalf("Keep(nil) = %v", err)
+		}
+		// The identifier space does not leak into the latest-per-key list.
+		if list, err := results.List(ctx, "acme"); err != nil || len(list) != 0 {
+			t.Fatalf("List = %+v, %v", list, err)
+		}
+	})
+
+	t.Run("AppraiserKeepsEveryResult", func(t *testing.T) {
+		w := newLaunchWorld(t)
+		results, err := NewResults(appraisaltest.NewMemoryStore())
+		if err != nil {
+			t.Fatal(err)
+		}
+		WithResults(results)(w.app)
+		issuer := &fakeResultIssuer{}
+		WithResultIssuer(issuer)(w.app)
+		log, quoted := launchedLog(t, workloadLaunch("01", "kept"))
+		w.putReferenceValues(t, "launched", map[uint32][]byte{16: quoted})
+		ev := w.hostEvidence(t, map[uint32][]byte{16: quoted}, "launched")
+
+		first, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, log))
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		second, err := w.app.AppraiseQuote(w.ctx, w.tenant, &AppraiseQuoteRequest{AKCertificatePEM: w.ak.CertificatePEM()})
+		if err != nil {
+			t.Fatalf("AppraiseQuote of nothing: %v", err)
+		}
+		if first.ID == second.ID {
+			t.Fatalf("two appraisals share identifier %q", first.ID)
+		}
+		for _, want := range []*AttestationResult{first, second} {
+			got, found, err := w.app.Results().Get(w.ctx, w.tenant, want.ID)
+			if err != nil || !found {
+				t.Fatalf("Get %s: found=%v err=%v", want.ID, found, err)
+			}
+			if !got.AppraisedAt.Equal(want.AppraisedAt) {
+				t.Fatalf("stored appraisal time %v, want %v", got.AppraisedAt, want.AppraisedAt)
+			}
+			got.AppraisedAt = want.AppraisedAt
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("stored result %+v, want the returned %+v", got, want)
+			}
+		}
+		ev.LaunchPCRs = []uint32{16}
+		host, err := w.app.AppraiseHost(w.ctx, w.tenant, withLaunchLog(ev, log))
+		if err != nil {
+			t.Fatalf("AppraiseHost: %v", err)
+		}
+		if _, found, err := results.Get(w.ctx, w.tenant, host.ResultID); err != nil || !found {
+			t.Fatalf("host result %q not kept: %v", host.ResultID, err)
+		}
+	})
+
+	t.Run("NoResultsStore", func(t *testing.T) {
+		w := newLaunchWorld(t)
+		if w.app.Results() != nil {
+			t.Fatal("an appraiser without a results store reports one")
+		}
+	})
+}

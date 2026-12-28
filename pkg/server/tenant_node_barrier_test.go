@@ -22,6 +22,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // TestNodeBarrier_TenantCreateGetList is a regression test (bootstrap suite): a
@@ -52,7 +54,7 @@ func TestNodeBarrier_TenantCreateGetList(t *testing.T) {
 	ctx := context.Background()
 	const tenantID = "repro-tenant-1"
 
-	createResp, err := server.xkmsService.CreateTenant(ctx, &transport.CreateTenantRequest{
+	createResp, err := server.xkmsService.CreateTenant(ctx, &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(),
 		ID:   tenantID,
 		Name: "Repro Tenant",
 	})

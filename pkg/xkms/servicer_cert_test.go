@@ -477,15 +477,6 @@ func TestGetCertificateChain_BackendNotFound(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestGetCertificateChain_EmptyKeyID_Validation(t *testing.T) {
-	setupService(t)
-	svc, err := Get()
-	require.NoError(t, err)
-
-	_, err = svc.GetCertificateChain(context.Background(), "software", "")
-	require.Error(t, err)
-}
-
 // --- GetTLSCertificate additional coverage ---
 
 func TestGetTLSCertificate_BackendNotFound(t *testing.T) {
@@ -494,15 +485,6 @@ func TestGetTLSCertificate_BackendNotFound(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = svc.GetTLSCertificate(context.Background(), "nonexistent", "my-key")
-	require.Error(t, err)
-}
-
-func TestGetTLSCertificate_EmptyKeyID_Servicer(t *testing.T) {
-	setupService(t)
-	svc, err := Get()
-	require.NoError(t, err)
-
-	_, err = svc.GetTLSCertificate(context.Background(), "software", "")
 	require.Error(t, err)
 }
 

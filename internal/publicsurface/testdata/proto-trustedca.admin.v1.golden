@@ -50,6 +50,8 @@ field trustedca.admin.v1.CreateEABResponse 4 expires_at json=expiresAt singular 
 field trustedca.admin.v1.CreateTenantRequest 1 id json=id singular string
 field trustedca.admin.v1.CreateTenantRequest 2 name json=name singular string
 field trustedca.admin.v1.CreateTenantRequest 3 settings json=settings singular trustedca.admin.v1.TenantSettings
+field trustedca.admin.v1.CreateTenantRequest 4 admin_username json=adminUsername singular string
+field trustedca.admin.v1.CreateTenantRequest 5 admin_key_fingerprint json=adminKeyFingerprint singular string
 field trustedca.admin.v1.CreateTenantRoleRequest 1 tenant_id json=tenantId singular string
 field trustedca.admin.v1.CreateTenantRoleRequest 2 name json=name singular string
 field trustedca.admin.v1.CreateTenantRoleRequest 3 permissions json=permissions repeated string
@@ -200,6 +202,8 @@ field trustedca.admin.v1.UpdateTenantRoleRequest 1 tenant_id json=tenantId singu
 field trustedca.admin.v1.UpdateTenantRoleRequest 2 role_id json=roleId singular string
 field trustedca.admin.v1.UpdateTenantRoleRequest 3 name json=name singular string
 field trustedca.admin.v1.UpdateTenantRoleRequest 4 permissions json=permissions repeated string
+field trustedca.admin.v1.UpdateTenantStatusRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.UpdateTenantStatusRequest 2 status json=status singular string
 field trustedca.admin.v1.UpdateTenantUserRequest 1 tenant_id json=tenantId singular string
 field trustedca.admin.v1.UpdateTenantUserRequest 2 user_id json=userId singular string
 field trustedca.admin.v1.UpdateTenantUserRequest 3 username json=username singular string
@@ -260,6 +264,7 @@ message trustedca.admin.v1.TenantRootCAInfo
 message trustedca.admin.v1.TenantSettings
 message trustedca.admin.v1.UpdateTenantRequest
 message trustedca.admin.v1.UpdateTenantRoleRequest
+message trustedca.admin.v1.UpdateTenantStatusRequest
 message trustedca.admin.v1.UpdateTenantUserRequest
 message trustedca.admin.v1.User
 reserved trustedca.admin.v1.CertificateInfo name id
@@ -292,5 +297,6 @@ rpc trustedca.admin.v1.AdminService.ListTenants(trustedca.admin.v1.ListTenantsRe
 rpc trustedca.admin.v1.AdminService.RevokeCertificate(trustedca.admin.v1.RevokeCertificateRequest) returns (google.protobuf.Empty)
 rpc trustedca.admin.v1.AdminService.UpdateTenant(trustedca.admin.v1.UpdateTenantRequest) returns (trustedca.admin.v1.TenantInfo)
 rpc trustedca.admin.v1.AdminService.UpdateTenantRole(trustedca.admin.v1.UpdateTenantRoleRequest) returns (trustedca.admin.v1.Role)
+rpc trustedca.admin.v1.AdminService.UpdateTenantStatus(trustedca.admin.v1.UpdateTenantStatusRequest) returns (google.protobuf.Empty)
 rpc trustedca.admin.v1.AdminService.UpdateTenantUser(trustedca.admin.v1.UpdateTenantUserRequest) returns (trustedca.admin.v1.User)
 service trustedca.admin.v1.AdminService

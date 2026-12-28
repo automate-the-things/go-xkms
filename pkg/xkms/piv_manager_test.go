@@ -29,6 +29,8 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
@@ -1800,6 +1802,38 @@ func TestSelfSignExistingPIVKey_Success(t *testing.T) {
 	stored, ok := store.certs[slot]
 	require.True(t, ok, "expected certificate to be stored in the PIV slot")
 	assert.Equal(t, "My Existing Key", stored.Subject.CommonName)
+}
+
+// TestSelfSignExistingPIVKey_SigningIsAGatedKeyUse covers finding 8:
+// self-signing an existing slot signs with the slot key through the
+// key-use gate, so a failing audit sink refuses it before any certificate
+// is stored, and a working one records the signature as one use of the
+// slot key.
+func TestSelfSignExistingPIVKey_SigningIsAGatedKeyUse(t *testing.T) {
+	store, software := setupPIVAndServiceForSelfSign(t)
+	ctx := context.Background()
+	svc, err := Get()
+	require.NoError(t, err)
+
+	slot, err := pivcert.ParseSlot("9a")
+	require.NoError(t, err)
+	cn := PivSlotCN(slot)
+	_, err = software.GenerateECDSA(ctx, &types.KeyAttributes{CN: cn, KeyAlgorithm: x509.ECDSA})
+	require.NoError(t, err)
+
+	svc.SetKeyUseAuditLogger(&audittest.Failing{Err: errors.New("audit chain unavailable")})
+	_, err = SelfSignExistingPIVKey(ctx, "software", "9a", "Gated", 30)
+	require.Error(t, err, "a signature that cannot be recorded is refused")
+	_, stored := store.certs[slot]
+	assert.False(t, stored, "no certificate is stored for a refused signature")
+
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+	_, err = SelfSignExistingPIVKey(ctx, "software", "9a", "Gated", 30)
+	require.NoError(t, err)
+	events := keyUseEvents(rec, cn)
+	require.Len(t, events, 1, "the self-signature is one recorded use of the slot key")
+	assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
 }
 
 func TestSelfSignExistingPIVKey_DefaultCommonNameWhenEmpty(t *testing.T) {

@@ -632,25 +632,43 @@ func TestSignWithKID_InvalidAlgorithm(t *testing.T) {
 
 // TestVerify_InvalidClaims tests verification with invalid claims type
 func TestVerify_InvalidClaims(t *testing.T) {
-	// This test is tricky since jwt.Parse always uses MapClaims by default
-	// We'll just ensure Verify handles edge cases properly
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
-	signer := NewSigner()
-	claims := jwt.MapClaims{
-		"sub": "test-user",
-		"exp": time.Now().Add(time.Hour).Unix(),
+	tests := []struct {
+		name    string
+		claims  jwt.MapClaims
+		wantErr error
+	}{
+		{
+			name:    "exp is not a number",
+			claims:  jwt.MapClaims{"sub": "test-user", "exp": "tomorrow"},
+			wantErr: jwt.ErrInvalidType,
+		},
+		{
+			name:    "nbf is in the future",
+			claims:  jwt.MapClaims{"sub": "test-user", "nbf": time.Now().Add(time.Hour).Unix(), "exp": time.Now().Add(2 * time.Hour).Unix()},
+			wantErr: jwt.ErrTokenNotValidYet,
+		},
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
-	require.NoError(t, err)
-
-	// Verify normally first
+	signer := NewSigner()
 	verifier := NewVerifier()
-	token, err := verifier.Verify(tokenString, &privateKey.PublicKey)
-	require.NoError(t, err)
-	assert.True(t, token.Valid)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tokenString, err := signer.Sign(privateKey, tt.claims)
+			require.NoError(t, err)
+
+			token, err := verifier.Verify(tokenString, &privateKey.PublicKey)
+			require.Error(t, err)
+			assert.Nil(t, token)
+			// Verify wraps the parser's error in an errs.Wrapped, whose
+			// Unwrap keeps the jwt sentinels reachable through errors.Is.
+			assert.ErrorContains(t, err, "failed to parse token")
+			assert.ErrorIs(t, err, jwt.ErrTokenInvalidClaims)
+			assert.ErrorIs(t, err, tt.wantErr)
+		})
+	}
 }
 
 // TestExtractKID_MalformedToken tests extracting kid from malformed token

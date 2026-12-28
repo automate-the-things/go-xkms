@@ -38,6 +38,14 @@ import type {
   RevokeRequest,
 } from '@trustedca/shared/api/types';
 
+/** The OrderInfo members that carry 64-bit identifiers (types.ts WideId). */
+const ORDER_WIDE_IDS = { wideIds: ['id', 'account_id'] } as const;
+
+/** The same for AccountInfo, EABInfo (its own id is text) and AuditLog. */
+const ACCOUNT_WIDE_IDS = { wideIds: ['id'] } as const;
+const EAB_WIDE_IDS = { wideIds: ['account_id'] } as const;
+const AUDIT_WIDE_IDS = { wideIds: ['id'] } as const;
+
 export const adminApi = {
   // =========================================================================
   // Status & Stats  (/admin/*)
@@ -64,10 +72,10 @@ export const adminApi = {
   // Accounts  (/admin/accounts/*)
   // =========================================================================
   listAccounts: (params?: ListAccountsParams) =>
-    apiClient.get<ApiResponse<AccountInfo[]>>('/admin/accounts', params as Record<string, unknown>),
+    apiClient.get<ApiResponse<AccountInfo[]>>('/admin/accounts', params as Record<string, unknown>, ACCOUNT_WIDE_IDS),
 
   getAccount: (id: string) =>
-    apiClient.get<AccountInfo>(`/admin/accounts/${id}`),
+    apiClient.get<AccountInfo>(`/admin/accounts/${id}`, undefined, ACCOUNT_WIDE_IDS),
 
   disableAccount: (id: string) =>
     apiClient.delete(`/admin/accounts/${id}`),
@@ -76,11 +84,12 @@ export const adminApi = {
   // Orders  (/admin/orders/*)
   // =========================================================================
   listOrders: (params?: ListOrdersParams) =>
-    apiClient.get<ApiResponse<OrderInfo[]>>('/admin/orders', params as Record<string, unknown>),
+    apiClient.get<ApiResponse<OrderInfo[]>>('/admin/orders', params as Record<string, unknown>, ORDER_WIDE_IDS),
 
   // The server finds an order only under its account, so the lookup names it.
+  // The IDs are the exact decimal text orderView (./order-path) gives.
   getOrder: (id: string, accountId: string) =>
-    apiClient.get<OrderInfo>(`/admin/orders/${id}`, { account_id: accountId }),
+    apiClient.get<OrderInfo>(`/admin/orders/${encodeURIComponent(id)}`, { account_id: accountId }, ORDER_WIDE_IDS),
 
   // =========================================================================
   // Tenants  (/api/v1/tenants/*)
@@ -132,7 +141,7 @@ export const adminApi = {
   // EAB  (/api/v1/tenants/{id}/eab/*)
   // =========================================================================
   listEABCredentials: (tenantId: string, params?: ListEABParams) =>
-    apiClient.get<ApiResponse<EABInfo[]>>(`/api/v1/tenants/${tenantId}/eab`, params as Record<string, unknown>),
+    apiClient.get<ApiResponse<EABInfo[]>>(`/api/v1/tenants/${tenantId}/eab`, params as Record<string, unknown>, EAB_WIDE_IDS),
 
   createEABCredential: (tenantId: string, req: CreateEABRequest) =>
     apiClient.post<CreateEABResponse>(`/api/v1/tenants/${tenantId}/eab`, req),
@@ -180,5 +189,5 @@ export const adminApi = {
   // Audit  (/admin/audit/*)
   // =========================================================================
   listAuditLogs: (params?: ListAuditLogsParams) =>
-    apiClient.get<ApiResponse<AuditLog[]>>('/admin/audit', params as Record<string, unknown>),
+    apiClient.get<ApiResponse<AuditLog[]>>('/admin/audit', params as Record<string, unknown>, AUDIT_WIDE_IDS),
 };

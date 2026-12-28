@@ -15,7 +15,7 @@ package admin
 
 import (
 	"context"
-	stderrors "errors"
+	"encoding/json"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
@@ -437,20 +437,39 @@ func TestTenantCAClient_UpdateIntermediateCAStatus(t *testing.T) {
 }
 
 func TestTenantCAClient_UpdateTenantStatus(t *testing.T) {
-	t.Run("refused without a request", func(t *testing.T) {
-		c := newTenantCAClient(refusingTransport(t))
+	t.Run("sends the status to the tenant status route", func(t *testing.T) {
+		var gotService, gotMethod string
+		var gotBody map[string]interface{}
+		mt := &mockTransport{
+			requestFunc: func(_ context.Context, service, method string, req interface{}) (interface{}, error) {
+				gotService, gotMethod = service, method
+				raw, err := json.Marshal(req)
+				if err != nil {
+					return nil, err
+				}
+				if err := json.Unmarshal(raw, &gotBody); err != nil {
+					return nil, err
+				}
+				return map[string]interface{}{}, nil
+			},
+		}
+		c := newTenantCAClient(mt)
 
-		err := c.UpdateTenantStatus(context.Background(), "tenant-1", "suspended")
-		assertTenantStatusRefused(t, err)
+		if err := c.UpdateTenantStatus(context.Background(), "tenant-1", "suspended"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if gotService != "admin.tenant" || gotMethod != "updateStatus" {
+			t.Errorf("request went to %s.%s, want admin.tenant.updateStatus", gotService, gotMethod)
+		}
+		if gotBody["tenantId"] != "tenant-1" || gotBody["status"] != "suspended" {
+			t.Errorf("request body = %v, want tenantId tenant-1 and status suspended", gotBody)
+		}
 	})
 
 	t.Run("empty tenant ID", func(t *testing.T) {
 		c := newTenantCAClient(refusingTransport(t))
 
 		err := c.UpdateTenantStatus(context.Background(), "", "disabled")
-		if err == nil {
-			t.Fatal("expected error for empty tenant ID")
-		}
 		if !errors.IsInvalidInput(err) {
 			t.Errorf("expected invalid input error, got %v", err)
 		}
@@ -460,7 +479,19 @@ func TestTenantCAClient_UpdateTenantStatus(t *testing.T) {
 		c := newTenantCAClient(refusingTransport(t))
 
 		err := c.UpdateTenantStatus(context.Background(), "tenant-1", "")
-		assertTenantStatusRefused(t, err)
+		if !errors.IsInvalidInput(err) {
+			t.Errorf("expected invalid input error, got %v", err)
+		}
+	})
+
+	t.Run("server refusal reaches the caller", func(t *testing.T) {
+		refusal := errors.NewConflict("admin.tenant.updateStatus", "tenant status transition not allowed")
+		c := newTenantCAClient(newMockTransportWithError(refusal))
+
+		err := c.UpdateTenantStatus(context.Background(), "tenant-1", "active")
+		if !errors.IsConflict(err) {
+			t.Errorf("expected conflict error, got %v", err)
+		}
 	})
 }
 
@@ -473,23 +504,5 @@ func refusingTransport(t *testing.T) *mockTransport {
 			t.Fatalf("unexpected request %s.%s", service, method)
 			return nil, nil
 		},
-	}
-}
-
-// assertTenantStatusRefused checks err is the typed tenant status refusal.
-func assertTenantStatusRefused(t *testing.T, err error) {
-	t.Helper()
-	if !stderrors.Is(err, ErrTenantStatusUnsupported) {
-		t.Fatalf("expected ErrTenantStatusUnsupported, got %v", err)
-	}
-	var unsupported *TenantStatusUnsupportedError
-	if !stderrors.As(err, &unsupported) {
-		t.Fatalf("expected *TenantStatusUnsupportedError, got %T", err)
-	}
-	if unsupported.Field != "status" {
-		t.Errorf("expected field status, got %q", unsupported.Field)
-	}
-	if !errors.IsInvalidInput(err) {
-		t.Errorf("expected invalid input error, got %v", err)
 	}
 }

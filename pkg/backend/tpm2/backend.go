@@ -280,18 +280,47 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 	attrs.StoreType = types.StoreTPM2
 	applyDefaultTPMPolicy(attrs)
 
+	// A key kept at a persistent handle is a system key, and the handle
+	// must be free: an occupied handle is refused, never overwritten.
+	handle := persistentHandle(attrs)
+	if handle != 0 {
+		if err := refusePersistentTenant(attrs); err != nil {
+			return nil, err
+		}
+		if err := refusePersistentUsage(attrs); err != nil {
+			return nil, err
+		}
+	}
+
 	scope, err := b.scope(ctx, attrs.TenantID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { err = errors.Join(err, scope.close()) }()
 
+	if handle != 0 {
+		if err := persistentHandleFree(scope.tpm, handle); err != nil {
+			return nil, err
+		}
+	}
+
 	bound := scope.bind(attrs)
 	pub, err := createKey(scope.tpm, bound, scope.keys)
 	if err != nil {
 		return nil, err
 	}
+	var name tpm2.TPM2BName
+	if handle != 0 {
+		if name, err = persistKey(scope, bound, handle); err != nil {
+			return nil, err
+		}
+	}
 	if err := b.recordKey(ctx, scope, bound); err != nil {
+		// recordKey deleted the blobs; the persisted object goes too, so
+		// an unregistered key is left neither signing nor holding the slot.
+		if handle != 0 {
+			err = errors.Join(err, evictPersistentObject(scope.tpm, bound, handle, name))
+		}
 		return nil, err
 	}
 	// Return a TPM signer that wraps the key
@@ -356,6 +385,27 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 
 	if attrs == nil {
 		return nil, ErrInvalidKeyAttributes
+	}
+
+	// A key kept at a persistent handle is read from the TPM itself, so it
+	// is found after its blobs are gone (a wiped data directory).
+	if handle := persistentHandle(attrs); handle != 0 {
+		if err := refusePersistentTenant(attrs); err != nil {
+			return nil, err
+		}
+		if attrs.Parent == nil {
+			attrs.Parent = b.srkAttrs
+		}
+		attrs.StoreType = types.StoreTPM2
+		pubKey, err := b.persistentPublicKey(attrs, handle)
+		if err != nil {
+			return nil, err
+		}
+		return &tpm2Signer{
+			backend:   b,
+			attrs:     attrs,
+			publicKey: pubKey,
+		}, nil
 	}
 
 	keys, err := b.keyStore(attrs.TenantID)
@@ -427,12 +477,36 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) (er
 	if err := b.refuseReserved(attrs); err != nil {
 		return err
 	}
+	handle := persistentHandle(attrs)
+	if handle != 0 {
+		if err := refusePersistentTenant(attrs); err != nil {
+			return err
+		}
+	}
 
 	scope, err := b.scope(ctx, attrs.TenantID)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, scope.close()) }()
+
+	// A key kept at a persistent handle is found by its record as well, so
+	// a delete by name or key ID, whose attributes carry no handle, evicts
+	// it and does not leave it signing.
+	persistent := handle != 0
+	if !persistent && isSystemTenant(attrs.TenantID) {
+		_, _, found, err := readPersistentRecord(scope.keys, attrs)
+		if err != nil {
+			return err
+		}
+		persistent = found
+	}
+	if persistent {
+		if err := b.deletePersistentKey(scope, attrs, handle); err != nil {
+			return err
+		}
+		return b.unassign(ctx, scope, scope.bind(attrs))
+	}
 
 	// Delete the key using TPM2 library
 	bound := scope.bind(attrs)
@@ -957,6 +1031,9 @@ func (b *Backend) DeriveKeyECDH(ctx context.Context, privateKeyAttrs *types.KeyA
 	if privateKeyAttrs == nil {
 		return nil, ErrInvalidKeyAttributes
 	}
+	if persistentHandle(privateKeyAttrs) != 0 {
+		return nil, &errs.Detail{Err: ErrPersistentKeyECDH, Detail: privateKeyAttrs.CN}
+	}
 
 	if len(peerPublicKey) == 0 {
 		return nil, &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: "peer public key is empty"}
@@ -1139,6 +1216,9 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 	if attrs == nil {
 		return nil, ErrInvalidKeyAttributes
 	}
+	if err := b.refuseReserved(attrs); err != nil {
+		return nil, err
+	}
 
 	scope, err := b.scope(ctx, attrs.TenantID)
 	if err != nil {
@@ -1186,6 +1266,11 @@ func (b *Backend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttrib
 // getSymmetricKeyLocked is GetSymmetricKey for a caller already holding
 // b.mu.
 func (b *Backend) getSymmetricKeyLocked(ctx context.Context, attrs *types.KeyAttributes) (_ types.SymmetricKey, err error) {
+	// The policy service's own objects -- a vTPM state key among them --
+	// never serve a caller's encryption.
+	if err := b.refuseReserved(attrs); err != nil {
+		return nil, err
+	}
 	scope, err := b.scope(ctx, attrs.TenantID)
 	if err != nil {
 		return nil, err

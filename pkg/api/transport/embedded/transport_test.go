@@ -403,6 +403,14 @@ func (m *mockService) GenerateCRL(_ context.Context, _ *transport.GenerateCRLReq
 	return &transport.GenerateCRLResponse{}, nil
 }
 
+func (m *mockService) OfflineSigningRequests(_ context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
+	return &transport.OfflineSigningRequestsResponse{}, nil
+}
+
+func (m *mockService) ImportIssuedCA(_ context.Context, _ *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
+	return &transport.ImportIssuedCAResponse{}, nil
+}
+
 func (m *mockService) IsRevoked(_ context.Context, _ *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
 	if m.shouldFail {
 		return nil, errMock

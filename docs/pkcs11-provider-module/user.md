@@ -185,6 +185,10 @@ and the ENGINE cannot carry an Ed25519 key.
 Ed25519 token key needs **OpenSSH 10.1 or later**
 (`openssl_ssh_test.go:1615`).
 
+**Java (`keytool`, `jarsigner`, `apksigner`).** The SunPKCS11 provider loads
+the module. [android-signing.md](android-signing.md) is a runbook that signs an
+Android App Bundle and an APK.
+
 **OpenSC `pkcs11-tool`** cannot rebuild a P-384 public key with
 `--read-object --type pubkey`; that is an OpenSC bug. Export it through the
 provider: `openssl pkey -in "pkcs11:object=my-key;type=public" -pubout`.
@@ -233,6 +237,7 @@ Each item is enforced by the code cited.
 | `C_Initialize` fails naming a backend | the module was built without that backend's build tag | rebuild with the tag; the environment can only select what was compiled in |
 | state calls fail with `tenant_id does not match the authenticated identity's tenant` | the module's configured `tenant_id` is not the tenant its credentials authenticate as | unset `tenant_id` or correct it; the server always uses the authenticated tenant |
 | `C_Initialize` fails in remote mode | target unreachable, TLS material wrong, or storage unusable | it fails closed on purpose — fix the cause, do not look for a fallback |
+| Java says only `Initialization failed` or `load failed` | the module refused, and Java dropped the reason | read the `pkcs11:` line on standard error: `cannot initialize the module` or `login refused`, with the reason |
 | `CKR_FUNCTION_NOT_SUPPORTED` (`0x54`) | this token will never do that operation | not a transient failure; asynchronous operations and blocking `C_WaitForSlotEvent` are unimplemented |
 | `CKR_USER_NOT_LOGGED_IN` | the mechanism needs a login first | supply the user PIN |
 | two processes fight over token state | concurrent sessions | this is what the compare-and-swap state operations are for; a plain put in that path is a bug |

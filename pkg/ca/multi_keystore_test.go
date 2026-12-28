@@ -201,6 +201,7 @@ func TestResolveKeyBackend_WithMap(t *testing.T) {
 	sw := newInMemoryBackend(t)
 	tpm := newInMemoryBackend(t)
 	ca := &CA{
+		unloggedIssuance: true,
 		keystoreMap: map[types.StoreType]xkms.Backend{
 			types.StoreSoftware: sw,
 			types.StoreTPM2:     tpm,
@@ -220,6 +221,7 @@ func TestResolveKeyBackend_WithMap(t *testing.T) {
 // a single shared backend.
 func TestResolveKeyBackend_MissingStoreType(t *testing.T) {
 	ca := &CA{
+		unloggedIssuance: true,
 		keystoreMap: map[types.StoreType]xkms.Backend{
 			types.StoreSoftware: newInMemoryBackend(t),
 		},
@@ -240,10 +242,11 @@ func TestResolveKeyBackend_MissingStoreType(t *testing.T) {
 func TestNewCA_RequiresBackendForStore(t *testing.T) {
 	ks := newInMemoryBackend(t)
 	params := &Params{
-		Identity:        []Identity{rootIdentity("No BackendForStore Root CA")},
-		KeyStore:        ks,
-		CertStore:       newInMemoryCertStore(t),
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{rootIdentity("No BackendForStore Root CA")},
+		KeyStore:         ks,
+		CertStore:        newInMemoryCertStore(t),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	_, _, err := NewCA(context.Background(), params)
@@ -276,11 +279,12 @@ func TestNewCA_RequiresRevocationStore(t *testing.T) {
 func TestNewCA_ExplicitSingleBackend(t *testing.T) {
 	ks := newInMemoryBackend(t)
 	params := &Params{
-		Identity:        []Identity{rootIdentity("Explicit Single Backend Root CA")},
-		KeyStore:        ks,
-		CertStore:       newInMemoryCertStore(t),
-		BackendForStore: singleBackendFactory(ks),
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{rootIdentity("Explicit Single Backend Root CA")},
+		KeyStore:         ks,
+		CertStore:        newInMemoryCertStore(t),
+		BackendForStore:  singleBackendFactory(ks),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	root, intermediate, err := NewCA(context.Background(), params)
@@ -349,11 +353,12 @@ func TestInitSecondaryKeys_AllGenerated(t *testing.T) {
 	}
 
 	params := &Params{
-		Identity:        []Identity{id},
-		KeyStore:        sw, // used for TLS/CSR paths, not CA signing key routing
-		CertStore:       newInMemoryCertStore(t),
-		BackendForStore: factory,
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{id},
+		KeyStore:         sw, // used for TLS/CSR paths, not CA signing key routing
+		CertStore:        newInMemoryCertStore(t),
+		BackendForStore:  factory,
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	root, _, err := NewCA(context.Background(), params)
@@ -385,7 +390,7 @@ func TestInitSecondaryKeys_AllGenerated(t *testing.T) {
 // TestInitSecondaryKeys_NoSecondaryNoop confirms a single-key identity makes
 // initSecondaryKeys a no-op (no extra generations beyond the primary).
 func TestInitSecondaryKeys_NoSecondaryNoop(t *testing.T) {
-	ca := &CA{}
+	ca := &CA{unloggedIssuance: true}
 	// nil identity and inputIdentity => immediate no-op, no panic.
 	require.NoError(t, ca.initSecondaryKeys(context.Background(), nil))
 
@@ -441,11 +446,12 @@ func TestInit_SecondaryKeyFailureIsRecordedNotFatal(t *testing.T) {
 	}
 
 	params := &Params{
-		Identity:        []Identity{id},
-		KeyStore:        primary,
-		CertStore:       newInMemoryCertStore(t),
-		BackendForStore: factory,
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{id},
+		KeyStore:         primary,
+		CertStore:        newInMemoryCertStore(t),
+		BackendForStore:  factory,
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	root, _, err := NewCA(context.Background(), params)
@@ -483,11 +489,12 @@ func TestInit_SecondaryKeySuccessLeavesNoError(t *testing.T) {
 	}
 
 	params := &Params{
-		Identity:        []Identity{id},
-		KeyStore:        sw,
-		CertStore:       newInMemoryCertStore(t),
-		BackendForStore: singleBackendFactory(sw),
-		RevocationStore: storage.NewMemory(),
+		Identity:         []Identity{id},
+		KeyStore:         sw,
+		CertStore:        newInMemoryCertStore(t),
+		BackendForStore:  singleBackendFactory(sw),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	root, _, err := NewCA(context.Background(), params)

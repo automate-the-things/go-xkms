@@ -64,6 +64,7 @@ type Server struct {
 	platformHandlers       *SealStoreHandlers
 	tpmPolicyHandlers      *TPMPolicyHandlers
 	trustRootHandlers      *TrustRootHandlers
+	cryptoPolicyHandlers   *CryptoPolicyHandlers
 	oidcCredentialHandlers *OIDCCredentialHandlers
 	signingKeyHandlers     *SigningKeyHandlers
 	// attestationAppraisalHandlers serves the attestation Verifier.
@@ -114,8 +115,6 @@ type Server struct {
 	listener net.Listener
 }
 
-// BackendRegistry is defined in handlers.go
-
 // Config holds the REST server configuration.
 type Config struct {
 	// Port is the HTTP port to listen on (default: 8443)
@@ -133,7 +132,8 @@ type Config struct {
 	// TLSConfig is the TLS configuration for HTTPS (optional)
 	TLSConfig *tls.Config
 
-	// Authenticator is the authentication adapter (optional, defaults to NoOp)
+	// Authenticator is the authentication adapter (required: NewServer returns
+	// ErrAuthenticatorRequired without one)
 	Authenticator auth.Authenticator
 
 	// Logger is the logging adapter (optional, uses stdlib if not provided)
@@ -470,6 +470,7 @@ func NewServer(cfg *Config) (*Server, error) {
 		server.platformHandlers = NewSealStoreHandlers(cfg.XKMSService)
 		server.tpmPolicyHandlers = NewTPMPolicyHandlers(cfg.XKMSService)
 		server.trustRootHandlers = NewTrustRootHandlers(cfg.XKMSService)
+		server.cryptoPolicyHandlers = NewCryptoPolicyHandlers(cfg.XKMSService)
 		server.oidcCredentialHandlers = NewOIDCCredentialHandlers(cfg.XKMSService)
 		server.signingKeyHandlers = NewSigningKeyHandlers(cfg.XKMSService)
 		server.attestationAppraisalHandlers = NewAttestationAppraisalHandlers(cfg.XKMSService)
@@ -520,6 +521,9 @@ func (s *Server) setupRouter() *chi.Mux {
 
 	// Apply global middleware
 	r.Use(s.RecoveryMiddleware())
+	// Route on the decoded path: chi matches URL.RawPath when it is set,
+	// and every handler reads URL.Path (go-xkms#3295).
+	r.Use(DecodedPathMiddleware)
 	r.Use(correlation.Middleware()) // Add correlation ID before logging
 	r.Use(s.LoggingMiddleware())
 	r.Use(metrics.HTTPMiddleware) // Metrics middleware

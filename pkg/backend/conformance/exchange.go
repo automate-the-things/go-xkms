@@ -1,0 +1,415 @@
+// Copyright (c) 2025 Jeremy Hahn
+// Copyright (c) 2025 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package conformance
+
+import (
+	"bytes"
+	"crypto"
+	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/wrapping"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/x25519"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
+)
+
+// DefaultWrapAlgorithm wraps the key material of the Import and Export
+// sections when Target.WrapAlgorithm is empty. It carries a key of any size.
+const DefaultWrapAlgorithm = backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256
+
+// importRefused reports whether err is a typed refusal of a denied Import.
+func importRefused(err error) bool {
+	return IsUnsupported(err) || errors.Is(err, backend.ErrImportNotSupported)
+}
+
+// exportRefused reports whether err is a typed refusal of a denied Export.
+func exportRefused(err error) bool {
+	return IsUnsupported(err) || errors.Is(err, backend.ErrExportNotSupported)
+}
+
+// localKey generates, outside the backend, a key of the shape attrs names.
+func localKey(attrs *types.KeyAttributes) (crypto.Signer, error) {
+	switch attrs.KeyAlgorithm {
+	case x509.ECDSA:
+		return ecdsa.GenerateKey(attrs.ECCAttributes.Curve, rand.Reader)
+	case x509.Ed25519:
+		_, key, err := ed25519.GenerateKey(rand.Reader)
+		return key, err
+	case x509.RSA:
+		return rsa.GenerateKey(rand.Reader, attrs.RSAAttributes.KeySize)
+	}
+	return nil, fmt.Errorf("conformance: no local key generator for %s", attrs.KeyAlgorithm)
+}
+
+// importKey proves the Import capability: a claimed backend imports a key
+// generated outside it, wrapped under its own import parameters, and then
+// serves that key and no other; wrapped material altered in transit is
+// refused and stores nothing. A denying backend either has no import methods
+// or refuses each with the typed unsupported error.
+func (s *suite) importKey(t *testing.T) {
+	importer, implements := s.kp.(backend.ImportBackend)
+	if !implements {
+		if s.caps.Import {
+			t.Fatalf("conformance: Import is claimed but %T does not implement backend.ImportBackend", s.kp)
+		}
+		return
+	}
+	sh, ok := s.firstShape()
+	if !ok {
+		t.Fatal("conformance: no declared key shape to drive Import")
+	}
+	attrs, err := sh.attrs(uniqueCN(t, "import"), backend.KEY_TYPE_SIGNING)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !s.caps.Import {
+		if _, err := importer.GetImportParameters(s.ctx(t), attrs, s.wrapAlgorithm); !importRefused(err) {
+			t.Fatalf("conformance: Import is denied but GetImportParameters returned %v, want the typed unsupported error", err)
+		}
+		err := importer.ImportKey(s.ctx(t), attrs, &backend.WrappedKeyMaterial{
+			WrappedKey: []byte("conformance"), Algorithm: s.wrapAlgorithm,
+		})
+		if err == nil {
+			s.cleanupKey(t, attrs)
+		}
+		if !importRefused(err) {
+			t.Fatalf("conformance: Import is denied but ImportKey returned %v, want the typed unsupported error", err)
+		}
+		return
+	}
+
+	local, err := localKey(attrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	material, err := x509.MarshalPKCS8PrivateKey(local)
+	if err != nil {
+		t.Fatalf("conformance: encode the %s key to import: %v", sh.name, err)
+	}
+
+	t.Run("Tampered", func(t *testing.T) {
+		attrs, err := sh.attrs(uniqueCN(t, "import-tampered"), backend.KEY_TYPE_SIGNING)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrapped := s.wrapForImport(t, importer, attrs, material)
+		tampered := *wrapped
+		tampered.WrappedKey = bytes.Clone(wrapped.WrappedKey)
+		tampered.WrappedKey[len(tampered.WrappedKey)-1] ^= 0x01
+		if err := importer.ImportKey(s.ctx(t), attrs, &tampered); err == nil {
+			s.cleanupKey(t, attrs)
+			t.Fatal("conformance: ImportKey accepted tampered wrapped key material")
+		}
+		if _, err := s.kp.GetKey(s.ctx(t), attrs); !errors.Is(err, backend.ErrKeyNotFound) {
+			t.Fatalf("conformance: GetKey after a refused import: got %v, want backend.ErrKeyNotFound", err)
+		}
+	})
+
+	t.Run(sh.name, func(t *testing.T) {
+		wrapped := s.wrapForImport(t, importer, attrs, material)
+		s.importAndCheck(t, importer, attrs, wrapped, local.Public())
+	})
+}
+
+// wrapForImport wraps material under import parameters the backend issues
+// for attrs.
+func (s *suite) wrapForImport(t *testing.T, importer backend.ImportBackend, attrs *types.KeyAttributes, material []byte) *backend.WrappedKeyMaterial {
+	t.Helper()
+	params, err := importer.GetImportParameters(s.ctx(t), attrs, s.wrapAlgorithm)
+	if err != nil {
+		t.Fatalf("conformance: GetImportParameters %s: %v", s.wrapAlgorithm, err)
+	}
+	wrapped, err := importer.WrapKey(s.ctx(t), material, params)
+	if err != nil {
+		t.Fatalf("conformance: WrapKey %s: %v", s.wrapAlgorithm, err)
+	}
+	if wrapped == nil || len(wrapped.WrappedKey) == 0 {
+		t.Fatal("conformance: WrapKey returned no wrapped key and no error")
+	}
+	if bytes.Contains(wrapped.WrappedKey, material) {
+		t.Fatal("conformance: WrapKey returned the key material in the clear")
+	}
+	return wrapped
+}
+
+// importAndCheck imports wrapped as attrs and checks that the backend then
+// holds the key whose public half is want.
+func (s *suite) importAndCheck(t *testing.T, importer backend.ImportBackend, attrs *types.KeyAttributes, wrapped *backend.WrappedKeyMaterial, want crypto.PublicKey) {
+	t.Helper()
+	if err := importer.ImportKey(s.ctx(t), attrs, wrapped); err != nil {
+		t.Fatalf("conformance: ImportKey: %v", err)
+	}
+	t.Cleanup(func() { s.cleanupKey(t, attrs) })
+	key, err := s.kp.GetKey(s.ctx(t), attrs)
+	if err != nil {
+		t.Fatalf("conformance: GetKey after ImportKey: %v", err)
+	}
+	if !samePublicKey(want, publicKey(t, key)) {
+		t.Fatal("conformance: GetKey after ImportKey returned a key other than the imported one")
+	}
+	if !s.caps.Signing {
+		return
+	}
+	signer, err := s.kp.Signer(s.ctx(t), attrs)
+	if err != nil {
+		t.Fatalf("conformance: Signer of the imported key: %v", err)
+	}
+	if err := signAndVerify(signer, want); err != nil {
+		t.Fatalf("conformance: the imported key: %v", err)
+	}
+}
+
+// export proves the Export capability: a claimed backend releases an
+// exportable key only wrapped, the wrapped key unwraps to the generated key,
+// and a key not marked exportable is refused with
+// backend.ErrKeyNotExportable. The unwrap happens outside the backend when it
+// can wrap for a foreign destination (ExportKeyTo), and by importing the
+// export back otherwise. A denying backend either has no export methods or
+// refuses an exportable key with the typed unsupported error.
+func (s *suite) export(t *testing.T) {
+	exporter, implements := s.kp.(backend.ExportBackend)
+	if !implements {
+		if s.caps.Export {
+			t.Fatalf("conformance: Export is claimed but %T does not implement backend.ExportBackend", s.kp)
+		}
+		return
+	}
+	sh, ok := s.firstShape()
+	if !ok {
+		t.Fatal("conformance: no declared key shape to drive Export")
+	}
+	recipient, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("conformance: generate the export recipient key: %v", err)
+	}
+	dst := &backend.ImportParameters{WrappingPublicKey: &recipient.PublicKey, Algorithm: s.wrapAlgorithm}
+
+	if !s.caps.Export {
+		attrs, _ := s.generate(t, sh, "noexport", backend.KEY_TYPE_SIGNING)
+		attrs.Exportable = true
+		if _, err := exporter.ExportKey(s.ctx(t), attrs, s.wrapAlgorithm); !exportRefused(err) {
+			t.Fatalf("conformance: Export is denied but ExportKey returned %v, want the typed unsupported error", err)
+		}
+		if _, err := exporter.ExportKeyTo(s.ctx(t), attrs, dst); !exportRefused(err) {
+			t.Fatalf("conformance: Export is denied but ExportKeyTo returned %v, want the typed unsupported error", err)
+		}
+		return
+	}
+
+	t.Run("NotExportable", func(t *testing.T) {
+		attrs, _ := s.generate(t, sh, "export-refused", backend.KEY_TYPE_SIGNING)
+		if _, err := exporter.ExportKey(s.ctx(t), attrs, s.wrapAlgorithm); !errors.Is(err, backend.ErrKeyNotExportable) {
+			t.Fatalf("conformance: ExportKey of a key not marked exportable: got %v, want backend.ErrKeyNotExportable", err)
+		}
+		_, err := exporter.ExportKeyTo(s.ctx(t), attrs, dst)
+		if !errors.Is(err, backend.ErrKeyNotExportable) && !errors.Is(err, backend.ErrExportToUnsupported) {
+			t.Fatalf("conformance: ExportKeyTo of a key not marked exportable: got %v, want backend.ErrKeyNotExportable", err)
+		}
+	})
+
+	t.Run(sh.name, func(t *testing.T) {
+		exportable := shape{name: sh.name, attrs: func(cn string, keyType types.KeyType) (*types.KeyAttributes, error) {
+			attrs, err := sh.attrs(cn, keyType)
+			if err == nil {
+				attrs.Exportable = true
+			}
+			return attrs, err
+		}}
+		attrs, key := s.generate(t, exportable, "export", backend.KEY_TYPE_SIGNING)
+		want := publicKey(t, key)
+
+		wrapped, err := exporter.ExportKey(s.ctx(t), attrs, s.wrapAlgorithm)
+		if err != nil {
+			t.Fatalf("conformance: ExportKey %s: %v", sh.name, err)
+		}
+		if wrapped == nil || len(wrapped.WrappedKey) == 0 {
+			t.Fatalf("conformance: ExportKey %s returned no wrapped key and no error", sh.name)
+		}
+		proved := false
+		if importer, ok := s.kp.(backend.ImportBackend); ok && s.caps.Import {
+			copyAttrs, err := sh.attrs(uniqueCN(t, "export-copy"), backend.KEY_TYPE_SIGNING)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.importAndCheck(t, importer, copyAttrs, wrapped, want)
+			proved = true
+		}
+
+		sent, err := exporter.ExportKeyTo(s.ctx(t), attrs, dst)
+		switch {
+		case errors.Is(err, backend.ErrExportToUnsupported):
+		case err != nil:
+			t.Fatalf("conformance: ExportKeyTo %s: %v", sh.name, err)
+		case sent == nil:
+			t.Fatalf("conformance: ExportKeyTo %s returned no wrapped key and no error", sh.name)
+		default:
+			got, err := unwrapPublic(sent.WrappedKey, recipient, s.wrapAlgorithm)
+			if err != nil {
+				t.Fatalf("conformance: ExportKeyTo %s: %v", sh.name, err)
+			}
+			if !samePublicKey(want, got) {
+				t.Fatalf("conformance: ExportKeyTo %s released a key other than the requested one", sh.name)
+			}
+			proved = true
+		}
+		if !proved {
+			t.Fatalf("conformance: Export is claimed but %T can neither wrap for a destination nor import its own export, so nothing shows the export holds the key", s.kp)
+		}
+	})
+}
+
+// unwrapPublic unwraps a PKCS#8 private key with the recipient's key and
+// returns its public half.
+func unwrapPublic(wrapped []byte, recipient *rsa.PrivateKey, alg backend.WrappingAlgorithm) (crypto.PublicKey, error) {
+	var material []byte
+	var err error
+	switch alg {
+	case backend.WrappingAlgorithmRSAES_OAEP_SHA_1, backend.WrappingAlgorithmRSAES_OAEP_SHA_256:
+		material, err = wrapping.UnwrapRSAOAEP(wrapped, recipient, alg)
+	case backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_1, backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256:
+		material, err = wrapping.UnwrapRSAAES(wrapped, recipient, alg)
+	default:
+		return nil, fmt.Errorf("the suite cannot unwrap %s", alg)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("unwrap the exported key: %w", err)
+	}
+	defer secure.Wipe(material)
+	key, err := x509.ParsePKCS8PrivateKey(material)
+	if err != nil {
+		return nil, fmt.Errorf("parse the exported key: %w", err)
+	}
+	signer, ok := key.(crypto.Signer)
+	if !ok {
+		return nil, fmt.Errorf("the exported key is a %T, which has no public half", key)
+	}
+	return signer.Public(), nil
+}
+
+// keyAgreement proves the KeyAgreement capability: for every declared ECDSA
+// curve, and X25519 when declared, the secret the backend derives equals the
+// one the peer derives from the backend's public key. A denying backend
+// either has no DeriveSharedSecret or refuses it with the typed unsupported
+// error.
+func (s *suite) keyAgreement(t *testing.T) {
+	agreer, implements := s.kp.(types.KeyAgreement)
+	if !implements {
+		if s.caps.KeyAgreement {
+			t.Fatalf("conformance: KeyAgreement is claimed but %T does not implement types.KeyAgreement", s.kp)
+		}
+		return
+	}
+	if !s.caps.KeyAgreement {
+		sh, ok := s.firstShape()
+		if !ok {
+			t.Fatal("conformance: no declared key shape to drive the KeyAgreement denial")
+		}
+		attrs, key := s.generate(t, sh, "noagree", backend.KEY_TYPE_ENCRYPTION)
+		if _, err := agreer.DeriveSharedSecret(s.ctx(t), attrs, publicKey(t, key)); !IsUnsupported(err) {
+			t.Fatalf("conformance: KeyAgreement is denied but DeriveSharedSecret returned %v, want the typed unsupported error", err)
+		}
+		return
+	}
+
+	var shapes []shape
+	for _, sh := range s.asymmetricShapes() {
+		attrs, err := sh.attrs("conformance-shape", backend.KEY_TYPE_ENCRYPTION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attrs.KeyAlgorithm == x509.ECDSA {
+			shapes = append(shapes, sh)
+		}
+	}
+	if s.caps.KeyAlgorithms.X25519 {
+		shapes = append(shapes, shape{name: "X25519", attrs: func(cn string, keyType types.KeyType) (*types.KeyAttributes, error) {
+			return &types.KeyAttributes{
+				CN:               cn,
+				KeyType:          keyType,
+				StoreType:        s.storeType,
+				X25519Attributes: &types.X25519Attributes{},
+			}, nil
+		}})
+	}
+	if len(shapes) == 0 {
+		t.Fatal("conformance: KeyAgreement is claimed but KeyAlgorithms declares neither an ECDSA curve nor X25519")
+	}
+	for _, sh := range shapes {
+		t.Run(sh.name, func(t *testing.T) {
+			attrs, key := s.generate(t, sh, "agree", backend.KEY_TYPE_ENCRYPTION)
+			peer, want, err := peerSecret(publicKey(t, key))
+			if err != nil {
+				t.Fatalf("conformance: key agreement with the %s key: %v", sh.name, err)
+			}
+			got, err := agreer.DeriveSharedSecret(s.ctx(t), attrs, peer)
+			if err != nil {
+				t.Fatalf("conformance: DeriveSharedSecret %s: %v", sh.name, err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("conformance: DeriveSharedSecret %s differs from the secret its peer derives", sh.name)
+			}
+		})
+	}
+}
+
+// peerSecret generates a peer key on the curve of pub and returns the peer's
+// public key, in the form DeriveSharedSecret takes, with the secret the peer
+// derives from pub.
+func peerSecret(pub crypto.PublicKey) (peer crypto.PublicKey, secret []byte, err error) {
+	switch k := pub.(type) {
+	case *ecdsa.PublicKey:
+		own, err := ecdsa.GenerateKey(k.Curve, rand.Reader)
+		if err != nil {
+			return nil, nil, fmt.Errorf("generate the peer key: %w", err)
+		}
+		private, err := own.ECDH()
+		if err != nil {
+			return nil, nil, fmt.Errorf("convert the peer key: %w", err)
+		}
+		remote, err := k.ECDH()
+		if err != nil {
+			return nil, nil, fmt.Errorf("convert the backend's public key: %w", err)
+		}
+		secret, err := private.ECDH(remote)
+		if err != nil {
+			return nil, nil, fmt.Errorf("derive the peer's secret: %w", err)
+		}
+		return &own.PublicKey, secret, nil
+	case *x25519.PublicKeyStorage:
+		own, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			return nil, nil, fmt.Errorf("generate the peer key: %w", err)
+		}
+		peer, err := x25519.NewPublicKeyStorage(own.PublicKey())
+		if err != nil {
+			return nil, nil, fmt.Errorf("encode the peer key: %w", err)
+		}
+		secret, err := own.ECDH(k.PublicKey())
+		if err != nil {
+			return nil, nil, fmt.Errorf("derive the peer's secret: %w", err)
+		}
+		return peer, secret, nil
+	}
+	return nil, nil, fmt.Errorf("no key agreement with a %T public key", pub)
+}

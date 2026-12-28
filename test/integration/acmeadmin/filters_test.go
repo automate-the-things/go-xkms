@@ -124,7 +124,8 @@ func TestXkmsctlTenantCreateMissingName(t *testing.T) {
 		t.Fatalf("xkmsctl binary not found: %v", err)
 	}
 
-	xerr := requireFail(t, cfg, "tenant", "create", "--id", "missing-name-test")
+	// The first admin is named, so the name is the only thing missing.
+	xerr := requireFail(t, cfg, "tenant", append([]string{"create", "--id", "missing-name-test"}, firstAdminArgs(t)...)...)
 	assert.True(t, len(xerr.Stderr) > 0 || len(xerr.Stdout) > 0,
 		"should have error output for missing tenant name")
 }

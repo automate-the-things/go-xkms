@@ -64,19 +64,20 @@ import (
 	"time"
 
 	"github.com/gorilla/mux"
-	mcpgo "github.com/mark3labs/mcp-go/mcp"
-	mcpserver "github.com/mark3labs/mcp-go/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 
 	adminv1 "github.com/jeremyhahn/go-xkms/api/proto/admin/v1"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/admin"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
-	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 	"github.com/jeremyhahn/go-xkms/pkg/server"
 )
 
@@ -369,36 +370,37 @@ func TestAdminPlane_GRPCServicePublished(t *testing.T) {
 	assert.NotNil(t, resp)
 }
 
-// TestAdminPlane_MCPToolsPublished proves xkmsd's admin module serves the
-// AdminService as MCP tools on the unified server's mcp-go server, backed
-// by the published service, and that the first-boot administrator holds
-// every tool's permission.
+// TestAdminPlane_MCPToolsPublished proves xkmsd's admin module publishes
+// the AdminService on the unified server's gRPC registrar -- the service
+// go-qrdb v0.59 derives the admin MCP tools from, one per RPC, named
+// trustedca_admin_v1_AdminService_<Rpc> and gated by the RPC's
+// qrdb.v1.permission option -- and that the first-boot administrator holds
+// every RPC's permission.
 func TestAdminPlane_MCPToolsPublished(t *testing.T) {
 	f := newAdminAuthzFixture(t)
 
 	m, err := newAdminModule()
 	require.NoError(t, err)
-	srv := mcpserver.NewMCPServer("test", "0.0.0", mcpserver.WithToolCapabilities(true))
-	m.RegisterMCP(srv)
-
-	tool := srv.GetTool(mcptool.ToolName("admin.listTenants"))
-	require.NotNil(t, tool, "the ListTenants tool is not registered")
+	reg := grpc.NewServer()
+	t.Cleanup(reg.Stop)
+	m.RegisterGRPC(reg)
+	info, ok := reg.GetServiceInfo()[adminv1.AdminService_ServiceDesc.ServiceName]
+	require.True(t, ok, "the AdminService is not published on the gRPC registrar")
+	require.Len(t, info.Methods, len(adminv1.AdminService_ServiceDesc.Methods))
 
 	administrator := userIdentity(firstBootAdmin(t, f.client))
-	ctx := auth.WithIdentity(context.Background(), administrator)
-	res, err := tool.Handler(ctx, mcpgo.CallToolRequest{})
-	require.NoError(t, err)
-	require.NotNil(t, res)
-	assert.False(t, res.IsError, "ListTenants tool answered a tool error: %+v", res.Content)
-
-	perms := m.MCPToolPermissions()
-	require.Len(t, perms, len(adminv1.AdminService_ServiceDesc.Methods))
-	for name, perm := range perms {
+	svc := adminv1.File_api_proto_admin_proto.Services().ByName("AdminService")
+	require.NotNil(t, svc)
+	for _, md := range adminv1.AdminService_ServiceDesc.Methods {
+		method := svc.Methods().ByName(protoreflect.Name(md.MethodName))
+		require.NotNil(t, method, md.MethodName)
+		perm := qrdbsdk.Permission(proto.GetExtension(method.Options(), qrdbv1.E_Permission).(string))
+		require.NotEmpty(t, perm, "%s declares no permission", md.MethodName)
 		assert.True(t, qrdbsdk.IsPermissionRegistered(perm),
-			"admin tool %s permission %s is not registered with qrdb", name, perm)
+			"admin RPC %s permission %s is not registered with qrdb", md.MethodName, perm)
 		assert.NoError(t, f.authorizer.Authorize(context.Background(), administrator,
 			qrdbsdk.PermissionResource(perm), qrdbsdk.PermissionAction(perm)),
-			"the first-boot administrator lacks admin tool %s permission %s", name, perm)
+			"the first-boot administrator lacks admin RPC %s permission %s", md.MethodName, perm)
 	}
 }
 

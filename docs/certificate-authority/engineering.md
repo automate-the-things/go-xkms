@@ -230,7 +230,7 @@ call in `pkg/ca` (`issuance.go:348`); `Issue` (`issuance.go:297`) is
 - Regression guard: `testutil.PolicyFingerprint`
   (`pkg/testutil/certpolicy.go:148`) reduces a certificate to its policy
   fields, and the `TestCertificatePolicy_*` suites
-  (`pkg/ca/certpolicy_test.go`, `pkg/acme/issuance/certpolicy_test.go`,
+  (`pkg/ca/certpolicy_test.go`,
   `pkg/acme/admin/certpolicy_test.go`) assert every issuance path and
   endpoint lands on the seam, that a profile change reaches each path, that
   a spec without a profile is refused, and that an incomplete `Issuer` is
@@ -240,7 +240,8 @@ call in `pkg/ca` (`issuance.go:348`); `Issue` (`issuance.go:297`) is
 
 `NewDefaultProfileRegistry` (`profiles.go:58`, filled by
 `registerBuiltinProfiles` at `profiles.go:70`) registers, keyed by lowercase
-name: `server`, `client`, `code-signing`, `email`, `ocsp-responder`,
+name: `server`, `client`, `tls-peer` (`ProfileNameTLSPeer`,
+`profile_tlspeer.go:27`), `code-signing`, `email`, `ocsp-responder`,
 `timestamping`, `ca` (`ProfileNameCA`, `profiles.go:402`), `acme-leaf`
 (`ProfileNameACMELeaf`, `profiles.go:457`), the TCG set `tcg-ek`, `tcg-ak`,
 `tcg-iak`, `tcg-idevid`, `tcg-lak` (`profiles.go:510-514`),
@@ -259,6 +260,25 @@ A CA's registry is `(*CA).Profiles()` (`ca_extensions.go:340`).
 `ProfileRegistry.Register(name, profile)` (`interface.go:820`, implemented at
 `profiles.go:104`) adds or replaces a profile; `NewProfileBuilder`
 (`profiles.go:747`) with `WithKeyUsage`, `AsCA` and `Build` composes one.
+
+**TLS peer profile.** `tls-peer` (`NewTLSPeerProfile` at
+`profile_tlspeer.go:62`) issues one certificate for a peer that both serves
+and dials mutual TLS, such as a go-quicbaas fleet agent: digitalSignature and
+keyEncipherment, EKU serverAuth and clientAuth, basic constraints present with
+cA false. Names and identity come from the request. It is never a CA: a CSR
+whose basic constraints assert cA or carry a path length (`ValidateCSR`), a
+certificate request with `IsCA` or a path length (`Apply`), and a finished
+template asserting cA or carrying its own basic constraints extension
+(`ValidateTemplate`) are refused with `ErrCARequestNotPermitted`; a path
+length is refused whatever its value, a negative one included. A finished
+template carrying its own extended key usage extension, or missing serverAuth
+or clientAuth, is refused with `ErrExtKeyUsageNotPermitted`. Its default
+validity is `client`'s 365 days and it is a `LifetimeBoundedProfile` capped at
+398 days: CSR signing refuses a longer request, and `ValidateTemplate` refuses
+a longer template, so `Issuer.Issue` (and `xkmsctl cert issue`) cannot pass the
+cap either. The sign route treats it as a login profile
+(`issuesLoginCertificate`, `pkg/xkms/servicer_ca.go`), so it goes through
+`client`'s tenant checks and gets the same tenant SPIFFE SAN.
 
 **FIDO2 attestation profile.** `NewFIDO2AttestationProfile(permitted ...[16]byte)`
 (`profile_fido2.go:136`) issues WebAuthn §8.2.1 packed-attestation
@@ -312,6 +332,12 @@ if errors.Is(err, xkms.ErrCABoundKeyMismatch) {
 
 ### TCG naming and defaults
 
+Hosts using `sdk/go/acme` (package `trustedca`) configure
+`CAConfig.TCGConfig` with `&trustedca.TCGConfig{TrustAnchors: &truststore.Config{...}}`,
+where `truststore` is `sdk/go/truststore`. The SDK re-exports the CA's
+`ErrTCGEKCertUntrusted` sentinel as `trustedca.ErrTCGEKCertUntrusted` for
+`errors.Is` checks on EK verification failures.
+
 - An IAK certificate's CN is `IAKCommonName(model, serial)` →
   `iak-<model>-<serial>` (`tcg.go:297`); `IAKCertificateReader`
   (`interface.go:848`) reads one back. The SDK re-exports both
@@ -326,6 +352,9 @@ if errors.Is(err, xkms.ErrCABoundKeyMismatch) {
   `CreateTPFIPS140Extension` (`tcg_oids.go:314`, `:300`, `:327`).
   `CreateTPMSpecificationExtension` (`tcg_oids.go:200`) encodes the TCG TPM
   specification attribute.
+- The arc 1.3.6.1.4.1.29377.102 holds EAT profiles. 1.3.6.1.4.1.29377.102.1
+  and its revision .102.2 are the EAT profile trusted-firmware's DICE devices declare
+  ([dice-device-identity/eat-profile.md](../dice-device-identity/eat-profile.md) §1).
 - Hybrid (classical + post-quantum) certificates carry
   `OIDQuantumAlgorithm` (…29377.101.10) and `OIDQuantumSignature`
   (…29377.101.11) (`tcg_oids.go:125-126`).
@@ -975,6 +1004,34 @@ gated on the underlying cause being the DAO's typed not-found, not any
 `certStore.GetCertificate` failure -- authorizes `initializeCA` to
 (re-)initialize.
 
+#### An endorsement intermediate whose key is stored without a certificate
+
+A hierarchy whose configuration gains the TPM endorsement intermediate gets
+it on the next `Load`: `provisionEndorsementIssuer` stores the key, then the
+certificate. When a step after the key fails (the serial, the issuance log,
+the audit write or the certificate store), `Load` returns that error and
+deletes the key it created, so the next start provisions again. It never
+deletes a key that was stored before the call.
+
+A process killed between the two writes cannot clean up. The next `Load`
+finds a key without a certificate and returns `ErrCAIncomplete`, because the
+stores look the same as those of an established intermediate that lost its
+certificate, and that one is never re-issued. The operator decides which case
+it is:
+
+- **The first provisioning was interrupted.** The endorsement intermediate
+  was only just added to the configuration and no start has succeeded since.
+  Its key never certified anything: remove that key from its key backend and
+  start again.
+- **The intermediate was in use.** A start with it has succeeded before.
+  Restore its certificate from a backup. Do not remove the key: EK
+  certificates it signed would no longer chain to a CA this node holds.
+
+`Load` holds the same per-root lock as `Init`, so two instances in one process
+never see each other's half-finished provisioning. Processes that share the
+stores can: the second returns `ErrCAIncomplete` while the first is between
+its two writes, and starts normally once the certificate is stored.
+
 ### Issued-key persistence (#751)
 
 `pkg/ca/ca_extensions.go`. A third sibling of `revocations/` and `crl/` in
@@ -983,21 +1040,35 @@ itself generated or resolved:
 
 | key | value | written by |
 |---|---|---|
-| `issued-keys/<serial-decimal>.json` | `persistedIssuedKey{Serial, CN, TenantID, Partition, Backend, StoreType, KeyType, KeyAlgorithm, ECCCurve, RSAKeySize}` | `recordIssuedKey` (`IssueCertificateWithProfile`, after `signCSR` succeeds) |
+| `issued-keys/<serial-decimal>.json` | `persistedIssuedKey{Serial, CN, TenantID, Partition, Backend, StoreType, KeyType, KeyAlgorithm, ECCCurve, RSAKeySize, CallerManaged, PublicKey}` | `writeIssuedKeyRecord` (`IssueCertificateWithProfile`, and `SignCSR` with `BoundKey`), in the publication step, before the certificate is stored |
 
 Why this exists: a certificate's `Subject.CommonName` and
 `PublicKeyAlgorithm` are not enough to reconstruct a `types.KeyAttributes`
 that `types.KeyAttributes.Validate` accepts (`StoreType` and `KeyType` are
 also required) or that names the same key ID generation stored it under
 (`KeyAttributes.ID`, which also folds in `Partition` and `TenantID` when
-set). `RevokeCert`'s `DeleteKeys` option reads this record back
+set). `PublicKey` is the SHA-256 of the certified SubjectPublicKeyInfo: a
+certificate of another generation of a key rotated under the same attributes
+is no user of the key stored now. `RevokeCert`'s `DeleteKeys` option reads this record back
 (`resolveIssuedKeyAttributes`) instead of guessing, and deletes the record
 itself (`deleteIssuedKeyRecord`) once the key is gone.
 
-`recordIssuedKey` is called only when `CertificateRequest.Signer == nil` —
+The CA-held record is written only when `CertificateRequest.Signer == nil` —
 i.e. `CreateCSR` generated or fetched the key through `ca.keyStore` for this
 request. `SignCSR` (the caller-supplied-CSR path) never calls it, because
-the CA never holds that key. `resolveIssuedKeyAttributes` returns `(nil,
+the CA never holds that key. A `SignCSR` with `BoundKey` writes the record
+marked `CallerManaged` instead: the certificate
+counts as a user of the key, so another certificate's cleanup keeps the key,
+but revoking it with `DeleteKeys` drops the record and never deletes the
+caller's key. Cleanup deletes a CA-held key only after reading the stored
+key's public key and matching it to the revoked certificate; a key replaced
+under the same attributes since, or one it cannot open (password-protected),
+is kept. Keys of the software store are compared by `KeyAttributes.ID`;
+keys of every other backend by common name, the identity those backends
+(GCP KMS within its key ring) address a key by. A revocation with
+`DeleteKeys` records `CleanupPending` in its own `revocations/` record and
+clears it once the cleanup is done; only such a record is resumed by a
+retry. `resolveIssuedKeyAttributes` returns `(nil,
 nil)` — not an error — when no record exists, which is both the CSR-signed
 case and a certificate issued before this recording existed;
 `RevokeCert(DeleteKeys: true)` treats that as a no-op key deletion, logs it,

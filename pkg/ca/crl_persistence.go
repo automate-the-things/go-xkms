@@ -182,7 +182,12 @@ func (ca *CA) nextCRLNumber(ctx context.Context, ski []byte) (*big.Int, []byte, 
 	prev, raw, err := ca.readCRLBlob(ctx, ski)
 	if err != nil {
 		if errors.Is(err, ErrCRLNotFound) {
-			return big.NewInt(1), nil, nil
+			// No CRL stored: the sequence starts at the current Unix
+			// time, not at 1. A deployment whose data was wiped would
+			// otherwise publish numbers its clients already saw, and a
+			// client holding a CRL with a higher number ignores the new
+			// one as older (RFC 5280 section 5.2.3).
+			return big.NewInt(time.Now().Unix()), nil, nil
 		}
 		return nil, nil, err
 	}
@@ -353,8 +358,10 @@ func (ca *CA) signAndPersistCRL(ctx context.Context, issuingCert *x509.Certifica
 //
 // Thread-safe: Yes
 func (ca *CA) CRL(ctx context.Context) ([]byte, error) {
-	if !ca.initialized.Load() {
-		return nil, ErrNotInitialized
+	// A replica that started while signatures were pending activates here
+	// once another node completed the import (#3413); it never provisions.
+	if err := ca.resumeAwaiting(ctx, false); err != nil {
+		return nil, err
 	}
 
 	ca.mu.RLock()

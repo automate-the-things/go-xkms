@@ -16,6 +16,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -141,6 +142,22 @@ func TestHandleRevokeCertificate(t *testing.T) {
 		_, err := server.handleRevokeCertificate(ctx, req)
 		_ = err
 	})
+
+	// RFC 5280 §5.3.1 leaves 7 and anything outside 0-10 unassigned: the
+	// shared service refuses them as the caller's error, which MCP reports
+	// as Invalid params, never an internal error.
+	for _, reason := range []int{7, 11, -1} {
+		t.Run(fmt.Sprintf("refuses unassigned reason %d as invalid params", reason), func(t *testing.T) {
+			paramsJSON, err := json.Marshal(map[string]any{"serial_number": "7b", "reason": reason})
+			require.NoError(t, err)
+			req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.revoke", Params: paramsJSON, ID: 1}
+			_, err = server.handleRevokeCertificate(ctx, req)
+			require.ErrorContains(t, err, "unassigned revocation reason")
+			var opErr *KeyOpError
+			require.ErrorAs(t, err, &opErr)
+			assert.Equal(t, ErrCodeInvalidParams, opErr.Code)
+		})
+	}
 }
 
 func TestHandleGenerateCRL(t *testing.T) {

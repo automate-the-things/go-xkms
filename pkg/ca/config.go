@@ -16,7 +16,9 @@ package ca
 import (
 	"context"
 	"crypto/elliptic"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -117,6 +119,20 @@ type Identity struct {
 	// issuer of every platform EK certificate and is never the selected
 	// issuing CA.
 	Purpose string `yaml:"purpose,omitempty" json:"purpose,omitempty" mapstructure:"purpose"`
+
+	// CertificateFile makes the root an offline root (go-xkms#3061): the
+	// path of the root's PEM certificate, whose key never reaches this node.
+	// Only the root identity may set it, and then with no keys. Init stores
+	// the certificate, makes a signing request for each child of the root
+	// and waits until ImportIssuedCA brings the certificates the offline
+	// root signed.
+	CertificateFile string `yaml:"certificate-file,omitempty" json:"certificate_file,omitempty" mapstructure:"certificate-file"`
+}
+
+// IsOfflineRoot reports whether this identity is a root held as a
+// certificate only (CertificateFile set), with its key off this node.
+func (id *Identity) IsOfflineRoot() bool {
+	return id != nil && id.IsRoot && id.CertificateFile != ""
 }
 
 // IdentityPurposeTPMEndorsement is the Identity.Purpose of the TPM
@@ -197,6 +213,15 @@ func (id *Identity) Validate() error {
 	}
 	if id.Valid <= 0 {
 		return &errs.Detail{Err: ErrInvalidConfig, Detail: "validity period must be positive"}
+	}
+	if id.CertificateFile != "" {
+		if !id.IsRoot {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "only the root identity may set certificate-file"}
+		}
+		if len(id.Keys) != 0 {
+			return &errs.Detail{Err: ErrInvalidConfig, Detail: "an offline root (certificate-file) has no keys on this node"}
+		}
+		return nil
 	}
 	if len(id.Keys) == 0 {
 		return &errs.Joined{Lead: ErrInvalidConfig, Cause: ErrNoKeysConfigured}
@@ -288,6 +313,26 @@ type MultiIdentityCAConfig struct {
 	// per-identity. Optional for a CA that never issues TCG credentials;
 	// required (and enforced with no fallback) for one that does.
 	TCGConfig *TCGConfig `yaml:"tcg-config,omitempty" json:"tcg_config,omitempty" mapstructure:"tcg-config"`
+
+	// ExpectedRootSPKI pins the root CA key: the hex SHA-256 of the root's
+	// DER SubjectPublicKeyInfo (see RootSPKIPin). When set, Init never
+	// generates a root key and Load and Init refuse any root key or root
+	// certificate whose public key does not match, with a RootMismatchError,
+	// before anything is written. This tells a first start apart from a
+	// re-created deployment whose root key went missing. Empty: no pin.
+	ExpectedRootSPKI string `yaml:"expected-root-spki,omitempty" json:"expected_root_spki,omitempty" mapstructure:"expected-root-spki"`
+}
+
+// ValidateExpectedRootSPKI checks the form of a ca.expected-root-spki pin:
+// empty, or 64 hexadecimal characters (a SHA-256 digest).
+func ValidateExpectedRootSPKI(pin string) error {
+	if pin == "" {
+		return nil
+	}
+	if raw, err := hex.DecodeString(pin); err != nil || len(raw) != sha256.Size {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: "expected-root-spki must be the hex SHA-256 of the root's SubjectPublicKeyInfo (64 hex characters)"}
+	}
+	return nil
 }
 
 // Validate checks that the configuration is valid.
@@ -332,6 +377,16 @@ func (c *MultiIdentityCAConfig) Validate() error {
 				ParentCA: parent,
 			}}
 		}
+	}
+
+	if err := ValidateExpectedRootSPKI(c.ExpectedRootSPKI); err != nil {
+		return err
+	}
+
+	// An offline root never signs on this node, so it needs an intermediate
+	// to issue and cannot be the selected issuing CA.
+	if c.Identity[0].IsOfflineRoot() && (len(c.Identity) < 2 || c.SelectedCA == 0) {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: "an offline root needs an intermediate and cannot be the selected issuing CA"}
 	}
 
 	// SelectedCA must be valid

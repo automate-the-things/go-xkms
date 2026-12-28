@@ -1,0 +1,433 @@
+package collateral_test
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
+	"math/big"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/collateral/collateraltest"
+)
+
+const (
+	tenantA = "tenant-a"
+	tenantB = "tenant-b"
+)
+
+var (
+	fmspc  = [6]byte{0x00, 0x90, 0x6e, 0xd5, 0x00, 0x00}
+	pckTCB = collateraltest.PCKTCB{FMSPC: fmspc, SGX: [16]byte{3, 3, 2, 2, 4, 1, 0, 3}, PCESVN: 11}
+	teeSVN = [16]byte{5, 0, 2}
+	qeSign = [32]byte{0xdc, 0x9e, 0x2a, 0x7c}
+)
+
+type pki struct {
+	now time.Time
+
+	ark, ask, vcek  *x509.Certificate
+	arkKey, askKey  *ecdsa.PrivateKey
+	root, pcs, pck  *x509.Certificate
+	tcbSigner       *x509.Certificate
+	rootKey, pcsKey *ecdsa.PrivateKey
+	tcbSignerKey    *ecdsa.PrivateKey
+}
+
+func genKey(t *testing.T) *ecdsa.PrivateKey {
+	t.Helper()
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	return k
+}
+
+func issue(t *testing.T, serial int64, cn string, ca bool, parent *x509.Certificate, pub *ecdsa.PublicKey, signer *ecdsa.PrivateKey, exts ...pkix.Extension) *x509.Certificate {
+	t.Helper()
+	now := time.Now()
+	tmpl := &x509.Certificate{
+		SerialNumber:    big.NewInt(serial),
+		Subject:         pkix.Name{CommonName: cn},
+		NotBefore:       now.Add(-time.Hour),
+		NotAfter:        now.Add(48 * time.Hour),
+		ExtraExtensions: exts,
+	}
+	if ca {
+		tmpl.KeyUsage = x509.KeyUsageCertSign | x509.KeyUsageCRLSign
+		tmpl.BasicConstraintsValid = true
+		tmpl.IsCA = true
+	} else {
+		tmpl.KeyUsage = x509.KeyUsageDigitalSignature
+	}
+	if parent == nil {
+		parent = tmpl
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, parent, pub, signer)
+	if err != nil {
+		t.Fatalf("create %s: %v", cn, err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse %s: %v", cn, err)
+	}
+	return cert
+}
+
+func newPKI(t *testing.T) *pki {
+	t.Helper()
+	p := &pki{now: time.Now()}
+	p.arkKey, p.askKey = genKey(t), genKey(t)
+	p.ark = issue(t, 1, "ARK-Milan", true, nil, &p.arkKey.PublicKey, p.arkKey)
+	p.ask = issue(t, 2, "SEV-Milan", true, p.ark, &p.askKey.PublicKey, p.arkKey)
+	vcekKey := genKey(t)
+	p.vcek = issue(t, 3, "SEV-VCEK", false, p.ask, &vcekKey.PublicKey, p.askKey)
+
+	p.rootKey, p.pcsKey, p.tcbSignerKey = genKey(t), genKey(t), genKey(t)
+	p.root = issue(t, 10, "Intel SGX Root CA", true, nil, &p.rootKey.PublicKey, p.rootKey)
+	p.pcs = issue(t, 11, "Intel SGX PCK Platform CA", true, p.root, &p.pcsKey.PublicKey, p.rootKey)
+	pckKey := genKey(t)
+	p.pck = issue(t, 12, "Intel SGX PCK Certificate", false, p.pcs, &pckKey.PublicKey, p.pcsKey, collateraltest.PCKExtension(t, pckTCB))
+	p.tcbSigner = issue(t, 13, "Intel SGX TCB Signing", false, p.root, &p.tcbSignerKey.PublicKey, p.rootKey)
+	return p
+}
+
+func (p *pki) amdChain() []*x509.Certificate   { return []*x509.Certificate{p.vcek, p.ask, p.ark} }
+func (p *pki) intelChain() []*x509.Certificate { return []*x509.Certificate{p.pck, p.pcs, p.root} }
+
+func (p *pki) qeIdentity() collateraltest.QEIdentity {
+	return collateraltest.QEIdentity{
+		MiscSelectMask: 0xFFFFFFFF,
+		Attributes:     [16]byte{0x11},
+		AttributesMask: [16]byte{0xFB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF},
+		MRSigner:       qeSign,
+		ISVProdID:      2,
+		Levels: []collateraltest.QELevel{
+			{ISVSVN: 4, Status: "UpToDate"},
+			{ISVSVN: 2, Status: "OutOfDate"},
+			{ISVSVN: 0, Status: "Revoked"},
+		},
+	}
+}
+
+func (p *pki) qeReport(isvsvn uint16) collateral.QEReport {
+	return collateral.QEReport{
+		Attributes: [16]byte{0x11},
+		MRSigner:   qeSign,
+		ISVProdID:  2,
+		ISVSVN:     isvsvn,
+	}
+}
+
+// bundle is complete, current collateral for both PKIs.
+func (p *pki) bundle(t *testing.T) collateral.Bundle {
+	t.Helper()
+	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
+	return collateral.Bundle{
+		Certificates: [][]byte{p.ask.Raw, p.ark.Raw},
+		RevocationLists: [][]byte{
+			collateraltest.CRL(t, p.ark, p.arkKey, from, to),
+			collateraltest.CRL(t, p.root, p.rootKey, from, to),
+			collateraltest.CRL(t, p.pcs, p.pcsKey, from, to),
+		},
+		TCBInfo: []collateral.Signed{{
+			Document: collateraltest.TCBInfo(t, p.tcbSignerKey, fmspc, from, to,
+				collateraltest.TCBLevel{SGX: pckTCB.SGX, PCESVN: pckTCB.PCESVN, TDX: teeSVN, Status: "UpToDate"},
+				collateraltest.TCBLevel{Status: "OutOfDate"},
+			),
+			IssuerChain: [][]byte{p.tcbSigner.Raw, p.root.Raw},
+		}},
+		QEIdentity: []collateral.Signed{{
+			Document:    collateraltest.QEIdentityDocument(t, p.tcbSignerKey, from, to, p.qeIdentity()),
+			IssuerChain: [][]byte{p.tcbSigner.Raw, p.root.Raw},
+		}},
+	}
+}
+
+// appraise runs every check an appraisal makes against view at now.
+func (p *pki) appraise(view *collateral.View, now time.Time) error {
+	if err := view.CheckRevocation(collateral.VendorAMD, p.amdChain(), now); err != nil {
+		return err
+	}
+	if err := view.CheckRevocation(collateral.VendorIntel, p.intelChain(), now); err != nil {
+		return err
+	}
+	if _, err := view.CheckTDXPlatform(p.pck, teeSVN, p.root, now); err != nil {
+		return err
+	}
+	if _, err := view.CheckTDQE(p.qeReport(4), p.root, now); err != nil {
+		return err
+	}
+	return nil
+}
+
+func newCache(t *testing.T, p *pki, tenant string, b collateral.Bundle) *collateral.Cache {
+	t.Helper()
+	c := collateral.NewCache(nil)
+	if err := c.Put(tenant, b); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	return c
+}
+
+func TestCompleteCollateralPasses(t *testing.T) {
+	p := newPKI(t)
+	c := newCache(t, p, tenantA, p.bundle(t))
+	if err := p.appraise(c.Tenant(tenantA), p.now); err != nil {
+		t.Fatalf("appraise with complete collateral: %v", err)
+	}
+	status, err := c.Tenant(tenantA).CheckTDXPlatform(p.pck, teeSVN, p.root, p.now)
+	if err != nil || status != "UpToDate" {
+		t.Fatalf("CheckTDXPlatform = %q, %v; want UpToDate", status, err)
+	}
+	status, err = c.Tenant(tenantA).CheckTDQE(p.qeReport(3), p.root, p.now)
+	if err != nil || status != "OutOfDate" {
+		t.Fatalf("CheckTDQE(isvsvn 3) = %q, %v; want OutOfDate", status, err)
+	}
+	if got := len(c.Tenant(tenantA).Certificates()); got != 2 {
+		t.Fatalf("Certificates: %d, want the 2 AMD certificates", got)
+	}
+}
+
+func TestRevokedKeyIsRefused(t *testing.T) {
+	p := newPKI(t)
+	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
+	cases := []struct {
+		name string
+		edit func(b *collateral.Bundle)
+		want error
+	}{
+		{"AMD ASK revoked by the ARK", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = collateraltest.CRL(t, p.ark, p.arkKey, from, to, p.ask.SerialNumber)
+		}, collateral.ErrRevoked},
+		{"AMD VCEK on a cached ASK list", func(b *collateral.Bundle) {
+			b.RevocationLists = append(b.RevocationLists, collateraltest.CRL(t, p.ask, p.askKey, from, to, p.vcek.SerialNumber))
+		}, collateral.ErrRevoked},
+		{"Intel PCK revoked by the platform CA", func(b *collateral.Bundle) {
+			b.RevocationLists[2] = collateraltest.CRL(t, p.pcs, p.pcsKey, from, to, p.pck.SerialNumber)
+		}, collateral.ErrRevoked},
+		{"Intel platform CA revoked by the root", func(b *collateral.Bundle) {
+			b.RevocationLists[1] = collateraltest.CRL(t, p.root, p.rootKey, from, to, p.pcs.SerialNumber)
+		}, collateral.ErrRevoked},
+		{"Intel TCB signing key revoked by the root", func(b *collateral.Bundle) {
+			b.RevocationLists[1] = collateraltest.CRL(t, p.root, p.rootKey, from, to, p.tcbSigner.SerialNumber)
+		}, collateral.ErrRevoked},
+		{"the platform's TCB level is revoked", func(b *collateral.Bundle) {
+			b.TCBInfo[0].Document = collateraltest.TCBInfo(t, p.tcbSignerKey, fmspc, from, to,
+				collateraltest.TCBLevel{SGX: pckTCB.SGX, PCESVN: pckTCB.PCESVN, TDX: teeSVN, Status: "Revoked"})
+		}, collateral.ErrTCBStatus},
+		{"the QE's level is revoked", func(b *collateral.Bundle) {
+			id := p.qeIdentity()
+			id.Levels = []collateraltest.QELevel{{ISVSVN: 0, Status: "Revoked"}}
+			b.QEIdentity[0].Document = collateraltest.QEIdentityDocument(t, p.tcbSignerKey, from, to, id)
+		}, collateral.ErrTCBStatus},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := p.bundle(t)
+			tc.edit(&b)
+			c := newCache(t, p, tenantA, b)
+			err := p.appraise(c.Tenant(tenantA), p.now)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("appraise = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestMissingOrExpiredIsNeverAPass(t *testing.T) {
+	p := newPKI(t)
+	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
+	stale, ended := p.now.Add(-48*time.Hour), p.now.Add(-time.Minute)
+	future := p.now.Add(time.Hour)
+	other := genKey(t)
+	cases := []struct {
+		name string
+		edit func(b *collateral.Bundle)
+	}{
+		{"no collateral at all", func(b *collateral.Bundle) { *b = collateral.Bundle{} }},
+		{"no AMD list from the ARK", func(b *collateral.Bundle) { b.RevocationLists = b.RevocationLists[1:] }},
+		{"the AMD list expired", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = collateraltest.CRL(t, p.ark, p.arkKey, stale, ended)
+		}},
+		{"the AMD list is not yet valid", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = collateraltest.CRL(t, p.ark, p.arkKey, future, future.Add(time.Hour))
+		}},
+		{"the AMD list is signed by another key", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = collateraltest.CRL(t, p.ark, other, from, to)
+		}},
+		{"no Intel root list", func(b *collateral.Bundle) {
+			b.RevocationLists = append(b.RevocationLists[:1], b.RevocationLists[2])
+		}},
+		{"no PCK list", func(b *collateral.Bundle) { b.RevocationLists = b.RevocationLists[:2] }},
+		{"the PCK list expired", func(b *collateral.Bundle) {
+			b.RevocationLists[2] = collateraltest.CRL(t, p.pcs, p.pcsKey, stale, ended)
+		}},
+		{"no TCB info", func(b *collateral.Bundle) { b.TCBInfo = nil }},
+		{"TCB info for another FMSPC", func(b *collateral.Bundle) {
+			b.TCBInfo[0].Document = collateraltest.TCBInfo(t, p.tcbSignerKey, [6]byte{1}, from, to,
+				collateraltest.TCBLevel{Status: "UpToDate"})
+		}},
+		{"the TCB info expired", func(b *collateral.Bundle) {
+			b.TCBInfo[0].Document = collateraltest.TCBInfo(t, p.tcbSignerKey, fmspc, stale, ended,
+				collateraltest.TCBLevel{Status: "UpToDate"})
+		}},
+		{"the TCB info is signed by another key", func(b *collateral.Bundle) {
+			b.TCBInfo[0].Document = collateraltest.TCBInfo(t, other, fmspc, from, to,
+				collateraltest.TCBLevel{Status: "UpToDate"})
+		}},
+		{"the TCB info signer is not under the root", func(b *collateral.Bundle) {
+			b.TCBInfo[0].IssuerChain = [][]byte{p.ask.Raw, p.ark.Raw}
+		}},
+		{"no QE identity", func(b *collateral.Bundle) { b.QEIdentity = nil }},
+		{"the QE identity expired", func(b *collateral.Bundle) {
+			b.QEIdentity[0].Document = collateraltest.QEIdentityDocument(t, p.tcbSignerKey, stale, ended, p.qeIdentity())
+		}},
+		{"the QE identity is signed by another key", func(b *collateral.Bundle) {
+			b.QEIdentity[0].Document = collateraltest.QEIdentityDocument(t, other, from, to, p.qeIdentity())
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := p.bundle(t)
+			tc.edit(&b)
+			c := newCache(t, p, tenantA, b)
+			err := p.appraise(c.Tenant(tenantA), p.now)
+			if !errors.Is(err, collateral.ErrCollateralUnavailable) {
+				t.Fatalf("appraise = %v, want ErrCollateralUnavailable", err)
+			}
+		})
+	}
+
+	t.Run("collateral that was current expires in the cache", func(t *testing.T) {
+		c := newCache(t, p, tenantA, p.bundle(t))
+		err := p.appraise(c.Tenant(tenantA), p.now.Add(25*time.Hour))
+		if !errors.Is(err, collateral.ErrCollateralUnavailable) {
+			t.Fatalf("appraise after the lists' end = %v, want ErrCollateralUnavailable", err)
+		}
+	})
+	t.Run("a QE or platform matching no level", func(t *testing.T) {
+		c := newCache(t, p, tenantA, p.bundle(t))
+		id := p.qeReport(4)
+		id.MRSigner = [32]byte{1}
+		if _, err := c.Tenant(tenantA).CheckTDQE(id, p.root, p.now); err == nil {
+			t.Fatal("CheckTDQE passed a QE of another signer")
+		}
+	})
+}
+
+type countingFetcher struct {
+	calls  int
+	bundle collateral.Bundle
+}
+
+func (f *countingFetcher) Fetch(_ context.Context, _ string) (collateral.Bundle, error) {
+	f.calls++
+	return f.bundle, nil
+}
+
+type refusingTransport struct{ t *testing.T }
+
+func (r refusingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.t.Errorf("appraisal used the network: %s", req.URL)
+	return nil, errors.New("no network during appraisal")
+}
+
+func TestAppraisalUsesNoNetwork(t *testing.T) {
+	p := newPKI(t)
+	saved := http.DefaultTransport
+	http.DefaultTransport = refusingTransport{t}
+	t.Cleanup(func() { http.DefaultTransport = saved })
+
+	f := &countingFetcher{bundle: p.bundle(t)}
+	c := collateral.NewCache(f)
+
+	// An empty cache refuses; it never fetches to fill itself.
+	if err := p.appraise(c.Tenant(tenantA), p.now); !errors.Is(err, collateral.ErrCollateralUnavailable) {
+		t.Fatalf("appraise on an empty cache = %v, want ErrCollateralUnavailable", err)
+	}
+	if f.calls != 0 {
+		t.Fatalf("appraisal called the fetcher %d times", f.calls)
+	}
+
+	// Only Refresh, which the host runs outside appraisal, fetches.
+	if err := c.Refresh(context.Background(), tenantA); err != nil {
+		t.Fatalf("Refresh: %v", err)
+	}
+	if f.calls != 1 {
+		t.Fatalf("Refresh called the fetcher %d times, want 1", f.calls)
+	}
+	if err := p.appraise(c.Tenant(tenantA), p.now); err != nil {
+		t.Fatalf("appraise after Refresh: %v", err)
+	}
+	if f.calls != 1 {
+		t.Fatalf("appraisal called the fetcher: %d calls", f.calls)
+	}
+
+	if err := collateral.NewCache(nil).Refresh(context.Background(), tenantA); err == nil {
+		t.Fatal("Refresh without a fetcher returned no error")
+	}
+}
+
+func TestCacheIsPerTenant(t *testing.T) {
+	p := newPKI(t)
+	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
+	c := newCache(t, p, tenantA, p.bundle(t))
+
+	if err := p.appraise(c.Tenant(tenantB), p.now); !errors.Is(err, collateral.ErrCollateralUnavailable) {
+		t.Fatalf("tenant B appraised on tenant A's collateral: %v", err)
+	}
+	if n := len(c.Tenant(tenantB).Certificates()); n != 0 {
+		t.Fatalf("tenant B sees %d of tenant A's certificates", n)
+	}
+
+	revoking := p.bundle(t)
+	revoking.RevocationLists[2] = collateraltest.CRL(t, p.pcs, p.pcsKey, from.Add(time.Minute), to, p.pck.SerialNumber)
+	if err := c.Put(tenantB, revoking); err != nil {
+		t.Fatalf("Put tenant B: %v", err)
+	}
+	if err := p.appraise(c.Tenant(tenantB), p.now); !errors.Is(err, collateral.ErrRevoked) {
+		t.Fatalf("tenant B = %v, want ErrRevoked", err)
+	}
+	if err := p.appraise(c.Tenant(tenantA), p.now); err != nil {
+		t.Fatalf("tenant B's list reached tenant A: %v", err)
+	}
+
+	if err := c.Put("", p.bundle(t)); err == nil {
+		t.Fatal("Put for no tenant returned no error")
+	}
+}
+
+func TestPutRefusesMalformedCollateral(t *testing.T) {
+	p := newPKI(t)
+	cases := map[string]func(b *collateral.Bundle){
+		"a certificate":  func(b *collateral.Bundle) { b.Certificates = [][]byte{{1, 2}} },
+		"a list":         func(b *collateral.Bundle) { b.RevocationLists = [][]byte{{1, 2}} },
+		"a TCB info":     func(b *collateral.Bundle) { b.TCBInfo[0].Document = []byte("{}") },
+		"a QE identity":  func(b *collateral.Bundle) { b.QEIdentity[0].Document = []byte(`{"enclaveIdentity":1}`) },
+		"a signer chain": func(b *collateral.Bundle) { b.TCBInfo[0].IssuerChain = nil },
+		"a non-TDX level": func(b *collateral.Bundle) {
+			b.TCBInfo[0].Document = []byte(`{"tcbInfo":{"id":"SGX"},"signature":"00"}`)
+		},
+	}
+	for name, edit := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := newCache(t, p, tenantA, p.bundle(t))
+			b := p.bundle(t)
+			edit(&b)
+			if err := c.Put(tenantA, b); !errors.Is(err, collateral.ErrMalformed) {
+				t.Fatalf("Put = %v, want ErrMalformed", err)
+			}
+			// A refused bundle leaves the tenant's collateral as it was.
+			if err := p.appraise(c.Tenant(tenantA), p.now); err != nil {
+				t.Fatalf("appraise after a refused Put: %v", err)
+			}
+		})
+	}
+}
