@@ -52,6 +52,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **multi-tenancy** — per-tenant isolation and tenant-scoped keys — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
 - **observability** — Prometheus instrumentation — [v0.25.0-alpha](../../releases/tag/v0.25.0-alpha) — done
 - **oidc-credentials** — server-side OIDC credentials kept fresh by a leader-elected scheduler — [v0.48.0-alpha](../../releases/tag/v0.48.0-alpha) — done
+- **pairingproto-usb-export** — `sdk/go/pairingproto` re-exports the raw USB accessory transport behind the `usb` tag — [#3669](../../issues/3669) — done
 - **password-vault** — stored password credentials and their access modes — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
 - **pin-management** — the PIN service and its TPM 2.0 backend — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
 - **piv-smartcard** — PIV slot operations as a factor and a CLI/SDK verb — [#1095](../../issues/1095), [#1467](../../issues/1467) — done
@@ -196,7 +197,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **password-vault-usb** — the five per-user vault verbs over the USB transport to the paired phone's `pkg/staticpw` vault, called by the xkey CLI over `usb://`, consumed by xkey-android #15 and #55 — [SPEC](docs/SPEC.md#features) — open
 - **phone-vault-read** — one entry of a paired phone's own vault read by its name over the USB transport — [#4131](../../issues/4131) — blocked: `password-vault-usb`
 - **vault-factor-rule** — a tenant's rule that a personal vault opens only with a key used with its PIN, proven when the key is added — [#4132](../../issues/4132), [docs/plans/4132.md](docs/plans/4132.md) — open; slices 6 and 7 wait on `unified-login`
-- **pairingproto-usb-export** — `sdk/go/pairingproto` re-exports the raw USB accessory transport behind the `usb` tag — open
 - **dpop-signer** — DPoP proofs signed through a hardware-capable signer interface — open
 - **authz-claim-roles** — roles from go-qrdb, not IdP or token claims — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
 - **authz-device-onboarding** — onboarding as users:invite and device-onboarding permissions — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
