@@ -155,6 +155,19 @@ func TestResults_KeepRefusesANonAtomicStore(t *testing.T) {
 	}
 }
 
+// A nil DAOResultStore is a missing store, whatever interface it is in.
+func TestNewResults_RefusesANilDAOResultStore(t *testing.T) {
+	var missing *appraisal.DAOResultStore
+	for name, store := range map[string]appraisal.ResultStore{"no store": nil, "nil DAO store": missing} {
+		t.Run(name, func(t *testing.T) {
+			results, err := appraisal.NewResults(store)
+			if !errors.Is(err, appraisal.ErrResultsConfig) || results != nil {
+				t.Fatalf("NewResults = %v, %v, want ErrResultsConfig", results, err)
+			}
+		})
+	}
+}
+
 // Every appraisal keeps its result, so an Appraiser is refused a store that
 // cannot keep one when it is built, not on each appraisal.
 func TestNewAppraiser_RefusesResultsThatCannotKeep(t *testing.T) {
