@@ -79,17 +79,20 @@ type KubernetesClusterCAs struct {
 	Previous []*KubernetesCAInfo `json:"previous,omitempty"`
 }
 
-// KubernetesIssuerRegistry is a CA that checks the issuer of a Kubernetes
+// kubernetesIssuerRegistry is a CA that checks the issuer of a Kubernetes
 // certificate against the tenants' CA records (*ca.CA).
-type KubernetesIssuerRegistry interface {
+type kubernetesIssuerRegistry interface {
 	SetKubernetesIssuerLookup(lookup ca.KubernetesIssuerLookup)
 }
 
-// ServeKubernetesIssuers makes registry check the issuer of every Kubernetes
-// certificate against this service's tenant records. The server calls it once
-// at start.
-func (s *TenantAwareAdminService) ServeKubernetesIssuers(registry KubernetesIssuerRegistry) {
-	registry.SetKubernetesIssuerLookup(s.kubernetesIssuer)
+// ServeKubernetesIssuers makes authority check the issuer of every Kubernetes
+// certificate against this service's tenant records. Whoever composes the
+// service with its CA calls it once at start. An authority that takes no
+// lookup, a nil one included, is left as it is.
+func (s *TenantAwareAdminService) ServeKubernetesIssuers(authority ca.TCGCA) {
+	if registry, ok := authority.(kubernetesIssuerRegistry); ok {
+		registry.SetKubernetesIssuerLookup(s.kubernetesIssuer)
+	}
 }
 
 // kubernetesIssuer implements ca.KubernetesIssuerLookup over the tenant

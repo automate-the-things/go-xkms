@@ -608,7 +608,7 @@ var (
 	ErrInspectionCAExists        = errors.New("admin: the tenant already has an inspection authority; destroy it first")
 	ErrInspectionCANotFound      = errors.New("admin: the tenant has no inspection authority")
 	ErrInspectionCAInterrupted   = errors.New("admin: the inspection authority was destroyed while it was being created")
-	ErrIssuerPolicyNotConfigured = errors.New("admin: no crypto policy check is configured for a new inspection authority")
+	ErrIssuerPolicyNotConfigured = errors.New("admin: no crypto policy check is configured for a new certificate authority")
 	ErrEABNotFound               = errors.New("admin: external account binding not found")
 	ErrInvalidEABPurpose         = errors.New("admin: invalid EAB purpose")
 	ErrInvalidKeyAlgorithm       = errors.New("admin: invalid key algorithm")

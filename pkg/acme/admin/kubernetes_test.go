@@ -242,8 +242,6 @@ func TestClusterCA_TwoClustersTwoKeys(t *testing.T) {
 	kubeRoot(t, svc, kubeTenant)
 	authority, _, cleanup := createTestInfrastructure(t)
 	defer cleanup()
-	registry, ok := authority.(KubernetesIssuerRegistry)
-	require.True(t, ok, "%T checks no Kubernetes issuer", authority)
 
 	prod, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
 	require.NoError(t, err)
@@ -258,7 +256,7 @@ func TestClusterCA_TwoClustersTwoKeys(t *testing.T) {
 
 	_, err = signKubeClient(t, f, authority, kubeTenant, prod.ClusterCA)
 	require.ErrorIs(t, err, ca.ErrKubernetesIssuer, "no tenant records are served yet")
-	svc.ServeKubernetesIssuers(registry)
+	svc.ServeKubernetesIssuers(authority)
 
 	prodCert, err := signKubeClient(t, f, authority, kubeTenant, prod.ClusterCA)
 	require.NoError(t, err)
