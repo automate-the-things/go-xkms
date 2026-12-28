@@ -1,3 +1,5 @@
+//go:build grpc
+
 // Copyright (c) 2026 Automate The Things, LLC
 //
 // This file is part of go-xkms.
