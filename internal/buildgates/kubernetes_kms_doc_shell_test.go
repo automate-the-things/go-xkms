@@ -89,14 +89,20 @@ func TestKubernetesKMSDocMigrationKeepsOtherResources(t *testing.T) {
 }
 
 // TestKubernetesKMSDocStatusMatchesCode asserts the user guide states the
-// health check Service.Status makes: the current version's state, not the
-// key's.
+// health check Service.Status makes: it looks at the key's own state and at
+// the state of its current version, and the guide names both.
 func TestKubernetesKMSDocStatusMatchesCode(t *testing.T) {
 	doc := docsPathsRead(t, "docs/kubernetes-kms-plugin/user.md")
 	if strings.Contains(doc, "when the key is not enabled") {
-		t.Error("user.md says Status checks whether the key is enabled; it checks the current version")
+		t.Error("user.md names only the key's state as what Status checks; it checks the key and its current version")
 	}
-	if !strings.Contains(doc, "when its current version is not enabled") {
-		t.Error("user.md does not say Status is unhealthy when the current version is not enabled")
+	for _, want := range []string{
+		"when the key itself is disabled",
+		"when its current version is not enabled",
+		"The key or its current version is not enabled",
+	} {
+		if !strings.Contains(doc, want) {
+			t.Errorf("user.md does not say %q; Status is unhealthy when the key or its current version is not enabled", want)
+		}
 	}
 }
