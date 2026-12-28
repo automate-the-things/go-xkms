@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -461,6 +462,9 @@ func TestIntegrityEveryTokenIsCompared(t *testing.T) {
 	image, err := os.ReadFile(v.Path())
 	require.NoError(t, err)
 
+	// The subtests share svc. A release whose key's record another release
+	// changed since it was loaded is refused, so they release one at a time.
+	var releasing sync.Mutex
 	for _, tt := range tests {
 		for place, rt := range tokens {
 			t.Run(fmt.Sprintf("%s in token %d of 2", tt.name, place+1), func(t *testing.T) {
@@ -470,6 +474,8 @@ func TestIntegrityEveryTokenIsCompared(t *testing.T) {
 				var calls atomic.Int64
 				counted := func(ctx context.Context, req KeyReleaseRequest) (*keyrelease.Release, error) {
 					calls.Add(1)
+					releasing.Lock()
+					defer releasing.Unlock()
 					return release(ctx, req)
 				}
 				edited := krEditHeader(t, headers, func(m map[string]any) {
