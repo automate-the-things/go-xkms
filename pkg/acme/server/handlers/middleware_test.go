@@ -306,6 +306,55 @@ func TestTenantMiddleware_DefaultLogger(t *testing.T) {
 	}
 }
 
+// TestTenantMiddleware_SettingAfterConstruction verifies that a setting made
+// on the configuration after the middleware was built, and before its first
+// request, counts.
+func TestTenantMiddleware_SettingAfterConstruction(t *testing.T) {
+	tests := []struct {
+		name       string
+		set        func(*TenantMiddlewareConfig)
+		tenant     string
+		wantDetail string
+	}{
+		{
+			name:       "RequireTenant",
+			set:        func(c *TenantMiddlewareConfig) { c.RequireTenant = true },
+			wantDetail: "Tenant ID is required",
+		},
+		{
+			name:       "ValidateTenant",
+			set:        func(c *TenantMiddlewareConfig) { c.ValidateTenant = true },
+			tenant:     "unknown-tenant",
+			wantDetail: "Unknown tenant",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := &TenantMiddlewareConfig{
+				StorageFactory: newTestTenantAwareFactory(),
+				Logger:         slog.New(slog.DiscardHandler),
+			}
+			reached := false
+			handler := NewTenantMiddleware(config).Middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				reached = true
+			}))
+			tt.set(config)
+
+			req := httptest.NewRequest(http.MethodGet, "/acme/directory", nil)
+			if tt.tenant != "" {
+				req.Header.Set(TenantHeader, tt.tenant)
+			}
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+
+			assert.Equal(t, http.StatusUnauthorized, rr.Code)
+			assert.Contains(t, rr.Body.String(), tt.wantDetail)
+			assert.False(t, reached, "a refused request must not reach the handler")
+		})
+	}
+}
+
 func TestPathTenantExtractor(t *testing.T) {
 	tests := []struct {
 		name     string
