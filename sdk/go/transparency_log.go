@@ -18,6 +18,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	"github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
 // The transparency logs of the caller's tenant. Every Client carries the
@@ -27,6 +28,18 @@ import (
 
 // TransparencyLogService is the four verbs, called over a Client's transport.
 type TransparencyLogService = pkgtransport.TransparencyLogService
+
+// The requests and answers of the four verbs.
+type (
+	TransparencyLogAppendRequest            = transport.TransparencyLogAppendRequest
+	TransparencyLogAppendResponse           = transport.TransparencyLogAppendResponse
+	TransparencyLogHeadRequest              = transport.TransparencyLogHeadRequest
+	TransparencyLogHeadResponse             = transport.TransparencyLogHeadResponse
+	TransparencyLogInclusionProofRequest    = transport.TransparencyLogInclusionProofRequest
+	TransparencyLogInclusionProofResponse   = transport.TransparencyLogInclusionProofResponse
+	TransparencyLogConsistencyProofRequest  = transport.TransparencyLogConsistencyProofRequest
+	TransparencyLogConsistencyProofResponse = transport.TransparencyLogConsistencyProofResponse
+)
 
 // TransparencyLogConfig wires the logs of an embedded service
 // (XKMSService.SetTransparencyLog).
