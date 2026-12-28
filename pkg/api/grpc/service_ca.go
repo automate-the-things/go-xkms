@@ -174,7 +174,7 @@ func (s *Service) SignCSR(ctx context.Context, req *pb.SignCSRRequest) (*pb.Sign
 // mapSignCSRError maps a SignCSR refusal to its gRPC status: a malformed
 // request or SPIFFE kind, or a profile's refusal of the request, is
 // InvalidArgument, a SPIFFE kind the caller may not
-// issue or an AK profile (owner ruling 2026, #3140) is PermissionDenied, a foreign tenant reads as NotFound, and anything
+// issue or an AK or EK profile (owner ruling 2026, #3140; #2876) is PermissionDenied, a foreign tenant reads as NotFound, and anything
 // else is the CA failure it always was.
 func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err error) error {
 	if st := unauthenticatedStatus(err); st != nil {
@@ -184,7 +184,7 @@ func mapSignCSRError(ctx context.Context, xkmsService *xkms.XKMSService, err err
 	switch {
 	case errors.As(err, &validation):
 		return status.Error(codes.InvalidArgument, validationMessage(validation))
-	case errors.Is(err, xkms.ErrSPIFFEKindForbidden), errors.Is(err, ca.ErrAKProfileRefused), isPublisherRefusal(err):
+	case errors.Is(err, xkms.ErrSPIFFEKindForbidden), isTCGKeyProfileRefusal(err), isPublisherRefusal(err):
 		return status.Error(codes.PermissionDenied, err.Error())
 	case errors.Is(err, ca.ErrFleetAgentClaimRequested), ca.IsProfileRefusal(err):
 		return status.Error(codes.InvalidArgument, err.Error())
@@ -204,6 +204,12 @@ func caCode(err error, code codes.Code) codes.Code {
 	return code
 }
 
+// isTCGKeyProfileRefusal reports whether err is the CA refusing an AK or EK
+// profile on a generic issuance path, a permanent policy refusal.
+func isTCGKeyProfileRefusal(err error) bool {
+	return errors.Is(err, ca.ErrAKProfileRefused) || errors.Is(err, ca.ErrEKProfileRefused)
+}
+
 // isPublisherRefusal reports whether err is the CA refusing the publisher
 // profile on a generic issuance path, a permanent policy refusal.
 func isPublisherRefusal(err error) bool {
@@ -211,7 +217,7 @@ func isPublisherRefusal(err error) bool {
 }
 
 // mapIssueCertificateError maps an IssueCertificate failure to its gRPC
-// status: generic issuance refusing an AK profile is a permanent policy
+// status: generic issuance refusing an AK or EK profile is a permanent policy
 // refusal, PermissionDenied (owner ruling 2026, #3140); a request the service
 // or the profile refuses, a crypto policy's refusal among them, is
 // InvalidArgument; anything else is the CA failure it always was.
@@ -219,7 +225,7 @@ func mapIssueCertificateError(err error) error {
 	if st := unauthenticatedStatus(err); st != nil {
 		return st
 	}
-	if errors.Is(err, ca.ErrAKProfileRefused) || isPublisherRefusal(err) {
+	if isTCGKeyProfileRefusal(err) || isPublisherRefusal(err) {
 		return status.Error(codes.PermissionDenied, err.Error())
 	}
 	// A profile's refusal of the request is the caller's error (api.md).
