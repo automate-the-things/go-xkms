@@ -241,8 +241,9 @@ func TestTXTProvider_ConcurrentPresentKeepsEveryValue(t *testing.T) {
 
 func TestTXTProvider_WaitForTurnEndsWithContext(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
 	f := &fakeRecordSets{beforeCreate: func(*fakeRecordSets) error {
-		close(entered)
+		once.Do(func() { close(entered) })
 		<-release
 		return nil
 	}}
@@ -253,11 +254,17 @@ func TestTXTProvider_WaitForTurnEndsWithContext(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	err := p.Present(ctx, "example.com", txtName, "two")
-	close(release)
-	if !errors.Is(err, context.Canceled) {
-		t.Errorf("Present while another change runs: %v, want context.Canceled", err)
+	second := make(chan error, 1)
+	go func() { second <- p.Present(ctx, "example.com", txtName, "two") }()
+	select {
+	case err := <-second:
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("Present while another change runs: %v, want context.Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("Present with a cancelled context still waits for the other change")
 	}
+	close(release)
 	if err := <-first; err != nil {
 		t.Fatalf("first Present: %v", err)
 	}
