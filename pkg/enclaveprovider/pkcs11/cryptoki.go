@@ -207,9 +207,10 @@ type version struct {
 	major, minor byte
 }
 
-// functionList is CK_FUNCTION_LIST.
+// functionList is CK_FUNCTION_LIST. Its first member holds the place of the
+// list's version, which the provider does not read.
 type functionList struct {
-	version   version
+	_         version
 	functions [functionCount]uintptr
 }
 
