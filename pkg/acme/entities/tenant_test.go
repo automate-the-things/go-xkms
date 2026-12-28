@@ -111,6 +111,33 @@ func TestTenant_GetDefaultIntermediateCA(t *testing.T) {
 	})
 }
 
+// A cluster's CAs issue only through the Kubernetes profiles: neither is the
+// tenant's default issuer, even when the record names it as such, and a
+// purpose that two clusters share selects none of them.
+func TestTenant_KubernetesCANeverDefaultIssuer(t *testing.T) {
+	for _, purpose := range []string{CAPurposeKubernetesCluster, CAPurposeKubernetesFrontProxy} {
+		t.Run(purpose, func(t *testing.T) {
+			tenant := &Tenant{
+				ID:                      "tenant-1",
+				Status:                  TenantStatusActive,
+				DefaultIntermediateCAID: "ca-kube",
+				IntermediateCAs: []*TenantIntermediateCA{
+					{ID: "ca-kube", Purpose: purpose, ClusterName: "east", Status: CAStatusActive},
+				},
+			}
+			assert.Nil(t, tenant.GetDefaultIntermediateCA())
+			assert.Equal(t, SigningCATypeGlobal, tenant.GetSigningCA("").Type)
+
+			tenant.IntermediateCAs = append(tenant.IntermediateCAs,
+				&TenantIntermediateCA{ID: "ca-general", Purpose: CAPurposeGeneral, Status: CAStatusActive})
+			require.NotNil(t, tenant.GetDefaultIntermediateCA())
+			assert.Equal(t, "ca-general", tenant.GetDefaultIntermediateCA().ID)
+
+			assert.Equal(t, &SigningCAInfo{TenantID: "tenant-1"}, tenant.GetSigningCA(purpose))
+		})
+	}
+}
+
 func TestTenant_GetIntermediateCAsByPurpose(t *testing.T) {
 	tenant := &Tenant{
 		IntermediateCAs: []*TenantIntermediateCA{
