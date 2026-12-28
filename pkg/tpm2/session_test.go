@@ -560,6 +560,18 @@ func TestSessionCloserFunction(t *testing.T) {
 	}
 }
 
+// TestGuardSession_NilCloser proves a guard of a session without a closer can
+// be closed, and hands over a closer its next owner can call.
+func TestGuardSession_NilCloser(t *testing.T) {
+	assert.NotPanics(t, func() {
+		assert.NoError(t, guardSession(nil).close())
+	})
+	closer := guardSession(nil).handOver()
+	if assert.NotNil(t, closer) {
+		assert.NoError(t, closer())
+	}
+}
+
 func TestSessionTypeValidation(t *testing.T) {
 	// Validate that session-related error types exist
 	if ErrInvalidSessionType.Error() != "tpm: invalid session type" {

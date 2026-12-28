@@ -83,8 +83,13 @@ type sessionGuard struct {
 	settled bool
 }
 
-// guardSession returns the guard of a session closed by closer.
+// guardSession returns the guard of a session closed by closer. A nil closer
+// is a session that needs no flush: close and the closer handOver returns can
+// be called all the same.
 func guardSession(closer func() error) *sessionGuard {
+	if closer == nil {
+		closer = noopCloser
+	}
 	return &sessionGuard{closer: closer}
 }
 
