@@ -41,7 +41,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **crypto-backends** — one `Backend` contract with every implementation behind `WITH_*` toggles — [#1513](../../issues/1513) — done
 - **datastore** — every subsystem on the deployment's one go-qrdb datastore — [#1345](../../issues/1345) — done
 - **device-registry** — paired-device registry, tenant-scoped with go-xkms the verifier in backend mode — [#2093](../../issues/2093) — done
-- **dice-tcbinfo-seam** — the `DiceTcbInfo` root-type `vendorInfo` bytes trusted-firmware emits — [v0.56.0-alpha](../../releases/tag/v0.56.0-alpha) — done
+- **dice-tcbinfo-seam** — the `DiceTcbInfo` root-type `vendorInfo` bytes trusted-firmware emits (owner ruling 76, CA m508) — [v0.56.0-alpha](../../releases/tag/v0.56.0-alpha) — done
 - **escrow** — KMIP and xkms-federation key escrow — [v0.3.0-alpha](../../releases/tag/v0.3.0-alpha) — done
 - **fido2-ctap2** — the stack's single FIDO2 CTAP2 client — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
 - **frost-threshold-signing** — RFC 9591 FROST threshold signing under `-tags frost` — [v0.25.0-alpha](../../releases/tag/v0.25.0-alpha) — done
@@ -63,6 +63,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **post-quantum** — ML-KEM and ML-DSA key generation and use — [v0.25.0-alpha](../../releases/tag/v0.25.0-alpha) — done
 - **rbac** — the `auth.Authorizer` seam and xkms permission vocabulary — [v0.25.0-alpha](../../releases/tag/v0.25.0-alpha) — done
 - **release-engineering** — two-step `-alpha` releases with lockstep tags and the API growth gate — [#1434](../../issues/1434), [#1483](../../issues/1483), [#1055](../../issues/1055), [#1447](../../issues/1447) — done
+- **release-signing-key** — the tenant release signing key as default signer of images and CoRIM reference values, with per-repository key naming for go-quicbaas (owner ruling 134) — [#2190](../../issues/2190) — done
 - **sealing-and-barrier** — hardware and cloud seal strategies for go-qrdb's barrier — [#33](../../issues/33), [#1426](../../issues/1426) — done
 - **sign-server** — node-local sign-only server on an SO_PEERCRED unix socket — [v0.48.0-alpha](../../releases/tag/v0.48.0-alpha) — done
 - **signing** — SDK `Sign`/`Verify` with persisted per-blob checksums — [#1442](../../issues/1442) — done
@@ -110,7 +111,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **confidential-vm-provider** — go-enclave's confidential-VM Attester (SEV-SNP and TDX over configfs-tsm) and SEV-SNP derived-key KeyProtector as `pkg/enclaveprovider/confidentialvm`, moved with history; open: the hardware round trip on an SNP guest and the move to `enclave.Evidence` when the go-enclave hold lifts — [#2380](../../issues/2380), ruling 1234 — open
 - **attestation-verifier** — event-log replay against signed CoRIM reference values — [#1443](../../issues/1443) — open
 - **acme-issuance** — `sdk/go` `AssemblePossessionCSR` for device-attest-01 finalize — [trusted-firmware #28](../../../trusted-firmware/issues/28), [SPEC](docs/SPEC.md#features) — open; the server refusing any measurements (273) shape but the ruled one is done, matching its 32 bytes against the registered reference is open
-- **dice-device-identity** — alias claims in the ruled measurements (273) shape, the CoSWID's tag-id, software-name and entity the producer's (trusted-firmware's are accepted), open until the server matches the 32 bytes against the registered reference; the root type (hardware or software UDS, from DiceTcbInfo) is in the evidence, the attestation `Result` and device-attest-01, and `dice-idevid` shipped in [#658](../../issues/658), [#1510](../../issues/1510) — [SPEC](docs/SPEC.md#features) — open
+- **dice-device-identity** — alias claims in the ruled measurements (273) shape, the CoSWID's tag-id, software-name and entity the producer's (CA m463; trusted-firmware's are accepted), open until the server matches the 32 bytes against the registered reference; the root type (hardware or software UDS, from DiceTcbInfo) is in the evidence, the attestation `Result` and device-attest-01, and `dice-idevid` shipped in [#658](../../issues/658), [#1510](../../issues/1510) — [SPEC](docs/SPEC.md#features) — open
 
 ## Next
 
@@ -123,7 +124,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **trust-roots** — one purpose-classified root store on a qrdb DAO — [Dev complete](../../milestone/14) — open
 - **image-signing** — DSSE/in-toto image signatures as OCI referrers with `VerifyImage` — [Dev complete](../../milestone/14) — open
 - **transparency-log** — CA transparency log on go-qrdb's verifiable-log type — [Dev complete](../../milestone/14) — blocked: go-qrdb #721/#722
-- **qrdb-crypto-provider-seam** — go-xkms's hardware signer and key providers passed into the embedded go-qrdb node's crypto provider seams — [SPEC](docs/SPEC.md#features) — blocked: go-qrdb (head-signer seam and the remaining provider seams)
+- **qrdb-crypto-provider-seam** — go-xkms's hardware signer and key providers passed into the embedded go-qrdb node's crypto provider seams (owner ruling 131) — [SPEC](docs/SPEC.md#features) — blocked: go-qrdb item 144 (head-signer seam and the remaining provider seams)
 - **workload-identity** — tenant as SPIFFE trust domain, SVIDs through ACME — [Dev complete](../../milestone/14) — blocked: go-qrdb `spiffe://<tenant>/...` support
 - **ota-image-keys** — one OTA image-signing key per trusted-firmware board id — [Dev complete](../../milestone/14) — blocked: go-qrdb #737 (OTA activate/confirm permissions)
 - **key-policy-and-crypto** — key-management, key-policy, key-safety and crypto-utility RPCs in `xkms.v1` for go-quicbaas (DEK is go-qrdb's `DEKClient`) — [#1681](../../issues/1681), [Dev complete](../../milestone/14) — open
@@ -146,8 +147,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **device-share-policy** — device sharing under the `device:*` permissions of tenant Admin and Owner — [SPEC](docs/SPEC.md#features) — blocked: go-qrdb gap
 - **device-policy-source** — xkey applies the stricter of its SO-sealed and the go-xkms device policy — [SPEC](docs/SPEC.md#features) — open
 - **verifier-appraisal-seam** — the go-quicbaas appraisal code and reference-values store moved into go-xkms `pkg/attestation` with history, re-exported by go-quicbaas — [SPEC](docs/SPEC.md#features) — open
-- **password-vault-usb** — the five per-user vault verbs over the USB transport to the paired phone's `pkg/staticpw` vault, called by the xkey CLI over `usb://`, consumed by xkey-android #15 and #55 — sequenced after the go-trusted-platform needs — [SPEC](docs/SPEC.md#features) — open
-- **release-signing-key** — the tenant release signing key as default signer of images and CoRIM reference values, with per-repository key naming for go-quicbaas — [SPEC](docs/SPEC.md#features) — open
+- **password-vault-usb** — the five per-user vault verbs over the USB transport to the paired phone's `pkg/staticpw` vault, called by the xkey CLI over `usb://`, consumed by xkey-android #15 and #55 (owner ruling 130) — sequenced after the go-trusted-platform needs (ruling 130, item 148 (a)) — [SPEC](docs/SPEC.md#features) — open
 - **authz-claim-roles** — roles from go-qrdb, not IdP or token claims — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
 - **authz-device-onboarding** — onboarding as users:invite and device-onboarding permissions — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
 - **authz-holds-role** — role membership from go-qrdb — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
@@ -169,7 +169,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **public-surface-stability** — every public surface listed with its version and guarded against incompatible change from the release-candidate freeze — [SPEC](docs/SPEC.md#features) — open
 - **crypto-agility** — every cryptographic choice an identified, policy-limited parameter with a default — [docs/crypto-agility/](docs/crypto-agility/) — open
 - **hardware-root-endorsement** — endorse a device's attestation key on evidence from its hardware root of trust, by a registered format — [docs/hardware-root-endorsement/](docs/hardware-root-endorsement/) — open
-- **confidential-vm-appraisal** — Verifier-side appraisal of SEV-SNP reports, then TDX quotes — [docs/confidential-vm-appraisal/](docs/confidential-vm-appraisal/) — open
 - **attested-key-release** — release a tenant key or secret to a remote caller only against appraised evidence — [docs/attested-key-release/](docs/attested-key-release/) — open
 - **attested-workload-identity** — issue a workload's short-lived SVID only on affirming evidence — [docs/attested-workload-identity/](docs/attested-workload-identity/) — open
 - **kubernetes-pki** — certificate profiles for a tenant's Kubernetes cluster — [docs/kubernetes-pki/](docs/kubernetes-pki/) — open
