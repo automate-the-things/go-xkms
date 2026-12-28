@@ -132,6 +132,11 @@ implementation work does not depend on the publisher's site staying up.
   Environment (ACME)", the protocol `pkg/acme/server` implements.
   [RFC_8555_COMPLIANCE.md](RFC_8555_COMPLIANCE.md) maps each section to its
   implementation and conformance test.
+- `rfc-8737.txt` — IETF RFC 8737, "Automated Certificate Management
+  Environment (ACME) TLS Application-Layer Protocol Negotiation (ALPN)
+  Challenge Extension", copied verbatim from
+  https://www.rfc-editor.org/rfc/rfc8737.txt. Section 3 is the `tls-alpn-01`
+  challenge of row `acme-issuance`.
 - `rfc-6455.txt` — IETF RFC 6455, "The WebSocket Protocol", copied verbatim
   from https://www.rfc-editor.org/rfc/rfc6455.txt. The browser SSH console
   of `pkg/ssh/console` is served over it; §4.2.2's SHA-1
@@ -142,12 +147,33 @@ implementation work does not depend on the publisher's site staying up.
   https://www.rfc-editor.org/rfc/rfc9052.txt. The OP-TEE TA sealed blob is a
   tagged COSE_Encrypt0 (§5.2) whose AEAD input is the §5.3 `Enc_structure`
   (see [../optee-sealed-blob/README.md](../optee-sealed-blob/README.md)).
+- `rfc-8949.txt` — IETF RFC 8949, "Concise Binary Object Representation
+  (CBOR)", December 2020, copied verbatim from
+  https://www.rfc-editor.org/rfc/rfc8949.txt; one verified technical erratum
+  (EID 8589, section 5.6.1). The deterministic encoding of section 4.2.1 is the
+  form of the self-defence payloads (SPEC row `hsm-self-defence`,
+  [plan 2655](../plans/2655.md) slice 1). Not yet implemented.
+- `rfc-8610.txt`, `rfc-9682.txt` — IETF RFC 8610, "Concise Data Definition
+  Language (CDDL)", June 2019, and RFC 9682, "Updates to the Concise Data
+  Definition Language (CDDL) Grammar", November 2024, which updates it, copied
+  verbatim from https://www.rfc-editor.org/rfc/rfc8610.txt and
+  https://www.rfc-editor.org/rfc/rfc9682.txt. The notation of the self-defence
+  payload schema ([plan 2655](../plans/2655.md) slice 1). Not yet implemented.
 - `rfc-9053.txt` — IETF RFC 9053, "CBOR Object Signing and Encryption (COSE):
   Initial Algorithms", copied verbatim from
   https://www.rfc-editor.org/rfc/rfc9053.txt. §2.1 fixes the ECDSA signature
   encoding `I2OSP(R, n) | I2OSP(S, n)` that `XKMSService.SignOTAImage` returns
   for the OTA_AUTH image signature; every other signature stays
   ASN.1 DER.
+- `rfc-9883.txt` — IETF RFC 9883, "An Attribute for Statement of Possession
+  of a Private Key", copied verbatim from
+  https://www.rfc-editor.org/rfc/rfc9883.txt. The proof of possession in a
+  request for the certificate of a key that cannot sign (SPEC row `pq-x509`).
+- `rfc-9935.txt` — IETF RFC 9935, "Internet X.509 Public Key Infrastructure -
+  Algorithm Identifiers for the Module-Lattice-Based Key-Encapsulation
+  Mechanism (ML-KEM)", copied verbatim from
+  https://www.rfc-editor.org/rfc/rfc9935.txt. The form of an ML-KEM
+  certificate (SPEC row `pq-x509`).
 - `rfc-7517.txt`, `rfc-7518.txt` — IETF RFC 7517, "JSON Web Key (JWK)", and
   RFC 7518, "JSON Web Algorithms (JWA)", copied verbatim from
   https://www.rfc-editor.org/rfc/rfc7517.txt and
@@ -188,5 +214,7 @@ implementation work does not depend on the publisher's site staying up.
   (`docs/content/spec/auth/token.md` at tag `v3.0.0`). The `401` challenge,
   token request and `Bearer` retry `remote_digest` follows when a registry
   asks for a token (GHCR, Gitea).
+- `suit/` — the IETF SUIT manifest and its algorithm profiles, indexed in
+  [suit/README.md](suit/README.md).
 - `rats/` — the IETF RATS, EAT, CoRIM, CMW, CSR-attestation and ACME
   device-attestation specifications, indexed in [rats/README.md](rats/README.md).
