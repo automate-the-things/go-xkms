@@ -390,7 +390,14 @@ written here for the move (`e0953c105`).
   judged or not, register 10 is left out of the firmware event log's
   replay, which never records the kernel's runtime extensions; a baseline left with no register to compare is `absent`, never a
   pass. A signed folder that excuses unlisted files must be clean and is
-  never `/`. The gRPC client refuses a request that carries the list,
+  never `/`. A signed text key with no leading `/` names a measured buffer
+  (such as `kexec-cmdline`) by its recorded name, which has `_` for each
+  space: it is compared with measured buffers only, a path with file entries
+  only, and no folder excuses a buffer. Reference values that name buffers and
+  no file or folder keep register 10 in the fixed comparison; their buffers
+  are still compared, and one that differs is forged. The quote does not cover
+  an entry's template name, so whether it measures a file or a buffer is read
+  from its data; an entry whose data fits both is `unknown` and never affirms. The gRPC client refuses a request that carries the list,
   because that transport does not carry it; REST and QUIC do. Every result has its own
   identifier, a format version and the platform class the Verifier judged.
   It names the launch entries of the launch log, and those a policy exception
@@ -866,6 +873,14 @@ disclosure levels and whether it is mandatory.
   not `active` or past its sunset date. The record counts as active through
   its sunset day, in UTC. Nothing produces the claim yet, and the signed
   registry that holds the records is not built (#3499).
+- **Placement claims.** `infrastructure_provider`, `region`, `zone` and
+  `instance_family` say where a cloud instance runs. They are `node`-layer
+  claims and `endorsed` only: the provider that signed the instance's
+  identity document vouches for them, no hardware evidence measures them,
+  and an instance's own word for them is refused. They are `customer` by
+  default, and policy may open them to `member`. The names are registered
+  ahead of their producer: no appraisal emits them yet (SPEC row
+  `provider-placement-claims`, [plan 3497](../plans/3497.md)).
 
 The loaded registry is not exported: `Lookup`, `ByLayer` and `Check` read
 it and hand out copies, so a caller cannot change what `Check` allows.
