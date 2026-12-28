@@ -27,7 +27,7 @@ This infrastructure provides production-ready containerized testing environments
 │  │              │  │              │  │  - softhsm (healthy) │  │
 │  │ User: tpm    │  │ User: softhsm│  │                      │  │
 │  │ UID:  1000   │  │ UID:  1000   │  │ Env:                 │  │
-│  └──────┬───────┘  └──────┬───────┘  │  TPM_DEVICE_PATH     │  │
+│  └──────┬───────┘  └──────┬───────┘  │  SWTPM_HOST          │  │
 │         │                 │          │  PKCS11_LIBRARY      │  │
 │         │                 │          └──────────┬───────────┘  │
 │         │                 │                     │              │
@@ -100,16 +100,13 @@ This infrastructure provides production-ready containerized testing environments
 - User: testuser (UID 1000)
 - Depends on: SWTPM (healthy), SoftHSM (healthy)
 - Volumes: Source code, tokens, TPM state
-- Environment: Full TPM and PKCS#11 configuration
+- Suites: `pkcs8`, `crypto` and `pkcs11` under `test/integration`
+- Environment: the simulator host, the PKCS#11 library and its configuration
 
 **Environment Variables**:
 ```bash
 # TPM Configuration
-TPM_DEVICE_PATH=tcp://swtpm:2321
-TPM_USE_SIMULATOR=true
-TPM_SIM_HOST=swtpm
-TPM_SIM_PORT=2321
-TPM2TOOLS_TCTI=mssim:host=swtpm,port=2321
+SWTPM_HOST=swtpm
 
 # PKCS#11 Configuration
 PKCS11_LIBRARY=/usr/lib/softhsm/libsofthsm2.so
@@ -256,9 +253,10 @@ make compose-clean              # Remove containers, networks and volumes
 
 `make compose-test-integration` loads `docker-compose.test.yml` after
 `docker-compose.yml` and starts `integration-test` with the `swtpm` and `softhsm`
-services it depends on. `integration-test` runs
-`go test -v -tags=integration ./test/integration/...`, and Compose exits with its
-status, so the target fails when the tests fail.
+services it depends on. `integration-test` runs the `pkcs8`, `crypto` and `pkcs11`
+suites, which need no other service, and Compose exits with its status, so the
+target fails when the tests fail. The other suites have make targets of their own
+(`make integration-test-<feature>`).
 
 ### GitHub Actions Example
 
