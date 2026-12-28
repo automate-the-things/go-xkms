@@ -178,6 +178,8 @@ type mockTenantService struct {
 	// gotStatusTenantID and gotStatus record the last UpdateTenantStatus call.
 	gotStatusTenantID string
 	gotStatus         string
+
+	kubernetes mockKubernetesClusters
 }
 
 func (m *mockTenantService) CreateTenant(ctx context.Context, req admin.CreateTenantRequest) (*admin.TenantInfo, error) {
