@@ -712,7 +712,26 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   port, so `0.0.0.0:9443` advertises `https://localhost:9443` and
   `ca.example.com:8443` advertises itself. The standalone client's
   `serve.api_base_url` follows the same rule. Deriving from an address with no
-  port is an `AdvertisedURLError` (#140).
+  port is an `AdvertisedURLError` (#140). A configured URL holds a scheme, a
+  host and at most a port and a path: `validateExternalURL` refuses a user, a
+  query and a fragment, because every resource URL is this URL with a path
+  added (#1667).
+- **Every return of `TrustedCA.Serve` ends its run.** Whether its context
+  ended, a listener failed or the start-up did, `Serve` stops both servers and
+  the tenant rate limiter, closes the audit querier and then the audit trail,
+  and waits for its server goroutines before it returns; the `TrustedCA` can
+  then serve again. The end is bound to the generation the run recorded, so it
+  never stops a run that replaced it. After its run a
+  querier refuses every query with `audit.ErrQueryUnavailable` (#1667).
+- **`TrustedCA`'s admin listener verifies its clients in the handshake.** With
+  no token client (`WithAuthClient`), `Serve` requires a client certificate
+  and verifies it against the authority's own root (`TrustedRoot`), whatever
+  client authentication or CA pool the authority's `TLSConfig` holds, also for
+  a configuration its `GetConfigForClient` returns. The root is the only
+  anchor, so a client whose certificate an intermediate issued sends the
+  intermediate with it; no session is resumed; and an authority that reports
+  no root does not start. With a token client the bearer token identifies the
+  caller and the authority's TLS configuration is used as it is (#1667).
 - **A CSR's complete identity set must correspond exactly to the order's
   authorized identifiers.** For a `dns`/`ip` order, the CSR's Common Name (if
   present) and every DNS and IP Subject Alternative Name must cover the
@@ -2127,7 +2146,9 @@ config field unconditionally would refuse that supported,
 `TestTrustedCA_Serve_DerivesExternalURLFromListenAddress`,
 go-xkms#140/go-xkms#938). When `acme.external_url` **is** set, `Validate`
 still requires it to parse as an absolute URL with an `https` scheme and a
-host.
+host, and without a user, a query or a fragment. `New` holds the value of
+`WithExternalURL` to the same shape, and no error repeats the URL
+(`TestACMEConfigValidate_ExternalURLShape`, go-xkms#1667).
 
 **Audit log path (`TrustedCAConfig.DataDir`,
 `pkg/acme/client/trustedca_config.go`,
