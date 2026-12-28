@@ -216,6 +216,8 @@ type SignRequest struct {
 
 // SignResponse contains the signature.
 type SignResponse struct {
+	// Signature is ASN.1 DER for an ECDSA key, on every backend; only
+	// SignOTAImage answers in the fixed-width r || s form.
 	Signature []byte `json:"signature"`
 	Algorithm string `json:"algorithm,omitempty"`
 	// KeyVersion is the key version that produced the signature: always the
