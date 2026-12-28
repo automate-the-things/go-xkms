@@ -295,6 +295,12 @@ func TestSign_ECDSAKeyWithoutACurveOrderRefused(t *testing.T) {
 	require.ErrorIs(t, checkECDSASignatureEncoding(der, x509.UnknownPublicKeyAlgorithm, &ecdsa.PublicKey{}), ErrSignatureEncoding)
 }
 
+// opaqueKey is a public key that is a token's handle: it names its algorithm
+// and holds no key material, as the PKCS#11 backend's ML-DSA key.
+type opaqueKey struct{ algorithm string }
+
+func (k *opaqueKey) Algorithm() string { return k.algorithm }
+
 // A stale listing names another family than the key the signer holds: the
 // signer is refused before it signs, so its bytes never leave under the
 // listed algorithm.
@@ -322,8 +328,16 @@ func TestSign_SignerOfAnotherFamilyRefused(t *testing.T) {
 		"Ed25519 listed, RSA held":             {ed, &rsaKey.PublicKey},
 		"RSA listed, Ed25519 held":             {rsaAttrs, edPub},
 		"RSA listed, ML-DSA held":              {rsaAttrs, mldsaKey.PublicKey()},
+		"RSA listed, ECDSA held":               {rsaAttrs, &key.PublicKey},
+		"RSA listed, typed nil ECDSA held":     {rsaAttrs, (*ecdsa.PublicKey)(nil)},
 		"ML-DSA listed, ECDSA held":            {pq, &key.PublicKey},
 		"ML-DSA listed, Ed25519 held":          {pq, edPub},
+		"Ed25519 listed, opaque ML-DSA held":   {ed, &opaqueKey{"ML-DSA-44"}},
+		"RSA listed, opaque ML-DSA held":       {rsaAttrs, &opaqueKey{"ML-DSA-65"}},
+		"RSA listed, opaque family name held":  {rsaAttrs, &opaqueKey{"ML-DSA"}},
+		"Ed25519 listed, opaque ML-KEM held":   {ed, &opaqueKey{"ML-KEM-768"}},
+		"RSA listed, opaque ML-KEM held":       {rsaAttrs, &opaqueKey{"ML-KEM-768"}},
+		"ML-DSA listed, opaque ML-KEM held":    {pq, &opaqueKey{"ML-KEM-768"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			signer := &stubSigner{public: tc.public, reply: raw}
@@ -334,12 +348,6 @@ func TestSign_SignerOfAnotherFamilyRefused(t *testing.T) {
 		})
 	}
 
-	// An ECDSA key listed as RSA signs, and its reply is checked as ECDSA.
-	resp, err := signWithSigner(&stubSigner{public: &key.PublicKey, reply: raw}, rsaAttrs,
-		&transport.SignRequest{Data: []byte("header.claims"), Hash: "SHA-256"})
-	require.ErrorIs(t, err, ErrSignatureEncoding)
-	assert.Nil(t, resp)
-
 	for name, tc := range map[string]struct {
 		attrs  *types.KeyAttributes
 		public crypto.PublicKey
@@ -347,12 +355,21 @@ func TestSign_SignerOfAnotherFamilyRefused(t *testing.T) {
 		"Ed25519": {ed, edPub},
 		"RSA":     {rsaAttrs, &rsaKey.PublicKey},
 		"ML-DSA":  {pq, mldsaKey.PublicKey()},
+
+		"opaque ML-DSA-44": {pq, &opaqueKey{"ML-DSA-44"}},
+		"opaque ML-DSA-65": {pq, &opaqueKey{"ML-DSA-65"}},
+		"opaque ML-DSA-87": {pq, &opaqueKey{"ML-DSA-87"}},
+		// A token's key under an identifier of another tool names the family.
+		"opaque ML-DSA": {pq, &opaqueKey{"ML-DSA"}},
+		"type unnamed":  {ed, struct{}{}},
+		"no public key": {rsaAttrs, nil},
 	} {
 		t.Run(name+" listed and held", func(t *testing.T) {
 			signer := &stubSigner{public: tc.public, reply: raw}
 			resp, err := signWithSigner(signer, tc.attrs, &transport.SignRequest{Data: []byte("header.claims"), Hash: "SHA-256"})
 			require.NoError(t, err)
 			assert.Equal(t, raw, resp.Signature)
+			assert.Equal(t, 1, signer.calls)
 		})
 	}
 }

@@ -127,8 +127,8 @@ signer holds with the algorithm the key is listed under. A key listed as ECDSA
 whose signer reports no ECDSA public key with a curve order is refused with
 `ErrSignatureEncoding`, since `n` is then unknown. A key listed as Ed25519, RSA
 or ML-DSA whose signer holds a key of another family is refused with
-`keyversion.ErrVersionConflict`, except an ECDSA key listed as RSA: it signs,
-and its signature is checked as above.
+`keyversion.ErrVersionConflict`. A key that a token holds and that only names
+its algorithm, such as the PKCS#11 ML-DSA key, is of the family it names.
 
 ### Per-board OTA image keys
 
