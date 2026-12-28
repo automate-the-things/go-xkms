@@ -1,6 +1,6 @@
 # Datastore — Architecture
 
-> **Status: NORMATIVE** · Feature: `datastore` · Repo: `go-xkms` · Last verified: 2026-10-08
+> **Status: NORMATIVE** · Feature: `datastore` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -32,6 +32,8 @@ type DatastoreConfig struct {
 	Path   string                 `yaml:"path"`
 	Mode   string                 `yaml:"mode"`   // "standalone" (default) | "remote"
 	Remote DatastoreRemoteConfig  `yaml:"remote"`
+
+	Databases []qrdbsdk.DaemonDatabaseConfig `yaml:"databases"` // per-database backend overrides
 }
 ```
 
@@ -73,7 +75,7 @@ datastore.mode: "remote"
 ## What the datastore hands out: the go-qrdb client and a DAO factory
 
 `datastore.Open` (`pkg/datastore/datastore.go`) returns a `*Datastore`, in
-both modes, carrying exactly two things:
+both modes, carrying the go-qrdb client and the DAO factory:
 
 ```go
 func Open(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Datastore, error)
@@ -82,6 +84,7 @@ func New(client *qrdbsdk.Client, cfg config.DatastoreConfig, opts ...Option) (*D
 func (d *Datastore) Client() *qrdbsdk.Client
 func (d *Datastore) DAOFactory() *qrdbsdk.DAOFactory
 func (d *Datastore) DatabaseKVStore(ctx context.Context, name string) (qrdbsdk.KVStore, error)
+func (d *Datastore) HealthCheck(ctx context.Context) qrdbsdk.HealthCheckResult
 func (d *Datastore) Close() error
 ```
 
@@ -132,10 +135,10 @@ A feature package (e.g. `pkg/oidc`) names its database as a code constant
 (`oidc.DatabaseName == "oidc"`). The composition root opens it with
 `Datastore.DatabaseKVStore(ctx, name)`, which:
 
-1. ensures the named database exists, creating it through go-qrdb's own
+1. scopes the client to the name (`Client.DatabaseScoped(name)`);
+2. ensures the named database exists, creating it through go-qrdb's own
    `Client.Database().CreateDatabase` with the backend `Datastore.Databases`
    names for it, or `Datastore.Engine` otherwise;
-2. scopes the client to it (`Client.DatabaseScoped(name).KVStore()`);
 3. caches the store, so a second call returns the same one and the DAO
    factory serves it from then on.
 
@@ -144,12 +147,17 @@ implemented by the embedded transport and by every network transport, so a
 feature never branches on standalone vs. remote: the same DAO code runs
 either way.
 
-**Not every subsystem needs this.** Most of xkms's state (keys, users, RBAC,
-CA serials, audit) has no reason to leave the shared `"default"` database
-and stays exactly where "Component boundaries" below describes. A named
+**Not every subsystem needs this.** The software and cloud backends' keys, the
+keystores' certificates and ACME state stay in the shared `"default"`
+database, where "Component boundaries" below describes. A named
 database is for a feature whose DAO/entity shape benefits from living apart
 from that shared keyspace (its own entity namespace, its own backend
-override for operational reasons) — today, `pkg/oidc`'s token cache; see
+override for operational reasons). `xkmsd` opens one for each feature it runs
+that persists through DAOs, among them the CA's certificates, serials and
+revocations (`ca`), key versions (`keyversion`), key policies (`keypolicy`),
+the device registry (`devices`), trust roots (`trust_roots`), SSH records
+(`ssh`), static passwords (`staticpw`) and TPM key blobs (`tpm2`). The OIDC token
+store's database is `oidc`; see
 [`../oidc-credentials/architecture.md`](../oidc-credentials/architecture.md).
 
 xkey, which hosts no go-qrdb node (see "What this feature deliberately does
@@ -211,17 +219,22 @@ xkmsd boot:
                            standalone binds each call to the node's
                            service principal, remote runs as xkms's mTLS
                            client identity
-    → every xkms subsystem calls Server.createStorage("<subdir>") (keys,
-      users, RBAC, CA serials/revocations, audit, seal
-      blobs, ACME state, ...)
-    → each call returns a key-prefixed view (storage.NewPrefixBackend) over
+    → a subsystem on storage.Backend calls Server.createStorage("<subdir>")
+      (backend keys, certificates, platform-store metadata, ACME state, ...)
+    → a subsystem on DAOs calls Server.daoFactory("<database>"), which opens
+      its named database on the same datastore
+    → each createStorage call returns a key-prefixed view (storage.NewPrefixBackend) over
       the SAME s.qrdbStorage — never a private, per-subsystem engine
 ```
+
+Users, roles and audit records are go-qrdb's own: xkms reaches them through the
+node's services, not through `createStorage`.
 
 `createStorage`/`createStorageAt` cannot fail on an unrecognized engine or
 backend name anymore — there is nothing left to switch on. An invalid
 `datastore.engine` or `datastore.mode` is refused earlier, at
-`config.Validate()`, with a typed `*errs.Message` (see engineering.md).
+`config.Validate()`, with `*config.ErrUnknownDatastoreEngine` or
+`*config.ErrUnknownDatastoreMode` (see engineering.md).
 
 ## Trust boundaries
 
@@ -241,9 +254,9 @@ backend name anymore — there is nothing left to switch on. An invalid
   directory as the only trace left behind.
 - **Network protocols and RBAC no longer require a specific engine or
   mode combination the way the old `"qrdb"` backend did — they require the
-  datastore to be hosted in this process.** REST/gRPC/QUIC/MCP require
+  datastore to be hosted in this process.** The Unix socket, REST, gRPC, QUIC and MCP require
   `datastore.mode == "standalone"` (`pkg/config/config.go` `Validate`, via
-  `NetworkServing`) because the embedded qrdb node is the unified API
+  `NodeServing`) because the embedded qrdb node is the unified API
   server; RBAC's authorizer is now always buildable, in either mode, because
   every deployment is qrdb-backed (`config.ComplianceGaps` no longer reports
   the old "RBAC without an identity plane" gap — see engineering.md).
