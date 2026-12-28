@@ -1528,7 +1528,8 @@ func (s *RestService) parseKID(ctx context.Context, r *http.Request) (*entities.
 
 	publicKey, err := xkmssdk.DecodePublicKeyPEM([]byte(account.Key))
 	if err != nil {
-		return nil, nil, caerrors.MalformedError("failed to decode account public key")
+		return nil, nil, caerrors.InternalServerError(
+			"failed to decode the stored key of account %d: %v", account.ID, err)
 	}
 
 	payload, err := jws.Verify(publicKey)

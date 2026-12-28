@@ -63,7 +63,13 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var req NewOrderRequest
+	// The raw members shadow the strings of NewOrderRequest: they tell an absent
+	// member, which is nil, from one that is empty or null.
+	var req struct {
+		NewOrderRequest
+		NotBefore json.RawMessage `json:"notBefore"`
+		NotAfter  json.RawMessage `json:"notAfter"`
+	}
 
 	// Parse the payload
 	if err := json.Unmarshal(payload, &req); err != nil {
@@ -80,8 +86,9 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The issuer's profile decides a certificate's validity. Section 7.4 has
-	// the server issue with the requested dates or refuse the order.
-	if req.NotBefore != "" || req.NotAfter != "" {
+	// the server issue with the requested dates or refuse the order, so the
+	// presence of a member decides, whatever its value.
+	if req.NotBefore != nil || req.NotAfter != nil {
 		writeError(w, common.MalformedError("notBefore and notAfter are not supported: the certificate profile sets the validity", nil))
 		return
 	}

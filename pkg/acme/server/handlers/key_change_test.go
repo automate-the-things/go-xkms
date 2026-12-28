@@ -1152,7 +1152,7 @@ func TestKeyChangeHandler_InvalidAccountKey(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.KeyChangeHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 // TestKeyChangeHandler_NoInnerSignatures tests error handling when inner JWS has no signatures
