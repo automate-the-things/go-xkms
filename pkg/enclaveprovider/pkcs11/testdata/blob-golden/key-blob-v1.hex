@@ -1,0 +1,15 @@
+# A key blob of pkg/enclaveprovider/pkcs11, version 1. Every later release has
+# to open it. Never change it: another form gets another version and a file of
+# its own.
+#
+# Sealed key: the 32 bytes 00 01 02 ... 1f, for the purpose of a key protector.
+# CKA_ID:     a1 00 b2
+# Nonce:      e0 e1 e2 ... eb
+# AES key:    the SHA-256 of the CKA_ID, which is the key of the token that the
+#             package's unit tests bring.
+#
+# The lines are the header, the nonce, the ciphertext and the tag.
+010000108703a100b2
+e0e1e2e3e4e5e6e7e8e9eaeb
+e91e5c10e4c68bba217ef0b31cdd6b097a43ea1e35a5d2eaba720d1bfae2d442
+a4f88168f51d4b50078045c4800de74b
