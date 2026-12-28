@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -631,6 +632,54 @@ func TestDNSSolver_RollBackLeavesALaterRecord(t *testing.T) {
 	}
 	if n := base.ActiveRecordCount(); n != 1 {
 		t.Errorf("%d records tracked, want the later one", n)
+	}
+}
+
+// TestDNSSolver_RollBackWaitsForCleanup: a rollback that waits while Cleanup
+// deletes the record does not delete it a second time.
+func TestDNSSolver_RollBackWaitsForCleanup(t *testing.T) {
+	provider := newMockDNSProvider()
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+	provider.cleanupFunc = func(context.Context, string, string, string) error {
+		entered <- struct{}{}
+		<-release
+		return nil
+	}
+	solver := newTestDNSSolver(t, provider)
+	ctx := context.Background()
+	challenge := &acme.Challenge{Type: "dns-01", Token: "token"}
+	key := buildRecordKey("example.com", challenge.Token)
+	record, err := solver.solve(ctx, "example.com", challenge, "keyAuth")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cleanup := goCall(func() error { return solver.Cleanup(ctx, "example.com", challenge) })
+	receive(t, entered, "Cleanup to reach the provider")
+	cause := errors.New("solve failed")
+	rollBack := goCall(func() error { return solver.rollBack(ctx, "example.com", key, record, cause) })
+	waiting := func() bool {
+		solver.recordsMu.RLock()
+		defer solver.recordsMu.RUnlock()
+		return solver.recordLocks[key].users == 2
+	}
+	for deadline := time.Now().Add(orderTestTimeout); !waiting(); runtime.Gosched() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the rollback to wait")
+		}
+	}
+
+	releaseOnce()
+	if err := receive(t, cleanup, "Cleanup"); err != nil {
+		t.Errorf("Cleanup: %v", err)
+	}
+	if err := receive(t, rollBack, "the rollback"); err != cause {
+		t.Errorf("rollBack = %v, want only its cause", err)
+	}
+	if n := len(provider.getCleanupCalls()); n != 1 {
+		t.Errorf("%d deletions, want 1", n)
 	}
 }
 
