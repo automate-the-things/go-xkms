@@ -23,13 +23,14 @@
 package challenge
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -38,7 +39,8 @@ import (
 // NonceSize is the length of an issued nonce in bytes.
 const NonceSize = 32
 
-// DefaultLifetime is how long an issued nonce can be used.
+// DefaultLifetime is how long an issued nonce can be used, from the
+// moment Issue returns it.
 const DefaultLifetime = 2 * time.Minute
 
 // nonceSegment holds the issued nonces under a tenant's key prefix.
@@ -49,6 +51,22 @@ const nonceSegment = "/challenge/nonce/"
 // examines this many from a random place, so expired records stay a
 // fraction of about 1/(sweepPerIssue-1) of the live ones.
 const sweepPerIssue = 8
+
+// A nonce's expiry is written before the time the store takes for the
+// write is known. When a write used up a part of the lifetime, Issue
+// writes the record again with a later start and an allowance for the
+// time that write takes.
+const (
+	// storeAttempts is how often Issue writes a record before it refuses
+	// to hand out a nonce from a store that is too slow.
+	storeAttempts = 4
+	// allowanceFactor times the duration of the last write is allowed
+	// for the next one.
+	allowanceFactor = 4
+	// allowanceShare bounds the allowance to 1/allowanceShare of the
+	// lifetime, so no nonce lives much longer than it should.
+	allowanceShare = 10
+)
 
 var (
 	// ErrConfig is returned by New without a store or with a lifetime
@@ -66,13 +84,17 @@ var (
 
 	// ErrUnknownNonce reports a nonce that was not issued to this tenant
 	// and binding. A nonce issued to another caller gets the same error,
-	// so a refusal tells nothing about other callers' nonces.
+	// so a refusal tells nothing about other callers' nonces. So does a
+	// nonce whose expired record was removed before the use began:
+	// nothing is left that says it was issued.
 	ErrUnknownNonce = errors.New("attestation challenge: the nonce was not issued to this caller")
 
-	// ErrNonceUsed reports a nonce that was used before.
+	// ErrNonceUsed reports a nonce that was used before and has not
+	// expired since.
 	ErrNonceUsed = errors.New("attestation challenge: the nonce was already used")
 
-	// ErrNonceExpired reports a nonce used after its lifetime.
+	// ErrNonceExpired reports a nonce used after its lifetime, whether or
+	// not it was used before.
 	ErrNonceExpired = errors.New("attestation challenge: the nonce expired")
 )
 
@@ -111,7 +133,9 @@ type Nonce struct {
 	// IssuedAt is when the server issued the nonce: evidence over it was
 	// produced no earlier.
 	IssuedAt time.Time
-	// ExpiresAt is the first instant the nonce is no longer accepted.
+	// ExpiresAt is the first instant the nonce is no longer accepted. It
+	// is at least the whole lifetime after the return of Issue's last
+	// write.
 	ExpiresAt time.Time
 }
 
@@ -133,7 +157,9 @@ type Issuer struct {
 // Option configures an Issuer.
 type Option func(*Issuer)
 
-// WithLifetime sets how long an issued nonce can be used.
+// WithLifetime sets how long an issued nonce can be used, from the moment
+// Issue returns it. The time the store takes for the write comes on top,
+// up to a tenth of the lifetime.
 func WithLifetime(lifetime time.Duration) Option {
 	return func(i *Issuer) { i.lifetime = lifetime }
 }
@@ -162,41 +188,85 @@ func New(store Store, opts ...Option) (*Issuer, error) {
 	return issuer, nil
 }
 
-// Issue draws a new nonce for the tenant, bound to binding.
+// Issue draws a new nonce for the tenant, bound to binding. The nonce can
+// be used for its whole lifetime from the moment Issue returns it, however
+// long the store took; a store too slow for that is an error.
 func (i *Issuer) Issue(ctx context.Context, tenant string, binding Binding) (*Nonce, error) {
 	if err := validate(tenant, binding); err != nil {
 		return nil, err
 	}
+	// Reclaim expired records before the nonce is stored: the cleanup
+	// neither meets it nor takes from its lifetime.
+	i.sweepSome(ctx, tenant)
 	value := make([]byte, NonceSize)
 	if _, err := rand.Read(value); err != nil {
 		return nil, fmt.Errorf("attestation challenge: draw nonce: %w", err)
 	}
-	issued := i.now().UTC()
-	rec := record{Binding: binding, IssuedAt: issued, ExpiresAt: issued.Add(i.lifetime)}
-	data, err := json.Marshal(rec)
+	rec, err := i.put(ctx, nonceKey(tenant, value), binding)
 	if err != nil {
 		return nil, err
 	}
-	stored, err := i.store.PutIfAbsent(ctx, nonceKey(tenant, value), data)
-	if err != nil {
-		return nil, fmt.Errorf("attestation challenge: store nonce: %w", err)
+	return &Nonce{Value: value, IssuedAt: rec.IssuedAt, ExpiresAt: rec.ExpiresAt}, nil
+}
+
+// put stores a new nonce record under key and returns it once a whole
+// lifetime is left of it. Nobody knows the nonce yet, so writing the record
+// again changes nothing a caller has seen.
+func (i *Issuer) put(ctx context.Context, key string, binding Binding) (*record, error) {
+	var stored []byte
+	var allowance time.Duration
+	for range storeAttempts {
+		issued := i.now().UTC()
+		// Added one after the other: the sum of the two durations can wrap.
+		expires := issued.Add(i.lifetime).Add(allowance)
+		rec := record{Binding: binding, IssuedAt: issued, ExpiresAt: expires}
+		data, err := json.Marshal(rec)
+		if err != nil {
+			return nil, err
+		}
+		if err := i.write(ctx, key, stored, data); err != nil {
+			return nil, err
+		}
+		took := i.now().Sub(issued)
+		if took <= allowance {
+			return &rec, nil
+		}
+		stored = data
+		allowance = min(took, i.lifetime/allowanceShare/allowanceFactor) * allowanceFactor
 	}
-	if !stored {
+	return nil, errors.New("attestation challenge: store nonce: the store is too slow for the lifetime")
+}
+
+// write replaces the record stored under key with next, or creates it when
+// stored is nil or a sweep removed it because the write that stored it
+// outlasted its lifetime.
+func (i *Issuer) write(ctx context.Context, key string, stored, next []byte) error {
+	if stored != nil {
+		swapped, err := i.store.CompareAndSwap(ctx, key, stored, next)
+		if err != nil {
+			return fmt.Errorf("attestation challenge: store nonce: %w", err)
+		}
+		if swapped {
+			return nil
+		}
+	}
+	created, err := i.store.PutIfAbsent(ctx, key, next)
+	if err != nil {
+		return fmt.Errorf("attestation challenge: store nonce: %w", err)
+	}
+	if !created {
 		// 256 random bits never collide; a stored key means the
 		// random source is broken.
-		return nil, errors.New("attestation challenge: the drawn nonce is already stored")
+		return errors.New("attestation challenge: the drawn nonce is already stored")
 	}
-	// Reclaim expired records, used or abandoned. Cleanup is best
-	// effort: the nonce is stored, and the next issue sweeps again.
-	_, _ = i.sweep(ctx, tenant, int(binary.BigEndian.Uint16(value)), sweepPerIssue)
-	return &Nonce{Value: value, IssuedAt: rec.IssuedAt, ExpiresAt: rec.ExpiresAt}, nil
+	return nil
 }
 
 // Use accepts value once, when it was issued to the tenant and binding
 // and its use is recorded before it expires, and returns the nonce as
 // issued. A refused use does not spend the nonce, except one whose
-// record was written only as the nonce expired: that nonce is spent and
-// refused.
+// record was written only as the nonce expired, or was written although the
+// store reported an error: that nonce is spent and refused.
 func (i *Issuer) Use(ctx context.Context, tenant string, binding Binding, value []byte) (*Nonce, error) {
 	if err := validate(tenant, binding); err != nil {
 		return nil, err
@@ -219,11 +289,13 @@ func (i *Issuer) Use(ctx context.Context, tenant string, binding Binding, value 
 	if rec.Binding != binding {
 		return nil, ErrUnknownNonce
 	}
-	if rec.Used {
-		return nil, ErrNonceUsed
-	}
+	// Expiry comes first: a late write marks a nonce used whose use was
+	// refused, and that nonce has expired.
 	if !i.now().Before(rec.ExpiresAt) {
 		return nil, ErrNonceExpired
+	}
+	if rec.Used {
+		return nil, ErrNonceUsed
 	}
 	rec.Used = true
 	next, err := json.Marshal(rec)
@@ -235,8 +307,7 @@ func (i *Issuer) Use(ctx context.Context, tenant string, binding Binding, value 
 		return nil, fmt.Errorf("attestation challenge: mark nonce used: %w", err)
 	}
 	if !swapped {
-		// The only change a stored nonce sees is its use.
-		return nil, ErrNonceUsed
+		return nil, i.lostUse(ctx, key)
 	}
 	// The swap committed at some instant before it returned. Read the
 	// clock again: only when it is still before the expiry did the
@@ -248,52 +319,174 @@ func (i *Issuer) Use(ctx context.Context, tenant string, binding Binding, value 
 	return &Nonce{Value: value, IssuedAt: rec.IssuedAt, ExpiresAt: rec.ExpiresAt}, nil
 }
 
+// lostUse says why the record under key, read as an unused nonce of the
+// caller, could not be marked used: another use was first, or the nonce
+// expired and its record was removed.
+func (i *Issuer) lostUse(ctx context.Context, key string) error {
+	data, found, err := i.store.Get(ctx, key)
+	if err != nil {
+		return fmt.Errorf("attestation challenge: read nonce: %w", err)
+	}
+	if !found {
+		// Only an expired record is ever removed.
+		return ErrNonceExpired
+	}
+	var rec record
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return fmt.Errorf("attestation challenge: decode stored nonce: %w", err)
+	}
+	if !i.now().Before(rec.ExpiresAt) {
+		return ErrNonceExpired
+	}
+	if rec.Used {
+		return ErrNonceUsed
+	}
+	return errors.New("attestation challenge: mark nonce used: the store refused the write of an unused nonce")
+}
+
 // Sweep removes every record of the tenant's nonces that has expired,
 // used or never presented, and returns how many it removed. Issue
 // reclaims a few on each call; Sweep reclaims them all, for a periodic
-// task. A removed nonce is still refused: Use reports it unknown.
+// task: it returns without an error only after a pass over the records that
+// found none expired and left none that expired before the pass ended. A
+// cancelled context stops it with the context's error. A removed nonce is
+// still refused: Use reports it unknown.
 func (i *Issuer) Sweep(ctx context.Context, tenant string) (int, error) {
-	return i.sweep(ctx, tenant, 0, -1)
-}
-
-// sweep examines up to examine records of the tenant (all when
-// negative), from position start of the listing on, and removes the
-// expired ones. A record is removed only while it still holds the value
-// it was read with, and a record that does not decode is left alone.
-func (i *Issuer) sweep(ctx context.Context, tenant string, start, examine int) (int, error) {
 	if err := validateTenant(tenant); err != nil {
 		return 0, err
 	}
+	removed := 0
+	for {
+		pass, err := i.sweepAll(ctx, tenant)
+		removed += pass.removed
+		if err != nil {
+			return removed, err
+		}
+		if pass.expired == 0 && (pass.next.IsZero() || i.now().Before(pass.next)) {
+			return removed, nil
+		}
+	}
+}
+
+// sweepPass is what one pass over a tenant's records did.
+type sweepPass struct {
+	// expired is how many records the pass found expired, and removed how
+	// many of them it removed; the others were removed or changed by another
+	// node.
+	expired, removed int
+	// next is the earliest expiry of the records the pass left in place;
+	// zero when it left none that expires.
+	next time.Time
+}
+
+// sweepAll makes one pass over the tenant's records and removes the expired
+// ones.
+func (i *Issuer) sweepAll(ctx context.Context, tenant string) (sweepPass, error) {
+	var pass sweepPass
+	keys, err := i.list(ctx, tenant)
+	if err != nil {
+		return pass, err
+	}
+	for _, key := range keys {
+		rec, err := i.reclaim(ctx, key)
+		if err != nil {
+			return pass, err
+		}
+		if rec.expired {
+			pass.expired++
+		}
+		if rec.removed {
+			pass.removed++
+		}
+		if !rec.expires.IsZero() && (pass.next.IsZero() || rec.expires.Before(pass.next)) {
+			pass.next = rec.expires
+		}
+	}
+	return pass, nil
+}
+
+// sweepSome examines sweepPerIssue of the tenant's records, from a random
+// place in the listing on, and removes the expired ones. It is best effort:
+// what it leaves, a later issue or Sweep removes.
+func (i *Issuer) sweepSome(ctx context.Context, tenant string) {
+	keys, err := i.list(ctx, tenant)
+	if err != nil || len(keys) == 0 {
+		return
+	}
+	// Drawn from the whole listing, so every record can be reached.
+	start, err := rand.Int(rand.Reader, big.NewInt(int64(len(keys))))
+	if err != nil {
+		return
+	}
+	for n := range min(sweepPerIssue, len(keys)) {
+		if _, err := i.reclaim(ctx, keys[(int(start.Int64())+n)%len(keys)]); err != nil {
+			return
+		}
+	}
+}
+
+// list returns the keys of the tenant's nonce records.
+func (i *Issuer) list(ctx context.Context, tenant string) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("attestation challenge: list nonces: %w", err)
+	}
 	keys, err := i.store.List(ctx, tenant+nonceSegment)
 	if err != nil {
-		return 0, fmt.Errorf("attestation challenge: list nonces: %w", err)
+		return nil, fmt.Errorf("attestation challenge: list nonces: %w", err)
 	}
-	if examine < 0 || examine > len(keys) {
-		examine = len(keys)
-	}
-	removed := 0
-	for n := range examine {
-		key := keys[(start%len(keys)+n)%len(keys)]
+	return keys, nil
+}
+
+// reclaimed is what reclaim did with one record.
+type reclaimed struct {
+	// expired is true when the record was found expired, removed when it was
+	// removed here.
+	expired, removed bool
+	// expires is when a nonce that was left in place expires; zero when none
+	// was.
+	expires time.Time
+}
+
+// reclaim removes the record under key when it has expired, and reports what
+// it found and did. A record is removed only while it still holds the value
+// it was read with; one that changed in between, as by a use, is read and
+// judged again. A record that is not a nonce with an expiry is left alone.
+func (i *Issuer) reclaim(ctx context.Context, key string) (reclaimed, error) {
+	var out reclaimed
+	var refused []byte
+	for {
+		if err := ctx.Err(); err != nil {
+			return out, fmt.Errorf("attestation challenge: remove expired nonce: %w", err)
+		}
 		data, found, err := i.store.Get(ctx, key)
 		if err != nil {
-			return removed, fmt.Errorf("attestation challenge: read nonce: %w", err)
+			return out, fmt.Errorf("attestation challenge: read nonce: %w", err)
 		}
 		if !found {
-			continue
+			return out, nil
 		}
 		var rec record
-		if json.Unmarshal(data, &rec) != nil || i.now().Before(rec.ExpiresAt) {
-			continue
+		if json.Unmarshal(data, &rec) != nil || rec.ExpiresAt.IsZero() {
+			return out, nil
+		}
+		if i.now().Before(rec.ExpiresAt) {
+			out.expires = rec.ExpiresAt
+			return out, nil
+		}
+		out.expired = true
+		if refused != nil && bytes.Equal(data, refused) {
+			return out, errors.New("attestation challenge: remove expired nonce: the store refused to remove an unchanged record")
 		}
 		deleted, err := i.store.CompareAndDelete(ctx, key, data)
 		if err != nil {
-			return removed, fmt.Errorf("attestation challenge: remove expired nonce: %w", err)
+			return out, fmt.Errorf("attestation challenge: remove expired nonce: %w", err)
 		}
 		if deleted {
-			removed++
+			out.removed = true
+			return out, nil
 		}
+		refused = data
 	}
-	return removed, nil
 }
 
 // validateTenant checks that tenant can be a key prefix.
