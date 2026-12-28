@@ -21,7 +21,14 @@ import (
 	"sync/atomic"
 
 	"golang.org/x/crypto/acme"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/challenges/dns-01/providers"
 )
+
+// challengeCleanupTimeout bounds one cleanup. A cleanup outlives the caller's
+// context, so it needs a limit of its own; removing a DNS record may take as
+// long as publishing it did.
+const challengeCleanupTimeout = providers.PropagationTimeout
 
 // Challenge solver errors
 var (
@@ -80,6 +87,13 @@ type ChallengeSolver interface {
 	// This should be called after challenge verification completes,
 	// regardless of success or failure.
 	Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error
+}
+
+// setupTracker is a solver that knows whether it still holds what Solve set
+// up for a challenge. After a failed Solve the resolver asks it first, so a
+// solver that already removed its own state is not cleaned up a second time.
+type setupTracker interface {
+	holdsSetup(domain string, challenge *acme.Challenge) bool
 }
 
 // ChallengeResolver manages challenge solvers and coordinates challenge resolution.
@@ -273,73 +287,101 @@ func (r *ChallengeResolver) SelectChallenge(authz *acme.Authorization) (*acme.Ch
 // Solve finds and executes the best available solver for the authorization.
 // It selects a challenge based on preferences, solves it, and returns the
 // selected challenge for further processing (e.g., accepting with ACME server).
+//
+// When solving fails, what the solver had set up by then is cleaned up before
+// Solve returns, and a cleanup failure is joined into the returned error as a
+// *ChallengeCleanupError. After a success, cleanup is up to the caller.
 func (r *ChallengeResolver) Solve(ctx context.Context, authz *acme.Authorization, keyAuth string) (*acme.Challenge, error) {
+	challenge, _, err := r.solve(ctx, authz, keyAuth)
+	return challenge, err
+}
+
+// solve is Solve, and also returns the solver that solved the challenge, so
+// that a cleanup goes to that solver even if it has been unregistered or the
+// resolver closed since.
+func (r *ChallengeResolver) solve(ctx context.Context, authz *acme.Authorization, keyAuth string) (*acme.Challenge, ChallengeSolver, error) {
 	if authz == nil {
-		return nil, ErrNilAuthorization
+		return nil, nil, ErrNilAuthorization
 	}
 
 	if keyAuth == "" {
-		return nil, ErrEmptyKeyAuth
+		return nil, nil, ErrEmptyKeyAuth
 	}
 
 	if r.closed.Load() {
-		return nil, ErrResolverClosed
+		return nil, nil, ErrResolverClosed
 	}
 
 	// Extract domain from authorization
 	domain := authz.Identifier.Value
 	if domain == "" {
-		return nil, ErrEmptyDomain
+		return nil, nil, ErrEmptyDomain
 	}
 
 	// Select the best challenge and solver
 	challenge, solver, err := r.SelectChallenge(authz)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Solve the challenge
 	if err := solver.Solve(ctx, domain, challenge, keyAuth); err != nil {
-		return nil, err
+		if tracker, ok := solver.(setupTracker); ok && !tracker.holdsSetup(domain, challenge) {
+			return nil, nil, err
+		}
+		if cleanupErr := cleanUpSolved(ctx, solver, domain, challenge); cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
+		}
+		return nil, nil, err
 	}
 
-	return challenge, nil
+	return challenge, solver, nil
 }
 
-// SolveWithCleanup solves the challenge and ensures cleanup is called after
-// the provided function completes. This is useful for wrapping the entire
-// challenge acceptance workflow.
+// cleanUpSolved has solver remove what it set up for challenge. It runs even
+// when ctx has ended, for at most challengeCleanupTimeout. A failure leaves
+// provisioned state (e.g. a DNS TXT record) behind, so it is returned, as a
+// *ChallengeCleanupError, for the caller to join into its result.
+func cleanUpSolved(ctx context.Context, solver ChallengeSolver, domain string, challenge *acme.Challenge) error {
+	cleanupCtx, cancel := cleanupContext(ctx)
+	defer cancel()
+
+	if err := solver.Cleanup(cleanupCtx, domain, challenge); err != nil {
+		return &ChallengeCleanupError{
+			ChallengeType: challenge.Type,
+			Domain:        domain,
+			Err:           err,
+		}
+	}
+	return nil
+}
+
+// cleanupContext returns a context for a cleanup: it keeps the values of ctx
+// but not its cancellation or deadline, and ends after
+// challengeCleanupTimeout.
+func cleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), challengeCleanupTimeout)
+}
+
+// SolveWithCleanup solves the challenge, runs afterSolve, and cleans the
+// challenge up on every path: when solving fails, when afterSolve fails, and
+// when ctx has ended by then. This is useful for wrapping the entire
+// challenge acceptance workflow. A cleanup failure is joined into the
+// returned error as a *ChallengeCleanupError.
 func (r *ChallengeResolver) SolveWithCleanup(
 	ctx context.Context,
 	authz *acme.Authorization,
 	keyAuth string,
 	afterSolve func(ctx context.Context, challenge *acme.Challenge) error,
 ) (err error) {
-	challenge, err := r.Solve(ctx, authz, keyAuth)
+	challenge, solver, err := r.solve(ctx, authz, keyAuth)
 	if err != nil {
 		return err
 	}
 
-	// Get the solver for cleanup
-	solver, exists := r.GetSolver(challenge.Type)
-	if !exists {
-		return ErrNoSolverRegistered
-	}
-
-	// Ensure cleanup is called
-	domain := authz.Identifier.Value
 	defer func() {
-		// Use a fresh context for cleanup since the original might be
-		// cancelled. A cleanup failure leaves provisioned challenge state
-		// (e.g. a DNS TXT record) behind, so it's joined into the result
-		// rather than dropped.
-		cleanupCtx := context.Background()
-		if cleanupErr := solver.Cleanup(cleanupCtx, domain, challenge); cleanupErr != nil {
-			err = errors.Join(err, &ChallengeCleanupError{
-				ChallengeType: challenge.Type,
-				Domain:        domain,
-				Err:           cleanupErr,
-			})
+		if cleanupErr := cleanUpSolved(ctx, solver, authz.Identifier.Value, challenge); cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
 		}
 	}()
 

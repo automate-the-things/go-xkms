@@ -156,6 +156,7 @@ func (s *DNSSolver) Type() string {
 // Solve provisions a DNS TXT record for the dns-01 challenge.
 // It computes the challenge response value from the key authorization,
 // creates the TXT record, and optionally waits for propagation.
+// The record stays tracked when Solve fails; Cleanup removes it.
 func (s *DNSSolver) Solve(ctx context.Context, domain string, challenge *acme.Challenge, keyAuth string) error {
 	if s.closed.Load() {
 		return ErrDNSSolverClosed
@@ -179,12 +180,8 @@ func (s *DNSSolver) Solve(ctx context.Context, domain string, challenge *acme.Ch
 	// Build the FQDN for the TXT record
 	fqdn := buildACMEChallengeFQDN(domain)
 
-	// Present the DNS record
-	if err := s.provider.Present(ctx, domain, fqdn, challengeValue); err != nil {
-		return caerrors.DNSError("dns-01: failed to present record: %v", err)
-	}
-
-	// Store record info for cleanup
+	// Track the record before it is presented: a provider that reports a
+	// failure may have created it all the same, and Cleanup needs its value.
 	recordKey := buildRecordKey(domain, challenge.Token)
 	s.recordsMu.Lock()
 	s.activeRecords[recordKey] = recordInfo{
@@ -192,6 +189,11 @@ func (s *DNSSolver) Solve(ctx context.Context, domain string, challenge *acme.Ch
 		value: challengeValue,
 	}
 	s.recordsMu.Unlock()
+
+	// Present the DNS record
+	if err := s.provider.Present(ctx, domain, fqdn, challengeValue); err != nil {
+		return caerrors.DNSError("dns-01: failed to present record: %v", err)
+	}
 
 	// Wait for propagation if configured
 	if s.propagationWait > 0 {
@@ -212,7 +214,9 @@ func (s *DNSSolver) Solve(ctx context.Context, domain string, challenge *acme.Ch
 	return nil
 }
 
-// Cleanup removes the DNS TXT record created by Solve.
+// Cleanup removes the DNS TXT record created by Solve. The record stays
+// tracked until the provider has removed it, so a failed Cleanup can be
+// called again.
 func (s *DNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
 	if s.closed.Load() {
 		return ErrDNSSolverClosed
@@ -228,10 +232,10 @@ func (s *DNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.
 
 	// Look up the record info
 	recordKey := buildRecordKey(domain, challenge.Token)
-	s.recordsMu.Lock()
+	s.recordsMu.RLock()
 	info, exists := s.activeRecords[recordKey]
+	s.recordsMu.RUnlock()
 	if !exists {
-		s.recordsMu.Unlock()
 		// Record was not created by this solver, try to clean up anyway
 		fqdn := buildACMEChallengeFQDN(domain)
 		// Use empty value for cleanup - provider should handle this
@@ -241,16 +245,26 @@ func (s *DNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.
 		return nil
 	}
 
-	// Remove from tracking
-	delete(s.activeRecords, recordKey)
-	s.recordsMu.Unlock()
-
 	// Clean up the DNS record
 	if err := s.provider.CleanUp(ctx, domain, info.fqdn, info.value); err != nil {
 		return caerrors.DNSError("DNS record cleanup failed: %v", err)
 	}
 
+	// Stop tracking it only now that it is gone
+	s.recordsMu.Lock()
+	delete(s.activeRecords, recordKey)
+	s.recordsMu.Unlock()
+
 	return nil
+}
+
+// holdsSetup reports whether the record of challenge is still tracked, that
+// is, Solve tried to create it and no Cleanup has removed it.
+func (s *DNSSolver) holdsSetup(domain string, challenge *acme.Challenge) bool {
+	s.recordsMu.RLock()
+	defer s.recordsMu.RUnlock()
+	_, exists := s.activeRecords[buildRecordKey(domain, challenge.Token)]
+	return exists
 }
 
 // waitForPropagation waits until the DNS record is visible from external nameservers.
@@ -388,12 +402,14 @@ func (s *PreCheckDNSSolver) Solve(ctx context.Context, domain string, challenge 
 		err := s.runPreCheck(ctx, fqdn, challengeValue)
 		if err != nil {
 			if !s.option.AllowFailure {
-				// Clean up on pre-check failure. Surface both the
-				// pre-check failure and any cleanup failure so a stale
-				// TXT record left behind isn't hidden by the original
-				// error.
+				// Clean up on pre-check failure, also when it failed
+				// because ctx ended. Surface both the pre-check failure
+				// and any cleanup failure so a stale TXT record left
+				// behind isn't hidden by the original error.
 				precheckErr := caerrors.DNSError("dns-01: pre-check failed: %v", err)
-				if cleanupErr := s.solver.Cleanup(ctx, domain, challenge); cleanupErr != nil {
+				cleanupCtx, cancel := cleanupContext(ctx)
+				defer cancel()
+				if cleanupErr := s.solver.Cleanup(cleanupCtx, domain, challenge); cleanupErr != nil {
 					return errors.Join(precheckErr, &DNSCleanupError{Domain: domain, Err: cleanupErr})
 				}
 				return precheckErr
@@ -405,12 +421,12 @@ func (s *PreCheckDNSSolver) Solve(ctx context.Context, domain string, challenge 
 	return nil
 }
 
-// runPreCheck runs the pre-check function with retry logic
+// runPreCheck runs the pre-check function until it succeeds or the time is
+// up. The error then names what the last check reported.
 func (s *PreCheckDNSSolver) runPreCheck(ctx context.Context, fqdn, value string) error {
 	return providers.WaitForCtx(ctx, s.option.Timeout, s.option.Interval, func() (bool, error) {
-		err := s.option.CheckFunc(ctx, fqdn, value)
-		if err != nil {
-			return false, nil // Keep retrying
+		if err := s.option.CheckFunc(ctx, fqdn, value); err != nil {
+			return false, err // Keep retrying
 		}
 		return true, nil // Success
 	})
@@ -419,6 +435,11 @@ func (s *PreCheckDNSSolver) runPreCheck(ctx context.Context, fqdn, value string)
 // Cleanup removes the DNS TXT record created by Solve.
 func (s *PreCheckDNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
 	return s.solver.Cleanup(ctx, domain, challenge)
+}
+
+// holdsSetup reports whether the underlying solver still tracks the record.
+func (s *PreCheckDNSSolver) holdsSetup(domain string, challenge *acme.Challenge) bool {
+	return s.solver.holdsSetup(domain, challenge)
 }
 
 // Close marks the solver as closed.
