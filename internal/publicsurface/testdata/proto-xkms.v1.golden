@@ -1287,6 +1287,7 @@ field xkms.v1.SignCSRRequest 2 profile json=profile singular string
 field xkms.v1.SignCSRRequest 3 validity_days json=validityDays singular int32
 field xkms.v1.SignCSRRequest 4 tenant_id json=tenantId singular string
 field xkms.v1.SignCSRRequest 5 spiffe_kind json=spiffeKind singular string
+field xkms.v1.SignCSRRequest 6 validity_seconds json=validitySeconds singular int64
 field xkms.v1.SignCSRResponse 1 certificate_pem json=certificatePem singular bytes
 field xkms.v1.SignCSRResponse 2 chain_pem json=chainPem singular bytes
 field xkms.v1.SignCSRResponse 3 serial_number json=serialNumber singular string

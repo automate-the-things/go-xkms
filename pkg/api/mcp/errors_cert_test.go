@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/workloadidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
@@ -42,6 +43,9 @@ func TestMapCAError_DomainSentinels(t *testing.T) {
 		{"validation failure", &xkms.ErrValidation{Sentinel: xkms.ErrMissingRequiredField, Detail: "common_name is required"}, ErrCodeInvalidParams},
 		{"tenant binding refusal", &xkms.TenantBindingError{Op: "sign csr", CallerTenantID: "a", TargetTenantID: "b"}, sdkssh.JSONRPCCodeNotFound},
 		{"spiffe kind refusal", &xkms.ErrValidation{Sentinel: xkms.ErrSPIFFEKindWithoutTenant}, ErrCodeInvalidParams},
+		{"service lifetime in days", &xkms.ErrValidation{Sentinel: xkms.ErrServiceValidityDays}, ErrCodeInvalidParams},
+		{"service of a tenant without a ca", workloadidentity.ErrSVIDTenantCARequired, ErrCodeForbidden},
+		{"service of an inactive tenant", xkms.ErrServiceTenantInactive, ErrCodeForbidden},
 		{"svc kind without permission", &xkms.SPIFFEKindPermissionError{Kind: "svc", Permission: "certs:issue_service", Err: errors.New("denied")}, ErrCodeForbidden},
 		{"ak profile refused on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrAKProfileRefused}, ErrCodeForbidden},
 		{"ak profile refused on issue", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, ErrCodeForbidden},

@@ -47,6 +47,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/workloadidentity"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -1112,7 +1113,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// An SVID is signed only by its tenant's own CA, never the global one,
 	// so that each tenant's trust bundle is its own CA.
 	if svid != nil && tenantSigner == nil {
-		s.failOrder(ctx, orderDAO, order, account, start, w, svidOrderProblem(ErrSVIDTenantCARequired))
+		s.failOrder(ctx, orderDAO, order, account, start, w, svidOrderProblem(workloadidentity.ErrSVIDTenantCARequired))
 		return
 	}
 

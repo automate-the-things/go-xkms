@@ -26,6 +26,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	transport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/workloadidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -139,7 +140,7 @@ func TestHandleSignCSR_Success(t *testing.T) {
 // servicer and a svc kind refused for want of certs:issue_service answers 403
 // (go-xkms#1659).
 func TestHandleSignCSR_SPIFFEKind(t *testing.T) {
-	body := `{"csr_pem":"LS0tLS1CRUdJTi0tLS0t","tenant_id":"tenant-a","spiffe_kind":"svc"}`
+	body := `{"csr_pem":"LS0tLS1CRUdJTi0tLS0t","tenant_id":"tenant-a","spiffe_kind":"svc","validity_seconds":600}`
 
 	servicer := &mockCAServicer{signCSRResp: &transport.SignCSRResponse{CertificatePEM: []byte("cert")}}
 	w := httptest.NewRecorder()
@@ -148,6 +149,7 @@ func TestHandleSignCSR_SPIFFEKind(t *testing.T) {
 	require.NotNil(t, servicer.signCSRReq)
 	assert.Equal(t, "tenant-a", servicer.signCSRReq.TenantID)
 	assert.Equal(t, "svc", servicer.signCSRReq.SPIFFEKind)
+	assert.Equal(t, int64(600), servicer.signCSRReq.ValiditySeconds)
 
 	refused := &mockCAServicer{signCSRErr: &xkms.SPIFFEKindPermissionError{
 		Kind: "svc", Permission: "certs:issue_service", Err: errors.New("denied"),
@@ -431,6 +433,10 @@ func TestMapCAError_AllCases(t *testing.T) {
 		{"FleetAgentClaimRequested", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrFleetAgentClaimRequested}, http.StatusBadRequest},
 		{"CertificateAlreadyExists", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrCertificateAlreadyExists}, http.StatusConflict},
 		{"SPIFFEKindForbidden", &xkms.SPIFFEKindPermissionError{Kind: "svc", Permission: "certs:issue_service", Err: errors.New("denied")}, http.StatusForbidden},
+		{"ServiceTenantCARequired", workloadidentity.ErrSVIDTenantCARequired, http.StatusForbidden},
+		{"ServiceTenantInactive", xkms.ErrServiceTenantInactive, http.StatusForbidden},
+		{"ServiceValidityDays", &xkms.ErrValidation{Sentinel: xkms.ErrServiceValidityDays}, http.StatusBadRequest},
+		{"ServiceLifetimeInvalid", &xkms.ErrValidation{Sentinel: workloadidentity.ErrSVIDLifetimeInvalid}, http.StatusBadRequest},
 		{"AKProfileRefused", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, http.StatusForbidden},
 		{"EKProfileRefused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrEKProfileRefused}, http.StatusForbidden},
 		{"PublisherProfileRefused", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherProfileRefused}, http.StatusForbidden},

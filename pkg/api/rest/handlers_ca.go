@@ -25,6 +25,7 @@ import (
 	transport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/workloadidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -93,6 +94,9 @@ var caErrorStatusMap = map[error]int{
 	xkms.ErrSPIFFENameInvalid:            http.StatusBadRequest,
 	xkms.ErrCSRMalformed:                 http.StatusBadRequest,
 	xkms.ErrSPIFFEKindForbidden:          http.StatusForbidden,
+	// A tenant's own CA signs its service identities.
+	workloadidentity.ErrSVIDTenantCARequired: http.StatusForbidden,
+	xkms.ErrServiceTenantInactive:            http.StatusForbidden,
 	// A CSR may not request the issuer's fleet agent claim (go-xkms#1686).
 	ca.ErrFleetAgentClaimRequested: http.StatusBadRequest,
 	// TCG device enrollment issues certificates only after the activated
