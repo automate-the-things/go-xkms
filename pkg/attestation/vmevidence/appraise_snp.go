@@ -292,7 +292,8 @@ type SNPAppraisal struct {
 // refused with ErrCollateral, a revoked chain member with ErrRevoked. Such a
 // VCEK or VLEK is held in the same way to a CRL of the ASK or ASVK that
 // issued it when coll holds one. AMD publishes no such CRL; without one the appraisal goes on, and a
-// revoked report-signing certificate is not detected by a list.
+// revoked report-signing certificate is not detected by a list. Of several
+// verified chains, coll is asked about the one Verify accepted (unrevokedPath).
 //
 // The Verifier must also hold the tenant's collateral view
 // (WithCollateral), so Verify has checked the chain against it: without
