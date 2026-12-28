@@ -12,6 +12,7 @@ import (
 
 	"github.com/ebitengine/purego"
 
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -21,7 +22,8 @@ import (
 // module is one user's hold on a PKCS#11 module that is loaded and
 // initialized. Its methods are safe for concurrent use.
 type module struct {
-	lib *library
+	lib  *library
+	hold *pkcs11module.Hold
 
 	// mu lets calls run side by side and has close wait for them.
 	mu     sync.RWMutex
@@ -41,10 +43,11 @@ func openModule(path string) (*module, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := lib.acquire(path); err != nil {
+	hold, err := pkcs11module.Acquire(path, func() (bool, error) { return lib.initialize(path) }, lib.finalize)
+	if err != nil {
 		return nil, err
 	}
-	return &module{lib: lib}, nil
+	return &module{lib: lib, hold: hold}, nil
 }
 
 // call calls f and returns what it answered. Every argument that is an
@@ -59,9 +62,9 @@ func (m *module) call(f function, args ...uintptr) ulong {
 	return m.lib.call(f, args...)
 }
 
-// close ends this user's hold once its calls have returned. The last user's
-// close finalizes the module, if this package initialized it. A second close
-// does nothing.
+// close ends this user's hold once its calls have returned. The module's last
+// user in the process finalizes it (see [pkcs11module]). A second close does
+// nothing.
 func (m *module) close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -69,21 +72,12 @@ func (m *module) close() error {
 		return nil
 	}
 	m.closed = true
-	return m.lib.release()
+	return m.hold.Release()
 }
 
 // library is a PKCS#11 module mapped into the process.
 type library struct {
 	functions [functionCount]uintptr
-
-	// mu guards the members below, and is held through C_Initialize and
-	// C_Finalize so that neither runs beside the other.
-	mu sync.Mutex
-	// users counts the open modules.
-	users int
-	// initialized is whether this package's C_Initialize initialized the
-	// module, so that finalizing it is this package's to do.
-	initialized bool
 }
 
 // libraries holds every module this process has loaded, by the loader's
@@ -159,30 +153,9 @@ func readFunctionList(handle uintptr) (*library, error) {
 	return lib, nil
 }
 
-// acquire adds a user and initializes the module for the first one. path is
-// the name that user gave, for the error.
-func (l *library) acquire(path string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.users == 0 {
-		initialized, err := l.initialize(path)
-		if initialized {
-			l.initialized = true
-		}
-		if err != nil {
-			if initialized {
-				err = errors.Join(err, l.finalize())
-			}
-			return err
-		}
-	}
-	l.users++
-	return nil
-}
-
 // initialize initializes the module, and reports whether it did. It can have
 // done so and return an error: that the memory of the arguments could not be
-// released.
+// released. path is the name the user gave, for the error.
 func (l *library) initialize(path string) (bool, error) {
 	var rv ulong
 	called := false
@@ -198,8 +171,8 @@ func (l *library) initialize(path string) (bool, error) {
 	case ckrOK:
 		return true, err
 	case ckrCryptokiAlreadyInitialized:
-		// Another part of the program uses the module, and it is that part's
-		// to finalize, unless the package's own C_Finalize failed.
+		// Another part of the program initialized the module, or a C_Finalize
+		// of its counted users failed: pkcs11module knows which.
 		return false, err
 	case ckrCantLock:
 		return false, errors.Join(&ModuleError{Path: path, Reason: ErrNoOSLocking, Err: answered(fnInitialize, rv)}, err)
@@ -208,26 +181,9 @@ func (l *library) initialize(path string) (bool, error) {
 	}
 }
 
-// finalize finalizes the module. One that refuses stays recorded as
-// initialized by this package, so that its next last user tries again.
+// finalize finalizes the module.
 func (l *library) finalize() error {
-	err := answered(fnFinalize, l.call(fnFinalize, 0))
-	if err == nil {
-		l.initialized = false
-	}
-	return err
-}
-
-// release takes a user away, and finalizes the module after the last one if
-// this package initialized it.
-func (l *library) release() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.users--
-	if l.users > 0 || !l.initialized {
-		return nil
-	}
-	return l.finalize()
+	return answered(fnFinalize, l.call(fnFinalize, 0))
 }
 
 // call calls f in the module. A function the module leaves out of its list

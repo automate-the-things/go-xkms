@@ -16,6 +16,8 @@ import (
 
 	enclave "github.com/jeremyhahn/go-enclave"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 )
 
 // buildModule builds testdata/layout_module.c with the C compiler of the
@@ -447,6 +449,50 @@ func TestModule_ConcurrentUsers(t *testing.T) {
 	require.Equal(t, count(t, lib, fnInitialize), count(t, lib, fnFinalize))
 	require.Equal(t, 80, count(t, lib, fnCloseSession))
 	require.Equal(t, ckrCryptokiNotInitialized, lib.call(fnFinalize, 0))
+}
+
+// holdBeside takes a hold on the module at path as another part of the program
+// does that calls the module by a binding of its own, and takes no part in the
+// loader's.
+func holdBeside(t *testing.T, path string) (*library, *pkcs11module.Hold) {
+	t.Helper()
+	lib, err := loadLibrary(path)
+	require.NoError(t, err)
+	hold, err := pkcs11module.Acquire(path, func() (bool, error) {
+		rv := lib.call(fnInitialize, 0)
+		return rv == ckrOK, answered(fnInitialize, rv)
+	}, func() error { return answered(fnFinalize, lib.call(fnFinalize, 0)) })
+	require.NoError(t, err)
+	return lib, hold
+}
+
+// TestModule_SharedWithAnotherPart: whoever of the loader and another counted
+// part of the program opens the module first and closes it first, the other
+// one still calls it, and the last one finalizes it.
+func TestModule_SharedWithAnotherPart(t *testing.T) {
+	t.Run("the loader first", func(t *testing.T) {
+		path := buildModule(t)
+		m, err := openModule(path)
+		require.NoError(t, err)
+		another, hold := holdBeside(t, path)
+		require.NoError(t, m.close())
+		require.Equal(t, ckrOK, another.call(fnCloseSession, 1), "the loader finalized the module under another user")
+		require.NoError(t, hold.Release())
+		require.Equal(t, 1, count(t, another, fnInitialize))
+		require.Equal(t, 1, count(t, another, fnFinalize))
+	})
+
+	t.Run("the other part first", func(t *testing.T) {
+		path := buildModule(t)
+		another, hold := holdBeside(t, path)
+		m, err := openModule(path)
+		require.NoError(t, err)
+		require.NoError(t, hold.Release())
+		require.Equal(t, ckrOK, m.call(fnCloseSession, 1), "another user finalized the module under the loader")
+		require.NoError(t, m.close())
+		require.Equal(t, 1, count(t, another, fnInitialize))
+		require.Equal(t, 1, count(t, another, fnFinalize))
+	})
 }
 
 // TestModule_NoOSLockingRefused: a module that cannot use the operating
