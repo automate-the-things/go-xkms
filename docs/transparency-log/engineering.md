@@ -36,12 +36,14 @@ func (c *Checkpoint) Marshal() ([]byte, error)
 func ParseCheckpoint(text []byte) (*Checkpoint, error)
 func SignCheckpoint(c *Checkpoint, signers ...*Signer) ([]byte, error)
 func OpenCheckpoint(note []byte, verifiers ...*Verifier) (*Checkpoint, *Note, error)
+func OpenCheckpointSignedBy(note []byte, required []*Verifier, others ...*Verifier) (*Checkpoint, *Note, error)
 
 func NewSigner(name string, signer crypto.Signer, opts ...SignerOption) (*Signer, error)
 func WithAlgorithm(id string) SignerOption
 func (s *Signer) VerifierKey() string
 func (s *Signer) Verifier() *Verifier
 func NewVerifier(vkey string) (*Verifier, error)
+func (v *Verifier) SameKey(other *Verifier) bool
 
 func Sign(text []byte, signers ...*Signer) ([]byte, error)
 func Open(note []byte, verifiers ...*Verifier) (*Note, error)
@@ -49,12 +51,38 @@ func Open(note []byte, verifiers ...*Verifier) (*Note, error)
 func Register(alg Algorithm) error
 ```
 
-`Checkpoint` is at `pkg/ca/checkpoint/checkpoint.go:28`, `Marshal` at `:46`,
-`ParseCheckpoint` at `:69`, `SignCheckpoint` at `:117` and `OpenCheckpoint` at
-`:128`. `NewSigner` is at `signer.go:62`, `WithAlgorithm` at `:49`,
+`Checkpoint` is at `pkg/ca/checkpoint/checkpoint.go:31`, `Marshal` at `:49`,
+`ParseCheckpoint` at `:72`, `SignCheckpoint` at `:120`, `OpenCheckpoint` at
+`:131`, `OpenCheckpointSignedBy` at `:149` and `SameKey` at `:170`. `NewSigner` is at `signer.go:62`, `WithAlgorithm` at `:49`,
 `VerifierKey` at `:107` and `NewVerifier` at `:143`. `Sign` is at
 `note.go:72` and `Open` at `:112`. `Algorithm` is at `algorithm.go:57` and
 `Register` at `:169`.
+
+`pkg/ca/tlog` adds extra signatures to a checkpoint
+([Extra signatures](#extra-signatures)). The SDK does not re-export these:
+
+```go
+func AddSignatures(note []byte, own []*checkpoint.Verifier, extra ...*checkpoint.Signer) ([]byte, error)
+
+type LogKeyError struct{ Signer string }
+
+type HeadVerifierSource interface {
+	HeadVerifiers(ctx context.Context, log qrdbsdk.HeadSignerRequest) ([]*checkpoint.Verifier, error)
+}
+
+func (p *HeadSignerProvider) HeadVerifiers(ctx context.Context, log qrdbsdk.HeadSignerRequest) ([]*checkpoint.Verifier, error)
+
+type Cosigner struct {
+	Heads    HeadVerifierSource
+	Database string // empty is go-qrdb's default database
+	Signers  []*checkpoint.Signer
+}
+
+func (c *Cosigner) Cosign(ctx context.Context, tenant, log string, note []byte) ([]byte, error)
+```
+
+`AddSignatures` is at `pkg/ca/tlog/cosign.go:50`, `HeadVerifiers` at `:91` and
+`Cosign` at `:124`.
 
 ## CA issuance log
 
@@ -225,6 +253,32 @@ Signatures from unknown keys are not errors. `Open` returns them in
 `crypto.Signer` that signs with a scheme other than the selected algorithm's
 fails with `ErrSigningFailed` and never yields a bad note.
 
+### Extra signatures
+
+A checkpoint can carry signatures of further keys beside the log's own, for
+example an ML-DSA one on a head the CA signs with ECDSA. `tlog.AddSignatures`
+appends one line per extra signer. The text and the lines already there stay
+byte for byte, and each new line covers the same text.
+
+**The rule.** A checkpoint counts only when the log's own key signed it. Extra
+signatures alone never make it valid, also when the reader holds the verifiers
+of the extra keys. `Open` and `OpenCheckpoint` do not check this: they accept a
+note as soon as any supplied verifier matched. Use `OpenCheckpointSignedBy`.
+Its `required` verifiers are the log's own keys, and every one of them must
+have signed, or it returns `ErrSignatureMissing`. Its `others` are checked too
+and never stand in for a required key.
+
+`AddSignatures` refuses, before any extra key signs:
+
+- a checkpoint the log's own key did not sign: `ErrSignatureMissing`, or
+  `ErrSignatureInvalid` when the log's line does not match the text;
+- an extra signer with the name and key ID of another line:
+  `ErrDuplicateSignature`;
+- an extra signer that holds the log's own key: `*LogKeyError`;
+- a result of more than `MaxSignatures` lines: `ErrTooManySignatures`.
+
+When an extra signer fails, the call fails and returns no checkpoint.
+
 ### Verifier keys
 
 signed-note §Verifier keys: `<name>+<hex(key ID)>+<base64(type || public key)>`.
@@ -353,6 +407,9 @@ returns a signer over the CA key, the same `crypto.Signer` that go-qrdb's
 `cakey.Provider` exposes. Today it signs with Ed25519 and ECDSA P-256 keys
 only. The SPEC row asks for every key go-xkms offers.
 
+`HeadVerifiers` returns the verifier of the CA's current key for one log. A
+head the CA signed before its key was rotated does not verify under it.
+
 ## Verbs
 
 Four verbs append to a log, read its signed head, and prove an entry or an
@@ -417,10 +474,18 @@ only read still gets a signed head. When that fails the read fails: an
 unsigned or older head is never returned as the current one. An append does
 not depend on it.
 
+**Extra signatures on the head.** With `TransparencyLogConfig.Cosigner` set,
+every head answered carries one more line per extra signer, whether it was
+stored, signed for this call or signed by another reader. The lines are not
+stored: the extra keys sign on each read. When a line cannot be added the read
+fails, and this includes a stored head that the CA's current key did not sign.
+The server sets no `Cosigner`, as it has no setting for extra keys; a program
+that embeds the service can set one.
+
 **Checking an answer.** The head and the proofs are go-qrdb's, passed on
-unchanged. Neither the SDKs nor `xkmsctl` verify them. Open the checkpoint
-with `pkg/ca/checkpoint` (`sdk/go/checkpoint`) and the log's public key before
-trusting its size and root, then check the proof (RFC 9162) against that root.
+unchanged but for the extra signature lines. Neither the SDKs nor `xkmsctl` verify them. Open the checkpoint
+with `OpenCheckpointSignedBy` of `pkg/ca/checkpoint` (`sdk/go/checkpoint`) and
+the log's public key before trusting its size and root, then check the proof (RFC 9162) against that root.
 
 **Refusals.** Every transport takes the status of a refusal from
 `pkg/api/apierrors`, and the Go SDK returns the typed errors
