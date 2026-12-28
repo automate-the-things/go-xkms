@@ -200,12 +200,16 @@ func setUpBarriers(t *testing.T, members []*member, raftCA *qrdbdharness.CA, cer
 	for _, m := range members {
 		addrs[m.cfg.Cluster.NodeID] = m.cfg.Cluster.RaftAddress
 	}
+	// The bound ends with the start, not with this function: a node may keep
+	// its context for as long as it runs.
+	ctx, cancel := context.WithCancel(t.Context())
+	defer time.AfterFunc(startBudget, cancel).Stop()
 	errs := make([]error, len(members))
 	var wg sync.WaitGroup
 	for i, m := range members {
 		wg.Go(func() {
 			cluster := m.cfg.Cluster
-			m.standIn, errs[i] = qrdbnode.NewClusteredNode(t.Context(), &qrdbsdk.DaemonConfig{
+			m.standIn, errs[i] = qrdbnode.NewClusteredNode(ctx, &qrdbsdk.DaemonConfig{
 				Raft: qrdbsdk.DaemonRaftConfig{
 					DataDir:          m.cfg.Datastore.Path,
 					ShardID:          cluster.ShardID,
