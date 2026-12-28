@@ -47,9 +47,9 @@ func (s *phoneSigner) errDigestRefused() error {
 
 // checkOpts refuses, with backend.ErrInvalidAlgorithm, a message whose
 // requested hash (opts) is not the hash the phone applies for the key's
-// algorithm, or an RSA request whose padding differs from the key's, rather
-// than letting the phone sign it as its own algorithm. An algorithm that
-// signs the message itself (EdDSA) takes no hash.
+// algorithm, or an RSA request whose padding or PSS salt length differs from
+// the key's, rather than letting the phone sign it as its own algorithm. An
+// algorithm that signs the message itself (EdDSA) takes no hash.
 func (s *phoneSigner) checkOpts(opts crypto.SignerOpts) error {
 	var got crypto.Hash
 	if opts != nil {
@@ -66,7 +66,7 @@ func (s *phoneSigner) checkOpts(opts crypto.SignerOpts) error {
 	// An RSA phone key is bound to its padding as well: PS* signs PSS only,
 	// RS* PKCS#1 v1.5 only, so a request for the other padding is refused
 	// rather than answered with a signature the caller cannot verify.
-	_, pssRequested := opts.(*rsa.PSSOptions)
+	pss, pssRequested := opts.(*rsa.PSSOptions)
 	pssKey := strings.HasPrefix(s.algorithm, "PS")
 	pkcs1Key := strings.HasPrefix(s.algorithm, "RS")
 	if (pssKey && !pssRequested) || (pkcs1Key && pssRequested) {
@@ -75,6 +75,17 @@ func (s *phoneSigner) checkOpts(opts crypto.SignerOpts) error {
 			padding = "PSS"
 		}
 		return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("phone key algorithm %s cannot sign with %s padding", s.algorithm, padding)}
+	}
+	// local.sign has no field for a salt length and the phone's salt is as
+	// long as the hash, so another length is refused. rsa.PSSSaltLengthAuto
+	// is zero, which is also what a caller that names no length sends: it
+	// leaves the length to the signer, and the phone's is accepted for it.
+	if pssRequested {
+		switch pss.SaltLength {
+		case rsa.PSSSaltLengthEqualsHash, rsa.PSSSaltLengthAuto, want.Size():
+		default:
+			return &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("phone key algorithm %s salts with %d bytes, cannot sign with salt length %d", s.algorithm, want.Size(), pss.SaltLength)}
+		}
 	}
 	return nil
 }
@@ -125,7 +136,9 @@ func (s *phoneSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts
 
 // SignMessage implements crypto.MessageSigner: it sends msg to the phone in a
 // local.sign JSON-RPC request and returns the signature. The phone applies the
-// hash and padding of the key's algorithm, which opts must name. The rand
+// hash and padding of the key's algorithm, which opts must name. A PSS salt is
+// as long as the hash: opts name that length, rsa.PSSSaltLengthEqualsHash or
+// none (rsa.PSSSaltLengthAuto), and any other is refused. The rand
 // parameter is unused because the phone's secure hardware controls the signing
 // process.
 func (s *phoneSigner) SignMessage(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
