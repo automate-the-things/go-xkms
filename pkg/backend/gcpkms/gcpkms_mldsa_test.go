@@ -305,6 +305,123 @@ func TestBackend_MLDSA_ProbeDeclaresOnlyTheSetsOfItsKeys(t *testing.T) {
 	assert.Equal(t, created, client.createCalls)
 }
 
+// TestBackend_MLDSA_ExistingKeyOfAnUndeclaredSetDoesNotSign proves a key
+// already in Cloud KMS is refused on both signing paths, before a request is
+// made, by a backend whose probe keys do not cover the key's parameter set,
+// and still verifies there.
+func TestBackend_MLDSA_ExistingKeyOfAnUndeclaredSetDoesNotSign(t *testing.T) {
+	ctx := context.Background()
+	client := &MockKMSClient{}
+	probe44 := addProbeKey(t, client, "probe-44", kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_44)
+	probe65 := addProbeKey(t, client, "probe-65", kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65)
+	first, err := NewBackendWithClient(mldsaTestConfig(probe65), client)
+	require.NoError(t, err)
+	attrs := mldsaAttrs("signing", types.QuantumAlgorithmMLDSA65)
+	_, err = first.GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	message := []byte("message")
+	signature, err := first.Sign(attrs, message, nil)
+	require.NoError(t, err)
+
+	for _, tt := range []struct {
+		name      string
+		probeKeys []string
+		signs     bool
+	}{
+		{name: "empty offer"},
+		{name: "offer of another set", probeKeys: []string{probe44}},
+		{name: "offer of the key's set", probeKeys: []string{probe65}, signs: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b, err := NewBackendWithClient(mldsaTestConfig(tt.probeKeys...), client)
+			require.NoError(t, err)
+			requests := 0
+			client.AsymmetricSignFunc = func(_ context.Context, req *kmspb.AsymmetricSignRequest, _ ...interface{}) (*kmspb.AsymmetricSignResponse, error) {
+				requests++
+				return client.signMLDSA(client.mldsaKeys[req.Name], req)
+			}
+			defer func() { client.AsymmetricSignFunc = nil }()
+
+			signer, err := b.Signer(ctx, attrs)
+			require.NoError(t, err)
+			_, signerErr := signer.Sign(nil, message, nil)
+			_, backendErr := b.Sign(attrs, message, nil)
+			if tt.signs {
+				require.NoError(t, signerErr)
+				require.NoError(t, backendErr)
+				assert.Equal(t, 2, requests)
+			} else {
+				require.ErrorIs(t, signerErr, backend.ErrNotSupported)
+				require.ErrorIs(t, backendErr, backend.ErrNotSupported)
+				assert.Contains(t, backendErr.Error(), string(types.QuantumAlgorithmMLDSA65))
+				assert.Zero(t, requests, "a refused message must not reach Cloud KMS")
+			}
+			require.NoError(t, b.Verify(attrs, message, signature))
+		})
+	}
+}
+
+// TestBackend_MLDSA_ListKeysReportsTheSetOfThePinnedVersion proves a listed
+// key names the parameter set of the version that signs, not that of the
+// version template, which describes future versions only.
+func TestBackend_MLDSA_ListKeysReportsTheSetOfThePinnedVersion(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name      string
+		version   kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
+		template  kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm
+		quantum   *types.QuantumAttributes
+		signature x509.SignatureAlgorithm
+	}{
+		{
+			name:      "template of another set",
+			version:   kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65,
+			template:  kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_87,
+			quantum:   &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA65},
+			signature: x509.MLDSA65,
+		},
+		{
+			name:      "ML-DSA template of a classical version",
+			version:   kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
+			template:  kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_87,
+			signature: x509.SHA256WithRSA,
+		},
+		{
+			name:      "classical template of an ML-DSA version",
+			version:   kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_44,
+			template:  kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256,
+			quantum:   &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA44},
+			signature: x509.MLDSA44,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := &MockKMSClient{}
+			cfg := mldsaTestConfig()
+			key, err := client.CreateCryptoKey(ctx, &kmspb.CreateCryptoKeyRequest{
+				Parent:      cfg.KeyRingName(),
+				CryptoKeyId: "signing",
+				CryptoKey: &kmspb.CryptoKey{
+					Purpose:         kmspb.CryptoKey_ASYMMETRIC_SIGN,
+					VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: tt.version},
+				},
+			})
+			require.NoError(t, err)
+			key.VersionTemplate = &kmspb.CryptoKeyVersionTemplate{Algorithm: tt.template}
+			client.ListCryptoKeysFunc = func(context.Context, *kmspb.ListCryptoKeysRequest, ...interface{}) ([]*kmspb.CryptoKey, error) {
+				return []*kmspb.CryptoKey{key}, nil
+			}
+			b, err := NewBackendWithClient(cfg, client)
+			require.NoError(t, err)
+
+			listed, err := b.ListKeys(ctx)
+			require.NoError(t, err)
+			require.Len(t, listed, 1)
+			assert.Equal(t, tt.quantum, listed[0].QuantumAttributes)
+			assert.Equal(t, tt.signature, listed[0].SignatureAlgorithm)
+		})
+	}
+}
+
 // TestBackend_MLDSA_ProbeCreatesNoKey proves the probe signs with the named
 // key and sends no request to create a key or a key version.
 func TestBackend_MLDSA_ProbeCreatesNoKey(t *testing.T) {
