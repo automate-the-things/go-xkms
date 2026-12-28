@@ -20,7 +20,8 @@ a backend already holds.
 | ML-DSA sign/verify | existing key only | existing key only | existing key only | existing key only | `MLDSAPrivateKey.Sign`/`Verify` | `C_SignInit(CKM_ML_DSA)` / `C_VerifyInit` |
 | ML-KEM encapsulate/decapsulate | **absent** | **absent** | **absent** | **absent** | `MLKEMPrivateKey.Encapsulate`/`Decapsulate` | `C_EncapsulateKey(CKM_ML_KEM)` / `C_DecapsulateKey` |
 | SLH-DSA generate, sign, verify | **absent** | **absent** | **absent** | **absent** | **absent** from the backend — call `pkg/quantum/slhdsa` directly (see [`engineering.md`](engineering.md)) | **absent** — mechanisms declared, refused at `*Init` (see [`architecture.md`](architecture.md)) |
-| HSS / XMSS (any operation) | **absent** | **absent** | **absent** | **absent** | **absent** — no `pkg/quantum` package | **absent** — mechanisms declared, refused at `*Init` (see [`architecture.md`](architecture.md)) |
+| HSS/LMS verify | **absent** | **absent** | **absent** | **absent** | `hsslms.Verify` (`pkg/quantum/hsslms`) | **absent** — `CKM_HSS` declared, refused at `*Init` |
+| XMSS (any operation), HSS/LMS key generation and signing | **absent** | **absent** | **absent** | **absent** | **absent** — no `pkg/quantum` package | **absent** — mechanisms declared, refused at `*Init` (see [`architecture.md`](architecture.md)) |
 
 "Embedded (Go)" is not a network transport: it means constructing
 `*pkg/keyprovider/quantum.QuantumBackend` inside a Go process that imports

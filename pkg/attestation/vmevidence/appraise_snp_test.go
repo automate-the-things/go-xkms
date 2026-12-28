@@ -476,9 +476,20 @@ func TestAppraiseSNP_RefusesAListWhoseIssuerLacksCRLSign(t *testing.T) {
 	}
 }
 
-// Of a valid chain only the report-signing leaf may go without a list: a
-// further intermediate needs a current one of its own issuer.
-func TestAppraiseSNP_RefusesAFurtherIntermediateWithoutAList(t *testing.T) {
+// snpVerifierWithLists is a verifier for f whose collateral view holds lists
+// beside the ARK's.
+func snpVerifierWithLists(t *testing.T, f *snpFixture, lists ...[]byte) *vmevidence.Verifier {
+	t.Helper()
+	now := time.Now()
+	b := snpBundle(t, f, now.Add(-time.Hour), now.Add(time.Hour))
+	b.RevocationLists = append(b.RevocationLists, lists...)
+	return collateralVerifier(t, f.ark, viewOf(t, testTenant, b))
+}
+
+// longerChain is a fixture whose ASK is certified by upper, an intermediate
+// below the ARK, with upper's key and the DER chain without the root.
+func longerChain(t *testing.T) (f *snpFixture, chain [][]byte, upper *x509.Certificate, upperKey *rsa.PrivateKey) {
+	t.Helper()
 	base := newSNPFixture(t, defaultLeaf())
 	arkKey, _ := amdKeys(t)
 	upperKey, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -486,7 +497,7 @@ func TestAppraiseSNP_RefusesAFurtherIntermediateWithoutAList(t *testing.T) {
 		t.Fatalf("generate key: %v", err)
 	}
 	caUsage := x509.KeyUsageCertSign | x509.KeyUsageCRLSign
-	upper := mustCert(t, &x509.Certificate{
+	upper = mustCert(t, &x509.Certificate{
 		SerialNumber:          big.NewInt(20),
 		Subject:               pkix.Name{CommonName: "SEV-Upper", Organization: []string{"Advanced Micro Devices"}},
 		NotBefore:             base.ask.NotBefore,
@@ -496,9 +507,17 @@ func TestAppraiseSNP_RefusesAFurtherIntermediateWithoutAList(t *testing.T) {
 		IsCA:                  true,
 		SignatureAlgorithm:    x509.SHA384WithRSAPSS,
 	}, base.ark, &upperKey.PublicKey, arkKey)
-	f := reissueASK(t, base, caUsage, upper, upperKey)
-	chain := append(f.chain(), upper.Raw)
-	v := snpVerifier(t, f)
+	f = reissueASK(t, base, caUsage, upper, upperKey)
+	return f, append(f.chain(), upper.Raw), upper, upperKey
+}
+
+// AMD publishes no list only for a leaf its product's ASK or ASVK issued
+// directly below the ARK: on a longer chain every certificate, the leaf
+// included, needs a current list of its own issuer.
+func TestAppraiseSNP_RefusesAFurtherIntermediateWithoutAList(t *testing.T) {
+	f, chain, upper, upperKey := longerChain(t)
+	ofASK, ofUpper := askCRL(t, f, currentCRL()), signCRL(t, currentCRL(), upper, upperKey)
+	v := snpVerifierWithLists(t, f, ofASK, ofUpper)
 	report := snpReportWith(t, f, boundData(t), withHostData)
 	revoking := currentCRL()
 	revoking.revoked = []*big.Int{f.ask.SerialNumber}
@@ -509,9 +528,10 @@ func TestAppraiseSNP_RefusesAFurtherIntermediateWithoutAList(t *testing.T) {
 		want  error    // nil: affirmed
 	}{
 		{name: "no list for it", want: vmevidence.ErrCollateral},
-		{name: "only a list of its own", lists: [][]byte{askCRL(t, f, currentCRL())}, want: vmevidence.ErrCollateral},
-		{name: "a list that names it", lists: [][]byte{signCRL(t, revoking, upper, upperKey)}, want: vmevidence.ErrRevoked},
-		{name: "a list that does not name it", lists: [][]byte{signCRL(t, currentCRL(), upper, upperKey)}},
+		{name: "only a list of its own", lists: [][]byte{ofASK}, want: vmevidence.ErrCollateral},
+		{name: "no list for the leaf", lists: [][]byte{ofUpper}, want: vmevidence.ErrCollateral},
+		{name: "a list that names it", lists: [][]byte{ofASK, signCRL(t, revoking, upper, upperKey)}, want: vmevidence.ErrRevoked},
+		{name: "a list that does not name it", lists: [][]byte{ofASK, ofUpper}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := collateralFor(t, f)
@@ -519,6 +539,94 @@ func TestAppraiseSNP_RefusesAFurtherIntermediateWithoutAList(t *testing.T) {
 			got, err := v.AppraiseSNP(context.Background(), c, report, chain, testBinding(), snpReference())
 			if !errors.Is(err, tc.want) || (got == nil) != (tc.want != nil) {
 				t.Fatalf("AppraiseSNP = %+v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// Verify says the collateral was checked only when the tenant's cache holds
+// the list of every issuer on a longer chain.
+func TestVerifySNP_ALongerChainNeedsTheListOfEveryIssuer(t *testing.T) {
+	f, chain, upper, upperKey := longerChain(t)
+	ofASK, ofUpper := askCRL(t, f, currentCRL()), signCRL(t, currentCRL(), upper, upperKey)
+	revoking := currentCRL()
+	revoking.revoked = []*big.Int{f.ask.SerialNumber}
+	report := snpReportWith(t, f, testNonce, withHostData)
+
+	for _, tc := range []struct {
+		name  string
+		lists [][]byte // beside the ARK's
+		want  error    // nil: verified
+	}{
+		{name: "only the ARK's list", want: collateral.ErrCollateralUnavailable},
+		{name: "no list of the further intermediate", lists: [][]byte{ofASK}, want: collateral.ErrCollateralUnavailable},
+		{name: "no list of the leaf's issuer", lists: [][]byte{ofUpper}, want: collateral.ErrCollateralUnavailable},
+		{name: "the further intermediate revoked the ASK", lists: [][]byte{ofASK, signCRL(t, revoking, upper, upperKey)}, want: collateral.ErrRevoked},
+		{name: "every issuer's list", lists: [][]byte{ofASK, ofUpper}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res, err := snpVerifierWithLists(t, f, tc.lists...).Verify(context.Background(), snpEvidence(report), chain, testNonce)
+			if !errors.Is(err, tc.want) || (res == nil) != (tc.want != nil) {
+				t.Fatalf("Verify = %+v, %v, want %v", res, err, tc.want)
+			}
+			if res != nil && !res.CollateralChecked {
+				t.Error("CollateralChecked is false with every issuer's list")
+			}
+		})
+	}
+}
+
+// Only a VCEK issued by its product's ASK and a VLEK issued by its product's
+// ASVK go without a list of their issuer. The cache and the appraisal hold a
+// leaf to the same rule, so each case runs against both.
+func TestAppraiseSNP_RequiresTheListOfAnUnexpectedLeafIssuer(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		vlek   bool
+		issuer string // empty: AMD's for the leaf's kind
+		exempt bool
+	}{
+		{name: "VCEK under the ASK", exempt: true},
+		{name: "VLEK under the ASVK", vlek: true, exempt: true},
+		{name: "VCEK under an unknown issuer", issuer: "SEV-Other"},
+		{name: "VCEK under the ASVK", issuer: "SEV-VLEK-Milan"},
+		{name: "VCEK under another product's ASK", issuer: "SEV-Genoa"},
+		{name: "VLEK under an unknown issuer", vlek: true, issuer: "SEV-Other"},
+		{name: "VLEK under the ASK", vlek: true, issuer: "SEV-Milan"},
+		{name: "VLEK under another product's ASVK", vlek: true, issuer: "SEV-VLEK-Genoa"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := defaultLeaf()
+			spec.vlek, spec.issuerName = tc.vlek, tc.issuer
+			f := newSNPFixture(t, spec)
+			signingKey := uint32(signingKeyVCEK)
+			if tc.vlek {
+				signingKey = signingKeyVLEK
+			}
+			unsigned := f.unsignedReport(boundData(t), signingKey)
+			binary.LittleEndian.PutUint64(unsigned[offPolicy:], policyReserved17)
+			withHostData(unsigned)
+			report := f.sign(t, unsigned)
+			list := askCRL(t, f, currentCRL())
+
+			var wantCache, wantAppraisal error
+			if !tc.exempt {
+				wantCache, wantAppraisal = collateral.ErrCollateralUnavailable, vmevidence.ErrCollateral
+			}
+			without := collateralFor(t, f)
+			with := collateralFor(t, f)
+			with.crls["Milan"] = append(with.crls["Milan"], list)
+
+			if _, err := snpVerifier(t, f).Verify(context.Background(), snpEvidence(report), f.chain(), boundData(t)); !errors.Is(err, wantCache) {
+				t.Errorf("Verify without the issuer's list = %v, want %v", err, wantCache)
+			}
+			v := snpVerifierWithLists(t, f, list)
+			got, err := v.AppraiseSNP(context.Background(), without, report, f.chain(), testBinding(), snpReference())
+			if !errors.Is(err, wantAppraisal) || (got == nil) != (wantAppraisal != nil) {
+				t.Errorf("AppraiseSNP without the issuer's list = %+v, %v, want %v", got, err, wantAppraisal)
+			}
+			if _, err := v.AppraiseSNP(context.Background(), with, report, f.chain(), testBinding(), snpReference()); err != nil {
+				t.Errorf("AppraiseSNP with the issuer's list: %v", err)
 			}
 		})
 	}
