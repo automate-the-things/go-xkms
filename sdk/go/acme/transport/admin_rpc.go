@@ -129,6 +129,10 @@ var adminRPCByService = map[string]map[string]string{
 		"caStatus":                   "GetTenantCAStatus",
 		"status":                     "GetTenantCAStatus",
 		"updateIntermediateCAStatus": "UpdateTenantIntermediateCAStatus",
+		"createKubernetesClusterCAs": "CreateKubernetesClusterCAs",
+		"getKubernetesClusterCAs":    "GetKubernetesClusterCAs",
+		"rotateKubernetesClusterCAs": "RotateKubernetesClusterCAs",
+		"deleteKubernetesClusterCAs": "DeleteKubernetesClusterCAs",
 	},
 
 	// Status operations

@@ -246,6 +246,18 @@ func (f *acmeFakeAdminServicer) ListIntermediateCAsHandler(w http.ResponseWriter
 func (f *acmeFakeAdminServicer) GetIntermediateCAHandler(w http.ResponseWriter, r *http.Request) {
 	f.dispatch("GetIntermediateCAHandler")(w, r)
 }
+func (f *acmeFakeAdminServicer) CreateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	f.dispatch("CreateKubernetesClusterCAsHandler")(w, r)
+}
+func (f *acmeFakeAdminServicer) GetKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	f.dispatch("GetKubernetesClusterCAsHandler")(w, r)
+}
+func (f *acmeFakeAdminServicer) RotateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	f.dispatch("RotateKubernetesClusterCAsHandler")(w, r)
+}
+func (f *acmeFakeAdminServicer) DeleteKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	f.dispatch("DeleteKubernetesClusterCAsHandler")(w, r)
+}
 func (f *acmeFakeAdminServicer) UpdateIntermediateCAStatusHandler(w http.ResponseWriter, r *http.Request) {
 	f.dispatch("UpdateIntermediateCAStatusHandler")(w, r)
 }
