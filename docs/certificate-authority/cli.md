@@ -154,7 +154,8 @@ attestation semantics are in [`../tpm2/cli.md`](../tpm2/cli.md).
 | `ca tcg issue-lak` | `--tpm-manufacturer`, `--tpm-model`, `--tpm-firmware`, `--iak-cert`, `--certify-info`, `--signature`, `--signature-algorithm`, `--lak-public-area` | `--nonce`, `--output` (PEM) |
 
 There is no `ca tcg issue-ak`: an AK certificate from a bare public key is
-not issued (see [api.md](api.md#tcg-enrollment-tcgcaservice)).
+not issued. Use `ca tcg enroll`, then `ca tcg enroll-complete` (see
+[api.md](api.md#tcg-enrollment-tcgcaservice)).
 
 ## `xkmsctl cert`
 
