@@ -41,6 +41,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/withdrawals"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/placement"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/internal/rootsnapshot"
@@ -225,7 +226,8 @@ type AppraiseQuoteRequest struct {
 	// Signature is the attestation key's signature over Quote.
 	Signature []byte `json:"signature"`
 
-	// Nonce is the verifier-issued qualifying data the quote must carry.
+	// Nonce is the verifier-issued nonce. It is the qualifying data the
+	// quote must carry, unless ProviderDocument is set.
 	Nonce []byte `json:"nonce"`
 
 	// PCRs are the values the attester read for the quoted selection.
@@ -259,6 +261,12 @@ type AppraiseQuoteRequest struct {
 	// JSON keeps the difference: an absent list is omitted and an empty one
 	// is "", never dropped.
 	IMALog []byte `json:"ima_log,omitzero"`
+
+	// ProviderDocument is the identity document a cloud provider signed for
+	// the instance. Optional. With it the qualifying data the quote must
+	// carry is placement.Binding over Nonce and the document, in the hash of
+	// the quoted bank. It yields the result's Placement and nothing else.
+	ProviderDocument *placement.Document `json:"provider_document,omitempty"`
 }
 
 // launchEvidence returns the host evidence of a request carrying a launch
@@ -424,6 +432,11 @@ type AttestationResult struct {
 	// policy admitted only by an exception (an allow-unsigned grant). Like
 	// LaunchEntries they come only from a log that replays.
 	PolicyExceptions []PolicyException `json:"policy_exceptions,omitempty"`
+
+	// Placement is what the request's ProviderDocument says about where the
+	// instance runs. Nil when the request carries none. It never changes
+	// Verified, CryptographicFailure, Checks or a class.
+	Placement *Placement `json:"placement,omitempty"`
 }
 
 // ResultFormatVersion is the AttestationResult format this code writes.
@@ -549,6 +562,9 @@ type Appraiser struct {
 	// formatsSet records that WithFormats was given, so a nil registry is
 	// refused rather than read as the shipped formats.
 	formatsSet bool
+	// placementKeys are the cached provider keys a provider document is
+	// verified with; nil refuses every document.
+	placementKeys *placement.Keys
 }
 
 // TenantEndorsementIntermediates returns the active and the revoked TPM
@@ -1083,6 +1099,8 @@ func (a *Appraiser) AppraiseQuote(ctx context.Context, tenant string, req *Appra
 	if err != nil {
 		return nil, err
 	}
+	// Only a verified quote has a latest record.
+	result.Placement = a.appraisePlacement(req, latest != nil, result.AppraisedAt)
 	if err := a.finish(ctx, tenant, result, latest); err != nil {
 		return nil, err
 	}
@@ -1227,13 +1245,13 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if akKey == nil {
 		result.Checks = append(result.Checks, absentCheck(AppraisalCheckQuote, "not evaluated: no verified attestation key"))
 	} else {
-		q, qErr := evidence.VerifyQuote(evidence.QuoteInput{
+		q, qErr := verifyQuote(evidence.QuoteInput{
 			Attest:         req.Quote,
 			Signature:      req.Signature,
 			Key:            akKey,
 			QualifyingData: req.Nonce,
 			PCRs:           proven,
-		})
+		}, req.ProviderDocument)
 		result.Checks = append(result.Checks, evidenceCheck(AppraisalCheckQuote, qErr))
 		if qErr == nil {
 			quote = q
