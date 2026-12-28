@@ -19,12 +19,14 @@ import (
 	"net"
 	"testing"
 
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -81,6 +83,45 @@ func TestClusteredDatabases_CAAndTrustRootsAreUnderTheBarrier(t *testing.T) {
 
 // singleMemberCluster returns the configuration of a cluster whose one member
 // is this node, on a free loopback port.
+// TestClusteredDatabases_ARecordedDatabaseIsReadBack covers a member whose
+// databases exist already: it starts again on its own data directory, and it
+// refuses, by name, a database recorded on a backend one member alone serves.
+// Both read the record as the node's service principal.
+func TestClusteredDatabases_ARecordedDatabaseIsReadBack(t *testing.T) {
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	cfg := qrdbBarrierConfig(t)
+	cfg.Barrier = config.BarrierConfig{}
+	cfg.Cluster = singleMemberCluster(t)
+
+	server, err := newServerWithCleanup(t, cfg)
+	require.NoError(t, err)
+	kv, err := server.Datastore().DatabaseKVStore(t.Context(), truststore.DatabaseName)
+	require.NoError(t, err)
+	require.NoError(t, kv.Put(t.Context(), "kept", []byte("over the restart")))
+	require.NoError(t, server.Shutdown())
+	xkms.Reset()
+
+	server, err = newServerWithCleanup(t, cfg)
+	require.NoError(t, err)
+	kv, err = server.Datastore().DatabaseKVStore(t.Context(), truststore.DatabaseName)
+	require.NoError(t, err)
+	got, err := kv.Get(t.Context(), "kept")
+	require.NoError(t, err)
+	assert.Equal(t, []byte("over the restart"), got)
+
+	callCtx, err := server.qrdbNode.ServiceContext(t.Context())
+	require.NoError(t, err)
+	_, err = server.Datastore().Client().Database().CreateDatabase(callCtx,
+		qrdbtransport.CreateDatabaseRequest{Name: "one-member", Backend: "memory"})
+	require.NoError(t, err)
+	_, err = server.Datastore().DatabaseKVStore(t.Context(), "one-member")
+	var local *datastore.ErrDatabaseNotClustered
+	require.ErrorAs(t, err, &local)
+	assert.Equal(t, "one-member", local.Name)
+	assert.Equal(t, "memory", local.Backend)
+}
+
 func singleMemberCluster(t *testing.T) config.ClusterConfig {
 	t.Helper()
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
