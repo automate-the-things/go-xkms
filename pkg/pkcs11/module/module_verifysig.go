@@ -105,12 +105,9 @@ func (m *Module) VerifySignatureInit(sessionHandle SessionHandle, mechanism *Mec
 		return NewPKCS11Error(CKR_OPERATION_ACTIVE)
 	}
 
-	// Retrieve the public key material for quantum verification
-	publicKey := keyObj.GetAttribute(CKA_VALUE)
-
 	// Initialize the quantum verification operation via build-tag-gated helper.
 	// This is side-effect-free and safe to run before claiming the operation slot.
-	cryptoOp, initErr := verifySigInit(m.quantumCrypto, mechanism, keyHandle, publicKey)
+	cryptoOp, initErr := verifySigInit(m.quantumCrypto, mechanism, keyHandle, keyObj)
 	if initErr != nil {
 		return initErr
 	}

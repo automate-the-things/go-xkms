@@ -3087,6 +3087,12 @@ func TestAdvertisedMechanismsAreDeliberate(t *testing.T) {
 		CKM_ML_KEM:              true,
 		CKM_ML_DSA_KEY_PAIR_GEN: true,
 		CKM_ML_DSA:              true,
+
+		// Pure SLH-DSA, proven end to end by TestSLHDSAThroughModule. No SLH-DSA
+		// implementation reachable here is inside the FIPS module, so FIPS mode
+		// withholds both.
+		CKM_SLH_DSA_KEY_PAIR_GEN: outsideFIPS,
+		CKM_SLH_DSA:              outsideFIPS,
 	}
 
 	got := defaultMechanismInfo()
