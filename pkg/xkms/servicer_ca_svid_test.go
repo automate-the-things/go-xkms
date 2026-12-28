@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
@@ -313,17 +314,21 @@ func TestSignCSR_ServiceOfAnInactiveTenantRefused(t *testing.T) {
 	require.ErrorIs(t, err, xkms.ErrServiceTenantInactive)
 }
 
-// changedRecords is tenant records whose answer edit changes, or that fails
-// with err.
+// changedRecords is tenant records whose answer edit changes, that hold no
+// record when absent is set, or that fail with err.
 type changedRecords struct {
 	xkms.TenantRecords
-	edit func(*transport.TenantRecord)
-	err  error
+	edit   func(*transport.TenantRecord)
+	absent bool
+	err    error
 }
 
 func (r changedRecords) TenantRecord(ctx context.Context, tenant string) (*transport.TenantRecord, error) {
 	if r.err != nil {
 		return nil, r.err
+	}
+	if r.absent {
+		return nil, nil
 	}
 	record, err := r.TenantRecords.TenantRecord(ctx, tenant)
 	if err == nil && record != nil && r.edit != nil {
@@ -333,17 +338,53 @@ func (r changedRecords) TenantRecord(ctx context.Context, tenant string) (*trans
 }
 
 // otherKeys is a tenant CA key service that answers with the key of another
-// tenant, or fails.
+// tenant or with what signer and cert return, or fails.
 type otherKeys struct {
 	kms.TenantCAKeys
 	tenant    string
+	signer    func() crypto.Signer
 	signerErr error
+	cert      func() *x509.Certificate
 	certErr   error
+	// rootErr fails the certificate of the tenant's root CA only.
+	rootErr error
+}
+
+// unknownKey is a signer whose public key has no X.509 form.
+type unknownKey struct{ crypto.Signer }
+
+func (unknownKey) Public() crypto.PublicKey { return struct{}{} }
+
+// issuanceOnlyCA is a CA that signs no service certificates.
+type issuanceOnlyCA struct{ provider.CA }
+
+// failingCA is the service-wide CA whose bundle or service signature fails.
+type failingCA struct {
+	*ca.CA
+	bundleErr error
+	signErr   error
+}
+
+func (c failingCA) CABundle() ([]byte, error) {
+	if c.bundleErr != nil {
+		return nil, c.bundleErr
+	}
+	return c.CA.CABundle()
+}
+
+func (c failingCA) SignServiceSVID(ctx context.Context, csrPEM []byte, svid provider.ServiceSVID) (*x509.Certificate, error) {
+	if c.signErr != nil {
+		return nil, c.signErr
+	}
+	return c.CA.SignServiceSVID(ctx, csrPEM, svid)
 }
 
 func (k otherKeys) CASigner(ctx context.Context, tenant, caID string) (crypto.Signer, error) {
 	if k.signerErr != nil {
 		return nil, k.signerErr
+	}
+	if k.signer != nil {
+		return k.signer(), nil
 	}
 	if k.tenant != "" {
 		tenant = k.tenant
@@ -354,6 +395,12 @@ func (k otherKeys) CASigner(ctx context.Context, tenant, caID string) (crypto.Si
 func (k otherKeys) CACertificate(ctx context.Context, tenant, caID string) (*x509.Certificate, error) {
 	if k.certErr != nil {
 		return nil, k.certErr
+	}
+	if k.rootErr != nil && caID == kms.TenantRootCAID {
+		return nil, k.rootErr
+	}
+	if k.cert != nil {
+		return k.cert(), nil
 	}
 	return k.TenantCAKeys.CACertificate(ctx, tenant, caID)
 }
@@ -374,13 +421,36 @@ func TestSignCSR_ServiceFailsClosed(t *testing.T) {
 	}{
 		{"records awaited", func() { a.Service.AwaitTenantRecords() }, xkms.ErrNotConfigured},
 		{"records unreadable", func() { a.Service.SetTenantRecords(changedRecords{err: broken}) }, broken},
+		{"records unreadable without a tenant directory", func() {
+			a.Service.SetTenantService(nil)
+			a.Service.SetTenantRecords(changedRecords{err: broken})
+		}, broken},
+		{"no record", func() { a.Service.SetTenantRecords(changedRecords{absent: true}) }, workloadidentity.ErrSVIDTenantCARequired},
+		{"record of an empty CA entry", func() {
+			a.Service.SetTenantRecords(changedRecords{TenantRecords: a.Tenants, edit: func(r *transport.TenantRecord) {
+				r.RootCA, r.IntermediateCAs = nil, []*transport.TenantIntCAInfo{nil}
+			}})
+		}, workloadidentity.ErrSVIDTenantCARequired},
+		{"no service-wide CA", func() { a.Service.SetCA(nil) }, xkms.ErrNotConfigured},
+		{"a CA that signs no service certificates", func() { a.Service.SetCA(issuanceOnlyCA{a.CA}) }, xkms.ErrNotConfigured},
+		{"signature fails", func() { a.Service.SetCA(failingCA{CA: a.CA, signErr: broken}) }, broken},
 		{"no key service", func() { a.Service.SetTenantCAKeys(nil) }, xkms.ErrNotConfigured},
 		{"key unreadable", func() { a.Service.SetTenantCAKeys(otherKeys{TenantCAKeys: a.Keys, signerErr: broken}) }, broken},
 		{"certificate unreadable", func() { a.Service.SetTenantCAKeys(otherKeys{TenantCAKeys: a.Keys, certErr: broken}) }, broken},
+		{"no key", func() {
+			a.Service.SetTenantCAKeys(otherKeys{TenantCAKeys: a.Keys, signer: func() crypto.Signer { return nil }})
+		}, xkms.ErrServiceTenantCAMismatch},
+		{"key of an unknown kind", func() {
+			a.Service.SetTenantCAKeys(otherKeys{TenantCAKeys: a.Keys, signer: func() crypto.Signer { return unknownKey{} }})
+		}, xkms.ErrServiceTenantCAMismatch},
+		{"no certificate", func() {
+			a.Service.SetTenantCAKeys(otherKeys{TenantCAKeys: a.Keys, cert: func() *x509.Certificate { return nil }})
+		}, xkms.ErrCertNotFound},
 		{"key of another CA", func() { a.Service.SetTenantCAKeys(otherKeys{TenantCAKeys: a.Keys, tenant: other}) }, xkms.ErrServiceTenantCAMismatch},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			a.Restore()
+			a.Service.SetCA(a.CA)
 			tt.setup()
 			resp, err := a.Service.SignCSR(serviceCaller(tenant), req)
 			require.ErrorIs(t, err, tt.want)
@@ -388,8 +458,56 @@ func TestSignCSR_ServiceFailsClosed(t *testing.T) {
 		})
 	}
 	a.Restore()
+	a.Service.SetCA(a.CA)
 	_, err := a.Service.SignCSR(serviceCaller(tenant), req)
 	require.NoError(t, err, "the request is otherwise fine")
+}
+
+// A chain that cannot be completed refuses the request: no certificate goes
+// out with a chain that ends below its root.
+func TestSignCSR_ServiceChainUnreadable(t *testing.T) {
+	a := svidtest.New(t)
+	broken := errors.New("unavailable")
+	for _, tt := range []struct {
+		name, parent string
+		setup        func()
+	}{
+		{"root of the tenant", svidtest.ParentTenant, func() {
+			a.Service.SetTenantCAKeys(otherKeys{TenantCAKeys: a.Keys, rootErr: broken})
+		}},
+		{"bundle of the service", svidtest.ParentGlobal, func() {
+			a.Service.SetCA(failingCA{CA: a.CA, bundleErr: broken})
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tenant, _ := a.TenantWithCA(t, "tenant-"+tt.parent, tt.parent)
+			req, _ := serviceRequest(t, tenant)
+			_, err := a.Service.SignCSR(serviceCaller(tenant), req)
+			require.NoError(t, err, "the request is otherwise fine")
+
+			tt.setup()
+			resp, err := a.Service.SignCSR(serviceCaller(tenant), req)
+			require.ErrorIs(t, err, broken)
+			assert.Nil(t, resp)
+			a.Restore()
+			a.Service.SetCA(a.CA)
+		})
+	}
+}
+
+// The system tenant has no CA of its own, and the trust domain of the
+// deployment is no tenant's name.
+func TestSignCSR_ServiceOfNoOrdinaryTenantRefused(t *testing.T) {
+	a := svidtest.New(t)
+	for tenant, want := range map[string]error{
+		qrdbsdk.SystemTenantID: workloadidentity.ErrSVIDTenantCARequired,
+		svidtest.TrustDomain:   xkms.ErrSPIFFENameInvalid,
+	} {
+		req, _ := serviceRequest(t, tenant)
+		resp, err := a.Service.SignCSR(serviceCaller(tenant), req)
+		require.ErrorIs(t, err, want, "tenant %q", tenant)
+		assert.Nil(t, resp)
+	}
 }
 
 // A policy that retires the signature of the tenant's CA refuses its
