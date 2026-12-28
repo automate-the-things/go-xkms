@@ -472,10 +472,10 @@ func TestChoose_LUKS2KeySizeAndKDFDefaults(t *testing.T) {
 // minimums validate and apply for them, and other values are refused.
 func TestPolicyValidate_LUKS2Names(t *testing.T) {
 	uses := map[Use][]Name{
-		UseLUKS2Cipher:    {"aes-xts-plain64", "aes-cbc-essiv:sha256"},
+		UseLUKS2Cipher:    {"aes-xts-plain64", "aes-cbc-essiv:sha256", "aes-gcm-random"},
 		UseLUKS2KeySize:   {"256", "512"},
 		UseLUKS2KDF:       {"argon2id", "argon2i", "pbkdf2"},
-		UseLUKS2Integrity: {"none"},
+		UseLUKS2Integrity: {"none", "hmac(sha256)", "hmac(sha512)", "aead"},
 	}
 	unknown := map[Use]Name{
 		UseLUKS2Cipher:    "serpent-xts-plain64",
@@ -534,6 +534,36 @@ func TestPolicyValidate_LUKS2Names(t *testing.T) {
 	if got, err := Allowed(UseLUKS2KDF, NewSet("pbkdf2", "argon2id"), pol, nil, nil); err != nil ||
 		got.Contains("pbkdf2") || !got.Contains("argon2id") {
 		t.Errorf("KDF with pbkdf2 retired: %v, %v", got, err)
+	}
+}
+
+// TestAllowed_LUKS2Integrity: a minimum strength or hash output rates the
+// integrity modes, "none" stays the default, and a policy that leaves
+// "none" out takes a mode and never brings "none" back.
+func TestAllowed_LUKS2Integrity(t *testing.T) {
+	all := NewSet("none", "hmac(sha256)", "hmac(sha512)", "aead")
+	if _, err := Choose(UseLUKS2Integrity, all, nil, nil, nil); !errors.Is(err, ErrFormatDefault) {
+		t.Errorf("Choose with no policy: err = %v, want ErrFormatDefault", err)
+	}
+	for name, tc := range map[string]struct {
+		use  UsePolicy
+		want Set
+	}{
+		"strength":    {UsePolicy{MinStrength: 128}, NewSet("hmac(sha256)", "hmac(sha512)", "aead")},
+		"hash output": {UsePolicy{MinHashOutput: 512}, NewSet("none", "hmac(sha512)", "aead")},
+		"allowed":     {UsePolicy{Allowed: []Name{"hmac(sha512)"}}, NewSet("hmac(sha512)")},
+	} {
+		tc.use.Use = UseLUKS2Integrity
+		got, err := Allowed(UseLUKS2Integrity, all, &Policy{Uses: []UsePolicy{tc.use}}, nil, nil)
+		if err != nil || !slices.Equal(sortedNames(got), sortedNames(tc.want)) {
+			t.Errorf("%s: Allowed = %v, %v, want %v", name, sortedNames(got), err, sortedNames(tc.want))
+		}
+	}
+	for _, id := range LUKS2Identifiers() {
+		aead := id.Name == "aead" || id.Name == "aes-gcm-random"
+		if (id.Kind == KindLUKS2Integrity || id.Kind == KindLUKS2Cipher) && id.OutsideFIPSModule != aead {
+			t.Errorf("%s %q: OutsideFIPSModule = %v, want %v", id.Kind, id.Name, id.OutsideFIPSModule, aead)
+		}
 	}
 }
 
