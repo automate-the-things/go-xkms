@@ -2271,8 +2271,10 @@ func (x *SignRequest) GetSignatureAlgorithm() string {
 
 // SignResponse contains the signature
 type SignResponse struct {
-	state     protoimpl.MessageState `protogen:"open.v1"`
-	Signature []byte                 `protobuf:"bytes,1,opt,name=signature,proto3" json:"signature,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// signature is ASN.1 DER for an ECDSA key, on every backend; only
+	// SignOTAImage answers in the fixed-width r || s form.
+	Signature []byte `protobuf:"bytes,1,opt,name=signature,proto3" json:"signature,omitempty"`
 	// key_version is the key version that produced the signature: always the
 	// current one. It is metadata beside the signature, never inside it.
 	KeyVersion uint32 `protobuf:"varint,2,opt,name=key_version,json=keyVersion,proto3" json:"key_version,omitempty"`
