@@ -5324,8 +5324,9 @@ message AttestationIMAMeasurements {
   int64 proven = 4;
   int64 unjudged = 5;
   int64 other_register = 6;
-  // matched counts the files whose digest equals the signed one, excused the
-  // unlisted files in a folder the signed reference values excuse.
+  // matched counts the files and measured buffers whose digest equals the
+  // signed one, excused the unlisted files in a folder the signed reference
+  // values excuse.
   int64 matched = 7;
   int64 excused = 8;
   // boot_aggregate is "matched", "differs", "missing" or "not_compared";
@@ -5333,8 +5334,10 @@ message AttestationIMAMeasurements {
   string boot_aggregate = 9;
   // forged names files whose digest differs from the signed one, unknown
   // files the reference values do not list, uncompared files whose digest
-  // algorithm they state no digest in. omitted counts the paths left out of
-  // the named lists.
+  // algorithm they state no digest in. A measured buffer is named in them by
+  // its recorded name, and unknown also names an entry whose data does not
+  // show whether it measures a file or a buffer. omitted counts the paths
+  // left out of the named lists.
   repeated string forged = 10;
   repeated string unknown = 11;
   repeated string uncompared = 12;
