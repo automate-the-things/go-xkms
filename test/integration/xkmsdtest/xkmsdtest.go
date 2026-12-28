@@ -154,6 +154,11 @@ type Server struct {
 	exited chan struct{}
 	err    error
 	log    string
+
+	// bin, opts and listen are what Recreate starts the server with again.
+	bin    string
+	opts   options
+	listen listeners
 }
 
 // Option configures the server Start runs.
@@ -162,6 +167,10 @@ type Option func(*options)
 // options are the Start settings.
 type options struct {
 	allTransports bool
+	ca, backends  string
+	onServing     func(*Server) error
+	seedBackends  string
+	seed          func(*Server) error
 }
 
 // WithAllTransports serves every transport, not only REST: gRPC, MCP and
@@ -170,6 +179,36 @@ type options struct {
 // each.
 func WithAllTransports() Option {
 	return func(o *options) { o.allTransports = true }
+}
+
+// WithCA replaces the configuration's ca section, a software root, with
+// section: YAML that starts at its "ca:" key and ends with a newline.
+func WithCA(section string) Option {
+	return func(o *options) { o.ca = section }
+}
+
+// WithBackends replaces the configuration's backends section, the software
+// backend alone, with section: YAML that starts at its "backends:" key and
+// ends with a newline. The default backend stays "software".
+func WithBackends(section string) Option {
+	return func(o *options) { o.backends = section }
+}
+
+// WithOnServing runs fn once the server accepts connections and its admin
+// credential is known, before Start waits for the CA bundle. A CA whose root
+// signs offline publishes none until its certificates are imported, and fn
+// is where they are.
+func WithOnServing(fn func(*Server) error) Option {
+	return func(o *options) { o.onServing = fn }
+}
+
+// WithSeed runs the server once over the new data directory before Start
+// starts it: with the default CA section, because xkmsd refuses to start
+// without a CA, and the given backends section, only until fn returns. It is how an operator stores a credential that the configuration
+// names with credential:// and the server needs to start, a PKCS#11 PIN for
+// example: xkmsd resolves the reference before it serves the submit route.
+func WithSeed(backends string, fn func(*Server) error) Option {
+	return func(o *options) { o.seedBackends, o.seed = backends, fn }
 }
 
 // listeners are the server's listen addresses.
@@ -191,16 +230,6 @@ func Start(bin, dir string, opts ...Option) (*Server, error) {
 	if l.rest, err = freePort(); err != nil {
 		return nil, err
 	}
-	data := filepath.Join(dir, "data")
-	s := &Server{
-		URL:    fmt.Sprintf("https://localhost:%d", l.rest),
-		CAFile: filepath.Join(dir, "ca.pem"),
-		Dir:    dir,
-		Data:   data,
-		log:    filepath.Join(dir, "xkmsd.log"),
-		exited: make(chan struct{}),
-	}
-	s.URLs = map[string]string{"rest": s.URL}
 	if o.allTransports {
 		if l.grpc, err = freePort(); err != nil {
 			return nil, err
@@ -214,6 +243,45 @@ func Start(bin, dir string, opts ...Option) (*Server, error) {
 			return nil, err
 		}
 		l.socket = filepath.Join(dir, "run", "xkms.sock")
+	}
+	return start(bin, dir, l, o)
+}
+
+// Recreate stops the server, deletes its data directory and starts it again
+// on the same addresses with the same options, then opts: a deployment wiped
+// and created again from its configuration. CAFile then names the new
+// server's CA bundle; a caller that needs the old one reads it first.
+func (s *Server) Recreate(opts ...Option) (*Server, error) {
+	if err := s.Close(); err != nil {
+		return nil, err
+	}
+	if err := os.RemoveAll(s.Data); err != nil {
+		return nil, err
+	}
+	o := s.opts
+	for _, opt := range opts {
+		opt(&o)
+	}
+	return start(s.bin, s.Dir, s.listen, o)
+}
+
+// start starts the xkmsd binary at bin over the data directory under dir,
+// which is absent or empty, listening on l.
+func start(bin, dir string, l listeners, o options) (*Server, error) {
+	data := filepath.Join(dir, "data")
+	s := &Server{
+		URL:    fmt.Sprintf("https://localhost:%d", l.rest),
+		CAFile: filepath.Join(dir, "ca.pem"),
+		Dir:    dir,
+		Data:   data,
+		log:    filepath.Join(dir, "xkmsd.log"),
+		exited: make(chan struct{}),
+		bin:    bin,
+		opts:   o,
+		listen: l,
+	}
+	s.URLs = map[string]string{"rest": s.URL}
+	if l.socket != "" {
 		s.URLs["unix"] = "unix://" + l.socket
 		s.URLs["grpc"] = fmt.Sprintf("grpcs://127.0.0.1:%d", l.grpc)
 		s.URLs["quic"] = fmt.Sprintf("quic://localhost:%d", l.rest)
@@ -222,24 +290,75 @@ func Start(bin, dir string, opts ...Option) (*Server, error) {
 	if err := os.MkdirAll(data, 0o700); err != nil {
 		return nil, err
 	}
-	config := filepath.Join(dir, "xkmsd.yaml")
-	if err := os.WriteFile(config, []byte(serverConfig(l, data)), 0o600); err != nil {
-		return nil, err
-	}
 	logFile, err := os.Create(s.log)
 	if err != nil {
 		return nil, err
 	}
-	if err := initialize(bin, config, data, logFile); err != nil {
+	if err := s.initialize(logFile); err != nil {
 		stepErr := &StepError{Step: "initialize the server with xkmsd init", Err: err, Log: s.LogTail(40)}
 		return nil, errors.Join(stepErr, logFile.Close())
 	}
-	s.cmd = exec.Command(bin, "-config", config)
-	s.cmd.Dir = dir
+	if err := logFile.Close(); err != nil {
+		return nil, err
+	}
+	if o.seed != nil {
+		if err := s.seed(); err != nil {
+			return nil, err
+		}
+	}
+	if err := s.run(
+		startStep{"run the caller's step on the serving server", s.runOnServing},
+		startStep{"trust the server's CA", s.trustCA},
+	); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// seed runs the server for the WithSeed step and stops it.
+func (s *Server) seed() error {
+	seed := *s
+	seed.exited = make(chan struct{})
+	seed.opts.ca, seed.opts.backends = "", s.opts.seedBackends
+	if err := seed.run(
+		startStep{"trust the seed server's CA", seed.trustCA},
+		startStep{"run the caller's seed step", func() error { return s.opts.seed(&seed) }},
+	); err != nil {
+		return err
+	}
+	return seed.Close()
+}
+
+// startStep is one step of a server start.
+type startStep struct {
+	name string
+	run  func() error
+}
+
+// writeConfig writes the server's configuration and returns its path.
+func (s *Server) writeConfig() (string, error) {
+	config := filepath.Join(s.Dir, "xkmsd.yaml")
+	return config, os.WriteFile(config, []byte(serverConfig(s.listen, s.Data, s.opts)), 0o600)
+}
+
+// run starts the server over its initialized data directory, waits until it
+// serves and has its admin credential, and runs the steps in more. A failed
+// step stops the server.
+func (s *Server) run(more ...startStep) error {
+	config, err := s.writeConfig()
+	if err != nil {
+		return err
+	}
+	logFile, err := os.OpenFile(s.log, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	s.cmd = exec.Command(s.bin, "-config", config)
+	s.cmd.Dir = s.Dir
 	s.cmd.Stdout = logFile
 	s.cmd.Stderr = logFile
 	if err := s.cmd.Start(); err != nil {
-		return nil, errors.Join(err, logFile.Close())
+		return errors.Join(err, logFile.Close())
 	}
 	go func() {
 		s.err = s.cmd.Wait()
@@ -247,22 +366,18 @@ func Start(bin, dir string, opts ...Option) (*Server, error) {
 		close(s.exited)
 	}()
 
-	steps := []struct {
-		name string
-		run  func() error
-	}{
-		{"unseal the barrier through the sealed window", func() error { return s.unsealBarrier(data) }},
-		{"wait for the server", func() error { return s.waitServing(l) }},
-		{"trust the server's CA", s.trustCA},
-		{"find the first-boot admin credential", func() error { return s.findAdminCredential(data) }},
-	}
+	steps := append([]startStep{
+		{"unseal the barrier through the sealed window", func() error { return s.unsealBarrier(s.Data) }},
+		{"wait for the server", func() error { return s.waitServing(s.listen) }},
+		{"find the first-boot admin credential", func() error { return s.findAdminCredential(s.Data) }},
+	}, more...)
 	for _, step := range steps {
 		if err := step.run(); err != nil {
 			stepErr := &StepError{Step: step.name, Err: err, Log: s.LogTail(40)}
-			return nil, errors.Join(stepErr, s.Close())
+			return errors.Join(stepErr, s.Close())
 		}
 	}
-	return s, nil
+	return nil
 }
 
 // Close stops the server.
@@ -352,14 +467,18 @@ func (s *Server) wait(deadline time.Time) error {
 	}
 }
 
-// initialize runs `xkmsd init` with the config at config over data, as an
-// operator does before a deployment's first start: it initializes the
-// barrier with the SO PIN as its passphrase and issues the admin mTLS
-// credential into data. The PIN travels in the environment, never argv.
-func initialize(bin, config, data string, out io.Writer) error {
-	cmd := exec.Command(bin, "init", "--config", config, "--data-dir", data,
+// initialize writes the configuration and runs `xkmsd init` with it over the
+// data directory, as an operator does before a deployment's first start: it
+// initializes the barrier with the SO PIN as its passphrase and issues the
+// admin mTLS credential. The PIN travels in the environment, never argv.
+func (s *Server) initialize(out io.Writer) error {
+	config, err := s.writeConfig()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(s.bin, "init", "--config", config, "--data-dir", s.Data,
 		"--hostname", "localhost", "--admin-factor", "mtls")
-	cmd.Dir = filepath.Dir(config)
+	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), "XKMS_SO_PIN="+barrierPassphrase)
 	cmd.Stdout = out
 	cmd.Stderr = out
@@ -417,6 +536,14 @@ func (s *Server) waitServing(l listeners) error {
 		}
 	}
 	return nil
+}
+
+// runOnServing runs the caller's WithOnServing step, if there is one.
+func (s *Server) runOnServing() error {
+	if s.opts.onServing == nil {
+		return nil
+	}
+	return s.opts.onServing(s)
 }
 
 // trustCA fetches the server's CA bundle over the public GET
@@ -564,8 +691,43 @@ func freePort() (int, error) {
 	return port, l.Close()
 }
 
+// defaultCA is the configuration's ca section without WithCA.
+const defaultCA = `ca:
+  enabled: true
+  identity:
+    - subject:
+        cn: "xkmsdtest Root CA"
+        organization: "XKMS Tests"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc-curve: "P-256"
+          key_type: "CA"
+      keystore-type: "software"
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365
+`
+
+// defaultBackends is the configuration's backends section without
+// WithBackends, for a server whose data directory is data.
+func defaultBackends(data string) string {
+	return fmt.Sprintf(`backends:
+  software:
+    enabled: true
+    path: %s/software
+`, data)
+}
+
 // serverConfig is the xkmsd configuration of the test server.
-func serverConfig(l listeners, data string) string {
+func serverConfig(l listeners, data string, o options) string {
+	ca, backends := o.ca, o.backends
+	if ca == "" {
+		ca = defaultCA
+	}
+	if backends == "" {
+		backends = defaultBackends(data)
+	}
 	return fmt.Sprintf(`server:
   host: "localhost"
   rest_port: %[1]d
@@ -595,36 +757,17 @@ webauthn:
   attestation_preference: "none"
   resident_key: "preferred"
   user_verification: "preferred"
-ca:
-  enabled: true
-  identity:
-    - subject:
-        cn: "xkmsdtest Root CA"
-        organization: "XKMS Tests"
-      valid: 10
-      keys:
-        - algorithm: "ECDSA"
-          ecc-curve: "P-256"
-          key_type: "CA"
-      keystore-type: "software"
-      is-root: true
-  selected-ca: 0
-  default-validity-days: 365
-logging:
+%[5]slogging:
   level: info
   format: json
 datastore:
   engine: file
   path: %[2]s
 default_backend: software
-backends:
-  software:
-    enabled: true
-    path: %[2]s/software
-barrier:
+%[6]sbarrier:
   enabled: true
   strategy: passphrase
-`, l.rest, data, RelyingParty, transportConfig(l))
+`, l.rest, data, RelyingParty, transportConfig(l), ca, backends)
 }
 
 // transportConfig is the server configuration's transport section: REST

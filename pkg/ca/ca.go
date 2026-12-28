@@ -475,7 +475,10 @@ type CA struct {
 var _ TrustedCA = (*CA)(nil)
 
 // signatureAlgorithmToName converts an x509.SignatureAlgorithm to a
-// types.SignatureAlgorithmName for use in KeyConfig serialization.
+// types.SignatureAlgorithmName for use in KeyConfig serialization. An unset
+// algorithm stays unset, so that Identity.GetSignatureAlgorithm derives it from
+// the key. One without a name here keeps its number as its name, which no
+// parser knows: signing with it is refused instead of replaced.
 func signatureAlgorithmToName(algo x509.SignatureAlgorithm) types.SignatureAlgorithmName {
 	switch algo {
 	case x509.MD2WithRSA:
@@ -510,8 +513,10 @@ func signatureAlgorithmToName(algo x509.SignatureAlgorithm) types.SignatureAlgor
 		return types.SigECDSAWithSHA512
 	case x509.PureEd25519:
 		return types.SigEd25519
+	case x509.UnknownSignatureAlgorithm:
+		return ""
 	default:
-		return types.SigECDSAWithSHA256
+		return types.SignatureAlgorithmName(algo.String())
 	}
 }
 
