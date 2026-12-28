@@ -87,6 +87,29 @@ func TestRegistry_OSLayerClaims(t *testing.T) {
 	}
 }
 
+// TestRegistry_ModuleValidationClasses pins the classes of a module
+// validation claim: its tie to the certificate is measured or endorsed, and
+// neither the appraiser's word nor an assertion stands in for one.
+func TestRegistry_ModuleValidationClasses(t *testing.T) {
+	c, ok := Lookup("module.validation")
+	if !ok {
+		t.Fatal("module.validation is not registered")
+	}
+	if c.Layer != LayerProperties {
+		t.Fatalf("module.validation layer %s, want properties", c.Layer)
+	}
+	for _, class := range []Class{ClassMeasured, ClassEndorsed} {
+		if err := Check("module.validation", class); err != nil {
+			t.Fatalf("Check(module.validation, %s) = %v", class, err)
+		}
+	}
+	for _, class := range []Class{ClassVerified, ClassDeclared} {
+		if err := Check("module.validation", class); !errors.Is(err, ErrClassNotAllowed) {
+			t.Fatalf("Check(module.validation, %s) = %v, want ErrClassNotAllowed", class, err)
+		}
+	}
+}
+
 // TestPlacementClaimsEndorsedOnly: only the cloud provider that signed an
 // instance's identity document vouches for where the instance runs. No
 // measuring root records it, the appraiser does not establish it, and the
