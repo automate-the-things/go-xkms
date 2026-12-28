@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc/codes"
@@ -563,10 +564,15 @@ const launchLogResultFormatVersion = 1
 // forgedBeforeLaunchLog reports whether resp is the verdict on a forged
 // quote from a server that reads launch logs. The first of them ended a
 // forged quote's appraisal before its launch-log check; that verdict trusts
-// nothing, so it keeps its classification and its identifier. No other
-// result is exempt, whatever its format version.
+// nothing, so it keeps its classification and its identifier. The quote
+// check itself must say forged: CryptographicFailure sums up every check, so
+// a forged baseline under a passing quote sets it too. No other result is
+// exempt, whatever its format version.
 func forgedBeforeLaunchLog(resp *pb.AttestationResult) bool {
-	return resp.GetFormatVersion() >= launchLogResultFormatVersion && resp.GetCryptographicFailure() && !resp.GetVerified()
+	return resp.GetFormatVersion() >= launchLogResultFormatVersion && resp.GetCryptographicFailure() && !resp.GetVerified() &&
+		slices.ContainsFunc(resp.GetChecks(), func(c *pb.AttestationAppraisalCheck) bool {
+			return c.GetName() == appraisal.AppraisalCheckQuote && c.GetOutcome() == string(appraisal.AppraisalForged)
+		})
 }
 
 // judgedLaunchLog reports whether resp carries the launch-log check every

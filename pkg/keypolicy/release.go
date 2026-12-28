@@ -93,10 +93,9 @@ type ReleaseCondition struct {
 	// stored is the condition's JSON as it was read, for a condition in an
 	// old form or read from the store in bytes this build would not write,
 	// nil otherwise. While the condition still holds what it decodes to, it
-	// encodes back to this JSON, so a guarded write of a stored record
-	// compares equal to it. json.Marshal compacts the JSON and escapes <, >
-	// and & in it: a record stored with whitespace or with one of those
-	// raw does not compare equal, and a guarded write of it is refused.
+	// encodes back to this JSON, compacted and with <, > and & escaped as
+	// json.Marshal does. A guarded write compares the bytes the record is
+	// stored in (storedBytesStore), so neither makes it miss the record.
 	stored json.RawMessage
 }
 

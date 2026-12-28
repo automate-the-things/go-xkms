@@ -137,7 +137,7 @@ application).
 
 A quote request may carry the TPM's EK certificate. It is not a check of its
 own: with the AK certificate it decides the result's `root_class`
-(`pkg/attestation/appraisal/verifier.go:1462`). An EK certificate the AK
+(`pkg/attestation/appraisal/verifier.go:1526`). An EK certificate the AK
 certificate does not name is not used.
 
 ### Appraise request
@@ -168,7 +168,7 @@ and classifies errors with the shared table below
 (`pkg/api/grpc/service_attestation_appraisal.go:65-77`). The Unix socket
 registers the same `Service` (`pkg/api/unix/grpc_server.go:346`). The gRPC and
 Unix transports call the RPCs through `pbconv.AttestationAppraisalClient`
-(`pkg/api/grpc/pbconv/attestation_appraisal.go:447`), from
+(`pkg/api/grpc/pbconv/attestation_appraisal.go:450`), from
 `pkg/api/transport/grpc/transport_attestation_appraisal.go:39-110` and
 `pkg/api/transport/unix/transport_attestation_appraisal.go:39-110`.
 
