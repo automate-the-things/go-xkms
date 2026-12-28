@@ -27,8 +27,17 @@ The newOrder profile `publisher` (draft-aaron-acme-profiles) is defined but not 
 - **Generic issuance** (SignCSR on REST, gRPC and MCP, and the CA's signing API) refuses the `publisher` profile, by name in any case and by alias (`403`, `PermissionDenied`, `forbidden`). No caller can name the DNS name it claims to control: only an issuance path that consumes a validated `dns-01` authorization will apply the profile.
 - **Tenant intermediates**: when a KMS service holds a single tenant-intermediate slot, issuance under a tenant intermediate is refused unless the slot holds exactly the selected intermediate's certificate. A serial number alone, or a selection with no certificate, is refused.
 
+## Revocation
+
+An image verifier (`image.NewVerifier`, SDK `NewImageVerifier`) needs a revocation source and refuses to be built without one (`ErrRevocationsRequired`). Once a signing certificate is revoked, every package it signs is refused with `ErrSignerRevoked`, and the refusal (`*image.SignerRevokedError`) carries the revocation time in `RevokedAt`.
+
+- **Only a verified RFC 3161 timestamp from before the revocation** keeps an earlier package valid. A package with no verified timestamp is refused, because nothing proves when it was signed.
+- **The second of the revocation counts as revoked**, because a timestamp usually has whole seconds. When the timestamp states an accuracy, its time plus that accuracy must be before that second.
+- **A source that cannot be read refuses the package.** It is never taken as "not revoked".
+- **`(*ca.CA).RevokedAt` is such a source** for the certificates that CA issued. It returns the time `Revoke` recorded on any node of the cluster. It looks certificates up by serial and reports one of another CA as not revoked, so the verifier's roots must be that CA's.
+
 Not yet in place (later slices of this row):
 
 - the key-residency check: a KMS backend key or a hardware-token attestation, never a key file, and the issuance path that consumes the `dns-01` authorization and applies the `publisher` profile; then the directory offers the profile;
 - verification before delivery that the certificate chains to its issuer for codeSigning and is unrevoked;
-- revocation refusing every package signed from the revocation time.
+- the revocation time over the transports, so that a verifier outside the CA's process can use it as its revocation source.
