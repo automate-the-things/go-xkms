@@ -486,9 +486,9 @@ certificate chains to.
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
 - **Images.** `image.VerifierConfig.SigningKeys`
-  (`pkg/image/verifier.go:63`) takes a `SigningKeyResolver`;
+  (`pkg/image/verifier.go:83`) takes a `SigningKeyResolver`;
   `Appraiser.TenantSigningKeys(tenant)` (`signing_keys.go:248`) is one.
-  `VerifyImage` resolves the repository's key (`pkg/image/verifier.go:206`) and refuses
+  `VerifyImage` resolves the repository's key (`pkg/image/verifier.go:238`) and refuses
   an attestation whose signing certificate carries another key with
   `image.ErrSigningKeyMismatch`. The certificate must still chain to the
   configured roots. Image signers and manifest signers are no endorsement
