@@ -331,7 +331,7 @@ order:
 The ACME finalize handler first runs `BindCSRKeyIn`, the gate every format
 shares, then reads the device's registry record once and runs this check
 against its application reference for every `dice` record
-(`pkg/acme/server/handlers/device_attest.go:270-306`, called from
+(`pkg/acme/server/handlers/device_attest.go:271-306`, called from
 `order_finalize.go:976`). A refusal is `badCSR`; a registry that gives no
 record is `unauthorized`.
 

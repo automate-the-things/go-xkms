@@ -868,7 +868,7 @@ critical `tcg-dice-UCCS-evidence` carrying the alias claims
 (`possession.go:89`).
 `bindDeviceAttestationKey` runs `BindCSRKeyIn` first, for every format, before it
 reads the device registry, and then `VerifyPossessionCSR` for every `dice` record
-(`pkg/acme/server/handlers/device_attest.go:270-306`).
+(`pkg/acme/server/handlers/device_attest.go:271-306`).
 `ParsePossessionCSR` (`possession.go:430`) refuses anything the template would
 not have written, then seven checks run in this order, each its own `badCSR`
 cause:
