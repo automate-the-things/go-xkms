@@ -359,11 +359,6 @@ func (m *mockCertClient) IsRevoked(ctx context.Context, req *transport.IsRevoked
 	return nil, nil
 }
 
-// TCG CA operations stub implementations
-func (m *mockCertClient) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	return nil, nil
-}
-
 func (m *mockCertClient) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	return nil, nil
 }
