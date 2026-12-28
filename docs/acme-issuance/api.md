@@ -1,6 +1,6 @@
 # ACME Issuance — API
 
-> **Status: NORMATIVE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-10-15
+> **Status: NORMATIVE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ACME is different from every other feature in this repo: **its wire format is
 defined by RFC 8555, not by us.** The six-transport rule applies to go-xkms's
@@ -26,7 +26,6 @@ clients only ever hard-code the directory URL.
 | Order | `POST /acme/order/{id}` | JWS, account key |
 | Finalize | `POST /acme/order/{id}/finalize` | JWS, account key |
 | Device configuration (non-RFC 8555) | `POST /acme/order/{id}/device-configuration` | JWS, account key; payload `{"mac": "..."}`: 204 to a ready enroll-01 order whose device has a configuration, the template (`application/octet-stream`) once the order is valid, the `urn:go-xkms:acme:error:noDeviceConfiguration` problem (endorse-01) when it has none. xkmsd holds no configuration store yet, so it answers every device with that problem |
-| New authorization | `POST /acme/new-authz` | JWS, account key |
 | Authorization | `POST /acme/authz/{id}` | JWS, account key |
 | Challenge | `POST /acme/challenge/{id}` | JWS, account key |
 | Certificate | `POST /acme/cert/{id}` | JWS, account key |
@@ -36,7 +35,8 @@ clients only ever hard-code the directory URL.
 | Health | `GET /acme/health` | public |
 
 `GET /acme/health` (non-RFC 8555) reports datastore readiness, circuit
-breaker and graceful-degradation status.
+breaker and graceful-degradation status. The standalone `TrustedCA` serves
+the same document at `GET /health`, outside the ACME path.
 
 - `checks` — the readiness checks run through the go-qrdb SDK health
   checker. xkmsd registers one, named `datastore`, for the datastore ACME
@@ -57,7 +57,8 @@ The response then has two breaker sections:
   group has tracked, unlike `breakers`.
 
 `healthy` (and the 200/503 status) reflects only `checks` and `breakers`: an
-unhealthy datastore check or an open named breaker answers 503. An open
+unhealthy datastore check or a named breaker that is open or half-open
+answers 503. An open
 per-target breaker in `target_groups` means one validation target is
 failing, which is expected, isolated behavior, not evidence the server
 itself is unhealthy. `degradation` additionally reports whether `GET
@@ -68,13 +69,12 @@ for what each breaker and group guards. A degraded `GET /acme/directory` or
 `GET /acme/ca-bundle` response carries `Warning: 110 - "Response is stale"`.
 
 The directory document is built in
-`pkg/acme/server/handlers/directory.go` from the configured `baseRESTURI`. When
-ACME is mounted inside the unified API server, the externally visible directory
-URL is `https://<host>:<rest_port>/api/v1/acme/directory` — that is the form the
-cluster enrollment config uses (`pkg/config/config.go:711`). Setting
-`baseRESTURI` wrong yields doubled prefixes such as
-`https://host/api/v1/api/v1/acme/new-account`; the code comments this at
-`pkg/acme/server/handlers/service.go:581`. The standalone `TrustedCA` takes
+`pkg/acme/server/handlers/directory.go` from the configured `baseRESTURI`. `xkmsd`
+serves ACME on its own HTTPS listener (`acme.https_addr`), not under the REST
+API's `/api/v1`, so the directory URL is `<acme.external_url>/acme/directory`.
+A base that already ends in the ACME path yields doubled prefixes such as
+`https://host/acme/acme/new-account`, because every directory URL is the base
+plus `/acme/...` (`pkg/acme/server/handlers/directory.go:41-48`). The standalone `TrustedCA` takes
 `baseRESTURI` from `acme.external_url`, and derives it from the listen address
 when that is empty (`acmeclient.AdvertisedURL`): a wildcard bind advertises
 `https://localhost:<port>`, a named bind advertises its name.
@@ -92,8 +92,8 @@ Every signed request must use one of `AllowedJOSEAlgorithms`
 (`pkg/acme/server/types.go:25-36`): `RS256`, `RS384`, `RS512`, `PS256`,
 `PS384`, `PS512`, `ES256`, `ES384`, `ES512`, `EdDSA`. Anything else fails to
 parse. The list is enforced on every signed request
-(`pkg/acme/server/handlers/service.go:1139`), on the key-change inner JWS
-(`key_change.go:100`) and on tenant-scoped requests (`tenant_auth.go:70`).
+(`pkg/acme/server/handlers/service.go:1389`), on the key-change inner JWS
+(`key_change.go:99`) and on tenant-scoped requests (`tenant_auth.go:68`).
 
 `POST-as-GET` is used throughout, per RFC 8555 §6.3: reads are POSTs with an
 empty payload, signed by the account key. There are no unauthenticated reads of
@@ -146,7 +146,11 @@ JWS POSTs to the challenge URL:
 
 | Condition | Result |
 |---|---|
-| any other answer: an empty payload, a wrong secret, a `challengeId` never begun or already answered, begin and complete fields mixed | the challenge does not validate |
+| an empty payload (POST-as-GET) | a read: `200` with the challenge object, unchanged |
+| begin and complete fields mixed, or a payload or activation key that does not decode | `malformed` (400); the challenge stays `pending` |
+| a `challengeId` other than the one the begin step returned on this challenge | `malformed` (400); the challenge stays `pending` |
+| a second begin step before the first activation expires | `malformed` (400); the first activation can still complete |
+| a wrong secret, a missing `challengeId` or `secret`, or an activation that has expired | the challenge does not validate |
 | too many pending activations for the tenant | `rateLimited` at the begin step |
 | the token is for another EK or another tenant, or was already spent | the CA refuses issuance at finalize |
 
@@ -172,6 +176,8 @@ cannot report it.
 | Condition | Problem |
 |---|---|
 | no manufacturer code in the CSR, or one not in the `id:XXXXXXXX` form | `badCSR` (400) |
+| no TPM model and firmware version in the CSR (tcg-at-tpmModel and tcg-at-tpmVersion in a subjectAltName directoryName) | `badCSR` (400) |
+| no TPM specification in the CSR (tcg-at-tpmSpecification extension) | `badCSR` (400) |
 | the account's external account binding names a different `deviceInfo.tpmManufacturer` | `unauthorized` (401) |
 | the account names a binding that does not exist or belongs to another account | `unauthorized` (401) |
 
@@ -200,9 +206,9 @@ enroll-01 validated the order and the CSR's endorsement key and IAK are the ones
 that passed credential activation.
 
 The EK certificate endorse-01 issues uses the `tcg-ek` profile: extended key
-usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:510,590`), and
+usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:564,644`), and
 the TPM's permanent identifier as an otherName in the subjectAltName
-(`pkg/ca/tcg.go:140`).
+(`pkg/ca/tcg.go:193`).
 
 A host that keeps endorsement approvals (`RestService.endorsementApprovals`,
 backed by `endorsement.ApprovalStore`; xkmsd wires one from its ACME
@@ -239,7 +245,9 @@ hear of it (`endorsement.ApprovalHooks`, set with
   panics is logged with its position, and the next one is told.
 
 Each approval is recorded in the ACME audit trail as `ENDORSEMENT_APPROVED`,
-with the approver as the actor, before it is stored. When the record cannot be
+with the approver as the actor, before it is stored. xkmsd hands the handlers
+its ACME audit trail; a host that embeds them sets one with
+`TenantHandlers.WithAuditLogger`. When the record cannot be
 written, the route answers 500 and stores nothing. When the approval then
 cannot be stored, or the EK already has one, a second record has the result
 `failure` and the reason. When the store fails without telling whether it wrote
@@ -261,14 +269,16 @@ Each is refused before the CA is called, so the order stays `ready`.
 
 An enroll-01 order finalized with a TCG-CSR-IDEVID is signed by
 `SignTCGCSRIDevID`, which issues two certificates
-(`pkg/acme/server/handlers/order_finalize.go:1576-1604`). The certificate the
+(`pkg/acme/server/handlers/order_finalize.go:2087-2119`). The certificate the
 order then serves is one PEM bundle, in this order:
 
 1. the IAK certificate, Common Name `ca.IAKCommonName` (`iak-` prefix,
-   `pkg/ca/tcg.go:284,297`);
+   `pkg/ca/tcg.go:484,503`);
 2. the IDevID certificate, Common Name `<model>-<serial>` from the CSR's
-   `ProdModel` and `ProdSerial` (`order_finalize.go:1448`);
-3. the issuing chain (`appendIssuingChain`).
+   `ProdModel` and `ProdSerial` (`order_finalize.go:1957`);
+3. the issuing chain (`appendIssuingChain`). When the cluster CA that
+   `raft_enrollment.cluster_ca_cn` names signed, the chain is that CA and its
+   parents up to the root (`appendIssuerPath`).
 
 The parsed enrollment data goes to any `OrderFinalizeHooks` as
 `TCGEnrollmentData`.
@@ -286,11 +296,12 @@ this identifier.
 |---|---|
 | the CSR has no `permanentIdentifier` otherName | `badCSR` (400) |
 | the CSR carries more than one `permanentIdentifier` otherName, or an otherName of any other type | `badCSR` (400) |
-| the otherName's value does not equal an identifier the order authorizes | `badCSR` (400) |
-| the CSR carries a DNS or IP SAN, or an email/URI SAN | `badCSR` (400) / `malformed` (400) unless that exact name is one of the order's authorized `dns`/`ip` identifiers |
+| the otherName's value does not equal an identifier the order authorizes | `rejectedIdentifier` (403) |
+| the CSR's DNS and IP SANs are not exactly the order's authorized `dns`/`ip` identifiers | `rejectedIdentifier` (403) |
+| the CSR carries an email or URI SAN | `malformed` (400) |
 | (device-attest-01 only) no validated `device-attest-01` challenge left an attestation record to bind against | `badCSR` (400) |
 | (device-attest-01 only) the CSR's key is not the attested key | `badCSR` (400) |
-| (device-attest-01 `dice` only) the CSR is not the device's possession request: not the template, a signature that does not verify, another key, another order's nonce, or identifiers other than exactly the order's | `badCSR` (400) |
+| (device-attest-01 `dice` only) the CSR is not the device's possession request: not the template, a signature that does not verify, another key, another order's nonce, identifiers other than exactly the order's, claims or measurements other than the alias certificate's, or measurements other than the reference registered for the device | `badCSR` (400) |
 | (device-attest-01 `dice` only) the attestation record carries no attested SPKI, or the CSR's SubjectPublicKeyInfo is not byte-equal to it | `badCSR` (400) |
 | (device-attest-01 `dice` only) the device registry, queried again, no longer holds the device's record, or holds another key | `unauthorized` (401) |
 | an authorization the order references is missing from storage | `serverInternal` (500) |
@@ -316,11 +327,12 @@ For `dice` the CSR must also be the device's **possession request**: the
 fixed template (empty subject, P-256 key, one `extensionRequest` with a
 critical `subjectAltName` naming `permanentIdentifier` = `hex(ueid)` and a
 critical `tcg-dice-UCCS-evidence` carrying the alias certificate's claims
-`{10: SHA-256(keyAuthorization), 256: ueid, 273: measurements}`), signed by
-the attested key (`pkg/acme/challenges/device-attest-01/possession.go:38-77`,
-checked by `VerifyPossessionCSR` at `possession.go:370`). A `dice` order therefore names
+`{10: SHA-256(keyAuthorization), 256: ueid, 273: measurements}`, and also
+`265` (eat_profile) and `266` (submods) when the alias certificate carries
+them), signed by the attested key (`pkg/acme/challenges/device-attest-01/possession.go:40-77`,
+checked by `VerifyPossessionCSR` at `possession.go:485`). A `dice` order therefore names
 exactly one `permanent-identifier` and nothing else. The UCCS extension is
-never copied onto the certificate (`order_finalize.go:851`). The request's key must also be the key the device
+never copied onto the certificate. The request's key must also be the key the device
 registry vouched for at the challenge, and finalize asks the registry again, so
 a device withdrawn or re-keyed since its challenge is `unauthorized`.
 
@@ -331,8 +343,10 @@ signs SHA-256 of them as a DER ECDSA signature, and
 `SignPossessionCSR(signer, claims, nonce)` does all three for a device
 reachable as a `crypto.Signer`, and `DICENonce(keyAuthorization)` is the
 nonce. Each is the `deviceattest01` value itself, as are `ParsePossessionCSR`,
-`PossessionRequest` and the `ErrPossession*` sentinels, so `errors.Is` matches
-across the SDK (`sdk/go/acme/possession.go:29` `AssemblePossessionCSR`, `:32`
+`PossessionRequest` and the four sentinels the SDK exports
+(`ErrPossessionCSRMalformed`, `ErrPossessionSignatureInvalid`,
+`ErrPossessionSigningFailed`, `ErrPossessionMeasurementsShape`), so `errors.Is`
+matches across the SDK (`sdk/go/acme/possession.go:29` `AssemblePossessionCSR`, `:32`
 `BuildPossessionCRI`, `:35` `SignPossessionCSR`, `:38` `DICENonce`, `:41`
 `PossessionRequest`, `:44` `ParsePossessionCSR`, `:47-56` the sentinels).
 
@@ -355,7 +369,7 @@ permanent identifier — only its DNS/IP SANs are.
 ## Transport adapters
 
 xkmsd serves the RFC 8555 surface on its own ACME listener
-(`acme.https_addr`, `pkg/config/acme.go:106`; `cmd/xkmsd/acme.go:409`). No
+(`acme.https_addr`, `pkg/config/acme.go:106`; `cmd/xkmsd/acme.go:471`). No
 other transport carries the ACME protocol: `ACMEAdapter`
 (`pkg/acme/api/adapter.go:184-198`) is an interface with no implementation.
 The transports below carry the **admin** plane only.
@@ -365,22 +379,22 @@ permission is denied, and an admin session is served.
 
 | Transport | Admin plane in xkmsd | Admin plane in `MultiProtocolServer` | Client adapter |
 |---|---|---|---|
-| **rest** | `/admin` and `/api/v1/tenants` on the unified mTLS listener (`cmd/xkmsd/admin.go:71`, `:91-106`) | `:8443` (`pkg/acme/api/server/server.go:49`) | `pkg/acme/api/rest` |
-| **grpc** | `trustedca.admin.v1.AdminService` on the unified mTLS listener, each RPC authorized by its `qrdb.v1.permission` option (`pkg/apimodule/admin_module.go:231`) | `:9443` (`server.go:50`), plus the Unix socket `/run/trusted-ca-grpc.sock`, mode 0660 (`server.go:53`, `:55`) | `pkg/acme/api/grpc` |
-| **quic** | the `/admin` and `/api/v1/tenants` routes over HTTP/3 on the unified REST port: the node's REST server runs an HTTP/3 listener beside TCP with the same handler and chain and advertises it via `Alt-Svc`, unless `rest.http3: false` makes the port TCP only (`pkg/server/qrdb_node.go:95`, `:177`). xkmsd does not enable qrdb's native QUIC frame protocol, so the `AdminService` is not projected onto it | `:9444` over HTTP/3, disabled without TLS (`server.go:51`, `:713-723`) | `pkg/acme/api/quic` |
-| **mcp** | one MCP tool per `AdminService` RPC on the unified mTLS listener, `params_json` carrying the request message in protojson form, each tool authorized by its RPC's `qrdb.v1.permission` option (`pkg/apimodule/admin_module_mcp.go:64`) | `:9445`, plus `POST /mcp` on the REST router (`server.go:52`, `:650-655`) | `pkg/acme/api/mcp`; it still speaks JSON-RPC to `MultiProtocolServer`'s `/mcp` and does not reach the unified listener's tools yet |
-| **unix** | `trustedca.admin.v1.AdminService` over gRPC on the node's TLS Unix socket (`unix.socket_path`) when `protocols.unix` is on (`pkg/server/qrdb_node.go:100-104`): the node registers the module's gRPC services on that listener too (`pkg/apimodule/admin_module.go:231`), behind the same authentication chain and per-RPC permissions | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:54`, `:56`, `:905-942`) | — |
+| **rest** | `/admin` and `/api/v1/tenants` on the unified mTLS listener (`cmd/xkmsd/admin.go:71`, `:91-106`) | `:8443` (`pkg/acme/api/server/server.go:50`) | `pkg/acme/api/rest` |
+| **grpc** | `trustedca.admin.v1.AdminService` on the unified mTLS listener, each RPC authorized by its `qrdb.v1.permission` option (`pkg/apimodule/admin_module.go:232`) | `:9443` (`server.go:51`), plus the Unix socket `/run/trusted-ca-grpc.sock`, mode 0660 (`server.go:54`, `:56`) | `pkg/acme/api/grpc` |
+| **quic** | the `/admin` and `/api/v1/tenants` routes over HTTP/3 on the unified REST port: the node's REST server runs an HTTP/3 listener beside TCP with the same handler and chain and advertises it via `Alt-Svc`, unless `rest.http3: false` makes the port TCP only (`pkg/server/qrdb_node.go:95`, `:177`). xkmsd does not enable qrdb's native QUIC frame protocol, so the `AdminService` is not projected onto it | `:9444` over HTTP/3, disabled without TLS (`server.go:52`, `:1011`) | `pkg/acme/api/quic` |
+| **mcp** | one MCP tool per `AdminService` RPC on the unified mTLS listener, which go-qrdb derives from the gRPC service (`pkg/apimodule/admin_module.go:232`), each tool authorized by its RPC's `qrdb.v1.permission` option | `:9445`, plus `POST /mcp` on the REST router (`server.go:53`, `:702`) | `pkg/acme/api/mcp`; it still speaks JSON-RPC to `MultiProtocolServer`'s `/mcp` and does not reach the unified listener's tools yet |
+| **unix** | `trustedca.admin.v1.AdminService` over gRPC on the node's TLS Unix socket (`unix.socket_path`) when `protocols.unix` is on (`pkg/server/qrdb_node.go:100-104`): the node registers the module's gRPC services on that listener too (`pkg/apimodule/admin_module.go:232`), behind the same authentication chain and per-RPC permissions | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:55`, `:57`, `:974-1000`) | — |
 | **embedded** | `pkg/acme/client` in-process; first-node issuance goes straight to `TrustedCA` without ACME | — | `pkg/acme/client` |
 
 The client adapters implement `AdminAdapter` (`adapter.go:164-179`).
 `MultiProtocolServer` (`pkg/acme/api/server`) is a library server. xkmsd does
 not start it; only the multi-protocol integration tests import it. REST, QUIC,
 MCP and HTTP-over-Unix all serve the single router that `buildRouter` builds
-(`server.go:620-673`). It holds:
+(`server.go:672`). It holds:
 
 - the admin and tenant routes;
 - `GET /health`, unauthenticated, answering `{"status":"healthy"}`
-  (`:640-646`);
+  (`:692`);
 - `POST /mcp`;
 - Swagger;
 - the admin web UI.
@@ -389,31 +403,38 @@ MCP and HTTP-over-Unix all serve the single router that `buildRouter` builds
 
 Callers must always authenticate. Permissions are checked only when
 `ServerConfig.Authorizer` is set; with it nil, every authenticated caller is
-allowed (`server.go:96-106`, `pkg/acme/admin/authz.go:47-57`).
+allowed (`server.go:111-121`, `pkg/acme/admin/authz.go:56-60`).
 
 - **gRPC over TCP** chains three interceptors: peer credentials, mTLS
-  identity and authorization (`server.go:807-811`). Each `AdminService`
+  identity and authorization (`server.go:862-866`). Each `AdminService`
   RPC declares its qrdb permission with the `(qrdb.v1.permission)` method
   option in `api/proto/admin.proto`; `adminRPCPermissions`
-  (`pkg/acme/api/server/interceptor_authz.go:43`) reads them from the
+  (`pkg/acme/api/server/interceptor_authz.go:47`) reads them from the
   generated descriptor. A method that declares none is refused with
-  `PermissionDenied` (`ErrOperationUnmapped`, `:95-130`).
+  `PermissionDenied` (`ErrOperationUnmapped`, `:133-137`).
 - **gRPC over the Unix socket** has no TLS. The caller is identified by
   `SO_PEERCRED`, and on platforms without it the socket refuses to start
-  (`server.go:839-897`). `RoleMapping` turns the peer's credentials into
+  (`server.go:898-912`). `RoleMapping` turns the peer's credentials into
   go-qrdb system role IDs (`qrdbsdk.SystemRoleID`, `role_mapper.go:36-54`,
   `:77-104`). `DefaultRoleMapping` grants `admin` to UID 0 and GID 0, and
   `operator` to GIDs 10 and 80 (`:62-68`). A peer that matches no rule gets
   no role and is denied (`:31-35`).
-- **MCP** has 27 methods, such as `admin.getStatus` and
-  `admin.listCertificates` (`server.go:219`). Each names the `AdminService`
+- **MCP** has 28 methods (`server.go`): `admin.getStatus`, `admin.getStats`;
+  `admin.listCertificates`, `admin.getCertificate`,
+  `admin.revokeCertificate`; `admin.listAccounts`, `admin.getAccount`,
+  `admin.disableAccount`; `admin.{create,get,update,delete}Tenant`,
+  `admin.updateTenantStatus`, `admin.listTenants`; `admin.createEAB`,
+  `admin.getEAB`, `admin.deleteEAB`, `admin.listEABs`;
+  `admin.{create,get,update,delete}Role`, `admin.listRoles`;
+  `admin.{create,get,update,delete}User`, `admin.listUsers`. The two order
+  RPCs, `ListOrders` and `GetOrder`, have no MCP method. Each names the `AdminService`
   RPC it mirrors and requires that RPC's permission, so gRPC and MCP need the
-  same grant; `MCPToolPermissions` (`mcp_authz.go:34-42`) reports them in
+  same grant; `MCPToolPermissions` (`mcp_authz.go:30-38`) reports them in
   go-qrdb's `ModuleMCPToolPermissioner` contract. A method that can be
   dispatched but whose RPC declares no permission is denied
-  (`mcp_authz.go:53-67`).
+  (`mcp_authz.go:49-63`).
 
-MCP answers with these JSON-RPC error codes (`server.go:1087-1143`):
+MCP answers with these JSON-RPC error codes (`server.go:1154-1220`):
 
 | Code | Meaning |
 |---|---|
@@ -422,6 +443,8 @@ MCP answers with these JSON-RPC error codes (`server.go:1087-1143`):
 | `-32002` | unauthorized |
 | `-32003` | forbidden |
 | `-32001` | not found |
+| `-32602` | invalid params: a parameter is missing or of the wrong type, or the tenant status is unknown |
+| `-32004` | conflict: the tenant status change is not allowed |
 | `-32603` | internal error; the detail is withheld |
 
 The gRPC service is `trustedca.admin.v1.AdminService` (`api/proto/admin.proto`),
@@ -432,7 +455,7 @@ with unary RPCs only.
 `pkg/acme/api/swagger` embeds both OpenAPI specs (`acme-api.yaml`,
 `admin-api.yaml`) and a vendored copy of `swagger-ui-dist`, with no CDN and no
 external fetch at runtime. Only `MultiProtocolServer` mounts it
-(`server.go:662-667`, default spec `admin-api`). xkmsd does not serve it.
+(`server.go:714`, default spec `admin-api`). xkmsd does not serve it.
 
 | Path | Serves |
 |---|---|
@@ -468,7 +491,7 @@ certificate bound to no user in that tenant, a user of another tenant, or a
 SPIFFE SAN from another trust domain is answered `401`; a user holding no
 role that carries the route's permission is answered `403`. The admin gRPC
 service resolves the caller the same way, through the same handler
-(`cmd/xkmsd/admin.go:152-157`, `pkg/acme/admin/auth_mtls.go:137-155`; see
+(`cmd/xkmsd/admin.go:217-218`, `pkg/acme/admin/auth_mtls.go:139-157`; see
 [`engineering.md`](engineering.md#invariants)).
 
 ### Admin API response contract
@@ -488,9 +511,9 @@ tree to drift from it.
 
 ### Admin API routes
 
-`admin.Routes()` (`pkg/acme/admin/routes.go:97-126`) declares these routes
+`admin.Routes()` (`pkg/acme/admin/routes.go:152-183`) declares these routes
 under `/admin`, each with its own qrdb permission. The unified server mounts
-each through qrdb's `Handle` (`pkg/apimodule/admin_module.go:147`); a
+each through qrdb's `Handle` (`pkg/apimodule/admin_module.go:188-193`); a
 standalone host gates each with `PermissionGate` (`Handlers.RegisterRoutes`,
 `pkg/acme/admin/handlers.go:100`):
 
@@ -512,25 +535,24 @@ Query parameters, with defaults in parentheses:
 
 | Route | Parameters | Source |
 |---|---|---|
-| `/admin/certificates` | `page` (1), `per_page` (20), `status`, `subject` | `handlers.go:153-156` |
-| `/admin/certificates/expiring` | `days` (30), `page`, `per_page` | `handlers.go:232-234` |
-| `/admin/accounts` | `page`, `per_page`, `status` | `handlers.go:259-261` |
-| `/admin/orders` | `page`, `per_page`, `status`, `account_id` | `handlers.go:340-345` |
-| `/admin/orders/{id}` | `account_id`, required; `400` without it | `handlers.go:379-383` |
-| `/admin/audit` | see [audit-log/api.md](../audit-log/api.md#acme-audit-trail) | `handlers.go:500-516` |
-| `/api/v1/tenants` | `page`, `per_page`, `status` | `tenant_handlers.go:344-346` |
-| `/api/v1/tenants/{id}/eab` | `page`, `per_page`, `status`, `purpose` | `tenant_handlers.go:753-756` |
-| `/api/v1/tenants/{id}/roles`, `/users` | `page`, `page_size` (20) | `parsePagination`, `tenant_handlers.go:1062-1076` |
+| `/admin/certificates` | `page` (1), `per_page` (20), `status`, `subject`, `expires_days` | `handlers.go:121-129` |
+| `/admin/certificates/expiring` | `days` (30), `page`, `per_page` | `handlers.go:204-206` |
+| `/admin/accounts` | `page`, `per_page`, `status` | `handlers.go:230-234` |
+| `/admin/orders` | `page`, `per_page`, `status`, `account_id` | `handlers.go:311-317` |
+| `/admin/orders/{id}` | `account_id`, required; `400` without it | `handlers.go:351-355` |
+| `/admin/audit` | see [audit-log/api.md](../audit-log/api.md#acme-audit-trail) | `handlers.go:464-496` |
+| `/api/v1/tenants/{id}/eab` | `page`, `per_page`, `status`, `purpose` | `tenant_handlers.go:633-638` |
+| `/api/v1/tenants/{id}/roles`, `/users` | `page`, `page_size` (20) | `parsePagination`, `tenant_handlers.go:944-958` |
 
-The service caps `per_page` at 100 (`pkg/acme/admin/service.go:93-95`,
-`tenant_service.go:521-524`). A tenant created without an `id` is given
-`tenant-<unixnano>` (`tenant_handlers.go:198`). `POST .../eab` returns the
-`mac_key` once (`CreateEABResponse`, `types.go:507-512`). Later reads never
-include it (`EABInfo`, `types.go:470-483`).
+The service caps `per_page` at 100 (`pkg/acme/admin/service.go:90-95`,
+`tenant_service.go:927-932`). `CreateTenant` refuses a tenant
+without an `id` (`tenant_service.go:294-296`). `POST .../eab` returns the
+`mac_key` once (`CreateEABResponse`, `types.go:572-577`). Later reads never
+include it (`EABInfo`, `types.go:535-548`).
 
 xkmsd builds its admin handlers without an audit querier
-(`cmd/xkmsd/admin.go:143`), so on xkmsd `GET /admin/audit` answers `501`
-(`handlers.go:446-488`).
+(`cmd/xkmsd/admin.go:207`), so on xkmsd `GET /admin/audit` answers `501`
+(`handlers.go:425-430`).
 
 ### Admin API tenant binding responses
 
@@ -543,45 +565,43 @@ reach.
 
 | Request by a tenant-scoped caller | REST | gRPC | Site |
 |---|---|---|---|
-| any `/api/v1/tenants/{id}/...` route naming another tenant | `404`, detail `Tenant not found` — the body a missing tenant gets | `NotFound` | `checkTenantAccess`, `pkg/acme/admin/tenant_handlers.go:72`; service `admitTenant`, `pkg/acme/admin/tenant_binding.go:105` |
-| a role or user of another tenant under its own `{id}` (every caller, the platform included) | `404`, `Role not found` / `User not found` | `NotFound` | `tenantRole` / `tenantUser`, `pkg/acme/admin/tenant_service.go:1598`, `:1705` |
-| `GET /api/v1/tenants` | `200`, its own tenant only | same | `pkg/acme/admin/tenant_service.go:547` |
-| `POST /api/v1/tenants` | `403`, detail `Creating a tenant requires a platform identity` | `PermissionDenied` | `qrdbsdk.IdentityIsSystemTenant`, `pkg/acme/admin/tenant_service.go:195`; `pkg/acme/admin/tenant_handlers.go:143-144` |
-| `GET /admin/audit` | `403`, the gate's own `Access denied: insufficient permissions` body | `PermissionDenied` | `qrdbsdk.IdentityIsSystemTenant`, `pkg/acme/admin/handlers.go:416` |
-| `/admin/certificates*`, `/admin/accounts*`, `/admin/orders*`, `/admin/stats` | only its tenant's accounts and the certificates their orders were issued; anything else is `404` on get/revoke/disable, absent from lists | `NotFound` / absent | `pkg/acme/admin/service.go:570-733` |
+| any `/api/v1/tenants/{id}/...` route naming another tenant | `404`, detail `Tenant not found` — the body a missing tenant gets | `NotFound` | `checkTenantAccess`, `pkg/acme/admin/tenant_handlers.go:92`; service `admitTenant`, `pkg/acme/admin/tenant_binding.go:106` |
+| a role or user of another tenant under its own `{id}` (every caller, the platform included) | `404`, `Role not found` / `User not found` | `NotFound` | `tenantRole` / `tenantUser`, `pkg/acme/admin/tenant_service.go:2279`, `:2376` |
+| `GET /api/v1/tenants/` (core REST API) | `200`, its own tenant only | same | `XKMSService.ListTenantDetails`, `pkg/xkms/servicer_tenant.go:257`; gRPC `ListTenants`, `pkg/acme/admin/tenant_service.go:919` |
+| `POST /api/v1/tenants/` (core REST API) | `403`, `Access denied: insufficient permissions` | `PermissionDenied` | `TenantGate.Require`, `pkg/api/rest/rbac_middleware.go:127`; gRPC `CreateTenant`, `pkg/acme/admin/tenant_service.go:291` |
+| `GET /admin/audit` | `403`, the gate's own `Access denied: insufficient permissions` body | `PermissionDenied` | `qrdbsdk.IdentityIsSystemTenant`, `pkg/acme/admin/handlers.go:420` |
+| `/admin/certificates*`, `/admin/accounts*`, `/admin/orders*`, `/admin/stats` | only its tenant's accounts and the certificates their orders were issued; anything else is `404` on get/revoke/disable, absent from lists | `NotFound` / absent | `pkg/acme/admin/service.go:574-735` |
 
 gRPC maps these through `convertAdminErrorToGRPC`
-(`pkg/acme/api/server/grpc_service.go:563`): the refusals unwrap to
+(`pkg/acme/api/server/grpc_service.go:699`): the refusals unwrap to
 `ErrTenantNotFound`, `ErrRoleNotFound`, `ErrUserNotFound`,
 `ErrAccountNotFound`, `ErrOrderNotFound`, `ErrCertificateNotFound`
-(`IsNotFoundError`, `pkg/acme/admin/types.go:64`) or `ErrForbidden`
+(`IsNotFoundError`, `pkg/acme/admin/types.go:66`) or `ErrForbidden`
 (`IsUnauthorizedError`).
 
 ### Admin API tenant routes
 
 The ACME admin plane's tenant routes (`tenantRoutes`,
-`pkg/acme/admin/routes.go:183`, part of `admin.Routes()`) are distinct from the key-management
+`pkg/acme/admin/routes.go:186`, part of `admin.Routes()`) are distinct from the key-management
 tenant routes in [`../multi-tenancy/api.md`](../multi-tenancy/api.md): these
 carry the ACME tenant's CA hierarchy, settings and EABs
 ([`engineering.md`](engineering.md#acme-tenant-ca-hierarchy)). Each route is
 declared with its own qrdb permission. The tenant lifecycle rows
-are gated by the reach of the call (`gate.WrapTenant`, `gate.WrapTenantList`,
+are gated by the reach of the call (`gate.WrapTenant`,
 `pkg/acme/admin/authz.go`): within the caller's own tenant the self-scoped
 `tenants:*` grant, beyond it qrdb's cross-scope `qrdbsdk.PermissionTenants*Cross`
-grant, which only a system-tenant caller (the platform Admin) can exercise. A
-tenant-scoped caller lists only its own tenant, and naming any other tenant is
-answered `404 Tenant not found`, exactly as a missing tenant is (go-xkms#1225).
-Creating a tenant always reaches beyond the caller's own, so the handler carries
-no platform-scope check of its own. On the unified server the tenant lifecycle
+grant, which only a system-tenant caller (the platform Admin) can exercise. For
+a tenant-scoped caller, naming any other tenant is answered `404 Tenant not
+found`, exactly as a missing tenant is (go-xkms#1225). The core REST API serves
+create, list, get and delete of a tenant; see
+[`../multi-tenancy/api.md`](../multi-tenancy/api.md). On the unified server the tenant lifecycle
 rows are mounted identity-gated (`Route.SelfPermission`) and the admin router
 applies the reach gate (`RegisterAuthorizedRoutes`); a standalone host applies
 it route by route (`RegisterRoutes`):
 
 | Route | Method | Permission (own tenant / other tenant) |
 |---|---|---|
-| `/api/v1/tenants` | `GET` | `tenants:list` (tenant-scoped caller) / `tenants:list:cross` (system-tenant caller) |
-| `/api/v1/tenants` | `POST` | `tenants:create:cross` |
-| `/api/v1/tenants/{id}` | `GET` / `PUT` / `DELETE` | `tenants:read` / `tenants:update` / `tenants:delete`, or the `:cross` grant |
+| `/api/v1/tenants/{id}` | `PUT` | `tenants:update`, or `tenants:update:cross` |
 | `/api/v1/tenants/{id}/status` | `PUT` | `tenants:update`, or `tenants:update:cross` |
 | `/api/v1/tenants/{id}/root-ca` | `POST` | `ca:create` |
 | `/api/v1/tenants/{id}/intermediate-cas` | `GET` / `POST` | `ca:list` / `ca:create` |
@@ -618,7 +638,7 @@ listeners only refuse more, and removing it would either weaken what
 `AdminService.ListTenants` declares or revoke access to it that such roles
 have on the standalone server.
 
-Resource names are `pkg/auth/permissions.go:52,122,124,136`.
+Resource names are `pkg/auth/permissions.go:67,190,202,359`.
 `acme_endorsements:approve` is the endorse permission: who may approve a
 device's endorsement request, or accept a bootstrapped node's EK TOFU, so
 that the issued EK certificate names them. go-qrdb has no endorse permission,
@@ -642,11 +662,11 @@ Request bodies (`pkg/acme/admin/types.go`):
 
 | Request | Fields |
 |---|---|
-| `CreateTenantRequest` (`:408`) | `id`, `name`, `settings` (`TenantSettingsInfo`, `:368`: `max_certificates`, `max_accounts`, `allowed_key_algorithms`, `allowed_challenge_types`, `certificate_validity_days`, `require_eab`, `allow_endorse_01`, `allow_enroll_01`, `compliance_config`) |
-| `UpdateTenantStatusRequest` (`:421`) | `status` |
-| `CreateTenantRootCARequest` (`:426`) | `common_name`, `key_algorithm`, `validity_years` |
-| `CreateTenantIntermediateCARequest` (`:433`) | `common_name`, `parent_type` (`global` or `tenant`), `purpose`, `key_algorithm`, `validity_years`, `set_as_default` |
-| `CreateEABRequest` | `purpose` — `account-binding` (the default), `endorse-01` or `enroll-01`; anything else is `400` (`tenant_handlers.go:649-658`). An `endorse-01` EAB without `device_info` is accepted with a logged warning (`:661-663`), but endorse-01 then refuses it at the challenge because it names no EK (see [endorse-01 finalize](#endorse-01-finalize)). |
+| `CreateTenantRequest` (`:367`) | `id`, `name`, `settings` (`TenantSettingsInfo`, `:350`: `max_certificates`, `max_accounts`, `allowed_key_algorithms`, `allowed_challenge_types`, `certificate_validity_days`, `require_eab`, `allow_endorse_01`, `allow_enroll_01`, `compliance_config`) |
+| `UpdateTenantStatusRequest` (`:385`) | `status` |
+| `CreateTenantRootCARequest` (`:390`) | `common_name`, `key_algorithm`, `validity_years` |
+| `CreateTenantIntermediateCARequest` (`:397`) | `common_name`, `parent_type` (`global` or `tenant`), `purpose`, `key_algorithm`, `validity_years`, `set_as_default` |
+| `CreateEABRequest` | `purpose` — `account-binding` (the default), `endorse-01` or `enroll-01`; anything else is `400` (`tenant_handlers.go:531-541`). An `endorse-01` EAB without `device_info` is accepted with a logged warning (`:544-546`), but endorse-01 then refuses it at the challenge because it names no EK (see [endorse-01 finalize](#endorse-01-finalize)). |
 | `ApproveEndorsementRequest` (`tenant_endorsement.go`) | `request`, the endorsement request the device shows, and `basis`: `endorsed` (the default) or `tofu`, for the EK of a node the caller bootstraps, accepted trust-on-first-use. The caller is recorded as the endorser (or, with `tofu`, as the admin who accepted the EK) of the tenant the route reaches; the answer is `201` with `tenant`, `principal`, `ek_sha256`, `mac`, `basis`, `approved_at`. A request that does not parse, or another `basis`, is `400`, an EK that already has an approval waiting is `409`, and a host with no approval store answers `501`. |
 
 ```bash
@@ -661,7 +681,24 @@ curl --cert admin.pem --key admin.key \
 `key_algorithm` names an algorithm family, not a curve or size: `RSA` (also
 the empty default), `ECDSA`/`EC` or `Ed25519`, in the case variants
 `parseKeyAlgorithm` lists; anything else, `EC-P384` included, is refused as
-malformed (`pkg/acme/admin/tenant_service.go:1744-1754`).
+malformed (`pkg/acme/admin/tenant_service.go:2404-2415`).
+
+## Go SDK packages
+
+`sdk/go/acme` is the client; its README is
+[`sdk/go/acme/README.md`](../../sdk/go/acme/README.md). `trustedca.NewClient`
+returns one client per ACME resource, so most callers never import the
+per-resource packages. An `http://` or `https://` address selects REST; any
+other address needs a transport option (`WithREST`, `WithQUIC`, `WithUnix`,
+`WithMCP` or `WithEmbedded`), because the default is gRPC and `NewClient`
+refuses gRPC: ACME is HTTP with JWS, and gRPC serves the Admin API only.
+
+| Package | Purpose | Constructors and main types |
+|---|---|---|
+| `sdk/go/acme/client/{account,authorization,certificate,challenge,directory,nonce,order}` | One RFC 8555 resource each | `NewClient`, `Client` |
+| `sdk/go/acme/workflow` | The whole flow: register, order, solve challenges, finalize, download, revoke | `NewWorkflow`, `Workflow`, `ChallengeHandler`, `ChallengeHandlerFunc`, `RegisterRequest`, `CertificateRequest`, `RevokeRequest`, `WithPollInterval`, `WithPollTimeout` |
+| `sdk/go/acme/errors` | Typed errors | `CAError`, `ACMEError`, `ErrorCode`, `AsACMEError`, `IsRetryable`, `IsACMEBadNonce`, `IsACMERateLimited` |
+| `sdk/go/acme/transport` | Transport configuration, with `embedded`, `grpc`, `mcp`, `quic`, `rest` and `unix` below it | `Transport`, `Factory`, `Config`, `TLSConfig`, `ParseAddress`, `LoadTLSConfig` |
 
 ## Response schemas
 
@@ -676,21 +713,30 @@ Errors are RFC 7807 problem documents with `urn:ietf:params:acme:error:*` types
 | object returned | 200 |
 | object created (account, order) | 201 |
 | nonce issued (`HEAD /acme/new-nonce`) | 200 with `Replay-Nonce` |
-| order still processing | 200 with `Retry-After` |
+| nonce issued (`GET /acme/new-nonce`) | 204 with `Replay-Nonce` |
+| order still processing | 200, without `Retry-After`; the client chooses its poll interval |
+| renewal information | 200 with `Retry-After` |
 | problem document | 4xx/5xx per the error table |
-| rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:281`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
+| rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:367`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
 | request body larger than 256 KiB (`server.MaxRequestBodySize`, `pkg/acme/server/request_body.go:38`) | 413, `malformed` problem |
-| new-order with more than 100 identifiers (`pkg/acme/server/handlers/new_order.go:36`) | 400, `malformed` problem |
+| new-order with more than 100 identifiers (`pkg/acme/server/handlers/new_order.go:38`) | 400, `malformed` problem |
 | new-order `replaces` (RFC 9773) malformed, not this account's certificate, or sharing no identifier with it | 400, `malformed` problem |
 | new-order or finalize whose `replaces` certificate another order already replaces | 409, `alreadyReplaced` problem |
 
-Every response carries a fresh `Replay-Nonce` header — a client that does not
-read it will fail its next POST with `badNonce`.
+These successful answers carry a fresh `Replay-Nonce` header: new-nonce,
+account, orders list, order (read and finalize), authorization and challenge.
+The device-configuration route sends one on problem documents too. The other
+problem documents, and the new-order (201), certificate, key-change and
+revoke-cert answers, carry none. A client that holds no unused nonce fetches
+one from `/acme/new-nonce` before its next POST; a used or unknown nonce is
+answered `badNonce`.
 
 ## Pagination
 
-`POST /acme/orders/{id}` returns an orders list with RFC 8555 `Link:
-rel="next"` pagination. No ACME collection is returned unbounded. Admin-plane
+`POST /acme/orders/{id}` answers with the URLs of all orders of the account
+that signed the request, in one `orders` array. It is not paginated: the
+answer carries no `Link: rel="next"` (`OrdersListHandler`,
+`pkg/acme/server/handlers/orders_list.go:27`). Admin-plane
 list pagination is under [Admin API routes](#admin-api-routes).
 
 ## Versioning and deprecation
@@ -699,6 +745,9 @@ RFC 8555 has no protocol version negotiation; the directory *is* the version
 contract. Adding a challenge type is additive and safe — clients select only
 what they understand. Removing one is breaking.
 
-The go-xkms extensions (`enroll-01`, `endorse-01`) are advertised in the
-directory's metadata alongside the standard types and are ignored by
-standard clients.
+The directory does not list challenge types. A client sees the go-xkms
+extensions (`enroll-01`, `endorse-01`) only among the `challenges` of an
+authorization, and a standard client ignores them. The directory's `meta`
+carries the terms of service, website, CAA identities, whether an external
+account binding is required, and the certificate `profiles` an order may name
+(`pkg/acme/server/handlers/directory.go:49-55`).
