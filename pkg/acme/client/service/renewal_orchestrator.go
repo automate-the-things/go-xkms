@@ -129,10 +129,16 @@ func (ro *RenewalOrchestrator) renew(ctx context.Context, name string) RenewalRe
 
 // finishDeployment brings a certificate that was issued and never deployed to
 // the paths of its spec. While this process holds the key it deploys again and
-// orders nothing. A key that ended with another process cannot be deployed any
-// more, so a replacement is ordered.
+// orders nothing. When the key ended with another process and the files of the
+// spec already are this certificate and its key, only the post hook and the
+// record were left, and it finishes these. Otherwise a replacement is ordered.
 func (ro *RenewalOrchestrator) finishDeployment(ctx context.Context, name string, info *ManagedCertInfo) RenewalResult {
 	if len(info.KeyPEM) == 0 {
+		if finisher, ok := ro.certificates.(deploymentFinisher); ok {
+			if deployed, err := finisher.deployFromDisk(ctx, name); deployed || err != nil {
+				return RenewalResult{Name: name, Error: err}
+			}
+		}
 		ro.logger.WarnContext(ctx, "certificate was not deployed and its key is gone, ordering a replacement",
 			slog.String("name", name),
 		)
@@ -148,6 +154,12 @@ func (ro *RenewalOrchestrator) finishDeployment(ctx context.Context, name string
 // a spec across processes, as the one of this package does.
 type deploymentClaimer interface {
 	claimDeployment(ctx context.Context, name string) (context.Context, func(), error)
+}
+
+// deploymentFinisher is a certificate manager that can finish a deployment
+// whose files are written, as the one of this package does.
+type deploymentFinisher interface {
+	deployFromDisk(ctx context.Context, name string) (bool, error)
 }
 
 // nextStep reads the record of name and returns what brings its certificate up
@@ -243,7 +255,7 @@ func (ro *RenewalOrchestrator) check(ctx context.Context, name string, spec *Cer
 // CheckAndRenew performs a single renewal check across all auto-renewable
 // certificates. This is useful for testing or manual triggering. A certificate
 // with a deploy section and no recorded deployment is deployed again, or
-// replaced when its key is gone. A revoked certificate is replaced and never
+// replaced when its key is gone and not on disk either. A revoked certificate is replaced and never
 // deployed. A deployment alone is a result with neither
 // Renewed nor, when it succeeds, Error set. A certificate that another process
 // orders or deploys is left alone and has no result.

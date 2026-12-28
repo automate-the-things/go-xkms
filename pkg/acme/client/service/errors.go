@@ -584,6 +584,16 @@ func (e revokedCertificateError) Error() string {
 	return fmt.Sprintf("acme-client-service: certificate %q with serial number %s is revoked", e.Name, e.Serial)
 }
 
+// unusableDeployedFileError reports a deployed file that is not read back.
+type unusableDeployedFileError struct {
+	Path   string
+	Reason string
+}
+
+func (e unusableDeployedFileError) Error() string {
+	return fmt.Sprintf("acme-client-service: cannot use %s: %s", e.Path, e.Reason)
+}
+
 // keyNotKeptError reports an issued certificate whose private key ended with
 // the process that requested it.
 type keyNotKeptError struct {

@@ -604,6 +604,97 @@ func TestRenewalOrchestrator_FinishesAFailedDeployment(t *testing.T) {
 	}
 }
 
+// failedHook runs the renewal service of one process whose deployment writes
+// both files and then fails in the post hook. It returns the configuration of
+// the next process, whose hook adds a line to the file runs and fails while
+// there is no file at repaired.
+func failedHook(t *testing.T, a *testAuthority) (next func() *Config, runs, repaired string) {
+	t.Helper()
+	dir, out, signals := t.TempDir(), t.TempDir(), t.TempDir()
+	runs, repaired = filepath.Join(signals, "runs"), filepath.Join(signals, "repaired")
+	hook := "echo run >> '" + runs + "'; test -e '" + repaired + "'"
+	next = func() *Config {
+		return renewed(deployedInto(commandConfig(a, dir), out, hook), 30)
+	}
+	results := orchestratorOf(t, next()).CheckAndRenew(context.Background())
+	require.Len(t, results, 1)
+	var failed ErrPostHookFailed
+	require.ErrorAs(t, results[0].Error, &failed)
+	require.NoError(t, os.Remove(runs))
+	return next, runs, repaired
+}
+
+// TestRenewalOrchestrator_RunsAFailedPostHookAgain: when the certificate and
+// its key were written and the post hook failed, a new process runs the hook
+// again and orders nothing, also while the hook goes on failing.
+func TestRenewalOrchestrator_RunsAFailedPostHookAgain(t *testing.T) {
+	ctx := context.Background()
+	a := newTestAuthority(t, 60*24*time.Hour)
+	next, runs, repaired := failedHook(t, a)
+
+	results := orchestratorOf(t, next()).CheckAndRenew(ctx)
+	require.Len(t, results, 1)
+	var failed ErrPostHookFailed
+	require.ErrorAs(t, results[0].Error, &failed)
+	assert.Equal(t, int64(1), a.issued.Load(), "a hook that fails again costs no certificate")
+
+	require.NoError(t, os.Remove(runs))
+	require.NoError(t, os.WriteFile(repaired, nil, 0o600))
+	ro := orchestratorOf(t, next())
+	results = ro.CheckAndRenew(ctx)
+	require.Len(t, results, 1)
+	require.NoError(t, results[0].Error)
+	assert.False(t, results[0].Renewed)
+	ran, err := os.ReadFile(runs)
+	require.NoError(t, err)
+	assert.Equal(t, "run\n", string(ran), "the hook runs once")
+
+	info, err := ro.certificates.Show(ctx, "web")
+	require.NoError(t, err)
+	require.NotNil(t, info.DeployedAt, "the deployment is recorded")
+	deployedPair(t, ro.config.Certificates["web"].Deploy, info.Certificate)
+	assert.Empty(t, orchestratorOf(t, next()).CheckAndRenew(ctx))
+	assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
+}
+
+// TestRenewalOrchestrator_OrdersWhenTheFilesAreNotThePair: files that are not
+// the recorded certificate and its key, or a key others could read, do not
+// finish a deployment. A replacement is ordered.
+func TestRenewalOrchestrator_OrdersWhenTheFilesAreNotThePair(t *testing.T) {
+	ctx := context.Background()
+	foreignKey, err := encodeKeyPEM(otherKey(t))
+	require.NoError(t, err)
+	for name, change := range map[string]func(*DeployConfig) error{
+		"another certificate": func(d *DeployConfig) error {
+			return os.WriteFile(d.CertPath, encodeCertPEM(certWithSerial(t, "example.com", 0xa1)), 0o600)
+		},
+		"another key":          func(d *DeployConfig) error { return os.WriteFile(d.KeyPath, foreignKey, 0o600) },
+		"no PEM in the key":    func(d *DeployConfig) error { return os.WriteFile(d.KeyPath, []byte("x"), 0o600) },
+		"no key file":          func(d *DeployConfig) error { return os.Remove(d.KeyPath) },
+		"a key open to others": func(d *DeployConfig) error { return os.Chmod(d.KeyPath, 0o644) },
+		"a key too large":      func(d *DeployConfig) error { return os.Truncate(d.KeyPath, maxDeployedFile+1) },
+		"no certificate file":  func(d *DeployConfig) error { return os.Remove(d.CertPath) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestAuthority(t, 60*24*time.Hour)
+			next, _, repaired := failedHook(t, a)
+			require.NoError(t, os.WriteFile(repaired, nil, 0o600))
+			ro := orchestratorOf(t, next())
+			deploy := ro.config.Certificates["web"].Deploy
+			require.NoError(t, change(deploy))
+
+			results := ro.CheckAndRenew(ctx)
+			require.Len(t, results, 1)
+			require.NoError(t, results[0].Error)
+			assert.True(t, results[0].Renewed)
+			assert.Equal(t, int64(2), a.issued.Load())
+			info, err := ro.certificates.Show(ctx, "web")
+			require.NoError(t, err)
+			deployedPair(t, deploy, info.Certificate)
+		})
+	}
+}
+
 // TestCertificateManager_RevokeRetriesTheCleanup: when the server revoked the
 // certificate and the record could not be deleted, the error says both. A later
 // call that the server answers with alreadyRevoked deletes the record, also

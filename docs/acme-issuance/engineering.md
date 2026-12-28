@@ -2411,8 +2411,11 @@ the key is there and stays empty for now. The spec's name is the natural key.
   for the new record, and does not hold it open while the server works.
 - The record is written before the `deploy` section runs. For a spec with that
   section, `CheckAndRenew` takes a record with no deploy time for unfinished:
-  it deploys again while the process holds the key, and orders a replacement
-  when the key is gone.
+  it deploys again while the process holds the key. When the key is gone, it
+  compares the files at the spec's paths with the record. If they are the
+  recorded certificate and its key, it writes them again, runs the post hook and
+  records the deployment. Otherwise it orders a replacement, also when the key
+  file is open to group or others.
 - One process at a time orders or deploys the certificate of a spec with a
   `deploy` section. It holds a claim, a record under `acme:deployment-claims`
   or `acme/tenants/<tenant>/deployment-claims`, from before the order until the
