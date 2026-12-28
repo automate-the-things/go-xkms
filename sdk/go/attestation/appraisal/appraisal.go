@@ -43,6 +43,10 @@ var (
 	WithSigningKeySource        = xkmsappraisal.WithSigningKeySource
 
 	WithTenantEndorsementIntermediates = xkmsappraisal.WithTenantEndorsementIntermediates
+
+	// WithPlacementKeys sets the cached provider keys a request's
+	// ProviderDocument is verified with.
+	WithPlacementKeys = xkmsappraisal.WithPlacementKeys
 )
 
 // The appraisal store: endorsements, reference values and signing-key
@@ -104,6 +108,10 @@ type (
 	IMAMeasurements      = xkmsappraisal.IMAMeasurements
 	StageClaim           = xkmsappraisal.StageClaim
 	StageList            = xkmsappraisal.StageList
+
+	// Placement is what a provider's signed identity document says about
+	// where the instance runs; it never changes the verdict.
+	Placement = xkmsappraisal.Placement
 )
 
 const (
