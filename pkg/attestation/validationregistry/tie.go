@@ -141,10 +141,6 @@ func certificateVersion(ek *x509.Certificate) (TestedVersion, error) {
 	return found[0], nil
 }
 
-// nameVersion reads the model and firmware version one name states. A name
-// that carries neither attribute states none; one that carries only one of
-// them, or either more than once, is refused with ErrNoTie. An attribute that
-// is not a string reads as blank.
 // decodeName decodes the name der holds and refuses any byte that is not part
 // of it. Decoding into a pkix.RDNSequence would not: the asn1 package passes
 // over the fields of a sequence that the struct it fills does not have.
@@ -193,6 +189,10 @@ func decodeAttribute(der []byte) (attr pkix.AttributeTypeAndValue, err error) {
 	return attr, nil
 }
 
+// nameVersion reads the model and firmware version one name states. A name
+// that carries neither attribute states none; one that carries only one of
+// them, or either more than once, is refused with ErrNoTie. An attribute that
+// is not a string reads as blank.
 func nameVersion(name pkix.RDNSequence) (version TestedVersion, stated bool, err error) {
 	var models, firmwares int
 	for _, rdn := range name {
