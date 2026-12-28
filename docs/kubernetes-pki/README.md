@@ -13,7 +13,7 @@ Behind the `kubernetes` build tag, off by default in go-xkms. Per tenant cluster
 
 ## Planned, and what is on main
 
-The feature is planned: the Acceptance section above is the target. On main today, `pkg/ca` built with the `kubernetes` tag has the two profiles with the checks of the sections above and below. `KubernetesClientSubject` encodes the subject of a client certificate for `SignOptions.RawSubject`.
+The feature is planned: the Acceptance section above is the target. On main today, `pkg/ca` built with the `kubernetes` tag has the two profiles with the checks of the sections above and below, and the CAs of a cluster are created, read, rotated and deleted over the admin API ([The CAs of a cluster](#the-cas-of-a-cluster)). `KubernetesClientSubject` encodes the subject of a client certificate for `SignOptions.RawSubject`.
 
 | Profile | Keys | Default lifetime | Longest lifetime |
 |---|---|---|---|
@@ -22,7 +22,39 @@ The feature is planned: the Acceptance section above is the target. On main toda
 
 A Kubernetes CA issues through these two profiles only: any other profile under it is refused (`ErrKubernetesIssuer`), also in a build without the tag.
 
-Not built yet: the ACME orders for the two profiles, an API, CLI or SDK call that issues through them, and the acceptance test against an unmodified API server.
+Not built yet: the ACME orders for the two profiles, an API, CLI or SDK call that issues a certificate through them, an `xkmsctl` command for a cluster's CAs, and the acceptance test against an unmodified API server.
+
+## The CAs of a cluster
+
+One call makes two CAs for a cluster: the cluster CA and the front-proxy CA. No call makes a serving CA; the cluster CA serves.
+
+| Operation | REST and QUIC, under `/api/v1/tenants/{id}/kubernetes/clusters` | `AdminService` RPC | Permission |
+|---|---|---|---|
+| create | `POST` | `CreateKubernetesClusterCAs` | `ca:create` |
+| read | `GET /{cluster}` | `GetKubernetesClusterCAs` | `ca:read` |
+| rotate | `POST /{cluster}/rotate` | `RotateKubernetesClusterCAs` | `ca:update` |
+| delete | `DELETE /{cluster}` | `DeleteKubernetesClusterCAs` | `ca:update` |
+
+Delete asks for `ca:update` because go-qrdb has no permission to delete a CA. The unified listener derives one MCP tool from each RPC; the standalone ACME admin server names its MCP methods `admin.createKubernetesClusterCAs` and so on. The Go SDK has the same four calls on its tenant CA client (`sdk/go/acme/client/admin`).
+
+- **Request.** `cluster_name` is 1 to 49 lower-case letters, digits or `-`, beginning and ending with a letter or digit. `validity_years` is 0 to 100; 0 means 5 years. Neither CA outlives the tenant's root. A rotation over REST takes the name from the path, and its body may be empty.
+- **Answer.** `cluster_ca` and `front_proxy_ca` carry each CA's certificate, serial number, validity and status, never its key. `previous` holds the CAs that rotations replaced and that have not expired.
+- **Keys.** Each CA has a P-256 key of its own in the tenant's key backend, so two clusters of one tenant share no CA and refuse each other's certificates.
+- **Parent.** The tenant's own active root CA issues both. A tenant without one is refused.
+- **Default issuer.** Neither CA is ever the tenant's default issuer, and the call that creates an ordinary intermediate CA refuses their purposes, `kubernetes-cluster` and `kubernetes-front-proxy`.
+- **Rotation.** The old CAs issue until both new ones are active, then issue nothing, and their keys are deleted. The cluster must trust the CAs in `previous` too until the certificates they issued are renewed.
+- **Deletion.** Every CA of the cluster is revoked first, then its key is deleted. When a key cannot be deleted the call fails: repeat it until it succeeds. The name may be used again afterwards. The API server checks no revocation, so remove the CAs from the cluster's trust files as well.
+- **Interrupted creation.** A CA with the status `creating` issues nothing. Deleting the cluster's CAs removes it.
+
+| Refusal | REST and QUIC | gRPC | MCP (standalone) |
+|---|---|---|---|
+| built without the tag `kubernetes`, or the service has no tenant key store or no issuer signature policy | 501 | `Unimplemented` | `-32005` |
+| the cluster already has CAs | 409 | `AlreadyExists` | `-32004` |
+| a deletion or another rotation came in between | 409 | `Aborted` | `-32004` |
+| no such cluster, no tenant root CA, or another tenant | 404 | `NotFound` | `-32001` |
+| a malformed name or validity | 400 | `InvalidArgument` | `-32602` |
+
+The embedded client (`pkg/acme/client`) has no issuer signature policy, so it creates and rotates no cluster CAs and says so in its error (`ErrIssuerPolicyNotConfigured`). It does check the issuer of every Kubernetes certificate against its tenant records.
 
 ## Trust boundaries
 
