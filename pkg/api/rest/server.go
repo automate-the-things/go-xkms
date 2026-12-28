@@ -69,6 +69,7 @@ type Server struct {
 	signingKeyHandlers     *SigningKeyHandlers
 	// attestationAppraisalHandlers serves the attestation Verifier.
 	attestationAppraisalHandlers *AttestationAppraisalHandlers
+	transparencyLogHandlers      *TransparencyLogHandlers
 	peerAttestationHandlers      *PeerAttestationHandlers
 	credentialHandlers           *CredentialHandlers
 	bootstrapHandlers            *BootstrapHandlers
@@ -474,6 +475,7 @@ func NewServer(cfg *Config) (*Server, error) {
 		server.oidcCredentialHandlers = NewOIDCCredentialHandlers(cfg.XKMSService)
 		server.signingKeyHandlers = NewSigningKeyHandlers(cfg.XKMSService)
 		server.attestationAppraisalHandlers = NewAttestationAppraisalHandlers(cfg.XKMSService)
+		server.transparencyLogHandlers = NewTransparencyLogHandlers(cfg.XKMSService)
 		server.peerAttestationHandlers = NewPeerAttestationHandlers(cfg.XKMSService)
 		server.credentialHandlers = NewCredentialHandlers(cfg.XKMSService, log)
 	}
