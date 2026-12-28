@@ -96,9 +96,9 @@ or decrypt.
 
 The provider repository's deployments configure the `key_provider "external"`
 block above in their stacks. This repository ships the program, the
-`pkg/statekey` protocol and its tests:
+`sdk/go/statekey` protocol and its tests:
 
-- `pkg/statekey` (unit);
+- `sdk/go/statekey` (unit);
 - `cmd/xkmsctl` (`key state-provider`);
 - `test/integration/state-key-provider`, run with
   `make integration-test-state-key-provider`, against a real xkmsd on every
