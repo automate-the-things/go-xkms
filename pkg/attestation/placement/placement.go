@@ -63,7 +63,8 @@ var (
 	ErrNonceMismatch = errors.New("placement: document does not carry the nonce")
 	// ErrExpired: the time is outside the validity the document states.
 	ErrExpired = errors.New("placement: document is outside its validity period")
-	// ErrKeysUnavailable: no current keys of the provider are held.
+	// ErrKeysUnavailable: no current keys of the provider are held, or none
+	// of the region the document names.
 	ErrKeysUnavailable = errors.New("placement: no current keys of the provider")
 	// ErrMalformed: the input is oversized or is not in the provider's format.
 	ErrMalformed = errors.New("placement: malformed input")
@@ -77,9 +78,11 @@ type Document struct {
 	Provider Provider `json:"provider"`
 	// Document is the document's bytes. For GCP it is the instance identity
 	// token in the full format, requested for the audience
-	// "xkms-placement:" followed by the nonce in unpadded base64url.
+	// "xkms-placement:" followed by the nonce in unpadded base64url. For AWS
+	// it is the instance identity document, byte for byte as received.
 	Document []byte `json:"document"`
 	// Signature is the detached signature, for a provider that issues one.
+	// For AWS it is the RSA-SHA256 signature, decoded from its base64 text.
 	// A GCP token carries its own, and Signature is empty.
 	Signature []byte `json:"signature,omitempty"`
 }
@@ -98,9 +101,16 @@ type Claims struct {
 // states. A refused document yields no claim and an error that wraps the
 // reason. Verify does not check that the hardware evidence carries
 // [Binding]; that is the caller's check.
+//
+// An AWS document carries no nonce and states no validity period, so Verify
+// accepts it whatever the nonce and however old it is. Only the caller's
+// check of [Binding] ties it to the nonce, and the document's own age is no
+// substitute for that check.
 func Verify(doc Document, nonce []byte, keys *Keys, now time.Time) (Claims, error) {
 	var verify func(Document, []byte, keySet, time.Time) (Claims, error)
 	switch doc.Provider {
+	case ProviderAWS:
+		verify = verifyAWS
 	case ProviderGCP:
 		verify = verifyGCP
 	default:
