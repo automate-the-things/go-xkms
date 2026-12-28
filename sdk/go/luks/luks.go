@@ -189,8 +189,18 @@ const (
 	// policy names one.
 	DefaultVolumeCipher = pkgluks.DefaultVolumeCipher
 
-	// IntegrityNone is the only integrity mode a released-key volume takes.
+	// IntegrityNone is the integrity mode of a volume without block
+	// integrity, and the default.
 	IntegrityNone = pkgluks.IntegrityNone
+
+	// IntegrityHMACSHA256 is an HMAC-SHA256 over each sector beside AES-XTS.
+	IntegrityHMACSHA256 = pkgluks.IntegrityHMACSHA256
+
+	// IntegrityHMACSHA512 is an HMAC-SHA512 over each sector beside AES-XTS.
+	IntegrityHMACSHA512 = pkgluks.IntegrityHMACSHA512
+
+	// IntegrityAEAD is AES-256-GCM, which FIPS 140-3 mode refuses.
+	IntegrityAEAD = pkgluks.IntegrityAEAD
 )
 
 var (
