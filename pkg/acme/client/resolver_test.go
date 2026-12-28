@@ -742,6 +742,116 @@ func TestResolverCleanup(t *testing.T) {
 	})
 }
 
+// TestResolverCleanup_SolverOfTheChallenge: Cleanup goes to the solver that
+// solved the challenge, whatever has happened to its registration since, and
+// the resolver keeps that solver until a cleanup succeeded.
+func TestResolverCleanup_SolverOfTheChallenge(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*testing.T, *ChallengeResolver)
+	}{
+		{"replaced", func(t *testing.T, r *ChallengeResolver) {
+			other := newMockSolver("dns-01")
+			t.Cleanup(func() {
+				if other.wasCleanupCalled() {
+					t.Error("the solver registered since was asked to clean up")
+				}
+			})
+			if err := r.RegisterSolver(other); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"unregistered", func(t *testing.T, r *ChallengeResolver) {
+			if !r.UnregisterSolver("dns-01") {
+				t.Fatal("the solver was not registered")
+			}
+		}},
+		{"resolver closed", func(t *testing.T, r *ChallengeResolver) {
+			if err := r.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			solver := newMockSolver("dns-01")
+			cleanupErr := errors.New("provider unavailable")
+			cleanups := 0
+			solver.cleanupFunc = func(context.Context, string, *acme.Challenge) error {
+				if cleanups++; cleanups == 1 {
+					return cleanupErr
+				}
+				return nil
+			}
+			resolver := NewChallengeResolver()
+			if err := resolver.RegisterSolver(solver); err != nil {
+				t.Fatal(err)
+			}
+			challenge, err := resolver.Solve(ctx, cleanupTestAuthz(), "keyAuth")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.change(t, resolver)
+
+			if err := resolver.Cleanup(ctx, "example.com", challenge); !errors.Is(err, cleanupErr) {
+				t.Fatalf("Cleanup = %v, want the failure of the solver used", err)
+			}
+			if err := resolver.Cleanup(ctx, "example.com", challenge); err != nil {
+				t.Fatalf("second Cleanup: %v", err)
+			}
+			if cleanups != 2 {
+				t.Errorf("the solver was asked %d times, want 2", cleanups)
+			}
+			if n := len(resolver.outstanding); n != 0 {
+				t.Errorf("%d challenges outstanding after the cleanup, want 0", n)
+			}
+		})
+	}
+}
+
+// TestResolverCleanup_AfterFailedCleanup: a challenge whose cleanup failed
+// inside the resolver can be cleaned up later, by the solver that was used.
+func TestResolverCleanup_AfterFailedCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		solveErr error
+	}{
+		{name: "after a success"},
+		{name: "after a failed solve", solveErr: errors.New("solve failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			solver := newMockSolver("dns-01")
+			solver.solveFunc = func(context.Context, string, *acme.Challenge, string) error { return tc.solveErr }
+			cleanups := 0
+			solver.cleanupFunc = func(context.Context, string, *acme.Challenge) error {
+				if cleanups++; cleanups == 1 {
+					return errors.New("provider unavailable")
+				}
+				return nil
+			}
+			resolver := NewChallengeResolver()
+			if err := resolver.RegisterSolver(solver); err != nil {
+				t.Fatal(err)
+			}
+			authz := cleanupTestAuthz()
+			err := resolver.SolveWithCleanup(context.Background(), authz, "keyAuth", nil)
+			if !errors.Is(err, ErrChallengeCleanupFailed) || !errors.Is(err, tc.solveErr) && tc.solveErr != nil {
+				t.Fatalf("err = %v, want the cleanup failure and %v", err, tc.solveErr)
+			}
+			resolver.UnregisterSolver("dns-01")
+			if err := resolver.Cleanup(context.Background(), "example.com", authz.Challenges[0]); err != nil {
+				t.Fatalf("Cleanup: %v", err)
+			}
+			if cleanups != 2 {
+				t.Errorf("the solver was asked %d times, want 2", cleanups)
+			}
+			if n := len(resolver.outstanding); n != 0 {
+				t.Errorf("%d challenges outstanding, want 0", n)
+			}
+		})
+	}
+}
+
 func TestResolverClose(t *testing.T) {
 	t.Run("close resolver", func(t *testing.T) {
 		resolver := NewChallengeResolver()
