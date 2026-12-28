@@ -204,10 +204,14 @@ func startRecordingProxy(t *testing.T, addr string, legacy bool) (string, *bodyR
 	return strings.TrimPrefix(srv.URL, "http://"), rec
 }
 
-// TestToolConn_AppraiseRequestAtTheLimit: a request that is exactly at the
-// limit with the longest request ID is sent, and one byte more is refused
-// with no HTTP call. The size is taken from a body the client really sent,
-// so it covers everything the client adds to the arguments.
+// maxAppraiseRequestBytes is the size of the JSON-RPC request body the MCP
+// listener reads.
+const maxAppraiseRequestBytes = 4 << 20
+
+// TestToolConn_AppraiseRequestAtTheLimit: a request whose body, with the ID
+// the client gave it, is exactly at the limit is sent, and one byte more is
+// refused with no HTTP call. The size is taken from a body the client really
+// sent, so it covers everything the client adds to the arguments.
 func TestToolConn_AppraiseRequestAtTheLimit(t *testing.T) {
 	for name, legacy := range map[string]bool{"metadata in every request": false, "initialize handshake": true} {
 		t.Run(name, func(t *testing.T) {
@@ -228,30 +232,38 @@ func TestToolConn_AppraiseRequestAtTheLimit(t *testing.T) {
 				})
 				return err
 			}
-			// sizeWithLongestID is the size of the one body sent since the
-			// last call, had its ID been the longest int64.
-			sizeWithLongestID := func() int {
+			// sent is the size and the ID of the one body sent since the
+			// last call.
+			sent := func() (int, int64) {
 				bodies := rec.take()
 				require.Len(t, bodies, 1)
 				var msg struct {
-					ID     json.RawMessage `json:"id"`
+					ID     int64 `json:"id"`
 					Params struct {
 						Meta map[string]any `json:"_meta"`
 					} `json:"params"`
 				}
 				require.NoError(t, json.Unmarshal(bodies[0], &msg))
 				assert.Equal(t, legacy, msg.Params.Meta == nil, "the connection is not of the kind under test")
-				return len(bodies[0]) - len(msg.ID) + len(strconv.FormatInt(longestRequestID, 10))
+				return len(bodies[0]), msg.ID
 			}
+			digits := func(id int64) int { return len(strconv.FormatInt(id, 10)) }
 
 			require.NoError(t, send(1))
-			atLimit := 1 + maxAppraiseRequestBytes - sizeWithLongestID()
-			require.Positive(t, atLimit)
+			size, id := sent()
+			// fill is the name length that brings the request after the one
+			// numbered id to the limit: IDs count up by one.
+			withoutName := size - 1 - digits(id)
+			fill := func(id int64) int { return maxAppraiseRequestBytes - withoutName - digits(id+1) }
+			require.Positive(t, fill(id))
 
-			require.NoError(t, send(atLimit))
-			assert.Equal(t, maxAppraiseRequestBytes, sizeWithLongestID())
+			require.NoError(t, send(fill(id)))
+			size, id = sent()
+			assert.Equal(t, maxAppraiseRequestBytes, size)
 
-			assert.ErrorIs(t, send(atLimit+1), errAppraiseRequestTooLarge)
+			err := send(fill(id) + 1)
+			assert.ErrorIs(t, err, errAppraiseRequestTooLarge)
+			assert.ErrorContains(t, err, "the request takes 4194305 bytes, the limit is 4194304 bytes")
 			assert.Empty(t, rec.take(), "a request over the limit was sent")
 		})
 	}
