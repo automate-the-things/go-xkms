@@ -1,0 +1,447 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package tpm2
+
+import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/binary"
+	"errors"
+	"math/big"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/google/go-tpm/tpm2"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// profileTestKey is the RSA key every profileDevice signs with.
+var profileTestKey = sync.OnceValues(func() (*rsa.PrivateKey, error) {
+	return rsa.GenerateKey(rand.Reader, 2048)
+})
+
+const profileTestKeyHandle = tpm2.TPMHandle(0x80000001)
+
+// profileDevice is a transport that answers as a TPM with a chosen set of
+// algorithms, curves and RSA sizes, and that makes RSA-PSS signatures with a
+// chosen salt length. It stands for the devices the simulator cannot be made
+// to be.
+type profileDevice struct {
+	algorithms []tpm2.TPMAlgID
+	curves     []tpm2.TPMECCCurve
+	rsaKeyBits []int
+	saltLen    int
+
+	// fail answers a command with the response code instead of running it.
+	fail map[tpm2.TPMCC]tpm2.TPMRC
+	// garbage makes the signature one that verifies under no salt length.
+	garbage bool
+
+	sent   []tpm2.TPMCC
+	loaded []tpm2.TPMHandle
+}
+
+func (d *profileDevice) Send(cmd []byte) ([]byte, error) {
+	cc := tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10]))
+	d.sent = append(d.sent, cc)
+	if rc, ok := d.fail[cc]; ok {
+		return profileResponse(rc, nil), nil
+	}
+	switch cc {
+	case tpm2.TPMCCGetCapability:
+		return d.getCapability(tpm2.TPMCap(binary.BigEndian.Uint32(cmd[10:14])))
+	case tpm2.TPMCCTestParms:
+		// TPMT_PUBLIC_PARMS of an RSA key: type, symmetric, scheme, keyBits.
+		if slices.Contains(d.rsaKeyBits, int(binary.BigEndian.Uint16(cmd[16:18]))) {
+			return profileResponse(tpm2.TPMRCSuccess, nil), nil
+		}
+		return profileResponse(tpm2.TPMRC(0x1c4), nil), nil // TPM_RC_VALUE, parameter 1
+	case tpm2.TPMCCCreatePrimary:
+		return d.createPrimary()
+	case tpm2.TPMCCSign:
+		return d.sign(cmd)
+	case tpm2.TPMCCFlushContext:
+		handle := tpm2.TPMHandle(binary.BigEndian.Uint32(cmd[10:14]))
+		d.loaded = slices.DeleteFunc(d.loaded, func(h tpm2.TPMHandle) bool { return h == handle })
+		return profileResponse(tpm2.TPMRCSuccess, nil), nil
+	}
+	return profileResponse(tpm2.TPMRCCommandCode, nil), nil
+}
+
+func (d *profileDevice) getCapability(capability tpm2.TPMCap) ([]byte, error) {
+	data := tpm2.TPMSCapabilityData{Capability: capability}
+	switch capability {
+	case tpm2.TPMCapAlgs:
+		list := &tpm2.TPMLAlgProperty{}
+		for _, alg := range d.algorithms {
+			list.AlgProperties = append(list.AlgProperties, tpm2.TPMSAlgProperty{Alg: alg})
+		}
+		data.Data = tpm2.NewTPMUCapabilities(capability, list)
+	case tpm2.TPMCapECCCurves:
+		if !slices.Contains(d.algorithms, tpm2.TPMAlgECC) {
+			return profileResponse(tpm2.TPMRC(0x1c4), nil), nil
+		}
+		data.Data = tpm2.NewTPMUCapabilities(capability, &tpm2.TPMLECCCurve{ECCCurves: d.curves})
+	case tpm2.TPMCapTPMProperties:
+		data.Data = tpm2.NewTPMUCapabilities(capability, &tpm2.TPMLTaggedTPMProperty{})
+	}
+	return profileResponse(tpm2.TPMRCSuccess, append([]byte{0}, tpm2.Marshal(data)...)), nil
+}
+
+func (d *profileDevice) createPrimary() ([]byte, error) {
+	key, err := profileTestKey()
+	if err != nil {
+		return nil, err
+	}
+	d.loaded = append(d.loaded, profileTestKeyHandle)
+	rsp, err := tpm2.MarshalResponse(tpm2.CreatePrimary{}, &tpm2.CreatePrimaryResponse{
+		OutPublic: tpm2.New2B(tpm2.TPMTPublic{
+			Type:    tpm2.TPMAlgRSA,
+			NameAlg: tpm2.TPMAlgSHA256,
+			Parameters: tpm2.NewTPMUPublicParms(tpm2.TPMAlgRSA, &tpm2.TPMSRSAParms{
+				Symmetric: tpm2.TPMTSymDefObject{Algorithm: tpm2.TPMAlgNull},
+				Scheme:    tpm2.TPMTRSAScheme{Scheme: tpm2.TPMAlgNull},
+				KeyBits:   2048,
+			}),
+			Unique: tpm2.NewTPMUPublicID(tpm2.TPMAlgRSA, &tpm2.TPM2BPublicKeyRSA{Buffer: key.N.Bytes()}),
+		}),
+		CreationTicket: tpm2.TPMTTKCreation{Tag: tpm2.TPMSTCreation, Hierarchy: tpm2.TPMRHNull},
+		Name:           tpm2.TPM2BName{Buffer: []byte("name")},
+	})
+	if err != nil {
+		return nil, err
+	}
+	return profileSessionResponse(binary.BigEndian.AppendUint32(nil, uint32(profileTestKeyHandle)), rsp[8:]), nil
+}
+
+func (d *profileDevice) sign(cmd []byte) ([]byte, error) {
+	// header, key handle, authorization area, then the TPM2B_DIGEST.
+	digest := cmd[18+binary.BigEndian.Uint32(cmd[14:18]):]
+	digest = digest[2 : 2+binary.BigEndian.Uint16(digest)]
+	key, err := profileTestKey()
+	if err != nil {
+		return nil, err
+	}
+	signature := signPSS(key, digest, d.saltLen)
+	if d.garbage {
+		signature[len(signature)-1] ^= 1
+	}
+	rsp, err := tpm2.MarshalResponse(tpm2.Sign{}, &tpm2.SignResponse{Signature: tpm2.TPMTSignature{
+		SigAlg: tpm2.TPMAlgRSAPSS,
+		Signature: tpm2.NewTPMUSignature(tpm2.TPMAlgRSAPSS, &tpm2.TPMSSignatureRSA{
+			Hash: tpm2.TPMAlgSHA256,
+			Sig:  tpm2.TPM2BPublicKeyRSA{Buffer: signature},
+		}),
+	}})
+	if err != nil {
+		return nil, err
+	}
+	return profileSessionResponse(nil, rsp[8:]), nil
+}
+
+// profileResponse frames a response without sessions.
+func profileResponse(rc tpm2.TPMRC, params []byte) []byte {
+	return frameProfileResponse(tpm2.TPMSTNoSessions, rc, params)
+}
+
+// profileSessionResponse frames a response to a command authorized by
+// password.
+func profileSessionResponse(handle, params []byte) []byte {
+	body := binary.BigEndian.AppendUint32(slices.Clone(handle), uint32(len(params)))
+	body = append(body, params...)
+	return frameProfileResponse(tpm2.TPMSTSessions, tpm2.TPMRCSuccess, append(body, 0, 0, 1, 0, 0))
+}
+
+func frameProfileResponse(tag tpm2.TPMST, rc tpm2.TPMRC, body []byte) []byte {
+	rsp := binary.BigEndian.AppendUint16(nil, uint16(tag))
+	rsp = binary.BigEndian.AppendUint32(rsp, uint32(10+len(body)))
+	rsp = binary.BigEndian.AppendUint32(rsp, uint32(rc))
+	return append(rsp, body...)
+}
+
+// signPSS signs a SHA-256 digest with RSA-PSS (RFC 8017, section 9.1.1) and a
+// salt of saltLen bytes. crypto/rsa cannot stand in for the device here: under
+// fips140=only it refuses to make a salt longer than the digest.
+func signPSS(key *rsa.PrivateKey, digest []byte, saltLen int) []byte {
+	salt := make([]byte, saltLen)
+	for i := range salt {
+		salt[i] = byte(i)
+	}
+	h := sha256.Sum256(slices.Concat(make([]byte, 8), digest, salt))
+	db := make([]byte, key.Size()-len(h)-1)
+	db[len(db)-saltLen-1] = 1
+	copy(db[len(db)-saltLen:], salt)
+	for i := 0; i*sha256.Size < len(db); i++ {
+		mask := sha256.Sum256(binary.BigEndian.AppendUint32(slices.Clone(h[:]), uint32(i)))
+		for j := range mask {
+			if at := i*sha256.Size + j; at < len(db) {
+				db[at] ^= mask[j]
+			}
+		}
+	}
+	db[0] &= 0x7f
+	encoded := new(big.Int).SetBytes(slices.Concat(db, h[:], []byte{0xbc}))
+	return encoded.Exp(encoded, key.D, key.N).FillBytes(make([]byte, key.Size()))
+}
+
+// maxPSSSalt is the longest salt an RSA 2048 signature with SHA-256 holds: the
+// one a TPM makes that fills the encoded message.
+const maxPSSSalt = 256 - sha256.Size - 2
+
+// fullProfileDevice is a device that signs every TLS 1.3 scheme of the table.
+func fullProfileDevice() *profileDevice {
+	return &profileDevice{
+		algorithms: []tpm2.TPMAlgID{
+			tpm2.TPMAlgRSA, tpm2.TPMAlgSHA256, tpm2.TPMAlgSHA384, tpm2.TPMAlgSHA512,
+			tpm2.TPMAlgRSAPSS, tpm2.TPMAlgECDSA, tpm2.TPMAlgECC,
+		},
+		curves:     []tpm2.TPMECCCurve{tpm2.TPMECCNistP256, tpm2.TPMECCNistP384, tpm2.TPMECCNistP521},
+		rsaKeyBits: []int{2048, 3072},
+		saltLen:    sha256.Size,
+	}
+}
+
+// TestSignatureProfile_StatesWhatTheDeviceSignsForTLS13: for each kind of
+// device the profile states its algorithms and the TLS 1.3 schemes it serves.
+func TestSignatureProfile_StatesWhatTheDeviceSignsForTLS13(t *testing.T) {
+	ecdsa := []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256, tls.ECDSAWithP384AndSHA384, tls.ECDSAWithP521AndSHA512}
+	pss := []tls.SignatureScheme{tls.PSSWithSHA256, tls.PSSWithSHA384, tls.PSSWithSHA512}
+	hashes := []tpm2.TPMAlgID{tpm2.TPMAlgSHA256, tpm2.TPMAlgSHA384, tpm2.TPMAlgSHA512}
+	curves := []tpm2.TPMECCCurve{tpm2.TPMECCNistP256, tpm2.TPMECCNistP384, tpm2.TPMECCNistP521}
+	without := func(d *profileDevice, algs ...tpm2.TPMAlgID) {
+		d.algorithms = slices.DeleteFunc(d.algorithms, func(a tpm2.TPMAlgID) bool { return slices.Contains(algs, a) })
+	}
+
+	for name, tc := range map[string]struct {
+		change func(*profileDevice)
+		want   SignatureProfile
+		signs  bool // a test signature is made
+	}{
+		"every scheme": {
+			change: func(*profileDevice) {},
+			want: SignatureProfile{Hashes: hashes, Curves: curves, RSAKeyBits: []int{2048, 3072},
+				RSAPSS: true, TLS13: slices.Concat(ecdsa, pss)},
+			signs: true,
+		},
+		"no RSA-PSS": {
+			change: func(d *profileDevice) { without(d, tpm2.TPMAlgRSAPSS) },
+			want:   SignatureProfile{Hashes: hashes, Curves: curves, RSAKeyBits: []int{2048, 3072}, TLS13: ecdsa},
+		},
+		"RSA-PSS with the long salt": {
+			change: func(d *profileDevice) { d.saltLen = maxPSSSalt },
+			want:   SignatureProfile{Hashes: hashes, Curves: curves, RSAKeyBits: []int{2048, 3072}, TLS13: ecdsa},
+			signs:  true,
+		},
+		"RSA-PSS listed and refused": {
+			change: func(d *profileDevice) {
+				d.fail = map[tpm2.TPMCC]tpm2.TPMRC{tpm2.TPMCCSign: 0x2d2} // TPM_RC_SCHEME, parameter 2
+			},
+			want:  SignatureProfile{Hashes: hashes, Curves: curves, RSAKeyBits: []int{2048, 3072}, TLS13: ecdsa},
+			signs: true,
+		},
+		"ECC only": {
+			change: func(d *profileDevice) { without(d, tpm2.TPMAlgRSA, tpm2.TPMAlgRSAPSS) },
+			want:   SignatureProfile{Hashes: hashes, Curves: curves, TLS13: ecdsa},
+		},
+		"P-256 only": {
+			change: func(d *profileDevice) {
+				without(d, tpm2.TPMAlgRSA, tpm2.TPMAlgRSAPSS)
+				d.curves = d.curves[:1]
+			},
+			want: SignatureProfile{Hashes: hashes, Curves: curves[:1], TLS13: ecdsa[:1]},
+		},
+		"P-384 without SHA-384": {
+			change: func(d *profileDevice) {
+				without(d, tpm2.TPMAlgRSA, tpm2.TPMAlgRSAPSS, tpm2.TPMAlgSHA384, tpm2.TPMAlgSHA512)
+			},
+			want: SignatureProfile{Hashes: hashes[:1], Curves: curves, TLS13: ecdsa[:1]},
+		},
+		"RSA only": {
+			change: func(d *profileDevice) { without(d, tpm2.TPMAlgECC, tpm2.TPMAlgECDSA) },
+			want:   SignatureProfile{Hashes: hashes, RSAKeyBits: []int{2048, 3072}, RSAPSS: true, TLS13: pss},
+			signs:  true,
+		},
+		"RSA 1024 only": {
+			change: func(d *profileDevice) {
+				without(d, tpm2.TPMAlgECC, tpm2.TPMAlgECDSA)
+				d.rsaKeyBits = []int{1024}
+			},
+			want: SignatureProfile{Hashes: hashes, RSAKeyBits: []int{1024}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			device := fullProfileDevice()
+			tc.change(device)
+			tpm := bareTPM(device)
+
+			got, err := tpm.SignatureProfile()
+			require.NoError(t, err)
+			assert.Equal(t, &tc.want, got)
+			assert.Equal(t, tc.signs, slices.Contains(device.sent, tpm2.TPMCCSign), "a test signature was made")
+			assert.Equal(t, tc.signs, slices.Contains(device.sent, tpm2.TPMCCCreatePrimary), "a test key was made")
+			assert.Empty(t, device.loaded, "the test key was left in the TPM")
+
+			// The answer, "no" included, is cached, and is not the caller's to
+			// change.
+			device.sent = nil
+			if len(got.TLS13) > 0 {
+				got.TLS13[0] = 0
+			}
+			again, err := tpm.SignatureProfile()
+			require.NoError(t, err)
+			assert.Equal(t, &tc.want, again)
+			assert.Empty(t, device.sent, "the second call asked the device")
+		})
+	}
+}
+
+// TestSignatureProfile_DeviceErrorIsNotAnAnswer: an error that says nothing
+// about RSA-PSS is returned, leaves no key behind that the TPM would flush and
+// is not cached: the next call reads the device again.
+func TestSignatureProfile_DeviceErrorIsNotAnAnswer(t *testing.T) {
+	for name, tc := range map[string]struct {
+		breaks func(*profileDevice)
+		want   error
+		leaves bool // the TPM refuses to flush
+	}{
+		"algorithms": {
+			breaks: func(d *profileDevice) { d.fail[tpm2.TPMCCGetCapability] = tpm2.TPMRCFailure },
+			want:   tpm2.TPMRCFailure,
+		},
+		"RSA sizes": {
+			breaks: func(d *profileDevice) { d.fail[tpm2.TPMCCTestParms] = tpm2.TPMRCFailure },
+			want:   tpm2.TPMRCFailure,
+		},
+		"create": {
+			breaks: func(d *profileDevice) { d.fail[tpm2.TPMCCCreatePrimary] = tpm2.TPMRCObjectMemory },
+			want:   tpm2.TPMRCObjectMemory,
+		},
+		"sign": {
+			breaks: func(d *profileDevice) { d.fail[tpm2.TPMCCSign] = tpm2.TPMRCFailure },
+			want:   tpm2.TPMRCFailure,
+		},
+		"signature that does not verify": {
+			breaks: func(d *profileDevice) { d.garbage = true },
+			want:   errPSSTestVerify,
+		},
+		"flush": {
+			breaks: func(d *profileDevice) { d.fail[tpm2.TPMCCFlushContext] = tpm2.TPMRCFailure },
+			want:   errPSSTestKey,
+			leaves: true,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			device := fullProfileDevice()
+			device.fail = map[tpm2.TPMCC]tpm2.TPMRC{}
+			tc.breaks(device)
+			tpm := bareTPM(device)
+
+			profile, err := tpm.SignatureProfile()
+			require.ErrorIs(t, err, tc.want)
+			assert.Nil(t, profile)
+			if !tc.leaves {
+				assert.Empty(t, device.loaded, "the test key was left in the TPM")
+			}
+
+			device.fail, device.garbage = nil, false
+			profile, err = tpm.SignatureProfile()
+			require.NoError(t, err)
+			assert.True(t, profile.RSAPSS, "the error was cached as an answer")
+		})
+	}
+}
+
+// TestSignatureProfile_IsReadAgainForANewTransport: the profile of the TPM a
+// reopen replaced is not served for the new one.
+func TestSignatureProfile_IsReadAgainForANewTransport(t *testing.T) {
+	tpm := bareTPM(fullProfileDevice())
+	profile, err := tpm.SignatureProfile()
+	require.NoError(t, err)
+	require.True(t, profile.RSAPSS)
+
+	long := fullProfileDevice()
+	long.saltLen = maxPSSSalt
+	require.NoError(t, tpm.installTransport(long, nil, nil, nil))
+	profile, err = tpm.SignatureProfile()
+	require.NoError(t, err)
+	assert.False(t, profile.RSAPSS)
+}
+
+func TestSignatureProfile_NoTransport(t *testing.T) {
+	_, err := (&TPM2{}).SignatureProfile()
+	require.ErrorIs(t, err, ErrTransportNotInitialized)
+}
+
+// TestCapabilityReads_ShareOneRead: every function that states what the device
+// offers answers from the same read, on a TPM without ECC too.
+func TestCapabilityReads_ShareOneRead(t *testing.T) {
+	device := fullProfileDevice()
+	device.algorithms = []tpm2.TPMAlgID{tpm2.TPMAlgRSA, tpm2.TPMAlgSHA256}
+	tpm := bareTPM(device)
+
+	algorithms, err := tpm.SupportedAlgorithms()
+	require.NoError(t, err)
+	assert.Equal(t, []string{"RSA", "SHA-256"}, algorithms)
+	read := len(device.sent)
+
+	curves, err := tpm.SupportedECCCurves()
+	require.NoError(t, err)
+	assert.Empty(t, curves)
+	fips, err := tpm.IsFIPS140_2()
+	require.NoError(t, err)
+	assert.False(t, fips)
+	_, err = tpm.Capabilities()
+	require.NoError(t, err)
+	assert.Len(t, device.sent, read, "the device was asked again")
+}
+
+// TestSupportedRSAKeyBits_DeviceErrorIsNotCached: sizes a failing device did
+// not answer for are asked again.
+func TestSupportedRSAKeyBits_DeviceErrorIsNotCached(t *testing.T) {
+	device := fullProfileDevice()
+	device.fail = map[tpm2.TPMCC]tpm2.TPMRC{tpm2.TPMCCTestParms: tpm2.TPMRCFailure}
+	tpm := bareTPM(device)
+	assert.Empty(t, tpm.SupportedRSAKeyBits())
+
+	device.fail = nil
+	assert.Equal(t, []int{2048, 3072}, tpm.SupportedRSAKeyBits())
+}
+
+// TestFlushTestKey_RetriesABusyDevice: one refused flush does not leave the
+// test key behind.
+func TestFlushTestKey_RetriesABusyDevice(t *testing.T) {
+	device := &busyFlushDevice{profileDevice: fullProfileDevice(), refusals: 1}
+	profile, err := bareTPM(device).SignatureProfile()
+	require.NoError(t, err)
+	assert.True(t, profile.RSAPSS)
+	assert.Empty(t, device.loaded)
+}
+
+// busyFlushDevice loses the connection on its first TPM2_FlushContext calls.
+type busyFlushDevice struct {
+	*profileDevice
+	refusals int
+}
+
+func (d *busyFlushDevice) Send(cmd []byte) ([]byte, error) {
+	if d.refusals > 0 && tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])) == tpm2.TPMCCFlushContext {
+		d.refusals--
+		return nil, errors.New("device or resource busy")
+	}
+	return d.profileDevice.Send(cmd)
+}

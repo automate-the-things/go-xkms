@@ -14,9 +14,13 @@
 package tpm2
 
 import (
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
@@ -38,6 +42,8 @@ import (
 type DeviceCapabilities struct {
 	algorithms map[tpm2.TPMAlgID]struct{}
 	curves     map[tpm2.TPMECCCurve]struct{}
+	// fips140_2 is the FIPS_140_2 bit of TPM_PT_MODES (queryFIPS140_2).
+	fips140_2 bool
 }
 
 // SupportsAlgorithm reports whether the TPM implements the algorithm.
@@ -93,11 +99,25 @@ func curveName(curve tpm2.TPMECCCurve) string {
 	return fmt.Sprintf("0x%04X", uint16(curve))
 }
 
+// algorithmIDs returns the algorithms the TPM implements in ascending order of
+// identifier, the order TPM_CAP_ALGS reports them in.
+func (c *DeviceCapabilities) algorithmIDs() []tpm2.TPMAlgID {
+	return slices.Sorted(maps.Keys(c.algorithms))
+}
+
+// curveIDs returns the ECC curves the TPM implements in ascending order of
+// identifier, the order TPM_CAP_ECC_CURVES reports them in.
+func (c *DeviceCapabilities) curveIDs() []tpm2.TPMECCCurve {
+	return slices.Sorted(maps.Keys(c.curves))
+}
+
 // Capabilities reads the algorithm and ECC curve sets this TPM implements.
 //
 // The answer is a property of the silicon and firmware and cannot change while
 // the device is open, so it is read once and cached; every later capability
-// check is a map lookup rather than another pair of TPM commands.
+// check is a map lookup rather than another round of TPM commands.
+// SupportedAlgorithms, SupportedECCCurves, IsFIPS140_2 and SignatureProfile
+// answer from the same read.
 //
 // The cache is bound to the transport it was read on (see cachedCaps): an
 // answer read from a TPM that Open replaced while the query ran is not
@@ -107,26 +127,30 @@ func (tpm *TPM2) Capabilities() (*DeviceCapabilities, error) {
 	// one TPM, and the generation read under the pin is that TPM's.
 	t, release := tpm.pinTransport()
 	defer release()
+	entry, err := tpm.capabilitiesOn(t)
+	if err != nil {
+		return nil, err
+	}
+	return entry.caps, nil
+}
+
+// capabilitiesOn returns the cache entry of the TPM on t, a transport the
+// caller has pinned, reading the device when there is none.
+func (tpm *TPM2) capabilitiesOn(t transport.TPM) (*cachedCaps, error) {
 	gen := tpm.transportGen.Load()
 	if cached := tpm.deviceCaps.Load(); cached != nil && cached.gen == gen {
-		return cached.caps, nil
+		return cached, nil
 	}
 	if t == nil {
 		return nil, ErrTransportNotInitialized
 	}
-
-	algorithms, err := queryAlgorithms(t)
+	caps, err := queryCapabilities(t)
 	if err != nil {
 		return nil, err
 	}
-	curves, err := queryECCCurves(t)
-	if err != nil {
-		return nil, err
-	}
-
-	caps := &DeviceCapabilities{algorithms: algorithms, curves: curves}
-	tpm.deviceCaps.Store(&cachedCaps{gen: gen, caps: caps})
-	return caps, nil
+	entry := &cachedCaps{gen: gen, caps: caps}
+	tpm.deviceCaps.Store(entry)
+	return entry, nil
 }
 
 // cachedCaps is a DeviceCapabilities answer and the transport generation
@@ -134,6 +158,65 @@ func (tpm *TPM2) Capabilities() (*DeviceCapabilities, error) {
 type cachedCaps struct {
 	gen  uint64
 	caps *DeviceCapabilities
+	// profile is the SignatureProfile of the same TPM, nil until it was
+	// asked for: it costs a key and a signature, which a caller that needs
+	// the algorithms only does not pay.
+	profile atomic.Pointer[SignatureProfile]
+}
+
+// queryCapabilities reads the algorithms, the ECC curves and the FIPS mode of
+// the TPM on t. It is the only place these are asked of the device.
+func queryCapabilities(t transport.TPM) (*DeviceCapabilities, error) {
+	caps := &DeviceCapabilities{}
+	var err error
+	if caps.algorithms, err = queryAlgorithms(t); err != nil {
+		return nil, err
+	}
+	// A TPM without ECC has no curves to list and may refuse the query.
+	if caps.SupportsAlgorithm(tpm2.TPMAlgECC) {
+		if caps.curves, err = queryECCCurves(t); err != nil {
+			return nil, err
+		}
+	}
+	if caps.fips140_2, err = queryFIPS140_2(t); err != nil {
+		return nil, err
+	}
+	return caps, nil
+}
+
+// queryFIPS140_2 reads the FIPS_140_2 bit of TPM_PT_MODES.
+//
+// Per TCG, TPM2_GetCapability with a property that the TPM does not
+// implement returns the NEXT implemented property starting from the
+// requested index — it does not return an error. Callers that do not
+// verify the returned property index will silently read an unrelated
+// value. This implementation:
+//
+//  1. Verifies the returned property is exactly TPM_PT_MODES before
+//     reading its value.
+//  2. Treats a missing/non-implemented TPM_PT_MODES as "not running in
+//     FIPS mode" (false, nil) — the TPM is not advertising FIPS mode,
+//     which is the correct answer for runtime operational status.
+//  3. Parses the value as a bitfield: TPM_PT_MODES bit 0 = FIPS_140_2.
+//     A non-zero value with bit 0 clear means some other mode bit is
+//     set but not FIPS mode, which must also return false.
+func queryFIPS140_2(t transport.TPM) (bool, error) {
+	resp, err := tpm2.GetCapability{
+		Capability:    tpm2.TPMCapTPMProperties,
+		Property:      uint32(tpm2.TPMPTModes),
+		PropertyCount: 1,
+	}.Execute(t)
+	if err != nil {
+		return false, err
+	}
+	modes, err := resp.CapabilityData.Data.TPMProperties()
+	if err != nil {
+		return false, err
+	}
+	if len(modes.TPMProperty) == 0 || modes.TPMProperty[0].Property != tpm2.TPMPTModes {
+		return false, nil
+	}
+	return modes.TPMProperty[0].Value&0x1 == 0x1, nil
 }
 
 // cachedRSAKeyBits is a SupportedRSAKeyBits answer and the transport
@@ -241,7 +324,9 @@ func supportsParameters(t transport.TPM, parms tpm2.TPMTPublicParms) bool {
 // Each size TPM 2.0 defines is offered to TPM2_TestParms and the device's answer
 // is recorded, so the result describes the silicon rather than this package's
 // expectations. The answer cannot change while the device is open and is cached
-// after the first call.
+// after the first call. An error that is not the device's answer about a size
+// (a lost connection, a TPM out of resources) yields no sizes and is not
+// cached: the next call asks again.
 //
 // Like Capabilities, the cache is bound to the transport generation the
 // sizes were read under.
@@ -250,14 +335,39 @@ func (tpm *TPM2) SupportedRSAKeyBits() []int {
 	// combines sizes from two TPMs.
 	t, release := tpm.pinTransport()
 	defer release()
+	bits, err := tpm.rsaKeyBitsOn(t)
+	if err != nil {
+		return nil
+	}
+	return bits
+}
+
+// rsaKeyBitsOn returns the RSA modulus sizes of the TPM on t, a transport the
+// caller has pinned, asking the device when they are not cached.
+func (tpm *TPM2) rsaKeyBitsOn(t transport.TPM) ([]int, error) {
 	gen := tpm.transportGen.Load()
 	if cached := tpm.rsaKeyBits.Load(); cached != nil && cached.gen == gen {
-		return cached.bits
+		return cached.bits, nil
 	}
+	if t == nil {
+		return nil, ErrTransportNotInitialized
+	}
+	bits, err := queryRSAKeyBits(t)
+	if err != nil {
+		return nil, err
+	}
+	tpm.rsaKeyBits.Store(&cachedRSAKeyBits{gen: gen, bits: bits})
+	return bits, nil
+}
 
+// queryRSAKeyBits offers each modulus size TPM 2.0 defines to TPM2_TestParms.
+// A format-1 response code is the device's verdict on the parameters: the size
+// is not supported. Any other error says nothing about the size and is
+// returned.
+func queryRSAKeyBits(t transport.TPM) ([]int, error) {
 	supported := make([]int, 0, len(definedRSAKeyBits))
 	for _, keyBits := range definedRSAKeyBits {
-		parms := tpm2.TPMTPublicParms{
+		_, err := tpm2.TestParms{Parameters: tpm2.TPMTPublicParms{
 			Type: tpm2.TPMAlgRSA,
 			Parameters: tpm2.NewTPMUPublicParms(
 				tpm2.TPMAlgRSA,
@@ -267,14 +377,16 @@ func (tpm *TPM2) SupportedRSAKeyBits() []int {
 					KeyBits:   tpm2.TPMKeyBits(keyBits),
 				},
 			),
-		}
-		if supportsParameters(t, parms) {
+		}}.Execute(t)
+		var refused tpm2.TPMFmt1Error
+		switch {
+		case err == nil:
 			supported = append(supported, keyBits)
+		case !errors.As(err, &refused):
+			return nil, err
 		}
 	}
-
-	tpm.rsaKeyBits.Store(&cachedRSAKeyBits{gen: gen, bits: supported})
-	return supported
+	return supported, nil
 }
 
 // ParametersNotSupportedError reports that a TPM declined a combination of
