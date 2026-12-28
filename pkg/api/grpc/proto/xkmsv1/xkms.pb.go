@@ -28315,8 +28315,9 @@ type AttestationIMAMeasurements struct {
 	Proven        int64 `protobuf:"varint,4,opt,name=proven,proto3" json:"proven,omitempty"`
 	Unjudged      int64 `protobuf:"varint,5,opt,name=unjudged,proto3" json:"unjudged,omitempty"`
 	OtherRegister int64 `protobuf:"varint,6,opt,name=other_register,json=otherRegister,proto3" json:"other_register,omitempty"`
-	// matched counts the files whose digest equals the signed one, excused the
-	// unlisted files in a folder the signed reference values excuse.
+	// matched counts the files and measured buffers whose digest equals the
+	// signed one, excused the unlisted files in a folder the signed reference
+	// values excuse.
 	Matched int64 `protobuf:"varint,7,opt,name=matched,proto3" json:"matched,omitempty"`
 	Excused int64 `protobuf:"varint,8,opt,name=excused,proto3" json:"excused,omitempty"`
 	// boot_aggregate is "matched", "differs", "missing" or "not_compared";
@@ -28324,8 +28325,10 @@ type AttestationIMAMeasurements struct {
 	BootAggregate string `protobuf:"bytes,9,opt,name=boot_aggregate,json=bootAggregate,proto3" json:"boot_aggregate,omitempty"`
 	// forged names files whose digest differs from the signed one, unknown
 	// files the reference values do not list, uncompared files whose digest
-	// algorithm they state no digest in. omitted counts the paths left out of
-	// the named lists.
+	// algorithm they state no digest in. A measured buffer is named in them by
+	// its recorded name, and unknown also names an entry whose data does not
+	// show whether it measures a file or a buffer. omitted counts the paths
+	// left out of the named lists.
 	Forged     []string `protobuf:"bytes,10,rep,name=forged,proto3" json:"forged,omitempty"`
 	Unknown    []string `protobuf:"bytes,11,rep,name=unknown,proto3" json:"unknown,omitempty"`
 	Uncompared []string `protobuf:"bytes,12,rep,name=uncompared,proto3" json:"uncompared,omitempty"`

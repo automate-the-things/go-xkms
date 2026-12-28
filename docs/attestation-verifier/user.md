@@ -127,6 +127,9 @@ passes with the others. That check needs all of the following:
 - at least one file entry after it;
 - every proven file in the signed reference values with the same digest, or in
   a folder they excuse;
+- every proven measured buffer, such as the kernel's command line at a kexec,
+  in the signed reference values by its recorded name and with the same digest;
+  no folder excuses one;
 - no violation (a file the kernel could not measure) and no entry of another
   register before the quoted value.
 
@@ -144,17 +147,19 @@ the Verifier cannot report it: a list that passes says that the recorded files
 are the signed ones, not that nothing else ran. So the policy must:
 
 - measure every kind of file you want judged;
-- use the template `ima-ng` or `ima-sig`; a list with an entry of another
-  template does not pass, and the result names the template;
+- use the templates `ima-ng`, `ima-sig`, `ima-modsig` and `ima-buf` only; a
+  list with an entry of another template does not pass, and the result names
+  the template;
 - hash files with an algorithm your reference values state a digest in, one of
   SHA-256, SHA-384 or SHA-512;
 - record `boot_aggregate` in the bank you quote; in another bank it cannot be
   compared;
 - extend register 10, not another register.
 
-It must also not measure files you have no signed digest for, such as logs or
-caches: each one is an unknown file and fails the check. Either keep them out
-of the policy, or have the signed reference values excuse their folder. An
+It must also not measure files or buffers you have no signed digest for, such
+as logs or caches: each one is unknown and fails the check. Either keep them
+out of the policy, or, for files, have the signed reference values excuse their
+folder. An
 excused folder is a path that ends in `/`, and never `/` itself.
 
 ## Troubleshooting

@@ -117,7 +117,8 @@ xkmsctl attestation appraise --reference-values <name> \
   the list's class (`measured`, or `declared` with "unanchored (no verified
   quote proves it)"), the entry counts, the files matched and excused, the
   boot aggregate, and one line for each file that is forged, unknown or not
-  compared. Paths are quoted, and `%` and each byte that is not valid UTF-8
+  compared. A measured buffer is counted and named in the same lines as a
+  file, by its recorded name. Paths are quoted, and `%` and each byte that is not valid UTF-8
   are written `%XX`.
 - Exit rule: the command exits 0 only when the result is verified. Otherwise
   it prints the result, then exits non-zero with `ErrAttestationNotVerified`,
