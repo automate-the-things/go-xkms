@@ -204,9 +204,10 @@ func WithOnServing(fn func(*Server) error) Option {
 
 // WithSeed runs the server once over the new data directory before Start
 // starts it: with the default CA section, because xkmsd refuses to start
-// without a CA, and the given backends section, only until fn returns. It is how an operator stores a credential that the configuration
-// names with credential:// and the server needs to start, a PKCS#11 PIN for
-// example: xkmsd resolves the reference before it serves the submit route.
+// without a CA, and the given backends section, only until fn returns. It is
+// how an operator stores a credential that the configuration names with
+// credential:// and the server needs to start, a PKCS#11 PIN for example:
+// xkmsd resolves the reference before it serves the submit route.
 func WithSeed(backends string, fn func(*Server) error) Option {
 	return func(o *options) { o.seedBackends, o.seed = backends, fn }
 }
