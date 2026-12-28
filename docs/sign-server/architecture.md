@@ -91,9 +91,13 @@ allowlist is the access control. List only the uid of the consumer.
 - The server runs inside the owning daemon and has its privileges.
 - The socket's file mode (default `0660`) only has to let the consumer reach
   it; the allowlist decides.
-- The token store (`StateDAOs`, the `pkcs11state` database of the daemon's
-  go-qrdb datastore) holds the PIN verifiers and key objects. It must be
-  private to the daemon and durable for keys to survive a restart.
+- The token store holds the PIN verifiers and key objects. It must be private
+  to the daemon and durable for keys to survive a restart. It is the store of
+  the system tenant of the daemon's go-qrdb node, behind that tenant's seal:
+  while the tenant is sealed the server signs nothing and answers
+  `Unavailable`, and the daemon starts it after the unseal (planned,
+  #4322;
+  [the rule](../pkcs11-provider-module/architecture.md#the-tenants-seal-covers-its-tokens)).
 - Key material stays in the chosen backend; the token records hold only key
   identifiers and public attributes.
 
