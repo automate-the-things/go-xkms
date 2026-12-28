@@ -27,7 +27,7 @@ services:
       retries: 30
       start_period: 3s
 
-  # Pinned by tag and digest (DS-4181): floci 2.3.0 moved to ubi9-micro, which
+  # Pinned by tag and digest: floci 2.3.0 moved to ubi9-micro, which
   # ships no curl, so a curl probe never passes. The image's own bash probe
   # polls GET /_floci/init on 4566 until the emulator reports ready.
   floci:
@@ -79,7 +79,7 @@ volumes:
 secrets:
   gomodauth:
     file: ../../../build/docker/devcontainer/gomodauth.env
-  # Ruling 888: the pool's LAN apt cache as a BuildKit secret, which no
+  # The pool's LAN apt cache as a BuildKit secret, which no
   # layer and no history entry keeps; unset on a hosted runner, it is empty.
   apt_proxy:
     environment: DEVCACHE_APT_PROXY
