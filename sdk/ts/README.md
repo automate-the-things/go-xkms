@@ -39,8 +39,8 @@ try {
 
 Domain clients: `health`, `capabilities`, `auth`, `backends`, `keys`, `certs`,
 `seal`, `frost`, `pin`, `piv`, `ca`, `tenants`, `passwords`,
-`oidcCredentials`, `signingKeys`, `attestation`, `platform`, `tpmPolicies`,
-`credentials`, `users`, `ssh`. Every request/response type mirrors the Go
+`oidcCredentials`, `signingKeys`, `attestation`, `transparencyLog`,
+`platform`, `tpmPolicies`, `credentials`, `users`, `ssh`. Every request/response type mirrors the Go
 DTO json tags exactly; Go `[]byte` members are standard-base64 strings.
 
 Named TPM policies (PCR-bank capture, approval lifecycle, auto-unseal, and

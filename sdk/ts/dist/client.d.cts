@@ -20,6 +20,7 @@ import { SealClient } from './clients/seal.cjs';
 import { SshClient } from './clients/ssh.cjs';
 import { TenantsClient } from './clients/tenants.cjs';
 import { TpmPolicyClient } from './clients/tpmPolicy.cjs';
+import { TransparencyLogClient } from './clients/transparencyLog.cjs';
 import { UsersClient } from './clients/users.cjs';
 /**
  * XkmsClient is the full REST client facade for the xkms web UI: one shared
