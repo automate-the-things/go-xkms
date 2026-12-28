@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
@@ -332,6 +335,63 @@ func TestStoreWritesARecordStoredInAnotherSpelling(t *testing.T) {
 		assert.False(t, swapped)
 		assert.Equal(t, before, stored())
 	})
+}
+
+// A record deleted between the first swap and the read that follows it is a
+// lost swap, not a storage failure, on a store that answers an absent key
+// with an error as on one that answers with no value. Any other read error is
+// returned.
+func TestStoredBytesStoreRecordDeletedBeforeTheRead(t *testing.T) {
+	ctx := context.Background()
+	backend, err := storage.NewFile(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, backend.Close()) })
+	file, err := kvadapter.New(backend)
+	require.NoError(t, err)
+	unreadable := errors.New("disk failure")
+	for name, tc := range map[string]struct {
+		kv      qrdbsdk.KVStore
+		readErr error
+	}{
+		"absent key is an error":  {file, nil},
+		"absent key has no value": {qrdbsdk.NewMemoryKVStore(), nil},
+		"read fails":              {qrdbsdk.NewMemoryKVStore(), unreadable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			atomic, ok := tc.kv.(qrdbsdk.AtomicKVStore)
+			require.True(t, ok)
+			require.NoError(t, atomic.Put(ctx, "k", []byte(`{ "name": "other" }`)))
+			swapped, err := storedBytesStore{&deletedStore{AtomicKVStore: atomic, readErr: tc.readErr}}.
+				CompareAndSwap(ctx, "k", []byte("expected"), []byte("next"))
+			assert.False(t, swapped)
+			require.ErrorIs(t, err, tc.readErr)
+			got, err := atomic.Exists(ctx, "k")
+			require.NoError(t, err)
+			assert.False(t, got)
+		})
+	}
+}
+
+// deletedStore deletes a key right after a swap of it fails, and answers a
+// read with readErr when it is set.
+type deletedStore struct {
+	qrdbsdk.AtomicKVStore
+	readErr error
+}
+
+func (d *deletedStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	swapped, err := d.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+	if err == nil && !swapped {
+		err = d.Delete(ctx, key)
+	}
+	return swapped, err
+}
+
+func (d *deletedStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if d.readErr != nil {
+		return nil, d.readErr
+	}
+	return d.AtomicKVStore.Get(ctx, key)
 }
 
 // racedStore stores another value right after the first read of a key.
