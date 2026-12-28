@@ -495,6 +495,39 @@ func TestModule_SharedWithAnotherPart(t *testing.T) {
 	})
 }
 
+// TestModule_CallsOfAForeignModuleDoNotOverlap: a null argument lets a module
+// assume that calls come one at a time. When another part of the program
+// initialized it so, the calls of all the package's users do.
+func TestModule_CallsOfAForeignModuleDoNotOverlap(t *testing.T) {
+	// callFromTwoUsers makes calls that each wait in the module for another
+	// one, and returns what the last one noted.
+	callFromTwoUsers := func(t *testing.T, path string, milliseconds uintptr) string {
+		users := [2]*module{open(t, path), open(t, path)}
+		var calls sync.WaitGroup
+		for i := range 8 {
+			calls.Go(func() {
+				if rv := users[i%2].call(fnGenerateRandom, 1, 0, milliseconds); rv != ckrOK {
+					t.Errorf("C_GenerateRandom answered %#x", rv)
+				}
+			})
+		}
+		calls.Wait()
+		return lastCall(t, users[0].lib)
+	}
+
+	t.Run("initialized by another part", func(t *testing.T) {
+		path := buildModule(t)
+		another, err := loadLibrary(path)
+		require.NoError(t, err)
+		require.Equal(t, ckrOK, another.call(fnInitialize, 0))
+		require.Equal(t, "C_GenerateRandom returned overlapped=0", callFromTwoUsers(t, path, 20))
+	})
+
+	t.Run("control: initialized by the loader", func(t *testing.T) {
+		require.Equal(t, "C_GenerateRandom returned overlapped=1", callFromTwoUsers(t, buildModule(t), 60_000))
+	})
+}
+
 // TestModule_NoOSLockingRefused: a module that cannot use the operating
 // system's locks is refused, and holds no user.
 // TestModule_CloseWaitsForCalls: close finalizes the module only after a call

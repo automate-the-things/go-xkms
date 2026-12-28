@@ -53,11 +53,19 @@ func openModule(path string) (*module, error) {
 // call calls f and returns what it answered. Every argument that is an
 // address is one of locked memory (see [withLocked]). After close it answers
 // CKR_CRYPTOKI_NOT_INITIALIZED and does not reach the module.
+//
+// Calls run side by side in a module that was initialized with the operating
+// system's locks, as each counted user does. In one that another part of the
+// program initialized, the package's calls run one at a time.
 func (m *module) call(f function, args ...uintptr) ulong {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.closed {
 		return ckrCryptokiNotInitialized
+	}
+	if m.hold.Foreign() {
+		m.lib.single.Lock()
+		defer m.lib.single.Unlock()
 	}
 	return m.lib.call(f, args...)
 }
@@ -78,6 +86,11 @@ func (m *module) close() error {
 // library is a PKCS#11 module mapped into the process.
 type library struct {
 	functions [functionCount]uintptr
+
+	// single is held through each call of a user whose hold is foreign. The
+	// part of the program that initialized the module may have left it to
+	// assume that calls come one at a time, and nothing says whether it did.
+	single sync.Mutex
 }
 
 // libraries holds every module this process has loaded, by the loader's
