@@ -96,7 +96,7 @@ on every other signing call.
 
 The appraisal verbs of `XKMSService` (`pkg/xkms/servicer_attestation.go`)
 are served over REST, QUIC, MCP, gRPC, the Unix socket and the embedded transport. Routes are declared at
-`pkg/api/rest/routes.go:529-537`, handled in
+`pkg/api/rest/routes.go:530-538`, handled in
 `pkg/api/rest/handlers_attestation_appraisal.go:152-238` and called through
 `pkg/api/rest/wire/attestation_appraisal.go:55-148`. Every sdk/go `Client` carries them
 (`transport.Client` embeds `AttestationAppraisalService`, re-exported at
