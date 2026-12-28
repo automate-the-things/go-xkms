@@ -370,14 +370,14 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:728`, `:848`,
-  `:927`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:938`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:729`, `:849`,
+  `:928`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:939`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1096`,
-  `:1105`, `:1118`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1130`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1097`,
+  `:1106`, `:1119`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1131`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
