@@ -472,4 +472,4 @@ The detail behind the `ima-evidence` row of [SPEC.md](../SPEC.md).
 - The result is a claim set of the os layer in the claim registry. The claims include the IMA policy digest, the list's count and aggregate, violations, and the loaded kernel modules with their digests and signers.
 - Acceptance: a recorded list and quote replay and yield os claims.
 
-Built so far (`pkg/attestation/evidence/ima.go`, `pkg/attestation/appraisal/ima.go`): the parser reads the four templates and reports any other as unsupported; an `ima-modsig` file is compared by its own digest, and an `ima-buf` buffer by its recorded name. Still to build: the policy-digest claim, the aggregate and the kernel-module claims.
+Built so far (`pkg/attestation/evidence/ima.go`, `pkg/attestation/appraisal/ima.go`): the parser reads the four templates and reports any other as unsupported; an `ima-modsig` file is compared by its own digest, and a measured buffer by its recorded name. Which of the two an entry measures is read from its quoted data (`IMAEntry.Kind`), not from its template name. Still to build: the policy-digest claim, the aggregate and the kernel-module claims.

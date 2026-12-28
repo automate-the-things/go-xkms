@@ -30,9 +30,10 @@ import (
 
 // The os layer: the list of files the Linux kernel measured (IMA), proven
 // against the quoted register 10 and compared file by file with the signed
-// reference values (docs/plans/3213.md). An ima-buf entry names a measured
-// buffer, not a file: it is compared with the signed buffer names only, and
-// no signed folder excuses it.
+// reference values (docs/plans/3213.md). An entry of a measured buffer names
+// no file: it is compared with the signed buffer names only, and no signed
+// folder excuses it. Which of the two an entry measures is read from its
+// quoted data, never from the list's template name (evidence.IMAEntry.Kind).
 //
 // The list is anchored only when a verified quote selects register 10, the
 // register is not at its reset value, and the list replays to it. Then the
@@ -132,12 +133,13 @@ type IMAMeasurements struct {
 	// lacks one of the registers); empty when the list is not judged. Only
 	// "matched" lets the check pass.
 	BootAggregate string `json:"boot_aggregate,omitempty"`
-	// A measured buffer (an ima-buf entry) is named by its recorded name in
+	// A measured buffer is named by its recorded name in
 	// the lists below, as a file is by its path.
 	// Forged names files whose digest differs from the signed one, Unknown
 	// files the signed reference values do not list (or list under several
 	// paths the recorded name may stand for, with digests the entry matches
-	// only some of), Uncompared files whose
+	// only some of) and entries whose data does not show whether they
+	// measure a file or a buffer, Uncompared files whose
 	// digest algorithm they state no digest in. Each names at most 32
 	// paths; Omitted counts the paths left out. Every path an appraisal
 	// names is in its imaPath form: each '%' and each byte that is not
@@ -308,7 +310,9 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 	if a.judged {
 		entries = entries[:a.replay.Prefix]
 	}
-	c := &imaCounts{m: a.measurements}
+	// Signed buffers are compared even when the manifest carries no file
+	// policy beside them (osFilePolicy).
+	c := &imaCounts{m: a.measurements, compareFiles: refs == "", compareBuffers: refs == "" || len(files) > 0}
 	excusing := folderSet(folders)
 	byName := filesByName(files)
 	m := a.measurements
@@ -323,7 +327,7 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 		}
 		// A buffer's name is chosen by whoever has it measured (a keyring's
 		// description, for one), so a buffer is never the boot_aggregate.
-		if first && e.Path == imaBootAggregate && !e.Violation && e.Template != evidence.IMATemplateBuf {
+		if first && e.Path == imaBootAggregate && !e.Violation && e.Kind() == evidence.IMAKindFile {
 			first = false
 			if a.judged {
 				m.BootAggregate = a.bootAggregate(e)
@@ -331,13 +335,17 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 			continue
 		}
 		first = false
-		c.file(e, byName, excusing, refs == "")
+		c.file(e, byName, excusing)
 	}
 
 	switch {
 	case !a.judged:
 		if refs != "" {
-			return absentCheck(AppraisalCheckIMALog, a.unanchored+"; "+refs)
+			reason := a.unanchored + "; " + refs
+			if c.compareBuffers {
+				reason += c.summary()
+			}
+			return absentCheck(AppraisalCheckIMALog, reason)
 		}
 		return absentCheck(AppraisalCheckIMALog, a.unanchored+c.summary())
 	case m.BootAggregate == imaBootDiffers || c.forged > 0:
@@ -371,6 +379,9 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 		if c.unknown > 0 {
 			parts = append(parts, "files or buffers the signed reference values do not list: "+namePaths(m.Unknown, c.unknown))
 		}
+		if c.ambiguous > 0 {
+			parts = append(parts, "of these, "+strconv.Itoa(c.ambiguous)+" could be a file or a measured buffer by their data, so neither kind of signed entry judges them")
+		}
 		if c.uncompared > 0 {
 			parts = append(parts, "files or buffers without a signed digest in their algorithm: "+namePaths(m.Uncompared, c.uncompared))
 		}
@@ -393,8 +404,11 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 // osFilePolicy returns the signed os file policy of manifest (nil when
 // none verified): its files, buffers and folders, or why there is none to
 // compare a list with. A manifest without os-layer file or folder entries
-// (one that names buffers alone, too) carries no file policy, so it never
-// authorizes a list to replace register 10's signed value (verifier.go keeps the register in the fixed comparison).
+// carries no file policy, so it never authorizes a list to replace register
+// 10's signed value (verifier.go keeps the register in the fixed
+// comparison). One that names buffers alone is such a manifest: its buffers
+// are returned beside the reason, and the list's buffers are still compared
+// with them.
 func osFilePolicy(manifest *refvalue.Manifest) (map[string]refvalue.File, []string, string) {
 	if manifest == nil {
 		return nil, nil, "not evaluated: no signed reference values"
@@ -407,16 +421,20 @@ func osFilePolicy(manifest *refvalue.Manifest) (map[string]refvalue.File, []stri
 	if err != nil {
 		return nil, nil, "reference values: " + err.Error()
 	}
-	isFile := func(f refvalue.File) bool { return !f.IsBuffer() }
-	if len(folders) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(files)), isFile) {
+	if len(files) == 0 && len(folders) == 0 {
 		return nil, nil, reasonNoFilePolicy
 	}
+	isFile := func(f refvalue.File) bool { return !f.IsBuffer() }
+	buffersOnly := len(folders) == 0 && !slices.ContainsFunc(slices.Collect(maps.Values(files)), isFile)
 	// The os entries apply only to the one platform the register entries
 	// name: with two, the attester may be the one they were not signed
 	// for, so the policy is not evaluated and register 10 stays in the
 	// fixed comparison.
 	if err := manifest.BindFilePolicy(); err != nil {
 		return nil, nil, "not evaluated: " + err.Error()
+	}
+	if buffersOnly {
+		return files, nil, reasonNoFilePolicy
 	}
 	return files, folders, ""
 }
@@ -462,26 +480,51 @@ type imaCounts struct {
 	// files is the number of file entries compared after boot_aggregate;
 	// a buffer is no file, so it is not counted.
 	files int
+	// ambiguous is the number of unknown entries whose data fits a file and
+	// a buffer alike.
+	ambiguous int
+	// compareFiles and compareBuffers say which entries there are signed
+	// reference values to compare with; compareFiles implies compareBuffers.
+	compareFiles, compareBuffers bool
 	// named is the bytes of the paths each list of m names.
 	named map[*[]string]int
 }
 
 // file compares one entry, of a file or of a measured buffer, with the
-// signed files, buffers and folders. compare is false when there are no
-// signed files to compare with: only the violations, which the quote proves, are counted.
-func (c *imaCounts) file(e *evidence.IMAEntry, files map[imaKey][]refvalue.File, folders map[string]bool, compare bool) {
+// signed files, buffers and folders. An entry of a kind there are no signed
+// reference values for (compareFiles, compareBuffers) is not judged; the
+// violations, which the quote proves, always are.
+func (c *imaCounts) file(e *evidence.IMAEntry, files map[imaKey][]refvalue.File, folders map[string]bool) {
 	m := c.m
-	buffer := e.Template == evidence.IMATemplateBuf
-	if !buffer {
-		c.files++
-	}
 	if e.Violation {
+		// The kernel records a violation for a file only.
+		c.files++
 		c.violations++
 		m.Violations++
 		c.name(&m.ViolationPathsListed, e.Path)
 		return
 	}
-	if !compare {
+	kind := e.Kind()
+	buffer := kind == evidence.IMAKindBuffer
+	switch kind {
+	case evidence.IMAKindFile:
+		c.files++
+		if !c.compareFiles {
+			return
+		}
+	case evidence.IMAKindBuffer:
+		if !c.compareBuffers {
+			return
+		}
+	default:
+		// Read as a file and as a buffer the entry has two verdicts: a
+		// signed key or folder of one kind never judges the other. Neither
+		// affirms it.
+		if c.compareBuffers {
+			c.ambiguous++
+			c.unknown++
+			c.name(&m.Unknown, e.Path)
+		}
 		return
 	}
 	candidates := files[imaKey{name: e.Path, buffer: buffer}]
@@ -605,20 +648,23 @@ func imaName(path string) string {
 }
 
 // imaKey is what an entry is looked up by: its recorded name, and whether
-// it is a measured buffer (ima-buf) or a file. A signed file never judges a
+// it is a measured buffer or a file. A signed file never judges a
 // buffer that bears its path, nor a signed buffer a file of its name.
 type imaKey struct {
 	name   string
 	buffer bool
 }
 
-// filesByName indexes the signed files and buffers by the name the kernel
-// records for each (imaName): one name holds every signed path it may stand
-// for.
+// filesByName indexes the signed files by the name the kernel records for
+// each (imaName): one name holds every signed path it may stand for. A
+// signed buffer is indexed as signed: its key is the recorded name itself.
 func filesByName(files map[string]refvalue.File) map[imaKey][]refvalue.File {
 	out := make(map[imaKey][]refvalue.File, len(files))
 	for path, f := range files {
-		key := imaKey{name: imaName(path), buffer: f.IsBuffer()}
+		key := imaKey{name: path, buffer: f.IsBuffer()}
+		if !key.buffer {
+			key.name = imaName(path)
+		}
 		out[key] = append(out[key], f)
 	}
 	return out

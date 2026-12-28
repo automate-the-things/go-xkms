@@ -41,8 +41,11 @@ type IMAEntry struct {
 	// Violation writes the entry the kernel writes for a file it could not
 	// measure: zero template digest, zero file digest.
 	Violation bool
-	// Template is "" (ima-ng), "ima-modsig" or "ima-buf".
+	// Template is "" (ima-ng), "ima-sig", "ima-modsig" or "ima-buf".
 	Template string
+	// Signature is the signature field of an ima-sig entry; nil for a file
+	// without one.
+	Signature []byte
 	// ModsigDigest is the SHA-256 of an ima-modsig entry's file without its
 	// appended signature, Modsig that signature; both nil for a file
 	// without one.
@@ -67,7 +70,7 @@ func IMAModsigFile(path string, content, signature []byte) IMAEntry {
 }
 
 // IMABuffer is the ima-buf entry for a measured buffer. FileFor(name,
-// buffer) is its signed entry.
+// buffer) is its signed entry, name with "_" for each space.
 func IMABuffer(name string, buffer []byte) IMAEntry {
 	e := IMAFile(name, buffer)
 	e.Template, e.Buffer = "ima-buf", buffer
@@ -113,6 +116,8 @@ func IMAList(entries ...IMAEntry) (list, pcr10 []byte) {
 		switch template {
 		case "":
 			template = "ima-ng"
+		case "ima-sig":
+			data = append(data, imaField(e.Signature)...)
 		case "ima-modsig":
 			var digest []byte
 			if e.Modsig != nil {

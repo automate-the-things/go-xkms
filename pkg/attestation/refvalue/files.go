@@ -41,7 +41,7 @@ import (
 // The Veraison decoder reads only tagged and uint measurement keys, so a
 // CoMID's text keys are taken out of its encoding before that decoder sees
 // it and set again on the decoded measurements (pathKeys). A path key that
-// ends in "/" names a folder in which files the document does not list are
+// also ends in "/" names a folder in which files the document does not list are
 // allowed (Folders), not a file.
 
 // KeyKindPath is the kind of a text measurement key: it names a file or
@@ -184,15 +184,15 @@ var ErrFileEntry = errors.New("refvalue: file entry is not usable")
 
 // File is the expected content of one file, or of one measured buffer.
 type File struct {
-	// Path is the file's absolute path, or the buffer's name, exactly as
-	// signed.
+	// Path is the file's absolute path, or the buffer's name as the kernel
+	// records it (with "_" for each space), exactly as signed.
 	Path    string
 	digests map[crypto.Hash][]byte
 }
 
 // IsBuffer reports whether the entry names a measured buffer, not a file:
-// its key has no leading "/". It is compared with the ima-buf entries of a
-// list only, and a file with the entries of the other templates only.
+// its key has no leading "/". It is compared with the buffers a list
+// measures only, and a file with its files only.
 func (f File) IsBuffer() bool {
 	return !strings.HasPrefix(f.Path, "/")
 }
@@ -220,7 +220,7 @@ func (m *Manifest) Files() (map[string]File, error) {
 			continue
 		}
 		for _, meas := range rv.Measurements {
-			if meas.Key.Kind != KeyKindPath || strings.HasSuffix(meas.Key.String, "/") {
+			if meas.Key.Kind != KeyKindPath || isFolderKey(meas.Key.String) {
 				continue
 			}
 			f, err := fileEntry(meas)
@@ -273,9 +273,10 @@ func fileEntry(meas Measurement) (File, error) {
 }
 
 // Folders returns, sorted, the folders the manifest names in which files it
-// does not list are allowed: path keys that end in "/". A folder carries no
+// does not list are allowed: path keys that start and end with "/" (one with
+// no leading "/" names a buffer, whatever its last byte). A folder carries no
 // digest (a CoRIM measurement needs a value, so it carries one the Verifier
-// does not read). A folder that is not absolute, is "/" (it would excuse
+// does not read). A folder that is "/" (it would excuse
 // every file), holds a NUL byte or is too long for any path it excuses
 // to fit an IMA entry, is not clean (an empty, "." or ".." element: a folder
 // excuses the paths that begin with it, compared exactly), carries a digest
@@ -295,12 +296,10 @@ func (m *Manifest) Folders() ([]string, error) {
 		}
 		for _, meas := range rv.Measurements {
 			path := meas.Key.String
-			if meas.Key.Kind != KeyKindPath || !strings.HasSuffix(path, "/") {
+			if meas.Key.Kind != KeyKindPath || !isFolderKey(path) {
 				continue
 			}
 			switch {
-			case !strings.HasPrefix(path, "/"):
-				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder " + strconv.Quote(path) + " is not an absolute path"}
 			case path == "/":
 				return nil, &errs.Detail{Err: ErrFileEntry, Detail: "folder \"/\" would excuse every file"}
 			case unmeasurablePath(path, maxFolderPath) != "":
@@ -322,6 +321,12 @@ func (m *Manifest) Folders() ([]string, error) {
 	}
 	sort.Strings(out)
 	return out, nil
+}
+
+// isFolderKey reports whether the text key names a folder: an absolute path
+// that ends in "/".
+func isFolderKey(key string) bool {
+	return strings.HasPrefix(key, "/") && strings.HasSuffix(key, "/")
 }
 
 // cleanFolder reports whether folder, an absolute path ending in "/", has
