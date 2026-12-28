@@ -1304,9 +1304,12 @@ func TestDeriveKeyECDH_ContextInitializationFailure(t *testing.T) {
 func TestEnsureP11Context_CreatesContext(t *testing.T) {
 	b := newProvisionedBackend(t, "ecdh-ctxcreate")
 
-	original := b.p11ctx
+	original, module := b.p11ctx, b.module
 	require.NotNil(t, original)
-	t.Cleanup(func() { b.p11ctx = original })
+	t.Cleanup(func() {
+		require.NoError(t, b.module.close())
+		b.p11ctx, b.module = original, module
+	})
 
 	b.mu.Lock()
 	b.p11ctx = nil
