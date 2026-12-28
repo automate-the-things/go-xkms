@@ -74,37 +74,37 @@ const (
 
 	// HashML-DSA Mechanisms (pre-hashed ML-DSA variants)
 
-	// CKM_HASH_ML_DSA performs HashML-DSA signing and verification (multi-part capable).
+	// CKM_HASH_ML_DSA signs and verifies a message already hashed, HashML-DSA (single-part only).
 	CKM_HASH_ML_DSA MechanismType = 0x0000001f
 
-	// CKM_HASH_ML_DSA_SHA224 performs HashML-DSA with SHA-224 (single-part only).
+	// CKM_HASH_ML_DSA_SHA224 performs HashML-DSA with SHA-224 (single-part or multi-part).
 	CKM_HASH_ML_DSA_SHA224 MechanismType = 0x00000023
 
-	// CKM_HASH_ML_DSA_SHA256 performs HashML-DSA with SHA-256 (single-part only).
+	// CKM_HASH_ML_DSA_SHA256 performs HashML-DSA with SHA-256 (single-part or multi-part).
 	CKM_HASH_ML_DSA_SHA256 MechanismType = 0x00000024
 
-	// CKM_HASH_ML_DSA_SHA384 performs HashML-DSA with SHA-384 (single-part only).
+	// CKM_HASH_ML_DSA_SHA384 performs HashML-DSA with SHA-384 (single-part or multi-part).
 	CKM_HASH_ML_DSA_SHA384 MechanismType = 0x00000025
 
-	// CKM_HASH_ML_DSA_SHA512 performs HashML-DSA with SHA-512 (single-part only).
+	// CKM_HASH_ML_DSA_SHA512 performs HashML-DSA with SHA-512 (single-part or multi-part).
 	CKM_HASH_ML_DSA_SHA512 MechanismType = 0x00000026
 
-	// CKM_HASH_ML_DSA_SHA3_224 performs HashML-DSA with SHA3-224 (single-part only).
+	// CKM_HASH_ML_DSA_SHA3_224 performs HashML-DSA with SHA3-224 (single-part or multi-part).
 	CKM_HASH_ML_DSA_SHA3_224 MechanismType = 0x00000027
 
-	// CKM_HASH_ML_DSA_SHA3_256 performs HashML-DSA with SHA3-256 (single-part only).
+	// CKM_HASH_ML_DSA_SHA3_256 performs HashML-DSA with SHA3-256 (single-part or multi-part).
 	CKM_HASH_ML_DSA_SHA3_256 MechanismType = 0x00000028
 
-	// CKM_HASH_ML_DSA_SHA3_384 performs HashML-DSA with SHA3-384 (single-part only).
+	// CKM_HASH_ML_DSA_SHA3_384 performs HashML-DSA with SHA3-384 (single-part or multi-part).
 	CKM_HASH_ML_DSA_SHA3_384 MechanismType = 0x00000029
 
-	// CKM_HASH_ML_DSA_SHA3_512 performs HashML-DSA with SHA3-512 (single-part only).
+	// CKM_HASH_ML_DSA_SHA3_512 performs HashML-DSA with SHA3-512 (single-part or multi-part).
 	CKM_HASH_ML_DSA_SHA3_512 MechanismType = 0x0000002a
 
-	// CKM_HASH_ML_DSA_SHAKE128 performs HashML-DSA with SHAKE128 (single-part only).
+	// CKM_HASH_ML_DSA_SHAKE128 performs HashML-DSA with SHAKE128 (single-part or multi-part).
 	CKM_HASH_ML_DSA_SHAKE128 MechanismType = 0x0000002b
 
-	// CKM_HASH_ML_DSA_SHAKE256 performs HashML-DSA with SHAKE256 (single-part only).
+	// CKM_HASH_ML_DSA_SHAKE256 performs HashML-DSA with SHAKE256 (single-part or multi-part).
 	CKM_HASH_ML_DSA_SHAKE256 MechanismType = 0x0000002c
 
 	// SLH-DSA (FIPS 205) Mechanisms
@@ -118,37 +118,37 @@ const (
 
 	// HashSLH-DSA Mechanisms (pre-hashed SLH-DSA variants)
 
-	// CKM_HASH_SLH_DSA performs HashSLH-DSA signing and verification (multi-part capable).
+	// CKM_HASH_SLH_DSA signs and verifies a message already hashed, HashSLH-DSA (single-part only).
 	CKM_HASH_SLH_DSA MechanismType = 0x00000034
 
-	// CKM_HASH_SLH_DSA_SHA224 performs HashSLH-DSA with SHA-224 (single-part only).
+	// CKM_HASH_SLH_DSA_SHA224 performs HashSLH-DSA with SHA-224 (single-part or multi-part).
 	CKM_HASH_SLH_DSA_SHA224 MechanismType = 0x00000036
 
-	// CKM_HASH_SLH_DSA_SHA256 performs HashSLH-DSA with SHA-256 (single-part only).
+	// CKM_HASH_SLH_DSA_SHA256 performs HashSLH-DSA with SHA-256 (single-part or multi-part).
 	CKM_HASH_SLH_DSA_SHA256 MechanismType = 0x00000037
 
-	// CKM_HASH_SLH_DSA_SHA384 performs HashSLH-DSA with SHA-384 (single-part only).
+	// CKM_HASH_SLH_DSA_SHA384 performs HashSLH-DSA with SHA-384 (single-part or multi-part).
 	CKM_HASH_SLH_DSA_SHA384 MechanismType = 0x00000038
 
-	// CKM_HASH_SLH_DSA_SHA512 performs HashSLH-DSA with SHA-512 (single-part only).
+	// CKM_HASH_SLH_DSA_SHA512 performs HashSLH-DSA with SHA-512 (single-part or multi-part).
 	CKM_HASH_SLH_DSA_SHA512 MechanismType = 0x00000039
 
-	// CKM_HASH_SLH_DSA_SHA3_224 performs HashSLH-DSA with SHA3-224 (single-part only).
+	// CKM_HASH_SLH_DSA_SHA3_224 performs HashSLH-DSA with SHA3-224 (single-part or multi-part).
 	CKM_HASH_SLH_DSA_SHA3_224 MechanismType = 0x0000003a
 
-	// CKM_HASH_SLH_DSA_SHA3_256 performs HashSLH-DSA with SHA3-256 (single-part only).
+	// CKM_HASH_SLH_DSA_SHA3_256 performs HashSLH-DSA with SHA3-256 (single-part or multi-part).
 	CKM_HASH_SLH_DSA_SHA3_256 MechanismType = 0x0000003b
 
-	// CKM_HASH_SLH_DSA_SHA3_384 performs HashSLH-DSA with SHA3-384 (single-part only).
+	// CKM_HASH_SLH_DSA_SHA3_384 performs HashSLH-DSA with SHA3-384 (single-part or multi-part).
 	CKM_HASH_SLH_DSA_SHA3_384 MechanismType = 0x0000003c
 
-	// CKM_HASH_SLH_DSA_SHA3_512 performs HashSLH-DSA with SHA3-512 (single-part only).
+	// CKM_HASH_SLH_DSA_SHA3_512 performs HashSLH-DSA with SHA3-512 (single-part or multi-part).
 	CKM_HASH_SLH_DSA_SHA3_512 MechanismType = 0x0000003d
 
-	// CKM_HASH_SLH_DSA_SHAKE128 performs HashSLH-DSA with SHAKE128 (single-part only).
+	// CKM_HASH_SLH_DSA_SHAKE128 performs HashSLH-DSA with SHAKE128 (single-part or multi-part).
 	CKM_HASH_SLH_DSA_SHAKE128 MechanismType = 0x0000003e
 
-	// CKM_HASH_SLH_DSA_SHAKE256 performs HashSLH-DSA with SHAKE256 (single-part only).
+	// CKM_HASH_SLH_DSA_SHAKE256 performs HashSLH-DSA with SHAKE256 (single-part or multi-part).
 	CKM_HASH_SLH_DSA_SHAKE256 MechanismType = 0x0000003f
 
 	// TLS 1.2 Extended Master Key Mechanisms

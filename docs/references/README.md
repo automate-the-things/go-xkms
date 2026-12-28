@@ -12,7 +12,8 @@ it, and its verified technical errata. An updating document has a copy here
 only where this repository implements it. "Not followed yet" names the code
 that does not meet the text; the code is changed under the SPEC row that owns
 it. [SHA256SUMS](SHA256SUMS) holds the digest of every copy, those in `rats/`
-and `suit/` too; the pages go-xkms wrote itself have none.
+and `suit/` and the figures too; the pages go-xkms wrote itself have none.
+`.gitattributes` keeps every copy byte for byte in a checkout.
 `internal/buildgates/docs_references_index_test.go` keeps this index, the
 copies and the digests together.
 
@@ -145,10 +146,11 @@ RFC 5246. TLS itself is RFC 9846.
     - `pkg/tpm2/storagekey.go` SRK template: §7.5.1 Storage Primary Key
       (SRK) Templates; IDevID keys: §7.4.2.
 - `DWG_Smart-Card_CCID_Rev110.pdf` — USB Implementers Forum, "Universal Serial
-  Bus Device Class: Smart Card CCID", revision 1.10. No package here implements
-  CCID framing; the virtual USB CCID smartcard is part of
+  Bus Device Class: Smart Card CCID", revision 1.1, 22 April 2005. No package
+  here implements CCID framing; the virtual USB CCID smartcard is part of
   [go-xkey](https://github.com/automate-the-things/go-xkey/tree/main/docs/usb).
-- `kmip-spec-v2.1-os.html`, `kmip-spec-v1.4-os.pdf` — OASIS "Key Management
+- `kmip-spec-v2.1-os.html` with its figures in `kmip-spec-v2.1-os_files/`,
+  `kmip-spec-v1.4-os.pdf` — OASIS "Key Management
   Interoperability Protocol Specification", version 2.1, OASIS Standard,
   14 December 2020, and version 1.4, OASIS Standard, 22 November 2017.
   `pkg/escrow/kmip` is the KMIP client, built on `github.com/ovh/kmip-go`.
@@ -256,29 +258,29 @@ RFC 5246. TLS itself is RFC 9846.
   attestation, with the certificate revocation status list that
   `pkg/attestation/android/revocation.go` checks. Retrieved 2026-12-28.
 - `NIST.SP.800-76-2.pdf` — NIST SP 800-76-2, "Biometric Specifications for
-  Personal Identity Verification".
+  Personal Identity Verification", July 2013.
 - `NIST.SP.800-78-5.pdf` — NIST SP 800-78-5, "Cryptographic Algorithms and Key
-  Sizes for Personal Identity Verification".
-- `pkcs11-3.2.html`, `pkcs11-v3.0-to-v3.2-changes.md` — OASIS "PKCS #11
+  Sizes for Personal Identity Verification", July 2024.
+- `pkcs11-3.2.html` with its figures in `pkcs11-spec-v3.2-os_files/`,
+  `pkcs11-v3.0-to-v3.2-changes.md` — OASIS "PKCS #11
   Specification Version 3.2", OASIS Standard, 3 June 2026, and its changes
   from 3.0, the API `pkg/pkcs11` and `cmd/pkcs11-module` implement.
 - `c2sp-tlog-checkpoint.md`, `c2sp-signed-note.md` — C2SP "Transparency Log
   Checkpoints" and "Note" (signed note), copied verbatim from
   https://github.com/C2SP/C2SP at commit
-  `e5746a0bcda86413310119abb2972e6f78c374fa`. The transparency-log
+  `e5746a0bcda86413310119abb2972e6f78c374fa`, 12 October 2026. The transparency-log
   checkpoint format and its signature key-type encoding (SPEC row
   `transparency-log`).
 - `oci-distribution-spec-v1.1.1.md` — the Open Container Initiative
-  "Distribution Specification", v1.1.1, copied verbatim from
-  https://github.com/opencontainers/distribution-spec (`spec.md` at tag
-  `v1.1.1`). `scripts/ci-registry.sh` `remote_digest` looks a CI image up
+  "Distribution Specification", v1.1.1, 29 January 2025, copied verbatim from
+  https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md. `scripts/ci-registry.sh` `remote_digest` looks a CI image up
   under "Pulling manifests" (a `GET` of `/v2/<name>/manifests/<tag>`, its
   `Accept` list, `404 Not Found` for a manifest the repository lacks) and
   digests the returned manifest itself, since the `Docker-Content-Digest`
   header is optional ("Legacy Docker support HTTP headers").
 - `distribution-token-auth.md` — CNCF Distribution "Token Authentication
   Specification", copied verbatim from https://github.com/distribution/distribution
-  (`docs/content/spec/auth/token.md` at tag `v3.0.0`). The `401` challenge,
+  (`docs/content/spec/auth/token.md` at tag `v3.0.0`, 3 April 2025). The `401` challenge,
   token request and `Bearer` retry `remote_digest` follows when a registry
   asks for a token (GHCR, Gitea).
 - `suit/` — the IETF SUIT manifest and its algorithm profiles, indexed in
