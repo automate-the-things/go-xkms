@@ -615,6 +615,35 @@ func TestMatrix_CryptoPolicyFamily(t *testing.T) {
 	}
 }
 
+// TestMatrix_TransparencyLogFamily: every verb runs on each server transport,
+// and the embedded cells name why they do not.
+func TestMatrix_TransparencyLogFamily(t *testing.T) {
+	if !slices.Contains(CommandFamilies(), CategoryTransparencyLog) {
+		t.Fatalf("family %s is not in CommandFamilies", CategoryTransparencyLog)
+	}
+	verbs := map[string]bool{}
+	for _, def := range CommandsByCategory(CategoryTransparencyLog) {
+		verbs[strings.Join(def.Command, " ")] = true
+	}
+	for _, v := range []string{"append", "head", "inclusion-proof", "consistency-proof"} {
+		if !verbs["transparency-log "+v] {
+			t.Errorf("no definition for transparency-log %s", v)
+		}
+	}
+	for _, p := range CLIProtocols() {
+		cell := MatrixCellFor(CategoryTransparencyLog, p, nil)
+		if p == ProtocolEmbedded {
+			if cell.Runs != 0 || !strings.Contains(cell.Reason, ReasonEmbeddedNoTransparencyLog) {
+				t.Errorf("(transparency-log, embedded): runs=%d reason=%q, want the no-log reason", cell.Runs, cell.Reason)
+			}
+			continue
+		}
+		if want := len(TransparencyLogCommands()); cell.Runs != want {
+			t.Errorf("(transparency-log, %s): %d commands run, want %d", p, cell.Runs, want)
+		}
+	}
+}
+
 // TestMatrix_WorkflowCommands: a workflow command is counted as a run in the
 // matrix but left out of the standalone run, which names its workflow.
 func TestMatrix_WorkflowCommands(t *testing.T) {
