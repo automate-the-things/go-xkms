@@ -89,11 +89,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/cloudaccount"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 )
 
@@ -127,13 +131,13 @@ type FederationConfig struct {
 	// Provider is ProviderAWS, ProviderGCP or ProviderAzure.
 	Provider Provider
 
-	// Account names the cloud account in credentials and errors.
+	// Tenant and Account name the cloud account, both required. The
+	// certificate must carry the SPIFFE ID made of the two,
+	// spiffe://<Tenant>/cloud/<Account>, as its only URI SAN: a certificate
+	// of another tenant, another account or a service is not presented.
+	// Account also names the account in credentials and errors.
+	Tenant  string
 	Account string
-
-	// Identity is the SPIFFE ID the certificate must carry, as
-	// workloadidentity.CloudAccountID builds it. A certificate of another
-	// tenant or another account is not presented.
-	Identity spiffe.WorkloadID
 
 	// Certificate returns the current certificate of the identity, the leaf
 	// first, then its intermediates. PrivateKey is a crypto.Signer. It is
@@ -172,13 +176,15 @@ type exchangeFunc func(ctx context.Context, client *http.Client, cert *tls.Certi
 // federationSource asks the provider at every call.
 type federationSource struct {
 	cfg      FederationConfig
+	id       spiffe.WorkloadID // what the certificate must name
 	exchange exchangeFunc
 }
 
 // NewFederationSource returns a Source that exchanges the certificate of the
 // cloud account for a credential of its provider. It holds the credential and
-// exchanges again before it expires. A refusal by the provider is an
-// *AuthError that names the account.
+// exchanges again before it expires. A refusal by the provider, in its
+// answer or of the certificate in the TLS handshake, is an *AuthError that
+// names the account.
 func NewFederationSource(cfg FederationConfig) (Source, error) {
 	src, err := newFederationSource(cfg)
 	if err != nil {
@@ -191,10 +197,12 @@ func newFederationSource(cfg FederationConfig) (*federationSource, error) {
 	switch {
 	case cfg.Account == "":
 		return nil, fmt.Errorf("%w: no account", errFederationConfig)
-	case cfg.Identity.IsZero():
-		return nil, fmt.Errorf("%w: account %q: no identity", errFederationConfig, cfg.Account)
 	case cfg.Certificate == nil:
 		return nil, fmt.Errorf("%w: account %q: no certificate", errFederationConfig, cfg.Account)
+	}
+	id, err := cloudaccount.ID(cfg.Tenant, cfg.Account)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errFederationConfig, err)
 	}
 
 	var (
@@ -236,7 +244,7 @@ func newFederationSource(cfg FederationConfig) (*federationSource, error) {
 		return nil, fmt.Errorf("%w: account %q: the endpoint is not an https URL with no path", errFederationConfig, cfg.Account)
 	}
 	endpoint.Path = ""
-	return &federationSource{cfg: cfg, exchange: newExchange(cfg, endpoint)}, nil
+	return &federationSource{cfg: cfg, id: id, exchange: newExchange(cfg, endpoint)}, nil
 }
 
 // Credential implements Source with one exchange.
@@ -251,15 +259,16 @@ func (s *federationSource) Credential(ctx context.Context, scope string) (*Crede
 	if err != nil {
 		return nil, fmt.Errorf("cloudidentity: certificate of account %q: %w", s.cfg.Account, err)
 	}
-	cert, err = checkIdentity(cert, s.cfg.Identity, time.Now())
+	cert, err = checkIdentity(cert, s.id, time.Now())
 	if err != nil {
 		return nil, fmt.Errorf("account %q: %w", s.cfg.Account, err)
 	}
 
-	cred, err := s.exchange(ctx, s.client(cert), cert, scope)
+	var presented atomic.Bool
+	cred, err := s.exchange(ctx, s.client(cert, &presented), cert, scope)
 	if err != nil {
 		var status *statusError
-		if errors.As(err, &status) && status.refusal() {
+		if errors.As(err, &status) && status.refusal() || presented.Load() && certificateRefused(err) {
 			return nil, &AuthError{Provider: s.cfg.Provider, Account: s.cfg.Account, Err: err}
 		}
 		return nil, fmt.Errorf("cloudidentity: %s federation of account %q: %w", s.cfg.Provider, s.cfg.Account, err)
@@ -270,21 +279,95 @@ func (s *federationSource) Credential(ctx context.Context, scope string) (*Crede
 
 // client returns the HTTP client of one exchange. It keeps no connection, so
 // none outlives the certificate it was opened with, and follows no redirect,
-// so the proof of the identity reaches the configured endpoint only.
-func (s *federationSource) client(cert *tls.Certificate) *http.Client {
+// so the proof of the identity reaches the configured endpoint only. It sets
+// presented once the peer has asked for the certificate.
+func (s *federationSource) client(cert *tls.Certificate, presented *atomic.Bool) *http.Client {
 	return &http.Client{
 		Transport: &http.Transport{
 			Proxy:             http.ProxyFromEnvironment,
 			DisableKeepAlives: true,
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+				if err != nil {
+					return nil, err
+				}
+				return &readFirstConn{Conn: conn}, nil
+			},
 			TLSClientConfig: &tls.Config{
 				MinVersion: tls.VersionTLS12,
 				RootCAs:    s.cfg.RootCAs,
 				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+					presented.Store(true)
 					return cert, nil
 				},
 			},
 		},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// readFirstConn lets the peer's last words be read after a write has failed.
+// In TLS 1.3 a peer that refuses the certificate sends its alert and closes
+// while the request is being written. net/http drops the connection at the
+// first failed write, with the alert unread. So a failed write passes here for
+// a good one, and its error comes from Read, after all that the peer sent.
+type readFirstConn struct {
+	net.Conn
+	writeErr atomic.Pointer[error]
+}
+
+// Write implements net.Conn. Its error is returned by Read.
+func (c *readFirstConn) Write(b []byte) (int, error) {
+	if _, err := c.Conn.Write(b); err != nil {
+		c.writeErr.CompareAndSwap(nil, &err)
+	}
+	return len(b), nil
+}
+
+// Read implements net.Conn.
+func (c *readFirstConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err != nil {
+		if writeErr := c.writeErr.Load(); writeErr != nil {
+			err = *writeErr
+		}
+	}
+	return n, err
+}
+
+// certificateRefused reports whether err is an alert by which the peer refuses
+// the certificate presented to it. The caller knows that one was presented:
+// without it the same alert is about something else.
+//
+// crypto/tls reports an alert of the peer as a *net.OpError with the Op
+// "remote error". A failure on our side, such as a server certificate that
+// does not verify, has no such Op. The alert has an unexported type of the
+// kind of tls.AlertError, which only QUIC returns, so its number is read by
+// reflection.
+func certificateRefused(err error) bool {
+	var op *net.OpError
+	if !errors.As(err, &op) || op.Op != "remote error" {
+		return false
+	}
+	alert := reflect.ValueOf(op.Err)
+	if alert.Kind() != reflect.Uint8 {
+		return false
+	}
+	// The alerts of RFC 8446, section 6.2, that speak about the certificate
+	// of the peer that gets them. Not among them are handshake_failure (40)
+	// and decrypt_error (51), which have other causes too.
+	switch alert.Uint() {
+	case 42, // bad_certificate
+		43,  // unsupported_certificate
+		44,  // certificate_revoked
+		45,  // certificate_expired
+		46,  // certificate_unknown
+		48,  // unknown_ca
+		49,  // access_denied: valid, but not let in
+		116: // certificate_required
+		return true
+	default:
+		return false
 	}
 }
 
