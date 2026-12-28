@@ -385,6 +385,9 @@ func (tpm *TPM2) nvPolicyReadAuth(index tpm2.TPMHandle, cc tpm2.TPMCC) (tpm2.Aut
 	if err != nil {
 		return tpm2.AuthHandle{}, noopCloser, err
 	}
+	guard := guardSession(closer)
+	closer = guard.close
+	defer tpm.closeSession(closer, "NV policy read")
 	if _, err := (tpm2.PolicyCommandCode{PolicySession: session.Handle(), Code: cc}).Execute(tpm.transport); err != nil {
 		tpm.closeSession(closer, "NV policy read")
 		return tpm2.AuthHandle{}, noopCloser, err
@@ -395,5 +398,5 @@ func (tpm *TPM2) nvPolicyReadAuth(index tpm2.TPMHandle, cc tpm2.TPMCC) (tpm2.Aut
 		tpm.closeSession(closer, "NV policy read")
 		return tpm2.AuthHandle{}, noopCloser, err
 	}
-	return tpm2.AuthHandle{Handle: index, Name: name, Auth: session}, closer, nil
+	return tpm2.AuthHandle{Handle: index, Name: name, Auth: session}, guard.handOver(), nil
 }

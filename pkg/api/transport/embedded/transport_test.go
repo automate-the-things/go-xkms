@@ -418,13 +418,6 @@ func (m *mockService) IsRevoked(_ context.Context, _ *transport.IsRevokedRequest
 	return &transport.IsRevokedResponse{}, nil
 }
 
-func (m *mockService) IssueEKCertificate(_ context.Context, _ *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	if m.shouldFail {
-		return nil, errMock
-	}
-	return &transport.IssueEKCertificateResponse{}, nil
-}
-
 func (m *mockService) IssueAKCertificate(_ context.Context, _ *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	if m.shouldFail {
 		return nil, errMock

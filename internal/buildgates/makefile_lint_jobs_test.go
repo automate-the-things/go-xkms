@@ -119,18 +119,24 @@ func fakeGolangciLint(t *testing.T, failOn string) (pathEnv, logPath string) {
 // extraEnv is added to make's environment.
 func runLint(t *testing.T, jobs, failOn string, extraEnv ...string) (string, []lintJobsPass, []string, error) {
 	t.Helper()
+	return runLintArgs(t, []string{"LINT_JOBS=" + jobs, "LINT_BASE="}, failOn, extraEnv...)
+}
+
+// runLintArgs is runLint with make's variables given by the caller.
+func runLintArgs(t *testing.T, vars []string, failOn string, extraEnv ...string) (string, []lintJobsPass, []string, error) {
+	t.Helper()
 	pathEnv, logPath := fakeGolangciLint(t, failOn)
 	// A base file name that never exists: CI's lint job may have scoped this
 	// checkout to its diff, and these tests count the passes of every module.
-	cmd := exec.Command("make", "-o", "actionlint", "lint", "LINT_JOBS="+jobs, "LINT_CI=",
-		"LINT_BASE=", "LINT_BASE_FILE=lint-jobs-test-no-lint-base")
+	cmd := exec.Command("make", append([]string{"-o", "actionlint", "lint", "LINT_CI=",
+		"LINT_BASE_FILE=lint-jobs-test-no-lint-base"}, vars...)...)
 	cmd.Dir = repoRoot
 	env := []string{pathEnv, "FAKE_LINT_LOG=" + logPath, "FAKE_LINT_FAIL=" + failOn}
 	cmd.Env = lintJobsMakeEnv(append(env, extraEnv...)...)
 	out, runErr := cmd.CombinedOutput()
 	data, err := os.ReadFile(logPath)
 	if err != nil {
-		t.Fatalf("make lint LINT_JOBS=%s ran no golangci-lint: %v\n%s", jobs, err, out)
+		t.Fatalf("make lint %v ran no golangci-lint: %v\n%s", vars, err, out)
 	}
 	absRoot, err := filepath.Abs(repoRoot)
 	if err != nil {
@@ -211,6 +217,43 @@ func TestLintJobsFailingPassFailsTarget(t *testing.T) {
 		}
 		if !strings.Contains(out, "failed: golangci-lint (.) [tags: "+raft+"]") {
 			t.Errorf("make lint LINT_JOBS=%s does not name the failed raft pass:\n%s", jobs, out)
+		}
+	}
+}
+
+// TestLintScope: with a LINT_BASE naming one root package, make lint runs the
+// three root passes on that package alone and no nested module; naming a
+// nested module, it runs that module too (#2801).
+func TestLintScope(t *testing.T) {
+	pkg, err := filepath.Abs(filepath.Join(repoRoot, "internal/buildgates"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for scope, want := range map[string][]string{
+		"echo pkg:internal/buildgates":                       {".", ".", "."},
+		"echo pkg:internal/buildgates; echo module:sdk/go\n": {".", ".", ".", "sdk/go"},
+	} {
+		script := filepath.Join(t.TempDir(), "scope")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\n"+scope+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out, passes, args, runErr := runLintArgs(t, []string{"LINT_JOBS=1", "LINT_BASE=HEAD", "LINT_SCOPE_SCRIPT=" + script}, "")
+		if runErr != nil {
+			t.Fatalf("make lint with the scope %q: %v\n%s", scope, runErr, out)
+		}
+		var dirs []string
+		for i, p := range passes {
+			dirs = append(dirs, p.dir)
+			if p.dir == "." && !slices.Contains(strings.Fields(args[i]), pkg) {
+				t.Errorf("make lint with the scope %q ran golangci-lint %q, want %s in it", scope, args[i], pkg)
+			}
+			if strings.Contains(args[i], "./...") {
+				t.Errorf("make lint with the scope %q ran golangci-lint %q on a whole module", scope, args[i])
+			}
+		}
+		slices.Sort(dirs)
+		if !slices.Equal(dirs, want) {
+			t.Errorf("make lint with the scope %q ran in %q, want %q", scope, dirs, want)
 		}
 	}
 }
