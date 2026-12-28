@@ -38,8 +38,13 @@ eq "the golangci config prints ALL" "ALL" "$(run "$MK" "$GC" sub)"
 SM=$(commit_file sub/go.mod '// sub')
 eq "a nested go.mod prints ALL" "ALL" "$(run "$GC" "$SM" sub)"
 
-IT=$(commit_file test/integration/alpha/alpha_test.go '// more')
-eq "a Go file the selector leaves out (test/integration) prints ALL" "ALL" "$(run "$SM" "$IT" sub)"
+AT=$(commit_file test/integration/alpha/alpha_test.go '// more')
+eq "an integration test file prints its own directory" "pkg:test/integration/alpha" "$(run "$SM" "$AT" sub)"
+PT=$(commit_file pkg/a/a.go '// with a test')
+eq "an integration test file beside a package change adds its directory" \
+	"$(printf 'pkg:pkg/a\npkg:pkg/b\npkg:test/integration/alpha')" "$(run "$SM" "$PT" sub)"
+IT=$(commit_file test/integration/alpha/helper.go 'package alpha')
+eq "a non-test Go file the selector leaves out (test/integration) prints ALL" "ALL" "$(run "$PT" "$IT" sub)"
 
 PU=$(commit_file pkg/u/u.go '// u')
 eq "a root package a listed nested module imports prints the module" \
