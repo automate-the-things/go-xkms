@@ -28,6 +28,7 @@ import (
 
 	"github.com/veraison/go-cose"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -355,6 +356,12 @@ func (o opaqueSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts
 // holds and signs only with a TPM, PKCS#11 or cloud KMS key.
 func (o opaqueSigner) KeyStore() types.StoreType {
 	return o.keyStore
+}
+
+// KMSKey returns the backend's proof of the store that holds the key,
+// with this signer as the one that signs (image.KMSSigner).
+func (o opaqueSigner) KMSKey() kmsprovenance.Key {
+	return kmsprovenance.New(o.KeyStore(), o)
 }
 
 // SignsPKCS1v15 reports whether an RSA key signs PKCS#1 v1.5 when given bare

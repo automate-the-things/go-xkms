@@ -276,6 +276,23 @@ func endorsementPermissions() []qrdbsdk.Permission {
 	}
 }
 
+// deviceConfigurationPermissions returns the configure-devices permission,
+// acme_device_configurations:configure: who may define or delete the device
+// configurations a tenant pre-defines for enroll-01 (go-xkms#2615). The ACME
+// admin routes POST /api/v1/tenants/{id}/device-configurations and DELETE
+// /api/v1/tenants/{id}/device-configurations/{configId} gate on it; that
+// route table is not one of the three surfaces modulePermissions derives
+// from, so it is listed here. go-qrdb (v0.58.7-alpha) has no configure-devices
+// permission: xkms registers the name in go-qrdb's registry, declares its
+// ScopeSelf scope (module_scopes.go) and grants it to Admin with the rest of
+// modulePermissions; Owner holds it through registration. No other role holds
+// it by default, and it carries no governance duty.
+func deviceConfigurationPermissions() []qrdbsdk.Permission {
+	return []qrdbsdk.Permission{
+		qrdbsdk.Permission(auth.ResourceACMEDeviceConfigurations + ":" + auth.ActionConfigure),
+	}
+}
+
 func sharedPasswordAdministerPermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
 		qrdbsdk.Permission(auth.ResourcePasswords + ":" + auth.ActionAdministerShared),
@@ -342,6 +359,10 @@ func modulePermissions() []qrdbsdk.Permission {
 	}
 
 	for _, p := range endorsementPermissions() {
+		set[string(p)] = struct{}{}
+	}
+
+	for _, p := range deviceConfigurationPermissions() {
 		set[string(p)] = struct{}{}
 	}
 

@@ -690,12 +690,30 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// An endorse-01 CSR must also assert the TPM's manufacturer code for the
 	// EK certificate to record. Checked here, before the order moves, so a
 	// device that sends a bad request can correct it and retry.
-	var endorse01Manufacturer string
+	// It must also name the TPM's model and firmware version and the TPM
+	// specification it implements: TCG EK Credential Profile v2.6 §3.2.9 and
+	// the TPM specification attribute make them mandatory in the EK
+	// certificate, and the CA never defaults them.
+	var endorse01Manufacturer, endorse01Model, endorse01Firmware string
+	var endorse01Spec *ca.TCGTPMSpecification
 	if isEndorse01 {
 		var problem *entities.Error
 		endorse01Manufacturer, problem = s.endorse01TPMManufacturer(ctx, account, csr)
 		if problem != nil {
 			writeError(w, problem)
+			return
+		}
+		var err error
+		endorse01Model, endorse01Firmware, err = ca.TCGTPMModelFromCSR(csr)
+		if err != nil {
+			writeError(w, common.BadCSR("endorse-01 certificate request must name the TPM model and firmware version "+
+				"(tcg-at-tpmModel and tcg-at-tpmVersion in a subjectAltName directoryName)"))
+			return
+		}
+		endorse01Spec, err = ca.TCGTPMSpecificationFromCSR(csr)
+		if err != nil {
+			writeError(w, common.BadCSR("endorse-01 certificate request must carry the TPM specification "+
+				"(tcg-at-tpmSpecification extension): "+err.Error()))
 			return
 		}
 	}
@@ -921,6 +939,9 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 
 		// Validated with the CSR, before the order moved to processing.
 		ekRequest.TPMManufacturer = endorse01Manufacturer
+		ekRequest.TPMModel = endorse01Model
+		ekRequest.TPMFirmwareVersion = endorse01Firmware
+		ekRequest.TPMSpecification = endorse01Spec
 		// The approving admin, looked up before the order moved to processing.
 		if endorse01Endorser != nil {
 			ekRequest.ExtraExtensions = append(ekRequest.ExtraExtensions, *endorse01Endorser)

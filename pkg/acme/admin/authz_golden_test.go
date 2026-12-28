@@ -61,6 +61,8 @@ var goldenAdminPermissions = map[string]string{
 	"CreateTenantEAB":                  "acme_eab:create",
 	"CreateTenantIntermediateCA":       "ca:create",
 	"CreateTenantRole":                 "roles:create",
+	"DefineTenantDeviceConfiguration":  "acme_device_configurations:configure",
+	"DeleteTenantDeviceConfiguration":  "acme_device_configurations:configure",
 	"CreateTenantRootCA":               "ca:create",
 	"CreateTenantUser":                 "users:create",
 	"DeleteTenantEAB":                  "acme_eab:delete",

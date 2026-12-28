@@ -91,6 +91,12 @@ var tenantRouteCases = []routeCase{
 	// (endorse_permission_test.go registers it here the same way).
 	{"approve endorsement", http.MethodPost, "/api/v1/tenants/t1/endorsements", auth.ResourceACMEEndorsements, auth.ActionApprove, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 
+	// Defining or deleting a device configuration is the configure-devices
+	// permission (#2615), which xkms registers and grants to Admin
+	// (device_configuration_permission_test.go registers it here the same way).
+	{"define device configuration", http.MethodPost, "/api/v1/tenants/t1/device-configurations", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+	{"delete device configuration", http.MethodDelete, "/api/v1/tenants/t1/device-configurations/42", auth.ResourceACMEDeviceConfigurations, auth.ActionConfigure, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
+
 	{"list roles", http.MethodGet, "/api/v1/tenants/t1/roles", auth.ResourceRoles, auth.ActionList, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser},
 	{"create role", http.MethodPost, "/api/v1/tenants/t1/roles", auth.ResourceRoles, auth.ActionCreate, qrdbsdk.RoleNameSO, qrdbsdk.RoleNameUser},
 	{"get role", http.MethodGet, "/api/v1/tenants/t1/roles/r1", auth.ResourceRoles, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},

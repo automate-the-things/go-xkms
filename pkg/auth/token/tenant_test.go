@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -151,7 +152,39 @@ func TestRefresh_TenantlessRecordOfSystemUserRefreshes(t *testing.T) {
 			rec, err := inner.Get(ctx, family, jti)
 			require.NoError(t, err)
 			require.NotNil(t, rec)
-			assert.Equal(t, tenant, rec.TenantID, "the successor record carries the tenant")
+			assert.Equal(t, qrdbsdk.NormalizeTenantID(tenant), rec.TenantID, "the successor record carries the canonical tenant")
+		})
+	}
+}
+
+// TestMint_SystemRecordIsNotLegacy pins that a session minted for the
+// system tenant under its empty spelling is stored canonical, so a tenant
+// administrator revoking a same-named subject of another tenant leaves it
+// live, while the system tenant's own revocation (in either spelling) ends it.
+func TestMint_SystemRecordIsNotLegacy(t *testing.T) {
+	for _, tc := range refreshStoreCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			store := tc.newStore(t)
+			issuer := newIssuerWithStore(t, store)
+			id := &auth.Identity{Subject: "alice"}
+
+			pair, err := issuer.Mint(ctx, id)
+			require.NoError(t, err)
+			family, jti := refreshClaimsOf(t, pair.RefreshToken)
+			rec, err := store.Get(ctx, family, jti)
+			require.NoError(t, err)
+			require.NotNil(t, rec)
+			assert.Equal(t, qrdbsdk.SystemTenantID, rec.TenantID)
+
+			require.NoError(t, issuer.RevokeBySubject(ctx, "tenant-a", "alice"))
+			pair, err = issuer.Refresh(ctx, pair.RefreshToken)
+			require.NoError(t, err, "another tenant's revocation must not end a system session")
+
+			require.NoError(t, issuer.RevokeBySubject(ctx, "", "alice"))
+			_, err = issuer.Refresh(ctx, pair.RefreshToken)
+			var revoked *RefreshRevokedError
+			require.ErrorAs(t, err, &revoked, "the system tenant's revocation ends it")
 		})
 	}
 }

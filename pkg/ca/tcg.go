@@ -26,6 +26,7 @@ import (
 	"crypto/x509/pkix"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -101,12 +102,20 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	// does not look.
 	var extraExtensions []pkix.Extension
 
-	// Add TCG TPM Specification extension
-	specExt, err := CreateTPMSpecificationExtension(TCGTPMSpecification{
-		Family:   "2.0",
-		Level:    0,
-		Revision: 0,
-	})
+	// The TPM identity and specification are the request's, never defaulted:
+	// a certificate that names a TPM the CA did not hear about would endorse a
+	// TPM it never saw. Both are refused before anything is signed.
+	if err := validateEKTPMIdentity(request); err != nil {
+		return nil, err
+	}
+	if err := validateEKTPMSpecification(request.TPMSpecification); err != nil {
+		return nil, err
+	}
+
+	// TCG EK Credential Profile v2.6 TPM specification attribute: the family,
+	// level and revision of the TPM specification the TPM implements, as the
+	// request states them.
+	specExt, err := CreateTPMSpecificationExtension(*request.TPMSpecification)
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrTCGMandatoryExtension, Detail: "tpm specification", Cause: err}
 	}
@@ -120,12 +129,13 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	// looks. It was once a bare extension under the attribute's own OID,
 	// which no reader recognises, and every IDevID enrollment of a TPM
 	// endorsed here was refused with ErrTCGEKManufacturerUnknown.
-	var directoryNames []pkix.Name
-	if request.TPMManufacturer != "" {
-		if err := ValidateTCGTPMManufacturer(request.TPMManufacturer); err != nil {
-			return nil, err
-		}
-		directoryNames = append(directoryNames, tpmManufacturerDirectoryName(request.TPMManufacturer))
+	//
+	// TCG EK Credential Profile v2.6 §3.2.9: the subjectAltName MUST carry the
+	// TPM manufacturer, its part number (model) and its firmware version, all
+	// three in one directoryName (tcg-at-tpmManufacturer, tcg-at-tpmModel,
+	// tcg-at-tpmVersion). validateEKTPMIdentity refused a request without them.
+	directoryNames := []pkix.Name{
+		tpmDeviceDirectoryName(request.TPMManufacturer, request.TPMModel, request.TPMFirmwareVersion),
 	}
 
 	// The device's model. It was written under tcg-at-tpmModel (2.23.133.2.2)
@@ -224,6 +234,47 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	}
 
 	return cert, nil
+}
+
+// validateEKTPMIdentity refuses an EK certificate request that does not name
+// the TPM: TCG EK Credential Profile v2.6 §3.2.9 makes the TPM manufacturer,
+// model and firmware version mandatory in the subjectAltName. The
+// manufacturer must also be in the form tcg-at-tpmManufacturer carries
+// (ValidateTCGTPMManufacturer).
+func validateEKTPMIdentity(request *CertificateRequest) error {
+	if request == nil {
+		return &errs.Detail{Err: ErrTCGEKTPMIdentityRequired, Detail: "no certificate request"}
+	}
+	var missing []string
+	if strings.TrimSpace(request.TPMManufacturer) == "" {
+		missing = append(missing, "manufacturer")
+	}
+	if strings.TrimSpace(request.TPMModel) == "" {
+		missing = append(missing, "model")
+	}
+	if strings.TrimSpace(request.TPMFirmwareVersion) == "" {
+		missing = append(missing, "firmware version")
+	}
+	if len(missing) > 0 {
+		return &errs.Detail{Err: ErrTCGEKTPMIdentityRequired, Detail: "missing TPM " + strings.Join(missing, ", ")}
+	}
+	return ValidateTCGTPMManufacturer(request.TPMManufacturer)
+}
+
+// validateEKTPMSpecification refuses an EK certificate request without the
+// TPM specification attribute (TCG EK Credential Profile v2.6, TPM
+// specification attribute): family, level and revision come from the request
+// and are never defaulted.
+func validateEKTPMSpecification(spec *TCGTPMSpecification) error {
+	switch {
+	case spec == nil:
+		return &errs.Detail{Err: ErrTCGEKTPMSpecificationRequired, Detail: "no TPM specification"}
+	case strings.TrimSpace(spec.Family) == "":
+		return &errs.Detail{Err: ErrTCGEKTPMSpecificationRequired, Detail: "no TPM specification family"}
+	case spec.Level < 0 || spec.Revision < 0:
+		return &errs.Detail{Err: ErrTCGEKTPMSpecificationRequired, Detail: fmt.Sprintf("negative TPM specification level %d or revision %d", spec.Level, spec.Revision)}
+	}
+	return nil
 }
 
 // IssueAKCertificate is the direct AK certificate route: a bare public key

@@ -884,7 +884,7 @@ func TestGetKeyID(t *testing.T) {
 		t.Fatalf("failed to seed metadata: %v", err)
 	}
 
-	keyID, err := b.getKeyID(context.Background(), "test-key-with-metadata")
+	keyID, err := b.getKeyID(context.Background(), &types.KeyAttributes{CN: "test-key-with-metadata"})
 	if err != nil {
 		t.Fatalf("getKeyID() with metadata: unexpected error: %v", err)
 	}
@@ -897,7 +897,7 @@ func TestGetKeyID(t *testing.T) {
 	// GenerateSymmetricKey attempt to create this exact alias alongside
 	// every key they provision -- see persistence_test.go for the storage
 	// errors and corrupt records that must NOT resolve silently.
-	keyID, err = b.getKeyID(context.Background(), "test-key-no-metadata")
+	keyID, err = b.getKeyID(context.Background(), &types.KeyAttributes{CN: "test-key-no-metadata"})
 	if err != nil {
 		t.Fatalf("getKeyID() without metadata: unexpected error: %v", err)
 	}

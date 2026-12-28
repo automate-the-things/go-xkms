@@ -1,0 +1,296 @@
+# Protobuf surface of trustedca.admin.v1 (api/proto/admin.proto), version v1.
+# One line per service method, message field and enum value. Guarded by
+# internal/publicsurface/proto_surface_test.go (docs/SPEC.md row
+# public-surface-stability). Regenerate with -update-proto-surface; from the
+# version 1 release-candidate freeze a removed or changed line is an
+# incompatible change and is refused.
+field trustedca.admin.v1.AccountInfo 1 id json=id singular uint64
+field trustedca.admin.v1.AccountInfo 2 status json=status singular string
+field trustedca.admin.v1.AccountInfo 3 contact json=contact repeated string
+field trustedca.admin.v1.AccountInfo 4 created_at json=createdAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.AccountInfo 5 terms_of_service_agreed json=termsOfServiceAgreed singular bool
+field trustedca.admin.v1.AccountInfo 6 orders_url json=ordersUrl singular string
+field trustedca.admin.v1.AccountInfo 7 order_count json=orderCount singular int32
+field trustedca.admin.v1.CAStats 1 total_certificates json=totalCertificates singular int32
+field trustedca.admin.v1.CAStats 2 valid_certificates json=validCertificates singular int32
+field trustedca.admin.v1.CAStats 3 revoked_certificates json=revokedCertificates singular int32
+field trustedca.admin.v1.CAStats 4 expired_certificates json=expiredCertificates singular int32
+field trustedca.admin.v1.CAStats 5 total_accounts json=totalAccounts singular int32
+field trustedca.admin.v1.CAStats 6 active_accounts json=activeAccounts singular int32
+field trustedca.admin.v1.CAStats 7 total_orders json=totalOrders singular int32
+field trustedca.admin.v1.CAStats 8 pending_orders json=pendingOrders singular int32
+field trustedca.admin.v1.CAStats 9 completed_orders json=completedOrders singular int32
+field trustedca.admin.v1.CAStatus 1 identity json=identity singular string
+field trustedca.admin.v1.CAStatus 2 initialized json=initialized singular bool
+field trustedca.admin.v1.CAStatus 3 version json=version singular string
+field trustedca.admin.v1.CAStatus 4 started_at json=startedAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.CAStatus 5 key_algorithm json=keyAlgorithm singular string
+field trustedca.admin.v1.CAStatus 6 signature_algo json=signatureAlgo singular string
+field trustedca.admin.v1.CAStatus 7 root_ca json=rootCa singular string
+field trustedca.admin.v1.CAStatus 8 intermediate_ca json=intermediateCa singular string
+field trustedca.admin.v1.CertificateInfo 2 serial_number json=serialNumber singular string
+field trustedca.admin.v1.CertificateInfo 3 subject json=subject singular string
+field trustedca.admin.v1.CertificateInfo 4 issuer json=issuer singular string
+field trustedca.admin.v1.CertificateInfo 5 not_before json=notBefore singular google.protobuf.Timestamp
+field trustedca.admin.v1.CertificateInfo 6 not_after json=notAfter singular google.protobuf.Timestamp
+field trustedca.admin.v1.CertificateInfo 7 status json=status singular string
+field trustedca.admin.v1.CertificateInfo 8 issued_at json=issuedAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.CertificateInfo 9 cert_url json=certUrl singular string
+field trustedca.admin.v1.CreateEABRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.CreateEABRequest 2 purpose json=purpose singular string
+field trustedca.admin.v1.CreateEABRequest 3 expires_in_days json=expiresInDays singular int32
+field trustedca.admin.v1.CreateEABRequest 4 contact json=contact repeated string
+field trustedca.admin.v1.CreateEABRequest 5 external_account_id json=externalAccountId singular string
+field trustedca.admin.v1.CreateEABRequest 6 device_info json=deviceInfo singular trustedca.admin.v1.EABDeviceInfo
+field trustedca.admin.v1.CreateEABRequest 7 metadata json=metadata map map<string,string>
+field trustedca.admin.v1.CreateEABResponse 1 id json=id singular string
+field trustedca.admin.v1.CreateEABResponse 2 mac_key json=macKey singular string
+field trustedca.admin.v1.CreateEABResponse 3 algorithm json=algorithm singular string
+field trustedca.admin.v1.CreateEABResponse 4 expires_at json=expiresAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.CreateTenantRequest 1 id json=id singular string
+field trustedca.admin.v1.CreateTenantRequest 2 name json=name singular string
+field trustedca.admin.v1.CreateTenantRequest 3 settings json=settings singular trustedca.admin.v1.TenantSettings
+field trustedca.admin.v1.CreateTenantRoleRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.CreateTenantRoleRequest 2 name json=name singular string
+field trustedca.admin.v1.CreateTenantRoleRequest 3 permissions json=permissions repeated string
+field trustedca.admin.v1.CreateTenantUserRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.CreateTenantUserRequest 2 username json=username singular string
+field trustedca.admin.v1.CreateTenantUserRequest 3 role_ids json=roleIds repeated string
+field trustedca.admin.v1.DeleteEABRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.DeleteEABRequest 2 kid json=kid singular string
+field trustedca.admin.v1.DeleteTenantRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.DeleteTenantRoleRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.DeleteTenantRoleRequest 2 role_id json=roleId singular string
+field trustedca.admin.v1.DeleteTenantUserRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.DeleteTenantUserRequest 2 user_id json=userId singular string
+field trustedca.admin.v1.DisableAccountRequest 1 account_id json=accountId singular uint64
+field trustedca.admin.v1.EABDeviceInfo 1 device_id json=deviceId singular string
+field trustedca.admin.v1.EABDeviceInfo 2 manufacturer json=manufacturer singular string
+field trustedca.admin.v1.EABDeviceInfo 3 model json=model singular string
+field trustedca.admin.v1.EABDeviceInfo 4 ek_public_key_hash json=ekPublicKeyHash singular string
+field trustedca.admin.v1.EABDeviceInfo 5 tpm_manufacturer json=tpmManufacturer singular string
+field trustedca.admin.v1.EABDeviceInfo 6 tpm_firmware_version json=tpmFirmwareVersion singular string
+field trustedca.admin.v1.EABDeviceInfo 7 metadata json=metadata map map<string,string>
+field trustedca.admin.v1.EABInfo 1 id json=id singular string
+field trustedca.admin.v1.EABInfo 10 created_by json=createdBy singular string
+field trustedca.admin.v1.EABInfo 11 used_at json=usedAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.EABInfo 12 expires_at json=expiresAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.EABInfo 2 tenant_id json=tenantId singular string
+field trustedca.admin.v1.EABInfo 3 purpose json=purpose singular string
+field trustedca.admin.v1.EABInfo 4 status json=status singular string
+field trustedca.admin.v1.EABInfo 5 account_id json=accountId singular uint64
+field trustedca.admin.v1.EABInfo 6 external_account_id json=externalAccountId singular string
+field trustedca.admin.v1.EABInfo 7 device_info json=deviceInfo singular trustedca.admin.v1.EABDeviceInfo
+field trustedca.admin.v1.EABInfo 8 contact json=contact repeated string
+field trustedca.admin.v1.EABInfo 9 created_at json=createdAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.GetAccountRequest 1 account_id json=accountId singular uint64
+field trustedca.admin.v1.GetCertificateRequest 1 serial json=serial singular string
+field trustedca.admin.v1.GetEABRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.GetEABRequest 2 kid json=kid singular string
+field trustedca.admin.v1.GetOrderRequest 1 order_id json=orderId singular uint64
+field trustedca.admin.v1.GetOrderRequest 2 account_id json=accountId singular uint64
+field trustedca.admin.v1.GetTenantRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.GetTenantRoleRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.GetTenantRoleRequest 2 role_id json=roleId singular string
+field trustedca.admin.v1.GetTenantUserRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.GetTenantUserRequest 2 user_id json=userId singular string
+field trustedca.admin.v1.ListAccountsRequest 1 page json=page singular int32
+field trustedca.admin.v1.ListAccountsRequest 2 per_page json=perPage singular int32
+field trustedca.admin.v1.ListAccountsRequest 3 status json=status singular string
+field trustedca.admin.v1.ListAccountsResponse 1 accounts json=accounts repeated trustedca.admin.v1.AccountInfo
+field trustedca.admin.v1.ListAccountsResponse 2 pagination json=pagination singular trustedca.admin.v1.Pagination
+field trustedca.admin.v1.ListCertificatesRequest 1 page json=page singular int32
+field trustedca.admin.v1.ListCertificatesRequest 2 per_page json=perPage singular int32
+field trustedca.admin.v1.ListCertificatesRequest 3 status json=status singular string
+field trustedca.admin.v1.ListCertificatesRequest 4 subject json=subject singular string
+field trustedca.admin.v1.ListCertificatesRequest 5 expires_days json=expiresDays singular int32
+field trustedca.admin.v1.ListCertificatesResponse 1 certificates json=certificates repeated trustedca.admin.v1.CertificateInfo
+field trustedca.admin.v1.ListCertificatesResponse 2 pagination json=pagination singular trustedca.admin.v1.Pagination
+field trustedca.admin.v1.ListEABsRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.ListEABsRequest 2 page json=page singular int32
+field trustedca.admin.v1.ListEABsRequest 3 per_page json=perPage singular int32
+field trustedca.admin.v1.ListEABsRequest 4 status json=status singular string
+field trustedca.admin.v1.ListEABsRequest 5 purpose json=purpose singular string
+field trustedca.admin.v1.ListEABsResponse 1 eabs json=eabs repeated trustedca.admin.v1.EABInfo
+field trustedca.admin.v1.ListEABsResponse 2 pagination json=pagination singular trustedca.admin.v1.Pagination
+field trustedca.admin.v1.ListOrdersRequest 1 page json=page singular int32
+field trustedca.admin.v1.ListOrdersRequest 2 per_page json=perPage singular int32
+field trustedca.admin.v1.ListOrdersRequest 3 account_id json=accountId singular uint64
+field trustedca.admin.v1.ListOrdersRequest 4 status json=status singular string
+field trustedca.admin.v1.ListOrdersResponse 1 orders json=orders repeated trustedca.admin.v1.OrderInfo
+field trustedca.admin.v1.ListOrdersResponse 2 pagination json=pagination singular trustedca.admin.v1.Pagination
+field trustedca.admin.v1.ListTenantRolesRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.ListTenantRolesRequest 2 page json=page singular int32
+field trustedca.admin.v1.ListTenantRolesRequest 3 page_size json=pageSize singular int32
+field trustedca.admin.v1.ListTenantRolesResponse 1 roles json=roles repeated trustedca.admin.v1.Role
+field trustedca.admin.v1.ListTenantRolesResponse 2 total json=total singular int32
+field trustedca.admin.v1.ListTenantRolesResponse 3 has_more json=hasMore singular bool
+field trustedca.admin.v1.ListTenantUsersRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.ListTenantUsersRequest 2 page json=page singular int32
+field trustedca.admin.v1.ListTenantUsersRequest 3 page_size json=pageSize singular int32
+field trustedca.admin.v1.ListTenantUsersResponse 1 users json=users repeated trustedca.admin.v1.User
+field trustedca.admin.v1.ListTenantUsersResponse 2 total json=total singular int32
+field trustedca.admin.v1.ListTenantUsersResponse 3 has_more json=hasMore singular bool
+field trustedca.admin.v1.ListTenantsRequest 1 page json=page singular int32
+field trustedca.admin.v1.ListTenantsRequest 2 per_page json=perPage singular int32
+field trustedca.admin.v1.ListTenantsRequest 3 status json=status singular string
+field trustedca.admin.v1.ListTenantsResponse 1 tenants json=tenants repeated trustedca.admin.v1.TenantInfo
+field trustedca.admin.v1.ListTenantsResponse 2 pagination json=pagination singular trustedca.admin.v1.Pagination
+field trustedca.admin.v1.OrderInfo 1 id json=id singular uint64
+field trustedca.admin.v1.OrderInfo 2 account_id json=accountId singular uint64
+field trustedca.admin.v1.OrderInfo 3 status json=status singular string
+field trustedca.admin.v1.OrderInfo 4 identifiers json=identifiers repeated string
+field trustedca.admin.v1.OrderInfo 5 not_before json=notBefore singular string
+field trustedca.admin.v1.OrderInfo 6 not_after json=notAfter singular string
+field trustedca.admin.v1.OrderInfo 7 expires json=expires singular string
+field trustedca.admin.v1.OrderInfo 8 certificate json=certificate singular string
+field trustedca.admin.v1.OrderInfo 9 created_at json=createdAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.Pagination 1 page json=page singular int32
+field trustedca.admin.v1.Pagination 2 per_page json=perPage singular int32
+field trustedca.admin.v1.Pagination 3 total json=total singular int32
+field trustedca.admin.v1.RevokeCertificateRequest 1 serial json=serial singular string
+field trustedca.admin.v1.RevokeCertificateRequest 2 reason json=reason singular string
+field trustedca.admin.v1.Role 1 id json=id singular string
+field trustedca.admin.v1.Role 2 name json=name singular string
+field trustedca.admin.v1.Role 3 tenant_id json=tenantId singular string
+field trustedca.admin.v1.Role 4 permissions json=permissions repeated string
+field trustedca.admin.v1.Role 5 system json=system singular bool
+field trustedca.admin.v1.Role 6 created_at json=createdAt singular string
+field trustedca.admin.v1.Role 7 updated_at json=updatedAt singular string
+field trustedca.admin.v1.TenantInfo 1 id json=id singular string
+field trustedca.admin.v1.TenantInfo 10 created_by json=createdBy singular string
+field trustedca.admin.v1.TenantInfo 2 name json=name singular string
+field trustedca.admin.v1.TenantInfo 3 status json=status singular string
+field trustedca.admin.v1.TenantInfo 4 root_ca json=rootCa singular trustedca.admin.v1.TenantRootCAInfo
+field trustedca.admin.v1.TenantInfo 5 intermediate_cas json=intermediateCas repeated trustedca.admin.v1.TenantIntermediateCAInfo
+field trustedca.admin.v1.TenantInfo 6 default_intermediate_ca_id json=defaultIntermediateCaId singular string
+field trustedca.admin.v1.TenantInfo 7 settings json=settings singular trustedca.admin.v1.TenantSettings
+field trustedca.admin.v1.TenantInfo 8 created_at json=createdAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.TenantInfo 9 updated_at json=updatedAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.TenantIntermediateCAInfo 1 id json=id singular string
+field trustedca.admin.v1.TenantIntermediateCAInfo 10 created_at json=createdAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.TenantIntermediateCAInfo 11 updated_at json=updatedAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.TenantIntermediateCAInfo 2 common_name json=commonName singular string
+field trustedca.admin.v1.TenantIntermediateCAInfo 3 serial_number json=serialNumber singular string
+field trustedca.admin.v1.TenantIntermediateCAInfo 4 parent_type json=parentType singular string
+field trustedca.admin.v1.TenantIntermediateCAInfo 5 purpose json=purpose singular string
+field trustedca.admin.v1.TenantIntermediateCAInfo 6 key_algorithm json=keyAlgorithm singular string
+field trustedca.admin.v1.TenantIntermediateCAInfo 7 not_before json=notBefore singular google.protobuf.Timestamp
+field trustedca.admin.v1.TenantIntermediateCAInfo 8 not_after json=notAfter singular google.protobuf.Timestamp
+field trustedca.admin.v1.TenantIntermediateCAInfo 9 status json=status singular string
+field trustedca.admin.v1.TenantRootCAInfo 1 common_name json=commonName singular string
+field trustedca.admin.v1.TenantRootCAInfo 2 serial_number json=serialNumber singular string
+field trustedca.admin.v1.TenantRootCAInfo 3 key_algorithm json=keyAlgorithm singular string
+field trustedca.admin.v1.TenantRootCAInfo 4 not_before json=notBefore singular google.protobuf.Timestamp
+field trustedca.admin.v1.TenantRootCAInfo 5 not_after json=notAfter singular google.protobuf.Timestamp
+field trustedca.admin.v1.TenantRootCAInfo 6 status json=status singular string
+field trustedca.admin.v1.TenantRootCAInfo 7 created_at json=createdAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.TenantSettings 1 max_certificates json=maxCertificates singular int32
+field trustedca.admin.v1.TenantSettings 2 max_accounts json=maxAccounts singular int32
+field trustedca.admin.v1.TenantSettings 3 allowed_key_algorithms json=allowedKeyAlgorithms repeated string
+field trustedca.admin.v1.TenantSettings 4 allowed_challenge_types json=allowedChallengeTypes repeated string
+field trustedca.admin.v1.TenantSettings 5 certificate_validity_days json=certificateValidityDays singular int32
+field trustedca.admin.v1.TenantSettings 6 require_eab json=requireEab singular bool
+field trustedca.admin.v1.TenantSettings 7 allow_endorse_01 json=allowEndorse01 singular bool
+field trustedca.admin.v1.TenantSettings 8 allow_enroll_01 json=allowEnroll01 singular bool
+field trustedca.admin.v1.UpdateTenantRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.UpdateTenantRequest 2 name json=name singular string
+field trustedca.admin.v1.UpdateTenantRequest 3 settings json=settings singular trustedca.admin.v1.TenantSettings
+field trustedca.admin.v1.UpdateTenantRoleRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.UpdateTenantRoleRequest 2 role_id json=roleId singular string
+field trustedca.admin.v1.UpdateTenantRoleRequest 3 name json=name singular string
+field trustedca.admin.v1.UpdateTenantRoleRequest 4 permissions json=permissions repeated string
+field trustedca.admin.v1.UpdateTenantUserRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.UpdateTenantUserRequest 2 user_id json=userId singular string
+field trustedca.admin.v1.UpdateTenantUserRequest 3 username json=username singular string
+field trustedca.admin.v1.UpdateTenantUserRequest 4 role_ids json=roleIds repeated string
+field trustedca.admin.v1.User 1 id json=id singular string
+field trustedca.admin.v1.User 2 username json=username singular string
+field trustedca.admin.v1.User 3 tenant_id json=tenantId singular string
+field trustedca.admin.v1.User 4 role_ids json=roleIds repeated string
+field trustedca.admin.v1.User 5 enabled json=enabled singular bool
+field trustedca.admin.v1.User 6 system json=system singular bool
+field trustedca.admin.v1.User 7 created_at json=createdAt singular string
+field trustedca.admin.v1.User 8 updated_at json=updatedAt singular string
+file api/proto/admin.proto package trustedca.admin.v1 syntax proto3
+message trustedca.admin.v1.AccountInfo
+message trustedca.admin.v1.CAStats
+message trustedca.admin.v1.CAStatus
+message trustedca.admin.v1.CertificateInfo
+message trustedca.admin.v1.CreateEABRequest
+message trustedca.admin.v1.CreateEABResponse
+message trustedca.admin.v1.CreateTenantRequest
+message trustedca.admin.v1.CreateTenantRoleRequest
+message trustedca.admin.v1.CreateTenantUserRequest
+message trustedca.admin.v1.DeleteEABRequest
+message trustedca.admin.v1.DeleteTenantRequest
+message trustedca.admin.v1.DeleteTenantRoleRequest
+message trustedca.admin.v1.DeleteTenantUserRequest
+message trustedca.admin.v1.DisableAccountRequest
+message trustedca.admin.v1.EABDeviceInfo
+message trustedca.admin.v1.EABInfo
+message trustedca.admin.v1.GetAccountRequest
+message trustedca.admin.v1.GetCertificateRequest
+message trustedca.admin.v1.GetEABRequest
+message trustedca.admin.v1.GetOrderRequest
+message trustedca.admin.v1.GetTenantRequest
+message trustedca.admin.v1.GetTenantRoleRequest
+message trustedca.admin.v1.GetTenantUserRequest
+message trustedca.admin.v1.ListAccountsRequest
+message trustedca.admin.v1.ListAccountsResponse
+message trustedca.admin.v1.ListCertificatesRequest
+message trustedca.admin.v1.ListCertificatesResponse
+message trustedca.admin.v1.ListEABsRequest
+message trustedca.admin.v1.ListEABsResponse
+message trustedca.admin.v1.ListOrdersRequest
+message trustedca.admin.v1.ListOrdersResponse
+message trustedca.admin.v1.ListTenantRolesRequest
+message trustedca.admin.v1.ListTenantRolesResponse
+message trustedca.admin.v1.ListTenantUsersRequest
+message trustedca.admin.v1.ListTenantUsersResponse
+message trustedca.admin.v1.ListTenantsRequest
+message trustedca.admin.v1.ListTenantsResponse
+message trustedca.admin.v1.OrderInfo
+message trustedca.admin.v1.Pagination
+message trustedca.admin.v1.RevokeCertificateRequest
+message trustedca.admin.v1.Role
+message trustedca.admin.v1.TenantInfo
+message trustedca.admin.v1.TenantIntermediateCAInfo
+message trustedca.admin.v1.TenantRootCAInfo
+message trustedca.admin.v1.TenantSettings
+message trustedca.admin.v1.UpdateTenantRequest
+message trustedca.admin.v1.UpdateTenantRoleRequest
+message trustedca.admin.v1.UpdateTenantUserRequest
+message trustedca.admin.v1.User
+reserved trustedca.admin.v1.CertificateInfo name id
+reserved trustedca.admin.v1.CertificateInfo numbers 1-1
+rpc trustedca.admin.v1.AdminService.CreateEAB(trustedca.admin.v1.CreateEABRequest) returns (trustedca.admin.v1.CreateEABResponse)
+rpc trustedca.admin.v1.AdminService.CreateTenant(trustedca.admin.v1.CreateTenantRequest) returns (trustedca.admin.v1.TenantInfo)
+rpc trustedca.admin.v1.AdminService.CreateTenantRole(trustedca.admin.v1.CreateTenantRoleRequest) returns (trustedca.admin.v1.Role)
+rpc trustedca.admin.v1.AdminService.CreateTenantUser(trustedca.admin.v1.CreateTenantUserRequest) returns (trustedca.admin.v1.User)
+rpc trustedca.admin.v1.AdminService.DeleteEAB(trustedca.admin.v1.DeleteEABRequest) returns (google.protobuf.Empty)
+rpc trustedca.admin.v1.AdminService.DeleteTenant(trustedca.admin.v1.DeleteTenantRequest) returns (google.protobuf.Empty)
+rpc trustedca.admin.v1.AdminService.DeleteTenantRole(trustedca.admin.v1.DeleteTenantRoleRequest) returns (google.protobuf.Empty)
+rpc trustedca.admin.v1.AdminService.DeleteTenantUser(trustedca.admin.v1.DeleteTenantUserRequest) returns (google.protobuf.Empty)
+rpc trustedca.admin.v1.AdminService.DisableAccount(trustedca.admin.v1.DisableAccountRequest) returns (google.protobuf.Empty)
+rpc trustedca.admin.v1.AdminService.GetAccount(trustedca.admin.v1.GetAccountRequest) returns (trustedca.admin.v1.AccountInfo)
+rpc trustedca.admin.v1.AdminService.GetCertificate(trustedca.admin.v1.GetCertificateRequest) returns (trustedca.admin.v1.CertificateInfo)
+rpc trustedca.admin.v1.AdminService.GetEAB(trustedca.admin.v1.GetEABRequest) returns (trustedca.admin.v1.EABInfo)
+rpc trustedca.admin.v1.AdminService.GetOrder(trustedca.admin.v1.GetOrderRequest) returns (trustedca.admin.v1.OrderInfo)
+rpc trustedca.admin.v1.AdminService.GetStats(google.protobuf.Empty) returns (trustedca.admin.v1.CAStats)
+rpc trustedca.admin.v1.AdminService.GetStatus(google.protobuf.Empty) returns (trustedca.admin.v1.CAStatus)
+rpc trustedca.admin.v1.AdminService.GetTenant(trustedca.admin.v1.GetTenantRequest) returns (trustedca.admin.v1.TenantInfo)
+rpc trustedca.admin.v1.AdminService.GetTenantRole(trustedca.admin.v1.GetTenantRoleRequest) returns (trustedca.admin.v1.Role)
+rpc trustedca.admin.v1.AdminService.GetTenantUser(trustedca.admin.v1.GetTenantUserRequest) returns (trustedca.admin.v1.User)
+rpc trustedca.admin.v1.AdminService.ListAccounts(trustedca.admin.v1.ListAccountsRequest) returns (trustedca.admin.v1.ListAccountsResponse)
+rpc trustedca.admin.v1.AdminService.ListCertificates(trustedca.admin.v1.ListCertificatesRequest) returns (trustedca.admin.v1.ListCertificatesResponse)
+rpc trustedca.admin.v1.AdminService.ListEABs(trustedca.admin.v1.ListEABsRequest) returns (trustedca.admin.v1.ListEABsResponse)
+rpc trustedca.admin.v1.AdminService.ListOrders(trustedca.admin.v1.ListOrdersRequest) returns (trustedca.admin.v1.ListOrdersResponse)
+rpc trustedca.admin.v1.AdminService.ListTenantRoles(trustedca.admin.v1.ListTenantRolesRequest) returns (trustedca.admin.v1.ListTenantRolesResponse)
+rpc trustedca.admin.v1.AdminService.ListTenantUsers(trustedca.admin.v1.ListTenantUsersRequest) returns (trustedca.admin.v1.ListTenantUsersResponse)
+rpc trustedca.admin.v1.AdminService.ListTenants(trustedca.admin.v1.ListTenantsRequest) returns (trustedca.admin.v1.ListTenantsResponse)
+rpc trustedca.admin.v1.AdminService.RevokeCertificate(trustedca.admin.v1.RevokeCertificateRequest) returns (google.protobuf.Empty)
+rpc trustedca.admin.v1.AdminService.UpdateTenant(trustedca.admin.v1.UpdateTenantRequest) returns (trustedca.admin.v1.TenantInfo)
+rpc trustedca.admin.v1.AdminService.UpdateTenantRole(trustedca.admin.v1.UpdateTenantRoleRequest) returns (trustedca.admin.v1.Role)
+rpc trustedca.admin.v1.AdminService.UpdateTenantUser(trustedca.admin.v1.UpdateTenantUserRequest) returns (trustedca.admin.v1.User)
+service trustedca.admin.v1.AdminService
