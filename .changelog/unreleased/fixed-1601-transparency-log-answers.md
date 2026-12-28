@@ -1,0 +1,1 @@
+- **An append to a transparency log is answered only when the node confirmed it.** An append the node answers without a result, or with a count of entries other than one, now fails, where it returned an index before. The same holds for the entries the CA itself appends. (#1601)
