@@ -40,4 +40,4 @@ A volume on a node is opened as LUKS2 with a keyslot credential that go-xkms rel
 
 ### Tests
 
-`pkg/luks/keyrelease_test.go`, `pkg/luks/keyrelease_integrity_test.go`, and `make integration-test-luks-key-release` (`test/integration/luks-key-release/`). The test there that changes a block behind the mapping (`luks_integrity_test.go`) needs root and device-mapper, and is skipped without root.
+`pkg/luks/keyrelease_test.go`, `pkg/luks/keyrelease_integrity_test.go`, and `make integration-test-luks-key-release` (`test/integration/luks-key-release/`). The test there that changes a block behind the mapping (`luks_integrity_test.go`) needs root, loop devices, dm-crypt and dm-integrity, and is skipped without root. `make integration-test-luks-key-release-root` runs the suite as root in the devcontainer, on a host that has them; there a skipped test fails the run. No CI job runs that target.
