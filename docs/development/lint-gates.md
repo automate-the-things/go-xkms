@@ -1,6 +1,6 @@
 # Lint gates
 
-> **Status: REFERENCE** · Last verified: 2026-12-27
+> **Status: REFERENCE** · Last verified: 2026-12-28
 > Scope: the lint and static-analysis gates CI's Lint, Lint Gates and Static Analysis jobs run, and the Make target behind each.
 
 This page lists what the `lint`, `lint-gates` and `static-analysis` jobs of
@@ -24,8 +24,8 @@ lint parts check the diff's scope, on every other event each whole module.
 | Gate | Make target | What it enforces |
 |------|-------------|-------------------|
 | actionlint | `make lint` (`make actionlint`) | Every workflow in `.github/workflows/` passes actionlint at `ACTIONLINT_VERSION` (`scripts/tool-pins.sh`): syntax, expressions, runner labels, and every `run:` script through shellcheck when it is installed. The target fails at once when `.github/actionlint.yaml` is missing: that file lists the self-hosted runner labels the workflows may request. `.github/scripts/make-gates-test.sh` proves this gate, and `make trivy`/`make trivy-image`, fail closed with the tool absent (go-xkms#1434). |
-| golangci-lint | `make lint` | The pinned `golangci-lint` version (`GOLANGCI_VERSION` in `scripts/tool-pins.sh`, installed in the toolchain image) against `.golangci.yml`, over every module in `LINT_MODULES` (`.` and `sdk/go`; `Makefile:4777`) under `LINT_TAGS_root` (`TEST_TAGS`, comma-joined), then twice more over the root module under `LINT_TAGS_root_backends` and `LINT_TAGS_root_raft`. With `LINT_BASE=<rev>`, as on a pull request, it lints only the scope of that diff (`scripts/lint-scope.sh`): the changed packages, their direct importers and the directories of changed `test/integration` test files. |
-| go vet | `make vet` | `go vet` passes for the same modules and tag sets as golangci-lint, each with `VET_BUILD_TAGS` added (`Makefile:4958`), and the same `LINT_BASE` scope. Go tooling does not cross a module boundary, so this loops rather than running `go vet ./...` once from the root. |
+| golangci-lint | `make lint` | The pinned `golangci-lint` version (`GOLANGCI_VERSION` in `scripts/tool-pins.sh`, installed in the toolchain image) against `.golangci.yml`, over every module in `LINT_MODULES` (`.` and `sdk/go`; `Makefile:4777`) under `LINT_TAGS_root` (`TEST_TAGS`, comma-joined), then twice more over the root module under `LINT_TAGS_root_backends` and `LINT_TAGS_root_raft`. With `LINT_BASE=<rev>`, as on a pull request, it lints only the scope of that diff (`scripts/lint-scope.sh`): the changed packages, their direct importers (a `test/integration` package that imports a changed package and builds under the unit-test tags included), the directories of changed `test/integration` test files, and each other module that the diff changes or that imports one of those packages, whole. A diff the script cannot scope, such as a `go.mod`, Makefile or `test/integration` helper change, lints every module. |
+| go vet | `make vet` | `go vet` passes for the same modules and tag sets as golangci-lint, each with `VET_BUILD_TAGS` added (`Makefile:4961`), and the same `LINT_BASE` scope. Go tooling does not cross a module boundary, so this loops rather than running `go vet ./...` once from the root. |
 
 The `checks` part runs `.github/scripts/disk-usage-test.sh`,
 `require-tool-test.sh`, `make-gates-test.sh`, `apt-deps-test.sh` and
@@ -33,7 +33,7 @@ The `checks` part runs `.github/scripts/disk-usage-test.sh`,
 
 ### Lint Gates job
 
-The `lint-gates` job runs `make lint-gates` (`Makefile:5066`) beside the Lint
+The `lint-gates` job runs `make lint-gates` (`Makefile:5069`) beside the Lint
 job. Its prerequisites, in order:
 
 | Order | Gate | Make target | What it enforces |
