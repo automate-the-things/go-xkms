@@ -95,12 +95,31 @@ attestation:
 ```
 
 Any value but `off` requires `datastore.mode: standalone`, and an unknown value
-fails validation (`pkg/config/config.go:1908-1914`). The policy (anchors, PCR
+fails validation (`pkg/config/config.go:1914-1920`). The policy (anchors, PCR
 baseline, gated permissions, maximum evidence age) is not configuration: the
 embedder passes it with `server.WithAttestedCallerPolicy`. See
 [Attested Peer](../attested-peer/api.md#installing-the-gate).
 
 ### Backend-Specific Configuration
+
+`backends.awskms.mldsa_probe_keys` (`AWSKMSConfig`,
+`pkg/config/config.go:1275`) lets the AWS KMS backend use ML-DSA:
+
+```yaml
+backends:
+  awskms:
+    # One existing key for each ML-DSA parameter set to be used, each a key ID,
+    # a key ARN or an alias. Empty (default): the backend offers no ML-DSA.
+    mldsa_probe_keys:
+      - alias/xkms-mldsa-65
+```
+
+At start xkmsd signs with each key and verifies the signature, and the backend
+then offers the parameter sets of these keys. It creates no key to find out. A
+key that cannot be read, is no ML-DSA key or fails the round trip stops the
+start. The credentials need `kms:GetPublicKey` and `kms:Sign` on each key. AWS
+KMS signs ML-DSA messages of at most 4096 bytes; a longer one is refused.
+
 - [TPM2 Session Encryption](../tpm2/engineering.md#bus-protection) - TPM 2.0 session encryption (always on, not configurable)
 
 ### TPM Dashboard GUI
