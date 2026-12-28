@@ -322,13 +322,15 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 
 // luks2CipherKeyBits are the volume key sizes go-luks2 formats each LUKS2
 // cipher with: AES-XTS with a 256- or 512-bit key, split into two halves,
-// aes-cbc-essiv:sha256 with a 256-bit key. A keyed LUKS2 cipher check
+// aes-cbc-essiv:sha256 and aes-gcm-random with a 256-bit key. The key of an
+// HMAC integrity mode is not part of the size. A keyed LUKS2 cipher check
 // admits a cipher only under a volume key of one of its sizes (canUse) and
 // rates AES-XTS by the key size's XTS reading (effectiveStrength), as
 // discovery pairs them.
 var luks2CipherKeyBits = map[Name][]int{
 	"aes-xts-plain64":      {256, 512},
 	"aes-cbc-essiv:sha256": {256},
+	"aes-gcm-random":       {256},
 }
 
 // keyAlgorithmOf returns the key algorithm, and for a DHKEM suite the
