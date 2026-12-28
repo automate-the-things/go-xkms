@@ -39,6 +39,26 @@ const (
 
 	// tenantIssuedCertificatesEntity names the records below that prefix.
 	tenantIssuedCertificatesEntity = "/issued-certificates"
+
+	// deploymentClaimsEntity and tenantDeploymentClaimsEntity are the same two
+	// names for the deployment claims.
+	deploymentClaimsEntity       = "acme:deployment-claims"
+	tenantDeploymentClaimsEntity = "/deployment-claims"
+
+	// deploymentClaimLease is how long a deployment claim counts after its
+	// holder last renewed it. A holder that died renews nothing, so its claim
+	// ends with the lease.
+	deploymentClaimLease = time.Minute
+
+	// deploymentClaimAttempts is how often a claim is tried. Two processes that
+	// claim at the same moment both withdraw and try again.
+	deploymentClaimAttempts = 5
+
+	// deploymentClaimPause is the shortest wait between two attempts.
+	deploymentClaimPause = 50 * time.Millisecond
+
+	// deploymentClaimPage is how many claims are read at once.
+	deploymentClaimPage = 100
 )
 
 // errEmptyRecord reports a record that holds no certificate.
@@ -120,29 +140,39 @@ type issuedCertificateStore struct {
 // openIssuedCertificates opens the records of the client cfg describes, under
 // its tenant's prefix when it has a tenant.
 func openIssuedCertificates(cfg *Config) (*issuedCertificateStore, error) {
-	entityType := issuedCertificatesEntity
+	backend, records, err := openClientRecords(cfg, issuedCertificatesEntity, tenantIssuedCertificatesEntity,
+		"Name", func() *issuedCertificateRecord { return &issuedCertificateRecord{} })
+	if err != nil {
+		return nil, err
+	}
+	return &issuedCertificateStore{backend: backend, records: records}, nil
+}
+
+// openClientRecords opens the store of the client cfg describes and the DAO of
+// one of its entities, whose ID derives from the field naturalKey. The entity
+// type is entity, or tenantEntity below the prefix of the client's tenant.
+func openClientRecords[T qrdbsdk.Entity](cfg *Config, entity, tenantEntity, naturalKey string, newEntity func() T) (xkmsstorage.Backend, qrdbsdk.GenericDAO[T], error) {
 	if cfg.TenantID != "" {
 		if err := xkmsstorage.ValidateTenantID(cfg.TenantID); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		entityType = tenantStatePrefix + cfg.TenantID + tenantIssuedCertificatesEntity
+		entity = tenantStatePrefix + cfg.TenantID + tenantEntity
 	}
 
 	backend, err := createStateBackend(cfg.Storage)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	kv, err := kvadapter.New(backend)
 	if err != nil {
-		return nil, errors.Join(err, backend.Close())
+		return nil, nil, errors.Join(err, backend.Close())
 	}
-	records, err := dao.New(dao.NewStoreFactory(kv), "", entityType,
-		func() *issuedCertificateRecord { return &issuedCertificateRecord{} },
-		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Name")))
+	records, err := dao.New(dao.NewStoreFactory(kv), "", entity, newEntity,
+		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator(naturalKey)))
 	if err != nil {
-		return nil, errors.Join(err, backend.Close())
+		return nil, nil, errors.Join(err, backend.Close())
 	}
-	return &issuedCertificateStore{backend: backend, records: records}, nil
+	return backend, records, nil
 }
 
 // load returns the record of name, or nil when there is none.
@@ -185,4 +215,83 @@ func (s *issuedCertificateStore) remove(ctx context.Context, stored *issuedCerti
 // close releases the store.
 func (s *issuedCertificateStore) close() error {
 	return s.backend.Close()
+}
+
+// deploymentClaim says that one holder orders or deploys the certificate of a
+// specification. Each holder writes a record of its own: the store's guarded
+// writes exclude only the callers of one open handle, not another process, so
+// no claim may depend on them.
+type deploymentClaim struct {
+	ID uint64 `json:"id"`
+
+	// Holder is a random value and the record's natural key.
+	Holder string `json:"holder"`
+
+	// Name is the specification's name.
+	Name string `json:"name"`
+
+	// Expires is when the claim ends unless its holder renews it.
+	Expires time.Time `json:"expires"`
+}
+
+// EntityID returns the claim's ID.
+func (c *deploymentClaim) EntityID() uint64 { return c.ID }
+
+// SetEntityID sets the claim's ID.
+func (c *deploymentClaim) SetEntityID(id uint64) { c.ID = id }
+
+// withDeploymentClaims runs use on the claims of the client cfg describes.
+func withDeploymentClaims(cfg *Config, use func(qrdbsdk.GenericDAO[*deploymentClaim]) error) error {
+	backend, claims, err := openClientRecords(cfg, deploymentClaimsEntity, tenantDeploymentClaimsEntity,
+		"Holder", func() *deploymentClaim { return &deploymentClaim{} })
+	if err != nil {
+		return err
+	}
+	return errors.Join(use(claims), backend.Close())
+}
+
+// takeClaim writes claim for the length of lease and reports whether it holds.
+// It holds when no other live claim names the specification. The claim is
+// written before the others are read, so of two processes at least one sees the
+// other: both may withdraw, and never do both hold. A claim whose lease has
+// passed is deleted.
+func takeClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim], claim *deploymentClaim, lease time.Duration) (bool, error) {
+	claim.Expires = time.Now().Add(lease).UTC()
+	if err := claims.Save(ctx, claim); err != nil {
+		return false, err
+	}
+	free, err := noOtherClaim(ctx, claims, claim)
+	if err != nil || !free {
+		return false, errors.Join(err, claims.Delete(context.WithoutCancel(ctx), claim))
+	}
+	return true, nil
+}
+
+// noOtherClaim reports whether claim is the only live claim of its name.
+func noOtherClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim], claim *deploymentClaim) (bool, error) {
+	var expired []*deploymentClaim
+	for page := 1; ; page++ {
+		found, err := claims.Page(ctx, qrdbsdk.PageQuery{Page: page, PageSize: deploymentClaimPage})
+		if err != nil {
+			return false, err
+		}
+		for _, other := range found.Entities {
+			switch {
+			case other.Name != claim.Name || other.Holder == claim.Holder:
+			case time.Now().Before(other.Expires):
+				return false, nil
+			default:
+				expired = append(expired, other)
+			}
+		}
+		if !found.HasMore {
+			break
+		}
+	}
+	for _, other := range expired {
+		if _, err := claims.DeleteIfMatch(ctx, other); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
 }

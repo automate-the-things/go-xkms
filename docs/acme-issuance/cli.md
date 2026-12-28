@@ -204,6 +204,7 @@ deploy` fails with `ErrDeployFailed` and writes nothing.
 | The state cannot be read before the order | `cert request` and `cert renew` fail before an order is made |
 | The certificate was issued but could not be recorded | The command fails, and the error gives the certificate's serial number in hexadecimal |
 | The certificate was recorded but its deployment did not finish | The command fails. For a spec with `renewal.auto: true` and a `deploy` section, the renewal service deploys the certificate again while it holds the key, and orders a replacement when the key is gone |
+| Another process is ordering or deploying the certificate of a spec with a `deploy` section | `cert request`, `cert renew` and `cert deploy` fail before an order is made or a file is written. The renewal service leaves the spec alone until its next check. A process that died blocks others for at most a minute |
 | The certificate was revoked but its record could not be deleted | `cert revoke` fails, and the error says that the certificate is revoked. The record still reads as issued |
 
 `cert revoke`, run as a command of its own, finds the record but fails. The
