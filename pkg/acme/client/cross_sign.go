@@ -410,7 +410,8 @@ challengeFound:
 
 // crossSignAuthorization brings the authorization at authzURL to valid, with
 // challengeSetup answering the first supported challenge the server offers.
-// Once set up, the challenge is cleaned up however the authorization ends. An
+// Once challengeSetup was called, challengeCleanup is called exactly once,
+// however the authorization ends and also when challengeSetup itself failed. An
 // authorization that is already valid is left alone.
 func (c *Client) crossSignAuthorization(
 	ctx context.Context,
@@ -444,11 +445,13 @@ func (c *Client) crossSignAuthorization(
 	if err != nil {
 		return caerrors.InternalServerError("failed to generate key authorization: %v", err)
 	}
-	if err := challengeSetup(challenge.Type, challenge.Token, keyAuth); err != nil {
-		return caerrors.InternalServerError("challenge setup failed: %v", err)
-	}
+	// Deferred before the setup runs: a setup that fails may have created
+	// something first.
 	if challengeCleanup != nil {
 		defer challengeCleanup(challenge.Type)
+	}
+	if err := challengeSetup(challenge.Type, challenge.Token, keyAuth); err != nil {
+		return caerrors.InternalServerError("challenge setup failed: %v", err)
 	}
 
 	// Accept the challenge
@@ -475,8 +478,10 @@ func (c *Client) crossSignAuthorization(
 //   - csr: The original Certificate Signing Request in DER format
 //   - certDER: The certificate to be cross-signed in DER format
 //   - challengeSetup: Function to set up the challenge response
-//   - challengeCleanup: Function to clean up a challenge that was set up. It
-//     is called however the authorization ends, and may be nil
+//   - challengeCleanup: Function to clean up after challengeSetup. It is called
+//     exactly once for each call of challengeSetup, however the authorization
+//     ends and also when challengeSetup returned an error, so it must cope with
+//     a challenge that was set up in part or not at all. It may be nil
 //
 // Returns:
 //   - The cross-signed x509 certificate
