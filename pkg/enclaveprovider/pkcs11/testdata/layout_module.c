@@ -35,6 +35,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "pkcs11.h"
 
@@ -64,7 +65,7 @@ static int initialized;
 static int finalize_failures;
 static int underruns;
 
-/* changed is signalled when held or let_go changes. */
+/* changed is signalled when held or let_go changes, or two calls overlap. */
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
 static int held;
 static int let_go;
@@ -407,6 +408,37 @@ CK_RV C_CancelFunction(CK_SESSION_HANDLE hSession)
 	LEAVE(CKR_OK);
 }
 
+/*
+ * C_GenerateRandom makes no random data. It stays in the module until another
+ * call of it is inside too, for ulRandomLen milliseconds at most, and notes
+ * whether two calls have ever overlapped.
+ */
+CK_RV C_GenerateRandom(CK_SESSION_HANDLE hSession, CK_BYTE_PTR pRandomData, CK_ULONG ulRandomLen)
+{
+	static int inside, overlapped;
+	struct timespec until;
+
+	(void)hSession;
+	(void)pRandomData;
+	ENTER_INITIALIZED();
+	clock_gettime(CLOCK_REALTIME, &until);
+	until.tv_sec += (time_t)(ulRandomLen / 1000);
+	until.tv_nsec += (long)(ulRandomLen % 1000) * 1000000;
+	if (until.tv_nsec >= 1000000000) {
+		until.tv_sec++;
+		until.tv_nsec -= 1000000000;
+	}
+	if (++inside > 1) {
+		overlapped = 1;
+		pthread_cond_broadcast(&changed);
+	}
+	while (!overlapped && pthread_cond_timedwait(&changed, &lock, &until) == 0)
+		;
+	inside--;
+	note("C_GenerateRandom returned overlapped=%d", overlapped);
+	LEAVE(CKR_OK);
+}
+
 #ifndef NO_SYMBOL
 /* The functions left out are null, as a test of the provider expects. */
 static CK_FUNCTION_LIST list = {
@@ -428,6 +460,7 @@ static CK_FUNCTION_LIST list = {
 	.C_Encrypt = C_Encrypt,
 	.C_DecryptInit = C_DecryptInit,
 	.C_Decrypt = C_Decrypt,
+	.C_GenerateRandom = C_GenerateRandom,
 	.C_GetFunctionStatus = C_GetFunctionStatus,
 	.C_CancelFunction = C_CancelFunction,
 	.C_WaitForSlotEvent = C_WaitForSlotEvent,
