@@ -291,7 +291,7 @@ Regenerate the stubs with `make proto`.
 ### `trustedca.admin.v1.AdminService`
 
 Defined in `api/proto/admin.proto:29` and served by the ACME server
-(`pkg/acme/api/server/server.go:870`, `:919`). See
+(`pkg/acme/api/server/server.go:876`, `:925`). See
 [acme-issuance](../acme-issuance/api.md).
 
 | Area | RPCs |
@@ -300,6 +300,7 @@ Defined in `api/proto/admin.proto:29` and served by the ACME server
 | EAB | `CreateEAB`, `GetEAB`, `DeleteEAB`, `ListEABs` |
 | Tenant roles | `CreateTenantRole`, `GetTenantRole`, `UpdateTenantRole`, `DeleteTenantRole`, `ListTenantRoles` |
 | Tenant users | `CreateTenantUser`, `GetTenantUser`, `UpdateTenantUser`, `DeleteTenantUser`, `ListTenantUsers` |
+| Kubernetes cluster CAs | `CreateKubernetesClusterCAs`, `GetKubernetesClusterCAs`, `RotateKubernetesClusterCAs`, `DeleteKubernetesClusterCAs` |
 | Certificates | `ListCertificates`, `GetCertificate`, `RevokeCertificate` |
 | Accounts | `ListAccounts`, `GetAccount`, `DisableAccount` |
 | Orders | `ListOrders`, `GetOrder` |

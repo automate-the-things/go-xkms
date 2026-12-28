@@ -834,22 +834,22 @@ func TestKubernetesProfiles_IssuerMustBeTenantClusterCA(t *testing.T) {
 		signer crypto.Signer
 		cert   *x509.Certificate
 	}{
-		"CA's own key":                       {nil, nil},
-		"cluster certificate, CA's own key":  {nil, k.cert},
-		"another tenant's cluster CA":        {other.key, other.cert},
-		"not a CA":                           {notCA.key, notCA.cert},
-		"issuer names no tenant":             {noTenant.key, noTenant.cert},
-		"signer is not the issuer's key":     {newECKey(t, elliptic.P256()), k.cert},
-		"CA's own key and certificate":       {caSigner, caCert},
-		"no tenant record":                   {noRecord.key, noRecord.cert},
-		"recorded for another tenant":        {otherRecord.key, otherRecord.cert},
-		"self-made, not under the root":  {selfMade.key, selfMade.cert},
-		"cluster CA under the shared CA": {underSharedCA.key, underSharedCA.cert},
-		"no longer in the record": {revoked.key, revoked.cert},
-		"expired":                            {expired.key, expired.cert},
-		"no role":                            {noRole.key, noRole.cert},
-		"two roles":                          {twoRoles.key, twoRoles.cert},
-		"unknown role":                       {unknownRole.key, unknownRole.cert},
+		"CA's own key":                      {nil, nil},
+		"cluster certificate, CA's own key": {nil, k.cert},
+		"another tenant's cluster CA":       {other.key, other.cert},
+		"not a CA":                          {notCA.key, notCA.cert},
+		"issuer names no tenant":            {noTenant.key, noTenant.cert},
+		"signer is not the issuer's key":    {newECKey(t, elliptic.P256()), k.cert},
+		"CA's own key and certificate":      {caSigner, caCert},
+		"no tenant record":                  {noRecord.key, noRecord.cert},
+		"recorded for another tenant":       {otherRecord.key, otherRecord.cert},
+		"self-made, not under the root":     {selfMade.key, selfMade.cert},
+		"cluster CA under the shared CA":    {underSharedCA.key, underSharedCA.cert},
+		"no longer in the record":           {revoked.key, revoked.cert},
+		"expired":                           {expired.key, expired.cert},
+		"no role":                           {noRole.key, noRole.cert},
+		"two roles":                         {twoRoles.key, twoRoles.cert},
+		"unknown role":                      {unknownRole.key, unknownRole.cert},
 	}
 	for name, issuer := range issuers {
 		t.Run("client "+name, func(t *testing.T) {

@@ -554,6 +554,11 @@ func TestKubernetesIssuerLookup_FailsClosed(t *testing.T) {
 	_, err = svc.kubernetesIssuer(ctx, kubeTenant, issuer)
 	require.Error(t, err)
 
+	dao, errStoreDown := svc.tenantDAO, errors.New("tenant store unavailable")
+	svc.tenantDAO = &failingGetTenantDAO{GenericDAO: dao, getErr: errStoreDown}
+	_, err = svc.kubernetesIssuer(ctx, kubeTenant, issuer)
+	require.ErrorIs(t, err, errStoreDown)
+
 	svc.tenantDAO = nil
 	_, err = svc.kubernetesIssuer(ctx, kubeTenant, issuer)
 	require.ErrorIs(t, err, ErrTenantCAKeysNotConfigured)
