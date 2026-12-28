@@ -150,10 +150,28 @@ func TestMap_ReservedSignerNameUntouched(t *testing.T) {
 	pcr.Spec.SignerName = "kubernetes.io/kube-apiserver-client-pod"
 	refused(t, pcr, ErrNotOurs)
 
-	// Not even for a tenant of that name.
-	pcr.Spec.SignerName = "kubernetes.io/pod"
-	if _, err := Map("kubernetes.io", pcr); !errors.Is(err, ErrNotOurs) {
-		t.Errorf("Map for tenant kubernetes.io err = %v, want ErrNotOurs", err)
+	// Not even for a tenant whose own signer name is a reserved one.
+	for _, tenant := range []string{"kubernetes.io", "kubernetes.io.example"} {
+		pcr.Spec.SignerName = SignerName(tenant)
+		if _, err := Map(tenant, pcr); !errors.Is(err, ErrNotOurs) {
+			t.Errorf("Map for tenant %s err = %v, want ErrNotOurs", tenant, err)
+		}
+	}
+}
+
+// Only the start of a signer name is reserved.
+func TestMap_ReservedNameFurtherOnServed(t *testing.T) {
+	pcr := podRequest(t, ecKey(t, elliptic.P256()))
+	for _, tenant := range []string{"my-kubernetes.io", "acme.kubernetes.io.example"} {
+		pcr.Spec.SignerName = SignerName(tenant)
+		got, err := Map(tenant, pcr)
+		if err != nil {
+			t.Errorf("Map for tenant %s: %v", tenant, err)
+			continue
+		}
+		if got.ID.TenantID != tenant {
+			t.Errorf("TenantID = %s, want %s", got.ID.TenantID, tenant)
+		}
 	}
 }
 
@@ -223,10 +241,12 @@ func TestMap_MissingFieldRefused(t *testing.T) {
 	key := ecKey(t, elliptic.P256())
 	refused(t, nil, ErrFieldMissing)
 	for name, clear := range map[string]func(*certificatesv1.PodCertificateRequest){
-		"metadata.namespace": func(p *certificatesv1.PodCertificateRequest) { p.Namespace = "" },
-		"spec.podUID":        func(p *certificatesv1.PodCertificateRequest) { p.Spec.PodUID = "" },
-		"spec.nodeName":      func(p *certificatesv1.PodCertificateRequest) { p.Spec.NodeName = "" },
-		"spec.nodeUID":       func(p *certificatesv1.PodCertificateRequest) { p.Spec.NodeUID = "" },
+		"metadata.namespace":     func(p *certificatesv1.PodCertificateRequest) { p.Namespace = "" },
+		"spec.podName":           func(p *certificatesv1.PodCertificateRequest) { p.Spec.PodName = "" },
+		"spec.podUID":            func(p *certificatesv1.PodCertificateRequest) { p.Spec.PodUID = "" },
+		"spec.serviceAccountUID": func(p *certificatesv1.PodCertificateRequest) { p.Spec.ServiceAccountUID = "" },
+		"spec.nodeName":          func(p *certificatesv1.PodCertificateRequest) { p.Spec.NodeName = "" },
+		"spec.nodeUID":           func(p *certificatesv1.PodCertificateRequest) { p.Spec.NodeUID = "" },
 	} {
 		pcr := podRequest(t, key)
 		clear(pcr)
