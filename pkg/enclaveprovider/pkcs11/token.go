@@ -290,6 +290,7 @@ func (t *Token) login(session ulong, pin enclave.ByteAccess) error {
 		}
 		return withLockedBytes(uintptr(len(view)), func(locked []byte) error {
 			copy(locked, view)
+			defer enclave.Wipe(locked)
 			return login(addressOf(unsafe.SliceData(locked)), uintptr(len(locked)))
 		})
 	})
