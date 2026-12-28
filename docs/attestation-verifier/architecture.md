@@ -864,8 +864,12 @@ disclosure levels and whether it is mandatory.
   `validationregistry.Check` (`pkg/attestation/validationregistry`) refuses a
   claim without a certificate number or a tie, and one whose record is absent,
   not `active` or past its sunset date. The record counts as active through
-  its sunset day, in UTC. Nothing produces the claim yet, and the signed
-  registry that holds the records is not built (#3499).
+  its sunset day, in UTC. `MeasuredTie` makes the `measured` tie: it refuses an
+  endorsement-key certificate whose root class is not `hardware-rooted`, and a
+  model and firmware version that are not, exactly as the certificate writes
+  them, one of the record's tested versions. `EndorsedTie` makes the `endorsed`
+  tie and refuses a blank provider. Nothing produces the claim yet, and the
+  signed registry that holds the records is not built (#3499).
 
 The loaded registry is not exported: `Lookup`, `ByLayer` and `Check` read
 it and hand out copies, so a caller cannot change what `Check` allows.
