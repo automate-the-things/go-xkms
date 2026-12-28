@@ -154,7 +154,7 @@ certificate does not name is not used.
 | `event_log` | no | TCG crypto-agile event log |
 | `pcr_bank` | no | bank the PCRs were quoted in; read with `launch_log` |
 | `launch_log` | no | node measurement log; each quoted register it logs launches on is judged as a launch register |
-| `ima_log` | no | kernel binary IMA list (`ima-ng`, `ima-sig`), proven against quoted register 10; the gRPC client refuses a request that carries it, use REST or QUIC |
+| `ima_log` | no | kernel binary IMA list (`ima-ng`, `ima-sig`), proven against quoted register 10; the size each transport carries is in §"The IMA list" below |
 
 An absent `launch_log` or `ima_log` is not the same as an empty one: an empty
 one is evidence and is judged.
@@ -221,7 +221,7 @@ a program that runs the Unix socket server of `pkg/api/unix` can raise it with
 | --- | --- | --- |
 | REST, QUIC | "attestation evidence is over the request body limit of the REST and QUIC transports", with the size of the body and of the list before base64 | HTTP 413 |
 | gRPC, Unix | the server's status `ResourceExhausted` and its text, which names the limit; for a request over 4 MiB the client adds "the attestation request is N bytes (IMA list N bytes)" | `ResourceExhausted` |
-| MCP | "attestation evidence is over the MCP request limit", with the least size the request can have | refused by the MCP listener before a tool runs |
+| MCP | "attestation evidence is over the MCP request limit", with the size of the request when it has the longest request ID | refused by the MCP listener before a tool runs |
 
 A list is never cut to fit: register 10 is replayed from the first entry. Send
 a larger list over gRPC or the Unix socket, or call the service embedded.
