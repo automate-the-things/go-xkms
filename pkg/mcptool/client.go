@@ -425,7 +425,9 @@ func (c *Client) Call(ctx context.Context, method string, params, result interfa
 // a module's gRPC methods (for example
 // trustedca_admin_v1_AdminService_GetStatus), whose arguments are the RPC's
 // request message in protojson form. An empty args sends no arguments.
-// Results and errors are handled exactly as in Call.
+// Results and errors are handled exactly as in Call. An attestation appraisal
+// whose JSON-RPC request is over the MCP listener's limit is not sent: the
+// *ReceiveError then matches *http.MaxBytesError.
 func (c *Client) CallTool(ctx context.Context, tool string, args json.RawMessage, result interface{}) error {
 	if !c.IsConnected() {
 		return ErrNotConnected
@@ -442,7 +444,7 @@ func (c *Client) CallTool(ctx context.Context, tool string, args json.RawMessage
 
 // callTool runs one tool call and decodes its result for Call and CallTool.
 func (c *Client) callTool(ctx context.Context, toolName string, args map[string]any, result interface{}) error {
-	toolResult, err := c.client.CallTool(ctx, mcp.CallToolRequest{
+	toolResult, err := c.client.CallTool(withBodyLimit(ctx, toolName), mcp.CallToolRequest{
 		Params: mcp.CallToolParams{
 			Name:      toolName,
 			Arguments: args,
