@@ -45,6 +45,8 @@ func TestMapCAError_DomainSentinels(t *testing.T) {
 		{"svc kind without permission", &xkms.SPIFFEKindPermissionError{Kind: "svc", Permission: "certs:issue_service", Err: errors.New("denied")}, ErrCodeForbidden},
 		{"ak profile refused on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrAKProfileRefused}, ErrCodeForbidden},
 		{"ak profile refused on issue", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrAKProfileRefused}, ErrCodeForbidden},
+		{"ek profile refused on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrEKProfileRefused}, ErrCodeForbidden},
+		{"ek profile refused on issue", &xkms.ErrCAOperation{Operation: "issue certificate", Err: ca.ErrEKProfileRefused}, ErrCodeForbidden},
 		{"publisher profile refused on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrPublisherProfileRefused}, ErrCodeForbidden},
 		// A profile's refusal of the request is Invalid params (-32602).
 		{"validity exceeds profile on sign csr", &xkms.ErrCAOperation{Operation: "sign csr", Err: ca.ErrValidityExceedsProfile}, ErrCodeInvalidParams},
