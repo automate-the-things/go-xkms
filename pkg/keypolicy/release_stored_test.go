@@ -542,6 +542,108 @@ func TestStoreLimitsWritesUnderAnUnknownCondition(t *testing.T) {
 	}
 }
 
+// Under a release condition this build does not know, the counters move only
+// as uses, a given-back release and a new key version move them, so a key at
+// its limit stays there: setting the limits it already has is refused.
+func TestStoreLimitsCountersUnderAnUnknownCondition(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	giveBack := func(r *Record) {
+		r.Usage.Uses--
+		r.OperationCounts[OpReleaseKey]--
+	}
+	for name, tc := range map[string]struct {
+		edit    func(*Record)
+		allowed bool
+	}{
+		"identical limits set again": {func(r *Record) {
+			r.Safety = &Safety{MaxOperations: 10, MaxBytes: 100}
+			r.Usage.RestartSafety()
+		}, false},
+		"limits set again after a use": {func(r *Record) { r.Use(OpEncrypt, 1, now); r.Usage.RestartSafety() }, false},
+		"disable that restarts the limits": {func(r *Record) {
+			r.Status = StatusDisabled
+			r.Usage.RestartSafety()
+		}, false},
+		"raised operations base":            {func(r *Record) { r.Usage.OperationsBase++ }, false},
+		"raised bytes base":                 {func(r *Record) { r.Usage.BytesBase++ }, false},
+		"fewer operations":                  {func(r *Record) { r.Usage.Operations-- }, false},
+		"fewer bytes":                       {func(r *Record) { r.Usage.Bytes-- }, false},
+		"cleared counters":                  {func(r *Record) { r.Usage, r.OperationCounts = Usage{Version: 2}, nil }, false},
+		"older version":                     {func(r *Record) { r.Usage.Version = 1 }, false},
+		"use taken off alone":               {func(r *Record) { r.Usage.Uses-- }, false},
+		"operation counted for no use":      {func(r *Record) { r.OperationCounts[OpEncrypt]++ }, false},
+		"operation count moved":             {func(r *Record) { r.OperationCounts[OpEncrypt]--; r.OperationCounts[OpSign]++ }, false},
+		"two releases given back":           {func(r *Record) { giveBack(r); giveBack(r) }, false},
+		"release given back and fewer uses": {func(r *Record) { giveBack(r); r.Usage.Operations-- }, false},
+		"encryption given back": {func(r *Record) {
+			r.Usage.Uses--
+			r.OperationCounts[OpEncrypt]--
+		}, false},
+		"new version that raises its base": {func(r *Record) { r.Material(3); r.Usage.OperationsBase = 5 }, false},
+		"new version that drops uses":      {func(r *Record) { r.Material(3); r.Usage.Uses -= 5 }, false},
+
+		"charge":                         {func(r *Record) { r.Use(OpEncrypt, 7, now) }, true},
+		"use counted for no operation":   {func(r *Record) { r.Usage.Uses++ }, true},
+		"charge of a counted use":        {func(r *Record) { r.ChargeSafety(7) }, true},
+		"charges of several operations":  {func(r *Record) { r.Use(OpEncrypt, 7, now); r.Use(OpSign, 0, now); r.Use(OpSign, 0, now) }, true},
+		"release":                        {func(r *Record) { r.UseMetered(OpReleaseKey, false, 0, now) }, true},
+		"release given back":             {giveBack, true},
+		"new version":                    {func(r *Record) { r.Material(3) }, true},
+		"charge of a new version":        {func(r *Record) { r.Material(3); r.Use(OpEncrypt, 7, now) }, true},
+		"disable that changes no number": {func(r *Record) { r.Status = StatusDisabled }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			for _, write := range []string{"put", "compare and put"} {
+				s, err := NewStore(testutil.NewMemoryDAOFactory())
+				require.NoError(t, err)
+				rec := Implicit("k", "software")
+				rec.CreatedAt = 1
+				rec.Policy = &Policy{Version: 1, Release: &ReleaseCondition{}}
+				require.NoError(t, json.Unmarshal([]byte(storedConditions["unknown field"]), rec.Policy.Release))
+				rec.Safety = &Safety{MaxOperations: 10, MaxBytes: 100}
+				rec.Usage = Usage{Uses: 14, Operations: 12, Bytes: 120, Version: 2, OperationsBase: 2, BytesBase: 20}
+				rec.OperationCounts = map[Operation]uint64{OpEncrypt: 12, OpReleaseKey: 2}
+				recName, err := recordName("acme", rec.Backend, rec.KeyID)
+				require.NoError(t, err)
+				require.NoError(t, s.records.Save(ctx, &Entity{Name: recName, Record: *rec}))
+
+				read, _, err := s.Load(ctx, "acme", "software", "k")
+				require.NoError(t, err)
+				next := read.Clone()
+				tc.edit(next)
+				if write == "put" {
+					err = s.Put(ctx, "acme", next)
+				} else {
+					var swapped bool
+					swapped, err = s.CompareAndPut(ctx, "acme", read, next)
+					assert.Equal(t, tc.allowed, swapped, write)
+				}
+				got, _, loadErr := s.Load(ctx, "acme", "software", "k")
+				require.NoError(t, loadErr)
+				if tc.allowed {
+					require.NoError(t, err, write)
+					assert.Equal(t, next, got, write)
+					continue
+				}
+				var invalid *InvalidReleaseConditionError
+				require.ErrorAs(t, err, &invalid, write)
+				assert.Equal(t, read, got, write)
+			}
+		})
+	}
+}
+
+// The last counted release given back leaves no count of it behind.
+func TestAccountsUseGivesBackTheLastRelease(t *testing.T) {
+	before := Implicit("k", "software")
+	counted := before.Clone()
+	counted.UseMetered(OpReleaseKey, false, 0, time.Unix(1_700_000_000, 0))
+	assert.True(t, accountsUse(before, counted))
+	assert.True(t, accountsUse(counted, before))
+	assert.False(t, accountsUse(before, &Record{OperationCounts: map[Operation]uint64{OpReleaseKey: 1}}))
+}
+
 // Field names compare without regard to case, as encoding/json compares
 // them, so a known field in another case is not an unknown one.
 func TestReleaseCondition_KnownFieldInAnotherCaseIsKnown(t *testing.T) {
