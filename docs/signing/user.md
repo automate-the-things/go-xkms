@@ -91,7 +91,7 @@ the key never leaves go-xkms:
 - an image: `RepositorySigner` (`pkg/xkms/release_signing.go:86`) returns the
   repository's signer, which `image.NewRepositorySigner`
   (`pkg/image/repository_signer.go:22`) takes, re-exported as
-  `NewRepositoryImageSigner` (`sdk/go/image.go:152`).
+  `NewRepositoryImageSigner` (`sdk/go/image.go:163`).
 
 Both need `attestation_signing_keys:sign`. The `xkmsctl key signing-key`
 verbs are in [`../attestation-verifier/cli.md`](../attestation-verifier/cli.md).
