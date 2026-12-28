@@ -240,6 +240,17 @@ func TestCILightRunnerJobs(t *testing.T) {
 	}
 }
 
+// TestCILightJobTimeouts: preflight and gitleaks have 25 minutes (v1.90.0), for
+// an own runner slower than a hosted one.
+func TestCILightJobTimeouts(t *testing.T) {
+	jobs := readSplitJobs(t)
+	for _, name := range []string{"preflight", "gitleaks"} {
+		if got := jobs[name].TimeoutMinutes; got != 25 {
+			t.Errorf("%s timeout-minutes = %d, want 25", name, got)
+		}
+	}
+}
+
 // TestCIQueueRunnerJobs: preflight, gitleaks and queue-sweep, which have no
 // overflow, never read CI_QUEUE_RUNNER_LABEL, and are hosted on every event
 // whatever it holds while CI_LIGHT_RUNNER is unset (v1.89.1, v1.90.0). lint and
