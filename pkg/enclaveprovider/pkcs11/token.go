@@ -12,6 +12,7 @@ import (
 const (
 	defaultKeyBits  = 256
 	defaultSessions = 8
+	maxSessions     = 256
 
 	// maxSlots is how many slots with a token a module may have.
 	maxSlots = 1024
@@ -43,8 +44,8 @@ type Config struct {
 	// KeyBits is the size of the key: 128, 192 or 256. 0 is 256.
 	KeyBits int
 
-	// Sessions is how many calls may be in the token at a time. 0 is 8. A
-	// token that allows fewer sessions gets fewer.
+	// Sessions is how many calls may be in the token at a time, 256 at most. 0
+	// is 8. A token that allows fewer sessions gets fewer.
 	Sessions int
 }
 
@@ -74,6 +75,8 @@ func (c *Config) check() error {
 		return &ConfigError{Field: "KeyBits", Reason: "it is not 128, 192 or 256"}
 	case c.Sessions < 0:
 		return &ConfigError{Field: "Sessions", Reason: "it is negative"}
+	case c.Sessions > maxSessions:
+		return &ConfigError{Field: "Sessions", Reason: "it is more than 256"}
 	case c.Mechanism != uint64(ckmAESGCM):
 		return &MechanismError{Mechanism: c.Mechanism, KeyBits: c.KeyBits}
 	}
