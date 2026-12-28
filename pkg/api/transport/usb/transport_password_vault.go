@@ -8,10 +8,12 @@ package usb
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/staticpw"
 )
 
 // JSON-RPC method names of the password vault verbs: the servicer verbs
@@ -62,7 +64,7 @@ func (t *Transport) vaultFactorRequest(ctx context.Context, method string, req a
 // A phone that refuses with a vault error code makes each of these return a
 // *VaultError; a phone that does not serve the verb, an ErrRequestFailed
 // carrying its code and message. The phone may ask its user first, so each
-// waits userVerbTimeout for the answer. An answer that is not a complete
+// has userVerbTimeout for the whole exchange. An answer that is not a complete
 // success is ErrInvalidResponse: these verbs change what opens the vault, and
 // a recovery spends the code it was given.
 
@@ -76,9 +78,19 @@ func (t *Transport) PasswordVaultStatus(ctx context.Context) (*transport.Passwor
 }
 
 // PasswordVaultEnroll enrolls a vault factor. The first enrollment
-// initializes the vault, and only its response carries the recovery code.
+// initializes the vault, and only its response carries the recovery code. A
+// code that is not in the vault's format is refused.
 func (t *Transport) PasswordVaultEnroll(ctx context.Context, req *transport.PasswordVaultEnrollRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	return t.vaultFactorRequest(ctx, methodPasswordVaultEnroll, req)
+	resp, err := t.vaultFactorRequest(ctx, methodPasswordVaultEnroll, req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.RecoveryCode != "" {
+		if err := checkRecoveryCode(methodPasswordVaultEnroll, resp.RecoveryCode, ""); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
 }
 
 // PasswordVaultRotate replaces a factor's secret with a new one of the same
@@ -93,8 +105,9 @@ func (t *Transport) PasswordVaultRemoveFactor(ctx context.Context, req *transpor
 }
 
 // PasswordVaultRecover enrolls a new factor with the one-time recovery code
-// and returns the code that replaces it. A result without that code is
-// refused: the caller would be left without a recovery code and not know it.
+// and returns the code that replaces it. A result without that code, with one
+// that is not in the vault's format, or with the spent one is refused: the
+// caller would be left without a usable recovery code and not know it.
 func (t *Transport) PasswordVaultRecover(ctx context.Context, req *transport.PasswordVaultRecoverRequest) (*transport.PasswordVaultEnrollResponse, error) {
 	resp, err := t.vaultFactorRequest(ctx, methodPasswordVaultRecover, req)
 	if err != nil {
@@ -103,5 +116,29 @@ func (t *Transport) PasswordVaultRecover(ctx context.Context, req *transport.Pas
 	if resp.RecoveryCode == "" {
 		return nil, &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "the result of " + methodPasswordVaultRecover + " has no recovery code"}
 	}
+	var spent string
+	if req != nil {
+		spent = req.RecoveryCode
+	}
+	if err := checkRecoveryCode(methodPasswordVaultRecover, resp.RecoveryCode, spent); err != nil {
+		return nil, err
+	}
 	return resp, nil
+}
+
+// checkRecoveryCode refuses the recovery code of a verb's result when it is
+// not in the vault's format or is the spent code, however that was typed. The
+// error holds neither.
+func checkRecoveryCode(method, code, spent string) error {
+	secret, asIssued := staticpw.ParseRecoveryCode(code)
+	defer clear(secret)
+	if !asIssued {
+		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "the recovery code in the result of " + method + " is not in the vault's format"}
+	}
+	spentSecret, _ := staticpw.ParseRecoveryCode(spent)
+	defer clear(spentSecret)
+	if subtle.ConstantTimeCompare(secret, spentSecret) == 1 {
+		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "the recovery code in the result of " + method + " is the spent one"}
+	}
+	return nil
 }
