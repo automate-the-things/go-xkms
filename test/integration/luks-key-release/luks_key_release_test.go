@@ -41,7 +41,6 @@ import (
 
 	"github.com/jeremyhahn/go-enclave"
 	"github.com/jeremyhahn/go-luks2/pkg/dmcrypt"
-	"github.com/jeremyhahn/go-luks2/pkg/loop"
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -417,8 +416,7 @@ func TestLUKSKeyReleaseEnrollAndActivate(t *testing.T) {
 		return
 	}
 
-	dev, err := loop.Attach(ctx, file.Path())
-	require.NoError(t, err)
+	dev := attachLoop(t, file.Path())
 	t.Cleanup(func() {
 		if _, err := dev.Detach(ctx); err != nil {
 			t.Errorf("detach the loop device: %v", err)

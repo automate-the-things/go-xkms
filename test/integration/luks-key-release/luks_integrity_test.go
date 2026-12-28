@@ -21,6 +21,8 @@ import (
 	"crypto/fips140"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -32,6 +34,7 @@ import (
 	"github.com/jeremyhahn/go-luks2/pkg/luks2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/sys/unix"
 
 	"github.com/jeremyhahn/go-xkms/pkg/luks"
 )
@@ -56,14 +59,34 @@ func randomBytes(t *testing.T, n int) []byte {
 // newBlockVolume returns the volume of a new image of size bytes behind a
 // loop device: go-luks2 writes the tags of an authenticated volume through
 // device-mapper, which maps block devices only.
+// attachLoop attaches path to a free loop device. A container's /dev has only
+// the loop nodes the host had when the container started, so the node of a
+// device the kernel made since is created here; on a host it exists already.
+func attachLoop(t *testing.T, path string) *loop.Device {
+	t.Helper()
+	const loopMajor = 7
+	ctl, err := os.OpenFile("/dev/loop-control", os.O_RDWR, 0)
+	require.NoError(t, err)
+	defer func() { _ = ctl.Close() }()
+	minor, err := unix.IoctlRetInt(int(ctl.Fd()), unix.LOOP_CTL_GET_FREE)
+	require.NoError(t, err)
+	err = unix.Mknod(fmt.Sprintf("/dev/loop%d", minor), unix.S_IFBLK|0o660,
+		int(unix.Mkdev(loopMajor, uint32(minor))))
+	if !errors.Is(err, unix.EEXIST) {
+		require.NoError(t, err)
+	}
+	dev, err := loop.Attach(context.Background(), path)
+	require.NoError(t, err)
+	return dev
+}
+
 func newBlockVolume(t *testing.T, size int64) *luks2.Volume {
 	t.Helper()
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "node-volume.img")
 	require.NoError(t, os.WriteFile(path, nil, 0o600))
 	require.NoError(t, os.Truncate(path, size))
-	dev, err := loop.Attach(ctx, path)
-	require.NoError(t, err)
+	dev := attachLoop(t, path)
 	t.Cleanup(func() {
 		_, err := dev.Detach(context.Background())
 		assert.NoError(t, err)

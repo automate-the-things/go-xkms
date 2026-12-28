@@ -3884,6 +3884,23 @@ integration-test-kms-key-state:
 integration-test-luks-key-release:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/luks-key-release/... -timeout 10m,integration-test-luks-key-release)
 
+# The same suite as root, with the mapping, data and keyring checks that need a
+# loop device and dm-crypt. As in integration-test-vtpm-instances, the normal
+# user compiles the test binary and root runs only that binary.
+LUKS_KEY_RELEASE_TEST_BIN := $(BIN_DIR)/luks-key-release.test
+
+.PHONY: integration-test-luks-key-release-root-build
+## integration-test-luks-key-release-root-build: Compile the LUKS key-release suite as the normal user (runs in devcontainer)
+integration-test-luks-key-release-root-build:
+	$(call run_in_devcontainer,mkdir -p $(BIN_DIR) && $(GO) test -c -tags='$(call go_tags,integration $(BUILD_TAGS))' -o $(LUKS_KEY_RELEASE_TEST_BIN) ./test/integration/luks-key-release,integration-test-luks-key-release-root-build)
+
+luks_key_release_root = $(MAKE) --no-print-directory integration-test-luks-key-release-root-build || exit 1; exec_user=0:0
+
+.PHONY: integration-test-luks-key-release-root
+## integration-test-luks-key-release-root: Run the LUKS key-release suite as root: map an enrolled volume through dm-crypt, move data, check the kernel keyring and find a block changed behind the mapping; a skipped test fails it; needs dm-crypt and dm-integrity on the host (runs in devcontainer)
+integration-test-luks-key-release-root:
+	$(call run_in_devcontainer,bash scripts/run-root-suite.sh integration-test-luks-key-release-root $(LUKS_KEY_RELEASE_TEST_BIN),integration-test-luks-key-release-root,$(luks_key_release_root))
+
 # A named vTPM instance runs as its own user, which only root can switch to, so
 # this suite runs as root. The normal user compiles the test binary and root runs
 # only that binary: a go command run as root would leave files in the shared Go
