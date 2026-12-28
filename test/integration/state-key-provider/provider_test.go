@@ -37,6 +37,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/statekey"
 	"github.com/jeremyhahn/go-xkms/test/integration/xkmsdtest"
 )
@@ -277,7 +279,14 @@ func useLegacyWrapServer(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(legacyWrapScript), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	server, err := xkmsdtest.Start(bin, t.TempDir())
+	useServer(t, bin)
+}
+
+// useServer points env, for the rest of t, at an xkmsd of its own that bin
+// starts.
+func useServer(t *testing.T, bin string, opts ...xkmsdtest.Option) {
+	t.Helper()
+	server, err := xkmsdtest.Start(bin, t.TempDir(), opts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,6 +320,82 @@ func TestRSAKeyRefused(t *testing.T) {
 	assertRefused(t, "RSA key", stdout, stderr, err)
 	if !strings.Contains(stderr, "does not authenticate the additional data") {
 		t.Fatalf("RSA key: stderr does not name the provider's own refusal: %s", stderr)
+	}
+}
+
+// policyWriter replaces the crypto policies of the server env points at.
+type policyWriter struct {
+	revisions map[string]uint64
+}
+
+// set stores uses as the whole policy of scope; none clears its limits.
+func (w *policyWriter) set(t *testing.T, scope string, uses ...transport.CryptoPolicyUse) {
+	t.Helper()
+	doc, err := json.Marshal(transport.CryptoPolicyDocument{Uses: uses})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), scope+".json")
+	if err := os.WriteFile(path, doc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := xkmsctl("rest", nil, "crypto-policy", "set", "--scope", scope,
+		"--revision", fmt.Sprint(w.revisions[scope]), "--file", path)
+	if err != nil {
+		t.Fatalf("crypto-policy set %s: %v\nstdout: %s\nstderr: %s", scope, err, stdout, stderr)
+	}
+	w.revisions[scope]++
+}
+
+// TestAlgorithmPolicy checks, on every transport, that the operator's policy
+// and the tenant's narrower one pick the data key algorithm, that a name
+// outside them is refused, and that a retired name opens until its date.
+func TestAlgorithmPolicy(t *testing.T) {
+	useServer(t, filepath.Join(filepath.Dir(env.xkmsctl), "xkmsd"), xkmsdtest.WithAllTransports())
+	policies := &policyWriter{revisions: map[string]uint64{}}
+	const use = string(cryptoagility.UseStateDataKey)
+	retire128 := func(until time.Time) transport.CryptoPolicyUse {
+		return transport.CryptoPolicyUse{Use: use, Allowed: []string{"AES-192-GCM"},
+			Retired: []transport.CryptoPolicyRetirement{{Name: "AES-128-GCM", VerifyUntil: until}}}
+	}
+	refused := func(t *testing.T, what, cause, stdout, stderr string, err error) {
+		t.Helper()
+		assertRefused(t, what, stdout, stderr, err)
+		if !strings.Contains(stderr, cause) {
+			t.Fatalf("%s: stderr does not name the cause %q: %s", what, cause, stderr)
+		}
+	}
+	for _, tr := range transports {
+		t.Run(tr, func(t *testing.T) {
+			policies.set(t, "tenant")
+			policies.set(t, "operator")
+			id := fmt.Sprintf("tofu-state-policy-%s-%d", tr, time.Now().UnixNano())
+			generateKey(t, tr, id)
+			first := provide(t, tr, id, nil, "--data-key", "AES-128-GCM")
+
+			policies.set(t, "operator", transport.CryptoPolicyUse{Use: use, Allowed: []string{"AES-128-GCM", "AES-192-GCM"}})
+			if got := provide(t, tr, id, nil); got.Meta.ExternalData.DataKey != "AES-192-GCM" || len(got.Keys.EncryptionKey) != 24 {
+				t.Fatalf("under the operator policy: %d-byte %s key, want AES-192-GCM", len(got.Keys.EncryptionKey), got.Meta.ExternalData.DataKey)
+			}
+			stdout, stderr, err := runProvider(t, tr, id, nil, "--data-key", "AES-256-GCM")
+			refused(t, "name outside the operator policy", cryptoagility.ErrNoAllowedAlgorithm.Error(), stdout, stderr, err)
+			provide(t, tr, id, nil, "--data-key", "AES-128-GCM")
+
+			policies.set(t, "tenant", retire128(time.Now().Add(time.Hour)))
+			stdout, stderr, err = runProvider(t, tr, id, nil, "--data-key", "AES-128-GCM")
+			refused(t, "name outside the tenant policy", cryptoagility.ErrNoAllowedAlgorithm.Error(), stdout, stderr, err)
+			second := provide(t, tr, id, first.Meta.ExternalData)
+			if !bytes.Equal(second.Keys.DecryptionKey, first.Keys.EncryptionKey) {
+				t.Fatal("a retired name before its date did not give back the data key")
+			}
+			if second.Meta.ExternalData.DataKey != "AES-192-GCM" {
+				t.Fatalf("the next file is under %s, want AES-192-GCM", second.Meta.ExternalData.DataKey)
+			}
+
+			policies.set(t, "tenant", retire128(time.Now().Add(-time.Hour)))
+			stdout, stderr, err = runProvider(t, tr, id, first.Meta.ExternalData)
+			refused(t, "retired name after its date", cryptoagility.ErrAlgorithmRetired.Error(), stdout, stderr, err)
+		})
 	}
 }
 

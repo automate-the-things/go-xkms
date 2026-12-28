@@ -21,9 +21,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	client "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/sdk/go/statekey"
 )
 
@@ -32,6 +35,16 @@ import (
 type refusingKeyService struct{ calls int }
 
 var errKeyServiceDown = errors.New("key service down")
+
+func (r *refusingKeyService) Algorithms(context.Context) (*client.AlgorithmsResponse, error) {
+	r.calls++
+	return nil, errKeyServiceDown
+}
+
+func (r *refusingKeyService) CryptoPolicyGet(context.Context, *client.CryptoPolicyRequest) (*client.CryptoPolicy, error) {
+	r.calls++
+	return nil, errKeyServiceDown
+}
 
 func (r *refusingKeyService) GetKey(context.Context, string, string) (*transport.GetKeyResponse, error) {
 	r.calls++
@@ -54,8 +67,8 @@ func TestKeyStateProviderRegistered(t *testing.T) {
 		t.Fatalf("key state-provider is not registered: %v", err)
 	}
 	flag := keyStateProviderCmd.Flags().Lookup("data-key")
-	if flag == nil || flag.DefValue != statekey.DefaultDataKey {
-		t.Fatalf("--data-key default = %v, want %s", flag, statekey.DefaultDataKey)
+	if flag == nil || flag.DefValue != "" {
+		t.Fatalf("--data-key default = %v, want none, which leaves the choice to the policy", flag)
 	}
 	if err := keyStateProviderCmd.Args(keyStateProviderCmd, nil); err == nil {
 		t.Fatal("state-provider accepted no key id")
@@ -163,6 +176,18 @@ type wrappingClient struct {
 	mockBackendsClient
 	connects, closes int
 	bound            map[string][]byte
+	allowed          []string                        // for state data keys
+	policies         map[string]*client.CryptoPolicy // by scope
+}
+
+func (c *wrappingClient) Algorithms(context.Context) (*client.AlgorithmsResponse, error) {
+	return &client.AlgorithmsResponse{Allowed: &types.AllowedAlgorithms{
+		Uses: []types.AllowedUse{{Use: string(cryptoagility.UseStateDataKey), Allowed: c.allowed}},
+	}}, nil
+}
+
+func (c *wrappingClient) CryptoPolicyGet(_ context.Context, req *client.CryptoPolicyRequest) (*client.CryptoPolicy, error) {
+	return c.policies[req.Scope], nil
 }
 
 func (c *wrappingClient) Connect(context.Context) error {
@@ -192,7 +217,7 @@ func (c *wrappingClient) Decrypt(_ context.Context, req *client.DecryptRequest) 
 }
 
 func TestStateKeyProviderConnectsOnceAndCloses(t *testing.T) {
-	cl := &wrappingClient{bound: map[string][]byte{}}
+	cl := &wrappingClient{bound: map[string][]byte{}, allowed: []string{statekey.DefaultDataKey}}
 	cfg := &Config{ClientFactory: func(*Config) (client.Client, error) { return cl, nil }}
 	input := "null"
 	var previous statekey.Output
@@ -221,6 +246,58 @@ func TestStateKeyProviderConnectsOnceAndCloses(t *testing.T) {
 			t.Fatal(err)
 		}
 		input = string(meta)
+	}
+}
+
+// The command asks go-xkms for the policy: it answers with what the policy
+// allows, refuses a --data-key outside it, and opens a retired name.
+func TestStateKeyProviderFollowsThePolicy(t *testing.T) {
+	cl := &wrappingClient{
+		bound:   map[string][]byte{},
+		allowed: []string{"AES-192-GCM"},
+		policies: map[string]*client.CryptoPolicy{
+			"operator": {Scope: "operator"},
+			"tenant": {Scope: "tenant", Revision: 1, Policy: &client.CryptoPolicyDocument{Uses: []client.CryptoPolicyUse{{
+				Use:     string(cryptoagility.UseStateDataKey),
+				Retired: []client.CryptoPolicyRetirement{{Name: "AES-256-GCM", VerifyUntil: time.Now().Add(time.Hour)}},
+			}}}},
+		},
+	}
+	cfg := &Config{ClientFactory: func(*Config) (client.Client, error) { return cl, nil }}
+	run := func(dataKey, input string) (string, error) {
+		var out bytes.Buffer
+		err := runStateKeyProvider(context.Background(), cfg, statekey.Config{KeyID: "tofu-state", DataKey: dataKey}, strings.NewReader(input), &out)
+		return out.String(), err
+	}
+
+	out, err := run("AES-256-GCM", "null")
+	if !errors.Is(err, ErrStateKeyProviderFailed) || !errors.Is(err, cryptoagility.ErrNoAllowedAlgorithm) || out != headerOnly {
+		t.Fatalf("--data-key outside the policy: err = %v, stdout %q, want ErrNoAllowedAlgorithm and only the header", err, out)
+	}
+
+	cl.allowed = []string{"AES-256-GCM"}
+	out, err = run("", "null")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first, second statekey.Output
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(out, headerOnly)), &first); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := json.Marshal(first.Meta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cl.allowed = []string{"AES-192-GCM"}
+	out, err = run("", string(meta))
+	if err != nil {
+		t.Fatalf("a retired name before its date: %v", err)
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(out, headerOnly)), &second); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(second.Keys.DecryptionKey, first.Keys.EncryptionKey) || second.Meta.ExternalData.DataKey != "AES-192-GCM" {
+		t.Fatalf("answer under %s, want the stored data key back and AES-192-GCM", second.Meta.ExternalData.DataKey)
 	}
 }
 
