@@ -386,15 +386,7 @@ func (tpm *TPM2) Unseal(ctx context.Context, sealed *types.SealedData, opts *typ
 			return nil, types.SealedDataAuthenticationError("", err)
 		}
 		tpm.logger.Debug("unseal: using provided TPMPublic/TPMPrivate blobs directly")
-		attrs, release, err := resolveSealAuth(keyAttrs)
-		if err != nil {
-			return nil, err
-		}
-		tpm.sealMu.Lock()
-		secret, err := tpm.unsealFromBlobs(ctx, attrs, backend, sealed.TPMPublic, sealed.TPMPrivate)
-		copySealOutputs(keyAttrs, attrs)
-		tpm.sealMu.Unlock()
-		release()
+		secret, err := tpm.unsealBlobs(ctx, keyAttrs, backend, sealed.TPMPublic, sealed.TPMPrivate)
 		if err != nil {
 			return nil, err
 		}
@@ -422,6 +414,27 @@ func (tpm *TPM2) Unseal(ctx context.Context, sealed *types.SealedData, opts *typ
 	}
 
 	return openSealAAD(secret, opts.AAD)
+}
+
+// unsealBlobs runs unsealFromBlobs as one serialized operation. The lock and
+// the resolved authorization are released in deferred calls: the session
+// cryptography beneath the unseal can panic, and a caller that recovers must
+// find this TPM2 usable.
+func (tpm *TPM2) unsealBlobs(
+	ctx context.Context,
+	keyAttrs *types.KeyAttributes,
+	backend store.KeyBackend,
+	tpmPublic, tpmPrivate []byte) ([]byte, error) {
+
+	attrs, release, err := resolveSealAuth(keyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	tpm.sealMu.Lock()
+	defer tpm.sealMu.Unlock()
+	defer copySealOutputs(keyAttrs, attrs)
+	return tpm.unsealFromBlobs(ctx, attrs, backend, tpmPublic, tpmPrivate)
 }
 
 // SealKey creates a sealed keyed hash object under the provided Storage Root
@@ -491,17 +504,30 @@ func resolveSealAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(
 	if keyAttrs == nil {
 		return nil, noop, nil
 	}
+	var keyPw, parentPw types.Password
+	wipe := func() {
+		if keyPw != nil {
+			keyPw.Clear()
+		}
+		if parentPw != nil {
+			parentPw.Clear()
+		}
+	}
+	// Until the caller holds the release function, a failure or a panic
+	// while the parent's password is unsealed wipes the key's.
+	handedOver := false
+	defer func() {
+		if !handedOver {
+			wipe()
+		}
+	}()
 	keyPw, err := resolvedPassword(keyAttrs.Password)
 	if err != nil {
 		return keyAttrs, noop, err
 	}
-	var parentPw types.Password
 	if keyAttrs.Parent != nil {
 		parentPw, err = resolvedPassword(keyAttrs.Parent.Password)
 		if err != nil {
-			if keyPw != nil {
-				keyPw.Clear()
-			}
 			return keyAttrs, noop, err
 		}
 	}
@@ -520,14 +546,8 @@ func resolveSealAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(
 		resolvedParent.Password = parentPw
 		resolved.Parent = &resolvedParent
 	}
-	return &resolved, func() {
-		if keyPw != nil {
-			keyPw.Clear()
-		}
-		if parentPw != nil {
-			parentPw.Clear()
-		}
-	}, nil
+	handedOver = true
+	return &resolved, wipe, nil
 }
 
 // copySealOutputs hands the attributes a seal operation filled in on its
