@@ -834,7 +834,7 @@ func checkSignerFamily(attrs *types.KeyAttributes, public crypto.PublicKey) erro
 // against.
 func ecdsaCurveOrder(public crypto.PublicKey) (*big.Int, error) {
 	if pub, ok := public.(*ecdsa.PublicKey); ok && pub != nil && pub.Curve != nil {
-		if params := pub.Curve.Params(); params != nil && params.N != nil {
+		if params := pub.Params(); params != nil && params.N != nil {
 			return params.N, nil
 		}
 	}
