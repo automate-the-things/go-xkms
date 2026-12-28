@@ -274,7 +274,11 @@ func TestSealOperations_PanicKeepsCallerAttributes(t *testing.T) {
 			h.TPM.transport = &latePanicTransport{TPM: sim, panicAfter: counter.sent}
 			require.PanicsWithValue(t, "panic after a TPM command", func() { _ = tt.op(h, attrs, sealed) })
 			h.TPM.transport = sim
-			require.Equal(t, before, *attrs, "the panic changed the caller's attributes")
+			// Compared without require.Equal: its failure message would dump the
+			// attributes and read the password's protected memory.
+			require.True(t, attrs.TPMAttributes == before.TPMAttributes, "the panic changed the caller's TPM attributes")
+			require.True(t, attrs.SealData == before.SealData, "the panic changed the caller's sealed data")
+			require.True(t, attrs.Password == before.Password, "the panic changed the caller's password")
 		})
 	}
 }
