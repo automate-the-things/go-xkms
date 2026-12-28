@@ -68,6 +68,9 @@ type TransparencyLogConfig struct {
 	Keys tlog.KeyTypeSource
 	// Principal names the service principal that creates logs and signs heads.
 	Principal string
+	// Cosigner, when set, adds its extra signatures to every checkpoint
+	// TransparencyLogHead answers.
+	Cosigner *tlog.Cosigner
 }
 
 // SetTransparencyLog wires the transparency log. A nil cfg, the state before
@@ -140,7 +143,9 @@ func (s *XKMSService) TransparencyLogAppend(ctx context.Context, req *transport.
 // TransparencyLogHead returns the current head of one of the caller's
 // tenant's logs with the checkpoint over it. When the stored checkpoint is
 // missing or older than the tree, the log's own key signs the current head; a
-// head that cannot be signed is an error, never an unsigned or older one.
+// head that cannot be signed is an error, never an unsigned or older one. With
+// a Cosigner the checkpoint also carries its extra signatures, and one that
+// cannot be added is an error too.
 //
 // Permission: transparency_log:get.
 func (s *XKMSService) TransparencyLogHead(ctx context.Context, req *transport.TransparencyLogHeadRequest) (*transport.TransparencyLogHeadResponse, error) {
@@ -160,20 +165,20 @@ func (s *XKMSService) TransparencyLogHead(ctx context.Context, req *transport.Tr
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 	if signedHead(head) {
-		return headResponse(req.Log, head), nil
+		return cfg.headResponse(ctx, op, tenant, req.Log, head)
 	}
 	signed, signErr := logs.VlogSignHead(cfg.asPrincipal(ctx, tenant, vlogSignHeadPermission), named)
 	if signErr == nil {
-		return &transport.TransparencyLogHeadResponse{
-			Log: req.Log, Size: signed.Head.Size, Root: signed.Head.Root, Checkpoint: signed.Checkpoint,
-		}, nil
+		return cfg.headResponse(ctx, op, tenant, req.Log, &vlogwire.Head{
+			Size: signed.Head.Size, Root: signed.Head.Root, Checkpoint: signed.Checkpoint,
+		})
 	}
 	// A concurrent reader may have signed the same tree first.
 	head, err = logs.VlogHead(callerCtx, named)
 	if err != nil || !signedHead(head) {
 		return nil, fmt.Errorf("%s: sign the current head: %w", op, signErr)
 	}
-	return headResponse(req.Log, head), nil
+	return cfg.headResponse(ctx, op, tenant, req.Log, head)
 }
 
 // TransparencyLogInclusionProof returns go-qrdb's proof that an entry of one
@@ -299,8 +304,14 @@ func signedHead(head *vlogwire.Head) bool {
 	return len(head.Checkpoint) > 0 && head.CheckpointSize == head.Size
 }
 
-func headResponse(log string, head *vlogwire.Head) *transport.TransparencyLogHeadResponse {
-	return &transport.TransparencyLogHeadResponse{
-		Log: log, Size: head.Size, Root: head.Root, Checkpoint: head.Checkpoint,
+// headResponse answers head with the extra signatures of the Cosigner, if any,
+// on its checkpoint.
+func (c *TransparencyLogConfig) headResponse(ctx context.Context, op, tenant, log string, head *vlogwire.Head) (*transport.TransparencyLogHeadResponse, error) {
+	note, err := c.Cosigner.Cosign(ctx, tenant, log, head.Checkpoint)
+	if err != nil {
+		return nil, fmt.Errorf("%s: add the extra signatures: %w", op, err)
 	}
+	return &transport.TransparencyLogHeadResponse{
+		Log: log, Size: head.Size, Root: head.Root, Checkpoint: note,
+	}, nil
 }

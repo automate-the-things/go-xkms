@@ -14,9 +14,15 @@
 package xkms
 
 import (
+	"bytes"
 	"context"
+	"crypto"
+	"crypto/ed25519"
+	"crypto/mldsa"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 
@@ -27,6 +33,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/checkpoint"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 )
 
@@ -39,6 +46,7 @@ type tenantVlog struct {
 	origin  string
 	head    *vlogwire.Head
 	signErr error
+	fresh   []byte // the checkpoint of VlogSignHead, "signed now" if nil
 	onSign  func()
 	signed  int
 }
@@ -83,6 +91,9 @@ func (v *tenantVlog) VlogSignHead(ctx context.Context, req *vlogwire.LogRequest)
 		return nil, v.signErr
 	}
 	res := &vlogwire.SignHeadResult{Checkpoint: []byte("signed now")}
+	if v.fresh != nil {
+		res.Checkpoint = v.fresh
+	}
 	res.Head.Size, res.Head.Root = v.head.Size, v.head.Root
 	return res, nil
 }
@@ -343,6 +354,86 @@ func TestTransparencyLogHead_SignsTheCurrentTree(t *testing.T) {
 			got, err = svc.TransparencyLogHead(ctx, head)
 			require.NoError(t, err)
 			require.Equal(t, "theirs", string(got.Checkpoint))
+		})
+	}
+}
+
+// logKeys answers the one head key of tenant-a's external log.
+type logKeys struct{ own *checkpoint.Verifier }
+
+func (k logKeys) HeadVerifiers(_ context.Context, log qrdbsdk.HeadSignerRequest) ([]*checkpoint.Verifier, error) {
+	if log.TenantID != "tenant-a" || log.Log != "external" {
+		return nil, errors.New("keys of another log were asked for")
+	}
+	return []*checkpoint.Verifier{k.own}, nil
+}
+
+// failingKey is a key whose signing fails while err is set.
+type failingKey struct {
+	crypto.Signer
+	err error
+}
+
+func (k *failingKey) Sign(r io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if k.err != nil {
+		return nil, k.err
+	}
+	return k.Signer.Sign(r, msg, opts)
+}
+
+func TestTransparencyLogHead_ExtraSignatures(t *testing.T) {
+	_, logKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	own, err := checkpoint.NewSigner("tenant-a/system/external", logKey)
+	require.NoError(t, err)
+	pqKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+
+	root := bytes.Repeat([]byte{4}, checkpoint.HashSize)
+	note, err := checkpoint.SignCheckpoint(&checkpoint.Checkpoint{Origin: "tenant-a/external", Size: 4, Hash: root}, own)
+	require.NoError(t, err)
+	current := &vlogwire.Head{Size: 4, Root: root, Checkpoint: note, CheckpointSize: 4}
+
+	for name, place := range map[string]struct {
+		set    func(v *tenantVlog)
+		signed int
+	}{
+		"stored": {func(v *tenantVlog) { v.head = current }, 0},
+		"freshly signed": {func(v *tenantVlog) {
+			v.head, v.fresh = &vlogwire.Head{Size: 4, Root: root}, note
+		}, 1},
+		"signed by another reader": {func(v *tenantVlog) {
+			v.head, v.signErr = &vlogwire.Head{Size: 4, Root: root}, errors.New("lost the race")
+			v.onSign = func() { v.head = current }
+		}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			extraKey := &failingKey{Signer: pqKey}
+			extra, err := checkpoint.NewSigner("tenant-a/pq", extraKey)
+			require.NoError(t, err)
+			svc, v, ctx := tlogService(t, auth.ActionGet)
+			svc.SetTransparencyLog(&TransparencyLogConfig{
+				Logs: v, Keys: p256Keys{}, Principal: "xkms",
+				Cosigner: &tlog.Cosigner{Heads: logKeys{own.Verifier()}, Signers: []*checkpoint.Signer{extra}},
+			})
+			head := &transport.TransparencyLogHeadRequest{Log: "external"}
+
+			place.set(v)
+			got, err := svc.TransparencyLogHead(ctx, head)
+			require.NoError(t, err)
+			require.Equal(t, place.signed, v.signed)
+			require.Equal(t, uint64(4), got.Size)
+			require.Equal(t, root, got.Root)
+			require.True(t, bytes.HasPrefix(got.Checkpoint, note), "the text and the log's own line stay as they are")
+			_, opened, err := checkpoint.OpenCheckpointSignedBy(got.Checkpoint, []*checkpoint.Verifier{own.Verifier()}, extra.Verifier())
+			require.NoError(t, err)
+			require.Len(t, opened.Verified, 2)
+
+			place.set(v)
+			extraKey.err = errors.New("extra key is offline")
+			got, err = svc.TransparencyLogHead(ctx, head)
+			require.ErrorIs(t, err, extraKey.err)
+			require.Nil(t, got, "a line that cannot be added is never left out silently")
 		})
 	}
 }

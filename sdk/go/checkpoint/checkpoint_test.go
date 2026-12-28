@@ -49,6 +49,9 @@ func TestSDKSignOpenCheckpoint(t *testing.T) {
 	if c.Size != 9 || !bytes.Equal(c.Hash, root) {
 		t.Fatalf("checkpoint = %+v", c)
 	}
+	if _, _, err := checkpoint.OpenCheckpointSignedBy(note, []*checkpoint.Verifier{v}); err != nil {
+		t.Fatalf("OpenCheckpointSignedBy: %v", err)
+	}
 }
 
 func TestSDKRefusals(t *testing.T) {
