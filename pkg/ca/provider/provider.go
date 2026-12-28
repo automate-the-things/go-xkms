@@ -63,7 +63,8 @@ type ProfileUsageCA interface {
 	// certificate issued under name gets: the registered profile's, and
 	// for the empty name the CA's default TLS leaf's (serverAuth and
 	// clientAuth). A name that resolves to no profile issuance would use
-	// is an error.
+	// is an error; one naming a profile the CA refuses to issue this way
+	// matches fs.ErrPermission.
 	ProfileExtKeyUsage(name string) ([]x509.ExtKeyUsage, error)
 }
 
@@ -145,9 +146,9 @@ type CA interface {
 type TCGCA interface {
 	CA
 
-	// IssueEKCertificateRaw issues an Endorsement Key certificate.
-	// ekPubDER is DER-encoded public key bytes.
-	IssueEKCertificateRaw(ctx context.Context, commonName, organization string, ekPubDER []byte, tenantID string) (certDER []byte, err error)
+	// No EK issuance: the API servicer never issues an EK certificate
+	// (go-xkms#2876). EK certificates come only from ACME endorse-01 and the
+	// platform's in-process CA.IssueEKCertificate path.
 
 	// IssueAKCertificateRaw is the direct AK certificate route. It refuses
 	// with ca.ErrTCGAKResidencyRequired and signs nothing: a DER public key
